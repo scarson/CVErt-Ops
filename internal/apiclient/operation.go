@@ -64,7 +64,7 @@ func (op Operation) ResponseLimit() int64 {
 
 // OrgRateLimited reports whether a request of the operation is charged to the
 // org's rate limit bucket: every org route, and a key's whoami call. The /cves
-// routes are outside the org limiter.
+// routes have a limiter of their own.
 func (op Operation) OrgRateLimited() bool {
 	switch op {
 	case OpListCVEs, OpGetCVE, OpGetCVESources, OpGetCVEFixStatus:

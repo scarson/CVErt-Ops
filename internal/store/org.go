@@ -104,7 +104,7 @@ func (s *Store) BootstrapFirstUserOrg(ctx context.Context, ownerID uuid.UUID, or
 	err := s.withBypassRawTx(ctx, func(tx *sql.Tx) error {
 		// Advisory lock serializes concurrent first-user bootstrap attempts.
 		// Key 0x435654_626F6F74 = "CVTboot" — unique domain to avoid collisions.
-		const bootstrapLockKey = 0x435654626F6F74
+		const bootstrapLockKey int64 = 0x435654626F6F74
 		if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1)", bootstrapLockKey); err != nil {
 			return fmt.Errorf("bootstrap advisory lock: %w", err)
 		}

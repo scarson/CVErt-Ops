@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"golang.org/x/time/rate"
 
 	"github.com/scarson/cvert-ops/internal/testutil"
 	"github.com/scarson/cvert-ops/internal/tier"
@@ -192,8 +191,8 @@ func assertOrgRateLimited(t *testing.T, rec *httptest.ResponseRecorder) {
 
 // TestOrgRateLimitMiddleware_RetryAfterIsWaitForOneToken checks Retry-After at a rate
 // set by a tier override: the whole seconds, rounded up, until the org's bucket holds
-// one token, which refused requests do not push further out. A rate of zero never
-// refills, so Retry-After falls back to 60 seconds.
+// one token, which refused requests do not push further out. An override of 0 gives the
+// tier's default rate, and one of -1 no limit.
 func TestOrgRateLimitMiddleware_RetryAfterIsWaitForOneToken(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -243,10 +242,20 @@ func TestOrgRateLimitMiddleware_RetryAfterIsWaitForOneToken(t *testing.T) {
 	now = now.Add(time.Nanosecond)
 	expect("refusal 9s on", call(edge, 6), http.StatusTooManyRequests, "1")
 
-	// 0 a minute: the burst of 1 is never refilled.
-	stopped := uuid.New()
-	expect("first request at 0/min", call(stopped, 0), http.StatusOK, "")
-	expect("second request at 0/min", call(stopped, 0), http.StatusTooManyRequests, "60")
+	// 0 a minute: the free tier's 60 a minute applies, a burst of 10 and then one a second.
+	zero := uuid.New()
+	for i := range 10 {
+		expect(fmt.Sprintf("request %d at 0/min", i+1), call(zero, 0), http.StatusOK, "")
+	}
+	expect("request 11 at 0/min", call(zero, 0), http.StatusTooManyRequests, "1")
+
+	// -1 a minute is unlimited: no request is refused, whatever the clock says.
+	unlimited := uuid.New()
+	for range 2000 {
+		if rec := call(unlimited, -1); rec.Code != http.StatusOK {
+			t.Fatalf("a request at -1/min: got %d, want 200", rec.Code)
+		}
+	}
 }
 
 // TestRetryAfterSeconds checks the rounding of a wait to Retry-After seconds.
@@ -262,7 +271,6 @@ func TestRetryAfterSeconds(t *testing.T) {
 		{time.Second + time.Nanosecond, 2},
 		{6500 * time.Millisecond, 7},
 		{10 * time.Second, 10},
-		{rate.InfDuration, 60},
 	} {
 		if got := retryAfterSeconds(tc.wait); got != tc.want {
 			t.Errorf("retryAfterSeconds(%v) = %d, want %d", tc.wait, got, tc.want)

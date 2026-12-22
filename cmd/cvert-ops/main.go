@@ -293,8 +293,8 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	handler := apiSrv.Handler()
 
 	// PLAN.md §18.3: explicit timeouts required to prevent Slowloris attacks.
-	// WriteTimeout intentionally omitted — applied per-handler via http.TimeoutHandler
-	// for non-streaming endpoints; streaming endpoints need unbounded write time.
+	// WriteTimeout intentionally omitted — it would count the handler's own time. The API's
+	// writeDeadline middleware bounds the time from a response's first byte instead.
 	srv := &http.Server{ //nolint:exhaustruct // WriteTimeout intentionally omitted per PLAN.md §18.3
 		Addr:              cfg.ListenAddr,
 		Handler:           handler,

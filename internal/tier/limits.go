@@ -18,6 +18,10 @@ type BoolFlagDef struct {
 	Enterprise bool
 }
 
+// Unlimited is an integer limit that does not apply. A handler treats every negative limit
+// the same way.
+const Unlimited = -1
+
 // Pre-defined tier limits and feature flags. Values here are the single source
 // of truth — gating handlers and the tier endpoint both resolve through these.
 var (
@@ -33,6 +37,17 @@ var (
 // ResolveInt resolves an integer limit using the pre-defined defaults.
 func (r *Resolver) ResolveInt(def IntLimitDef) int {
 	return r.IntLimit(def.Key, def.Free, def.Pro, def.Enterprise)
+}
+
+// APIRatePerMinute returns the org's API rate limit in requests a minute, or Unlimited when
+// an override is negative. An override of 0 gives the tier's default: 0 is a usable count of
+// rules, watchlists or members, but a rate of 0 would refuse every request for ever.
+func (r *Resolver) APIRatePerMinute() int {
+	perMinute := r.ResolveInt(LimitAPIRate)
+	if perMinute == 0 {
+		perMinute = (&Resolver{Tier: r.Tier}).ResolveInt(LimitAPIRate)
+	}
+	return max(perMinute, Unlimited)
 }
 
 // ResolveBool resolves a boolean flag using the pre-defined defaults.

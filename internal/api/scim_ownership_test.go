@@ -295,7 +295,8 @@ func TestSCIMUpdateUser_AccountNotManaged(t *testing.T) {
 	}{
 		{"password", func(t *testing.T, userID uuid.UUID) {
 			t.Helper()
-			require.NoError(t, env.db.UpdatePasswordHash(ctx, userID, "hash", 1))
+			_, err := env.db.UpdatePasswordHash(ctx, userID, 1, "hash", 1)
+			require.NoError(t, err)
 		}},
 		{"identity of another provider", func(t *testing.T, userID uuid.UUID) {
 			t.Helper()
@@ -421,7 +422,8 @@ func TestSCIMUpdateUser_DeactivationAppliedWithRefusedChange(t *testing.T) {
 			externalID, email := fmt.Sprintf("leaver-%d", i), fmt.Sprintf("leaver-%d@example.com", i)
 			userID := env.createSCIMUser(t, externalID, email, "Leaver")
 			if !tc.managed {
-				require.NoError(t, env.db.UpdatePasswordHash(ctx, userID, "hash", 1))
+				_, err := env.db.UpdatePasswordHash(ctx, userID, 1, "hash", 1)
+				require.NoError(t, err)
 			}
 			if tc.wantExternalID != "" {
 				externalID = tc.wantExternalID
@@ -499,7 +501,8 @@ func TestSCIMReplaceUser_DisplayNameOmitted(t *testing.T) {
 	ctx := context.Background()
 	managed := env.createSCIMUser(t, "omit-1", "omit-managed@example.com", "Managed")
 	unmanaged := env.createSCIMUser(t, "omit-2", "omit-unmanaged@example.com", "Unmanaged")
-	require.NoError(t, env.db.UpdatePasswordHash(ctx, unmanaged, "hash", 1))
+	_, err := env.db.UpdatePasswordHash(ctx, unmanaged, 1, "hash", 1)
+	require.NoError(t, err)
 
 	for userID, want := range map[uuid.UUID]struct{ email, name string }{
 		managed:   {"omit-managed@example.com", "omit-managed@example.com"},

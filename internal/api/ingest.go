@@ -117,12 +117,13 @@ func (srv *Server) ingestHandler(w http.ResponseWriter, r *http.Request) {
 	// it. Otherwise a refusal's Retry-After is the wait until the bucket holds a token
 	// for every patch, the first included. The wait reserves nothing: it holds only if
 	// the org's rate is unchanged and nothing else spends from the org's bucket in the
-	// meantime, so two callers given the same wait may not both be admitted.
-	if n := len(req.Patches); n > 1 {
-		limit := orgRateLimitFromPerMinute(60)
-		if resolver, ok := r.Context().Value(ctxTierResolver).(*tier.Resolver); ok {
-			limit = orgRateLimitFor(resolver)
-		}
+	// meantime, so two callers given the same wait may not both be admitted. An org whose
+	// rate is unlimited has no bucket to charge.
+	limit := orgRateLimitFromPerMinute(60)
+	if resolver, ok := r.Context().Value(ctxTierResolver).(*tier.Resolver); ok {
+		limit = orgRateLimitFor(resolver)
+	}
+	if n := len(req.Patches); n > 1 && !limit.unlimited() {
 		if n > limit.burst {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 				&huma.ErrorDetail{Message: fmt.Sprintf("too many patches for this org's rate limit: a request may carry at most %d patches", limit.burst), Location: "body.patches"})

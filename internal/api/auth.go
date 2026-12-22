@@ -397,7 +397,8 @@ func (srv *Server) loginHandler(ctx context.Context, input *loginInput) (*loginO
 // signInSteps returns the steps a user must complete before full tokens are
 // issued, in the order the client presents them, and the MFA methods the user
 // can answer a challenge with. deviceToken is the remember-device cookie, or
-// "" when the request has none; a valid one skips the MFA challenge.
+// "" when the request has none; one that is valid under the orgs' policy in force
+// skips the MFA challenge, and one that cannot be checked does not.
 func (srv *Server) signInSteps(ctx context.Context, user *generated.User, deviceToken string) (pending, methods []string, err error) {
 	hasMFA, err := srv.store.UserHasMFACredentials(ctx, user.ID)
 	if err != nil {
@@ -561,7 +562,14 @@ type refreshOutput struct {
 // consuming it or storing a row, so every tab that presents the used token inside
 // the window gets a cookie for the same live replacement), increments the user's
 // token_version for a token used after the window, and refuses a token of a
-// DBSC-confirmed or ended session without revoking anything.
+// DBSC-confirmed or ended session, of a disabled user or at another token_version
+// without revoking anything.
+//
+// No refusal expires the auth cookies. All tabs share one cookie jar, and a sign-in
+// or a refresh in another tab can set live cookies between this request and the
+// browser's processing of its response, which would then remove them. A revoked
+// token left in the jar does no harm: presenting it again is refused and changes
+// nothing, and the next sign-in replaces it.
 //
 // The cookies are signed after that transaction committed. The lock-holding
 // transaction cannot call the signer without the store knowing about JWTs, so a
@@ -856,8 +864,13 @@ type changePasswordOutput struct {
 //   - Restricted: mfa_pending_token whose first pending item is "password_reset" → skip current_password
 //     (password may be compromised). Issues full tokens or reissues pending token.
 func (srv *Server) changePasswordHandler(ctx context.Context, input *changePasswordInput) (*changePasswordOutput, error) {
+	if err := srv.checkAuthRateLimit(ctx); err != nil {
+		return nil, err
+	}
+
 	var (
 		userID        uuid.UUID
+		tokenVersion  int // of the access or pending token
 		user          *generated.User
 		pendingClaims *auth.PendingClaims
 		isRestricted  bool
@@ -872,7 +885,7 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 		// counts as no token.
 		if userCtx, claims, ok := srv.activeAccessToken(ctx, input.AccessToken); ok {
 			ctx = userCtx
-			userID = claims.UserID
+			userID, tokenVersion = claims.UserID, claims.TokenVersion
 		}
 	}
 	if userID == uuid.Nil && input.MFAPendingToken != "" {
@@ -886,7 +899,7 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 		if err != nil {
 			return nil, err
 		}
-		userID = claims.UserID
+		userID, tokenVersion = claims.UserID, claims.TokenVersion
 		pendingClaims = claims
 		isRestricted = true
 	}
@@ -912,20 +925,8 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 		if input.Body.CurrentPassword == nil || *input.Body.CurrentPassword == "" {
 			return nil, huma.Error422UnprocessableEntity("current_password is required")
 		}
-		if !srv.acquireArgon2() {
-			return nil, huma.Error503ServiceUnavailable("server busy, please retry")
-		}
-		var ok bool
-		func() {
-			defer srv.releaseArgon2()
-			ok, err = auth.VerifyPassword(*input.Body.CurrentPassword, user.PasswordHash.String)
-		}()
-		if err != nil {
-			slog.ErrorContext(ctx, "change-password: verify", "error", err)
-			return nil, huma.Error500InternalServerError("internal error")
-		}
-		if !ok {
-			return nil, typedProblem(http.StatusUnauthorized, problemTypeInvalidPassword, "current password incorrect")
+		if err := srv.verifyCurrentPassword(ctx, user, *input.Body.CurrentPassword, "change-password"); err != nil {
+			return nil, err
 		}
 	}
 
@@ -943,22 +944,26 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 		return nil, huma.Error500InternalServerError("internal error")
 	}
 
-	// UpdatePasswordHash also increments token_version, invalidating all refresh tokens.
-	if err := srv.store.UpdatePasswordHash(ctx, user.ID, newHash, 1); err != nil {
+	// UpdatePasswordHash also increments token_version, invalidating all refresh
+	// tokens, clears a forced password reset, deletes the user's remember-device
+	// tokens and invalidates the user's outstanding password reset tokens. It changes
+	// nothing when the token this request was accepted with, and with it the current
+	// password checked above, is no longer valid: a reset completed meanwhile keeps
+	// its password. The answer is that of an ended session, which this one is.
+	newVersion, err := srv.store.UpdatePasswordHash(ctx, user.ID, int32(tokenVersion), newHash, 1) //nolint:gosec // G115: token_version is an int4 column
+	if errors.Is(err, store.ErrTokenVersionChanged) {
+		if isRestricted {
+			return nil, errPendingSessionInvalidated()
+		}
+		return nil, huma.Error401Unauthorized(sessionInvalidatedDetail)
+	}
+	if err != nil {
 		slog.ErrorContext(ctx, "change-password: update hash", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
-
-	// Clear force_password_reset if it was set.
-	if err := srv.store.ClearForcePasswordReset(ctx, user.ID); err != nil {
-		slog.ErrorContext(ctx, "change-password: clear force reset", "error", err)
-		// Non-fatal — password is already changed.
-	}
-
-	// Delete remember-device tokens (password change invalidates them).
-	if err := srv.store.DeleteRememberDeviceTokens(ctx, user.ID); err != nil {
-		slog.WarnContext(ctx, "change-password: delete device tokens", "error", err)
-	}
+	// Tokens issued below carry the version of this change, so they are stale if
+	// another change has followed it.
+	user.TokenVersion = newVersion
 
 	if srv.eventWriter != nil {
 		method := "change_password"
@@ -989,14 +994,8 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 	if isRestricted && pendingClaims != nil {
 		remaining := removePendingItem(pendingClaims.Pending, "password_reset")
 		if len(remaining) > 0 {
-			// Re-read user to get the incremented token_version.
-			freshUser, ruErr := srv.store.GetUserByID(ctx, userID)
-			if ruErr != nil || freshUser == nil {
-				slog.ErrorContext(ctx, "change-password: re-read user for tv", "error", ruErr)
-				return nil, huma.Error500InternalServerError("internal error")
-			}
 			token, ptErr := auth.IssuePendingToken(
-				srv.jwtSecret(), userID, int(freshUser.TokenVersion),
+				srv.jwtSecret(), userID, int(newVersion),
 				remaining, nil, pendingClaims.Reasons, srv.cfg.MFAPendingTokenTTL,
 			)
 			if ptErr != nil {
@@ -1008,12 +1007,7 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 			return out, nil
 		}
 
-		// All pending items cleared — re-read user (token_version was incremented).
-		user, err = srv.store.GetUserByID(ctx, userID)
-		if err != nil || user == nil {
-			slog.ErrorContext(ctx, "change-password: re-read user", "error", err)
-			return nil, huma.Error500InternalServerError("internal error")
-		}
+		// All pending items cleared.
 		cookies, tokErr := srv.issueFullAuthTokens(ctx, user, input.AccessToken)
 		if tokErr != nil {
 			return nil, tokErr

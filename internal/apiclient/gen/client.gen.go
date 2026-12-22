@@ -1363,7 +1363,7 @@ type CallerOrg struct {
 	// Name Organization name.
 	Name string `json:"name"`
 
-	// RateLimit The API rate limit that applies to requests in this org. A request to a route under the org API rate limit, and a key's whoami call, makes an initial check that spends one request from the bucket; push ingest spends one more for each patch after the first. When the initial check finds the bucket empty, it answers 429 with problem type urn:cvert:error:rate_limited and a Retry-After header: the whole seconds until the bucket holds a request again, or 60 when the org's rate is zero or less, since its bucket never refills. For a push ingest request that passes the initial check: a batch with more patches than burst is refused with 422 at body.patches, since the bucket never holds enough for it; when the bucket cannot pay for a smaller batch's other patches, the request answers 429 the same way, with a Retry-After of the whole seconds until the bucket holds a request for every patch of the batch, the first included. That wait reserves nothing: it assumes the org's rate does not change and nothing else spends from the org's bucket in the meantime, so a retry after it can still be refused, and two callers given the same wait may not both be admitted. A request that fails the initial check gets that check's 429, whatever its batch size.
+	// RateLimit The API rate limit that applies to requests in this org. A request to a route under the org API rate limit, and a key's whoami call, makes an initial check that spends one request from the bucket; push ingest spends one more for each patch after the first. When the initial check finds the bucket empty, it answers 429 with problem type urn:cvert:error:rate_limited and a Retry-After header: the whole seconds until the bucket holds a request again. For a push ingest request that passes the initial check: a batch with more patches than burst is refused with 422 at body.patches, since the bucket never holds enough for it; when the bucket cannot pay for a smaller batch's other patches, the request answers 429 the same way, with a Retry-After of the whole seconds until the bucket holds a request for every patch of the batch, the first included. That wait reserves nothing: it assumes the org's rate does not change and nothing else spends from the org's bucket in the meantime, so a retry after it can still be refused, and two callers given the same wait may not both be admitted. A request that fails the initial check gets that check's 429, whatever its batch size. When requests_per_minute and burst are -1, the org's rate is unlimited: there is no bucket, and no request is refused for its rate.
 	RateLimit CallerRateLimit `json:"rate_limit"`
 
 	// Role The role requests act with in this org.
@@ -1381,10 +1381,10 @@ type CallerOrgRole string
 
 // CallerRateLimit defines model for CallerRateLimit.
 type CallerRateLimit struct {
-	// Burst Requests that may be sent at once when the bucket is full.
+	// Burst Requests that may be sent at once when the bucket is full; -1 when the org's rate is unlimited.
 	Burst int64 `json:"burst"`
 
-	// RequestsPerMinute Sustained requests a minute.
+	// RequestsPerMinute Sustained requests a minute; -1 when the org's rate is unlimited.
 	RequestsPerMinute int64 `json:"requests_per_minute"`
 
 	// Scope Who shares the bucket. org: every key and session acting in the org.
@@ -4523,6 +4523,11 @@ type ClientWithResponsesInterface interface {
 	WhoamiWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*WhoamiResponse, error)
 }
 
+// ListCvesResponse429Headers the declared response headers of an HTTP 429 response for ListCves
+type ListCvesResponse429Headers struct {
+	RetryAfter *int
+}
+
 type ListCvesResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -4536,8 +4541,12 @@ type ListCvesResponse struct {
 	ApplicationproblemJSON403 *ErrorModel
 	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
 	ApplicationproblemJSON422 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ErrorModel
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *ListCvesResponse429Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
@@ -4563,6 +4572,11 @@ func (r ListCvesResponse) GetApplicationproblemJSON403() *ErrorModel {
 // GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
 func (r ListCvesResponse) GetApplicationproblemJSON422() *ErrorModel {
 	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ListCvesResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
@@ -4599,6 +4613,11 @@ func (r ListCvesResponse) ContentType() string {
 	return ""
 }
 
+// GetCveResponse429Headers the declared response headers of an HTTP 429 response for GetCve
+type GetCveResponse429Headers struct {
+	RetryAfter *int
+}
+
 type GetCveResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -4612,8 +4631,12 @@ type GetCveResponse struct {
 	ApplicationproblemJSON403 *ErrorModel
 	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
 	ApplicationproblemJSON404 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ErrorModel
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *GetCveResponse429Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
@@ -4639,6 +4662,11 @@ func (r GetCveResponse) GetApplicationproblemJSON403() *ErrorModel {
 // GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
 func (r GetCveResponse) GetApplicationproblemJSON404() *ErrorModel {
 	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r GetCveResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
@@ -4675,6 +4703,11 @@ func (r GetCveResponse) ContentType() string {
 	return ""
 }
 
+// GetCveFixStatusResponse429Headers the declared response headers of an HTTP 429 response for GetCveFixStatus
+type GetCveFixStatusResponse429Headers struct {
+	RetryAfter *int
+}
+
 type GetCveFixStatusResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -4690,8 +4723,12 @@ type GetCveFixStatusResponse struct {
 	ApplicationproblemJSON404 *ErrorModel
 	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
 	ApplicationproblemJSON422 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ErrorModel
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *GetCveFixStatusResponse429Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
@@ -4722,6 +4759,11 @@ func (r GetCveFixStatusResponse) GetApplicationproblemJSON404() *ErrorModel {
 // GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
 func (r GetCveFixStatusResponse) GetApplicationproblemJSON422() *ErrorModel {
 	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r GetCveFixStatusResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
@@ -4758,6 +4800,11 @@ func (r GetCveFixStatusResponse) ContentType() string {
 	return ""
 }
 
+// GetCveSourcesResponse429Headers the declared response headers of an HTTP 429 response for GetCveSources
+type GetCveSourcesResponse429Headers struct {
+	RetryAfter *int
+}
+
 type GetCveSourcesResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -4773,8 +4820,12 @@ type GetCveSourcesResponse struct {
 	ApplicationproblemJSON404 *ErrorModel
 	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
 	ApplicationproblemJSON422 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ErrorModel
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *GetCveSourcesResponse429Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
@@ -4805,6 +4856,11 @@ func (r GetCveSourcesResponse) GetApplicationproblemJSON404() *ErrorModel {
 // GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
 func (r GetCveSourcesResponse) GetApplicationproblemJSON422() *ErrorModel {
 	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r GetCveSourcesResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
@@ -6673,6 +6729,13 @@ func ParseListCvesResponse(rsp *http.Response) (*ListCvesResponse, error) {
 		}
 		response.ApplicationproblemJSON422 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest ErrorModel
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -6680,6 +6743,19 @@ func ParseListCvesResponse(rsp *http.Response) (*ListCvesResponse, error) {
 		}
 		response.ApplicationproblemJSONDefault = &dest
 
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers ListCvesResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
 	}
 
 	return response, nil
@@ -6734,6 +6810,13 @@ func ParseGetCveResponse(rsp *http.Response) (*GetCveResponse, error) {
 		}
 		response.ApplicationproblemJSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest ErrorModel
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -6741,6 +6824,19 @@ func ParseGetCveResponse(rsp *http.Response) (*GetCveResponse, error) {
 		}
 		response.ApplicationproblemJSONDefault = &dest
 
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers GetCveResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
 	}
 
 	return response, nil
@@ -6802,6 +6898,13 @@ func ParseGetCveFixStatusResponse(rsp *http.Response) (*GetCveFixStatusResponse,
 		}
 		response.ApplicationproblemJSON422 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest ErrorModel
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -6809,6 +6912,19 @@ func ParseGetCveFixStatusResponse(rsp *http.Response) (*GetCveFixStatusResponse,
 		}
 		response.ApplicationproblemJSONDefault = &dest
 
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers GetCveFixStatusResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
 	}
 
 	return response, nil
@@ -6870,6 +6986,13 @@ func ParseGetCveSourcesResponse(rsp *http.Response) (*GetCveSourcesResponse, err
 		}
 		response.ApplicationproblemJSON422 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest ErrorModel
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -6877,6 +7000,19 @@ func ParseGetCveSourcesResponse(rsp *http.Response) (*GetCveSourcesResponse, err
 		}
 		response.ApplicationproblemJSONDefault = &dest
 
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers GetCveSourcesResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
 	}
 
 	return response, nil

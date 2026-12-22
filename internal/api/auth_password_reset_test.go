@@ -9,8 +9,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -99,6 +101,55 @@ func TestForgotPassword_ExistingUser(t *testing.T) {
 	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
 	if loginResp.StatusCode != http.StatusOK {
 		t.Fatalf("login with the password set through the emailed link: got %d, want 200", loginResp.StatusCode)
+	}
+}
+
+// TestForgotPassword_EmailIsBackgroundWork sends the reset email to a mail server that
+// accepts the connection and says nothing, and expects the send to be work that Close waits
+// for.
+func TestForgotPassword_EmailIsBackgroundWork(t *testing.T) { // not parallel: it replaces the default logger
+	db := testutil.NewTestDB(t)
+	smtp, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { smtp.Close() })              //nolint:errcheck,gosec // test
+	srv, err := NewServer(db.Store, &config.Config{ //nolint:exhaustruct // test: only relevant fields set
+		JWTSecret:               "resettest-secret-key",
+		PasswordResetTokenTTL:   time.Hour,
+		PasswordResetMaxPerHour: 3,
+		SMTPHost:                "127.0.0.1",
+		SMTPPort:                smtp.Addr().(*net.TCPAddr).Port,
+		SMTPFrom:                "test@example.com",
+	}, ServerDeps{}) //nolint:exhaustruct // test
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	t.Cleanup(srv.Close)
+	const address = "background-reset@example.com"
+	db.MustCreateUser(t, t.Context(), address, "Reset", "fakehash", 1)
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+
+	input := &forgotPasswordInput{} //nolint:exhaustruct // test
+	input.Body.Email = address
+	if _, err := srv.forgotPasswordHandler(t.Context(), input); err != nil {
+		t.Fatalf("forgot password: %v", err)
+	}
+	conn, err := smtp.Accept()
+	if err != nil {
+		t.Fatalf("accept the send: %v", err)
+	}
+	if srv.background.stop(time.Second) {
+		t.Error("the server has no work in flight while the reset email is being sent")
+	}
+	if err := conn.Close(); err != nil {
+		t.Errorf("close the mail connection: %v", err)
+	}
+	if !srv.background.stop(30 * time.Second) {
+		t.Fatal("the send did not end after its connection closed")
+	}
+	if records := logs.JSONRecords(t, "msg", "forgot-password: send email failed"); len(records) != 1 {
+		t.Errorf("%d records of the failed send, want 1: %s", len(records), logs)
 	}
 }
 
@@ -672,5 +723,129 @@ func TestResetPassword_NoMFA_NotRequired_ReturnsEmpty(t *testing.T) {
 	// Must NOT have access/refresh tokens (password reset doesn't start a session).
 	if cookieValue(resp, "access_token") != "" {
 		t.Error("access_token cookie should not be set from password reset")
+	}
+}
+
+// A password reset forgets the user's remembered devices, as a password change
+// does: the reset's own sign-in and the ones after it need the MFA challenge.
+func TestResetPassword_ForgetsRememberedDevices(t *testing.T) {
+	t.Parallel()
+	db, srv, ts := newPasswordResetMFAServer(t)
+	ctx := context.Background()
+
+	mbx := newMailbox(t)
+	reg := doRegister(t, ctx, ts, mbx.Address, "test-password-1234")
+	wantMail(t, mbx, verifySubject)
+	userID := uuid.MustParse(reg.UserID)
+	enrollTOTP(t, ctx, srv, userID)
+	const deviceToken = "device-token-before-reset" //nolint:gosec // G101: test token
+	if err := db.CreateRememberDeviceToken(ctx, userID, 1, sha256Hex(deviceToken), time.Now().Add(30*24*time.Hour)); err != nil {
+		t.Fatalf("CreateRememberDeviceToken: %v", err)
+	}
+
+	const newPassword = "brand-new-password-123" //nolint:gosec // G101: test credentials
+	resp := doResetPassword(t, ctx, ts, createResetToken(t, ctx, db, userID), newPassword)
+	resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("reset: got %d, want 200", resp.StatusCode)
+	}
+
+	loginResp := loginWithDeviceToken(t, ctx, ts, mbx.Address, newPassword, deviceToken)
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	requireMFAChallengePending(t, loginResp)
+}
+
+// Setting a new password invalidates every other outstanding reset link of the user,
+// whether the password was set through a link or by change-password.
+func TestPasswordChange_InvalidatesOtherResetLinks(t *testing.T) {
+	t.Parallel()
+	const password, newPassword = "test-password-1234", "brand-new-password-123"
+	for _, tc := range []struct {
+		name string
+		set  func(t *testing.T, ctx context.Context, db *testutil.TestDB, ts *httptest.Server, email string, userID uuid.UUID) int
+	}{
+		{"reset-password", func(t *testing.T, ctx context.Context, db *testutil.TestDB, ts *httptest.Server, _ string, userID uuid.UUID) int {
+			resp := doResetPassword(t, ctx, ts, createResetToken(t, ctx, db, userID), newPassword)
+			defer resp.Body.Close() //nolint:errcheck,gosec // G104
+			return resp.StatusCode
+		}},
+		{"change-password", func(t *testing.T, ctx context.Context, _ *testutil.TestDB, ts *httptest.Server, email string, _ uuid.UUID) int {
+			loginResp := doLogin(t, ctx, ts, email, password)
+			loginResp.Body.Close() //nolint:errcheck,gosec // G104
+			status, _ := sendWithCookies(t, ctx, ts, http.MethodPost, "/api/v1/auth/change-password",
+				fmt.Sprintf(`{"current_password":%q,"new_password":%q}`, password, newPassword), authedCookies(t, loginResp))
+			return status
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			db, ts := newPasswordResetServer(t)
+			ctx := context.Background()
+			mbx := newMailbox(t)
+			userID := uuid.MustParse(doRegister(t, ctx, ts, mbx.Address, password).UserID)
+			wantMail(t, mbx, verifySubject)
+			linkToken := []byte("link-mailed-before-the-change-32")
+			link, linkHash := hex.EncodeToString(linkToken), sha256.Sum256(linkToken)
+			if err := db.CreatePasswordResetToken(ctx, userID, linkHash[:], time.Now().Add(time.Hour)); err != nil {
+				t.Fatalf("CreatePasswordResetToken: %v", err)
+			}
+
+			if status := tc.set(t, ctx, db, ts, mbx.Address, userID); status != http.StatusOK {
+				t.Fatalf("set password: got %d, want 200", status)
+			}
+			resp := doResetPassword(t, ctx, ts, link, "password-from-the-old-link")
+			resp.Body.Close() //nolint:errcheck,gosec // G104
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Errorf("reset with the other link: got %d, want 400", resp.StatusCode)
+			}
+			loginResp := doLogin(t, ctx, ts, mbx.Address, newPassword)
+			loginResp.Body.Close() //nolint:errcheck,gosec // G104
+			if loginResp.StatusCode != http.StatusOK {
+				t.Errorf("login with the new password: got %d, want 200", loginResp.StatusCode)
+			}
+		})
+	}
+}
+
+// A reset refused because every password-hashing slot is busy leaves the link usable:
+// the 503 asks the user to retry. A token that is not valid is refused before the
+// slot is taken, so it costs no password hash.
+func TestResetPassword_BusyKeepsLink(t *testing.T) {
+	t.Parallel()
+	db, srv, ts := newPasswordResetMFAServer(t)
+	ctx := context.Background()
+	mbx := newMailbox(t)
+	userID := uuid.MustParse(doRegister(t, ctx, ts, mbx.Address, "test-password-1234").UserID)
+	wantMail(t, mbx, verifySubject)
+	link := createResetToken(t, ctx, db, userID)
+	const newPassword = "brand-new-password-123"
+
+	taken := 0
+	for srv.acquireArgon2() {
+		taken++
+	}
+	busyResp := doResetPassword(t, ctx, ts, link, newPassword)
+	busyResp.Body.Close() //nolint:errcheck,gosec // G104
+	unknownResp := doResetPassword(t, ctx, ts, strings.Repeat("ab", 32), newPassword)
+	unknownResp.Body.Close() //nolint:errcheck,gosec // G104
+	for range taken {
+		srv.releaseArgon2()
+	}
+	if busyResp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("reset with every slot busy: got %d, want 503", busyResp.StatusCode)
+	}
+	if unknownResp.StatusCode != http.StatusBadRequest {
+		t.Errorf("unknown token with every slot busy: got %d, want 400", unknownResp.StatusCode)
+	}
+
+	resp := doResetPassword(t, ctx, ts, link, newPassword)
+	resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("retry with the same link: got %d, want 200", resp.StatusCode)
+	}
+	loginResp := doLogin(t, ctx, ts, mbx.Address, newPassword)
+	loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	if loginResp.StatusCode != http.StatusOK {
+		t.Errorf("login with the new password: got %d, want 200", loginResp.StatusCode)
 	}
 }

@@ -29,5 +29,9 @@ WHERE id = (
 )
 RETURNING id, user_id, expires_at, used_at, created_at;
 
+-- name: InvalidatePasswordResetTokens :exec
+-- Marks every unused reset token of the user used, so no outstanding reset link works.
+UPDATE password_reset_tokens SET used_at = now() WHERE user_id = $1 AND used_at IS NULL;
+
 -- name: DeleteExpiredPasswordResetTokens :exec
 DELETE FROM password_reset_tokens WHERE expires_at < now();

@@ -139,7 +139,8 @@ func TestUpdateSCIMUser_OwnershipChangeWaits(t *testing.T) {
 			return s.AppStore.UpsertUserIdentity(ctx, userID, "github", "gh-1", "x@example.com")
 		}},
 		{"password", "UpdatePasswordHash", func(userID uuid.UUID) error {
-			return s.AppStore.UpdatePasswordHash(ctx, userID, "hash", 1)
+			_, err := s.AppStore.UpdatePasswordHash(ctx, userID, 1, "hash", 1)
+			return err
 		}},
 		{"site-admin", "SetFirstSiteAdmin", func(userID uuid.UUID) error {
 			return s.AppStore.SetFirstSiteAdmin(ctx, userID)

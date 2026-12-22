@@ -61,3 +61,29 @@ func TestBoolFlag(t *testing.T) {
 		})
 	}
 }
+
+func TestAPIRatePerMinute(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name      string
+		tier      string
+		overrides map[string]any
+		want      int
+	}{
+		{"free default", "free", nil, 60},
+		{"enterprise default", "enterprise", nil, 1000},
+		{"override", "free", map[string]any{"api_rate_limit": float64(120)}, 120},
+		{"override -1 is unlimited", "free", map[string]any{"api_rate_limit": float64(-1)}, Unlimited},
+		{"any negative override is unlimited", "pro", map[string]any{"api_rate_limit": float64(-20)}, Unlimited},
+		{"override 0 is the tier default", "pro", map[string]any{"api_rate_limit": float64(0)}, 300},
+		{"override below 1 is the tier default", "free", map[string]any{"api_rate_limit": 0.5}, 60},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := Resolver{Tier: tt.tier, Overrides: tt.overrides}
+			if got := r.APIRatePerMinute(); got != tt.want {
+				t.Errorf("APIRatePerMinute() = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}

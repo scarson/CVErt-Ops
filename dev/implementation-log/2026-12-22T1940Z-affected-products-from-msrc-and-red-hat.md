@@ -14,7 +14,7 @@
 
 ## What the feeds send
 
-**MSRC.** The three golden CSAF files and a random sample of 77 of the 11,504 listed files hold no CPE and no `product_identification_helper`. All 1,163 `known_affected` products in the sample are range branches below a `product_name` branch, such as `<10.0.17763.8389`; 24 of them have a link to release notes for a bound, and one the word `Publication`. No lower bound is given.
+**MSRC.** The three golden CSAF files and a random sample of 77 of the 11,504 listed files hold no CPE and no `product_identification_helper`. All but 2 of the 1,165 `known_affected` product IDs in the sample are range branches below a `product_name` branch, such as `<10.0.17763.8389`; 24 of them have a link to release notes for a bound, and one the word `Publication`. No lower bound is given. Three old documents in the two samples (CVE-2013-3900, CVE-2020-1195, CVE-2020-17153) have product IDs and no product tree, so their products have no name and are left out.
 
 Microsoft's CVRF API does hold CPEs, in every monthly document since June 2022 and in some products before. They were not used:
 
@@ -22,24 +22,25 @@ Microsoft's CVRF API does hold CPEs, in every monthly document since June 2022 a
 - many products are not spelled as NVD spells them (`windows_server_2012_R2`), and the Azure Linux ones are malformed (an unescaped colon);
 - a document holds a whole month, 1 to 25 MB, and none is per CVE.
 
-**Red Hat.** In a sample of 223 CVEs every `package_state` entry has a product CPE. The states were compared with the CVEs' VEX files: every matched row in "Affected", "Will not fix", "Fix deferred" or "Out of support scope" is `known_affected` there, "Under investigation" is `under_investigation`, and "Not affected" is `known_not_affected` but for one row whose product name is ambiguous.
+**Red Hat.** In a sample of 223 CVEs every `package_state` entry has a product CPE. The states were compared with the CVEs' VEX files: every matched row in "Affected", "Will not fix", "Fix deferred" or "Out of support scope" is `known_affected` there, "Under investigation" is `under_investigation`, and "Not affected" is `known_not_affected` but for one row whose product name is ambiguous. A second sample of 57 CVEs, at package level, had 332 rows in both sources and no contradiction. No sampled record, and none of the 471,019 package states counted in the corpus on 2026-11-13, has a state outside the six known ones.
 
 ## Key implementation decisions
 
 - **"Under investigation" does not make a release affected.** Red Hat has made no statement, and its VEX files give the state a status of its own. When Red Hat decides, `changes.csv` lists the CVE, the record is read again, and the CPE enters `material_hash`, so rules fire then. The state stays visible in the fix-status view. In the sample 3 of 223 CVEs had a release with only that state.
-- **An unknown state counts as affected,** as in `internal/fixstatus`.
+- **An unknown state counts as affected,** as in `internal/fixstatus`, and is logged with its CVE. The known states are read in any letter case and spacing when the record is parsed, so the CPEs, the stored enrichment and the fix-status view agree: otherwise a respelled "Not affected", which is half of all states, would make every release it covers affected.
 - **A release with one affected package is affected,** whatever its other packages' states. The CPE names the release, not the package.
 - **Number of CPEs.** In the sample the states add 1.5 CPEs per CVE on average (median 0, 90th percentile 5, most 12), and the largest total is 37.
 - **Fix status does not change.** It reads vendor enrichment, which is built as it was.
 - **MSRC's names use the CVE record's form** rather than a column or table of their own: the API, the CVE page, the CLI, the MCP tool, `affected.cpe_product` and the version check already read it. No migration was needed.
-- **The merge leaves MSRC's names out beside the record's Microsoft entries.** The records of all 71 sampled CVEs with affected names name Microsoft. For CVE-2026-21510 the record has 22 entries, each with a lower bound, and MSRC 31 without one, because it lists each architecture and edition; the largest MSRC list in the sample has 43. Both together would fill the page and the MCP tool's 20 entries with repeats.
+- **The merge leaves MSRC's names out beside the record's Microsoft entries.** The records of all 71 sampled CVEs with affected names name Microsoft. For CVE-2026-21510 the record has 22 entries, each with a lower bound, and MSRC 31 without one, because it lists each architecture and edition; the largest MSRC list in the sample has 43. Both together would fill the page and the MCP tool's 20 entries with repeats. CVEs that another CNA numbered are rare in this feed: 2 of the 1,466 its CSAF list shares with the CVRF documents of three months. The two lists are not quite equal: for some CVEs of 2022 and 2023 MSRC names "Windows RT 8.1" and the record only "Windows 8.1". The vendor is spelled "Microsoft" in all 121 sampled records that name it.
 - **Without a lower bound the version check answers "cannot evaluate" below the bound,** not "affected".
 
 ## Stored data and alerts
 
 - **Hash pins moved:** CVE-2025-40110, CVE-2026-27962 and CVE-2026-31938 (Red Hat states), CVE-2025-14174 and CVE-2026-21510 (MSRC names left the CPE list). The other 66 are the same.
 - **No back-fill.** A stored row changes when its own feed next sends the record. A merge started by another feed re-reads the stored patch, which still has the names in the CPE list or lacks the states' CPEs. Both feeds send changed records only, so a CVE nobody edits keeps its row until the feed's cursor is cleared.
-- **Alerts.** The material hash of such a CVE changes once, and each rule that matches it fires once more. For a Red Hat release that is the alert that was missed. For MSRC it is a repeat for rules that matched already. MSRC names alone move `match_inputs_hash`, which re-checks without a repeat.
+- **Alerts at the upgrade.** The material hash of such a CVE changes once, and each rule that matches it, on whatever condition, fires once more. For a CPE item of the added Red Hat release that is the alert that was missed; for every other rule it is a repeat. In the samples 151 of 280 Red Hat CVEs gain a release. Nearly every MSRC document changes, and those alerts are all repeats. The upgrade guide has the steps for reading the feeds again and says this.
+- **Alerts later.** A release that Red Hat starts or stops giving as affected moves the hash, so each rule that matches the CVE fires again. MSRC's names are not in the hash: a product Microsoft adds to its advisory moves `match_inputs_hash` only, which re-checks the CVE without a repeat.
 
 ## Not addressed
 

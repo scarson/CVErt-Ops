@@ -60,9 +60,10 @@ var (
 		`(?:\+[0-9A-Za-z._+-]+)?$`)
 
 	gemPlatform = regexp.MustCompile(gemPlatformSuffix + `$`)
-	// gemBuild matches a gem version with a platform that can be dropped, and
-	// gemPlatformPart a suffix that names a processor or an operating system.
-	gemBuild        = regexp.MustCompile(`^[0-9A-Za-z.]+(?:` + gemPreRelease + `)?` + gemPlatformSuffix + `$`)
+	// gemReadable matches a gem version whose suffix is a pre-release, a platform that
+	// can be dropped, or both. gemPlatformPart matches a suffix that names a processor
+	// or an operating system.
+	gemReadable     = regexp.MustCompile(`^[0-9A-Za-z.]+(?:` + gemPreRelease + `)?(?:` + gemPlatformSuffix + `)?$`)
 	gemPlatformPart = regexp.MustCompile(`-(?:` + gemCPU + `|` + gemOS + `)(?:-|$)`)
 
 	// gitCommit matches the commit hashes in OSV ranges of type GIT, which have
@@ -96,13 +97,13 @@ func withoutGemPlatform(v string) string {
 	return v
 }
 
-// ambiguousGemSuffix reports a suffix that names a processor or an operating system and
-// that withoutGemPlatform does not read, as in 1.15.6-arm64-android or 1.15.6-hppa-linux.
-// As a pre-release it would sort below the release it is most likely a build of, and
-// 1.0.0-snapshot-java, which has the same form, would sort at the release if the whole
-// suffix were dropped.
+// ambiguousGemSuffix reports a suffix that is most likely a platform and that
+// withoutGemPlatform does not read: one of several parts, as in 1.15.6-hppa-linux, or one
+// that names a processor or an operating system, as in 1.15.6-x86. As a pre-release it
+// would sort below the release it is a build of, and 1.0.0-snapshot-java, which has the
+// same form, would sort at the release if the whole suffix were dropped.
 func ambiguousGemSuffix(v string) bool {
-	return gemPlatformPart.MatchString(v) && !gemBuild.MatchString(v)
+	return !gemReadable.MatchString(v) && (strings.Count(v, "-") > 1 || gemPlatformPart.MatchString(v))
 }
 
 // withoutLocalLabel drops the local label of a PyPI version, such as +cu118, unless

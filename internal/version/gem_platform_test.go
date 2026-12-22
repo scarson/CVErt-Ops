@@ -68,6 +68,7 @@ func TestCompare_GemPreReleasesKeepTheirOrder(t *testing.T) {
 		{"1.0.0-rc1-x86_64-linux", "1.0.0", -1},
 		{"1.0.0-beta.1-arm64-darwin-23", "1.0.0-beta.1", 0},
 		{"1.0.0-preview-java", "1.0.0", -1},
+		{"1.0.0-beta-2", "1.0.0-beta-1", 1},
 		{"1.0.0-javascript", "1.0.0", -1}, // begins like a platform and is none
 		{"1.0.0-prelinux", "1.0.0", -1},
 	} {
@@ -77,8 +78,8 @@ func TestCompare_GemPreReleasesKeepTheirOrder(t *testing.T) {
 	}
 }
 
-// TestCheck_UnreadableGemPlatform: a suffix that names a processor or an operating system
-// and is not a platform read here is not a pre-release either. Reading it as one would put
+// TestCheck_UnreadableGemPlatform: a suffix of several parts, or one that names a processor
+// or an operating system, and that is not read here is not a pre-release either. Reading it as one would put
 // it below the release, and dropping it could drop a pre-release name.
 func TestCheck_UnreadableGemPlatform(t *testing.T) {
 	t.Parallel()
@@ -87,6 +88,7 @@ func TestCheck_UnreadableGemPlatform(t *testing.T) {
 		"arm64-android", "x86-netbsd", "aarch64-mingwarm64-ucrt", "x86", "rc1-arm64-android", // an operating system not known here
 		"snapshot-java", // not known to be a processor or a pre-release
 		"x86_64-plan9", "my_cpu-linux",
+		"armhf-netbsd-9", "hppa-wasip1", "arm64e-mingwarm64-ucrt", // neither half known here
 	}
 	for _, suffix := range suffixes {
 		v := "1.15.6-" + suffix

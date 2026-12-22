@@ -350,31 +350,29 @@ arg 23: ["PyPI"]
         SELECT 1 FROM cve_affected_packages cap
         WHERE cap.cve_id = cves.cve_id
           AND (CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(cap.package_name), '[-_.]+', '-', 'g') ELSE lower(cap.package_name) END IN (
-              SELECT item.name FROM (
-                      SELECT live.ecosystem, folding.separators_collapsed,
-                             CASE WHEN folding.separators_collapsed THEN regexp_replace(lower(live.package_name), '[-_.]+', '-', 'g') ELSE lower(live.package_name) END AS name
-                      FROM (SELECT lower(wi.ecosystem) AS ecosystem, wi.package_name FROM watchlist_items wi
+              SELECT CASE WHEN item.separators_collapsed THEN regexp_replace(lower(item.package_name), '[-_.]+', '-', 'g') ELSE lower(item.package_name) END
+                  FROM (
+                      SELECT lower(wi.ecosystem) AS ecosystem, wi.package_name,
+                             unnest(CASE WHEN lower(wi.ecosystem) = lower('PyPI') THEN '{true,false}'::boolean[] ELSE '{false}'::boolean[] END) AS separators_collapsed
+                      FROM watchlist_items wi
                   WHERE wi.watchlist_id = ANY(?)
                     AND wi.org_id       = ?
                     AND wi.item_type    = 'package'
-                    AND wi.deleted_at IS NULL) live
-                      JOIN (VALUES (true), (false)) AS folding(separators_collapsed)
-                        ON NOT folding.separators_collapsed OR live.ecosystem = lower('PyPI')
+                    AND wi.deleted_at IS NULL
                   ) item
           ))::int = 1
           AND EXISTS (
               SELECT 1 FROM generate_series(1, 1 + length(cap.ecosystem) - length(replace(cap.ecosystem, ':', ''))) AS covering(parts)
               WHERE ((array_to_string((string_to_array(lower(cap.ecosystem), ':'))[1:covering.parts], ':'), cap.ecosystem = 'PyPI', CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(cap.package_name), '[-_.]+', '-', 'g') ELSE lower(cap.package_name) END) IN (
-                  SELECT item.ecosystem, item.separators_collapsed, item.name FROM (
-                      SELECT live.ecosystem, folding.separators_collapsed,
-                             CASE WHEN folding.separators_collapsed THEN regexp_replace(lower(live.package_name), '[-_.]+', '-', 'g') ELSE lower(live.package_name) END AS name
-                      FROM (SELECT lower(wi.ecosystem) AS ecosystem, wi.package_name FROM watchlist_items wi
+                  SELECT item.ecosystem, item.separators_collapsed, CASE WHEN item.separators_collapsed THEN regexp_replace(lower(item.package_name), '[-_.]+', '-', 'g') ELSE lower(item.package_name) END
+                  FROM (
+                      SELECT lower(wi.ecosystem) AS ecosystem, wi.package_name,
+                             unnest(CASE WHEN lower(wi.ecosystem) = lower('PyPI') THEN '{true,false}'::boolean[] ELSE '{false}'::boolean[] END) AS separators_collapsed
+                      FROM watchlist_items wi
                   WHERE wi.watchlist_id = ANY(?)
                     AND wi.org_id       = ?
                     AND wi.item_type    = 'package'
-                    AND wi.deleted_at IS NULL) live
-                      JOIN (VALUES (true), (false)) AS folding(separators_collapsed)
-                        ON NOT folding.separators_collapsed OR live.ecosystem = lower('PyPI')
+                    AND wi.deleted_at IS NULL
                   ) item
               ))::int = 1
           )
@@ -466,16 +464,15 @@ arg 21: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22
           AND EXISTS (
               SELECT 1 FROM generate_series(1, 1 + length(cap.ecosystem) - length(replace(cap.ecosystem, ':', ''))) AS covering(parts)
               WHERE ((array_to_string((string_to_array(lower(cap.ecosystem), ':'))[1:covering.parts], ':'), cap.ecosystem = 'PyPI', CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(cap.package_name), '[-_.]+', '-', 'g') ELSE lower(cap.package_name) END) IN (
-                  SELECT item.ecosystem, item.separators_collapsed, item.name FROM (
-                      SELECT live.ecosystem, folding.separators_collapsed,
-                             CASE WHEN folding.separators_collapsed THEN regexp_replace(lower(live.package_name), '[-_.]+', '-', 'g') ELSE lower(live.package_name) END AS name
-                      FROM (SELECT lower(wi.ecosystem) AS ecosystem, wi.package_name FROM watchlist_items wi
+                  SELECT item.ecosystem, item.separators_collapsed, CASE WHEN item.separators_collapsed THEN regexp_replace(lower(item.package_name), '[-_.]+', '-', 'g') ELSE lower(item.package_name) END
+                  FROM (
+                      SELECT lower(wi.ecosystem) AS ecosystem, wi.package_name,
+                             unnest(CASE WHEN lower(wi.ecosystem) = lower('PyPI') THEN '{true,false}'::boolean[] ELSE '{false}'::boolean[] END) AS separators_collapsed
+                      FROM watchlist_items wi
                   WHERE wi.watchlist_id = ANY(?)
                     AND wi.org_id       = ?
                     AND wi.item_type    = 'package'
-                    AND wi.deleted_at IS NULL) live
-                      JOIN (VALUES (true), (false)) AS folding(separators_collapsed)
-                        ON NOT folding.separators_collapsed OR live.ecosystem = lower('PyPI')
+                    AND wi.deleted_at IS NULL
                   ) item
               ))::int = 1
           )
@@ -640,31 +637,29 @@ arg 12: bool true
         SELECT 1 FROM cve_affected_packages cap
         WHERE cap.cve_id = cves.cve_id
           AND (CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(cap.package_name), '[-_.]+', '-', 'g') ELSE lower(cap.package_name) END IN (
-              SELECT item.name FROM (
-                      SELECT live.ecosystem, folding.separators_collapsed,
-                             CASE WHEN folding.separators_collapsed THEN regexp_replace(lower(live.package_name), '[-_.]+', '-', 'g') ELSE lower(live.package_name) END AS name
-                      FROM (SELECT lower(wi.ecosystem) AS ecosystem, wi.package_name FROM watchlist_items wi
+              SELECT CASE WHEN item.separators_collapsed THEN regexp_replace(lower(item.package_name), '[-_.]+', '-', 'g') ELSE lower(item.package_name) END
+                  FROM (
+                      SELECT lower(wi.ecosystem) AS ecosystem, wi.package_name,
+                             unnest(CASE WHEN lower(wi.ecosystem) = lower('PyPI') THEN '{true,false}'::boolean[] ELSE '{false}'::boolean[] END) AS separators_collapsed
+                      FROM watchlist_items wi
                   WHERE wi.watchlist_id = ANY(?)
                     AND wi.org_id       = ?
                     AND wi.item_type    = 'package'
-                    AND wi.deleted_at IS NULL) live
-                      JOIN (VALUES (true), (false)) AS folding(separators_collapsed)
-                        ON NOT folding.separators_collapsed OR live.ecosystem = lower('PyPI')
+                    AND wi.deleted_at IS NULL
                   ) item
           ))::int = 1
           AND EXISTS (
               SELECT 1 FROM generate_series(1, 1 + length(cap.ecosystem) - length(replace(cap.ecosystem, ':', ''))) AS covering(parts)
               WHERE ((array_to_string((string_to_array(lower(cap.ecosystem), ':'))[1:covering.parts], ':'), cap.ecosystem = 'PyPI', CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(cap.package_name), '[-_.]+', '-', 'g') ELSE lower(cap.package_name) END) IN (
-                  SELECT item.ecosystem, item.separators_collapsed, item.name FROM (
-                      SELECT live.ecosystem, folding.separators_collapsed,
-                             CASE WHEN folding.separators_collapsed THEN regexp_replace(lower(live.package_name), '[-_.]+', '-', 'g') ELSE lower(live.package_name) END AS name
-                      FROM (SELECT lower(wi.ecosystem) AS ecosystem, wi.package_name FROM watchlist_items wi
+                  SELECT item.ecosystem, item.separators_collapsed, CASE WHEN item.separators_collapsed THEN regexp_replace(lower(item.package_name), '[-_.]+', '-', 'g') ELSE lower(item.package_name) END
+                  FROM (
+                      SELECT lower(wi.ecosystem) AS ecosystem, wi.package_name,
+                             unnest(CASE WHEN lower(wi.ecosystem) = lower('PyPI') THEN '{true,false}'::boolean[] ELSE '{false}'::boolean[] END) AS separators_collapsed
+                      FROM watchlist_items wi
                   WHERE wi.watchlist_id = ANY(?)
                     AND wi.org_id       = ?
                     AND wi.item_type    = 'package'
-                    AND wi.deleted_at IS NULL) live
-                      JOIN (VALUES (true), (false)) AS folding(separators_collapsed)
-                        ON NOT folding.separators_collapsed OR live.ecosystem = lower('PyPI')
+                    AND wi.deleted_at IS NULL
                   ) item
               ))::int = 1
           )
@@ -762,16 +757,15 @@ arg 23: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22
           AND EXISTS (
               SELECT 1 FROM generate_series(1, 1 + length(cap.ecosystem) - length(replace(cap.ecosystem, ':', ''))) AS covering(parts)
               WHERE ((array_to_string((string_to_array(lower(cap.ecosystem), ':'))[1:covering.parts], ':'), cap.ecosystem = 'PyPI', CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(cap.package_name), '[-_.]+', '-', 'g') ELSE lower(cap.package_name) END) IN (
-                  SELECT item.ecosystem, item.separators_collapsed, item.name FROM (
-                      SELECT live.ecosystem, folding.separators_collapsed,
-                             CASE WHEN folding.separators_collapsed THEN regexp_replace(lower(live.package_name), '[-_.]+', '-', 'g') ELSE lower(live.package_name) END AS name
-                      FROM (SELECT lower(wi.ecosystem) AS ecosystem, wi.package_name FROM watchlist_items wi
+                  SELECT item.ecosystem, item.separators_collapsed, CASE WHEN item.separators_collapsed THEN regexp_replace(lower(item.package_name), '[-_.]+', '-', 'g') ELSE lower(item.package_name) END
+                  FROM (
+                      SELECT lower(wi.ecosystem) AS ecosystem, wi.package_name,
+                             unnest(CASE WHEN lower(wi.ecosystem) = lower('PyPI') THEN '{true,false}'::boolean[] ELSE '{false}'::boolean[] END) AS separators_collapsed
+                      FROM watchlist_items wi
                   WHERE wi.watchlist_id = ANY(?)
                     AND wi.org_id       = ?
                     AND wi.item_type    = 'package'
-                    AND wi.deleted_at IS NULL) live
-                      JOIN (VALUES (true), (false)) AS folding(separators_collapsed)
-                        ON NOT folding.separators_collapsed OR live.ecosystem = lower('PyPI')
+                    AND wi.deleted_at IS NULL
                   ) item
               ))::int = 1
           )

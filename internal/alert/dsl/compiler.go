@@ -282,7 +282,7 @@ func watchlistsPackageMatchSQL(pkg string) string {
               SELECT 1 FROM generate_series(1, 1 + length(` + eco + `) - length(replace(` + eco + `, ':', ''))) AS covering(parts)
               WHERE ((array_to_string((string_to_array(lower(` + eco + `), ':'))[1:covering.parts], ':'), ` +
 		ecosystem.CollapsesSeparatorsSQL(eco) + `, ` + ecosystem.FoldedNameSQL(eco, pkg+".package_name") + `) IN (
-                  SELECT item.ecosystem, item.separators_collapsed, item.name ` + foldedPackageItemsSQL() + `
+                  ` + foldedPackageItemsSQL("item.ecosystem, item.separators_collapsed, ") + `
               ))::int = 1
           )`
 }
@@ -294,24 +294,27 @@ func watchlistsPackageMatchSQL(pkg string) string {
 // Over the whole corpus it leaves few packages whose ecosystem has to be taken apart.
 func watchlistsPackageNameSQL(pkg string) string {
 	return `(` + ecosystem.FoldedNameSQL(pkg+".ecosystem", pkg+".package_name") + ` IN (
-              SELECT item.name ` + foldedPackageItemsSQL() + `
+              ` + foldedPackageItemsSQL("") + `
           ))::int = 1`
 }
 
-// foldedPackageItemsSQL reads the live package items of a set of watchlists as rows aliased
-// item: the ecosystem in lower case, and the name folded as ecosystem.FoldedNameSQL folds
-// that of a stored package. separators_collapsed says by which rule, which the stored
-// ecosystem decides (ecosystem.CollapsesSeparatorsSQL). Only an item of PyPI can cover a
-// package whose separators are collapsed, so only such an item has a row for each rule. Its
-// placeholders are liveItemsSQL's.
-func foldedPackageItemsSQL() string {
-	return `FROM (
-                      SELECT live.ecosystem, folding.separators_collapsed,
-                             CASE WHEN folding.separators_collapsed THEN ` + ecosystem.FoldedValueSQL("PyPI", "live.package_name") +
-		` ELSE ` + ecosystem.FoldedValueSQL("", "live.package_name") + ` END AS name
-                      FROM (SELECT lower(wi.ecosystem) AS ecosystem, wi.package_name ` + liveItemsSQL("package") + `) live
-                      JOIN (VALUES (true), (false)) AS folding(separators_collapsed)
-                        ON NOT folding.separators_collapsed OR live.ecosystem = lower('PyPI')
+// foldedPackageItemsSQL selects the names of the live package items of a set of watchlists,
+// folded as ecosystem.FoldedNameSQL folds the name of a stored package, after columns: other
+// columns of item, each followed by a comma. item.ecosystem is the item's ecosystem in lower
+// case. item.separators_collapsed says by which of the two rules the name is folded, which the
+// stored ecosystem decides (ecosystem.CollapsesSeparatorsSQL). Only an item of PyPI can cover
+// a package whose separators are collapsed, so only such an item gives a row for each rule.
+// Its placeholders are liveItemsSQL's.
+//
+// The rows for the rules come from unnest in the select list, because a join with them adds
+// about 0.1 ms of planning to every evaluation of a rule.
+func foldedPackageItemsSQL(columns string) string {
+	return `SELECT ` + columns + `CASE WHEN item.separators_collapsed THEN ` + ecosystem.FoldedValueSQL("PyPI", "item.package_name") +
+		` ELSE ` + ecosystem.FoldedValueSQL("", "item.package_name") + ` END
+                  FROM (
+                      SELECT lower(wi.ecosystem) AS ecosystem, wi.package_name,
+                             unnest(CASE WHEN lower(wi.ecosystem) = lower('PyPI') THEN '{true,false}'::boolean[] ELSE '{false}'::boolean[] END) AS separators_collapsed
+                      ` + liveItemsSQL("package") + `
                   ) item`
 }
 

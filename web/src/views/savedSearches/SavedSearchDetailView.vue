@@ -155,7 +155,14 @@ function onDeleted() {
 
         <section aria-labelledby="search-results-heading" class="space-y-3">
           <h2 id="search-results-heading" class="text-lg font-semibold">Results</h2>
-          <SavedSearchResults :key="search.id" :search-id="search.id" :can-edit="canEdit" @refused="onRefused" />
+          <!-- Loaded again after the results, so that the conditions above are not older than these. -->
+          <SavedSearchResults
+            :key="search.id"
+            :search-id="search.id"
+            :can-edit="canEdit"
+            @refused="onRefused"
+            @ran-again="refresh"
+          />
         </section>
       </div>
     </PageState>

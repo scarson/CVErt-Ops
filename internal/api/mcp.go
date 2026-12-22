@@ -145,7 +145,7 @@ func mcpWebBaseURL(cfg *config.Config) string {
 	if u, err := url.Parse(cfg.FrontendURL); err == nil && u.IsAbs() && u.Host != "" {
 		return strings.TrimSuffix(cfg.FrontendURL, "/")
 	}
-	return strings.TrimSuffix(cfg.ExternalURL, "/")
+	return cfg.ExternalURL
 }
 
 // mcpGuard refuses, on POST /api/v1/mcp while the endpoint is enabled, a request with an

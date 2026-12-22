@@ -8,7 +8,7 @@ import { useAuthStore } from '@/stores/auth'
 import { PROBLEM_ORG_SUSPENDED, PROBLEM_TIER_LIMIT } from '@/lib/api/problems'
 import { makeAlertRule, makeWatchlist, ok, problem } from '@/__tests__/fixtures'
 import { loseFocus } from '@/__tests__/dom'
-import { mountAt, signIn } from '@/__tests__/page'
+import { leaveForm, mountAt, signIn } from '@/__tests__/page'
 
 const api = vi.hoisted(() => {
   const method = () => vi.fn<(...args: any[]) => any>()
@@ -137,8 +137,7 @@ describe('AlertRuleEditView', () => {
       await openEdit({ name: 'First' })
       await get('rule-name').setValue('Typed')
       answers[RULE] = ok(makeAlertRule({ id: 'rule-002', name: 'Second', conditions: [VENDOR] }))
-      await router.push('/alert-rules/rule-002/edit')
-      await flushPromises()
+      await leaveForm(router, '/alert-rules/rule-002/edit')
       expect(get('rule-name').element.value).toBe('Second')
       expect(has('query-json')).toBe(true)
 
@@ -250,6 +249,11 @@ describe('AlertRuleEditView', () => {
         ['by the tier limit', () => problem(403, PROBLEM_TIER_LIMIT, 'alert rule limit reached for current tier'), 'alert rule limit reached for current tier'],
         ['by a suspended organization', () => problem(403, PROBLEM_ORG_SUSPENDED, 'organization is suspended'), 'organization is suspended'],
         ['by the role', () => problem(403, undefined, 'member role required'), 'member role required'],
+        [
+          'by a lost connection, after which the rule may be there',
+          () => problem(503, undefined, 'Could not reach the server. Check your connection and try again.'),
+          'No answer came back, so the rule may have been created all the same. Look for it in the list before you try again.',
+        ],
         ['with an unknown place', () => problem(422, undefined, 'validation failed', { errors: [{ location: 'body.other', message: 'odd' }] }), 'odd'],
       ])('%s keeps the draft and says why', async (_why, answer, text) => {
         await fill()
@@ -270,9 +274,9 @@ describe('AlertRuleEditView', () => {
 
       it('for a name in use shows it at the name', async () => {
         await fill()
-        posts[RULES] = problem(409, undefined, 'an alert rule with this name already exists')
+        posts[RULES] = problem(409, 'urn:cvert:error:alert_rule_name_taken', 'this name is in use')
         await submit()
-        expect(get('rule-name-error').text()).toBe('an alert rule with this name already exists')
+        expect(get('rule-name-error').text()).toBe('this name is in use')
         expect(has('form-error')).toBe(false)
         expect(document.activeElement).toBe(get('rule-name').element)
         expectDraftKept()
@@ -318,13 +322,25 @@ describe('AlertRuleEditView', () => {
       expect(document.activeElement).toBe(get('save-active').element)
     })
 
+    it('is saved once when Save is pressed again before the page has changed', async () => {
+      await fill()
+      posts[RULES] = created(201, { id: 'new-1' })
+      let proceed!: () => void
+      router.beforeEach(() => new Promise<void>((resolve) => (proceed = resolve)))
+      await submit()
+      expect(get('save-draft').element.matches(':disabled')).toBe(true)
+      await submit()
+      expect(sent('POST', RULES)).toHaveLength(1)
+      proceed()
+      await vi.waitFor(() => expect(path()).toBe('/alert-rules/new-1'))
+    })
+
     it('does not go to the rule when the page was left during the save', async () => {
       await fill()
       let answer!: (result: unknown) => void
       api.POST.mockImplementation(() => new Promise((resolve) => (answer = resolve)))
       await submit()
-      await router.push('/alert-rules')
-      await flushPromises()
+      await leaveForm(router, '/alert-rules')
       answer(created(201, { id: 'new-1' }))
       await flushPromises()
       expect(path()).toBe('/alert-rules')
@@ -422,13 +438,14 @@ describe('AlertRuleEditView', () => {
     })
 
     it.each([
-      ['an alert rule with this name already exists', 'rule-name-error', 'form-error'],
-      ['rule is currently activating; wait for scan to complete before changing DSL', 'form-error', 'rule-name-error'],
-    ])('shows the conflict "%s" at %s', async (detail, shown, absent) => {
+      ['urn:cvert:error:alert_rule_name_taken', 'rule-name-error', 'form-error'],
+      ['urn:cvert:error:alert_rule_activating', 'form-error', 'rule-name-error'],
+    ])('shows the conflict %s at %s', async (type, shown, absent) => {
+      const detail = `the detail of ${type}`
       await openEdit()
       await get('rule-name').setValue('Renamed')
       await get('condition-value').setValue('low')
-      api.PATCH.mockResolvedValue(problem(409, undefined, detail))
+      api.PATCH.mockResolvedValue(problem(409, type, detail))
       await submit()
       expect(get(shown).text()).toBe(detail)
       expect(has(absent)).toBe(false)
@@ -486,6 +503,20 @@ describe('AlertRuleEditView', () => {
       expect(saves()).toEqual([{ logic: 'and', conditions: [LOW] }])
     })
 
+    it('tells of changed conditions also when it read them before they were edited here', async () => {
+      await openEdit({ watchlist_ids: ['wl-1'] })
+      await get('watchlist-wl-1').setValue(false)
+      stored({ watchlist_ids: ['wl-1'], conditions: [VENDOR] })
+      api.PATCH.mockResolvedValue(problem(403, undefined, 'member role required'))
+      await submit()
+      expect(saves()).toEqual([{ watchlist_ids: [] }])
+
+      await get('condition-value').setValue('low')
+      await submit()
+      expect(saves()).toHaveLength(1)
+      expect(get('form-error').text()).toContain('The conditions of this rule were changed elsewhere')
+    })
+
     it('waits for a scan that was started', async () => {
       await openEdit()
       await get('condition-value').setValue('low')
@@ -520,8 +551,7 @@ describe('AlertRuleEditView', () => {
         p === RULE ? new Promise((resolve) => (answer = resolve)) : Promise.resolve(answers[p]),
       )
       await submit()
-      await router.push('/alert-rules')
-      await flushPromises()
+      await leaveForm(router, '/alert-rules')
       answer(answers[RULE])
       await flushPromises()
       expect(saves()).toEqual([])

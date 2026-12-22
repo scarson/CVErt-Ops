@@ -35,8 +35,10 @@ const addWatchlistItemDescription = `Add one item to one of the org's watchlists
 
 Inputs:
 - watchlist_id: the watchlist's ID (a UUID), as list_watchlists gives it.
-- exactly one of: cve_id (a CVE ID such as CVE-2024-3094, stored in upper case); ecosystem (an OSV ecosystem name, compared exactly, such as npm or Debian:13) with package_name (1 to 255 characters, stored exactly as given); or cpe (a CPE 2.3 prefix starting cpe:2.3:, at most 512 characters, stored in lower case).
+- exactly one of: cve_id (a CVE ID such as CVE-2024-3094, stored in upper case); ecosystem (an OSV ecosystem name, compared exactly, such as npm or Debian:13) with package_name (1 to 255 characters with no white space at either end, stored exactly as given); or cpe (a CPE 2.3 prefix starting cpe:2.3:, at most 512 characters with no white space at either end, stored in lower case).
 - package_name is the full name as the ecosystem writes it, any scope or group included: @types/node on npm, org.apache.logging.log4j:log4j-core on Maven, github.com/gin-gonic/gin on Go. An item matches an advisory by its ecosystem and this whole name: node on npm never matches advisories for @types/node.
+- An advisory names a source package on Debian, Ubuntu, Alpine and Alpaquita: give openssl there, because an item for its binary package libssl3 never matches.
+- cpe is a prefix, not a pattern: it matches a CVE that names a CPE starting with it. Letters match in either case, and * is not a wildcard. cpe:2.3:a:apache:http_server: covers every version of that product. A Red Hat release needs two items, cpe:2.3:o:redhat:enterprise_linux:9: and cpe:2.3:a:redhat:enterprise_linux:9:.
 
 Result:
 - already_present: false when the item was added; true when the watchlist already held exactly this item (the server's type urn:cvert:error:watchlist_item_exists), which is a success that added nothing.
@@ -194,6 +196,7 @@ var addRefusalReasons = map[watchlistitem.Reason]string{
 	watchlistitem.ReasonMissingField:     "is required",
 	watchlistitem.ReasonInvalidEcosystem: "is not an OSV ecosystem name, compared exactly, case included",
 	watchlistitem.ReasonInvalidText:      "must be valid UTF-8, not blank, without a NUL character, and within its length limit",
+	watchlistitem.ReasonSurroundingSpace: "must not start or end with white space",
 	watchlistitem.ReasonCPEPrefix:        "must start with cpe:2.3:",
 	watchlistitem.ReasonInvalidCVEID:     "is not a CVE ID such as CVE-2024-3094 of at most 32 characters",
 }

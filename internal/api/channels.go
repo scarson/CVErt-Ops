@@ -292,7 +292,7 @@ func (srv *Server) patchChannelHandler(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	if err != nil {
-		writeEditError(w, r, err, "update notification channel", "a channel with this name already exists")
+		writeEditError(w, r, err, "update notification channel", "", "a channel with this name already exists")
 		return
 	}
 	if updated == nil {

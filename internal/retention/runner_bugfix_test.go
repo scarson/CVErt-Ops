@@ -39,16 +39,15 @@ func TestRunnerRun_ReturnsCancelledContextError(t *testing.T) {
 	logs := &testutil.CapturedLog{}
 	runner := retention.NewRunner(db.Store, defaultConfig(), slog.New(slog.NewJSONHandler(
 		cancelWhenLogged{CapturedLog: logs, text: "retention cleanup started", cancel: cancel}, nil)))
-	err := runner.Run(ctx)
+	_, err := runner.Run(ctx, retention.Progress{})
 	if err == nil {
 		t.Fatal("expected error from cancelled context, got nil")
 	}
 	if err != context.Canceled {
 		t.Errorf("expected context.Canceled, got %v", err)
 	}
-	// Each global table stops at its first check, and Run returns before the
-	// tier-gated tables.
-	if got := loggedTables(t, logs, "WARN", "retention context cancelled"); !slices.Equal(got, globalTables) {
-		t.Errorf("context-cancelled warnings for tables %v, want %v", got, globalTables)
+	// The first table stops at its first check, and Run goes on to no other.
+	if got := loggedTables(t, logs, "WARN", "retention context cancelled"); !slices.Equal(got, []string{"cve_raw_payloads"}) {
+		t.Errorf("context-cancelled warnings for tables %v, want only the first table's", got)
 	}
 }

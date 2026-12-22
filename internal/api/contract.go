@@ -20,6 +20,8 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/validation"
+
+	"github.com/scarson/cvert-ops/internal/jsontype"
 )
 
 // responseJSONOptions encode API responses: nil slices and maps as [] and {},
@@ -70,11 +72,17 @@ func writeProblem(w http.ResponseWriter, status int, detail string) {
 // problems (problemWithoutValues), the details are written without their value,
 // so no response echoes request data.
 func writeProblemWithErrors(w http.ResponseWriter, status int, detail string, errs ...*huma.ErrorDetail) {
+	writeProblemTypedWithErrors(w, status, "", detail, errs...)
+}
+
+// writeProblemTypedWithErrors is writeProblemWithErrors with a problem type; "" leaves it out.
+func writeProblemTypedWithErrors(w http.ResponseWriter, status int, problemType, detail string, errs ...*huma.ErrorDetail) {
 	details := make([]*huma.ErrorDetail, len(errs))
 	for i, e := range errs {
 		details[i] = &huma.ErrorDetail{Message: e.Message, Location: e.Location}
 	}
 	writeEncoded(w, status, "application/problem+json", huma.ErrorModel{
+		Type:   problemType,
 		Title:  http.StatusText(status),
 		Status: status,
 		Detail: detail,
@@ -191,9 +199,22 @@ func writeBodyDecodeFailure(w http.ResponseWriter, err error) {
 		return
 	}
 	writeProblemWithErrors(w, http.StatusBadRequest, "invalid request body", &huma.ErrorDetail{
-		Message:  fmt.Sprintf("invalid JSON: %s", err.Error()),
+		Message:  "invalid JSON: " + decodeErrorText(err),
 		Location: "body",
 	})
+}
+
+// decodeErrorText says why a request body did not decode. A value of the wrong JSON type
+// is described in the API's own words, for the decoder's name Go types and vary.
+func decodeErrorText(err error) string {
+	semErr, ok := errors.AsType[*jsonv2.SemanticError](err)
+	switch {
+	case !ok:
+		return err.Error()
+	case semErr.JSONPointer == "":
+		return "the body " + jsontype.Mismatch(semErr)
+	}
+	return fmt.Sprintf("the value at %q %s", semErr.JSONPointer, jsontype.Mismatch(semErr))
 }
 
 // withoutSchemaLink returns body without its top-level "$schema" member. huma

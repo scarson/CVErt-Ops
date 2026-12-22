@@ -64,8 +64,8 @@ WHERE id = @id
 
 -- name: ContinueJob :execrows
 -- Returns the job to 'pending' with the payload its next run starts from and with all its
--- attempts. The row keeps its lock key throughout, so no second job can be enqueued
--- between two runs.
+-- attempts, to run again once the delay has passed. The row keeps its lock key throughout,
+-- so no second job can be enqueued between two runs.
 -- Affects no row unless the caller's claim still holds the job (see CompleteJob).
 UPDATE job_queue
 SET
@@ -73,7 +73,7 @@ SET
     payload    = @payload,
     attempts   = 0,
     last_error = NULL,
-    run_after  = now(),
+    run_after  = now() + (sqlc.arg(delay_seconds)::bigint * interval '1 second'),
     locked_by  = NULL,
     locked_at  = NULL
 WHERE id = @id

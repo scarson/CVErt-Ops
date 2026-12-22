@@ -305,6 +305,94 @@ func TestSavedSearch_UnknownQueryKeyRefused(t *testing.T) {
 	})
 }
 
+// TestSavedSearch_QueryErrorsAreLocated checks that create and PATCH answer an invalid
+// query with each error at the condition it is about, as alert rules do, so that a form
+// can show it there.
+func TestSavedSearch_QueryErrorsAreLocated(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newSavedSearchTestServer(t, db)
+
+	reg := doRegister(t, ctx, ts, "ss-located@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "ss-located@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec
+	token := cookieValue(loginResp, "access_token")
+	// Each case sends a create and a PATCH, more than the free tier's burst allows.
+	if _, err := db.DB().ExecContext(ctx,
+		`UPDATE organizations SET tier_overrides = '{"api_rate_limit": 100000}' WHERE id = $1`, reg.OrgID); err != nil {
+		t.Fatalf("raise rate limit: %v", err)
+	}
+	created := doCreateSavedSearch(t, ctx, ts, token, reg.OrgID, fmt.Sprintf(`{"name":"Target","query_json":%s}`, validDSLJSON))
+	defer created.Body.Close() //nolint:errcheck,gosec
+	var search struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(created.Body).Decode(&search); err != nil || created.StatusCode != http.StatusCreated {
+		t.Fatalf("create: got %d (decode error %v), want 201", created.StatusCode, err)
+	}
+
+	type located struct{ location, message string }
+	for _, tc := range []struct {
+		name, query string
+		want        []located
+	}{
+		{"two wrong conditions", `{"logic":"and","conditions":[
+			{"field":"severity","operator":"eq","value":"severe"},
+			{"field":"in_cisa_kev","operator":"eq","value":true},
+			{"field":"cve_id","operator":"eq","value":"CVE-2024-3094 "}]}`, []located{
+			{"body.query_json.conditions[0].severity", `value "severe" is not valid for "severity"; valid: [critical high medium low none]`},
+			{"body.query_json.conditions[2].cve_id", `value "CVE-2024-3094 " must not start or end with white space`},
+		}},
+		{"regex that nothing narrows", `{"logic":"and","conditions":[{"field":"description_primary","operator":"regex","value":"rce"}]}`, []located{
+			{"body.query_json.conditions", "a regex search needs a condition that narrows the CVEs it is checked on (severity eq or in; in_cisa_kev eq true; date_published or date_modified_source_max gt, gte or eq; affected.ecosystem or affected.cpe_product eq or in; any affected.package condition; fts_query)"},
+		}},
+		{"operator of the wrong type", `{"logic":"and","conditions":[{"field":"severity","operator":5,"value":"high"}]}`, []located{
+			{"body.query_json.conditions[0].operator", "dsl: conditions[0].operator must be a string, not a number"},
+		}},
+		{"condition that is no object", `{"logic":"and","conditions":[5]}`, []located{
+			{"body.query_json.conditions[0]", "dsl: conditions[0] must be an object, not a number"},
+		}},
+		{"logic of the wrong type", `{"logic":5,"conditions":[]}`, []located{
+			{"body.query_json", "invalid query_json: dsl: logic must be a string, not a number"},
+		}},
+		{"unknown logic", `{"logic":"nope","conditions":[{"field":"severity","operator":"eq","value":"high"}]}`, []located{
+			{"body.query_json", `invalid query_json: dsl: logic must be "and" or "or", got "nope"`},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for method, send := range map[string]func() *http.Response{
+				"create": func() *http.Response {
+					return doCreateSavedSearch(t, ctx, ts, token, reg.OrgID, `{"name":"Refused","query_json":`+tc.query+`}`)
+				},
+				"PATCH": func() *http.Response {
+					return doPatchSavedSearch(t, ctx, ts, token, reg.OrgID, search.ID, `{"query_json":`+tc.query+`}`)
+				},
+			} {
+				resp := send()
+				var problem huma.ErrorModel
+				err := json.NewDecoder(resp.Body).Decode(&problem)
+				resp.Body.Close() //nolint:errcheck,gosec
+				if err != nil || resp.StatusCode != http.StatusUnprocessableEntity {
+					t.Fatalf("%s: got %d (decode error %v), want 422", method, resp.StatusCode, err)
+				}
+				ok := len(problem.Errors) == len(tc.want)
+				for i := 0; ok && i < len(tc.want); i++ {
+					got, want := problem.Errors[i], tc.want[i]
+					ok = got.Location == want.location && got.Message == want.message
+				}
+				if !ok {
+					var got []huma.ErrorDetail
+					for _, e := range problem.Errors {
+						got = append(got, *e)
+					}
+					t.Errorf("%s: errors = %+v, want %+v", method, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
 // TestSavedSearch_CreateValidation_NameLength tests that names exceeding 255 characters
 // are rejected with 422.
 func TestSavedSearch_CreateValidation_NameLength(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 // exportFeedState sets the gauges of a scheduled feed from its sync state, which is nil
 // when the feed has not run. The schedule's alert evaluation entries are not feeds and
 // have no gauges. A paused feed has no interval: it is not expected to succeed.
+// Its failures stay exported beside the paused gauge, which keeps them from alerting.
 func exportFeedState(gauges metrics.FeedStateGauges, entry FeedScheduleEntry, state *store.FeedSyncState) {
 	if !IsKnownFeed(entry.FeedName) {
 		return
@@ -21,8 +22,10 @@ func exportFeedState(gauges metrics.FeedStateGauges, entry FeedScheduleEntry, st
 		}
 	}
 	if state != nil && state.PausedAt != nil {
+		gauges.Paused.WithLabelValues(entry.FeedName).Set(1)
 		gauges.Interval.DeleteLabelValues(entry.FeedName)
 		return
 	}
+	gauges.Paused.WithLabelValues(entry.FeedName).Set(0)
 	gauges.Interval.WithLabelValues(entry.FeedName).Set(entry.Interval.Seconds())
 }

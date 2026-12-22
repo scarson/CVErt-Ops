@@ -10,6 +10,7 @@ import {
   type RouteRecordRaw,
   type Router,
 } from 'vue-router'
+import { unsavedChangesGuard } from '@/composables/useUnsavedChanges'
 import { redirectFrom, takeRememberedRedirect } from '@/lib/signInRedirect'
 import { orgAreas } from '@/router/areas'
 import { useAuthStore } from '@/stores/auth'
@@ -233,7 +234,10 @@ export async function handlePasswordChangeRequired(target: Router) {
 }
 
 // Exported for test access.
-export const titleGuard: NavigationHookAfter = (to, from) => {
+export const titleGuard: NavigationHookAfter = (to, from, failure) => {
+  // A navigation that did not happen, such as one the user took back to keep their changes.
+  if (failure) return
+
   const title = typeof to.meta.title === 'string'
     ? to.meta.title
     : typeof to.name === 'string'
@@ -260,6 +264,8 @@ const router = createRouter({
 })
 
 router.beforeEach(authGuard)
+// After the auth guard, which can end the session, and with it what the user could still save.
+router.beforeEach(unsavedChangesGuard)
 router.afterEach(titleGuard)
 
 export default router

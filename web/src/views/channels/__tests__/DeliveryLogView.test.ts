@@ -8,7 +8,11 @@ import type { components } from '@/lib/api/schema'
 import { loseFocus } from '@/__tests__/dom'
 import { makeChannel, makeDelivery, makeEmailChannel, ok, problem } from '@/__tests__/fixtures'
 import { PROBLEM_ORG_SUSPENDED, PROBLEM_RATE_LIMITED } from '@/lib/api/problems'
-import { mountAt, signIn } from './page'
+import { mountAt, signIn } from '@/__tests__/page'
+// Imported here so that loading them does not count against the first test's time.
+import '@/views/channels/ChannelDetailView.vue'
+import '@/views/channels/ChannelListView.vue'
+import '@/views/channels/DeliveryLogView.vue'
 
 type DeliveryEntry = components['schemas']['DeliveryEntry']
 

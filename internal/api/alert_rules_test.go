@@ -369,7 +369,7 @@ func TestAlertRule_PatchInvalidDSL(t *testing.T) {
 // refuse the same conditions with the same error list (testing-pitfalls §4): an
 // "and" rule whose correlated ecosystem conditions no ecosystem satisfies together,
 // a rule naming more than 50 products, an "and" rule of more than 10 set
-// conditions, and a malformed product value.
+// conditions, a malformed product value, and a package name with a space after it.
 func TestAlertRule_ValidationErrorsSameOnCreateAndPatch(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -454,6 +454,15 @@ func TestAlertRule_ValidationErrorsSameOnCreateAndPatch(t *testing.T) {
 			want: []problemError{{
 				Message:  "value must be printable ASCII with no spaces, as a CPE 2.3 name is",
 				Location: "body.conditions[0].affected.cpe_product",
+			}},
+		},
+		{
+			name:       "space after a package name",
+			logic:      "and",
+			conditions: `[{"field": "severity", "operator": "eq", "value": "high"}, {"field": "affected.package", "operator": "eq", "value": "lodash "}]`,
+			want: []problemError{{
+				Message:  `value "lodash " must not start or end with white space`,
+				Location: "body.conditions[1].affected.package",
 			}},
 		},
 		{
@@ -1928,16 +1937,18 @@ func TestAlertRule_WrongTypedConditionMemberIsRuleLevel(t *testing.T) {
 	var result struct {
 		Valid  bool `json:"valid"`
 		Errors []struct {
-			Index int    `json:"index"`
-			Field string `json:"field"`
+			Index   int    `json:"index"`
+			Field   string `json:"field"`
+			Message string `json:"message"`
 		} `json:"errors"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		t.Fatalf("decode validate: %v", err)
 	}
+	const message = "dsl: conditions[1].operator must be a string, not a number"
 	if resp.StatusCode != http.StatusOK || result.Valid || len(result.Errors) != 1 ||
-		result.Errors[0].Index != -1 || result.Errors[0].Field != "" {
-		t.Errorf("validate: got %d %+v, want 200, invalid, one error at index -1 with no field", resp.StatusCode, result)
+		result.Errors[0].Index != -1 || result.Errors[0].Field != "" || result.Errors[0].Message != message {
+		t.Errorf("validate: got %d %+v, want 200, invalid, one error at index -1 with no field, %q", resp.StatusCode, result, message)
 	}
 
 	createResp := doCreateAlertRule(t, ctx, ts, token, aliceReg.OrgID, `{"name":"Typed","logic":"and","conditions":`+conditions+`}`)
@@ -2559,6 +2570,64 @@ func TestCreateAlertRule_DuplicateName(t *testing.T) {
 	}
 	if !strings.Contains(problem.Detail, "already exists") {
 		t.Errorf("detail = %q, want substring 'already exists'", problem.Detail)
+	}
+}
+
+// TestAlertRule_ConflictProblemTypes checks that a client can tell the two conflicts of an
+// alert rule apart by their problem type: a name in use, on create and PATCH, and a change
+// of the query while the rule is activating.
+func TestAlertRule_ConflictProblemTypes(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	token := cookieValue(loginResp, "access_token")
+
+	const conditions = `"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"critical"}]`
+	created := map[string]string{} // rule IDs by name; both rules are activating
+	for _, name := range []string{"First", "Second"} {
+		resp := doCreateAlertRule(t, ctx, ts, token, aliceReg.OrgID, `{"name":"`+name+`","enabled":true,`+conditions+`}`)
+		var rule struct {
+			ID string `json:"id"`
+		}
+		err := json.NewDecoder(resp.Body).Decode(&rule)
+		resp.Body.Close() //nolint:errcheck,gosec // G104
+		if err != nil || resp.StatusCode != http.StatusAccepted {
+			t.Fatalf("create %s: got %d (decode error %v), want 202", name, resp.StatusCode, err)
+		}
+		created[name] = rule.ID
+	}
+
+	for _, tc := range []struct {
+		name, wantType string
+		send           func() *http.Response
+	}{
+		{"create with a name in use", "urn:cvert:error:alert_rule_name_taken",
+			func() *http.Response {
+				return doCreateAlertRule(t, ctx, ts, token, aliceReg.OrgID, `{"name":"First",`+conditions+`}`)
+			}},
+		{"PATCH to a name in use", "urn:cvert:error:alert_rule_name_taken",
+			func() *http.Response {
+				return doPatchAlertRule(t, ctx, ts, token, aliceReg.OrgID, created["Second"], `{"name":"First"}`)
+			}},
+		{"PATCH of the query while activating", "urn:cvert:error:alert_rule_activating",
+			func() *http.Response {
+				return doPatchAlertRule(t, ctx, ts, token, aliceReg.OrgID, created["Second"], `{`+conditions+`}`)
+			}},
+	} {
+		var problem struct {
+			Type string `json:"type"`
+		}
+		resp := tc.send()
+		err := json.NewDecoder(resp.Body).Decode(&problem)
+		resp.Body.Close() //nolint:errcheck,gosec // G104
+		if err != nil || resp.StatusCode != http.StatusConflict || problem.Type != tc.wantType {
+			t.Errorf("%s: got %d with type %q (decode error %v), want 409 with %q", tc.name, resp.StatusCode, problem.Type, err, tc.wantType)
+		}
 	}
 }
 

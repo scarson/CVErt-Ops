@@ -5,7 +5,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import type { Router } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
-import type { RuleStatus } from '@/lib/alertRules/status'
+import { isRunning, type RuleStatus } from '@/lib/alertRules/status'
 import { PROBLEM_ORG_SUSPENDED } from '@/lib/api/problems'
 import {
   makeAlertEvent,
@@ -182,6 +182,12 @@ describe('AlertRuleDetailView', () => {
       expect(wrapper.text()).toContain('This rule notifies nobody until you add a channel.')
       expect(wrapper.text()).toContain('CVE-2024-12345')
     })
+
+    it('do not tell a viewer to add a channel', async () => {
+      answers['/orgs/{org_id}/alert-rules/{id}/channels'] = ok({ items: [] })
+      await openPage({ role: 'viewer' })
+      expect(get('no-channels-bound').text()).toBe('This rule has no channels, so it notifies nobody.')
+    })
   })
 
   // The free tier gives an organization 60 requests a minute and 10 at once, for all its users.
@@ -340,6 +346,64 @@ describe('AlertRuleDetailView', () => {
       api.PATCH.mockRejectedValue(new Error('x'))
       await press('confirm-action')
       expect(findTestId('confirm-error')!.textContent).toContain('Could not disable the rule. Please try again.')
+    })
+  })
+
+  describe('a lost answer', () => {
+    const lost: [string, () => Promise<unknown>][] = [
+      ['a lost connection', () => Promise.resolve(problem(503, undefined, 'Could not reach the server. Try again.'))],
+      ['a broken answer', () => Promise.reject(new Error('x'))],
+    ]
+
+    async function change(status: RuleStatus, answer: () => Promise<unknown>, latest: RuleStatus) {
+      setRule({ status })
+      await openPage()
+      api.PATCH.mockImplementation(answer)
+      setRule({ status: latest })
+      await press('toggle-rule')
+      if (isRunning(status)) await press('confirm-action')
+    }
+
+    it.each(lost)('to activate shows the scan when the rule turns out to run: %s', async (_what, answer) => {
+      await change('draft', answer, 'activating')
+      expect(wrapper.get('[role="status"]').text()).toContain('Scanning existing CVEs')
+      expect(get('toggle-rule').text()).toBe('Disable')
+      expect(has('action-error')).toBe(false)
+    })
+
+    it.each(lost)('to disable closes the question when the rule turns out to be disabled: %s', async (_what, answer) => {
+      await change('active', answer, 'disabled')
+      expect(findTestId('confirm-action')).toBeNull()
+      expect(get('toggle-rule').text()).toBe('Activate')
+    })
+
+    it.each<[RuleStatus, string]>([
+      ['disabled', 'action-error'],
+      ['active', 'confirm-error'],
+    ])('is shown when the rule is still %s', async (status, error) => {
+      await change(status, lost[0]![1], status)
+      expect(findTestId(error)!.textContent!.trim()).toBe('Could not reach the server. Try again.')
+      expect(ruleRequests()).toHaveLength(2)
+    })
+
+    it('is shown when the rule cannot be loaded again either', async () => {
+      setRule({ status: 'draft' })
+      await openPage()
+      api.PATCH.mockImplementation(lost[0]![1])
+      answers[RULE] = problem(503, undefined, 'Could not reach the server. Try again.')
+      await press('toggle-rule')
+      expect(get('action-error').text()).toBe('Could not reach the server. Try again.')
+      expect(get('toggle-rule').text()).toBe('Activate')
+    })
+
+    it('says only that the rule is gone when it is', async () => {
+      setRule({ status: 'draft' })
+      await openPage()
+      api.PATCH.mockImplementation(lost[0]![1])
+      answers[RULE] = problem(404, undefined, 'not found')
+      await press('toggle-rule')
+      expect(wrapper.text()).toContain('Not found')
+      expect(has('action-error')).toBe(false)
     })
   })
 

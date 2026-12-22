@@ -752,8 +752,11 @@ func TestFeedCheck_JudgesEachFeedByItsSchedule(t *testing.T) {
 				t.Fatalf("pause: %v", err)
 			}
 		}, StatusPass, "ghsa"},
-		"recent but failing": {func(t *testing.T, db *testutil.TestDB) {
-			setFeedState(t, db, "msrc", time.Hour, 10)
+		"five failures in a row": {func(t *testing.T, db *testutil.TestDB) {
+			setFeedState(t, db, "msrc", time.Hour, 5)
+		}, StatusPass, ""},
+		"six failures in a row": {func(t *testing.T, db *testutil.TestDB) {
+			setFeedState(t, db, "msrc", time.Hour, 6)
 		}, StatusWarn, "msrc"},
 		"alert evaluation cursor is not a feed": {func(t *testing.T, db *testutil.TestDB) {
 			setFeedState(t, db, "alert:batch", 30*24*time.Hour, 0)
@@ -778,6 +781,52 @@ func TestFeedCheck_JudgesEachFeedByItsSchedule(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestFeedCheck_PausedFailingFeed covers a feed someone paused because it kept failing: it
+// is no problem to report, and the message still tells how often it had failed.
+func TestFeedCheck_PausedFailingFeed(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	for _, f := range ingest.KnownFeeds {
+		setFeedState(t, db, f, time.Hour, 0)
+	}
+	setFeedState(t, db, "ghsa", time.Hour, 12)
+	if err := db.PauseFeed(t.Context(), "ghsa"); err != nil {
+		t.Fatalf("pause: %v", err)
+	}
+	for _, schedulerOff := range []bool{false, true} {
+		cfg := StandardChecksConfig{DB: db.AppStore.Pool(), FeedSchedulerOff: schedulerOff}
+		status, msg := runStandardCheck(t, cfg, "feed_schedule")
+		if status != StatusPass || !strings.HasSuffix(msg, "; paused: ghsa (12 consecutive failures)") {
+			t.Errorf("scheduler off %v: status = %q, message = %q, want a pass that names the paused feed and its failures",
+				schedulerOff, status, msg)
+		}
+	}
+}
+
+// TestFeedCheck_FeedNoLongerConfigured covers the state a configured feed leaves behind when
+// its file or preset is gone: nobody can run, pause or repair the feed, so its failures are
+// no problem to report. The message names it, because a file that no longer loads looks the
+// same as one removed on purpose.
+func TestFeedCheck_FeedNoLongerConfigured(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	for _, f := range append(slices.Clone(ingest.KnownFeeds), "alert:batch") {
+		setFeedState(t, db, f, time.Hour, 0)
+	}
+	setFeedState(t, db, "gone-failing", 30*24*time.Hour, 9)
+	setFeedState(t, db, "gone-paused", 30*24*time.Hour, 0)
+	if err := db.PauseFeed(t.Context(), "gone-paused"); err != nil {
+		t.Fatalf("pause: %v", err)
+	}
+	for _, schedulerOff := range []bool{false, true} {
+		cfg := StandardChecksConfig{DB: db.AppStore.Pool(), FeedSchedulerOff: schedulerOff}
+		status, msg := runStandardCheck(t, cfg, "feed_schedule")
+		if status != StatusPass || !strings.HasSuffix(msg, "; not configured: gone-failing (9 consecutive failures), gone-paused") {
+			t.Errorf("scheduler off %v: status = %q, message = %q, want a pass that names the two feeds", schedulerOff, status, msg)
+		}
 	}
 }
 

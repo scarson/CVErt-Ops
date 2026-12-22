@@ -26,6 +26,7 @@ Values:
 - in, not_in, contains_any and contains_all take a JSON array of strings. Every other operator takes one value of the field's type: a number for a number field, an RFC 3339 string such as "2024-01-01T00:00:00Z" for a datetime field, true or false for a boolean field, a string otherwise.
 - A boolean field takes only eq.
 - A field marked nullable can lack a value on a CVE. Every operator that takes one value refuses null as that value. Give in, not_in, contains_any and contains_all an array, never null.
+- A value of eq, neq, in, not_in, contains_any or contains_all must not start or end with white space. contains, starts_with, ends_with, regex and matches keep the spaces of their value.
 - affected.ecosystem takes the listed base names, compared exactly (case included), and for a base that takes one, a release suffix after a colon, such as Debian:13 or Ubuntu:26.04:LTS.
 - affected.package in and affected.cpe_product in need a non-empty list. (This does not make every empty array or null a refusal elsewhere.)
 - affected.package eq and in are exact matches: every name, each member of an in list included, must not be blank, and names are compared folded for the row's ecosystem (lower case, and for PyPI with runs of "-", "_" and "." treated as one separator).

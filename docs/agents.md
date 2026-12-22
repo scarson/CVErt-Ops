@@ -255,9 +255,15 @@ Fields by item type:
 | `cpe` | `cpe_normalized` | none | starts with `cpe:2.3:`, at most 512 characters; stored in lower case |
 | `cve` | `cve_id` | none | a CVE identifier such as `CVE-2024-3094`, at most 32 characters; stored in upper case |
 
-A field of another item type is refused with 422 at that field (for example `body.package_name` on a `cve` item, or `body.items[2].package_name` in a replace). A field sent as JSON null counts as absent. No text field may hold a NUL character.
+A field of another item type is refused with 422 at that field (for example `body.package_name` on a `cve` item, or `body.items[2].package_name` in a replace). A field sent as JSON null counts as absent. No text field may hold a NUL character, or start or end with white space.
 
 Give `package_name` as the full name the ecosystem writes, with any scope or group in it: `@types/node` on npm, `org.apache.logging.log4j:log4j-core` on Maven, `github.com/gin-gonic/gin` on Go. A package item matches an advisory by its ecosystem and `package_name` alone. `namespace` is stored but not used for matching, so do not send it: an item with `package_name` `node` and `namespace` `@types` matches advisories for the package `node`, and never those for `@types/node`.
+
+An advisory names a source package on Debian, Ubuntu, Alpine and Alpaquita, so give that name as `package_name` there. An item with the name of a binary package built from it, such as `libssl3` from `openssl`, is accepted and never matches when the two names differ. On Debian and Ubuntu, `dpkg-query -W -f='${source:Package}\n' libssl3` prints the source package of an installed binary package.
+
+A CPE item is a prefix, not a pattern. It matches a CVE when a CPE the CVE names starts with `cpe_normalized`; that can be the CPE of a platform the affected product runs on. Letters match in either case. Every other character stands for itself, so `*` is not a wildcard: `cpe:2.3:a:apache:http_server:` covers every version of the product, while `cpe:2.3:a:apache:http_server:*` covers only a CPE whose version is `*`. End a product's item with the colon, or it also covers products whose names start the same way.
+
+A Red Hat release has a CPE too: `cpe:2.3:o:redhat:enterprise_linux:9:` matches a CVE when Red Hat lists a fix for that release, or gives its state as "Affected", "Will not fix", "Fix deferred" or "Out of support scope". Red Hat names some content of the same release with `a` in place of `o`: add an item for each. From release 10 on, Red Hat gives a fix the minor release (`enterprise_linux:10.1`) and a state the major one (`enterprise_linux:10`): leave out the last colon, `cpe:2.3:o:redhat:enterprise_linux:10`, to cover both. Microsoft's advisories give no CPE, so an item matches a Microsoft product only through the CPEs of NVD or the CVE record.
 
 The check accepts package names of up to 512 characters, but a watchlist package item accepts at most 255. A longer name can be checked but not watched.
 

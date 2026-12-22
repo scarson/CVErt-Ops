@@ -121,7 +121,7 @@ func (srv *Server) nlSearchHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	answer, ok := srv.answerAIRequest(w, r, req, check, func(ctx context.Context) (aiAnswer, error) {
 		result, err := srv.llm.GenerateStructuredQuery(ctx, query)
-		return aiAnswer{response: result.QueryJSON, inputTokens: result.InputTokens, outputTokens: result.OutputTokens}, err
+		return aiAnswer{response: trimQueryValues(result.QueryJSON), inputTokens: result.InputTokens, outputTokens: result.OutputTokens}, err
 	})
 	if !ok {
 		return
@@ -480,7 +480,7 @@ func compileQueryAnswer(response json.RawMessage) (*dsl.CompiledRule, error) {
 	if err != nil {
 		return nil, &invalidAnswerError{errorType: "dsl_parse", detail: "AI returned invalid query structure"}
 	}
-	if valErrs, _, _ := dsl.Validate(rule, false); hasBlockingErrors(valErrs) {
+	if hasBlockingErrors(dsl.ValidateSearch(rule)) {
 		return nil, &invalidAnswerError{errorType: "dsl_validate", detail: "AI returned invalid query"}
 	}
 	compiled, err := dsl.Compile(rule, uuid.Nil, 0, uuid.Nil, nil)
@@ -488,6 +488,25 @@ func compileQueryAnswer(response json.RawMessage) (*dsl.CompiledRule, error) {
 		return nil, &invalidAnswerError{errorType: "dsl_compile", detail: "AI returned invalid query"}
 	}
 	return compiled, nil
+}
+
+// trimQueryValues returns a generated query without white space around the values it compares
+// exactly: the user can only reword the question, not correct the query, and the same question
+// tends to give the same answer. A response that is no query is returned as it is.
+func trimQueryValues(response json.RawMessage) json.RawMessage {
+	rule, err := dsl.Parse(response)
+	if err != nil {
+		return response
+	}
+	trimmed, changed := dsl.TrimExactValues(rule)
+	if !changed {
+		return response
+	}
+	raw, err := json.Marshal(trimmed)
+	if err != nil {
+		return response
+	}
+	return raw
 }
 
 // checkSummaryAnswer returns errNoAnswer for a summarize response without text.

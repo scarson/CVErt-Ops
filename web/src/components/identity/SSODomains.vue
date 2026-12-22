@@ -9,6 +9,7 @@ import SettingsField from '@/components/identity/SettingsField.vue'
 import SettingsSection from '@/components/identity/SettingsSection.vue'
 import { Textarea } from '@/components/ui/textarea'
 import { useFormSave } from '@/composables/useFormSave'
+import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import client from '@/lib/api/client'
 
 const props = defineProps<{ orgId: string; domains: string[] }>()
@@ -34,6 +35,11 @@ const confirming = ref(false)
 
 // The server refuses a repeated domain as one that another organization has.
 const typedDomains = () => [...new Set(text.value.toLowerCase().split(/[\s,]+/).filter(Boolean))]
+
+useUnsavedChanges(() => {
+  const domains = typedDomains()
+  return domains.length !== props.domains.length || props.domains.some((domain) => !domains.includes(domain))
+})
 
 async function send(): Promise<boolean> {
   const params = { path: { org_id: props.orgId } }

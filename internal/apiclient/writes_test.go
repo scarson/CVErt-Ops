@@ -3,6 +3,7 @@
 package apiclient_test
 
 import (
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net/http"
@@ -166,6 +167,7 @@ func TestWriteOutcomeUnknown(t *testing.T) {
 		want bool
 	}{
 		{"a request with no complete answer", &apiclient.TransportError{Operation: op, Err: errors.New("reset")}, true},
+		{"a certificate refused before the request was sent", refusedCertificate(&x509.Certificate{}, x509.UnknownAuthorityError{}), false},
 		{"a success answer refused", &apiclient.DecodeError{Operation: op, Status: 201, Err: errors.New("bad")}, true},
 		{"a 500", &apiclient.Problem{Operation: op, Status: 500}, true},
 		{"a 502", &apiclient.Problem{Operation: op, Status: 502}, true},

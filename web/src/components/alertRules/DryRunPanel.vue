@@ -13,6 +13,7 @@ import {
   PROBLEM_DRY_RUN_BUSY,
   problemDetail,
   problemType,
+  retryAfterSeconds,
   splitFieldErrors,
   type FieldError,
 } from '@/lib/api/problems'
@@ -93,7 +94,7 @@ onScopeDispose(() => abort.abort())
 const MAX_WAIT_SECONDS = 10
 
 function retryDelay(response: Response): Promise<void> {
-  const seconds = Number(response.headers.get('Retry-After')) || 1
+  const seconds = retryAfterSeconds(response) ?? 1
   return new Promise((resolve) => setTimeout(resolve, Math.min(seconds, MAX_WAIT_SECONDS) * 1000))
 }
 

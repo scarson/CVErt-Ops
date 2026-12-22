@@ -19,6 +19,9 @@ import (
 	"github.com/scarson/cvert-ops/internal/mcpserver"
 )
 
+// mcpCommandName is the name of the command that an agent host starts.
+const mcpCommandName = "mcp"
+
 // stderrCloseWait bounds how long a session that has ended waits for its last records to be
 // written to a standard error that nobody reads.
 const stderrCloseWait = time.Second
@@ -34,7 +37,7 @@ type mcpSession struct {
 func (inv *invocation) mcpCommand() *cobra.Command {
 	var writeTools []string
 	cmd := &cobra.Command{
-		Use:   "mcp",
+		Use:   mcpCommandName,
 		Short: "Serve the MCP tools to an agent host over standard input and output",
 		Long: "mcp is an MCP server for one agent host, which starts it as a child process and speaks MCP over its\n" +
 			"standard input and output. Its tools call the API with the configured key, one request at a time. The\n" +
@@ -189,6 +192,9 @@ func classifyStartup(ctx context.Context, err error) startupOutcome {
 		status = e.Status
 	case *apiclient.TransportError:
 		if !e.ResponseReceived {
+			if fault := apiclient.CertificateFault(e); fault != "" {
+				return outage("no answer from the server: " + fault + "; run cvert whoami to see the details")
+			}
 			return outage("no answer from the server (network error)")
 		}
 		if e.Status == http.StatusOK {

@@ -403,7 +403,7 @@ Within the same DB transaction:
 - `cve_sources` (per-source normalized subdocuments)
 - `cve_references`
 - `cve_affected_packages` (ecosystem + package + version range)
-- `cve_affected_cpes` (CPE URIs)
+- `cve_affected_cpes` (CPE 2.3 names, Appendix A.2)
 - `cve_cpe_matches` (NVD CPE match entries with version ranges and the `vulnerable` flag)
 - `cve_cna_affected` (CNA product and version data, available before NVD analysis)
 - `cve_fix_first_seen` (when CVErt Ops first saw each distribution fix of a CVE; dates fixes in the fix-status view, 9.4)
@@ -1060,7 +1060,7 @@ A watchlist is an org-defined set of things the org cares about:
 
 ### 9.2 Matching Semantics
 - For packages: match if CVE has affected package entry with same ecosystem + normalized package name.
-- For CPE: match if the item is a literal prefix of a normalized CPE string of the CVE. Every character stands for itself, including the backslashes, underscores and percent signs CPE names hold. Letters match in either case: feeds' CPEs and items are both stored in lower case, and the match folds an item stored otherwise.
+- For CPE: match if the item is a literal prefix of a normalized CPE string of the CVE. Every character stands for itself, including the backslashes, underscores and percent signs CPE names hold. Letters match in either case: feeds' CPEs and items are both stored in lower case, and the match folds an item stored otherwise. An item is a CPE 2.3 string, so a source's CPE 2.2 URIs are converted when they are read (Appendix A.2, `cve_affected_cpes`).
 - For CVE IDs: match if the CVE's ID equals the item's `cve_id`, which is stored in upper case. An item can name a CVE that is not in the corpus; it starts matching when a feed delivers that CVE.
 
 **Replacing a whole list:** `PUT /orgs/{org_id}/watchlists/{id}/items` (member+) makes the watchlist hold exactly the items in the request, in one transaction, and returns counts of `added`, `removed` and `unchanged` items.
@@ -2514,7 +2514,7 @@ PK `id uuid`. Columns: `cve_id`, `url`, `url_canonical`, `tags text[]`. Constrai
 PK `id uuid`. Columns: `cve_id`, `ecosystem`, `package_name`, `namespace`, `range_type`, `introduced`, `fixed`, `last_affected`, `events jsonb`. Indexes: `cve_id`, and `cve_affected_packages_check_idx` on `(ecosystem, <folded package_name>)`, where the folded expression is exactly what `ecosystem.FoldedNameSQL("ecosystem", "package_name")` builds (lower case, and PyPI separator runs collapsed), so the version check endpoint's package lookup can use it. The merge leaves out an entry whose `package_name` is over 1,024 bytes and logs a warning, so the folded key stays under the btree row limit of 2,704 bytes. No registry allows a name that long.
 
 ### `cve_affected_cpes`
-PK `id uuid`. Columns: `cve_id`, `cpe`, `cpe_normalized`. Constraint: unique index on `(cve_id, text_key_digest(cpe_normalized))`, the SHA-256 of the CPE, because a CPE has no length bound and is stored in full. Index: `cve_id`. Holds every CPE a source names, including NVD `vulnerable: false` platforms. It is a `material_hash` input and what CPE watchlist items match.
+PK `id uuid`. Columns: `cve_id`, `cpe`, `cpe_normalized`. Constraint: unique index on `(cve_id, text_key_digest(cpe_normalized))`, the SHA-256 of the CPE, because a CPE has no length bound and is stored in full. Index: `cve_id`. Holds every CPE a source names, including NVD `vulnerable: false` platforms. It is a `material_hash` input and what CPE watchlist items match. A CPE is stored as a CPE 2.3 formatted string. Red Hat sends CPE 2.2 URIs (`cpe:/a:redhat:quay:3.12::el8`) and the CVE record format allows them, so those two adapters convert a URI at parse time by NISTIR 7695 (sections 6.1.3 and 6.2.2), to `cpe:2.3:a:redhat:quay:3.12:*:el8:*:*:*:*:*` (`feed.NewAffectedCPE`). They leave out and log a value that is neither a formatted string nor a valid URI. Vendor enrichment keeps Red Hat's CPEs as sent.
 
 ### `cve_cpe_matches`
 PK `id uuid`. Columns: `cve_id`, `cpe`, `cpe_normalized`, `version_start_including`, `version_start_excluding`, `version_end_including`, `version_end_excluding`, `vulnerable boolean not null`. FK `cve_id` to `cves` (`ON DELETE CASCADE`, deferred, because the late-binding CVE ID move updates child tables first). Indexes: `cve_id`, and `cve_cpe_matches_check_idx` on `(left(cpe_normalized, 512) COLLATE "C")`, so the version check endpoint's range on a CPE prefix uses an index whatever the database collation. The key holds the first 512 characters, because a CPE has no length bound, so a query cuts its bounds to 512 characters and also compares the whole value. One row per distinct NVD `cpeMatch` entry, since NVD repeats a criteria string with a different range per release branch. Not a `material_hash` input; the `part:vendor:product` of its `vulnerable` rows is a `match_inputs_hash` input (section 5.3). "What is affected" reads only `vulnerable` rows. Alert rules read it: `affected.cpe_product` matches `vulnerable` rows by CPE prefix through `cve_cpe_matches_check_idx`, or through `cve_id` when the evaluator has candidate IDs (section 10.1).

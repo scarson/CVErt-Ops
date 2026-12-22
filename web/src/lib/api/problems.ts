@@ -105,9 +105,20 @@ export function errorsUnder(error: unknown, base: string, members: string[]): Fi
     .map(({ location, message }) => ({ location: location.slice(base.length + 1), message }))
 }
 
-/** Returns the problem detail, or the fallback when the error carries none. */
+// What the server says of any failure of its own. The fallback says more.
+const INTERNAL_ERROR = 'internal error'
+
+/** Returns the problem detail, or the fallback when the error carries none that helps the user. */
 export function problemDetail(error: unknown, fallback: string): string {
   if (typeof error !== 'object' || error === null) return fallback
   const detail = (error as { detail?: unknown }).detail
-  return typeof detail === 'string' && detail !== '' ? detail : fallback
+  return typeof detail === 'string' && detail !== '' && detail !== INTERNAL_ERROR ? detail : fallback
+}
+
+/**
+ * Whether a failed request may have done its work all the same: the connection broke (which the
+ * client reports as a 503), or a proxy answered in place of the server.
+ */
+export function isUnconfirmed(response: Response): boolean {
+  return response.status >= 502 && response.status <= 504
 }

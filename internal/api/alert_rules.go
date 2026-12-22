@@ -237,6 +237,13 @@ func dslErrorDetailsUnder(base string, errs []dsl.ValidationError) []*huma.Error
 	return details
 }
 
+// Problem types of the 409s of alert rule create and PATCH. They let a client show a name
+// in use at the name, and tell it from a rule whose scan has to finish first.
+const (
+	problemTypeAlertRuleNameTaken  = "urn:cvert:error:alert_rule_name_taken"
+	problemTypeAlertRuleActivating = "urn:cvert:error:alert_rule_activating"
+)
+
 // ── Handlers ──────────────────────────────────────────────────────────────────
 
 // createAlertRuleHandler handles POST /api/v1/orgs/{org_id}/alert-rules.
@@ -335,7 +342,7 @@ func (srv *Server) createAlertRuleHandler(w http.ResponseWriter, r *http.Request
 	})
 	if err != nil {
 		if isUniqueViolation(err) {
-			writeProblem(w, http.StatusConflict, "an alert rule with this name already exists")
+			writeProblemTyped(w, http.StatusConflict, problemTypeAlertRuleNameTaken, "an alert rule with this name already exists")
 			return
 		}
 		slog.ErrorContext(r.Context(), "create alert rule", "error", err)
@@ -519,7 +526,7 @@ func (srv *Server) updateAlertRuleHandler(w http.ResponseWriter, r *http.Request
 
 	// State machine: reject DSL changes while activating.
 	if current.Status == "activating" && hasDSLChange {
-		writeProblem(w, http.StatusConflict, "rule is currently activating; wait for scan to complete before changing DSL")
+		writeProblemTyped(w, http.StatusConflict, problemTypeAlertRuleActivating, "rule is currently activating; wait for scan to complete before changing DSL")
 		return
 	}
 
@@ -622,7 +629,7 @@ func (srv *Server) updateAlertRuleHandler(w http.ResponseWriter, r *http.Request
 	})
 	if err != nil {
 		if isUniqueViolation(err) {
-			writeProblem(w, http.StatusConflict, "an alert rule with this name already exists")
+			writeProblemTyped(w, http.StatusConflict, problemTypeAlertRuleNameTaken, "an alert rule with this name already exists")
 			return
 		}
 		slog.ErrorContext(r.Context(), "update alert rule", "error", err)

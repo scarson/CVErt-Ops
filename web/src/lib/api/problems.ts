@@ -17,6 +17,8 @@ export const PROBLEM_TIER_LIMIT = 'urn:cvert:error:tier-limit'
 export const PROBLEM_DRY_RUN_BUSY = 'urn:cvert:error:dry_run_busy'
 /** A dry run took too long; the same request would again. */
 export const PROBLEM_DRY_RUN_TIME_LIMIT = 'urn:cvert:error:dry_run_time_limit'
+/** Another alert rule of the organization has the name. */
+export const PROBLEM_ALERT_RULE_NAME_TAKEN = 'urn:cvert:error:alert_rule_name_taken'
 /** The organization sent too many requests; Retry-After says when to try again. */
 export const PROBLEM_RATE_LIMITED = 'urn:cvert:error:rate_limited'
 /** The account must change its password before using the app. */

@@ -10792,6 +10792,7 @@
         "x-min-role": "viewer"
       },
       "post": {
+        "description": "A name that another rule of the organization has answers 409 with problem type urn:cvert:error:alert_rule_name_taken.",
         "operationId": "create-alert-rule",
         "parameters": [
           {
@@ -11292,6 +11293,7 @@
         "x-min-role": "viewer"
       },
       "patch": {
+        "description": "Two problem types tell the 409s apart. urn:cvert:error:alert_rule_name_taken: another rule of the organization has the name. urn:cvert:error:alert_rule_activating: the rule is activating, and logic, conditions and watchlist_ids can change only when its scan has finished.",
         "operationId": "update-alert-rule",
         "parameters": [
           {

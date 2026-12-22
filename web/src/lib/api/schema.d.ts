@@ -1013,7 +1013,10 @@ export interface paths {
          */
         get: operations["list-alert-rules"];
         put?: never;
-        /** Create an alert rule */
+        /**
+         * Create an alert rule
+         * @description A name that another rule of the organization has answers 409 with problem type urn:cvert:error:alert_rule_name_taken.
+         */
         post: operations["create-alert-rule"];
         delete?: never;
         options?: never;
@@ -1079,7 +1082,10 @@ export interface paths {
         delete: operations["delete-alert-rule"];
         options?: never;
         head?: never;
-        /** Update an alert rule */
+        /**
+         * Update an alert rule
+         * @description Two problem types tell the 409s apart. urn:cvert:error:alert_rule_name_taken: another rule of the organization has the name. urn:cvert:error:alert_rule_activating: the rule is activating, and logic, conditions and watchlist_ids can change only when its scan has finished.
+         */
         patch: operations["update-alert-rule"];
         trace?: never;
     };

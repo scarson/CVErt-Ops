@@ -2473,6 +2473,64 @@ func TestCreateAlertRule_DuplicateName(t *testing.T) {
 	}
 }
 
+// TestAlertRule_ConflictProblemTypes checks that a client can tell the two conflicts of an
+// alert rule apart by their problem type: a name in use, on create and PATCH, and a change
+// of the query while the rule is activating.
+func TestAlertRule_ConflictProblemTypes(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	token := cookieValue(loginResp, "access_token")
+
+	const conditions = `"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"critical"}]`
+	created := map[string]string{} // rule IDs by name; both rules are activating
+	for _, name := range []string{"First", "Second"} {
+		resp := doCreateAlertRule(t, ctx, ts, token, aliceReg.OrgID, `{"name":"`+name+`","enabled":true,`+conditions+`}`)
+		var rule struct {
+			ID string `json:"id"`
+		}
+		err := json.NewDecoder(resp.Body).Decode(&rule)
+		resp.Body.Close() //nolint:errcheck,gosec // G104
+		if err != nil || resp.StatusCode != http.StatusAccepted {
+			t.Fatalf("create %s: got %d (decode error %v), want 202", name, resp.StatusCode, err)
+		}
+		created[name] = rule.ID
+	}
+
+	for _, tc := range []struct {
+		name, wantType string
+		send           func() *http.Response
+	}{
+		{"create with a name in use", "urn:cvert:error:alert_rule_name_taken",
+			func() *http.Response {
+				return doCreateAlertRule(t, ctx, ts, token, aliceReg.OrgID, `{"name":"First",`+conditions+`}`)
+			}},
+		{"PATCH to a name in use", "urn:cvert:error:alert_rule_name_taken",
+			func() *http.Response {
+				return doPatchAlertRule(t, ctx, ts, token, aliceReg.OrgID, created["Second"], `{"name":"First"}`)
+			}},
+		{"PATCH of the query while activating", "urn:cvert:error:alert_rule_activating",
+			func() *http.Response {
+				return doPatchAlertRule(t, ctx, ts, token, aliceReg.OrgID, created["Second"], `{`+conditions+`}`)
+			}},
+	} {
+		var problem struct {
+			Type string `json:"type"`
+		}
+		resp := tc.send()
+		err := json.NewDecoder(resp.Body).Decode(&problem)
+		resp.Body.Close() //nolint:errcheck,gosec // G104
+		if err != nil || resp.StatusCode != http.StatusConflict || problem.Type != tc.wantType {
+			t.Errorf("%s: got %d with type %q (decode error %v), want 409 with %q", tc.name, resp.StatusCode, problem.Type, err, tc.wantType)
+		}
+	}
+}
+
 // TestAlertRule_NoFireOnNonMaterialChanges checks the API neither accepts nor
 // returns fire_on_non_material_changes, which was removed because nothing read it
 // (dev/plans/2026-11-14-remove-fire-on-non-material-changes-design.md). A client

@@ -986,6 +986,7 @@ func registerAlertRulesSpecOps(api huma.API) {
 		Method:        http.MethodPost,
 		Path:          "/orgs/{org_id}/alert-rules",
 		Summary:       "Create an alert rule",
+		Description:   "A name that another rule of the organization has answers 409 with problem type " + problemTypeAlertRuleNameTaken + ".",
 		Tags:          []string{"Alert Rules"},
 		DefaultStatus: http.StatusCreated,
 		Responses: map[string]*huma.Response{
@@ -1024,7 +1025,9 @@ func registerAlertRulesSpecOps(api huma.API) {
 		Method:      http.MethodPatch,
 		Path:        "/orgs/{org_id}/alert-rules/{id}",
 		Summary:     "Update an alert rule",
-		Tags:        []string{"Alert Rules"},
+		Description: "Two problem types tell the 409s apart. " + problemTypeAlertRuleNameTaken + ": another rule of the organization has the name. " +
+			problemTypeAlertRuleActivating + ": the rule is activating, and logic, conditions and watchlist_ids can change only when its scan has finished.",
+		Tags: []string{"Alert Rules"},
 	}, noopHandler[specUpdateAlertRuleInput, specUpdateAlertRuleOutput]())
 
 	huma.Register(api, huma.Operation{

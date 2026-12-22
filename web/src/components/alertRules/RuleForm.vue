@@ -11,7 +11,14 @@ import SettingsField from '@/components/identity/SettingsField.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import client from '@/lib/api/client'
-import { errorsUnder, problemDetail, splitFieldErrors, type FieldError } from '@/lib/api/problems'
+import {
+  PROBLEM_ALERT_RULE_NAME_TAKEN,
+  errorsUnder,
+  problemDetail,
+  problemType,
+  splitFieldErrors,
+  type FieldError,
+} from '@/lib/api/problems'
 import type { components } from '@/lib/api/schema'
 import { sameQuery, type RuleQuery } from '@/lib/alertRules/draft'
 import { rememberFocus } from '@/lib/focus'
@@ -118,15 +125,15 @@ function obstacle(current: AlertRule): string {
 async function trySave(enabled: boolean): Promise<string | null> {
   if (stored && (queryChanged.value || watchlistsChanged.value)) {
     const params = { path: { org_id: auth.activeOrgId!, id: stored.id } }
-    const { data: current, error, response } = await client.GET('/orgs/{org_id}/alert-rules/{id}', { params })
+    const { data: current, error } = await client.GET('/orgs/{org_id}/alert-rules/{id}', { params })
     if (left) return null
     if (current) formError.value = obstacle(current)
-    else showRefusal(error, response.status)
+    else showRefusal(error)
     if (!current || formError.value) return null
   }
-  const { data, error, response } = await send(enabled, edited.value.query)
+  const { data, error } = await send(enabled, edited.value.query)
   if (data) return data.id
-  showRefusal(error, response.status)
+  showRefusal(error)
   return null
 }
 
@@ -168,10 +175,9 @@ async function save(enabled: boolean) {
   else await returnFocus()
 }
 
-function showRefusal(error: unknown, status: number) {
-  // The other conflict is a change of the query while the rule is being scanned. Both have the
-  // same problem type.
-  if (status === 409 && problemDetail(error, '').includes('name already exists')) {
+function showRefusal(error: unknown) {
+  // The other conflict is a change of the query while the rule is being scanned.
+  if (problemType(error) === PROBLEM_ALERT_RULE_NAME_TAKEN) {
     nameError.value = problemDetail(error, FAILED)
     return
   }

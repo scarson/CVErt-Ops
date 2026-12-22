@@ -246,6 +246,7 @@ describe('MfaEnrollment', () => {
       expect(mockPOST).toHaveBeenCalledExactlyOnceWith(path, { body: { current_password: 'my-password-123456' } })
       expect(bodyQuery('#confirm-current-password')).toBeNull()
       expect(wrapper.find('input#enroll-code').exists()).toBe(true)
+      expect(document.activeElement?.id).toBe('enroll-code')
     })
 
     it('reports a wrong password in the dialog and lets the user try again', async () => {

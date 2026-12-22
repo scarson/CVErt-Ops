@@ -2,7 +2,7 @@
 <!-- ABOUTME: Every change requires the current password; without one, only adding a method is possible, soon after signing in. -->
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import client from '@/lib/api/client'
 import type { components } from '@/lib/api/schema'
@@ -39,6 +39,16 @@ const shownCodes = ref<string[] | null>(null)
 const action = ref<PasswordAction | null>(null)
 const actionBusy = ref(false)
 const actionError = ref('')
+const methodsHeading = ref<HTMLElement | null>(null)
+const addPanel = ref<HTMLElement | null>(null)
+
+// Each step of adding a method replaces the control that led to it, so focus moves to the
+// step, or back to the heading after the last one. Recovery codes take focus themselves.
+watch(
+  [adding, signInTooOld, shownCodes],
+  () => (addPanel.value ?? methodsHeading.value)?.focus(),
+  { flush: 'post' },
+)
 
 const methods = computed(() => status.value?.methods ?? [])
 const enrolledMethodNames = computed(() => methods.value.map((m) => m.method))
@@ -174,7 +184,9 @@ async function runAction(password: string) {
         <p v-if="status.required" class="text-sm">Required because {{ requiredText }}.</p>
 
         <section aria-labelledby="mfa-methods-heading" class="space-y-2">
-          <h3 id="mfa-methods-heading" class="text-sm font-medium">Methods</h3>
+          <h3 id="mfa-methods-heading" ref="methodsHeading" tabindex="-1" class="text-sm font-medium outline-none">
+            Methods
+          </h3>
           <p v-if="methods.length === 0" class="text-sm text-muted-foreground">
             Two-factor authentication is off.
           </p>
@@ -195,7 +207,14 @@ async function runAction(password: string) {
               </Button>
             </li>
           </ul>
-          <div v-if="adding" class="max-w-md rounded-md border p-4">
+          <div
+            v-if="adding"
+            ref="addPanel"
+            tabindex="-1"
+            role="group"
+            aria-label="Add a method"
+            class="max-w-md rounded-md border p-4 outline-none"
+          >
             <MfaEnrollment
               :enrolled-methods="enrolledMethodNames"
               :require-password="hasPassword"
@@ -203,10 +222,19 @@ async function runAction(password: string) {
               @recent-sign-in-required="onRecentSignInRequired"
               @session-expired="loadError = 'Your session changed. Reload the page and try again.'"
             />
-            <Button variant="ghost" size="sm" class="mt-2" @click="adding = false">Cancel</Button>
+            <Button variant="ghost" size="sm" class="mt-2" data-testid="cancel-add-mfa-method" @click="adding = false">
+              Cancel
+            </Button>
           </div>
-          <div v-else-if="signInTooOld" class="max-w-md space-y-3 rounded-md border p-4 text-sm" role="status">
-            <p>You signed in more than 10 minutes ago. Sign in again to add a method. You come back to this page.</p>
+          <div
+            v-else-if="signInTooOld"
+            ref="addPanel"
+            tabindex="-1"
+            role="group"
+            aria-labelledby="sign-in-too-old"
+            class="max-w-md space-y-3 rounded-md border p-4 text-sm outline-none"
+          >
+            <p id="sign-in-too-old">You signed in more than 10 minutes ago. Sign in again to add a method.</p>
             <p v-if="signOutError" class="text-destructive" role="alert">{{ signOutError }}</p>
             <Button variant="outline" data-testid="sign-in-again" :disabled="signingOut" @click="signInAgain">
               Sign out and sign in again

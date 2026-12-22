@@ -136,6 +136,30 @@ describe('MfaSettingsCard', () => {
     expect(mockGET).toHaveBeenCalledTimes(2)
   })
 
+  it('moves focus along with the step, never leaving it on a control that is gone', async () => {
+    mockGET.mockResolvedValue(methodsResponse({ methods: [], recovery_codes_remaining: 0 }))
+    const wrapper = await mountCard()
+    expect(document.activeElement).toBe(document.body)
+    const add = async () => {
+      await wrapper.find('[data-testid="add-mfa-method"]').trigger('click')
+      expect(document.activeElement?.contains(wrapper.find('[data-testid="mfa-enrollment"]').element)).toBe(true)
+      expect(document.activeElement).not.toBe(document.body)
+    }
+
+    await add()
+    await wrapper.find('[data-testid="cancel-add-mfa-method"]').trigger('click')
+    expect(document.activeElement?.id).toBe('mfa-methods-heading')
+
+    await add()
+    wrapper.findComponent(MfaEnrollmentStub).vm.$emit('enrolled', ['abcde-12345'])
+    await flushPromises()
+    expect(document.activeElement?.textContent).toContain('Save these recovery codes')
+    await wrapper.find('input#recovery-codes-saved').setValue(true)
+    await wrapper.find('[data-testid="recovery-codes-done"]').trigger('click')
+    await flushPromises()
+    expect(document.activeElement?.id).toBe('mfa-methods-heading')
+  })
+
   it('removes a method after password confirmation', async () => {
     mockGET.mockResolvedValue(methodsResponse())
     mockDELETE.mockResolvedValueOnce({ data: undefined, error: undefined, response: { status: 204 } as Response } as any)
@@ -255,6 +279,8 @@ describe('MfaSettingsCard', () => {
       const wrapper = await startAdding()
       const button = await refuse(wrapper)
       expect(wrapper.findComponent(MfaEnrollmentStub).exists()).toBe(false)
+      expect(document.activeElement?.textContent).toContain('You signed in more than 10 minutes ago')
+      expect(document.activeElement).not.toBe(document.body)
 
       mockPOST.mockResolvedValueOnce(ok(undefined))
       await button.trigger('click')

@@ -2,7 +2,7 @@
 <!-- ABOUTME: Emits 'enrolled' with any recovery codes, or the refusals the parent handles: an ended session, a sign-in too long ago. -->
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { renderSVG } from 'uqr'
 import client from '@/lib/api/client'
 import {
@@ -114,6 +114,9 @@ async function start(next: MfaMethod, password?: string) {
   if (!started) return
   passwordNeededFor.value = null
   method.value = next
+  // The button that had focus is gone, whether or not the password dialog came between.
+  await nextTick()
+  document.getElementById('enroll-code')?.focus()
 }
 
 async function confirm() {

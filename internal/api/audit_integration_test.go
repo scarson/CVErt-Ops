@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -655,6 +656,10 @@ func TestAuditIntegration_SavedSearches(t *testing.T) {
 		}
 		if entry.NewState == nil {
 			t.Error("expected new_state to be populated")
+		}
+		// Whether the reader made the search depends on the reader, so the log leaves it out.
+		if slices.Contains(jsonMembers(t, entry.NewState), "is_creator") {
+			t.Errorf("new_state has is_creator: %s", entry.NewState)
 		}
 	})
 

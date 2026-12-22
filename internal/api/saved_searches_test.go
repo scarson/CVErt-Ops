@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -365,6 +366,28 @@ func TestSavedSearch_CreateValidation_NlQueryLength(t *testing.T) {
 	defer resp2.Body.Close() //nolint:errcheck,gosec
 	if resp2.StatusCode != http.StatusUnprocessableEntity {
 		t.Errorf("nl_query 1001 chars: got %d, want 422", resp2.StatusCode)
+	}
+}
+
+// TestSavedSearch_NlQueryLengthCountsCharacters sends text of two-byte characters: a
+// limit on bytes refuses the longest query the database accepts.
+func TestSavedSearch_NlQueryLengthCountsCharacters(t *testing.T) {
+	t.Parallel()
+	o := newOrgAPI(t)
+	longest, tooLong := jsonString(strings.Repeat("é", 1000)), jsonString(strings.Repeat("é", 1001))
+	createBody := func(name, nlQuery string) string {
+		return `{"name":"` + name + `","query_json":` + validDSLJSON + `,"nl_query":` + nlQuery + `}`
+	}
+
+	id := decodeID(t, o.must(t, http.MethodPost, "/saved-searches", createBody("Longest", longest), http.StatusCreated))
+	o.must(t, http.MethodPatch, "/saved-searches/"+id, `{"nl_query":`+longest+`}`, http.StatusOK)
+	for _, raw := range [][]byte{
+		o.must(t, http.MethodPost, "/saved-searches", createBody("Too long", tooLong), http.StatusUnprocessableEntity),
+		o.must(t, http.MethodPatch, "/saved-searches/"+id, `{"nl_query":`+tooLong+`}`, http.StatusUnprocessableEntity),
+	} {
+		if got := problemLocations(t, raw); !slices.Equal(got, []string{"body.nl_query"}) {
+			t.Errorf("error locations = %v, want [body.nl_query]", got)
+		}
 	}
 }
 
@@ -1409,5 +1432,52 @@ func TestSavedSearch_ExecuteEmptyItems(t *testing.T) {
 	itemsJSON := string(raw["items"])
 	if itemsJSON != "[]" {
 		t.Errorf("items should be empty array [], got %s", itemsJSON)
+	}
+}
+
+// TestSavedSearch_IsCreator reads one shared search as its creator and as another member.
+// Every response that carries a saved search says whether the caller made it.
+func TestSavedSearch_IsCreator(t *testing.T) {
+	t.Parallel()
+	o := newOrgAPI(t)
+	admin := inviteAndLogin(t, context.Background(), o.db, o.ts, o.owner, o.orgID, "admin@example.com", "admin")
+	res := namedResources["saved search"]
+
+	created := o.must(t, http.MethodPost, res.path, res.createBody("Shared"), http.StatusCreated)
+	one := res.path + "/" + decodeID(t, created)
+
+	isCreator := func(label string, raw []byte) any {
+		t.Helper()
+		var entry map[string]any
+		if err := json.Unmarshal(raw, &entry); err != nil {
+			t.Fatalf("%s: decode %s: %v", label, raw, err)
+		}
+		return entry["is_creator"]
+	}
+	if got := isCreator("create", created); got != true {
+		t.Errorf("create: is_creator = %v, want true", got)
+	}
+	for _, caller := range []struct {
+		label, token string
+		want         bool
+	}{{"creator", o.owner, true}, {"another member", admin, false}} {
+		status, raw := o.call(t, caller.token, http.MethodGet, one, "")
+		if got := isCreator("get", raw); status != http.StatusOK || got != caller.want {
+			t.Errorf("get by %s: status %d, is_creator = %v, want %v", caller.label, status, got, caller.want)
+		}
+		status, raw = o.call(t, caller.token, http.MethodGet, res.path, "")
+		var list struct {
+			Items []json.RawMessage `json:"items"`
+		}
+		if err := json.Unmarshal(raw, &list); err != nil || len(list.Items) != 1 {
+			t.Fatalf("list by %s: status %d, body %s, err %v", caller.label, status, raw, err)
+		}
+		if got := isCreator("list", list.Items[0]); got != caller.want {
+			t.Errorf("list by %s: is_creator = %v, want %v", caller.label, got, caller.want)
+		}
+		status, raw = o.call(t, caller.token, http.MethodPatch, one, `{"name":"Renamed by `+caller.label+`"}`)
+		if got := isCreator("patch", raw); status != http.StatusOK || got != caller.want {
+			t.Errorf("patch by %s: status %d, is_creator = %v, want %v", caller.label, status, got, caller.want)
+		}
 	}
 }

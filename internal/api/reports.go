@@ -49,11 +49,11 @@ type reportEntry struct {
 	Timezone          string   `json:"timezone"`
 	NextRunAt         string   `json:"next_run_at"`
 	LastRunAt         *string  `json:"last_run_at,omitzero" nullable:"false"`
-	SeverityThreshold *string  `json:"severity_threshold,omitzero" nullable:"false"`
+	SeverityThreshold *string  `json:"severity_threshold,omitzero" nullable:"false" enum:"critical,high,medium,low"`
 	WatchlistIDs      []string `json:"watchlist_ids"`
 	SendOnEmpty       bool     `json:"send_on_empty"`
 	AISummary         bool     `json:"ai_summary"`
-	Status            string   `json:"status"`
+	Status            string   `json:"status" enum:"active,paused"`
 	CreatedAt         string   `json:"created_at"`
 	UpdatedAt         string   `json:"updated_at"`
 }
@@ -113,6 +113,10 @@ func (srv *Server) createReportHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(req.Name) == "" {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: "name is required", Location: "body.name", Value: ""})
+		return
+	}
+	if detail := nameTooLong(req.Name); detail != nil {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 		return
 	}
 	if strings.TrimSpace(req.ScheduledTime) == "" {
@@ -274,9 +278,13 @@ func (srv *Server) patchReportHandler(w http.ResponseWriter, r *http.Request) {
 	recalcNextRun := false
 
 	if req.Name != nil {
-		if *req.Name == "" {
+		if strings.TrimSpace(*req.Name) == "" {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 				&huma.ErrorDetail{Message: "name must not be empty", Location: "body.name", Value: ""})
+			return
+		}
+		if detail := nameTooLong(*req.Name); detail != nil {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 			return
 		}
 		params.Name = *req.Name
@@ -347,6 +355,10 @@ func (srv *Server) patchReportHandler(w http.ResponseWriter, r *http.Request) {
 
 	updated, err := srv.store.UpdateScheduledReport(r.Context(), orgID, id, params)
 	if err != nil {
+		if isUniqueViolation(err) {
+			writeProblem(w, http.StatusConflict, "a report with this name already exists")
+			return
+		}
 		slog.ErrorContext(r.Context(), "update scheduled report", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
@@ -519,15 +531,7 @@ func (srv *Server) listReportChannelsHandler(w http.ResponseWriter, r *http.Requ
 	}
 	items := make([]ChannelEntry, len(rows))
 	for i, row := range rows {
-		items[i] = ChannelEntry{
-			ID:        row.ID.String(),
-			OrgID:     row.OrgID.String(),
-			Name:      row.Name,
-			Type:      row.Type,
-			Config:    channelResponseConfig(row.Config),
-			CreatedAt: row.CreatedAt.Format(time.RFC3339),
-			UpdatedAt: row.UpdatedAt.Format(time.RFC3339),
-		}
+		items[i] = channelToEntry(store.NotificationChannelRow(row))
 	}
 	writeList(w, items, "")
 }

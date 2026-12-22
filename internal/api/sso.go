@@ -18,6 +18,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/crypto"
 	"github.com/scarson/cvert-ops/internal/notify"
+	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/tier"
 )
 
@@ -146,6 +147,32 @@ func validateIssuerURL(rawURL string, private notify.PrivateDestinations) error 
 		return errors.New("issuer_url must not target private or internal addresses")
 	}
 	return nil
+}
+
+// errIssuerNeedsSecret refuses an edit that would send the stored client secret to a host
+// other than the one it was saved for.
+var errIssuerNeedsSecret = errors.New("client_secret is required when the issuer moves to another host")
+
+// sameSchemeAndHost reports whether two URLs have the same scheme, host and port, compared
+// without letter case. A port left out is the scheme's default port, as in a browser's
+// URL.origin, which the SPA compares. A URL that does not parse matches none.
+func sameSchemeAndHost(a, b string) bool {
+	urlA, errA := url.Parse(a)
+	urlB, errB := url.Parse(b)
+	return errA == nil && errB == nil && strings.EqualFold(urlA.Scheme, urlB.Scheme) &&
+		strings.EqualFold(urlA.Hostname(), urlB.Hostname()) && portOf(urlA) == portOf(urlB)
+}
+
+// portOf returns the port an http or https URL names, or its scheme's default port.
+func portOf(u *url.URL) string {
+	switch {
+	case u.Port() != "":
+		return u.Port()
+	case strings.EqualFold(u.Scheme, "http"):
+		return "80"
+	default:
+		return "443"
+	}
 }
 
 // ── Handlers ────────────────────────────────────────────────────────────────
@@ -321,60 +348,43 @@ func (srv *Server) patchSSOHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Read current connection.
-	current, err := srv.store.GetSSOConnection(r.Context(), orgID)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "sso patch: get", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if current == nil {
-		writeProblem(w, http.StatusNotFound, "no SSO connection")
-		return
-	}
-
 	var req patchSSOBody
 	if !decodeJSON(w, r, &req) {
 		return
 	}
 
-	// Merge patch fields onto current values, rejecting empty-after-trim values.
-	displayName := current.DisplayName
-	if req.DisplayName != nil {
-		displayName = strings.TrimSpace(*req.DisplayName)
-		if displayName == "" {
+	// Trim the fields sent, rejecting empty-after-trim values.
+	for _, field := range []struct {
+		name  string
+		value *string
+	}{
+		{"display_name", req.DisplayName},
+		{"issuer_url", req.IssuerURL},
+		{"client_id", req.ClientID},
+	} {
+		if field.value == nil {
+			continue
+		}
+		if *field.value = strings.TrimSpace(*field.value); *field.value == "" {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
-				&huma.ErrorDetail{Message: "display_name cannot be empty", Location: "body.display_name"})
+				&huma.ErrorDetail{Message: field.name + " cannot be empty", Location: "body." + field.name})
 			return
 		}
 	}
-	issuerURL := current.IssuerUrl
 	if req.IssuerURL != nil {
-		issuerURL = strings.TrimSpace(*req.IssuerURL)
-		if issuerURL == "" {
-			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
-				&huma.ErrorDetail{Message: "issuer_url cannot be empty", Location: "body.issuer_url"})
-			return
-		}
-		if err := validateIssuerURL(issuerURL, srv.ssoPrivateDests); err != nil {
+		if err := validateIssuerURL(*req.IssuerURL, srv.ssoPrivateDests); err != nil {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 				&huma.ErrorDetail{Message: err.Error(), Location: "body.issuer_url"})
 			return
 		}
 	}
-	clientID := current.ClientID
-	if req.ClientID != nil {
-		clientID = strings.TrimSpace(*req.ClientID)
-		if clientID == "" {
-			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
-				&huma.ErrorDetail{Message: "client_id cannot be empty", Location: "body.client_id"})
-			return
-		}
-	}
-	// A nil secretEnc keeps the stored ciphertext: writing back current.ClientSecretEnc
-	// would restore a value that key rotation replaced after the read above.
 	var secretEnc []byte
 	if req.ClientSecret != nil {
+		if strings.TrimSpace(*req.ClientSecret) == "" {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
+				&huma.ErrorDetail{Message: "client_secret cannot be empty", Location: "body.client_secret"})
+			return
+		}
 		key, err := srv.ssoEncryptionKey()
 		if err != nil {
 			slog.ErrorContext(r.Context(), "sso patch: encryption key", "error", err)
@@ -388,33 +398,51 @@ func (srv *Server) patchSSOHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	scopes := current.Scopes
-	if req.Scopes != nil {
-		scopes = req.Scopes
-	}
-	enabled := current.Enabled
-	if req.Enabled != nil {
-		enabled = *req.Enabled
-	}
 
-	if err := srv.store.UpdateSSOConnection(r.Context(), orgID,
-		displayName, issuerURL, clientID, secretEnc, scopes, enabled); err != nil {
+	current, updated, err := srv.store.UpdateSSOConnection(r.Context(), orgID, func(conn *store.SSOConnectionRow) error {
+		// Sign-in sends the client secret to the issuer's token endpoint, so a stored secret
+		// stays with the scheme and host it was saved for.
+		if req.IssuerURL != nil && secretEnc == nil && !sameSchemeAndHost(*req.IssuerURL, conn.IssuerUrl) {
+			return errIssuerNeedsSecret
+		}
+		if req.DisplayName != nil {
+			conn.DisplayName = *req.DisplayName
+		}
+		if req.IssuerURL != nil {
+			conn.IssuerUrl = *req.IssuerURL
+		}
+		if req.ClientID != nil {
+			conn.ClientID = *req.ClientID
+		}
+		if secretEnc != nil {
+			conn.ClientSecretEnc = secretEnc
+		}
+		if req.Scopes != nil {
+			conn.Scopes = req.Scopes
+		}
+		if req.Enabled != nil {
+			conn.Enabled = *req.Enabled
+		}
+		return nil
+	})
+	if errors.Is(err, errIssuerNeedsSecret) {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
+			&huma.ErrorDetail{Message: errIssuerNeedsSecret.Error(), Location: "body.client_secret"})
+		return
+	}
+	if err != nil {
 		slog.ErrorContext(r.Context(), "sso patch: update", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-
-	// Evict stale OIDC provider if issuer URL changed.
-	if req.IssuerURL != nil && issuerURL != current.IssuerUrl {
-		srv.oidcProviders.remove(current.IssuerUrl)
+	if updated == nil {
+		writeProblem(w, http.StatusNotFound, "no SSO connection")
+		return
 	}
 
-	// Re-read to get updated timestamps.
-	updated, err := srv.store.GetSSOConnection(r.Context(), orgID)
-	if err != nil || updated == nil {
-		slog.ErrorContext(r.Context(), "sso patch: re-read", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
+	// Evict stale OIDC provider if issuer URL changed.
+	if updated.IssuerUrl != current.IssuerUrl {
+		srv.oidcProviders.remove(current.IssuerUrl)
 	}
 
 	domains, err := srv.store.ListSSOEmailDomains(r.Context(), orgID, updated.ID)

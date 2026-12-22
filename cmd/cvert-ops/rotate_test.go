@@ -521,11 +521,10 @@ func TestRotateEncryptionKey_ForeignKeyInsertDoesNotWait(t *testing.T) {
 	}
 }
 
-// TestRotateEncryptionKey_SSOMetadataEditReadBeforeRotationKeepsNewCiphertext reads
-// the SSO connection, rotates, then writes a metadata-only update built from the
-// earlier read with a nil secret, as the PATCH handler does. The stored secret is
-// the rotation's ciphertext, not the one the edit read.
-func TestRotateEncryptionKey_SSOMetadataEditReadBeforeRotationKeepsNewCiphertext(t *testing.T) {
+// TestRotateEncryptionKey_SSOMetadataEditKeepsNewCiphertext rotates, then changes the
+// SSO connection's name alone, as the PATCH handler does. The stored secret is the
+// rotation's ciphertext.
+func TestRotateEncryptionKey_SSOMetadataEditKeepsNewCiphertext(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -533,16 +532,14 @@ func TestRotateEncryptionKey_SSOMetadataEditReadBeforeRotationKeepsNewCiphertext
 	newKey := generateTestKey(t)
 	f := seedRotationFixture(t, ctx, db, oldKey)
 
-	read, err := db.GetSSOConnection(ctx, f.orgID)
-	if err != nil || read == nil {
-		t.Fatalf("GetSSOConnection = (%v, %v)", read, err)
-	}
-
 	if _, err := reEncryptAllEncryptedColumns(ctx, db.AppStore.Pool(), newKey, oldKey, nil); err != nil {
 		t.Fatalf("reEncryptAllEncryptedColumns: %v", err)
 	}
 
-	if err := db.UpdateSSOConnection(ctx, f.orgID, "Renamed IDP", read.IssuerUrl, read.ClientID, nil, read.Scopes, read.Enabled); err != nil {
+	if _, _, err := db.UpdateSSOConnection(ctx, f.orgID, func(conn *store.SSOConnectionRow) error {
+		conn.DisplayName = "Renamed IDP"
+		return nil
+	}); err != nil {
 		t.Fatalf("UpdateSSOConnection: %v", err)
 	}
 

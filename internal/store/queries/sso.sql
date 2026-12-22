@@ -8,13 +8,16 @@ VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *;
 -- name: GetSSOConnection :one
 SELECT * FROM sso_connections WHERE org_id = $1;
 
--- name: UpdateSSOConnection :exec
--- A NULL client_secret_enc keeps the stored ciphertext as it is when the update
--- runs, so a metadata-only edit cannot write back a value that key rotation replaced.
+-- name: GetSSOConnectionForUpdate :one
+-- Locks the connection for an edit computed from the values read. Unlike FOR UPDATE, this
+-- lock does not block the foreign-key checks of the tables that refer to the connection.
+SELECT * FROM sso_connections WHERE org_id = $1 FOR NO KEY UPDATE;
+
+-- name: UpdateSSOConnection :one
 UPDATE sso_connections SET display_name = $2, issuer_url = $3, client_id = $4,
-    client_secret_enc = COALESCE(sqlc.narg('client_secret_enc'), client_secret_enc),
-    scopes = $5, enabled = $6, updated_at = now()
-WHERE org_id = $1;
+    client_secret_enc = $5, scopes = $6, enabled = $7, updated_at = now()
+WHERE org_id = $1
+RETURNING *;
 
 -- name: DeleteSSOConnection :exec
 DELETE FROM sso_connections WHERE org_id = $1;

@@ -133,5 +133,11 @@ describe('CveSourceComparison', () => {
 
       expect(wrapper.text()).toContain('No source data available')
     })
+
+    it('says that the sources could not be loaded, not that there are none', async () => {
+      const wrapper = await mountComponent({ sources: [], loading: false, failed: true })
+
+      expect(wrapper.text()).toBe('Source data could not be loaded.')
+    })
   })
 })

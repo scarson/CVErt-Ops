@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,6 +56,7 @@ func TestReportWatchlists(t *testing.T) {
 		{"deleted list", `["` + deleted + `"]`, notOwned},
 		{"no such list", `["` + uuid.NewString() + `"]`, notOwned},
 		{"repeated list", `["` + first + `","` + first + `"]`, notOwned},
+		{"list repeated in upper case", `["` + first + `","` + strings.ToUpper(first) + `"]`, notOwned},
 		{"invalid UUID", `["bad"]`, "invalid watchlist_id: bad"},
 	}
 	for _, tc := range refused {
@@ -94,6 +96,17 @@ func TestReportWatchlists(t *testing.T) {
 			}
 		})
 	}
+
+	// null is a field left out: no list on create, the stored ones on PATCH.
+	t.Run("null", func(t *testing.T) {
+		if got := a.createWith(t, "Created with null", `,"watchlist_ids":null`).WatchlistIDs; got == nil || len(got) != 0 {
+			t.Errorf("watchlist_ids after a create with null = %#v, want an empty array", got)
+		}
+		created := a.createWith(t, "Patched to null", `,"watchlist_ids":["`+first+`"]`)
+		if got := decodeReport(t, a.patch(t, created.ID, `{"watchlist_ids":null}`, http.StatusOK)).WatchlistIDs; !slices.Equal(got, []string{first}) {
+			t.Errorf("watchlist_ids after a PATCH with null = %v, want the stored %v", got, first)
+		}
+	})
 
 	// A PATCH without watchlist_ids keeps the stored lists and does not check them, so a
 	// report can be renamed or paused after one of its lists was deleted.

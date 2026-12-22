@@ -294,11 +294,13 @@ func TestPatchReport_Schedule(t *testing.T) {
 		{"weekly to daily", weekly, `{"frequency":"daily"}`, "daily", ""},
 		{"weekly to another weekday", weekly, `{"weekday":"friday"}`, "weekly", "friday"},
 		{"weekly to weekly on another weekday", weekly, `{"frequency":"weekly","weekday":"friday"}`, "weekly", "friday"},
+		{"weekly to weekly at another time", weekly, `{"frequency":"weekly","scheduled_time":"18:30"}`, "weekly", "monday"},
 		{"weekly at another time", weekly, `{"scheduled_time":"18:30"}`, "weekly", "monday"},
 		{"weekly in another time zone", weekly, `{"timezone":"Asia/Tokyo"}`, "weekly", "monday"},
 		{"weekly with everything changed", weekly, `{"frequency":"weekly","weekday":"sunday","scheduled_time":"23:15","timezone":"Pacific/Auckland"}`, "weekly", "sunday"},
 		{"daily to weekly", "", `{"frequency":"weekly","weekday":"friday"}`, "weekly", "friday"},
 		{"daily at another time", "", `{"scheduled_time":"18:30"}`, "daily", ""},
+		{"daily to daily in another time zone", "", `{"frequency":"daily","scheduled_time":"09:00","timezone":"Asia/Tokyo"}`, "daily", ""},
 		{"daily in another time zone", "", `{"timezone":"Asia/Tokyo"}`, "daily", ""},
 	}
 	for _, tc := range recalculated {
@@ -318,6 +320,14 @@ func TestPatchReport_Schedule(t *testing.T) {
 			t.Errorf("next_run_at after pausing = %s, want it unchanged (%s)", paused.NextRunAt, want)
 		}
 		requireSchedule(t, a.patch(t, created.ID, `{"status":"active"}`, http.StatusOK), "weekly", "monday")
+	})
+	// A client that sends its whole form unpauses with the schedule the report has.
+	t.Run("weekly unpaused with its schedule", func(t *testing.T) {
+		created := a.createWith(t, "weekly unpaused with its schedule", weekly)
+		a.patch(t, created.ID, `{"status":"paused"}`, http.StatusOK)
+		setNextRun(t, created.ID)
+		requireSchedule(t, a.patch(t, created.ID,
+			`{"status":"active","scheduled_time":"09:00:00","timezone":"America/New_York","frequency":"weekly","weekday":"monday"}`, http.StatusOK), "weekly", "monday")
 	})
 
 	// A PATCH that leaves the schedule alone keeps next_run_at.

@@ -1,5 +1,5 @@
 <!-- ABOUTME: Dialog for adding package or CPE items to a watchlist. -->
-<!-- ABOUTME: Supports ecosystem selection for packages and CPE URI input for CPE items. -->
+<!-- ABOUTME: Supports ecosystem selection for packages and CPE prefix input for CPE items. -->
 
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
@@ -60,6 +60,9 @@ const EXAMPLE_PACKAGES = {
 type Ecosystem = keyof typeof EXAMPLE_PACKAGES
 const ECOSYSTEMS = Object.keys(EXAMPLE_PACKAGES) as Ecosystem[]
 
+// The ecosystems offered whose advisories name source packages, as internal/ecosystem lists them.
+const SOURCE_PACKAGE_ECOSYSTEMS: ReadonlySet<string> = new Set<Ecosystem>(['Debian', 'Ubuntu', 'Alpine'])
+
 const props = defineProps<{
   open: boolean
   watchlistId: string
@@ -81,6 +84,12 @@ const error = ref('')
 
 const packageNamePlaceholder = computed(() =>
   ecosystem.value ? `e.g. ${EXAMPLE_PACKAGES[ecosystem.value]}` : 'Full package name',
+)
+
+const packageNameHint = computed(() =>
+  SOURCE_PACKAGE_ECOSYSTEMS.has(ecosystem.value)
+    ? 'Enter the source package, such as openssl, not the binary libssl3.'
+    : 'Enter the full name, with any npm scope or Maven group ID.',
 )
 
 const canSubmit = computed(() => {
@@ -167,7 +176,7 @@ defineExpose({ selectEcosystem })
       <DialogHeader>
         <DialogTitle>Add Item</DialogTitle>
         <DialogDescription>
-          Add a package or CPE pattern to this watchlist.
+          Add a package or CPE prefix to this watchlist.
         </DialogDescription>
       </DialogHeader>
 
@@ -237,7 +246,7 @@ defineExpose({ selectEcosystem })
               "
             />
             <p id="add-item-package-name-hint" class="text-muted-foreground text-xs">
-              Enter the full name, with any npm scope or Maven group ID.
+              {{ packageNameHint }}
             </p>
           </div>
         </template>
@@ -245,18 +254,19 @@ defineExpose({ selectEcosystem })
         <!-- CPE field -->
         <template v-if="itemType === 'cpe'">
           <div class="space-y-2">
-            <Label for="add-item-cpe">CPE URI</Label>
+            <Label for="add-item-cpe">CPE prefix</Label>
             <Input
               id="add-item-cpe"
               v-model="cpeNormalized"
               data-testid="cpe-input"
-              placeholder="cpe:2.3:a:vendor:product:*:*:*:*:*:*:*:*"
+              placeholder="cpe:2.3:a:apache:http_server:"
               :disabled="submitting"
               :aria-invalid="!!error || undefined"
-              :aria-describedby="error ? 'add-item-error' : undefined"
+              :aria-describedby="error ? 'add-item-cpe-hint add-item-error' : 'add-item-cpe-hint'"
             />
-            <p class="text-muted-foreground text-xs">
-              Must start with "cpe:2.3:"
+            <p id="add-item-cpe-hint" class="text-muted-foreground text-xs">
+              Must start with "cpe:2.3:". The item matches every CPE that starts with this text; * is not a
+              wildcard, so leave out the version to cover every version.
             </p>
           </div>
         </template>

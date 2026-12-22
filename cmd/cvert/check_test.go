@@ -3,11 +3,13 @@
 package main
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/scarson/cvert-ops/internal/apiclient"
 	"github.com/scarson/cvert-ops/internal/apiclient/gen"
@@ -192,6 +194,19 @@ func TestCheckReadsAFileAndJSONInput(t *testing.T) {
 	}
 }
 
+// utf16Text is text in UTF-16, low byte first, as Windows PowerShell 5.1 writes it with >: after a
+// byte order mark when marked.
+func utf16Text(marked bool, text string) string {
+	if marked {
+		text = "\ufeff" + text
+	}
+	var out []byte
+	for _, unit := range utf16.Encode([]rune(text)) {
+		out = binary.LittleEndian.AppendUint16(out, unit)
+	}
+	return string(out)
+}
+
 func TestCheckInputAndFlagErrorsSendNothing(t *testing.T) {
 	srv := unusedServer(t)
 	cases := []struct {
@@ -215,6 +230,9 @@ func TestCheckInputAndFlagErrorsSendNothing(t *testing.T) {
 		{"empty --epss-threshold", purlLines("a"), []string{"--epss-threshold="}, "--epss-threshold"},
 		{"invalid UTF-8 in a purl", "pkg:npm/a\xff@1\n", nil, "not valid UTF-8: byte offset 9"},
 		{"invalid UTF-8 in JSON", `[{"purl":"pkg:npm/a` + "\xfe" + `@1"}]`, []string{"--input", "json"}, "not valid UTF-8: byte offset 19"},
+		{"UTF-16 purls", utf16Text(true, "pkg:npm/a@1\n"), nil, "UTF-16"},
+		{"UTF-16 purls without a mark", utf16Text(false, "pkg:npm/a@1\n"), nil, "UTF-16"},
+		{"UTF-16 JSON", utf16Text(true, `[{"purl":"pkg:npm/a@1"}]`), []string{"--input", "json"}, "UTF-16"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

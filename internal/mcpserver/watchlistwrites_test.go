@@ -5,6 +5,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -20,6 +21,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/scarson/cvert-ops/internal/apiclient"
+	"github.com/scarson/cvert-ops/internal/ecosystem"
 )
 
 // IDs the write tests send.
@@ -436,6 +438,7 @@ func TestWatchlistWriteTools(t *testing.T) {
 		for name, phrases := range map[string][]string{
 			addWatchlistItemDescription: append([]string{"exactly one of: cve_id", "already_present", "urn:cvert:error:watchlist_item_exists",
 				"package_name is the full name as the ecosystem writes it, any scope or group included",
+				"cpe is a prefix, not a pattern", "Letters match in either case", "* is not a wildcard", "cpe:2.3:a:redhat:enterprise_linux:9:",
 				"@types/node on npm", "org.apache.logging.log4j:log4j-core on Maven",
 				"that item matches the same advisories as the one requested, because a namespace is not used for matching",
 				"with no id and no created_at", "status 409 and no type", "status 404", "retry_after_seconds", "is untrusted"}, common...),
@@ -446,6 +449,17 @@ func TestWatchlistWriteTools(t *testing.T) {
 				if !strings.Contains(name, p) {
 					t.Errorf("description %.40q... lacks %q", name, p)
 				}
+			}
+		}
+		// The rule names each distribution whose advisories name source packages, and no other.
+		_, rule, found := strings.Cut(addWatchlistItemDescription, "names a source package on ")
+		rule, _, _ = strings.Cut(rule, "\n")
+		if !found || !strings.Contains(rule, "binary package") {
+			t.Fatalf("add_watchlist_item's description does not say where an advisory names a source package: %q", rule)
+		}
+		for _, name := range ecosystem.Names() {
+			if ecosystem.IsDistro(name) && strings.Contains(rule, name) != ecosystem.NamesSourcePackages(name) {
+				t.Errorf("the source package rule %q names %s: want %v", rule, name, ecosystem.NamesSourcePackages(name))
 			}
 		}
 	})
@@ -551,6 +565,21 @@ func testWriteCallEnd(t *testing.T) {
 		assertUnknownOutcome(t, "transport refusal at the deadline", res, decodeObject(t, resultText(t, res)), kindDeadlineExceeded, 0)
 		if n := d.count(); n != 1 {
 			t.Errorf("%d requests, want one", n)
+		}
+	})
+
+	t.Run("a refused server certificate means the write was not sent", func(t *testing.T) {
+		t.Parallel()
+		c, _ := writeCatalog(t)
+		d := &dispatches{answer: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, errors.Unwrap(expiredCertificate(apiclient.OpCreateWatchlistItem))
+		})}
+		call := writeCall(t, d)
+		res := c.runWrite(context.Background(), ToolAddWatchlistItem, call, addBody(c, call))
+		got := decodeObject(t, resultText(t, res))
+		msg, _ := got["message"].(string)
+		if !res.IsError || got["kind"] != kindTransport || got["code"] != nil || !strings.Contains(msg, "was not sent") {
+			t.Errorf("result %v, want a transport error without a code that says the request was not sent", got)
 		}
 	})
 

@@ -344,6 +344,22 @@ describe('DeliveryLogView', () => {
       expect(get('replay-status').text()).toBe('')
     })
 
+    it('says nothing in another org about a delivery of the one before', async () => {
+      let answer!: (result: unknown) => void
+      mockPOST.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+      const auth = await open()
+      await click('replay-d-1')
+      list = () => page([digest])
+      auth.setActiveOrg('org-2')
+      await flushPromises()
+      const loads = listCalls().length
+      answer(ok(undefined))
+      await flushPromises()
+
+      expect(get('replay-status').text()).toBe('')
+      expect(listCalls()).toHaveLength(loads)
+    })
+
     it('is not offered again when the list could not be refreshed', async () => {
       mockPOST.mockResolvedValue(ok(undefined))
       await open()

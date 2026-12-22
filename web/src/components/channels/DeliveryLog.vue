@@ -28,6 +28,7 @@ import { PROBLEM_RATE_LIMITED, problemMessage, problemType } from '@/lib/api/pro
 import type { components } from '@/lib/api/schema'
 import { formatDateTime } from '@/lib/dates'
 import { rememberFocus } from '@/lib/focus'
+import { useAuthStore } from '@/stores/auth'
 
 type DeliveryEntry = components['schemas']['DeliveryEntry']
 type DeliveryStatus = DeliveryEntry['status']
@@ -53,6 +54,7 @@ const props = defineProps<{
   channelId?: string
 }>()
 
+const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
 const { atLeast } = useOrgRole()
@@ -223,6 +225,11 @@ async function sendAgain(delivery: DeliveryEntry) {
     sendErrors.set(delivery.id, failure)
     sending.delete(delivery.id)
     await returnFocus()
+    return
+  }
+  // The log shows the deliveries of another org.
+  if (auth.activeOrgId !== delivery.org_id) {
+    sending.delete(delivery.id)
     return
   }
   sentVersions.set(delivery.id, delivery.updated_at)

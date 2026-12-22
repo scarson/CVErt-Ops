@@ -235,12 +235,16 @@ export const useAuthStore = defineStore('auth', () => {
     signInNotice.value = ''
   }
 
-  async function forgotPassword(email: string): Promise<{ success: boolean; error?: string }> {
-    const { error } = await client.POST('/auth/forgot-password', {
+  // `status` is the HTTP status of a refusal. A request that never reached the
+  // server has the client's status for it, 503.
+  async function forgotPassword(
+    email: string,
+  ): Promise<{ success: boolean; error?: string; status?: number }> {
+    const { error, response } = await client.POST('/auth/forgot-password', {
       body: { email },
     })
-    if (error) {
-      return { success: false, error: (error as { detail?: string }).detail ?? 'Request failed' }
+    if (!response.ok) {
+      return { success: false, error: problemDetail(error, 'Request failed'), status: response.status }
     }
     return { success: true }
   }

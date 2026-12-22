@@ -29,6 +29,8 @@ type CreateScheduledReportParams struct {
 	SendOnEmpty       bool
 	AiSummary         bool
 	Status            string
+	Frequency         sql.NullString // "daily" or "weekly"; null means daily
+	Weekday           sql.NullString // lower-case English name, set only when weekly
 }
 
 // CreateScheduledReport creates a new scheduled report within orgID.
@@ -46,6 +48,8 @@ func (s *Store) CreateScheduledReport(ctx context.Context, orgID uuid.UUID, p Cr
 			SendOnEmpty:       p.SendOnEmpty,
 			AiSummary:         p.AiSummary,
 			Status:            p.Status,
+			Frequency:         p.Frequency,
+			Weekday:           p.Weekday,
 		})
 		if err != nil {
 			return fmt.Errorf("create scheduled report: %w", err)
@@ -91,27 +95,53 @@ func (s *Store) ListScheduledReports(ctx context.Context, orgID uuid.UUID) ([]Sc
 	return result, err
 }
 
-// UpdateScheduledReportParams holds the mutable fields for updating a scheduled report.
-// The handler reads the existing record and applies PATCH fields before calling this.
-type UpdateScheduledReportParams = generated.UpdateScheduledReportParams
-
-// UpdateScheduledReport performs a full replacement of mutable fields on a scheduled report.
-func (s *Store) UpdateScheduledReport(ctx context.Context, orgID, id uuid.UUID, p UpdateScheduledReportParams) (*ScheduledReportRow, error) {
-	var result *ScheduledReportRow
-	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		p.ID = id
-		p.OrgID = orgID
-		row, err := q.UpdateScheduledReport(ctx, p)
+// UpdateScheduledReport applies edit to a scheduled report and returns the report as it was
+// before and after, or (nil, nil, nil) if none exists within orgID. The row stays locked
+// from the read that edit receives until the write, so a concurrent edit or digest run is
+// neither lost nor mixed with this one. edit changes the mutable fields in place, and sets
+// NextRunAt when it changes the schedule. An error from edit is returned as it is and
+// stores nothing. edit must not block: it runs inside the transaction.
+func (s *Store) UpdateScheduledReport(ctx context.Context, orgID, id uuid.UUID, edit func(report *ScheduledReportRow) error) (before, after *ScheduledReportRow, err error) {
+	err = s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		current, err := q.GetScheduledReportForUpdate(ctx, generated.GetScheduledReportForUpdateParams{
+			ID:    id,
+			OrgID: orgID,
+		})
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
+			return fmt.Errorf("lock scheduled report: %w", err)
+		}
+		edited := current
+		if err := edit(&edited); err != nil {
+			return err
+		}
+		updated, err := q.UpdateScheduledReport(ctx, generated.UpdateScheduledReportParams{
+			ID:                id,
+			OrgID:             orgID,
+			Name:              edited.Name,
+			ScheduledTime:     edited.ScheduledTime,
+			Timezone:          edited.Timezone,
+			Frequency:         edited.Frequency,
+			Weekday:           edited.Weekday,
+			NextRunAt:         edited.NextRunAt,
+			SeverityThreshold: edited.SeverityThreshold,
+			WatchlistIds:      edited.WatchlistIds,
+			SendOnEmpty:       edited.SendOnEmpty,
+			AiSummary:         edited.AiSummary,
+			Status:            edited.Status,
+		})
+		if err != nil {
 			return fmt.Errorf("update scheduled report: %w", err)
 		}
-		result = &row
+		before, after = &current, &updated
 		return nil
 	})
-	return result, err
+	if err != nil {
+		return nil, nil, err
+	}
+	return before, after, nil
 }
 
 // SoftDeleteScheduledReport marks a scheduled report as deleted.

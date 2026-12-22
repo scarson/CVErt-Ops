@@ -8,14 +8,27 @@
 groups:
   - name: cvertops
     rules:
+      # A feed is stale once its last success is older than two of its scheduled intervals
+      # plus an hour: a whole run has been missed. A paused feed and a feed with no
+      # schedule export no interval, so neither rule below fires for them.
       - alert: FeedStale
-        expr: time() - cvertops_feed_last_success_timestamp > 7200
+        expr: time() - cvertops_feed_last_success_timestamp > 2 * cvertops_feed_interval_seconds + 3600
         for: 15m
         labels:
           severity: warning
         annotations:
-          summary: "Feed {{ $labels.feed }} has not succeeded in over 2 hours"
-          description: "The feed {{ $labels.feed }} last succeeded {{ $value | humanizeDuration }} ago."
+          summary: "Feed {{ $labels.feed }} has missed a scheduled run"
+          description: "The feed {{ $labels.feed }} last succeeded {{ $value | humanizeDuration }} ago, more than two of its scheduled intervals. If it has not failed since, check that the feed scheduler and the job queue are running."
+
+      # The first load of the largest feeds takes many jobs, so a feed gets two days.
+      - alert: FeedNeverSucceeded
+        expr: cvertops_feed_interval_seconds unless cvertops_feed_last_success_timestamp
+        for: 2d
+        labels:
+          severity: warning
+        annotations:
+          summary: "Feed {{ $labels.feed }} has never completed a run"
+          description: "The feed {{ $labels.feed }} is scheduled every {{ $value | humanizeDuration }} and has not completed a run in two days. Its fetch logs show whether runs fail or its first load is still in progress."
 
       - alert: FeedConsecutiveFailures
         expr: cvertops_feed_consecutive_failures > 5

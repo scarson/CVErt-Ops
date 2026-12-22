@@ -23,8 +23,8 @@ type fakeJobStore struct {
 	mu sync.Mutex
 
 	claimFn    func(ctx context.Context, queue, workerID string) (*store.Job, error)
-	completeFn func(ctx context.Context, id uuid.UUID) error
-	failFn     func(ctx context.Context, id uuid.UUID, errMsg string) error
+	completeFn func(ctx context.Context, job *store.Job) error
+	failFn     func(ctx context.Context, job *store.Job, errMsg string) error
 	recoverFn  func(ctx context.Context, staleAfter time.Duration) (int, error)
 }
 
@@ -37,21 +37,25 @@ func (f *fakeJobStore) ClaimJob(ctx context.Context, queue, workerID string) (*s
 	return nil, nil
 }
 
-func (f *fakeJobStore) CompleteJob(ctx context.Context, id uuid.UUID) error {
+func (f *fakeJobStore) CompleteJob(ctx context.Context, job *store.Job) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.completeFn != nil {
-		return f.completeFn(ctx, id)
+		return f.completeFn(ctx, job)
 	}
 	return nil
 }
 
-func (f *fakeJobStore) FailJob(ctx context.Context, id uuid.UUID, errMsg string) error {
+func (f *fakeJobStore) FailJob(ctx context.Context, job *store.Job, errMsg string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.failFn != nil {
-		return f.failFn(ctx, id, errMsg)
+		return f.failFn(ctx, job, errMsg)
 	}
+	return nil
+}
+
+func (f *fakeJobStore) ContinueJob(context.Context, *store.Job, json.RawMessage) error {
 	return nil
 }
 
@@ -334,8 +338,8 @@ func TestProcessOne_HandlerSuccess(t *testing.T) {
 		claimFn: func(_ context.Context, _, _ string) (*store.Job, error) {
 			return &store.Job{ID: jobID, Queue: "q", Payload: json.RawMessage(`{}`), Attempts: 1}, nil
 		},
-		completeFn: func(_ context.Context, id uuid.UUID) error {
-			completedID = id
+		completeFn: func(_ context.Context, job *store.Job) error {
+			completedID = job.ID
 			return nil
 		},
 	}
@@ -367,8 +371,8 @@ func TestProcessOne_HandlerFailure(t *testing.T) {
 		claimFn: func(_ context.Context, _, _ string) (*store.Job, error) {
 			return &store.Job{ID: jobID, Queue: "q", Payload: json.RawMessage(`{}`), Attempts: 1}, nil
 		},
-		failFn: func(_ context.Context, id uuid.UUID, errMsg string) error {
-			failedID = id
+		failFn: func(_ context.Context, job *store.Job, errMsg string) error {
+			failedID = job.ID
 			failedMsg = errMsg
 			return nil
 		},
@@ -410,7 +414,7 @@ func TestProcessOne_HandlerFailure_FailJobError(t *testing.T) {
 		claimFn: func(_ context.Context, _, _ string) (*store.Job, error) {
 			return &store.Job{ID: uuid.New(), Queue: "q", Payload: json.RawMessage(`{}`), Attempts: 1}, nil
 		},
-		failFn: func(_ context.Context, _ uuid.UUID, _ string) error {
+		failFn: func(_ context.Context, _ *store.Job, _ string) error {
 			return fmt.Errorf("db write error")
 		},
 	}
@@ -430,7 +434,7 @@ func TestProcessOne_CompleteJobError(t *testing.T) {
 		claimFn: func(_ context.Context, _, _ string) (*store.Job, error) {
 			return &store.Job{ID: uuid.New(), Queue: "q", Payload: json.RawMessage(`{}`), Attempts: 1}, nil
 		},
-		completeFn: func(_ context.Context, _ uuid.UUID) error {
+		completeFn: func(_ context.Context, _ *store.Job) error {
 			return fmt.Errorf("db write error")
 		},
 	}

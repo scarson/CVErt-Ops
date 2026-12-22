@@ -1,5 +1,5 @@
 // ABOUTME: Prometheus metrics for feed ingestion health and throughput.
-// ABOUTME: Instrumented by the ingest handler after each fetch-merge cycle.
+// ABOUTME: Instrumented by the ingest handlers after each run and by the feed scheduler from feed_sync_state.
 package metrics
 
 import (
@@ -44,23 +44,30 @@ var FeedErrorsTotal = promauto.NewCounterVec(
 	[]string{"feed"},
 )
 
-// FeedLastSuccessTimestamp records the last successful fetch time per feed.
-var FeedLastSuccessTimestamp = promauto.NewGaugeVec(
-	prometheus.GaugeOpts{
-		Name: "cvertops_feed_last_success_timestamp",
-		Help: "Unix timestamp of the last successful feed fetch.",
-	},
-	[]string{"feed"},
-)
+// FeedStateGauges mirror a feed's row in feed_sync_state and its schedule.
+type FeedStateGauges struct {
+	LastSuccess         *prometheus.GaugeVec
+	ConsecutiveFailures *prometheus.GaugeVec
+	Interval            *prometheus.GaugeVec
+}
 
-// FeedConsecutiveFailures tracks the current streak of fetch failures per feed.
-var FeedConsecutiveFailures = promauto.NewGaugeVec(
-	prometheus.GaugeOpts{
-		Name: "cvertops_feed_consecutive_failures",
-		Help: "Current count of consecutive fetch failures per feed.",
-	},
-	[]string{"feed"},
-)
+// NewFeedStateGauges creates the gauges and registers them with reg.
+func NewFeedStateGauges(reg prometheus.Registerer) FeedStateGauges {
+	gauge := func(name, help string) *prometheus.GaugeVec {
+		return promauto.With(reg).NewGaugeVec(prometheus.GaugeOpts{Name: name, Help: help}, []string{"feed"})
+	}
+	return FeedStateGauges{
+		LastSuccess: gauge("cvertops_feed_last_success_timestamp",
+			"Unix timestamp of the last successful feed fetch."),
+		ConsecutiveFailures: gauge("cvertops_feed_consecutive_failures",
+			"Current count of consecutive fetch failures per feed."),
+		Interval: gauge("cvertops_feed_interval_seconds",
+			"Seconds between scheduled runs of a feed. Absent while the feed is paused or has no schedule."),
+	}
+}
+
+// FeedState holds the gauges of the default registry.
+var FeedState = NewFeedStateGauges(prometheus.DefaultRegisterer)
 
 // FeedCircuitBreakerState tracks the circuit breaker state per feed.
 // 0=closed (healthy), 1=half-open (probing), 2=open (blocking).

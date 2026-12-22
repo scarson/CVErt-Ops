@@ -5,6 +5,7 @@ package alert_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"reflect"
@@ -537,6 +538,55 @@ func TestLateBinding_RenamedCVEReachesBatch(t *testing.T) {
 	}
 	if n := f.fanouts(cve); n != 1 {
 		t.Errorf("%d notifications for %s, want 1", n, cve)
+	}
+}
+
+// TestLateBinding_EPSSOnlyAlertFollowsTheNewIDsScore: an EPSS-only rule is evaluated on
+// the EPSS path alone, so its moved event must reach that path when the CVE it moved to has
+// no score, or has its own score that did not change.
+func TestLateBinding_EPSSOnlyAlertFollowsTheNewIDsScore(t *testing.T) {
+	t.Parallel()
+	tdb := testutil.NewTestDB(t)
+	ctx := context.Background()
+	ev := newTestEvaluator(t, tdb)
+	orgID := createTestOrg(t, tdb.DB())
+	for i, tt := range []struct {
+		name     string
+		newScore float64 // 0: the new ID has no record before the rename
+		wantOpen bool
+	}{
+		{"no score", 0, false},
+		{"its own low score", 0.1, false},
+		{"its own high score", 0.97, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			oldID, newID, advisory := fmt.Sprintf("CVE-2026-4005%d", i), fmt.Sprintf("CVE-2026-4006%d", i), fmt.Sprintf("GHSA-late-epss-%d", i)
+			if err := merge.Ingest(ctx, tdb.Store, kevPatch(oldID, advisory), "osv"); err != nil {
+				t.Fatalf("merge.Ingest: %v", err)
+			}
+			applyEPSSScore(t, ctx, tdb, oldID, 0.95)
+			rule := mustEPSSRule(t, ctx, tdb.Store, orgID, "and", `[{"field":"epss_score","operator":"gte","value":0.9}]`, true)
+			activateRule(t, ctx, tdb.Store, orgID, rule.ID)
+			if err := ev.EvaluateEPSS(ctx); err != nil {
+				t.Fatalf("EvaluateEPSS before the rename: %v", err)
+			}
+			assertEventOpen(t, tdb.DB(), rule.ID, oldID)
+			if tt.newScore != 0 {
+				ingestCritical(t, ctx, tdb, newID)
+				applyEPSSScore(t, ctx, tdb, newID, tt.newScore)
+			}
+			ageCorpus(t, ctx, tdb.DB())
+
+			if err := merge.Ingest(ctx, tdb.AppStore, kevPatch(newID, advisory), "osv"); err != nil {
+				t.Fatalf("merge.Ingest (rename): %v", err)
+			}
+			if err := ev.EvaluateEPSS(ctx); err != nil {
+				t.Fatalf("EvaluateEPSS after the rename: %v", err)
+			}
+			if open := getMatchState(t, tdb.DB(), rule.ID, newID); open != tt.wantOpen {
+				t.Errorf("moved event open = %v, want %v", open, tt.wantOpen)
+			}
+		})
 	}
 }
 

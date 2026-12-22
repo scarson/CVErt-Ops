@@ -1,5 +1,5 @@
 // ABOUTME: Test-only hooks into Worker internals for the notify_test package.
-// ABOUTME: They replace the Slack pacer, take, record or hook its slots, swap the logger, run one claim tick, fail a progress write or claim renewal, hook a renewal, shorten chunk requests, replace recovery's page size, bound and page source, and read recovery's traversal state.
+// ABOUTME: They replace the Slack and Teams pacers, take, record or hook its slots, swap the logger, run one claim tick, fail a progress write or claim renewal, hook a renewal, shorten chunk requests, replace recovery's page size, bound and page source, and read recovery's traversal state.
 package notify
 
 import (
@@ -19,13 +19,19 @@ import (
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
 
-// PacerClock is the clock a Slack pacer reads and waits on.
+// PacerClock is the clock a pacer reads and waits on.
 type PacerClock = pacerClock
 
 // UseSlackPacer makes w pace Slack messages with a pacer of its own, spaced interval
 // apart on clock, in place of the process-wide one.
 func UseSlackPacer(w *Worker, interval time.Duration, clock PacerClock) {
 	w.pacer = newDestinationPacer(interval, clock)
+}
+
+// UseTeamsPacer makes w pace Teams messages with a pacer of its own, at the interval of
+// the process-wide one, on clock.
+func UseTeamsPacer(w *Worker, clock PacerClock) {
+	w.teamsPacer = newDestinationPacer(teamsPacer.interval, clock)
 }
 
 // RecordSlackGrants makes w's Slack pacer record each slot it grants and returns a
@@ -145,9 +151,9 @@ func RecoveryTraversal(w *Worker) RecoveryTraversalState {
 // OutboundClientTimeout bounds one webhook or SSO request.
 const OutboundClientTimeout = outboundClientTimeout
 
-// ChunkDestination is the chunks_destination value a delivery to cfg records.
-func ChunkDestination(cfg WebhookConfig) string {
-	return chunkDestination(cfg)
+// SlackChunkDestination is the chunks_destination value a Slack delivery to url records.
+func SlackChunkDestination(url string) string {
+	return chunkDestination(WebhookConfig{URL: url, Format: WebhookFormatSlack}, slackCVEsPerMessage)
 }
 
 // StartClaim runs one claim tick of w and returns once every claimed delivery has been

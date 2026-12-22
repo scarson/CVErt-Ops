@@ -190,7 +190,7 @@ func TestCountRecentPasswordResetTokens(t *testing.T) {
 	}
 }
 
-func TestDeleteExpiredPasswordResetTokens(t *testing.T) {
+func TestCleanupPasswordResetTokens(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -213,8 +213,8 @@ func TestDeleteExpiredPasswordResetTokens(t *testing.T) {
 	}
 
 	// Delete expired.
-	if err := s.DeleteExpiredPasswordResetTokens(ctx); err != nil {
-		t.Fatalf("DeleteExpiredPasswordResetTokens: %v", err)
+	if n, err := s.CleanupPasswordResetTokens(ctx, time.Now(), 10); err != nil || n != 1 {
+		t.Fatalf("CleanupPasswordResetTokens = %d, %v; want 1 token deleted", n, err)
 	}
 
 	// Verify: valid token still exists, no tokens created since (both would show as 1).

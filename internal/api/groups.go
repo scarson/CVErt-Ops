@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/scarson/cvert-ops/internal/audit"
+	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
 
 // groupEntry is the JSON representation of a group in responses.
@@ -181,37 +182,17 @@ func (srv *Server) updateGroupHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Read existing group to merge non-nil fields.
-	existing, err := srv.store.GetGroup(r.Context(), orgID, groupID)
+	existing, group, err := srv.store.UpdateGroup(r.Context(), orgID, groupID, func(group *generated.Group) error {
+		if req.Name != nil {
+			group.Name = strings.TrimSpace(*req.Name)
+		}
+		if req.Description != nil {
+			group.Description = *req.Description
+		}
+		return nil
+	})
 	if err != nil {
-		slog.ErrorContext(r.Context(), "get group for update", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if existing == nil {
-		writeProblem(w, http.StatusNotFound, "group not found")
-		return
-	}
-
-	name := existing.Name
-	if req.Name != nil {
-		name = strings.TrimSpace(*req.Name)
-	}
-	description := existing.Description
-	if req.Description != nil {
-		description = *req.Description
-	}
-
-	if err := srv.store.UpdateGroup(r.Context(), orgID, groupID, name, description); err != nil {
 		slog.ErrorContext(r.Context(), "update group", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-
-	// Re-read the group to return the updated state.
-	group, err := srv.store.GetGroup(r.Context(), orgID, groupID)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "get group after update", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}

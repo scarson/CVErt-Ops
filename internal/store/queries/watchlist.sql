@@ -11,6 +11,13 @@ SELECT * FROM watchlists
 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
 LIMIT 1;
 
+-- name: GetWatchlistForUpdate :one
+-- Locks the watchlist for an edit computed from the values read. Unlike LockWatchlist,
+-- this does not hold up an item insert.
+SELECT * FROM watchlists
+WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+FOR NO KEY UPDATE;
+
 -- name: UpdateWatchlist :one
 UPDATE watchlists
 SET name        = $3,

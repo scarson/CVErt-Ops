@@ -351,8 +351,9 @@ func TestWorker_SlackDestinationChangedSendsAllChunks(t *testing.T) {
 	assertDeliveryFailedLogged(t, logs, id, "chunk 2 of 3: webhook POST: unexpected status 500")
 
 	cfg, _ := json.Marshal(map[string]string{"url": newRecv.URL, "format": notify.WebhookFormatSlack})
-	if _, err := s.UpdateNotificationChannel(ctx, orgID, chanID, store.UpdateNotificationChannelParams{
-		Name: "SlackMovedChan", Config: cfg,
+	if _, _, err := s.UpdateNotificationChannel(ctx, orgID, chanID, func(channel *store.NotificationChannelRow) error {
+		channel.Name, channel.Config = "SlackMovedChan", cfg
+		return nil
 	}); err != nil {
 		t.Fatalf("UpdateNotificationChannel: %v", err)
 	}
@@ -1031,8 +1032,9 @@ func TestWorker_SlackFormatChangedToJSONSendsOneRequest(t *testing.T) {
 	assertDeliveryFailedLogged(t, logs, id, "chunk 2 of 3: webhook POST: unexpected status 500")
 
 	cfg, _ := json.Marshal(map[string]string{"url": recv.URL, "format": notify.WebhookFormatJSON})
-	if _, err := s.UpdateNotificationChannel(ctx, orgID, chanID, store.UpdateNotificationChannelParams{
-		Name: "SlackToJSONChan", Config: cfg,
+	if _, _, err := s.UpdateNotificationChannel(ctx, orgID, chanID, func(channel *store.NotificationChannelRow) error {
+		channel.Name, channel.Config = "SlackToJSONChan", cfg
+		return nil
 	}); err != nil {
 		t.Fatalf("UpdateNotificationChannel: %v", err)
 	}

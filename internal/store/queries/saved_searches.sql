@@ -24,6 +24,12 @@ WHERE org_id = $1 AND deleted_at IS NULL
 ORDER BY updated_at DESC
 LIMIT @result_limit::int;
 
+-- name: GetSavedSearchForUpdate :one
+-- Locks the search for an edit computed from the values read.
+SELECT * FROM saved_searches
+WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+FOR NO KEY UPDATE;
+
 -- name: UpdateSavedSearch :one
 UPDATE saved_searches
 SET name       = $3,

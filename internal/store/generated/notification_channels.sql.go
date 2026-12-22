@@ -187,6 +187,50 @@ func (q *Queries) GetNotificationChannelForDelivery(ctx context.Context, id uuid
 	return i, err
 }
 
+const getNotificationChannelForUpdate = `-- name: GetNotificationChannelForUpdate :one
+SELECT id, org_id, name, type, config, deleted_at, created_at, updated_at,
+    (signing_secret_secondary_enc IS NOT NULL)::boolean AS has_secondary_secret
+FROM notification_channels
+WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+FOR NO KEY UPDATE
+`
+
+type GetNotificationChannelForUpdateParams struct {
+	ID    uuid.UUID
+	OrgID uuid.UUID
+}
+
+type GetNotificationChannelForUpdateRow struct {
+	ID                 uuid.UUID
+	OrgID              uuid.UUID
+	Name               string
+	Type               string
+	Config             json.RawMessage
+	DeletedAt          sql.NullTime
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	HasSecondarySecret bool
+}
+
+// Locks the channel for an edit computed from the values read. Unlike FOR UPDATE, this
+// does not hold up a delivery or binding that references the channel.
+func (q *Queries) GetNotificationChannelForUpdate(ctx context.Context, arg GetNotificationChannelForUpdateParams) (GetNotificationChannelForUpdateRow, error) {
+	row := q.db.QueryRowContext(ctx, getNotificationChannelForUpdate, arg.ID, arg.OrgID)
+	var i GetNotificationChannelForUpdateRow
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.Name,
+		&i.Type,
+		&i.Config,
+		&i.DeletedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.HasSecondarySecret,
+	)
+	return i, err
+}
+
 const getNotificationChannelWithSecrets = `-- name: GetNotificationChannelWithSecrets :one
 SELECT id, org_id, type, config, signing_secret_enc, signing_secret_secondary_enc
 FROM notification_channels
@@ -346,8 +390,8 @@ type UpdateNotificationChannelRow struct {
 	HasSecondarySecret bool
 }
 
-// Full replacement of mutable fields. Handler reads existing record and applies
-// pointer-typed patch fields before calling this.
+// Full replacement of mutable fields, computed from the row that
+// GetNotificationChannelForUpdate locked.
 func (q *Queries) UpdateNotificationChannel(ctx context.Context, arg UpdateNotificationChannelParams) (UpdateNotificationChannelRow, error) {
 	row := q.db.QueryRowContext(ctx, updateNotificationChannel,
 		arg.ID,

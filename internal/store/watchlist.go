@@ -29,13 +29,6 @@ type WatchlistRow struct {
 	ItemCount int64
 }
 
-// UpdateWatchlistParams holds the mutable fields for updating a watchlist.
-type UpdateWatchlistParams struct {
-	Name        string
-	Description sql.NullString
-	GroupID     uuid.NullUUID
-}
-
 // CreateWatchlistItemParams holds the fields for creating a watchlist item.
 // Field validation (type-guard, ecosystem whitelist, CPE prefix) is the caller's responsibility.
 type CreateWatchlistItemParams struct {
@@ -59,7 +52,7 @@ type WatchlistStore interface {
 	CreateWatchlist(ctx context.Context, orgID uuid.UUID, groupID uuid.NullUUID, name string, description sql.NullString) (*WatchlistRow, error)
 	GetWatchlist(ctx context.Context, orgID, id uuid.UUID) (*WatchlistRow, error)
 	ListWatchlists(ctx context.Context, orgID uuid.UUID, afterTime *time.Time, afterID *uuid.UUID, limit int) ([]WatchlistRow, error)
-	UpdateWatchlist(ctx context.Context, orgID, id uuid.UUID, p UpdateWatchlistParams) (*generated.Watchlist, error)
+	UpdateWatchlist(ctx context.Context, orgID, id uuid.UUID, edit func(watchlist *WatchlistRow) error) (before, after *WatchlistRow, err error)
 	DeleteWatchlist(ctx context.Context, orgID, id uuid.UUID) error
 	CountWatchlistItems(ctx context.Context, orgID, watchlistID uuid.UUID) (int64, error)
 	CreateWatchlistItem(ctx context.Context, orgID, watchlistID uuid.UUID, p CreateWatchlistItemParams) (*generated.WatchlistItem, error)
@@ -161,28 +154,30 @@ func (s *Store) ListWatchlists(ctx context.Context, orgID uuid.UUID, afterTime *
 	return result, err
 }
 
-// UpdateWatchlist updates the mutable fields of a watchlist. Returns (nil, nil) if the
-// watchlist is not found or has been soft-deleted.
-func (s *Store) UpdateWatchlist(ctx context.Context, orgID, id uuid.UUID, p UpdateWatchlistParams) (*generated.Watchlist, error) {
-	var result *generated.Watchlist
-	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		row, err := q.UpdateWatchlist(ctx, generated.UpdateWatchlistParams{
-			ID:          id,
-			OrgID:       orgID,
-			Name:        p.Name,
-			Description: p.Description,
-			GroupID:     p.GroupID,
+// UpdateWatchlist applies edit to the name, description and group of a watchlist and returns
+// the watchlist as it was before and after, both with the count of its live items when the
+// edit ran, or (nil, nil, nil) if it is not found or soft-deleted. See editRow.
+func (s *Store) UpdateWatchlist(ctx context.Context, orgID, id uuid.UUID, edit func(watchlist *WatchlistRow) error) (before, after *WatchlistRow, err error) {
+	return editRow(ctx, s, orgID, "watchlist",
+		func(q *generated.Queries) (WatchlistRow, error) {
+			row, err := q.GetWatchlistForUpdate(ctx, generated.GetWatchlistForUpdateParams{ID: id, OrgID: orgID})
+			if err != nil {
+				return WatchlistRow{}, err
+			}
+			count, err := q.CountWatchlistItems(ctx, id)
+			return WatchlistRow{Watchlist: row, ItemCount: count}, err
+		},
+		edit,
+		func(q *generated.Queries, watchlist *WatchlistRow) (WatchlistRow, error) {
+			row, err := q.UpdateWatchlist(ctx, generated.UpdateWatchlistParams{
+				ID:          id,
+				OrgID:       orgID,
+				Name:        watchlist.Name,
+				Description: watchlist.Description,
+				GroupID:     watchlist.GroupID,
+			})
+			return WatchlistRow{Watchlist: row, ItemCount: watchlist.ItemCount}, err
 		})
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("update watchlist: %w", err)
-		}
-		result = &row
-		return nil
-	})
-	return result, err
 }
 
 // DeleteWatchlist soft-deletes a watchlist and its live items, so that rules and reports

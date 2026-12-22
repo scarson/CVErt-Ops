@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/scarson/cvert-ops/internal/store"
+	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -417,7 +418,10 @@ func TestUpdateGroup(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "GroupOrg9")
 	grp := s.MustCreateGroup(t, ctx, org.ID, "OriginalTeam", "old desc")
 
-	if err := s.UpdateGroup(ctx, org.ID, grp.ID, "RenamedTeam", "new desc"); err != nil {
+	if _, _, err := s.UpdateGroup(ctx, org.ID, grp.ID, func(group *generated.Group) error {
+		group.Name, group.Description = "RenamedTeam", "new desc"
+		return nil
+	}); err != nil {
 		t.Fatalf("UpdateGroup: %v", err)
 	}
 

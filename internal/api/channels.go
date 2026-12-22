@@ -263,23 +263,6 @@ func (srv *Server) patchChannelHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Fetch current row to preserve unpatched fields.
-	current, err := srv.store.GetNotificationChannel(r.Context(), orgID, id)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "get notification channel for patch", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if current == nil {
-		writeProblem(w, http.StatusNotFound, "not found")
-		return
-	}
-	oldState := channelAuditState(current.Name, current.Type, current.Config)
-
-	params := store.UpdateNotificationChannelParams{
-		Name:   current.Name,
-		Config: current.Config,
-	}
 	if req.Name != nil {
 		if strings.TrimSpace(*req.Name) == "" {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: "name cannot be empty", Location: "body.name"})
@@ -289,44 +272,34 @@ func (srv *Server) patchChannelHandler(w http.ResponseWriter, r *http.Request) {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 			return
 		}
-		params.Name = *req.Name
-	}
-	if req.Config != nil {
-		resolved, resolveErr := resolveMaskedChannelConfig(*req.Config, current.Config)
-		if resolveErr != nil {
-			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: resolveErr.Error(), Location: "body.config"})
-			return
-		}
-		req.Config = &resolved
-		// Re-validate config when updated.
-		if detail := srv.validateChannelConfig(current.Type, *req.Config); detail != nil {
-			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
-			return
-		}
-		withFormat, err := withChannelFormat(current.Type, *req.Config)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "set channel format", "error", err)
-			writeProblem(w, http.StatusInternalServerError, "internal error")
-			return
-		}
-		params.Config = withFormat
 	}
 
-	updated, err := srv.store.UpdateNotificationChannel(r.Context(), orgID, id, params)
-	if err != nil {
-		if isUniqueViolation(err) {
-			writeProblem(w, http.StatusConflict, "a channel with this name already exists")
-			return
+	current, updated, err := srv.store.UpdateNotificationChannel(r.Context(), orgID, id, func(ch *store.NotificationChannelRow) error {
+		if req.Name != nil {
+			ch.Name = *req.Name
 		}
-		slog.ErrorContext(r.Context(), "update notification channel", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
+		if req.Config == nil {
+			return nil
+		}
+		resolved, err := resolveMaskedChannelConfig(*req.Config, ch.Config)
+		if err != nil {
+			return invalidEdit(&huma.ErrorDetail{Message: err.Error(), Location: "body.config"})
+		}
+		if detail := srv.validateChannelConfig(ch.Type, resolved); detail != nil {
+			return invalidEdit(detail)
+		}
+		ch.Config, err = withChannelFormat(ch.Type, resolved)
+		return err
+	})
+	if err != nil {
+		writeEditError(w, r, err, "update notification channel", "a channel with this name already exists")
 		return
 	}
 	if updated == nil {
 		writeProblem(w, http.StatusNotFound, "not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, channelToEntry(store.NotificationChannelRow(*updated)))
+	writeJSON(w, http.StatusOK, channelToEntry(*updated))
 	srv.auditLog(r, audit.Entry{
 		OrgID:      orgID,
 		Action:     "update",
@@ -334,7 +307,7 @@ func (srv *Server) patchChannelHandler(w http.ResponseWriter, r *http.Request) {
 		EntityID:   id.String(),
 		EntityName: updated.Name,
 		Success:    true,
-		OldState:   oldState,
+		OldState:   channelAuditState(current.Name, current.Type, current.Config),
 		NewState:   channelAuditState(updated.Name, updated.Type, updated.Config),
 	})
 }

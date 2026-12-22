@@ -155,6 +155,31 @@ func (q *Queries) GetGroup(ctx context.Context, arg GetGroupParams) (Group, erro
 	return i, err
 }
 
+const getGroupForUpdate = `-- name: GetGroupForUpdate :one
+SELECT id, org_id, name, description, created_at, deleted_at FROM groups WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL FOR NO KEY UPDATE
+`
+
+type GetGroupForUpdateParams struct {
+	ID    uuid.UUID
+	OrgID uuid.UUID
+}
+
+// Locks the group for an edit computed from the values read. Unlike FOR UPDATE, this
+// does not hold up a membership insert.
+func (q *Queries) GetGroupForUpdate(ctx context.Context, arg GetGroupForUpdateParams) (Group, error) {
+	row := q.db.QueryRowContext(ctx, getGroupForUpdate, arg.ID, arg.OrgID)
+	var i Group
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.Name,
+		&i.Description,
+		&i.CreatedAt,
+		&i.DeletedAt,
+	)
+	return i, err
+}
+
 const getGroupIfActive = `-- name: GetGroupIfActive :one
 SELECT id, org_id, name, description, created_at, deleted_at FROM groups WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
 `
@@ -332,8 +357,10 @@ func (q *Queries) SoftDeleteGroup(ctx context.Context, arg SoftDeleteGroupParams
 	return err
 }
 
-const updateGroup = `-- name: UpdateGroup :exec
-UPDATE groups SET name = $3, description = $4 WHERE id = $1 AND org_id = $2
+const updateGroup = `-- name: UpdateGroup :one
+UPDATE groups SET name = $3, description = $4
+WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+RETURNING id, org_id, name, description, created_at, deleted_at
 `
 
 type UpdateGroupParams struct {
@@ -343,12 +370,21 @@ type UpdateGroupParams struct {
 	Description string
 }
 
-func (q *Queries) UpdateGroup(ctx context.Context, arg UpdateGroupParams) error {
-	_, err := q.db.ExecContext(ctx, updateGroup,
+func (q *Queries) UpdateGroup(ctx context.Context, arg UpdateGroupParams) (Group, error) {
+	row := q.db.QueryRowContext(ctx, updateGroup,
 		arg.ID,
 		arg.OrgID,
 		arg.Name,
 		arg.Description,
 	)
-	return err
+	var i Group
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.Name,
+		&i.Description,
+		&i.CreatedAt,
+		&i.DeletedAt,
+	)
+	return i, err
 }

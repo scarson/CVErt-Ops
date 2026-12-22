@@ -256,9 +256,9 @@ func TestUpdateNotificationChannel(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "NCOrg5")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "Original")
 
-	updated, err := s.UpdateNotificationChannel(ctx, org.ID, chanID, store.UpdateNotificationChannelParams{
-		Name:   "Renamed",
-		Config: webhookConfig("https://example.com/new-hook"),
+	_, updated, err := s.UpdateNotificationChannel(ctx, org.ID, chanID, func(channel *store.NotificationChannelRow) error {
+		channel.Name, channel.Config = "Renamed", webhookConfig("https://example.com/new-hook")
+		return nil
 	})
 	if err != nil {
 		t.Fatalf("UpdateNotificationChannel: %v", err)
@@ -418,9 +418,9 @@ func TestUpdateNotificationChannel_CrossOrgIsolation(t *testing.T) {
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org1.ID, "Org1UpdateChan")
 
 	// org2 must not be able to update org1's channel.
-	result, err := s.UpdateNotificationChannel(ctx, org2.ID, chanID, store.UpdateNotificationChannelParams{
-		Name:   "Hijacked",
-		Config: webhookConfig("https://evil.com/hook"),
+	_, result, err := s.UpdateNotificationChannel(ctx, org2.ID, chanID, func(channel *store.NotificationChannelRow) error {
+		channel.Name, channel.Config = "Hijacked", webhookConfig("https://evil.com/hook")
+		return nil
 	})
 	if err != nil {
 		t.Fatalf("UpdateNotificationChannel(wrong org): %v", err)
@@ -629,9 +629,9 @@ func TestUpdateNotificationChannel_NotFound(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "NCOrgUpdNF")
 
-	result, err := s.UpdateNotificationChannel(ctx, org.ID, uuid.New(), store.UpdateNotificationChannelParams{
-		Name:   "NewName",
-		Config: webhookConfig("https://example.com/hook"),
+	_, result, err := s.UpdateNotificationChannel(ctx, org.ID, uuid.New(), func(channel *store.NotificationChannelRow) error {
+		channel.Name, channel.Config = "NewName", webhookConfig("https://example.com/hook")
+		return nil
 	})
 	if err != nil {
 		t.Fatalf("UpdateNotificationChannel(not found): %v", err)
@@ -653,9 +653,9 @@ func TestUpdateNotificationChannel_SoftDeleted(t *testing.T) {
 		t.Fatalf("SoftDeleteNotificationChannel: %v", err)
 	}
 
-	result, err := s.UpdateNotificationChannel(ctx, org.ID, chanID, store.UpdateNotificationChannelParams{
-		Name:   "NewName",
-		Config: webhookConfig("https://example.com/hook"),
+	_, result, err := s.UpdateNotificationChannel(ctx, org.ID, chanID, func(channel *store.NotificationChannelRow) error {
+		channel.Name, channel.Config = "NewName", webhookConfig("https://example.com/hook")
+		return nil
 	})
 	if err != nil {
 		t.Fatalf("UpdateNotificationChannel(soft-deleted): %v", err)

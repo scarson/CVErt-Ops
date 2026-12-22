@@ -40,9 +40,18 @@ FROM notification_channels
 WHERE org_id = $1 AND deleted_at IS NULL
 ORDER BY created_at DESC, id DESC;
 
+-- name: GetNotificationChannelForUpdate :one
+-- Locks the channel for an edit computed from the values read. Unlike FOR UPDATE, this
+-- does not hold up a delivery or binding that references the channel.
+SELECT id, org_id, name, type, config, deleted_at, created_at, updated_at,
+    (signing_secret_secondary_enc IS NOT NULL)::boolean AS has_secondary_secret
+FROM notification_channels
+WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+FOR NO KEY UPDATE;
+
 -- name: UpdateNotificationChannel :one
--- Full replacement of mutable fields. Handler reads existing record and applies
--- pointer-typed patch fields before calling this.
+-- Full replacement of mutable fields, computed from the row that
+-- GetNotificationChannelForUpdate locked.
 UPDATE notification_channels
 SET name       = $3,
     config     = $4,

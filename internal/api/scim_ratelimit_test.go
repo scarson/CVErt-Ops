@@ -91,11 +91,12 @@ func newSCIMRLTestEnv(t *testing.T, rateLimit float64) *scimRLTestEnv {
 
 func TestSCIMRateLimit_EnforcesLimit(t *testing.T) {
 	t.Parallel()
-	// 2 req/sec — first 2 succeed, rest get 429.
+	// 2 req/sec with a burst of 2. The bucket refills while a loaded machine is slow,
+	// so the loop runs until the first 429 instead of a fixed number of requests.
 	env := newSCIMRLTestEnv(t, 2)
 
 	var successCount, limitedCount int
-	for i := 0; i < 5; i++ {
+	for i := 0; i < 50 && limitedCount == 0; i++ {
 		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet,
 			env.ts.URL+"/api/v1/orgs/"+env.orgID.String()+"/scim/v2/test", nil)
 		req.Header.Set("Authorization", "Bearer "+env.rawToken)
@@ -195,7 +196,8 @@ func TestSCIMRateLimit_PerOrg(t *testing.T) {
 	t.Cleanup(ts.Close)
 
 	// Exhaust org A's rate limit.
-	for i := 0; i < 5; i++ {
+	limited := false
+	for i := 0; i < 50 && !limited; i++ {
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet,
 			ts.URL+"/api/v1/orgs/"+orgA.ID.String()+"/scim/v2/test", nil)
 		req.Header.Set("Authorization", "Bearer "+rawA)
@@ -203,7 +205,12 @@ func TestSCIMRateLimit_PerOrg(t *testing.T) {
 		if err != nil {
 			t.Fatalf("orgA request %d: %v", i, err)
 		}
+		limited = resp.StatusCode == http.StatusTooManyRequests
 		resp.Body.Close() //nolint:errcheck,gosec // G104: test cleanup
+	}
+
+	if !limited {
+		t.Fatal("orgA was never rate limited")
 	}
 
 	// Org B should still succeed.

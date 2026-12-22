@@ -6,6 +6,8 @@ This runbook documents step-by-step procedures for rotating secrets used by CVEr
 
 **Prerequisites:** Access to server config (secrets file), ability to trigger SIGHUP or call the admin API reload endpoint.
 
+Only `serve` reads the secrets file, and only on a reload. At startup it reads the environment, so make each change below in the environment as well (under Docker Compose, in `.env`): otherwise the next restart brings back the environment's older values.
+
 1. Generate a new JWT secret (>= 32 bytes):
 
    ```bash
@@ -32,17 +34,13 @@ This runbook documents step-by-step procedures for rotating secrets used by CVEr
 
    > **Warning:** Removing the previous key before tokens expire will immediately invalidate all sessions signed with the old key.
 
-6. Remove `JWT_SECRET_PREVIOUS` from the secrets file.
+6. Remove `JWT_SECRET_PREVIOUS` from the secrets file, or give it an empty value.
 
-7. Reload config again (SIGHUP or admin API).
+7. Reload config again (SIGHUP or admin API). Tokens signed with the previous secret are refused from then on.
 
-8. **Verify:**
+   A reload ends the previous secret when `JWT_SECRET_PREVIOUS` is empty in the file, and when its line is missing and either the file sets `JWT_SECRET` or the loaded previous secret came from the file. A file that names neither secret leaves a previous secret from the environment in place: to end that one without a restart, put `JWT_SECRET_PREVIOUS=` in the file.
 
-   ```bash
-   cvert-ops doctor
-   ```
-
-   The `jwt_configuration` check should pass.
+8. **Verify:** the server log has "config reloaded successfully", and the `jwt_configuration` check of `GET /api/v1/admin/doctor` passes. The `cvert-ops doctor` command checks the environment it runs in, not the settings a running server has reloaded.
 
 **Rollback:** Swap `JWT_SECRET` back to the previous value, clear `JWT_SECRET_PREVIOUS`, and reload config.
 

@@ -28,6 +28,10 @@ type ReloadableConfig struct {
 	SMTPTLS              bool
 	SIEMSyslogAddr       string // e.g., "udp://splunk:514"; empty = disabled
 	SIEMSyslogFormat     string // "json" (default) or "cef"
+
+	// jwtPreviousFromFile records that JWTSecretPrevious came from the secrets file, so
+	// that removing its line there removes the secret.
+	jwtPreviousFromFile bool
 }
 
 // Holder provides atomic access to hot-reloadable configuration.
@@ -98,11 +102,19 @@ func LoadFromSecretsFile(path string, baseline *ReloadableConfig) (*ReloadableCo
 		}
 		rc.JWTSecret = []byte(v)
 	}
-	if v, ok := kv["JWT_SECRET_PREVIOUS"]; ok && v != "" {
+	// Tokens signed with a previous secret are accepted for as long as it is loaded, so the
+	// file must be able to end one: an empty value does, and so does a missing line when the
+	// loaded secret came from the file or the file sets JWT_SECRET. A file that names neither
+	// secret leaves the environment's previous secret in place.
+	if v, ok := kv["JWT_SECRET_PREVIOUS"]; v != "" {
 		if len(v) < 32 {
 			return nil, fmt.Errorf("JWT_SECRET_PREVIOUS must be at least 32 bytes, got %d", len(v))
 		}
 		rc.JWTSecretPrevious = []byte(v)
+		rc.jwtPreviousFromFile = true
+	} else if ok || rc.jwtPreviousFromFile || kv["JWT_SECRET"] != "" {
+		rc.JWTSecretPrevious = nil
+		rc.jwtPreviousFromFile = false
 	}
 
 	// SSO encryption keys (hex-encoded, must decode to exactly 32 bytes).

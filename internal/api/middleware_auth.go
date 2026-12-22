@@ -30,10 +30,15 @@ func (srv *Server) jwtSecret() []byte {
 }
 
 // jwtPreviousSecretBytes returns the previous JWT secret for dual-key
-// rotation, or nil if no previous secret is configured.
+// rotation, or nil if no previous secret is configured. The config holder decides
+// when there is one: a reload that ends the rotation leaves it without a previous
+// secret, which the startup config may still name.
 func (srv *Server) jwtPreviousSecretBytes() []byte {
 	if srv.configHolder != nil {
-		if rc := srv.configHolder.Load(); rc != nil && len(rc.JWTSecretPrevious) > 0 {
+		if rc := srv.configHolder.Load(); rc != nil {
+			if len(rc.JWTSecretPrevious) == 0 {
+				return nil
+			}
 			return rc.JWTSecretPrevious
 		}
 	}

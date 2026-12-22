@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -884,5 +886,55 @@ func TestRequireAuthenticated_ReadsFromConfigHolder(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Errorf("after reload: got %d, want 200", rec.Code)
+	}
+}
+
+// TestRequireAuthenticated_RejectsRemovedPreviousSecret ends a JWT secret rotation as the
+// secret rotation runbook does: it removes JWT_SECRET_PREVIOUS from the secrets file and
+// reloads. A token signed with the removed secret stops working, whether that secret came
+// from the file or from the environment the process started with.
+func TestRequireAuthenticated_RejectsRemovedPreviousSecret(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	user := db.MustCreateUser(t, t.Context(), "rotation@example.com", "Rotation", "fakehash", 1)
+
+	const (
+		previousSecret = "previous-secret-of-at-least-32-bytes"
+		currentSecret  = "current-secret-of-at-least-32-bytes!"
+	)
+	cfg := &config.Config{JWTSecret: currentSecret, JWTSecretPrevious: previousSecret} //nolint:exhaustruct // test: only the JWT secrets
+	holder := config.NewHolder(config.LoadFromConfig(cfg))
+	srv, err := NewServer(db.Store, cfg, ServerDeps{ConfigHolder: holder}) //nolint:exhaustruct // test: only the holder
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	t.Cleanup(srv.Close)
+	handler := srv.RequireAuthenticated()(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	token, err := auth.IssueAccessToken([]byte(previousSecret), user.ID, 1, uuid.Nil, 15*time.Minute)
+	if err != nil {
+		t.Fatalf("issue token: %v", err)
+	}
+	statusAfterReload := func(secretsFile string) int {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "secrets.env")
+		if err := os.WriteFile(path, []byte(secretsFile), 0o600); err != nil {
+			t.Fatalf("write secrets file: %v", err)
+		}
+		config.ReloadConfig(holder, path, nil)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/test", nil)
+		req.AddCookie(requestCookie("access_token", token))
+		handler.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	if got := statusAfterReload("JWT_SECRET=" + currentSecret + "\nJWT_SECRET_PREVIOUS=" + previousSecret); got != http.StatusOK {
+		t.Fatalf("previous secret in the file: status = %d, want 200", got)
+	}
+	if got := statusAfterReload("JWT_SECRET=" + currentSecret); got != http.StatusUnauthorized {
+		t.Errorf("previous secret removed from the file: status = %d, want 401", got)
 	}
 }

@@ -806,6 +806,30 @@ func TestFeedCheck_PausedFailingFeed(t *testing.T) {
 	}
 }
 
+// TestFeedCheck_FeedNoLongerConfigured covers the state a configured feed leaves behind when
+// its file or preset is gone: nobody can run, pause or repair the feed, so its failures are
+// no problem to report. The message names it, because a file that no longer loads looks the
+// same as one removed on purpose.
+func TestFeedCheck_FeedNoLongerConfigured(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	for _, f := range append(slices.Clone(ingest.KnownFeeds), "alert:batch") {
+		setFeedState(t, db, f, time.Hour, 0)
+	}
+	setFeedState(t, db, "gone-failing", 30*24*time.Hour, 9)
+	setFeedState(t, db, "gone-paused", 30*24*time.Hour, 0)
+	if err := db.PauseFeed(t.Context(), "gone-paused"); err != nil {
+		t.Fatalf("pause: %v", err)
+	}
+	for _, schedulerOff := range []bool{false, true} {
+		cfg := StandardChecksConfig{DB: db.AppStore.Pool(), FeedSchedulerOff: schedulerOff}
+		status, msg := runStandardCheck(t, cfg, "feed_schedule")
+		if status != StatusPass || !strings.HasSuffix(msg, "; not configured: gone-failing (9 consecutive failures), gone-paused") {
+			t.Errorf("scheduler off %v: status = %q, message = %q, want a pass that names the two feeds", schedulerOff, status, msg)
+		}
+	}
+}
+
 // ── EncryptionSentinelCheck ──────────────────────────────────────────────────
 
 func TestEncryptionSentinelCheck_NilDB(t *testing.T) {

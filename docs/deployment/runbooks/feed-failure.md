@@ -56,6 +56,8 @@ docker compose logs app --since 1h | grep -i "feed"
 
 Only a site admin pauses a feed; the server never does. A paused feed does not run, and neither the alert rules nor the doctor report it as a problem. It stays visible, with its failures, as "Paused" on the feed status page, on the Feed Health dashboard (`cvertops_feed_paused`) and in the doctor's message.
 
+A feed whose preset or feed file is gone does not run either. Its stored state stays: the doctor names it as "not configured", and nothing else reports it. A feed file that no longer loads leaves its feed in the same state, with "invalid feed config" in the server log; check the file with `cvert-ops validate-feeds`.
+
 ```bash
 curl -X POST -b "access_token=$ACCESS_TOKEN" -H "X-Requested-By: CVErt-Ops" \
   https://your-domain.com/api/v1/admin/feeds/{feed_name}/pause

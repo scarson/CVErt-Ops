@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -346,7 +347,8 @@ type FeedCheck struct {
 	// Schedule lists the feeds that are meant to run, with their intervals. A feed is
 	// stale once its last success is older than two intervals plus feedStaleGrace: one
 	// whole run has been missed. A paused feed is named, with its failures, but not judged:
-	// only a site admin pauses a feed.
+	// only a site admin pauses a feed. So is a feed with a stored state that is neither
+	// registered nor scheduled, because its file or preset is gone: nobody can repair it.
 	Schedule []ingest.FeedScheduleEntry
 	// SchedulerOff means that nothing starts the scheduled feeds, so none is judged by its
 	// schedule. Persistent failures are still reported.
@@ -377,7 +379,7 @@ func (c *FeedCheck) Run(ctx context.Context) (string, string, error) {
 		return StatusFail, fmt.Sprintf("query feed_sync_state: %v", err), nil
 	}
 	states := make(map[string]feedState)
-	var failing, paused []string
+	var failing, paused, unconfigured []string
 	var row feedState
 	_, err = pgx.ForEachRow(rows, []any{&row.name, &row.lastSuccess, &row.paused, &row.failures, &row.lastError}, func() error {
 		states[row.name] = row
@@ -386,6 +388,10 @@ func (c *FeedCheck) Run(ctx context.Context) (string, string, error) {
 			detail = fmt.Sprintf("%s (%d consecutive failures)", row.name, row.failures)
 		}
 		switch {
+		case strings.HasPrefix(row.name, "alert:"):
+			// A cursor of the alert evaluator, not a feed.
+		case !c.configured(row.name):
+			unconfigured = append(unconfigured, detail)
 		case row.paused != nil:
 			paused = append(paused, detail)
 		case row.failures >= feedFailureThreshold:
@@ -432,17 +438,28 @@ func (c *FeedCheck) Run(ctx context.Context) (string, string, error) {
 			problems = append(problems, p.label+": "+strings.Join(p.feeds, ", "))
 		}
 	}
-	pausedNote := ""
+	notes := ""
 	if len(paused) > 0 {
-		pausedNote = "; paused: " + strings.Join(paused, ", ")
+		notes += "; paused: " + strings.Join(paused, ", ")
+	}
+	if len(unconfigured) > 0 {
+		notes += "; not configured: " + strings.Join(unconfigured, ", ")
 	}
 	if len(problems) > 0 {
-		return StatusWarn, strings.Join(problems, "; ") + pausedNote, nil
+		return StatusWarn, strings.Join(problems, "; ") + notes, nil
 	}
 	if c.SchedulerOff {
-		return StatusPass, "feed scheduler is off (FEED_SCHEDULER_ENABLED=false), so feed age is not checked" + pausedNote, nil
+		return StatusPass, "feed scheduler is off (FEED_SCHEDULER_ENABLED=false), so feed age is not checked" + notes, nil
 	}
-	return StatusPass, "scheduled feeds are up to date" + pausedNote, nil
+	return StatusPass, "scheduled feeds are up to date" + notes, nil
+}
+
+// configured reports whether the installation has the feed: built in, registered from the
+// configuration, or scheduled.
+func (c *FeedCheck) configured(name string) bool {
+	return ingest.IsKnownFeed(name) || slices.ContainsFunc(c.Schedule, func(entry ingest.FeedScheduleEntry) bool {
+		return entry.FeedName == name
+	})
 }
 
 // ── Security headers ─────────────────────────────────────────────────────────

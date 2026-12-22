@@ -329,6 +329,38 @@ func TestDBLockout_ExpiredLockIsClearedOnce(t *testing.T) {
 	}
 }
 
+// TestDBLockout_DoesNotDependOnTheClient runs the lockout for requests that are already
+// cancelled: a failure counts and a lock holds whether or not the client is still there.
+func TestDBLockout_DoesNotDependOnTheClient(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	const email = "client-gone@example.com"
+	db.MustCreateUser(t, ctx, email, "Test User", "hash", 1)
+	m := newLockoutManager(db.Store, 2, 15*time.Minute)
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+
+	m.RecordFailure(gone, email)
+	requireLockoutState(t, ctx, db, email, 1, false)
+	m.RecordFailure(gone, email)
+	requireLockoutState(t, ctx, db, email, 2, true)
+	if allowed, retryAfter := m.Check(gone, email); allowed || retryAfter <= 0 {
+		t.Errorf("locked account: allowed = %t, retryAfter = %v, want a refusal", allowed, retryAfter)
+	}
+
+	if _, err := db.DB().ExecContext(ctx, "UPDATE users SET locked_at = now() - interval '16 minutes' WHERE email = $1", email); err != nil {
+		t.Fatalf("let the lock expire: %v", err)
+	}
+	if allowed, _ := m.Check(gone, email); !allowed {
+		t.Error("refused after the lock expired")
+	}
+	requireLockoutState(t, ctx, db, email, 0, false)
+	m.RecordFailure(ctx, email)
+	m.RecordSuccess(gone, email)
+	requireLockoutState(t, ctx, db, email, 0, false)
+}
+
 // failingLockoutStore always returns an error from GetLoginLockoutState.
 type failingLockoutStore struct{}
 

@@ -395,6 +395,49 @@ func TestWorker_Digest_ScopeChangedDuringRun(t *testing.T) {
 	}
 }
 
+// TestWorker_Digest_StatementTimeout runs a digest whose query waits for a locked table. The
+// worker's DigestStatementTimeoutMS must end it, which fails the run and leaves the report
+// due and without a delivery.
+func TestWorker_Digest_StatementTimeout(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "DigestTimeoutOrg")
+	widgets := packageWatchlist(t, ctx, s, org.ID, "widget")
+	report := newBoundReport(t, ctx, s, org.ID, dueReportParams("Slow", true, widgets))
+
+	holder, err := s.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = holder.Rollback() }()
+	if _, err := holder.ExecContext(ctx, `LOCK TABLE cve_affected_packages IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatalf("lock table: %v", err)
+	}
+
+	cfg := digestWorkerConfig
+	cfg.DigestStatementTimeoutMS = 200
+	w := newTestWorker(s, plainHTTPClient(t), cfg)
+	log := notify.CaptureLog(w)
+	runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	w.RunDigestOnce(runCtx)
+
+	if text := log.String(); !log.Logged(slog.LevelError, "execute digest report", "report_id="+report.ID.String()) || !strings.Contains(text, store.SQLStateQueryCanceled) {
+		t.Errorf("the run did not fail at its statement timeout; log:\n%s", text)
+	}
+	got, err := s.GetScheduledReport(ctx, org.ID, report.ID)
+	if err != nil {
+		t.Fatalf("GetScheduledReport: %v", err)
+	}
+	if got.LastRunAt.Valid || !got.NextRunAt.Equal(report.NextRunAt) {
+		t.Errorf("last_run_at = %v, next_run_at = %v, want none and %v", got.LastRunAt, got.NextRunAt, report.NextRunAt)
+	}
+	if n := len(digestPayloads(t, ctx, s.DB(), report.ID)); n != 0 {
+		t.Errorf("digests = %d, want none", n)
+	}
+}
+
 // TestWorker_Digest_FailingReportsDoNotHoldUpOthers has as many failing reports as a tick
 // runs, all due before a good one. The first tick can only reach them. The next one must
 // leave them out and run the good report, and they must run again once their wait is over.

@@ -108,32 +108,50 @@ func TestWriteDeadline_SlowReaders(t *testing.T) {
 }
 
 // TestWriteDeadline_ServerCutsOffUnreadResponses checks the whole server: a client that sends
-// request after request on one connection and reads no answer loses the connection.
+// request after request on one connection and reads no answer loses the connection, whether the
+// routes or the CORS middleware ahead of them answer.
 func TestWriteDeadline_ServerCutsOffUnreadResponses(t *testing.T) {
 	t.Parallel()
-	srv, err := NewServer(nil, &config.Config{JWTSecret: testJWTSecret}, ServerDeps{}) //nolint:exhaustruct // test: no store is needed for the API document
-	if err != nil {
-		t.Fatalf("NewServer: %v", err)
-	}
-	t.Cleanup(srv.Close)
-	srv.writeTimeout = 300 * time.Millisecond
-	closed := make(chan struct{})
-	ts := httptest.NewUnstartedServer(srv.Handler())
-	ts.Config.ConnState = func(_ net.Conn, state http.ConnState) {
-		if state == http.StateClosed {
-			close(closed)
-		}
-	}
-	ts.Start()
-	t.Cleanup(ts.Close)
+	const origin = "https://app.example.test"
+	for _, tc := range []struct{ name, request string }{
+		{"API document", "GET /api/v1/openapi.json HTTP/1.1\r\nHost: test\r\n\r\n"},
+		{"CORS preflight", "OPTIONS /api/v1/cves HTTP/1.1\r\nHost: test\r\nOrigin: " + origin + "\r\nAccess-Control-Request-Method: GET\r\n\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := &config.Config{JWTSecret: testJWTSecret, CORSAllowedOrigins: origin} //nolint:exhaustruct // test: only these settings matter
+			srv, err := NewServer(nil, cfg, ServerDeps{})                               //nolint:exhaustruct // test: no store is needed
+			if err != nil {
+				t.Fatalf("NewServer: %v", err)
+			}
+			t.Cleanup(srv.Close)
+			srv.writeTimeout = 300 * time.Millisecond
+			closed := make(chan struct{})
+			ts := httptest.NewUnstartedServer(srv.Handler())
+			ts.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+				if state == http.StateClosed {
+					close(closed)
+				}
+			}
+			ts.Start()
+			t.Cleanup(ts.Close)
 
-	// The API document is hundreds of kilobytes, so the answers overfill the socket buffers.
-	const requests = 200
-	dialRaw(t, ts, strings.Repeat("GET /api/v1/openapi.json HTTP/1.1\r\nHost: test\r\n\r\n", requests))
-	select {
-	case <-closed:
-	case <-time.After(writeDeadlineWait):
-		t.Fatal("the server still holds a connection whose client reads nothing")
+			// It sends until the server, blocked on the answers, stops reading and then closes.
+			conn := dialRaw(t, ts, tc.request)
+			go func() {
+				batch := strings.Repeat(tc.request, 100)
+				for {
+					if _, err := io.WriteString(conn, batch); err != nil {
+						return
+					}
+				}
+			}()
+			select {
+			case <-closed:
+			case <-time.After(writeDeadlineWait):
+				t.Fatal("the server still holds a connection whose client reads nothing")
+			}
+		})
 	}
 }
 

@@ -299,7 +299,15 @@ func (srv *Server) Handler() http.Handler {
 		})
 	})
 
-	// ── CORS (after security headers, before other middleware) ──────────────
+	// ── Request and response limits ───────────────────────────────────────────
+	// Ahead of every middleware that can answer a request, CORS included.
+	// 1 MB global body limit — protect against OOM from large request bodies
+	// (PLAN.md §18.3 "HTTP request body size limit").
+	r.Use(middleware.RequestSize(1 << 20))
+	// A client that does not read its response is cut off (PLAN.md §18.3).
+	r.Use(writeDeadline(srv.writeTimeout))
+
+	// ── CORS (after security headers, after the limits) ───────────────────────
 	if corsHandler := srv.corsMiddleware(); corsHandler != nil {
 		r.Use(corsHandler)
 	}
@@ -311,11 +319,6 @@ func (srv *Server) Handler() http.Handler {
 	r.Use(echoRequestID)
 	r.Use(clientIPMiddleware(srv.trustedProxies))
 	r.Use(contextLoggerMiddleware)
-	// 1 MB global body limit — protect against OOM from large request bodies
-	// (PLAN.md §18.3 "HTTP request body size limit").
-	r.Use(middleware.RequestSize(1 << 20))
-	// A client that does not read its response is cut off (PLAN.md §18.3).
-	r.Use(writeDeadline(srv.writeTimeout))
 	r.Use(middleware.Recoverer)
 	// Tells the MCP endpoint's in-process transport of a panic after a committed status,
 	// which Recoverer cannot answer with a 500. It must come right after Recoverer.

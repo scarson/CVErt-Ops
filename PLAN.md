@@ -2135,7 +2135,7 @@ The `import-bulk` subcommand is a cobra CLI path that reads files directly via t
 
 A client that sends a request and then reads the answer slowly, or not at all, would otherwise hold the handler's goroutine, its response and the connection for as long as it likes. `http.Server.WriteTimeout` bounds that, but it counts from the end of the request's headers, so it includes the handler's own work: a value low enough to matter would discard the answers of slow but legitimate requests (an AI call, a large ingest batch, a version check that waited for the database). It is therefore **omitted** from the `http.Server` struct.
 
-Instead the `writeDeadline` middleware (`internal/api/write_deadline.go`), registered for every route of the main listener, sets a write deadline on the connection through `http.ResponseController` when the response starts:
+Instead the `writeDeadline` middleware (`internal/api/write_deadline.go`), registered for every route of the main listener and ahead of every middleware that can answer a request (CORS preflights included), sets a write deadline on the connection through `http.ResponseController` when the response starts:
 - The client has 60 seconds to read the whole response, from its first byte. The handler's time before that does not count.
 - The deadline is fixed: it does not move while the client reads, so a client that takes a few bytes at a time is cut off as well.
 - When it passes, the handler's write fails and the server closes the connection. No error body can be sent, because the response has started.

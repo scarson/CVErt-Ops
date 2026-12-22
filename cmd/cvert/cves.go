@@ -4,7 +4,9 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -44,7 +46,7 @@ func (inv *invocation) cvesSearchCommand() *cobra.Command {
 	}
 	fl := cmd.Flags()
 	fl.StringVar(&f.q, "q", "", "full-text query; quoted phrases and negation are supported")
-	fl.StringSliceVar(&f.severity, "severity", nil, "severity to match; repeat the flag or separate values with commas")
+	fl.StringArrayVar(&f.severity, "severity", nil, "severity to match; repeat the flag or separate values with commas")
 	fl.StringVar(&f.dateFrom, "date-from", "", "modified at or after this date (YYYY-MM-DD) or RFC 3339 time")
 	fl.StringVar(&f.dateTo, "date-to", "", "modified at or before this date (the whole day) or RFC 3339 time")
 	fl.StringVar(&f.cwe, "cwe", "", "CWE ID, such as CWE-79")
@@ -91,8 +93,41 @@ func (inv *invocation) cvesSearchCommand() *cobra.Command {
 	return cmd
 }
 
-// params builds the query of GET /cves from the flags that were given.
+// severities splits each --severity value at its commas.
+func (f *searchFlags) severities() []string {
+	var out []string
+	for _, v := range f.severity {
+		out = append(out, strings.Split(v, ",")...)
+	}
+	return out
+}
+
+// refuseEmptyFilters refuses a filter flag given with an empty value, as an
+// unset shell variable expands: without the filter the search would match more
+// CVEs than asked for.
+func (f *searchFlags) refuseEmptyFilters(cmd *cobra.Command) error {
+	for _, filter := range []struct {
+		flag   string
+		values []string
+	}{
+		{"q", []string{f.q}}, {"severity", f.severities()}, {"date-from", []string{f.dateFrom}}, {"date-to", []string{f.dateTo}},
+		{"cwe", []string{f.cwe}}, {"ecosystem", []string{f.ecosystem}}, {"package", []string{f.pkg}},
+		{"kev-added-since", []string{f.kevAddedSince}}, {"cvss-min", []string{f.cvssMin}}, {"cvss-max", []string{f.cvssMax}},
+		{"epss-min", []string{f.epssMin}}, {"epss-max", []string{f.epssMax}},
+	} {
+		if cmd.Flags().Changed(filter.flag) && slices.Contains(filter.values, "") {
+			return &usageError{msg: "--" + filter.flag + " is empty: give a value, or leave the flag out"}
+		}
+	}
+	return nil
+}
+
+// params checks the flags and builds the query of GET /cves from those that
+// were given. Every error is a *usageError: nothing has been sent.
 func (f *searchFlags) params(cmd *cobra.Command) (gen.ListCvesParams, error) {
+	if err := f.refuseEmptyFilters(cmd); err != nil {
+		return gen.ListCvesParams{}, err
+	}
 	if f.pkg != "" && f.ecosystem == "" {
 		return gen.ListCvesParams{}, &usageError{msg: "--package needs --ecosystem: the server matches a package name only within an ecosystem"}
 	}
@@ -117,8 +152,7 @@ func (f *searchFlags) params(cmd *cobra.Command) (gen.ListCvesParams, error) {
 	p.Ecosystem, p.PackageName, p.KevAddedSince = str(f.ecosystem), str(f.pkg), str(f.kevAddedSince)
 	p.CvssMin, p.CvssMax, p.EpssMin, p.EpssMax, p.Cursor = str(f.cvssMin), str(f.cvssMax), str(f.epssMin), str(f.epssMax), str(f.cursor)
 	p.InCisaKev, p.KevRansomwareUse, p.ExploitAvailable = boolFlag("kev", f.kev), boolFlag("kev-ransomware", f.kevRansomware), boolFlag("exploit", f.exploit)
-	if len(f.severity) > 0 {
-		sev := f.severity
+	if sev := f.severities(); len(sev) > 0 {
 		p.Severity = &sev
 	}
 	if cmd.Flags().Changed("limit") {
@@ -177,7 +211,8 @@ func (inv *invocation) cvesGetCommand() *cobra.Command {
 
 // rangeTable writes one row per affected range of a record: package ranges,
 // then NVD's CPE matches. FIXED is the exclusive upper bound; LAST AFFECTED is
-// the inclusive one, a version that is still affected.
+// the inclusive one, a version that is still affected. A record with entries
+// from its CVE Numbering Authority gets a second table for them.
 func (inv *invocation) rangeTable(d gen.CVEDetail) {
 	var rows [][]string
 	for _, p := range d.AffectedPackages {
@@ -191,6 +226,47 @@ func (inv *invocation) rangeTable(d gen.CVEDetail) {
 		rows = append(rows, []string{m.Cpe, cpeProduct(m.Cpe), introduced, deref(m.VersionEndExcluding), deref(m.VersionEndIncluding)})
 	}
 	inv.writeTable([]string{"ECOSYSTEM/CPE", "PACKAGE/PRODUCT", "INTRODUCED", "FIXED", "LAST AFFECTED"}, rows)
+	if len(d.CnaAffected) > 0 {
+		inv.stdout.WriteByte('\n')
+		inv.cnaTable(d.CnaAffected)
+	}
+}
+
+// cnaTable writes one row per version entry the CNA published, and one for an
+// entry without versions. The columns are the CNA's own fields, because an
+// entry's status can be affected, unaffected or unknown: a bound is the end of
+// an affected range only where STATUS says affected. CHANGES lists the versions
+// inside a range where its status changes. OTHER VERSIONS is the status of
+// every version the entry's list does not mention.
+func (inv *invocation) cnaTable(entries []gen.CNAAffectedResponse) {
+	var rows [][]string
+	for _, a := range entries {
+		product := deref(a.Product)
+		if a.Vendor != nil {
+			product = *a.Vendor + ":" + product
+		}
+		versions := a.Versions
+		if len(versions) == 0 {
+			versions = []gen.CNAVersionResponse{{}}
+		}
+		for _, v := range versions {
+			rows = append(rows, []string{product, deref(a.PackageName), deref(v.Version), deref(v.LessThan),
+				deref(v.LessThanOrEqual), deref(v.Status), cnaChanges(v.Changes), deref(a.DefaultStatus)})
+		}
+	}
+	inv.writeTable([]string{"CNA PRODUCT", "PACKAGE", "VERSION", "LESS THAN", "LESS THAN OR EQUAL", "STATUS", "CHANGES", "OTHER VERSIONS"}, rows)
+}
+
+// cnaChanges writes a range's status changes as "<version> <status>" pairs.
+func cnaChanges(changes *[]gen.CNAVersionChangeResponse) string {
+	if changes == nil {
+		return ""
+	}
+	parts := make([]string, len(*changes))
+	for i, c := range *changes {
+		parts[i] = deref(c.At) + " " + deref(c.Status)
+	}
+	return strings.Join(parts, ", ")
 }
 
 // cpeFields is the number of colon-separated fields of a CPE 2.3 string.

@@ -435,6 +435,9 @@ func TestWatchlistWriteTools(t *testing.T) {
 		common = append(common, invalidInputPhrases...)
 		for name, phrases := range map[string][]string{
 			addWatchlistItemDescription: append([]string{"exactly one of: cve_id", "already_present", "urn:cvert:error:watchlist_item_exists",
+				"package_name is the full name as the ecosystem writes it, any scope or group included",
+				"@types/node on npm", "org.apache.logging.log4j:log4j-core on Maven",
+				"that item matches the same advisories as the one requested, because a namespace is not used for matching",
 				"with no id and no created_at", "status 409 and no type", "status 404", "retry_after_seconds", "is untrusted"}, common...),
 			removeWatchlistItemDescription: append([]string{"Take the item ID from list_watchlist_items", "removed_item_id",
 				"it is never a confirmed removal"}, common...),

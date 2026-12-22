@@ -23,6 +23,14 @@
 - **The picker loads the watchlists again when a selection is refused**, so the one that was deleted meanwhile shows as deleted and can be cleared.
 - **The mark in the list stands with the name.** At 375 px the table scrolls and the status column is out of view.
 
+## What the review added
+
+- **After "changed elsewhere", the form takes over the report it read.** It compared the next save with the values it was opened with, so selecting the earlier watchlists again counted as no change, and Save closed the form without saving.
+- **The form's own change is not called one made elsewhere** when its answer was lost and the report, loaded again, shows it.
+- **Nothing is sent after the form was left** while it was still reading the report, such as by a change of the organization.
+- **A report that never ran covers the time since it was created**, and its page says that in place of "since the last run".
+- **The refusal of a watchlist names no API field.** The rule form and the report form show it as the server words it. The status and the location are unchanged.
+
 ## Gotchas discovered
 
 - `TestScheduledReportFrequencyMigrationRoundTrip` reads reports through the store at an earlier schema version. A column that the store selects breaks it, so it migrates up before it reads.

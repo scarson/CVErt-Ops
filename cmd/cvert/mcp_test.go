@@ -1170,6 +1170,34 @@ func TestMCPStdioProcess(t *testing.T) {
 			t.Errorf("exit: %v, want 1", err)
 		}
 	})
+
+	// runClosed runs the binary with args until it ends, its input at an end, and returns how it ended.
+	runClosed := func(stdout, stderr io.Writer, args ...string) string {
+		cmd := exec.CommandContext(ctx, binary, args...) //nolint:gosec // G204: the binary built above
+		cmd.Env = []string{"NO_PROXY=*"}
+		cmd.Stdout, cmd.Stderr = stdout, stderr
+		if err := cmd.Run(); err != nil {
+			return err.Error()
+		}
+		return "exit status 0"
+	}
+
+	t.Run("a refused configuration exits with 2, its stderr closed", func(t *testing.T) {
+		for _, args := range [][]string{{"mcp"}, {"mcp", "--no-such-flag"}} {
+			if got := runClosed(nil, closedPipe(t), args...); got != "exit status 2" {
+				t.Errorf("cvert %s: %s, want exit status 2", strings.Join(args, " "), got)
+			}
+		}
+	})
+
+	t.Run("another command ends by the broken pipe signal", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows has no broken pipe signal")
+		}
+		if got := runClosed(closedPipe(t), nil, "--version"); got != "signal: broken pipe" {
+			t.Errorf("cvert --version with its stdout closed: %s, want the broken pipe signal", got)
+		}
+	})
 }
 
 // closedPipe returns the writing end of a pipe whose reading end is closed, as a host leaves a

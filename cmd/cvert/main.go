@@ -47,14 +47,17 @@ func main() {
 func run(args, env []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	inv := newInvocation(env, stdin)
 	code := inv.execute(args)
+	if inv.forHost {
+		// Go ends a process whose write to standard output or error fails with a broken pipe, unless
+		// the program ignores SIGPIPE. Ignored, the write only fails: serve ends the session on a
+		// failed stdout, and goes on without a failed stderr, and a refused configuration keeps its
+		// exit code. It stays ignored until the process exits, because a diagnostic can still be
+		// waiting for a write then.
+		signal.Ignore(syscall.SIGPIPE)
+	}
 	if inv.session != nil {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		// Go ends a process whose write to standard output or error fails with a broken pipe, unless
-		// the program ignores SIGPIPE. Ignored, the write only fails: serve ends the session on a
-		// failed stdout, and goes on without a failed stderr. It stays ignored until the process
-		// exits, because a diagnostic can still be waiting for a write then.
-		signal.Ignore(syscall.SIGPIPE)
 		return inv.session.serve(ctx, stdin, stdout, stderr)
 	}
 	return inv.flush(stdout, stderr, code)
@@ -90,6 +93,9 @@ type invocation struct {
 	// walkMaxBytes overrides the byte bound of an --all walk when positive.
 	walkMaxBytes int
 
+	// forHost is true when the command was cvert mcp, which an agent host starts,
+	// also when its flags or configuration were refused.
+	forHost bool
 	// session is the MCP session to serve once the command tree has run, set
 	// by cvert mcp when its configuration is accepted.
 	session *mcpSession
@@ -159,7 +165,8 @@ func (inv *invocation) execute(args []string) int {
 	root.SetIn(inv.stdin)
 	root.SetOut(&inv.stdout)
 	root.SetErr(&inv.stderr)
-	err := root.Execute()
+	cmd, err := root.ExecuteC()
+	inv.forHost = cmd.Name() == mcpCommandName
 	var code exitCodeError
 	switch {
 	case err == nil:

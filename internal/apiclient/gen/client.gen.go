@@ -1051,7 +1051,7 @@ type AlertEventWatchlistMatch struct {
 	// ItemType Item type.
 	ItemType AlertEventWatchlistMatchItemType `json:"item_type"`
 
-	// Namespace For a package item: the namespace, when listed.
+	// Namespace For a package item: the namespace, when listed. Not used for matching.
 	Namespace *string `json:"namespace,omitempty"`
 
 	// PackageName For a package item: the package name as listed.
@@ -1740,11 +1740,15 @@ type CreateWatchlistItemBody struct {
 	CpeNormalized *string `json:"cpe_normalized,omitempty"`
 
 	// CveId CVE identifier such as CVE-2024-3094. Stored in upper case.
-	CveId       *string                         `json:"cve_id,omitempty"`
-	Ecosystem   *string                         `json:"ecosystem,omitempty"`
-	ItemType    CreateWatchlistItemBodyItemType `json:"item_type"`
-	Namespace   *string                         `json:"namespace,omitempty"`
-	PackageName *string                         `json:"package_name,omitempty"`
+	CveId     *string                         `json:"cve_id,omitempty"`
+	Ecosystem *string                         `json:"ecosystem,omitempty"`
+	ItemType  CreateWatchlistItemBodyItemType `json:"item_type"`
+
+	// Namespace Stored with the item and not used for matching. Leave it out, and give the scope or group in package_name.
+	Namespace *string `json:"namespace,omitempty"`
+
+	// PackageName The package's full name as its ecosystem writes it, any scope or group included, such as @types/node on npm or org.apache.logging.log4j:log4j-core on Maven. The item matches advisories by ecosystem and this whole name.
+	PackageName *string `json:"package_name,omitempty"`
 }
 
 // CreateWatchlistItemBodyItemType defines model for CreateWatchlistItemBody.ItemType.
@@ -2048,8 +2052,10 @@ type WatchlistItemEntry struct {
 	Ecosystem     *string                    `json:"ecosystem,omitempty"`
 	Id            openapi_types.UUID         `json:"id"`
 	ItemType      WatchlistItemEntryItemType `json:"item_type"`
-	Namespace     *string                    `json:"namespace,omitempty"`
-	PackageName   *string                    `json:"package_name,omitempty"`
+
+	// Namespace The namespace stored with a package item. Not used for matching.
+	Namespace   *string `json:"namespace,omitempty"`
+	PackageName *string `json:"package_name,omitempty"`
 }
 
 // WatchlistItemEntryItemType defines model for WatchlistItemEntry.ItemType.

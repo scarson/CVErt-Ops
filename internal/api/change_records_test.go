@@ -196,6 +196,40 @@ func TestAudit_OrgUpdate(t *testing.T) {
 	})
 }
 
+func TestAudit_MFASettings(t *testing.T) {
+	t.Parallel()
+	f := newAuditFixture(t)
+	path := f.base + "/mfa-settings"
+	const initial = `{"mfa_required_all":false,"mfa_remember_device_allowed":true,"mfa_remember_device_days":30}`
+	const required = `{"mfa_required_all":true,"mfa_remember_device_allowed":true,"mfa_remember_device_days":7}`
+	requireAuditSteps(t, f, "org_mfa_settings", f.orgID.String(), []auditStep{
+		{name: "change", method: http.MethodPatch, path: path, body: `{"mfa_required_all":true,"mfa_remember_device_days":7}`, status: http.StatusOK, action: "update", old: initial, new: required},
+		{name: "same values", method: http.MethodPatch, path: path, body: required, status: http.StatusOK},
+		{name: "refused value", method: http.MethodPatch, path: path, body: `{"mfa_required_all":false,"mfa_remember_device_days":91}`, status: http.StatusBadRequest},
+	})
+}
+
+func TestAudit_SCIMConfig(t *testing.T) {
+	t.Parallel()
+	f := newAuditFixture(t)
+	ctx := context.Background()
+	sso, err := f.db.CreateSSOConnection(ctx, f.orgID, "IdP", "https://idp.example.com", "client", []byte("ciphertext"), []string{"openid"}, true)
+	if err != nil {
+		t.Fatalf("CreateSSOConnection: %v", err)
+	}
+	scim, err := f.db.CreateSCIMConfig(ctx, f.orgID, sso.ID, true, "token hash", "prefix", "viewer")
+	if err != nil {
+		t.Fatalf("CreateSCIMConfig: %v", err)
+	}
+	path := f.base + "/sso/scim"
+	const initial, disabled = `{"enabled":true,"default_role":"viewer"}`, `{"enabled":false,"default_role":"viewer"}`
+	requireAuditSteps(t, f, "scim_config", scim.ID.String(), []auditStep{
+		{name: "disable", method: http.MethodPatch, path: path, body: `{"enabled":false}`, status: http.StatusOK, action: "update", old: initial, new: disabled},
+		{name: "same values", method: http.MethodPatch, path: path, body: disabled, status: http.StatusOK},
+		{name: "refused value", method: http.MethodPatch, path: path, body: `{"enabled":true,"default_role":"owner"}`, status: http.StatusBadRequest},
+	})
+}
+
 func TestAudit_DeliveryReplay(t *testing.T) {
 	t.Parallel()
 	f := newAuditFixture(t)

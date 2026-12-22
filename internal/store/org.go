@@ -37,30 +37,23 @@ func (s *Store) UpdateOrg(ctx context.Context, id uuid.UUID, edit func(org *gene
 		})
 }
 
-// UpdateOrgMFASettings updates the MFA-related columns on the org.
-// Uses withBypassTx — organizations table has no RLS; caller updates the org itself.
-func (s *Store) UpdateOrgMFASettings(ctx context.Context, id uuid.UUID, requiredAll, rememberDeviceAllowed bool, rememberDeviceDays int32) (*generated.Organization, error) {
-	var result *generated.Organization
-	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		row, err := q.UpdateOrgMFASettings(ctx, generated.UpdateOrgMFASettingsParams{
-			ID:                       id,
-			MfaRequiredAll:           requiredAll,
-			MfaRememberDeviceAllowed: rememberDeviceAllowed,
-			MfaRememberDeviceDays:    rememberDeviceDays,
+// UpdateOrgMFASettings applies edit to the org and returns it as it was before and after, or
+// (nil, nil, nil) if it does not exist or is deleted (see editRow). edit changes
+// MfaRequiredAll, MfaRememberDeviceAllowed and MfaRememberDeviceDays in place.
+func (s *Store) UpdateOrgMFASettings(ctx context.Context, id uuid.UUID, edit func(org *generated.Organization) error) (before, after *generated.Organization, err error) {
+	return editRow(ctx, s, id, "org mfa settings",
+		func(q *generated.Queries) (generated.Organization, error) {
+			return q.GetOrgForUpdate(ctx, id)
+		},
+		edit,
+		func(q *generated.Queries, org *generated.Organization) (generated.Organization, error) {
+			return q.UpdateOrgMFASettings(ctx, generated.UpdateOrgMFASettingsParams{
+				ID:                       id,
+				MfaRequiredAll:           org.MfaRequiredAll,
+				MfaRememberDeviceAllowed: org.MfaRememberDeviceAllowed,
+				MfaRememberDeviceDays:    org.MfaRememberDeviceDays,
+			})
 		})
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		result = &row
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("update org mfa settings: %w", err)
-	}
-	return result, nil
 }
 
 // CreateOrgWithOwner atomically creates a new org and adds ownerID as owner.

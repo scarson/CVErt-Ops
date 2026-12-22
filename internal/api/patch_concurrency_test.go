@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -48,11 +49,19 @@ func TestPatch_SimultaneousEditsBothStored(t *testing.T) {
 	if err := db.SetAlertRuleStatus(ctx, orgUUID, rule.ID, "active"); err != nil {
 		t.Fatalf("SetAlertRuleStatus: %v", err)
 	}
+	sso, err := db.CreateSSOConnection(ctx, orgUUID, "IdP", "https://idp.example.com", "client", []byte("ciphertext"), []string{"openid"}, true)
+	if err != nil {
+		t.Fatalf("CreateSSOConnection: %v", err)
+	}
+	scim, err := db.CreateSCIMConfig(ctx, orgUUID, sso.ID, true, "token hash", "prefix", "viewer")
+	if err != nil {
+		t.Fatalf("CreateSCIMConfig: %v", err)
+	}
 
 	for _, tc := range []struct {
 		name          string
 		table         string
-		path          string
+		path          string // the resource's ID follows it if it ends in a slash
 		id            uuid.UUID
 		first, second string
 		stored        string // a condition on the row that holds when both changes are stored
@@ -94,10 +103,27 @@ func TestPatch_SimultaneousEditsBothStored(t *testing.T) {
 			second: `{"conditions":[{"field":"severity","operator":"eq","value":"low"}]}`,
 			stored: `status = 'disabled' AND conditions->0->>'value' = 'low'`,
 		},
+		{
+			name: "MFA settings", table: "organizations", path: "/mfa-settings",
+			id:     orgUUID,
+			first:  `{"mfa_required_all":true}`,
+			second: `{"mfa_remember_device_days":7}`,
+			stored: "mfa_required_all AND mfa_remember_device_days = 7",
+		},
+		{
+			name: "SCIM configuration", table: "scim_configs", path: "/sso/scim",
+			id:     scim.ID,
+			first:  `{"enabled":false}`,
+			second: `{"default_role":"member"}`,
+			stored: "NOT enabled AND default_role = 'member'",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			lock := holdLock(t, ctx, db, "SELECT 1 FROM "+tc.table+" WHERE id = $1 FOR UPDATE", tc.id)
-			path := base + tc.path + tc.id.String()
+			path := base + tc.path
+			if strings.HasSuffix(path, "/") {
+				path += tc.id.String()
+			}
 			first := sendUntilLockWait(t, ctx, db, ts, http.MethodPatch, path, tc.first, cookies, sqlcStatement, 1)
 			second := sendUntilLockWait(t, ctx, db, ts, http.MethodPatch, path, tc.second, cookies, sqlcStatement, 2)
 			if err := lock.Rollback(); err != nil {

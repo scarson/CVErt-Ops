@@ -588,6 +588,44 @@ func TestRefreshBrowserSession_ReuseIncrementsTokenVersion(t *testing.T) {
 	}
 }
 
+// A reuse detected while another revocation of the user commits increments nothing
+// more: the token belongs to the version that revocation ended, and a second
+// increment would end a session the user has started in between.
+func TestRefreshBrowserSession_ReuseBehindAnotherRevocation(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	user := s.MustCreateUser(t, ctx, "refresh-reuse-race@example.com", "RefreshReuseRace", "", 0)
+	rotated := testNow().Add(-time.Hour)
+	_, oldJTI, _ := rotateOnce(t, ctx, s, user.ID, rotated.Add(-time.Hour), rotated)
+
+	tx, err := s.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op once committed
+	if _, err := tx.ExecContext(ctx, "UPDATE users SET token_version = token_version + 1 WHERE id = $1", user.ID); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	done := make(chan lockedCall[*store.RefreshResult], 1)
+	go func() {
+		res, err := s.RefreshBrowserSession(ctx, refreshParams(oldJTI, testNow()))
+		done <- lockedCall[*store.RefreshResult]{res, err}
+	}()
+	s.WaitForLockWait(t, ctx, "UPDATE users SET token_version", nil)
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	if got := <-done; got.err != nil || got.res.Outcome != store.RefreshVersionMismatch {
+		t.Errorf("refresh = %+v, %v; want %v", got.res, got.err, store.RefreshVersionMismatch)
+	}
+	if v := userTokenVersion(t, ctx, s, user.ID); v != user.TokenVersion+1 {
+		t.Errorf("token_version = %d, want %d (one increment)", v, user.TokenVersion+1)
+	}
+}
+
 // A used token presented after the grace window again, once its reuse has revoked
 // the user's sessions, belongs to a revoked version: it must not revoke the
 // sessions the user has started since.

@@ -19,6 +19,11 @@ UPDATE users SET last_login_at = now() WHERE id = $1;
 UPDATE users SET token_version = token_version + 1 WHERE id = $1
 RETURNING token_version;
 
+-- name: RevokeTokenVersion :execrows
+-- Increments token_version only while it is token_version, so revoking the tokens of
+-- one version leaves the sessions of a later one alone.
+UPDATE users SET token_version = token_version + 1 WHERE id = @id AND token_version = @token_version;
+
 -- name: UpdatePasswordHash :one
 -- Sets the password of a user still at token_version, ends the user's sessions by
 -- incrementing it, and clears a forced password reset, which the password satisfies.

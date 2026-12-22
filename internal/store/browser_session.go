@@ -117,7 +117,7 @@ type RefreshParams struct {
 //
 // The locks this code takes explicitly come in the order session row
 // (LockBrowserSession, FOR UPDATE), then token rows (the UPDATEs of
-// refresh_tokens), then users row (IncrementTokenVersion, an UPDATE of a non-key
+// refresh_tokens), then users row (RevokeTokenVersion, an UPDATE of a non-key
 // column, so FOR NO KEY UPDATE); a writer that takes more than one must follow it.
 //
 // PostgreSQL also takes FOR KEY SHARE on each row a new or changed foreign key
@@ -250,8 +250,14 @@ func revokeReusedRefreshToken(ctx context.Context, q *generated.Queries, token g
 	if refuseTokenOfUser(res, token.TokenVersion) {
 		return nil
 	}
-	if _, err := q.IncrementTokenVersion(ctx, res.User.ID); err != nil {
+	revoked, err := q.RevokeTokenVersion(ctx, generated.RevokeTokenVersionParams{ID: res.User.ID, TokenVersion: token.TokenVersion})
+	if err != nil {
 		return err
+	}
+	if revoked == 0 {
+		// The user was read without a lock, and another revocation has committed since.
+		res.Outcome = RefreshVersionMismatch
+		return nil
 	}
 	res.Outcome = RefreshReuseDetected
 	return nil

@@ -414,6 +414,25 @@ func (q *Queries) RecordLoginSuccess(ctx context.Context, email string) error {
 	return err
 }
 
+const revokeTokenVersion = `-- name: RevokeTokenVersion :execrows
+UPDATE users SET token_version = token_version + 1 WHERE id = $1 AND token_version = $2
+`
+
+type RevokeTokenVersionParams struct {
+	ID           uuid.UUID
+	TokenVersion int32
+}
+
+// Increments token_version only while it is token_version, so revoking the tokens of
+// one version leaves the sessions of a later one alone.
+func (q *Queries) RevokeTokenVersion(ctx context.Context, arg RevokeTokenVersionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, revokeTokenVersion, arg.ID, arg.TokenVersion)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const setFirstSiteAdmin = `-- name: SetFirstSiteAdmin :exec
 UPDATE users SET is_site_admin = true
 WHERE users.id = $1

@@ -35,7 +35,8 @@ var (
 
 // Fixed JSON-RPC errors of the stdio server's receiving middleware.
 const (
-	// toolListUnavailable answers tools/list while the key's identity cannot be established.
+	// toolListUnavailable answers tools/list while the key's identity cannot be established, but
+	// for a refused TLS certificate, which toolListNotRequested names.
 	toolListUnavailable = "the tool list is not available: the API key's identity could not be established " +
 		"(the server could not be reached, or refused the lookup). List the tools again later."
 	// toolsNotRegistered answers tools/list and tools/call after the tools failed to register.
@@ -45,6 +46,13 @@ const (
 	// requestFailed answers a request whose handling panicked.
 	requestFailed = "the request failed with an internal error"
 )
+
+// toolListNotRequested is the text that answers tools/list when a TLS certificate could not be
+// verified, so that nothing was sent. fault is apiclient.CertificateFault's fixed text.
+func toolListNotRequested(fault string) string {
+	return "the tool list is not available: the lookup of the API key's identity was not sent: " + fault +
+		". Listing the tools again does not help until that is corrected: tell the user."
+}
 
 // defaultShutdownGrace is how long a stdio session may take to answer the calls it has read
 // after its input ended cleanly, and how long Serve then waits, once it is stopping, for the SDK,
@@ -368,14 +376,18 @@ func (s *StdioServer) registerOnce(call Call) (err error) {
 // lookupFailed answers a tools/list or tools/call whose identity lookup failed with err: a
 // tools/call gets the bounded tool error of the lookup's failure, logged under the catalog's
 // name of the tool when the request names one; a tools/list gets a fixed JSON-RPC error, since
-// an empty list would say there are no tools. After a failed registration both get a fixed
+// an empty list would say there are no tools, and it names a refused TLS certificate. After a failed registration both get a fixed
 // JSON-RPC error. No tool handler runs.
 func (s *StdioServer) lookupFailed(ctx context.Context, method string, req mcp.Request, err error, start time.Time) (mcp.Result, error) {
 	if errors.Is(err, errNotRegistered) {
 		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: toolsNotRegistered}
 	}
 	if method == "tools/list" {
-		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: toolListUnavailable}
+		message := toolListUnavailable
+		if fault := apiclient.CertificateFault(err); fault != "" {
+			message = toolListNotRequested(fault)
+		}
+		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: message}
 	}
 	body := s.catalog.describeCallError(ctx, err)
 	var idErr *IdentityError

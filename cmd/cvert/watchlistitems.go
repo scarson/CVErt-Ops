@@ -83,9 +83,10 @@ func itemLabel(item gen.CreateWatchlistItemBody) string {
 }
 
 // parseCVELines reads one CVE ID per line: each trimmed and upper-cased,
-// blank lines skipped, duplicates kept once in the order first seen. Any
-// other line refuses the whole input.
+// blank lines and one byte order mark at the start skipped, duplicates kept
+// once in the order first seen. Any other line refuses the whole input.
 func parseCVELines(data []byte) ([]string, error) {
+	data = withoutByteOrderMark(data)
 	ids := []string{}
 	seen := map[string]bool{}
 	sc := bufio.NewScanner(bytes.NewReader(data))

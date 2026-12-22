@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -587,6 +588,28 @@ func TestUncertainOutcomeOfOversizedResponses(t *testing.T) {
 		}
 		if got := exitCodeFor(err, false); got != exitFailure {
 			t.Errorf("an oversized HTTP %d: exit %d, want %d", tc.status, got, exitFailure)
+		}
+	}
+}
+
+func TestParseCVELinesSkipsOneLeadingByteOrderMark(t *testing.T) {
+	const bom = "\ufeff"
+	for name, tc := range map[string]struct {
+		input string
+		want  []string
+	}{
+		"before an ID":          {bom + "CVE-2026-0001\r\nCVE-2026-0002\r\n", []string{"CVE-2026-0001", "CVE-2026-0002"}},
+		"before a blank line":   {bom + "\nCVE-2026-0001\n", []string{"CVE-2026-0001"}},
+		"with nothing after it": {bom, []string{}},
+	} {
+		got, err := parseCVELines([]byte(tc.input))
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %q, %v; want %q", name, got, err, tc.want)
+		}
+	}
+	for name, input := range map[string]string{"two marks": bom + bom + "CVE-2026-0001\n", "a mark on a later line": "CVE-2026-0001\n" + bom + "CVE-2026-0002\n"} {
+		if got, err := parseCVELines([]byte(input)); err == nil {
+			t.Errorf("%s: %q, want a refusal", name, got)
 		}
 	}
 }

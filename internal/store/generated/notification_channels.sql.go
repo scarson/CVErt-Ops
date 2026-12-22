@@ -59,7 +59,8 @@ const createNotificationChannel = `-- name: CreateNotificationChannel :one
 
 INSERT INTO notification_channels (id, org_id, name, type, config, signing_secret_enc)
 VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, org_id, name, type, config, deleted_at, created_at, updated_at
+RETURNING id, org_id, name, type, config, deleted_at, created_at, updated_at,
+    (signing_secret_secondary_enc IS NOT NULL)::boolean AS has_secondary_secret
 `
 
 type CreateNotificationChannelParams struct {
@@ -72,14 +73,15 @@ type CreateNotificationChannelParams struct {
 }
 
 type CreateNotificationChannelRow struct {
-	ID        uuid.UUID
-	OrgID     uuid.UUID
-	Name      string
-	Type      string
-	Config    json.RawMessage
-	DeletedAt sql.NullTime
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	ID                 uuid.UUID
+	OrgID              uuid.UUID
+	Name               string
+	Type               string
+	Config             json.RawMessage
+	DeletedAt          sql.NullTime
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	HasSecondarySecret bool
 }
 
 // ABOUTME: sqlc queries for notification channel CRUD.
@@ -104,12 +106,14 @@ func (q *Queries) CreateNotificationChannel(ctx context.Context, arg CreateNotif
 		&i.DeletedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.HasSecondarySecret,
 	)
 	return i, err
 }
 
 const getNotificationChannel = `-- name: GetNotificationChannel :one
-SELECT id, org_id, name, type, config, deleted_at, created_at, updated_at
+SELECT id, org_id, name, type, config, deleted_at, created_at, updated_at,
+    (signing_secret_secondary_enc IS NOT NULL)::boolean AS has_secondary_secret
 FROM notification_channels
 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
 LIMIT 1
@@ -121,16 +125,20 @@ type GetNotificationChannelParams struct {
 }
 
 type GetNotificationChannelRow struct {
-	ID        uuid.UUID
-	OrgID     uuid.UUID
-	Name      string
-	Type      string
-	Config    json.RawMessage
-	DeletedAt sql.NullTime
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	ID                 uuid.UUID
+	OrgID              uuid.UUID
+	Name               string
+	Type               string
+	Config             json.RawMessage
+	DeletedAt          sql.NullTime
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	HasSecondarySecret bool
 }
 
+// The queries that return a channel for the API select the same columns, so their rows
+// convert to one type. has_secondary_secret says that a previous signing secret is still
+// in use. The ciphertext itself is not selected.
 func (q *Queries) GetNotificationChannel(ctx context.Context, arg GetNotificationChannelParams) (GetNotificationChannelRow, error) {
 	row := q.db.QueryRowContext(ctx, getNotificationChannel, arg.ID, arg.OrgID)
 	var i GetNotificationChannelRow
@@ -143,6 +151,7 @@ func (q *Queries) GetNotificationChannel(ctx context.Context, arg GetNotificatio
 		&i.DeletedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.HasSecondarySecret,
 	)
 	return i, err
 }
@@ -216,21 +225,23 @@ func (q *Queries) GetNotificationChannelWithSecrets(ctx context.Context, arg Get
 }
 
 const listNotificationChannels = `-- name: ListNotificationChannels :many
-SELECT id, org_id, name, type, config, deleted_at, created_at, updated_at
+SELECT id, org_id, name, type, config, deleted_at, created_at, updated_at,
+    (signing_secret_secondary_enc IS NOT NULL)::boolean AS has_secondary_secret
 FROM notification_channels
 WHERE org_id = $1 AND deleted_at IS NULL
 ORDER BY created_at DESC, id DESC
 `
 
 type ListNotificationChannelsRow struct {
-	ID        uuid.UUID
-	OrgID     uuid.UUID
-	Name      string
-	Type      string
-	Config    json.RawMessage
-	DeletedAt sql.NullTime
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	ID                 uuid.UUID
+	OrgID              uuid.UUID
+	Name               string
+	Type               string
+	Config             json.RawMessage
+	DeletedAt          sql.NullTime
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	HasSecondarySecret bool
 }
 
 func (q *Queries) ListNotificationChannels(ctx context.Context, orgID uuid.UUID) ([]ListNotificationChannelsRow, error) {
@@ -251,6 +262,7 @@ func (q *Queries) ListNotificationChannels(ctx context.Context, orgID uuid.UUID)
 			&i.DeletedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.HasSecondarySecret,
 		); err != nil {
 			return nil, err
 		}
@@ -311,7 +323,8 @@ SET name       = $3,
     config     = $4,
     updated_at = now()
 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
-RETURNING id, org_id, name, type, config, deleted_at, created_at, updated_at
+RETURNING id, org_id, name, type, config, deleted_at, created_at, updated_at,
+    (signing_secret_secondary_enc IS NOT NULL)::boolean AS has_secondary_secret
 `
 
 type UpdateNotificationChannelParams struct {
@@ -322,14 +335,15 @@ type UpdateNotificationChannelParams struct {
 }
 
 type UpdateNotificationChannelRow struct {
-	ID        uuid.UUID
-	OrgID     uuid.UUID
-	Name      string
-	Type      string
-	Config    json.RawMessage
-	DeletedAt sql.NullTime
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	ID                 uuid.UUID
+	OrgID              uuid.UUID
+	Name               string
+	Type               string
+	Config             json.RawMessage
+	DeletedAt          sql.NullTime
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	HasSecondarySecret bool
 }
 
 // Full replacement of mutable fields. Handler reads existing record and applies
@@ -351,6 +365,7 @@ func (q *Queries) UpdateNotificationChannel(ctx context.Context, arg UpdateNotif
 		&i.DeletedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.HasSecondarySecret,
 	)
 	return i, err
 }

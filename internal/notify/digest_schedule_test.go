@@ -269,3 +269,41 @@ func TestNextRunAfter(t *testing.T) {
 		})
 	}
 }
+
+func TestDigestSchedule_Same(t *testing.T) {
+	t.Parallel()
+	base := DigestSchedule{Frequency: DigestWeekly, Weekday: "monday", TimeOfDay: "09:00:00", Timezone: "UTC"}
+	with := func(change func(*DigestSchedule)) DigestSchedule {
+		s := base
+		change(&s)
+		return s
+	}
+	for _, tc := range []struct {
+		name  string
+		other DigestSchedule
+		want  bool
+	}{
+		{"identical", base, true},
+		{"time without seconds", with(func(s *DigestSchedule) { s.TimeOfDay = "09:00" }), true},
+		{"another second", with(func(s *DigestSchedule) { s.TimeOfDay = "09:00:01" }), false},
+		{"another minute", with(func(s *DigestSchedule) { s.TimeOfDay = "09:01" }), false},
+		{"another hour", with(func(s *DigestSchedule) { s.TimeOfDay = "21:00" }), false},
+		{"a time that does not parse", with(func(s *DigestSchedule) { s.TimeOfDay = "9am" }), false},
+		{"another weekday", with(func(s *DigestSchedule) { s.Weekday = "friday" }), false},
+		{"another frequency", with(func(s *DigestSchedule) { s.Frequency, s.Weekday = DigestDaily, "" }), false},
+		{"another time zone", with(func(s *DigestSchedule) { s.Timezone = "Asia/Tokyo" }), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := base.Same(tc.other); got != tc.want {
+				t.Errorf("Same = %v, want %v", got, tc.want)
+			}
+			if got := tc.other.Same(base); got != tc.want {
+				t.Errorf("Same, the other way round = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	midnight := with(func(s *DigestSchedule) { s.TimeOfDay = "00:00" })
+	if invalid := with(func(s *DigestSchedule) { s.TimeOfDay = "9am" }); midnight.Same(invalid) {
+		t.Error("midnight is the same as a time that does not parse")
+	}
+}

@@ -262,7 +262,7 @@ describe('ReportDetailView', () => {
     ])('are explained only when there are any: %s', async (ids, explained) => {
       report = () => ok({ ...weekly, watchlist_ids: ids })
       await open()
-      expect(wrapper.text().includes('This report lists watchlists, but digests cover all CVEs.')).toBe(explained)
+      expect(wrapper.text().includes('Digests of this report list only CVEs that match its watchlists.')).toBe(explained)
       expect(/watchlist/i.test(wrapper.text())).toBe(explained)
     })
   })

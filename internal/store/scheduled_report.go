@@ -1,17 +1,20 @@
 // ABOUTME: Store methods for scheduled_reports digest configuration CRUD.
-// ABOUTME: The digest runner (RunDueDigest, DigestRun) uses withBypassTx; API ops use withOrgTx.
+// ABOUTME: The digest runner (RunDueDigest, DigestRun) uses withBypassRawTx; API ops use withOrgTx.
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/scarson/cvert-ops/internal/alert/dsl"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
 
@@ -154,50 +157,141 @@ func (s *Store) SoftDeleteScheduledReport(ctx context.Context, orgID, id uuid.UU
 	})
 }
 
-// DigestRun is one claimed report's digest run. Its methods run in the
-// transaction that holds the report's row lock, so the delivery rows and the
-// report's advance commit together or not at all, and no other run can claim
-// the report until then.
+// ErrDigestReportChanged is DigestRun.Claim's error when what the run read before the claim
+// no longer holds: the report was changed, paused, deleted or run by another, or its org
+// was unsuspended.
+var ErrDigestReportChanged = errors.New("the scheduled report changed during its digest run")
+
+// errDigestNotClaimed reports a write of a digest run that Claim did not precede.
+var errDigestNotClaimed = errors.New("digest run writes before it claimed its report")
+
+// DigestRun is one due report's digest run. Its methods run in one transaction. The CVEs
+// are read first, which can take minutes, and lock no row, so a change of the report or of
+// its org does not wait for them. Claim then locks both rows for the writes, so the delivery
+// rows and the report's advance commit together or not at all. No other run works on the
+// report until the transaction ends.
 type DigestRun struct {
+	// Report is the report as read when the run started, and from Claim on the locked row.
 	Report ScheduledReportRow
-	// OrgSuspended is true when a site admin has suspended the report's org. The org
-	// row is share-locked for the run, so a suspend cannot commit while it runs.
+	// OrgSuspended is true when a site admin has suspended the report's org. From Claim on
+	// the org row is share-locked, so a suspend cannot commit before the run ends.
 	OrgSuspended bool
+	claimed      bool
+	tx           *sql.Tx
 	q            *generated.Queries
 }
 
-// RunDueDigest claims the earliest due scheduled report that is not in skip and
-// not held by another run, and calls fn with it in one bypass-RLS (worker
-// context) transaction. The transaction commits if fn returns nil and rolls back
-// otherwise, leaving the report due. Returns the claimed report, or nil when no
-// report is due, together with fn's error.
+// RunDueDigest calls fn with the earliest due scheduled report that is not in skip and that
+// no other run works on, in one bypass-RLS (worker context) transaction. The transaction
+// commits if fn returns nil and rolls back otherwise, leaving the report due. Returns the
+// report, or nil when none is due, together with fn's error.
 func (s *Store) RunDueDigest(ctx context.Context, skip []uuid.UUID, fn func(*DigestRun) error) (*ScheduledReportRow, error) {
-	// A nil array binds as NULL, and id <> ALL(NULL) matches no rows.
-	if skip == nil {
-		skip = []uuid.UUID{}
-	}
-	var claimed *ScheduledReportRow
-	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		report, err := q.ClaimDueReport(ctx, skip)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
+	var ran *ScheduledReportRow
+	err := s.withBypassRawTx(ctx, func(tx *sql.Tx) error {
+		q := s.q.WithTx(tx)
+		report, err := nextDigestReport(ctx, q, skip)
+		if err != nil || report == nil {
+			return err
 		}
-		if err != nil {
-			return fmt.Errorf("claim due report: %w", err)
-		}
-		claimed = &report
-		suspended, err := q.GetOrgSuspendedForShare(ctx, report.OrgID)
+		ran = report
+		suspended, err := q.GetOrgSuspended(ctx, report.OrgID)
 		if err != nil {
 			return fmt.Errorf("check org suspended: %w", err)
 		}
-		return fn(&DigestRun{Report: report, OrgSuspended: suspended, q: q})
+		return fn(&DigestRun{Report: *report, OrgSuspended: suspended, tx: tx, q: q})
 	})
-	return claimed, err
+	return ran, err
 }
 
-// CVEs returns the CVEs for this digest; see Store.DigestCVEs.
-func (r *DigestRun) CVEs(ctx context.Context, since time.Time, severities []string, sent []DigestSentCVE) ([]DigestCVEsRow, error) {
-	return digestCVEs(ctx, r.q, since, severities, sent)
+// nextDigestReport returns the earliest due report that is not in skip and whose digest run
+// lock it could take, or nil. A run that ended just before leaves its report as this read
+// saw it at worst: Claim refuses it then.
+func nextDigestReport(ctx context.Context, q *generated.Queries, skip []uuid.UUID) (*ScheduledReportRow, error) {
+	// Not nil: a nil array binds as NULL, and id <> ALL(NULL) matches no rows.
+	skip = append([]uuid.UUID{}, skip...)
+	for {
+		report, err := q.NextDueReport(ctx, skip)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read next due report: %w", err)
+		}
+		locked, err := q.TryLockDigestRun(ctx, report.ID)
+		if err != nil {
+			return nil, fmt.Errorf("lock digest run: %w", err)
+		}
+		if locked {
+			return &report, nil
+		}
+		skip = append(skip, report.ID)
+	}
+}
+
+// Claim locks the report and its org for the rest of the run, and reads both again into
+// Report and OrgSuspended. It returns ErrDigestReportChanged when the report is no longer
+// due, or when a value that decides which CVEs the digest holds has changed since the run
+// started: the run must then end without writing. It ends the long statement timeout of
+// CVEs, since from here on others wait for the run.
+func (r *DigestRun) Claim(ctx context.Context) error {
+	if _, err := r.tx.ExecContext(ctx, "SET LOCAL statement_timeout TO DEFAULT"); err != nil {
+		return fmt.Errorf("claim due report: %w", err)
+	}
+	report, err := r.q.ClaimDueReport(ctx, r.Report.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrDigestReportChanged
+	}
+	if err != nil {
+		return fmt.Errorf("claim due report: %w", err)
+	}
+	suspended, err := r.q.GetOrgSuspendedForShare(ctx, report.OrgID)
+	if err != nil {
+		return fmt.Errorf("check org suspended: %w", err)
+	}
+	// A run of a suspended org reads no CVEs, so it cannot go on once the org is not.
+	if !sameDigestCVEs(&r.Report, &report) || (r.OrgSuspended && !suspended) {
+		return ErrDigestReportChanged
+	}
+	r.Report, r.OrgSuspended, r.claimed = report, suspended, true
+	return nil
+}
+
+// sameDigestCVEs reports whether a and b, two readings of one report, have the same values
+// of every column that decides which CVEs its digest holds.
+func sameDigestCVEs(a, b *ScheduledReportRow) bool {
+	return a.LastRunAt.Valid == b.LastRunAt.Valid && a.LastRunAt.Time.Equal(b.LastRunAt.Time) &&
+		a.SeverityThreshold == b.SeverityThreshold &&
+		slices.Equal(a.WatchlistIds, b.WatchlistIds) &&
+		bytes.Equal(a.RescanSentCves, b.RescanSentCves)
+}
+
+// HasWatchlistItems reports whether the report's watchlists hold a live item in the
+// report's org. When they hold none, because they are empty, deleted or another org's, no
+// CVE can match the report.
+func (r *DigestRun) HasWatchlistItems(ctx context.Context) (bool, error) {
+	has, err := r.q.HasLiveWatchlistItems(ctx, generated.HasLiveWatchlistItemsParams{
+		WatchlistIds: r.Report.WatchlistIds,
+		OrgID:        r.Report.OrgID,
+	})
+	if err != nil {
+		return false, fmt.Errorf("check watchlist items: %w", err)
+	}
+	return has, nil
+}
+
+// CVEs returns the CVEs for this digest; see Store.DigestCVEs. The org and the watchlists
+// are the report's: q's are ignored. The statement runs under dsl.RuleQuerySettings and may
+// take statementTimeoutMS, until Claim.
+func (r *DigestRun) CVEs(ctx context.Context, q DigestQuery, statementTimeoutMS int) ([]DigestCVEsRow, error) {
+	q.OrgID = r.Report.OrgID
+	q.WatchlistIDs = r.Report.WatchlistIds
+	if err := dsl.PrepareRuleQueryTx(ctx, r.tx); err != nil {
+		return nil, fmt.Errorf("digest cves: %w", err)
+	}
+	if err := SetStatementTimeout(ctx, r.tx, statementTimeoutMS); err != nil {
+		return nil, fmt.Errorf("digest cves: %w", err)
+	}
+	return digestCVEs(ctx, r.tx, q)
 }
 
 // Channels returns the non-deleted channels of the report's org bound to the report; see
@@ -206,14 +300,20 @@ func (r *DigestRun) Channels(ctx context.Context) ([]generated.ListActiveChannel
 	return listActiveChannelsForDigest(ctx, r.q, r.Report.OrgID, r.Report.ID)
 }
 
-// InsertDelivery inserts the report's digest delivery for one channel.
+// InsertDelivery inserts the claimed report's digest delivery for one channel.
 func (r *DigestRun) InsertDelivery(ctx context.Context, channelID uuid.UUID, payload json.RawMessage) error {
+	if !r.claimed {
+		return errDigestNotClaimed
+	}
 	return insertDigestDelivery(ctx, r.q, r.Report.OrgID, r.Report.ID, channelID, payload)
 }
 
 // Advance updates last_run_at, next_run_at, and the sent CVE versions the next
-// run's re-scan window must leave out.
+// run's re-scan window must leave out, of the claimed report.
 func (r *DigestRun) Advance(ctx context.Context, lastRunAt, nextRunAt time.Time, sent []DigestSentCVE) error {
+	if !r.claimed {
+		return errDigestNotClaimed
+	}
 	sentJSON, err := marshalDigestSentCVEs(sent)
 	if err != nil {
 		return fmt.Errorf("advance report: %w", err)

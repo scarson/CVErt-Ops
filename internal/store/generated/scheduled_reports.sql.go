@@ -45,19 +45,17 @@ func (q *Queries) AdvanceReport(ctx context.Context, arg AdvanceReportParams) er
 
 const claimDueReport = `-- name: ClaimDueReport :one
 SELECT id, org_id, name, scheduled_time, timezone, next_run_at, last_run_at, severity_threshold, watchlist_ids, send_on_empty, ai_summary, status, deleted_at, created_at, updated_at, rescan_sent_cves, frequency, weekday FROM scheduled_reports
-WHERE status = 'active'
+WHERE id = $1
+  AND status = 'active'
   AND next_run_at <= now()
   AND deleted_at IS NULL
-  AND id <> ALL($1::uuid[])
-ORDER BY next_run_at
-LIMIT 1
-FOR UPDATE SKIP LOCKED
+FOR UPDATE
 `
 
-// Digest runner: claim the earliest due report that is not in skip_ids and not
-// held by another run. The row lock lasts until the caller's transaction ends.
-func (q *Queries) ClaimDueReport(ctx context.Context, skipIds []uuid.UUID) (ScheduledReport, error) {
-	row := q.db.QueryRowContext(ctx, claimDueReport, pq.Array(skipIds))
+// Digest runner: reads and locks the report, if it is still due, for the end of a run. The
+// row lock lasts until the transaction ends.
+func (q *Queries) ClaimDueReport(ctx context.Context, id uuid.UUID) (ScheduledReport, error) {
+	row := q.db.QueryRowContext(ctx, claimDueReport, id)
 	var i ScheduledReport
 	err := row.Scan(
 		&i.ID,
@@ -303,6 +301,43 @@ func (q *Queries) ListScheduledReports(ctx context.Context, orgID uuid.UUID) ([]
 	return items, nil
 }
 
+const nextDueReport = `-- name: NextDueReport :one
+SELECT id, org_id, name, scheduled_time, timezone, next_run_at, last_run_at, severity_threshold, watchlist_ids, send_on_empty, ai_summary, status, deleted_at, created_at, updated_at, rescan_sent_cves, frequency, weekday FROM scheduled_reports
+WHERE status = 'active'
+  AND next_run_at <= now()
+  AND deleted_at IS NULL
+  AND id <> ALL($1::uuid[])
+ORDER BY next_run_at
+LIMIT 1
+`
+
+// Digest runner: the earliest due report that is not in skip_ids. It takes no lock.
+func (q *Queries) NextDueReport(ctx context.Context, skipIds []uuid.UUID) (ScheduledReport, error) {
+	row := q.db.QueryRowContext(ctx, nextDueReport, pq.Array(skipIds))
+	var i ScheduledReport
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.Name,
+		&i.ScheduledTime,
+		&i.Timezone,
+		&i.NextRunAt,
+		&i.LastRunAt,
+		&i.SeverityThreshold,
+		pq.Array(&i.WatchlistIds),
+		&i.SendOnEmpty,
+		&i.AiSummary,
+		&i.Status,
+		&i.DeletedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.RescanSentCves,
+		&i.Frequency,
+		&i.Weekday,
+	)
+	return i, err
+}
+
 const softDeleteScheduledReport = `-- name: SoftDeleteScheduledReport :exec
 UPDATE scheduled_reports
 SET deleted_at = now(), updated_at = now()
@@ -317,6 +352,19 @@ type SoftDeleteScheduledReportParams struct {
 func (q *Queries) SoftDeleteScheduledReport(ctx context.Context, arg SoftDeleteScheduledReportParams) error {
 	_, err := q.db.ExecContext(ctx, softDeleteScheduledReport, arg.ID, arg.OrgID)
 	return err
+}
+
+const tryLockDigestRun = `-- name: TryLockDigestRun :one
+SELECT pg_try_advisory_xact_lock(1145525076, hashtext($1::uuid::text))
+`
+
+// Takes the report's digest run lock until the transaction ends, or returns false if
+// another run holds it. Only digest runs take it, so nothing else waits for it.
+func (q *Queries) TryLockDigestRun(ctx context.Context, reportID uuid.UUID) (bool, error) {
+	row := q.db.QueryRowContext(ctx, tryLockDigestRun, reportID)
+	var pg_try_advisory_xact_lock bool
+	err := row.Scan(&pg_try_advisory_xact_lock)
+	return pg_try_advisory_xact_lock, err
 }
 
 const updateScheduledReport = `-- name: UpdateScheduledReport :one

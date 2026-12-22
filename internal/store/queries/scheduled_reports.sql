@@ -55,17 +55,30 @@ UPDATE scheduled_reports
 SET deleted_at = now(), updated_at = now()
 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL;
 
--- name: ClaimDueReport :one
--- Digest runner: claim the earliest due report that is not in skip_ids and not
--- held by another run. The row lock lasts until the caller's transaction ends.
+-- name: NextDueReport :one
+-- Digest runner: the earliest due report that is not in skip_ids. It takes no lock.
 SELECT * FROM scheduled_reports
 WHERE status = 'active'
   AND next_run_at <= now()
   AND deleted_at IS NULL
   AND id <> ALL(@skip_ids::uuid[])
 ORDER BY next_run_at
-LIMIT 1
-FOR UPDATE SKIP LOCKED;
+LIMIT 1;
+
+-- name: TryLockDigestRun :one
+-- Takes the report's digest run lock until the transaction ends, or returns false if
+-- another run holds it. Only digest runs take it, so nothing else waits for it.
+SELECT pg_try_advisory_xact_lock(1145525076, hashtext(sqlc.arg(report_id)::uuid::text));
+
+-- name: ClaimDueReport :one
+-- Digest runner: reads and locks the report, if it is still due, for the end of a run. The
+-- row lock lasts until the transaction ends.
+SELECT * FROM scheduled_reports
+WHERE id = $1
+  AND status = 'active'
+  AND next_run_at <= now()
+  AND deleted_at IS NULL
+FOR UPDATE;
 
 -- name: AdvanceReport :exec
 -- After a digest run: update last_run_at, next_run_at, and the sent CVE

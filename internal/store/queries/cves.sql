@@ -352,39 +352,6 @@ SELECT cve_id, severity, cvss_v3_score, cvss_v4_score, epss_score,
        description_primary, exploit_available, in_cisa_kev, status
 FROM cves WHERE cve_id = $1;
 
--- name: DigestCVEs :many
--- Fetch CVEs modified since $1, optionally filtered by severity, leaving out the
--- CVE versions in $3: a JSON array of {"cve_id", "date_modified_canonical"}
--- objects a previous digest of the report already sent.
--- Sort: severity desc (critical > high > medium > low), CVSS v3 tiebreaker.
--- total_count is the number of matching CVEs before LIMIT, so callers can tell
--- when the limit cut the result short. A window function keeps that count on the
--- same predicate and snapshot as the rows, at the cost of buffering every
--- matching row before the sort.
-SELECT cve_id, severity, cvss_v3_score, cvss_v4_score, epss_score,
-       description_primary, exploit_available, in_cisa_kev, date_modified_canonical,
-       count(*) OVER () AS total_count
-FROM cves
-WHERE date_modified_canonical > $1
-  AND COALESCE(lower(status), '') NOT IN ('rejected', 'withdrawn')
-  AND ($2::text[] IS NULL OR lower(severity) = ANY($2::text[]))
-  AND NOT EXISTS (
-      SELECT 1
-      FROM jsonb_to_recordset($3::jsonb) AS sent(cve_id text, date_modified_canonical timestamptz)
-      WHERE sent.cve_id = cves.cve_id
-        AND sent.date_modified_canonical = cves.date_modified_canonical
-  )
-ORDER BY
-    CASE lower(severity)
-        WHEN 'critical' THEN 1
-        WHEN 'high'     THEN 2
-        WHEN 'medium'   THEN 3
-        WHEN 'low'      THEN 4
-        ELSE 5
-    END,
-    cvss_v3_score DESC NULLS LAST
-LIMIT 500;
-
 -- name: ListCVEs :many
 -- Base list query — dynamic WHERE and ORDER BY built by squirrel in the
 -- store layer. This static query handles the no-filter paginated case.

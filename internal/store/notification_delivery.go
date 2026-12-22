@@ -485,9 +485,6 @@ func insertDigestDelivery(ctx context.Context, q *generated.Queries, orgID, repo
 	})
 }
 
-// DigestCVEsRow is the row returned by DigestCVEs.
-type DigestCVEsRow = generated.DigestCVEsRow
-
 // DigestSentCVE identifies one version of a CVE that a digest has already sent.
 // date_modified_canonical changes only when the CVE's material content does.
 type DigestSentCVE struct {
@@ -505,35 +502,4 @@ func marshalDigestSentCVEs(sent []DigestSentCVE) (json.RawMessage, error) {
 		return nil, fmt.Errorf("marshal sent digest CVEs: %w", err)
 	}
 	return raw, nil
-}
-
-// DigestCVEs returns CVEs modified since the given time, optionally filtered by severity,
-// leaving out the CVE versions in sent. Uses bypass-RLS (worker context).
-// Returns up to 500 rows sorted by severity desc; each row's TotalCount is the
-// number of matching CVEs before that limit.
-func (s *Store) DigestCVEs(ctx context.Context, since time.Time, severities []string, sent []DigestSentCVE) ([]DigestCVEsRow, error) {
-	var result []DigestCVEsRow
-	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		var err error
-		result, err = digestCVEs(ctx, q, since, severities, sent)
-		return err
-	})
-	return result, err
-}
-
-// digestCVEs runs the DigestCVEs query in q's transaction.
-func digestCVEs(ctx context.Context, q *generated.Queries, since time.Time, severities []string, sent []DigestSentCVE) ([]DigestCVEsRow, error) {
-	sentJSON, err := marshalDigestSentCVEs(sent)
-	if err != nil {
-		return nil, fmt.Errorf("digest cves: %w", err)
-	}
-	result, err := q.DigestCVEs(ctx, generated.DigestCVEsParams{
-		DateModifiedCanonical: since,
-		Column2:               severities,
-		Column3:               sentJSON,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("digest cves: %w", err)
-	}
-	return result, nil
 }

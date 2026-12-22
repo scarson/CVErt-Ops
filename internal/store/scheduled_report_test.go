@@ -275,7 +275,7 @@ func TestRunDueDigest_SkipsReportHeldByAnotherRun(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "ReportHeldOrg")
 	due := mustCreateDueScheduledReport(t, s, ctx, org.ID, "HeldReport")
 
-	// The inner run uses another connection while the outer run holds the row.
+	// The inner run uses another connection while the outer run works on the report.
 	var inner *store.ScheduledReportRow
 	outer, err := s.RunDueDigest(ctx, nil, func(*store.DigestRun) error {
 		var err error
@@ -304,6 +304,9 @@ func TestRunDueDigest_RollsBackWhenRunFails(t *testing.T) {
 
 	runErr := errors.New("digest run failed")
 	claimed, err := s.RunDueDigest(ctx, nil, func(run *store.DigestRun) error {
+		if err := run.Claim(ctx); err != nil {
+			return err
+		}
 		if err := run.InsertDelivery(ctx, chanID, json.RawMessage(`{"cves":[]}`)); err != nil {
 			return err
 		}
@@ -344,6 +347,9 @@ func TestRunDueDigest_RollsBackWhenRunFails(t *testing.T) {
 func mustAdvanceDueReport(t *testing.T, s *testutil.TestDB, ctx context.Context, reportID uuid.UUID, lastRun, nextRun time.Time, sent []store.DigestSentCVE) {
 	t.Helper()
 	claimed, err := s.RunDueDigest(ctx, nil, func(run *store.DigestRun) error {
+		if err := run.Claim(ctx); err != nil {
+			return err
+		}
 		return run.Advance(ctx, lastRun, nextRun, sent)
 	})
 	if err != nil {

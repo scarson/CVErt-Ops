@@ -8,13 +8,16 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/scarson/cvert-ops/internal/testutil/defaultlog"
 	"github.com/scarson/cvert-ops/internal/testutil/reroute"
 
 	"github.com/scarson/cvert-ops/internal/feed"
@@ -461,6 +464,63 @@ func TestParseCVE5_AffectedCPEs(t *testing.T) {
 			t.Errorf("CPENormalized = %q, want lowercase", patch.AffectedCPEs[0].CPENormalized)
 		}
 	})
+
+	// The CVE record format allows a CPE as a 2.2 URI or as a 2.3 formatted string.
+	t.Run("URIs stored as formatted strings", func(t *testing.T) {
+		t.Parallel()
+
+		patch, err := parseCVE5(strings.NewReader(`{
+			"cveMetadata": {"cveId": "CVE-2024-0011", "state": "PUBLISHED"},
+			"containers": {"cna": {
+				"affected": [
+					{"cpes": ["cpe:/a:redhat:enterprise_linux:9::appstream", "cpe:/o:redhat:enterprise_linux:9"]},
+					{"cpes": ["cpe:2.3:o:redhat:enterprise_linux:9:*:*:*:*:*:*:*"]}
+				]
+			}}
+		}`))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		var got []string
+		for _, c := range patch.AffectedCPEs {
+			if c.CPE != c.CPENormalized {
+				t.Errorf("CPE = %q, normalized %q, want the same", c.CPE, c.CPENormalized)
+			}
+			got = append(got, c.CPENormalized)
+		}
+		want := []string{
+			"cpe:2.3:a:redhat:enterprise_linux:9:*:appstream:*:*:*:*:*",
+			"cpe:2.3:o:redhat:enterprise_linux:9:*:*:*:*:*:*:*",
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("AffectedCPEs = %q, want %q", got, want)
+		}
+	})
+}
+
+// TestParseCVE5_UnusableCPELogged: a value that is no CPE name is left out and logged
+// with its CVE. The test replaces the default logger, so it is not parallel.
+func TestParseCVE5_UnusableCPELogged(t *testing.T) {
+	var logBuf bytes.Buffer
+	defaultlog.Replace(t, slog.NewTextHandler(&logBuf, nil))
+
+	patch, err := parseCVE5(strings.NewReader(`{
+		"cveMetadata": {"cveId": "CVE-2024-0012", "state": "PUBLISHED"},
+		"containers": {"cna": {"affected": [
+			{"cpes": ["cpe:/a:vendor:a++", "cpe:/a:vendor:b", "n/a"]}
+		]}}
+	}`))
+	if err != nil {
+		t.Fatalf("parseCVE5: %v", err)
+	}
+	if len(patch.AffectedCPEs) != 1 || patch.AffectedCPEs[0].CPE != "cpe:2.3:a:vendor:b:*:*:*:*:*:*:*:*" {
+		t.Errorf("AffectedCPEs = %+v, want only vendor:b", patch.AffectedCPEs)
+	}
+	logged := logBuf.String()
+	if strings.Count(logged, "skipping malformed CNA CPE") != 2 || strings.Count(logged, "cve_id=CVE-2024-0012") != 2 ||
+		!strings.Contains(logged, "cpe=cpe:/a:vendor:a++") || !strings.Contains(logged, "cpe=n/a") {
+		t.Errorf("log = %q, want one warning for each of the two values", logged)
+	}
 }
 
 func TestParseCVE5_CNAAffected(t *testing.T) {

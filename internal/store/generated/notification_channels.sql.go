@@ -14,31 +14,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const channelHasActiveBoundRules = `-- name: ChannelHasActiveBoundRules :one
-SELECT EXISTS(
-    SELECT 1
-    FROM alert_rule_channels arc
-    JOIN alert_rules ar ON ar.id = arc.rule_id
-    WHERE arc.channel_id = $1
-      AND ar.org_id = $2
-      AND ar.status NOT IN ('draft', 'disabled', 'deleted')
-      AND ar.deleted_at IS NULL
-) AS has_active_rules
-`
-
-type ChannelHasActiveBoundRulesParams struct {
-	ChannelID uuid.UUID
-	OrgID     uuid.UUID
-}
-
-// Pre-flight check before soft-delete. Active = not draft/disabled/deleted.
-func (q *Queries) ChannelHasActiveBoundRules(ctx context.Context, arg ChannelHasActiveBoundRulesParams) (bool, error) {
-	row := q.db.QueryRowContext(ctx, channelHasActiveBoundRules, arg.ChannelID, arg.OrgID)
-	var has_active_rules bool
-	err := row.Scan(&has_active_rules)
-	return has_active_rules, err
-}
-
 const clearSecondarySecret = `-- name: ClearSecondarySecret :execrows
 UPDATE notification_channels
 SET signing_secret_secondary_enc = NULL, updated_at = now()
@@ -270,6 +245,62 @@ func (q *Queries) GetNotificationChannelWithSecrets(ctx context.Context, arg Get
 		&i.SigningSecretSecondaryEnc,
 	)
 	return i, err
+}
+
+const listActiveChannelBindings = `-- name: ListActiveChannelBindings :many
+SELECT 'rule'::text AS kind, ar.name, ar.id
+FROM alert_rule_channels arc
+JOIN alert_rules ar ON ar.id = arc.rule_id
+WHERE arc.channel_id = $1
+  AND ar.org_id = $2
+  AND ar.status NOT IN ('draft', 'disabled', 'deleted')
+  AND ar.deleted_at IS NULL
+UNION ALL
+SELECT 'report'::text AS kind, sr.name, sr.id
+FROM report_channels rc
+JOIN scheduled_reports sr ON sr.id = rc.report_id
+WHERE rc.channel_id = $1
+  AND sr.org_id = $2
+  AND sr.status = 'active'
+  AND sr.deleted_at IS NULL
+ORDER BY kind DESC, name, id
+`
+
+type ListActiveChannelBindingsParams struct {
+	ChannelID uuid.UUID
+	OrgID     uuid.UUID
+}
+
+type ListActiveChannelBindingsRow struct {
+	Kind string
+	Name string
+	ID   uuid.UUID
+}
+
+// The names of what keeps a channel from being deleted: the active alert rules (not
+// draft, disabled or deleted) and active reports of the org bound to it. Rules come
+// before reports, each in name order.
+func (q *Queries) ListActiveChannelBindings(ctx context.Context, arg ListActiveChannelBindingsParams) ([]ListActiveChannelBindingsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listActiveChannelBindings, arg.ChannelID, arg.OrgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListActiveChannelBindingsRow
+	for rows.Next() {
+		var i ListActiveChannelBindingsRow
+		if err := rows.Scan(&i.Kind, &i.Name, &i.ID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listNotificationChannels = `-- name: ListNotificationChannels :many

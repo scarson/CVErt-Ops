@@ -313,7 +313,7 @@ func (srv *Server) patchChannelHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // deleteChannelHandler handles DELETE /api/v1/orgs/{org_id}/channels/{id}.
-// Returns 409 if the channel has active bound rules; 204 on success.
+// Returns 409, naming them, if active rules or reports are bound to the channel; 204 on success.
 func (srv *Server) deleteChannelHandler(w http.ResponseWriter, r *http.Request) {
 	orgID, ok := r.Context().Value(ctxOrgID).(uuid.UUID)
 	if !ok {
@@ -338,14 +338,14 @@ func (srv *Server) deleteChannelHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	hasBindings, err := srv.store.ChannelHasActiveBindings(r.Context(), orgID, id)
+	bindings, err := srv.store.GetActiveChannelBindings(r.Context(), orgID, id)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "check channel active bindings", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	if hasBindings {
-		writeProblem(w, http.StatusConflict, "channel has active bound rules or reports")
+	if len(bindings.RuleNames)+len(bindings.ReportNames) > 0 {
+		writeProblem(w, http.StatusConflict, channelInUseDetail(bindings))
 		return
 	}
 
@@ -364,6 +364,36 @@ func (srv *Server) deleteChannelHandler(w http.ResponseWriter, r *http.Request) 
 		OldState:   channelAuditState(current.Name, current.Type, current.Config),
 	})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// channelInUseNames is how many rules and reports the refusal to delete a channel names.
+const channelInUseNames = 5
+
+// channelInUseDetail says which rules and reports keep a channel from being deleted:
+// `channel is used by alert rules "A", "B" and report "C"`. It names channelInUseNames
+// of them, rules first, and then says how many more there are.
+func channelInUseDetail(bindings store.ActiveChannelBindings) string {
+	rules := bindings.RuleNames[:min(len(bindings.RuleNames), channelInUseNames)]
+	reports := bindings.ReportNames[:min(len(bindings.ReportNames), channelInUseNames-len(rules))]
+
+	var parts []string
+	for _, group := range []struct {
+		noun  string
+		names []string
+	}{{"alert rule", rules}, {"report", reports}} {
+		if len(group.names) == 0 {
+			continue
+		}
+		noun := group.noun
+		if len(group.names) > 1 {
+			noun += "s"
+		}
+		parts = append(parts, noun+` "`+strings.Join(group.names, `", "`)+`"`)
+	}
+	if more := len(bindings.RuleNames) + len(bindings.ReportNames) - len(rules) - len(reports); more > 0 {
+		parts = append(parts, fmt.Sprintf("%d more", more))
+	}
+	return "channel is used by " + strings.Join(parts, " and ")
 }
 
 // rotateSecretHandler handles POST /api/v1/orgs/{org_id}/channels/{id}/rotate-secret.
@@ -584,7 +614,8 @@ func (srv *Server) testChannelHandler(w http.ResponseWriter, r *http.Request) {
 func (srv *Server) testWebhookChannel(ctx context.Context, orgID, channelID uuid.UUID) (note string, err error) {
 	delivery, err := srv.store.GetNotificationChannelWithSecrets(ctx, orgID, channelID)
 	if err != nil {
-		return "", fmt.Errorf("load channel: %w", err)
+		slog.ErrorContext(ctx, "load channel for test", "channel_id", channelID, "error", err)
+		return "", notify.ErrCauseWithheld
 	}
 	if delivery == nil {
 		return "", errors.New("channel not found")
@@ -592,7 +623,8 @@ func (srv *Server) testWebhookChannel(ctx context.Context, orgID, channelID uuid
 
 	client, err := notify.BuildSafeClient(srv.privateDests)
 	if err != nil {
-		return "", fmt.Errorf("build webhook client: %w", err)
+		slog.ErrorContext(ctx, "build webhook client for channel test", "channel_id", channelID, "error", err)
+		return "", notify.ErrCauseWithheld
 	}
 
 	// The error names the offending key, JSON pointer or header name but no
@@ -654,7 +686,13 @@ func (srv *Server) testEmailChannel(ctx context.Context, config json.RawMessage)
 	htmlBody := "<p>This is a test notification from CVErt Ops. If you received this, your email channel is configured correctly.</p>"
 	textBody := "This is a test notification from CVErt Ops. If you received this, your email channel is configured correctly."
 
-	return notify.EmailSend(ctx, smtpCfg, recipients, subject, htmlBody, textBody)
+	// The full error names the operator's mail server and quotes its answers, so the
+	// caller gets only what org members may read, as for a webhook.
+	if err := notify.EmailSend(ctx, smtpCfg, recipients, subject, htmlBody, textBody); err != nil {
+		slog.WarnContext(ctx, "channel test email failed", "error", err)
+		return notify.ErrorForOrg(err)
+	}
+	return nil
 }
 
 // channelResponseConfig returns the config every API caller reads: secrets are

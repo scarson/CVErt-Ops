@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -271,23 +272,6 @@ func TestUpdateNotificationChannel(t *testing.T) {
 	}
 }
 
-func TestChannelHasActiveBoundRules_NoRules(t *testing.T) {
-	t.Parallel()
-	s := testutil.NewTestDB(t)
-	ctx := context.Background()
-
-	org := s.MustCreateOrg(t, ctx, "NCOrg6")
-	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "Unbound")
-
-	has, err := s.ChannelHasActiveBoundRules(ctx, org.ID, chanID)
-	if err != nil {
-		t.Fatalf("ChannelHasActiveBoundRules: %v", err)
-	}
-	if has {
-		t.Error("expected false for channel with no bound rules")
-	}
-}
-
 func TestClearSecondarySecret(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -329,45 +313,6 @@ func TestClearSecondarySecret(t *testing.T) {
 	}
 	if got.SigningSecretSecondaryEnc != nil {
 		t.Error("secondary should be NULL after ClearSecondarySecret")
-	}
-}
-
-func TestChannelHasActiveBoundRules_WithActiveRule(t *testing.T) {
-	t.Parallel()
-	s := testutil.NewTestDB(t)
-	ctx := context.Background()
-
-	org := s.MustCreateOrg(t, ctx, "NCOrg9")
-	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "BoundChannel")
-
-	// Create an alert rule and set it to active.
-	rule, err := s.CreateAlertRule(ctx, org.ID, store.CreateAlertRuleParams{
-		Name:       "ActiveBoundRule",
-		Logic:      "and",
-		Conditions: json.RawMessage(`[{"field":"severity","operator":"eq","value":"critical"}]`),
-		Status:     "draft",
-	})
-	if err != nil {
-		t.Fatalf("CreateAlertRule: %v", err)
-	}
-	if err := s.SetAlertRuleStatus(ctx, org.ID, rule.ID, "active"); err != nil {
-		t.Fatalf("SetAlertRuleStatus: %v", err)
-	}
-
-	// Bind the channel to the rule via raw SQL (no store method yet for this binding).
-	_, err = s.DB().ExecContext(ctx,
-		`INSERT INTO alert_rule_channels (rule_id, channel_id, org_id) VALUES ($1, $2, $3)`,
-		rule.ID, chanID, org.ID)
-	if err != nil {
-		t.Fatalf("INSERT alert_rule_channels: %v", err)
-	}
-
-	has, err := s.ChannelHasActiveBoundRules(ctx, org.ID, chanID)
-	if err != nil {
-		t.Fatalf("ChannelHasActiveBoundRules: %v", err)
-	}
-	if !has {
-		t.Error("expected true for channel bound to an active rule")
 	}
 }
 
@@ -526,42 +471,6 @@ func TestClearSecondarySecret_CrossOrgIsolation(t *testing.T) {
 	}
 	if got.SigningSecretSecondaryEnc == nil {
 		t.Error("secondary secret should still be set after cross-org clear attempt")
-	}
-}
-
-func TestChannelHasActiveBoundRules_CrossOrgIsolation(t *testing.T) {
-	t.Parallel()
-	s := testutil.NewTestDB(t)
-	ctx := context.Background()
-
-	org1 := s.MustCreateOrg(t, ctx, "NCIsoHasRulesA")
-	org2 := s.MustCreateOrg(t, ctx, "NCIsoHasRulesB")
-	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org1.ID, "Org1HasRulesChan")
-
-	// Create an active rule and bind the channel in org1.
-	rule, err := s.CreateAlertRule(ctx, org1.ID, store.CreateAlertRuleParams{
-		Name:       "IsoHasRulesRule",
-		Logic:      "and",
-		Conditions: json.RawMessage(`[{"field":"severity","operator":"eq","value":"critical"}]`),
-		Status:     "draft",
-	})
-	if err != nil {
-		t.Fatalf("CreateAlertRule: %v", err)
-	}
-	if err := s.SetAlertRuleStatus(ctx, org1.ID, rule.ID, "active"); err != nil {
-		t.Fatalf("SetAlertRuleStatus: %v", err)
-	}
-	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org1.ID); err != nil {
-		t.Fatalf("BindChannelToRule: %v", err)
-	}
-
-	// org2 must not see org1's bindings.
-	has, err := s.ChannelHasActiveBoundRules(ctx, org2.ID, chanID)
-	if err != nil {
-		t.Fatalf("ChannelHasActiveBoundRules(wrong org): %v", err)
-	}
-	if has {
-		t.Error("ChannelHasActiveBoundRules with wrong org should return false")
 	}
 }
 
@@ -748,58 +657,6 @@ func TestSoftDeleteNotificationChannel_Idempotent(t *testing.T) {
 	}
 }
 
-func TestChannelHasActiveBoundRules_DraftDisabledExcluded(t *testing.T) {
-	t.Parallel()
-	s := testutil.NewTestDB(t)
-	ctx := context.Background()
-
-	org := s.MustCreateOrg(t, ctx, "NCOrgDraftDisable")
-	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "DraftDisableChan")
-
-	// Create a rule in draft status. The status is set explicitly, so the test does
-	// not depend on the status MustCreateAlertRule gives a new rule.
-	rule := s.MustCreateAlertRule(t, ctx, org.ID, "DraftRule")
-	if err := s.SetAlertRuleStatus(ctx, org.ID, rule.ID, "draft"); err != nil {
-		t.Fatalf("SetAlertRuleStatus(draft): %v", err)
-	}
-	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
-		t.Fatalf("BindChannelToRule: %v", err)
-	}
-
-	// Draft rule should not count as active.
-	has, err := s.ChannelHasActiveBoundRules(ctx, org.ID, chanID)
-	if err != nil {
-		t.Fatalf("ChannelHasActiveBoundRules(draft): %v", err)
-	}
-	if has {
-		t.Error("draft rule should not count as active bound rule")
-	}
-
-	// Set to disabled — still should not count as active.
-	if err := s.SetAlertRuleStatus(ctx, org.ID, rule.ID, "disabled"); err != nil {
-		t.Fatalf("SetAlertRuleStatus(disabled): %v", err)
-	}
-	has, err = s.ChannelHasActiveBoundRules(ctx, org.ID, chanID)
-	if err != nil {
-		t.Fatalf("ChannelHasActiveBoundRules(disabled): %v", err)
-	}
-	if has {
-		t.Error("disabled rule should not count as active bound rule")
-	}
-
-	// Set to active — should now count.
-	if err := s.SetAlertRuleStatus(ctx, org.ID, rule.ID, "active"); err != nil {
-		t.Fatalf("SetAlertRuleStatus(active): %v", err)
-	}
-	has, err = s.ChannelHasActiveBoundRules(ctx, org.ID, chanID)
-	if err != nil {
-		t.Fatalf("ChannelHasActiveBoundRules(active): %v", err)
-	}
-	if !has {
-		t.Error("active rule should count as active bound rule")
-	}
-}
-
 func TestCreateNotificationChannel_EmailType_NoSecret(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -832,4 +689,120 @@ func TestCreateNotificationChannel_EmailType_NoSecret(t *testing.T) {
 	if got.SigningSecretEnc != nil {
 		t.Error("email channel should have NULL signing_secret_enc")
 	}
+}
+
+// mustBindRule creates an alert rule with the given status and binds the channel to it.
+func mustBindRule(t *testing.T, s *testutil.TestDB, ctx context.Context, orgID, channelID uuid.UUID, name, status string) *store.AlertRuleRow {
+	t.Helper()
+	rule := s.MustCreateAlertRule(t, ctx, orgID, name)
+	if err := s.SetAlertRuleStatus(ctx, orgID, rule.ID, status); err != nil {
+		t.Fatalf("SetAlertRuleStatus(%s, %s): %v", name, status, err)
+	}
+	if _, err := s.BindChannelToRule(ctx, rule.ID, channelID, orgID); err != nil {
+		t.Fatalf("BindChannelToRule(%s): %v", name, err)
+	}
+	return rule
+}
+
+// checkActiveBindings fails the test unless the channel's active bindings have exactly
+// the given rule and report names, in that order.
+func checkActiveBindings(t *testing.T, s *testutil.TestDB, ctx context.Context, orgID, channelID uuid.UUID, wantRules, wantReports []string) {
+	t.Helper()
+	got, err := s.GetActiveChannelBindings(ctx, orgID, channelID)
+	if err != nil {
+		t.Fatalf("GetActiveChannelBindings: %v", err)
+	}
+	if !slices.Equal(got.RuleNames, wantRules) {
+		t.Errorf("RuleNames = %q, want %q", got.RuleNames, wantRules)
+	}
+	if !slices.Equal(got.ReportNames, wantReports) {
+		t.Errorf("ReportNames = %q, want %q", got.ReportNames, wantReports)
+	}
+}
+
+func TestGetActiveChannelBindings_NamesRulesAndReports(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	org := s.MustCreateOrg(t, ctx, "NCBindingsOrg")
+	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "Bound")
+	other, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "OtherChannel")
+	mustBindRule(t, s, ctx, org.ID, other, "Rule of the other channel", "active")
+	checkActiveBindings(t, s, ctx, org.ID, chanID, nil, nil)
+
+	// A report alone.
+	report := mustCreateScheduledReport(t, s, ctx, org.ID, "Daily")
+	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
+		t.Fatalf("BindChannelToReport: %v", err)
+	}
+	checkActiveBindings(t, s, ctx, org.ID, chanID, nil, []string{"Daily"})
+
+	// Rules and a report. Names are in alphabetical order.
+	mustBindRule(t, s, ctx, org.ID, chanID, "Zero days", "active")
+	mustBindRule(t, s, ctx, org.ID, chanID, "Critical", "activating")
+	mustBindRule(t, s, ctx, org.ID, chanID, "Failed scan", "error")
+	checkActiveBindings(t, s, ctx, org.ID, chanID, []string{"Critical", "Failed scan", "Zero days"}, []string{"Daily"})
+}
+
+func TestGetActiveChannelBindings_LeavesOutInactive(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	org := s.MustCreateOrg(t, ctx, "NCBindingsInactiveOrg")
+	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "Bound")
+
+	draft := mustBindRule(t, s, ctx, org.ID, chanID, "Draft", "draft")
+	mustBindRule(t, s, ctx, org.ID, chanID, "Disabled", "disabled")
+	deletedRule := mustBindRule(t, s, ctx, org.ID, chanID, "Deleted rule", "active")
+	if err := s.SoftDeleteAlertRule(ctx, org.ID, deletedRule.ID); err != nil {
+		t.Fatalf("SoftDeleteAlertRule: %v", err)
+	}
+
+	paused, err := s.CreateScheduledReport(ctx, org.ID, store.CreateScheduledReportParams{
+		Name:          "Paused",
+		ScheduledTime: "08:00:00",
+		Timezone:      "UTC",
+		NextRunAt:     time.Now().Add(24 * time.Hour),
+		SendOnEmpty:   true,
+		Status:        "paused",
+	})
+	if err != nil {
+		t.Fatalf("CreateScheduledReport(paused): %v", err)
+	}
+	deletedReport := mustCreateScheduledReport(t, s, ctx, org.ID, "Deleted report")
+	for _, id := range []uuid.UUID{paused.ID, deletedReport.ID} {
+		if err := s.BindChannelToReport(ctx, org.ID, id, chanID); err != nil {
+			t.Fatalf("BindChannelToReport: %v", err)
+		}
+	}
+	if err := s.SoftDeleteScheduledReport(ctx, org.ID, deletedReport.ID); err != nil {
+		t.Fatalf("SoftDeleteScheduledReport: %v", err)
+	}
+	checkActiveBindings(t, s, ctx, org.ID, chanID, nil, nil)
+
+	// The draft counts once it is active.
+	if err := s.SetAlertRuleStatus(ctx, org.ID, draft.ID, "active"); err != nil {
+		t.Fatalf("SetAlertRuleStatus(active): %v", err)
+	}
+	checkActiveBindings(t, s, ctx, org.ID, chanID, []string{"Draft"}, nil)
+}
+
+func TestGetActiveChannelBindings_CrossOrgIsolation(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	org1 := s.MustCreateOrg(t, ctx, "NCBindingsIsoA")
+	org2 := s.MustCreateOrg(t, ctx, "NCBindingsIsoB")
+	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org1.ID, "Bound")
+	mustBindRule(t, s, ctx, org1.ID, chanID, "Rule A", "active")
+	report := mustCreateScheduledReport(t, s, ctx, org1.ID, "Report A")
+	if err := s.BindChannelToReport(ctx, org1.ID, report.ID, chanID); err != nil {
+		t.Fatalf("BindChannelToReport: %v", err)
+	}
+
+	checkActiveBindings(t, s, ctx, org2.ID, chanID, nil, nil)
+	checkActiveBindings(t, s, ctx, org1.ID, chanID, []string{"Rule A"}, []string{"Report A"})
 }

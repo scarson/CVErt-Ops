@@ -22,6 +22,13 @@ type NotificationChannelRow = generated.GetNotificationChannelRow
 // GetNotificationChannelForDelivery — includes the encrypted signing secrets for the delivery worker.
 type NotificationChannelForDeliveryRow = generated.GetNotificationChannelForDeliveryRow
 
+// ActiveChannelBindings names the active alert rules and active reports a channel is
+// bound to, each in name order. While there is one, the channel cannot be deleted.
+type ActiveChannelBindings struct {
+	RuleNames   []string
+	ReportNames []string
+}
+
 // NotificationChannelStore defines the DB operations for notification channel management.
 type NotificationChannelStore interface {
 	CreateNotificationChannel(ctx context.Context, orgID, id uuid.UUID, name, chanType string, config json.RawMessage, secretEnc []byte) (*generated.CreateNotificationChannelRow, error)
@@ -33,7 +40,7 @@ type NotificationChannelStore interface {
 	SoftDeleteNotificationChannel(ctx context.Context, orgID, id uuid.UUID) error
 	RotateSigningSecret(ctx context.Context, orgID, id uuid.UUID, newSecretEnc []byte) (bool, error)
 	ClearSecondarySecret(ctx context.Context, orgID, id uuid.UUID) (bool, error)
-	ChannelHasActiveBoundRules(ctx context.Context, orgID, id uuid.UUID) (bool, error)
+	GetActiveChannelBindings(ctx context.Context, orgID, id uuid.UUID) (ActiveChannelBindings, error)
 }
 
 // CreateNotificationChannel inserts a channel with the given ID. secretEnc is the
@@ -211,20 +218,28 @@ func (s *Store) ClearSecondarySecret(ctx context.Context, orgID, id uuid.UUID) (
 	return changed > 0, nil
 }
 
-// ChannelHasActiveBoundRules returns true if any active alert rules reference this channel.
-// Used as a pre-flight check before soft-deleting a channel.
-func (s *Store) ChannelHasActiveBoundRules(ctx context.Context, orgID, id uuid.UUID) (bool, error) {
-	var result bool
+// GetActiveChannelBindings returns the names of the org's active alert rules and active
+// reports bound to the channel. It is the pre-flight check before soft-deleting a channel.
+func (s *Store) GetActiveChannelBindings(ctx context.Context, orgID, id uuid.UUID) (ActiveChannelBindings, error) {
+	var rows []generated.ListActiveChannelBindingsRow
 	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
 		var err error
-		result, err = q.ChannelHasActiveBoundRules(ctx, generated.ChannelHasActiveBoundRulesParams{
+		rows, err = q.ListActiveChannelBindings(ctx, generated.ListActiveChannelBindingsParams{
 			ChannelID: id,
 			OrgID:     orgID,
 		})
 		return err
 	})
 	if err != nil {
-		return false, fmt.Errorf("channel has active bound rules: %w", err)
+		return ActiveChannelBindings{}, fmt.Errorf("list active channel bindings: %w", err)
 	}
-	return result, nil
+	var bindings ActiveChannelBindings
+	for _, row := range rows {
+		if row.Kind == "rule" {
+			bindings.RuleNames = append(bindings.RuleNames, row.Name)
+		} else {
+			bindings.ReportNames = append(bindings.ReportNames, row.Name)
+		}
+	}
+	return bindings, nil
 }

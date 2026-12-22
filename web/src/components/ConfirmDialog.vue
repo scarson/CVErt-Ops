@@ -90,7 +90,11 @@ async function confirm() {
 
 <template>
   <AlertDialog :open="open" @update:open="onUpdateOpen">
-    <AlertDialogContent @open-auto-focus.prevent="focusFirst">
+    <!-- An error can quote names of 255 characters without a space. -->
+    <AlertDialogContent
+      class="max-h-[calc(100dvh-2rem)] overflow-y-auto wrap-anywhere"
+      @open-auto-focus.prevent="focusFirst"
+    >
       <AlertDialogHeader>
         <AlertDialogTitle>{{ title }}</AlertDialogTitle>
         <AlertDialogDescription>{{ description }}</AlertDialogDescription>

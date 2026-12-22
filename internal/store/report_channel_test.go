@@ -7,10 +7,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
-	"github.com/scarson/cvert-ops/internal/store"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -241,45 +239,6 @@ func TestReportChannelBindingExists_NotFound(t *testing.T) {
 	}
 }
 
-func TestChannelHasActiveBoundReports_NoBoundReports(t *testing.T) {
-	t.Parallel()
-	s := testutil.NewTestDB(t)
-	ctx := context.Background()
-
-	org := s.MustCreateOrg(t, ctx, "RCOrg7")
-	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "NoBoundChan")
-
-	has, err := s.ChannelHasActiveBoundReports(ctx, org.ID, chanID)
-	if err != nil {
-		t.Fatalf("ChannelHasActiveBoundReports: %v", err)
-	}
-	if has {
-		t.Error("expected false for channel with no bound reports")
-	}
-}
-
-func TestChannelHasActiveBoundReports_WithActiveReport(t *testing.T) {
-	t.Parallel()
-	s := testutil.NewTestDB(t)
-	ctx := context.Background()
-
-	org := s.MustCreateOrg(t, ctx, "RCOrg8")
-	report := mustCreateScheduledReport(t, s, ctx, org.ID, "ActiveReport")
-	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "ActiveChan")
-
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
-		t.Fatalf("BindChannelToReport: %v", err)
-	}
-
-	has, err := s.ChannelHasActiveBoundReports(ctx, org.ID, chanID)
-	if err != nil {
-		t.Fatalf("ChannelHasActiveBoundReports: %v", err)
-	}
-	if !has {
-		t.Error("expected true for channel bound to an active report")
-	}
-}
-
 func TestReportChannel_CrossOrgIsolation(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -338,93 +297,6 @@ func TestReportChannel_CrossOrgIsolation(t *testing.T) {
 	}
 }
 
-func TestChannelHasActiveBoundReports_PausedAndDeletedExcluded(t *testing.T) {
-	t.Parallel()
-	s := testutil.NewTestDB(t)
-	ctx := context.Background()
-
-	org := s.MustCreateOrg(t, ctx, "RCPausedDelOrg")
-	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "PausedDelChan")
-
-	// Create a paused report and bind the channel.
-	pausedReport, err := s.CreateScheduledReport(ctx, org.ID, store.CreateScheduledReportParams{
-		Name:          "PausedReport",
-		ScheduledTime: "08:00:00",
-		Timezone:      "UTC",
-		NextRunAt:     time.Now().Add(24 * time.Hour),
-		SendOnEmpty:   true,
-		Status:        "paused",
-	})
-	if err != nil {
-		t.Fatalf("CreateScheduledReport(paused): %v", err)
-	}
-	if err := s.BindChannelToReport(ctx, org.ID, pausedReport.ID, chanID); err != nil {
-		t.Fatalf("BindChannelToReport(paused): %v", err)
-	}
-
-	// Paused report → should return false.
-	has, err := s.ChannelHasActiveBoundReports(ctx, org.ID, chanID)
-	if err != nil {
-		t.Fatalf("ChannelHasActiveBoundReports(paused): %v", err)
-	}
-	if has {
-		t.Error("paused report should not count as active binding")
-	}
-
-	// Create an active report, bind, then soft-delete it.
-	activeReport := mustCreateScheduledReport(t, s, ctx, org.ID, "ActiveThenDeleted")
-	if err := s.BindChannelToReport(ctx, org.ID, activeReport.ID, chanID); err != nil {
-		t.Fatalf("BindChannelToReport(active): %v", err)
-	}
-	if err := s.SoftDeleteScheduledReport(ctx, org.ID, activeReport.ID); err != nil {
-		t.Fatalf("SoftDeleteScheduledReport: %v", err)
-	}
-
-	// Soft-deleted report → should return false.
-	has, err = s.ChannelHasActiveBoundReports(ctx, org.ID, chanID)
-	if err != nil {
-		t.Fatalf("ChannelHasActiveBoundReports(soft-deleted): %v", err)
-	}
-	if has {
-		t.Error("soft-deleted report should not count as active binding")
-	}
-}
-
-func TestChannelHasActiveBindings_ShortCircuitOnRules(t *testing.T) {
-	t.Parallel()
-	s := testutil.NewTestDB(t)
-	ctx := context.Background()
-
-	org := s.MustCreateOrg(t, ctx, "RCShortOrg")
-	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "ShortCircuitChan")
-
-	// Bind to an active rule (not a report).
-	rule, err := s.CreateAlertRule(ctx, org.ID, store.CreateAlertRuleParams{
-		Name:       "ShortCircuitRule",
-		Logic:      "and",
-		Conditions: json.RawMessage(`[{"field":"severity","operator":"eq","value":"critical"}]`),
-		Status:     "draft",
-	})
-	if err != nil {
-		t.Fatalf("CreateAlertRule: %v", err)
-	}
-	if err := s.SetAlertRuleStatus(ctx, org.ID, rule.ID, "active"); err != nil {
-		t.Fatalf("SetAlertRuleStatus: %v", err)
-	}
-	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
-		t.Fatalf("BindChannelToRule: %v", err)
-	}
-
-	// ChannelHasActiveBindings must return true (rules=true short-circuits).
-	has, err := s.ChannelHasActiveBindings(ctx, org.ID, chanID)
-	if err != nil {
-		t.Fatalf("ChannelHasActiveBindings(rules only): %v", err)
-	}
-	if !has {
-		t.Error("expected true when channel has active rule binding (short-circuit)")
-	}
-}
-
 // TestListActiveChannelsForDigest_ReturnsChannel checks the digest row, and that its
 // type has no signing secret fields: the digest runner does not read them, so the
 // query must not select them.
@@ -458,37 +330,5 @@ func TestListActiveChannelsForDigest_ReturnsChannel(t *testing.T) {
 	}
 	if !strings.Contains(string(list[0].Config), "https://example.com/hook") {
 		t.Errorf("Config = %s, want the channel's stored config", list[0].Config)
-	}
-}
-
-func TestChannelHasActiveBindings_BothRulesAndReports(t *testing.T) {
-	t.Parallel()
-	s := testutil.NewTestDB(t)
-	ctx := context.Background()
-
-	org := s.MustCreateOrg(t, ctx, "RCOrg9")
-	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "UnifiedChan")
-
-	// No bindings: should be false.
-	has, err := s.ChannelHasActiveBindings(ctx, org.ID, chanID)
-	if err != nil {
-		t.Fatalf("ChannelHasActiveBindings (no bindings): %v", err)
-	}
-	if has {
-		t.Error("expected false with no bindings")
-	}
-
-	// Bind to an active report: should be true.
-	report := mustCreateScheduledReport(t, s, ctx, org.ID, "UnifiedReport")
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
-		t.Fatalf("BindChannelToReport: %v", err)
-	}
-
-	has, err = s.ChannelHasActiveBindings(ctx, org.ID, chanID)
-	if err != nil {
-		t.Fatalf("ChannelHasActiveBindings (with report): %v", err)
-	}
-	if !has {
-		t.Error("expected true with active report binding")
 	}
 }

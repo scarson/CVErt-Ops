@@ -1,5 +1,5 @@
 // ABOUTME: Tests for the page of one report.
-// ABOUTME: Covers the page states, roles, editing with only the changed fields, pausing, deleting and channels.
+// ABOUTME: Covers the page states, roles, watchlists, a failed run, editing with only the changed fields, pausing, deleting and channels.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
@@ -13,7 +13,7 @@ import {
   loseFocus,
   setInputValue,
 } from '@/__tests__/dom'
-import { makeChannel, makeReport, ok, problem } from '@/__tests__/fixtures'
+import { makeChannel, makeReport, makeWatchlist, ok, problem } from '@/__tests__/fixtures'
 import { mountAt, signIn } from '@/__tests__/page'
 import { PROBLEM_ORG_SUSPENDED } from '@/lib/api/problems'
 import '@/views/reports/ReportDetailView.vue'
@@ -36,6 +36,7 @@ vi.mock('@/lib/api/client', () => ({
 const REPORT = '/orgs/{org_id}/reports/{id}'
 const BOUND = '/orgs/{org_id}/reports/{id}/channels'
 const CHANNELS = '/orgs/{org_id}/channels'
+const WATCHLISTS = '/orgs/{org_id}/watchlists'
 const WRITE_CONTROLS = ['toggle-report', 'edit-report', 'delete-report']
 
 const ofReport = { params: { path: { org_id: 'org-1', id: 'r-1' } } }
@@ -56,6 +57,7 @@ let wrapper: VueWrapper
 let router: Router
 let report: () => unknown
 let bound: () => unknown
+let watchlists: () => unknown
 
 async function open(role = 'member') {
   const auth = signIn(role)
@@ -105,9 +107,12 @@ describe('ReportDetailView', () => {
     vi.resetAllMocks()
     report = () => ok(weekly)
     bound = () => ok({ items: [] })
+    watchlists = () =>
+      ok({ items: [makeWatchlist({ id: 'wl-1', name: 'Production' }), makeWatchlist({ id: 'wl-2', name: 'Lab' })] })
     mockGET.mockImplementation(async (path) => {
       if (path === REPORT) return report()
       if (path === BOUND) return bound()
+      if (path === WATCHLISTS) return watchlists()
       if (path === CHANNELS) return ok({ items: [makeChannel({ id: 'ch-1', name: 'Ops' })] })
       throw new Error(`unexpected request: ${path}`)
     })
@@ -255,15 +260,55 @@ describe('ReportDetailView', () => {
     })
   })
 
-  describe('watchlists that the report lists', () => {
+  describe('watchlists', () => {
+    const section = () => findTestId('report-watchlists-section')!.textContent!
+
+    it('says that a report without any covers all CVEs, and loads none', async () => {
+      await open('viewer')
+      expect(section()).toContain('Digests of this report cover all CVEs.')
+      expect(callsTo(WATCHLISTS)).toHaveLength(0)
+    })
+
+    it('links those that limit the digests, and names a deleted one as such', async () => {
+      report = () => ok({ ...weekly, watchlist_ids: ['wl-2', 'deadbeef-0000'] })
+      await open('viewer')
+      const links = wrapper.findAll('[data-testid="report-watchlists-section"] a')
+      expect(links.map((link) => [link.text(), link.attributes('href')])).toEqual([['Lab', '/watchlists/wl-2']])
+      expect(section()).toContain('Deleted watchlist (deadbeef)')
+      expect(section()).toContain('does not list CVEs that did not change since the last run')
+      expect(section()).not.toContain('all CVEs')
+      expect(section()).not.toContain('No watchlist is left')
+    })
+
     it.each([
-      [['wl-1'], true],
-      [[], false],
-    ])('are explained only when there are any: %s', async (ids, explained) => {
-      report = () => ok({ ...weekly, watchlist_ids: ids })
-      await open()
-      expect(wrapper.text().includes('Digests of this report list only CVEs that match its watchlists.')).toBe(explained)
-      expect(/watchlist/i.test(wrapper.text())).toBe(explained)
+      [true, 'its digests only say so'],
+      [false, 'it sends nothing'],
+    ])('says what a report does whose watchlists were all deleted, with empty digests sent: %s', async (sent, text) => {
+      report = () => ok({ ...weekly, send_on_empty: sent, watchlist_ids: ['deadbeef-0000'] })
+      await open('viewer')
+      expect(section()).toContain('No watchlist is left, so no CVE can match this report')
+      expect(section()).toContain(text)
+    })
+  })
+
+  describe('a failed run', () => {
+    it('is not mentioned when there is none', async () => {
+      await open('viewer')
+      expect(findTestId('report-failure')).toBeNull()
+    })
+
+    it.each([
+      ['timeout', 'The run took longer than its time limit.'],
+      ['schedule', "No next run can be computed from the report's time, day and time zone."],
+      ['internal', 'An internal error ended the run.'],
+    ] as const)('is shown with its time and its cause: %s', async (cause, text) => {
+      report = () => ok({ ...weekly, last_failure: { at: '2025-01-20T07:02:00Z', cause } })
+      await open('viewer')
+      const shown = findTestId('report-failure')!.textContent!
+      expect(shown).toContain('Jan 20, 2025, 8:02 AM GMT+1')
+      expect(shown).toContain(text)
+      expect(shown).toContain('tried again')
+      expect(setting('Next run')).toBe('Overdue, tried again until it succeeds')
     })
   })
 
@@ -293,6 +338,7 @@ describe('ReportDetailView', () => {
       ['the frequency', () => choose('report-frequency', 'daily'), { frequency: 'daily' }],
       ['the severity', () => choose('report-severity', ''), { severity_threshold: '' }],
       ['what an empty report does', () => clickTestId('report-send-on-empty'), { send_on_empty: false }],
+      ['the watchlists', () => click('watchlist-wl-1'), { watchlist_ids: ['wl-1'] }],
     ])('sends only what changed: %s', async (_what, change, body) => {
       mockPATCH.mockResolvedValue(ok(weekly))
       await openForm()
@@ -445,6 +491,86 @@ describe('ReportDetailView', () => {
       mockPATCH.mockResolvedValueOnce(ok(weekly))
       await submit()
       expect(patches()).toEqual([{ name: 'Ops' }, { name: 'Ops' }])
+    })
+
+    describe('watchlists', () => {
+      const limited = { ...weekly, watchlist_ids: ['wl-1', 'deadbeef-0000'] }
+      const checked = (id: string) => getInput(`watchlist-${id}`).checked
+
+      beforeEach(() => {
+        report = () => ok(limited)
+      })
+
+      // The server refuses a list of watchlists with a deleted one in it.
+      it('are not sent with another change, though one was deleted', async () => {
+        mockPATCH.mockResolvedValue(ok({ ...limited, name: 'Ops' }))
+        await openForm()
+        expect([checked('wl-1'), checked('wl-2'), checked('deadbeef-0000')]).toEqual([true, false, true])
+        await setInputValue('report-name', 'Ops')
+        await submit()
+        expect(patches()).toEqual([{ name: 'Ops' }])
+      })
+
+      it('lose a deleted one when it is unchecked, and the page then shows those that are left', async () => {
+        mockPATCH.mockResolvedValue(ok({ ...limited, watchlist_ids: ['wl-1'] }))
+        await openForm()
+        expect(findTestId('report-watchlists')!.textContent).toContain('Clear the deleted watchlists')
+        await click('watchlist-deadbeef-0000')
+        await submit()
+        expect(patches()).toEqual([{ watchlist_ids: ['wl-1'] }])
+        expect(findTestId('report-watchlists-section')!.textContent).not.toContain('Deleted')
+      })
+
+      it('say that digests will cover all CVEs once the last one is unchecked', async () => {
+        await openForm()
+        const notice = findTestId('report-covers-all')!
+        await click('watchlist-wl-1')
+        expect(notice.textContent!.trim()).toBe('')
+        await click('watchlist-deadbeef-0000')
+        expect(notice.textContent).toContain('Digests will cover all CVEs')
+      })
+
+      it('are not replaced without a word when they were changed elsewhere', async () => {
+        mockPATCH.mockResolvedValue(ok({ ...weekly, watchlist_ids: ['wl-2'] }))
+        await openForm()
+        await click('watchlist-wl-1')
+        await click('watchlist-deadbeef-0000')
+        await click('watchlist-wl-2')
+        report = () => ok({ ...weekly, watchlist_ids: ['wl-3'] })
+        await submit()
+        expect(mockPATCH).not.toHaveBeenCalled()
+        expect(findTestId('form-error')!.textContent).toContain('The watchlists of this report were changed elsewhere')
+        await submit()
+        expect(patches()).toEqual([{ watchlist_ids: ['wl-2'] }])
+      })
+
+      it('show which one was deleted when the server refuses the selection', async () => {
+        mockPATCH.mockResolvedValue(
+          problem(422, undefined, 'validation failed', {
+            errors: [{ location: 'body.watchlist_ids', message: 'one or more watchlist_ids not found in this org' }],
+          }),
+        )
+        report = () => ok({ ...weekly, watchlist_ids: ['wl-1'] })
+        await openForm()
+        await click('watchlist-wl-2')
+        watchlists = () => ok({ items: [makeWatchlist({ id: 'wl-2', name: 'Lab' })] })
+        await submit()
+        const group = findTestId('report-watchlists')!.textContent
+        expect(group).toContain('one or more watchlist_ids not found in this org')
+        expect(group).toContain('Deleted watchlist (wl-1)')
+        expect(findTestId('form-error')).toBeNull()
+      })
+
+      it('keep the edited selection, and send it, after a lost answer', async () => {
+        mockPATCH.mockResolvedValueOnce(problem(503, undefined, 'Could not reach the server.'))
+        await openForm()
+        await click('watchlist-deadbeef-0000')
+        await submit()
+        expect([checked('wl-1'), checked('deadbeef-0000')]).toEqual([true, false])
+        mockPATCH.mockResolvedValueOnce(ok({ ...limited, watchlist_ids: ['wl-1'] }))
+        await submit()
+        expect(patches()).toEqual([{ watchlist_ids: ['wl-1'] }, { watchlist_ids: ['wl-1'] }])
+      })
     })
 
     it('keeps the day shown with a change to weekly, though another user chose one too', async () => {

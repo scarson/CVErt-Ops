@@ -97,7 +97,7 @@ function onCreated(report: Report) {
             </TableCell>
             <TableCell>{{ scheduleText(report) }}</TableCell>
             <TableCell class="text-muted-foreground">{{ nextRunText(report) }}</TableCell>
-            <TableCell><ReportStatusBadge :status="report.status" /></TableCell>
+            <TableCell><ReportStatusBadge :report="report" /></TableCell>
           </TableRow>
         </TableBody>
       </Table>

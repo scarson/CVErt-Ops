@@ -20,8 +20,13 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/scarson/cvert-ops/internal/mcpserver"
 )
 
 // issueCertificate returns a certificate for a server on loopback, which edit adjusts, and its key.
@@ -59,12 +64,18 @@ func issueCertificate(t *testing.T, issuer *tls.Certificate, edit func(*x509.Cer
 	return &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
 }
 
-// certificateServer starts a TLS server on loopback that shows certificate and answers every request
-// with whoamiBody, and returns its URL and a PEM file of authority.
-func certificateServer(t *testing.T, certificate, authority *tls.Certificate) (url, caFile string) {
+// certificateServer starts a TLS server on loopback that answers every request with whoamiBody, each on
+// a connection of its own that shows the certificate shown holds then. It returns the server's URL and a
+// PEM file of authority.
+func certificateServer(t *testing.T, shown *atomic.Pointer[tls.Certificate], authority *tls.Certificate) (url, caFile string) {
 	t.Helper()
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, whoamiBody) }))
-	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{*certificate}}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Connection", "close")
+		writeJSON(w, 200, whoamiBody)
+	}))
+	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS12, GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		return &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{*shown.Load()}}, nil
+	}}
 	// The server logs each handshake the client breaks off.
 	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	srv.StartTLS()
@@ -106,7 +117,9 @@ func TestCertificateFaultsAreNamed(t *testing.T) {
 				issuer = issueCertificate(t, nil, tc.issuer)
 			}
 			certificate := issueCertificate(t, issuer, tc.edit)
-			url, caFile := certificateServer(t, certificate, cmp.Or(issuer, certificate))
+			var shown atomic.Pointer[tls.Certificate]
+			shown.Store(certificate)
+			url, caFile := certificateServer(t, &shown, cmp.Or(issuer, certificate))
 			env := []string{"CVERT_URL=" + url, "CVERT_API_KEY=" + testKey, "NO_PROXY=*"}
 			if tc.trusted {
 				env = append(env, "CVERT_CA_FILE="+caFile)
@@ -135,5 +148,45 @@ func TestCertificateFaultsAreNamed(t *testing.T) {
 				t.Errorf("whoami: exit %d, stdout %q, stderr %q; want 1, the client's own error and a cause with %q", whoami.code, whoami.stdout, whoami.stderr, want)
 			}
 		})
+	}
+}
+
+// TestMCPNamesACertificateFaultDuringTheSession has the server's certificate expire while cvert mcp
+// runs. The tool calls that follow name the cause, and work again once the certificate is renewed.
+func TestMCPNamesACertificateFaultDuringTheSession(t *testing.T) {
+	t.Parallel()
+	authority := issueCertificate(t, nil, func(*x509.Certificate) {})
+	valid := issueCertificate(t, authority, func(*x509.Certificate) {})
+	expired := issueCertificate(t, authority, func(c *x509.Certificate) { c.NotAfter = time.Now().Add(-24 * time.Hour) })
+	var shown atomic.Pointer[tls.Certificate]
+	shown.Store(valid)
+	url, caFile := certificateServer(t, &shown, authority)
+
+	session := startMCP(t, url, mcpOptions{args: []string{"--enable-write-tool", mcpserver.ToolAddWatchlistItem}, env: []string{"CVERT_CA_FILE=" + caFile}}).client(t)
+	whoami := func() (*mcp.CallToolResult, map[string]any) {
+		return toolCall(t, session, mcpserver.ToolWhoami, map[string]any{})
+	}
+	if res, got := whoami(); res.IsError {
+		t.Fatalf("whoami with a valid certificate: %v", got)
+	}
+
+	shown.Store(expired)
+	add := func() (*mcp.CallToolResult, map[string]any) {
+		return toolCall(t, session, mcpserver.ToolAddWatchlistItem, map[string]any{"watchlist_id": testOrgID, "cve_id": "CVE-2024-3094"})
+	}
+	for name, call := range map[string]func() (*mcp.CallToolResult, map[string]any){"a read": whoami, "a write": add} {
+		res, got := call()
+		message, _ := got["message"].(string)
+		if !res.IsError || got["kind"] != "transport" || got["code"] != nil || !strings.Contains(message, "the server's TLS certificate has expired") {
+			t.Errorf("%s with an expired certificate: %v, want a transport error that names the cause", name, got)
+		}
+		if strings.Contains(message, strings.TrimPrefix(url, "https://")) {
+			t.Errorf("%s: message %q holds the server's address", name, message)
+		}
+	}
+
+	shown.Store(valid)
+	if res, got := whoami(); res.IsError {
+		t.Errorf("whoami after the renewal: %v, want the identity", got)
 	}
 }

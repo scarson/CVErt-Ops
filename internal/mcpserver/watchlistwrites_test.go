@@ -5,6 +5,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -564,6 +565,21 @@ func testWriteCallEnd(t *testing.T) {
 		assertUnknownOutcome(t, "transport refusal at the deadline", res, decodeObject(t, resultText(t, res)), kindDeadlineExceeded, 0)
 		if n := d.count(); n != 1 {
 			t.Errorf("%d requests, want one", n)
+		}
+	})
+
+	t.Run("a refused server certificate means the write was not sent", func(t *testing.T) {
+		t.Parallel()
+		c, _ := writeCatalog(t)
+		d := &dispatches{answer: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, errors.Unwrap(expiredCertificate(apiclient.OpCreateWatchlistItem))
+		})}
+		call := writeCall(t, d)
+		res := c.runWrite(context.Background(), ToolAddWatchlistItem, call, addBody(c, call))
+		got := decodeObject(t, resultText(t, res))
+		msg, _ := got["message"].(string)
+		if !res.IsError || got["kind"] != kindTransport || got["code"] != nil || !strings.Contains(msg, "was not sent") {
+			t.Errorf("result %v, want a transport error without a code that says the request was not sent", got)
 		}
 	})
 

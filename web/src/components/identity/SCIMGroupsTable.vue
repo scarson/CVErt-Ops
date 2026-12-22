@@ -90,30 +90,27 @@ function onSaved(id: string, { mapped_role, mapped_group_id }: Mapping) {
             <TableHead>Members</TableHead>
             <TableHead>Mapped role</TableHead>
             <TableHead>Mapped group</TableHead>
-            <TableHead class="w-12"><span class="sr-only">Actions</span></TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           <TableRow v-for="group in groups" :key="group.id" :data-testid="`scim-group-${group.id}`">
-            <TableCell class="min-w-40 font-medium break-words whitespace-normal">
-              {{ group.display_name }}
+            <TableCell class="min-w-40">
+              <Button
+                type="button"
+                variant="link"
+                class="h-auto justify-start px-0 py-1 text-left break-words whitespace-normal text-foreground underline has-[>svg]:px-0"
+                :aria-label="`Edit mapping of ${group.display_name}`"
+                :data-testid="`edit-mapping-${group.id}`"
+                @click="edit(group)"
+              >
+                <span class="min-w-0">{{ group.display_name }}</span>
+                <Pencil class="size-3.5 text-muted-foreground" aria-hidden="true" />
+              </Button>
             </TableCell>
             <TableCell>{{ group.member_count }}</TableCell>
             <TableCell>{{ group.mapped_role ? ROLE_LABELS[group.mapped_role] : 'None' }}</TableCell>
             <TableCell class="min-w-32 break-words whitespace-normal">
               {{ groupName(group.mapped_group_id) }}
-            </TableCell>
-            <TableCell>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                :aria-label="`Edit mapping of ${group.display_name}`"
-                :data-testid="`edit-mapping-${group.id}`"
-                @click="edit(group)"
-              >
-                <Pencil class="size-4" aria-hidden="true" />
-              </Button>
             </TableCell>
           </TableRow>
         </TableBody>

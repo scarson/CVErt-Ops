@@ -61,7 +61,7 @@ const consequence = computed(() => {
     count === 0
       ? `The group "${name}" has no members yet. The role applies to those it gets.`
       : `The role of ${members} of "${name}" is set again now, to the highest role among their mapped groups or the default role. Members whose role falls lose access.`,
-    'The owner and members exempt from SCIM keep their role.',
+    'Owners and members exempt from SCIM keep their role.',
     ...(atLeast('owner') ? [] : ['If you are in this group, your own role can change.']),
   ].join(' ')
 })

@@ -333,6 +333,7 @@ describe('SCIMSettingsView', () => {
       expect(getInput('scim-base-url').value).toBe(
         `${window.location.origin}/api/v1/orgs/org-1/scim/v2`,
       )
+      expect(wrapper.text()).toContain('Your identity provider must be able to reach it.')
       expect(text('scim-token-prefix')).toContain('SCIMPREFIX')
       expect(text('scim-enabled-value')).toBe('Yes')
       expect(text('scim-default-role-value')).toBe('Viewer')
@@ -453,6 +454,16 @@ describe('SCIMSettingsView', () => {
       expect(getInput('edit-mapping-g2').getAttribute('aria-label')).toBe('Edit mapping of <b>Interns</b>')
     })
 
+    it('opens a mapping from the first column, which a narrow screen shows without scrolling', async () => {
+      await mountPage('admin')
+      const [name] = wrapper.get('[data-testid="scim-group-scim-group-001"]').findAll('td')
+      await name!.get('button').trigger('click')
+      await flushPromises()
+
+      expect(name!.text()).toBe('Platform Engineering')
+      expect(document.querySelector('[role="dialog"]')!.textContent).toContain('Platform Engineering')
+    })
+
     it('says so when the identity provider has sent no group', async () => {
       answers[GROUPS_PATH] = ok({ items: [] })
       await mountPage()
@@ -512,6 +523,7 @@ describe('SCIMSettingsView', () => {
       const dialog = document.querySelector('[role="alertdialog"]')!.textContent
       expect(dialog).toContain('4 members')
       expect(dialog).toContain('Platform Engineering')
+      expect(dialog).toContain('Owners and members exempt from SCIM keep their role.')
 
       answerMapping('member', 'grp-1')
       await click('confirm-action')

@@ -159,6 +159,9 @@ async function deleteConfig(): Promise<string | null> {
           description="Enter the base URL and the token at your identity provider."
         >
           <CopyField label="SCIM base URL" :value="baseUrl" testid="scim-base-url" />
+          <p class="text-xs text-muted-foreground">
+            This uses the address of this page. Your identity provider must be able to reach it.
+          </p>
           <p class="text-sm" data-testid="scim-token-prefix">
             The token starts with <code class="break-all">{{ data.token_prefix }}</code>. It was shown once
             and cannot be read again.

@@ -68,7 +68,7 @@ async function submit() {
 <template>
   <SettingsSection
     title="Email domains"
-    description="The domains of your members' email addresses, which lead to this connection."
+    description="The API finds this connection from an email address in one of these domains. The login page does not use them."
   >
     <form ref="form" novalidate data-testid="sso-domains-form" @submit.prevent="submit">
       <fieldset :disabled="saving" class="space-y-5">
@@ -76,7 +76,7 @@ async function submit() {
           v-slot="field"
           label="Domains"
           testid="sso-domains"
-          hint="One per line, such as example.com. The login page does not use them."
+          hint="One per line, such as example.com."
           :error="errors.domains"
         >
           <Textarea

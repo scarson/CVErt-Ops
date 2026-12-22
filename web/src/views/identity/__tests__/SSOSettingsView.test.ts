@@ -651,11 +651,12 @@ describe('SSOSettingsView', () => {
       expect(mockPUT).toHaveBeenCalledTimes(1)
     })
 
-    it('says that the login page does not use them', async () => {
+    it('says what they are for', async () => {
       await mountWith(makeSSO())
 
-      const hint = document.getElementById(field().getAttribute('aria-describedby')!)
-      expect(hint!.textContent).toContain('The login page does not use them.')
+      expect(wrapper.text()).toContain(
+        'The API finds this connection from an email address in one of these domains. The login page does not use them.',
+      )
     })
 
     it('leaves unsaved edits of the connection alone', async () => {

@@ -219,6 +219,10 @@ func TestReleaseStreams(t *testing.T) {
 		{"Ubuntu", []string{"Ubuntu"}},
 		{"Debian:13", []string{"Debian:13"}},
 		{"npm", []string{"npm"}},
+		// A Composer project installs Drupal modules beside Packagist packages.
+		{"Packagist", []string{"Packagist", DrupalPackages}},
+		{DrupalPackages, []string{DrupalPackages, "Packagist"}},
+		{"Packagist:https://packages.example.com", []string{"Packagist:https://packages.example.com"}},
 	}
 	for _, tt := range tests {
 		got := ReleaseStreams(tt.ecosystem)

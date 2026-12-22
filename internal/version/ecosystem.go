@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/google/osv-scalibr/semantic"
+
+	"github.com/scarson/cvert-ops/internal/ecosystem"
 )
 
 const (
@@ -21,14 +23,13 @@ const (
 // affected". For PyPI the same applies to anything outside PEP 440, which it
 // keeps as a "legacy" version below all others.
 var (
-	semverSyntax   = regexp.MustCompile(`^v?[0-9]+(?:\.[0-9]+){0,2}` + semverSuffixes)
-	nugetSyntax    = regexp.MustCompile(`^v?[0-9]+(?:\.[0-9]+){0,3}` + semverSuffixes)
-	mavenSyntax    = regexp.MustCompile(`^[0-9][0-9A-Za-z._+-]*$`)
-	composerSyntax = regexp.MustCompile(`^v?[0-9][0-9A-Za-z._+-]*$`)
-	gemSyntax      = regexp.MustCompile(`^[0-9]+(?:\.[0-9A-Za-z]+)*(?:-` + semverIdentifiers + `)?$`)
-	dpkgSyntax     = regexp.MustCompile(`^(?:[0-9]+:)?[0-9](?:[0-9A-Za-z.+~-]*[0-9A-Za-z.+~])?$`)
-	rpmSyntax      = regexp.MustCompile(`^(?:[0-9]+:)?[0-9](?:[0-9A-Za-z._+~^-]*[0-9A-Za-z._+~^])?$`)
-	apkSyntax      = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)*[a-z]?(?:_(?:alpha|beta|pre|rc|cvs|svn|git|hg|p)[0-9]*)*(?:-r[0-9]+)?$`)
+	semverSyntax = regexp.MustCompile(`^v?[0-9]+(?:\.[0-9]+){0,2}` + semverSuffixes)
+	nugetSyntax  = regexp.MustCompile(`^v?[0-9]+(?:\.[0-9]+){0,3}` + semverSuffixes)
+	mavenSyntax  = regexp.MustCompile(`^[0-9][0-9A-Za-z._+-]*$`)
+	gemSyntax    = regexp.MustCompile(`^[0-9]+(?:\.[0-9A-Za-z]+)*(?:-` + semverIdentifiers + `)?$`)
+	dpkgSyntax   = regexp.MustCompile(`^(?:[0-9]+:)?[0-9](?:[0-9A-Za-z.+~-]*[0-9A-Za-z.+~])?$`)
+	rpmSyntax    = regexp.MustCompile(`^(?:[0-9]+:)?[0-9](?:[0-9A-Za-z._+~^-]*[0-9A-Za-z._+~^])?$`)
+	apkSyntax    = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)*[a-z]?(?:_(?:alpha|beta|pre|rc|cvs|svn|git|hg|p)[0-9]*)*(?:-r[0-9]+)?$`)
 	// From PEP 440 Appendix B, without the surrounding whitespace it tolerates.
 	pep440Syntax = regexp.MustCompile(`(?i)^v?(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*` +
 		`(?:[-_.]?(?:a|b|c|rc|alpha|beta|pre|preview)[-_.]?[0-9]*)?` +
@@ -36,21 +37,69 @@ var (
 		`(?:[-_.]?dev[-_.]?[0-9]*)?` +
 		`(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?$`)
 
+	// composerSyntax is Composer's own grammar for a numbered version
+	// (composer/semver, VersionParser::normalize), which refuses any other suffix.
+	// It captures the numbers, the stability, the stability's number and "dev". It
+	// leaves out two forms that Composer also reads: a date with hyphens, and a
+	// development branch (1.0.x-dev), which has no release number to sort by.
+	composerSyntax = regexp.MustCompile(`(?i)^v?([0-9]+(?:\.[0-9]+){0,3})` +
+		`(?:[._-]?(stable|beta|b|rc|alpha|a|patch|pl|p)((?:[.-]?[0-9]+)*))?` +
+		`(?:[.-]?(dev))?` +
+		`(?:\+[0-9A-Za-z._+-]+)?$`)
+
 	// gitCommit matches the commit hashes in OSV ranges of type GIT, which have
 	// no version order. One can start with a digit and pass the patterns above.
 	gitCommit = regexp.MustCompile(`^[0-9a-f]{40}(?:[0-9a-f]{24})?$`)
 )
 
 // ecosystemRule describes one ecosystem. A release suffix is the part of a
-// distribution's name after the first colon, such as Ubuntu:26.04:LTS.
+// distribution's name after the first colon, such as Ubuntu:26.04:LTS. canonical,
+// where set, gives the spelling the library compares. rangeStart, where set, gives
+// the lowest version of a range from its introduced bound.
 type ecosystemRule struct {
 	syntax             *regexp.Regexp
+	canonical          func(v string) string
+	rangeStart         func(introduced string) string
 	takesReleaseSuffix bool
+}
+
+var composerRule = ecosystemRule{syntax: composerSyntax, canonical: canonicalComposer, rangeStart: composerRangeStart}
+
+// canonicalComposer spells a version as Composer does before it compares two: four
+// numbers, a stability in lower case, no "stable" and no build metadata. So 2.5 and
+// 2.5.0 are one version, and 8.3.0-beta1 is below 8.3. v matches composerSyntax.
+func canonicalComposer(v string) string {
+	m := composerSyntax.FindStringSubmatch(v)
+	numbers, stability, number, dev := m[1], strings.ToLower(m[2]), m[3], strings.ToLower(m[4])
+	numbers += strings.Repeat(".0", 3-strings.Count(numbers, "."))
+	if stability == "stable" {
+		return numbers
+	}
+	if stability != "" {
+		numbers += "-" + stability + strings.TrimLeft(number, ".-")
+	}
+	if dev != "" {
+		numbers += "-" + dev
+	}
+	return numbers
+}
+
+// composerRangeStart returns the first version of a range. A bound of one or two
+// numbers names a release line, and its pre-releases are in the range: OSV lists
+// 8.0.0-beta10 as affected from 8.0. A bound of three or more numbers names one
+// release, which its pre-releases are below.
+func composerRangeStart(introduced string) string {
+	m := composerSyntax.FindStringSubmatch(introduced)
+	if m == nil || m[2] != "" || m[4] != "" || strings.Count(m[1], ".") >= 2 {
+		return introduced
+	}
+	return m[1] + "-dev"
 }
 
 // ecosystems holds every supported ecosystem under its OSV name. Names are
 // matched exactly, so GHSA's lower-case spellings such as "pip" are unknown
-// until stored names are normalised.
+// until stored names are normalised. A Composer repository is listed with its
+// suffix: another repository's versions need not follow Composer's rules.
 var ecosystems = map[string]ecosystemRule{
 	"npm":       {syntax: semverSyntax},
 	"Go":        {syntax: semverSyntax},
@@ -60,12 +109,14 @@ var ecosystems = map[string]ecosystemRule{
 	"NuGet":     {syntax: nugetSyntax},
 	"PyPI":      {syntax: pep440Syntax},
 	"Maven":     {syntax: mavenSyntax},
-	"Packagist": {syntax: composerSyntax},
+	"Packagist": composerRule,
 	"RubyGems":  {syntax: gemSyntax},
 	"Debian":    {syntax: dpkgSyntax, takesReleaseSuffix: true},
 	"Ubuntu":    {syntax: dpkgSyntax, takesReleaseSuffix: true},
 	"Alpine":    {syntax: apkSyntax, takesReleaseSuffix: true},
 	"Red Hat":   {syntax: rpmSyntax, takesReleaseSuffix: true},
+
+	ecosystem.DrupalPackages: composerRule,
 }
 
 // Check reports whether version is inside r under the ordering of the named
@@ -146,13 +197,20 @@ func ecosystemScheme(ecosystem string) (scheme, error) {
 			return len(v) <= maxVersionLen && !gitCommit.MatchString(v) && rule.syntax.MatchString(v)
 		},
 		compare: func(a, b string) (int, error) {
+			if rule.canonical != nil {
+				a, b = rule.canonical(a), rule.canonical(b)
+			}
 			return compareInEcosystem(name, a, b)
 		},
+		rangeStart: rule.rangeStart,
 	}, nil
 }
 
 func lookupEcosystem(ecosystem string) (string, ecosystemRule, error) {
 	name, suffix, hasSuffix := strings.Cut(ecosystem, ":")
+	if rule, ok := ecosystems[ecosystem]; ok {
+		return name, rule, nil
+	}
 
 	rule, ok := ecosystems[name]
 	if !ok || (hasSuffix && (!rule.takesReleaseSuffix || suffix == "")) {

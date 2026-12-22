@@ -310,7 +310,7 @@ Mailpit UI: http://localhost:8025
 
 **EPSS (special handling)**
 - `epss_score` excluded from `material_hash`; write via `UPDATE ... WHERE epss_score IS DISTINCT FROM $1` — never inspect `RowsAffected` (ambiguous)
-- Two-statement pattern: Statement 1 updates `cves` if CVE exists + score changed; Statement 2 inserts `epss_staging` if CVE doesn't exist yet
+- Two-statement pattern: Statement 1 updates `cves` if CVE exists, is not rejected or withdrawn, and its score changed; Statement 2 inserts `epss_staging` if CVE doesn't exist yet
 - EPSS writes must acquire the same FNV advisory lock as the merge pipeline to prevent TOCTOU races (§5.3)
 - `date_epss_updated` is a separate cursor used only by the EPSS evaluator; `date_modified_canonical` is for the batch evaluator
 

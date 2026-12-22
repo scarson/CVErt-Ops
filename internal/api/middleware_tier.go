@@ -96,14 +96,11 @@ func (srv *Server) corpusRateLimitMiddleware(next http.Handler) http.Handler {
 // orgTierResolver returns a resolver for the org's tier and overrides, read from the
 // tier cache when it holds them and from the store otherwise.
 func (srv *Server) orgTierResolver(ctx context.Context, orgID uuid.UUID) (*tier.Resolver, error) {
-	tierName, overrides, cached := srv.tierCache.Get(orgID)
-	if !cached {
-		var err error
-		tierName, overrides, err = srv.store.GetOrgTier(ctx, orgID)
-		if err != nil {
-			return nil, err
-		}
-		srv.tierCache.Set(orgID, tierName, overrides)
+	tierName, overrides, err := srv.tierCache.Load(orgID, func() (string, map[string]any, error) {
+		return srv.store.GetOrgTier(ctx, orgID)
+	})
+	if err != nil {
+		return nil, err
 	}
 	return &tier.Resolver{Tier: tierName, Overrides: overrides}, nil
 }

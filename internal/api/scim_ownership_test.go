@@ -583,6 +583,7 @@ func TestSCIMUpdateUser_DeactivationStillRefused(t *testing.T) {
 			"mutability", "managed", member.ID},
 		{"unreadable active", `{"op":"replace","path":"active","value":false},{"op":"replace","path":"active","value":"no"}`,
 			"invalidValue", "active", member.ID},
+		{"null active", `{"op":"replace","value":{"active":null}}`, "invalidValue", "active", member.ID},
 		{"attribute named twice", `{"op":"replace","path":"active","value":false},{"op":"replace","value":{"active":true,"ACTIVE":true}}`,
 			"invalidValue", "duplicate", member.ID},
 	} {

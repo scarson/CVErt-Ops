@@ -127,23 +127,24 @@ func writeSCIMJSON(w http.ResponseWriter, status int, body any) {
 }
 
 // parseSCIMBool parses a JSON boolean or Entra ID string boolean ("True"/"False").
+// null is an error: it does not say which of the two is meant.
 func parseSCIMBool(v json.RawMessage) (bool, error) {
 	// Try native JSON boolean first.
-	var b bool
-	if err := json.Unmarshal(v, &b); err == nil {
-		return b, nil
+	var b *bool
+	if err := json.Unmarshal(v, &b); err == nil && b != nil {
+		return *b, nil
 	}
 
 	// Try string boolean (Entra ID sends "True"/"False").
-	var s string
-	if err := json.Unmarshal(v, &s); err == nil {
-		switch strings.ToLower(s) {
+	var s *string
+	if err := json.Unmarshal(v, &s); err == nil && s != nil {
+		switch strings.ToLower(*s) {
 		case "true":
 			return true, nil
 		case "false":
 			return false, nil
 		default:
-			return false, fmt.Errorf("invalid boolean string: %q", s)
+			return false, fmt.Errorf("invalid boolean string: %q", *s)
 		}
 	}
 

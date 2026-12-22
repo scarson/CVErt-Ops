@@ -3,7 +3,7 @@
 // @vitest-environment node
 
 import { describe, it, expect } from 'vitest'
-import { channelDestination, channelTypeLabel } from '@/lib/channels'
+import { channelDestination, channelTypeLabel, unsignedReceiver } from '@/lib/channels'
 import { makeChannel, makeEmailChannel } from '@/__tests__/fixtures'
 
 describe('channelTypeLabel', () => {
@@ -20,6 +20,20 @@ describe('channelTypeLabel', () => {
 
   it('names an email channel', () => {
     expect(channelTypeLabel(makeEmailChannel())).toBe('Email')
+  })
+})
+
+describe('unsignedReceiver', () => {
+  it.each([
+    [{ format: 'teams', url: 'https://a.logic.azure.com/***' }, 'Microsoft Teams'],
+    [{ format: 'slack', url: 'https://hooks.slack.com/***' }, 'Slack'],
+    [{ format: 'slack', url: 'https://HOOKS.slack.com/***' }, 'Slack'],
+    // A service that takes Slack's messages can check the signature.
+    [{ format: 'slack', url: 'https://chat.example.com/***' }, null],
+    [{ format: 'json', url: 'https://hooks.example.com/***' }, null],
+    [null, null],
+  ])('is, for a webhook channel with config %o, %s', (config, expected) => {
+    expect(unsignedReceiver(makeChannel({ config }))).toBe(expected)
   })
 })
 

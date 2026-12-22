@@ -6,7 +6,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,6 +17,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/notify"
@@ -545,5 +549,42 @@ func TestChannelTest_RequiresAdmin(t *testing.T) {
 	defer resp.Body.Close() //nolint:errcheck,gosec
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("viewer test channel: got %d, want 403", resp.StatusCode)
+	}
+}
+
+// TestTestEmailChannel_WithholdsSMTPError checks that a failed test email does not tell
+// an org admin the address of the operator's mail server or what its connection said, as
+// the delivery log does not.
+func TestTestEmailChannel_WithholdsSMTPError(t *testing.T) {
+	t.Parallel()
+	// A listener that is closed again leaves a loopback port that refuses connections.
+	listener, err := net.Listen("tcp", "127.0.0.1:0") //nolint:noctx // no request is made with it
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port //nolint:forcetypeassert // a TCP listener
+	if err := listener.Close(); err != nil {
+		t.Fatalf("close listener: %v", err)
+	}
+	srv := &Server{cfg: &config.Config{SMTPHost: "127.0.0.1", SMTPPort: port, SMTPFrom: "cvert@example.com"}}
+
+	err = srv.testEmailChannel(t.Context(), json.RawMessage(`{"recipients":["ops@example.com"]}`))
+	if !errors.Is(err, notify.ErrCauseWithheld) || err.Error() != notify.ErrCauseWithheld.Error() {
+		t.Errorf("testEmailChannel = %v, want %v", err, notify.ErrCauseWithheld)
+	}
+}
+
+// TestTestWebhookChannel_WithholdsDatabaseError checks that a failure to load the channel
+// is not described to the caller.
+func TestTestWebhookChannel_WithholdsDatabaseError(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	srv, _ := newRegisterServer(t, db, "open")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := srv.testWebhookChannel(ctx, uuid.New(), uuid.New())
+	if !errors.Is(err, notify.ErrCauseWithheld) || err.Error() != notify.ErrCauseWithheld.Error() {
+		t.Errorf("testWebhookChannel = %v, want %v", err, notify.ErrCauseWithheld)
 	}
 }

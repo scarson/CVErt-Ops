@@ -1,0 +1,714 @@
+// ABOUTME: Integration tests for the usage accounting that every AI handler shares: quota
+// ABOUTME: charges and refunds, unusable answers, caching, and clients that disconnect.
+package api
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5/middleware"
+	"github.com/google/uuid"
+
+	"github.com/scarson/cvert-ops/internal/ai"
+	"github.com/scarson/cvert-ops/internal/config"
+	"github.com/scarson/cvert-ops/internal/feed"
+	"github.com/scarson/cvert-ops/internal/testutil"
+)
+
+const (
+	validDSLAnswer     = `{"logic":"and","conditions":[{"field":"severity","operator":"in","value":["critical"]}]}`
+	validSummaryAnswer = "A buffer overflow in libfoo lets a remote attacker run code."
+	// aiPrompt marks the nl_search query of the tests.
+	aiPrompt = "critical libfoo bugs"
+	// The token counts of every scriptedLLM answer.
+	scriptedInputTokens, scriptedOutputTokens = 7, 3
+)
+
+// scriptedLLM is an LLM client whose answer to every call, of either feature, is the text
+// and the error that answer returns.
+type scriptedLLM struct {
+	calls        atomic.Int32
+	answer       func(ctx context.Context) (string, error)
+	summaryInput atomic.Pointer[ai.CVESummaryInput] // of the latest summary request
+}
+
+func (l *scriptedLLM) GenerateStructuredQuery(ctx context.Context, _ string) (ai.GenerateResult, error) {
+	l.calls.Add(1)
+	text, err := l.answer(ctx)
+	return ai.GenerateResult{QueryJSON: json.RawMessage(text), InputTokens: scriptedInputTokens, OutputTokens: scriptedOutputTokens}, err
+}
+
+func (l *scriptedLLM) Summarize(ctx context.Context, input ai.CVESummaryInput) (ai.SummarizeResult, error) {
+	l.calls.Add(1)
+	l.summaryInput.Store(&input)
+	text, err := l.answer(ctx)
+	return ai.SummarizeResult{Summary: text, InputTokens: scriptedInputTokens, OutputTokens: scriptedOutputTokens}, err
+}
+
+// aiFeatureCase is one AI feature as the shared tests drive it. request's n selects the
+// input, so requests with different n never share a cache entry.
+type aiFeatureCase struct {
+	name          string
+	promptVersion string
+	validAnswer   string
+	setLimit      func(cfg *config.Config, limit int)
+	request       func(ctx context.Context, orgID uuid.UUID, n int) *http.Request
+}
+
+var aiFeatureCases = []aiFeatureCase{nlSearchCase, summarizeCase}
+
+var (
+	nlSearchCase = aiFeatureCase{
+		name:          "nl_search",
+		promptVersion: ai.QueryPromptVersion(),
+		validAnswer:   validDSLAnswer,
+		setLimit:      func(cfg *config.Config, limit int) { cfg.AINLSearchLimitFree = limit },
+		request: func(ctx context.Context, orgID uuid.UUID, n int) *http.Request {
+			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/orgs/"+orgID.String()+"/ai/nl-search",
+				strings.NewReader(fmt.Sprintf(`{"query":"%s %d"}`, aiPrompt, n)))
+			r.Header.Set("Content-Type", "application/json")
+			return r
+		},
+	}
+	summarizeCase = aiFeatureCase{
+		name:          "summarize",
+		promptVersion: ai.SummaryPromptVersion(),
+		validAnswer:   validSummaryAnswer,
+		setLimit:      func(cfg *config.Config, limit int) { cfg.AISummarizeLimitFree = limit },
+		request: func(ctx context.Context, orgID uuid.UUID, n int) *http.Request {
+			return httptest.NewRequestWithContext(ctx, http.MethodPost,
+				"/api/v1/orgs/"+orgID.String()+"/ai/summarize/"+aiTestCVE(n), nil)
+		},
+	}
+)
+
+// aiTestCVE is the CVE ID that a summarize request with input n names.
+func aiTestCVE(n int) string { return fmt.Sprintf("CVE-2024-%04d", 7000+n) }
+
+// aiUsageEnv is one org of an AI test server with a scripted LLM client.
+type aiUsageEnv struct {
+	db      *testutil.TestDB
+	srv     *Server
+	handler http.Handler
+	llm     *scriptedLLM
+	feature aiFeatureCase
+	orgID   uuid.UUID
+	token   string
+}
+
+// newAIUsageEnv returns an AI test server on a database of its own, with one org and an LLM
+// client that answers feature's requests with its valid answer.
+func newAIUsageEnv(t *testing.T, feature aiFeatureCase) *aiUsageEnv {
+	t.Helper()
+	ctx := context.Background()
+	db := testutil.NewTestDB(t)
+	for n := range 12 {
+		db.SeedTestCVE(t, aiTestCVE(n), "critical", nil)
+	}
+	llm := &scriptedLLM{answer: func(context.Context) (string, error) { return feature.validAnswer, nil }}
+	srv, ts := newAITestServerWithLLM(t, db, llm)
+	reg := doRegister(t, ctx, ts, "ai-usage@example.com", "test-password-1234")
+	login := doLogin(t, ctx, ts, "ai-usage@example.com", "test-password-1234")
+	defer login.Body.Close() //nolint:errcheck,gosec
+	return &aiUsageEnv{
+		db: db, srv: srv, handler: ts.Config.Handler, llm: llm, feature: feature,
+		orgID: uuid.MustParse(reg.OrgID), token: cookieValue(login, "access_token"),
+	}
+}
+
+// forEachAIFeature runs test once for each AI feature, on a database of its own.
+func forEachAIFeature(t *testing.T, test func(t *testing.T, e *aiUsageEnv)) {
+	t.Helper()
+	for _, feature := range aiFeatureCases {
+		t.Run(feature.name, func(t *testing.T) {
+			t.Parallel()
+			test(t, newAIUsageEnv(t, feature))
+		})
+	}
+}
+
+// send serves one AI request with input n and returns when the handler has returned, so
+// everything the handler records is then in the database.
+func (e *aiUsageEnv) send(ctx context.Context, n int) *httptest.ResponseRecorder {
+	req := e.feature.request(ctx, e.orgID, n)
+	req.Header.Set("Cookie", "access_token="+e.token)
+	req.Header.Set("X-Requested-By", "CVErt-Ops")
+	rec := httptest.NewRecorder()
+	e.handler.ServeHTTP(rec, req)
+	return rec
+}
+
+// wantUsage checks the feature's usage counters, summed over the days they cover.
+func (e *aiUsageEnv) wantUsage(t *testing.T, count, inputTokens, outputTokens int) {
+	t.Helper()
+	var gotCount, gotIn, gotOut int
+	if err := e.db.DB().QueryRowContext(context.Background(),
+		`SELECT COALESCE(SUM(count), 0), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0)
+		 FROM ai_usage_counters WHERE org_id = $1 AND feature = $2`,
+		e.orgID, e.feature.name).Scan(&gotCount, &gotIn, &gotOut); err != nil {
+		t.Fatalf("read ai_usage_counters: %v", err)
+	}
+	if gotCount != count || gotIn != inputTokens || gotOut != outputTokens {
+		t.Errorf("usage = %d requests, %d input and %d output tokens; want %d, %d and %d",
+			gotCount, gotIn, gotOut, count, inputTokens, outputTokens)
+	}
+}
+
+// aiLogRow is what the tests check of an ai_request_log row.
+type aiLogRow struct {
+	status, errorType         string
+	inputTokens, outputTokens int
+}
+
+// wantLog checks the org's request log rows for the feature, oldest first.
+func (e *aiUsageEnv) wantLog(t *testing.T, want ...aiLogRow) {
+	t.Helper()
+	rows, err := e.db.DB().QueryContext(context.Background(),
+		`SELECT status, COALESCE(error_type, ''), COALESCE(input_tokens, 0), COALESCE(output_tokens, 0)
+		 FROM ai_request_log WHERE org_id = $1 AND feature = $2 ORDER BY created_at`, e.orgID, e.feature.name)
+	if err != nil {
+		t.Fatalf("read ai_request_log: %v", err)
+	}
+	defer rows.Close() //nolint:errcheck // read-only query in a test
+	var got []aiLogRow
+	for rows.Next() {
+		var r aiLogRow
+		if err := rows.Scan(&r.status, &r.errorType, &r.inputTokens, &r.outputTokens); err != nil {
+			t.Fatalf("scan ai_request_log: %v", err)
+		}
+		got = append(got, r)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read ai_request_log: %v", err)
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("ai_request_log = %+v, want %+v", got, want)
+	}
+}
+
+// wantCacheEntries checks how many responses the org has cached for the feature.
+func (e *aiUsageEnv) wantCacheEntries(t *testing.T, want int) {
+	t.Helper()
+	var got int
+	if err := e.db.DB().QueryRowContext(context.Background(),
+		`SELECT count(*) FROM ai_cache WHERE org_id = $1 AND feature = $2`, e.orgID, e.feature.name).Scan(&got); err != nil {
+		t.Fatalf("read ai_cache: %v", err)
+	}
+	if got != want {
+		t.Errorf("ai_cache holds %d entries, want %d", got, want)
+	}
+}
+
+// wantCalls checks how many requests have reached the LLM.
+func (e *aiUsageEnv) wantCalls(t *testing.T, want int32) {
+	t.Helper()
+	if got := e.llm.calls.Load(); got != want {
+		t.Errorf("the LLM was called %d times, want %d", got, want)
+	}
+}
+
+// wantStatus checks a response's status and, for an error, that it is an RFC 9457 problem.
+func wantStatus(t *testing.T, rec *httptest.ResponseRecorder, want int) {
+	t.Helper()
+	if rec.Code != want {
+		t.Fatalf("status = %d, want %d; body: %s", rec.Code, want, rec.Body)
+	}
+	if want >= 400 {
+		if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/problem+json") {
+			t.Errorf("Content-Type = %q, want application/problem+json", ct)
+		}
+	}
+}
+
+var llmFailureRow = aiLogRow{"error", "llm_failure", scriptedInputTokens, scriptedOutputTokens}
+
+func TestAIUsage_UnusableAnswerIsRefundedAndNotCached(t *testing.T) {
+	t.Parallel()
+	forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
+		ctx := context.Background()
+		unusable := []string{"", " \n\t"}
+		if e.feature.name == "nl_search" {
+			unusable = append(unusable, "null")
+		}
+		var logged []aiLogRow
+		for i, text := range unusable {
+			e.llm.answer = func(context.Context) (string, error) { return text, nil }
+			wantStatus(t, e.send(ctx, 0), http.StatusServiceUnavailable)
+			logged = append(logged, llmFailureRow)
+			e.wantLog(t, logged...)
+			e.wantCacheEntries(t, 0)
+			e.wantUsage(t, 0, (i+1)*scriptedInputTokens, (i+1)*scriptedOutputTokens)
+		}
+
+		// The same input reaches the LLM again, and a usable answer is served and cached.
+		e.llm.answer = func(context.Context) (string, error) { return e.feature.validAnswer, nil }
+		wantStatus(t, e.send(ctx, 0), http.StatusOK)
+		wantStatus(t, e.send(ctx, 0), http.StatusOK)
+		e.wantCalls(t, int32(len(unusable))+1) //nolint:gosec // G115: a handful of cases
+		e.wantCacheEntries(t, 1)
+	})
+}
+
+func TestAIUsage_FailedCallKeepsItsTokenCounts(t *testing.T) {
+	t.Parallel()
+	forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
+		e.llm.answer = func(context.Context) (string, error) {
+			return "", errors.New("gemini: the answer stopped early (MAX_TOKENS)")
+		}
+		rec := e.send(context.Background(), 0)
+		wantStatus(t, rec, http.StatusServiceUnavailable)
+		if strings.Contains(rec.Body.String(), "MAX_TOKENS") {
+			t.Errorf("the response names the provider's reason: %s", rec.Body)
+		}
+		e.wantUsage(t, 0, scriptedInputTokens, scriptedOutputTokens)
+		e.wantLog(t, llmFailureRow)
+		e.wantCacheEntries(t, 0)
+	})
+}
+
+func TestAIUsage_CachedEmptyAnswerIsNotServed(t *testing.T) {
+	t.Parallel()
+	forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
+		ctx := context.Background()
+		wantStatus(t, e.send(ctx, 0), http.StatusOK)
+		e.wantCalls(t, 1)
+
+		empty := `""`
+		if e.feature.name == "nl_search" {
+			empty = `null`
+		}
+		if _, err := e.db.DB().ExecContext(ctx, `UPDATE ai_cache SET response = $1::jsonb WHERE org_id = $2`, empty, e.orgID); err != nil {
+			t.Fatalf("empty the cached response: %v", err)
+		}
+		rec := e.send(ctx, 0)
+		wantStatus(t, rec, http.StatusOK)
+		e.wantCalls(t, 2)
+		if !strings.Contains(rec.Body.String(), `"cached":false`) {
+			t.Errorf("body = %s, want an answer that is not from the cache", rec.Body)
+		}
+
+		// The answer replaced the empty entry.
+		rec = e.send(ctx, 0)
+		wantStatus(t, rec, http.StatusOK)
+		e.wantCalls(t, 2)
+		if !strings.Contains(rec.Body.String(), `"cached":true`) {
+			t.Errorf("body = %s, want the cached answer", rec.Body)
+		}
+	})
+}
+
+// invalidQueryAnswers are nl_search answers that are JSON but no valid query, each with the
+// error type it is logged as. aiPromptEcho stands where the model can repeat the user's words.
+var invalidQueryAnswers = []struct{ name, answer, errorType string }{
+	{"unknown logic", `{"logic":"` + aiPromptEcho + `","conditions":[{"field":"severity","operator":"eq","value":"high"}]}`, "dsl_parse"},
+	{"unknown key", `{"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"high","` + aiPromptEcho + `":1}]}`, "dsl_parse"},
+	{"no conditions", `{"logic":"and","conditions":[]}`, "dsl_parse"},
+	{"unknown field", `{"logic":"and","conditions":[{"field":"` + aiPromptEcho + `","operator":"eq","value":"high"}]}`, "dsl_validate"},
+	{"unknown operator", `{"logic":"and","conditions":[{"field":"severity","operator":"` + aiPromptEcho + `","value":"high"}]}`, "dsl_validate"},
+	{"unknown value", `{"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"` + aiPromptEcho + `"}]}`, "dsl_validate"},
+}
+
+// aiPromptEcho is a word of the user's that a generated query repeats.
+const aiPromptEcho = "zz-acme-payroll-server"
+
+func TestAIUsage_InvalidQueryIsChargedAndNotCached(t *testing.T) {
+	t.Parallel()
+	e := newAIUsageEnv(t, nlSearchCase)
+	ctx := context.Background()
+	var logged []aiLogRow
+	for i, tc := range invalidQueryAnswers {
+		e.llm.answer = func(context.Context) (string, error) { return tc.answer, nil }
+		rec := e.send(ctx, 0)
+		wantStatus(t, rec, http.StatusBadGateway)
+		if strings.Contains(rec.Body.String(), aiPromptEcho) {
+			t.Errorf("%s: the response quotes the query: %s", tc.name, rec.Body)
+		}
+		logged = append(logged, aiLogRow{"error", tc.errorType, scriptedInputTokens, scriptedOutputTokens})
+		e.wantLog(t, logged...)
+		e.wantCacheEntries(t, 0)
+		e.wantUsage(t, i+1, (i+1)*scriptedInputTokens, (i+1)*scriptedOutputTokens)
+	}
+
+	// A retry asks the LLM again, and a valid query is served and cached.
+	e.llm.answer = func(context.Context) (string, error) { return validDSLAnswer, nil }
+	wantStatus(t, e.send(ctx, 0), http.StatusOK)
+	wantStatus(t, e.send(ctx, 0), http.StatusOK)
+	e.wantCalls(t, int32(len(invalidQueryAnswers))+1) //nolint:gosec // G115: a handful of cases
+	e.wantCacheEntries(t, 1)
+}
+
+// TestAIUsage_LogsDoNotQuoteTheQuery checks what the server logs of a generated query that it
+// cannot run: the kind of failure and the query's length, and nothing that the query says. It
+// replaces the default logger, so it does not run in parallel.
+func TestAIUsage_LogsDoNotQuoteTheQuery(t *testing.T) {
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	e := newAIUsageEnv(t, nlSearchCase)
+
+	for _, tc := range invalidQueryAnswers {
+		logs.Reset()
+		e.llm.answer = func(context.Context) (string, error) { return tc.answer, nil }
+		wantStatus(t, e.send(context.Background(), 0), http.StatusBadGateway)
+		if strings.Contains(logs.String(), aiPromptEcho) {
+			t.Errorf("%s: the log quotes the query: %s", tc.name, logs)
+		}
+		records := logs.JSONRecords(t, "msg", "ai: invalid answer")
+		if len(records) != 1 {
+			t.Fatalf("%s: %d records of the invalid answer, want 1; log: %s", tc.name, len(records), logs)
+		}
+		if got := records[0]; got["error_type"] != tc.errorType || got["response_bytes"] != float64(len(tc.answer)) {
+			t.Errorf("%s: logged %v, want error_type %s and response_bytes %d", tc.name, got, tc.errorType, len(tc.answer))
+		}
+	}
+}
+
+// TestAIUsage_CachedInvalidQueryIsNotServed covers a cached query that the DSL's rules refuse,
+// as one stored under other rules can be.
+func TestAIUsage_CachedInvalidQueryIsNotServed(t *testing.T) {
+	t.Parallel()
+	e := newAIUsageEnv(t, nlSearchCase)
+	ctx := context.Background()
+	wantStatus(t, e.send(ctx, 0), http.StatusOK)
+	if _, err := e.db.DB().ExecContext(ctx, `UPDATE ai_cache SET response = $1::jsonb WHERE org_id = $2`,
+		invalidQueryAnswers[3].answer, e.orgID); err != nil {
+		t.Fatalf("replace the cached response: %v", err)
+	}
+	wantStatus(t, e.send(ctx, 0), http.StatusOK)
+	e.wantCalls(t, 2)
+	wantStatus(t, e.send(ctx, 0), http.StatusOK)
+	e.wantCalls(t, 2)
+}
+
+// TestAIUsage_AnswersCarryTheirPromptVersion checks the version that a feature caches and logs
+// its answers under, and that an answer of another prompt version is not served.
+func TestAIUsage_AnswersCarryTheirPromptVersion(t *testing.T) {
+	t.Parallel()
+	forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
+		ctx := context.Background()
+		wantStatus(t, e.send(ctx, 0), http.StatusOK)
+		for _, table := range []string{"ai_cache", "ai_request_log"} {
+			var got string
+			if err := e.db.DB().QueryRowContext(ctx, `SELECT prompt_version FROM `+table+` WHERE org_id = $1`, e.orgID).Scan(&got); err != nil {
+				t.Fatalf("read %s: %v", table, err)
+			}
+			if got != e.feature.promptVersion {
+				t.Errorf("%s has prompt version %q, want %q, the version of the feature's prompt", table, got, e.feature.promptVersion)
+			}
+		}
+		if _, err := e.db.DB().ExecContext(ctx, `UPDATE ai_cache SET prompt_version = 'other' WHERE org_id = $1`, e.orgID); err != nil {
+			t.Fatalf("change the cached prompt version: %v", err)
+		}
+		wantStatus(t, e.send(ctx, 0), http.StatusOK)
+		e.wantCalls(t, 2)
+	})
+}
+
+// TestSummarizeHandler_AffectedPackages checks that a summary request names the packages the
+// merge stored, each once, and that a change to them asks for another summary.
+func TestSummarizeHandler_AffectedPackages(t *testing.T) {
+	t.Parallel()
+	e := newAIUsageEnv(t, summarizeCase)
+	ctx := context.Background()
+	ranges := []feed.AffectedPackage{
+		{Ecosystem: "npm", PackageName: "libfoo", RangeType: "SEMVER", Introduced: "0", Fixed: "1.2.0"},
+		{Ecosystem: "npm", PackageName: "libfoo", RangeType: "SEMVER", Introduced: "2.0.0", Fixed: "2.1.0"},
+	}
+	summarize := func(wantCalls int32, wantPackages ...string) {
+		t.Helper()
+		e.db.MustIngest(t, ctx, feed.CanonicalPatch{CVEID: aiTestCVE(100), AffectedPackages: ranges}, "osv")
+		wantStatus(t, e.send(ctx, 100), http.StatusOK)
+		e.wantCalls(t, wantCalls)
+		if got := e.llm.summaryInput.Load().AffectedPackages; !slices.Equal(got, wantPackages) {
+			t.Errorf("affected packages in the prompt = %q, want %q", got, wantPackages)
+		}
+	}
+	summarize(1, "libfoo (npm)")
+	summarize(1, "libfoo (npm)") // the same packages: from the cache
+	ranges = append(ranges, feed.AffectedPackage{Ecosystem: "npm", PackageName: "libfoo-extra", RangeType: "SEMVER", Introduced: "0"})
+	summarize(2, "libfoo (npm)", "libfoo-extra (npm)")
+}
+
+// TestAIUsage_FailedCacheWriteKeepsTheAnswer checks that an answer which cannot be cached is
+// still served, and charged once.
+func TestAIUsage_FailedCacheWriteKeepsTheAnswer(t *testing.T) {
+	t.Parallel()
+	forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
+		if _, err := e.db.DB().ExecContext(context.Background(), `ALTER TABLE ai_cache RENAME COLUMN response TO renamed`); err != nil {
+			t.Fatalf("rename the column: %v", err)
+		}
+		wantStatus(t, e.send(context.Background(), 0), http.StatusOK)
+		e.wantUsage(t, 1, scriptedInputTokens, scriptedOutputTokens)
+		e.wantLog(t, aiLogRow{"success", "", scriptedInputTokens, scriptedOutputTokens})
+		e.wantCacheEntries(t, 0)
+	})
+}
+
+// TestAIUsage_ShutdownWaitsForTheRefund stops the HTTP server during a call whose client has
+// gone. Shutdown must return only after the handler has recorded the call, because the
+// process closes the database next.
+func TestAIUsage_ShutdownWaitsForTheRefund(t *testing.T) {
+	t.Parallel()
+	e := newAIUsageEnv(t, summarizeCase)
+	ts := httptest.NewServer(e.handler)
+	defer ts.Close()
+
+	called, abandoned, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	e.llm.answer = func(ctx context.Context) (string, error) {
+		close(called)
+		<-ctx.Done()
+		close(abandoned)
+		<-release
+		return "", ctx.Err()
+	}
+	ctx, disconnect := context.WithCancel(context.Background())
+	defer disconnect()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/orgs/"+e.orgID.String()+"/ai/summarize/"+aiTestCVE(0), nil)
+	if err != nil {
+		t.Fatalf("build the request: %v", err)
+	}
+	req.Header.Set("Cookie", "access_token="+e.token)
+	req.Header.Set("X-Requested-By", "CVErt-Ops")
+	requestDone := make(chan struct{})
+	go func() {
+		defer close(requestDone)
+		if resp, err := ts.Client().Do(req); err == nil { //nolint:gosec // G704: the URL is the test server's
+			_ = resp.Body.Close()
+			t.Errorf("status = %d, want a request that its client cancelled", resp.StatusCode)
+		}
+	}()
+	<-called
+	disconnect()
+	<-abandoned
+	<-requestDone
+
+	shutdown := make(chan error, 1)
+	stopping := make(chan struct{})
+	ts.Config.RegisterOnShutdown(func() { close(stopping) })
+	go func() { shutdown <- ts.Config.Shutdown(context.Background()) }()
+	<-stopping
+	select {
+	case err := <-shutdown:
+		t.Fatalf("Shutdown returned %v during the call", err)
+	default:
+	}
+	close(release)
+	if err := <-shutdown; err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	e.wantUsage(t, 0, scriptedInputTokens, scriptedOutputTokens)
+	e.wantLog(t, llmFailureRow)
+}
+
+func TestAIUsage_ClientDisconnectsDuringTheCall(t *testing.T) {
+	t.Parallel()
+	t.Run("call abandoned", func(t *testing.T) {
+		t.Parallel()
+		forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
+			ctx, disconnect := context.WithCancel(context.Background())
+			defer disconnect()
+			e.llm.answer = func(ctx context.Context) (string, error) {
+				disconnect()
+				<-ctx.Done()
+				return "", ctx.Err()
+			}
+			e.send(ctx, 0)
+			e.wantUsage(t, 0, scriptedInputTokens, scriptedOutputTokens)
+			e.wantLog(t, llmFailureRow)
+			e.wantCacheEntries(t, 0)
+		})
+	})
+	t.Run("call answered", func(t *testing.T) {
+		t.Parallel()
+		forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
+			ctx, disconnect := context.WithCancel(context.Background())
+			defer disconnect()
+			e.llm.answer = func(context.Context) (string, error) {
+				disconnect()
+				return e.feature.validAnswer, nil
+			}
+			e.send(ctx, 0)
+			e.wantUsage(t, 1, scriptedInputTokens, scriptedOutputTokens)
+			e.wantCacheEntries(t, 1)
+			// A search still has its query to run, and that stops with the client.
+			row := aiLogRow{"success", "", scriptedInputTokens, scriptedOutputTokens}
+			if e.feature.name == "nl_search" {
+				row.status, row.errorType = "error", "query_exec"
+			}
+			e.wantLog(t, row)
+		})
+	})
+}
+
+func TestAIUsage_CallTimesOut(t *testing.T) {
+	t.Parallel()
+	forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
+		e.llm.answer = func(ctx context.Context) (string, error) {
+			ctx, cancel := context.WithTimeout(ctx, time.Millisecond)
+			defer cancel()
+			<-ctx.Done()
+			return "", ctx.Err()
+		}
+		wantStatus(t, e.send(context.Background(), 0), http.StatusServiceUnavailable)
+		e.wantUsage(t, 0, scriptedInputTokens, scriptedOutputTokens)
+		e.wantLog(t, llmFailureRow)
+	})
+}
+
+func TestAIUsage_CallPanics(t *testing.T) {
+	t.Parallel()
+	forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
+		sentinel := errors.New("LLM client panic sentinel")
+		e.llm.answer = func(context.Context) (string, error) { panic(sentinel) }
+		// The entry takes the panic report that Recoverer otherwise prints.
+		entry := &recordingLogEntry{}
+		ctx := context.WithValue(context.Background(), middleware.LogEntryCtxKey, entry)
+		if rec := e.send(ctx, 0); rec.Code != http.StatusInternalServerError {
+			t.Errorf("status = %d, want 500", rec.Code)
+		}
+		if len(entry.panics) != 1 || entry.panics[0].value != sentinel {
+			t.Errorf("Recoverer recovered %v, want only the sentinel", entry.panics)
+		}
+		e.wantUsage(t, 0, 0, 0)
+		e.wantLog(t, aiLogRow{"error", "llm_failure", 0, 0})
+		e.wantCacheEntries(t, 0)
+	})
+}
+
+func TestAIUsage_RefusedRequestsAreNotCounted(t *testing.T) {
+	t.Parallel()
+	forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
+		ctx := context.Background()
+		n := 0
+		next := func(want int) {
+			t.Helper()
+			rec := e.send(ctx, n)
+			n++
+			wantStatus(t, rec, want)
+			if want == http.StatusTooManyRequests && rec.Header().Get("Retry-After") == "" {
+				t.Error("a refused request has no Retry-After")
+			}
+		}
+		wantCount := func(count int) {
+			t.Helper()
+			e.wantUsage(t, count, count*scriptedInputTokens, count*scriptedOutputTokens)
+		}
+
+		e.feature.setLimit(e.srv.cfg, 1)
+		next(http.StatusOK)
+		for range 3 {
+			next(http.StatusTooManyRequests)
+		}
+		wantCount(1)
+
+		// An override raised during the day allows exactly the difference.
+		if err := e.db.SetAIQuotaOverride(ctx, e.orgID, e.feature.name, 2); err != nil {
+			t.Fatalf("raise the override: %v", err)
+		}
+		next(http.StatusOK)
+		next(http.StatusTooManyRequests)
+		wantCount(2)
+
+		// One lowered below the day's count refuses, and leaves the count.
+		if err := e.db.SetAIQuotaOverride(ctx, e.orgID, e.feature.name, 1); err != nil {
+			t.Fatalf("lower the override: %v", err)
+		}
+		next(http.StatusTooManyRequests)
+		wantCount(2)
+		e.wantCalls(t, 2)
+	})
+}
+
+func TestAIUsage_LimitZeroRefusesTheFirstRequest(t *testing.T) {
+	t.Parallel()
+	forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
+		if err := e.db.SetAIQuotaOverride(context.Background(), e.orgID, e.feature.name, 0); err != nil {
+			t.Fatalf("SetAIQuotaOverride: %v", err)
+		}
+		wantStatus(t, e.send(context.Background(), 0), http.StatusTooManyRequests)
+		wantStatus(t, e.send(context.Background(), 1), http.StatusTooManyRequests)
+		e.wantUsage(t, 0, 0, 0)
+		e.wantCalls(t, 0)
+	})
+}
+
+func TestAIUsage_NegativeLimitIsUnlimited(t *testing.T) {
+	t.Parallel()
+	forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
+		e.feature.setLimit(e.srv.cfg, -1)
+		for n := range 3 {
+			wantStatus(t, e.send(context.Background(), n), http.StatusOK)
+		}
+		e.wantUsage(t, 3, 3*scriptedInputTokens, 3*scriptedOutputTokens)
+	})
+}
+
+func TestAIUsage_ConcurrentRequestsStopAtTheLimit(t *testing.T) {
+	t.Parallel()
+	forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
+		const limit, requests = 3, 8
+		e.feature.setLimit(e.srv.cfg, limit)
+		var wg sync.WaitGroup
+		var answered, refused atomic.Int32
+		for n := range requests {
+			wg.Go(func() {
+				switch rec := e.send(context.Background(), n); rec.Code {
+				case http.StatusOK:
+					answered.Add(1)
+				case http.StatusTooManyRequests:
+					refused.Add(1)
+				default:
+					t.Errorf("request %d: status %d; body: %s", n, rec.Code, rec.Body)
+				}
+			})
+		}
+		wg.Wait()
+		if answered.Load() != limit || refused.Load() != requests-limit {
+			t.Errorf("%d answered and %d refused, want %d and %d", answered.Load(), refused.Load(), limit, requests-limit)
+		}
+		e.wantCalls(t, limit)
+		e.wantUsage(t, limit, limit*scriptedInputTokens, limit*scriptedOutputTokens)
+	})
+}
+
+func TestAIUsage_QuotaOffChargesNothing(t *testing.T) {
+	t.Parallel()
+	forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
+		ctx := context.Background()
+		wantStatus(t, e.send(ctx, 0), http.StatusOK)
+		e.wantUsage(t, 1, scriptedInputTokens, scriptedOutputTokens)
+
+		// A failure of a request that was not charged takes nothing off the count.
+		e.srv.cfg.AIQuotaEnabled = false
+		e.llm.answer = func(context.Context) (string, error) { return "", errors.New("outage") }
+		wantStatus(t, e.send(ctx, 1), http.StatusServiceUnavailable)
+		e.wantUsage(t, 1, scriptedInputTokens, scriptedOutputTokens)
+	})
+}
+
+// TestAIUsage_UnreadableOverrideIsRefused checks that a request whose quota is not known
+// does not run on the tier's default, which can be higher than the override.
+func TestAIUsage_UnreadableOverrideIsRefused(t *testing.T) {
+	t.Parallel()
+	forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
+		if _, err := e.db.DB().ExecContext(context.Background(), `ALTER TABLE ai_quota_overrides RENAME COLUMN daily_limit TO renamed`); err != nil {
+			t.Fatalf("rename the column: %v", err)
+		}
+		wantStatus(t, e.send(context.Background(), 0), http.StatusInternalServerError)
+		e.wantCalls(t, 0)
+		var none int
+		if err := e.db.DB().QueryRowContext(context.Background(),
+			`SELECT 1 FROM ai_usage_counters WHERE org_id = $1`, e.orgID).Scan(&none); !errors.Is(err, sql.ErrNoRows) {
+			t.Errorf("a usage counter row exists (err %v), want none", err)
+		}
+	})
+}

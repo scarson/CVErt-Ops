@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -84,5 +85,23 @@ func TestQuotaCmd_SetInvalidFeature(t *testing.T) {
 	err := cmd.Execute()
 	if err == nil {
 		t.Fatal("expected error for invalid feature name")
+	}
+}
+
+// TestQuotaCmd_SetInvalidLimit checks the limits that ai_quota_overrides cannot hold. The
+// command must refuse them itself, before it connects to a database.
+func TestQuotaCmd_SetInvalidLimit(t *testing.T) {
+	t.Parallel()
+	for _, limit := range []string{"-1", "2147483648"} {
+		t.Run(limit, func(t *testing.T) {
+			t.Parallel()
+			cmd := quotaSetCmd()
+			cmd.SilenceUsage, cmd.SilenceErrors = true, true
+			cmd.SetArgs([]string{"--org", uuid.New().String(), "--feature", "summarize", "--limit", limit})
+			err := cmd.Execute()
+			if err == nil || !strings.Contains(err.Error(), "limit must be") {
+				t.Errorf("quota set --limit %s: error %v, want one that names the limits", limit, err)
+			}
+		})
 	}
 }

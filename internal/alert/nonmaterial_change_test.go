@@ -4,9 +4,13 @@ package alert_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/scarson/cvert-ops/internal/check"
 	"github.com/scarson/cvert-ops/internal/feed"
 )
 
@@ -89,6 +93,39 @@ func TestNonMaterialChange_StatusWordsFireOnce(t *testing.T) {
 		}
 		if n, sent := countAlertEvents(t, f.db, rule.ID, cveID), f.fanouts(rule.ID, cveID); n != 1 || sent != 1 {
 			t.Errorf("after %s %q: %d events, %d notifications, want 1 and 1", d.source, d.status, n, sent)
+		}
+	}
+}
+
+// TestRetractedStatusHasOneMeaning: the realtime and batch evaluators leave out exactly
+// the statuses that check.IsRetracted names, however a source spells them.
+func TestRetractedStatusHasOneMeaning(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newRecheckFixture(t)
+	const text = "A flaw in Example Gateway."
+	const cond = `[{"field":"description_primary","operator":"contains","value":"Example Gateway"}]`
+	realtimeRule := f.activeRule(t, ctx, cond)
+
+	statuses := []string{"", "PUBLISHED", "Deferred", "Rejected", "REJECTED", "withdrawn", "Withdrawn"}
+	cveID := func(i int) string { return fmt.Sprintf("CVE-2026-3301%d", i) }
+	for i, status := range statuses {
+		description := text
+		f.mergeAndEvaluate(t, ctx, f.tdb.Store, feed.CanonicalPatch{CVEID: cveID(i), Status: status, DescriptionPrimary: &description}, "nvd")
+	}
+	batchRule := f.activeRule(t, ctx, cond)
+	if err := f.evaluator.EvaluateBatch(ctx); err != nil {
+		t.Fatalf("EvaluateBatch: %v", err)
+	}
+	for i, status := range statuses {
+		want := 1
+		if check.IsRetracted(status) {
+			want = 0
+		}
+		for path, rule := range map[string]uuid.UUID{"realtime": realtimeRule.ID, "batch": batchRule.ID} {
+			if n := countAlertEvents(t, f.db, rule, cveID(i)); n != want {
+				t.Errorf("status %q: %d events on the %s path, want %d", status, n, path, want)
+			}
 		}
 	}
 }

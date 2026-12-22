@@ -1,7 +1,7 @@
 // ABOUTME: Auth store -- manages user session, org context, login/logout, and pending sign-in steps.
 // ABOUTME: Active org persisted in localStorage for page-refresh survival.
 
-import { defineStore } from 'pinia'
+import { defineStore, type Pinia } from 'pinia'
 import { ref, computed } from 'vue'
 import client from '@/lib/api/client'
 import type { components } from '@/lib/api/schema'
@@ -26,6 +26,8 @@ export interface StepResult {
 }
 
 const ACTIVE_ORG_KEY = 'activeOrgId'
+// Tells the browser's other tabs who is signed in.
+const SIGNED_IN_USER_KEY = 'signedInUserId'
 const SIGN_IN_EXPIRED_NOTICE = 'Your sign-in session expired. Sign in again.'
 const PASSWORD_RESET_REQUIRED_NOTICE = 'An administrator requires a new password. Sign in to set one.'
 
@@ -80,6 +82,7 @@ export const useAuthStore = defineStore('auth', () => {
       return false
     }
     user.value = data
+    localStorage.setItem(SIGNED_IN_USER_KEY, data.user_id)
     loadPersistedOrg()
 
     // Validate persisted org is still in user's org list.
@@ -307,6 +310,7 @@ export const useAuthStore = defineStore('auth', () => {
     activeOrgId.value = null
     sessionChecked.value = false
     localStorage.removeItem(ACTIVE_ORG_KEY)
+    localStorage.removeItem(SIGNED_IN_USER_KEY)
   }
 
   return {
@@ -340,3 +344,19 @@ export const useAuthStore = defineStore('auth', () => {
     clearAuth,
   }
 })
+
+/**
+ * Calls the handler when another tab signs this tab's user out or signs someone
+ * else in. The tabs share one session cookie, so from then on this tab's
+ * requests act as the other user while it still shows its own user's name, orgs
+ * and data. Returns a function that stops listening.
+ */
+export function onSignedInUserChangedElsewhere(handler: () => void, pinia?: Pinia): () => void {
+  // The browser sends storage events only to the other tabs.
+  const listener = (event: StorageEvent) => {
+    const user = useAuthStore(pinia).user
+    if (event.key === SIGNED_IN_USER_KEY && user && event.newValue !== user.user_id) handler()
+  }
+  window.addEventListener('storage', listener)
+  return () => window.removeEventListener('storage', listener)
+}

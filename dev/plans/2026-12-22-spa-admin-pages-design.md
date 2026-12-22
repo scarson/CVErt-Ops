@@ -206,7 +206,7 @@ A wrong configuration does not lock anyone out, since password sign-in stays ava
 
 Admin reads; owner changes. The page loads `get-scim-config`; 404 is "not configured".
 
-**Set-up** (owner): "Enable SCIM provisioning" creates the configuration, disabled and with default role viewer, and opens the token dialog. 400 means there is no SSO connection yet and links to the SSO page. An admin sees "Not configured. An owner can set it up".
+**Set-up** (owner): "Set up SCIM provisioning" creates the configuration, disabled and with default role viewer, and opens the token dialog. 400 means there is no SSO connection yet and links to the SSO page. An admin sees "Not configured. An owner can set it up".
 
 **Configured**: the SCIM base URL `<origin>/api/v1/orgs/<org id>/scim/v2` with Copy; the token's prefix; for the owner, the enabled switch, default role (viewer or member), rotate token and delete; for an admin the same values as text.
 

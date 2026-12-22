@@ -108,7 +108,7 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ⚠️ TERMINATED-FOR-EXECUTION 2026-12-14 — 5 rounds (1 self-review, 4 codex gpt-6.3-astra), 5 verify-first flags annotated in place; the round-4 repairs were not re-reviewed (Sam's 4-round cap; closure per the coordinator's instruction)
-**Overall:** 🚧 All ten phases implemented on branch `claude/alert-fanout-impl-7f13e9`, claimed 2026-12-14T07:49Z. The review findings left open on 2026-12-14 are settled (see Deviations, 2026-12-22). A draft PR to `dev` is open (PR_LINK). Remaining: independent review, the full suite in CI, and the merge.
+**Overall:** 🚧 All ten phases implemented on branch `claude/alert-fanout-impl-7f13e9`, claimed 2026-12-14T07:49Z. The review findings left open on 2026-12-14 are settled (see Deviations, 2026-12-22). A draft PR to `dev` is open (scarson/CVErt-Ops#540). Remaining: independent review, the full suite in CI, and the merge.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|

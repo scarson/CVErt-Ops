@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/scarson/cvert-ops/internal/retention"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -622,6 +624,90 @@ func TestRunner_UnlimitedRetentionSkipsOrg(t *testing.T) {
 	}
 	if remaining != 1 {
 		t.Errorf("remaining = %d, want 1 (unlimited retention should skip org)", remaining)
+	}
+}
+
+// TestRunner_ExpiredTokensAndInvitations covers account tokens, deleted 24 hours after
+// they expire, and invitations, deleted 30 days after they expire or are accepted. Two
+// rows past the cutoff in each table, with a batch size of 1, need more than one batch.
+func TestRunner_ExpiredTokensAndInvitations(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := db.MustCreateOrg(t, ctx, "ExpiredTokensOrg")
+	user := db.MustCreateUser(t, ctx, "tokens@example.com", "Tokens", "hash", 1)
+
+	now := time.Now()
+	at := func(age time.Duration) time.Time { return now.Add(-age) }
+	const day = 24 * time.Hour
+	for _, table := range []string{"password_reset_tokens", "email_verification_tokens"} {
+		for name, token := range map[string]struct {
+			expires time.Time
+			used    *time.Time
+		}{
+			"gone 1":             {at(25 * time.Hour), nil},
+			"gone 2, used":       {at(48 * time.Hour), new(at(49 * time.Hour))},
+			"kept, just expired": {at(23 * time.Hour), nil},
+			"kept, used":         {at(-time.Hour), new(at(0))},
+			"kept, usable":       {at(-time.Hour), nil},
+		} {
+			if _, err := db.Pool().Exec(ctx, //nolint:gosec // G202: table name is hardcoded
+				"INSERT INTO "+table+" (user_id, token_hash, expires_at, used_at) VALUES ($1, $2, $3, $4)",
+				user.ID, []byte(name), token.expires, token.used); err != nil {
+				t.Fatalf("seed %s: %v", table, err)
+			}
+		}
+	}
+	for name, invitation := range map[string]struct {
+		expires  time.Time
+		accepted *time.Time
+	}{
+		"gone 1, expired":       {at(31 * day), nil},
+		"gone 2, accepted":      {at(25 * day), new(at(31 * day))},
+		"kept, expired lately":  {at(29 * day), nil},
+		"kept, accepted lately": {at(28 * day), new(at(29 * day))},
+		"kept, open":            {at(-day), nil},
+		"kept, accepted early":  {at(-day), new(at(day))},
+	} {
+		if _, err := db.Pool().Exec(ctx,
+			`INSERT INTO org_invitations (org_id, email, token, created_by, expires_at, accepted_at) VALUES ($1, 'i@example.com', $2, $3, $4, $5)`,
+			org.ID, name, user.ID, invitation.expires, invitation.accepted); err != nil {
+			t.Fatalf("seed org_invitations: %v", err)
+		}
+	}
+
+	cfg := defaultConfig()
+	cfg.BatchSize = 1
+	runner, _ := newTestRunner(t, db, cfg)
+	if err := runner.Run(ctx); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	for table, query := range map[string]string{
+		"password_reset_tokens":     "SELECT convert_from(token_hash, 'UTF8') FROM password_reset_tokens",
+		"email_verification_tokens": "SELECT convert_from(token_hash, 'UTF8') FROM email_verification_tokens",
+		"org_invitations":           "SELECT token FROM org_invitations",
+	} {
+		rows, err := db.Pool().Query(ctx, query)
+		if err != nil {
+			t.Fatalf("read %s: %v", table, err)
+		}
+		left, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read %s: %v", table, err)
+		}
+		want := 3
+		if table == "org_invitations" {
+			want = 4
+		}
+		if len(left) != want {
+			t.Errorf("%s: %d rows left (%q), want %d", table, len(left), left, want)
+		}
+		for _, name := range left {
+			if strings.HasPrefix(name, "gone") {
+				t.Errorf("%s: row %q was not deleted", table, name)
+			}
+		}
 	}
 }
 

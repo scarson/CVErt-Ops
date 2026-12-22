@@ -130,6 +130,18 @@ func (r *Runner) Run(ctx context.Context) error {
 		return r.store.CleanupWatchlistItems(ctx, cutoff, batch)
 	}, start.AddDate(0, 0, -watchlistItemsDays))
 
+	// An expired token still counts toward the hourly limit on requests for one.
+	r.cleanupTable(ctx, "password_reset_tokens", deadline, func(ctx context.Context, cutoff time.Time, batch int) (int64, error) {
+		return r.store.CleanupPasswordResetTokens(ctx, cutoff, batch)
+	}, start.Add(-24*time.Hour))
+	r.cleanupTable(ctx, "email_verification_tokens", deadline, func(ctx context.Context, cutoff time.Time, batch int) (int64, error) {
+		return r.store.CleanupEmailVerificationTokens(ctx, cutoff, batch)
+	}, start.Add(-24*time.Hour))
+
+	r.cleanupTable(ctx, "org_invitations", deadline, func(ctx context.Context, cutoff time.Time, batch int) (int64, error) {
+		return r.store.CleanupOrgInvitations(ctx, cutoff, batch)
+	}, start.AddDate(0, 0, -30))
+
 	// Check for context cancellation between global and tier-gated phases.
 	if err := ctx.Err(); err != nil {
 		return err

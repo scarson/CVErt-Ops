@@ -2421,6 +2421,9 @@ Retention defaults should be generous enough to be useful out-of-the-box but bou
 | `alert_events` | 365 days (`RETENTION_ALERT_EVENTS_DAYS`) | `retention_alert_events_days` | An event's age counts from its most recent fire (`last_fired_at`). An open event whose fan-out is still owed (§11.2) is kept until it is fanned out; a resolved event is deleted by age whatever its stored payload. |
 | `notification_deliveries` | 90 days (`RETENTION_NOTIFICATION_DELIVERIES_DAYS`) | `retention_notification_deliveries_days` | Delivery log; useful for debugging. |
 | `audit_log` | 365 days (`RETENTION_AUDIT_LOG_DAYS`) | `retention_audit_log_days` | |
+| `password_reset_tokens`, `email_verification_tokens` | 24 hours after expiry | — | Used and unused alike. The margin keeps the rows that the hourly limit on token requests counts. |
+| `org_invitations` | 30 days after acceptance or, never accepted, after expiry | — | Across all orgs. |
+| `system_jobs_log` | Indefinite | — | One row per completed retention run (§21.3). |
 | `watchlist_items` (removed items) | 30 days after removal (`RETENTION_WATCHLIST_ITEMS_DAYS`), minimum 7 | — | Removing an item, or replacing a watchlist's items, soft-deletes rows; the cleanup job hard-deletes rows whose `deleted_at` is older than the window. Live items are never purged. The batch and EPSS alert evaluators read CVE items removed since their cursor to resolve those CVEs' events, and the EPSS evaluator can hold its cursor for three daily runs (§10.3, cursor advancement), so a configured window of 1 to 6 days is raised to 7. |
 
 A negative per-org override keeps that table's rows forever; an override of 0 is ignored with a warning, and the instance's window applies. The planned per-tier ranges (for example "Enterprise: 30–365 days") are not enforced, and every tier has the same defaults.
@@ -2461,7 +2464,7 @@ WHERE p.id = doomed.id;
 - `notification_deliveries(created_at)` (or whichever timestamp drives retention)
 - `feed_fetch_log(started_at)`
 - `watchlist_items(deleted_at) WHERE deleted_at IS NOT NULL` (partial: holds only removed items)
-- one per other cleaned table, on the timestamp that drives its window
+- one per other cleaned table, on the timestamp that drives its window. `password_reset_tokens`, `email_verification_tokens` and `org_invitations` have none: the cleanup keeps them small enough to scan
 
 **Logging:**
 - Rows deleted per table per run are logged with slog. The run's `system_jobs_log` row holds no counts.

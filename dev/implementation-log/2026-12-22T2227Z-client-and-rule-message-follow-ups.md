@@ -24,7 +24,6 @@
 
 - **The generated client escapes a path parameter as one segment** (`url.PathEscape`), and the server decodes it to the same ID; a test holds the client's side for `/`, `?`, `#`, `%`, `;`, `,` and others. Only `.` and `..` cannot be escaped: URL resolution removes them.
 - **`\s` in a Go pattern is ASCII only,** so `get_advisory`'s input schema admits a no-break space alone. The client's check uses `strings.TrimSpace`.
-
 - **`sources_unavailable` does not always mean that entries are missing:** when only the Red Hat source record cannot be read, the server still gives the Red Hat entries. `get_fix_status` says that entries can be missing.
 - **The unknown outcome rule names the REST path of the item list,** because an incomplete listing leaves the caller no other way to settle a write.
 

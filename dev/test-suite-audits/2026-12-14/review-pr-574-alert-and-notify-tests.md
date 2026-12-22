@@ -101,6 +101,40 @@ agreement to one production change.
   and `worker_test.go:573`, `:620` and `:1288`. `email_test.go:169` already
   has it. Without it, port 1 also matches port 10.
 
+## Overlap with the `store-data` session's work (added 21:31 UTC on 2026-12-22)
+
+The `store-data` session read 574's diff at 21:29 UTC and stopped its second
+unit before opening a pull request. Its claims, not re-read by the
+orchestrator:
+
+- `internal/store/alert_event_activation_test.go`: 574 makes the local helper
+  `ingestCVEs` call `TestDB.IngestCVEs` (the bulk helper from pull request
+  453), so `TestRecordActivationAlertEvents_FullPage` gets the bulk ingest
+  there. The orchestrator had decided to adopt the bulk helper for that test
+  only and leave `ingestCVEs` as the per-CVE helper for callers of 1 to 5
+  CVEs; 574 changes it for every caller. That is the owning session's choice.
+- `internal/store/alert_event_feed_test.go`: 574 changes the payload
+  arguments of `RecordAlertEvent`. The 8 `mustCreateAlertRule` calls stay.
+- 574 also changes `alert_rule_test.go`, `alert_event_expand_test.go` and
+  `retention_test.go`. No fix was seen for the six discarded setup errors in
+  `alert_rule_test.go` (lines 898, 936, 1155, 1159, 1225 and 1387 on dev at
+  21:13 UTC) or for `TestUpdateAlertRuleRun_WithError`. Both stay open and
+  are now held by pull requests 566 and 574.
+- Still open after 574: 22 calls of the local helpers `mustCreateAlertRule`
+  and `setOrgSuspended` to move to the `TestDB` methods (14 in the activation
+  file, 8 in the feed file).
+
+The child's own finished version is on its local branch
+`claude/store-activation-bulk-ingest` at `5c37691a`, not pushed, reviewed by
+Astra with no blocker. Its numbers, which may help 574's body:
+`TestRecordActivationAlertEvents_FullPage` went from a median of 36.47 s to
+7.37 s over three alternating pairs, and ingesting 999 of the 1,000 CVEs
+fails the test with "written = 999, want 1000".
+
+`alert_event_expand_test.go` was also changed by the campaign's pull request
+573, merged at 21:28 UTC, after 574 opened. 574 will meet that change when it
+merges dev.
+
 ## Suggested order
 
 Sam's agreement to the production change; break runs for the cap and the new

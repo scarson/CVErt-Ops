@@ -265,20 +265,24 @@ DELETE FROM epss_staging WHERE cve_id = $1;
 
 -- name: UpdateCVEEPSS :exec
 -- Two-statement EPSS pattern step 1: update live CVE row if score changed.
+-- A rejected or withdrawn CVE has no scores (TombstoneCVE), so it gets none here.
 UPDATE cves
 SET epss_score = $2, date_epss_updated = now()
-WHERE cve_id = $1 AND epss_score IS DISTINCT FROM $2;
+WHERE cve_id = $1 AND epss_score IS DISTINCT FROM $2
+  AND COALESCE(lower(status), '') NOT IN ('rejected', 'withdrawn');
 
 -- name: UpdateCVEEPSSBatch :exec
 -- Two-statement EPSS pattern step 1 for a batch: update each live CVE row whose
 -- score changed. cve_ids[i] pairs with epss_scores[i]; cve_ids must not repeat.
+-- Leaves out rejected and withdrawn CVEs, as UpdateCVEEPSS does.
 UPDATE cves AS c
 SET epss_score = s.epss_score, date_epss_updated = now()
 FROM (
     SELECT unnest(@cve_ids::text[]) AS cve_id,
            unnest(@epss_scores::double precision[]) AS epss_score
 ) AS s
-WHERE c.cve_id = s.cve_id AND c.epss_score IS DISTINCT FROM s.epss_score;
+WHERE c.cve_id = s.cve_id AND c.epss_score IS DISTINCT FROM s.epss_score
+  AND COALESCE(lower(c.status), '') NOT IN ('rejected', 'withdrawn');
 
 -- name: UpsertEPSSStagingBatch :exec
 -- Two-statement EPSS pattern step 2 for a batch: stage each score whose CVE does

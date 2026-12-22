@@ -288,7 +288,7 @@ func TestKeyScope_ThroughServer(t *testing.T) {
 			OperationID: "test-scope-probe",
 			Method:      http.MethodGet,
 			Path:        "/scope-probe",
-			Middlewares: huma.Middlewares{f.api.requireAuthHuma()},
+			Middlewares: huma.Middlewares{f.api.requireAuthHuma(f.api.corpusRateLimitMiddleware)},
 		}, func(_ context.Context, _ *struct{}) (*struct{}, error) {
 			return nil, nil
 		})

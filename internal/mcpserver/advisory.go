@@ -26,7 +26,7 @@ const (
 	advisoryMaxID           = 256
 )
 
-const getAdvisoryDescription = `Read one stored CVE or advisory record (GET /api/v1/cves/{id}). id may be an advisory ID that is not a CVE ID, such as an advisory_id that check_components lists. It spends no request of the org's rate limit. An ID the corpus does not hold is a tool error with status 404.
+var getAdvisoryDescription = `Read one stored CVE or advisory record (GET /api/v1/cves/{id}). id may be an advisory ID that is not a CVE ID, such as an advisory_id that check_components lists. ` + corpusRateNote + ` An ID the corpus does not hold is a tool error with status 404.
 
 Result:
 - id, url, status, severity, cvss_v3, cvss_v4, epss, in_cisa_kev, exploit_available, modified: as search_advisories gives them.

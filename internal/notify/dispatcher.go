@@ -1,5 +1,5 @@
 // ABOUTME: Dispatcher fans out alert events to notification delivery rows via debounced upsert.
-// ABOUTME: Fanout and FanoutResolution build a CVE snapshot and upsert a delivery for each bound channel.
+// ABOUTME: Alert fan-out sends the event's stored payload; only resolution builds a CVE snapshot.
 package notify
 
 import (
@@ -15,17 +15,7 @@ import (
 )
 
 // cveSnapshot is the alert delivery payload for a single CVE match.
-type cveSnapshot struct {
-	CVEID       string   `json:"cve_id"`
-	Severity    *string  `json:"severity,omitempty"`
-	CVSSV3Score *float64 `json:"cvss_v3_score,omitempty"`
-	CVSSV4Score *float64 `json:"cvss_v4_score,omitempty"`
-	EPSSScore   *float64 `json:"epss_score,omitempty"`
-	Description string   `json:"description_primary,omitempty"`
-
-	ExploitAvail bool `json:"exploit_available"`
-	InCISAKEV    bool `json:"in_cisa_kev"`
-}
+type cveSnapshot = store.CVESnapshot
 
 // resolutionSnapshot is the delivery payload for a CVE that stopped matching a rule.
 // Its scores are the CVE's current values.
@@ -59,19 +49,36 @@ func NewDispatcher(st *store.Store, debounceSeconds int) *Dispatcher {
 	return &Dispatcher{st: st, debounceSeconds: debounceSeconds}
 }
 
-// Fanout creates or appends to pending delivery rows for all channels bound to ruleID.
-// It fetches a CVE snapshot and calls UpsertDelivery for each active channel.
-// Per-channel upsert errors are logged and do not abort remaining channels — Fanout
-// returns nil even when all upserts fail; the caller's job is to fire and forget.
-// Returns an error only if ListActiveChannelsForFanout fails or JSON marshaling fails.
-func (d *Dispatcher) Fanout(ctx context.Context, orgID, ruleID uuid.UUID, cveID string) error {
-	return d.fanout(ctx, orgID, ruleID, cveID, d.st.UpsertDelivery, func(snap cveSnapshot, _ string) any {
-		return snap
-	})
+// Fanout enqueues the alert event's stored fan-out payload, the snapshot recorded when it
+// fired, to every channel bound to the event's rule. The evaluator calls it right after
+// the fire commits. It claims the payload and writes one debounced delivery per channel
+// in one transaction (store.FanOutAlertEvent). It writes nothing when the payload was
+// already claimed or retired, or the org is suspended, which leaves the payload for
+// after unsuspend. A deleted, draft or disabled rule, or one with no bound channel,
+// has no recipient: the claim retires the payload with no delivery. It does not require
+// the event to be open, so a resolve committed between the fire and this call does not
+// stop the fire's alert. The call names the event, not the fire: if the event resolved
+// and fired again before it, it enqueues the later fire's payload, which replaced this
+// one's, and the later fire's own call finds nothing. If any channel's write fails, no
+// channel gets a delivery, the payload stays on the event for recovery, and Fanout
+// returns the error.
+func (d *Dispatcher) Fanout(ctx context.Context, orgID, eventID uuid.UUID) error {
+	_, err := d.st.FanOutAlertEvent(ctx, orgID, eventID, false, d.debounceSeconds)
+	return err
+}
+
+// RecoverFanout is Fanout for orphan recovery: its claim also requires the event to be
+// open, so an event that resolved after the recovery scan read it is not sent.
+func (d *Dispatcher) RecoverFanout(ctx context.Context, orgID, eventID uuid.UUID) error {
+	_, err := d.st.FanOutAlertEvent(ctx, orgID, eventID, true, d.debounceSeconds)
+	return err
 }
 
 // FanoutResolution creates or appends to pending resolution deliveries for all channels
-// bound to ruleID, each saying why the CVE stopped matching. Error behavior matches Fanout.
+// bound to ruleID, each saying why the CVE stopped matching. Its payload is built from
+// the CVE's current row. Each channel's upsert runs in its own transaction: a failure is
+// logged and does not stop the other channels, and FanoutResolution still returns nil.
+// It returns an error only if listing the channels or marshaling the payload fails.
 func (d *Dispatcher) FanoutResolution(ctx context.Context, orgID, ruleID uuid.UUID, cveID string) error {
 	return d.fanout(ctx, orgID, ruleID, cveID, d.st.UpsertResolutionDelivery, func(snap cveSnapshot, status string) any {
 		return resolutionSnapshot{cveSnapshot: snap, Reason: resolutionReason(status)}
@@ -136,26 +143,8 @@ func (d *Dispatcher) buildSnapshot(ctx context.Context, cveID string) (cveSnapsh
 		return cveSnapshot{CVEID: cveID}, ""
 	}
 
-	snap := cveSnapshot{
-		CVEID:        row.CveID,
-		ExploitAvail: row.ExploitAvailable,
-		InCISAKEV:    row.InCisaKev,
-	}
-	if row.Severity.Valid {
-		snap.Severity = &row.Severity.String
-	}
-	if row.CvssV3Score.Valid {
-		snap.CVSSV3Score = &row.CvssV3Score.Float64
-	}
-	if row.CvssV4Score.Valid {
-		snap.CVSSV4Score = &row.CvssV4Score.Float64
-	}
-	if row.EpssScore.Valid {
-		snap.EPSSScore = &row.EpssScore.Float64
-	}
-	if row.DescriptionPrimary.Valid {
-		snap.Description = row.DescriptionPrimary.String
-	}
+	snap := store.NewCVESnapshot(row.CveID, row.Severity, row.CvssV3Score, row.CvssV4Score, row.EpssScore,
+		row.DescriptionPrimary.String, row.ExploitAvailable, row.InCisaKev)
 
 	return snap, row.Status.String
 }

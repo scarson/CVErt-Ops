@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -54,6 +55,31 @@ func ParseTimePtr(s string) *time.Time {
 		return nil
 	}
 	return &t
+}
+
+// IsTruncatedJSON reports whether err, from decoding a JSON response, means that
+// the body ended before its JSON did. A body that ends inside a value gives
+// io.ErrUnexpectedEOF, but one that ends between two values, such as after a record
+// or the comma after it, gives a *json.SyntaxError that only its message tells
+// apart from malformed text.
+func IsTruncatedJSON(err error) bool {
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var syntaxErr *json.SyntaxError
+	return errors.As(err, &syntaxErr) && syntaxErr.Error() == "unexpected end of JSON input"
+}
+
+// ExpectDelim reads the next token and fails unless it is want.
+func ExpectDelim(dec *json.Decoder, want json.Delim) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if d, ok := tok.(json.Delim); !ok || d != want {
+		return fmt.Errorf("expected %q, got %v", want, tok)
+	}
+	return nil
 }
 
 // StripNullBytes removes null bytes (\x00) from a string. Postgres TEXT and

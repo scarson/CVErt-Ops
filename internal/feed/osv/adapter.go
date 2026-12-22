@@ -27,6 +27,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -326,7 +327,9 @@ func parseAdvisory(r io.Reader) (*feed.CanonicalPatch, error) {
 
 // extractPackageRanges converts an OSV range to one or more AffectedPackage entries.
 // Each introduced/fixed or introduced/last_affected event pair produces a separate entry.
-// Returns nil for ranges with no parseable events.
+// Returns nil for a range with no events. When any of the events cannot be read, the
+// result ends with a row that has no bounds: the range may cover versions that the
+// other rows exclude, and a version check cannot evaluate that row.
 func extractPackageRanges(ecosystem, pkgName string, rng osvRange) []feed.AffectedPackage {
 	rangeType := strings.Clone(feed.StripNullBytes(rng.Type))
 
@@ -338,16 +341,20 @@ func extractPackageRanges(ecosystem, pkgName string, rng osvRange) []feed.Affect
 	// {"introduced": "1.0.0"}, {"fixed": "1.2.3"}, or {"last_affected": "1.2.2"}
 	var events []json.RawMessage
 	if err := json.Unmarshal(rng.Events, &events); err != nil {
-		return nil
+		slog.Warn("unreadable OSV version range", "ecosystem", ecosystem, "package", pkgName, "error", err)
+		return []feed.AffectedPackage{unreadableRange(ecosystem, pkgName, rangeType)}
 	}
 
 	// Walk through events collecting introduced/fixed pairs. Each "introduced"
 	// starts a new range; subsequent "fixed" or "last_affected" closes it.
 	var result []feed.AffectedPackage
 	var introduced string
+	var unreadable bool
 	for _, ev := range events {
 		var obj map[string]string
-		if err := json.Unmarshal(ev, &obj); err != nil {
+		if err := json.Unmarshal(ev, &obj); err != nil || !hasEventKind(obj) {
+			slog.Warn("unreadable OSV version range event", "ecosystem", ecosystem, "package", pkgName, "error", err)
+			unreadable = true
 			continue
 		}
 		if v, ok := obj["introduced"]; ok {
@@ -396,7 +403,31 @@ func extractPackageRanges(ecosystem, pkgName string, rng osvRange) []feed.Affect
 			Events:      rng.Events,
 		})
 	}
+	if unreadable {
+		result = append(result, unreadableRange(ecosystem, pkgName, rangeType))
+	}
 	return result
+}
+
+// hasEventKind reports whether event states a version for a kind the OSV schema
+// defines. A limit is one, although no row stores it: without it a row covers more
+// versions, not fewer.
+func hasEventKind(event map[string]string) bool {
+	for _, kind := range []string{"introduced", "fixed", "last_affected", "limit"} {
+		if event[kind] != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// unreadableRange returns a row with no bounds for a range whose events cannot be
+// read. A GIT range keeps its type, because commit ranges are never compared.
+func unreadableRange(ecosystem, pkgName, rangeType string) feed.AffectedPackage {
+	if rangeType != "GIT" {
+		rangeType = rangeTypeVersions
+	}
+	return feed.AffectedPackage{Ecosystem: ecosystem, PackageName: pkgName, RangeType: rangeType}
 }
 
 // packagesFromVersions returns rows for the versions an affected entry lists,

@@ -125,7 +125,7 @@ func TestRecordActivationAlertEvents_MatchesPerEventPath(t *testing.T) {
 	setUp := func(name string) uuid.UUID {
 		rule := mustCreateAlertRule(t, s, ctx, org.ID, name)
 		for _, e := range []struct{ cve, hash string }{{openCVE, "h"}, {resolvedCVE, "h"}, {rehashedCVE, "h1"}} {
-			if _, _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, e.cve, e.hash); err != nil {
+			if _, _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, e.cve, e.hash, nil); err != nil {
 				t.Fatalf("setup RecordAlertEvent %s: %v", e.cve, err)
 			}
 		}
@@ -149,7 +149,7 @@ func TestRecordActivationAlertEvents_MatchesPerEventPath(t *testing.T) {
 		if !exists {
 			continue
 		}
-		if _, _, err := s.RecordAlertEvent(ctx, org.ID, perEventRule, m.CVEID, m.MaterialHash); err != nil {
+		if _, _, err := s.RecordAlertEvent(ctx, org.ID, perEventRule, m.CVEID, m.MaterialHash, nil); err != nil {
 			t.Fatalf("RecordAlertEvent %s: %v", m.CVEID, err)
 		}
 	}
@@ -258,6 +258,132 @@ func TestRecordSuspendedOrgAlertEvents(t *testing.T) {
 	if e := readAlertEventState(t, s, resolvedID); !e.LastMatchState {
 		t.Errorf("resolved event after the suspended page = %+v, want it reopened", e)
 	}
+}
+
+// TestRecordSuspendedOrgAlertEvents_Supersession checks which owed payloads a suspended
+// org's page retires. Only a pair the page inserts or reopens at its CVE's current hash
+// retires the payloads of the rule's events for that CVE at other hashes. The org is
+// suspended before each page call.
+func TestRecordSuspendedOrgAlertEvents_Supersession(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	writePage := func(t *testing.T, orgID, ruleID uuid.UUID, page []store.AlertEventMatch) int64 {
+		t.Helper()
+		setOrgSuspended(t, s, orgID, true)
+		n, suspended, err := s.RecordSuspendedOrgAlertEvents(ctx, orgID, ruleID, page)
+		if err != nil {
+			t.Fatalf("RecordSuspendedOrgAlertEvents: %v", err)
+		}
+		if !suspended {
+			t.Fatalf("RecordSuspendedOrgAlertEvents reported the org active while it was suspended")
+		}
+		return n
+	}
+
+	// An already-open pair repeated in the page fires nothing, and a CVE missing from cves
+	// is skipped, so neither retires anything. Characterization: the payloads it checks
+	// survive with or without retirement.
+	t.Run("open pair and missing CVE", func(t *testing.T) {
+		org := s.MustCreateOrg(t, ctx, "PageSupersessionOpenOrg")
+		r := mustCreateAlertRule(t, s, ctx, org.ID, "PageSupersessionOpenRule")
+		const cveX, cveM = "CVE-2024-72170", "CVE-2024-72171"
+		x := newCVEVersions(t, s, cveX)
+		pA, pB, pM := fanoutPayloadFor(t, cveX, 0.61), fanoutPayloadFor(t, cveX, 0.62), fanoutPayloadFor(t, cveM, 0.63)
+
+		hB := x.at(6.0)
+		b := mustRecordNewFire(t, ctx, s, org.ID, r.ID, cveX, hB, pB)
+		hA := x.at(5.0)
+		a := mustRecordNewFire(t, ctx, s, org.ID, r.ID, cveX, hA, pA)
+		x.at(6.0)
+		m := mustRecordNewFire(t, ctx, s, org.ID, r.ID, cveM, "m1", pM)
+
+		if cur := x.current(); cur != hB {
+			t.Fatalf("precondition: X at %s, want B %s", cur, hB)
+		}
+		if e := readAlertEventState(t, s, b); !e.LastMatchState {
+			t.Fatalf("precondition: B's event is resolved, want open")
+		}
+		assertOwed(t, s, a, pA, "precondition: X's event at A")
+		assertOwed(t, s, m, pM, "precondition: M's event")
+		var inCVEs bool
+		if err := s.DB().QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM cves WHERE cve_id = $1)`, cveM).Scan(&inCVEs); err != nil {
+			t.Fatalf("read cves for %s: %v", cveM, err)
+		}
+		if inCVEs {
+			t.Fatalf("precondition: %s has a cves row, want none", cveM)
+		}
+
+		n := writePage(t, org.ID, r.ID, []store.AlertEventMatch{
+			{CVEID: cveX, MaterialHash: hB}, {CVEID: cveX, MaterialHash: hB}, {CVEID: cveM, MaterialHash: "m2"},
+		})
+		if n != 0 {
+			t.Errorf("page counted %d, want 0", n)
+		}
+		assertOwed(t, s, a, pA, "X's event at A after the page")
+		assertOwed(t, s, m, pM, "M's event after the page")
+		if _, ok := readEventByKey(t, s, r.ID, cveM, "m2"); ok {
+			t.Errorf("the page recorded an event for %s, which is not in cves", cveM)
+		}
+	})
+
+	// A pair the rule has no event for, repeated at the CVE's current hash, fires once and
+	// retires the owed payload at the older hash.
+	t.Run("unseen pair repeated", func(t *testing.T) {
+		org := s.MustCreateOrg(t, ctx, "PageSupersessionUnseenOrg")
+		r := mustCreateAlertRule(t, s, ctx, org.ID, "PageSupersessionUnseenRule")
+		const cveY = "CVE-2024-72180"
+		y := newCVEVersions(t, s, cveY)
+		pA := fanoutPayloadFor(t, cveY, 0.71)
+
+		a := mustRecordNewFire(t, ctx, s, org.ID, r.ID, cveY, y.at(5.0), pA)
+		hB := y.at(6.0)
+
+		assertOwed(t, s, a, pA, "precondition: Y's event at A")
+		if cur := y.current(); cur != hB {
+			t.Fatalf("precondition: Y at %s, want B %s", cur, hB)
+		}
+		if _, ok := readEventByKey(t, s, r.ID, cveY, hB); ok {
+			t.Fatalf("precondition: Y has an event at B, want none")
+		}
+
+		n := writePage(t, org.ID, r.ID, []store.AlertEventMatch{{CVEID: cveY, MaterialHash: hB}, {CVEID: cveY, MaterialHash: hB}})
+		if n != 1 {
+			t.Errorf("page counted %d, want 1", n)
+		}
+		assertFanoutPayload(t, s, a, nil, "Y's event at A after the page")
+		b := eventIDAt(t, s, r.ID, cveY, hB)
+		if e := readAlertEventState(t, s, b); !e.LastMatchState || !e.SuppressDelivery {
+			t.Errorf("Y's event at B = %+v, want open and suppressed", e)
+		}
+		assertFanoutPayload(t, s, b, nil, "Y's event at B")
+	})
+
+	// A page with two hashes of one CVE, one of them current, retires a third hash's owed
+	// payload without error.
+	t.Run("two hashes and a third owed", func(t *testing.T) {
+		org := s.MustCreateOrg(t, ctx, "PageSupersessionTwoHashOrg")
+		r := mustCreateAlertRule(t, s, ctx, org.ID, "PageSupersessionTwoHashRule")
+		const cveZ = "CVE-2024-72190"
+		z := newCVEVersions(t, s, cveZ)
+		pT := fanoutPayloadFor(t, cveZ, 0.81)
+
+		tID := mustRecordNewFire(t, ctx, s, org.ID, r.ID, cveZ, z.at(5.0), pT)
+		hO := z.at(6.0)
+		hC := z.at(7.0)
+
+		assertOwed(t, s, tID, pT, "precondition: Z's event at T")
+		if cur := z.current(); cur != hC {
+			t.Fatalf("precondition: Z at %s, want C %s", cur, hC)
+		}
+
+		n := writePage(t, org.ID, r.ID, []store.AlertEventMatch{{CVEID: cveZ, MaterialHash: hC}, {CVEID: cveZ, MaterialHash: hO}})
+		if n != 2 {
+			t.Errorf("page counted %d, want 2", n)
+		}
+		assertFanoutPayload(t, s, tID, nil, "Z's event at T after the page")
+	})
 }
 
 // TestRecordActivationAlertEvents_FullPage writes a page of 1,000 matches, the size of

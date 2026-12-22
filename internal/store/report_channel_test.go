@@ -148,6 +148,83 @@ func TestListActiveChannelsForDigest(t *testing.T) {
 	}
 }
 
+// mustBindReportToOtherOrgChannel inserts a binding of the org's report to channelID, a
+// channel of another org. The bind handler refuses a channel of another org, and the
+// schema does not: the binding's foreign key names the channel by ID alone. The insert
+// goes through the superuser pool, the only way a test can build the state.
+func mustBindReportToOtherOrgChannel(t *testing.T, ctx context.Context, s *testutil.TestDB, orgID, reportID, channelID uuid.UUID) {
+	t.Helper()
+	if _, err := s.DB().ExecContext(ctx,
+		`INSERT INTO report_channels (report_id, channel_id, org_id) VALUES ($1, $2, $3)`,
+		reportID, channelID, orgID); err != nil {
+		t.Fatalf("bind report %s to channel %s of another org: %v", reportID, channelID, err)
+	}
+}
+
+// TestListChannelsForReport_LeavesOutOtherOrgChannel binds a report to a channel of its
+// own org and, with a binding row the API refuses to create, to a channel of another org.
+// The superuser store is not filtered by row-level security, so the call checks the
+// query's own org condition: it returns only the channel of the report's org.
+func TestListChannelsForReport_LeavesOutOtherOrgChannel(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	org := s.MustCreateOrg(t, ctx, "RCOtherOrgChanA")
+	other := s.MustCreateOrg(t, ctx, "RCOtherOrgChanB")
+	report := mustCreateScheduledReport(t, s, ctx, org.ID, "OtherOrgChanReport")
+	own, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "RCOtherOrgChanOwn")
+	foreign, _ := mustCreateNotificationChannel(t, s, ctx, other.ID, "RCOtherOrgChanForeign")
+	if err := s.BindChannelToReport(ctx, org.ID, report.ID, own); err != nil {
+		t.Fatalf("BindChannelToReport: %v", err)
+	}
+	mustBindReportToOtherOrgChannel(t, ctx, s, org.ID, report.ID, foreign)
+
+	channels, err := s.ListChannelsForReport(ctx, org.ID, report.ID)
+	if err != nil {
+		t.Fatalf("ListChannelsForReport: %v", err)
+	}
+	if len(channels) != 1 || channels[0].ID != own {
+		ids := make([]uuid.UUID, len(channels))
+		for i, c := range channels {
+			ids[i] = c.ID
+		}
+		t.Errorf("ListChannelsForReport = %v, want only the report's org's channel %s (not %s)", ids, own, foreign)
+	}
+}
+
+// TestListActiveChannelsForDigest_LeavesOutOtherOrgChannel binds a report to a channel of
+// its own org and, with a binding row the API refuses to create, to a channel of another
+// org. The call runs with row-level security bypassed, so only the query's org condition
+// keeps the other org's channel out: it returns only the channel of the report's org.
+func TestListActiveChannelsForDigest_LeavesOutOtherOrgChannel(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	org := s.MustCreateOrg(t, ctx, "RCDigestOtherOrgChanA")
+	other := s.MustCreateOrg(t, ctx, "RCDigestOtherOrgChanB")
+	report := mustCreateScheduledReport(t, s, ctx, org.ID, "DigestOtherOrgChanReport")
+	own, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "RCDigestOtherOrgChanOwn")
+	foreign, _ := mustCreateNotificationChannel(t, s, ctx, other.ID, "RCDigestOtherOrgChanForeign")
+	if err := s.BindChannelToReport(ctx, org.ID, report.ID, own); err != nil {
+		t.Fatalf("BindChannelToReport: %v", err)
+	}
+	mustBindReportToOtherOrgChannel(t, ctx, s, org.ID, report.ID, foreign)
+
+	channels, err := s.ListActiveChannelsForDigest(ctx, org.ID, report.ID)
+	if err != nil {
+		t.Fatalf("ListActiveChannelsForDigest: %v", err)
+	}
+	if len(channels) != 1 || channels[0].ID != own {
+		ids := make([]uuid.UUID, len(channels))
+		for i, c := range channels {
+			ids[i] = c.ID
+		}
+		t.Errorf("ListActiveChannelsForDigest = %v, want only the report's org's channel %s (not %s)", ids, own, foreign)
+	}
+}
+
 func TestReportChannelBindingExists_NotFound(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)

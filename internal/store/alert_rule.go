@@ -14,6 +14,7 @@ import (
 	sq "github.com/Masterminds/squirrel"
 	"github.com/google/uuid"
 	"github.com/lib/pq"
+	"github.com/sqlc-dev/pqtype"
 
 	"github.com/scarson/cvert-ops/internal/alert/dsl"
 	"github.com/scarson/cvert-ops/internal/dbutil"
@@ -127,7 +128,7 @@ type AlertRuleStore interface {
 	ListAlertRules(ctx context.Context, orgID uuid.UUID, status *string, afterTime *time.Time, afterID *uuid.UUID, limit int) ([]AlertRuleRow, error)
 	InsertAlertRuleRun(ctx context.Context, ruleID, orgID uuid.UUID, path string) (*generated.AlertRuleRun, error)
 	UpdateAlertRuleRun(ctx context.Context, id uuid.UUID, status string, candidatesEvaluated, matchesFound int32, errorMsg *string) error
-	RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string) (uuid.UUID, bool, error)
+	RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, payload json.RawMessage) (uuid.UUID, bool, error)
 	RecordActivationAlertEvents(ctx context.Context, orgID, ruleID uuid.UUID, matches []AlertEventMatch) (int64, error)
 	RecordSuspendedOrgAlertEvents(ctx context.Context, orgID, ruleID uuid.UUID, matches []AlertEventMatch) (int64, bool, error)
 	GetUnresolvedAlertEventCVEs(ctx context.Context, ruleID, orgID uuid.UUID) ([]string, error)
@@ -353,9 +354,21 @@ func (s *Store) UpdateAlertRuleRun(ctx context.Context, id uuid.UUID, status str
 //
 // suppressed is the org's suspension as this call read it. It matters only when the ID
 // is not uuid.Nil: an inserted or reopened event stores it as suppress_delivery,
-// replacing the stored value on a reopen, since delivery recovery reads it and the latest
-// fire decides whether to notify. The caller fans out only an ID returned with suppressed
+// replacing the stored value on a reopen, since the latest fire decides whether to
+// notify; a suppressed fire stores no payload, so delivery recovery, which reads the
+// payload, does not send it. The caller fans out only an ID returned with suppressed
 // false.
+//
+// payload is the fire's delivery payload. An inserted or reopened event with delivery
+// enabled stores it in fanout_payload for its fan-out to claim; a reopen replaces any
+// earlier payload. A suppressed fire stores null, whatever payload was passed: the
+// table's CHECK refuses a payload on a suppressed event.
+//
+// An inserted or reopened event at the CVE's current material_hash supersedes the rule's
+// events for the CVE at other hashes, in the same statement: their stored payloads, owed
+// or left over on a resolved event, are set to null, whether this fire is delivered or
+// suppressed. A fire at a hash that is no longer current, and a record of an open event,
+// retire nothing.
 //
 // The suspension is read in this transaction, after the feed lock, with a share lock on
 // the org row. A suspend or unsuspend updates that row, so it waits for this transaction
@@ -369,9 +382,10 @@ func (s *Store) UpdateAlertRuleRun(ctx context.Context, id uuid.UUID, status str
 // A fire is eligible for fan-out only when the ID is not uuid.Nil and suppressed is
 // false, so at most that one caller fans it out. Fan-out runs after this transaction
 // commits, so recording the fire does not ensure its delivery: the evaluator logs a
-// fan-out failure and continues.
+// fan-out failure and continues, and the stored payload stays for recovery, which sends it
+// only while the event is open.
 // Worker path: uses bypass_rls since this is called from the alert evaluator.
-func (s *Store) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string) (id uuid.UUID, suppressed bool, err error) {
+func (s *Store) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, payload json.RawMessage) (id uuid.UUID, suppressed bool, err error) {
 	err = s.withBypassTx(ctx, func(q *generated.Queries) error {
 		// Locks are taken in the order feed lock, org row, event row: every writer of feed
 		// positions takes them in this order, so none can hold a later one while waiting
@@ -383,12 +397,17 @@ func (s *Store) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, c
 		if suppressed, err = q.GetOrgSuspendedForShare(ctx, orgID); err != nil {
 			return fmt.Errorf("check org suspended: %w", err)
 		}
+		var stored pqtype.NullRawMessage
+		if !suppressed && payload != nil {
+			stored = pqtype.NullRawMessage{RawMessage: payload, Valid: true}
+		}
 		id, err = q.RecordAlertEvent(ctx, generated.RecordAlertEventParams{
 			OrgID:            orgID,
 			RuleID:           ruleID,
 			CveID:            cveID,
 			MaterialHash:     materialHash,
 			SuppressDelivery: suppressed,
+			FanoutPayload:    stored,
 		})
 		if errors.Is(err, sql.ErrNoRows) {
 			// The event is open: the conflict's WHERE excluded it from the update.
@@ -468,10 +487,13 @@ func (s *Store) RecordSuspendedOrgAlertEvents(ctx context.Context, orgID, ruleID
 // still exists gets the outcome RecordAlertEvent gives it while the org is suspended: a
 // new key inserts an open event, a resolved event reopens with last_fired_at set to the
 // statement's start, and an open event is left as it is. A match repeated in the page is
-// recorded once. The statement locks a conflicting event before it updates it. If another
-// transaction, such as retention, deletes that event meanwhile, the statement waits for
-// it and then inserts a new event, so the fire is not lost. The caller's transaction must
-// hold the org's feed lock.
+// recorded once. Each event inserted or reopened at its CVE's current material_hash
+// retires the stored payloads (owed, or left over on a resolved event) of the rule's
+// events for that CVE at other hashes, as in RecordAlertEvent; the count does not include
+// those retirements. The statement locks a conflicting event before it updates it. If
+// another transaction, such as retention, deletes that event meanwhile, the statement
+// waits for it and then inserts a new event, so the fire is not lost. The caller's
+// transaction must hold the org's feed lock.
 func writeSuppressedPage(ctx context.Context, q *generated.Queries, orgID, ruleID uuid.UUID, matches []AlertEventMatch) (int64, error) {
 	cveIDs := make([]string, len(matches))
 	hashes := make([]string, len(matches))

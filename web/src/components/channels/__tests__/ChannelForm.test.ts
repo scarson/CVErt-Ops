@@ -105,6 +105,38 @@ describe('ChannelForm', () => {
       expect(options).toEqual(['Detect from the URL', ...CHANNEL_FORMATS.map((f) => f.label)])
     })
 
+    it('says what a Teams workflow needs when that format is chosen', async () => {
+      mountForm()
+      expect(byId('format-hint').text()).toBe('')
+      await setValue('webhook-format', 'teams')
+
+      expect(byId('format-hint').text()).toContain('Anyone')
+      expect(byId('format-hint').text()).toContain('Authorization')
+      expect(byId('webhook-format').attributes('aria-describedby')).toContain(byId('format-hint').attributes('id'))
+
+      await setValue('webhook-format', 'slack')
+      expect(byId('format-hint').text()).toBe('')
+    })
+
+    it('asks for the format of a Power Automate address, and warns that Teams ignores JSON', async () => {
+      mockPOST.mockResolvedValue(ok(makeChannel()))
+      mountForm()
+      await setValue('channel-name', 'Team')
+      await setValue('webhook-url', 'https://prod-1.westeurope.logic.azure.com/workflows/a?sig=b')
+      await submit()
+
+      expect(mockPOST).not.toHaveBeenCalled()
+      expect(isInvalid('webhook-format')).toBe(true)
+      expect(document.activeElement).toBe(byId('webhook-format').element)
+
+      await setValue('webhook-format', 'json')
+      expect(byId('format-hint').text()).toContain('posts nothing')
+
+      await setValue('webhook-format', 'teams')
+      await submit()
+      expect(createBody()).toMatchObject({ config: { format: 'teams' } })
+    })
+
     it('creates an email channel', async () => {
       const created = makeEmailChannel()
       mockPOST.mockResolvedValue(ok(created))

@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import client from '@/lib/api/client'
 import { problemMessage } from '@/lib/api/problems'
 import type { components } from '@/lib/api/schema'
+import { unsignedReceiver } from '@/lib/channels'
 
 const props = defineProps<{
   channel: components['schemas']['ChannelEntry']
@@ -24,6 +25,8 @@ const emit = defineEmits<{
 const rotateId = useId()
 const rotateOpen = ref(false)
 const clearOpen = ref(false)
+
+const unsigned = computed(() => unsignedReceiver(props.channel))
 
 const request = computed(() => ({
   params: { path: { org_id: props.channel.org_id, id: props.channel.id } },
@@ -68,34 +71,40 @@ watch(
 <template>
   <section class="space-y-3" data-testid="channel-signing">
     <h2 class="text-lg font-medium">Signing</h2>
-    <p class="text-sm">
-      Every request is signed with the channel's secret, so that the receiver can check that it came from CVErt
-      Ops, was not changed and is not a repeat of an earlier one.
+    <p v-if="unsigned" class="text-sm">
+      {{ unsigned }} does not check signatures. Its URL is the secret: whoever has it can post there. If you change this
+      channel to a receiver that checks signatures, rotate the secret to see one.
     </p>
-    <dl class="space-y-3 text-sm">
-      <div>
-        <dt class="font-mono text-xs break-all">X-CVErt-Timestamp</dt>
-        <dd class="text-muted-foreground">When the request was sent, in Unix seconds.</dd>
-      </div>
-      <div>
-        <dt class="font-mono text-xs break-all">X-CVErtOps-Signature</dt>
-        <dd class="text-muted-foreground">
-          <code class="font-mono text-xs">sha256=&lt;hex&gt;</code>: the HMAC-SHA-256 of
-          <code class="font-mono text-xs">timestamp + "." + body</code>, with the secret as text for its key and the
-          body as it was received.
-        </dd>
-      </div>
-      <div>
-        <dt class="font-mono text-xs break-all">X-CVErtOps-Signature-Secondary</dt>
-        <dd class="text-muted-foreground">
-          The same with the previous secret. Sent after a rotation, until the previous secret is cleared.
-        </dd>
-      </div>
-    </dl>
-    <p class="text-sm">
-      The receiver should refuse a request whose signature differs, and one whose timestamp is missing or more than
-      5 minutes from its own clock, in either direction.
-    </p>
+    <template v-else>
+      <p class="text-sm">
+        Every request is signed with the channel's secret, so that the receiver can check that it came from CVErt
+        Ops, was not changed and is not a repeat of an earlier one.
+      </p>
+      <dl class="space-y-3 text-sm">
+        <div>
+          <dt class="font-mono text-xs break-all">X-CVErt-Timestamp</dt>
+          <dd class="text-muted-foreground">When the request was sent, in Unix seconds.</dd>
+        </div>
+        <div>
+          <dt class="font-mono text-xs break-all">X-CVErtOps-Signature</dt>
+          <dd class="text-muted-foreground">
+            <code class="font-mono text-xs">sha256=&lt;hex&gt;</code>: the HMAC-SHA-256 of
+            <code class="font-mono text-xs">timestamp + "." + body</code>, with the secret as text for its key and the
+            body as it was received.
+          </dd>
+        </div>
+        <div>
+          <dt class="font-mono text-xs break-all">X-CVErtOps-Signature-Secondary</dt>
+          <dd class="text-muted-foreground">
+            The same with the previous secret. Sent after a rotation, until the previous secret is cleared.
+          </dd>
+        </div>
+      </dl>
+      <p class="text-sm">
+        The receiver should refuse a request whose signature differs, and one whose timestamp is missing or more than
+        5 minutes from its own clock, in either direction.
+      </p>
+    </template>
 
     <p role="status" class="text-sm" :class="{ 'sr-only': !channel.has_secondary_secret }">{{
       channel.has_secondary_secret ? 'The previous secret is still in use beside the present one.' : ''

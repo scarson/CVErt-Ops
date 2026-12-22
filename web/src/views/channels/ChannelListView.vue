@@ -1,5 +1,5 @@
 <!-- ABOUTME: The organization's notification channels, with the creation of a channel for admins. -->
-<!-- ABOUTME: A new webhook channel's signing secret is shown once before the channel's page opens. -->
+<!-- ABOUTME: A new webhook channel's signing secret is shown once, if its receiver can check it, before the channel's page opens. -->
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
@@ -22,7 +22,7 @@ import { useOrgResource } from '@/composables/useOrgResource'
 import { useOrgRole } from '@/composables/useOrgRole'
 import client from '@/lib/api/client'
 import type { components } from '@/lib/api/schema'
-import { channelDestination, channelTypeLabel } from '@/lib/channels'
+import { channelDestination, channelTypeLabel, unsignedReceiver } from '@/lib/channels'
 import { formatRelativeTime } from '@/lib/dates'
 import { useAuthStore } from '@/stores/auth'
 
@@ -52,7 +52,7 @@ const canCreate = computed(() => status.value === 'ready' && atLeast('admin'))
 
 function onCreated(channel: components['schemas']['ChannelCreateEntry']) {
   createOpen.value = false
-  if (channel.signing_secret) {
+  if (channel.signing_secret && !unsignedReceiver(channel)) {
     created.value = { id: channel.id, secret: channel.signing_secret }
   } else {
     void router.push(`/settings/channels/${channel.id}`)

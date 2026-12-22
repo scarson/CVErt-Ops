@@ -178,6 +178,17 @@ describe('ChannelListView', () => {
     expect(document.documentElement.outerHTML + inputs.join() + JSON.stringify({ ...localStorage })).not.toContain(SECRET)
   })
 
+  // Teams checks no signature, so there is nobody to give the secret to.
+  it('opens a new Teams channel at once', async () => {
+    const config = { url: 'https://a.logic.azure.com/***', format: 'teams' }
+    mockPOST.mockResolvedValue(ok({ ...makeChannel({ id: 'ch-7', config }), signing_secret: SECRET }))
+    await open()
+    await createWebhook()
+
+    expect(findTestId('one-time-secret')).toBeNull()
+    await vi.waitFor(() => expect(router.currentRoute.value.fullPath).toBe('/settings/channels/ch-7'))
+  })
+
   it('opens a new email channel at once', async () => {
     mockPOST.mockResolvedValue(ok(makeEmailChannel({ id: 'ch-8' })))
     await open()

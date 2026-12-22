@@ -12,6 +12,7 @@ import ChannelForm from '@/components/channels/ChannelForm.vue'
 import ChannelSigning from '@/components/channels/ChannelSigning.vue'
 import ChannelTest from '@/components/channels/ChannelTest.vue'
 import DeliveryLog from '@/components/channels/DeliveryLog.vue'
+import TeamsNotes from '@/components/channels/TeamsNotes.vue'
 import { Button } from '@/components/ui/button'
 import { useOrgResource } from '@/composables/useOrgResource'
 import { useOrgRole } from '@/composables/useOrgRole'
@@ -19,7 +20,7 @@ import client from '@/lib/api/client'
 import { problemMessage } from '@/lib/api/problems'
 import type { components } from '@/lib/api/schema'
 import { webhookDraft } from '@/lib/channelConfig'
-import { CHANNEL_FORMATS, channelDestination } from '@/lib/channels'
+import { CHANNEL_FORMATS, channelDestination, unsignedReceiver } from '@/lib/channels'
 import { formatDateTime } from '@/lib/dates'
 
 const LIST = '/settings/channels'
@@ -214,6 +215,8 @@ async function deleteChannel(): Promise<string | null> {
           @rotated="secret = $event"
           @changed="refresh"
         />
+
+        <TeamsNotes v-if="unsignedReceiver(channel) === 'Microsoft Teams'" class="max-w-2xl" />
 
         <ChannelTest v-if="canEdit" class="max-w-2xl" :channel="channel" />
 

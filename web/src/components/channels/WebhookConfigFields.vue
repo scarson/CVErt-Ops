@@ -8,6 +8,8 @@ import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
 import {
   addressChanges,
+  effectiveUrl,
+  isPowerAutomateUrl,
   keepsValue,
   newHeader,
   type ChannelFieldErrors,
@@ -40,6 +42,17 @@ function keepUrl() {
 const unlistedFormat = computed(() => {
   const { format } = draft.value
   return format !== '' && !CHANNEL_FORMATS.some((f) => f.value === format) ? format : ''
+})
+
+const formatHint = computed(() => {
+  const { format } = draft.value
+  if (format === 'teams') {
+    return 'Use the webhook URL of a Teams workflow that Anyone can trigger. Do not add an Authorization header: Microsoft would refuse the request.'
+  }
+  if (format === 'json' && isPowerAutomateUrl(effectiveUrl(draft.value))) {
+    return 'A Teams workflow accepts JSON but posts nothing. Keep JSON only for a flow of your own that reads it.'
+  }
+  return ''
 })
 
 const valuesNeeded = computed(() => addressChanges(draft.value) && draft.value.headers.length > 0)
@@ -141,7 +154,7 @@ function editHeader(header: HeaderDraft, part: 'name' | 'value', text: string | 
         data-testid="webhook-format"
         :disabled="disabled"
         :aria-invalid="!!errors.format || undefined"
-        :aria-describedby="errors.format ? `${id}-format-error` : undefined"
+        :aria-describedby="errors.format ? `${id}-format-error ${id}-format-hint` : `${id}-format-hint`"
       >
         <option value="">Detect from the URL</option>
         <option v-for="format in CHANNEL_FORMATS" :key="format.value" :value="format.value">
@@ -152,6 +165,13 @@ function editHeader(header: HeaderDraft, part: 'name' | 'value', text: string | 
       <p v-if="errors.format" :id="`${id}-format-error`" class="text-sm text-destructive" role="alert">
         {{ errors.format }}
       </p>
+      <p
+        :id="`${id}-format-hint`"
+        role="status"
+        class="text-xs text-muted-foreground"
+        :class="{ 'sr-only': !formatHint }"
+        data-testid="format-hint"
+      >{{ formatHint }}</p>
     </div>
 
     <fieldset

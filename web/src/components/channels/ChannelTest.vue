@@ -44,7 +44,8 @@ async function test() {
     const { data, error, response } = await client.POST('/orgs/{org_id}/channels/{id}/test', {
       params: { path: { org_id: props.channel.org_id, id: props.channel.id } },
     })
-    result.value = data ? 'The test notification was sent.' : describe(error, response.status)
+    // A note says what the server knows about the send beyond that it was accepted.
+    result.value = data ? (data.note ?? 'The test notification was sent.') : describe(error, response.status)
   } catch {
     result.value = FALLBACK
   } finally {

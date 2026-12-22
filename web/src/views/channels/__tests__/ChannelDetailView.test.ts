@@ -216,6 +216,21 @@ describe('ChannelDetailView', () => {
     })
   })
 
+  it('tells viewers of a Teams channel what Delivered means, and only those', async () => {
+    channel = () => ok({ ...webhook, config: { url: 'https://a.logic.azure.com/***', format: 'teams' } })
+    await open('viewer')
+    const text = findTestId('teams-notes')!.textContent
+    expect(text).toContain('accepted')
+    expect(text).toContain('run history')
+    expect(text).toContain('co-owner')
+    expect(text).toContain('10 CVEs')
+
+    channel = () => ok(makeChannel({ id: 'ch-2' }))
+    await router.push('/settings/channels/ch-2')
+    await flushPromises()
+    expect(findTestId('teams-notes')).toBeNull()
+  })
+
   describe('signing', () => {
     it('documents how a receiver checks a delivery', async () => {
       await open('viewer')
@@ -228,6 +243,20 @@ describe('ChannelDetailView', () => {
       expect(text).toContain('HMAC-SHA-256')
       expect(text).toContain('timestamp + "." + body')
       expect(text).toContain('5 minutes')
+    })
+
+    it.each([
+      ['Microsoft Teams', { url: 'https://a.logic.azure.com/***', format: 'teams' }],
+      ['Slack', { url: 'https://hooks.slack.com/***', format: 'slack' }],
+    ])('says that %s checks no signature, in place of how to check one', async (receiver, config) => {
+      channel = () => ok({ ...webhook, config })
+      await open()
+      const text = findTestId('channel-signing')!.textContent
+
+      expect(text).toContain(`${receiver} does not check signatures`)
+      expect(text).not.toContain('HMAC')
+      // A secret that cannot be read stops the channel until it is rotated.
+      expect(findTestId('rotate-secret')).not.toBeNull()
     })
 
     it('is not shown for an email channel', async () => {
@@ -336,6 +365,15 @@ describe('ChannelDetailView', () => {
       expect(findTestId('test-result')!.textContent).toBe('The test notification was sent.')
       expect(findTestId('test-result')!.getAttribute('role')).toBe('status')
       expect((findTestId('test-channel') as HTMLButtonElement).disabled).toBe(false)
+    })
+
+    it('shows what a successful test of a Teams channel does not prove', async () => {
+      const note = 'Microsoft accepted the test message. Check that it appeared in Teams.'
+      mockPOST.mockResolvedValue(ok({ success: true, note }))
+      await open()
+      await click('test-channel')
+
+      expect(findTestId('test-result')!.textContent).toBe(note)
     })
 
     it.each([

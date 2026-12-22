@@ -76,6 +76,21 @@ export function sameDestination(a: string, b: string): boolean {
   return first !== null && second !== null && first.scheme === second.scheme && first.host === second.host
 }
 
+/**
+ * Whether Power Automate serves the URL, as the server reads the host (isPowerAutomateHost).
+ * A Teams workflow and a flow that reads the JSON body both have such a URL, so the format
+ * cannot be detected from it.
+ */
+export function isPowerAutomateUrl(url: string): boolean {
+  const host = destination(url)?.host ?? ''
+  return /\.(logic\.azure|api\.powerplatform)\.com\.?(:\d*)?$/i.test(host)
+}
+
+/** The URL the channel would have: the typed one, or the stored one as the server masks it. */
+export function effectiveUrl(draft: WebhookDraft): string {
+  return draft.url === null ? draft.storedUrl : draft.url.trim()
+}
+
 /** Whether the typed URL leaves the stored scheme and host, so that each secret is needed again. */
 export function addressChanges(draft: WebhookDraft): boolean {
   if (draft.storedUrl === '' || draft.url === null || draft.url.trim() === '') return false
@@ -97,7 +112,7 @@ export function webhookConfig(draft: WebhookDraft): WebhookConfig {
     keepsValue(draft, h) ? h.masked! : h.value,
   ])
   return {
-    url: draft.url === null ? draft.storedUrl : draft.url.trim(),
+    url: effectiveUrl(draft),
     ...(draft.format !== '' && { format: draft.format }),
     ...(headers.length > 0 && { custom_headers: Object.fromEntries(headers) }),
   }
@@ -111,6 +126,11 @@ function urlError(draft: WebhookDraft): string | undefined {
   const scheme = destination(url)?.scheme
   if (scheme !== 'https' && scheme !== 'http') return 'Enter a whole URL, starting with https://.'
   return undefined
+}
+
+function formatError(draft: WebhookDraft): string | undefined {
+  if (draft.format !== '' || !isPowerAutomateUrl(effectiveUrl(draft))) return undefined
+  return 'Choose a format: Microsoft Teams for a Teams workflow, or JSON for a flow of your own that reads it.'
 }
 
 // A repeated name would drop one of the two values from the request without a word.
@@ -134,7 +154,11 @@ function withoutUndefined(errors: ChannelFieldErrors): ChannelFieldErrors {
 
 /** What must be corrected before the config can be sent. The server checks everything else. */
 export function webhookErrors(draft: WebhookDraft): ChannelFieldErrors {
-  return withoutUndefined({ url: urlError(draft), headers: headersError(draft) })
+  return withoutUndefined({
+    url: urlError(draft),
+    format: formatError(draft),
+    headers: headersError(draft),
+  })
 }
 
 export function emailDraft(config: unknown): EmailDraft {

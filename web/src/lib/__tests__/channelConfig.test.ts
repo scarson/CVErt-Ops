@@ -8,6 +8,7 @@ import {
   emailConfig,
   emailDraft,
   emailErrors,
+  isPowerAutomateUrl,
   newHeader,
   sameDestination,
   webhookConfig,
@@ -130,6 +131,23 @@ describe('webhookErrors', () => {
     expect(webhookErrors(draft)).toEqual({ headers: message })
   })
 
+  it('needs a chosen format for a Power Automate address, whose kind of flow the URL does not tell', () => {
+    const draft = withUrl('https://prod-1.westeurope.logic.azure.com/workflows/a?sig=b')
+
+    expect(webhookErrors({ ...draft, format: '', headers: [] })).toEqual({
+      format: 'Choose a format: Microsoft Teams for a Teams workflow, or JSON for a flow of your own that reads it.',
+    })
+    expect(webhookErrors({ ...draft, format: 'teams', headers: [] })).toEqual({})
+    expect(webhookErrors({ ...draft, format: 'json', headers: [] })).toEqual({})
+  })
+
+  it('needs it too when a stored Power Automate address is kept', () => {
+    const draft = webhookDraft({ url: 'https://prod-1.westeurope.logic.azure.com/***', format: 'teams' })
+
+    expect(webhookErrors(draft)).toEqual({})
+    expect(Object.keys(webhookErrors({ ...draft, format: '' }))).toEqual(['format'])
+  })
+
   it('ignores a row left empty', () => {
     expect(webhookErrors({ ...withUrl('https://hooks.example.com/a'), headers: [newHeader()] })).toEqual({})
   })
@@ -151,6 +169,23 @@ describe('sameDestination', () => {
     ['a.example/x', 'a.example/x', false],
   ])('%s and %s: %s', (a, b, same) => {
     expect(sameDestination(a, b)).toBe(same)
+  })
+})
+
+// The pairs follow isPowerAutomateHost in internal/api/channels.go.
+describe('isPowerAutomateUrl', () => {
+  it.each([
+    ['https://prod-1.westeurope.logic.azure.com/workflows/a?sig=b', true],
+    ['https://PROD-1.Logic.Azure.com:443/a', true],
+    ['https://prod-1.logic.azure.com./a', true],
+    ['https://abc.12.environment.api.powerplatform.com/powerautomate/a', true],
+    ['https://logic.azure.com/a', false],
+    ['https://logic.azure.com.example.org/a', false],
+    ['https://hooks.example.com/x.logic.azure.com', false],
+    ['prod-1.logic.azure.com', false],
+    ['', false],
+  ])('%s: %s', (url, expected) => {
+    expect(isPowerAutomateUrl(url)).toBe(expected)
   })
 })
 

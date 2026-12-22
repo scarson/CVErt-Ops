@@ -124,7 +124,7 @@ func (srv *Server) resendVerificationHandler(ctx context.Context, input *resendV
 		return nil, huma.Error500InternalServerError("internal error")
 	}
 	if int(count) >= srv.cfg.EmailVerificationMaxPerHour {
-		return nil, huma.Error429TooManyRequests("too many verification requests, please try again later")
+		return nil, hourlyMailLimitError("too many verification requests, please try again later")
 	}
 
 	// Generate and send a verification email.

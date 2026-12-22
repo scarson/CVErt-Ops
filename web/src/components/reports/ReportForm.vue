@@ -9,7 +9,7 @@ import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
 import { useFormSave } from '@/composables/useFormSave'
 import client from '@/lib/api/client'
-import { isUnconfirmed } from '@/lib/api/problems'
+import { isUnconfirmed, maybeCreated } from '@/lib/api/problems'
 import {
   createBody,
   FREQUENCY_LABELS,
@@ -124,13 +124,7 @@ async function submit() {
   }
 
   if (!answered) {
-    // Creating again would only find the name in use.
-    if (!props.report) {
-      show(
-        {},
-        'No answer came back, so the report may have been created all the same. Look for it in the list before you try again.',
-      )
-    }
+    if (!props.report) show({}, maybeCreated('report'))
     emit('outdated')
   } else if (status === 404) {
     show({}, 'This report no longer exists.')

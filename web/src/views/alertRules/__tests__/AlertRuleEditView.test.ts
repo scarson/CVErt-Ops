@@ -250,6 +250,11 @@ describe('AlertRuleEditView', () => {
         ['by the tier limit', () => problem(403, PROBLEM_TIER_LIMIT, 'alert rule limit reached for current tier'), 'alert rule limit reached for current tier'],
         ['by a suspended organization', () => problem(403, PROBLEM_ORG_SUSPENDED, 'organization is suspended'), 'organization is suspended'],
         ['by the role', () => problem(403, undefined, 'member role required'), 'member role required'],
+        [
+          'by a lost connection, after which the rule may be there',
+          () => problem(503, undefined, 'Could not reach the server. Check your connection and try again.'),
+          'No answer came back, so the rule may have been created all the same. Look for it in the list before you try again.',
+        ],
         ['with an unknown place', () => problem(422, undefined, 'validation failed', { errors: [{ location: 'body.other', message: 'odd' }] }), 'odd'],
       ])('%s keeps the draft and says why', async (_why, answer, text) => {
         await fill()
@@ -316,6 +321,19 @@ describe('AlertRuleEditView', () => {
       answer(problem(403, PROBLEM_TIER_LIMIT, 'limit reached'))
       await flushPromises()
       expect(document.activeElement).toBe(get('save-active').element)
+    })
+
+    it('is saved once when Save is pressed again before the page has changed', async () => {
+      await fill()
+      posts[RULES] = created(201, { id: 'new-1' })
+      let proceed!: () => void
+      router.beforeEach(() => new Promise<void>((resolve) => (proceed = resolve)))
+      await submit()
+      expect(get('save-draft').element.matches(':disabled')).toBe(true)
+      await submit()
+      expect(sent('POST', RULES)).toHaveLength(1)
+      proceed()
+      await vi.waitFor(() => expect(path()).toBe('/alert-rules/new-1'))
     })
 
     it('does not go to the rule when the page was left during the save', async () => {
@@ -484,6 +502,20 @@ describe('AlertRuleEditView', () => {
       stored(change)
       await submit()
       expect(saves()).toEqual([{ logic: 'and', conditions: [LOW] }])
+    })
+
+    it('tells of changed conditions also when it read them before they were edited here', async () => {
+      await openEdit({ watchlist_ids: ['wl-1'] })
+      await get('watchlist-wl-1').setValue(false)
+      stored({ watchlist_ids: ['wl-1'], conditions: [VENDOR] })
+      api.PATCH.mockResolvedValue(problem(403, undefined, 'member role required'))
+      await submit()
+      expect(saves()).toEqual([{ watchlist_ids: [] }])
+
+      await get('condition-value').setValue('low')
+      await submit()
+      expect(saves()).toHaveLength(1)
+      expect(get('form-error').text()).toContain('The conditions of this rule were changed elsewhere')
     })
 
     it('waits for a scan that was started', async () => {

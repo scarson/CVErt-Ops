@@ -10,7 +10,7 @@ import EmailConfigFields from './EmailConfigFields.vue'
 import WebhookConfigFields from './WebhookConfigFields.vue'
 import { useFormSave } from '@/composables/useFormSave'
 import client from '@/lib/api/client'
-import { isUnconfirmed } from '@/lib/api/problems'
+import { isUnconfirmed, maybeCreated } from '@/lib/api/problems'
 import type { components } from '@/lib/api/schema'
 import {
   CHANNEL_LOCATIONS,
@@ -111,12 +111,8 @@ function send(body: ReturnType<typeof changes>) {
   })
 }
 
-// Creating again would find the name in use, or make a second channel under another one.
 function reportUnconfirmed() {
-  show(
-    {},
-    'No answer came back, so the channel may have been created all the same. Look for it in the list before you try again.',
-  )
+  show({}, maybeCreated('channel'))
   emit('unconfirmed')
 }
 

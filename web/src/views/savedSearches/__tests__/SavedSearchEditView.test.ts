@@ -482,6 +482,22 @@ describe('SavedSearchEditView', () => {
         expect(api.GET.mock.calls.filter((c) => c[0] === SEARCH)).toHaveLength(2)
       })
 
+      it('sends nothing when the page is left before they are read', async () => {
+        await openEdit()
+        await get('condition-value').setValue('low')
+        let answer!: (result: unknown) => void
+        api.GET.mockImplementation((p) =>
+          p === SEARCH ? new Promise((resolve) => (answer = resolve)) : Promise.resolve(answers[p]),
+        )
+        await submit()
+        await router.push('/saved-searches')
+        await flushPromises()
+        answer(answers[SEARCH])
+        await flushPromises()
+        expect(saves()).toEqual([])
+        expect(path()).toBe('/saved-searches')
+      })
+
       it('sends nothing when the search cannot be read any more, and says why', async () => {
         await openEdit()
         await get('condition-value').setValue('low')

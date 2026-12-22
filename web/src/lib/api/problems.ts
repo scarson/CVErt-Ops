@@ -122,3 +122,8 @@ export function problemDetail(error: unknown, fallback: string): string {
 export function isUnconfirmed(response: Response): boolean {
   return response.status >= 502 && response.status <= 504
 }
+
+/** The text for a creation that is unconfirmed. Trying again could make a second one, or find the name in use. */
+export function maybeCreated(what: string): string {
+  return `No answer came back, so the ${what} may have been created all the same. Look for it in the list before you try again.`
+}

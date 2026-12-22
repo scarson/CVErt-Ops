@@ -20,6 +20,7 @@ import { isUnconfirmed, problemMessage } from '@/lib/api/problems'
 import { formatDateTime } from '@/lib/dates'
 import { rememberFocus } from '@/lib/focus'
 import {
+  coveredSince,
   FAILURE_LABELS,
   failureText,
   nextRunText,
@@ -257,7 +258,7 @@ async function deleteReport(): Promise<string | null> {
               </template>
             </WatchlistLinks>
             <p class="text-sm text-muted-foreground">
-              Adding an item to a watchlist does not list CVEs that did not change since the last run.
+              Adding an item to a watchlist does not list CVEs that did not change since {{ coveredSince(report) }}.
             </p>
           </template>
         </section>

@@ -165,7 +165,8 @@ async function showPreviewErrors(found: FieldError[]) {
             the conditions, even when any one condition is enough. With none selected, the conditions alone decide.
           </template>
           <template #deleted>
-            Clear the deleted watchlists: they match no CVE, and a preview or another selection is refused with them.
+            The deleted watchlists no longer match any CVE. Uncheck them before you preview the rule or save another
+            selection.
           </template>
         </WatchlistPicker>
 

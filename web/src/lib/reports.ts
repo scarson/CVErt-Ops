@@ -87,10 +87,15 @@ export function nextRunText(report: Report, now = new Date()): string {
   return isRetried(report, now) ? 'Overdue, tried again until it succeeds' : formatDateTime(report.next_run_at, report.timezone)
 }
 
+/** When the time that the next digest covers starts, to follow "since". */
+export function coveredSince(report: Report): string {
+  return report.last_run_at ? 'the last run' : 'the report was created'
+}
+
 /** Says what follows the failed run of a report, and what becomes of the CVEs it did not send. */
 export function failureText(report: Report, now = new Date()): string {
   if (report.status === 'paused') return 'It is not tried again while the report is paused.'
-  const covered = 'The digest covers the time since the last run.'
+  const covered = `The digest covers the time since ${coveredSince(report)}.`
   return isRetried(report, now)
     ? `It is tried again automatically, at most about an hour after the last try, or shortly after the report is changed. ${covered}`
     : `It is not tried again before the next run. ${covered}`

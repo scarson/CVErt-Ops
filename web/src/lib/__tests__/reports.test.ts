@@ -61,6 +61,16 @@ describe('a failed run', () => {
     expect(failureText(report, now)).toContain(text)
   })
 
+  // The server starts a report's first digest at its creation.
+  it.each([
+    ['2025-01-13T09:00:00Z', 'the last run'],
+    [undefined, 'the report was created'],
+  ])('leaves its CVEs to the next digest: last run at %s', (last_run_at, start) => {
+    for (const change of [{}, { next_run_at: '2025-01-21T09:00:00Z' }]) {
+      expect(failureText({ ...failed, last_run_at, ...change }, now)).toContain(`The digest covers the time since ${start}.`)
+    }
+  })
+
   it('leaves the next run of a due report without one', () => {
     expect(nextRunText(makeReport({ next_run_at: '2025-01-20T09:00:00Z' }), now)).toBe('Jan 20, 2025, 9:00 AM UTC')
   })

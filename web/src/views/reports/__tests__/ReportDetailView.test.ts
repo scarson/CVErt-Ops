@@ -514,7 +514,7 @@ describe('ReportDetailView', () => {
       it('lose a deleted one when it is unchecked, and the page then shows those that are left', async () => {
         mockPATCH.mockResolvedValue(ok({ ...limited, watchlist_ids: ['wl-1'] }))
         await openForm()
-        expect(findTestId('report-watchlists')!.textContent).toContain('Clear the deleted watchlists')
+        expect(findTestId('report-watchlists')!.textContent).toContain('Uncheck them before you save another selection.')
         await click('watchlist-deadbeef-0000')
         await submit()
         expect(patches()).toEqual([{ watchlist_ids: ['wl-1'] }])
@@ -544,10 +544,55 @@ describe('ReportDetailView', () => {
         expect(patches()).toEqual([{ watchlist_ids: ['wl-2'] }])
       })
 
+      it('can be put back as they were, though they were changed elsewhere', async () => {
+        const before = { ...weekly, watchlist_ids: ['wl-1'] }
+        report = () => ok(before)
+        mockPATCH.mockResolvedValue(ok(before))
+        await openForm()
+        await click('watchlist-wl-2')
+        report = () => ok({ ...weekly, watchlist_ids: [] })
+        await submit()
+        expect(findTestId('form-error')!.textContent).toContain('changed elsewhere')
+        await click('watchlist-wl-2')
+        await submit()
+        expect(patches()).toEqual([{ watchlist_ids: ['wl-1'] }])
+      })
+
+      it("are not called changed elsewhere for the form's own change whose answer was lost", async () => {
+        report = () => ok({ ...weekly, watchlist_ids: ['wl-1'] })
+        await openForm()
+        await click('watchlist-wl-2')
+        mockPATCH.mockImplementationOnce(async () => {
+          report = () => ok({ ...weekly, watchlist_ids: ['wl-1', 'wl-2'] })
+          return problem(503, undefined, 'Could not reach the server.')
+        })
+        await submit()
+        await click('watchlist-wl-1')
+        mockPATCH.mockResolvedValueOnce(ok({ ...weekly, watchlist_ids: ['wl-2'] }))
+        await submit()
+        expect(findTestId('form-error')).toBeNull()
+        expect(patches()).toEqual([{ watchlist_ids: ['wl-1', 'wl-2'] }, { watchlist_ids: ['wl-2'] }])
+      })
+
+      it('are not replaced after the form was left while it read the report again', async () => {
+        const auth = await open()
+        await click('edit-report')
+        await click('watchlist-deadbeef-0000')
+        let answer!: (result: unknown) => void
+        report = () => new Promise((resolve) => (answer = resolve))
+        await submit()
+        auth.setActiveOrg('org-2')
+        await flushPromises()
+        mockGET.mockResolvedValue(ok({ items: [] }))
+        answer(ok(limited))
+        await flushPromises()
+        expect(mockPATCH).not.toHaveBeenCalled()
+      })
+
       it('show which one was deleted when the server refuses the selection', async () => {
         mockPATCH.mockResolvedValue(
           problem(422, undefined, 'validation failed', {
-            errors: [{ location: 'body.watchlist_ids', message: 'one or more watchlist_ids not found in this org' }],
+            errors: [{ location: 'body.watchlist_ids', message: 'one or more watchlists do not exist' }],
           }),
         )
         report = () => ok({ ...weekly, watchlist_ids: ['wl-1'] })
@@ -556,7 +601,7 @@ describe('ReportDetailView', () => {
         watchlists = () => ok({ items: [makeWatchlist({ id: 'wl-2', name: 'Lab' })] })
         await submit()
         const group = findTestId('report-watchlists')!.textContent
-        expect(group).toContain('one or more watchlist_ids not found in this org')
+        expect(group).toContain('one or more watchlists do not exist')
         expect(group).toContain('Deleted watchlist (wl-1)')
         expect(findTestId('form-error')).toBeNull()
       })

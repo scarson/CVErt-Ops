@@ -522,6 +522,22 @@ describe('AlertRuleEditView', () => {
       expect(get('save').element.matches(':disabled')).toBe(false)
     })
 
+    it('saves nothing when the page is left before the answer', async () => {
+      await openEdit()
+      await get('condition-value').setValue('low')
+      let answer!: (result: unknown) => void
+      api.GET.mockImplementation((p) =>
+        p === RULE ? new Promise((resolve) => (answer = resolve)) : Promise.resolve(answers[p]),
+      )
+      await submit()
+      await router.push('/alert-rules')
+      await flushPromises()
+      answer(answers[RULE])
+      await flushPromises()
+      expect(saves()).toEqual([])
+      expect(path()).toBe('/alert-rules')
+    })
+
     it('asks nothing for a new name, which replaces nothing else', async () => {
       await openEdit()
       api.GET.mockClear()

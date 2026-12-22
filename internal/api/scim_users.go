@@ -692,7 +692,7 @@ func (srv *Server) applySCIMUserUpdate(w http.ResponseWriter, r *http.Request, o
 	}
 	for _, refusal := range result.Refused {
 		slog.InfoContext(r.Context(), "scim: deactivation applied without a refused attribute",
-			slog.String("target_user_id", userID.String()), "refusal", refusal)
+			slog.String("target_user_id", userID.String()), slog.Any("refusal", refusal))
 	}
 	if result.Deactivated {
 		srv.fireSCIMEvent(r.Context(), secure.EventSCIMUserDeprovisioned, &orgID)

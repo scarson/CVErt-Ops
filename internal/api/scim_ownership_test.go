@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/scarson/cvert-ops/internal/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -454,6 +455,45 @@ func TestSCIMUpdateUser_DeactivationAppliedWithRefusedChange(t *testing.T) {
 			assert.Equal(t, email, member.Email)
 			assert.Equal(t, "Leaver", member.DisplayName)
 			assert.Equal(t, []string{externalID}, env.externalIDs(t, userID))
+		})
+	}
+}
+
+// TestSCIMUpdateUser_DeactivationLogsWhatItLeftOut verifies that a deactivation
+// applied without part of its request logs that at info level, naming the user by ID
+// and holding none of the values sent or stored.
+func TestSCIMUpdateUser_DeactivationLogsWhatItLeftOut(t *testing.T) { //nolint:paralleltest // captures the default log
+	env := newSCIMOwnershipTestEnv(t)
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		body    map[string]any
+		message string
+	}{
+		http.MethodPut: {map[string]any{"userName": "sent@example.com", "displayName": "Sent Name", "active": false},
+			"scim: deactivation applied without a refused attribute"},
+		http.MethodPatch: {map[string]any{"Operations": []map[string]any{
+			{"op": "replace", "path": "userName", "value": []string{"sent@example.com"}},
+			{"op": "replace", "path": "active", "value": false},
+		}}, "scim patch: deactivation applied without an invalid operation"},
+	} {
+		t.Run(name, func(t *testing.T) { //nolint:paralleltest // captures the default log
+			userID := env.createSCIMUser(t, "stored-"+name, "stored-"+name+"@example.com", "Stored Name")
+			_, err := env.db.UpdatePasswordHash(ctx, userID, 1, "hash", 1)
+			require.NoError(t, err)
+			logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+			resp := env.scimRequest(t, name, "/Users/"+userID.String(), tc.body)
+			_ = resp.Body.Close()
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+
+			records := logs.JSONRecords(t, "target_user_id", userID.String())
+			require.Len(t, records, 1)
+			assert.Equal(t, "INFO", records[0]["level"])
+			assert.Equal(t, tc.message, records[0]["msg"])
+			record, err := json.Marshal(records[0])
+			require.NoError(t, err)
+			for _, personal := range []string{"@example.com", "Sent Name", "Stored Name"} {
+				assert.NotContains(t, string(record), personal)
+			}
 		})
 	}
 }

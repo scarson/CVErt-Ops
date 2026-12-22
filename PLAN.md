@@ -289,8 +289,8 @@ A bulk-file loader (`cvert-ops import-bulk`) was planned for airgapped installs 
       ```go
       f, err := os.CreateTemp("", "cvert-bulk-*.zip")
       if err != nil { return err }
-      defer os.Remove(f.Name())
-      defer f.Close()
+      os.Remove(f.Name()) // no name left behind if the process is killed; the open file stays readable
+      defer f.Close()     // on Windows an open file cannot be removed, so remove it here
       if _, err := io.Copy(f, resp.Body); err != nil { return err }
       info, err := f.Stat()
       if err != nil { return err }
@@ -1864,11 +1864,11 @@ Built in Phase 8 (operational maturity). Designs: `dev/plans/2026-03-10-phase8-o
 - **Metrics:** Prometheus on its own listener, `METRICS_PORT` (default 9090), not on the API port. Grafana dashboards, alert rules and Prometheus/Alloy config are in `deploy/grafana/`.
 - **Doctor:** `cvert-ops doctor` and `GET /api/v1/admin/doctor` run the checks in `internal/doctor`: database connectivity, migration currency, database role permissions, RLS enforcement, the encryption key sentinel, JWT configuration, SMTP connectivity, temp disk space, feed schedule, security headers, SSRF protection and CORS configuration. The RLS check finds the org-scoped tables in the database catalog (an `org_id` column, or a foreign key to `organizations` or to another org-scoped table) and the views that read them, and fails unless row-level security is enabled and forced on each table and each view has `security_invoker`; the only exception is `security_events`, an instance-wide log read only by site admins. The feed check warns about a scheduled feed that has not completed a run, or whose last success is older than two of its own intervals plus an hour, and about persistent failures; paused feeds are named but not judged, and with `FEED_SCHEDULER_ENABLED=false` only failures are reported. The SSRF check has the webhook client request private addresses and fails unless its guard refuses each one. The sentinel check fails when the stored sentinel decrypts with neither configured encryption key, and warns when no `serve` or `worker` has started yet to write it.
 - **Site admin API** (`/api/v1/admin`, site admin only; Appendix B) and SPA pages (§20):
-  - feeds: status, run now (a normal run; there is no window parameter), pause, resume, fetch logs
+  - feeds: status, run now (a normal run; there is no window parameter), pause, resume, fetch logs. A paused feed gets no scheduled run, and a run or retry already queued ends without a fetch; a run in progress is not stopped. Run now works on a paused feed and leaves it paused; if that run reaches the job time limit, nothing continues it until run now is used again or the feed is resumed
   - orgs: list, set tier and overrides, suspend and unsuspend, usage. A suspended org's members, API keys and SCIM token get 403 `urn:cvert:error:org_suspended` (non-members a plain 403; a suspended org's API key on every route), invitations to it cannot be accepted, its rules are still evaluated but every fire is recorded with delivery suppressed and no resolution is sent (the suspension that decides a fire or a resolution is read when its event is written, under a share lock on the org row, so a suspend or unsuspend waits for that write to commit; §10.3–10.4), its pending deliveries are held until unsuspend and its digests are skipped; sign-in and site-admin routes are unaffected, and unsuspending sends nothing for the suspension period. Full semantics: `dev/plans/2026-12-13-org-suspension-design.md`; reading the suspension when each event is written: `dev/plans/2026-12-14-suspension-decided-at-event-write.md`
   - users: list, disable, enable, unlock, force a password reset
   - deliveries: list across orgs, retry one, retry all failed
-  - `POST /admin/reindex` rebuilds the search index (`system_reindex` job)
+  - `POST /admin/reindex` rebuilds the search index: one `system_reindex` job that works for 30 seconds at a time and saves the last CVE ID it reached in its payload, so it is not bound by the job time limit and continues after a restart (§18.1, continuation). While it is unfinished another request gets 409. A CVE merged during the rebuild gets its row from the merge. The end of the rebuild is in the job's `status` and `last_error`, the log, and `cvertops_worker_jobs_completed_total{job_type="system_reindex"}`; a rebuild that ended as `dead` starts from the first CVE when requested again
   - `POST /admin/reload-config` (also SIGHUP) reloads the rotatable secrets and the SMTP, SIEM and log level settings; `GET /admin/config` shows the configuration in force, reloaded settings included, secrets masked
   - `GET /admin/version`, `GET /admin/audit-log`, `GET /admin/security-events`
 - **Org audit log:** `GET /api/v1/orgs/{org_id}/audit-log` (admin+, Enterprise).
@@ -1956,7 +1956,8 @@ The CVErt Ops binary uses cobra for CLI subcommands:
 
 **Graceful shutdown:**
 - On SIGTERM/SIGINT: stop accepting new HTTP requests and new jobs
-- `serve` waits up to `SHUTDOWN_TIMEOUT_SECONDS` (default 60) for in-flight HTTP requests and for the delivery worker to drain, then up to 10 seconds for the work that requests left running (an API key's last-used update, a password reset email); `worker` waits 5 seconds. Jobs still running at exit are reclaimed by stale lock detection (below).
+- `serve` waits up to `SHUTDOWN_TIMEOUT_SECONDS` (default 60) for in-flight HTTP requests and for running deliveries and jobs, then up to 10 seconds for the work that requests left running (an API key's last-used update, a password reset email). `worker` waits up to the same `SHUTDOWN_TIMEOUT_SECONDS` for running jobs and deliveries. Both then wait up to 3 seconds for database connections to be returned. Jobs still running at exit are reclaimed by stale lock detection (below).
+- A second SIGTERM/SIGINT during the shutdown ends the process at once. The Compose `app` service has `stop_grace_period: 75s`, because Docker kills a container after 10 seconds by default
 
 The binary runs two logical components:
 - **HTTP server** (goroutines managed by `net/http`)
@@ -1968,6 +1969,8 @@ The worker pool processes jobs from a **Postgres-backed job queue** using `SELEC
 - dead-letter visibility (jobs exceeding max retries stay in the table with `status = 'dead'`)
 - priority support (jobs have a `priority` column; workers poll highest priority first)
 - concurrency control via optional `lock_key` + partial unique index (e.g., `lock_key='feed:nvd'`) to enforce max-1-concurrent jobs per key
+
+**Continuation:** a handler whose work takes longer than one job may run returns `worker.ContinueWith(payload)`. The same row goes back to `pending` with that payload and all its attempts, so it keeps its ID and its `lock_key`; a run that fails or is cut off is repeated from the payload it was given. `system_reindex` uses it.
 
 **Queues as built:** `feed_ingest`, `epss_ingest`, `alert_activation`, `alert_batch`, `alert_epss`, `alert_zombie_sweep`, `retention_cleanup`, `system_reindex`. Notification and digest delivery do not use `job_queue`; they poll `notification_deliveries` (§11.1).
 
@@ -2044,7 +2047,7 @@ ALTER TABLE job_queue SET (
 
 **Worker goroutines:**
 - One goroutine per queue type (configurable concurrency per queue).
-- Each goroutine claims a job with one `UPDATE ... FOR UPDATE SKIP LOCKED` statement, runs the handler outside any transaction, then marks it succeeded or failed in a separate statement. A failed job is retried after `2^attempts` seconds.
+- Each goroutine claims a job with one `UPDATE ... FOR UPDATE SKIP LOCKED` statement, runs the handler outside any transaction, then marks it succeeded or failed in a separate statement. That statement changes the job only while the claim still holds it (`status = 'running'`, the same `locked_by`, `locked_at` and `attempts`); a worker that lost its job to stale lock detection logs a warning and writes nothing. A failed job is retried after `2^attempts` seconds.
 - Stale lock detection: a periodic goroutine reclaims jobs where `locked_at` is older than the maximum job duration (10 minutes) plus 2 minutes, to handle worker crashes. There is no heartbeat column. A reclaimed job with attempts left returns to `pending`; one that has used `max_attempts` becomes `dead`, so a job that keeps killing its worker is not retried forever.
 
 **Why not an external queue for MVP:**
@@ -2254,6 +2257,8 @@ Context propagation: HTTP middleware stores log attributes in the request contex
 
 **Metrics:** `prometheus/client_golang` on the metrics listener (`METRICS_PORT`, §17), names prefixed `cvertops_`. They cover Go runtime, HTTP requests, feed ingestion, the worker pool and job queue, notification delivery, AI calls, alert evaluation (including the candidate cap), security events, DBSC requests (`cvertops_dbsc_requests_total`, §7.1) and the database pool. Dashboards and alert rules: `deploy/grafana/`.
 
+**Feed staleness.** `cvertops_feed_last_success_timestamp`, `cvertops_feed_consecutive_failures` and `cvertops_feed_interval_seconds` carry one label, `feed`, whose values are the built-in feeds and the configured generic feeds. The feed scheduler sets them from `feed_sync_state` at start and every minute, so they are right after a restart and in every process that runs the scheduler, whichever process ran the feed. A paused feed and a feed with no schedule have no interval series. `FeedStale` fires when the last success is older than two intervals plus one hour, for 15 minutes; `FeedNeverSucceeded` when a scheduled feed has no success after two days. With `FEED_SCHEDULER_ENABLED=false` nothing is scheduled and neither fires.
+
 **Tracing:** not built. Structured logs provide basic correlation.
 
 ## 19.2 Configuration
@@ -2441,7 +2446,7 @@ The API is designed with frontend consumption in mind:
 ## 21. Data Retention & Cleanup Policy
 
 ### 21.1 Principle
-Retention defaults should be generous enough to be useful out-of-the-box but bounded enough to prevent unbounded storage growth, especially for high-volume tables. Every window is a global setting (`RETENTION_*` env vars, `internal/config/config.go`). Three org-scoped tables can also take a per-org window from the org's tier overrides, set by a site admin.
+Retention defaults should be generous enough to be useful out-of-the-box but bounded enough to prevent unbounded storage growth, especially for high-volume tables. Every window is a global setting (`RETENTION_*` env vars, `internal/config/config.go`). A window of -1, or one longer than 100 years, keeps that data forever; 0 and any other negative value, and a batch size below 1 stop the process at startup. Three org-scoped tables can also take a per-org window from the org's tier overrides, set by a site admin.
 
 ### 21.2 Retention Defaults
 
@@ -2459,9 +2464,12 @@ Retention defaults should be generous enough to be useful out-of-the-box but bou
 | `alert_events` | 365 days (`RETENTION_ALERT_EVENTS_DAYS`) | `retention_alert_events_days` | An event's age counts from its most recent fire (`last_fired_at`). An open event whose fan-out is still owed (§11.2) is kept until it is fanned out; a resolved event is deleted by age whatever its stored payload. |
 | `notification_deliveries` | 90 days (`RETENTION_NOTIFICATION_DELIVERIES_DAYS`) | `retention_notification_deliveries_days` | Delivery log; useful for debugging. |
 | `audit_log` | 365 days (`RETENTION_AUDIT_LOG_DAYS`) | `retention_audit_log_days` | |
-| `watchlist_items` (removed items) | 30 days after removal (`RETENTION_WATCHLIST_ITEMS_DAYS`), minimum 7 | — | Removing an item, replacing a watchlist's items, or deleting the watchlist soft-deletes rows; the cleanup job hard-deletes rows whose `deleted_at` is older than the window. Live items are never purged. The batch and EPSS alert evaluators read CVE items removed since their cursor to resolve those CVEs' events, and the EPSS evaluator can hold its cursor for three daily runs (§10.3, cursor advancement), so a configured window below 7 days is raised to 7. |
+| `password_reset_tokens`, `email_verification_tokens` | 24 hours after expiry | — | Used and unused alike. The margin keeps the rows that the hourly limit on token requests counts. |
+| `org_invitations` | 30 days after acceptance or, never accepted, after expiry | — | Across all orgs. |
+| `system_jobs_log` | Indefinite | — | One row per completed retention run (§21.3). |
+| `watchlist_items` (removed items) | 30 days after removal (`RETENTION_WATCHLIST_ITEMS_DAYS`), minimum 7 | — | Removing an item, replacing a watchlist's items, or deleting the watchlist soft-deletes rows; the cleanup job hard-deletes rows whose `deleted_at` is older than the window. Live items are never purged. The batch and EPSS alert evaluators read CVE items removed since their cursor to resolve those CVEs' events, and the EPSS evaluator can hold its cursor for three daily runs (§10.3, cursor advancement), so a configured window of 1 to 6 days is raised to 7. |
 
-A per-org override of -1 keeps that table's rows forever. The planned per-tier ranges (for example "Enterprise: 30–365 days") are not enforced, and every tier has the same defaults.
+A negative per-org override, or one longer than 100 years, keeps that table's rows forever; an override of 0 is ignored with a warning, and the instance's window applies. The planned per-tier ranges (for example "Enterprise: 30–365 days") are not enforced, and every tier has the same defaults.
 
 ### 21.3 Cleanup Implementation
 
@@ -2476,8 +2484,10 @@ A per-org override of -1 keeps that table's rows forever. The planned per-tier r
 - **SaaS vs self-host:** SaaS needs predictable runtime; self-host may disable cleanup entirely.
 
 **Implementation (required pattern):**
-- A scheduled **retention cleanup job** runs once every 24 hours, counted from process start (the time of day cannot be set), on the `retention_cleanup` queue (section 18.1) with `lock_key='cleanup:retention'` to prevent concurrent runs and `max_attempts` 1.
-- The job processes one table at a time, deleting in bounded batches (`RETENTION_CLEANUP_BATCH_SIZE`, default **10,000** rows), and stops after `RETENTION_MAX_RUNTIME_SECONDS` (default 300).
+- A scheduled **retention cleanup job** runs on the `retention_cleanup` queue (section 18.1) with `lock_key='cleanup:retention'` to prevent concurrent runs and `max_attempts` 1. Every process with a delivery worker checks at start and then hourly, and enqueues the job when no run has completed in the last 24 hours, so runs are 24 to 25 hours apart, restarts do not put them off, and a run that failed is tried again at the next check. The time of day cannot be set.
+- A completed run is a `system_jobs_log` row (`job_type='retention_cleanup'`, `status='success'`, `ended_at`), because the cleanup deletes finished rows from `job_queue`. A row with a later `ended_at` than the current time, written while the database server's clock was ahead, is ignored. A run that logged an error for one table, or reached its max runtime, still counts as completed. Processes serialize the check and the enqueue on an advisory lock, so several replicas enqueue one job.
+- Windows are counted back from the database server's clock, so a host with a wrong clock deletes nothing too young.
+- The job processes one table at a time, deleting in bounded batches (`RETENTION_CLEANUP_BATCH_SIZE`, default **10,000** rows), and stops after `RETENTION_MAX_RUNTIME_SECONDS` (default 300; 1 to 540, because a job may run for 10 minutes).
 
 Example (repeat until 0 rows deleted):
 ```sql
@@ -2498,10 +2508,10 @@ WHERE p.id = doomed.id;
 - `notification_deliveries(created_at)` (or whichever timestamp drives retention)
 - `feed_fetch_log(started_at)`
 - `watchlist_items(deleted_at) WHERE deleted_at IS NOT NULL` (partial: holds only removed items)
-- one per other cleaned table, on the timestamp that drives its window
+- one per other cleaned table, on the timestamp that drives its window. `password_reset_tokens`, `email_verification_tokens` and `org_invitations` have none: the cleanup keeps them small enough to scan
 
 **Logging:**
-- Rows deleted per table per run are logged with slog. The design preferred a row in `system_jobs_log`; that table exists, but nothing writes to it.
+- Rows deleted per table per run are logged with slog. The run's `system_jobs_log` row holds no counts.
 
 **Config flags:**
 - Self-hosted deployments can disable cleanup: `RETENTION_CLEANUP_ENABLED=false`
@@ -2600,8 +2610,8 @@ See section 3.3. `feed_sync_state` also holds the alert evaluator cursors (`aler
 ### `system_settings`, `security_events`
 `system_settings` holds instance-wide settings, including the encryption key sentinel that `cvert-ops doctor` checks. `security_events` is the security event log (§15), global and read by site admins.
 
-### `system_jobs_log` (exists, unused)
-Append-only log of internal system jobs (retention cleanup, index rebuilds, etc.), intended for when `feed_fetch_log` semantics feel too feed-specific. Nothing writes to it yet (§21.3).
+### `system_jobs_log`
+Append-only log of completed runs of internal system jobs. The retention cleanup writes one row per completed run, about one a day, and reads the latest to decide when the next is due (§21.3). The cleanup never deletes from it.
 
 - **PK:** `id uuid`
 - Columns: `job_type text not null`, `started_at timestamptz not null`, `ended_at timestamptz null`, `status text not null`, `details jsonb null`, `error_summary text null`

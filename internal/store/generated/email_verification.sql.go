@@ -49,15 +49,6 @@ func (q *Queries) CreateEmailVerificationToken(ctx context.Context, arg CreateEm
 	return err
 }
 
-const deleteExpiredEmailVerificationTokens = `-- name: DeleteExpiredEmailVerificationTokens :exec
-DELETE FROM email_verification_tokens WHERE expires_at < now()
-`
-
-func (q *Queries) DeleteExpiredEmailVerificationTokens(ctx context.Context) error {
-	_, err := q.db.ExecContext(ctx, deleteExpiredEmailVerificationTokens)
-	return err
-}
-
 const getEmailVerificationTokenByHash = `-- name: GetEmailVerificationTokenByHash :one
 SELECT id, user_id, expires_at, used_at, created_at
 FROM email_verification_tokens

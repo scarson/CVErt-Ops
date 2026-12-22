@@ -89,8 +89,8 @@ if _, err := dec.Token(); err != nil { return err } // consume ']'
 ```go
 f, err := os.CreateTemp("", "cvert-bulk-*.zip")
 if err != nil { return err }
-defer os.Remove(f.Name())
-defer f.Close()
+os.Remove(f.Name()) // no name left behind if the process is killed; the open file stays readable
+defer f.Close()     // on Windows an open file cannot be removed, so remove it here
 if _, err := io.Copy(f, resp.Body); err != nil { return err }
 info, err := f.Stat()
 if err != nil { return err }
@@ -105,6 +105,8 @@ for _, entry := range zr.File {
     // process record
 }
 ```
+Remove the directory entry right after creating the file, not in a `defer`: a killed process runs no `defer`, and each kill would leave a multi-GB archive in the temp directory. `feed.DownloadToTemp` does this, and its `TempFile.Close` removes the file on Windows, which does not remove an open file.
+
 For local file paths (`import-bulk` CLI), skip the temp file — pass the local `os.File` directly to `zip.NewReader`.
 
 **The Lesson:** Go's `archive/zip` and `archive/tar` have different reader interfaces. ZIP requires seekable access to read the central directory at the end of the file. Any code that processes ZIP archives from HTTP must account for this. `io.ReadAll()` for large files is never the answer — always ask "what is the interface this library actually requires?" before writing the integration.

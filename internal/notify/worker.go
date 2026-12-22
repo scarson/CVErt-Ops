@@ -20,6 +20,7 @@ import (
 	"github.com/wneessen/go-mail"
 
 	"github.com/scarson/cvert-ops/internal/metrics"
+	"github.com/scarson/cvert-ops/internal/retention"
 	"github.com/scarson/cvert-ops/internal/store"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
@@ -154,14 +155,13 @@ func (w *Worker) Start(ctx context.Context) {
 	stuckTicker := time.NewTicker(60 * time.Second)
 	recoveryTicker := time.NewTicker(5 * time.Minute)
 	digestTicker := time.NewTicker(60 * time.Second)
-	retentionTicker := time.NewTicker(24 * time.Hour)
 	evictTicker := time.NewTicker(semaphoreEvictionAge)
 	defer claimTicker.Stop()
 	defer stuckTicker.Stop()
 	defer recoveryTicker.Stop()
 	defer digestTicker.Stop()
-	defer retentionTicker.Stop()
 	defer evictTicker.Stop()
+	w.wg.Go(func() { checkAtStartAndEvery(ctx, retentionCheckInterval, w.scheduleRetention) })
 
 	for {
 		select {
@@ -181,8 +181,6 @@ func (w *Worker) Start(ctx context.Context) {
 			w.runRecovery(ctx)
 		case <-digestTicker.C:
 			w.runDigest(ctx)
-		case <-retentionTicker.C:
-			w.scheduleRetention(ctx)
 		case <-evictTicker.C:
 			w.evictStaleSemaphores()
 		}
@@ -659,26 +657,38 @@ func (w *Worker) runRecovery(ctx context.Context) {
 	}
 }
 
+// retentionCheckInterval is the time between checks whether a retention cleanup is due.
+const retentionCheckInterval = time.Hour
+
+// checkAtStartAndEvery calls check at once and then every interval, until ctx ends.
+func checkAtStartAndEvery(ctx context.Context, interval time.Duration, check func(context.Context)) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		check(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// scheduleRetention enqueues a retention cleanup when the last completed one is
+// retention.JobInterval old, whichever process ran it. The age is read from the
+// database, so restarts do not put the cleanup off.
 func (w *Worker) scheduleRetention(ctx context.Context) {
 	if !w.cfg.RetentionEnabled {
 		return
 	}
-
-	has, err := w.store.HasPendingOrRunningJob(ctx, "cleanup:retention")
+	enqueued, err := w.store.EnqueueJobIfDue(ctx, retention.JobQueue, retention.JobLockKey, retention.JobInterval)
 	if err != nil {
-		w.log.Error("check pending retention job", "err", err)
+		if ctx.Err() == nil {
+			w.log.Error("schedule retention cleanup", "err", err)
+		}
 		return
 	}
-	if has {
-		w.log.Debug("retention job already pending/running, skipping")
-		return
+	if enqueued {
+		w.log.Info("enqueued retention cleanup job")
 	}
-
-	lockKey := "cleanup:retention"
-	_, err = w.store.EnqueueJob(ctx, "retention_cleanup", 0, json.RawMessage(`{}`), &lockKey, 1, nil)
-	if err != nil {
-		w.log.Error("enqueue retention job", "err", err)
-		return
-	}
-	w.log.Info("enqueued retention cleanup job")
 }

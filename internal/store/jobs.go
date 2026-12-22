@@ -20,13 +20,22 @@ import (
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
 
-// Job is a claimed job ready for execution by the worker pool.
+// Job is a claimed job ready for execution by the worker pool. LockedBy, LockedAt and
+// Attempts identify the claim: CompleteJob, FailJob and ContinueJob record an outcome
+// only while it holds the job.
 type Job struct {
 	ID       uuid.UUID
 	Queue    string
 	Payload  json.RawMessage
 	Attempts int32
+	LockedBy string
+	LockedAt time.Time
 }
+
+// ErrJobNotOwned is returned when a claim no longer holds the job whose outcome it
+// records: stale recovery released the job, and another claim may have taken it.
+// Nothing was written.
+var ErrJobNotOwned = errors.New("job is no longer held by this claim")
 
 // ClaimJob atomically claims one pending job from the named queue for the
 // given workerID using FOR UPDATE SKIP LOCKED. Returns (nil, nil) when no
@@ -47,25 +56,58 @@ func (s *Store) ClaimJob(ctx context.Context, queue, workerID string) (*Job, err
 		Queue:    row.Queue,
 		Payload:  row.Payload,
 		Attempts: row.Attempts,
+		LockedBy: workerID,
+		LockedAt: row.LockedAt.Time,
 	}, nil
 }
 
-// CompleteJob marks a job as succeeded.
-func (s *Store) CompleteJob(ctx context.Context, id uuid.UUID) error {
-	if err := s.q.CompleteJob(ctx, id); err != nil {
-		return fmt.Errorf("complete job %s: %w", id, err)
-	}
-	return nil
+// CompleteJob marks a claimed job as succeeded. It returns ErrJobNotOwned, and writes
+// nothing, when the claim no longer holds the job.
+func (s *Store) CompleteJob(ctx context.Context, job *Job) error {
+	n, err := s.q.CompleteJob(ctx, generated.CompleteJobParams{
+		ID:       job.ID,
+		LockedBy: dbutil.NullString(job.LockedBy),
+		Attempts: job.Attempts,
+		LockedAt: sql.NullTime{Time: job.LockedAt, Valid: true},
+	})
+	return jobOutcomeError("complete", job, n, err)
 }
 
-// FailJob marks a job as failed, applying exponential backoff for retry or
-// moving it to 'dead' status if max_attempts is exhausted.
-func (s *Store) FailJob(ctx context.Context, id uuid.UUID, errMsg string) error {
-	if err := s.q.FailJob(ctx, generated.FailJobParams{
-		ID:        id,
+// FailJob marks a claimed job as failed, applying exponential backoff for retry or
+// moving it to 'dead' status if max_attempts is exhausted. It returns ErrJobNotOwned,
+// and writes nothing, when the claim no longer holds the job.
+func (s *Store) FailJob(ctx context.Context, job *Job, errMsg string) error {
+	n, err := s.q.FailJob(ctx, generated.FailJobParams{
+		ID:        job.ID,
+		LockedBy:  dbutil.NullString(job.LockedBy),
+		Attempts:  job.Attempts,
+		LockedAt:  sql.NullTime{Time: job.LockedAt, Valid: true},
 		LastError: dbutil.NullString(errMsg),
-	}); err != nil {
-		return fmt.Errorf("fail job %s: %w", id, err)
+	})
+	return jobOutcomeError("fail", job, n, err)
+}
+
+// ContinueJob returns a claimed job to 'pending', to run again from payload with all its
+// attempts. The job keeps its ID and its lock key. It returns ErrJobNotOwned, and writes
+// nothing, when the claim no longer holds the job.
+func (s *Store) ContinueJob(ctx context.Context, job *Job, payload json.RawMessage) error {
+	n, err := s.q.ContinueJob(ctx, generated.ContinueJobParams{
+		ID:       job.ID,
+		LockedBy: dbutil.NullString(job.LockedBy),
+		Attempts: job.Attempts,
+		LockedAt: sql.NullTime{Time: job.LockedAt, Valid: true},
+		Payload:  payload,
+	})
+	return jobOutcomeError("continue", job, n, err)
+}
+
+// jobOutcomeError returns the error of an outcome write that changed n rows.
+func jobOutcomeError(action string, job *Job, n int64, err error) error {
+	if err == nil && n == 0 {
+		err = ErrJobNotOwned
+	}
+	if err != nil {
+		return fmt.Errorf("%s job %s: %w", action, job.ID, err)
 	}
 	return nil
 }
@@ -142,4 +184,18 @@ func (s *Store) HasPendingOrRunningJob(ctx context.Context, lockKey string) (boo
 		return false, fmt.Errorf("has pending or running job: %w", err)
 	}
 	return has, nil
+}
+
+// SetPendingJobPayload replaces the payload of the pending job with lockKey and returns
+// the job's ID, or uuid.Nil when there is no such job, it is running, or it has this
+// payload already.
+func (s *Store) SetPendingJobPayload(ctx context.Context, lockKey string, payload json.RawMessage) (uuid.UUID, error) {
+	id, err := s.q.SetPendingJobPayload(ctx, generated.SetPendingJobPayloadParams{LockKey: lockKey, Payload: payload})
+	if errors.Is(err, sql.ErrNoRows) {
+		return uuid.Nil, nil
+	}
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("set pending job payload: %w", err)
+	}
+	return id, nil
 }

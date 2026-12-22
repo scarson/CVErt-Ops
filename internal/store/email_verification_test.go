@@ -101,7 +101,7 @@ func TestMarkEmailVerificationTokenUsed(t *testing.T) {
 	}
 }
 
-func TestDeleteExpiredEmailVerificationTokens(t *testing.T) {
+func TestCleanupEmailVerificationTokens(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -124,8 +124,8 @@ func TestDeleteExpiredEmailVerificationTokens(t *testing.T) {
 	}
 
 	// Delete expired.
-	if err := s.DeleteExpiredEmailVerificationTokens(ctx); err != nil {
-		t.Fatalf("DeleteExpiredEmailVerificationTokens: %v", err)
+	if n, err := s.CleanupEmailVerificationTokens(ctx, time.Now(), 10); err != nil || n != 1 {
+		t.Fatalf("CleanupEmailVerificationTokens = %d, %v; want 1 token deleted", n, err)
 	}
 
 	// Valid token should still be retrievable.

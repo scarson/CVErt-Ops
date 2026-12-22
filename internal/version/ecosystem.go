@@ -23,14 +23,13 @@ const (
 // affected". For PyPI the same applies to anything outside PEP 440, which it
 // keeps as a "legacy" version below all others.
 var (
-	semverSyntax   = regexp.MustCompile(`^v?[0-9]+(?:\.[0-9]+){0,2}` + semverSuffixes)
-	nugetSyntax    = regexp.MustCompile(`^v?[0-9]+(?:\.[0-9]+){0,3}` + semverSuffixes)
-	mavenSyntax    = regexp.MustCompile(`^[0-9][0-9A-Za-z._+-]*$`)
-	composerSyntax = regexp.MustCompile(`^v?[0-9][0-9A-Za-z._+-]*$`)
-	gemSyntax      = regexp.MustCompile(`^[0-9]+(?:\.[0-9A-Za-z]+)*(?:-` + semverIdentifiers + `)?$`)
-	dpkgSyntax     = regexp.MustCompile(`^(?:[0-9]+:)?[0-9](?:[0-9A-Za-z.+~-]*[0-9A-Za-z.+~])?$`)
-	rpmSyntax      = regexp.MustCompile(`^(?:[0-9]+:)?[0-9](?:[0-9A-Za-z._+~^-]*[0-9A-Za-z._+~^])?$`)
-	apkSyntax      = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)*[a-z]?(?:_(?:alpha|beta|pre|rc|cvs|svn|git|hg|p)[0-9]*)*(?:-r[0-9]+)?$`)
+	semverSyntax = regexp.MustCompile(`^v?[0-9]+(?:\.[0-9]+){0,2}` + semverSuffixes)
+	nugetSyntax  = regexp.MustCompile(`^v?[0-9]+(?:\.[0-9]+){0,3}` + semverSuffixes)
+	mavenSyntax  = regexp.MustCompile(`^[0-9][0-9A-Za-z._+-]*$`)
+	gemSyntax    = regexp.MustCompile(`^[0-9]+(?:\.[0-9A-Za-z]+)*(?:-` + semverIdentifiers + `)?$`)
+	dpkgSyntax   = regexp.MustCompile(`^(?:[0-9]+:)?[0-9](?:[0-9A-Za-z.+~-]*[0-9A-Za-z.+~])?$`)
+	rpmSyntax    = regexp.MustCompile(`^(?:[0-9]+:)?[0-9](?:[0-9A-Za-z._+~^-]*[0-9A-Za-z._+~^])?$`)
+	apkSyntax    = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)*[a-z]?(?:_(?:alpha|beta|pre|rc|cvs|svn|git|hg|p)[0-9]*)*(?:-r[0-9]+)?$`)
 	// From PEP 440 Appendix B, without the surrounding whitespace it tolerates.
 	pep440Syntax = regexp.MustCompile(`(?i)^v?(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*` +
 		`(?:[-_.]?(?:a|b|c|rc|alpha|beta|pre|preview)[-_.]?[0-9]*)?` +
@@ -38,13 +37,15 @@ var (
 		`(?:[-_.]?dev[-_.]?[0-9]*)?` +
 		`(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?$`)
 
-	// composerWildcard matches a version with an "x" for a number: a development
-	// branch (1.0.x-dev), or a Drupal module numbered after its core release
-	// (8.x-5.25). The library would read the number before the x as the major version.
-	composerWildcard = regexp.MustCompile(`(?i)\.x(?:[-._+]|$)`)
-	// composerParts captures a version's release numbers and its suffix, without
-	// build metadata.
-	composerParts = regexp.MustCompile(`^(v?[0-9]+(?:\.[0-9]+)*)([^+]*)`)
+	// composerSyntax is Composer's own grammar for a numbered version
+	// (composer/semver, VersionParser::normalize), which refuses any other suffix.
+	// It captures the numbers, the stability, the stability's number and "dev". It
+	// leaves out two forms that Composer also reads: a date with hyphens, and a
+	// development branch (1.0.x-dev), which has no release number to sort by.
+	composerSyntax = regexp.MustCompile(`(?i)^v?([0-9]+(?:\.[0-9]+){0,3})` +
+		`(?:[._-]?(stable|beta|b|rc|alpha|a|patch|pl|p)((?:[.-]?[0-9]+)*))?` +
+		`(?:[.-]?(dev))?` +
+		`(?:\+[0-9A-Za-z._+-]+)?$`)
 
 	// gitCommit matches the commit hashes in OSV ranges of type GIT, which have
 	// no version order. One can start with a digit and pass the patterns above.
@@ -52,34 +53,47 @@ var (
 )
 
 // ecosystemRule describes one ecosystem. A release suffix is the part of a
-// distribution's name after the first colon, such as Ubuntu:26.04:LTS. refused,
-// where set, matches versions that pass syntax but have no certain order.
-// align, where set, gives the spellings under which two versions are compared.
+// distribution's name after the first colon, such as Ubuntu:26.04:LTS. canonical,
+// where set, gives the spelling the library compares. rangeStart, where set, gives
+// the lowest version of a range from its introduced bound.
 type ecosystemRule struct {
 	syntax             *regexp.Regexp
-	refused            *regexp.Regexp
-	align              func(a, b string) (alignedA, alignedB string)
+	canonical          func(v string) string
+	rangeStart         func(introduced string) string
 	takesReleaseSuffix bool
 }
 
-var composerRule = ecosystemRule{syntax: composerSyntax, refused: composerWildcard, align: alignComposer}
+var composerRule = ecosystemRule{syntax: composerSyntax, canonical: canonicalComposer, rangeStart: composerRangeStart}
 
-// alignComposer gives two Composer versions the same count of release numbers, so
-// that 2.5 and 2.5.0 are equal, and drops their build metadata, which has no order.
-// A release and a suffixed version keep their counts, because a range from 8.0 is
-// written to include 8.0.0-beta10, and the library orders them so.
-func alignComposer(a, b string) (alignedA, alignedB string) {
-	ma, mb := composerParts.FindStringSubmatch(a), composerParts.FindStringSubmatch(b)
-	if ma == nil || mb == nil {
-		return a, b
+// canonicalComposer spells a version as Composer does before it compares two: four
+// numbers, a stability in lower case, no "stable" and no build metadata. So 2.5 and
+// 2.5.0 are one version, and 8.3.0-beta1 is below 8.3. v matches composerSyntax.
+func canonicalComposer(v string) string {
+	m := composerSyntax.FindStringSubmatch(v)
+	numbers, stability, number, dev := m[1], strings.ToLower(m[2]), m[3], strings.ToLower(m[4])
+	numbers += strings.Repeat(".0", 3-strings.Count(numbers, "."))
+	if stability == "stable" {
+		return numbers
 	}
-	releaseA, releaseB := ma[1], mb[1]
-	if (ma[2] == "") == (mb[2] == "") {
-		missing := strings.Count(releaseA, ".") - strings.Count(releaseB, ".")
-		releaseA += strings.Repeat(".0", max(0, -missing))
-		releaseB += strings.Repeat(".0", max(0, missing))
+	if stability != "" {
+		numbers += "-" + stability + strings.TrimLeft(number, ".-")
 	}
-	return releaseA + ma[2], releaseB + mb[2]
+	if dev != "" {
+		numbers += "-" + dev
+	}
+	return numbers
+}
+
+// composerRangeStart returns the first version of a range. A bound of one or two
+// numbers names a release line, and its pre-releases are in the range: OSV lists
+// 8.0.0-beta10 as affected from 8.0. A bound of three or more numbers names one
+// release, which its pre-releases are below.
+func composerRangeStart(introduced string) string {
+	m := composerSyntax.FindStringSubmatch(introduced)
+	if m == nil || m[2] != "" || m[4] != "" || strings.Count(m[1], ".") >= 2 {
+		return introduced
+	}
+	return m[1] + "-dev"
 }
 
 // ecosystems holds every supported ecosystem under its OSV name. Names are
@@ -180,15 +194,15 @@ func ecosystemScheme(ecosystem string) (scheme, error) {
 	}
 	return scheme{
 		valid: func(v string) bool {
-			return len(v) <= maxVersionLen && !gitCommit.MatchString(v) && rule.syntax.MatchString(v) &&
-				(rule.refused == nil || !rule.refused.MatchString(v))
+			return len(v) <= maxVersionLen && !gitCommit.MatchString(v) && rule.syntax.MatchString(v)
 		},
 		compare: func(a, b string) (int, error) {
-			if rule.align != nil {
-				a, b = rule.align(a, b)
+			if rule.canonical != nil {
+				a, b = rule.canonical(a), rule.canonical(b)
 			}
 			return compareInEcosystem(name, a, b)
 		},
+		rangeStart: rule.rangeStart,
 	}, nil
 }
 

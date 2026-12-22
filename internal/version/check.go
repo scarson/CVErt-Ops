@@ -72,10 +72,13 @@ type Range struct {
 	LastAffected string
 }
 
-// scheme is one way of validating and ordering version strings.
+// scheme is one way of validating and ordering version strings. rangeStart, where
+// set, gives the lowest version of a range from its introduced bound; without it
+// that is the bound itself.
 type scheme struct {
-	valid   func(string) bool
-	compare func(a, b string) (int, error)
+	valid      func(string) bool
+	compare    func(a, b string) (int, error)
+	rangeStart func(introduced string) string
 }
 
 func (s scheme) check(version string, r Range) (Status, error) {
@@ -87,7 +90,11 @@ func (s scheme) check(version string, r Range) (Status, error) {
 	}
 
 	if r.Introduced != introducedAtStart {
-		c, err := s.compare(version, r.Introduced)
+		start := r.Introduced
+		if s.rangeStart != nil {
+			start = s.rangeStart(start)
+		}
+		c, err := s.compare(version, start)
 		if err != nil {
 			return CannotEvaluate, fmt.Errorf("%w: %w", ErrInvalidVersion, err)
 		}

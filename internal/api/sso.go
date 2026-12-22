@@ -148,6 +148,14 @@ func validateIssuerURL(rawURL string, private notify.PrivateDestinations) error 
 	return nil
 }
 
+// sameSchemeAndHost reports whether two URLs have the same scheme, host and port,
+// compared without letter case. A URL that does not parse matches none.
+func sameSchemeAndHost(a, b string) bool {
+	urlA, errA := url.Parse(a)
+	urlB, errB := url.Parse(b)
+	return errA == nil && errB == nil && strings.EqualFold(urlA.Scheme, urlB.Scheme) && strings.EqualFold(urlA.Host, urlB.Host)
+}
+
 // ── Handlers ────────────────────────────────────────────────────────────────
 
 // createSSOHandler handles POST /api/v1/orgs/{org_id}/sso.
@@ -370,6 +378,18 @@ func (srv *Server) patchSSOHandler(w http.ResponseWriter, r *http.Request) {
 				&huma.ErrorDetail{Message: "client_id cannot be empty", Location: "body.client_id"})
 			return
 		}
+	}
+	if req.ClientSecret != nil && strings.TrimSpace(*req.ClientSecret) == "" {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
+			&huma.ErrorDetail{Message: "client_secret cannot be empty", Location: "body.client_secret"})
+		return
+	}
+	// Sign-in sends the client secret to the issuer's token endpoint, so a stored secret
+	// stays with the scheme and host it was saved for.
+	if req.ClientSecret == nil && !sameSchemeAndHost(issuerURL, current.IssuerUrl) {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
+			&huma.ErrorDetail{Message: "client_secret is required when the issuer moves to another host", Location: "body.client_secret"})
+		return
 	}
 	// A nil secretEnc keeps the stored ciphertext: writing back current.ClientSecretEnc
 	// would restore a value that key rotation replaced after the read above.

@@ -184,12 +184,24 @@ func (inv *invocation) cveTable(items []gen.CVEItem) {
 	inv.writeTable([]string{"CVE", "SEVERITY", "CVSS V3", "EPSS", "KEV", "MODIFIED"}, rows)
 }
 
+// refuseEmptyID refuses a lookup of an empty ID, as an unset shell variable
+// expands: the server's 404 for it would read as a record that is not stored.
+func refuseEmptyID(id string) error {
+	if id == "" {
+		return &usageError{msg: "the ID is empty: give a CVE ID or an advisory ID"}
+	}
+	return nil
+}
+
 func (inv *invocation) cvesGetCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "get <id>",
 		Short: "Show one stored record (GET /cves/{id}); takes a CVE ID or an advisory ID the check returns",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
+			if err := refuseEmptyID(args[0]); err != nil {
+				return inv.fail(err, true)
+			}
 			client, exec, err := inv.api()
 			if err != nil {
 				return inv.fail(err, true)
@@ -326,6 +338,9 @@ func (inv *invocation) rawLookupCommand(use, short, name string,
 		Short: short,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
+			if err := refuseEmptyID(args[0]); err != nil {
+				return inv.fail(err, true)
+			}
 			client, exec, err := inv.api()
 			if err != nil {
 				return inv.fail(err, true)

@@ -157,3 +157,30 @@ const whoamiBody = `{
 }`
 
 const testOrgID = "6f1c2b0e-3d4a-4e5f-8a9b-0c1d2e3f4a5b"
+
+// An unset shell variable expands to an empty value. A command that dropped it would answer for
+// more than was asked, or ask the server for another resource.
+func TestCommandsRefuseEmptyValues(t *testing.T) {
+	const id = "11111111-2222-4333-8444-555555555555"
+	for _, args := range [][]string{
+		{"cves", "get", ""}, {"cves", "sources", ""}, {"cves", "fix-status", ""},
+		{"check", ""}, {"check", "--input="}, {"check", "--fail-on="}, {"check", "--epss-threshold="},
+		{"events", "list", "--rule="}, {"events", "list", "--cve="}, {"events", "list", "--since="}, {"events", "list", "--limit="},
+		{"watchlists", "items", "list", ""}, {"watchlists", "items", "list", id, "--type="},
+		{"watchlists", "items", "add", "", "--cve", "CVE-2024-3094"}, {"watchlists", "items", "add", id, "--cve="},
+		{"watchlists", "items", "add", id, "--package="}, {"watchlists", "items", "add", id, "--package", "npm/"},
+		{"watchlists", "items", "add", id, "--package", "/lodash"}, {"watchlists", "items", "add", id, "--cpe="},
+		{"watchlists", "items", "remove", "", id}, {"watchlists", "items", "remove", id, ""},
+		{"watchlists", "items", "replace", id, "--file="}, {"watchlists", "items", "replace", id, "--cves="},
+		{"rules", "list", "--status="}, {"rules", "validate", ""}, {"rules", "dry-run", ""}, {"rules", "dry-run", "--file="},
+		{"rules", "dry-run", id, "--lookback-days="}, {"whoami", "--url="}, {"whoami", "--output="}, {"whoami", "--max-wait="},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			srv := unusedServer(t)
+			res := runCLI(t, srv.URL, "pkg:npm/a@1\n", args...)
+			if res.code != exitUsage || res.stdout != "" || !strings.HasPrefix(res.stderr, "cvert: ") {
+				t.Errorf("exit %d, stdout %q, stderr %q; want 2 and a cvert: line", res.code, res.stdout, res.stderr)
+			}
+		})
+	}
+}

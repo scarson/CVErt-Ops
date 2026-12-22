@@ -94,7 +94,7 @@ Register the first user through the API or web UI. Then promote them to site adm
 
 ```bash
 docker compose -f docker/compose.yml --env-file .env exec postgres psql -U cvert_ops -d cvert_ops \
-  -c "UPDATE users SET is_site_admin = true WHERE email = 'admin@example.com';"
+  -c "UPDATE users SET is_site_admin = true WHERE lower(email) = lower('admin@example.com');"
 ```
 
 Once you have a site admin, they can manage all users, organizations, and system settings through the admin UI at `/admin/dashboard`.

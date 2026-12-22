@@ -357,6 +357,20 @@ describe('unsaved changes', () => {
     expect((findTestId(form.field) as HTMLInputElement).value).toBe(form.value)
   })
 
+  // The browser's history can lead from one watchlist to another.
+  it('go away with the watchlist they belong to when another one is opened', async () => {
+    const form = FORMS['a watchlist']!
+    await openForm(form)
+    await type(form.field, form.value)
+    answers['/orgs/{org_id}/watchlists/{id}'] = ok(makeWatchlist({ id: 'wl-002', name: 'Laptops' }))
+    await leave('/watchlists/wl-002')
+    expect(asks()).toBe(true)
+    await click('confirm-action')
+    await vi.waitFor(() => expect(wrapper.text()).toContain('Laptops'))
+    expect(findTestId(form.field)).toBeNull()
+    expect(closesTab()).toBe(true)
+  })
+
   it('are not asked about once the record they belong to was deleted', async () => {
     const form = FORMS['a channel']!
     await openForm(form)

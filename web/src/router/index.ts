@@ -84,6 +84,8 @@ export const routes: RouteRecordRaw[] = [
     path: '/watchlists/:id',
     name: 'watchlist-detail',
     component: () => import('@/views/WatchlistDetailView.vue'),
+    // Another watchlist gets a page of its own, with nothing left of the one before.
+    props: (route) => ({ key: route.params.id }),
     meta: { layout: 'authenticated', requiresAuth: true, requiresOrg: true, title: 'Watchlist' },
   },
   {

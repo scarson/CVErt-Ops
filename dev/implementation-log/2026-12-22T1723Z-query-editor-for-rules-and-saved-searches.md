@@ -40,6 +40,6 @@
 
 - **Frontend:** 80 test files, 1462 tests passed; lint, type-check and build clean
 - **Fake field in `vocabulary.gen.ts`:** `npm run type-check` fails in `labels.ts`, `draft.ts`, `describe.ts` and `ConditionRow.vue`; undone
-- **Against the Go parser:** 135,000 distinct generated queries (odd numbers, dates, escapes, control characters, lists, unknown and repeated members), each opened and given back. `dsl.Compile` gave the same SQL, arguments and patterns for the 71,000 that the API accepts, and the API still refused every one that it refuses. The generator is not kept
+- **Against the Go parser:** 150,000 generated queries, 135,000 of them distinct (odd numbers, dates, escapes, control characters, lists, unknown and repeated members), each opened and given back. `dsl.Compile` gave the same SQL, arguments and patterns for the 71,344 that the API accepts, and the API still refused every one that it refuses. The generator is not kept
 - **Chromium, opened queries:** 8,000 of them with one condition showed the value they hold, and the editor emitted the query it was given
 - **Chromium:** the editor alone on a scratch page with an invented API: dates and numbers typed by keyboard, tabs by arrow keys, a refused switch, and the layout at 1280, 700 and 375 px

@@ -116,6 +116,12 @@ describe('ConditionBuilder', () => {
       expect(conditions()[0]).toMatchObject({ value: '2024-01-02T03:04:05Z' })
     })
 
+    it('shows a date in the year 0, which the picker cannot hold, as text', () => {
+      mountQuery(['date_published', 'gt', '0000-01-01T00:00:00Z'])
+      expect(part(1, 'condition-value').element.type).toBe('text')
+      expect(part(1, 'condition-value').element.value).toBe('0000-01-01T00:00:00Z')
+    })
+
     it('offers the date picker once the text is cleared, and keeps focus', async () => {
       mountQuery(['date_published', 'gt', '2024-01-02T03:04:05+02:00'])
       part(1, 'condition-value').element.focus()

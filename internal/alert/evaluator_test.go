@@ -335,39 +335,6 @@ func getCursorSince(t *testing.T, db *sql.DB, feedName string) time.Time {
 	return cur.Since
 }
 
-// bulkInsertCVEs inserts count CVEs with sequential IDs using a batch INSERT for speed.
-// All CVEs get status="Analyzed", the given cvssV3 score, and unique material hashes.
-func bulkInsertCVEs(t *testing.T, db *sql.DB, prefix string, count int, cvssV3 float64) {
-	t.Helper()
-	ctx := context.Background()
-	const batchSize = 500
-	for start := 0; start < count; start += batchSize {
-		end := start + batchSize
-		if end > count {
-			end = count
-		}
-		tx, err := db.BeginTx(ctx, nil)
-		if err != nil {
-			t.Fatalf("bulkInsertCVEs begin tx: %v", err)
-		}
-		for i := start; i < end; i++ {
-			cveID := fmt.Sprintf("%s-%06d", prefix, i)
-			_, err := tx.ExecContext(ctx, `
-				INSERT INTO cves (cve_id, status, description_primary, cvss_v3_score, material_hash)
-				VALUES ($1, 'Analyzed', 'bulk test', $2, $3)
-				ON CONFLICT (cve_id) DO NOTHING
-			`, cveID, cvssV3, fmt.Sprintf("bulkhash-%s-%d", prefix, i))
-			if err != nil {
-				_ = tx.Rollback()
-				t.Fatalf("bulkInsertCVEs insert %s: %v", cveID, err)
-			}
-		}
-		if err := tx.Commit(); err != nil {
-			t.Fatalf("bulkInsertCVEs commit: %v", err)
-		}
-	}
-}
-
 // ──────────────────────────────────────────────────────────────────────────────
 // Integration tests — shared single container per test function
 // ──────────────────────────────────────────────────────────────────────────────
@@ -1359,66 +1326,86 @@ func TestEvaluatorDryRun(t *testing.T) {
 // CandidateCap fail-closed (security-critical)
 // ──────────────────────────────────────────────────────────────────────────────
 
-// TestDryRun_CandidateCapFailClosed verifies that when the candidate count exceeds
-// the 5000 candidateCap, the evaluator returns partial=true and zero matches.
+// TestDryRun_CandidateCapFailClosed verifies that a dry-run whose candidates fit the
+// candidate cap exactly reports them all, and that one candidate more returns
+// partial=true and zero matches, and counts in the operator-facing metric.
 // This is the fail-closed security behavior: regex rules must not match-all on overflow.
+// Not parallel: the metric is process-wide.
 func TestDryRun_CandidateCapFailClosed(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping candidateCap test in short mode (inserts 5100 rows)")
-	}
 	tdb := testutil.NewTestDB(t)
-	ev := newTestEvaluator(t, tdb)
+	log, logBuf := newWarnLog()
+	ev := alert.New(tdb.DB(), tdb.Store, alert.NewRuleCache(), log, 0)
+	ev.SetCandidateCap(3)
 	ctx := context.Background()
 	orgID := createTestOrg(t, tdb.DB())
 
-	// Insert 5100 CVEs that all match cvss >= 1.0 (intentionally broad rule)
-	bulkInsertCVEs(t, tdb.DB(), "CVE-CAP", 5100, 8.0)
-
-	// A broad rule that matches everything with cvss >= 1.0
+	// A broad rule that matches every ingested CVE.
 	const broadCondition = `[{"field":"cvss_v3_score","operator":"gte","value":1.0}]`
 	rule := mustRule(t, ctx, tdb.Store, orgID, "and", broadCondition, nil)
 	activateRule(t, ctx, tdb.Store, orgID, rule.ID)
 
+	dryRun := func() *alert.DryRunResult {
+		t.Helper()
+		result, err := ev.DryRun(ctx, rule.ID, orgID, alert.DryRunOptions{})
+		if err != nil {
+			t.Fatalf("DryRun: %v", err)
+		}
+		if result == nil {
+			t.Fatal("DryRun returned nil result")
+		}
+		return result
+	}
+
+	ingestScoredCVEs(t, ctx, tdb, 2025, 3, lookbackNow)
 	capHitsBefore := promtestutil.ToFloat64(metrics.AlertCandidateCapExceededTotal)
-	result, err := ev.DryRun(ctx, rule.ID, orgID, alert.DryRunOptions{})
-	if err != nil {
-		t.Fatalf("DryRun: %v", err)
+	atCap := dryRun()
+	if atCap.Partial || atCap.MatchCount != 3 || atCap.CandidatesEvaluated != 3 {
+		t.Fatalf("3 candidates under a cap of 3: %+v, want all 3 matched and not partial", *atCap)
 	}
-	if result == nil {
-		t.Fatal("DryRun returned nil result")
+	if got := promtestutil.ToFloat64(metrics.AlertCandidateCapExceededTotal) - capHitsBefore; got != 0 {
+		t.Errorf("candidate cap metric rose by %v at the cap, want 0", got)
 	}
+	if logBuf.Len() != 0 {
+		t.Errorf("at the cap the evaluator logged %q, want nothing", logBuf.String())
+	}
+
+	ingestScoredCVEs(t, ctx, tdb, 2024, 1, lookbackNow)
+	result := dryRun()
 	// PLAN.md §10.2: exceeding the cap emits an operator-facing metric.
 	if got := promtestutil.ToFloat64(metrics.AlertCandidateCapExceededTotal) - capHitsBefore; got != 1 {
 		t.Errorf("candidate cap metric rose by %v, want 1", got)
 	}
 	if !result.Partial {
-		t.Fatalf("want Partial=true when candidates exceed 5000, got false (MatchCount=%d, CandidatesEvaluated=%d)",
+		t.Fatalf("want Partial=true when candidates exceed the cap, got false (MatchCount=%d, CandidatesEvaluated=%d)",
 			result.MatchCount, result.CandidatesEvaluated)
 	}
 	// When partial=true, MatchCount should be 0 (fail-closed: no matches reported)
 	if result.MatchCount != 0 {
 		t.Fatalf("want MatchCount=0 on partial (fail-closed), got %d", result.MatchCount)
 	}
-	// CandidatesEvaluated should be candidateCap+1 (5001) to signal overflow
-	if result.CandidatesEvaluated != 5001 {
-		t.Fatalf("want CandidatesEvaluated=5001 on partial, got %d", result.CandidatesEvaluated)
+	// CandidatesEvaluated is one past the cap, to signal overflow.
+	if result.CandidatesEvaluated != 4 {
+		t.Fatalf("want CandidatesEvaluated=4 on partial, got %d", result.CandidatesEvaluated)
+	}
+	if got := logBuf.String(); strings.Count(got, "exceeded the candidate cap") != 1 || !strings.Contains(got, "cap=3") {
+		t.Errorf("log = %q, want one candidate cap warning naming cap=3", got)
 	}
 }
 
 // TestEvaluateBatch_RuleMatchingMoreThanCandidateCap verifies that a batch run evaluates
-// every changed CVE for a rule whose prefilter matches more than candidateCap of them.
-// The run advances the cursor past these CVEs, so any that are not evaluated in this run
-// are never evaluated by the batch path.
+// every changed CVE for a rule whose prefilter matches more than the candidate cap: one
+// full chunk of cap CVEs and a remainder. The run advances the cursor past these CVEs, so
+// any that are not evaluated in this run are never evaluated by the batch path. Its
+// changed CVEs fit one candidate page; TestEvaluateBatch_PaginatesMultiplePages crosses it.
 func TestEvaluateBatch_RuleMatchingMoreThanCandidateCap(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping candidateCap test in short mode (inserts 5100 rows)")
-	}
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
+	ev.SetCandidateCap(3)
 	ctx := context.Background()
 	orgID := createTestOrg(t, tdb.DB())
 
-	bulkInsertCVEs(t, tdb.DB(), "CVE-BATCHCAP", 5100, 8.0)
+	ids := ingestScoredCVEs(t, ctx, tdb, 2025, 5, lookbackNow)
 
 	const cvssCondition = `[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`
 	rule := mustRule(t, ctx, tdb.Store, orgID, "and", cvssCondition, nil)
@@ -1427,34 +1414,27 @@ func TestEvaluateBatch_RuleMatchingMoreThanCandidateCap(t *testing.T) {
 	if err := ev.EvaluateBatch(ctx); err != nil {
 		t.Fatalf("EvaluateBatch: %v", err)
 	}
-
-	if n := countAllAlertEventsForRule(t, tdb.DB(), rule.ID); n != 5100 {
-		t.Fatalf("want 5100 alert_events (one per matching changed CVE), got %d", n)
-	}
-	if s := getLatestRunStatus(t, tdb.DB(), rule.ID); s != "complete" {
-		t.Fatalf("want run status complete, got %q", s)
-	}
+	assertOneCompleteRunFiredOnceFor(t, ctx, tdb.DB(), rule.ID, ids)
 }
 
 // TestEvaluateEPSS_RuleMatchingMoreThanCandidateCap verifies that an EPSS run evaluates
-// every CVE with a new EPSS score for a rule whose prefilter matches more than
-// candidateCap of them. EPSS score changes do not trigger realtime evaluation, so the
+// every CVE with a new EPSS score for a rule whose prefilter matches more than the
+// candidate cap of them. EPSS score changes do not trigger realtime evaluation, so the
 // EPSS run is the only path that can alert on them.
 func TestEvaluateEPSS_RuleMatchingMoreThanCandidateCap(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping candidateCap test in short mode (inserts 5100 rows)")
-	}
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
+	ev.SetCandidateCap(3)
 	ctx := context.Background()
 	orgID := createTestOrg(t, tdb.DB())
 
-	bulkInsertCVEs(t, tdb.DB(), "CVE-EPSSCAP", 5100, 8.0)
-	if _, err := tdb.DB().ExecContext(ctx,
-		`UPDATE cves SET epss_score = 0.9, date_epss_updated = now() WHERE cve_id LIKE 'CVE-EPSSCAP-%'`,
-	); err != nil {
-		t.Fatalf("set EPSS scores: %v", err)
+	ids := ingestScoredCVEs(t, ctx, tdb, 2025, 5, lookbackNow)
+	scores := make(map[string]float64, len(ids))
+	for _, id := range ids {
+		scores[id] = 0.9
 	}
+	tdb.ApplyEPSSScores(t, ctx, time.Now(), scores)
 
 	const epssCondition = `[{"field":"epss_score","operator":"gte","value":0.5}]`
 	rule := mustEPSSRule(t, ctx, tdb.Store, orgID, "and", epssCondition, true)
@@ -1463,13 +1443,48 @@ func TestEvaluateEPSS_RuleMatchingMoreThanCandidateCap(t *testing.T) {
 	if err := ev.EvaluateEPSS(ctx); err != nil {
 		t.Fatalf("EvaluateEPSS: %v", err)
 	}
+	assertOneCompleteRunFiredOnceFor(t, ctx, tdb.DB(), rule.ID, ids)
+}
 
-	if n := countAllAlertEventsForRule(t, tdb.DB(), rule.ID); n != 5100 {
-		t.Fatalf("want 5100 alert_events (one per CVE with a new matching EPSS score), got %d", n)
+// assertOneCompleteRunFiredOnceFor checks that the rule has one run, complete, that
+// evaluated and matched each of ids, and exactly one alert event per ID.
+func assertOneCompleteRunFiredOnceFor(t *testing.T, ctx context.Context, db *sql.DB, ruleID uuid.UUID, ids []string) {
+	t.Helper()
+	rows, err := db.QueryContext(ctx, `SELECT cve_id FROM alert_events WHERE rule_id = $1 ORDER BY cve_id`, ruleID)
+	if err != nil {
+		t.Fatalf("read alert events: %v", err)
 	}
-	if s := getLatestRunStatus(t, tdb.DB(), rule.ID); s != "complete" {
-		t.Fatalf("want run status complete, got %q", s)
+	defer rows.Close() //nolint:errcheck
+	var fired []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatalf("scan alert event: %v", err)
+		}
+		fired = append(fired, id)
 	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate alert events: %v", err)
+	}
+	if want := slices.Sorted(slices.Values(ids)); !slices.Equal(fired, want) {
+		t.Errorf("alert events for %v, want one for each of %v", fired, want)
+	}
+	if n := countRuns(t, db, ruleID); n != 1 {
+		t.Errorf("%d rule runs, want 1", n)
+	}
+	if s := getLatestRunStatus(t, db, ruleID); s != "complete" {
+		t.Errorf("want run status complete, got %q", s)
+	}
+	if candidates, matches := latestRunCounts(t, db, ruleID); candidates != len(ids) || matches != len(ids) {
+		t.Errorf("run evaluated %d candidates and matched %d, want %d and %d", candidates, matches, len(ids), len(ids))
+	}
+}
+
+// newWarnLog returns a logger that writes warnings and errors to the returned buffer, for
+// a test that expects them.
+func newWarnLog() (*slog.Logger, *bytes.Buffer) {
+	var buf bytes.Buffer
+	return slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})), &buf
 }
 
 // ──────────────────────────────────────────────────────────────────────────────

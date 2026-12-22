@@ -84,6 +84,7 @@ type Evaluator struct {
 	now                    func() time.Time // the clock a dry-run's look-back window ends at
 	dryRunTimeoutMS        int              // statement timeout of the dry-run transaction
 	chunkSize              int              // candidates per evaluateRule call on the batch and EPSS paths
+	maxCandidates          int              // the candidate cap: a query matching more rows than this fails closed
 }
 
 // New creates an Evaluator. db must be the stdlib-wrapped pool from the same store used by rules.
@@ -99,6 +100,7 @@ func New(db *sql.DB, rules store.AlertRuleStore, cache *RuleCache, log *slog.Log
 		now:                    time.Now,
 		dryRunTimeoutMS:        dryRunStatementTimeoutMS,
 		chunkSize:              candidateCap,
+		maxCandidates:          candidateCap,
 	}
 }
 
@@ -153,7 +155,7 @@ func (e *Evaluator) EvaluateRealtime(ctx context.Context, cveID string) error {
 		if matchCount > 0 || partial || evalErr != nil {
 			status, errMsg := runStatus(partial, evalErr)
 			if run, runErr := e.rules.InsertAlertRuleRun(ctx, rule.ID, rule.OrgID, "realtime"); runErr == nil {
-				_ = e.rules.UpdateAlertRuleRun(ctx, run.ID, status, int32(candidatesEval), int32(matchCount), errMsg) //nolint:gosec // G115: bounded by candidateCap
+				_ = e.rules.UpdateAlertRuleRun(ctx, run.ID, status, int32(candidatesEval), int32(matchCount), errMsg) //nolint:gosec // G115: one candidate CVE, so both counts are at most 1
 			}
 		}
 	}
@@ -301,7 +303,7 @@ func (e *Evaluator) evaluateBatchPath(ctx context.Context, cfg batchConfig) erro
 		totalMatches += matchCount
 		status, errMsg := runStatus(partial, evalErr)
 		if run, runErr := e.rules.InsertAlertRuleRun(ctx, rule.ID, rule.OrgID, cfg.metricsLabel); runErr == nil {
-			_ = e.rules.UpdateAlertRuleRun(ctx, run.ID, status, int32(candidatesEval), int32(matchCount), errMsg) //nolint:gosec // G115: bounded by candidateCap
+			_ = e.rules.UpdateAlertRuleRun(ctx, run.ID, status, int32(candidatesEval), int32(matchCount), errMsg) //nolint:gosec // G115: summed over the run's changed CVEs; assumes fewer than 2^31 of them
 		}
 	}
 
@@ -505,7 +507,7 @@ func (e *Evaluator) dryRunCorpus(ctx context.Context, tx *sql.Tx, compiled *dsl.
 		return nil, err
 	}
 	if partial {
-		return &DryRunResult{Partial: true, CandidatesEvaluated: candidateCap + 1}, nil
+		return &DryRunResult{Partial: true, CandidatesEvaluated: e.maxCandidates + 1}, nil
 	}
 
 	matched := dsl.ApplyPostFilters(candidates, compiled.PostFilters, compiled.Logic)
@@ -728,7 +730,7 @@ func (e *Evaluator) cveExists(ctx context.Context, cveID string) (bool, error) {
 }
 
 // evaluateRuleInChunks runs evaluateRule over candidateIDs in chunks of at most
-// e.chunkSize IDs, which is candidateCap outside tests. The batch and EPSS paths advance
+// e.chunkSize IDs, which New sets to the candidate cap. The batch and EPSS paths advance
 // their cursor past every candidate once the run ends, so a rule that hit the cap on the
 // whole change set would never evaluate those CVEs. The candidate query returns at most
 // one row per candidate ID (the only join is the 1:1 cve_search_index), so no chunk can
@@ -767,7 +769,7 @@ func (e *Evaluator) evaluateRuleInChunks(
 
 // queryCandidates runs the compiled DSL query against CVEs. If candidateIDs is
 // non-nil, only those CVE IDs are considered; otherwise all CVEs are scanned.
-// Returns (candidates, partial, error). partial=true means > candidateCap
+// Returns (candidates, partial, error). partial=true means > e.maxCandidates
 // rows matched, which triggers fail-closed behavior. The query runs under
 // dsl.RuleQuerySettings, which last until tx ends. orgID and path attribute a
 // candidate-cap warning (see candidateQuerySource).
@@ -779,12 +781,12 @@ func (e *Evaluator) queryCandidates(
 	orgID uuid.UUID,
 	path string,
 ) ([]cveSummary, bool, error) {
-	query, args, err := candidateQuery(compiled, candidateIDs)
+	query, args, err := candidateSelect(compiled, candidateIDs, candidateColumns, e.maxCandidates)
 	if err != nil {
 		return nil, false, err
 	}
 	source := candidateQuerySource{ruleID: compiled.RuleID, orgID: orgID, path: path}
-	return runCandidateQuery(ctx, tx, e.log, source, query, args, func(rows *sql.Rows) (cveSummary, error) {
+	return runCandidateQuery(ctx, tx, e.log, source, e.maxCandidates, query, args, func(rows *sql.Rows) (cveSummary, error) {
 		var s cveSummary
 		err := rows.Scan(&s.CVEID, &s.MaterialHash, &s.Description)
 		return s, err
@@ -802,12 +804,12 @@ func (e *Evaluator) queryEvaluationCandidates(
 	candidateIDs []string,
 	orgID uuid.UUID,
 ) ([]matchedCVE, bool, error) {
-	query, args, err := candidateSelect(compiled, candidateIDs, evaluationColumns)
+	query, args, err := candidateSelect(compiled, candidateIDs, evaluationColumns, e.maxCandidates)
 	if err != nil {
 		return nil, false, err
 	}
 	source := candidateQuerySource{ruleID: compiled.RuleID, orgID: orgID, path: candidatePathEvaluate}
-	return runCandidateQuery(ctx, tx, e.log, source, query, args, func(rows *sql.Rows) (matchedCVE, error) {
+	return runCandidateQuery(ctx, tx, e.log, source, e.maxCandidates, query, args, func(rows *sql.Rows) (matchedCVE, error) {
 		var m matchedCVE
 		var severity sql.NullString
 		var cvssV3, cvssV4, epss sql.NullFloat64
@@ -843,7 +845,7 @@ type candidateQuerySource struct {
 
 // runCandidateQuery runs a candidate statement built by candidateSelect in tx under
 // dsl.RuleQuerySettings, which last until tx ends, and scans each row with scan.
-// Returns (candidates, partial, error). partial=true means > candidateCap rows
+// Returns (candidates, partial, error). partial=true means > maxCandidates rows
 // matched, which triggers fail-closed behavior: no candidates are returned, and a
 // warning names source.
 func runCandidateQuery[T any](
@@ -851,6 +853,7 @@ func runCandidateQuery[T any](
 	tx *sql.Tx,
 	log *slog.Logger,
 	source candidateQuerySource,
+	maxCandidates int,
 	query string,
 	args []any,
 	scan func(*sql.Rows) (T, error),
@@ -876,10 +879,10 @@ func runCandidateQuery[T any](
 	if err := rows.Err(); err != nil {
 		return nil, false, fmt.Errorf("iterate candidates: %w", err)
 	}
-	if len(candidates) > candidateCap {
+	if len(candidates) > maxCandidates {
 		metrics.AlertCandidateCapExceededTotal.Inc()
 		log.Warn("alert rule candidate query exceeded the candidate cap; the run matches nothing",
-			"rule_id", source.ruleID, "org_id", source.orgID, "path", source.path, "cap", candidateCap)
+			"rule_id", source.ruleID, "org_id", source.orgID, "path", source.path, "cap", maxCandidates)
 		return nil, true, nil
 	}
 	return candidates, false, nil
@@ -906,17 +909,11 @@ var evaluationColumns = slices.Concat(candidateColumns, []string{
 	"cves.in_cisa_kev",
 })
 
-// candidateQuery builds the statement queryCandidates runs: candidateSelect of
-// candidateColumns for candidateIDs.
-func candidateQuery(compiled *dsl.CompiledRule, candidateIDs []string) (string, []any, error) {
-	return candidateSelect(compiled, candidateIDs, candidateColumns)
-}
-
 // candidateSelect builds a candidate statement selecting columns: the rule's WHERE
 // predicate for candidateIDs, the rejected/withdrawn filter, the outer filter on
 // candidateIDs when there are any, the predicates in narrowing, and a LIMIT one past
-// candidateCap.
-func candidateSelect(compiled *dsl.CompiledRule, candidateIDs []string, columns []string, narrowing ...sq.Sqlizer) (string, []any, error) {
+// maxCandidates.
+func candidateSelect(compiled *dsl.CompiledRule, candidateIDs []string, columns []string, maxCandidates int, narrowing ...sq.Sqlizer) (string, []any, error) {
 	psql := sq.StatementBuilder.PlaceholderFormat(sq.Dollar)
 	combined := sq.And{
 		compiled.Where(candidateIDs),
@@ -935,7 +932,7 @@ func candidateSelect(compiled *dsl.CompiledRule, candidateIDs []string, columns 
 	}
 	query, args, err := sb.
 		Where(combined).
-		Limit(uint64(candidateCap + 1)). //nolint:gosec // G115: constant, not user input
+		Limit(uint64(maxCandidates + 1)). //nolint:gosec // G115: positive; New sets it from a constant, not user input
 		ToSql()
 	if err != nil {
 		return "", nil, fmt.Errorf("build candidate query: %w", err)

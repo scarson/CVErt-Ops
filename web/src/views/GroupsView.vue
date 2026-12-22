@@ -6,6 +6,7 @@ import { ref, computed } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
 import { useOrgRequests } from '@/composables/useOrgRequests'
+import { hasRole } from '@/lib/roles'
 import GroupDialog from '@/components/settings/GroupDialog.vue'
 import type { GroupEntry } from '@/components/settings/GroupDialog.vue'
 import GroupMembersDialog from '@/components/settings/GroupMembersDialog.vue'
@@ -30,13 +31,6 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Plus, Trash2, Pencil, Users, Loader2 } from 'lucide-vue-next'
 
-const ROLE_HIERARCHY: Record<string, number> = {
-  owner: 4,
-  admin: 3,
-  member: 2,
-  viewer: 1,
-}
-
 const auth = useAuthStore()
 
 const groups = ref<GroupEntry[]>([])
@@ -52,8 +46,7 @@ const deleteError = ref('')
 const membersDialogOpen = ref(false)
 const membersTarget = ref<GroupEntry | null>(null)
 
-const userRole = computed(() => auth.activeOrg?.role ?? 'viewer')
-const isAdmin = computed(() => ROLE_HIERARCHY[userRole.value]! >= ROLE_HIERARCHY['admin']!)
+const isAdmin = computed(() => hasRole(auth.activeOrg?.role, 'admin'))
 
 const { shownOrgId, startAction, startLoad } = useOrgRequests({
   load: fetchGroups,

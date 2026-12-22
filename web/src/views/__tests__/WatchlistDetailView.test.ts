@@ -8,6 +8,8 @@ import { useAuthStore } from '@/stores/auth'
 import WatchlistDetailView from '@/views/WatchlistDetailView.vue'
 import { clickTestId, findTestId, setInputValue } from '@/__tests__/dom'
 import {
+  makeOrg,
+  makeUser,
   makeWatchlist as buildWatchlist,
   makeWatchlistItem as makePackageItem,
 } from '@/__tests__/fixtures'
@@ -35,6 +37,7 @@ vi.mock('@/lib/api/client', () => ({
 }))
 
 const TEST_ORG_ID = '00000000-0000-0000-0000-000000000001'
+const ORG_B_ID = '00000000-0000-0000-0000-000000000002'
 
 function makeWatchlist(overrides: Parameters<typeof buildWatchlist>[0] = {}) {
   return buildWatchlist({ id: 'wl-123', name: 'Production Deps', item_count: 3, ...overrides })
@@ -87,6 +90,13 @@ function mockDeleteItemSuccess() {
   })
 }
 
+// Gives the user the role in both orgs.
+function setRole(role: string) {
+  useAuthStore().user = makeUser({
+    orgs: [makeOrg({ org_id: TEST_ORG_ID, role }), makeOrg({ org_id: ORG_B_ID, role })],
+  })
+}
+
 let wrapper: VueWrapper
 
 async function mountView() {
@@ -107,6 +117,7 @@ describe('WatchlistDetailView', () => {
 
     const auth = useAuthStore()
     auth.activeOrgId = TEST_ORG_ID
+    setRole('member')
   })
 
   afterEach(() => {
@@ -242,6 +253,45 @@ describe('WatchlistDetailView', () => {
 
       const backLink = wrapper.find('a[href="/watchlists"]')
       expect(backLink.exists()).toBe(true)
+    })
+  })
+
+  // The server requires the member role to change a watchlist or its items.
+  describe('role', () => {
+    const CHANGE_CONTROLS = ['edit-name-btn', 'add-item-btn-trigger', 'delete-item-btn']
+
+    it.each(['member', 'admin', 'owner'])('offers every change to a role of %s', async (role) => {
+      setRole(role)
+      mockWatchlistSuccess()
+      mockItemsSuccess([makePackageItem()])
+      await mountView()
+      await flushPromises()
+
+      expect(CHANGE_CONTROLS.filter((id) => findTestId(id) === null)).toEqual([])
+    })
+
+    it('shows a viewer the watchlist and its items without the changes', async () => {
+      setRole('viewer')
+      mockWatchlistSuccess()
+      mockItemsSuccess([makePackageItem()])
+      await mountView()
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('Production Deps')
+      expect(wrapper.text()).toContain('npm/lodash')
+      expect(CHANGE_CONTROLS.filter((id) => findTestId(id) !== null)).toEqual([])
+      expect(wrapper.find('table').text()).not.toContain('Actions')
+    })
+
+    it('does not tell a viewer to add items', async () => {
+      setRole('viewer')
+      mockWatchlistSuccess()
+      mockItemsSuccess([])
+      await mountView()
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('No items in this watchlist')
+      expect(wrapper.text()).not.toContain('Add packages')
     })
   })
 
@@ -556,7 +606,7 @@ describe('WatchlistDetailView', () => {
       await flushPromises()
 
       mockPush.mockClear()
-      auth.activeOrgId = '00000000-0000-0000-0000-000000000002'
+      auth.activeOrgId = ORG_B_ID
       await flushPromises()
 
       expect(mockPush).toHaveBeenCalledWith('/watchlists')
@@ -570,7 +620,7 @@ describe('WatchlistDetailView', () => {
       mockDELETE.mockReset()
       mockDeleteItemSuccess()
 
-      useAuthStore().activeOrgId = '00000000-0000-0000-0000-000000000002'
+      useAuthStore().activeOrgId = ORG_B_ID
       await flushPromises()
       await clickTestId('delete-item-btn')
       await flushPromises()
@@ -592,7 +642,7 @@ describe('WatchlistDetailView', () => {
       await flushPromises()
       expect(findTestId('add-item-btn')).not.toBeNull()
 
-      useAuthStore().activeOrgId = '00000000-0000-0000-0000-000000000002'
+      useAuthStore().activeOrgId = ORG_B_ID
       await flushPromises()
 
       expect(findTestId('add-item-btn')).toBeNull()

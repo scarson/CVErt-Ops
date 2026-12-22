@@ -2,10 +2,12 @@
 <!-- ABOUTME: Fetches via typed API client; supports empty, loading, and error states. -->
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
 import { RouterLink } from 'vue-router'
+import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
 import { useOrgRequests } from '@/composables/useOrgRequests'
+import { hasRole } from '@/lib/roles'
 import CreateWatchlistDialog from '@/components/watchlist/CreateWatchlistDialog.vue'
 import type { WatchlistEntry } from '@/components/watchlist/CreateWatchlistDialog.vue'
 import { Button } from '@/components/ui/button'
@@ -29,6 +31,8 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Plus, Trash2, FileText, Loader2 } from 'lucide-vue-next'
 
+const auth = useAuthStore()
+
 const watchlists = ref<WatchlistEntry[]>([])
 const loading = ref(true)
 const loadingMore = ref(false)
@@ -40,6 +44,8 @@ const deleteTarget = ref<WatchlistEntry | null>(null)
 const deleteDialogOpen = ref(false)
 const deleting = ref(false)
 const deleteError = ref('')
+
+const canEdit = computed(() => hasRole(auth.activeOrg?.role, 'member'))
 
 const { shownOrgId, startAction, startLoad } = useOrgRequests({
   load: () => fetchWatchlists(),
@@ -170,6 +176,7 @@ function truncate(text: string | undefined, max: number): string {
         </p>
       </div>
       <Button
+        v-if="canEdit"
         data-testid="new-watchlist-btn"
         @click="createDialogOpen = true"
       >
@@ -196,7 +203,11 @@ function truncate(text: string | undefined, max: number): string {
           <FileText class="mb-4 size-12 text-muted-foreground" aria-hidden="true" />
           <h2 class="text-lg font-semibold">No watchlists yet</h2>
           <p class="mt-1 text-sm text-muted-foreground">
-            Create your first watchlist to start tracking vulnerabilities
+            {{
+              canEdit
+                ? 'Create your first watchlist to start tracking vulnerabilities'
+                : 'A member of this organization can create one'
+            }}
           </p>
         </CardContent>
       </Card>
@@ -209,7 +220,7 @@ function truncate(text: string | undefined, max: number): string {
           <TableHead>Description</TableHead>
           <TableHead class="w-24 text-right">Items</TableHead>
           <TableHead class="w-40">Last Updated</TableHead>
-          <TableHead class="w-16">
+          <TableHead v-if="canEdit" class="w-16">
             <span class="sr-only">Actions</span>
           </TableHead>
         </TableRow>
@@ -231,7 +242,7 @@ function truncate(text: string | undefined, max: number): string {
           <TableCell class="text-muted-foreground">
             {{ formatRelativeTime(wl.updated_at) }}
           </TableCell>
-          <TableCell>
+          <TableCell v-if="canEdit">
             <Button
               variant="ghost"
               size="sm"

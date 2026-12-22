@@ -7,7 +7,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import WatchlistListView from '@/views/WatchlistListView.vue'
 import { bodyText, clickTestId, findTestId, setInputValue } from '@/__tests__/dom'
-import { makeWatchlist, ok, problem } from '@/__tests__/fixtures'
+import { makeOrg, makeUser, makeWatchlist, ok, problem } from '@/__tests__/fixtures'
 import { holdOrgRequests } from '@/__tests__/requests'
 
 const mockPush = vi.fn<(...args: unknown[]) => unknown>()
@@ -56,6 +56,13 @@ function mockDeleteSuccess() {
   })
 }
 
+// Gives the user the role in both orgs.
+function setRole(role: string) {
+  useAuthStore().user = makeUser({
+    orgs: [makeOrg({ org_id: TEST_ORG_ID, role }), makeOrg({ org_id: ORG_B_ID, role })],
+  })
+}
+
 let wrapper: VueWrapper
 
 async function mountView() {
@@ -80,6 +87,7 @@ describe('WatchlistListView', () => {
 
     const auth = useAuthStore()
     auth.activeOrgId = TEST_ORG_ID
+    setRole('member')
   })
 
   afterEach(() => {
@@ -174,6 +182,41 @@ describe('WatchlistListView', () => {
       await flushPromises()
 
       expect(wrapper.text()).toContain('Failed to load watchlists')
+    })
+  })
+
+  // The server requires the member role to create or delete a watchlist.
+  describe('role', () => {
+    it.each(['member', 'admin', 'owner'])('offers create and delete to a role of %s', async (role) => {
+      setRole(role)
+      mockListSuccess()
+      await mountView()
+      await flushPromises()
+
+      expect(findTestId('new-watchlist-btn')).not.toBeNull()
+      expect(findTestId('delete-watchlist-btn')).not.toBeNull()
+    })
+
+    it('shows a viewer the watchlists without create and delete', async () => {
+      setRole('viewer')
+      mockListSuccess([makeWatchlist({ name: 'Prod Deps' })])
+      await mountView()
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('Prod Deps')
+      expect(findTestId('new-watchlist-btn')).toBeNull()
+      expect(findTestId('delete-watchlist-btn')).toBeNull()
+      expect(wrapper.find('table').text()).not.toContain('Actions')
+    })
+
+    it('does not tell a viewer to create a watchlist', async () => {
+      setRole('viewer')
+      mockListSuccess([])
+      await mountView()
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('No watchlists yet')
+      expect(wrapper.text()).not.toContain('Create your first watchlist')
     })
   })
 

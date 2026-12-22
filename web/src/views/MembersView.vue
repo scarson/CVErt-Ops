@@ -6,6 +6,7 @@ import { ref, computed } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
 import { useOrgRequests, type OrgRequest } from '@/composables/useOrgRequests'
+import { hasRole, rolesAssignableBy } from '@/lib/roles'
 import InviteMemberDialog from '@/components/settings/InviteMemberDialog.vue'
 import type { InvitationEntry } from '@/components/settings/InviteMemberDialog.vue'
 import { Button } from '@/components/ui/button'
@@ -44,15 +45,6 @@ interface MemberEntry {
   joined_at: string
 }
 
-const ROLE_HIERARCHY: Record<string, number> = {
-  owner: 4,
-  admin: 3,
-  member: 2,
-  viewer: 1,
-}
-
-const ASSIGNABLE_ROLES = ['admin', 'member', 'viewer'] as const
-
 const auth = useAuthStore()
 
 const members = ref<MemberEntry[]>([])
@@ -68,12 +60,7 @@ const roleChangeError = ref('')
 const cancelError = ref('')
 
 const userRole = computed(() => auth.activeOrg?.role ?? 'viewer')
-const isAdmin = computed(() => ROLE_HIERARCHY[userRole.value]! >= ROLE_HIERARCHY['admin']!)
-
-function rolesAssignableBy(callerRole: string): string[] {
-  const callerLevel = ROLE_HIERARCHY[callerRole] ?? 0
-  return ASSIGNABLE_ROLES.filter((r) => ROLE_HIERARCHY[r]! <= callerLevel)
-}
+const isAdmin = computed(() => hasRole(userRole.value, 'admin'))
 
 function canChangeRole(member: MemberEntry): boolean {
   return isAdmin.value && member.role !== 'owner'

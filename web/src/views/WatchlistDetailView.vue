@@ -2,10 +2,11 @@
 <!-- ABOUTME: Supports adding/removing items and editing watchlist name/description inline. -->
 
 <script setup lang="ts">
-import { ref, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter, RouterLink } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
+import { hasRole } from '@/lib/roles'
 import type { WatchlistEntry } from '@/components/watchlist/CreateWatchlistDialog.vue'
 import AddItemDialog from '@/components/watchlist/AddItemDialog.vue'
 import type { WatchlistItemEntry } from '@/components/watchlist/AddItemDialog.vue'
@@ -39,6 +40,7 @@ const router = useRouter()
 const auth = useAuthStore()
 // A switch to another org leaves this page, so every request is for the org it opened in.
 const orgId = auth.activeOrgId!
+const canEdit = computed(() => hasRole(auth.activeOrg?.role, 'member'))
 
 const watchlist = ref<WatchlistEntry | null>(null)
 const items = ref<WatchlistItemEntry[]>([])
@@ -281,6 +283,7 @@ watch(
             {{ watchlist.name }}
           </h1>
           <Button
+            v-if="canEdit"
             variant="ghost"
             size="sm"
             aria-label="Edit watchlist name"
@@ -349,6 +352,7 @@ watch(
       <div class="flex items-center justify-between">
         <h2 class="text-lg font-medium">Items</h2>
         <Button
+          v-if="canEdit"
           data-testid="add-item-btn-trigger"
           size="sm"
           @click="addDialogOpen = true"
@@ -366,7 +370,7 @@ watch(
         <CardContent class="flex flex-col items-center text-center">
           <Package class="text-muted-foreground mb-4 size-10" aria-hidden="true" />
           <p class="font-medium">No items in this watchlist</p>
-          <p class="text-muted-foreground mt-1 text-sm">
+          <p v-if="canEdit" class="text-muted-foreground mt-1 text-sm">
             Add packages or CPE patterns to monitor
           </p>
         </CardContent>
@@ -379,7 +383,7 @@ watch(
             <TableHead class="w-24">Type</TableHead>
             <TableHead>Identifier</TableHead>
             <TableHead class="w-36">Added</TableHead>
-            <TableHead class="w-16">
+            <TableHead v-if="canEdit" class="w-16">
               <span class="sr-only">Actions</span>
             </TableHead>
           </TableRow>
@@ -403,7 +407,7 @@ watch(
             <TableCell class="text-muted-foreground text-sm">
               {{ formatDate(item.created_at) }}
             </TableCell>
-            <TableCell>
+            <TableCell v-if="canEdit">
               <Button
                 variant="ghost"
                 size="sm"

@@ -10,7 +10,7 @@
 |---|---|---|
 | Store | `internal/store/scim_users.go`, `queries/scim_users.sql` | `LinkSCIMUser`, `CreateSCIMUser`, `UpdateSCIMUser`, each one transaction |
 | SCIM users | `internal/api/scim_users.go` | Create, PUT and PATCH call those methods; PUT and both PATCH shapes share `applySCIMUserUpdate` |
-| SCIM groups | `internal/api/scim_groups_handler.go` | PATCH operations are all parsed before any is applied; `remove` of `members` without a value removes everyone; `add` or `replace` sets `displayName` or `externalId` (`PatchSCIMGroup`) |
+| SCIM groups | `internal/api/scim_groups_handler.go` | PATCH operations are all parsed before any is applied; `remove` of `members` without a value removes everyone, `replace` of `members` leaves those listed; `add` or `replace` sets `displayName` or `externalId` (`PatchSCIMGroup`); without a path the value object names the attributes |
 | Invitations | `internal/store/org.go` | `AcceptOrgInvitation` re-reads the invitation `FOR UPDATE` |
 
 ## Key implementation decisions
@@ -27,12 +27,17 @@
 - A body that cannot be decoded, an attribute named twice and an unreadable `active` stay 400 with `active: false` present: they leave open what was asked.
 - A create with `active: false` ends with a deactivated membership whether it finds the member or creates them. The membership exists, so a later `active: true` through PUT, PATCH or POST activates it.
 - A group PATCH sets the group's attributes once, before its member operations, so a 409 leaves the group and its members unchanged. An attribute the PATCH does not name keeps its value; a PUT without `externalId` clears it.
+- A group `replace` of `members` with null or no value gets 400. Okta's documentation shows a group rename as a `replace` without a path whose value holds `id` and `displayName`, and a full membership push as a `replace` of path `members`; Entra ID's shows a path in every group operation.
+- A deactivation locks the memberships of the org's active owners, in user ID order, before it counts them.
+- A value PostgreSQL cannot store (SQLSTATE 22021 or 54000) is a refusal of that attribute; any other database error stays a 500 and applies nothing.
 - An account disabled by a site admin counts as not wholly managed. The disable is an UPDATE of the account row, so the same lock orders it against a SCIM change.
 - An `oidc:` identity of the org's own SSO connection counts as another identity. An exception for it would change nothing: linking one needs a signed-in user, who therefore has a password or another provider's identity, and nothing removes either.
 
 ## Gotchas discovered
 
 - The body's `active` is read as `scimBool`, so PUT and POST accept "True" and "False" as PATCH does.
+- `json.Unmarshal` reads null into a bool or string without an error, so `parseSCIMBool` decodes into pointers: null in a PATCH would otherwise deactivate the member.
+- A nil map in `audit.Entry.NewState` is stored as JSON `null`; only a nil interface leaves the column NULL.
 - `UpdatePasswordHash` takes the user's `token_version`; an account SCIM creates starts at 1.
 
 - `"value": null` on a member removal stays a no-op, which `TestSCIMPatchGroup_MemberValueAccepted` pins (JSON v2 migration plan, Task 2.2). An absent value is the remove-all of RFC 7644 §3.5.2.2. The two are told apart by `len(op.Value) == 0`.

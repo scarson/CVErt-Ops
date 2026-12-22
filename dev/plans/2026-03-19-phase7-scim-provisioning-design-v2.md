@@ -27,7 +27,7 @@ Accounts (`users`, `user_identities`) are global; an org owns only its membershi
 1. **No join without consent.** A create that matches an existing account, by `externalId` or by email, which is not a member of the org gets 409 `uniqueness` and a failed audit entry (`reason: account_not_a_member`, with the `userName` and `externalId` of the request and not the account's ID). It creates no membership and no identity link. The account's holder joins through an invitation; a later create then links the member.
 2. **Email and display name belong to the account.** SCIM changes them only while the account is *wholly managed* by the configuration: no password, no identity of another provider, no membership of another org (deactivated ones and those of deleted orgs count), not a site admin, not disabled by a site admin (`users.disabled_at`). Otherwise a request that changes one of them gets 400 `mutability` and changes nothing at all (but see rule 4), and a request that repeats the current values succeeds. The check and the write are one transaction that holds the account row `FOR UPDATE`, which makes a concurrent join, identity link, password change or disable wait, or waits for it.
 3. **One `externalId` per user and configuration.** A change replaces the link. An ID linked to another user gets 409. A create whose `externalId` is linked to an account with another email gets 409: the ID has been given to another person.
-4. **A deactivation is always applied.** A PUT or PATCH that leaves `active` false deactivates the member whatever else it holds. A refused email and display name, a refused `externalId`, a PATCH operation that is not valid and a missing `userName` in a PUT are left out, and the answer is 200 with the stored user, so that a disagreement about a name never leaves a person with access. The sole owner and exempt members stay protected (§3.3). A body that cannot be decoded, an attribute named twice and an unreadable `active` get 400, because they leave open what was asked.
+4. **A deactivation is always applied.** A PUT or PATCH that leaves `active` false deactivates the member whatever else it holds. A refused email and display name, a refused `externalId`, a value that PostgreSQL cannot store (a NUL character, or a length its indexes do not take; 400 `invalidValue` in another request), a PATCH operation that is not valid and a missing `userName` in a PUT are left out, and the answer is 200 with the stored user, so that a disagreement about a name never leaves a person with access. The sole owner and exempt members stay protected (§3.3). A body that cannot be decoded, an attribute named twice and an unreadable `active` (null in a PATCH included) get 400, because they leave open what was asked.
 5. **Emails compare without regard to letter case.** The stored case is kept as received (§4.5).
 
 ---
@@ -43,7 +43,7 @@ Accounts (`users`, `user_identities`) are global; an org owns only its membershi
 | Group mapping | Separate `scim_groups` table with optional role mapping (`mapped_role`) and notification group mapping (`mapped_group_id`). IdP group structure preserved independently. |
 | Role mapping model | Apply-on-write: role updated on `org_members.role` when SCIM group membership or role mapping changes. Not periodically re-evaluated. |
 | Default SCIM role | `viewer` (least privilege). Configurable per org on `scim_configs.default_role`. |
-| Owner protection | SCIM cannot set role to `owner`. Cannot deactivate sole active owner (returns SCIM 400 error). |
+| Owner protection | SCIM cannot set role to `owner`. Cannot deactivate sole active owner (returns SCIM 400 error). A deactivation locks the memberships of the org's active owners before it counts them, so two at the same time cannot leave the org without one. |
 | SCIM exemption | `org_members.scim_exempt` flag. Exempt users' state is not modified by SCIM. Operations return success silently (prevents IdP retry storms). For break-glass accounts. |
 | Notification group sync | Included. `group_members.scim_managed` flag tracks source. SCIM removal only affects SCIM-managed memberships. |
 | User identity matching | `externalId` is the durable key (via `user_identities`). Email is a one-time initial matching heuristic only, for members of the org. |
@@ -460,14 +460,23 @@ Index-based pagination.
    op: "remove", path: "members", no value
      → removes every member, as above (RFC 7644 §3.5.2.2)
 
-   Any other shape → 400 (invalidPath, or noTarget for a remove
-   without a path), before any operation of the request is applied
+   op: "replace", path: "members", value: [{value: "user-uuid"}, ...]
+     → adds and removes members so that the group has exactly those listed
+       (RFC 7644 §3.5.2.3; Okta's full membership push). [] removes every member;
+       null or no value → 400 invalidValue, because neither says so
 
    op: "add" or "replace", path: "displayName" or "externalId", value: a non-empty string
      → UPDATE that column of scim_groups; the other keeps its value. An add to a
        single-valued attribute replaces it (RFC 7644 §3.5.2.1). Applied before the member
        operations; the last operation on an attribute wins. Another group of the org has
        the value → 409 uniqueness, nothing changed
+
+   op: "add" or "replace", no path, value: {"displayName": ..., "externalId": ..., "members": [...]}
+     → each attribute as if it were the path (RFC 7644 §3.5.2.1, §3.5.2.3). Others are
+       ignored: Okta renames a group with {"id": ..., "displayName": ...}
+
+   Any other shape → 400 (invalidPath, invalidValue, or noTarget for a remove
+   without a path), before any operation of the request is applied
 
 4. Return updated SCIM Group (200)
 ```

@@ -1,0 +1,375 @@
+// ABOUTME: Store methods for SCIM user provisioning: link, create and update, each in one transaction.
+// ABOUTME: Holds the rules on which accounts and account fields an org's SCIM configuration may change.
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+
+	"github.com/google/uuid"
+
+	generated "github.com/scarson/cvert-ops/internal/store/generated"
+)
+
+// Accounts (users, user_identities) are global and an org owns only its
+// memberships. A SCIM configuration therefore cannot add an existing account to
+// its org, and changes an account's email or display name only while the account
+// is wholly its own (IsAccountManagedBySCIM).
+//
+// A SCIM user transaction locks the org_members row, then the users row, then
+// writes user_identities. This follows the order in scim_roles.go, where inserts
+// into group tables take a foreign key lock on the users row after the
+// org_members row.
+
+var (
+	// ErrSCIMAccountNotMember is returned when the account a SCIM create names
+	// exists and is not a member of the org.
+	ErrSCIMAccountNotMember = errors.New("account is not a member of the organization")
+	// ErrSCIMAccountNotManaged is returned for a change of the email or display
+	// name of an account the SCIM configuration does not wholly manage.
+	ErrSCIMAccountNotManaged = errors.New("account is not managed by the SCIM configuration")
+	// ErrSCIMExternalIDTaken is returned when the externalId is linked to another user.
+	ErrSCIMExternalIDTaken = errors.New("externalId is linked to another user")
+	// ErrSCIMUserNameTaken is returned when the userName is another account's
+	// email, or that of a member linked under another externalId.
+	ErrSCIMUserNameTaken = errors.New("userName is taken")
+	// ErrSCIMSoleOwner is returned for a deactivation of the org's only active owner.
+	ErrSCIMSoleOwner = errors.New("member is the sole active owner")
+)
+
+// SCIMUserResult is a member's state after a SCIM user operation, with the
+// membership changes the operation made.
+type SCIMUserResult struct {
+	Member      generated.GetOrgMemberFullRow
+	ExternalID  string // empty if the configuration has no link to the user
+	Reactivated bool
+	Deactivated bool
+}
+
+// SCIMUserUpdate holds the attributes a SCIM request sets. A nil field is left as it is.
+type SCIMUserUpdate struct {
+	UserName    *string
+	DisplayName *string
+	// ResetDisplayName sets the display name to the account's email. On an account
+	// the configuration does not manage it leaves the display name as it is.
+	ResetDisplayName bool
+	ExternalID       *string
+	Active           *bool
+}
+
+// LinkSCIMUser finds the member a SCIM create names, by externalId and otherwise
+// by email, links the externalId to them, and reactivates a deactivated
+// membership unless the member is SCIM-exempt. It returns (nil, nil) if no
+// account has the externalId or the email. It changes nothing when it returns an
+// error: ErrSCIMAccountNotMember, ErrSCIMExternalIDTaken if the account linked to
+// the externalId has another email, or ErrSCIMUserNameTaken if the member is
+// linked under another externalId.
+func (s *Store) LinkSCIMUser(ctx context.Context, orgID uuid.UUID, provider, externalID, userName string) (*SCIMUserResult, error) {
+	var result *SCIMUserResult
+	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		linked := true
+		var userID uuid.UUID
+		account, err := q.GetAccountBySCIMIdentity(ctx, generated.GetAccountBySCIMIdentityParams{
+			UserName:   userName,
+			Provider:   provider,
+			ExternalID: externalID,
+		})
+		switch {
+		case err == nil:
+			if !account.UserNameMatches {
+				return ErrSCIMExternalIDTaken
+			}
+			userID = account.ID
+		case errors.Is(err, sql.ErrNoRows):
+			linked = false
+			userID, err = q.FindAccountForSCIMUserName(ctx, generated.FindAccountForSCIMUserNameParams{
+				OrgID:    orgID,
+				UserName: userName,
+			})
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("find account by userName: %w", err)
+			}
+		default:
+			return fmt.Errorf("find account by externalId: %w", err)
+		}
+
+		member, err := q.LockMembershipForSCIMUser(ctx, generated.LockMembershipForSCIMUserParams{
+			OrgID:  orgID,
+			UserID: userID,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrSCIMAccountNotMember
+		}
+		if err != nil {
+			return fmt.Errorf("lock membership: %w", err)
+		}
+
+		if !linked {
+			current, err := scimExternalID(ctx, q, provider, userID)
+			if err != nil {
+				return err
+			}
+			if current != "" && current != externalID {
+				return ErrSCIMUserNameTaken
+			}
+			if err := setSCIMExternalID(ctx, q, provider, userID, externalID, userName); err != nil {
+				return err
+			}
+		}
+
+		change := SCIMUserResult{}
+		if member.DeactivatedAt.Valid && !member.ScimExempt {
+			if err := q.ReactivateOrgMember(ctx, generated.ReactivateOrgMemberParams{OrgID: orgID, UserID: userID}); err != nil {
+				return fmt.Errorf("reactivate member: %w", err)
+			}
+			change.Reactivated = true
+		}
+		if err := readSCIMUser(ctx, q, orgID, provider, userID, &change); err != nil {
+			return err
+		}
+		result = &change
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("link scim user: %w", err)
+	}
+	return result, nil
+}
+
+// CreateSCIMUser creates an account with no password, its link to the externalId
+// and its membership of the org, in one transaction: an account left without its
+// membership could not be provisioned again (ErrSCIMAccountNotMember). It returns
+// ErrSCIMUserNameTaken if the email exists in any letter case, or
+// ErrSCIMExternalIDTaken.
+func (s *Store) CreateSCIMUser(ctx context.Context, orgID uuid.UUID, provider, externalID, userName, displayName, role string) (*SCIMUserResult, error) {
+	var result SCIMUserResult
+	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		taken, err := q.IsUserNameTakenByOther(ctx, generated.IsUserNameTakenByOtherParams{UserName: userName, ID: uuid.Nil})
+		if err != nil {
+			return fmt.Errorf("check userName: %w", err)
+		}
+		if taken {
+			return ErrSCIMUserNameTaken
+		}
+		user, err := q.CreateUser(ctx, generated.CreateUserParams{Email: userName, DisplayName: displayName}) //nolint:exhaustruct // no password
+		if IsUniqueViolation(err) {
+			return ErrSCIMUserNameTaken
+		}
+		if err != nil {
+			return fmt.Errorf("create account: %w", err)
+		}
+		if err := setSCIMExternalID(ctx, q, provider, user.ID, externalID, userName); err != nil {
+			return err
+		}
+		if err := q.CreateOrgMember(ctx, generated.CreateOrgMemberParams{OrgID: orgID, UserID: user.ID, Role: role}); err != nil {
+			return fmt.Errorf("create membership: %w", err)
+		}
+		return readSCIMUser(ctx, q, orgID, provider, user.ID, &result)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create scim user: %w", err)
+	}
+	return &result, nil
+}
+
+// UpdateSCIMUser applies update to a member of the org, in one transaction. It
+// returns (nil, nil) if the user is not a member. A SCIM-exempt member is
+// returned unchanged. It changes nothing when it returns an error:
+// ErrSCIMAccountNotManaged, ErrSCIMUserNameTaken, ErrSCIMExternalIDTaken or
+// ErrSCIMSoleOwner.
+// Uses withBypassTx: whether the account is managed depends on memberships of
+// other orgs, which RLS hides from this org. Every statement but that check names
+// orgID or the member's own rows.
+func (s *Store) UpdateSCIMUser(ctx context.Context, orgID uuid.UUID, provider string, userID uuid.UUID, update SCIMUserUpdate) (*SCIMUserResult, error) {
+	var result *SCIMUserResult
+	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
+		member, err := q.LockMembershipForSCIMUser(ctx, generated.LockMembershipForSCIMUserParams{
+			OrgID:  orgID,
+			UserID: userID,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("lock membership: %w", err)
+		}
+		change := SCIMUserResult{}
+		if !member.ScimExempt {
+			if err := updateSCIMProfile(ctx, q, orgID, provider, userID, update); err != nil {
+				return err
+			}
+			if update.ExternalID != nil {
+				account, err := q.GetUserByID(ctx, userID)
+				if err != nil {
+					return fmt.Errorf("read account: %w", err)
+				}
+				if err := setSCIMExternalID(ctx, q, provider, userID, *update.ExternalID, account.Email); err != nil {
+					return err
+				}
+			}
+			if update.Active != nil {
+				if err := setSCIMActive(ctx, q, orgID, userID, member, *update.Active, &change); err != nil {
+					return err
+				}
+			}
+		}
+		if err := readSCIMUser(ctx, q, orgID, provider, userID, &change); err != nil {
+			return err
+		}
+		result = &change
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("update scim user: %w", err)
+	}
+	return result, nil
+}
+
+// updateSCIMProfile sets the account's email and display name. Values equal to
+// the current ones, an email in another letter case included, are no change: they
+// are accepted for any account. A change needs an account the configuration
+// manages, read while the account row is locked.
+func updateSCIMProfile(ctx context.Context, q *generated.Queries, orgID uuid.UUID, provider string, userID uuid.UUID, update SCIMUserUpdate) error {
+	if update.UserName == nil && update.DisplayName == nil && !update.ResetDisplayName {
+		return nil
+	}
+	userName := ""
+	if update.UserName != nil {
+		userName = *update.UserName
+	}
+	account, err := q.LockAccountForSCIMUser(ctx, generated.LockAccountForSCIMUserParams{UserName: userName, ID: userID})
+	if err != nil {
+		return fmt.Errorf("lock account: %w", err)
+	}
+	managed, err := q.IsAccountManagedBySCIM(ctx, generated.IsAccountManagedBySCIMParams{
+		Provider: provider,
+		OrgID:    orgID,
+		ID:       userID,
+	})
+	if err != nil {
+		return fmt.Errorf("check account ownership: %w", err)
+	}
+	if !managed {
+		if (update.UserName != nil && !account.UserNameMatches) ||
+			(update.DisplayName != nil && *update.DisplayName != account.DisplayName) {
+			return ErrSCIMAccountNotManaged
+		}
+		return nil
+	}
+
+	email, displayName := account.Email, account.DisplayName
+	if update.UserName != nil {
+		email = *update.UserName
+	}
+	switch {
+	case update.DisplayName != nil:
+		displayName = *update.DisplayName
+	case update.ResetDisplayName:
+		displayName = email
+	}
+	if email == account.Email && displayName == account.DisplayName {
+		return nil
+	}
+	if email != account.Email {
+		taken, err := q.IsUserNameTakenByOther(ctx, generated.IsUserNameTakenByOtherParams{UserName: email, ID: userID})
+		if err != nil {
+			return fmt.Errorf("check userName: %w", err)
+		}
+		if taken {
+			return ErrSCIMUserNameTaken
+		}
+	}
+	err = q.UpdateUserProfile(ctx, generated.UpdateUserProfileParams{ID: userID, Email: email, DisplayName: displayName})
+	if IsUniqueViolation(err) {
+		return ErrSCIMUserNameTaken
+	}
+	if err != nil {
+		return fmt.Errorf("update account: %w", err)
+	}
+	return nil
+}
+
+// setSCIMExternalID makes externalID the provider's only link to the user.
+func setSCIMExternalID(ctx context.Context, q *generated.Queries, provider string, userID uuid.UUID, externalID, email string) error {
+	_, err := q.LinkSCIMIdentity(ctx, generated.LinkSCIMIdentityParams{
+		UserID:     userID,
+		Provider:   provider,
+		ExternalID: externalID,
+		Email:      email,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrSCIMExternalIDTaken
+	}
+	if err != nil {
+		return fmt.Errorf("link externalId: %w", err)
+	}
+	if err := q.UnlinkOtherSCIMIdentities(ctx, generated.UnlinkOtherSCIMIdentitiesParams{
+		UserID:     userID,
+		Provider:   provider,
+		ExternalID: externalID,
+	}); err != nil {
+		return fmt.Errorf("unlink other externalIds: %w", err)
+	}
+	return nil
+}
+
+// setSCIMActive activates or deactivates the membership, whose row the
+// transaction holds, and records the change. The org's sole active owner is not
+// deactivated.
+func setSCIMActive(ctx context.Context, q *generated.Queries, orgID, userID uuid.UUID, member generated.LockMembershipForSCIMUserRow, active bool, change *SCIMUserResult) error {
+	if active == !member.DeactivatedAt.Valid {
+		return nil
+	}
+	if active {
+		if err := q.ReactivateOrgMember(ctx, generated.ReactivateOrgMemberParams{OrgID: orgID, UserID: userID}); err != nil {
+			return fmt.Errorf("reactivate member: %w", err)
+		}
+		change.Reactivated = true
+		return nil
+	}
+	if member.Role == "owner" {
+		owners, err := q.CountActiveOrgOwners(ctx, orgID)
+		if err != nil {
+			return fmt.Errorf("count owners: %w", err)
+		}
+		if owners <= 1 {
+			return ErrSCIMSoleOwner
+		}
+	}
+	if err := q.DeactivateOrgMember(ctx, generated.DeactivateOrgMemberParams{OrgID: orgID, UserID: userID}); err != nil {
+		return fmt.Errorf("deactivate member: %w", err)
+	}
+	change.Deactivated = true
+	return nil
+}
+
+// readSCIMUser reads the member's state and externalId into result.
+func readSCIMUser(ctx context.Context, q *generated.Queries, orgID uuid.UUID, provider string, userID uuid.UUID, result *SCIMUserResult) error {
+	member, err := q.GetOrgMemberFull(ctx, generated.GetOrgMemberFullParams{OrgID: orgID, UserID: userID})
+	if err != nil {
+		return fmt.Errorf("read member: %w", err)
+	}
+	result.Member = member
+	result.ExternalID, err = scimExternalID(ctx, q, provider, userID)
+	return err
+}
+
+// scimExternalID returns the externalId the provider links to the user, or "" if none.
+func scimExternalID(ctx context.Context, q *generated.Queries, provider string, userID uuid.UUID) (string, error) {
+	identity, err := q.GetIdentityByProviderAndUser(ctx, generated.GetIdentityByProviderAndUserParams{
+		Provider: provider,
+		UserID:   userID,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read externalId: %w", err)
+	}
+	return identity.ProviderUserID, nil
+}

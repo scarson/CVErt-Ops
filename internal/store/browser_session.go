@@ -130,13 +130,13 @@ type RefreshParams struct {
 // NO KEY UPDATE (token_version, disabled_at, password changes) does not conflict
 // with it. FOR UPDATE on users comes only from an UPDATE of email, which
 // users_email_uq makes a key column (UpdateUserEmail, UpdateUserProfile), and
-// would come from a DELETE, which no application query issues. Each of those
-// UPDATEs runs alone in its transaction and takes no session or token lock
-// afterwards, so although it can wait (for example on the unique index check),
-// no transaction waits on it while holding a lock it needs: it can delay a
-// session-locked writer but cannot close a cycle with it. A transaction
+// from LockAccountForSCIMUser (UpdateSCIMUser), and would come from a DELETE,
+// which no application query issues. None of those transactions takes a session
+// or token lock, so although one can wait (for example on the unique index
+// check), no transaction waits on it while holding a lock it needs: it can delay
+// a session-locked writer but cannot close a cycle with it. A transaction
 // re-acquiring a lock it already holds does not wait, so the second FOR KEY
-// SHARE on the same users row never queues behind such an UPDATE.
+// SHARE on the same users row never queues behind it.
 //
 // The token is re-read after the
 // session lock, which relies on READ COMMITTED (withBypassTx's default): each

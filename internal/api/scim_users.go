@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/audit"
 	"github.com/scarson/cvert-ops/internal/secure"
+	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/tier"
 )
 
@@ -31,9 +33,9 @@ type scimUserRequest struct {
 
 // namesAttributeTwice reports whether two keys of a pathless PATCH value name
 // the same attribute: whether their strings.ToLower forms are equal. It must
-// normalise keys exactly as scimPatchUser's pathless switch does
-// (strings.ToLower), so that no two keys can reach the same case of that
-// switch. The keys go into a set, so the cost is linear in the number of keys.
+// normalise keys exactly as setSCIMUserAttribute does (strings.ToLower), so that
+// no two keys can reach the same case of its switch. The keys go into a set, so
+// the cost is linear in the number of keys.
 func namesAttributeTwice(m map[string]json.RawMessage) bool {
 	seen := make(map[string]struct{}, len(m))
 	for k := range m {
@@ -125,212 +127,48 @@ func (srv *Server) scimCreateUser(w http.ResponseWriter, r *http.Request) {
 		slog.String("user_name", req.UserName),
 	)
 
-	// Step 1: Check user_identities for existing SCIM link.
-	existingUser, err := srv.store.GetUserByProviderID(ctx, provider, req.ExternalID)
+	result, err := srv.store.LinkSCIMUser(ctx, orgID, provider, req.ExternalID, req.UserName)
+	if errors.Is(err, store.ErrSCIMAccountNotMember) {
+		// The entry holds what the request named, not the account's ID: the
+		// account does not belong to this org.
+		meta := scimAuditMeta(scimConfigID)
+		meta["reason"] = "account_not_a_member"
+		meta["external_id"] = req.ExternalID
+		srv.scimAuditLog(r, orgID, scimConfigID, audit.Entry{
+			OrgID:      orgID,
+			Action:     "create",
+			EntityType: "member",
+			EntityName: req.UserName,
+			Success:    false,
+			Metadata:   meta,
+		})
+	}
 	if err != nil {
-		slog.ErrorContext(ctx, "scim create: lookup by provider id", "error", err)
-		writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
+		srv.writeSCIMUserError(w, r, orgID, err)
 		return
 	}
-
-	if existingUser != nil {
-		// Found by externalId. Check org membership.
-		member, err := srv.store.GetOrgMemberFull(ctx, orgID, existingUser.ID)
-		if err != nil {
-			slog.ErrorContext(ctx, "scim create: get member for existing user", "error", err)
-			writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
-			return
-		}
-
-		if member != nil {
-			if !member.DeactivatedAt.Valid {
-				// Active member — idempotent return.
-				identity, _ := srv.store.GetIdentityByProviderAndUser(ctx, provider, existingUser.ID)
-				extID := req.ExternalID
-				if identity != nil {
-					extID = identity.ProviderUserID
-				}
-				writeSCIMJSON(w, http.StatusOK, buildSCIMUser(r, orgID, existingUser.ID,
-					existingUser.Email, existingUser.DisplayName, extID,
-					true, member.CreatedAt, member.UpdatedAt))
-				return
-			}
-
-			// Deactivated member.
-			if member.ScimExempt {
-				slog.WarnContext(ctx, "scim create: exempt user, skipping reactivation",
-					slog.String("target_user_id", existingUser.ID.String()))
-				srv.fireSCIMEvent(ctx, secure.EventSCIMExemptSuppressed, &orgID)
-				srv.scimAuditLog(r, orgID, scimConfigID, audit.Entry{
-					OrgID:      orgID,
-					Action:     "update",
-					EntityType: "member",
-					EntityID:   existingUser.ID.String(),
-					Success:    true,
-					Metadata:   map[string]any{"source": "scim", "suppressed": true, "reason": "scim_exempt"},
-				})
-				identity, _ := srv.store.GetIdentityByProviderAndUser(ctx, provider, existingUser.ID)
-				extID := req.ExternalID
-				if identity != nil {
-					extID = identity.ProviderUserID
-				}
-				writeSCIMJSON(w, http.StatusOK, buildSCIMUser(r, orgID, existingUser.ID,
-					existingUser.Email, existingUser.DisplayName, extID,
-					false, member.CreatedAt, member.UpdatedAt))
-				return
-			}
-
-			// Reactivate.
-			if err := srv.store.ReactivateOrgMember(ctx, orgID, existingUser.ID); err != nil {
-				slog.ErrorContext(ctx, "scim create: reactivate member", "error", err)
-				writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
-				return
-			}
-
-			// Re-read for updated timestamps.
-			member, _ = srv.store.GetOrgMemberFull(ctx, orgID, existingUser.ID)
-			identity, _ := srv.store.GetIdentityByProviderAndUser(ctx, provider, existingUser.ID)
-			extID := req.ExternalID
-			if identity != nil {
-				extID = identity.ProviderUserID
-			}
+	if result != nil {
+		switch {
+		case result.Reactivated:
 			srv.fireSCIMEvent(ctx, secure.EventSCIMUserProvisioned, &orgID)
 			srv.scimAuditLog(r, orgID, scimConfigID, audit.Entry{
 				OrgID:      orgID,
 				Action:     "update",
 				EntityType: "member",
-				EntityID:   existingUser.ID.String(),
+				EntityID:   result.Member.UserID.String(),
 				Success:    true,
 				NewState:   map[string]any{"active": true},
 				Metadata:   scimAuditMeta(scimConfigID),
 			})
-			createdAt := existingUser.CreatedAt
-			updatedAt := existingUser.CreatedAt
-			if member != nil {
-				createdAt = member.CreatedAt
-				updatedAt = member.UpdatedAt
-			}
-			writeSCIMJSON(w, http.StatusOK, buildSCIMUser(r, orgID, existingUser.ID,
-				existingUser.Email, existingUser.DisplayName, extID,
-				true, createdAt, updatedAt))
-			return
+		case result.Member.DeactivatedAt.Valid:
+			// Only an exempt member is left deactivated.
+			srv.recordSCIMExempt(r, orgID, scimConfigID, result.Member.UserID)
 		}
-		// User exists by provider ID but not a member — fall through to create membership.
-	}
-
-	// Step 2: Lookup users by email.
-	if existingUser == nil {
-		existingUser, err = srv.store.GetUserByEmail(ctx, req.UserName)
-		if err != nil {
-			slog.ErrorContext(ctx, "scim create: lookup by email", "error", err)
-			writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
-			return
-		}
-	}
-
-	if existingUser != nil {
-		// Found by email (or by provider but not a member).
-		member, err := srv.store.GetOrgMemberFull(ctx, orgID, existingUser.ID)
-		if err != nil {
-			slog.ErrorContext(ctx, "scim create: get member for email user", "error", err)
-			writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
-			return
-		}
-
-		// Link SCIM identity (withBypassTx — global table).
-		if err := srv.store.UpsertUserIdentity(ctx, existingUser.ID, provider, req.ExternalID, req.UserName); err != nil {
-			slog.ErrorContext(ctx, "scim create: link identity", "error", err)
-			writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
-			return
-		}
-
-		if member != nil {
-			// Already a member.
-			if member.DeactivatedAt.Valid && !member.ScimExempt {
-				// Reactivate.
-				if err := srv.store.ReactivateOrgMember(ctx, orgID, existingUser.ID); err != nil {
-					slog.ErrorContext(ctx, "scim create: reactivate email user", "error", err)
-					writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
-					return
-				}
-				srv.scimAuditLog(r, orgID, scimConfigID, audit.Entry{
-					OrgID:      orgID,
-					Action:     "update",
-					EntityType: "member",
-					EntityID:   existingUser.ID.String(),
-					Success:    true,
-					NewState:   map[string]any{"active": true},
-					Metadata:   scimAuditMeta(scimConfigID),
-				})
-			} else if member.DeactivatedAt.Valid && member.ScimExempt {
-				slog.WarnContext(ctx, "scim create: exempt user, skipping reactivation",
-					slog.String("target_user_id", existingUser.ID.String()))
-				srv.fireSCIMEvent(ctx, secure.EventSCIMExemptSuppressed, &orgID)
-				srv.scimAuditLog(r, orgID, scimConfigID, audit.Entry{
-					OrgID:      orgID,
-					Action:     "update",
-					EntityType: "member",
-					EntityID:   existingUser.ID.String(),
-					Success:    true,
-					Metadata:   map[string]any{"source": "scim", "suppressed": true, "reason": "scim_exempt"},
-				})
-			}
-
-			// Re-read for response.
-			member, _ = srv.store.GetOrgMemberFull(ctx, orgID, existingUser.ID)
-			active := member != nil && !member.DeactivatedAt.Valid
-			createdAt := existingUser.CreatedAt
-			updatedAt := existingUser.CreatedAt
-			if member != nil {
-				createdAt = member.CreatedAt
-				updatedAt = member.UpdatedAt
-			}
-			writeSCIMJSON(w, http.StatusOK, buildSCIMUser(r, orgID, existingUser.ID,
-				existingUser.Email, existingUser.DisplayName, req.ExternalID,
-				active, createdAt, updatedAt))
-			return
-		}
-
-		// Not a member — check tier limit and create membership.
-		if err := srv.checkSCIMMemberLimit(ctx, orgID); err != nil {
-			writeSCIMError(w, http.StatusForbidden, "", "member limit reached for this organization's tier")
-			return
-		}
-
-		// Get default role from SCIM config.
-		defaultRole := srv.getSCIMDefaultRole(ctx, orgID)
-
-		if err := srv.store.CreateOrgMember(ctx, orgID, existingUser.ID, defaultRole); err != nil {
-			slog.ErrorContext(ctx, "scim create: create membership for email user", "error", err)
-			writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
-			return
-		}
-
-		srv.fireSCIMEvent(ctx, secure.EventSCIMUserProvisioned, &orgID)
-		srv.scimAuditLog(r, orgID, scimConfigID, audit.Entry{
-			OrgID:      orgID,
-			Action:     "create",
-			EntityType: "member",
-			EntityID:   existingUser.ID.String(),
-			Success:    true,
-			NewState:   map[string]any{"role": defaultRole},
-			Metadata:   scimAuditMeta(scimConfigID),
-		})
-
-		member, _ = srv.store.GetOrgMemberFull(ctx, orgID, existingUser.ID)
-		createdAt := existingUser.CreatedAt
-		updatedAt := existingUser.CreatedAt
-		if member != nil {
-			createdAt = member.CreatedAt
-			updatedAt = member.UpdatedAt
-		}
-		writeSCIMJSON(w, http.StatusCreated, buildSCIMUser(r, orgID, existingUser.ID,
-			existingUser.Email, existingUser.DisplayName, req.ExternalID,
-			true, createdAt, updatedAt))
+		writeSCIMJSON(w, http.StatusOK, buildSCIMUserFromResult(r, orgID, result))
 		return
 	}
 
-	// Step 3: Create new user.
+	// No account has the externalId or the email.
 	if err := srv.checkSCIMMemberLimit(ctx, orgID); err != nil {
 		writeSCIMError(w, http.StatusForbidden, "", "member limit reached for this organization's tier")
 		return
@@ -340,31 +178,10 @@ func (srv *Server) scimCreateUser(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(displayName) == "" {
 		displayName = req.UserName
 	}
-
-	// Tx 1: create user + identity (withBypassTx — global tables).
-	newUser, err := srv.store.CreateUser(ctx, req.UserName, displayName, "", 0)
-	if err != nil {
-		if strings.Contains(err.Error(), "duplicate key") || strings.Contains(err.Error(), "unique") {
-			writeSCIMError(w, http.StatusConflict, "uniqueness", "userName already exists")
-			return
-		}
-		slog.ErrorContext(ctx, "scim create: create user", "error", err)
-		writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
-		return
-	}
-
-	if err := srv.store.UpsertUserIdentity(ctx, newUser.ID, provider, req.ExternalID, req.UserName); err != nil {
-		slog.ErrorContext(ctx, "scim create: create identity", "error", err)
-		writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
-		return
-	}
-
-	// Tx 2: create org membership (withOrgTx — org-scoped).
 	defaultRole := srv.getSCIMDefaultRole(ctx, orgID)
-
-	if err := srv.store.CreateOrgMember(ctx, orgID, newUser.ID, defaultRole); err != nil {
-		slog.ErrorContext(ctx, "scim create: create membership", "error", err)
-		writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
+	result, err = srv.store.CreateSCIMUser(ctx, orgID, provider, req.ExternalID, req.UserName, displayName, defaultRole)
+	if err != nil {
+		srv.writeSCIMUserError(w, r, orgID, err)
 		return
 	}
 
@@ -373,22 +190,58 @@ func (srv *Server) scimCreateUser(w http.ResponseWriter, r *http.Request) {
 		OrgID:      orgID,
 		Action:     "create",
 		EntityType: "member",
-		EntityID:   newUser.ID.String(),
+		EntityID:   result.Member.UserID.String(),
 		Success:    true,
 		NewState:   map[string]any{"role": defaultRole},
 		Metadata:   scimAuditMeta(scimConfigID),
 	})
+	writeSCIMJSON(w, http.StatusCreated, buildSCIMUserFromResult(r, orgID, result))
+}
 
-	member, _ := srv.store.GetOrgMemberFull(ctx, orgID, newUser.ID)
-	createdAt := newUser.CreatedAt
-	updatedAt := newUser.CreatedAt
-	if member != nil {
-		createdAt = member.CreatedAt
-		updatedAt = member.UpdatedAt
+// writeSCIMUserError answers a create or update the store refused or failed.
+func (srv *Server) writeSCIMUserError(w http.ResponseWriter, r *http.Request, orgID uuid.UUID, err error) {
+	switch {
+	case errors.Is(err, store.ErrSCIMAccountNotMember):
+		writeSCIMError(w, http.StatusConflict, "uniqueness",
+			"an account with this userName or externalId exists but is not a member of this organization: it must first join through an invitation")
+	case errors.Is(err, store.ErrSCIMUserNameTaken):
+		writeSCIMError(w, http.StatusConflict, "uniqueness", "userName already belongs to another user")
+	case errors.Is(err, store.ErrSCIMExternalIDTaken):
+		writeSCIMError(w, http.StatusConflict, "uniqueness", "externalId already linked to another user")
+	case errors.Is(err, store.ErrSCIMAccountNotManaged):
+		writeSCIMError(w, http.StatusBadRequest, "mutability",
+			"userName and displayName cannot be changed: the account is not wholly managed by this SCIM configuration "+
+				"(it has a password, another sign-in identity, a membership of another organization or site admin rights)")
+	case errors.Is(err, store.ErrSCIMSoleOwner):
+		srv.fireSCIMEvent(r.Context(), secure.EventSCIMSoleOwnerProtected, &orgID)
+		writeSCIMError(w, http.StatusBadRequest, "", "cannot deactivate the sole owner")
+	default:
+		slog.ErrorContext(r.Context(), "scim: change user", "error", err)
+		writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
 	}
-	writeSCIMJSON(w, http.StatusCreated, buildSCIMUser(r, orgID, newUser.ID,
-		newUser.Email, newUser.DisplayName, req.ExternalID,
-		true, createdAt, updatedAt))
+}
+
+// buildSCIMUserFromResult constructs the SCIMUser response of a store result.
+func buildSCIMUserFromResult(r *http.Request, orgID uuid.UUID, result *store.SCIMUserResult) SCIMUser {
+	m := result.Member
+	return buildSCIMUser(r, orgID, m.UserID, m.Email, m.DisplayName, result.ExternalID,
+		!m.DeactivatedAt.Valid, m.CreatedAt, m.UpdatedAt)
+}
+
+// recordSCIMExempt records that a request changed nothing because the member is SCIM-exempt.
+func (srv *Server) recordSCIMExempt(r *http.Request, orgID, scimConfigID, userID uuid.UUID) {
+	slog.WarnContext(r.Context(), "scim: exempt user, skipping",
+		slog.String("method", r.Method),
+		slog.String("target_user_id", userID.String()))
+	srv.fireSCIMEvent(r.Context(), secure.EventSCIMExemptSuppressed, &orgID)
+	srv.scimAuditLog(r, orgID, scimConfigID, audit.Entry{
+		OrgID:      orgID,
+		Action:     "update",
+		EntityType: "member",
+		EntityID:   userID.String(),
+		Success:    true,
+		Metadata:   map[string]any{"source": "scim", "suppressed": true, "reason": "scim_exempt"},
+	})
 }
 
 // scimGetUser handles GET /Users/{id}.
@@ -591,7 +444,6 @@ func (srv *Server) scimListUsers(w http.ResponseWriter, r *http.Request) {
 func (srv *Server) scimReplaceUser(w http.ResponseWriter, r *http.Request) {
 	orgID := r.Context().Value(ctxOrgID).(uuid.UUID)
 	scimConfigID := r.Context().Value(ctxSCIMConfigID).(uuid.UUID)
-	provider := scimProvider(scimConfigID)
 	ctx := r.Context()
 
 	slog.InfoContext(ctx, "scim replace user",
@@ -616,143 +468,31 @@ func (srv *Server) scimReplaceUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	member, err := srv.store.GetOrgMemberFull(ctx, orgID, userID)
-	if err != nil {
-		slog.ErrorContext(ctx, "scim replace user: lookup", "error", err)
-		writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
-		return
-	}
-	if member == nil {
-		writeSCIMError(w, http.StatusNotFound, "", "user not found")
+	if !srv.checkSCIMUserWritable(w, r, orgID, scimConfigID, userID) {
 		return
 	}
 
-	// SCIM-exempt: return current state without modification.
-	if member.ScimExempt {
-		slog.WarnContext(ctx, "scim replace user: exempt user, skipping",
-			slog.String("target_user_id", userID.String()))
-		srv.fireSCIMEvent(ctx, secure.EventSCIMExemptSuppressed, &orgID)
-		srv.scimAuditLog(r, orgID, scimConfigID, audit.Entry{
-			OrgID:      orgID,
-			Action:     "update",
-			EntityType: "member",
-			EntityID:   userID.String(),
-			Success:    true,
-			Metadata:   map[string]any{"source": "scim", "suppressed": true, "reason": "scim_exempt"},
-		})
-		identity, _ := srv.store.GetIdentityByProviderAndUser(ctx, provider, userID)
-		extID := ""
-		if identity != nil {
-			extID = identity.ProviderUserID
-		}
-		writeSCIMJSON(w, http.StatusOK, buildSCIMUser(r, orgID, userID,
-			member.Email, member.DisplayName, extID,
-			!member.DeactivatedAt.Valid, member.CreatedAt, member.UpdatedAt))
-		return
-	}
-
-	// Determine active flag — default to true if omitted.
+	// active defaults to true if omitted. An omitted externalId is preserved.
 	active := true
 	if req.Active != nil {
 		active = *req.Active
 	}
-
-	// displayName falls back to userName if omitted.
-	displayName := req.DisplayName
-	if strings.TrimSpace(displayName) == "" {
-		displayName = req.UserName
+	update := store.SCIMUserUpdate{UserName: &req.UserName, Active: &active}
+	if strings.TrimSpace(req.DisplayName) == "" {
+		update.ResetDisplayName = true
+	} else {
+		update.DisplayName = &req.DisplayName
 	}
-
-	// Update user profile (withBypassTx — global table).
-	if err := srv.store.UpdateUserProfile(ctx, userID, req.UserName, displayName); err != nil {
-		if strings.Contains(err.Error(), "duplicate key") || strings.Contains(err.Error(), "unique") {
-			writeSCIMError(w, http.StatusConflict, "uniqueness", "userName already exists")
-			return
-		}
-		slog.ErrorContext(ctx, "scim replace user: update profile", "error", err)
-		writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
-		return
-	}
-
-	// Update externalId if provided.
 	if req.ExternalID != "" {
-		if err := srv.store.UpsertUserIdentity(ctx, userID, provider, req.ExternalID, req.UserName); err != nil {
-			if strings.Contains(err.Error(), "duplicate key") || strings.Contains(err.Error(), "unique") {
-				writeSCIMError(w, http.StatusConflict, "uniqueness", "externalId already linked to another user")
-				return
-			}
-			slog.ErrorContext(ctx, "scim replace user: update identity", "error", err)
-			writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
-			return
-		}
+		update.ExternalID = &req.ExternalID
 	}
-
-	// Handle active/inactive state.
-	wasActive := !member.DeactivatedAt.Valid
-	if active && !wasActive {
-		if err := srv.store.ReactivateOrgMember(ctx, orgID, userID); err != nil {
-			slog.ErrorContext(ctx, "scim replace user: reactivate", "error", err)
-			writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
-			return
-		}
-	} else if !active && wasActive {
-		// Sole-owner protection.
-		if member.Role == "owner" {
-			count, err := srv.store.CountActiveOrgOwners(ctx, orgID)
-			if err != nil {
-				slog.ErrorContext(ctx, "scim replace user: count owners", "error", err)
-				writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
-				return
-			}
-			if count <= 1 {
-				srv.fireSCIMEvent(ctx, secure.EventSCIMSoleOwnerProtected, &orgID)
-				writeSCIMError(w, http.StatusBadRequest, "", "cannot deactivate the sole owner")
-				return
-			}
-		}
-		if err := srv.store.DeactivateOrgMember(ctx, orgID, userID); err != nil {
-			slog.ErrorContext(ctx, "scim replace user: deactivate", "error", err)
-			writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
-			return
-		}
-		srv.fireSCIMEvent(ctx, secure.EventSCIMUserDeprovisioned, &orgID)
-	}
-
-	srv.scimAuditLog(r, orgID, scimConfigID, audit.Entry{
-		OrgID:      orgID,
-		Action:     "update",
-		EntityType: "member",
-		EntityID:   userID.String(),
-		Success:    true,
-		Metadata:   scimAuditMeta(scimConfigID),
-	})
-
-	// Re-read for response.
-	member, _ = srv.store.GetOrgMemberFull(ctx, orgID, userID)
-	extID := req.ExternalID
-	if extID == "" {
-		identity, _ := srv.store.GetIdentityByProviderAndUser(ctx, provider, userID)
-		if identity != nil {
-			extID = identity.ProviderUserID
-		}
-	}
-	memberActive := member != nil && !member.DeactivatedAt.Valid
-	createdAt := time.Now()
-	updatedAt := time.Now()
-	if member != nil {
-		createdAt = member.CreatedAt
-		updatedAt = member.UpdatedAt
-	}
-	writeSCIMJSON(w, http.StatusOK, buildSCIMUser(r, orgID, userID,
-		req.UserName, displayName, extID,
-		memberActive, createdAt, updatedAt))
+	srv.applySCIMUserUpdate(w, r, orgID, scimConfigID, userID, update)
 }
 
 // scimPatchUser handles PATCH /Users/{id} — partial update.
 func (srv *Server) scimPatchUser(w http.ResponseWriter, r *http.Request) {
 	orgID := r.Context().Value(ctxOrgID).(uuid.UUID)
 	scimConfigID := r.Context().Value(ctxSCIMConfigID).(uuid.UUID)
-	provider := scimProvider(scimConfigID)
 	ctx := r.Context()
 
 	slog.InfoContext(ctx, "scim patch user",
@@ -772,42 +512,13 @@ func (srv *Server) scimPatchUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	member, err := srv.store.GetOrgMemberFull(ctx, orgID, userID)
-	if err != nil {
-		slog.ErrorContext(ctx, "scim patch user: lookup", "error", err)
-		writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
-		return
-	}
-	if member == nil {
-		writeSCIMError(w, http.StatusNotFound, "", "user not found")
+	if !srv.checkSCIMUserWritable(w, r, orgID, scimConfigID, userID) {
 		return
 	}
 
-	// SCIM-exempt: return current state without modification.
-	if member.ScimExempt {
-		slog.WarnContext(ctx, "scim patch user: exempt user, skipping",
-			slog.String("target_user_id", userID.String()))
-		srv.fireSCIMEvent(ctx, secure.EventSCIMExemptSuppressed, &orgID)
-		srv.scimAuditLog(r, orgID, scimConfigID, audit.Entry{
-			OrgID:      orgID,
-			Action:     "update",
-			EntityType: "member",
-			EntityID:   userID.String(),
-			Success:    true,
-			Metadata:   map[string]any{"source": "scim", "suppressed": true, "reason": "scim_exempt"},
-		})
-		identity, _ := srv.store.GetIdentityByProviderAndUser(ctx, provider, userID)
-		extID := ""
-		if identity != nil {
-			extID = identity.ProviderUserID
-		}
-		writeSCIMJSON(w, http.StatusOK, buildSCIMUser(r, orgID, userID,
-			member.Email, member.DisplayName, extID,
-			!member.DeactivatedAt.Valid, member.CreatedAt, member.UpdatedAt))
-		return
-	}
-
-	// Process each operation.
+	// Collect what the operations set, then apply it as one change. The last
+	// operation that sets an attribute wins.
+	var update store.SCIMUserUpdate
 	for _, op := range patchOp.Operations {
 		opLower := strings.ToLower(op.Op)
 		if opLower != "replace" && opLower != "add" {
@@ -816,156 +527,141 @@ func (srv *Server) scimPatchUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		path := strings.ToLower(op.Path)
-
-		switch path {
-		case "active":
-			active, err := parseSCIMBool(op.Value)
+		if op.Path != "" {
+			known, err := setSCIMUserAttribute(&update, op.Path, op.Value)
 			if err != nil {
-				writeSCIMError(w, http.StatusBadRequest, "invalidValue",
-					fmt.Sprintf("invalid active value: %v", err))
+				writeSCIMError(w, http.StatusBadRequest, "invalidValue", err.Error())
 				return
 			}
-			wasActive := !member.DeactivatedAt.Valid
-			if !active && wasActive {
-				// Sole-owner protection.
-				if member.Role == "owner" {
-					count, err := srv.store.CountActiveOrgOwners(ctx, orgID)
-					if err != nil {
-						slog.ErrorContext(ctx, "scim patch: count owners", "error", err)
-						writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
-						return
-					}
-					if count <= 1 {
-						srv.fireSCIMEvent(ctx, secure.EventSCIMSoleOwnerProtected, &orgID)
-						writeSCIMError(w, http.StatusBadRequest, "", "cannot deactivate the sole owner")
-						return
-					}
-				}
-				if err := srv.store.DeactivateOrgMember(ctx, orgID, userID); err != nil {
-					slog.ErrorContext(ctx, "scim patch: deactivate", "error", err)
-					writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
-					return
-				}
-				srv.fireSCIMEvent(ctx, secure.EventSCIMUserDeprovisioned, &orgID)
-			} else if active && !wasActive {
-				if err := srv.store.ReactivateOrgMember(ctx, orgID, userID); err != nil {
-					slog.ErrorContext(ctx, "scim patch: reactivate", "error", err)
-					writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
-					return
-				}
+			if !known {
+				// Ignore unsupported paths — SCIM spec says unknown paths should not error.
+				slog.WarnContext(ctx, "scim patch: ignoring unsupported path",
+					slog.String("path", op.Path))
 			}
+			continue
+		}
 
-		case "username":
-			var userName string
-			if err := json.Unmarshal(op.Value, &userName); err != nil {
-				writeSCIMError(w, http.StatusBadRequest, "invalidValue", "userName must be a string")
+		// Entra ID sometimes sends replace ops without a path, with the value as an object.
+		// e.g., {"op": "Replace", "value": {"active": false}}
+		var valMap map[string]json.RawMessage
+		if err := json.Unmarshal(op.Value, &valMap); err != nil {
+			writeSCIMError(w, http.StatusBadRequest, "invalidValue", "pathless operation value must be an object")
+			return
+		}
+		// namesAttributeTwice normalises keys with strings.ToLower, as setSCIMUserAttribute does.
+		if namesAttributeTwice(valMap) {
+			writeSCIMError(w, http.StatusBadRequest, "invalidValue", "pathless operation value has duplicate attributes")
+			return
+		}
+		for attr, val := range valMap {
+			// Unsupported pathless attributes are ignored — IdPs may send extras.
+			if _, err := setSCIMUserAttribute(&update, attr, val); err != nil {
+				writeSCIMError(w, http.StatusBadRequest, "invalidValue", err.Error())
 				return
 			}
-			if strings.TrimSpace(userName) == "" {
-				writeSCIMError(w, http.StatusBadRequest, "invalidValue", "userName cannot be empty")
-				return
-			}
-			if err := srv.store.UpdateUserEmail(ctx, userID, userName); err != nil {
-				if strings.Contains(err.Error(), "duplicate key") || strings.Contains(err.Error(), "unique") {
-					writeSCIMError(w, http.StatusConflict, "uniqueness", "userName already exists")
-					return
-				}
-				slog.ErrorContext(ctx, "scim patch: update email", "error", err)
-				writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
-				return
-			}
-
-		case "displayname":
-			var displayName string
-			if err := json.Unmarshal(op.Value, &displayName); err != nil {
-				writeSCIMError(w, http.StatusBadRequest, "invalidValue", "displayName must be a string")
-				return
-			}
-			if err := srv.store.UpdateUserDisplayName(ctx, userID, displayName); err != nil {
-				slog.ErrorContext(ctx, "scim patch: update display name", "error", err)
-				writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
-				return
-			}
-
-		case "externalid":
-			var externalID string
-			if err := json.Unmarshal(op.Value, &externalID); err != nil {
-				writeSCIMError(w, http.StatusBadRequest, "invalidValue", "externalId must be a string")
-				return
-			}
-			if err := srv.store.UpsertUserIdentity(ctx, userID, provider, externalID, member.Email); err != nil {
-				if strings.Contains(err.Error(), "duplicate key") || strings.Contains(err.Error(), "unique") {
-					writeSCIMError(w, http.StatusConflict, "uniqueness", "externalId already linked to another user")
-					return
-				}
-				slog.ErrorContext(ctx, "scim patch: update external id", "error", err)
-				writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
-				return
-			}
-
-		case "":
-			// Entra ID sometimes sends replace ops without a path, with the value as an object.
-			// e.g., {"op": "Replace", "value": {"active": false}}
-			var valMap map[string]json.RawMessage
-			if err := json.Unmarshal(op.Value, &valMap); err != nil {
-				writeSCIMError(w, http.StatusBadRequest, "invalidValue", "pathless operation value must be an object")
-				return
-			}
-			// namesAttributeTwice normalises keys with strings.ToLower, as the switch below does.
-			if namesAttributeTwice(valMap) {
-				writeSCIMError(w, http.StatusBadRequest, "invalidValue", "pathless operation value has duplicate attributes")
-				return
-			}
-			for attr, val := range valMap {
-				switch strings.ToLower(attr) {
-				case "active":
-					active, err := parseSCIMBool(val)
-					if err != nil {
-						writeSCIMError(w, http.StatusBadRequest, "invalidValue",
-							fmt.Sprintf("invalid active value: %v", err))
-						return
-					}
-					wasActive := !member.DeactivatedAt.Valid
-					if !active && wasActive {
-						if member.Role == "owner" {
-							count, err := srv.store.CountActiveOrgOwners(ctx, orgID)
-							if err != nil {
-								slog.ErrorContext(ctx, "scim patch: count owners (pathless)", "error", err)
-								writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
-								return
-							}
-							if count <= 1 {
-								srv.fireSCIMEvent(ctx, secure.EventSCIMSoleOwnerProtected, &orgID)
-								writeSCIMError(w, http.StatusBadRequest, "", "cannot deactivate the sole owner")
-								return
-							}
-						}
-						if err := srv.store.DeactivateOrgMember(ctx, orgID, userID); err != nil {
-							slog.ErrorContext(ctx, "scim patch: deactivate (pathless)", "error", err)
-							writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
-							return
-						}
-						srv.fireSCIMEvent(ctx, secure.EventSCIMUserDeprovisioned, &orgID)
-					} else if active && !wasActive {
-						if err := srv.store.ReactivateOrgMember(ctx, orgID, userID); err != nil {
-							slog.ErrorContext(ctx, "scim patch: reactivate (pathless)", "error", err)
-							writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
-							return
-						}
-					}
-				default:
-					// Ignore unsupported pathless attributes — IdPs may send extras.
-				}
-			}
-
-		default:
-			// Ignore unsupported paths — SCIM spec says unknown paths should not error.
-			slog.WarnContext(ctx, "scim patch: ignoring unsupported path",
-				slog.String("path", op.Path))
 		}
 	}
+	srv.applySCIMUserUpdate(w, r, orgID, scimConfigID, userID, update)
+}
 
+// setSCIMUserAttribute sets the field of update that a PATCH attribute names,
+// from its JSON value. known is false for an attribute the server does not
+// support. The error is the detail of a 400 invalidValue response.
+func setSCIMUserAttribute(update *store.SCIMUserUpdate, attr string, value json.RawMessage) (known bool, err error) {
+	switch strings.ToLower(attr) {
+	case "active":
+		active, err := parseSCIMBool(value)
+		if err != nil {
+			return true, fmt.Errorf("invalid active value: %w", err)
+		}
+		update.Active = &active
+
+	case "username":
+		var userName string
+		if err := json.Unmarshal(value, &userName); err != nil {
+			return true, errors.New("userName must be a string")
+		}
+		if strings.TrimSpace(userName) == "" {
+			return true, errors.New("userName cannot be empty")
+		}
+		update.UserName = &userName
+
+	case "displayname":
+		var displayName string
+		if err := json.Unmarshal(value, &displayName); err != nil {
+			return true, errors.New("displayName must be a string")
+		}
+		update.DisplayName = &displayName
+
+	case "externalid":
+		var externalID string
+		if err := json.Unmarshal(value, &externalID); err != nil {
+			return true, errors.New("externalId must be a string")
+		}
+		if strings.TrimSpace(externalID) == "" {
+			return true, errors.New("externalId cannot be empty")
+		}
+		update.ExternalID = &externalID
+
+	default:
+		return false, nil
+	}
+	return true, nil
+}
+
+// checkSCIMUserWritable reports whether a PUT or PATCH of the user may go on. If
+// not, it has answered: 404 for a user who is not a member, or the unchanged
+// user for a SCIM-exempt member.
+func (srv *Server) checkSCIMUserWritable(w http.ResponseWriter, r *http.Request, orgID, scimConfigID, userID uuid.UUID) bool {
+	ctx := r.Context()
+	member, err := srv.store.GetOrgMemberFull(ctx, orgID, userID)
+	if err != nil {
+		slog.ErrorContext(ctx, "scim update user: lookup", "error", err)
+		writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
+		return false
+	}
+	if member == nil {
+		writeSCIMError(w, http.StatusNotFound, "", "user not found")
+		return false
+	}
+	if !member.ScimExempt {
+		return true
+	}
+	srv.recordSCIMExempt(r, orgID, scimConfigID, userID)
+	result := &store.SCIMUserResult{Member: *member} //nolint:exhaustruct // nothing changed
+	identity, err := srv.store.GetIdentityByProviderAndUser(ctx, scimProvider(scimConfigID), userID)
+	if err != nil {
+		slog.ErrorContext(ctx, "scim update user: read externalId", "error", err)
+	}
+	if identity != nil {
+		result.ExternalID = identity.ProviderUserID
+	}
+	writeSCIMJSON(w, http.StatusOK, buildSCIMUserFromResult(r, orgID, result))
+	return false
+}
+
+// applySCIMUserUpdate applies the attributes a PUT or PATCH sets, all or none,
+// and answers the request.
+func (srv *Server) applySCIMUserUpdate(w http.ResponseWriter, r *http.Request, orgID, scimConfigID, userID uuid.UUID, update store.SCIMUserUpdate) {
+	result, err := srv.store.UpdateSCIMUser(r.Context(), orgID, scimProvider(scimConfigID), userID, update)
+	if err != nil {
+		srv.writeSCIMUserError(w, r, orgID, err)
+		return
+	}
+	if result == nil {
+		// The member was removed while this request ran.
+		writeSCIMError(w, http.StatusNotFound, "", "user not found")
+		return
+	}
+	if result.Member.ScimExempt {
+		// The member was marked exempt while this request ran.
+		srv.recordSCIMExempt(r, orgID, scimConfigID, userID)
+		writeSCIMJSON(w, http.StatusOK, buildSCIMUserFromResult(r, orgID, result))
+		return
+	}
+	if result.Deactivated {
+		srv.fireSCIMEvent(r.Context(), secure.EventSCIMUserDeprovisioned, &orgID)
+	}
 	srv.scimAuditLog(r, orgID, scimConfigID, audit.Entry{
 		OrgID:      orgID,
 		Action:     "update",
@@ -974,31 +670,7 @@ func (srv *Server) scimPatchUser(w http.ResponseWriter, r *http.Request) {
 		Success:    true,
 		Metadata:   scimAuditMeta(scimConfigID),
 	})
-
-	// Re-read for response.
-	member, _ = srv.store.GetOrgMemberFull(ctx, orgID, userID)
-	user, _ := srv.store.GetUserByID(ctx, userID)
-	identity, _ := srv.store.GetIdentityByProviderAndUser(ctx, provider, userID)
-	extID := ""
-	if identity != nil {
-		extID = identity.ProviderUserID
-	}
-	email := ""
-	dName := ""
-	if user != nil {
-		email = user.Email
-		dName = user.DisplayName
-	}
-	memberActive := member != nil && !member.DeactivatedAt.Valid
-	createdAt := time.Now()
-	updatedAt := time.Now()
-	if member != nil {
-		createdAt = member.CreatedAt
-		updatedAt = member.UpdatedAt
-	}
-	writeSCIMJSON(w, http.StatusOK, buildSCIMUser(r, orgID, userID,
-		email, dName, extID,
-		memberActive, createdAt, updatedAt))
+	writeSCIMJSON(w, http.StatusOK, buildSCIMUserFromResult(r, orgID, result))
 }
 
 // scimDeleteUser handles DELETE /Users/{id} — soft deactivation.
@@ -1034,17 +706,7 @@ func (srv *Server) scimDeleteUser(w http.ResponseWriter, r *http.Request) {
 
 	// SCIM-exempt: return 204 without modification.
 	if member.ScimExempt {
-		slog.WarnContext(ctx, "scim delete user: exempt user, skipping",
-			slog.String("target_user_id", userID.String()))
-		srv.fireSCIMEvent(ctx, secure.EventSCIMExemptSuppressed, &orgID)
-		srv.scimAuditLog(r, orgID, scimConfigID, audit.Entry{
-			OrgID:      orgID,
-			Action:     "update",
-			EntityType: "member",
-			EntityID:   userID.String(),
-			Success:    true,
-			Metadata:   map[string]any{"source": "scim", "suppressed": true, "reason": "scim_exempt"},
-		})
+		srv.recordSCIMExempt(r, orgID, scimConfigID, userID)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}

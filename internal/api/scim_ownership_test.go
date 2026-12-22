@@ -1,0 +1,423 @@
+// ABOUTME: Tests of which accounts and which account fields an org's SCIM configuration may change.
+// ABOUTME: Covers refused joins, email and display name ownership, and externalId replacement.
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// newSCIMOwnershipTestEnv is newSCIMUserTestEnv with an org on the enterprise tier,
+// whose member count is not limited.
+func newSCIMOwnershipTestEnv(t *testing.T) *scimUserTestEnv {
+	t.Helper()
+	env := newSCIMUserTestEnv(t)
+	require.NoError(t, env.db.UpdateOrgTier(context.Background(), env.orgID, "enterprise"))
+	return env
+}
+
+// provider is the identity provider key of the test's SCIM configuration.
+func (env *scimUserTestEnv) provider() string {
+	return scimProvider(env.scimConfigID)
+}
+
+// createSCIMUser provisions a user through POST /Users and returns its ID.
+func (env *scimUserTestEnv) createSCIMUser(t *testing.T, externalID, userName, displayName string) uuid.UUID {
+	t.Helper()
+	resp := env.postSCIMUser(t, externalID, userName, displayName)
+	defer resp.Body.Close() //nolint:errcheck
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	return uuid.MustParse(decodeSCIMUser(t, resp).ID)
+}
+
+func (env *scimUserTestEnv) postSCIMUser(t *testing.T, externalID, userName, displayName string) *http.Response {
+	t.Helper()
+	return env.scimRequest(t, http.MethodPost, "/Users", map[string]any{
+		"schemas":     []string{"urn:ietf:params:scim:schemas:core:2.0:User"},
+		"externalId":  externalID,
+		"userName":    userName,
+		"displayName": displayName,
+		"active":      true,
+	})
+}
+
+// externalIDs returns the external IDs this configuration links to the user.
+func (env *scimUserTestEnv) externalIDs(t *testing.T, userID uuid.UUID) []string {
+	t.Helper()
+	rows, err := env.db.Pool().Query(context.Background(),
+		`SELECT provider_user_id FROM user_identities WHERE provider = $1 AND user_id = $2 ORDER BY 1`,
+		env.provider(), userID)
+	require.NoError(t, err)
+	defer rows.Close()
+	ids := []string{}
+	for rows.Next() {
+		var id string
+		require.NoError(t, rows.Scan(&id))
+		ids = append(ids, id)
+	}
+	require.NoError(t, rows.Err())
+	return ids
+}
+
+// requireSCIMError checks the response's status, scimType and detail.
+func requireSCIMError(t *testing.T, resp *http.Response, status int, scimType, detailPart string) {
+	t.Helper()
+	if resp.StatusCode != status {
+		body, _ := io.ReadAll(resp.Body) //nolint:errcheck
+		t.Fatalf("status = %d, want %d (body: %s)", resp.StatusCode, status, body)
+	}
+	assertSCIMContentType(t, resp)
+	scimErr := decodeSCIMErrorResponse(t, resp)
+	assert.Equal(t, scimType, scimErr.SCIMType)
+	assert.Contains(t, scimErr.Detail, detailPart)
+}
+
+// scimUserWrite is one request shape that can change a user's attributes.
+type scimUserWrite struct {
+	name string
+	// send sets the given attributes. userName is the account's current one, for
+	// the shape that must name it.
+	send func(t *testing.T, env *scimUserTestEnv, userID uuid.UUID, userName string, attrs map[string]any) *http.Response
+}
+
+// scimUserWrites are the request shapes that change a user: all must apply the same rules.
+var scimUserWrites = []scimUserWrite{
+	{"PUT", func(t *testing.T, env *scimUserTestEnv, userID uuid.UUID, userName string, attrs map[string]any) *http.Response {
+		t.Helper()
+		body := map[string]any{"schemas": []string{"urn:ietf:params:scim:schemas:core:2.0:User"}, "userName": userName}
+		for k, v := range attrs {
+			body[k] = v
+		}
+		return env.scimRequest(t, http.MethodPut, "/Users/"+userID.String(), body)
+	}},
+	{"PATCH with a path", func(t *testing.T, env *scimUserTestEnv, userID uuid.UUID, _ string, attrs map[string]any) *http.Response {
+		t.Helper()
+		ops := []map[string]any{}
+		for k, v := range attrs {
+			ops = append(ops, map[string]any{"op": "replace", "path": k, "value": v})
+		}
+		return env.scimRequest(t, http.MethodPatch, "/Users/"+userID.String(), map[string]any{
+			"schemas": []string{"urn:ietf:params:scim:api:messages:2.0:PatchOp"}, "Operations": ops,
+		})
+	}},
+	{"PATCH without a path", func(t *testing.T, env *scimUserTestEnv, userID uuid.UUID, _ string, attrs map[string]any) *http.Response {
+		t.Helper()
+		return env.scimRequest(t, http.MethodPatch, "/Users/"+userID.String(), map[string]any{
+			"schemas":    []string{"urn:ietf:params:scim:api:messages:2.0:PatchOp"},
+			"Operations": []map[string]any{{"op": "Replace", "value": attrs}},
+		})
+	}},
+}
+
+// TestSCIMCreateUser_ExistingByExternalId_NotMember verifies that a create whose
+// externalId is linked to an account that has left the org does not put it back.
+func TestSCIMCreateUser_ExistingByExternalId_NotMember(t *testing.T) {
+	t.Parallel()
+	env := newSCIMOwnershipTestEnv(t)
+	ctx := context.Background()
+	userID := env.createSCIMUser(t, "ext-left", "left@example.com", "Left")
+	require.NoError(t, env.db.RemoveOrgMember(ctx, env.orgID, userID))
+
+	resp := env.postSCIMUser(t, "ext-left", "left@example.com", "Left")
+	defer resp.Body.Close() //nolint:errcheck
+	requireSCIMError(t, resp, http.StatusConflict, "uniqueness", "invitation")
+
+	member, err := env.db.GetOrgMemberFull(ctx, env.orgID, userID)
+	require.NoError(t, err)
+	assert.Nil(t, member, "the account must not be a member again")
+}
+
+// TestSCIMCreateUser_RecycledExternalId verifies that a create for one person
+// never answers with, or reactivates, the account of another person who holds
+// the externalId.
+func TestSCIMCreateUser_RecycledExternalId(t *testing.T) {
+	t.Parallel()
+	env := newSCIMOwnershipTestEnv(t)
+	ctx := context.Background()
+	holder := env.createSCIMUser(t, "jsmith", "john.smith@example.com", "John Smith")
+	require.NoError(t, env.db.DeactivateOrgMember(ctx, env.orgID, holder))
+
+	resp := env.postSCIMUser(t, "jsmith", "jane.smith@example.com", "Jane Smith")
+	defer resp.Body.Close() //nolint:errcheck
+	requireSCIMError(t, resp, http.StatusConflict, "uniqueness", "externalId")
+
+	member, err := env.db.GetOrgMemberFull(ctx, env.orgID, holder)
+	require.NoError(t, err)
+	assert.True(t, member.DeactivatedAt.Valid, "the holder's membership must stay deactivated")
+}
+
+// TestSCIMCreateUser_RecycledEmail verifies the design's email recycling rule: a
+// create whose email belongs to a member linked under another externalId is refused.
+func TestSCIMCreateUser_RecycledEmail(t *testing.T) {
+	t.Parallel()
+	env := newSCIMOwnershipTestEnv(t)
+	ctx := context.Background()
+	holder := env.createSCIMUser(t, "emp-1", "sales@example.com", "First")
+	require.NoError(t, env.db.DeactivateOrgMember(ctx, env.orgID, holder))
+
+	resp := env.postSCIMUser(t, "emp-2", "sales@example.com", "Second")
+	defer resp.Body.Close() //nolint:errcheck
+	requireSCIMError(t, resp, http.StatusConflict, "uniqueness", "userName")
+
+	member, err := env.db.GetOrgMemberFull(ctx, env.orgID, holder)
+	require.NoError(t, err)
+	assert.True(t, member.DeactivatedAt.Valid, "the holder's membership must stay deactivated")
+	assert.Equal(t, []string{"emp-1"}, env.externalIDs(t, holder))
+}
+
+// TestSCIMCreateUser_MemberByEmailIgnoringCase verifies that a deactivated member
+// whose stored email differs from userName in letter case only is linked and
+// reactivated, not provisioned a second time.
+func TestSCIMCreateUser_MemberByEmailIgnoringCase(t *testing.T) {
+	t.Parallel()
+	env := newSCIMOwnershipTestEnv(t)
+	ctx := context.Background()
+	user := env.db.MustCreateUser(t, ctx, "Case.Member@Example.com", "Case", "hash", 1)
+	env.db.MustCreateOrgMember(t, ctx, env.orgID, user.ID, "member")
+	require.NoError(t, env.db.DeactivateOrgMember(ctx, env.orgID, user.ID))
+
+	resp := env.postSCIMUser(t, "ext-case", "case.member@example.com", "Case")
+	defer resp.Body.Close() //nolint:errcheck
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	got := decodeSCIMUser(t, resp)
+	assert.Equal(t, user.ID.String(), got.ID)
+	assert.True(t, got.Active)
+	assert.Equal(t, []string{"ext-case"}, env.externalIDs(t, user.ID))
+}
+
+// TestSCIMUpdateUser_AccountNotManaged verifies that SCIM cannot change the email
+// or display name of an account that is not wholly managed by the configuration,
+// in any request shape, and that a request repeating the current values succeeds.
+func TestSCIMUpdateUser_AccountNotManaged(t *testing.T) {
+	t.Parallel()
+	env := newSCIMOwnershipTestEnv(t)
+	ctx := context.Background()
+	otherOrg := env.db.MustCreateOrg(t, ctx, "another-org")
+
+	owners := []struct {
+		name string
+		take func(t *testing.T, userID uuid.UUID)
+	}{
+		{"password", func(t *testing.T, userID uuid.UUID) {
+			t.Helper()
+			require.NoError(t, env.db.UpdatePasswordHash(ctx, userID, "hash", 1))
+		}},
+		{"identity of another provider", func(t *testing.T, userID uuid.UUID) {
+			t.Helper()
+			require.NoError(t, env.db.UpsertUserIdentity(ctx, userID, "github", userID.String(), "x@example.com"))
+		}},
+		{"identity of another SCIM configuration", func(t *testing.T, userID uuid.UUID) {
+			t.Helper()
+			require.NoError(t, env.db.UpsertUserIdentity(ctx, userID, scimProvider(uuid.New()), "elsewhere", "x@example.com"))
+		}},
+		{"membership of another org", func(t *testing.T, userID uuid.UUID) {
+			t.Helper()
+			env.db.MustCreateOrgMember(t, ctx, otherOrg.ID, userID, "viewer")
+		}},
+		{"site admin", func(t *testing.T, userID uuid.UUID) {
+			t.Helper()
+			// An instance has one site admin (a unique index), so the role moves.
+			_, err := env.db.Pool().Exec(ctx, `UPDATE users SET is_site_admin = false WHERE is_site_admin`)
+			require.NoError(t, err)
+			_, err = env.db.Pool().Exec(ctx, `UPDATE users SET is_site_admin = true WHERE id = $1`, userID)
+			require.NoError(t, err)
+		}},
+	}
+	for i, owner := range owners {
+		for j, write := range scimUserWrites {
+			t.Run(owner.name+"/"+write.name, func(t *testing.T) {
+				email := fmt.Sprintf("Owned-%d-%d@example.com", i, j)
+				userID := env.createSCIMUser(t, fmt.Sprintf("owned-%d-%d", i, j), email, "Current Name")
+				owner.take(t, userID)
+				stored := func() (string, string, bool) {
+					member, err := env.db.GetOrgMemberFull(ctx, env.orgID, userID)
+					require.NoError(t, err)
+					return member.Email, member.DisplayName, !member.DeactivatedAt.Valid
+				}
+
+				for _, attrs := range []map[string]any{
+					{"userName": "taken-" + email, "displayName": "Current Name"},
+					{"displayName": "Other Name"},
+					{"displayName": "Other Name", "active": false, "externalId": "changed-" + email},
+				} {
+					resp := write.send(t, env, userID, email, attrs)
+					requireSCIMError(t, resp, http.StatusBadRequest, "mutability", "managed")
+					_ = resp.Body.Close()
+				}
+				gotEmail, gotName, gotActive := stored()
+				assert.Equal(t, email, gotEmail)
+				assert.Equal(t, "Current Name", gotName)
+				assert.True(t, gotActive, "a refused request must change nothing")
+				assert.Equal(t, []string{fmt.Sprintf("owned-%d-%d", i, j)}, env.externalIDs(t, userID))
+
+				resp := write.send(t, env, userID, email, map[string]any{
+					"userName": strings.ToLower(email), "displayName": "Current Name", "active": false,
+				})
+				defer resp.Body.Close() //nolint:errcheck
+				require.Equal(t, http.StatusOK, resp.StatusCode)
+				got := decodeSCIMUser(t, resp)
+				assert.Equal(t, email, got.UserName)
+				assert.False(t, got.Active)
+				gotEmail, _, gotActive = stored()
+				assert.Equal(t, email, gotEmail)
+				assert.False(t, gotActive)
+			})
+		}
+	}
+}
+
+// TestSCIMReplaceUser_DisplayNameOmitted verifies that a PUT without a
+// displayName resets it to the userName on a managed account, and does not count
+// as a change of an account that is not managed.
+func TestSCIMReplaceUser_DisplayNameOmitted(t *testing.T) {
+	t.Parallel()
+	env := newSCIMOwnershipTestEnv(t)
+	ctx := context.Background()
+	managed := env.createSCIMUser(t, "omit-1", "omit-managed@example.com", "Managed")
+	unmanaged := env.createSCIMUser(t, "omit-2", "omit-unmanaged@example.com", "Unmanaged")
+	require.NoError(t, env.db.UpdatePasswordHash(ctx, unmanaged, "hash", 1))
+
+	for userID, want := range map[uuid.UUID]struct{ email, name string }{
+		managed:   {"omit-managed@example.com", "omit-managed@example.com"},
+		unmanaged: {"omit-unmanaged@example.com", "Unmanaged"},
+	} {
+		resp := env.scimRequest(t, http.MethodPut, "/Users/"+userID.String(), map[string]any{"userName": want.email})
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		assert.Equal(t, want.name, decodeSCIMUser(t, resp).DisplayName)
+		_ = resp.Body.Close()
+	}
+}
+
+// TestSCIMUpdateUser_ManagedAccount verifies that every request shape changes all
+// attributes of an account the configuration manages.
+func TestSCIMUpdateUser_ManagedAccount(t *testing.T) {
+	t.Parallel()
+	env := newSCIMOwnershipTestEnv(t)
+	for i, write := range scimUserWrites {
+		t.Run(write.name, func(t *testing.T) {
+			email := fmt.Sprintf("managed-%d@example.com", i)
+			userID := env.createSCIMUser(t, fmt.Sprintf("managed-%d", i), email, "Before")
+			resp := write.send(t, env, userID, email, map[string]any{
+				"userName": fmt.Sprintf("Renamed-%d@example.com", i), "displayName": "After",
+				"externalId": fmt.Sprintf("renamed-%d", i), "active": false,
+			})
+			defer resp.Body.Close() //nolint:errcheck
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			_ = decodeSCIMUser(t, resp)
+
+			reread := env.scimRequest(t, http.MethodGet, "/Users/"+userID.String(), nil)
+			defer reread.Body.Close() //nolint:errcheck
+			got := decodeSCIMUser(t, reread)
+			assert.Equal(t, fmt.Sprintf("Renamed-%d@example.com", i), got.UserName)
+			assert.Equal(t, "After", got.DisplayName)
+			assert.Equal(t, fmt.Sprintf("renamed-%d", i), got.ExternalID)
+			assert.False(t, got.Active)
+			assert.Equal(t, []string{fmt.Sprintf("renamed-%d", i)}, env.externalIDs(t, userID),
+				"the configuration must link one externalId")
+		})
+	}
+}
+
+// TestSCIMUpdateUser_UserNameTaken verifies that a rename to another account's
+// email, in any letter case, is refused.
+func TestSCIMUpdateUser_UserNameTaken(t *testing.T) {
+	t.Parallel()
+	env := newSCIMOwnershipTestEnv(t)
+	env.db.MustCreateUser(t, context.Background(), "holder@example.com", "Holder", "hash", 1)
+	for i, write := range scimUserWrites {
+		t.Run(write.name, func(t *testing.T) {
+			email := fmt.Sprintf("renamer-%d@example.com", i)
+			userID := env.createSCIMUser(t, fmt.Sprintf("renamer-%d", i), email, "Renamer")
+			resp := write.send(t, env, userID, email, map[string]any{"userName": "Holder@example.com", "displayName": "Renamer"})
+			defer resp.Body.Close() //nolint:errcheck
+			requireSCIMError(t, resp, http.StatusConflict, "uniqueness", "userName")
+		})
+	}
+}
+
+// TestSCIMUpdateUser_ExternalId verifies that a changed externalId replaces the
+// configuration's link, that an ID held by another user is refused, and that a
+// released ID can be given to another person.
+func TestSCIMUpdateUser_ExternalId(t *testing.T) {
+	t.Parallel()
+	env := newSCIMOwnershipTestEnv(t)
+	for i, write := range scimUserWrites {
+		t.Run(write.name, func(t *testing.T) {
+			ext := func(name string) string { return fmt.Sprintf("%s-%d", name, i) }
+			alice := env.createSCIMUser(t, ext("alice"), ext("alice")+"@example.com", "Alice")
+			bob := env.createSCIMUser(t, ext("bob"), ext("bob")+"@example.com", "Bob")
+
+			resp := write.send(t, env, alice, ext("alice")+"@example.com",
+				map[string]any{"externalId": ext("bob"), "displayName": "Alice"})
+			requireSCIMError(t, resp, http.StatusConflict, "uniqueness", "externalId")
+			_ = resp.Body.Close()
+			assert.Equal(t, []string{ext("alice")}, env.externalIDs(t, alice))
+			assert.Equal(t, []string{ext("bob")}, env.externalIDs(t, bob))
+
+			resp = write.send(t, env, alice, ext("alice")+"@example.com",
+				map[string]any{"externalId": ext("alice2"), "displayName": "Alice"})
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			assert.Equal(t, ext("alice2"), decodeSCIMUser(t, resp).ExternalID)
+			_ = resp.Body.Close()
+			assert.Equal(t, []string{ext("alice2")}, env.externalIDs(t, alice))
+
+			carol := env.createSCIMUser(t, ext("alice"), ext("carol")+"@example.com", "Carol")
+			assert.NotEqual(t, alice, carol)
+		})
+	}
+}
+
+// TestSCIMPatchUser_EmptyExternalIdRefused verifies that a PATCH cannot store an
+// empty externalId, which would link every such user to one key.
+func TestSCIMPatchUser_EmptyExternalIdRefused(t *testing.T) {
+	t.Parallel()
+	env := newSCIMOwnershipTestEnv(t)
+	userID := env.createSCIMUser(t, "keep", "empty-ext@example.com", "Empty")
+	for _, write := range scimUserWrites[1:] {
+		resp := write.send(t, env, userID, "", map[string]any{"externalId": ""})
+		requireSCIMError(t, resp, http.StatusBadRequest, "invalidValue", "externalId")
+		_ = resp.Body.Close()
+	}
+	assert.Equal(t, []string{"keep"}, env.externalIDs(t, userID))
+}
+
+// TestSCIMAudit_RefusedJoin verifies that a create refused because the account is
+// not a member of the org leaves a failed audit entry that names the userName and
+// the reason, and not the ID of the account.
+func TestSCIMAudit_RefusedJoin(t *testing.T) {
+	t.Parallel()
+	env := newSCIMAuditTestEnv(t)
+	ctx := context.Background()
+	outsider := env.db.MustCreateUser(t, ctx, "outsider@example.com", "Outsider", "hash", 1)
+
+	resp := env.scimAuditRequest(t, http.MethodPost, "/Users", map[string]any{
+		"externalId": "ext-outsider", "userName": "Outsider@example.com", "displayName": "Outsider",
+	})
+	defer resp.Body.Close() //nolint:errcheck
+	requireSCIMError(t, resp, http.StatusConflict, "uniqueness", "invitation")
+
+	entries := env.queryAuditEntries(t, "member")
+	require.Len(t, entries, 1)
+	assert.Equal(t, "create", entries[0].Action)
+	assert.False(t, entries[0].Success)
+	assert.NotContains(t, entries[0].EntityID, outsider.ID.String())
+	var meta map[string]any
+	require.NoError(t, json.Unmarshal(entries[0].Metadata, &meta))
+	assert.Equal(t, "account_not_a_member", meta["reason"])
+	assert.Equal(t, "ext-outsider", meta["external_id"])
+	assert.Equal(t, "scim", meta["source"])
+
+	var entityName string
+	require.NoError(t, env.db.Pool().QueryRow(ctx,
+		`SELECT entity_name FROM audit_log WHERE org_id = $1 AND entity_type = 'member'`, env.orgID).Scan(&entityName))
+	assert.Equal(t, "Outsider@example.com", entityName)
+}

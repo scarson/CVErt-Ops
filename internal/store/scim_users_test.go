@@ -1,0 +1,217 @@
+// ABOUTME: Integration tests for the SCIM user store methods: account ownership, externalId links and lock waits.
+// ABOUTME: Runs them as the application role, so row-level security and grants apply.
+package store_test
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/scarson/cvert-ops/internal/store"
+	"github.com/scarson/cvert-ops/internal/testutil"
+)
+
+const testSCIMProvider = "scim:00000000-0000-0000-0000-000000000001"
+
+func mustCreateSCIMUser(t *testing.T, s *testutil.TestDB, orgID uuid.UUID, externalID, userName string) uuid.UUID {
+	t.Helper()
+	result, err := s.AppStore.CreateSCIMUser(context.Background(), orgID, testSCIMProvider, externalID, userName, "SCIM User", "viewer")
+	if err != nil {
+		t.Fatalf("CreateSCIMUser: %v", err)
+	}
+	if result.ExternalID != externalID || result.Member.Email != userName || result.Member.Role != "viewer" {
+		t.Fatalf("CreateSCIMUser result = %+v, want the values given", result)
+	}
+	return result.Member.UserID
+}
+
+// TestUpdateSCIMUser_OtherOrgMembershipUnderRLS verifies that the ownership check
+// sees memberships of other orgs, which row-level security hides from an org's
+// own context.
+func TestUpdateSCIMUser_OtherOrgMembershipUnderRLS(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "SCIMOwnOrg")
+	other := s.MustCreateOrg(t, ctx, "SCIMOtherOrg")
+	userID := mustCreateSCIMUser(t, s, org.ID, "e1", "own@example.com")
+	name := "Changed"
+
+	result, err := s.AppStore.UpdateSCIMUser(ctx, org.ID, testSCIMProvider, userID, store.SCIMUserUpdate{DisplayName: &name})
+	if err != nil || result.Member.DisplayName != name {
+		t.Fatalf("update of a managed account = %+v, %v; want it changed", result, err)
+	}
+
+	s.MustCreateOrgMember(t, ctx, other.ID, userID, "viewer")
+	if err := s.DeactivateOrgMember(ctx, other.ID, userID); err != nil {
+		t.Fatalf("DeactivateOrgMember: %v", err)
+	}
+	name = "Again"
+	if _, err := s.AppStore.UpdateSCIMUser(ctx, org.ID, testSCIMProvider, userID, store.SCIMUserUpdate{DisplayName: &name}); !errors.Is(err, store.ErrSCIMAccountNotManaged) {
+		t.Errorf("update with a deactivated membership elsewhere: error = %v, want ErrSCIMAccountNotManaged", err)
+	}
+}
+
+// TestUpdateSCIMUser_WaitsForOwnershipChange verifies that a join of another org,
+// an identity link and a password change in progress are waited for and then
+// decide the ownership check. Each is held open in a superuser transaction.
+func TestUpdateSCIMUser_WaitsForOwnershipChange(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "SCIMWaitOrg")
+	other := s.MustCreateOrg(t, ctx, "SCIMWaitOtherOrg")
+
+	for _, tc := range []struct {
+		name string
+		take func(t *testing.T, tx *sql.Tx, userID uuid.UUID)
+	}{
+		{"join", func(t *testing.T, tx *sql.Tx, userID uuid.UUID) {
+			t.Helper()
+			mustExec(t, tx, `INSERT INTO org_members (org_id, user_id, role) VALUES ($1, $2, 'viewer')`, other.ID, userID)
+		}},
+		{"identity", func(t *testing.T, tx *sql.Tx, userID uuid.UUID) {
+			t.Helper()
+			mustExec(t, tx, `INSERT INTO user_identities (user_id, provider, provider_user_id, email) VALUES ($1, 'github', 'gh-1', 'x@example.com')`, userID)
+		}},
+		{"password", func(t *testing.T, tx *sql.Tx, userID uuid.UUID) {
+			t.Helper()
+			mustExec(t, tx, `UPDATE users SET password_hash = 'hash' WHERE id = $1`, userID)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			email := "wait-" + tc.name + "@example.com"
+			userID := mustCreateSCIMUser(t, s, org.ID, tc.name, email)
+			change := mustBegin(t, s.DB())
+			tc.take(t, change, userID)
+
+			finished := make(chan struct{})
+			done := make(chan error, 1)
+			renamed := "renamed-" + email
+			go func() {
+				defer close(finished)
+				_, err := s.AppStore.UpdateSCIMUser(ctx, org.ID, testSCIMProvider, userID, store.SCIMUserUpdate{UserName: &renamed})
+				done <- err
+			}()
+			s.WaitForLockWait(t, ctx, "LockAccountForSCIMUser", finished)
+			mustCommit(t, change)
+			<-finished
+			if err := <-done; !errors.Is(err, store.ErrSCIMAccountNotManaged) {
+				t.Errorf("error = %v, want ErrSCIMAccountNotManaged", err)
+			}
+			account, err := s.GetUserByID(ctx, userID)
+			if err != nil || account == nil {
+				t.Fatalf("GetUserByID: %v, %v", account, err)
+			}
+			if account.Email != email {
+				t.Errorf("email = %q, want %q", account.Email, email)
+			}
+		})
+	}
+}
+
+// TestUpdateSCIMUser_NotMember verifies that a user of another org is not found
+// and not changed.
+func TestUpdateSCIMUser_NotMember(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "SCIMAskingOrg")
+	other := s.MustCreateOrg(t, ctx, "SCIMHoldingOrg")
+	userID := mustCreateSCIMUser(t, s, other.ID, "e1", "elsewhere@example.com")
+	name, inactive := "Changed", false
+
+	result, err := s.AppStore.UpdateSCIMUser(ctx, org.ID, testSCIMProvider, userID, store.SCIMUserUpdate{DisplayName: &name, Active: &inactive})
+	if err != nil || result != nil {
+		t.Fatalf("UpdateSCIMUser = %+v, %v; want nil, nil", result, err)
+	}
+	member, err := s.GetOrgMemberFull(ctx, other.ID, userID)
+	if err != nil || member == nil {
+		t.Fatalf("GetOrgMemberFull: %v, %v", member, err)
+	}
+	if member.DisplayName != "SCIM User" || member.DeactivatedAt.Valid {
+		t.Errorf("member = %+v, want it unchanged", member)
+	}
+}
+
+// TestUpdateSCIMUser_ExemptMember verifies that a SCIM-exempt member is returned unchanged.
+func TestUpdateSCIMUser_ExemptMember(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "SCIMExemptOrg")
+	userID := mustCreateSCIMUser(t, s, org.ID, "e1", "exempt@example.com")
+	if err := s.UpdateOrgMemberSCIMExempt(ctx, org.ID, userID, true); err != nil {
+		t.Fatalf("UpdateOrgMemberSCIMExempt: %v", err)
+	}
+	name, externalID, inactive := "Changed", "e2", false
+	result, err := s.AppStore.UpdateSCIMUser(ctx, org.ID, testSCIMProvider, userID,
+		store.SCIMUserUpdate{DisplayName: &name, ExternalID: &externalID, Active: &inactive})
+	if err != nil {
+		t.Fatalf("UpdateSCIMUser: %v", err)
+	}
+	if result.Member.DisplayName != "SCIM User" || result.ExternalID != "e1" || result.Member.DeactivatedAt.Valid || result.Deactivated {
+		t.Errorf("result = %+v, want the member unchanged", result)
+	}
+}
+
+// TestCreateSCIMUser_AllOrNothing verifies that a refused create leaves no
+// account behind, and that an email that exists in another letter case is taken.
+func TestCreateSCIMUser_AllOrNothing(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "SCIMCreateOrg")
+	mustCreateSCIMUser(t, s, org.ID, "taken", "first@example.com")
+
+	if _, err := s.AppStore.CreateSCIMUser(ctx, org.ID, testSCIMProvider, "taken", "second@example.com", "Second", "viewer"); !errors.Is(err, store.ErrSCIMExternalIDTaken) {
+		t.Errorf("create with a linked externalId: error = %v, want ErrSCIMExternalIDTaken", err)
+	}
+	account, err := s.GetUserByEmail(ctx, "second@example.com")
+	if err != nil {
+		t.Fatalf("GetUserByEmail: %v", err)
+	}
+	if account != nil {
+		t.Error("the refused create left an account")
+	}
+	if _, err := s.AppStore.CreateSCIMUser(ctx, org.ID, testSCIMProvider, "free", "FIRST@example.com", "First", "viewer"); !errors.Is(err, store.ErrSCIMUserNameTaken) {
+		t.Errorf("create with an email in another letter case: error = %v, want ErrSCIMUserNameTaken", err)
+	}
+}
+
+// TestLinkSCIMUser_WaitsForMembershipRemoval verifies that a link which runs
+// while the member is being removed from the org waits and then refuses, linking
+// nothing.
+func TestLinkSCIMUser_WaitsForMembershipRemoval(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "SCIMLinkOrg")
+	userID := mustCreateOrgMemberUser(t, s, org.ID, "leaving@example.com", "member")
+	removal := mustBegin(t, s.DB())
+	mustExec(t, removal, `DELETE FROM org_members WHERE org_id = $1 AND user_id = $2`, org.ID, userID)
+
+	finished := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		defer close(finished)
+		_, err := s.AppStore.LinkSCIMUser(ctx, org.ID, testSCIMProvider, "e1", "leaving@example.com")
+		done <- err
+	}()
+	s.WaitForLockWait(t, ctx, "LockMembershipForSCIMUser", finished)
+	mustCommit(t, removal)
+	<-finished
+	if err := <-done; !errors.Is(err, store.ErrSCIMAccountNotMember) {
+		t.Errorf("error = %v, want ErrSCIMAccountNotMember", err)
+	}
+	identity, err := s.GetIdentityByProviderAndUser(ctx, testSCIMProvider, userID)
+	if err != nil {
+		t.Fatalf("GetIdentityByProviderAndUser: %v", err)
+	}
+	if identity != nil {
+		t.Errorf("identity = %+v, want none", identity)
+	}
+}

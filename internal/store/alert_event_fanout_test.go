@@ -1023,3 +1023,55 @@ func TestFanOutAlertEvent_TwoEventsOneRuleConcurrent(t *testing.T) {
 		assertOwed(t, s, ev, nil, "event after the concurrent fan-outs")
 	}
 }
+
+// TestFanOutAlertEvent_WorkerClaimsBatchDuringFanOut starts a fan-out while a delivery
+// worker's claim of one channel's open batch is not yet committed. The claim has already
+// read that batch's payload to send it, so an entry appended to it would be lost. The
+// fan-out waits for the claim and then opens another batch on that channel. On the other
+// channel, whose batch is still open, it appends.
+func TestFanOutAlertEvent_WorkerClaimsBatchDuringFanOut(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	f := newFanoutFixture(t, ctx, s, "FanOutWorkerClaim", 2)
+	const cve1, cve2 = "CVE-2024-73111", "CVE-2024-73112"
+	p1, p2 := fanoutPayloadFor(t, cve1, 0.41), fanoutPayloadFor(t, cve2, 0.42)
+	ev1, ev2 := f.fire(t, ctx, s, cve1, "h", p1), f.fire(t, ctx, s, cve2, "h", p2)
+	if !f.fanOut(t, ctx, s, ev1, false) {
+		t.Fatal("first fan-out returned false, want true")
+	}
+	claimedChannel, openChannel := f.channels[0], f.channels[1]
+	if _, err := s.DB().ExecContext(ctx,
+		`UPDATE notification_deliveries SET send_after = now() - interval '1 minute' WHERE channel_id = $1`, claimedChannel); err != nil {
+		t.Fatalf("make the batch due: %v", err)
+	}
+
+	installGate(t, ctx, s, "worker_claim", "AFTER UPDATE", "notification_deliveries", "")
+	gate := holdGate(t, s)
+	release := func() { _ = gate.Rollback() }
+	workerRes, workerDone := startHeldCall(t, ctx, release, func(ctx context.Context) ([]store.ClaimedDelivery, error) {
+		return s.AppStore.ClaimPendingDeliveries(ctx, 10)
+	})
+	s.WaitForLockWait(t, ctx, "MarkDeliveriesProcessing", workerDone)
+	fanOutRes, fanOutDone := f.startFanOut(t, ctx, s, release, ev2, false)
+	s.WaitForLockWait(t, ctx, "INSERT INTO notification_deliveries", fanOutDone)
+	mustCommit(t, gate)
+
+	worker, fanOut := <-workerRes, <-fanOutRes
+	if worker.err != nil || len(worker.val) != 1 {
+		t.Fatalf("worker claimed %d deliveries, err %v; want the due batch", len(worker.val), worker.err)
+	}
+	if fanOut.err != nil || !fanOut.val {
+		t.Fatalf("fan-out = %v, err %v; want true", fanOut.val, fanOut.err)
+	}
+	var stored json.RawMessage
+	if err := s.DB().QueryRowContext(ctx,
+		`SELECT payload FROM notification_deliveries WHERE id = $1`, worker.val[0].ID).Scan(&stored); err != nil {
+		t.Fatalf("read the claimed batch: %v", err)
+	}
+	assert.JSONEq(t, "["+string(p1)+"]", string(worker.val[0].Payload), "payload the worker sends")
+	assert.JSONEq(t, "["+string(p1)+"]", string(stored), "claimed batch after the fan-out")
+	assertAlertBatch(t, s, f.ruleID, claimedChannel, []json.RawMessage{p2}, "channel whose batch the worker claimed")
+	assertAlertBatch(t, s, f.ruleID, openChannel, []json.RawMessage{p1, p2}, "channel whose batch is open")
+	assertOwed(t, s, ev2, nil, "event after the fan-out")
+}

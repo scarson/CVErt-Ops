@@ -26,7 +26,6 @@
 - **The editor's check gets one selected watchlist, not all**: the server only looks at whether there are any, so ticking more sends no request.
 - **The two 409s of an update differ only in their detail**: the page looks for "name already exists" to put the message at the name.
 - **CVE links of the preview open a new tab**, so that following one does not lose the draft.
-
 - **`RuleForm` does not use `useFormSave`**: that sends every 409 to one field, keeps no problem for the query editor's own messages, and enables the form again before the page changes.
 
 ## Gotchas discovered
@@ -40,6 +39,6 @@
 
 ## Quality checks
 
-- **Frontend:** 91 test files, 1777 tests passed; lint, type-check and build clean
+- **Frontend:** 96 test files, 1978 tests passed; lint, type-check and build clean
 - **Against a running server** (Postgres 18, 131 CVEs from the golden corpus and the ingest path, Chromium): create, preview, activate, scan to its end, rename, change of the query, disable, duplicate name, delete, filter; 25 watchlists over two pages, deleted watchlists, channel binding, four pages of matches, the error status, a rule changed elsewhere during an edit, the roles viewer, member and admin, a suspended organization
 - **Contrast and width:** the list, rule and form in light and dark mode at 1280 and 375 px: all text at least 4.5:1, no horizontal overflow

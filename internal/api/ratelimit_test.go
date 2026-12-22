@@ -213,8 +213,10 @@ func TestCheckAuthRateLimit_AllowsWithinBurst(t *testing.T) {
 // returns a huma 429 error after the burst is exhausted.
 func TestCheckAuthRateLimit_ReturnsErrorAfterBurst(t *testing.T) {
 	t.Parallel()
+	// One token an hour: the second request must find the bucket empty however long
+	// a loaded machine takes between the requests.
 	srv := &Server{ //nolint:exhaustruct // test: only rateLimiter needed
-		rateLimiter: newIPRateLimiter(rate.Limit(100), 1, time.Minute),
+		rateLimiter: newIPRateLimiter(rate.Every(time.Hour), 1, time.Minute),
 	}
 
 	ctx := context.WithValue(context.Background(), ctxClientIP, "10.0.0.2")
@@ -233,8 +235,10 @@ func TestCheckAuthRateLimit_ReturnsErrorAfterBurst(t *testing.T) {
 // is not set in context, checkAuthRateLimit falls back to "unknown" as the IP.
 func TestCheckAuthRateLimit_MissingIPUsesUnknown(t *testing.T) {
 	t.Parallel()
+	// One token an hour: the second request must find the bucket empty however long
+	// a loaded machine takes between the requests.
 	srv := &Server{ //nolint:exhaustruct // test: only rateLimiter needed
-		rateLimiter: newIPRateLimiter(rate.Limit(100), 1, time.Minute),
+		rateLimiter: newIPRateLimiter(rate.Every(time.Hour), 1, time.Minute),
 	}
 
 	// No ctxClientIP in context — should use "unknown" as the IP key.
@@ -253,8 +257,10 @@ func TestCheckAuthRateLimit_MissingIPUsesUnknown(t *testing.T) {
 // correctly strips the port from RemoteAddr before rate limiting.
 func TestAuthRateLimit_ExtractsIPFromHostPort(t *testing.T) {
 	t.Parallel()
+	// One token an hour: the second request must find the bucket empty however long
+	// a loaded machine takes between the requests.
 	srv := &Server{ //nolint:exhaustruct // test: only rateLimiter needed
-		rateLimiter: newIPRateLimiter(rate.Limit(100), 1, time.Minute),
+		rateLimiter: newIPRateLimiter(rate.Every(time.Hour), 1, time.Minute),
 	}
 
 	handler := clientIPMiddleware(nil)(srv.authRateLimit()(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

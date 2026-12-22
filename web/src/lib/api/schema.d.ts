@@ -3784,6 +3784,16 @@ export interface components {
             /** @description Current password for re-authentication */
             current_password: string;
         };
+        MfaSetupBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/MfaSetupBody.json
+             */
+            readonly $schema?: string;
+            /** @description Current password. Required, except to enroll as a step of signing in */
+            current_password?: string;
+        };
         MfaTOTPConfirmInputBody: {
             /**
              * Format: uri
@@ -5730,7 +5740,11 @@ export interface operations {
                 mfa_pending_token?: string;
             };
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["MfaSetupBody"];
+            };
+        };
         responses: {
             /** @description OK */
             200: {
@@ -5901,7 +5915,11 @@ export interface operations {
                 mfa_pending_token?: string;
             };
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["MfaSetupBody"];
+            };
+        };
         responses: {
             /** @description OK */
             200: {

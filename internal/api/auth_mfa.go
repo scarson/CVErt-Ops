@@ -699,9 +699,31 @@ func (srv *Server) issueRememberDeviceToken(ctx context.Context, user *generated
 
 // ── TOTP Enrollment ──────────────────────────────────────────────────────────
 
+// mfaSetupBody is the body of the requests that start enrolling an MFA method. It is
+// optional because an enrollment that a sign-in requires sends none.
+type mfaSetupBody struct {
+	CurrentPassword *string `json:"current_password,omitempty" minLength:"1" maxLength:"1024" doc:"Current password. Required, except to enroll as a step of signing in"`
+}
+
+// reauthenticateToAddMethod asks a signed-in user for the current password before an MFA
+// method is added, as removing one does: otherwise whoever holds a stolen session could
+// add a factor of their own. An enrollment that a sign-in requires (pending is its pending
+// token) needs none, because the user has just signed in.
+func (srv *Server) reauthenticateToAddMethod(ctx context.Context, userID uuid.UUID, pending *auth.PendingClaims, body *mfaSetupBody) error {
+	if pending != nil {
+		return nil
+	}
+	if body == nil || body.CurrentPassword == nil {
+		return huma.Error422UnprocessableEntity("current_password is required")
+	}
+	_, err := srv.reauthenticatePassword(ctx, userID, *body.CurrentPassword, "mfa-add")
+	return err
+}
+
 type mfaTOTPSetupInput struct {
 	AccessToken     string `cookie:"access_token"`
 	MFAPendingToken string `cookie:"mfa_pending_token"`
+	Body            *mfaSetupBody
 }
 
 type mfaTOTPSetupOutput struct {
@@ -719,6 +741,10 @@ type mfaTOTPSetupOutput struct {
 func (srv *Server) mfaTOTPSetupHandler(ctx context.Context, input *mfaTOTPSetupInput) (*mfaTOTPSetupOutput, error) {
 	ctx, userID, pending, err := srv.resolveEnrollmentUserID(ctx, input.AccessToken, input.MFAPendingToken)
 	if err != nil {
+		return nil, err
+	}
+
+	if err := srv.reauthenticateToAddMethod(ctx, userID, pending, input.Body); err != nil {
 		return nil, err
 	}
 
@@ -918,6 +944,7 @@ func (srv *Server) mfaTOTPConfirmHandler(ctx context.Context, input *mfaTOTPConf
 type mfaEmailOTPSetupInput struct {
 	AccessToken     string `cookie:"access_token"`
 	MFAPendingToken string `cookie:"mfa_pending_token"`
+	Body            *mfaSetupBody
 }
 
 type mfaEmailOTPSetupOutput struct {
@@ -929,6 +956,10 @@ type mfaEmailOTPSetupOutput struct {
 func (srv *Server) mfaEmailOTPSetupHandler(ctx context.Context, input *mfaEmailOTPSetupInput) (*mfaEmailOTPSetupOutput, error) {
 	ctx, userID, pending, err := srv.resolveEnrollmentUserID(ctx, input.AccessToken, input.MFAPendingToken)
 	if err != nil {
+		return nil, err
+	}
+
+	if err := srv.reauthenticateToAddMethod(ctx, userID, pending, input.Body); err != nil {
 		return nil, err
 	}
 

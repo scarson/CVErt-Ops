@@ -1,5 +1,5 @@
 <!-- ABOUTME: Enrolls an MFA method (authenticator app via QR code, or email codes), used at sign-in and in account settings. -->
-<!-- ABOUTME: Emits 'enrolled' with any recovery codes, or 'session-expired' when the sign-in session is rejected. -->
+<!-- ABOUTME: Emits 'enrolled' with any recovery codes, or 'session-expired' when the session is rejected. -->
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
@@ -8,6 +8,7 @@ import client from '@/lib/api/client'
 import {
   PROBLEM_ENROLLMENT_EXPIRED,
   PROBLEM_INVALID_CODE,
+  PROBLEM_INVALID_PASSWORD,
   PROBLEM_PENDING_SESSION_INVALID,
   problemDetail,
   problemType,
@@ -17,8 +18,14 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useCopyText } from '@/composables/useCopyText'
+import PasswordConfirmDialog from '@/components/account/PasswordConfirmDialog.vue'
 
-const props = defineProps<{ enrolledMethods: string[] }>()
+const props = defineProps<{
+  enrolledMethods: string[]
+  // Whether to ask for the current password: a signed-in user must give it, one who
+  // enrolls as a step of signing in has just done so.
+  requirePassword?: boolean
+}>()
 const emit = defineEmits<{
   enrolled: [recoveryCodes: string[]]
   'session-expired': []
@@ -34,6 +41,7 @@ const availableMethods = computed(() =>
 )
 
 const method = ref<MfaMethod | null>(null)
+const passwordNeededFor = ref<MfaMethod | null>(null)
 const qrDataUrl = ref('')
 const secret = ref('')
 const showSecret = ref(false)
@@ -47,14 +55,17 @@ const { copyState, copyText } = useCopyText()
 function fail(err: unknown, fallback: string) {
   const type = problemType(err)
   if (type === PROBLEM_PENDING_SESSION_INVALID) {
+    passwordNeededFor.value = null
     emit('session-expired')
     return
   }
-  error.value = type === PROBLEM_INVALID_CODE ? 'That code is not correct. Try again.' : problemDetail(err, fallback)
+  if (type === PROBLEM_INVALID_CODE) error.value = 'That code is not correct. Try again.'
+  else if (type === PROBLEM_INVALID_PASSWORD) error.value = 'Your password is not correct.'
+  else error.value = problemDetail(err, fallback)
 }
 
-async function setupTotp() {
-  const { data, error: err } = await client.POST('/auth/mfa/totp/setup')
+async function setupTotp(password?: string) {
+  const { data, error: err } = await client.POST('/auth/mfa/totp/setup', { body: { current_password: password } })
   if (err || !data) {
     fail(err, 'Could not start authenticator setup')
     return false
@@ -67,19 +78,36 @@ async function setupTotp() {
 }
 
 async function choose(next: MfaMethod) {
+  error.value = ''
+  if (props.requirePassword) {
+    passwordNeededFor.value = next
+    return
+  }
+  await start(next)
+}
+
+function cancelPassword() {
+  if (busy.value) return
+  passwordNeededFor.value = null
+  error.value = ''
+}
+
+async function start(next: MfaMethod, password?: string) {
   busy.value = true
   error.value = ''
   code.value = ''
   let started: boolean
   if (next === 'totp') {
-    started = await setupTotp()
+    started = await setupTotp(password)
   } else {
-    const { error: err } = await client.POST('/auth/mfa/email-otp/setup')
+    const { error: err } = await client.POST('/auth/mfa/email-otp/setup', { body: { current_password: password } })
     started = !err
     if (err) fail(err, 'Could not send a verification code')
   }
   busy.value = false
-  if (started) method.value = next
+  if (!started) return
+  passwordNeededFor.value = null
+  method.value = next
 }
 
 async function confirm() {
@@ -92,7 +120,10 @@ async function confirm() {
   if (err) {
     if (problemType(err) === PROBLEM_ENROLLMENT_EXPIRED) {
       code.value = ''
-      if (await setupTotp()) {
+      if (props.requirePassword) {
+        method.value = null
+        error.value = 'Setup timed out and the QR code no longer works. Choose a method to start again.'
+      } else if (await setupTotp()) {
         error.value = 'Setup timed out and the previous QR code no longer works. Scan this new code.'
       }
     } else {
@@ -189,7 +220,19 @@ async function confirm() {
     </template>
 
     <div aria-live="polite">
-      <p v-if="error" id="enroll-error" class="text-sm text-destructive" role="alert">{{ error }}</p>
+      <p v-if="error && !passwordNeededFor" id="enroll-error" class="text-sm text-destructive" role="alert">{{ error }}</p>
     </div>
+
+    <PasswordConfirmDialog
+      v-if="props.requirePassword"
+      :open="passwordNeededFor !== null"
+      :title="passwordNeededFor ? `Add ${METHOD_LABELS[passwordNeededFor]}` : ''"
+      description="Enter your current password to add this method."
+      confirm-label="Continue"
+      :busy="busy"
+      :error="error"
+      @update:open="(open) => { if (!open) cancelPassword() }"
+      @confirm="(password) => { if (passwordNeededFor) start(passwordNeededFor, password) }"
+    />
   </div>
 </template>

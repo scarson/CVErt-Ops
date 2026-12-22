@@ -8,6 +8,7 @@ import { useAuthStore } from '@/stores/auth'
 import { PROBLEM_INVALID_PASSWORD } from '@/lib/api/problems'
 import { MfaEnrollmentStub } from '@/__tests__/stubs'
 import { makeUser } from '@/__tests__/fixtures'
+import { bodyQuery, confirmPassword } from '@/__tests__/passwordDialog'
 import MfaSettingsCard from '../MfaSettingsCard.vue'
 
 enableAutoUnmount(afterEach)
@@ -57,20 +58,6 @@ async function mountCard() {
   return wrapper
 }
 
-function bodyQuery(selector: string) {
-  return document.body.querySelector(selector) as HTMLElement | null
-}
-
-// Dialog content is teleported to <body>, outside the wrapper.
-async function confirmPassword(password: string) {
-  const input = bodyQuery('#confirm-current-password') as HTMLInputElement
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, password)
-  input.dispatchEvent(new Event('input', { bubbles: true }))
-  await flushPromises()
-  bodyQuery('[data-testid="password-confirm-submit"]')!.click()
-  await flushPromises()
-}
-
 describe('MfaSettingsCard', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
@@ -117,6 +104,7 @@ describe('MfaSettingsCard', () => {
 
     await wrapper.find('[data-testid="add-mfa-method"]').trigger('click')
     expect(wrapper.findComponent(MfaEnrollmentStub).props('enrolledMethods')).toEqual([])
+    expect(wrapper.findComponent(MfaEnrollmentStub).props('requirePassword')).toBe(true)
     wrapper.findComponent(MfaEnrollmentStub).vm.$emit('enrolled', ['abcde-12345'])
     await flushPromises()
 
@@ -209,11 +197,15 @@ describe('MfaSettingsCard', () => {
     expect(bodyQuery('#password-confirm-error')?.textContent?.trim()).toBe('Your password is not correct.')
   })
 
-  it('replaces password-gated actions with an explanation for external-provider accounts', async () => {
+  it.each([
+    ['with a method', {}],
+    ['without a method', { methods: [], recovery_codes_remaining: 0 }],
+  ])('replaces password-gated actions with an explanation for external-provider accounts %s', async (_, overrides) => {
     signIn(false)
-    mockGET.mockResolvedValueOnce(methodsResponse())
+    mockGET.mockResolvedValueOnce(methodsResponse(overrides))
     const wrapper = await mountCard()
 
+    expect(wrapper.find('[data-testid="add-mfa-method"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="remove-totp"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="regenerate-recovery-codes"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('need a password')

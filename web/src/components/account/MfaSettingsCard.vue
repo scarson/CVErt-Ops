@@ -1,5 +1,5 @@
 <!-- ABOUTME: Account page card for two-factor authentication: enrolled methods, requirements, and recovery codes. -->
-<!-- ABOUTME: Adds methods via MfaEnrollment; removal and code regeneration require the current password. -->
+<!-- ABOUTME: Adds methods via MfaEnrollment. Every change requires the current password. -->
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
@@ -173,12 +173,13 @@ async function runAction(password: string) {
           <div v-if="adding" class="max-w-md rounded-md border p-4">
             <MfaEnrollment
               :enrolled-methods="enrolledMethodNames"
+              require-password
               @enrolled="onEnrolled"
               @session-expired="loadError = 'Your session changed. Reload the page and try again.'"
             />
             <Button variant="ghost" size="sm" class="mt-2" @click="adding = false">Cancel</Button>
           </div>
-          <Button v-else-if="canAddMethod" variant="outline" data-testid="add-mfa-method" @click="adding = true">
+          <Button v-else-if="hasPassword && canAddMethod" variant="outline" data-testid="add-mfa-method" @click="adding = true">
             Add a method
           </Button>
         </section>
@@ -205,9 +206,10 @@ async function runAction(password: string) {
           </Button>
         </section>
 
-        <p v-if="!hasPassword && methods.length > 0" class="text-sm text-muted-foreground">
-          Removing a method or generating recovery codes need a password, and this account signs in through an
-          external identity provider. Ask an administrator to reset two-factor authentication if you need to.
+        <p v-if="!hasPassword" class="text-sm text-muted-foreground">
+          Adding or removing a method and generating recovery codes need a password, and this account signs in through
+          an external identity provider. If two-factor authentication is required for you, you set it up when you sign
+          in. Ask an administrator to reset it if you need to.
         </p>
       </template>
     </CardContent>

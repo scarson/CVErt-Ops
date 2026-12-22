@@ -919,11 +919,11 @@ func runWorkerUntilAttempted(t *testing.T, ctx context.Context, db *testutil.Tes
 }
 
 // newDeliveryTestClient returns the webhook client for a delivery worker in a test,
-// on a transport of the test's own (newOwnTransport), so another test's server close
+// on a transport of the test's own (testutil.NewOwnTransport), so another test's server close
 // cannot break a send whose response has no body.
 func newDeliveryTestClient(t *testing.T) *http.Client {
 	t.Helper()
-	return &http.Client{Timeout: 5 * time.Second, Transport: newOwnTransport(t)}
+	return &http.Client{Timeout: 5 * time.Second, Transport: testutil.NewOwnTransport(t)}
 }
 
 // TestRotateAndReplay_RecoversChannel follows the recovery of a webhook channel that

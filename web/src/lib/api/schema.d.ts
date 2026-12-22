@@ -2384,10 +2384,10 @@ export interface components {
             readonly $schema?: string;
             /** @description NVD's affected CPEs with their version ranges, one entry per range: NVD repeats a CPE with a different range per release branch. Empty until CVErt Ops ingests an NVD record with configurations for the CVE. A CPE that carries its version in the string has no range fields. */
             affected_cpe_matches: components["schemas"]["CPEMatchResponse"][];
-            /** @description Every CPE the sources name for this CVE, once each. Includes platforms NVD marks not vulnerable, such as the operating system an affected application runs on. For what is affected, read affected_cpe_matches. */
+            /** @description Every CPE the sources name for this CVE, once each. Includes platforms NVD marks not vulnerable, such as the operating system an affected application runs on. For what is affected, read affected_cpe_matches. From Red Hat it holds the releases with a fix and those Red Hat gives as affected without one, and none it gives as not affected or under investigation. */
             affected_cpes: components["schemas"]["AffectedCPEResponse"][];
             affected_packages: components["schemas"]["AffectedPackageResponse"][];
-            /** @description Products and versions as the CVE Numbering Authority published them, which can be present before NVD analyses the CVE. Holds the distinct entries of both the CVE record and NVD's copy of it, so a product can appear twice when one copy lags the other. Empty until CVErt Ops ingests a record carrying this data, so an empty list does not mean the CNA published none. */
+            /** @description Products and versions as the CVE Numbering Authority published them, which can be present before NVD analyses the CVE. Holds the distinct entries of both the CVE record and NVD's copy of it, so a product can appear twice when one copy lags the other. When neither names Microsoft, it also holds the products Microsoft's own advisory (MSRC) names as affected, with the upper bound of the affected versions where it gives one. Empty until CVErt Ops ingests a record carrying this data, so an empty list does not mean the CNA published none. */
             cna_affected: components["schemas"]["CNAAffectedResponse"][];
             cve_id: string;
             cvss_score_diverges: boolean;

@@ -157,6 +157,10 @@ type CPEMatch struct {
 // ecosystem.PackageKey of the CNA's packageURL: the identity a package lookup
 // uses, empty when the entry has no packageURL or the mapping refuses it.
 // CNAAffected is not a material_hash input.
+//
+// The MSRC adapter also gives its affected products in this form: MSRC names them and
+// sends no CPE. An entry of its own has the vendor Microsoft, the product name, and
+// versions with an upper bound and no Version.
 type CNAAffected struct {
 	Vendor        string       `json:"vendor,omitempty"`
 	Product       string       `json:"product,omitempty"`

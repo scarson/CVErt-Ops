@@ -720,6 +720,11 @@ func TestReadCNAEntry(t *testing.T) {
 		{name: "design: * lower bound is unreadable, not 0 (open with Sam) {*, lte 1.4.4, affected, semver} / 1.0.0", entry: cnaStarLower, version: "1.0.0", want: CNAResult{Reading: Indeterminate}},
 		{name: "design: * lower bound is unreadable, not 0 (open with Sam) {*, lte 1.4.4, affected, semver} / 1.4.4", entry: cnaStarLower, version: "1.4.4", want: CNAResult{Reading: Indeterminate}},
 		{name: "design: * lower bound is unreadable, not 0 (open with Sam) {*, lte 1.4.4, affected, semver} / 1.4.5", entry: cnaStarLower, version: "1.4.5", want: CNAResult{Reading: NoStatement}},
+		// MSRC gives the first fixed build of a product line and no lower bound: a
+		// build of an earlier line may not be affected.
+		{name: "MSRC range without a lower bound / below it", entry: CNAVersion{LessThan: "10.0.20348.4773", Status: "affected"}, version: "10.0.20348.4000", want: CNAResult{Reading: Indeterminate}},
+		{name: "MSRC range without a lower bound / at the bound", entry: CNAVersion{LessThan: "10.0.20348.4773", Status: "affected"}, version: "10.0.20348.4773", want: CNAResult{Reading: NoStatement}},
+		{name: "MSRC product without a readable range", entry: CNAVersion{Status: "affected"}, version: "16.0.1", want: CNAResult{Reading: NoVersionInfo}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

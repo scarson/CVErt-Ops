@@ -121,6 +121,52 @@ func TestResolveCNAAffectedKeepsEverySourcesEntries(t *testing.T) {
 	}
 }
 
+// MSRC's product names stand in for Microsoft entries of the CVE record, and are left
+// out beside them: both are Microsoft's, and the record's hold the full ranges.
+func TestResolveCNAAffectedUsesMSRCNamesWithoutMicrosoftEntries(t *testing.T) {
+	t.Parallel()
+
+	edge := feed.CNAAffected{Vendor: "Microsoft", Product: "Microsoft Edge (Chromium-based)", Versions: []feed.CNAVersion{{LessThan: "143.0.3650.80", Status: "affected"}}}
+	chrome := feed.CNAAffected{Vendor: "Google", Product: "Chrome", Versions: []feed.CNAVersion{{Version: "143.0.7499.110", LessThan: "143.0.7499.110", Status: "affected"}}}
+	recordEdge := feed.CNAAffected{Vendor: "microsoft", Product: "Edge", Versions: []feed.CNAVersion{{Version: "1.0.0", LessThan: "143.0.3650.80", Status: "affected"}}}
+	corporation := feed.CNAAffected{Vendor: "Microsoft Corporation", Product: "Edge"}
+	msrc := makeSource(SourceMSRC, feed.CanonicalPatch{CVEID: "CVE-1", CNAAffected: []feed.CNAAffected{edge}})
+	source := func(name string, entries ...feed.CNAAffected) generated.CveSource {
+		return makeSource(name, feed.CanonicalPatch{CVEID: "CVE-1", CNAAffected: entries})
+	}
+
+	tests := []struct {
+		name    string
+		sources []generated.CveSource
+		want    []feed.CNAAffected
+	}{
+		{"MSRC alone", []generated.CveSource{msrc}, []feed.CNAAffected{edge}},
+		{"a record without affected entries", []generated.CveSource{msrc, source(SourceMITRE)}, []feed.CNAAffected{edge}},
+		{"a record that names another vendor", []generated.CveSource{msrc, source(SourceMITRE, chrome)}, []feed.CNAAffected{chrome, edge}},
+		{"a MITRE record that names Microsoft", []generated.CveSource{msrc, source(SourceMITRE, chrome, recordEdge)}, []feed.CNAAffected{chrome, recordEdge}},
+		// No product condition finds an entry under another vendor name, so MSRC's stay.
+		{"a record that spells the vendor otherwise", []generated.CveSource{msrc, source(SourceMITRE, corporation)}, []feed.CNAAffected{corporation, edge}},
+		{"an NVD record that names Microsoft beside a MITRE record that does not", []generated.CveSource{msrc, source(SourceMITRE, chrome), source(SourceNVD, recordEdge)}, []feed.CNAAffected{chrome, recordEdge}},
+		{"an NVD record that names Microsoft", []generated.CveSource{msrc, source(SourceNVD, recordEdge)}, []feed.CNAAffected{recordEdge}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			reversed := slices.Clone(tc.sources)
+			slices.Reverse(reversed)
+			for _, sources := range [][]generated.CveSource{tc.sources, reversed} {
+				r, err := resolve(sources)
+				if err != nil {
+					t.Fatalf("resolve: %v", err)
+				}
+				if !reflect.DeepEqual(r.CNAAffected, tc.want) {
+					t.Errorf("CNAAffected = %+v, want %+v", r.CNAAffected, tc.want)
+				}
+			}
+		})
+	}
+}
+
 // ── Status + IsWithdrawn ──────────────────────────────────────────────────────
 
 func TestResolveStatusMITREWinsOverNVD(t *testing.T) {

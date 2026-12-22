@@ -128,13 +128,14 @@ var goldenFetchers = map[string]func(projectRoot string) ([]feed.CanonicalPatch,
 	"mitre":  fetchMITREGolden,
 	"kev":    fetchKEVGolden,
 	"osv":    fetchOSVGolden,
+	"msrc":   fetchMSRCGolden,
 	"redhat": fetchRedHatGolden,
 }
 
 // GoldenPatch returns the patch one adapter builds for one CVE from its golden
 // fixtures, for tests that need a real record but not the whole corpus.
-// Supported feeds are "nvd", "mitre", "kev", "osv" and "redhat". OSV publishes several
-// advisories about one CVE; GoldenAdvisory picks one of them.
+// Supported feeds are "nvd", "mitre", "kev", "osv", "msrc" and "redhat". OSV publishes
+// several advisories about one CVE; GoldenAdvisory picks one of them.
 func GoldenPatch(t *testing.T, feedName, cveID string) feed.CanonicalPatch {
 	t.Helper()
 	return goldenPatchWhere(t, "GoldenPatch", feedName, cveID, func(p feed.CanonicalPatch) string { return p.CVEID })

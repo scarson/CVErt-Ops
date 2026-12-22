@@ -10,9 +10,11 @@ Items that the orchestrator and Astra could not agree on, proposed test deletion
 
 > **Standing instruction (Sam, 2026-12-14, about 07:20 UTC).** "I'm heading to bed so do not block on asking me things - collaborate with your collaborators and make sensible decisions and record them for later review." From this point the orchestrator decides the open items below with Astra and marks each "decided by the orchestrator, for Sam's review". Items that the brief reserves for Sam whatever happens stay open: a product-defect fix on a security, tenant-isolation, data-integrity or API-contract path that involves a real trade-off, and anything the orchestrator and Astra cannot agree on.
 
-### Security defect: account lockout never engages for a stored email with capital letters (2026-12-14, open, needs Sam)
+### Security defect: account lockout never engages for a stored email with capital letters (2026-12-14, fixed in PR #536)
 
-**Found by** the `api` session at about 10:43 UTC while rewriting the three lockout tests on the real store. The orchestrator confirmed it by reading the code. It is not fixed: the brief reserves for you a defect on a security path whose fix involves a real decision.
+**Fixed in PR #536**, with option 2 below. Migration 000075 replaces `users_email_uq` with a unique index on `lower(email)`, the lookup and lockout queries compare `lower()` of both sides, and the lockout manager passes the address as typed. The stored address keeps its case. If two accounts already share an address, the migration stops without changing either, and `docs/deployment/upgrading.md` says how to continue. `TestLogin_LockoutIgnoresEmailCase` covers the sequence under "Evidence" through the login route.
+
+**Found by** the `api` session at about 10:43 UTC while rewriting the three lockout tests on the real store. The orchestrator confirmed it by reading the code. The campaign did not fix it: the brief reserves for you a defect on a security path whose fix involves a real decision.
 
 **What happens.**
 - Registration stores the email as typed (`registerInput`, `internal/api/auth.go:102`).

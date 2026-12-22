@@ -86,8 +86,9 @@ func requireSetup(t *testing.T, ctx context.Context, ts *httptest.Server, method
 
 var mfaSetupMethods = []string{"totp", "email-otp"}
 
-// TestMFASetup_WithoutPasswordNeedsRecentSignIn covers both sides of the limit. A password in
-// the request changes nothing, because there is none to compare it with.
+// TestMFASetup_WithoutPasswordNeedsRecentSignIn covers both sides of the limit, which is the 10
+// minutes that the refusal and the account page name. A password in the request changes nothing,
+// because there is none to compare it with.
 func TestMFASetup_WithoutPasswordNeedsRecentSignIn(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -96,7 +97,7 @@ func TestMFASetup_WithoutPasswordNeedsRecentSignIn(t *testing.T) {
 	user, sessionID, cookies := signedInWithoutPassword(t, ctx, srv, db, "recent-sign-in@example.com")
 
 	for _, method := range mfaSetupMethods {
-		setSessionAge(t, ctx, db, sessionID, mfaAddSignInWindow+time.Second)
+		setSessionAge(t, ctx, db, sessionID, 10*time.Minute+time.Second)
 		requireSetup(t, ctx, ts, method, "", cookies, http.StatusForbidden, problemTypeRecentSignInRequired)
 		requireSetup(t, ctx, ts, method, addMethodBody, cookies, http.StatusForbidden, problemTypeRecentSignInRequired)
 	}
@@ -104,7 +105,7 @@ func TestMFASetup_WithoutPasswordNeedsRecentSignIn(t *testing.T) {
 		t.Errorf("email codes stored by refused setups = %d, want 0", n)
 	}
 	for _, method := range mfaSetupMethods {
-		setSessionAge(t, ctx, db, sessionID, mfaAddSignInWindow-time.Minute)
+		setSessionAge(t, ctx, db, sessionID, 9*time.Minute)
 		requireSetup(t, ctx, ts, method, "", cookies, http.StatusOK, "")
 	}
 	requireSetup(t, ctx, ts, "totp", addMethodBody, cookies, http.StatusOK, "")

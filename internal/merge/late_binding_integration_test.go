@@ -4,8 +4,13 @@ package merge_test
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/lib/pq"
 
 	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/merge"
@@ -233,5 +238,117 @@ func TestIngest_TakesSourceLockBeforeCVELock(t *testing.T) {
 	}
 	if sourceCount(t, s, cve, "osv", advisory) != 1 {
 		t.Error("the row was not written after the lock was released")
+	}
+}
+
+// feedLockOrder returns two organizations in the order a rename takes their alert event
+// feed locks: by the lock key, a hash of the organization's ID.
+func feedLockOrder(t *testing.T, ctx context.Context, s *testutil.TestDB, a, b uuid.UUID) (first, second uuid.UUID) {
+	t.Helper()
+	var inOrder bool
+	if err := s.DB().QueryRowContext(ctx,
+		`SELECT (hashtext($1::uuid::text), $1::uuid) < (hashtext($2::uuid::text), $2::uuid)`, a, b).Scan(&inOrder); err != nil {
+		t.Fatalf("compare feed lock keys: %v", err)
+	}
+	if inOrder {
+		return a, b
+	}
+	return b, a
+}
+
+// alertEventCVEs returns the CVE IDs of the rule's alert events, sorted.
+func alertEventCVEs(t *testing.T, ctx context.Context, s *testutil.TestDB, ruleID uuid.UUID) []string {
+	t.Helper()
+	var ids []string
+	if err := s.DB().QueryRowContext(ctx,
+		`SELECT array_agg(cve_id ORDER BY cve_id) FROM alert_events WHERE rule_id = $1`, ruleID).Scan(pq.Array(&ids)); err != nil {
+		t.Fatalf("read alert events: %v", err)
+	}
+	return ids
+}
+
+// TestIngest_RenamesWithLateOrgDoNotDeadlock runs two renames at once. The first has
+// moved the events of the organization whose feed lock comes second when an event of the
+// organization whose lock comes first is recorded under its old ID. The second rename
+// then holds the first lock and waits for the second. The first rename still needs the
+// first lock: it must not wait for it while it holds the second. Both renames commit, and
+// every event is under its new ID.
+func TestIngest_RenamesWithLateOrgDoNotDeadlock(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	const native1, cve1 = "GHSA-late-org-1", "CVE-2026-30031"
+	const native2, cve2 = "GHSA-late-org-2", "CVE-2026-30032"
+	for _, native := range []string{native1, native2} {
+		mustIngest(t, s, withPackage(native, native, "late-org"), "osv")
+	}
+	orgA, orgB := s.MustCreateOrg(t, ctx, "LateOrgA"), s.MustCreateOrg(t, ctx, "LateOrgB")
+	first, second := feedLockOrder(t, ctx, s, orgA.ID, orgB.ID)
+	firstRule := s.MustCreateAlertRule(t, ctx, first, "LateOrgFirst").ID
+	secondRule := s.MustCreateAlertRule(t, ctx, second, "LateOrgSecond").ID
+	record := func(orgID, ruleID uuid.UUID, cveID string) {
+		t.Helper()
+		if _, _, err := s.RecordAlertEvent(ctx, orgID, ruleID, cveID, "h", nil); err != nil {
+			t.Fatalf("RecordAlertEvent %s: %v", cveID, err)
+		}
+	}
+	record(second, secondRule, native1)
+	record(first, firstRule, native2)
+	record(second, secondRule, native2)
+
+	// The gate stops a statement that moves an event to another CVE, with the feed locks
+	// it holds, until the test releases it.
+	const gateKey = 7340061
+	for _, ddl := range []string{
+		fmt.Sprintf(`CREATE FUNCTION test_rename_gate() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			PERFORM pg_advisory_xact_lock_shared(%d);
+			RETURN NULL;
+		END
+		$$`, gateKey),
+		`CREATE TRIGGER test_rename_gate AFTER UPDATE ON alert_events FOR EACH ROW
+		WHEN (OLD.cve_id IS DISTINCT FROM NEW.cve_id) EXECUTE FUNCTION test_rename_gate()`,
+	} {
+		if _, err := s.DB().ExecContext(ctx, ddl); err != nil {
+			t.Fatalf("create gate: %v", err)
+		}
+	}
+	gate, err := s.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin gate: %v", err)
+	}
+	defer func() { _ = gate.Rollback() }()
+	if _, err := gate.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1)", gateKey); err != nil {
+		t.Fatalf("hold gate: %v", err)
+	}
+
+	rename := func(native, cveID string) (<-chan error, <-chan struct{}) {
+		res, done := make(chan error, 1), make(chan struct{})
+		go func() {
+			defer close(done)
+			res <- merge.Ingest(ctx, s.Store, withPackage(cveID, native, "late-org"), "osv")
+		}()
+		return res, done
+	}
+	res1, done1 := rename(native1, cve1)
+	s.WaitForLockWait(t, ctx, "UPDATE alert_events a SET cve_id", done1)
+	record(first, firstRule, native1)
+	res2, done2 := rename(native2, cve2)
+	s.WaitForLockWait(t, ctx, "LockAlertEventFeed", done2)
+	if err := gate.Commit(); err != nil {
+		t.Fatalf("release gate: %v", err)
+	}
+
+	if err := <-res1; err != nil {
+		t.Errorf("rename of %s: %v", native1, err)
+	}
+	if err := <-res2; err != nil {
+		t.Errorf("rename of %s: %v", native2, err)
+	}
+	for _, rule := range []uuid.UUID{firstRule, secondRule} {
+		if got, want := alertEventCVEs(t, ctx, s, rule), []string{cve1, cve2}; !slices.Equal(got, want) {
+			t.Errorf("rule %s has events for %v, want %v", rule, got, want)
+		}
 	}
 }

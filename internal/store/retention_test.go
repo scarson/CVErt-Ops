@@ -5,6 +5,7 @@ package store_test
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -397,6 +398,179 @@ func TestCleanupAlertEvents_KeepsEventReopenedAfterSnapshot(t *testing.T) {
 	}
 	if !open || !lastFired.Equal(reopenedAt) {
 		t.Errorf("reopened event: open = %v, last_fired_at = %v, want open with last_fired_at %v", open, lastFired, reopenedAt)
+	}
+}
+
+// retentionFiredAt is the fixed fire time that the fan-out retention tests give their
+// expired events, and retentionCutoff a fixed cutoff after it.
+var (
+	retentionFiredAt = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	retentionCutoff  = time.Date(2021, 1, 1, 0, 0, 0, 0, time.UTC)
+)
+
+// setAlertEventsFiredAt sets the first and last fire times of the events to firedAt.
+func setAlertEventsFiredAt(t *testing.T, db *testutil.TestDB, firedAt time.Time, ids ...uuid.UUID) {
+	t.Helper()
+	if _, err := db.DB().ExecContext(context.Background(),
+		`UPDATE alert_events SET first_fired_at = $1, last_fired_at = $1 WHERE id = ANY($2::uuid[])`,
+		firedAt, ids); err != nil {
+		t.Fatalf("set fire times of alert events: %v", err)
+	}
+}
+
+// alertEventExists reports whether the event is still stored.
+func alertEventExists(t *testing.T, db *testutil.TestDB, id uuid.UUID) bool {
+	t.Helper()
+	var n int
+	if err := db.DB().QueryRowContext(context.Background(),
+		"SELECT COUNT(*) FROM alert_events WHERE id = $1", id).Scan(&n); err != nil {
+		t.Fatalf("count alert event %s: %v", id, err)
+	}
+	return n == 1
+}
+
+// mustCleanupAlertEvents runs CleanupAlertEvents for org as the application role,
+// failing the test on an error, and returns the number of events deleted.
+func mustCleanupAlertEvents(t *testing.T, ctx context.Context, db *testutil.TestDB, orgID uuid.UUID, cutoff time.Time) int64 {
+	t.Helper()
+	n, err := db.AppStore.CleanupAlertEvents(ctx, []uuid.UUID{orgID}, cutoff, 100)
+	if err != nil {
+		t.Fatalf("CleanupAlertEvents: %v", err)
+	}
+	return n
+}
+
+// TestCleanupAlertEvents_KeepsOwedOpenEvent keeps an expired open event whose fan-out is
+// owed and deletes an expired open event with no payload. Once a fan-out claims the kept
+// event's payload, a cleanup with the same cutoff deletes it.
+func TestCleanupAlertEvents_KeepsOwedOpenEvent(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	f := newFanoutFixture(t, ctx, db, "RetentionOwed", 1)
+	const owedCVE, controlCVE = "CVE-2024-73101", "CVE-2024-73102"
+	p := fanoutPayloadFor(t, owedCVE, 0.41)
+	owed := f.fire(t, ctx, db, owedCVE, "h", p)
+	control := f.fire(t, ctx, db, controlCVE, "h", nil)
+	assertOwed(t, db, owed, p, "precondition: the owed event")
+	assertOwed(t, db, control, nil, "precondition: the control event")
+	setAlertEventsFiredAt(t, db, retentionFiredAt, owed, control)
+
+	if n := mustCleanupAlertEvents(t, ctx, db, f.orgID, retentionCutoff); n != 1 {
+		t.Errorf("first cleanup deleted = %d, want 1 (only the event with no payload)", n)
+	}
+	if alertEventExists(t, db, control) {
+		t.Error("expired open event with no payload remains, want it deleted")
+	}
+	if !alertEventExists(t, db, owed) {
+		t.Fatal("expired open event whose fan-out is owed was deleted, want it kept")
+	}
+	assertOwed(t, db, owed, p, "owed event after the first cleanup")
+
+	if !f.fanOut(t, ctx, db, owed, false) {
+		t.Fatal("fan-out of the kept event returned false, want true")
+	}
+	assertAlertBatch(t, db, f.ruleID, f.channels[0], []json.RawMessage{p}, "fan-out of the kept event")
+	assertOwed(t, db, owed, nil, "kept event after its fan-out")
+
+	if n := mustCleanupAlertEvents(t, ctx, db, f.orgID, retentionCutoff); n != 1 {
+		t.Errorf("cleanup after the fan-out deleted = %d, want 1", n)
+	}
+	if alertEventExists(t, db, owed) {
+		t.Error("event whose payload was claimed remains after cleanup, want it deleted")
+	}
+}
+
+// TestCleanupAlertEvents_DeletesResolvedEventWithLeftoverPayload deletes an expired
+// resolved event whose payload no fan-out claimed: recovery does not send a resolved
+// event's payload, so it does not keep the event.
+func TestCleanupAlertEvents_DeletesResolvedEventWithLeftoverPayload(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	f := newFanoutFixture(t, ctx, db, "RetentionLeftover", 1)
+	const cveID = "CVE-2024-73111"
+	p := fanoutPayloadFor(t, cveID, 0.42)
+	ev := f.fire(t, ctx, db, cveID, "h", p)
+	f.resolve(t, ctx, db, cveID)
+	if e := readAlertEventState(t, db, ev); e.LastMatchState {
+		t.Fatal("precondition: event is open, want resolved")
+	}
+	assertFanoutPayload(t, db, ev, p, "precondition: the resolved event's leftover payload")
+	setAlertEventsFiredAt(t, db, retentionFiredAt, ev)
+
+	if n := mustCleanupAlertEvents(t, ctx, db, f.orgID, retentionCutoff); n != 1 {
+		t.Errorf("deleted = %d, want 1 (the expired resolved event)", n)
+	}
+	if alertEventExists(t, db, ev) {
+		t.Error("expired resolved event with a leftover payload remains, want it deleted")
+	}
+}
+
+// TestCleanupAlertEvents_KeepsEventWhosePayloadBecomesOwedAfterSnapshot reopens an
+// expired resolved event through RecordAlertEvent, with a payload, and commits after the
+// cleanup statement has taken its snapshot: a statement-level BEFORE DELETE gate holds
+// the statement before it reads a row. The cutoff is later than any time the reopen can
+// record, so the reopened event is still expired by age and only its owed payload keeps
+// it. Once a fan-out claims that payload, a cleanup with the same cutoff deletes it.
+func TestCleanupAlertEvents_KeepsEventWhosePayloadBecomesOwedAfterSnapshot(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	f := newFanoutFixture(t, ctx, db, "RetentionOwedRace", 1)
+	const cveID = "CVE-2024-73121"
+	cutoff := time.Date(2200, 1, 1, 0, 0, 0, 0, time.UTC)
+	ev := f.fire(t, ctx, db, cveID, "h", nil)
+	f.resolve(t, ctx, db, cveID)
+	setAlertEventsFiredAt(t, db, retentionFiredAt, ev)
+	if e := readAlertEventState(t, db, ev); e.LastMatchState {
+		t.Fatal("precondition: event is open, want resolved")
+	}
+	assertFanoutPayload(t, db, ev, nil, "precondition: the resolved event has no payload")
+
+	installGate(t, ctx, db, "cleanup_owed_gate", "BEFORE DELETE", "alert_events", "")
+	gate := holdGate(t, db)
+	result, done := startHeldCall(t, ctx, func() { _ = gate.Rollback() }, func(ctx context.Context) (int64, error) {
+		return db.AppStore.CleanupAlertEvents(ctx, []uuid.UUID{f.orgID}, cutoff, 100)
+	})
+	db.WaitForLockWait(t, ctx, "CleanupAlertEvents", done)
+
+	p := fanoutPayloadFor(t, cveID, 0.43)
+	if reopened := f.fire(t, ctx, db, cveID, "h", p); reopened != ev {
+		t.Fatalf("reopen recorded event %s, want the resolved event %s", reopened, ev)
+	}
+	var expired bool
+	if err := db.DB().QueryRowContext(ctx,
+		`SELECT first_fired_at < $2 AND last_fired_at < $2 FROM alert_events WHERE id = $1`,
+		ev, cutoff).Scan(&expired); err != nil {
+		t.Fatalf("read reopened event's age: %v", err)
+	}
+	if !expired {
+		t.Fatalf("precondition: the reopened event's fire times are not before the cutoff %v", cutoff)
+	}
+
+	mustCommit(t, gate)
+	res := <-result
+	if res.err != nil {
+		t.Fatalf("CleanupAlertEvents: %v", res.err)
+	}
+	if res.val != 0 {
+		t.Errorf("deleted = %d, want 0 (the only expired event was reopened with an owed payload)", res.val)
+	}
+	if !alertEventExists(t, db, ev) {
+		t.Fatal("event reopened with an owed payload after the cleanup's snapshot was deleted, want it kept")
+	}
+	assertOwed(t, db, ev, p, "reopened event after the gated cleanup")
+
+	if !f.fanOut(t, ctx, db, ev, false) {
+		t.Fatal("fan-out of the reopened event returned false, want true")
+	}
+	assertAlertBatch(t, db, f.ruleID, f.channels[0], []json.RawMessage{p}, "fan-out of the reopened event")
+	if n := mustCleanupAlertEvents(t, ctx, db, f.orgID, cutoff); n != 1 {
+		t.Errorf("cleanup after the fan-out deleted = %d, want 1", n)
+	}
+	if alertEventExists(t, db, ev) {
+		t.Error("reopened event whose payload was claimed remains after cleanup, want it deleted")
 	}
 }
 

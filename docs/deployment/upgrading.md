@@ -26,6 +26,15 @@ docker compose -f docker/compose.yml -f docker/compose.prod.yml build
 
 ### 3. Restart Services
 
+**If the upgrade includes migration 74** (the database is at version 73 or lower), first stop every `serve` and `worker` process that uses the database, on every host. Migration 74 stores each alert's delivery payload on its alert event. A process of the earlier version that runs after the migration writes events without a payload, and an alert whose delivery was not queued is then never recovered. An alert that was already waiting for recovery before the upgrade is not recovered either. For the Compose install, stop the app and let it finish its work:
+
+```bash
+docker compose -f docker/compose.yml -f docker/compose.prod.yml \
+  --profile app --env-file .env stop --timeout 70 app
+```
+
+Then run the command below, which migrates and starts the upgraded app. Start only upgraded processes on the other hosts.
+
 ```bash
 docker compose -f docker/compose.yml -f docker/compose.prod.yml \
   --profile app --env-file .env up -d
@@ -55,6 +64,23 @@ docker compose exec app /cvert-ops doctor
 All doctor checks should return `pass`.
 
 Some releases change how a CVE's material hash is computed; the release notes say which. Stored CVEs then get a new hash when a feed next updates them, and an alert rule that already fired for such a CVE can fire for it once more.
+
+## Accounts Whose Emails Differ Only in Case
+
+Migration 75 allows one account per email address, whatever its letter case. If two accounts already share an address, such as `Ann@example.com` and `ann@example.com`, the migration stops with `cannot make account emails unique regardless of letter case`, changes no account, and the server does not start. Only the first attempt logs that message: every later one logs `Dirty database version 75`. To continue, connect to the database as the user that runs migrations:
+
+1. List the accounts that share an address:
+   ```sql
+   SELECT lower(email) AS address, id, email, created_at, last_login_at
+   FROM users
+   WHERE lower(email) IN (SELECT lower(email) FROM users GROUP BY lower(email) HAVING count(*) > 1)
+   ORDER BY address, created_at;
+   ```
+2. Decide which account keeps each address and give every other one a different address: `UPDATE users SET email = '<other address>' WHERE id = '<id>';`. Nothing is merged: each account keeps its own organizations, rules and API keys.
+3. Clear the failed migration's mark: `UPDATE schema_migrations SET version = 74, dirty = false;`
+4. Start the server, or run `cvert-ops migrate`, again.
+
+If migration 75 was interrupted, or stopped with `could not create unique index "users_email_lower_uq"` because an account with a shared address was created while it ran, follow the same steps. Step 1 then may list no account; go on with step 3.
 
 ## Rollback Procedure
 

@@ -25,12 +25,15 @@ DELETE FROM feed_fetch_log f USING doomed WHERE f.id = doomed.id;
 -- than waited on: the retention runner repeats batches and runs, so a row that is still
 -- expired is deleted later. A row reopened and committed after this statement's snapshot
 -- is re-read when the CTE locks it, fails the age test on its new version, and is left
--- out of doomed.
+-- out of doomed. An open event whose fan-out is owed is kept, and FOR UPDATE re-checks
+-- this on the newest version, so an event reopened with a payload after the snapshot is
+-- kept too.
 WITH doomed AS (
     SELECT id FROM alert_events
     WHERE org_id = ANY(@org_ids::uuid[])
       AND first_fired_at < @cutoff::timestamptz
       AND last_fired_at < @cutoff::timestamptz
+      AND (fanout_payload IS NULL OR NOT last_match_state)
     ORDER BY first_fired_at LIMIT @batch_size::int
     FOR UPDATE SKIP LOCKED
 )

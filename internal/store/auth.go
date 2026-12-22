@@ -349,7 +349,7 @@ func (s *Store) RecordLoginSuccess(ctx context.Context, email string) error {
 // Uses withBypassTx since it runs from the login flow before org context.
 func (s *Store) ClearLoginLock(ctx context.Context, email string, lockedAt time.Time) error {
 	return s.withBypassTx(ctx, func(q *generated.Queries) error {
-		return q.ClearLoginLock(ctx, generated.ClearLoginLockParams{Email: email, LockedAt: lockedAt})
+		return q.ClearLoginLock(ctx, generated.ClearLoginLockParams{Email: TrimEmail(email), LockedAt: lockedAt})
 	})
 }
 

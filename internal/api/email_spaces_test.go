@@ -73,8 +73,18 @@ func TestEmail_StoreIgnoresSurroundingSpaces(t *testing.T) {
 	if state, err := db.RecordLoginFailure(ctx, typed, 1); err != nil || state.FailedCount != 1 || state.LockedAt == nil {
 		t.Fatalf("RecordLoginFailure = (%+v, %v), want one failure and a lock", state, err)
 	}
-	if state, err := db.GetLoginLockoutState(ctx, typed); err != nil || state.LockedAt == nil {
-		t.Errorf("GetLoginLockoutState = (%+v, %v), want the lock", state, err)
+	state, err := db.GetLoginLockoutState(ctx, typed)
+	if err != nil || state.LockedAt == nil {
+		t.Fatalf("GetLoginLockoutState = (%+v, %v), want the lock", state, err)
+	}
+	if err := db.ClearLoginLock(ctx, typed, *state.LockedAt); err != nil {
+		t.Fatalf("ClearLoginLock: %v", err)
+	}
+	if state, err := db.GetLoginLockoutState(ctx, "user@example.com"); err != nil || state.LockedAt != nil {
+		t.Errorf("lockout state after ClearLoginLock = (%+v, %v), want no lock", state, err)
+	}
+	if state, err := db.RecordLoginFailure(ctx, typed, 1); err != nil || state.LockedAt == nil {
+		t.Fatalf("RecordLoginFailure = (%+v, %v), want a lock", state, err)
 	}
 	if err := db.RecordLoginSuccess(ctx, typed); err != nil {
 		t.Fatalf("RecordLoginSuccess: %v", err)

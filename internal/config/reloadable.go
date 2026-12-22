@@ -62,7 +62,8 @@ func (h *Holder) Store(cfg *ReloadableConfig) {
 
 // LoadFromSecretsFile parses a secrets file (one KEY=VALUE per line) and returns
 // a ReloadableConfig. Comments (#) and blank lines are skipped. Returns an error
-// on invalid values so the caller can keep the previous config.
+// on any other line that is not KEY=VALUE, and on invalid values, so the caller can keep
+// the previous config.
 func LoadFromSecretsFile(path string, baseline *ReloadableConfig) (*ReloadableConfig, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -72,16 +73,18 @@ func LoadFromSecretsFile(path string, baseline *ReloadableConfig) (*ReloadableCo
 
 	kv := make(map[string]string)
 	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
+	for lineNumber := 1; scanner.Scan(); lineNumber++ {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		key, value, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
+		key = strings.TrimSpace(key)
+		if !ok || key == "" {
+			// The line itself may hold a secret, so the error gives only its number.
+			return nil, fmt.Errorf("secrets file line %d is not KEY=VALUE", lineNumber)
 		}
-		kv[strings.TrimSpace(key)] = strings.TrimSpace(value)
+		kv[key] = strings.TrimSpace(value)
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("read secrets file: %w", err)
@@ -171,6 +174,9 @@ func LoadFromSecretsFile(path string, baseline *ReloadableConfig) (*ReloadableCo
 		port, err := strconv.Atoi(v)
 		if err != nil {
 			return nil, fmt.Errorf("SMTP_PORT must be a valid integer: %w", err)
+		}
+		if port < 1 || port > 65535 {
+			return nil, fmt.Errorf("SMTP_PORT must be between 1 and 65535, got %d", port)
 		}
 		rc.SMTPPort = port
 	}

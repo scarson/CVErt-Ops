@@ -294,8 +294,25 @@ type ghsaAdvisory struct {
 
 // ghsaCVSSEntry holds a CVSS score and vector string.
 type ghsaCVSSEntry struct {
-	Score        float64 `json:"score"`
-	VectorString string  `json:"vector_string"`
+	Score        *float64 `json:"score"`
+	VectorString string   `json:"vector_string"`
+}
+
+// scoreAndVector returns the entry's score and vector string. For a CVSS version
+// an advisory has no score in, GitHub sends a null vector with a score of 0.0, so
+// an entry without a vector has neither. A 0.0 with a vector is a real score.
+func (e *ghsaCVSSEntry) scoreAndVector() (score *float64, vector *string) {
+	if e == nil {
+		return nil, nil
+	}
+	vec := strings.Clone(feed.StripNullBytes(e.VectorString))
+	if vec == "" {
+		return nil, nil
+	}
+	if e.Score != nil && *e.Score >= 0 {
+		score = e.Score
+	}
+	return score, &vec
 }
 
 // ghsaCVSSSeverities holds per-version CVSS entries.
@@ -386,27 +403,13 @@ func parseAdvisory(rec ghsaAdvisory) *feed.CanonicalPatch {
 
 	// CVSS: prefer cvss_severities (explicit V3/V4 split) over top-level cvss.
 	if cs := rec.CVSSSeverities; cs != nil {
-		if v4 := cs.CVSSv4; v4 != nil && v4.Score >= 0 {
-			score := v4.Score
-			patch.CVSSv4Score = &score
-			if vec := strings.Clone(feed.StripNullBytes(v4.VectorString)); vec != "" {
-				patch.CVSSv4Vector = &vec
-			}
-		}
-		if v3 := cs.CVSSv3; v3 != nil && v3.Score >= 0 {
-			score := v3.Score
-			patch.CVSSv3Score = &score
-			if vec := strings.Clone(feed.StripNullBytes(v3.VectorString)); vec != "" {
-				patch.CVSSv3Vector = &vec
-			}
-		}
+		patch.CVSSv4Score, patch.CVSSv4Vector = cs.CVSSv4.scoreAndVector()
+		patch.CVSSv3Score, patch.CVSSv3Vector = cs.CVSSv3.scoreAndVector()
 	}
-	// Fallback: top-level cvss (no version distinction — treat as V3).
-	if patch.CVSSv3Score == nil && rec.CVSS != nil && rec.CVSS.Score >= 0 {
-		score := rec.CVSS.Score
-		patch.CVSSv3Score = &score
-		if vec := strings.Clone(feed.StripNullBytes(rec.CVSS.VectorString)); vec != "" {
-			patch.CVSSv3Vector = &vec
+	// Fallback: top-level cvss, which names its version only in the vector.
+	if patch.CVSSv3Vector == nil {
+		if score, vec := rec.CVSS.scoreAndVector(); vec != nil && strings.HasPrefix(*vec, "CVSS:3") {
+			patch.CVSSv3Score, patch.CVSSv3Vector = score, vec
 		}
 	}
 

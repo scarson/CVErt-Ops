@@ -147,6 +147,27 @@ func TestSearchCVEs_CVSSMinFilter(t *testing.T) {
 	}
 }
 
+// The golden corpus holds CVEs with a CVSS v3 score and no v4 score, for which
+// GitHub sends a v4 entry with a zero score and no vector.
+func TestSearchCVEs_CVSSMinFindsV3ScoresInCorpus(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewCorpusDB(t)
+
+	results, err := db.SearchCVEs(context.Background(), store.SearchParams{CVSSMin: new(7.0), Limit: 100}) //nolint:exhaustruct // test
+	if err != nil {
+		t.Fatalf("SearchCVEs: %v", err)
+	}
+	found := make(map[string]bool, len(results))
+	for _, cve := range results {
+		found[cve.CveID] = true
+	}
+	for _, id := range []string{"CVE-2021-44228", "CVE-2018-7600", "CVE-2017-5638"} {
+		if !found[id] {
+			t.Errorf("%s is missing from a search for CVSS 7.0 and above", id)
+		}
+	}
+}
+
 func TestSearchCVEs_CVSSMaxFilter(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)

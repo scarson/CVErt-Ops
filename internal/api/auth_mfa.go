@@ -1512,7 +1512,7 @@ func (srv *Server) resolveEnrollmentUserID(ctx context.Context, accessToken, pen
 					return ctx, uuid.Nil, nil, huma.ErrorWithHeaders(errPendingSessionInvalidated(),
 						http.Header{"Set-Cookie": {clearPendingTokenCookie(srv.cfg.CookieSecure)}})
 				}
-				if _, _, err := srv.pendingSessionUser(userCtx, pc); err == nil {
+				if _, err := srv.enrollingSessionUser(userCtx, pc); err == nil {
 					pending = pc
 				}
 			}
@@ -1559,20 +1559,40 @@ func (srv *Server) activeAccessToken(ctx context.Context, token string) (context
 }
 
 // validateEnrollmentPendingToken checks that the pending token's next step is
-// "mfa_enrollment_required" and that its token_version matches the DB
-// (prevents stale tokens after admin actions). Failures are typed so a client
-// in the middle of sign-in knows to start over.
+// "mfa_enrollment_required" and that enrollingSessionUser accepts its user.
+// Failures are typed so a client in the middle of sign-in knows to start over.
 // On success it also returns ctx with the token's user as the log user_id.
 func (srv *Server) validateEnrollmentPendingToken(ctx context.Context, pendingToken string) (context.Context, *auth.PendingClaims, error) {
 	claims, err := srv.validatePendingToken(pendingToken, "mfa_enrollment_required")
 	if err != nil {
 		return ctx, nil, typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, "invalid or expired pending token")
 	}
-	ctx, _, err = srv.pendingSessionUser(ctx, claims)
+	ctx, err = srv.enrollingSessionUser(ctx, claims)
 	if err != nil {
 		return ctx, nil, err
 	}
 	return ctx, claims, nil
+}
+
+// enrollingSessionUser checks the user of a pending token whose next step is
+// "mfa_enrollment_required": as pendingSessionUser does, and that the user still has no
+// MFA method. The step is for such users only and ends with the first method, whichever
+// sign-in enrolled it. From then on a sign-in needs the MFA challenge, so a user who has
+// a method gets the same refusal, and so does one whose methods cannot be read.
+// On success it also returns ctx with the user as the log user_id.
+func (srv *Server) enrollingSessionUser(ctx context.Context, claims *auth.PendingClaims) (context.Context, error) {
+	userCtx, _, err := srv.pendingSessionUser(ctx, claims)
+	if err != nil {
+		return ctx, err
+	}
+	hasMFA, err := srv.store.UserHasMFACredentials(ctx, claims.UserID)
+	if err != nil {
+		slog.ErrorContext(ctx, "pending enrollment: check MFA credentials", "user_id", claims.UserID, "error", err)
+	}
+	if err != nil || hasMFA {
+		return ctx, errPendingSessionInvalidated()
+	}
+	return userCtx, nil
 }
 
 // resolveAccessTokenUserID extracts the user ID from an access token only.

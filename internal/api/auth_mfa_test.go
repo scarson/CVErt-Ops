@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -1993,6 +1994,69 @@ func TestEnrollment_RejectsStaleTokenVersion(t *testing.T) {
 
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Errorf("stale token_version: got %d, want 401", resp.StatusCode)
+	}
+}
+
+// TestEnrollment_StepEndsWithTheFirstMethod begins two sign-ins that must enroll a method.
+// The first enrolls one. The second then has no enrollment step left, whether it had already
+// started a set-up or not: its user signs in again and answers the MFA challenge.
+func TestEnrollment_StepEndsWithTheFirstMethod(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts := newMFAServer(t, db)
+	const email, password = "one-enrollment@example.com", "test-password-1234"
+	reg := doRegister(t, ctx, ts, email, password)
+	userID := uuid.MustParse(reg.UserID)
+	access := fullSessionCookies(t, ctx, ts, email, password)
+	requireMFAForOrg(t, ctx, db, reg.OrgID)
+	first := pendingCookie(t, ctx, ts, email, password)
+	second := pendingCookie(t, ctx, ts, email, password)
+
+	started := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/email-otp/setup", "", []*http.Cookie{second})
+	started.Body.Close() //nolint:errcheck,gosec // G104
+	if started.StatusCode != http.StatusOK {
+		t.Fatalf("email setup before the first method: got %d, want 200", started.StatusCode)
+	}
+	emailCode := knownEmailCode(t, ctx, srv, userID)
+	enrolled := confirmTOTPEnrollment(t, ctx, ts, []*http.Cookie{first})
+	enrolled.Body.Close() //nolint:errcheck,gosec // G104
+	if enrolled.StatusCode != http.StatusOK {
+		t.Fatalf("first enrollment: got %d, want 200", enrolled.StatusCode)
+	}
+	codesBefore := emailCodeCount(t, ctx, srv, userID)
+
+	for _, tc := range []struct {
+		name, path, body string
+		cookies          []*http.Cookie
+		status           int
+		problemType      string
+	}{
+		{"confirm", "email-otp/confirm", fmt.Sprintf(`{"code":%q}`, emailCode), []*http.Cookie{second}, http.StatusUnauthorized, problemTypePendingSessionInvalid},
+		{"email setup", "email-otp/setup", "", []*http.Cookie{second}, http.StatusUnauthorized, problemTypePendingSessionInvalid},
+		{"TOTP setup", "totp/setup", "", []*http.Cookie{second}, http.StatusUnauthorized, problemTypePendingSessionInvalid},
+		{"setup beside a session", "email-otp/setup", "", append([]*http.Cookie{second}, access...), http.StatusUnprocessableEntity, ""},
+	} {
+		resp := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/"+tc.path, tc.body, tc.cookies)
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close() //nolint:errcheck,gosec // G104
+		if err != nil {
+			t.Fatalf("%s: read body: %v", tc.name, err)
+		}
+		if resp.StatusCode != tc.status {
+			t.Errorf("%s: got %d %s, want %d", tc.name, resp.StatusCode, body, tc.status)
+			continue
+		}
+		if got, _, _ := problemOf(t, body); got != tc.problemType {
+			t.Errorf("%s: problem type = %q, want %q", tc.name, got, tc.problemType)
+		}
+		requireNoAuthCookies(t, resp)
+	}
+	if n := emailCodeCount(t, ctx, srv, userID); n != codesBefore {
+		t.Errorf("email codes stored = %d, want %d", n, codesBefore)
+	}
+	if creds, err := db.GetMFACredentialsByUserID(ctx, userID); err != nil || len(creds) != 1 {
+		t.Errorf("enrolled methods = %d (%v), want 1", len(creds), err)
 	}
 }
 

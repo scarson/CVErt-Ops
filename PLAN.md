@@ -1044,7 +1044,7 @@ A watchlist is an org-defined set of things the org cares about:
 
 ### 9.2 Matching Semantics
 - For packages: match if CVE has affected package entry with same ecosystem + normalized package name.
-- For CPE: match if the item is a literal prefix of a normalized CPE string of the CVE. Every character stands for itself, including the backslashes, underscores and percent signs CPE names hold, and case is compared as stored: feeds' CPEs are normalized to lower case.
+- For CPE: match if the item is a literal prefix of a normalized CPE string of the CVE. Every character stands for itself, including the backslashes, underscores and percent signs CPE names hold. Letters match in either case: feeds' CPEs and items are both stored in lower case, and the match folds an item stored otherwise.
 - For CVE IDs: match if the CVE's ID equals the item's `cve_id`, which is stored in upper case. An item can name a CVE that is not in the corpus; it starts matching when a feed delivers that CVE.
 
 **Replacing a whole list:** `PUT /orgs/{org_id}/watchlists/{id}/items` (member+) makes the watchlist hold exactly the items in the request, in one transaction, and returns counts of `added`, `removed` and `unchanged` items.
@@ -1075,7 +1075,7 @@ Alert rules and watchlists are **independent but composable.** An alert rule opt
 - `alert_rules.watchlist_ids` (nullable array of UUIDs): if present, the rule evaluates **only** against CVEs that match at least one of the referenced watchlists. If null/empty, the rule evaluates against the entire CVE corpus.
 - This binding is a filter, not a join condition in the DSL. Conceptually: `matched_cves = (watchlist_matches ∩ dsl_filter_results)` when watchlists are bound, or `matched_cves = dsl_filter_results` when unbound.
 - Scheduled digests (section 12) store `watchlist_ids` too, but the digest query does not apply them yet (§12).
-- Deleting a watchlist deletes its items in the same transaction, so a rule or report still bound to it matches nothing through it. The rule keeps its status. Open events that the list's CVE items caused resolve on the next batch or EPSS run, as when the items are removed (§9.2), and the rule's channels get the resolution notices; an event a package or CPE item caused resolves when its CVE is next evaluated.
+- Deleting a watchlist deletes its items in the same transaction, so a rule still bound to it matches nothing through it. The rule keeps its status. Open events that the list's CVE items caused resolve on the next batch or EPSS run, as when the items are removed (§9.2), and the rule's channels get the resolution notices; an event a package or CPE item caused resolves when its CVE is next evaluated.
 
 This design means:
 - Simple use case (homelab): create a watchlist of your packages, create a rule "severity ≥ high", bind the rule to the watchlist → you get alerts only for high-severity CVEs affecting your packages.

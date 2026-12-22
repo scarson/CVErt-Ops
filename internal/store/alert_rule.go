@@ -556,7 +556,7 @@ var alertEventWatchlistMatchesSQL = `LEFT JOIN LATERAL (
             WHERE cap.cve_id = ae.cve_id AND ` + dsl.WatchlistPackageMatchSQL("cap", "wi") + `))
         OR (wi.item_type = 'cpe' AND EXISTS (
             SELECT 1 FROM cve_affected_cpes cac
-            WHERE cac.cve_id = ae.cve_id AND ` + dsl.WatchlistCPEMatchSQL("cac", "wi") + `))
+            WHERE cac.cve_id = ae.cve_id AND ` + dsl.WatchlistCPEMatchSQL("cac", dsl.WatchlistCPEPrefixSQL("wi")) + `))
       )
 ) m ON true`
 

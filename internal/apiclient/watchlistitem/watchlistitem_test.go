@@ -69,8 +69,8 @@ func TestValidate(t *testing.T) {
 			gen.CreateWatchlistItemBody{ItemType: pkg, Ecosystem: ptr("Debian:13"), PackageName: ptr(" Lib ")}},
 		{"a package with a namespace", gen.CreateWatchlistItemBody{ItemType: pkg, Ecosystem: ptr("npm"), PackageName: ptr("name"), Namespace: ptr("@scope")},
 			gen.CreateWatchlistItemBody{ItemType: pkg, Ecosystem: ptr("npm"), PackageName: ptr("name"), Namespace: ptr("@scope")}},
-		{"a CPE kept exactly", gen.CreateWatchlistItemBody{ItemType: cpe, CpeNormalized: ptr("cpe:2.3:a:Vendor:Product")},
-			gen.CreateWatchlistItemBody{ItemType: cpe, CpeNormalized: ptr("cpe:2.3:a:Vendor:Product")}},
+		{"a CPE in mixed case", gen.CreateWatchlistItemBody{ItemType: cpe, CpeNormalized: ptr(`CPE:2.3:a:Vendor:Product\+`)},
+			gen.CreateWatchlistItemBody{ItemType: cpe, CpeNormalized: ptr(`cpe:2.3:a:vendor:product\+`)}},
 	}
 	for _, tc := range accepted {
 		out, r := Validate(tc.item)

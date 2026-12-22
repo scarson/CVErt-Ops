@@ -21,7 +21,7 @@ const (
 	MaxCVEIDLen       = 32
 )
 
-// CPEPrefix is how every watchlist CPE item starts.
+// CPEPrefix is how every watchlist CPE item starts, compared in lower case.
 const CPEPrefix = "cpe:2.3:"
 
 // cveIDPattern is the server's form of a CVE ID, compared in upper case.
@@ -80,8 +80,8 @@ func ParseUUID(value string) (uuid.UUID, error) {
 }
 
 // Validate checks one item as the server does and returns the item to send: a
-// CVE ID in upper case, an empty namespace as none, every other field exactly
-// as given. A field of another item type is refused, as the server refuses it,
+// CVE ID in upper case, a CPE in lower case, an empty namespace as none, every
+// other field exactly as given. A field of another item type is refused, as the server refuses it,
 // whatever its value.
 func Validate(item gen.CreateWatchlistItemBody) (gen.CreateWatchlistItemBody, *Refusal) {
 	refuse := func(field string, reason Reason) (gen.CreateWatchlistItemBody, *Refusal) {
@@ -132,13 +132,15 @@ func Validate(item gen.CreateWatchlistItemBody) (gen.CreateWatchlistItemBody, *R
 		if item.CpeNormalized == nil {
 			return refuse("cpe_normalized", ReasonMissingField)
 		}
-		if !strings.HasPrefix(*item.CpeNormalized, CPEPrefix) {
+		cpe := strings.ToLower(*item.CpeNormalized)
+		if !strings.HasPrefix(cpe, CPEPrefix) {
 			return refuse("cpe_normalized", ReasonCPEPrefix)
 		}
+		// Checked as given: ToLower replaces bytes that are not valid UTF-8.
 		if !ValidText(*item.CpeNormalized, MaxCPELen) {
 			return refuse("cpe_normalized", ReasonInvalidText)
 		}
-		return gen.CreateWatchlistItemBody{ItemType: item.ItemType, CpeNormalized: item.CpeNormalized}, nil
+		return gen.CreateWatchlistItemBody{ItemType: item.ItemType, CpeNormalized: &cpe}, nil
 	default:
 		if item.CveId == nil {
 			return refuse("cve_id", ReasonMissingField)

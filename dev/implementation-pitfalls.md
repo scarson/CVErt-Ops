@@ -979,7 +979,7 @@ On the candidate paths the `OR`-ed range and name terms cost planning time inste
 
 **The Flaw:** A CPE watchlist item was matched with `cpe_normalized LIKE (item || '%')`, which reads the item as a pattern. In a `LIKE` pattern `_` matches any character, `%` any text, and a backslash makes the next character literal and is itself dropped. CPE 2.3 names hold backslashes, which escape punctuation, and underscores, which stand for spaces, and nothing keeps a percent sign out.
 
-**Status: FIXED — `WatchlistCPEMatchSQL` (`internal/alert/dsl/compiler.go`) uses `starts_with(stored, item)`.**
+**Status: FIXED — `WatchlistCPEMatchSQL` (`internal/alert/dsl/compiler.go`) uses `starts_with(stored, prefix)`.**
 
 **Why It Matters:** It fails in both directions, with no error:
 - `cpe:2.3:a:gnu:g\+\+:` never matched the stored `cpe:2.3:a:gnu:g\+\+:9.1:...`, because the pattern looks for `g++`. The item looks valid and no alert ever comes: a missed alert.

@@ -72,9 +72,9 @@ func TestEvaluatorRealtime_CPEWatchlistMatchesRunningOnPlatforms(t *testing.T) {
 	}
 }
 
-// TestWatchlistCPEMatch_LiteralPrefix: every character of a CPE item stands for itself. CPE
-// names hold backslashes, underscores and percent signs, which a LIKE pattern reads as an
-// escape and as wildcards.
+// TestWatchlistCPEMatch_LiteralPrefix: every character of a CPE item stands for itself,
+// letters in either case. CPE names hold backslashes, underscores and percent signs, which a
+// LIKE pattern reads as an escape and as wildcards. Feeds' CPEs are stored in lower case.
 func TestWatchlistCPEMatch_LiteralPrefix(t *testing.T) {
 	t.Parallel()
 	const cveID = "CVE-2026-10020"
@@ -87,6 +87,7 @@ func TestWatchlistCPEMatch_LiteralPrefix(t *testing.T) {
 		{"escaped characters", `cpe:2.3:a:gnu:g\+\+:`, `cpe:2.3:a:gnu:g\+\+:9.1:*:*:*:*:*:*:*`, true},
 		{"underscore against another character", `cpe:2.3:a:acme:foo_bar:`, `cpe:2.3:a:acme:foo-bar:1.0:*:*:*:*:*:*:*`, false},
 		{"underscore against itself", `cpe:2.3:a:acme:foo_bar:`, `cpe:2.3:a:acme:foo_bar:1.0:*:*:*:*:*:*:*`, true},
+		{"item stored in mixed case", `cpe:2.3:a:Acme:Foo_Bar:`, `cpe:2.3:a:acme:foo_bar:1.0:*:*:*:*:*:*:*`, true},
 		{"percent sign against another character", `cpe:2.3:a:acme:100%25:`, `cpe:2.3:a:acme:100x25:1.0:*:*:*:*:*:*:*`, false},
 	}
 	for _, tc := range tests {

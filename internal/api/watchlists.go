@@ -241,15 +241,17 @@ func parseWatchlistItem(req createWatchlistItemBody, loc string) (store.CreateWa
 		if req.CpeNormalized == nil {
 			return invalid("cpe_normalized is required for cpe items", ".cpe_normalized")
 		}
-		if !strings.HasPrefix(*req.CpeNormalized, "cpe:2.3:") {
+		// CPE names compare without regard to case, and feeds' CPEs are stored in lower case.
+		cpe := strings.ToLower(*req.CpeNormalized)
+		if !strings.HasPrefix(cpe, "cpe:2.3:") {
 			return invalid("cpe_normalized must start with cpe:2.3:", ".cpe_normalized")
 		}
-		if !validWatchlistItemText(*req.CpeNormalized, maxWatchlistCPELen) {
+		if !validWatchlistItemText(cpe, maxWatchlistCPELen) {
 			return invalid(fmt.Sprintf("cpe_normalized must be at most %d characters", maxWatchlistCPELen), ".cpe_normalized")
 		}
 		return store.CreateWatchlistItemParams{
 			ItemType:      store.WatchlistItemType("cpe"),
-			CpeNormalized: req.CpeNormalized,
+			CpeNormalized: &cpe,
 		}, nil
 	case "cve":
 		if req.CveID == nil {

@@ -199,6 +199,9 @@ func compileProducts(c Condition) ([]check.ProductRef, error) {
 // watchlist can hold thousands of CVE items, and one EXISTS with an OR across the types
 // would scan all of them for every candidate CVE.
 //
+// The CPE items are folded in a subquery of their own, which OFFSET 0 keeps the planner from
+// merging into the join: each item is folded once and not once per CPE compared.
+//
 // A package item's ecosystem matches a stored ecosystem that equals it or starts with it
 // followed by a colon, so "Debian" covers every Debian release.
 func watchlistExpr(watchlistIDs []uuid.UUID, orgID uuid.UUID) sq.Sqlizer {
@@ -223,14 +226,17 @@ func watchlistExpr(watchlistIDs []uuid.UUID, orgID uuid.UUID) sq.Sqlizer {
           AND cap.cve_id      = cves.cve_id
     )
     OR EXISTS (
-        SELECT 1 FROM watchlist_items wi
+        SELECT 1 FROM (
+            SELECT `+WatchlistCPEPrefixSQL("wi")+` AS prefix FROM watchlist_items wi
+            WHERE wi.watchlist_id = ANY(?)
+              AND wi.org_id       = ?
+              AND wi.item_type    = 'cpe'
+              AND wi.deleted_at IS NULL
+            OFFSET 0
+        ) item
         JOIN cve_affected_cpes cac
-          ON `+WatchlistCPEMatchSQL("cac", "wi")+`
-        WHERE wi.watchlist_id = ANY(?)
-          AND wi.org_id       = ?
-          AND wi.item_type    = 'cpe'
-          AND wi.deleted_at IS NULL
-          AND cac.cve_id      = cves.cve_id
+          ON `+WatchlistCPEMatchSQL("cac", "item.prefix")+`
+        WHERE cac.cve_id = cves.cve_id
     )
 )`, ids, orgID, ids, orgID, ids, orgID)
 }
@@ -247,12 +253,20 @@ func WatchlistPackageMatchSQL(pkg, item string) string {
 		` = ` + ecosystem.FoldedNameSQL(pkg+".ecosystem", item+".package_name")
 }
 
+// WatchlistCPEPrefixSQL is the CPE prefix that the CPE watchlist item aliased item stands
+// for: its CPE in lower case, as feeds' CPEs are stored. An item can hold upper-case letters,
+// because the column does not refuse them. CPE names are ASCII, which the C collation folds
+// alike in every database locale.
+func WatchlistCPEPrefixSQL(item string) string {
+	return `lower(` + item + `.cpe_normalized COLLATE "C")`
+}
+
 // WatchlistCPEMatchSQL is the condition under which the cve_affected_cpes row aliased
-// cpe matches the CPE watchlist item aliased item: the item is a literal prefix of the
-// stored CPE. CPE names hold backslashes and underscores, which LIKE would read as an escape
-// and a wildcard.
-func WatchlistCPEMatchSQL(cpe, item string) string {
-	return `starts_with(` + cpe + `.cpe_normalized, ` + item + `.cpe_normalized)`
+// cpe matches a CPE watchlist item, where prefix is the item's WatchlistCPEPrefixSQL: the
+// stored CPE starts with it, every character standing for itself. CPE names hold backslashes
+// and underscores, which LIKE would read as an escape and a wildcard.
+func WatchlistCPEMatchSQL(cpe, prefix string) string {
+	return `starts_with(` + cpe + `.cpe_normalized, ` + prefix + `)`
 }
 
 // conditionToSQL converts a single validated Condition to a squirrel Sqlizer.

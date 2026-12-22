@@ -25,8 +25,8 @@ const (
 )
 
 // validateItem checks one item as the server does (watchlistitem.Validate) and
-// returns the item to send: a CVE ID in upper case, an empty namespace as none.
-// where names the item in a message.
+// returns the item to send: a CVE ID in upper case, a CPE in lower case, an empty
+// namespace as none. where names the item in a message.
 func validateItem(item gen.CreateWatchlistItemBody, where string) (gen.CreateWatchlistItemBody, error) {
 	out, refusal := watchlistitem.Validate(item)
 	if refusal != nil {

@@ -33,26 +33,37 @@ const entries = ref<AuditEntry[]>([])
 const loading = ref(true)
 const loadingMore = ref(false)
 const error = ref('')
+// A failed next page, reported below the rows already loaded.
+const loadMoreError = ref('')
 const nextCursor = ref<string | undefined>()
 const entityTypeFilter = ref('')
 const actionFilter = ref('')
+// The filters of the entries on screen. A cursor is only valid with them, and
+// the inputs can hold text that has not been applied.
+const appliedFilters = ref<{ entity_type?: string; action?: string }>({})
+// Identifies the latest request, so an answer that another request has
+// superseded is dropped.
+let fetchId = 0
 
 async function fetchAuditLog(cursor?: string) {
-  if (cursor) {
-    loadingMore.value = true
-  } else {
-    loading.value = true
-  }
+  const id = ++fetchId
+  loading.value = !cursor
+  loadingMore.value = !!cursor
+  if (!cursor) nextCursor.value = undefined
   error.value = ''
+  loadMoreError.value = ''
+  const failed = () => {
+    if (cursor) loadMoreError.value = 'Failed to load more audit log entries.'
+    else error.value = 'Failed to load audit log.'
+  }
 
   try {
-    const entity_type = entityTypeFilter.value || undefined
-    const action = actionFilter.value || undefined
     const { data, error: fetchError } = await client.GET('/admin/audit-log', {
-      params: { query: { limit: 50, entity_type, action, cursor } },
+      params: { query: { limit: 50, ...appliedFilters.value, cursor } },
     })
+    if (id !== fetchId) return
     if (fetchError) {
-      error.value = 'Failed to load audit log.'
+      failed()
       return
     }
 
@@ -63,14 +74,20 @@ async function fetchAuditLog(cursor?: string) {
     }
     nextCursor.value = data.next_cursor
   } catch {
-    error.value = 'Failed to load audit log.'
+    if (id === fetchId) failed()
   } finally {
-    loading.value = false
-    loadingMore.value = false
+    if (id === fetchId) {
+      loading.value = false
+      loadingMore.value = false
+    }
   }
 }
 
 function applyFilters() {
+  appliedFilters.value = {
+    entity_type: entityTypeFilter.value || undefined,
+    action: actionFilter.value || undefined,
+  }
   fetchAuditLog()
 }
 
@@ -141,6 +158,7 @@ onMounted(fetchAuditLog)
             <TableHead>Actor</TableHead>
             <TableHead class="w-28">Entity Type</TableHead>
             <TableHead class="w-28">Action</TableHead>
+            <TableHead class="w-28">Result</TableHead>
             <TableHead>Entity ID</TableHead>
           </TableRow>
         </TableHeader>
@@ -160,12 +178,21 @@ onMounted(fetchAuditLog)
                 {{ entry.action }}
               </Badge>
             </TableCell>
+            <TableCell>
+              <Badge :variant="entry.success ? 'outline' : 'destructive'">
+                {{ entry.success ? 'Succeeded' : 'Failed' }}
+              </Badge>
+            </TableCell>
             <TableCell class="max-w-xs truncate text-sm text-muted-foreground">
               {{ entry.entity_id }}
             </TableCell>
           </TableRow>
         </TableBody>
       </Table>
+
+      <p v-if="loadMoreError" class="pt-4 text-center text-sm text-destructive" role="alert">
+        {{ loadMoreError }}
+      </p>
 
       <div v-if="nextCursor && !loading" class="flex justify-center pt-4">
         <Button variant="outline" :disabled="loadingMore" @click="fetchAuditLog(nextCursor)">

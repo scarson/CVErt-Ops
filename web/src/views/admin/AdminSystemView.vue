@@ -1,5 +1,5 @@
 <!-- ABOUTME: Site admin system page — read-only cards for config, doctor results, and version info. -->
-<!-- ABOUTME: Fetches from /version, /doctor, and /admin/config endpoints. -->
+<!-- ABOUTME: Each card loads from its own admin endpoint and shows its own error. -->
 
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
@@ -31,56 +31,45 @@ const version = ref<VersionInfo | null>(null)
 const doctor = ref<DoctorResult | null>(null)
 const config = ref<Record<string, unknown> | null>(null)
 const loading = ref(true)
-const error = ref('')
 const runningDoctor = ref(false)
 
+// After loading, a part that is null could not be loaded, and its card says so.
 async function fetchAll() {
-  loading.value = true
-  error.value = ''
+  await Promise.all([fetchVersion(), fetchDoctor(), fetchConfig()])
+  loading.value = false
+}
 
+async function fetchVersion() {
+  const { data } = await client.GET('/admin/version').catch(() => ({ data: undefined }))
+  version.value = data ?? null
+}
+
+async function fetchConfig() {
+  const { data } = await client.GET('/admin/config').catch(() => ({ data: undefined }))
+  config.value = data ?? null
+}
+
+function isDoctorResult(body: unknown): body is DoctorResult {
+  return typeof body === 'object' && body !== null && 'checks' in body && Array.isArray(body.checks)
+}
+
+// The server answers 503 with the results when a check fails, and the client
+// reports the body of a 503 as an error. The client also reports a request that
+// got no answer as a 503, and a proxy can send its own, so the body decides.
+async function fetchDoctor() {
   try {
-    const [versionResult, doctorResp, configResult] = await Promise.all([
-      client.GET('/admin/version'),
-      // Raw fetch: /admin/doctor returns 503 for unhealthy (valid response, not an error).
-      // The typed client puts non-2xx bodies in `error` not `data`, which doesn't match
-      // the doctor endpoint's semantics where 503 carries the same JSON structure as 200.
-      fetch('/api/v1/admin/doctor', { credentials: 'include' }),
-      client.GET('/admin/config'),
-    ])
-
-    if (!versionResult.error) {
-      version.value = versionResult.data as VersionInfo
-    }
-    if (doctorResp.status === 200 || doctorResp.status === 503) {
-      doctor.value = (await doctorResp.json()) as DoctorResult
-    }
-    if (!configResult.error) {
-      config.value = configResult.data as Record<string, unknown>
-    }
-
-    if (versionResult.error && doctorResp.status !== 200 && doctorResp.status !== 503 && configResult.error) {
-      error.value = 'Failed to load system information.'
-    }
+    const { data, error, response } = await client.GET('/admin/doctor')
+    const body: unknown = response.status === 503 ? error : data
+    doctor.value = isDoctorResult(body) ? body : null
   } catch {
-    error.value = 'Failed to load system information.'
-  } finally {
-    loading.value = false
+    doctor.value = null
   }
 }
 
 async function runDoctor() {
   runningDoctor.value = true
-  try {
-    // Raw fetch — see comment in fetchAll() for why doctor uses raw fetch.
-    const resp = await fetch('/api/v1/admin/doctor', { credentials: 'include' })
-    if (resp.status === 200 || resp.status === 503) {
-      doctor.value = (await resp.json()) as DoctorResult
-    }
-  } catch {
-    // Silently fail — the existing data stays.
-  } finally {
-    runningDoctor.value = false
-  }
+  await fetchDoctor()
+  runningDoctor.value = false
 }
 
 function checkBadgeVariant(status: string): 'default' | 'destructive' | 'secondary' {
@@ -105,18 +94,14 @@ onMounted(fetchAll)
         Loading system info...
       </div>
 
-      <div v-else-if="error" class="py-16 text-center">
-        <p class="text-sm text-destructive" role="alert">{{ error }}</p>
-      </div>
-
       <div v-else class="space-y-6">
         <!-- Version Card -->
-        <Card v-if="version">
+        <Card>
           <CardHeader>
             <CardTitle>Version</CardTitle>
           </CardHeader>
           <CardContent>
-            <dl class="grid grid-cols-2 gap-x-6 gap-y-2 text-sm sm:grid-cols-4">
+            <dl v-if="version" class="grid grid-cols-2 gap-x-6 gap-y-2 text-sm sm:grid-cols-4">
               <div>
                 <dt class="text-muted-foreground">Version</dt>
                 <dd class="font-medium">{{ version.version || 'dev' }}</dd>
@@ -134,11 +119,12 @@ onMounted(fetchAll)
                 <dd>{{ version.go_version || 'unknown' }}</dd>
               </div>
             </dl>
+            <p v-else class="text-sm text-destructive" role="alert">The version could not be loaded.</p>
           </CardContent>
         </Card>
 
         <!-- Doctor Card -->
-        <Card v-if="doctor">
+        <Card>
           <CardHeader class="flex flex-row items-center justify-between space-y-0">
             <CardTitle>Health Checks</CardTitle>
             <Button variant="outline" size="sm" :disabled="runningDoctor" @click="runDoctor">
@@ -152,38 +138,42 @@ onMounted(fetchAll)
             </Button>
           </CardHeader>
           <CardContent>
-            <div class="mb-3">
-              <Badge :variant="checkBadgeVariant(doctor.status)">
-                {{ doctor.status }}
-              </Badge>
-            </div>
-            <div class="space-y-2">
-              <div
-                v-for="check in doctor.checks"
-                :key="check.name"
-                class="flex items-center justify-between rounded-md border px-3 py-2 text-sm"
-              >
-                <div class="flex items-center gap-2">
-                  <Badge :variant="checkBadgeVariant(check.status)" class="text-xs">
-                    {{ check.status }}
-                  </Badge>
-                  <span class="font-medium">{{ check.name }}</span>
-                </div>
-                <span class="text-muted-foreground">{{ check.message }}</span>
+            <template v-if="doctor">
+              <div class="mb-3">
+                <Badge :variant="checkBadgeVariant(doctor.status)">
+                  {{ doctor.status }}
+                </Badge>
               </div>
-            </div>
+              <div class="space-y-2">
+                <div
+                  v-for="check in doctor.checks"
+                  :key="check.name"
+                  class="flex items-center justify-between rounded-md border px-3 py-2 text-sm"
+                >
+                  <div class="flex items-center gap-2">
+                    <Badge :variant="checkBadgeVariant(check.status)" class="text-xs">
+                      {{ check.status }}
+                    </Badge>
+                    <span class="font-medium">{{ check.name }}</span>
+                  </div>
+                  <span class="text-muted-foreground">{{ check.message }}</span>
+                </div>
+              </div>
+            </template>
+            <p v-else class="text-sm text-destructive" role="alert">The health checks could not be run.</p>
           </CardContent>
         </Card>
 
         <!-- Config Card -->
-        <Card v-if="config">
+        <Card>
           <CardHeader>
             <CardTitle>Runtime Configuration</CardTitle>
           </CardHeader>
           <CardContent>
-            <div class="max-h-96 overflow-auto rounded-md bg-muted p-4">
+            <div v-if="config" class="max-h-96 overflow-auto rounded-md bg-muted p-4">
               <pre class="text-xs">{{ JSON.stringify(config, null, 2) }}</pre>
             </div>
+            <p v-else class="text-sm text-destructive" role="alert">The configuration could not be loaded.</p>
           </CardContent>
         </Card>
       </div>

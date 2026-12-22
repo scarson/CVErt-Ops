@@ -2250,7 +2250,7 @@ func registerAdminDeliveriesSpecOps(api huma.API) {
 	}, noopHandler[struct {
 		Cursor string `query:"cursor,omitempty"`
 		Limit  int    `query:"limit,omitempty"`
-		Status string `query:"status,omitempty"`
+		Status string `query:"status,omitempty" enum:"pending,processing,succeeded,failed,cancelled" doc:"Filter by delivery status"`
 	}, struct {
 		Body listResponse[store.AdminDeliveryRow]
 	}]())

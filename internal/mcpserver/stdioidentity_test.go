@@ -129,22 +129,27 @@ func TestStdioIdentity(t *testing.T) {
 		})
 	})
 
-	t.Run("the lookup has its own deadline and never takes a late answer", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			late := roundTripFunc(func(r *http.Request) (*http.Response, error) {
-				time.Sleep(StartupLookupTimeout + time.Second)
-				return answerWith(jsonResponse(200, identityBody(usableFields())))(r)
+	t.Run("the lookup has its own deadline and never takes a late answer, a refusal included", func(t *testing.T) {
+		for name, answer := range map[string]http.Handler{
+			"an identity": jsonResponse(200, identityBody(usableFields())),
+			"a refusal":   jsonResponse(401, `{"title":"Unauthorized","status":401}`),
+		} {
+			synctest.Test(t, func(t *testing.T) {
+				late := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					time.Sleep(StartupLookupTimeout + time.Second)
+					return answerWith(answer)(r)
+				})
+				s := stdioTestServer(t, newTestCatalogOnly(t), late)
+				start := time.Now()
+				id, err := s.LookupIdentity(t.Context())
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("%s after the deadline: identity %+v, error %v; want context.DeadlineExceeded", name, id, err)
+				}
+				if elapsed := time.Since(start); elapsed < StartupLookupTimeout {
+					t.Errorf("%s: the lookup ended after %v, before its deadline", name, elapsed)
+				}
 			})
-			s := stdioTestServer(t, newTestCatalogOnly(t), late)
-			start := time.Now()
-			id, err := s.LookupIdentity(t.Context())
-			if !errors.Is(err, context.DeadlineExceeded) {
-				t.Errorf("identity %+v, error %v; want context.DeadlineExceeded for an answer after the deadline", id, err)
-			}
-			if elapsed := time.Since(start); elapsed < StartupLookupTimeout {
-				t.Errorf("the lookup ended after %v, before its deadline", elapsed)
-			}
-		})
+		}
 	})
 }
 
@@ -154,4 +159,3 @@ func newTestCatalogOnly(t *testing.T) *Catalog {
 	c, _ := newTestCatalog(t)
 	return c
 }
-

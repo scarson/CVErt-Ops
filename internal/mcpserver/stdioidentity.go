@@ -48,16 +48,17 @@ func (s *StdioServer) LookupIdentity(ctx context.Context) (Identity, error) {
 }
 
 // lookupIdentity calls whoami once through the lane under ctx. An answer that arrives after
-// ctx has ended, by its error or by the clock, is not taken.
+// ctx has ended, by its error or by the clock, is not taken, a refusal included: the error is
+// the context's.
 func (s *StdioServer) lookupIdentity(ctx context.Context) (Identity, error) {
 	policy := apiclient.MCPPolicy()
 	policy.BeforeAttempt = s.lane.hook
 	res, err := s.client.Whoami(apiclient.NewExecution(ctx, policy))
-	if err != nil {
-		return Identity{}, err
-	}
 	if ended := s.catalog.ended(ctx); ended != nil {
 		return Identity{}, ended
+	}
+	if err != nil {
+		return Identity{}, err
 	}
 	return identityFromWhoami(res)
 }

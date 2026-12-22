@@ -19,7 +19,7 @@ This plan is a living document. The agent that works on a PR updates its row in 
 | 1 | Email `To` header | nothing | none | built, in review (`claude/email-to-header`) |
 | 2 | Watchlist matching defects | nothing | none | built, in review (`claude/watchlist-matching-defects`) |
 | 3 | Teams webhook format | fan-out branch on `dev` | none | built on `claude/teams-channels`, in review; not yet checked in a real tenant |
-| 4 | Weekly digests | fan-out branch on `dev` | 000076 | not started |
+| 4 | Weekly digests | fan-out branch on `dev` | 000076 | built, in review (#551) |
 | 5 | Watchlist-scoped digests | PRs 2 and 4 on `dev` | none | not started |
 
 "Fan-out branch" is `claude/alert-fanout-impl-7f13e9` (alert fan-out recorded on the event, migration 000074). To check that it is on `dev`: `git ls-tree --name-only origin/dev migrations/ | grep 000074` prints two files.

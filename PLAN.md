@@ -1509,13 +1509,13 @@ The planned payload also carried `affected_packages`, `rule_name`, `rule_id`, `w
 ## 12. Scheduled Reports (Digests)
 
 As built:
-- Daily digest of new and materially modified CVEs since the previous run, sent to the report's bound channels (email or webhook).
+- Daily or weekly digest of new and materially modified CVEs since the previous run, sent to the report's bound channels (email or webhook).
 - Filter by severity threshold.
-- Delivery time of day with timezone support.
+- Delivery time of day with timezone support, and one weekday for a weekly report.
 - Digests run on the notification delivery worker's 60-second tick, not as `job_queue` jobs.
 
 Not built:
-- Weekly or other recurrences: every report advances one day.
+- Other recurrences (several weekdays, monthly, cron).
 - Watchlist scope: `scheduled_reports.watchlist_ids` is stored and returned by the API, but the digest query ignores it.
 - AI executive summary: the `ai_summary` field exists, but nothing generates a summary.
 
@@ -1523,28 +1523,27 @@ Not built:
 
 **`scheduled_reports` table columns (required):**
 - `scheduled_time TIME NOT NULL` — wall-clock time of day for delivery (e.g., `09:00:00`)
-- `timezone TEXT NOT NULL DEFAULT 'UTC'` — IANA timezone name (e.g., `America/New_York`). Stored as text; loaded via `time.LoadLocation` (requires `_ "time/tzdata"` import — see §18.3). Validated at save time using `time.LoadLocation`.
+- `timezone TEXT NOT NULL DEFAULT 'UTC'` — IANA timezone name (e.g., `America/New_York`). Stored as text; loaded via `time.LoadLocation` (requires `_ "time/tzdata"` import — see §18.3). On create, omitted or blank means `UTC`; a PATCH refuses blank. Both check the name with `ValidDigestTimezone`, because `time.LoadLocation` alone also accepts names that are not IANA zones, among them `Local`, the server's own zone.
+- `frequency TEXT NOT NULL DEFAULT 'daily'` — `daily` or `weekly`.
+- `weekday TEXT NULL` — `monday` to `sunday`, the day a weekly report runs in its timezone. A constraint requires it for a weekly report and refuses it for a daily one.
 - `next_run_at TIMESTAMPTZ NOT NULL` — the precomputed absolute UTC timestamp of the next scheduled run. This is what the scheduler polls.
 
-**Next-run-at calculation (required — "Anchor to Now"):** When a user creates or updates a scheduled report, `next_run_at` is computed as follows: take the current time in the report's timezone, find the next occurrence of `scheduled_time` on the current or next calendar day, then convert to UTC. If the current time is `08:50` local and `scheduled_time` is `09:00`, the next run is 10 minutes from now. If it is `09:30` local, the next run is tomorrow at `09:00`. This approach anchors scheduling to real calendar time with correct DST handling (the timezone library handles the UTC offset shift automatically).
+**Next-run-at calculation (required):** One function, `DigestSchedule.NextAfter` (`internal/notify/digest_schedule.go`), computes `next_run_at` from the stored schedule: the first occurrence of `scheduled_time` in the report's timezone, on `weekday` when weekly, that is strictly after a given instant.
+- When a report is created or unpaused, or a PATCH sends `scheduled_time`, `timezone`, `frequency` or `weekday`, the instant is now. If it is `08:50` local and a daily report's `scheduled_time` is `09:00`, the next run is 10 minutes away. At `09:30` it is tomorrow at `09:00`. Any other PATCH leaves `next_run_at` alone.
+- A PATCH reads and writes the report in one transaction that holds its row lock (`UpdateScheduledReport` with an edit callback), and changes only the fields it sends. A digest run holds the same lock, so neither undoes the other, and two PATCHes at the same time keep each other's fields. "Now" is read after the lock is taken.
+- After a digest run, the instant is the later of now and the report's `next_run_at`. Reports are claimed by the database's clock, and a worker whose clock is slightly behind it would otherwise compute the slot it has just run.
 
-**After each run — advancing `next_run_at` (required):** After a digest run, advance `next_run_at` by one calendar day in the report's timezone, which handles DST transitions correctly:
-```go
-loc, _ := time.LoadLocation(report.Timezone)
-prev := report.NextRunAt.In(loc)
-next := time.Date(prev.Year(), prev.Month(), prev.Day()+1,
-    prev.Hour(), prev.Minute(), prev.Second(), 0, loc)
-report.NextRunAt = next.UTC()
-```
-Do NOT simply add `24 * time.Hour` to the UTC timestamp — this drifts by ±1 hour across DST boundaries.
+**Daylight saving (required):** Each run is built from its calendar date and `scheduled_time`, never from the previous run. Adding `24 * time.Hour`, or a calendar day, to the previous run is wrong: after a clock change skips a report's time, every later run stays an hour off (implementation-pitfalls.md NOTIFY-28). There is one run per calendar day or week. On a day that skips the time, the run is early or late by at most the size of the clock change (02:30 in New York on 2026-03-08 runs at 01:30 EST). On a day that has the time twice, it runs once. The weekday is that of the calendar date, also when a clock change moves the run to the evening before.
 
-**Missed-run catch-up (required):** If a worker is down for 48+ hours (crash, deployment), the digest scheduler resumes after recovery. Executing every missed digest in sequence (potentially weeks of dailies) overwhelms channels and spams users. The policy: execute **at most 1 run per due report** on recovery, regardless of how many were missed. That run covers the period from the last successful run to now, and `next_run_at` then skips forward to the next future scheduled time. Do NOT deliver one digest per missed interval. The design also called for a 2-hour grace window and a log line counting skipped runs; neither is built.
+**Changing a report's frequency:** a digest covers the time since `last_run_at`, not a day or a week, so a change of frequency, time or timezone neither drops a CVE nor sends one twice. It only moves the next run.
 
-**Digest content ordering and truncation (required):** The digest covers all CVEs with `date_modified_canonical > last_digest_run_at` that match the report's severity filter. This set may be very large after a mass NVD enrichment batch (hundreds to thousands of CVEs), so the digest payload is a JSON object, `{"total_count": N, "cves": [...]}`: `cves` holds at most 500 of them, highest severity first, and `total_count` is the number that matched. Renderers and webhook consumers take N from `total_count`, never from the length of `cves` (see implementation-pitfalls.md NOTIFY-23). The email renderer must: (1) sort CVEs by `severity` descending (critical → high → medium → low → none), then by `cvss_v3_score` descending as tiebreaker; (2) cap at **25 CVEs** per digest email; (3) include a footer line: "25 of N CVEs shown — view all at [link]". This prevents multi-MB digest emails that are rejected by SMTP relays or marked as spam. The Slack renderer lists every CVE in `cves`, 20 per message (§11.3 chunking), takes the count in its header from `total_count`, and ends the last message with a line counting the matching CVEs not listed, linked to CVErt Ops when `EXTERNAL_URL` is set. The Teams renderer lists the first 25 CVEs, 10 per message, with the same count and closing line, without the link.
+**Missed-run catch-up (required):** If a worker is down for 48+ hours (crash, deployment), the digest scheduler resumes after recovery. Executing every missed digest in sequence (potentially weeks of dailies) overwhelms channels and spams users. The policy: execute **at most 1 run per due report** on recovery, regardless of how many were missed. That run covers the period from the last successful run to now, and `next_run_at` then skips forward to the next future scheduled time, for a weekly report up to a week away. Do NOT deliver one digest per missed interval. The design also called for a 2-hour grace window and a log line counting skipped runs; neither is built.
+
+**Digest content ordering and truncation (required):** The digest covers all CVEs with `date_modified_canonical > last_digest_run_at` that match the report's severity filter. This set may be very large after a mass NVD enrichment batch (hundreds to thousands of CVEs), so the digest payload is a JSON object, `{"frequency": "daily", "total_count": N, "cves": [...]}`: `frequency` is the report's (`daily` or `weekly`), `cves` holds at most 500 of them, highest severity first, and `total_count` is the number that matched. Renderers and webhook consumers take N from `total_count`, never from the length of `cves` (see implementation-pitfalls.md NOTIFY-23). The email renderer must: (1) sort CVEs by `severity` descending (critical → high → medium → low → none), then by `cvss_v3_score` descending as tiebreaker; (2) cap at **25 CVEs** per digest email; (3) include a footer line: "25 of N CVEs shown — view all at [link]". This prevents multi-MB digest emails that are rejected by SMTP relays or marked as spam. The Slack renderer lists every CVE in `cves`, 20 per message (§11.3 chunking), takes the count in its header from `total_count`, and ends the last message with a line counting the matching CVEs not listed, linked to CVErt Ops when `EXTERNAL_URL` is set. The Teams renderer lists the first 25 CVEs, 10 per message, with the same count and closing line, without the link.
 
 **Digest re-scan window (required):** `date_modified_canonical` is stamped by the merge worker's clock before its transaction commits, so a CVE can become visible after a digest's query while carrying a timestamp earlier than the `last_run_at` that digest records. Each digest therefore records as `last_run_at` the time taken before its query, and selects from 2 minutes before the stored `last_run_at`. Digests are not deduplicated by `alert_events`, so `scheduled_reports.rescan_sent_cves` holds the CVE versions, as `(cve_id, date_modified_canonical)` pairs, that a digest sent with timestamps inside the next run's re-scan window. The query leaves those versions out. A CVE modified again inside the window appears again. See implementation-pitfalls.md NOTIFY-21.
 
-**Digest heartbeat — send even on 0 matches (required):** If the CVE corpus has no changes matching the report's filters in the last 24h, the report job MUST still deliver a digest with a "No new vulnerabilities matching your filters" message. Heartbeat delivery prevents users from assuming the system is silent because it is broken. The heartbeat also serves as a liveness indicator for the channel (a misconfigured webhook or SMTP relay is surfaced immediately rather than days later when a real alert fires). The heartbeat is daily, like the digest. Heartbeat can be disabled per-report via `send_on_empty = false` (default true).
+**Digest heartbeat — send even on 0 matches (required):** If the CVE corpus has no changes matching the report's filters since its last run, the report job MUST still deliver a digest that says "No new or changed CVEs matched this report since its last run." The text names no period, because a run after an outage covers more than one. Heartbeat delivery prevents users from assuming the system is silent because it is broken. The heartbeat also serves as a liveness indicator for the channel (a misconfigured webhook or SMTP relay is surfaced immediately rather than days later when a real alert fires). The heartbeat comes once per run, so weekly for a weekly report. Heartbeat can be disabled per-report via `send_on_empty = false` (default true).
 
 ---
 
@@ -1929,7 +1928,7 @@ All numbered phases are complete. The record of each is in `dev/implementation-l
 - **Required before a multi-tenant hosted deployment:** encrypt the alert-event feed cursor or move to per-org positions (Appendix B, alert events); shared rate-limit state before more than one API instance (Decision D6, §16.1).
 - **Gaps between the design and the code, found in the 2026-11-14 review of this document** (marked **Open** where they are described): digest watchlist scope ignored (§12; design `dev/plans/2026-12-22-teams-channels-and-digests-design.md`); no write deadline on the metrics listener (§18.3).
 - **Built, not yet checked against the real service:** Teams messages not yet checked in a real tenant (§11.1; the checks are listed in `dev/plans/2026-12-22-teams-channels-and-digests-plan.md`, Task 3.5).
-- **Planned and not built:** weekly digests (design `dev/plans/2026-12-22-teams-channels-and-digests-design.md`); AI digest summaries; CWE dictionary ingestion (§8.2); `import-bulk` (§17.1); CVE annotations and assignment, watchlist templates (§19.5); org deletion and ownership transfer; a session list and per-device sign-out; ecosystem-aware CVSS precedence (§5.1); CVSS and EPSS search filters (§8.1); SAML and WebAuthn; custom notification templates; tracing; exports and billing; SPA pages for alert rules, channels, reports, saved searches and SSO/SCIM settings (§20; design `dev/plans/2026-12-22-spa-admin-pages-design.md`).
+- **Planned and not built:** AI digest summaries; CWE dictionary ingestion (§8.2); `import-bulk` (§17.1); CVE annotations and assignment, watchlist templates (§19.5); org deletion and ownership transfer; a session list and per-device sign-out; ecosystem-aware CVSS precedence (§5.1); CVSS and EPSS search filters (§8.1); SAML and WebAuthn; custom notification templates; tracing; exports and billing; SPA pages for alert rules, channels, reports, saved searches and SSO/SCIM settings (§20; design `dev/plans/2026-12-22-spa-admin-pages-design.md`).
 
 ### 18.1 Worker Architecture (Decision)
 
@@ -2518,7 +2517,7 @@ WHERE p.id = doomed.id;
 
 # Appendix A — Schema (Models, Keys, Indexes, Migrations)
 
-The migrations in `migrations/` (75 up/down pairs, latest `000075_users_email_case_insensitive`) are the authority; this appendix describes the tables and the reasons for their shape.
+The migrations in `migrations/` (76 up/down pairs, latest `000076_scheduled_report_frequency`) are the authority; this appendix describes the tables and the reasons for their shape.
 
 ## A.1 Conventions
 - **DB:** Postgres 18+  
@@ -2619,7 +2618,7 @@ Org-scoped, with `org_id`, a `BTREE(org_id)` index and the RLS policy of §6.2:
 - **Org and membership:** `org_members` (`role`, `deactivated_at`, `scim_exempt`), `org_invitations`, `groups` (soft-deleted), `group_members` (`scim_managed`), `api_keys`
 - **Watchlists:** `watchlists` (`group_id` nullable), `watchlist_items` (package, CPE or CVE items; soft-deleted)
 - **Alerts:** `alert_rules` (`watchlist_ids uuid[]`, `dsl_version`, `status`), `alert_rule_runs`, `alert_rule_channels`, `alert_events` (`last_match_state`, `last_fired_at`, `times_fired`, feed position, `fanout_payload jsonb`: the delivery payload a fire stores until its fan-out claims it or it is retired, §11.2)
-- **Notifications and reports:** `notification_channels`, `notification_deliveries` (`kind`, chunk progress below), `scheduled_reports` (`rescan_sent_cves`), `report_channels`
+- **Notifications and reports:** `notification_channels`, `notification_deliveries` (`kind`, chunk progress below), `scheduled_reports` (`frequency`, `weekday`, `rescan_sent_cves`, §12.1), `report_channels`
 - **Search:** `saved_searches` (`query_json`, `nl_query`, `is_shared`)
 - **Identity:** `sso_connections`, `sso_email_domains`, `scim_configs`, `scim_groups`, `scim_group_members`, `mfa_requirements`
 - **Audit and AI:** `audit_log`, `ai_usage_counters`, `ai_quota_overrides`, `ai_cache`, `ai_request_log`
@@ -2648,7 +2647,7 @@ The order the migrations were written in, which is also the dependency order:
 5. AI quota, cache and request log (000020–000022), saved searches (000023–000024)
 6. Tiers, retention indexes, audit log, SSO, vendor enrichment, site admin, password reset, email verification, system settings, admin columns, feed pause (000025–000037)
 7. Security events, MFA, SCIM (000039–000045)
-8. Later changes: RLS policy rewrite (000051), watchlist CVE items (000052), version ranges and CNA data (000053), per-advisory source rows (000057), resolution deliveries (000058), check lookup indexes (000059), bounded index keys (000060–000061), alert-event feed positions (000062), match-inputs re-check (000063), keyset indexes (000065), CISA KEV ransomware use and dates on `cves` (000066), API key scope (000067), delivery chunk progress (000068), distribution fix first sightings (000069), encrypted channel signing secrets (000070), browser sessions and DBSC challenges (000071), `refresh_tokens.session_id` (000072) and its index (000073), alert-event fan-out payloads (000074), account emails unique whatever their case (000075)
+8. Later changes: RLS policy rewrite (000051), watchlist CVE items (000052), version ranges and CNA data (000053), per-advisory source rows (000057), resolution deliveries (000058), check lookup indexes (000059), bounded index keys (000060–000061), alert-event feed positions (000062), match-inputs re-check (000063), keyset indexes (000065), CISA KEV ransomware use and dates on `cves` (000066), API key scope (000067), delivery chunk progress (000068), distribution fix first sightings (000069), encrypted channel signing secrets (000070), browser sessions and DBSC challenges (000071), `refresh_tokens.session_id` (000072) and its index (000073), alert-event fan-out payloads (000074), account emails unique whatever their case (000075), report frequency and weekday (000076)
 
 ---
 

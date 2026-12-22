@@ -266,6 +266,22 @@ describe('SCIMSettingsView', () => {
       expect(getInput('one-time-secret').value).toBe(TOKEN)
     })
 
+    it('stays busy when the answer for another organization arrives', async () => {
+      await mountPage()
+      let answer!: (result: unknown) => void
+      mockPOST.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+      await click('scim-create')
+      useAuthStore().setActiveOrg('org-2')
+      await flushPromises()
+      mockPOST.mockReturnValueOnce(new Promise(() => {}))
+      await click('scim-create')
+      answer(problem(500, undefined, 'internal error'))
+      await flushPromises()
+
+      expect(getInput('scim-create').disabled).toBe(true)
+      expect(findTestId('scim-create-error')).toBeNull()
+    })
+
     it('links to the SSO page when there is no connection yet', async () => {
       await mountPage()
       mockPOST.mockResolvedValue(
@@ -329,6 +345,16 @@ describe('SCIMSettingsView', () => {
   })
 
   describe('configuration', () => {
+    it('sends once while a save runs', async () => {
+      await mountPage()
+      await select('scim-default-role', 'member')
+      mockPATCH.mockReturnValueOnce(new Promise(() => {}))
+      await wrapper.get('[data-testid="scim-form"]').trigger('submit')
+      await wrapper.get('[data-testid="scim-form"]').trigger('submit')
+
+      expect(mockPATCH).toHaveBeenCalledTimes(1)
+    })
+
     it('shows an admin the values and no controls to change them', async () => {
       await mountPage('admin')
 
@@ -421,6 +447,10 @@ describe('SCIMSettingsView', () => {
       expect(mockDELETE).toHaveBeenCalledExactlyOnceWith(PATH, { params: { path: { org_id: 'org-1' } } })
       expect(findTestId('scim-create')).not.toBeNull()
       expect(text('page-notice')).toBe('The SCIM configuration was deleted.')
+
+      useAuthStore().setActiveOrg('org-2')
+      await flushPromises()
+      expect(text('page-notice')).toBe('')
       expect(document.activeElement).toBe(wrapper.get('h1').element)
     })
 

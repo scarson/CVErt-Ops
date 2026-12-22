@@ -641,6 +641,16 @@ describe('SSOSettingsView', () => {
       expect(text('sso-domains-outcome')).toBe('Saved.')
     })
 
+    it('sends once while a save runs', async () => {
+      await mountWith(makeSSO())
+      await wrapper.get('[data-testid="sso-domains"]').setValue('example.com\nexample.org')
+      hold(mockPUT)
+      await saveDomains()
+      await saveDomains()
+
+      expect(mockPUT).toHaveBeenCalledTimes(1)
+    })
+
     it('says that the login page does not use them', async () => {
       await mountWith(makeSSO())
 

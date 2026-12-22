@@ -112,3 +112,33 @@ func TestGetOrgTier_FreeTier(t *testing.T) {
 		t.Errorf("channels_webhook.allowed = %v, want true", cw.Allowed)
 	}
 }
+
+// TestGetOrgTier_APIRateOverride checks that the reported API rate limit is the one enforced:
+// an override of -1 is unlimited, and one of 0 is the tier's default.
+func TestGetOrgTier_APIRateOverride(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ override, want int }{{-1, -1}, {0, 60}} {
+		t.Run(fmt.Sprint(tc.override), func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t, testutil.NewTestDB(t))
+			owner := s.firstUser(t, "rate-override@example.com")
+			if _, err := s.db.DB().ExecContext(t.Context(),
+				`UPDATE organizations SET tier_overrides = jsonb_build_object('api_rate_limit', $1::int) WHERE id = $2`, tc.override, owner.OrgID); err != nil {
+				t.Fatalf("set override: %v", err)
+			}
+			resp := doAuthed(t, t.Context(), s.ts, owner.Token, http.MethodGet, "/api/v1/orgs/"+owner.OrgID+"/tier", "")
+			defer resp.Body.Close() //nolint:errcheck // test
+			var got struct {
+				Limits map[string]struct {
+					Limit *int `json:"limit"`
+				} `json:"limits"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&got); err != nil || resp.StatusCode != http.StatusOK {
+				t.Fatalf("GET tier: status %d, decode error %v", resp.StatusCode, err)
+			}
+			if limit := got.Limits["api_rate_limit"].Limit; limit == nil || *limit != tc.want {
+				t.Errorf("api_rate_limit = %v, want %d", limit, tc.want)
+			}
+		})
+	}
+}

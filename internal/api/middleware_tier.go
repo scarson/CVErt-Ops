@@ -79,7 +79,8 @@ func (srv *Server) orgTierResolver(ctx context.Context, orgID uuid.UUID) (*tier.
 }
 
 // orgRateLimit is an org's API rate limit: a token bucket refilled at perMinute
-// requests a minute that holds at most burst tokens.
+// requests a minute that holds at most burst tokens. Both are tier.Unlimited for an org
+// whose requests no bucket limits.
 type orgRateLimit struct {
 	perMinute int
 	burst     int
@@ -87,11 +88,15 @@ type orgRateLimit struct {
 
 // orgRateLimitFor returns the API rate limit of the resolver's tier.
 func orgRateLimitFor(resolver *tier.Resolver) orgRateLimit {
-	return orgRateLimitFromPerMinute(resolver.ResolveInt(tier.LimitAPIRate))
+	return orgRateLimitFromPerMinute(resolver.APIRatePerMinute())
 }
 
 // orgRateLimitFromPerMinute sets the burst to about ten seconds of requests, and at least one.
+// A negative perMinute is an unlimited rate.
 func orgRateLimitFromPerMinute(perMinute int) orgRateLimit {
+	if perMinute < 0 {
+		return orgRateLimit{perMinute: tier.Unlimited, burst: tier.Unlimited}
+	}
 	return orgRateLimit{perMinute: perMinute, burst: max(perMinute/6, 1)}
 }
 
@@ -100,20 +105,24 @@ func orgRateLimitFromPerMinute(perMinute int) orgRateLimit {
 // the Retry-After seconds, when the bucket holds a token again, before sending more.
 const problemTypeRateLimited = "urn:cvert:error:rate_limited"
 
-// retryAfterUnbounded is the Retry-After sent when the org's bucket never refills (a
-// tier override set its rate to zero or less), so no wait would make a request allowed.
-const retryAfterUnbounded = 60
-
 // allowOrgRequest spends one request from the org's bucket. When the bucket is
 // empty it writes a 429 whose Retry-After is the seconds until it holds a token,
-// and returns false.
+// and returns false. It spends nothing when the org's rate is unlimited.
 func (srv *Server) allowOrgRequest(w http.ResponseWriter, orgID uuid.UUID, limit orgRateLimit) bool {
+	if limit.unlimited() {
+		return true
+	}
 	allowed, wait := srv.orgRL.Allow(orgID, limit.rate(), limit.burst)
 	if allowed {
 		return true
 	}
 	writeRateLimited(w, wait)
 	return false
+}
+
+// unlimited reports whether no bucket limits the org's requests.
+func (l orgRateLimit) unlimited() bool {
+	return l.perMinute < 0
 }
 
 // rate is the bucket's refill rate in tokens a second.
@@ -129,10 +138,6 @@ func writeRateLimited(w http.ResponseWriter, wait time.Duration) {
 }
 
 // retryAfterSeconds rounds wait up to whole seconds, and at least 1, for Retry-After.
-// rate.InfDuration, a bucket that never refills, gives retryAfterUnbounded.
 func retryAfterSeconds(wait time.Duration) int {
-	if wait == rate.InfDuration {
-		return retryAfterUnbounded
-	}
 	return max(int((wait+time.Second-1)/time.Second), 1)
 }

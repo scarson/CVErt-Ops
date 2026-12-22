@@ -228,6 +228,28 @@ func TestWhoami_APIKeyNoExpiryAndTierOverride(t *testing.T) {
 	}
 }
 
+// TestWhoami_UnlimitedRate reports an override of -1 as an unlimited rate, and does not
+// refuse the key's calls.
+func TestWhoami_UnlimitedRate(t *testing.T) {
+	t.Parallel()
+	f := newWhoamiFixture(t)
+	if _, err := f.db.DB().ExecContext(context.Background(),
+		`UPDATE organizations SET tier_overrides = '{"api_rate_limit": -1}' WHERE id = $1`, f.orgID); err != nil {
+		t.Fatalf("set override: %v", err)
+	}
+	raw, _ := f.createKey(t, "unlimited", "viewer", sql.NullTime{})
+	for i := range 3 {
+		status, body := f.get(t, raw, "")
+		if status != http.StatusOK {
+			t.Fatalf("call %d: status = %d, want 200 (body %s)", i+1, status, body)
+		}
+		got := decodeWhoami(t, body)
+		if got.Org == nil || got.Org.RateLimit.RequestsPerMinute != -1 || got.Org.RateLimit.Burst != -1 {
+			t.Fatalf("call %d: org = %+v, want rate_limit -1/min, burst -1", i+1, got.Org)
+		}
+	}
+}
+
 // TestWhoami_APIKeyScope reports the scope stored for the calling key, which the
 // API-key authentication path puts in the request context.
 func TestWhoami_APIKeyScope(t *testing.T) {

@@ -1363,7 +1363,7 @@ type CallerOrg struct {
 	// Name Organization name.
 	Name string `json:"name"`
 
-	// RateLimit The API rate limit that applies to requests in this org. A request to a route under the org API rate limit, and a key's whoami call, makes an initial check that spends one request from the bucket; push ingest spends one more for each patch after the first. When the initial check finds the bucket empty, it answers 429 with problem type urn:cvert:error:rate_limited and a Retry-After header: the whole seconds until the bucket holds a request again, or 60 when the org's rate is zero or less, since its bucket never refills. For a push ingest request that passes the initial check: a batch with more patches than burst is refused with 422 at body.patches, since the bucket never holds enough for it; when the bucket cannot pay for a smaller batch's other patches, the request answers 429 the same way, with a Retry-After of the whole seconds until the bucket holds a request for every patch of the batch, the first included. That wait reserves nothing: it assumes the org's rate does not change and nothing else spends from the org's bucket in the meantime, so a retry after it can still be refused, and two callers given the same wait may not both be admitted. A request that fails the initial check gets that check's 429, whatever its batch size.
+	// RateLimit The API rate limit that applies to requests in this org. A request to a route under the org API rate limit, and a key's whoami call, makes an initial check that spends one request from the bucket; push ingest spends one more for each patch after the first. When the initial check finds the bucket empty, it answers 429 with problem type urn:cvert:error:rate_limited and a Retry-After header: the whole seconds until the bucket holds a request again. For a push ingest request that passes the initial check: a batch with more patches than burst is refused with 422 at body.patches, since the bucket never holds enough for it; when the bucket cannot pay for a smaller batch's other patches, the request answers 429 the same way, with a Retry-After of the whole seconds until the bucket holds a request for every patch of the batch, the first included. That wait reserves nothing: it assumes the org's rate does not change and nothing else spends from the org's bucket in the meantime, so a retry after it can still be refused, and two callers given the same wait may not both be admitted. A request that fails the initial check gets that check's 429, whatever its batch size. When requests_per_minute and burst are -1, the org's rate is unlimited: there is no bucket, and no request is refused for its rate.
 	RateLimit CallerRateLimit `json:"rate_limit"`
 
 	// Role The role requests act with in this org.
@@ -1381,10 +1381,10 @@ type CallerOrgRole string
 
 // CallerRateLimit defines model for CallerRateLimit.
 type CallerRateLimit struct {
-	// Burst Requests that may be sent at once when the bucket is full.
+	// Burst Requests that may be sent at once when the bucket is full; -1 when the org's rate is unlimited.
 	Burst int64 `json:"burst"`
 
-	// RequestsPerMinute Sustained requests a minute.
+	// RequestsPerMinute Sustained requests a minute; -1 when the org's rate is unlimited.
 	RequestsPerMinute int64 `json:"requests_per_minute"`
 
 	// Scope Who shares the bucket. org: every key and session acting in the org.

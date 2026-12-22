@@ -1565,7 +1565,7 @@ Required mitigations for `LLMClient.Summarize`:
 
 ## 14. Account Tiers & Feature Flags
 
-Tier matrix with hard API enforcement. The defaults are the single source of truth in `internal/tier/limits.go`; a site admin sets an org's tier and overrides (`PATCH /api/v1/admin/orgs/{org_id}`), and `GET /api/v1/orgs/{org_id}/tier` reports the resolved values.
+Tier matrix with hard API enforcement. The defaults are the single source of truth in `internal/tier/limits.go`; a site admin sets an org's tier (`PATCH /api/v1/admin/orgs/{org_id}`), and `GET /api/v1/orgs/{org_id}/tier` reports the resolved values.
 
 | Limit or flag | Free | Pro | Enterprise |
 |---|---|---|---|
@@ -1579,6 +1579,8 @@ Tier matrix with hard API enforcement. The defaults are the single source of tru
 | SSO, SCIM, org audit log | — | — | yes |
 
 A request over a limit gets 403 with problem type `urn:cvert:error:tier-limit`. Retention windows are the same on every tier unless an org override sets them (§21.2). Exports and billing are not built.
+
+**Overrides.** `organizations.tier_overrides` holds per-org values by the names above. No API writes it (**Open**): an operator sets it in the database. A negative number is unlimited for every numeric limit. `0` means none for `max_alert_rules`, `max_watchlists` and `max_members`; for `api_rate_limit` it gives the tier's default, because a rate of zero would refuse every request for ever. An API that writes overrides must refuse an `api_rate_limit` of `0` with 422 (required).
 
 Feature flag precedence:
 1. org override

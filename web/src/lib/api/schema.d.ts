@@ -2593,7 +2593,7 @@ export interface components {
             id: string;
             /** @description Organization name. */
             name: string;
-            /** @description The API rate limit that applies to requests in this org. A request to a route under the org API rate limit, and a key's whoami call, makes an initial check that spends one request from the bucket; push ingest spends one more for each patch after the first. When the initial check finds the bucket empty, it answers 429 with problem type urn:cvert:error:rate_limited and a Retry-After header: the whole seconds until the bucket holds a request again, or 60 when the org's rate is zero or less, since its bucket never refills. For a push ingest request that passes the initial check: a batch with more patches than burst is refused with 422 at body.patches, since the bucket never holds enough for it; when the bucket cannot pay for a smaller batch's other patches, the request answers 429 the same way, with a Retry-After of the whole seconds until the bucket holds a request for every patch of the batch, the first included. That wait reserves nothing: it assumes the org's rate does not change and nothing else spends from the org's bucket in the meantime, so a retry after it can still be refused, and two callers given the same wait may not both be admitted. A request that fails the initial check gets that check's 429, whatever its batch size. */
+            /** @description The API rate limit that applies to requests in this org. A request to a route under the org API rate limit, and a key's whoami call, makes an initial check that spends one request from the bucket; push ingest spends one more for each patch after the first. When the initial check finds the bucket empty, it answers 429 with problem type urn:cvert:error:rate_limited and a Retry-After header: the whole seconds until the bucket holds a request again. For a push ingest request that passes the initial check: a batch with more patches than burst is refused with 422 at body.patches, since the bucket never holds enough for it; when the bucket cannot pay for a smaller batch's other patches, the request answers 429 the same way, with a Retry-After of the whole seconds until the bucket holds a request for every patch of the batch, the first included. That wait reserves nothing: it assumes the org's rate does not change and nothing else spends from the org's bucket in the meantime, so a retry after it can still be refused, and two callers given the same wait may not both be admitted. A request that fails the initial check gets that check's 429, whatever its batch size. When requests_per_minute and burst are -1, the org's rate is unlimited: there is no bucket, and no request is refused for its rate. */
             rate_limit: components["schemas"]["CallerRateLimit"];
             /**
              * @description The role requests act with in this org.
@@ -2608,12 +2608,12 @@ export interface components {
         CallerRateLimit: {
             /**
              * Format: int64
-             * @description Requests that may be sent at once when the bucket is full.
+             * @description Requests that may be sent at once when the bucket is full; -1 when the org's rate is unlimited.
              */
             burst: number;
             /**
              * Format: int64
-             * @description Sustained requests a minute.
+             * @description Sustained requests a minute; -1 when the org's rate is unlimited.
              */
             requests_per_minute: number;
             /**
@@ -6727,7 +6727,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. Retry-After is 60 when the org's rate is zero or less: that bucket never refills, and waiting does not help. */
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. */
             429: {
                 headers: {
                     /** @description Seconds to wait before sending the request again. */
@@ -6813,7 +6813,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. Retry-After is 60 when the org's rate is zero or less: that bucket never refills, and waiting does not help. */
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. */
             429: {
                 headers: {
                     /** @description Seconds to wait before sending the request again. */
@@ -6952,7 +6952,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. Retry-After is 60 when the org's rate is zero or less: that bucket never refills, and waiting does not help. */
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. */
             429: {
                 headers: {
                     /** @description Seconds to wait before sending the request again. */
@@ -7055,7 +7055,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. Retry-After is 60 when the org's rate is zero or less: that bucket never refills, and waiting does not help. */
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. */
             429: {
                 headers: {
                     /** @description Seconds to wait before sending the request again. */
@@ -7364,7 +7364,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. Retry-After is 60 when the org's rate is zero or less: that bucket never refills, and waiting does not help. */
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. */
             429: {
                 headers: {
                     /** @description Seconds to wait before sending the request again. */
@@ -7887,7 +7887,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. Retry-After is 60 when the org's rate is zero or less: that bucket never refills, and waiting does not help. */
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. */
             429: {
                 headers: {
                     /** @description Seconds to wait before sending the request again. */
@@ -9769,7 +9769,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. Retry-After is 60 when the org's rate is zero or less: that bucket never refills, and waiting does not help. */
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. */
             429: {
                 headers: {
                     /** @description Seconds to wait before sending the request again. */
@@ -9887,7 +9887,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. Retry-After is 60 when the org's rate is zero or less: that bucket never refills, and waiting does not help. */
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. */
             429: {
                 headers: {
                     /** @description Seconds to wait before sending the request again. */
@@ -10060,7 +10060,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. Retry-After is 60 when the org's rate is zero or less: that bucket never refills, and waiting does not help. */
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. */
             429: {
                 headers: {
                     /** @description Seconds to wait before sending the request again. */
@@ -10157,7 +10157,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. Retry-After is 60 when the org's rate is zero or less: that bucket never refills, and waiting does not help. */
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. */
             429: {
                 headers: {
                     /** @description Seconds to wait before sending the request again. */
@@ -10269,7 +10269,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. Retry-After is 60 when the org's rate is zero or less: that bucket never refills, and waiting does not help. */
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. */
             429: {
                 headers: {
                     /** @description Seconds to wait before sending the request again. */
@@ -10382,7 +10382,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. Retry-After is 60 when the org's rate is zero or less: that bucket never refills, and waiting does not help. */
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. */
             429: {
                 headers: {
                     /** @description Seconds to wait before sending the request again. */
@@ -10463,7 +10463,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. Retry-After is 60 when the org's rate is zero or less: that bucket never refills, and waiting does not help. */
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. */
             429: {
                 headers: {
                     /** @description Seconds to wait before sending the request again. */
@@ -10530,7 +10530,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Rate limited, for an API key: a key's whoami call spends one request from its org's bucket, and the bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds (60 when the org's rate is zero or less, whose bucket never refills). */
+            /** @description Rate limited, for an API key: a key's whoami call spends one request from its org's bucket, and the bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds. */
             429: {
                 headers: {
                     /** @description Seconds to wait before sending the request again. */

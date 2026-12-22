@@ -343,7 +343,7 @@ In the OpenAPI document, the eighteen agent operations of section 2 (all but the
 
 ### Rate limiting
 
-Each org has one request bucket. Every key and every browser session acting in the org spends from it. `whoami` gives its size: the bucket refills at `requests_per_minute` and holds at most `burst` requests.
+Each org has one request bucket. Every key and every browser session acting in the org spends from it. `whoami` gives its size: the bucket refills at `requests_per_minute` and holds at most `burst` requests. Both are -1 for an org whose rate is unlimited: it has no bucket, and none of its requests is refused for its rate.
 
 Among the operations of section 2, these requests spend one request from the bucket:
 
@@ -354,7 +354,7 @@ These requests spend nothing from the bucket: the `/cves` routes, `GET /whoami` 
 
 Push ingest (`POST /orgs/{org_id}/ingest`), which is not one of the operations of section 2, is charged differently: one request for each patch, with its own refusals and waits. The description of `org.rate_limit` in the `whoami` response schema of the OpenAPI document states its rules.
 
-On 429 with problem type `urn:cvert:error:rate_limited` from an operation of section 2, `Retry-After` is the whole seconds until the bucket holds a request again. It is 60 when the org's rate is zero or less; such a bucket never refills, so waiting does not help. The wait reserves nothing: another caller in the org can spend the request first.
+On 429 with problem type `urn:cvert:error:rate_limited` from an operation of section 2, `Retry-After` is the whole seconds until the bucket holds a request again. The wait reserves nothing: another caller in the org can spend the request first.
 
 Two other 429s can reach an agent. Neither has a problem type:
 
@@ -392,7 +392,6 @@ Two other 429s can reach an agent. Neither has a problem type:
 | Watchlist `namespace` length | 255 | characters | watchlist item add and replace | `maxWatchlistNamespaceLen` |
 | Watchlist `cpe_normalized` length | 512 | characters | watchlist item add and replace | `maxWatchlistCPELen` |
 | Watchlist `cve_id` length | 32 | characters | watchlist item add and both replaces | `maxWatchlistCVEIDLen` |
-| `Retry-After` when the org's rate is zero or less | 60 | seconds | every rate-limited request | `retryAfterUnbounded` |
 | Delivery replays per org per hour | 10 | replays | `POST /orgs/{org_id}/deliveries/{id}/replay` | `replayMaxPerHour` |
 
 The org's request rate and burst are not fixed numbers: read them from `whoami` (section 7).

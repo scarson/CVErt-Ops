@@ -46,10 +46,9 @@ const (
 		"and it can name only the first defect found (a whole-list replace stops at its first invalid item). Fix what it names, and expect that " +
 		"the next request can be refused for another defect."
 	errQueryLimit  = "Validation failed: limit outside its range, not an integer, or repeated (at query.limit). No problem type. Fix the request."
-	errRateLimited = "Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. " +
-		"Retry-After is 60 when the org's rate is zero or less: that bucket never refills, and waiting does not help."
+	errRateLimited = "Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket."
 	errWhoamiRate = "Rate limited, for an API key: a key's whoami call spends one request from its org's bucket, and the bucket is empty. " +
-		"Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds (60 when the org's rate is zero or less, whose bucket never refills)."
+		"Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds."
 	errDryRunUnavailable = "Service unavailable, three kinds; only the first is worth resending unchanged. " +
 		"Problem type urn:cvert:error:dry_run_busy, with Retry-After: every dry-run slot of the server is in use; wait the Retry-After seconds and send the same request. " +
 		"Problem type urn:cvert:error:dry_run_time_limit, with no Retry-After: a dry-run query ran past its time limit; narrow the rule or the look-back before sending again. " +

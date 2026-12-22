@@ -317,6 +317,7 @@ var invalidQueryAnswers = []struct{ name, answer, errorType string }{
 	{"unknown field", `{"logic":"and","conditions":[{"field":"` + aiPromptEcho + `","operator":"eq","value":"high"}]}`, "dsl_validate"},
 	{"unknown operator", `{"logic":"and","conditions":[{"field":"severity","operator":"` + aiPromptEcho + `","value":"high"}]}`, "dsl_validate"},
 	{"unknown value", `{"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"` + aiPromptEcho + `"}]}`, "dsl_validate"},
+	{"space after a value", `{"logic":"and","conditions":[{"field":"cve_id","operator":"eq","value":"` + aiPromptEcho + ` "}]}`, "dsl_validate"},
 }
 
 // aiPromptEcho is a word of the user's that a generated query repeats.

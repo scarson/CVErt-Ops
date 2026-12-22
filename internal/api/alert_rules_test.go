@@ -369,7 +369,7 @@ func TestAlertRule_PatchInvalidDSL(t *testing.T) {
 // refuse the same conditions with the same error list (testing-pitfalls §4): an
 // "and" rule whose correlated ecosystem conditions no ecosystem satisfies together,
 // a rule naming more than 50 products, an "and" rule of more than 10 set
-// conditions, and a malformed product value.
+// conditions, a malformed product value, and a package name with a space after it.
 func TestAlertRule_ValidationErrorsSameOnCreateAndPatch(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -454,6 +454,15 @@ func TestAlertRule_ValidationErrorsSameOnCreateAndPatch(t *testing.T) {
 			want: []problemError{{
 				Message:  "value must be printable ASCII with no spaces, as a CPE 2.3 name is",
 				Location: "body.conditions[0].affected.cpe_product",
+			}},
+		},
+		{
+			name:       "space after a package name",
+			logic:      "and",
+			conditions: `[{"field": "severity", "operator": "eq", "value": "high"}, {"field": "affected.package", "operator": "eq", "value": "lodash "}]`,
+			want: []problemError{{
+				Message:  `value "lodash " must not start or end with white space`,
+				Location: "body.conditions[1].affected.package",
 			}},
 		},
 		{

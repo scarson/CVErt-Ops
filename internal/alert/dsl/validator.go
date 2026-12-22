@@ -81,8 +81,9 @@ const (
 	msgNeverMatches        = `every ecosystem condition must hold on the same package row, and no ecosystem satisfies all of them, so this rule can never match; use one "in" condition if any of them is enough`
 	msgNoEcosystemFirst    = `without an ecosystem condition in an "and" rule, this match cannot narrow by ecosystem first and may be slow on PostgreSQL versions before 18`
 	msgEmptyList           = "value must list at least one item"
-	msgInvalidValue        = "value %s is not valid for %q; valid: %v" // the value quoted by echoValue
-	msgInvalidOperator     = "operator %s is not valid for field %q"   // the operator quoted by echoValue
+	msgInvalidValue        = "value %s is not valid for %q; valid: %v"         // the value quoted by echoValue
+	msgSurroundingSpace    = "value %s must not start or end with white space" // the value quoted by echoValue
+	msgInvalidOperator     = "operator %s is not valid for field %q"           // the operator quoted by echoValue
 	msgRegexNeedsNarrowing = `a regex rule needs a condition that narrows the CVEs it is checked on (severity eq or in; in_cisa_kev eq true; date_published or date_modified_source_max gt, gte or eq; affected.ecosystem or affected.cpe_product eq or in; any affected.package condition; fts_query), or watchlist IDs`
 	msgOrRegexMixed        = `an "or" rule cannot combine regex conditions with other conditions, because a regex is checked only on CVEs the other conditions match; put the regex conditions in a rule of their own`
 	// The value and names are printable ASCII (check.ParseProductValue), so they
@@ -201,6 +202,11 @@ func validateValue(idx int, c Condition, spec fieldSpec) []ValidationError {
 		if _, err := compileRegex(c.Value); err != nil {
 			add(err.Error())
 		}
+		return errs
+	}
+
+	if v, found := valueWithSurroundingSpace(c, spec); found {
+		add(fmt.Sprintf(msgSurroundingSpace, echoValue(v)))
 		return errs
 	}
 
@@ -332,6 +338,32 @@ func validateValue(idx int, c Condition, spec fieldSpec) []ValidationError {
 		}
 	}
 	return errs
+}
+
+// valueWithSurroundingSpace returns the first value of c that is compared exactly and
+// starts or ends with white space, which no stored value does: the condition would match
+// nothing (or, negated, everything) with no hint why. A pattern (contains, starts_with,
+// ends_with, regex) or a search text can mean its spaces, a time or product value is
+// refused by its own parser, and a blank package name by a message of its own.
+func valueWithSurroundingSpace(c Condition, spec fieldSpec) (string, bool) {
+	var vals []string
+	switch spec.kind {
+	case kindString, kindEnum, kindAffected:
+		if !slices.Contains(setOps, c.Op) {
+			return "", false
+		}
+		vals, _ = conditionValues(c) // validateValue reports a value of the wrong JSON type
+	case kindStrArray:
+		_ = json.Unmarshal(c.Value, &vals) // as above
+	default:
+		return "", false
+	}
+	for _, v := range vals {
+		if strings.TrimSpace(v) != v && (c.Field != "affected.package" || !isBlank(v)) {
+			return v, true
+		}
+	}
+	return "", false
 }
 
 // invalidValueMessages returns the messages for the values of a field's list that

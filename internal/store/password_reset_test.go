@@ -253,7 +253,11 @@ func TestResetPassword_SetsPasswordAndConsumesToken(t *testing.T) {
 		t.Fatalf("CreateRememberDeviceToken: %v", err)
 	}
 
-	tok, err := s.ResetPassword(ctx, resetTokenHash("presented"), "$argon2id$new", 1)
+	if _, err := s.AdminForcePasswordReset(ctx, user.ID); err != nil {
+		t.Fatalf("AdminForcePasswordReset: %v", err)
+	}
+
+	tok, newVersion, err := s.ResetPassword(ctx, resetTokenHash("presented"), "$argon2id$new", 1)
 	if err != nil || tok == nil {
 		t.Fatalf("ResetPassword: token=%v err=%v", tok, err)
 	}
@@ -262,6 +266,12 @@ func TestResetPassword_SetsPasswordAndConsumesToken(t *testing.T) {
 	}
 	if hash, version := userPassword(t, ctx, s, user.ID); hash != "$argon2id$new" || version != user.TokenVersion+1 {
 		t.Errorf("password hash %q at token_version %d, want the new hash at %d", hash, version, user.TokenVersion+1)
+	}
+	if newVersion != user.TokenVersion+1 {
+		t.Errorf("returned token_version = %d, want %d", newVersion, user.TokenVersion+1)
+	}
+	if status, err := s.GetUserAuthStatus(ctx, user.ID); err != nil || status.ForcePasswordReset {
+		t.Errorf("auth status = %+v err=%v, want the forced reset cleared", status, err)
 	}
 	for _, token := range []string{"presented", "other"} {
 		if resetTokenUsable(t, ctx, s, token) {
@@ -312,7 +322,7 @@ func TestResetPassword_Refused(t *testing.T) {
 			token := user.ID.String()
 			tc.prepare(t, user.ID, token)
 
-			tok, err := s.ResetPassword(ctx, resetTokenHash(token), "$argon2id$new", 1)
+			tok, _, err := s.ResetPassword(ctx, resetTokenHash(token), "$argon2id$new", 1)
 			if err != nil || tok != nil {
 				t.Errorf("ResetPassword: token=%+v err=%v, want a refusal (nil, nil)", tok, err)
 			}
@@ -340,7 +350,7 @@ func TestResetPassword_UpdateFailsKeepsToken(t *testing.T) {
 		t.Fatalf("add refusing constraint: %v", err)
 	}
 
-	_, err := s.ResetPassword(ctx, resetTokenHash("link"), "$argon2id$new", 1)
+	_, _, err := s.ResetPassword(ctx, resetTokenHash("link"), "$argon2id$new", 1)
 	requirePgConstraint(t, err, "23514", "test_refuse_hash", "ResetPassword")
 	if !resetTokenUsable(t, ctx, s, "link") {
 		t.Error("the token was consumed by a reset that set no password")
@@ -378,7 +388,7 @@ func TestResetPassword_ConcurrentDifferentTokens(t *testing.T) {
 	start := func(token, hash string) <-chan result {
 		out := make(chan result, 1)
 		go func() {
-			tok, err := s.ResetPassword(ctx, resetTokenHash(token), hash, 1)
+			tok, _, err := s.ResetPassword(ctx, resetTokenHash(token), hash, 1)
 			out <- result{tok, err}
 		}()
 		return out

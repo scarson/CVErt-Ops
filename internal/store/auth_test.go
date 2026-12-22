@@ -4,11 +4,13 @@ package store_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -304,7 +306,11 @@ func TestUpdatePasswordHash(t *testing.T) {
 	}
 	oldVersion := user.TokenVersion
 
-	if err := s.UpdatePasswordHash(ctx, user.ID, "$argon2id$new", 2); err != nil {
+	if _, err := s.AdminForcePasswordReset(ctx, user.ID); err != nil {
+		t.Fatalf("AdminForcePasswordReset: %v", err)
+	}
+	newVersion, err := s.UpdatePasswordHash(ctx, user.ID, user.TokenVersion, "$argon2id$new", 2)
+	if err != nil {
 		t.Fatalf("UpdatePasswordHash: %v", err)
 	}
 
@@ -322,6 +328,43 @@ func TestUpdatePasswordHash(t *testing.T) {
 	if got.TokenVersion <= oldVersion {
 		t.Errorf("TokenVersion = %d, expected > %d (should bump on password change)", got.TokenVersion, oldVersion)
 	}
+	if newVersion != got.TokenVersion {
+		t.Errorf("returned token_version = %d, want the stored %d", newVersion, got.TokenVersion)
+	}
+	if got.ForcePasswordReset {
+		t.Error("force_password_reset is still set after the user chose a password")
+	}
+}
+
+// A password change asked for at an earlier token_version changes nothing.
+func TestUpdatePasswordHash_AtAnotherTokenVersion(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "pwchange-stale@example.com", "PwChange Stale", "$argon2id$old", 1)
+	version, err := s.IncrementTokenVersion(ctx, user.ID)
+	if err != nil {
+		t.Fatalf("IncrementTokenVersion: %v", err)
+	}
+	if err := s.CreateRememberDeviceToken(ctx, user.ID, hashCode("device"), time.Now().Add(24*time.Hour)); err != nil {
+		t.Fatalf("CreateRememberDeviceToken: %v", err)
+	}
+	if err := s.CreatePasswordResetToken(ctx, user.ID, resetTokenHash("link"), time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("CreatePasswordResetToken: %v", err)
+	}
+
+	if _, err := s.UpdatePasswordHash(ctx, user.ID, user.TokenVersion, "$argon2id$new", 1); !errors.Is(err, store.ErrTokenVersionChanged) {
+		t.Fatalf("UpdatePasswordHash: %v, want ErrTokenVersionChanged", err)
+	}
+	if hash, v := userPassword(t, ctx, s, user.ID); hash != "$argon2id$old" || v != version {
+		t.Errorf("password hash %q at token_version %d, want the old hash at %d", hash, v, version)
+	}
+	if valid, err := s.ValidateRememberDeviceToken(ctx, user.ID, hashCode("device")); err != nil || !valid {
+		t.Errorf("remembered device valid = %t err=%v, want kept", valid, err)
+	}
+	if !resetTokenUsable(t, ctx, s, "link") {
+		t.Error("the refused change invalidated the reset link")
+	}
 }
 
 // A password change forgets the user's remembered devices, and only that user's.
@@ -337,7 +380,7 @@ func TestUpdatePasswordHash_DeletesRememberDeviceTokens(t *testing.T) {
 		}
 	}
 
-	if err := s.UpdatePasswordHash(ctx, user.ID, "$argon2id$new", 1); err != nil {
+	if _, err := s.UpdatePasswordHash(ctx, user.ID, user.TokenVersion, "$argon2id$new", 1); err != nil {
 		t.Fatalf("UpdatePasswordHash: %v", err)
 	}
 
@@ -370,7 +413,7 @@ func TestUpdatePasswordHash_InvalidatesPasswordResetTokens(t *testing.T) {
 		}
 	}
 
-	if err := s.UpdatePasswordHash(ctx, user.ID, "$argon2id$new", 1); err != nil {
+	if _, err := s.UpdatePasswordHash(ctx, user.ID, user.TokenVersion, "$argon2id$new", 1); err != nil {
 		t.Fatalf("UpdatePasswordHash: %v", err)
 	}
 
@@ -395,7 +438,7 @@ func TestUpdatePasswordHash_ResetTokenInvalidationFails(t *testing.T) {
 		t.Fatalf("add refusing constraint: %v", err)
 	}
 
-	err := s.UpdatePasswordHash(ctx, user.ID, "$argon2id$new", 1)
+	_, err := s.UpdatePasswordHash(ctx, user.ID, user.TokenVersion, "$argon2id$new", 1)
 	requirePgConstraint(t, err, "23514", "test_refuse_use", "UpdatePasswordHash")
 	got, err := s.GetUserByID(ctx, user.ID)
 	if err != nil {
@@ -429,7 +472,10 @@ func TestUpdatePasswordHash_ConcurrentMFAReset(t *testing.T) {
 		t.Fatalf("lock user: %v", err)
 	}
 	changed, reset := make(chan error, 1), make(chan error, 1)
-	go func() { changed <- s.UpdatePasswordHash(ctx, user.ID, "$argon2id$new", 1) }()
+	go func() {
+		_, err := s.UpdatePasswordHash(ctx, user.ID, user.TokenVersion, "$argon2id$new", 1)
+		changed <- err
+	}()
 	s.WaitForLockWait(t, ctx, "name: UpdatePasswordHash", nil)
 	go func() {
 		_, err := s.ResetUserMFA(ctx, user.ID)

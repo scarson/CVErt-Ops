@@ -14,15 +14,6 @@ import (
 	"github.com/lib/pq"
 )
 
-const clearForcePasswordReset = `-- name: ClearForcePasswordReset :exec
-UPDATE users SET force_password_reset = false WHERE id = $1
-`
-
-func (q *Queries) ClearForcePasswordReset(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.ExecContext(ctx, clearForcePasswordReset, id)
-	return err
-}
-
 const countUsers = `-- name: CountUsers :one
 SELECT COUNT(*) FROM users
 `
@@ -444,21 +435,34 @@ func (q *Queries) UpdateLastLogin(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
-const updatePasswordHash = `-- name: UpdatePasswordHash :exec
+const updatePasswordHash = `-- name: UpdatePasswordHash :one
 UPDATE users
-SET password_hash = $2, password_hash_version = $3, token_version = token_version + 1
-WHERE id = $1
+SET password_hash = $1, password_hash_version = $2,
+    token_version = token_version + 1, force_password_reset = false
+WHERE id = $3 AND token_version = $4
+RETURNING token_version
 `
 
 type UpdatePasswordHashParams struct {
-	ID                  uuid.UUID
 	PasswordHash        sql.NullString
 	PasswordHashVersion int32
+	ID                  uuid.UUID
+	TokenVersion        int32
 }
 
-func (q *Queries) UpdatePasswordHash(ctx context.Context, arg UpdatePasswordHashParams) error {
-	_, err := q.db.ExecContext(ctx, updatePasswordHash, arg.ID, arg.PasswordHash, arg.PasswordHashVersion)
-	return err
+// Sets the password of a user still at token_version, ends the user's sessions by
+// incrementing it, and clears a forced password reset, which the password satisfies.
+// No row means the user is at another token_version.
+func (q *Queries) UpdatePasswordHash(ctx context.Context, arg UpdatePasswordHashParams) (int32, error) {
+	row := q.db.QueryRowContext(ctx, updatePasswordHash,
+		arg.PasswordHash,
+		arg.PasswordHashVersion,
+		arg.ID,
+		arg.TokenVersion,
+	)
+	var token_version int32
+	err := row.Scan(&token_version)
+	return token_version, err
 }
 
 const updateUserDisplayName = `-- name: UpdateUserDisplayName :exec

@@ -19,10 +19,15 @@ UPDATE users SET last_login_at = now() WHERE id = $1;
 UPDATE users SET token_version = token_version + 1 WHERE id = $1
 RETURNING token_version;
 
--- name: UpdatePasswordHash :exec
+-- name: UpdatePasswordHash :one
+-- Sets the password of a user still at token_version, ends the user's sessions by
+-- incrementing it, and clears a forced password reset, which the password satisfies.
+-- No row means the user is at another token_version.
 UPDATE users
-SET password_hash = $2, password_hash_version = $3, token_version = token_version + 1
-WHERE id = $1;
+SET password_hash = @password_hash, password_hash_version = @password_hash_version,
+    token_version = token_version + 1, force_password_reset = false
+WHERE id = @id AND token_version = @token_version
+RETURNING token_version;
 
 -- name: UpsertUserIdentity :exec
 INSERT INTO user_identities (user_id, provider, provider_user_id, email)
@@ -77,9 +82,6 @@ SELECT
   CAST(disabled_at IS NULL AS boolean) AS enabled,
   force_password_reset
 FROM users WHERE id = $1;
-
--- name: ClearForcePasswordReset :exec
-UPDATE users SET force_password_reset = false WHERE id = $1;
 
 -- name: RecordLoginFailure :one
 -- Atomically increments failed_login_count and sets locked_at if threshold reached.

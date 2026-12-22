@@ -36,16 +36,16 @@ func (s *Store) CreatePasswordResetToken(ctx context.Context, userID uuid.UUID, 
 
 // ResetPassword sets the password of the user a reset token belongs to and consumes
 // the token, in one transaction, so a reset that fails leaves the token usable. The
-// password is set as replacePassword describes. It returns the consumed token, or
-// (nil, nil) when the token does not exist, is expired or used, or its user is
-// disabled; a disabled user's token is consumed without setting the password.
+// password is set as replacePassword describes. It returns the consumed token and
+// the user's token_version after the reset, or a nil token and no error when the
+// token does not exist, is expired or used, or its user is disabled; a disabled
+// user's token is consumed without setting the password.
 //
 // The caller hashes the password first and should check the token with
 // GetPasswordResetTokenByHash before spending that work.
-func (s *Store) ResetPassword(ctx context.Context, tokenHash []byte, passwordHash string, hashVersion int) (*PasswordResetToken, error) {
-	var tok *PasswordResetToken
-	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		tok = nil
+func (s *Store) ResetPassword(ctx context.Context, tokenHash []byte, passwordHash string, hashVersion int) (tok *PasswordResetToken, tokenVersion int32, err error) {
+	err = s.withBypassTx(ctx, func(q *generated.Queries) error {
+		tok, tokenVersion = nil, 0
 		// The user's row is locked before any token row: a reset writes every token
 		// row of the user, so two resets with different tokens that each held their
 		// own token first would deadlock.
@@ -56,7 +56,7 @@ func (s *Store) ResetPassword(ctx context.Context, tokenHash []byte, passwordHas
 		if err != nil {
 			return err
 		}
-		disabledAt, err := q.LockUserForPasswordReset(ctx, presented.UserID)
+		user, err := q.LockUserForPasswordReset(ctx, presented.UserID)
 		if err != nil {
 			return err
 		}
@@ -69,10 +69,11 @@ func (s *Store) ResetPassword(ctx context.Context, tokenHash []byte, passwordHas
 		if err != nil {
 			return err
 		}
-		if disabledAt.Valid {
+		if user.DisabledAt.Valid {
 			return nil
 		}
-		if err := replacePassword(ctx, q, row.UserID, passwordHash, hashVersion); err != nil {
+		tokenVersion, err = replacePassword(ctx, q, row.UserID, user.TokenVersion, passwordHash, hashVersion)
+		if err != nil {
 			return err
 		}
 		tok = &PasswordResetToken{
@@ -85,9 +86,9 @@ func (s *Store) ResetPassword(ctx context.Context, tokenHash []byte, passwordHas
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("reset password: %w", err)
+		return nil, 0, fmt.Errorf("reset password: %w", err)
 	}
-	return tok, nil
+	return tok, tokenVersion, nil
 }
 
 // GetPasswordResetTokenByHash returns the valid (unused, unexpired) token matching the hash,

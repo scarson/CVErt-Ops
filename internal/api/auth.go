@@ -870,6 +870,7 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 
 	var (
 		userID        uuid.UUID
+		tokenVersion  int // of the access or pending token
 		user          *generated.User
 		pendingClaims *auth.PendingClaims
 		isRestricted  bool
@@ -884,7 +885,7 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 		// counts as no token.
 		if userCtx, claims, ok := srv.activeAccessToken(ctx, input.AccessToken); ok {
 			ctx = userCtx
-			userID = claims.UserID
+			userID, tokenVersion = claims.UserID, claims.TokenVersion
 		}
 	}
 	if userID == uuid.Nil && input.MFAPendingToken != "" {
@@ -898,7 +899,7 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 		if err != nil {
 			return nil, err
 		}
-		userID = claims.UserID
+		userID, tokenVersion = claims.UserID, claims.TokenVersion
 		pendingClaims = claims
 		isRestricted = true
 	}
@@ -944,18 +945,25 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 	}
 
 	// UpdatePasswordHash also increments token_version, invalidating all refresh
-	// tokens, deletes the user's remember-device tokens and invalidates the user's
-	// outstanding password reset tokens.
-	if err := srv.store.UpdatePasswordHash(ctx, user.ID, newHash, 1); err != nil {
+	// tokens, clears a forced password reset, deletes the user's remember-device
+	// tokens and invalidates the user's outstanding password reset tokens. It changes
+	// nothing when the token this request was accepted with, and with it the current
+	// password checked above, is no longer valid: a reset completed meanwhile keeps
+	// its password. The answer is that of an ended session, which this one is.
+	newVersion, err := srv.store.UpdatePasswordHash(ctx, user.ID, int32(tokenVersion), newHash, 1) //nolint:gosec // G115: token_version is an int4 column
+	if errors.Is(err, store.ErrTokenVersionChanged) {
+		if isRestricted {
+			return nil, errPendingSessionInvalidated()
+		}
+		return nil, huma.Error401Unauthorized(sessionInvalidatedDetail)
+	}
+	if err != nil {
 		slog.ErrorContext(ctx, "change-password: update hash", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
-
-	// Clear force_password_reset if it was set.
-	if err := srv.store.ClearForcePasswordReset(ctx, user.ID); err != nil {
-		slog.ErrorContext(ctx, "change-password: clear force reset", "error", err)
-		// Non-fatal — password is already changed.
-	}
+	// Tokens issued below carry the version of this change, so they are stale if
+	// another change has followed it.
+	user.TokenVersion = newVersion
 
 	if srv.eventWriter != nil {
 		method := "change_password"
@@ -986,14 +994,8 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 	if isRestricted && pendingClaims != nil {
 		remaining := removePendingItem(pendingClaims.Pending, "password_reset")
 		if len(remaining) > 0 {
-			// Re-read user to get the incremented token_version.
-			freshUser, ruErr := srv.store.GetUserByID(ctx, userID)
-			if ruErr != nil || freshUser == nil {
-				slog.ErrorContext(ctx, "change-password: re-read user for tv", "error", ruErr)
-				return nil, huma.Error500InternalServerError("internal error")
-			}
 			token, ptErr := auth.IssuePendingToken(
-				srv.jwtSecret(), userID, int(freshUser.TokenVersion),
+				srv.jwtSecret(), userID, int(newVersion),
 				remaining, nil, pendingClaims.Reasons, srv.cfg.MFAPendingTokenTTL,
 			)
 			if ptErr != nil {
@@ -1005,12 +1007,7 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 			return out, nil
 		}
 
-		// All pending items cleared — re-read user (token_version was incremented).
-		user, err = srv.store.GetUserByID(ctx, userID)
-		if err != nil || user == nil {
-			slog.ErrorContext(ctx, "change-password: re-read user", "error", err)
-			return nil, huma.Error500InternalServerError("internal error")
-		}
+		// All pending items cleared.
 		cookies, tokErr := srv.issueFullAuthTokens(ctx, user, input.AccessToken)
 		if tokErr != nil {
 			return nil, tokErr

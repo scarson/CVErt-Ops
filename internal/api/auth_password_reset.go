@@ -229,24 +229,19 @@ func (srv *Server) resetPasswordHandler(ctx context.Context, input *resetPasswor
 	}
 
 	// Consume the token and update the password in one transaction, which also
-	// increments token_version, invalidating all sessions, deletes the user's
-	// remember-device tokens and invalidates the user's other reset tokens. A
+	// increments token_version, invalidating all sessions, clears a forced password
+	// reset, deletes the user's remember-device tokens and invalidates the user's
+	// other reset tokens. A
 	// token another request used meanwhile is refused, and so is a disabled
 	// account's, like an invalid one: no password is set and no pending sign-in
 	// is issued.
-	tok, err := srv.store.ResetPassword(ctx, tokenHash[:], newHash, 1)
+	tok, tokenVersion, err := srv.store.ResetPassword(ctx, tokenHash[:], newHash, 1)
 	if err != nil {
 		slog.ErrorContext(ctx, "reset-password: set password", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
 	if tok == nil {
 		return nil, huma.Error400BadRequest("invalid or expired reset token")
-	}
-
-	// The user has just chosen a new password, which satisfies a forced reset.
-	if err := srv.store.ClearForcePasswordReset(ctx, tok.UserID); err != nil {
-		slog.ErrorContext(ctx, "reset-password: clear force reset", "error", err)
-		// Non-fatal — password is already changed.
 	}
 
 	if srv.eventWriter != nil {
@@ -326,14 +321,10 @@ func (srv *Server) resetPasswordHandler(ctx context.Context, input *resetPasswor
 			}
 		}
 
-		// Re-read user to get the post-increment token_version.
-		user, userErr := srv.store.GetUserByID(ctx, tok.UserID)
-		if userErr != nil || user == nil {
-			slog.ErrorContext(ctx, "reset-password: get user for pending token", "error", userErr)
-			return nil, huma.Error500InternalServerError("internal error")
-		}
+		// The version is that of this reset, so the token is stale if another
+		// password change has followed it.
 		pendingToken, ptErr := auth.IssuePendingToken(
-			srv.jwtSecret(), user.ID, int(user.TokenVersion),
+			srv.jwtSecret(), tok.UserID, int(tokenVersion),
 			pending, methods, reasons, srv.cfg.MFAPendingTokenTTL,
 		)
 		if ptErr != nil {

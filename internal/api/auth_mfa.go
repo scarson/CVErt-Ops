@@ -417,6 +417,16 @@ func (srv *Server) validatePendingToken(tokenStr string, expectedStep string) (*
 	return claims, nil
 }
 
+// sessionInvalidatedDetail tells the user that the session or the sign-in in
+// progress has ended because the account's credentials or status changed.
+const sessionInvalidatedDetail = "session invalidated — please log in again"
+
+// errPendingSessionInvalidated is the refusal of a pending sign-in whose user has
+// changed since it began. Its type tells a client in the middle of sign-in to start over.
+func errPendingSessionInvalidated() error {
+	return typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, sessionInvalidatedDetail)
+}
+
 // pendingSessionUser loads the user a pending token was issued to and checks
 // that the token's token_version matches the user row, so a pending token
 // issued before an admin action (forced reset, MFA reset, disable) stops
@@ -430,7 +440,7 @@ func (srv *Server) validatePendingToken(tokenStr string, expectedStep string) (*
 // On success it also returns ctx with the user as the log user_id, so the
 // handler's later records name the caller. Otherwise it returns ctx unchanged.
 func (srv *Server) pendingSessionUser(ctx context.Context, claims *auth.PendingClaims) (context.Context, *generated.User, error) {
-	refused := typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, "session invalidated — please log in again")
+	refused := errPendingSessionInvalidated()
 	user, err := srv.store.GetUserByID(ctx, claims.UserID)
 	if err != nil {
 		slog.ErrorContext(ctx, "pending session: get user", "user_id", claims.UserID, "error", err)
@@ -1461,9 +1471,7 @@ func (srv *Server) resolveEnrollmentUserID(ctx context.Context, accessToken, pen
 			var pending *auth.PendingClaims
 			if pc, err := srv.validatePendingToken(pendingToken, "mfa_enrollment_required"); err == nil {
 				if pc.UserID != claims.UserID {
-					refused := typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid,
-						"session invalidated — please log in again")
-					return ctx, uuid.Nil, nil, huma.ErrorWithHeaders(refused,
+					return ctx, uuid.Nil, nil, huma.ErrorWithHeaders(errPendingSessionInvalidated(),
 						http.Header{"Set-Cookie": {clearPendingTokenCookie(srv.cfg.CookieSecure)}})
 				}
 				if _, _, err := srv.pendingSessionUser(userCtx, pc); err == nil {

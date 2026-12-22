@@ -18,11 +18,14 @@ export function signIn(role: string, org: Parameters<typeof makeOrg>[0] = {}) {
   return auth
 }
 
-/** The routes load views on demand, which can take longer than a test may: import them in the spec. */
-export async function mountAt(url: string) {
+/**
+ * The routes load views on demand, which can take longer than a test may: import them in the spec.
+ * `stubs` names components to leave out, such as the rows of a long list.
+ */
+export async function mountAt(url: string, stubs: Record<string, boolean> = {}) {
   const router = createRouter({ history: createMemoryHistory(), routes })
   await router.push(url)
-  const wrapper = mount(RouterView, { attachTo: document.body, global: { plugins: [router] } })
+  const wrapper = mount(RouterView, { attachTo: document.body, global: { plugins: [router], stubs } })
   await flushPromises()
   return { router, wrapper }
 }

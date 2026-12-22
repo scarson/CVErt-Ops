@@ -9,11 +9,13 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/testutil/reroute"
 
 	"golang.org/x/time/rate"
@@ -256,8 +258,55 @@ func TestDetailToPatch(t *testing.T) {
 	if len(p.AffectedCPEs) != 1 {
 		t.Fatalf("len(AffectedCPEs) = %d, want 1", len(p.AffectedCPEs))
 	}
-	if p.AffectedCPEs[0].CPE != "cpe:/a:redhat:enterprise_linux:9" {
+	if p.AffectedCPEs[0].CPE != "cpe:2.3:a:redhat:enterprise_linux:9:*:*:*:*:*:*:*" {
 		t.Errorf("AffectedCPEs[0].CPE = %q", p.AffectedCPEs[0].CPE)
+	}
+}
+
+// TestDetailToPatch_AffectedCPEs: Red Hat sends CPE 2.2 URIs. They are stored as the
+// formatted strings CPE watchlist items are prefixes of, once each, without those the
+// CPE specification does not allow. The enrichment keeps the CPE as Red Hat sent it.
+func TestDetailToPatch_AffectedCPEs(t *testing.T) {
+	t.Parallel()
+
+	sent := []string{
+		"cpe:/a:redhat:enterprise_linux:9::appstream",
+		"cpe:/o:redhat:enterprise_linux:9",
+		"cpe:/o:redhat:enterprise_linux:9:",         // the same name, with an empty update
+		"cpe:/o:RedHat:Enterprise_Linux:9",          // the same name, in another case
+		"",                                          // no CPE
+		"cpe:/a:redhat:open shift:4",                // a space, which no URI holds
+		"Red Hat Enterprise Linux 9",                // no CPE name
+		"cpe:2.3:a:redhat:Quay:3:*:*:*:*:*:*:*",     // a formatted string
+		"cpe:2.3:a:redhat:quay:3:*:*:*:*:*:*:*\x00", // the same one in lower case
+	}
+	detail := detailRecord{Name: "CVE-2025-0001"}
+	for _, cpe := range sent {
+		detail.AffectedRelease = append(detail.AffectedRelease, affectedRelease{ProductName: "Red Hat product", CPE: cpe})
+	}
+	p := detailToPatch(detail)
+
+	want := []feed.AffectedCPE{
+		{CPE: "cpe:2.3:a:redhat:enterprise_linux:9:*:appstream:*:*:*:*:*", CPENormalized: "cpe:2.3:a:redhat:enterprise_linux:9:*:appstream:*:*:*:*:*"},
+		{CPE: "cpe:2.3:o:redhat:enterprise_linux:9:*:*:*:*:*:*:*", CPENormalized: "cpe:2.3:o:redhat:enterprise_linux:9:*:*:*:*:*:*:*"},
+		{CPE: "cpe:2.3:a:redhat:Quay:3:*:*:*:*:*:*:*", CPENormalized: "cpe:2.3:a:redhat:quay:3:*:*:*:*:*:*:*"},
+	}
+	if !slices.Equal(p.AffectedCPEs, want) {
+		t.Errorf("AffectedCPEs =\n%+v\nwant\n%+v", p.AffectedCPEs, want)
+	}
+
+	var enrichment struct {
+		AffectedRelease []struct {
+			CPE string `json:"cpe"`
+		} `json:"affected_release"`
+	}
+	if err := json.Unmarshal(p.VendorEnrichment.Data, &enrichment); err != nil {
+		t.Fatalf("parse enrichment: %v", err)
+	}
+	for i, release := range enrichment.AffectedRelease {
+		if sentCPE := feed.StripNullBytes(sent[i]); release.CPE != sentCPE {
+			t.Errorf("enrichment CPE %d = %q, want %q as sent", i, release.CPE, sentCPE)
+		}
 	}
 }
 
@@ -873,6 +922,45 @@ func TestFetch_NonFiniteCVSSScoreDropped(t *testing.T) {
 	}
 	if !strings.Contains(logOutput, "CVE-2025-0001") || !strings.Contains(logOutput, "NaN") {
 		t.Errorf("expected warning to name the CVE and the raw score, got %q", logOutput)
+	}
+}
+
+// TestFetch_UnusableCPELogged: a CPE that is left out is logged with its CVE, and the
+// rest of the record is kept.
+func TestFetch_UnusableCPELogged(t *testing.T) {
+	t.Parallel()
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/cve.json") {
+			_, _ = w.Write([]byte(`[{"CVE": "CVE-2025-0001"}]`))
+			return
+		}
+		_, _ = w.Write([]byte(`{
+			"name": "CVE-2025-0001",
+			"affected_release": [
+				{"product_name": "Product A", "cpe": "cpe:/a:redhat:a++"},
+				{"product_name": "Product B", "cpe": "cpe:/a:redhat:b:1"},
+				{"product_name": "Product C", "cpe": ""}
+			]
+		}`))
+	}))
+	defer ts.Close()
+	adapter := newTestAdapter(&http.Client{Transport: reroute.To(ts.URL)})
+	var logBuf bytes.Buffer
+	adapter.log = slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+	result, err := adapter.Fetch(context.Background(), walkCursor(1))
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if len(result.Patches) != 1 || len(result.Patches[0].AffectedCPEs) != 1 {
+		t.Fatalf("Patches = %+v, want one record with one CPE", result.Patches)
+	}
+	logged := logBuf.String()
+	if strings.Count(logged, "\n") != 1 || !strings.Contains(logged, "redhat: dropping unusable CPE") ||
+		!strings.Contains(logged, "cve_id=CVE-2025-0001") || !strings.Contains(logged, "cpe_raw=cpe:/a:redhat:a++") {
+		t.Errorf("log = %q, want one warning that names the CVE and the CPE", logged)
 	}
 }
 

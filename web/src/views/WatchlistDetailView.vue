@@ -401,8 +401,15 @@ watch(
                 {{ item.item_type }}
               </Badge>
             </TableCell>
-            <TableCell class="font-mono text-sm" data-testid="item-identifier">
-              {{ formatIdentifier(item) }}
+            <TableCell class="font-mono text-sm">
+              <span data-testid="item-identifier">{{ formatIdentifier(item) }}</span>
+              <p
+                v-if="item.namespace"
+                class="text-muted-foreground font-sans text-xs whitespace-normal"
+                data-testid="item-namespace-note"
+              >
+                Namespace {{ item.namespace }} is not used for matching.
+              </p>
             </TableCell>
             <TableCell class="text-muted-foreground text-sm">
               {{ formatDate(item.created_at) }}

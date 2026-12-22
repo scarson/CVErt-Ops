@@ -204,6 +204,25 @@ describe('WatchlistDetailView', () => {
       expect(wrapper.text()).toContain('cpe:2.3:a:apache:log4j')
     })
 
+    it('shows a stored namespace and says that matching does not use it', async () => {
+      mockWatchlistSuccess()
+      mockItemsSuccess([
+        makePackageItem({ id: 'p1', package_name: 'node', namespace: '@types' }),
+        makePackageItem({ id: 'p2', package_name: '@types/node' }),
+      ])
+      await mountView()
+      await flushPromises()
+
+      const row = wrapper.find('[data-testid="item-row-p1"]')
+      expect(row.find('[data-testid="item-identifier"]').text()).toBe('npm/node')
+      expect(row.find('[data-testid="item-namespace-note"]').text()).toBe(
+        'Namespace @types is not used for matching.',
+      )
+      expect(
+        wrapper.find('[data-testid="item-row-p2"] [data-testid="item-namespace-note"]').exists(),
+      ).toBe(false)
+    })
+
     it('renders a CVE item by its ID', async () => {
       mockWatchlistSuccess()
       mockItemsSuccess([

@@ -37,23 +37,28 @@ export interface WatchlistItemEntry {
   created_at: string
 }
 
-const ECOSYSTEMS = [
-  'npm',
-  'PyPI',
-  'Maven',
-  'Go',
-  'crates.io',
-  'RubyGems',
-  'NuGet',
-  'Hex',
-  'Pub',
-  'SwiftURL',
-  'Packagist',
-  'Debian',
-  'Ubuntu',
-  'Alpine',
-  'Red Hat',
-] as const
+// The ecosystems offered, each with a package named in full: matching compares the whole name,
+// including an npm scope or a Maven group ID.
+const EXAMPLE_PACKAGES = {
+  npm: '@types/node',
+  PyPI: 'requests',
+  Maven: 'org.apache.logging.log4j:log4j-core',
+  Go: 'golang.org/x/crypto',
+  'crates.io': 'tokio',
+  RubyGems: 'rails',
+  NuGet: 'Newtonsoft.Json',
+  Hex: 'phoenix',
+  Pub: 'http',
+  SwiftURL: 'github.com/apple/swift-nio',
+  Packagist: 'symfony/http-kernel',
+  Debian: 'openssl',
+  Ubuntu: 'openssl',
+  Alpine: 'openssl',
+  'Red Hat': 'openssl',
+} as const
+
+type Ecosystem = keyof typeof EXAMPLE_PACKAGES
+const ECOSYSTEMS = Object.keys(EXAMPLE_PACKAGES) as Ecosystem[]
 
 const props = defineProps<{
   open: boolean
@@ -68,12 +73,15 @@ const emit = defineEmits<{
 const auth = useAuthStore()
 
 const itemType = ref<'package' | 'cpe'>('package')
-const ecosystem = ref('')
+const ecosystem = ref<Ecosystem | ''>('')
 const packageName = ref('')
-const namespace = ref('')
 const cpeNormalized = ref('')
 const submitting = ref(false)
 const error = ref('')
+
+const packageNamePlaceholder = computed(() =>
+  ecosystem.value ? `e.g. ${EXAMPLE_PACKAGES[ecosystem.value]}` : 'Full package name',
+)
 
 const canSubmit = computed(() => {
   if (submitting.value) return false
@@ -87,7 +95,6 @@ function resetForm() {
   itemType.value = 'package'
   ecosystem.value = ''
   packageName.value = ''
-  namespace.value = ''
   cpeNormalized.value = ''
   error.value = ''
   submitting.value = false
@@ -114,7 +121,6 @@ async function handleAdd() {
           item_type: 'package' as const,
           ecosystem: ecosystem.value,
           package_name: packageName.value.trim(),
-          ...(namespace.value.trim() && { namespace: namespace.value.trim() }),
         }
       : {
           item_type: 'cpe' as const,
@@ -144,7 +150,7 @@ async function handleAdd() {
 
 function selectEcosystem(value: string | number | bigint | Record<string, unknown> | null) {
   if (typeof value === 'string') {
-    ecosystem.value = value
+    ecosystem.value = value as Ecosystem
   }
 }
 
@@ -223,22 +229,16 @@ defineExpose({ selectEcosystem })
               id="add-item-package-name"
               v-model="packageName"
               data-testid="package-name-input"
-              placeholder="e.g. lodash"
+              :placeholder="packageNamePlaceholder"
               :disabled="submitting"
               :aria-invalid="!!error || undefined"
-              :aria-describedby="error ? 'add-item-error' : undefined"
+              :aria-describedby="
+                error ? 'add-item-package-name-hint add-item-error' : 'add-item-package-name-hint'
+              "
             />
-          </div>
-
-          <div class="space-y-2">
-            <Label for="add-item-namespace">Namespace (optional)</Label>
-            <Input
-              id="add-item-namespace"
-              v-model="namespace"
-              data-testid="namespace-input"
-              placeholder="e.g. @types"
-              :disabled="submitting"
-            />
+            <p id="add-item-package-name-hint" class="text-muted-foreground text-xs">
+              Enter the full name, with any npm scope or Maven group ID.
+            </p>
           </div>
         </template>
 

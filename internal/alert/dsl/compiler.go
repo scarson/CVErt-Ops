@@ -201,26 +201,33 @@ func compileProducts(c Condition) ([]check.ProductRef, error) {
 // watchlist can hold thousands of CVE items, and one EXISTS with an OR across the types
 // would scan all of them for every candidate CVE.
 //
-// The CPE branch is skipped, by a test made once per statement, for lists with no CPE item.
-// PostgreSQL runs its EXISTS either as a lookup per CVE or as the set of every CVE that
-// matches, built from the whole CPE table. hasCandidates says that the caller limits the
-// statement to candidate CVEs: OFFSET 0 then keeps it to the lookup, because the planner
-// picks the set even for a few thousand candidates. Without candidates the choice is its
-// own, and watchlistsCPEStartSQL first rules out the CPEs that start as no item does.
+// The package and CPE branches are each skipped, by a test made once per statement, for
+// lists with no item of their type. PostgreSQL runs a branch's EXISTS either as a lookup per
+// CVE or as the set of every CVE that matches, built from the whole package or CPE table.
+// hasCandidates says that the caller limits the statement to candidate CVEs: OFFSET 0 then
+// keeps it to the lookup, because the planner picks the set even for a few thousand
+// candidates. Without candidates the choice is its own, and watchlistsPackageNameSQL and
+// watchlistsCPEStartSQL first rule out the packages with no item's name and the CPEs that
+// start as no item does.
 //
 // A package item's ecosystem matches a stored ecosystem that equals it or starts with it
 // followed by a colon, so "Debian" covers every Debian release.
 func watchlistExpr(watchlistIDs []uuid.UUID, orgID uuid.UUID, hasCandidates bool) sq.Sqlizer {
 	ids := pq.Array(watchlistIDs)
-	args := []any{ids, orgID, ids, orgID, ids, orgID, ids, orgID, ids, orgID}
+	args := []any{ids, orgID, ids, orgID, ids, orgID, ids, orgID, ids, orgID, ids, orgID}
+	packageMatch := watchlistsPackageMatchSQL("cap")
 	cpeMatch := watchlistsCPEMatchSQL("cac")
 	if hasCandidates {
+		packageMatch += `
+        OFFSET 0`
 		cpeMatch += `
         OFFSET 0`
 	} else {
+		packageMatch = watchlistsPackageNameSQL("cap") + `
+          AND ` + packageMatch
 		cpeMatch = watchlistsCPEStartSQL("cac") + `
           AND ` + cpeMatch
-		args = append(args, ids, orgID, ids, orgID, ids, orgID)
+		args = append(args, ids, orgID, ids, orgID, ids, orgID, ids, orgID)
 	}
 	return sq.Expr(`(
     EXISTS (
@@ -231,16 +238,11 @@ func watchlistExpr(watchlistIDs []uuid.UUID, orgID uuid.UUID, hasCandidates bool
           AND wi.deleted_at IS NULL
           AND wi.cve_id       = cves.cve_id
     )
-    OR EXISTS (
-        SELECT 1 FROM watchlist_items wi
-        JOIN cve_affected_packages cap
-          ON `+WatchlistPackageMatchSQL("cap", "wi")+`
-        WHERE wi.watchlist_id = ANY(?)
-          AND wi.org_id       = ?
-          AND wi.item_type    = 'package'
-          AND wi.deleted_at IS NULL
-          AND cap.cve_id      = cves.cve_id
-    )
+    OR (EXISTS (SELECT 1 `+liveItemsSQL("package")+`) AND EXISTS (
+        SELECT 1 FROM cve_affected_packages cap
+        WHERE cap.cve_id = cves.cve_id
+          AND `+packageMatch+`
+    ))
     OR (EXISTS (SELECT 1 `+liveItemsSQL("cpe")+`) AND EXISTS (
         SELECT 1 FROM cve_affected_cpes cac
         WHERE cac.cve_id = cves.cve_id
@@ -252,46 +254,65 @@ func watchlistExpr(watchlistIDs []uuid.UUID, orgID uuid.UUID, hasCandidates bool
 // WatchlistPackageMatchSQL is the condition under which the cve_affected_packages row
 // aliased pkg matches the package watchlist item aliased item: the stored ecosystem equals
 // the item's or starts with it followed by a colon, and the names are equal once folded
-// by the stored ecosystem's rule. Rule evaluation and the alert-event listing both use it,
-// so an event's listed matches are the items that make the rule fire.
+// by the stored ecosystem's rule. The alert-event listing uses it to name an event's
+// matching items. Rules look a package up among all items with watchlistsPackageMatchSQL,
+// which selects by the same comparison, so an event's listed matches are the items that
+// make the rule fire.
 func WatchlistPackageMatchSQL(pkg, item string) string {
-	return watchlistEcosystemMatchSQL(pkg, `lower(`+item+`.ecosystem)`) + `
+	return `(lower(` + pkg + `.ecosystem) = lower(` + item + `.ecosystem)
+              OR starts_with(lower(` + pkg + `.ecosystem), lower(` + item + `.ecosystem) || ':'))
          AND ` + ecosystem.FoldedNameSQL(pkg+".ecosystem", pkg+".package_name") +
 		` = ` + ecosystem.FoldedNameSQL(pkg+".ecosystem", item+".package_name")
 }
 
-// watchlistEcosystemMatchSQL is the condition under which the ecosystem of the
-// cve_affected_packages row aliased pkg is one that an item covers, where itemEcosystem is
-// the item's ecosystem in lower case.
-func watchlistEcosystemMatchSQL(pkg, itemEcosystem string) string {
-	return `(lower(` + pkg + `.ecosystem) = ` + itemEcosystem + `
-              OR starts_with(lower(` + pkg + `.ecosystem), ` + itemEcosystem + ` || ':'))`
-}
-
 // watchlistsPackageMatchSQL is the condition under which the cve_affected_packages row
 // aliased pkg matches, by WatchlistPackageMatchSQL's comparison, at least one live package
-// item of a set of watchlists. Its placeholders are liveItemsSQL's, twice.
+// item of a set of watchlists. Its placeholders are liveItemsSQL's.
 //
-// It has the shape of watchlistsCPEMatchSQL, for the same reasons: the items' ecosystems and
-// names are each read once per statement, and a stored package is compared with the
-// different ecosystems and looked up by name in a hash table, so the work does not grow with
-// the number of items. The stored ecosystem decides how names are folded, so the hash table
-// holds every item's name folded both ways.
+// The ecosystems that an item can name to cover a stored one are the stored one itself and
+// its starts up to each colon: "debian" and "debian:12" for Debian:12. Each is looked up,
+// with the package's name, in a hash table of the items, so the work grows with the number
+// of colons and not with the number of items or of their ecosystems. The items are read once
+// per statement.
+//
+// The comparison with 1 has the reason given at watchlistsCPEMatchSQL.
 func watchlistsPackageMatchSQL(pkg string) string {
+	eco := pkg + ".ecosystem"
 	return `EXISTS (
-              SELECT 1 FROM unnest(ARRAY(
-                  SELECT DISTINCT lower(wi.ecosystem) ` + liveItemsSQL("package") + `
-              )) AS item(ecosystem)
-              WHERE ` + watchlistEcosystemMatchSQL(pkg, "item.ecosystem") + `
-                AND ((item.ecosystem, ` + ecosystem.CollapsesSeparatorsSQL(pkg+".ecosystem") + `, ` + ecosystem.FoldedNameSQL(pkg+".ecosystem", pkg+".package_name") + `) IN (
-                  SELECT live.ecosystem, folded.separators_collapsed, folded.name
-                  FROM (SELECT lower(wi.ecosystem) AS ecosystem, wi.package_name ` + liveItemsSQL("package") + `) live
-                  CROSS JOIN LATERAL (VALUES
-                      (true, ` + ecosystem.FoldedValueSQL("PyPI", "live.package_name") + `),
-                      (false, ` + ecosystem.FoldedValueSQL("", "live.package_name") + `)
-                  ) AS folded(separators_collapsed, name)
-                ))::int = 1
+              SELECT 1 FROM generate_series(1, 1 + length(` + eco + `) - length(replace(` + eco + `, ':', ''))) AS covering(parts)
+              WHERE ((array_to_string((string_to_array(lower(` + eco + `), ':'))[1:covering.parts], ':'), ` +
+		ecosystem.CollapsesSeparatorsSQL(eco) + `, ` + ecosystem.FoldedNameSQL(eco, pkg+".package_name") + `) IN (
+                  SELECT item.ecosystem, item.separators_collapsed, item.name ` + foldedPackageItemsSQL() + `
+              ))::int = 1
           )`
+}
+
+// watchlistsPackageNameSQL is a condition that every cve_affected_packages row matched by
+// watchlistsPackageMatchSQL satisfies: the row, aliased pkg, has the name of some live
+// package item of the set of watchlists, folded alike. Its placeholders are liveItemsSQL's.
+//
+// Over the whole corpus it leaves few packages whose ecosystem has to be taken apart.
+func watchlistsPackageNameSQL(pkg string) string {
+	return `(` + ecosystem.FoldedNameSQL(pkg+".ecosystem", pkg+".package_name") + ` IN (
+              SELECT item.name ` + foldedPackageItemsSQL() + `
+          ))::int = 1`
+}
+
+// foldedPackageItemsSQL reads the live package items of a set of watchlists as rows aliased
+// item: the ecosystem in lower case, and the name folded as ecosystem.FoldedNameSQL folds
+// that of a stored package. separators_collapsed says by which rule, which the stored
+// ecosystem decides (ecosystem.CollapsesSeparatorsSQL). Only an item of PyPI can cover a
+// package whose separators are collapsed, so only such an item has a row for each rule. Its
+// placeholders are liveItemsSQL's.
+func foldedPackageItemsSQL() string {
+	return `FROM (
+                      SELECT live.ecosystem, folding.separators_collapsed,
+                             CASE WHEN folding.separators_collapsed THEN ` + ecosystem.FoldedValueSQL("PyPI", "live.package_name") +
+		` ELSE ` + ecosystem.FoldedValueSQL("", "live.package_name") + ` END AS name
+                      FROM (SELECT lower(wi.ecosystem) AS ecosystem, wi.package_name ` + liveItemsSQL("package") + `) live
+                      JOIN (VALUES (true), (false)) AS folding(separators_collapsed)
+                        ON NOT folding.separators_collapsed OR live.ecosystem = lower('PyPI')
+                  ) item`
 }
 
 // WatchlistCPEPrefixSQL is the CPE prefix that the CPE watchlist item aliased item stands

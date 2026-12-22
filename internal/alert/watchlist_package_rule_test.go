@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/rand"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -263,6 +264,45 @@ func TestWatchlistPackage_CorpusRulesPackagesOutByName(t *testing.T) {
 		if work.refused != 0 {
 			t.Errorf("%s: refused %v parts of ecosystems, want none; plan:\n%s", name, work.refused, plan)
 		}
+	}
+}
+
+// TestWatchlistPackage_CorpusSetJoinsMatchesByHash checks that a digest over every CVE finds
+// the CVEs of the matching packages without comparing each CVE with each matching package.
+// The planner does compare them when it expects the match itself to cost so much that no way
+// to join makes a difference (implementation-pitfalls.md DB-30).
+func TestWatchlistPackage_CorpusSetJoinsMatchesByHash(t *testing.T) {
+	t.Parallel()
+	tdb := testutil.NewCorpusDB(t)
+	ctx := context.Background()
+	orgID := tdb.MustCreateOrg(t, ctx, "PackageRuleOrg").ID
+
+	var items []store.CreateWatchlistItemParams
+	for _, row := range queryCVEIDs(t, ctx, tdb.DB(), `SELECT DISTINCT ecosystem || E'\t' || package_name FROM cve_affected_packages`) {
+		eco, name, _ := strings.Cut(row, "\t")
+		items = append(items, packageItem(eco, name))
+	}
+	list := watchlistOf(t, ctx, tdb, orgID, items...)
+	if _, err := tdb.DB().ExecContext(ctx, `ANALYZE watchlist_items, cves, cve_affected_packages`); err != nil {
+		t.Fatalf("analyze: %v", err)
+	}
+	var stored, parts, cves float64
+	if err := tdb.DB().QueryRowContext(ctx, `
+		SELECT count(*), sum(cardinality(string_to_array(ecosystem, ':'))), (SELECT count(*) FROM cves)
+		FROM cve_affected_packages`).Scan(&stored, &parts, &cves); err != nil {
+		t.Fatalf("count packages: %v", err)
+	}
+	if pairs := stored * cves; pairs < 10*(2*parts+stored) {
+		t.Fatalf("corpus gives %v pairs of a CVE and a package, too few to tell from %v parts of ecosystems", pairs, parts)
+	}
+
+	_, _, plan := watchlistSetWork(t, ctx, tdb, orgID, list, nil)
+	work := parsePackageRuleWork(t, plan)
+	if work.packageRows < stored {
+		t.Errorf("read %v stored packages, want all %v", work.packageRows, stored)
+	}
+	if most := 2*parts + stored; work.refused > most {
+		t.Errorf("refused %v rows and row pairs, want at most %v; plan:\n%s", work.refused, most, plan)
 	}
 }
 

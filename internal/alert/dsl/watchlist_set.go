@@ -29,6 +29,7 @@ func WatchlistCVESetSQL(source string, watchlistIDs []uuid.UUID, orgID uuid.UUID
     UNION ALL
     SELECT cap.cve_id FROM ` + source + ` src
     JOIN cve_affected_packages cap ON cap.cve_id = src.cve_id
+    CROSS JOIN LATERAL ` + coveringEcosystemsSQL("cap") + `
     WHERE EXISTS (SELECT 1 ` + liveItemsSQL("package") + `)
       AND ` + watchlistsPackageNameSQL("cap") + `
       AND ` + watchlistsPackageMatchSQL("cap") + `

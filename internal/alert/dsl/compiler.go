@@ -205,7 +205,7 @@ func compileProducts(c Condition) ([]check.ProductRef, error) {
 // lists with no item of their type. PostgreSQL runs a branch's EXISTS either as a lookup per
 // CVE or as the set of every CVE that matches, built from the whole package or CPE table.
 // hasCandidates says that the caller limits the statement to candidate CVEs: OFFSET 0 then
-// keeps it to the lookup, because the planner picks the set even for a few thousand
+// keeps it to the lookup, because the planner can pick the set even for a few thousand
 // candidates. Without candidates the choice is its own, and watchlistsPackageNameSQL and
 // watchlistsCPEStartSQL first rule out the packages with no item's name and the CPEs that
 // start as no item does.
@@ -240,6 +240,7 @@ func watchlistExpr(watchlistIDs []uuid.UUID, orgID uuid.UUID, hasCandidates bool
     )
     OR (EXISTS (SELECT 1 `+liveItemsSQL("package")+`) AND EXISTS (
         SELECT 1 FROM cve_affected_packages cap
+        CROSS JOIN LATERAL `+coveringEcosystemsSQL("cap")+`
         WHERE cap.cve_id = cves.cve_id
           AND `+packageMatch+`
     ))
@@ -265,26 +266,41 @@ func WatchlistPackageMatchSQL(pkg, item string) string {
 		` = ` + ecosystem.FoldedNameSQL(pkg+".ecosystem", item+".package_name")
 }
 
+// coveringEcosystemsSQL is a relation to join with the cve_affected_packages row aliased pkg:
+// a row for each ecosystem that an item can name to cover the stored one, which are the
+// stored one itself and its starts up to each colon, such as "debian" and "debian:12" for
+// Debian:12. It holds a row more, the first, which watchlistsPackageMatchSQL leaves out: with
+// a colon put before the ecosystem, even an empty one has a part to count.
+//
+// It counts with unnest, of which the planner expects 10 rows. It expects 1,000 of
+// generate_series.
+func coveringEcosystemsSQL(pkg string) string {
+	return `unnest(string_to_array(':' || lower(` + pkg + `.ecosystem), ':')) WITH ORDINALITY AS covering(part, position)`
+}
+
 // watchlistsPackageMatchSQL is the condition under which the cve_affected_packages row
-// aliased pkg matches, by WatchlistPackageMatchSQL's comparison, at least one live package
-// item of a set of watchlists. Its placeholders are liveItemsSQL's.
+// aliased pkg, joined with its coveringEcosystemsSQL, matches at least one live package item
+// of a set of watchlists by WatchlistPackageMatchSQL's comparison. Its placeholders are
+// liveItemsSQL's.
 //
-// The ecosystems that an item can name to cover a stored one are the stored one itself and
-// its starts up to each colon: "debian" and "debian:12" for Debian:12. Each is looked up,
-// with the package's name, in a hash table of the items, so the work grows with the number
-// of colons and not with the number of items or of their ecosystems. The items are read once
-// per statement.
+// Each covering ecosystem is looked up, with the package's name, in a hash table of the
+// items, so the work grows with the number of colons and not with the number of items or of
+// their ecosystems. The items are read once per statement.
 //
-// The comparison with 1 has the reason given at watchlistsCPEMatchSQL.
+// Two parts of the form are there for the planner (implementation-pitfalls.md DB-30). The
+// covering ecosystems are joined, not tested in an EXISTS for the package: the planner would
+// add the cost of the hash table for every package, and beside a cost that high it takes
+// comparing every changed CVE with every match for as good as a hash join. IS TRUE keeps the
+// lookup out of the joins, as a comparison with 1 would, but lets the planner expect half of
+// the rows to pass. With one in 200, after watchlistsPackageNameSQL's one in 200, it would
+// expect about one match and compare every changed CVE with each.
 func watchlistsPackageMatchSQL(pkg string) string {
 	eco := pkg + ".ecosystem"
-	return `EXISTS (
-              SELECT 1 FROM generate_series(1, 1 + length(` + eco + `) - length(replace(` + eco + `, ':', ''))) AS covering(parts)
-              WHERE ((array_to_string((string_to_array(lower(` + eco + `), ':'))[1:covering.parts], ':'), ` +
+	return `covering.position > 1
+          AND ((array_to_string((string_to_array(':' || lower(` + eco + `), ':'))[2:covering.position], ':'), ` +
 		ecosystem.CollapsesSeparatorsSQL(eco) + `, ` + ecosystem.FoldedNameSQL(eco, pkg+".package_name") + `) IN (
-                  ` + foldedPackageItemsSQL("item.ecosystem, item.separators_collapsed, ") + `
-              ))::int = 1
-          )`
+              ` + foldedPackageItemsSQL("item.ecosystem, item.separators_collapsed, ") + `
+          )) IS TRUE`
 }
 
 // watchlistsPackageNameSQL is a condition that every cve_affected_packages row matched by

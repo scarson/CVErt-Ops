@@ -158,8 +158,38 @@ func TestTeamsMessages_EmptyDigest(t *testing.T) {
 	}
 	assert.JSONEq(t, teamsTestCard(`
 		{"type":"RichTextBlock","inlines":[{"type":"TextRun","text":"CVErt Ops: 0 CVE(s)","weight":"Bolder","size":"Large"}]},
-		{"type":"RichTextBlock","inlines":[{"type":"TextRun","text":"`+digestEmptyText+`"}]}`),
+		{"type":"RichTextBlock","inlines":[{"type":"TextRun","text":"No new or changed CVEs matched this report since its last run."}]}`),
 		string(bodies[0]))
+}
+
+// TestTeamsMessages_WeeklyDigest renders the stored payload of a weekly report, with a CVE
+// and empty. The card names the report and the count. It names no period, because a run
+// after an outage covers more than a week.
+func TestTeamsMessages_WeeklyDigest(t *testing.T) {
+	for _, tc := range []struct{ name, payload, want string }{
+		{"one CVE", `{"frequency":"weekly","total_count":1,"cves":[{"cve_id":"CVE-2026-1234","severity":"HIGH","exploit_available":false,"in_cisa_kev":true,"description_primary":"A flaw."}]}`, `
+			{"type":"RichTextBlock","inlines":[{"type":"TextRun","text":"Exposure: 1 CVE(s)","weight":"Bolder","size":"Large"}]},
+			{"type":"Container","separator":true,"items":[
+				{"type":"RichTextBlock","inlines":[{"type":"TextRun","text":"CVE-2026-1234","weight":"Bolder"}]},
+				{"type":"RichTextBlock","inlines":[
+					{"type":"TextRun","text":"High","weight":"Bolder","color":"Attention"},
+					{"type":"TextRun","text":" | CISA KEV"}]},
+				{"type":"RichTextBlock","inlines":[{"type":"TextRun","text":"Description: A flaw."}]}]}`},
+		{"empty", `{"frequency":"weekly","total_count":0,"cves":[]}`, `
+			{"type":"RichTextBlock","inlines":[{"type":"TextRun","text":"Exposure: 0 CVE(s)","weight":"Bolder","size":"Large"}]},
+			{"type":"RichTextBlock","inlines":[{"type":"TextRun","text":"No new or changed CVEs matched this report since its last run."}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bodies, err := teamsMessages("digest", []byte(tc.payload), "Exposure", "")
+			if err != nil {
+				t.Fatalf("teamsMessages: %v", err)
+			}
+			if len(bodies) != 1 {
+				t.Fatalf("messages = %d, want 1", len(bodies))
+			}
+			assert.JSONEq(t, teamsTestCard(tc.want), string(bodies[0]))
+		})
+	}
 }
 
 // TestTeamsMessages_UntrustedText checks that feed text and a rule name holding

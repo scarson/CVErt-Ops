@@ -17,6 +17,11 @@ const (
 	EventAuthAPIKeyCreated         = "auth.api_key_created"               //nolint:gosec // G101 false positive: event type label, not a credential
 	EventAuthAPIKeyUsedAfterRevoke = "auth.api_key_used_after_revocation" //nolint:gosec // G101 false positive: event type label, not a credential
 	EventAdminUserDisabled         = "admin.user_disabled"
+	EventAdminUserEnabled          = "admin.user_enabled"
+	EventAdminOrgTierChanged       = "admin.org_tier_changed" // Details "previous_tier" and "tier"
+	EventAdminOrgSuspended         = "admin.org_suspended"
+	EventAdminOrgUnsuspended       = "admin.org_unsuspended"
+	EventAdminDeliveryRetried      = "admin.delivery_retried" // one delivery; Details "delivery_id"
 	EventAdminConfigReloaded       = "admin.config_reloaded"
 	EventAdminBulkRetryTriggered   = "admin.bulk_retry_triggered"
 
@@ -84,6 +89,11 @@ var eventSeverity = map[string]string{
 	EventAuthAPIKeyCreated:                SeverityInfo,
 	EventAuthAPIKeyUsedAfterRevoke:        SeverityWarning,
 	EventAdminUserDisabled:                SeverityWarning,
+	EventAdminUserEnabled:                 SeverityInfo,
+	EventAdminOrgTierChanged:              SeverityInfo,
+	EventAdminOrgSuspended:                SeverityWarning,
+	EventAdminOrgUnsuspended:              SeverityInfo,
+	EventAdminDeliveryRetried:             SeverityInfo,
 	EventAdminConfigReloaded:              SeverityInfo,
 	EventAdminBulkRetryTriggered:          SeverityInfo,
 	EventMFAChallengeRequested:            SeverityInfo,

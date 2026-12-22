@@ -14,7 +14,7 @@ import (
 	"github.com/google/uuid"
 )
 
-const bindChannelToReport = `-- name: BindChannelToReport :exec
+const bindChannelToReport = `-- name: BindChannelToReport :execrows
 
 INSERT INTO report_channels (report_id, channel_id, org_id)
 VALUES ($1, $2, $3)
@@ -29,9 +29,12 @@ type BindChannelToReportParams struct {
 
 // ABOUTME: sqlc queries for scheduled report ↔ notification channel M:M bindings.
 // ABOUTME: Hard-delete join table; mirrors alert_rule_channels pattern.
-func (q *Queries) BindChannelToReport(ctx context.Context, arg BindChannelToReportParams) error {
-	_, err := q.db.ExecContext(ctx, bindChannelToReport, arg.ReportID, arg.ChannelID, arg.OrgID)
-	return err
+func (q *Queries) BindChannelToReport(ctx context.Context, arg BindChannelToReportParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, bindChannelToReport, arg.ReportID, arg.ChannelID, arg.OrgID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const listActiveChannelsForDigest = `-- name: ListActiveChannelsForDigest :many
@@ -162,7 +165,7 @@ func (q *Queries) ReportChannelBindingExists(ctx context.Context, arg ReportChan
 	return binding_exists, err
 }
 
-const unbindChannelFromReport = `-- name: UnbindChannelFromReport :exec
+const unbindChannelFromReport = `-- name: UnbindChannelFromReport :execrows
 DELETE FROM report_channels
 WHERE report_id = $1 AND channel_id = $2 AND org_id = $3
 `
@@ -173,7 +176,10 @@ type UnbindChannelFromReportParams struct {
 	OrgID     uuid.UUID
 }
 
-func (q *Queries) UnbindChannelFromReport(ctx context.Context, arg UnbindChannelFromReportParams) error {
-	_, err := q.db.ExecContext(ctx, unbindChannelFromReport, arg.ReportID, arg.ChannelID, arg.OrgID)
-	return err
+func (q *Queries) UnbindChannelFromReport(ctx context.Context, arg UnbindChannelFromReportParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, unbindChannelFromReport, arg.ReportID, arg.ChannelID, arg.OrgID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }

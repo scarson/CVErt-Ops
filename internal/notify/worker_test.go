@@ -53,7 +53,7 @@ func TestRunClaimUntilAttempted_DeliveryAheadOfDatabaseClock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}
-	if err := s.BindChannelToRule(ctx, rule.ID, chanRow.ID, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanRow.ID, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 	payload, _ := json.Marshal(map[string]string{"cve_id": "CVE-2025-9011"})
@@ -103,7 +103,7 @@ func TestWorker_ClaimsAndDeliversPendingRow(t *testing.T) {
 	chanID := chanRow.ID
 
 	// Bind channel to rule and create a pending delivery with debounce=0 (immediately claimable).
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 	payload, _ := json.Marshal(map[string]string{"cve_id": "CVE-2025-9001"})
@@ -155,7 +155,7 @@ func TestWorker_RetryOnNon2xx(t *testing.T) {
 	}
 	chanID := chanRow.ID
 
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 	payload, _ := json.Marshal(map[string]string{"cve_id": "CVE-2025-9002"})
@@ -224,7 +224,7 @@ func TestWorker_RefusedDestinationWithheldFromOrg(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}
-	if err := s.BindChannelToRule(ctx, rule.ID, chanRow.ID, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanRow.ID, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 	payload, _ := json.Marshal(map[string]string{"cve_id": "CVE-2025-9010"})
@@ -360,7 +360,7 @@ func TestWorker_ExhaustsAfterMaxAttempts(t *testing.T) {
 	}
 	chanID := chanRow.ID
 
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 	payload, _ := json.Marshal(map[string]string{"cve_id": "CVE-2025-9003"})
@@ -407,7 +407,7 @@ func TestWorker_ExhaustsIfChannelDeleted(t *testing.T) {
 	rule := mustCreateAlertRule(t, s, ctx, org.ID, "WorkerDeletedChanRule")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "WorkerDeletedChanCh")
 
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 	payload, _ := json.Marshal(map[string]string{"cve_id": "CVE-2025-9004"})
@@ -465,7 +465,7 @@ func TestWorker_ExhaustsUnknownChannelType(t *testing.T) {
 		t.Fatalf("update type to sms: %v", err)
 	}
 
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 	payload, _ := json.Marshal(map[string]string{"cve_id": "CVE-2025-9005"})
@@ -519,7 +519,7 @@ func TestWorker_EmailChannel_InvalidSMTP(t *testing.T) {
 	}
 	chanID := chanRow.ID
 
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 
@@ -619,7 +619,7 @@ func queueDeliveryForStoredConfig(t *testing.T, s *testutil.TestDB, ctx context.
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}
-	if err := s.BindChannelToRule(ctx, rule.ID, chanRow.ID, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanRow.ID, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 	payload := json.RawMessage(`{"cve_id":"CVE-2025-9012","severity":"HIGH","description_primary":"Test vulnerability"}`)
@@ -959,7 +959,7 @@ func TestWorker_BackoffSeconds_ReflectedInSendAfter(t *testing.T) {
 	}
 	chanID := chanRow.ID
 
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 	payload, _ := json.Marshal(map[string]string{"cve_id": "CVE-2025-BACKOFF"})
@@ -1084,7 +1084,7 @@ func TestWorker_StuckReset(t *testing.T) {
 	rule := mustCreateAlertRule(t, s, ctx, org.ID, "WorkerStuckRule")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "WorkerStuckChan")
 
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 	payload, _ := json.Marshal(map[string]string{"cve_id": "CVE-2025-STUCK"})
@@ -1335,10 +1335,10 @@ func TestWorker_DigestPipeline_EndToEnd(t *testing.T) {
 	}
 
 	// Bind both channels to the report.
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow.ID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow.ID); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow2.ID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow2.ID); err != nil {
 		t.Fatalf("BindChannelToReport (2): %v", err)
 	}
 
@@ -1424,7 +1424,7 @@ func newBoundReport(t *testing.T, ctx context.Context, s *testutil.TestDB, orgID
 		t.Fatalf("CreateScheduledReport: %v", err)
 	}
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, orgID, p.Name+"Chan")
-	if err := s.BindChannelToReport(ctx, orgID, report.ID, chanID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, orgID, report.ID, chanID); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
 	return report
@@ -1612,7 +1612,7 @@ func TestWorker_Digest_IncludesCVECommittedAfterQuery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateScheduledReport: %v", err)
 	}
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow.ID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow.ID); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
 	// Backdate created_at so the first run's window certainly contains the
@@ -1691,7 +1691,7 @@ func TestWorker_Digest_RescanWindowSkipsSentVersions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateScheduledReport: %v", err)
 	}
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow.ID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow.ID); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
 
@@ -1763,7 +1763,7 @@ func TestWorker_Digest_MoreCVEsThanQueryLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateScheduledReport: %v", err)
 	}
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow.ID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow.ID); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
 
@@ -1863,7 +1863,7 @@ func TestWorker_Digest_PreviousDeliveryPending(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateScheduledReport: %v", err)
 	}
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow.ID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow.ID); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
 
@@ -1948,7 +1948,7 @@ func TestWorker_DigestPipeline_SendOnEmptyFalse_NoCVEs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateScheduledReport: %v", err)
 	}
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow.ID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow.ID); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
 
@@ -2016,7 +2016,7 @@ func TestWorker_DigestPipeline_SeverityThresholdFiltering(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateScheduledReport: %v", err)
 	}
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow.ID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow.ID); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
 
@@ -2093,7 +2093,7 @@ func TestWorker_Digest_OverlappingRunsSendOneDigest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateScheduledReport: %v", err)
 	}
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
 
@@ -2183,7 +2183,7 @@ func TestWorker_Digest_RunsEveryDueReportInOneTick(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CreateScheduledReport(%q): %v", name, err)
 		}
-		if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
+		if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
 			t.Fatalf("BindChannelToReport(%q): %v", name, err)
 		}
 		reportIDs = append(reportIDs, report.ID)
@@ -2243,7 +2243,7 @@ func TestWorker_Digest_SkipsOtherOrgChannel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateScheduledReport: %v", err)
 	}
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, own); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, own); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
 	if _, err := db.ExecContext(ctx,

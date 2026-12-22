@@ -43,7 +43,7 @@ func TestWorker_HoldsSuspendedOrgDeliveries(t *testing.T) {
 			t.Fatalf("CreateNotificationChannel: %v", err)
 		}
 		rule := mustCreateAlertRule(t, s, ctx, orgID, name)
-		if err := s.BindChannelToRule(ctx, rule.ID, ch.ID, orgID); err != nil {
+		if _, err := s.BindChannelToRule(ctx, rule.ID, ch.ID, orgID); err != nil {
 			t.Fatalf("BindChannelToRule: %v", err)
 		}
 		if err := s.UpsertDelivery(ctx, orgID, rule.ID, ch.ID, json.RawMessage(`{"cve_id":"CVE-2025-9070"}`), 0); err != nil {
@@ -130,7 +130,7 @@ func TestDigest_SuspendedOrgReportAdvancesWithoutDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateScheduledReport: %v", err)
 	}
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
 	// The report has existed for a day, and sent a version in its last run. A CVE changed

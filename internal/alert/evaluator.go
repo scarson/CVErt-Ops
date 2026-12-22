@@ -955,7 +955,7 @@ func (e *Evaluator) failUncompilableRule(ctx context.Context, rule *store.AlertR
 // stored conditions. rule.Logic and rule.Conditions are stored as separate DB columns;
 // we reconstruct the Rule IR directly rather than re-parsing full DSL JSON.
 func (e *Evaluator) loadAndCompileRule(rule *store.AlertRuleRow) (*dsl.CompiledRule, error) {
-	if compiled, ok := e.cache.Get(rule.ID, int(rule.DslVersion)); ok {
+	if compiled, ok := e.cache.Get(rule.ID, int(rule.DslVersion), rule.UpdatedAt); ok {
 		return compiled, nil
 	}
 	conditions, err := dsl.ParseConditions(rule.Conditions)
@@ -970,7 +970,7 @@ func (e *Evaluator) loadAndCompileRule(rule *store.AlertRuleRow) (*dsl.CompiledR
 	if err != nil {
 		return nil, fmt.Errorf("compile rule %s: %w", rule.ID, err)
 	}
-	e.cache.Set(rule.ID, int(rule.DslVersion), compiled)
+	e.cache.Set(rule.ID, int(rule.DslVersion), rule.UpdatedAt, compiled)
 	return compiled, nil
 }
 

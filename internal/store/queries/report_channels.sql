@@ -1,12 +1,12 @@
 -- ABOUTME: sqlc queries for scheduled report ↔ notification channel M:M bindings.
 -- ABOUTME: Hard-delete join table; mirrors alert_rule_channels pattern.
 
--- name: BindChannelToReport :exec
+-- name: BindChannelToReport :execrows
 INSERT INTO report_channels (report_id, channel_id, org_id)
 VALUES ($1, $2, $3)
 ON CONFLICT (report_id, channel_id) DO NOTHING;
 
--- name: UnbindChannelFromReport :exec
+-- name: UnbindChannelFromReport :execrows
 DELETE FROM report_channels
 WHERE report_id = $1 AND channel_id = $2 AND org_id = $3;
 

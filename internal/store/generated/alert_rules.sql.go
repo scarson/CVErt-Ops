@@ -143,6 +143,40 @@ func (q *Queries) GetAlertRule(ctx context.Context, arg GetAlertRuleParams) (Ale
 	return i, err
 }
 
+const getAlertRuleForUpdate = `-- name: GetAlertRuleForUpdate :one
+SELECT id, org_id, name, logic, conditions, watchlist_ids, dsl_version, has_epss_condition, is_epss_only, status, created_at, updated_at, deleted_at FROM alert_rules
+WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+FOR NO KEY UPDATE
+`
+
+type GetAlertRuleForUpdateParams struct {
+	ID    uuid.UUID
+	OrgID uuid.UUID
+}
+
+// Locks the rule for an edit computed from the values read. Unlike FOR UPDATE, this does
+// not hold up the alert events the evaluator records for the rule.
+func (q *Queries) GetAlertRuleForUpdate(ctx context.Context, arg GetAlertRuleForUpdateParams) (AlertRule, error) {
+	row := q.db.QueryRowContext(ctx, getAlertRuleForUpdate, arg.ID, arg.OrgID)
+	var i AlertRule
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.Name,
+		&i.Logic,
+		&i.Conditions,
+		pq.Array(&i.WatchlistIds),
+		&i.DslVersion,
+		&i.HasEpssCondition,
+		&i.IsEpssOnly,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+	)
+	return i, err
+}
+
 const getUnresolvedAlertEventCVEs = `-- name: GetUnresolvedAlertEventCVEs :many
 SELECT DISTINCT cve_id FROM alert_events
 WHERE rule_id = $1 AND org_id = $2 AND last_match_state = true

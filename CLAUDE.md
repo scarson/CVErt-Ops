@@ -366,6 +366,7 @@ DBSC (device-bound sessions in Chrome) never runs over http://localhost: to test
 
 **API correctness**
 - PATCH request structs: every optional field must be a pointer type (`*bool`, `*string`, `*int`) — non-pointer `omitempty` silently discards zero-value updates
+- A PATCH reads and writes its row in one transaction under the row's lock (`editRow`, an edit callback); a tier limit counts and inserts in one transaction under a lock per org and resource (`requireBelowTierLimit`) (implementation-pitfalls.md API-18)
 - Keyset pagination: composite cursor `(sort_col, cve_id)` in both `ORDER BY` and `WHERE`; nullable sort columns use `COALESCE` with a sentinel value
 
 **HTTP server**

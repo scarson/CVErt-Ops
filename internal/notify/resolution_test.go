@@ -84,7 +84,7 @@ func TestFanoutResolution_ReasonFollowsCVEStatus(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rule := mustCreateAlertRule(t, s, ctx, org.ID, "ResolutionReason "+tc.name)
 			chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "ResolutionReason "+tc.name)
-			if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
+			if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
 				t.Fatalf("BindChannelToRule: %v", err)
 			}
 			ingestCVE(t, s, ctx, tc.cveID, tc.status, 4.3, tc.retracted)
@@ -114,7 +114,7 @@ func TestFanoutResolution_CarriesCurrentScore(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "ResolutionScoreOrg")
 	rule := mustCreateAlertRule(t, s, ctx, org.ID, "ResolutionScoreRule")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "ResolutionScoreChan")
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 	const cveID = "CVE-2025-7010"
@@ -142,7 +142,7 @@ func TestFanoutResolution_FullCVESnapshot(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "ResolutionFullOrg")
 	rule := mustCreateAlertRule(t, s, ctx, org.ID, "ResolutionFullRule")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "ResolutionFullChan")
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 
@@ -211,7 +211,7 @@ func TestFanoutResolution_EveryBoundChannelGetsOneDelivery(t *testing.T) {
 	channels := make([]uuid.UUID, 2)
 	for i, name := range []string{"ResolutionChanA", "ResolutionChanB"} {
 		chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, name)
-		if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
+		if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
 			t.Fatalf("BindChannelToRule: %v", err)
 		}
 		channels[i] = chanID
@@ -244,7 +244,7 @@ func TestFanoutResolution_SkipsOtherOrgChannel(t *testing.T) {
 	rule := mustCreateAlertRule(t, s, ctx, org.ID, "ResolutionOtherOrgChanRule")
 	own, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "ResolutionOtherOrgChanOwn")
 	foreign, _ := mustCreateNotificationChannel(t, s, ctx, other.ID, "ResolutionOtherOrgChanForeign")
-	if err := s.BindChannelToRule(ctx, rule.ID, own, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, own, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 	if _, err := s.DB().ExecContext(ctx,
@@ -293,7 +293,7 @@ func webhookBodyAfterDelivery(t *testing.T, s *testutil.TestDB, ctx context.Cont
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}
-	if err := s.BindChannelToRule(ctx, rule.ID, chanRow.ID, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanRow.ID, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 	enqueue(org.ID, rule.ID)
@@ -376,7 +376,7 @@ func TestWorker_ResolutionEmailReachesSMTP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}
-	if err := s.BindChannelToRule(ctx, rule.ID, chanRow.ID, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanRow.ID, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 	const cveID = "CVE-2025-7022"

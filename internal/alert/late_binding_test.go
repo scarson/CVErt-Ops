@@ -910,7 +910,7 @@ func TestLateBinding_ResolvedSourceLeftoverRetiredWithoutNewPosition(t *testing.
 func (f *renameFixture) useDeliveringDispatcher(t *testing.T, ctx context.Context, pause func(orgID, eventID uuid.UUID)) (*pausingDispatcher, uuid.UUID) {
 	t.Helper()
 	channelID := createWebhookChannel(t, ctx, f.tdb, f.orgID, "rename-channel")
-	if err := f.tdb.BindChannelToRule(ctx, f.rule.ID, channelID, f.orgID); err != nil {
+	if _, err := f.tdb.BindChannelToRule(ctx, f.rule.ID, channelID, f.orgID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 	d := &pausingDispatcher{Dispatcher: notify.NewDispatcher(f.tdb.Store, 0), pause: pause}
@@ -937,7 +937,7 @@ func (f *renameFixture) recordOwedControl(t *testing.T, ctx context.Context, cha
 		t.Fatalf("merge.Ingest(%s): %v", cveID, err)
 	}
 	rule := mustRule(t, ctx, f.tdb.Store, f.orgID, "and", kevCondition, nil)
-	if err := f.tdb.BindChannelToRule(ctx, rule.ID, channelID, f.orgID); err != nil {
+	if _, err := f.tdb.BindChannelToRule(ctx, rule.ID, channelID, f.orgID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 	activateRule(t, ctx, f.tdb.Store, f.orgID, rule.ID)

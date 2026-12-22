@@ -21,6 +21,7 @@ import (
 	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/scarson/cvert-ops/internal/alert"
+	"github.com/scarson/cvert-ops/internal/alert/dsl"
 	"github.com/scarson/cvert-ops/internal/metrics"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
@@ -31,28 +32,35 @@ import (
 // ──────────────────────────────────────────────────────────────────────────────
 
 func TestRuleCache_GetSetEvict(t *testing.T) {
+	t.Parallel()
 	cache := alert.NewRuleCache()
 	ruleID := uuid.New()
 
 	// Get from empty cache → miss
-	if _, ok := cache.Get(ruleID, 1); ok {
+	if _, ok := cache.Get(ruleID, 1, time.Time{}); ok {
 		t.Fatal("expected miss on empty cache")
 	}
 
 	// Set then Get → hit
-	cache.Set(ruleID, 1, nil) // nil compiled rule is fine for cache tests
-	if _, ok := cache.Get(ruleID, 1); !ok {
-		t.Fatal("expected hit after Set")
+	rule := &dsl.CompiledRule{RuleID: ruleID, DSLVersion: 1}
+	cache.Set(ruleID, 1, time.Time{}, rule)
+	if got, ok := cache.Get(ruleID, 1, time.Time{}); !ok || got != rule {
+		t.Fatalf("Get after Set = %p, %v; want the rule that was set, %p", got, ok, rule)
 	}
 
 	// Get wrong version → miss
-	if _, ok := cache.Get(ruleID, 2); ok {
+	if _, ok := cache.Get(ruleID, 2, time.Time{}); ok {
 		t.Fatal("expected miss on wrong dsl_version")
+	}
+
+	// Get for another stored state of the rule → miss
+	if _, ok := cache.Get(ruleID, 1, time.Unix(1, 0)); ok {
+		t.Fatal("expected miss on another updated_at")
 	}
 
 	// Evict then Get → miss
 	cache.Evict(ruleID)
-	if _, ok := cache.Get(ruleID, 1); ok {
+	if _, ok := cache.Get(ruleID, 1, time.Time{}); ok {
 		t.Fatal("expected miss after Evict")
 	}
 }
@@ -1742,34 +1750,45 @@ func TestRuleCache_ConcurrentAccess(t *testing.T) {
 
 	// Run concurrent Set and Get operations to verify thread-safety
 	var wg sync.WaitGroup
-	const goroutines = 50
+	const versions = 25
+	rules := versionedRules(ruleID, versions)
 
-	// Half the goroutines write, half read
-	for i := 0; i < goroutines; i++ {
-		wg.Add(1)
-		if i%2 == 0 {
-			go func(version int) {
-				defer wg.Done()
-				cache.Set(ruleID, version, nil)
-			}(i)
-		} else {
-			go func(version int) {
-				defer wg.Done()
-				cache.Get(ruleID, version)
-			}(i)
-		}
+	// One goroutine writes each version while another reads it. A read finds nothing or
+	// the rule of its own version.
+	for v, rule := range rules {
+		wg.Go(func() { cache.Set(ruleID, v, time.Time{}, rule) })
+		wg.Go(func() {
+			if got, ok := cache.Get(ruleID, v, time.Time{}); ok && got != rule {
+				t.Errorf("version %d read during writes: got %p, want %p", v, got, rule)
+			}
+		})
 	}
 	wg.Wait()
-	// No race condition or panic = pass
+	for v, rule := range rules {
+		if got, ok := cache.Get(ruleID, v, time.Time{}); !ok || got != rule {
+			t.Errorf("version %d after the writes: got %p, %v; want %p", v, got, ok, rule)
+		}
+	}
+}
+
+// versionedRules returns n distinct compiled rules of ruleID, keyed by version from 1.
+func versionedRules(ruleID uuid.UUID, n int) map[int]*dsl.CompiledRule {
+	rules := make(map[int]*dsl.CompiledRule, n)
+	for v := 1; v <= n; v++ {
+		rules[v] = &dsl.CompiledRule{RuleID: ruleID, DSLVersion: v}
+	}
+	return rules
 }
 
 func TestRuleCache_ConcurrentEvict(t *testing.T) {
+	t.Parallel()
 	cache := alert.NewRuleCache()
 	ruleID := uuid.New()
 
 	// Pre-populate multiple versions
-	for v := 1; v <= 10; v++ {
-		cache.Set(ruleID, v, nil)
+	rules := versionedRules(ruleID, 10)
+	for v, rule := range rules {
+		cache.Set(ruleID, v, time.Time{}, rule)
 	}
 
 	// Evict while reading concurrently
@@ -1781,60 +1800,66 @@ func TestRuleCache_ConcurrentEvict(t *testing.T) {
 	}()
 	go func() {
 		defer wg.Done()
-		for v := 1; v <= 10; v++ {
-			cache.Get(ruleID, v)
+		for v, rule := range rules {
+			if got, ok := cache.Get(ruleID, v, time.Time{}); ok && got != rule {
+				t.Errorf("version %d read during eviction: got %p, want %p", v, got, rule)
+			}
 		}
 	}()
 	wg.Wait()
 
 	// After eviction, all versions should miss
 	for v := 1; v <= 10; v++ {
-		if _, ok := cache.Get(ruleID, v); ok {
+		if _, ok := cache.Get(ruleID, v, time.Time{}); ok {
 			t.Fatalf("expected miss for version %d after Evict", v)
 		}
 	}
 }
 
 func TestRuleCache_EvictOnlyTargetRule(t *testing.T) {
+	t.Parallel()
 	cache := alert.NewRuleCache()
 	ruleA := uuid.New()
 	ruleB := uuid.New()
 
-	cache.Set(ruleA, 1, nil)
-	cache.Set(ruleB, 1, nil)
+	cache.Set(ruleA, 1, time.Time{}, &dsl.CompiledRule{RuleID: ruleA, DSLVersion: 1})
+	compiledB := &dsl.CompiledRule{RuleID: ruleB, DSLVersion: 1}
+	cache.Set(ruleB, 1, time.Time{}, compiledB)
 
 	cache.Evict(ruleA)
 
 	// ruleA should be evicted
-	if _, ok := cache.Get(ruleA, 1); ok {
+	if _, ok := cache.Get(ruleA, 1, time.Time{}); ok {
 		t.Fatal("ruleA should be evicted")
 	}
 	// ruleB should still be cached
-	if _, ok := cache.Get(ruleB, 1); !ok {
-		t.Fatal("ruleB should still be cached")
+	if got, ok := cache.Get(ruleB, 1, time.Time{}); !ok || got != compiledB {
+		t.Fatalf("ruleB after evicting ruleA = %p, %v; want its own rule %p still cached", got, ok, compiledB)
 	}
 }
 
 func TestRuleCache_EvictMultipleVersions(t *testing.T) {
+	t.Parallel()
 	cache := alert.NewRuleCache()
 	ruleID := uuid.New()
 
 	// Set multiple versions
-	cache.Set(ruleID, 1, nil)
-	cache.Set(ruleID, 2, nil)
-	cache.Set(ruleID, 3, nil)
+	rules := versionedRules(ruleID, 3)
+	for v, rule := range rules {
+		cache.Set(ruleID, v, time.Time{}, rule)
+	}
 
-	// Verify all cached
-	for v := 1; v <= 3; v++ {
-		if _, ok := cache.Get(ruleID, v); !ok {
-			t.Fatalf("expected hit for version %d before evict", v)
+	// Verify each version is cached as its own rule
+	for v, rule := range rules {
+		if got, ok := cache.Get(ruleID, v, time.Time{}); !ok || got != rule {
+			t.Fatalf("version %d before evict = %p, %v; want its own rule %p", v, got, ok, rule)
 		}
 	}
 
 	// Evict removes ALL versions
 	cache.Evict(ruleID)
 	for v := 1; v <= 3; v++ {
-		if _, ok := cache.Get(ruleID, v); ok {
+		if _, ok := cache.Get(ruleID, v, time.Time{}); ok {
 			t.Fatalf("expected miss for version %d after evict", v)
 		}
 	}
@@ -1843,6 +1868,53 @@ func TestRuleCache_EvictMultipleVersions(t *testing.T) {
 // ──────────────────────────────────────────────────────────────────────────────
 // Bug fix tests — Task 6
 // ──────────────────────────────────────────────────────────────────────────────
+
+// A process that has compiled a rule evaluates the conditions stored later by another
+// process, whose edit cannot reach this process's cache.
+func TestEvaluateRealtime_RuleEditedByAnotherProcess(t *testing.T) {
+	t.Parallel()
+	tdb := testutil.NewTestDB(t)
+	ev := newTestEvaluator(t, tdb)
+	ctx := context.Background()
+	orgID := tdb.MustCreateOrg(t, ctx, "RuleEditedElsewhereOrg").ID
+	const score = 8.0
+	const before, after = "CVE-2026-1001", "CVE-2026-1002"
+	ingestAnalyzed(t, ctx, tdb, before, "before the edit", score)
+	ingestAnalyzed(t, ctx, tdb, after, "after the edit", score)
+	rule, err := tdb.CreateAlertRule(ctx, orgID, store.CreateAlertRuleParams{
+		Name:       "edited elsewhere",
+		Logic:      "and",
+		Conditions: json.RawMessage(`[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`),
+		Status:     "active",
+	})
+	if err != nil {
+		t.Fatalf("create alert rule: %v", err)
+	}
+	matches := func(cveID string) int {
+		t.Helper()
+		if err := ev.EvaluateRealtime(ctx, cveID); err != nil {
+			t.Fatalf("EvaluateRealtime(%s): %v", cveID, err)
+		}
+		var n int
+		if err := tdb.DB().QueryRowContext(ctx, "SELECT count(*) FROM alert_events WHERE rule_id = $1 AND cve_id = $2", rule.ID, cveID).Scan(&n); err != nil {
+			t.Fatalf("count events: %v", err)
+		}
+		return n
+	}
+
+	if got := matches(before); got != 1 {
+		t.Fatalf("events before the edit = %d, want 1", got)
+	}
+	if _, _, err := tdb.UpdateAlertRule(ctx, orgID, rule.ID, func(r *store.AlertRuleRow) error {
+		r.Conditions = json.RawMessage(`[{"field":"cvss_v3_score","operator":"gte","value":9.0}]`)
+		return nil
+	}); err != nil {
+		t.Fatalf("UpdateAlertRule: %v", err)
+	}
+	if got := matches(after); got != 0 {
+		t.Errorf("events of a CVE only the earlier conditions match = %d, want 0", got)
+	}
+}
 
 func TestEvaluateActivation_DoesNotOverrideDisabledStatus(t *testing.T) {
 	t.Parallel()

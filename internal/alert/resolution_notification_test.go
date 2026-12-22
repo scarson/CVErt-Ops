@@ -77,7 +77,7 @@ func createWebhookChannel(t *testing.T, ctx context.Context, tdb *testutil.TestD
 
 func (f *resolutionFixture) bindChannel(t *testing.T, ctx context.Context, ruleID uuid.UUID) {
 	t.Helper()
-	if err := f.tdb.BindChannelToRule(ctx, ruleID, f.channelID, f.orgID); err != nil {
+	if _, err := f.tdb.BindChannelToRule(ctx, ruleID, f.channelID, f.orgID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 }

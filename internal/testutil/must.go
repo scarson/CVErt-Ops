@@ -138,3 +138,13 @@ func (tdb *TestDB) ReadEncryptionSentinel(t testing.TB, ctx context.Context) []b
 	}
 	return value
 }
+
+// SetMFASettings returns an edit for UpdateOrgMFASettings that sets every MFA setting.
+func SetMFASettings(requiredAll, rememberDeviceAllowed bool, rememberDeviceDays int32) func(*generated.Organization) error {
+	return func(org *generated.Organization) error {
+		org.MfaRequiredAll = requiredAll
+		org.MfaRememberDeviceAllowed = rememberDeviceAllowed
+		org.MfaRememberDeviceDays = rememberDeviceDays
+		return nil
+	}
+}

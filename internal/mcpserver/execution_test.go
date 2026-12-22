@@ -483,9 +483,16 @@ func TestToolPanics(t *testing.T) {
 			rec["panic_type"] != "string" || !strings.Contains(stack, panicked) {
 			t.Errorf("%s: ERROR record %v, want the tool, the request ID, panic_type string and a stack naming %s", tool, rec, panicked)
 		}
-		// The stack names functions, files and lines only: no frame carries argument words.
-		if strings.Contains(stack, "0x") || strings.Contains(stack, "goroutine ") {
-			t.Errorf("%s: the stack carries argument words or the runtime's traceback header:\n%s", tool, stack)
+		// The stack names functions, files and lines only: no function line carries argument
+		// words, which the runtime's traceback writes as "(0x...)" after the name. File lines,
+		// indented by a tab, hold paths, which may contain any text.
+		if strings.Contains(stack, "goroutine ") {
+			t.Errorf("%s: the stack carries the runtime's traceback header:\n%s", tool, stack)
+		}
+		for _, line := range strings.Split(stack, "\n") {
+			if !strings.HasPrefix(line, "\t") && strings.Contains(line, "0x") {
+				t.Errorf("%s: a function line of the stack carries argument words: %q", tool, line)
+			}
 		}
 		if got, has := rec["correlation_id"]; correlationID == "" && has || correlationID != "" && got != correlationID {
 			t.Errorf("%s: ERROR record's correlation_id %v, want %q", tool, got, correlationID)

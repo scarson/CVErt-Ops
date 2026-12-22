@@ -132,3 +132,41 @@ func TestEcosystemMatch_RuleConditions(t *testing.T) {
 		})
 	}
 }
+
+// TestEcosystemMatch_WatchlistItemNamespaceIsNotCompared shows why package_name must hold
+// the full name: an item's namespace neither narrows nor completes the name it is stored with.
+func TestEcosystemMatch_WatchlistItemNamespaceIsNotCompared(t *testing.T) {
+	t.Parallel()
+	tdb := testutil.NewTestDB(t)
+	ctx := context.Background()
+	const cveUnscoped, cveScoped = "CVE-2026-20011", "CVE-2026-20012"
+	inKEV := true
+	for cveID, name := range map[string]string{cveUnscoped: "node", cveScoped: "@types/node"} {
+		patch := feed.CanonicalPatch{CVEID: cveID, InCISAKEV: &inKEV,
+			AffectedPackages: []feed.AffectedPackage{{Ecosystem: "npm", PackageName: name}}}
+		if err := merge.Ingest(ctx, tdb.Store, patch, "nvd"); err != nil {
+			t.Fatalf("merge.Ingest(%s): %v", cveID, err)
+		}
+	}
+
+	for _, tt := range []struct{ name, pkgName, namespace, want, other string }{
+		{"name with the scope in namespace", "node", "@types", cveUnscoped, cveScoped},
+		{"full name with a namespace", "@types/node", "@types", cveScoped, cveUnscoped},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newCVEListFixture(t, ctx, tdb, kevCondition)
+			eco := "npm"
+			item := store.CreateWatchlistItemParams{ItemType: "package", Ecosystem: &eco, PackageName: &tt.pkgName, Namespace: &tt.namespace}
+			if _, err := f.tdb.AppStore.ReplaceWatchlistItems(ctx, f.orgID, f.watchlist, []store.CreateWatchlistItemParams{item}); err != nil {
+				t.Fatalf("ReplaceWatchlistItems: %v", err)
+			}
+			f.evaluateBatch(t, ctx)
+			if n := countAlertEvents(t, f.db, f.rule.ID, tt.want); n != 1 {
+				t.Errorf("%d events on %s, want 1", n, tt.want)
+			}
+			if n := countAlertEvents(t, f.db, f.rule.ID, tt.other); n != 0 {
+				t.Errorf("%d events on %s, want 0", n, tt.other)
+			}
+		})
+	}
+}

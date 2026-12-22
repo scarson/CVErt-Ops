@@ -59,7 +59,7 @@ Result:
 - items: one entry per item:
   - id: the item's ID (a UUID).
   - item_type: package, cpe or cve.
-  - value: the item in one string: the CVE ID of a cve item, ecosystem/package_name of a package item, the CPE of a cpe item. It does not carry a package's namespace. It is null for an item_type this tool does not know: such an item keeps its item_type as received, has a null value, holds only the fields this tool knows, and is counted in unsupported_values; never read it as a CVE item.
+  - value: the item in one string: the CVE ID of a cve item, ecosystem/package_name of a package item, the CPE of a cpe item. It does not carry a package's namespace. A namespace is not used for matching: a package item matches advisories by its ecosystem and package_name alone, so the item with package_name node and namespace @types matches the package node, not @types/node. It is null for an item_type this tool does not know: such an item keeps its item_type as received, has a null value, holds only the fields this tool knows, and is counted in unsupported_values; never read it as a CVE item.
   - the type's own fields as stored: ecosystem, package_name and namespace (when it has one) for a package item, cpe_normalized for a cpe item, cve_id for a cve item. These are this route's names: list_alert_events names a matched item's ID item_id and its CPE cpe.
   - created_at: when the item was added (RFC 3339, UTC).
 ` + continuationNote + `

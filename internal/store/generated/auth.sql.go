@@ -14,6 +14,23 @@ import (
 	"github.com/lib/pq"
 )
 
+const clearLoginLock = `-- name: ClearLoginLock :exec
+UPDATE users SET failed_login_count = 0, locked_at = NULL
+WHERE lower(email) = lower($1) AND locked_at = $2::timestamptz
+`
+
+type ClearLoginLockParams struct {
+	Email    string
+	LockedAt time.Time
+}
+
+// Resets lockout state while the lock set at locked_at is the current one. A caller that read
+// a lock since cleared or replaced changes nothing, so the failures counted since stay.
+func (q *Queries) ClearLoginLock(ctx context.Context, arg ClearLoginLockParams) error {
+	_, err := q.db.ExecContext(ctx, clearLoginLock, arg.Email, arg.LockedAt)
+	return err
+}
+
 const countUsers = `-- name: CountUsers :one
 SELECT COUNT(*) FROM users
 `

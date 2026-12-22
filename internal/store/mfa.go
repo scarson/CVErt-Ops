@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
 	"errors"
@@ -106,39 +105,6 @@ func (s *Store) UpdateMFACredentialLastUsed(ctx context.Context, id uuid.UUID, l
 			LastUsedStep: lastUsedStep,
 		})
 	})
-}
-
-// VerifyAndUpdateTOTPStep atomically checks and updates the TOTP last_used_step.
-// Uses FOR UPDATE to prevent concurrent replay. Returns true if the step
-// is fresh (not replayed). The step parameter must be the time step the
-// submitted code belongs to, not one derived from the time of verification.
-func (s *Store) VerifyAndUpdateTOTPStep(ctx context.Context, userID uuid.UUID, step int64) (bool, error) {
-	var ok bool
-	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		cred, err := q.GetMFACredentialByUserAndMethodForUpdate(ctx, generated.GetMFACredentialByUserAndMethodForUpdateParams{
-			UserID: userID,
-			Method: "totp",
-		})
-		if err != nil {
-			return err
-		}
-		if cred.LastUsedStep.Valid && cred.LastUsedStep.Int64 >= step {
-			ok = false
-			return nil
-		}
-		if err := q.UpdateMFACredentialLastUsed(ctx, generated.UpdateMFACredentialLastUsedParams{
-			ID:           cred.ID,
-			LastUsedStep: sql.NullInt64{Int64: step, Valid: true},
-		}); err != nil {
-			return err
-		}
-		ok = true
-		return nil
-	})
-	if err != nil {
-		return false, fmt.Errorf("verify totp step: %w", err)
-	}
-	return ok, nil
 }
 
 // DeleteMFACredential removes a single MFA credential by user and method.
@@ -305,51 +271,6 @@ func (s *Store) GenerateRecoveryCodes(ctx context.Context, userID uuid.UUID) ([]
 	return codes, nil
 }
 
-// VerifyRecoveryCode checks a recovery code and marks it used if valid.
-// Returns (success, remaining_unused_count, error).
-// Uses SELECT FOR UPDATE SKIP LOCKED to prevent concurrent double-consumption.
-func (s *Store) VerifyRecoveryCode(ctx context.Context, userID uuid.UUID, code string) (bool, int, error) {
-	var ok bool
-	var remaining int64
-
-	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		h := hashRecoveryCode(code)
-
-		row, err := q.GetUnusedRecoveryCodeByHashForUpdate(ctx, generated.GetUnusedRecoveryCodeByHashForUpdateParams{
-			UserID:   userID,
-			CodeHash: h,
-		})
-		if errors.Is(err, sql.ErrNoRows) {
-			// Code not found or already used; count remaining and return.
-			remaining, err = q.CountUnusedRecoveryCodes(ctx, userID)
-			if err != nil {
-				return err
-			}
-			ok = false
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-
-		// Mark the code as consumed.
-		if err := q.MarkRecoveryCodeUsed(ctx, row.ID); err != nil {
-			return err
-		}
-
-		remaining, err = q.CountUnusedRecoveryCodes(ctx, userID)
-		if err != nil {
-			return err
-		}
-		ok = true
-		return nil
-	})
-	if err != nil {
-		return false, 0, fmt.Errorf("verify recovery code: %w", err)
-	}
-	return ok, int(remaining), nil
-}
-
 // RegenerateRecoveryCodes deletes all existing codes and generates a fresh set.
 // Returns the new plaintext codes.
 func (s *Store) RegenerateRecoveryCodes(ctx context.Context, userID uuid.UUID) ([]string, error) {
@@ -454,47 +375,20 @@ func (s *Store) CreateEmailOTPChallenge(ctx context.Context, userID uuid.UUID, c
 	})
 }
 
-// VerifyEmailOTPChallenge atomically looks up the active email OTP challenge,
-// increments attempts, checks the hash, and deletes on success or exhaustion.
+// VerifyEmailOTPChallenge consumes the active email OTP challenge as EmailCode describes.
 // Returns matched=true if the code was correct, exhausted=true if max attempts
 // were reached (challenge deleted).
 func (s *Store) VerifyEmailOTPChallenge(ctx context.Context, userID uuid.UUID, codeHash string, maxAttempts int32) (matched bool, exhausted bool, err error) {
+	var res MFACodeResult
 	err = s.withBypassTx(ctx, func(q *generated.Queries) error {
-		challenge, err := q.GetActiveEmailOTPChallengeForUpdate(ctx, userID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-
-		attempts, err := q.IncrementChallengeAttempts(ctx, challenge.ID)
-		if err != nil {
-			return err
-		}
-
-		if subtle.ConstantTimeCompare([]byte(challenge.TokenHash), []byte(codeHash)) == 1 {
-			// Correct code — delete the challenge and report success.
-			if err := q.DeleteChallenge(ctx, challenge.ID); err != nil {
-				return err
-			}
-			matched = true
-			return nil
-		}
-
-		// Wrong code — delete if max attempts reached.
-		if attempts >= maxAttempts {
-			if err := q.DeleteChallenge(ctx, challenge.ID); err != nil {
-				return err
-			}
-			exhausted = true
-		}
-		return nil
+		var err error
+		res, err = EmailCode{Hash: codeHash, MaxAttempts: maxAttempts}.consume(ctx, q, userID)
+		return err
 	})
 	if err != nil {
 		return false, false, fmt.Errorf("verify email otp challenge: %w", err)
 	}
-	return matched, exhausted, nil
+	return res.Accepted, res.EmailCodeExhausted, nil
 }
 
 // CreateRememberDeviceToken stores a remember-device token for the user.

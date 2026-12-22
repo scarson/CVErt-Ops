@@ -43,6 +43,7 @@ func newAITestServer(t *testing.T, db *testutil.TestDB) (*Server, *httptest.Serv
 		AICacheNLSearchTTL:         1 * time.Hour,
 		AICacheSummarizeTTL:        24 * time.Hour,
 		GeminiModel:                "gemini-2.0-flash",
+		GeminiTimeout:              30 * time.Second,
 	}
 	srv, err := NewServer(db.Store, cfg, ServerDeps{LLM: ai.NewMockClient()})
 	if err != nil {
@@ -463,6 +464,8 @@ func TestNLSearchHandler_TokenCountsPersisted(t *testing.T) {
 }
 
 // newAITestServerWithLLM creates a Server with a custom LLM client (e.g. error-injecting mock).
+// The API rate limiter's clock stands still, so a test that sends an org more requests than
+// its burst (10 on the free tier) is refused however slowly it runs.
 func newAITestServerWithLLM(t *testing.T, db *testutil.TestDB, llm ai.LLMClient) (*Server, *httptest.Server) {
 	t.Helper()
 	cfg := &config.Config{ //nolint:exhaustruct // test: only relevant fields set
@@ -479,8 +482,9 @@ func newAITestServerWithLLM(t *testing.T, db *testutil.TestDB, llm ai.LLMClient)
 		AICacheNLSearchTTL:         1 * time.Hour,
 		AICacheSummarizeTTL:        24 * time.Hour,
 		GeminiModel:                "gemini-2.0-flash",
+		GeminiTimeout:              30 * time.Second,
 	}
-	srv, err := NewServer(db.Store, cfg, ServerDeps{LLM: llm})
+	srv, err := NewServer(db.Store, cfg, ServerDeps{LLM: llm, OrgRateLimitClock: func() time.Time { return time.Unix(1, 0) }})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -629,6 +633,7 @@ func TestSummarizeHandler_Unauthenticated(t *testing.T) {
 
 // ── Boundary: exactly 1000-char query is accepted ────────────────────────────
 
+// The limit counts characters: a letter that takes two bytes counts once.
 func TestNLSearchHandler_1000CharQueryAccepted(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -642,14 +647,14 @@ func TestNLSearchHandler_1000CharQueryAccepted(t *testing.T) {
 	defer loginResp.Body.Close() //nolint:errcheck,gosec
 	token := cookieValue(loginResp, "access_token")
 
-	// Exactly 1000 characters — should be accepted.
-	query1000 := strings.Repeat("a", 1000)
-	body := `{"query":"` + query1000 + `"}`
-	resp := doNLSearch(t, ctx, ts, token, reg.OrgID, body)
-	defer resp.Body.Close() //nolint:errcheck,gosec
-
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("nl-search 1000-char query: got %d, want 200", resp.StatusCode)
+	for _, letter := range []string{"a", "é"} {
+		for length, want := range map[int]int{1000: http.StatusOK, 1001: http.StatusUnprocessableEntity} {
+			resp := doNLSearch(t, ctx, ts, token, reg.OrgID, `{"query":"`+strings.Repeat(letter, length)+`"}`)
+			resp.Body.Close() //nolint:errcheck,gosec
+			if resp.StatusCode != want {
+				t.Errorf("nl-search with %d times %q: got %d, want %d", length, letter, resp.StatusCode, want)
+			}
+		}
 	}
 }
 
@@ -819,6 +824,7 @@ func TestNLSearchHandler_QuotaDisabled(t *testing.T) {
 		Argon2MaxConcurrent: 5,
 		AIQuotaEnabled:      false,
 		GeminiModel:         "gemini-2.0-flash",
+		GeminiTimeout:       30 * time.Second,
 		AICacheNLSearchTTL:  1 * time.Hour,
 	}
 	srv, err := NewServer(db.Store, cfg, ServerDeps{LLM: ai.NewMockClient()})
@@ -855,6 +861,7 @@ func TestSummarizeHandler_QuotaDisabled(t *testing.T) {
 		Argon2MaxConcurrent:  5,
 		AIQuotaEnabled:       false,
 		GeminiModel:          "gemini-2.0-flash",
+		GeminiTimeout:        30 * time.Second,
 		AICacheSummarizeTTL:  24 * time.Hour,
 	}
 	srv, err := NewServer(db.Store, cfg, ServerDeps{LLM: ai.NewMockClient()})

@@ -917,7 +917,7 @@ The prescribed sort order: `cve_references` by `url_canonical ASC`, `cve_affecte
 
 **The Flaw:** The `ai_request_log` table has `input_tokens INT NULL` and `output_tokens INT NULL`. A helper function `toNullInt32(v int32)` was used to convert Go values to `sql.NullInt32`. The implementation treated `0` as "no value" and mapped it to `NULL`.
 
-**Status: DIVERGED — `toNullInt32()` maps 0 to NULL. Zero token counts are indistinguishable from "not measured."**
+**Status: FIXED — `InsertAIRequestLog` stores every token count as given, so a request that used no tokens has 0.**
 
 **Why It Matters:** An LLM response that consumed 0 output tokens (e.g., the model returned an empty structured response that was parsed from headers, or a cached response with no generation) is a valid measurement. Mapping `0 -> NULL` loses the distinction between "we measured the token count and it was zero" and "we didn't measure the token count." This corrupts analytics: `AVG(output_tokens)` excludes NULL rows, so zero-token responses are invisible in cost tracking. For billing purposes, the difference between "zero cost" and "unknown cost" matters.
 
@@ -1472,6 +1472,8 @@ _, err = tx.Exec("UPDATE password_reset_tokens SET used_at = now() WHERE token_h
 **The Lesson:** One-time-use tokens MUST be marked consumed in the same transaction as the action they authorize. A check-then-act pattern across transactions is never atomic. The gap between "check" and "act" is a race condition window whose width is the network round-trip plus the action's execution time — easily exploitable with concurrent requests.
 
 **Lock order:** An action that also writes the user's row and the user's other tokens must lock the `users` row first, before any token row, in every transaction that writes both. `Store.ResetPassword` marks all of the user's reset tokens used, so two resets with different tokens that each locked their own token first would wait for each other and one would fail with a deadlock (SQLSTATE 40P01). It reads the token unlocked, locks the user, then consumes the token, which refuses one used meanwhile.
+
+**MFA codes:** An MFA code is a one-time token too, and the action it authorizes is the session. `Store.AcceptMFACode` consumes the code, ends the browser's earlier session and starts the session in one transaction, with the tokens signed beforehand, so a sign-in that fails leaves a recovery code or an emailed code usable. A wrong guess still commits, because it must be counted.
 
 **Expensive work first:** Check the token, then acquire a limited resource such as a password hashing slot, then consume the token with the action. Consuming it first turns a 503 "please retry" into a dead link.
 
@@ -2933,6 +2935,7 @@ if check(result) == nil {
 ```
 
 The cache key must hold the version of the prompt that produced the answer, one version per feature: a version shared between features keeps answers of a changed prompt alive.
+It must hold the model too (`aiCacheHash` in `internal/api/ai.go`): without it, a change of the configured model serves the other model's answers under its own name.
 
 **What to log of a failed call:** not the SDK's error as it is. `genai.APIError` prints the API's message, which can quote the prompt, and the SDK's error for a response it cannot parse holds the whole body. The DSL's validation errors quote the generated query in the same way. Log the status, the failure's type and the length (`callFailure` in `internal/ai/gemini.go`, `invalidAnswerError` in `internal/api/ai.go`).
 
@@ -3185,6 +3188,8 @@ Every consumer hit is a call site that needs updating. Infrastructure without co
 - **No concurrency cap:** Each incoming request can spawn a background goroutine. Under load, hundreds of concurrent background goroutines compete for CPU, connections, and memory with no upper bound.
 - **No timeout:** If the background work involves an external call (email SMTP, webhook HTTP) that hangs, the goroutine lives forever.
 
+Detached work that stays in the handler's own goroutine has a join point already, because `http.Server.Shutdown` waits for handlers, but it needs the other two: a client can leave any amount of it behind by sending requests and disconnecting. `llmCallContext` (`internal/api/ai.go`) gives an LLM call a time limit and takes a slot only once the client has gone; without a free slot the call is cancelled, as it would be without the detachment.
+
 **The Fix:** Every `context.WithoutCancel` goroutine MUST be paired with all three controls:
 
 1. **Join point for shutdown coordination:** Use a `sync.WaitGroup` that the shutdown path waits on:
@@ -3381,7 +3386,7 @@ These findings were predictive. Many proved accurate when implementation began; 
 |--------|-------|-------|
 | VALIDATED | 106 | Code matches prescription |
 | DIVERGED (better) | 2 | 5.8 (chi RealIP vs custom TRUSTED_PROXIES), 6.2 (strings.Clone in 8/9 adapters) |
-| DIVERGED (gap) | 2 | 10.3s (toNullInt32 maps 0→NULL), 13.1 (Docker Compose superuser) |
+| DIVERGED (gap) | 2 | 10.3s (toNullInt32 maps 0→NULL; fixed since, see DB-25), 13.1 (Docker Compose superuser) |
 | PARTIALLY IMPLEMENTED | 2 | 8.8 (query string rejection), 9.1 (23505→409 coverage) |
 | UNIMPLEMENTED (expected) | 3 | 5.2 (bulk import Phase 2), 9.5 (Slack), 5.17 (child sort) |
 | SUPERSEDED | 1 | 5.12 (semver — not implemented yet) |

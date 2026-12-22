@@ -34,5 +34,6 @@
 - **go build ./..., go vet ./...:** clean, after merging `dev`
 - **golangci-lint** on `internal/notify`, `internal/api`, `internal/audit`: 0 issues
 - **Tests:** narrow runs of the changed tests pass. Of 18 deliberate defects in the renderer, the delivery and the API, 15 were caught at once; tests were added for the other three (hidden characters in a severity, HTML escaping, the CVE count in the progress identity).
+- **Independent review:** 4,000 random payloads gave the same Slack output, byte for byte, as `dev`. 23 deliberate defects, among them the pace, link breaking, resume, the claim check and the host rules, were all caught by the tests. With 60 Teams deliveries waiting for one URL, a JSON webhook of the same org was sent after 7 seconds and no attempt was counted.
 - **Outside Teams:** a card with hostile text was rendered with `adaptivecards` 3.0.6 and markdown-it, in a scratch directory: no parse or validation event, and the only link was the CVE ID's.
 - **Not done:** the check in a real tenant (Task 3.5). No message was sent to a Microsoft endpoint. Teams' own rendering, on desktop and mobile, and the status codes of a real workflow are not verified.

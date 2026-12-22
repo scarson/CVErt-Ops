@@ -7,6 +7,7 @@ import { useRoute, useRouter, RouterLink } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
 import { PROBLEM_PENDING_SESSION_INVALID } from '@/lib/api/problems'
+import { redirectFrom, signInWithProvider, takeRememberedRedirect, withRedirect } from '@/lib/signInRedirect'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -40,9 +41,10 @@ const unsupportedStep = computed(
   () => currentStep.value !== null && !SUPPORTED_STEPS.includes(currentStep.value),
 )
 
+const redirect = computed(() => redirectFrom(route.query))
+
 function goToRedirect() {
-  const redirect = (route.query.redirect as string) || '/cves'
-  router.push(redirect)
+  router.push(redirect.value ?? '/cves')
 }
 
 // Clearing the last step unmounts its component, and Vue drops what an unmounted
@@ -82,8 +84,11 @@ async function restorePendingSignIn() {
 
 // GitHub, Google and SSO sign-in redirect here with `continue=1` when steps
 // remain, or with `error` when the sign-in was refused. Both parameters are
-// removed from the URL once read, so a reload does not repeat them.
+// removed from the URL once read, so a reload does not repeat them. The page
+// asked for before leaving for the provider goes back into the URL. Any other
+// arrival here means that sign-in was abandoned, and its page is forgotten.
 async function handleRedirectQuery() {
+  const remembered = takeRememberedRedirect()
   if (route.query.continue === undefined && route.query.error === undefined) return
 
   try {
@@ -97,6 +102,7 @@ async function handleRedirectQuery() {
     const query = { ...route.query }
     delete query.continue
     delete query.error
+    if (remembered && !redirect.value) query.redirect = remembered
     await router.replace({ query })
   }
 }
@@ -124,14 +130,6 @@ async function onSubmit() {
   } finally {
     submitting.value = false
   }
-}
-
-function loginWithGitHub() {
-  window.location.href = '/api/v1/auth/oauth/github'
-}
-
-function loginWithGoogle() {
-  window.location.href = '/api/v1/auth/oauth/google'
 }
 </script>
 
@@ -212,11 +210,11 @@ function loginWithGoogle() {
         </div>
 
         <div class="flex gap-3" :class="githubEnabled && googleEnabled ? 'grid grid-cols-2' : ''">
-          <Button v-if="githubEnabled" variant="outline" type="button" class="flex-1" @click="loginWithGitHub">
+          <Button v-if="githubEnabled" variant="outline" type="button" class="flex-1" @click="signInWithProvider('github', redirect)">
             <Github class="mr-2 size-4" aria-hidden="true" />
             GitHub
           </Button>
-          <Button v-if="googleEnabled" variant="outline" type="button" class="flex-1" @click="loginWithGoogle">
+          <Button v-if="googleEnabled" variant="outline" type="button" class="flex-1" @click="signInWithProvider('google', redirect)">
             Google
           </Button>
         </div>
@@ -224,7 +222,7 @@ function loginWithGoogle() {
 
       <p class="mt-6 text-center text-sm text-muted-foreground">
         Don't have an account?
-        <RouterLink to="/register" class="font-medium text-foreground underline underline-offset-4 hover:text-primary">
+        <RouterLink :to="withRedirect('/register', redirect)" class="font-medium text-foreground underline underline-offset-4 hover:text-primary">
           Register
         </RouterLink>
       </p>

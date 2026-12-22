@@ -2,11 +2,12 @@
 <!-- ABOUTME: Handles invite-only mode errors and auto-logs in after successful registration. -->
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
-import { RouterLink, useRouter } from 'vue-router'
+import { computed, ref, onMounted } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
 import type { components } from '@/lib/api/schema'
+import { redirectFrom, signInWithProvider, withRedirect } from '@/lib/signInRedirect'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -15,7 +16,10 @@ import { Separator } from '@/components/ui/separator'
 import { Github } from 'lucide-vue-next'
 
 const auth = useAuthStore()
+const route = useRoute()
 const router = useRouter()
+
+const redirect = computed(() => redirectFrom(route.query))
 
 const email = ref('')
 const password = ref('')
@@ -71,21 +75,13 @@ async function onSubmit() {
     // Auto-login after successful registration.
     const result = await auth.login(email.value, password.value)
     if (result.success) {
-      router.push('/create-org')
+      router.push(redirect.value ?? '/create-org')
     } else {
       error.value = result.error ?? 'Login failed after registration'
     }
   } finally {
     submitting.value = false
   }
-}
-
-function registerWithGitHub() {
-  window.location.href = '/api/v1/auth/oauth/github'
-}
-
-function registerWithGoogle() {
-  window.location.href = '/api/v1/auth/oauth/google'
 }
 </script>
 
@@ -162,11 +158,11 @@ function registerWithGoogle() {
         </div>
 
         <div class="flex gap-3" :class="githubEnabled && googleEnabled ? 'grid grid-cols-2' : ''">
-          <Button v-if="githubEnabled" variant="outline" type="button" class="flex-1" @click="registerWithGitHub">
+          <Button v-if="githubEnabled" variant="outline" type="button" class="flex-1" @click="signInWithProvider('github', redirect)">
             <Github class="mr-2 size-4" aria-hidden="true" />
             GitHub
           </Button>
-          <Button v-if="googleEnabled" variant="outline" type="button" class="flex-1" @click="registerWithGoogle">
+          <Button v-if="googleEnabled" variant="outline" type="button" class="flex-1" @click="signInWithProvider('google', redirect)">
             Google
           </Button>
         </div>
@@ -174,7 +170,7 @@ function registerWithGoogle() {
 
       <p class="mt-6 text-center text-sm text-muted-foreground">
         Already have an account?
-        <RouterLink to="/login" class="font-medium text-foreground underline underline-offset-4 hover:text-primary">
+        <RouterLink :to="withRedirect('/login', redirect)" class="font-medium text-foreground underline underline-offset-4 hover:text-primary">
           Log in
         </RouterLink>
       </p>

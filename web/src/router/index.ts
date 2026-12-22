@@ -10,6 +10,7 @@ import {
   type RouteRecordRaw,
   type Router,
 } from 'vue-router'
+import { takeRememberedRedirect } from '@/lib/signInRedirect'
 import { useAuthStore } from '@/stores/auth'
 
 // Exported for test access.
@@ -146,9 +147,10 @@ export const routes: RouteRecordRaw[] = [
   },
 
   // ── Redirects ──────────────────────────────────────────────────
+  // A completed GitHub or Google sign-in arrives at the root.
   {
     path: '/',
-    redirect: '/cves',
+    redirect: () => takeRememberedRedirect() ?? '/cves',
   },
 
   // ── 404 ────────────────────────────────────────────────────────

@@ -1132,7 +1132,8 @@ func (srv *Server) acceptInvitationHandler(ctx context.Context, input *acceptInv
 		return nil, huma.NewError(http.StatusGone, "invitation has already been used")
 	}
 
-	if err := srv.store.AcceptOrgInvitation(ctx, inv.OrgID, claims.UserID, inv.Role, inv.ID); err != nil {
+	joined, err := srv.store.AcceptOrgInvitation(ctx, inv.OrgID, claims.UserID, inv.Role, inv.ID)
+	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrOrgSuspended):
 			return nil, typedProblem(http.StatusForbidden, problemTypeOrgSuspended, orgSuspendedDetail)
@@ -1156,7 +1157,8 @@ func (srv *Server) acceptInvitationHandler(ctx context.Context, input *acceptInv
 		}
 	}
 
-	if srv.auditWriter != nil {
+	// A concurrent request can have created the membership, and it records that.
+	if joined && srv.auditWriter != nil {
 		srv.auditWriter.Log(ctx, audit.Entry{
 			OrgID:      inv.OrgID,
 			ActorID:    &claims.UserID,

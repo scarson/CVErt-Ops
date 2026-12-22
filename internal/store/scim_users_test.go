@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -56,8 +57,9 @@ func TestUpdateSCIMUser_OtherOrgMembershipUnderRLS(t *testing.T) {
 }
 
 // TestUpdateSCIMUser_WaitsForOwnershipChange verifies that a join of another org,
-// an identity link and a password change in progress are waited for and then
-// decide the ownership check. Each is held open in a superuser transaction.
+// an identity link, a password change and a grant of site admin rights in progress
+// are waited for and then decide the ownership check. Each is held open in a
+// superuser transaction.
 func TestUpdateSCIMUser_WaitsForOwnershipChange(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -80,6 +82,10 @@ func TestUpdateSCIMUser_WaitsForOwnershipChange(t *testing.T) {
 		{"password", func(t *testing.T, tx *sql.Tx, userID uuid.UUID) {
 			t.Helper()
 			mustExec(t, tx, `UPDATE users SET password_hash = 'hash' WHERE id = $1`, userID)
+		}},
+		{"site-admin", func(t *testing.T, tx *sql.Tx, userID uuid.UUID) {
+			t.Helper()
+			mustExec(t, tx, `UPDATE users SET is_site_admin = true WHERE id = $1`, userID)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -108,6 +114,71 @@ func TestUpdateSCIMUser_WaitsForOwnershipChange(t *testing.T) {
 			}
 			if account.Email != email {
 				t.Errorf("email = %q, want %q", account.Email, email)
+			}
+		})
+	}
+}
+
+// TestUpdateSCIMUser_OwnershipChangeWaits verifies the other order: a change that
+// makes the account unmanaged waits for a SCIM update that has passed its ownership
+// check, and then succeeds. The update is held at the unique index on emails by an
+// uncommitted account that has the email.
+func TestUpdateSCIMUser_OwnershipChangeWaits(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "SCIMFirstOrg")
+	other := newInvitationFixture(t, s, time.Now().Add(time.Hour))
+
+	for _, tc := range []struct {
+		name, waitsIn string
+		change        func(userID uuid.UUID) error
+	}{
+		{"invitation", "CreateOrgMember", func(userID uuid.UUID) error { return other.accept(ctx, s, userID) }},
+		{"identity", "UpsertUserIdentity", func(userID uuid.UUID) error {
+			return s.AppStore.UpsertUserIdentity(ctx, userID, "github", "gh-1", "x@example.com")
+		}},
+		{"password", "UpdatePasswordHash", func(userID uuid.UUID) error {
+			return s.AppStore.UpdatePasswordHash(ctx, userID, "hash", 1)
+		}},
+		{"site-admin", "SetFirstSiteAdmin", func(userID uuid.UUID) error {
+			return s.AppStore.SetFirstSiteAdmin(ctx, userID)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			userID := mustCreateSCIMUser(t, s, org.ID, tc.name, "first-"+tc.name+"@example.com")
+			renamed := "second-" + tc.name + "@example.com"
+			holder := mustBegin(t, s.DB())
+			mustExec(t, holder, `INSERT INTO users (email, display_name) VALUES ($1, 'Holder')`, renamed)
+
+			updated, changed := make(chan error, 1), make(chan error, 1)
+			updateDone, changeDone := make(chan struct{}), make(chan struct{})
+			go func() {
+				defer close(updateDone)
+				_, err := s.AppStore.UpdateSCIMUser(ctx, org.ID, testSCIMProvider, userID, store.SCIMUserUpdate{UserName: &renamed})
+				updated <- err
+			}()
+			s.WaitForLockWait(t, ctx, "UpdateUserProfile", updateDone)
+			go func() {
+				defer close(changeDone)
+				changed <- tc.change(userID)
+			}()
+			s.WaitForLockWait(t, ctx, tc.waitsIn, changeDone)
+			if err := holder.Rollback(); err != nil {
+				t.Fatalf("release the email: %v", err)
+			}
+			if err := <-updated; err != nil {
+				t.Errorf("UpdateSCIMUser: %v", err)
+			}
+			if err := <-changed; err != nil {
+				t.Errorf("%s: %v", tc.name, err)
+			}
+			account, err := s.GetUserByID(ctx, userID)
+			if err != nil || account == nil {
+				t.Fatalf("GetUserByID: %v, %v", account, err)
+			}
+			if account.Email != renamed {
+				t.Errorf("email = %q, want %q", account.Email, renamed)
 			}
 		})
 	}

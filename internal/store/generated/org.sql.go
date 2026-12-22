@@ -158,7 +158,7 @@ func (q *Queries) CreateOrgInvitation(ctx context.Context, arg CreateOrgInvitati
 	return i, err
 }
 
-const createOrgMember = `-- name: CreateOrgMember :exec
+const createOrgMember = `-- name: CreateOrgMember :execrows
 INSERT INTO org_members (org_id, user_id, role) VALUES ($1, $2, $3)
 ON CONFLICT (org_id, user_id) DO NOTHING
 `
@@ -169,9 +169,13 @@ type CreateOrgMemberParams struct {
 	Role   string
 }
 
-func (q *Queries) CreateOrgMember(ctx context.Context, arg CreateOrgMemberParams) error {
-	_, err := q.db.ExecContext(ctx, createOrgMember, arg.OrgID, arg.UserID, arg.Role)
-	return err
+// Returns 0 rows, and changes nothing, if the user is already a member.
+func (q *Queries) CreateOrgMember(ctx context.Context, arg CreateOrgMemberParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, createOrgMember, arg.OrgID, arg.UserID, arg.Role)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const deactivateOrgMember = `-- name: DeactivateOrgMember :exec

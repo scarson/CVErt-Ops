@@ -33,7 +33,8 @@ func newInvitationFixture(t *testing.T, s *testutil.TestDB, expiresAt time.Time)
 }
 
 func (f invitationFixture) accept(ctx context.Context, s *testutil.TestDB, userID uuid.UUID) error {
-	return s.AppStore.AcceptOrgInvitation(ctx, f.org, userID, "member", f.invitation)
+	_, err := s.AppStore.AcceptOrgInvitation(ctx, f.org, userID, "member", f.invitation)
+	return err
 }
 
 func requireNoMembership(t *testing.T, s *testutil.TestDB, orgID, userID uuid.UUID) {
@@ -99,6 +100,47 @@ func TestAcceptOrgInvitation_Used(t *testing.T) {
 		t.Errorf("removed member: error = %v, want ErrInvitationUsed", err)
 	}
 	requireNoMembership(t, s, f.org, f.invitee)
+}
+
+// TestAcceptOrgInvitation_Joined verifies that an acceptance reports whether it
+// created the membership, and that a member keeps the role they have.
+func TestAcceptOrgInvitation_Joined(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, memberAs, wantRole string
+		wantJoined               bool
+	}{
+		{"not a member", "", "member", true},
+		{"already a member", "viewer", "viewer", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := testutil.NewTestDB(t)
+			ctx := context.Background()
+			f := newInvitationFixture(t, s, time.Now().Add(time.Hour))
+			if tc.memberAs != "" {
+				s.MustCreateOrgMember(t, ctx, f.org, f.invitee, tc.memberAs)
+			}
+			joined, err := s.AppStore.AcceptOrgInvitation(ctx, f.org, f.invitee, "member", f.invitation)
+			if err != nil || joined != tc.wantJoined {
+				t.Errorf("AcceptOrgInvitation = %v, %v; want %v, nil", joined, err, tc.wantJoined)
+			}
+			role, err := s.GetOrgMemberRole(ctx, f.org, f.invitee)
+			if err != nil || role == nil {
+				t.Fatalf("GetOrgMemberRole: %v, %v", role, err)
+			}
+			if *role != tc.wantRole {
+				t.Errorf("role = %q, want %q", *role, tc.wantRole)
+			}
+			invitation, err := s.GetOrgInvitationByID(ctx, f.org, f.invitation)
+			if err != nil || invitation == nil {
+				t.Fatalf("GetOrgInvitationByID: %v, %v", invitation, err)
+			}
+			if !invitation.AcceptedAt.Valid {
+				t.Error("the invitation is not marked accepted")
+			}
+		})
+	}
 }
 
 // TestAcceptOrgInvitation_WaitsForChange verifies that an acceptance waits for a

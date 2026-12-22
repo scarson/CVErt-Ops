@@ -204,7 +204,7 @@ func TestCreateOrgInvitation_AcceptFlow(t *testing.T) {
 	}
 
 	newbie := s.MustCreateUser(t, ctx, "newbie@example.com", "Newbie", "", 0)
-	if err := s.AcceptOrgInvitation(ctx, org.ID, newbie.ID, "member", inv.ID); err != nil {
+	if _, err := s.AcceptOrgInvitation(ctx, org.ID, newbie.ID, "member", inv.ID); err != nil {
 		t.Fatalf("AcceptOrgInvitation: %v", err)
 	}
 	inv2, err := s.GetInvitationByToken(ctx, token)
@@ -363,7 +363,7 @@ func TestAcceptOrgInvitation_Flow(t *testing.T) {
 	joiner := s.MustCreateUser(t, ctx, "joiner@example.com", "Joiner", "", 0)
 
 	// AcceptOrgInvitation atomically creates member + marks invitation accepted.
-	if err := s.AcceptOrgInvitation(ctx, org.ID, joiner.ID, "member", inv.ID); err != nil {
+	if _, err := s.AcceptOrgInvitation(ctx, org.ID, joiner.ID, "member", inv.ID); err != nil {
 		t.Fatalf("AcceptOrgInvitation: %v", err)
 	}
 

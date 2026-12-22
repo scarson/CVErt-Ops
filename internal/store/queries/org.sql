@@ -11,7 +11,8 @@ RETURNING *;
 -- name: GetOrgByID :one
 SELECT * FROM organizations WHERE id = $1 AND deleted_at IS NULL LIMIT 1;
 
--- name: CreateOrgMember :exec
+-- name: CreateOrgMember :execrows
+-- Returns 0 rows, and changes nothing, if the user is already a member.
 INSERT INTO org_members (org_id, user_id, role) VALUES ($1, $2, $3)
 ON CONFLICT (org_id, user_id) DO NOTHING;
 

@@ -166,7 +166,7 @@ func (s *Store) CreateSCIMUser(ctx context.Context, orgID uuid.UUID, provider, e
 		if err := setSCIMExternalID(ctx, q, provider, user.ID, externalID, userName); err != nil {
 			return err
 		}
-		if err := q.CreateOrgMember(ctx, generated.CreateOrgMemberParams{OrgID: orgID, UserID: user.ID, Role: role}); err != nil {
+		if _, err := q.CreateOrgMember(ctx, generated.CreateOrgMemberParams{OrgID: orgID, UserID: user.ID, Role: role}); err != nil {
 			return fmt.Errorf("create membership: %w", err)
 		}
 		return readSCIMUser(ctx, q, orgID, provider, user.ID, &result)

@@ -314,32 +314,11 @@ func (srv *Server) createWatchlistHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Tier gating: check watchlist count limit.
 	resolver, ok := r.Context().Value(ctxTierResolver).(*tier.Resolver)
 	if !ok {
 		slog.ErrorContext(r.Context(), "tier resolver missing from context")
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
-	}
-	limit := resolver.ResolveInt(tier.LimitWatchlists)
-	if limit >= 0 {
-		count, err := srv.store.CountWatchlistsByOrg(r.Context(), orgID)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "count watchlists for tier check", "error", err)
-			writeProblem(w, http.StatusInternalServerError, "internal error")
-			return
-		}
-		if count >= int64(limit) {
-			srv.auditLog(r, audit.Entry{
-				OrgID:      orgID,
-				Action:     "create",
-				EntityType: "watchlist",
-				Success:    false,
-				Metadata:   map[string]any{"reason": "tier_limit"},
-			})
-			writeProblemTyped(w, http.StatusForbidden, problemTypeTierLimit, "watchlist limit reached for current tier")
-			return
-		}
 	}
 
 	var req createWatchlistBody
@@ -370,8 +349,19 @@ func (srv *Server) createWatchlistHandler(w http.ResponseWriter, r *http.Request
 		desc = sql.NullString{String: *req.Description, Valid: true}
 	}
 
-	row, err := srv.store.CreateWatchlist(r.Context(), orgID, groupID, req.Name, desc)
+	row, err := srv.store.CreateWatchlistWithinLimit(r.Context(), orgID, resolver.ResolveInt(tier.LimitWatchlists), groupID, req.Name, desc)
 	if err != nil {
+		if errors.Is(err, store.ErrTierLimit) {
+			srv.auditLog(r, audit.Entry{
+				OrgID:      orgID,
+				Action:     "create",
+				EntityType: "watchlist",
+				Success:    false,
+				Metadata:   map[string]any{"reason": "tier_limit"},
+			})
+			writeProblemTyped(w, http.StatusForbidden, problemTypeTierLimit, "watchlist limit reached for current tier")
+			return
+		}
 		if isUniqueViolation(err) {
 			writeProblem(w, http.StatusConflict, "watchlist name already exists")
 			return
@@ -525,29 +515,10 @@ func (srv *Server) updateWatchlistHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	current, err := srv.store.GetWatchlist(r.Context(), orgID, id)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "get watchlist for patch", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if current == nil {
-		writeProblem(w, http.StatusNotFound, "not found")
-		return
-	}
-	oldState := watchlistToEntry(*current)
-
 	var req patchWatchlistBody
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-
-	p := store.UpdateWatchlistParams{
-		Name:        current.Name,
-		Description: current.Description,
-		GroupID:     current.GroupID,
-	}
-
 	if req.Name != nil {
 		if strings.TrimSpace(*req.Name) == "" {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
@@ -558,43 +529,34 @@ func (srv *Server) updateWatchlistHandler(w http.ResponseWriter, r *http.Request
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 			return
 		}
-		p.Name = *req.Name
 	}
-	if req.Description != nil {
-		p.Description = sql.NullString{String: *req.Description, Valid: true}
-	}
-	if req.GroupID.Sent {
-		if req.GroupID.Value == nil {
-			p.GroupID = uuid.NullUUID{}
-		} else {
-			gid, ok := srv.resolveWatchlistGroup(w, r, orgID, *req.GroupID.Value)
-			if !ok {
-				return
-			}
-			p.GroupID = uuid.NullUUID{UUID: gid, Valid: true}
-		}
-	}
-
-	updated, err := srv.store.UpdateWatchlist(r.Context(), orgID, id, p)
-	if err != nil {
-		if isUniqueViolation(err) {
-			writeProblem(w, http.StatusConflict, "watchlist name already exists")
+	var groupID uuid.NullUUID // null takes the watchlist out of its group
+	if req.GroupID.Sent && req.GroupID.Value != nil {
+		gid, ok := srv.resolveWatchlistGroup(w, r, orgID, *req.GroupID.Value)
+		if !ok {
 			return
 		}
-		slog.ErrorContext(r.Context(), "update watchlist", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if updated == nil {
-		writeProblem(w, http.StatusNotFound, "not found")
-		return
+		groupID = uuid.NullUUID{UUID: gid, Valid: true}
 	}
 
-	// Re-fetch to include item_count.
-	row, err := srv.store.GetWatchlist(r.Context(), orgID, id)
-	if err != nil || row == nil {
-		slog.ErrorContext(r.Context(), "re-fetch watchlist after update", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
+	current, row, err := srv.store.UpdateWatchlist(r.Context(), orgID, id, func(watchlist *store.WatchlistRow) error {
+		if req.Name != nil {
+			watchlist.Name = *req.Name
+		}
+		if req.Description != nil {
+			watchlist.Description = sql.NullString{String: *req.Description, Valid: true}
+		}
+		if req.GroupID.Sent {
+			watchlist.GroupID = groupID
+		}
+		return nil
+	})
+	if err != nil {
+		writeEditError(w, r, err, "update watchlist", "", "watchlist name already exists")
+		return
+	}
+	if row == nil {
+		writeProblem(w, http.StatusNotFound, "not found")
 		return
 	}
 	newEntry := watchlistToEntry(*row)
@@ -606,7 +568,7 @@ func (srv *Server) updateWatchlistHandler(w http.ResponseWriter, r *http.Request
 		EntityID:   id.String(),
 		EntityName: row.Name,
 		Success:    true,
-		OldState:   oldState,
+		OldState:   watchlistToEntry(*current),
 		NewState:   newEntry,
 	})
 }

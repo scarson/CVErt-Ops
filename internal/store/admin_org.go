@@ -90,35 +90,50 @@ type AdminPatchOrgParams struct {
 	Suspend *bool
 }
 
+// AdminPatchedOrg is an org after AdminPatchOrg and what the call changed.
+type AdminPatchedOrg struct {
+	AdminOrgRow
+	PreviousTier      string // the tier the call replaced; empty if it did not change the tier
+	SuspensionChanged bool   // the call suspended or unsuspended the org
+}
+
 // AdminPatchOrg atomically applies tier and/or suspend changes to an organization,
 // then re-fetches with member_count and last_activity_at in the same transaction.
-func (s *Store) AdminPatchOrg(ctx context.Context, orgID uuid.UUID, params AdminPatchOrgParams) (*AdminOrgRow, error) {
-	var result AdminOrgRow
+// It returns sql.ErrNoRows if the org does not exist or is deleted.
+func (s *Store) AdminPatchOrg(ctx context.Context, orgID uuid.UUID, params AdminPatchOrgParams) (*AdminPatchedOrg, error) {
+	var result AdminPatchedOrg
 	err := s.withBypassRawTx(ctx, func(tx *sql.Tx) error {
 		if params.Tier != nil {
-			_, err := tx.ExecContext(ctx,
-				"UPDATE organizations SET tier = $1 WHERE id = $2 AND deleted_at IS NULL",
-				*params.Tier, orgID)
-			if err != nil {
-				return fmt.Errorf("update tier: %w", err)
+			var current string
+			if err := tx.QueryRowContext(ctx,
+				"SELECT tier FROM organizations WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE",
+				orgID).Scan(&current); err != nil {
+				return fmt.Errorf("lock tier: %w", err)
+			}
+			if current != *params.Tier {
+				_, err := tx.ExecContext(ctx,
+					"UPDATE organizations SET tier = $1 WHERE id = $2 AND deleted_at IS NULL",
+					*params.Tier, orgID)
+				if err != nil {
+					return fmt.Errorf("update tier: %w", err)
+				}
+				result.PreviousTier = current
 			}
 		}
 		if params.Suspend != nil {
+			change, statement := "unsuspend org", "UPDATE organizations SET suspended_at = NULL WHERE id = $1 AND deleted_at IS NULL AND suspended_at IS NOT NULL"
 			if *params.Suspend {
-				_, err := tx.ExecContext(ctx,
-					"UPDATE organizations SET suspended_at = now() WHERE id = $1 AND deleted_at IS NULL AND suspended_at IS NULL",
-					orgID)
-				if err != nil {
-					return fmt.Errorf("suspend org: %w", err)
-				}
-			} else {
-				_, err := tx.ExecContext(ctx,
-					"UPDATE organizations SET suspended_at = NULL WHERE id = $1 AND deleted_at IS NULL AND suspended_at IS NOT NULL",
-					orgID)
-				if err != nil {
-					return fmt.Errorf("unsuspend org: %w", err)
-				}
+				change, statement = "suspend org", "UPDATE organizations SET suspended_at = now() WHERE id = $1 AND deleted_at IS NULL AND suspended_at IS NULL"
 			}
+			updated, err := tx.ExecContext(ctx, statement, orgID)
+			if err != nil {
+				return fmt.Errorf("%s: %w", change, err)
+			}
+			n, err := updated.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("%s: %w", change, err)
+			}
+			result.SuspensionChanged = n > 0
 		}
 		// Re-fetch within same transaction with member_count + last_activity_at.
 		row := tx.QueryRowContext(ctx, `
@@ -142,7 +157,7 @@ func (s *Store) AdminPatchOrg(ctx context.Context, orgID uuid.UUID, params Admin
 	if err != nil {
 		return nil, err
 	}
-	return &result, err
+	return &result, nil
 }
 
 // AdminGetOrgByID retrieves a single organization by ID (including deleted).

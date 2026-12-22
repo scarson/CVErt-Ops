@@ -40,3 +40,19 @@ WHERE sed.domain = $1 AND sc.enabled = true;
 
 -- name: GetSSOConnectionByID :one
 SELECT * FROM sso_connections WHERE id = $1;
+
+-- name: LockSSOConnectionForIssuer :one
+-- Locks the connection while an identity its issuer vouched for is linked, if issuer_url is
+-- still its issuer. FOR SHARE lets several users link side by side, and makes a change of
+-- the connection (FOR NO KEY UPDATE) wait for them and them for it.
+SELECT id FROM sso_connections WHERE id = @id AND issuer_url = @issuer_url FOR SHARE;
+
+-- name: GetUserBySSOIdentity :one
+-- Returns the user linked to a subject of issuer_url, if that is still the issuer of the
+-- connection. One statement reads the connection and the link, so the link it returns was
+-- made under that issuer.
+SELECT u.* FROM users u
+JOIN user_identities ui ON ui.user_id = u.id
+JOIN sso_connections c ON c.id = @connection_id AND c.issuer_url = @issuer_url
+WHERE ui.provider = @provider AND ui.provider_user_id = @subject
+LIMIT 1;

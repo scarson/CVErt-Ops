@@ -918,7 +918,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Create an organization */
+        /**
+         * Create an organization
+         * @description The caller becomes the org's owner. Each user may create five orgs at once and then one every three minutes; a request over the limit answers 429 with problem type urn:cvert:error:rate_limited and Retry-After.
+         */
         post: operations["create-org"];
         delete?: never;
         options?: never;
@@ -1359,7 +1362,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Replay a delivery */
+        /**
+         * Replay a delivery
+         * @description Queues a failed or cancelled delivery again, from its first chunk; a delivery in another state is left as it is. An org may replay 10 deliveries an hour; a request over the limit answers 429 with Retry-After.
+         */
         post: operations["replay-delivery"];
         delete?: never;
         options?: never;
@@ -1539,7 +1545,10 @@ export interface paths {
         delete: operations["remove-member"];
         options?: never;
         head?: never;
-        /** Update a member's role */
+        /**
+         * Update a member's role
+         * @description Changes the member's role, active state and SCIM exemption; a field left out stays as it is. Needs the admin role, and the owner role when the member is an owner. An owner's role cannot be changed, and the owner role cannot be assigned.
+         */
         patch: operations["update-member-role"];
         trace?: never;
     };
@@ -1997,7 +2006,7 @@ export interface paths {
         };
         /**
          * Describe the calling credential
-         * @description For an API key: the key's ID, name, role and expiry, and its org with the role the key acts with, the org's tier and its rate limit. A key's request counts against its org's rate limit, and one over it answers 429 with problem type urn:cvert:error:rate_limited and Retry-After. For a browser session: the user and each org where the membership is active, with whether a site admin has suspended it. For both, the server's build version, for diagnostics. Answers 403 for a key whose creator is no longer an active member of the key's org, and 403 with problem type urn:cvert:error:org_suspended for a key of a suspended org.
+         * @description For an API key: the key's ID, name, role and expiry, and its org with the role the key acts with, the org's tier and its rate limit. A key's request counts against its org's rate limit, and one over it answers 429 with problem type urn:cvert:error:rate_limited and Retry-After. For a browser session: the user and each org where the membership is active, with whether a site admin has suspended it; the request counts against the user's limit for the /cves routes. For both, the server's build version, for diagnostics. Answers 403 for a key whose creator is no longer an active member of the key's org, and 403 with problem type urn:cvert:error:org_suspended for a key of a suspended org.
          */
         get: operations["whoami"];
         put?: never;
@@ -4027,6 +4036,7 @@ export interface components {
             client_secret?: string;
             display_name?: string;
             enabled?: boolean;
+            /** @description The provider's issuer, exactly as its metadata and ID tokens give it. A different value, even by a trailing slash, removes every member's link to an account at the provider: members must link again before they can sign in through SSO. Changing the scheme or host needs client_secret in the same request. */
             issuer_url?: string;
             scopes?: string[];
         };
@@ -10674,7 +10684,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Rate limited, for an API key: a key's whoami call spends one request from its org's bucket, and the bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds. */
+            /** @description Rate limited: a key's whoami call spends one request from its org's bucket, a session's one from its user's bucket for the /cves routes, and the bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds. */
             429: {
                 headers: {
                     /** @description Seconds to wait before sending the request again. */

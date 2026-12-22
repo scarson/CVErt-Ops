@@ -38,7 +38,7 @@ func TestDigestRun_HoldsNoRowBeforeClaim(t *testing.T) {
 		}); err != nil {
 			t.Errorf("update the report: %v", err)
 		}
-		if err := s.BindChannelToReport(waitCtx, org.ID, report.ID, channel); err != nil {
+		if _, err := s.BindChannelToReport(waitCtx, org.ID, report.ID, channel); err != nil {
 			t.Errorf("bind a channel to the report: %v", err)
 		}
 		if _, err := s.DB().ExecContext(waitCtx, `UPDATE organizations SET name = 'Renamed too' WHERE id = $1`, org.ID); err != nil {

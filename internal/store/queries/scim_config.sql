@@ -18,9 +18,15 @@ WHERE c.token_hash = $1;
 -- name: GetSCIMConfigBySSOConnectionID :one
 SELECT * FROM scim_configs WHERE sso_connection_id = $1;
 
--- name: UpdateSCIMConfig :exec
+-- name: GetSCIMConfigForUpdate :one
+-- Locks the configuration for an edit computed from the values read. Unlike FOR UPDATE,
+-- this does not block foreign-key checks.
+SELECT * FROM scim_configs WHERE org_id = $1 FOR NO KEY UPDATE;
+
+-- name: UpdateSCIMConfig :one
 UPDATE scim_configs SET enabled = $2, default_role = $3, updated_at = now()
-WHERE org_id = $1;
+WHERE org_id = $1
+RETURNING *;
 
 -- name: UpdateSCIMConfigToken :exec
 UPDATE scim_configs SET token_hash = $2, token_prefix = $3, updated_at = now()

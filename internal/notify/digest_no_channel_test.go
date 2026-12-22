@@ -54,7 +54,7 @@ func TestWorker_Digest_RunWithoutChannelCounts(t *testing.T) {
 	}
 
 	channelID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "DigestLateChannel")
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, channelID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, channelID); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
 	makeDue(ran.LastRunAt.Time)

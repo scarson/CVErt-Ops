@@ -147,12 +147,14 @@ function warnAbout(changes: Changes): boolean {
     sentences.push('If a value is wrong, members cannot sign in through single sign-on.')
   }
   if (changesIssuer) {
-    sentences.push('After the issuer changes, have every member who linked their account link it again.')
+    sentences.push(
+      "Changing the issuer removes every member's link to the identity provider. Members cannot use single sign-on until they link their account again.",
+    )
   } else if (changes.client_id !== undefined) {
     sentences.push('Members may also have to link their account again.')
   }
   sentences.push(
-    `Anyone without another way to sign in, such as a password, ${disables ? 'is' : 'can be'} locked out. Make sure that you have one.`,
+    `Anyone without another way to sign in, such as a password, ${disables || changesIssuer ? 'is' : 'can be'} locked out. Make sure that you have one.`,
   )
   Object.assign(warning, {
     open: true,

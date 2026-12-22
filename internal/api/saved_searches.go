@@ -3,6 +3,7 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -268,42 +269,10 @@ func (srv *Server) patchSavedSearchHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// Fetch existing search.
-	existing, err := srv.store.GetSavedSearch(r.Context(), orgID, id)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "get saved search for patch", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if existing == nil {
-		writeProblem(w, http.StatusNotFound, "not found")
-		return
-	}
-
-	oldEntry := savedSearchToEntry(existing)
-
-	// RBAC: private → only creator; shared → creator OR admin+.
-	if !canModifySavedSearch(existing, userID, role) {
-		writeProblem(w, http.StatusForbidden, "forbidden")
-		return
-	}
-
 	var req patchSavedSearchRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-
-	// Apply updates (read-then-write).
-	params := store.UpdateSavedSearchParams{
-		Name:      existing.Name,
-		QueryJSON: existing.QueryJSON,
-		IsShared:  existing.IsShared,
-	}
-	if existing.NlQuery.Valid {
-		s := existing.NlQuery.String
-		params.NlQuery = &s
-	}
-
 	if req.Name != nil {
 		if strings.TrimSpace(*req.Name) == "" {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
@@ -314,7 +283,6 @@ func (srv *Server) patchSavedSearchHandler(w http.ResponseWriter, r *http.Reques
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 			return
 		}
-		params.Name = *req.Name
 	}
 	if req.NlQuery != nil && utf8.RuneCountInString(*req.NlQuery) > maxNlQueryLength {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
@@ -322,28 +290,33 @@ func (srv *Server) patchSavedSearchHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if req.QueryJSON != nil {
-		// Validate the provided DSL.
 		if details := validateDSL(*req.QueryJSON); len(details) > 0 {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", details...)
 			return
 		}
-		params.QueryJSON = *req.QueryJSON
-	}
-	if req.NlQuery != nil {
-		params.NlQuery = req.NlQuery
-	}
-	if req.IsShared != nil {
-		params.IsShared = *req.IsShared
 	}
 
-	updated, err := srv.store.UpdateSavedSearch(r.Context(), orgID, id, params)
-	if err != nil {
-		if isUniqueViolation(err) {
-			writeProblem(w, http.StatusConflict, savedSearchNameInUse)
-			return
+	existing, updated, err := srv.store.UpdateSavedSearch(r.Context(), orgID, id, func(search *store.SavedSearchRow) error {
+		// RBAC: private → only creator; shared → creator OR admin+.
+		if !canModifySavedSearch(search, userID, role) {
+			return &editRefusal{status: http.StatusForbidden, detail: "forbidden"}
 		}
-		slog.ErrorContext(r.Context(), "update saved search", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
+		if req.Name != nil {
+			search.Name = *req.Name
+		}
+		if req.QueryJSON != nil {
+			search.QueryJSON = *req.QueryJSON
+		}
+		if req.NlQuery != nil {
+			search.NlQuery = sql.NullString{String: *req.NlQuery, Valid: true}
+		}
+		if req.IsShared != nil {
+			search.IsShared = *req.IsShared
+		}
+		return nil
+	})
+	if err != nil {
+		writeEditError(w, r, err, "update saved search", "", savedSearchNameInUse)
 		return
 	}
 	if updated == nil {
@@ -359,7 +332,7 @@ func (srv *Server) patchSavedSearchHandler(w http.ResponseWriter, r *http.Reques
 		EntityID:   id.String(),
 		EntityName: updated.Name,
 		Success:    true,
-		OldState:   oldEntry,
+		OldState:   savedSearchToEntry(existing),
 		NewState:   savedSearchToEntry(updated),
 	})
 }

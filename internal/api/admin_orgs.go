@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/scarson/cvert-ops/internal/secure"
 	"github.com/scarson/cvert-ops/internal/store"
 )
 
@@ -134,6 +135,10 @@ func (srv *Server) adminPatchOrgHandler(w http.ResponseWriter, r *http.Request) 
 		Tier:    body.Tier,
 		Suspend: body.Suspend,
 	})
+	if errors.Is(err, sql.ErrNoRows) {
+		writeProblem(w, http.StatusNotFound, "organization not found")
+		return
+	}
 	if err != nil {
 		slog.ErrorContext(r.Context(), "admin patch org", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
@@ -142,7 +147,21 @@ func (srv *Server) adminPatchOrgHandler(w http.ResponseWriter, r *http.Request) 
 	// The next request in the org gets its tier's limits, not the cached ones.
 	srv.tierCache.Invalidate(orgID)
 
-	writeJSON(w, http.StatusOK, toAdminOrgResponse(updated))
+	if updated.PreviousTier != "" {
+		srv.recordSiteAdminAction(r, secure.EventAdminOrgTierChanged, &orgID, map[string]any{
+			"previous_tier": updated.PreviousTier,
+			"tier":          updated.Tier,
+		})
+	}
+	if updated.SuspensionChanged {
+		event := secure.EventAdminOrgUnsuspended
+		if updated.SuspendedAt != nil {
+			event = secure.EventAdminOrgSuspended
+		}
+		srv.recordSiteAdminAction(r, event, &orgID, nil)
+	}
+
+	writeJSON(w, http.StatusOK, toAdminOrgResponse(&updated.AdminOrgRow))
 }
 
 // adminOrgUsageHandler handles GET /api/v1/admin/orgs/{org_id}/usage.

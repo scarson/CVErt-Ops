@@ -2085,6 +2085,18 @@ v1 `json.Unmarshal` also calls `UnmarshalJSONFrom`, so v1 callers keep working. 
 
 **The Lesson:** A struct tag is read by every library that reflects over the type, not only by the encoder. When a tag changes for one of them, regenerate every artifact the others derive from it (here `openapi.json` and `web/src/lib/api/schema.d.ts`) and diff it.
 
+### API-18: A Decision on a Row or a Count Read Before the Write's Transaction
+
+**The Flaw:** A PATCH handler reads a row, puts the request's fields into the copy, and writes every column back in a second transaction. A create handler counts an org's resources in one transaction, compares the count with the tier's limit, and inserts in another. In both, the write relies on a read that no lock keeps true.
+
+**Why It Matters:** Of two PATCHes at once that change different fields, the second restores the first one's field, and both answer 200. Of two creates at one below the limit, both pass the check and the org ends over it. One transaction is not enough: at READ COMMITTED neither sees the other's uncommitted row.
+
+**The Fix:**
+- PATCH: `editRow` (`internal/store/edit_row.go`) reads the row `FOR NO KEY UPDATE`, hands it to an edit callback and writes the result in one transaction. Checks that depend on the row's present state belong in the callback; checks of the body alone run before it.
+- Limits: `requireBelowTierLimit` (`internal/store/tier_limit.go`) takes an advisory lock per org and resource, then counts, in the transaction that inserts. It is the first lock the transaction takes.
+
+**The Lesson:** What a write depends on is read in the write's transaction, under a lock that every competing writer takes. Prove it with a forced order: hold the lock in the test, wait until both requests wait for it (`WaitForLockWaiters`), then release it. Two goroutines started together pass by luck.
+
 ---
 
 ### API-19: `encoding/json/v2` Words the Same Error in Two Ways
@@ -2118,6 +2130,7 @@ When writing or reviewing HTTP handlers and middleware, verify each item:
 - [ ] `huma.ValidateStrictCasing` stays true, so huma's validator matches member names exactly as the `encoding/json/v2` request format decodes them (API-15)
 - [ ] No type reachable from a strict `encoding/json/v2` decode implements `UnmarshalJSON([]byte)`; it implements `UnmarshalJSONFrom` with `jsonv2.UnmarshalDecode` (API-16)
 - [ ] A response field retagged `omitzero` that is a pointer to a scalar also has `nullable:"false"`, and `openapi.json` regenerates without a diff (API-17)
+- [ ] Does every PATCH read and write its row in one transaction under the row's lock, and does every limit count and insert in one transaction under a lock that all creates take (API-18)?
 - [ ] No response and no test's expected text contains the text of a `*jsonv2.SemanticError`; `jsontype.Mismatch` words it (API-19)
 
 ---
@@ -3378,6 +3391,7 @@ These findings were predictive. Many proved accurate when implementation began; 
 | 2026-12-22 | Material change review | Architecture (ARCH-46 updated, ARCH-49) | Empirical — one unchanged CVE on its way from an advisory through NVD's analysis states to MITRE's publication gave a matching rule seven alert events |
 | 2026-12-22 | Weekly digests (`dev/plans/2026-12-22-teams-channels-and-digests-plan.md`) | Notification (NOTIFY-28) | Empirical — a daily digest at a time that a clock change skipped ran an hour early on every later day |
 | 2026-12-22 | CPE watchlists with many items | Database (DB-30) | Empirical — a rule with 200 CPE items took 85 s of CPU time for 5,000 candidate CVEs, because the planner expected about one item; measured on 200,000 CVEs and 1,000,000 CPEs |
+| 2026-12-22 | Review of the organisation API | API (API-18) | Empirical — with both requests held at the lock, one of two PATCHes of a resource was lost and two creates passed a limit with room for one |
 | 2026-12-22 | Review of the operations and rule values change | API (API-19) | Empirical — a test that required the text of a json/v2 decode error passed in one process and failed in the next |
 
 ## A.3 Meta-Observations on the Review Process
@@ -3425,7 +3439,7 @@ All pitfalls by domain, with entry count and key themes. For detailed status per
 | §5 Notification & Alert | NOTIFY-1 – NOTIFY-28 | Activation scan (silent + async + paginated + zombie sweep), EPSS separate evaluator, dry-run isolation, rejected CVE filter, webhook delivery (3-phase + timeout + MaxConnsPerHost + body drain), fan-out (WaitGroup + per-channel continue), debounce, soft-delete channels, retry jitter, evaluator cursor re-scan window, digest re-scan window with sent-version list, digest total count beyond the row limit, digest claim held for the whole run, alert debounce index over open batches only, per-event state read in the writing transaction, fan-out obligation recorded on the event and claimed with its deliveries, recurring runs built from their calendar date |
 | §6 Architecture & Ops | ARCH-1 – ARCH-49 | RLS deployment config, timezone/automemlimit/SimpleProtocol imports, migration locks, DST-safe scheduling, connection pool sizing, statement timeout, rate limiter eviction, feature flag enforcement points, infrastructure-consumer connection, silent error suppression, config constant invariants, goroutine lifecycle (WithoutCancel + join + semaphore + timeout), stable bytes for hash inputs (v1 marshal, RFC 8785, v2 map order), hash inputs reduced to what is material |
 
-**Total: 191 pitfall IDs across 6 domains (FEED 29, DB 30, AUTH 38, API 17, NOTIFY 28, ARCH 49); DB-23 and ARCH-27 point to other entries.**
+**Total: 192 pitfall IDs across 6 domains (FEED 29, DB 30, AUTH 38, API 18, NOTIFY 28, ARCH 49); DB-23 and ARCH-27 point to other entries.**
 
 ---
 

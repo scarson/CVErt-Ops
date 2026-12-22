@@ -72,11 +72,17 @@ func writeProblem(w http.ResponseWriter, status int, detail string) {
 // problems (problemWithoutValues), the details are written without their value,
 // so no response echoes request data.
 func writeProblemWithErrors(w http.ResponseWriter, status int, detail string, errs ...*huma.ErrorDetail) {
+	writeProblemTypedWithErrors(w, status, "", detail, errs...)
+}
+
+// writeProblemTypedWithErrors is writeProblemWithErrors with a problem type; "" leaves it out.
+func writeProblemTypedWithErrors(w http.ResponseWriter, status int, problemType, detail string, errs ...*huma.ErrorDetail) {
 	details := make([]*huma.ErrorDetail, len(errs))
 	for i, e := range errs {
 		details[i] = &huma.ErrorDetail{Message: e.Message, Location: e.Location}
 	}
 	writeEncoded(w, status, "application/problem+json", huma.ErrorModel{
+		Type:   problemType,
 		Title:  http.StatusText(status),
 		Status: status,
 		Detail: detail,

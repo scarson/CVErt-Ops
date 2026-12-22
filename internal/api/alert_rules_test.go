@@ -778,7 +778,7 @@ func TestUnbindChannelFromRule_204(t *testing.T) {
 	}
 
 	// Bind via store directly.
-	if err := db.BindChannelToRule(ctx,
+	if _, err := db.BindChannelToRule(ctx,
 		mustParseUUID(t, createdRule.ID),
 		mustParseUUID(t, createdChan.ID),
 		mustParseUUID(t, aliceReg.OrgID),
@@ -881,10 +881,10 @@ func TestListChannelsForRule(t *testing.T) {
 	// Bind both channels via store.
 	orgUUID := mustParseUUID(t, aliceReg.OrgID)
 	ruleUUID := mustParseUUID(t, createdRule.ID)
-	if err := db.BindChannelToRule(ctx, ruleUUID, mustParseUUID(t, chan1.ID), orgUUID); err != nil {
+	if _, err := db.BindChannelToRule(ctx, ruleUUID, mustParseUUID(t, chan1.ID), orgUUID); err != nil {
 		t.Fatalf("bind channel 1: %v", err)
 	}
-	if err := db.BindChannelToRule(ctx, ruleUUID, mustParseUUID(t, chan2.ID), orgUUID); err != nil {
+	if _, err := db.BindChannelToRule(ctx, ruleUUID, mustParseUUID(t, chan2.ID), orgUUID); err != nil {
 		t.Fatalf("bind channel 2: %v", err)
 	}
 
@@ -1041,6 +1041,40 @@ func TestPatchStateMachine_ActiveDSLChange(t *testing.T) {
 	}
 }
 
+// A PATCH of the conditions decides anew which evaluators run the rule: the EPSS evaluator
+// takes rules with an EPSS condition, and the batch evaluator skips those with no other.
+func TestAlertRule_PatchConditionsSetsEPSSFlags(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+	orgID, token := signInAdmin(t, ctx, ts)
+	rule := db.MustCreateAlertRule(t, ctx, mustParseUUID(t, orgID), "rule")
+
+	const epss, severity = `{"field":"epss_score","operator":"gte","value":0.5}`, `{"field":"severity","operator":"eq","value":"critical"}`
+	for _, tc := range []struct {
+		conditions        string
+		hasEPSS, epssOnly bool
+	}{
+		{epss, true, true},
+		{epss + "," + severity, true, false},
+		{severity, false, false},
+	} {
+		resp := doPatchAlertRule(t, ctx, ts, token, orgID, rule.ID.String(), `{"conditions":[`+tc.conditions+`]}`)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("PATCH of %s = %d, want 200", tc.conditions, resp.StatusCode)
+		}
+		stored, err := db.GetAlertRule(ctx, mustParseUUID(t, orgID), rule.ID)
+		if err != nil || stored == nil {
+			t.Fatalf("GetAlertRule = (%v, %v)", stored, err)
+		}
+		if stored.HasEpssCondition != tc.hasEPSS || stored.IsEpssOnly != tc.epssOnly {
+			t.Errorf("%s: has EPSS %v, only EPSS %v; want %v and %v", tc.conditions, stored.HasEpssCondition, stored.IsEpssOnly, tc.hasEPSS, tc.epssOnly)
+		}
+	}
+}
+
 // TestPatchStateMachine_ActiveNameOnly verifies that PATCH with name-only change
 // on an active rule returns 200 with status staying active.
 func TestPatchStateMachine_ActiveNameOnly(t *testing.T) {
@@ -1176,6 +1210,70 @@ func TestPatchStateMachine_ActiveDisable(t *testing.T) {
 	_ = json.NewDecoder(patchResp.Body).Decode(&patched)
 	if patched.Status != "disabled" {
 		t.Errorf("status = %q, want %q", patched.Status, "disabled")
+	}
+}
+
+// TestPatchStateMachine_DisableWins verifies that enabled=false ends disabled whatever
+// else the PATCH changes: a rule in use that gets conditions in the same request is not
+// activated again, and a rule in error stops counting as in use. A draft was never in use
+// and stays a draft.
+func TestPatchStateMachine_DisableWins(t *testing.T) {
+	t.Parallel()
+	const conditions = `[{"field":"severity","operator":"eq","value":"critical"}]`
+	for _, tc := range []struct {
+		name   string
+		status string
+		body   string
+		want   string
+	}{
+		{"active with conditions", "active", `{"enabled":false,"conditions":` + conditions + `}`, "disabled"},
+		{"active with logic", "active", `{"enabled":false,"logic":"or"}`, "disabled"},
+		{"error", "error", `{"enabled":false}`, "disabled"},
+		{"error with conditions", "error", `{"enabled":false,"conditions":` + conditions + `}`, "disabled"},
+		{"draft", "draft", `{"enabled":false}`, "draft"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			db := testutil.NewTestDB(t)
+			ctx := context.Background()
+			_, ts := newRegisterServer(t, db, "open")
+			reg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
+			loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
+			defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+			token := cookieValue(loginResp, "access_token")
+			orgID := mustParseUUID(t, reg.OrgID)
+			rule := db.MustCreateAlertRule(t, ctx, orgID, "rule")
+			if err := db.SetAlertRuleStatus(ctx, orgID, rule.ID, tc.status); err != nil {
+				t.Fatalf("SetAlertRuleStatus(%s): %v", tc.status, err)
+			}
+
+			resp := doPatchAlertRule(t, ctx, ts, token, reg.OrgID, rule.ID.String(), tc.body)
+			defer resp.Body.Close() //nolint:errcheck,gosec // G104
+			body, err := io.ReadAll(resp.Body)
+			if err != nil || resp.StatusCode != http.StatusOK {
+				t.Fatalf("PATCH = %d (%v), want 200. Body: %s", resp.StatusCode, err, body)
+			}
+			var patched struct {
+				Status string `json:"status"`
+			}
+			if err := json.Unmarshal(body, &patched); err != nil {
+				t.Fatalf("decode PATCH answer: %v", err)
+			}
+			if patched.Status != tc.want {
+				t.Errorf("status in the answer = %q, want %s", patched.Status, tc.want)
+			}
+			stored, err := db.GetAlertRule(ctx, orgID, rule.ID)
+			if err != nil || stored == nil || stored.Status != tc.want {
+				t.Errorf("stored rule = (%+v, %v), want status %s", stored, err, tc.want)
+			}
+			var scans int
+			if err := db.DB().QueryRowContext(ctx, "SELECT count(*) FROM job_queue").Scan(&scans); err != nil {
+				t.Fatalf("count jobs: %v", err)
+			}
+			if scans != 0 {
+				t.Errorf("jobs enqueued = %d, want no activation scan", scans)
+			}
+		})
 	}
 }
 

@@ -82,12 +82,13 @@ describe('InviteMemberDialog', () => {
       expect(vm.availableRoles).toEqual(['admin', 'member', 'viewer'])
     })
 
-    it('admin can invite member and viewer only', async () => {
+    // The server refuses only a role above the caller's own.
+    it('admin can invite admin, member, viewer', async () => {
       await mountDialog({ currentUserRole: 'admin' })
       await flushPromises()
 
       const vm = wrapper.vm as any
-      expect(vm.availableRoles).toEqual(['member', 'viewer'])
+      expect(vm.availableRoles).toEqual(['admin', 'member', 'viewer'])
     })
   })
 

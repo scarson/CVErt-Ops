@@ -144,7 +144,7 @@ func (srv *Server) mfaChallengeHandler(ctx context.Context, input *mfaChallengeI
 				UserID:   &claims.UserID,
 			})
 		}
-		return nil, huma.Error429TooManyRequests("too many email OTP requests — try again later")
+		return nil, hourlyMailLimitError("too many email OTP requests — try again later")
 	}
 
 	code, err := generateEmailOTPCode()
@@ -951,7 +951,7 @@ func (srv *Server) mfaEmailOTPSetupHandler(ctx context.Context, input *mfaEmailO
 				UserID:   &userID,
 			})
 		}
-		return nil, huma.Error429TooManyRequests("too many email OTP requests — try again later")
+		return nil, hourlyMailLimitError("too many email OTP requests — try again later")
 	}
 
 	// Generate and store OTP code.

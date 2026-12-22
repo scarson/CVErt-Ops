@@ -7,11 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
-	"net/http"
-	"strconv"
 	"time"
-
-	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/scarson/cvert-ops/internal/store"
 )
@@ -75,10 +71,7 @@ func (m *lockoutManager) Check(ctx context.Context, email string) (allowed bool,
 // accountLockedError builds the 429 response returned while an account is
 // locked, with the remaining lockout time in Retry-After.
 func accountLockedError(retryAfter time.Duration) error {
-	return huma.ErrorWithHeaders(
-		huma.Error429TooManyRequests("account temporarily locked due to too many failed login attempts"),
-		http.Header{"Retry-After": {strconv.Itoa(retryAfterSeconds(retryAfter))}},
-	)
+	return tooManyRequestsError("account temporarily locked due to too many failed login attempts", retryAfter)
 }
 
 // RecordFailure increments the failure count for an email.

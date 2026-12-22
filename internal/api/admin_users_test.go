@@ -380,7 +380,7 @@ func TestAdminResetPassword_InvalidatesSessions(t *testing.T) {
 
 	tokenBytes := sha256.Sum256([]byte("sa-reset-device-token"))
 	tokenHash := hex.EncodeToString(tokenBytes[:])
-	if err := s.srv.store.CreateRememberDeviceToken(ctx, s.targetID, tokenHash, time.Now().Add(24*time.Hour)); err != nil {
+	if err := s.srv.store.CreateRememberDeviceToken(ctx, s.targetID, 1, tokenHash, time.Now().Add(24*time.Hour)); err != nil {
 		t.Fatalf("CreateRememberDeviceToken: %v", err)
 	}
 	before, err := s.srv.store.GetUserByID(ctx, s.targetID)

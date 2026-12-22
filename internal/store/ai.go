@@ -216,7 +216,8 @@ func (s *Store) PutAICache(ctx context.Context, orgID uuid.UUID, feature, prompt
 	})
 }
 
-// InsertAIRequestLog records an AI request for observability. Uses org TX.
+// InsertAIRequestLog records an AI request for observability. A request that used no tokens,
+// as one answered from the cache, is stored with counts of zero. Uses org TX.
 func (s *Store) InsertAIRequestLog(ctx context.Context, entry AIRequestLogEntry) error {
 	return s.withOrgTx(ctx, entry.OrgID, func(q *generated.Queries) error {
 		return q.InsertAIRequestLog(ctx, generated.InsertAIRequestLogParams{
@@ -227,8 +228,8 @@ func (s *Store) InsertAIRequestLog(ctx context.Context, entry AIRequestLogEntry)
 			PromptVersion: entry.PromptVersion,
 			Model:         entry.Model,
 			CacheHit:      entry.CacheHit,
-			InputTokens:   toNullInt32(entry.InputTokens),
-			OutputTokens:  toNullInt32(entry.OutputTokens),
+			InputTokens:   tokenCount(entry.InputTokens),
+			OutputTokens:  tokenCount(entry.OutputTokens),
 			LatencyMs:     int32(entry.LatencyMS), //nolint:gosec // G115: latency in ms fits int32
 			Status:        entry.Status,
 			ErrorType:     dbutil.NullString(entry.ErrorType),
@@ -236,12 +237,7 @@ func (s *Store) InsertAIRequestLog(ctx context.Context, entry AIRequestLogEntry)
 	})
 }
 
-
-// toNullInt32 converts an int to sql.NullInt32; zero maps to NULL.
-func toNullInt32(v int) sql.NullInt32 {
-	if v == 0 {
-		return sql.NullInt32{}
-	}
-	return sql.NullInt32{Int32: int32(v), Valid: true} //nolint:gosec // G115: token counts fit int32
+// tokenCount is a measured token count for a nullable column: zero is stored as zero.
+func tokenCount(n int) sql.NullInt32 {
+	return sql.NullInt32{Int32: int32(n), Valid: true} //nolint:gosec // G115: token counts fit int32
 }
-

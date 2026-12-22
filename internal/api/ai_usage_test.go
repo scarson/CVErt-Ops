@@ -171,11 +171,12 @@ type aiLogRow struct {
 	inputTokens, outputTokens int
 }
 
-// wantLog checks the org's request log rows for the feature, oldest first.
+// wantLog checks the org's request log rows for the feature, oldest first. A token count that
+// is NULL reads as -1.
 func (e *aiUsageEnv) wantLog(t *testing.T, want ...aiLogRow) {
 	t.Helper()
 	rows, err := e.db.DB().QueryContext(context.Background(),
-		`SELECT status, COALESCE(error_type, ''), COALESCE(input_tokens, 0), COALESCE(output_tokens, 0)
+		`SELECT status, COALESCE(error_type, ''), COALESCE(input_tokens, -1), COALESCE(output_tokens, -1)
 		 FROM ai_request_log WHERE org_id = $1 AND feature = $2 ORDER BY created_at`, e.orgID, e.feature.name)
 	if err != nil {
 		t.Fatalf("read ai_request_log: %v", err)

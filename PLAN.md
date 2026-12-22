@@ -1557,7 +1557,7 @@ Summaries are available on every tier within its daily quota; the planned Pro+ g
 ### 13.4 AI Gateway Requirements
 Central service enforces:
 - per-org daily quota: NL search 10 / 100 / 1000 and summaries 5 / 50 / 500 per UTC day for Free / Pro / Enterprise (`AI_NL_SEARCH_LIMIT_*`, `AI_SUMMARIZE_LIMIT_*`), with per-org overrides in `ai_quota_overrides` (set with `cvert-ops quota set|get|list|delete`)
-- request logging without prompt content (`ai_request_log`, with token counts)
+- request logging without prompt content (`ai_request_log`, with token counts; a request that used none, as one answered from the cache, has 0)
 - caching (`ai_cache`) keyed by `(org_id, feature, prompt_version, input_hash)`; `prompt_version` is a hash of the feature's own system prompt, so a change to a prompt invalidates that feature's answers and no others
 - token counters for cost tracking; the model's thinking tokens count as output, as the vendor bills them
 

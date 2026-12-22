@@ -307,12 +307,12 @@ type aiRequestLogRow struct {
 }
 
 // aiRequestLogRows reads an org's AI request log rows, ordered by input hash,
-// through the superuser connection.
+// through the superuser connection. A token count that is NULL reads as -1.
 func aiRequestLogRows(t *testing.T, s *testutil.TestDB, orgID uuid.UUID) []aiRequestLogRow {
 	t.Helper()
 	rows, err := s.DB().QueryContext(context.Background(), `
 		SELECT feature, input_hash, status, coalesce(error_type, ''), cache_hit,
-		       coalesce(input_tokens, 0), coalesce(output_tokens, 0)
+		       coalesce(input_tokens, -1), coalesce(output_tokens, -1)
 		FROM ai_request_log WHERE org_id = $1 ORDER BY input_hash`, orgID)
 	if err != nil {
 		t.Fatalf("read AI request log: %v", err)

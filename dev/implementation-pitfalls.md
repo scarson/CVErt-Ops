@@ -915,7 +915,7 @@ The prescribed sort order: `cve_references` by `url_canonical ASC`, `cve_affecte
 
 **The Flaw:** The `ai_request_log` table has `input_tokens INT NULL` and `output_tokens INT NULL`. A helper function `toNullInt32(v int32)` was used to convert Go values to `sql.NullInt32`. The implementation treated `0` as "no value" and mapped it to `NULL`.
 
-**Status: DIVERGED — `toNullInt32()` maps 0 to NULL. Zero token counts are indistinguishable from "not measured."**
+**Status: FIXED — `InsertAIRequestLog` stores every token count as given, so a request that used no tokens has 0.**
 
 **Why It Matters:** An LLM response that consumed 0 output tokens (e.g., the model returned an empty structured response that was parsed from headers, or a cached response with no generation) is a valid measurement. Mapping `0 -> NULL` loses the distinction between "we measured the token count and it was zero" and "we didn't measure the token count." This corrupts analytics: `AVG(output_tokens)` excludes NULL rows, so zero-token responses are invisible in cost tracking. For billing purposes, the difference between "zero cost" and "unknown cost" matters.
 
@@ -3326,7 +3326,7 @@ These findings were predictive. Many proved accurate when implementation began; 
 |--------|-------|-------|
 | VALIDATED | 106 | Code matches prescription |
 | DIVERGED (better) | 2 | 5.8 (chi RealIP vs custom TRUSTED_PROXIES), 6.2 (strings.Clone in 8/9 adapters) |
-| DIVERGED (gap) | 2 | 10.3s (toNullInt32 maps 0→NULL), 13.1 (Docker Compose superuser) |
+| DIVERGED (gap) | 2 | 10.3s (toNullInt32 maps 0→NULL; fixed since, see DB-25), 13.1 (Docker Compose superuser) |
 | PARTIALLY IMPLEMENTED | 2 | 8.8 (query string rejection), 9.1 (23505→409 coverage) |
 | UNIMPLEMENTED (expected) | 3 | 5.2 (bulk import Phase 2), 9.5 (Slack), 5.17 (child sort) |
 | SUPERSEDED | 1 | 5.12 (semver — not implemented yet) |

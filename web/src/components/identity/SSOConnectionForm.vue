@@ -57,9 +57,10 @@ function draftOf(connection: Connection | null) {
 const draft = reactive(draftOf(props.connection))
 
 // The server keeps the stored secret only for the scheme, host and port it was saved for.
-const issuerMoved = computed(
-  () => props.connection !== null && !sameOrigin(draft.issuer_url.trim(), props.connection.issuer_url),
-)
+const issuerMoved = computed(() => {
+  const issuer = draft.issuer_url.trim()
+  return props.connection !== null && URL.canParse(issuer) && !sameOrigin(issuer, props.connection.issuer_url)
+})
 
 const secretHint = computed(() => {
   if (!props.connection) return 'Stored encrypted and never shown again.'
@@ -104,7 +105,11 @@ function findErrors(): FieldErrors<Field> {
   const secret = secretError()
   return {
     ...(!display_name && { display_name: 'Enter a display name.' }),
-    ...(!issuer_url && { issuer_url: 'Enter the issuer URL.' }),
+    ...(!URL.canParse(issuer_url) && {
+      issuer_url: issuer_url
+        ? 'Enter the full address, such as https://idp.example.com.'
+        : 'Enter the issuer URL.',
+    }),
     ...(!client_id && { client_id: 'Enter the client ID.' }),
     ...(secret && { client_secret: secret }),
     // A connection stored without openid can still be disabled.
@@ -117,20 +122,33 @@ function findErrors(): FieldErrors<Field> {
 
 const warning = reactive({ open: false, title: '', description: '', confirmLabel: '', pendingLabel: '' })
 
-/** Asks before a change that can stop the sign-in of an enabled connection. */
+/**
+ * Asks before a change that can stop the sign-in of an enabled connection, and before a changed
+ * issuer. Members can have links from when a disabled connection was enabled.
+ */
 function warnAbout(changes: Changes): boolean {
-  if (!props.connection?.enabled) return false
+  const enabled = props.connection?.enabled ?? false
   const disables = changes.enabled === false
-  const movesIdentities = changes.issuer_url !== undefined || changes.client_id !== undefined
-  if (!disables && !movesIdentities && changes.client_secret === undefined) return false
+  const changesIssuer = changes.issuer_url !== undefined
+  const changesSignIn = [changes.client_id, changes.client_secret, changes.scopes].some(
+    (value) => value !== undefined,
+  )
+  if (!changesIssuer && !(enabled && (disables || changesSignIn))) return false
 
-  const sentences = [
-    disables
-      ? 'Members cannot sign in through single sign-on while it is disabled.'
-      : 'If a value is wrong, members cannot sign in through single sign-on.',
-    'Anyone without another way to sign in, such as a password, is locked out. Make sure that you have one.',
-    ...(movesIdentities ? ['Members may also have to link their account again.'] : []),
-  ]
+  const sentences: string[] = []
+  if (disables) {
+    sentences.push('Members cannot sign in through single sign-on while it is disabled.')
+  } else if (enabled) {
+    sentences.push('If a value is wrong, members cannot sign in through single sign-on.')
+  }
+  if (changesIssuer) {
+    sentences.push('After the issuer changes, have every member who linked their account link it again.')
+  } else if (changes.client_id !== undefined) {
+    sentences.push('Members may also have to link their account again.')
+  }
+  sentences.push(
+    `Anyone without another way to sign in, such as a password, ${disables ? 'is' : 'can be'} locked out. Make sure that you have one.`,
+  )
   Object.assign(warning, {
     open: true,
     title: disables ? 'Disable single sign-on?' : 'Change how members sign in?',

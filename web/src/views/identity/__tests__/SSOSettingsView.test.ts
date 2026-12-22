@@ -256,6 +256,19 @@ describe('SSOSettingsView', () => {
       expect(mockPOST).not.toHaveBeenCalled()
     })
 
+    it.each(['idp.example.com', 'https://', 'not an address'])(
+      'refuses the issuer %s at its own field',
+      async (issuer) => {
+        await fillSetUp()
+        await setInputValue('sso-issuer-url', issuer)
+        await saveConnection()
+
+        expect(text('sso-issuer-url-error')).toContain('full address')
+        expect(document.activeElement).toBe(getInput('sso-issuer-url'))
+        expect(mockPOST).not.toHaveBeenCalled()
+      },
+    )
+
     it('puts a refusal at its field and keeps what was typed', async () => {
       mockPOST.mockResolvedValue(
         problem(422, undefined, 'validation failed', {
@@ -345,6 +358,7 @@ describe('SSOSettingsView', () => {
       saved({ scopes: ['openid', 'email'] })
       await setInputValue('sso-scopes', ' openid  email openid ')
       await saveConnection()
+      await confirm()
 
       expect(mockPATCH.mock.lastCall![1]).toMatchObject({ body: { scopes: ['openid', 'email'] } })
       expect(getInput('sso-scopes').value).toBe('openid email')
@@ -401,6 +415,7 @@ describe('SSOSettingsView', () => {
       saved({ enabled: false, issuer_url: issuer })
       await setInputValue('sso-client-secret', SECRET)
       await saveConnection()
+      await confirm()
       expect(mockPATCH.mock.lastCall![1]).toMatchObject({
         body: { issuer_url: issuer, client_secret: SECRET },
       })
@@ -411,6 +426,7 @@ describe('SSOSettingsView', () => {
       saved({ enabled: false, issuer_url: 'https://idp.example.com/tenant' })
       await setInputValue('sso-issuer-url', 'https://idp.example.com/tenant')
       await saveConnection()
+      await confirm()
 
       expect(mockPATCH.mock.lastCall![1]).toEqual({
         params: { path: { org_id: 'org-1' } },
@@ -428,8 +444,20 @@ describe('SSOSettingsView', () => {
       )
       await setInputValue('sso-issuer-url', 'https://idp.example.com/tenant')
       await saveConnection()
+      await confirm()
 
       expect(text('sso-client-secret-error')).toBe(message)
+    })
+
+    it('does not ask for the secret again for an issuer that is not an address', async () => {
+      await mountWith(makeSSO())
+      await setInputValue('sso-issuer-url', 'idp.example.com')
+      await saveConnection()
+
+      expect(text('sso-issuer-url-error')).toContain('full address')
+      expect(findTestId('sso-client-secret-error')).toBeNull()
+      expect(wrapper.text()).toContain('Leave empty to keep the stored secret')
+      expect(findTestId('confirm-action')).toBeNull()
     })
 
     it('shows a role lost in another session in the form', async () => {
@@ -462,16 +490,20 @@ describe('SSOSettingsView', () => {
     })
 
     it.each([
-      ['sso-issuer-url', 'https://idp.example.com/tenant', true],
-      ['sso-client-id', 'other-client', true],
-      ['sso-client-secret', SECRET, false],
-    ])('warns before a changed %s of an enabled connection', async (id, value, losesLinks) => {
+      ['sso-issuer-url', 'https://idp.example.com/tenant', 'have every member who linked their account link it again'],
+      ['sso-client-id', 'other-client', 'Members may also have to link their account again'],
+      ['sso-client-secret', SECRET, null],
+      ['sso-scopes', 'openid groups', null],
+    ])('warns before a changed %s of an enabled connection', async (id, value, linking) => {
       await mountWith(makeSSO())
       await setInputValue(id, value)
       await saveConnection()
 
       expect(bodyText()).toContain('Change how members sign in?')
-      expect(bodyText().includes('link their account again')).toBe(losesLinks)
+      expect(bodyText()).toContain('If a value is wrong, members cannot sign in')
+      expect(bodyText()).toContain('without another way to sign in')
+      if (linking) expect(bodyText()).toContain(linking)
+      else expect(bodyText()).not.toContain('their account again')
       expect(document.body.innerHTML).not.toContain(SECRET)
       await clickTestId('confirm-cancel')
       await flushPromises()
@@ -479,7 +511,28 @@ describe('SSOSettingsView', () => {
       expect(getInput(id).value).toBe(value)
     })
 
-    it('does not warn while the connection is disabled', async () => {
+    it('warns before a changed issuer of a disabled connection, whose members can have links', async () => {
+      await mountWith(makeSSO({ enabled: false }))
+      await setInputValue('sso-issuer-url', 'https://idp.example.com/tenant')
+      await saveConnection()
+
+      expect(mockPATCH).not.toHaveBeenCalled()
+      expect(bodyText()).toContain('have every member who linked their account link it again')
+      expect(bodyText()).not.toContain('If a value is wrong')
+    })
+
+    it('warns of both when it is disabled and gets another issuer', async () => {
+      await mountWith(makeSSO())
+      await setInputValue('sso-issuer-url', 'https://idp.example.com/tenant')
+      await setChecked('sso-enabled', false)
+      await saveConnection()
+
+      expect(bodyText()).toContain('Disable single sign-on?')
+      expect(bodyText()).toContain('while it is disabled')
+      expect(bodyText()).toContain('have every member who linked their account link it again')
+    })
+
+    it('does not warn before other changes while the connection is disabled', async () => {
       await mountWith(makeSSO({ enabled: false }))
       mockPATCH.mockResolvedValue(ok(makeSSO({ enabled: false, client_id: 'other-client' })))
       await setInputValue('sso-client-id', 'other-client')

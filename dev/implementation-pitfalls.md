@@ -1919,7 +1919,7 @@ INSERT INTO alert_events (..., feed_seq) VALUES (..., nextval('alert_event_feed_
 ```
 Postgres makes a commit visible before it releases the committing transaction's locks, so the next writer in the org draws a larger value only after the previous row is visible or rolled back: position order is commit order per org. The rules that keep it true:
 - every writer of `feed_seq` takes the org lock before touching the row: insert, reopen and resolve in the store, and the late-binding move in the merge pipeline (`moveAlertEvents`). A writer that locks the row first can deadlock with an insert of the same event, which holds the org lock and waits on the row
-- a transaction that changes events of several orgs (the late-binding move) takes their locks in lock-key order (`hashtext(org_id::text)`), and changes only the events of orgs it has locked
+- a transaction that changes events of several orgs (the late-binding move) takes their locks in lock-key order (`hashtext(org_id::text)`), and changes only the events of orgs it has locked; if it then finds events of another org, it rolls back to a savepoint, which releases the locks, and takes all of them again in order, because a lock added while it holds the others can deadlock with another move
 - the sequence keeps `CACHE 1`, or cached values are handed out in a different order from the lock
 - the column has no default, so an insert that does not draw a position fails instead of taking one without the lock
 

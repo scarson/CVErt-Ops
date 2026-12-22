@@ -289,6 +289,57 @@ func TestCheckFailOnPrecedence(t *testing.T) {
 	}
 }
 
+// undecidedByPurl answers pkg:npm/<status>@1 with that undecided status and any
+// other purl as byPurl does.
+func undecidedByPurl(i int, item gen.CheckItem) map[string]any {
+	r := byPurl(i, item)
+	switch status := strings.TrimSuffix(strings.TrimPrefix(deref(item.Purl), "pkg:npm/"), "@1"); status {
+	case "invalid":
+		r["status"], r["component"], r["data_complete"] = status, nil, false
+		r["error"] = map[string]any{"code": "invalid_purl", "message": "not a package URL"}
+	case "cannot_evaluate":
+		r["status"], r["reason"], r["data_complete"] = status, "data_incomplete", false
+	case "unresolved":
+		r["status"], r["reason"] = status, "distro_lists_fixes_only"
+	}
+	return r
+}
+
+func TestCheckFailOnNotesUndecidedItems(t *testing.T) {
+	const decides = "; --fail-on does not count them, and none is cleared\n"
+	cases := []struct {
+		name  string
+		purls []string
+		args  []string
+		want  int
+		note  string
+	}{
+		{"all three, no tier reached", []string{"unresolved", "a", "invalid", "cannot_evaluate", "invalid"}, []string{"--fail-on", "kev"}, exitOK,
+			"cvert: note: 4 of 5 answered items are undecided (2 invalid, 1 cannot_evaluate, 1 unresolved)" + decides},
+		{"one status", []string{"other", "unresolved"}, []string{"--fail-on", "kev"}, exitOK,
+			"cvert: note: 1 of 2 answered items is undecided (1 unresolved)" + decides},
+		{"a tier reached", []string{"kev", "cannot_evaluate"}, []string{"--fail-on", "kev"}, exitPriorityTier,
+			"cvert: note: 1 of 2 answered items is undecided (1 cannot_evaluate)" + decides},
+		{"every item decided", []string{"a", "other"}, []string{"--fail-on", "kev"}, exitOK, ""},
+		{"no --fail-on", []string{"invalid", "unresolved"}, nil, exitOK, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := checkServer(t, answering(undecidedByPurl))
+			res := runCLI(t, srv.URL, purlLines(tc.purls...), append([]string{"check"}, tc.args...)...)
+			if res.code != tc.want {
+				t.Errorf("exit %d, want %d; stderr:\n%s", res.code, tc.want, res.stderr)
+			}
+			if !strings.HasPrefix(res.stderr, tc.note) || (strings.Contains(res.stderr, "undecided") != (tc.note != "")) {
+				t.Errorf("stderr = %q, want the note %q", res.stderr, tc.note)
+			}
+			if out := decodeCheck(t, res.stdout); len(out.Results) != len(tc.purls) {
+				t.Errorf("%d results, want %d", len(out.Results), len(tc.purls))
+			}
+		})
+	}
+}
+
 func TestCheckUnknownPriorityEqualToTheKeyIsWithheld(t *testing.T) {
 	srv := checkServer(t, answering(byPurl))
 	assertWithheld(t, runCLI(t, srv.URL, purlLines(testKey), "check", "--fail-on", "kev"))

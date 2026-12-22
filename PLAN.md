@@ -226,7 +226,7 @@ If several CVE IDs appear in the `aliases` array (rare but possible), the lowest
 
 Without this migration, the database ends up with two separate rows (`GHSA-1234` and `CVE-2026-9999`) that the merge pipeline never reconciles, fragmenting alert history and tracking. A moved CVE is re-checked by the alert evaluators (§10.3).
 
-**NVD attribution requirement (required by NVD Terms of Use, open):** Any product using the NVD API must display the following notice in its user interface: _"This product uses the NVD API but is not endorsed or certified by the NVD."_ The SPA (§20) does not show it yet. A `TODO(attribution)` comment in `internal/feed/nvd/adapter.go` marks the requirement until it does.
+**NVD attribution requirement (required by NVD Terms of Use):** Any product using the NVD API must display the following notice in its user interface: _"This product uses the NVD API but is not endorsed or certified by the NVD."_ The SPA (§20) shows it in a footer on every signed-in page, below the scrolling content (`web/src/layouts/AuthenticatedLayout.vue`).
 
 ### 3.3 Ingestion Scheduling, Cursoring, and Idempotency
 
@@ -1038,7 +1038,7 @@ Ingest MITRE CWE list into `cwe_dictionary(cwe_id TEXT PK, name TEXT, descriptio
 
 ### 9.1 Concept
 A watchlist is an org-defined set of things the org cares about:
-- Packages: `(ecosystem, name, optional namespace)`
+- Packages: `(ecosystem, name, optional namespace)`. `name` is the full name as the ecosystem writes it, any scope or group included; `namespace` is stored and not used for matching
 - CPE patterns / exact CPEs
 - CVE IDs (`cve_id`), for CVEs the org already knows it has, such as the findings of a host scanner that keeps its own per-host inventory
 - Vendors/products: not built as an item type. Alert rules match products with `affected.cpe_product` (§10.1); a shared product-list item is deferred (`dev/deferred-features.md` §12, MATCH-2 deferred items)
@@ -1864,8 +1864,8 @@ All numbered phases are complete. The record of each is in `dev/implementation-l
 - **In progress:** API client CLI and MCP server (requirements in §16.2). Decisions and delivery slices: `dev/plans/2026-12-14-agent-access-decisions-and-delivery-plan.md` (REST contract fixes first, then a generated client, read-only MCP over HTTP, then the CLI); detail: `dev/plans/2026-11-13-api-client-cli-and-mcp-server-design.md`.
 - **Designed, waiting for a decision:** Reading Red Hat's unfixed package states in the version check, so RHEL 8–10 main streams can answer `affected` or `not_affected` for CVEs Red Hat has not fixed (proposed, not built: `dev/plans/2026-11-13-redhat-unfixed-package-states-proposal.md` section 3). Deferred product-rule items (`dev/deferred-features.md` §12).
 - **Required before a multi-tenant hosted deployment:** encrypt the alert-event feed cursor or move to per-org positions (Appendix B, alert events); shared rate-limit state before more than one API instance (Decision D6, §16.1).
-- **Gaps between the design and the code, found in the 2026-11-14 review of this document** (marked **Open** where they are described): `http.TimeoutHandler` not applied (§18.3); CVE search outside the org rate limit (§16.1); digest watchlist scope ignored (§12); NVD attribution notice missing from the SPA (§3.2).
-- **Planned and not built:** Microsoft Teams channels (Slack is a webhook format, §11.1); weekly digests and AI digest summaries; CWE dictionary ingestion (§8.2); `import-bulk` (§17.1); CVE annotations and assignment, watchlist templates (§19.5); org deletion and ownership transfer; a session list and per-device sign-out; ecosystem-aware CVSS precedence (§5.1); CVSS and EPSS search filters (§8.1); SAML and WebAuthn; custom notification templates; tracing; exports and billing; SPA pages for alert rules, channels, reports, saved searches and SSO/SCIM settings (§20).
+- **Gaps between the design and the code, found in the 2026-11-14 review of this document** (marked **Open** where they are described): `http.TimeoutHandler` not applied (§18.3); CVE search outside the org rate limit (§16.1); digest watchlist scope ignored (§12).
+- **Planned and not built:** Microsoft Teams channels (Slack is a webhook format, §11.1); weekly digests and AI digest summaries; CWE dictionary ingestion (§8.2); `import-bulk` (§17.1); CVE annotations and assignment, watchlist templates (§19.5); org deletion and ownership transfer; a session list and per-device sign-out; ecosystem-aware CVSS precedence (§5.1); CVSS and EPSS search filters (§8.1); SAML and WebAuthn; custom notification templates; tracing; exports and billing; SPA pages for alert rules, channels, reports, saved searches and SSO/SCIM settings (§20; design `dev/plans/2026-12-22-spa-admin-pages-design.md`).
 
 ### 18.1 Worker Architecture (Decision)
 
@@ -2358,7 +2358,7 @@ Built (`web/src/router/index.ts`):
 - **Signed in:** create org, CVE search, CVE detail (scores, affected packages and ranges, fix status by distribution (§9.4), source comparison), watchlists and watchlist detail, members, groups, account (password, MFA enrolment and methods)
 - **Site admin:** dashboard, orgs, users, feeds, deliveries, audit log, system
 
-Not built: alert rules (list, builder, event history), notification channels and org delivery log, scheduled reports, saved searches, AI natural-language search and summaries, SSO and SCIM settings, the org audit log, billing. The NVD attribution notice (§3.2) is not shown.
+Not built: alert rules (list, builder, event history), notification channels and org delivery log, scheduled reports, saved searches, AI natural-language search and summaries, SSO and SCIM settings, the org audit log, billing. The pages for alert rules, channels, reports, saved searches and SSO/SCIM are designed in `dev/plans/2026-12-22-spa-admin-pages-design.md`, with a plan beside it.
 
 ### 20.3 API Design Implications
 

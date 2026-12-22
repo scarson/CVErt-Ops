@@ -1934,7 +1934,7 @@ The CVErt Ops binary uses cobra for CLI subcommands:
 
 **Graceful shutdown:**
 - On SIGTERM/SIGINT: stop accepting new HTTP requests and new jobs
-- `serve` waits up to `SHUTDOWN_TIMEOUT_SECONDS` (default 60) for in-flight HTTP requests and for the delivery worker to drain, then up to 10 seconds for the work that requests left running (an API key's last-used update, a password reset email). `worker` waits up to the same `SHUTDOWN_TIMEOUT_SECONDS` for running jobs and deliveries. Both then wait up to 3 seconds for database connections to be returned. Jobs still running at exit are reclaimed by stale lock detection (below).
+- `serve` waits up to `SHUTDOWN_TIMEOUT_SECONDS` (default 60) for in-flight HTTP requests and for running deliveries and jobs, then up to 10 seconds for the work that requests left running (an API key's last-used update, a password reset email). `worker` waits up to the same `SHUTDOWN_TIMEOUT_SECONDS` for running jobs and deliveries. Both then wait up to 3 seconds for database connections to be returned. Jobs still running at exit are reclaimed by stale lock detection (below).
 - A second SIGTERM/SIGINT during the shutdown ends the process at once. The Compose `app` service has `stop_grace_period: 75s`, because Docker kills a container after 10 seconds by default
 
 The binary runs two logical components:

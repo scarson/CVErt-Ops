@@ -271,7 +271,11 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		}
 		go feedScheduler.Start(ctx) //nolint:contextcheck // ctx is the process-lifetime context
 	}
-	go workerPool.Start(ctx) //nolint:contextcheck // ctx is the process-lifetime context
+	poolDone := make(chan struct{})
+	go func() {
+		workerPool.Start(ctx) //nolint:contextcheck // ctx is the process-lifetime context
+		close(poolDone)
+	}()
 
 	handler := apiSrv.Handler()
 
@@ -332,8 +336,9 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("graceful shutdown: %w", err)
 	}
 
-	// Wait for delivery worker to drain in-flight deliveries before DB close.
+	// Deliveries and jobs in progress may finish before the database closes.
 	waitStopped(shutdownCtx, "delivery worker", deliveryDone)
+	waitStopped(shutdownCtx, "worker pool", poolDone)
 
 	slog.Info("server stopped")
 	return nil
@@ -506,10 +511,15 @@ func runWorker(cmd *cobra.Command, _ []string) error {
 func waitStopped(ctx context.Context, component string, done <-chan struct{}) {
 	select {
 	case <-done:
-		slog.Info(component + " stopped")
 	case <-ctx.Done():
-		slog.Warn(component + " did not stop within shutdown timeout")
+		select {
+		case <-done: // stopped too, while ctx was used up on another component
+		default:
+			slog.Warn(component + " did not stop within shutdown timeout")
+			return
+		}
 	}
+	slog.Info(component + " stopped")
 }
 
 // closePoolTimeout bounds the wait for database connections at exit.

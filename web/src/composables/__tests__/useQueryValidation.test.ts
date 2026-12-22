@@ -37,8 +37,8 @@ function verdict(errors: { index: number; message: string }[] = [], warnings: ty
 interface Held {
   body: unknown
   signal: AbortSignal
-  resolve: (result: unknown) => Promise<void>
-  reject: () => Promise<void>
+  resolve: (result: unknown) => Promise<unknown>
+  reject: () => Promise<unknown>
 }
 
 function holdRequests(): Held[] {

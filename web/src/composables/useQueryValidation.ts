@@ -3,23 +3,12 @@
 
 import { onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 import client from '@/lib/api/client'
-import { errorsUnder, type FieldError } from '@/lib/api/problems'
+import { errorsUnder } from '@/lib/api/problems'
 import type { RuleQuery } from '@/lib/alertRules/draft'
+import { messageAt, type QueryMessage } from '@/lib/alertRules/messages'
 import { useAuthStore } from '@/stores/auth'
 
-/** A message about the condition at `index`, or about the query as a whole at -1. */
-export interface QueryMessage {
-  index: number
-  message: string
-}
-
 const DEBOUNCE_MS = 500
-
-/** Reads the condition's index from locations such as `conditions[2].severity`. */
-export function messageAt({ location, message }: FieldError): QueryMessage {
-  const index = /^conditions\[(\d+)\]/.exec(location)?.[1]
-  return { index: index === undefined ? -1 : Number(index), message }
-}
 
 /**
  * Nothing is sent for null, which an unfinished query is; the messages of the last check then

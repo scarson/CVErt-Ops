@@ -46,6 +46,8 @@ type SCIMUserResult struct {
 	ExternalID  string // empty if the configuration has no link to the user
 	Reactivated bool
 	Deactivated bool
+	// Refused holds the refusals of attributes that a deactivation left as they are.
+	Refused []error
 }
 
 // SCIMUserUpdate holds the attributes a SCIM request sets. A nil field is left as it is.
@@ -177,15 +179,46 @@ func (s *Store) CreateSCIMUser(ctx context.Context, orgID uuid.UUID, provider, e
 	return &result, nil
 }
 
-// UpdateSCIMUser applies update to a member of the org, in one transaction. It
-// returns (nil, nil) if the user is not a member. A SCIM-exempt member is
-// returned unchanged. It changes nothing when it returns an error:
-// ErrSCIMAccountNotManaged, ErrSCIMUserNameTaken, ErrSCIMExternalIDTaken or
-// ErrSCIMSoleOwner.
+// UpdateSCIMUser applies update to a member of the org. It returns (nil, nil) if
+// the user is not a member. A SCIM-exempt member is returned unchanged. It changes
+// nothing when it returns an error: ErrSCIMAccountNotManaged, ErrSCIMUserNameTaken,
+// ErrSCIMExternalIDTaken or ErrSCIMSoleOwner.
+//
+// The first three do not stop an update that deactivates the member, because the
+// person would keep their access to the org: the email and display name, or the
+// externalId, are then left as they are, and Refused says why. Each attempt is a
+// transaction of its own that applies all or nothing, so an attribute left out of
+// one is not half applied.
+func (s *Store) UpdateSCIMUser(ctx context.Context, orgID uuid.UUID, provider string, userID uuid.UUID, update SCIMUserUpdate) (*SCIMUserResult, error) {
+	deactivates := update.Active != nil && !*update.Active
+	var refused []error
+	for {
+		result, err := s.applySCIMUserUpdate(ctx, orgID, provider, userID, update)
+		if err == nil {
+			if result != nil {
+				result.Refused = refused
+			}
+			return result, nil
+		}
+		// An update without the refused attribute cannot be refused for it again,
+		// so the loop ends.
+		switch {
+		case deactivates && (errors.Is(err, ErrSCIMAccountNotManaged) || errors.Is(err, ErrSCIMUserNameTaken)):
+			update.UserName, update.DisplayName, update.ResetDisplayName = nil, nil, false
+		case deactivates && errors.Is(err, ErrSCIMExternalIDTaken):
+			update.ExternalID = nil
+		default:
+			return nil, err
+		}
+		refused = append(refused, err)
+	}
+}
+
+// applySCIMUserUpdate applies all of update in one transaction, or nothing.
 // Uses withBypassTx: whether the account is managed depends on memberships of
 // other orgs, which RLS hides from this org. Every statement but that check names
 // orgID or the member's own rows.
-func (s *Store) UpdateSCIMUser(ctx context.Context, orgID uuid.UUID, provider string, userID uuid.UUID, update SCIMUserUpdate) (*SCIMUserResult, error) {
+func (s *Store) applySCIMUserUpdate(ctx context.Context, orgID uuid.UUID, provider string, userID uuid.UUID, update SCIMUserUpdate) (*SCIMUserResult, error) {
 	var result *SCIMUserResult
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
 		member, err := q.LockMembershipForSCIMUser(ctx, generated.LockMembershipForSCIMUserParams{

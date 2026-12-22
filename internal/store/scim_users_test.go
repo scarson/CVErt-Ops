@@ -184,6 +184,46 @@ func TestUpdateSCIMUser_OwnershipChangeWaits(t *testing.T) {
 	}
 }
 
+// TestUpdateSCIMUser_DeactivationWithEmailTakenMeanwhile verifies that a
+// deactivation is applied without its email change when another account takes the
+// email while the update runs, which the unique index on emails reports.
+func TestUpdateSCIMUser_DeactivationWithEmailTakenMeanwhile(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "SCIMLeaverOrg")
+	userID := mustCreateSCIMUser(t, s, org.ID, "e1", "leaver@example.com")
+	taken, externalID, inactive := "taken@example.com", "e2", false
+	holder := mustBegin(t, s.DB())
+	mustExec(t, holder, `INSERT INTO users (email, display_name) VALUES ($1, 'Holder')`, taken)
+
+	type outcome struct {
+		result *store.SCIMUserResult
+		err    error
+	}
+	finished := make(chan struct{})
+	done := make(chan outcome, 1)
+	go func() {
+		defer close(finished)
+		result, err := s.AppStore.UpdateSCIMUser(ctx, org.ID, testSCIMProvider, userID,
+			store.SCIMUserUpdate{UserName: &taken, ExternalID: &externalID, Active: &inactive})
+		done <- outcome{result, err}
+	}()
+	s.WaitForLockWait(t, ctx, "UpdateUserProfile", finished)
+	mustCommit(t, holder)
+	got := <-done
+	if got.err != nil || got.result == nil {
+		t.Fatalf("UpdateSCIMUser = %+v, %v; want the member", got.result, got.err)
+	}
+	if !got.result.Deactivated || !got.result.Member.DeactivatedAt.Valid ||
+		got.result.Member.Email != "leaver@example.com" || got.result.ExternalID != externalID {
+		t.Errorf("result = %+v, want the member deactivated with the email unchanged and the externalId set", got.result)
+	}
+	if len(got.result.Refused) != 1 || !errors.Is(got.result.Refused[0], store.ErrSCIMUserNameTaken) {
+		t.Errorf("refused = %v, want ErrSCIMUserNameTaken", got.result.Refused)
+	}
+}
+
 // TestUpdateSCIMUser_NotMember verifies that a user of another org is not found
 // and not changed.
 func TestUpdateSCIMUser_NotMember(t *testing.T) {

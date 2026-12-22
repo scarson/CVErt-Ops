@@ -675,7 +675,7 @@ func TestSCIMReplaceUser_Success(t *testing.T) {
 		t.Fatalf("CreateOrgMember: %v", err)
 	}
 
-	active := true
+	active := scimBool(true)
 	reqBody := scimUserRequest{
 		Schemas:     []string{"urn:ietf:params:scim:schemas:core:2.0:User"},
 		ExternalID:  "ext-replace-001",

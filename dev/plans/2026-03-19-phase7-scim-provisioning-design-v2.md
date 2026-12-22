@@ -25,9 +25,10 @@
 Accounts (`users`, `user_identities`) are global; an org owns only its memberships. An org's identity provider therefore acts on accounts the org does not own. §3.2–3.4 and §4.1 apply these rules:
 
 1. **No join without consent.** A create that matches an existing account, by `externalId` or by email, which is not a member of the org gets 409 `uniqueness` and a failed audit entry (`reason: account_not_a_member`, with the `userName` and `externalId` of the request and not the account's ID). It creates no membership and no identity link. The account's holder joins through an invitation; a later create then links the member.
-2. **Email and display name belong to the account.** SCIM changes them only while the account is *wholly managed* by the configuration: no password, no identity of another provider, no membership of another org (deactivated ones and those of deleted orgs count), not a site admin. Otherwise a request that changes one of them gets 400 `mutability` and changes nothing at all, and a request that repeats the current values succeeds. The check and the write are one transaction that holds the account row `FOR UPDATE`, which makes a concurrent join, identity link or password change wait, or waits for it.
+2. **Email and display name belong to the account.** SCIM changes them only while the account is *wholly managed* by the configuration: no password, no identity of another provider, no membership of another org (deactivated ones and those of deleted orgs count), not a site admin. Otherwise a request that changes one of them gets 400 `mutability` and changes nothing at all (but see rule 4), and a request that repeats the current values succeeds. The check and the write are one transaction that holds the account row `FOR UPDATE`, which makes a concurrent join, identity link or password change wait, or waits for it.
 3. **One `externalId` per user and configuration.** A change replaces the link. An ID linked to another user gets 409. A create whose `externalId` is linked to an account with another email gets 409: the ID has been given to another person.
-4. **Emails compare without regard to letter case.** The stored case is kept as received (§4.5).
+4. **A deactivation is always applied.** A PUT or PATCH that leaves `active` false deactivates the member whatever else it holds. A refused email and display name, a refused `externalId`, a PATCH operation that is not valid and a missing `userName` in a PUT are left out, and the answer is 200 with the stored user, so that a disagreement about a name never leaves a person with access. The sole owner and exempt members stay protected (§3.3). A body that cannot be decoded, an attribute named twice and an unreadable `active` get 400, because they leave open what was asked.
+5. **Emails compare without regard to letter case.** The stored case is kept as received (§4.5).
 
 ---
 
@@ -362,7 +363,7 @@ PUT is a full resource replacement per SCIM spec. Omitted mutable attributes are
 7. Return updated SCIM User (200)
 ```
 
-Steps 4–6 are one transaction, shared with PATCH: a refused request changes nothing.
+Steps 4–6 are one transaction, shared with PATCH: a refused request changes nothing. A request with `active: false` is applied without the attributes that are refused (Account ownership, rule 4). `active` also accepts the strings "True" and "False".
 
 **Omitted attribute defaults:** `displayName` falls back to `userName` (email) if not provided — a human-readable default that avoids blank display names in the UI. `externalId` is preserved if omitted (not nulled — it's our identity link). `active` defaults to `true` if omitted.
 
@@ -383,6 +384,7 @@ Steps 4–6 are one transaction, shared with PATCH: a refused request changes no
      "displayName" → users.display_name (account not wholly managed → 400 mutability)
      "externalId"  → user_identities.provider_user_id (replaces the link; 409 if linked to a different user; empty → 400)
    An operation without a path sets the same attributes from its value object. Unknown attributes are ignored.
+   If active ends as false, refused attributes and invalid operations are left out (Account ownership, rule 4).
 
 5. Return updated SCIM User (200)
 ```

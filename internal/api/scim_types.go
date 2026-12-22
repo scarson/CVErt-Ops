@@ -150,6 +150,17 @@ func parseSCIMBool(v json.RawMessage) (bool, error) {
 	return false, fmt.Errorf("cannot parse %s as boolean", string(v))
 }
 
+// scimBool is a boolean attribute of a request body, in either form that
+// parseSCIMBool reads.
+type scimBool bool
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (b *scimBool) UnmarshalJSON(data []byte) error {
+	v, err := parseSCIMBool(data)
+	*b = scimBool(v)
+	return err
+}
+
 // parseSCIMFilter parses a minimal SCIM filter string (RFC 7644 §3.4.2.2).
 // Only the "eq" operator is supported. Compound filters are split on " and ".
 func parseSCIMFilter(filter string) ([]SCIMFilterExpr, error) {

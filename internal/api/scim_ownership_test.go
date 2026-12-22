@@ -247,7 +247,7 @@ func TestSCIMUpdateUser_AccountNotManaged(t *testing.T) {
 				for _, attrs := range []map[string]any{
 					{"userName": "taken-" + email, "displayName": "Current Name"},
 					{"displayName": "Other Name"},
-					{"displayName": "Other Name", "active": false, "externalId": "changed-" + email},
+					{"displayName": "Other Name", "active": true, "externalId": "changed-" + email},
 				} {
 					resp := write.send(t, env, userID, email, attrs)
 					requireSCIMError(t, resp, http.StatusBadRequest, "mutability", "managed")
@@ -272,6 +272,135 @@ func TestSCIMUpdateUser_AccountNotManaged(t *testing.T) {
 				assert.False(t, gotActive)
 			})
 		}
+	}
+}
+
+// TestSCIMUpdateUser_DeactivationAppliedWithRefusedChange verifies that a request
+// which deactivates a member does so whatever else it holds: attributes it may not
+// set keep their values, those it may set are set, and the answer is the stored user.
+func TestSCIMUpdateUser_DeactivationAppliedWithRefusedChange(t *testing.T) {
+	t.Parallel()
+	env := newSCIMOwnershipTestEnv(t)
+	ctx := context.Background()
+	env.db.MustCreateUser(t, ctx, "someone@example.com", "Someone", "hash", 1)
+	env.createSCIMUser(t, "held", "held@example.com", "Held")
+
+	type object = map[string]any
+	put := func(body object) (string, object) { return http.MethodPut, body }
+	patch := func(ops ...object) (string, object) {
+		return http.MethodPatch, object{"schemas": []string{"urn:ietf:params:scim:api:messages:2.0:PatchOp"}, "Operations": ops}
+	}
+	op := func(path string, value any) object { return object{"op": "Replace", "path": path, "value": value} }
+
+	for i, tc := range []struct {
+		name           string
+		managed        bool
+		request        func() (string, object)
+		wantExternalID string // the ID is unchanged when empty
+	}{
+		{"PUT, account not managed", false, func() (string, object) {
+			return put(object{"userName": "moved@example.com", "displayName": "Other", "active": false})
+		}, ""},
+		{"PUT, string active", false, func() (string, object) {
+			return put(object{"userName": "moved@example.com", "displayName": "Other", "active": "False"})
+		}, ""},
+		{"PUT, externalId set", false, func() (string, object) {
+			return put(object{"userName": "moved@example.com", "externalId": "free-put", "active": false})
+		}, "free-put"},
+		{"PUT, userName taken", true, func() (string, object) {
+			return put(object{"userName": "someone@example.com", "displayName": "Other", "active": false})
+		}, ""},
+		{"PUT, no userName", true, func() (string, object) { return put(object{"active": false}) }, ""},
+		{"PATCH, active first", false, func() (string, object) {
+			return patch(op("active", false), op("displayName", "Other"), op("userName", "moved@example.com"))
+		}, ""},
+		{"PATCH, active last", false, func() (string, object) {
+			return patch(op("userName", "moved@example.com"), op("displayName", "Other"), op("active", "False"))
+		}, ""},
+		{"PATCH, active in the middle, externalId set", false, func() (string, object) {
+			return patch(op("externalId", "free-patch"), op("active", "false"), op("displayName", "Other"))
+		}, "free-patch"},
+		{"PATCH without a path", false, func() (string, object) {
+			return patch(object{"op": "replace", "value": object{"displayName": "Other", "active": "False"}})
+		}, ""},
+		{"PATCH, userName and externalId taken", true, func() (string, object) {
+			return patch(op("userName", "someone@example.com"), op("externalId", "held"), op("active", false))
+		}, ""},
+		{"PATCH, invalid operations", true, func() (string, object) {
+			return patch(object{"op": "remove", "path": "title"}, op("externalId", ""), op("userName", 7),
+				object{"op": "replace", "value": "x"}, op("active", false))
+		}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			externalID, email := fmt.Sprintf("leaver-%d", i), fmt.Sprintf("leaver-%d@example.com", i)
+			userID := env.createSCIMUser(t, externalID, email, "Leaver")
+			if !tc.managed {
+				require.NoError(t, env.db.UpdatePasswordHash(ctx, userID, "hash", 1))
+			}
+			if tc.wantExternalID != "" {
+				externalID = tc.wantExternalID
+			}
+			method, body := tc.request()
+			// The second request finds the member deactivated already.
+			for range 2 {
+				resp := env.scimRequest(t, method, "/Users/"+userID.String(), body)
+				if resp.StatusCode != http.StatusOK {
+					answer, _ := io.ReadAll(resp.Body) //nolint:errcheck
+					t.Fatalf("status = %d, want 200 (body: %s)", resp.StatusCode, answer)
+				}
+				got := decodeSCIMUser(t, resp)
+				_ = resp.Body.Close()
+				assert.False(t, got.Active)
+				assert.Equal(t, email, got.UserName)
+				assert.Equal(t, "Leaver", got.DisplayName)
+				assert.Equal(t, externalID, got.ExternalID)
+			}
+			member, err := env.db.GetOrgMemberFull(ctx, env.orgID, userID)
+			require.NoError(t, err)
+			assert.True(t, member.DeactivatedAt.Valid)
+			assert.Equal(t, email, member.Email)
+			assert.Equal(t, "Leaver", member.DisplayName)
+			assert.Equal(t, []string{externalID}, env.externalIDs(t, userID))
+		})
+	}
+}
+
+// TestSCIMUpdateUser_DeactivationStillRefused verifies the requests that do not
+// deactivate: the org's sole owner stays active and changes nothing, a later
+// operation that activates wins, and an unreadable value of active is refused.
+func TestSCIMUpdateUser_DeactivationStillRefused(t *testing.T) {
+	t.Parallel()
+	env := newSCIMOwnershipTestEnv(t)
+	ctx := context.Background()
+	owner := env.db.MustCreateUser(t, ctx, "owner@example.com", "Owner", "hash", 1)
+	env.db.MustCreateOrgMember(t, ctx, env.orgID, owner.ID, "owner")
+	member := env.db.MustCreateUser(t, ctx, "member@example.com", "Member", "hash", 1)
+	env.db.MustCreateOrgMember(t, ctx, env.orgID, member.ID, "member")
+
+	for _, tc := range []struct {
+		name, operations, scimType, detail string
+		userID                             uuid.UUID
+	}{
+		{"sole owner", `{"op":"replace","path":"displayName","value":"Other"},{"op":"replace","path":"active","value":false}`,
+			"", "sole owner", owner.ID},
+		{"activated by the last operation", `{"op":"replace","path":"active","value":false},{"op":"replace","path":"displayName","value":"Other"},{"op":"replace","path":"active","value":true}`,
+			"mutability", "managed", member.ID},
+		{"unreadable active", `{"op":"replace","path":"active","value":false},{"op":"replace","path":"active","value":"no"}`,
+			"invalidValue", "active", member.ID},
+		{"attribute named twice", `{"op":"replace","path":"active","value":false},{"op":"replace","value":{"active":true,"ACTIVE":true}}`,
+			"invalidValue", "duplicate", member.ID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := sendSCIMRawBody(t, env.ts.Client(), http.MethodPatch,
+				fmt.Sprintf("%s/api/v1/orgs/%s/scim/v2/Users/%s", env.ts.URL, env.orgID, tc.userID), env.rawToken,
+				`{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[`+tc.operations+`]}`)
+			defer resp.Body.Close() //nolint:errcheck
+			requireSCIMError(t, resp, http.StatusBadRequest, tc.scimType, tc.detail)
+			got, err := env.db.GetOrgMemberFull(ctx, env.orgID, tc.userID)
+			require.NoError(t, err)
+			assert.False(t, got.DeactivatedAt.Valid)
+			assert.NotEqual(t, "Other", got.DisplayName)
+		})
 	}
 }
 

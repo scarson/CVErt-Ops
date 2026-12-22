@@ -3,6 +3,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,11 +25,11 @@ import (
 
 // scimUserRequest is the JSON body for POST and PUT /Users.
 type scimUserRequest struct {
-	Schemas     []string `json:"schemas"`
-	ExternalID  string   `json:"externalId"`
-	UserName    string   `json:"userName"`
-	DisplayName string   `json:"displayName"`
-	Active      *bool    `json:"active,omitempty"`
+	Schemas     []string  `json:"schemas"`
+	ExternalID  string    `json:"externalId"`
+	UserName    string    `json:"userName"`
+	DisplayName string    `json:"displayName"`
+	Active      *scimBool `json:"active,omitempty"`
 }
 
 // namesAttributeTwice reports whether two keys of a pathless PATCH value name
@@ -463,7 +464,12 @@ func (srv *Server) scimReplaceUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if strings.TrimSpace(req.UserName) == "" {
+	// active defaults to true if omitted. An omitted externalId is preserved.
+	active := req.Active == nil || bool(*req.Active)
+	hasUserName := strings.TrimSpace(req.UserName) != ""
+	// A deactivation applies without the required userName too: refusing it would
+	// leave the person with access.
+	if !hasUserName && active {
 		writeSCIMError(w, http.StatusBadRequest, "invalidValue", "userName is required")
 		return
 	}
@@ -472,16 +478,14 @@ func (srv *Server) scimReplaceUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// active defaults to true if omitted. An omitted externalId is preserved.
-	active := true
-	if req.Active != nil {
-		active = *req.Active
+	update := store.SCIMUserUpdate{Active: &active} //nolint:exhaustruct // set below
+	if hasUserName {
+		update.UserName = &req.UserName
 	}
-	update := store.SCIMUserUpdate{UserName: &req.UserName, Active: &active}
-	if strings.TrimSpace(req.DisplayName) == "" {
-		update.ResetDisplayName = true
-	} else {
+	if strings.TrimSpace(req.DisplayName) != "" {
 		update.DisplayName = &req.DisplayName
+	} else {
+		update.ResetDisplayName = hasUserName
 	}
 	if req.ExternalID != "" {
 		update.ExternalID = &req.ExternalID
@@ -517,22 +521,24 @@ func (srv *Server) scimPatchUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Collect what the operations set, then apply it as one change. The last
-	// operation that sets an attribute wins.
+	// operation that sets an attribute wins. invalid is the first refusal of an
+	// operation that does not decide active: a deactivation applies in spite of it.
 	var update store.SCIMUserUpdate
+	var invalid error
 	for _, op := range patchOp.Operations {
 		opLower := strings.ToLower(op.Op)
 		if opLower != "replace" && opLower != "add" {
-			writeSCIMError(w, http.StatusBadRequest, "invalidValue",
-				fmt.Sprintf("unsupported operation: %q", op.Op))
-			return
+			invalid = cmp.Or(invalid, fmt.Errorf("unsupported operation: %q", op.Op))
+			continue
 		}
 
 		if op.Path != "" {
 			known, err := setSCIMUserAttribute(&update, op.Path, op.Value)
-			if err != nil {
+			if errors.Is(err, errSCIMInvalidActive) {
 				writeSCIMError(w, http.StatusBadRequest, "invalidValue", err.Error())
 				return
 			}
+			invalid = cmp.Or(invalid, err)
 			if !known {
 				// Ignore unsupported paths — SCIM spec says unknown paths should not error.
 				slog.WarnContext(ctx, "scim patch: ignoring unsupported path",
@@ -545,8 +551,8 @@ func (srv *Server) scimPatchUser(w http.ResponseWriter, r *http.Request) {
 		// e.g., {"op": "Replace", "value": {"active": false}}
 		var valMap map[string]json.RawMessage
 		if err := json.Unmarshal(op.Value, &valMap); err != nil {
-			writeSCIMError(w, http.StatusBadRequest, "invalidValue", "pathless operation value must be an object")
-			return
+			invalid = cmp.Or(invalid, errors.New("pathless operation value must be an object"))
+			continue
 		}
 		// namesAttributeTwice normalises keys with strings.ToLower, as setSCIMUserAttribute does.
 		if namesAttributeTwice(valMap) {
@@ -555,14 +561,28 @@ func (srv *Server) scimPatchUser(w http.ResponseWriter, r *http.Request) {
 		}
 		for attr, val := range valMap {
 			// Unsupported pathless attributes are ignored — IdPs may send extras.
-			if _, err := setSCIMUserAttribute(&update, attr, val); err != nil {
+			_, err := setSCIMUserAttribute(&update, attr, val)
+			if errors.Is(err, errSCIMInvalidActive) {
 				writeSCIMError(w, http.StatusBadRequest, "invalidValue", err.Error())
 				return
 			}
+			invalid = cmp.Or(invalid, err)
 		}
+	}
+	if invalid != nil {
+		if update.Active == nil || *update.Active {
+			writeSCIMError(w, http.StatusBadRequest, "invalidValue", invalid.Error())
+			return
+		}
+		slog.InfoContext(ctx, "scim patch: deactivation applied without an invalid operation",
+			slog.String("target_user_id", userID.String()))
 	}
 	srv.applySCIMUserUpdate(w, r, orgID, scimConfigID, userID, update)
 }
+
+// errSCIMInvalidActive is wrapped by the error for a value of active that cannot be
+// read. It leaves open whether the request deactivates the user.
+var errSCIMInvalidActive = errors.New("invalid active value")
 
 // setSCIMUserAttribute sets the field of update that a PATCH attribute names,
 // from its JSON value. known is false for an attribute the server does not
@@ -572,7 +592,7 @@ func setSCIMUserAttribute(update *store.SCIMUserUpdate, attr string, value json.
 	case "active":
 		active, err := parseSCIMBool(value)
 		if err != nil {
-			return true, fmt.Errorf("invalid active value: %w", err)
+			return true, fmt.Errorf("%w: %w", errSCIMInvalidActive, err)
 		}
 		update.Active = &active
 
@@ -640,8 +660,9 @@ func (srv *Server) checkSCIMUserWritable(w http.ResponseWriter, r *http.Request,
 	return false
 }
 
-// applySCIMUserUpdate applies the attributes a PUT or PATCH sets, all or none,
-// and answers the request.
+// applySCIMUserUpdate applies the attributes a PUT or PATCH sets and answers the
+// request. It applies all or none, but for a deactivation, which leaves out the
+// attributes the store refuses (UpdateSCIMUser).
 func (srv *Server) applySCIMUserUpdate(w http.ResponseWriter, r *http.Request, orgID, scimConfigID, userID uuid.UUID, update store.SCIMUserUpdate) {
 	result, err := srv.store.UpdateSCIMUser(r.Context(), orgID, scimProvider(scimConfigID), userID, update)
 	if err != nil {
@@ -658,6 +679,10 @@ func (srv *Server) applySCIMUserUpdate(w http.ResponseWriter, r *http.Request, o
 		srv.recordSCIMExempt(r, orgID, scimConfigID, userID)
 		writeSCIMJSON(w, http.StatusOK, buildSCIMUserFromResult(r, orgID, result))
 		return
+	}
+	for _, refusal := range result.Refused {
+		slog.InfoContext(r.Context(), "scim: deactivation applied without a refused attribute",
+			slog.String("target_user_id", userID.String()), "refusal", refusal)
 	}
 	if result.Deactivated {
 		srv.fireSCIMEvent(r.Context(), secure.EventSCIMUserDeprovisioned, &orgID)

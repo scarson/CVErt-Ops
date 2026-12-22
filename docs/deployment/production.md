@@ -143,14 +143,20 @@ Endpoints under `/api/v1/admin` accept only the session of a signed-in site admi
 
 1. Sign in to the web UI as a site admin.
 2. Open the browser's developer tools and copy the value of the `access_token` cookie (in Chrome: Application > Cookies).
-3. Put it in a shell variable without writing it to the shell's history, then run the command:
+3. On your own computer, in bash or zsh, put it in a shell variable without writing it to the shell's history, then run the command:
 
    ```bash
    read -rs ACCESS_TOKEN   # paste the value, then press Enter
    curl -s -b "access_token=$ACCESS_TOKEN" https://your-domain.com/api/v1/admin/doctor
    ```
 
-The cookie is valid for 15 minutes (10 when the browser uses device-bound sessions). After that a command answers 401: reload the web UI and copy the new value. Anyone who has the value acts as that admin until then, so do not put it in a script or a ticket. On the server itself, `cvert-ops doctor` needs no session.
+The cookie is valid for 15 minutes (10 when the browser uses device-bound sessions). After that a command answers 401: reload the web UI and copy the new value. Anyone who has the value acts as that admin until then:
+
+- Do not put it in a script, a ticket or a chat, and do not type it into the command itself, which would write it to the history.
+- `curl` receives it as an argument, and on most systems every user of a machine can read the arguments of running programs. Do not run these commands on a machine you share with others.
+- Run `unset ACCESS_TOKEN` when you are done, or close the shell.
+
+On the server itself, `cvert-ops doctor` needs no session.
 
 ### Prometheus + Grafana
 
@@ -158,7 +164,7 @@ CVErt Ops exposes Prometheus metrics at `/metrics` on a separate port (`METRICS_
 
 ```yaml
 scrape_configs:
-  - job_name: cvert-ops
+  - job_name: cvertops   # the dashboards in deploy/grafana select this job
     static_configs:
       - targets: ['app:9090']
     metrics_path: /metrics
@@ -166,12 +172,12 @@ scrape_configs:
 ```
 
 Key metrics to monitor:
-- `http_requests_total` — request count by status code
-- `http_request_duration_seconds` — request latency
-- `feed_fetch_duration_seconds` — feed ingestion timing
+- `cvertops_http_requests_total` — request count by status code
+- `cvertops_http_request_duration_seconds` — request latency
+- `cvertops_feed_fetch_duration_seconds` — feed ingestion timing
 - `cvertops_feed_last_success_timestamp` and `cvertops_feed_interval_seconds` — when each feed last succeeded and how often it runs
 - `cvertops_feed_consecutive_failures` and `cvertops_feed_paused` — how often each feed failed in a row, and whether a site admin has paused it
-- `notification_deliveries_total` — delivery success/failure counts
+- `cvertops_notification_deliveries_total` — delivery success/failure counts
 
 ### Alerting Recommendations
 

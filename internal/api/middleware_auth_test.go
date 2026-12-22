@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -936,5 +937,41 @@ func TestRequireAuthenticated_RejectsRemovedPreviousSecret(t *testing.T) {
 	}
 	if got := statusAfterReload("JWT_SECRET=" + currentSecret); got != http.StatusUnauthorized {
 		t.Errorf("previous secret removed from the file: status = %d, want 401", got)
+	}
+}
+
+// TestParsePendingToken_ValidThroughoutReload parses a token while reloads swap its secret
+// between current and previous, as a rotation and its rollback do. The token is valid
+// under every one of those configs, so no parse may mix two of them and refuse it.
+func TestParsePendingToken_ValidThroughoutReload(t *testing.T) {
+	t.Parallel()
+	secret, other := []byte("a-secret-of-at-least-32-bytes-first"), []byte("another-secret-of-at-least-32-bytes")
+	rotated := &config.ReloadableConfig{JWTSecret: other, JWTSecretPrevious: secret} //nolint:exhaustruct // test: only the JWT secrets
+	rolledBack := &config.ReloadableConfig{JWTSecret: secret}                        //nolint:exhaustruct // test: only the JWT secrets
+	srv := &Server{cfg: &config.Config{}, configHolder: config.NewHolder(rotated)}   //nolint:exhaustruct // test: only what the parse reads
+	token, err := auth.IssuePendingToken(secret, uuid.New(), 1, []string{"mfa_challenge"}, nil, nil, time.Hour)
+	if err != nil {
+		t.Fatalf("issue token: %v", err)
+	}
+
+	done := make(chan struct{})
+	var reloads sync.WaitGroup
+	reloads.Go(func() {
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				srv.configHolder.Store(rolledBack)
+				srv.configHolder.Store(rotated)
+			}
+		}
+	})
+	defer reloads.Wait()
+	defer close(done)
+	for i := range 20_000 {
+		if _, err := srv.parsePendingToken(token); err != nil {
+			t.Fatalf("parse %d: %v", i, err)
+		}
 	}
 }

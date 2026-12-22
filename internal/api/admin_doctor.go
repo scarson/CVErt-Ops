@@ -22,10 +22,7 @@ func (srv *Server) doctorHandler(w http.ResponseWriter, r *http.Request) {
 		ssoPrevHex = hex.EncodeToString(ssoPrev[:])
 	}
 
-	var jwtPrevStr string
-	if prev := srv.jwtPreviousSecretBytes(); prev != nil {
-		jwtPrevStr = string(prev)
-	}
+	jwtSecret, jwtPrevious := srv.jwtVerifySecrets()
 
 	smtpCfg := srv.smtpConfig()
 	checks := doctor.StandardChecks(doctor.StandardChecksConfig{
@@ -33,8 +30,8 @@ func (srv *Server) doctorHandler(w http.ResponseWriter, r *http.Request) {
 		ExpectedSchemaVersion:    srv.expectedSchemaVersion,
 		SSOEncryptionKey:         ssoKeyHex,
 		SSOEncryptionKeyPrevious: ssoPrevHex,
-		JWTSecret:                string(srv.jwtSecret()),
-		JWTSecretPrevious:        jwtPrevStr,
+		JWTSecret:                string(jwtSecret),
+		JWTSecretPrevious:        string(jwtPrevious),
 		SMTPHost:                 smtpCfg.Host,
 		SMTPPort:                 smtpCfg.Port,
 		SMTPUsername:             smtpCfg.Username,

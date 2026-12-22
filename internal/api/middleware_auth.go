@@ -17,35 +17,35 @@ import (
 	"github.com/scarson/cvert-ops/internal/secure"
 )
 
-// jwtSecret returns the active JWT signing/verification secret.
-// Reads from the hot-reloadable config holder if available;
-// falls back to the startup config.
+// jwtSecret returns the active JWT signing secret.
 func (srv *Server) jwtSecret() []byte {
-	if srv.configHolder != nil {
-		if rc := srv.configHolder.Load(); rc != nil && len(rc.JWTSecret) > 0 {
-			return rc.JWTSecret
-		}
-	}
-	return []byte(srv.cfg.JWTSecret)
+	active, _ := srv.jwtVerifySecrets()
+	return active
 }
 
-// jwtPreviousSecretBytes returns the previous JWT secret for dual-key
-// rotation, or nil if no previous secret is configured. The config holder decides
-// when there is one: a reload that ends the rotation leaves it without a previous
-// secret, which the startup config may still name.
-func (srv *Server) jwtPreviousSecretBytes() []byte {
+// jwtVerifySecrets returns the secrets a JWT is verified with: the active one and, during
+// a rotation, the previous one (nil otherwise). Both come from one read of the config
+// holder: a reload between two reads could give a pair under which a token that is valid
+// before and after the reload is refused. The holder also decides whether there is a
+// previous secret: a reload that ends the rotation leaves none, though the startup config
+// may still name one.
+func (srv *Server) jwtVerifySecrets() (active, previous []byte) {
 	if srv.configHolder != nil {
 		if rc := srv.configHolder.Load(); rc != nil {
-			if len(rc.JWTSecretPrevious) == 0 {
-				return nil
+			active, previous = rc.JWTSecret, rc.JWTSecretPrevious
+			if len(active) == 0 {
+				active = []byte(srv.cfg.JWTSecret)
 			}
-			return rc.JWTSecretPrevious
+			if len(previous) == 0 {
+				previous = nil
+			}
+			return active, previous
 		}
 	}
-	if srv.cfg.JWTSecretPrevious == "" {
-		return nil
+	if srv.cfg.JWTSecretPrevious != "" {
+		previous = []byte(srv.cfg.JWTSecretPrevious)
 	}
-	return []byte(srv.cfg.JWTSecretPrevious)
+	return []byte(srv.cfg.JWTSecret), previous
 }
 
 // RequireAuthenticated returns a middleware that requires a valid JWT access-token
@@ -71,7 +71,8 @@ func (srv *Server) RequireAuthenticated() func(http.Handler) http.Handler {
 				writeProblem(w, http.StatusUnauthorized, "unauthorized")
 				return
 			}
-			claims, err := auth.ParseAccessToken(cookie.Value, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
+			active, previous := srv.jwtVerifySecrets()
+			claims, err := auth.ParseAccessToken(cookie.Value, active, previous)
 			if err != nil {
 				writeProblem(w, http.StatusUnauthorized, "unauthorized")
 				return

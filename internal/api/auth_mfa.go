@@ -403,7 +403,8 @@ func (srv *Server) parsePendingToken(tokenStr string) (*auth.PendingClaims, erro
 	if tokenStr == "" {
 		return nil, fmt.Errorf("missing pending token")
 	}
-	claims, err := auth.ParsePendingToken(tokenStr, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
+	active, previous := srv.jwtVerifySecrets()
+	claims, err := auth.ParsePendingToken(tokenStr, active, previous)
 	if err != nil {
 		return nil, err
 	}
@@ -808,7 +809,8 @@ func (srv *Server) mfaTOTPConfirmHandler(ctx context.Context, input *mfaTOTPConf
 	if input.MFAEnrollToken == "" {
 		return nil, typedProblem(http.StatusUnauthorized, problemTypeEnrollmentExpired, "enrollment token required — call setup first")
 	}
-	enrollClaims, err := auth.ParseEnrollmentToken(input.MFAEnrollToken, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
+	active, previous := srv.jwtVerifySecrets()
+	enrollClaims, err := auth.ParseEnrollmentToken(input.MFAEnrollToken, active, previous)
 	if err != nil {
 		return nil, typedProblem(http.StatusUnauthorized, problemTypeEnrollmentExpired, "invalid or expired enrollment token")
 	}
@@ -1435,7 +1437,8 @@ func (srv *Server) accessTokenAccountActive(ctx context.Context, claims *auth.Ac
 // with the token's user as the log user_id, as RequireAuthenticated does, so the
 // handler's later records name the caller. Otherwise it returns ctx unchanged.
 func (srv *Server) activeAccessToken(ctx context.Context, token string) (context.Context, *auth.AccessClaims, bool) {
-	claims, err := auth.ParseAccessToken(token, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
+	active, previous := srv.jwtVerifySecrets()
+	claims, err := auth.ParseAccessToken(token, active, previous)
 	if err != nil || !srv.accessTokenAccountActive(ctx, claims) {
 		return ctx, nil, false
 	}

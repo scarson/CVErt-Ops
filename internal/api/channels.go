@@ -33,13 +33,13 @@ import (
 type createChannelBody struct {
 	Name   string          `json:"name"`
 	Type   string          `json:"type"`
-	Config json.RawMessage `json:"config" doc:"A JSON object. Webhook channels take url (required, not blank), custom_headers (an object of header names to string values) and format (json for the CVErt Ops JSON body, slack for Slack Block Kit messages; when omitted, the stored config is given slack if the url's host is hooks.slack.com and json otherwise); email channels take recipients (an array of 1 to 50 RFC 5322 addresses, no address twice). Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary."`
+	Config json.RawMessage `json:"config" doc:"A JSON object. Webhook channels take url (required, not blank), custom_headers (an object of header names to string values) and format (json for the CVErt Ops JSON body, slack for Slack Block Kit messages, teams for Adaptive Cards posted by a Microsoft Teams workflow; required when the url's host is a Power Automate host, one that ends in .logic.azure.com or .api.powerplatform.com; when omitted for any other host, the stored config is given slack if the host is hooks.slack.com and json otherwise). A Teams workflow must accept requests from Anyone, that is without a Microsoft sign-in, and a custom Authorization header makes such a workflow fail; email channels take recipients (an array of 1 to 50 RFC 5322 addresses, no address twice). Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary."`
 }
 
 // patchChannelBody uses pointer fields so only supplied keys are updated.
 type patchChannelBody struct {
 	Name   *string          `json:"name,omitempty"`
-	Config *json.RawMessage `json:"config,omitempty" doc:"Replaces the whole config, with the keys the channel's type takes: url (not blank), custom_headers and format (json or slack) for webhook, recipients (1 to 50 RFC 5322 addresses, no address twice) for email. Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary. Masked values read from this API may be sent back to keep the stored secret while the webhook scheme and host are unchanged. A changed scheme or host needs each secret sent again. A webhook config sent without format is given one as on create: slack if the url's host is hooks.slack.com, json otherwise."`
+	Config *json.RawMessage `json:"config,omitempty" doc:"Replaces the whole config, with the keys the channel's type takes: url (not blank), custom_headers and format (json, slack or teams) for webhook, recipients (1 to 50 RFC 5322 addresses, no address twice) for email. Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary. Masked values read from this API may be sent back to keep the stored secret while the webhook scheme and host are unchanged. A changed scheme or host needs each secret sent again. A webhook config sent without format is given one as on create: slack if the url's host is hooks.slack.com, json otherwise. For a Power Automate host, one that ends in .logic.azure.com or .api.powerplatform.com, format is required. A Teams workflow must accept requests from Anyone, that is without a Microsoft sign-in, and a custom Authorization header makes such a workflow fail."`
 }
 
 // ChannelEntry is the API shape of a notification channel. It is exported so
@@ -49,7 +49,7 @@ type ChannelEntry struct {
 	OrgID     string          `json:"org_id"`
 	Name      string          `json:"name"`
 	Type      string          `json:"type"`
-	Config    json.RawMessage `json:"config" doc:"Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. A webhook format of json or slack is shown unmasked; a webhook config stored without a format is delivered as json. The value of any field delivery does not read is replaced by [REDACTED]."`
+	Config    json.RawMessage `json:"config" doc:"Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. A webhook format of json, slack or teams is shown unmasked; teams posts to a Microsoft Teams workflow, which must accept requests from Anyone (no Microsoft sign-in) and fails when a custom Authorization header is sent, and format is required for a Power Automate host; a webhook config stored without a format is delivered as json. The value of any field delivery does not read is replaced by [REDACTED]."`
 	CreatedAt string          `json:"created_at" format:"date-time"`
 	UpdatedAt string          `json:"updated_at" format:"date-time"`
 }
@@ -807,6 +807,18 @@ const emailConfigNotObject = "email config must include a recipients array"
 // sent without a format is given the slack format when its url has this host.
 const slackWebhookHost = "hooks.slack.com"
 
+// powerAutomateFormatRequired is the message for a webhook config that sends a Power
+// Automate url and no format.
+const powerAutomateFormatRequired = "format is required for a Power Automate URL: use 'teams' for a Teams workflow, or 'json' for a flow that reads the CVErt Ops JSON body"
+
+// isPowerAutomateHost reports whether host (as url.URL.Hostname returns it) is one
+// Power Automate serves flow triggers from. Both a Teams workflow and a flow that reads
+// the CVErt Ops JSON body have such a url, so the url does not tell which format fits.
+func isPowerAutomateHost(host string) bool {
+	h := strings.TrimSuffix(strings.ToLower(host), ".")
+	return strings.HasSuffix(h, ".logic.azure.com") || strings.HasSuffix(h, ".api.powerplatform.com")
+}
+
 // withChannelFormat returns the config to store for a channel of type chType.
 // Config of a type other than webhook, and webhook config with a format, is
 // returned unchanged. Webhook config without a format is given
@@ -834,10 +846,12 @@ func withChannelFormat(chType string, config json.RawMessage) (json.RawMessage, 
 
 // validateWebhookConfig validates webhook channel config: it must decode with
 // notify.ParseWebhookSettings, pass notify.CheckWebhookSettings (non-empty url,
-// json or slack format, sendable custom headers), and hold an SSRF-safe url. A
-// format key sent with an empty string is refused: CheckWebhookSettings reads an
-// empty format as an omitted one, which withChannelFormat would replace with the
-// format the url implies, while only json and slack may be sent.
+// a known format, sendable custom headers), and hold an SSRF-safe url. A format
+// key sent with an empty string is refused: CheckWebhookSettings reads an empty
+// format as an omitted one, which withChannelFormat would replace with the format
+// the url implies, while only the format names may be sent. An omitted format is
+// refused for a Power Automate url (isPowerAutomateHost): the default, json, would be
+// accepted by a Teams workflow, which would then post nothing.
 func validateWebhookConfig(config json.RawMessage, private notify.PrivateDestinations) *huma.ErrorDetail {
 	settings, err := notify.ParseWebhookSettings(config)
 	if err != nil {
@@ -862,6 +876,9 @@ func validateWebhookConfig(config json.RawMessage, private notify.PrivateDestina
 	if settings.Format == "" {
 		if _, sent := decodeConfigObject(config)["format"]; sent {
 			return &huma.ErrorDetail{Message: notify.ErrWebhookFormat.Error(), Location: "body.config.format"}
+		}
+		if u, err := url.Parse(settings.URL); err == nil && isPowerAutomateHost(u.Hostname()) {
+			return &huma.ErrorDetail{Message: powerAutomateFormatRequired, Location: "body.config.format"}
 		}
 	}
 	if err := validateWebhookURL(settings.URL, private); err != nil {

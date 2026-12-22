@@ -30,7 +30,7 @@ type WebhookConfig struct {
 	SigningSecret          string
 	SigningSecretSecondary string            // non-empty during rotation grace period
 	CustomHeaders          map[string]string // applied after denylist filtering
-	Format                 string            // WebhookFormatJSON or WebhookFormatSlack; ChannelWebhookConfig never leaves it empty
+	Format                 string            // one of the WebhookFormat constants; ChannelWebhookConfig never leaves it empty
 }
 
 // ChannelWebhookConfig builds the WebhookConfig for a webhook channel from its stored

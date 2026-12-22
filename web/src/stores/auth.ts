@@ -29,6 +29,7 @@ const ACTIVE_ORG_KEY = 'activeOrgId'
 // Tells the browser's other tabs who is signed in.
 const SIGNED_IN_USER_KEY = 'signedInUserId'
 const SIGN_IN_EXPIRED_NOTICE = 'Your sign-in session expired. Sign in again.'
+const USER_NOT_LOADED_NOTICE = 'Sign-in could not be completed. Sign in again.'
 const PASSWORD_RESET_REQUIRED_NOTICE = 'An administrator requires a new password. Sign in to set one.'
 
 export const useAuthStore = defineStore('auth', () => {
@@ -151,12 +152,15 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   // Ends the step flow once the server has issued full session cookies. The last
-  // step stays on screen while the user loads.
+  // step stays on screen while the user loads. If that fails, the password form
+  // replaces the step, so the store's notice says why.
   async function finishSignIn(): Promise<StepResult> {
-    const fetched = await fetchMe()
+    // The request rejects on a body that is not JSON, for example.
+    const fetched = await fetchMe().catch(() => false)
     resetSignIn()
     if (!fetched) {
-      return { ok: false, error: 'Sign-in could not be completed. Sign in again.' }
+      signInNotice.value = USER_NOT_LOADED_NOTICE
+      return { ok: false, error: USER_NOT_LOADED_NOTICE }
     }
     return { ok: true, complete: true }
   }

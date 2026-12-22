@@ -8,6 +8,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { json, problemResponse, requestsTo, resetApiServer, respondTo } from '@/__tests__/apiServer'
 import { makeOrg, makeUser } from '@/__tests__/fixtures'
 import { authGuard, routes } from '@/router'
+import { useAuthStore } from '@/stores/auth'
 
 // Routes load their views lazily; loading them here keeps that out of each test's timeout.
 await Promise.all(
@@ -104,6 +105,28 @@ describe('LoginView with a router', () => {
 
     loadUser()
     await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/settings/account')
+  })
+
+  it.each([
+    ['the server fails', () => problemResponse(500)],
+    ['the answer cannot be read', () => new Response('<h1>Bad gateway</h1>', { status: 200 })],
+  ])('says so on the password form when %s while loading the user', async (_, answer) => {
+    const router = await signInUpTo('mfa_challenge')
+    respondTo('POST /auth/mfa/verify', () => json({ pending: [] }))
+    respondTo('GET /auth/me', answer)
+    await submitStep({ 'input[autocomplete="one-time-code"]': '123456' })
+
+    expect(wrapper.find('#password').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="sign-in-status"]').text()).toBe(
+      'Sign-in could not be completed. Sign in again.',
+    )
+
+    // Signing in again clears the message and still opens the page asked for.
+    respondTo('POST /auth/login', () => json({}))
+    respondTo('GET /auth/me', () => json(makeUser({ orgs: [makeOrg()] })))
+    await submitStep({ '#email': 'test@example.com', '#password': 'a-long-password-1' })
+    expect(useAuthStore().signInNotice).toBe('')
     expect(router.currentRoute.value.fullPath).toBe('/settings/account')
   })
 })

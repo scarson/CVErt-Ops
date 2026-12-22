@@ -3081,12 +3081,24 @@ export interface components {
              */
             readonly $schema?: string;
             ai_summary: boolean | null;
+            /**
+             * @description How often the report runs. Omitted means daily. A weekly report needs weekday.
+             * @enum {string}
+             */
+            frequency?: "daily" | "weekly";
             name: string;
+            /** @description Time of day in the report's timezone, HH:MM or HH:MM:SS, without a fraction of a second. */
             scheduled_time: string;
             send_on_empty: boolean | null;
             severity_threshold: string | null;
-            timezone: string;
+            /** @description IANA time zone name, such as America/New_York. Omitted or blank means UTC. Local is refused. */
+            timezone?: string;
             watchlist_ids: string[];
+            /**
+             * @description The day a weekly report runs, in the report's timezone. A daily report has no weekday.
+             * @enum {string}
+             */
+            weekday?: "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday";
         };
         CreateSSOBody: {
             /**
@@ -3940,13 +3952,25 @@ export interface components {
              */
             readonly $schema?: string;
             ai_summary?: boolean;
+            /**
+             * @description How often the report runs. Changing it to weekly needs weekday. Changing it to daily clears the weekday.
+             * @enum {string}
+             */
+            frequency?: "daily" | "weekly";
             name?: string;
+            /** @description Time of day in the report's timezone, HH:MM or HH:MM:SS, without a fraction of a second. */
             scheduled_time?: string;
             send_on_empty?: boolean;
             severity_threshold?: string;
             status?: string;
+            /** @description IANA time zone name, such as America/New_York. Blank and Local are refused. */
             timezone?: string;
             watchlist_ids?: string[];
+            /**
+             * @description The day a weekly report runs, in the report's timezone. Refused when the report is or becomes daily.
+             * @enum {string}
+             */
+            weekday?: "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday";
         };
         PatchSCIMConfigBody: {
             /**
@@ -4074,6 +4098,8 @@ export interface components {
             readonly $schema?: string;
             ai_summary: boolean;
             created_at: string;
+            /** @enum {string} */
+            frequency: "daily" | "weekly";
             id: string;
             last_run_at?: string;
             name: string;
@@ -4088,6 +4114,11 @@ export interface components {
             timezone: string;
             updated_at: string;
             watchlist_ids: string[];
+            /**
+             * @description The day a weekly report runs, in the report's timezone. Absent from a daily report.
+             * @enum {string}
+             */
+            weekday?: "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday";
         };
         ResendVerificationOutputBody: {
             /**

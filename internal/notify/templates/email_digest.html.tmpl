@@ -1,4 +1,4 @@
-{{define "subject"}}[CVErt Ops] Daily Digest — {{.Date}} — {{.TotalCount}} CVE(s){{end}}
+{{define "subject"}}[CVErt Ops] {{.Title}} — {{.Date}} — {{.TotalCount}} CVE(s){{end}}
 {{define "body"}}<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width"></head>
@@ -7,7 +7,7 @@
 <tr><td align="center">
 <table width="600" cellpadding="0" cellspacing="0" style="background:#fff;border-radius:8px;overflow:hidden">
   <tr><td style="background:#1a1a2e;padding:20px 24px">
-    <span style="color:#fff;font-size:18px;font-weight:600">CVErt Ops Daily Digest</span>
+    <span style="color:#fff;font-size:18px;font-weight:600">CVErt Ops {{.Title}}</span>
     <br><span style="color:#aaa;font-size:13px">{{.Date}} &middot; {{.OrgName}}</span>
   </td></tr>
   <tr><td style="padding:24px">
@@ -23,8 +23,8 @@
 
     {{if eq (len .CVEs) 0}}
     <div style="text-align:center;padding:32px 0">
-      <p style="font-size:14px;color:#888">No new CVEs matched your criteria today.</p>
-      <p style="font-size:13px;color:#aaa">Your watchlists are being monitored.</p>
+      <p style="font-size:14px;color:#888">{{.EmptyText}}</p>
+      <p style="font-size:13px;color:#aaa">CVErt Ops is running and will report changes when they appear.</p>
     </div>
     {{else}}
     <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">

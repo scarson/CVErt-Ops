@@ -131,7 +131,12 @@ func (srv *Server) createReportHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	nextRun, err := notify.ComputeNextRunAt(req.ScheduledTime, req.Timezone)
+	schedule := notify.DigestSchedule{
+		Frequency: notify.DigestDaily,
+		TimeOfDay: req.ScheduledTime,
+		Timezone:  req.Timezone,
+	}
+	nextRun, err := schedule.NextAfter(time.Now())
 	if err != nil {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: err.Error(), Location: "body.scheduled_time", Value: req.ScheduledTime})
 		return
@@ -337,7 +342,12 @@ func (srv *Server) patchReportHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if recalcNextRun {
-		nextRun, err := notify.ComputeNextRunAt(params.ScheduledTime, params.Timezone)
+		schedule := notify.DigestSchedule{
+			Frequency: notify.DigestDaily,
+			TimeOfDay: params.ScheduledTime,
+			Timezone:  params.Timezone,
+		}
+		nextRun, err := schedule.NextAfter(time.Now())
 		if err != nil {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: err.Error(), Location: "body.scheduled_time", Value: params.ScheduledTime})
 			return

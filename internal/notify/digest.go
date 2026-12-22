@@ -60,37 +60,6 @@ func expandSeverityThreshold(threshold string) []string {
 	return result
 }
 
-// ComputeNextRunAt calculates the next occurrence of scheduledTime (format "HH:MM:SS")
-// in the given timezone that is strictly after now. Returns UTC.
-func ComputeNextRunAt(scheduledTime string, timezone string) (time.Time, error) {
-	loc, err := time.LoadLocation(timezone)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("invalid timezone %q: %w", timezone, err)
-	}
-	h, m, s, err := parseTimeOfDay(scheduledTime)
-	if err != nil {
-		return time.Time{}, err
-	}
-	now := time.Now().In(loc)
-	candidate := time.Date(now.Year(), now.Month(), now.Day(), h, m, s, 0, loc)
-	if !candidate.After(now) {
-		candidate = candidate.AddDate(0, 0, 1)
-	}
-	return candidate.UTC(), nil
-}
-
-// advanceNextRunAt advances next_run_at by one day in the report's timezone.
-// Uses AddDate for DST correctness — never adds 24*time.Hour.
-func advanceNextRunAt(currentNextRun time.Time, timezone string) (time.Time, error) {
-	loc, err := time.LoadLocation(timezone)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("invalid timezone %q: %w", timezone, err)
-	}
-	inTZ := currentNextRun.In(loc)
-	next := inTZ.AddDate(0, 0, 1)
-	return next.UTC(), nil
-}
-
 // parseTimeOfDay parses "HH:MM" or "HH:MM:SS" and returns (hour, min, sec).
 func parseTimeOfDay(s string) (int, int, int, error) {
 	t, err := time.Parse("15:04:05", s)
@@ -273,20 +242,28 @@ func sentInRescanWindow(previous []store.DigestSentCVE, cves []store.DigestCVEsR
 	return kept
 }
 
+// nextRunAfter returns report's first run after a digest run that ends at now. It is
+// after the later of now and the report's next_run_at: reports are claimed by the
+// database's clock, so a worker clock slightly behind it would otherwise give the slot
+// that has just run. Slots missed since next_run_at are skipped.
+func nextRunAfter(report store.ScheduledReportRow, now time.Time) (time.Time, error) {
+	after := now
+	if report.NextRunAt.After(after) {
+		after = report.NextRunAt
+	}
+	return DigestSchedule{
+		Frequency: DigestDaily,
+		TimeOfDay: report.ScheduledTime,
+		Timezone:  report.Timezone,
+	}.NextAfter(after)
+}
+
 // advanceReport sets last_run_at to cursor, records the sent CVE versions the next
-// run must leave out, and advances next_run_at by one day.
+// run must leave out, and sets next_run_at to the schedule's next run.
 func (w *Worker) advanceReport(ctx context.Context, run *store.DigestRun, cursor time.Time, sent []store.DigestSentCVE) error {
-	now := time.Now().UTC()
-	nextRun, err := advanceNextRunAt(run.Report.NextRunAt, run.Report.Timezone)
+	nextRun, err := nextRunAfter(run.Report, time.Now())
 	if err != nil {
 		return fmt.Errorf("advance next_run_at: %w", err)
-	}
-	// If the computed next run is still in the past (missed runs), skip forward.
-	for !nextRun.After(now) {
-		nextRun, err = advanceNextRunAt(nextRun, run.Report.Timezone)
-		if err != nil {
-			return fmt.Errorf("skip-forward next_run_at: %w", err)
-		}
 	}
 	return run.Advance(ctx, cursor, nextRun, sent)
 }

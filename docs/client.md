@@ -82,7 +82,7 @@ The client sends the key as `Authorization: Bearer`, keeps no cookies, follows n
 
 `whoami`, `cves sources`, `cves fix-status`, `rules validate` and `rules dry-run` print JSON whatever `--output` says, with a note on stderr.
 
-Errors go to stderr as one line, `cvert: <message>`, followed for an API error by the problem's `type`, `title`, `detail`, each error's location and message, `retry-after` when the server sent one, and the `request-id`. Nothing but the result goes to stdout. An enum value the client does not know is kept in the output as received and named in a note on stderr.
+Errors go to stderr as one line, `cvert: <message>`, followed for an API error by the problem's `type`, `title`, `detail`, each error's location and message, `retry-after` when the server sent one, and the `request-id`. When the server's TLS certificate cannot be verified, a `cause` line says why in plain words: it is not trusted (`CVERT_CA_FILE` can name a private authority's certificate), is for another host name, has expired or is not valid yet, or could not be verified for another reason. Nothing but the result goes to stdout. An enum value the client does not know is kept in the output as received and named in a note on stderr.
 
 ### `cves search`
 
@@ -288,7 +288,7 @@ The process asks `whoami` once at startup, and offers the tools that the key's r
 
 The offered tools are a snapshot from the moment the identity was established. REST rechecks key authentication, expiry and revocation, org suspension, and scope on every tool request. Org routes also check current membership and effective role. The global CVE routes have no membership or role check. `whoami` checks membership itself. Restart the process to rebuild the offered tool set after an authorization change.
 
-When the server cannot be reached at startup (no connection, no answer in 5 seconds, a 429, a 5xx, or an answer cut off), the process says so on stderr and keeps running with no tools. Each request for the tool list and each tool call then asks `whoami` again. Until one succeeds, a tool call returns a tool error with the cause and a request for the tool list returns a JSON-RPC error. The first success makes every offered tool available and continues the same request. Nothing asks in the background: if a host shows no tools and does not ask again, reconnect the server in the host.
+When the server cannot be reached at startup (no connection, no answer in 5 seconds, a 429, a 5xx, or an answer cut off), the process says so on stderr and keeps running with no tools. A TLS certificate that cannot be verified is such a case, and the line names the cause; `cvert whoami` with the same settings shows the details. The CA file is read once, at the start: after you change `CVERT_CA_FILE` or that file, reconnect the server in the host. Each request for the tool list and each tool call then asks `whoami` again. Until one succeeds, a tool call returns a tool error with the cause and a request for the tool list returns a JSON-RPC error. The first success makes every offered tool available and continues the same request. Nothing asks in the background: if a host shows no tools and does not ask again, reconnect the server in the host.
 
 The process tells the host that the list changed with `notifications/tools/list_changed`. A client of an MCP revision before 2026-07-28 receives it directly; a client of 2026-07-28 receives it only through a `subscriptions/listen` request that asks for tool list changes.
 

@@ -4,7 +4,10 @@ package main
 
 import (
 	"bytes"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -57,9 +60,10 @@ func (inv *invocation) noteUnsupported(values []apiclient.UnsupportedValue) {
 }
 
 // reportError writes err to stderr: one line "cvert: <message>", then, for an
-// API error response, its problem's fields. Only the wrapper error's own
-// message and a problem's typed fields are shown, all with control characters
-// replaced.
+// API error response, its problem's fields, and for a TLS certificate that could
+// not be verified, the cause in plain words. Only the wrapper error's own
+// message, a problem's typed fields and fixed text are shown, all with control
+// characters replaced.
 func (inv *invocation) reportError(err error) { writeError(&inv.stderr, err) }
 
 // writeError writes err to w as reportError describes.
@@ -67,6 +71,9 @@ func writeError(w *bytes.Buffer, err error) {
 	p, isProblem := err.(*apiclient.Problem)
 	if !isProblem {
 		fmt.Fprintf(w, "cvert: %s\n", cleanText(strings.TrimPrefix(err.Error(), "apiclient: ")))
+		if fault := certificateFault(err); fault != "" {
+			fmt.Fprintf(w, "  cause: %s\n", fault)
+		}
 		return
 	}
 	fmt.Fprintf(w, "cvert: %s\n", cleanText(problemMessage(p)))
@@ -85,6 +92,33 @@ func writeError(w *bytes.Buffer, err error) {
 		field("retry-after", fmt.Sprintf("%ds", int64(p.RetryAfter/time.Second)))
 	}
 	field("request-id", p.RequestID)
+}
+
+// certificateFault says in plain words why the server's TLS certificate could not
+// be verified, or returns "" when err is not such a failure. The text is fixed: it
+// repeats nothing of the certificate, the server's address or the error.
+func certificateFault(err error) string {
+	const certificate = "the server's TLS certificate "
+	var unknown x509.UnknownAuthorityError
+	var host x509.HostnameError
+	var invalid x509.CertificateInvalidError
+	var refused *tls.CertificateVerificationError
+	switch {
+	case errors.As(err, &unknown):
+		return certificate + "is not trusted: no certificate authority this computer trusts signed it " +
+			"(CVERT_CA_FILE can name a file with a private authority's certificate)"
+	case errors.As(err, &host):
+		return certificate + "is for another host name than the one in the server URL"
+	case errors.As(err, &invalid) && invalid.Reason == x509.Expired:
+		if invalid.Cert != nil && time.Now().Before(invalid.Cert.NotBefore) {
+			return certificate + "is not valid yet, by this computer's clock"
+		}
+		return certificate + "has expired, by this computer's clock"
+	case errors.As(err, &refused):
+		return certificate + "could not be verified"
+	default:
+		return ""
+	}
 }
 
 // problemMessage is the first line of an API error response's report.

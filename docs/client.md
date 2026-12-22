@@ -95,7 +95,7 @@ Filters mirror the endpoint's: `--q`, `--severity` (repeat it, or separate value
 - After a page was read, a later failure's own text can quote that page's cursor (a redirect's location, a problem's detail, a transport error's request URL), so the whole failure report, and any advice that names the last good cursor, is printed only when the output holding the page is delivered. When that output is withheld (it held a key setting's value) or cannot be written, stderr gets instead a summary of the failure's operation, kind and HTTP status, when one was received, and no error text. Advice that names no cursor is kept: a refused cursor keeps its restart advice, an oversized successful `events list` response gets the advice to resume from your last committed cursor, or from the beginning if you have none, and other failures get no advice. When stdout cannot be written, the command keeps the failure's exit code; when output is withheld, it exits 1, as every withheld output does.
 - `--limit` cannot be used with `--all`, which chooses the page size itself (100 for `/cves` and events, 20 for watchlists, 50 for watchlist items, 20 for rules).
 
-Results are ordered by modification time, newest first, so a CVE modified while `--all` walks the pages moves above the walk and is missed. A script that needs every change polls with `--date-from` and an overlap.
+Results are ordered by modification time, newest first, so a CVE modified while `--all` walks the pages moves above the walk and is missed. A script that needs every material change polls with `--date-from` and an overlap. A change to only the description, the source's status wording, the references or the EPSS score does not move a CVE's modification time.
 
 ### `events list`
 

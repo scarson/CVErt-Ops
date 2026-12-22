@@ -1128,8 +1128,8 @@ func TestIsRetracted(t *testing.T) {
 	for status, want := range map[string]bool{
 		"": false, "PUBLISHED": false, "rejected": true, "REJECTED": true, "Withdrawn": true, "reserved": false,
 	} {
-		if got := isRetracted(status); got != want {
-			t.Errorf("isRetracted(%q) = %v, want %v", status, got, want)
+		if got := IsRetracted(status); got != want {
+			t.Errorf("IsRetracted(%q) = %v, want %v", status, got, want)
 		}
 	}
 }

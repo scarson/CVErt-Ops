@@ -576,6 +576,8 @@ type ScheduledReport struct {
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
 	RescanSentCves    json.RawMessage
+	Frequency         string
+	Weekday           sql.NullString
 }
 
 type ScimConfig struct {

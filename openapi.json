@@ -1282,7 +1282,7 @@
             "type": "string"
           },
           "status": {
-            "description": "fixed: a fix has shipped; fixed_version gives its version. fixed_version_unknown: an OSV range with a last affected version and no fixed version; the distribution states which versions are affected, not which version fixes it, so this does not say whether a fix has shipped. affected_no_fix: affected with no fix, from an OSV range with neither a fixed nor a last affected version in a distribution whose feed lists unfixed issues (in a distribution whose feed lists only fixes such a range gives no entry), or from Red Hat's Affected state or a state Red Hat is not known to send. not_affected, fix_deferred, will_not_fix, out_of_support and under_investigation: Red Hat's package states.",
+            "description": "fixed: a fix has shipped; fixed_version gives its version. fixed_version_unknown: an OSV range with a last affected version and no fixed version, where the distribution states which versions are affected and not which version fixes it, or a range whose versions could not be read; this does not say whether a fix has shipped. affected_no_fix: affected with no fix, from an OSV range with an introduced version and neither a fixed nor a last affected version in a distribution whose feed lists unfixed issues (in a distribution whose feed lists only fixes such a range gives no entry), or from Red Hat's Affected state or a state Red Hat is not known to send. not_affected, fix_deferred, will_not_fix, out_of_support and under_investigation: Red Hat's package states.",
             "enum": [
               "fixed",
               "fixed_version_unknown",
@@ -1727,7 +1727,7 @@
             "type": "string"
           },
           "config": {
-            "description": "Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. A webhook format of json or slack is shown unmasked; a webhook config stored without a format is delivered as json. The value of any field delivery does not read is replaced by [REDACTED]."
+            "description": "Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. A webhook format of json, slack or teams is shown unmasked; teams posts to a Microsoft Teams workflow, which must accept requests from Anyone (no Microsoft sign-in) and fails when a custom Authorization header is sent, and format is required for a Power Automate host; a webhook config stored without a format is delivered as json. The value of any field delivery does not read is replaced by [REDACTED]."
           },
           "created_at": {
             "format": "date-time",
@@ -1787,7 +1787,7 @@
             "type": "string"
           },
           "config": {
-            "description": "Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. A webhook format of json or slack is shown unmasked; a webhook config stored without a format is delivered as json. The value of any field delivery does not read is replaced by [REDACTED]."
+            "description": "Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. A webhook format of json, slack or teams is shown unmasked; teams posts to a Microsoft Teams workflow, which must accept requests from Anyone (no Microsoft sign-in) and fails when a custom Authorization header is sent, and format is required for a Power Automate host; a webhook config stored without a format is delivered as json. The value of any field delivery does not read is replaced by [REDACTED]."
           },
           "created_at": {
             "format": "date-time",
@@ -2725,7 +2725,7 @@
             "type": "string"
           },
           "config": {
-            "description": "A JSON object. Webhook channels take url (required, not blank), custom_headers (an object of header names to string values) and format (json for the CVErt Ops JSON body, slack for Slack Block Kit messages; when omitted, the stored config is given slack if the url's host is hooks.slack.com and json otherwise); email channels take recipients (an array of 1 to 50 RFC 5322 addresses, no address twice). Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary."
+            "description": "A JSON object. Webhook channels take url (required, not blank), custom_headers (an object of header names to string values) and format (json for the CVErt Ops JSON body, slack for Slack Block Kit messages, teams for Adaptive Cards posted by a Microsoft Teams workflow; required when the url's host is a Power Automate host, one that ends in .logic.azure.com or .api.powerplatform.com; when omitted for any other host, the stored config is given slack if the host is hooks.slack.com and json otherwise). A Teams workflow must accept requests from Anyone, that is without a Microsoft sign-in, and a custom Authorization header makes such a workflow fail; email channels take recipients (an array of 1 to 50 RFC 5322 addresses, no address twice). Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary."
           },
           "name": {
             "type": "string"
@@ -2855,10 +2855,19 @@
               "null"
             ]
           },
+          "frequency": {
+            "description": "How often the report runs. Omitted means daily. A weekly report needs weekday.",
+            "enum": [
+              "daily",
+              "weekly"
+            ],
+            "type": "string"
+          },
           "name": {
             "type": "string"
           },
           "scheduled_time": {
+            "description": "Time of day in the report's timezone, HH:MM or HH:MM:SS, without a fraction of a second.",
             "type": "string"
           },
           "send_on_empty": {
@@ -2874,6 +2883,7 @@
             ]
           },
           "timezone": {
+            "description": "IANA time zone name, such as America/New_York. Omitted or blank means UTC. Local is refused.",
             "type": "string"
           },
           "watchlist_ids": {
@@ -2881,12 +2891,24 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "weekday": {
+            "description": "The day a weekly report runs, in the report's timezone. A daily report has no weekday.",
+            "enum": [
+              "monday",
+              "tuesday",
+              "wednesday",
+              "thursday",
+              "friday",
+              "saturday",
+              "sunday"
+            ],
+            "type": "string"
           }
         },
         "required": [
           "name",
           "scheduled_time",
-          "timezone",
           "severity_threshold",
           "watchlist_ids",
           "send_on_empty",
@@ -4969,7 +4991,7 @@
             "type": "string"
           },
           "config": {
-            "description": "Replaces the whole config, with the keys the channel's type takes: url (not blank), custom_headers and format (json or slack) for webhook, recipients (1 to 50 RFC 5322 addresses, no address twice) for email. Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary. Masked values read from this API may be sent back to keep the stored secret while the webhook scheme and host are unchanged. A changed scheme or host needs each secret sent again. A webhook config sent without format is given one as on create: slack if the url's host is hooks.slack.com, json otherwise."
+            "description": "Replaces the whole config, with the keys the channel's type takes: url (not blank), custom_headers and format (json, slack or teams) for webhook, recipients (1 to 50 RFC 5322 addresses, no address twice) for email. Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary. Masked values read from this API may be sent back to keep the stored secret while the webhook scheme and host are unchanged. A changed scheme or host needs each secret sent again. A webhook config sent without format is given one as on create: slack if the url's host is hooks.slack.com, json otherwise. For a Power Automate host, one that ends in .logic.azure.com or .api.powerplatform.com, format is required. A Teams workflow must accept requests from Anyone, that is without a Microsoft sign-in, and a custom Authorization header makes such a workflow fail."
           },
           "name": {
             "type": "string"
@@ -5052,10 +5074,19 @@
           "ai_summary": {
             "type": "boolean"
           },
+          "frequency": {
+            "description": "How often the report runs. Changing it to weekly needs weekday. Changing it to daily clears the weekday.",
+            "enum": [
+              "daily",
+              "weekly"
+            ],
+            "type": "string"
+          },
           "name": {
             "type": "string"
           },
           "scheduled_time": {
+            "description": "Time of day in the report's timezone, HH:MM or HH:MM:SS, without a fraction of a second.",
             "type": "string"
           },
           "send_on_empty": {
@@ -5068,6 +5099,7 @@
             "type": "string"
           },
           "timezone": {
+            "description": "IANA time zone name, such as America/New_York. Blank and Local are refused.",
             "type": "string"
           },
           "watchlist_ids": {
@@ -5075,6 +5107,19 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "weekday": {
+            "description": "The day a weekly report runs, in the report's timezone. Refused when the report is or becomes daily.",
+            "enum": [
+              "monday",
+              "tuesday",
+              "wednesday",
+              "thursday",
+              "friday",
+              "saturday",
+              "sunday"
+            ],
+            "type": "string"
           }
         },
         "type": "object"
@@ -5384,6 +5429,13 @@
           "created_at": {
             "type": "string"
           },
+          "frequency": {
+            "enum": [
+              "daily",
+              "weekly"
+            ],
+            "type": "string"
+          },
           "id": {
             "type": "string"
           },
@@ -5432,6 +5484,19 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "weekday": {
+            "description": "The day a weekly report runs, in the report's timezone. Absent from a daily report.",
+            "enum": [
+              "monday",
+              "tuesday",
+              "wednesday",
+              "thursday",
+              "friday",
+              "saturday",
+              "sunday"
+            ],
+            "type": "string"
           }
         },
         "required": [
@@ -5440,6 +5505,7 @@
           "name",
           "scheduled_time",
           "timezone",
+          "frequency",
           "next_run_at",
           "watchlist_ids",
           "send_on_empty",
@@ -6458,6 +6524,10 @@
             "type": "string"
           },
           "error": {
+            "type": "string"
+          },
+          "note": {
+            "description": "What a successful test does not prove. Set for a webhook channel with format teams: Microsoft accepts a request before the workflow posts the message, so check that the message appeared.",
             "type": "string"
           },
           "success": {

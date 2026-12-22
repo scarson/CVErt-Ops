@@ -138,3 +138,35 @@ WITH doomed AS (
     ORDER BY deleted_at LIMIT @batch_size::int
 )
 DELETE FROM watchlist_items wi USING doomed WHERE wi.id = doomed.id;
+
+-- name: CleanupPasswordResetTokens :execrows
+-- Rows another transaction has locked are left for a later batch: a password change marks
+-- all of a user's unused tokens used, and two statements that each lock several rows can
+-- deadlock.
+WITH doomed AS (
+    SELECT id FROM password_reset_tokens
+    WHERE expires_at < @cutoff::timestamptz
+    ORDER BY expires_at LIMIT @batch_size::int
+    FOR UPDATE SKIP LOCKED
+)
+DELETE FROM password_reset_tokens t USING doomed WHERE t.id = doomed.id;
+
+-- name: CleanupEmailVerificationTokens :execrows
+WITH doomed AS (
+    SELECT id FROM email_verification_tokens
+    WHERE expires_at < @cutoff::timestamptz
+    ORDER BY expires_at LIMIT @batch_size::int
+    FOR UPDATE SKIP LOCKED
+)
+DELETE FROM email_verification_tokens t USING doomed WHERE t.id = doomed.id;
+
+-- name: CleanupOrgInvitations :execrows
+-- An invitation's age counts from its acceptance or, never accepted, from its expiry. The
+-- lock keeps an acceptance from changing the age between the read and the delete.
+WITH doomed AS (
+    SELECT id FROM org_invitations
+    WHERE COALESCE(accepted_at, expires_at) < @cutoff::timestamptz
+    ORDER BY COALESCE(accepted_at, expires_at) LIMIT @batch_size::int
+    FOR UPDATE SKIP LOCKED
+)
+DELETE FROM org_invitations i USING doomed WHERE i.id = doomed.id;

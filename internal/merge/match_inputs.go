@@ -1,5 +1,5 @@
 // ABOUTME: Computes match_inputs_hash: the rule match inputs that are not material_hash inputs.
-// ABOUTME: CNA vendor and product names, the part:vendor:product of NVD vulnerable CPE matches (design section 7), and KEV dates.
+// ABOUTME: CNA vendor and product names, the part:vendor:product of NVD vulnerable CPE matches (design section 7), KEV dates, description, published date and package name spellings.
 package merge
 
 import (
@@ -16,15 +16,30 @@ import (
 	"github.com/scarson/cvert-ops/internal/feed"
 )
 
+// MatchInputFields holds the resolved CVE fields ComputeMatchInputsHash reads.
+type MatchInputFields struct {
+	CNAAffected   []feed.CNAAffected
+	CPEMatches    []feed.CPEMatch
+	KEVDateAdded  *time.Time
+	KEVDueDate    *time.Time
+	Description   *string
+	DatePublished *time.Time
+	PackageNames  []string
+}
+
 // matchInputs is the JSON document match_inputs_hash covers. CNA holds
 // [vendor, product] pairs and CPE holds part:vendor:product keys, each list
-// sorted and distinct. The KEV dates are YYYY-MM-DD and left out when absent,
-// so they add nothing to the hash of a CVE without them.
+// sorted and distinct. The KEV dates are YYYY-MM-DD and DatePublished is RFC 3339
+// in UTC. PackageNames is sorted and distinct. Every field but CNA and CPE is left out when absent, so it adds
+// nothing to the hash of a CVE without it.
 type matchInputs struct {
-	CNA          [][2]string `json:"cna"`
-	CPE          []string    `json:"cpe"`
-	KEVDateAdded string      `json:"kev_date_added,omitempty"`
-	KEVDueDate   string      `json:"kev_due_date,omitempty"`
+	CNA           [][2]string `json:"cna"`
+	CPE           []string    `json:"cpe"`
+	KEVDateAdded  string      `json:"kev_date_added,omitempty"`
+	KEVDueDate    string      `json:"kev_due_date,omitempty"`
+	Description   string      `json:"description,omitempty"`
+	DatePublished string      `json:"date_published,omitempty"`
+	PackageNames  []string    `json:"package_names,omitempty"`
 }
 
 // ComputeMatchInputsHash returns the hex-encoded SHA-256 of the JCS (RFC 8785)
@@ -32,7 +47,12 @@ type matchInputs struct {
 //   - each CNA row's vendor and product, ASCII lower-cased, a missing value as "";
 //   - the CPEProductKey of each CPE match with Vulnerable set;
 //   - the CISA KEV date added and due date, as UTC calendar dates. KEV dates
-//     are calendar dates stored as 00:00 UTC, so the date is the whole value.
+//     are calendar dates stored as 00:00 UTC, so the date is the whole value;
+//   - the description, which description and full-text conditions read, and the
+//     published date;
+//   - the affected package names as stored, ASCII lower-cased. material_hash takes
+//     them folded, so zope.interface and zope-interface are one PyPI package there,
+//     while substring and full-text conditions tell them apart.
 //
 // A change to it re-checks the CVE against alert rules without moving
 // material_hash, so rules whose match did not change do not fire again
@@ -44,12 +64,12 @@ type matchInputs struct {
 // a SQL match while leaving a fully lower-cased hash unchanged. Two values equal
 // after ASCII lower-casing differ only in ASCII case, which every lower() folds
 // alike, so this hash moves whenever the match can change.
-func ComputeMatchInputsHash(cna []feed.CNAAffected, cpe []feed.CPEMatch, kevDateAdded, kevDueDate *time.Time) string {
-	in := matchInputs{CNA: make([][2]string, 0, len(cna)), CPE: make([]string, 0, len(cpe))}
-	for _, a := range cna {
+func ComputeMatchInputsHash(f MatchInputFields) string {
+	in := matchInputs{CNA: make([][2]string, 0, len(f.CNAAffected)), CPE: make([]string, 0, len(f.CPEMatches))}
+	for _, a := range f.CNAAffected {
 		in.CNA = append(in.CNA, [2]string{lowerASCII(a.Vendor), lowerASCII(a.Product)})
 	}
-	for _, m := range cpe {
+	for _, m := range f.CPEMatches {
 		if !m.Vulnerable {
 			continue
 		}
@@ -64,8 +84,18 @@ func ComputeMatchInputsHash(cna []feed.CNAAffected, cpe []feed.CPEMatch, kevDate
 	in.CNA = slices.Compact(in.CNA)
 	slices.Sort(in.CPE)
 	in.CPE = slices.Compact(in.CPE)
-	in.KEVDateAdded = utcDate(kevDateAdded)
-	in.KEVDueDate = utcDate(kevDueDate)
+	in.KEVDateAdded = utcDate(f.KEVDateAdded)
+	in.KEVDueDate = utcDate(f.KEVDueDate)
+	in.Description = derefString(f.Description)
+	if f.DatePublished != nil {
+		in.DatePublished = f.DatePublished.UTC().Format(time.RFC3339Nano)
+	}
+
+	for _, name := range f.PackageNames {
+		in.PackageNames = append(in.PackageNames, lowerASCII(name))
+	}
+	slices.Sort(in.PackageNames)
+	in.PackageNames = slices.Compact(in.PackageNames)
 
 	raw, err := json.Marshal(in)
 	if err != nil {

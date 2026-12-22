@@ -5,6 +5,7 @@ package merge
 import (
 	"database/sql"
 	"encoding/json"
+	"maps"
 	"reflect"
 	"slices"
 	"testing"
@@ -200,6 +201,23 @@ func TestResolveEveryRowWithdrawnTombstones(t *testing.T) {
 	}
 	if !r.IsWithdrawn || r.Status != "withdrawn" {
 		t.Errorf("IsWithdrawn = %v, Status = %q, want true and withdrawn", r.IsWithdrawn, r.Status)
+	}
+}
+
+// A CVE whose rows are all withdrawn says so in its status, which is what the readers
+// of cves.status go by.
+func TestResolveEveryRowWithdrawnSetsStatus(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"", "published"} {
+		r, err := resolve([]generated.CveSource{
+			makeSource(SourceRedHat, feed.CanonicalPatch{CVEID: "CVE-1", IsWithdrawn: true, Status: status}),
+		})
+		if err != nil {
+			t.Fatalf("resolve: %v", err)
+		}
+		if !r.IsWithdrawn || r.Status != "withdrawn" {
+			t.Errorf("row status %q: IsWithdrawn = %v, Status = %q, want true and withdrawn", status, r.IsWithdrawn, r.Status)
+		}
 	}
 }
 
@@ -522,6 +540,43 @@ func TestResolveExploitAvailableAnySource(t *testing.T) {
 }
 
 // ── References ────────────────────────────────────────────────────────────────
+
+// Sources tag the same page differently, so a reference keeps the tags of every source
+// and of every advisory of one source, sorted and distinct.
+func TestResolveReferenceTagsUnion(t *testing.T) {
+	t.Parallel()
+	ref := func(url string, tags ...string) []feed.ReferenceEntry {
+		return []feed.ReferenceEntry{{URL: url, Tags: tags}}
+	}
+	osv := func(id string, refs []feed.ReferenceEntry) generated.CveSource {
+		return makeSourceWithID(SourceOSV, id, feed.CanonicalPatch{CVEID: "CVE-1", References: refs})
+	}
+	sources := []generated.CveSource{
+		makeSource(SourceGHSA, feed.CanonicalPatch{CVEID: "CVE-1", References: ref("https://example.com/fix")}),
+		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1", References: append(ref("https://EXAMPLE.com/fix/", "Vendor Advisory", "Patch"), ref("https://example.com/untagged")...)}),
+		osv("OSV-1", ref("https://example.com/fix", "FIX")),
+		osv("OSV-2", ref("https://example.com/fix", "Patch", "ADVISORY")),
+	}
+	reversed := slices.Clone(sources)
+	slices.Reverse(reversed)
+	for name, rows := range map[string][]generated.CveSource{"as listed": sources, "reversed": reversed} {
+		r, err := resolve(rows)
+		if err != nil {
+			t.Fatalf("resolve: %v", err)
+		}
+		got := map[string][]string{}
+		for _, ref := range r.References {
+			got[ref.URL] = ref.Tags
+		}
+		want := map[string][]string{
+			"https://example.com/fix":      {"ADVISORY", "FIX", "Patch", "Vendor Advisory"},
+			"https://example.com/untagged": nil,
+		}
+		if !maps.EqualFunc(got, want, slices.Equal[[]string]) {
+			t.Errorf("%s: references = %v, want %v", name, got, want)
+		}
+	}
+}
 
 func TestResolveRefDeduplicatedByCanonicalURL(t *testing.T) {
 	t.Parallel()

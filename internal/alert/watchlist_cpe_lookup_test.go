@@ -202,6 +202,7 @@ type planNode struct {
 	Relation     string     `json:"Relation Name"`
 	Rows         float64    `json:"Actual Rows"`
 	Loops        float64    `json:"Actual Loops"`
+	Filtered     float64    `json:"Rows Removed by Filter"`
 	JoinFiltered float64    `json:"Rows Removed by Join Filter"`
 	Plans        []planNode `json:"Plans"`
 }
@@ -210,7 +211,7 @@ type planNode struct {
 // pairs their joins compared and refused.
 func (n planNode) work() (cpeRows, refusedPairs float64) {
 	if n.Relation == "cve_affected_cpes" {
-		cpeRows = n.Rows * n.Loops
+		cpeRows = (n.Rows + n.Filtered) * n.Loops
 	}
 	refusedPairs = n.JoinFiltered * n.Loops
 	for _, child := range n.Plans {
@@ -308,6 +309,42 @@ func TestWatchlistCPE_WorkDoesNotGrowWithItems(t *testing.T) {
 				t.Logf("plan:\n%s", plan)
 			}
 		})
+	}
+}
+
+// TestWatchlistCPE_CorpusWorkDoesNotGrowWithItemLengths counts the row pairs a rule
+// statement without candidate IDs compares for items of 40 different lengths, as the
+// product names of a real list have. A CPE that starts as no item does must be ruled out
+// by one lookup and not by one for each length (implementation-pitfalls.md DB-30).
+func TestWatchlistCPE_CorpusWorkDoesNotGrowWithItemLengths(t *testing.T) {
+	t.Parallel()
+	tdb := testutil.NewCorpusDB(t)
+	ctx := context.Background()
+	orgID := createTestOrg(t, tdb.DB())
+
+	const lengths = 40
+	cpes := make([]string, lengths)
+	for i := range cpes {
+		cpes[i] = "cpe:2.3:a:acme:" + strings.Repeat("x", i+1) + ":"
+	}
+	compiled := compileWatchlistRule(t, orgID, cpeWatchlist(t, ctx, tdb, orgID, cpes...))
+	if _, err := tdb.DB().ExecContext(ctx, `ANALYZE watchlist_items, cves, cve_affected_cpes`); err != nil {
+		t.Fatalf("analyze: %v", err)
+	}
+	var stored float64
+	if err := tdb.DB().QueryRowContext(ctx, `SELECT count(*) FROM cve_affected_cpes`).Scan(&stored); err != nil {
+		t.Fatalf("count CPEs: %v", err)
+	}
+
+	cpeRows, refused, plan := watchlistRuleWork(t, ctx, tdb, compiled, nil)
+	if cpeRows == 0 || cpeRows > 2*stored {
+		t.Errorf("read %v stored CPEs, want about %v", cpeRows, stored)
+	}
+	if refused > stored {
+		t.Errorf("joins refused %v row pairs for %v stored CPEs, want at most one each", refused, stored)
+	}
+	if t.Failed() {
+		t.Logf("plan:\n%s", plan)
 	}
 }
 

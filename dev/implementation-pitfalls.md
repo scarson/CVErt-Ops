@@ -1032,14 +1032,15 @@ Rewriting the condition as an equality, the usual cure, is not enough: with one 
 - **Look items up with `key IN (SELECT ...)` where `key` reads the outer row,** here the CPE cut to a length. It stays a hashed SubPlan: the items are read once and each lookup is one probe. A join on the same equality is planned from the estimate.
 - **Correct the estimate where a set must be hashed: `(key IN (SELECT ...))::int = 1`.** PostgreSQL builds the set of matching CVEs only when it expects the set to fit in `work_mem` times `hash_mem_multiplier` (8 MB by default). It expects half of the rows to pass a bare `IN`, so about 1.3 million CPEs exceed that, and one row in 200 to pass a number compared with 1. With the limit halved, the bare form looked up every CVE, for twice the CPU time and 1.6 million buffer reads instead of 24,000.
 - **Read a small set used per row through `unnest(ARRAY(SELECT DISTINCT ...))`,** which is evaluated once per statement.
+- **Rule most rows out with one lookup before a lookup for each length.** One lookup per CPE and item length is still too much for the whole corpus: 40 products of a real list have names of up to 40 different lengths, which took 13 s of CPU time, over the 10 s limit of a dry run. A CPE that matches an item also starts with some item's first *n* characters, *n* being the shortest item's length, so `watchlistsCPEStartSQL` tests that first and the list takes 0.4 s. It gains nothing when the list also holds an item as short as `cpe:2.3:a:`: the 13 s remain. With candidate IDs it is left out, because it adds about 0.4 ms of planning to each realtime check and a full batch takes about 0.5 s without it.
 - **End a per-row `EXISTS` with `OFFSET 0` when the statement has candidate IDs.** It leaves only the lookup per CVE. Without it the planner built the set from the whole CPE table for 5,000 candidates, at 30 times the CPU time. Leave it out when there are no candidate IDs: for the whole corpus the set is the cheaper plan (0.8 s against 1.6 s for one item).
 - **Skip the branch with an uncorrelated `EXISTS` when the list has no item of its type.** Otherwise a list of CVE items pays for the CPE table.
 
 Putting all item types in one `cves.cve_id IN (... UNION ALL ...)`, as DB-27 does for conditions, was measured and not used: a page of a saved search (`ORDER BY ... LIMIT`) with a list of 2,000 CVE items went from 13 ms to about 1 s of CPU time, because the set is built before the first row.
 
-A list of 200 items and 5,000 candidates takes about 0.2 s of CPU time in this form. `TestWatchlistCPE_WorkDoesNotGrowWithItems` counts the rows the plan handles, not time.
+A list of 200 items and 5,000 candidates takes 0.2 s of CPU time in this form when the items have few different lengths, and 0.5 s for 35 lengths. `TestWatchlistCPE_WorkDoesNotGrowWithItems` and `TestWatchlistCPE_CorpusWorkDoesNotGrowWithItemLengths` count the rows the plan handles, not time.
 
-**The Lesson:** An estimate for rows picked by tenant and list says nothing about their number. Measure such a condition with a large list and with a list that has no item of the type, for one candidate, for a full batch, for none, and for one page of a sorted search.
+**The Lesson:** An estimate for rows picked by tenant and list says nothing about their number. Measure such a condition with a large list, with items as different in length as real ones, and with a list that has no item of the type, for one candidate, for a full batch, for none, and for one page of a sorted search.
 
 ---
 

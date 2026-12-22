@@ -146,3 +146,61 @@ func TestFetch_GoldenFiles_Changes(t *testing.T) {
 		t.Error("LastPage = false after the last row")
 	}
 }
+
+// TestFetch_GoldenFiles_AffectedCPEs checks the affected CPEs of every captured record:
+// the releases with a fix, and those package_state gives as affected and not fixed.
+func TestFetch_GoldenFiles_AffectedCPEs(t *testing.T) {
+	result := fetchGolden(t, nil)
+
+	want := map[string][]string{
+		// Its package states are all "Not affected", for firefox, thunderbird and mozjs60.
+		"CVE-2025-14174": {
+			"cpe:2.3:a:redhat:enterprise_linux:8:*:*:*:*:*:*:*",
+			"cpe:2.3:a:redhat:enterprise_linux:9:*:*:*:*:*:*:*",
+			"cpe:2.3:a:redhat:rhel_aus:8.2:*:*:*:*:*:*:*",
+			"cpe:2.3:a:redhat:rhel_aus:8.4:*:*:*:*:*:*:*",
+			"cpe:2.3:a:redhat:rhel_aus:8.6:*:*:*:*:*:*:*",
+			"cpe:2.3:a:redhat:rhel_e4s:8.6:*:*:*:*:*:*:*",
+			"cpe:2.3:a:redhat:rhel_e4s:8.8:*:*:*:*:*:*:*",
+			"cpe:2.3:a:redhat:rhel_e4s:9.0:*:*:*:*:*:*:*",
+			"cpe:2.3:a:redhat:rhel_e4s:9.2:*:*:*:*:*:*:*",
+			"cpe:2.3:a:redhat:rhel_eus:9.4:*:*:*:*:*:*:*",
+			"cpe:2.3:a:redhat:rhel_eus:9.6:*:*:*:*:*:*:*",
+			"cpe:2.3:a:redhat:rhel_eus_long_life:8.4:*:*:*:*:*:*:*",
+			"cpe:2.3:a:redhat:rhel_tus:8.6:*:*:*:*:*:*:*",
+			"cpe:2.3:a:redhat:rhel_tus:8.8:*:*:*:*:*:*:*",
+			"cpe:2.3:o:redhat:rhel_els:7:*:*:*:*:*:*:*",
+		},
+		// "Fix deferred" for releases 8 to 10, "Out of support scope" for 6 and 7.
+		"CVE-2025-40110": {
+			"cpe:2.3:o:redhat:enterprise_linux:10:*:*:*:*:*:*:*",
+			"cpe:2.3:o:redhat:enterprise_linux:6:*:*:*:*:*:*:*",
+			"cpe:2.3:o:redhat:enterprise_linux:7:*:*:*:*:*:*:*",
+			"cpe:2.3:o:redhat:enterprise_linux:8:*:*:*:*:*:*:*",
+			"cpe:2.3:o:redhat:enterprise_linux:9:*:*:*:*:*:*:*",
+		},
+		// A fix for Quay 3.12, 25 "Affected" states and one "Not affected", for Lightspeed Core.
+		"CVE-2026-27962": {
+			"cpe:2.3:a:redhat:ansible_automation_platform:2:*:*:*:*:*:*:*",
+			"cpe:2.3:a:redhat:openshift_ai:*:*:*:*:*:*:*:*",
+			"cpe:2.3:a:redhat:quay:3.12:*:el8:*:*:*:*:*",
+			"cpe:2.3:a:redhat:quay:3:*:*:*:*:*:*:*",
+			"cpe:2.3:a:redhat:satellite:6:*:*:*:*:*:*:*",
+		},
+		"CVE-2026-31938": {"cpe:2.3:a:redhat:advanced_cluster_security:4:*:*:*:*:*:*:*"},
+		"CVE-2026-3909":  nil,
+	}
+	if len(result.Patches) != len(want) {
+		t.Fatalf("got %d patches, want %d", len(result.Patches), len(want))
+	}
+	for _, p := range result.Patches {
+		var got []string
+		for _, cpe := range p.AffectedCPEs {
+			got = append(got, cpe.CPENormalized)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want[p.CVEID]) {
+			t.Errorf("%s: affected CPEs =\n%q\nwant\n%q", p.CVEID, got, want[p.CVEID])
+		}
+	}
+}

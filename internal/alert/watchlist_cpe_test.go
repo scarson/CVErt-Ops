@@ -39,6 +39,8 @@ func TestEvaluatorRealtime_CPEWatchlistMatchesGoldenCVEs(t *testing.T) {
 		{"unrelated product", "nvd", "CVE-2017-12542", "cpe:2.3:a:nodejs:node.js", false},
 		{"Red Hat product release", "redhat", "CVE-2026-27962", "cpe:2.3:a:redhat:quay:3.12:", true},
 		{"another Red Hat product release", "redhat", "CVE-2026-27962", "cpe:2.3:a:redhat:quay:3.13:", false},
+		{"Red Hat release whose fix is deferred", "redhat", "CVE-2025-40110", "cpe:2.3:o:redhat:enterprise_linux:9:", true},
+		{"Red Hat release that is not affected", "redhat", "CVE-2025-14174", "cpe:2.3:o:redhat:enterprise_linux:10:", false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

@@ -178,6 +178,21 @@ describe('AddItemDialog', () => {
     expect(input.placeholder).toBe('e.g. org.apache.logging.log4j:log4j-core')
   })
 
+  // These distributions' advisories name source packages, so a binary package's name never matches.
+  it.each(['Debian', 'Ubuntu', 'Alpine'])('asks for the source package on %s', async (ecosystem) => {
+    await mountDialog()
+    await flushPromises()
+    const input = findTestId('package-name-input') as HTMLInputElement
+    const hint = () => document.getElementById(input.getAttribute('aria-describedby')!)!.textContent
+
+    await selectEcosystem(ecosystem)
+    expect(hint()).toContain('source package')
+
+    await selectEcosystem('Red Hat')
+    expect(hint()).toContain('full name')
+    expect(hint()).not.toContain('source package')
+  })
+
   it('posts a scoped npm package under its full name, without a namespace', async () => {
     mockAddSuccess(makePackageItem({ package_name: '@types/node' }))
     await mountDialog()

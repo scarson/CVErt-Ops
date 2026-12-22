@@ -60,6 +60,9 @@ const EXAMPLE_PACKAGES = {
 type Ecosystem = keyof typeof EXAMPLE_PACKAGES
 const ECOSYSTEMS = Object.keys(EXAMPLE_PACKAGES) as Ecosystem[]
 
+// The ecosystems offered whose advisories name source packages, as internal/ecosystem lists them.
+const SOURCE_PACKAGE_ECOSYSTEMS: ReadonlySet<string> = new Set<Ecosystem>(['Debian', 'Ubuntu', 'Alpine'])
+
 const props = defineProps<{
   open: boolean
   watchlistId: string
@@ -81,6 +84,12 @@ const error = ref('')
 
 const packageNamePlaceholder = computed(() =>
   ecosystem.value ? `e.g. ${EXAMPLE_PACKAGES[ecosystem.value]}` : 'Full package name',
+)
+
+const packageNameHint = computed(() =>
+  SOURCE_PACKAGE_ECOSYSTEMS.has(ecosystem.value)
+    ? 'Enter the source package, such as openssl, not the binary libssl3.'
+    : 'Enter the full name, with any npm scope or Maven group ID.',
 )
 
 const canSubmit = computed(() => {
@@ -237,7 +246,7 @@ defineExpose({ selectEcosystem })
               "
             />
             <p id="add-item-package-name-hint" class="text-muted-foreground text-xs">
-              Enter the full name, with any npm scope or Maven group ID.
+              {{ packageNameHint }}
             </p>
           </div>
         </template>

@@ -20,6 +20,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/scarson/cvert-ops/internal/apiclient"
+	"github.com/scarson/cvert-ops/internal/ecosystem"
 )
 
 // IDs the write tests send.
@@ -446,6 +447,17 @@ func TestWatchlistWriteTools(t *testing.T) {
 				if !strings.Contains(name, p) {
 					t.Errorf("description %.40q... lacks %q", name, p)
 				}
+			}
+		}
+		// The rule names each distribution whose advisories name source packages, and no other.
+		_, rule, found := strings.Cut(addWatchlistItemDescription, "names a source package on ")
+		rule, _, _ = strings.Cut(rule, "\n")
+		if !found || !strings.Contains(rule, "binary package") {
+			t.Fatalf("add_watchlist_item's description does not say where an advisory names a source package: %q", rule)
+		}
+		for _, name := range ecosystem.Names() {
+			if ecosystem.IsDistro(name) && strings.Contains(rule, name) != ecosystem.NamesSourcePackages(name) {
+				t.Errorf("the source package rule %q names %s: want %v", rule, name, ecosystem.NamesSourcePackages(name))
 			}
 		}
 	})

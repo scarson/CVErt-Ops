@@ -5,7 +5,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
-import type { RuleQuery } from '@/lib/alertRules/draft'
+import type { EditedQuery, RuleQuery } from '@/lib/alertRules/draft'
 import { PROBLEM_RATE_LIMITED } from '@/lib/api/problems'
 import { makeOrg, makeUser, ok, problem } from '@/__tests__/fixtures'
 
@@ -31,9 +31,12 @@ async function mountEditor(initial: RuleQuery | null, props: Record<string, unkn
   await vi.advanceTimersByTimeAsync(0)
 }
 
-// The state the page has last been told.
+// What the page has last been told.
+const lastChange = () => wrapper.emitted<[EditedQuery]>('change')!.at(-1)![0]
+const touched = () => lastChange().touched
 function state() {
-  return wrapper.emitted<[{ query: RuleQuery | null; blocked: boolean }]>('change')!.at(-1)![0]
+  const { query, blocked } = lastChange()
+  return { query, blocked }
 }
 
 const get = (testid: string) => wrapper.get<HTMLInputElement>(`[data-testid="${testid}"]`)
@@ -99,6 +102,26 @@ describe('QueryEditor', () => {
       await mountEditor(stored)
       expect(rows()).toHaveLength(2)
       expect(state()).toEqual({ query: stored, blocked: false })
+    })
+
+    it('says that it holds something else than when it opened, until that is back', async () => {
+      await mountEditor(all(severity('high')))
+      expect(touched()).toBe(false)
+      await get('add-condition').trigger('click')
+      expect(touched()).toBe(true)
+      await rows()[1]!.get('[data-testid="remove-condition"]').trigger('click')
+      expect(touched()).toBe(false)
+
+      await open('json')
+      expect(touched()).toBe(false)
+      const text = jsonText()
+      await get('query-json').setValue('{')
+      expect(touched()).toBe(true)
+      await get('query-json').setValue(text)
+      expect(touched()).toBe(false)
+      await get('query-json').setValue(text.replace('high', 'low'))
+      await open('builder')
+      expect(touched()).toBe(true)
     })
 
     it('checks with the watchlists it is given', async () => {

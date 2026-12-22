@@ -4,6 +4,7 @@
 <script setup lang="ts">
 import { RouterLink } from 'vue-router'
 import type { components } from '@/lib/api/schema'
+import { severityBadgeClass, severityLevel } from '@/lib/severity'
 import {
   Table,
   TableBody,
@@ -42,18 +43,6 @@ function formatDate(dateStr: string): string {
     month: 'short',
     day: 'numeric',
   })
-}
-
-type SeverityColor = 'critical' | 'high' | 'medium' | 'low' | 'unknown'
-
-function severityColor(severity: string | undefined): SeverityColor {
-  switch (severity?.toLowerCase()) {
-    case 'critical': return 'critical'
-    case 'high': return 'high'
-    case 'medium': return 'medium'
-    case 'low': return 'low'
-    default: return 'unknown'
-  }
 }
 
 function cvssDisplay(item: CVEItem): string {
@@ -128,16 +117,7 @@ function cvssDisplay(item: CVEItem): string {
           <TableCell class="text-center">
             <Badge
               data-testid="cvss-badge"
-              :class="[
-                'text-xs font-semibold',
-                {
-                  'bg-red-600 text-white border-red-600': severityColor(item.severity) === 'critical',
-                  'bg-orange-500 text-white border-orange-500': severityColor(item.severity) === 'high',
-                  'bg-yellow-600 text-white border-yellow-600': severityColor(item.severity) === 'medium',
-                  'bg-green-600 text-white border-green-600': severityColor(item.severity) === 'low',
-                  'bg-muted text-muted-foreground border-muted': severityColor(item.severity) === 'unknown',
-                },
-              ]"
+              :class="['text-xs font-semibold', severityBadgeClass(severityLevel(item.severity))]"
             >
               {{ cvssDisplay(item) }}
             </Badge>

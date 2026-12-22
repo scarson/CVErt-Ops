@@ -1,5 +1,5 @@
 <!-- ABOUTME: Dialog around the form that creates a notification channel. -->
-<!-- ABOUTME: Stays open while the request runs; what was typed is gone once it closes. -->
+<!-- ABOUTME: Stays open while the request runs, and asks before it closes over unsaved changes. -->
 
 <script setup lang="ts">
 import { ref } from 'vue'
@@ -11,6 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { mayLoseChanges } from '@/composables/useUnsavedChanges'
 import type { components } from '@/lib/api/schema'
 
 defineProps<{ open: boolean; orgId: string }>()
@@ -23,10 +24,14 @@ const emit = defineEmits<{
 }>()
 
 const saving = ref(false)
+
+async function onUpdateOpen(open: boolean) {
+  if (!saving.value && (open || (await mayLoseChanges()))) emit('update:open', open)
+}
 </script>
 
 <template>
-  <Dialog :open="open" @update:open="saving || emit('update:open', $event)">
+  <Dialog :open="open" @update:open="onUpdateOpen">
     <DialogContent class="max-h-[calc(100dvh-2rem)] overflow-y-auto">
       <DialogHeader>
         <DialogTitle>New notification channel</DialogTitle>

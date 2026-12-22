@@ -5,6 +5,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
+import InviteMemberDialog from '@/components/settings/InviteMemberDialog.vue'
 import MembersView from '@/views/MembersView.vue'
 import {
   bodyText,
@@ -496,6 +497,59 @@ describe('MembersView', () => {
 
       expect(wrapper.text()).toContain('Pending Invitations')
       expect(wrapper.text()).toContain('pending@example.com')
+    })
+
+    describe('that do not load', () => {
+      const failures: [string, () => Promise<unknown>, string][] = [
+        ['for a reason', async () => problem(429, undefined, 'Too many requests. Try again in 9 seconds.'), 'Too many requests. Try again in 9 seconds.'],
+        ['without an answer', () => Promise.reject(new Error('x')), 'Failed to load invitations. Please try again.'],
+      ]
+
+      it.each(failures)('are reported beside the members, and load again on request: %s', async (_what, answer, text) => {
+        setupAuthStore('admin')
+        mockMembersSuccess([makeMember({ email: 'alice@example.com' })])
+        mockGET.mockImplementationOnce(answer)
+        wrapper = mount(MembersView, { attachTo: document.body })
+        await flushPromises()
+        expect(wrapper.text()).toContain('alice@example.com')
+        expect(wrapper.text()).toContain('Pending Invitations')
+        expect(wrapper.get('[role="alert"]').text()).toBe(text)
+
+        mockGET.mockClear()
+        mockInvitationsSuccess([makeInvitation({ email: 'bob@example.com' })])
+        await clickTestId('retry')
+        await flushPromises()
+        expect(mockGET.mock.calls.map((c) => c[0])).toEqual([INVITATIONS_PATH])
+        expect(wrapper.text()).toContain('bob@example.com')
+        expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      })
+
+      it('are not mentioned in an organization where the user may not see them', async () => {
+        const auth = setupAuthStore('admin')
+        auth.user!.orgs[1]!.role = 'viewer'
+        mockMembersSuccess()
+        mockGET.mockImplementationOnce(failures[0]![1])
+        wrapper = mount(MembersView, { attachTo: document.body })
+        await flushPromises()
+        mockMembersSuccess()
+        auth.activeOrgId = ORG_B_ID
+        await flushPromises()
+        expect(wrapper.text()).not.toContain('Pending Invitations')
+      })
+
+      it('are loaded again after an invitation, which the failed list would not show', async () => {
+        setupAuthStore('admin')
+        mockMembersSuccess()
+        mockGET.mockImplementationOnce(failures[0]![1])
+        wrapper = mount(MembersView, { attachTo: document.body })
+        await flushPromises()
+        mockMembersSuccess()
+        mockInvitationsSuccess([makeInvitation({ email: 'bob@example.com' }), makeInvitation({ id: 'inv-2', email: 'carol@example.com' })])
+        wrapper.getComponent(InviteMemberDialog).vm.$emit('invited', makeInvitation({ id: 'inv-2', email: 'carol@example.com' }))
+        await flushPromises()
+        expect(wrapper.text()).toContain('bob@example.com')
+        expect(wrapper.text().split('carol@example.com')).toHaveLength(2)
+      })
     })
 
     it('hides invitations section when no invitations', async () => {

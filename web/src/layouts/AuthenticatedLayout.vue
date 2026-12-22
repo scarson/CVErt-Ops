@@ -50,7 +50,8 @@ watch(() => route.path, () => {
             <Menu class="size-5" aria-hidden="true" />
             <span class="sr-only">Open navigation</span>
           </Button>
-          <SheetContent side="left" class="w-60 p-0">
+          <!-- Its title is enough. The dialog would otherwise refer to a description that is not there. -->
+          <SheetContent side="left" class="w-60 p-0" :aria-describedby="undefined">
             <SheetTitle class="sr-only">Navigation</SheetTitle>
             <AppSidebar />
           </SheetContent>

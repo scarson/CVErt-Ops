@@ -14,6 +14,7 @@ import (
 
 	"github.com/scarson/cvert-ops/docs"
 	"github.com/scarson/cvert-ops/internal/check"
+	"github.com/scarson/cvert-ops/internal/ecosystem"
 )
 
 // agentGuideTitle is the first line of docs/agents.md.
@@ -195,6 +196,22 @@ func TestAgentGuide_AgreesWithCode(t *testing.T) {
 	for source := range unguardedLimitSources {
 		if !seen[source] {
 			t.Errorf("the limits table has no row with source %s", source)
+		}
+	}
+}
+
+// TestAgentGuide_NamesTheSourcePackageDistributions checks that the guide's rule for package
+// watchlist items names each distribution whose advisories name source packages, and no other.
+func TestAgentGuide_NamesTheSourcePackageDistributions(t *testing.T) {
+	t.Parallel()
+	_, rule, found := strings.Cut(string(docs.AgentGuide()), "names a source package on ")
+	rule, _, _ = strings.Cut(rule, "\n")
+	if !found || !strings.Contains(rule, "binary package") {
+		t.Fatalf("the guide does not say where an advisory names a source package: %q", rule)
+	}
+	for _, name := range ecosystem.Names() {
+		if ecosystem.IsDistro(name) && strings.Contains(rule, name) != ecosystem.NamesSourcePackages(name) {
+			t.Errorf("the source package rule %q names %s: want %v", rule, name, ecosystem.NamesSourcePackages(name))
 		}
 	}
 }

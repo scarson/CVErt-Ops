@@ -251,6 +251,96 @@ func TestDigestRun_OtherOrgsWatchlist(t *testing.T) {
 	}
 }
 
+// refusedPairs returns the row pairs that the joins of a plan, given as the JSON of EXPLAIN
+// ANALYZE, compared and refused.
+func refusedPairs(t *testing.T, plan []byte) float64 {
+	t.Helper()
+	type node struct {
+		Loops        float64 `json:"Actual Loops"`
+		JoinFiltered float64 `json:"Rows Removed by Join Filter"`
+		Plans        []node  `json:"Plans"`
+	}
+	var plans []struct{ Plan node }
+	if err := json.Unmarshal(plan, &plans); err != nil || len(plans) != 1 {
+		t.Fatalf("parse plan: %v\n%s", err, plan)
+	}
+	var sum func(n node) float64
+	sum = func(n node) float64 {
+		total := n.JoinFiltered * n.Loops
+		for _, child := range n.Plans {
+			total += sum(child)
+		}
+		return total
+	}
+	return sum(plans[0].Plan)
+}
+
+// TestDigestStatement_PeriodPastStatistics plans a digest whose CVEs all changed after the
+// last ANALYZE, as those of a daily digest usually have. The planner then expects about one
+// changed CVE and one matching ID, whatever their number. Each changed CVE must still be
+// looked up in the matching set, not compared with every ID in it
+// (implementation-pitfalls.md DB-30).
+func TestDigestStatement_PeriodPastStatistics(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "DigestPlanOrg")
+
+	const changed, items = 40, 1000
+	ids := make([]string, changed)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("CVE-2026-%d", 43000+i)
+		s.MustIngest(t, ctx, feed.CanonicalPatch{CVEID: ids[i], Status: "Analyzed", Severity: new("HIGH")}, "nvd")
+	}
+	listed := make([]store.CreateWatchlistItemParams, items)
+	for i := range listed {
+		listed[i] = cveItem(fmt.Sprintf("CVE-2025-%d", 50000+i))
+	}
+	listed[items-1] = cveItem(ids[0])
+	list := watchlistOf(t, ctx, s, org.ID, listed...)
+
+	since := time.Now().Add(-time.Hour)
+	s.SetModifiedCanonical(t, ctx, ids, since.Add(-24*time.Hour))
+	for _, stmt := range []string{
+		`ALTER TABLE cves SET (autovacuum_enabled = false)`,
+		`ANALYZE cves, watchlist_items`,
+	} {
+		if _, err := s.DB().ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	s.SetModifiedCanonical(t, ctx, ids, since.Add(30*time.Minute))
+
+	query := store.DigestQuery{Since: since, Severities: []string{"high"}, OrgID: org.ID, WatchlistIDs: []uuid.UUID{list}}
+	rows, err := s.AppStore.DigestCVEs(ctx, query)
+	if err != nil {
+		t.Fatalf("DigestCVEs: %v", err)
+	}
+	if got := digestIDs(rows); !slices.Equal(got, ids[:1]) {
+		t.Fatalf("digest = %v, want %v", got, ids[:1])
+	}
+
+	stmt, args, err := store.DigestStatement(query)
+	if err != nil {
+		t.Fatalf("DigestStatement: %v", err)
+	}
+	tx, err := s.AppStore.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, "SET LOCAL app.bypass_rls = 'on'"); err != nil {
+		t.Fatalf("set bypass_rls: %v", err)
+	}
+	var plan []byte
+	if err := tx.QueryRowContext(ctx, "EXPLAIN (ANALYZE, FORMAT JSON) "+stmt, args...).Scan(&plan); err != nil {
+		t.Fatalf("explain: %v", err)
+	}
+	if got := refusedPairs(t, plan); got > changed {
+		t.Errorf("joins refused %v row pairs of %d changed CVEs and %d items, want at most one for each CVE\n%s", got, changed, items, plan)
+	}
+}
+
 // TestDigestRun_StatementTimeout has another transaction lock a table the statement reads,
 // so the statement waits whatever its speed and its timeout ends it. The run must leave
 // nothing behind: no delivery, and the report still due.

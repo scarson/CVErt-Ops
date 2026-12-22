@@ -82,6 +82,9 @@ LIMIT 500`
 //
 // With watchlists, the changed CVEs are collected once and the set of those that match is
 // built from them: a digest can cover the whole corpus, too many CVEs to look each up.
+// The cast to a number makes PostgreSQL hash the set (implementation-pitfalls.md DB-30).
+// With a bare IN it joins, and it compares every changed CVE with every ID of the set when it
+// expects few of both, as it does for a period that began after the last ANALYZE.
 func digestStatement(q DigestQuery) (string, []any, error) {
 	sentJSON, err := marshalDigestSentCVEs(q.Sent)
 	if err != nil {
@@ -100,7 +103,7 @@ SELECT ` + digestColumnsSQL + digestChangedSQL + `
 SELECT ` + digestColumnsSQL + `,
        count(*) OVER () AS total_count
 FROM changed
-WHERE cve_id IN (` + matching + `)` + digestOrderSQL
+WHERE (cve_id IN (` + matching + `))::int = 1` + digestOrderSQL
 		args = append(args, matchingArgs...)
 	}
 	stmt, err = sq.Dollar.ReplacePlaceholders(stmt)

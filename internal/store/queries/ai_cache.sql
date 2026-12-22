@@ -1,5 +1,5 @@
 -- ABOUTME: sqlc queries for AI response caching (org-scoped, TTL-based).
--- ABOUTME: Cache keyed by (org_id, feature, prompt_version, input_hash) with expiry.
+-- ABOUTME: Cache keyed by (org_id, feature, prompt_version, input_hash) with expiry; input_hash covers model and input.
 
 -- name: GetAICache :one
 SELECT response FROM ai_cache

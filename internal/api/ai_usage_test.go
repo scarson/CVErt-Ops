@@ -414,6 +414,34 @@ func TestAIUsage_AnswersCarryTheirPromptVersion(t *testing.T) {
 	})
 }
 
+// TestAIUsage_AnswerOfAnotherModelIsNotServed checks that a change of model asks the LLM
+// again, and that the answers of both models stay cached. The request log keeps one input
+// hash for one input, whatever the model.
+func TestAIUsage_AnswerOfAnotherModelIsNotServed(t *testing.T) {
+	t.Parallel()
+	forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
+		ctx := context.Background()
+		first := e.srv.cfg.GeminiModel
+		for i, model := range []string{first, "another-model", first, "another-model"} {
+			e.srv.cfg.GeminiModel = model
+			rec := e.send(ctx, 0)
+			wantStatus(t, rec, http.StatusOK)
+			if want := fmt.Sprintf(`"cached":%t`, i >= 2); !strings.Contains(rec.Body.String(), want) {
+				t.Errorf("request %d, model %s: body = %s, want %s", i+1, model, rec.Body, want)
+			}
+		}
+		e.wantCalls(t, 2)
+		e.wantCacheEntries(t, 2)
+		var inputs int
+		if err := e.db.DB().QueryRowContext(ctx, `SELECT count(DISTINCT input_hash) FROM ai_request_log WHERE org_id = $1`, e.orgID).Scan(&inputs); err != nil {
+			t.Fatalf("read ai_request_log: %v", err)
+		}
+		if inputs != 1 {
+			t.Errorf("the request log has %d input hashes for one input, want 1", inputs)
+		}
+	})
+}
+
 // TestSummarizeHandler_AffectedPackages checks that a summary request names the packages the
 // merge stored, each once, and that a change to them asks for another summary.
 func TestSummarizeHandler_AffectedPackages(t *testing.T) {

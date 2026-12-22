@@ -1549,7 +1549,7 @@ AI augments UX; canonical data remains sourced from feeds.
 ### 13.3 Summaries
 `POST /api/v1/orgs/{org_id}/ai/summarize/{cve_id}` (viewer+). A summary may include CVE content (description, scores, affected products) but must:
 - cite source fields, not invent
-- be cached per org, keyed by `(org_id, feature, prompt_version, input_hash)` with `input_hash = sha256(cve_id + material_hash)`, so a material change produces a new summary
+- be cached per org, keyed as section 13.4 says, with `cve_id + material_hash` as the input, so a material change produces a new summary
 - name affected packages from the stored ones: at most 20, each at most 200 bytes with its ecosystem, cleaned like the description. When packages are left out, the prompt gives their number (`affected_packages_omitted`) and tells the model that the list is not complete. The material hash covers the packages, so a change to them produces a new summary
 
 Summaries are available on every tier within its daily quota; the planned Pro+ gate is not built.
@@ -1558,7 +1558,7 @@ Summaries are available on every tier within its daily quota; the planned Pro+ g
 Central service enforces:
 - per-org daily quota: NL search 10 / 100 / 1000 and summaries 5 / 50 / 500 per UTC day for Free / Pro / Enterprise (`AI_NL_SEARCH_LIMIT_*`, `AI_SUMMARIZE_LIMIT_*`), with per-org overrides in `ai_quota_overrides` (set with `cvert-ops quota set|get|list|delete`)
 - request logging without prompt content (`ai_request_log`, with token counts; a request that used none, as one answered from the cache, has 0)
-- caching (`ai_cache`) keyed by `(org_id, feature, prompt_version, input_hash)`; `prompt_version` is a hash of the feature's own system prompt, so a change to a prompt invalidates that feature's answers and no others
+- caching (`ai_cache`) keyed by `(org_id, feature, prompt_version, input_hash)`; `prompt_version` is a hash of the feature's own system prompt, so a change to a prompt invalidates that feature's answers and no others; `input_hash` here is a hash of the model's name and the input's hash, so a change of `GEMINI_MODEL` asks again (`ai_request_log.input_hash` is the input's hash alone, and the model has a column there)
 - token counters for cost tracking; the model's thinking tokens count as output, as the vendor bills them
 
 **`ai_usage_counters` table:** one row per org, feature and UTC day: `(org_id, feature, date, count, input_tokens, output_tokens)`. No row is written while `AI_QUOTA_ENABLED` is false. Used for quota enforcement (section 14). Rows are deleted after `AI_LOG_RETENTION_DAYS` (default 90); there is no monthly rollup for billing yet.

@@ -269,8 +269,15 @@ type aiRequest struct {
 	limits        ai.TierLimits
 	cacheTTL      time.Duration
 	orgID, userID uuid.UUID
-	inputHash     string
+	inputHash     string // of the input alone, for the request log
 	start         time.Time
+}
+
+// aiCacheHash returns the hash that the answer to req is cached under, beside its org, feature
+// and prompt version. It covers the model and the input, so that an answer of one model is not
+// served for another.
+func (srv *Server) aiCacheHash(req aiRequest) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(srv.cfg.GeminiModel+"\x00"+req.inputHash)))
 }
 
 // aiAnswer is the answer to an AI request, from the LLM or from the cache. Beside a failed
@@ -307,7 +314,7 @@ func (srv *Server) answerAIRequest(w http.ResponseWriter, r *http.Request, req a
 	ctx := r.Context()
 
 	// Cache check (before quota — cache hits don't cost LLM API calls).
-	cached, hit, err := srv.store.GetAICache(ctx, req.orgID, req.feature, req.promptVersion, req.inputHash)
+	cached, hit, err := srv.store.GetAICache(ctx, req.orgID, req.feature, req.promptVersion, srv.aiCacheHash(req))
 	if err != nil {
 		slog.ErrorContext(ctx, "ai: cache get", "error", err)
 		// Non-fatal — proceed without cache.
@@ -407,7 +414,7 @@ func (srv *Server) recordLLMCall(ctx context.Context, req aiRequest, chargedOn *
 	metrics.AITokensTotal.WithLabelValues(req.feature, "output").Add(float64(answer.outputTokens))
 
 	if failure == nil {
-		if err := srv.store.PutAICache(ctx, req.orgID, req.feature, req.promptVersion, req.inputHash, answer.response, req.cacheTTL); err != nil {
+		if err := srv.store.PutAICache(ctx, req.orgID, req.feature, req.promptVersion, srv.aiCacheHash(req), answer.response, req.cacheTTL); err != nil {
 			slog.ErrorContext(ctx, "ai: cache put", "error", err)
 		}
 	}

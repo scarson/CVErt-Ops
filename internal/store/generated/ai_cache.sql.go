@@ -27,7 +27,7 @@ type GetAICacheParams struct {
 }
 
 // ABOUTME: sqlc queries for AI response caching (org-scoped, TTL-based).
-// ABOUTME: Cache keyed by (org_id, feature, prompt_version, input_hash) with expiry.
+// ABOUTME: Cache keyed by (org_id, feature, prompt_version, input_hash) with expiry; input_hash covers model and input.
 func (q *Queries) GetAICache(ctx context.Context, arg GetAICacheParams) (json.RawMessage, error) {
 	row := q.db.QueryRowContext(ctx, getAICache,
 		arg.OrgID,

@@ -1170,6 +1170,67 @@ func TestPatchStateMachine_ActiveDisable(t *testing.T) {
 	}
 }
 
+// TestPatchStateMachine_DisableWins verifies that enabled=false ends disabled whatever
+// else the PATCH changes: a rule in use that gets conditions in the same request is not
+// activated again, and a rule in error stops counting as in use.
+func TestPatchStateMachine_DisableWins(t *testing.T) {
+	t.Parallel()
+	const conditions = `[{"field":"severity","operator":"eq","value":"critical"}]`
+	for _, tc := range []struct {
+		name   string
+		status string
+		body   string
+	}{
+		{"active with conditions", "active", `{"enabled":false,"conditions":` + conditions + `}`},
+		{"active with logic", "active", `{"enabled":false,"logic":"or"}`},
+		{"error", "error", `{"enabled":false}`},
+		{"error with conditions", "error", `{"enabled":false,"conditions":` + conditions + `}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			db := testutil.NewTestDB(t)
+			ctx := context.Background()
+			_, ts := newRegisterServer(t, db, "open")
+			reg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
+			loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
+			defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+			token := cookieValue(loginResp, "access_token")
+			orgID := mustParseUUID(t, reg.OrgID)
+			rule := db.MustCreateAlertRule(t, ctx, orgID, "rule")
+			if err := db.SetAlertRuleStatus(ctx, orgID, rule.ID, tc.status); err != nil {
+				t.Fatalf("SetAlertRuleStatus(%s): %v", tc.status, err)
+			}
+
+			resp := doPatchAlertRule(t, ctx, ts, token, reg.OrgID, rule.ID.String(), tc.body)
+			defer resp.Body.Close() //nolint:errcheck,gosec // G104
+			body, err := io.ReadAll(resp.Body)
+			if err != nil || resp.StatusCode != http.StatusOK {
+				t.Fatalf("PATCH = %d (%v), want 200. Body: %s", resp.StatusCode, err, body)
+			}
+			var patched struct {
+				Status string `json:"status"`
+			}
+			if err := json.Unmarshal(body, &patched); err != nil {
+				t.Fatalf("decode PATCH answer: %v", err)
+			}
+			if patched.Status != "disabled" {
+				t.Errorf("status in the answer = %q, want disabled", patched.Status)
+			}
+			stored, err := db.GetAlertRule(ctx, orgID, rule.ID)
+			if err != nil || stored == nil || stored.Status != "disabled" {
+				t.Errorf("stored rule = (%+v, %v), want status disabled", stored, err)
+			}
+			var scans int
+			if err := db.DB().QueryRowContext(ctx, "SELECT count(*) FROM job_queue").Scan(&scans); err != nil {
+				t.Fatalf("count jobs: %v", err)
+			}
+			if scans != 0 {
+				t.Errorf("jobs enqueued = %d, want no activation scan", scans)
+			}
+		})
+	}
+}
+
 // TestPatchStateMachine_ErrorEnableTrue verifies that PATCH with enabled=true
 // on an error-state rule transitions to activating.
 func TestPatchStateMachine_ErrorEnableTrue(t *testing.T) {

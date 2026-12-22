@@ -475,10 +475,10 @@ func (srv *Server) listAlertRulesHandler(w http.ResponseWriter, r *http.Request)
 // Applies a state machine based on current status and the type of change:
 //   - activating + DSL change → 409 Conflict
 //   - activating + metadata only → 200, update fields, keep activating
+//   - enabled=false → 200, disabled, whatever else changes; a draft stays a draft
 //   - active + DSL change → 200, re-activate (status=activating, evict cache)
 //   - active + metadata only → 200, keep active
 //   - error|draft|disabled + enabled=true → 200, re-activate (status=activating)
-//   - enabled=false → disabled
 func (srv *Server) updateAlertRuleHandler(w http.ResponseWriter, r *http.Request) {
 	orgID, ok := r.Context().Value(ctxOrgID).(uuid.UUID)
 	if !ok {
@@ -584,25 +584,16 @@ func (srv *Server) updateAlertRuleHandler(w http.ResponseWriter, r *http.Request
 	newStatus := current.Status
 	needsCacheEvict := false
 
-	switch current.Status {
-	case "activating":
-		// No DSL change allowed (already rejected above). Metadata-only updates keep activating.
-		if req.Enabled != nil && !*req.Enabled {
-			newStatus = "disabled"
-		}
-	case "active":
-		if hasDSLChange {
-			newStatus = "activating"
-			needsCacheEvict = true
-		} else if req.Enabled != nil && !*req.Enabled {
-			newStatus = "disabled"
-			needsCacheEvict = true
-		}
-	case "error", "draft", "disabled":
-		if req.Enabled != nil && *req.Enabled {
-			newStatus = "activating"
-			needsCacheEvict = true
-		}
+	disable := req.Enabled != nil && !*req.Enabled
+	enable := req.Enabled != nil && *req.Enabled
+	switch {
+	case disable && current.Status != "draft":
+		newStatus = "disabled"
+		needsCacheEvict = true
+	case current.Status == "active" && hasDSLChange,
+		enable && (current.Status == "error" || current.Status == "draft" || current.Status == "disabled"):
+		newStatus = "activating"
+		needsCacheEvict = true
 	}
 
 	row, err := srv.store.UpdateAlertRule(r.Context(), orgID, id, store.UpdateAlertRuleParams{

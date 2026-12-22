@@ -83,7 +83,7 @@ func writeProblemWithErrors(w http.ResponseWriter, status int, detail string, er
 }
 
 // maxNameLength is the most characters the name of an alert rule, notification channel,
-// report or saved search can have: each table's CHECK (char_length(name) <= 255).
+// report, saved search or watchlist can have: each table's CHECK (char_length(name) <= 255).
 const maxNameLength = 255
 
 // nameTooLong returns the error detail for a body's name longer than maxNameLength

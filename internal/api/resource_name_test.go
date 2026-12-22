@@ -1,4 +1,4 @@
-// ABOUTME: Integration tests for the names of alert rules, channels, reports and saved searches.
+// ABOUTME: Integration tests for the names of alert rules, channels, reports, saved searches and watchlists.
 // ABOUTME: Covers names already in use (409) and names longer than the database allows (422), on create and patch.
 package api
 
@@ -45,6 +45,10 @@ var namedResources = map[string]namedResource{
 	"saved search": {
 		path: "/saved-searches",
 		body: `{"name":NAME,"query_json":` + validDSLJSON + `,"is_shared":true}`,
+	},
+	"watchlist": {
+		path: "/watchlists",
+		body: `{"name":NAME}`,
 	},
 }
 

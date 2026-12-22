@@ -329,6 +329,10 @@ func (srv *Server) createWatchlistHandler(w http.ResponseWriter, r *http.Request
 			&huma.ErrorDetail{Message: "name is required", Location: "body.name"})
 		return
 	}
+	if detail := nameTooLong(req.Name); detail != nil {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
+		return
+	}
 
 	var groupID uuid.NullUUID
 	if req.GroupID != nil {
@@ -526,6 +530,10 @@ func (srv *Server) updateWatchlistHandler(w http.ResponseWriter, r *http.Request
 		if strings.TrimSpace(*req.Name) == "" {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 				&huma.ErrorDetail{Message: "name cannot be empty", Location: "body.name"})
+			return
+		}
+		if detail := nameTooLong(*req.Name); detail != nil {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 			return
 		}
 		p.Name = *req.Name

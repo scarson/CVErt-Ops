@@ -56,7 +56,7 @@ func TestSupported(t *testing.T) {
 // allEcosystems holds one stored spelling of every supported ecosystem.
 var allEcosystems = []string{
 	"npm", "Go", "crates.io", "Hex", "Pub", "NuGet", "PyPI", "Maven", "RubyGems",
-	"Packagist", "Debian:13", "Ubuntu:26.04:LTS", "Alpine:v3.20", "Red Hat:rhel_aus:8.4::appstream",
+	"Packagist", "Packagist:https://packages.drupal.org/8", "Debian:13", "Ubuntu:26.04:LTS", "Alpine:v3.20", "Red Hat:rhel_aus:8.4::appstream",
 }
 
 func TestCheck_NativeOrdering(t *testing.T) {
@@ -114,6 +114,17 @@ func TestCheck_NativeOrdering(t *testing.T) {
 		{"nuget fourth component is above three", "NuGet", "1.0.0.1", Range{Introduced: "0", Fixed: "1.0.0"}, NotAffected},
 		{"rubygems letter segment is a pre-release", "RubyGems", "1.0.0.pre", Range{Introduced: "0", Fixed: "1.0.0"}, Affected},
 		{"packagist beta is below release", "Packagist", "1.0.0-beta1", Range{Introduced: "0", Fixed: "1.0.0"}, Affected},
+		// Composer pads a release to four numbers and drops build metadata.
+		{"packagist implicit zeros equal the last affected", "Packagist", "2.5.0", Range{Introduced: "0", LastAffected: "2.5"}, Affected},
+		{"packagist implicit zeros equal introduced", "Packagist", "v6.2", Range{Introduced: "6.2.0", Fixed: "6.2.1"}, Affected},
+		{"packagist pre-release with implicit zeros", "Packagist", "1.0-beta1", Range{Introduced: "1.0.0-beta1", Fixed: "1.0.0-beta2"}, Affected},
+		{"packagist fourth number is above three", "Packagist", "1.0.0.1", Range{Introduced: "0", Fixed: "1.0.0"}, NotAffected},
+		{"packagist patch is above release", "Packagist", "2.4.6-p1", Range{Introduced: "0", Fixed: "2.4.6"}, NotAffected},
+		{"packagist build metadata is ignored", "Packagist", "1.0.0+build5", Range{Introduced: "1.0.0", Fixed: "1.0.1"}, Affected},
+		{"drupal contrib below fix", "Packagist:https://packages.drupal.org/8", "6.2.0", Range{Introduced: "0", Fixed: "6.2.9"}, Affected},
+		{"drupal contrib reaches fix", "Packagist:https://packages.drupal.org/8", "6.2.10", Range{Introduced: "0", Fixed: "6.2.9"}, NotAffected},
+		{"drupal contrib rc is above beta", "Packagist:https://packages.drupal.org/8", "1.3.0-rc3", Range{Introduced: "0", Fixed: "1.3.0-beta1"}, NotAffected},
+		{"drupal contrib alpha is below beta", "Packagist:https://packages.drupal.org/8", "1.3.0-alpha9", Range{Introduced: "0", Fixed: "1.3.0-beta1"}, Affected},
 		{"packagist accepts leading v", "Packagist", "v1.0.0", Range{Introduced: "0", Fixed: "1.0.0"}, NotAffected},
 		{"alpine package revision below fix", "Alpine:v3.20", "1.0.0-r1", Range{Introduced: "0", Fixed: "1.0.0-r2"}, Affected},
 		{"alpine suffix is below release", "Alpine:v3.20", "1.0_alpha1-r0", Range{Introduced: "0", Fixed: "1.0-r0"}, Affected},
@@ -187,6 +198,7 @@ func TestCheck_UnknownEcosystemCannotEvaluate(t *testing.T) {
 	names := []string{
 		"", "pip", "PIP", "pypi", "go", "maven", "nuget", "rubygems", "rust", "composer", "erlang", "pub",
 		"actions", "Debain", "debian", "ubuntu", "red hat", "npm:foo", "PyPI:3.11", "Debian:", ":13", "cpe",
+		"Packagist:https://packages.example.com", "Packagist:https://packages.drupal.org/7", "Packagist:",
 	}
 
 	for _, name := range names {
@@ -260,6 +272,15 @@ func TestCheck_MalformedForEcosystem(t *testing.T) {
 		{"nuget has four numeric components", "NuGet", "1.2.3.4.5"},
 		{"maven starts with a digit", "Maven", "v1.0"},
 		{"packagist branch alias", "Packagist", "dev-master"},
+		// A wildcard names a branch, or in Drupal's own numbering (8.x-5.25) the core
+		// release, and would sort as if the number before it were the major version.
+		{"packagist development branch", "Packagist", "1.x-dev"},
+		{"packagist minor development branch", "Packagist", "1.0.x-dev"},
+		{"packagist drupal core prefix", "Packagist", "8.x-5.25"},
+		{"drupal contrib core prefix", "Packagist:https://packages.drupal.org/8", "8.x-5.25"},
+		{"drupal contrib core prefix in upper case", "Packagist:https://packages.drupal.org/8", "7.X-1.0-beta2"},
+		{"drupal contrib development branch", "Packagist:https://packages.drupal.org/8", "6.2.x-dev"},
+		{"drupal contrib branch alias", "Packagist:https://packages.drupal.org/8", "dev-6.x"},
 		{"rubygems has no leading v", "RubyGems", "v1.0"},
 		{"dpkg empty revision", "Debian:13", "1.0-"},
 		{"dpkg empty upstream", "Debian:13", "1:"},

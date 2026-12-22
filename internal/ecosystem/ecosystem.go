@@ -190,6 +190,11 @@ func IsSubStream(ecosystem string) bool {
 	return strings.HasPrefix(ecosystem, "Ubuntu:") && !ubuntuPlainStream.MatchString(ecosystem)
 }
 
+// DrupalPackages is the ecosystem of Composer packages in Drupal's own repository,
+// which holds Drupal's contributed modules and themes. OSV files their advisories
+// here, with the names ("drupal/webform") that a Composer project installs.
+const DrupalPackages = "Packagist:https://packages.drupal.org/8"
+
 // ReleaseStreams returns the ecosystems whose package rows apply to a package in
 // ecosystem: ecosystem itself first, and for an Ubuntu release's standard or plain
 // Pro stream, the other of the two. Ubuntu publishes most fixes in one stream only:

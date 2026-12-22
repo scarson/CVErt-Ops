@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/google/osv-scalibr/semantic"
+
+	"github.com/scarson/cvert-ops/internal/ecosystem"
 )
 
 const (
@@ -36,21 +38,44 @@ var (
 		`(?:[-_.]?dev[-_.]?[0-9]*)?` +
 		`(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?$`)
 
+	// composerWildcard matches a version with an "x" for a number: a development
+	// branch (1.0.x-dev), or a Drupal module numbered after its core release
+	// (8.x-5.25). The library would read the number before the x as the major version.
+	composerWildcard = regexp.MustCompile(`(?i)\.x(?:[-._+]|$)`)
+	composerRelease  = regexp.MustCompile(`^(v?[0-9]+(?:\.[0-9]+)*)([^+]*)`)
+
 	// gitCommit matches the commit hashes in OSV ranges of type GIT, which have
 	// no version order. One can start with a digit and pass the patterns above.
 	gitCommit = regexp.MustCompile(`^[0-9a-f]{40}(?:[0-9a-f]{24})?$`)
 )
 
 // ecosystemRule describes one ecosystem. A release suffix is the part of a
-// distribution's name after the first colon, such as Ubuntu:26.04:LTS.
+// distribution's name after the first colon, such as Ubuntu:26.04:LTS. refused,
+// where set, matches versions that pass syntax but have no certain order.
+// normalize, where set, gives the spelling of a version that is compared.
 type ecosystemRule struct {
 	syntax             *regexp.Regexp
+	refused            *regexp.Regexp
+	normalize          func(string) string
 	takesReleaseSuffix bool
+}
+
+var composerRule = ecosystemRule{syntax: composerSyntax, refused: composerWildcard, normalize: normalizeComposer}
+
+// normalizeComposer pads a version's release to four numbers and drops its build
+// metadata, as Composer does, so that 2.5 and 2.5.0 are one version.
+func normalizeComposer(v string) string {
+	m := composerRelease.FindStringSubmatch(v)
+	if m == nil {
+		return v
+	}
+	return m[1] + strings.Repeat(".0", max(0, 3-strings.Count(m[1], "."))) + m[2]
 }
 
 // ecosystems holds every supported ecosystem under its OSV name. Names are
 // matched exactly, so GHSA's lower-case spellings such as "pip" are unknown
-// until stored names are normalised.
+// until stored names are normalised. A Composer repository is listed with its
+// suffix: another repository's versions need not follow Composer's rules.
 var ecosystems = map[string]ecosystemRule{
 	"npm":       {syntax: semverSyntax},
 	"Go":        {syntax: semverSyntax},
@@ -60,12 +85,14 @@ var ecosystems = map[string]ecosystemRule{
 	"NuGet":     {syntax: nugetSyntax},
 	"PyPI":      {syntax: pep440Syntax},
 	"Maven":     {syntax: mavenSyntax},
-	"Packagist": {syntax: composerSyntax},
+	"Packagist": composerRule,
 	"RubyGems":  {syntax: gemSyntax},
 	"Debian":    {syntax: dpkgSyntax, takesReleaseSuffix: true},
 	"Ubuntu":    {syntax: dpkgSyntax, takesReleaseSuffix: true},
 	"Alpine":    {syntax: apkSyntax, takesReleaseSuffix: true},
 	"Red Hat":   {syntax: rpmSyntax, takesReleaseSuffix: true},
+
+	ecosystem.DrupalPackages: composerRule,
 }
 
 // Check reports whether version is inside r under the ordering of the named
@@ -143,9 +170,13 @@ func ecosystemScheme(ecosystem string) (scheme, error) {
 	}
 	return scheme{
 		valid: func(v string) bool {
-			return len(v) <= maxVersionLen && !gitCommit.MatchString(v) && rule.syntax.MatchString(v)
+			return len(v) <= maxVersionLen && !gitCommit.MatchString(v) && rule.syntax.MatchString(v) &&
+				(rule.refused == nil || !rule.refused.MatchString(v))
 		},
 		compare: func(a, b string) (int, error) {
+			if rule.normalize != nil {
+				a, b = rule.normalize(a), rule.normalize(b)
+			}
 			return compareInEcosystem(name, a, b)
 		},
 	}, nil
@@ -153,6 +184,9 @@ func ecosystemScheme(ecosystem string) (scheme, error) {
 
 func lookupEcosystem(ecosystem string) (string, ecosystemRule, error) {
 	name, suffix, hasSuffix := strings.Cut(ecosystem, ":")
+	if rule, ok := ecosystems[ecosystem]; ok {
+		return name, rule, nil
+	}
 
 	rule, ok := ecosystems[name]
 	if !ok || (hasSuffix && (!rule.takesReleaseSuffix || suffix == "")) {

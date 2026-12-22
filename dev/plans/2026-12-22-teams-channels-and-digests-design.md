@@ -64,7 +64,7 @@ Read on 2026-12-22. "Updated" is the date the page itself gives.
 | Body: `{"type":"message","attachments":[{"contentType":"application/vnd.microsoft.card.adaptive","content":{…AdaptiveCard…}}]}`. The sample card is version 1.2. Every native element works except `Action.Submit`. | [Create and send messages](https://learn.microsoft.com/en-us/microsoftteams/platform/webhooks-and-connectors/how-to/connectors-using), updated 2026-12-14 |
 | Teams supports Adaptive Cards up to version 1.6 | [Card types](https://learn.microsoft.com/en-us/microsoftteams/platform/task-modules-and-cards/cards/cards-reference), updated 2026-12-22 |
 | Message size: 28 KB for a webhook message, about 28 KB for the connector's post actions | Same webhook page; [Teams connector](https://learn.microsoft.com/en-us/connectors/teams/), updated 2026-12-18; [card formatting](https://learn.microsoft.com/en-us/microsoftteams/platform/task-modules-and-cards/cards/cards-format), updated 2026-12-22 |
-| Rate: more than 4 requests a second are throttled. Separately, Flow bot operations, which post the card, are limited to 25 per 300 seconds per connection. | Webhook page; Teams connector |
+| Rate: more than 4 requests a second are throttled. Separately, Flow bot operations, which post the card, are limited to 25 per 300 seconds per connection. For "a connector or an Incoming Webhook … on a channel": 4 per second, 60 per 30 seconds, 100 per hour, 150 per 2 hours, 1,800 per day; the page does not say whether this applies to Workflows. | Webhook page; Teams connector; [rate limiting for connectors](https://learn.microsoft.com/en-us/microsoftteams/platform/webhooks-and-connectors/how-to/connectors-using#rate-limiting-for-connectors) |
 | The trigger accepts "Anyone", any user in the tenant, or named users. The last two need an Entra token. With "Anyone", a request that carries an authentication token header fails. | Teams connector; [OAuth for HTTP triggers](https://learn.microsoft.com/en-us/power-automate/oauth-authentication), updated 2026-10-31 |
 | For flows that Microsoft moved to its current architecture, trigger URLs on `logic.azure.com` stop working from 2025-11-30. A URL can be longer than 255 characters. | [Trigger troubleshooting](https://learn.microsoft.com/en-us/troubleshoot/power-platform/power-automate/flow-run-issues/triggers-troubleshoot), updated 2026-08-11 |
 | A request-triggered workflow without a Response action answers `202 Accepted` at once | [Azure Logic Apps, callable endpoints](https://learn.microsoft.com/en-us/azure/logic-apps/logic-apps-http-endpoint), updated 2026-07-10 |
@@ -111,7 +111,7 @@ Escaping Markdown in `TextBlock`s was rejected: Microsoft documents no escape ch
 - Microsoft does not say whether the 28 KB count UTF-8 or UTF-16 bytes, so both must fit. A unit is therefore a UTF-16 code unit of the JSON-encoded text: a character outside the Basic Multilingual Plane counts 2, and so do `"` and `\`. Counting runes is not enough. In the prototype, 200 runes of emoji gave 23,305 UTF-8 bytes but 32,730 UTF-16 bytes.
 - When the base URL is longer than 200 bytes, CVE IDs are not linked.
 - With these limits the worst case in the prototype (10 resolutions, every field at its limit) was 18,835 UTF-8 bytes and 23,790 UTF-16 bytes. A test builds that case and requires at most 25,000 bytes by either count, which leaves room for what the workflow adds. If it fails, cut the description further, not the number of CVEs.
-- Alerts and resolutions send every CVE, in as many messages as needed. A Teams digest lists at most 25 CVEs, like the email, and then says how many more there are. The 500 CVEs a digest payload can hold would be 50 posts in a channel over ten minutes.
+- Alerts and resolutions send every CVE, in as many messages as needed. A Teams digest lists at most 25 CVEs, like the email, and then says how many more there are. The 500 CVEs a digest payload can hold would be 50 posts in a channel over 45 minutes.
 
 A card that is too large fails inside the workflow, after the `202`, so this limit has to be right before sending.
 
@@ -119,9 +119,9 @@ A card that is too large fails inside the workflow, after the `202`, so this lim
 
 The Slack chunk loop (`internal/notify/slack_delivery.go`) already sends messages in order, records each in its own transaction, renews the claim before each send and resumes after a failure. It becomes the loop for both formats, and takes from the format the renderer, the CVEs per message, the pacer and the attempt budget. `chunkDestination` hashes the format, the URL and the format's own CVEs per message, so Slack's stored values do not change.
 
-Teams gets its own pacer at one message per 12 seconds per URL, which is the 25 per 300 seconds the card-posting step allows. More would be accepted and then fail or queue inside the workflow, where CVErt Ops cannot see it.
+Teams gets its own pacer at one message per 50 seconds per URL. That keeps to the 25 per 300 seconds the card-posting step allows and to the hourly and daily limits of the connectors page, which may or may not apply to Workflows. More would be accepted and then fail or queue inside the workflow, where CVErt Ops cannot see it.
 
-An org has five delivery slots by default (PLAN.md §11.2). A Teams delivery that slept 12 seconds between messages would hold one for minutes. The Teams attempt budget is therefore 5 seconds, shorter than the interval: an attempt sends one message, finds that the next slot is past its budget and returns to `pending`, due when the slot is free. The loop does this already and counts no attempt for it. An alert of 45 CVEs is 5 messages and takes about a minute.
+An org has five delivery slots by default (PLAN.md §11.2). A Teams delivery that slept 50 seconds between messages would hold one for minutes. The Teams attempt budget is therefore 5 seconds, shorter than the interval: an attempt sends one message, finds that the next slot is past its budget and returns to `pending`, due when the slot is free. The loop does this already and counts no attempt for it. An alert of 45 CVEs is 5 messages and takes about 4 minutes.
 
 As for Slack, the pacer is per process, so two processes together can send twice the rate. Microsoft counts per connection, so workflows that use the same connection share the 25, which CVErt Ops cannot see.
 
@@ -308,7 +308,7 @@ None of these blocks the work. Each is settled as described unless you say other
 
 ## 10. Not verified
 
-- Nothing was sent to a real Teams workflow. The card, the `202`, the 28 KB limit and the 12-second pace come from Microsoft's pages. The plan has a manual check in a real tenant, including a card with hostile text, `${…}` and `@{…}` sequences, before the feature is announced.
+- Nothing was sent to a real Teams workflow. The card, the `202`, the 28 KB limit and the limits behind the 50-second pace come from Microsoft's pages. The plan has a manual check in a real tenant, including a card with hostile text, `${…}` and `@{…}` sequences, before the feature is announced.
 - The card was rendered with the npm package, not in a Teams client.
 - What a turned-off or deleted workflow answers is not documented. Any status other than 2xx is retried and then reported as failed.
 - The measurements used synthetic data, in which 2% of the CVEs have 60 package rows. The plan repeats them on the kept full ingest.

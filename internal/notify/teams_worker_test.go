@@ -17,7 +17,7 @@ import (
 )
 
 // teamsInterval is the time between two messages to one Teams workflow.
-const teamsInterval = 12 * time.Second
+const teamsInterval = 50 * time.Second
 
 // acceptRequest answers a request as a Teams workflow does.
 func acceptRequest(_ int, w http.ResponseWriter) { w.WriteHeader(http.StatusAccepted) }

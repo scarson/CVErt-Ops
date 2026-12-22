@@ -5,6 +5,7 @@
 import { ref, computed, watch } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
+import { isUnconfirmed } from '@/lib/api/problems'
 import {
   Dialog,
   DialogContent,
@@ -87,13 +88,19 @@ async function fetchData() {
   }
 }
 
+// Loads the members again, since the change may have been made.
+function reportUnconfirmed(change: string) {
+  actionError.value = `No answer came back, so the member may have been ${change} all the same. The list below was loaded again.`
+  return fetchData()
+}
+
 async function addMember(userId: string) {
   if (!userId) return
 
   actionError.value = ''
 
   try {
-    const { error: fetchErr } = await client.POST('/orgs/{org_id}/groups/{group_id}/members', {
+    const { error: fetchErr, response } = await client.POST('/orgs/{org_id}/groups/{group_id}/members', {
       params: { path: { org_id: auth.activeOrgId!, group_id: props.groupId } },
       body: { user_id: userId },
     })
@@ -113,6 +120,8 @@ async function addMember(userId: string) {
         ]
       }
       selectedUserId.value = ''
+    } else if (isUnconfirmed(response)) {
+      await reportUnconfirmed('added')
     } else {
       actionError.value = 'Failed to add member. Please try again.'
     }
@@ -125,12 +134,14 @@ async function removeMember(userId: string) {
   actionError.value = ''
 
   try {
-    const { error: fetchErr } = await client.DELETE('/orgs/{org_id}/groups/{group_id}/members/{user_id}', {
+    const { error: fetchErr, response } = await client.DELETE('/orgs/{org_id}/groups/{group_id}/members/{user_id}', {
       params: { path: { org_id: auth.activeOrgId!, group_id: props.groupId, user_id: userId } },
     })
 
     if (!fetchErr) {
       groupMembers.value = groupMembers.value.filter((m) => m.user_id !== userId)
+    } else if (isUnconfirmed(response)) {
+      await reportUnconfirmed('removed')
     } else {
       actionError.value = 'Failed to remove member. Please try again.'
     }

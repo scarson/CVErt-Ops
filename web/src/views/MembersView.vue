@@ -421,6 +421,7 @@ defineExpose({ changeRole, rolesAssignableBy })
       :current-user-role="userRole"
       @update:open="inviteDialogOpen = $event"
       @invited="onInvited"
+      @unconfirmed="fetchMembers"
     />
 
     <!-- Remove confirmation dialog -->

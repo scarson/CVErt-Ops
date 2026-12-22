@@ -4,6 +4,8 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter, RouterLink } from 'vue-router'
+import { useFormSave } from '@/composables/useFormSave'
+import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
 import { hasRole } from '@/lib/roles'
@@ -46,6 +48,7 @@ const watchlist = ref<WatchlistEntry | null>(null)
 const items = ref<WatchlistItemEntry[]>([])
 const itemsNextCursor = ref<string | undefined>()
 const loadingMore = ref(false)
+const reloading = ref(false)
 const loadMoreError = ref('')
 const loading = ref(true)
 const notFound = ref(false)
@@ -59,8 +62,22 @@ const addDialogOpen = ref(false)
 const editingName = ref(false)
 const editName = ref('')
 const editDescription = ref('')
-const saving = ref(false)
-const saveError = ref('')
+const { saving, summary: saveError, show, save } = useFormSave({
+  locations: {},
+  fallback: 'Failed to save. Please try again.',
+})
+
+/** The edited fields that differ. The server keeps the current value of an omitted field. */
+function changes() {
+  const name = editName.value.trim()
+  const description = editDescription.value.trim()
+  return {
+    ...(name !== watchlist.value?.name.trim() && { name }),
+    ...(description !== (watchlist.value?.description ?? '').trim() && { description }),
+  }
+}
+
+const { mayClose } = useUnsavedChanges(() => editingName.value && Object.keys(changes()).length > 0)
 
 function watchlistId() {
   return route.params.id as string
@@ -91,8 +108,12 @@ async function fetchWatchlist() {
   }
 }
 
+// Counts the loads of items. A later one supersedes those before it.
+let itemLoads = 0
+
 // Loads the first page, or with a cursor appends the page after the rows on screen.
 async function fetchItems(cursor?: string) {
+  const load = ++itemLoads
   const failure = cursor ? loadMoreError : itemsError
   const failureText = `Failed to load ${cursor ? 'more ' : ''}items. Please try again.`
   loadingMore.value = !!cursor
@@ -103,6 +124,7 @@ async function fetchItems(cursor?: string) {
     const { data, error: fetchError } = await client.GET('/orgs/{org_id}/watchlists/{id}/items', {
       params: { path: { org_id: orgId, id: watchlistId() }, query: { cursor } },
     })
+    if (load !== itemLoads) return
 
     if (!fetchError) {
       // Items are listed in ID order, so one added here can also be on a later page.
@@ -114,10 +136,12 @@ async function fetchItems(cursor?: string) {
       failure.value = failureText
     }
   } catch {
-    failure.value = failureText
+    if (load === itemLoads) failure.value = failureText
   } finally {
-    loading.value = false
-    loadingMore.value = false
+    if (load === itemLoads) {
+      loading.value = false
+      loadingMore.value = false
+    }
   }
 }
 
@@ -126,54 +150,31 @@ function startEditName() {
   editingName.value = true
   editName.value = watchlist.value.name
   editDescription.value = watchlist.value.description ?? ''
-  saveError.value = ''
+  show({})
 }
 
-function cancelEditName() {
+async function cancelEditName() {
+  if (!(await mayClose())) return
   editingName.value = false
+  show({})
 }
 
 async function saveName() {
-  if (!watchlist.value || saving.value) return
+  if (!watchlist.value) return
 
-  saving.value = true
-  saveError.value = ''
-
-  const nameChanged = editName.value.trim() !== watchlist.value.name
-  const descChanged = editDescription.value.trim() !== (watchlist.value.description ?? '')
-
-  // Nothing changed
-  if (!nameChanged && !descChanged) {
-    editingName.value = false
-    saving.value = false
-    return
+  const body = changes()
+  if (Object.keys(body).length > 0) {
+    const saved = await save(() =>
+      client.PATCH('/orgs/{org_id}/watchlists/{id}', {
+        params: { path: { org_id: orgId, id: watchlistId() } },
+        body,
+      }),
+    )
+    if (!saved) return
+    watchlist.value = saved
   }
-
-  // Send only the changed fields: the server keeps the current value of an omitted field.
-  const body = {
-    ...(nameChanged && { name: editName.value.trim() }),
-    ...(descChanged && { description: editDescription.value.trim() }),
-  }
-
-  try {
-    const { data, error: fetchError } = await client.PATCH('/orgs/{org_id}/watchlists/{id}', {
-      params: { path: { org_id: orgId, id: watchlistId() } },
-      body,
-    })
-
-    if (!fetchError) {
-      watchlist.value = data as WatchlistEntry
-      editingName.value = false
-    } else {
-      saveError.value = 'Failed to save. Please try again.'
-      editingName.value = false
-    }
-  } catch {
-    saveError.value = 'Failed to save. Please try again.'
-    editingName.value = false
-  } finally {
-    saving.value = false
-  }
+  editingName.value = false
+  show({})
 }
 
 async function deleteItem(itemId: string) {
@@ -188,7 +189,7 @@ async function deleteItem(itemId: string) {
     if (!fetchError) {
       items.value = items.value.filter((i) => i.id !== itemId)
       changeItemCount(-1)
-      if (items.value.length === 0 && itemsNextCursor.value && !loadingMore.value) {
+      if (items.value.length === 0 && itemsNextCursor.value && !loadingMore.value && !reloading.value) {
         fetchItems(itemsNextCursor.value)
       }
     } else {
@@ -202,8 +203,24 @@ async function deleteItem(itemId: string) {
 }
 
 function onItemAdded(item: WatchlistItemEntry) {
+  // The items on their way may or may not hold this one.
+  if (reloading.value) {
+    void reloadItems()
+    return
+  }
   items.value = [...items.value, item]
   changeItemCount(1)
+}
+
+// Loads the first items and the number of items again, for an item that may have been added.
+async function reloadItems() {
+  reloading.value = true
+  const loaded = fetchItems()
+  const load = itemLoads
+  await loaded
+  if (load !== itemLoads) return
+  reloading.value = false
+  if (!itemsError.value) await fetchWatchlist()
 }
 
 function changeItemCount(by: number) {
@@ -446,7 +463,7 @@ watch(
         <Button
           variant="outline"
           data-testid="load-more-btn"
-          :disabled="loadingMore"
+          :disabled="loadingMore || reloading"
           @click="fetchItems(itemsNextCursor)"
         >
           <Loader2 v-if="loadingMore" class="mr-2 size-4 animate-spin" aria-hidden="true" />
@@ -462,6 +479,7 @@ watch(
       :watchlist-id="(route.params.id as string)"
       @update:open="addDialogOpen = $event"
       @added="onItemAdded"
+      @unconfirmed="reloadItems"
     />
   </div>
 </template>

@@ -23,6 +23,7 @@ vi.mock('@/lib/api/client', () => ({
   },
 }))
 
+import { ok, problem } from '@/__tests__/fixtures'
 import { useAuthStore } from '@/stores/auth'
 import CreateOrgView from '@/views/CreateOrgView.vue'
 
@@ -76,18 +77,12 @@ describe('CreateOrgView', () => {
       const submitButton = wrapper.find('button[type="submit"]')
       expect(submitButton.attributes('disabled')).toBeDefined()
 
-      resolvePost!({
-        data: { org_id: 'org-1', name: 'My Org' },
-        error: undefined,
-      })
+      resolvePost!(ok({ org_id: 'org-1', name: 'My Org' }))
       await flushPromises()
     })
 
     it('calls API and navigates on success', async () => {
-      mockPOST.mockResolvedValue({
-        data: { org_id: 'org-1', name: 'My Org' },
-        error: undefined,
-      })
+      mockPOST.mockResolvedValue(ok({ org_id: 'org-1', name: 'My Org' }))
 
       const auth = useAuthStore()
       vi.spyOn(auth, 'fetchMe').mockResolvedValue(true)
@@ -114,10 +109,7 @@ describe('CreateOrgView', () => {
 
   describe('error handling', () => {
     it('shows RFC 9457 detail message on API failure', async () => {
-      mockPOST.mockResolvedValue({
-        data: undefined,
-        error: { status: 422, detail: 'validation failed' },
-      })
+      mockPOST.mockResolvedValue(problem(422, undefined, 'validation failed'))
 
       const wrapper = await mountCreateOrg()
 
@@ -130,10 +122,7 @@ describe('CreateOrgView', () => {
     })
 
     it('shows fallback error when response has no detail', async () => {
-      mockPOST.mockResolvedValue({
-        data: undefined,
-        error: { status: 500 },
-      })
+      mockPOST.mockResolvedValue({ ...problem(500, undefined, ''), error: { status: 500 } })
 
       const wrapper = await mountCreateOrg()
 
@@ -143,6 +132,44 @@ describe('CreateOrgView', () => {
 
       expect(wrapper.text()).toContain('Failed to create organization')
       expect(mockPush).not.toHaveBeenCalled()
+    })
+
+    it('says that an organization without an answer may be there, and loads the menu again', async () => {
+      const fetchMe = vi.spyOn(useAuthStore(), 'fetchMe').mockRejectedValue(new Error('offline'))
+      mockPOST.mockResolvedValue(problem(504, undefined, 'Please try again.'))
+      const wrapper = await mountCreateOrg()
+      await wrapper.find('#org-name').setValue('My Org')
+      await wrapper.find('form').trigger('submit')
+      await flushPromises()
+
+      expect(wrapper.find('[role="alert"]').text()).toBe(
+        'No answer came back, so the organization may have been created all the same. Look for it in the organization menu before you try again. Another try would create a second one.',
+      )
+      expect(fetchMe).toHaveBeenCalledOnce()
+      expect(mockPush).not.toHaveBeenCalled()
+      expect(wrapper.find<HTMLInputElement>('#org-name').element.value).toBe('My Org')
+    })
+
+    it('sends one request for a repeated submit', async () => {
+      mockPOST.mockReturnValue(new Promise(() => {}))
+      const wrapper = await mountCreateOrg()
+      await wrapper.find('#org-name').setValue('My Org')
+      await wrapper.find('form').trigger('submit')
+      await wrapper.find('form').trigger('submit')
+      expect(mockPOST).toHaveBeenCalledOnce()
+    })
+
+    it('stays busy while the session of a created organization loads', async () => {
+      vi.spyOn(useAuthStore(), 'fetchMe').mockReturnValue(new Promise(() => {}))
+      mockPOST.mockResolvedValue(ok({ org_id: 'org-1', name: 'My Org' }))
+      const wrapper = await mountCreateOrg()
+      await wrapper.find('#org-name').setValue('My Org')
+      await wrapper.find('form').trigger('submit')
+      await flushPromises()
+      await wrapper.find('form').trigger('submit')
+      await flushPromises()
+      expect(mockPOST).toHaveBeenCalledOnce()
+      expect(wrapper.find('button[type="submit"]').attributes('disabled')).toBeDefined()
     })
   })
 })

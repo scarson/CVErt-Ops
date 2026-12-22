@@ -277,6 +277,16 @@ describe('WatchlistListView', () => {
       expect(listedNames()).toEqual(['Newest', 'Older'])
     })
 
+    it('loads the list again after a create without an answer', async () => {
+      mockListSuccess([])
+      await mountView()
+      await flushPromises()
+      mockListSuccess([makeWatchlist({ id: 'wl-new', name: 'Newest' })])
+      wrapper.findComponent({ name: 'CreateWatchlistDialog' }).vm.$emit('unconfirmed')
+      await flushPromises()
+      expect(listedNames()).toEqual(['Newest'])
+    })
+
     it.each(['are still loading', 'failed to load'])(
       'loads the list again after a create when the rows %s',
       async (state) => {

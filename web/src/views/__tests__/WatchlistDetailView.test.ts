@@ -4,14 +4,16 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import { answerUnsavedChanges } from '@/composables/useUnsavedChanges'
 import { useAuthStore } from '@/stores/auth'
 import WatchlistDetailView from '@/views/WatchlistDetailView.vue'
-import { clickTestId, findTestId, setInputValue } from '@/__tests__/dom'
+import { clickTestId, findTestId, getInput, setInputValue } from '@/__tests__/dom'
 import {
   makeOrg,
   makeUser,
   makeWatchlist as buildWatchlist,
   makeWatchlistItem as makePackageItem,
+  ok,
   problem,
 } from '@/__tests__/fixtures'
 import { holdOrgRequests } from '@/__tests__/requests'
@@ -79,10 +81,7 @@ function mockItemsSuccess(items: unknown[] = [], nextCursor?: string) {
 }
 
 function mockPatchSuccess(wl = makeWatchlist()) {
-  mockPATCH.mockResolvedValueOnce({
-    data: wl,
-    error: undefined,
-  })
+  mockPATCH.mockResolvedValueOnce(ok(wl))
 }
 
 function mockDeleteItemSuccess() {
@@ -417,7 +416,7 @@ describe('WatchlistDetailView', () => {
   })
 
   describe('edit mode error handling', () => {
-    it('shows error and keeps original name when save PATCH fails', async () => {
+    it('shows error, keeps what was typed, and still has the original name when save PATCH fails', async () => {
       mockWatchlistSuccess()
       mockItemsSuccess([])
       await mountView()
@@ -432,18 +431,35 @@ describe('WatchlistDetailView', () => {
       await flushPromises()
 
       // Mock failed PATCH
-      mockPATCH.mockResolvedValueOnce({
-        data: undefined,
-        error: { status: 500, detail: 'Server error' },
-      })
+      mockPATCH.mockResolvedValueOnce(problem(500, undefined, 'internal error'))
 
       await clickTestId('save-name-btn')
       await flushPromises()
 
       // Should show error
       expect(wrapper.text()).toContain('Failed to save')
+      expect(getInput('edit-name-input').value).toBe('New Name')
+
       // Original name should still be displayed after exiting edit mode
+      await clickTestId('cancel-name-btn')
+      answerUnsavedChanges(true)
+      await flushPromises()
       expect(wrapper.text()).toContain('Production Deps')
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    })
+
+    it('shows why a name is refused', async () => {
+      mockWatchlistSuccess()
+      mockItemsSuccess([])
+      await mountView()
+      await flushPromises()
+      await clickTestId('edit-name-btn')
+      await flushPromises()
+      await setInputValue('edit-name-input', 'New Name')
+      mockPATCH.mockResolvedValueOnce(problem(409, undefined, 'watchlist name already exists'))
+      await clickTestId('save-name-btn')
+      await flushPromises()
+      expect(wrapper.get('[role="alert"]').text()).toBe('watchlist name already exists')
     })
   })
 
@@ -617,6 +633,77 @@ describe('WatchlistDetailView', () => {
       expect(listedItems()).toEqual(['npm/two'])
       expect(findTestId('items-partial-note')!.textContent).toContain('1 of 2')
       expect(wrapper.text()).not.toContain('No items in this watchlist')
+    })
+  })
+
+  describe('after an added item without an answer', () => {
+    const unconfirmed = async () => {
+      wrapper.findComponent({ name: 'AddItemDialog' }).vm.$emit('unconfirmed')
+      await flushPromises()
+    }
+
+    it('loads the items and their number again', async () => {
+      mockWatchlistSuccess(makeWatchlist({ item_count: 1 }))
+      mockItemsSuccess([makePackageItem({ id: 'i-1', package_name: 'one' })], 'page-2')
+      await mountView()
+      await flushPromises()
+      mockItemsSuccess([makePackageItem({ id: 'i-0', package_name: 'added' })], 'page-2')
+      mockWatchlistSuccess(makeWatchlist({ item_count: 2 }))
+      await unconfirmed()
+
+      expect(wrapper.text()).toContain('npm/added')
+      expect(findTestId('items-partial-note')!.textContent).toContain('1 of 2')
+    })
+
+    it('keeps the page when the items do not load either', async () => {
+      mockWatchlistSuccess()
+      mockItemsSuccess([makePackageItem({ id: 'i-1', package_name: 'one' })])
+      await mountView()
+      await flushPromises()
+      mockGET.mockResolvedValueOnce(problem(503, undefined, 'Could not reach the server.'))
+      await unconfirmed()
+
+      expect(wrapper.get('[role="alert"]').text()).toBe('Failed to load items. Please try again.')
+      expect(wrapper.text()).toContain('npm/one')
+    })
+
+    // The answer on its way may be from before the second try.
+    it('loads the items once more when the second try works meanwhile', async () => {
+      mockWatchlistSuccess()
+      mockItemsSuccess([])
+      await mountView()
+      await flushPromises()
+      let answerItems!: (result: unknown) => void
+      mockGET.mockReturnValueOnce(new Promise((resolve) => (answerItems = resolve)))
+      await unconfirmed()
+      const added = makePackageItem({ package_name: 'added' })
+      mockItemsSuccess([added])
+      mockWatchlistSuccess()
+      wrapper.findComponent({ name: 'AddItemDialog' }).vm.$emit('added', added)
+      await flushPromises()
+      answerItems(ok({ items: [] }))
+      await flushPromises()
+
+      expect(wrapper.text().split('npm/added')).toHaveLength(2)
+    })
+
+    it('drops a later page that was asked for before', async () => {
+      mockWatchlistSuccess()
+      mockItemsSuccess([makePackageItem({ id: 'i-1', package_name: 'one' })], 'page-2')
+      await mountView()
+      await flushPromises()
+      let answerPage!: (result: unknown) => void
+      mockGET.mockReturnValueOnce(new Promise((resolve) => (answerPage = resolve)))
+      await clickTestId('load-more-btn')
+      mockItemsSuccess([makePackageItem({ id: 'i-0', package_name: 'added' })], 'page-1')
+      mockWatchlistSuccess()
+      await unconfirmed()
+      answerPage(ok({ items: [makePackageItem({ id: 'i-2', package_name: 'two' })] }))
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('npm/added')
+      expect(wrapper.text()).not.toContain('npm/two')
+      expect((findTestId('load-more-btn') as HTMLButtonElement).disabled).toBe(false)
     })
   })
 

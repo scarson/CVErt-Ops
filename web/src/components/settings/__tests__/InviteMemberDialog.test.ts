@@ -4,10 +4,11 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import { answerUnsavedChanges, isAskingAboutChanges } from '@/composables/useUnsavedChanges'
 import { useAuthStore } from '@/stores/auth'
 import InviteMemberDialog from '@/components/settings/InviteMemberDialog.vue'
 import { clickTestId, findTestId, getInput, pressEscape, setInputValue } from '@/__tests__/dom'
-import { makeInvitation, problem } from '@/__tests__/fixtures'
+import { makeInvitation, ok, problem } from '@/__tests__/fixtures'
 import { holdOrgRequests } from '@/__tests__/requests'
 
 vi.mock('vue-router', async () => ({
@@ -34,10 +35,7 @@ function makeInvitationEntry(overrides: Parameters<typeof makeInvitation>[0] = {
 }
 
 function mockInviteSuccess(entry = makeInvitationEntry()) {
-  mockPOST.mockResolvedValueOnce({
-    data: entry,
-    error: undefined,
-  })
+  mockPOST.mockResolvedValueOnce(ok(entry))
 }
 
 let wrapper: VueWrapper
@@ -205,7 +203,42 @@ describe('InviteMemberDialog', () => {
     expect(wrapper.emitted('update:open')).toBeUndefined()
 
     await requests.answer('/orgs/{org_id}/invitations', TEST_ORG_ID, problem(500, undefined, 'boom'))
+    // What was typed is still there, so the app asks before it is lost.
     await pressEscape()
+    await flushPromises()
+    expect(wrapper.emitted('update:open')).toBeUndefined()
+    expect(isAskingAboutChanges.value).toBe(true)
+    answerUnsavedChanges(true)
+    await flushPromises()
     expect(wrapper.emitted('update:open')).toEqual([[false]])
+  })
+
+  it('closes without a question once the invitation was sent', async () => {
+    mockInviteSuccess()
+    await mountDialog()
+    await setInputValue('invite-email-input', 'user@example.com')
+    await flushPromises()
+    await clickTestId('send-invite-btn')
+    await flushPromises()
+    await pressEscape()
+    await flushPromises()
+    expect(isAskingAboutChanges.value).toBe(false)
+    expect(wrapper.emitted('update:open')).toEqual([[false]])
+  })
+
+  it('says that an invitation without an answer may have been created, and has the list loaded again', async () => {
+    mockPOST.mockResolvedValueOnce(problem(504, undefined, 'Please try again.'))
+    await mountDialog()
+    await setInputValue('invite-email-input', 'user@example.com')
+    await flushPromises()
+    await clickTestId('send-invite-btn')
+    await flushPromises()
+
+    expect(findTestId('invite-error')?.textContent?.trim()).toBe(
+      'No answer came back, so the invitation may have been created all the same. Look for it under Pending Invitations before you try again.',
+    )
+    expect(wrapper.emitted('unconfirmed')).toHaveLength(1)
+    expect(wrapper.emitted('invited')).toBeUndefined()
+    expect(getInput('invite-email-input').value).toBe('user@example.com')
   })
 })

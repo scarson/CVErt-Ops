@@ -3,8 +3,11 @@
 
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
+import { useFormSave } from '@/composables/useFormSave'
+import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
+import { maybeCreated } from '@/lib/api/problems'
 import {
   Dialog,
   DialogContent,
@@ -32,19 +35,37 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:open': [value: boolean]
   saved: [entry: GroupEntry]
+  /** No answer to a creation came back, so the group may be there. */
+  unconfirmed: []
 }>()
 
 const auth = useAuthStore()
 const name = ref('')
 const description = ref('')
-const submitting = ref(false)
-const error = ref('')
 
 const isEdit = computed(() => props.group !== null)
 
+const { saving, summary: error, show, save } = useFormSave({
+  locations: {},
+  fallback: 'Failed to save group',
+  unconfirmed: () => {
+    if (isEdit.value) {
+      return 'No answer came back, so the changes may have been saved all the same. You can save them again.'
+    }
+    emit('unconfirmed')
+    return maybeCreated('group')
+  },
+})
+
+const differs = (text: string, stored = '') => text.trim() !== stored.trim()
+const { mayClose } = useUnsavedChanges(
+  () =>
+    props.open &&
+    (differs(name.value, props.group?.name) || differs(description.value, props.group?.description)),
+)
+
 function resetForm() {
-  error.value = ''
-  submitting.value = false
+  show({})
   if (props.group) {
     name.value = props.group.name
     description.value = props.group.description ?? ''
@@ -74,55 +95,37 @@ watch(
 )
 
 async function handleSubmit() {
-  if (!name.value.trim() || submitting.value) return
+  if (!name.value.trim()) return
 
-  submitting.value = true
-  error.value = ''
-
+  const org_id = auth.activeOrgId!
+  const { group } = props
   const body = {
     name: name.value.trim(),
     description: description.value.trim(),
   }
 
-  try {
-    let entry: GroupEntry
-    if (isEdit.value) {
-      const { data, error: fetchError } = await client.PATCH('/orgs/{org_id}/groups/{group_id}', {
-        params: { path: { org_id: auth.activeOrgId!, group_id: props.group!.id } },
-        body,
-      })
-      if (fetchError) {
-        error.value = fetchError.detail ?? 'Failed to save group'
-        submitting.value = false
-        return
-      }
-      entry = data as GroupEntry
-    } else {
-      const { data, error: fetchError } = await client.POST('/orgs/{org_id}/groups', {
-        params: { path: { org_id: auth.activeOrgId! } },
-        body,
-      })
-      if (fetchError) {
-        error.value = fetchError.detail ?? 'Failed to save group'
-        submitting.value = false
-        return
-      }
-      entry = data as GroupEntry
-    }
-    emit('saved', entry)
-    emit('update:open', false)
-  } catch {
-    error.value = 'Network error. Please try again.'
-  } finally {
-    submitting.value = false
-  }
+  const entry = await save(() =>
+    group
+      ? client.PATCH('/orgs/{org_id}/groups/{group_id}', {
+          params: { path: { org_id, group_id: group.id } },
+          body,
+        })
+      : client.POST('/orgs/{org_id}/groups', { params: { path: { org_id } }, body }),
+  )
+  if (!entry) return
+  emit('saved', entry)
+  emit('update:open', false)
+}
+
+async function onUpdateOpen(open: boolean) {
+  if (!saving.value && (open || (await mayClose()))) emit('update:open', open)
 }
 </script>
 
 <template>
   <Dialog
     :open="props.open"
-    @update:open="submitting || emit('update:open', $event)"
+    @update:open="onUpdateOpen"
   >
     <DialogContent :show-close-button="true">
       <DialogHeader>
@@ -140,7 +143,7 @@ async function handleSubmit() {
             v-model="name"
             data-testid="group-name-input"
             placeholder="Group name"
-            :disabled="submitting"
+            :disabled="saving"
             :aria-invalid="!!error || undefined"
             :aria-describedby="error ? 'group-error' : undefined"
           />
@@ -153,7 +156,7 @@ async function handleSubmit() {
             v-model="description"
             data-testid="group-description-input"
             placeholder="Optional description"
-            :disabled="submitting"
+            :disabled="saving"
           />
         </div>
 
@@ -165,17 +168,18 @@ async function handleSubmit() {
       <DialogFooter>
         <Button
           variant="outline"
-          :disabled="submitting"
-          @click="emit('update:open', false)"
+          data-testid="cancel-group"
+          :disabled="saving"
+          @click="onUpdateOpen(false)"
         >
           Cancel
         </Button>
         <Button
           data-testid="group-submit-btn"
-          :disabled="!name.trim() || submitting"
+          :disabled="!name.trim() || saving"
           @click="handleSubmit"
         >
-          {{ submitting ? 'Saving...' : (isEdit ? 'Save' : 'Create') }}
+          {{ saving ? 'Saving...' : (isEdit ? 'Save' : 'Create') }}
         </Button>
       </DialogFooter>
     </DialogContent>

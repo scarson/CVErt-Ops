@@ -343,6 +343,17 @@ describe('GroupsView', () => {
     )
   })
 
+  it('loads the list again after a create without an answer', async () => {
+    setupAuthStore('admin')
+    mockGroupsSuccess([])
+    await mountView()
+    await flushPromises()
+    mockGroupsSuccess([makeGroup({ name: 'New Team' })])
+    wrapper.findComponent({ name: 'GroupDialog' }).vm.$emit('unconfirmed')
+    await flushPromises()
+    expect(wrapper.text()).toContain('New Team')
+  })
+
   describe('edit flow', () => {
     it('opens dialog pre-filled when edit is clicked', async () => {
       setupAuthStore('admin')

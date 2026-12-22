@@ -282,6 +282,7 @@ function formatDate(dateStr: string): string {
       :group="editTarget"
       @update:open="groupDialogOpen = $event"
       @saved="onGroupSaved"
+      @unconfirmed="fetchGroups"
     />
 
     <!-- Members dialog; its key drops the responses to an earlier opening -->

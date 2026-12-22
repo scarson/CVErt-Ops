@@ -552,6 +552,19 @@ describe('MembersView', () => {
       })
     })
 
+    it('are loaded again after an invitation without an answer', async () => {
+      setupAuthStore('admin')
+      mockMembersSuccess()
+      mockInvitationsSuccess([])
+      await mountView()
+      await flushPromises()
+      mockMembersSuccess()
+      mockInvitationsSuccess([makeInvitation({ email: 'carol@example.com' })])
+      wrapper.findComponent({ name: 'InviteMemberDialog' }).vm.$emit('unconfirmed')
+      await flushPromises()
+      expect(wrapper.text()).toContain('carol@example.com')
+    })
+
     it('hides invitations section when no invitations', async () => {
       setupAuthStore('admin')
       mockMembersSuccess([makeMember()])

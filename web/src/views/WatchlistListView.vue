@@ -264,6 +264,7 @@ function truncate(text: string | undefined, max: number): string {
       data-testid="create-watchlist-dialog"
       @update:open="createDialogOpen = $event"
       @created="onWatchlistCreated"
+      @unconfirmed="fetchWatchlists()"
     />
 
     <!-- Delete confirmation dialog -->

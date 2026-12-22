@@ -86,6 +86,8 @@ type Worker struct {
 	claimInterval  time.Duration
 	digestInterval time.Duration
 	digestRunning  atomic.Bool // a digest run started by startDigest is in progress
+	// digestRetries has no mutex: only runDigest uses it, and startDigest runs one at a time.
+	digestRetries digestRetries
 	// recoveryPageSize is the most orphaned events one recovery pass reads; it is
 	// defaultRecoveryPageSize, replaced only by tests.
 	recoveryPageSize int
@@ -158,6 +160,7 @@ func NewWorker(st *store.Store, client *http.Client, cfg WorkerConfig, smtp SMTP
 		chunkTimeout:     outboundClientTimeout,
 		claimInterval:    defaultClaimInterval,
 		digestInterval:   defaultDigestInterval,
+		digestRetries:    digestRetries{},
 		recoveryPageSize: defaultRecoveryPageSize,
 		recoveryBound:    st.AlertRecoveryBound,
 		orphanPage:       st.OrphanedAlertEvents,
@@ -242,7 +245,8 @@ func (w *Worker) RunRecoveryOnce(ctx context.Context) {
 	w.runRecovery(ctx)
 }
 
-// RunDigestOnce executes a single digest tick. Used in tests only.
+// RunDigestOnce executes a single digest tick. Used in tests only. It must not run
+// concurrently with Start or with itself, because digestRetries has no mutex.
 func (w *Worker) RunDigestOnce(ctx context.Context) {
 	w.runDigest(ctx)
 }

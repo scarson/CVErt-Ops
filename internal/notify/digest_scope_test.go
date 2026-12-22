@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -391,5 +392,52 @@ func TestWorker_Digest_ScopeChangedDuringRun(t *testing.T) {
 	w.RunDigestOnce(ctx)
 	if got, want := digestCVECounts(t, ctx, s.DB(), report.ID), map[string]int{"CVE-2026-53002": 1}; !maps.Equal(got, want) {
 		t.Errorf("digests per CVE = %v, want %v", got, want)
+	}
+}
+
+// TestWorker_Digest_FailingReportsDoNotHoldUpOthers has as many failing reports as a tick
+// runs, all due before a good one. The first tick can only reach them. The next one must
+// leave them out and run the good report, and they must run again once their wait is over.
+func TestWorker_Digest_FailingReportsDoNotHoldUpOthers(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	failingOrg := s.MustCreateOrg(t, ctx, "DigestFailingOrg")
+	org := s.MustCreateOrg(t, ctx, "DigestWaitingOrg")
+	var failing []*store.ScheduledReportRow
+	for i := range notify.DigestReportsPerTick {
+		p := dueReportParams(fmt.Sprintf("Failing %d", i), true)
+		p.NextRunAt = time.Now().Add(-2 * time.Hour)
+		p.Timezone = "No/Such_Zone" // the next run cannot be computed
+		failing = append(failing, newBoundReport(t, ctx, s, failingOrg.ID, p))
+	}
+	good := newBoundReport(t, ctx, s, org.ID, dueReportParams("Good", true))
+
+	w := newTestWorker(s, plainHTTPClient(), digestWorkerConfig)
+	log := notify.CaptureLog(w)
+	w.RunDigestOnce(ctx)
+	if n := strings.Count(log.String(), "execute digest report"); n != len(failing) {
+		t.Fatalf("the first tick logged %d failed runs, want %d:\n%s", n, len(failing), log.String())
+	}
+	if n := len(digestPayloads(t, ctx, s.DB(), good.ID)); n != 0 {
+		t.Fatalf("the first tick sent the good report's digest, so the failing ones did not fill it")
+	}
+	w.RunDigestOnce(ctx)
+	if n := len(digestPayloads(t, ctx, s.DB(), good.ID)); n != 1 {
+		t.Errorf("the good report's digests after the second tick = %d, want 1", n)
+	}
+	if n := strings.Count(log.String(), "execute digest report"); n != len(failing) {
+		t.Errorf("failed runs after two ticks = %d, want still %d", n, len(failing))
+	}
+
+	if _, err := s.DB().ExecContext(ctx, `UPDATE scheduled_reports SET timezone = 'UTC' WHERE org_id = $1`, failingOrg.ID); err != nil {
+		t.Fatalf("repair reports: %v", err)
+	}
+	notify.EndDigestRetryWaits(w)
+	w.RunDigestOnce(ctx)
+	for _, r := range failing {
+		if n := len(digestPayloads(t, ctx, s.DB(), r.ID)); n != 1 {
+			t.Errorf("%s: digests after its wait = %d, want 1", r.Name, n)
+		}
 	}
 }

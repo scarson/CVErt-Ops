@@ -7,11 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/scarson/cvert-ops/internal/store"
 )
 
@@ -129,14 +129,14 @@ func (w *Worker) startDigest(ctx context.Context) {
 // runDigest runs up to digestReportsPerTick due reports, each in its own
 // transaction. More than one notify worker can be live (serve and worker both
 // start one); a report another worker is running is skipped. A report whose run
-// fails is rolled back, stays due, and is left for the next tick. So are one that changed
-// during its run, which is no failure, and one that the end of ctx cancels, which is none
-// either and ends the tick.
+// fails is rolled back, stays due, and is left out until its wait in digestRetries ends.
+// One that changed during its run is left for the next tick, as is one that the end of ctx
+// cancels, which is no failure and ends the tick.
 func (w *Worker) runDigest(ctx context.Context) {
-	var skip []uuid.UUID
+	skip := w.digestRetries.waiting(time.Now())
 	for range digestReportsPerTick {
 		report, err := w.store.RunDueDigest(ctx, skip, func(run *store.DigestRun) error {
-			return w.executeDigestReport(ctx, run)
+			return w.runDigestReport(ctx, run)
 		})
 		// ctx decides, not err: a cancelled run can also fail with SQLSTATE 57014, which a
 		// statement timeout has too, or with sql.ErrTxDone.
@@ -150,12 +150,27 @@ func (w *Worker) runDigest(ctx context.Context) {
 			return
 		}
 		skip = append(skip, report.ID)
-		if errors.Is(err, store.ErrDigestReportChanged) {
+		if err != nil && !errors.Is(err, store.ErrDigestReportChanged) {
+			wait := w.digestRetries.failed(report.ID, time.Now())
+			w.log.Error("execute digest report", "report_id", report.ID, "org_id", report.OrgID, "retry_in", wait, "err", err)
+			continue
+		}
+		delete(w.digestRetries, report.ID)
+		if err != nil {
 			w.log.Info("digest run dropped: its report changed meanwhile", "report_id", report.ID, "org_id", report.OrgID)
-		} else if err != nil {
-			w.log.Error("execute digest report", "report_id", report.ID, "err", err)
 		}
 	}
+}
+
+// runDigestReport is executeDigestReport with a panic returned as an error, so that one
+// report cannot end the process, and end it again after each restart.
+func (w *Worker) runDigestReport(ctx context.Context, run *store.DigestRun) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("panic: %v\n%s", p, debug.Stack())
+		}
+	}()
+	return w.executeDigestReport(ctx, run)
 }
 
 // digestContent is what a run read for its digest before it claims its report.

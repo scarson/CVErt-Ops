@@ -19,21 +19,27 @@ WHERE id = (
 )
 RETURNING *;
 
--- name: CompleteJob :exec
+-- name: CompleteJob :execrows
+-- Affects no row unless the caller's claim still holds the job: stale recovery may have
+-- released it, and another claim (which raises attempts) may have taken it since.
 UPDATE job_queue
 SET
     status      = 'succeeded',
     finished_at = now(),
     locked_by   = NULL,
     locked_at   = NULL
-WHERE id = $1;
+WHERE id = @id
+  AND status = 'running'
+  AND locked_by = @locked_by
+  AND attempts = @attempts;
 
--- name: FailJob :exec
+-- name: FailJob :execrows
 -- Moves job to 'pending' with exponential backoff, or 'dead' if attempts exhausted.
 -- Note: attempts was already incremented by ClaimJob.
+-- Affects no row unless the caller's claim still holds the job (see CompleteJob).
 UPDATE job_queue
 SET
-    last_error  = $2,
+    last_error  = @last_error,
     locked_by   = NULL,
     locked_at   = NULL,
     status      = CASE
@@ -48,7 +54,10 @@ SET
                       WHEN attempts >= max_attempts THEN now()
                       ELSE NULL
                   END
-WHERE id = $1;
+WHERE id = @id
+  AND status = 'running'
+  AND locked_by = @locked_by
+  AND attempts = @attempts;
 
 -- name: RecoverStaleJobs :many
 -- Releases the lock of jobs stuck in 'running' state longer than the given number

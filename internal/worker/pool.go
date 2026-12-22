@@ -4,6 +4,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"runtime/debug"
@@ -19,8 +20,10 @@ import (
 // complete, fail, and recover jobs.
 type JobStore interface {
 	ClaimJob(ctx context.Context, queue, workerID string) (*store.Job, error)
-	CompleteJob(ctx context.Context, id uuid.UUID) error
-	FailJob(ctx context.Context, id uuid.UUID, errMsg string) error
+	// CompleteJob and FailJob return store.ErrJobNotOwned, and write nothing, when the
+	// claim that returned job no longer holds it.
+	CompleteJob(ctx context.Context, job *store.Job) error
+	FailJob(ctx context.Context, job *store.Job, errMsg string) error
 	RecoverStaleJobs(ctx context.Context, staleAfter time.Duration) (int, error)
 	CountPendingJobs(ctx context.Context) (int64, error)
 }
@@ -36,8 +39,8 @@ const (
 	// Must be >= maxJobDuration plus the outcome writes that follow the deadline
 	// (the handler's, then the pool's, each bounded by recordOutcomeTimeout). A job
 	// reclaimed during those writes could start on a second worker while the first
-	// is finishing, and the first worker's CompleteJob or FailJob would then
-	// overwrite the status of the running job.
+	// is finishing, and the first worker's CompleteJob or FailJob would then be
+	// refused (store.ErrJobNotOwned), so finished work would run twice.
 	staleThreshold = maxJobDuration + 2*time.Minute
 
 	// maxJobDuration caps how long a single job can run. Prevents unbounded
@@ -233,7 +236,12 @@ func (p *Pool) processOne(ctx context.Context, queue string) {
 	if err != nil {
 		slog.Error("job handler failed",
 			"queue", queue, "job_id", job.ID, "error", err)
-		if failErr := p.store.FailJob(recordCtx, job.ID, err.Error()); failErr != nil {
+		failErr := p.store.FailJob(recordCtx, job, err.Error())
+		if errors.Is(failErr, store.ErrJobNotOwned) {
+			warnJobLost(job, "failure")
+			return
+		}
+		if failErr != nil {
 			slog.Error("fail job error", "job_id", job.ID, "error", failErr)
 		}
 		metrics.WorkerJobsCompletedTotal.WithLabelValues(queue, "failure").Inc()
@@ -241,13 +249,26 @@ func (p *Pool) processOne(ctx context.Context, queue string) {
 		return
 	}
 
-	if err := p.store.CompleteJob(recordCtx, job.ID); err != nil {
+	err = p.store.CompleteJob(recordCtx, job)
+	if errors.Is(err, store.ErrJobNotOwned) {
+		warnJobLost(job, "success")
+		return
+	}
+	if err != nil {
 		slog.Error("complete job error", "job_id", job.ID, "error", err)
 		return
 	}
 	metrics.WorkerJobsCompletedTotal.WithLabelValues(queue, "success").Inc()
 	metrics.WorkerJobDuration.WithLabelValues(queue).Observe(time.Since(start).Seconds())
 	slog.Info("job completed", "queue", queue, "job_id", job.ID)
+}
+
+// warnJobLost logs that a job's outcome was discarded because stale recovery had taken
+// the job from this worker before it finished. Whoever holds the job now records its
+// own outcome.
+func warnJobLost(job *store.Job, outcome string) {
+	slog.Warn("job was reclaimed while it ran; its outcome is not recorded",
+		"queue", job.Queue, "job_id", job.ID, "attempts", job.Attempts, "outcome", outcome)
 }
 
 // safeExecute runs a handler with panic recovery. If the handler panics,

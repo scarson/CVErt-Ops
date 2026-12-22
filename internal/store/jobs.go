@@ -20,13 +20,21 @@ import (
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
 
-// Job is a claimed job ready for execution by the worker pool.
+// Job is a claimed job ready for execution by the worker pool. LockedBy and Attempts
+// identify the claim: CompleteJob and FailJob record an outcome only while it holds
+// the job.
 type Job struct {
 	ID       uuid.UUID
 	Queue    string
 	Payload  json.RawMessage
 	Attempts int32
+	LockedBy string
 }
+
+// ErrJobNotOwned is returned when a claim no longer holds the job whose outcome it
+// records: stale recovery released the job, and another claim may have taken it.
+// Nothing was written.
+var ErrJobNotOwned = errors.New("job is no longer held by this claim")
 
 // ClaimJob atomically claims one pending job from the named queue for the
 // given workerID using FOR UPDATE SKIP LOCKED. Returns (nil, nil) when no
@@ -47,25 +55,41 @@ func (s *Store) ClaimJob(ctx context.Context, queue, workerID string) (*Job, err
 		Queue:    row.Queue,
 		Payload:  row.Payload,
 		Attempts: row.Attempts,
+		LockedBy: workerID,
 	}, nil
 }
 
-// CompleteJob marks a job as succeeded.
-func (s *Store) CompleteJob(ctx context.Context, id uuid.UUID) error {
-	if err := s.q.CompleteJob(ctx, id); err != nil {
-		return fmt.Errorf("complete job %s: %w", id, err)
-	}
-	return nil
+// CompleteJob marks a claimed job as succeeded. It returns ErrJobNotOwned, and writes
+// nothing, when the claim no longer holds the job.
+func (s *Store) CompleteJob(ctx context.Context, job *Job) error {
+	n, err := s.q.CompleteJob(ctx, generated.CompleteJobParams{
+		ID:       job.ID,
+		LockedBy: dbutil.NullString(job.LockedBy),
+		Attempts: job.Attempts,
+	})
+	return jobOutcomeError("complete", job, n, err)
 }
 
-// FailJob marks a job as failed, applying exponential backoff for retry or
-// moving it to 'dead' status if max_attempts is exhausted.
-func (s *Store) FailJob(ctx context.Context, id uuid.UUID, errMsg string) error {
-	if err := s.q.FailJob(ctx, generated.FailJobParams{
-		ID:        id,
+// FailJob marks a claimed job as failed, applying exponential backoff for retry or
+// moving it to 'dead' status if max_attempts is exhausted. It returns ErrJobNotOwned,
+// and writes nothing, when the claim no longer holds the job.
+func (s *Store) FailJob(ctx context.Context, job *Job, errMsg string) error {
+	n, err := s.q.FailJob(ctx, generated.FailJobParams{
+		ID:        job.ID,
+		LockedBy:  dbutil.NullString(job.LockedBy),
+		Attempts:  job.Attempts,
 		LastError: dbutil.NullString(errMsg),
-	}); err != nil {
-		return fmt.Errorf("fail job %s: %w", id, err)
+	})
+	return jobOutcomeError("fail", job, n, err)
+}
+
+// jobOutcomeError returns the error of an outcome write that changed n rows.
+func jobOutcomeError(action string, job *Job, n int64, err error) error {
+	if err == nil && n == 0 {
+		err = ErrJobNotOwned
+	}
+	if err != nil {
+		return fmt.Errorf("%s job %s: %w", action, job.ID, err)
 	}
 	return nil
 }

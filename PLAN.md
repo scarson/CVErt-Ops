@@ -1984,7 +1984,7 @@ ALTER TABLE job_queue SET (
 
 **Worker goroutines:**
 - One goroutine per queue type (configurable concurrency per queue).
-- Each goroutine claims a job with one `UPDATE ... FOR UPDATE SKIP LOCKED` statement, runs the handler outside any transaction, then marks it succeeded or failed in a separate statement. A failed job is retried after `2^attempts` seconds.
+- Each goroutine claims a job with one `UPDATE ... FOR UPDATE SKIP LOCKED` statement, runs the handler outside any transaction, then marks it succeeded or failed in a separate statement. That statement changes the job only while the claim still holds it (`status = 'running'`, the same `locked_by` and the same `attempts`); a worker that lost its job to stale lock detection logs a warning and writes nothing. A failed job is retried after `2^attempts` seconds.
 - Stale lock detection: a periodic goroutine reclaims jobs where `locked_at` is older than the maximum job duration (10 minutes) plus 2 minutes, to handle worker crashes. There is no heartbeat column. A reclaimed job with attempts left returns to `pending`; one that has used `max_attempts` becomes `dead`, so a job that keeps killing its worker is not retried forever.
 
 **Why not an external queue for MVP:**

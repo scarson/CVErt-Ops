@@ -164,6 +164,8 @@ func TestCommandsRefuseEmptyValues(t *testing.T) {
 	const id = "11111111-2222-4333-8444-555555555555"
 	for _, args := range [][]string{
 		{"cves", "get", ""}, {"cves", "sources", ""}, {"cves", "fix-status", ""},
+		// A blank ID is as empty, and a URL reads a path segment of dots as another path.
+		{"cves", "get", " "}, {"cves", "get", "."}, {"cves", "sources", ".."}, {"cves", "fix-status", ".."},
 		{"check", ""}, {"check", "--input="}, {"check", "--fail-on="}, {"check", "--epss-threshold="},
 		{"events", "list", "--rule="}, {"events", "list", "--cve="}, {"events", "list", "--since="}, {"events", "list", "--limit="},
 		{"watchlists", "items", "list", ""}, {"watchlists", "items", "list", id, "--type="},

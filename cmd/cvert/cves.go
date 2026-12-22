@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -184,11 +185,15 @@ func (inv *invocation) cveTable(items []gen.CVEItem) {
 	inv.writeTable([]string{"CVE", "SEVERITY", "CVSS V3", "EPSS", "KEV", "MODIFIED"}, rows)
 }
 
-// refuseEmptyID refuses a lookup of an empty ID, as an unset shell variable
+// refuseUnusableID refuses a lookup of a blank ID, as an unset shell variable
 // expands: the server's 404 for it would read as a record that is not stored.
-func refuseEmptyID(id string) error {
-	if id == "" {
+// It also refuses the IDs . and .., which a URL resolves to another path.
+func refuseUnusableID(id string) error {
+	switch strings.TrimSpace(id) {
+	case "":
 		return &usageError{msg: "the ID is empty: give a CVE ID or an advisory ID"}
+	case ".", "..":
+		return &usageError{msg: fmt.Sprintf("%q is not a CVE ID or an advisory ID", id)}
 	}
 	return nil
 }
@@ -199,7 +204,7 @@ func (inv *invocation) cvesGetCommand() *cobra.Command {
 		Short: "Show one stored record (GET /cves/{id}); takes a CVE ID or an advisory ID the check returns",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
-			if err := refuseEmptyID(args[0]); err != nil {
+			if err := refuseUnusableID(args[0]); err != nil {
 				return inv.fail(err, true)
 			}
 			client, exec, err := inv.api()
@@ -338,7 +343,7 @@ func (inv *invocation) rawLookupCommand(use, short, name string,
 		Short: short,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
-			if err := refuseEmptyID(args[0]); err != nil {
+			if err := refuseUnusableID(args[0]); err != nil {
 				return inv.fail(err, true)
 			}
 			client, exec, err := inv.api()

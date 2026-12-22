@@ -1803,7 +1803,7 @@ Every 429 has a `Retry-After` (required). The org, CVE, org creation and `whoami
 A naive `sync.Map[string]*rate.Limiter` keyed by IP address accumulates one entry per unique client IP and never releases them. Each entry holds a `golang.org/x/time/rate.Limiter` struct (~200 bytes). A public API with 10,000 unique IPs per day accumulates 3.65 million entries per year — roughly 730 MB of permanently occupied heap. The garbage collector never reclaims these because the map holds a strong reference to each limiter. After weeks to months of operation, memory growth triggers OOM on constrained containers before any individual request rate is exceeded.
 
 **Required:** The in-memory rate limiter must use a TTL-based cache or explicit eviction:
-- **Built:** a map of limiters with a `lastSeen` time per entry and a background sweeper that deletes entries not used within `RATE_LIMIT_EVICT_TTL` (default 15 minutes).
+- **Built:** a map of limiters with a `lastSeen` time per entry and a background sweeper that deletes entries not used within `RATE_LIMIT_EVICT_TTL` (default 15 minutes). The org creation limit keeps an entry for its 15-minute refill window even if the variable is shorter.
 - **Considered:** `github.com/hashicorp/golang-lru/v2/expirable`, a thread-safe LRU+TTL cache that needs no sweeper goroutine. Not used, so it is not a dependency.
 
 The eviction TTL must be longer than the rate limiter's refill window to avoid evicting an active client's rate state mid-window (i.e., `RATE_LIMIT_EVICT_TTL` > per-org token refill period).

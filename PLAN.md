@@ -1060,7 +1060,7 @@ A watchlist is an org-defined set of things the org cares about:
 
 ### 9.2 Matching Semantics
 - For packages: match if CVE has affected package entry with same ecosystem + normalized package name.
-- For CPE: match if the item is a literal prefix of a normalized CPE string of the CVE. Every character stands for itself, including the backslashes, underscores and percent signs CPE names hold. Letters match in either case: feeds' CPEs and items are both stored in lower case, and the match folds an item stored otherwise. An item is a CPE 2.3 string, so a source's CPE 2.2 URIs are converted when they are read (Appendix A.2, `cve_affected_cpes`).
+- For CPE: match if the item is a literal prefix of a normalized CPE string of the CVE. Every character stands for itself, including the backslashes, underscores and percent signs CPE names hold. Letters match in either case: feeds' CPEs and items are both stored in lower case, and the match folds an item stored otherwise. An item is a CPE 2.3 string, so a source's CPE 2.2 URIs are converted when they are read (Appendix A.2, `cve_affected_cpes`). A rule statement looks each CPE up, cut to each of the items' lengths, in a hash of the items, so its cost follows the number of different lengths and not of items (implementation-pitfalls.md DB-30).
 - For CVE IDs: match if the CVE's ID equals the item's `cve_id`, which is stored in upper case. An item can name a CVE that is not in the corpus; it starts matching when a feed delivers that CVE.
 
 **Replacing a whole list:** `PUT /orgs/{org_id}/watchlists/{id}/items` (member+) makes the watchlist hold exactly the items in the request, in one transaction, and returns counts of `added`, `removed` and `unchanged` items.

@@ -25,7 +25,7 @@ This document serves three audiences. Start here, then go directly to the sectio
 | § | Section | You're working on... | Entries | Checklist |
 |---|---------|---------------------|---------|-----------|
 | 1 | [Feed Adapters & Data Ingestion](#1-feed-adapters--data-ingestion) | Feed adapters, streaming, ZIP, cursors, aliases | FEED-1 – FEED-29 | §1.C |
-| 2 | [Database & Query Patterns](#2-database--query-patterns) | Store methods, migrations, SQL, RLS, transaction helpers | DB-1 – DB-29 | §2.C |
+| 2 | [Database & Query Patterns](#2-database--query-patterns) | Store methods, migrations, SQL, RLS, transaction helpers | DB-1 – DB-30 | §2.C |
 | 3 | [Authentication & Security](#3-authentication--security) | Auth, OAuth, JWT, API keys, MFA, lockout, secrets, DBSC | AUTH-1 – AUTH-38 | §3.C |
 | 4 | [API Design & HTTP](#4-api-design--http) | HTTP handlers, middleware, pagination, validation | API-1 – API-17 | §4.C |
 | 5 | [Notification & Alert Evaluation](#5-notification--alert-evaluation) | Alerts, delivery, webhooks, fan-out, debounce | NOTIFY-1 – NOTIFY-27 | §5.C |
@@ -1002,7 +1002,7 @@ On the candidate paths the `OR`-ed range and name terms cost planning time inste
 
 **The Flaw:** A CPE watchlist item was matched with `cpe_normalized LIKE (item || '%')`, which reads the item as a pattern. In a `LIKE` pattern `_` matches any character, `%` any text, and a backslash makes the next character literal and is itself dropped. CPE 2.3 names hold backslashes, which escape punctuation, and underscores, which stand for spaces, and nothing keeps a percent sign out.
 
-**Status: FIXED — `WatchlistCPEMatchSQL` (`internal/alert/dsl/compiler.go`) uses `starts_with(stored, prefix)`.**
+**Status: FIXED — `WatchlistCPEMatchSQL` (`internal/alert/dsl/compiler.go`) compares the prefix with the stored CPE cut to the prefix's length, `left(stored, length(prefix)) = prefix`, the equality form of `starts_with(stored, prefix)`. Rule evaluation needs the equality to look items up by hash (DB-30).**
 
 **Why It Matters:** It fails in both directions, with no error:
 - `cpe:2.3:a:gnu:g\+\+:` never matched the stored `cpe:2.3:a:gnu:g\+\+:9.1:...`, because the pattern looks for `g++`. The item looks valid and no alert ever comes: a missed alert.
@@ -1011,6 +1011,33 @@ On the candidate paths the `OR`-ed range and name terms cost planning time inste
 **The Fix:** For a prefix of stored or user text, use `starts_with(value, prefix)` or `value ^@ prefix`, and `strpos` for a substring. Where `LIKE` or `ILIKE` is needed, such as for a trigram index, escape `\`, `%` and `_` in the text first.
 
 **The Lesson:** Text from a user or a feed is data, not a pattern. Test a text match with values that hold a backslash, an underscore and a percent sign; plain names pass either way.
+
+---
+
+### DB-30: The Planner Expects One Row From an Org's List, Whatever Its Size
+
+**The Flaw:** A rule's CPE watchlist condition was `EXISTS (SELECT 1 FROM (<the list's CPE items>) item JOIN cve_affected_cpes cac ON starts_with(cac.cpe_normalized, item.prefix) WHERE cac.cve_id = cves.cve_id)`. The filters on list, org, item type and `deleted_at`, and the RLS policy, multiply to an estimate of about one item for a list of any size. Two bad plans follow, on 200,000 CVEs and 1,000,000 CPEs in PostgreSQL 18:
+- **Items times CPEs.** A nested loop compared every item with every CPE.
+- **The whole table for one batch.** For an `EXISTS` that is `OR`-ed with others, PostgreSQL can run the subquery per outer row or build the set of every matching CVE once (a hashed SubPlan). With 5,000 candidate CVEs it built the set from all 1,000,000 CPEs, so a batch with a list of 200 items took 85 s of CPU time.
+
+Rewriting the condition as an equality, the usual cure, is not enough: with one row expected, the planner still chose a nested loop, and `cac.cve_id = ... JOIN watchlist_items ON prefix = left(cac.cpe_normalized, len)` over 5,000 CVEs also ran past 100 s.
+
+**Status: FIXED for CPE items — `watchlistsCPEMatchSQL` (`internal/alert/dsl/compiler.go`). The package branch of `watchlistExpr` still has the first form and its cost.**
+
+**Why It Matters:** Batch and activation give a rule statement up to 5,000 candidates and a dry run gives it none, so a rule with a list of a few hundred items hits its statement timeout. Realtime evaluation, with one candidate, shows nothing.
+
+**The Fix:** Write the shape so that a good plan does not depend on the estimate:
+- **Look items up with `key IN (SELECT ...)` where `key` reads the outer row,** here the CPE cut to a length. It stays a hashed SubPlan: the items are read once and each lookup is one probe. A join on the same equality is planned from the estimate.
+- **Correct the estimate where a set must be hashed: `(key IN (SELECT ...))::int = 1`.** PostgreSQL builds the set of matching CVEs only when it expects the set to fit in `work_mem` times `hash_mem_multiplier` (8 MB by default). It expects half of the rows to pass a bare `IN`, so about 1.3 million CPEs exceed that, and one row in 200 to pass a number compared with 1. With the limit halved, the bare form looked up every CVE, for twice the CPU time and 1.6 million buffer reads instead of 24,000.
+- **Read a small set used per row through `unnest(ARRAY(SELECT DISTINCT ...))`,** which is evaluated once per statement.
+- **End a per-row `EXISTS` with `OFFSET 0` when the statement has candidate IDs.** It leaves only the lookup per CVE. Without it the planner built the set from the whole CPE table for 5,000 candidates, at 30 times the CPU time. Leave it out when there are no candidate IDs: for the whole corpus the set is the cheaper plan (0.8 s against 1.6 s for one item).
+- **Skip the branch with an uncorrelated `EXISTS` when the list has no item of its type.** Otherwise a list of CVE items pays for the CPE table.
+
+Putting all item types in one `cves.cve_id IN (... UNION ALL ...)`, as DB-27 does for conditions, was measured and not used: a page of a saved search (`ORDER BY ... LIMIT`) with a list of 2,000 CVE items went from 13 ms to about 1 s of CPU time, because the set is built before the first row.
+
+A list of 200 items and 5,000 candidates takes about 0.2 s of CPU time in this form. `TestWatchlistCPE_WorkDoesNotGrowWithItems` counts the rows the plan handles, not time.
+
+**The Lesson:** An estimate for rows picked by tenant and list says nothing about their number. Measure such a condition with a large list and with a list that has no item of the type, for one candidate, for a full batch, for none, and for one page of a sorted search.
 
 ---
 
@@ -1035,6 +1062,7 @@ Use this checklist when reviewing store methods, migrations, or SQL queries.
 - [ ] **Cleanup delete re-check:** Does every `DELETE ... USING` a candidate CTE either lock the candidates in the CTE (`FOR UPDATE SKIP LOCKED`) or repeat the CTE's eligibility conditions on the outer `DELETE`, unless no statement can move a qualifying row back out of eligibility (DB-28)?
 - [ ] **One-statement upsert:** Is every insert-or-update of a row that another transaction can delete written as one `INSERT ... ON CONFLICT ... DO UPDATE`, never `ON CONFLICT DO NOTHING` followed by a separate `UPDATE` (DB-28)?
 - [ ] **Text is not a pattern:** Is user or feed text compared with `starts_with`, `^@` or `strpos`, or escaped before `LIKE`/`ILIKE` (DB-29)?
+- [ ] **List size the planner cannot see:** Was a condition over an org's list items measured with a large list, for one candidate, a full batch and none, and are the items looked up by hash whatever the planner expects (DB-30)?
 
 ---
 
@@ -3291,6 +3319,7 @@ These findings were predictive. Many proved accurate when implementation began; 
 | 2026-12-22 | Design of watchlist-scoped digests (`dev/plans/2026-12-22-teams-channels-and-digests-design.md`, section 4) | Database (DB-29) | Empirical — a CPE watchlist item with an escaped character never matched, and one with an underscore matched other products; both checked on PostgreSQL 18 |
 | 2026-12-22 | Feed completeness review | Feeds (FEED-28) | Empirical — against servers whose lists change, the NVD and MSRC adapters missed records and reported success; a GHSA or NVD body cut between two records moved the cursor past the missing ones |
 | 2026-12-22 | Red Hat change discovery | Feeds (FEED-29) | Empirical — Red Hat's `after` filter compares the publication date, so the adapter never saw a change to an older CVE |
+| 2026-12-22 | CPE watchlists with many items | Database (DB-30) | Empirical — a rule with 200 CPE items took 85 s of CPU time for 5,000 candidate CVEs, because the planner expected about one item; measured on 200,000 CVEs and 1,000,000 CPEs |
 
 ## A.3 Meta-Observations on the Review Process
 
@@ -3331,7 +3360,7 @@ All pitfalls by domain, with entry count and key themes. For detailed status per
 | Section | Entries | Key Themes |
 |---------|---------|------------|
 | §1 Feed Adapters | FEED-1 – FEED-29 | Streaming JSON (Token/More), ZIP temp-file bridging, timestamp parsing, null bytes, alias PK resolution, NVD rate limits/cursors, one-page-per-Fetch, response body drain, range dedupe and withdrawal semantics, upstream JSON kept on v1 `encoding/json`, non-finite scores dropped, one source ID per CVE, CSAF note `category`, cursors that never pass unread records, date filters that compare the publication date |
-| §2 Database & Query | DB-1 – DB-29 | EPSS two-statement pattern + advisory locks, FTS isolation, RLS dual-layer (org_id + SET LOCAL), transaction helper selection, IS DISTINCT FROM guards, CREATE INDEX CONCURRENTLY, soft-delete partial indexes, ANY() arrays, nullable zero-value, bounded btree keys over feed text, cleanup deletes and upserts safe against a concurrent writer, literal prefixes without LIKE |
+| §2 Database & Query | DB-1 – DB-30 | EPSS two-statement pattern + advisory locks, FTS isolation, RLS dual-layer (org_id + SET LOCAL), transaction helper selection, IS DISTINCT FROM guards, CREATE INDEX CONCURRENTLY, soft-delete partial indexes, ANY() arrays, nullable zero-value, bounded btree keys over feed text, cleanup deletes and upserts safe against a concurrent writer, literal prefixes without LIKE |
 | §3 Auth & Security | AUTH-1 – AUTH-38 | JWT WithValidMethods, argon2 semaphore (non-blocking), refresh JTI + theft detection, OAuth state/nonce, API keys (opaque + sha256), webhook HMAC + redirect SSRF, identity by provider_user_id, atomic token consumption, security code dedup, enumeration-safe error paths, in-memory state eviction/normalization, DBSC status codes and single-use challenges, registration bound by challenge and refresh cookie, no session end from unauthenticated refusals, 503 for server faults, earlier session ended on hand-over to another identity, org-configured identity provider URLs fetched only through the SSRF-safe client, credential-bearing request IDs replaced before adoption |
 | §4 API & HTTP | API-1 – API-17 | WithoutCancel for background goroutines, PATCH pointer types, RequestSize + Slowloris timeouts, keyset pagination composite cursor, pgx SimpleProtocol, unique constraint → 409, PATCH/POST validation parity, API contract consistency, admin dynamic resource discovery, commit-order polling cursor, fresh context for in-process dispatch, one decoder for a value validated and used in different places, validator and decoder agreeing on member names (security: API-15), `UnmarshalJSONFrom` for v2 strictness, `omitzero` + `nullable:"false"` |
 | §5 Notification & Alert | NOTIFY-1 – NOTIFY-27 | Activation scan (silent + async + paginated + zombie sweep), EPSS separate evaluator, dry-run isolation, rejected CVE filter, webhook delivery (3-phase + timeout + MaxConnsPerHost + body drain), fan-out (WaitGroup + per-channel continue), debounce, soft-delete channels, retry jitter, evaluator cursor re-scan window, digest re-scan window with sent-version list, digest total count beyond the row limit, digest claim held for the whole run, alert debounce index over open batches only, per-event state read in the writing transaction, fan-out obligation recorded on the event and claimed with its deliveries |

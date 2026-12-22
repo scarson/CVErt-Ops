@@ -174,7 +174,7 @@ onMounted(fetchDeliveries)
       </div>
       <div class="flex items-center gap-2">
         <Select :model-value="statusFilter" @update:model-value="(val) => onStatusChange(val as DeliveryStatus | 'all')">
-          <SelectTrigger class="w-32">
+          <SelectTrigger class="w-32" aria-label="Status">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -246,6 +246,7 @@ onMounted(fetchDeliveries)
                 variant="ghost"
                 size="sm"
                 :disabled="retrying === d.id"
+                :aria-label="`Retry ${d.kind} delivery created ${formatDate(d.created_at)}`"
                 @click="retryDelivery(d.id)"
               >
                 <Loader2

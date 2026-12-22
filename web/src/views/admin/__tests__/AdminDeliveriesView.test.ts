@@ -234,6 +234,28 @@ describe('AdminDeliveriesView', () => {
     expect(view.find('[role="alert"]').exists()).toBe(false)
   })
 
+  it('names the status filter, and each retry button by its delivery', async () => {
+    respondTo(LIST, () =>
+      json({
+        items: [
+          makeDelivery({ created_at: '2026-01-01T09:30:00Z' }),
+          makeDelivery({ id: 'd-2', kind: 'digest', created_at: '2026-02-03T10:00:00Z' }),
+        ],
+      }),
+    )
+    const view = await mountView()
+
+    expect(view.get('[role="combobox"]').attributes('aria-label')).toBe('Status')
+    const rows = view.findAll('tbody tr')
+    const names = rows.map((row) => row.get('button').attributes('aria-label'))
+    // The visible kind and creation time of the row.
+    const cells = rows.map((row) => row.findAll('td').map((td) => td.text()))
+    expect(names).toEqual([
+      `Retry alert delivery created ${cells[0]![4]}`,
+      `Retry digest delivery created ${cells[1]![4]}`,
+    ])
+  })
+
   it('retries one failed delivery and reloads the list', async () => {
     respondTo(LIST, () => json({ items: [makeDelivery(), makeDelivery({ id: 'd-2', status: 'succeeded' })] }))
     respondTo('POST /admin/deliveries/d-1/retry', () => json({ status: 'retried', delivery_id: 'd-1', rows_affected: 1 }))

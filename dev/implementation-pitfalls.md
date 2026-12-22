@@ -3237,7 +3237,7 @@ Every consumer hit is a call site that needs updating. Infrastructure without co
 
 **Why Tests Missed It:** Hash tests compared single fields, and evaluator tests merged one source once. None took one CVE through the sequence of updates its sources really send.
 
-**The Fix:** Reduce each hash input to what is material about it (`ComputeMaterialHash`): status to retracted or active through `check.IsRetracted`, severity to lower case, a CVSS vector without its Not Defined (`:X`) metrics, which NVD writes and advisories leave out. Keep the source's text in the column. A field that a rule can read but that is not material belongs in `match_inputs_hash`, or a rule that starts to match is not evaluated.
+**The Fix:** Reduce each hash input to what is material about it (`ComputeMaterialHash`): status to retracted or active through `check.IsRetracted`, severity to lower case, a CVSS vector without its Not Defined (`:X`) metrics, which NVD writes and advisories leave out. Keep the source's text in the column. A field that a rule can read but that is not material belongs in `match_inputs_hash`, or a rule that starts to match is not evaluated. So does what a reduced input leaves out and a rule reads, such as the spelling of a package name that `material_hash` takes folded. `TestEveryRuleField_StoredChangeIsEvaluated` changes each rule field and fails for one without a case.
 
 **The Lesson:** For every hash input, ask which of its values mean the same thing, and test the whole life of a record in several arrival orders.
 

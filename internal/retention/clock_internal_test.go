@@ -28,7 +28,7 @@ func TestRunner_HostClockAhead(t *testing.T) {
 		WatchlistItemsDays: 30, AlertEventsDays: 365, NotifDelivDays: 90, AuditLogDays: 365,
 	}, slog.New(slog.DiscardHandler))
 	runner.now = func() time.Time { return time.Now().AddDate(3, 0, 0) }
-	if err := runner.Run(ctx); err != nil {
+	if _, err := runner.Run(ctx, Progress{}); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	var left []string

@@ -628,9 +628,15 @@ func searchReindexHandler(st *store.Store, slice time.Duration) worker.Handler {
 	}
 }
 
-// retentionHandler returns a worker.Handler that runs the retention cleanup runner.
+// retentionHandler returns a worker.Handler that runs the retention cleanup runner. The job
+// payload holds where the run starts. A run that did not get through every table within the
+// max runtime has the job run again after retention.RunPause.
 func retentionHandler(st *store.Store, cfg *config.Config) worker.Handler {
-	return func(ctx context.Context, _ json.RawMessage) error {
+	return func(ctx context.Context, payload json.RawMessage) error {
+		var progress retention.Progress
+		if err := json.Unmarshal(payload, &progress); err != nil {
+			return fmt.Errorf("unmarshal retention payload: %w", err)
+		}
 		r := retention.NewRunner(st, retention.Config{
 			Enabled:            cfg.RetentionCleanupEnabled,
 			BatchSize:          cfg.RetentionCleanupBatchSize,
@@ -645,7 +651,15 @@ func retentionHandler(st *store.Store, cfg *config.Config) worker.Handler {
 			NotifDelivDays:     cfg.RetentionNotifDeliveriesDays,
 			AuditLogDays:       cfg.RetentionAuditLogDays,
 		}, slog.Default())
-		return r.Run(ctx)
+		next, err := r.Run(ctx, progress)
+		if err != nil || next.First == "" {
+			return err
+		}
+		nextPayload, err := json.Marshal(next)
+		if err != nil {
+			return fmt.Errorf("marshal retention progress: %w", err)
+		}
+		return worker.ContinueAfter(retention.RunPause, nextPayload)
 	}
 }
 

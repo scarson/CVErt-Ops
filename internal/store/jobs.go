@@ -87,16 +87,17 @@ func (s *Store) FailJob(ctx context.Context, job *Job, errMsg string) error {
 	return jobOutcomeError("fail", job, n, err)
 }
 
-// ContinueJob returns a claimed job to 'pending', to run again from payload with all its
-// attempts. The job keeps its ID and its lock key. It returns ErrJobNotOwned, and writes
-// nothing, when the claim no longer holds the job.
-func (s *Store) ContinueJob(ctx context.Context, job *Job, payload json.RawMessage) error {
+// ContinueJob returns a claimed job to 'pending', to run again from payload, with all its
+// attempts, once delay has passed. The job keeps its ID and its lock key. It returns
+// ErrJobNotOwned, and writes nothing, when the claim no longer holds the job.
+func (s *Store) ContinueJob(ctx context.Context, job *Job, payload json.RawMessage, delay time.Duration) error {
 	n, err := s.q.ContinueJob(ctx, generated.ContinueJobParams{
-		ID:       job.ID,
-		LockedBy: dbutil.NullString(job.LockedBy),
-		Attempts: job.Attempts,
-		LockedAt: sql.NullTime{Time: job.LockedAt, Valid: true},
-		Payload:  payload,
+		ID:           job.ID,
+		LockedBy:     dbutil.NullString(job.LockedBy),
+		Attempts:     job.Attempts,
+		LockedAt:     sql.NullTime{Time: job.LockedAt, Valid: true},
+		Payload:      payload,
+		DelaySeconds: int64(delay.Seconds()),
 	})
 	return jobOutcomeError("continue", job, n, err)
 }

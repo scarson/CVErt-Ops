@@ -1970,7 +1970,7 @@ The worker pool processes jobs from a **Postgres-backed job queue** using `SELEC
 - priority support (jobs have a `priority` column; workers poll highest priority first)
 - concurrency control via optional `lock_key` + partial unique index (e.g., `lock_key='feed:nvd'`) to enforce max-1-concurrent jobs per key
 
-**Continuation:** a handler whose work takes longer than one job may run returns `worker.ContinueWith(payload)`. The same row goes back to `pending` with that payload and all its attempts, so it keeps its ID and its `lock_key`; a run that fails or is cut off is repeated from the payload it was given. `system_reindex` uses it.
+**Continuation:** a handler whose work takes longer than one job may run returns `worker.ContinueWith(payload)`. The same row goes back to `pending` with that payload and all its attempts, so it keeps its ID and its `lock_key`; a run that fails or is cut off is repeated from the payload it was given. `system_reindex` uses it. `worker.ContinueAfter(delay, payload)` does the same with a pause before the next run; `retention_cleanup` uses it (§21.3).
 
 **Queues as built:** `feed_ingest`, `epss_ingest`, `alert_activation`, `alert_batch`, `alert_epss`, `alert_zombie_sweep`, `retention_cleanup`, `system_reindex`. Notification and digest delivery do not use `job_queue`; they poll `notification_deliveries` (§11.1).
 
@@ -2466,7 +2466,7 @@ Retention defaults should be generous enough to be useful out-of-the-box but bou
 | `audit_log` | 365 days (`RETENTION_AUDIT_LOG_DAYS`) | `retention_audit_log_days` | |
 | `password_reset_tokens`, `email_verification_tokens` | 24 hours after expiry | — | Used and unused alike. The margin keeps the rows that the hourly limit on token requests counts. |
 | `org_invitations` | 30 days after acceptance or, never accepted, after expiry | — | Across all orgs. |
-| `system_jobs_log` | Indefinite | — | One row per completed retention run (§21.3). |
+| `system_jobs_log` | Indefinite | — | One row per completed retention cleanup (§21.3). |
 | `watchlist_items` (removed items) | 30 days after removal (`RETENTION_WATCHLIST_ITEMS_DAYS`), minimum 7 | — | Removing an item, replacing a watchlist's items, or deleting the watchlist soft-deletes rows; the cleanup job hard-deletes rows whose `deleted_at` is older than the window. Live items are never purged. The batch and EPSS alert evaluators read CVE items removed since their cursor to resolve those CVEs' events, and the EPSS evaluator can hold its cursor for three daily runs (§10.3, cursor advancement), so a configured window of 1 to 6 days is raised to 7. |
 
 A negative per-org override, or one longer than 100 years, keeps that table's rows forever; an override of 0 is ignored with a warning, and the instance's window applies. The planned per-tier ranges (for example "Enterprise: 30–365 days") are not enforced, and every tier has the same defaults.
@@ -2484,10 +2484,11 @@ A negative per-org override, or one longer than 100 years, keeps that table's ro
 - **SaaS vs self-host:** SaaS needs predictable runtime; self-host may disable cleanup entirely.
 
 **Implementation (required pattern):**
-- A scheduled **retention cleanup job** runs on the `retention_cleanup` queue (section 18.1) with `lock_key='cleanup:retention'` to prevent concurrent runs and `max_attempts` 1. Every process with a delivery worker checks at start and then hourly, and enqueues the job when no run has completed in the last 24 hours, so runs are 24 to 25 hours apart, restarts do not put them off, and a run that failed is tried again at the next check. The time of day cannot be set.
-- A completed run is a `system_jobs_log` row (`job_type='retention_cleanup'`, `status='success'`, `ended_at`), because the cleanup deletes finished rows from `job_queue`. A row with a later `ended_at` than the current time, written while the database server's clock was ahead, is ignored. A run that logged an error for one table, or reached its max runtime, still counts as completed. Processes serialize the check and the enqueue on an advisory lock, so several replicas enqueue one job.
+- A scheduled **retention cleanup job** runs on the `retention_cleanup` queue (section 18.1) with `lock_key='cleanup:retention'` to prevent concurrent runs and `max_attempts` 1. Every process with a delivery worker checks at start and then hourly, and enqueues the job when no cleanup has completed in the last 24 hours, so cleanups are 24 to 25 hours apart, restarts do not put them off, and a run that failed is tried again at the next check. The time of day cannot be set.
+- A completed cleanup is a `system_jobs_log` row (`job_type='retention_cleanup'`, `status='success'`, `ended_at`), because the cleanup deletes finished rows from `job_queue`. A row with a later `ended_at` than the current time, written while the database server's clock was ahead, is ignored. A cleanup that logged an error for one table still counts as completed; a run that reached its max runtime does not. Processes serialize the check and the enqueue on an advisory lock, so several replicas enqueue one job.
 - Windows are counted back from the database server's clock, so a host with a wrong clock deletes nothing too young.
 - The job processes one table at a time, deleting in bounded batches (`RETENTION_CLEANUP_BATCH_SIZE`, default **10,000** rows), and stops after `RETENTION_MAX_RUNTIME_SECONDS` (default 300; 1 to 540, because a job may run for 10 minutes).
+- A run stopped by its max runtime continues in the same job an hour later (§18.1, `ContinueAfter`), so the job keeps its lock key and no second cleanup can start. The next run starts with the table after the one that was cut off and comes back to that one last, so a large backlog in one table does not keep the others waiting. The hour leaves the database without cleanup load for most of the time. The cleanup is completed by the first run that gets through every table.
 
 Example (repeat until 0 rows deleted):
 ```sql
@@ -2611,7 +2612,7 @@ See section 3.3. `feed_sync_state` also holds the alert evaluator cursors (`aler
 `system_settings` holds instance-wide settings, including the encryption key sentinel that `cvert-ops doctor` checks. `security_events` is the security event log (§15), global and read by site admins.
 
 ### `system_jobs_log`
-Append-only log of completed runs of internal system jobs. The retention cleanup writes one row per completed run, about one a day, and reads the latest to decide when the next is due (§21.3). The cleanup never deletes from it.
+Append-only log of completed runs of internal system jobs. The retention cleanup writes one row per completed cleanup, about one a day, and reads the latest to decide when the next is due (§21.3). The cleanup never deletes from it.
 
 - **PK:** `id uuid`
 - Columns: `job_type text not null`, `started_at timestamptz not null`, `ended_at timestamptz null`, `status text not null`, `details jsonb null`, `error_summary text null`

@@ -247,7 +247,7 @@ func TestJobOutcome_LostOwnership(t *testing.T) {
 			return db.FailJob(ctx, job, "late failure")
 		},
 		"continue": func(ctx context.Context, db *testutil.TestDB, job *store.Job) error {
-			return db.ContinueJob(ctx, job, json.RawMessage(`{"late":true}`))
+			return db.ContinueJob(ctx, job, json.RawMessage(`{"late":true}`), 0)
 		},
 	}
 	// Each case moves a claimed job on from the first claim, made by worker-1.
@@ -270,7 +270,7 @@ func TestJobOutcome_LostOwnership(t *testing.T) {
 			if err != nil || job == nil {
 				t.Fatalf("second claim = %+v, %v; want a job", job, err)
 			}
-			if err := db.ContinueJob(t.Context(), job, json.RawMessage(`{}`)); err != nil {
+			if err := db.ContinueJob(t.Context(), job, json.RawMessage(`{}`), 0); err != nil {
 				t.Fatalf("ContinueJob by the owner: %v", err)
 			}
 			if job, err = db.ClaimJob(t.Context(), "owned", "worker-1"); err != nil || job == nil {
@@ -337,7 +337,7 @@ func TestContinueJob(t *testing.T) {
 	if err != nil || job == nil {
 		t.Fatalf("ClaimJob = %+v, %v; want a job", job, err)
 	}
-	if err := db.ContinueJob(ctx, job, json.RawMessage(`{"after":"x"}`)); err != nil {
+	if err := db.ContinueJob(ctx, job, json.RawMessage(`{"after":"x"}`), 0); err != nil {
 		t.Fatalf("ContinueJob: %v", err)
 	}
 	second, err := db.EnqueueJob(ctx, "continued", 0, json.RawMessage(`{}`), &lockKey, 2, nil)
@@ -356,6 +356,37 @@ func TestContinueJob(t *testing.T) {
 	}
 	if err := json.Unmarshal(next.Payload, &payload); err != nil || payload.After != "x" {
 		t.Errorf("payload = %s (%v), want the continuation's", next.Payload, err)
+	}
+}
+
+// TestContinueJob_Delay requires a continued job to wait for its delay, and to keep other
+// jobs with its lock key out while it does.
+func TestContinueJob_Delay(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := t.Context()
+	lockKey := "delayed"
+	if _, err := db.EnqueueJob(ctx, "delayed", 0, json.RawMessage(`{}`), &lockKey, 1, nil); err != nil {
+		t.Fatalf("EnqueueJob: %v", err)
+	}
+	job, err := db.ClaimJob(ctx, "delayed", "worker-1")
+	if err != nil || job == nil {
+		t.Fatalf("ClaimJob = %+v, %v; want a job", job, err)
+	}
+	if err := db.ContinueJob(ctx, job, json.RawMessage(`{}`), time.Hour); err != nil {
+		t.Fatalf("ContinueJob: %v", err)
+	}
+	if early, err := db.ClaimJob(ctx, "delayed", "worker-2"); err != nil || early != nil {
+		t.Errorf("claim before the delay has passed = %+v, %v; want no job", early, err)
+	}
+	if second, err := db.EnqueueJob(ctx, "delayed", 0, json.RawMessage(`{}`), &lockKey, 1, nil); err != nil || second != uuid.Nil {
+		t.Errorf("enqueue during the delay = %s, %v; want no job", second, err)
+	}
+	if _, err := db.Pool().Exec(ctx, "UPDATE job_queue SET run_after = run_after - interval '1 hour'"); err != nil {
+		t.Fatalf("let the delay pass: %v", err)
+	}
+	if next, err := db.ClaimJob(ctx, "delayed", "worker-2"); err != nil || next == nil {
+		t.Errorf("claim after the delay = %+v, %v; want the job", next, err)
 	}
 }
 

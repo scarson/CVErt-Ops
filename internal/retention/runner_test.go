@@ -220,7 +220,7 @@ func TestRunner_AllTables(t *testing.T) {
 	cfg.AlertEventsDays = 90 // match other tables so 100-day-old data gets cleaned
 	cfg.AuditLogDays = 90    // match other tables so 100-day-old data gets cleaned
 	runner, _ := newTestRunner(t, db, cfg)
-	if err := runner.Run(ctx); err != nil {
+	if err := runOnce(ctx, runner); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
@@ -319,14 +319,16 @@ func TestRunner_MaxRuntime(t *testing.T) {
 	cfg.MaxRuntimeSeconds = 0 // the deadline is the run's start, reached before any table is cleaned
 	cfg.BatchSize = 5
 
-	runner, logs := newTestRunner(t, db, cfg, "retention max runtime reached, stopping")
-	if err := runner.Run(ctx); err != nil {
+	runner, logs := newTestRunner(t, db, cfg)
+	next, err := runner.Run(ctx, retention.Progress{First: "job_queue"})
+	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	// Every global table sees the expired deadline before its first batch, so each
-	// stops on it, once, in the runner's order.
-	if stopped := loggedTables(t, logs, "WARN", "retention max runtime reached, stopping"); !slices.Equal(stopped, globalTables) {
-		t.Errorf("max-runtime warnings for tables %v, want %v", stopped, globalTables)
+	if next.First != "job_queue" {
+		t.Errorf("next run starts with %q, want job_queue", next.First)
+	}
+	if got := loggedTables(t, logs, "INFO", "retention cleanup goes on in another run"); len(got) != 1 {
+		t.Errorf("logged %d times that the cleanup goes on, want once", len(got))
 	}
 
 	// The deadline is reached before the first batch of any table, so nothing is deleted.
@@ -338,6 +340,13 @@ func TestRunner_MaxRuntime(t *testing.T) {
 	}
 	if remaining != 50 {
 		t.Errorf("rows remaining with the deadline at the run's start = %d, want 50", remaining)
+	}
+	due, err := db.EnqueueJobIfDue(ctx, retention.JobQueue, retention.JobLockKey, retention.JobInterval)
+	if err != nil {
+		t.Fatalf("EnqueueJobIfDue: %v", err)
+	}
+	if !due {
+		t.Error("a run stopped at its max runtime counts as a completed cleanup")
 	}
 }
 
@@ -360,7 +369,7 @@ func TestRunner_Disabled(t *testing.T) {
 	cfg.Enabled = false
 
 	runner, _ := newTestRunner(t, db, cfg)
-	if err := runner.Run(ctx); err != nil {
+	if err := runOnce(ctx, runner); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
@@ -435,7 +444,7 @@ func TestRunner_PerOrgGroup(t *testing.T) {
 	cfg.AlertEventsDays = 90 // free default
 
 	runner, _ := newTestRunner(t, db, cfg)
-	if err := runner.Run(ctx); err != nil {
+	if err := runOnce(ctx, runner); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
@@ -507,7 +516,7 @@ func TestRunner_AuditLogRetention(t *testing.T) {
 	cfg.AuditLogDays = 90
 
 	runner, _ := newTestRunner(t, db, cfg)
-	if err := runner.Run(ctx); err != nil {
+	if err := runOnce(ctx, runner); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
@@ -559,7 +568,7 @@ func TestRunner_AuditLogBatchSize(t *testing.T) {
 	cfg.BatchSize = 5 // should loop: 5 + 5 + 5
 
 	runner, _ := newTestRunner(t, db, cfg)
-	if err := runner.Run(ctx); err != nil {
+	if err := runOnce(ctx, runner); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
@@ -613,7 +622,7 @@ func TestRunner_UnlimitedRetentionSkipsOrg(t *testing.T) {
 	cfg.AlertEventsDays = 90 // default would delete 500-day-old data
 
 	runner, _ := newTestRunner(t, db, cfg)
-	if err := runner.Run(ctx); err != nil {
+	if err := runOnce(ctx, runner); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
@@ -681,7 +690,7 @@ func TestRunner_ExpiredTokensAndInvitations(t *testing.T) {
 	cfg := defaultConfig()
 	cfg.BatchSize = 1
 	runner, _ := newTestRunner(t, db, cfg)
-	if err := runner.Run(ctx); err != nil {
+	if err := runOnce(ctx, runner); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
@@ -736,13 +745,13 @@ func TestRunner_RecordsCompletedRun(t *testing.T) {
 	disabled := defaultConfig()
 	disabled.Enabled = false
 	runner, _ := newTestRunner(t, db, disabled)
-	if err := runner.Run(ctx); err != nil {
+	if err := runOnce(ctx, runner); err != nil {
 		t.Fatalf("Run disabled: %v", err)
 	}
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
 	runner, _ = newTestRunner(t, db, defaultConfig())
-	if err := runner.Run(cancelled); err == nil {
+	if _, err := runner.Run(cancelled, retention.Progress{}); err == nil {
 		t.Fatal("Run with a cancelled context returned nil")
 	}
 	if !due() {
@@ -750,7 +759,7 @@ func TestRunner_RecordsCompletedRun(t *testing.T) {
 	}
 
 	runner, _ = newTestRunner(t, db, defaultConfig())
-	if err := runner.Run(ctx); err != nil {
+	if err := runOnce(ctx, runner); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	if due() {
@@ -762,7 +771,7 @@ func TestRunner_RecordsCompletedRun(t *testing.T) {
 		t.Fatalf("age run record: %v", err)
 	}
 	runner, _ = newTestRunner(t, db, defaultConfig())
-	if err := runner.Run(ctx); err != nil {
+	if err := runOnce(ctx, runner); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	if !rowExists(t, ctx, db, "SELECT count(*) = 2 FROM system_jobs_log WHERE job_type = $1", retention.JobQueue) {
@@ -875,7 +884,7 @@ func TestRunner_KeepForeverWindow(t *testing.T) {
 		w.set(&kept, -1)
 	}
 	runner, _ := newTestRunner(t, db, kept)
-	if err := runner.Run(ctx); err != nil {
+	if err := runOnce(ctx, runner); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	for _, w := range configuredWindows {
@@ -885,7 +894,7 @@ func TestRunner_KeepForeverWindow(t *testing.T) {
 	}
 
 	runner, _ = newTestRunner(t, db, defaultConfig())
-	if err := runner.Run(ctx); err != nil {
+	if err := runOnce(ctx, runner); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	for _, w := range configuredWindows {
@@ -922,7 +931,7 @@ func TestRunner_VeryLongWindowKeepsRows(t *testing.T) {
 				t, db, overridden.ID, time.Now().Add(-time.Hour))
 
 			runner, _ := newTestRunner(t, db, cfg)
-			if err := runner.Run(ctx); err != nil {
+			if err := runOnce(ctx, runner); err != nil {
 				t.Fatalf("Run: %v", err)
 			}
 			for _, w := range configuredWindows {
@@ -963,7 +972,7 @@ func TestRunner_ZeroOverrideUsesInstanceWindow(t *testing.T) {
 	}
 
 	runner, _ := newTestRunner(t, db, defaultConfig(), "retention override of 0 days ignored, using the instance's window")
-	if err := runner.Run(ctx); err != nil {
+	if err := runOnce(ctx, runner); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	if !rowExists(t, ctx, db, "SELECT count(*) = 1 AND min(created_at) > now() - interval '2 days' FROM audit_log WHERE org_id = $1", org.ID) {
@@ -1003,7 +1012,7 @@ func TestRunner_AICleanup(t *testing.T) {
 	}
 
 	runner, _ := newTestRunner(t, db, defaultConfig())
-	if err := runner.Run(ctx); err != nil {
+	if err := runOnce(ctx, runner); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
@@ -1043,7 +1052,7 @@ func TestRunner_BatchLoop(t *testing.T) {
 	cfg.BatchSize = 10 // should loop: 10 + 10 + 5
 
 	runner, _ := newTestRunner(t, db, cfg)
-	if err := runner.Run(ctx); err != nil {
+	if err := runOnce(ctx, runner); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
@@ -1090,7 +1099,7 @@ func TestRunner_ErrorIsolation(t *testing.T) {
 
 	cfg := defaultConfig()
 	runner, logs := newTestRunner(t, db, cfg, "retention cleanup error")
-	if err := runner.Run(ctx); err != nil {
+	if err := runOnce(ctx, runner); err != nil {
 		t.Fatalf("Run returned error: %v (should be nil even with per-table errors)", err)
 	}
 	if got := loggedTables(t, logs, "ERROR", "retention cleanup error"); !slices.Equal(got, []string{"cve_raw_payloads"}) {
@@ -1156,7 +1165,7 @@ func TestRunner_WatchlistItems(t *testing.T) {
 	cfg := defaultConfig()
 	cfg.WatchlistItemsDays = 30
 	runner, _ := newTestRunner(t, db, cfg)
-	if err := runner.Run(ctx); err != nil {
+	if err := runOnce(ctx, runner); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
@@ -1194,7 +1203,7 @@ func TestRunner_WatchlistItemsMinimumWindow(t *testing.T) {
 	cfg.WatchlistItemsDays = 1
 	const minimumWarning = "watchlist item retention window below minimum, using minimum"
 	runner, logs := newTestRunner(t, db, cfg, minimumWarning)
-	if err := runner.Run(ctx); err != nil {
+	if err := runOnce(ctx, runner); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	if records := logs.JSONRecords(t, "msg", minimumWarning); len(records) != 1 || records[0]["level"] != "WARN" ||
@@ -1243,7 +1252,7 @@ func TestRunner_KeepsUnsentDeliveries(t *testing.T) {
 	}
 
 	runner, _ := newTestRunner(t, db, defaultConfig())
-	if err := runner.Run(ctx); err != nil {
+	if err := runOnce(ctx, runner); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
@@ -1323,7 +1332,7 @@ func TestRunner_BrowserSessionsAndChallenges(t *testing.T) {
 	unexpiredChallenge := insertChallenge(t, ctx, db, live, now.Add(10*time.Minute))
 
 	runner, _ := newTestRunner(t, db, defaultConfig())
-	if err := runner.Run(ctx); err != nil {
+	if err := runOnce(ctx, runner); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 

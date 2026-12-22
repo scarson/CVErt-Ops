@@ -106,31 +106,33 @@ SET
     payload    = $1,
     attempts   = 0,
     last_error = NULL,
-    run_after  = now(),
+    run_after  = now() + ($2::bigint * interval '1 second'),
     locked_by  = NULL,
     locked_at  = NULL
-WHERE id = $2
+WHERE id = $3
   AND status = 'running'
-  AND locked_by = $3
-  AND attempts = $4
-  AND locked_at = $5
+  AND locked_by = $4
+  AND attempts = $5
+  AND locked_at = $6
 `
 
 type ContinueJobParams struct {
-	Payload  json.RawMessage
-	ID       uuid.UUID
-	LockedBy sql.NullString
-	Attempts int32
-	LockedAt sql.NullTime
+	Payload      json.RawMessage
+	DelaySeconds int64
+	ID           uuid.UUID
+	LockedBy     sql.NullString
+	Attempts     int32
+	LockedAt     sql.NullTime
 }
 
 // Returns the job to 'pending' with the payload its next run starts from and with all its
-// attempts. The row keeps its lock key throughout, so no second job can be enqueued
-// between two runs.
+// attempts, to run again once the delay has passed. The row keeps its lock key throughout,
+// so no second job can be enqueued between two runs.
 // Affects no row unless the caller's claim still holds the job (see CompleteJob).
 func (q *Queries) ContinueJob(ctx context.Context, arg ContinueJobParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, continueJob,
 		arg.Payload,
+		arg.DelaySeconds,
 		arg.ID,
 		arg.LockedBy,
 		arg.Attempts,

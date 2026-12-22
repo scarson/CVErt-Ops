@@ -229,7 +229,7 @@ func newServerWithoutEncryptionKey(t *testing.T, db *testutil.TestDB) *httptest.
 }
 
 // TestChannelTest_Webhook_UnusableSecret checks that the test endpoint refuses a
-// webhook channel, in either format, with no secret or one the keys cannot decrypt:
+// webhook channel, in every format, with no secret or one the keys cannot decrypt:
 // it answers 409 with the reason and sends nothing.
 func TestChannelTest_Webhook_UnusableSecret(t *testing.T) {
 	t.Parallel()
@@ -246,7 +246,7 @@ func TestChannelTest_Webhook_UnusableSecret(t *testing.T) {
 		}
 		return enc
 	}
-	for _, format := range []string{notify.WebhookFormatJSON, notify.WebhookFormatSlack} {
+	for _, format := range []string{notify.WebhookFormatJSON, notify.WebhookFormatSlack, notify.WebhookFormatTeams} {
 		for _, tc := range []struct {
 			name      string
 			secretEnc func(uuid.UUID) []byte
@@ -355,7 +355,7 @@ func testChannelOK(t *testing.T, ctx context.Context, ts *httptest.Server, token
 }
 
 // TestChannelTest_Webhook_SignedWithSecretFromCreation checks that the request the
-// channel test endpoint sends, in either format, is signed with the secret the
+// channel test endpoint sends, in every format, is signed with the secret the
 // create response returned.
 func TestChannelTest_Webhook_SignedWithSecretFromCreation(t *testing.T) {
 	t.Parallel()
@@ -365,7 +365,7 @@ func TestChannelTest_Webhook_SignedWithSecretFromCreation(t *testing.T) {
 	ts := newPrivateDestServer(t, db, "127.0.0.1", "127.0.0.0/8", receiverPort(t, receiver))
 	orgID, token := signInAdmin(t, ctx, ts)
 
-	for _, format := range []string{notify.WebhookFormatJSON, notify.WebhookFormatSlack} {
+	for _, format := range []string{notify.WebhookFormatJSON, notify.WebhookFormatSlack, notify.WebhookFormatTeams} {
 		t.Run(format, func(t *testing.T) {
 			body := `{"name":"signed-` + format + `","type":"webhook","config":{"url":"` + receiver.URL + `/hook","format":"` + format + `"}}`
 			createResp := doCreateChannel(t, ctx, ts, token, orgID, body)
@@ -389,7 +389,7 @@ func TestChannelTest_Webhook_SignedWithSecretFromCreation(t *testing.T) {
 }
 
 // TestChannelTest_Webhook_SignedWithBothSecretsAfterRotation checks that after a
-// secret rotation the channel test endpoint, in either format, signs with the new
+// secret rotation the channel test endpoint, in every format, signs with the new
 // primary secret and, in the secondary header, with the former one.
 func TestChannelTest_Webhook_SignedWithBothSecretsAfterRotation(t *testing.T) {
 	t.Parallel()
@@ -399,7 +399,7 @@ func TestChannelTest_Webhook_SignedWithBothSecretsAfterRotation(t *testing.T) {
 	ts := newPrivateDestServer(t, db, "127.0.0.1", "127.0.0.0/8", receiverPort(t, receiver))
 	orgID, token := signInAdmin(t, ctx, ts)
 
-	for _, format := range []string{notify.WebhookFormatJSON, notify.WebhookFormatSlack} {
+	for _, format := range []string{notify.WebhookFormatJSON, notify.WebhookFormatSlack, notify.WebhookFormatTeams} {
 		t.Run(format, func(t *testing.T) {
 			body := `{"name":"rotated-` + format + `","type":"webhook","config":{"url":"` + receiver.URL + `/hook","format":"` + format + `"}}`
 			createResp := doCreateChannel(t, ctx, ts, token, orgID, body)
@@ -438,7 +438,7 @@ func TestChannelTest_Webhook_SignedWithBothSecretsAfterRotation(t *testing.T) {
 }
 
 // TestChannelTest_Webhook_SecretUnderPreviousKey checks that the channel test
-// endpoint, in either format, decrypts a secret encrypted under
+// endpoint, in every format, decrypts a secret encrypted under
 // SSO_ENCRYPTION_KEY_PREVIOUS when the server has that key set, and signs with it.
 func TestChannelTest_Webhook_SecretUnderPreviousKey(t *testing.T) {
 	t.Parallel()
@@ -449,7 +449,7 @@ func TestChannelTest_Webhook_SecretUnderPreviousKey(t *testing.T) {
 	ts := newPrivateDestServerWithPreviousKey(t, db, "127.0.0.1", "127.0.0.0/8", receiverPort(t, receiver), hex.EncodeToString(previous[:]))
 	orgID, token := signInAdmin(t, ctx, ts)
 
-	for _, format := range []string{notify.WebhookFormatJSON, notify.WebhookFormatSlack} {
+	for _, format := range []string{notify.WebhookFormatJSON, notify.WebhookFormatSlack, notify.WebhookFormatTeams} {
 		t.Run(format, func(t *testing.T) {
 			id := uuid.New()
 			secret, secretEnc, err := notify.NewSigningSecret(previous, id)

@@ -48,9 +48,10 @@ const number = computed({
   set: (value: string | number) => (text.value = String(value)),
 })
 
-// The picker cannot hold an offset or a fraction of a second, so a stored date with one is
-// edited as text, until it is cleared. It does not change under the caret while it is typed.
-const UTC_SECONDS = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})Z$/
+// The picker cannot hold an offset, a fraction of a second or the year 0, so a stored date with
+// one of them is edited as text, until it is cleared. It does not change under the caret while
+// it is typed.
+const UTC_SECONDS = /^((?!0000)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})Z$/
 const usesPicker = ref(text.value === '' || UTC_SECONDS.test(text.value))
 
 watch(text, async (value) => {

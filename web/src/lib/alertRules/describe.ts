@@ -6,6 +6,11 @@ import { FIELD_LABELS, findField, operatorLabel } from './labels'
 
 const UTC_SECONDS = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})Z$/
 
+// Whether an item of a list can be told from its neighbours when commas join them.
+function isPlainItem(item: unknown): boolean {
+  return typeof item === 'string' && item !== '' && item === item.trim() && !/[,\r\n]/.test(item)
+}
+
 export function describeCondition(condition: unknown): string {
   const json = JSON.stringify(condition)
   if (typeof condition !== 'object' || condition === null) return json
@@ -30,11 +35,11 @@ export function describeCondition(condition: unknown): string {
       case 'ecosystem':
         return typeof value === 'string' ? value : undefined
       case 'text':
-        return typeof value === 'string' ? `"${value}"` : undefined
+        return typeof value === 'string' && !/[\r\n]/.test(value) ? `"${value}"` : undefined
       case 'choices':
       case 'ecosystems':
       case 'lines':
-        return Array.isArray(value) && value.length > 0 && value.every((v) => typeof v === 'string')
+        return Array.isArray(value) && value.length > 0 && value.every(isPlainItem)
           ? value.join(', ')
           : undefined
       default:

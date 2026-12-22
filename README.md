@@ -62,7 +62,7 @@ Rules compile to an internal bytecode representation and evaluate across three p
 
 Alert events fan out to configurable notification channels:
 
-- **Webhook** — Outbound HTTP POST with HMAC signing, SSRF protection, and automatic retry
+- **Webhook** — Outbound HTTP POST with HMAC signing, SSRF protection, and automatic retry. The channel's `format` sets the body: CVErt Ops JSON (`json`), Slack messages (`slack`) or Microsoft Teams cards (`teams`; setup in [docs/microsoft-teams.md](docs/microsoft-teams.md))
 - **Email** — SMTP delivery with templated messages
 - **Digest** — Scheduled summary reports with severity threshold filtering
 
@@ -70,7 +70,7 @@ Delivery is transactionally safe — the worker claims a job, commits the transa
 
 ### Scheduled Reports
 
-Configure recurring digest reports scoped to an org. Reports query for CVEs matching a severity threshold over a time window and deliver results to bound notification channels. Timezone-aware scheduling ensures reports arrive when expected.
+Configure daily or weekly digest reports scoped to an org. Each digest lists the new and changed CVEs since the report's last run that match its severity threshold, and goes to the bound notification channels. Timezone-aware scheduling ensures reports arrive when expected.
 
 ### AI-Powered Features
 

@@ -2,11 +2,17 @@
 -- ABOUTME: Runner ops (claim, advance) use bypass-RLS. API ops use org-scoped tx.
 
 -- name: CreateScheduledReport :one
+-- A null frequency is daily, the column's default.
 INSERT INTO scheduled_reports (
     org_id, name, scheduled_time, timezone, next_run_at,
-    severity_threshold, watchlist_ids, send_on_empty, ai_summary, status
+    severity_threshold, watchlist_ids, send_on_empty, ai_summary, status,
+    frequency, weekday
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+VALUES (
+    @org_id, @name, @scheduled_time, @timezone, @next_run_at,
+    @severity_threshold, @watchlist_ids, @send_on_empty, @ai_summary, @status,
+    COALESCE(sqlc.narg('frequency')::text, 'daily'), @weekday
+)
 RETURNING *;
 
 -- name: GetScheduledReport :one
@@ -19,19 +25,29 @@ SELECT * FROM scheduled_reports
 WHERE org_id = $1 AND deleted_at IS NULL
 ORDER BY created_at DESC, id DESC;
 
+-- name: GetScheduledReportForUpdate :one
+-- Locks the report for an edit computed from the values read, against other edits and
+-- digest runs. Unlike FOR UPDATE, this lock does not block the foreign-key checks of the
+-- tables that refer to the report.
+SELECT * FROM scheduled_reports
+WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+FOR NO KEY UPDATE;
+
 -- name: UpdateScheduledReport :one
 UPDATE scheduled_reports
-SET name               = $3,
-    scheduled_time     = $4,
-    timezone           = $5,
-    next_run_at        = $6,
-    severity_threshold = $7,
-    watchlist_ids      = $8,
-    send_on_empty      = $9,
-    ai_summary         = $10,
-    status             = $11,
+SET name               = @name,
+    scheduled_time     = @scheduled_time,
+    timezone           = @timezone,
+    frequency          = @frequency,
+    weekday            = @weekday,
+    next_run_at        = @next_run_at,
+    severity_threshold = @severity_threshold,
+    watchlist_ids      = @watchlist_ids,
+    send_on_empty      = @send_on_empty,
+    ai_summary         = @ai_summary,
+    status             = @status,
     updated_at         = now()
-WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+WHERE id = @id AND org_id = @org_id AND deleted_at IS NULL
 RETURNING *;
 
 -- name: SoftDeleteScheduledReport :exec

@@ -18,8 +18,8 @@ This plan is a living document. The agent that works on a PR updates its row in 
 |---|---|---|---|---|
 | 1 | Email `To` header | nothing | none | built, in review (`claude/email-to-header`) |
 | 2 | Watchlist matching defects | nothing | none | built, in review (`claude/watchlist-matching-defects`) |
-| 3 | Teams webhook format | fan-out branch on `dev` | none | not started |
-| 4 | Weekly digests | fan-out branch on `dev` | 000076 | not started |
+| 3 | Teams webhook format | fan-out branch on `dev` | none | built on `claude/teams-channels`, in review; not yet checked in a real tenant |
+| 4 | Weekly digests | fan-out branch on `dev` | 000076 | built, in review (#551) |
 | 5 | Watchlist-scoped digests | PRs 2 and 4 on `dev` | none | not started |
 
 "Fan-out branch" is `claude/alert-fanout-impl-7f13e9` (alert fan-out recorded on the event, migration 000074). To check that it is on `dev`: `git ls-tree --name-only origin/dev migrations/ | grep 000074` prints two files.
@@ -245,7 +245,7 @@ func (w *Worker) chunkedFormat(format string) (chunkedFormat, bool)
 ```
 - `deliverSlack` becomes `deliverChunks(ctx, row, cfg, f chunkedFormat)`. The loop, the claim renewal, the progress writes and the errors do not change. The render error reads `render <format> messages`.
 - `chunkDestination(cfg, cvesPerMessage)`. For Slack the hash must stay what it is.
-- `teamsPacer = newDestinationPacer(12*time.Second, systemClock{})` beside `slackPacer`, shared by every Worker, and `teamsAttemptBudget = 5 * time.Second`. Comments give the reasons: 25 posts per 300 seconds per workflow connection; the budget is shorter than the interval, so an attempt sends one message and returns its org slot instead of sleeping in it. The budget must not be zero: the pacer reads its clock after the deadline is computed, so a zero budget could refuse every slot.
+- `teamsPacer = newDestinationPacer(50*time.Second, systemClock{})` beside `slackPacer`, shared by every Worker, and `teamsAttemptBudget = 5 * time.Second`. Comments give the reasons: 25 posts per 300 seconds per workflow connection, and the hourly and daily limits of the connectors page; the budget is shorter than the interval, so an attempt sends one message and returns its org slot instead of sleeping in it. The budget must not be zero: the pacer reads its clock after the deadline is computed, so a zero budget could refuse every slot.
 - `Worker` keeps the field `pacer` for Slack (tests replace it) and gains `teamsPacer`.
 - `minStuckThreshold` keeps its value. Generalise its comment: the longest budget of any format.
 
@@ -254,9 +254,9 @@ func (w *Worker) chunkedFormat(format string) (chunkedFormat, bool)
 - `TestChunkDestination`: the pinned Slack hash is unchanged; the Teams hash differs from Slack's for the same URL.
 - `TestChunkedFormats_BudgetWithinStuckThreshold`: every format's budget is at most `slackAttemptBudget`.
 - In a new `teams_worker_test.go`, with the helpers of `slack_worker_test.go` (`newSlackReceiver`, `queueAlertCVEs`, `makeDue`, `readSlackDelivery`) and a `UseTeamsPacer` hook in `export_test.go` like `UseSlackPacer`. If a helper's name says Slack but it works for both, rename it.
-- `TestWorker_TeamsSendsOneMessagePerAttempt`: model it on `TestWorker_SlackAttemptBudgetReleasesDelivery`. The receiver answers 202; the alert has 25 CVEs. After the first attempt one request was made, the delivery is `pending` with `attempt_count` 0 and one chunk recorded, and it is due 12 seconds later, checked as that test checks its delay. After two more attempts, each with the pacer's clock moved on 12 seconds and the row made due with `makeDue`, it is `succeeded` with three requests in order and no CVE repeated.
+- `TestWorker_TeamsSendsOneMessagePerAttempt`: model it on `TestWorker_SlackAttemptBudgetReleasesDelivery`. The receiver answers 202; the alert has 25 CVEs. After the first attempt one request was made, the delivery is `pending` with `attempt_count` 0 and one chunk recorded, and it is due 50 seconds later, checked as that test checks its delay. After two more attempts, each with the pacer's clock moved on 12 seconds and the row made due with `makeDue`, it is `succeeded` with three requests in order and no CVE repeated.
 - `TestWorker_TeamsRetriesNon2xx`: 429 with `Retry-After: 30` on the second message. The attempt counts, the wait is at least 30 seconds, and the retry resumes at message 2.
-- `TestWorker_TeamsPacesPerDestination`: two deliveries of one message each to one URL. One is sent, in either order. The other makes no request and is returned to `pending` with `attempt_count` 0, due 12 seconds later, because that slot is past its budget; it is sent once the pacer's clock has moved on 12 seconds and `makeDue` has run. A Slack delivery is not held up by them.
+- `TestWorker_TeamsPacesPerDestination`: two deliveries of one message each to one URL. One is sent, in either order. The other makes no request and is returned to `pending` with `attempt_count` 0, due 50 seconds later, because that slot is past its budget; it is sent once the pacer's clock has moved on 12 seconds and `makeDue` has run. A Slack delivery is not held up by them.
 
 ### Task 3.4: the channel test endpoint
 

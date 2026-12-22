@@ -88,6 +88,48 @@ function send(enabled: boolean, query: RuleQuery | null) {
   })
 }
 
+// The rule on the server when it was loaded, or when the user was told of a change to it.
+let seen = stored && { query: stored.query, watchlistIds: stored.watchlistIds }
+
+// Why the changed query or watchlists should not be sent now, or ''. The API would replace a
+// change made elsewhere without a word, so the user is told of each such change once.
+function obstacle(current: AlertRule): string {
+  if (current.status === 'activating') {
+    return 'This rule is being scanned. Nothing was saved: save again when the scan has finished.'
+  }
+  const now = { query: storedQuery(current), watchlistIds: current.watchlist_ids }
+  const before = seen!
+  seen = now
+  const lost = [
+    queryChanged.value &&
+      !sameQuery(now.query, before.query) &&
+      !sameQuery(now.query, edited.value.query!) &&
+      'conditions',
+    watchlistsChanged.value &&
+      !sameWatchlists(now.watchlistIds, before.watchlistIds) &&
+      !sameWatchlists(now.watchlistIds, watchlistIds.value) &&
+      'watchlists',
+  ].filter((part) => part !== false)
+  if (lost.length === 0) return ''
+  return `The ${lost.join(' and ')} of this rule were changed elsewhere while you were editing. Nothing was saved. Open the rule in another tab to see that change, or save again to replace it with yours.`
+}
+
+// Resolves to the ID of the saved rule, or to null when the form shows why it was not saved.
+async function trySave(enabled: boolean): Promise<string | null> {
+  if (stored && (queryChanged.value || watchlistsChanged.value)) {
+    const params = { path: { org_id: auth.activeOrgId!, id: stored.id } }
+    const { data: current, error, response } = await client.GET('/orgs/{org_id}/alert-rules/{id}', { params })
+    if (left) return null
+    if (current) formError.value = obstacle(current)
+    else showRefusal(error, response.status)
+    if (!current || formError.value) return null
+  }
+  const { data, error, response } = await send(enabled, edited.value.query)
+  if (data) return data.id
+  showRefusal(error, response.status)
+  return null
+}
+
 // `enabled` is for a new rule: an edit leaves the rule running or not, as it is.
 async function save(enabled: boolean) {
   if (saving.value) return
@@ -109,13 +151,12 @@ async function save(enabled: boolean) {
   formError.value = ''
   queryErrors.value = []
   try {
-    const { data, error, response } = await send(enabled, edited.value.query)
+    const id = await trySave(enabled)
     if (left) return
-    if (data) {
-      void router.push(`/alert-rules/${data.id}`)
+    if (id) {
+      void router.push(`/alert-rules/${id}`)
       return
     }
-    showRefusal(error, response.status)
   } catch {
     if (left) return
     formError.value = FAILED

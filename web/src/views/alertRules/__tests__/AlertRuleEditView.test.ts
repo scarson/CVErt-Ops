@@ -446,6 +446,95 @@ describe('AlertRuleEditView', () => {
     })
   })
 
+  describe('edit of a rule that was changed elsewhere since', () => {
+    const LOW = { ...HIGH, value: 'low' }
+    const stored = (rule: Parameters<typeof makeAlertRule>[0]) =>
+      (answers[RULE] = ok(makeAlertRule({ conditions: [HIGH], ...rule })))
+
+    beforeEach(() => {
+      api.PATCH.mockResolvedValue(ok(makeAlertRule()))
+    })
+
+    it('says so before it replaces the conditions, once for each change', async () => {
+      await openEdit()
+      await get('condition-value').setValue('low')
+      stored({ conditions: [HIGH, VENDOR] })
+      await submit()
+      expect(saves()).toEqual([])
+      expect(get('form-error').text()).toContain('The conditions of this rule were changed elsewhere')
+      expect(get('form-error').attributes('role')).toBe('alert')
+      expect(get('condition-value').element.value).toBe('low')
+
+      stored({ conditions: [VENDOR] })
+      await submit()
+      expect(saves()).toEqual([])
+      expect(get('form-error').text()).toContain('The conditions of this rule were changed elsewhere')
+
+      await submit()
+      expect(saves()).toEqual([{ logic: 'and', conditions: [LOW] }])
+    })
+
+    it('says so before it replaces the watchlists', async () => {
+      await openEdit({ watchlist_ids: ['wl-1'] })
+      await get('watchlist-wl-1').setValue(false)
+      stored({ watchlist_ids: ['wl-1', 'wl-2'] })
+      await submit()
+      expect(saves()).toEqual([])
+      expect(get('form-error').text()).toContain('The watchlists of this rule were changed elsewhere')
+      await submit()
+      expect(saves()).toEqual([{ watchlist_ids: [] }])
+    })
+
+    it.each([
+      ['another part', { watchlist_ids: ['wl-2'], name: 'Other' }],
+      ['the same part in the same way', { conditions: [LOW] }],
+    ])('saves when the change was to %s', async (_what, change) => {
+      await openEdit()
+      await get('condition-value').setValue('low')
+      stored(change)
+      await submit()
+      expect(saves()).toEqual([{ logic: 'and', conditions: [LOW] }])
+    })
+
+    it('waits for a scan that was started', async () => {
+      await openEdit()
+      await get('condition-value').setValue('low')
+      stored({ status: 'activating' })
+      await submit()
+      expect(saves()).toEqual([])
+      expect(get('form-error').text()).toContain('This rule is being scanned')
+      expect(get('condition-value').element.value).toBe('low')
+      stored({ status: 'active' })
+      await submit()
+      expect(saves()).toEqual([{ logic: 'and', conditions: [LOW] }])
+    })
+
+    it.each([
+      ['refused', () => Promise.resolve(problem(429, undefined, 'rate limit exceeded')), 'rate limit exceeded'],
+      ['a network failure', () => Promise.reject(new Error('x')), 'Could not save the rule. Please try again.'],
+    ])('saves nothing when it cannot tell: %s', async (_what, answer, text) => {
+      await openEdit()
+      await get('condition-value').setValue('low')
+      api.GET.mockImplementation(answer)
+      await submit()
+      expect(saves()).toEqual([])
+      expect(get('form-error').text()).toBe(text)
+      expect(get('save').element.matches(':disabled')).toBe(false)
+    })
+
+    it('asks nothing for a new name, which replaces nothing else', async () => {
+      await openEdit()
+      api.GET.mockClear()
+      await get('rule-name').setValue('Renamed')
+      let answer!: (result: unknown) => void
+      api.PATCH.mockImplementation(() => new Promise((resolve) => (answer = resolve)))
+      await submit()
+      expect(api.GET).not.toHaveBeenCalled()
+      answer(problem(403, undefined, 'member role required'))
+      await flushPromises()
+    })
+  })
+
   describe('preview', () => {
     it('takes the draft as it is, and is outside the form', async () => {
       await openNew()

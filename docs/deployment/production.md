@@ -174,6 +174,20 @@ CVErt Ops outputs structured JSON logs (`LOG_FORMAT=json`). Ship to your log agg
 - **Loki + Promtail**: Lightweight, pairs well with Grafana
 - **ELK/OpenSearch**: Full-text search over logs
 
+### SIEM Forwarding (syslog)
+
+Security events (sign-in failures, lockouts, token reuse, MFA and admin actions) are written to the database, at most 10 a minute for one event type and client address. `serve` also forwards the same events to a syslog collector when `SIEM_SYSLOG_ADDR` is set:
+
+| Setting | Value |
+|---------|-------|
+| `SIEM_SYSLOG_ADDR` | `udp://host:port` or `tcp://host:port`; empty turns forwarding off |
+| `SIEM_SYSLOG_FORMAT` | `json` (default) or `cef` |
+
+- **Framing.** Over TCP each message ends with a line feed (`LF`): the non-transparent framing of RFC 6587 §3.4.2, not octet counting. rsyslog, syslog-ng's `network()` driver, Splunk TCP inputs and line-based collectors read it without extra configuration. A message never contains a line feed itself: JSON and CEF both escape newlines. Over UDP each datagram is one message.
+- **No encryption.** The stream is plain text. Send it to a collector on the same private network, or to a local relay that forwards it over TLS.
+- **When the collector is down.** Up to 1,000 events wait in memory while the server reconnects (after 250 ms at first, then at growing intervals of up to 30 seconds), and are sent in order once the collector is back. Further events are not forwarded. At shutdown the server spends up to 3 seconds sending what is queued. Requests never wait for the collector.
+- **Lost events.** `cvertops_security_events_syslog_dropped_total` counts events that were not forwarded, and the server log records them; alert on any increase. Syslog over UDP or plain TCP has no acknowledgements, so events in flight when a collector dies can be lost without being counted. They are still in the database (`GET /api/v1/admin/security-events`).
+
 ## Security Checklist
 
 - [ ] `COOKIE_SECURE=true` — HTTPS-only cookies

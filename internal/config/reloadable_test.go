@@ -195,6 +195,23 @@ func TestLoadFromSecretsFile_InvalidSIEMFormat(t *testing.T) {
 	}
 }
 
+func TestLoadFromSecretsFile_InvalidSyslogAddr(t *testing.T) {
+	for _, addr := range []string{"splunk:514", "http://splunk:514", "tcp://splunk"} {
+		_, err := LoadFromSecretsFile(writeTemp(t, "SIEM_SYSLOG_ADDR="+addr), nil)
+		if err == nil || !strings.Contains(err.Error(), "SIEM_SYSLOG_ADDR") {
+			t.Errorf("SIEM_SYSLOG_ADDR=%s: err = %v, want one naming SIEM_SYSLOG_ADDR", addr, err)
+		}
+	}
+	// An empty value turns forwarding off.
+	rc, err := LoadFromSecretsFile(writeTemp(t, "SIEM_SYSLOG_ADDR="), &ReloadableConfig{SIEMSyslogAddr: "udp://splunk:514"})
+	if err != nil {
+		t.Fatalf("empty SIEM_SYSLOG_ADDR: %v", err)
+	}
+	if rc.SIEMSyslogAddr != "" {
+		t.Errorf("SIEMSyslogAddr = %q, want empty", rc.SIEMSyslogAddr)
+	}
+}
+
 func TestLoadFromSecretsFile_InvalidSMTPPort(t *testing.T) {
 	content := "SMTP_PORT=notanumber"
 	path := writeTemp(t, content)

@@ -3,27 +3,81 @@
 package secure
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/scarson/cvert-ops/internal/config"
+	"github.com/scarson/cvert-ops/internal/metrics"
 )
 
-// SyslogWriter sends security events to a remote syslog endpoint via UDP or TCP.
-// It supports JSON and CEF (Common Event Format) output formats.
+const (
+	// syslogQueueSize is how many events wait while the collector is slow or down.
+	// Events beyond it are dropped.
+	syslogQueueSize = 1000
+
+	// syslogDialTimeout and syslogWriteTimeout bound one attempt to reach the collector.
+	syslogDialTimeout  = 5 * time.Second
+	syslogWriteTimeout = 5 * time.Second
+
+	// The wait between attempts doubles from syslogRetryMin to syslogRetryMax.
+	syslogRetryMin = 250 * time.Millisecond
+	syslogRetryMax = 30 * time.Second
+
+	// syslogDrainTimeout caps how long Close waits for queued events to be sent.
+	syslogDrainTimeout = 3 * time.Second
+)
+
+var (
+	errSyslogQueueFull = errors.New("syslog queue is full")
+	errSyslogClosed    = errors.New("syslog writer is closed")
+)
+
+// SyslogWriter sends security events to a remote syslog endpoint via UDP or TCP, as
+// JSON or CEF (Common Event Format). Send only queues an event; one goroutine
+// delivers the queue in order and reconnects when the collector goes away, so a slow
+// or dead collector never holds up a caller.
+//
+// Every event that is not delivered is counted in metrics.SecurityEventsSyslogDropped,
+// except one that syslog itself cannot report: neither UDP nor plain TCP syslog
+// acknowledges messages, so what was in flight when a collector died is lost unnoticed.
 type SyslogWriter struct {
-	conn   net.Conn
-	format string // "json" or "cef"
+	network string // "udp" or "tcp"
+	address string
+	format  string // "json" or "cef"
+
+	queue chan syslogMessage
+	// mu orders Send against Close, which closes queue.
 	mu     sync.Mutex
+	closed bool
+
+	ctx    context.Context // cancelled when Close stops waiting
+	cancel context.CancelFunc
+	done   chan struct{} // closed when the delivery goroutine ends
+
+	// conn is the open connection, or nil. Only the delivery goroutine uses the field.
+	conn net.Conn
 }
 
-// NewSyslogWriter creates a SyslogWriter connected to the given address.
+// syslogMessage is one formatted event waiting for delivery.
+type syslogMessage struct {
+	eventType string
+	data      []byte
+}
+
+// NewSyslogWriter creates a SyslogWriter for the given address.
 // The addr format is "udp://host:port" or "tcp://host:port".
 // An empty addr returns (nil, nil), indicating syslog is disabled.
 // The format must be "json" or "cef".
+// The collector need not be up: the writer connects when it has an event to send. The
+// caller must Close the writer.
 func NewSyslogWriter(addr, format string) (*SyslogWriter, error) {
 	if addr == "" {
 		return nil, nil
@@ -33,29 +87,28 @@ func NewSyslogWriter(addr, format string) (*SyslogWriter, error) {
 		return nil, fmt.Errorf("unsupported syslog format %q: must be \"json\" or \"cef\"", format)
 	}
 
-	parsed, err := url.Parse(addr)
+	network, address, err := config.ParseSyslogAddr(addr)
 	if err != nil {
-		return nil, fmt.Errorf("parse syslog addr: %w", err)
+		return nil, err
 	}
 
-	scheme := strings.ToLower(parsed.Scheme)
-	if scheme != "udp" && scheme != "tcp" {
-		return nil, fmt.Errorf("unsupported syslog scheme %q: must be \"udp\" or \"tcp\"", scheme)
+	ctx, cancel := context.WithCancel(context.Background())
+	sw := &SyslogWriter{ //nolint:exhaustruct // conn is opened by the delivery goroutine
+		network: network,
+		address: address,
+		format:  format,
+		queue:   make(chan syslogMessage, syslogQueueSize),
+		ctx:     ctx,
+		cancel:  cancel,
+		done:    make(chan struct{}),
 	}
-
-	dialer := net.Dialer{Timeout: 5 * time.Second}
-	conn, err := dialer.Dial(scheme, parsed.Host)
-	if err != nil {
-		return nil, fmt.Errorf("dial syslog %s: %w", addr, err)
-	}
-
-	return &SyslogWriter{
-		conn:   conn,
-		format: format,
-	}, nil
+	go sw.run()
+	return sw, nil
 }
 
-// Send formats the event and writes it to the syslog endpoint.
+// Send formats the event and queues it for delivery. It never waits for the network.
+// It returns an error, and counts the event as dropped, if the event cannot be
+// formatted, the queue is full or the writer is closed.
 // It is safe for concurrent use. Returns nil if the writer is nil (disabled).
 func (sw *SyslogWriter) Send(event Event) error {
 	if sw == nil {
@@ -64,26 +117,170 @@ func (sw *SyslogWriter) Send(event Event) error {
 
 	msg, err := sw.formatMessage(event)
 	if err != nil {
+		metrics.SecurityEventsSyslogDropped.Inc()
 		return fmt.Errorf("format syslog message: %w", err)
 	}
 
-	sw.mu.Lock()
-	defer sw.mu.Unlock()
-
-	_, err = sw.conn.Write(msg)
-	if err != nil {
-		return fmt.Errorf("write syslog: %w", err)
+	if err := sw.enqueue(syslogMessage{eventType: event.Type, data: msg}); err != nil {
+		metrics.SecurityEventsSyslogDropped.Inc()
+		return err
 	}
 	return nil
 }
 
-// Close closes the underlying network connection.
+func (sw *SyslogWriter) enqueue(m syslogMessage) error {
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
+	if sw.closed {
+		return errSyslogClosed
+	}
+	select {
+	case sw.queue <- m:
+		return nil
+	default:
+		return errSyslogQueueFull
+	}
+}
+
+// Close stops accepting events, waits up to syslogDrainTimeout for the queued ones to
+// be sent, drops the rest and closes the connection. Closing again is harmless.
 // Returns nil if the writer is nil (disabled).
 func (sw *SyslogWriter) Close() error {
 	if sw == nil {
 		return nil
 	}
-	return sw.conn.Close()
+
+	sw.mu.Lock()
+	if !sw.closed {
+		sw.closed = true
+		close(sw.queue)
+	}
+	sw.mu.Unlock()
+
+	select {
+	case <-sw.done:
+	case <-time.After(syslogDrainTimeout):
+	}
+	// Cancelling ends a dial, a write or a wait in progress, so run returns at once.
+	sw.cancel()
+	<-sw.done
+	return nil
+}
+
+// run delivers queued events until Close closes the queue.
+func (sw *SyslogWriter) run() {
+	defer close(sw.done)
+	defer sw.disconnect()
+	abandoned := 0
+	for m := range sw.queue {
+		err := sw.deliver(m.data)
+		if err == nil {
+			continue
+		}
+		metrics.SecurityEventsSyslogDropped.Inc()
+		if sw.ctx.Err() != nil {
+			// Close gave up on the queue, which can hold many events: log them once.
+			abandoned++
+			continue
+		}
+		slog.Error("security event not forwarded to syslog",
+			"event_type", m.eventType,
+			"error", err,
+		)
+	}
+	if abandoned > 0 {
+		slog.Error("syslog writer closed with undelivered security events", "count", abandoned)
+	}
+}
+
+// deliver sends one message, reconnecting as needed, and returns an error only when it
+// gives up. Over TCP it keeps trying until Close stops it: a failed write means the
+// connection is gone. Over UDP a second failure can be the message's own, such as one
+// too long for a datagram, so it does not hold up the events behind it.
+func (sw *SyslogWriter) deliver(msg []byte) error {
+	wait := syslogRetryMin
+	for attempt := 1; ; attempt++ {
+		err := sw.write(msg)
+		if err == nil {
+			return nil
+		}
+		if sw.ctx.Err() != nil || (sw.network == "udp" && attempt == 2) {
+			return err
+		}
+		if attempt == 1 {
+			// The collector may only have closed this connection: reconnect at once.
+			continue
+		}
+		slog.Warn("syslog endpoint unreachable, retrying",
+			"address", sw.address,
+			"retry_in", wait.String(),
+			"queued_events", len(sw.queue),
+			"error", err,
+		)
+		select {
+		case <-sw.ctx.Done():
+			return err
+		case <-time.After(wait):
+		}
+		wait = min(wait*2, syslogRetryMax)
+	}
+}
+
+// write sends one message on the open connection, connecting first if there is none.
+// It drops the connection if the write fails.
+func (sw *SyslogWriter) write(msg []byte) error {
+	if sw.conn == nil {
+		if err := sw.connect(); err != nil {
+			return err
+		}
+	}
+	if err := sw.conn.SetWriteDeadline(time.Now().Add(syslogWriteTimeout)); err != nil {
+		sw.disconnect()
+		return fmt.Errorf("set syslog write deadline: %w", err)
+	}
+	if _, err := sw.conn.Write(msg); err != nil {
+		sw.disconnect()
+		return fmt.Errorf("write syslog: %w", err)
+	}
+	return nil
+}
+
+func (sw *SyslogWriter) connect() error {
+	dialer := net.Dialer{Timeout: syslogDialTimeout} //nolint:exhaustruct // defaults otherwise
+	conn, err := dialer.DialContext(sw.ctx, sw.network, sw.address)
+	if err != nil {
+		return fmt.Errorf("dial syslog: %w", err)
+	}
+	unwatch := context.AfterFunc(sw.ctx, func() { _ = conn.Close() })
+	if sw.network == "tcp" {
+		// A write to a connection the collector has closed succeeds locally and the
+		// message is lost, so watch for the end of the stream and close our side: the
+		// next write then fails and reconnects. Collectors send nothing back.
+		go func() {
+			_, _ = io.Copy(io.Discard, conn)
+			_ = conn.Close()
+		}()
+	}
+	sw.conn = &syslogConn{Conn: conn, unwatch: unwatch}
+	return nil
+}
+
+func (sw *SyslogWriter) disconnect() {
+	if sw.conn != nil {
+		_ = sw.conn.Close()
+		sw.conn = nil
+	}
+}
+
+// syslogConn is a connection that Close's cancellation also closes.
+type syslogConn struct {
+	net.Conn
+	unwatch func() bool
+}
+
+func (c *syslogConn) Close() error {
+	c.unwatch()
+	return c.Conn.Close()
 }
 
 // syslogPriority returns the syslog priority value (facility * 8 + severity).
@@ -123,6 +320,11 @@ func (sw *SyslogWriter) formatMessage(event Event) ([]byte, error) {
 
 	// Syslog header: <priority>timestamp hostname: message
 	msg := fmt.Sprintf("<%d>%s %s: %s", pri, timestamp, hostname, payload)
+	if sw.network == "tcp" {
+		// RFC 6587 §3.4.2: a line feed ends each message on a TCP stream. Neither payload
+		// format leaves a line feed inside a message, so the delimiter is unambiguous.
+		msg += "\n"
+	}
 	return []byte(msg), nil
 }
 
@@ -175,14 +377,14 @@ func formatCEF(event Event) string {
 	var ext strings.Builder
 	if event.ActorIP != "" {
 		ext.WriteString("src=")
-		ext.WriteString(cefEscape(event.ActorIP))
+		ext.WriteString(cefExtensionEscaper.Replace(event.ActorIP))
 	}
 	if event.ActorEmail != "" {
 		if ext.Len() > 0 {
 			ext.WriteByte(' ')
 		}
 		ext.WriteString("suser=")
-		ext.WriteString(cefEscape(event.ActorEmail))
+		ext.WriteString(cefExtensionEscaper.Replace(event.ActorEmail))
 	}
 	if event.UserID != nil {
 		if ext.Len() > 0 {
@@ -200,17 +402,17 @@ func formatCEF(event Event) string {
 	}
 
 	return fmt.Sprintf("CEF:0|CVErt-Ops|Security|1.0|%s|%s|%d|%s",
-		cefEscape(event.Type),
-		cefEscape(event.Type),
+		cefHeaderEscaper.Replace(event.Type),
+		cefHeaderEscaper.Replace(event.Type),
 		sevNum,
 		ext.String(),
 	)
 }
 
-// cefEscape escapes special characters in CEF header and extension values.
-func cefEscape(s string) string {
-	s = strings.ReplaceAll(s, `\`, `\\`)
-	s = strings.ReplaceAll(s, `|`, `\|`)
-	s = strings.ReplaceAll(s, `=`, `\=`)
-	return s
-}
+// cefHeaderEscaper escapes a CEF header field: backslash and pipe. The header is a
+// single line, so a newline becomes a space.
+var cefHeaderEscaper = strings.NewReplacer(`\`, `\\`, `|`, `\|`, "\r\n", " ", "\r", " ", "\n", " ")
+
+// cefExtensionEscaper escapes a CEF extension value: backslash, equals sign, and
+// newlines as \r and \n.
+var cefExtensionEscaper = strings.NewReplacer(`\`, `\\`, `=`, `\=`, "\r", `\r`, "\n", `\n`)

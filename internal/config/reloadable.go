@@ -150,6 +150,11 @@ func LoadFromSecretsFile(path string, baseline *ReloadableConfig) (*ReloadableCo
 		rc.SMTPPassword = v
 	}
 	if v, ok := kv["SIEM_SYSLOG_ADDR"]; ok {
+		if v != "" {
+			if _, _, err := ParseSyslogAddr(v); err != nil {
+				return nil, err
+			}
+		}
 		rc.SIEMSyslogAddr = v
 	}
 

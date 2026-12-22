@@ -399,8 +399,20 @@ func (s *Store) GetInvitationByToken(ctx context.Context, token string) (*genera
 // ErrOrgSuspended is returned by an operation that a site admin's suspension of the org refuses.
 var ErrOrgSuspended = errors.New("organization is suspended")
 
+// Errors AcceptOrgInvitation returns for an invitation that can no longer be accepted.
+var (
+	ErrInvitationCancelled = errors.New("invitation is cancelled")
+	ErrInvitationExpired   = errors.New("invitation has expired")
+	ErrInvitationUsed      = errors.New("invitation has already been used")
+)
+
 // AcceptOrgInvitation atomically creates an org_members row and marks the invitation accepted.
 // It returns ErrOrgSuspended, and changes nothing, when the org is suspended.
+// The invitation is re-read under a lock: it returns ErrInvitationCancelled,
+// ErrInvitationExpired or ErrInvitationUsed, and changes nothing, when the
+// invitation was cancelled, expired or accepted since the caller read it. A used
+// invitation is not an error for a user who is a member, so two concurrent
+// accepts by one user both succeed.
 // Uses RLS bypass since the caller has no org context yet (they are joining the org).
 func (s *Store) AcceptOrgInvitation(ctx context.Context, orgID, userID uuid.UUID, role string, invitationID uuid.UUID) error {
 	return s.withBypassTx(ctx, func(q *generated.Queries) error {
@@ -410,6 +422,26 @@ func (s *Store) AcceptOrgInvitation(ctx context.Context, orgID, userID uuid.UUID
 		}
 		if suspended {
 			return ErrOrgSuspended
+		}
+		invitation, err := q.LockOrgInvitation(ctx, generated.LockOrgInvitationParams{ID: invitationID, OrgID: orgID})
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrInvitationCancelled
+		}
+		if err != nil {
+			return fmt.Errorf("lock invitation: %w", err)
+		}
+		if invitation.AcceptedAt.Valid {
+			_, err := q.GetOrgMemberRole(ctx, generated.GetOrgMemberRoleParams{OrgID: orgID, UserID: userID})
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrInvitationUsed
+			}
+			if err != nil {
+				return fmt.Errorf("check membership: %w", err)
+			}
+			return nil
+		}
+		if time.Now().After(invitation.ExpiresAt) {
+			return ErrInvitationExpired
 		}
 		if err := q.CreateOrgMember(ctx, generated.CreateOrgMemberParams{
 			OrgID:  orgID,

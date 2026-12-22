@@ -1133,8 +1133,16 @@ func (srv *Server) acceptInvitationHandler(ctx context.Context, input *acceptInv
 	}
 
 	if err := srv.store.AcceptOrgInvitation(ctx, inv.OrgID, claims.UserID, inv.Role, inv.ID); err != nil {
-		if errors.Is(err, store.ErrOrgSuspended) {
+		switch {
+		case errors.Is(err, store.ErrOrgSuspended):
 			return nil, typedProblem(http.StatusForbidden, problemTypeOrgSuspended, orgSuspendedDetail)
+		// The invitation changed after it was read above.
+		case errors.Is(err, store.ErrInvitationCancelled):
+			return nil, huma.Error404NotFound("invitation not found")
+		case errors.Is(err, store.ErrInvitationExpired):
+			return nil, huma.NewError(http.StatusGone, "invitation has expired")
+		case errors.Is(err, store.ErrInvitationUsed):
+			return nil, huma.NewError(http.StatusGone, "invitation has already been used")
 		}
 		slog.ErrorContext(ctx, "accept invitation: accept", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")

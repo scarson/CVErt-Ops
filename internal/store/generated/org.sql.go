@@ -623,6 +623,32 @@ func (q *Queries) ListUserOrgs(ctx context.Context, userID uuid.UUID) ([]ListUse
 	return items, nil
 }
 
+const lockOrgInvitation = `-- name: LockOrgInvitation :one
+SELECT expires_at, accepted_at FROM org_invitations
+WHERE id = $1 AND org_id = $2
+FOR UPDATE
+`
+
+type LockOrgInvitationParams struct {
+	ID    uuid.UUID
+	OrgID uuid.UUID
+}
+
+type LockOrgInvitationRow struct {
+	ExpiresAt  time.Time
+	AcceptedAt sql.NullTime
+}
+
+// Locks the invitation until it is accepted. FOR UPDATE waits for a cancellation
+// (DELETE) or another acceptance in progress, and makes later ones wait. No row
+// means the invitation was cancelled.
+func (q *Queries) LockOrgInvitation(ctx context.Context, arg LockOrgInvitationParams) (LockOrgInvitationRow, error) {
+	row := q.db.QueryRowContext(ctx, lockOrgInvitation, arg.ID, arg.OrgID)
+	var i LockOrgInvitationRow
+	err := row.Scan(&i.ExpiresAt, &i.AcceptedAt)
+	return i, err
+}
+
 const reactivateOrgMember = `-- name: ReactivateOrgMember :exec
 UPDATE org_members SET deactivated_at = NULL, updated_at = now()
 WHERE org_id = $1 AND user_id = $2

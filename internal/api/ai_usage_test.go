@@ -61,8 +61,10 @@ type aiFeatureCase struct {
 	request     func(ctx context.Context, orgID uuid.UUID, n int) *http.Request
 }
 
-var aiFeatureCases = []aiFeatureCase{
-	{
+var aiFeatureCases = []aiFeatureCase{nlSearchCase, summarizeCase}
+
+var (
+	nlSearchCase = aiFeatureCase{
 		name:        "nl_search",
 		validAnswer: validDSLAnswer,
 		setLimit:    func(cfg *config.Config, limit int) { cfg.AINLSearchLimitFree = limit },
@@ -72,8 +74,8 @@ var aiFeatureCases = []aiFeatureCase{
 			r.Header.Set("Content-Type", "application/json")
 			return r
 		},
-	},
-	{
+	}
+	summarizeCase = aiFeatureCase{
 		name:        "summarize",
 		validAnswer: validSummaryAnswer,
 		setLimit:    func(cfg *config.Config, limit int) { cfg.AISummarizeLimitFree = limit },
@@ -81,8 +83,8 @@ var aiFeatureCases = []aiFeatureCase{
 			return httptest.NewRequestWithContext(ctx, http.MethodPost,
 				"/api/v1/orgs/"+orgID.String()+"/ai/summarize/"+aiTestCVE(n), nil)
 		},
-	},
-}
+	}
+)
 
 // aiTestCVE is the CVE ID that a summarize request with input n names.
 func aiTestCVE(n int) string { return fmt.Sprintf("CVE-2024-%04d", 7000+n) }
@@ -98,26 +100,33 @@ type aiUsageEnv struct {
 	token   string
 }
 
+// newAIUsageEnv returns an AI test server on a database of its own, with one org and an LLM
+// client that answers feature's requests with its valid answer.
+func newAIUsageEnv(t *testing.T, feature aiFeatureCase) *aiUsageEnv {
+	t.Helper()
+	ctx := context.Background()
+	db := testutil.NewTestDB(t)
+	for n := range 12 {
+		db.SeedTestCVE(t, aiTestCVE(n), "critical", nil)
+	}
+	llm := &scriptedLLM{answer: func(context.Context) (string, error) { return feature.validAnswer, nil }}
+	srv, ts := newAITestServerWithLLM(t, db, llm)
+	reg := doRegister(t, ctx, ts, "ai-usage@example.com", "test-password-1234")
+	login := doLogin(t, ctx, ts, "ai-usage@example.com", "test-password-1234")
+	defer login.Body.Close() //nolint:errcheck,gosec
+	return &aiUsageEnv{
+		db: db, srv: srv, handler: ts.Config.Handler, llm: llm, feature: feature,
+		orgID: uuid.MustParse(reg.OrgID), token: cookieValue(login, "access_token"),
+	}
+}
+
 // forEachAIFeature runs test once for each AI feature, on a database of its own.
 func forEachAIFeature(t *testing.T, test func(t *testing.T, e *aiUsageEnv)) {
 	t.Helper()
 	for _, feature := range aiFeatureCases {
 		t.Run(feature.name, func(t *testing.T) {
 			t.Parallel()
-			ctx := context.Background()
-			db := testutil.NewTestDB(t)
-			for n := range 12 {
-				db.SeedTestCVE(t, aiTestCVE(n), "critical", nil)
-			}
-			llm := &scriptedLLM{answer: func(context.Context) (string, error) { return feature.validAnswer, nil }}
-			srv, ts := newAITestServerWithLLM(t, db, llm)
-			reg := doRegister(t, ctx, ts, "ai-usage@example.com", "test-password-1234")
-			login := doLogin(t, ctx, ts, "ai-usage@example.com", "test-password-1234")
-			defer login.Body.Close() //nolint:errcheck,gosec
-			test(t, &aiUsageEnv{
-				db: db, srv: srv, handler: ts.Config.Handler, llm: llm, feature: feature,
-				orgID: uuid.MustParse(reg.OrgID), token: cookieValue(login, "access_token"),
-			})
+			test(t, newAIUsageEnv(t, feature))
 		})
 	}
 }
@@ -290,6 +299,63 @@ func TestAIUsage_CachedEmptyAnswerIsNotServed(t *testing.T) {
 			t.Errorf("body = %s, want the cached answer", rec.Body)
 		}
 	})
+}
+
+// invalidQueryAnswers are nl_search answers that are JSON but no valid query, each with the
+// error type it is logged as. aiPromptEcho stands where the model can repeat the user's words.
+var invalidQueryAnswers = []struct{ name, answer, errorType string }{
+	{"unknown logic", `{"logic":"` + aiPromptEcho + `","conditions":[{"field":"severity","operator":"eq","value":"high"}]}`, "dsl_parse"},
+	{"unknown key", `{"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"high","` + aiPromptEcho + `":1}]}`, "dsl_parse"},
+	{"no conditions", `{"logic":"and","conditions":[]}`, "dsl_parse"},
+	{"unknown field", `{"logic":"and","conditions":[{"field":"` + aiPromptEcho + `","operator":"eq","value":"high"}]}`, "dsl_validate"},
+	{"unknown operator", `{"logic":"and","conditions":[{"field":"severity","operator":"` + aiPromptEcho + `","value":"high"}]}`, "dsl_validate"},
+	{"unknown value", `{"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"` + aiPromptEcho + `"}]}`, "dsl_validate"},
+}
+
+// aiPromptEcho is a word of the user's that a generated query repeats.
+const aiPromptEcho = "zz-acme-payroll-server"
+
+func TestAIUsage_InvalidQueryIsChargedAndNotCached(t *testing.T) {
+	t.Parallel()
+	e := newAIUsageEnv(t, nlSearchCase)
+	ctx := context.Background()
+	var logged []aiLogRow
+	for i, tc := range invalidQueryAnswers {
+		e.llm.answer = func(context.Context) (string, error) { return tc.answer, nil }
+		rec := e.send(ctx, 0)
+		wantStatus(t, rec, http.StatusBadGateway)
+		if strings.Contains(rec.Body.String(), aiPromptEcho) {
+			t.Errorf("%s: the response quotes the query: %s", tc.name, rec.Body)
+		}
+		logged = append(logged, aiLogRow{"error", tc.errorType, scriptedInputTokens, scriptedOutputTokens})
+		e.wantLog(t, logged...)
+		e.wantCacheEntries(t, 0)
+		e.wantUsage(t, i+1, (i+1)*scriptedInputTokens, (i+1)*scriptedOutputTokens)
+	}
+
+	// A retry asks the LLM again, and a valid query is served and cached.
+	e.llm.answer = func(context.Context) (string, error) { return validDSLAnswer, nil }
+	wantStatus(t, e.send(ctx, 0), http.StatusOK)
+	wantStatus(t, e.send(ctx, 0), http.StatusOK)
+	e.wantCalls(t, int32(len(invalidQueryAnswers))+1) //nolint:gosec // G115: a handful of cases
+	e.wantCacheEntries(t, 1)
+}
+
+// TestAIUsage_CachedInvalidQueryIsNotServed covers a cached query that the DSL's rules refuse,
+// as one stored under other rules can be.
+func TestAIUsage_CachedInvalidQueryIsNotServed(t *testing.T) {
+	t.Parallel()
+	e := newAIUsageEnv(t, nlSearchCase)
+	ctx := context.Background()
+	wantStatus(t, e.send(ctx, 0), http.StatusOK)
+	if _, err := e.db.DB().ExecContext(ctx, `UPDATE ai_cache SET response = $1::jsonb WHERE org_id = $2`,
+		invalidQueryAnswers[3].answer, e.orgID); err != nil {
+		t.Fatalf("replace the cached response: %v", err)
+	}
+	wantStatus(t, e.send(ctx, 0), http.StatusOK)
+	e.wantCalls(t, 2)
+	wantStatus(t, e.send(ctx, 0), http.StatusOK)
+	e.wantCalls(t, 2)
 }
 
 func TestAIUsage_ClientDisconnectsDuringTheCall(t *testing.T) {

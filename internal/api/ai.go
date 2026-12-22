@@ -111,37 +111,16 @@ func (srv *Server) nlSearchHandler(w http.ResponseWriter, r *http.Request) {
 		inputHash: fmt.Sprintf("%x", sha256.Sum256([]byte(query))),
 		start:     start,
 	}
-	answer, ok := srv.answerAIRequest(w, r, req, isQueryAnswer, func(ctx context.Context) (aiAnswer, error) {
+	var compiled *dsl.CompiledRule
+	check := func(response json.RawMessage) (err error) {
+		compiled, err = compileQueryAnswer(response)
+		return err
+	}
+	answer, ok := srv.answerAIRequest(w, r, req, check, func(ctx context.Context) (aiAnswer, error) {
 		result, err := srv.llm.GenerateStructuredQuery(ctx, query)
 		return aiAnswer{response: result.QueryJSON, inputTokens: result.InputTokens, outputTokens: result.OutputTokens}, err
 	})
 	if !ok {
-		return
-	}
-	queryJSON := answer.response
-
-	// Parse, validate, and compile the DSL.
-	rule, parseErr := dsl.Parse(queryJSON)
-	if parseErr != nil {
-		slog.ErrorContext(r.Context(), "ai: dsl parse", "error", parseErr, "query_json", truncateForLog(string(queryJSON), 500))
-		srv.recordAIFailure(r.Context(), req, answer, "dsl_parse")
-		writeProblem(w, http.StatusBadGateway, "AI returned invalid query structure")
-		return
-	}
-
-	valErrs, _, _ := dsl.Validate(rule, false)
-	if hasBlockingErrors(valErrs) {
-		slog.ErrorContext(r.Context(), "ai: dsl validation failed", "errors", valErrs, "query_json", truncateForLog(string(queryJSON), 500))
-		srv.recordAIFailure(r.Context(), req, answer, "dsl_validate")
-		writeProblem(w, http.StatusBadGateway, "AI returned invalid query")
-		return
-	}
-
-	compiled, compileErr := dsl.Compile(rule, uuid.Nil, 0, uuid.Nil, nil)
-	if compileErr != nil {
-		slog.ErrorContext(r.Context(), "ai: dsl compile", "error", compileErr)
-		srv.recordAIFailure(r.Context(), req, answer, "dsl_compile")
-		writeProblem(w, http.StatusBadGateway, "AI returned invalid query")
 		return
 	}
 
@@ -171,7 +150,7 @@ func (srv *Server) nlSearchHandler(w http.ResponseWriter, r *http.Request) {
 	srv.recordAISuccess(r.Context(), req, answer)
 
 	writeJSON(w, http.StatusOK, nlSearchResult{
-		InterpretedQuery: queryJSON,
+		InterpretedQuery: answer.response,
 		Results:          items,
 		NextCursor:       nextCursor,
 		Model:            srv.cfg.GeminiModel,
@@ -238,8 +217,7 @@ func (srv *Server) summarizeHandler(w http.ResponseWriter, r *http.Request) {
 		inputHash: fmt.Sprintf("%x", sha256.Sum256([]byte(cveID+materialHash))),
 		start:     start,
 	}
-	isSummary := func(response json.RawMessage) bool { return strings.TrimSpace(summaryText(response)) != "" }
-	answer, ok := srv.answerAIRequest(w, r, req, isSummary, func(ctx context.Context) (aiAnswer, error) {
+	answer, ok := srv.answerAIRequest(w, r, req, checkSummaryAnswer, func(ctx context.Context) (aiAnswer, error) {
 		result, err := srv.llm.Summarize(ctx, buildSummaryInput(cve))
 		response, _ := json.Marshal(result.Summary) // a string always marshals
 		return aiAnswer{response: response, inputTokens: result.InputTokens, outputTokens: result.OutputTokens}, err
@@ -290,11 +268,29 @@ type aiAnswer struct {
 	cached                    bool
 }
 
+// errNoAnswer is the failure of an LLM call whose response holds no answer.
+var errNoAnswer = errors.New("the answer is empty")
+
+// errCallPanicked is the failure recorded for an LLM call that panics.
+var errCallPanicked = errors.New("the call panicked")
+
+// invalidAnswerError is the failure of a request whose answer is there but breaks the rules
+// for it. The LLM did its work, so the request stays charged.
+type invalidAnswerError struct {
+	errorType string // for the request log
+	detail    string // for the problem response
+	cause     error
+}
+
+func (e *invalidAnswerError) Error() string { return e.errorType + ": " + e.cause.Error() }
+
 // answerAIRequest is the path that every AI handler takes to an answer: the cache, then the
-// quota, then call, which asks the LLM. usable reports whether a response holds an answer; one
-// that does not is a failed call, and is not served from the cache. When there is no answer it
-// writes the problem response and returns false.
-func (srv *Server) answerAIRequest(w http.ResponseWriter, r *http.Request, req aiRequest, usable func(json.RawMessage) bool, call func(context.Context) (aiAnswer, error)) (aiAnswer, bool) {
+// quota, then call, which asks the LLM. check returns nil for an answer that can be served,
+// an *invalidAnswerError for one that breaks the rules, and any other error for a response
+// that holds no answer, which is a failed call. Only an answer that passes is cached, and a
+// cached one that does not pass is not served. When there is no answer to serve it writes the
+// problem response and returns false.
+func (srv *Server) answerAIRequest(w http.ResponseWriter, r *http.Request, req aiRequest, check func(json.RawMessage) error, call func(context.Context) (aiAnswer, error)) (aiAnswer, bool) {
 	ctx := r.Context()
 
 	// Cache check (before quota — cache hits don't cost LLM API calls).
@@ -303,7 +299,7 @@ func (srv *Server) answerAIRequest(w http.ResponseWriter, r *http.Request, req a
 		slog.ErrorContext(ctx, "ai: cache get", "error", err)
 		// Non-fatal — proceed without cache.
 	}
-	if hit && usable(cached) {
+	if hit && check(cached) == nil {
 		metrics.AICacheHitsTotal.WithLabelValues(req.feature).Inc()
 		return aiAnswer{response: cached, cached: true}, true
 	}
@@ -313,7 +309,13 @@ func (srv *Server) answerAIRequest(w http.ResponseWriter, r *http.Request, req a
 	if !ok {
 		return aiAnswer{}, false
 	}
-	answer, err := srv.callLLM(ctx, req, chargedOn, usable, call)
+	answer, err := srv.callLLM(ctx, req, chargedOn, check, call)
+	if invalid, ok := errors.AsType[*invalidAnswerError](err); ok {
+		slog.ErrorContext(ctx, "ai: invalid answer", "feature", req.feature, "error_type", invalid.errorType,
+			"error", invalid.cause, "response", truncateForLog(string(answer.response), 500))
+		writeProblem(w, http.StatusBadGateway, invalid.detail)
+		return aiAnswer{}, false
+	}
 	if err != nil {
 		slog.ErrorContext(ctx, "ai: llm call", "feature", req.feature, "error", err)
 		writeProblem(w, http.StatusServiceUnavailable, "AI service unavailable")
@@ -354,25 +356,27 @@ func (srv *Server) chargeAIRequest(w http.ResponseWriter, r *http.Request, req a
 }
 
 // callLLM makes the call and records it, also when the call panics.
-func (srv *Server) callLLM(ctx context.Context, req aiRequest, chargedOn *time.Time, usable func(json.RawMessage) bool, call func(context.Context) (aiAnswer, error)) (answer aiAnswer, err error) {
-	answered := false
-	defer func() { srv.recordLLMCall(ctx, req, chargedOn, answer, answered) }()
+func (srv *Server) callLLM(ctx context.Context, req aiRequest, chargedOn *time.Time, check func(json.RawMessage) error, call func(context.Context) (aiAnswer, error)) (answer aiAnswer, err error) {
+	failure := errCallPanicked
+	defer func() { srv.recordLLMCall(ctx, req, chargedOn, answer, failure) }()
 
-	answer, err = call(ctx)
-	if err == nil && !usable(answer.response) {
-		err = errors.New("the answer is empty")
+	answer, failure = call(ctx)
+	if failure == nil {
+		failure = check(answer.response)
 	}
-	answered = err == nil
-	return answer, err
+	return answer, failure
 }
 
-// recordLLMCall refunds and logs a call without an answer, caches the answer of any other, and
-// adds the token counts of both to the day the request was charged on.
-func (srv *Server) recordLLMCall(ctx context.Context, req aiRequest, chargedOn *time.Time, answer aiAnswer, answered bool) {
+// recordLLMCall records a call that ended with failure, nil for an answer that can be served.
+// It caches such an answer, refunds a call without an answer, logs either kind of failure, and
+// adds the token counts of every call to the day the request was charged on.
+func (srv *Server) recordLLMCall(ctx context.Context, req aiRequest, chargedOn *time.Time, answer aiAnswer, failure error) {
 	ctx, cancel := aiBookkeepingContext(ctx)
 	defer cancel()
 
-	if !answered {
+	if invalid, ok := errors.AsType[*invalidAnswerError](failure); ok {
+		srv.recordAIFailure(ctx, req, answer, invalid.errorType)
+	} else if failure != nil {
 		if chargedOn != nil {
 			if err := srv.store.DecrementAIUsage(ctx, req.orgID, req.feature, *chargedOn); err != nil {
 				slog.ErrorContext(ctx, "ai: decrement usage after failure", "error", err)
@@ -389,18 +393,38 @@ func (srv *Server) recordLLMCall(ctx context.Context, req aiRequest, chargedOn *
 	metrics.AITokensTotal.WithLabelValues(req.feature, "input").Add(float64(answer.inputTokens))
 	metrics.AITokensTotal.WithLabelValues(req.feature, "output").Add(float64(answer.outputTokens))
 
-	if answered {
+	if failure == nil {
 		if err := srv.store.PutAICache(ctx, req.orgID, req.feature, ai.PromptVersion(), req.inputHash, answer.response, req.cacheTTL); err != nil {
 			slog.ErrorContext(ctx, "ai: cache put", "error", err)
 		}
 	}
 }
 
-// isQueryAnswer reports whether a structured query response holds JSON other than null. The
-// handler checks the query itself.
-func isQueryAnswer(response json.RawMessage) bool {
-	text := strings.TrimSpace(string(response))
-	return text != "" && text != "null"
+// compileQueryAnswer checks and compiles the query in a structured query response.
+func compileQueryAnswer(response json.RawMessage) (*dsl.CompiledRule, error) {
+	if text := strings.TrimSpace(string(response)); text == "" || text == "null" {
+		return nil, errNoAnswer
+	}
+	rule, err := dsl.Parse(response)
+	if err != nil {
+		return nil, &invalidAnswerError{errorType: "dsl_parse", detail: "AI returned invalid query structure", cause: err}
+	}
+	if valErrs, _, _ := dsl.Validate(rule, false); hasBlockingErrors(valErrs) {
+		return nil, &invalidAnswerError{errorType: "dsl_validate", detail: "AI returned invalid query", cause: fmt.Errorf("%v", valErrs)}
+	}
+	compiled, err := dsl.Compile(rule, uuid.Nil, 0, uuid.Nil, nil)
+	if err != nil {
+		return nil, &invalidAnswerError{errorType: "dsl_compile", detail: "AI returned invalid query", cause: err}
+	}
+	return compiled, nil
+}
+
+// checkSummaryAnswer returns errNoAnswer for a summarize response without text.
+func checkSummaryAnswer(response json.RawMessage) error {
+	if strings.TrimSpace(summaryText(response)) == "" {
+		return errNoAnswer
+	}
+	return nil
 }
 
 // summaryText returns the summary in a summarize response, a JSON string, or "" when the

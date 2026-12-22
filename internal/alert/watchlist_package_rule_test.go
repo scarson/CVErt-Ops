@@ -13,7 +13,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 
-	"github.com/scarson/cvert-ops/internal/alert/dsl"
 	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
@@ -150,18 +149,16 @@ func (w *packageRuleWork) add(n planNode) {
 	}
 }
 
-// explainPackageRule runs a rule's statement over candidates, or over every CVE when nil,
-// as watchlistRuleWork does, and returns the packageRuleWork of its plan, and the plan.
-func explainPackageRule(t *testing.T, ctx context.Context, tdb *testutil.TestDB, compiled *dsl.CompiledRule, candidates []string) (packageRuleWork, []byte) {
+// parsePackageRuleWork returns the packageRuleWork of an EXPLAIN (ANALYZE, FORMAT JSON) plan.
+func parsePackageRuleWork(t *testing.T, plan []byte) packageRuleWork {
 	t.Helper()
-	_, _, plan := watchlistRuleWork(t, ctx, tdb, compiled, candidates)
 	var plans []struct{ Plan planNode }
 	if err := json.Unmarshal(plan, &plans); err != nil || len(plans) != 1 {
 		t.Fatalf("parse plan: %v\n%s", err, plan)
 	}
 	var w packageRuleWork
 	w.add(plans[0].Plan)
-	return w, plan
+	return w
 }
 
 // TestWatchlistPackage_WorkDoesNotGrowWithItems counts the rows a rule statement handles for
@@ -223,7 +220,8 @@ func TestWatchlistPackage_WorkDoesNotGrowWithItems(t *testing.T) {
 					t.Fatalf("count packages: %v", err)
 				}
 
-				work, plan := explainPackageRule(t, ctx, tdb, compiled, tc.candidates)
+				_, _, plan := watchlistRuleWork(t, ctx, tdb, compiled, tc.candidates)
+				work := parsePackageRuleWork(t, plan)
 				// A node reports its rows as a rounded average over its loops, so the
 				// limits leave room: twice the expected number, against 1,000 items.
 				if most := 2 * stored; work.packageRows == 0 || work.packageRows > most {
@@ -241,6 +239,29 @@ func TestWatchlistPackage_WorkDoesNotGrowWithItems(t *testing.T) {
 					t.Logf("plan:\n%s", plan)
 				}
 			})
+		}
+	}
+}
+
+// TestWatchlistPackage_CorpusRulesPackagesOutByName checks that a statement over every CVE,
+// a rule's or a digest's, takes apart the ecosystems of those packages alone that have the
+// name of some item (implementation-pitfalls.md DB-30).
+func TestWatchlistPackage_CorpusRulesPackagesOutByName(t *testing.T) {
+	t.Parallel()
+	tdb := testutil.NewCorpusDB(t)
+	ctx := context.Background()
+	orgID := tdb.MustCreateOrg(t, ctx, "PackageRuleOrg").ID
+	list := watchlistOf(t, ctx, tdb, orgID, packageItem("npm", "absent"), packageItem("PyPI", "absent"), packageItem("Debian", "absent"))
+
+	_, _, rulePlan := watchlistRuleWork(t, ctx, tdb, compileWatchlistRule(t, orgID, list), nil)
+	_, _, setPlan := watchlistSetWork(t, ctx, tdb, orgID, list, nil)
+	for name, plan := range map[string][]byte{"rule": rulePlan, "digest set": setPlan} {
+		work := parsePackageRuleWork(t, plan)
+		if work.packageRows == 0 {
+			t.Errorf("%s: read no stored package, so the statement shows nothing", name)
+		}
+		if work.refused != 0 {
+			t.Errorf("%s: refused %v parts of ecosystems, want none; plan:\n%s", name, work.refused, plan)
 		}
 	}
 }
@@ -265,7 +286,8 @@ func TestWatchlistPackage_ListWithoutPackageItemsReadsNoPackages(t *testing.T) {
 		if got := ruleMatches(t, ctx, tdb, compiled, candidates); !slices.Equal(got, ids[:1]) {
 			t.Errorf("candidates %v: rule matched %v, want %s alone", candidates, got, ids[0])
 		}
-		if work, plan := explainPackageRule(t, ctx, tdb, compiled, candidates); work.packageRows != 0 {
+		_, _, plan := watchlistRuleWork(t, ctx, tdb, compiled, candidates)
+		if work := parsePackageRuleWork(t, plan); work.packageRows != 0 {
 			t.Errorf("candidates %v: read %v stored packages, want none; plan:\n%s", candidates, work.packageRows, plan)
 		}
 	}

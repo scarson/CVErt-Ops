@@ -40,10 +40,9 @@ func newReportAPI(t *testing.T, db *testutil.TestDB, ts *httptest.Server) *repor
 	return &reportAPI{db: db, ts: ts, token: cookieValue(loginResp, "access_token"), orgID: reg.OrgID}
 }
 
-// readBody returns resp's body after checking its status, and closes it.
-func (a *reportAPI) readBody(t *testing.T, resp *http.Response, want int) []byte {
+// readReportBody returns resp's body after checking its status.
+func readReportBody(t *testing.T, resp *http.Response, want int) []byte {
 	t.Helper()
-	defer resp.Body.Close() //nolint:errcheck,gosec // G104
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatalf("read response: %v", err)
@@ -56,17 +55,23 @@ func (a *reportAPI) readBody(t *testing.T, resp *http.Response, want int) []byte
 
 func (a *reportAPI) create(t *testing.T, body string, want int) []byte {
 	t.Helper()
-	return a.readBody(t, doCreateReport(t, context.Background(), a.ts, a.token, a.orgID, body), want)
+	resp := doCreateReport(t, context.Background(), a.ts, a.token, a.orgID, body)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	return readReportBody(t, resp, want)
 }
 
 func (a *reportAPI) patch(t *testing.T, id, body string, want int) []byte {
 	t.Helper()
-	return a.readBody(t, doPatchReport(t, context.Background(), a.ts, a.token, a.orgID, id, body), want)
+	resp := doPatchReport(t, context.Background(), a.ts, a.token, a.orgID, id, body)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	return readReportBody(t, resp, want)
 }
 
 func (a *reportAPI) get(t *testing.T, id string) []byte {
 	t.Helper()
-	return a.readBody(t, doGetReport(t, context.Background(), a.ts, a.token, a.orgID, id), http.StatusOK)
+	resp := doGetReport(t, context.Background(), a.ts, a.token, a.orgID, id)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	return readReportBody(t, resp, http.StatusOK)
 }
 
 // createWith creates a report at 09:00 New York time with extra JSON members, such as

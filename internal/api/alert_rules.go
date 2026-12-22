@@ -278,6 +278,10 @@ func (srv *Server) createAlertRuleHandler(w http.ResponseWriter, r *http.Request
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: "name is required", Location: "body.name"})
 		return
 	}
+	if detail := nameTooLong(req.Name); detail != nil {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
+		return
+	}
 
 	wlUUIDs, err := parseWatchlistUUIDs(req.WatchlistIDs)
 	if err != nil {
@@ -291,15 +295,7 @@ func (srv *Server) createAlertRuleHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if hasBlockingErrors(valErrs) {
-		details := make([]*huma.ErrorDetail, len(valErrs))
-		for i, e := range valErrs {
-			loc := "body.conditions"
-			if e.Field != "" {
-				loc = "body.conditions[" + strconv.Itoa(e.Index) + "]." + e.Field
-			}
-			details[i] = &huma.ErrorDetail{Message: e.Message, Location: loc}
-		}
-		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "alert rule DSL validation failed", details...)
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "alert rule DSL validation failed", dslErrorDetails(valErrs)...)
 		return
 	}
 	_ = rule // rule fields already captured via parseDSL; meta used below
@@ -534,6 +530,10 @@ func (srv *Server) updateAlertRuleHandler(w http.ResponseWriter, r *http.Request
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: "name cannot be empty", Location: "body.name"})
 			return
 		}
+		if detail := nameTooLong(*req.Name); detail != nil {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
+			return
+		}
 		name = *req.Name
 	}
 	if req.Logic != nil {
@@ -559,15 +559,7 @@ func (srv *Server) updateAlertRuleHandler(w http.ResponseWriter, r *http.Request
 			return
 		}
 		if hasBlockingErrors(valErrs) {
-			details := make([]*huma.ErrorDetail, len(valErrs))
-			for i, e := range valErrs {
-				loc := "body.conditions"
-				if e.Field != "" {
-					loc = "body.conditions[" + strconv.Itoa(e.Index) + "]." + e.Field
-				}
-				details[i] = &huma.ErrorDetail{Message: e.Message, Location: loc}
-			}
-			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "alert rule DSL validation failed", details...)
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "alert rule DSL validation failed", dslErrorDetails(valErrs)...)
 			return
 		}
 		hasEPSS = meta.hasEPSS
@@ -623,6 +615,10 @@ func (srv *Server) updateAlertRuleHandler(w http.ResponseWriter, r *http.Request
 		Status:           newStatus,
 	})
 	if err != nil {
+		if isUniqueViolation(err) {
+			writeProblem(w, http.StatusConflict, "an alert rule with this name already exists")
+			return
+		}
 		slog.ErrorContext(r.Context(), "update alert rule", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return

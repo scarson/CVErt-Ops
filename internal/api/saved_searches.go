@@ -86,6 +86,10 @@ func validateDSL(queryJSON json.RawMessage) *huma.ErrorDetail {
 	return nil
 }
 
+// savedSearchNameInUse is the detail of the 409 for a name in use. Names are unique per
+// creator, and an admin may rename another member's shared search.
+const savedSearchNameInUse = "another saved search by the same person has this name"
+
 // ── Handlers ────────────────────────────────────────────────────────────────────
 
 // createSavedSearchHandler handles POST /api/v1/orgs/{org_id}/saved-searches.
@@ -107,9 +111,8 @@ func (srv *Server) createSavedSearchHandler(w http.ResponseWriter, r *http.Reque
 			&huma.ErrorDetail{Message: "name is required", Location: "body.name", Value: ""})
 		return
 	}
-	if len(req.Name) > 255 {
-		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
-			&huma.ErrorDetail{Message: "name must not exceed 255 characters", Location: "body.name", Value: req.Name})
+	if detail := nameTooLong(req.Name); detail != nil {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 		return
 	}
 	if req.NlQuery != nil && len(*req.NlQuery) > 1000 {
@@ -137,6 +140,10 @@ func (srv *Server) createSavedSearchHandler(w http.ResponseWriter, r *http.Reque
 		IsShared:  req.IsShared,
 	})
 	if err != nil {
+		if isUniqueViolation(err) {
+			writeProblem(w, http.StatusConflict, savedSearchNameInUse)
+			return
+		}
 		slog.ErrorContext(r.Context(), "create saved search", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
@@ -288,9 +295,8 @@ func (srv *Server) patchSavedSearchHandler(w http.ResponseWriter, r *http.Reques
 				&huma.ErrorDetail{Message: "name must not be empty", Location: "body.name", Value: ""})
 			return
 		}
-		if len(*req.Name) > 255 {
-			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
-				&huma.ErrorDetail{Message: "name must not exceed 255 characters", Location: "body.name", Value: *req.Name})
+		if detail := nameTooLong(*req.Name); detail != nil {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 			return
 		}
 		params.Name = *req.Name
@@ -317,6 +323,10 @@ func (srv *Server) patchSavedSearchHandler(w http.ResponseWriter, r *http.Reques
 
 	updated, err := srv.store.UpdateSavedSearch(r.Context(), orgID, id, params)
 	if err != nil {
+		if isUniqueViolation(err) {
+			writeProblem(w, http.StatusConflict, savedSearchNameInUse)
+			return
+		}
 		slog.ErrorContext(r.Context(), "update saved search", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return

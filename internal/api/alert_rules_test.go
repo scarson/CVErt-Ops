@@ -2505,3 +2505,25 @@ func TestAlertRule_NoFireOnNonMaterialChanges(t *testing.T) {
 		t.Errorf("create response has fire_on_non_material_changes: %v", body)
 	}
 }
+
+// TestAlertRule_DSLErrorsOmitWarnings sends a rule whose first condition draws a warning
+// and whose second is an error. The 422 lists the error alone, at its condition.
+func TestAlertRule_DSLErrorsOmitWarnings(t *testing.T) {
+	t.Parallel()
+	o := newOrgAPI(t)
+	const conditions = `[{"field":"description_primary","operator":"contains","value":"ab"},{"field":"cvss_v3_score","operator":"contains","value":7}]`
+	want := []string{"body.conditions[1].cvss_v3_score"}
+
+	refused := o.must(t, http.MethodPost, "/alert-rules",
+		`{"name":"R","logic":"and","conditions":`+conditions+`,"watchlist_ids":[],"enabled":false}`, http.StatusUnprocessableEntity)
+	if got := problemLocations(t, refused); !slices.Equal(got, want) {
+		t.Errorf("create error locations = %v, want %v (body %s)", got, want, refused)
+	}
+
+	rule := namedResources["alert rule"]
+	id := decodeID(t, o.must(t, http.MethodPost, rule.path, rule.createBody("R"), http.StatusCreated))
+	refused = o.must(t, http.MethodPatch, rule.path+"/"+id, `{"conditions":`+conditions+`}`, http.StatusUnprocessableEntity)
+	if got := problemLocations(t, refused); !slices.Equal(got, want) {
+		t.Errorf("patch error locations = %v, want %v (body %s)", got, want, refused)
+	}
+}

@@ -83,6 +83,10 @@ func (srv *Server) createChannelHandler(w http.ResponseWriter, r *http.Request) 
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: "name is required", Location: "body.name"})
 		return
 	}
+	if detail := nameTooLong(req.Name); detail != nil {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
+		return
+	}
 	if req.Type == "" {
 		req.Type = "webhook"
 	}
@@ -290,6 +294,10 @@ func (srv *Server) patchChannelHandler(w http.ResponseWriter, r *http.Request) {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: "name cannot be empty", Location: "body.name"})
 			return
 		}
+		if detail := nameTooLong(*req.Name); detail != nil {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
+			return
+		}
 		params.Name = *req.Name
 	}
 	if req.Config != nil {
@@ -315,6 +323,10 @@ func (srv *Server) patchChannelHandler(w http.ResponseWriter, r *http.Request) {
 
 	updated, err := srv.store.UpdateNotificationChannel(r.Context(), orgID, id, params)
 	if err != nil {
+		if isUniqueViolation(err) {
+			writeProblem(w, http.StatusConflict, "a channel with this name already exists")
+			return
+		}
 		slog.ErrorContext(r.Context(), "update notification channel", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return

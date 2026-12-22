@@ -115,6 +115,10 @@ func (srv *Server) createReportHandler(w http.ResponseWriter, r *http.Request) {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: "name is required", Location: "body.name", Value: ""})
 		return
 	}
+	if detail := nameTooLong(req.Name); detail != nil {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
+		return
+	}
 	if strings.TrimSpace(req.ScheduledTime) == "" {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: "scheduled_time is required", Location: "body.scheduled_time", Value: ""})
 		return
@@ -279,6 +283,10 @@ func (srv *Server) patchReportHandler(w http.ResponseWriter, r *http.Request) {
 				&huma.ErrorDetail{Message: "name must not be empty", Location: "body.name", Value: ""})
 			return
 		}
+		if detail := nameTooLong(*req.Name); detail != nil {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
+			return
+		}
 		params.Name = *req.Name
 	}
 	if req.ScheduledTime != nil {
@@ -347,6 +355,10 @@ func (srv *Server) patchReportHandler(w http.ResponseWriter, r *http.Request) {
 
 	updated, err := srv.store.UpdateScheduledReport(r.Context(), orgID, id, params)
 	if err != nil {
+		if isUniqueViolation(err) {
+			writeProblem(w, http.StatusConflict, "a report with this name already exists")
+			return
+		}
 		slog.ErrorContext(r.Context(), "update scheduled report", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return

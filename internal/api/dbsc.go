@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -100,9 +99,9 @@ func (srv *Server) dbscActive() bool {
 }
 
 // dbscAudience returns the absolute URL of the DBSC endpoint at path, the aud a
-// browser signs: EXTERNAL_URL, without a trailing "/", followed by path.
+// browser signs: EXTERNAL_URL followed by path.
 func (srv *Server) dbscAudience(path string) string {
-	return strings.TrimRight(srv.cfg.ExternalURL, "/") + path
+	return srv.cfg.ExternalURL + path
 }
 
 // allowDBSCRequest applies the checks both DBSC endpoints run first. A request

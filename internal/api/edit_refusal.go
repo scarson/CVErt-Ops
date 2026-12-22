@@ -13,9 +13,10 @@ import (
 // editRefusal is the error an edit callback of a store Update method returns for a change
 // that the row's current values rule out. The store returns it unchanged and stores nothing.
 type editRefusal struct {
-	status int
-	detail string
-	fields []*huma.ErrorDetail // the body fields at fault, if any
+	status      int
+	problemType string // the problem's type URI, or "" for none
+	detail      string
+	fields      []*huma.ErrorDetail // the body fields at fault, if any
 }
 
 func (e *editRefusal) Error() string { return e.detail }
@@ -27,15 +28,15 @@ func invalidEdit(field *huma.ErrorDetail) *editRefusal {
 }
 
 // writeEditError answers a PATCH whose store Update method returned err: the refusal of the
-// edit, a 409 with nameTaken when a unique index refused the name, or a logged 500. what
-// names the edit in the log.
-func writeEditError(w http.ResponseWriter, r *http.Request, err error, what, nameTaken string) {
+// edit, a 409 with nameTaken and its type ("" for none) when a unique index refused the
+// name, or a logged 500. what names the edit in the log.
+func writeEditError(w http.ResponseWriter, r *http.Request, err error, what, nameTakenType, nameTaken string) {
 	if refusal, ok := errors.AsType[*editRefusal](err); ok {
-		writeProblemWithErrors(w, refusal.status, refusal.detail, refusal.fields...)
+		writeProblemTypedWithErrors(w, refusal.status, refusal.problemType, refusal.detail, refusal.fields...)
 		return
 	}
 	if isUniqueViolation(err) {
-		writeProblem(w, http.StatusConflict, nameTaken)
+		writeProblemTyped(w, http.StatusConflict, nameTakenType, nameTaken)
 		return
 	}
 	slog.ErrorContext(r.Context(), what, "error", err)

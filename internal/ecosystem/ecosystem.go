@@ -100,7 +100,8 @@ func Names() []string {
 }
 
 // Valid reports whether value is a canonical base name, or one that takes a suffix
-// followed by a colon and a suffix. Matching is exact, including case.
+// followed by a colon and a suffix, with no white space around the suffix. Matching is
+// exact, including case.
 func Valid(value string) bool {
 	if value == "" || utf8.RuneCountInString(value) > maxValueLen || strings.ContainsFunc(value, unicode.IsControl) {
 		return false
@@ -109,7 +110,7 @@ func Valid(value string) bool {
 	if !slices.Contains(names, base) {
 		return false
 	}
-	return !hasSuffix || (takesSuffix[base] && suffix != "")
+	return !hasSuffix || (takesSuffix[base] && suffix != "" && strings.TrimSpace(suffix) == suffix)
 }
 
 // FromGHSA returns the canonical name for a GHSA ecosystem. A name it does not

@@ -38,8 +38,9 @@ type dbscServerOptions struct {
 	dbscDisabled    bool          // DBSC_ENABLED false, which stops new registration offers
 	deadline        time.Duration // replaces dbscRequestDeadline when not zero
 	events          bool          // record security events with a real writer, srv.eventWriter
-	// externalURLSuffix is appended to EXTERNAL_URL, for example "/" to test an
-	// EXTERNAL_URL written with a trailing slash.
+	// externalURLSuffix is appended to the EXTERNAL_URL that the server's configuration
+	// is loaded from, for example "/" to test one written with a trailing slash. A test
+	// that sets it cannot be parallel.
 	externalURLSuffix string
 	// frozenIPLimit gives the DBSC per-IP limiter its production burst and a
 	// refill of one request per hour, so a test that drains it is not undone by
@@ -89,7 +90,17 @@ func newDBSCServer(t *testing.T, db *testutil.TestDB, opts dbscServerOptions) (*
 	ts := httptest.NewUnstartedServer(srv.Handler())
 	// The listener exists before the server starts, so the configuration is
 	// complete before any request reads it.
-	cfg.ExternalURL = "https://" + ts.Listener.Addr().String() + opts.externalURLSuffix
+	cfg.ExternalURL = "https://" + ts.Listener.Addr().String()
+	if opts.externalURLSuffix != "" {
+		t.Setenv("DATABASE_URL", "postgres://test:test@localhost/test")
+		t.Setenv("JWT_SECRET", testJWTSecret)
+		t.Setenv("EXTERNAL_URL", cfg.ExternalURL+opts.externalURLSuffix)
+		loaded, err := config.Load()
+		if err != nil {
+			t.Fatalf("load configuration: %v", err)
+		}
+		cfg.ExternalURL = loaded.ExternalURL
+	}
 	ts.StartTLS()
 	t.Cleanup(ts.Close)
 	t.Cleanup(srv.Close)

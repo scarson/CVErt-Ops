@@ -159,12 +159,13 @@ func TestParse_ConditionDecodeError(t *testing.T) {
 		data      string
 		wantIndex int
 		wantKey   string
+		want      string
 	}{
-		{"Parse: wrong-typed operator", parseErr, `{"logic":"and","conditions":[` + first + `,{"field":"severity","operator":5,"value":"high"}]}`, 1, "operator"},
-		{"Parse: wrong-typed field", parseErr, `{"logic":"and","conditions":[{"field":true,"operator":"eq","value":"high"}]}`, 0, "field"},
-		{"Parse: condition not an object", parseErr, `{"logic":"and","conditions":[` + first + `,5]}`, 1, ""},
-		{"ParseConditions: wrong-typed operator", parseConditionsErr, `[` + first + `,{"field":"severity","operator":5,"value":"high"}]`, 1, "operator"},
-		{"ParseConditions: condition not an object", parseConditionsErr, `[` + first + `,"x"]`, 1, ""},
+		{"Parse: wrong-typed operator", parseErr, `{"logic":"and","conditions":[` + first + `,{"field":"severity","operator":5,"value":"high"}]}`, 1, "operator", "dsl: conditions[1].operator must be a string, not a number"},
+		{"Parse: wrong-typed field", parseErr, `{"logic":"and","conditions":[{"field":true,"operator":"eq","value":"high"}]}`, 0, "field", "dsl: conditions[0].field must be a string, not true or false"},
+		{"Parse: condition not an object", parseErr, `{"logic":"and","conditions":[` + first + `,5]}`, 1, "", "dsl: conditions[1] must be an object, not a number"},
+		{"ParseConditions: wrong-typed operator", parseConditionsErr, `[` + first + `,{"field":"severity","operator":5,"value":"high"}]`, 1, "operator", "dsl: conditions[1].operator must be a string, not a number"},
+		{"ParseConditions: condition not an object", parseConditionsErr, `[` + first + `,"x"]`, 1, "", "dsl: conditions[1] must be an object, not a string"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -178,8 +179,8 @@ func TestParse_ConditionDecodeError(t *testing.T) {
 				t.Errorf("ConditionDecodeError = {Index %d, Key %q}, want {Index %d, Key %q}",
 					decodeErr.Index, decodeErr.Key, tt.wantIndex, tt.wantKey)
 			}
-			if !strings.HasPrefix(err.Error(), "dsl: invalid JSON: json: ") {
-				t.Errorf("error message %q, want the invalid-JSON message", err)
+			if err.Error() != tt.want {
+				t.Errorf("error message %q, want %q", err, tt.want)
 			}
 			if _, ok := errors.AsType[*jsonv2.SemanticError](err); !ok {
 				t.Errorf("error %v does not hold the decoder's *json.SemanticError", err)
@@ -191,6 +192,26 @@ func TestParse_ConditionDecodeError(t *testing.T) {
 	_, err := dsl.Parse([]byte(`{"logic":"and","conditions":{"field":"severity"}}`))
 	if decodeErr, ok := errors.AsType[*dsl.ConditionDecodeError](err); ok || err == nil {
 		t.Errorf("conditions as an object: error = %v (%+v), want an error that is not a *dsl.ConditionDecodeError", err, decodeErr)
+	}
+}
+
+// TestParse_WrongJSONTypeOutsideConditions covers the parts of a query that hold the conditions.
+func TestParse_WrongJSONTypeOutsideConditions(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		parse      func([]byte) error
+		data, want string
+	}{
+		{parseErr, `5`, "dsl: the query must be an object, not a number"},
+		{parseErr, `[]`, "dsl: the query must be an object, not an array"},
+		{parseErr, `{"logic":5,"conditions":[]}`, "dsl: logic must be a string, not a number"},
+		{parseErr, `{"logic":"and","conditions":{"field":"severity"}}`, "dsl: conditions must be an array, not an object"},
+		{parseErr, `{"logic":"and","conditions":"x"}`, "dsl: conditions must be an array, not a string"},
+		{parseConditionsErr, `{}`, "dsl: conditions must be an array, not an object"},
+	} {
+		if err := tt.parse([]byte(tt.data)); err == nil || err.Error() != tt.want {
+			t.Errorf("%s: error %v, want %q", tt.data, err, tt.want)
+		}
 	}
 }
 

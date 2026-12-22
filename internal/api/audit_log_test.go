@@ -17,7 +17,6 @@ import (
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
-
 // setupAuditAPIOrg creates a server with audit enabled, registers a user,
 // upgrades the org to enterprise tier, and returns the pieces tests need.
 func setupAuditAPIOrg(t *testing.T, db *testutil.TestDB) (*Server, *httptest.Server, *audit.Writer, string, uuid.UUID) {
@@ -460,9 +459,9 @@ func TestAuditAPI_InvalidParams(t *testing.T) {
 	oid := orgID.String()
 
 	tests := []struct {
-		name   string
-		query  string
-		want   int
+		name  string
+		query string
+		want  int
 	}{
 		{"limit non-integer", "limit=abc", http.StatusBadRequest},
 		{"limit zero", "limit=0", http.StatusBadRequest},

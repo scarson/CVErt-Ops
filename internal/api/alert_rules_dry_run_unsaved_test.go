@@ -213,6 +213,8 @@ func TestDryRunUnsaved_Refused(t *testing.T) {
 		// A value is raw JSON to the decoder; Validate refuses its type, under the condition's field.
 		{"wrong-typed value in condition 1", body(`"and"`, `[`+scoreCond+`,{"field":"severity","operator":"in","value":5}]`, "", ""),
 			422, []string{"body.conditions[1].severity"}},
+		{"space after a CVE ID", body(`"and"`, `[`+scoreCond+`,{"field":"cve_id","operator":"eq","value":"CVE-2024-3094 "}]`, "", ""),
+			422, []string{"body.conditions[1].cve_id"}},
 		{"conditions not an array", body(`"and"`, `{"field":"severity"}`, "", ""), 422, []string{"body.conditions"}},
 		{"no conditions", body(`"and"`, `[]`, "", ""), 422, []string{"body.conditions"}},
 		{"missing conditions", body(`"and"`, "", "", ""), 422, []string{"body.conditions"}},

@@ -224,6 +224,28 @@ func TestLoad_RetentionWindows(t *testing.T) {
 		map[string]int{"1": 1, "540": 540}, []string{"0", "-1", "541"})
 }
 
+// TestLoad_ExternalURLWithoutTrailingSlash covers the base of every link and callback URL:
+// each use appends a path that starts with a slash.
+func TestLoad_ExternalURLWithoutTrailingSlash(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://test:test@localhost/test")
+	t.Setenv("JWT_SECRET", "test-secret-for-defaults")
+	for value, want := range map[string]string{
+		"https://cvert.example.com":           "https://cvert.example.com",
+		"https://cvert.example.com/":          "https://cvert.example.com",
+		"https://cvert.example.com//":         "https://cvert.example.com",
+		"https://cvert.example.com/security/": "https://cvert.example.com/security",
+	} {
+		t.Setenv("EXTERNAL_URL", value)
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load with EXTERNAL_URL %q: %v", value, err)
+		}
+		if cfg.ExternalURL != want {
+			t.Errorf("EXTERNAL_URL %q loaded as %q, want %q", value, cfg.ExternalURL, want)
+		}
+	}
+}
+
 func TestLoad_Defaults(t *testing.T) {
 	// Set only the required env vars; all envDefault fields should get defaults.
 	t.Setenv("DATABASE_URL", "postgres://test:test@localhost/test")

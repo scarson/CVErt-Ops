@@ -13,7 +13,14 @@ import { Input } from '@/components/ui/input'
 import type { ApiResult } from '@/composables/useOrgResource'
 import { changedElsewhere, refusedWith, trackStored, useQueryForm } from '@/composables/useQueryForm'
 import client from '@/lib/api/client'
-import { isUnconfirmed, maybeCreated, problemDetail, type FieldError } from '@/lib/api/problems'
+import {
+  PROBLEM_ALERT_RULE_NAME_TAKEN,
+  isUnconfirmed,
+  maybeCreated,
+  problemDetail,
+  problemType,
+  type FieldError,
+} from '@/lib/api/problems'
 import type { components } from '@/lib/api/schema'
 import type { RuleQuery } from '@/lib/alertRules/draft'
 import { sameWatchlists } from '@/lib/watchlists'
@@ -25,6 +32,7 @@ type AlertRule = components['schemas']['AlertRuleEntry']
 const props = defineProps<{ rule: AlertRule | null }>()
 
 const LIST = '/alert-rules'
+const FAILED = 'Could not save the rule. Please try again.'
 
 const auth = useAuthStore()
 
@@ -52,7 +60,7 @@ const { name, edited, queryChanged, queryErrors, losesQuery, errors, formError, 
   back,
   queryAt: 'body',
   locations: { 'body.watchlist_ids': 'watchlists' },
-  fallback: 'Could not save the rule. Please try again.',
+  fallback: FAILED,
   otherChanges: () => watchlistsChanged.value,
 })
 
@@ -99,11 +107,11 @@ async function change(org_id: string, id: string): Promise<ApiResult<AlertRule>>
       ...(watchlistsChanged.value && { watchlist_ids: watchlistIds.value }),
     },
   })
-  // The other conflict is a change of the query while the rule is being scanned. Both have the
-  // same problem type.
-  const detail = problemDetail(result.error, '')
-  const scanning = result.response.status === 409 && detail !== '' && !detail.includes('name already exists')
-  return scanning ? refusedWith(detail) : result
+  const { error, response } = result
+  // The other conflict is a change of the query while the rule is being scanned.
+  return response.status === 409 && problemType(error) !== PROBLEM_ALERT_RULE_NAME_TAKEN
+    ? refusedWith(problemDetail(error, FAILED))
+    : result
 }
 
 // `enabled` is for a new rule: an edit leaves the rule running or not, as it is.

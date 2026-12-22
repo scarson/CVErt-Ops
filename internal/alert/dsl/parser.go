@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+
+	"github.com/scarson/cvert-ops/internal/jsontype"
 )
 
 // UnknownKeyError reports a key that the DSL does not define, in the rule object
@@ -27,15 +29,20 @@ func (e *UnknownKeyError) Error() string {
 
 // ConditionDecodeError reports a condition whose JSON does not decode into the
 // DSL's types: a condition that is not an object, or a member of the wrong JSON
-// type (a number where operator takes a string). Its message is the
-// invalid-JSON message of any other decode failure.
+// type (a number where operator takes a string).
 type ConditionDecodeError struct {
-	Index int    // index of the condition
-	Key   string // the condition member the decoder names; "" for the condition as a whole
-	Err   error  // the decoder's error
+	Index int                   // index of the condition
+	Key   string                // the condition member the decoder names; "" for the condition as a whole
+	Err   *jsonv2.SemanticError // the decoder's error
 }
 
-func (e *ConditionDecodeError) Error() string { return "dsl: invalid JSON: " + e.Err.Error() }
+func (e *ConditionDecodeError) Error() string {
+	member := ""
+	if e.Key != "" {
+		member = "." + e.Key
+	}
+	return fmt.Sprintf("dsl: conditions[%d]%s %s", e.Index, member, jsontype.Mismatch(e.Err))
+}
 
 func (e *ConditionDecodeError) Unwrap() error { return e.Err }
 
@@ -93,7 +100,8 @@ var decodeOptions = jsonv2.RejectUnknownMembers(true)
 // decodeError converts an error from a decode with decodeOptions: an unknown
 // key becomes an *UnknownKeyError located under conditionsPath (see
 // unknownKeyError); any other semantic error inside a condition becomes a
-// *ConditionDecodeError; any other error is reported as invalid JSON.
+// *ConditionDecodeError; one outside the conditions names the part of the query; and any
+// other error is reported as invalid JSON.
 func decodeError(err error, conditionsPath ...string) error {
 	semErr, ok := errors.AsType[*jsonv2.SemanticError](err)
 	if ok && errors.Is(semErr.Err, jsonv2.ErrUnknownName) {
@@ -101,8 +109,17 @@ func decodeError(err error, conditionsPath ...string) error {
 	}
 	if ok {
 		if index, key, inCondition := conditionMember(semErr.JSONPointer, conditionsPath); inCondition {
-			return &ConditionDecodeError{Index: index, Key: key, Err: err}
+			return &ConditionDecodeError{Index: index, Key: key, Err: semErr}
 		}
+		part := semErr.JSONPointer.LastToken()
+		switch {
+		case part != "":
+		case len(conditionsPath) == 0:
+			part = "conditions"
+		default:
+			part = "the query"
+		}
+		return fmt.Errorf("dsl: %s %s", part, jsontype.Mismatch(semErr))
 	}
 	return fmt.Errorf("dsl: invalid JSON: %w", err)
 }

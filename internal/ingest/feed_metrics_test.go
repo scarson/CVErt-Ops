@@ -1,5 +1,5 @@
 // ABOUTME: Tests the per-feed gauges the scheduler keeps in step with feed_sync_state.
-// ABOUTME: Also covers the EPSS handler's metrics and the metric names in the staleness alert rules.
+// ABOUTME: Also covers the EPSS handler's metrics and the metric names in the feed alert rules.
 package ingest
 
 import (
@@ -8,12 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/scarson/cvert-ops/internal/metrics"
 	"github.com/scarson/cvert-ops/internal/store"
@@ -66,6 +68,10 @@ func TestScheduler_ExportsFeedState(t *testing.T) {
 	if _, ok := intervals["kev"]; ok {
 		t.Error("paused kev has an interval, so it would be reported as stale")
 	}
+	const pausedName = "cvertops_feed_paused"
+	if got := feedGauges(t, reg, pausedName); got["kev"] != 1 || got["nvd"] != 0 || len(got) != len(intervals)+1 {
+		t.Errorf("paused gauges = %v, want kev 1 and every other scheduled feed 0", got)
+	}
 	for feedName := range intervals {
 		if !IsKnownFeed(feedName) {
 			t.Errorf("%s is not a feed but has an interval", feedName)
@@ -82,6 +88,9 @@ func TestScheduler_ExportsFeedState(t *testing.T) {
 	}
 	if intervals["kev"] != 86400 {
 		t.Errorf("resumed kev interval = %v, want 86400", intervals["kev"])
+	}
+	if got := feedGauges(t, reg, pausedName); got["kev"] != 0 || got["nvd"] != 1 {
+		t.Errorf("paused gauges = %v after resuming kev and pausing nvd, want kev 0 and nvd 1", got)
 	}
 }
 
@@ -127,23 +136,62 @@ func TestEPSSHandler_RecordsMetrics(t *testing.T) {
 	}
 }
 
-// TestFeedStalenessRules_UseExportedMetrics ties the alert rules to the gauges: a rule on
+// TestScheduler_BackoffIsNotAPause covers a feed the scheduler holds back after failures:
+// it stays visible to every rule about failing and stale feeds.
+func TestScheduler_BackoffIsNotAPause(t *testing.T) {
+	t.Parallel()
+	until := time.Now().Add(time.Hour)
+	ms := newMockSchedulerStore()
+	ms.syncStates["nvd"] = &store.FeedSyncState{FeedName: "nvd", ConsecutiveFailures: 9, BackoffUntil: &until}
+	reg := prometheus.NewRegistry()
+	NewSchedulerWithRegistry(ms, reg).tick(context.Background())
+	for name, want := range map[string]float64{
+		"cvertops_feed_paused": 0, "cvertops_feed_consecutive_failures": 9, "cvertops_feed_interval_seconds": 7200,
+	} {
+		if got, ok := feedGauges(t, reg, name)["nvd"]; !ok || got != want {
+			t.Errorf("%s = %v (exported %v), want %v", name, got, ok, want)
+		}
+	}
+}
+
+// TestFeedRules_UseExportedMetrics ties the alert rules to the gauges: a rule on
 // a renamed metric never fires and reports nothing.
-func TestFeedStalenessRules_UseExportedMetrics(t *testing.T) {
+func TestFeedRules_UseExportedMetrics(t *testing.T) {
 	t.Parallel()
 	rules, err := os.ReadFile("../../deploy/grafana/alerts.yml")
 	if err != nil {
 		t.Fatalf("read alert rules: %v", err)
 	}
+	var file struct {
+		Groups []struct {
+			Rules []struct {
+				Expr string `yaml:"expr"`
+			} `yaml:"rules"`
+		} `yaml:"groups"`
+	}
+	if err := yaml.Unmarshal(rules, &file); err != nil {
+		t.Fatalf("parse alert rules: %v", err)
+	}
+	var expressions []string
+	for _, group := range file.Groups {
+		for _, rule := range group.Rules {
+			expressions = append(expressions, rule.Expr)
+		}
+	}
 	for _, want := range []string{
 		"time() - cvertops_feed_last_success_timestamp > 2 * cvertops_feed_interval_seconds + 3600",
-		"cvertops_feed_interval_seconds unless cvertops_feed_last_success_timestamp",
+		"cvertops_feed_consecutive_failures > 5 unless on (job, feed) cvertops_feed_paused == 1",
+		"max by (job, feed) (cvertops_feed_interval_seconds) " +
+			"unless on (job, feed) cvertops_feed_last_success_timestamp " +
+			"and on (job, feed) count_over_time(max by (job, feed) (cvertops_feed_interval_seconds)[2d:5m]) > 518",
 	} {
-		if !strings.Contains(string(rules), "expr: "+want+"\n") {
+		if !slices.Contains(expressions, want) {
 			t.Errorf("alerts.yml has no rule with the expression %q", want)
 		}
 	}
 	for name, gauge := range map[string]*prometheus.GaugeVec{
+		"cvertops_feed_consecutive_failures":   metrics.FeedState.ConsecutiveFailures,
+		"cvertops_feed_paused":                 metrics.FeedState.Paused,
 		"cvertops_feed_last_success_timestamp": metrics.FeedState.LastSuccess,
 		"cvertops_feed_interval_seconds":       metrics.FeedState.Interval,
 	} {
@@ -153,4 +201,47 @@ func TestFeedStalenessRules_UseExportedMetrics(t *testing.T) {
 			t.Errorf("metric %s is defined as %s", name, desc)
 		}
 	}
+}
+
+// TestFeedHealthDashboard_RedWhereTheAlertFires keeps the Feed Health dashboard's failure
+// panel and FeedConsecutiveFailures (more than 5) on one threshold, so that a red feed that
+// is not paused is a feed the alert reports.
+func TestFeedHealthDashboard_RedWhereTheAlertFires(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("../../deploy/grafana/dashboards/feed-health.json")
+	if err != nil {
+		t.Fatalf("read dashboard: %v", err)
+	}
+	var dashboard struct {
+		Panels []struct {
+			Title       string `json:"title"`
+			FieldConfig struct {
+				Defaults struct {
+					Thresholds struct {
+						Steps []struct {
+							Color string   `json:"color"`
+							Value *float64 `json:"value"`
+						} `json:"steps"`
+					} `json:"thresholds"`
+				} `json:"defaults"`
+			} `json:"fieldConfig"`
+		} `json:"panels"`
+	}
+	if err := json.Unmarshal(raw, &dashboard); err != nil {
+		t.Fatalf("parse dashboard: %v", err)
+	}
+	for _, panel := range dashboard.Panels {
+		if panel.Title != "Consecutive Failures" {
+			continue
+		}
+		for _, step := range panel.FieldConfig.Defaults.Thresholds.Steps {
+			if step.Color == "red" && step.Value != nil {
+				if *step.Value != 6 {
+					t.Errorf("the panel turns red at %v failures, want 6, where the alert fires", *step.Value)
+				}
+				return
+			}
+		}
+	}
+	t.Fatal("the dashboard has no panel Consecutive Failures with a red threshold")
 }

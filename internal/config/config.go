@@ -214,6 +214,8 @@ func Load() (*Config, error) {
 	if err := env.Parse(cfg); err != nil {
 		return nil, err
 	}
+	// Every use appends a path that starts with a slash.
+	cfg.ExternalURL = strings.TrimRight(cfg.ExternalURL, "/")
 	// With no delivery slot per org, every claimed delivery would be returned to
 	// pending for ever while the worker reports itself healthy.
 	if cfg.NotifyMaxConcurrentPerOrg < 1 {

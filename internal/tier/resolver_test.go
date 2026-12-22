@@ -6,12 +6,12 @@ import "testing"
 
 func TestIntLimit(t *testing.T) {
 	tests := []struct {
-		name                      string
-		tier                      string
-		overrides                 map[string]any
-		limitName                 string
+		name                  string
+		tier                  string
+		overrides             map[string]any
+		limitName             string
 		free, pro, enterprise int
-		want                      int
+		want                  int
 	}{
 		{"free default", "free", nil, "max_alert_rules", 5, 50, -1, 5},
 		{"pro default", "pro", nil, "max_alert_rules", 5, 50, -1, 50},
@@ -36,12 +36,12 @@ func TestIntLimit(t *testing.T) {
 
 func TestBoolFlag(t *testing.T) {
 	tests := []struct {
-		name                      string
-		tier                      string
-		overrides                 map[string]any
-		flagName                  string
+		name                  string
+		tier                  string
+		overrides             map[string]any
+		flagName              string
 		free, pro, enterprise bool
-		want                      bool
+		want                  bool
 	}{
 		{"free no email", "free", nil, "channels_email", false, true, true, false},
 		{"pro has email", "pro", nil, "channels_email", false, true, true, true},

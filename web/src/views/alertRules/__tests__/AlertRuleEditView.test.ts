@@ -274,9 +274,9 @@ describe('AlertRuleEditView', () => {
 
       it('for a name in use shows it at the name', async () => {
         await fill()
-        posts[RULES] = problem(409, undefined, 'an alert rule with this name already exists')
+        posts[RULES] = problem(409, 'urn:cvert:error:alert_rule_name_taken', 'this name is in use')
         await submit()
-        expect(get('rule-name-error').text()).toBe('an alert rule with this name already exists')
+        expect(get('rule-name-error').text()).toBe('this name is in use')
         expect(has('form-error')).toBe(false)
         expect(document.activeElement).toBe(get('rule-name').element)
         expectDraftKept()
@@ -438,13 +438,14 @@ describe('AlertRuleEditView', () => {
     })
 
     it.each([
-      ['an alert rule with this name already exists', 'rule-name-error', 'form-error'],
-      ['rule is currently activating; wait for scan to complete before changing DSL', 'form-error', 'rule-name-error'],
-    ])('shows the conflict "%s" at %s', async (detail, shown, absent) => {
+      ['urn:cvert:error:alert_rule_name_taken', 'rule-name-error', 'form-error'],
+      ['urn:cvert:error:alert_rule_activating', 'form-error', 'rule-name-error'],
+    ])('shows the conflict %s at %s', async (type, shown, absent) => {
+      const detail = `the detail of ${type}`
       await openEdit()
       await get('rule-name').setValue('Renamed')
       await get('condition-value').setValue('low')
-      api.PATCH.mockResolvedValue(problem(409, undefined, detail))
+      api.PATCH.mockResolvedValue(problem(409, type, detail))
       await submit()
       expect(get(shown).text()).toBe(detail)
       expect(has(absent)).toBe(false)

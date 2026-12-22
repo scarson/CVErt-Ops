@@ -328,6 +328,44 @@ func (s *Store) GetOrgOwnerCount(ctx context.Context, orgID uuid.UUID) (int64, e
 	return n, err
 }
 
+// ErrInvitationPending reports that an unexpired, unaccepted invitation to the email exists.
+var ErrInvitationPending = errors.New("a pending invitation to this email exists")
+
+// InviteToOrg creates an invitation to an org whose tier allows limit members, pending
+// invitations included; a negative limit does not apply. It returns ErrTierLimit if the org
+// has that many, else ErrInvitationPending if the email has a pending invitation, and then
+// creates nothing, also when several people are invited at once. Accepting an invitation
+// keeps the number of slots in use, so it does not wait for this.
+func (s *Store) InviteToOrg(ctx context.Context, orgID uuid.UUID, limit int, email, role, token string, createdBy uuid.UUID, expiresAt time.Time) (*generated.OrgInvitation, error) {
+	var row generated.OrgInvitation
+	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		if err := requireBelowTierLimit(ctx, q, orgID, limitedMemberSlots, limit, q.CountMemberSlotsUsedByOrg); err != nil {
+			return err
+		}
+		// The lock covers this check too.
+		_, err := q.GetPendingInvitationByEmail(ctx, generated.GetPendingInvitationByEmailParams{OrgID: orgID, Email: email})
+		if err == nil {
+			return ErrInvitationPending
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("check pending invitation: %w", err)
+		}
+		row, err = q.CreateOrgInvitation(ctx, generated.CreateOrgInvitationParams{
+			OrgID:     orgID,
+			Email:     email,
+			Role:      role,
+			Token:     token,
+			CreatedBy: createdBy,
+			ExpiresAt: expiresAt,
+		})
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("invite to org: %w", err)
+	}
+	return &row, nil
+}
+
 // CreateOrgInvitation inserts an invitation record and returns it.
 func (s *Store) CreateOrgInvitation(ctx context.Context, orgID uuid.UUID, email, role, token string, createdBy uuid.UUID, expiresAt time.Time) (*generated.OrgInvitation, error) {
 	var row generated.OrgInvitation
@@ -448,30 +486,6 @@ func (s *Store) CancelInvitation(ctx context.Context, orgID, id uuid.UUID) (bool
 		return nil
 	})
 	return deleted, err
-}
-
-// HasPendingInvitation checks whether a pending (unexpired, unaccepted) invitation
-// exists for the given email in the org.
-func (s *Store) HasPendingInvitation(ctx context.Context, orgID uuid.UUID, email string) (bool, error) {
-	var exists bool
-	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		_, err := q.GetPendingInvitationByEmail(ctx, generated.GetPendingInvitationByEmailParams{
-			OrgID: orgID,
-			Email: email,
-		})
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		exists = true
-		return nil
-	})
-	if err != nil {
-		return false, fmt.Errorf("has pending invitation: %w", err)
-	}
-	return exists, nil
 }
 
 // OrgTierRow holds org identification and tier info for cross-org tier queries.

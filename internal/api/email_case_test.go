@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -238,12 +239,9 @@ func TestEmailCase_InvitationAcceptedByCaseVariant(t *testing.T) {
 		uuid.MustParse(owner.UserID), time.Now().Add(time.Hour)); err != nil {
 		t.Fatalf("CreateOrgInvitation: %v", err)
 	}
-	pending, err := db.HasPendingInvitation(ctx, orgID, "INVITED.USER@example.com")
-	if err != nil {
-		t.Fatalf("HasPendingInvitation: %v", err)
-	}
-	if !pending {
-		t.Error("HasPendingInvitation for another casing = false, want true")
+	if _, err := db.InviteToOrg(ctx, orgID, -1, "INVITED.USER@example.com", "member", "other-casing-token",
+		uuid.MustParse(owner.UserID), time.Now().Add(time.Hour)); !errors.Is(err, store.ErrInvitationPending) {
+		t.Errorf("InviteToOrg for another casing = %v, want ErrInvitationPending", err)
 	}
 
 	login := doLogin(t, ctx, ts, "invited.user@example.com", "test-password-1234")

@@ -294,32 +294,11 @@ func (srv *Server) createWatchlistHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Tier gating: check watchlist count limit.
 	resolver, ok := r.Context().Value(ctxTierResolver).(*tier.Resolver)
 	if !ok {
 		slog.ErrorContext(r.Context(), "tier resolver missing from context")
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
-	}
-	limit := resolver.ResolveInt(tier.LimitWatchlists)
-	if limit >= 0 {
-		count, err := srv.store.CountWatchlistsByOrg(r.Context(), orgID)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "count watchlists for tier check", "error", err)
-			writeProblem(w, http.StatusInternalServerError, "internal error")
-			return
-		}
-		if count >= int64(limit) {
-			srv.auditLog(r, audit.Entry{
-				OrgID:      orgID,
-				Action:     "create",
-				EntityType: "watchlist",
-				Success:    false,
-				Metadata:   map[string]any{"reason": "tier_limit"},
-			})
-			writeProblemTyped(w, http.StatusForbidden, problemTypeTierLimit, "watchlist limit reached for current tier")
-			return
-		}
 	}
 
 	var req createWatchlistBody
@@ -350,8 +329,19 @@ func (srv *Server) createWatchlistHandler(w http.ResponseWriter, r *http.Request
 		desc = sql.NullString{String: *req.Description, Valid: true}
 	}
 
-	row, err := srv.store.CreateWatchlist(r.Context(), orgID, groupID, req.Name, desc)
+	row, err := srv.store.CreateWatchlistWithinLimit(r.Context(), orgID, resolver.ResolveInt(tier.LimitWatchlists), groupID, req.Name, desc)
 	if err != nil {
+		if errors.Is(err, store.ErrTierLimit) {
+			srv.auditLog(r, audit.Entry{
+				OrgID:      orgID,
+				Action:     "create",
+				EntityType: "watchlist",
+				Success:    false,
+				Metadata:   map[string]any{"reason": "tier_limit"},
+			})
+			writeProblemTyped(w, http.StatusForbidden, problemTypeTierLimit, "watchlist limit reached for current tier")
+			return
+		}
 		if isUniqueViolation(err) {
 			writeProblem(w, http.StatusConflict, "watchlist name already exists")
 			return

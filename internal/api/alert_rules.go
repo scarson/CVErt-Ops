@@ -242,32 +242,11 @@ func (srv *Server) createAlertRuleHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Tier gating: check alert rule count limit.
 	resolver, ok := r.Context().Value(ctxTierResolver).(*tier.Resolver)
 	if !ok {
 		slog.ErrorContext(r.Context(), "tier resolver missing from context")
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
-	}
-	limit := resolver.ResolveInt(tier.LimitAlertRules)
-	if limit >= 0 {
-		count, err := srv.store.CountAlertRulesByOrg(r.Context(), orgID)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "count alert rules for tier check", "error", err)
-			writeProblem(w, http.StatusInternalServerError, "internal error")
-			return
-		}
-		if count >= int64(limit) {
-			srv.auditLog(r, audit.Entry{
-				OrgID:      orgID,
-				Action:     "create",
-				EntityType: "alert_rule",
-				Success:    false,
-				Metadata:   map[string]any{"reason": "tier_limit"},
-			})
-			writeProblemTyped(w, http.StatusForbidden, problemTypeTierLimit, "alert rule limit reached for current tier")
-			return
-		}
 	}
 
 	var req createAlertRuleBody
@@ -318,7 +297,7 @@ func (srv *Server) createAlertRuleHandler(w http.ResponseWriter, r *http.Request
 		status = "draft"
 	}
 
-	row, err := srv.store.CreateAlertRule(r.Context(), orgID, store.CreateAlertRuleParams{
+	row, err := srv.store.CreateAlertRuleWithinLimit(r.Context(), orgID, resolver.ResolveInt(tier.LimitAlertRules), store.CreateAlertRuleParams{
 		Name:             req.Name,
 		Logic:            req.Logic,
 		Conditions:       req.Conditions,
@@ -328,6 +307,17 @@ func (srv *Server) createAlertRuleHandler(w http.ResponseWriter, r *http.Request
 		Status:           status,
 	})
 	if err != nil {
+		if errors.Is(err, store.ErrTierLimit) {
+			srv.auditLog(r, audit.Entry{
+				OrgID:      orgID,
+				Action:     "create",
+				EntityType: "alert_rule",
+				Success:    false,
+				Metadata:   map[string]any{"reason": "tier_limit"},
+			})
+			writeProblemTyped(w, http.StatusForbidden, problemTypeTierLimit, "alert rule limit reached for current tier")
+			return
+		}
 		if isUniqueViolation(err) {
 			writeProblem(w, http.StatusConflict, "an alert rule with this name already exists")
 			return

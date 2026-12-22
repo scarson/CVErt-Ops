@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/audit"
 	"github.com/scarson/cvert-ops/internal/notify"
+	"github.com/scarson/cvert-ops/internal/store"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/tier"
 )
@@ -492,25 +494,11 @@ func (srv *Server) createInvitationHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// Tier gating: check member count limit.
 	resolver, ok := r.Context().Value(ctxTierResolver).(*tier.Resolver)
 	if !ok {
 		slog.ErrorContext(r.Context(), "tier resolver missing from context")
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
-	}
-	limit := resolver.ResolveInt(tier.LimitMembers)
-	if limit >= 0 {
-		count, err := srv.store.CountMemberSlotsUsedByOrg(r.Context(), orgID)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "count member slots for tier check", "error", err)
-			writeProblem(w, http.StatusInternalServerError, "internal error")
-			return
-		}
-		if count >= int64(limit) {
-			writeProblemTyped(w, http.StatusForbidden, problemTypeTierLimit, "tier limit: max members reached")
-			return
-		}
 	}
 
 	// Caller cannot invite with a role higher than their own effective role.
@@ -524,18 +512,6 @@ func (srv *Server) createInvitationHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// Reject duplicate pending invitations for the same email.
-	hasPending, err := srv.store.HasPendingInvitation(r.Context(), orgID, req.Email)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "create invitation: check pending", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if hasPending {
-		writeProblem(w, http.StatusConflict, "a pending invitation already exists for this email")
-		return
-	}
-
 	tokenBytes := make([]byte, 32)
 	if _, err := rand.Read(tokenBytes); err != nil {
 		slog.ErrorContext(r.Context(), "create invitation: generate token", "error", err)
@@ -545,7 +521,15 @@ func (srv *Server) createInvitationHandler(w http.ResponseWriter, r *http.Reques
 	token := hex.EncodeToString(tokenBytes)
 	expiresAt := time.Now().UTC().Add(7 * 24 * time.Hour)
 
-	inv, err := srv.store.CreateOrgInvitation(r.Context(), orgID, req.Email, req.Role, token, callerID, expiresAt)
+	inv, err := srv.store.InviteToOrg(r.Context(), orgID, resolver.ResolveInt(tier.LimitMembers), req.Email, req.Role, token, callerID, expiresAt)
+	if errors.Is(err, store.ErrTierLimit) {
+		writeProblemTyped(w, http.StatusForbidden, problemTypeTierLimit, "tier limit: max members reached")
+		return
+	}
+	if errors.Is(err, store.ErrInvitationPending) {
+		writeProblem(w, http.StatusConflict, "a pending invitation already exists for this email")
+		return
+	}
 	if err != nil {
 		slog.ErrorContext(r.Context(), "create invitation", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")

@@ -50,6 +50,7 @@ type ReplaceWatchlistItemsResult struct {
 // WatchlistStore defines the DB operations needed by watchlist HTTP handlers.
 type WatchlistStore interface {
 	CreateWatchlist(ctx context.Context, orgID uuid.UUID, groupID uuid.NullUUID, name string, description sql.NullString) (*WatchlistRow, error)
+	CreateWatchlistWithinLimit(ctx context.Context, orgID uuid.UUID, limit int, groupID uuid.NullUUID, name string, description sql.NullString) (*WatchlistRow, error)
 	GetWatchlist(ctx context.Context, orgID, id uuid.UUID) (*WatchlistRow, error)
 	ListWatchlists(ctx context.Context, orgID uuid.UUID, afterTime *time.Time, afterID *uuid.UUID, limit int) ([]WatchlistRow, error)
 	UpdateWatchlist(ctx context.Context, orgID, id uuid.UUID, edit func(watchlist *WatchlistRow) error) (before, after *WatchlistRow, err error)
@@ -66,8 +67,18 @@ type WatchlistStore interface {
 // CreateWatchlist inserts a new watchlist for the given org. Returns the created watchlist
 // with ItemCount = 0.
 func (s *Store) CreateWatchlist(ctx context.Context, orgID uuid.UUID, groupID uuid.NullUUID, name string, description sql.NullString) (*WatchlistRow, error) {
+	return s.CreateWatchlistWithinLimit(ctx, orgID, noTierLimit, groupID, name, description)
+}
+
+// CreateWatchlistWithinLimit is CreateWatchlist for an org whose tier allows limit
+// watchlists; a negative limit does not apply. It returns ErrTierLimit, and creates
+// nothing, if the org has that many, also when several watchlists are created at once.
+func (s *Store) CreateWatchlistWithinLimit(ctx context.Context, orgID uuid.UUID, limit int, groupID uuid.NullUUID, name string, description sql.NullString) (*WatchlistRow, error) {
 	var row generated.Watchlist
 	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		if err := requireBelowTierLimit(ctx, q, orgID, limitedWatchlists, limit, q.CountWatchlistsByOrg); err != nil {
+			return err
+		}
 		var err error
 		row, err = q.CreateWatchlist(ctx, generated.CreateWatchlistParams{
 			OrgID:       orgID,

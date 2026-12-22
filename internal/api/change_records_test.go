@@ -140,6 +140,7 @@ func newAuditFixture(t *testing.T) auditFixture {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	_, ts, aw := newAuditServer(t, db)
+	t.Cleanup(aw.Flush) // an answer can come before its entry is written
 	orgID, token := signInAdmin(t, ctx, ts)
 	orgUUID := mustParseUUID(t, orgID)
 	if err := db.UpdateOrgTier(ctx, orgUUID, "enterprise"); err != nil {

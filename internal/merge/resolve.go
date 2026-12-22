@@ -325,9 +325,22 @@ func boolRank(b bool) int {
 // ordered by their JSON form. CNAs repeat whole entries within one record, and the
 // MITRE copy and NVD's relay can differ. CNA data can only report a version as
 // affected or unresolved, so keeping a stale copy is the safe direction.
+//
+// The product names MSRC sends are left out when another source's entries name
+// Microsoft. Both are then Microsoft's list of the same products, and MSRC's has no
+// lower bounds and one entry for each processor architecture and edition.
 func resolveCNAAffected(patches map[string]feed.CanonicalPatch) ([]feed.CNAAffected, error) {
+	recordNamesMicrosoft := false
+	for source, p := range patches {
+		if source != SourceMSRC && slices.ContainsFunc(p.CNAAffected, namesMicrosoft) {
+			recordNamesMicrosoft = true
+		}
+	}
 	byKey := make(map[string]feed.CNAAffected)
-	for _, p := range patches {
+	for source, p := range patches {
+		if source == SourceMSRC && recordNamesMicrosoft {
+			continue
+		}
 		for _, a := range p.CNAAffected {
 			key, err := json.Marshal(a)
 			if err != nil {
@@ -344,6 +357,11 @@ func resolveCNAAffected(patches map[string]feed.CanonicalPatch) ([]feed.CNAAffec
 		entries = append(entries, byKey[key])
 	}
 	return entries, nil
+}
+
+// namesMicrosoft reports whether an affected entry's vendor is Microsoft.
+func namesMicrosoft(a feed.CNAAffected) bool {
+	return strings.EqualFold(a.Vendor, "microsoft")
 }
 
 // firstStr returns the first non-empty string produced by field() when

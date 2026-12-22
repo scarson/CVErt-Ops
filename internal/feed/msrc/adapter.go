@@ -128,6 +128,7 @@ func parseCSAFDocument(data []byte) (*csaf.Document, error) {
 // csafToPatches converts a parsed CSAF document into CanonicalPatch values.
 func csafToPatches(doc *csaf.Document) []feed.CanonicalPatch {
 	lookup := doc.ProductTree.Lookup()
+	products := doc.ProductTree.NamedProducts()
 	var patches []feed.CanonicalPatch
 
 	for _, vuln := range doc.Vulnerabilities {
@@ -197,24 +198,8 @@ func csafToPatches(doc *csaf.Document) []feed.CanonicalPatch {
 			})
 		}
 
-		// Affected products via product tree lookup (dedup on normalized key)
-		seen := make(map[string]struct{})
-		for _, pid := range vuln.ProductStatus.KnownAffected {
-			name, ok := lookup[pid]
-			if !ok {
-				continue
-			}
-			normalized := strings.ToLower(name)
-			if _, dup := seen[normalized]; dup {
-				continue
-			}
-			seen[normalized] = struct{}{}
-			cleanName := strings.Clone(feed.StripNullBytes(name))
-			p.AffectedCPEs = append(p.AffectedCPEs, feed.AffectedCPE{
-				CPE:           cleanName,
-				CPENormalized: strings.Clone(feed.StripNullBytes(normalized)),
-			})
-		}
+		// MSRC names its products and sends no CPE for them, so AffectedCPEs stays empty.
+		p.CNAAffected = affectedProducts(vuln.ProductStatus.KnownAffected, products)
 
 		// Vendor enrichment
 		enrichment := buildVendorEnrichment(vuln, lookup)
@@ -227,6 +212,56 @@ func csafToPatches(doc *csaf.Document) []feed.CanonicalPatch {
 	}
 
 	return patches
+}
+
+// affectedProducts returns one entry for each product name among the known_affected
+// product IDs, with the versions it is affected in. An ID the product tree does not
+// hold has no name and is left out.
+func affectedProducts(ids []string, products map[string]csaf.NamedProduct) []feed.CNAAffected {
+	var out []feed.CNAAffected
+	index := make(map[string]int) // product name to its place in out
+	for _, id := range ids {
+		name := feed.StripNullBytes(products[id].Name)
+		if name == "" {
+			continue
+		}
+		i, ok := index[name]
+		if !ok {
+			i = len(out)
+			index[name] = i
+			out = append(out, feed.CNAAffected{Vendor: "Microsoft", Product: strings.Clone(name)})
+		}
+		v := affectedVersions(products[id].VersionRange)
+		listed := slices.ContainsFunc(out[i].Versions, func(o feed.CNAVersion) bool {
+			return o.LessThan == v.LessThan && o.LessThanOrEqual == v.LessThanOrEqual
+		})
+		if !listed {
+			out[i].Versions = append(out[i].Versions, v)
+		}
+	}
+	return out
+}
+
+// affectedVersions reads the version ranges MSRC sends, "<X" and "<=X", which give no
+// lower bound. A product without a range, or whose bound is no version, is affected in
+// versions MSRC does not state: some Office products have a link to their release
+// notes for a bound.
+func affectedVersions(versionRange string) feed.CNAVersion {
+	v := feed.CNAVersion{Status: "affected"}
+	bound, ok := strings.CutPrefix(feed.StripNullBytes(versionRange), "<")
+	if !ok {
+		return v
+	}
+	bound, inclusive := strings.CutPrefix(bound, "=")
+	bound = strings.Clone(strings.TrimSpace(bound))
+	switch {
+	case bound == "" || bound[0] < '0' || bound[0] > '9':
+	case inclusive:
+		v.LessThanOrEqual = bound
+	default:
+		v.LessThan = bound
+	}
+	return v
 }
 
 // buildVendorEnrichment extracts MSRC-specific metadata from the vulnerability.

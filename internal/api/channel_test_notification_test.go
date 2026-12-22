@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -557,18 +556,11 @@ func TestChannelTest_RequiresAdmin(t *testing.T) {
 // the delivery log does not.
 func TestTestEmailChannel_WithholdsSMTPError(t *testing.T) {
 	t.Parallel()
-	// A listener that is closed again leaves a loopback port that refuses connections.
-	listener, err := net.Listen("tcp", "127.0.0.1:0") //nolint:noctx // no request is made with it
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	port := listener.Addr().(*net.TCPAddr).Port //nolint:forcetypeassert // a TCP listener
-	if err := listener.Close(); err != nil {
-		t.Fatalf("close listener: %v", err)
-	}
-	srv := &Server{cfg: &config.Config{SMTPHost: "127.0.0.1", SMTPPort: port, SMTPFrom: "cvert@example.com"}}
+	// Nothing listens on port 1, so the connection is refused. A port that a closed listener
+	// had can belong to a parallel test's server.
+	srv := &Server{cfg: &config.Config{SMTPHost: "127.0.0.1", SMTPPort: 1, SMTPFrom: "cvert@example.com"}}
 
-	err = srv.testEmailChannel(t.Context(), json.RawMessage(`{"recipients":["ops@example.com"]}`))
+	err := srv.testEmailChannel(t.Context(), json.RawMessage(`{"recipients":["ops@example.com"]}`))
 	if !errors.Is(err, notify.ErrCauseWithheld) || err.Error() != notify.ErrCauseWithheld.Error() {
 		t.Errorf("testEmailChannel = %v, want %v", err, notify.ErrCauseWithheld)
 	}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -205,13 +206,20 @@ func TestSecurityHeadersCheck_Name(t *testing.T) {
 	}
 }
 
+// writeAlive answers with a body, as the server's /healthz does. The check sends through
+// http.DefaultTransport, where a parallel test's httptest.Server.Close can fail a request
+// whose answer has no body (testutil.NewOwnTransport).
+func writeAlive(w http.ResponseWriter) {
+	_, _ = io.WriteString(w, `{"status":"alive"}`)
+}
+
 func TestSecurityHeadersCheck_AllPresent_Pass(t *testing.T) {
 	t.Parallel()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		for _, h := range securityheaders.All() {
 			w.Header().Set(h.Name, h.Value)
 		}
-		w.WriteHeader(http.StatusOK)
+		writeAlive(w)
 	}))
 	defer ts.Close()
 
@@ -230,7 +238,7 @@ func TestSecurityHeadersCheck_MissingHeaders_Fail(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		// Set only one of the required headers.
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.WriteHeader(http.StatusOK)
+		writeAlive(w)
 	}))
 	defer ts.Close()
 
@@ -250,7 +258,7 @@ func TestSecurityHeadersCheck_MissingCSP_Fail(t *testing.T) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
-		w.WriteHeader(http.StatusOK)
+		writeAlive(w)
 	}))
 	defer ts.Close()
 

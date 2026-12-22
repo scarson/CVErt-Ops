@@ -741,7 +741,7 @@ func TestRunner_RecordsCompletedRun(t *testing.T) {
 	}
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	runner, _ = newTestRunner(t, db, defaultConfig(), "retention context cancelled")
+	runner, _ = newTestRunner(t, db, defaultConfig())
 	if err := runner.Run(cancelled); err == nil {
 		t.Fatal("Run with a cancelled context returned nil")
 	}

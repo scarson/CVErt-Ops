@@ -45,3 +45,18 @@ func (s *Store) RecordSystemJobRun(ctx context.Context, queue string, startedAt 
 	}
 	return nil
 }
+
+// DatabaseTime returns the database server's time, the clock that stamps created_at and
+// the other columns with a default of now().
+func (s *Store) DatabaseTime(ctx context.Context) (time.Time, error) {
+	var t time.Time
+	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
+		var err error
+		t, err = q.GetDatabaseTime(ctx)
+		return err
+	})
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read database time: %w", err)
+	}
+	return t, nil
+}

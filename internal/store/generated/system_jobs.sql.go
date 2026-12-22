@@ -47,6 +47,17 @@ func (q *Queries) EnqueuePeriodicJob(ctx context.Context, arg EnqueuePeriodicJob
 	return result.RowsAffected()
 }
 
+const getDatabaseTime = `-- name: GetDatabaseTime :one
+SELECT now()::timestamptz AS database_time
+`
+
+func (q *Queries) GetDatabaseTime(ctx context.Context) (time.Time, error) {
+	row := q.db.QueryRowContext(ctx, getDatabaseTime)
+	var database_time time.Time
+	err := row.Scan(&database_time)
+	return database_time, err
+}
+
 const lockPeriodicJobSchedule = `-- name: LockPeriodicJobSchedule :exec
 SELECT pg_advisory_xact_lock(1246708307, hashtext($1::text))
 `

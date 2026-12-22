@@ -29,3 +29,6 @@ ON CONFLICT (lock_key) WHERE status IN ('pending', 'running') DO NOTHING;
 -- Records a completed run of a periodic job. job_type is the job's queue name.
 INSERT INTO system_jobs_log (job_type, started_at, ended_at, status)
 VALUES (@job_type, @started_at, now(), 'success');
+
+-- name: GetDatabaseTime :one
+SELECT now()::timestamptz AS database_time;

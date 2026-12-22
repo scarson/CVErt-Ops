@@ -63,16 +63,22 @@ func NewRunner(s *store.Store, cfg Config, log *slog.Logger) *Runner {
 // Run executes retention cleanup across all tables. Errors per table are logged
 // but don't stop the run. A run that gets to the end, errors and an exceeded max runtime
 // included, is recorded as completed, which puts the next one JobInterval later. Returns
-// an error, with no run recorded, when the context is cancelled, the orgs cannot be
-// listed or the run cannot be recorded.
+// an error, with no run recorded, when the context is cancelled, the database's time or
+// the orgs cannot be read, or the run cannot be recorded.
 func (r *Runner) Run(ctx context.Context) error {
 	if !r.cfg.Enabled {
 		r.log.Info("retention cleanup disabled, skipping")
 		return nil
 	}
 
-	start := r.now()
-	deadline := start.Add(time.Duration(r.cfg.MaxRuntimeSeconds) * time.Second)
+	// The ages of rows are counted back from the database server's clock, which stamps most
+	// of them. A host whose own clock is ahead would delete rows that are too young.
+	start, err := r.store.DatabaseTime(ctx)
+	if err != nil {
+		return fmt.Errorf("retention cleanup: %w", err)
+	}
+	runStart := r.now()
+	deadline := runStart.Add(time.Duration(r.cfg.MaxRuntimeSeconds) * time.Second)
 	r.log.Info("retention cleanup started", "batch_size", r.cfg.BatchSize, "max_runtime_seconds", r.cfg.MaxRuntimeSeconds)
 
 	// Global tables (no org filtering).
@@ -152,7 +158,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		return fmt.Errorf("tier-gated cleanup: %w", err)
 	}
 
-	elapsed := r.now().Sub(start)
+	elapsed := r.now().Sub(runStart)
 	r.log.Info("retention cleanup finished", "elapsed", elapsed)
 	if err := ctx.Err(); err != nil {
 		return err

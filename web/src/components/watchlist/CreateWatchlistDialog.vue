@@ -97,7 +97,7 @@ async function handleCreate() {
   <Dialog
     :open="props.open"
     data-testid="create-watchlist-dialog"
-    @update:open="emit('update:open', $event)"
+    @update:open="submitting || emit('update:open', $event)"
   >
     <DialogContent :show-close-button="true">
       <DialogHeader>

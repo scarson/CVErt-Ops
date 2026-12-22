@@ -57,7 +57,7 @@ describe('CveSearchFilters', () => {
         'high',
         'medium',
         'low',
-        'unknown',
+        'none',
       ])
     })
   })

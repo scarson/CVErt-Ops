@@ -2461,7 +2461,7 @@ WHERE p.id = doomed.id;
 
 # Appendix A — Schema (Models, Keys, Indexes, Migrations)
 
-The migrations in `migrations/` (73 up/down pairs, latest `000073_refresh_tokens_session_idx`) are the authority; this appendix describes the tables and the reasons for their shape.
+The migrations in `migrations/` (74 up/down pairs, latest `000074_alert_events_fanout_payload`) are the authority; this appendix describes the tables and the reasons for their shape.
 
 ## A.1 Conventions
 - **DB:** Postgres 18+  
@@ -2561,7 +2561,7 @@ See section 18.1 for full schema.
 Org-scoped, with `org_id`, a `BTREE(org_id)` index and the RLS policy of §6.2:
 - **Org and membership:** `org_members` (`role`, `deactivated_at`, `scim_exempt`), `org_invitations`, `groups` (soft-deleted), `group_members` (`scim_managed`), `api_keys`
 - **Watchlists:** `watchlists` (`group_id` nullable), `watchlist_items` (package, CPE or CVE items; soft-deleted)
-- **Alerts:** `alert_rules` (`watchlist_ids uuid[]`, `dsl_version`, `status`), `alert_rule_runs`, `alert_rule_channels`, `alert_events` (`last_match_state`, `last_fired_at`, `times_fired`, feed position)
+- **Alerts:** `alert_rules` (`watchlist_ids uuid[]`, `dsl_version`, `status`), `alert_rule_runs`, `alert_rule_channels`, `alert_events` (`last_match_state`, `last_fired_at`, `times_fired`, feed position, `fanout_payload jsonb`: the delivery payload a fire stores until its fan-out claims it or it is retired, §11.2)
 - **Notifications and reports:** `notification_channels`, `notification_deliveries` (`kind`, chunk progress below), `scheduled_reports` (`rescan_sent_cves`), `report_channels`
 - **Search:** `saved_searches` (`query_json`, `nl_query`, `is_shared`)
 - **Identity:** `sso_connections`, `sso_email_domains`, `scim_configs`, `scim_groups`, `scim_group_members`, `mfa_requirements`

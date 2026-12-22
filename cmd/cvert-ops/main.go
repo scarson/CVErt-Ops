@@ -146,9 +146,14 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	// SIGHUP or admin API. Passed to components that need live secret rotation.
 	configHolder := config.NewHolder(config.LoadFromConfig(cfg))
 
+	eventWriter := secure.NewEventWriter(st)
+	defer eventWriter.Stop()
+	configureSyslog(eventWriter, configHolder.Load())
+	applyReload := reloadApplier(configHolder, eventWriter)
+
 	// SIGHUP handler for config hot-reload (Unix only).
 	// This is a SEPARATE signal handler — do NOT add SIGHUP to the NotifyContext above.
-	stopSIGHUP := config.StartSIGHUPHandler(configHolder, cfg.SecretsFile, logLevelReloadCallback(configHolder))
+	stopSIGHUP := config.StartSIGHUPHandler(configHolder, cfg.SecretsFile, applyReload)
 	defer stopSIGHUP()
 
 	// Start embedded worker pool. Runs until ctx is cancelled, at which point
@@ -196,28 +201,13 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		slog.Info("using Gemini LLM client", "model", cfg.GeminiModel)
 	}
 
-	eventWriter := secure.NewEventWriter(st)
-	defer eventWriter.Stop()
-
-	// Wire SIEM syslog forwarding if configured.
-	if cfg.SIEMSyslogAddr != "" {
-		sw, sErr := secure.NewSyslogWriter(cfg.SIEMSyslogAddr, cfg.SIEMSyslogFormat)
-		if sErr != nil {
-			slog.Error("SIEM syslog initialization failed — events will only go to database", "error", sErr)
-		} else if sw != nil {
-			eventWriter.SetSyslog(sw)
-			// Do NOT defer sw.Close() here — EventWriter.Stop() already closes it.
-			slog.Info("SIEM syslog forwarding enabled", "addr", cfg.SIEMSyslogAddr, "format", cfg.SIEMSyslogFormat)
-		}
-	}
-
 	apiSrv, auditWriter, err := newAPIServer(st, cfg, api.ServerDeps{
 		AlertCache:      alertCache,
 		AlertEvaluator:  alertEval,
 		LLM:             llm,
 		EventWriter:     eventWriter,
 		ConfigHolder:    configHolder,
-		RescanFunc:      nil, // Feed rescan wiring is future work.
+		ApplyReload:     applyReload,
 		ConfiguredFeeds: generic.ScheduleEntries(genericConfigs),
 	})
 	if err != nil {
@@ -240,21 +230,13 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	}
 	dispatcher := notify.NewDispatcher(st, cfg.NotifyDebounceSeconds)
 	alertEval.SetDispatcher(dispatcher)
-	smtpCfg := notify.SmtpConfig{
-		Host:     cfg.SMTPHost,
-		Port:     cfg.SMTPPort,
-		From:     cfg.SMTPFrom,
-		Username: cfg.SMTPUsername,
-		Password: cfg.SMTPPassword,
-		TLS:      cfg.SMTPTLS,
-	}
 	deliveryWorker := notify.NewWorker(st, deliveryClient, notify.WorkerConfig{
 		ClaimBatchSize:      cfg.NotifyClaimBatchSize,
 		MaxAttempts:         cfg.NotifyMaxAttempts,
 		BackoffBaseSeconds:  cfg.NotifyBackoffBaseSeconds,
 		MaxConcurrentPerOrg: cfg.NotifyMaxConcurrentPerOrg,
 		RetentionEnabled:    cfg.RetentionCleanupEnabled,
-	}, smtpCfg, cfg.ExternalURL, reloadableSigningKeys(configHolder))
+	}, reloadableSMTP(configHolder), cfg.ExternalURL, reloadableSigningKeys(configHolder))
 	deliveryWorker.SetDispatcher(dispatcher)
 	apiSrv.AddHealthCheck(deliveryWorker.Healthy)
 	deliveryDone := make(chan struct{})
@@ -446,21 +428,13 @@ func runWorker(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("build delivery HTTP client: %w", err)
 	}
 	dispatcher := notify.NewDispatcher(st, cfg.NotifyDebounceSeconds)
-	smtpCfg := notify.SmtpConfig{
-		Host:     cfg.SMTPHost,
-		Port:     cfg.SMTPPort,
-		From:     cfg.SMTPFrom,
-		Username: cfg.SMTPUsername,
-		Password: cfg.SMTPPassword,
-		TLS:      cfg.SMTPTLS,
-	}
 	deliveryWorker := notify.NewWorker(st, deliveryClient, notify.WorkerConfig{
 		ClaimBatchSize:      cfg.NotifyClaimBatchSize,
 		MaxAttempts:         cfg.NotifyMaxAttempts,
 		BackoffBaseSeconds:  cfg.NotifyBackoffBaseSeconds,
 		MaxConcurrentPerOrg: cfg.NotifyMaxConcurrentPerOrg,
 		RetentionEnabled:    cfg.RetentionCleanupEnabled,
-	}, smtpCfg, cfg.ExternalURL, signingKeys)
+	}, notify.FixedSMTP(notify.SmtpConfig(cfg.SMTP())), cfg.ExternalURL, signingKeys)
 	alertEval.SetDispatcher(dispatcher)
 	deliveryWorker.SetDispatcher(dispatcher)
 	deliveryDone := make(chan struct{})
@@ -920,18 +894,6 @@ func parseLogLevel(s string) slog.Level {
 		return slog.LevelError
 	default:
 		return slog.LevelInfo
-	}
-}
-
-// logLevelReloadCallback returns a function suitable for the rescan parameter
-// of StartSIGHUPHandler. It reads the log level from the config holder and
-// updates the global log level.
-func logLevelReloadCallback(holder *config.Holder) func() {
-	return func() {
-		if rc := holder.Load(); rc != nil && rc.LogLevel != "" {
-			logLevel.Set(parseLogLevel(rc.LogLevel))
-			slog.Info("log level updated", "level", rc.LogLevel)
-		}
 	}
 }
 

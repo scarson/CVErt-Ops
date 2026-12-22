@@ -27,6 +27,7 @@ func (srv *Server) doctorHandler(w http.ResponseWriter, r *http.Request) {
 		jwtPrevStr = string(prev)
 	}
 
+	smtpCfg := srv.smtpConfig()
 	checks := doctor.StandardChecks(doctor.StandardChecksConfig{
 		DB:                       srv.store.Pool(),
 		ExpectedSchemaVersion:    srv.expectedSchemaVersion,
@@ -34,9 +35,9 @@ func (srv *Server) doctorHandler(w http.ResponseWriter, r *http.Request) {
 		SSOEncryptionKeyPrevious: ssoPrevHex,
 		JWTSecret:                string(srv.jwtSecret()),
 		JWTSecretPrevious:        jwtPrevStr,
-		SMTPHost:                 srv.cfg.SMTPHost,
-		SMTPPort:                 srv.cfg.SMTPPort,
-		SMTPUsername:             srv.cfg.SMTPUsername,
+		SMTPHost:                 smtpCfg.Host,
+		SMTPPort:                 smtpCfg.Port,
+		SMTPUsername:             smtpCfg.Username,
 		CORSAllowedOrigins:       srv.cfg.CORSAllowedOrigins,
 		CookieAuth:               true,
 		ServerAddr:               "http://" + srv.cfg.ListenAddr,

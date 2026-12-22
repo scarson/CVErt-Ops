@@ -1799,7 +1799,7 @@ Built in Phase 8 (operational maturity). Designs: `dev/plans/2026-03-10-phase8-o
   - users: list, disable, enable, unlock, force a password reset
   - deliveries: list across orgs, retry one, retry all failed
   - `POST /admin/reindex` rebuilds the search index (`system_reindex` job)
-  - `POST /admin/reload-config` (also SIGHUP) reloads rotatable secrets; `GET /admin/config` shows the configuration with secrets masked
+  - `POST /admin/reload-config` (also SIGHUP) reloads the rotatable secrets and the SMTP, SIEM and log level settings; `GET /admin/config` shows the configuration the process started with, secrets masked
   - `GET /admin/version`, `GET /admin/audit-log`, `GET /admin/security-events`
 - **Org audit log:** `GET /api/v1/orgs/{org_id}/audit-log` (admin+, Enterprise).
 - **Configuration checks:** `cvert-ops validate-feeds` checks generic feed YAML files; `cvert-ops quota` manages AI quota overrides; `cvert-ops rotate-encryption-key` re-encrypts every encrypted column after an encryption key change (below).
@@ -2195,7 +2195,7 @@ Context propagation: HTTP middleware stores log attributes in the request contex
 All configuration via environment variables (12-factor). Docker Compose `.env` files are the primary config surface for self-hosted deployments.
 
 - Secret redaction: `Config.LogValue()` masks sensitive fields when the config is logged, and `GET /api/v1/admin/config` returns it masked
-- Rotatable secrets (`JWT_SECRET`, `JWT_SECRET_PREVIOUS`, the encryption keys) reload in `serve` on SIGHUP or `POST /api/v1/admin/reload-config`. The standalone `worker` reads them at startup only, so a change reaches it when it restarts. An encryption key change uses restarts, not a reload (§17)
+- Rotatable secrets (`JWT_SECRET`, `JWT_SECRET_PREVIOUS`, the encryption keys) and the SMTP (`SMTP_*`), syslog (`SIEM_SYSLOG_ADDR`, `SIEM_SYSLOG_FORMAT`) and `LOG_LEVEL` settings reload in `serve` on SIGHUP or `POST /api/v1/admin/reload-config`; every email is sent with the settings loaded at that moment. The standalone `worker` reads them at startup only, so a change reaches it when it restarts. An encryption key change uses restarts, not a reload (§17)
 - `.env.example` file in repo documents all available config vars with defaults and descriptions
 
 **PgBouncer / connection pooler compatibility (required):**
@@ -2647,7 +2647,7 @@ The order the migrations were written in, which is also the dependency order:
 - `GET /api/v1/admin/users` — all users; `POST /api/v1/admin/users/{user_id}/disable`, `/enable`, `/unlock`, `/reset-password`
 - `GET /api/v1/admin/deliveries` — deliveries across orgs; `POST /api/v1/admin/deliveries/{id}/retry`; `POST /api/v1/admin/deliveries/retry-failed`
 - `POST /api/v1/admin/reindex` — rebuild the search index (202 Accepted)
-- `POST /api/v1/admin/reload-config` — reload rotatable secrets; `GET /api/v1/admin/config` — configuration, secrets masked
+- `POST /api/v1/admin/reload-config` — reload the settings in the secrets file; `GET /api/v1/admin/config` — configuration, secrets masked
 - `GET /api/v1/admin/version`, `GET /api/v1/admin/doctor`
 - `GET /api/v1/admin/audit-log` — audit log across orgs; `GET /api/v1/admin/security-events` — security event log
 

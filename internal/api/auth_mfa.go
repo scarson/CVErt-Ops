@@ -615,7 +615,8 @@ func generateSecureToken(n int) (string, error) {
 
 // sendMFAOTPEmail sends a verification code email to the user.
 func (srv *Server) sendMFAOTPEmail(ctx context.Context, email, code string) error {
-	if srv.cfg.SMTPHost == "" {
+	smtpCfg := srv.smtpConfig()
+	if smtpCfg.Host == "" {
 		slog.WarnContext(ctx, "mfa-otp: SMTP not configured, skipping email", "email", email)
 		return nil
 	}
@@ -628,14 +629,6 @@ func (srv *Server) sendMFAOTPEmail(ctx context.Context, email, code string) erro
 		return fmt.Errorf("render MFA OTP email: %w", err)
 	}
 
-	smtpCfg := notify.SmtpConfig{
-		Host:     srv.cfg.SMTPHost,
-		Port:     srv.cfg.SMTPPort,
-		From:     srv.cfg.SMTPFrom,
-		Username: srv.cfg.SMTPUsername,
-		Password: srv.cfg.SMTPPassword,
-		TLS:      srv.cfg.SMTPTLS,
-	}
 	return notify.EmailSend(ctx, smtpCfg, []string{email}, subject, htmlBody, textBody)
 }
 

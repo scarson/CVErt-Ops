@@ -284,11 +284,11 @@ func TestWorker_ResolutionEmailReachesSMTP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("closed port %q: %v", port, err)
 	}
-	w := notify.NewWorker(s.Store, plainHTTPClient(), resolutionWorkerConfig, notify.SmtpConfig{
+	w := notify.NewWorker(s.Store, plainHTTPClient(), resolutionWorkerConfig, notify.FixedSMTP(notify.SmtpConfig{
 		Host: "127.0.0.1", // nothing listens on port
 		Port: portNum,
 		From: "test@example.com",
-	}, "https://cvert.example.com", notify.SecretKeys)
+	}), "https://cvert.example.com", notify.SecretKeys)
 	runClaimUntilAttempted(t, s, ctx, w)
 	if lastError, _ := scanDeliveryErrors(t, s, ctx, chanRow.ID); !strings.Contains(lastError, "dial tcp 127.0.0.1:"+port) {
 		t.Errorf("last_error = %q, want a failed dial to the SMTP address 127.0.0.1:%s", lastError, port)

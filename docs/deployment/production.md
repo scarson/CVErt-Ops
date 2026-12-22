@@ -188,6 +188,8 @@ Security events (sign-in failures, lockouts, token reuse, MFA and admin actions)
 - **When the collector is down.** Up to 1,000 events wait in memory while the server reconnects (after 250 ms at first, then at growing intervals of up to 30 seconds), and are sent in order once the collector is back. Further events are not forwarded. At shutdown the server spends up to 3 seconds sending what is queued. Requests never wait for the collector.
 - **Lost events.** `cvertops_security_events_syslog_dropped_total` counts events that were not forwarded, and the server log records them; alert on any increase. Syslog over UDP or plain TCP has no acknowledgements, so events in flight when a collector dies can be lost without being counted. They are still in the database (`GET /api/v1/admin/security-events`).
 
+- **Changing it.** Both settings can be reloaded without a restart: set them in the secrets file (`CVERTOPS_SECRETS_FILE`) and send SIGHUP or call `POST /api/v1/admin/reload-config`. The previous collector gets up to 3 seconds to take the events already queued for it; what it does not take is counted and logged as lost. Change the environment as well, because a restart reads only that.
+
 ## Security Checklist
 
 - [ ] `COOKIE_SECURE=true` — HTTPS-only cookies

@@ -150,21 +150,20 @@ COMPOSE="docker compose -f docker/compose.yml -f docker/compose.prod.yml --profi
 1. Update the following values in the secrets file:
    - `SMTP_HOST`
    - `SMTP_PORT`
+   - `SMTP_FROM`
    - `SMTP_USERNAME`
    - `SMTP_PASSWORD`
    - `SMTP_TLS`
 
-2. Reload config (SIGHUP or admin API).
+   An empty `SMTP_USERNAME` or `SMTP_PASSWORD` clears the loaded value. A missing line, and an empty `SMTP_PORT` or `SMTP_TLS`, keep it. Make the same change in the environment, so that a restart does not bring back the old values.
 
-3. **Verify:**
+2. Reload config (SIGHUP or admin API). `serve` sends the next email, of every kind, with the new settings; an email already being sent finishes with the old ones.
 
-   ```bash
-   cvert-ops doctor
-   ```
+3. If you run the standalone `worker`, restart it with the changed environment (under Docker Compose, `$COMPOSE up -d`): it sends notifications too, and does not reload.
 
-   The `smtp_connectivity` check should pass.
+4. **Verify:** the `smtp_connectivity` check of `GET /api/v1/admin/doctor` should pass. It connects to the server the reloaded settings name, but does not sign in to it. The `cvert-ops doctor` command checks its own environment instead.
 
-4. Send a test notification to verify end-to-end delivery.
+5. Send a test notification to verify the credentials and end-to-end delivery.
 
 **Rollback:** Revert SMTP credentials in the secrets file and reload config.
 

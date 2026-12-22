@@ -45,7 +45,7 @@ type ServerDeps struct {
 	AuditWriter           *audit.Writer
 	EventWriter           *secure.EventWriter
 	ConfigHolder          *config.Holder
-	RescanFunc            func()                     // called after successful config reload
+	ApplyReload           func()                     // passes reloaded settings on after a successful config reload
 	ConfiguredFeeds       []ingest.FeedScheduleEntry // schedule of the generic feeds and presets, for the doctor
 	ExpectedSchemaVersion int
 	VersionInfo           VersionInfo
@@ -87,7 +87,7 @@ type Server struct {
 	eventWriter           *secure.EventWriter        // async security event recording
 	lockout               *lockoutManager            // brute-force login protection
 	configHolder          *config.Holder             // hot-reloadable config for admin reload endpoint
-	rescanFunc            func()                     // feed config rescan on hot-reload
+	applyReload           func()                     // passes reloaded settings on after a successful config reload
 	bootstrapMu           sync.Mutex                 // serializes first-user bootstrap in invite-only mode
 	configuredFeeds       []ingest.FeedScheduleEntry // schedule of the generic feeds and presets, for the doctor
 	expectedSchemaVersion int                        // migration version for /readyz check
@@ -188,7 +188,7 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 		ssoClient:             ssoClient,
 		trustedProxies:        trustedProxies,
 		configHolder:          deps.ConfigHolder,
-		rescanFunc:            deps.RescanFunc,
+		applyReload:           deps.ApplyReload,
 		configuredFeeds:       deps.ConfiguredFeeds,
 		expectedSchemaVersion: deps.ExpectedSchemaVersion,
 		versionInfo:           deps.VersionInfo,

@@ -5,6 +5,7 @@ package config
 import (
 	"bytes"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -146,7 +147,7 @@ func TestReloadConfig_NoSecretsFile_NoOp(t *testing.T) {
 	}
 }
 
-func TestReloadConfig_CallsRescan(t *testing.T) {
+func TestReloadConfig_CallsApply(t *testing.T) {
 	initial := &ReloadableConfig{LogLevel: "info"}
 	holder := NewHolder(initial)
 
@@ -157,16 +158,16 @@ func TestReloadConfig_CallsRescan(t *testing.T) {
 	path := writeTemp(t, content)
 
 	called := false
-	rescan := func() { called = true }
+	apply := func() { called = true }
 
-	ReloadConfig(holder, path, rescan)
+	ReloadConfig(holder, path, apply)
 
 	if !called {
-		t.Error("rescan function was not called after successful reload")
+		t.Error("apply function was not called after successful reload")
 	}
 }
 
-func TestReloadConfig_RescanNotCalledOnFailure(t *testing.T) {
+func TestReloadConfig_ApplyNotCalledOnFailure(t *testing.T) {
 	initial := &ReloadableConfig{LogLevel: "info"}
 	holder := NewHolder(initial)
 
@@ -175,12 +176,12 @@ func TestReloadConfig_RescanNotCalledOnFailure(t *testing.T) {
 	path := writeTemp(t, content)
 
 	called := false
-	rescan := func() { called = true }
+	apply := func() { called = true }
 
-	ReloadConfig(holder, path, rescan)
+	ReloadConfig(holder, path, apply)
 
 	if called {
-		t.Error("rescan function should not be called when reload fails")
+		t.Error("apply function should not be called when reload fails")
 	}
 }
 
@@ -193,5 +194,24 @@ func TestReloadConfig_MissingFile_KeepsOld(t *testing.T) {
 	got := holder.Load()
 	if got.LogLevel != "info" {
 		t.Errorf("LogLevel = %q, want %q (should keep old config)", got.LogLevel, "info")
+	}
+}
+
+func TestReloadConfig_ConcurrentReloadsApplyInOrder(t *testing.T) {
+	t.Parallel()
+	path := writeTempSecretsFile(t, "SMTP_HOST=mail.example.com\n")
+	holder := NewHolder(&ReloadableConfig{}) //nolint:exhaustruct // every setting comes from the file
+
+	// applied has no lock of its own: the race detector reports overlapping calls.
+	var applied *ReloadableConfig
+	var wg sync.WaitGroup
+	for range 50 {
+		wg.Go(func() {
+			ReloadConfig(holder, path, func() { applied = holder.Load() })
+		})
+	}
+	wg.Wait()
+	if applied != holder.Load() {
+		t.Error("the config applied last is not the one stored last")
 	}
 }

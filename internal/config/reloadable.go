@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 )
 
@@ -37,6 +38,9 @@ type ReloadableConfig struct {
 // Holder provides atomic access to hot-reloadable configuration.
 type Holder struct {
 	ptr atomic.Pointer[ReloadableConfig]
+	// reloading admits one ReloadConfig at a time, so that the settings applied last are
+	// those of the config stored last.
+	reloading sync.Mutex
 }
 
 // NewHolder creates a Holder seeded with the given initial config.

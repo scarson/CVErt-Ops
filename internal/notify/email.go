@@ -21,6 +21,15 @@ type SmtpConfig struct {
 	TLS      bool
 }
 
+// SMTPSource gives the mail server to send the next email through. It must be safe for
+// concurrent use.
+type SMTPSource func() SmtpConfig
+
+// FixedSMTP returns a source that always gives cfg.
+func FixedSMTP(cfg SmtpConfig) SMTPSource {
+	return func() SmtpConfig { return cfg }
+}
+
 // EmailSend sends an HTML+plaintext multipart email to all recipients via BCC.
 // Uses DialAndSend (dial-per-send) — no persistent SMTP connection.
 func EmailSend(ctx context.Context, cfg SmtpConfig, recipients []string, subject, htmlBody, textBody string) error {

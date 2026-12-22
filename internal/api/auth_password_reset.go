@@ -152,14 +152,7 @@ func (srv *Server) forgotPasswordHandler(ctx context.Context, input *forgotPassw
 			slog.ErrorContext(bgCtx, "forgot-password: render email", "error", renderErr)
 			return
 		}
-		smtpCfg := notify.SmtpConfig{
-			Host:     srv.cfg.SMTPHost,
-			Port:     srv.cfg.SMTPPort,
-			From:     srv.cfg.SMTPFrom,
-			Username: srv.cfg.SMTPUsername,
-			Password: srv.cfg.SMTPPassword,
-			TLS:      srv.cfg.SMTPTLS,
-		}
+		smtpCfg := srv.smtpConfig()
 		if emailErr := notify.EmailSend(bgCtx, smtpCfg, []string{email}, subject, htmlBody, textBody); emailErr != nil {
 			slog.WarnContext(bgCtx, "forgot-password: send email failed", "email", email, "error", emailErr)
 		}

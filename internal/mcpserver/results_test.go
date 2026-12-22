@@ -4,6 +4,8 @@ package mcpserver
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +23,12 @@ import (
 )
 
 // whoamiBody returns a GET /whoami answer for an API key with the given names and expiry.
+// expiredCertificate is the client's error for op when the server's TLS certificate has expired.
+func expiredCertificate(op apiclient.Operation) error {
+	return &apiclient.TransportError{Operation: op, Err: &tls.CertificateVerificationError{
+		Err: x509.CertificateInvalidError{Cert: &x509.Certificate{}, Reason: x509.Expired}}}
+}
+
 func whoamiBody(orgName, keyName, expiresAt string) string {
 	exp := "null"
 	if expiresAt != "" {
@@ -317,6 +325,12 @@ func TestToolResults(t *testing.T) {
 		}
 		if got := describeError(expired, context.DeadlineExceeded); !strings.Contains(got.Message, "busy") || !strings.Contains(got.Message, "retry") {
 			t.Errorf("deadline message = %q, want it to say the server is busy and to retry", got.Message)
+		}
+		got := describeError(live, expiredCertificate(apiclient.OpWhoami)).Message
+		for _, phrase := range []string{"was not sent", "the server's TLS certificate has expired", "Retrying does not help until"} {
+			if !strings.Contains(got, phrase) {
+				t.Errorf("certificate failure's message = %q, want %q in it", got, phrase)
+			}
 		}
 	})
 

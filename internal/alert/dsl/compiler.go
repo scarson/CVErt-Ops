@@ -235,7 +235,7 @@ func watchlistExpr(watchlistIDs []uuid.UUID, orgID uuid.UUID, hasCandidates bool
           AND wi.deleted_at IS NULL
           AND cap.cve_id      = cves.cve_id
     )
-    OR (EXISTS (SELECT 1 `+liveCPEItemsSQL+`) AND EXISTS (
+    OR (EXISTS (SELECT 1 `+liveItemsSQL("cpe")+`) AND EXISTS (
         SELECT 1 FROM cve_affected_cpes cac
         WHERE cac.cve_id = cves.cve_id
           AND `+watchlistsCPEMatchSQL("cac")+perCVE+`
@@ -249,10 +249,43 @@ func watchlistExpr(watchlistIDs []uuid.UUID, orgID uuid.UUID, hasCandidates bool
 // by the stored ecosystem's rule. Rule evaluation and the alert-event listing both use it,
 // so an event's listed matches are the items that make the rule fire.
 func WatchlistPackageMatchSQL(pkg, item string) string {
-	return `(lower(` + pkg + `.ecosystem) = lower(` + item + `.ecosystem)
-              OR starts_with(lower(` + pkg + `.ecosystem), lower(` + item + `.ecosystem) || ':'))
+	return watchlistEcosystemMatchSQL(pkg, `lower(`+item+`.ecosystem)`) + `
          AND ` + ecosystem.FoldedNameSQL(pkg+".ecosystem", pkg+".package_name") +
 		` = ` + ecosystem.FoldedNameSQL(pkg+".ecosystem", item+".package_name")
+}
+
+// watchlistEcosystemMatchSQL is the condition under which the ecosystem of the
+// cve_affected_packages row aliased pkg is one that an item covers, where itemEcosystem is
+// the item's ecosystem in lower case.
+func watchlistEcosystemMatchSQL(pkg, itemEcosystem string) string {
+	return `(lower(` + pkg + `.ecosystem) = ` + itemEcosystem + `
+              OR starts_with(lower(` + pkg + `.ecosystem), ` + itemEcosystem + ` || ':'))`
+}
+
+// watchlistsPackageMatchSQL is the condition under which the cve_affected_packages row
+// aliased pkg matches, by WatchlistPackageMatchSQL's comparison, at least one live package
+// item of a set of watchlists. Its placeholders are liveItemsSQL's, twice.
+//
+// It has the shape of watchlistsCPEMatchSQL, for the same reasons: the items' ecosystems and
+// names are each read once per statement, and a stored package is compared with the
+// different ecosystems and looked up by name in a hash table, so the work does not grow with
+// the number of items. The stored ecosystem decides how names are folded, so the hash table
+// holds every item's name folded both ways.
+func watchlistsPackageMatchSQL(pkg string) string {
+	return `EXISTS (
+              SELECT 1 FROM unnest(ARRAY(
+                  SELECT DISTINCT lower(wi.ecosystem) ` + liveItemsSQL("package") + `
+              )) AS item(ecosystem)
+              WHERE ` + watchlistEcosystemMatchSQL(pkg, "item.ecosystem") + `
+                AND ((item.ecosystem, ` + ecosystem.CollapsesSeparatorsSQL(pkg+".ecosystem") + `, ` + ecosystem.FoldedNameSQL(pkg+".ecosystem", pkg+".package_name") + `) IN (
+                  SELECT live.ecosystem, folded.separators_collapsed, folded.name
+                  FROM (SELECT lower(wi.ecosystem) AS ecosystem, wi.package_name ` + liveItemsSQL("package") + `) live
+                  CROSS JOIN LATERAL (VALUES
+                      (true, ` + ecosystem.FoldedValueSQL("PyPI", "live.package_name") + `),
+                      (false, ` + ecosystem.FoldedValueSQL("", "live.package_name") + `)
+                  ) AS folded(separators_collapsed, name)
+                ))::int = 1
+          )`
 }
 
 // WatchlistCPEPrefixSQL is the CPE prefix that the CPE watchlist item aliased item stands
@@ -279,17 +312,20 @@ func WatchlistCPEMatchSQL(cpe, prefix string) string {
 	return watchlistCPEStartSQL(cpe, `length(`+prefix+`)`) + ` = ` + prefix
 }
 
-// liveCPEItemsSQL reads the live CPE items, aliased wi, of a set of watchlists. Its
-// placeholders are the watchlist IDs and the org ID.
-const liveCPEItemsSQL = `FROM watchlist_items wi
+// liveItemsSQL reads the live items of a type, aliased wi, of a set of watchlists. itemType
+// is a watchlist_item_type value written in this package. The placeholders are the watchlist
+// IDs and the org ID.
+func liveItemsSQL(itemType string) string {
+	return `FROM watchlist_items wi
                   WHERE wi.watchlist_id = ANY(?)
                     AND wi.org_id       = ?
-                    AND wi.item_type    = 'cpe'
+                    AND wi.item_type    = '` + itemType + `'
                     AND wi.deleted_at IS NULL`
+}
 
 // watchlistsCPEMatchSQL is the condition under which the cve_affected_cpes row aliased cpe
 // matches, by WatchlistCPEMatchSQL's comparison, at least one live CPE item of a set of
-// watchlists. Its placeholders are liveCPEItemsSQL's, twice.
+// watchlists. Its placeholders are liveItemsSQL's, twice.
 //
 // The items' lengths and prefixes are each read once per statement. A CPE is cut to each
 // length and looked up among the prefixes in a hash table, so the work grows with the
@@ -305,11 +341,11 @@ func watchlistsCPEMatchSQL(cpe string) string {
 	prefix := WatchlistCPEPrefixSQL("wi")
 	return `EXISTS (
               SELECT 1 FROM unnest(ARRAY(
-                  SELECT DISTINCT length(` + prefix + `) ` + liveCPEItemsSQL + `
+                  SELECT DISTINCT length(` + prefix + `) ` + liveItemsSQL("cpe") + `
               )) AS item(len)
               WHERE item.len <= octet_length(` + cpe + `.cpe_normalized)
                 AND (` + watchlistCPEStartSQL(cpe, "item.len") + ` IN (
-                  SELECT ` + prefix + ` ` + liveCPEItemsSQL + `
+                  SELECT ` + prefix + ` ` + liveItemsSQL("cpe") + `
                 ))::int = 1
           )`
 }

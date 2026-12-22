@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/scarson/cvert-ops/internal/alert/dsl"
 	"github.com/scarson/cvert-ops/internal/check"
 	"github.com/scarson/cvert-ops/internal/feed"
 )
@@ -165,6 +166,93 @@ func TestRetractedStatusHasOneMeaning(t *testing.T) {
 		for path, rule := range map[string]uuid.UUID{"realtime": realtimeRule.ID, "batch": batchRule.ID} {
 			if n := countAlertEvents(t, f.db, rule, cveID(i)); n != want {
 				t.Errorf("status %q: %d events on the %s path, want %d", status, n, path, want)
+			}
+		}
+	}
+}
+
+// TestEveryRuleField_StoredChangeIsEvaluated changes each field a rule can read, one at a
+// time, and requires the evaluation that production would run to fire the rule that starts
+// to match, on the realtime path and, had realtime failed, on the batch path.
+// epss_score has its own path, and date_modified_source_max alone is not evaluated by
+// decision (PLAN.md section 5.3).
+func TestEveryRuleField_StoredChangeIsEvaluated(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newRecheckFixture(t)
+
+	yes, low, high, before, after := true, 5.0, 9.8, "A flaw.", "A flaw in Example Gateway."
+	medium, critical := "MEDIUM", "CRITICAL"
+	january, march := time.Date(2026, time.January, 5, 0, 0, 0, 0, time.UTC), time.Date(2026, time.March, 5, 0, 0, 0, 0, time.UTC)
+	pkg := func(eco, name string) []feed.AffectedPackage {
+		return []feed.AffectedPackage{{Ecosystem: eco, PackageName: name, Introduced: "0"}}
+	}
+	base := feed.CanonicalPatch{
+		Severity: &medium, CVSSv3Score: &low, CVSSv4Score: &low, DescriptionPrimary: &before,
+		DatePublished: &march, AffectedPackages: pkg("npm", "left-pad"), InCISAKEV: &yes, KEVDateAdded: &march, KEVDueDate: &march,
+	}
+	cases := map[string]struct {
+		cond   string
+		change func(p *feed.CanonicalPatch)
+	}{
+		"severity":           {`"operator":"eq","value":"critical"`, func(p *feed.CanonicalPatch) { p.Severity = &critical }},
+		"cvss_v3_score":      {`"operator":"gte","value":9`, func(p *feed.CanonicalPatch) { p.CVSSv3Score = &high }},
+		"cvss_v4_score":      {`"operator":"gte","value":9`, func(p *feed.CanonicalPatch) { p.CVSSv4Score = &high }},
+		"date_published":     {`"operator":"lt","value":"2026-02-01T00:00:00Z"`, func(p *feed.CanonicalPatch) { p.DatePublished = &january }},
+		"cwe_ids":            {`"operator":"contains_any","value":["CWE-79"]`, func(p *feed.CanonicalPatch) { p.CWEIDs = []string{"CWE-79"} }},
+		"in_cisa_kev":        {`"operator":"eq","value":false`, func(p *feed.CanonicalPatch) { p.InCISAKEV = nil }},
+		"kev_ransomware_use": {`"operator":"eq","value":true`, func(p *feed.CanonicalPatch) { p.KEVRansomwareUse = &yes }},
+		"kev_date_added":     {`"operator":"lt","value":"2026-02-01T00:00:00Z"`, func(p *feed.CanonicalPatch) { p.KEVDateAdded = &january }},
+		"kev_due_date":       {`"operator":"lt","value":"2026-02-01T00:00:00Z"`, func(p *feed.CanonicalPatch) { p.KEVDueDate = &january }},
+		"exploit_available":  {`"operator":"eq","value":true`, func(p *feed.CanonicalPatch) { p.ExploitAvailable = &yes }},
+		"affected.ecosystem": {`"operator":"eq","value":"PyPI"`, func(p *feed.CanonicalPatch) { p.AffectedPackages = pkg("PyPI", "left-pad") }},
+		"affected.package":   {`"operator":"eq","value":"right-pad"`, func(p *feed.CanonicalPatch) { p.AffectedPackages = pkg("npm", "right-pad") }},
+		"affected.cpe_product": {`"operator":"eq","value":"nodejs:node.js"`, func(p *feed.CanonicalPatch) {
+			p.CPEMatches = []feed.CPEMatch{{CPE: "cpe:2.3:a:nodejs:node.js:*:*:*:*:*:*:*:*", CPENormalized: "cpe:2.3:a:nodejs:node.js:*:*:*:*:*:*:*:*", Vulnerable: true}}
+		}},
+		"description_primary": {`"operator":"contains","value":"example gateway"`, func(p *feed.CanonicalPatch) { p.DescriptionPrimary = &after }},
+		"fts_query":           {`"operator":"matches","value":"gateway"`, func(p *feed.CanonicalPatch) { p.DescriptionPrimary = &after }},
+	}
+	elsewhere := map[string]string{
+		"cve_id":                   "TestLateBinding_RenamedCVEReachesBatch",
+		"epss_score":               "the EPSS path",
+		"date_modified_source_max": "not evaluated on its own",
+	}
+
+	n := 0
+	for _, field := range dsl.ExportFieldDescriptions() {
+		c, ok := cases[field.Name]
+		if !ok {
+			if elsewhere[field.Name] == "" {
+				t.Errorf("rule field %s has no case: say what makes a stored change of it reach the evaluators", field.Name)
+			}
+			continue
+		}
+		n++
+		cveID := fmt.Sprintf("CVE-2026-340%02d", n)
+		cond := fmt.Sprintf(`[{"field":%q,%s},{"field":"cve_id","operator":"eq","value":%q}]`, field.Name, c.cond, cveID)
+		realtime, batch := f.activeRule(t, ctx, cond), mustRule(t, ctx, f.tdb.Store, f.orgID, "and", cond, nil)
+		patch := base
+		patch.CVEID = cveID
+		f.mergeAndEvaluate(t, ctx, f.tdb.Store, patch, "nvd")
+		if got := countAlertEvents(t, f.db, realtime.ID, cveID); got != 0 {
+			t.Fatalf("%s: %d events before the change, want 0", field.Name, got)
+		}
+		// A stored cursor and old change dates: only the change makes the CVE a batch candidate.
+		if err := f.evaluator.EvaluateBatch(ctx); err != nil {
+			t.Fatalf("EvaluateBatch: %v", err)
+		}
+		ageCorpus(t, ctx, f.db)
+
+		c.change(&patch)
+		f.mergeAndEvaluate(t, ctx, f.tdb.Store, patch, "nvd")
+		activateRule(t, ctx, f.tdb.Store, f.orgID, batch.ID)
+		if err := f.evaluator.EvaluateBatch(ctx); err != nil {
+			t.Fatalf("EvaluateBatch: %v", err)
+		}
+		for path, rule := range map[string]uuid.UUID{"realtime": realtime.ID, "batch": batch.ID} {
+			if got := countAlertEvents(t, f.db, rule, cveID); got != 1 {
+				t.Errorf("%s: %d events on the %s path after the change, want 1", field.Name, got, path)
 			}
 		}
 	}

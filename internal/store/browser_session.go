@@ -126,18 +126,15 @@ type RefreshParams struct {
 // row (inserted by the same transaction); a rotation's replacement insert locks
 // the users row and the session row (held FOR UPDATE by the same transaction)
 // before the presented token is updated. FOR KEY SHARE conflicts only with FOR
-// UPDATE, which no writer that also takes the session lock holds on users: FOR
-// NO KEY UPDATE (LockUserForCredentialChange, and an UPDATE of token_version,
-// disabled_at or a password) does not conflict with it. FOR UPDATE on users comes
-// only from an UPDATE of email, which
-// users_email_uq makes a key column (UpdateUserEmail, UpdateUserProfile), and
-// from LockAccountForSCIMUser (UpdateSCIMUser), and would come from a DELETE,
-// which no application query issues. None of those transactions takes a session
-// or token lock, so although one can wait (for example on the unique index
-// check), no transaction waits on it while holding a lock it needs: it can delay
-// a session-locked writer but cannot close a cycle with it. A transaction
-// re-acquiring a lock it already holds does not wait, so the second FOR KEY
-// SHARE on the same users row never queues behind it.
+// UPDATE. An UPDATE takes that only when it changes a column of a unique index on
+// plain columns, which on users is id alone (users_email_lower_uq is on an
+// expression, so an email change takes FOR NO KEY UPDATE like any other), and no
+// query issues a DELETE. The one query that takes FOR UPDATE on users is
+// LockAccountForSCIMUser (UpdateSCIMUser). Its transaction, like every one that
+// changes an email (UpdateUserEmail, UpdateUserProfile), can hold the users row
+// while it waits for another lock, for example on that index's uniqueness check,
+// and a session-locked writer can wait for that users row. None of them takes a
+// session or token lock, so they delay the writer but cannot close a cycle with it.
 //
 // The token is re-read after the
 // session lock, which relies on READ COMMITTED (withBypassTx's default): each

@@ -384,6 +384,7 @@ DBSC (device-bound sessions in Chrome) never runs over http://localhost: to test
 - API base path: `/api/v1`, org context in URL path: `/api/v1/orgs/{org_id}/...`
 - Error format: RFC 9457 Problem Details (huma auto-generates)
 - Cursor-based pagination ordered by `date_modified_canonical` desc, `cve_id` tiebreak
+- Account emails keep the case they were typed in and are unique ignoring case (`users_email_lower_uq` on `lower(email)`): look one up in SQL with `lower(email) = lower(@email)`, never by folding case in Go
 - UUIDv4 PKs for org-scoped tables; `cve_id` text PK for CVE tables
 - Migrations: one up/down SQL pair per change via `golang-migrate`; embedded via `embed.FS`
 - Static queries: sqlc in `.sql` files. Dynamic DSL queries: squirrel (parameterized, never string concat)

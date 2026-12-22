@@ -86,10 +86,7 @@ func (s *Store) LinkSCIMUser(ctx context.Context, orgID uuid.UUID, provider, ext
 			userID = account.ID
 		case errors.Is(err, sql.ErrNoRows):
 			linked = false
-			userID, err = q.FindAccountForSCIMUserName(ctx, generated.FindAccountForSCIMUserNameParams{
-				OrgID:    orgID,
-				UserName: userName,
-			})
+			userID, err = q.FindAccountForSCIMUserName(ctx, userName)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}

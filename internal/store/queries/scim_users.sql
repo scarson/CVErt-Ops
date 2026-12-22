@@ -10,13 +10,8 @@ JOIN users u ON u.id = i.user_id
 WHERE i.provider = @provider AND i.provider_user_id = @external_id;
 
 -- name: FindAccountForSCIMUserName :one
--- Finds the account whose email is user_name in any letter case. A member of the
--- org comes first, then the account that matches exactly.
-SELECT u.id FROM users u
-LEFT JOIN org_members m ON m.user_id = u.id AND m.org_id = @org_id
-WHERE lower(u.email) = lower(@user_name)
-ORDER BY (m.user_id IS NOT NULL) DESC, (u.email = @user_name) DESC
-LIMIT 1;
+-- Finds the account whose email is user_name in any letter case.
+SELECT id FROM users WHERE lower(email) = lower(@user_name);
 
 -- name: LockMembershipForSCIMUser :one
 -- Locks the membership a SCIM user request changes until the transaction ends, so

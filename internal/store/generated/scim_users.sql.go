@@ -13,22 +13,12 @@ import (
 )
 
 const findAccountForSCIMUserName = `-- name: FindAccountForSCIMUserName :one
-SELECT u.id FROM users u
-LEFT JOIN org_members m ON m.user_id = u.id AND m.org_id = $1
-WHERE lower(u.email) = lower($2)
-ORDER BY (m.user_id IS NOT NULL) DESC, (u.email = $2) DESC
-LIMIT 1
+SELECT id FROM users WHERE lower(email) = lower($1)
 `
 
-type FindAccountForSCIMUserNameParams struct {
-	OrgID    uuid.UUID
-	UserName string
-}
-
-// Finds the account whose email is user_name in any letter case. A member of the
-// org comes first, then the account that matches exactly.
-func (q *Queries) FindAccountForSCIMUserName(ctx context.Context, arg FindAccountForSCIMUserNameParams) (uuid.UUID, error) {
-	row := q.db.QueryRowContext(ctx, findAccountForSCIMUserName, arg.OrgID, arg.UserName)
+// Finds the account whose email is user_name in any letter case.
+func (q *Queries) FindAccountForSCIMUserName(ctx context.Context, userName string) (uuid.UUID, error) {
+	row := q.db.QueryRowContext(ctx, findAccountForSCIMUserName, userName)
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err

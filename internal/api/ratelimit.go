@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -185,7 +186,22 @@ func clientIP(ctx context.Context) string {
 func (srv *Server) checkAuthRateLimit(ctx context.Context) error {
 	ip := clientIP(ctx)
 	if !srv.rateLimiter.Allow(ip) {
-		return huma.Error429TooManyRequests("rate limit exceeded; retry after 60 seconds")
+		return tooManyRequestsError("rate limit exceeded; retry after 60 seconds", time.Minute)
 	}
 	return nil
+}
+
+// tooManyRequestsError builds a huma 429 response with retryAfter in Retry-After.
+func tooManyRequestsError(detail string, retryAfter time.Duration) error {
+	return huma.ErrorWithHeaders(
+		huma.Error429TooManyRequests(detail),
+		http.Header{"Retry-After": {strconv.Itoa(retryAfterSeconds(retryAfter))}},
+	)
+}
+
+// hourlyMailLimitError builds the 429 response for a user who was sent the most
+// mails of one kind allowed in the last hour. Its Retry-After is an hour, the
+// longest the oldest of them can still count.
+func hourlyMailLimitError(detail string) error {
+	return tooManyRequestsError(detail, time.Hour)
 }

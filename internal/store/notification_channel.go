@@ -22,12 +22,6 @@ type NotificationChannelRow = generated.GetNotificationChannelRow
 // GetNotificationChannelForDelivery — includes the encrypted signing secrets for the delivery worker.
 type NotificationChannelForDeliveryRow = generated.GetNotificationChannelForDeliveryRow
 
-// UpdateNotificationChannelParams holds the mutable fields for updating a notification channel.
-type UpdateNotificationChannelParams struct {
-	Name   string
-	Config json.RawMessage
-}
-
 // ActiveChannelBindings names the active alert rules and active reports a channel is
 // bound to, each in name order. While there is one, the channel cannot be deleted.
 type ActiveChannelBindings struct {
@@ -42,10 +36,10 @@ type NotificationChannelStore interface {
 	GetNotificationChannelForDelivery(ctx context.Context, id uuid.UUID) (*NotificationChannelForDeliveryRow, error)
 	GetNotificationChannelWithSecrets(ctx context.Context, orgID, id uuid.UUID) (*NotificationChannelForDeliveryRow, error)
 	ListNotificationChannels(ctx context.Context, orgID uuid.UUID) ([]generated.ListNotificationChannelsRow, error)
-	UpdateNotificationChannel(ctx context.Context, orgID, id uuid.UUID, p UpdateNotificationChannelParams) (*generated.UpdateNotificationChannelRow, error)
+	UpdateNotificationChannel(ctx context.Context, orgID, id uuid.UUID, edit func(channel *NotificationChannelRow) error) (before, after *NotificationChannelRow, err error)
 	SoftDeleteNotificationChannel(ctx context.Context, orgID, id uuid.UUID) error
 	RotateSigningSecret(ctx context.Context, orgID, id uuid.UUID, newSecretEnc []byte) (bool, error)
-	ClearSecondarySecret(ctx context.Context, orgID, id uuid.UUID) error
+	ClearSecondarySecret(ctx context.Context, orgID, id uuid.UUID) (bool, error)
 	GetActiveChannelBindings(ctx context.Context, orgID, id uuid.UUID) (ActiveChannelBindings, error)
 }
 
@@ -152,27 +146,25 @@ func (s *Store) ListNotificationChannels(ctx context.Context, orgID uuid.UUID) (
 	return result, nil
 }
 
-// UpdateNotificationChannel updates the mutable fields of a notification channel.
-// Returns (nil, nil) if the channel is not found or has been soft-deleted.
-func (s *Store) UpdateNotificationChannel(ctx context.Context, orgID, id uuid.UUID, p UpdateNotificationChannelParams) (*generated.UpdateNotificationChannelRow, error) {
-	var result *generated.UpdateNotificationChannelRow
-	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		row, err := q.UpdateNotificationChannel(ctx, generated.UpdateNotificationChannelParams{
-			ID:     id,
-			OrgID:  orgID,
-			Name:   p.Name,
-			Config: p.Config,
+// UpdateNotificationChannel applies edit to the name and config of a notification channel and
+// returns the channel as it was before and after, or (nil, nil, nil) if it is not found or
+// soft-deleted. See editRow.
+func (s *Store) UpdateNotificationChannel(ctx context.Context, orgID, id uuid.UUID, edit func(channel *NotificationChannelRow) error) (before, after *NotificationChannelRow, err error) {
+	return editRow(ctx, s, orgID, "notification channel",
+		func(q *generated.Queries) (NotificationChannelRow, error) {
+			row, err := q.GetNotificationChannelForUpdate(ctx, generated.GetNotificationChannelForUpdateParams{ID: id, OrgID: orgID})
+			return NotificationChannelRow(row), err
+		},
+		edit,
+		func(q *generated.Queries, channel *NotificationChannelRow) (NotificationChannelRow, error) {
+			row, err := q.UpdateNotificationChannel(ctx, generated.UpdateNotificationChannelParams{
+				ID:     id,
+				OrgID:  orgID,
+				Name:   channel.Name,
+				Config: channel.Config,
+			})
+			return NotificationChannelRow(row), err
 		})
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("update notification channel: %w", err)
-		}
-		result = &row
-		return nil
-	})
-	return result, err
 }
 
 // SoftDeleteNotificationChannel soft-deletes a channel by setting deleted_at.
@@ -209,16 +201,21 @@ func (s *Store) RotateSigningSecret(ctx context.Context, orgID, id uuid.UUID, ne
 }
 
 // ClearSecondarySecret removes the encrypted secondary signing secret after the grace period.
-func (s *Store) ClearSecondarySecret(ctx context.Context, orgID, id uuid.UUID) error {
-	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		if err := q.ClearSecondarySecret(ctx, generated.ClearSecondarySecretParams{
+// It reports false if no live channel with that ID in the org has one.
+func (s *Store) ClearSecondarySecret(ctx context.Context, orgID, id uuid.UUID) (bool, error) {
+	var changed int64
+	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		var err error
+		changed, err = q.ClearSecondarySecret(ctx, generated.ClearSecondarySecretParams{
 			ID:    id,
 			OrgID: orgID,
-		}); err != nil {
-			return fmt.Errorf("clear secondary secret: %w", err)
-		}
-		return nil
+		})
+		return err
 	})
+	if err != nil {
+		return false, fmt.Errorf("clear secondary secret: %w", err)
+	}
+	return changed > 0, nil
 }
 
 // GetActiveChannelBindings returns the names of the org's active alert rules and active

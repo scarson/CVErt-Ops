@@ -14,6 +14,13 @@ SELECT * FROM alert_rules
 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
 LIMIT 1;
 
+-- name: GetAlertRuleForUpdate :one
+-- Locks the rule for an edit computed from the values read. Unlike FOR UPDATE, this does
+-- not hold up the alert events the evaluator records for the rule.
+SELECT * FROM alert_rules
+WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+FOR NO KEY UPDATE;
+
 -- name: UpdateAlertRule :one
 -- Updates mutable rule fields. has_epss_condition and is_epss_only are
 -- recomputed by the compiler on each DSL change and passed here.

@@ -14,7 +14,7 @@ import (
 	"github.com/google/uuid"
 )
 
-const bindChannelToRule = `-- name: BindChannelToRule :exec
+const bindChannelToRule = `-- name: BindChannelToRule :execrows
 
 INSERT INTO alert_rule_channels (rule_id, channel_id, org_id)
 VALUES ($1, $2, $3)
@@ -29,9 +29,12 @@ type BindChannelToRuleParams struct {
 
 // ABOUTME: sqlc queries for alert rule ↔ notification channel M:M bindings.
 // ABOUTME: Hard-delete join table; no soft-delete.
-func (q *Queries) BindChannelToRule(ctx context.Context, arg BindChannelToRuleParams) error {
-	_, err := q.db.ExecContext(ctx, bindChannelToRule, arg.RuleID, arg.ChannelID, arg.OrgID)
-	return err
+func (q *Queries) BindChannelToRule(ctx context.Context, arg BindChannelToRuleParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, bindChannelToRule, arg.RuleID, arg.ChannelID, arg.OrgID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const channelRuleBindingExists = `-- name: ChannelRuleBindingExists :one
@@ -208,7 +211,7 @@ func (q *Queries) ListFanoutRecipients(ctx context.Context, arg ListFanoutRecipi
 	return items, nil
 }
 
-const unbindChannelFromRule = `-- name: UnbindChannelFromRule :exec
+const unbindChannelFromRule = `-- name: UnbindChannelFromRule :execrows
 DELETE FROM alert_rule_channels
 WHERE rule_id = $1 AND channel_id = $2 AND org_id = $3
 `
@@ -219,7 +222,10 @@ type UnbindChannelFromRuleParams struct {
 	OrgID     uuid.UUID
 }
 
-func (q *Queries) UnbindChannelFromRule(ctx context.Context, arg UnbindChannelFromRuleParams) error {
-	_, err := q.db.ExecContext(ctx, unbindChannelFromRule, arg.RuleID, arg.ChannelID, arg.OrgID)
-	return err
+func (q *Queries) UnbindChannelFromRule(ctx context.Context, arg UnbindChannelFromRuleParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, unbindChannelFromRule, arg.RuleID, arg.ChannelID, arg.OrgID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }

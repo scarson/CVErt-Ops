@@ -150,7 +150,7 @@ func createSlackChannel(t *testing.T, s *testutil.TestDB, ctx context.Context, o
 func queueAlertCVEs(t *testing.T, s *testutil.TestDB, ctx context.Context, orgID, chanID uuid.UUID, ruleName string, n int) uuid.UUID {
 	t.Helper()
 	rule := mustCreateAlertRule(t, s, ctx, orgID, ruleName)
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, orgID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, orgID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 	for i := range n {
@@ -354,8 +354,9 @@ func TestWorker_SlackDestinationChangedSendsAllChunks(t *testing.T) {
 	assertDeliveryFailedLogged(t, logs, id, "chunk 2 of 3: webhook POST: unexpected status 500")
 
 	cfg, _ := json.Marshal(map[string]string{"url": newRecv.URL, "format": notify.WebhookFormatSlack})
-	if _, err := s.UpdateNotificationChannel(ctx, orgID, chanID, store.UpdateNotificationChannelParams{
-		Name: "SlackMovedChan", Config: cfg,
+	if _, _, err := s.UpdateNotificationChannel(ctx, orgID, chanID, func(channel *store.NotificationChannelRow) error {
+		channel.Name, channel.Config = "SlackMovedChan", cfg
+		return nil
 	}); err != nil {
 		t.Fatalf("UpdateNotificationChannel: %v", err)
 	}
@@ -390,7 +391,7 @@ func TestWorker_SlackReplaySendsAllChunks(t *testing.T) {
 	}
 	assertDeliveryFailedLogged(t, logs, id, "chunk 2 of 3: webhook POST: unexpected status 500")
 
-	if err := s.ReplayDelivery(ctx, id, orgID); err != nil {
+	if _, err := s.ReplayDelivery(ctx, id, orgID); err != nil {
 		t.Fatalf("ReplayDelivery: %v", err)
 	}
 	retryNow(t, s, ctx, w, id)
@@ -1035,8 +1036,9 @@ func TestWorker_SlackFormatChangedToJSONSendsOneRequest(t *testing.T) {
 	assertDeliveryFailedLogged(t, logs, id, "chunk 2 of 3: webhook POST: unexpected status 500")
 
 	cfg, _ := json.Marshal(map[string]string{"url": recv.URL, "format": notify.WebhookFormatJSON})
-	if _, err := s.UpdateNotificationChannel(ctx, orgID, chanID, store.UpdateNotificationChannelParams{
-		Name: "SlackToJSONChan", Config: cfg,
+	if _, _, err := s.UpdateNotificationChannel(ctx, orgID, chanID, func(channel *store.NotificationChannelRow) error {
+		channel.Name, channel.Config = "SlackToJSONChan", cfg
+		return nil
 	}); err != nil {
 		t.Fatalf("UpdateNotificationChannel: %v", err)
 	}
@@ -1119,7 +1121,7 @@ func TestWorker_SlackTitles(t *testing.T) {
 	chanID := createSlackChannel(t, s, ctx, org.ID, "SlackTitlesChan", recv.URL)
 
 	rule := mustCreateAlertRule(t, s, ctx, org.ID, "SlackTitlesRule")
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 	resolved, _ := json.Marshal(map[string]string{"cve_id": "CVE-2025-9030", "reason": "no longer matches"})

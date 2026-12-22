@@ -1,12 +1,12 @@
 -- ABOUTME: sqlc queries for alert rule ↔ notification channel M:M bindings.
 -- ABOUTME: Hard-delete join table; no soft-delete.
 
--- name: BindChannelToRule :exec
+-- name: BindChannelToRule :execrows
 INSERT INTO alert_rule_channels (rule_id, channel_id, org_id)
 VALUES ($1, $2, $3)
 ON CONFLICT (rule_id, channel_id) DO NOTHING;
 
--- name: UnbindChannelFromRule :exec
+-- name: UnbindChannelFromRule :execrows
 DELETE FROM alert_rule_channels
 WHERE rule_id = $1 AND channel_id = $2 AND org_id = $3;
 

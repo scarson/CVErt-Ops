@@ -17,12 +17,15 @@ type tierCacheEntry struct {
 }
 
 type tierCache struct {
-	mu       sync.Mutex
-	entries  map[uuid.UUID]*tierCacheEntry
-	ttl      time.Duration
-	evictTTL time.Duration
-	now      func() time.Time
-	done     chan struct{}
+	mu      sync.Mutex
+	entries map[uuid.UUID]*tierCacheEntry
+	// invalidations counts the Invalidate calls for any org, so that Load can tell whether
+	// one ran during its read.
+	invalidations uint64
+	ttl           time.Duration
+	evictTTL      time.Duration
+	now           func() time.Time
+	done          chan struct{}
 }
 
 func newTierCache(now func() time.Time, ttl, evictTTL time.Duration) *tierCache {
@@ -57,13 +60,38 @@ func (c *tierCache) Get(orgID uuid.UUID) (string, map[string]any, bool) {
 	return e.tier, maps.Clone(e.overrides), true
 }
 
+// Load returns the org's cached tier data, or reads and caches it. A value read while an
+// entry was invalidated may be from before that change, so it is returned and not cached.
+func (c *tierCache) Load(orgID uuid.UUID, read func() (string, map[string]any, error)) (string, map[string]any, error) {
+	if tier, overrides, ok := c.Get(orgID); ok {
+		return tier, overrides, nil
+	}
+	c.mu.Lock()
+	before := c.invalidations
+	c.mu.Unlock()
+	tier, overrides, err := read()
+	if err != nil {
+		return "", nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.invalidations == before {
+		c.set(orgID, tier, overrides)
+	}
+	return tier, overrides, nil
+}
+
 // Set stores tier data in the cache, copying the overrides map.
 // NOTE: maps.Clone is a shallow copy — safe because override values are scalars
 // (float64, bool). If nested structures are added, switch to a deep copy.
 func (c *tierCache) Set(orgID uuid.UUID, tier string, overrides map[string]any) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.set(orgID, tier, overrides)
+}
 
+// set is Set for a caller that holds mu.
+func (c *tierCache) set(orgID uuid.UUID, tier string, overrides map[string]any) {
 	c.entries[orgID] = &tierCacheEntry{
 		tier:      tier,
 		overrides: maps.Clone(overrides),
@@ -76,6 +104,7 @@ func (c *tierCache) Invalidate(orgID uuid.UUID) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.entries, orgID)
+	c.invalidations++
 }
 
 // cleanupLoop evicts entries older than evictTTL. The ticker fires at evictTTL/2

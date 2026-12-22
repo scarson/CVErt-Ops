@@ -199,65 +199,55 @@ func (srv *Server) patchSCIMConfigHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	current, err := srv.store.GetSCIMConfig(r.Context(), orgID)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "scim config patch: get", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if current == nil {
-		writeProblem(w, http.StatusNotFound, "no SCIM configuration")
-		return
-	}
-
 	var req patchSCIMConfigBody
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-
-	enabled := current.Enabled
-	if req.Enabled != nil {
-		enabled = *req.Enabled
-	}
-	defaultRole := current.DefaultRole
+	var defaultRole string
 	if req.DefaultRole != nil {
-		role := strings.TrimSpace(*req.DefaultRole)
-		if role != "viewer" && role != "member" {
+		defaultRole = strings.TrimSpace(*req.DefaultRole)
+		if defaultRole != "viewer" && defaultRole != "member" {
 			writeProblem(w, http.StatusBadRequest, "default_role must be 'viewer' or 'member'")
 			return
 		}
-		defaultRole = role
 	}
 
-	if err := srv.store.UpdateSCIMConfig(r.Context(), orgID, enabled, defaultRole); err != nil {
+	before, updated, err := srv.store.UpdateSCIMConfig(r.Context(), orgID, func(cfg *store.SCIMConfigRow) error {
+		if req.Enabled != nil {
+			cfg.Enabled = *req.Enabled
+		}
+		if req.DefaultRole != nil {
+			cfg.DefaultRole = defaultRole
+		}
+		return nil
+	})
+	if err != nil {
 		slog.ErrorContext(r.Context(), "scim config patch: update", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-
-	// Re-read to get updated timestamps.
-	updated, err := srv.store.GetSCIMConfig(r.Context(), orgID)
-	if err != nil || updated == nil {
-		slog.ErrorContext(r.Context(), "scim config patch: re-read", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
+	if updated == nil {
+		writeProblem(w, http.StatusNotFound, "no SCIM configuration")
 		return
 	}
 
-	srv.auditLog(r, audit.Entry{ //nolint:exhaustruct // optional fields
-		OrgID:      orgID,
-		Action:     "update",
-		EntityType: "scim_config",
-		EntityID:   updated.ID.String(),
-		Success:    true,
-		OldState: map[string]any{
-			"enabled":      current.Enabled,
-			"default_role": current.DefaultRole,
-		},
-		NewState: map[string]any{
-			"enabled":      updated.Enabled,
-			"default_role": updated.DefaultRole,
-		},
-	})
+	if before.Enabled != updated.Enabled || before.DefaultRole != updated.DefaultRole {
+		srv.auditLog(r, audit.Entry{ //nolint:exhaustruct // optional fields
+			OrgID:      orgID,
+			Action:     "update",
+			EntityType: "scim_config",
+			EntityID:   updated.ID.String(),
+			Success:    true,
+			OldState: map[string]any{
+				"enabled":      before.Enabled,
+				"default_role": before.DefaultRole,
+			},
+			NewState: map[string]any{
+				"enabled":      updated.Enabled,
+				"default_role": updated.DefaultRole,
+			},
+		})
+	}
 
 	writeJSON(w, http.StatusOK, scimConfigResponse{
 		ID:          updated.ID.String(),

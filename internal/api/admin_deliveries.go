@@ -7,6 +7,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -14,6 +16,11 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/secure"
 )
+
+// deliveryStatuses are the values the CHECK constraint on
+// notification_deliveries.status allows. The spec's enum for the status
+// parameter of GET /admin/deliveries lists the same values.
+var deliveryStatuses = []string{"pending", "processing", "succeeded", "failed", "cancelled"}
 
 // adminDeliveryCursor is the opaque cursor for admin delivery list pagination.
 type adminDeliveryCursor struct {
@@ -46,12 +53,9 @@ func (srv *Server) adminListDeliveriesHandler(w http.ResponseWriter, r *http.Req
 	}
 
 	status := r.URL.Query().Get("status")
-	if status != "" {
-		valid := map[string]bool{"pending": true, "claimed": true, "delivered": true, "failed": true}
-		if !valid[status] {
-			writeProblem(w, http.StatusBadRequest, "invalid status filter (pending, claimed, delivered, failed)")
-			return
-		}
+	if status != "" && !slices.Contains(deliveryStatuses, status) {
+		writeProblem(w, http.StatusBadRequest, "invalid status filter ("+strings.Join(deliveryStatuses, ", ")+")")
+		return
 	}
 
 	deliveries, err := srv.store.AdminListDeliveries(r.Context(), status, afterTime, afterID, limit+1)

@@ -5,6 +5,7 @@
 import { ref, computed, watch } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
+import { rolesAssignableBy } from '@/lib/roles'
 import {
   Dialog,
   DialogContent,
@@ -33,15 +34,6 @@ export interface InvitationEntry {
   created_at: string
 }
 
-const ROLE_HIERARCHY: Record<string, number> = {
-  owner: 4,
-  admin: 3,
-  member: 2,
-  viewer: 1,
-}
-
-const INVITABLE_ROLES = ['admin', 'member', 'viewer'] as const
-
 const props = defineProps<{
   open: boolean
   currentUserRole: string
@@ -59,10 +51,7 @@ const submitting = ref(false)
 const error = ref('')
 const success = ref(false)
 
-const availableRoles = computed(() => {
-  const myLevel = ROLE_HIERARCHY[props.currentUserRole] ?? 0
-  return INVITABLE_ROLES.filter((r) => ROLE_HIERARCHY[r]! < myLevel)
-})
+const availableRoles = computed(() => rolesAssignableBy(props.currentUserRole))
 
 function resetForm() {
   email.value = ''
@@ -112,7 +101,7 @@ async function handleSend() {
 <template>
   <Dialog
     :open="props.open"
-    @update:open="emit('update:open', $event)"
+    @update:open="submitting || emit('update:open', $event)"
   >
     <DialogContent :show-close-button="true">
       <DialogHeader>

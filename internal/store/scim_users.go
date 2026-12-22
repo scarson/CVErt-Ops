@@ -62,13 +62,13 @@ type SCIMUserUpdate struct {
 }
 
 // LinkSCIMUser finds the member a SCIM create names, by externalId and otherwise
-// by email, links the externalId to them, and reactivates a deactivated
+// by email, links the externalId to them, and activates or deactivates the
 // membership unless the member is SCIM-exempt. It returns (nil, nil) if no
 // account has the externalId or the email. It changes nothing when it returns an
 // error: ErrSCIMAccountNotMember, ErrSCIMExternalIDTaken if the account linked to
-// the externalId has another email, or ErrSCIMUserNameTaken if the member is
-// linked under another externalId.
-func (s *Store) LinkSCIMUser(ctx context.Context, orgID uuid.UUID, provider, externalID, userName string) (*SCIMUserResult, error) {
+// the externalId has another email, ErrSCIMUserNameTaken if the member is linked
+// under another externalId, or ErrSCIMSoleOwner.
+func (s *Store) LinkSCIMUser(ctx context.Context, orgID uuid.UUID, provider, externalID, userName string, active bool) (*SCIMUserResult, error) {
 	var result *SCIMUserResult
 	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
 		linked := true
@@ -125,11 +125,10 @@ func (s *Store) LinkSCIMUser(ctx context.Context, orgID uuid.UUID, provider, ext
 		}
 
 		change := SCIMUserResult{}
-		if member.DeactivatedAt.Valid && !member.ScimExempt {
-			if err := q.ReactivateOrgMember(ctx, generated.ReactivateOrgMemberParams{OrgID: orgID, UserID: userID}); err != nil {
-				return fmt.Errorf("reactivate member: %w", err)
+		if !member.ScimExempt {
+			if err := setSCIMActive(ctx, q, orgID, userID, member, active, &change); err != nil {
+				return err
 			}
-			change.Reactivated = true
 		}
 		if err := readSCIMUser(ctx, q, orgID, provider, userID, &change); err != nil {
 			return err
@@ -144,11 +143,11 @@ func (s *Store) LinkSCIMUser(ctx context.Context, orgID uuid.UUID, provider, ext
 }
 
 // CreateSCIMUser creates an account with no password, its link to the externalId
-// and its membership of the org, in one transaction: an account left without its
+// and its membership of the org, deactivated unless active, in one transaction: an account left without its
 // membership could not be provisioned again (ErrSCIMAccountNotMember). It returns
 // ErrSCIMUserNameTaken if the email exists in any letter case, or
 // ErrSCIMExternalIDTaken.
-func (s *Store) CreateSCIMUser(ctx context.Context, orgID uuid.UUID, provider, externalID, userName, displayName, role string) (*SCIMUserResult, error) {
+func (s *Store) CreateSCIMUser(ctx context.Context, orgID uuid.UUID, provider, externalID, userName, displayName, role string, active bool) (*SCIMUserResult, error) {
 	var result SCIMUserResult
 	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
 		taken, err := q.IsUserNameTakenByOther(ctx, generated.IsUserNameTakenByOtherParams{UserName: userName, ID: uuid.Nil})
@@ -170,6 +169,11 @@ func (s *Store) CreateSCIMUser(ctx context.Context, orgID uuid.UUID, provider, e
 		}
 		if _, err := q.CreateOrgMember(ctx, generated.CreateOrgMemberParams{OrgID: orgID, UserID: user.ID, Role: role}); err != nil {
 			return fmt.Errorf("create membership: %w", err)
+		}
+		if !active {
+			if err := q.DeactivateOrgMember(ctx, generated.DeactivateOrgMemberParams{OrgID: orgID, UserID: user.ID}); err != nil {
+				return fmt.Errorf("deactivate membership: %w", err)
+			}
 		}
 		return readSCIMUser(ctx, q, orgID, provider, user.ID, &result)
 	})

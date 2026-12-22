@@ -194,6 +194,92 @@ func TestSCIMCreateUser_MemberByEmailIgnoringCase(t *testing.T) {
 	assert.Equal(t, []string{"ext-case"}, env.externalIDs(t, user.ID))
 }
 
+// TestSCIMCreateUser_Inactive verifies that a create with active false leaves the
+// member deactivated, whoever it finds, that repeating it changes nothing, and that
+// a later request with active true activates the member.
+func TestSCIMCreateUser_Inactive(t *testing.T) {
+	t.Parallel()
+	env := newSCIMOwnershipTestEnv(t)
+	ctx := context.Background()
+	create := func(t *testing.T, name string, active any, wantStatus int) SCIMUser {
+		t.Helper()
+		resp := env.scimRequest(t, http.MethodPost, "/Users", map[string]any{
+			"externalId": "ext-" + name, "userName": name + "@example.com", "displayName": name, "active": active,
+		})
+		defer resp.Body.Close() //nolint:errcheck
+		require.Equal(t, wantStatus, resp.StatusCode)
+		return decodeSCIMUser(t, resp)
+	}
+	requireActive := func(t *testing.T, userID uuid.UUID, want bool) {
+		t.Helper()
+		member, err := env.db.GetOrgMemberFull(ctx, env.orgID, userID)
+		require.NoError(t, err)
+		require.NotNil(t, member)
+		assert.Equal(t, want, !member.DeactivatedAt.Valid)
+	}
+	member := func(t *testing.T, name string) uuid.UUID {
+		t.Helper()
+		user := env.db.MustCreateUser(t, ctx, name+"@example.com", name, "hash", 1)
+		env.db.MustCreateOrgMember(t, ctx, env.orgID, user.ID, "member")
+		return user.ID
+	}
+
+	for i, inactive := range []any{false, "False"} {
+		t.Run(fmt.Sprintf("no account, active %#v", inactive), func(t *testing.T) {
+			name := fmt.Sprintf("unknown-%d", i)
+			got := create(t, name, inactive, http.StatusCreated)
+			assert.False(t, got.Active)
+			userID := uuid.MustParse(got.ID)
+			requireActive(t, userID, false)
+
+			assert.False(t, create(t, name, inactive, http.StatusOK).Active)
+			requireActive(t, userID, false)
+
+			resp := env.scimRequest(t, http.MethodPatch, "/Users/"+got.ID, map[string]any{
+				"Operations": []map[string]any{{"op": "replace", "path": "active", "value": true}},
+			})
+			defer resp.Body.Close() //nolint:errcheck
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			assert.True(t, decodeSCIMUser(t, resp).Active)
+			requireActive(t, userID, true)
+		})
+	}
+	t.Run("activated by a second create", func(t *testing.T) {
+		userID := uuid.MustParse(create(t, "again", false, http.StatusCreated).ID)
+		assert.True(t, create(t, "again", true, http.StatusOK).Active)
+		requireActive(t, userID, true)
+	})
+	t.Run("deactivated member", func(t *testing.T) {
+		userID := member(t, "gone")
+		require.NoError(t, env.db.DeactivateOrgMember(ctx, env.orgID, userID))
+		assert.False(t, create(t, "gone", false, http.StatusOK).Active)
+		requireActive(t, userID, false)
+		assert.Equal(t, []string{"ext-gone"}, env.externalIDs(t, userID))
+	})
+	t.Run("active member", func(t *testing.T) {
+		userID := member(t, "present")
+		assert.False(t, create(t, "present", false, http.StatusOK).Active)
+		requireActive(t, userID, false)
+	})
+	t.Run("exempt member", func(t *testing.T) {
+		userID := member(t, "exempt")
+		require.NoError(t, env.db.UpdateOrgMemberSCIMExempt(ctx, env.orgID, userID, true))
+		assert.True(t, create(t, "exempt", false, http.StatusOK).Active)
+		requireActive(t, userID, true)
+	})
+	t.Run("sole owner", func(t *testing.T) {
+		owner := env.db.MustCreateUser(t, ctx, "owner@example.com", "Owner", "hash", 1)
+		env.db.MustCreateOrgMember(t, ctx, env.orgID, owner.ID, "owner")
+		resp := env.scimRequest(t, http.MethodPost, "/Users", map[string]any{
+			"externalId": "ext-owner", "userName": "owner@example.com", "active": false,
+		})
+		defer resp.Body.Close() //nolint:errcheck
+		requireSCIMError(t, resp, http.StatusBadRequest, "", "sole owner")
+		requireActive(t, owner.ID, true)
+		assert.Empty(t, env.externalIDs(t, owner.ID))
+	})
+}
+
 // TestSCIMUpdateUser_AccountNotManaged verifies that SCIM cannot change the email
 // or display name of an account that is not wholly managed by the configuration,
 // in any request shape, and that a request repeating the current values succeeds.
@@ -517,6 +603,34 @@ func TestSCIMPatchUser_EmptyExternalIdRefused(t *testing.T) {
 		_ = resp.Body.Close()
 	}
 	assert.Equal(t, []string{"keep"}, env.externalIDs(t, userID))
+}
+
+// TestSCIMAudit_InactiveCreate verifies what a create with active false records: a
+// membership created inactive, and then the deactivation of a member it finds active.
+func TestSCIMAudit_InactiveCreate(t *testing.T) {
+	t.Parallel()
+	env := newSCIMAuditTestEnv(t)
+	ctx := context.Background()
+	present := env.db.MustCreateUser(t, ctx, "present@example.com", "Present", "hash", 1)
+	env.db.MustCreateOrgMember(t, ctx, env.orgID, present.ID, "member")
+
+	for name, want := range map[string]struct{ action, state string }{
+		"absent":  {"create", `{"role":"viewer","active":false}`},
+		"present": {"update", `{"active":false}`},
+	} {
+		resp := env.scimAuditRequest(t, http.MethodPost, "/Users", map[string]any{
+			"externalId": "ext-" + name, "userName": name + "@example.com", "active": false,
+		})
+		userID := decodeSCIMUser(t, resp).ID
+		_ = resp.Body.Close()
+		env.aw.Flush()
+		var action, state string
+		require.NoError(t, env.db.Pool().QueryRow(ctx,
+			`SELECT action, new_state::text FROM audit_log WHERE org_id = $1 AND entity_type = 'member' AND entity_id = $2`,
+			env.orgID, userID).Scan(&action, &state))
+		assert.Equal(t, want.action, action)
+		assert.JSONEq(t, want.state, state)
+	}
 }
 
 // TestSCIMAudit_RefusedJoin verifies that a create refused because the account is

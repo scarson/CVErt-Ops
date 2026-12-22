@@ -128,7 +128,9 @@ func (srv *Server) scimCreateUser(w http.ResponseWriter, r *http.Request) {
 		slog.String("user_name", req.UserName),
 	)
 
-	result, err := srv.store.LinkSCIMUser(ctx, orgID, provider, req.ExternalID, req.UserName)
+	// active defaults to true if omitted.
+	active := req.Active == nil || bool(*req.Active)
+	result, err := srv.store.LinkSCIMUser(ctx, orgID, provider, req.ExternalID, req.UserName, active)
 	if errors.Is(err, store.ErrSCIMAccountNotMember) {
 		// The entry holds what the request named, not the account's ID: the
 		// account does not belong to this org.
@@ -150,19 +152,23 @@ func (srv *Server) scimCreateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if result != nil {
 		switch {
-		case result.Reactivated:
-			srv.fireSCIMEvent(ctx, secure.EventSCIMUserProvisioned, &orgID)
+		case result.Reactivated || result.Deactivated:
+			event := secure.EventSCIMUserProvisioned
+			if result.Deactivated {
+				event = secure.EventSCIMUserDeprovisioned
+			}
+			srv.fireSCIMEvent(ctx, event, &orgID)
 			srv.scimAuditLog(r, orgID, scimConfigID, audit.Entry{
 				OrgID:      orgID,
 				Action:     "update",
 				EntityType: "member",
 				EntityID:   result.Member.UserID.String(),
 				Success:    true,
-				NewState:   map[string]any{"active": true},
+				NewState:   map[string]any{"active": active},
 				Metadata:   scimAuditMeta(scimConfigID),
 			})
-		case result.Member.DeactivatedAt.Valid:
-			// Only an exempt member is left deactivated.
+		case active == result.Member.DeactivatedAt.Valid:
+			// Only an exempt member is left in another state than the request asks for.
 			srv.recordSCIMExempt(r, orgID, scimConfigID, result.Member.UserID)
 		}
 		writeSCIMJSON(w, http.StatusOK, buildSCIMUserFromResult(r, orgID, result))
@@ -180,12 +186,16 @@ func (srv *Server) scimCreateUser(w http.ResponseWriter, r *http.Request) {
 		displayName = req.UserName
 	}
 	defaultRole := srv.getSCIMDefaultRole(ctx, orgID)
-	result, err = srv.store.CreateSCIMUser(ctx, orgID, provider, req.ExternalID, req.UserName, displayName, defaultRole)
+	result, err = srv.store.CreateSCIMUser(ctx, orgID, provider, req.ExternalID, req.UserName, displayName, defaultRole, active)
 	if err != nil {
 		srv.writeSCIMUserError(w, r, orgID, err)
 		return
 	}
 
+	newState := map[string]any{"role": defaultRole}
+	if !active {
+		newState["active"] = false
+	}
 	srv.fireSCIMEvent(ctx, secure.EventSCIMUserProvisioned, &orgID)
 	srv.scimAuditLog(r, orgID, scimConfigID, audit.Entry{
 		OrgID:      orgID,
@@ -193,7 +203,7 @@ func (srv *Server) scimCreateUser(w http.ResponseWriter, r *http.Request) {
 		EntityType: "member",
 		EntityID:   result.Member.UserID.String(),
 		Success:    true,
-		NewState:   map[string]any{"role": defaultRole},
+		NewState:   newState,
 		Metadata:   scimAuditMeta(scimConfigID),
 	})
 	writeSCIMJSON(w, http.StatusCreated, buildSCIMUserFromResult(r, orgID, result))

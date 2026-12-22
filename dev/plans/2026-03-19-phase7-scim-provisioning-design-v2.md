@@ -287,7 +287,12 @@ Two distinct concerns:
 **`POST /Users` — Provision**
 
 ```
-Input: externalId, userName (email), displayName, active
+Input: externalId, userName (email), displayName, active (default true)
+
+The steps below are for active = true. With active = false an active member that is
+found is deactivated (not if scim_exempt; sole active owner → 400), a deactivated one
+stays so, and a membership that is created is created deactivated. A later PUT, PATCH
+or POST with active = true activates the member.
 
 1. Check user_identities for provider='scim:{config_id}', provider_user_id=externalId
    → If found AND the account's email is not userName (ignoring case) → 409

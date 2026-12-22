@@ -19,7 +19,7 @@ const testSCIMProvider = "scim:00000000-0000-0000-0000-000000000001"
 
 func mustCreateSCIMUser(t *testing.T, s *testutil.TestDB, orgID uuid.UUID, externalID, userName string) uuid.UUID {
 	t.Helper()
-	result, err := s.AppStore.CreateSCIMUser(context.Background(), orgID, testSCIMProvider, externalID, userName, "SCIM User", "viewer")
+	result, err := s.AppStore.CreateSCIMUser(context.Background(), orgID, testSCIMProvider, externalID, userName, "SCIM User", "viewer", true)
 	if err != nil {
 		t.Fatalf("CreateSCIMUser: %v", err)
 	}
@@ -278,7 +278,7 @@ func TestCreateSCIMUser_AllOrNothing(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "SCIMCreateOrg")
 	mustCreateSCIMUser(t, s, org.ID, "taken", "first@example.com")
 
-	if _, err := s.AppStore.CreateSCIMUser(ctx, org.ID, testSCIMProvider, "taken", "second@example.com", "Second", "viewer"); !errors.Is(err, store.ErrSCIMExternalIDTaken) {
+	if _, err := s.AppStore.CreateSCIMUser(ctx, org.ID, testSCIMProvider, "taken", "second@example.com", "Second", "viewer", true); !errors.Is(err, store.ErrSCIMExternalIDTaken) {
 		t.Errorf("create with a linked externalId: error = %v, want ErrSCIMExternalIDTaken", err)
 	}
 	account, err := s.GetUserByEmail(ctx, "second@example.com")
@@ -288,7 +288,7 @@ func TestCreateSCIMUser_AllOrNothing(t *testing.T) {
 	if account != nil {
 		t.Error("the refused create left an account")
 	}
-	if _, err := s.AppStore.CreateSCIMUser(ctx, org.ID, testSCIMProvider, "free", "FIRST@example.com", "First", "viewer"); !errors.Is(err, store.ErrSCIMUserNameTaken) {
+	if _, err := s.AppStore.CreateSCIMUser(ctx, org.ID, testSCIMProvider, "free", "FIRST@example.com", "First", "viewer", true); !errors.Is(err, store.ErrSCIMUserNameTaken) {
 		t.Errorf("create with an email in another letter case: error = %v, want ErrSCIMUserNameTaken", err)
 	}
 }
@@ -309,7 +309,7 @@ func TestLinkSCIMUser_WaitsForMembershipRemoval(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		defer close(finished)
-		_, err := s.AppStore.LinkSCIMUser(ctx, org.ID, testSCIMProvider, "e1", "leaving@example.com")
+		_, err := s.AppStore.LinkSCIMUser(ctx, org.ID, testSCIMProvider, "e1", "leaving@example.com", true)
 		done <- err
 	}()
 	s.WaitForLockWait(t, ctx, "LockMembershipForSCIMUser", finished)

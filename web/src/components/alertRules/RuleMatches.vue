@@ -1,0 +1,129 @@
+<!-- ABOUTME: The CVEs an alert rule has matched, newest first, open and resolved. -->
+<!-- ABOUTME: Loads again when the rule's status changes, because an activation scan records matches. -->
+
+<script setup lang="ts">
+import { ref, useId, watch } from 'vue'
+import { RouterLink } from 'vue-router'
+import PagerButtons from '@/components/PagerButtons.vue'
+import PageState from '@/components/PageState.vue'
+import { Badge } from '@/components/ui/badge'
+import { NativeSelect } from '@/components/ui/native-select'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { useOrgResource } from '@/composables/useOrgResource'
+import { usePagination } from '@/composables/usePagination'
+import client from '@/lib/api/client'
+import type { RuleStatus } from '@/lib/alertRules/status'
+import { formatDateTime } from '@/lib/dates'
+
+const props = defineProps<{ ruleId: string; ruleStatus: RuleStatus }>()
+
+const filterId = useId()
+const matching = ref<'' | 'true' | 'false'>('')
+const { cursor, hasPrev, hasNext, setNextCursor, goNext, goPrev, reset } = usePagination()
+
+const { data, status, message, stale, reload, refresh } = useOrgResource(
+  (orgId, signal) =>
+    client.GET('/orgs/{org_id}/alert-events', {
+      params: {
+        path: { org_id: orgId },
+        query: {
+          rule_id: props.ruleId,
+          limit: 25,
+          last_match_state: matching.value || undefined,
+          cursor: cursor.value ?? undefined,
+        },
+      },
+      signal,
+    }),
+  {
+    fallback: 'Failed to load the matches. Please try again.',
+    // The rule belongs to the org that was active, and the page leaves with it.
+    onOrgChange: () => {},
+  },
+)
+
+watch(data, (page) => setNextCursor(page?.next_cursor))
+watch(matching, () => {
+  reset()
+  void reload()
+})
+watch(() => props.ruleStatus, refresh)
+
+const EMPTY = { '': 'No matches yet.', true: 'No open matches.', false: 'No resolved matches.' }
+
+function turn(page: () => void) {
+  page()
+  void reload()
+}
+</script>
+
+<template>
+  <div class="space-y-4">
+    <div class="flex items-center gap-2 text-sm">
+      <label :for="filterId">Show</label>
+      <NativeSelect :id="filterId" v-model="matching" class="w-32" data-testid="matches-filter">
+        <option value="">All</option>
+        <option value="true">Open</option>
+        <option value="false">Resolved</option>
+      </NativeSelect>
+    </div>
+
+    <PageState
+      :status="status"
+      :message="message"
+      :stale="stale"
+      :empty="data?.items.length === 0"
+      loading-text="Loading matches..."
+      @retry="reload"
+    >
+      <template #empty>
+        <p class="text-sm text-muted-foreground">{{ EMPTY[matching] }}</p>
+      </template>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>CVE</TableHead>
+            <TableHead>State</TableHead>
+            <TableHead>First fired</TableHead>
+            <TableHead>Last fired</TableHead>
+            <TableHead class="text-right">Times fired</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          <TableRow v-for="event in data?.items" :key="event.id">
+            <TableCell class="font-medium whitespace-nowrap">
+              <RouterLink
+                :to="`/cves/${event.cve_id}`"
+                class="underline underline-offset-4 hover:text-foreground"
+              >
+                {{ event.cve_id }}
+              </RouterLink>
+            </TableCell>
+            <TableCell>
+              <span class="flex items-center gap-2">
+                {{ event.last_match_state ? 'Open' : 'Resolved' }}
+                <Badge v-if="event.suppress_delivery" variant="outline">Not sent</Badge>
+              </span>
+            </TableCell>
+            <TableCell class="whitespace-nowrap text-muted-foreground">
+              {{ formatDateTime(event.first_fired_at) }}
+            </TableCell>
+            <TableCell class="whitespace-nowrap text-muted-foreground">
+              {{ formatDateTime(event.last_fired_at) }}
+            </TableCell>
+            <TableCell class="text-right">{{ event.times_fired }}</TableCell>
+          </TableRow>
+        </TableBody>
+      </Table>
+    </PageState>
+
+    <PagerButtons
+      v-if="hasPrev || data?.items.length !== 0"
+      :has-prev="hasPrev"
+      :has-next="hasNext"
+      :disabled="status === 'loading'"
+      @prev="turn(goPrev)"
+      @next="turn(goNext)"
+    />
+  </div>
+</template>

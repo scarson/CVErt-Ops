@@ -1,0 +1,36 @@
+<!-- ABOUTME: The names of the watchlists that narrow an alert rule, each a link to its page. -->
+<!-- ABOUTME: One that is not among the organization's watchlists any more is named as deleted. -->
+
+<script setup lang="ts">
+import { computed } from 'vue'
+import { RouterLink } from 'vue-router'
+import PageState from '@/components/PageState.vue'
+import { useOrgResource } from '@/composables/useOrgResource'
+import { deletedWatchlistName, loadWatchlists } from '@/lib/watchlists'
+
+const props = defineProps<{ ids: string[] }>()
+
+const { data, status, message, reload } = useOrgResource(loadWatchlists, {
+  fallback: 'Failed to load the names of the watchlists. Please try again.',
+  // The rule belongs to the org that was active, and the page leaves with it.
+  onOrgChange: () => {},
+})
+
+const rows = computed(() => {
+  const names = new Map(data.value?.map(({ id, name }) => [id, name]))
+  return props.ids.map((id) => ({ id, name: names.get(id) }))
+})
+</script>
+
+<template>
+  <PageState :status="status" :message="message" loading-text="Loading watchlists..." @retry="reload">
+    <ul class="list-disc space-y-1 pl-5 text-sm">
+      <li v-for="{ id, name } in rows" :key="id" class="break-words">
+        <RouterLink v-if="name !== undefined" :to="`/watchlists/${id}`" class="underline underline-offset-4">
+          {{ name }}
+        </RouterLink>
+        <template v-else>{{ deletedWatchlistName(id) }}</template>
+      </li>
+    </ul>
+  </PageState>
+</template>

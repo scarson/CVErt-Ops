@@ -42,3 +42,8 @@ export function describeCondition(condition: unknown): string {
     }
   }
 }
+
+/** Puts each condition of a stored rule or saved search in words. */
+export function describeConditions(conditions: unknown): string[] {
+  return (Array.isArray(conditions) ? conditions : [conditions]).map(describeCondition)
+}

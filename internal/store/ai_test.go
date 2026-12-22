@@ -307,12 +307,12 @@ type aiRequestLogRow struct {
 }
 
 // aiRequestLogRows reads an org's AI request log rows, ordered by input hash,
-// through the superuser connection.
+// through the superuser connection. A token count that is NULL reads as -1.
 func aiRequestLogRows(t *testing.T, s *testutil.TestDB, orgID uuid.UUID) []aiRequestLogRow {
 	t.Helper()
 	rows, err := s.DB().QueryContext(context.Background(), `
 		SELECT feature, input_hash, status, coalesce(error_type, ''), cache_hit,
-		       coalesce(input_tokens, 0), coalesce(output_tokens, 0)
+		       coalesce(input_tokens, -1), coalesce(output_tokens, -1)
 		FROM ai_request_log WHERE org_id = $1 ORDER BY input_hash`, orgID)
 	if err != nil {
 		t.Fatalf("read AI request log: %v", err)
@@ -567,6 +567,37 @@ func TestPutAICache_Upsert(t *testing.T) {
 	}
 	if got["v"] != 2 {
 		t.Errorf("cached v = %d, want 2", got["v"])
+	}
+}
+
+// DeleteAICache removes the answer it is given, whatever its formatting, and no other: not
+// one that has replaced it, nor another org's.
+func TestDeleteAICache_RemovesOnlyTheGivenAnswer(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org, other := s.MustCreateOrg(t, ctx, "AICacheDelete"), s.MustCreateOrg(t, ctx, "AICacheDeleteOther")
+	for _, id := range []uuid.UUID{org.ID, other.ID} {
+		if err := s.PutAICache(ctx, id, "nl_search", "v1", "hash", json.RawMessage(`{"a":1,"b":2}`), time.Hour); err != nil {
+			t.Fatalf("PutAICache: %v", err)
+		}
+	}
+	for _, step := range []struct {
+		response string
+		cached   bool // whether the org's answer is there afterwards
+	}{
+		{`{"a":1,"b":3}`, true},
+		{`{ "b": 2, "a": 1 }`, false},
+	} {
+		if err := s.AppStore.DeleteAICache(ctx, org.ID, "nl_search", "v1", "hash", json.RawMessage(step.response)); err != nil {
+			t.Fatalf("DeleteAICache: %v", err)
+		}
+		if _, found, err := s.GetAICache(ctx, org.ID, "nl_search", "v1", "hash"); err != nil || found != step.cached {
+			t.Errorf("after deleting %s: found = %t, err = %v, want found %t", step.response, found, err, step.cached)
+		}
+	}
+	if _, found, err := s.GetAICache(ctx, other.ID, "nl_search", "v1", "hash"); err != nil || !found {
+		t.Errorf("the other org's answer: found = %t, err = %v, want it kept", found, err)
 	}
 }
 

@@ -64,6 +64,7 @@ type Server struct {
 	argon2Sem             chan struct{}
 	checkSem              chan struct{} // slots for concurrent version checks
 	dryRunSem             chan struct{} // server-wide slots for concurrent alert-rule dry-runs, all orgs together
+	abandonedAICallSem    chan struct{} // server-wide slots for LLM calls that go on after their client has gone
 	checkLimits           check.Limits  // per-item and per-advisory version check limits
 	rateLimiter           *ipRateLimiter
 	dbscIPLimiter         *ipRateLimiter             // per client IP, both DBSC endpoints
@@ -174,6 +175,7 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 		argon2Sem:             sem,
 		checkSem:              make(chan struct{}, maxConcurrentChecks),
 		dryRunSem:             make(chan struct{}, maxConcurrentDryRuns),
+		abandonedAICallSem:    make(chan struct{}, maxAbandonedAICalls),
 		checkLimits:           check.DefaultLimits,
 		rateLimiter:           rl,
 		dbscIPLimiter:         newIPRateLimiter(dbscIPRate, dbscIPBurst, evictTTL),

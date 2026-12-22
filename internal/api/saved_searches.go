@@ -22,8 +22,8 @@ import (
 	"github.com/scarson/cvert-ops/internal/store"
 )
 
-// maxNlQueryLength is the most characters, not bytes, a saved search's natural-language
-// query can have: the table's CHECK (char_length(nl_query) <= 1000).
+// maxNlQueryLength is the most characters, not bytes, a natural-language query can have, in a
+// search and in a saved search, whose table has CHECK (char_length(nl_query) <= 1000).
 const maxNlQueryLength = 1000
 
 // ── Request / response types ────────────────────────────────────────────────────

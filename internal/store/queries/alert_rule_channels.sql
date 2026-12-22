@@ -11,7 +11,9 @@ DELETE FROM alert_rule_channels
 WHERE rule_id = $1 AND channel_id = $2 AND org_id = $3;
 
 -- name: ListChannelsForRule :many
-SELECT nc.id, nc.org_id, nc.name, nc.type, nc.config, nc.created_at, nc.updated_at
+-- The columns are those of GetNotificationChannel, so the rows convert to its type.
+SELECT nc.id, nc.org_id, nc.name, nc.type, nc.config, nc.deleted_at, nc.created_at, nc.updated_at,
+    (nc.signing_secret_secondary_enc IS NOT NULL)::boolean AS has_secondary_secret
 FROM alert_rule_channels arc
 JOIN notification_channels nc ON nc.id = arc.channel_id
 WHERE arc.rule_id = $1 AND arc.org_id = $2

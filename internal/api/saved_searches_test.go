@@ -1411,3 +1411,50 @@ func TestSavedSearch_ExecuteEmptyItems(t *testing.T) {
 		t.Errorf("items should be empty array [], got %s", itemsJSON)
 	}
 }
+
+// TestSavedSearch_IsCreator reads one shared search as its creator and as another member.
+// Every response that carries a saved search says whether the caller made it.
+func TestSavedSearch_IsCreator(t *testing.T) {
+	t.Parallel()
+	o := newOrgAPI(t)
+	admin := inviteAndLogin(t, context.Background(), o.db, o.ts, o.owner, o.orgID, "admin@example.com", "admin")
+	res := namedResources["saved search"]
+
+	created := o.must(t, http.MethodPost, res.path, res.createBody("Shared"), http.StatusCreated)
+	one := res.path + "/" + decodeID(t, created)
+
+	isCreator := func(label string, raw []byte) any {
+		t.Helper()
+		var entry map[string]any
+		if err := json.Unmarshal(raw, &entry); err != nil {
+			t.Fatalf("%s: decode %s: %v", label, raw, err)
+		}
+		return entry["is_creator"]
+	}
+	if got := isCreator("create", created); got != true {
+		t.Errorf("create: is_creator = %v, want true", got)
+	}
+	for _, caller := range []struct {
+		label, token string
+		want         bool
+	}{{"creator", o.owner, true}, {"another member", admin, false}} {
+		status, raw := o.call(t, caller.token, http.MethodGet, one, "")
+		if got := isCreator("get", raw); status != http.StatusOK || got != caller.want {
+			t.Errorf("get by %s: status %d, is_creator = %v, want %v", caller.label, status, got, caller.want)
+		}
+		status, raw = o.call(t, caller.token, http.MethodGet, res.path, "")
+		var list struct {
+			Items []json.RawMessage `json:"items"`
+		}
+		if err := json.Unmarshal(raw, &list); err != nil || len(list.Items) != 1 {
+			t.Fatalf("list by %s: status %d, body %s, err %v", caller.label, status, raw, err)
+		}
+		if got := isCreator("list", list.Items[0]); got != caller.want {
+			t.Errorf("list by %s: is_creator = %v, want %v", caller.label, got, caller.want)
+		}
+		status, raw = o.call(t, caller.token, http.MethodPatch, one, `{"name":"Renamed by `+caller.label+`"}`)
+		if got := isCreator("patch", raw); status != http.StatusOK || got != caller.want {
+			t.Errorf("patch by %s: status %d, is_creator = %v, want %v", caller.label, status, got, caller.want)
+		}
+	}
+}

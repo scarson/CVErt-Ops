@@ -34,13 +34,8 @@ func newOrgAPI(t *testing.T) *orgAPI {
 	srv.rateLimiter.Stop()
 	srv.rateLimiter = newIPRateLimiter(rate.Limit(100), 100, time.Minute)
 
-	reg := doRegister(t, ctx, ts, "owner@example.com", "test-password-1234")
-	if err := db.UpdateOrgTier(ctx, mustParseUUID(t, reg.OrgID), "enterprise"); err != nil {
-		t.Fatalf("set tier: %v", err)
-	}
-	login := doLogin(t, ctx, ts, "owner@example.com", "test-password-1234")
-	defer login.Body.Close() //nolint:errcheck,gosec // G104
-	return &orgAPI{srv: srv, ts: ts, db: db, orgID: reg.OrgID, owner: cookieValue(login, "access_token")}
+	token, orgID := enterpriseOwner(t, ctx, db, srv, ts, "owner@example.com")
+	return &orgAPI{srv: srv, ts: ts, db: db, orgID: orgID, owner: token}
 }
 
 // call sends a request under the org with the given access token ("" body sends none)

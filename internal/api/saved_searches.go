@@ -36,7 +36,10 @@ type patchSavedSearchRequest struct {
 	IsShared  *bool            `json:"is_shared,omitempty"`
 }
 
-type savedSearchEntry struct {
+// SavedSearch is a saved search as it is the same for every reader, which is what audit
+// entries record. It is exported so huma documents its fields where savedSearchEntry
+// embeds it.
+type SavedSearch struct {
 	ID        string          `json:"id"`
 	Name      string          `json:"name"`
 	QueryJSON json.RawMessage `json:"query_json"`
@@ -46,9 +49,15 @@ type savedSearchEntry struct {
 	UpdatedAt string          `json:"updated_at"`
 }
 
-// savedSearchToEntry converts a store row to an API response entry.
-func savedSearchToEntry(row *store.SavedSearchRow) savedSearchEntry {
-	entry := savedSearchEntry{
+// savedSearchEntry is a saved search as an API response gives it to one caller.
+type savedSearchEntry struct {
+	SavedSearch
+	IsCreator bool `json:"is_creator" doc:"Whether the caller created the search."`
+}
+
+// savedSearchToEntry converts a store row to the saved search every reader sees.
+func savedSearchToEntry(row *store.SavedSearchRow) SavedSearch {
+	entry := SavedSearch{
 		ID:        row.ID.String(),
 		Name:      row.Name,
 		QueryJSON: row.QueryJSON,
@@ -60,6 +69,11 @@ func savedSearchToEntry(row *store.SavedSearchRow) savedSearchEntry {
 		entry.NlQuery = &row.NlQuery.String
 	}
 	return entry
+}
+
+// savedSearchForCaller converts a store row to the API response entry for callerID.
+func savedSearchForCaller(row *store.SavedSearchRow, callerID uuid.UUID) savedSearchEntry {
+	return savedSearchEntry{SavedSearch: savedSearchToEntry(row), IsCreator: isSavedSearchCreator(row, callerID)}
 }
 
 // validateDSL parses and validates a DSL query JSON blob. It returns the 422
@@ -149,9 +163,8 @@ func (srv *Server) createSavedSearchHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	ssEntry := savedSearchToEntry(row)
 	writeLocation(w, r, row.ID.String())
-	writeJSON(w, http.StatusCreated, ssEntry)
+	writeJSON(w, http.StatusCreated, savedSearchForCaller(row, userID))
 	srv.auditLog(r, audit.Entry{
 		OrgID:      orgID,
 		Action:     "create",
@@ -159,7 +172,7 @@ func (srv *Server) createSavedSearchHandler(w http.ResponseWriter, r *http.Reque
 		EntityID:   row.ID.String(),
 		EntityName: row.Name,
 		Success:    true,
-		NewState:   ssEntry,
+		NewState:   savedSearchToEntry(row),
 	})
 }
 
@@ -195,7 +208,7 @@ func (srv *Server) listSavedSearchesHandler(w http.ResponseWriter, r *http.Reque
 
 	entries := make([]savedSearchEntry, 0, len(rows))
 	for i := range rows {
-		entries = append(entries, savedSearchToEntry(&rows[i]))
+		entries = append(entries, savedSearchForCaller(&rows[i], userID))
 	}
 	writeList(w, entries, "")
 }
@@ -233,7 +246,7 @@ func (srv *Server) getSavedSearchHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, savedSearchToEntry(row))
+	writeJSON(w, http.StatusOK, savedSearchForCaller(row, userID))
 }
 
 // patchSavedSearchHandler handles PATCH /api/v1/orgs/{org_id}/saved-searches/{id}.
@@ -336,8 +349,7 @@ func (srv *Server) patchSavedSearchHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	newEntry := savedSearchToEntry(updated)
-	writeJSON(w, http.StatusOK, newEntry)
+	writeJSON(w, http.StatusOK, savedSearchForCaller(updated, userID))
 	srv.auditLog(r, audit.Entry{
 		OrgID:      orgID,
 		Action:     "update",
@@ -346,7 +358,7 @@ func (srv *Server) patchSavedSearchHandler(w http.ResponseWriter, r *http.Reques
 		EntityName: updated.Name,
 		Success:    true,
 		OldState:   oldEntry,
-		NewState:   newEntry,
+		NewState:   savedSearchToEntry(updated),
 	})
 }
 
@@ -491,11 +503,16 @@ func (srv *Server) executeSavedSearchHandler(w http.ResponseWriter, r *http.Requ
 
 // ── Helpers ─────────────────────────────────────────────────────────────────────
 
+// isSavedSearchCreator reports whether callerID created the search. A search whose creator
+// is gone has no user.
+func isSavedSearchCreator(search *store.SavedSearchRow, callerID uuid.UUID) bool {
+	return search.UserID.Valid && search.UserID.UUID == callerID
+}
+
 // canModifySavedSearch checks whether the caller can update or delete a saved search.
 // Private searches: only the creator. Shared searches: creator OR admin+.
 func canModifySavedSearch(search *store.SavedSearchRow, callerID uuid.UUID, callerRole Role) bool {
-	isCreator := search.UserID.Valid && search.UserID.UUID == callerID
-	if isCreator {
+	if isSavedSearchCreator(search, callerID) {
 		return true
 	}
 	if search.IsShared && callerRole >= RoleAdmin {

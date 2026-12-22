@@ -353,7 +353,7 @@ Found while mapping the pages to the operations. "Foundation" and "channels" say
 | G15 | The SPA cannot read `EXTERNAL_URL` | — | Redirect URIs and the SCIM base URL come from the browser's origin | Not fixed: they are the same origin in every supported deployment, and the page says what must match |
 | G16 | Reports store `watchlist_ids` (without checking that the org owns them) and `ai_summary`, and the digest uses neither | `reports.go`, `internal/notify/digest.go` | Section 7.3 leaves them out | Belongs to the digest work |
 | G17 | The link callback ends on raw JSON, and its errors on plain text | `oauth_oidc.go`, `oidcLinkCallbackHandler` | Opened in a new tab, with an explanation | Not fixed. Belongs with question 1 |
-| G18 | A name of more than 255 characters for an alert rule, channel or report breaks a check constraint and answers 500. Saved searches check it | the create and patch handlers | As G3 | Not fixed. The name inputs stop at 255 |
+| G18 | A name of more than 255 characters for an alert rule, channel or report breaks a check constraint and answers 500. Saved searches check it, but count bytes | the create and patch handlers | As G3 | Foundation: 422 at `body.name`, counting characters as the constraint does. The name inputs stop at 255 too |
 
 Seen on the way, outside these pages and not changed by the plan:
 

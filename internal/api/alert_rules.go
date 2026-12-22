@@ -1222,15 +1222,7 @@ func (srv *Server) listRuleChannelsHandler(w http.ResponseWriter, r *http.Reques
 	}
 	items := make([]ChannelEntry, len(rows))
 	for i, row := range rows {
-		items[i] = ChannelEntry{
-			ID:        row.ID.String(),
-			OrgID:     row.OrgID.String(),
-			Name:      row.Name,
-			Type:      row.Type,
-			Config:    channelResponseConfig(row.Config),
-			CreatedAt: row.CreatedAt.Format(time.RFC3339),
-			UpdatedAt: row.UpdatedAt.Format(time.RFC3339),
-		}
+		items[i] = channelToEntry(store.NotificationChannelRow(row))
 	}
 	writeList(w, items, "")
 }
@@ -1251,6 +1243,18 @@ func (srv *Server) bindRuleChannelHandler(w http.ResponseWriter, r *http.Request
 	channelID, err := uuid.Parse(chi.URLParam(r, "channel_id"))
 	if err != nil {
 		writeProblem(w, http.StatusBadRequest, "invalid channel_id")
+		return
+	}
+
+	// Verify the rule exists within this org.
+	rule, err := srv.store.GetAlertRule(r.Context(), orgID, ruleID)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "get alert rule for bind", "error", err)
+		writeProblem(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if rule == nil {
+		writeProblem(w, http.StatusNotFound, "not found")
 		return
 	}
 

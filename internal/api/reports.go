@@ -49,11 +49,11 @@ type reportEntry struct {
 	Timezone          string   `json:"timezone"`
 	NextRunAt         string   `json:"next_run_at"`
 	LastRunAt         *string  `json:"last_run_at,omitzero" nullable:"false"`
-	SeverityThreshold *string  `json:"severity_threshold,omitzero" nullable:"false"`
+	SeverityThreshold *string  `json:"severity_threshold,omitzero" nullable:"false" enum:"critical,high,medium,low"`
 	WatchlistIDs      []string `json:"watchlist_ids"`
 	SendOnEmpty       bool     `json:"send_on_empty"`
 	AISummary         bool     `json:"ai_summary"`
-	Status            string   `json:"status"`
+	Status            string   `json:"status" enum:"active,paused"`
 	CreatedAt         string   `json:"created_at"`
 	UpdatedAt         string   `json:"updated_at"`
 }
@@ -531,15 +531,7 @@ func (srv *Server) listReportChannelsHandler(w http.ResponseWriter, r *http.Requ
 	}
 	items := make([]ChannelEntry, len(rows))
 	for i, row := range rows {
-		items[i] = ChannelEntry{
-			ID:        row.ID.String(),
-			OrgID:     row.OrgID.String(),
-			Name:      row.Name,
-			Type:      row.Type,
-			Config:    channelResponseConfig(row.Config),
-			CreatedAt: row.CreatedAt.Format(time.RFC3339),
-			UpdatedAt: row.UpdatedAt.Format(time.RFC3339),
-		}
+		items[i] = channelToEntry(store.NotificationChannelRow(row))
 	}
 	writeList(w, items, "")
 }

@@ -7,6 +7,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"time"
 
@@ -103,7 +104,8 @@ func (q *Queries) ListActiveChannelsForDigest(ctx context.Context, arg ListActiv
 }
 
 const listChannelsForReport = `-- name: ListChannelsForReport :many
-SELECT nc.id, nc.org_id, nc.name, nc.type, nc.config, nc.created_at, nc.updated_at
+SELECT nc.id, nc.org_id, nc.name, nc.type, nc.config, nc.deleted_at, nc.created_at, nc.updated_at,
+    (nc.signing_secret_secondary_enc IS NOT NULL)::boolean AS has_secondary_secret
 FROM report_channels rc
 JOIN notification_channels nc ON nc.id = rc.channel_id
 WHERE rc.report_id = $1 AND rc.org_id = $2
@@ -117,15 +119,18 @@ type ListChannelsForReportParams struct {
 }
 
 type ListChannelsForReportRow struct {
-	ID        uuid.UUID
-	OrgID     uuid.UUID
-	Name      string
-	Type      string
-	Config    json.RawMessage
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	ID                 uuid.UUID
+	OrgID              uuid.UUID
+	Name               string
+	Type               string
+	Config             json.RawMessage
+	DeletedAt          sql.NullTime
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	HasSecondarySecret bool
 }
 
+// The columns are those of GetNotificationChannel, so the rows convert to its type.
 func (q *Queries) ListChannelsForReport(ctx context.Context, arg ListChannelsForReportParams) ([]ListChannelsForReportRow, error) {
 	rows, err := q.db.QueryContext(ctx, listChannelsForReport, arg.ReportID, arg.OrgID)
 	if err != nil {
@@ -141,8 +146,10 @@ func (q *Queries) ListChannelsForReport(ctx context.Context, arg ListChannelsFor
 			&i.Name,
 			&i.Type,
 			&i.Config,
+			&i.DeletedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.HasSecondarySecret,
 		); err != nil {
 			return nil, err
 		}

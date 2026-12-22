@@ -7,6 +7,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"time"
 
@@ -98,7 +99,8 @@ func (q *Queries) ListActiveChannelsForFanout(ctx context.Context, arg ListActiv
 }
 
 const listChannelsForRule = `-- name: ListChannelsForRule :many
-SELECT nc.id, nc.org_id, nc.name, nc.type, nc.config, nc.created_at, nc.updated_at
+SELECT nc.id, nc.org_id, nc.name, nc.type, nc.config, nc.deleted_at, nc.created_at, nc.updated_at,
+    (nc.signing_secret_secondary_enc IS NOT NULL)::boolean AS has_secondary_secret
 FROM alert_rule_channels arc
 JOIN notification_channels nc ON nc.id = arc.channel_id
 WHERE arc.rule_id = $1 AND arc.org_id = $2
@@ -112,15 +114,18 @@ type ListChannelsForRuleParams struct {
 }
 
 type ListChannelsForRuleRow struct {
-	ID        uuid.UUID
-	OrgID     uuid.UUID
-	Name      string
-	Type      string
-	Config    json.RawMessage
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	ID                 uuid.UUID
+	OrgID              uuid.UUID
+	Name               string
+	Type               string
+	Config             json.RawMessage
+	DeletedAt          sql.NullTime
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	HasSecondarySecret bool
 }
 
+// The columns are those of GetNotificationChannel, so the rows convert to its type.
 func (q *Queries) ListChannelsForRule(ctx context.Context, arg ListChannelsForRuleParams) ([]ListChannelsForRuleRow, error) {
 	rows, err := q.db.QueryContext(ctx, listChannelsForRule, arg.RuleID, arg.OrgID)
 	if err != nil {
@@ -136,8 +141,10 @@ func (q *Queries) ListChannelsForRule(ctx context.Context, arg ListChannelsForRu
 			&i.Name,
 			&i.Type,
 			&i.Config,
+			&i.DeletedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.HasSecondarySecret,
 		); err != nil {
 			return nil, err
 		}

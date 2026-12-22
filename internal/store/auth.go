@@ -148,13 +148,23 @@ func replacePassword(ctx context.Context, q *generated.Queries, id uuid.UUID, to
 	if err != nil {
 		return 0, fmt.Errorf("update password hash: %w", err)
 	}
-	if _, err := q.DeleteRememberDeviceTokens(ctx, id); err != nil {
-		return 0, fmt.Errorf("delete remember device tokens: %w", err)
-	}
-	if err := q.InvalidatePasswordResetTokens(ctx, id); err != nil {
-		return 0, fmt.Errorf("invalidate password reset tokens: %w", err)
+	if err := revokeDevicesAndResetLinks(ctx, q, id); err != nil {
+		return 0, err
 	}
 	return newVersion, nil
+}
+
+// revokeDevicesAndResetLinks deletes the user's remember-device tokens and invalidates the
+// user's outstanding password reset tokens. The caller's transaction holds the lock on the
+// user's row, which every transaction that writes these rows takes first.
+func revokeDevicesAndResetLinks(ctx context.Context, q *generated.Queries, userID uuid.UUID) error {
+	if _, err := q.DeleteRememberDeviceTokens(ctx, userID); err != nil {
+		return fmt.Errorf("delete remember device tokens: %w", err)
+	}
+	if err := q.InvalidatePasswordResetTokens(ctx, userID); err != nil {
+		return fmt.Errorf("invalidate password reset tokens: %w", err)
+	}
+	return nil
 }
 
 // UpsertUserIdentity creates or updates a user_identities row for the given provider.

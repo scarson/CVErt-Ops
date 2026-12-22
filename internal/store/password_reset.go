@@ -23,9 +23,21 @@ type PasswordResetToken struct {
 	CreatedAt time.Time
 }
 
-// CreatePasswordResetToken inserts a hashed password reset token for the given user.
+// ErrUserDisabled reports that a user's account is disabled, so it gets no credential.
+var ErrUserDisabled = errors.New("user is disabled")
+
+// CreatePasswordResetToken inserts a hashed password reset token for the given user. For a
+// disabled user it stores nothing and returns ErrUserDisabled: disabling has ended the
+// user's reset links, and this one must not outlive it.
 func (s *Store) CreatePasswordResetToken(ctx context.Context, userID uuid.UUID, tokenHash []byte, expiresAt time.Time) error {
 	return s.withBypassTx(ctx, func(q *generated.Queries) error {
+		user, err := q.LockUserForCredentialChange(ctx, userID)
+		if err != nil {
+			return err
+		}
+		if user.DisabledAt.Valid {
+			return ErrUserDisabled
+		}
 		return q.CreatePasswordResetToken(ctx, generated.CreatePasswordResetTokenParams{
 			UserID:    userID,
 			TokenHash: tokenHash,

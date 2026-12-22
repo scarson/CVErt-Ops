@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -135,6 +136,9 @@ func (srv *Server) forgotPasswordHandler(ctx context.Context, input *forgotPassw
 	expiresAt := time.Now().Add(srv.cfg.PasswordResetTokenTTL)
 
 	if err := srv.store.CreatePasswordResetToken(ctx, user.ID, tokenHash[:], expiresAt); err != nil {
+		if errors.Is(err, store.ErrUserDisabled) { // disabled since the lookup above
+			return out, nil
+		}
 		slog.ErrorContext(ctx, "forgot-password: create token", "error", err)
 		return out, nil
 	}

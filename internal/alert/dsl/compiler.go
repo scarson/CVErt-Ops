@@ -205,16 +205,22 @@ func compileProducts(c Condition) ([]check.ProductRef, error) {
 // PostgreSQL runs its EXISTS either as a lookup per CVE or as the set of every CVE that
 // matches, built from the whole CPE table. hasCandidates says that the caller limits the
 // statement to candidate CVEs: OFFSET 0 then keeps it to the lookup, because the planner
-// picks the set even for a few thousand candidates. Without candidates the choice is its own.
+// picks the set even for a few thousand candidates. Without candidates the choice is its
+// own, and watchlistsCPEStartSQL first rules out the CPEs that start as no item does.
 //
 // A package item's ecosystem matches a stored ecosystem that equals it or starts with it
 // followed by a colon, so "Debian" covers every Debian release.
 func watchlistExpr(watchlistIDs []uuid.UUID, orgID uuid.UUID, hasCandidates bool) sq.Sqlizer {
 	ids := pq.Array(watchlistIDs)
-	perCVE := ""
+	args := []any{ids, orgID, ids, orgID, ids, orgID, ids, orgID, ids, orgID}
+	cpeMatch := watchlistsCPEMatchSQL("cac")
 	if hasCandidates {
-		perCVE = `
+		cpeMatch += `
         OFFSET 0`
+	} else {
+		cpeMatch = watchlistsCPEStartSQL("cac") + `
+          AND ` + cpeMatch
+		args = append(args, ids, orgID, ids, orgID, ids, orgID)
 	}
 	return sq.Expr(`(
     EXISTS (
@@ -238,9 +244,9 @@ func watchlistExpr(watchlistIDs []uuid.UUID, orgID uuid.UUID, hasCandidates bool
     OR (EXISTS (SELECT 1 `+liveCPEItemsSQL+`) AND EXISTS (
         SELECT 1 FROM cve_affected_cpes cac
         WHERE cac.cve_id = cves.cve_id
-          AND `+watchlistsCPEMatchSQL("cac")+perCVE+`
+          AND `+cpeMatch+`
     ))
-)`, ids, orgID, ids, orgID, ids, orgID, ids, orgID, ids, orgID)
+)`, args...)
 }
 
 // WatchlistPackageMatchSQL is the condition under which the cve_affected_packages row
@@ -312,6 +318,22 @@ func watchlistsCPEMatchSQL(cpe string) string {
                   SELECT ` + prefix + ` ` + liveCPEItemsSQL + `
                 ))::int = 1
           )`
+}
+
+// watchlistsCPEStartSQL is a condition that every cve_affected_cpes row matched by
+// watchlistsCPEMatchSQL satisfies: the row, aliased cpe, starts with the same characters as
+// some live CPE item of the set of watchlists, compared up to the shortest item's length. Its
+// placeholders are liveCPEItemsSQL's, three times.
+//
+// Over the whole corpus it leaves few CPEs to be cut to every length: the product names of a
+// real list have tens of different lengths. A list with an item as short as "cpe:2.3:a:" gains
+// nothing from it.
+func watchlistsCPEStartSQL(cpe string) string {
+	prefix := WatchlistCPEPrefixSQL("wi")
+	shortest := `(SELECT min(length(` + prefix + `)) ` + liveCPEItemsSQL + `)`
+	return `(` + watchlistCPEStartSQL(cpe, shortest) + ` IN (
+              SELECT left(` + prefix + `, ` + shortest + `) ` + liveCPEItemsSQL + `
+          ))::int = 1`
 }
 
 // conditionToSQL converts a single validated Condition to a squirrel Sqlizer.

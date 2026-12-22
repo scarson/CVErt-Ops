@@ -1,4 +1,4 @@
-// ABOUTME: Sends a delivery to a Slack-format webhook channel as paced chunks of at most 20 CVEs.
+// ABOUTME: Sends a delivery to a Slack- or Teams-format webhook channel as paced chunks of CVEs, one message each.
 // ABOUTME: Progress is recorded per chunk under the worker's claim, so a retry resumes at the first unsent chunk.
 package notify
 
@@ -29,8 +29,47 @@ var errClaimLost = errors.New("delivery no longer processing under this claim")
 // NewWorker keeps below the stuck-delivery threshold.
 const slackAttemptBudget = 30 * time.Second
 
-// attemptBudgetUsedError reports that a chunked delivery stopped at slackAttemptBudget
-// with chunksLeft chunks not sent. It is not a failure. delaySeconds is how long the
+// teamsAttemptBudget is how long one attempt of a Teams delivery goes on starting
+// chunks. It is shorter than the interval of teamsPacer, so an attempt sends one message
+// and returns its org's delivery slot instead of sleeping in it until the next message
+// may be sent. It is not zero: the pacer reads its clock after the attempt's deadline is
+// set, so with no budget every slot would be past the deadline.
+const teamsAttemptBudget = 5 * time.Second
+
+// chunkedFormat is how a webhook format that sends several messages per delivery renders
+// and paces them.
+type chunkedFormat struct {
+	cvesPerMessage int
+	attemptBudget  time.Duration
+	pacer          *destinationPacer
+	render         func(kind string, payload []byte, title, baseURL string) ([][]byte, error)
+}
+
+// chunkedFormat returns the chunked form of a webhook format, and false for a format
+// that sends the stored payload as one body.
+func (w *Worker) chunkedFormat(format string) (chunkedFormat, bool) {
+	switch format {
+	case WebhookFormatSlack:
+		return chunkedFormat{
+			cvesPerMessage: slackCVEsPerMessage,
+			attemptBudget:  slackAttemptBudget,
+			pacer:          w.pacer,
+			render:         slackMessages,
+		}, true
+	case WebhookFormatTeams:
+		return chunkedFormat{
+			cvesPerMessage: teamsCVEsPerMessage,
+			attemptBudget:  teamsAttemptBudget,
+			pacer:          w.teamsPacer,
+			render:         teamsMessages,
+		}, true
+	default:
+		return chunkedFormat{}, false
+	}
+}
+
+// attemptBudgetUsedError reports that a chunked delivery stopped at its format's attempt
+// budget with chunksLeft chunks not sent. It is not a failure. delaySeconds is how long the
 // delivery waits in pending before a claim can take it again: until the pacing slot
 // this attempt could not have, and at least one second.
 type attemptBudgetUsedError struct {
@@ -56,18 +95,18 @@ func (e *chunkError) Unwrap() error { return e.err }
 
 // chunkDestination identifies where a chunked delivery's counted chunks went and how
 // they were split: the lowercase hex SHA-256 of the channel's format, its URL and the
-// number of CVEs per message. It is stored as chunks_destination, so progress is
+// format's number of CVEs per message. It is stored as chunks_destination, so progress is
 // resumed only at the same format and URL, without storing the URL a second time, and
 // progress counted under another chunk size starts over instead of resuming at a
 // boundary that no longer matches.
-func chunkDestination(cfg WebhookConfig) string {
-	sum := sha256.Sum256([]byte(cfg.Format + "\n" + cfg.URL + "\n" + strconv.Itoa(slackCVEsPerMessage)))
+func chunkDestination(cfg WebhookConfig, cvesPerMessage int) string {
+	sum := sha256.Sum256([]byte(cfg.Format + "\n" + cfg.URL + "\n" + strconv.Itoa(cvesPerMessage)))
 	return hex.EncodeToString(sum[:])
 }
 
-// deliverSlack sends a delivery to a Slack-format channel, one message per chunk of
-// CVEs, in order, each waiting for its slot on the per-URL pacer. Each chunk Slack
-// accepts is recorded in its own transaction before the next is sent, so a retry
+// deliverChunks sends a delivery to a channel whose format is f, one message per chunk
+// of CVEs, in order, each waiting for its slot on f's per-URL pacer. Each chunk the
+// receiver accepts is recorded in its own transaction before the next is sent, so a retry
 // resumes with the first chunk not recorded. A chunk accepted but not recorded is sent
 // again on the retry: delivery is at least once per chunk. A failed chunk returns a
 // *chunkError naming it. errClaimLost means another claim owns the delivery: nothing
@@ -77,25 +116,25 @@ func chunkDestination(cfg WebhookConfig) string {
 // Each chunk's request has a deadline outboundClientTimeout after its renewal began, so a
 // worker that stalls between the renewal and the send until the deadline has passed
 // sends nothing for that chunk. Every chunk's pacing wait has the attempt's deadline,
-// slackAttemptBudget after it began, read on the pacer's clock: a chunk whose slot is
+// f.attemptBudget after it began, read on the pacer's clock: a chunk whose slot is
 // after the deadline is not sent, and an *attemptBudgetUsedError is returned. So an
 // attempt does not wait for a slot past its budget, and a stuck-delivery reset cannot
 // hand the delivery to another claim while this attempt still waits to send. An
 // attempt sends no chunk only when other messages to its URL take every slot until
 // the deadline.
-func (w *Worker) deliverSlack(ctx context.Context, row store.ClaimedDelivery, cfg WebhookConfig) error {
+func (w *Worker) deliverChunks(ctx context.Context, row store.ClaimedDelivery, cfg WebhookConfig, f chunkedFormat) error {
 	var title string
 	if row.Kind == "digest" {
 		title = w.reportName(ctx, row)
 	} else {
 		title, _ = w.ruleIdentity(ctx, row)
 	}
-	messages, err := slackMessages(row.Kind, row.Payload, title, w.externalURL)
+	messages, err := f.render(row.Kind, row.Payload, title, w.externalURL)
 	if err != nil {
-		return &permanentDeliveryError{err: fmt.Errorf("render slack messages: %w", err)}
+		return &permanentDeliveryError{err: fmt.Errorf("render %s messages: %w", cfg.Format, err)}
 	}
 
-	destination := chunkDestination(cfg)
+	destination := chunkDestination(cfg, f.cvesPerMessage)
 	alreadySent, owned, err := w.store.BeginChunkedDelivery(ctx, row, destination)
 	if err != nil {
 		return err
@@ -107,10 +146,10 @@ func (w *Worker) deliverSlack(ctx context.Context, row store.ClaimedDelivery, cf
 	// When alreadySent covers every message, all were sent but the result was not
 	// recorded; nothing is sent and the delivery completes.
 	total := len(messages)
-	deadline := w.pacer.clock.Now().Add(slackAttemptBudget)
+	deadline := f.pacer.clock.Now().Add(f.attemptBudget)
 	for k := alreadySent; k < total; k++ {
 		number := k + 1
-		if err := w.pacer.Wait(ctx, cfg.URL, deadline); err != nil {
+		if err := f.pacer.Wait(ctx, cfg.URL, deadline); err != nil {
 			var late *slotAfterDeadlineError
 			if errors.As(err, &late) {
 				return &attemptBudgetUsedError{

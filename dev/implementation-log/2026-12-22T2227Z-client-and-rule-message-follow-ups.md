@@ -11,7 +11,7 @@
 | Record IDs | `internal/apiclient/operations.go`, `cmd/cvert/cves.go`, `internal/mcpserver/advisory.go` | The three lookups by ID refuse a blank ID, `.` and `..` with an `InputError` before anything is sent (`RecordIDFault`). `get_advisory` answers `invalid_input` with field `id`; the CLI uses the same function before it reads its configuration |
 | Certificate in the tool list error | `internal/mcpserver/stdio.go` | While the server's TLS certificate cannot be verified, `cvert mcp` answers `tools/list` with a JSON-RPC error that holds `CertificateFault`'s fixed text |
 | Tool descriptions | `internal/mcpserver/` | `add_watchlist_item`, `get_fix_status`, `search_advisories` and `get_advisory` are under 4,096 characters, and a test holds every description under its limit |
-| Rule value messages | `internal/alert/dsl/validator.go`, `internal/jsontype/mismatch.go` | A condition value of the wrong JSON type reads "value must be a number, not a string", with the position for a list item ("value[1] must be a string, not a number"). A condition without a value reads "value is missing" |
+| Rule value messages | `internal/alert/dsl/validator.go`, `internal/jsontype/mismatch.go` | A condition value of the wrong JSON type reads "value must be a number, not a string", with the position for a list item ("value[1] must be a string, not a number"). A condition without a value reads "value is missing". A string that is not a time reads "value "soon" must be a valid RFC 3339 time, such as 2026-12-01T00:00:00Z" |
 
 ## Key implementation decisions
 
@@ -24,6 +24,9 @@
 
 - **The generated client escapes a path parameter as one segment** (`url.PathEscape`), and the server decodes it to the same ID; a test holds the client's side for `/`, `?`, `#`, `%`, `;`, `,` and others. Only `.` and `..` cannot be escaped: URL resolution removes them.
 - **`\s` in a Go pattern is ASCII only,** so `get_advisory`'s input schema admits a no-break space alone. The client's check uses `strings.TrimSpace`.
+
+- **`sources_unavailable` does not always mean that entries are missing:** when only the Red Hat source record cannot be read, the server still gives the Red Hat entries. `get_fix_status` says that entries can be missing.
+- **The unknown outcome rule names the REST path of the item list,** because an incomplete listing leaves the caller no other way to settle a write.
 
 ## Quality checks
 

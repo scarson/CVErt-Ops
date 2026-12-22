@@ -315,16 +315,7 @@ func (srv *Server) mfaVerifyHandler(ctx context.Context, input *mfaVerifyInput) 
 				Details:  map[string]any{"method": input.Body.Method},
 			})
 		}
-		// Check if this failure triggered account lockout.
-		if allowed, _ := srv.lockout.Check(ctx, user.Email); !allowed && srv.eventWriter != nil {
-			srv.eventWriter.Write(ctx, secure.Event{
-				Type:       secure.EventAuthAccountLocked,
-				Severity:   secure.SeverityCritical,
-				ActorIP:    clientIP(ctx),
-				ActorEmail: user.Email,
-				UserID:     &claims.UserID,
-			})
-		}
+		srv.reportAccountLocked(ctx, user)
 		return nil, typedProblem(http.StatusUnauthorized, problemTypeInvalidCode, "invalid verification code")
 	}
 
@@ -1297,9 +1288,13 @@ func (srv *Server) mfaRegenerateCodesHandler(ctx context.Context, input *mfaRege
 
 // ── Password Re-Auth ─────────────────────────────────────────────────────────
 
-// reauthenticatePassword verifies the user's current password using the
-// argon2 semaphore. Returns the user on success, or an appropriate huma error.
+// reauthenticatePassword verifies the current password of the signed-in user
+// userID, under the auth rate limit and the account lockout. Returns the user on
+// success, or an appropriate huma error.
 func (srv *Server) reauthenticatePassword(ctx context.Context, userID uuid.UUID, password, logPrefix string) (*generated.User, error) {
+	if err := srv.checkAuthRateLimit(ctx); err != nil {
+		return nil, err
+	}
 	user, err := srv.store.GetUserByID(ctx, userID)
 	if err != nil || user == nil {
 		slog.ErrorContext(ctx, logPrefix+": get user", "error", err)
@@ -1308,22 +1303,89 @@ func (srv *Server) reauthenticatePassword(ctx context.Context, userID uuid.UUID,
 	if !user.PasswordHash.Valid {
 		return nil, huma.Error400BadRequest("account uses OAuth — password re-auth not available")
 	}
-	if !srv.acquireArgon2() {
-		return nil, huma.Error503ServiceUnavailable("server busy, please retry")
+	if err := srv.verifyCurrentPassword(ctx, user, password, logPrefix); err != nil {
+		return nil, err
 	}
-	var pwOK bool
+	return user, nil
+}
+
+// verifyCurrentPassword checks the current password of a signed-in user, whose
+// account must have one, using the argon2 semaphore. Returns nil when it matches,
+// or an appropriate huma error. logPrefix names the caller in log records and in
+// the "method" detail of failure events.
+//
+// It counts failures in the counter password sign-in and MFA verification use, and
+// refuses a locked account before checking the password: a stolen session would
+// otherwise allow unlimited guesses here. A correct password clears the counter only
+// for an account without MFA, as password sign-in does; clearing it on the password
+// alone would also clear failed guesses at the MFA code. The caller applies the auth
+// rate limit.
+func (srv *Server) verifyCurrentPassword(ctx context.Context, user *generated.User, password, logPrefix string) error {
+	if allowed, retryAfter := srv.lockout.Check(ctx, user.Email); !allowed {
+		srv.reportCurrentPasswordFailure(ctx, user, logPrefix, "account locked")
+		return accountLockedError(retryAfter)
+	}
+	if !srv.acquireArgon2() {
+		return huma.Error503ServiceUnavailable("server busy, please retry")
+	}
+	var ok bool
+	var err error
 	func() {
 		defer srv.releaseArgon2()
-		pwOK, err = auth.VerifyPassword(password, user.PasswordHash.String)
+		ok, err = auth.VerifyPassword(password, user.PasswordHash.String)
 	}()
 	if err != nil {
 		slog.ErrorContext(ctx, logPrefix+": verify password", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
+		return huma.Error500InternalServerError("internal error")
 	}
-	if !pwOK {
-		return nil, typedProblem(http.StatusUnauthorized, problemTypeInvalidPassword, "current password incorrect")
+	if !ok {
+		srv.lockout.RecordFailure(ctx, user.Email)
+		srv.reportCurrentPasswordFailure(ctx, user, logPrefix, "invalid credentials")
+		srv.reportAccountLocked(ctx, user)
+		return typedProblem(http.StatusUnauthorized, problemTypeInvalidPassword, "current password incorrect")
 	}
-	return user, nil
+
+	hasMFA, err := srv.store.UserHasMFACredentials(ctx, user.ID)
+	if err != nil {
+		// The password is correct; the counter keeps its value.
+		slog.ErrorContext(ctx, logPrefix+": check MFA credentials", "error", err)
+		return nil
+	}
+	if !hasMFA {
+		srv.lockout.RecordSuccess(ctx, user.Email)
+	}
+	return nil
+}
+
+// reportCurrentPasswordFailure records a refused current password as a failed
+// sign-in, as loginHandler does for a refused sign-in password.
+func (srv *Server) reportCurrentPasswordFailure(ctx context.Context, user *generated.User, method, reason string) {
+	if srv.eventWriter == nil {
+		return
+	}
+	srv.eventWriter.Write(ctx, secure.Event{
+		Type:       secure.EventAuthLoginFailed,
+		Severity:   secure.SeverityWarning,
+		ActorIP:    clientIP(ctx),
+		ActorEmail: user.Email,
+		UserID:     &user.ID,
+		Details:    map[string]any{"reason": reason, "method": method},
+	})
+}
+
+// reportAccountLocked writes the account-locked event when the account is locked.
+// Called after recording a failure, which may have reached the threshold.
+func (srv *Server) reportAccountLocked(ctx context.Context, user *generated.User) {
+	if allowed, _ := srv.lockout.Check(ctx, user.Email); allowed || srv.eventWriter == nil {
+		return
+	}
+	srv.eventWriter.Write(ctx, secure.Event{
+		Type:       secure.EventAuthAccountLocked,
+		Severity:   secure.SeverityCritical,
+		ActorIP:    clientIP(ctx),
+		ActorEmail: user.Email,
+		UserID:     &user.ID,
+	})
 }
 
 // checkNotAlreadyEnrolled returns an error if the user already has a credential

@@ -864,6 +864,10 @@ type changePasswordOutput struct {
 //   - Restricted: mfa_pending_token whose first pending item is "password_reset" → skip current_password
 //     (password may be compromised). Issues full tokens or reissues pending token.
 func (srv *Server) changePasswordHandler(ctx context.Context, input *changePasswordInput) (*changePasswordOutput, error) {
+	if err := srv.checkAuthRateLimit(ctx); err != nil {
+		return nil, err
+	}
+
 	var (
 		userID        uuid.UUID
 		user          *generated.User
@@ -920,20 +924,8 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 		if input.Body.CurrentPassword == nil || *input.Body.CurrentPassword == "" {
 			return nil, huma.Error422UnprocessableEntity("current_password is required")
 		}
-		if !srv.acquireArgon2() {
-			return nil, huma.Error503ServiceUnavailable("server busy, please retry")
-		}
-		var ok bool
-		func() {
-			defer srv.releaseArgon2()
-			ok, err = auth.VerifyPassword(*input.Body.CurrentPassword, user.PasswordHash.String)
-		}()
-		if err != nil {
-			slog.ErrorContext(ctx, "change-password: verify", "error", err)
-			return nil, huma.Error500InternalServerError("internal error")
-		}
-		if !ok {
-			return nil, typedProblem(http.StatusUnauthorized, problemTypeInvalidPassword, "current password incorrect")
+		if err := srv.verifyCurrentPassword(ctx, user, *input.Body.CurrentPassword, "change-password"); err != nil {
+			return nil, err
 		}
 	}
 

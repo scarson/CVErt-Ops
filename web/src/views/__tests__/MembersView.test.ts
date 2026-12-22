@@ -6,8 +6,17 @@ import { mount, flushPromises, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import MembersView from '@/views/MembersView.vue'
-import { bodyText, cleanupPortals, findTestId, stubPointerCapture } from '@/__tests__/dom'
-import { makeInvitation, makeMember, makeOrg, makeUser } from '@/__tests__/fixtures'
+import {
+  bodyText,
+  cleanupPortals,
+  clickTestId,
+  findTestId,
+  pressEscape,
+  setInputValue,
+  stubPointerCapture,
+} from '@/__tests__/dom'
+import { makeInvitation, makeMember, makeOrg, makeUser, ok, problem } from '@/__tests__/fixtures'
+import { holdOrgRequests } from '@/__tests__/requests'
 
 const mockPush = vi.fn<(...args: unknown[]) => unknown>()
 
@@ -18,19 +27,23 @@ vi.mock('vue-router', async () => ({
 }))
 
 const mockGET = vi.fn<(...args: unknown[]) => unknown>()
+const mockPOST = vi.fn<(...args: unknown[]) => unknown>()
 const mockPATCH = vi.fn<(...args: unknown[]) => unknown>()
 const mockDELETE = vi.fn<(...args: unknown[]) => unknown>()
 
 vi.mock('@/lib/api/client', () => ({
   default: {
     GET: (...args: unknown[]) => mockGET(...args),
-    POST: vi.fn<(...args: unknown[]) => unknown>(),
+    POST: (...args: unknown[]) => mockPOST(...args),
     PATCH: (...args: unknown[]) => mockPATCH(...args),
     DELETE: (...args: unknown[]) => mockDELETE(...args),
   },
 }))
 
 const TEST_ORG_ID = '00000000-0000-0000-0000-000000000001'
+const ORG_B_ID = '00000000-0000-0000-0000-000000000002'
+const MEMBERS_PATH = '/orgs/{org_id}/members'
+const INVITATIONS_PATH = '/orgs/{org_id}/invitations'
 const TEST_USER_ID = '00000000-0000-0000-0000-000000000099'
 
 function mockMembersSuccess(members = [makeMember()]) {
@@ -75,7 +88,10 @@ function setupAuthStore(role: string) {
     user_id: TEST_USER_ID,
     email: 'me@example.com',
     display_name: 'Current User',
-    orgs: [makeOrg({ org_id: TEST_ORG_ID, name: 'Test Org', role })],
+    orgs: [
+      makeOrg({ org_id: TEST_ORG_ID, name: 'Test Org', role }),
+      makeOrg({ org_id: ORG_B_ID, name: 'Org B', role }),
+    ],
   })
   return auth
 }
@@ -109,6 +125,7 @@ describe('MembersView', () => {
     setActivePinia(pinia)
     vi.clearAllMocks()
     mockGET.mockReset()
+    mockPOST.mockReset()
     mockPATCH.mockReset()
     mockDELETE.mockReset()
   })
@@ -520,6 +537,44 @@ describe('MembersView', () => {
       expect(wrapper.text()).not.toContain('cancel@example.com')
     })
 
+    it('sends one cancel for a double click', async () => {
+      setupAuthStore('admin')
+      const deletes = holdOrgRequests(mockDELETE)
+      mockMembersSuccess()
+      mockInvitationsSuccess()
+      await mountView()
+      await flushPromises()
+
+      await clickTestId('cancel-invitation-btn')
+      await flushPromises()
+      await clickTestId('cancel-invitation-btn')
+      expect(mockDELETE).toHaveBeenCalledOnce()
+
+      await deletes.answer(
+        '/orgs/{org_id}/invitations/{id}',
+        TEST_ORG_ID,
+        problem(500, undefined, 'boom'),
+      )
+      await clickTestId('cancel-invitation-btn')
+      expect(mockDELETE).toHaveBeenCalledTimes(2)
+    })
+
+    it('loads the lists again after an invitation is sent while they load', async () => {
+      setupAuthStore('admin')
+      const gets = holdOrgRequests(mockGET)
+      await mountView()
+      await gets.answer(MEMBERS_PATH, TEST_ORG_ID, ok({ items: [makeMember()] }))
+      const sent = makeInvitation({ email: 'sent@example.com' })
+
+      wrapper.findComponent({ name: 'InviteMemberDialog' }).vm.$emit('invited', sent)
+      await flushPromises()
+      await gets.answer(INVITATIONS_PATH, TEST_ORG_ID, ok({ items: [] }))
+      await gets.answer(MEMBERS_PATH, TEST_ORG_ID, ok({ items: [makeMember()] }))
+      await gets.answer(INVITATIONS_PATH, TEST_ORG_ID, ok({ items: [sent] }))
+
+      expect(wrapper.text().match(/sent@example\.com/g)).toHaveLength(1)
+    })
+
     it('shows error when cancelling invitation fails', async () => {
       setupAuthStore('admin')
       mockMembersSuccess([makeMember()])
@@ -569,6 +624,27 @@ describe('MembersView', () => {
   })
 
   describe('remove member error handling', () => {
+    it('stays open until the removal ends, so a failure is seen', async () => {
+      setupAuthStore('admin')
+      const deletes = holdOrgRequests(mockDELETE)
+      mockMembersSuccess()
+      mockInvitationsSuccess([])
+      await mountView()
+      await flushPromises()
+      await clickTestId('remove-member-btn')
+      await flushPromises()
+      await clickTestId('confirm-remove-btn')
+
+      await pressEscape()
+      await deletes.answer(
+        '/orgs/{org_id}/members/{user_id}',
+        TEST_ORG_ID,
+        problem(500, undefined, 'boom'),
+      )
+
+      expect(bodyText()).toContain('Failed to remove member')
+    })
+
     it('shows error and keeps dialog open when DELETE fails', async () => {
       setupAuthStore('admin')
       mockMembersSuccess([
@@ -607,7 +683,6 @@ describe('MembersView', () => {
       await flushPromises()
 
       mockGET.mockClear()
-      const ORG_B_ID = '00000000-0000-0000-0000-000000000002'
       mockMembersSuccess([makeMember({ email: 'bob@example.com' })])
       mockInvitationsSuccess([])
 
@@ -620,6 +695,226 @@ describe('MembersView', () => {
           params: { path: { org_id: ORG_B_ID } },
         }),
       )
+    })
+  })
+
+  describe('org switch while requests are open', () => {
+    async function switchToOrgB() {
+      useAuthStore().activeOrgId = ORG_B_ID
+      await flushPromises()
+    }
+
+    // Shows one member and one invitation of org A.
+    async function mountOrgA() {
+      setupAuthStore('admin')
+      mockMembersSuccess([makeMember({ user_id: 'user-a', email: 'a@example.com' })])
+      mockInvitationsSuccess([makeInvitation({ id: 'inv-a', email: 'invited-a@example.com' })])
+      await mountView()
+      await flushPromises()
+    }
+
+    it("keeps the current org's members when the previous org's list arrives last", async () => {
+      setupAuthStore('admin')
+      const gets = holdOrgRequests(mockGET)
+      await mountView()
+      await switchToOrgB()
+
+      await gets.answer(
+        MEMBERS_PATH,
+        ORG_B_ID,
+        ok({ items: [makeMember({ email: 'b@example.com' })] }),
+      )
+      await gets.answer(INVITATIONS_PATH, ORG_B_ID, ok({ items: [] }))
+      await gets.answer(
+        MEMBERS_PATH,
+        TEST_ORG_ID,
+        ok({ items: [makeMember({ email: 'a@example.com' })] }),
+      )
+
+      expect(wrapper.text()).toContain('b@example.com')
+      expect(wrapper.text()).not.toContain('a@example.com')
+    })
+
+    it.each(['an error response', 'a thrown request'])(
+      "keeps the current org's members when the previous org's list ends in %s",
+      async (outcome) => {
+        setupAuthStore('admin')
+        const gets = holdOrgRequests(mockGET)
+        await mountView()
+        await switchToOrgB()
+
+        await gets.answer(
+          MEMBERS_PATH,
+          ORG_B_ID,
+          ok({ items: [makeMember({ email: 'b@example.com' })] }),
+        )
+        await gets.answer(INVITATIONS_PATH, ORG_B_ID, ok({ items: [] }))
+        if (outcome === 'a thrown request') {
+          await gets.fail(MEMBERS_PATH, TEST_ORG_ID)
+        } else {
+          await gets.answer(MEMBERS_PATH, TEST_ORG_ID, problem(500, undefined, 'boom'))
+        }
+
+        expect(wrapper.text()).toContain('b@example.com')
+        expect(wrapper.text()).not.toContain('Failed to load members')
+      },
+    )
+
+    it("keeps loading until the current org's list arrives", async () => {
+      setupAuthStore('admin')
+      const gets = holdOrgRequests(mockGET)
+      await mountView()
+      await switchToOrgB()
+
+      await gets.answer(
+        MEMBERS_PATH,
+        TEST_ORG_ID,
+        ok({ items: [makeMember({ email: 'a@example.com' })] }),
+      )
+
+      expect(wrapper.text()).toContain('Loading members')
+      expect(wrapper.text()).not.toContain('a@example.com')
+    })
+
+    it("does not show the previous org's invitations when they arrive last", async () => {
+      setupAuthStore('admin')
+      const gets = holdOrgRequests(mockGET)
+      await mountView()
+      await gets.answer(MEMBERS_PATH, TEST_ORG_ID, ok({ items: [makeMember()] }))
+      await switchToOrgB()
+
+      await gets.answer(
+        MEMBERS_PATH,
+        ORG_B_ID,
+        ok({ items: [makeMember({ email: 'b@example.com' })] }),
+      )
+      await gets.answer(INVITATIONS_PATH, ORG_B_ID, ok({ items: [] }))
+      await gets.answer(
+        INVITATIONS_PATH,
+        TEST_ORG_ID,
+        ok({ items: [makeInvitation({ email: 'invited-a@example.com' })] }),
+      )
+
+      expect(wrapper.text()).toContain('b@example.com')
+      expect(wrapper.text()).not.toContain('invited-a@example.com')
+    })
+
+    it('closes the remove confirmation, so it cannot remove a member of the other org', async () => {
+      await mountOrgA()
+      await clickTestId('remove-member-btn')
+      await flushPromises()
+      expect(findTestId('confirm-remove-btn')).not.toBeNull()
+
+      mockMembersSuccess([])
+      mockInvitationsSuccess([])
+      await switchToOrgB()
+
+      expect(findTestId('confirm-remove-btn')).toBeNull()
+    })
+
+    it("acts in the row's own org when the switch has not reached the view", async () => {
+      await mountOrgA()
+      await clickTestId('remove-member-btn')
+      await flushPromises()
+      mockDELETE.mockResolvedValue(ok(undefined))
+      mockPatchSuccess('user-a', 'viewer')
+      mockMembersSuccess([])
+      mockInvitationsSuccess([])
+
+      useAuthStore().activeOrgId = ORG_B_ID
+      ;(wrapper.vm as any).changeRole('user-a', 'viewer')
+      findTestId('confirm-remove-btn')!.click()
+      findTestId('cancel-invitation-btn')!.click()
+      await flushPromises()
+
+      const inOrgA = (path: object) =>
+        expect.objectContaining({ params: { path: { org_id: TEST_ORG_ID, ...path } } })
+      expect(mockPATCH.mock.calls).toEqual([
+        ['/orgs/{org_id}/members/{user_id}', inOrgA({ user_id: 'user-a' })],
+      ])
+      expect(mockDELETE.mock.calls).toEqual([
+        ['/orgs/{org_id}/members/{user_id}', inOrgA({ user_id: 'user-a' })],
+        ['/orgs/{org_id}/invitations/{id}', inOrgA({ id: 'inv-a' })],
+      ])
+    })
+
+    // One user can be a member of both orgs, so a late result names a row that exists in each.
+    it("leaves the current org's rows alone when the previous org's actions finish", async () => {
+      const patches = holdOrgRequests(mockPATCH)
+      const deletes = holdOrgRequests(mockDELETE)
+      await mountOrgA()
+      ;(wrapper.vm as any).changeRole('user-a', 'admin')
+      await clickTestId('remove-member-btn')
+      await flushPromises()
+      await clickTestId('confirm-remove-btn')
+      await clickTestId('cancel-invitation-btn')
+
+      mockMembersSuccess([
+        makeMember({ user_id: 'user-a', email: 'a@example.com', role: 'viewer' }),
+      ])
+      mockInvitationsSuccess([makeInvitation({ id: 'inv-b' })])
+      await switchToOrgB()
+      await patches.answer(
+        '/orgs/{org_id}/members/{user_id}',
+        TEST_ORG_ID,
+        ok({ user_id: 'user-a', role: 'admin', active: true, scim_exempt: false }),
+      )
+      await deletes.answer('/orgs/{org_id}/members/{user_id}', TEST_ORG_ID, ok(undefined))
+      await deletes.answer(
+        '/orgs/{org_id}/invitations/{id}',
+        TEST_ORG_ID,
+        problem(500, undefined, 'boom'),
+      )
+
+      expect(wrapper.text()).toContain('a@example.com')
+      expect(findTestId('role-select-trigger')!.textContent).toContain('Viewer')
+      expect(wrapper.text()).not.toContain('Failed to')
+    })
+
+    it("can remove in the current org while the previous org's request is open", async () => {
+      setupAuthStore('admin')
+      holdOrgRequests(mockDELETE)
+      mockMembersSuccess([makeMember({ user_id: 'user-a' })])
+      mockInvitationsSuccess([])
+      await mountView()
+      await flushPromises()
+      await clickTestId('remove-member-btn')
+      await flushPromises()
+      await clickTestId('confirm-remove-btn')
+
+      mockMembersSuccess([makeMember({ user_id: 'user-b' })])
+      mockInvitationsSuccess([])
+      await switchToOrgB()
+      await clickTestId('remove-member-btn')
+      await flushPromises()
+      await clickTestId('confirm-remove-btn')
+
+      expect(mockDELETE).toHaveBeenLastCalledWith(
+        '/orgs/{org_id}/members/{user_id}',
+        expect.objectContaining({ params: { path: { org_id: ORG_B_ID, user_id: 'user-b' } } }),
+      )
+    })
+
+    it('does not list an invitation whose send finished in the previous org', async () => {
+      const posts = holdOrgRequests(mockPOST)
+      await mountOrgA()
+      await clickTestId('invite-member-btn')
+      await flushPromises()
+      await setInputValue('invite-email-input', 'late@example.com')
+      await flushPromises()
+      await clickTestId('send-invite-btn')
+
+      mockMembersSuccess([makeMember({ email: 'b@example.com' })])
+      mockInvitationsSuccess([])
+      await switchToOrgB()
+      await posts.answer(
+        INVITATIONS_PATH,
+        TEST_ORG_ID,
+        ok(makeInvitation({ email: 'late@example.com' })),
+      )
+
+      expect(wrapper.text()).toContain('b@example.com')
+      expect(wrapper.text()).not.toContain('late@example.com')
     })
   })
 

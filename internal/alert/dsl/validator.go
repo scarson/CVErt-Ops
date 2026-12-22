@@ -5,6 +5,7 @@ package dsl
 import (
 	"bytes"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"regexp"
@@ -81,10 +82,15 @@ const (
 	msgNeverMatches        = `every ecosystem condition must hold on the same package row, and no ecosystem satisfies all of them, so this rule can never match; use one "in" condition if any of them is enough`
 	msgNoEcosystemFirst    = `without an ecosystem condition in an "and" rule, this match cannot narrow by ecosystem first and may be slow on PostgreSQL versions before 18`
 	msgEmptyList           = "value must list at least one item"
-	msgInvalidValue        = "value %s is not valid for %q; valid: %v" // the value quoted by echoValue
-	msgInvalidOperator     = "operator %s is not valid for field %q"   // the operator quoted by echoValue
-	msgRegexNeedsNarrowing = `a regex rule needs a condition that narrows the CVEs it is checked on (severity eq or in; in_cisa_kev eq true; date_published or date_modified_source_max gt, gte or eq; affected.ecosystem or affected.cpe_product eq or in; any affected.package condition; fts_query), or watchlist IDs`
+	msgInvalidValue        = "value %s is not valid for %q; valid: %v"         // the value quoted by echoValue
+	msgSurroundingSpace    = "value %s must not start or end with white space" // the value quoted by echoValue
+	msgInvalidOperator     = "operator %s is not valid for field %q"           // the operator quoted by echoValue
+	narrowingConditions    = `(severity eq or in; in_cisa_kev eq true; date_published or date_modified_source_max gt, gte or eq; affected.ecosystem or affected.cpe_product eq or in; any affected.package condition; fts_query)`
+	msgRegexNeedsNarrowing = `a regex rule needs a condition that narrows the CVEs it is checked on ` + narrowingConditions + `, or watchlist IDs`
 	msgOrRegexMixed        = `an "or" rule cannot combine regex conditions with other conditions, because a regex is checked only on CVEs the other conditions match; put the regex conditions in a rule of their own`
+	// The two refusals of a search, which has no watchlists.
+	msgSearchRegexNeedsNarrowing = `a regex search needs a condition that narrows the CVEs it is checked on ` + narrowingConditions
+	msgSearchOrRegex             = `an "or" search cannot hold a regex condition, because a regex is checked only on CVEs the other conditions match; combine the conditions with "and"`
 	// The value and names are printable ASCII (check.ParseProductValue), so they
 	// are quoted as written rather than with %q, which would double a backslash.
 	// The vendor and product are each one or more quoted spellings (spellings).
@@ -188,6 +194,21 @@ func Validate(r Rule, hasWatchlists bool) (errs []ValidationError, hasEPSS, isEP
 	return errs, hasEPSS, isEPSSOnly
 }
 
+// ValidateSearch validates a query that runs without a rule, such as a saved search's. It
+// has no watchlists, so an error does not suggest any, nor a rule of its own.
+func ValidateSearch(r Rule) []ValidationError {
+	errs, _, _ := Validate(r, false)
+	for i := range errs {
+		switch errs[i].Message {
+		case msgRegexNeedsNarrowing:
+			errs[i].Message = msgSearchRegexNeedsNarrowing
+		case msgOrRegexMixed:
+			errs[i].Message = msgSearchOrRegex
+		}
+	}
+	return errs
+}
+
 // validateValue checks that c.Value is parseable and, for enums, is in the valid set.
 func validateValue(idx int, c Condition, spec fieldSpec) []ValidationError {
 	var errs []ValidationError
@@ -201,6 +222,11 @@ func validateValue(idx int, c Condition, spec fieldSpec) []ValidationError {
 		if _, err := compileRegex(c.Value); err != nil {
 			add(err.Error())
 		}
+		return errs
+	}
+
+	if v, found := valueWithSurroundingSpace(c, spec); found {
+		add(fmt.Sprintf(msgSurroundingSpace, echoValue(v)))
 		return errs
 	}
 
@@ -332,6 +358,64 @@ func validateValue(idx int, c Condition, spec fieldSpec) []ValidationError {
 		}
 	}
 	return errs
+}
+
+// TrimExactValues returns r without the white space around its exactly compared values, and
+// whether there was any. It is for a rule whose author cannot be told to correct it; Validate
+// refuses such values.
+func TrimExactValues(r Rule) (Rule, bool) {
+	trimmed := Rule{Logic: r.Logic, Conditions: slices.Clone(r.Conditions)}
+	changed := false
+	for i, c := range r.Conditions {
+		spec, known := fields[c.Field]
+		if _, found := valueWithSurroundingSpace(c, spec); !known || !found {
+			continue
+		}
+		var value any
+		var one string
+		var many []string
+		if json.Unmarshal(c.Value, &one) == nil {
+			value = strings.TrimSpace(one)
+		} else if json.Unmarshal(c.Value, &many) == nil {
+			for j := range many {
+				many[j] = strings.TrimSpace(many[j])
+			}
+			value = many
+		}
+		raw, err := jsonv2.Marshal(value)
+		if err != nil {
+			continue // a string that is not valid UTF-8; Validate refuses the condition
+		}
+		trimmed.Conditions[i].Value = raw
+		changed = true
+	}
+	return trimmed, changed
+}
+
+// valueWithSurroundingSpace returns the first value of c that is compared exactly and
+// starts or ends with white space, which the values feeds send do not: the condition would
+// match nothing (or, negated, everything) with no hint why. A pattern (contains, starts_with,
+// ends_with, regex) or a search text can mean its spaces, a time or product value is
+// refused by its own parser, and a blank package name by a message of its own.
+func valueWithSurroundingSpace(c Condition, spec fieldSpec) (string, bool) {
+	var vals []string
+	switch spec.kind {
+	case kindString, kindEnum, kindAffected:
+		if !slices.Contains(setOps, c.Op) {
+			return "", false
+		}
+		vals, _ = conditionValues(c) // validateValue reports a value of the wrong JSON type
+	case kindStrArray:
+		_ = json.Unmarshal(c.Value, &vals) // as above
+	default:
+		return "", false
+	}
+	for _, v := range vals {
+		if strings.TrimSpace(v) != v && (c.Field != "affected.package" || !isBlank(v)) {
+			return v, true
+		}
+	}
+	return "", false
 }
 
 // invalidValueMessages returns the messages for the values of a field's list that

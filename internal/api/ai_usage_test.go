@@ -373,6 +373,37 @@ func TestAIUsage_LogsDoNotQuoteTheQuery(t *testing.T) {
 	}
 }
 
+// TestAIUsage_SpaceAroundAGeneratedValue requires a generated query with a space beside a
+// value to run without it. The user cannot correct the model's answer, so a refusal would
+// leave nothing to do but reword the question.
+func TestAIUsage_SpaceAroundAGeneratedValue(t *testing.T) {
+	t.Parallel()
+	e := newAIUsageEnv(t, nlSearchCase)
+	e.llm.answer = func(context.Context) (string, error) {
+		return `{"logic":"and","conditions":[{"field":"cve_id","operator":"in","value":["` + aiTestCVE(3) + ` "]}]}`, nil
+	}
+	for _, cached := range []bool{false, true} {
+		rec := e.send(context.Background(), 0)
+		wantStatus(t, rec, http.StatusOK)
+		var body struct {
+			InterpretedQuery json.RawMessage `json:"interpreted_query"`
+			Results          []struct {
+				CVEID string `json:"cve_id"`
+			} `json:"results"`
+			Cached bool `json:"cached"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if len(body.Results) != 1 || body.Results[0].CVEID != aiTestCVE(3) || body.Cached != cached {
+			t.Errorf("got %+v, want %s and cached %v", body, aiTestCVE(3), cached)
+		}
+		if query := string(body.InterpretedQuery); !strings.Contains(query, `"`+aiTestCVE(3)+`"`) {
+			t.Errorf("interpreted_query = %s, want the value that was searched for", query)
+		}
+	}
+}
+
 // TestAIUsage_CachedInvalidQueryIsNotServed covers a cached query that the DSL's rules refuse,
 // as one stored under other rules can be.
 func TestAIUsage_CachedInvalidQueryIsNotServed(t *testing.T) {

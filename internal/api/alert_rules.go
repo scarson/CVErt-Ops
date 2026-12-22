@@ -214,12 +214,18 @@ func parseWatchlistUUIDsAt(ids []string) (result []uuid.UUID, malformed []int) {
 // .<field> appended when the error names a field, for an error in condition i, and
 // body.conditions for an error about the conditions as a whole. Warnings are left out.
 func dslErrorDetails(errs []dsl.ValidationError) []*huma.ErrorDetail {
+	return dslErrorDetailsUnder("body", errs)
+}
+
+// dslErrorDetailsUnder is dslErrorDetails for conditions held by the member of the request
+// that base locates, such as body.query_json.
+func dslErrorDetailsUnder(base string, errs []dsl.ValidationError) []*huma.ErrorDetail {
 	var details []*huma.ErrorDetail
 	for _, e := range errs {
 		if e.Severity != "error" {
 			continue
 		}
-		loc := "body.conditions"
+		loc := base + ".conditions"
 		if e.Index >= 0 {
 			loc += "[" + strconv.Itoa(e.Index) + "]"
 			if e.Field != "" {
@@ -230,6 +236,16 @@ func dslErrorDetails(errs []dsl.ValidationError) []*huma.ErrorDetail {
 	}
 	return details
 }
+
+// Problem types of the 409s of alert rule create and PATCH. They let a client show a name
+// in use at the name, and tell it from a rule whose scan has to finish first.
+const (
+	problemTypeAlertRuleNameTaken  = "urn:cvert:error:alert_rule_name_taken"
+	problemTypeAlertRuleActivating = "urn:cvert:error:alert_rule_activating"
+)
+
+// alertRuleNameInUse is the detail of the 409 for a name in use. Names are unique per org.
+const alertRuleNameInUse = "an alert rule with this name already exists"
 
 // ── Handlers ──────────────────────────────────────────────────────────────────
 
@@ -310,7 +326,7 @@ func (srv *Server) createAlertRuleHandler(w http.ResponseWriter, r *http.Request
 			return
 		}
 		if isUniqueViolation(err) {
-			writeProblem(w, http.StatusConflict, "an alert rule with this name already exists")
+			writeProblemTyped(w, http.StatusConflict, problemTypeAlertRuleNameTaken, alertRuleNameInUse)
 			return
 		}
 		slog.ErrorContext(r.Context(), "create alert rule", "error", err)
@@ -467,7 +483,7 @@ func (srv *Server) listAlertRulesHandler(w http.ResponseWriter, r *http.Request)
 func applyAlertRulePatch(rule *store.AlertRuleRow, req *patchAlertRuleBody, watchlistIDs []uuid.UUID) error {
 	dslChange := req.Logic != nil || len(req.Conditions) > 0 || req.WatchlistIDs != nil
 	if rule.Status == "activating" && dslChange {
-		return &editRefusal{status: http.StatusConflict, detail: "rule is currently activating; wait for scan to complete before changing DSL"}
+		return &editRefusal{status: http.StatusConflict, problemType: problemTypeAlertRuleActivating, detail: "rule is currently activating; wait for scan to complete before changing DSL"}
 	}
 
 	if req.Name != nil {
@@ -553,7 +569,7 @@ func (srv *Server) updateAlertRuleHandler(w http.ResponseWriter, r *http.Request
 		return applyAlertRulePatch(rule, &req, watchlistIDs)
 	})
 	if err != nil {
-		writeEditError(w, r, err, "update alert rule", "an alert rule with this name already exists")
+		writeEditError(w, r, err, "update alert rule", problemTypeAlertRuleNameTaken, alertRuleNameInUse)
 		return
 	}
 	if row == nil {

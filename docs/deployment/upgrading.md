@@ -11,17 +11,22 @@ docker compose -f docker/compose.yml -f docker/compose.prod.yml --env-file .env 
   exec -T postgres pg_dump -Fc -U cvert_ops cvert_ops > backup_pre_upgrade_$(date +%Y%m%d_%H%M%S).dump
 ```
 
-### 2. Pull the Latest Image
+### 2. Build the New Image
+
+Compose builds the app's image from the checkout; no image is published. Note the commit you are on, which a rollback needs, then update the checkout and build. The app keeps running on the old image until you restart it:
 
 ```bash
-docker compose -f docker/compose.yml -f docker/compose.prod.yml pull
+git rev-parse HEAD   # the commit to go back to
+git pull origin main
+docker compose -f docker/compose.yml -f docker/compose.prod.yml \
+  --profile app --env-file .env build
 ```
 
-Or if building from source:
+To update the Postgres and Caddy images as well:
 
 ```bash
-git pull origin main
-docker compose -f docker/compose.yml -f docker/compose.prod.yml build
+docker compose -f docker/compose.yml -f docker/compose.prod.yml \
+  --profile app --env-file .env pull --ignore-buildable
 ```
 
 ### 3. Restart Services
@@ -46,21 +51,24 @@ Migrations run automatically on startup. The app acquires an advisory lock to pr
 
 ### 4. Verify the Upgrade
 
+`ACCESS_TOKEN` is the session of a site admin; see [Admin Endpoints from the Command Line](production.md#admin-endpoints-from-the-command-line).
+
 ```bash
 # Check version
-curl -s https://your-domain.com/api/v1/admin/version
+curl -s -b "access_token=$ACCESS_TOKEN" https://your-domain.com/api/v1/admin/version
 
 # Run health check
 curl -s https://your-domain.com/readyz
 
-# Run doctor (requires admin auth)
-curl -s -H "Authorization: Bearer $TOKEN" https://your-domain.com/api/v1/admin/doctor
+# Run doctor
+curl -s -b "access_token=$ACCESS_TOKEN" https://your-domain.com/api/v1/admin/doctor
 ```
 
 Or use the CLI:
 
 ```bash
-docker compose exec app /cvert-ops doctor
+docker compose -f docker/compose.yml -f docker/compose.prod.yml \
+  --profile app --env-file .env exec app /cvert-ops doctor
 ```
 
 All doctor checks should return `pass`.
@@ -144,10 +152,12 @@ Other installs did not hold these privileges before migration 55 and can skip th
 
 ### 3. Restore the Previous Image
 
+Check out the commit you noted before the upgrade and build it again:
+
 ```bash
-# Tag or note the previous image version before upgrading
+git checkout <previous commit>
 docker compose -f docker/compose.yml -f docker/compose.prod.yml \
-  --profile app --env-file .env up -d --no-build
+  --profile app --env-file .env up -d --build
 ```
 
 ### 4. Restore from Backup (if needed)

@@ -176,8 +176,8 @@ func quotaDeleteCmd() *cobra.Command {
 
 // validFeatures enumerates the AI features that support quota overrides.
 var validFeatures = map[string]bool{
-	"nl_search":  true,
-	"summarize":  true,
+	"nl_search": true,
+	"summarize": true,
 }
 
 // validateFeature rejects unrecognized feature names before any DB call.

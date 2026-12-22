@@ -9,17 +9,19 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"time"
 )
 
 // Handler is the function executed for each claimed job.
 // A non-nil return value triggers retry logic (exponential backoff up to
 // max_attempts, then dead status). A nil return marks the job succeeded, and the
-// value of ContinueWith has the job run again.
+// value of ContinueWith or ContinueAfter has the job run again.
 type Handler func(ctx context.Context, payload json.RawMessage) error
 
 // continuation is the error value a handler returns to have its job run again.
 type continuation struct {
 	payload json.RawMessage
+	delay   time.Duration
 }
 
 func (*continuation) Error() string { return "job continues in another run" }
@@ -30,5 +32,11 @@ func (*continuation) Error() string { return "job continues in another run" }
 // the payload it was given, so work saved by a continuation is not repeated. The job keeps
 // its ID and lock key, so no second job with that key is enqueued until the work ends.
 func ContinueWith(payload json.RawMessage) error {
-	return &continuation{payload: payload}
+	return ContinueAfter(0, payload)
+}
+
+// ContinueAfter is ContinueWith for a job that must first leave the database alone for
+// delay, counted from the end of this run.
+func ContinueAfter(delay time.Duration, payload json.RawMessage) error {
+	return &continuation{payload: payload, delay: delay}
 }

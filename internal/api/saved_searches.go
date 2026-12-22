@@ -8,7 +8,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -84,27 +83,24 @@ func savedSearchForCaller(row *store.SavedSearchRow, callerID uuid.UUID) savedSe
 }
 
 // validateDSL parses and validates a DSL query JSON blob. It returns the 422
-// error detail for an invalid query, or nil. A key the DSL does not define is
-// located like the request body's own unknown members: at
+// error details for an invalid query, or none. Each is located at the condition
+// it is about, as an alert rule's are, under body.query_json. A key the DSL does
+// not define is located like the request body's own unknown members: at
 // body.query_json.conditions[i].<key>, or body.query_json.<key> for a key of
-// the query object.
-func validateDSL(queryJSON json.RawMessage) *huma.ErrorDetail {
+// the query object. An error in the query's structure is at body.query_json.
+func validateDSL(queryJSON json.RawMessage) []*huma.ErrorDetail {
+	const base = "body.query_json"
 	rule, err := dsl.Parse(queryJSON)
-	if unknown, ok := errors.AsType[*dsl.UnknownKeyError](err); ok {
-		loc := "body.query_json." + unknown.Key
-		if unknown.Index >= 0 {
-			loc = "body.query_json.conditions[" + strconv.Itoa(unknown.Index) + "]." + unknown.Key
-		}
-		return &huma.ErrorDetail{Message: validation.MsgUnexpectedProperty, Location: loc}
+	if unknown, ok := errors.AsType[*dsl.UnknownKeyError](err); ok && unknown.Index < 0 {
+		return []*huma.ErrorDetail{{Message: validation.MsgUnexpectedProperty, Location: base + "." + unknown.Key}}
 	}
 	if err != nil {
-		return &huma.ErrorDetail{Message: "invalid query_json: " + err.Error(), Location: "body.query_json"}
+		if parseErr := parseErrorValidation(err); parseErr.Index >= 0 {
+			return dslErrorDetailsUnder(base, []dsl.ValidationError{parseErr})
+		}
+		return []*huma.ErrorDetail{{Message: "invalid query_json: " + err.Error(), Location: base}}
 	}
-	valErrs, _, _ := dsl.Validate(rule, false)
-	if hasBlockingErrors(valErrs) {
-		return &huma.ErrorDetail{Message: "query_json validation failed", Location: "body.query_json"}
-	}
-	return nil
+	return dslErrorDetailsUnder(base, dsl.ValidateSearch(rule))
 }
 
 // savedSearchNameInUse is the detail of the 409 for a name in use. Names are unique per
@@ -148,8 +144,8 @@ func (srv *Server) createSavedSearchHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if detail := validateDSL(req.QueryJSON); detail != nil {
-		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
+	if details := validateDSL(req.QueryJSON); len(details) > 0 {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", details...)
 		return
 	}
 
@@ -294,8 +290,8 @@ func (srv *Server) patchSavedSearchHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if req.QueryJSON != nil {
-		if detail := validateDSL(*req.QueryJSON); detail != nil {
-			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
+		if details := validateDSL(*req.QueryJSON); len(details) > 0 {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", details...)
 			return
 		}
 	}
@@ -320,7 +316,7 @@ func (srv *Server) patchSavedSearchHandler(w http.ResponseWriter, r *http.Reques
 		return nil
 	})
 	if err != nil {
-		writeEditError(w, r, err, "update saved search", savedSearchNameInUse)
+		writeEditError(w, r, err, "update saved search", "", savedSearchNameInUse)
 		return
 	}
 	if updated == nil {
@@ -445,7 +441,7 @@ func (srv *Server) executeSavedSearchHandler(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	valErrs, _, _ := dsl.Validate(rule, false)
+	valErrs := dsl.ValidateSearch(rule)
 	if hasBlockingErrors(valErrs) {
 		slog.ErrorContext(r.Context(), "saved search: dsl validation failed", "errors", valErrs)
 		writeProblem(w, http.StatusUnprocessableEntity, "saved search has invalid query")

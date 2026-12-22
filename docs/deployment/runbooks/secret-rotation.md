@@ -21,6 +21,7 @@ kill -HUP <pid>
 $COMPOSE kill -s HUP app
 
 # All platforms: with the access_token cookie of a signed-in site admin. API keys are refused.
+# "Admin Endpoints from the Command Line" in ../production.md says how to get it.
 curl -X POST -b "access_token=$ACCESS_TOKEN" -H "X-Requested-By: CVErt-Ops" \
   https://<host>/api/v1/admin/reload-config
 ```

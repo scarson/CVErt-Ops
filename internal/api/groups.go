@@ -199,7 +199,7 @@ func (srv *Server) updateGroupHandler(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		writeEditError(w, r, err, "update group", groupNameInUse)
+		writeEditError(w, r, err, "update group", "", groupNameInUse)
 		return
 	}
 	if group == nil {

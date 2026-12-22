@@ -24,7 +24,7 @@ export function signInWithProvider(provider: 'github' | 'google', redirect: stri
   if (redirect) {
     sessionStorage.setItem(REMEMBERED_KEY, redirect)
   } else {
-    sessionStorage.removeItem(REMEMBERED_KEY)
+    forgetRememberedRedirect()
   }
   window.location.href = `/api/v1/auth/oauth/${provider}`
 }
@@ -32,6 +32,11 @@ export function signInWithProvider(provider: 'github' | 'google', redirect: stri
 /** Returns the page remembered by signInWithProvider, once. */
 export function takeRememberedRedirect(): string | undefined {
   const redirect = sessionStorage.getItem(REMEMBERED_KEY) ?? undefined
-  sessionStorage.removeItem(REMEMBERED_KEY)
+  forgetRememberedRedirect()
   return redirect
+}
+
+/** Forgets the page remembered by signInWithProvider, for a user who then signed in without the provider. */
+export function forgetRememberedRedirect() {
+  sessionStorage.removeItem(REMEMBERED_KEY)
 }

@@ -144,6 +144,28 @@ describe('the page asked for before signing in', () => {
     expect(router.currentRoute.value.name).toBe('cve-search')
   })
 
+  // The browser's Back button can restore the page as it was left, without loading it again.
+  it.each([
+    ['/login', ['#email', '#password']],
+    ['/register', ['#email', '#password', '#confirm-password']],
+  ])('is forgotten when a password sign-in on %s follows an abandoned provider sign-in', async (page, fields) => {
+    const view = await openApp(`${page}?redirect=/invitations/token-1`)
+    await leaveBy(view, 'GitHub')
+
+    respondTo('POST /auth/register', () => json({ user_id: 'u1' }, 201))
+    respondTo('POST /auth/login', () => json({}))
+    signedIn()
+    for (const field of fields) {
+      await view.get(field).setValue(field === '#email' ? 'test@example.com' : 'a-long-password-1')
+    }
+    await view.get('form').trigger('submit')
+    await flushPromises()
+    expect(currentPath()).toBe('/invitations/token-1')
+
+    await openApp('/')
+    expect(router.currentRoute.value.name).toBe('cve-search')
+  })
+
   it('is replaced by a later provider sign-in that asked for no page', async () => {
     await leaveBy(await openApp('/register?redirect=/invitations/token-1'), 'GitHub')
     await leaveBy(await openApp('/register'), 'Google')

@@ -7,7 +7,7 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
 import type { components } from '@/lib/api/schema'
-import { redirectFrom, signInWithProvider, withRedirect } from '@/lib/signInRedirect'
+import { forgetRememberedRedirect, redirectFrom, signInWithProvider, withRedirect } from '@/lib/signInRedirect'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -75,6 +75,7 @@ async function onSubmit() {
     // Auto-login after successful registration.
     const result = await auth.login(email.value, password.value)
     if (result.success) {
+      forgetRememberedRedirect()
       router.push(redirect.value ?? '/create-org')
     } else {
       error.value = result.error ?? 'Login failed after registration'

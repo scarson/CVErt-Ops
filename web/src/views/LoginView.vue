@@ -7,7 +7,13 @@ import { useRoute, useRouter, RouterLink } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
 import { PROBLEM_PENDING_SESSION_INVALID } from '@/lib/api/problems'
-import { redirectFrom, signInWithProvider, takeRememberedRedirect, withRedirect } from '@/lib/signInRedirect'
+import {
+  forgetRememberedRedirect,
+  redirectFrom,
+  signInWithProvider,
+  takeRememberedRedirect,
+  withRedirect,
+} from '@/lib/signInRedirect'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -44,6 +50,7 @@ const unsupportedStep = computed(
 const redirect = computed(() => redirectFrom(route.query))
 
 function goToRedirect() {
+  forgetRememberedRedirect()
   router.push(redirect.value ?? '/cves')
 }
 

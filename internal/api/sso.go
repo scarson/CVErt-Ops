@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -577,17 +578,21 @@ func (srv *Server) putSSODomainsHandler(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// Normalize and validate domains (RFC 1035 labels).
-	for i := range req.Domains {
-		req.Domains[i] = strings.ToLower(strings.TrimSpace(req.Domains[i]))
-		d := req.Domains[i]
+	// Entries that are one domain after normalizing are stored once.
+	domains := make([]string, 0, len(req.Domains))
+	for _, d := range req.Domains {
+		d = strings.ToLower(strings.TrimSpace(d))
 		if err := validateDomain(d); err != nil {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 				&huma.ErrorDetail{Message: "invalid domain: " + err.Error(), Location: "body.domains", Value: d})
 			return
 		}
+		if !slices.Contains(domains, d) {
+			domains = append(domains, d)
+		}
 	}
 
-	if err := srv.store.SetSSOEmailDomains(r.Context(), conn.ID, orgID, req.Domains); err != nil {
+	if err := srv.store.SetSSOEmailDomains(r.Context(), conn.ID, orgID, domains); err != nil {
 		if isUniqueViolation(err) {
 			writeProblem(w, http.StatusConflict, "domain already claimed by another organization")
 			return
@@ -606,7 +611,7 @@ func (srv *Server) putSSODomainsHandler(w http.ResponseWriter, r *http.Request) 
 		Success:    true,
 	})
 
-	writeJSON(w, http.StatusOK, map[string]any{"domains": req.Domains})
+	writeJSON(w, http.StatusOK, map[string]any{"domains": domains})
 }
 
 // validateDomain checks that a domain name conforms to RFC 1035 label rules:

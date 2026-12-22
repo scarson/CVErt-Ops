@@ -348,7 +348,13 @@ func TestSavedSearch_QueryErrorsAreLocated(t *testing.T) {
 			{"body.query_json.conditions", "a regex search needs a condition that narrows the CVEs it is checked on (severity eq or in; in_cisa_kev eq true; date_published or date_modified_source_max gt, gte or eq; affected.ecosystem or affected.cpe_product eq or in; any affected.package condition; fts_query)"},
 		}},
 		{"operator of the wrong type", `{"logic":"and","conditions":[{"field":"severity","operator":5,"value":"high"}]}`, []located{
-			{"body.query_json.conditions[0].operator", `dsl: invalid JSON: json: cannot unmarshal JSON number into Go string within "/conditions/0/operator"`},
+			{"body.query_json.conditions[0].operator", "dsl: conditions[0].operator must be a string, not a number"},
+		}},
+		{"condition that is no object", `{"logic":"and","conditions":[5]}`, []located{
+			{"body.query_json.conditions[0]", "dsl: conditions[0] must be an object, not a number"},
+		}},
+		{"logic of the wrong type", `{"logic":5,"conditions":[]}`, []located{
+			{"body.query_json", "invalid query_json: dsl: logic must be a string, not a number"},
 		}},
 		{"unknown logic", `{"logic":"nope","conditions":[{"field":"severity","operator":"eq","value":"high"}]}`, []located{
 			{"body.query_json", `invalid query_json: dsl: logic must be "and" or "or", got "nope"`},

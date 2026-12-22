@@ -1839,16 +1839,18 @@ func TestAlertRule_WrongTypedConditionMemberIsRuleLevel(t *testing.T) {
 	var result struct {
 		Valid  bool `json:"valid"`
 		Errors []struct {
-			Index int    `json:"index"`
-			Field string `json:"field"`
+			Index   int    `json:"index"`
+			Field   string `json:"field"`
+			Message string `json:"message"`
 		} `json:"errors"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		t.Fatalf("decode validate: %v", err)
 	}
+	const message = "dsl: conditions[1].operator must be a string, not a number"
 	if resp.StatusCode != http.StatusOK || result.Valid || len(result.Errors) != 1 ||
-		result.Errors[0].Index != -1 || result.Errors[0].Field != "" {
-		t.Errorf("validate: got %d %+v, want 200, invalid, one error at index -1 with no field", resp.StatusCode, result)
+		result.Errors[0].Index != -1 || result.Errors[0].Field != "" || result.Errors[0].Message != message {
+		t.Errorf("validate: got %d %+v, want 200, invalid, one error at index -1 with no field, %q", resp.StatusCode, result, message)
 	}
 
 	createResp := doCreateAlertRule(t, ctx, ts, token, aliceReg.OrgID, `{"name":"Typed","logic":"and","conditions":`+conditions+`}`)

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -145,7 +146,13 @@ func newHumaConfig() huma.Config {
 			_, err = w.Write(append(body, '\n'))
 			return err
 		},
-		Unmarshal: func(data []byte, v any) error { return jsonv2.Unmarshal(data, v) },
+		// huma answers with the error's text.
+		Unmarshal: func(data []byte, v any) error {
+			if err := jsonv2.Unmarshal(data, v); err != nil {
+				return errors.New(decodeErrorText(err))
+			}
+			return nil
+		},
 	}
 	cfg.Formats = map[string]huma.Format{"application/json": jsonFormat, "json": jsonFormat}
 	return cfg

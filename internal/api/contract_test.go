@@ -811,3 +811,43 @@ func TestHumaResponseFormat_MarshalFailureWritesNothing(t *testing.T) {
 		t.Errorf("wrote %q, want nothing", buf.String())
 	}
 }
+
+// TestDecodeJSON_WrongType requires the 400 for a member of the wrong JSON type to say what
+// is wrong in the API's own words: the decoder's name Go types and vary between processes.
+func TestDecodeJSON_WrongType(t *testing.T) {
+	t.Parallel()
+	for body, want := range map[string]string{
+		`{"name":5}`:             `invalid JSON: the value at "/name" must be a string, not a number`,
+		`{"name":"a","ids":[1]}`: `invalid JSON: the value at "/ids/0" must be a string, not a number`,
+		`{"count":1.5}`:          `invalid JSON: the value at "/count" must be a whole number in the allowed range`,
+		`{"group":5}`:            `invalid JSON: the value at "/group" must be a string, not a number`,
+		`[]`:                     `invalid JSON: the body must be an object, not an array`,
+	} {
+		var dst struct {
+			Name  string                 `json:"name"`
+			IDs   []string               `json:"ids"`
+			Count int                    `json:"count"`
+			Group clearableField[string] `json:"group"`
+		}
+		ok, status, problem := decodeProblem(t, body, &dst)
+		if ok || status != http.StatusBadRequest || len(problem.Errors) != 1 || problem.Errors[0].Location != "body" || problem.Errors[0].Message != want {
+			t.Errorf("%s: got %d %+v, want 400 at body, %q", body, status, problem.Errors, want)
+		}
+	}
+}
+
+// TestHumaBodyDecode_WrongType is the same for the bodies huma decodes: it answers with the
+// text of the error its JSON format returns.
+func TestHumaBodyDecode_WrongType(t *testing.T) {
+	t.Parallel()
+	var dst struct {
+		Count int `json:"count"`
+	}
+	err := newHumaConfig().Formats["json"].Unmarshal([]byte(`{"count":99999999999999999999}`), &dst)
+	if want := `the value at "/count" must be a whole number in the allowed range`; err == nil || err.Error() != want {
+		t.Errorf("error %v, want %q", err, want)
+	}
+	if err := newHumaConfig().Formats["json"].Unmarshal([]byte(`{"count":5}`), &dst); err != nil || dst.Count != 5 {
+		t.Errorf("a valid body: count %d, error %v", dst.Count, err)
+	}
+}

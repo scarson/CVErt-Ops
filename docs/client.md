@@ -162,10 +162,10 @@ When a write's outcome is unknown, the command says so: a request that got no co
 
 Input, chosen with `--input`:
 
-- `purls` (the default): one package URL per line. Blank lines and lines starting with `#` are skipped. An input with no purl exits 2.
+- `purls` (the default): one package URL per line. Blank lines and lines starting with `#` are skipped, and so is one UTF-8 byte order mark at the start of the input. An input with no purl exits 2.
 - `json`: `{"items": [...]}` or a bare array, each item in the endpoint's shape (`purl`; or `ecosystem`, `name` and `version`; or `cpe` with an optional `version`; and an optional `id`). The input is checked before anything is sent, and each of these exits 2 with its JSON path and byte offset: input that is not JSON, anything after the one JSON value, a top level that is neither an array nor an object, an object without an `items` array, any other top-level member (`$schema` and `epss_threshold` included: set the threshold with the flag), an empty list, an item that is not an object, a member name the item shape does not have (compared exactly, so `Purl` is refused), a member repeated in one item, and a member that is not a string. A member given as `null` is treated as absent. Whether an item is a valid component is the server's to decide: it answers an unreadable item with status `invalid`.
 
-`--epss-threshold X` sets the EPSS score, above 0 and at most 1, at or above which an affected advisory not in CISA KEV has priority `epss_high`; it is sent with every batch. `--fail-on kev_ransomware|kev|epss_high` exits 11 when an answered item's `priority` is that tier or higher. Either flag given with an empty value, as `--fail-on "$TIER"` with `TIER` unset expands, exits 2; so does an empty `--url`. Input that is not valid UTF-8 exits 2 with the offset of its first invalid byte, for both input forms.
+`--epss-threshold X` sets the EPSS score, above 0 and at most 1, at or above which an affected advisory not in CISA KEV has priority `epss_high`; it is sent with every batch. `--fail-on kev_ransomware|kev|epss_high` exits 11 when an answered item's `priority` is that tier or higher. Only an `affected` item has a priority, so undecided items (status `invalid`, `cannot_evaluate` or `unresolved`) do not fail the gate, although nothing cleared them: with `--fail-on`, one note on stderr counts them by status, and `results[].status` on stdout says which they are. Either flag given with an empty value, as `--fail-on "$TIER"` with `TIER` unset expands, exits 2; so does an empty `--url`. Input that is not valid UTF-8 exits 2 with the offset of its first invalid byte, for both input forms.
 
 The output is the endpoint's response shape, merged over the batches, with every item's `index` its position in the input (for purls, among the purl lines; an item never sent keeps its position), plus:
 
@@ -186,6 +186,9 @@ printf 'pkg:npm/lodash@4.17.20\npkg:pypi/django@3.2.0\n' |
 # The pipeline step fails with check's own exit code.
 cvert check --fail-on kev inventory.txt > check.json
 
+# The gate passes over items the check did not decide. Fail on those too.
+jq -e '[.results[] | select(.status == "invalid" or .status == "cannot_evaluate" or .status == "unresolved")] == []' check.json
+
 # JSON input with the caller's own IDs, and a stricter EPSS tier.
 echo '{"items":[{"id":"web","ecosystem":"npm","name":"express","version":"4.17.0"}]}' |
   cvert check --input json --epss-threshold 0.5
@@ -198,7 +201,7 @@ cvert check inventory.txt | jq -c '.unanswered[] | {index, cause}'
 
 | Code | Meaning |
 |---:|---|
-| 0 | Success, including a search that found nothing. `check` exits 0 whatever its items' statuses, unless `--fail-on` is given. |
+| 0 | Success, including a search that found nothing. `check` exits 0 whatever its items' statuses, unless `--fail-on` is given. With `--fail-on`, 0 means that no answered item reached the tier, not that every item was decided: undecided items (`invalid`, `cannot_evaluate`, `unresolved`) are counted in a note on stderr and do not change the code. |
 | 1 | Unexpected failure: a network error, an answer the client cannot decode or that is over its size limit (for `events list`, with advice by the request's limit), a redirect, or output withheld because it held a key setting's value; for `check`, an answer the client refused (the merged output is still printed), or `--fail-on` unable to decide an item (its priority is a value the client does not know, or it is affected with no priority, or its status is a value the client does not know and it has no priority). |
 | 2 | Usage, configuration or input error. Nothing was sent. |
 | 3 | Not found: `cves get`, `cves sources` or `cves fix-status` got 404. |

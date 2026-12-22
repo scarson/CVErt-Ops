@@ -43,6 +43,8 @@ const deliveries = ref<DeliveryEntry[]>([])
 const loading = ref(true)
 const loadingMore = ref(false)
 const error = ref('')
+// A failed next page, reported below the rows already loaded.
+const loadMoreError = ref('')
 const nextCursor = ref<string | undefined>()
 const statusFilter = ref<DeliveryStatus | 'all'>('failed')
 const retrying = ref<string | null>(null)
@@ -70,6 +72,11 @@ async function fetchDeliveries(cursor?: string) {
   loadingMore.value = !!cursor
   if (!cursor) nextCursor.value = undefined
   error.value = ''
+  loadMoreError.value = ''
+  const failed = () => {
+    if (cursor) loadMoreError.value = 'Failed to load more deliveries.'
+    else error.value = 'Failed to load deliveries.'
+  }
 
   try {
     const status = statusFilter.value === 'all' ? undefined : statusFilter.value
@@ -78,7 +85,7 @@ async function fetchDeliveries(cursor?: string) {
     })
     if (id !== fetchId) return
     if (fetchError) {
-      error.value = 'Failed to load deliveries.'
+      failed()
       return
     }
 
@@ -89,7 +96,7 @@ async function fetchDeliveries(cursor?: string) {
     }
     nextCursor.value = data.next_cursor
   } catch {
-    if (id === fetchId) error.value = 'Failed to load deliveries.'
+    if (id === fetchId) failed()
   } finally {
     if (id === fetchId) {
       loading.value = false
@@ -252,6 +259,10 @@ onMounted(fetchDeliveries)
           </TableRow>
         </TableBody>
       </Table>
+
+      <p v-if="loadMoreError" class="pt-4 text-center text-sm text-destructive" role="alert">
+        {{ loadMoreError }}
+      </p>
 
       <div v-if="nextCursor && !loading" class="flex justify-center pt-4">
         <Button variant="outline" :disabled="loadingMore" @click="fetchDeliveries(nextCursor)">

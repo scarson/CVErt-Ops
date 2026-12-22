@@ -157,6 +157,27 @@ describe('AdminAuditLogView', () => {
     expect(wrapper.text()).not.toContain('Load More')
   })
 
+  it('keeps the loaded entries when the next page fails, and can ask for it again', async () => {
+    let fails = true
+    respondTo(LIST, ({ url }) => {
+      if (!url.searchParams.get('cursor')) {
+        return json({ items: [makeEntry({ entity_id: 'first' })], next_cursor: 'c1' })
+      }
+      return fails ? problemResponse(500) : json({ items: [makeEntry({ id: 'a-2', entity_id: 'second' })] })
+    })
+    const wrapper = await mountView()
+    await click(wrapper, 'Load More')
+    expect(wrapper.text()).toContain('first')
+    expect(wrapper.get('[role="alert"]').text()).toBe('Failed to load more audit log entries.')
+
+    fails = false
+    await click(wrapper, 'Load More')
+    expect(lastQuery()).toEqual({ limit: '50', cursor: 'c1' })
+    expect(wrapper.text()).toContain('first')
+    expect(wrapper.text()).toContain('second')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+  })
+
   it('says so when nothing matches', async () => {
     respondTo(LIST, () => json({ items: [] }))
     const wrapper = await mountView()

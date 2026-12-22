@@ -213,6 +213,27 @@ describe('AdminDeliveriesView', () => {
     expect(view.text()).not.toContain('Load More')
   })
 
+  it('keeps the loaded rows when the next page fails, and can ask for it again', async () => {
+    let fails = true
+    respondTo(LIST, ({ url }) => {
+      if (!url.searchParams.get('cursor')) {
+        return json({ items: [makeDelivery({ last_error: 'first page' })], next_cursor: 'c1' })
+      }
+      return fails ? problemResponse(500) : json({ items: [makeDelivery({ id: 'd-2', last_error: 'second page' })] })
+    })
+    const view = await mountView()
+    await loadMore(view)
+    expect(view.text()).toContain('first page')
+    expect(view.get('[role="alert"]').text()).toBe('Failed to load more deliveries.')
+
+    fails = false
+    await loadMore(view)
+    expect(requestsTo(LIST).at(-1)?.searchParams.get('cursor')).toBe('c1')
+    expect(view.text()).toContain('first page')
+    expect(view.text()).toContain('second page')
+    expect(view.find('[role="alert"]').exists()).toBe(false)
+  })
+
   it('retries one failed delivery and reloads the list', async () => {
     respondTo(LIST, () => json({ items: [makeDelivery(), makeDelivery({ id: 'd-2', status: 'succeeded' })] }))
     respondTo('POST /admin/deliveries/d-1/retry', () => json({ status: 'retried', delivery_id: 'd-1', rows_affected: 1 }))

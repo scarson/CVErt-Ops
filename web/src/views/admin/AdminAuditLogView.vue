@@ -33,6 +33,8 @@ const entries = ref<AuditEntry[]>([])
 const loading = ref(true)
 const loadingMore = ref(false)
 const error = ref('')
+// A failed next page, reported below the rows already loaded.
+const loadMoreError = ref('')
 const nextCursor = ref<string | undefined>()
 const entityTypeFilter = ref('')
 const actionFilter = ref('')
@@ -49,6 +51,11 @@ async function fetchAuditLog(cursor?: string) {
   loadingMore.value = !!cursor
   if (!cursor) nextCursor.value = undefined
   error.value = ''
+  loadMoreError.value = ''
+  const failed = () => {
+    if (cursor) loadMoreError.value = 'Failed to load more audit log entries.'
+    else error.value = 'Failed to load audit log.'
+  }
 
   try {
     const { data, error: fetchError } = await client.GET('/admin/audit-log', {
@@ -56,7 +63,7 @@ async function fetchAuditLog(cursor?: string) {
     })
     if (id !== fetchId) return
     if (fetchError) {
-      error.value = 'Failed to load audit log.'
+      failed()
       return
     }
 
@@ -67,7 +74,7 @@ async function fetchAuditLog(cursor?: string) {
     }
     nextCursor.value = data.next_cursor
   } catch {
-    if (id === fetchId) error.value = 'Failed to load audit log.'
+    if (id === fetchId) failed()
   } finally {
     if (id === fetchId) {
       loading.value = false
@@ -182,6 +189,10 @@ onMounted(fetchAuditLog)
           </TableRow>
         </TableBody>
       </Table>
+
+      <p v-if="loadMoreError" class="pt-4 text-center text-sm text-destructive" role="alert">
+        {{ loadMoreError }}
+      </p>
 
       <div v-if="nextCursor && !loading" class="flex justify-center pt-4">
         <Button variant="outline" :disabled="loadingMore" @click="fetchAuditLog(nextCursor)">

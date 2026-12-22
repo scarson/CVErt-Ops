@@ -340,6 +340,91 @@ func TestFanOutAlertEvent_SuspendedOrgKeepsPayload(t *testing.T) {
 	assertOwed(t, s, ev, nil, "event after the fan-out after unsuspend")
 }
 
+// TestFanOutAlertEvent_SuspendWaitsForClaim starts a claim that waits on the event row,
+// held by a transaction of the test, and then suspends the org. The suspend waits for the
+// claim's transaction, so no suspension can commit while the claim waits: the claim, which
+// read the org as active, commits its delivery first, and the suspend after it.
+func TestFanOutAlertEvent_SuspendWaitsForClaim(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for i, onlyIfOpen := range []bool{false, true} {
+		t.Run(fmt.Sprintf("onlyIfOpen=%v", onlyIfOpen), func(t *testing.T) {
+			t.Parallel()
+			s := testutil.NewTestDB(t)
+			f := newFanoutFixture(t, ctx, s, "FanOutSuspendWaits", 1)
+			cveID := fmt.Sprintf("CVE-2024-7301%d", i+2)
+			p := fanoutPayloadFor(t, cveID, 0.32)
+			ev := f.fire(t, ctx, s, cveID, "h", p)
+
+			holder := mustBegin(t, s.DB())
+			mustExec(t, holder, `SELECT id FROM alert_events WHERE id = $1 FOR UPDATE`, ev)
+			release := func() { _ = holder.Rollback() }
+			claimRes, claimDone := f.startFanOut(t, ctx, s, release, ev, onlyIfOpen)
+			s.WaitForLockWait(t, ctx, "ClaimAlertEventPayload", claimDone)
+			suspendRes, suspendDone := startHeldCall(t, ctx, release, func(ctx context.Context) (*store.AdminOrgRow, error) {
+				suspend := true
+				return s.AdminPatchOrg(ctx, f.orgID, store.AdminPatchOrgParams{Suspend: &suspend})
+			})
+			s.WaitForLockWait(t, ctx, "UPDATE organizations SET suspended_at", suspendDone)
+			mustCommit(t, holder)
+
+			claim, suspend := <-claimRes, <-suspendRes
+			if claim.err != nil || !claim.val {
+				t.Fatalf("claim = %v, err %v; want true", claim.val, claim.err)
+			}
+			if suspend.err != nil {
+				t.Fatalf("AdminPatchOrg (suspend): %v", suspend.err)
+			}
+			if !orgIsSuspended(t, s, f.orgID) {
+				t.Error("org is not suspended after the suspend returned")
+			}
+			assertAlertBatch(t, s, f.ruleID, f.channels[0], []json.RawMessage{p}, "claim that finished before the suspend")
+			assertOwed(t, s, ev, nil, "event after the claim")
+		})
+	}
+}
+
+// TestFanOutAlertEvent_ClaimWaitsForSuspension starts a claim while a transaction that
+// suspended the org is not yet committed. The claim waits for it and reads its result:
+// committed, the claim writes nothing and leaves the payload owed; rolled back, the claim
+// writes the delivery.
+func TestFanOutAlertEvent_ClaimWaitsForSuspension(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for i, commit := range []bool{true, false} {
+		t.Run(fmt.Sprintf("suspension committed=%v", commit), func(t *testing.T) {
+			t.Parallel()
+			s := testutil.NewTestDB(t)
+			f := newFanoutFixture(t, ctx, s, "FanOutWaitsSuspension", 1)
+			cveID := fmt.Sprintf("CVE-2024-7301%d", i+4)
+			p := fanoutPayloadFor(t, cveID, 0.32)
+			ev := f.fire(t, ctx, s, cveID, "h", p)
+
+			suspension := mustBegin(t, s.DB())
+			mustExec(t, suspension, `UPDATE organizations SET suspended_at = now() WHERE id = $1`, f.orgID)
+			claimRes, claimDone := f.startFanOut(t, ctx, s, func() { _ = suspension.Rollback() }, ev, false)
+			s.WaitForLockWait(t, ctx, "GetOrgSuspendedForShare", claimDone)
+			if commit {
+				mustCommit(t, suspension)
+			} else if err := suspension.Rollback(); err != nil {
+				t.Fatalf("roll back the suspension: %v", err)
+			}
+
+			claim := <-claimRes
+			if claim.err != nil || claim.val == commit {
+				t.Fatalf("claim = %v, err %v; want %v", claim.val, claim.err, !commit)
+			}
+			if commit {
+				assertNoDeliveries(t, s, f.ruleID, "claim after the suspension committed")
+				assertOwed(t, s, ev, p, "event after the claim")
+				return
+			}
+			assertAlertBatch(t, s, f.ruleID, f.channels[0], []json.RawMessage{p}, "claim after the suspension rolled back")
+			assertOwed(t, s, ev, nil, "event after the claim")
+		})
+	}
+}
+
 // TestFanOutAlertEvent_InactiveRuleRetires fans out events of rules that are draft,
 // disabled or deleted: each call claims the payload and writes nothing, so the obligation
 // is retired. An activating rule and a rule in error still deliver.
@@ -808,6 +893,47 @@ func TestFanOutAlertEvent_ClaimAndReopen(t *testing.T) {
 		}
 		assertAlertBatch(t, s, f.ruleID, f.channels[0], []json.RawMessage{pOther}, "fan-out of the other event")
 	})
+}
+
+// TestFanOutAlertEvent_DelayedFanoutAfterReopen runs the evaluator's fan-out for a fire
+// after its event resolved and reopened with a second fire, whose payload replaced the
+// first's. The call names the event, not the fire, so it sends the second fire's payload:
+// once, with its own content, whether the event is still open or resolved again. The
+// second fire's own fan-out and recovery then find nothing.
+func TestFanOutAlertEvent_DelayedFanoutAfterReopen(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for i, resolvedAgain := range []bool{false, true} {
+		t.Run(fmt.Sprintf("resolved again=%v", resolvedAgain), func(t *testing.T) {
+			t.Parallel()
+			s := testutil.NewTestDB(t)
+			f := newFanoutFixture(t, ctx, s, "FanOutDelayed", 1)
+			cveID := fmt.Sprintf("CVE-2024-7308%d", i+5)
+			first, second := fanoutPayloadFor(t, cveID, 0.48), fanoutPayloadFor(t, cveID, 0.49)
+			ev := f.fire(t, ctx, s, cveID, "h", first)
+			f.resolve(t, ctx, s, cveID)
+			reopened, suppressed, err := s.AppStore.RecordAlertEvent(ctx, f.orgID, f.ruleID, cveID, "h", second)
+			if err != nil || reopened != ev || suppressed {
+				t.Fatalf("reopen = %s, suppressed %v, err %v; want event %s with delivery enabled", reopened, suppressed, err, ev)
+			}
+			if resolvedAgain {
+				f.resolve(t, ctx, s, cveID)
+			}
+
+			if !f.fanOut(t, ctx, s, ev, false) {
+				t.Fatal("the first fire's delayed fan-out returned false, want true")
+			}
+			assertAlertBatch(t, s, f.ruleID, f.channels[0], []json.RawMessage{second}, "the first fire's delayed fan-out")
+			assertFanoutPayload(t, s, ev, nil, "event after the delayed fan-out")
+
+			for _, onlyIfOpen := range []bool{false, true} {
+				if f.fanOut(t, ctx, s, ev, onlyIfOpen) {
+					t.Errorf("fan-out with onlyIfOpen=%v after the delayed one returned true, want false", onlyIfOpen)
+				}
+			}
+			assertAlertBatch(t, s, f.ruleID, f.channels[0], []json.RawMessage{second}, "after the later fan-outs")
+		})
+	}
 }
 
 // TestFanOutAlertEvent_LeftoverSupersededBeforeDelayedFanout resolves an event at hash A,

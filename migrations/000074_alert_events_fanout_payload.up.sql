@@ -8,10 +8,10 @@
 -- reopening fire's payload. Its meaning depends on the event's state:
 --
 --     event      fanout_payload   meaning
---     open       not null         owed: the fire's own fan-out and recovery can claim it
---     resolved   not null         left over: only a fan-out already called for that fire
---                                 can claim it. Recovery does not, and retention deletes
---                                 it with the event.
+--     open       not null         owed: the evaluator's fan-out and recovery can claim it
+--     resolved   not null         left over: only a fan-out the evaluator already called
+--                                 for a fire of the event can claim it. Recovery does
+--                                 not, and retention deletes it with the event.
 --     either     null             nothing to claim
 --
 -- A suppressed fire stores no payload, which the check constraint enforces.

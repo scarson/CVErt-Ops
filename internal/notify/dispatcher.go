@@ -55,10 +55,13 @@ func NewDispatcher(st *store.Store, debounceSeconds int) *Dispatcher {
 // in one transaction (store.FanOutAlertEvent). It writes nothing when the payload was
 // already claimed or retired, or the org is suspended, which leaves the payload for
 // after unsuspend. A deleted, draft or disabled rule, or one with no bound channel,
-// has no recipient: the claim retires the payload with no delivery. It does not require the event to be open, so a resolve committed
-// between the fire and this call does not stop the fire's alert. If any channel's write
-// fails, no channel gets a delivery, the payload stays on the event for recovery, and
-// Fanout returns the error.
+// has no recipient: the claim retires the payload with no delivery. It does not require
+// the event to be open, so a resolve committed between the fire and this call does not
+// stop the fire's alert. The call names the event, not the fire: if the event resolved
+// and fired again before it, it enqueues the later fire's payload, which replaced this
+// one's, and the later fire's own call finds nothing. If any channel's write fails, no
+// channel gets a delivery, the payload stays on the event for recovery, and Fanout
+// returns the error.
 func (d *Dispatcher) Fanout(ctx context.Context, orgID, eventID uuid.UUID) error {
 	_, err := d.st.FanOutAlertEvent(ctx, orgID, eventID, false, d.debounceSeconds)
 	return err

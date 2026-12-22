@@ -83,8 +83,13 @@ func (s *Store) upsertOpenBatch(ctx context.Context, query string, orgID, ruleID
 // The claim takes the payload only if it is not null, the org is not suspended, and,
 // with onlyIfOpen (recovery), the event is open. Otherwise the call writes nothing and
 // returns false: the fan-out was committed or retired by another call, or the org is
-// suspended and the payload stays for after unsuspend. A suspension committed after the
-// claim does not undo it; the delivery worker holds the deliveries until unsuspend.
+// suspended and the payload stays for after unsuspend.
+//
+// The suspension is read with a share lock on the org row, as in RecordAlertEvent, so it
+// cannot change before this transaction ends: a suspend waits for the call, however long
+// the claim waits for the event row, and the call waits for an uncommitted suspend and
+// reads its result. A suspension committed after the call does not undo it; the delivery
+// worker holds the deliveries until unsuspend.
 //
 // The recipients are the rule's bound, not-deleted channels of the rule's org, read in
 // one statement with the rule's state. A deleted rule, a draft or disabled rule, or a
@@ -92,15 +97,24 @@ func (s *Store) upsertOpenBatch(ctx context.Context, query string, orgID, ruleID
 // If any delivery write fails, the transaction rolls back, no channel gets a delivery,
 // and the payload stays on the event for recovery.
 //
-// Locks: the claim locks the event row, then the deliveries take the channels' open batch
-// rows in channel-ID order, so two fan-outs on one rule take them in the same order.
-// Event writers take the org's feed lock and then event rows, and never take batch rows.
-// The delivery worker takes batch rows with SKIP LOCKED and never takes event rows. No
+// Locks: the org row (shared), then the event row, then the channels' open batch rows in
+// channel-ID order, so two fan-outs on one rule take them in the same order. Event
+// writers take the org's feed lock, the org row (shared) and then event rows, and never
+// take batch rows. A suspend or unsuspend takes only the org row. The delivery worker
+// takes batch rows with SKIP LOCKED and never takes event rows. Every path that takes two
+// of these locks takes them in the order feed lock, org row, event row, batch rows, so no
 // wait cycle is possible.
 // Worker path: uses bypass_rls since this is called from the dispatcher.
 func (s *Store) FanOutAlertEvent(ctx context.Context, orgID, eventID uuid.UUID, onlyIfOpen bool, debounceSeconds int) (claimed bool, err error) {
 	err = s.withBypassRawTx(ctx, func(tx *sql.Tx) error {
 		q := generated.New(tx)
+		suspended, err := q.GetOrgSuspendedForShare(ctx, orgID)
+		if err != nil {
+			return fmt.Errorf("check org suspended: %w", err)
+		}
+		if suspended {
+			return nil
+		}
 		row, err := q.ClaimAlertEventPayload(ctx, generated.ClaimAlertEventPayloadParams{
 			ID:         eventID,
 			OrgID:      orgID,

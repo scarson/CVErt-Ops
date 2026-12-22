@@ -392,7 +392,8 @@ func parseCVE5(r io.Reader) (*feed.CanonicalPatch, error) {
 		})
 	}
 
-	// CPEs from affected[].cpes (deduplicated by normalized form).
+	// CPEs from affected[].cpes (deduplicated by normalized form). The record format
+	// allows CPE 2.2 URIs beside 2.3 formatted strings.
 	var affectedCPEs []cve5AffectedCPEs
 	if len(cna.Affected) > 0 {
 		if err := json.Unmarshal(cna.Affected, &affectedCPEs); err != nil {
@@ -402,15 +403,16 @@ func parseCVE5(r io.Reader) (*feed.CanonicalPatch, error) {
 	cpeSeen := make(map[string]struct{})
 	for _, aff := range affectedCPEs {
 		for _, cpeStr := range aff.CPEs {
-			normalized := strings.ToLower(strings.Clone(feed.StripNullBytes(cpeStr)))
-			if _, ok := cpeSeen[normalized]; ok {
+			cpe, ok := feed.NewAffectedCPE(cpeStr)
+			if !ok {
+				slog.Warn("skipping malformed CNA CPE", "feed", SourceName, "cve_id", meta.CVEID, "cpe", cpeStr)
 				continue
 			}
-			cpeSeen[normalized] = struct{}{}
-			patch.AffectedCPEs = append(patch.AffectedCPEs, feed.AffectedCPE{
-				CPE:           strings.Clone(feed.StripNullBytes(cpeStr)),
-				CPENormalized: normalized,
-			})
+			if _, ok := cpeSeen[cpe.CPENormalized]; ok {
+				continue
+			}
+			cpeSeen[cpe.CPENormalized] = struct{}{}
+			patch.AffectedCPEs = append(patch.AffectedCPEs, cpe)
 		}
 	}
 

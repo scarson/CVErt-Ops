@@ -60,8 +60,8 @@ watch(() => route.path, () => {
 
       <OrgSuspendedBanner />
 
-      <!-- Main content -->
-      <main id="main-content" class="flex-1 overflow-y-auto p-4 md:p-6">
+      <!-- Main content. Positioned, so that visually hidden text in it scrolls with it and does not lengthen the page. -->
+      <main id="main-content" class="relative flex-1 overflow-y-auto p-4 md:p-6">
         <slot />
       </main>
 

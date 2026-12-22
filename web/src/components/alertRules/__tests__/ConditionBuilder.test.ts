@@ -13,7 +13,7 @@ vi.mock('@/lib/api/client', () => ({ default: {} }))
 let wrapper: VueWrapper
 let draft: { value: QueryDraft }
 
-function mountBuilder(initial: QueryDraft) {
+function mountBuilder(initial: QueryDraft, stubs: Record<string, boolean> = {}) {
   const state = ref(initial)
   draft = state
   const Host = defineComponent(() => () =>
@@ -23,7 +23,7 @@ function mountBuilder(initial: QueryDraft) {
       messages: new Map(),
     }),
   )
-  wrapper = mount(Host, { attachTo: document.body })
+  wrapper = mount(Host, { attachTo: document.body, global: { stubs } })
 }
 
 function mountQuery(...conditions: [string, string, unknown][]) {
@@ -330,7 +330,8 @@ describe('ConditionBuilder', () => {
 
     it('stops at the limit of the language', async () => {
       const full = Array.from({ length: MAX_CONDITIONS - 1 }, () => emptyCondition())
-      mountBuilder({ logic: 'and', conditions: full })
+      // The rows are left out: this many take seconds to render on a busy machine.
+      mountBuilder({ logic: 'and', conditions: full }, { ConditionRow: true })
       const add = wrapper.get('[data-testid="add-condition"]')
       expect(add.attributes('disabled')).toBeUndefined()
       await add.trigger('click')

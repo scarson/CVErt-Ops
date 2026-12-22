@@ -222,7 +222,7 @@ describe('ReportListView', () => {
       })
     })
 
-    // Watchlists and summaries are stored by the API and do nothing to the digest.
+    // The form has no watchlist picker, and the API stores ai_summary without using it.
     it('offers neither watchlists nor an AI summary', async () => {
       await open()
       await openForm()

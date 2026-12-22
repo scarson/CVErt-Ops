@@ -15,6 +15,13 @@ export const savedSearchesArea: OrgArea = {
       props: (route) => ({ visibility: route.query.visibility }),
       meta: { ...meta, title: 'Saved Searches' },
     },
+    {
+      path: '/saved-searches/:id',
+      name: 'saved-search-detail',
+      component: () => import('@/views/savedSearches/SavedSearchDetailView.vue'),
+      props: true,
+      meta: { ...meta, title: 'Saved Search' },
+    },
   ],
   main: [{ label: 'Saved Searches', to: '/saved-searches', icon: Bookmark }],
   settings: [],

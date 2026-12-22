@@ -3,7 +3,7 @@
 
 import { problemDetail, problemMessage } from '@/lib/api/problems'
 import type { components } from '@/lib/api/schema'
-import { describeCondition } from '@/lib/alertRules/describe'
+import { describeConditions } from '@/lib/alertRules/describe'
 import { parseQueryText, type RuleQuery } from '@/lib/alertRules/draft'
 import { hasRole } from '@/lib/roles'
 
@@ -45,5 +45,5 @@ export function queryInWords(stored: unknown): { logic: RuleQuery['logic']; cond
   const json = JSON.stringify(stored)
   const read = parseQueryText(json)
   if (!read.ok) return { logic: 'and', conditions: [json] }
-  return { logic: read.query.logic, conditions: read.query.conditions.map(describeCondition) }
+  return { logic: read.query.logic, conditions: describeConditions(read.query.conditions) }
 }

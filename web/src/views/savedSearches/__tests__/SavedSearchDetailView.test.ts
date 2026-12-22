@@ -2,13 +2,13 @@
 // ABOUTME: A search that cannot be run must stay on screen, and nothing is run that the caller cannot see.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
-import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
-import { createPinia, setActivePinia } from 'pinia'
+import { flushPromises, type VueWrapper } from '@vue/test-utils'
+import type { Router } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { PROBLEM_ORG_SUSPENDED, PROBLEM_RATE_LIMITED } from '@/lib/api/problems'
-import { makeCVEItem, makeOrg, makeSavedSearch, makeUser, ok, problem } from '@/__tests__/fixtures'
+import { makeCVEItem, makeSavedSearch, ok, problem } from '@/__tests__/fixtures'
 import { bodyText, cleanupPortals, clickTestId, findTestId, loseFocus } from '@/__tests__/dom'
+import { mountAt, signIn } from '@/__tests__/page'
 
 const api = vi.hoisted(() => {
   const method = () => vi.fn<(...args: any[]) => any>()
@@ -19,7 +19,6 @@ vi.mock('@/lib/api/client', () => ({ default: api }))
 // Imported here so that loading it does not count against the first test's time.
 import '@/views/savedSearches/SavedSearchDetailView.vue'
 import '@/views/savedSearches/SavedSearchListView.vue'
-import { routes } from '@/router'
 
 const LIST = '/orgs/{org_id}/saved-searches'
 const SEARCH = `${LIST}/{id}`
@@ -29,13 +28,8 @@ let wrapper: VueWrapper
 let router: Router
 
 async function openPage(role = 'member') {
-  const auth = useAuthStore()
-  auth.user = makeUser({ orgs: [makeOrg({ role }), makeOrg({ org_id: 'org-2', name: 'Other', role })] })
-  auth.setActiveOrg('org-1')
-  router = createRouter({ history: createMemoryHistory(), routes })
-  await router.push('/saved-searches/search-001')
-  wrapper = mount(RouterView, { attachTo: document.body, global: { plugins: [router] } })
-  await flushPromises()
+  signIn(role)
+  ;({ wrapper, router } = await mountAt('/saved-searches/search-001'))
 }
 
 const setSearch = (overrides: Parameters<typeof makeSavedSearch>[0]) =>
@@ -56,8 +50,6 @@ async function press(testid: string) {
 
 describe('SavedSearchDetailView', () => {
   beforeEach(() => {
-    setActivePinia(createPinia())
-    localStorage.clear()
     for (const method of Object.values(api)) method.mockReset()
     answers = { [LIST]: ok({ items: [] }), [SEARCH]: ok(makeSavedSearch()) }
     api.GET.mockImplementation((p) => Promise.resolve(answers[p]))

@@ -2,13 +2,13 @@
 // ABOUTME: Asserts the exact bodies sent, and that no failure loses anything that was typed.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
-import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
-import { createPinia, setActivePinia } from 'pinia'
+import { flushPromises, type VueWrapper } from '@vue/test-utils'
+import type { Router } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { PROBLEM_ORG_SUSPENDED, PROBLEM_RATE_LIMITED } from '@/lib/api/problems'
-import { makeOrg, makeSavedSearch, makeUser, ok, problem } from '@/__tests__/fixtures'
+import { makeSavedSearch, ok, problem } from '@/__tests__/fixtures'
 import { loseFocus } from '@/__tests__/dom'
+import { mountAt, signIn } from '@/__tests__/page'
 
 const api = vi.hoisted(() => {
   const method = () => vi.fn<(...args: any[]) => any>()
@@ -20,7 +20,6 @@ vi.mock('@/lib/api/client', () => ({ default: api }))
 import '@/views/savedSearches/SavedSearchEditView.vue'
 import '@/views/savedSearches/SavedSearchDetailView.vue'
 import '@/views/savedSearches/SavedSearchListView.vue'
-import { routes } from '@/router'
 
 const LIST = '/orgs/{org_id}/saved-searches'
 const SEARCH = `${LIST}/{id}`
@@ -35,15 +34,8 @@ let wrapper: VueWrapper
 let router: Router
 
 async function openPage(path: string, role = 'member', suspended = false) {
-  const auth = useAuthStore()
-  auth.user = makeUser({
-    orgs: [makeOrg({ role, suspended }), makeOrg({ org_id: 'org-2', name: 'Other', role })],
-  })
-  auth.setActiveOrg('org-1')
-  router = createRouter({ history: createMemoryHistory(), routes })
-  await router.push(path)
-  wrapper = mount(RouterView, { attachTo: document.body, global: { plugins: [router] } })
-  await flushPromises()
+  signIn(role, { suspended })
+  ;({ wrapper, router } = await mountAt(path))
 }
 const NEW = '/saved-searches/new'
 const EDIT = '/saved-searches/search-001/edit'
@@ -74,8 +66,6 @@ const verdict = (errors: { index: number; message: string }[] = []) =>
 
 describe('SavedSearchEditView', () => {
   beforeEach(() => {
-    setActivePinia(createPinia())
-    localStorage.clear()
     for (const method of Object.values(api)) method.mockReset()
     answers = { [LIST]: ok({ items: [] }), [SEARCH]: ok(makeSavedSearch()) }
     posts = { [VALIDATE]: verdict(), [`${SEARCH}/execute`]: ok({ items: [] }) }
@@ -204,12 +194,12 @@ describe('SavedSearchEditView', () => {
       await submit()
       expect(saves()).toEqual([])
       expect(get('search-name').attributes('aria-invalid')).toBe('true')
-      expect(get('name-error').text()).toBe('Enter a name.')
+      expect(get('search-name-error').text()).toBe('Enter a name.')
       expect(wrapper.text()).toContain('Choose a value.')
       expect(document.activeElement).toBe(get('search-name').element)
 
       await get('search-name').setValue('My search')
-      expect(has('name-error')).toBe(false)
+      expect(has('search-name-error')).toBe(false)
       await submit()
       expect(document.activeElement).toBe(get('condition-value').element)
       expect(saves()).toEqual([])
@@ -277,7 +267,7 @@ describe('SavedSearchEditView', () => {
         await fill()
         posts[LIST] = answer()
         await submit()
-        expect(get('name-error').text()).toBe('another saved search by the same person has this name')
+        expect(get('search-name-error').text()).toBe('another saved search by the same person has this name')
         expect(has('form-error')).toBe(false)
         expect(document.activeElement).toBe(get('search-name').element)
         expectDraftKept()
@@ -427,7 +417,7 @@ describe('SavedSearchEditView', () => {
       await get('search-name').setValue('Taken')
       api.PATCH.mockResolvedValue(problem(409, undefined, 'another saved search by the same person has this name'))
       await submit()
-      expect(get('name-error').text()).toBe('another saved search by the same person has this name')
+      expect(get('search-name-error').text()).toBe('another saved search by the same person has this name')
       expect(document.activeElement).toBe(get('search-name').element)
     })
 

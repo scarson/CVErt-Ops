@@ -5,6 +5,7 @@
 import { computed, nextTick, onScopeDispose, ref, shallowRef, useId, useTemplateRef } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import QueryEditor from '@/components/alertRules/QueryEditor.vue'
+import SettingsField from '@/components/identity/SettingsField.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useFormSave } from '@/composables/useFormSave'
@@ -29,11 +30,10 @@ const CHANGED_ELSEWHERE =
 const auth = useAuthStore()
 const router = useRouter()
 
-const nameId = useId()
-const nameErrorId = useId()
 const sharedId = useId()
 const sharedHintId = useId()
 const editor = useTemplateRef('editor')
+const nameInput = useTemplateRef('nameInput')
 
 const stored = props.search && {
   id: props.search.id,
@@ -136,7 +136,7 @@ async function save() {
   // An unchanged query is not sent, so its errors do not stop a new name.
   const queryBlocked = queryChanged.value && edited.value.blocked
   if (queryBlocked) await editor.value?.focusFirstError()
-  if (nameMissing) document.getElementById(nameId)?.focus()
+  if (nameMissing) nameInput.value?.$el.focus()
   if (nameMissing || queryBlocked) return
 
   if (stored && name.value === stored.name && isShared.value === stored.isShared && !queryChanged.value) {
@@ -162,7 +162,7 @@ async function save() {
     return
   }
   await nextTick()
-  if (errors.value.name) document.getElementById(nameId)?.focus()
+  if (errors.value.name) nameInput.value?.$el.focus()
   else if (queryErrors.value.length > 0) await editor.value?.focusFirstError()
 }
 </script>
@@ -175,28 +175,16 @@ async function save() {
         everyone in the organization sees what you change.
       </p>
 
-      <div class="space-y-2">
-        <label :for="nameId" class="block text-sm font-medium">Name</label>
+      <SettingsField v-slot="attributes" label="Name" testid="search-name" :error="errors.name">
         <Input
-          :id="nameId"
+          v-bind="attributes"
+          ref="nameInput"
           v-model="name"
           maxlength="255"
           autocomplete="off"
-          data-testid="search-name"
-          :aria-invalid="!!errors.name || undefined"
-          :aria-describedby="errors.name ? nameErrorId : undefined"
           @update:model-value="errors = {}"
         />
-        <p
-          v-if="errors.name"
-          :id="nameErrorId"
-          class="text-sm break-words text-destructive"
-          role="alert"
-          data-testid="name-error"
-        >
-          {{ errors.name }}
-        </p>
-      </div>
+      </SettingsField>
 
       <div class="space-y-1 text-sm">
         <div class="flex items-center gap-2">

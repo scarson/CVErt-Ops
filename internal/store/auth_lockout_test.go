@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -129,4 +130,35 @@ func TestLoginLockout(t *testing.T) {
 		}
 		locked(t, "existing user after unknown-email calls", state(t, other), threshold, lockoutFixedTime)
 	})
+}
+
+// TestRecordLoginFailure_ConcurrentCasings requires simultaneous failures typed in
+// different casings to each count once toward the one account's lockout.
+func TestRecordLoginFailure_ConcurrentCasings(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := testutil.NewTestDB(t)
+	const stored, attempts = "Parallel.Failures@Example.com", 12
+	db.MustCreateUser(t, ctx, stored, "Parallel", "hash", 1)
+
+	casings := []string{stored, strings.ToLower(stored), strings.ToUpper(stored)}
+	errs := make(chan error, attempts)
+	for i := range attempts {
+		go func() {
+			_, err := db.RecordLoginFailure(ctx, casings[i%len(casings)], attempts)
+			errs <- err
+		}()
+	}
+	for range attempts {
+		if err := <-errs; err != nil {
+			t.Errorf("RecordLoginFailure: %v", err)
+		}
+	}
+	state, err := db.GetLoginLockoutState(ctx, stored)
+	if err != nil {
+		t.Fatalf("GetLoginLockoutState: %v", err)
+	}
+	if state.FailedCount != attempts || state.LockedAt == nil {
+		t.Errorf("state = %d failures, locked at %v; want %d and locked", state.FailedCount, state.LockedAt, attempts)
+	}
 }

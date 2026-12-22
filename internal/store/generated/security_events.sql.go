@@ -48,7 +48,7 @@ FROM security_events
 WHERE
     ($1::text IS NULL OR event_type = $1) AND
     ($2::text IS NULL OR severity = $2) AND
-    ($3::text IS NULL OR actor_email = $3) AND
+    ($3::text IS NULL OR lower(actor_email) = lower($3)) AND
     ($4::timestamptz IS NULL OR created_at >= $4) AND
     ($5::timestamptz IS NULL OR created_at <= $5) AND
     ($6::timestamptz IS NULL OR (created_at < $6 OR (created_at = $6 AND id < $7)))

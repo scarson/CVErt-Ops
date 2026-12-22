@@ -1,7 +1,7 @@
 # Three watchlist matching defects
 
 > **Date:** 2026-12-22
-> **Commits:** `5f65bbda`..`00e0bdd5` on `claude/watchlist-matching-defects`
+> **Commits:** `5f65bbda`, `34701344` and the CPE case fix on `claude/watchlist-matching-defects`
 > **Plan:** `dev/plans/2026-12-22-teams-channels-and-digests-plan.md` (PR 2)
 
 ## What was built
@@ -28,4 +28,4 @@
 ## Quality checks
 
 - **go build ./..., go vet and golangci-lint (`internal/store`, `internal/alert`, `internal/api`):** clean
-- **Tests:** the watchlist tests of `internal/store` and `internal/alert` and all of `internal/alert/dsl` pass. The tests for both defects failed before the change, for the reasons the plan gives. The full suites run in CI on the pull request.
+- **Tests:** the watchlist tests of `internal/store` and `internal/alert` and all of `internal/alert/dsl` pass. The tests for each defect failed before its change, for the expected reason. The full suites run in CI on the pull request.

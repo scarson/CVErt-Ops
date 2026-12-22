@@ -35,7 +35,7 @@
 - **`truncate` needs a width to cut at**: in a column with `items-start`, a text is as wide as it wants to be.
 - **A dialog of reka-ui always refers to a description.** One that has none needs `:aria-describedby="undefined"`, as the mobile navigation has.
 - **In jsdom a dialog is gone at once when it closes.** In a browser its form stays for a moment, so a test that a saved form holds nothing up has to mount the form alone.
-- **Pressing Back three times or more, quickly, while the question is on screen asks it a second time** after "Keep editing". Every address and the changes are kept.
+- **Pressing Back three times or more, quickly, while the question is on screen asks it a second time** after "Keep editing". The changes are kept; the address ends one entry before that of the form.
 - **lucide icons are hidden from screen readers by default** (`aria-hidden`), unless they get a label, a role or a title.
 
 ## Quality checks

@@ -1,0 +1,36 @@
+# Unsaved input and lost answers in the list forms
+
+> **Date:** 2026-12-22
+> **Commits:** on `claude/list-form-safety`
+> **Plan:** `dev/plans/2026-12-22-spa-admin-pages-design.md` (the two rows about unsaved changes and lost answers)
+
+## What was built
+
+| Feature | Files | Description |
+|---|---|---|
+| Question before input is lost | `CreateWatchlistDialog.vue`, `AddItemDialog.vue`, `WatchlistDetailView.vue`, `GroupDialog.vue`, `InviteMemberDialog.vue`, `SCIMConfigForm.vue`, `SCIMMappingDialog.vue`, `CreateOrgView.vue` | The forms use `useUnsavedChanges`. An untouched one closes without a question |
+| Lost answers | The dialogs above, `GroupMembersDialog.vue`, `SCIMSettingsView.vue`, the list views | The text says that it may have worked and what to check, and the list on the page is loaded again |
+| A failed watchlist edit keeps its input | `WatchlistDetailView.vue` | The fields stay open with what was typed, and the server's reason is shown |
+| `mayClose` | `composables/useUnsavedChanges.ts` | Asks about one form only |
+| `unconfirmed` | `composables/useFormSave.ts` | The text for a request without an answer |
+
+## Key implementation decisions
+
+- **A dialog that closes asks only about its own form.** The page behind it can hold another form with changes (SCIM settings, the watchlist's name), and that one stays.
+- **A form that creates something has changes once text was typed.** A chosen role or ecosystem alone is one click to choose again.
+- **The question goes away when the save behind it finishes and nothing is left to lose.** These dialogs stay mounted between openings, so they cannot use `release`, which ends the watch for good.
+- **The text depends on what a repeat does.** The server refuses a second watchlist, group, pending invitation or watchlist item. It makes a second organization. A repeated token rotation makes another token, which is the way to see one. Adding or removing a group member, and every PATCH, can be repeated.
+- **For a watchlist item the text says to add it again**, not to look for it: items are listed by ID, a page at a time, so it can be there and not be on screen.
+- **Group members have nothing to ask about**: choosing a member sends the request at once.
+- **Items that are loaded again replace a later page still on its way**, and an item added meanwhile loads them once more, so no row is lost or shown twice.
+
+## Gotchas discovered
+
+- **vue-router undoes each refused Back on its own.** Three quick ones leave a history event that it takes for another Back, hence the second question. Refusing the later ones at once does not help: the router then takes the first for superseded, and "Discard changes" would do nothing.
+- **The icons of icon-only buttons in the organization pages need no change**: lucide hides them by default, and the rendered pages confirm it.
+
+## Quality checks
+
+- **Frontend:** the whole Vitest suite (2454 tests), lint, type-check and build passed
+- **Chromium with an invented API:** each changed form at 1280 and 375 px, dark and light: Escape, a click outside, Cancel, a link, an org switch, keyboard focus, and requests without an answer
+- **Not run against a server**

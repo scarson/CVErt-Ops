@@ -13,7 +13,8 @@ Fixes for records that feeds serve and the application lost, or stored wrongly, 
 | NVD window paging | `internal/feed/nvd` | Pages overlap by 100 records, and the walk goes back when `totalResults` falls by more. |
 | MSRC late files | `internal/feed/msrc` | Each run reads the last 72 hours of `changes.csv` again. |
 | Offset-paged generic feeds | `internal/feed/generic` | The last page leaves an empty cursor, so the next run starts at page 1. |
-| Incomplete pages | `internal/feed`, `nvd`, `ghsa` | A body cut between records, or an NVD answer without its array or count, fails the page. |
+| Incomplete pages | `internal/feed`, `nvd`, `ghsa`, `generic` | A body cut between records, or an NVD answer without its array or count, fails the page. A generic JSON feed's page fails at any cut; a cut before the next-page cursor read as the last page. |
+| GHSA cursor | `internal/feed/ghsa` | The next run starts 15 minutes before the last response's `Date`, not before this host's time. |
 | Reference URLs | `internal/merge/resolve.go` | A query that Go cannot parse is kept as sent, so gitweb commit links stay distinct. |
 | OSV ranges | `internal/feed/osv` | A range whose events cannot be read is stored without bounds, which a check cannot evaluate. |
 | EPSS | `internal/store/queries/cves.sql` | The daily update leaves out rejected and withdrawn CVEs. |

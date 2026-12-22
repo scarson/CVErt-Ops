@@ -160,6 +160,11 @@ func (a *Adapter) fetchJSONBuffered(_ context.Context, resp *http.Response, cur 
 	if err != nil {
 		return nil, fmt.Errorf("generic %s: read body: %w", a.cfg.Name, err)
 	}
+	// gjson reads what it can of a body that ends early, so the records and the
+	// next page's cursor after the cut would be missed without an error.
+	if !gjson.ValidBytes(body) {
+		return nil, fmt.Errorf("generic %s: body is not complete, valid JSON", a.cfg.Name)
+	}
 
 	// Extract the array of records using the configured gjson root path.
 	rootResult := gjson.GetBytes(body, a.cfg.Mapping.Root)
@@ -282,6 +287,12 @@ func (a *Adapter) fetchJSONStream(_ context.Context, resp *http.Response, cur *c
 				return nil, fmt.Errorf("generic %s: stream: skip key %q: %w", a.cfg.Name, key, err)
 			}
 		}
+	}
+
+	// More reports false on a read error too, so a body that ends between two
+	// members stops the loop above as the closing brace does.
+	if err := feed.ExpectDelim(dec, '}'); err != nil {
+		return nil, fmt.Errorf("generic %s: stream: read object close: %w", a.cfg.Name, err)
 	}
 
 	if !foundRoot {

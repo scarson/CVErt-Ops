@@ -121,7 +121,7 @@ The default schedule is in `internal/ingest/scheduler.go`; each feed runs on its
 | GitHub Security Advisories (GHSA) | `internal/feed/ghsa` | JSON, REST `GET /advisories` with Link-header paging | 6 hours | Packages, ecosystems and ranges |
 | OSV.dev | `internal/feed/osv` | JSON from the public GCS bucket over HTTPS: the first run pages `all.zip`, later runs read `modified_id.csv` and fetch the changed advisories | 24 hours | Package version range data, including distribution advisories (Debian, Ubuntu, Alpine and others) |
 | Microsoft MSRC | `internal/feed/msrc` | CSAF 2.0 documents listed in `changes.csv` | 24 hours | Vendor advisories |
-| Red Hat | `internal/feed/redhat` | Red Hat Security Data API | 12 hours | Vendor advisories; the payload also lists unfixed package states, which nothing reads yet |
+| Red Hat | `internal/feed/redhat` | Red Hat Security Data API (`access.redhat.com`); changed CVEs are found in the VEX directory's `changes.csv` (`security.access.redhat.com`) | 12 hours | Vendor advisories; the payload also lists unfixed package states, which nothing reads yet |
 | EPSS | `internal/feed/epss` | gzip CSV from `epss.empiricalsecurity.com` | 24 hours | Exploit prediction score; enriches `epss_score` |
 | Generic feeds | `internal/feed/generic` | JSON mapped by a YAML file in `CVERTOPS_FEEDS_DIR`, or CSAF: one document, or a vendor's documents listed by a `changes.csv`, a ROLIE feed or an RSS file | A cron expression in the YAML, read as a repeat interval: `*/N` minutes and `0 */N` hours are recognised, anything else runs every 24 hours, and the time of day is ignored | Operator-defined sources and built-in vendor presets; check them with `cvert-ops validate-feeds` |
 
@@ -245,6 +245,14 @@ Without this migration, the database ends up with two separate rows (`GHSA-1234`
 
 **NVD adapter: 120-day date-window hard limit (required):** The NVD API 2.0 rejects date-range queries spanning more than 120 days with `403 Forbidden`. If the gap between the stored cursor timestamp and `time.Now()` exceeds 120 days (e.g., after a long shutdown), the adapter MUST chunk the time range into sequential ≤120-day windows and iterate through them with separate API requests until reaching `time.Now()`.
 
+**Red Hat adapter: find changes in `changes.csv` (required):** The Security Data API's `after` and `before` filter on `public_date`, and the API has no filter on modification time, so it cannot say which stored CVEs gained a fix or which CVEs were added late with an old public date. The adapter reads `https://security.access.redhat.com/data/csaf/v2/vex/changes.csv`, which lists each CVE's VEX file with its last modification time, and fetches each changed CVE from the API again:
+- The cursor is the last change merged, `(time, CVE ID)`, in the file's own times. A pass over the file runs in that order, in pages of 100, and continues across jobs.
+- Where the next pass starts is fixed when a walk or pass begins: 48 hours before the newest time in the file. So a change made at any time during the first walk, or during a long pass, is in the pass that follows. The overlap is that long because a VEX file can change hours before the API shows the change, and it covers rows added late with an earlier time.
+- A cursor with no position in the file starts the full walk again.
+- `changes.csv` is parsed row by row, with bounds on file size and row length. A row that is not a CVE's VEX file and a time fails the run and leaves the cursor in place.
+- About one CVE in eight in the file is not in the API, which answers 404. Those are passed over. One run passes over at most 500 in a row and then leaves the rest of the pass to the next run, so a run of them too long for one 10-minute job cannot hold the feed at one position.
+- A 404 for everything is a failure, not an absence: a pass that asked for at least 100 CVEs and got no record fails and keeps its cursor. When a pass that already has records meets 100 or more 404s in a row, it asks for CVEs on the API's own list page 1 and fails if none is held. The walk fails at a full list page with no record. An empty list page 1 fails the walk.
+
 **NVD adapter: per-page cursor persistence (required):** If a paginated NVD fetch fails mid-window (e.g., on page 5 of 10), the adapter must save the exact page offset (`startIndex`) to `feed_sync_state`, not just the date-window cursor. On the next run, it resumes from the saved page offset. Do NOT advance the date-window cursor on partial failure (which silently skips pages 5-10), and do NOT reset to page 1 of the same window on every retry (which causes permanent looping on a flaky page). The `feed_sync_state.cursor_json` must carry both the date-window position AND the intra-window page offset. It also carries `caught_up`, set once a walk reaches the present and carried forward by every later cursor, so a reader can tell that the first full walk has finished. A cleared cursor starts without it.
 
 **Idempotency**
@@ -264,7 +272,8 @@ A new instance populates itself from the feeds' normal sync: the first run of ea
 | MITRE CVE | The cvelistV5 `main.zip`, walked in resumable pages | The same archive, selecting records by `cveMetadata.dateUpdated` (every entry in the archive has the same file time) |
 | CISA KEV | The single catalog file | The same file |
 | GHSA | REST paging over every advisory | Advisories updated since the cursor |
-| MSRC, Red Hat | Paged walk of the vendor's listing | Changes since the cursor |
+| MSRC | Paged walk of the vendor's listing | Changes since the cursor |
+| Red Hat | Paged walk of the Security Data API's CVE list, about 73,000 CVEs at two requests a second | The CVEs `changes.csv` lists as changed since the cursor, with a 48-hour overlap |
 | EPSS | The current daily CSV | The next day's CSV |
 
 A bulk-file loader (`cvert-ops import-bulk`) was planned for airgapped installs and development seeding. It is a stub that logs "not yet implemented" (§17.1). Development and test databases are seeded with `testutil.SeedCorpus`, which runs 65 real CVEs from eight feeds' golden fixtures through the real merge pipeline.

@@ -86,6 +86,7 @@ func TestRedHatGoldenServer_RefusesAMalformedIDEvenWithAFixture(t *testing.T) {
 	root := t.TempDir()
 	writeFixture(t, root, "redhat", "list.json", "[]")
 	writeFixture(t, root, "redhat", "detail/CVE-2026-1.json", "{}")
+	writeFixture(t, root, "redhat", "changes.csv", "")
 	srv, err := newRedHatGoldenServer(root)
 	if err != nil {
 		t.Fatal(err)
@@ -149,6 +150,10 @@ func TestGoldenFeedServerConstructors_FailOnMissingFixtures(t *testing.T) {
 		}, "2026/msrc_cve-2026-1.json"},
 		{"redhat list missing", "redhat", func(t *testing.T, root string) { writeFixture(t, root, "redhat", "detail/CVE-2026-0001.json", "{}") }, "list.json"},
 		{"redhat detail directory missing", "redhat", func(t *testing.T, root string) { writeFixture(t, root, "redhat", "list.json", "[]") }, "detail"},
+		{"redhat changes.csv missing", "redhat", func(t *testing.T, root string) {
+			writeFixture(t, root, "redhat", "list.json", "[]")
+			writeFixture(t, root, "redhat", "detail/CVE-2026-0001.json", "{}")
+		}, "changes.csv"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -236,6 +236,7 @@ describe('SavedSearchEditView', () => {
       it.each([
         ['by a suspended organization', () => problem(403, PROBLEM_ORG_SUSPENDED, 'organization is suspended'), 'organization is suspended'],
         ['by the role', () => problem(403, undefined, 'member role required'), 'member role required'],
+        ['by a server error', () => problem(500, undefined, 'internal error'), 'Could not save the search. Please try again.'],
         ['by the request limit', () => problem(429, PROBLEM_RATE_LIMITED, 'rate limit exceeded'), 'rate limit exceeded'],
         [
           'for the query as a whole',
@@ -310,6 +311,19 @@ describe('SavedSearchEditView', () => {
       answer(problem(403, undefined, 'forbidden'))
       await flushPromises()
       expect(document.activeElement).toBe(get('save').element)
+    })
+
+    it('is saved once when Save is pressed again before the page has changed', async () => {
+      await fill()
+      created()
+      let proceed!: () => void
+      router.beforeEach(() => new Promise<void>((resolve) => (proceed = resolve)))
+      await submit()
+      expect(get('save').element.matches(':disabled')).toBe(true)
+      await submit()
+      expect(sent('POST', LIST)).toHaveLength(1)
+      proceed()
+      await vi.waitFor(() => expect(path()).toBe('/saved-searches/new-1'))
     })
 
     it('does not go to the search when the page was left during the save', async () => {

@@ -7,10 +7,11 @@ import { RouterLink, useRouter } from 'vue-router'
 import QueryEditor from '@/components/alertRules/QueryEditor.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { useFormSave } from '@/composables/useFormSave'
+import type { ApiResult } from '@/composables/useOrgResource'
 import client from '@/lib/api/client'
-import { errorsUnder, problemDetail, splitFieldErrors, type FieldError } from '@/lib/api/problems'
+import { errorsUnder, type FieldError } from '@/lib/api/problems'
 import { sameQuery, type RuleQuery } from '@/lib/alertRules/draft'
-import { rememberFocus } from '@/lib/focus'
 import { storedQuery, type SavedSearch } from '@/lib/savedSearches'
 import { useAuthStore } from '@/stores/auth'
 
@@ -50,89 +51,91 @@ const queryChanged = computed(() => {
 // An admin may stop sharing another member's search, which hides it from the admin too.
 const hidesFromCaller = computed(() => stored?.isCreator === false && !isShared.value)
 
-const nameError = ref('')
-const formError = ref('')
 const queryErrors = shallowRef<FieldError[]>([])
 
-const saving = ref(false)
+const form = useTemplateRef('form')
+const {
+  saving,
+  errors,
+  summary: formError,
+  show,
+  save: sendForm,
+} = useFormSave<'name' | 'query'>({
+  form,
+  locations: {
+    'body.name': 'name',
+    'body.query_json.conditions': 'query',
+    'body.query_json.logic': 'query',
+  },
+  fallback: FAILED,
+  // The only conflict of a saved search is its name.
+  conflict: 'name',
+})
+
+// The page changes a moment after a save, and Save must not send a second search meanwhile.
+const saved = ref(false)
+const busy = computed(() => saving.value || saved.value)
 let left = false
 onScopeDispose(() => (left = true))
 
-function send(query: RuleQuery | null) {
-  const org_id = auth.activeOrgId!
-  if (!stored) {
-    return client.POST('/orgs/{org_id}/saved-searches', {
-      params: { path: { org_id } },
-      body: { name: name.value, query_json: query, is_shared: isShared.value },
-    })
-  }
-  return client.PATCH('/orgs/{org_id}/saved-searches/{id}', {
-    params: { path: { org_id, id: stored.id } },
-    body: {
-      ...(name.value !== stored.name && { name: name.value }),
-      ...(queryChanged.value && { query_json: query }),
-      ...(isShared.value !== stored.isShared && { is_shared: isShared.value }),
-    },
+function create(org_id: string): Promise<ApiResult<SavedSearch>> {
+  return client.POST('/orgs/{org_id}/saved-searches', {
+    params: { path: { org_id } },
+    body: { name: name.value, query_json: edited.value.query, is_shared: isShared.value },
   })
 }
 
+function change(org_id: string, id: string): Promise<ApiResult<SavedSearch>> {
+  const params = { path: { org_id, id } }
+  const body = {
+    ...(name.value !== stored!.name && { name: name.value }),
+    ...(queryChanged.value && { query_json: edited.value.query }),
+    ...(isShared.value !== stored!.isShared && { is_shared: isShared.value }),
+  }
+  return client.PATCH('/orgs/{org_id}/saved-searches/{id}', { params, body })
+}
+
 async function save() {
-  if (saving.value) return
-  nameError.value = name.value.trim() === '' ? 'Enter a name.' : ''
+  if (busy.value) return
+  const nameMissing = name.value.trim() === ''
+  show(nameMissing ? { name: 'Enter a name.' } : {})
   // An unchanged query is not sent, so its errors do not stop a new name.
   const queryBlocked = queryChanged.value && edited.value.blocked
   if (queryBlocked) await editor.value?.focusFirstError()
-  if (nameError.value) document.getElementById(nameId)?.focus()
-  if (nameError.value || queryBlocked) return
+  if (nameMissing) document.getElementById(nameId)?.focus()
+  if (nameMissing || queryBlocked) return
 
   if (stored && name.value === stored.name && isShared.value === stored.isShared && !queryChanged.value) {
     void router.push(back)
     return
   }
 
-  const returnFocus = rememberFocus()
-  saving.value = true
-  formError.value = ''
   queryErrors.value = []
-  try {
-    const { data, error, response } = await send(edited.value.query)
-    if (left) return
-    if (data) {
-      void router.push(data.is_creator || data.is_shared ? `${LIST}/${data.id}` : LIST)
-      return
+  const org_id = auth.activeOrgId!
+  const data = await sendForm(async () => {
+    const result = await (stored ? change(org_id, stored.id) : create(org_id))
+    queryErrors.value = errorsUnder(result.error, 'body.query_json', ['conditions', 'logic'])
+    return result
+  })
+  if (left) return
+  if (data) {
+    saved.value = true
+    try {
+      await router.push(data.is_creator || data.is_shared ? `${LIST}/${data.id}` : LIST)
+    } finally {
+      saved.value = false
     }
-    showRefusal(error, response.status)
-  } catch {
-    if (left) return
-    formError.value = FAILED
-  }
-  saving.value = false
-  await nextTick()
-  if (nameError.value) document.getElementById(nameId)?.focus()
-  else if (queryErrors.value.length > 0) await editor.value?.focusFirstError()
-  else await returnFocus()
-}
-
-function showRefusal(error: unknown, status: number) {
-  // The only conflict of a saved search is its name.
-  if (status === 409) {
-    nameError.value = problemDetail(error, FAILED)
     return
   }
-  const { fields, rest } = splitFieldErrors(
-    error,
-    { 'body.name': 'name', 'body.query_json.conditions': 'query', 'body.query_json.logic': 'query' },
-    FAILED,
-  )
-  nameError.value = fields.name ?? ''
-  formError.value = rest.join('; ')
-  queryErrors.value = errorsUnder(error, 'body.query_json', ['conditions', 'logic'])
+  await nextTick()
+  if (errors.value.name) document.getElementById(nameId)?.focus()
+  else if (queryErrors.value.length > 0) await editor.value?.focusFirstError()
 }
 </script>
 
 <template>
-  <form novalidate class="max-w-4xl" data-testid="search-form" @submit.prevent="save">
-    <fieldset :disabled="saving" class="min-w-0 space-y-8">
+  <form ref="form" novalidate class="max-w-4xl" data-testid="search-form" @submit.prevent="save">
+    <fieldset :disabled="busy" class="min-w-0 space-y-8">
       <div class="space-y-2">
         <label :for="nameId" class="block text-sm font-medium">Name</label>
         <Input
@@ -141,18 +144,18 @@ function showRefusal(error: unknown, status: number) {
           maxlength="255"
           autocomplete="off"
           data-testid="search-name"
-          :aria-invalid="nameError !== '' || undefined"
-          :aria-describedby="nameError ? nameErrorId : undefined"
-          @update:model-value="nameError = ''"
+          :aria-invalid="!!errors.name || undefined"
+          :aria-describedby="errors.name ? nameErrorId : undefined"
+          @update:model-value="errors = {}"
         />
         <p
-          v-if="nameError"
+          v-if="errors.name"
           :id="nameErrorId"
           class="text-sm break-words text-destructive"
           role="alert"
           data-testid="name-error"
         >
-          {{ nameError }}
+          {{ errors.name }}
         </p>
       </div>
 
@@ -196,7 +199,7 @@ function showRefusal(error: unknown, status: number) {
           {{ formError }}
         </p>
         <div class="flex flex-wrap gap-2">
-          <Button type="submit" data-testid="save">{{ saving ? 'Saving...' : 'Save' }}</Button>
+          <Button type="submit" data-testid="save">{{ busy ? 'Saving...' : 'Save' }}</Button>
           <Button as-child variant="ghost">
             <RouterLink :to="back">Cancel</RouterLink>
           </Button>

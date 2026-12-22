@@ -463,6 +463,48 @@ describe('ReportDetailView', () => {
     })
   })
 
+  describe('pausing with a lost answer', () => {
+    beforeEach(() => mockPATCH.mockResolvedValue(problem(503, undefined, 'Could not reach the server. Try again.')))
+
+    // "Try again" would be beside a button that says Resume by then.
+    it('says that it is paused when the report turns out to be', async () => {
+      await open()
+      report = () => ok({ ...weekly, status: 'paused' })
+      await click('toggle-report')
+      expect(setting('Status')).toBe('Paused')
+      expect(findTestId('action-error')).toBeNull()
+      expect(findTestId('report-status')!.textContent).toBe('Report paused.')
+    })
+
+    it('names the next run when the report turns out to be resumed', async () => {
+      report = () => ok({ ...weekly, status: 'paused' })
+      await open()
+      report = () => ok(weekly)
+      await click('toggle-report')
+      expect(findTestId('report-status')!.textContent).toBe('Report resumed. Next run: Jan 20, 2025, 8:00 AM GMT+1.')
+    })
+
+    it('waits for the state of the report before the button can be used again', async () => {
+      await open()
+      let answer!: (result: unknown) => void
+      report = () => new Promise((resolve) => (answer = resolve))
+      await click('toggle-report')
+      expect((findTestId('toggle-report') as HTMLButtonElement).disabled).toBe(true)
+      answer(ok(weekly))
+      await flushPromises()
+      expect((findTestId('toggle-report') as HTMLButtonElement).disabled).toBe(false)
+      expect(findTestId('action-error')!.textContent!.trim()).toBe('Could not reach the server. Try again.')
+    })
+
+    it('says only that the report is gone when it is', async () => {
+      await open()
+      report = () => problem(404, undefined, 'not found')
+      await click('toggle-report')
+      expect(wrapper.text()).toContain('Not found')
+      expect(findTestId('action-error')).toBeNull()
+    })
+  })
+
   describe('deleting', () => {
     it.each([
       ['deleted', ok(undefined)],

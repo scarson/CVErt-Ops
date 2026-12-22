@@ -79,33 +79,36 @@ watch(
   },
 )
 
-// Shows the server's answer to a change, with the next run if it is another than the page showed.
-function showChange(changed: Report, text: string) {
+// Shows a report after a change, with the next run if it is another than before.
+function showChange(before: Report, changed: Report, text: string) {
   const nextRun = nextRunText(changed)
-  const shown = report.value && nextRunText(report.value)
-  outcome.value = changed.status === 'active' && nextRun !== shown ? `${text} Next run: ${nextRun}.` : text
+  const moved = changed.status === 'active' && nextRun !== nextRunText(before)
+  outcome.value = moved ? `${text} Next run: ${nextRun}.` : text
   actionError.value = ''
   report.value = changed
 }
 
 function onSaved(saved: Report) {
-  showChange(saved, 'Report saved.')
+  if (report.value) showChange(report.value, saved, 'Report saved.')
   editOpen.value = false
 }
 
 // Resolves to null when the report has the status, or to the error to show.
-async function setStatus({ org_id, id }: Report, active: boolean): Promise<string | null> {
+async function setStatus(before: Report, active: boolean): Promise<string | null> {
+  const { org_id, id } = before
+  const wanted = active ? 'active' : 'paused'
+  const done = active ? 'Report resumed.' : 'Report paused.'
   const fallback = `Could not ${active ? 'resume' : 'pause'} the report. Please try again.`
   let failure = fallback
   try {
     const { data, error, response } = await client.PATCH('/orgs/{org_id}/reports/{id}', {
       params: { path: { org_id, id } },
-      body: { status: active ? 'active' : 'paused' },
+      body: { status: wanted },
     })
     // Another report is on screen, or none.
     if (report.value?.id !== id) return null
     if (data) {
-      showChange(data, active ? 'Report resumed.' : 'Report paused.')
+      showChange(before, data, done)
       return null
     }
     if (response.status === 404) return 'This report no longer exists.'
@@ -114,8 +117,13 @@ async function setStatus({ org_id, id }: Report, active: boolean): Promise<strin
   } catch {
     if (report.value?.id !== id) return null
   }
-  void refresh()
-  return failure
+  // The change may have been made all the same, which the report says once it is loaded again.
+  await refresh()
+  const latest = report.value
+  if (latest?.id !== id) return null
+  if (latest.status !== wanted) return failure
+  showChange(before, latest, done)
+  return null
 }
 
 async function toggle() {

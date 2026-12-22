@@ -1478,7 +1478,7 @@ A resolution entry adds the reason the CVE stopped matching (§10.3).
 
 | Channel | Format | Notes |
 |---|---|---|
-| **Email** | HTML with plaintext fallback | Subject: `[CVErt Ops] Alert: {rule name} — N CVE(s)`. Simple HTML templates (inline CSS, no external assets). Digest emails list CVEs sorted by severity. |
+| **Email** | HTML with plaintext fallback | Subject: `[CVErt Ops] Alert: {rule name} — N CVE(s)`. Simple HTML templates (inline CSS, no external assets). Digest emails list CVEs sorted by severity. One message per delivery: a single recipient is in `To`; several are in Bcc under `To: undisclosed-recipients:;`, so none sees the others. |
 | **Generic webhook** (`format` `json`) | Raw JSON | Posts the stored payload as-is, signed (§11.3). |
 | **Slack** (webhook `format` `slack`) | Block Kit JSON, at most 20 CVEs per message (§11.3) | `internal/notify/slack.go`. A `header` block (rule or report name and count), a `section` per CVE separated by `divider` blocks, and a `context` block (`Message k of n` when chunked; a digest's last message adds how many CVEs are not shown). Each section: the CVE ID (linked to its page in the UI when `EXTERNAL_URL` is set and the ID is a CVE ID; an ID that is not a CVE ID is shown in a code span), severity as a text label with a coloured emoji (Block Kit has no per-block colour; an unrecognised severity is shown in a code span), CVSS v3 and EPSS scores, exploit and CISA KEV markers, a resolution's reason, and the description on one labelled line cut to 300 characters. Feed text is escaped for mrkdwn (`&`, `<`, `>`) and has control and format characters removed, so it cannot add mentions, links or lines; mrkdwn text objects are `verbatim`. A digest's count comes from `total_count`. |
 

@@ -300,7 +300,7 @@ func fetchRedHatGolden(projectRoot string) ([]feed.CanonicalPatch, error) {
 	}
 	defer srv.Close()
 
-	client := NewFixtureClient("https://access.redhat.com", srv.Server)
+	client := NewRedHatFixtureClient(srv.Server)
 
 	return fetchGoldenChecked(srv, func() ([]feed.CanonicalPatch, error) {
 		return fetchAllPatches(redhat.New(client), nil)

@@ -296,6 +296,18 @@ A deployment that enables the MCP endpoint offers a full-scope key three read-on
 
 Each request these tools send that the org's rate limiter admits spends one token, a smaller page or a busy retry included; a request the limiter refuses spends none.
 
+### The same tools over stdio
+
+`cvert mcp`, the command-line client's MCP server for an agent host on your own machine, offers the same tools without the endpoint, with these differences:
+
+- `MCP_ENABLED` and `MCP_WRITE_TOOLS` have no effect on it. A write tool is offered when the person who configures the host names it with `--enable-write-tool`.
+- The offered tools are fixed when the process first establishes the key's identity. The list does not follow a later change of the key's rights: a call the server no longer allows is refused, and a tool the key has gained is missing until the process restarts.
+- A process that could not reach the server at startup has no tools until a later request for the tool list, or a tool call, succeeds in asking `whoami`. That extra `whoami` spends one token.
+- Its calls send one request at a time.
+- A write whose call the host cancels, or that is running when the process ends, can take effect without an answer. List the items before writing again, as above.
+
+`docs/client.md` in the repository describes its setup, exit codes and limits.
+
 ## 7. Errors and recovery
 
 Every error the application itself answers is an RFC 9457 problem document (`application/problem+json`). Two kinds of response are not: a path the router does not know, or a method a route does not support, gets the router's plain 404 or 405. Keep the status of any unexpected response, even when its body does not decode as a problem.

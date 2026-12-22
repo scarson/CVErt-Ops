@@ -97,9 +97,11 @@ Each row is a delivery slice, built by one or more pull requests into `dev`, eac
 | Rule tools and commands | The DSL catalog decision; `list_rules`, `validate_rule`, `dry_run_rule` with look-back and unsaved rules. Landed as two pull requests: the MCP rule tools with the generated rule-language reference and the wrapper's rule checks (512, `44bfaa64`), then the `cvert rules` commands (516, `fa7682cd`) | MCP over HTTP; CLI foundation |
 | MCP write tools | `add_watchlist_item`, `remove_watchlist_item`, named per deployment. Landed in pull request 509 (`c8c8b6d0`) | MCP events and watchlist reads |
 | Real-host checks and default on | Claude Code and Codex against a running server; `MCP_ENABLED` default becomes true | MCP over HTTP |
-| stdio | `cvert mcp`. Specified in `docs/handoffs/2026-12-14-agent-access/stdio-brief.md` (pull request 520) as two pull requests: shared MCP execution in `internal/mcpserver` (521, `e77ad14b`), then the command | CLI foundation; MCP over HTTP |
+| stdio | `cvert mcp`. Specified in `docs/handoffs/2026-12-14-agent-access/stdio-brief.md` (pull request 520) as two pull requests: shared MCP execution in `internal/mcpserver` (521, `e77ad14b`), then the command, itself two pull requests: the stdio serving machinery in `internal/mcpserver` (526), then `cmd/cvert`'s `cvert mcp` on `claude/cvert-mcp-command` | CLI foundation; MCP over HTTP |
 
 Slices with no dependency between them are built in parallel in separate worktrees. `openapi.json` and `web/src/lib/api/schema.d.ts` are generated, so the second of two spec-changing pull requests to land merges `dev` and regenerates them.
+
+**Status of the stdio row, 2026-12-22.** `cvert mcp` is built on `claude/cvert-mcp-command`, on top of pull request 526, and lands after it. Not checked: a real agent host (the "Real-host checks" row covers Claude Code and Codex, for stdio too), Windows and macOS.
 
 **Status, as observed 2026-12-15T03:47Z with `origin/dev` at `51723f3f`.** Landed since the paragraph below:
 - the plan status (518, `9e871213`);

@@ -56,6 +56,13 @@ PostgreSQL 18, synthetic corpus of the design: 1,000,000 CVEs, 1,780,000 package
 - **A delivery's foreign key takes a lock on its report's row,** so an insert waits for a digest run of that report from its claim on.
 - **The generated digest query had a caller outside the store,** a merge test. `go build` does not show it; `go vet ./...` does.
 
+- **`t.Fatal` inside a `RunDueDigest` callback leaves its transaction open,** and closing the test database then waits for it until the test binary's timeout. Return an error from the callback.
+
+## Quality checks
+
+- 35 deliberate faults in the digest run, its query, the retries and the report API each make a test fail.
+- The digest's set, the rule condition and a third version written in Go gave the same CVEs over 120 random sets of lists (25,415 matches). That test was temporary.
+
 ## Not addressed
 
 - **Rules keep the slow package condition.** `watchlistExpr` can use `watchlistsPackageMatchSQL`; that needs its own measurements for one and two candidates.

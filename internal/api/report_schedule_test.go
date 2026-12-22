@@ -317,7 +317,7 @@ func TestPatchReport_OverlappingDigestRun(t *testing.T) {
 	claimed, err := db.RunDueDigest(ctx, nil, func(run *store.DigestRun) error {
 		patched = sendUntilLockWait(t, ctx, db, ts, http.MethodPatch,
 			"/api/v1/orgs/"+a.orgID+"/reports/"+created.ID, `{"name":"Renamed"}`,
-			[]*http.Cookie{{Name: "access_token", Value: a.token}}, "UpdateScheduledReport", 1)
+			[]*http.Cookie{requestCookie("access_token", a.token)}, "UpdateScheduledReport", 1)
 		return run.Advance(ctx, time.Now(), advanced, nil)
 	})
 	if err != nil || claimed == nil {

@@ -2,35 +2,32 @@
 <!-- ABOUTME: Where the clipboard is unavailable, selects the value for the user to copy. -->
 
 <script setup lang="ts">
-import { ref, useId, watch } from 'vue'
+import { computed, useId, watch } from 'vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { useCopyText } from '@/composables/useCopyText'
 
 const props = defineProps<{ label: string; value: string; testid: string }>()
 
+const OUTCOMES = { none: '', copied: 'Copied', failed: 'Press Ctrl+C to copy' }
+
 const inputId = useId()
-const outcome = ref('')
+const { copyState, copyText } = useCopyText()
+const outcome = computed(() => OUTCOMES[copyState.value])
 
 watch(
   () => props.value,
   () => {
-    outcome.value = ''
+    copyState.value = 'none'
   },
 )
 
 async function copy() {
-  // Browsers leave the clipboard undefined on plain-HTTP origins, whatever its type says.
-  const clipboard = navigator.clipboard as Clipboard | undefined
-  try {
-    if (!clipboard) throw new Error('clipboard unavailable')
-    await clipboard.writeText(props.value)
-    outcome.value = 'Copied'
-  } catch {
-    const input = document.getElementById(inputId) as HTMLInputElement | null
-    input?.focus()
-    input?.select()
-    outcome.value = 'Press Ctrl+C to copy'
-  }
+  await copyText(props.value)
+  if (copyState.value !== 'failed') return
+  const input = document.getElementById(inputId) as HTMLInputElement | null
+  input?.focus()
+  input?.select()
 }
 </script>
 

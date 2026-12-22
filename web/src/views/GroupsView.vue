@@ -3,10 +3,9 @@
 
 <script setup lang="ts">
 import { ref, computed } from 'vue'
-import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
 import { useOrgRequests } from '@/composables/useOrgRequests'
-import { hasRole } from '@/lib/roles'
+import { useOrgRole } from '@/composables/useOrgRole'
 import GroupDialog from '@/components/settings/GroupDialog.vue'
 import type { GroupEntry } from '@/components/settings/GroupDialog.vue'
 import GroupMembersDialog from '@/components/settings/GroupMembersDialog.vue'
@@ -31,7 +30,6 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Plus, Trash2, Pencil, Users, Loader2 } from 'lucide-vue-next'
 
-const auth = useAuthStore()
 
 const groups = ref<GroupEntry[]>([])
 const loading = ref(true)
@@ -47,7 +45,8 @@ const membersDialogOpen = ref(false)
 const membersTarget = ref<GroupEntry | null>(null)
 const membersDialogKey = ref(0)
 
-const isAdmin = computed(() => hasRole(auth.activeOrg?.role, 'admin'))
+const { atLeast } = useOrgRole()
+const isAdmin = computed(() => atLeast('admin'))
 
 const { shownOrgId, startAction, startLoad } = useOrgRequests({
   load: fetchGroups,

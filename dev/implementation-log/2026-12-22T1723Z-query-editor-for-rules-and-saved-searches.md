@@ -22,6 +22,8 @@
 - **The draft comes back from an unedited JSON view as it was**, unfinished conditions included. In the JSON an unfinished number or yes-or-no is `null`, which the API refuses.
 - **`useQueryValidation` names the query its messages are about**, and the editor keeps each query's condition keys in a `WeakMap`. An equal query, as after a change of view, is not sent again.
 - **Dates have their own words for the comparisons** ("is after" for `gt`), beside the one label per operator.
+- **The JSON view refuses a member given twice in one object** (`repeatedMember` in `draft.ts`), at any depth and also when one of the two is written with an escape. `JSON.parse` keeps the last one, and the API, which refuses such an object, would never see it.
+- **The check follows the active org**: a change of org aborts the request under way and checks again.
 - **`EcosystemPicker` is a file of its own**, used for one ecosystem and for adding to a list.
 - **The builder's layout follows its own width** (container queries), not the window's: a page may put a panel beside it.
 
@@ -30,10 +32,14 @@
 - **`v-model` on `type="number"` gives a number**. Handing its text back while "1.0" is typed would rewrite the input, so the editor passes the number and keeps the text only in the draft.
 - **jsdom gives `datetime-local` values a fraction of a second**, and browsers leave out seconds that are zero. The editor accepts both.
 - **reka-ui puts every tab panel in the tab order**. The panels start with a control, so the editor takes them out.
+- **A live region that keeps its text is not read out again**, so the announcement of a removal ends with the number of conditions left. One whose text changes with every key is read out with every key, so messages about the JSON text wait for a pause.
+- **A date picker cannot hold the year 0** and is blank for it; such a date is edited as text.
 - **`tsconfig` has no ES2023 array methods** (`with`, `toSpliced`).
 
 ## Quality checks
 
-- **Frontend:** 80 test files, 1432 tests passed; lint, type-check and build clean
+- **Frontend:** 80 test files, 1462 tests passed; lint, type-check and build clean
 - **Fake field in `vocabulary.gen.ts`:** `npm run type-check` fails in `labels.ts`, `draft.ts`, `describe.ts` and `ConditionRow.vue`; undone
+- **Against the Go parser:** 150,000 generated queries, 135,000 of them distinct (odd numbers, dates, escapes, control characters, lists, unknown and repeated members), each opened and given back. `dsl.Compile` gave the same SQL, arguments and patterns for the 71,344 that the API accepts, and the API still refused every one that it refuses. The generator is not kept
+- **Chromium, opened queries:** 8,000 of them with one condition showed the value they hold, and the editor emitted the query it was given
 - **Chromium:** the editor alone on a scratch page with an invented API: dates and numbers typed by keyboard, tabs by arrow keys, a refused switch, and the layout at 1280, 700 and 375 px

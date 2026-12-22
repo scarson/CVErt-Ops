@@ -12,6 +12,7 @@ defineProps<{ invalid?: boolean; describedby?: string }>()
 const items = defineModel<string[]>({ required: true })
 
 const picked = ref('')
+const status = ref('')
 const root = useTemplateRef('root')
 
 async function focusPicker() {
@@ -21,13 +22,21 @@ async function focusPicker() {
 
 async function add() {
   if (picked.value === '') return
-  if (!items.value.includes(picked.value)) items.value = [...items.value, picked.value]
+  if (items.value.includes(picked.value)) {
+    status.value = `${picked.value} is in the list already`
+  } else {
+    const added = [...items.value, picked.value]
+    items.value = added
+    status.value = `${picked.value} added, ${added.length} in the list`
+  }
   picked.value = ''
   await focusPicker()
 }
 
 async function remove(index: number) {
-  items.value = items.value.filter((_, i) => i !== index)
+  const left = items.value.filter((_, i) => i !== index)
+  status.value = `${items.value[index]} removed, ${left.length} left`
+  items.value = left
   await nextTick()
   const buttons = root.value?.querySelectorAll<HTMLElement>('[data-testid="remove-ecosystem"]')
   const next = buttons?.[Math.min(index, buttons.length - 1)]
@@ -78,6 +87,7 @@ async function remove(index: number) {
         Add to the list
       </Button>
       <p v-if="picked !== ''" class="text-xs text-muted-foreground">Not in the list yet.</p>
+      <p class="sr-only" aria-live="polite" data-testid="ecosystem-status">{{ status }}</p>
     </div>
   </div>
 </template>

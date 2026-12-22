@@ -1,5 +1,5 @@
-{{define "subject"}}[CVErt Ops] Daily Digest — {{.Date}} — {{.TotalCount}} CVE(s){{end}}
-{{define "body"}}CVErt Ops Daily Digest
+{{define "subject"}}[CVErt Ops] {{.Title}} — {{.Date}} — {{.TotalCount}} CVE(s){{end}}
+{{define "body"}}CVErt Ops {{.Title}}
 Report: {{.ReportName}}
 Organization: {{.OrgName}}
 Date: {{.Date}}
@@ -10,7 +10,7 @@ AI Summary:
 {{.AISummary}}
 
 ========================================
-{{end}}{{if eq (len .CVEs) 0}}No new CVEs matched your criteria today. Your watchlists are being monitored.
+{{end}}{{if eq (len .CVEs) 0}}{{.EmptyText}} CVErt Ops is running and will report changes when they appear.
 {{else}}{{range .CVEs}}
 CVE: {{.CVEID}}
 Severity: {{.Severity}}{{if .CVSSV3Score}} | CVSS v3: {{printf "%.1f" (deref .CVSSV3Score)}}{{end}}{{if .CVSSV4Score}} | CVSS v4: {{printf "%.1f" (deref .CVSSV4Score)}}{{end}}{{if .EPSSScore}} | EPSS: {{printf "%.2f%%" (pct (deref .EPSSScore))}}{{end}}

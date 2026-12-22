@@ -10,6 +10,7 @@ describe('channelTypeLabel', () => {
   it.each([
     [{ format: 'json' }, 'Webhook'],
     [{ format: 'slack' }, 'Slack'],
+    [{ format: 'teams' }, 'Microsoft Teams'],
     [{ format: 'carrier-pigeon' }, 'Webhook'],
     [{}, 'Webhook'],
     [null, 'Webhook'],

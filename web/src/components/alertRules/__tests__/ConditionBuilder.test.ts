@@ -84,7 +84,8 @@ describe('ConditionBuilder', () => {
     it('says how a CPE product is written', async () => {
       mountBuilder({ logic: 'and', conditions: [emptyCondition()] })
       await choose(1, 'affected.cpe_product')
-      expect(row(1).text()).toContain('vendor:product')
+      const hint = part(1, 'condition-value').attributes('aria-describedby')!
+      expect(document.getElementById(hint)!.textContent).toContain('vendor:product')
     })
 
     it('shows a stored value in its editor', () => {
@@ -114,6 +115,12 @@ describe('ConditionBuilder', () => {
       await input.setValue('2024-01-02T03:04:05Z')
       expect(document.activeElement).toBe(part(1, 'condition-value').element)
       expect(conditions()[0]).toMatchObject({ value: '2024-01-02T03:04:05Z' })
+    })
+
+    it('shows a date in the year 0, which the picker cannot hold, as text', () => {
+      mountQuery(['date_published', 'gt', '0000-01-01T00:00:00Z'])
+      expect(part(1, 'condition-value').element.type).toBe('text')
+      expect(part(1, 'condition-value').element.value).toBe('0000-01-01T00:00:00Z')
     })
 
     it('offers the date picker once the text is cleared, and keeps focus', async () => {
@@ -172,6 +179,25 @@ describe('ConditionBuilder', () => {
       expect(document.activeElement).toBe(row(1).get('[data-testid="remove-ecosystem"]').element)
     })
 
+    it('announces what is added to a list of ecosystems and removed from it', async () => {
+      mountQuery(['affected.ecosystem', 'in', ['npm', 'Go', 'Go']])
+      const status = part(1, 'ecosystem-status')
+      expect(status.attributes('aria-live')).toBe('polite')
+      expect(status.text()).toBe('')
+      const add = async (name: string) => {
+        await part(1, 'condition-value').setValue(name)
+        await part(1, 'add-ecosystem').trigger('click')
+      }
+      await add('PyPI')
+      expect(status.text()).toBe('PyPI added, 4 in the list')
+      await add('npm')
+      expect(status.text()).toBe('npm is in the list already')
+      await row(1).get('[aria-label="Remove Go"]').trigger('click')
+      expect(status.text()).toBe('Go removed, 3 left')
+      await row(1).get('[aria-label="Remove Go"]').trigger('click')
+      expect(status.text()).toBe('Go removed, 2 left')
+    })
+
     it('adds an ecosystem with Enter in the release, and does not add one twice', async () => {
       mountQuery(['affected.ecosystem', 'in', ['Debian:13']])
       await part(1, 'condition-value').setValue('Debian')
@@ -198,6 +224,33 @@ describe('ConditionBuilder', () => {
       expect(conditions()[0]).toEqual({ field: 'severity', operator: 'in', value: [] })
     })
 
+    it('does not carry a value over to an operator with another editor, nor back', async () => {
+      mountQuery(['affected.package', 'eq', 'lodash'])
+      await part(1, 'condition-operator').setValue('in')
+      expect(conditions()[0]).toEqual({ field: 'affected.package', operator: 'in', value: [] })
+      await part(1, 'condition-value').setValue('lodash\nleft-pad')
+      await part(1, 'condition-operator').setValue('contains')
+      expect(conditions()[0]).toEqual({ field: 'affected.package', operator: 'contains', value: '' })
+    })
+
+    it('leaves the other conditions as they are', async () => {
+      mountQuery(
+        ['description_primary', 'contains', ' heap '],
+        ['severity', 'in', ['low', 'low']],
+        ['date_published', 'gt', '2024-01-02T03:04:05.5+02:00'],
+      )
+      const before = conditions()
+      await part(2, 'condition-field').setValue('cve_id')
+      expect(conditions()).toEqual([before[0], { field: 'cve_id', operator: 'eq', value: '' }, before[2]])
+    })
+
+    it('keeps focus on the field that was changed', async () => {
+      mountQuery(['severity', 'eq', 'high'], ['severity', 'eq', 'low'])
+      part(2, 'condition-field').element.focus()
+      await part(2, 'condition-field').setValue('cve_id')
+      expect(document.activeElement).toBe(part(2, 'condition-field').element)
+    })
+
     it('offers the operators of the field only, in words', () => {
       mountQuery(['date_published', 'gt', '2024-01-02T03:04:05Z'])
       const words = part(1, 'condition-operator').findAll('option').map((o) => o.text())
@@ -208,6 +261,8 @@ describe('ConditionBuilder', () => {
       mountQuery(['severity', 'eq', 'high'])
       await wrapper.get('[data-testid="query-logic"]').setValue('or')
       expect(queryFromDraft(draft.value).logic).toBe('or')
+      await wrapper.get('[data-testid="query-logic"]').setValue('and')
+      expect(queryFromDraft(draft.value).logic).toBe('and')
     })
   })
 
@@ -245,7 +300,17 @@ describe('ConditionBuilder', () => {
       await flushPromises()
       expect(values()).toEqual(left)
       expect(document.activeElement).toBe(part(focused, 'remove-condition').element)
-      expect(status()).toBe(`Condition ${n} removed`)
+      expect(status()).toBe(`Condition ${n} removed, 2 left`)
+    })
+
+    // A live region that keeps its text is not read out again.
+    it('announces each of two removals at the same place', async () => {
+      mountQuery(...three)
+      await part(1, 'remove-condition').trigger('click')
+      const first = status()
+      await part(1, 'remove-condition').trigger('click')
+      expect(first).toBe('Condition 1 removed, 2 left')
+      expect(status()).toBe('Condition 1 removed, 1 left')
     })
 
     it('focuses Add condition after the only row is removed', async () => {

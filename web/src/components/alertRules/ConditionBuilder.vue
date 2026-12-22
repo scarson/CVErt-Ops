@@ -48,8 +48,10 @@ async function add() {
 }
 
 async function remove(index: number) {
-  setConditions(draft.value.conditions.filter((_, i) => i !== index))
-  status.value = `Condition ${index + 1} removed`
+  const conditions = draft.value.conditions.filter((_, i) => i !== index)
+  setConditions(conditions)
+  // The count makes two removals at the same place differ, so that both are read out.
+  status.value = `Condition ${index + 1} removed, ${conditions.length} left`
   await nextTick()
   const buttons = controls('remove-condition')
   const next = buttons[Math.min(index, buttons.length - 1)] ?? controls('add-condition')[0]

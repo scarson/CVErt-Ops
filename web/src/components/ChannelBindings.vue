@@ -50,9 +50,13 @@ function sendBinding(row: Row, bound: boolean) {
 
 async function loadRows(orgId: string, signal: AbortSignal): Promise<ApiResult<Row[]>> {
   const recordId = props.id
+  // Those who may not edit see only the bound channels.
+  const boundRequest = getBound(orgId, recordId, signal)
   const [all, bound] = await Promise.all([
-    client.GET('/orgs/{org_id}/channels', { params: { path: { org_id: orgId } }, signal }),
-    getBound(orgId, recordId, signal),
+    props.canEdit
+      ? client.GET('/orgs/{org_id}/channels', { params: { path: { org_id: orgId } }, signal })
+      : boundRequest,
+    boundRequest,
   ])
   if (!all.data) return all
   if (!bound.data) return bound
@@ -69,7 +73,7 @@ const { data, status, message, reload } = useOrgResource(loadRows, {
   onOrgChange: () => {},
 })
 
-watch(() => props.id, reload)
+watch([() => props.id, () => props.canEdit], reload)
 
 const rows = computed(() => data.value ?? [])
 const boundRows = computed(() => rows.value.filter((row) => row.bound))
@@ -103,7 +107,7 @@ async function toggle(row: Row, event: Event) {
       <p v-if="boundRows.length === 0" class="text-sm text-muted-foreground" data-testid="no-channels-bound">
         {{ emptyWarning }}
       </p>
-      <p v-if="rows.length === 0" class="text-sm">
+      <p v-if="canEdit && rows.length === 0" class="text-sm">
         This organization has no notification channels.
         <RouterLink to="/settings/channels" class="underline underline-offset-4">Go to channels</RouterLink>
       </p>

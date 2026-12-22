@@ -39,8 +39,8 @@ func (s *Store) UnbindChannelFromReport(ctx context.Context, orgID, reportID, ch
 	})
 }
 
-// ListChannelsForReport returns all non-deleted notification channels bound to a report,
-// ordered by binding creation time ascending.
+// ListChannelsForReport returns all non-deleted notification channels of the report's org
+// bound to the report, ordered by binding creation time ascending.
 func (s *Store) ListChannelsForReport(ctx context.Context, orgID, reportID uuid.UUID) ([]generated.ListChannelsForReportRow, error) {
 	var result []generated.ListChannelsForReportRow
 	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
@@ -57,9 +57,9 @@ func (s *Store) ListChannelsForReport(ctx context.Context, orgID, reportID uuid.
 	return result, nil
 }
 
-// ListActiveChannelsForDigest returns channel config and signing secrets for all non-deleted
-// channels bound to a report. Uses bypass RLS — must only be called from the digest runner,
-// never from API handlers.
+// ListActiveChannelsForDigest returns the ID, type and config, without signing secrets, of
+// all non-deleted channels of the report's org bound to the report. Uses bypass RLS — must
+// only be called from the digest runner, never from API handlers.
 func (s *Store) ListActiveChannelsForDigest(ctx context.Context, orgID, reportID uuid.UUID) ([]generated.ListActiveChannelsForDigestRow, error) {
 	var result []generated.ListActiveChannelsForDigestRow
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {

@@ -26,6 +26,15 @@ docker compose -f docker/compose.yml -f docker/compose.prod.yml build
 
 ### 3. Restart Services
 
+**If the upgrade includes migration 74** (the database is at version 73 or lower), first stop every `serve` and `worker` process that uses the database, on every host. Migration 74 stores each alert's delivery payload on its alert event. A process of the earlier version that runs after the migration writes events without a payload, and an alert whose delivery was not queued is then never recovered. An alert that was already waiting for recovery before the upgrade is not recovered either. For the Compose install, stop the app and let it finish its work:
+
+```bash
+docker compose -f docker/compose.yml -f docker/compose.prod.yml \
+  --profile app --env-file .env stop --timeout 70 app
+```
+
+Then run the command below, which migrates and starts the upgraded app. Start only upgraded processes on the other hosts.
+
 ```bash
 docker compose -f docker/compose.yml -f docker/compose.prod.yml \
   --profile app --env-file .env up -d

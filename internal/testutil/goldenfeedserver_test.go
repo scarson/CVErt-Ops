@@ -192,6 +192,7 @@ func TestRedHatGoldenServer_ServesTheListAndDetailsAtTheirPaths(t *testing.T) {
 	for _, id := range []string{"CVE-2025-14174", "CVE-2025-40110", "CVE-2026-27962", "CVE-2026-31938", "CVE-2026-3909"} {
 		mustServe(t, srv, redhatBase+"cve/"+id+".json", "application/json", goldenFixture(t, "redhat", "detail", id+".json"))
 	}
+	mustServe(t, srv, "/data/csaf/v2/vex/changes.csv", "text/csv", goldenFixture(t, "redhat", "changes.csv"))
 	mustBeClean(t, srv)
 }
 

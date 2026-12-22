@@ -4,6 +4,7 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import client from '@/lib/api/client'
+import type { operations } from '@/lib/api/schema'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import {
@@ -24,6 +25,10 @@ import {
 import { Loader2, RotateCcw } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
 
+type DeliveryStatus = NonNullable<
+  NonNullable<operations['admin-list-deliveries']['parameters']['query']>['status']
+>
+
 interface DeliveryEntry {
   id: string
   org_id: string
@@ -38,42 +43,49 @@ const deliveries = ref<DeliveryEntry[]>([])
 const loading = ref(true)
 const loadingMore = ref(false)
 const error = ref('')
+// A failed next page, reported below the rows already loaded.
+const loadMoreError = ref('')
 const nextCursor = ref<string | undefined>()
-const statusFilter = ref('failed')
+const statusFilter = ref<DeliveryStatus | 'all'>('failed')
 const retrying = ref<string | null>(null)
 const bulkRetrying = ref(false)
+// Identifies the latest request, so an answer that another request has
+// superseded is dropped.
+let fetchId = 0
 
-const STATUS_OPTIONS = ['failed', 'pending', 'delivered', 'claimed', 'all'] as const
-const STATUS_LABELS: Record<string, string> = {
+const STATUS_LABELS: Record<DeliveryStatus, string> = {
   failed: 'Failed',
   pending: 'Pending',
-  delivered: 'Delivered',
-  claimed: 'Claimed',
-  all: 'All',
+  processing: 'Processing',
+  succeeded: 'Succeeded',
+  cancelled: 'Cancelled',
 }
 
 const statusBadgeVariant: Record<string, 'default' | 'destructive' | 'secondary'> = {
-  delivered: 'default',
+  succeeded: 'default',
   failed: 'destructive',
-  pending: 'secondary',
-  claimed: 'secondary',
 }
 
 async function fetchDeliveries(cursor?: string) {
-  if (cursor) {
-    loadingMore.value = true
-  } else {
-    loading.value = true
-  }
+  const id = ++fetchId
+  loading.value = !cursor
+  loadingMore.value = !!cursor
+  if (!cursor) nextCursor.value = undefined
   error.value = ''
+  loadMoreError.value = ''
+  const failed = () => {
+    if (cursor) loadMoreError.value = 'Failed to load more deliveries.'
+    else error.value = 'Failed to load deliveries.'
+  }
 
   try {
-    const status = statusFilter.value && statusFilter.value !== 'all' ? statusFilter.value : undefined
+    const status = statusFilter.value === 'all' ? undefined : statusFilter.value
     const { data, error: fetchError } = await client.GET('/admin/deliveries', {
       params: { query: { limit: 50, status, cursor } },
     })
+    if (id !== fetchId) return
     if (fetchError) {
-      error.value = 'Failed to load deliveries.'
+      failed()
       return
     }
 
@@ -84,10 +96,12 @@ async function fetchDeliveries(cursor?: string) {
     }
     nextCursor.value = data.next_cursor
   } catch {
-    error.value = 'Failed to load deliveries.'
+    if (id === fetchId) failed()
   } finally {
-    loading.value = false
-    loadingMore.value = false
+    if (id === fetchId) {
+      loading.value = false
+      loadingMore.value = false
+    }
   }
 }
 
@@ -143,7 +157,7 @@ function formatDate(dateStr: string): string {
   })
 }
 
-function onStatusChange(val: string) {
+function onStatusChange(val: DeliveryStatus | 'all') {
   statusFilter.value = val
   fetchDeliveries()
 }
@@ -159,14 +173,15 @@ onMounted(fetchDeliveries)
         <p class="text-muted-foreground">Monitor and retry notification deliveries</p>
       </div>
       <div class="flex items-center gap-2">
-        <Select :model-value="statusFilter" @update:model-value="(val) => onStatusChange(String(val ?? ''))">
-          <SelectTrigger class="w-32">
+        <Select :model-value="statusFilter" @update:model-value="(val) => onStatusChange(val as DeliveryStatus | 'all')">
+          <SelectTrigger class="w-32" aria-label="Status">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem v-for="s in STATUS_OPTIONS" :key="s" :value="s">
-              {{ STATUS_LABELS[s] }}
+            <SelectItem v-for="(label, status) in STATUS_LABELS" :key="status" :value="status">
+              {{ label }}
             </SelectItem>
+            <SelectItem value="all">All</SelectItem>
           </SelectContent>
         </Select>
         <Button
@@ -231,6 +246,7 @@ onMounted(fetchDeliveries)
                 variant="ghost"
                 size="sm"
                 :disabled="retrying === d.id"
+                :aria-label="`Retry ${d.kind} delivery created ${formatDate(d.created_at)}`"
                 @click="retryDelivery(d.id)"
               >
                 <Loader2
@@ -244,6 +260,10 @@ onMounted(fetchDeliveries)
           </TableRow>
         </TableBody>
       </Table>
+
+      <p v-if="loadMoreError" class="pt-4 text-center text-sm text-destructive" role="alert">
+        {{ loadMoreError }}
+      </p>
 
       <div v-if="nextCursor && !loading" class="flex justify-center pt-4">
         <Button variant="outline" :disabled="loadingMore" @click="fetchDeliveries(nextCursor)">

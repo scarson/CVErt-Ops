@@ -49,7 +49,7 @@ func TestResolvedEventReopensWhenCVEMatchesAgain(t *testing.T) {
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
 	orgID := createTestOrg(t, tdb.DB())
-	disp := &mockDispatcher{}
+	disp := newMockDispatcher(t, tdb)
 	ev.SetDispatcher(disp)
 
 	t.Run("Realtime", func(t *testing.T) {
@@ -165,7 +165,7 @@ func TestReopenFiresOnceAcrossConcurrentEvaluators(t *testing.T) {
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
 	orgID := createTestOrg(t, tdb.DB())
-	disp := &mockDispatcher{}
+	disp := newMockDispatcher(t, tdb)
 	ev.SetDispatcher(disp)
 
 	cveID := "CVE-2099-5100"
@@ -199,7 +199,7 @@ func TestActivationScanReopensResolvedEventSilently(t *testing.T) {
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
 	orgID := createTestOrg(t, tdb.DB())
-	disp := &mockDispatcher{}
+	disp := newMockDispatcher(t, tdb)
 	ev.SetDispatcher(disp)
 
 	cveID := "CVE-2099-5200"

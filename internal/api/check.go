@@ -328,8 +328,8 @@ func (srv *Server) checkComponentsHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// The server sets no write timeout, so without this a client that stops
-	// reading would keep the handler, and the results it holds, indefinitely.
+	// Tighter than the server's own write deadline, because a client that stops
+	// reading keeps the handler and the results it holds until it passes.
 	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(checkWriteTimeout)); err != nil &&
 		!errors.Is(err, http.ErrNotSupported) {
 		slog.WarnContext(r.Context(), "version check: set write deadline", "error", err)

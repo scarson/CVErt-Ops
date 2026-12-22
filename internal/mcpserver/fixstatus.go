@@ -27,7 +27,7 @@ var (
 	fixFixedAtSources     = []string{"distribution_advisory", "first_seen", "unknown"}
 )
 
-var getFixStatusDescription = `Has each Linux distribution release shipped a fix for a CVE (GET /api/v1/cves/{cve_id}/fix-status)? Data comes from OSV distribution advisories and per-CVE tracker records, and from the Red Hat Security Data API. It spends no request of the org's rate limit. A CVE the corpus does not hold is a tool error with status 404.
+var getFixStatusDescription = `Has each Linux distribution release shipped a fix for a CVE (GET /api/v1/cves/{cve_id}/fix-status)? Data comes from OSV distribution advisories and per-CVE tracker records, and from the Red Hat Security Data API. ` + corpusRateNote + ` A CVE the corpus does not hold is a tool error with status 404.
 
 Result:
 - cve_id; cve_status: the CVE's status as its sources state it, such as PUBLISHED or REJECTED; null when no source states one. A rejected or withdrawn CVE has no releases.

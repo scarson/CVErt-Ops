@@ -461,7 +461,7 @@ func TestProviderSignIn_RememberedDeviceSkipsChallenge(t *testing.T) {
 			ctx := context.Background()
 			user := p.newLinkedUser(t, "remembered-provider@example.com", "")
 			enrollTOTP(t, ctx, p.srv, user.ID)
-			setCookie, err := p.srv.issueRememberDeviceToken(ctx, user.ID)
+			setCookie, err := p.srv.issueRememberDeviceToken(ctx, user)
 			if err != nil {
 				t.Fatalf("issueRememberDeviceToken: %v", err)
 			}

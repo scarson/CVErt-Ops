@@ -3,10 +3,7 @@
 package api
 
 import (
-	"context"
-	"database/sql"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -24,24 +21,6 @@ var errPermissionDenied = errors.New("permission denied")
 // noNativeIdentityProblem is the 400 detail returned when an admin
 // forces a password reset on a user who has no password to reset.
 const noNativeIdentityProblem = "user has no native identity — cannot force password reset on OAuth-only account"
-
-// forcePasswordReset requires the user to set a new password at next login
-// and ends their sessions: it sets force_password_reset, increments
-// token_version, and deletes remember-device tokens. An already-set flag is
-// not an error, so a repeated reset still invalidates sessions.
-func (srv *Server) forcePasswordReset(ctx context.Context, userID uuid.UUID) error {
-	if _, err := srv.store.AdminForcePasswordReset(ctx, userID); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("set force_password_reset: %w", err)
-	}
-	if _, err := srv.store.IncrementTokenVersion(ctx, userID); err != nil {
-		return fmt.Errorf("invalidate sessions: %w", err)
-	}
-	if err := srv.store.DeleteRememberDeviceTokens(ctx, userID); err != nil {
-		// Non-fatal — the important actions (flag + session invalidation) are done.
-		slog.ErrorContext(ctx, "force password reset: delete device tokens", "error", err)
-	}
-	return nil
-}
 
 // adminResetMFAHandler handles POST /api/v1/orgs/{org_id}/members/{user_id}/reset-mfa.
 // Clears all MFA credentials, recovery codes, and challenges for the target user.
@@ -106,7 +85,7 @@ func (srv *Server) adminResetMFAHandler(w http.ResponseWriter, r *http.Request) 
 }
 
 // adminForcePasswordResetHandler handles POST /api/v1/orgs/{org_id}/members/{user_id}/force-password-reset.
-// Sets force_password_reset=true, increments token_version, and deletes device tokens.
+// The user must set a new password at the next sign-in (store.ForcePasswordReset).
 func (srv *Server) adminForcePasswordResetHandler(w http.ResponseWriter, r *http.Request) {
 	orgID, ok := r.Context().Value(ctxOrgID).(uuid.UUID)
 	if !ok {
@@ -151,7 +130,7 @@ func (srv *Server) adminForcePasswordResetHandler(w http.ResponseWriter, r *http
 		return
 	}
 
-	if err := srv.forcePasswordReset(r.Context(), targetID); err != nil {
+	if err := srv.store.ForcePasswordReset(r.Context(), targetID); err != nil {
 		slog.ErrorContext(r.Context(), "admin force-password-reset", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return

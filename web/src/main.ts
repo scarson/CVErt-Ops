@@ -6,7 +6,7 @@ import { createPinia } from 'pinia'
 import App from './App.vue'
 import router, { handlePasswordChangeRequired } from './router'
 import { setOrgAccessHandler, setPasswordChangeRequiredHandler } from './lib/api/client'
-import { useAuthStore } from './stores/auth'
+import { onSignedInUserChangedElsewhere, useAuthStore } from './stores/auth'
 import './assets/main.css'
 
 const app = createApp(App)
@@ -20,6 +20,9 @@ setPasswordChangeRequiredHandler(() => handlePasswordChangeRequired(router))
 // each org-scoped response updates the membership, so the org switcher and the
 // suspension banner follow it.
 setOrgAccessHandler((orgId, suspended) => useAuthStore().setOrgSuspended(orgId, suspended))
+// Reloading drops everything loaded for the earlier user, and the route guard
+// then asks the server who is signed in.
+onSignedInUserChangedElsewhere(() => window.location.reload())
 app.config.errorHandler = (err, instance, info) => {
   console.error('Unhandled error:', err, info)
 }

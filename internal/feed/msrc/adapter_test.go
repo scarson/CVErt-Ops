@@ -623,7 +623,7 @@ func TestFetch_PagesInTimestampThenPathOrder(t *testing.T) {
 	wantCursors := []Cursor{
 		{LastUpdated: "2026-03-10T08:00:00Z", LastPath: "2026/msrc_cve-2026-0001.json"},
 		{LastUpdated: "2026-03-10T08:00:00Z", LastPath: "2026/msrc_cve-2026-0003.json"},
-		{LastUpdated: "2026-03-12T08:00:00Z", LastPath: "2026/msrc_cve-2026-0005.json"},
+		{LastUpdated: "2026-03-12T08:00:00Z", LastPath: "2026/msrc_cve-2026-0005.json", CaughtUp: true},
 	}
 	if !slices.Equal(cursors, wantCursors) {
 		t.Errorf("cursors = %+v, want %+v", cursors, wantCursors)

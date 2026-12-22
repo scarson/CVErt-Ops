@@ -25,7 +25,7 @@ Result fields:
 - role: the effective role requests act with: viewer, member or admin (the key's role, lowered to its creator's current role in the org).
 - key_scope: full (every route the role allows) or watch. A watch key may call only: whoami; CVE search, detail, sources and fix status; listing and reading watchlists; listing, adding, replacing and removing watchlist items, and replacing a watchlist's CVE items; listing alert events; component version checks; and this MCP endpoint.
 - tier: the org's subscription tier.
-- requests_per_minute, burst: the org's API rate limit, a token bucket shared by every key and session of the org. A refused request is a tool error with status 429, type urn:cvert:error:rate_limited and retry_after_seconds.
+- requests_per_minute, burst: the org's API rate limit, a token bucket shared by every key and session of the org; both are -1 when the org's rate is unlimited. A refused request is a tool error with status 429, type urn:cvert:error:rate_limited and retry_after_seconds.
 - key_expires_at: when the key stops working (RFC 3339, UTC), or null when it does not expire.
 - server_version: the server's build version, for diagnostics only.
 - write_tools_offered: the write tools this key is offered; empty when none is.

@@ -2810,17 +2810,20 @@ if hit {
     return cachedResp // No quota consumed.
 }
 
-// 2. Check quota (only on cache miss — this will cost money).
+// 2. Check quota (only on cache miss — this will cost money). One statement checks the
+//    limit and counts the request, so a refused request leaves the count alone.
 if srv.cfg.AIQuotaEnabled {
-    count, err := srv.store.IncrementAIUsage(ctx, orgID, userID, feature)
-    if count > limit {
+    day, counted, err := srv.store.IncrementAIUsage(ctx, orgID, feature, limit)
+    if !counted {
         return 429 // Quota exceeded.
     }
 }
 
-// 3. Call LLM and cache result.
+// 3. Call LLM and cache result. A call without an answer is refunded, on the day it was
+//    counted on. The writes after the call use a detached context with a timeout, because
+//    the client may have disconnected during it.
 result, err := srv.llm.Generate(ctx, prompt)
-srv.store.SetAICache(ctx, cacheKey, result, ttl)
+srv.store.SetAICache(detachedCtx, cacheKey, result, ttl)
 ```
 
 **Testing implication:** Quota exhaustion tests must use **unique inputs per request** to avoid hitting the cache. If a test sends the same query 10 times to exhaust a quota of 5, requests 2-10 will hit the cache and silently not consume quota — the test passes for the wrong reason.

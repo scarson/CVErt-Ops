@@ -21,6 +21,7 @@ func TestCheck_GemPlatforms(t *testing.T) {
 		"mswin32", "x86-mswin32-60", "x86-mswin32_60", "x64-mswin64-140", "x86-cygwin",
 		"x86_64-freebsd", "amd64-freebsd-13", "x86_64-openbsd7.4", "x86-netbsdelf", "x86-solaris-2.11", "sparc-solaris2.8",
 		"powerpc-aix-7", "universal-dotnet4.0", "dalvik", "wasm32-wasi",
+		"arm64-darwin-22.1", "amd64-freebsd13.2", "powerpc-aix7.2.0.0", "x86-netbsdelf-9", "x64-mingw64",
 	}
 	bounds := []struct {
 		name, release string
@@ -65,6 +66,8 @@ func TestCompare_GemPreReleasesKeepTheirOrder(t *testing.T) {
 		{"1.0.0.beta2", "1.0.0.beta1", 1},
 		{"1.0.0-rc1-java", "1.0.0-rc1", 0},
 		{"1.0.0-rc1-x86_64-linux", "1.0.0", -1},
+		{"1.0.0-beta.1-arm64-darwin-23", "1.0.0-beta.1", 0},
+		{"1.0.0-preview-java", "1.0.0", -1},
 		{"1.0.0-javascript", "1.0.0", -1}, // begins like a platform and is none
 		{"1.0.0-prelinux", "1.0.0", -1},
 	} {
@@ -74,13 +77,26 @@ func TestCompare_GemPreReleasesKeepTheirOrder(t *testing.T) {
 	}
 }
 
-// TestCheck_UnknownGemPlatform: an underscore occurs only in a platform, so one that
-// is not known leaves the version unreadable.
-func TestCheck_UnknownGemPlatform(t *testing.T) {
+// TestCheck_UnreadableGemPlatform: a suffix that names a processor or an operating system
+// and is not a platform read here is not a pre-release either. Reading it as one would put
+// it below the release, and dropping it could drop a pre-release name.
+func TestCheck_UnreadableGemPlatform(t *testing.T) {
 	t.Parallel()
-	for _, v := range []string{"1.15.6-x86_64-plan9", "1.15.6-my_cpu-linux", "1.15.6_1"} {
-		if got, err := Check("RubyGems", v, Range{Introduced: "0", Fixed: "2.0"}); got != CannotEvaluate || !errors.Is(err, ErrInvalidVersion) {
-			t.Errorf("Check(RubyGems, %q) = %v (%v), want cannot evaluate and an invalid version", v, got, err)
+	suffixes := []string{
+		"hppa-linux", "armhf-linux-gnueabihf", "arm64e-darwin-23", "sh4-java", // a processor not known here
+		"arm64-android", "x86-netbsd", "aarch64-mingwarm64-ucrt", "x86", "rc1-arm64-android", // an operating system not known here
+		"snapshot-java", // not known to be a processor or a pre-release
+		"x86_64-plan9", "my_cpu-linux",
+	}
+	for _, suffix := range suffixes {
+		v := "1.15.6-" + suffix
+		for _, r := range []Range{{Introduced: "1.15.6"}, {Introduced: "0", Fixed: "1.15.6"}, {Introduced: "0", LastAffected: "1.15.6"}} {
+			if got, err := Check("RubyGems", v, r); got != CannotEvaluate || !errors.Is(err, ErrInvalidVersion) {
+				t.Errorf("Check(RubyGems, %q, %+v) = %v (%v), want cannot evaluate and an invalid version", v, r, got, err)
+			}
 		}
+	}
+	if got, err := Check("RubyGems", "1.15.6_1", Range{Introduced: "0", Fixed: "2.0"}); got != CannotEvaluate || !errors.Is(err, ErrInvalidVersion) {
+		t.Errorf("Check(RubyGems, 1.15.6_1) = %v (%v), want cannot evaluate and an invalid version", got, err)
 	}
 }

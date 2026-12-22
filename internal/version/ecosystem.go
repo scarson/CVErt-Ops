@@ -18,13 +18,14 @@ const (
 
 	// gemCPU and gemOS are the processors and operating systems of a gem platform.
 	// The operating systems are those RubyGems knows (Gem::Platform#initialize), with
-	// the version or C library it accepts after each, and "ruby", its name for a gem
+	// the version or C library that can follow each, and "ruby", its name for a gem
 	// with no compiled part.
 	gemCPU = `(?:x86(?:_64)?|i[3-6]86|x64|amd64|ia64|arm(?:64|v[5-8][a-z]*)?|aarch64|` +
 		`(?:ppc|powerpc)(?:64)?(?:le)?|s390x?|riscv(?:32|64)|sparc(?:64)?|mips(?:64)?(?:el)?|loongarch64|wasm32|universal)`
-	gemOS = `(?:ruby|jruby|java(?:-?[0-9]+(?:\.[0-9]+)*)?|linux(?:-[0-9a-z]+)?|darwin(?:-?[0-9]+)?|` +
-		`mingw(?:32|-?ucrt)?|mswin(?:32|64)(?:[-_][0-9]+)?|cygwin|(?:freebsd|aix|dalvik)(?:-?[0-9]+)?|` +
-		`(?:openbsd|solaris|dotnet|macruby)(?:-?[0-9]+(?:\.[0-9]+)*)?|netbsdelf|wasi)`
+	gemOS = `(?:linux(?:-[0-9a-z]+)?|mingw-?ucrt|` +
+		`(?:ruby|jruby|java|darwin|mingw|mswin|cygwin|freebsd|aix|dalvik|openbsd|solaris|dotnet|macruby|netbsdelf|wasi)` +
+		`(?:-?[0-9]+(?:\.[0-9]+)*)?(?:[-_][0-9]+)?)`
+	gemPreRelease     = `-(?:alpha|beta|preview|pre|rc|dev|[abc])[.-]?[0-9]*(?:\.[0-9A-Za-z]+)*`
 	gemPlatformSuffix = `-(?:` + gemCPU + `-)?` + gemOS
 )
 
@@ -59,6 +60,10 @@ var (
 		`(?:\+[0-9A-Za-z._+-]+)?$`)
 
 	gemPlatform = regexp.MustCompile(gemPlatformSuffix + `$`)
+	// gemBuild matches a gem version with a platform that can be dropped, and
+	// gemPlatformPart a suffix that names a processor or an operating system.
+	gemBuild        = regexp.MustCompile(`^[0-9A-Za-z.]+(?:` + gemPreRelease + `)?` + gemPlatformSuffix + `$`)
+	gemPlatformPart = regexp.MustCompile(`-(?:` + gemCPU + `|` + gemOS + `)(?:-|$)`)
 
 	// gitCommit matches the commit hashes in OSV ranges of type GIT, which have
 	// no version order. One can start with a digit and pass the patterns above.
@@ -66,12 +71,14 @@ var (
 )
 
 // ecosystemRule describes one ecosystem. A release suffix is the part of a
-// distribution's name after the first colon, such as Ubuntu:26.04:LTS. canonical,
+// distribution's name after the first colon, such as Ubuntu:26.04:LTS. ambiguous,
+// where set, reports a version that matches syntax and has no one reading. canonical,
 // where set, gives the spelling the library compares. rangeStart, where set, gives
 // the lowest version of a range from its introduced bound. againstBound, where set,
 // gives the part of a version that is compared with a bound.
 type ecosystemRule struct {
 	syntax             *regexp.Regexp
+	ambiguous          func(v string) bool
 	canonical          func(v string) string
 	rangeStart         func(introduced string) string
 	againstBound       func(version, bound string) string
@@ -87,6 +94,15 @@ func withoutGemPlatform(v string) string {
 		return v[:at[0]]
 	}
 	return v
+}
+
+// ambiguousGemSuffix reports a suffix that names a processor or an operating system and
+// that withoutGemPlatform does not read, as in 1.15.6-arm64-android or 1.15.6-hppa-linux.
+// As a pre-release it would sort below the release it is most likely a build of, and
+// 1.0.0-snapshot-java, which has the same form, would sort at the release if the whole
+// suffix were dropped.
+func ambiguousGemSuffix(v string) bool {
+	return gemPlatformPart.MatchString(v) && !gemBuild.MatchString(v)
 }
 
 // withoutLocalLabel drops the local label of a PyPI version, such as +cu118, unless
@@ -149,7 +165,7 @@ var ecosystems = map[string]ecosystemRule{
 	"PyPI":      {syntax: pep440Syntax, againstBound: withoutLocalLabel},
 	"Maven":     {syntax: mavenSyntax},
 	"Packagist": composerRule,
-	"RubyGems":  {syntax: gemSyntax, canonical: withoutGemPlatform},
+	"RubyGems":  {syntax: gemSyntax, ambiguous: ambiguousGemSuffix, canonical: withoutGemPlatform},
 	"Debian":    {syntax: dpkgSyntax, takesReleaseSuffix: true},
 	"Ubuntu":    {syntax: dpkgSyntax, takesReleaseSuffix: true},
 	"Alpine":    {syntax: apkSyntax, takesReleaseSuffix: true},
@@ -245,7 +261,8 @@ func ecosystemScheme(ecosystem string) (scheme, error) {
 	}
 	return scheme{
 		valid: func(v string) bool {
-			return len(v) <= maxVersionLen && !gitCommit.MatchString(v) && rule.syntax.MatchString(v)
+			return len(v) <= maxVersionLen && !gitCommit.MatchString(v) && rule.syntax.MatchString(v) &&
+				(rule.ambiguous == nil || !rule.ambiguous(v))
 		},
 		compare: func(a, b string) (int, error) {
 			if rule.canonical != nil {

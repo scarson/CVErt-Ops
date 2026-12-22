@@ -428,6 +428,20 @@ func (q *Queries) GetOrgOwnerCount(ctx context.Context, orgID uuid.UUID) (int64,
 	return count, err
 }
 
+const getOrgSuspended = `-- name: GetOrgSuspended :one
+SELECT (suspended_at IS NOT NULL)::boolean AS org_suspended
+FROM organizations WHERE id = $1
+`
+
+// Takes no lock: the org can be suspended or unsuspended right after this read. What
+// depends on the answer checks it again with GetOrgSuspendedForShare.
+func (q *Queries) GetOrgSuspended(ctx context.Context, id uuid.UUID) (bool, error) {
+	row := q.db.QueryRowContext(ctx, getOrgSuspended, id)
+	var org_suspended bool
+	err := row.Scan(&org_suspended)
+	return org_suspended, err
+}
+
 const getOrgSuspendedForShare = `-- name: GetOrgSuspendedForShare :one
 SELECT (suspended_at IS NOT NULL)::boolean AS org_suspended
 FROM organizations WHERE id = $1

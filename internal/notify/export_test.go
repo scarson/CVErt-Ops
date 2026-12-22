@@ -1,5 +1,5 @@
 // ABOUTME: Test-only hooks into Worker internals for the notify_test package.
-// ABOUTME: They replace the Slack and Teams pacers, take, record or hook its slots, swap the logger, run one claim tick, fail a progress write or claim renewal, hook a renewal, shorten chunk requests, replace recovery's page size, bound and page source, and read recovery's traversal state.
+// ABOUTME: They replace the Slack and Teams pacers, take, record or hook its slots, swap the logger, run one claim tick, fail a progress write or claim renewal, hook a renewal, shorten chunk requests and the claim and digest ticks, end the waits of failed digest reports, replace recovery's page size, bound and page source, and read recovery's traversal state.
 package notify
 
 import (
@@ -104,6 +104,24 @@ func AfterClaimRenewal(w *Worker, renewal int, fn func()) {
 // after its claim renewal began, in place of the webhook client timeout.
 func SetChunkRequestTimeout(w *Worker, timeout time.Duration) {
 	w.chunkTimeout = timeout
+}
+
+// SetTickIntervals makes w's Start claim deliveries every claim and start a digest run
+// every digest.
+func SetTickIntervals(w *Worker, claim, digest time.Duration) {
+	w.claimInterval, w.digestInterval = claim, digest
+}
+
+// DigestReportsPerTick is digestReportsPerTick.
+const DigestReportsPerTick = digestReportsPerTick
+
+// EndDigestRetryWaits ends the wait of every report whose digest run by w failed.
+func EndDigestRetryWaits(w *Worker) {
+	now := time.Now()
+	for id, retry := range w.digestRetries {
+		retry.notBefore = now
+		w.digestRetries[id] = retry
+	}
 }
 
 // SetRecoveryPageSize makes each recovery pass of w read at most size orphaned events.

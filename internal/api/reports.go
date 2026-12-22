@@ -26,7 +26,7 @@ type createReportBody struct {
 	ScheduledTime     string   `json:"scheduled_time" doc:"Time of day in the report's timezone, HH:MM or HH:MM:SS, without a fraction of a second."`
 	Timezone          string   `json:"timezone,omitempty" doc:"IANA time zone name, such as America/New_York. Omitted or blank means UTC. Local is refused."`
 	SeverityThreshold *string  `json:"severity_threshold"` // nil = all severities
-	WatchlistIDs      []string `json:"watchlist_ids"`      // nil = all watchlists
+	WatchlistIDs      []string `json:"watchlist_ids" doc:"CVEs that match at least one item of these watchlists. Empty: every CVE. A digest lists CVEs that changed since the last one, so adding an item does not list CVEs that did not change."`
 	SendOnEmpty       *bool    `json:"send_on_empty"`
 	AISummary         *bool    `json:"ai_summary"`
 	Frequency         *string  `json:"frequency,omitempty" enum:"daily,weekly" doc:"How often the report runs. Omitted means daily. A weekly report needs weekday."`
@@ -40,7 +40,7 @@ type patchReportBody struct {
 	Frequency         *string   `json:"frequency,omitempty" enum:"daily,weekly" doc:"How often the report runs. Changing it to weekly needs weekday. Changing it to daily clears the weekday."`
 	Weekday           *string   `json:"weekday,omitempty" enum:"monday,tuesday,wednesday,thursday,friday,saturday,sunday" doc:"The day a weekly report runs, in the report's timezone. Refused when the report is or becomes daily."`
 	SeverityThreshold *string   `json:"severity_threshold,omitempty"`
-	WatchlistIDs      *[]string `json:"watchlist_ids,omitempty"`
+	WatchlistIDs      *[]string `json:"watchlist_ids,omitempty" doc:"CVEs that match at least one item of these watchlists. Empty: every CVE. A digest lists CVEs that changed since the last one, so adding an item does not list CVEs that did not change."`
 	SendOnEmpty       *bool     `json:"send_on_empty,omitempty"`
 	AISummary         *bool     `json:"ai_summary,omitempty"`
 	Status            *string   `json:"status,omitempty"`
@@ -124,14 +124,23 @@ func reportScheduleProblem(frequency string, weekday *string) *huma.ErrorDetail 
 	return nil
 }
 
-// reportScheduleAudit returns the members of a report's audit state that describe when
-// it runs. A daily report has no weekday.
-func reportScheduleAudit(r *store.ScheduledReportRow) map[string]any {
+// reportAuditState returns a report's audit state: when it runs, what its digest holds and
+// whether an empty one is sent. A daily report has no weekday. A null severity_threshold
+// means every severity, and an empty watchlist_ids every CVE.
+func reportAuditState(r *store.ScheduledReportRow) map[string]any {
 	state := map[string]any{
 		"name":           r.Name,
 		"scheduled_time": r.ScheduledTime,
 		"timezone":       r.Timezone,
 		"frequency":      r.Frequency,
+
+		"severity_threshold": nil,
+		"watchlist_ids":      append([]uuid.UUID{}, r.WatchlistIds...),
+		"send_on_empty":      r.SendOnEmpty,
+		"ai_summary":         r.AiSummary,
+	}
+	if r.SeverityThreshold.Valid {
+		state["severity_threshold"] = r.SeverityThreshold.String
 	}
 	if r.Weekday.Valid {
 		state["weekday"] = r.Weekday.String
@@ -212,6 +221,9 @@ func (srv *Server) createReportHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		watchlistIDs[i] = id
 	}
+	if !srv.requireOwnedWatchlists(w, r, orgID, watchlistIDs) {
+		return
+	}
 
 	params := store.CreateScheduledReportParams{
 		Name:          req.Name,
@@ -248,7 +260,7 @@ func (srv *Server) createReportHandler(w http.ResponseWriter, r *http.Request) {
 		EntityID:   row.ID.String(),
 		EntityName: row.Name,
 		Success:    true,
-		NewState:   reportScheduleAudit(row),
+		NewState:   reportAuditState(row),
 	})
 }
 
@@ -331,21 +343,27 @@ func checkReportPatch(req *patchReportBody) ([]uuid.UUID, *huma.ErrorDetail) {
 	return ids, nil
 }
 
+// reportSchedule returns when report runs.
+func reportSchedule(report *store.ScheduledReportRow) notify.DigestSchedule {
+	return notify.DigestSchedule{
+		Frequency: report.Frequency,
+		Weekday:   report.Weekday.String,
+		TimeOfDay: report.ScheduledTime,
+		Timezone:  report.Timezone,
+	}
+}
+
 // rescheduleReport applies the status and schedule fields of a PATCH to report. It
-// recalculates the next run, from the present time, when a schedule field is sent or the
-// report is unpaused. An error is a *huma.ErrorDetail.
+// recalculates the next run, from the present time, when the schedule changes or the report
+// is unpaused. A schedule sent with the values it has keeps the next run, which can be due:
+// recalculating it would skip that run. An error is a *huma.ErrorDetail.
 func rescheduleReport(report *store.ScheduledReportRow, req *patchReportBody) error {
-	recalculate := req.ScheduledTime != nil || req.Timezone != nil || req.Frequency != nil || req.Weekday != nil
+	before := reportSchedule(report)
+	unpaused := false
 	if req.Status != nil {
-		if report.Status == "paused" && *req.Status == "active" {
-			recalculate = true
-		}
+		unpaused = report.Status == "paused" && *req.Status == "active"
 		report.Status = *req.Status
 	}
-	if !recalculate {
-		return nil
-	}
-
 	if req.ScheduledTime != nil {
 		report.ScheduledTime = *req.ScheduledTime
 	}
@@ -369,12 +387,11 @@ func rescheduleReport(report *store.ScheduledReportRow, req *patchReportBody) er
 		report.Weekday = sql.NullString{String: *weekday, Valid: true}
 	}
 
-	nextRun, err := notify.DigestSchedule{
-		Frequency: report.Frequency,
-		Weekday:   report.Weekday.String,
-		TimeOfDay: report.ScheduledTime,
-		Timezone:  report.Timezone,
-	}.NextAfter(time.Now())
+	schedule := reportSchedule(report)
+	if !unpaused && schedule.Same(before) {
+		return nil
+	}
+	nextRun, err := schedule.NextAfter(time.Now())
 	if err != nil {
 		return &huma.ErrorDetail{Message: err.Error(), Location: "body.scheduled_time", Value: report.ScheduledTime}
 	}
@@ -403,6 +420,12 @@ func (srv *Server) patchReportHandler(w http.ResponseWriter, r *http.Request) {
 	watchlistIDs, detail := checkReportPatch(&req)
 	if detail != nil {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
+		return
+	}
+
+	// Checked before the report's transaction. A list deleted between the two is stored as if
+	// it had been deleted right after this PATCH: it matches nothing.
+	if !srv.requireOwnedWatchlists(w, r, orgID, watchlistIDs) {
 		return
 	}
 
@@ -444,7 +467,7 @@ func (srv *Server) patchReportHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, reportToEntry(*updated))
-	oldState, newState := reportScheduleAudit(current), reportScheduleAudit(updated)
+	oldState, newState := reportAuditState(current), reportAuditState(updated)
 	oldState["status"], newState["status"] = current.Status, updated.Status
 	srv.auditLog(r, audit.Entry{
 		OrgID:      orgID,

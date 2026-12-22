@@ -52,6 +52,7 @@ type DigestTemplateData struct {
 	TotalCount  int
 	Truncated   bool
 	EmptyText   string // shown when CVEs is empty
+	EmptyNote   string // shown below EmptyText, unless empty
 	ViewAllURL  string
 	AISummary   string
 	CVErtOpsURL string

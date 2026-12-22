@@ -215,6 +215,27 @@ func (q *Queries) GetWatchlistItem(ctx context.Context, arg GetWatchlistItemPara
 	return i, err
 }
 
+const hasLiveWatchlistItems = `-- name: HasLiveWatchlistItems :one
+SELECT EXISTS (
+    SELECT 1 FROM watchlist_items
+    WHERE watchlist_id = ANY($1::uuid[]) AND org_id = $2 AND deleted_at IS NULL
+)
+`
+
+type HasLiveWatchlistItemsParams struct {
+	WatchlistIds []uuid.UUID
+	OrgID        uuid.UUID
+}
+
+// Reports whether any of the watchlists holds a live item in the org. Digest runs bypass
+// RLS, so the org condition is what keeps another org's lists out.
+func (q *Queries) HasLiveWatchlistItems(ctx context.Context, arg HasLiveWatchlistItemsParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, hasLiveWatchlistItems, pq.Array(arg.WatchlistIds), arg.OrgID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const insertWatchlistItems = `-- name: InsertWatchlistItems :exec
 INSERT INTO watchlist_items (watchlist_id, org_id, item_type, ecosystem, package_name, namespace, cpe_normalized, cve_id)
 SELECT $1, $2, u.item_type::watchlist_item_type,

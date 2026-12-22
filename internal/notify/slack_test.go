@@ -936,6 +936,15 @@ func TestSlackDigest_TotalCount(t *testing.T) {
 			t.Errorf("context = %q, want none", ctx)
 		}
 	})
+	t.Run("watchlists without items", func(t *testing.T) {
+		msgs, _ := renderSlack(t, "digest", digestPayload{Scope: digestScopeWatchlistsEmpty, CVEs: []cveSnapshot{}}, "Daily", baseURL)
+		if len(msgs) != 1 {
+			t.Fatalf("messages = %d, want 1", len(msgs))
+		}
+		if got := msgs[0].sections(); !slices.Equal(got, []string{"This report's watchlists have no items, so no CVE can match."}) {
+			t.Errorf("sections = %q, want the line about the watchlists", got)
+		}
+	})
 	t.Run("matched but none listed", func(t *testing.T) {
 		msgs, _ := renderSlack(t, "digest", digestPayload{TotalCount: 7}, "Daily", "")
 		if got := msgs[0].sections(); len(got) != 0 {

@@ -124,7 +124,23 @@ describe('ChannelBindings', () => {
 
     expect(box('ch-1').element.checked).toBe(true)
     expect(box('ch-2').element.checked).toBe(false)
-    expect(box('ch-2').element.labels![0]!.textContent).toContain('Security Team')
+    const names = box('ch-2').attributes('aria-labelledby')!.split(' ').map((id) => wrapper.get(`#${id}`).text())
+    expect(names).toEqual(['Security Team', 'Email'])
+    expect(box('ch-2').element.labels![0]!.textContent).toContain('security@example.com')
+  })
+
+  it.each([
+    [true, ['/settings/channels/ch-1', '/settings/channels/ch-2']],
+    [false, ['/settings/channels/ch-1']],
+  ])('links each channel shown to its page, may edit: %s', async (canEdit, pages) => {
+    answer()
+    await mountBindings({ canEdit })
+
+    const links = wrapper.findAll('li a')
+    expect(links.map((link) => link.attributes('href'))).toEqual(pages)
+    expect(links[0]!.text()).toBe('Ops Webhook')
+    // A click on a link in a label would follow it and change the box.
+    expect(links[0]!.element.closest('label')).toBeNull()
   })
 
   it.each([

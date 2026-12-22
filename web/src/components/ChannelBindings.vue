@@ -112,21 +112,38 @@ async function toggle(row: Row, event: Event) {
         <RouterLink to="/settings/channels" class="underline underline-offset-4">Go to channels</RouterLink>
       </p>
 
-      <ul v-if="canEdit" class="space-y-2">
-        <li v-for="row in rows" :key="row.channel.id">
-          <label class="flex items-center gap-2 text-sm">
+      <ul class="space-y-2">
+        <li v-for="row in canEdit ? rows : boundRows" :key="row.channel.id">
+          <div class="flex items-center gap-2 text-sm">
             <input
+              v-if="canEdit"
+              :id="`channel-${row.channel.id}`"
               type="checkbox"
               class="size-4 shrink-0 accent-primary"
+              :aria-labelledby="`channel-name-${row.channel.id} channel-type-${row.channel.id}`"
               :data-testid="`bind-channel-${row.channel.id}`"
               :checked="row.bound"
               :disabled="row.busy"
               @change="toggle(row, $event)"
             />
-            <span class="font-medium break-words">{{ row.channel.name }}</span>
-            <Badge variant="outline">{{ channelTypeLabel(row.channel) }}</Badge>
-            <span class="min-w-0 truncate text-muted-foreground">{{ channelDestination(row.channel) }}</span>
-          </label>
+            <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+              <RouterLink
+                :id="`channel-name-${row.channel.id}`"
+                :to="`/settings/channels/${row.channel.id}`"
+                class="min-w-0 font-medium wrap-anywhere underline underline-offset-4"
+              >
+                {{ row.channel.name }}
+              </RouterLink>
+              <component
+                :is="canEdit ? 'label' : 'span'"
+                :for="canEdit ? `channel-${row.channel.id}` : undefined"
+                class="flex max-w-full min-w-0 items-center gap-2"
+              >
+                <Badge :id="`channel-type-${row.channel.id}`" variant="outline">{{ channelTypeLabel(row.channel) }}</Badge>
+                <span class="min-w-0 truncate text-muted-foreground">{{ channelDestination(row.channel) }}</span>
+              </component>
+            </div>
+          </div>
           <p
             v-if="row.error"
             class="ml-6 text-sm text-destructive"
@@ -135,13 +152,6 @@ async function toggle(row: Row, event: Event) {
           >
             {{ row.error }}
           </p>
-        </li>
-      </ul>
-      <ul v-else class="space-y-2">
-        <li v-for="row in boundRows" :key="row.channel.id" class="flex items-center gap-2 text-sm">
-          <span class="font-medium break-words">{{ row.channel.name }}</span>
-          <Badge variant="outline">{{ channelTypeLabel(row.channel) }}</Badge>
-          <span class="min-w-0 truncate text-muted-foreground">{{ channelDestination(row.channel) }}</span>
         </li>
       </ul>
     </div>

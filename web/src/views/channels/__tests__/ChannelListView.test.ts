@@ -269,6 +269,8 @@ describe('ChannelListView', () => {
     await flushPromises()
     await clickTestId('cancel-channel')
     await flushPromises()
+    await clickTestId('confirm-action')
+    await flushPromises()
     expect(findTestId('channel-name')).toBeNull()
     expect(bodyText()).not.toContain('secret-path')
 

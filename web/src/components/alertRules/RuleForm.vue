@@ -42,7 +42,7 @@ const stored = props.rule && {
 const back = stored ? `${LIST}/${stored.id}` : LIST
 
 const watchlistIds = ref<string[]>([...(stored?.watchlistIds ?? [])])
-const watchlistsChanged = computed(() => !stored || !sameWatchlists(watchlistIds.value, stored.watchlistIds))
+const watchlistsChanged = computed(() => !sameWatchlists(watchlistIds.value, stored?.watchlistIds ?? []))
 
 const editor = useTemplateRef('editor')
 const { name, edited, queryChanged, queryErrors, losesQuery, errors, formError, busy, readAgain, save } = useQueryForm({

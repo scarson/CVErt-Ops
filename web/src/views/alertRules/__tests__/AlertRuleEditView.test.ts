@@ -8,7 +8,7 @@ import { useAuthStore } from '@/stores/auth'
 import { PROBLEM_ORG_SUSPENDED, PROBLEM_TIER_LIMIT } from '@/lib/api/problems'
 import { makeAlertRule, makeWatchlist, ok, problem } from '@/__tests__/fixtures'
 import { loseFocus } from '@/__tests__/dom'
-import { mountAt, signIn } from '@/__tests__/page'
+import { leaveForm, mountAt, signIn } from '@/__tests__/page'
 
 const api = vi.hoisted(() => {
   const method = () => vi.fn<(...args: any[]) => any>()
@@ -137,8 +137,7 @@ describe('AlertRuleEditView', () => {
       await openEdit({ name: 'First' })
       await get('rule-name').setValue('Typed')
       answers[RULE] = ok(makeAlertRule({ id: 'rule-002', name: 'Second', conditions: [VENDOR] }))
-      await router.push('/alert-rules/rule-002/edit')
-      await flushPromises()
+      await leaveForm(router, '/alert-rules/rule-002/edit')
       expect(get('rule-name').element.value).toBe('Second')
       expect(has('query-json')).toBe(true)
 
@@ -341,8 +340,7 @@ describe('AlertRuleEditView', () => {
       let answer!: (result: unknown) => void
       api.POST.mockImplementation(() => new Promise((resolve) => (answer = resolve)))
       await submit()
-      await router.push('/alert-rules')
-      await flushPromises()
+      await leaveForm(router, '/alert-rules')
       answer(created(201, { id: 'new-1' }))
       await flushPromises()
       expect(path()).toBe('/alert-rules')
@@ -552,8 +550,7 @@ describe('AlertRuleEditView', () => {
         p === RULE ? new Promise((resolve) => (answer = resolve)) : Promise.resolve(answers[p]),
       )
       await submit()
-      await router.push('/alert-rules')
-      await flushPromises()
+      await leaveForm(router, '/alert-rules')
       answer(answers[RULE])
       await flushPromises()
       expect(saves()).toEqual([])

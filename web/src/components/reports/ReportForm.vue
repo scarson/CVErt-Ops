@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
 import { useFormSave } from '@/composables/useFormSave'
+import { mayLoseChanges, useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import client from '@/lib/api/client'
 import { isUnconfirmed, maybeCreated } from '@/lib/api/problems'
 import {
@@ -61,6 +62,7 @@ const sendOnEmptyId = useId()
 // The values the server is known to have, which decide what a change sends.
 const stored = reactive(reportDraft(props.report))
 const draft = reactive({ ...stored })
+const { release } = useUnsavedChanges(() => Object.keys(patchBody(stored, draft)).length > 0)
 
 // A report that is loaded again while the form is open may already have what was sent. Only what
 // still differs is sent the next time, and what the user did not edit follows the server.
@@ -119,6 +121,7 @@ async function submit() {
     return result
   })
   if (report) {
+    release()
     emit('saved', report)
     return
   }
@@ -135,6 +138,10 @@ async function submit() {
     emit('outdated')
   }
   await focusError()
+}
+
+async function cancel() {
+  if (await mayLoseChanges()) emit('cancel')
 }
 </script>
 
@@ -213,7 +220,7 @@ async function submit() {
         variant="outline"
         data-testid="cancel-report"
         :disabled="saving"
-        @click="emit('cancel')"
+        @click="cancel"
       >
         Cancel
       </Button>

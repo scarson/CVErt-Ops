@@ -3,6 +3,7 @@
 
 <script setup lang="ts">
 import { ChevronsUpDown, Check } from 'lucide-vue-next'
+import { mayLoseChanges } from '@/composables/useUnsavedChanges'
 import { useAuthStore } from '@/stores/auth'
 import {
   DropdownMenu,
@@ -14,6 +15,10 @@ import {
 } from '@/components/ui/dropdown-menu'
 
 const auth = useAuthStore()
+
+async function switchTo(orgId: string) {
+  if (orgId === auth.activeOrgId || (await mayLoseChanges())) auth.setActiveOrg(orgId)
+}
 </script>
 
 <template>
@@ -37,7 +42,7 @@ const auth = useAuthStore()
         v-for="org in auth.user?.orgs ?? []"
         :key="org.org_id"
         class="flex items-center justify-between"
-        @click="auth.setActiveOrg(org.org_id)"
+        @click="switchTo(org.org_id)"
       >
         <span class="truncate">{{ org.name }}</span>
         <span v-if="org.suspended" class="ml-2 shrink-0 text-xs text-destructive">Suspended</span>

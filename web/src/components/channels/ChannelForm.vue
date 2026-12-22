@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/input'
 import EmailConfigFields from './EmailConfigFields.vue'
 import WebhookConfigFields from './WebhookConfigFields.vue'
 import { useFormSave } from '@/composables/useFormSave'
+import { mayLoseChanges, useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import client from '@/lib/api/client'
 import { isUnconfirmed, maybeCreated } from '@/lib/api/problems'
 import type { components } from '@/lib/api/schema'
@@ -84,6 +85,13 @@ const config = computed(() =>
 )
 const loadedConfig = JSON.stringify(config.value)
 
+const { release } = useUnsavedChanges(
+  () =>
+    name.value !== (props.channel?.name ?? '') ||
+    type.value !== (props.channel?.type ?? 'webhook') ||
+    JSON.stringify(config.value) !== loadedConfig,
+)
+
 function missingFields(): ChannelFieldErrors {
   return {
     ...(name.value.trim() === '' && { name: 'Enter a name.' }),
@@ -137,11 +145,16 @@ async function submit() {
     return result
   })
   if (saved) {
+    release()
     emit('saved', saved)
     return
   }
   if (!props.channel && !answered) reportUnconfirmed()
   await focusError()
+}
+
+async function cancel() {
+  if (await mayLoseChanges()) emit('cancel')
 }
 </script>
 
@@ -184,7 +197,7 @@ async function submit() {
         variant="outline"
         data-testid="cancel-channel"
         :disabled="saving"
-        @click="emit('cancel')"
+        @click="cancel"
       >
         Cancel
       </Button>

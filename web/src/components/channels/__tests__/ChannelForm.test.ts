@@ -3,6 +3,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import type { components } from '@/lib/api/schema'
 import { makeChannel, makeEmailChannel, ok, problem } from '@/__tests__/fixtures'
 import { PROBLEM_TIER_LIMIT } from '@/lib/api/problems'
@@ -47,6 +48,7 @@ const patchBody = () => (mockPATCH.mock.calls[0]![1] as { body: unknown }).body
 describe('ChannelForm', () => {
   beforeEach(() => {
     vi.resetAllMocks()
+    setActivePinia(createPinia())
   })
 
   afterEach(() => {

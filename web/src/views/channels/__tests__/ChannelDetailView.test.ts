@@ -208,6 +208,7 @@ describe('ChannelDetailView', () => {
       await click('change-url')
       await setInputValue('webhook-url', 'https://hooks.example.com/secret-path')
       await click('cancel-channel')
+      await click('confirm-action')
 
       expect(document.activeElement).toBe(findTestId('edit-channel'))
       await click('edit-channel')

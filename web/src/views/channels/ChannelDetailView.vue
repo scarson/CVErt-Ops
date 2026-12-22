@@ -16,6 +16,7 @@ import TeamsNotes from '@/components/channels/TeamsNotes.vue'
 import { Button } from '@/components/ui/button'
 import { useOrgResource } from '@/composables/useOrgResource'
 import { useOrgRole } from '@/composables/useOrgRole'
+import { dropUnsavedChanges } from '@/composables/useUnsavedChanges'
 import client from '@/lib/api/client'
 import { problemMessage } from '@/lib/api/problems'
 import type { components } from '@/lib/api/schema'
@@ -127,6 +128,12 @@ async function deleteChannel(): Promise<string | null> {
   if (response.ok || response.status === 404) return null
   const reason = problemMessage(error, 'Could not delete the channel. Please try again.')
   return response.status === 409 ? `${reason}. Remove the channel from them first.` : reason
+}
+
+function onDeleted() {
+  // Its form may still be open.
+  dropUnsavedChanges()
+  void router.push(LIST)
 }
 </script>
 
@@ -245,7 +252,7 @@ async function deleteChannel(): Promise<string | null> {
       confirm-label="Delete channel"
       pending-label="Deleting..."
       :action="deleteChannel"
-      @done="router.push(LIST)"
+      @done="onDeleted"
     />
     <OneTimeSecretDialog
       :secret="secret"

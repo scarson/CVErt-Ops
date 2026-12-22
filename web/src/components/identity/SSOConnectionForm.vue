@@ -10,6 +10,7 @@ import SettingsField from '@/components/identity/SettingsField.vue'
 import SettingsSection from '@/components/identity/SettingsSection.vue'
 import { Input } from '@/components/ui/input'
 import { useFormSave, type FieldErrors } from '@/composables/useFormSave'
+import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import client from '@/lib/api/client'
 import type { components } from '@/lib/api/schema'
 import { sameOrigin, ssoRedirectUris } from '@/lib/identityUrls'
@@ -60,6 +61,12 @@ function draftOf(connection: Connection | null) {
 }
 
 const draft = reactive(draftOf(props.connection))
+
+useUnsavedChanges(() =>
+  props.connection
+    ? Object.keys(changesTo(props.connection)).length > 0
+    : JSON.stringify(draft) !== JSON.stringify(draftOf(null)),
+)
 
 // The server keeps the stored secret only for the scheme, host and port it was saved for.
 const issuerMoved = computed(() => {

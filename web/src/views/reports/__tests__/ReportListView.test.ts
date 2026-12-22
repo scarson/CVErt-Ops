@@ -363,6 +363,8 @@ describe('ReportListView', () => {
       await setInputValue('report-name', 'Morning')
       await clickTestId('cancel-report')
       await flushPromises()
+      await clickTestId('confirm-action')
+      await flushPromises()
       expect(findTestId('report-name')).toBeNull()
       await openForm()
       expect(getInput('report-name').value).toBe('')

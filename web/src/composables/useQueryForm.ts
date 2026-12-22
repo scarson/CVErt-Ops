@@ -5,8 +5,9 @@ import { computed, nextTick, onScopeDispose, ref, shallowRef, type ShallowRef } 
 import { useRouter } from 'vue-router'
 import { useFormSave } from '@/composables/useFormSave'
 import type { ApiResult } from '@/composables/useOrgResource'
+import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import { errorsUnder, type FieldError } from '@/lib/api/problems'
-import { sameQuery, type RuleQuery } from '@/lib/alertRules/draft'
+import { sameQuery, type EditedQuery, type RuleQuery } from '@/lib/alertRules/draft'
 
 /** A refusal that the form makes itself, without the server or in place of its words. */
 export function refusedWith(detail: string): ApiResult<never> {
@@ -52,11 +53,14 @@ export function useQueryForm(options: {
 
   const name = ref(stored?.name ?? '')
   /** The query as the editor gives it: null while it is unfinished. */
-  const edited = shallowRef<{ query: RuleQuery | null; blocked: boolean }>({ query: null, blocked: true })
+  const edited = shallowRef<EditedQuery>({ query: null, blocked: true, touched: false })
   const queryChanged = computed(() => {
     const { query } = edited.value
     return !stored || !query || !sameQuery(query, stored.query)
   })
+  const { release } = useUnsavedChanges(
+    () => name.value !== (stored?.name ?? '') || otherChanges() || (edited.value.touched && queryChanged.value),
+  )
   /** The errors of a refused save that belong to the query, for the editor. */
   const queryErrors = shallowRef<FieldError[]>([])
 
@@ -130,6 +134,7 @@ export function useQueryForm(options: {
     if (left) return
     if (result) {
       saved.value = true
+      release()
       try {
         await router.push(pageOf(result))
       } finally {

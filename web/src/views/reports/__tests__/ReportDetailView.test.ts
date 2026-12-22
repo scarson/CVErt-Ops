@@ -376,8 +376,11 @@ describe('ReportDetailView', () => {
       expect(findTestId('report-status')!.textContent).toBe('Report paused.')
     })
 
-    it('resumes, and names the next run the server planned', async () => {
-      report = () => ok({ ...weekly, status: 'paused', next_run_at: '2024-12-02T07:00:00Z' })
+    it.each([
+      ['another', '2024-12-02T07:00:00Z'],
+      ['the same', weekly.next_run_at],
+    ])('resumes, and names the next run the server planned: %s as before the pause', async (_what, before) => {
+      report = () => ok({ ...weekly, status: 'paused', next_run_at: before })
       mockPATCH.mockResolvedValue(ok(weekly))
       await open()
       await click('toggle-report')

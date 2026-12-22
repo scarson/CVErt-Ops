@@ -72,10 +72,11 @@ watch(
   },
 )
 
-// Shows the server's answer to a change, with the next run if the change moved it.
+// Shows the server's answer to a change, with the next run if it is another than the page showed.
 function showChange(changed: Report, text: string) {
-  const moved = changed.status === 'active' && changed.next_run_at !== report.value?.next_run_at
-  outcome.value = moved ? `${text} Next run: ${nextRunText(changed)}.` : text
+  const nextRun = nextRunText(changed)
+  const shown = report.value && nextRunText(report.value)
+  outcome.value = changed.status === 'active' && nextRun !== shown ? `${text} Next run: ${nextRun}.` : text
   actionError.value = ''
   report.value = changed
 }

@@ -87,7 +87,7 @@ function onCreated(report: Report) {
         </TableHeader>
         <TableBody>
           <TableRow v-for="report in reports" :key="report.id">
-            <TableCell class="max-w-xs min-w-32 font-medium break-words whitespace-normal">
+            <TableCell class="max-w-44 min-w-32 font-medium break-words whitespace-normal sm:max-w-xs">
               <RouterLink
                 :to="`/reports/${report.id}`"
                 class="underline underline-offset-4 hover:text-foreground"

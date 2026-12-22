@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
@@ -36,6 +37,9 @@ func quotaSetCmd() *cobra.Command {
 			if err := validateFeature(feature); err != nil {
 				return err
 			}
+			if err := validateDailyLimit(limit); err != nil {
+				return err
+			}
 
 			cfg, err := config.Load()
 			if err != nil {
@@ -54,7 +58,7 @@ func quotaSetCmd() *cobra.Command {
 
 	cmd.Flags().StringVar(&orgIDStr, "org", "", "Organization ID (UUID)")
 	cmd.Flags().StringVar(&feature, "feature", "", "Feature name (nl_search or summarize)")
-	cmd.Flags().IntVar(&limit, "limit", 0, "Daily request limit")
+	cmd.Flags().IntVar(&limit, "limit", 0, "Requests per UTC day; 0 turns the feature off for the org")
 	cmd.MarkFlagRequired("org")     //nolint:errcheck,gosec // flag name is a hardcoded literal
 	cmd.MarkFlagRequired("feature") //nolint:errcheck,gosec // flag name is a hardcoded literal
 	cmd.MarkFlagRequired("limit")   //nolint:errcheck,gosec // flag name is a hardcoded literal
@@ -180,6 +184,14 @@ var validFeatures = map[string]bool{
 func validateFeature(feature string) error {
 	if !validFeatures[feature] {
 		return fmt.Errorf("feature must be 'nl_search' or 'summarize', got %q", feature)
+	}
+	return nil
+}
+
+// validateDailyLimit rejects a limit that ai_quota_overrides cannot hold before any DB call.
+func validateDailyLimit(limit int) error {
+	if limit < 0 || limit > math.MaxInt32 {
+		return fmt.Errorf("limit must be from 0 to %d requests a day, got %d", math.MaxInt32, limit)
 	}
 	return nil
 }

@@ -66,7 +66,7 @@ function onSubmit() {
         <option value="high">High</option>
         <option value="medium">Medium</option>
         <option value="low">Low</option>
-        <option value="unknown">Unknown</option>
+        <option value="none">None</option>
       </select>
     </div>
 

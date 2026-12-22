@@ -206,5 +206,13 @@ describe('the page asked for before signing in', () => {
       expect(window.location.origin).toBe(origin)
       expect(router.currentRoute.value.name).toBe('not-found')
     })
+
+    it.each(outside)('never leaves the app when already signed in: %s', async (target) => {
+      signedIn()
+      await openApp(`/login?redirect=${encodeURIComponent(target)}`)
+
+      expect(window.location.origin).toBe(origin)
+      expect(router.currentRoute.value.name).toBe('not-found')
+    })
   })
 })

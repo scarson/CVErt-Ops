@@ -179,8 +179,31 @@ func TestServerClose_WaitIsBounded(t *testing.T) { // not parallel: it replaces 
 	}
 	// Let the update finish before the database closes.
 	release()
-	f.srv.background.wait(30 * time.Second)
+	f.srv.background.stop(30 * time.Second)
 	if !f.lastUsedAt(t).Valid {
 		t.Error("last_used_at is NULL after the lock was released, want the update written")
+	}
+}
+
+// TestBackgroundWork_RefusedAfterStop checks that a request still running after Close, which
+// an HTTP shutdown that timed out leaves behind, starts no work on the closing database.
+func TestBackgroundWork_RefusedAfterStop(t *testing.T) { // not parallel: it replaces the default logger
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	var b backgroundWork
+	ran := make(chan struct{}, 1)
+	b.run(t.Context(), func(context.Context) { ran <- struct{}{} })
+	if !b.stop(30 * time.Second) {
+		t.Fatal("stop timed out with no work left")
+	}
+	if len(ran) != 1 {
+		t.Error("stop returned before the work in flight finished")
+	}
+
+	b.run(t.Context(), func(context.Context) { t.Error("work started after stop") })
+	if !b.stop(30 * time.Second) {
+		t.Error("second stop timed out")
+	}
+	if records := logs.JSONRecords(t, "msg", "background work refused: the server is closing"); len(records) != 1 {
+		t.Errorf("%d refusal records, want 1: %s", len(records), logs)
 	}
 }

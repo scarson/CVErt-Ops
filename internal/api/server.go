@@ -266,7 +266,7 @@ func (srv *Server) Close() {
 	if srv.tierCache != nil {
 		srv.tierCache.Stop()
 	}
-	if !srv.background.wait(srv.background.stopTimeout) {
+	if !srv.background.stop(srv.background.stopTimeout) {
 		slog.Warn("server close: timed out waiting for background work")
 	}
 	if srv.eventWriter != nil {

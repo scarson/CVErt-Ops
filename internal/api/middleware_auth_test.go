@@ -233,7 +233,7 @@ func TestRequireAuthenticated_APIKey_Valid(t *testing.T) {
 
 	// RequireAuthenticated records last_used_at in the background. The change from NULL
 	// shows this request caused the update.
-	if !srv.background.wait(30 * time.Second) {
+	if !srv.background.stop(30 * time.Second) {
 		t.Fatal("the last-used update did not finish within 30s")
 	}
 	postCtx, cancelPost := context.WithTimeout(ctx, 5*time.Second)

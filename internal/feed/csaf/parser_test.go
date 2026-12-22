@@ -3,6 +3,7 @@
 package csaf
 
 import (
+	"maps"
 	"strings"
 	"testing"
 )
@@ -221,6 +222,39 @@ func TestProductTree_Lookup_DepthLimit(t *testing.T) {
 	// Deep product (depth 70) should NOT be found due to maxBranchDepth=64.
 	if _, ok := lookup["DEEP"]; ok {
 		t.Error("expected DEEP product to be excluded by depth limit")
+	}
+}
+
+func TestProductTree_NamedProducts(t *testing.T) {
+	t.Parallel()
+
+	doc, err := Parse(strings.NewReader(`{
+		"document": {"title": "T", "tracking": {"id": "T"}},
+		"product_tree": {"branches": [
+			{"category": "vendor", "name": "V", "branches": [
+				{"category": "product_name", "name": "Widget", "branches": [
+					{"category": "product_version_range", "name": "<2.0", "product": {"product_id": "RANGE", "name": "Widget <2.0"}},
+					{"category": "product_version", "name": "2.0", "product": {"product_id": "VERSION", "name": "Widget 2.0"}}
+				]}
+			]},
+			{"category": "product_name", "name": "Gadget", "product": {"product_id": "DIRECT", "name": "Gadget Pro"}},
+			{"category": "product_version_range", "name": "<3", "product": {"product_id": "UNNAMED", "name": "Gizmo <3"}},
+			{"category": "product_name", "name": "Empty", "product": {"product_id": "", "name": "No ID"}},
+			` + deepBranchJSON(70, "DEEP") + `
+		]}
+	}`))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+
+	want := map[string]NamedProduct{
+		"RANGE":   {Name: "Widget", VersionRange: "<2.0"},
+		"VERSION": {Name: "Widget"},
+		"DIRECT":  {Name: "Gadget Pro"},
+		"UNNAMED": {Name: "Gizmo <3", VersionRange: "<3"},
+	}
+	if got := doc.ProductTree.NamedProducts(); !maps.Equal(got, want) {
+		t.Errorf("NamedProducts() = %+v, want %+v", got, want)
 	}
 }
 

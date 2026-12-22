@@ -31,6 +31,10 @@ import (
 // enrollmentTokenTTL is the duration a TOTP enrollment token is valid.
 const enrollmentTokenTTL = 5 * time.Minute
 
+// mfaAddSignInWindow is how long after signing in an account without a password can start to
+// add an MFA method.
+const mfaAddSignInWindow = 10 * time.Minute
+
 // TOTP time step length and the number of steps accepted either side of the
 // server's current step.
 const (
@@ -702,23 +706,47 @@ func (srv *Server) issueRememberDeviceToken(ctx context.Context, user *generated
 // mfaSetupBody is the body of the requests that start enrolling an MFA method. It is
 // optional because an enrollment that a sign-in requires sends none.
 type mfaSetupBody struct {
-	CurrentPassword *string `json:"current_password,omitempty" minLength:"1" maxLength:"1024" doc:"Current password. Required, except to enroll as a step of signing in"`
+	CurrentPassword *string `json:"current_password,omitempty" minLength:"1" maxLength:"1024" doc:"Current password. Required for an account that has one, except to enroll as a step of signing in"`
 }
 
 // reauthenticateToAddMethod asks a signed-in user for the current password before an MFA
 // method is added, as removing one does: otherwise whoever holds a stolen session could
-// add a factor of their own. An enrollment that a sign-in requires (pending is its pending
-// token) needs none, because the user has just signed in.
-func (srv *Server) reauthenticateToAddMethod(ctx context.Context, userID uuid.UUID, pending *auth.PendingClaims, body *mfaSetupBody) error {
+// add a factor of their own. A user without a password must have signed in within
+// mfaAddSignInWindow, in the browser session that accessToken names. An enrollment that a
+// sign-in requires (pending is its pending token) needs neither, because the user has just
+// signed in.
+//
+// The setup handlers call it and the confirm handlers do not: a confirmation needs what only
+// a setup hands out, the enrollment token or the emailed code, and both expire within minutes.
+// So a setup begun in time can be finished.
+func (srv *Server) reauthenticateToAddMethod(ctx context.Context, userID uuid.UUID, pending *auth.PendingClaims, accessToken string, body *mfaSetupBody) error {
 	if pending != nil {
+		return nil
+	}
+	state, err := srv.store.GetSignInState(ctx, userID, srv.sessionNamedByAccessToken(accessToken), mfaAddSignInWindow)
+	if err != nil {
+		slog.ErrorContext(ctx, "mfa-add: get sign-in state", "error", err)
+		return huma.Error500InternalServerError("internal error")
+	}
+	if !state.HasPassword {
+		if !state.SignedInRecently {
+			return typedProblem(http.StatusForbidden, problemTypeRecentSignInRequired, "sign out and sign in again, then add the method within 10 minutes")
+		}
 		return nil
 	}
 	if body == nil || body.CurrentPassword == nil {
 		return huma.Error422UnprocessableEntity("current_password is required")
 	}
-	_, err := srv.reauthenticatePassword(ctx, userID, *body.CurrentPassword, "mfa-add")
+	_, err = srv.reauthenticatePassword(ctx, userID, *body.CurrentPassword, "mfa-add")
 	return err
 }
+
+// mfaSetupDescription says what the operations that start enrolling a method ask of the caller.
+const mfaSetupDescription = "Starts adding an MFA method. A signed-in user whose account has a password sends current_password. " +
+	"One whose account has none must have signed in at most 10 minutes ago; otherwise the answer is 403 with problem type " +
+	problemTypeRecentSignInRequired + ": sign out, sign in again and repeat the request. " +
+	"A renewed session is as old as its sign-in. A setup begun in time can be confirmed later. " +
+	"An enrollment that a sign-in requires needs neither."
 
 type mfaTOTPSetupInput struct {
 	AccessToken     string `cookie:"access_token"`
@@ -744,7 +772,7 @@ func (srv *Server) mfaTOTPSetupHandler(ctx context.Context, input *mfaTOTPSetupI
 		return nil, err
 	}
 
-	if err := srv.reauthenticateToAddMethod(ctx, userID, pending, input.Body); err != nil {
+	if err := srv.reauthenticateToAddMethod(ctx, userID, pending, input.AccessToken, input.Body); err != nil {
 		return nil, err
 	}
 
@@ -959,7 +987,7 @@ func (srv *Server) mfaEmailOTPSetupHandler(ctx context.Context, input *mfaEmailO
 		return nil, err
 	}
 
-	if err := srv.reauthenticateToAddMethod(ctx, userID, pending, input.Body); err != nil {
+	if err := srv.reauthenticateToAddMethod(ctx, userID, pending, input.AccessToken, input.Body); err != nil {
 		return nil, err
 	}
 
@@ -1704,6 +1732,7 @@ func registerMFARoutes(api huma.API, srv *Server) {
 		Path:          "/auth/mfa/totp/setup",
 		Tags:          []string{"auth", "mfa"},
 		Summary:       "Generate TOTP secret and QR code URI",
+		Description:   mfaSetupDescription,
 		DefaultStatus: http.StatusOK,
 	}, srv.mfaTOTPSetupHandler)
 
@@ -1723,6 +1752,7 @@ func registerMFARoutes(api huma.API, srv *Server) {
 		Path:          "/auth/mfa/email-otp/setup",
 		Tags:          []string{"auth", "mfa"},
 		Summary:       "Send email OTP verification code for enrollment",
+		Description:   mfaSetupDescription,
 		DefaultStatus: http.StatusOK,
 	}, srv.mfaEmailOTPSetupHandler)
 

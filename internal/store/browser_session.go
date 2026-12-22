@@ -53,6 +53,33 @@ func insertBrowserSession(ctx context.Context, q *generated.Queries, p NewBrowse
 	return q.CreateRefreshToken(ctx, refreshTokenParams(p.RefreshJTI, p.UserID, p.SessionID, p.TokenVersion, p.RefreshExpiresAt, p.Now))
 }
 
+// SignInState says how a signed-in user can show, before a change to the account's sign-in
+// methods, that the account is theirs.
+type SignInState struct {
+	HasPassword      bool
+	SignedInRecently bool // the session began within the window asked about
+}
+
+// GetSignInState returns the state of userID for a request made in the browser session
+// sessionID (uuid.Nil for none). Only a session of that user that has not ended counts, and
+// its age is that of the sign-in that started it, by the database's clock: a renewal does not
+// make it younger. One statement reads both, so they belong to one moment.
+// Uses withBypassTx since browser_sessions is a global table.
+func (s *Store) GetSignInState(ctx context.Context, userID, sessionID uuid.UUID, window time.Duration) (SignInState, error) {
+	var state SignInState
+	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
+		row, err := q.GetSignInState(ctx, generated.GetSignInStateParams{
+			SessionID: sessionID, WindowSecs: window.Seconds(), UserID: userID,
+		})
+		state = SignInState{HasPassword: row.HasPassword, SignedInRecently: row.SignedInRecently}
+		return err
+	})
+	if err != nil {
+		return SignInState{}, fmt.Errorf("get sign-in state: %w", err)
+	}
+	return state, nil
+}
+
 // RefreshOutcome is what RefreshBrowserSession decided about a presented refresh token.
 type RefreshOutcome int
 

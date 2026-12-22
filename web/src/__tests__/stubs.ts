@@ -13,7 +13,7 @@ export const RouterLinkAnchor = {
 export const MfaEnrollmentStub = defineComponent({
   name: 'MfaEnrollment',
   props: { enrolledMethods: { type: Array, required: true }, requirePassword: Boolean },
-  emits: ['enrolled', 'session-expired'],
+  emits: ['enrolled', 'session-expired', 'recent-sign-in-required'],
   setup() {
     return () => h('div', { 'data-testid': 'mfa-enrollment' })
   },

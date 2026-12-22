@@ -220,8 +220,7 @@ func TestCurrentPassword_AuthRateLimit(t *testing.T) {
 }
 
 // Adding an MFA method asks a signed-in user for the current password: without it, or with
-// a wrong one, no secret is issued and no code is stored. An account without a password is
-// refused as it is when it removes a method.
+// a wrong one, no secret is issued and no code is stored.
 func TestMFASetup_NeedsCurrentPassword(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -231,26 +230,18 @@ func TestMFASetup_NeedsCurrentPassword(t *testing.T) {
 	userID := uuid.MustParse(doRegister(t, ctx, ts, "setup-password@example.com", password).UserID)
 	cookies := fullSessionCookies(t, ctx, ts, "setup-password@example.com", password)
 
-	sso, err := db.CreateUser(ctx, "setup-sso@example.com", "SSO Only", "", 0)
-	if err != nil {
-		t.Fatalf("CreateUser: %v", err)
-	}
-	ssoCookies := []*http.Cookie{requestCookie("access_token", currentAccessToken(t, srv, sso))}
-
 	for _, tc := range []struct {
 		name, body string
-		cookies    []*http.Cookie
 		status     int
 		detail     string
 	}{
-		{"no body", "", cookies, http.StatusUnprocessableEntity, "current_password is required"},
-		{"no password", `{}`, cookies, http.StatusUnprocessableEntity, "current_password is required"},
-		{"empty password", `{"current_password":""}`, cookies, http.StatusUnprocessableEntity, "body.current_password"},
-		{"wrong password", `{"current_password":"wrong-password"}`, cookies, http.StatusUnauthorized, problemTypeInvalidPassword},
-		{"account without a password", `{"current_password":"any-password"}`, ssoCookies, http.StatusBadRequest, "account uses OAuth"},
+		{"no body", "", http.StatusUnprocessableEntity, "current_password is required"},
+		{"no password", `{}`, http.StatusUnprocessableEntity, "current_password is required"},
+		{"empty password", `{"current_password":""}`, http.StatusUnprocessableEntity, "body.current_password"},
+		{"wrong password", `{"current_password":"wrong-password"}`, http.StatusUnauthorized, problemTypeInvalidPassword},
 	} {
 		for _, method := range []string{"totp", "email-otp"} {
-			resp, err := ts.Client().Do(authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/"+method+"/setup", tc.body, tc.cookies)) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
+			resp, err := ts.Client().Do(authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/"+method+"/setup", tc.body, cookies)) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
 			if err != nil {
 				t.Fatalf("%s setup: %v", method, err)
 			}
@@ -270,7 +261,7 @@ func TestMFASetup_NeedsCurrentPassword(t *testing.T) {
 	if n := failedLoginCount(t, ctx, db, "setup-password@example.com"); n != 2 {
 		t.Errorf("failed_login_count = %d, want 2 (one wrong password for each method)", n)
 	}
-	if n := emailCodeCount(t, ctx, srv, userID) + emailCodeCount(t, ctx, srv, sso.ID); n != 0 {
+	if n := emailCodeCount(t, ctx, srv, userID); n != 0 {
 		t.Errorf("email codes stored = %d, want 0", n)
 	}
 

@@ -1,5 +1,5 @@
 <!-- ABOUTME: Enrolls an MFA method (authenticator app via QR code, or email codes), used at sign-in and in account settings. -->
-<!-- ABOUTME: Emits 'enrolled' with any recovery codes, or 'session-expired' when the session is rejected. -->
+<!-- ABOUTME: Emits 'enrolled' with any recovery codes, or the refusals the parent handles: an ended session, a sign-in too long ago. -->
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
@@ -10,6 +10,7 @@ import {
   PROBLEM_INVALID_CODE,
   PROBLEM_INVALID_PASSWORD,
   PROBLEM_PENDING_SESSION_INVALID,
+  PROBLEM_RECENT_SIGN_IN_REQUIRED,
   problemDetail,
   problemType,
 } from '@/lib/api/problems'
@@ -22,13 +23,14 @@ import PasswordConfirmDialog from '@/components/account/PasswordConfirmDialog.vu
 
 const props = defineProps<{
   enrolledMethods: string[]
-  // Whether to ask for the current password: a signed-in user must give it, one who
-  // enrolls as a step of signing in has just done so.
+  // Whether to ask for the current password: a signed-in user who has one must give it, one
+  // who enrolls as a step of signing in has just done so.
   requirePassword?: boolean
 }>()
 const emit = defineEmits<{
   enrolled: [recoveryCodes: string[]]
   'session-expired': []
+  'recent-sign-in-required': []
 }>()
 
 const METHOD_LABELS: Record<MfaMethod, string> = {
@@ -50,13 +52,17 @@ const error = ref('')
 const busy = ref(false)
 const { copyState, copyText } = useCopyText()
 
-// Reports a failed call: a rejected sign-in session goes to the parent,
-// anything else is shown inline.
+// Reports a failed call: a rejected sign-in session, or one that began too long
+// ago, goes to the parent, anything else is shown inline.
 function fail(err: unknown, fallback: string) {
   const type = problemType(err)
   if (type === PROBLEM_PENDING_SESSION_INVALID) {
     passwordNeededFor.value = null
     emit('session-expired')
+    return
+  }
+  if (type === PROBLEM_RECENT_SIGN_IN_REQUIRED) {
+    emit('recent-sign-in-required')
     return
   }
   if (type === PROBLEM_INVALID_CODE) error.value = 'That code is not correct. Try again.'

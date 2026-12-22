@@ -1,8 +1,9 @@
 <!-- ABOUTME: Account page card for two-factor authentication: enrolled methods, requirements, and recovery codes. -->
-<!-- ABOUTME: Adds methods via MfaEnrollment. Every change requires the current password. -->
+<!-- ABOUTME: Every change requires the current password; without one, only adding a method is possible, soon after signing in. -->
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import client from '@/lib/api/client'
 import type { components } from '@/lib/api/schema'
 import { PROBLEM_INVALID_PASSWORD, problemDetail, problemType } from '@/lib/api/problems'
@@ -25,10 +26,15 @@ const METHOD_LABELS: Record<string, string> = {
 const LOW_RECOVERY_CODES = 2
 
 const auth = useAuthStore()
+const route = useRoute()
+const router = useRouter()
 
 const status = ref<MfaStatus | null>(null)
 const loadError = ref('')
 const adding = ref(false)
+const signInTooOld = ref(false)
+const signingOut = ref(false)
+const signOutError = ref('')
 const shownCodes = ref<string[] | null>(null)
 const action = ref<PasswordAction | null>(null)
 const actionBusy = ref(false)
@@ -76,6 +82,25 @@ function onEnrolled(codes: string[]) {
     return
   }
   loadStatus()
+}
+
+function onRecentSignInRequired() {
+  adding.value = false
+  signInTooOld.value = true
+}
+
+// Signs out and brings the user back to this page after the next sign-in.
+async function signInAgain() {
+  signingOut.value = true
+  signOutError.value = ''
+  const result = await auth.logout()
+  signingOut.value = false
+  if (!result.success) {
+    signOutError.value = result.error ?? 'Could not sign out'
+    return
+  }
+  auth.signInNotice = 'Sign in again to add a two-factor method.'
+  router.push({ name: 'login', query: { redirect: route.fullPath } })
 }
 
 function onCodesSaved() {
@@ -173,15 +198,26 @@ async function runAction(password: string) {
           <div v-if="adding" class="max-w-md rounded-md border p-4">
             <MfaEnrollment
               :enrolled-methods="enrolledMethodNames"
-              require-password
+              :require-password="hasPassword"
               @enrolled="onEnrolled"
+              @recent-sign-in-required="onRecentSignInRequired"
               @session-expired="loadError = 'Your session changed. Reload the page and try again.'"
             />
             <Button variant="ghost" size="sm" class="mt-2" @click="adding = false">Cancel</Button>
           </div>
-          <Button v-else-if="hasPassword && canAddMethod" variant="outline" data-testid="add-mfa-method" @click="adding = true">
-            Add a method
-          </Button>
+          <div v-else-if="signInTooOld" class="max-w-md space-y-3 rounded-md border p-4 text-sm" role="status">
+            <p>You signed in more than 10 minutes ago. Sign in again to add a method. You come back to this page.</p>
+            <p v-if="signOutError" class="text-destructive" role="alert">{{ signOutError }}</p>
+            <Button variant="outline" data-testid="sign-in-again" :disabled="signingOut" @click="signInAgain">
+              Sign out and sign in again
+            </Button>
+          </div>
+          <template v-else-if="canAddMethod">
+            <p v-if="!hasPassword" class="text-sm text-muted-foreground">
+              You can add a method within 10 minutes of signing in. After that, sign out and sign in again first.
+            </p>
+            <Button variant="outline" data-testid="add-mfa-method" @click="adding = true">Add a method</Button>
+          </template>
         </section>
 
         <section v-if="methods.length > 0" aria-labelledby="recovery-codes-heading" class="space-y-2">
@@ -206,10 +242,9 @@ async function runAction(password: string) {
           </Button>
         </section>
 
-        <p v-if="!hasPassword" class="text-sm text-muted-foreground">
-          Adding or removing a method and generating recovery codes need a password, and this account signs in through
-          an external identity provider. If two-factor authentication is required for you, you set it up when you sign
-          in. Ask an administrator to reset it if you need to.
+        <p v-if="!hasPassword && methods.length > 0" class="text-sm text-muted-foreground">
+          Removing a method or generating recovery codes need a password, and this account signs in through an
+          external identity provider. Ask an administrator to reset two-factor authentication if you need to.
         </p>
       </template>
     </CardContent>

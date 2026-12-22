@@ -9,6 +9,7 @@ import {
   PROBLEM_INVALID_CODE,
   PROBLEM_INVALID_PASSWORD,
   PROBLEM_PENDING_SESSION_INVALID,
+  PROBLEM_RECENT_SIGN_IN_REQUIRED,
 } from '@/lib/api/problems'
 import { ok, problem } from '@/__tests__/fixtures'
 import { bodyQuery, confirmPassword } from '@/__tests__/passwordDialog'
@@ -52,6 +53,17 @@ describe('MfaEnrollment', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.resetAllMocks()
+  })
+
+  it.each(['totp', 'email_otp'])('hands a refusal for an old sign-in to the parent (%s)', async (method) => {
+    const wrapper = mountEnrollment()
+    mockPOST.mockResolvedValueOnce(problem(403, PROBLEM_RECENT_SIGN_IN_REQUIRED, 'sign out and sign in again'))
+    await wrapper.find(`[data-testid="enroll-${method}"]`).trigger('click')
+    await flushPromises()
+
+    expect(wrapper.emitted('recent-sign-in-required')).toHaveLength(1)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(bodyQuery('input[type="password"]')).toBeNull()
   })
 
   it('offers only methods that are not enrolled yet', () => {

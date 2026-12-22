@@ -594,7 +594,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Send email OTP verification code for enrollment */
+        /**
+         * Send email OTP verification code for enrollment
+         * @description Starts adding an MFA method. A signed-in user whose account has a password sends current_password. One whose account has none must have signed in at most 10 minutes ago; otherwise the answer is 403 with problem type urn:cvert:error:recent-sign-in-required: sign out, sign in again and repeat the request. A renewed session is as old as its sign-in. A setup begun in time can be confirmed later. An enrollment that a sign-in requires needs neither.
+         */
         post: operations["mfa-email-otp-setup"];
         delete?: never;
         options?: never;
@@ -679,7 +682,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Generate TOTP secret and QR code URI */
+        /**
+         * Generate TOTP secret and QR code URI
+         * @description Starts adding an MFA method. A signed-in user whose account has a password sends current_password. One whose account has none must have signed in at most 10 minutes ago; otherwise the answer is 403 with problem type urn:cvert:error:recent-sign-in-required: sign out, sign in again and repeat the request. A renewed session is as old as its sign-in. A setup begun in time can be confirmed later. An enrollment that a sign-in requires needs neither.
+         */
         post: operations["mfa-totp-setup"];
         delete?: never;
         options?: never;
@@ -3803,7 +3809,7 @@ export interface components {
              * @example /api/v1/schemas/MfaSetupBody.json
              */
             readonly $schema?: string;
-            /** @description Current password. Required, except to enroll as a step of signing in */
+            /** @description Current password. Required for an account that has one, except to enroll as a step of signing in */
             current_password?: string;
         };
         MfaTOTPConfirmInputBody: {

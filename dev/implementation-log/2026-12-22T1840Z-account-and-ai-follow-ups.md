@@ -11,6 +11,7 @@ Nine corrections to account handling, MFA sign-in and the AI endpoints. PLAN.md 
 | Lockout expiry | `internal/store/queries/auth.sql` (`ClearLoginLock`), `internal/api/lockout.go` | The counter is reset only while `locked_at` is the lock that the request read. |
 | MFA sign-in | `internal/store/mfa_sign_in.go` (`AcceptMFACode`), `internal/api/auth_mfa.go` | The code, the session and its refresh token are one transaction. Tokens are signed before it. |
 | Adding an MFA method | `internal/api/auth_mfa.go` (`reauthenticateToAddMethod`), `MfaEnrollment.vue`, `MfaSettingsCard.vue` | Asks for the current password under the rules of removal. An enrolment that a sign-in requires does not. |
+| Adding an MFA method without a password | `internal/store/browser_session.go` (`GetSignInState`), `internal/api/auth_mfa.go`, the same two components | An account without a password must have signed in at most 10 minutes ago. The app offers to sign out and in again. |
 | Search text limit | `internal/api/ai.go` | 1,000 characters, as for a saved search. |
 | Token counts | `internal/store/ai.go` (`tokenCount`) | Zero is stored as zero. |
 | Cache key | `internal/api/ai.go` (`aiCacheHash`) | Covers the model's name. |
@@ -24,6 +25,14 @@ Nine corrections to account handling, MFA sign-in and the AI endpoints. PLAN.md 
   while it holds a session or token row.
 - **Storing a reset link locks the user row.** Without it, a request that read the account as enabled
   could store its link after the disable had cleared the others.
+- **A recent sign-in is the age of the browser session**, `created_at`, which only the insert at a full
+  sign-in writes. The insert takes the earlier of the server's and the database's time, so a server
+  clock that runs ahead does not lengthen the 10 minutes.
+- **The password and the session are read in one statement** (`GetSignInState`), so the choice between the
+  two rules belongs to one moment. An account with a password then goes the usual way. Setting a
+  password increments `token_version`, which ends a set-up in progress.
+- **The confirm step does not check the age.** It needs the enrollment token or the emailed code, which
+  only a set-up gives and which expire within minutes.
 - **The model is hashed into `ai_cache.input_hash`**, so no migration is needed. The request log keeps
   the hash of the input alone, because it has a column for the model.
 - **The cache delete names the answer.** A concurrent request can have replaced it with a good one.

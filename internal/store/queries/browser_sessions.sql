@@ -2,8 +2,21 @@
 -- ABOUTME: Used by store/browser_session.go. No RLS (browser_sessions is a global table).
 
 -- name: CreateBrowserSession :exec
+-- created_at is when the user signed in: no other query writes it. It is at most the database's
+-- time, so that a server clock that runs ahead does not make the session count as recent for longer.
 INSERT INTO browser_sessions (id, user_id, token_version, created_at, last_renewed_at, idle_expires_at)
-VALUES (@id, @user_id, @token_version, @now, @now, @idle_expires_at);
+VALUES (@id, @user_id, @token_version, LEAST(@now::timestamptz, now()), @now, @idle_expires_at);
+
+-- name: GetSignInState :one
+-- Whether the user has a password, and whether the session is the user's own, not ended, and
+-- began at most window_secs ago by the database's clock.
+SELECT (u.password_hash IS NOT NULL)::boolean AS has_password,
+       EXISTS (
+           SELECT 1 FROM browser_sessions s
+           WHERE s.id = @session_id AND s.user_id = u.id AND s.ended_at IS NULL
+             AND s.created_at >= now() - make_interval(secs => @window_secs::float8)
+       ) AS signed_in_recently
+FROM users u WHERE u.id = @user_id;
 
 -- name: LockBrowserSession :one
 -- Takes the session row's lock. Every writer that must serialize with the refresh decision takes it first.

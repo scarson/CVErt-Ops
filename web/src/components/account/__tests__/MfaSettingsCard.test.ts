@@ -7,11 +7,17 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import { PROBLEM_INVALID_PASSWORD } from '@/lib/api/problems'
 import { MfaEnrollmentStub } from '@/__tests__/stubs'
-import { makeUser } from '@/__tests__/fixtures'
+import { makeUser, ok, problem } from '@/__tests__/fixtures'
 import { bodyQuery, confirmPassword } from '@/__tests__/passwordDialog'
 import MfaSettingsCard from '../MfaSettingsCard.vue'
 
 enableAutoUnmount(afterEach)
+
+const mockPush = vi.fn<(...args: unknown[]) => unknown>()
+vi.mock('vue-router', () => ({
+  useRoute: () => ({ fullPath: '/settings/account' }),
+  useRouter: () => ({ push: mockPush }),
+}))
 
 vi.mock('@/lib/api/client', () => ({
   default: {
@@ -197,18 +203,80 @@ describe('MfaSettingsCard', () => {
     expect(bodyQuery('#password-confirm-error')?.textContent?.trim()).toBe('Your password is not correct.')
   })
 
-  it.each([
-    ['with a method', {}],
-    ['without a method', { methods: [], recovery_codes_remaining: 0 }],
-  ])('replaces password-gated actions with an explanation for external-provider accounts %s', async (_, overrides) => {
+  it('hides password-gated actions of an account without a password and says why', async () => {
     signIn(false)
-    mockGET.mockResolvedValueOnce(methodsResponse(overrides))
+    mockGET.mockResolvedValueOnce(methodsResponse())
     const wrapper = await mountCard()
 
-    expect(wrapper.find('[data-testid="add-mfa-method"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="remove-totp"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="regenerate-recovery-codes"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('need a password')
+  })
+
+  describe('adding a method to an account without a password', () => {
+    beforeEach(() => signIn(false))
+
+    async function startAdding() {
+      mockGET.mockResolvedValue(methodsResponse({ methods: [], recovery_codes_remaining: 0 }))
+      const wrapper = await mountCard()
+      await wrapper.find('[data-testid="add-mfa-method"]').trigger('click')
+      return wrapper
+    }
+
+    async function refuse(wrapper: Awaited<ReturnType<typeof startAdding>>) {
+      wrapper.findComponent(MfaEnrollmentStub).vm.$emit('recent-sign-in-required')
+      await flushPromises()
+      return wrapper.find('[data-testid="sign-in-again"]')
+    }
+
+    it('says in advance that the sign-in must be recent, and asks for no password', async () => {
+      mockGET.mockResolvedValue(methodsResponse({ methods: [], recovery_codes_remaining: 0 }))
+      const wrapper = await mountCard()
+      expect(wrapper.text()).toContain('within 10 minutes of signing in')
+      expect(wrapper.find('[data-testid="sign-in-again"]').exists()).toBe(false)
+
+      await wrapper.find('[data-testid="add-mfa-method"]').trigger('click')
+      expect(wrapper.findComponent(MfaEnrollmentStub).props('requirePassword')).toBe(false)
+    })
+
+    it('does not mention the limit when every method is enrolled', async () => {
+      mockGET.mockResolvedValue(
+        methodsResponse({
+          methods: [
+            { method: 'totp', created_at: '2026-10-01T12:00:00Z' },
+            { method: 'email_otp', created_at: '2026-10-01T12:00:00Z' },
+          ],
+        }),
+      )
+      expect((await mountCard()).text()).not.toContain('within 10 minutes of signing in')
+    })
+
+    it('offers to sign in again after a refusal, and comes back to this page', async () => {
+      const wrapper = await startAdding()
+      const button = await refuse(wrapper)
+      expect(wrapper.findComponent(MfaEnrollmentStub).exists()).toBe(false)
+
+      mockPOST.mockResolvedValueOnce(ok(undefined))
+      await button.trigger('click')
+      await flushPromises()
+
+      expect(mockPOST).toHaveBeenCalledWith('/auth/logout')
+      expect(useAuthStore().user).toBeNull()
+      expect(useAuthStore().signInNotice).toContain('Sign in again')
+      expect(mockPush).toHaveBeenCalledWith({ name: 'login', query: { redirect: '/settings/account' } })
+    })
+
+    it('stays on the page when signing out fails', async () => {
+      const wrapper = await startAdding()
+      const button = await refuse(wrapper)
+      mockPOST.mockResolvedValueOnce(problem(500, undefined, 'internal error'))
+      await button.trigger('click')
+      await flushPromises()
+
+      expect(mockPush).not.toHaveBeenCalled()
+      expect(wrapper.find('[role="alert"]').text()).toContain('internal error')
+      expect(wrapper.find('[data-testid="sign-in-again"]').attributes('disabled')).toBeUndefined()
+    })
   })
 
   it('shows an error when the methods cannot be loaded', async () => {

@@ -54,7 +54,7 @@ func storeChannelUnderKey(t *testing.T, s *testutil.TestDB, ctx context.Context,
 
 // assertSignedWith fails the test unless every received request carries a primary
 // signature that verifies with secret.
-func assertSignedWith(t *testing.T, recv *slackReceiver, secret string) {
+func assertSignedWith(t *testing.T, recv *webhookReceiver, secret string) {
 	t.Helper()
 	bodies := recv.received()
 	headers := recv.receivedHeaders()
@@ -85,7 +85,7 @@ func newKeyedWorker(s *testutil.TestDB, keys notify.EncryptionKeys) *notify.Work
 // assertDelivered fails the test unless delivery id succeeded.
 func assertDelivered(t *testing.T, s *testutil.TestDB, ctx context.Context, id uuid.UUID) {
 	t.Helper()
-	if st := readSlackDelivery(t, s, ctx, id); st.status != "succeeded" {
+	if st := readChunkedDelivery(t, s, ctx, id); st.status != "succeeded" {
 		t.Errorf("delivery status = %q (last_error %q), want succeeded", st.status, st.lastError.String)
 	}
 }
@@ -97,7 +97,7 @@ func TestWorker_SignatureVerifiesWithSecretFromCreation(t *testing.T) {
 			t.Parallel()
 			s := testutil.NewTestDB(t)
 			ctx := context.Background()
-			recv := newSlackReceiver(t, nil)
+			recv := newWebhookReceiver(t, nil)
 
 			org := s.MustCreateOrg(t, ctx, "SignedOrg")
 			row, secret, err := notify.CreateChannel(s, ctx, org.ID, "SignedChan", "webhook", json.RawMessage(config(recv.URL)))
@@ -121,7 +121,7 @@ func TestWorker_SecretUnderPreviousKeyDelivers(t *testing.T) {
 			t.Parallel()
 			s := testutil.NewTestDB(t)
 			ctx := context.Background()
-			recv := newSlackReceiver(t, nil)
+			recv := newWebhookReceiver(t, nil)
 			previous := [32]byte{0x70, 0x72, 0x65, 0x76}
 			secret, id := storeChannelUnderKey(t, s, ctx, "PrevKey", config(recv.URL), previous)
 
@@ -164,7 +164,7 @@ func TestWorker_UnusableSecretFailsPermanently(t *testing.T) {
 				t.Parallel()
 				s := testutil.NewTestDB(t)
 				ctx := context.Background()
-				recv := newSlackReceiver(t, nil)
+				recv := newWebhookReceiver(t, nil)
 				id := uuid.New()
 				_, deliveryID := storeChannelWithSecret(t, s, ctx, "Unusable", config(recv.URL), id, tc.secretEnc(t, id))
 
@@ -173,7 +173,7 @@ func TestWorker_UnusableSecretFailsPermanently(t *testing.T) {
 				if n := len(recv.received()); n != 0 {
 					t.Errorf("receiver got %d requests, want 0", n)
 				}
-				st := readSlackDelivery(t, s, ctx, deliveryID)
+				st := readChunkedDelivery(t, s, ctx, deliveryID)
 				if st.status != "failed" || st.attemptCount != 1 {
 					t.Errorf("delivery status = %q after %d attempts, want failed after 1", st.status, st.attemptCount)
 				}
@@ -214,7 +214,7 @@ func TestWorker_ReadsKeysAtEachDelivery(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
-	recv := newSlackReceiver(t, nil)
+	recv := newWebhookReceiver(t, nil)
 	first := [32]byte{0x0f}
 	second := [32]byte{0x5e}
 	keys := &switchableKeys{current: first}
@@ -227,7 +227,7 @@ func TestWorker_ReadsKeysAtEachDelivery(t *testing.T) {
 	assertSignedWith(t, recv, firstSecret)
 
 	keys.set(second)
-	secondRecv := newSlackReceiver(t, nil)
+	secondRecv := newWebhookReceiver(t, nil)
 	secondSecret, secondID := storeChannelUnderKey(t, s, ctx, "KeySecond", signedFormats[notify.WebhookFormatJSON](secondRecv.URL), second)
 	runClaimUntilAttempted(t, s, ctx, w)
 	assertDelivered(t, s, ctx, secondID)

@@ -14,6 +14,12 @@ import (
 // several deliveries to one URL can be sent at once by different goroutines or Workers.
 var slackPacer = newDestinationPacer(time.Second, systemClock{})
 
+// teamsPacer paces Teams messages for every Worker in the process. The workflow step
+// that posts a card allows 25 posts per 300 seconds per connection. More would be
+// accepted from CVErt Ops and then fail inside the workflow, where CVErt Ops cannot see
+// it (PLAN.md §11.2, Teams pacing).
+var teamsPacer = newDestinationPacer(12*time.Second, systemClock{})
+
 // pacerClock is the time source a destinationPacer reads and waits on.
 type pacerClock interface {
 	Now() time.Time

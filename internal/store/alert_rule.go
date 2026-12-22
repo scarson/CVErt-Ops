@@ -382,7 +382,8 @@ func (s *Store) UpdateAlertRuleRun(ctx context.Context, id uuid.UUID, status str
 // A fire is eligible for fan-out only when the ID is not uuid.Nil and suppressed is
 // false, so at most that one caller fans it out. Fan-out runs after this transaction
 // commits, so recording the fire does not ensure its delivery: the evaluator logs a
-// fan-out failure and continues.
+// fan-out failure and continues, and the stored payload stays for recovery, which sends it
+// only while the event is open.
 // Worker path: uses bypass_rls since this is called from the alert evaluator.
 func (s *Store) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, payload json.RawMessage) (id uuid.UUID, suppressed bool, err error) {
 	err = s.withBypassTx(ctx, func(q *generated.Queries) error {

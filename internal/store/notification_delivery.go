@@ -93,7 +93,8 @@ func (s *Store) upsertOpenBatch(ctx context.Context, query string, orgID, ruleID
 //
 // The recipients are the rule's bound, not-deleted channels of the rule's org, read in
 // one statement with the rule's state. A deleted rule, a draft or disabled rule, or a
-// rule with no such channel has none: the claim commits with no delivery, and the obligation is retired.
+// rule with no such channel has none: the claim commits with no delivery, and the
+// obligation is retired.
 // If any delivery write fails, the transaction rolls back, no channel gets a delivery,
 // and the payload stays on the event for recovery.
 //

@@ -135,6 +135,40 @@ describe('AdminFeedsView', () => {
       expect(view.find('[role="alert"]').exists()).toBe(false)
     })
 
+    it.each([
+      ['an older list', () => json({ items: [makeFeed()] })],
+      ['an older failure', () => problemResponse(500)],
+    ])('drops %s that arrives after the list loaded by an action', async (_, older) => {
+      respondTo(LIST, () => json({ items: [makeFeed()] }))
+      respondTo('POST /admin/feeds/nvd/pause', () => json({ status: 'paused' }))
+      const view = await mountView()
+
+      let answerPoll: (response: Response) => void = () => {}
+      respondTo(LIST, () => new Promise<Response>((resolve) => (answerPoll = resolve)))
+      await vi.advanceTimersByTimeAsync(POLL_MS)
+      respondTo(LIST, () => json({ items: [makeFeed({ paused_at: '2026-01-02T00:00:00Z' })] }))
+      await button(view, 'Pause').trigger('click')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(view.getComponent(Badge).text()).toBe('Paused')
+
+      answerPoll(older())
+      await vi.advanceTimersByTimeAsync(0)
+      expect(view.getComponent(Badge).text()).toBe('Paused')
+      expect(view.find('[role="alert"]').exists()).toBe(false)
+    })
+
+    it('shows each answer of a server slower than the poll', async () => {
+      const answers: ((response: Response) => void)[] = []
+      respondTo(LIST, () => new Promise<Response>((resolve) => answers.push(resolve)))
+      const view = await mountView()
+      await vi.advanceTimersByTimeAsync(POLL_MS)
+      expect(answers).toHaveLength(2)
+
+      answers[0]!(json({ items: [makeFeed()] }))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(view.text()).toContain('nvd')
+    })
+
     it('stops when the view is left', async () => {
       respondTo(LIST, () => json({ items: [makeFeed()] }))
       const view = await mountView()

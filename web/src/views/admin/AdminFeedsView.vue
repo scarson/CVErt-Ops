@@ -46,11 +46,18 @@ const loading = ref(true)
 const error = ref('')
 const actionInProgress = ref<string | null>(null)
 const expandedFeed = ref<string | null>(null)
+// Requests are numbered as they start. An answer older than the one on screen is
+// dropped, so a slow poll cannot undo what an action has just loaded.
+let requestCount = 0
+let shownRequest = 0
 
 // The first call loads the page. Later calls (the poll, and after an action)
 // replace the rows without unmounting the table, which would lose focus and scroll.
 async function fetchFeeds() {
+  const request = ++requestCount
   const { data } = await client.GET('/admin/feeds').catch(() => ({ data: undefined }))
+  if (request < shownRequest) return
+  shownRequest = request
   if (data) {
     feeds.value = data.items
     error.value = ''

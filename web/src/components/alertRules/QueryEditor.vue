@@ -2,7 +2,7 @@
 <!-- ABOUTME: Checks it with the server while it is edited, and tells the page the query and whether errors block saving it. -->
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, shallowRef, useId, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, shallowRef, useId, useTemplateRef, watch, type Ref } from 'vue'
 import { refDebounced } from '@vueuse/core'
 import ConditionBuilder from './ConditionBuilder.vue'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -89,7 +89,8 @@ const { errors, warnings, state, checkedQuery } = useQueryValidation(
 const submitted = shallowRef<{ query: RuleQuery; errors: QueryMessage[] } | null>(null)
 let editedSinceSubmit = false
 
-// Set by an attempt to save: messages are then read out at once, until the next edit.
+// Set by an attempt to save or to change the view: messages are then read out at once, until
+// the next edit.
 const urgent = ref(false)
 // The conditions that an attempt to save found unfinished.
 const attemptedKeys = shallowRef<ReadonlySet<number>>(new Set())
@@ -160,15 +161,17 @@ const queryMessages = computed<ConditionMessage[]>(() => {
 })
 const hasQueryError = computed(() => queryMessages.value.some((m) => m.severity === 'error'))
 
-// The parser's message changes with every key, so it waits for a pause in typing.
+// What is said about the text can change with every key, so it waits for a pause in typing,
+// unless it answers an attempt to save or to change the view.
+function settled(message: Ref<string>) {
+  const later = refDebounced(message, 500)
+  return computed(() => (message.value === '' || urgent.value ? message.value : later.value))
+}
+
 const parseError = computed(() =>
   view.value === 'json' && !parsed.value.ok ? parsed.value.message : '',
 )
-const settledParseError = refDebounced(parseError, 500)
-const jsonError = computed(() => {
-  if (parseError.value === '') return ''
-  return urgent.value ? parseError.value : settledParseError.value
-})
+const jsonError = settled(parseError)
 
 // ── What the page is told ────────────────────────────────────────────────────
 
@@ -201,13 +204,14 @@ defineExpose({ focusFirstError })
 // ── Switching views ──────────────────────────────────────────────────────────
 
 const explainsRefusal = ref(opened.view === 'json')
-const refusal = computed(() => {
+const refusalReason = computed(() => {
   if (view.value !== 'json' || !explainsRefusal.value || !parsed.value.ok) return ''
   const result = draftFromQuery(parsed.value.query)
   if (result.ok) return ''
   const what = result.index === null ? 'this query' : `condition ${result.index + 1}`
-  return `The builder cannot show ${what}: ${result.reason}. You can edit and save it here.`
+  return `The builder cannot show ${what}: ${result.reason}. You can edit it here.`
 })
+const refusal = settled(refusalReason)
 
 function openJson() {
   text.value = textOfDraft = formatted(queryFromDraft(draft.value))
@@ -224,6 +228,7 @@ function openBuilder() {
     const result = draftFromQuery(parsed.value.query)
     if (!result.ok) {
       explainsRefusal.value = true
+      urgent.value = true
       return
     }
     draft.value = result.draft

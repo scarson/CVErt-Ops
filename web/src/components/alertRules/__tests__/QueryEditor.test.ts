@@ -386,6 +386,24 @@ describe('QueryEditor', () => {
       expect(wrapper.find('[data-testid="builder-refusal"]').exists()).toBe(false)
     })
 
+    it('waits for a pause in typing before it gives another reason', async () => {
+      const vendor = (name: string) => JSON.stringify(all({ field: name, operator: 'eq', value: 'x' }))
+      await mountEditor(JSON.parse(vendor('ve')))
+      const reason = () => get('builder-refusal').text()
+      expect(reason()).toContain('"ve"')
+      await get('query-json').setValue(vendor('ven'))
+      await vi.advanceTimersByTimeAsync(400)
+      await get('query-json').setValue(vendor('vend'))
+      await vi.advanceTimersByTimeAsync(400)
+      expect(reason()).toContain('"ve"')
+      await vi.advanceTimersByTimeAsync(100)
+      expect(reason()).toContain('"vend"')
+
+      await get('query-json').setValue(vendor('vendor'))
+      await open('builder')
+      expect(reason()).toContain('"vendor"')
+    })
+
     it.each([
       ['text that is not JSON', '{"logic":', 'not valid JSON'],
       ['another logic', '{"logic":"xor","conditions":[]}', '"logic"'],

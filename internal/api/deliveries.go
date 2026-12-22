@@ -58,11 +58,11 @@ func checkReplayLimit(orgID uuid.UUID) bool {
 type DeliveryEntry struct {
 	ID              string  `json:"id"`
 	OrgID           string  `json:"org_id"`
-	RuleID          string  `json:"rule_id"`
+	RuleID          *string `json:"rule_id,omitzero" nullable:"false" doc:"The alert rule of an alert or resolution delivery. Absent on a digest delivery."`
 	ChannelID       string  `json:"channel_id"`
-	Kind            string  `json:"kind"`
-	ReportID        *string `json:"report_id,omitzero" nullable:"false"`
-	Status          string  `json:"status"`
+	Kind            string  `json:"kind" enum:"alert,digest,resolution"`
+	ReportID        *string `json:"report_id,omitzero" nullable:"false" doc:"The report of a digest delivery. Absent on other deliveries."`
+	Status          string  `json:"status" enum:"pending,processing,succeeded,failed,cancelled"`
 	AttemptCount    int32   `json:"attempt_count"`
 	SendAfter       string  `json:"send_after"`
 	LastAttemptedAt *string `json:"last_attempted_at,omitzero" nullable:"false"`
@@ -172,7 +172,6 @@ func (srv *Server) listDeliveriesHandler(w http.ResponseWriter, r *http.Request)
 		entry := DeliveryEntry{
 			ID:           row.ID.String(),
 			OrgID:        row.OrgID.String(),
-			RuleID:       row.RuleID.UUID.String(),
 			ChannelID:    row.ChannelID.String(),
 			Kind:         row.Kind,
 			Status:       row.Status,
@@ -180,6 +179,10 @@ func (srv *Server) listDeliveriesHandler(w http.ResponseWriter, r *http.Request)
 			SendAfter:    row.SendAfter.Format(time.RFC3339),
 			CreatedAt:    row.CreatedAt.Format(time.RFC3339),
 			UpdatedAt:    row.UpdatedAt.Format(time.RFC3339),
+		}
+		if row.RuleID.Valid {
+			s := row.RuleID.UUID.String()
+			entry.RuleID = &s
 		}
 		if row.ReportID.Valid {
 			s := row.ReportID.UUID.String()
@@ -241,7 +244,6 @@ func (srv *Server) getDeliveryHandler(w http.ResponseWriter, r *http.Request) {
 	entry := DeliveryEntry{
 		ID:           row.ID.String(),
 		OrgID:        row.OrgID.String(),
-		RuleID:       row.RuleID.UUID.String(),
 		ChannelID:    row.ChannelID.String(),
 		Kind:         row.Kind,
 		Status:       row.Status,
@@ -249,6 +251,10 @@ func (srv *Server) getDeliveryHandler(w http.ResponseWriter, r *http.Request) {
 		SendAfter:    row.SendAfter.Format(time.RFC3339),
 		CreatedAt:    row.CreatedAt.Format(time.RFC3339),
 		UpdatedAt:    row.UpdatedAt.Format(time.RFC3339),
+	}
+	if row.RuleID.Valid {
+		s := row.RuleID.UUID.String()
+		entry.RuleID = &s
 	}
 	if row.ReportID.Valid {
 		s := row.ReportID.UUID.String()

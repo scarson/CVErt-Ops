@@ -65,22 +65,43 @@ func (s *Store) GetSSOConnection(ctx context.Context, orgID uuid.UUID) (*SSOConn
 	return result, nil
 }
 
-// UpdateSSOConnection updates all mutable fields of the org's SSO connection. A nil
-// clientSecretEnc keeps the stored ciphertext as the database holds it when the
-// update runs, not as the caller read it, so an edit that read the row before a
-// key rotation cannot restore the ciphertext under the old key.
-func (s *Store) UpdateSSOConnection(ctx context.Context, orgID uuid.UUID, displayName, issuerURL, clientID string, clientSecretEnc []byte, scopes []string, enabled bool) error {
-	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		return q.UpdateSSOConnection(ctx, generated.UpdateSSOConnectionParams{
+// UpdateSSOConnection applies edit to the org's SSO connection and returns the connection as
+// it was before and after, or (nil, nil, nil) if none exists. The row stays locked from the
+// read that edit receives until the write, so a concurrent edit or key rotation is neither
+// lost nor mixed with this one. edit changes the mutable fields in place. An error from edit
+// is returned as it is and stores nothing. edit must not block: it runs inside the transaction.
+func (s *Store) UpdateSSOConnection(ctx context.Context, orgID uuid.UUID, edit func(conn *SSOConnectionRow) error) (before, after *SSOConnectionRow, err error) {
+	err = s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		current, err := q.GetSSOConnectionForUpdate(ctx, orgID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("lock sso connection: %w", err)
+		}
+		edited := current
+		if err := edit(&edited); err != nil {
+			return err
+		}
+		updated, err := q.UpdateSSOConnection(ctx, generated.UpdateSSOConnectionParams{
 			OrgID:           orgID,
-			DisplayName:     displayName,
-			IssuerUrl:       issuerURL,
-			ClientID:        clientID,
-			ClientSecretEnc: clientSecretEnc,
-			Scopes:          scopes,
-			Enabled:         enabled,
+			DisplayName:     edited.DisplayName,
+			IssuerUrl:       edited.IssuerUrl,
+			ClientID:        edited.ClientID,
+			ClientSecretEnc: edited.ClientSecretEnc,
+			Scopes:          edited.Scopes,
+			Enabled:         edited.Enabled,
 		})
+		if err != nil {
+			return fmt.Errorf("update sso connection: %w", err)
+		}
+		before, after = &current, &updated
+		return nil
 	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return before, after, nil
 }
 
 // DeleteSSOConnection removes the org's SSO connection (cascades to email domains).

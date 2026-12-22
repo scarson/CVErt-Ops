@@ -45,13 +45,14 @@ type patchChannelBody struct {
 // ChannelEntry is the API shape of a notification channel. It is exported so
 // huma documents its fields where channelCreateEntry embeds it.
 type ChannelEntry struct {
-	ID        string          `json:"id"`
-	OrgID     string          `json:"org_id"`
-	Name      string          `json:"name"`
-	Type      string          `json:"type"`
-	Config    json.RawMessage `json:"config" doc:"Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. A webhook format of json or slack is shown unmasked; a webhook config stored without a format is delivered as json. The value of any field delivery does not read is replaced by [REDACTED]."`
-	CreatedAt string          `json:"created_at" format:"date-time"`
-	UpdatedAt string          `json:"updated_at" format:"date-time"`
+	ID                 string          `json:"id"`
+	OrgID              string          `json:"org_id"`
+	Name               string          `json:"name"`
+	Type               string          `json:"type" enum:"webhook,email"`
+	Config             json.RawMessage `json:"config" doc:"Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. A webhook format of json or slack is shown unmasked; a webhook config stored without a format is delivered as json. The value of any field delivery does not read is replaced by [REDACTED]."`
+	HasSecondarySecret bool            `json:"has_secondary_secret" doc:"True while a webhook channel's previous signing secret is still in use beside the current one: from a rotation of the secret until the previous one is cleared."`
+	CreatedAt          string          `json:"created_at" format:"date-time"`
+	UpdatedAt          string          `json:"updated_at" format:"date-time"`
 }
 
 // channelCreateEntry extends ChannelEntry with the signing secret, returned only at creation.
@@ -62,6 +63,20 @@ type channelCreateEntry struct {
 
 type rotateSecretResponse struct {
 	SigningSecret string `json:"signing_secret"`
+}
+
+// channelToEntry converts a channel row to its API shape, with its secrets masked.
+func channelToEntry(row store.NotificationChannelRow) ChannelEntry {
+	return ChannelEntry{
+		ID:                 row.ID.String(),
+		OrgID:              row.OrgID.String(),
+		Name:               row.Name,
+		Type:               row.Type,
+		Config:             channelResponseConfig(row.Config),
+		HasSecondarySecret: row.HasSecondarySecret,
+		CreatedAt:          row.CreatedAt.Format(time.RFC3339),
+		UpdatedAt:          row.UpdatedAt.Format(time.RFC3339),
+	}
 }
 
 // ── Handlers ──────────────────────────────────────────────────────────────────
@@ -81,6 +96,10 @@ func (srv *Server) createChannelHandler(w http.ResponseWriter, r *http.Request) 
 	}
 	if strings.TrimSpace(req.Name) == "" {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: "name is required", Location: "body.name"})
+		return
+	}
+	if detail := nameTooLong(req.Name); detail != nil {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 		return
 	}
 	if req.Type == "" {
@@ -153,15 +172,7 @@ func (srv *Server) createChannelHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	entry := ChannelEntry{
-		ID:        row.ID.String(),
-		OrgID:     row.OrgID.String(),
-		Name:      row.Name,
-		Type:      row.Type,
-		Config:    channelResponseConfig(row.Config),
-		CreatedAt: row.CreatedAt.Format(time.RFC3339),
-		UpdatedAt: row.UpdatedAt.Format(time.RFC3339),
-	}
+	entry := channelToEntry(store.NotificationChannelRow(*row))
 	writeLocation(w, r, row.ID.String())
 	if req.Type == "webhook" {
 		writeJSON(w, http.StatusCreated, channelCreateEntry{
@@ -210,15 +221,7 @@ func (srv *Server) getChannelHandler(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusNotFound, "not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, ChannelEntry{
-		ID:        row.ID.String(),
-		OrgID:     row.OrgID.String(),
-		Name:      row.Name,
-		Type:      row.Type,
-		Config:    channelResponseConfig(row.Config),
-		CreatedAt: row.CreatedAt.Format(time.RFC3339),
-		UpdatedAt: row.UpdatedAt.Format(time.RFC3339),
-	})
+	writeJSON(w, http.StatusOK, channelToEntry(*row))
 }
 
 // listChannelsHandler handles GET /api/v1/orgs/{org_id}/channels.
@@ -236,15 +239,7 @@ func (srv *Server) listChannelsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]ChannelEntry, len(rows))
 	for i, row := range rows {
-		items[i] = ChannelEntry{
-			ID:        row.ID.String(),
-			OrgID:     row.OrgID.String(),
-			Name:      row.Name,
-			Type:      row.Type,
-			Config:    channelResponseConfig(row.Config),
-			CreatedAt: row.CreatedAt.Format(time.RFC3339),
-			UpdatedAt: row.UpdatedAt.Format(time.RFC3339),
-		}
+		items[i] = channelToEntry(store.NotificationChannelRow(row))
 	}
 	writeList(w, items, "")
 }
@@ -290,6 +285,10 @@ func (srv *Server) patchChannelHandler(w http.ResponseWriter, r *http.Request) {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: "name cannot be empty", Location: "body.name"})
 			return
 		}
+		if detail := nameTooLong(*req.Name); detail != nil {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
+			return
+		}
 		params.Name = *req.Name
 	}
 	if req.Config != nil {
@@ -315,6 +314,10 @@ func (srv *Server) patchChannelHandler(w http.ResponseWriter, r *http.Request) {
 
 	updated, err := srv.store.UpdateNotificationChannel(r.Context(), orgID, id, params)
 	if err != nil {
+		if isUniqueViolation(err) {
+			writeProblem(w, http.StatusConflict, "a channel with this name already exists")
+			return
+		}
 		slog.ErrorContext(r.Context(), "update notification channel", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
@@ -323,15 +326,7 @@ func (srv *Server) patchChannelHandler(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusNotFound, "not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, ChannelEntry{
-		ID:        updated.ID.String(),
-		OrgID:     updated.OrgID.String(),
-		Name:      updated.Name,
-		Type:      updated.Type,
-		Config:    channelResponseConfig(updated.Config),
-		CreatedAt: updated.CreatedAt.Format(time.RFC3339),
-		UpdatedAt: updated.UpdatedAt.Format(time.RFC3339),
-	})
+	writeJSON(w, http.StatusOK, channelToEntry(store.NotificationChannelRow(*updated)))
 	srv.auditLog(r, audit.Entry{
 		OrgID:      orgID,
 		Action:     "update",

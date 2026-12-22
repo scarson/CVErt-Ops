@@ -3,10 +3,10 @@
 
 <script setup lang="ts">
 import { ref, computed } from 'vue'
-import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
 import { useOrgRequests, type OrgRequest } from '@/composables/useOrgRequests'
-import { hasRole, rolesAssignableBy } from '@/lib/roles'
+import { useOrgRole } from '@/composables/useOrgRole'
+import { rolesAssignableBy } from '@/lib/roles'
 import InviteMemberDialog from '@/components/settings/InviteMemberDialog.vue'
 import type { InvitationEntry } from '@/components/settings/InviteMemberDialog.vue'
 import { Button } from '@/components/ui/button'
@@ -45,8 +45,6 @@ interface MemberEntry {
   joined_at: string
 }
 
-const auth = useAuthStore()
-
 const members = ref<MemberEntry[]>([])
 const invitations = ref<InvitationEntry[]>([])
 const loading = ref(true)
@@ -60,8 +58,9 @@ const roleChangeError = ref('')
 const cancelError = ref('')
 const cancellingIds = ref<string[]>([])
 
-const userRole = computed(() => auth.activeOrg?.role ?? 'viewer')
-const isAdmin = computed(() => hasRole(userRole.value, 'admin'))
+const { role, atLeast } = useOrgRole()
+const userRole = computed(() => role.value ?? 'viewer')
+const isAdmin = computed(() => atLeast('admin'))
 
 function canChangeRole(member: MemberEntry): boolean {
   return isAdmin.value && member.role !== 'owner'

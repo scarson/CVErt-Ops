@@ -284,7 +284,7 @@ The function lives in `internal/alert/dsl` beside `watchlistExpr`, and a test co
 - Digest ticks leave the worker's select loop for a goroutine, one at a time, because the loop also claims deliveries every 5 seconds and `/readyz` reports it unhealthy after 10. A tick that finds the previous one still running does nothing. Shutdown cancels the run, which rolls back and leaves the report due.
 - No index is added. The statement reads the corpus through `cves_date_modified_canonical_cve_id_idx` and otherwise hashes.
 
-**Known limit.** The run holds a row lock on the report and a share lock on the org for its duration. A PATCH or DELETE of the report, or any change of the org row (suspend, rename, tier), waits for the run to end. If it waits more than 14 seconds, it fails with a statement timeout and must be repeated. Runs that long need a window of several hundred thousand CVEs.
+**Locks.** The run reads the CVEs before it locks the report's row and the org's row, so a PATCH or DELETE of the report, or a change of the org row (suspend, rename, tier), does not wait for the query. It then checks under the locks that the report is still due and still asks for the same CVEs. If not, it writes nothing (PLAN.md §12.1, digest run).
 
 ## 8. Not built, on purpose
 

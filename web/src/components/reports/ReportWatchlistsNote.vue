@@ -1,4 +1,4 @@
-<!-- ABOUTME: Explains the watchlists that a stored report lists, on the report's page. -->
+<!-- ABOUTME: Says on a report's page that its watchlists limit its digests. -->
 <!-- ABOUTME: A report without watchlists gets no note. -->
 
 <script setup lang="ts">
@@ -7,6 +7,6 @@ defineProps<{ watchlistIds: string[] }>()
 
 <template>
   <p v-if="watchlistIds.length > 0" class="text-sm text-muted-foreground" data-testid="report-watchlists-note">
-    This report lists watchlists, but digests cover all CVEs.
+    Digests of this report list only CVEs that match its watchlists.
   </p>
 </template>

@@ -81,7 +81,7 @@ func parseMessageContent(kind string, payload []byte) (messageContent, error) {
 			total:         digest.TotalCount,
 		}
 		if digest.TotalCount == 0 && len(digest.CVEs) == 0 {
-			content.emptyText = digestEmptyText
+			content.emptyText = digestEmptyText(digest.Scope)
 		}
 		return content, nil
 	default:

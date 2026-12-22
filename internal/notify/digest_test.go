@@ -211,13 +211,14 @@ func TestDigestPayload_JSON(t *testing.T) {
 	severity, score := "HIGH", 8.1
 	got, err := json.Marshal(digestPayload{
 		Frequency:  DigestWeekly,
+		Scope:      digestScopeWatchlists,
 		TotalCount: 2,
 		CVEs:       []cveSnapshot{{CVEID: "CVE-2026-0001", Severity: &severity, CVSSV3Score: &score, InCISAKEV: true}},
 	})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	const want = `{"frequency":"weekly","total_count":2,"cves":[` +
+	const want = `{"frequency":"weekly","scope":"watchlists","total_count":2,"cves":[` +
 		`{"cve_id":"CVE-2026-0001","severity":"HIGH","cvss_v3_score":8.1,"exploit_available":false,"in_cisa_kev":true}]}`
 	if string(got) != want {
 		t.Errorf("payload = %s, want %s", got, want)

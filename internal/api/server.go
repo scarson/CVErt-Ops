@@ -181,7 +181,7 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 		dbscSessionLimiter:    newIPRateLimiter(rate.Every(dbscSessionInterval), dbscSessionBurst, evictTTL),
 		orgRL:                 orgRL,
 		corpusRL:              corpusRL,
-		createOrgRL:           newOrgRateLimiter(orgClock, evictTTL),
+		createOrgRL:           newOrgRateLimiter(orgClock, max(evictTTL, createOrgRefill)),
 		tierCache:             tc,
 		ghAPIBaseURL:          "https://api.github.com",
 		eventWriter:           deps.EventWriter,

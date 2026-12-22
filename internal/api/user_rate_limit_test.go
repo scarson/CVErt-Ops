@@ -7,8 +7,14 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/scarson/cvert-ops/internal/config"
 )
 
 // createOrg sends POST /orgs and returns the status; a 429 must be the rate_limited problem
@@ -96,5 +102,30 @@ func TestWhoami_SessionLimitedPerUser(t *testing.T) {
 	}
 	if got := f.get(t, "/api/v1/orgs/"+orgID.String(), session, ""); got != http.StatusOK {
 		t.Errorf("the user's org request = %d, want 200", got)
+	}
+}
+
+// A RATE_LIMIT_EVICT_TTL shorter than the time an empty bucket needs to fill does not give
+// a user more orgs: the bucket is kept until it is full again.
+func TestCreateOrg_LimitOutlivesShortEvictTTL(t *testing.T) {
+	t.Parallel()
+	var nanos atomic.Int64
+	nanos.Store(time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC).UnixNano())
+	srv, err := NewServer(nil, &config.Config{JWTSecret: testJWTSecret, RateLimitEvictTTL: time.Minute}, //nolint:exhaustruct // test: only these fields matter
+		ServerDeps{OrgRateLimitClock: func() time.Time { return time.Unix(0, nanos.Load()) }})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	t.Cleanup(srv.Close)
+	userID := uuid.New()
+	for i := range 5 {
+		if !srv.allowOrgCreation(httptest.NewRecorder(), userID) {
+			t.Fatalf("create %d refused, want allowed", i+1)
+		}
+	}
+	nanos.Add(int64(2 * time.Minute))
+	srv.createOrgRL.evictIdle()
+	if srv.allowOrgCreation(httptest.NewRecorder(), userID) {
+		t.Error("create two minutes after the fifth allowed, want refused")
 	}
 }

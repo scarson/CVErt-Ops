@@ -94,11 +94,12 @@ func (srv *Server) corpusRateLimitMiddleware(next http.Handler) http.Handler {
 }
 
 // Each user may create createOrgBurst orgs at once and then one every createOrgInterval. An
-// idle bucket is full again within the default RATE_LIMIT_EVICT_TTL, so its eviction gives
+// empty bucket is full again after createOrgRefill, so evicting one idle for that long gives
 // nothing extra.
 const (
 	createOrgBurst    = 5
 	createOrgInterval = 3 * time.Minute
+	createOrgRefill   = createOrgBurst * createOrgInterval
 )
 
 // allowOrgCreation spends one org creation from the user's bucket. When the bucket is empty

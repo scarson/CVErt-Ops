@@ -123,18 +123,23 @@ func (s *Store) AddGroupMember(ctx context.Context, orgID, groupID, userID uuid.
 	return eligible, inserted, nil
 }
 
-// RemoveGroupMember removes userID from groupID within orgID.
-func (s *Store) RemoveGroupMember(ctx context.Context, orgID, groupID, userID uuid.UUID) error {
-	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		if err := q.RemoveGroupMember(ctx, generated.RemoveGroupMemberParams{
+// RemoveGroupMember removes userID from groupID within orgID. It reports false if the user
+// was not a member of the group.
+func (s *Store) RemoveGroupMember(ctx context.Context, orgID, groupID, userID uuid.UUID) (bool, error) {
+	var changed int64
+	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		var err error
+		changed, err = q.RemoveGroupMember(ctx, generated.RemoveGroupMemberParams{
 			GroupID: groupID,
 			UserID:  userID,
 			OrgID:   orgID,
-		}); err != nil {
-			return fmt.Errorf("remove group member: %w", err)
-		}
-		return nil
+		})
+		return err
 	})
+	if err != nil {
+		return false, fmt.Errorf("remove group member: %w", err)
+	}
+	return changed > 0, nil
 }
 
 // ListGroupMembers returns all members of groupID within orgID, ordered by display name.

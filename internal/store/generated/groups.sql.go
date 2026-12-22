@@ -312,7 +312,7 @@ func (q *Queries) ListOrgGroups(ctx context.Context, orgID uuid.UUID) ([]Group, 
 	return items, nil
 }
 
-const removeGroupMember = `-- name: RemoveGroupMember :exec
+const removeGroupMember = `-- name: RemoveGroupMember :execrows
 DELETE FROM group_members WHERE group_id = $1 AND user_id = $2 AND org_id = $3
 `
 
@@ -322,9 +322,12 @@ type RemoveGroupMemberParams struct {
 	OrgID   uuid.UUID
 }
 
-func (q *Queries) RemoveGroupMember(ctx context.Context, arg RemoveGroupMemberParams) error {
-	_, err := q.db.ExecContext(ctx, removeGroupMember, arg.GroupID, arg.UserID, arg.OrgID)
-	return err
+func (q *Queries) RemoveGroupMember(ctx context.Context, arg RemoveGroupMemberParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, removeGroupMember, arg.GroupID, arg.UserID, arg.OrgID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const removeSCIMManagedGroupMember = `-- name: RemoveSCIMManagedGroupMember :exec

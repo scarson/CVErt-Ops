@@ -410,6 +410,16 @@ func (srv *Server) rotateSecretHandler(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusNotFound, "not found")
 		return
 	}
+	// The entry says which secrets the channel has, never a secret or a hash of one.
+	srv.auditLog(r, audit.Entry{
+		OrgID:      orgID,
+		Action:     "update",
+		EntityType: "channel_signing_secret",
+		EntityID:   id.String(),
+		EntityName: ch.Name,
+		Success:    true,
+		NewState:   map[string]any{"rotated": true, "secondary_stored": true},
+	})
 	writeJSON(w, http.StatusOK, rotateSecretResponse{SigningSecret: secret})
 }
 
@@ -477,10 +487,23 @@ func (srv *Server) clearSecondarySecretHandler(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	if err := srv.store.ClearSecondarySecret(r.Context(), orgID, id); err != nil {
+	cleared, err := srv.store.ClearSecondarySecret(r.Context(), orgID, id)
+	if err != nil {
 		slog.ErrorContext(r.Context(), "clear secondary secret", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
+	}
+	if cleared {
+		srv.auditLog(r, audit.Entry{
+			OrgID:      orgID,
+			Action:     "delete",
+			EntityType: "channel_signing_secret",
+			EntityID:   id.String(),
+			EntityName: ch.Name,
+			Success:    true,
+			OldState:   map[string]any{"secondary_stored": true},
+			NewState:   map[string]any{"secondary_stored": false},
+		})
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

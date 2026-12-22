@@ -365,7 +365,7 @@ func TestRemoveGroupMember(t *testing.T) {
 
 	mustAddGroupMember(t, s.Store, org.ID, grp.ID, user.ID)
 
-	if err := s.RemoveGroupMember(ctx, org.ID, grp.ID, user.ID); err != nil {
+	if _, err := s.RemoveGroupMember(ctx, org.ID, grp.ID, user.ID); err != nil {
 		t.Fatalf("RemoveGroupMember: %v", err)
 	}
 
@@ -388,7 +388,7 @@ func TestRemoveGroupMember_NonExistentIsNoOp(t *testing.T) {
 	user := s.MustCreateUser(t, ctx, "grpnoopremove@example.com", "GrpNoopRemove", "", 0)
 
 	// Removing a user who was never added should not error.
-	if err := s.RemoveGroupMember(ctx, org.ID, grp.ID, user.ID); err != nil {
+	if _, err := s.RemoveGroupMember(ctx, org.ID, grp.ID, user.ID); err != nil {
 		t.Fatalf("RemoveGroupMember (non-existent): %v", err)
 	}
 }

@@ -43,7 +43,7 @@ WITH eligible AS (
 SELECT EXISTS (SELECT 1 FROM eligible) AS eligible,
        EXISTS (SELECT 1 FROM inserted) AS inserted;
 
--- name: RemoveGroupMember :exec
+-- name: RemoveGroupMember :execrows
 DELETE FROM group_members WHERE group_id = $1 AND user_id = $2 AND org_id = $3;
 
 -- name: ListGroupMembers :many

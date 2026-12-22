@@ -24,25 +24,17 @@ func (s *Store) CreateOrg(ctx context.Context, name string) (*generated.Organiza
 	return &row, nil
 }
 
-// UpdateOrg updates the org name. Returns (nil, nil) if the org is not found or soft-deleted.
-// Uses withBypassTx — organizations table has no RLS; caller updates the org itself.
-func (s *Store) UpdateOrg(ctx context.Context, id uuid.UUID, name string) (*generated.Organization, error) {
-	var result *generated.Organization
-	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		row, err := q.UpdateOrg(ctx, generated.UpdateOrgParams{ID: id, Name: name})
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		result = &row
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("update org: %w", err)
-	}
-	return result, nil
+// UpdateOrg applies edit to the org and returns it as it was before and after, or
+// (nil, nil, nil) if it does not exist or is deleted (see editRow). edit changes Name in place.
+func (s *Store) UpdateOrg(ctx context.Context, id uuid.UUID, edit func(org *generated.Organization) error) (before, after *generated.Organization, err error) {
+	return editRow(ctx, s, id, "org",
+		func(q *generated.Queries) (generated.Organization, error) {
+			return q.GetOrgForUpdate(ctx, id)
+		},
+		edit,
+		func(q *generated.Queries, org *generated.Organization) (generated.Organization, error) {
+			return q.UpdateOrg(ctx, generated.UpdateOrgParams{ID: id, Name: org.Name})
+		})
 }
 
 // UpdateOrgMFASettings updates the MFA-related columns on the org.

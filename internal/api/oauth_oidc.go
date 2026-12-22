@@ -414,7 +414,7 @@ func (srv *Server) oidcLinkCallbackHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	srv.auditLog(r, audit.Entry{ //nolint:exhaustruct // optional fields
+	srv.auditLog(r, audit.Entry{
 		OrgID:      conn.OrgID,
 		ActorID:    &userID,
 		Action:     "create",

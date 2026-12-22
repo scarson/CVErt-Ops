@@ -93,7 +93,7 @@ func createTestDelivery(t *testing.T, ctx context.Context, db *testutil.TestDB, 
 	}
 
 	// Bind channel to rule.
-	if err := db.BindChannelToRule(ctx, ruleRow.ID, channelID, orgID); err != nil {
+	if _, err := db.BindChannelToRule(ctx, ruleRow.ID, channelID, orgID); err != nil {
 		t.Fatalf("bind channel to rule (%s): %v", suffix, err)
 	}
 
@@ -957,7 +957,7 @@ func TestRotateAndReplay_RecoversChannel(t *testing.T) {
 			if err != nil {
 				t.Fatalf("CreateAlertRule: %v", err)
 			}
-			if err := db.BindChannelToRule(ctx, rule.ID, chanRow.ID, orgID); err != nil {
+			if _, err := db.BindChannelToRule(ctx, rule.ID, chanRow.ID, orgID); err != nil {
 				t.Fatalf("BindChannelToRule: %v", err)
 			}
 			if err := db.UpsertDelivery(ctx, orgID, rule.ID, chanRow.ID, json.RawMessage(`[{"cve_id":"CVE-2024-00001"}]`), 0); err != nil {

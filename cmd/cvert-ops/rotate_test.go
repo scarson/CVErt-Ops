@@ -506,7 +506,7 @@ func TestRotateEncryptionKey_ForeignKeyInsertDoesNotWait(t *testing.T) {
 
 	bindCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	if err := db.BindChannelToRule(bindCtx, rule.ID, f.liveChannelID, f.orgID); err != nil {
+	if _, err := db.BindChannelToRule(bindCtx, rule.ID, f.liveChannelID, f.orgID); err != nil {
 		t.Errorf("bind channel to rule while the rotation holds its row locks: %v", err)
 	}
 

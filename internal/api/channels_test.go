@@ -303,7 +303,7 @@ func TestDeleteChannel_409IfActiveRuleBound(t *testing.T) {
 	}
 
 	// Bind the channel to the rule via store (simulates the binding management API).
-	if err := db.BindChannelToRule(ctx,
+	if _, err := db.BindChannelToRule(ctx,
 		mustParseUUID(t, createdRule.ID),
 		mustParseUUID(t, createdChan.ID),
 		mustParseUUID(t, aliceReg.OrgID),

@@ -43,7 +43,7 @@ func newFanoutFixture(t *testing.T, ctx context.Context, s *testutil.TestDB, nam
 	f := fanoutFixture{orgID: org.ID, ruleID: rule.ID}
 	for i := range channels {
 		id, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, fmt.Sprintf("%sChan%d", name, i))
-		if err := s.BindChannelToRule(ctx, rule.ID, id, org.ID); err != nil {
+		if _, err := s.BindChannelToRule(ctx, rule.ID, id, org.ID); err != nil {
 			t.Fatalf("bind channel: %v", err)
 		}
 		f.channels = append(f.channels, id)
@@ -361,7 +361,7 @@ func TestFanOutAlertEvent_SuspendWaitsForClaim(t *testing.T) {
 			release := func() { _ = holder.Rollback() }
 			claimRes, claimDone := f.startFanOut(t, ctx, s, release, ev, onlyIfOpen)
 			s.WaitForLockWait(t, ctx, "ClaimAlertEventPayload", claimDone)
-			suspendRes, suspendDone := startHeldCall(t, ctx, release, func(ctx context.Context) (*store.AdminOrgRow, error) {
+			suspendRes, suspendDone := startHeldCall(t, ctx, release, func(ctx context.Context) (*store.AdminPatchedOrg, error) {
 				suspend := true
 				return s.AdminPatchOrg(ctx, f.orgID, store.AdminPatchOrgParams{Suspend: &suspend})
 			})

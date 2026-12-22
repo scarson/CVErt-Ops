@@ -769,7 +769,7 @@ func TestUnbindChannelFromRule_204(t *testing.T) {
 	}
 
 	// Bind via store directly.
-	if err := db.BindChannelToRule(ctx,
+	if _, err := db.BindChannelToRule(ctx,
 		mustParseUUID(t, createdRule.ID),
 		mustParseUUID(t, createdChan.ID),
 		mustParseUUID(t, aliceReg.OrgID),
@@ -872,10 +872,10 @@ func TestListChannelsForRule(t *testing.T) {
 	// Bind both channels via store.
 	orgUUID := mustParseUUID(t, aliceReg.OrgID)
 	ruleUUID := mustParseUUID(t, createdRule.ID)
-	if err := db.BindChannelToRule(ctx, ruleUUID, mustParseUUID(t, chan1.ID), orgUUID); err != nil {
+	if _, err := db.BindChannelToRule(ctx, ruleUUID, mustParseUUID(t, chan1.ID), orgUUID); err != nil {
 		t.Fatalf("bind channel 1: %v", err)
 	}
-	if err := db.BindChannelToRule(ctx, ruleUUID, mustParseUUID(t, chan2.ID), orgUUID); err != nil {
+	if _, err := db.BindChannelToRule(ctx, ruleUUID, mustParseUUID(t, chan2.ID), orgUUID); err != nil {
 		t.Fatalf("bind channel 2: %v", err)
 	}
 

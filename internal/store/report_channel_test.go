@@ -411,7 +411,7 @@ func TestChannelHasActiveBindings_ShortCircuitOnRules(t *testing.T) {
 	if err := s.SetAlertRuleStatus(ctx, org.ID, rule.ID, "active"); err != nil {
 		t.Fatalf("SetAlertRuleStatus: %v", err)
 	}
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 

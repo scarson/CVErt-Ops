@@ -118,30 +118,18 @@ func (srv *Server) updateOrgHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Read current org to merge pointer fields.
-	existing, err := srv.store.GetOrgByID(r.Context(), orgID)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "update org: read existing", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if existing == nil {
-		writeProblem(w, http.StatusNotFound, "org not found")
+	if req.Name != nil && strings.TrimSpace(*req.Name) == "" {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
+			&huma.ErrorDetail{Message: "name is required", Location: "body.name"})
 		return
 	}
 
-	// Merge: use existing value when pointer field is nil.
-	name := existing.Name
-	if req.Name != nil {
-		if strings.TrimSpace(*req.Name) == "" {
-			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
-				&huma.ErrorDetail{Message: "name is required", Location: "body.name"})
-			return
+	before, org, err := srv.store.UpdateOrg(r.Context(), orgID, func(org *generated.Organization) error {
+		if req.Name != nil {
+			org.Name = *req.Name
 		}
-		name = *req.Name
-	}
-
-	org, err := srv.store.UpdateOrg(r.Context(), orgID, name)
+		return nil
+	})
 	if err != nil {
 		slog.ErrorContext(r.Context(), "update org", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
@@ -150,6 +138,18 @@ func (srv *Server) updateOrgHandler(w http.ResponseWriter, r *http.Request) {
 	if org == nil {
 		writeProblem(w, http.StatusNotFound, "org not found")
 		return
+	}
+	if org.Name != before.Name {
+		srv.auditLog(r, audit.Entry{
+			OrgID:      orgID,
+			Action:     "update",
+			EntityType: "organization",
+			EntityID:   orgID.String(),
+			EntityName: org.Name,
+			Success:    true,
+			OldState:   map[string]any{"name": before.Name},
+			NewState:   map[string]any{"name": org.Name},
+		})
 	}
 
 	writeJSON(w, http.StatusOK, orgResponseBody{

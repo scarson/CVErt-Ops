@@ -59,7 +59,7 @@ func TestDeliver_SlackClaimLostBeforeBegin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}
-	if err := s.BindChannelToRule(ctx, rule.ID, ch.ID, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, ch.ID, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 	if err := s.UpsertDelivery(ctx, org.ID, rule.ID, ch.ID, []byte(`{"cve_id":"CVE-2025-9040"}`), 0); err != nil {

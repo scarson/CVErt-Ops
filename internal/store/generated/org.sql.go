@@ -264,6 +264,30 @@ func (q *Queries) GetOrgByID(ctx context.Context, id uuid.UUID) (Organization, e
 	return i, err
 }
 
+const getOrgForUpdate = `-- name: GetOrgForUpdate :one
+SELECT id, name, created_at, deleted_at, tier, tier_overrides, suspended_at, mfa_required_all, mfa_remember_device_allowed, mfa_remember_device_days FROM organizations WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE
+`
+
+// FOR NO KEY UPDATE is the lock an UPDATE of these columns takes, so an insert that
+// references the org does not wait for the edit.
+func (q *Queries) GetOrgForUpdate(ctx context.Context, id uuid.UUID) (Organization, error) {
+	row := q.db.QueryRowContext(ctx, getOrgForUpdate, id)
+	var i Organization
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.CreatedAt,
+		&i.DeletedAt,
+		&i.Tier,
+		&i.TierOverrides,
+		&i.SuspendedAt,
+		&i.MfaRequiredAll,
+		&i.MfaRememberDeviceAllowed,
+		&i.MfaRememberDeviceDays,
+	)
+	return i, err
+}
+
 const getOrgInvitationByID = `-- name: GetOrgInvitationByID :one
 SELECT id, org_id, email, role, token, created_by, expires_at, accepted_at, created_at FROM org_invitations WHERE id = $1 AND org_id = $2 LIMIT 1
 `

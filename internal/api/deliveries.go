@@ -11,6 +11,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+
+	"github.com/scarson/cvert-ops/internal/audit"
 )
 
 // ── Rate limiter ──────────────────────────────────────────────────────────────
@@ -311,10 +313,21 @@ func (srv *Server) replayDeliveryHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if err := srv.store.ReplayDelivery(r.Context(), id, orgID); err != nil {
+	replayed, err := srv.store.ReplayDelivery(r.Context(), id, orgID)
+	if err != nil {
 		slog.ErrorContext(r.Context(), "replay delivery", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
+	}
+	if replayed {
+		srv.auditLog(r, audit.Entry{
+			OrgID:      orgID,
+			Action:     "update",
+			EntityType: "delivery",
+			EntityID:   id.String(),
+			Success:    true,
+			NewState:   map[string]any{"replayed": true, "channel_id": delivery.ChannelID.String()},
+		})
 	}
 
 	w.WriteHeader(http.StatusNoContent)

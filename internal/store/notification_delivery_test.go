@@ -417,7 +417,7 @@ func TestReplayDelivery_ResetsFailedToZero(t *testing.T) {
 	}
 
 	// Replay: must reset to pending with attempt_count=0.
-	if err := s.ReplayDelivery(ctx, claimed[0].ID, orgID); err != nil {
+	if _, err := s.ReplayDelivery(ctx, claimed[0].ID, orgID); err != nil {
 		t.Fatalf("ReplayDelivery: %v", err)
 	}
 
@@ -910,7 +910,7 @@ func TestReplayDelivery_CrossOrgIsolation(t *testing.T) {
 	mustExhaustDelivery(t, s, ctx, claimed[0], store.DeliveryFailure{Detail: "permanent failure", ForOrg: "permanent failure"})
 
 	// org2 attempts to replay org1's delivery — should be a no-op.
-	if err := s.ReplayDelivery(ctx, claimed[0].ID, orgID2); err != nil {
+	if _, err := s.ReplayDelivery(ctx, claimed[0].ID, orgID2); err != nil {
 		t.Fatalf("ReplayDelivery(wrong org): %v", err)
 	}
 
@@ -921,7 +921,7 @@ func TestReplayDelivery_CrossOrgIsolation(t *testing.T) {
 	}
 
 	// org1 can replay its own delivery.
-	if err := s.ReplayDelivery(ctx, claimed[0].ID, orgID1); err != nil {
+	if _, err := s.ReplayDelivery(ctx, claimed[0].ID, orgID1); err != nil {
 		t.Fatalf("ReplayDelivery(org1): %v", err)
 	}
 	status = getDeliveryStatus(t, s, ctx, claimed[0].ID)
@@ -948,7 +948,7 @@ func TestReplayDelivery_NoOpFromPending(t *testing.T) {
 	}
 
 	// Replay from pending status should be a no-op (SQL guard: WHERE status IN ('failed', 'cancelled')).
-	if err := s.ReplayDelivery(ctx, deliveryID, orgID); err != nil {
+	if _, err := s.ReplayDelivery(ctx, deliveryID, orgID); err != nil {
 		t.Fatalf("ReplayDelivery(pending): %v", err)
 	}
 
@@ -971,7 +971,7 @@ func TestReplayDelivery_NoOpFromSucceeded(t *testing.T) {
 	mustCompleteDelivery(t, s, ctx, claimed[0])
 
 	// Replay from succeeded status should be a no-op.
-	if err := s.ReplayDelivery(ctx, claimed[0].ID, orgID); err != nil {
+	if _, err := s.ReplayDelivery(ctx, claimed[0].ID, orgID); err != nil {
 		t.Fatalf("ReplayDelivery(succeeded): %v", err)
 	}
 
@@ -1367,7 +1367,7 @@ func TestReplayAlertDelivery_NewerBatchPending(t *testing.T) {
 	mustExhaustDelivery(t, s, ctx, claimed[0], failure)
 	mustUpsertDelivery(t, s, ctx, orgID, ruleID, chanID, []byte(`{"cve_id":"CVE-2025-4002"}`), 0)
 
-	if err := s.ReplayDelivery(ctx, claimed[0].ID, orgID); err != nil {
+	if _, err := s.ReplayDelivery(ctx, claimed[0].ID, orgID); err != nil {
 		t.Fatalf("ReplayDelivery: %v", err)
 	}
 
@@ -2300,7 +2300,7 @@ func TestReplayDelivery_ResetsChunkProgress(t *testing.T) {
 	mustSendChunks(t, s, ctx, claim, "dest-a", 2)
 	mustExhaustDelivery(t, s, ctx, claim, store.DeliveryFailure{Detail: "permanent failure", ForOrg: "permanent failure"})
 
-	if err := s.ReplayDelivery(ctx, claim.ID, claim.OrgID); err != nil {
+	if _, err := s.ReplayDelivery(ctx, claim.ID, claim.OrgID); err != nil {
 		t.Fatalf("ReplayDelivery: %v", err)
 	}
 	st := readDeliveryState(t, s, ctx, claim.ID)

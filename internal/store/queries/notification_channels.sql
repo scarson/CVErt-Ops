@@ -74,10 +74,11 @@ SET signing_secret_secondary_enc = signing_secret_enc,
     updated_at                   = now()
 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL;
 
--- name: ClearSecondarySecret :exec
+-- name: ClearSecondarySecret :execrows
 UPDATE notification_channels
 SET signing_secret_secondary_enc = NULL, updated_at = now()
-WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL;
+WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+  AND signing_secret_secondary_enc IS NOT NULL;
 
 -- name: ChannelHasActiveBoundRules :one
 -- Pre-flight check before soft-delete. Active = not draft/disabled/deleted.

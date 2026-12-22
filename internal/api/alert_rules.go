@@ -1231,10 +1231,22 @@ func (srv *Server) bindRuleChannelHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if err := srv.store.BindChannelToRule(r.Context(), ruleID, channelID, orgID); err != nil {
+	bound, err := srv.store.BindChannelToRule(r.Context(), ruleID, channelID, orgID)
+	if err != nil {
 		slog.ErrorContext(r.Context(), "bind channel to rule", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
+	}
+	if bound {
+		srv.auditLog(r, audit.Entry{
+			OrgID:      orgID,
+			Action:     "bind",
+			EntityType: "alert_rule_channel_binding",
+			EntityID:   ruleID.String(),
+			EntityName: rule.Name,
+			Success:    true,
+			NewState:   map[string]any{"rule_id": ruleID.String(), "channel_id": channelID.String()},
+		})
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1258,23 +1270,24 @@ func (srv *Server) unbindRuleChannelHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Check binding exists before attempting delete (DELETE is a no-op on missing rows).
-	exists, err := srv.store.ChannelRuleBindingExists(r.Context(), ruleID, channelID, orgID)
+	unbound, err := srv.store.UnbindChannelFromRule(r.Context(), ruleID, channelID, orgID)
 	if err != nil {
-		slog.ErrorContext(r.Context(), "check channel rule binding", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if !exists {
-		writeProblem(w, http.StatusNotFound, "not found")
-		return
-	}
-
-	if err := srv.store.UnbindChannelFromRule(r.Context(), ruleID, channelID, orgID); err != nil {
 		slog.ErrorContext(r.Context(), "unbind channel from rule", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	if !unbound {
+		writeProblem(w, http.StatusNotFound, "not found")
+		return
+	}
+	srv.auditLog(r, audit.Entry{
+		OrgID:      orgID,
+		Action:     "unbind",
+		EntityType: "alert_rule_channel_binding",
+		EntityID:   ruleID.String(),
+		Success:    true,
+		OldState:   map[string]any{"rule_id": ruleID.String(), "channel_id": channelID.String()},
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
 

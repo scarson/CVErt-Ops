@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -443,15 +444,18 @@ func TestUpdateOrg(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "OldName")
 
-	updated, err := s.UpdateOrg(ctx, org.ID, "NewName")
+	before, updated, err := s.UpdateOrg(ctx, org.ID, func(o *generated.Organization) error {
+		o.Name = "NewName"
+		return nil
+	})
 	if err != nil {
 		t.Fatalf("UpdateOrg: %v", err)
 	}
 	if updated == nil {
 		t.Fatal("UpdateOrg returned nil")
 	}
-	if updated.Name != "NewName" {
-		t.Errorf("Name = %q, want NewName", updated.Name)
+	if before.Name != "OldName" || updated.Name != "NewName" {
+		t.Errorf("Name = %q then %q, want OldName then NewName", before.Name, updated.Name)
 	}
 }
 
@@ -460,7 +464,10 @@ func TestUpdateOrg_NotFound(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
-	updated, err := s.UpdateOrg(ctx, uuid.New(), "X")
+	_, updated, err := s.UpdateOrg(ctx, uuid.New(), func(*generated.Organization) error {
+		t.Error("the edit ran without an org")
+		return nil
+	})
 	if err != nil {
 		t.Fatalf("UpdateOrg(not found): %v", err)
 	}

@@ -39,10 +39,11 @@ func (q *Queries) ChannelHasActiveBoundRules(ctx context.Context, arg ChannelHas
 	return has_active_rules, err
 }
 
-const clearSecondarySecret = `-- name: ClearSecondarySecret :exec
+const clearSecondarySecret = `-- name: ClearSecondarySecret :execrows
 UPDATE notification_channels
 SET signing_secret_secondary_enc = NULL, updated_at = now()
 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+  AND signing_secret_secondary_enc IS NOT NULL
 `
 
 type ClearSecondarySecretParams struct {
@@ -50,9 +51,12 @@ type ClearSecondarySecretParams struct {
 	OrgID uuid.UUID
 }
 
-func (q *Queries) ClearSecondarySecret(ctx context.Context, arg ClearSecondarySecretParams) error {
-	_, err := q.db.ExecContext(ctx, clearSecondarySecret, arg.ID, arg.OrgID)
-	return err
+func (q *Queries) ClearSecondarySecret(ctx context.Context, arg ClearSecondarySecretParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, clearSecondarySecret, arg.ID, arg.OrgID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const createNotificationChannel = `-- name: CreateNotificationChannel :one

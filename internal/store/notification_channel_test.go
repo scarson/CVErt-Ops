@@ -315,7 +315,7 @@ func TestClearSecondarySecret(t *testing.T) {
 	}
 
 	// Clear the secondary secret.
-	if err := s.ClearSecondarySecret(ctx, org.ID, chanID); err != nil {
+	if _, err := s.ClearSecondarySecret(ctx, org.ID, chanID); err != nil {
 		t.Fatalf("ClearSecondarySecret: %v", err)
 	}
 
@@ -512,7 +512,7 @@ func TestClearSecondarySecret_CrossOrgIsolation(t *testing.T) {
 	}
 
 	// org2 must not be able to clear org1's secondary secret.
-	if err := s.ClearSecondarySecret(ctx, org2.ID, chanID); err != nil {
+	if _, err := s.ClearSecondarySecret(ctx, org2.ID, chanID); err != nil {
 		t.Fatalf("ClearSecondarySecret(wrong org): %v", err)
 	}
 
@@ -551,7 +551,7 @@ func TestChannelHasActiveBoundRules_CrossOrgIsolation(t *testing.T) {
 	if err := s.SetAlertRuleStatus(ctx, org1.ID, rule.ID, "active"); err != nil {
 		t.Fatalf("SetAlertRuleStatus: %v", err)
 	}
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org1.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org1.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 
@@ -762,7 +762,7 @@ func TestChannelHasActiveBoundRules_DraftDisabledExcluded(t *testing.T) {
 	if err := s.SetAlertRuleStatus(ctx, org.ID, rule.ID, "draft"); err != nil {
 		t.Fatalf("SetAlertRuleStatus(draft): %v", err)
 	}
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 

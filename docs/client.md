@@ -82,7 +82,7 @@ The client sends the key as `Authorization: Bearer`, keeps no cookies, follows n
 
 `whoami`, `cves sources`, `cves fix-status`, `rules validate` and `rules dry-run` print JSON whatever `--output` says, with a note on stderr.
 
-Errors go to stderr as one line, `cvert: <message>`, followed for an API error by the problem's `type`, `title`, `detail`, each error's location and message, `retry-after` when the server sent one, and the `request-id`. When the server's TLS certificate cannot be verified, a `cause` line says why in plain words: it is not trusted (`CVERT_CA_FILE` can name a private authority's certificate), is for another host name, has expired or is not valid yet, or could not be verified for another reason. Nothing but the result goes to stdout. An enum value the client does not know is kept in the output as received and named in a note on stderr.
+Errors go to stderr as one line, `cvert: <message>`, followed for an API error by the problem's `type`, `title`, `detail`, each error's location and message, `retry-after` when the server sent one, and the `request-id`. When the TLS certificate of the server, or of an `https://` proxy, cannot be verified, a `cause` line says which and why in plain words: it is not trusted (`CVERT_CA_FILE` can name a private authority's certificate), is for another host name, has expired or is not valid yet (itself or the authority that signed it), or could not be verified for another reason. Nothing but the result goes to stdout. An enum value the client does not know is kept in the output as received and named in a note on stderr.
 
 ### `cves search`
 

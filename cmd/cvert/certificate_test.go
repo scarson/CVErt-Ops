@@ -3,6 +3,8 @@
 package main
 
 import (
+	"cmp"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -22,10 +24,9 @@ import (
 	"time"
 )
 
-// certificateServer starts a TLS server on loopback that answers every request with whoamiBody, and
-// returns its URL and a PEM file of its self-signed certificate, which edit adjusts. As issued, the
-// certificate names the server's address and is valid now.
-func certificateServer(t *testing.T, edit func(*x509.Certificate)) (url, caFile string) {
+// issueCertificate returns a certificate for a server on loopback, which edit adjusts, and its key.
+// As issued it is valid now and may sign others. issuer signs it, or it signs itself when issuer is nil.
+func issueCertificate(t *testing.T, issuer *tls.Certificate, edit func(*x509.Certificate)) *tls.Certificate {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -43,44 +44,69 @@ func certificateServer(t *testing.T, edit func(*x509.Certificate)) (url, caFile 
 		IsCA:                  true,
 	}
 	edit(template)
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	parent, signer := template, crypto.PrivateKey(key)
+	if issuer != nil {
+		parent, signer = issuer.Leaf, issuer.PrivateKey
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, parent, &key.PublicKey, signer)
 	if err != nil {
 		t.Fatal(err)
 	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
+}
+
+// certificateServer starts a TLS server on loopback that shows certificate and answers every request
+// with whoamiBody, and returns its URL and a PEM file of authority.
+func certificateServer(t *testing.T, certificate, authority *tls.Certificate) (url, caFile string) {
+	t.Helper()
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, whoamiBody) }))
-	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{*certificate}}
 	// The server logs each handshake the client breaks off.
 	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	caFile = filepath.Join(t.TempDir(), "ca.pem")
-	writeFile(t, caFile, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})))
+	writeFile(t, caFile, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: authority.Leaf.Raw})))
 	return srv.URL, caFile
 }
 
 func TestCertificateFaultsAreNamed(t *testing.T) {
 	t.Parallel()
 	asIssued := func(*x509.Certificate) {}
+	expired := func(c *x509.Certificate) { c.NotAfter = time.Now().Add(-24 * time.Hour) }
 	for name, tc := range map[string]struct {
 		edit    func(*x509.Certificate)
 		trusted bool
+		// issuer, when set, adjusts the authority that signs the certificate, which then does not sign itself.
+		issuer func(*x509.Certificate)
 		// want is in the message; empty means the certificate is accepted.
 		want string
 	}{
-		"a certificate that verifies":    {asIssued, true, ""},
-		"an authority that is not known": {asIssued, false, "is not trusted"},
-		"another host name": {func(c *x509.Certificate) {
+		"a certificate that verifies":    {edit: asIssued, trusted: true},
+		"an authority that is not known": {edit: asIssued, want: "is not trusted"},
+		"another host name": {edit: func(c *x509.Certificate) {
 			c.IPAddresses, c.DNSNames = nil, []string{"elsewhere.example.test"}
-		}, true, "is for another host name"},
-		"an expired certificate":        {func(c *x509.Certificate) { c.NotAfter = time.Now().Add(-24 * time.Hour) }, true, "has expired"},
-		"a certificate from the future": {func(c *x509.Certificate) { c.NotBefore = time.Now().Add(24 * time.Hour) }, true, "is not valid yet"},
-		"a certificate not for servers": {func(c *x509.Certificate) {
+		}, trusted: true, want: "is for another host name"},
+		"an expired certificate": {edit: expired, trusted: true, want: "has expired"},
+		"an expired authority": {edit: asIssued, trusted: true, issuer: expired,
+			want: "is signed by a certificate authority whose own certificate has expired"},
+		"a certificate from the future": {edit: func(c *x509.Certificate) { c.NotBefore = time.Now().Add(24 * time.Hour) }, trusted: true, want: "is not valid yet"},
+		"a certificate not for servers": {edit: func(c *x509.Certificate) {
 			c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
-		}, true, "could not be verified"},
+		}, trusted: true, want: "could not be verified"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			url, caFile := certificateServer(t, tc.edit)
+			var issuer *tls.Certificate
+			if tc.issuer != nil {
+				issuer = issueCertificate(t, nil, tc.issuer)
+			}
+			certificate := issueCertificate(t, issuer, tc.edit)
+			url, caFile := certificateServer(t, certificate, cmp.Or(issuer, certificate))
 			env := []string{"CVERT_URL=" + url, "CVERT_API_KEY=" + testKey, "NO_PROXY=*"}
 			if tc.trusted {
 				env = append(env, "CVERT_CA_FILE="+caFile)

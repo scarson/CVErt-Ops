@@ -192,7 +192,7 @@ func classifyStartup(ctx context.Context, err error) startupOutcome {
 		status = e.Status
 	case *apiclient.TransportError:
 		if !e.ResponseReceived {
-			if fault := certificateFault(e); fault != "" {
+			if fault := apiclient.CertificateFault(e); fault != "" {
 				return outage("no answer from the server: " + fault + "; run cvert whoami to see the details")
 			}
 			return outage("no answer from the server (network error)")

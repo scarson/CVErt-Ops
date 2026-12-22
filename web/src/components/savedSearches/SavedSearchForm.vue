@@ -148,6 +148,11 @@ async function save() {
 <template>
   <form ref="form" novalidate class="max-w-4xl" data-testid="search-form" @submit.prevent="save">
     <fieldset :disabled="busy" class="min-w-0 space-y-8">
+      <p v-if="stored?.isShared" class="text-sm text-muted-foreground" data-testid="shared-notice">
+        {{ stored.isCreator ? 'This search is shared' : 'Another member made this search. It is shared' }}:
+        everyone in the organization sees what you change.
+      </p>
+
       <div class="space-y-2">
         <label :for="nameId" class="block text-sm font-medium">Name</label>
         <Input
@@ -184,7 +189,7 @@ async function save() {
           <label :for="sharedId">Share with everyone in the organization</label>
         </div>
         <p :id="sharedHintId" class="text-muted-foreground">
-          Everyone can then run it. Only the person who made it and admins can change or delete it.
+          Everyone can then see it and run it. Only the person who made it and admins can change or delete it.
         </p>
         <div role="status">
           <p v-if="hidesFromCaller" data-testid="unshare-warning">

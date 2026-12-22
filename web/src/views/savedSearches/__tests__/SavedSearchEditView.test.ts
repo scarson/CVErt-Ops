@@ -439,6 +439,16 @@ describe('SavedSearchEditView', () => {
       expect(path()).toBe(EDIT)
     })
 
+    it.each([
+      [{ is_shared: false, is_creator: true }, 'member', null],
+      [{ is_shared: true, is_creator: true }, 'member', 'This search is shared: everyone in the organization sees what you change.'],
+      [{ is_shared: true, is_creator: false }, 'admin', 'Another member made this search. It is shared: everyone in the organization sees what you change.'],
+    ])('says at the top who a change concerns: %o', async (search, role, text) => {
+      await openEdit(search, role)
+      expect(has('shared-notice')).toBe(text !== null)
+      if (text !== null) expect(get('shared-notice').text()).toBe(text)
+    })
+
     describe('of another member’s search', () => {
       const theirs = { is_creator: false, is_shared: true }
 

@@ -196,6 +196,37 @@ func TestAudit_OrgUpdate(t *testing.T) {
 	})
 }
 
+func TestAudit_Member(t *testing.T) {
+	t.Parallel()
+	f := newAuditFixture(t)
+	ctx := context.Background()
+	user := f.db.MustCreateUser(t, ctx, "patched@example.com", "Patched", "", 0)
+	f.db.MustCreateOrgMember(t, ctx, f.orgID, user.ID, "viewer")
+	path := f.base + "/members/" + user.ID.String()
+	deactivatedAt := func() string {
+		member, err := f.db.GetOrgMemberFull(ctx, f.orgID, user.ID)
+		if err != nil || member == nil || !member.DeactivatedAt.Valid {
+			t.Fatalf("GetOrgMemberFull = (%+v, %v), want a deactivated member", member, err)
+		}
+		return member.DeactivatedAt.Time.String()
+	}
+
+	requireAuditSteps(t, f, "member", user.ID.String(), []auditStep{
+		{name: "change every field", method: http.MethodPatch, path: path, body: `{"role":"member","active":false,"scim_exempt":true}`, status: http.StatusOK, action: "update", old: `{"role":"viewer","active":true,"scim_exempt":false}`, new: `{"role":"member","active":false,"scim_exempt":true}`},
+	})
+	first := deactivatedAt()
+	requireAuditSteps(t, f, "member", user.ID.String(), []auditStep{
+		{name: "same values", method: http.MethodPatch, path: path, body: `{"role":"member","active":false,"scim_exempt":true}`, status: http.StatusOK},
+	})
+	if again := deactivatedAt(); again != first {
+		t.Errorf("deactivated_at = %s after a second deactivation, want %s", again, first)
+	}
+	requireAuditSteps(t, f, "member", user.ID.String(), []auditStep{
+		{name: "one changed field", method: http.MethodPatch, path: path, body: `{"role":"member","active":true}`, status: http.StatusOK, action: "update", old: `{"active":false}`, new: `{"active":true}`},
+		{name: "refused role", method: http.MethodPatch, path: path, body: `{"role":"owner","active":false}`, status: http.StatusUnprocessableEntity},
+	})
+}
+
 func TestAudit_MFASettings(t *testing.T) {
 	t.Parallel()
 	f := newAuditFixture(t)

@@ -277,7 +277,8 @@ func (srv *Server) updateMemberRoleHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	oldState := map[string]any{"role": current.Role}
+	// The fields the request changes. One that already has the value sent is not written.
+	oldState := map[string]any{}
 	newState := map[string]any{}
 
 	// Handle role update.
@@ -306,16 +307,19 @@ func (srv *Server) updateMemberRoleHandler(w http.ResponseWriter, r *http.Reques
 			return
 		}
 
-		if err := srv.store.UpdateOrgMemberRole(r.Context(), orgID, targetID, role); err != nil {
-			slog.ErrorContext(r.Context(), "update member role", "error", err)
-			writeProblem(w, http.StatusInternalServerError, "internal error")
-			return
+		if role != current.Role {
+			if err := srv.store.UpdateOrgMemberRole(r.Context(), orgID, targetID, role); err != nil {
+				slog.ErrorContext(r.Context(), "update member role", "error", err)
+				writeProblem(w, http.StatusInternalServerError, "internal error")
+				return
+			}
+			oldState["role"], newState["role"] = current.Role, role
 		}
-		newState["role"] = role
 	}
 
 	// Handle active status (deactivation/reactivation).
-	if req.Active != nil {
+	active := !current.DeactivatedAt.Valid
+	if req.Active != nil && *req.Active != active {
 		if !*req.Active {
 			// Deactivation: protect sole owner.
 			if current.Role == "owner" {
@@ -335,25 +339,24 @@ func (srv *Server) updateMemberRoleHandler(w http.ResponseWriter, r *http.Reques
 				writeProblem(w, http.StatusInternalServerError, "internal error")
 				return
 			}
-			newState["active"] = false
 		} else {
 			if err := srv.store.ReactivateOrgMember(r.Context(), orgID, targetID); err != nil {
 				slog.ErrorContext(r.Context(), "reactivate member", "error", err)
 				writeProblem(w, http.StatusInternalServerError, "internal error")
 				return
 			}
-			newState["active"] = true
 		}
+		oldState["active"], newState["active"] = active, *req.Active
 	}
 
 	// Handle scim_exempt flag.
-	if req.SCIMExempt != nil {
+	if req.SCIMExempt != nil && *req.SCIMExempt != current.ScimExempt {
 		if err := srv.store.UpdateOrgMemberSCIMExempt(r.Context(), orgID, targetID, *req.SCIMExempt); err != nil {
 			slog.ErrorContext(r.Context(), "update scim exempt", "error", err)
 			writeProblem(w, http.StatusInternalServerError, "internal error")
 			return
 		}
-		newState["scim_exempt"] = *req.SCIMExempt
+		oldState["scim_exempt"], newState["scim_exempt"] = current.ScimExempt, *req.SCIMExempt
 	}
 
 	// Re-read to get current state for response.

@@ -207,6 +207,18 @@ var fixStatePriority = map[string]int{
 	"Not affected":         6,
 }
 
+// readFixState returns the fixStatePriority spelling of a fix_state Red Hat sent,
+// whatever its letter case and spacing. Any other value is returned as sent.
+func readFixState(sent string) string {
+	words := strings.Join(strings.Fields(sent), " ")
+	for known := range fixStatePriority {
+		if strings.EqualFold(words, known) {
+			return known
+		}
+	}
+	return sent
+}
+
 // parseListResponse decodes the Red Hat CVE list endpoint JSON array.
 func parseListResponse(r io.Reader) ([]listEntry, error) {
 	var entries []listEntry
@@ -221,6 +233,9 @@ func parseDetailResponse(r io.Reader) (*detailRecord, error) {
 	var detail detailRecord
 	if err := json.NewDecoder(r).Decode(&detail); err != nil {
 		return nil, err
+	}
+	for i := range detail.PackageState {
+		detail.PackageState[i].FixState = readFixState(detail.PackageState[i].FixState)
 	}
 	return &detail, nil
 }
@@ -329,9 +344,20 @@ func affectedProductCPEs(d detailRecord) []string {
 // those "Under investigation" under a status of their own: Red Hat has not decided
 // yet, and its record changes when it does. A value Red Hat is not known to send
 // counts as affected, as in the fix-status view: package_state holds no fixed
-// package, and a missed alert is worse than one too many.
+// package, and a missed alert is worse than one too many. fetchDetail logs it.
 func isAffectedState(fixState string) bool {
 	return fixState != "Not affected" && fixState != "Under investigation"
+}
+
+// unknownFixStates returns the fix states Red Hat is not known to send, once each.
+func unknownFixStates(states []packageState) []string {
+	var unknown []string
+	for _, ps := range states {
+		if _, known := fixStatePriority[ps.FixState]; !known && !slices.Contains(unknown, ps.FixState) {
+			unknown = append(unknown, ps.FixState)
+		}
+	}
+	return unknown
 }
 
 // buildVendorEnrichment extracts Red Hat-specific metadata.
@@ -696,6 +722,11 @@ func (a *Adapter) fetchDetail(ctx context.Context, cveID string) (*feed.Canonica
 				slog.String("cve_id", cveID),
 				slog.String("cpe_raw", cpe))
 		}
+	}
+	for _, state := range unknownFixStates(detail.PackageState) {
+		a.log.WarnContext(ctx, "redhat: unknown fix state counts as affected",
+			slog.String("cve_id", cveID),
+			slog.String("fix_state", state))
 	}
 	patch.RawPayload = raw
 	return &patch, nil

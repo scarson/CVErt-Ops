@@ -1019,6 +1019,88 @@ func TestFetch_UnusableCPELogged(t *testing.T) {
 	}
 }
 
+// TestParseDetailResponse_FixStateSpelling: a state Red Hat is known to send is read in
+// any letter case and spacing, so a different spelling of "Not affected" does not make
+// every product it covers affected. Any other value is kept as sent.
+func TestParseDetailResponse_FixStateSpelling(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct{ sent, want string }{
+		{"Not affected", "Not affected"},
+		{"NOT AFFECTED", "Not affected"},
+		{" not  affected\n", "Not affected"},
+		{"Under Investigation", "Under investigation"},
+		{"will not fix", "Will not fix"},
+		{"Pending review", "Pending review"},
+		{"", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.sent, func(t *testing.T) {
+			t.Parallel()
+			entry, err := json.Marshal(map[string]string{"fix_state": tt.sent, "package_name": "kernel", "cpe": "cpe:/o:redhat:enterprise_linux:9"})
+			if err != nil {
+				t.Fatalf("Marshal: %v", err)
+			}
+			for form, body := range map[string]string{"list": "[" + string(entry) + "]", "single": string(entry)} {
+				detail, err := parseDetailResponse(strings.NewReader(`{"name": "CVE-2025-0001", "package_state": ` + body + `}`))
+				if err != nil {
+					t.Fatalf("%s: parseDetailResponse: %v", form, err)
+				}
+				if got := detail.PackageState[0].FixState; got != tt.want {
+					t.Errorf("%s: FixState = %q, want %q", form, got, tt.want)
+				}
+			}
+		})
+	}
+}
+
+// TestFetch_UnknownFixStateLogged: a state Red Hat is not known to send counts as
+// affected and is logged once with its CVE, however many packages have it.
+func TestFetch_UnknownFixStateLogged(t *testing.T) {
+	t.Parallel()
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/cve.json") {
+			_, _ = w.Write([]byte(`[{"CVE": "CVE-2025-0001"}]`))
+			return
+		}
+		_, _ = w.Write([]byte(`{
+			"name": "CVE-2025-0001",
+			"package_state": [
+				{"fix_state": "Pending review", "package_name": "a", "cpe": "cpe:/a:redhat:a:1"},
+				{"fix_state": "Pending review", "package_name": "b", "cpe": "cpe:/a:redhat:a:1"},
+				{"fix_state": "not affected", "package_name": "c", "cpe": "cpe:/a:redhat:c:1"},
+				{"fix_state": "Out of support scope", "package_name": "d", "cpe": "cpe:/a:redhat:d:1"}
+			]
+		}`))
+	}))
+	defer ts.Close()
+	adapter := newTestAdapter(&http.Client{Transport: reroute.To(ts.URL)})
+	var logBuf bytes.Buffer
+	adapter.log = slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+	result, err := adapter.Fetch(context.Background(), walkCursor(1))
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if len(result.Patches) != 1 {
+		t.Fatalf("len(Patches) = %d, want 1", len(result.Patches))
+	}
+	var cpes []string
+	for _, cpe := range result.Patches[0].AffectedCPEs {
+		cpes = append(cpes, cpe.CPE)
+	}
+	if want := []string{"cpe:2.3:a:redhat:a:1:*:*:*:*:*:*:*", "cpe:2.3:a:redhat:d:1:*:*:*:*:*:*:*"}; !slices.Equal(cpes, want) {
+		t.Errorf("AffectedCPEs = %q, want %q", cpes, want)
+	}
+	logged := logBuf.String()
+	if strings.Count(logged, "\n") != 1 || !strings.Contains(logged, "redhat: unknown fix state counts as affected") ||
+		!strings.Contains(logged, "cve_id=CVE-2025-0001") || !strings.Contains(logged, `fix_state="Pending review"`) {
+		t.Errorf("log = %q, want one warning that names the CVE and the state", logged)
+	}
+}
+
 func TestFetch_Pagination(t *testing.T) {
 	t.Parallel()
 

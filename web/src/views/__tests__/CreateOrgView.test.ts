@@ -2,7 +2,7 @@
 // ABOUTME: Covers form rendering, API submission, error handling, and post-creation navigation.
 
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
+import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 
@@ -14,18 +14,22 @@ vi.mock('vue-router', async () => ({
   RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
+const mockGET = vi.fn<(...args: unknown[]) => unknown>()
 const mockPOST = vi.fn<(...args: unknown[]) => unknown>()
 
 vi.mock('@/lib/api/client', () => ({
   default: {
-    GET: vi.fn<(...args: unknown[]) => unknown>(),
+    GET: (...args: unknown[]) => mockGET(...args),
     POST: (...args: unknown[]) => mockPOST(...args),
   },
 }))
 
-import { ok, problem } from '@/__tests__/fixtures'
+import { makeOrg, makeUser, ok, problem } from '@/__tests__/fixtures'
 import { useAuthStore } from '@/stores/auth'
 import CreateOrgView from '@/views/CreateOrgView.vue'
+
+const MAY_BE_CREATED =
+  'No answer came back, so the organization may have been created all the same. Try again: the app looks for it first, and creates it only if it is not there.'
 
 async function mountCreateOrg() {
   return mount(CreateOrgView)
@@ -36,6 +40,7 @@ describe('CreateOrgView', () => {
     setActivePinia(createPinia())
     localStorage.clear()
     vi.clearAllMocks()
+    mockGET.mockReset()
     mockPOST.mockReset()
   })
 
@@ -134,20 +139,97 @@ describe('CreateOrgView', () => {
       expect(mockPush).not.toHaveBeenCalled()
     })
 
-    it('says that an organization without an answer may be there, and loads the menu again', async () => {
-      const fetchMe = vi.spyOn(useAuthStore(), 'fetchMe').mockRejectedValue(new Error('offline'))
-      mockPOST.mockResolvedValue(problem(504, undefined, 'Please try again.'))
+    // Names are not unique, so the server would make a second organization of a repeated request.
+    describe('without an answer', () => {
+      const noAnswer = problem(504, undefined, 'Please try again.')
+      const earlier = makeOrg({ org_id: 'org-0', name: 'My Org' })
+      const created = makeOrg({ org_id: 'org-1', name: 'My Org', role: 'owner' })
+      const lists = (...orgs: ReturnType<typeof makeOrg>[]) =>
+        mockGET.mockResolvedValueOnce(ok(makeUser({ orgs })))
+
+      async function submit(wrapper: VueWrapper) {
+        await wrapper.find('form').trigger('submit')
+        await flushPromises()
+      }
+
+      // As a user who has an organization of the same name.
+      async function submitWithoutAnswer() {
+        useAuthStore().user = makeUser({ orgs: [earlier] })
+        mockPOST.mockResolvedValueOnce(noAnswer)
+        const wrapper = await mountCreateOrg()
+        await wrapper.find('#org-name').setValue('My Org')
+        await submit(wrapper)
+        return wrapper
+      }
+
+      function expectOpened() {
+        expect(useAuthStore().activeOrgId).toBe('org-1')
+        expect(mockPush).toHaveBeenCalledWith('/cves')
+      }
+
+      it('opens the organization when it was created', async () => {
+        lists(earlier, created)
+        const wrapper = await submitWithoutAnswer()
+        expectOpened()
+        expect(mockPOST).toHaveBeenCalledOnce()
+        expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      })
+
+      it('says what is known when it is not there', async () => {
+        lists(earlier)
+        const wrapper = await submitWithoutAnswer()
+        expect(mockPush).not.toHaveBeenCalled()
+        expect(wrapper.find('[role="alert"]').text()).toBe(MAY_BE_CREATED)
+        expect(wrapper.find<HTMLInputElement>('#org-name').element.value).toBe('My Org')
+      })
+
+      it('looks for it before another try, and opens it', async () => {
+        mockGET.mockRejectedValueOnce(new Error('offline'))
+        const wrapper = await submitWithoutAnswer()
+        expect(wrapper.find('[role="alert"]').text()).toBe(MAY_BE_CREATED)
+        lists(earlier, created)
+        await submit(wrapper)
+        expectOpened()
+        expect(mockPOST).toHaveBeenCalledOnce()
+      })
+
+      it('sends nothing again while it cannot look', async () => {
+        mockGET.mockRejectedValueOnce(new Error('offline'))
+        const wrapper = await submitWithoutAnswer()
+        mockGET.mockResolvedValueOnce(problem(503, undefined, 'Could not reach the server.'))
+        await submit(wrapper)
+        expect(mockPOST).toHaveBeenCalledOnce()
+        expect(wrapper.find('[role="alert"]').text()).toBe(MAY_BE_CREATED)
+      })
+
+      it('creates it with another try when it is not there', async () => {
+        lists(earlier)
+        const wrapper = await submitWithoutAnswer()
+        lists(earlier)
+        mockPOST.mockResolvedValueOnce(ok({ org_id: 'org-1', name: 'My Org' }))
+        lists(earlier, created)
+        await submit(wrapper)
+        expect(mockPOST).toHaveBeenCalledTimes(2)
+        expectOpened()
+      })
+    })
+
+    // Without an organization in the session, every page sends the user back to create one.
+    it.each([
+      ['is refused', () => mockGET.mockResolvedValueOnce(problem(503, undefined, 'Could not reach the server.'))],
+      ['fails', () => mockGET.mockRejectedValueOnce(new Error('offline'))],
+    ])('opens a created organization when loading the session again %s', async (_what, answer) => {
+      const auth = useAuthStore()
+      auth.user = makeUser({ orgs: [] })
+      mockPOST.mockResolvedValueOnce(ok({ org_id: 'org-1', name: 'My Org' }))
+      answer()
       const wrapper = await mountCreateOrg()
       await wrapper.find('#org-name').setValue('My Org')
       await wrapper.find('form').trigger('submit')
       await flushPromises()
 
-      expect(wrapper.find('[role="alert"]').text()).toBe(
-        'No answer came back, so the organization may have been created all the same. Look for it in the organization menu before you try again. Another try would create a second one.',
-      )
-      expect(fetchMe).toHaveBeenCalledOnce()
-      expect(mockPush).not.toHaveBeenCalled()
-      expect(wrapper.find<HTMLInputElement>('#org-name').element.value).toBe('My Org')
+      expect(auth.activeOrg).toEqual({ org_id: 'org-1', name: 'My Org', role: 'owner', suspended: false })
+      expect(mockPush).toHaveBeenCalledWith('/cves')
     })
 
     it('sends one request for a repeated submit', async () => {

@@ -5,14 +5,19 @@
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useFormSave } from '@/composables/useFormSave'
+import type { ApiResult } from '@/composables/useOrgResource'
 import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
-import { maybeCreated } from '@/lib/api/problems'
+import type { components } from '@/lib/api/schema'
+import { isUnconfirmed } from '@/lib/api/problems'
+import { networkErrorResponse } from '@/lib/api/transport'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+
+type CreatedOrg = components['schemas']['CreateOrgResponseBody']
 
 const router = useRouter()
 const auth = useAuthStore()
@@ -22,21 +27,40 @@ const orgName = ref('')
 const { saving, summary: error, save } = useFormSave({
   locations: {},
   fallback: 'Failed to create organization',
-  // Names are not unique, so the server would create a second one.
-  unconfirmed: () => {
-    void auth.fetchMe().catch(() => false)
-    return `${maybeCreated('organization', 'in the organization menu')} Another try would create a second one.`
-  },
+  unconfirmed: () =>
+    'No answer came back, so the organization may have been created all the same. Try again: the app looks for it first, and creates it only if it is not there.',
 })
 const { release } = useUnsavedChanges(() => orgName.value.trim() !== '')
 
+const loadMemberships = () => auth.fetchMe().catch(() => false)
+
+// Names are not unique, so the server makes a second organization of a repeated request. One of
+// the name that the user did not have when the page opened is what a lost answer was about.
+const earlierIds = new Set(auth.user?.orgs?.map((org) => org.org_id))
+let answerLost = false
+
+/** Finds the organization that a request without an answer created. Null when it is not there. */
+async function findCreated(name: string): Promise<ApiResult<CreatedOrg> | null> {
+  if (!(await loadMemberships())) return { response: networkErrorResponse() }
+  const org = auth.user?.orgs?.find((o) => o.name === name && !earlierIds.has(o.org_id))
+  return org ? { data: org, response: new Response() } : null
+}
+
+async function create(): Promise<ApiResult<CreatedOrg>> {
+  const name = orgName.value
+  const found = answerLost ? await findCreated(name) : null
+  if (found) return found
+
+  const result = await client.POST('/orgs', { body: { name } })
+  answerLost = isUnconfirmed(result.response)
+  if (answerLost) return (await findCreated(name)) ?? result
+  // Loads the membership too. Until then a second submit must wait.
+  if (result.data && !(await loadMemberships())) auth.addCreatedOrg(result.data)
+  return result
+}
+
 async function onSubmit() {
-  const org = await save(async () => {
-    const result = await client.POST('/orgs', { body: { name: orgName.value } })
-    // Refresh user session to pick up the org membership. Until then a second submit must wait.
-    if (result.response.ok) await auth.fetchMe().catch(() => false)
-    return result
-  })
+  const org = await save(create)
   if (!org) return
   release()
   auth.setActiveOrg(org.org_id)

@@ -109,7 +109,7 @@ function onCreated(report: Report) {
       v-model:open="createOpen"
       :org-id="auth.activeOrgId"
       @saved="onCreated"
-      @unconfirmed="refresh"
+      @outdated="refresh"
     />
   </div>
 </template>

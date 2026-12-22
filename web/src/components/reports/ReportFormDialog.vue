@@ -23,8 +23,8 @@ defineProps<{
 const emit = defineEmits<{
   'update:open': [open: boolean]
   saved: [report: Report]
-  /** No answer came back, so the report may have been created or changed. */
-  unconfirmed: []
+  /** The page may show old values: no answer came back, or the report was changed elsewhere. */
+  outdated: []
 }>()
 
 const saving = ref(false)
@@ -46,7 +46,7 @@ const saving = ref(false)
         :report="report"
         @saved="emit('saved', $event)"
         @cancel="emit('update:open', false)"
-        @unconfirmed="emit('unconfirmed')"
+        @outdated="emit('outdated')"
       />
     </DialogContent>
   </Dialog>

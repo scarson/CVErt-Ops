@@ -321,12 +321,14 @@ describe('ReportDetailView', () => {
       )
       await openForm()
       await choose('report-weekday', 'friday')
+      report = () => ok(makeReport({ id: 'r-1' }))
       await submit()
       const weekday = findTestId('report-weekday')!
       expect(document.activeElement).toBe(weekday)
       expect(document.getElementById(weekday.getAttribute('aria-describedby')!)!.textContent).toContain(
         'This report was changed to daily elsewhere. Save again to make it weekly.',
       )
+      expect(setting('Schedule')).toContain('Daily')
 
       mockPATCH.mockResolvedValueOnce(ok({ ...weekly, weekday: 'friday' }))
       await submit()
@@ -354,6 +356,45 @@ describe('ReportDetailView', () => {
       expect(findTestId('form-error')!.textContent).toBe(text)
       expect(getInput('report-name').value).toBe('Ops')
       expect(wrapper.get('h1').text()).toBe('Ops')
+    })
+
+    // The server plans the next run again for each schedule field it is sent, so a due run is skipped.
+    it('sends nothing again that a lost answer turns out to have saved', async () => {
+      mockPATCH.mockResolvedValueOnce(problem(503, undefined, 'Could not reach the server.'))
+      await openForm()
+      await setInputValue('report-time', '09:15')
+      await setInputValue('report-name', 'Ops')
+      report = () => ok({ ...weekly, scheduled_time: '09:15:00' })
+      await submit()
+      mockPATCH.mockResolvedValueOnce(ok({ ...weekly, name: 'Ops', scheduled_time: '09:15:00' }))
+      await submit()
+      expect(patches()).toEqual([{ name: 'Ops', scheduled_time: '09:15' }, { name: 'Ops' }])
+    })
+
+    it('leaves alone what another user changed before a lost answer, and keeps what was typed', async () => {
+      mockPATCH.mockResolvedValueOnce(problem(503, undefined, 'Could not reach the server.'))
+      await openForm()
+      await setInputValue('report-name', 'Ops')
+      report = () => ok({ ...weekly, timezone: 'Mars/Olympus', weekday: 'friday', severity_threshold: 'low' })
+      await submit()
+      expect(getInput('report-name').value).toBe('Ops')
+      expect((findTestId('report-timezone') as HTMLSelectElement).value).toBe('Mars/Olympus')
+      expect((findTestId('report-weekday') as HTMLSelectElement).value).toBe('friday')
+      mockPATCH.mockResolvedValueOnce(ok(weekly))
+      await submit()
+      expect(patches()).toEqual([{ name: 'Ops' }, { name: 'Ops' }])
+    })
+
+    it('keeps the day shown with a change to weekly, though another user chose one too', async () => {
+      report = () => ok(makeReport({ id: 'r-1' }))
+      mockPATCH.mockResolvedValue(problem(503, undefined, 'Could not reach the server.'))
+      await openForm()
+      await choose('report-frequency', 'weekly')
+      report = () => ok({ ...weekly, weekday: 'friday' })
+      await submit()
+      expect((findTestId('report-weekday') as HTMLSelectElement).value).toBe('monday')
+      await submit()
+      expect(patches().at(-1)).toEqual({ weekday: 'monday' })
     })
   })
 

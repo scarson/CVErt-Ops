@@ -219,7 +219,7 @@ async function deleteReport(): Promise<string | null> {
         :org-id="report.org_id"
         :report="report"
         @saved="onSaved"
-        @unconfirmed="refresh"
+        @outdated="refresh"
       />
       <ConfirmDialog
         v-model:open="deleteOpen"

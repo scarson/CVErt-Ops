@@ -18,6 +18,7 @@ import {
   SEVERITY_LABELS,
   WEEKDAY_LABELS,
   type Report,
+  type ReportDraft,
 } from '@/lib/reports'
 import { timeZoneOptions } from '@/lib/timeZones'
 
@@ -31,8 +32,8 @@ const emit = defineEmits<{
   /** With the server's answer. */
   saved: [report: Report]
   cancel: []
-  /** No answer came back, so the report may have been created or changed. */
-  unconfirmed: []
+  /** The page may show old values: no answer came back, or the report was changed elsewhere. */
+  outdated: []
 }>()
 
 /** True while a request is running, when what holds the form must not close it. */
@@ -61,7 +62,22 @@ const sendOnEmptyId = useId()
 const stored = reactive(reportDraft(props.report))
 const draft = reactive({ ...stored })
 
-const zones = timeZoneOptions(draft.timezone)
+// A report that is loaded again while the form is open may already have what was sent. Only what
+// still differs is sent the next time, and what the user did not edit follows the server.
+watch(
+  () => props.report,
+  (report) => {
+    const latest = reportDraft(report)
+    const edited = (Object.keys(latest) as (keyof ReportDraft)[]).filter((key) => draft[key] !== stored[key])
+    // The day shown with another frequency was chosen with it.
+    if (edited.includes('frequency')) edited.push('weekday')
+    const kept = Object.fromEntries(edited.map((key) => [key, draft[key]]))
+    Object.assign(stored, latest)
+    Object.assign(draft, latest, kept)
+  },
+)
+
+const zones = computed(() => timeZoneOptions(stored.timezone))
 // A stored time with seconds keeps them in view, and they can be edited.
 const timeStep = computed(() => (stored.time.length > 5 ? 1 : undefined))
 
@@ -115,13 +131,14 @@ async function submit() {
         'No answer came back, so the report may have been created all the same. Look for it in the list before you try again.',
       )
     }
-    emit('unconfirmed')
+    emit('outdated')
   } else if (status === 404) {
     show({}, 'This report no longer exists.')
   } else if (props.report && errors.value.weekday && !change.frequency) {
     // A weekday alone is refused only for a daily report, and would be each time it is sent.
     stored.frequency = 'daily'
     show({ weekday: 'This report was changed to daily elsewhere. Save again to make it weekly.' })
+    emit('outdated')
   }
   await focusError()
 }

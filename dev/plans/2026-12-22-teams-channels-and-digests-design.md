@@ -265,7 +265,7 @@ WHERE cve_id IN (
     JOIN cve_affected_cpes cac ON cac.cve_id = ch.cve_id
     CROSS JOIN (SELECT DISTINCT length(cpe_normalized) AS len FROM watchlist_items … ) l
     JOIN watchlist_items wi
-      ON wi.cpe_normalized = left(cac.cpe_normalized, l.len)                -- join key
+      ON <WatchlistCPEPrefixSQL> = left(cac.cpe_normalized, l.len)          -- join key
      AND <WatchlistCPEMatchSQL>
     WHERE <live items …> AND wi.item_type = 'cpe'
 )
@@ -274,7 +274,7 @@ ORDER BY … LIMIT 500
 
 **It is not a second matcher.** What decides a match is still `WatchlistPackageMatchSQL` and `WatchlistCPEMatchSQL`, which the evaluator and the alert event listing use. The two added equalities only let the planner hash, and each is implied by the condition beside it:
 - Two package names that are equal under either folding rule are also equal under the PyPI rule, which folds further.
-- A stored CPE that starts with an item equals the item when cut to the item's length. This holds for `starts_with` and not for `LIKE`, so the fix in section 4 comes first.
+- A stored CPE that starts with an item's prefix (its CPE in lower case) equals that prefix when cut to its length. This holds for `starts_with` and not for `LIKE`, so the fix in section 4 comes first.
 
 The function lives in `internal/alert/dsl` beside `watchlistExpr`, and a test compares the two over the golden corpus with items of every type. In the measurement both forms returned the same 74 CVEs for a two-hour window.
 

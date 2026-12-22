@@ -86,22 +86,29 @@ If the upgrade fails:
 
 ### 1. Stop the New Version
 
+Stop the app and leave Postgres running, which the next step needs:
+
 ```bash
 docker compose -f docker/compose.yml -f docker/compose.prod.yml \
-  --profile app down
+  --profile app --env-file .env stop app
 ```
 
 ### 2. Roll Back Database Migrations
 
-Check which migration version you were on before the upgrade. Then roll back:
+`cvert-ops migrate` only applies migrations, so the rollback uses the golang-migrate command line, here from its official image. Run it from the repository root while the checkout is still the version you upgraded to: the older version does not have the files that undo the newer migrations. The commands connect from inside the Postgres container, where the image accepts local connections without a password. If you changed `POSTGRES_USER` or `POSTGRES_DB`, change `cvert_ops` in the URL to match.
 
 ```bash
-# Roll back one migration at a time
-docker compose run --rm migrate \
-  -path /migrations -database "$DATABASE_URL" down 1
+migrate_db() {
+  docker run --rm --network container:cvert-ops-postgres \
+    -v "$PWD/migrations:/migrations:ro" migrate/migrate:v4.20.1 -path /migrations \
+    -database 'postgres://cvert_ops@127.0.0.1:5432/cvert_ops?sslmode=disable&x-multi-statement=true' "$@"
+}
+
+migrate_db version   # print the current migration version
+migrate_db down 1    # roll back one migration
 ```
 
-Repeat until you reach the pre-upgrade migration version.
+Repeat `down 1` until `version` prints the version from before the upgrade. Keep `x-multi-statement=true` in the URL: without it, a migration that creates or drops an index `CONCURRENTLY` fails and leaves the schema marked dirty.
 
 If you rolled back migration 55 on a Docker Compose install, restore the table privileges it revoked. Compose installs held these before migration 55 through the default privileges in `docker/init-app-role.sh`. Without them, `/readyz` returns 503, and security events, retention and CVE alias promotion fail with `permission denied`:
 
@@ -120,7 +127,7 @@ Other installs did not hold these privileges before migration 55 and can skip th
 ```bash
 # Tag or note the previous image version before upgrading
 docker compose -f docker/compose.yml -f docker/compose.prod.yml \
-  --profile app up -d --no-build
+  --profile app --env-file .env up -d --no-build
 ```
 
 ### 4. Restore from Backup (if needed)
@@ -140,7 +147,7 @@ $COMPOSE exec -T postgres pg_restore -U cvert_ops -d cvert_ops < backup_pre_upgr
 
 # Restart the previous version
 docker compose -f docker/compose.yml -f docker/compose.prod.yml \
-  --profile app up -d
+  --profile app --env-file .env up -d
 ```
 
 ## Migration Safety

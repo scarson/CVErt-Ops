@@ -1,5 +1,5 @@
 // ABOUTME: Store methods for watchlist and watchlist item management.
-// ABOUTME: All methods are org-scoped; soft-delete preserves items for audit trails.
+// ABOUTME: All methods are org-scoped; deletes are soft, and retention removes the deleted items later.
 package store
 
 import (
@@ -185,7 +185,9 @@ func (s *Store) UpdateWatchlist(ctx context.Context, orgID, id uuid.UUID, p Upda
 	return result, err
 }
 
-// DeleteWatchlist soft-deletes a watchlist by setting deleted_at.
+// DeleteWatchlist soft-deletes a watchlist and its live items, so that rules and reports
+// still bound to it match nothing. The list row goes first: its update waits for an item
+// writer that holds LockWatchlist, and the item update then sees what that writer committed.
 func (s *Store) DeleteWatchlist(ctx context.Context, orgID, id uuid.UUID) error {
 	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
 		if err := q.SoftDeleteWatchlist(ctx, generated.SoftDeleteWatchlistParams{
@@ -193,6 +195,12 @@ func (s *Store) DeleteWatchlist(ctx context.Context, orgID, id uuid.UUID) error 
 			OrgID: orgID,
 		}); err != nil {
 			return fmt.Errorf("delete watchlist: %w", err)
+		}
+		if err := q.SoftDeleteWatchlistItemsOfList(ctx, generated.SoftDeleteWatchlistItemsOfListParams{
+			WatchlistID: id,
+			OrgID:       orgID,
+		}); err != nil {
+			return fmt.Errorf("delete watchlist items: %w", err)
 		}
 		return nil
 	})

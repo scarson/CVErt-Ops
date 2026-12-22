@@ -967,7 +967,7 @@ func TestRotateAndReplay_RecoversChannel(t *testing.T) {
 
 			worker := notify.NewWorker(db.Store, newDeliveryTestClient(t), notify.WorkerConfig{
 				ClaimBatchSize: 10, MaxAttempts: 3, BackoffBaseSeconds: 1, MaxConcurrentPerOrg: 4,
-			}, notify.SmtpConfig{}, "", srv.signingSecretKeys)
+			}, notify.FixedSMTP(notify.SmtpConfig{}), "", srv.signingSecretKeys)
 
 			runWorkerUntilAttempted(t, ctx, db, worker, deliveryID)
 			var status, lastError string

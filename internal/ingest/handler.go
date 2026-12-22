@@ -31,6 +31,20 @@ const pageReserve = 3 * time.Minute
 // Payload is the JSON payload for feed_ingest jobs.
 type Payload struct {
 	FeedName string `json:"feed_name"`
+	// RunPaused makes the job run although the feed is paused. It is set for a run an
+	// admin asked for while the feed was paused; any other job of a paused feed, a
+	// retry included, ends without a fetch.
+	RunPaused bool `json:"run_paused,omitempty"`
+}
+
+// skipPaused reports whether a job must end without a fetch because its feed is paused,
+// and logs that it does.
+func (p Payload) skipPaused(state *store.FeedSyncState) bool {
+	if state == nil || state.PausedAt == nil || p.RunPaused {
+		return false
+	}
+	slog.Info("feed paused, skipping queued run", "feed", state.FeedName, "paused_at", *state.PausedAt)
+	return true
 }
 
 // HandlerStore defines the store operations needed by feed ingest handlers.
@@ -136,6 +150,9 @@ func handlerWithStore(syncSt HandlerStore, mergeSt merge.Store, client *http.Cli
 		state, err := syncSt.GetFeedSyncState(ctx, p.FeedName)
 		if err != nil {
 			return fmt.Errorf("get feed sync state: %w", err)
+		}
+		if p.skipPaused(state) {
+			return nil
 		}
 
 		var cursor json.RawMessage
@@ -333,7 +350,7 @@ func handlerWithStore(syncSt HandlerStore, mergeSt merge.Store, client *http.Cli
 
 			// Record metrics AFTER DB writes (tp§9.6).
 			metrics.FeedErrorsTotal.WithLabelValues(p.FeedName).Inc()
-			metrics.FeedConsecutiveFailures.WithLabelValues(p.FeedName).Set(float64(failures))
+			metrics.FeedState.ConsecutiveFailures.WithLabelValues(p.FeedName).Set(float64(failures))
 			metrics.FeedFetchDuration.WithLabelValues(p.FeedName).Observe(time.Since(start).Seconds())
 
 			slog.Error("feed ingest failed",
@@ -385,7 +402,7 @@ func handlerWithStore(syncSt HandlerStore, mergeSt merge.Store, client *http.Cli
 		metrics.FeedItemsFetchedTotal.WithLabelValues(p.FeedName).Add(float64(itemsFetched))
 		metrics.FeedItemsMergedTotal.WithLabelValues(p.FeedName).Add(float64(itemsUpserted))
 		metrics.FeedFetchDuration.WithLabelValues(p.FeedName).Observe(time.Since(start).Seconds())
-		metrics.FeedConsecutiveFailures.WithLabelValues(p.FeedName).Set(0)
+		metrics.FeedState.ConsecutiveFailures.WithLabelValues(p.FeedName).Set(0)
 
 		if stoppedAtTimeLimit {
 			slog.Info("feed ingest stopped at job time limit, next job continues",
@@ -397,7 +414,7 @@ func handlerWithStore(syncSt HandlerStore, mergeSt merge.Store, client *http.Cli
 			return nil
 		}
 
-		metrics.FeedLastSuccessTimestamp.WithLabelValues(p.FeedName).SetToCurrentTime()
+		metrics.FeedState.LastSuccess.WithLabelValues(p.FeedName).SetToCurrentTime()
 
 		slog.Info("feed ingest completed",
 			"feed", p.FeedName,

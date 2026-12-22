@@ -4,11 +4,15 @@ package feed
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -445,16 +449,57 @@ func TestDownloadToTemp_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DownloadToTemp error: %v", err)
 	}
-	defer os.Remove(f.Name()) //nolint:gosec // G703: path from os.CreateTemp
-	defer f.Close()           //nolint:errcheck
+	defer f.Close() //nolint:errcheck
 
 	// File should be seeked to start — read should give us the full payload.
-	got, err := os.ReadFile(f.Name()) //nolint:gosec // G304: path from os.CreateTemp
+	got, err := io.ReadAll(f)
 	if err != nil {
-		t.Fatalf("ReadFile error: %v", err)
+		t.Fatalf("read downloaded file: %v", err)
 	}
 	if string(got) != payload {
 		t.Errorf("file content = %q, want %q", got, payload)
+	}
+}
+
+// TestDownloadToTemp_LeavesNoFileBehind covers a process that is killed while it holds a
+// download: nothing runs after the kill, so the file must have no directory entry while
+// it is still in use.
+func TestDownloadToTemp_LeavesNoFileBehind(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not remove an open file")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, "payload")
+	}))
+	defer srv.Close()
+
+	f, err := DownloadToTemp(t.Context(), srv.Client(), srv.URL, "cvert-test-*.dat", MaxDownloadSize) //nolint:gosec // G704: test URL
+	if err != nil {
+		t.Fatalf("DownloadToTemp error: %v", err)
+	}
+	if _, err := os.Stat(f.Name()); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("open download has a directory entry: Stat error = %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Errorf("Close: %v", err)
+	}
+}
+
+// TestTempFile_CloseRemovesFileStillOnDisk covers a system that does not remove an open
+// file: Close must remove it.
+func TestTempFile_CloseRemovesFileStillOnDisk(t *testing.T) {
+	t.Parallel()
+	file, err := os.Create(filepath.Join(t.TempDir(), "download.zip")) //nolint:gosec // G304: test temp dir
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &TempFile{File: file, onDisk: true}
+	if err := f.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := os.Stat(f.Name()); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("file still on disk after Close: Stat error = %v", err)
 	}
 }
 
@@ -469,7 +514,6 @@ func TestDownloadToTemp_SizeLimit(t *testing.T) {
 	f, err := DownloadToTemp(t.Context(), srv.Client(), srv.URL, "cvert-test-*.dat", 1024) //nolint:gosec // G704: test URL
 	if err == nil {
 		_ = f.Close()
-		_ = os.Remove(f.Name()) //nolint:gosec // G703: path from os.CreateTemp, not user input
 		t.Fatal("expected error for oversized response")
 	}
 	if !strings.Contains(err.Error(), "exceeds") {
@@ -488,7 +532,6 @@ func TestDownloadToTemp_HTTPError(t *testing.T) {
 	f, err := DownloadToTemp(t.Context(), srv.Client(), srv.URL, "cvert-test-*.dat", MaxDownloadSize) //nolint:gosec // G704: test URL
 	if err == nil {
 		_ = f.Close()
-		_ = os.Remove(f.Name()) //nolint:gosec // G703: path from os.CreateTemp, not user input
 		t.Fatal("expected error for HTTP 500, got nil")
 	}
 	if f != nil {

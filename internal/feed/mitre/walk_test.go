@@ -409,20 +409,23 @@ func TestNew_IsCloserWithArchivePageSize(t *testing.T) {
 	}
 }
 
-func archiveFileGone(path string) bool {
-	_, err := os.Stat(path)
-	return errors.Is(err, fs.ErrNotExist)
+// archiveFileGone reports whether f is closed and has no directory entry, so that its
+// disk space is free.
+func archiveFileGone(f *feed.TempFile) bool {
+	_, statErr := f.Stat()
+	_, pathErr := os.Stat(f.Name())
+	return errors.Is(statErr, fs.ErrClosed) && errors.Is(pathErr, fs.ErrNotExist)
 }
 
-// heldArchivePath returns the temp file the adapter holds between pages.
-func heldArchivePath(t *testing.T, a *Adapter) string {
+// heldArchive returns the temp file the adapter holds between pages.
+func heldArchive(t *testing.T, a *Adapter) *feed.TempFile {
 	t.Helper()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.archive == nil {
 		t.Fatal("adapter holds no archive between pages")
 	}
-	return a.archive.file.Name()
+	return a.archive.file
 }
 
 func twoPageArchive(t *testing.T) *archiveServer {
@@ -440,7 +443,7 @@ func TestFetch_RemovesArchiveAfterLastPage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Fetch: %v", err)
 	}
-	path := heldArchivePath(t, a)
+	held := heldArchive(t, a)
 
 	last, err := a.Fetch(context.Background(), first.NextCursor)
 	if err != nil {
@@ -449,8 +452,8 @@ func TestFetch_RemovesArchiveAfterLastPage(t *testing.T) {
 	if !last.LastPage {
 		t.Fatal("second page is not the last page")
 	}
-	if !archiveFileGone(path) {
-		t.Errorf("archive %s still exists after the last page", path)
+	if !archiveFileGone(held) {
+		t.Errorf("archive %s still held after the last page", held.Name())
 	}
 }
 
@@ -461,14 +464,14 @@ func TestClose_RemovesArchiveMidWalk(t *testing.T) {
 	if _, err := a.Fetch(context.Background(), nil); err != nil {
 		t.Fatalf("Fetch: %v", err)
 	}
-	path := heldArchivePath(t, a)
+	held := heldArchive(t, a)
 
 	if err := a.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 
-	if !archiveFileGone(path) {
-		t.Errorf("archive %s still exists after Close", path)
+	if !archiveFileGone(held) {
+		t.Errorf("archive %s still held after Close", held.Name())
 	}
 }
 
@@ -482,14 +485,14 @@ func TestFetch_RemovesArchiveWhenJobContextEnds(t *testing.T) {
 	if _, err := a.Fetch(ctx, nil); err != nil {
 		t.Fatalf("Fetch: %v", err)
 	}
-	path := heldArchivePath(t, a)
+	held := heldArchive(t, a)
 
 	cancel()
 
 	deadline := time.Now().Add(5 * time.Second)
-	for !archiveFileGone(path) {
+	for !archiveFileGone(held) {
 		if time.Now().After(deadline) {
-			t.Fatalf("archive %s still exists after the job context ended", path)
+			t.Fatalf("archive %s still held after the job context ended", held.Name())
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

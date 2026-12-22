@@ -161,7 +161,7 @@ In production only Caddy publishes host ports, so everything else goes through y
 | `APP_ENV` | `development` | Environment (`development`, `production`) |
 | `EXTERNAL_URL` | `http://localhost:8080` | Public-facing URL |
 | `FRONTEND_URL` | `/` | Frontend base path |
-| `SHUTDOWN_TIMEOUT_SECONDS` | `60` | Graceful shutdown timeout |
+| `SHUTDOWN_TIMEOUT_SECONDS` | `60` | Graceful shutdown timeout, for `serve` and `worker` |
 | `REGISTRATION_MODE` | `invite-only` | `invite-only` or `open` |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `LOG_FORMAT` | `json` | `json` or `text` |

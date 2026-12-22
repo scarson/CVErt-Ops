@@ -5,10 +5,8 @@ package feed
 import (
 	"archive/zip"
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"sort"
 
 	"golang.org/x/time/rate"
@@ -58,7 +56,7 @@ type ArchivePage struct {
 
 // downloadedArchive is an archive held between the pages of one job.
 type downloadedArchive struct {
-	file    *os.File
+	file    *TempFile
 	entries []*zip.File // record entries, sorted by name
 }
 
@@ -128,14 +126,13 @@ func (p *ArchivePager) download(ctx context.Context) error {
 	entries, err := p.recordEntries(f)
 	if err != nil {
 		_ = f.Close()
-		_ = os.Remove(f.Name()) //nolint:gosec // G703: path from os.CreateTemp
 		return err
 	}
 	p.archive = &downloadedArchive{file: f, entries: entries}
 	return nil
 }
 
-func (p *ArchivePager) recordEntries(f *os.File) ([]*zip.File, error) {
+func (p *ArchivePager) recordEntries(f *TempFile) ([]*zip.File, error) {
 	info, err := f.Stat()
 	if err != nil {
 		return nil, fmt.Errorf("%s: stat temp file: %w", p.SourceName, err)
@@ -162,18 +159,8 @@ func (p *ArchivePager) Close() error {
 	}
 	f := p.archive.file
 	p.archive = nil
-	closeErr := f.Close()
-	removeErr := os.Remove(f.Name()) //nolint:gosec // G703: path from os.CreateTemp
-	if err := errors.Join(closeErr, removeErr); err != nil {
+	if err := f.Close(); err != nil {
 		return fmt.Errorf("%s: remove downloaded archive: %w", p.SourceName, err)
 	}
 	return nil
-}
-
-// archivePath returns the path of the held archive, or "" when none is held.
-func (p *ArchivePager) archivePath() string {
-	if p.archive == nil {
-		return ""
-	}
-	return p.archive.file.Name()
 }

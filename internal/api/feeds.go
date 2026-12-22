@@ -93,8 +93,20 @@ func (srv *Server) triggerFeedHandler(w http.ResponseWriter, r *http.Request) {
 
 	lockKey := "feed:" + feedName
 	queue := ingest.QueueForFeed(feedName)
-	payload, _ := json.Marshal(ingest.Payload{FeedName: feedName})
+	state, err := srv.store.GetFeedSyncState(ctx, feedName)
+	if err != nil {
+		slog.ErrorContext(ctx, "get feed sync state", "feed", feedName, "error", err)
+		writeProblem(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	paused := state != nil && state.PausedAt != nil
+	payload, _ := json.Marshal(ingest.Payload{FeedName: feedName, RunPaused: paused})
 	jobID, err := srv.store.EnqueueJob(ctx, queue, 0, payload, &lockKey, 3, nil)
+	if err == nil && jobID == uuid.Nil && paused {
+		// The job already waiting was queued before the pause and would end without a
+		// fetch: make it the run asked for.
+		jobID, err = srv.store.SetPendingJobPayload(ctx, lockKey, payload)
+	}
 	if err != nil {
 		slog.ErrorContext(ctx, "enqueue feed job", "feed", feedName, "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")

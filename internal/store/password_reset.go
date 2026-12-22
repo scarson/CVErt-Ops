@@ -154,10 +154,3 @@ func (s *Store) CountRecentPasswordResetTokens(ctx context.Context, userID uuid.
 	}
 	return count, nil
 }
-
-// DeleteExpiredPasswordResetTokens removes all expired password reset tokens.
-func (s *Store) DeleteExpiredPasswordResetTokens(ctx context.Context) error {
-	return s.withBypassTx(ctx, func(q *generated.Queries) error {
-		return q.DeleteExpiredPasswordResetTokens(ctx)
-	})
-}

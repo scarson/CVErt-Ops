@@ -33,7 +33,10 @@ ORDER BY started_at DESC
 LIMIT $2;
 
 -- name: PauseFeed :exec
-UPDATE feed_sync_state SET paused_at = now() WHERE feed_name = $1 AND paused_at IS NULL;
+-- Inserts the row of a feed that has not run yet. A feed already paused keeps its time.
+INSERT INTO feed_sync_state (feed_name, paused_at) VALUES ($1, now())
+ON CONFLICT (feed_name) DO UPDATE SET paused_at = EXCLUDED.paused_at
+WHERE feed_sync_state.paused_at IS NULL;
 
 -- name: ResumeFeed :exec
 UPDATE feed_sync_state SET paused_at = NULL WHERE feed_name = $1 AND paused_at IS NOT NULL;

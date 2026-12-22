@@ -70,6 +70,7 @@
     },
     {
       "title": "Time Since Last Success",
+      "description": "Feeds run every 2 to 24 hours. The FeedStale alert compares each feed with its own schedule.",
       "type": "timeseries",
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
@@ -84,14 +85,7 @@
         "defaults": {
           "unit": "s",
           "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 2 },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              { "color": "green", "value": null },
-              { "color": "yellow", "value": 3600 },
-              { "color": "red", "value": 7200 }
-            ]
-          }
+          "color": { "mode": "palette-classic" }
         },
         "overrides": []
       }

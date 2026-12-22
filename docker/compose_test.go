@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/testcontainers/testcontainers-go"
@@ -114,8 +115,9 @@ type renderedService struct {
 	} `json:"ports"`
 	Networks map[string]any `json:"networks"`
 	// ShmSize and Deploy.Resources.Limits.Memory are rendered as byte counts in strings.
-	ShmSize string `json:"shm_size"`
-	Deploy  struct {
+	ShmSize         string `json:"shm_size"`
+	StopGracePeriod string `json:"stop_grace_period"`
+	Deploy          struct {
 		Resources struct {
 			Limits struct {
 				Memory string `json:"memory"`
@@ -250,6 +252,44 @@ func TestComposeCarriesBothEncryptionKeys(t *testing.T) {
 				if got := app.Environment[key]; got == nil || *got != want {
 					t.Errorf("app %s = %v, want %q", key, got, want)
 				}
+			}
+		})
+	}
+}
+
+// TestComposeGivesAppTimeToShutDown checks that Docker waits longer for the app to stop
+// than serve takes at most: SHUTDOWN_TIMEOUT_SECONDS, 10 seconds for work requests left
+// running, and 3 seconds for database connections. Docker's default is 10 seconds, after
+// which it kills the container.
+func TestComposeGivesAppTimeToShutDown(t *testing.T) {
+	t.Parallel()
+	const afterShutdownTimeout = 13 * time.Second
+	envContent := requiredWithoutAppPassword + "APP_DB_PASSWORD=test-app-password\n"
+	for name, files := range map[string][]string{
+		"development": {baseFile},
+		"production":  {baseFile, productionFile},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rendered, err := renderCompose(t, writeEnvFile(t, envContent), files...)
+			if err != nil {
+				t.Fatalf("render: %v", err)
+			}
+			app := parseRender(t, rendered).Services["app"]
+			grace, err := time.ParseDuration(app.StopGracePeriod)
+			if err != nil {
+				t.Fatalf("app stop_grace_period %q: %v", app.StopGracePeriod, err)
+			}
+			setting := app.Environment["SHUTDOWN_TIMEOUT_SECONDS"]
+			if setting == nil {
+				t.Fatal("app has no SHUTDOWN_TIMEOUT_SECONDS")
+			}
+			timeout, err := time.ParseDuration(*setting + "s")
+			if err != nil {
+				t.Fatalf("SHUTDOWN_TIMEOUT_SECONDS %q: %v", *setting, err)
+			}
+			if least := timeout + afterShutdownTimeout; grace <= least {
+				t.Errorf("stop_grace_period = %v, want more than %v", grace, least)
 			}
 		})
 	}

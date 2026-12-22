@@ -1166,8 +1166,8 @@ func TestEvaluatorDryRun(t *testing.T) {
 		if result == nil {
 			t.Fatal("DryRun returned nil result")
 		}
-		if result.MatchCount < 3 {
-			t.Fatalf("want at least 3 matches, got %d", result.MatchCount)
+		if result.MatchCount != 3 {
+			t.Fatalf("want the 3 CVEs above the threshold matched, got %d: %v", result.MatchCount, result.SampleCVEs)
 		}
 		if result.Partial {
 			t.Fatal("DryRun should not be partial for small corpus")
@@ -1203,8 +1203,8 @@ func TestEvaluatorDryRun(t *testing.T) {
 		if err != nil {
 			t.Fatalf("DryRun: %v", err)
 		}
-		if len(result.SampleCVEs) > 10 {
-			t.Fatalf("SampleCVEs should be capped at 10, got %d", len(result.SampleCVEs))
+		if result.MatchCount < 15 || len(result.SampleCVEs) != 10 {
+			t.Fatalf("want a sample of 10 out of at least 15 matches, got %d of %d", len(result.SampleCVEs), result.MatchCount)
 		}
 	})
 

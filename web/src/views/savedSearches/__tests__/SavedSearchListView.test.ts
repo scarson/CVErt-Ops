@@ -19,13 +19,13 @@ import { routes } from '@/router'
 let wrapper: VueWrapper
 let router: Router
 
-async function openPage(path = '/saved-searches', role = 'member') {
+async function openPage(path = '/saved-searches', role = 'member', stubs: Record<string, boolean> = {}) {
   const auth = useAuthStore()
   auth.user = makeUser({ orgs: [makeOrg({ role }), makeOrg({ org_id: 'org-2', name: 'Other', role })] })
   auth.setActiveOrg('org-1')
   router = createRouter({ history: createMemoryHistory(), routes })
   await router.push(path)
-  wrapper = mount(RouterView, { attachTo: document.body, global: { plugins: [router] } })
+  wrapper = mount(RouterView, { attachTo: document.body, global: { plugins: [router], stubs } })
   await flushPromises()
 }
 
@@ -110,7 +110,8 @@ describe('SavedSearchListView', () => {
     expect(wrapper.text()).toContain('You do not have access to this page')
   })
 
-  // The API gives at most 200 and says nothing about the rest.
+  // The API gives at most 200 and says nothing about the rest. The line is below the table, whose
+  // rows are left out: that many take seconds to render on a busy machine.
   it.each([
     [199, false],
     [200, true],
@@ -118,7 +119,7 @@ describe('SavedSearchListView', () => {
     mockGET.mockResolvedValue(
       page(Array.from({ length: count }, (_, i) => makeSavedSearch({ id: `s${i}` }))),
     )
-    await openPage()
+    await openPage('/saved-searches', 'member', { TableBody: true })
     expect(wrapper.text().includes('Only the 200 most recently updated searches are shown')).toBe(said)
   })
 

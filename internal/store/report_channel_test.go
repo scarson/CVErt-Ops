@@ -22,12 +22,12 @@ func TestBindChannelToReport(t *testing.T) {
 	report := mustCreateScheduledReport(t, s, ctx, org.ID, "BindReport")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "BindChan")
 
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
 
 	// Idempotent: second bind should not error.
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
 		t.Fatalf("BindChannelToReport (idempotent): %v", err)
 	}
 
@@ -49,10 +49,10 @@ func TestUnbindChannelFromReport(t *testing.T) {
 	report := mustCreateScheduledReport(t, s, ctx, org.ID, "UnbindReport")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "UnbindChan")
 
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
-	if err := s.UnbindChannelFromReport(ctx, org.ID, report.ID, chanID); err != nil {
+	if _, err := s.UnbindChannelFromReport(ctx, org.ID, report.ID, chanID); err != nil {
 		t.Fatalf("UnbindChannelFromReport: %v", err)
 	}
 
@@ -75,10 +75,10 @@ func TestListChannelsForReport(t *testing.T) {
 	chanID1, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "ListChan1")
 	chanID2, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "ListChan2")
 
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID1); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID1); err != nil {
 		t.Fatalf("BindChannelToReport 1: %v", err)
 	}
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID2); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID2); err != nil {
 		t.Fatalf("BindChannelToReport 2: %v", err)
 	}
 
@@ -100,7 +100,7 @@ func TestListChannelsForReport_ExcludesDeleted(t *testing.T) {
 	report := mustCreateScheduledReport(t, s, ctx, org.ID, "DelChanReport")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "DelChan")
 
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
 	// Soft-delete the channel.
@@ -126,7 +126,7 @@ func TestListActiveChannelsForDigest(t *testing.T) {
 	report := mustCreateScheduledReport(t, s, ctx, org.ID, "DigestReport")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "DigestChan")
 
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
 
@@ -173,7 +173,7 @@ func TestListChannelsForReport_LeavesOutOtherOrgChannel(t *testing.T) {
 	report := mustCreateScheduledReport(t, s, ctx, org.ID, "OtherOrgChanReport")
 	own, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "RCOtherOrgChanOwn")
 	foreign, _ := mustCreateNotificationChannel(t, s, ctx, other.ID, "RCOtherOrgChanForeign")
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, own); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, own); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
 	mustBindReportToOtherOrgChannel(t, ctx, s, org.ID, report.ID, foreign)
@@ -205,7 +205,7 @@ func TestListActiveChannelsForDigest_LeavesOutOtherOrgChannel(t *testing.T) {
 	report := mustCreateScheduledReport(t, s, ctx, org.ID, "DigestOtherOrgChanReport")
 	own, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "RCDigestOtherOrgChanOwn")
 	foreign, _ := mustCreateNotificationChannel(t, s, ctx, other.ID, "RCDigestOtherOrgChanForeign")
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, own); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, own); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
 	mustBindReportToOtherOrgChannel(t, ctx, s, org.ID, report.ID, foreign)
@@ -249,7 +249,7 @@ func TestReportChannel_CrossOrgIsolation(t *testing.T) {
 	report := mustCreateScheduledReport(t, s, ctx, org1.ID, "IsoReport")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org1.ID, "IsoChan")
 
-	if err := s.BindChannelToReport(ctx, org1.ID, report.ID, chanID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org1.ID, report.ID, chanID); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
 
@@ -272,8 +272,8 @@ func TestReportChannel_CrossOrgIsolation(t *testing.T) {
 	}
 
 	// org2 unbind is a no-op (binding unaffected).
-	if err := s.UnbindChannelFromReport(ctx, org2.ID, report.ID, chanID); err != nil {
-		t.Fatalf("UnbindChannelFromReport(wrong org): %v", err)
+	if unbound, err := s.UnbindChannelFromReport(ctx, org2.ID, report.ID, chanID); err != nil || unbound {
+		t.Fatalf("UnbindChannelFromReport(wrong org) = (%v, %v), want (false, nil)", unbound, err)
 	}
 	exists, err = s.ReportChannelBindingExists(ctx, org1.ID, report.ID, chanID)
 	if err != nil {
@@ -284,7 +284,7 @@ func TestReportChannel_CrossOrgIsolation(t *testing.T) {
 	}
 
 	// org2 bind attempt — different org_id in join table, should not affect org1.
-	if err := s.BindChannelToReport(ctx, org2.ID, report.ID, chanID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org2.ID, report.ID, chanID); err != nil {
 		t.Fatalf("BindChannelToReport(wrong org): %v", err)
 	}
 	// org1 should still have exactly 1 binding visible.
@@ -310,7 +310,7 @@ func TestListActiveChannelsForDigest_ReturnsChannel(t *testing.T) {
 	report := mustCreateScheduledReport(t, s, ctx, org.ID, "SecretReport")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "SecretChan")
 
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
 

@@ -70,7 +70,7 @@ func TestWorker_FinishedDeliveryFreesSlotBeforeRunOnceReturns(t *testing.T) {
 	ids := make([]uuid.UUID, 3)
 	for i := range ids {
 		rule := mustCreateAlertRule(t, s, ctx, org.ID, "SlotsReuseRule"+strconv.Itoa(i))
-		if err := s.BindChannelToRule(ctx, rule.ID, ch.ID, org.ID); err != nil {
+		if _, err := s.BindChannelToRule(ctx, rule.ID, ch.ID, org.ID); err != nil {
 			t.Fatalf("BindChannelToRule: %v", err)
 		}
 		if err := s.UpsertDelivery(ctx, org.ID, rule.ID, ch.ID, json.RawMessage(`{"cve_id":"CVE-2025-9060"}`), 0); err != nil {
@@ -147,7 +147,7 @@ func TestWorker_OrgWithoutFreeSlotDoesNotHoldClaimTick(t *testing.T) {
 	var busy [2]uuid.UUID
 	for i, name := range []string{"SlotsBusyFirst", "SlotsBusySecond"} {
 		rule := mustCreateAlertRule(t, s, ctx, busyOrg.ID, name)
-		if err := s.BindChannelToRule(ctx, rule.ID, busyChan.ID, busyOrg.ID); err != nil {
+		if _, err := s.BindChannelToRule(ctx, rule.ID, busyChan.ID, busyOrg.ID); err != nil {
 			t.Fatalf("BindChannelToRule: %v", err)
 		}
 		if err := s.UpsertDelivery(ctx, busyOrg.ID, rule.ID, busyChan.ID, json.RawMessage(`{"cve_id":"CVE-2025-9050"}`), 0); err != nil {

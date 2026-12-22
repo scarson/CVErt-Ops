@@ -242,32 +242,11 @@ func (srv *Server) createAlertRuleHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Tier gating: check alert rule count limit.
 	resolver, ok := r.Context().Value(ctxTierResolver).(*tier.Resolver)
 	if !ok {
 		slog.ErrorContext(r.Context(), "tier resolver missing from context")
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
-	}
-	limit := resolver.ResolveInt(tier.LimitAlertRules)
-	if limit >= 0 {
-		count, err := srv.store.CountAlertRulesByOrg(r.Context(), orgID)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "count alert rules for tier check", "error", err)
-			writeProblem(w, http.StatusInternalServerError, "internal error")
-			return
-		}
-		if count >= int64(limit) {
-			srv.auditLog(r, audit.Entry{
-				OrgID:      orgID,
-				Action:     "create",
-				EntityType: "alert_rule",
-				Success:    false,
-				Metadata:   map[string]any{"reason": "tier_limit"},
-			})
-			writeProblemTyped(w, http.StatusForbidden, problemTypeTierLimit, "alert rule limit reached for current tier")
-			return
-		}
 	}
 
 	var req createAlertRuleBody
@@ -300,17 +279,8 @@ func (srv *Server) createAlertRuleHandler(w http.ResponseWriter, r *http.Request
 	}
 	_ = rule // rule fields already captured via parseDSL; meta used below
 
-	if len(wlUUIDs) > 0 {
-		owned, err := srv.store.ValidateWatchlistsOwnership(r.Context(), orgID, wlUUIDs)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "validate watchlists ownership", "error", err)
-			writeProblem(w, http.StatusInternalServerError, "internal error")
-			return
-		}
-		if !owned {
-			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: "one or more watchlist_ids not found in this org", Location: "body.watchlist_ids"})
-			return
-		}
+	if !srv.requireOwnedWatchlists(w, r, orgID, wlUUIDs) {
+		return
 	}
 
 	status := "activating"
@@ -318,7 +288,7 @@ func (srv *Server) createAlertRuleHandler(w http.ResponseWriter, r *http.Request
 		status = "draft"
 	}
 
-	row, err := srv.store.CreateAlertRule(r.Context(), orgID, store.CreateAlertRuleParams{
+	row, err := srv.store.CreateAlertRuleWithinLimit(r.Context(), orgID, resolver.ResolveInt(tier.LimitAlertRules), store.CreateAlertRuleParams{
 		Name:             req.Name,
 		Logic:            req.Logic,
 		Conditions:       req.Conditions,
@@ -328,6 +298,17 @@ func (srv *Server) createAlertRuleHandler(w http.ResponseWriter, r *http.Request
 		Status:           status,
 	})
 	if err != nil {
+		if errors.Is(err, store.ErrTierLimit) {
+			srv.auditLog(r, audit.Entry{
+				OrgID:      orgID,
+				Action:     "create",
+				EntityType: "alert_rule",
+				Success:    false,
+				Metadata:   map[string]any{"reason": "tier_limit"},
+			})
+			writeProblemTyped(w, http.StatusForbidden, problemTypeTierLimit, "alert rule limit reached for current tier")
+			return
+		}
 		if isUniqueViolation(err) {
 			writeProblem(w, http.StatusConflict, "an alert rule with this name already exists")
 			return
@@ -471,14 +452,65 @@ func (srv *Server) listAlertRulesHandler(w http.ResponseWriter, r *http.Request)
 	writeList(w, entries, cursor)
 }
 
-// updateAlertRuleHandler handles PATCH /api/v1/orgs/{org_id}/alert-rules/{id}.
-// Applies a state machine based on current status and the type of change:
+// applyAlertRulePatch applies req to rule. watchlistIDs are req's watchlists, parsed and
+// known to belong to the org. The name in req has been validated. The rule's status follows
+// from its current status and the type of change; "DSL change" is one of the logic, the
+// conditions or the watchlists:
 //   - activating + DSL change → 409 Conflict
 //   - activating + metadata only → 200, update fields, keep activating
+//   - enabled=false → 200, disabled, whatever else changes; a draft stays a draft
 //   - active + DSL change → 200, re-activate (status=activating, evict cache)
 //   - active + metadata only → 200, keep active
 //   - error|draft|disabled + enabled=true → 200, re-activate (status=activating)
-//   - enabled=false → disabled
+//
+// A change the rule's current values rule out is refused with an editRefusal.
+func applyAlertRulePatch(rule *store.AlertRuleRow, req *patchAlertRuleBody, watchlistIDs []uuid.UUID) error {
+	dslChange := req.Logic != nil || len(req.Conditions) > 0 || req.WatchlistIDs != nil
+	if rule.Status == "activating" && dslChange {
+		return &editRefusal{status: http.StatusConflict, detail: "rule is currently activating; wait for scan to complete before changing DSL"}
+	}
+
+	if req.Name != nil {
+		rule.Name = *req.Name
+	}
+	if req.Logic != nil {
+		rule.Logic = *req.Logic
+	}
+	if len(req.Conditions) > 0 {
+		rule.Conditions = req.Conditions
+	}
+	if req.WatchlistIDs != nil {
+		rule.WatchlistIds = watchlistIDs
+	}
+
+	// The rule as a whole is validated: a field sent may not fit one that stays.
+	if dslChange {
+		_, meta, valErrs, err := parseDSL(rule.Logic, rule.Conditions, len(rule.WatchlistIds))
+		if err != nil {
+			return &editRefusal{status: http.StatusUnprocessableEntity, detail: "invalid DSL"}
+		}
+		if hasBlockingErrors(valErrs) {
+			return &editRefusal{status: http.StatusUnprocessableEntity, detail: "alert rule DSL validation failed", fields: dslErrorDetails(valErrs)}
+		}
+		rule.HasEpssCondition = meta.hasEPSS
+		rule.IsEpssOnly = meta.isEPSSOnly
+	}
+
+	disable := req.Enabled != nil && !*req.Enabled
+	enable := req.Enabled != nil && *req.Enabled
+	switch {
+	case disable && rule.Status != "draft":
+		rule.Status = "disabled"
+	case rule.Status == "active" && dslChange,
+		enable && (rule.Status == "error" || rule.Status == "draft" || rule.Status == "disabled"):
+		rule.Status = "activating"
+	}
+	return nil
+}
+
+// updateAlertRuleHandler handles PATCH /api/v1/orgs/{org_id}/alert-rules/{id}. The edit
+// runs on the locked rule, so it starts from what a concurrent PATCH or a finished
+// activation scan stored. applyAlertRulePatch describes the status transitions.
 func (srv *Server) updateAlertRuleHandler(w http.ResponseWriter, r *http.Request) {
 	orgID, ok := r.Context().Value(ctxOrgID).(uuid.UUID)
 	if !ok {
@@ -491,40 +523,10 @@ func (srv *Server) updateAlertRuleHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	current, err := srv.store.GetAlertRule(r.Context(), orgID, id)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "get alert rule for patch", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if current == nil {
-		writeProblem(w, http.StatusNotFound, "not found")
-		return
-	}
-	oldState := alertRuleToEntry(*current)
-
 	var req patchAlertRuleBody
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-
-	// Determine if DSL/watchlist fields are being changed.
-	hasDSLChange := req.Logic != nil || len(req.Conditions) > 0 || req.WatchlistIDs != nil
-
-	// State machine: reject DSL changes while activating.
-	if current.Status == "activating" && hasDSLChange {
-		writeProblem(w, http.StatusConflict, "rule is currently activating; wait for scan to complete before changing DSL")
-		return
-	}
-
-	// Build effective update values from current, overriding with patch fields.
-	name := current.Name
-	logic := current.Logic
-	conditions := current.Conditions
-	wlIDs := current.WatchlistIds
-	hasEPSS := current.HasEpssCondition
-	isEPSSOnly := current.IsEpssOnly
-
 	if req.Name != nil {
 		if strings.TrimSpace(*req.Name) == "" {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: "name cannot be empty", Location: "body.name"})
@@ -534,93 +536,24 @@ func (srv *Server) updateAlertRuleHandler(w http.ResponseWriter, r *http.Request
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 			return
 		}
-		name = *req.Name
 	}
-	if req.Logic != nil {
-		logic = *req.Logic
-	}
-	if len(req.Conditions) > 0 {
-		conditions = req.Conditions
-	}
+	var watchlistIDs []uuid.UUID
 	if req.WatchlistIDs != nil {
-		uuids, err := parseWatchlistUUIDs(*req.WatchlistIDs)
+		watchlistIDs, err = parseWatchlistUUIDs(*req.WatchlistIDs)
 		if err != nil {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: "invalid watchlist_id", Location: "body.watchlist_ids"})
 			return
 		}
-		wlIDs = uuids
-	}
-
-	// Re-validate DSL only if DSL fields changed.
-	if hasDSLChange {
-		_, meta, valErrs, err := parseDSL(logic, conditions, len(wlIDs))
-		if err != nil {
-			writeProblem(w, http.StatusUnprocessableEntity, "invalid DSL")
-			return
-		}
-		if hasBlockingErrors(valErrs) {
-			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "alert rule DSL validation failed", dslErrorDetails(valErrs)...)
-			return
-		}
-		hasEPSS = meta.hasEPSS
-		isEPSSOnly = meta.isEPSSOnly
-	}
-
-	// Validate watchlist ownership if watchlist IDs changed.
-	if req.WatchlistIDs != nil && len(wlIDs) > 0 {
-		owned, err := srv.store.ValidateWatchlistsOwnership(r.Context(), orgID, wlIDs)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "validate watchlists ownership", "error", err)
-			writeProblem(w, http.StatusInternalServerError, "internal error")
-			return
-		}
-		if !owned {
-			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: "one or more watchlist_ids not found in this org", Location: "body.watchlist_ids"})
+		if !srv.requireOwnedWatchlists(w, r, orgID, watchlistIDs) {
 			return
 		}
 	}
 
-	// Determine new status via state machine.
-	newStatus := current.Status
-	needsCacheEvict := false
-
-	switch current.Status {
-	case "activating":
-		// No DSL change allowed (already rejected above). Metadata-only updates keep activating.
-		if req.Enabled != nil && !*req.Enabled {
-			newStatus = "disabled"
-		}
-	case "active":
-		if hasDSLChange {
-			newStatus = "activating"
-			needsCacheEvict = true
-		} else if req.Enabled != nil && !*req.Enabled {
-			newStatus = "disabled"
-			needsCacheEvict = true
-		}
-	case "error", "draft", "disabled":
-		if req.Enabled != nil && *req.Enabled {
-			newStatus = "activating"
-			needsCacheEvict = true
-		}
-	}
-
-	row, err := srv.store.UpdateAlertRule(r.Context(), orgID, id, store.UpdateAlertRuleParams{
-		Name:             name,
-		Logic:            logic,
-		Conditions:       conditions,
-		WatchlistIds:     wlIDs,
-		HasEpssCondition: hasEPSS,
-		IsEpssOnly:       isEPSSOnly,
-		Status:           newStatus,
+	current, row, err := srv.store.UpdateAlertRule(r.Context(), orgID, id, func(rule *store.AlertRuleRow) error {
+		return applyAlertRulePatch(rule, &req, watchlistIDs)
 	})
 	if err != nil {
-		if isUniqueViolation(err) {
-			writeProblem(w, http.StatusConflict, "an alert rule with this name already exists")
-			return
-		}
-		slog.ErrorContext(r.Context(), "update alert rule", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
+		writeEditError(w, r, err, "update alert rule", "an alert rule with this name already exists")
 		return
 	}
 	if row == nil {
@@ -628,10 +561,10 @@ func (srv *Server) updateAlertRuleHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if needsCacheEvict && srv.alertCache != nil {
+	if row.Status != current.Status && srv.alertCache != nil {
 		srv.alertCache.Evict(id)
 	}
-	if newStatus == "activating" {
+	if row.Status == "activating" {
 		srv.enqueueActivation(r.Context(), orgID, id)
 	}
 
@@ -644,7 +577,7 @@ func (srv *Server) updateAlertRuleHandler(w http.ResponseWriter, r *http.Request
 		EntityID:   id.String(),
 		EntityName: row.Name,
 		Success:    true,
-		OldState:   oldState,
+		OldState:   alertRuleToEntry(*current),
 		NewState:   newEntry,
 	})
 }
@@ -1050,9 +983,24 @@ func (srv *Server) dryRunUnsavedRuleHandler(w http.ResponseWriter, r *http.Reque
 	}
 }
 
-// errWatchlistsNotOwned reports that an unsaved dry-run named a watchlist its org does
-// not own.
+// errWatchlistsNotOwned reports that a request named a watchlist its org does not own.
 var errWatchlistsNotOwned = errors.New("one or more watchlist_ids not found in this org")
+
+// requireOwnedWatchlists reports whether every one of ids is a live watchlist of the org,
+// each named once. If not, it has written the response.
+func (srv *Server) requireOwnedWatchlists(w http.ResponseWriter, r *http.Request, orgID uuid.UUID, ids []uuid.UUID) bool {
+	owned, err := srv.store.ValidateWatchlistsOwnership(r.Context(), orgID, ids)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "validate watchlists ownership", "error", err)
+		writeProblem(w, http.StatusInternalServerError, "internal error")
+		return false
+	}
+	if !owned {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: errWatchlistsNotOwned.Error(), Location: "body.watchlist_ids"})
+		return false
+	}
+	return true
+}
 
 // acquireDryRun takes a dry-run slot without waiting, and reports whether one was free.
 func (srv *Server) acquireDryRun() bool {
@@ -1201,6 +1149,22 @@ func writeDryRunFailure(w http.ResponseWriter, r *http.Request, err error) {
 	writeProblem(w, http.StatusInternalServerError, "internal error")
 }
 
+// requireAlertRule returns the rule a sub-resource belongs to. If the org has no such rule,
+// or it is deleted, it writes 404 and returns false.
+func (srv *Server) requireAlertRule(w http.ResponseWriter, r *http.Request, orgID, ruleID uuid.UUID) (*store.AlertRuleRow, bool) {
+	rule, err := srv.store.GetAlertRule(r.Context(), orgID, ruleID)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "get alert rule", "error", err)
+		writeProblem(w, http.StatusInternalServerError, "internal error")
+		return nil, false
+	}
+	if rule == nil {
+		writeProblem(w, http.StatusNotFound, "not found")
+		return nil, false
+	}
+	return rule, true
+}
+
 // listRuleChannelsHandler handles GET /api/v1/orgs/{org_id}/alert-rules/{id}/channels.
 // Returns all non-deleted notification channels bound to the rule.
 func (srv *Server) listRuleChannelsHandler(w http.ResponseWriter, r *http.Request) {
@@ -1212,6 +1176,9 @@ func (srv *Server) listRuleChannelsHandler(w http.ResponseWriter, r *http.Reques
 	ruleID, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
 		writeProblem(w, http.StatusBadRequest, "invalid id")
+		return
+	}
+	if _, ok := srv.requireAlertRule(w, r, orgID, ruleID); !ok {
 		return
 	}
 	rows, err := srv.store.ListChannelsForRule(r.Context(), ruleID, orgID)
@@ -1246,15 +1213,8 @@ func (srv *Server) bindRuleChannelHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Verify the rule exists within this org.
-	rule, err := srv.store.GetAlertRule(r.Context(), orgID, ruleID)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "get alert rule for bind", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if rule == nil {
-		writeProblem(w, http.StatusNotFound, "not found")
+	rule, ok := srv.requireAlertRule(w, r, orgID, ruleID)
+	if !ok {
 		return
 	}
 
@@ -1270,10 +1230,22 @@ func (srv *Server) bindRuleChannelHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if err := srv.store.BindChannelToRule(r.Context(), ruleID, channelID, orgID); err != nil {
+	bound, err := srv.store.BindChannelToRule(r.Context(), ruleID, channelID, orgID)
+	if err != nil {
 		slog.ErrorContext(r.Context(), "bind channel to rule", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
+	}
+	if bound {
+		srv.auditLog(r, audit.Entry{
+			OrgID:      orgID,
+			Action:     "bind",
+			EntityType: "alert_rule_channel_binding",
+			EntityID:   ruleID.String(),
+			EntityName: rule.Name,
+			Success:    true,
+			NewState:   map[string]any{"rule_id": ruleID.String(), "channel_id": channelID.String()},
+		})
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1297,23 +1269,30 @@ func (srv *Server) unbindRuleChannelHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Check binding exists before attempting delete (DELETE is a no-op on missing rows).
-	exists, err := srv.store.ChannelRuleBindingExists(r.Context(), ruleID, channelID, orgID)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "check channel rule binding", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if !exists {
-		writeProblem(w, http.StatusNotFound, "not found")
+	rule, ok := srv.requireAlertRule(w, r, orgID, ruleID)
+	if !ok {
 		return
 	}
 
-	if err := srv.store.UnbindChannelFromRule(r.Context(), ruleID, channelID, orgID); err != nil {
+	unbound, err := srv.store.UnbindChannelFromRule(r.Context(), ruleID, channelID, orgID)
+	if err != nil {
 		slog.ErrorContext(r.Context(), "unbind channel from rule", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	if !unbound {
+		writeProblem(w, http.StatusNotFound, "not found")
+		return
+	}
+	srv.auditLog(r, audit.Entry{
+		OrgID:      orgID,
+		Action:     "unbind",
+		EntityType: "alert_rule_channel_binding",
+		EntityID:   ruleID.String(),
+		EntityName: rule.Name,
+		Success:    true,
+		OldState:   map[string]any{"rule_id": ruleID.String(), "channel_id": channelID.String()},
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
 

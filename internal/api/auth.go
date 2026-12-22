@@ -112,6 +112,8 @@ func (srv *Server) registerHandler(ctx context.Context, input *registerInput) (*
 		defer srv.bootstrapMu.Unlock()
 	}
 
+	input.Body.Email = store.TrimEmail(input.Body.Email)
+
 	// Reject duplicate email before the expensive hash.
 	existing, err := srv.store.GetUserByEmail(ctx, input.Body.Email)
 	if err != nil {

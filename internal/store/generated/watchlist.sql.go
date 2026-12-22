@@ -154,6 +154,35 @@ func (q *Queries) GetWatchlist(ctx context.Context, arg GetWatchlistParams) (Wat
 	return i, err
 }
 
+const getWatchlistForUpdate = `-- name: GetWatchlistForUpdate :one
+SELECT id, org_id, group_id, name, description, created_at, updated_at, deleted_at FROM watchlists
+WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+FOR NO KEY UPDATE
+`
+
+type GetWatchlistForUpdateParams struct {
+	ID    uuid.UUID
+	OrgID uuid.UUID
+}
+
+// Locks the watchlist for an edit computed from the values read. Unlike LockWatchlist,
+// this does not hold up an item insert.
+func (q *Queries) GetWatchlistForUpdate(ctx context.Context, arg GetWatchlistForUpdateParams) (Watchlist, error) {
+	row := q.db.QueryRowContext(ctx, getWatchlistForUpdate, arg.ID, arg.OrgID)
+	var i Watchlist
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.GroupID,
+		&i.Name,
+		&i.Description,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+	)
+	return i, err
+}
+
 const getWatchlistItem = `-- name: GetWatchlistItem :one
 SELECT wi.id, wi.watchlist_id, wi.org_id, wi.item_type, wi.ecosystem, wi.package_name, wi.namespace, wi.cpe_normalized, wi.created_at, wi.deleted_at, wi.cve_id FROM watchlist_items wi
 JOIN watchlists w ON w.id = wi.watchlist_id AND w.deleted_at IS NULL
@@ -184,6 +213,27 @@ func (q *Queries) GetWatchlistItem(ctx context.Context, arg GetWatchlistItemPara
 		&i.CveID,
 	)
 	return i, err
+}
+
+const hasLiveWatchlistItems = `-- name: HasLiveWatchlistItems :one
+SELECT EXISTS (
+    SELECT 1 FROM watchlist_items
+    WHERE watchlist_id = ANY($1::uuid[]) AND org_id = $2 AND deleted_at IS NULL
+)
+`
+
+type HasLiveWatchlistItemsParams struct {
+	WatchlistIds []uuid.UUID
+	OrgID        uuid.UUID
+}
+
+// Reports whether any of the watchlists holds a live item in the org. Digest runs bypass
+// RLS, so the org condition is what keeps another org's lists out.
+func (q *Queries) HasLiveWatchlistItems(ctx context.Context, arg HasLiveWatchlistItemsParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, hasLiveWatchlistItems, pq.Array(arg.WatchlistIds), arg.OrgID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const insertWatchlistItems = `-- name: InsertWatchlistItems :exec

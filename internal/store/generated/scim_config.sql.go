@@ -143,9 +143,33 @@ func (q *Queries) GetSCIMConfigByTokenHash(ctx context.Context, tokenHash string
 	return i, err
 }
 
-const updateSCIMConfig = `-- name: UpdateSCIMConfig :exec
+const getSCIMConfigForUpdate = `-- name: GetSCIMConfigForUpdate :one
+SELECT id, org_id, sso_connection_id, enabled, token_hash, token_prefix, default_role, created_at, updated_at FROM scim_configs WHERE org_id = $1 FOR NO KEY UPDATE
+`
+
+// Locks the configuration for an edit computed from the values read. Unlike FOR UPDATE,
+// this does not block foreign-key checks.
+func (q *Queries) GetSCIMConfigForUpdate(ctx context.Context, orgID uuid.UUID) (ScimConfig, error) {
+	row := q.db.QueryRowContext(ctx, getSCIMConfigForUpdate, orgID)
+	var i ScimConfig
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.SsoConnectionID,
+		&i.Enabled,
+		&i.TokenHash,
+		&i.TokenPrefix,
+		&i.DefaultRole,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const updateSCIMConfig = `-- name: UpdateSCIMConfig :one
 UPDATE scim_configs SET enabled = $2, default_role = $3, updated_at = now()
 WHERE org_id = $1
+RETURNING id, org_id, sso_connection_id, enabled, token_hash, token_prefix, default_role, created_at, updated_at
 `
 
 type UpdateSCIMConfigParams struct {
@@ -154,9 +178,21 @@ type UpdateSCIMConfigParams struct {
 	DefaultRole string
 }
 
-func (q *Queries) UpdateSCIMConfig(ctx context.Context, arg UpdateSCIMConfigParams) error {
-	_, err := q.db.ExecContext(ctx, updateSCIMConfig, arg.OrgID, arg.Enabled, arg.DefaultRole)
-	return err
+func (q *Queries) UpdateSCIMConfig(ctx context.Context, arg UpdateSCIMConfigParams) (ScimConfig, error) {
+	row := q.db.QueryRowContext(ctx, updateSCIMConfig, arg.OrgID, arg.Enabled, arg.DefaultRole)
+	var i ScimConfig
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.SsoConnectionID,
+		&i.Enabled,
+		&i.TokenHash,
+		&i.TokenPrefix,
+		&i.DefaultRole,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const updateSCIMConfigToken = `-- name: UpdateSCIMConfigToken :exec

@@ -13,39 +13,49 @@ import (
 
 // AlertRuleChannelStore defines the DB operations for the alert rule ↔ channel join table.
 type AlertRuleChannelStore interface {
-	BindChannelToRule(ctx context.Context, ruleID, channelID, orgID uuid.UUID) error
-	UnbindChannelFromRule(ctx context.Context, ruleID, channelID, orgID uuid.UUID) error
+	BindChannelToRule(ctx context.Context, ruleID, channelID, orgID uuid.UUID) (bool, error)
+	UnbindChannelFromRule(ctx context.Context, ruleID, channelID, orgID uuid.UUID) (bool, error)
 	ListChannelsForRule(ctx context.Context, ruleID, orgID uuid.UUID) ([]generated.ListChannelsForRuleRow, error)
 	ListActiveChannelsForFanout(ctx context.Context, ruleID, orgID uuid.UUID) ([]generated.ListActiveChannelsForFanoutRow, error)
 	ChannelRuleBindingExists(ctx context.Context, ruleID, channelID, orgID uuid.UUID) (bool, error)
 }
 
-// BindChannelToRule adds a channel to an alert rule. Idempotent: a duplicate bind is silently ignored.
-func (s *Store) BindChannelToRule(ctx context.Context, ruleID, channelID, orgID uuid.UUID) error {
-	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		if err := q.BindChannelToRule(ctx, generated.BindChannelToRuleParams{
+// BindChannelToRule adds a channel to an alert rule. Idempotent: it reports false, and
+// changes nothing, if the channel was already bound.
+func (s *Store) BindChannelToRule(ctx context.Context, ruleID, channelID, orgID uuid.UUID) (bool, error) {
+	var changed int64
+	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		var err error
+		changed, err = q.BindChannelToRule(ctx, generated.BindChannelToRuleParams{
 			RuleID:    ruleID,
 			ChannelID: channelID,
 			OrgID:     orgID,
-		}); err != nil {
-			return fmt.Errorf("bind channel to rule: %w", err)
-		}
-		return nil
+		})
+		return err
 	})
+	if err != nil {
+		return false, fmt.Errorf("bind channel to rule: %w", err)
+	}
+	return changed > 0, nil
 }
 
-// UnbindChannelFromRule removes a channel from an alert rule. No-op if the binding does not exist.
-func (s *Store) UnbindChannelFromRule(ctx context.Context, ruleID, channelID, orgID uuid.UUID) error {
-	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		if err := q.UnbindChannelFromRule(ctx, generated.UnbindChannelFromRuleParams{
+// UnbindChannelFromRule removes a channel from an alert rule. It reports false if the
+// binding does not exist.
+func (s *Store) UnbindChannelFromRule(ctx context.Context, ruleID, channelID, orgID uuid.UUID) (bool, error) {
+	var changed int64
+	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		var err error
+		changed, err = q.UnbindChannelFromRule(ctx, generated.UnbindChannelFromRuleParams{
 			RuleID:    ruleID,
 			ChannelID: channelID,
 			OrgID:     orgID,
-		}); err != nil {
-			return fmt.Errorf("unbind channel from rule: %w", err)
-		}
-		return nil
+		})
+		return err
 	})
+	if err != nil {
+		return false, fmt.Errorf("unbind channel from rule: %w", err)
+	}
+	return changed > 0, nil
 }
 
 // ListChannelsForRule returns all non-deleted notification channels of the rule's org

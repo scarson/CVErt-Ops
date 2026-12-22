@@ -264,6 +264,30 @@ func (q *Queries) GetOrgByID(ctx context.Context, id uuid.UUID) (Organization, e
 	return i, err
 }
 
+const getOrgForUpdate = `-- name: GetOrgForUpdate :one
+SELECT id, name, created_at, deleted_at, tier, tier_overrides, suspended_at, mfa_required_all, mfa_remember_device_allowed, mfa_remember_device_days FROM organizations WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE
+`
+
+// FOR NO KEY UPDATE is the lock an UPDATE of these columns takes, so an insert that
+// references the org does not wait for the edit.
+func (q *Queries) GetOrgForUpdate(ctx context.Context, id uuid.UUID) (Organization, error) {
+	row := q.db.QueryRowContext(ctx, getOrgForUpdate, id)
+	var i Organization
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.CreatedAt,
+		&i.DeletedAt,
+		&i.Tier,
+		&i.TierOverrides,
+		&i.SuspendedAt,
+		&i.MfaRequiredAll,
+		&i.MfaRememberDeviceAllowed,
+		&i.MfaRememberDeviceDays,
+	)
+	return i, err
+}
+
 const getOrgInvitationByID = `-- name: GetOrgInvitationByID :one
 SELECT id, org_id, email, role, token, created_by, expires_at, accepted_at, created_at FROM org_invitations WHERE id = $1 AND org_id = $2 LIMIT 1
 `
@@ -402,6 +426,20 @@ func (q *Queries) GetOrgOwnerCount(ctx context.Context, orgID uuid.UUID) (int64,
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const getOrgSuspended = `-- name: GetOrgSuspended :one
+SELECT (suspended_at IS NOT NULL)::boolean AS org_suspended
+FROM organizations WHERE id = $1
+`
+
+// Takes no lock: the org can be suspended or unsuspended right after this read. What
+// depends on the answer checks it again with GetOrgSuspendedForShare.
+func (q *Queries) GetOrgSuspended(ctx context.Context, id uuid.UUID) (bool, error) {
+	row := q.db.QueryRowContext(ctx, getOrgSuspended, id)
+	var org_suspended bool
+	err := row.Scan(&org_suspended)
+	return org_suspended, err
 }
 
 const getOrgSuspendedForShare = `-- name: GetOrgSuspendedForShare :one

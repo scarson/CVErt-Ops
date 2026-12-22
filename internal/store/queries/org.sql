@@ -4,6 +4,11 @@
 -- name: CreateOrg :one
 INSERT INTO organizations (name) VALUES ($1) RETURNING *;
 
+-- name: GetOrgForUpdate :one
+-- FOR NO KEY UPDATE is the lock an UPDATE of these columns takes, so an insert that
+-- references the org does not wait for the edit.
+SELECT * FROM organizations WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE;
+
 -- name: UpdateOrg :one
 UPDATE organizations SET name = $2 WHERE id = $1 AND deleted_at IS NULL
 RETURNING *;
@@ -76,6 +81,12 @@ UPDATE org_invitations SET accepted_at = COALESCE(accepted_at, now()) WHERE id =
 SELECT (suspended_at IS NOT NULL)::boolean AS org_suspended
 FROM organizations WHERE id = $1
 FOR SHARE;
+
+-- name: GetOrgSuspended :one
+-- Takes no lock: the org can be suspended or unsuspended right after this read. What
+-- depends on the answer checks it again with GetOrgSuspendedForShare.
+SELECT (suspended_at IS NOT NULL)::boolean AS org_suspended
+FROM organizations WHERE id = $1;
 
 -- name: ListOrgInvitations :many
 SELECT * FROM org_invitations

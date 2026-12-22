@@ -318,7 +318,7 @@ func TestDeleteChannel_409IfActiveRuleBound(t *testing.T) {
 	}
 
 	// Bind the channel to the rule via store (simulates the binding management API).
-	if err := db.BindChannelToRule(ctx,
+	if _, err := db.BindChannelToRule(ctx,
 		mustParseUUID(t, createdRule.ID),
 		mustParseUUID(t, createdChan.ID),
 		mustParseUUID(t, aliceReg.OrgID),
@@ -960,7 +960,7 @@ func TestDeleteChannel_NamesOnlyOwnOrgBindings(t *testing.T) {
 		if err := db.SetAlertRuleStatus(ctx, orgUUID, rule.ID, status); err != nil {
 			t.Fatalf("SetAlertRuleStatus: %v", err)
 		}
-		if err := db.BindChannelToRule(ctx, rule.ID, mustParseUUID(t, channel.ID), orgUUID); err != nil {
+		if _, err := db.BindChannelToRule(ctx, rule.ID, mustParseUUID(t, channel.ID), orgUUID); err != nil {
 			t.Fatalf("BindChannelToRule: %v", err)
 		}
 		return org.OrgID, channel.ID, rule.ID

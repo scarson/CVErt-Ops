@@ -11,6 +11,13 @@ SELECT * FROM watchlists
 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
 LIMIT 1;
 
+-- name: GetWatchlistForUpdate :one
+-- Locks the watchlist for an edit computed from the values read. Unlike LockWatchlist,
+-- this does not hold up an item insert.
+SELECT * FROM watchlists
+WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+FOR NO KEY UPDATE;
+
 -- name: UpdateWatchlist :one
 UPDATE watchlists
 SET name        = $3,
@@ -94,3 +101,11 @@ RETURNING *;
 -- Returns the count of owned watchlists; caller checks count == len(ids).
 SELECT COUNT(*) FROM watchlists
 WHERE id = ANY($1::uuid[]) AND org_id = $2 AND deleted_at IS NULL;
+
+-- name: HasLiveWatchlistItems :one
+-- Reports whether any of the watchlists holds a live item in the org. Digest runs bypass
+-- RLS, so the org condition is what keeps another org's lists out.
+SELECT EXISTS (
+    SELECT 1 FROM watchlist_items
+    WHERE watchlist_id = ANY(@watchlist_ids::uuid[]) AND org_id = @org_id AND deleted_at IS NULL
+);

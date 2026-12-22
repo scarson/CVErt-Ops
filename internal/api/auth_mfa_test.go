@@ -1662,7 +1662,7 @@ func TestRememberDeviceOrgDisallowed(t *testing.T) {
 	secret := enrollTOTP(t, ctx, srv, userID)
 
 	// Disable remember-device for the org.
-	if _, err := srv.store.UpdateOrgMFASettings(ctx, orgID, false, false, 30); err != nil {
+	if _, _, err := srv.store.UpdateOrgMFASettings(ctx, orgID, testutil.SetMFASettings(false, false, 30)); err != nil {
 		t.Fatalf("update org settings: %v", err)
 	}
 
@@ -1740,7 +1740,7 @@ func TestRememberDevice_OrgDisallowsAfterIssue(t *testing.T) {
 	if err := db.CreateRememberDeviceToken(ctx, userID, 1, sha256Hex(deviceToken), time.Now().Add(30*24*time.Hour)); err != nil {
 		t.Fatalf("CreateRememberDeviceToken: %v", err)
 	}
-	if _, err := db.UpdateOrgMFASettings(ctx, orgID, false, false, 30); err != nil {
+	if _, _, err := db.UpdateOrgMFASettings(ctx, orgID, testutil.SetMFASettings(false, false, 30)); err != nil {
 		t.Fatalf("UpdateOrgMFASettings: %v", err)
 	}
 
@@ -3341,7 +3341,7 @@ func TestMFAMethods_RequiredReasons_MultiOrg(t *testing.T) {
 	orgAID, _ := uuid.Parse(reg.OrgID)
 
 	// Set org A mfa_required_all=true.
-	_, err := srv.store.UpdateOrgMFASettings(ctx, orgAID, true, true, 30)
+	_, _, err := srv.store.UpdateOrgMFASettings(ctx, orgAID, testutil.SetMFASettings(true, true, 30))
 	if err != nil {
 		t.Fatalf("UpdateOrgMFASettings A: %v", err)
 	}

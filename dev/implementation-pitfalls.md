@@ -27,7 +27,7 @@ This document serves three audiences. Start here, then go directly to the sectio
 | 1 | [Feed Adapters & Data Ingestion](#1-feed-adapters--data-ingestion) | Feed adapters, streaming, ZIP, cursors, aliases | FEED-1 – FEED-29 | §1.C |
 | 2 | [Database & Query Patterns](#2-database--query-patterns) | Store methods, migrations, SQL, RLS, transaction helpers | DB-1 – DB-30 | §2.C |
 | 3 | [Authentication & Security](#3-authentication--security) | Auth, OAuth, JWT, API keys, MFA, lockout, secrets, DBSC | AUTH-1 – AUTH-38 | §3.C |
-| 4 | [API Design & HTTP](#4-api-design--http) | HTTP handlers, middleware, pagination, validation | API-1 – API-17 | §4.C |
+| 4 | [API Design & HTTP](#4-api-design--http) | HTTP handlers, middleware, pagination, validation | API-1 – API-18 | §4.C |
 | 5 | [Notification & Alert Evaluation](#5-notification--alert-evaluation) | Alerts, delivery, webhooks, fan-out, debounce | NOTIFY-1 – NOTIFY-28 | §5.C |
 | 6 | [Architecture & Operations](#6-architecture--operations) | Startup, config, deployment, scheduling, cross-cutting | ARCH-1 – ARCH-49 | §6.C |
 | A | [Historical Changelog](#appendix-a-historical-changelog) | Provenance, validation dates, review process meta-observations | — | — |
@@ -1024,7 +1024,7 @@ On the candidate paths the `OR`-ed range and name terms cost planning time inste
 
 Rewriting the condition as an equality, the usual cure, is not enough: with one row expected, the planner still chose a nested loop, and `cac.cve_id = ... JOIN watchlist_items ON prefix = left(cac.cpe_normalized, len)` over 5,000 CVEs also ran past 100 s.
 
-**Status: FIXED for CPE items — `watchlistsCPEMatchSQL` (`internal/alert/dsl/compiler.go`). The package branch of `watchlistExpr` still has the first form and its cost.**
+**Status: FIXED for CPE items — `watchlistsCPEMatchSQL` (`internal/alert/dsl/compiler.go`). The package branch of `watchlistExpr` still has the first form and its cost.** `watchlistsPackageMatchSQL` is the same form for package items; `WatchlistCVESetSQL`, which digests use, is built from both, with `watchlistsCPEStartSQL` before the CPE condition. `digestStatement` looks the changed CVEs up in that set with the cast to a number. A bare `IN` became a nested loop there: a digest covers the newest CVEs, the statistics end before them, and the planner expected one or two.
 
 **Why It Matters:** Batch and activation give a rule statement up to 5,000 candidates and a dry run gives it none, so a rule with a list of a few hundred items hits its statement timeout. Realtime evaluation, with one candidate, shows nothing.
 
@@ -2085,6 +2085,18 @@ v1 `json.Unmarshal` also calls `UnmarshalJSONFrom`, so v1 callers keep working. 
 
 **The Lesson:** A struct tag is read by every library that reflects over the type, not only by the encoder. When a tag changes for one of them, regenerate every artifact the others derive from it (here `openapi.json` and `web/src/lib/api/schema.d.ts`) and diff it.
 
+### API-18: A Decision on a Row or a Count Read Before the Write's Transaction
+
+**The Flaw:** A PATCH handler reads a row, puts the request's fields into the copy, and writes every column back in a second transaction. A create handler counts an org's resources in one transaction, compares the count with the tier's limit, and inserts in another. In both, the write relies on a read that no lock keeps true.
+
+**Why It Matters:** Of two PATCHes at once that change different fields, the second restores the first one's field, and both answer 200. Of two creates at one below the limit, both pass the check and the org ends over it. One transaction is not enough: at READ COMMITTED neither sees the other's uncommitted row.
+
+**The Fix:**
+- PATCH: `editRow` (`internal/store/edit_row.go`) reads the row `FOR NO KEY UPDATE`, hands it to an edit callback and writes the result in one transaction. Checks that depend on the row's present state belong in the callback; checks of the body alone run before it.
+- Limits: `requireBelowTierLimit` (`internal/store/tier_limit.go`) takes an advisory lock per org and resource, then counts, in the transaction that inserts. It is the first lock the transaction takes.
+
+**The Lesson:** What a write depends on is read in the write's transaction, under a lock that every competing writer takes. Prove it with a forced order: hold the lock in the test, wait until both requests wait for it (`WaitForLockWaiters`), then release it. Two goroutines started together pass by luck.
+
 ---
 
 ### Review Checklist
@@ -2106,6 +2118,7 @@ When writing or reviewing HTTP handlers and middleware, verify each item:
 - [ ] `huma.ValidateStrictCasing` stays true, so huma's validator matches member names exactly as the `encoding/json/v2` request format decodes them (API-15)
 - [ ] No type reachable from a strict `encoding/json/v2` decode implements `UnmarshalJSON([]byte)`; it implements `UnmarshalJSONFrom` with `jsonv2.UnmarshalDecode` (API-16)
 - [ ] A response field retagged `omitzero` that is a pointer to a scalar also has `nullable:"false"`, and `openapi.json` regenerates without a diff (API-17)
+- [ ] Does every PATCH read and write its row in one transaction under the row's lock, and does every limit count and insert in one transaction under a lock that all creates take (API-18)?
 
 ---
 
@@ -2439,9 +2452,11 @@ When a webhook endpoint goes down, all deliveries targeting it fail and are sche
 
 **Why It Matters:** Every channel bound to the report gets the digest twice. The later `AdvanceReport` also overwrites `last_run_at` and `rescan_sent_cves` with the values from its own run, so the recorded sent versions match only one of the two digests. Nothing logs an error, and the overlap occurs only with two live workers, so single-process tests do not catch it.
 
-**The Fix:** `Store.RunDueDigest` claims one report (`LIMIT 1 FOR UPDATE SKIP LOCKED`) and runs the whole digest in that transaction: CVE query, channel list, delivery inserts, and advance, through `DigestRun` methods bound to the transaction. A concurrent tick skips the locked row. Once the run commits, `next_run_at` is in the future. Any error rolls back the deliveries and the advance together, and the report stays due for the next tick. `runDigest` passes the IDs it has already attempted as `skip`, so a report whose run failed is not claimed again in the same tick. This is allowed because the digest makes no outbound HTTP call. Delivery happens later in the delivery worker. Two alternatives were rejected. Advancing `next_run_at` in the claim transaction delays a run that fails after the claim until the next day, and the inserts can still commit without the advance. Advancing only when `next_run_at` still matches the claimed value needs the same single-transaction plumbing, and the losing run still does all its work before rolling back.
+**The Fix:** `Store.RunDueDigest` runs the whole digest of one report in one transaction: CVE query, channel list, delivery inserts, and advance, through `DigestRun` methods bound to the transaction. The transaction first takes an advisory lock for the report (`TryLockDigestRun`), so a concurrent tick passes over the report. Once the run commits, `next_run_at` is in the future. Any error rolls back the deliveries and the advance together, and the report stays due. `runDigest` passes the IDs it has already attempted as `skip`, so a report whose run failed is not run again in the same tick, and `digestRetries` leaves it out of later ticks for a growing time. This is allowed because the digest makes no outbound HTTP call. Delivery happens later in the delivery worker. Advancing `next_run_at` in a claim transaction of its own was rejected: it delays a run that fails after the claim until the next day, and the inserts can still commit without the advance.
 
-**The Lesson:** `FOR UPDATE SKIP LOCKED` stops a second claimer only while the claiming transaction is open. If the claim commits before the work, something else has to mark the row as taken: a status or lease written in the claim (as `ClaimPendingDeliveries` does with `processing`), or the work done inside the claiming transaction.
+The row lock MUST NOT be held while the CVEs are read. The query can take minutes, and every writer of the report's or the org's row would wait for it and fail at its own statement timeout. `DigestRun.Claim` locks both rows after the query, and refuses the report (`ErrDigestReportChanged`) if it is no longer due or if a column that decides the digest's CVEs has changed since they were read. A column that starts to decide them MUST be added to `sameDigestCVEs`. Tests: `internal/store/digest_claim_test.go`.
+
+**The Lesson:** `FOR UPDATE SKIP LOCKED` stops a second claimer only while the claiming transaction is open. If the claim commits before the work, something else has to mark the row as taken: a status or lease written in the claim (as `ClaimPendingDeliveries` does with `processing`), or the work done inside the claiming transaction. When that work is slow, hold a lock nobody else needs during it, and lock and re-check the row before the writes.
 
 ---
 
@@ -2518,7 +2533,7 @@ The same lock waits moved fire times. A new event took `now()` for `first_fired_
 - [ ] Timestamp-cursor scans start a re-scan window behind the stored cursor, and re-processing a row in that window is idempotent (NOTIFY-20)?
 - [ ] Digest scans start a re-scan window behind `last_run_at`, take the next cursor before the query, and leave out CVE versions already sent (NOTIFY-21)?
 - [ ] A row-limited digest or report query carries the match count before the limit, and renderers report that count rather than the number of rows (NOTIFY-23)?
-- [ ] A `FOR UPDATE SKIP LOCKED` claim either marks the row as taken before it commits or runs the work inside the claiming transaction (NOTIFY-24)?
+- [ ] A `FOR UPDATE SKIP LOCKED` claim either marks the row as taken before it commits or runs the work inside the claiming transaction; and slow reads come before the row lock, with a check under the lock that their inputs have not changed (NOTIFY-24)?
 - [ ] State that decides each event of a long run (such as org suspension) is read in the transaction that writes the event, under a lock the state change waits for, not taken from the value read when the run loaded its rules; and a timestamp that orders writes is taken after those locks (`statement_timestamp()`, not `now()`) (NOTIFY-26)?
 - [ ] Whether an alert event's fan-out is still owed is read from the event (`fanout_payload` not null on an open event), and the claim that clears it commits with the deliveries; nothing infers a fan-out from delivery rows or their timestamps (NOTIFY-27)?
 - [ ] Every occurrence of a recurring schedule is built from the stored time of day and a calendar date, never from the previous occurrence, and is tested at a time a clock change skips (NOTIFY-28)?
@@ -3363,6 +3378,7 @@ These findings were predictive. Many proved accurate when implementation began; 
 | 2026-12-22 | Material change review | Architecture (ARCH-46 updated, ARCH-49) | Empirical — one unchanged CVE on its way from an advisory through NVD's analysis states to MITRE's publication gave a matching rule seven alert events |
 | 2026-12-22 | Weekly digests (`dev/plans/2026-12-22-teams-channels-and-digests-plan.md`) | Notification (NOTIFY-28) | Empirical — a daily digest at a time that a clock change skipped ran an hour early on every later day |
 | 2026-12-22 | CPE watchlists with many items | Database (DB-30) | Empirical — a rule with 200 CPE items took 85 s of CPU time for 5,000 candidate CVEs, because the planner expected about one item; measured on 200,000 CVEs and 1,000,000 CPEs |
+| 2026-12-22 | Review of the organisation API | API (API-18) | Empirical — with both requests held at the lock, one of two PATCHes of a resource was lost and two creates passed a limit with room for one |
 
 ## A.3 Meta-Observations on the Review Process
 
@@ -3405,11 +3421,11 @@ All pitfalls by domain, with entry count and key themes. For detailed status per
 | §1 Feed Adapters | FEED-1 – FEED-29 | Streaming JSON (Token/More), ZIP temp-file bridging, timestamp parsing, null bytes, alias PK resolution, NVD rate limits/cursors, one-page-per-Fetch, response body drain, range dedupe and withdrawal semantics, upstream JSON kept on v1 `encoding/json`, non-finite scores dropped, one source ID per CVE, CSAF note `category`, cursors that never pass unread records, date filters that compare the publication date |
 | §2 Database & Query | DB-1 – DB-30 | EPSS two-statement pattern + advisory locks, FTS isolation, RLS dual-layer (org_id + SET LOCAL), transaction helper selection, IS DISTINCT FROM guards, CREATE INDEX CONCURRENTLY, soft-delete partial indexes, ANY() arrays, nullable zero-value, bounded btree keys over feed text, cleanup deletes and upserts safe against a concurrent writer, literal prefixes without LIKE |
 | §3 Auth & Security | AUTH-1 – AUTH-38 | JWT WithValidMethods, argon2 semaphore (non-blocking), refresh JTI + theft detection, OAuth state/nonce, API keys (opaque + sha256), webhook HMAC + redirect SSRF, identity by provider_user_id, atomic token consumption, security code dedup, enumeration-safe error paths, in-memory state eviction/normalization, DBSC status codes and single-use challenges, registration bound by challenge and refresh cookie, no session end from unauthenticated refusals, 503 for server faults, earlier session ended on hand-over to another identity, org-configured identity provider URLs fetched only through the SSRF-safe client, credential-bearing request IDs replaced before adoption |
-| §4 API & HTTP | API-1 – API-17 | WithoutCancel for background goroutines, PATCH pointer types, RequestSize + Slowloris timeouts, keyset pagination composite cursor, pgx SimpleProtocol, unique constraint → 409, PATCH/POST validation parity, API contract consistency, admin dynamic resource discovery, commit-order polling cursor, fresh context for in-process dispatch, one decoder for a value validated and used in different places, validator and decoder agreeing on member names (security: API-15), `UnmarshalJSONFrom` for v2 strictness, `omitzero` + `nullable:"false"` |
+| §4 API & HTTP | API-1 – API-18 | WithoutCancel for background goroutines, PATCH pointer types, RequestSize + Slowloris timeouts, keyset pagination composite cursor, pgx SimpleProtocol, unique constraint → 409, PATCH/POST validation parity, API contract consistency, admin dynamic resource discovery, commit-order polling cursor, fresh context for in-process dispatch, one decoder for a value validated and used in different places, validator and decoder agreeing on member names (security: API-15), `UnmarshalJSONFrom` for v2 strictness, `omitzero` + `nullable:"false"` |
 | §5 Notification & Alert | NOTIFY-1 – NOTIFY-28 | Activation scan (silent + async + paginated + zombie sweep), EPSS separate evaluator, dry-run isolation, rejected CVE filter, webhook delivery (3-phase + timeout + MaxConnsPerHost + body drain), fan-out (WaitGroup + per-channel continue), debounce, soft-delete channels, retry jitter, evaluator cursor re-scan window, digest re-scan window with sent-version list, digest total count beyond the row limit, digest claim held for the whole run, alert debounce index over open batches only, per-event state read in the writing transaction, fan-out obligation recorded on the event and claimed with its deliveries, recurring runs built from their calendar date |
 | §6 Architecture & Ops | ARCH-1 – ARCH-49 | RLS deployment config, timezone/automemlimit/SimpleProtocol imports, migration locks, DST-safe scheduling, connection pool sizing, statement timeout, rate limiter eviction, feature flag enforcement points, infrastructure-consumer connection, silent error suppression, config constant invariants, goroutine lifecycle (WithoutCancel + join + semaphore + timeout), stable bytes for hash inputs (v1 marshal, RFC 8785, v2 map order), hash inputs reduced to what is material |
 
-**Total: 191 pitfall IDs across 6 domains (FEED 29, DB 30, AUTH 38, API 17, NOTIFY 28, ARCH 49); DB-23 and ARCH-27 point to other entries.**
+**Total: 192 pitfall IDs across 6 domains (FEED 29, DB 30, AUTH 38, API 18, NOTIFY 28, ARCH 49); DB-23 and ARCH-27 point to other entries.**
 
 ---
 

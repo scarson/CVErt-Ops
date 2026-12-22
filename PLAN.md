@@ -684,7 +684,7 @@ Tables with denormalized `org_id` include `watchlist_items`, `alert_events`, `al
 - JWT access tokens (15 min; 10 min for the access cookies DBSC registration and DBSC renewal set, below) + refresh tokens (rotating, 7 days), using `golang-jwt/jwt/v5`. Each token carries a `token_type` claim (`access`, `refresh`, `pending` for a sign-in waiting on MFA or a password reset, `enrollment` for MFA enrolment). An access token issued to a browser session also carries `sid`, the session's `browser_sessions` ID ("Device-bound sessions (DBSC)" below). JWTs carry no org or role claims; the role is read from `org_members` on every request (§7.3).
 - **Transport:** HttpOnly cookies with SameSite=Lax for the web app: `access_token` (path `/`), `refresh_token` (path `/api/v1/auth`), and short-lived `mfa_pending_token`, `mfa_enroll_token`, `mfa_device_token` (remember this device), `oauth_state` and `oidc_nonce` cookies on narrower paths.
 - API keys for automation — opaque high-entropy strings (NOT JWTs), stored as `sha256(raw_key)` in the `api_keys` table, scoped to org + role (see "API key implementation" note below)
-- **Account email:** one account per address, whatever its letter case. The address is stored and mailed to as it was typed. A unique index on `lower(email)` enforces this, and every lookup by email (sign-in, lockout, registration, password reset, SCIM) compares `lower()` of both sides in SQL.
+- **Account email:** one account per address, whatever its letter case. The address is stored and mailed to as it was typed, without the spaces around it: `TrimEmail` in `internal/store` is the one rule, applied by every store method that stores or looks up the address of an account or an invitation. A unique index on `lower(email)` enforces this, and every lookup by email (sign-in, lockout, registration, password reset, SCIM) compares `lower()` of both sides in SQL.
 - **Account lockout:** `LOCKOUT_THRESHOLD` (default 5) failed attempts lock the account for `LOCKOUT_DURATION` (default 15 minutes). Password and MFA failures share one counter, and so do wrong current passwords at the endpoints that ask a signed-in user for one (change-password, adding and removing an MFA method, recovery code regeneration): those apply the per-IP auth rate limit, refuse a locked account and write the same events as sign-in. At sign-in a correct password clears the counter only when no MFA challenge remains, and at those endpoints only for an account without MFA: otherwise the password alone would clear failed guesses at the MFA code. An attempt refused by the lock answers 429 with the remaining seconds in `Retry-After`. The first attempt after the lock expires clears the lock and the counter; attempts that saw the same expired lock clear nothing more, so failures counted since then stay. The lockout's reads and writes do not end with the request, so they do not depend on whether the client waits for its answer. A site admin can unlock a user.
 - **Logout** ends the browser session the access cookie's `sid` names and the session the refresh cookie's row belongs to (both, when they differ), which retires their refresh tokens, before it responds and clears the auth cookies. A store error answers 500 and clears no cookie, so the browser does not show the user signed out while the session can still renew. Cookies that name no session are only cleared.
 
@@ -889,7 +889,7 @@ Required pattern:
 **Sign-in methods as built:**
 - Native email/password (argon2id hashing, see 7.1), with MFA (§7.4)
 - GitHub OAuth and Google OIDC, enabled when their client credentials are configured. They create a new user only when `REGISTRATION_MODE=open`, and they cannot be linked to an existing account: an email that already belongs to a user, in any letter case, gets 409.
-- **Per-org generic OIDC SSO** (Enterprise tier): one SSO connection per org (`sso_connections`), for an identity provider such as Microsoft Entra ID, Okta or Keycloak. The client secret is encrypted at rest with AES-256-GCM (`internal/crypto`; key storage: `dev/specs/sso-secret-storage.md`). The org lists its email domains (`sso_email_domains`), and `POST /api/v1/auth/discover` maps a sign-in email to its org's connection. There is no just-in-time user creation: a signed-in member (member+) links their identity through `GET /api/v1/orgs/{org_id}/sso/link`, and an unlinked OIDC subject gets 403. Users can also be provisioned by SCIM (§7.5). The identity provider key is `oidc:<connection_id>`.
+- **Per-org generic OIDC SSO** (Enterprise tier): one SSO connection per org (`sso_connections`), for an identity provider such as Microsoft Entra ID, Okta or Keycloak. The client secret is encrypted at rest with AES-256-GCM (`internal/crypto`; key storage: `dev/specs/sso-secret-storage.md`). The org lists its email domains (`sso_email_domains`), and `POST /api/v1/auth/discover` maps a sign-in email to its org's connection. There is no just-in-time user creation: a signed-in member (member+) links their identity through `GET /api/v1/orgs/{org_id}/sso/link`, and an unlinked OIDC subject gets 403. Users can also be provisioned by SCIM (§7.5). The identity provider key is `oidc:<connection_id>`. A link belongs to the issuer it was made under, since a subject is unique only within its issuer: a PATCH that changes the stored `issuer_url`, compared as an exact string as sign-in compares it with the provider's metadata and ID tokens, removes the connection's links in the same transaction (`UpdateSSOConnection`), its audit entry holds their number, a sign-in or link callback that read the earlier issuer finds or creates no link, and members link again.
 - **SSO outbound requests (SSRF):** an org owner chooses the issuer URL, so the server's requests to it are treated like webhook calls (§11.3). Create and update refuse, with 422 on `issuer_url`, an issuer that is not an absolute `https` URL with a host, that has user information or a fragment, or whose host is `localhost`, `*.local`, `*.internal` or a loopback, private, link-local or unspecified IP literal. Every SSO request (discovery, the key fetch, the code exchange) goes through a `doyensec/safeurl` client with redirects off and a 10-second timeout (`notify.BuildSafeClient`), which blocks private addresses and allows only ports 80 and 443, so a discovery document cannot send the later requests to an internal address either. Each response body is capped at 1 MiB (`notify.LimitResponseBody`). Discovery and the key fetch read to the end of the body, so a larger document fails with an error rather than being cut short; the code exchange reads through oauth2's own 1 MiB reader, which stops at its limit without reporting the excess, so an oversized token response fails only if the truncated body does not parse. Because the client does not follow redirects, an issuer whose discovery URL answers with a redirect fails discovery; the connection must name the issuer URL the provider serves its discovery document from. **Private identity providers (opt-in):** `SSO_PRIVATE_HOSTS` lists hosts allowed on a private network, such as Keycloak on a LAN; a listed host may also be an issuer over plain `http`, may resolve only into `SSO_PRIVATE_CIDRS` and may also use `SSO_PRIVATE_PORTS`. The settings follow the `WEBHOOK_PRIVATE_*` rules, an invalid one stops startup, and the list applies to every org's SSO connection. Discovered providers are cached by issuer URL, at most 1,000; a connection update that changes the issuer, or a delete, evicts the old entry, and adding to a full cache evicts an arbitrary entry.
 - SAML is not built.
 - **Sign-in steps after a provider:** once the GitHub, Google or OIDC callback has resolved the account, it applies the same steps as password sign-in (§7.4): an MFA challenge when the user has MFA and no valid remember-device token, a forced password change, MFA enrollment under a mandate. Org SSO applies the app's MFA as well; it does not trust the identity provider's MFA. With steps pending, the callback sets the pending-token cookie and redirects to the frontend's `/login?continue=1`; the URL carries no steps and no token. The SPA reads the steps from `GET /api/v1/auth/sign-in-state`. Without steps, the callback issues full tokens and redirects to the frontend root. A disabled account gets no tokens and is redirected to `/login?error=account_disabled`. Redirect URLs are built from `FRONTEND_URL` (`/` for the API's own origin, or an absolute origin); hosting the SPA under a subpath is not supported. The callback does not know which page the user asked for before signing in: the SPA keeps it in session storage while the browser is at the provider and opens it on return (`web/src/lib/signInRedirect.ts`). It gives the value only to its router, which resolves it as a path of the app, so a crafted `redirect` parameter cannot lead to another site.
@@ -984,7 +984,7 @@ Groups do **not** define roles. Every user's permissions come from their org-lev
 |---|---|---|---|---|
 | SSO connection, SCIM configuration, org MFA policy | Y | — | — | — |
 | Org settings (name and others) | Y | Y | — | — |
-| Invite / remove members, assign roles (up to admin) | Y | Y | — | — |
+| Invite / remove members, assign roles (up to admin), deactivate and reactivate members | Y | Y (not an owner) | — | — |
 | Reset a member's MFA, force a password reset, require MFA for a member | Y | Y | — | — |
 | Manage groups | Y | Y | — | — |
 | CRUD notification channels, rotate secrets, test, replay deliveries | Y | Y | — | — |
@@ -999,7 +999,7 @@ Groups do **not** define roles. Every user's permissions come from their org-lev
 
 A `watch`-scoped API key (§7.1, "Route scope") acts as a member on the watch allow-list only: watchlist and watchlist item reads, item add, replace and remove, alert event reads, version checks, CVE reads and `whoami`. Every other row above answers it 403 `urn:cvert:error:key_scope`, whatever its role.
 
-Watchlists, watchlist items, alert rules and scheduled reports are shared org resources (decided 2026-12-12; reasoning in `dev/plans/2026-12-12-security-gaps-design.md` §4): every role with write access (`member`, `admin`, `owner`) may change or delete any of them, and `viewer` is read-only. No per-user ownership is recorded or enforced, so a member cannot keep resources that teammates cannot change. The original design's "own" (member+) and "any" (admin+) split was dropped. Only saved searches check the owner. Edits are traced only as far as the audit log goes: the org audit log is Enterprise-only, its writes are best-effort, and watchlist item changes and rule channel bindings may not be audited.
+Watchlists, watchlist items, alert rules and scheduled reports are shared org resources (decided 2026-12-12; reasoning in `dev/plans/2026-12-12-security-gaps-design.md` §4): every role with write access (`member`, `admin`, `owner`) may change or delete any of them, and `viewer` is read-only. No per-user ownership is recorded or enforced, so a member cannot keep resources that teammates cannot change. The original design's "own" (member+) and "any" (admin+) split was dropped. Only saved searches check the owner. Edits are traced only as far as the audit log goes: the org audit log is Enterprise-only, and its writes are best-effort.
 
 **Enforcement:**
 - Every org-scoped endpoint checks `(org_id, user_id) → role` before processing, through the `RequireOrgRole` chi middleware, which reads `org_members` on each request.
@@ -1099,7 +1099,7 @@ Alert rules and watchlists are **independent but composable.** An alert rule opt
 
 - `alert_rules.watchlist_ids` (nullable array of UUIDs): if present, the rule evaluates **only** against CVEs that match at least one of the referenced watchlists. If null/empty, the rule evaluates against the entire CVE corpus.
 - This binding is a filter, not a join condition in the DSL. Conceptually: `matched_cves = (watchlist_matches ∩ dsl_filter_results)` when watchlists are bound, or `matched_cves = dsl_filter_results` when unbound.
-- Scheduled digests (section 12) store `watchlist_ids` too, but the digest query does not apply them yet (§12).
+- Scheduled digests (section 12) take `watchlist_ids` too: a digest lists the CVEs that match at least one live item of these lists, by the same comparisons as a rule's lists. A report without lists covers every CVE.
 - Deleting a watchlist deletes its items in the same transaction, so a rule still bound to it matches nothing through it. The rule keeps its status. Open events that the list's CVE items caused resolve on the next batch or EPSS run, as when the items are removed (§9.2), and the rule's channels get the resolution notices; an event a package or CPE item caused resolves when its CVE is next evaluated.
 
 This design means:
@@ -1495,7 +1495,7 @@ A resolution entry adds the reason the CVE stopped matching (§10.3).
 **Bodies by kind:**
 - Alert: a JSON array of CVE entries (one debounced batch per rule and channel).
 - Resolution: `{"event_type": "resolution", "cves": [...]}`.
-- Digest: `{"total_count": N, "cves": [...]}` (§12.1).
+- Digest: `{"frequency": "daily", "scope": "all", "total_count": N, "cves": [...]}` (§12.1).
 
 **Channel rendering:**
 
@@ -1520,12 +1520,12 @@ The planned payload also carried `affected_packages`, `rule_name`, `rule_id`, `w
 As built:
 - Daily or weekly digest of new and materially modified CVEs since the previous run, sent to the report's bound channels (email or webhook).
 - Filter by severity threshold.
+- Watchlist scope: with `watchlist_ids`, only CVEs that match a live item of one of these lists (§12.1).
 - Delivery time of day with timezone support, and one weekday for a weekly report.
-- Digests run on the notification delivery worker's 60-second tick, not as `job_queue` jobs.
+- Digests run on the notification delivery worker's 60-second tick, not as `job_queue` jobs. The run has a goroutine of its own, at most one per worker process, so that a long one does not stop deliveries. A shutdown cancels it, and its report stays due.
 
 Not built:
 - Other recurrences (several weekdays, monthly, cron).
-- Watchlist scope: `scheduled_reports.watchlist_ids` is stored and returned by the API, but the digest query ignores it.
 - AI executive summary: the `ai_summary` field exists, but nothing generates a summary.
 
 ### 12.1 Digest Scheduling Architecture
@@ -1538,8 +1538,8 @@ Not built:
 - `next_run_at TIMESTAMPTZ NOT NULL` — the precomputed absolute UTC timestamp of the next scheduled run. This is what the scheduler polls.
 
 **Next-run-at calculation (required):** One function, `DigestSchedule.NextAfter` (`internal/notify/digest_schedule.go`), computes `next_run_at` from the stored schedule: the first occurrence of `scheduled_time` in the report's timezone, on `weekday` when weekly, that is strictly after a given instant.
-- When a report is created or unpaused, or a PATCH sends `scheduled_time`, `timezone`, `frequency` or `weekday`, the instant is now. If it is `08:50` local and a daily report's `scheduled_time` is `09:00`, the next run is 10 minutes away. At `09:30` it is tomorrow at `09:00`. Any other PATCH leaves `next_run_at` alone.
-- A PATCH reads and writes the report in one transaction that holds its row lock (`UpdateScheduledReport` with an edit callback), and changes only the fields it sends. A digest run holds the same lock, so neither undoes the other, and two PATCHes at the same time keep each other's fields. "Now" is read after the lock is taken.
+- When a report is created or unpaused, or a PATCH changes the value of `scheduled_time`, `timezone`, `frequency` or `weekday`, the instant is now. If it is `08:50` local and a daily report's `scheduled_time` is `09:00`, the next run is 10 minutes away. At `09:30` it is tomorrow at `09:00`. Any other PATCH leaves `next_run_at` alone, also one that sends these fields with the values they have (`09:00` is `09:00:00`): the run can be due, and recalculating would skip it.
+- A PATCH reads and writes the report in one transaction that holds its row lock (`UpdateScheduledReport` with an edit callback), and changes only the fields it sends. A digest run takes the same lock for its writes (§12.1, digest run), so neither undoes the other, and two PATCHes at the same time keep each other's fields. "Now" is read after the lock is taken.
 - After a digest run, the instant is the later of now and the report's `next_run_at`. Reports are claimed by the database's clock, and a worker whose clock is slightly behind it would otherwise compute the slot it has just run.
 
 **Daylight saving (required):** Each run is built from its calendar date and `scheduled_time`, never from the previous run. Adding `24 * time.Hour`, or a calendar day, to the previous run is wrong: after a clock change skips a report's time, every later run stays an hour off (implementation-pitfalls.md NOTIFY-28). There is one run per calendar day or week. On a day that skips the time, the run is early or late by at most the size of the clock change (02:30 in New York on 2026-03-08 runs at 01:30 EST). On a day that has the time twice, it runs once. The weekday is that of the calendar date, also when a clock change moves the run to the evening before.
@@ -1548,11 +1548,26 @@ Not built:
 
 **Missed-run catch-up (required):** If a worker is down for 48+ hours (crash, deployment), the digest scheduler resumes after recovery. Executing every missed digest in sequence (potentially weeks of dailies) overwhelms channels and spams users. The policy: execute **at most 1 run per due report** on recovery, regardless of how many were missed. That run covers the period from the last successful run to now, and `next_run_at` then skips forward to the next future scheduled time, for a weekly report up to a week away. Do NOT deliver one digest per missed interval. The design also called for a 2-hour grace window and a log line counting skipped runs; neither is built.
 
-**Digest content ordering and truncation (required):** The digest covers all CVEs with `date_modified_canonical > last_digest_run_at` that match the report's severity filter. This set may be very large after a mass NVD enrichment batch (hundreds to thousands of CVEs), so the digest payload is a JSON object, `{"frequency": "daily", "total_count": N, "cves": [...]}`: `frequency` is the report's (`daily` or `weekly`), `cves` holds at most 500 of them, highest severity first, and `total_count` is the number that matched. Renderers and webhook consumers take N from `total_count`, never from the length of `cves` (see implementation-pitfalls.md NOTIFY-23). The email renderer must: (1) sort CVEs by `severity` descending (critical → high → medium → low → none), then by `cvss_v3_score` descending as tiebreaker; (2) cap at **25 CVEs** per digest email; (3) include a footer line: "25 of N CVEs shown — view all at [link]". This prevents multi-MB digest emails that are rejected by SMTP relays or marked as spam. The Slack renderer lists every CVE in `cves`, 20 per message (§11.3 chunking), takes the count in its header from `total_count`, and ends the last message with a line counting the matching CVEs not listed, linked to CVErt Ops when `EXTERNAL_URL` is set. The Teams renderer lists the first 25 CVEs, 10 per message, with the same count and closing line, without the link.
+**Digest content ordering and truncation (required):** The digest covers all CVEs with `date_modified_canonical > last_digest_run_at` that match the report's severity filter and, if it has any, its watchlists. This set may be very large after a mass NVD enrichment batch (hundreds to thousands of CVEs), so the digest payload is a JSON object, `{"frequency": "daily", "scope": "all", "total_count": N, "cves": [...]}`: `frequency` is the report's (`daily` or `weekly`), `scope` says what the digest covers (below), `cves` holds at most 500 of them, highest severity first, and `total_count` is the number that matched. Renderers and webhook consumers take N from `total_count`, never from the length of `cves` (see implementation-pitfalls.md NOTIFY-23). The email renderer must: (1) sort CVEs by `severity` descending (critical → high → medium → low → none), then by `cvss_v3_score` descending as tiebreaker; (2) cap at **25 CVEs** per digest email; (3) include a footer line: "25 of N CVEs shown — view all at [link]". This prevents multi-MB digest emails that are rejected by SMTP relays or marked as spam. The Slack renderer lists every CVE in `cves`, 20 per message (§11.3 chunking), takes the count in its header from `total_count`, and ends the last message with a line counting the matching CVEs not listed, linked to CVErt Ops when `EXTERNAL_URL` is set. The Teams renderer lists the first 25 CVEs, 10 per message, with the same count and closing line, without the link.
+
+**Digest watchlist scope (required):** `scope` in the payload is one of three values.
+- `all`: the report has no watchlists. The digest covers every CVE.
+- `watchlists`: the digest covers the CVEs that match at least one live item of the report's lists.
+- `watchlists_empty`: the report has lists, but none holds a live item, because they are empty or deleted. No CVE can match. The digest MUST NOT fall back to every CVE. It says "This report's watchlists have no items, so no CVE can match.", and with `send_on_empty = false`, where nothing is sent, the worker logs a warning.
+
+Create and PATCH refuse a `watchlist_ids` entry that is not a live list of the org (422 at `body.watchlist_ids`), and `[]` clears the scope. A PATCH without the field does not check the stored lists, so a report whose list was deleted can still be edited. The digest runs with RLS bypassed, so every read of `watchlist_items` in its statements names the report's org. A digest lists CVEs that changed: adding an item to a list does not make it list CVEs that did not change since the last run.
+
+The CVE query (`internal/store/digest_query.go`) collects the changed CVEs once and builds the set of those that match (`dsl.WatchlistCVESetSQL`). A report's period can cover the whole corpus, so the statement runs with `DB_LONG_STATEMENT_TIMEOUT_MS`.
+
+**Digest run (required):** A run is one transaction (`Store.RunDueDigest`) in two parts.
+1. It picks the longest-due report, takes an advisory lock that only digest runs use, and reads the CVEs. It locks no row, so a PATCH or DELETE of the report, a channel binding, or a suspension of the org does not wait for the query. Another worker passes over the report meanwhile.
+2. It claims the report (`DigestRun.Claim`): it ends the long statement timeout, locks the report's row, takes a share lock on the org's row, and reads both again. If the report is no longer due (paused, deleted, rescheduled), or its watchlists, severity threshold, `last_run_at` or `rescan_sent_cves` changed, the run writes nothing, and a report that is still due runs again on a later tick. Otherwise it writes the deliveries and advances the report. The name, the schedule and `send_on_empty` are those of the claimed row.
+
+A run that fails, by a timeout or otherwise, is rolled back, and an error is logged. The report stays due, and that worker process tries it again after 1 minute, then after twice as long for each further failure in a row, up to an hour. Without the wait, 10 failing reports, the most a tick runs, would keep every other report from running, because the longest-due come first. The waits are in memory: a restart, or another worker process, tries the report at once.
 
 **Digest re-scan window (required):** `date_modified_canonical` is stamped by the merge worker's clock before its transaction commits, so a CVE can become visible after a digest's query while carrying a timestamp earlier than the `last_run_at` that digest records. Each digest therefore records as `last_run_at` the time taken before its query, and selects from 2 minutes before the stored `last_run_at`. Digests are not deduplicated by `alert_events`, so `scheduled_reports.rescan_sent_cves` holds the CVE versions, as `(cve_id, date_modified_canonical)` pairs, that a digest sent with timestamps inside the next run's re-scan window. The query leaves those versions out. A CVE modified again inside the window appears again. See implementation-pitfalls.md NOTIFY-21.
 
-**Digest heartbeat — send even on 0 matches (required):** If the CVE corpus has no changes matching the report's filters since its last run, the report job MUST still deliver a digest that says "No new or changed CVEs matched this report since its last run." The text names no period, because a run after an outage covers more than one. Heartbeat delivery prevents users from assuming the system is silent because it is broken. The heartbeat also serves as a liveness indicator for the channel (a misconfigured webhook or SMTP relay is surfaced immediately rather than days later when a real alert fires). The heartbeat comes once per run, so weekly for a weekly report. Heartbeat can be disabled per-report via `send_on_empty = false` (default true).
+**Digest heartbeat — send even on 0 matches (required):** If the CVE corpus has no changes matching the report's filters since its last run, the report job MUST still deliver a digest that says "No new or changed CVEs matched this report since its last run." (or, when its watchlists have no items, the text above). The text names no period, because a run after an outage covers more than one. Heartbeat delivery prevents users from assuming the system is silent because it is broken. The heartbeat also serves as a liveness indicator for the channel (a misconfigured webhook or SMTP relay is surfaced immediately rather than days later when a real alert fires). The heartbeat comes once per run, so weekly for a weekly report. Heartbeat can be disabled per-report via `send_on_empty = false` (default true).
 
 ---
 
@@ -1642,7 +1657,7 @@ Required mitigations for `LLMClient.Summarize`:
 
 ## 14. Account Tiers & Feature Flags
 
-Tier matrix with hard API enforcement. The defaults are the single source of truth in `internal/tier/limits.go`; a site admin sets an org's tier (`PATCH /api/v1/admin/orgs/{org_id}`), which applies to the org's next request, and `GET /api/v1/orgs/{org_id}/tier` reports the resolved values.
+Tier matrix with hard API enforcement. The defaults are the single source of truth in `internal/tier/limits.go`; a site admin sets an org's tier (`PATCH /api/v1/admin/orgs/{org_id}`), which applies to the org's next request on the server process that handled the change, and `GET /api/v1/orgs/{org_id}/tier` reports the resolved values. Each process caches an org's tier for 30 seconds (`tierCache`): a second server process keeps answering with the earlier tier for up to that long, and nothing tells it of the change.
 
 | Limit or flag | Free | Pro | Enterprise |
 |---|---|---|---|
@@ -1655,7 +1670,7 @@ Tier matrix with hard API enforcement. The defaults are the single source of tru
 | AI daily quotas | §13.4 | §13.4 | §13.4 |
 | SSO, SCIM, org audit log | — | — | yes |
 
-A request over a limit gets 403 with problem type `urn:cvert:error:tier-limit`. Retention windows are the same on every tier unless an org override sets them (§21.2). Exports and billing are not built.
+A request over a limit gets 403 with problem type `urn:cvert:error:tier-limit`. A limit also holds when several requests create at once (required): the count and the insert run in one transaction, under an advisory lock per org and resource (`requireBelowTierLimit`, `internal/store/tier_limit.go`). That lock is the first the transaction takes, before any row lock or other advisory lock, and a transaction takes it for one resource only. `max_members` counts members and pending invitations when an invitation is created; accepting one keeps the number, so acceptance does not check the limit. A tier or limit that becomes smaller removes nothing: the org keeps what it has and cannot create more. Retention windows are the same on every tier unless an org override sets them (§21.2). Exports and billing are not built.
 
 **Overrides.** `organizations.tier_overrides` holds per-org values by the names above. No API writes it (**Open**): an operator sets it in the database, and it applies within 30 seconds, when the server's cached copy expires. A negative number is unlimited for every numeric limit. `0` means none for `max_alert_rules`, `max_watchlists` and `max_members`; for `api_rate_limit` it gives the tier's default, because a rate of zero would refuse every request for ever. An API that writes overrides must refuse an `api_rate_limit` of `0` with 422 (required).
 
@@ -1782,9 +1797,11 @@ Rate limiting is enforced at the API middleware layer to protect against abuse a
 | Auth routes (sign-in, registration, password reset, discovery) | 10 per minute per client IP, burst 10 |
 | SCIM v2 | `SCIM_RATE_LIMIT` = 50 requests per second per org |
 | AI | Daily quotas, not rates (§13.4) |
+| `POST /api/v1/orgs` | Per user: 5 at once, then one every 3 minutes. A request whose body is refused spends nothing. |
+| `GET /api/v1/whoami` | A key spends from its org's bucket, a session from its user's bucket for the global CVE routes. |
 | Delivery replay | 10 per org per hour (§11.2) |
 
-The org and CVE limits answer 429 with problem type `urn:cvert:error:rate_limited` and a `Retry-After` computed from the bucket. `POST /api/v1/orgs` and a session's `GET /api/v1/whoami` have no limit.
+Every 429 has a `Retry-After` (required). The org, CVE, org creation and `whoami` limits answer it with problem type `urn:cvert:error:rate_limited` and the wait computed from the bucket; the replay limit's wait is the rest of its hour.
 
 ### Decision D6 — Rate limiting storage (MVP)
 
@@ -1810,7 +1827,7 @@ The org and CVE limits answer 429 with problem type `urn:cvert:error:rate_limite
 A naive `sync.Map[string]*rate.Limiter` keyed by IP address accumulates one entry per unique client IP and never releases them. Each entry holds a `golang.org/x/time/rate.Limiter` struct (~200 bytes). A public API with 10,000 unique IPs per day accumulates 3.65 million entries per year — roughly 730 MB of permanently occupied heap. The garbage collector never reclaims these because the map holds a strong reference to each limiter. After weeks to months of operation, memory growth triggers OOM on constrained containers before any individual request rate is exceeded.
 
 **Required:** The in-memory rate limiter must use a TTL-based cache or explicit eviction:
-- **Built:** a map of limiters with a `lastSeen` time per entry and a background sweeper that deletes entries not used within `RATE_LIMIT_EVICT_TTL` (default 15 minutes).
+- **Built:** a map of limiters with a `lastSeen` time per entry and a background sweeper that deletes entries not used within `RATE_LIMIT_EVICT_TTL` (default 15 minutes). The org creation limit keeps an entry for its 15-minute refill window even if the variable is shorter.
 - **Considered:** `github.com/hashicorp/golang-lru/v2/expirable`, a thread-safe LRU+TTL cache that needs no sweeper goroutine. Not used, so it is not a dependency.
 
 The eviction TTL must be longer than the rate limiter's refill window to avoid evicting an active client's rate state mid-window (i.e., `RATE_LIMIT_EVICT_TTL` > per-org token refill period).
@@ -1944,8 +1961,9 @@ All numbered phases are complete. The record of each is in `dev/implementation-l
 - **In progress:** API client CLI and MCP server (requirements in §16.2). Decisions and delivery slices: `dev/plans/2026-12-14-agent-access-decisions-and-delivery-plan.md` (REST contract fixes first, then a generated client, read-only MCP over HTTP, then the CLI); detail: `dev/plans/2026-11-13-api-client-cli-and-mcp-server-design.md`.
 - **Designed, waiting for a decision:** Reading Red Hat's unfixed package states in the version check, so RHEL 8–10 main streams can answer `affected` or `not_affected` for CVEs Red Hat has not fixed (proposed, not built: `dev/plans/2026-11-13-redhat-unfixed-package-states-proposal.md` section 3). Deferred product-rule items (`dev/deferred-features.md` §12).
 - **Required before a multi-tenant hosted deployment:** encrypt the alert-event feed cursor or move to per-org positions (Appendix B, alert events); shared rate-limit state before more than one API instance (Decision D6, §16.1).
-- **Gaps between the design and the code, found in the 2026-11-14 review of this document** (marked **Open** where they are described): digest watchlist scope ignored (§12; design `dev/plans/2026-12-22-teams-channels-and-digests-design.md`); no write deadline on the metrics listener (§18.3).
+- **Gaps between the design and the code, found in the 2026-11-14 review of this document** (marked **Open** where they are described): no write deadline on the metrics listener (§18.3).
 - **Built, not yet checked against the real service:** Teams messages not yet checked in a real tenant (§11.1; the checks are listed in `dev/plans/2026-12-22-teams-channels-and-digests-plan.md`, Task 3.5).
+- **Built, measured only on synthetic data:** the CVE query of digests limited to watchlists (§12.1; what to measure on a kept full ingest is in the same plan, Task 5.5).
 - **Planned and not built:** AI digest summaries; CWE dictionary ingestion (§8.2); `import-bulk` (§17.1); CVE annotations and assignment, watchlist templates (§19.5); org deletion and ownership transfer; a session list and per-device sign-out; ecosystem-aware CVSS precedence (§5.1); CVSS and EPSS search filters (§8.1); SAML and WebAuthn; custom notification templates; tracing; exports and billing; SPA pages for alert rules, channels, reports, saved searches and SSO/SCIM settings (§20; design `dev/plans/2026-12-22-spa-admin-pages-design.md`).
 
 ### 18.1 Worker Architecture (Decision)
@@ -2310,7 +2328,7 @@ Expose a `DB_QUERY_EXEC_MODE` env var (default `cache_describe`) so operators wh
 ```go
 config.ConnConfig.RuntimeParams["statement_timeout"] = "14000" // 14 seconds in ms
 ```
-14 seconds is deliberately longer than the 10-second webhook timeout (§11.2) and the 5-second `ReadHeaderTimeout` — it covers worst-case legitimate queries (full-text search + regex post-filter at max candidates) without interfering with normal operations. Expose `DB_STATEMENT_TIMEOUT_MS` env var (default `14000`) for operator tuning. The alert evaluator, whose rule queries can legitimately take longer, raises the limit for its own transactions to `DB_LONG_STATEMENT_TIMEOUT_MS` (default 120000) with `SET LOCAL statement_timeout` (`store.SetStatementTimeout`).
+14 seconds is deliberately longer than the 10-second webhook timeout (§11.2) and the 5-second `ReadHeaderTimeout` — it covers worst-case legitimate queries (full-text search + regex post-filter at max candidates) without interfering with normal operations. Expose `DB_STATEMENT_TIMEOUT_MS` env var (default `14000`) for operator tuning. The alert evaluator, whose rule queries can legitimately take longer, raises the limit for its own transactions to `DB_LONG_STATEMENT_TIMEOUT_MS` (default 120000) with `SET LOCAL statement_timeout` (`store.SetStatementTimeout`). A digest run does the same for its CVE query (§12.1).
 
 **Connection idle timeout (required):** Postgres backend processes are not freed until their pgxpool connection is closed. Without an idle timeout, connections acquired during peak load remain open indefinitely — holding ~5–10 MB of Postgres backend memory per connection even when the application is idle. Additionally, cloud NAT gateways (AWS NAT Gateway, GCP Cloud NAT) silently drop TCP sessions idle for >300 seconds. A pgx connection idle for 5+ minutes receives a `broken pipe` or `connection reset` error on the next query — silently wasting the first query of a low-traffic period. Configure:
 ```go
@@ -2745,7 +2763,7 @@ The order the migrations were written in, which is also the dependency order:
 - `PATCH /api/v1/orgs/{org_id}` — update org settings (admin+)
 - `GET /api/v1/orgs/{org_id}/tier` — org tier + resolved limits (viewer+)
 - `GET /api/v1/orgs/{org_id}/members` — list members (viewer+)
-- `PATCH /api/v1/orgs/{org_id}/members/{user_id}` — update member role (admin+)
+- `PATCH /api/v1/orgs/{org_id}/members/{user_id}` — update a member's role, active state and SCIM exemption (admin+; owner when the member is an owner)
 - `DELETE /api/v1/orgs/{org_id}/members/{user_id}` — remove member (admin+)
 - `POST /api/v1/orgs/{org_id}/invitations` — create invitation (admin+)
 - `GET /api/v1/orgs/{org_id}/invitations` — list pending invitations (admin+)
@@ -2817,7 +2835,7 @@ The order the migrations were written in, which is also the dependency order:
 - `DELETE /api/v1/orgs/{org_id}/reports/{id}` — delete (member+)
 - `GET /api/v1/orgs/{org_id}/reports/{id}/channels` — list bound channels (viewer+)
 - `PUT /api/v1/orgs/{org_id}/reports/{id}/channels/{channel_id}` — bind channel (member+)
-- `DELETE /api/v1/orgs/{org_id}/reports/{id}/channels/{channel_id}` — unbind channel (member+)
+- `DELETE /api/v1/orgs/{org_id}/reports/{id}/channels/{channel_id}` — unbind channel (member+; 404 if it is not bound)
 
 **Saved searches (chi-registered):**
 - `GET /api/v1/orgs/{org_id}/saved-searches` — list (viewer+)

@@ -5,6 +5,7 @@ package api
 import (
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/audit"
 	"github.com/scarson/cvert-ops/internal/secure"
+	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
 
 // errPermissionDenied is returned by checkAdminMFAPermission when the caller
@@ -300,38 +302,23 @@ func (srv *Server) adminUpdateOrgMFASettingsHandler(w http.ResponseWriter, r *ht
 		return
 	}
 
-	// Read current org to merge pointer fields.
-	existing, err := srv.store.GetOrgByID(r.Context(), orgID)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "update org mfa settings: read existing", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if existing == nil {
-		writeProblem(w, http.StatusNotFound, "org not found")
+	if days := req.MFARememberDeviceDays; days != nil && (*days < 7 || *days > 90) {
+		writeProblem(w, http.StatusBadRequest, "mfa_remember_device_days must be between 7 and 90")
 		return
 	}
 
-	// Merge with existing values.
-	requiredAll := existing.MfaRequiredAll
-	if req.MFARequiredAll != nil {
-		requiredAll = *req.MFARequiredAll
-	}
-	rememberAllowed := existing.MfaRememberDeviceAllowed
-	if req.MFARememberDeviceAllowed != nil {
-		rememberAllowed = *req.MFARememberDeviceAllowed
-	}
-	rememberDays := existing.MfaRememberDeviceDays
-	if req.MFARememberDeviceDays != nil {
-		days := *req.MFARememberDeviceDays
-		if days < 7 || days > 90 {
-			writeProblem(w, http.StatusBadRequest, "mfa_remember_device_days must be between 7 and 90")
-			return
+	before, org, err := srv.store.UpdateOrgMFASettings(r.Context(), orgID, func(org *generated.Organization) error {
+		if req.MFARequiredAll != nil {
+			org.MfaRequiredAll = *req.MFARequiredAll
 		}
-		rememberDays = days
-	}
-
-	org, err := srv.store.UpdateOrgMFASettings(r.Context(), orgID, requiredAll, rememberAllowed, rememberDays)
+		if req.MFARememberDeviceAllowed != nil {
+			org.MfaRememberDeviceAllowed = *req.MFARememberDeviceAllowed
+		}
+		if req.MFARememberDeviceDays != nil {
+			org.MfaRememberDeviceDays = *req.MFARememberDeviceDays
+		}
+		return nil
+	})
 	if err != nil {
 		slog.ErrorContext(r.Context(), "update org mfa settings", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
@@ -343,7 +330,7 @@ func (srv *Server) adminUpdateOrgMFASettingsHandler(w http.ResponseWriter, r *ht
 	}
 
 	// Emit event if mfa_required_all changed.
-	if srv.eventWriter != nil && org.MfaRequiredAll != existing.MfaRequiredAll {
+	if srv.eventWriter != nil && org.MfaRequiredAll != before.MfaRequiredAll {
 		evType := secure.EventMFAOrgRequireAllEnabled
 		severity := secure.SeverityInfo
 		if !org.MfaRequiredAll {
@@ -359,24 +346,29 @@ func (srv *Server) adminUpdateOrgMFASettingsHandler(w http.ResponseWriter, r *ht
 		})
 	}
 
-	srv.auditLog(r, audit.Entry{
-		OrgID:      orgID,
-		Action:     "update",
-		EntityType: "org_mfa_settings",
-		EntityID:   orgID.String(),
-		Success:    true,
-		NewState: map[string]any{
-			"mfa_required_all":            org.MfaRequiredAll,
-			"mfa_remember_device_allowed": org.MfaRememberDeviceAllowed,
-			"mfa_remember_device_days":    org.MfaRememberDeviceDays,
-		},
-	})
+	oldState, newState := mfaSettingsState(before), mfaSettingsState(org)
+	if !maps.Equal(oldState, newState) {
+		srv.auditLog(r, audit.Entry{
+			OrgID:      orgID,
+			Action:     "update",
+			EntityType: "org_mfa_settings",
+			EntityID:   orgID.String(),
+			Success:    true,
+			OldState:   oldState,
+			NewState:   newState,
+		})
+	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	writeJSON(w, http.StatusOK, newState)
+}
+
+// mfaSettingsState returns the org's MFA settings as the API and the audit log show them.
+func mfaSettingsState(org *generated.Organization) map[string]any {
+	return map[string]any{
 		"mfa_required_all":            org.MfaRequiredAll,
 		"mfa_remember_device_allowed": org.MfaRememberDeviceAllowed,
 		"mfa_remember_device_days":    org.MfaRememberDeviceDays,
-	})
+	}
 }
 
 // checkAdminMFAPermission enforces the RBAC hierarchy for admin MFA/password actions.

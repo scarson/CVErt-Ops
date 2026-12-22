@@ -201,7 +201,14 @@ func canonicalize(ctx context.Context, q *generated.Queries, cveID string) error
 	// Step 5.5: compute match_inputs_hash over the alert rule match inputs that
 	// material_hash leaves out, so a change to them re-checks the CVE without
 	// firing rules whose match did not change.
-	matchInputsHash := ComputeMatchInputsHash(resolved.CNAAffected, resolved.CPEMatches, resolved.KEVDateAdded, resolved.KEVDueDate)
+	matchInputsHash := ComputeMatchInputsHash(MatchInputFields{
+		CNAAffected:   resolved.CNAAffected,
+		CPEMatches:    resolved.CPEMatches,
+		KEVDateAdded:  resolved.KEVDateAdded,
+		KEVDueDate:    resolved.KEVDueDate,
+		Description:   resolved.DescriptionPrimary,
+		DatePublished: resolved.DatePublished,
+	})
 
 	// Ensure slices are non-nil so pq.Array sends "[]" not "null".
 	cweIDs := resolved.CWEIDs

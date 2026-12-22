@@ -524,6 +524,7 @@ Including `epss_score` in `material_hash` requires a dedup gate (±threshold com
 **Design (required):**
 - The EPSS adapter updates `cves` using a conditional SQL write: `UPDATE cves SET epss_score = $1, date_epss_updated = now() WHERE cve_id = $2 AND epss_score IS DISTINCT FROM $1`. This ensures `date_epss_updated` is bumped **only when the score actually changes**. Without this guard, every daily EPSS run (~250,000 rows) would write 250k dead tuples to Postgres via MVCC and cause the EPSS evaluator to needlessly re-evaluate every CVE against all active alert rules. `IS DISTINCT FROM` handles NULL-safe comparison (`NULL IS DISTINCT FROM 0.5` → true; `NULL IS DISTINCT FROM NULL` → false). No dedup gate. No baseline column.
 - `date_epss_updated` is set to `now()` only when the score actually changes (when the `IS DISTINCT FROM` guard allows the write through).
+- The write leaves out rejected and withdrawn CVEs. The EPSS file still lists some of them, and their scores stay cleared (§10.3, "Tombstone handling"). A CVE that becomes active again gets its score from the next EPSS file.
 
 **Critical implementation detail — `RowsAffected` is ambiguous after `IS DISTINCT FROM` (required):**
 
@@ -539,7 +540,8 @@ If Go code does `if rowsAffected == 0 { insertIntoStaging() }`, it inserts 250,0
 -- Statement 1: update cves only if CVE exists AND score changed
 UPDATE cves
 SET epss_score = $1, date_epss_updated = now()
-WHERE cve_id = $2 AND epss_score IS DISTINCT FROM $1;
+WHERE cve_id = $2 AND epss_score IS DISTINCT FROM $1
+  AND COALESCE(lower(status), '') NOT IN ('rejected', 'withdrawn');
 
 -- Statement 2: write to staging only if CVE does not exist in cves.
 -- Uses VALUES with explicit type casts so sqlc can infer parameter types

@@ -95,9 +95,12 @@ func TestCvesSearchSendsFiltersAndPrintsTheEnvelope(t *testing.T) {
 func TestCvesSearchUsageErrorsSendNothing(t *testing.T) {
 	srv := unusedServer(t)
 	for name, args := range map[string][]string{
-		"--package without --ecosystem": {"--package", "left-pad"},
-		"--limit with --all":            {"--limit", "5", "--all"},
-		"an argument":                   {"log4j"},
+		"--package without --ecosystem":       {"--package", "left-pad"},
+		"--limit with --all":                  {"--limit", "5", "--all"},
+		"an argument":                         {"log4j"},
+		"one empty severity of several":       {"--severity", "high", "--severity="},
+		"an empty severity in a list":         {"--severity", "high,"},
+		"--package with an empty --ecosystem": {"--package", "left-pad", "--ecosystem="},
 	} {
 		t.Run(name, func(t *testing.T) {
 			res := runCLI(t, srv.URL, "", append([]string{"cves", "search"}, args...)...)
@@ -105,6 +108,30 @@ func TestCvesSearchUsageErrorsSendNothing(t *testing.T) {
 				t.Errorf("exit %d, stdout %q, stderr %q; want 2 and a cvert: line", res.code, res.stdout, res.stderr)
 			}
 		})
+	}
+}
+
+// An empty value, as an unset shell variable expands, would otherwise drop the
+// filter and search every CVE.
+func TestCvesSearchRefusesEmptyFilters(t *testing.T) {
+	srv := unusedServer(t)
+	for _, flag := range []string{"--q", "--severity", "--date-from", "--date-to", "--cwe", "--ecosystem", "--package",
+		"--kev-added-since", "--cvss-min", "--cvss-max", "--epss-min", "--epss-max"} {
+		t.Run(flag, func(t *testing.T) {
+			res := runCLI(t, srv.URL, "", "cves", "search", flag+"=")
+			want := "cvert: " + flag + " is empty: give a value, or leave the flag out\n"
+			if res.code != exitUsage || res.stdout != "" || res.stderr != want {
+				t.Errorf("exit %d, stdout %q, stderr %q; want 2 and %q", res.code, res.stdout, res.stderr, want)
+			}
+		})
+	}
+}
+
+func TestCvesSearchEmptyCursorStartsFromTheFirstPage(t *testing.T) {
+	srv := newAPIServer(t, func(w http.ResponseWriter, _ *http.Request, _ string) { writeJSON(w, 200, `{"items":[]}`) })
+	res := runCLI(t, srv.URL, "", "cves", "search", "--kev", "--cursor=")
+	if reqs := srv.recorded(); res.code != exitOK || len(reqs) != 1 || reqs[0].query != "in_cisa_kev=true" {
+		t.Errorf("exit %d, stderr %q, requests %+v; want 0 and one request without a cursor", res.code, res.stderr, reqs)
 	}
 }
 
@@ -304,13 +331,43 @@ func TestCvesGetTableSeparatesTheLastAffectedVersion(t *testing.T) {
 		t.Fatalf("exit %d, stdout:\n%s", res.code, res.stdout)
 	}
 	for first, want := range map[string][]string{
-		"npm":  {"npm", "through", "1.0", "-", "2.4"},
-		"PyPI": {"PyPI", "fixed", "0", "3.0", "-"},
+		"npm":                                   {"npm", "through", "1.0", "-", "2.4"},
+		"PyPI":                                  {"PyPI", "fixed", "0", "3.0", "-"},
 		"cpe:2.3:a:acme:widget:*:*:*:*:*:*:*:*": {"cpe:2.3:a:acme:widget:*:*:*:*:*:*:*:*", "acme:widget", ">1.0", "-", "3.1"},
 	} {
 		if got := tableRow(t, res.stdout, first); strings.Join(got, " ") != strings.Join(want, " ") {
 			t.Errorf("row %v, want %v", got, want)
 		}
+	}
+}
+
+func TestCvesGetTableShowsWhatTheCNAPublished(t *testing.T) {
+	long := strings.Repeat("v", maxCellRunes+1)
+	get := `{"cve_id":"CVE-2026-1",` + cveItemFields + `,"affected_cpes":[],"references":[],"affected_packages":[],"affected_cpe_matches":[],"cna_affected":[` +
+		`{"vendor":"acme","product":"wid\u001bget","default_status":"unaffected","versions":[` +
+		`{"version":"1.0","less_than":"1.4","status":"affected","version_type":"semver","changes":[{"at":"1.2.9","status":"unaffected"},{"at":"1.3","status":"affected"}]},` +
+		`{"version":"2.0","less_than_or_equal":"2.6","status":"unaffected"},{"version":"` + long + `","status":"unknown"}]},` +
+		`{"package_name":"gadget","default_status":"affected","versions":[]}]}`
+	srv := newAPIServer(t, func(w http.ResponseWriter, _ *http.Request, _ string) { writeJSON(w, 200, get) })
+	res := runCLI(t, srv.URL, "", "--output", "table", "cves", "get", "CVE-2026-1")
+	if res.code != exitOK || strings.ContainsRune(res.stdout, 0x1b) {
+		t.Fatalf("exit %d, stdout:\n%s", res.code, res.stdout)
+	}
+	var got []string
+	for _, line := range strings.Split(strings.TrimSpace(res.stdout), "\n") {
+		got = append(got, strings.Join(strings.Fields(line), " "))
+	}
+	want := []string{
+		"ECOSYSTEM/CPE PACKAGE/PRODUCT INTRODUCED FIXED LAST AFFECTED",
+		"",
+		"CNA PRODUCT PACKAGE VERSION LESS THAN LESS THAN OR EQUAL STATUS CHANGES OTHER VERSIONS",
+		"acme:wid?get - 1.0 1.4 - affected 1.2.9 unaffected, 1.3 affected unaffected",
+		"acme:wid?get - 2.0 - 2.6 unaffected - unaffected",
+		"acme:wid?get - " + long[:maxCellRunes-1] + "\u2026 - - unknown - unaffected",
+		"- gadget - - - - - affected",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("table:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 

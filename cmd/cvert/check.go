@@ -58,7 +58,10 @@ func (inv *invocation) checkCommand() *cobra.Command {
 		Long: "check reads components from FILE, or from stdin when FILE is - or absent, and checks them in\n" +
 			"batches of at most 500, one request after another, printing one merged result.\n\n" +
 			"--input purls (the default) reads one package URL per line, skipping blank lines and lines\n" +
-			"starting with #. --input json reads {\"items\": [...]} or a bare array of the endpoint's items.",
+			"starting with #. --input json reads {\"items\": [...]} or a bare array of the endpoint's items.\n\n" +
+			"--fail-on decides on priorities, which only affected items have. An answered item that is\n" +
+			"invalid, cannot_evaluate or unresolved does not change the exit code: with --fail-on, a note\n" +
+			"on stderr counts such items.",
 		Args: cobra.MaximumNArgs(1),
 	}
 	fl := cmd.Flags()
@@ -95,6 +98,9 @@ func (inv *invocation) runCheck(f checkFlags, args []string) error {
 	inv.noteUnsupported(run.Unsupported)
 	if err != nil {
 		inv.reportError(err)
+	}
+	if f.failOnSet {
+		inv.noteUndecided(run.Results)
 	}
 	code, reason := checkExitCode(run, err, f.failOn)
 	if reason != "" {
@@ -204,6 +210,42 @@ func checkExitCode(run *apiclient.CheckRun, stop error, failOn string) (int, str
 	return exitOK, ""
 }
 
+// undecidedStatuses are the statuses of an answered item the check could not
+// read or could not decide. Such an item has no priority, so --fail-on passes
+// over it. no_advisory_found is not among them: nothing was left to decide,
+// although it does not clear the version either.
+var undecidedStatuses = []gen.CheckItemResultStatus{
+	gen.CheckItemResultStatusInvalid,
+	gen.CheckItemResultStatusCannotEvaluate,
+	gen.CheckItemResultStatusUnresolved,
+}
+
+// noteUndecided counts, on stderr, the answered items --fail-on passes over
+// because the check did not decide them, by status.
+func (inv *invocation) noteUndecided(results []gen.CheckItemResult) {
+	counts := map[gen.CheckItemResultStatus]int{}
+	for _, r := range results {
+		counts[r.Status]++
+	}
+	total := 0
+	var parts []string
+	for _, s := range undecidedStatuses {
+		if n := counts[s]; n > 0 {
+			total += n
+			parts = append(parts, fmt.Sprintf("%d %s", n, s))
+		}
+	}
+	if total == 0 {
+		return
+	}
+	verb := "are"
+	if total == 1 {
+		verb = "is"
+	}
+	fmt.Fprintf(&inv.stderr, "cvert: note: %d of %d answered items %s undecided (%s); --fail-on does not count them, and none is cleared\n",
+		total, len(results), verb, strings.Join(parts, ", "))
+}
+
 // unansweredSummary says how many items are unanswered, then counts them by
 // cause: a problem by its status, type and request ID, any other cause by its
 // kind. It never names a component.
@@ -271,10 +313,10 @@ type unansweredOutput struct {
 // fields only: for a problem its status, type, title and detail; otherwise the
 // error's kind and its own message, which the client has redacted.
 type cause struct {
-	Kind    string `json:"kind"`
-	Status  int    `json:"status,omitempty"`
-	Type    string `json:"type,omitempty"`
-	Title   string `json:"title,omitempty"`
+	Kind      string `json:"kind"`
+	Status    int    `json:"status,omitempty"`
+	Type      string `json:"type,omitempty"`
+	Title     string `json:"title,omitempty"`
 	Detail    string `json:"detail,omitempty"`
 	RequestID string `json:"request_id,omitempty"`
 	Message   string `json:"message,omitempty"`

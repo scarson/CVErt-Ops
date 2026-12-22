@@ -2244,7 +2244,7 @@ export interface components {
              * @enum {string}
              */
             item_type: "cve" | "package" | "cpe";
-            /** @description For a package item: the namespace, when listed. */
+            /** @description For a package item: the namespace, when listed. Not used for matching. */
             namespace?: string;
             /** @description For a package item: the package name as listed. */
             package_name?: string;
@@ -3133,7 +3133,9 @@ export interface components {
             ecosystem?: string;
             /** @enum {string} */
             item_type: "package" | "cpe" | "cve";
+            /** @description Stored with the item and not used for matching. Leave it out, and give the scope or group in package_name. */
             namespace?: string;
+            /** @description The package's full name as its ecosystem writes it, any scope or group included, such as @types/node on npm or org.apache.logging.log4j:log4j-core on Maven. The item matches advisories by ecosystem and this whole name. */
             package_name?: string;
         };
         DeliveryDetail: {
@@ -4549,6 +4551,7 @@ export interface components {
             id: string;
             /** @enum {string} */
             item_type: "package" | "cpe" | "cve";
+            /** @description The namespace stored with a package item. Not used for matching. */
             namespace?: string;
             package_name?: string;
         };

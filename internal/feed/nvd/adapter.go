@@ -1,8 +1,8 @@
 // ABOUTME: Feed adapter for the NVD (National Vulnerability Database) API 2.0.
 // ABOUTME: Fetches CVEs via sliding time windows with streaming JSON parse, converts to CanonicalPatch.
 //
-// TODO(attribution): NVD notice required in UI per NVD ToU —
-// "This product uses the NVD API but is not endorsed or certified by the NVD."
+// The NVD terms of use require a notice in the UI of any product that uses this API.
+// The SPA shows it in the footer of every signed-in page: web/src/layouts/AuthenticatedLayout.vue.
 //
 // Key implementation requirements (PLAN.md §3.2):
 //   - Dynamic rate limiting: 6s/req without NVD_API_KEY, 0.6s/req with key

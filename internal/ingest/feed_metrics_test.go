@@ -8,12 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/scarson/cvert-ops/internal/metrics"
 	"github.com/scarson/cvert-ops/internal/store"
@@ -160,11 +162,30 @@ func TestFeedRules_UseExportedMetrics(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read alert rules: %v", err)
 	}
+	var file struct {
+		Groups []struct {
+			Rules []struct {
+				Expr string `yaml:"expr"`
+			} `yaml:"rules"`
+		} `yaml:"groups"`
+	}
+	if err := yaml.Unmarshal(rules, &file); err != nil {
+		t.Fatalf("parse alert rules: %v", err)
+	}
+	var expressions []string
+	for _, group := range file.Groups {
+		for _, rule := range group.Rules {
+			expressions = append(expressions, rule.Expr)
+		}
+	}
 	for _, want := range []string{
 		"time() - cvertops_feed_last_success_timestamp > 2 * cvertops_feed_interval_seconds + 3600",
 		"cvertops_feed_consecutive_failures > 5 unless on (job, feed) cvertops_feed_paused == 1",
+		"max by (job, feed) (cvertops_feed_interval_seconds) " +
+			"unless on (job, feed) cvertops_feed_last_success_timestamp " +
+			"and on (job, feed) count_over_time(max by (job, feed) (cvertops_feed_interval_seconds)[2d:5m]) > 518",
 	} {
-		if !strings.Contains(string(rules), "expr: "+want+"\n") {
+		if !slices.Contains(expressions, want) {
 			t.Errorf("alerts.yml has no rule with the expression %q", want)
 		}
 	}

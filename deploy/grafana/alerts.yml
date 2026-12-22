@@ -20,10 +20,17 @@ groups:
           summary: "Feed {{ $labels.feed }} has missed a scheduled run"
           description: "The feed {{ $labels.feed }} last succeeded {{ $value | humanizeDuration }} ago, more than two of its scheduled intervals. If it has not failed since, check that the feed scheduler and the job queue are running."
 
-      # The first load of the largest feeds takes many jobs, so a feed gets two days.
+      # The first load of the largest feeds takes many jobs, so a feed gets two days. The
+      # days are counted from the recorded series, one point every 5 minutes, and not with
+      # "for", which starts again at every restart: the series then has a gap, and in some
+      # setups another instance label. The feed was scheduled at more than 518 of the 576
+      # points, so restarts of up to 4.8 hours in all, or a pause as long, do not matter.
       - alert: FeedNeverSucceeded
-        expr: cvertops_feed_interval_seconds unless cvertops_feed_last_success_timestamp
-        for: 2d
+        expr: >-
+          max by (job, feed) (cvertops_feed_interval_seconds)
+          unless on (job, feed) cvertops_feed_last_success_timestamp
+          and on (job, feed) count_over_time(max by (job, feed) (cvertops_feed_interval_seconds)[2d:5m]) > 518
+        for: 5m
         labels:
           severity: warning
         annotations:

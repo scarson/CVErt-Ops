@@ -2,7 +2,7 @@
 // ABOUTME: Mounts the pages through the app's routes with the app's own guard and question.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { flushPromises, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import type { Router } from 'vue-router'
 import { makeAlertRule, makeChannel, makeReport, makeSavedSearch, makeSSO, ok, problem } from './fixtures'
 import { bodyText, cleanupPortals, clickTestId, findTestId, pressEscape } from './dom'
@@ -27,6 +27,7 @@ import '@/views/identity/SSOSettingsView.vue'
 import '@/views/reports/ReportDetailView.vue'
 import '@/views/reports/ReportListView.vue'
 import '@/views/AccountView.vue'
+import ReportForm from '@/components/reports/ReportForm.vue'
 
 const HIGH = { field: 'severity', operator: 'eq', value: 'high' }
 const AWAY = '/settings/deliveries'
@@ -260,6 +261,19 @@ describe('unsaved changes', () => {
     await submit()
     expect(asks()).toBe(false)
     await vi.waitFor(() => expect(path()).toBe('/alert-rules/rule-001'))
+  })
+
+  // Its dialog takes a moment to close, while the page of the report opens.
+  it('are none in a report that was saved, while its form is still on screen', async () => {
+    signIn('owner')
+    wrapper = mount(ReportForm, { attachTo: document.body, props: { orgId: 'org-1' } })
+    await type('report-name', 'Morning')
+    expect(closesTab()).toBe(false)
+    api.POST.mockResolvedValue(ok(makeReport()))
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.emitted('saved')).toHaveLength(1)
+    expect(closesTab()).toBe(true)
   })
 
   it('leave no question on screen when a save goes on to the next page behind it', async () => {

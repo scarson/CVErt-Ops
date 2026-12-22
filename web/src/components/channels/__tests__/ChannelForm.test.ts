@@ -80,6 +80,20 @@ describe('ChannelForm', () => {
       expect(wrapper.emitted('saved')).toEqual([[created]])
     })
 
+    // The dialog around it takes a moment to close, while the page of the channel opens.
+    it('holds nothing up once it is saved', async () => {
+      const mayClose = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+      mockPOST.mockResolvedValueOnce(problem(500, undefined, 'internal error')).mockResolvedValue(ok(makeChannel()))
+      mountForm()
+      await setValue('channel-name', 'Ops')
+      await setValue('webhook-url', 'https://hooks.example.com/a')
+      await submit()
+      expect(mayClose()).toBe(false)
+      await submit()
+      expect(wrapper.emitted('saved')).toHaveLength(1)
+      expect(mayClose()).toBe(true)
+    })
+
     it('sends a chosen format and custom headers', async () => {
       mockPOST.mockResolvedValue(ok(makeChannel()))
       mountForm()

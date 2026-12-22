@@ -1968,6 +1968,56 @@ func TestRefresh_IdleExpiredSession_401WithEvent(t *testing.T) {
 	requireClosedSessionRefreshEvent(t, ew, db, userID, sessionID, false)
 }
 
+// TestRefresh_ReuseRevokesOnce covers a used token presented twice after the grace
+// window. The first presentation revokes the user's sessions; the second must leave
+// the session the user started since alone. Neither answer carries a Set-Cookie: all
+// tabs share one cookie jar, so an answer to a request sent before a newer sign-in
+// can be processed after it and would remove that sign-in's cookies.
+func TestRefresh_ReuseRevokesOnce(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts, ew := newRegisterServerWithEvents(t, db)
+
+	const email = "reuse-revokes-once@example.com"
+	userID, tokenA, jtiA, version := loginForRefresh(t, ctx, db, ts, email)
+	if first, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA); err != nil || first.status != http.StatusOK {
+		t.Fatalf("first refresh: status=%d err=%v", first.status, err)
+	}
+	if _, err := db.DB().ExecContext(ctx,
+		"UPDATE refresh_tokens SET used_at = used_at - interval '2 minutes' WHERE jti = $1", jtiA); err != nil {
+		t.Fatalf("backdate used_at: %v", err)
+	}
+
+	presentUsedToken := func(when string) {
+		t.Helper()
+		res, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA)
+		if err != nil {
+			t.Fatalf("%s: %v", when, err)
+		}
+		if res.status != http.StatusUnauthorized || len(res.setCookies) != 0 {
+			t.Errorf("%s: status=%d cookies=%q, want 401 with no cookies", when, res.status, res.setCookies)
+		}
+		if v := userTokenVersion(t, ctx, db, userID); v != version+1 {
+			t.Errorf("%s: token_version = %d, want %d", when, v, version+1)
+		}
+	}
+	presentUsedToken("reuse")
+
+	loginResp := doLogin(t, ctx, ts, email, "test-password-1234")
+	loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	laterToken := cookieValue(loginResp, "refresh_token")
+
+	presentUsedToken("second presentation")
+
+	if res, err := postRefresh(ctx, ts.Client(), ts.URL, laterToken); err != nil || res.status != http.StatusOK {
+		t.Errorf("refresh of the session started after the reuse: status=%d err=%v, want 200", res.status, err)
+	}
+	if events := flushAndQueryEvents(t, ew, db, secure.EventAuthTokenReuseDetected); len(events) != 1 {
+		t.Errorf("%s events = %v, want 1", secure.EventAuthTokenReuseDetected, events)
+	}
+}
+
 // TestRefresh_ReuseIncrementFails_500 covers a used token presented after the grace
 // window when the revocation of the user's sessions fails: the refresh answers 500
 // and records no reuse event, because the revocation did not happen. Not parallel:

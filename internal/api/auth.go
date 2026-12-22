@@ -561,7 +561,14 @@ type refreshOutput struct {
 // consuming it or storing a row, so every tab that presents the used token inside
 // the window gets a cookie for the same live replacement), increments the user's
 // token_version for a token used after the window, and refuses a token of a
-// DBSC-confirmed or ended session without revoking anything.
+// DBSC-confirmed or ended session, of a disabled user or at another token_version
+// without revoking anything.
+//
+// No refusal expires the auth cookies. All tabs share one cookie jar, and a sign-in
+// or a refresh in another tab can set live cookies between this request and the
+// browser's processing of its response, which would then remove them. A revoked
+// token left in the jar does no harm: presenting it again is refused and changes
+// nothing, and the next sign-in replaces it.
 //
 // The cookies are signed after that transaction committed. The lock-holding
 // transaction cannot call the signer without the store knowing about JWTs, so a

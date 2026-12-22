@@ -61,7 +61,7 @@ const (
 	RefreshRotated                               // replacement stored; old token marked used by it
 	RefreshGrace                                 // used token inside the grace window; re-sign Replacement
 	RefreshGraceUnusable                         // used inside the window, but the replacement is unusable
-	RefreshReuseDetected                         // used outside the window; users.token_version incremented
+	RefreshReuseDetected                         // used outside the window, at the user's version; users.token_version incremented
 )
 
 // String names the outcome, for test failures and logs.
@@ -210,11 +210,7 @@ func (s *Store) RefreshBrowserSession(ctx context.Context, p RefreshParams) (*Re
 		case p.Now.Sub(token.UsedAt.Time) <= p.Grace:
 			return graceRefreshToken(ctx, q, token, &res)
 		}
-		if _, err := q.IncrementTokenVersion(ctx, user.ID); err != nil {
-			return err
-		}
-		res.Outcome = RefreshReuseDetected
-		return nil
+		return revokeReusedRefreshToken(ctx, q, token, &res)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("refresh browser session: %w", err)
@@ -227,16 +223,45 @@ func (s *Store) RefreshBrowserSession(ctx context.Context, p RefreshParams) (*Re
 // take the session lock (see RefreshBrowserSession) used or deleted it in between.
 var errRefreshTokenChangedOutsideLock = errors.New("refresh token used by a writer that did not hold the session lock")
 
+// refuseTokenOfUser sets the refusal outcome and reports true when the user is
+// disabled or is no longer at tokenVersion, the version a refresh token was issued at.
+func refuseTokenOfUser(res *RefreshResult, tokenVersion int32) bool {
+	switch {
+	case res.User.DisabledAt.Valid:
+		res.Outcome = RefreshUserDisabled
+	case res.User.TokenVersion != tokenVersion:
+		res.Outcome = RefreshVersionMismatch
+	default:
+		return false
+	}
+	return true
+}
+
+// revokeReusedRefreshToken decides about a token used outside the grace window: it
+// increments the user's token_version, unless the user is disabled or the token's
+// version is stale. The sessions a reuse at a stale version could revoke are the
+// ones the user started after that version was revoked, so a stale token must not
+// touch them; otherwise anyone holding one could sign the user out repeatedly.
+//
+// It leaves the session row as it is. The increment already ends every session of
+// the user, this one included: no refresh token or DBSC operation of a session is
+// honoured at another token_version.
+func revokeReusedRefreshToken(ctx context.Context, q *generated.Queries, token generated.RefreshToken, res *RefreshResult) error {
+	if refuseTokenOfUser(res, token.TokenVersion) {
+		return nil
+	}
+	if _, err := q.IncrementTokenVersion(ctx, res.User.ID); err != nil {
+		return err
+	}
+	res.Outcome = RefreshReuseDetected
+	return nil
+}
+
 // rotateRefreshToken decides about an unused token: it stores the replacement,
 // marks the token used by it and renews the session, unless the user is disabled
 // or the token's version is stale.
 func rotateRefreshToken(ctx context.Context, q *generated.Queries, p RefreshParams, token generated.RefreshToken, res *RefreshResult) error {
-	if res.User.DisabledAt.Valid {
-		res.Outcome = RefreshUserDisabled
-		return nil
-	}
-	if res.User.TokenVersion != token.TokenVersion {
-		res.Outcome = RefreshVersionMismatch
+	if refuseTokenOfUser(res, token.TokenVersion) {
 		return nil
 	}
 	expiresAt := p.Now.Add(p.RefreshTTL)
@@ -282,16 +307,14 @@ func graceRefreshToken(ctx context.Context, q *generated.Queries, token generate
 	if err != nil {
 		return err
 	}
-	switch {
-	case replacement.UsedAt.Valid:
+	if replacement.UsedAt.Valid {
 		res.Outcome = RefreshGraceUnusable
-	case res.User.DisabledAt.Valid:
-		res.Outcome = RefreshUserDisabled
-	case res.User.TokenVersion != replacement.TokenVersion:
-		res.Outcome = RefreshVersionMismatch
-	default:
-		res.Outcome, res.JTI, res.ExpiresAt = RefreshGrace, replacement.Jti, replacement.ExpiresAt
+		return nil
 	}
+	if refuseTokenOfUser(res, replacement.TokenVersion) {
+		return nil
+	}
+	res.Outcome, res.JTI, res.ExpiresAt = RefreshGrace, replacement.Jti, replacement.ExpiresAt
 	return nil
 }
 

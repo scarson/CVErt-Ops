@@ -588,6 +588,32 @@ func TestRefreshBrowserSession_ReuseIncrementsTokenVersion(t *testing.T) {
 	}
 }
 
+// A used token presented after the grace window again, once its reuse has revoked
+// the user's sessions, belongs to a revoked version: it must not revoke the
+// sessions the user has started since.
+func TestRefreshBrowserSession_ReuseOfRevokedToken(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "refresh-reuse-twice@example.com", "RefreshReuseTwice", "", 0)
+	rotated := testNow().Add(-time.Hour)
+	sessionID, oldJTI, replacementJTI := rotateOnce(t, ctx, s, user.ID, rotated.Add(-time.Hour), rotated)
+	mustRefresh(t, ctx, s, refreshParams(oldJTI, testNow()), store.RefreshReuseDetected)
+	before := snapshotSession(t, ctx, s, sessionID)
+
+	p := refreshParams(oldJTI, testNow())
+	res := mustRefresh(t, ctx, s, p, store.RefreshVersionMismatch)
+	if res.User.ID != user.ID || res.User.TokenVersion != 2 || res.SessionID != sessionID {
+		t.Errorf("result = %+v, want user %v at token_version 2 and session %v", res, user.ID, sessionID)
+	}
+	if v := userTokenVersion(t, ctx, s, user.ID); v != 2 {
+		t.Errorf("token_version = %d, want 2 (one increment for one detected reuse)", v)
+	}
+	assertRefreshTokenAbsent(t, s, ctx, p.NewJTI)
+	requireFirstLinkUnchanged(t, ctx, s, oldJTI, rotated, replacementJTI)
+	requireSessionUnchanged(t, ctx, s, sessionID, before)
+}
+
 func TestRefreshBrowserSession_DisabledUser(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -639,6 +665,24 @@ func TestRefreshBrowserSession_DisabledUser(t *testing.T) {
 		}
 		if v := userTokenVersion(t, ctx, s, user.ID); v != versionBefore {
 			t.Errorf("token_version = %d, want %d (unchanged by the refresh)", v, versionBefore)
+		}
+	})
+
+	t.Run("used token after the grace window, at the current version", func(t *testing.T) {
+		user := s.MustCreateUser(t, ctx, "refresh-disabled-reuse@example.com", "RefreshDisabledReuse", "", 0)
+		rotated := testNow().Add(-time.Hour)
+		sessionID, oldJTI, replacementJTI := rotateOnce(t, ctx, s, user.ID, rotated.Add(-time.Hour), rotated)
+		setUserDisabled(t, ctx, s, user.ID, testNow())
+
+		p := refreshParams(oldJTI, testNow())
+		res := mustRefresh(t, ctx, s, p, store.RefreshUserDisabled)
+		if res.User.ID != user.ID || !res.User.DisabledAt.Valid || res.SessionID != sessionID {
+			t.Errorf("result = %+v, want disabled user %v in session %v", res, user.ID, sessionID)
+		}
+		requireFirstLinkUnchanged(t, ctx, s, oldJTI, rotated, replacementJTI)
+		assertRefreshTokenAbsent(t, s, ctx, p.NewJTI)
+		if v := userTokenVersion(t, ctx, s, user.ID); v != 1 {
+			t.Errorf("token_version = %d, want 1 (unchanged by the refresh)", v)
 		}
 	})
 }

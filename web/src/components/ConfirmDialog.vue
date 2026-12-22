@@ -90,7 +90,7 @@ async function confirm() {
         <AlertDialogDescription>{{ description }}</AlertDialogDescription>
       </AlertDialogHeader>
       <div v-if="phrase" class="space-y-2">
-        <label :for="phraseId" class="text-sm">
+        <label :for="phraseId" class="block text-sm">
           Type <strong class="font-semibold break-words whitespace-pre-wrap">{{ phrase }}</strong> to confirm
         </label>
         <Input

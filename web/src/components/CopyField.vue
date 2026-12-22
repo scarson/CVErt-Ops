@@ -33,7 +33,7 @@ async function copy() {
 
 <template>
   <div class="space-y-1.5">
-    <label :for="inputId" class="text-sm font-medium">{{ label }}</label>
+    <label :for="inputId" class="block text-sm font-medium">{{ label }}</label>
     <div class="flex gap-2">
       <Input
         :id="inputId"

@@ -116,6 +116,25 @@ func TestEmailSend_SeveralRecipientsHidden(t *testing.T) {
 	}
 }
 
+// A recipient's name is written in the To header, and an RFC 2047 encoded word in it can
+// decode to CR and LF.
+func TestEmailSend_RecipientNameHeaderInjection(t *testing.T) {
+	t.Parallel()
+	smtp := testutil.SharedSMTP(t)
+	recipient := smtp.NewMailbox(t)
+	attacker := smtp.NewMailbox(t)
+	injected := "=?utf-8?q?Ana=0D=0ABcc=3A_" + strings.Replace(attacker.Address, "@", "=40", 1) + "?="
+
+	require.NoError(t, notify.EmailSend(context.Background(), smtpConfig(smtp),
+		[]string{injected + " <" + recipient.Address + ">"}, "Injected name", "<p>html</p>", "text"))
+
+	msg := receivedMessage(t, recipient)
+	require.Lenf(t, msg.Headers["To"], 1, "To header in %v", msg.Headers)
+	require.Contains(t, msg.Headers["To"][0], "<"+recipient.Address+">")
+	requireNoHeader(t, msg, "Bcc")
+	require.Empty(t, attacker.ListMessages(t), "the injected address must receive nothing")
+}
+
 func TestEmailSend_EmptyRecipients(t *testing.T) {
 	cfg := notify.SmtpConfig{
 		Host: "localhost",

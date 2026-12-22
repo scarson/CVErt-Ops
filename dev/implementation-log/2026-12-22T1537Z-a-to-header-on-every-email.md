@@ -18,8 +18,9 @@
 ## Gotchas discovered
 
 - **go-mail v0.7.3 has no address-header form for an empty group**, so `To` is written with `SetGenHeader`. The recipients of the SMTP transaction still come from Bcc alone, and go-mail writes no `Bcc` header.
+- **A recipient's name is in the message's headers** when there is one recipient. An RFC 2047 encoded word in the name can decode to CR and LF; go-mail encodes the name again, so no header can be added. `TestEmailSend_RecipientNameHeaderInjection` pins it, and fails when the decoded name is written as it is.
 
 ## Quality checks
 
 - **go build ./..., go vet and golangci-lint (`internal/notify`):** clean
-- **Tests:** the seven `TestEmailSend_` tests pass against an Inbucket SMTP server. The three that check the headers failed before the change because `To` was missing. The full suites run in CI on the pull request.
+- **Tests:** the eight `TestEmailSend_` tests pass against an Inbucket SMTP server. The three that check the headers failed before the change because `To` was missing. The full suites run in CI on the pull request.

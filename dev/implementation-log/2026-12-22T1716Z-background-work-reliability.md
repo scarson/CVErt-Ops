@@ -8,12 +8,12 @@
 | Change | Files | Description |
 |---|---|---|
 | Outcome only by the owner | `internal/store/jobs.go`, `internal/worker/pool.go` | Completing, failing or continuing a job matches the claim (`locked_by`, `locked_at`, `attempts`). A worker that lost its job logs a warning and writes nothing |
-| Retention windows | `internal/config/config.go`, `internal/retention/runner.go` | -1 keeps data for ever and 0 is refused at start |
+| Retention windows | `internal/config/config.go`, `internal/retention/runner.go` | -1 keeps data for ever and 0 is refused at start. A window over 100 years also keeps everything, and ages are counted back from the database's clock |
 | Retention schedule | `internal/store/system_jobs.go`, `internal/notify/worker.go` | Checked at start and hourly; due when the last run recorded in `system_jobs_log` is a day old |
 | More tables cleaned | `internal/store/queries/retention.sql` | Expired password reset and email verification tokens; invitations 30 days after acceptance or expiry |
 | Archives | `internal/feed/archive.go`, `internal/feed/util.go` | A downloaded archive is unlinked as soon as it is open, so a killed process leaves nothing on disk |
 | Feed pause | `internal/store/feed.go`, `internal/ingest` | Works before the first run and stops queued runs. Run now is still allowed |
-| Shutdown | `cmd/cvert-ops/main.go`, `docker/compose.yml` | `worker` stops within `SHUTDOWN_TIMEOUT_SECONDS`; Compose waits 75 seconds before it kills the app |
+| Shutdown | `cmd/cvert-ops/main.go`, `docker/compose.yml` | `serve` and `worker` let running jobs finish within `SHUTDOWN_TIMEOUT_SECONDS`; Compose waits 75 seconds before it kills the app |
 | Feed staleness | `internal/ingest/feed_metrics.go`, `deploy/grafana/alerts.yml` | Gauges come from `feed_sync_state`, and the alert compares a feed with its own interval |
 | Search index rebuild | `internal/merge/reindex.go`, `internal/worker/job.go` | Works in 30-second slices of one job; `worker.ContinueWith` |
 
@@ -34,7 +34,13 @@ No migration.
 - Merging `dev` gave a file two `errors` imports without a textual conflict. Build after each merge.
 - `go install` cannot build promtool, whose `go.mod` has `exclude` directives. Build it inside a copy of the module.
 
+- A very large window overflows: pgx encodes a time as 64-bit microseconds without a range check, so a cutoff 999,999,999 days back arrived in PostgreSQL as a date in the far future and matched every row. `time.Duration` overflows after 292 years of hours.
+- `pgxpool.Close` fails every later acquire, so a process must wait for its worker pool before it closes the database. Otherwise a running job can record neither its work nor its outcome.
+
 ## Measurements
+
+Cleanup of a tokens table with no index on `expires_at` (PostgreSQL 18, 10,000 rows a batch, loaded machine): 505 ms for a batch with 200,000 expired rows waiting, 39 ms for 5,000 expired of 15,590 rows, 2 ms with nothing to delete. With an index the planner still chose a sequential scan for the second case. 100,000 invitations: 457 ms.
+
 
 Index rebuild of 10,000 synthetic CVEs, batch size 200, on a loaded machine: 1,714 CVEs a second with one statement per CVE and 3,313 with one per batch when the rows were missing; 2,682 to 3,057 and 3,235 to 4,220 when they were unchanged.
 

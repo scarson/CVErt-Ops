@@ -41,7 +41,7 @@ function makeCpeItem(overrides: Parameters<typeof makeWatchlistItem>[0] = {}) {
     item_type: 'cpe',
     ecosystem: undefined,
     package_name: undefined,
-    cpe_normalized: 'cpe:2.3:a:vendor:product:*:*:*:*:*:*:*:*',
+    cpe_normalized: 'cpe:2.3:a:vendor:product:',
     ...overrides,
   })
 }
@@ -301,6 +301,22 @@ describe('AddItemDialog', () => {
     )
   })
 
+  // A CPE item is compared as a literal prefix, so the example must not end in the wildcards of a full CPE.
+  it('shows a CPE prefix as the example and says how it matches', async () => {
+    await mountDialog()
+    await flushPromises()
+    await clickTestId('item-type-cpe')
+    await flushPromises()
+
+    const input = findTestId('cpe-input') as HTMLInputElement
+    expect(input.placeholder).toBe('cpe:2.3:a:apache:http_server:')
+    const hint = document.getElementById(input.getAttribute('aria-describedby')!)!.textContent
+    expect(hint).toContain('every CPE that starts with this text')
+    expect(hint).toContain('* is not a wildcard')
+    expect(document.querySelector('label[for="add-item-cpe"]')!.textContent).toBe('CPE prefix')
+    expect(document.querySelector('[role="dialog"]')!.textContent).not.toContain('pattern')
+  })
+
   it('submits CPE item correctly', async () => {
     const item = makeCpeItem()
     mockAddSuccess(item)
@@ -313,7 +329,7 @@ describe('AddItemDialog', () => {
     await flushPromises()
 
     // Fill CPE
-    await setInputValue('cpe-input', 'cpe:2.3:a:vendor:product:*:*:*:*:*:*:*:*')
+    await setInputValue('cpe-input', 'cpe:2.3:a:vendor:product:')
     await flushPromises()
 
     await clickTestId('add-item-btn')
@@ -325,7 +341,7 @@ describe('AddItemDialog', () => {
         params: { path: { org_id: TEST_ORG_ID, id: TEST_WATCHLIST_ID } },
         body: expect.objectContaining({
           item_type: 'cpe',
-          cpe_normalized: 'cpe:2.3:a:vendor:product:*:*:*:*:*:*:*:*',
+          cpe_normalized: 'cpe:2.3:a:vendor:product:',
         }),
       }),
     )

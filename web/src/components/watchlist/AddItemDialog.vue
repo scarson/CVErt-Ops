@@ -1,5 +1,5 @@
 <!-- ABOUTME: Dialog for adding package or CPE items to a watchlist. -->
-<!-- ABOUTME: Supports ecosystem selection for packages and CPE URI input for CPE items. -->
+<!-- ABOUTME: Supports ecosystem selection for packages and CPE prefix input for CPE items. -->
 
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
@@ -176,7 +176,7 @@ defineExpose({ selectEcosystem })
       <DialogHeader>
         <DialogTitle>Add Item</DialogTitle>
         <DialogDescription>
-          Add a package or CPE pattern to this watchlist.
+          Add a package or CPE prefix to this watchlist.
         </DialogDescription>
       </DialogHeader>
 
@@ -254,18 +254,19 @@ defineExpose({ selectEcosystem })
         <!-- CPE field -->
         <template v-if="itemType === 'cpe'">
           <div class="space-y-2">
-            <Label for="add-item-cpe">CPE URI</Label>
+            <Label for="add-item-cpe">CPE prefix</Label>
             <Input
               id="add-item-cpe"
               v-model="cpeNormalized"
               data-testid="cpe-input"
-              placeholder="cpe:2.3:a:vendor:product:*:*:*:*:*:*:*:*"
+              placeholder="cpe:2.3:a:apache:http_server:"
               :disabled="submitting"
               :aria-invalid="!!error || undefined"
-              :aria-describedby="error ? 'add-item-error' : undefined"
+              :aria-describedby="error ? 'add-item-cpe-hint add-item-error' : 'add-item-cpe-hint'"
             />
-            <p class="text-muted-foreground text-xs">
-              Must start with "cpe:2.3:"
+            <p id="add-item-cpe-hint" class="text-muted-foreground text-xs">
+              Must start with "cpe:2.3:". The item matches every CPE that starts with this text; * is not a
+              wildcard, so leave out the version to cover every version.
             </p>
           </div>
         </template>

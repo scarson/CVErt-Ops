@@ -23,7 +23,7 @@ After F merges, five agents work in parallel: R1 then R2, C, P, S and I. S build
 
 **File ownership.** A slice creates and edits only the files its section lists, plus one new file in `dev/implementation-log/`. If it needs a change in a shared file (anything F lists), it does not make it: it reports it to the coordinator, who makes it on `dev` for all. The likely cases (fixtures, shared components, routes) are already covered by F.
 
-**Other work in flight.** The Teams channel format and the watchlist-scoped and weekly digests may land during this plan. Teams adds one entry to `CHANNEL_FORMATS` (`web/src/lib/channels.ts`, PR F) and nothing else in the SPA. The digest work adds its fields to `ReportFormDialog.vue` (PR P). Whichever merges second makes that edit.
+**Other work in flight.** The Teams channel format and the watchlist-scoped and weekly digests may land during this plan. Teams adds one entry to `CHANNEL_FORMATS` (`web/src/lib/channels.ts`, PR F), and the test result on `ChannelDetailView.vue` (PR C) shows `note` when the answer has one. The digest work adds its fields to `ReportFormDialog.vue` (PR P). Whichever merges second makes that edit.
 
 ## 2. Rules for every task
 

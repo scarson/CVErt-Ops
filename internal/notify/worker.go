@@ -38,9 +38,10 @@ type WorkerConfig struct {
 	RetentionEnabled    bool          // gate for retention job scheduling
 }
 
-// minStuckThreshold is the shortest WorkerConfig.StuckThreshold. A Slack delivery can
+// minStuckThreshold is the shortest WorkerConfig.StuckThreshold. A chunked delivery can
 // go this long without refreshing updated_at: its pacing waits end by the attempt's
-// time budget, and the chunk sent last can then take the client timeout. With a
+// time budget, of which Slack's is the longest of any format, and the chunk sent last
+// can then take the client timeout. With a
 // shorter threshold, stuck-delivery recovery could hand a delivery still sending to
 // another claim, and both would send a chunk. StuckThreshold has no environment
 // setting, so only a caller's bug can set it lower.
@@ -62,6 +63,7 @@ type Worker struct {
 	dispatcher   *Dispatcher
 	lastClaimAt  atomic.Value      // stores time.Time; zero value means never started
 	pacer        *destinationPacer // paces Slack messages per URL; slackPacer, shared by every Worker
+	teamsPacer   *destinationPacer // paces Teams messages per URL; teamsPacer, shared by every Worker
 	// recordChunkSent records a chunk of a delivery as sent; it is the store's
 	// RecordChunkSent, replaced only by tests.
 	recordChunkSent func(ctx context.Context, claim store.ClaimedDelivery, destination string, sent int) (owned bool, err error)
@@ -130,6 +132,7 @@ func NewWorker(st *store.Store, client *http.Client, cfg WorkerConfig, smtp SMTP
 		sems:             make(map[uuid.UUID]chan struct{}),
 		semsLastUsed:     make(map[uuid.UUID]time.Time),
 		pacer:            slackPacer,
+		teamsPacer:       teamsPacer,
 		recordChunkSent:  st.RecordChunkSent,
 		renewClaim:       st.RenewDeliveryClaim,
 		chunkTimeout:     outboundClientTimeout,
@@ -364,8 +367,8 @@ func (w *Worker) deliverWebhook(ctx context.Context, row store.ClaimedDelivery, 
 	if err != nil {
 		return &permanentDeliveryError{err: err}
 	}
-	if cfg.Format == WebhookFormatSlack {
-		return w.deliverSlack(ctx, row, cfg)
+	if f, ok := w.chunkedFormat(cfg.Format); ok {
+		return w.deliverChunks(ctx, row, cfg, f)
 	}
 	body, err := webhookBody(row)
 	if err != nil {
@@ -387,7 +390,7 @@ func webhookBody(row store.ClaimedDelivery) ([]byte, error) {
 	}{EventType: kindResolution, CVEs: row.Payload})
 }
 
-// ruleIdentity returns the name and ID that an email or Slack message about a rule's delivery shows.
+// ruleIdentity returns the name and ID that an email, Slack or Teams message about a rule's delivery shows.
 func (w *Worker) ruleIdentity(ctx context.Context, row store.ClaimedDelivery) (name, id string) {
 	name = "Alert Rule"
 	if !row.RuleID.Valid {
@@ -399,7 +402,7 @@ func (w *Worker) ruleIdentity(ctx context.Context, row store.ClaimedDelivery) (n
 	return name, row.RuleID.UUID.String()
 }
 
-// reportName returns the report name that a digest delivery's email or Slack messages show.
+// reportName returns the report name that a digest delivery's email, Slack or Teams messages show.
 func (w *Worker) reportName(ctx context.Context, row store.ClaimedDelivery) string {
 	name := "Digest Report"
 	if row.ReportID.Valid {

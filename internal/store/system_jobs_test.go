@@ -69,6 +69,21 @@ func TestEnqueueJobIfDue(t *testing.T) {
 	}
 }
 
+// TestEnqueueJobIfDue_RunRecordedInTheFuture covers a run recorded while the database
+// server's clock was ahead: once the clock is right again, the record must not hold back
+// every run until its date is reached.
+func TestEnqueueJobIfDue_RunRecordedInTheFuture(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	if err := db.RecordSystemJobRun(context.Background(), periodicQueue, time.Now()); err != nil {
+		t.Fatalf("RecordSystemJobRun: %v", err)
+	}
+	execSystemJobSQL(t, db, `UPDATE system_jobs_log SET ended_at = now() + interval '1 year'`)
+	if !enqueueIfDue(t, db) {
+		t.Error("the last run is recorded a year in the future: job not enqueued")
+	}
+}
+
 // TestEnqueueJobIfDue_AfterFailedRun covers a run that never completed: its dead job
 // must not count as a run.
 func TestEnqueueJobIfDue_AfterFailedRun(t *testing.T) {

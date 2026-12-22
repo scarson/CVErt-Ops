@@ -8,7 +8,8 @@ SELECT pg_advisory_xact_lock(1246708307, hashtext(sqlc.arg(lock_key)::text));
 -- completed within the interval. The caller holds LockPeriodicJobSchedule, taken in an
 -- earlier statement, so this statement sees every enqueue and completed run before it.
 -- system_jobs_log holds the completed runs because the retention cleanup deletes
--- finished rows from job_queue.
+-- finished rows from job_queue. A run with a later time than now, recorded while the
+-- server's clock was ahead, does not count: it would hold back every run until then.
 INSERT INTO job_queue (queue, payload, lock_key, max_attempts)
 SELECT sqlc.arg(queue)::text, '{}'::jsonb, sqlc.arg(lock_key)::text, 1
 WHERE NOT EXISTS (
@@ -20,6 +21,7 @@ WHERE NOT EXISTS (
     WHERE job_type = sqlc.arg(queue)::text
       AND status = 'success'
       AND ended_at > now() - (sqlc.arg(interval_seconds)::bigint * interval '1 second')
+      AND ended_at <= now()
 )
 ON CONFLICT (lock_key) WHERE status IN ('pending', 'running') DO NOTHING;
 

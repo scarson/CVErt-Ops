@@ -22,6 +22,7 @@ WHERE NOT EXISTS (
     WHERE job_type = $1::text
       AND status = 'success'
       AND ended_at > now() - ($3::bigint * interval '1 second')
+      AND ended_at <= now()
 )
 ON CONFLICT (lock_key) WHERE status IN ('pending', 'running') DO NOTHING
 `
@@ -36,7 +37,8 @@ type EnqueuePeriodicJobParams struct {
 // completed within the interval. The caller holds LockPeriodicJobSchedule, taken in an
 // earlier statement, so this statement sees every enqueue and completed run before it.
 // system_jobs_log holds the completed runs because the retention cleanup deletes
-// finished rows from job_queue.
+// finished rows from job_queue. A run with a later time than now, recorded while the
+// server's clock was ahead, does not count: it would hold back every run until then.
 func (q *Queries) EnqueuePeriodicJob(ctx context.Context, arg EnqueuePeriodicJobParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, enqueuePeriodicJob, arg.Queue, arg.LockKey, arg.IntervalSeconds)
 	if err != nil {

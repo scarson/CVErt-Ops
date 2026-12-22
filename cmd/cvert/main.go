@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/signal"
 	"strings"
@@ -29,6 +30,9 @@ const defaultMaxWait = 2 * time.Minute
 const withheldMessage = "cvert: output withheld: it contained the configured API key or a key setting's value"
 
 func main() {
+	// cvert writes nothing to the standard logger. Go's HTTP transport does: its records can quote bytes a
+	// server sent, the key included, and would reach stderr past the check for the key.
+	log.SetOutput(io.Discard)
 	os.Exit(run(os.Args[1:], os.Environ(), os.Stdin, os.Stdout, os.Stderr))
 }
 

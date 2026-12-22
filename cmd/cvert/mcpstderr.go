@@ -25,6 +25,8 @@ type sessionStderr struct {
 	mu      sync.Mutex
 	closed  bool
 	dropped int
+	// last is written after every queued record, once the stream is closed.
+	last []byte
 }
 
 func newSessionStderr(holdsSecret func([]byte) bool) *sessionStderr {
@@ -39,10 +41,13 @@ func (s *sessionStderr) start(out io.Writer) {
 			_, _ = out.Write(record)
 		}
 		s.mu.Lock()
-		dropped := s.dropped
+		dropped, last := s.dropped, s.last
 		s.mu.Unlock()
 		if dropped > 0 {
 			_, _ = fmt.Fprintf(out, "cvert: mcp: %d log records were dropped because standard error was not read\n", dropped)
+		}
+		if len(last) > 0 {
+			_, _ = out.Write(last)
 		}
 	}()
 }
@@ -50,10 +55,7 @@ func (s *sessionStderr) start(out io.Writer) {
 // Write queues a copy of p. A record that holds a supplied secret is replaced by the fixed
 // message; one written after close is discarded.
 func (s *sessionStderr) Write(p []byte) (int, error) {
-	record := bytes.Clone(p)
-	if s.holdsSecret(p) {
-		record = []byte(withheldMessage + "\n")
-	}
+	record := s.checked(p)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -67,10 +69,21 @@ func (s *sessionStderr) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// close takes no further record and waits, at most for wait, until the queued ones are written.
-func (s *sessionStderr) close(wait time.Duration) {
+// checked returns a copy of p, or the fixed message when p holds a supplied secret.
+func (s *sessionStderr) checked(p []byte) []byte {
+	if s.holdsSecret(p) {
+		return []byte(withheldMessage + "\n")
+	}
+	return bytes.Clone(p)
+}
+
+// close takes no further record and waits, at most for wait, until the queued ones are written,
+// and then last, which a full queue does not displace. An empty last writes nothing.
+func (s *sessionStderr) close(last string, wait time.Duration) {
+	record := s.checked([]byte(last))
 	s.mu.Lock()
 	s.closed = true
+	s.last = record
 	close(s.records)
 	s.mu.Unlock()
 	select {

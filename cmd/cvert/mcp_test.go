@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os/exec"
 	"path/filepath"
@@ -919,14 +920,33 @@ func TestMCPSessionStderr(t *testing.T) {
 		write("filler\n")
 	}
 	close(released)
-	s.close(mcpWaitBound)
+	s.close("cvert: mcp: the ending\n", mcpWaitBound)
 	write("after the end\n")
 	got := out.String()
 	if !strings.HasPrefix(got, "first\n"+withheldMessage+"\nfiller\n") || strings.Contains(got, testKey) || strings.Contains(got, "after") {
 		t.Errorf("stderr begins %.300q, want the first record, the withheld message, then the rest", got)
 	}
-	if !strings.HasSuffix(got, "filler\ncvert: mcp: 5 log records were dropped because standard error was not read\n") {
-		t.Errorf("stderr ends %q, want the number of dropped records", got[max(0, len(got)-200):])
+	// The session's last diagnostic is written although the queue was full.
+	if !strings.HasSuffix(got, "filler\ncvert: mcp: 5 log records were dropped because standard error was not read\ncvert: mcp: the ending\n") {
+		t.Errorf("stderr ends %q, want the number of dropped records, then the last diagnostic", got[max(0, len(got)-200):])
+	}
+}
+
+func TestMCPStderrWithholdsTheKey(t *testing.T) {
+	t.Parallel()
+	inv := newInvocation([]string{"CVERT_URL=https://cvert.example.internal", "CVERT_API_KEY=" + testKey}, strings.NewReader(""))
+	if code := inv.execute([]string{"mcp"}); inv.session == nil {
+		t.Fatalf("cvert mcp did not start: exit %d, stderr:\n%s", code, inv.stderr.String())
+	}
+	var out bytes.Buffer
+	s := inv.session.stderr
+	s.start(&out)
+	for _, key := range []string{testKey, `cvo\u005f` + testKeyHex} {
+		_, _ = io.WriteString(s, `{"msg":"`+key+`"}`+"\n")
+	}
+	s.close("cvert: mcp: "+testKey+"\n", mcpWaitBound)
+	if got := out.String(); got != strings.Repeat(withheldMessage+"\n", 3) {
+		t.Errorf("stderr %q, want the withheld message in place of each record", got)
 	}
 }
 
@@ -1042,11 +1062,11 @@ func TestMCPStdioProcess(t *testing.T) {
 	srv := newAPIServer(t, whoamiThen(answerAdvisory))
 
 	call := mcpFrame(`"id":1,"method":"tools/call"`, `"name":"get_advisory","arguments":{"id":"`+mcpAdvisory+`"}`) + "\n"
-	// start runs cvert mcp and completes one exchange, leaving its input open.
-	start := func(t *testing.T) *mcpProcess {
+	// launch runs cvert mcp against serverURL, leaving its input open.
+	launch := func(t *testing.T, serverURL string) *mcpProcess {
 		t.Helper()
 		p := &mcpProcess{cmd: exec.CommandContext(ctx, binary, "mcp"), stderr: newWatchedBuffer()} //nolint:gosec // G204: the binary built above
-		p.cmd.Env = []string{"CVERT_URL=" + srv.URL, "CVERT_API_KEY=" + testKey, "NO_PROXY=*"}
+		p.cmd.Env = []string{"CVERT_URL=" + serverURL, "CVERT_API_KEY=" + testKey, "NO_PROXY=*"}
 		p.cmd.Stderr = p.stderr
 		var err error
 		if p.stdin, err = p.cmd.StdinPipe(); err != nil {
@@ -1055,13 +1075,20 @@ func TestMCPStdioProcess(t *testing.T) {
 		if p.stdout, err = p.cmd.StdoutPipe(); err != nil {
 			t.Fatal(err)
 		}
+		p.reader = bufio.NewReader(p.stdout)
 		if err := p.cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
+		return p
+	}
+	// start launches cvert mcp and completes one exchange.
+	start := func(t *testing.T) *mcpProcess {
+		t.Helper()
+		p := launch(t, srv.URL)
 		if _, err := io.WriteString(p.stdin, call); err != nil {
 			t.Fatal(err)
 		}
-		p.reader = bufio.NewReader(p.stdout)
+		var err error
 		p.first, err = p.reader.ReadString('\n')
 		if err != nil || !strings.Contains(p.first, srv.URL+"/cves/"+mcpAdvisory) {
 			t.Fatalf("answer %q, %v; want the advisory with a link to the server; stderr:\n%s", p.first, err, p.stderr)
@@ -1077,6 +1104,17 @@ func TestMCPStdioProcess(t *testing.T) {
 		}
 		if !strings.Contains(p.stderr.String(), `"tool":"get_advisory"`) {
 			t.Errorf("stderr %q, want the call's log record", p.stderr)
+		}
+	})
+
+	t.Run("bytes the server sends outside an answer do not reach stderr", func(t *testing.T) {
+		// Go's HTTP transport logs such bytes as received, and then closes the connection.
+		url, connectionClosed := serveWhoamiThenBytes(t, "HTTP/1.1 400 Bad Request\r\nX-Echo: "+testKey+"\r\n\r\n")
+		p := launch(t, url)
+		waitUntil(t, connectionClosed, "the client to close the connection")
+		_ = p.stdin.Close()
+		if err := p.finish(t); err != nil || p.stderr.String() != "" {
+			t.Errorf("exit: %v, stderr %q; want 0 and nothing", err, p.stderr)
 		}
 	})
 
@@ -1109,6 +1147,33 @@ func TestMCPStdioProcess(t *testing.T) {
 		}
 		assertMCPStreams(t, testKey, p.first, p.stderr.String())
 	})
+}
+
+// serveWhoamiThenBytes serves one connection: it answers the first request with whoamiBody and
+// sends extra right behind the answer. closed is closed when the client has closed the connection.
+func serveWhoamiThenBytes(t *testing.T, extra string) (url string, closed <-chan struct{}) {
+	t.Helper()
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		conn, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		in := bufio.NewReader(conn)
+		if _, err := http.ReadRequest(in); err != nil {
+			return
+		}
+		_, _ = fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s%s", len(whoamiBody), whoamiBody, extra)
+		_, _ = io.Copy(io.Discard, in)
+	}()
+	return "http://" + l.Addr().String(), done
 }
 
 // mcpProcess is a running cvert mcp child process that has answered its first call.

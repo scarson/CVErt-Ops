@@ -40,9 +40,10 @@ func (inv *invocation) mcpCommand() *cobra.Command {
 			"standard input and output. Its tools call the API with the configured key, one request at a time. The\n" +
 			"tools offered are those the key may use, read once from whoami; a write tool is offered only when\n" +
 			"--enable-write-tool names it. Log records and diagnostics go to standard error.\n\n" +
-			"It exits 0 when its input ends with every call answered. A key refused at startup exits 4 or 5. When the\n" +
-			"server cannot be reached at startup it keeps serving, with no tools, and asks again on each request for\n" +
-			"the tool list and each tool call.",
+			"It exits 0 when its input ends with every call answered, and 1 when the session ends in another way. A key\n" +
+			"refused at startup exits 4 or 5, and another 4xx answer 8. When the server cannot be reached at startup,\n" +
+			"or answers 429 or 5xx, it keeps serving, with no tools, and asks again on each request for the tool list\n" +
+			"and each tool call. --output and --max-wait do not apply and are refused.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			for _, name := range []string{"output", "max-wait"} {
@@ -117,28 +118,34 @@ func webBaseURL(webURL, serverURL string, client *apiclient.Client) (string, err
 // ends when the process is told to stop. Only the MCP server writes stdout.
 func (s *mcpSession) serve(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer) int {
 	s.stderr.start(stderr)
-	defer s.stderr.close(stderrCloseWait)
+	code, message := s.serveStreams(ctx, stdin, stdout)
+	s.stderr.close(diagnostic(message), stderrCloseWait)
+	return code
+}
+
+// serveStreams looks up the key's identity and serves stdin and stdout until the session ends. It
+// returns the exit code and the session's last diagnostic, empty when there is none.
+func (s *mcpSession) serveStreams(ctx context.Context, stdin io.Reader, stdout io.Writer) (code int, message string) {
 	server := mcpserver.NewStdioServer(mcpserver.StdioConfig{Catalog: s.catalog, Client: s.client, Stdin: stdin, Stdout: stdout})
 	id, err := server.LookupIdentity(ctx)
 	startup := classifyStartup(ctx, err)
-	s.report(startup.message)
 	if !startup.serve {
-		return startup.code
+		return startup.code, startup.message
 	}
 	identity := &id
 	if err != nil {
 		identity = nil
+		_, _ = io.WriteString(s.stderr, diagnostic(startup.message))
 	}
-	code, message := sessionEnd(ctx, server.Serve(ctx, identity))
-	s.report(message)
-	return code
+	return sessionEnd(ctx, server.Serve(ctx, identity))
 }
 
-// report writes a diagnostic to the session's standard error; an empty one writes nothing.
-func (s *mcpSession) report(message string) {
-	if message != "" {
-		_, _ = fmt.Fprintf(s.stderr, "cvert: mcp: %s\n", message)
+// diagnostic is the line that says message on standard error, or "" when message is empty.
+func diagnostic(message string) string {
+	if message == "" {
+		return ""
 	}
+	return "cvert: mcp: " + message + "\n"
 }
 
 // stoppedBySignal is the diagnostic of a process told to stop before its input ended.

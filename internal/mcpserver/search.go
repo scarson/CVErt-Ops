@@ -287,11 +287,11 @@ func fitOneSearchEntry(page searchResult) (*mcp.CallToolResult, outcome) {
 }
 
 // entryTooLarge is the error for a search entry whose fields other than its summary do not
-// fit the budget. It names get_advisory only for an ID that tool's schema admits.
+// fit the budget. It names get_advisory only for an ID that tool reads.
 func entryTooLarge(id string) (*mcp.CallToolResult, outcome) {
 	advice := "read it with get_advisory"
 	if !advisoryIDAdmitted(id) {
-		advice = fmt.Sprintf("its ID is not one get_advisory takes (1 to %d characters, with no space or slash), so it cannot be read with get_advisory", advisoryMaxID)
+		advice = fmt.Sprintf("its ID is not one get_advisory takes (1 to %d characters, with no space or slash, and not . or ..), so it cannot be read with get_advisory", advisoryMaxID)
 	}
 	return errorOutcome(errorBody{Kind: kindResultTooLarge, Operation: string(apiclient.OpListCVEs), Message: fmt.Sprintf(
 		"The search entry %s is larger than this tool's result budget of %d characters even without its summary; %s.",

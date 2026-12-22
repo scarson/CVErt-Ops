@@ -425,7 +425,7 @@ func testDataToolDescriptions(t *testing.T, c *Catalog) {
 	}
 }
 
-// testSchemaRefusals sends each tool input its schema refuses and expects an error result
+// testSchemaRefusals sends each tool input its schema or the client refuses and expects an error result
 // with no API request made.
 func testSchemaRefusals(t *testing.T, c *Catalog) {
 	sent := 0
@@ -460,6 +460,9 @@ func testSchemaRefusals(t *testing.T, c *Catalog) {
 		{"advisory: no id", ToolGetAdvisory, map[string]any{}},
 		{"advisory: an id with a slash", ToolGetAdvisory, map[string]any{"id": "CVE-2024-1/sources"}},
 		{"advisory: an id over 256 characters", ToolGetAdvisory, map[string]any{"id": strings.Repeat("A", advisoryMaxID+1)}},
+		{"advisory: a blank id", ToolGetAdvisory, map[string]any{"id": "\u00a0"}},
+		{"advisory: the id .", ToolGetAdvisory, map[string]any{"id": "."}},
+		{"advisory: the id ..", ToolGetAdvisory, map[string]any{"id": ".."}},
 		{"search: a cursor over 2,048 characters", ToolSearchAdvisories, map[string]any{"cursor": strings.Repeat("c", searchMaxCursor+1)}},
 		{"fix status: not a CVE ID", ToolGetFixStatus, map[string]any{"cve_id": "GHSA-xxxx-xxxx-xxxx"}},
 		{"check: no items", ToolCheckComponents, map[string]any{"items": []any{}}},

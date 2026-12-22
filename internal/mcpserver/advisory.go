@@ -64,11 +64,12 @@ var getAdvisorySchema = func() *jsonschema.Schema {
 	return closedObject(map[string]*jsonschema.Schema{"id": id}, "id")
 }()
 
-// advisoryIDAdmitted reports whether get_advisory's input schema admits id: 1 to
-// advisoryMaxID characters matching advisoryIDPattern.
+// advisoryIDAdmitted reports whether get_advisory reads id: its input schema admits 1 to
+// advisoryMaxID characters matching advisoryIDPattern, and the client refuses an ID with a
+// RecordIDFault.
 func advisoryIDAdmitted(id string) bool {
 	n := utf8.RuneCountInString(id)
-	return n >= 1 && n <= advisoryMaxID && advisoryIDRegexp.MatchString(id)
+	return n >= 1 && n <= advisoryMaxID && advisoryIDRegexp.MatchString(id) && apiclient.RecordIDFault(id) == ""
 }
 
 func getAdvisoryTool() toolDef {

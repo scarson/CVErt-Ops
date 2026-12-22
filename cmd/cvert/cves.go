@@ -4,7 +4,6 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -185,15 +184,12 @@ func (inv *invocation) cveTable(items []gen.CVEItem) {
 	inv.writeTable([]string{"CVE", "SEVERITY", "CVSS V3", "EPSS", "KEV", "MODIFIED"}, rows)
 }
 
-// refuseUnusableID refuses a lookup of a blank ID, as an unset shell variable
-// expands: the server's 404 for it would read as a record that is not stored.
-// It also refuses the IDs . and .., which a URL resolves to another path.
+// refuseUnusableID refuses a lookup by an ID that cannot name a record, before the
+// configuration is read. A blank one, as an unset shell variable expands, would
+// otherwise read as a record that is not stored.
 func refuseUnusableID(id string) error {
-	switch strings.TrimSpace(id) {
-	case "":
-		return &usageError{msg: "the ID is empty: give a CVE ID or an advisory ID"}
-	case ".", "..":
-		return &usageError{msg: fmt.Sprintf("%q is not a CVE ID or an advisory ID", id)}
+	if fault := apiclient.RecordIDFault(id); fault != "" {
+		return &usageError{msg: "the ID " + fault + ": give a CVE ID or an advisory ID"}
 	}
 	return nil
 }

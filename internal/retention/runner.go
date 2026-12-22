@@ -18,14 +18,15 @@ type Config struct {
 	Enabled           bool
 	BatchSize         int
 	MaxRuntimeSeconds int
-	// Per-table retention windows (global tables).
+	// Per-table retention windows (global tables). In every window of this struct a
+	// negative value keeps the table's rows for ever; config.Load refuses 0.
 	RawPayloadDays     int
 	FeedFetchLogDays   int
 	JobQueueHours      int
 	AILogDays          int
 	SecurityEventsDays int
 	// WatchlistItemsDays is how long a soft-deleted watchlist item is kept before
-	// it is purged. Values below minWatchlistItemsDays are raised to it.
+	// it is purged. Positive values below minWatchlistItemsDays are raised to it.
 	WatchlistItemsDays int
 	// Per-table retention windows (tier-gated tables — fallback defaults).
 	AlertEventsDays int
@@ -64,15 +65,15 @@ func (r *Runner) Run(ctx context.Context) error {
 	r.log.Info("retention cleanup started", "batch_size", r.cfg.BatchSize, "max_runtime_seconds", r.cfg.MaxRuntimeSeconds)
 
 	// Global tables (no org filtering).
-	r.cleanupTable(ctx, "cve_raw_payloads", deadline, func(ctx context.Context, cutoff time.Time, batch int) (int64, error) {
+	r.cleanupWindow(ctx, "cve_raw_payloads", r.cfg.RawPayloadDays, deadline, func(ctx context.Context, cutoff time.Time, batch int) (int64, error) {
 		return r.store.CleanupCveRawPayloads(ctx, cutoff, batch)
 	}, start.AddDate(0, 0, -r.cfg.RawPayloadDays))
 
-	r.cleanupTable(ctx, "feed_fetch_log", deadline, func(ctx context.Context, cutoff time.Time, batch int) (int64, error) {
+	r.cleanupWindow(ctx, "feed_fetch_log", r.cfg.FeedFetchLogDays, deadline, func(ctx context.Context, cutoff time.Time, batch int) (int64, error) {
 		return r.store.CleanupFeedFetchLog(ctx, cutoff, batch)
 	}, start.AddDate(0, 0, -r.cfg.FeedFetchLogDays))
 
-	r.cleanupTable(ctx, "job_queue", deadline, func(ctx context.Context, cutoff time.Time, batch int) (int64, error) {
+	r.cleanupWindow(ctx, "job_queue", r.cfg.JobQueueHours, deadline, func(ctx context.Context, cutoff time.Time, batch int) (int64, error) {
 		return r.store.CleanupJobQueue(ctx, cutoff, batch)
 	}, start.Add(-time.Duration(r.cfg.JobQueueHours)*time.Hour))
 
@@ -97,7 +98,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		return r.store.CleanupBrowserSessions(ctx, cutoff, batch)
 	}, start.Add(-24*time.Hour))
 
-	r.cleanupTable(ctx, "ai_request_log", deadline, func(ctx context.Context, cutoff time.Time, batch int) (int64, error) {
+	r.cleanupWindow(ctx, "ai_request_log", r.cfg.AILogDays, deadline, func(ctx context.Context, cutoff time.Time, batch int) (int64, error) {
 		return r.store.CleanupAIRequestLogBatch(ctx, cutoff, batch)
 	}, start.AddDate(0, 0, -r.cfg.AILogDays))
 
@@ -105,17 +106,18 @@ func (r *Runner) Run(ctx context.Context) error {
 		return r.store.CleanupAICacheBatch(ctx, cutoff, batch)
 	}, start) // TTL-based — delete anything expired before now
 
-	r.cleanupTable(ctx, "ai_usage_counters", deadline, func(ctx context.Context, cutoff time.Time, batch int) (int64, error) {
+	r.cleanupWindow(ctx, "ai_usage_counters", r.cfg.AILogDays, deadline, func(ctx context.Context, cutoff time.Time, batch int) (int64, error) {
 		return r.store.CleanupAIUsageCounters(ctx, cutoff, batch)
 	}, start.AddDate(0, 0, -r.cfg.AILogDays))
 
-	r.cleanupTable(ctx, "security_events", deadline, func(ctx context.Context, cutoff time.Time, batch int) (int64, error) {
+	r.cleanupWindow(ctx, "security_events", r.cfg.SecurityEventsDays, deadline, func(ctx context.Context, cutoff time.Time, batch int) (int64, error) {
 		return r.store.CleanupSecurityEvents(ctx, cutoff, batch)
 	}, start.AddDate(0, 0, -r.cfg.SecurityEventsDays))
 
-	r.cleanupTable(ctx, "watchlist_items", deadline, func(ctx context.Context, cutoff time.Time, batch int) (int64, error) {
+	watchlistItemsDays := r.watchlistItemsDays()
+	r.cleanupWindow(ctx, "watchlist_items", watchlistItemsDays, deadline, func(ctx context.Context, cutoff time.Time, batch int) (int64, error) {
 		return r.store.CleanupWatchlistItems(ctx, cutoff, batch)
-	}, start.AddDate(0, 0, -r.watchlistItemsDays()))
+	}, start.AddDate(0, 0, -watchlistItemsDays))
 
 	// Check for context cancellation between global and tier-gated phases.
 	if err := ctx.Err(); err != nil {
@@ -141,9 +143,10 @@ func (r *Runner) Run(ctx context.Context) error {
 const minWatchlistItemsDays = 7
 
 // watchlistItemsDays returns the configured watchlist item retention window, raised
-// to minWatchlistItemsDays if it is shorter.
+// to minWatchlistItemsDays if it is shorter. A negative window (keep for ever) is
+// returned as it is.
 func (r *Runner) watchlistItemsDays() int {
-	if r.cfg.WatchlistItemsDays < minWatchlistItemsDays {
+	if r.cfg.WatchlistItemsDays >= 0 && r.cfg.WatchlistItemsDays < minWatchlistItemsDays {
 		r.log.Warn("watchlist item retention window below minimum, using minimum",
 			"configured_days", r.cfg.WatchlistItemsDays, "minimum_days", minWatchlistItemsDays)
 		return minWatchlistItemsDays
@@ -159,7 +162,7 @@ func (r *Runner) cleanupTierGated(ctx context.Context, deadline, start time.Time
 	}
 
 	// Group orgs by alert_events retention window.
-	alertGroups := groupByRetentionDays(orgs, "retention_alert_events_days", r.cfg.AlertEventsDays)
+	alertGroups := r.groupByRetentionDays(orgs, "retention_alert_events_days", r.cfg.AlertEventsDays)
 	for days, orgIDs := range alertGroups {
 		cutoff := start.AddDate(0, 0, -days)
 		r.cleanupTable(ctx, "alert_events", deadline, func(ctx context.Context, _ time.Time, batch int) (int64, error) {
@@ -168,7 +171,7 @@ func (r *Runner) cleanupTierGated(ctx context.Context, deadline, start time.Time
 	}
 
 	// Group orgs by notification_deliveries retention window.
-	notifGroups := groupByRetentionDays(orgs, "retention_notification_deliveries_days", r.cfg.NotifDelivDays)
+	notifGroups := r.groupByRetentionDays(orgs, "retention_notification_deliveries_days", r.cfg.NotifDelivDays)
 	for days, orgIDs := range notifGroups {
 		cutoff := start.AddDate(0, 0, -days)
 		r.cleanupTable(ctx, "notification_deliveries", deadline, func(ctx context.Context, _ time.Time, batch int) (int64, error) {
@@ -177,7 +180,7 @@ func (r *Runner) cleanupTierGated(ctx context.Context, deadline, start time.Time
 	}
 
 	// Group orgs by audit_log retention window.
-	auditGroups := groupByRetentionDays(orgs, "retention_audit_log_days", r.cfg.AuditLogDays)
+	auditGroups := r.groupByRetentionDays(orgs, "retention_audit_log_days", r.cfg.AuditLogDays)
 	for days, orgIDs := range auditGroups {
 		cutoff := start.AddDate(0, 0, -days)
 		r.cleanupTable(ctx, "audit_log", deadline, func(ctx context.Context, _ time.Time, batch int) (int64, error) {
@@ -190,12 +193,19 @@ func (r *Runner) cleanupTierGated(ctx context.Context, deadline, start time.Time
 
 // groupByRetentionDays groups orgs by their effective retention window (days).
 // The overrideName is checked in each org's tier_overrides; if absent, the tier
-// resolver falls back to defaultDays for all tiers.
-func groupByRetentionDays(orgs []store.OrgTierRow, overrideName string, defaultDays int) map[int][]uuid.UUID {
+// resolver falls back to defaultDays for all tiers. An override of 0 would delete the
+// org's whole history, so it is ignored. Orgs with a negative window keep their rows
+// for ever and are in no group.
+func (r *Runner) groupByRetentionDays(orgs []store.OrgTierRow, overrideName string, defaultDays int) map[int][]uuid.UUID {
 	groups := make(map[int][]uuid.UUID)
 	for _, org := range orgs {
 		resolver := &tier.Resolver{Tier: org.Tier, Overrides: org.Overrides}
 		days := resolver.IntLimit(overrideName, defaultDays, defaultDays, defaultDays)
+		if days == 0 {
+			r.log.Warn("retention override of 0 days ignored, using the instance's window",
+				"org_id", org.ID, "override", overrideName, "window_days", defaultDays)
+			days = defaultDays
+		}
 		if days < 0 {
 			continue // unlimited retention — skip this org
 		}
@@ -205,6 +215,15 @@ func groupByRetentionDays(orgs []store.OrgTierRow, overrideName string, defaultD
 }
 
 type cleanupFunc func(ctx context.Context, cutoff time.Time, batchSize int) (int64, error)
+
+// cleanupWindow cleans a table that has a configured retention window. cutoff is the
+// window counted back from the run's start; a negative window keeps every row.
+func (r *Runner) cleanupWindow(ctx context.Context, table string, window int, deadline time.Time, fn cleanupFunc, cutoff time.Time) {
+	if window < 0 {
+		return
+	}
+	r.cleanupTable(ctx, table, deadline, fn, cutoff)
+}
 
 // cleanupTable runs bounded-batch deletes in a loop until 0 rows deleted or
 // deadline reached. The cutoff parameter is passed through to fn.

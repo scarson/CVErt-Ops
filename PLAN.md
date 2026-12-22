@@ -2381,7 +2381,7 @@ The API is designed with frontend consumption in mind:
 ## 21. Data Retention & Cleanup Policy
 
 ### 21.1 Principle
-Retention defaults should be generous enough to be useful out-of-the-box but bounded enough to prevent unbounded storage growth, especially for high-volume tables. Every window is a global setting (`RETENTION_*` env vars, `internal/config/config.go`). Three org-scoped tables can also take a per-org window from the org's tier overrides, set by a site admin.
+Retention defaults should be generous enough to be useful out-of-the-box but bounded enough to prevent unbounded storage growth, especially for high-volume tables. Every window is a global setting (`RETENTION_*` env vars, `internal/config/config.go`). A window of -1 keeps that data forever; 0 and any other negative value, and a batch size below 1, stop the process at startup. Three org-scoped tables can also take a per-org window from the org's tier overrides, set by a site admin.
 
 ### 21.2 Retention Defaults
 
@@ -2399,9 +2399,9 @@ Retention defaults should be generous enough to be useful out-of-the-box but bou
 | `alert_events` | 365 days (`RETENTION_ALERT_EVENTS_DAYS`) | `retention_alert_events_days` | An event's age counts from its most recent fire (`last_fired_at`). |
 | `notification_deliveries` | 90 days (`RETENTION_NOTIFICATION_DELIVERIES_DAYS`) | `retention_notification_deliveries_days` | Delivery log; useful for debugging. |
 | `audit_log` | 365 days (`RETENTION_AUDIT_LOG_DAYS`) | `retention_audit_log_days` | |
-| `watchlist_items` (removed items) | 30 days after removal (`RETENTION_WATCHLIST_ITEMS_DAYS`), minimum 7 | — | Removing an item, or replacing a watchlist's items, soft-deletes rows; the cleanup job hard-deletes rows whose `deleted_at` is older than the window. Live items are never purged. The batch and EPSS alert evaluators read CVE items removed since their cursor to resolve those CVEs' events, and the EPSS evaluator can hold its cursor for three daily runs (§10.3, cursor advancement), so a configured window below 7 days is raised to 7. |
+| `watchlist_items` (removed items) | 30 days after removal (`RETENTION_WATCHLIST_ITEMS_DAYS`), minimum 7 | — | Removing an item, or replacing a watchlist's items, soft-deletes rows; the cleanup job hard-deletes rows whose `deleted_at` is older than the window. Live items are never purged. The batch and EPSS alert evaluators read CVE items removed since their cursor to resolve those CVEs' events, and the EPSS evaluator can hold its cursor for three daily runs (§10.3, cursor advancement), so a configured window of 1 to 6 days is raised to 7. |
 
-A per-org override of -1 keeps that table's rows forever. The planned per-tier ranges (for example "Enterprise: 30–365 days") are not enforced, and every tier has the same defaults.
+A negative per-org override keeps that table's rows forever; an override of 0 is ignored with a warning, and the instance's window applies. The planned per-tier ranges (for example "Enterprise: 30–365 days") are not enforced, and every tier has the same defaults.
 
 ### 21.3 Cleanup Implementation
 

@@ -625,6 +625,160 @@ func TestRunner_UnlimitedRetentionSkipsOrg(t *testing.T) {
 	}
 }
 
+// seedAgedRow inserts one row, last changed at old, into a table with a configured
+// retention window. org has the alert rule, channel and watchlist the rows need.
+type seedAgedRow func(t *testing.T, db *testutil.TestDB, orgID uuid.UUID, old time.Time)
+
+func execSeed(query string) seedAgedRow {
+	return func(t *testing.T, db *testutil.TestDB, orgID uuid.UUID, old time.Time) {
+		t.Helper()
+		// The CTE gives the query names for its two arguments, whichever it uses.
+		if _, err := db.Pool().Exec(context.Background(),
+			"WITH arg AS (SELECT $1::uuid AS org_id, $2::timestamptz AS old) "+query, orgID, old); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+}
+
+// configuredWindows holds, for each table with a configured window, a row past the
+// default window and the setting that keeps it.
+var configuredWindows = []struct {
+	table string
+	seed  seedAgedRow
+	set   func(cfg *retention.Config, window int)
+}{
+	{
+		"cve_raw_payloads",
+		execSeed(`INSERT INTO cve_raw_payloads (cve_id, source_name, payload, ingested_at) SELECT 'CVE-2024-1', 'nvd', '{}', old FROM arg`),
+		func(cfg *retention.Config, window int) { cfg.RawPayloadDays = window },
+	},
+	{
+		"feed_fetch_log",
+		execSeed(`INSERT INTO feed_fetch_log (feed_name, started_at, status) SELECT 'nvd', old, 'success' FROM arg`),
+		func(cfg *retention.Config, window int) { cfg.FeedFetchLogDays = window },
+	},
+	{
+		"job_queue",
+		execSeed(`INSERT INTO job_queue (queue, payload, status, finished_at) SELECT 'test', '{}', 'succeeded', old FROM arg`),
+		func(cfg *retention.Config, window int) { cfg.JobQueueHours = window },
+	},
+	{
+		"ai_request_log",
+		execSeed(`INSERT INTO ai_request_log (org_id, user_id, feature, input_hash, prompt_version, model, cache_hit, latency_ms, status, created_at)
+		          SELECT org_id, org_id, 'nl_search', 'h', 'v1', 'mock', false, 1, 'success', old FROM arg`),
+		func(cfg *retention.Config, window int) { cfg.AILogDays = window },
+	},
+	{
+		"ai_usage_counters",
+		execSeed(`INSERT INTO ai_usage_counters (org_id, feature, date, count) SELECT org_id, 'nl_search', old::date, 1 FROM arg`),
+		func(cfg *retention.Config, window int) { cfg.AILogDays = window },
+	},
+	{
+		"security_events",
+		execSeed(`INSERT INTO security_events (event_type, severity, created_at) SELECT 'x', 'critical', old FROM arg`),
+		func(cfg *retention.Config, window int) { cfg.SecurityEventsDays = window },
+	},
+	{
+		"watchlist_items",
+		execSeed(`, w AS (INSERT INTO watchlists (org_id, name) SELECT org_id, 'w' FROM arg RETURNING id, org_id)
+		          INSERT INTO watchlist_items (watchlist_id, org_id, item_type, cve_id, deleted_at)
+		          SELECT w.id, w.org_id, 'cve', 'CVE-2024-1', arg.old FROM w, arg`),
+		func(cfg *retention.Config, window int) { cfg.WatchlistItemsDays = window },
+	},
+	{
+		"alert_events",
+		execSeed(`, r AS (INSERT INTO alert_rules (org_id, name, logic, conditions, status) SELECT org_id, 'r', 'and', '[]', 'active' FROM arg RETURNING id, org_id)
+		          INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, first_fired_at, last_fired_at, feed_seq)
+		          SELECT r.org_id, r.id, 'CVE-2024-1', 'h', arg.old, arg.old, nextval('alert_event_feed_seq') FROM r, arg`),
+		func(cfg *retention.Config, window int) { cfg.AlertEventsDays = window },
+	},
+	{
+		"notification_deliveries",
+		execSeed(`, c AS (INSERT INTO notification_channels (org_id, name, type, config) SELECT org_id, 'c', 'webhook', '{"url":"https://example.com/hook"}' FROM arg RETURNING id, org_id)
+		          INSERT INTO notification_deliveries (org_id, rule_id, channel_id, status, payload, created_at)
+		          SELECT c.org_id, gen_random_uuid(), c.id, 'succeeded', '[]', arg.old FROM c, arg`),
+		func(cfg *retention.Config, window int) { cfg.NotifDelivDays = window },
+	},
+	{
+		"audit_log",
+		execSeed(`INSERT INTO audit_log (org_id, action, entity_type, entity_id, created_at) SELECT org_id, 'create', 'channel', gen_random_uuid(), old FROM arg`),
+		func(cfg *retention.Config, window int) { cfg.AuditLogDays = window },
+	},
+}
+
+// TestRunner_KeepForeverWindow gives each window in turn the value -1 and requires a row
+// far past every default window to stay, and the same row to go with the default window.
+func TestRunner_KeepForeverWindow(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := db.MustCreateOrg(t, ctx, "KeepForeverOrg")
+	old := time.Now().Add(-1000 * 24 * time.Hour)
+
+	count := func(table string) (n int) {
+		t.Helper()
+		if err := db.Pool().QueryRow(ctx, "SELECT count(*) FROM "+table).Scan(&n); err != nil {
+			t.Fatalf("count %s: %v", table, err)
+		}
+		return n
+	}
+	for _, w := range configuredWindows {
+		w.seed(t, db, org.ID, old)
+	}
+	kept := defaultConfig()
+	for _, w := range configuredWindows {
+		w.set(&kept, -1)
+	}
+	runner, _ := newTestRunner(t, db, kept)
+	if err := runner.Run(ctx); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	for _, w := range configuredWindows {
+		if got := count(w.table); got != 1 {
+			t.Errorf("%s with window -1: %d rows left, want 1", w.table, got)
+		}
+	}
+
+	runner, _ = newTestRunner(t, db, defaultConfig())
+	if err := runner.Run(ctx); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	for _, w := range configuredWindows {
+		if got := count(w.table); got != 0 {
+			t.Errorf("%s with the default window: %d rows left, want 0", w.table, got)
+		}
+	}
+}
+
+// TestRunner_ZeroOverrideUsesInstanceWindow covers a per-org override of 0 days: it must
+// not delete the org's whole history.
+func TestRunner_ZeroOverrideUsesInstanceWindow(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := db.MustCreateOrg(t, ctx, "ZeroOverrideOrg")
+	if _, err := db.Pool().Exec(ctx,
+		`UPDATE organizations SET tier_overrides = '{"retention_audit_log_days": 0}' WHERE id = $1`, org.ID); err != nil {
+		t.Fatalf("set override: %v", err)
+	}
+	now := time.Now()
+	for _, age := range []time.Duration{24 * time.Hour, 400 * 24 * time.Hour} {
+		if _, err := db.Pool().Exec(ctx,
+			`INSERT INTO audit_log (org_id, action, entity_type, entity_id, created_at) VALUES ($1, 'create', 'channel', 'c', $2)`,
+			org.ID, now.Add(-age)); err != nil {
+			t.Fatalf("seed audit log: %v", err)
+		}
+	}
+
+	runner, _ := newTestRunner(t, db, defaultConfig(), "retention override of 0 days ignored, using the instance's window")
+	if err := runner.Run(ctx); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !rowExists(t, ctx, db, "SELECT count(*) = 1 AND min(created_at) > now() - interval '2 days' FROM audit_log WHERE org_id = $1", org.ID) {
+		t.Error("audit_log should keep the day-old row and lose the one past the instance's window")
+	}
+}
+
 func TestRunner_AICleanup(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)

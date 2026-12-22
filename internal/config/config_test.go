@@ -176,6 +176,50 @@ func TestLoad_RefusesNotifyMaxConcurrentPerOrgBelowOne(t *testing.T) {
 	}
 }
 
+// TestLoad_RetentionWindows covers the retention settings: a window of -1 keeps the data
+// for ever, and a value that would delete everything (0, or a negative other than -1) or
+// delete nothing (a batch size below 1) is refused.
+func TestLoad_RetentionWindows(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://test:test@localhost/test")
+	t.Setenv("JWT_SECRET", "test-secret-for-defaults")
+
+	windows := map[string]func(*Config) int{
+		"RETENTION_RAW_PAYLOAD_DAYS":             func(c *Config) int { return c.RetentionRawPayloadDays },
+		"RETENTION_FEED_FETCH_LOG_DAYS":          func(c *Config) int { return c.RetentionFeedFetchLogDays },
+		"RETENTION_ALERT_EVENTS_DAYS":            func(c *Config) int { return c.RetentionAlertEventsDays },
+		"RETENTION_NOTIFICATION_DELIVERIES_DAYS": func(c *Config) int { return c.RetentionNotifDeliveriesDays },
+		"RETENTION_AUDIT_LOG_DAYS":               func(c *Config) int { return c.RetentionAuditLogDays },
+		"RETENTION_JOB_QUEUE_HOURS":              func(c *Config) int { return c.RetentionJobQueueHours },
+		"RETENTION_SECURITY_EVENTS_DAYS":         func(c *Config) int { return c.RetentionSecurityEventsDays },
+		"RETENTION_WATCHLIST_ITEMS_DAYS":         func(c *Config) int { return c.RetentionWatchlistItemsDays },
+		"AI_LOG_RETENTION_DAYS":                  func(c *Config) int { return c.AILogRetentionDays },
+	}
+	check := func(setting string, get func(*Config) int, accepted map[string]int, refused []string) {
+		t.Run(setting, func(t *testing.T) {
+			for value, want := range accepted {
+				t.Setenv(setting, value)
+				cfg, err := Load()
+				if err != nil {
+					t.Errorf("Load with %s=%s: %v", setting, value, err)
+				} else if got := get(cfg); got != want {
+					t.Errorf("%s=%s: got %d, want %d", setting, value, got, want)
+				}
+			}
+			for _, value := range refused {
+				t.Setenv(setting, value)
+				if _, err := Load(); err == nil || !strings.Contains(err.Error(), setting) {
+					t.Errorf("Load with %s=%s: err = %v, want an error naming the setting", setting, value, err)
+				}
+			}
+		})
+	}
+	for setting, get := range windows {
+		check(setting, get, map[string]int{"-1": -1, "1": 1}, []string{"0", "-2"})
+	}
+	check("RETENTION_CLEANUP_BATCH_SIZE", func(c *Config) int { return c.RetentionCleanupBatchSize },
+		map[string]int{"1": 1}, []string{"0", "-1"})
+}
+
 func TestLoad_Defaults(t *testing.T) {
 	// Set only the required env vars; all envDefault fields should get defaults.
 	t.Setenv("DATABASE_URL", "postgres://test:test@localhost/test")

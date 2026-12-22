@@ -59,6 +59,22 @@ func requireUserEmailIndexes(t *testing.T, ctx context.Context, db *sql.DB, want
 	}
 }
 
+// createInvalidIndex leaves the invalid unique index on users that a failed
+// concurrent build of name leaves behind.
+func createInvalidIndex(t *testing.T, ctx context.Context, db *sql.DB, name, column string) {
+	t.Helper()
+	if _, err := db.ExecContext(ctx, `CREATE UNIQUE INDEX `+name+` ON users (`+column+`)`); err != nil {
+		t.Fatalf("create index %s: %v", name, err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`UPDATE pg_index SET indisvalid = false WHERE indexrelid = $1::text::regclass`, name); err != nil {
+		t.Fatalf("mark index %s invalid: %v", name, err)
+	}
+}
+
+// TestUsersEmailCaseInsensitiveMigrationRoundTrip requires each direction to
+// leave exactly its own valid index, also when a failed build left an invalid
+// one of that name, and to leave the stored emails unchanged.
 func TestUsersEmailCaseInsensitiveMigrationRoundTrip(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -67,20 +83,14 @@ func TestUsersEmailCaseInsensitiveMigrationRoundTrip(t *testing.T) {
 	tdb.MustCreateUser(t, ctx, "someone@example.com", "Someone", "", 0)
 	requireUserEmailIndexes(t, ctx, tdb.DB(), caseInsensitiveEmailIndex, "as migrated")
 
+	createInvalidIndex(t, ctx, tdb.DB(), "users_email_uq", "email")
 	m := newMigrator(t, tdb)
 	if err := m.Migrate(73); err != nil {
 		t.Fatalf("migrate down to 000073: %v", err)
 	}
 	requireUserEmailIndexes(t, ctx, tdb.DB(), exactEmailIndex, "after down")
 
-	// An index build that failed leaves an invalid index of the same name.
-	if _, err := tdb.DB().ExecContext(ctx, `CREATE UNIQUE INDEX users_email_lower_uq ON users (lower(email))`); err != nil {
-		t.Fatalf("create leftover index: %v", err)
-	}
-	if _, err := tdb.DB().ExecContext(ctx,
-		`UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'users_email_lower_uq'::regclass`); err != nil {
-		t.Fatalf("mark leftover index invalid: %v", err)
-	}
+	createInvalidIndex(t, ctx, tdb.DB(), "users_email_lower_uq", "lower(email)")
 
 	if err := m.Migrate(75); err != nil {
 		t.Fatalf("migrate up to 000075: %v", err)

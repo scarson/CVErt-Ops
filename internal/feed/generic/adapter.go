@@ -164,8 +164,8 @@ func (a *Adapter) fetchJSONBuffered(_ context.Context, resp *http.Response, cur 
 	// Extract the array of records using the configured gjson root path.
 	rootResult := gjson.GetBytes(body, a.cfg.Mapping.Root)
 	if !rootResult.Exists() || !rootResult.IsArray() {
-		// Empty/missing array is not an error — just no results.
-		nextCur, _ := json.Marshal(*cur)
+		// Empty/missing array is not an error — just no results, and no pages after it.
+		nextCur, _ := json.Marshal(cursor{})
 		return &feed.FetchResult{
 			Patches:    nil,
 			SourceMeta: feed.SourceMeta{SourceName: a.cfg.Name, FetchedAt: time.Now().UTC()},
@@ -285,8 +285,8 @@ func (a *Adapter) fetchJSONStream(_ context.Context, resp *http.Response, cur *c
 	}
 
 	if !foundRoot {
-		// Root key not found — return empty results.
-		nextCurJSON, _ := json.Marshal(*cur)
+		// Root key not found — return empty results. No pages follow it.
+		nextCurJSON, _ := json.Marshal(cursor{})
 		return &feed.FetchResult{
 			Patches:    nil,
 			SourceMeta: feed.SourceMeta{SourceName: a.cfg.Name, FetchedAt: time.Now().UTC()},
@@ -410,16 +410,13 @@ func (a *Adapter) nextPageFromStream(nextCursorValue string, headers http.Header
 // nextOffsetPage returns the cursor for the page after cur under offset
 // pagination, and whether cur's page was the last: it held no records, or
 // fewer than page_size when page_size is set. recordCount counts the page's
-// records before records without a CVE ID are dropped.
+// records before records without a CVE ID are dropped. The cursor after the last
+// page is empty, so the next run reads the feed from page 1.
 func (a *Adapter) nextOffsetPage(cur *cursor, recordCount int) (lastPage bool, next cursor) {
-	next.Page = cur.Page + 1
-	if next.Page <= 1 {
-		next.Page = 2
-	}
 	if recordCount == 0 || (a.cfg.Pagination.PageSize > 0 && recordCount < a.cfg.Pagination.PageSize) {
-		return true, next
+		return true, cursor{}
 	}
-	return false, next
+	return false, cursor{Page: max(cur.Page, 1) + 1}
 }
 
 // mapScore reads the CVSS score mapped to field. It returns nil when the field

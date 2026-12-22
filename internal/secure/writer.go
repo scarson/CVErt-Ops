@@ -6,7 +6,6 @@ import (
 	"context"
 	"log/slog"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -37,14 +36,23 @@ type Event struct {
 }
 
 // EventWriter writes security events asynchronously. Write failures are
-// logged via slog and never propagated to callers. When a SyslogWriter is
-// configured, events are also forwarded to a remote syslog endpoint.
+// logged via slog and never propagated to callers. When syslog
+// forwarding is configured, events are also forwarded to a remote syslog endpoint.
 type EventWriter struct {
 	store       *store.Store
 	rateLimiter *eventRateLimiter
-	syslog      atomic.Pointer[SyslogWriter]
 	wg          sync.WaitGroup
 	sem         chan struct{}
+
+	// syslogMu orders sends against the replacement and the close of syslog, so that no
+	// event is sent to a closed writer. Send never waits for the network, so the lock is
+	// held briefly.
+	syslogMu       sync.RWMutex
+	syslog         *SyslogWriter // nil when forwarding is off
+	syslogAddr     string
+	syslogFormat   string
+	stopped        bool
+	replacedSyslog sync.WaitGroup // replaced writers that are still sending their queues
 }
 
 // NewEventWriter creates an EventWriter with default rate limiting:
@@ -57,11 +65,42 @@ func NewEventWriter(s *store.Store) *EventWriter {
 	}
 }
 
-// SetSyslog attaches an optional SyslogWriter. When set, non-rate-limited
-// events are forwarded to the syslog endpoint in addition to the database.
-// Safe for concurrent use with Write.
-func (w *EventWriter) SetSyslog(sw *SyslogWriter) {
-	w.syslog.Store(sw)
+// ConfigureSyslog forwards non-rate-limited events to the syslog endpoint at addr in
+// format, in addition to the database; an empty addr turns forwarding off. It does
+// nothing if both are unchanged. A writer it replaces finishes its queue in the
+// background, within the bound of SyslogWriter.Close. On an error the forwarding in
+// place continues. It never waits for the network and is safe for concurrent use.
+func (w *EventWriter) ConfigureSyslog(addr, format string) error {
+	w.syslogMu.Lock()
+	defer w.syslogMu.Unlock()
+	if w.stopped || (addr == w.syslogAddr && format == w.syslogFormat) {
+		return nil
+	}
+	sw, err := NewSyslogWriter(addr, format)
+	if err != nil {
+		return err
+	}
+	if replaced := w.syslog; replaced != nil {
+		w.replacedSyslog.Go(func() {
+			if err := replaced.Close(); err != nil {
+				slog.Error("syslog close failed", "error", err)
+			}
+		})
+	}
+	w.syslog, w.syslogAddr, w.syslogFormat = sw, addr, format
+	return nil
+}
+
+// forward queues event for the syslog endpoint, if forwarding is on.
+func (w *EventWriter) forward(event Event) {
+	w.syslogMu.RLock()
+	defer w.syslogMu.RUnlock()
+	if err := w.syslog.Send(event); err != nil {
+		slog.Error("security event syslog send failed",
+			"event_type", event.Type,
+			"error", err,
+		)
+	}
 }
 
 // Write records a security event asynchronously. If the rate limit for the
@@ -124,20 +163,13 @@ func (w *EventWriter) Write(ctx context.Context, event Event) {
 		}
 
 		// Forward to syslog independently of DB result.
-		if sw := w.syslog.Load(); sw != nil {
-			if sErr := sw.Send(event); sErr != nil {
-				slog.Error("security event syslog send failed",
-					"event_type", event.Type,
-					"error", sErr,
-				)
-			}
-		}
+		w.forward(event)
 	}()
 }
 
 // Stop stops the rate limiter eviction goroutine, waits for all pending
-// writes to complete (with a timeout), and closes the syslog connection
-// if configured.
+// writes to complete (with a timeout), and closes the syslog
+// connections, which sends their queued events within the bound of SyslogWriter.Close.
 func (w *EventWriter) Stop() {
 	w.rateLimiter.Stop()
 
@@ -153,9 +185,12 @@ func (w *EventWriter) Stop() {
 		slog.Warn("security event writer: timed out waiting for pending writes")
 	}
 
-	if sw := w.syslog.Load(); sw != nil {
-		if err := sw.Close(); err != nil {
-			slog.Error("syslog close failed", "error", err)
-		}
+	w.syslogMu.Lock()
+	w.stopped = true
+	sw := w.syslog
+	w.syslogMu.Unlock()
+	if err := sw.Close(); err != nil {
+		slog.Error("syslog close failed", "error", err)
 	}
+	w.replacedSyslog.Wait()
 }

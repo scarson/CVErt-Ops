@@ -5,12 +5,20 @@ package doctor
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/scarson/cvert-ops/internal/ingest"
+	"github.com/scarson/cvert-ops/internal/notify"
 	"github.com/scarson/cvert-ops/internal/securityheaders"
+	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -295,13 +303,58 @@ func TestSSRFProtectionCheck_Name(t *testing.T) {
 
 func TestSSRFProtectionCheck_Pass(t *testing.T) {
 	t.Parallel()
-	c := &SSRFProtectionCheck{}
-	status, _, err := c.Run(context.Background())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	status, msg := runStandardCheck(t, StandardChecksConfig{}, "ssrf_protection")
 	if status != StatusPass {
-		t.Errorf("status = %q, want %q", status, StatusPass)
+		t.Errorf("status = %q, want %q; message: %s", status, StatusPass, msg)
+	}
+	if !strings.Contains(msg, "169.254.169.254") || !strings.Contains(msg, "127.0.0.1") {
+		t.Errorf("message = %q, want it to name the refused addresses", msg)
+	}
+}
+
+// roundTripFunc is a transport that answers without a network.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// TestSSRFProtectionCheck_UnguardedClient_Fail gives the check clients that do not refuse
+// private addresses: one that gets an answer, and one whose connection fails for a
+// reason other than the guard.
+func TestSSRFProtectionCheck_UnguardedClient_Fail(t *testing.T) {
+	t.Parallel()
+	for name, transport := range map[string]roundTripFunc{
+		"answered": func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: r}, nil
+		},
+		"unreachable": func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("connection refused")
+		},
+	} {
+		c := &SSRFProtectionCheck{Client: &http.Client{Transport: transport}}
+		status, msg, err := c.Run(t.Context())
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", name, err)
+		}
+		if status != StatusFail {
+			t.Errorf("%s: status = %q, want %q; message: %s", name, status, StatusFail, msg)
+		}
+	}
+}
+
+// TestSSRFProtectionCheck_SkipsAllowedDestinations covers an operator who allows webhooks
+// to one of the probed addresses: the check must not send a request there.
+func TestSSRFProtectionCheck_SkipsAllowedDestinations(t *testing.T) {
+	t.Parallel()
+	private, err := notify.ParsePrivateDestinations("127.0.0.1", "127.0.0.0/8", "")
+	if err != nil {
+		t.Fatalf("parse private destinations: %v", err)
+	}
+	status, msg := runStandardCheck(t, StandardChecksConfig{PrivateDestinations: private}, "ssrf_protection")
+	if status != StatusPass {
+		t.Errorf("status = %q, want %q; message: %s", status, StatusPass, msg)
+	}
+	if strings.Contains(msg, "127.0.0.1") {
+		t.Errorf("message = %q, want no claim about the allowed 127.0.0.1", msg)
 	}
 }
 
@@ -462,24 +515,128 @@ func TestMigrationCheck_Dirty_ReturnsFail(t *testing.T) {
 
 // ── RLSCheck ─────────────────────────────────────────────────────────────────
 
+// runStandardCheck runs the check called name as StandardChecks builds it from cfg.
+func runStandardCheck(t *testing.T, cfg StandardChecksConfig, name string) (status, message string) {
+	t.Helper()
+	for _, c := range StandardChecks(cfg) {
+		if c.Name() == name {
+			status, message, err := c.Run(t.Context())
+			if err != nil {
+				t.Fatalf("%s: unexpected error: %v", name, err)
+			}
+			return status, message
+		}
+	}
+	t.Fatalf("StandardChecks has no %s check", name)
+	return "", ""
+}
+
+// mustExec runs a statement as the migration role, which owns the tables.
+func mustExec(t *testing.T, db *testutil.TestDB, sql string) {
+	t.Helper()
+	if _, err := db.Pool().Exec(t.Context(), sql); err != nil {
+		t.Fatalf("%s: %v", sql, err)
+	}
+}
+
 func TestRLSCheck_Pass(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 
-	// All org-scoped tables should have RLS enabled in the test DB.
-	c := &RLSCheck{DB: db.Pool(), Tables: OrgScopedTables()}
-	status, msg, err := c.Run(context.Background())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	// The doctor connects as the app role, so the check must work with its privileges.
+	status, msg := runStandardCheck(t, StandardChecksConfig{DB: db.AppStore.Pool()}, "rls_enforcement")
 	if status != StatusPass {
 		t.Errorf("RLS check: status = %q, want %q; message: %s", status, StatusPass, msg)
 	}
 }
 
+// TestRLSCheck_ReportsEveryUnprotectedTable turns protection off, then only FORCE, on
+// each table that the migrations protect.
+func TestRLSCheck_ReportsEveryUnprotectedTable(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	rows, err := db.Pool().Query(t.Context(), `
+		SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = 'public' AND c.relrowsecurity ORDER BY c.relname`)
+	if err != nil {
+		t.Fatalf("list tables: %v", err)
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("collect tables: %v", err)
+	}
+	for _, table := range []string{"mfa_requirements", "scim_configs", "scim_groups", "scim_group_members", "org_members"} {
+		if !slices.Contains(tables, table) {
+			t.Errorf("%s has no RLS in the migrated schema", table)
+		}
+	}
+
+	for _, table := range tables {
+		for off, on := range map[string]string{
+			"DISABLE ROW LEVEL SECURITY":  "ENABLE ROW LEVEL SECURITY",
+			"NO FORCE ROW LEVEL SECURITY": "FORCE ROW LEVEL SECURITY",
+		} {
+			mustExec(t, db, "ALTER TABLE "+table+" "+off)
+			status, msg := runStandardCheck(t, StandardChecksConfig{DB: db.Pool()}, "rls_enforcement")
+			if status != StatusFail || !strings.Contains(msg, table) {
+				t.Errorf("%s with %s: status = %q, message = %q, want a failure naming the table", table, off, status, msg)
+			}
+			mustExec(t, db, "ALTER TABLE "+table+" "+on)
+		}
+	}
+}
+
+// TestRLSCheck_FindsTablesByShape adds tables no list names.
+func TestRLSCheck_FindsTablesByShape(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		create string
+		want   string
+	}{
+		"org_id column":              {"CREATE TABLE widgets (id uuid PRIMARY KEY, org_id uuid NOT NULL)", StatusFail},
+		"partitioned":                {"CREATE TABLE widgets (org_id uuid NOT NULL, at date NOT NULL) PARTITION BY RANGE (at)", StatusFail},
+		"organization reference":     {"CREATE TABLE widgets (tenant uuid REFERENCES organizations (id))", StatusFail},
+		"child without org_id":       {"CREATE TABLE widgets (watchlist_id uuid REFERENCES watchlists (id))", StatusFail},
+		"unrelated to organizations": {"CREATE TABLE widgets (id uuid PRIMARY KEY)", StatusPass},
+		"view":                       {"CREATE VIEW widgets AS SELECT name FROM watchlists", StatusFail},
+		"view of a view":             {"CREATE VIEW inner_view WITH (security_invoker = on) AS SELECT name FROM watchlists; CREATE VIEW widgets AS SELECT name FROM inner_view", StatusFail},
+		"view that obeys policies":   {"CREATE VIEW widgets WITH (security_invoker = on) AS SELECT name FROM watchlists", StatusPass},
+		"materialized view":          {"CREATE MATERIALIZED VIEW widgets AS SELECT name FROM watchlists", StatusFail},
+		"view of global data":        {"CREATE VIEW widgets AS SELECT cve_id FROM cves", StatusPass},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			db := testutil.NewTestDB(t)
+			mustExec(t, db, tc.create)
+			status, msg := runStandardCheck(t, StandardChecksConfig{DB: db.Pool()}, "rls_enforcement")
+			if status != tc.want || strings.Contains(msg, "widgets") != (tc.want == StatusFail) {
+				t.Errorf("status = %q, message = %q, want %q", status, msg, tc.want)
+			}
+		})
+	}
+}
+
+// TestRLSCheck_ExceptionsExist keeps the exception list free of tables that are gone or
+// have row-level security after all.
+func TestRLSCheck_ExceptionsExist(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	for table := range rlsExceptions {
+		var enabled bool
+		err := db.Pool().QueryRow(t.Context(),
+			"SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass($1)", "public."+table).Scan(&enabled)
+		if err != nil {
+			t.Errorf("exception %s: %v", table, err)
+		}
+		if enabled {
+			t.Errorf("exception %s has row-level security: remove it from the list", table)
+		}
+	}
+}
+
 func TestRLSCheck_NilDB(t *testing.T) {
 	t.Parallel()
-	c := &RLSCheck{DB: nil, Tables: []string{"test"}}
+	c := &RLSCheck{DB: nil}
 	status, _, err := c.Run(context.Background())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -492,27 +649,127 @@ func TestRLSCheck_NilDB(t *testing.T) {
 func TestRLSCheck_NoTables(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
-	c := &RLSCheck{DB: db.Pool(), Tables: nil}
-	status, _, err := c.Run(context.Background())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	mustExec(t, db, "DROP SCHEMA public CASCADE")
+	status, msg := runStandardCheck(t, StandardChecksConfig{DB: db.Pool()}, "rls_enforcement")
 	if status != StatusWarn {
-		t.Errorf("RLS check no tables: status = %q, want %q", status, StatusWarn)
+		t.Errorf("RLS check no tables: status = %q, want %q; message: %s", status, StatusWarn, msg)
 	}
 }
 
-func TestRLSCheck_MissingTable_Fail(t *testing.T) {
+// ── FeedCheck ────────────────────────────────────────────────────────────────
+
+// setFeedState records a feed whose last successful run ended age ago; a zero age
+// means it was attempted and never succeeded.
+func setFeedState(t *testing.T, db *testutil.TestDB, feedName string, age time.Duration, failures int32) {
+	t.Helper()
+	attempt := time.Now()
+	var success *time.Time
+	if age > 0 {
+		at := attempt.Add(-age)
+		success = &at
+	}
+	if err := db.UpsertFeedSyncState(t.Context(), store.FeedSyncState{ //nolint:exhaustruct // test: only the state the check reads
+		FeedName:            feedName,
+		LastSuccessAt:       success,
+		LastAttemptAt:       &attempt,
+		ConsecutiveFailures: failures,
+	}); err != nil {
+		t.Fatalf("set state of %s: %v", feedName, err)
+	}
+}
+
+func TestFeedCheck_NoFeedHasRun_Warn(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
-	// Include a table that doesn't exist — should report as missing.
-	c := &RLSCheck{DB: db.Pool(), Tables: []string{"nonexistent_table_xyz"}}
-	status, msg, err := c.Run(context.Background())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	status, msg := runStandardCheck(t, StandardChecksConfig{DB: db.AppStore.Pool()}, "feed_schedule")
+	if status != StatusWarn {
+		t.Errorf("status = %q, want %q; message: %s", status, StatusWarn, msg)
 	}
-	if status != StatusFail {
-		t.Errorf("RLS check missing table: status = %q, want %q; message: %s", status, StatusFail, msg)
+	for _, name := range ingest.KnownFeeds {
+		if !strings.Contains(msg, name) {
+			t.Errorf("message %q does not name %s", msg, name)
+		}
+	}
+}
+
+// TestFeedCheck_SchedulerOff covers FEED_SCHEDULER_ENABLED=false, for example on an
+// installation that only bulk-imports: no feed is late, but a failing one is reported.
+func TestFeedCheck_SchedulerOff(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	cfg := StandardChecksConfig{DB: db.AppStore.Pool(), FeedSchedulerOff: true}
+	status, msg := runStandardCheck(t, cfg, "feed_schedule")
+	if status != StatusPass || !strings.Contains(msg, "FEED_SCHEDULER_ENABLED") {
+		t.Errorf("status = %q, message = %q, want a pass that names FEED_SCHEDULER_ENABLED", status, msg)
+	}
+	setFeedState(t, db, "msrc", time.Hour, 10)
+	if status, msg = runStandardCheck(t, cfg, "feed_schedule"); status != StatusWarn || !strings.Contains(msg, "msrc") {
+		t.Errorf("with a failing feed: status = %q, message = %q, want a warning naming it", status, msg)
+	}
+}
+
+// TestFeedCheck_JudgesEachFeedByItsSchedule starts from feeds that all succeeded an hour
+// ago and changes one.
+func TestFeedCheck_JudgesEachFeedByItsSchedule(t *testing.T) {
+	t.Parallel()
+	generic := []ingest.FeedScheduleEntry{{FeedName: "acme-psirt", Queue: "feed_ingest", Interval: 48 * time.Hour}}
+	for name, tc := range map[string]struct {
+		change func(t *testing.T, db *testutil.TestDB)
+		status string
+		names  string // the feed the message names; empty for none
+	}{
+		"all recent": {func(*testing.T, *testutil.TestDB) {}, StatusPass, ""},
+		"month old": {func(t *testing.T, db *testutil.TestDB) {
+			setFeedState(t, db, "kev", 30*24*time.Hour, 0)
+		}, StatusWarn, "kev"},
+		"ten hours old, two-hour schedule": {func(t *testing.T, db *testutil.TestDB) {
+			setFeedState(t, db, "nvd", 10*time.Hour, 0)
+		}, StatusWarn, "nvd"},
+		"ten hours old, daily schedule": {func(t *testing.T, db *testutil.TestDB) {
+			setFeedState(t, db, "mitre", 10*time.Hour, 0)
+		}, StatusPass, ""},
+		"three days old, configured feed with a two-day schedule": {func(t *testing.T, db *testutil.TestDB) {
+			setFeedState(t, db, "acme-psirt", 72*time.Hour, 0)
+		}, StatusPass, ""},
+		"month old configured feed": {func(t *testing.T, db *testutil.TestDB) {
+			setFeedState(t, db, "acme-psirt", 30*24*time.Hour, 0)
+		}, StatusWarn, "acme-psirt"},
+		"never succeeded": {func(t *testing.T, db *testutil.TestDB) {
+			mustExec(t, db, "DELETE FROM feed_sync_state WHERE feed_name = 'osv'")
+			setFeedState(t, db, "osv", 0, 1)
+		}, StatusWarn, "osv"},
+		"month old and paused": {func(t *testing.T, db *testutil.TestDB) {
+			setFeedState(t, db, "ghsa", 30*24*time.Hour, 0)
+			if err := db.PauseFeed(t.Context(), "ghsa"); err != nil {
+				t.Fatalf("pause: %v", err)
+			}
+		}, StatusPass, "ghsa"},
+		"recent but failing": {func(t *testing.T, db *testutil.TestDB) {
+			setFeedState(t, db, "msrc", time.Hour, 10)
+		}, StatusWarn, "msrc"},
+		"alert evaluation cursor is not a feed": {func(t *testing.T, db *testutil.TestDB) {
+			setFeedState(t, db, "alert:batch", 30*24*time.Hour, 0)
+		}, StatusPass, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			db := testutil.NewTestDB(t)
+			feeds := append(slices.Clone(ingest.KnownFeeds), "acme-psirt")
+			for _, f := range feeds {
+				setFeedState(t, db, f, time.Hour, 0)
+			}
+			tc.change(t, db)
+
+			status, msg := runStandardCheck(t, StandardChecksConfig{DB: db.AppStore.Pool(), ConfiguredFeeds: generic}, "feed_schedule")
+			if status != tc.status {
+				t.Errorf("status = %q, want %q; message: %s", status, tc.status, msg)
+			}
+			for _, f := range append(feeds, "alert:batch") {
+				if got := strings.Contains(msg, f); got != (f == tc.names) {
+					t.Errorf("message %q names %s = %v, want %v", msg, f, got, !got)
+				}
+			}
+		})
 	}
 }
 

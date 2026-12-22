@@ -25,7 +25,7 @@ This document serves three audiences. Start here, then go directly to the sectio
 | § | Section | You're working on... | Entries | Checklist |
 |---|---------|---------------------|---------|-----------|
 | 1 | [Feed Adapters & Data Ingestion](#1-feed-adapters--data-ingestion) | Feed adapters, streaming, ZIP, cursors, aliases | FEED-1 – FEED-29 | §1.C |
-| 2 | [Database & Query Patterns](#2-database--query-patterns) | Store methods, migrations, SQL, RLS, transaction helpers | DB-1 – DB-28 | §2.C |
+| 2 | [Database & Query Patterns](#2-database--query-patterns) | Store methods, migrations, SQL, RLS, transaction helpers | DB-1 – DB-29 | §2.C |
 | 3 | [Authentication & Security](#3-authentication--security) | Auth, OAuth, JWT, API keys, MFA, lockout, secrets, DBSC | AUTH-1 – AUTH-38 | §3.C |
 | 4 | [API Design & HTTP](#4-api-design--http) | HTTP handlers, middleware, pagination, validation | API-1 – API-17 | §4.C |
 | 5 | [Notification & Alert Evaluation](#5-notification--alert-evaluation) | Alerts, delivery, webhooks, fan-out, debounce | NOTIFY-1 – NOTIFY-27 | §5.C |
@@ -1000,6 +1000,22 @@ On the candidate paths the `OR`-ed range and name terms cost planning time inste
 
 ---
 
+### DB-29: User Text Used as a LIKE Pattern
+
+**The Flaw:** A CPE watchlist item was matched with `cpe_normalized LIKE (item || '%')`, which reads the item as a pattern. In a `LIKE` pattern `_` matches any character, `%` any text, and a backslash makes the next character literal and is itself dropped. CPE 2.3 names hold backslashes, which escape punctuation, and underscores, which stand for spaces, and nothing keeps a percent sign out.
+
+**Status: FIXED — `WatchlistCPEMatchSQL` (`internal/alert/dsl/compiler.go`) uses `starts_with(stored, prefix)`.**
+
+**Why It Matters:** It fails in both directions, with no error:
+- `cpe:2.3:a:gnu:g\+\+:` never matched the stored `cpe:2.3:a:gnu:g\+\+:9.1:...`, because the pattern looks for `g++`. The item looks valid and no alert ever comes: a missed alert.
+- `cpe:2.3:a:acme:foo_bar:` also matched `cpe:2.3:a:acme:foo-bar:1.0:...`, another product.
+
+**The Fix:** For a prefix of stored or user text, use `starts_with(value, prefix)` or `value ^@ prefix`, and `strpos` for a substring. Where `LIKE` or `ILIKE` is needed, such as for a trigram index, escape `\`, `%` and `_` in the text first.
+
+**The Lesson:** Text from a user or a feed is data, not a pattern. Test a text match with values that hold a backslash, an underscore and a percent sign; plain names pass either way.
+
+---
+
 ### Review Checklist
 
 Use this checklist when reviewing store methods, migrations, or SQL queries.
@@ -1020,6 +1036,7 @@ Use this checklist when reviewing store methods, migrations, or SQL queries.
 - [ ] **DSL predicate shape:** Was each new alert-rule or search predicate explained against one candidate CVE and against the whole corpus, with positive conditions as uncorrelated sets carrying the candidate IDs, `OR`-ed range predicates rather than joins to `unnest()` when there are no candidate IDs, bound arrays when there are, and negative conditions as `NOT EXISTS` (DB-27)?
 - [ ] **Cleanup delete re-check:** Does every `DELETE ... USING` a candidate CTE either lock the candidates in the CTE (`FOR UPDATE SKIP LOCKED`) or repeat the CTE's eligibility conditions on the outer `DELETE`, unless no statement can move a qualifying row back out of eligibility (DB-28)?
 - [ ] **One-statement upsert:** Is every insert-or-update of a row that another transaction can delete written as one `INSERT ... ON CONFLICT ... DO UPDATE`, never `ON CONFLICT DO NOTHING` followed by a separate `UPDATE` (DB-28)?
+- [ ] **Text is not a pattern:** Is user or feed text compared with `starts_with`, `^@` or `strpos`, or escaped before `LIKE`/`ILIKE` (DB-29)?
 
 ---
 
@@ -1393,7 +1410,7 @@ API keys must only be accepted in the `Authorization: Bearer <key>` header, neve
 
 **The Fix:**
 - **Eviction:** Use `github.com/hashicorp/golang-lru/v2/expirable` with a TTL (default 15 minutes via `RATE_LIMIT_EVICT_TTL` env var). TTL must be longer than the token refill window. Alternative: explicit background sweeper goroutine deleting entries idle beyond the TTL.
-- **Key normalization:** `strings.ToLower(email)` before any map lookup on email-keyed state. IP addresses are already case-insensitive (IPv6 hex digits normalized by `net.ParseIP`).
+- **Key normalization:** `strings.ToLower(email)` before any map lookup on email-keyed state held in memory. For state in the database, pass the address as typed and compare `lower(email) = lower(@email)` in SQL, on every query that finds the account. The lockout manager lowercased the address in Go while the queries compared it with `users.email` exactly, so for an account stored as `Victim@Example.com` the failure count matched no row, and the lockout never engaged (`TestLogin_LockoutIgnoresEmailCase`). Folding in one place also avoids a second mismatch: Go and Postgres map some non-ASCII letters differently (`İ` becomes two code points in Go and `i` in Postgres). IP addresses are already case-insensitive (IPv6 hex digits normalized by `net.ParseIP`).
 - **Persistence for lockout:** Security-critical lockout state (failed login counters, account disabled flags) must be stored in the database, not just in-memory. Rate limiting can remain in-memory with TTL eviction — it is a performance optimization, not a security control.
 
 **The Lesson:** Any in-memory cache without eviction is a memory leak with a very slow drip. For any map keyed by unbounded external input (IP addresses, user agents, emails), eviction is a correctness requirement for long-running processes. When the cache serves a security purpose (lockout), the state must survive restarts and the keys must be normalized to prevent bypass via trivial variations.
@@ -1682,7 +1699,7 @@ Use this checklist when implementing or reviewing authentication and security co
 - [ ] **One-time tokens:** Consumed (`SELECT FOR UPDATE` + mark used) in the same transaction as the authorized action
 - [ ] **Enumeration-safe endpoints:** Every error path returns the same status — no conditional 500s that leak user existence
 - [ ] **Security code deduplication:** Auth/crypto/validation logic lives in shared helpers, never copy-pasted across functions
-- [ ] **In-memory security state:** TTL-based eviction, keys normalized (`strings.ToLower` for emails), lockout state persisted to DB
+- [ ] **In-memory security state:** TTL-based eviction, keys normalized (`strings.ToLower` for emails; in the database, `lower()` on both sides of every comparison), lockout state persisted to DB
 - [ ] **Webhook signatures:** HMAC includes timestamp; consumer rejects `abs(now - timestamp) > 300s`
 - [ ] **Webhook client:** Redirect following disabled (`CheckRedirect` returns `http.ErrUseLastResponse`)
 - [ ] **Tenant-configured URLs the server fetches (SSO issuer and the like):** validated on create and update; every request they lead to, including URLs a fetched document names, carries the SSRF-safe client (`srv.ssoContext` for SSO), never `http.DefaultClient` (AUTH-37)
@@ -3273,6 +3290,7 @@ These findings were predictive. Many proved accurate when implementation began; 
 | 2026-12-14 | Suspension decided at the event write (`dev/plans/2026-12-14-suspension-decided-at-event-write.md`) | Notification (NOTIFY-26) | Empirical — a suspend or unsuspend committed during a batch or EPSS run left fires and resolutions decided by the suspension read at rule load; a new event's `now()` fire time could precede an earlier write's after lock waits (reproduced on PostgreSQL 18 in review) |
 | 2026-12-14 | Alert fan-out recorded on the event (`dev/plans/2026-12-14-alert-fanout-recorded-on-event-plan.md`) | Notification (NOTIFY-27; NOTIFY-26 and the fan-out checklist line updated) | Empirical — orphan recovery inferred a fan-out from delivery timestamps, so late debounce appends and delivery retention re-sent alerts and other deliveries on the rule hid lost ones; the late-append boundary was reproduced on PostgreSQL 18 in design review |
 | 2026-12-14 | Last review round of pull request 507 (the MCP write tools brief); fixed under `docs/handoffs/2026-12-14-agent-access/request-id-credential-brief.md` | Auth (AUTH-38) | Empirical — chi adopted a caller's `X-Request-Id` as given, so a credential pasted there reached the response header, the contextual logs, the MCP access log and the MCP inner requests |
+| 2026-12-22 | Design of watchlist-scoped digests (`dev/plans/2026-12-22-teams-channels-and-digests-design.md`, section 4) | Database (DB-29) | Empirical — a CPE watchlist item with an escaped character never matched, and one with an underscore matched other products; both checked on PostgreSQL 18 |
 | 2026-12-22 | Feed completeness review | Feeds (FEED-28) | Empirical — against servers whose lists change, the NVD and MSRC adapters missed records and reported success; a GHSA or NVD body cut between two records moved the cursor past the missing ones |
 | 2026-12-22 | Red Hat change discovery | Feeds (FEED-29) | Empirical — Red Hat's `after` filter compares the publication date, so the adapter never saw a change to an older CVE |
 
@@ -3315,13 +3333,13 @@ All pitfalls by domain, with entry count and key themes. For detailed status per
 | Section | Entries | Key Themes |
 |---------|---------|------------|
 | §1 Feed Adapters | FEED-1 – FEED-29 | Streaming JSON (Token/More), ZIP temp-file bridging, timestamp parsing, null bytes, alias PK resolution, NVD rate limits/cursors, one-page-per-Fetch, response body drain, range dedupe and withdrawal semantics, upstream JSON kept on v1 `encoding/json`, non-finite scores dropped, one source ID per CVE, CSAF note `category`, cursors that never pass unread records, date filters that compare the publication date |
-| §2 Database & Query | DB-1 – DB-28 | EPSS two-statement pattern + advisory locks, FTS isolation, RLS dual-layer (org_id + SET LOCAL), transaction helper selection, IS DISTINCT FROM guards, CREATE INDEX CONCURRENTLY, soft-delete partial indexes, ANY() arrays, nullable zero-value, bounded btree keys over feed text, cleanup deletes and upserts safe against a concurrent writer |
+| §2 Database & Query | DB-1 – DB-29 | EPSS two-statement pattern + advisory locks, FTS isolation, RLS dual-layer (org_id + SET LOCAL), transaction helper selection, IS DISTINCT FROM guards, CREATE INDEX CONCURRENTLY, soft-delete partial indexes, ANY() arrays, nullable zero-value, bounded btree keys over feed text, cleanup deletes and upserts safe against a concurrent writer, literal prefixes without LIKE |
 | §3 Auth & Security | AUTH-1 – AUTH-38 | JWT WithValidMethods, argon2 semaphore (non-blocking), refresh JTI + theft detection, OAuth state/nonce, API keys (opaque + sha256), webhook HMAC + redirect SSRF, identity by provider_user_id, atomic token consumption, security code dedup, enumeration-safe error paths, in-memory state eviction/normalization, DBSC status codes and single-use challenges, registration bound by challenge and refresh cookie, no session end from unauthenticated refusals, 503 for server faults, earlier session ended on hand-over to another identity, org-configured identity provider URLs fetched only through the SSRF-safe client, credential-bearing request IDs replaced before adoption |
 | §4 API & HTTP | API-1 – API-17 | WithoutCancel for background goroutines, PATCH pointer types, RequestSize + Slowloris timeouts, keyset pagination composite cursor, pgx SimpleProtocol, unique constraint → 409, PATCH/POST validation parity, API contract consistency, admin dynamic resource discovery, commit-order polling cursor, fresh context for in-process dispatch, one decoder for a value validated and used in different places, validator and decoder agreeing on member names (security: API-15), `UnmarshalJSONFrom` for v2 strictness, `omitzero` + `nullable:"false"` |
 | §5 Notification & Alert | NOTIFY-1 – NOTIFY-27 | Activation scan (silent + async + paginated + zombie sweep), EPSS separate evaluator, dry-run isolation, rejected CVE filter, webhook delivery (3-phase + timeout + MaxConnsPerHost + body drain), fan-out (WaitGroup + per-channel continue), debounce, soft-delete channels, retry jitter, evaluator cursor re-scan window, digest re-scan window with sent-version list, digest total count beyond the row limit, digest claim held for the whole run, alert debounce index over open batches only, per-event state read in the writing transaction, fan-out obligation recorded on the event and claimed with its deliveries |
 | §6 Architecture & Ops | ARCH-1 – ARCH-48 | RLS deployment config, timezone/automemlimit/SimpleProtocol imports, migration locks, DST-safe scheduling, connection pool sizing, statement timeout, rate limiter eviction, feature flag enforcement points, infrastructure-consumer connection, silent error suppression, config constant invariants, goroutine lifecycle (WithoutCancel + join + semaphore + timeout), stable bytes for hash inputs (v1 marshal, RFC 8785, v2 map order) |
 
-**Total: 185 pitfall IDs across 6 domains (FEED 27, DB 28, AUTH 38, API 17, NOTIFY 27, ARCH 48); DB-23 and ARCH-27 point to other entries.**
+**Total: 188 pitfall IDs across 6 domains (FEED 29, DB 29, AUTH 38, API 17, NOTIFY 27, ARCH 48); DB-23 and ARCH-27 point to other entries.**
 
 ---
 

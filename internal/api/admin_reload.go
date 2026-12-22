@@ -14,7 +14,7 @@ import (
 
 // adminReloadConfigHandler handles POST /api/v1/admin/reload-config.
 // Re-reads the secrets file and atomically updates the config holder via
-// config.ReloadConfig, which also calls the feed rescan function on success.
+// config.ReloadConfig, which also calls applyReload on success.
 // Does not accept secrets in the request body (avoids leaking secrets in HTTP logs).
 func (srv *Server) adminReloadConfigHandler(w http.ResponseWriter, r *http.Request) {
 	secretsFile := srv.cfg.SecretsFile
@@ -29,9 +29,9 @@ func (srv *Server) adminReloadConfigHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Use ReloadConfig for parity with SIGHUP handler (includes rescan).
+	// Use ReloadConfig for parity with SIGHUP handler (includes applyReload).
 	oldCfg := srv.configHolder.Load()
-	config.ReloadConfig(srv.configHolder, secretsFile, srv.rescanFunc)
+	config.ReloadConfig(srv.configHolder, secretsFile, srv.applyReload)
 	newCfg := srv.configHolder.Load()
 
 	// If the pointer didn't change, reload failed — config was kept.

@@ -313,6 +313,80 @@ func TestWatchlistCVE_RemovedCVEStopsMatching(t *testing.T) {
 	}
 }
 
+// TestWatchlistCVE_DeletedListStopsMatching: a rule bound to a deleted list matches none of
+// the CVEs that were on it, so its open event resolves and later changes do not alert.
+func TestWatchlistCVE_DeletedListStopsMatching(t *testing.T) {
+	t.Parallel()
+	tdb := testutil.NewTestDB(t)
+	ctx := context.Background()
+	const listed = "CVE-2026-10008"
+
+	ingestPublished(t, ctx, tdb, listed, "a flaw")
+	ingestKEVListing(t, ctx, tdb, listed)
+	f := newCVEListFixture(t, ctx, tdb, kevCondition)
+	f.push(t, ctx, listed)
+	f.evaluateBatch(t, ctx)
+	if n := f.fanouts(listed); n != 1 {
+		t.Fatalf("%d fan-outs before the list was deleted, want 1", n)
+	}
+
+	if err := tdb.AppStore.DeleteWatchlist(ctx, f.orgID, f.watchlist); err != nil {
+		t.Fatalf("DeleteWatchlist: %v", err)
+	}
+	ageCorpus(t, ctx, tdb.DB())
+	f.evaluateBatch(t, ctx)
+	if getMatchState(t, f.db, f.rule.ID, listed) {
+		t.Error("event still in matched state after its list was deleted")
+	}
+
+	ingestSeverityChange(t, ctx, tdb, listed)
+	f.evaluateBatch(t, ctx)
+	if n := countAlertEvents(t, f.db, f.rule.ID, listed); n != 1 {
+		t.Errorf("%d events after a material change, want 1", n)
+	}
+	if n := f.fanouts(listed); n != 1 {
+		t.Errorf("%d fan-outs after a material change, want 1", n)
+	}
+	assertRuleStillActive(t, ctx, f)
+}
+
+// TestWatchlistCVE_DeletedListSendsResolution: the channels that got the alert are told that
+// the CVE no longer matches once its list is deleted.
+func TestWatchlistCVE_DeletedListSendsResolution(t *testing.T) {
+	t.Parallel()
+	f := newResolutionFixture(t)
+	ctx := context.Background()
+	const listed = "CVE-2026-10009"
+
+	wl, err := f.tdb.CreateWatchlist(ctx, f.orgID, uuid.NullUUID{}, "scanner findings", sql.NullString{})
+	if err != nil {
+		t.Fatalf("CreateWatchlist: %v", err)
+	}
+	cveID := listed
+	if _, err := f.tdb.CreateWatchlistItem(ctx, f.orgID, wl.ID, store.CreateWatchlistItemParams{ItemType: "cve", CveID: &cveID}); err != nil {
+		t.Fatalf("CreateWatchlistItem: %v", err)
+	}
+	rule := mustRule(t, ctx, f.tdb.Store, f.orgID, "and", highScoreCondition, []uuid.UUID{wl.ID})
+	f.bindChannel(t, ctx, rule.ID)
+	activateRule(t, ctx, f.tdb.Store, f.orgID, rule.ID)
+	f.ingestScore(t, ctx, listed, 9.8)
+	f.runBatch(t, ctx)
+	if n := countAlertEvents(t, f.tdb.DB(), rule.ID, listed); n != 1 {
+		t.Fatalf("%d events before the list was deleted, want 1", n)
+	}
+
+	if err := f.tdb.AppStore.DeleteWatchlist(ctx, f.orgID, wl.ID); err != nil {
+		t.Fatalf("DeleteWatchlist: %v", err)
+	}
+	ageCorpus(t, ctx, f.tdb.DB())
+	f.runBatch(t, ctx)
+	f.assertOneResolution(t, ctx, rule.ID, listed, noMatchReason)
+
+	// The deleted item is still inside the next run's change window.
+	f.runBatch(t, ctx)
+	f.assertOneResolution(t, ctx, rule.ID, listed, noMatchReason)
+}
+
 func TestWatchlistCVE_ListedBeforeFeedDeliversIt(t *testing.T) {
 	t.Parallel()
 	tdb := testutil.NewTestDB(t)

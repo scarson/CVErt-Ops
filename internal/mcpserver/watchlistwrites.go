@@ -35,7 +35,7 @@ const addWatchlistItemDescription = `Add one item to one of the org's watchlists
 
 Inputs:
 - watchlist_id: the watchlist's ID (a UUID), as list_watchlists gives it.
-- exactly one of: cve_id (a CVE ID such as CVE-2024-3094, stored in upper case); ecosystem (an OSV ecosystem name, compared exactly, such as npm or Debian:13) with package_name (1 to 255 characters, stored exactly as given); or cpe (a CPE 2.3 prefix starting cpe:2.3:, at most 512 characters, stored exactly as given).
+- exactly one of: cve_id (a CVE ID such as CVE-2024-3094, stored in upper case); ecosystem (an OSV ecosystem name, compared exactly, such as npm or Debian:13) with package_name (1 to 255 characters, stored exactly as given); or cpe (a CPE 2.3 prefix starting cpe:2.3:, at most 512 characters, stored in lower case).
 - package_name is the full name as the ecosystem writes it, any scope or group included: @types/node on npm, org.apache.logging.log4j:log4j-core on Maven, github.com/gin-gonic/gin on Go. An item matches an advisory by its ecosystem and this whole name: node on npm never matches advisories for @types/node.
 
 Result:
@@ -101,7 +101,7 @@ var addItemSchema = func() *jsonschema.Schema {
 		"cve_id":       boundedString(addMaxCVEID, "A CVE ID, such as CVE-2024-3094."),
 		"ecosystem":    boundedString(addMaxEcosystem, "An OSV ecosystem name, compared exactly, such as npm or Debian:13; with package_name."),
 		"package_name": boundedString(addMaxPackage, "The package name, stored exactly as given; with ecosystem."),
-		"cpe":          boundedString(addMaxCPE, "A CPE 2.3 prefix starting cpe:2.3:, stored exactly as given."),
+		"cpe":          boundedString(addMaxCPE, "A CPE 2.3 prefix starting cpe:2.3:, stored in lower case."),
 	}, "watchlist_id")
 	s.MinProperties = intPtr(2)
 	s.DependentRequired = map[string][]string{"ecosystem": {"package_name"}, "package_name": {"ecosystem"}}

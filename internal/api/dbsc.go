@@ -201,7 +201,8 @@ func (srv *Server) dbscRegisterHandler(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusBadRequest, "refresh token required")
 		return
 	}
-	refresh, err := auth.ParseRefreshToken(refreshCookie.Value, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
+	active, previous := srv.jwtVerifySecrets()
+	refresh, err := auth.ParseRefreshToken(refreshCookie.Value, active, previous)
 	if err != nil {
 		writeProblem(w, http.StatusBadRequest, "invalid or expired refresh token")
 		return

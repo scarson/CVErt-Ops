@@ -805,7 +805,7 @@ func registerWatchlistsSpecOps(api huma.API) {
 			"A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent. " +
 			"Fields by item_type, refused with 422 when missing or invalid: package needs ecosystem (an OSV ecosystem name) and " +
 			"package_name (1 to 255 characters, not blank), and takes namespace (at most 255 characters; the empty string means none, and one of only whitespace is refused); " +
-			"cpe needs cpe_normalized (starting with cpe:2.3:, at most 512 characters); cve needs cve_id (a CVE identifier " +
+			"cpe needs cpe_normalized (starting with cpe:2.3:, at most 512 characters, stored in lower case); cve needs cve_id (a CVE identifier " +
 			"such as CVE-2024-3094, at most 32 characters, stored in upper case). No text field may hold a NUL character. " +
 			"A package is unique on a watchlist by ecosystem and package_name, while an item's identity also includes the " +
 			"namespace: that is why the same package with another namespace is the 409 without a type. " +
@@ -1267,12 +1267,27 @@ func registerChannelsSpecOps(api huma.API) {
 		Tags:        []string{"Channels"},
 	}, noopHandler[specClearSecondaryInput, struct{}]())
 
+	// Extra Responses entries disable huma's automatic "default" error response,
+	// so it is declared here too.
+	schemas := api.OpenAPI().Components.Schemas
+	resultSchema := schemas.Schema(reflect.TypeFor[testChannelResult](), true, "")
+	errSchema := schemas.Schema(reflect.TypeFor[huma.ErrorModel](), true, "")
 	huma.Register(api, huma.Operation{
 		OperationID: "test-channel",
 		Method:      http.MethodPost,
 		Path:        "/orgs/{org_id}/channels/{id}/test",
 		Summary:     "Test a notification channel",
 		Tags:        []string{"Channels"},
+		Responses: map[string]*huma.Response{
+			"502": {
+				Description: "The test notification was not delivered; error says why",
+				Content:     map[string]*huma.MediaType{"application/json": {Schema: resultSchema}},
+			},
+			"default": {
+				Description: "Error",
+				Content:     map[string]*huma.MediaType{"application/problem+json": {Schema: errSchema}},
+			},
+		},
 	}, noopHandler[specTestChannelInput, specTestChannelOutput]())
 }
 
@@ -1282,7 +1297,7 @@ type specListDeliveriesInput struct {
 	OrgID     string `path:"org_id" format:"uuid" doc:"Organization ID"`
 	RuleID    string `query:"rule_id" doc:"Filter by rule ID"`
 	ChannelID string `query:"channel_id" doc:"Filter by channel ID"`
-	Status    string `query:"status" doc:"Filter by status"`
+	Status    string `query:"status" enum:"pending,processing,succeeded,failed,cancelled" doc:"Filter by status"`
 	Cursor    string `query:"cursor" doc:"Pagination cursor"`
 	Limit     int    `query:"limit" doc:"Max items per page (1-200, default 50)"`
 }

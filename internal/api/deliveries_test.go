@@ -967,7 +967,7 @@ func TestRotateAndReplay_RecoversChannel(t *testing.T) {
 
 			worker := notify.NewWorker(db.Store, newDeliveryTestClient(t), notify.WorkerConfig{
 				ClaimBatchSize: 10, MaxAttempts: 3, BackoffBaseSeconds: 1, MaxConcurrentPerOrg: 4,
-			}, notify.SmtpConfig{}, "", srv.signingSecretKeys)
+			}, notify.FixedSMTP(notify.SmtpConfig{}), "", srv.signingSecretKeys)
 
 			runWorkerUntilAttempted(t, ctx, db, worker, deliveryID)
 			var status, lastError string
@@ -1018,5 +1018,55 @@ func TestRotateAndReplay_RecoversChannel(t *testing.T) {
 				t.Errorf("secondary signature = %q, want none: the channel had no readable secret to keep", sig)
 			}
 		})
+	}
+}
+
+// TestDeliveries_NameTheirSource verifies that a delivery carries the ID of the rule or the
+// report it came from and leaves the other out, in the list and in the detail.
+func TestDeliveries_NameTheirSource(t *testing.T) {
+	t.Parallel()
+	o := newOrgAPI(t)
+	ctx := context.Background()
+	orgID := mustParseUUID(t, o.orgID)
+
+	alertChannel := createTestDelivery(t, ctx, o.db, orgID, "A")
+	report := namedResources["report"]
+	reportID := decodeID(t, o.must(t, http.MethodPost, report.path, report.createBody("Digest"), http.StatusCreated))
+	digestChannel, _ := mustStoreChannel(t, o.db, ctx, orgID, "Digest channel", "webhook", json.RawMessage(`{"url":"https://example.com/hook"}`))
+	if err := o.db.InsertDigestDelivery(ctx, orgID, mustParseUUID(t, reportID), digestChannel.ID, json.RawMessage(`{}`)); err != nil {
+		t.Fatalf("insert digest delivery: %v", err)
+	}
+
+	for _, tc := range []struct {
+		kind            string
+		channel         uuid.UUID
+		present, absent string
+	}{
+		{"alert", alertChannel, "rule_id", "report_id"},
+		{"digest", digestChannel.ID, "report_id", "rule_id"},
+	} {
+		var list struct {
+			Items []map[string]any `json:"items"`
+		}
+		raw := o.must(t, http.MethodGet, "/deliveries?channel_id="+tc.channel.String(), "", http.StatusOK)
+		if err := json.Unmarshal(raw, &list); err != nil || len(list.Items) != 1 {
+			t.Fatalf("%s: list body %s, err %v", tc.kind, raw, err)
+		}
+		var detail map[string]any
+		raw = o.must(t, http.MethodGet, "/deliveries/"+list.Items[0]["id"].(string), "", http.StatusOK)
+		if err := json.Unmarshal(raw, &detail); err != nil {
+			t.Fatalf("%s: detail body %s, err %v", tc.kind, raw, err)
+		}
+		for where, entry := range map[string]map[string]any{"list": list.Items[0], "detail": detail} {
+			if entry["kind"] != tc.kind {
+				t.Errorf("%s %s: kind = %v", tc.kind, where, entry["kind"])
+			}
+			if id, ok := entry[tc.present].(string); !ok || id == uuid.Nil.String() {
+				t.Errorf("%s %s: %s = %v, want an ID", tc.kind, where, tc.present, entry[tc.present])
+			}
+			if v, ok := entry[tc.absent]; ok {
+				t.Errorf("%s %s: %s = %v, want it absent", tc.kind, where, tc.absent, v)
+			}
+		}
 	}
 }

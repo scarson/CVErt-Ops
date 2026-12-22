@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -207,29 +208,34 @@ func TestDBLockout_AdminUnlockWorks(t *testing.T) {
 	}
 }
 
-// TestDBLockout_CaseInsensitive covers a login typed in a different case from a
-// lowercase stored address: it records failures under three casings of
-// victim@example.com, and the users table compares email case-sensitively, so
-// only the manager's normalisation makes them count for the same account. It
-// does not cover an address stored with capitals, for which the manager's
-// lowercased lookup matches no row.
+// TestDBLockout_CaseInsensitive records failures under three casings of one
+// address, for an address stored in lower case and one stored with capitals,
+// and requires them to count for the one account and a success typed in another
+// casing to clear them.
 func TestDBLockout_CaseInsensitive(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	db.MustCreateUser(t, ctx, "victim@example.com", "Test User", "hash", 1)
 	m := newLockoutManager(db.Store, 3, 15*time.Minute)
 
-	m.RecordFailure(ctx, "Victim@Example.com")
-	m.RecordFailure(ctx, "victim@example.com")
-	m.RecordFailure(ctx, "VICTIM@EXAMPLE.COM")
+	for _, stored := range []string{"victim@example.com", "Target.User@Example.com"} {
+		db.MustCreateUser(t, ctx, stored, "Test User", "hash", 1)
+		lower, upper := strings.ToLower(stored), strings.ToUpper(stored)
+		title := upper[:1] + lower[1:]
 
-	requireLockoutState(t, ctx, db, "victim@example.com", 3, true)
-	for _, email := range []string{"victim@example.com", "VICTIM@example.COM"} {
-		allowed, retryAfter := m.Check(ctx, email)
-		if allowed || retryAfter <= 0 {
-			t.Errorf("Check(%s) = allowed %v, retry after %v; want locked regardless of email casing", email, allowed, retryAfter)
+		for _, typed := range []string{title, lower, upper} {
+			m.RecordFailure(ctx, typed)
 		}
+		requireLockoutState(t, ctx, db, stored, 3, true)
+		for _, typed := range []string{stored, title, lower, upper} {
+			allowed, retryAfter := m.Check(ctx, typed)
+			if allowed || retryAfter <= 0 {
+				t.Errorf("Check(%s) = allowed %v, retry after %v; want locked regardless of email casing", typed, allowed, retryAfter)
+			}
+		}
+
+		m.RecordSuccess(ctx, title)
+		requireLockoutState(t, ctx, db, stored, 0, false)
 	}
 }
 

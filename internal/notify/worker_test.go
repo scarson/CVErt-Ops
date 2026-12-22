@@ -37,7 +37,7 @@ func plainHTTPClient() *http.Client {
 
 // newTestWorker creates a Worker with default test SmtpConfig and empty externalURL.
 func newTestWorker(s *testutil.TestDB, client *http.Client, cfg notify.WorkerConfig) *notify.Worker {
-	return notify.NewWorker(s.Store, client, cfg, notify.SmtpConfig{}, "", notify.SecretKeys)
+	return notify.NewWorker(s.Store, client, cfg, notify.FixedSMTP(notify.SmtpConfig{}), "", notify.SecretKeys)
 }
 
 // runClaimUntilAttempted runs the worker's claim tick until every delivery written
@@ -564,11 +564,11 @@ func TestWorker_EmailChannel_InvalidSMTP(t *testing.T) {
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
 		MaxConcurrentPerOrg: 4,
-	}, notify.SmtpConfig{
+	}, notify.FixedSMTP(notify.SmtpConfig{
 		Host: "127.0.0.1",
 		Port: portNum,
 		From: "test@example.com",
-	}, "https://cvert.example.com", notify.SecretKeys)
+	}), "https://cvert.example.com", notify.SecretKeys)
 	runClaimUntilAttempted(t, s, ctx, w)
 	if lastError, _ := scanDeliveryErrors(t, s, ctx, chanID); !strings.Contains(lastError, "dial tcp 127.0.0.1:"+port) {
 		t.Errorf("last_error = %q, want a failed dial to the SMTP address 127.0.0.1:%s", lastError, port)
@@ -587,6 +587,35 @@ func TestWorker_EmailChannel_InvalidSMTP(t *testing.T) {
 	}
 	if attemptCount != 1 {
 		t.Errorf("attempt_count = %d, want 1", attemptCount)
+	}
+}
+
+// TestWorker_EmailUsesCurrentSMTP changes the mail server after the worker is built: the
+// next email must go to the changed one.
+func TestWorker_EmailUsesCurrentSMTP(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	chanID := queueDeliveryForStoredConfig(t, s, ctx, "CurrentSMTP", "email", `{"recipients":["test@example.com"]}`)
+
+	port := closedPort(t)
+	portNum, err := strconv.Atoi(port)
+	if err != nil {
+		t.Fatalf("closed port %q: %v", port, err)
+	}
+	var current atomic.Pointer[notify.SmtpConfig]
+	current.Store(&notify.SmtpConfig{Host: "startup-smtp.invalid", Port: 25, From: "test@example.com"})
+	w := notify.NewWorker(s.Store, plainHTTPClient(), notify.WorkerConfig{
+		ClaimBatchSize:      10,
+		MaxAttempts:         3,
+		BackoffBaseSeconds:  1,
+		MaxConcurrentPerOrg: 4,
+	}, func() notify.SmtpConfig { return *current.Load() }, "https://cvert.example.com", notify.SecretKeys)
+	current.Store(&notify.SmtpConfig{Host: "127.0.0.1", Port: portNum, From: "test@example.com"})
+
+	runClaimUntilAttempted(t, s, ctx, w)
+	if lastError, _ := scanDeliveryErrors(t, s, ctx, chanID); !strings.Contains(lastError, "dial tcp 127.0.0.1:"+port) {
+		t.Errorf("last_error = %q, want a failed dial to the current SMTP address 127.0.0.1:%s", lastError, port)
 	}
 }
 
@@ -667,11 +696,11 @@ func TestWorker_EmailConfigCaseVariantFailsPermanently(t *testing.T) {
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
 		MaxConcurrentPerOrg: 4,
-	}, notify.SmtpConfig{
+	}, notify.FixedSMTP(notify.SmtpConfig{
 		Host: "127.0.0.1",
 		Port: ln.Addr().(*net.TCPAddr).Port,
 		From: "test@example.com",
-	}, "https://cvert.example.com", notify.SecretKeys)
+	}), "https://cvert.example.com", notify.SecretKeys)
 	runClaimUntilAttempted(t, s, ctx, w)
 
 	if n := smtpConns.Load(); n != 0 {
@@ -795,11 +824,11 @@ func TestWorker_EmailRecipientInvalidFailsPermanently(t *testing.T) {
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
 		MaxConcurrentPerOrg: 4,
-	}, notify.SmtpConfig{
+	}, notify.FixedSMTP(notify.SmtpConfig{
 		Host: "127.0.0.1",
 		Port: ln.Addr().(*net.TCPAddr).Port,
 		From: "test@example.com",
-	}, "https://cvert.example.com", notify.SecretKeys)
+	}), "https://cvert.example.com", notify.SecretKeys)
 	runClaimUntilAttempted(t, s, ctx, w)
 
 	if n := smtpConns.Load(); n != 0 {
@@ -1239,11 +1268,11 @@ func TestWorker_EmailDigestBranch(t *testing.T) {
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
 		MaxConcurrentPerOrg: 4,
-	}, notify.SmtpConfig{
+	}, notify.FixedSMTP(notify.SmtpConfig{
 		Host: "127.0.0.1",
 		Port: portNum,
 		From: "test@example.com",
-	}, "https://cvert.example.com", notify.SecretKeys)
+	}), "https://cvert.example.com", notify.SecretKeys)
 	runClaimUntilAttempted(t, s, ctx, w)
 	if lastError, _ := scanDeliveryErrors(t, s, ctx, chanID); !strings.Contains(lastError, "dial tcp 127.0.0.1:"+port) {
 		t.Errorf("last_error = %q, want a failed dial to the SMTP address 127.0.0.1:%s", lastError, port)

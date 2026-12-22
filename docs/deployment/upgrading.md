@@ -63,28 +63,52 @@ docker compose exec app /cvert-ops doctor
 
 All doctor checks should return `pass`.
 
+## Accounts Whose Emails Differ Only in Case
+
+Migration 75 allows one account per email address, whatever its letter case. If two accounts already share an address, such as `Ann@example.com` and `ann@example.com`, the migration stops with `cannot make account emails unique regardless of letter case`, changes no account, and the server does not start. Only the first attempt logs that message: every later one logs `Dirty database version 75`. To continue, connect to the database as the user that runs migrations:
+
+1. List the accounts that share an address:
+   ```sql
+   SELECT lower(email) AS address, id, email, created_at, last_login_at
+   FROM users
+   WHERE lower(email) IN (SELECT lower(email) FROM users GROUP BY lower(email) HAVING count(*) > 1)
+   ORDER BY address, created_at;
+   ```
+2. Decide which account keeps each address and give every other one a different address: `UPDATE users SET email = '<other address>' WHERE id = '<id>';`. Nothing is merged: each account keeps its own organizations, rules and API keys.
+3. Clear the failed migration's mark: `UPDATE schema_migrations SET version = 74, dirty = false;`
+4. Start the server, or run `cvert-ops migrate`, again.
+
+If migration 75 was interrupted, or stopped with `could not create unique index "users_email_lower_uq"` because an account with a shared address was created while it ran, follow the same steps. Step 1 then may list no account; go on with step 3.
+
 ## Rollback Procedure
 
 If the upgrade fails:
 
 ### 1. Stop the New Version
 
+Stop the app and leave Postgres running, which the next step needs:
+
 ```bash
 docker compose -f docker/compose.yml -f docker/compose.prod.yml \
-  --profile app down
+  --profile app --env-file .env stop app
 ```
 
 ### 2. Roll Back Database Migrations
 
-Check which migration version you were on before the upgrade. Then roll back:
+`cvert-ops migrate` only applies migrations, so the rollback uses the golang-migrate command line, here from its official image. Run it from the repository root while the checkout is still the version you upgraded to: the older version does not have the files that undo the newer migrations. The commands connect from inside the Postgres container, where the image accepts local connections without a password. If you changed `POSTGRES_USER` or `POSTGRES_DB`, change `cvert_ops` in the URL to match.
 
 ```bash
-# Roll back one migration at a time
-docker compose run --rm migrate \
-  -path /migrations -database "$DATABASE_URL" down 1
+migrate_db() {
+  docker run --rm --network container:cvert-ops-postgres \
+    -v "$PWD/migrations:/migrations:ro" migrate/migrate:v4.20.1 -path /migrations \
+    -database 'postgres://cvert_ops@127.0.0.1:5432/cvert_ops?sslmode=disable&x-multi-statement=true' "$@"
+}
+
+migrate_db version   # print the current migration version
+migrate_db down 1    # roll back one migration
 ```
 
-Repeat until you reach the pre-upgrade migration version.
+Repeat `down 1` until `version` prints the version from before the upgrade. Keep `x-multi-statement=true` in the URL: without it, a migration that creates or drops an index `CONCURRENTLY` fails and leaves the schema marked dirty.
 
 If you rolled back migration 55 on a Docker Compose install, restore the table privileges it revoked. Compose installs held these before migration 55 through the default privileges in `docker/init-app-role.sh`. Without them, `/readyz` returns 503, and security events, retention and CVE alias promotion fail with `permission denied`:
 
@@ -103,7 +127,7 @@ Other installs did not hold these privileges before migration 55 and can skip th
 ```bash
 # Tag or note the previous image version before upgrading
 docker compose -f docker/compose.yml -f docker/compose.prod.yml \
-  --profile app up -d --no-build
+  --profile app --env-file .env up -d --no-build
 ```
 
 ### 4. Restore from Backup (if needed)
@@ -123,7 +147,7 @@ $COMPOSE exec -T postgres pg_restore -U cvert_ops -d cvert_ops < backup_pre_upgr
 
 # Restart the previous version
 docker compose -f docker/compose.yml -f docker/compose.prod.yml \
-  --profile app up -d
+  --profile app --env-file .env up -d
 ```
 
 ## Migration Safety

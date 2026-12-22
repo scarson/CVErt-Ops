@@ -1950,7 +1950,7 @@ export interface paths {
         put: operations["replace-watchlist-items"];
         /**
          * Add an item to a watchlist
-         * @description Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists when an identical item is already on the watchlist, so the caller can treat the item as present. A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item. A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent. Fields by item_type, refused with 422 when missing or invalid: package needs ecosystem (an OSV ecosystem name) and package_name (1 to 255 characters, not blank), and takes namespace (at most 255 characters; the empty string means none, and one of only whitespace is refused); cpe needs cpe_normalized (starting with cpe:2.3:, at most 512 characters); cve needs cve_id (a CVE identifier such as CVE-2024-3094, at most 32 characters, stored in upper case). No text field may hold a NUL character. A package is unique on a watchlist by ecosystem and package_name, while an item's identity also includes the namespace: that is why the same package with another namespace is the 409 without a type. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
+         * @description Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists when an identical item is already on the watchlist, so the caller can treat the item as present. A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item. A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent. Fields by item_type, refused with 422 when missing or invalid: package needs ecosystem (an OSV ecosystem name) and package_name (1 to 255 characters, not blank), and takes namespace (at most 255 characters; the empty string means none, and one of only whitespace is refused); cpe needs cpe_normalized (starting with cpe:2.3:, at most 512 characters, stored in lower case); cve needs cve_id (a CVE identifier such as CVE-2024-3094, at most 32 characters, stored in upper case). No text field may hold a NUL character. A package is unique on a watchlist by ecosystem and package_name, while an item's identity also includes the namespace: that is why the same package with another namespace is the 409 without a type. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
          */
         post: operations["create-watchlist-item"];
         delete?: never;
@@ -2659,12 +2659,15 @@ export interface components {
             config: unknown;
             /** Format: date-time */
             created_at: string;
+            /** @description True while a webhook channel's previous signing secret is still in use beside the current one: from a rotation of the secret until the previous one is cleared. */
+            has_secondary_secret: boolean;
             id: string;
             name: string;
             org_id: string;
             /** @description Webhook channels only. Shown once, at creation. */
             signing_secret?: string;
-            type: string;
+            /** @enum {string} */
+            type: "webhook" | "email";
             /** Format: date-time */
             updated_at: string;
         };
@@ -2679,10 +2682,13 @@ export interface components {
             config: unknown;
             /** Format: date-time */
             created_at: string;
+            /** @description True while a webhook channel's previous signing secret is still in use beside the current one: from a rotation of the secret until the previous one is cleared. */
+            has_secondary_secret: boolean;
             id: string;
             name: string;
             org_id: string;
-            type: string;
+            /** @enum {string} */
+            type: "webhook" | "email";
             /** Format: date-time */
             updated_at: string;
         };
@@ -3151,15 +3157,19 @@ export interface components {
             created_at: string;
             delivered_at?: string;
             id: string;
-            kind: string;
+            /** @enum {string} */
+            kind: "alert" | "digest" | "resolution";
             last_attempted_at?: string;
             last_error?: string;
             org_id: string;
             payload: unknown;
+            /** @description The report of a digest delivery. Absent on other deliveries. */
             report_id?: string;
-            rule_id: string;
+            /** @description The alert rule of an alert or resolution delivery. Absent on a digest delivery. */
+            rule_id?: string;
             send_after: string;
-            status: string;
+            /** @enum {string} */
+            status: "pending" | "processing" | "succeeded" | "failed" | "cancelled";
             updated_at: string;
         };
         DeliveryEntry: {
@@ -3169,14 +3179,18 @@ export interface components {
             created_at: string;
             delivered_at?: string;
             id: string;
-            kind: string;
+            /** @enum {string} */
+            kind: "alert" | "digest" | "resolution";
             last_attempted_at?: string;
             last_error?: string;
             org_id: string;
+            /** @description The report of a digest delivery. Absent on other deliveries. */
             report_id?: string;
-            rule_id: string;
+            /** @description The alert rule of an alert or resolution delivery. Absent on a digest delivery. */
+            rule_id?: string;
             send_after: string;
-            status: string;
+            /** @enum {string} */
+            status: "pending" | "processing" | "succeeded" | "failed" | "cancelled";
             updated_at: string;
         };
         DiscoverBody: {
@@ -4067,8 +4081,10 @@ export interface components {
             org_id: string;
             scheduled_time: string;
             send_on_empty: boolean;
-            severity_threshold?: string;
-            status: string;
+            /** @enum {string} */
+            severity_threshold?: "critical" | "high" | "medium" | "low";
+            /** @enum {string} */
+            status: "active" | "paused";
             timezone: string;
             updated_at: string;
             watchlist_ids: string[];
@@ -4134,6 +4150,8 @@ export interface components {
             readonly $schema?: string;
             created_at: string;
             id: string;
+            /** @description Whether the caller created the search. */
+            is_creator: boolean;
             is_shared: boolean;
             name: string;
             nl_query?: string;
@@ -4148,7 +4166,8 @@ export interface components {
              */
             readonly $schema?: string;
             created_at: string;
-            default_role: string;
+            /** @enum {string} */
+            default_role: "viewer" | "member";
             enabled: boolean;
             id: string;
             org_id: string;
@@ -4162,7 +4181,8 @@ export interface components {
             external_id: string | null;
             id: string;
             mapped_group_id: string | null;
-            mapped_role: string | null;
+            /** @enum {string|null} */
+            mapped_role: "viewer" | "member" | "admin" | null;
             /** Format: int64 */
             member_count: number;
         };
@@ -4178,7 +4198,8 @@ export interface components {
             external_id: string | null;
             id: string;
             mapped_group_id: string | null;
-            mapped_role: string | null;
+            /** @enum {string|null} */
+            mapped_role: "viewer" | "member" | "admin" | null;
             updated_at: string;
         };
         SecurityEventRow: {
@@ -7855,6 +7876,15 @@ export interface operations {
                     "application/json": components["schemas"]["TestChannelResult"];
                 };
             };
+            /** @description The test notification was not delivered; error says why */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestChannelResult"];
+                };
+            };
             /** @description Error */
             default: {
                 headers: {
@@ -7976,7 +8006,7 @@ export interface operations {
                 /** @description Filter by channel ID */
                 channel_id?: string;
                 /** @description Filter by status */
-                status?: string;
+                status?: "pending" | "processing" | "succeeded" | "failed" | "cancelled";
                 /** @description Pagination cursor */
                 cursor?: string;
                 /** @description Max items per page (1-200, default 50) */

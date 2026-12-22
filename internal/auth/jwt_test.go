@@ -463,6 +463,19 @@ func TestParseAccessToken_NoPreviousKeyRejectsWrongActive(t *testing.T) {
 	}
 }
 
+// TestParseAccessToken_EmptyPreviousKeyIsNoKey covers an unset previous secret passed as
+// an empty slice: anyone can sign with the empty key, so it must not verify a token.
+func TestParseAccessToken_EmptyPreviousKeyIsNoKey(t *testing.T) {
+	t.Parallel()
+	forged, err := auth.IssueAccessToken([]byte{}, uuid.New(), 1, uuid.Nil, time.Minute)
+	if err != nil {
+		t.Fatalf("issue token: %v", err)
+	}
+	if _, err := auth.ParseAccessToken(forged, []byte("active-secret-that-is-at-least-32-bytes"), []byte{}); err == nil {
+		t.Error("a token signed with the empty key was accepted")
+	}
+}
+
 func TestParseAccessToken_BothKeysSameValue(t *testing.T) {
 	t.Parallel()
 	key := []byte("same-key-32-bytes-minimum-aaaaaa")

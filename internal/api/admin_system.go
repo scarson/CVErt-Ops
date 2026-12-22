@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/merge"
 	"github.com/scarson/cvert-ops/internal/store"
 )
@@ -34,10 +35,18 @@ func (srv *Server) adminReindexHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // adminConfigHandler handles GET /api/v1/admin/config.
-// Returns runtime configuration with secrets redacted.
+// Returns the configuration in force with secrets redacted: the reloadable settings as the
+// last reload left them, and the others as the process started.
 func (srv *Server) adminConfigHandler(w http.ResponseWriter, _ *http.Request) {
 	// Build a safe representation of config — secrets masked.
 	cfg := srv.cfg
+	var rc *config.ReloadableConfig
+	if srv.configHolder != nil {
+		rc = srv.configHolder.Load()
+	}
+	if rc == nil {
+		rc = config.LoadFromConfig(cfg)
+	}
 	redacted := map[string]any{
 		"listen_addr":       cfg.ListenAddr,
 		"app_env":           cfg.AppEnv,
@@ -86,19 +95,32 @@ func (srv *Server) adminConfigHandler(w http.ResponseWriter, _ *http.Request) {
 		"gemini_mock":      cfg.GeminiMock,
 
 		// Logging.
-		"log_level":  cfg.LogLevel,
+		"log_level":  rc.LogLevel,
 		"log_format": cfg.LogFormat,
 
+		// Email.
+		"smtp_host":     rc.SMTPHost,
+		"smtp_port":     rc.SMTPPort,
+		"smtp_from":     rc.SMTPFrom,
+		"smtp_username": rc.SMTPUsername,
+		"smtp_tls":      rc.SMTPTLS,
+
+		// Syslog forwarding.
+		"siem_syslog_addr":   rc.SIEMSyslogAddr,
+		"siem_syslog_format": rc.SIEMSyslogFormat,
+
 		// Secrets — redacted.
-		"jwt_secret":           redactSecret(cfg.JWTSecret),
-		"database_url":         redactSecret(cfg.DatabaseURL),
-		"database_url_migrate": redactSecret(cfg.DatabaseURLMigrate),
-		"nvd_api_key":          redactSecret(cfg.NVDAPIKey),
-		"gemini_api_key":       redactSecret(cfg.GeminiAPIKey),
-		"github_client_secret": redactSecret(cfg.GitHubClientSecret),
-		"google_client_secret": redactSecret(cfg.GoogleClientSecret),
-		"smtp_password":        redactSecret(cfg.SMTPPassword),
-		"sso_encryption_key":   redactSecret(cfg.SSOEncryptionKey),
+		"jwt_secret":                  redactSecret(string(rc.JWTSecret)),
+		"jwt_secret_previous":         redactSecret(string(rc.JWTSecretPrevious)),
+		"database_url":                redactSecret(cfg.DatabaseURL),
+		"database_url_migrate":        redactSecret(cfg.DatabaseURLMigrate),
+		"nvd_api_key":                 redactSecret(cfg.NVDAPIKey),
+		"gemini_api_key":              redactSecret(cfg.GeminiAPIKey),
+		"github_client_secret":        redactSecret(cfg.GitHubClientSecret),
+		"google_client_secret":        redactSecret(cfg.GoogleClientSecret),
+		"smtp_password":               redactSecret(rc.SMTPPassword),
+		"sso_encryption_key":          redactKey(rc.SSOEncryptionKey),
+		"sso_encryption_key_previous": redactKey(rc.SSOEncryptionKeyPrev),
 	}
 
 	writeJSON(w, http.StatusOK, redacted)
@@ -182,6 +204,14 @@ func (srv *Server) adminAuditLogHandler(w http.ResponseWriter, r *http.Request) 
 // redactSecret returns "***" for non-empty secrets, empty string otherwise.
 func redactSecret(s string) string {
 	if s == "" {
+		return ""
+	}
+	return "***"
+}
+
+// redactKey is redactSecret for an encryption key, whose zero value means none.
+func redactKey(key [32]byte) string {
+	if key == ([32]byte{}) {
 		return ""
 	}
 	return "***"

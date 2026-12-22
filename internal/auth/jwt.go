@@ -12,7 +12,7 @@ import (
 )
 
 // parseTokenWithRotation tries activeSecret first; on signature error only
-// (not expiry or claims errors), retries with previousSecret if non-nil.
+// (not expiry or claims errors), retries with previousSecret unless it is empty.
 // newClaims must return a fresh zero-value claims struct for each parse attempt,
 // because jwt.ParseWithClaims populates the struct in-place.
 func parseTokenWithRotation[T jwt.Claims](
@@ -32,7 +32,7 @@ func parseTokenWithRotation[T jwt.Claims](
 		return claims, nil
 	}
 
-	if previousSecret != nil && errors.Is(err, jwt.ErrTokenSignatureInvalid) {
+	if len(previousSecret) > 0 && errors.Is(err, jwt.ErrTokenSignatureInvalid) {
 		fallback := newClaims()
 		_, err2 := jwt.ParseWithClaims(tokenStr, fallback, func(_ *jwt.Token) (any, error) {
 			return previousSecret, nil

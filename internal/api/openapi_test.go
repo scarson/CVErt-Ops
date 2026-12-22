@@ -216,6 +216,69 @@ func TestOpenAPISpec_NullableEnumsListNull(t *testing.T) {
 	}
 }
 
+// TestOpenAPISpec_FixedValuesListed verifies that a response field holding one of a fixed
+// set of values lists them, as the CHECK constraint of its column does.
+func TestOpenAPISpec_FixedValuesListed(t *testing.T) {
+	spec := buildOpenAPISpec(t)
+	schemas := spec["components"].(map[string]any)["schemas"].(map[string]any)
+	deliveryStatuses := []any{"pending", "processing", "succeeded", "failed", "cancelled"}
+	for _, tc := range []struct {
+		schema, field string
+		want          []any
+	}{
+		{"ChannelEntry", "type", []any{"webhook", "email"}},
+		{"DeliveryEntry", "kind", []any{"alert", "digest", "resolution"}},
+		{"DeliveryEntry", "status", deliveryStatuses},
+		{"ReportEntry", "status", []any{"active", "paused"}},
+		{"ReportEntry", "severity_threshold", []any{"critical", "high", "medium", "low"}},
+		{"ScimConfigResponse", "default_role", []any{"viewer", "member"}},
+		{"ScimGroupItem", "mapped_role", []any{"viewer", "member", "admin", nil}},
+		{"ScimGroupResponse", "mapped_role", []any{"viewer", "member", "admin", nil}},
+	} {
+		schema, ok := schemas[tc.schema].(map[string]any)
+		if !ok {
+			t.Errorf("schema %s missing from spec", tc.schema)
+			continue
+		}
+		prop, _ := schema["properties"].(map[string]any)[tc.field].(map[string]any)
+		if got, _ := prop["enum"].([]any); !slices.Equal(got, tc.want) {
+			t.Errorf("%s.%s enum = %v, want %v", tc.schema, tc.field, got, tc.want)
+		}
+	}
+
+	op := spec["paths"].(map[string]any)["/orgs/{org_id}/deliveries"].(map[string]any)["get"].(map[string]any)
+	for _, raw := range op["parameters"].([]any) {
+		param := raw.(map[string]any)
+		if param["name"] != "status" {
+			continue
+		}
+		if got, _ := param["schema"].(map[string]any)["enum"].([]any); !slices.Equal(got, deliveryStatuses) {
+			t.Errorf("list-deliveries status enum = %v, want %v", got, deliveryStatuses)
+		}
+	}
+}
+
+// TestOpenAPISpec_ChannelTestOutcomes verifies that the channel test documents the result
+// body it sends with 200 and with 502, and a problem for everything else.
+func TestOpenAPISpec_ChannelTestOutcomes(t *testing.T) {
+	spec := buildOpenAPISpec(t)
+	op := spec["paths"].(map[string]any)["/orgs/{org_id}/channels/{id}/test"].(map[string]any)["post"].(map[string]any)
+	responses := op["responses"].(map[string]any)
+	for status, want := range map[string]struct{ mediaType, schema string }{
+		"200":     {"application/json", "#/components/schemas/TestChannelResult"},
+		"502":     {"application/json", "#/components/schemas/TestChannelResult"},
+		"default": {"application/problem+json", "#/components/schemas/ErrorModel"},
+	} {
+		response, _ := responses[status].(map[string]any)
+		content, _ := response["content"].(map[string]any)
+		media, _ := content[want.mediaType].(map[string]any)
+		schema, _ := media["schema"].(map[string]any)
+		if schema["$ref"] != want.schema {
+			t.Errorf("%s: %s schema = %v, want %s", status, want.mediaType, schema, want.schema)
+		}
+	}
+}
+
 // TestOpenAPISpec_SchemaNamesFitGeneratedClients verifies a client generated from
 // the 3.0 document compiles. oapi-codegen emits a Go type for each schema and, for
 // each operation, types named after its operation ID; a schema with one of those
@@ -448,8 +511,10 @@ func TestOpenAPISpec_EmbeddedFieldsDocumented(t *testing.T) {
 		wantOptional []string
 	}{
 		// signing_secret is sent only for webhook channels.
-		{schema: "ChannelCreateEntry", wantRequired: []string{"id", "org_id", "name", "type", "config", "created_at", "updated_at"}, wantOptional: []string{"signing_secret"}},
-		{schema: "DeliveryDetail", wantRequired: []string{"id", "org_id", "status", "created_at", "payload"}},
+		{schema: "ChannelCreateEntry", wantRequired: []string{"id", "org_id", "name", "type", "config", "has_secondary_secret", "created_at", "updated_at"}, wantOptional: []string{"signing_secret"}},
+		// A digest delivery has no rule, and an alert delivery has no report.
+		{schema: "DeliveryDetail", wantRequired: []string{"id", "org_id", "status", "created_at", "payload"}, wantOptional: []string{"rule_id", "report_id"}},
+		{schema: "SavedSearchEntry", wantRequired: []string{"id", "name", "query_json", "is_shared", "is_creator", "created_at", "updated_at"}, wantOptional: []string{"nl_query"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.schema, func(t *testing.T) {

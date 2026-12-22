@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/alert"
+	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -2503,5 +2504,61 @@ func TestAlertRule_NoFireOnNonMaterialChanges(t *testing.T) {
 	}
 	if _, ok := body["fire_on_non_material_changes"]; ok {
 		t.Errorf("create response has fire_on_non_material_changes: %v", body)
+	}
+}
+
+// TestAlertRule_DSLErrorsOmitWarnings sends a rule whose first condition draws a warning
+// and whose second is an error. The 422 lists the error alone, at its condition.
+func TestAlertRule_DSLErrorsOmitWarnings(t *testing.T) {
+	t.Parallel()
+	o := newOrgAPI(t)
+	const conditions = `[{"field":"description_primary","operator":"contains","value":"ab"},{"field":"cvss_v3_score","operator":"contains","value":7}]`
+	want := []string{"body.conditions[1].cvss_v3_score"}
+
+	refused := o.must(t, http.MethodPost, "/alert-rules",
+		`{"name":"R","logic":"and","conditions":`+conditions+`,"watchlist_ids":[],"enabled":false}`, http.StatusUnprocessableEntity)
+	if got := problemLocations(t, refused); !slices.Equal(got, want) {
+		t.Errorf("create error locations = %v, want %v (body %s)", got, want, refused)
+	}
+
+	rule := namedResources["alert rule"]
+	id := decodeID(t, o.must(t, http.MethodPost, rule.path, rule.createBody("R"), http.StatusCreated))
+	refused = o.must(t, http.MethodPatch, rule.path+"/"+id, `{"conditions":`+conditions+`}`, http.StatusUnprocessableEntity)
+	if got := problemLocations(t, refused); !slices.Equal(got, want) {
+		t.Errorf("patch error locations = %v, want %v (body %s)", got, want, refused)
+	}
+}
+
+// TestBindChannelToRule_RuleMustExistInOrg verifies that a channel is bound only to a rule
+// of the caller's org.
+func TestBindChannelToRule_RuleMustExistInOrg(t *testing.T) {
+	t.Parallel()
+	o := newOrgAPI(t)
+	ctx := context.Background()
+	other, err := o.db.CreateOrg(ctx, "Other")
+	if err != nil {
+		t.Fatalf("create org: %v", err)
+	}
+	foreign, err := o.db.CreateAlertRule(ctx, other.ID, store.CreateAlertRuleParams{
+		Name: "Foreign", Logic: "and", Status: "active",
+		Conditions: json.RawMessage(`[{"field":"in_cisa_kev","operator":"eq","value":true}]`),
+	})
+	if err != nil {
+		t.Fatalf("create alert rule: %v", err)
+	}
+	channel := namedResources["channel"]
+	channelID := decodeID(t, o.must(t, http.MethodPost, channel.path, channel.createBody("Hook"), http.StatusCreated))
+
+	for label, ruleID := range map[string]uuid.UUID{"unknown rule": uuid.New(), "another org's rule": foreign.ID} {
+		t.Run(label, func(t *testing.T) {
+			o.must(t, http.MethodPut, "/alert-rules/"+ruleID.String()+"/channels/"+channelID, "", http.StatusNotFound)
+			var bound int
+			if err := o.db.DB().QueryRowContext(ctx, "SELECT count(*) FROM alert_rule_channels WHERE rule_id = $1", ruleID).Scan(&bound); err != nil {
+				t.Fatalf("count bindings: %v", err)
+			}
+			if bound != 0 {
+				t.Errorf("%d bindings stored, want none", bound)
+			}
+		})
 	}
 }

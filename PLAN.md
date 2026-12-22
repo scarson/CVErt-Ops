@@ -1574,7 +1574,7 @@ Required mitigations for `LLMClient.Summarize`:
 
 ## 14. Account Tiers & Feature Flags
 
-Tier matrix with hard API enforcement. The defaults are the single source of truth in `internal/tier/limits.go`; a site admin sets an org's tier and overrides (`PATCH /api/v1/admin/orgs/{org_id}`), and `GET /api/v1/orgs/{org_id}/tier` reports the resolved values.
+Tier matrix with hard API enforcement. The defaults are the single source of truth in `internal/tier/limits.go`; a site admin sets an org's tier (`PATCH /api/v1/admin/orgs/{org_id}`), which applies to the org's next request, and `GET /api/v1/orgs/{org_id}/tier` reports the resolved values.
 
 | Limit or flag | Free | Pro | Enterprise |
 |---|---|---|---|
@@ -1588,6 +1588,8 @@ Tier matrix with hard API enforcement. The defaults are the single source of tru
 | SSO, SCIM, org audit log | — | — | yes |
 
 A request over a limit gets 403 with problem type `urn:cvert:error:tier-limit`. Retention windows are the same on every tier unless an org override sets them (§21.2). Exports and billing are not built.
+
+**Overrides.** `organizations.tier_overrides` holds per-org values by the names above. No API writes it (**Open**): an operator sets it in the database, and it applies within 30 seconds, when the server's cached copy expires. A negative number is unlimited for every numeric limit. `0` means none for `max_alert_rules`, `max_watchlists` and `max_members`; for `api_rate_limit` it gives the tier's default, because a rate of zero would refuse every request for ever. An API that writes overrides must refuse an `api_rate_limit` of `0` with 422 (required).
 
 Feature flag precedence:
 1. org override
@@ -1707,12 +1709,13 @@ Rate limiting is enforced at the API middleware layer to protect against abuse a
 | Scope | Limit |
 |---|---|
 | Org-scoped routes (`/api/v1/orgs/{org_id}/...`) | Tier `api_rate_limit` per org: 60 / 300 / 1000 requests per minute (Free / Pro / Enterprise), burst = per-minute limit ÷ 6. The inbound ingest endpoint counts each patch as one request. |
+| Global CVE routes (`/api/v1/cves` and `/api/v1/cves/{cve_id}...`) | Buckets apart from the org's own, so corpus reads never starve org-scoped requests. API keys: one bucket per org, at the org's `api_rate_limit` and burst. Sessions: one per user, 300 requests per minute with a burst of 50 on every tier, because a session names no org on these routes. |
 | Auth routes (sign-in, registration, password reset, discovery) | 10 per minute per client IP, burst 10 |
 | SCIM v2 | `SCIM_RATE_LIMIT` = 50 requests per second per org |
 | AI | Daily quotas, not rates (§13.4) |
 | Delivery replay | 10 per org per hour (§11.2) |
 
-Not built: separate per-endpoint limits for CVE search. `GET /api/v1/cves` sits outside the org router, so no org limit applies to it (**Open**).
+The org and CVE limits answer 429 with problem type `urn:cvert:error:rate_limited` and a `Retry-After` computed from the bucket. `POST /api/v1/orgs` and a session's `GET /api/v1/whoami` have no limit.
 
 ### Decision D6 — Rate limiting storage (MVP)
 
@@ -1770,7 +1773,7 @@ Never use `[0]` (leftmost). Never trust `X-Real-IP` without also validating `r.R
 
 Two clients of the API for machines that hold an API key and no browser session: an MCP endpoint in the server for AI agents, and a `cvert` command-line client for scripts, which also serves the same tools over stdio (`cvert mcp`). Built, except Trivy input for `cvert check`; the MCP endpoint stays disabled by default until the checks with real agent hosts pass. Decisions and delivery order: `dev/plans/2026-12-14-agent-access-decisions-and-delivery-plan.md` (decision table in its section 3, client rules in its section 4, delivery slices in its section 5). Commands, tools, input schemas, limits, exit codes and tests: `dev/plans/2026-11-13-api-client-cli-and-mcp-server-design.md`.
 
-**Both clients act only through the HTTP API, with the caller's key (required).** Neither holds a database connection, a store or server configuration, and no service key exists. Every API request a client makes passes through the same middleware and the same operation-specific auditing as the same REST request made directly with the same key, with the accounting exceptions listed under the MCP endpoint below (`/cves` routes sit outside the org route group and its rate limit). A `depguard` rule and a `go list -deps` test keep store and server packages out of `cmd/cvert`, `internal/apiclient` and `internal/mcpserver`. Both use one client, generated with `oapi-codegen` from `openapi.json` and filtered to the operations they call, under a hand-written wrapper in `internal/apiclient`.
+**Both clients act only through the HTTP API, with the caller's key (required).** Neither holds a database connection, a store or server configuration, and no service key exists. Every API request a client makes passes through the same middleware and the same operation-specific auditing as the same REST request made directly with the same key, with the accounting exceptions listed under the MCP endpoint below (`/cves` routes sit outside the org route group and have their own rate limit). A `depguard` rule and a `go list -deps` test keep store and server packages out of `cmd/cvert`, `internal/apiclient` and `internal/mcpserver`. Both use one client, generated with `oapi-codegen` from `openapi.json` and filtered to the operations they call, under a hand-written wrapper in `internal/apiclient`.
 
 **MCP endpoint.**
 - `POST /api/v1/mcp`, served by `cvert-ops serve`: streamable HTTP under MCP protocol revision 2026-07-28, stateless (no sessions; each JSON-RPC call that expects a response is answered by one JSON object, and an accepted notification by 202 with no body). For a client using protocol revision 2026-07-28 or later, request cancellation is propagated to the tool call, so a client that disconnects cancels it. `GET` and `DELETE` answer 405. It is not under `/orgs/{org_id}`: the tools take the org from the key.
@@ -1778,7 +1781,7 @@ Two clients of the API for machines that hold an API key and no browser session:
 - Disabled by default: `MCP_ENABLED=false`, and the route is not registered, until checks against a running server with Claude Code and Codex pass; the default then becomes true. `MCP_WRITE_TOOLS` names the write tools a deployment offers, default empty; a name that is not a write tool stops the server at startup.
 - The route is on the watch-scope allow-list (`internal/api/key_scope.go`), so watch-scoped keys can use it.
 - Tools call the API in process, through the server's own router, with the caller's `Authorization` header, peer address and request ID, and only for a fixed list of operations.
-- Rate accounting: a tool call is charged per actual API attempt (the first request, busy retries, candidate-limit splits, smaller-page requests and a transient connection retry), as the same requests from any client would be. An MCP request whose method is not `tools/call` spends one token of the caller's org bucket. Requests to `/cves` routes spend no token, as those routes are outside the org limiter (§16.1). Requests are sequential within one CLI command, one tool call and `cvert mcp`; separate HTTP MCP calls may run concurrently.
+- Rate accounting: a tool call is charged per actual API attempt (the first request, busy retries, candidate-limit splits, smaller-page requests and a transient connection retry), as the same requests from any client would be. An MCP request whose method is not `tools/call` spends one token of the caller's org bucket. Requests to `/cves` routes spend no token of that bucket; they spend from the org's bucket for the global CVE routes (§16.1). Requests are sequential within one CLI command, one tool call and `cvert mcp`; separate HTTP MCP calls may run concurrently.
 
 **Tool list (required).** The tool list is built per request from the caller's effective role and key scope. A caller is never offered a tool the server would refuse: a tool is offered only when every route it calls is open to the caller's role and, for a watch-scoped key, is on the watch allow-list, so a watch key is offered no rule tool. A write tool is offered only when, in addition, the deployment names it and the caller's effective role is member or above; a viewer key is never offered one. A tool that is not offered is not registered, so calling it by name sends no API request. `tools/list` is marked private to the caller and lists tools in a fixed order. No tool list is guessed: an MCP request whose caller identity (role and scope) cannot be established is refused with a recognisable problem response, and `cvert mcp` offers no tools until its `whoami` succeeds. A `cvert mcp` whose `whoami` is refused at startup (any 4xx except 429) exits; one that gets no answer, a 429 or a 5xx keeps serving, repeats the lookup on each `tools/list` and tool call, and returns the error while it still fails (a tool error for a call, a JSON-RPC error for `tools/list`). Its tool list is a snapshot: a restart rebuilds it after an authorization change, and REST still checks every request.
 
@@ -1872,7 +1875,7 @@ All numbered phases are complete. The record of each is in `dev/implementation-l
 - **In progress:** API client CLI and MCP server (requirements in §16.2). Decisions and delivery slices: `dev/plans/2026-12-14-agent-access-decisions-and-delivery-plan.md` (REST contract fixes first, then a generated client, read-only MCP over HTTP, then the CLI); detail: `dev/plans/2026-11-13-api-client-cli-and-mcp-server-design.md`.
 - **Designed, waiting for a decision:** Reading Red Hat's unfixed package states in the version check, so RHEL 8–10 main streams can answer `affected` or `not_affected` for CVEs Red Hat has not fixed (proposed, not built: `dev/plans/2026-11-13-redhat-unfixed-package-states-proposal.md` section 3). Deferred product-rule items (`dev/deferred-features.md` §12).
 - **Required before a multi-tenant hosted deployment:** encrypt the alert-event feed cursor or move to per-org positions (Appendix B, alert events); shared rate-limit state before more than one API instance (Decision D6, §16.1).
-- **Gaps between the design and the code, found in the 2026-11-14 review of this document** (marked **Open** where they are described): `http.TimeoutHandler` not applied (§18.3); CVE search outside the org rate limit (§16.1); digest watchlist scope ignored (§12; design `dev/plans/2026-12-22-teams-channels-and-digests-design.md`).
+- **Gaps between the design and the code, found in the 2026-11-14 review of this document** (marked **Open** where they are described): digest watchlist scope ignored (§12; design `dev/plans/2026-12-22-teams-channels-and-digests-design.md`); no write deadline on the metrics listener (§18.3).
 - **Planned and not built:** Microsoft Teams channels (Slack is a webhook format, §11.1) and weekly digests (design `dev/plans/2026-12-22-teams-channels-and-digests-design.md`); AI digest summaries; CWE dictionary ingestion (§8.2); `import-bulk` (§17.1); CVE annotations and assignment, watchlist templates (§19.5); org deletion and ownership transfer; a session list and per-device sign-out; ecosystem-aware CVSS precedence (§5.1); CVSS and EPSS search filters (§8.1); SAML and WebAuthn; custom notification templates; tracing; exports and billing; SPA pages for alert rules, channels, reports, saved searches and SSO/SCIM settings (§20; design `dev/plans/2026-12-22-spa-admin-pages-design.md`).
 
 ### 18.1 Worker Architecture (Decision)
@@ -1893,7 +1896,7 @@ The CVErt Ops binary uses cobra for CLI subcommands:
 
 **Graceful shutdown:**
 - On SIGTERM/SIGINT: stop accepting new HTTP requests and new jobs
-- `serve` waits up to `SHUTDOWN_TIMEOUT_SECONDS` (default 60) for in-flight HTTP requests and for the delivery worker to drain; `worker` waits 5 seconds. Jobs still running at exit are reclaimed by stale lock detection (below).
+- `serve` waits up to `SHUTDOWN_TIMEOUT_SECONDS` (default 60) for in-flight HTTP requests and for the delivery worker to drain, then up to 10 seconds for the work that requests left running (an API key's last-used update, a password reset email); `worker` waits 5 seconds. Jobs still running at exit are reclaimed by stale lock detection (below).
 
 The binary runs two logical components:
 - **HTTP server** (goroutines managed by `net/http`)
@@ -2121,7 +2124,7 @@ server := &http.Server{
     ReadHeaderTimeout: 5 * time.Second,   // abort if headers don't arrive within 5s
     ReadTimeout:       15 * time.Second,  // abort if full request body not received in 15s
     IdleTimeout:       120 * time.Second, // close keep-alive connections idle for >2 min
-    // WriteTimeout intentionally omitted or set high for SSE/streaming endpoints
+    // WriteTimeout intentionally omitted: see the response write deadline below
 }
 ```
 - `ReadHeaderTimeout` is the critical one for Slowloris: it kills connections that never complete their request headers. The Go server closes the connection and releases the goroutine after 5 seconds with no complete header.
@@ -2137,23 +2140,20 @@ r.Use(middleware.RequestSize(1 << 20)) // 1 MB global limit
 ```
 The `import-bulk` subcommand is a cobra CLI path that reads files directly via the OS filesystem — it is not an HTTP endpoint and is unaffected. If any future HTTP endpoint legitimately requires larger payloads, override the limit on that specific subrouter only rather than raising the global default.
 
-**`WriteTimeout` and streaming endpoints (required, non-obvious):**
+**Response write deadline (required, non-obvious):**
 
-`WriteTimeout` bounds the total time from connection accept to writing the complete response. Setting it globally is dangerous for CVErt Ops because the digest preview and any future SSE-based endpoints emit a response body over a long duration — a 30-second `WriteTimeout` would abort mid-stream responses after 30 seconds regardless of whether the client is still receiving. For this reason, `WriteTimeout` is **intentionally omitted** from the global `http.Server` struct (leaving it infinite) and was to be applied per-handler via `http.TimeoutHandler` where it is meaningful. **Open:** no handler uses `http.TimeoutHandler` yet, so non-streaming responses have no write deadline beyond the 14-second database statement timeout (§19.2).
+A client that sends a request and then reads the answer slowly, or not at all, would otherwise hold the handler's goroutine, its response and the connection for as long as it likes. `http.Server.WriteTimeout` bounds that, but it counts from the end of the request's headers, so it includes the handler's own work: a value low enough to matter would discard the answers of slow but legitimate requests (an AI call, a large ingest batch, a version check that waited for the database). It is therefore **omitted** from the `http.Server` struct.
 
-```go
-// Global server — no WriteTimeout (would break streaming endpoints)
-server := &http.Server{
-    ReadHeaderTimeout: 5 * time.Second,
-    ReadTimeout:       15 * time.Second,
-    IdleTimeout:       120 * time.Second,
-}
+Instead the `writeDeadline` middleware (`internal/api/write_deadline.go`), registered for every route of the main listener and ahead of every middleware that can answer a request (CORS preflights included), sets a write deadline on the connection through `http.ResponseController` when the response starts:
+- The client has 60 seconds to read the whole response, from its first byte. The handler's time before that does not count.
+- The deadline is fixed: it does not move while the client reads, so a client that takes a few bytes at a time is cut off as well.
+- When it passes, the handler's write fails and the server closes the connection. No error body can be sent, because the response has started: the client sees a response that ends early.
+- A handler that sets its own deadline through `http.ResponseController` keeps it: the version check and the alert rule dry-run use 30 seconds, the MCP endpoint 90 seconds from the start of the request. No endpoint streams today; one that does must set its own deadline, and extend it as the stream goes on.
+- It runs inside `middleware.RequestSize`, because `http.MaxBytesReader` closes the connection of an oversized request only when it holds the server's own `ResponseWriter`.
 
-// Per-handler write timeout for non-streaming endpoints (e.g., API mutations)
-http.TimeoutHandler(myHandler, 30*time.Second, `{"status":503,"title":"Request Timeout"}`)
-```
+`http.TimeoutHandler` is not used. It holds each whole response in memory, hides `http.Flusher` and `http.ResponseController` from the handler (the deadlines above would stop working), and on a timeout answers with a fixed body whose content type it cannot set, in place of an RFC 9457 problem. It also limits the handler's time, not the client's: it writes the finished response with no deadline, so it does not stop a client that never reads. A handler's own work is bounded where the work is: the database statement timeout (14 seconds a statement), the version check's and the MCP tool call's limits, and the timeouts of outbound calls.
 
-This is the one legitimate use of omitting a server timeout: when a subset of endpoints genuinely requires an unbounded write duration. Never omit `ReadHeaderTimeout`.
+The separate metrics listener (`/metrics`) has no write deadline (**Open**).
 
 **HTTP security response headers (required):**
 
@@ -2170,7 +2170,7 @@ The Content-Security-Policy is for the SPA, which the same origin serves: the bu
 
 `Strict-Transport-Security` (HSTS) is sent only by the process that terminates TLS. The Go server never does; the deployment model uses a reverse proxy (Caddy in `docker/`), so HSTS is set in `docker/Caddyfile`: `Strict-Transport-Security: max-age={$HSTS_MAX_AGE:0}`. Compose passes `HSTS_MAX_AGE` (default `0`) into the Caddy container. The default `0` suits the `localhost` default host: HSTS on `localhost` would force HTTPS on every other local development server in the browser, and `max-age=0` makes a browser forget an earlier entry. Production sets `HSTS_MAX_AGE=31536000`. `includeSubDomains` and `preload` are not sent, because they affect hosts the operator may not control. An operator with their own TLS proxy sets HSTS there (`docs/deployment/tls.md`).
 
-**Reference — complete HTTP hardening checklist:** The items in this section (server timeouts, request body limit, `WriteTimeout` per-handler, security headers) cover the Go-specific and non-obvious hardening requirements for this codebase. They are not an exhaustive list. Before production deployment, validate against **OWASP Application Security Verification Standard (ASVS) Level 2** — particularly sections V14 (Configuration) and V12 (Files and Resources). The `golangci-lint` pipeline (Phase 0) catches several OWASP-relevant code patterns at the static analysis level.
+**Reference — complete HTTP hardening checklist:** The items in this section (server timeouts, request body limit, response write deadline, security headers) cover the Go-specific and non-obvious hardening requirements for this codebase. They are not an exhaustive list. Before production deployment, validate against **OWASP Application Security Verification Standard (ASVS) Level 2** — particularly sections V14 (Configuration) and V12 (Files and Resources). The `golangci-lint` pipeline (Phase 0) catches several OWASP-relevant code patterns at the static analysis level.
 
 ---
 

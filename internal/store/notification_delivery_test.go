@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -2295,14 +2296,19 @@ func TestReplayDelivery_ResetsChunkProgress(t *testing.T) {
 }
 
 // TestRetryDelivery_BackoffAboveInt32Range covers a backoff too large for the int32
-// parameter: it must schedule the retry far in the future, not wrap into the past.
+// parameter: it must schedule the retry far in the future, not wrap into the past. Where
+// int has 32 bits no backoff is larger, and the test uses the largest there is.
 func TestRetryDelivery_BackoffAboveInt32Range(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
 	claim := claimOneDelivery(t, s, ctx, "BackoffWrap")
-	mustRetryDelivery(t, s, ctx, claim, math.MaxInt32+10, store.DeliveryFailure{Detail: "connection refused", ForOrg: "connection refused"})
+	backoffSeconds := math.MaxInt32
+	if strconv.IntSize > 32 {
+		backoffSeconds += 10
+	}
+	mustRetryDelivery(t, s, ctx, claim, backoffSeconds, store.DeliveryFailure{Detail: "connection refused", ForOrg: "connection refused"})
 
 	var backoffLeft float64
 	if err := s.DB().QueryRowContext(ctx,

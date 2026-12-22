@@ -45,11 +45,12 @@ const (
 	errValidation  = "Validation failed. No problem type. errors, when present, names a location and a defect for each entry; it can be absent, " +
 		"and it can name only the first defect found (a whole-list replace stops at its first invalid item). Fix what it names, and expect that " +
 		"the next request can be refused for another defect."
-	errQueryLimit  = "Validation failed: limit outside its range, not an integer, or repeated (at query.limit). No problem type. Fix the request."
-	errRateLimited = "Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. " +
-		"Retry-After is 60 when the org's rate is zero or less: that bucket never refills, and waiting does not help."
+	errQueryLimit        = "Validation failed: limit outside its range, not an integer, or repeated (at query.limit). No problem type. Fix the request."
+	errRateLimited       = "Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket."
+	errCorpusRateLimited = "Rate limited: the caller's bucket for the /cves routes is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds. " +
+		"An API key spends from a bucket shared by its org's keys, the size of the org's rate limit (whoami's org.rate_limit) and separate from it; a browser session spends from its user's."
 	errWhoamiRate = "Rate limited, for an API key: a key's whoami call spends one request from its org's bucket, and the bucket is empty. " +
-		"Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds (60 when the org's rate is zero or less, whose bucket never refills)."
+		"Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds."
 	errDryRunUnavailable = "Service unavailable, three kinds; only the first is worth resending unchanged. " +
 		"Problem type urn:cvert:error:dry_run_busy, with Retry-After: every dry-run slot of the server is in use; wait the Retry-After seconds and send the same request. " +
 		"Problem type urn:cvert:error:dry_run_time_limit, with no Retry-After: a dry-run query ran past its time limit; narrow the rule or the look-back before sending again. " +
@@ -60,7 +61,7 @@ const (
 // statuses: the statuses its handler, or the middleware in front of it, can answer, besides the
 // success statuses and default. Read with server.go's middleware stacks: every /api/v1 route
 // refuses a malformed query string with 400; an authenticated route answers 401 and 403; an
-// org route also answers 429 from the org rate limiter; a route that reads a body answers 413.
+// org route also answers 429 from the org rate limiter, and a /cves route from its own; a route that reads a body answers 413.
 var operationErrorResponses = map[string][]errorResponse{
 	"whoami": {
 		{http.StatusBadRequest, errMalformedQuery, false},
@@ -73,12 +74,14 @@ var operationErrorResponses = map[string][]errorResponse{
 		{http.StatusUnauthorized, errUnauthenticated, false},
 		{http.StatusForbidden, errCorpus, false},
 		{http.StatusUnprocessableEntity, errValidation + " Answered for a filter value that does not parse or is out of range, package_name without ecosystem, an unknown ecosystem, and a limit outside 1 to 100.", false},
+		{http.StatusTooManyRequests, errCorpusRateLimited, true},
 	},
 	"get-cve": {
 		{http.StatusBadRequest, errMalformedQuery, false},
 		{http.StatusUnauthorized, errUnauthenticated, false},
 		{http.StatusForbidden, errCorpus, false},
 		{http.StatusNotFound, errCVENotFound, false},
+		{http.StatusTooManyRequests, errCorpusRateLimited, true},
 	},
 	"get-cve-sources": {
 		{http.StatusBadRequest, errMalformedQuery, false},
@@ -86,6 +89,7 @@ var operationErrorResponses = map[string][]errorResponse{
 		{http.StatusForbidden, errCorpus, false},
 		{http.StatusNotFound, errCVENotFound, false},
 		{http.StatusUnprocessableEntity, errEmptyCVEID, false},
+		{http.StatusTooManyRequests, errCorpusRateLimited, true},
 	},
 	"get-cve-fix-status": {
 		{http.StatusBadRequest, errMalformedQuery, false},
@@ -93,6 +97,7 @@ var operationErrorResponses = map[string][]errorResponse{
 		{http.StatusForbidden, errCorpus, false},
 		{http.StatusNotFound, errCVENotFound, false},
 		{http.StatusUnprocessableEntity, errEmptyCVEID, false},
+		{http.StatusTooManyRequests, errCorpusRateLimited, true},
 	},
 	"check-components": {
 		{http.StatusBadRequest, errMalformedQuery + errPathID + errBadJSON, false},

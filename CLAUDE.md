@@ -368,7 +368,7 @@ DBSC (device-bound sessions in Chrome) never runs over http://localhost: to test
 
 **HTTP server**
 - Always initialize `http.Server` with `ReadHeaderTimeout: 5s` (Slowloris), `ReadTimeout: 15s`, `IdleTimeout: 120s`; never `http.ListenAndServe`
-- `WriteTimeout` omitted globally; apply per non-streaming handler via `http.TimeoutHandler`
+- `WriteTimeout` omitted globally: it would count the handler's own time. The `writeDeadline` middleware (`internal/api/write_deadline.go`) gives every response 60 s from its first byte; a handler that streams for longer, or wants less, sets its own deadline through `http.ResponseController`. Never `http.TimeoutHandler` (PLAN.md §18.3)
 - `middleware.RequestSize(1 << 20)` registered globally before routes
 - Security headers early in middleware chain, values in `internal/securityheaders`: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, and the SPA's `Content-Security-Policy` (huma's docs page replaces it with its own). HSTS is set by the TLS proxy, not the Go server (`docker/Caddyfile`, `HSTS_MAX_AGE`)
 - Background goroutines from handlers: `context.WithoutCancel(r.Context())` — never `r.Context()` directly (cancelled when response is sent)

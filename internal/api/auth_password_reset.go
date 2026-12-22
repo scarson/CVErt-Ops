@@ -61,6 +61,9 @@ type forgotPasswordOutput struct {
 // Every path (unknown user, rate-limited, success) returns this to prevent email enumeration.
 const forgotPasswordResponse = "If an account with that email exists, a password reset link has been sent." //nolint:gosec // G101 false positive: user-facing response message, not a credential
 
+// resetEmailTimeout bounds the background send of one reset email.
+const resetEmailTimeout = 30 * time.Second
+
 // forgotPasswordHandler handles POST /api/v1/auth/forgot-password.
 // Always returns 200 to prevent email enumeration. Email delivery is async
 // so all paths have indistinguishable response times.
@@ -137,11 +140,10 @@ func (srv *Server) forgotPasswordHandler(ctx context.Context, input *forgotPassw
 	}
 
 	// Deliver email asynchronously so response time doesn't leak user existence.
-	// context.WithoutCancel: email delivery must survive the HTTP response.
-	bgCtx := context.WithoutCancel(ctx)
+	// The background context has no cancellation: email delivery must survive the HTTP response.
 	email := user.Email
 	ttl := srv.cfg.PasswordResetTokenTTL
-	go func() {
+	srv.background.run(ctx, resetEmailTimeout, func(bgCtx context.Context) {
 		resetURL := srv.cfg.ExternalURL + "/reset-password?token=" + tokenHex
 		subject, htmlBody, textBody, renderErr := notify.RenderPasswordReset(notify.PasswordResetData{
 			Email:     email,
@@ -163,7 +165,7 @@ func (srv *Server) forgotPasswordHandler(ctx context.Context, input *forgotPassw
 		if emailErr := notify.EmailSend(bgCtx, smtpCfg, []string{email}, subject, htmlBody, textBody); emailErr != nil {
 			slog.WarnContext(bgCtx, "forgot-password: send email failed", "email", email, "error", emailErr)
 		}
-	}()
+	})
 
 	return out, nil
 }

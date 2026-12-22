@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -99,6 +100,55 @@ func TestForgotPassword_ExistingUser(t *testing.T) {
 	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
 	if loginResp.StatusCode != http.StatusOK {
 		t.Fatalf("login with the password set through the emailed link: got %d, want 200", loginResp.StatusCode)
+	}
+}
+
+// TestForgotPassword_EmailIsBackgroundWork sends the reset email to a mail server that
+// accepts the connection and says nothing, and expects the send to be work that Close waits
+// for.
+func TestForgotPassword_EmailIsBackgroundWork(t *testing.T) { // not parallel: it replaces the default logger
+	db := testutil.NewTestDB(t)
+	smtp, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { smtp.Close() })              //nolint:errcheck,gosec // test
+	srv, err := NewServer(db.Store, &config.Config{ //nolint:exhaustruct // test: only relevant fields set
+		JWTSecret:               "resettest-secret-key",
+		PasswordResetTokenTTL:   time.Hour,
+		PasswordResetMaxPerHour: 3,
+		SMTPHost:                "127.0.0.1",
+		SMTPPort:                smtp.Addr().(*net.TCPAddr).Port,
+		SMTPFrom:                "test@example.com",
+	}, ServerDeps{}) //nolint:exhaustruct // test
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	t.Cleanup(srv.Close)
+	const address = "background-reset@example.com"
+	db.MustCreateUser(t, t.Context(), address, "Reset", "fakehash", 1)
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+
+	input := &forgotPasswordInput{} //nolint:exhaustruct // test
+	input.Body.Email = address
+	if _, err := srv.forgotPasswordHandler(t.Context(), input); err != nil {
+		t.Fatalf("forgot password: %v", err)
+	}
+	conn, err := smtp.Accept()
+	if err != nil {
+		t.Fatalf("accept the send: %v", err)
+	}
+	if srv.background.stop(time.Second) {
+		t.Error("the server has no work in flight while the reset email is being sent")
+	}
+	if err := conn.Close(); err != nil {
+		t.Errorf("close the mail connection: %v", err)
+	}
+	if !srv.background.stop(30 * time.Second) {
+		t.Fatal("the send did not end after its connection closed")
+	}
+	if records := logs.JSONRecords(t, "msg", "forgot-password: send email failed"); len(records) != 1 {
+		t.Errorf("%d records of the failed send, want 1: %s", len(records), logs)
 	}
 }
 

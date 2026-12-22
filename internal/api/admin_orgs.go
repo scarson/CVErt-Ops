@@ -139,6 +139,8 @@ func (srv *Server) adminPatchOrgHandler(w http.ResponseWriter, r *http.Request) 
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	// The next request in the org gets its tier's limits, not the cached ones.
+	srv.tierCache.Invalidate(orgID)
 
 	writeJSON(w, http.StatusOK, toAdminOrgResponse(updated))
 }

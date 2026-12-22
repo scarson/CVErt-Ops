@@ -309,13 +309,13 @@ func testDataToolDescriptions(t *testing.T, c *Catalog) {
 		}
 	}
 	for name, phrases := range map[string][]string{
-		ToolSearchAdvisories: {"spends no request of the org's rate limit", "absent on the last page", "these smaller pages skip no entry",
+		ToolSearchAdvisories: {"a second limit of the same size for reading CVEs", "wait retry_after_seconds", "absent on the last page", "these smaller pages skip no entry",
 			"The corpus can change between requests", "continuation_unavailable", "takes IDs of up to 256 characters",
 			"invalid_cursor", "needs ecosystem", "0.05 means 5 percent", "summary_truncated", "ordinary inline markdown links reduced to their text", "other markup can remain"},
-		ToolGetAdvisory: {"may be an advisory ID that is not a CVE ID", "last_affected", "no list of CVE IDs",
+		ToolGetAdvisory: {"may be an advisory ID that is not a CVE ID", "a second limit of the same size for reading CVEs", "last_affected", "no list of CVE IDs",
 			"a version not shown must never be classified from default_status", "ordinary inline markdown links reduced to their text",
 			"references first, then CNA entries, then CPE matches, then package ranges", "_omitted", "status 404"},
-		ToolGetFixStatus: {"package_kind", "release stream", "package_entry_count", "packages_omitted_total",
+		ToolGetFixStatus: {"package_kind", "a second limit of the same size for reading CVEs", "release stream", "package_entry_count", "packages_omitted_total",
 			"cannot be inferred from its release's status", "GET /api/v1/cves/{cve_id}/fix-status returns the whole inventory",
 			"result_too_large", "not a statement that it is unaffected", "keeps first, when it fits",
 			"its source data may be unreadable", "a Red Hat container image fix gives the image digest or tag"},

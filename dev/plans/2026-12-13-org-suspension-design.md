@@ -134,7 +134,10 @@ it needs its own check when it lands; this design does not cover it.
 
 - `RequireOrgRole` does not check `organizations.deleted_at`. No org-delete path exists, so this is latent.
 - The admin suspend and unsuspend are not written to the audit log (no admin org action is).
-- Orphan recovery (`OrphanedAlertEvents`) recognizes a fanned-out event only by a delivery whose `created_at` is
+- **Done** (implemented on branch `claude/alert-fanout-impl-7f13e9` by
+  `dev/plans/2026-12-14-alert-fanout-recorded-on-event-plan.md`, alert fan-out recorded on the event: each fire
+  stores its delivery payload on the event, fan-out claims it with its deliveries, and recovery sends only owed
+  payloads). Orphan recovery (`OrphanedAlertEvents`) recognizes a fanned-out event only by a delivery whose `created_at` is
   at least the event's `last_fired_at` minus one minute. Two pre-existing cases fan an open event out again
   whatever the delivery's status, suspension or not: an event appended to a debounce batch more than a minute
   after the batch was created (appending keeps `created_at`), and any open event whose deliveries retention has

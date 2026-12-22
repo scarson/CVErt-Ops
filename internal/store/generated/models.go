@@ -114,6 +114,8 @@ type AlertEvent struct {
 	TimesFired       int32
 	// Position in the alert-event feed. Draw it with nextval('alert_event_feed_seq') only while holding pg_advisory_xact_lock(1178944836, hashtext(org_id::text)).
 	FeedSeq int64
+	// Delivery snapshot of the latest fire with delivery enabled, set to null when a fan-out claims it or a newer fire retires it.
+	FanoutPayload pqtype.NullRawMessage
 }
 
 type AlertRule struct {

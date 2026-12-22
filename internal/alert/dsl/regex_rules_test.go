@@ -123,7 +123,7 @@ func TestValidateSearch(t *testing.T) {
 		{"narrowed regex", ruleJSON("and", severity, regex), ""},
 		{"regex alone", ruleJSON("and", regex), `a regex search needs a condition that narrows the CVEs it is checked on (severity eq or in; in_cisa_kev eq true; date_published or date_modified_source_max gt, gte or eq; affected.ecosystem or affected.cpe_product eq or in; any affected.package condition; fts_query)`},
 		{"regex under or", ruleJSON("or", severity, regex), `an "or" search cannot hold a regex condition, because a regex is checked only on CVEs the other conditions match; combine the conditions with "and"`},
-		{"wrong value", ruleJSON("and", `{"field":"cvss_v3_score","operator":"gte","value":"high"}`), "value must be a number: json: cannot unmarshal string into Go value of type float64"},
+		{"wrong value", ruleJSON("and", `{"field":"cvss_v3_score","operator":"gte","value":"high"}`), "value must be a number, not a string"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()

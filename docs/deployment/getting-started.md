@@ -121,10 +121,13 @@ GET /api/v1/admin/doctor
 
 The doctor checks:
 - Database connectivity and migration status
+- Row-level security: enabled and forced on every org-scoped table
+- Feeds: each scheduled feed has completed a run recently enough for its own schedule (with `FEED_SCHEDULER_ENABLED=false`, only that no feed keeps failing)
+- SSRF protection: the webhook client refuses private addresses
 - Security header configuration
 - Encryption key sentinel: `serve` and `worker` write it at startup under `SSO_ENCRYPTION_KEY`; the check fails if it decrypts with neither configured key
 
-All checks should show `pass`. Any `warn` or `fail` status includes a message explaining the issue.
+All checks should show `pass`, except that `feed_schedule` warns on a new installation until every feed has completed its first run (the first NVD and MITRE runs take the longest). The command exits with an error status on a warning as well as on a failure; the API answers `503` only on a failure. Any `warn` or `fail` status includes a message explaining the issue.
 
 ## 7. Access the Application
 

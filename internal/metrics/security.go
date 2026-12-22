@@ -27,3 +27,10 @@ var SecurityEventsWriteFailed = promauto.NewCounter(prometheus.CounterOpts{
 	Name: "cvertops_security_events_write_failed_total",
 	Help: "Security events that failed to write to the database.",
 })
+
+// SecurityEventsSyslogDropped counts security events that were not forwarded to the
+// configured syslog endpoint.
+var SecurityEventsSyslogDropped = promauto.NewCounter(prometheus.CounterOpts{
+	Name: "cvertops_security_events_syslog_dropped_total",
+	Help: "Security events lost on the way to the SIEM syslog endpoint.",
+})

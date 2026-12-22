@@ -583,8 +583,8 @@ func (srv *Server) refreshHandler(ctx context.Context, input *refreshInput) (*re
 		return nil, huma.Error401Unauthorized("refresh token required")
 	}
 
-	secret := srv.jwtSecret()
-	claims, err := auth.ParseRefreshToken(input.RefreshToken, secret, srv.jwtPreviousSecretBytes())
+	secret, previousSecret := srv.jwtVerifySecrets()
+	claims, err := auth.ParseRefreshToken(input.RefreshToken, secret, previousSecret)
 	if err != nil {
 		return nil, huma.Error401Unauthorized("invalid or expired refresh token")
 	}
@@ -743,7 +743,8 @@ func (srv *Server) logoutSessionIDs(ctx context.Context, input *logoutInput) ([]
 	if input.RefreshToken == "" {
 		return sessionIDs, nil
 	}
-	claims, err := auth.ParseRefreshToken(input.RefreshToken, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
+	active, previous := srv.jwtVerifySecrets()
+	claims, err := auth.ParseRefreshToken(input.RefreshToken, active, previous)
 	if err != nil {
 		return sessionIDs, nil
 	}

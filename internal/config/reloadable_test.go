@@ -195,6 +195,23 @@ func TestLoadFromSecretsFile_InvalidSIEMFormat(t *testing.T) {
 	}
 }
 
+func TestLoadFromSecretsFile_InvalidSyslogAddr(t *testing.T) {
+	for _, addr := range []string{"splunk:514", "http://splunk:514", "tcp://splunk"} {
+		_, err := LoadFromSecretsFile(writeTemp(t, "SIEM_SYSLOG_ADDR="+addr), nil)
+		if err == nil || !strings.Contains(err.Error(), "SIEM_SYSLOG_ADDR") {
+			t.Errorf("SIEM_SYSLOG_ADDR=%s: err = %v, want one naming SIEM_SYSLOG_ADDR", addr, err)
+		}
+	}
+	// An empty value turns forwarding off.
+	rc, err := LoadFromSecretsFile(writeTemp(t, "SIEM_SYSLOG_ADDR="), &ReloadableConfig{SIEMSyslogAddr: "udp://splunk:514"})
+	if err != nil {
+		t.Fatalf("empty SIEM_SYSLOG_ADDR: %v", err)
+	}
+	if rc.SIEMSyslogAddr != "" {
+		t.Errorf("SIEMSyslogAddr = %q, want empty", rc.SIEMSyslogAddr)
+	}
+}
+
 func TestLoadFromSecretsFile_InvalidSMTPPort(t *testing.T) {
 	content := "SMTP_PORT=notanumber"
 	path := writeTemp(t, content)
@@ -397,4 +414,38 @@ func writeTemp(t *testing.T, content string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// TestLoadFromSecretsFile_RefusesUnreadableLines covers a file cut off in the middle of a
+// line and a line with the wrong separator. Skipping such a line would make a reload treat
+// the setting as removed, which for JWT_SECRET_PREVIOUS signs users out. The error must not
+// repeat the line, which may hold a secret.
+func TestLoadFromSecretsFile_RefusesUnreadableLines(t *testing.T) {
+	const current = "JWT_SECRET=current-secret-that-is-at-least-32-bytes\n"
+	for _, line := range []string{"JWT_SECRET_PREV", "JWT_SECRET_PREVIOUS: previous-secret-that-is-at-least-32-bytes", "=value"} {
+		_, err := LoadFromSecretsFile(writeTemp(t, "# secrets\n"+current+line), nil)
+		if err == nil || !strings.Contains(err.Error(), "line 3") {
+			t.Errorf("%q: err = %v, want one naming line 3", line, err)
+			continue
+		}
+		if strings.Contains(err.Error(), "previous-secret") {
+			t.Errorf("error %q repeats the line", err)
+		}
+	}
+}
+
+func TestLoadFromSecretsFile_PortsOutOfRange(t *testing.T) {
+	for _, line := range []string{"SMTP_PORT=0", "SMTP_PORT=-25", "SMTP_PORT=65536", "SIEM_SYSLOG_ADDR=tcp://splunk:65536", "SIEM_SYSLOG_ADDR=udp://splunk:0"} {
+		name, _, _ := strings.Cut(line, "=")
+		if _, err := LoadFromSecretsFile(writeTemp(t, line), nil); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s: err = %v, want one naming %s", line, err, name)
+		}
+	}
+}
+
+func TestParseSyslogAddr_IPv6(t *testing.T) {
+	network, hostPort, err := ParseSyslogAddr("tcp://[2001:db8::1]:6514")
+	if err != nil || network != "tcp" || hostPort != "[2001:db8::1]:6514" {
+		t.Errorf("got %q, %q, %v", network, hostPort, err)
+	}
 }

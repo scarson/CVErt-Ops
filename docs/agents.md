@@ -252,7 +252,7 @@ Fields by item type:
 | `item_type` | Required fields | Optional | Limits |
 |---|---|---|---|
 | `package` | `ecosystem` (an OSV ecosystem name), `package_name` | `namespace` (stored, not used for matching; the empty string means none) | `package_name` 1 to 255 characters, not blank; `namespace` at most 255 characters, and a non-empty `namespace` of only whitespace is refused |
-| `cpe` | `cpe_normalized` | none | starts with `cpe:2.3:`, at most 512 characters |
+| `cpe` | `cpe_normalized` | none | starts with `cpe:2.3:`, at most 512 characters; stored in lower case |
 | `cve` | `cve_id` | none | a CVE identifier such as `CVE-2024-3094`, at most 32 characters; stored in upper case |
 
 A field of another item type is refused with 422 at that field (for example `body.package_name` on a `cve` item, or `body.items[2].package_name` in a replace). A field sent as JSON null counts as absent. No text field may hold a NUL character.

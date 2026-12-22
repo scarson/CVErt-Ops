@@ -25,6 +25,13 @@ UPDATE watchlists
 SET deleted_at = now()
 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL;
 
+-- name: SoftDeleteWatchlistItemsOfList :exec
+-- Soft-deletes the live items of a watchlist that is being deleted, so that rules and
+-- reports still bound to it match nothing.
+UPDATE watchlist_items
+SET deleted_at = now()
+WHERE watchlist_id = $1 AND org_id = $2 AND deleted_at IS NULL;
+
 -- name: CountWatchlistItems :one
 SELECT COUNT(*) FROM watchlist_items wi
 JOIN watchlists w ON w.id = wi.watchlist_id AND w.deleted_at IS NULL

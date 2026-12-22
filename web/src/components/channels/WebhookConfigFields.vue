@@ -138,6 +138,7 @@ function editHeader(header: HeaderDraft, part: 'name' | 'value', text: string | 
         type="button"
         variant="ghost"
         size="sm"
+        class="h-auto min-h-8 max-w-full text-left break-all whitespace-normal"
         data-testid="keep-url"
         :disabled="disabled"
         @click="keepUrl"

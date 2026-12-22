@@ -30,7 +30,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/store"
 )
 
-// TestHTTPClients_SurviveCloseOfAnotherTestsServer closes http.DefaultTransport's
+// TestReceiverClient_SurvivesCloseOfAnotherTestsServer closes http.DefaultTransport's
 // idle connections, as every httptest.Server.Close does, from a PutIdleConn trace hook.
 // net/http calls that hook after it pools the connection of an answer with no body and
 // before it hands the answer to the caller, so the close lands in that gap on every send.
@@ -38,36 +38,30 @@ import (
 // called".
 //
 // It is not parallel: its closes could hit a parallel test that uses the default transport.
-func TestHTTPClients_SurviveCloseOfAnotherTestsServer(t *testing.T) {
+func TestReceiverClient_SurvivesCloseOfAnotherTestsServer(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK) // no body, so the connection is pooled before the answer is returned
 	}))
 	t.Cleanup(srv.Close)
 
-	for name, client := range map[string]*http.Client{
-		"plainHTTPClient": plainHTTPClient(t),
-		"receiverClient":  receiverClient(t, srv.URL),
-	} {
-		t.Run(name, func(t *testing.T) {
-			var pooled atomic.Int32
-			ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{PutIdleConn: func(err error) {
-				if err == nil {
-					pooled.Add(1)
-					http.DefaultTransport.(*http.Transport).CloseIdleConnections()
-				}
-			}})
+	var pooled atomic.Int32
+	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{PutIdleConn: func(err error) {
+		if err == nil {
+			pooled.Add(1)
+			http.DefaultTransport.(*http.Transport).CloseIdleConnections()
+		}
+	}})
 
-			const n = 2000
-			for i := range n {
-				if err := notify.Send(ctx, client, notify.WebhookConfig{URL: srv.URL}, []byte(`{}`)); err != nil {
-					t.Fatalf("send %d of %d: %v", i+1, n, err)
-				}
-			}
-			// Every connection must have been pooled, or the closes did not land in the gap.
-			if got := pooled.Load(); got != n {
-				t.Fatalf("PutIdleConn reported %d pooled connections in %d sends", got, n)
-			}
-		})
+	client := receiverClient(t, srv.URL)
+	const n = 2000
+	for i := range n {
+		if err := notify.Send(ctx, client, notify.WebhookConfig{URL: srv.URL}, []byte(`{}`)); err != nil {
+			t.Fatalf("send %d of %d: %v", i+1, n, err)
+		}
+	}
+	// Every connection must have been pooled, or the closes did not land in the gap.
+	if got := pooled.Load(); got != n {
+		t.Fatalf("PutIdleConn reported %d pooled connections in %d sends", got, n)
 	}
 }
 

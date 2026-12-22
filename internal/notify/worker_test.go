@@ -24,20 +24,6 @@ import (
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
-// plainHTTPClient returns a plain http.Client on a transport of the test's own, for a
-// worker that sends nothing over HTTP. A test that delivers to a receiver uses
-// receiverClient, the client production delivers with.
-func plainHTTPClient(t *testing.T) *http.Client {
-	t.Helper()
-	return &http.Client{
-		Timeout:   5 * time.Second,
-		Transport: testutil.NewOwnTransport(t),
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-}
-
 // newTestWorker creates a Worker with default test SmtpConfig and empty externalURL.
 func newTestWorker(s *testutil.TestDB, client *http.Client, cfg notify.WorkerConfig) *notify.Worker {
 	return notify.NewWorker(s.Store, client, cfg, notify.FixedSMTP(notify.SmtpConfig{}), "", notify.SecretKeys)
@@ -1274,7 +1260,7 @@ func TestWorker_EmailDigestBranch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("closed port %q: %v", port, err)
 	}
-	w := notify.NewWorker(s.Store, plainHTTPClient(t), notify.WorkerConfig{
+	w := notify.NewWorker(s.Store, receiverClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -1284,8 +1270,11 @@ func TestWorker_EmailDigestBranch(t *testing.T) {
 		Port: portNum,
 		From: "test@example.com",
 	}), "https://cvert.example.com", notify.SecretKeys)
+	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
-	if lastError, _ := scanDeliveryErrors(t, s, ctx, chanID); !strings.Contains(lastError, "dial tcp 127.0.0.1:"+port+":") {
+	lastError, _ := scanDeliveryErrors(t, s, ctx, chanID)
+	assertLogged(t, logs, slog.LevelWarn, "delivery failed", "type=email", "err="+strconv.Quote(lastError), "attempt=1")
+	if !strings.Contains(lastError, "dial tcp 127.0.0.1:"+port+":") {
 		t.Errorf("last_error = %q, want a failed dial to the SMTP address 127.0.0.1:%s", lastError, port)
 	}
 
@@ -1311,6 +1300,7 @@ func TestWorker_DigestPipeline_EndToEnd(t *testing.T) {
 	ctx := context.Background()
 	db := s.DB()
 
+	const digestCVE = "CVE-2025-90001"
 	org := s.MustCreateOrg(t, ctx, "DigestE2EOrg")
 
 	// Create an email channel and bind it to a report.
@@ -1352,24 +1342,19 @@ func TestWorker_DigestPipeline_EndToEnd(t *testing.T) {
 		t.Fatalf("BindChannelToReport (2): %v", err)
 	}
 
-	// Insert a CVE modified after the report's created_at (so DigestCVEs returns it).
-	// Stamped with the database clock, which also set created_at; the test
-	// host's clock can run behind the container's.
-	if _, err := db.ExecContext(ctx, `
-		INSERT INTO cves (cve_id, status, severity, description_primary, cvss_v3_score, material_hash, date_modified_canonical)
-		VALUES ($1, 'published', 'critical', 'Digest E2E vuln', 9.8, $2, now())
-		ON CONFLICT (cve_id) DO UPDATE SET
-			severity = EXCLUDED.severity,
-			date_modified_canonical = EXCLUDED.date_modified_canonical`,
-		"CVE-2025-DIGEST-E2E", uuid.New().String()); err != nil {
-		t.Fatalf("insert CVE: %v", err)
-	}
+	// A CVE modified after the report's created_at, so the digest's window holds it. Its
+	// time is set from the report's, which the database clock gave: the merge stamps with
+	// the test host's clock, which can run behind the container's.
+	s.IngestCVEs(t, ctx, "nvd", []testutil.CVESpec{
+		{ID: digestCVE, Status: "Analyzed", Severity: "critical", Description: "Digest E2E vuln", CVSSv3: new(9.8)},
+	})
+	s.SetModifiedCanonical(t, ctx, []string{digestCVE}, report.CreatedAt.Add(time.Millisecond))
 
 	// Record the original next_run_at for comparison.
 	originalNextRunAt := report.NextRunAt
 
 	// Run the digest tick.
-	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	w := newTestWorker(s, receiverClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -1409,8 +1394,8 @@ func TestWorker_DigestPipeline_EndToEnd(t *testing.T) {
 	if digest.TotalCount != len(snaps) {
 		t.Errorf("payload total_count = %d, want %d (the CVEs it carries)", digest.TotalCount, len(snaps))
 	}
-	if id, _ := snaps[0]["cve_id"].(string); id != "CVE-2025-DIGEST-E2E" {
-		t.Errorf("payload cve_id = %q, want %q", id, "CVE-2025-DIGEST-E2E")
+	if id, _ := snaps[0]["cve_id"].(string); id != digestCVE {
+		t.Errorf("payload cve_id = %q, want %q", id, digestCVE)
 	}
 
 	// Verify: next_run_at was advanced (should be ~1 day after the original).
@@ -1476,7 +1461,7 @@ func TestWorker_Digest_Weekly(t *testing.T) {
 		Name: "DigestWeekly", SendOnEmpty: true,
 	}, slot))
 
-	w := newTestWorker(s, plainHTTPClient(t), digestWorkerConfig)
+	w := newTestWorker(s, receiverClient(t), digestWorkerConfig)
 	w.RunDigestOnce(ctx)
 	w.RunDigestOnce(ctx) // the report is no longer due
 
@@ -1526,7 +1511,7 @@ func TestWorker_Digest_WeeklyCatchUp(t *testing.T) {
 		s.SeedTestCVE(t, id, "high", &testutil.SeedCVEOpts{DateModifiedCanonical: &modified})
 	}
 
-	w := newTestWorker(s, plainHTTPClient(t), digestWorkerConfig)
+	w := newTestWorker(s, receiverClient(t), digestWorkerConfig)
 	w.RunDigestOnce(ctx)
 	w.RunDigestOnce(ctx)
 
@@ -1560,7 +1545,7 @@ func TestWorker_Digest_FrequencyChange(t *testing.T) {
 		Name: "DigestFrequency", ScheduledTime: "10:00:00", Timezone: "UTC", NextRunAt: due,
 	})
 	weekday := sql.NullString{String: strings.ToLower(due.UTC().Weekday().String()), Valid: true}
-	w := newTestWorker(s, plainHTTPClient(t), digestWorkerConfig)
+	w := newTestWorker(s, receiverClient(t), digestWorkerConfig)
 
 	want := map[string]int{}
 	for i, step := range []struct {
@@ -1638,7 +1623,7 @@ func TestWorker_Digest_IncludesCVECommittedAfterQuery(t *testing.T) {
 		t.Fatalf("backdate created_at: %v", err)
 	}
 
-	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	w := newTestWorker(s, receiverClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -1716,7 +1701,7 @@ func TestWorker_Digest_RescanWindowSkipsSentVersions(t *testing.T) {
 	s.SeedTestCVE(t, "CVE-2025-RESCAN-SAME", "high", &testutil.SeedCVEOpts{DateModifiedCanonical: &stamp})
 	s.SeedTestCVE(t, "CVE-2025-RESCAN-CHANGED", "high", &testutil.SeedCVEOpts{DateModifiedCanonical: &stamp})
 
-	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	w := newTestWorker(s, receiverClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -1788,7 +1773,7 @@ func TestWorker_Digest_MoreCVEsThanQueryLimit(t *testing.T) {
 	}
 	s.SeedTestCVE(t, "CVE-2025-OVERFLOW-LOW", "low", &testutil.SeedCVEOpts{DateModifiedCanonical: &stamp})
 
-	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	w := newTestWorker(s, receiverClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -1885,7 +1870,7 @@ func TestWorker_Digest_PreviousDeliveryPending(t *testing.T) {
 	stamp := report.CreatedAt.Add(time.Millisecond)
 	s.SeedTestCVE(t, "CVE-2025-PENDING-FIRST", "high", &testutil.SeedCVEOpts{DateModifiedCanonical: &stamp})
 
-	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	w := newTestWorker(s, receiverClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -1970,7 +1955,7 @@ func TestWorker_DigestPipeline_SendOnEmptyFalse_NoCVEs(t *testing.T) {
 	// No CVEs inserted — digest window is empty.
 	originalNextRunAt := report.NextRunAt
 
-	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	w := newTestWorker(s, receiverClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -2007,6 +1992,7 @@ func TestWorker_DigestPipeline_SeverityThresholdFiltering(t *testing.T) {
 	ctx := context.Background()
 	db := s.DB()
 
+	const criticalCVE, lowCVE = "CVE-2025-90002", "CVE-2025-90003"
 	org := s.MustCreateOrg(t, ctx, "DigestSevOrg")
 
 	emailCfg, _ := json.Marshal(map[string]any{
@@ -2034,25 +2020,16 @@ func TestWorker_DigestPipeline_SeverityThresholdFiltering(t *testing.T) {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
 
-	// Insert CVEs: one critical (should match), one low (should NOT match).
-	// Stamped with the database clock, which also set the report's created_at;
-	// the test host's clock can run behind the container's.
-	if _, err := db.ExecContext(ctx, `
-		INSERT INTO cves (cve_id, status, severity, description_primary, material_hash, date_modified_canonical)
-		VALUES ($1, 'published', 'critical', 'Critical sev test', $2, now())
-		ON CONFLICT (cve_id) DO UPDATE SET severity = EXCLUDED.severity, date_modified_canonical = EXCLUDED.date_modified_canonical`,
-		"CVE-2025-SEV-CRIT", uuid.New().String()); err != nil {
-		t.Fatalf("insert critical CVE: %v", err)
-	}
-	if _, err := db.ExecContext(ctx, `
-		INSERT INTO cves (cve_id, status, severity, description_primary, material_hash, date_modified_canonical)
-		VALUES ($1, 'published', 'low', 'Low sev test', $2, now())
-		ON CONFLICT (cve_id) DO UPDATE SET severity = EXCLUDED.severity, date_modified_canonical = EXCLUDED.date_modified_canonical`,
-		"CVE-2025-SEV-LOW", uuid.New().String()); err != nil {
-		t.Fatalf("insert low CVE: %v", err)
-	}
+	// One critical CVE (should match) and one low (should NOT match), both modified after
+	// the report's created_at. Their time is set from the report's, which the database clock
+	// gave: the merge stamps with the test host's clock, which can run behind the container's.
+	s.IngestCVEs(t, ctx, "nvd", []testutil.CVESpec{
+		{ID: criticalCVE, Status: "Analyzed", Severity: "critical", Description: "Critical sev test"},
+		{ID: lowCVE, Status: "Analyzed", Severity: "low", Description: "Low sev test"},
+	})
+	s.SetModifiedCanonical(t, ctx, []string{criticalCVE, lowCVE}, report.CreatedAt.Add(time.Millisecond))
 
-	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	w := newTestWorker(s, receiverClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -2084,12 +2061,12 @@ func TestWorker_DigestPipeline_SeverityThresholdFiltering(t *testing.T) {
 	// At minimum, the critical CVE should be present.
 	found := false
 	for _, snap := range snaps {
-		if id, _ := snap["cve_id"].(string); id == "CVE-2025-SEV-CRIT" {
+		if id, _ := snap["cve_id"].(string); id == criticalCVE {
 			found = true
 		}
 	}
 	if !found {
-		t.Error("payload should contain CVE-2025-SEV-CRIT (critical severity >= high threshold)")
+		t.Errorf("payload should contain %s (critical severity >= high threshold)", criticalCVE)
 	}
 }
 
@@ -2142,10 +2119,11 @@ func TestWorker_Digest_OverlappingRunsSendOneDigest(t *testing.T) {
 		BackoffBaseSeconds:  1,
 		MaxConcurrentPerOrg: 4,
 	}
+	first, second := newTestWorker(s, receiverClient(t), cfg), newTestWorker(s, receiverClient(t), cfg)
 	firstDone := make(chan struct{})
 	go func() {
 		defer close(firstDone)
-		newTestWorker(s, plainHTTPClient(t), cfg).RunDigestOnce(ctx)
+		first.RunDigestOnce(ctx)
 	}()
 	waitForDeliveryInsertWaiters(t, ctx, db, 1, nil)
 
@@ -2154,7 +2132,7 @@ func TestWorker_Digest_OverlappingRunsSendOneDigest(t *testing.T) {
 	secondDone := make(chan struct{})
 	go func() {
 		defer close(secondDone)
-		newTestWorker(s, plainHTTPClient(t), cfg).RunDigestOnce(ctx)
+		second.RunDigestOnce(ctx)
 	}()
 	waitForDeliveryInsertWaiters(t, ctx, db, 2, secondDone)
 
@@ -2211,7 +2189,7 @@ func TestWorker_Digest_RunsEveryDueReportInOneTick(t *testing.T) {
 		reportIDs = append(reportIDs, report.ID)
 	}
 
-	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	w := newTestWorker(s, receiverClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -2274,7 +2252,7 @@ func TestWorker_Digest_SkipsOtherOrgChannel(t *testing.T) {
 		t.Fatalf("bind report to the other org's channel: %v", err)
 	}
 
-	newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	newTestWorker(s, receiverClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,

@@ -17,7 +17,7 @@ This plan is a living document. The agent that works on a PR updates its row in 
 | PR | Content | Depends on | Migration | Status |
 |---|---|---|---|---|
 | 1 | Email `To` header | nothing | none | not started |
-| 2 | Watchlist matching defects | nothing | none | not started |
+| 2 | Watchlist matching defects | nothing | none | built, in review (`claude/watchlist-matching-defects`) |
 | 3 | Teams webhook format | fan-out branch on `dev` | none | not started |
 | 4 | Weekly digests | fan-out branch on `dev` | 000076 | not started |
 | 5 | Watchlist-scoped digests | PRs 2 and 4 on `dev` | none | not started |

@@ -30,8 +30,10 @@ func checkUTF8(data []byte) error {
 }
 
 // parsePurls reads one package URL per line. Blank lines and lines starting
-// with # are skipped; an input with no purl left is refused.
+// with # are skipped, and so is one byte order mark at the start, which some
+// editors and shells write; an input with no purl left is refused.
 func parsePurls(data []byte) ([]gen.CheckItem, error) {
+	data = bytes.TrimPrefix(data, []byte("\ufeff"))
 	var items []gen.CheckItem
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	sc.Buffer(make([]byte, 0, 64<<10), len(data)+1)

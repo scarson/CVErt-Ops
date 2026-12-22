@@ -79,8 +79,8 @@ type watchlistEntry struct {
 type createWatchlistItemBody struct {
 	ItemType      string  `json:"item_type" enum:"package,cpe,cve"`
 	Ecosystem     *string `json:"ecosystem,omitempty"`
-	PackageName   *string `json:"package_name,omitempty"`
-	Namespace     *string `json:"namespace,omitempty"`
+	PackageName   *string `json:"package_name,omitempty" doc:"The package's full name as its ecosystem writes it, any scope or group included, such as @types/node on npm or org.apache.logging.log4j:log4j-core on Maven. The item matches advisories by ecosystem and this whole name."`
+	Namespace     *string `json:"namespace,omitempty" doc:"Stored with the item and not used for matching. Leave it out, and give the scope or group in package_name."`
 	CpeNormalized *string `json:"cpe_normalized,omitempty"`
 	CveID         *string `json:"cve_id,omitempty" doc:"CVE identifier such as CVE-2024-3094. Stored in upper case."`
 }
@@ -90,7 +90,7 @@ type watchlistItemEntry struct {
 	ItemType      string  `json:"item_type" enum:"package,cpe,cve"`
 	Ecosystem     *string `json:"ecosystem,omitzero" nullable:"false"`
 	PackageName   *string `json:"package_name,omitzero" nullable:"false"`
-	Namespace     *string `json:"namespace,omitzero" nullable:"false"`
+	Namespace     *string `json:"namespace,omitzero" nullable:"false" doc:"The namespace stored with a package item. Not used for matching."`
 	CpeNormalized *string `json:"cpe_normalized,omitzero" nullable:"false"`
 	CveID         *string `json:"cve_id,omitzero" nullable:"false"`
 	CreatedAt     string  `json:"created_at" format:"date-time"`

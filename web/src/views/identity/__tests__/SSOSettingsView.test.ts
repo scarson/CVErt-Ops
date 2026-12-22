@@ -284,7 +284,7 @@ describe('SSOSettingsView', () => {
     })
 
     it('shows other refusals above the button, as text', async () => {
-      mockPOST.mockResolvedValue(problem(409, undefined, 'exists <img src=x onerror=alert(1)>'))
+      mockPOST.mockResolvedValue(problem(403, undefined, 'exists <img src=x onerror=alert(1)>'))
       await fillSetUp()
       await saveConnection()
 
@@ -312,7 +312,7 @@ describe('SSOSettingsView', () => {
       expect(mockPOST).toHaveBeenCalledTimes(1)
 
       loseFocus()
-      await answer(problem(409, undefined, 'exists'))
+      await answer(problem(503, undefined, 'Could not reach the server.'))
       expect(document.activeElement).toBe(button)
     })
   })
@@ -558,6 +558,48 @@ describe('SSOSettingsView', () => {
     })
   })
 
+  // Another owner, or a request whose answer was lost, changed what is stored.
+  describe('settings that are not as the page shows them', () => {
+    const OUTDATED = 'This page was out of date. It shows the saved settings now.'
+
+    it('shows the stored connection when one was already set up', async () => {
+      mockGET.mockResolvedValue(notConfigured())
+      await mountPage()
+      await fillSetUp()
+      mockGET.mockResolvedValue(ok(makeSSO({ display_name: 'Set up elsewhere' })))
+      mockPOST.mockResolvedValue(problem(409, undefined, 'SSO connection already exists for this org'))
+      await saveConnection()
+
+      expect(getInput('sso-display-name').value).toBe('Set up elsewhere')
+      expect(getInput('sso-client-secret').value).toBe('')
+      expect(text('page-notice')).toBe(OUTDATED)
+      expect(document.activeElement).toBe(wrapper.get('h1').element)
+    })
+
+    it.each(['connection', 'warned connection', 'domains'])(
+      'shows the set-up form when the connection of changed %s is gone',
+      async (what) => {
+        await mountWith(makeSSO())
+        mockGET.mockResolvedValue(notConfigured())
+        mockPATCH.mockResolvedValue(notConfigured())
+        mockPUT.mockResolvedValue(notConfigured())
+        if (what === 'domains') {
+          await wrapper.get('[data-testid="sso-domains"]').setValue('example.com\nexample.org')
+          await saveDomains()
+        } else {
+          await setInputValue(what === 'connection' ? 'sso-display-name' : 'sso-client-id', 'Changed')
+          await saveConnection()
+          if (what === 'warned connection') await confirm()
+        }
+
+        expect(wrapper.text()).toContain('Single sign-on is not set up')
+        expect(getInput('sso-display-name').value).toBe('')
+        expect(findTestId('confirm-action')).toBeNull()
+        expect(text('page-notice')).toBe(OUTDATED)
+      },
+    )
+  })
+
   describe('email domains', () => {
     const field = () => findTestId('sso-domains') as HTMLTextAreaElement
 
@@ -681,6 +723,22 @@ describe('SSOSettingsView', () => {
       expect(getInput('sso-display-name').value).toBe('')
       expect(text('page-notice')).toBe('The connection was deleted.')
       expect(document.activeElement).toBe(wrapper.get('h1').element)
+    })
+
+    it('says nothing of it on the page of an organization switched to meanwhile', async () => {
+      await mountWith(makeSSO())
+      await openDelete()
+      await setInputValue('confirm-phrase', 'Acme SSO')
+      mockDELETE.mockResolvedValue(ok(undefined))
+      const answer = hold(mockGET)
+      await confirm()
+      mockGET.mockResolvedValue(ok(makeSSO({ id: 'sso-2', org_id: 'org-2', display_name: 'Globex' })))
+      useAuthStore().setActiveOrg('org-2')
+      await flushPromises()
+      await answer(notConfigured())
+
+      expect(getInput('sso-display-name').value).toBe('Globex')
+      expect(text('page-notice')).toBe('')
     })
 
     it('links to the SCIM page when SCIM uses the connection', async () => {

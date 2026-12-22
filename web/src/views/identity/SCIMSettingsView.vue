@@ -2,7 +2,7 @@
 <!-- ABOUTME: The bearer token is held only while its dialog is open, and no later request returns it. -->
 
 <script setup lang="ts">
-import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
+import { computed, ref, useTemplateRef, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import CopyField from '@/components/CopyField.vue'
@@ -14,6 +14,7 @@ import SettingsSection from '@/components/identity/SettingsSection.vue'
 import { Button } from '@/components/ui/button'
 import { useOrgResource } from '@/composables/useOrgResource'
 import { useOrgRole } from '@/composables/useOrgRole'
+import { usePageNotice } from '@/composables/usePageNotice'
 import client from '@/lib/api/client'
 import { problemMessage } from '@/lib/api/problems'
 import { rememberFocus } from '@/lib/focus'
@@ -27,7 +28,7 @@ const isOwner = computed(() => atLeast('owner'))
 const baseUrl = computed(() => scimBaseUrl(window.location.origin, orgId.value))
 
 const heading = useTemplateRef<HTMLHeadingElement>('heading')
-const notice = ref('')
+const { notice, announceAfter } = usePageNotice(heading)
 
 const token = ref<string | null>(null)
 const creating = ref(false)
@@ -43,7 +44,7 @@ const { data, status, message, reload } = useOrgResource(
     fallback: 'Failed to load SCIM settings. Please try again.',
     minRole: 'admin',
     onOrgChange: () => {
-      notice.value = ''
+      creating.value = false
       createError.value = ''
       rotating.value = false
       deleting.value = false
@@ -56,6 +57,9 @@ const { data, status, message, reload } = useOrgResource(
 watch(orgId, () => {
   token.value = null
 })
+
+const onOutdated = () =>
+  announceAfter(reload, 'This page was out of date. It shows the saved settings now.')
 
 async function create() {
   if (creating.value) return
@@ -81,12 +85,19 @@ async function create() {
       token.value = created ?? null
       return
     }
+    if (result.response.status === 409) {
+      void announceAfter(
+        reload,
+        'SCIM provisioning was already set up. If its token was not saved, rotate it.',
+      )
+      return
+    }
     needsSSO.value = result.response.status === 400
     createError.value = problemMessage(result.error, fallback)
   } catch {
     if (createdFor === orgId.value) createError.value = fallback
   } finally {
-    creating.value = false
+    if (createdFor === orgId.value) creating.value = false
     void returnFocus()
   }
 }
@@ -96,6 +107,10 @@ async function rotate(): Promise<string | null> {
   const result = await client.POST('/orgs/{org_id}/sso/scim/rotate-token', {
     params: { path: { org_id: rotatedFor } },
   })
+  if (result.response.status === 404) {
+    if (rotatedFor === orgId.value) void onOutdated()
+    return null
+  }
   if (!result.data) {
     return problemMessage(result.error, 'Could not rotate the token. Please try again.')
   }
@@ -113,13 +128,6 @@ async function deleteConfig(): Promise<string | null> {
   return response.ok
     ? null
     : problemMessage(error, 'Could not delete the configuration. Please try again.')
-}
-
-async function onDeleted() {
-  await reload()
-  notice.value = 'The SCIM configuration was deleted.'
-  await nextTick()
-  heading.value?.focus()
 }
 </script>
 
@@ -160,7 +168,13 @@ async function onDeleted() {
             no link for single sign-on, so its holder cannot sign in yet.
           </p>
           <div class="border-t pt-6">
-            <SCIMConfigForm v-if="isOwner" :org-id="orgId" :config="data" @saved="data = $event" />
+            <SCIMConfigForm
+              v-if="isOwner"
+              :org-id="orgId"
+              :config="data"
+              @saved="data = $event"
+              @outdated="onOutdated"
+            />
             <dl v-else class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
               <dt class="text-muted-foreground">Enabled</dt>
               <dd data-testid="scim-enabled-value">{{ data.enabled ? 'Yes' : 'No' }}</dd>
@@ -223,7 +237,7 @@ async function onDeleted() {
       pending-label="Deleting..."
       :phrase="auth.activeOrg?.name"
       :action="deleteConfig"
-      @done="onDeleted"
+      @done="announceAfter(reload, 'The SCIM configuration was deleted.')"
     />
     <!-- Opens once the confirmation is closed, so that the two dialogs do not overlap. -->
     <OneTimeSecretDialog

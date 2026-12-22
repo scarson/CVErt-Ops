@@ -2,7 +2,7 @@
 <!-- ABOUTME: Sets up, edits and deletes the connection, its email domains and the members' addresses. -->
 
 <script setup lang="ts">
-import { computed, nextTick, ref, useTemplateRef } from 'vue'
+import { computed, ref, useTemplateRef } from 'vue'
 import { RouterLink } from 'vue-router'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import PageState from '@/components/PageState.vue'
@@ -12,6 +12,7 @@ import SSODomains from '@/components/identity/SSODomains.vue'
 import SSOLinks from '@/components/identity/SSOLinks.vue'
 import { Button } from '@/components/ui/button'
 import { useOrgResource } from '@/composables/useOrgResource'
+import { usePageNotice } from '@/composables/usePageNotice'
 import client from '@/lib/api/client'
 import { problemMessage } from '@/lib/api/problems'
 import type { components } from '@/lib/api/schema'
@@ -23,7 +24,7 @@ const auth = useAuthStore()
 const orgId = computed(() => auth.activeOrgId ?? '')
 
 const heading = useTemplateRef<HTMLHeadingElement>('heading')
-const notice = ref('')
+const { notice, announce, announceAfter } = usePageNotice(heading)
 const deleting = ref(false)
 const usedBySCIM = ref(false)
 
@@ -33,19 +34,14 @@ const { data, status, message, reload } = useOrgResource(
     fallback: 'Failed to load single sign-on settings. Please try again.',
     minRole: 'owner',
     onOrgChange: () => {
-      notice.value = ''
       deleting.value = false
       void reload()
     },
   },
 )
 
-// The control that was used is gone with the part of the page it was in.
-async function announce(text: string) {
-  notice.value = text
-  await nextTick()
-  heading.value?.focus()
-}
+const onOutdated = () =>
+  announceAfter(reload, 'This page was out of date. It shows the saved settings now.')
 
 function onCreated(connection: Connection) {
   data.value = connection
@@ -65,11 +61,6 @@ async function deleteConnection(): Promise<string | null> {
   if (response.ok || response.status === 404) return null
   usedBySCIM.value = response.status === 409
   return problemMessage(error, 'Could not delete the connection. Please try again.')
-}
-
-async function onDeleted() {
-  await reload()
-  await announce('The connection was deleted.')
 }
 </script>
 
@@ -93,8 +84,13 @@ async function onDeleted() {
         <p class="text-sm">Single sign-on is not set up for this organization.</p>
       </template>
       <div v-if="data" class="space-y-6">
-        <SSOConnectionForm :org-id="orgId" :connection="data" @saved="data = $event" />
-        <SSODomains :org-id="orgId" :domains="data.domains" @saved="onDomainsSaved" />
+        <SSOConnectionForm :org-id="orgId" :connection="data" @saved="data = $event" @outdated="onOutdated" />
+        <SSODomains
+          :org-id="orgId"
+          :domains="data.domains"
+          @saved="onDomainsSaved"
+          @outdated="onOutdated"
+        />
         <SSOLinks :org-id="orgId" :connection="data" />
         <SettingsSection
           title="Delete the connection"
@@ -113,7 +109,7 @@ async function onDeleted() {
           pending-label="Deleting..."
           :phrase="data.display_name"
           :action="deleteConnection"
-          @done="onDeleted"
+          @done="announceAfter(reload, 'The connection was deleted.')"
         >
           <template #error="{ message: refusal }">
             {{ refusal }}
@@ -126,6 +122,12 @@ async function onDeleted() {
     </PageState>
 
     <!-- Beside the page state, whose live region would announce typing in the form. -->
-    <SSOConnectionForm v-if="status === 'notFound'" :org-id="orgId" :connection="null" @saved="onCreated" />
+    <SSOConnectionForm
+      v-if="status === 'notFound'"
+      :org-id="orgId"
+      :connection="null"
+      @saved="onCreated"
+      @outdated="onOutdated"
+    />
   </div>
 </template>

@@ -14,12 +14,17 @@ type Config = components['schemas']['ScimConfigResponse']
 
 const props = defineProps<{ orgId: string; config: Config }>()
 
-const emit = defineEmits<{ saved: [config: Config] }>()
+const emit = defineEmits<{
+  saved: [config: Config]
+  /** The configuration is gone. */
+  outdated: []
+}>()
 
 const { saving, summary, outcome, show, save } = useFormSave({
   form: useTemplateRef<HTMLFormElement>('form'),
   locations: {},
   fallback: 'Could not save the configuration. Please try again.',
+  outdated: () => emit('outdated'),
 })
 
 const draft = reactive({ enabled: props.config.enabled, default_role: props.config.default_role })

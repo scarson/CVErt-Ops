@@ -250,6 +250,20 @@ describe('SCIMSettingsView', () => {
       expect(wrapper.text()).toContain('SCIM provisioning is not set up')
     })
 
+    it('can be set up while the answer for another organization is still open', async () => {
+      await mountPage()
+      mockPOST.mockReturnValueOnce(new Promise(() => {}))
+      await click('scim-create')
+      useAuthStore().setActiveOrg('org-2')
+      await flushPromises()
+
+      expect(getInput('scim-create').disabled).toBe(false)
+      mockPOST.mockResolvedValue(ok(makeSCIMConfig({ org_id: 'org-2', token: TOKEN })))
+      await click('scim-create')
+      expect(mockPOST.mock.lastCall![1]).toEqual({ params: { path: { org_id: 'org-2' } } })
+      expect(getInput('one-time-secret').value).toBe(TOKEN)
+    })
+
     it('links to the SSO page when there is no connection yet', async () => {
       await mountPage()
       mockPOST.mockResolvedValue(
@@ -263,7 +277,7 @@ describe('SCIMSettingsView', () => {
     })
 
     it.each([
-      [() => Promise.resolve(problem(409, undefined, 'already exists')), 'already exists'],
+      [() => Promise.resolve(problem(403, undefined, 'insufficient role')), 'insufficient role'],
       [() => Promise.reject(new Error('boom')), 'Could not set up SCIM provisioning. Please try again.'],
     ])('shows another failure without that link', async (answer, message) => {
       await mountPage()
@@ -273,6 +287,42 @@ describe('SCIMSettingsView', () => {
       expect(text('scim-create-error')).toBe(message)
       expect(findTestId('scim-create-error')!.querySelector('a')).toBeNull()
       expect(getInput('scim-create').disabled).toBe(false)
+    })
+  })
+
+  // Another owner, or a request whose answer was lost, changed what is stored.
+  describe('settings that are not as the page shows them', () => {
+    it('shows a configuration that was already set up, and how to get a token for it', async () => {
+      answers[PATH] = notConfigured()
+      await mountPage()
+      answers[PATH] = ok(makeSCIMConfig())
+      mockPOST.mockResolvedValue(problem(409, undefined, 'SCIM configuration already exists'))
+      await click('scim-create')
+
+      expect(findTestId('scim-form')).not.toBeNull()
+      expect(text('page-notice')).toBe(
+        'SCIM provisioning was already set up. If its token was not saved, rotate it.',
+      )
+      expect(document.activeElement).toBe(wrapper.get('h1').element)
+    })
+
+    it.each(['save', 'rotation'])('shows that a configuration is gone after a %s', async (what) => {
+      await mountPage()
+      answers[PATH] = notConfigured()
+      mockPATCH.mockResolvedValue(notConfigured())
+      mockPOST.mockResolvedValue(notConfigured())
+      if (what === 'save') {
+        await select('scim-default-role', 'member')
+        await wrapper.get('[data-testid="scim-form"]').trigger('submit')
+      } else {
+        await click('scim-rotate')
+        await clickTestId('confirm-action')
+      }
+      await flushPromises()
+
+      expect(findTestId('scim-create')).not.toBeNull()
+      expect(findTestId('confirm-action')).toBeNull()
+      expect(text('page-notice')).toBe('This page was out of date. It shows the saved settings now.')
     })
   })
 

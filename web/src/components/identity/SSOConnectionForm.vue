@@ -24,7 +24,11 @@ const props = defineProps<{
   connection: Connection | null
 }>()
 
-const emit = defineEmits<{ saved: [connection: Connection] }>()
+const emit = defineEmits<{
+  saved: [connection: Connection]
+  /** The connection is gone, or the organization has one already. */
+  outdated: []
+}>()
 
 const DEFAULT_SCOPES = ['openid', 'profile', 'email']
 
@@ -41,6 +45,7 @@ const { saving, errors, summary, outcome, show, save, focusError, refusal } = us
     'body.scopes': 'scopes',
   },
   fallback: 'Could not save the connection. Please try again.',
+  outdated: () => emit('outdated'),
 })
 
 function draftOf(connection: Connection | null) {

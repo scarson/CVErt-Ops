@@ -13,7 +13,11 @@ import client from '@/lib/api/client'
 
 const props = defineProps<{ orgId: string; domains: string[] }>()
 
-const emit = defineEmits<{ saved: [domains: string[]] }>()
+const emit = defineEmits<{
+  saved: [domains: string[]]
+  /** The connection is gone. */
+  outdated: []
+}>()
 
 const form = useTemplateRef<HTMLFormElement>('form')
 const { saving, errors, summary, outcome, show, save, focusError, refusal } = useFormSave<'domains'>({
@@ -21,6 +25,7 @@ const { saving, errors, summary, outcome, show, save, focusError, refusal } = us
   locations: { 'body.domains': 'domains' },
   fallback: 'Could not save the domains. Please try again.',
   conflict: 'domains',
+  outdated: () => emit('outdated'),
 })
 
 const text = ref(props.domains.join('\n'))

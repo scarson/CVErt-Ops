@@ -520,12 +520,17 @@ func (srv *Server) clearSecondarySecretHandler(w http.ResponseWriter, r *http.Re
 type testChannelResult struct {
 	Success bool   `json:"success"`
 	Error   string `json:"error,omitempty"`
+	Note    string `json:"note,omitempty" doc:"What a successful test does not prove. Set for a webhook channel with format teams: Microsoft accepts a request before the workflow posts the message, so check that the message appeared."`
 }
+
+// teamsTestNote is the note of a successful test of a Teams channel: the workflow
+// answers before it posts the card, so a 2xx is not proof that the message appeared.
+const teamsTestNote = "Microsoft accepted the test message. Check that it appeared in Teams: a workflow that fails after accepting a request is not reported to CVErt Ops."
 
 // testChannelHandler handles POST /api/v1/orgs/{org_id}/channels/{id}/test.
 // Sends a test notification through the channel and reports the outcome in a
-// testChannelResult body: 200 with success true when the send succeeded, 502 with
-// success false and the error when it failed. A webhook channel whose signing
+// testChannelResult body: 200 with success true, and for a Teams channel a note, when
+// the send succeeded, 502 with success false and the error when it failed. A webhook channel whose signing
 // secret is missing or cannot be decrypted is not tested: the answer is a 409
 // problem whose detail is the reason, and nothing is sent.
 func (srv *Server) testChannelHandler(w http.ResponseWriter, r *http.Request) {
@@ -552,10 +557,13 @@ func (srv *Server) testChannelHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var testErr error
+	var (
+		note    string
+		testErr error
+	)
 	switch ch.Type {
 	case "webhook":
-		testErr = srv.testWebhookChannel(r.Context(), orgID, id)
+		note, testErr = srv.testWebhookChannel(r.Context(), orgID, id)
 	case "email":
 		testErr = srv.testEmailChannel(r.Context(), ch.Config)
 	default:
@@ -571,7 +579,7 @@ func (srv *Server) testChannelHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp := testChannelResult{Success: testErr == nil}
+	resp := testChannelResult{Success: testErr == nil, Note: note}
 	status := http.StatusOK
 	if testErr != nil {
 		resp.Error = testErr.Error()
@@ -580,18 +588,20 @@ func (srv *Server) testChannelHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, resp)
 }
 
-func (srv *Server) testWebhookChannel(ctx context.Context, orgID, channelID uuid.UUID) error {
+// testWebhookChannel sends a test message through a webhook channel. note is what the
+// caller should know about a send that succeeded, empty when there is nothing to add.
+func (srv *Server) testWebhookChannel(ctx context.Context, orgID, channelID uuid.UUID) (note string, err error) {
 	delivery, err := srv.store.GetNotificationChannelWithSecrets(ctx, orgID, channelID)
 	if err != nil {
-		return fmt.Errorf("load channel: %w", err)
+		return "", fmt.Errorf("load channel: %w", err)
 	}
 	if delivery == nil {
-		return errors.New("channel not found")
+		return "", errors.New("channel not found")
 	}
 
 	client, err := notify.BuildSafeClient(srv.privateDests)
 	if err != nil {
-		return fmt.Errorf("build webhook client: %w", err)
+		return "", fmt.Errorf("build webhook client: %w", err)
 	}
 
 	// The error names the offending key, JSON pointer or header name but no
@@ -602,15 +612,20 @@ func (srv *Server) testWebhookChannel(ctx context.Context, orgID, channelID uuid
 	// which testChannelHandler answers with a 409.
 	cfg, err := notify.ChannelWebhookConfig(delivery, srv.signingSecretKeys, slog.Default())
 	if err != nil {
-		return err
+		return "", err
 	}
 
-	// A Slack channel gets a Slack message, so the user sees how it renders. The
-	// test is one message, so it is not paced like deliveries to the same URL.
+	// A Slack or Teams channel gets a message in its format, so the user sees how it
+	// renders. The test is one message, so it is not paced like deliveries to the same
+	// URL.
 	var payload []byte
-	if cfg.Format == notify.WebhookFormatSlack {
+	switch cfg.Format {
+	case notify.WebhookFormatSlack:
 		payload = notify.SlackTestMessage()
-	} else {
+	case notify.WebhookFormatTeams:
+		payload = notify.TeamsTestMessage()
+		note = teamsTestNote
+	default:
 		payload, _ = json.Marshal(map[string]any{
 			"test":      true,
 			"message":   "Test notification from CVErt Ops",
@@ -623,9 +638,9 @@ func (srv *Server) testWebhookChannel(ctx context.Context, orgID, channelID uuid
 	// names, so the caller gets only what org members may read.
 	if err := notify.Send(ctx, client, cfg, payload); err != nil {
 		slog.WarnContext(ctx, "channel test webhook failed", "channel_id", channelID, "error", err)
-		return notify.ErrorForOrg(err)
+		return "", notify.ErrorForOrg(err)
 	}
-	return nil
+	return note, nil
 }
 
 func (srv *Server) testEmailChannel(ctx context.Context, config json.RawMessage) error {

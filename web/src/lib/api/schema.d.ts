@@ -4427,6 +4427,8 @@ export interface components {
              */
             readonly $schema?: string;
             error?: string;
+            /** @description What a successful test does not prove. Set for a webhook channel with format teams: Microsoft accepts a request before the workflow posts the message, so check that the message appeared. */
+            note?: string;
             success: boolean;
         };
         TierResponse: {

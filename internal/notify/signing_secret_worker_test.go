@@ -23,6 +23,7 @@ import (
 var signedFormats = map[string]func(url string) string{
 	notify.WebhookFormatJSON:  func(url string) string { return `{"url":"` + url + `","format":"json"}` },
 	notify.WebhookFormatSlack: func(url string) string { return `{"url":"` + url + `","format":"slack"}` },
+	notify.WebhookFormatTeams: func(url string) string { return `{"url":"` + url + `","format":"teams"}` },
 }
 
 // storeChannelWithSecret stores a webhook channel whose signing secret is
@@ -73,12 +74,13 @@ func assertSignedWith(t *testing.T, recv *webhookReceiver, secret string) {
 }
 
 // newKeyedWorker returns a worker that decrypts signing secrets with keys and paces
-// Slack messages as newSlackTestWorker does.
+// Slack and Teams messages as newSlackTestWorker does.
 func newKeyedWorker(s *testutil.TestDB, keys notify.EncryptionKeys) *notify.Worker {
 	w := notify.NewWorker(s.Store, plainHTTPClient(), notify.WorkerConfig{
 		ClaimBatchSize: 10, MaxAttempts: 3, BackoffBaseSeconds: 1, MaxConcurrentPerOrg: 4,
 	}, notify.SmtpConfig{}, "", keys)
 	notify.UseSlackPacer(w, time.Second, notify.NewSteppingClock(pacerStart, 0))
+	notify.UseTeamsPacer(w, notify.NewSteppingClock(pacerStart, 0))
 	return w
 }
 

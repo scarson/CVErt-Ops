@@ -16,6 +16,9 @@ import (
 // digestEmptyText is what a digest message says when no CVE matched the report.
 const digestEmptyText = "No CVEs matched."
 
+// testNotificationText is the text of the message the channel test endpoint sends.
+const testNotificationText = "Test notification from CVErt Ops"
+
 // ellipsis ends text that was cut to fit a limit.
 const ellipsis = "…"
 

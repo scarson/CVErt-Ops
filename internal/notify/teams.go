@@ -245,3 +245,14 @@ func teamsRuneLen(r rune) int {
 	}
 	return utf16RuneLen(r)
 }
+
+// TeamsTestMessage returns the body of the Teams message the channel test endpoint
+// sends: a card with one text and no feed text.
+func TeamsTestMessage() []byte {
+	body, err := encodeTeamsCard([]teamsElement{teamsText(teamsTextRun{Text: testNotificationText})})
+	if err != nil {
+		// A message of fixed strings always encodes.
+		panic(err)
+	}
+	return body
+}

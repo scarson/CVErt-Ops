@@ -408,6 +408,12 @@ func TestTeamsMessages_DigestTotals(t *testing.T) {
 	}
 }
 
+func TestTeamsTestMessage(t *testing.T) {
+	assert.JSONEq(t, teamsTestCard(
+		`{"type":"RichTextBlock","inlines":[{"type":"TextRun","text":"Test notification from CVErt Ops"}]}`),
+		string(TeamsTestMessage()))
+}
+
 func TestTeamsMessages_Errors(t *testing.T) {
 	for _, tc := range []struct{ name, kind, payload, wantErr string }{
 		{"unknown kind", "sms", `[]`, `teams: unsupported delivery kind "sms"`},

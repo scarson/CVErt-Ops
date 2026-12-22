@@ -29,9 +29,6 @@ const (
 	slackReasonMaxRunes      = 100
 )
 
-// slackTestNotification is the text of the message the channel test endpoint sends.
-const slackTestNotification = "Test notification from CVErt Ops"
-
 // slackLinkTargetEncoder percent-encodes the characters of a base URL that would end a
 // Slack link target early: '|' starts the link text and a space ends the URL.
 var slackLinkTargetEncoder = strings.NewReplacer("|", "%7C", " ", "%20")
@@ -270,8 +267,8 @@ func slackEscapedRuneLen(r rune) int {
 // sends: a fallback text and one section block, with no feed text.
 func SlackTestMessage() []byte {
 	body, err := encodeMessage(slackMessage{
-		Text:   slackTestNotification,
-		Blocks: []slackBlock{{Type: "section", Text: slackMrkdwn(slackTestNotification)}},
+		Text:   testNotificationText,
+		Blocks: []slackBlock{{Type: "section", Text: slackMrkdwn(testNotificationText)}},
 	})
 	if err != nil {
 		// A message of fixed strings always encodes.

@@ -181,7 +181,8 @@ func queueSlackAlert(t *testing.T, s *testutil.TestDB, ctx context.Context, name
 }
 
 // newSlackTestWorker returns a worker that paces Slack messages one second apart on a
-// clock that moves only when a message waits for its slot, so no test waits.
+// clock that moves only when a message waits for its slot, so no test waits. Teams
+// messages are paced on a clock of their own.
 func newSlackTestWorker(s *testutil.TestDB, maxAttempts int) *notify.Worker {
 	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
 		ClaimBatchSize:      10,
@@ -190,6 +191,7 @@ func newSlackTestWorker(s *testutil.TestDB, maxAttempts int) *notify.Worker {
 		MaxConcurrentPerOrg: 4,
 	})
 	notify.UseSlackPacer(w, time.Second, notify.NewSteppingClock(pacerStart, 0))
+	notify.UseTeamsPacer(w, notify.NewSteppingClock(pacerStart, 0))
 	return w
 }
 

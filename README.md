@@ -70,7 +70,7 @@ Delivery is transactionally safe — the worker claims a job, commits the transa
 
 ### Scheduled Reports
 
-Configure daily or weekly digest reports scoped to an org. Each digest lists the new and changed CVEs since the report's last run that match its severity threshold, and goes to the bound notification channels. Timezone-aware scheduling ensures reports arrive when expected.
+Configure daily or weekly digest reports scoped to an org. Each digest lists the new and changed CVEs since the report's last run that match its severity threshold and, if it names any, at least one of its watchlists, and goes to the bound notification channels. Timezone-aware scheduling ensures reports arrive when expected.
 
 ### AI-Powered Features
 

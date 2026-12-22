@@ -1098,7 +1098,7 @@ Alert rules and watchlists are **independent but composable.** An alert rule opt
 
 - `alert_rules.watchlist_ids` (nullable array of UUIDs): if present, the rule evaluates **only** against CVEs that match at least one of the referenced watchlists. If null/empty, the rule evaluates against the entire CVE corpus.
 - This binding is a filter, not a join condition in the DSL. Conceptually: `matched_cves = (watchlist_matches ∩ dsl_filter_results)` when watchlists are bound, or `matched_cves = dsl_filter_results` when unbound.
-- Scheduled digests (section 12) store `watchlist_ids` too, but the digest query does not apply them yet (§12).
+- Scheduled digests (section 12) take `watchlist_ids` too: a digest lists the CVEs that match at least one live item of these lists, by the same comparisons as a rule's lists. A report without lists covers every CVE.
 - Deleting a watchlist deletes its items in the same transaction, so a rule still bound to it matches nothing through it. The rule keeps its status. Open events that the list's CVE items caused resolve on the next batch or EPSS run, as when the items are removed (§9.2), and the rule's channels get the resolution notices; an event a package or CPE item caused resolves when its CVE is next evaluated.
 
 This design means:
@@ -1494,7 +1494,7 @@ A resolution entry adds the reason the CVE stopped matching (§10.3).
 **Bodies by kind:**
 - Alert: a JSON array of CVE entries (one debounced batch per rule and channel).
 - Resolution: `{"event_type": "resolution", "cves": [...]}`.
-- Digest: `{"total_count": N, "cves": [...]}` (§12.1).
+- Digest: `{"frequency": "daily", "scope": "all", "total_count": N, "cves": [...]}` (§12.1).
 
 **Channel rendering:**
 
@@ -1519,12 +1519,12 @@ The planned payload also carried `affected_packages`, `rule_name`, `rule_id`, `w
 As built:
 - Daily or weekly digest of new and materially modified CVEs since the previous run, sent to the report's bound channels (email or webhook).
 - Filter by severity threshold.
+- Watchlist scope: with `watchlist_ids`, only CVEs that match a live item of one of these lists (§12.1).
 - Delivery time of day with timezone support, and one weekday for a weekly report.
-- Digests run on the notification delivery worker's 60-second tick, not as `job_queue` jobs.
+- Digests run on the notification delivery worker's 60-second tick, not as `job_queue` jobs. The run has a goroutine of its own, at most one per worker process, so that a long one does not stop deliveries. A shutdown cancels it, and its report stays due.
 
 Not built:
 - Other recurrences (several weekdays, monthly, cron).
-- Watchlist scope: `scheduled_reports.watchlist_ids` is stored and returned by the API, but the digest query ignores it.
 - AI executive summary: the `ai_summary` field exists, but nothing generates a summary.
 
 ### 12.1 Digest Scheduling Architecture
@@ -1537,7 +1537,7 @@ Not built:
 - `next_run_at TIMESTAMPTZ NOT NULL` — the precomputed absolute UTC timestamp of the next scheduled run. This is what the scheduler polls.
 
 **Next-run-at calculation (required):** One function, `DigestSchedule.NextAfter` (`internal/notify/digest_schedule.go`), computes `next_run_at` from the stored schedule: the first occurrence of `scheduled_time` in the report's timezone, on `weekday` when weekly, that is strictly after a given instant.
-- When a report is created or unpaused, or a PATCH sends `scheduled_time`, `timezone`, `frequency` or `weekday`, the instant is now. If it is `08:50` local and a daily report's `scheduled_time` is `09:00`, the next run is 10 minutes away. At `09:30` it is tomorrow at `09:00`. Any other PATCH leaves `next_run_at` alone.
+- When a report is created or unpaused, or a PATCH changes the value of `scheduled_time`, `timezone`, `frequency` or `weekday`, the instant is now. If it is `08:50` local and a daily report's `scheduled_time` is `09:00`, the next run is 10 minutes away. At `09:30` it is tomorrow at `09:00`. Any other PATCH leaves `next_run_at` alone, also one that sends these fields with the values they have (`09:00` is `09:00:00`): the run can be due, and recalculating would skip it.
 - A PATCH reads and writes the report in one transaction that holds its row lock (`UpdateScheduledReport` with an edit callback), and changes only the fields it sends. A digest run holds the same lock, so neither undoes the other, and two PATCHes at the same time keep each other's fields. "Now" is read after the lock is taken.
 - After a digest run, the instant is the later of now and the report's `next_run_at`. Reports are claimed by the database's clock, and a worker whose clock is slightly behind it would otherwise compute the slot it has just run.
 
@@ -1547,11 +1547,20 @@ Not built:
 
 **Missed-run catch-up (required):** If a worker is down for 48+ hours (crash, deployment), the digest scheduler resumes after recovery. Executing every missed digest in sequence (potentially weeks of dailies) overwhelms channels and spams users. The policy: execute **at most 1 run per due report** on recovery, regardless of how many were missed. That run covers the period from the last successful run to now, and `next_run_at` then skips forward to the next future scheduled time, for a weekly report up to a week away. Do NOT deliver one digest per missed interval. The design also called for a 2-hour grace window and a log line counting skipped runs; neither is built.
 
-**Digest content ordering and truncation (required):** The digest covers all CVEs with `date_modified_canonical > last_digest_run_at` that match the report's severity filter. This set may be very large after a mass NVD enrichment batch (hundreds to thousands of CVEs), so the digest payload is a JSON object, `{"frequency": "daily", "total_count": N, "cves": [...]}`: `frequency` is the report's (`daily` or `weekly`), `cves` holds at most 500 of them, highest severity first, and `total_count` is the number that matched. Renderers and webhook consumers take N from `total_count`, never from the length of `cves` (see implementation-pitfalls.md NOTIFY-23). The email renderer must: (1) sort CVEs by `severity` descending (critical → high → medium → low → none), then by `cvss_v3_score` descending as tiebreaker; (2) cap at **25 CVEs** per digest email; (3) include a footer line: "25 of N CVEs shown — view all at [link]". This prevents multi-MB digest emails that are rejected by SMTP relays or marked as spam. The Slack renderer lists every CVE in `cves`, 20 per message (§11.3 chunking), takes the count in its header from `total_count`, and ends the last message with a line counting the matching CVEs not listed, linked to CVErt Ops when `EXTERNAL_URL` is set. The Teams renderer lists the first 25 CVEs, 10 per message, with the same count and closing line, without the link.
+**Digest content ordering and truncation (required):** The digest covers all CVEs with `date_modified_canonical > last_digest_run_at` that match the report's severity filter and, if it has any, its watchlists. This set may be very large after a mass NVD enrichment batch (hundreds to thousands of CVEs), so the digest payload is a JSON object, `{"frequency": "daily", "scope": "all", "total_count": N, "cves": [...]}`: `frequency` is the report's (`daily` or `weekly`), `scope` says what the digest covers (below), `cves` holds at most 500 of them, highest severity first, and `total_count` is the number that matched. Renderers and webhook consumers take N from `total_count`, never from the length of `cves` (see implementation-pitfalls.md NOTIFY-23). The email renderer must: (1) sort CVEs by `severity` descending (critical → high → medium → low → none), then by `cvss_v3_score` descending as tiebreaker; (2) cap at **25 CVEs** per digest email; (3) include a footer line: "25 of N CVEs shown — view all at [link]". This prevents multi-MB digest emails that are rejected by SMTP relays or marked as spam. The Slack renderer lists every CVE in `cves`, 20 per message (§11.3 chunking), takes the count in its header from `total_count`, and ends the last message with a line counting the matching CVEs not listed, linked to CVErt Ops when `EXTERNAL_URL` is set. The Teams renderer lists the first 25 CVEs, 10 per message, with the same count and closing line, without the link.
+
+**Digest watchlist scope (required):** `scope` in the payload is one of three values.
+- `all`: the report has no watchlists. The digest covers every CVE.
+- `watchlists`: the digest covers the CVEs that match at least one live item of the report's lists.
+- `watchlists_empty`: the report has lists, but none holds a live item, because they are empty or deleted. No CVE can match. The digest MUST NOT fall back to every CVE. It says "This report's watchlists have no items, so no CVE can match.", and with `send_on_empty = false`, where nothing is sent, the worker logs a warning.
+
+Create and PATCH refuse a `watchlist_ids` entry that is not a live list of the org (422 at `body.watchlist_ids`), and `[]` clears the scope. A PATCH without the field does not check the stored lists, so a report whose list was deleted can still be edited. The digest runs with RLS bypassed, so every read of `watchlist_items` in its statements names the report's org. A digest lists CVEs that changed: adding an item to a list does not make it list CVEs that did not change since the last run.
+
+The CVE query (`internal/store/digest_query.go`) collects the changed CVEs once and builds the set of those that match (`dsl.WatchlistCVESetSQL`). A report's period can cover the whole corpus, so the statement runs with `DB_LONG_STATEMENT_TIMEOUT_MS`. When it times out the run is rolled back, an error is logged, and the report stays due.
 
 **Digest re-scan window (required):** `date_modified_canonical` is stamped by the merge worker's clock before its transaction commits, so a CVE can become visible after a digest's query while carrying a timestamp earlier than the `last_run_at` that digest records. Each digest therefore records as `last_run_at` the time taken before its query, and selects from 2 minutes before the stored `last_run_at`. Digests are not deduplicated by `alert_events`, so `scheduled_reports.rescan_sent_cves` holds the CVE versions, as `(cve_id, date_modified_canonical)` pairs, that a digest sent with timestamps inside the next run's re-scan window. The query leaves those versions out. A CVE modified again inside the window appears again. See implementation-pitfalls.md NOTIFY-21.
 
-**Digest heartbeat — send even on 0 matches (required):** If the CVE corpus has no changes matching the report's filters since its last run, the report job MUST still deliver a digest that says "No new or changed CVEs matched this report since its last run." The text names no period, because a run after an outage covers more than one. Heartbeat delivery prevents users from assuming the system is silent because it is broken. The heartbeat also serves as a liveness indicator for the channel (a misconfigured webhook or SMTP relay is surfaced immediately rather than days later when a real alert fires). The heartbeat comes once per run, so weekly for a weekly report. Heartbeat can be disabled per-report via `send_on_empty = false` (default true).
+**Digest heartbeat — send even on 0 matches (required):** If the CVE corpus has no changes matching the report's filters since its last run, the report job MUST still deliver a digest that says "No new or changed CVEs matched this report since its last run." (or, when its watchlists have no items, the text above). The text names no period, because a run after an outage covers more than one. Heartbeat delivery prevents users from assuming the system is silent because it is broken. The heartbeat also serves as a liveness indicator for the channel (a misconfigured webhook or SMTP relay is surfaced immediately rather than days later when a real alert fires). The heartbeat comes once per run, so weekly for a weekly report. Heartbeat can be disabled per-report via `send_on_empty = false` (default true).
 
 ---
 
@@ -1934,8 +1943,9 @@ All numbered phases are complete. The record of each is in `dev/implementation-l
 - **In progress:** API client CLI and MCP server (requirements in §16.2). Decisions and delivery slices: `dev/plans/2026-12-14-agent-access-decisions-and-delivery-plan.md` (REST contract fixes first, then a generated client, read-only MCP over HTTP, then the CLI); detail: `dev/plans/2026-11-13-api-client-cli-and-mcp-server-design.md`.
 - **Designed, waiting for a decision:** Reading Red Hat's unfixed package states in the version check, so RHEL 8–10 main streams can answer `affected` or `not_affected` for CVEs Red Hat has not fixed (proposed, not built: `dev/plans/2026-11-13-redhat-unfixed-package-states-proposal.md` section 3). Deferred product-rule items (`dev/deferred-features.md` §12).
 - **Required before a multi-tenant hosted deployment:** encrypt the alert-event feed cursor or move to per-org positions (Appendix B, alert events); shared rate-limit state before more than one API instance (Decision D6, §16.1).
-- **Gaps between the design and the code, found in the 2026-11-14 review of this document** (marked **Open** where they are described): digest watchlist scope ignored (§12; design `dev/plans/2026-12-22-teams-channels-and-digests-design.md`); no write deadline on the metrics listener (§18.3).
+- **Gaps between the design and the code, found in the 2026-11-14 review of this document** (marked **Open** where they are described): no write deadline on the metrics listener (§18.3).
 - **Built, not yet checked against the real service:** Teams messages not yet checked in a real tenant (§11.1; the checks are listed in `dev/plans/2026-12-22-teams-channels-and-digests-plan.md`, Task 3.5).
+- **Built, measured only on synthetic data:** the CVE query of digests limited to watchlists (§12.1; what to measure on a kept full ingest is in the same plan, Task 5.5).
 - **Planned and not built:** AI digest summaries; CWE dictionary ingestion (§8.2); `import-bulk` (§17.1); CVE annotations and assignment, watchlist templates (§19.5); org deletion and ownership transfer; a session list and per-device sign-out; ecosystem-aware CVSS precedence (§5.1); CVSS and EPSS search filters (§8.1); SAML and WebAuthn; custom notification templates; tracing; exports and billing; SPA pages for alert rules, channels, reports, saved searches and SSO/SCIM settings (§20; design `dev/plans/2026-12-22-spa-admin-pages-design.md`).
 
 ### 18.1 Worker Architecture (Decision)

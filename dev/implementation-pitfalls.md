@@ -1024,7 +1024,7 @@ On the candidate paths the `OR`-ed range and name terms cost planning time inste
 
 Rewriting the condition as an equality, the usual cure, is not enough: with one row expected, the planner still chose a nested loop, and `cac.cve_id = ... JOIN watchlist_items ON prefix = left(cac.cpe_normalized, len)` over 5,000 CVEs also ran past 100 s.
 
-**Status: FIXED for CPE items — `watchlistsCPEMatchSQL` (`internal/alert/dsl/compiler.go`). The package branch of `watchlistExpr` still has the first form and its cost.**
+**Status: FIXED for CPE items — `watchlistsCPEMatchSQL` (`internal/alert/dsl/compiler.go`). The package branch of `watchlistExpr` still has the first form and its cost.** `watchlistsPackageMatchSQL` is the same form for package items; `WatchlistCVESetSQL`, which digests use, is built from both.
 
 **Why It Matters:** Batch and activation give a rule statement up to 5,000 candidates and a dry run gives it none, so a rule with a list of a few hundred items hits its statement timeout. Realtime evaluation, with one candidate, shows nothing.
 

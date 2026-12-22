@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -167,6 +168,59 @@ func TestFeedHandler_RedHatRefreshesChangedAndLateAddedCVEs(t *testing.T) {
 	}
 	if cve, err := db.GetCVE(context.Background(), "CVE-2026-10002"); err != nil || cve != nil {
 		t.Errorf("CVE the API answers 404 for: %v, %v, want none stored", cve, err)
+	}
+}
+
+// storedRedHatCVE is what the store holds of a CVE that a merge of the same data
+// must leave alone. rawPayloads counts the merges.
+type storedRedHatCVE struct {
+	cve         generated.CVE
+	sources     []generated.CveSource
+	enrichment  generated.CveVendorEnrichment
+	rawPayloads int
+}
+
+// Each pass starts 48 hours before the newest change, so a run reads again CVEs
+// that did not change. Their rows and times stay as they are, and with them the
+// hashes and date_modified_canonical that alert evaluation goes by.
+func TestFeedHandler_RedHatUnchangedCVEReadAgainKeepsItsRow(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	testutil.CaptureDefaultLog(t, testutil.TextLog, nil)
+	const id = "CVE-2026-92728"
+	read := func() (s storedRedHatCVE) {
+		t.Helper()
+		ctx := context.Background()
+		q := generated.New(db.DB())
+		var err error
+		if s.cve, err = q.GetCVE(ctx, id); err != nil {
+			t.Fatalf("GetCVE: %v", err)
+		}
+		if s.sources, err = q.GetAllCVESources(ctx, id); err != nil {
+			t.Fatalf("GetAllCVESources: %v", err)
+		}
+		if s.enrichment, err = q.GetVendorEnrichment(ctx, generated.GetVendorEnrichmentParams{CveID: id, SourceName: "redhat"}); err != nil {
+			t.Fatalf("GetVendorEnrichment: %v", err)
+		}
+		if err = db.DB().QueryRowContext(ctx, "SELECT count(*) FROM cve_raw_payloads WHERE cve_id = $1", id).Scan(&s.rawPayloads); err != nil {
+			t.Fatalf("count raw payloads: %v", err)
+		}
+		return s
+	}
+
+	upstream := &fakeRedHat{cves: map[string]fakeRedHatCVE{
+		id: {publicDate: "2026-12-04", changed: time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC), advisory: "RHSA-2026:120575", inAPI: true},
+	}}
+	runRedHatFeed(t, db, upstream)
+	first := read()
+	runRedHatFeed(t, db, upstream)
+	second := read()
+
+	if second.rawPayloads != first.rawPayloads+1 {
+		t.Fatalf("raw payloads = %d after %d, want one more: the CVE was not read again", second.rawPayloads, first.rawPayloads)
+	}
+	second.rawPayloads = first.rawPayloads
+	if !reflect.DeepEqual(second, first) {
+		t.Errorf("stored CVE after the second read = %+v\nwant it unchanged: %+v", second, first)
 	}
 }
 

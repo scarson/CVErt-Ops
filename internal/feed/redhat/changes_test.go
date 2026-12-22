@@ -35,11 +35,13 @@ func TestParseChanges(t *testing.T) {
 	in := row("CVE-2026-149235", noon) + "\n" +
 		row("CVE-2026-78660", noon.Add(-time.Hour)) + "\n" +
 		row("CVE-2026-78659", noon.Add(-time.Hour)) + "\r\n" +
+		row("CVE-2026-0003", noon)[:len(row("CVE-2026-0003", noon))-len(`+00:00"`)] + "\"\n" + // no zone: UTC
 		"2007/cve-2007-0001.json,2025-08-22T13:31:45+02:00" // unquoted, another zone, no final newline
 	want := []change{
 		{time.Date(2025, 8, 22, 11, 31, 45, 0, time.UTC), "CVE-2007-0001"},
 		{noon.Add(-time.Hour), "CVE-2026-78659"},
 		{noon.Add(-time.Hour), "CVE-2026-78660"},
+		{noon, "CVE-2026-0003"},
 		{noon, "CVE-2026-149235"},
 	}
 	// One byte per read: rows are found whatever the read boundaries are.
@@ -68,9 +70,11 @@ func TestParseChanges_RefusesAFileItCannotReadWhole(t *testing.T) {
 		{"blank row", strings.NewReader(good + "\n" + good), 1000, "row 2: not a CVE"},
 		{"path of no CVE", strings.NewReader(good + `"2026/index.json","2026-12-22T12:00:00+00:00"`), 1000, "row 2: not a CVE"},
 		{"path that leaves the directory", strings.NewReader(`"2026/../cve-2026-0001.json","2026-12-22T12:00:00+00:00"`), 1000, "row 1: not a CVE"},
+		{"text before the path", strings.NewReader(`x"2026/cve-2026-0001.json","2026-12-22T12:00:00+00:00"`), 1000, "row 1: not a CVE"},
 		{"third field", strings.NewReader(`"2026/cve-2026-0001.json","2026-12-22T12:00:00+00:00","x"`), 1000, "row 1: not a CVE"},
-		{"time without a zone", strings.NewReader(`"2026/cve-2026-0001.json","2026-12-22T12:00:00"`), 1000, "row 1: parsing time"},
-		{"row cut short", strings.NewReader(good + `"2026/cve-2026-0002.json","2026-12-2`), 1000, "row 2: parsing time"},
+		{"path the error quotes", strings.NewReader(`"index.txt","2026-12-22T12:00:00+00:00"`), 1000, `"\"index.txt\",\"2026-12-22T12:00:00+00:00\""`},
+		{"unreadable time", strings.NewReader(`"2026/cve-2026-0001.json","yesterday"`), 1000, "row 1: not a CVE"},
+		{"row cut short", strings.NewReader(good + `"2026/cve-2026-0002.json","2026-12-2`), 1000, "row 2: not a CVE"},
 		{"long row", strings.NewReader(good + strings.Repeat("x", maxChangesLine+1)), 1 << 20, "token too long"},
 		{"over the size limit within a row", strings.NewReader(good + good), int64(len(good)) + 10, "too large"},
 		{"over the size limit at the end of a row", strings.NewReader(good + good), int64(len(good)), "too large"},
@@ -99,11 +103,12 @@ func TestParseChanges_AcceptsAFileOfExactlyTheSizeLimit(t *testing.T) {
 	}
 }
 
-// redHatServer serves changes.csv, an empty CVE list, and details. It records
-// the CVEs whose details were requested and counts changes.csv downloads.
+// redHatServer serves changes.csv, one list page, and details. It records the
+// CVEs whose details were requested and counts changes.csv downloads.
 type redHatServer struct {
 	csv       string
-	date      time.Time       // the Date header of changes.csv; the server's own when zero
+	listed    []string        // the CVEs on every list page
+	date      time.Time       // the Date header of changes.csv; a day after noon when zero
 	notHeld   map[string]bool // answered with 404
 	failing   map[string]bool // answered with 500
 	details   []string
@@ -114,12 +119,18 @@ func (s *redHatServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Host == "security.access.redhat.com" && r.URL.Path == "/data/csaf/v2/vex/changes.csv":
 		s.downloads++
-		if !s.date.IsZero() {
-			w.Header().Set("Date", s.date.Format(http.TimeFormat))
+		date := s.date
+		if date.IsZero() {
+			date = noon.AddDate(0, 0, 1)
 		}
+		w.Header().Set("Date", date.Format(http.TimeFormat))
 		_, _ = io.WriteString(w, s.csv)
 	case r.Host == "access.redhat.com" && strings.HasSuffix(r.URL.Path, "/cve.json"):
-		_, _ = io.WriteString(w, `[]`)
+		entries := []map[string]string{}
+		for _, id := range s.listed {
+			entries = append(entries, map[string]string{"CVE": id})
+		}
+		_ = json.NewEncoder(w).Encode(entries)
 	case r.Host == "access.redhat.com":
 		id := strings.TrimSuffix(r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:], ".json")
 		s.details = append(s.details, id)
@@ -144,6 +155,7 @@ func adapterFor(t *testing.T, s *redHatServer) *Adapter {
 	t.Cleanup(ts.Close)
 	a := newTestAdapter(&http.Client{Transport: reroute.To(ts.URL)})
 	a.pageSize = 2
+	a.log = slog.New(slog.DiscardHandler)
 	return a
 }
 
@@ -188,7 +200,10 @@ func TestFetch_WalkTakesItsChangePositionBeforeTheFirstPage(t *testing.T) {
 		json.RawMessage(`{}`),
 		json.RawMessage(`{"after_date":"2026-12-21","page":7,"caught_up":true}`),
 	} {
-		s := &redHatServer{csv: row("CVE-2026-0002", noon) + "\n" + row("CVE-2026-0001", noon.Add(-time.Hour))}
+		s := &redHatServer{
+			csv:    row("CVE-2026-0002", noon) + "\n" + row("CVE-2026-0001", noon.Add(-time.Hour)),
+			listed: []string{"CVE-2026-0001"},
+		}
 		result, err := adapterFor(t, s).Fetch(context.Background(), cursor)
 		if err != nil {
 			t.Fatalf("Fetch(%s): %v", cursor, err)
@@ -203,6 +218,25 @@ func TestFetch_WalkTakesItsChangePositionBeforeTheFirstPage(t *testing.T) {
 		if s.downloads != 1 {
 			t.Errorf("Fetch(%s): changes.csv downloads = %d, want 1", cursor, s.downloads)
 		}
+	}
+}
+
+// A cursor with no position in changes.csv starts at list page 1, whatever page
+// it names, and the walk is not caught up until its last page.
+func TestFetch_CursorWithoutAChangePositionStartsAtPageOne(t *testing.T) {
+	t.Parallel()
+	ids, _ := numbered(listPageSize, noon)
+	s := &redHatServer{csv: row("CVE-2026-0001", noon), listed: ids}
+	result, err := adapterFor(t, s).Fetch(context.Background(), json.RawMessage(`{"after_date":"2026-12-21","page":7,"caught_up":true}`))
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	var next Cursor
+	if err := json.Unmarshal(result.NextCursor, &next); err != nil {
+		t.Fatal(err)
+	}
+	if want := (Cursor{Page: 2, NextPass: noon.Add(-changesOverlap)}); next != want || result.LastPage {
+		t.Errorf("cursor = %+v, LastPage %v, want %+v and more pages", next, result.LastPage, want)
 	}
 }
 
@@ -293,6 +327,163 @@ func TestFetch_PassesOverPagesTheAPIDoesNotHold(t *testing.T) {
 	}
 	wantCVEs(t, "details requested", s.details,
 		"CVE-2026-0001", "CVE-2026-0002", "CVE-2026-0003", "CVE-2026-0004", "CVE-2026-0005", "CVE-2026-0006")
+}
+
+// numbered returns the CVE IDs CVE-2026-1000 and up, and the changes.csv rows
+// that list them as changed one second apart, the first at start.
+func numbered(n int, start time.Time) (ids []string, csv string) {
+	var rows []string
+	for i := range n {
+		id := fmt.Sprintf("CVE-2026-%d", 1000+i)
+		ids = append(ids, id)
+		rows = append(rows, row(id, start.Add(time.Duration(i)*time.Second)))
+	}
+	return ids, strings.Join(rows, "\n")
+}
+
+func setOf(ids []string) map[string]bool {
+	set := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		set[id] = true
+	}
+	return set
+}
+
+// A pass that asks for 100 or more CVEs and gets no record fails, so its
+// position stays: an API that answers 404 for everything is broken, and the pass
+// would otherwise leave those changes behind as merged.
+func TestFetch_PassFailsWhenTheAPIHoldsNoneOfItsCVEs(t *testing.T) {
+	t.Parallel()
+	pass := Cursor{ChangedAt: noon, CaughtUp: true}
+	tests := []struct {
+		name      string
+		changes   int
+		held      int // how many of the last changes the API holds
+		wantError string
+		wantAsked int
+	}{
+		{"99 and no record", 99, 0, "", 99},
+		{"100 and no record", 100, 0, "404 for all 100 ", 100},
+		{"a record after more than 100 without", 270, 1, "", 270},
+		{"more than one Fetch passes over", maxNotHeldPerFetch + 200, 0, fmt.Sprintf("404 for all %d ", maxNotHeldPerFetch), maxNotHeldPerFetch},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ids, csv := numbered(tt.changes, noon)
+			s := &redHatServer{csv: csv, notHeld: setOf(ids[:tt.changes-tt.held])}
+			a := adapterFor(t, s)
+			a.pageSize = changesPageSize
+			in, _ := json.Marshal(pass)
+			result, err := a.Fetch(context.Background(), in)
+			if tt.wantError == "" {
+				if err != nil {
+					t.Fatalf("Fetch: %v", err)
+				}
+				if len(result.Patches) != tt.held || !result.LastPage {
+					t.Errorf("%d patches, LastPage %v, want %d and the last page", len(result.Patches), result.LastPage, tt.held)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tt.wantError) {
+				t.Errorf("Fetch = %+v, %v, want an error containing %q", result, err, tt.wantError)
+			}
+			if len(s.details) != tt.wantAsked {
+				t.Errorf("details requested = %d, want %d", len(s.details), tt.wantAsked)
+			}
+		})
+	}
+}
+
+// A pass that has already merged a record can meet a run of CVEs the API does not
+// hold that is longer than one job has time for. Fetch returns partway through
+// it with the position moved on, so the pass always gets past the run.
+func TestFetch_PassMovesThroughALongRunTheAPIDoesNotHold(t *testing.T) {
+	t.Parallel()
+	const run = maxNotHeldPerFetch + 150
+	ids, csv := numbered(1+run+1, noon)
+	// The first CVE listed is not held: one record on the page is enough.
+	s := &redHatServer{csv: csv, notHeld: setOf(ids[1 : 1+run]), listed: ids[1+run-1:]}
+	a := adapterFor(t, s)
+	a.pageSize = 1
+	result, cur := mustFetch(t, a, Cursor{ChangedAt: noon, CaughtUp: true})
+	wantCVEs(t, "page 1", patchIDs(result), ids[0])
+
+	a.pageSize = changesPageSize
+	result, cur = mustFetch(t, a, cur)
+	if len(result.Patches) != 0 || result.LastPage || cur.ChangedCVE != ids[maxNotHeldPerFetch] {
+		t.Fatalf("within the run: %d patches, LastPage %v, cursor %+v, want none, more pages and a position at %s", len(result.Patches), result.LastPage, cur, ids[maxNotHeldPerFetch])
+	}
+	result, _ = mustFetch(t, adapterFor(t, s), cur)
+	wantCVEs(t, "after the run", patchIDs(result), ids[1+run])
+	if !result.LastPage {
+		t.Error("LastPage = false after the last change")
+	}
+}
+
+// The API can stop serving records after a pass has merged some. A long run of
+// 404s then ends the pass's position where it was, whether or not the run
+// reaches the last change.
+func TestFetch_PassFailsWhenTheAPIStopsServingRecords(t *testing.T) {
+	t.Parallel()
+	for _, changes := range []int{minNotHeldToFail, maxNotHeldPerFetch + 1} {
+		ids, csv := numbered(changes, noon)
+		s := &redHatServer{csv: csv, notHeld: setOf(ids), listed: ids[:3]}
+		a := adapterFor(t, s)
+		a.pageSize = changesPageSize
+		in, _ := json.Marshal(Cursor{ChangedAt: noon.Add(-time.Second), ChangedCVE: "CVE-2026-0001", NextPass: noon, CaughtUp: true})
+		result, err := a.Fetch(context.Background(), in)
+		if err == nil || !strings.Contains(err.Error(), "404 for all 3 CVEs on list page 1") {
+			t.Errorf("%d changes: Fetch = %+v, %v, want an error saying the listed CVEs answer 404", changes, result, err)
+		}
+	}
+}
+
+// The list names CVEs the API holds, so a full list page of 404s fails the walk
+// at that page. Passed over, it would end the walk with those CVEs missing.
+func TestFetch_WalkFailsWhenAFullPageHasNoRecords(t *testing.T) {
+	t.Parallel()
+	ids, _ := numbered(listPageSize, noon)
+	for held := range 2 {
+		s := &redHatServer{listed: ids, notHeld: setOf(ids[held:])}
+		result, err := adapterFor(t, s).Fetch(context.Background(), walkCursor(3))
+		switch {
+		case held == 0 && (err == nil || !strings.Contains(err.Error(), "404 for all 100 CVEs on list page 3")):
+			t.Errorf("no record: Fetch = %+v, %v, want an error naming list page 3", result, err)
+		case held == 1 && (err != nil || len(result.Patches) != 1):
+			t.Errorf("one record: Fetch = %+v, %v, want one patch", result, err)
+		}
+	}
+}
+
+// An empty first list page would end the walk with nothing stored, and no later
+// run would walk again. A later empty page is the end of the list.
+func TestFetch_WalkFailsOnAnEmptyFirstPage(t *testing.T) {
+	t.Parallel()
+	s := &redHatServer{csv: row("CVE-2026-0001", noon)}
+	if result, err := adapterFor(t, s).Fetch(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "list page 1 is empty") {
+		t.Errorf("page 1: Fetch = %+v, %v, want an error", result, err)
+	}
+	result, err := adapterFor(t, s).Fetch(context.Background(), walkCursor(2))
+	if err != nil || !result.LastPage {
+		t.Errorf("page 2: Fetch = %+v, %v, want the last page", result, err)
+	}
+}
+
+// A detail that names no CVE is not a CVE record: merged, it would be stored
+// under an empty CVE ID.
+func TestFetch_FailsOnADetailWithoutAName(t *testing.T) {
+	t.Parallel()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/cve.json") {
+			_, _ = io.WriteString(w, `[{"CVE":"CVE-2026-0001"}]`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"message":"try later"}`)
+	}))
+	defer ts.Close()
+	result, err := newTestAdapter(&http.Client{Transport: reroute.To(ts.URL)}).Fetch(context.Background(), walkCursor(1))
+	if err == nil || !strings.Contains(err.Error(), "detail CVE-2026-0001 has no name") {
+		t.Errorf("Fetch = %+v, %v, want an error naming CVE-2026-0001", result, err)
+	}
 }
 
 // Anything but a 404 on one CVE fails the page, so the cursor stays before it.

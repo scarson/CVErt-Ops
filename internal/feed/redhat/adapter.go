@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -35,6 +36,15 @@ const (
 	// limit, 100 take about 50 seconds, inside the ingest handler's per-page
 	// time reserve.
 	changesPageSize = 100
+
+	// maxNotHeldPerFetch ends a Fetch that found no record among this many
+	// changed CVEs. At the rate limit they take over 4 minutes of a job's 10. The
+	// longest such run in changes.csv was 269 on 2026-12-22.
+	maxNotHeldPerFetch = 500
+
+	// minNotHeldToFail is how many CVEs, all answered with 404, show that the API
+	// is not serving records rather than that it does not hold those CVEs.
+	minNotHeldToFail = 100
 
 	// maxListSize caps the CVE list response body to prevent OOM from malformed responses.
 	maxListSize = 5 << 20 // 5 MB
@@ -430,7 +440,13 @@ func (a *Adapter) fetchWalkPage(ctx context.Context, cur Cursor) (*feed.FetchRes
 		return nil, err
 	}
 
+	if len(entries) == 0 && cur.Page == 1 {
+		// Taken as the end of the list, it would finish the walk with no data.
+		return nil, errors.New("redhat: list page 1 is empty")
+	}
+
 	var patches []feed.CanonicalPatch
+	notHeld := 0
 	for _, e := range entries {
 		if e.CVE == "" {
 			continue
@@ -442,9 +458,13 @@ func (a *Adapter) fetchWalkPage(ctx context.Context, cur Cursor) (*feed.FetchRes
 		if patch == nil {
 			a.log.WarnContext(ctx, "redhat: detail 404, skipping CVE",
 				slog.String("cve_id", e.CVE))
+			notHeld++
 			continue
 		}
 		patches = append(patches, *patch)
+	}
+	if len(patches) == 0 && notHeld >= minNotHeldToFail {
+		return nil, fmt.Errorf("redhat: the API answered 404 for all %d CVEs on list page %d", notHeld, cur.Page)
 	}
 
 	lastPage := len(entries) < listPageSize
@@ -458,7 +478,15 @@ func (a *Adapter) fetchWalkPage(ctx context.Context, cur Cursor) (*feed.FetchRes
 // fetchChangesPage fetches the details of the next CVEs changes.csv lists after
 // the cursor. About one VEX file in eight is for a CVE the API does not hold, and
 // they come in runs longer than a page. The ingest handler ends a run at a page
-// with no patches, so such a page is passed over for the one after it.
+// with no patches, so such a page is passed over for the one after it, up to
+// maxNotHeldPerFetch CVEs: a run of them longer than one job has time for would
+// otherwise hold the pass at the same position for good. A run that ends there
+// leaves the rest of the pass to the feed's next run.
+//
+// A pass that asked for minNotHeldToFail CVEs and got no record fails and keeps
+// its position, so an API that answers 404 for everything is reported. Once a
+// pass has got a record, that many without one can be a real run of them, so CVEs
+// the API lists are asked for to tell the two apart.
 func (a *Adapter) fetchChangesPage(ctx context.Context, cur Cursor) (*feed.FetchResult, error) {
 	if a.changes == nil {
 		list, err := a.fetchChanges(ctx)
@@ -471,11 +499,14 @@ func (a *Adapter) fetchChangesPage(ctx context.Context, cur Cursor) (*feed.Fetch
 		cur.NextPass = a.changes.nextPass()
 	}
 
+	// Fetch returns a position within a pass only once the pass has got a record.
+	passHasRecord := cur.ChangedCVE != ""
+
 	fetchedAt := time.Now().UTC()
 	pending := a.changes.after(change{at: cur.ChangedAt, cveID: cur.ChangedCVE})
 	var patches []feed.CanonicalPatch
 	notHeld := 0
-	for len(patches) == 0 && len(pending) > 0 {
+	for len(patches) == 0 && len(pending) > 0 && notHeld < maxNotHeldPerFetch {
 		page := pending[:min(len(pending), a.pageSize)]
 		pending = pending[len(page):]
 		for _, c := range page {
@@ -492,6 +523,14 @@ func (a *Adapter) fetchChangesPage(ctx context.Context, cur Cursor) (*feed.Fetch
 		last := page[len(page)-1]
 		cur.ChangedAt, cur.ChangedCVE = last.at, last.cveID
 	}
+	if len(patches) == 0 && notHeld >= minNotHeldToFail {
+		if !passHasRecord {
+			return nil, fmt.Errorf("redhat: the API answered 404 for all %d changed CVEs asked for", notHeld)
+		}
+		if err := a.checkServesRecords(ctx); err != nil {
+			return nil, err
+		}
+	}
 	if notHeld > 0 {
 		a.log.InfoContext(ctx, "redhat: changed CVEs not in the Security Data API",
 			slog.Int("count", notHeld))
@@ -503,6 +542,25 @@ func (a *Adapter) fetchChangesPage(ctx context.Context, cur Cursor) (*feed.Fetch
 		a.changes = nil
 	}
 	return newResult(patches, fetchedAt, cur, lastPage)
+}
+
+// checkServesRecords fails when the API answers 404 for every CVE on the first
+// page of its own list.
+func (a *Adapter) checkServesRecords(ctx context.Context) error {
+	entries, err := a.fetchList(ctx, 1)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		patch, err := a.fetchDetail(ctx, e.CVE)
+		if err != nil {
+			return err
+		}
+		if patch != nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("redhat: the API answered 404 for all %d CVEs on list page 1", len(entries))
 }
 
 // newResult builds the result of one page. NextCursor is always set, so the
@@ -589,6 +647,10 @@ func (a *Adapter) fetchDetail(ctx context.Context, cveID string) (*feed.Canonica
 	detail, err := parseDetailResponse(bytes.NewReader(raw))
 	if err != nil {
 		return nil, fmt.Errorf("redhat: parse detail %s: %w", cveID, err)
+	}
+
+	if detail.Name == "" {
+		return nil, fmt.Errorf("redhat: detail %s has no name", cveID)
 	}
 
 	patch := detailToPatch(*detail)

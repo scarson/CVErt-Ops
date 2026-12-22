@@ -14,6 +14,8 @@ import (
 	"slices"
 	"sort"
 	"time"
+
+	"github.com/scarson/cvert-ops/internal/feed"
 )
 
 const (
@@ -67,16 +69,17 @@ func parseChanges(r io.Reader, maxSize int64) ([]change, error) {
 	sc.Buffer(nil, maxChangesLine)
 	var changes []change
 	for sc.Scan() {
+		var at time.Time
 		m := changesRow.FindSubmatch(sc.Bytes())
-		if m == nil {
+		if m != nil {
+			at = feed.ParseTime(string(m[2]))
+		}
+		if at.IsZero() {
 			// A read that failed ends in a partial row; report the read's error.
-			return nil, fmt.Errorf("redhat: parse changes.csv: row %d: %w", len(changes)+1, cmp.Or(sc.Err(), errMalformedRow))
+			err := cmp.Or(sc.Err(), errMalformedRow)
+			return nil, fmt.Errorf("redhat: parse changes.csv: row %d: %w: %q", len(changes)+1, err, sc.Bytes())
 		}
-		at, err := time.Parse(time.RFC3339, string(m[2]))
-		if err != nil {
-			return nil, fmt.Errorf("redhat: parse changes.csv: row %d: %w", len(changes)+1, err)
-		}
-		changes = append(changes, change{at: at.UTC(), cveID: "CVE-" + string(m[1])})
+		changes = append(changes, change{at: at, cveID: "CVE-" + string(m[1])})
 	}
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("redhat: parse changes.csv: row %d: %w", len(changes)+1, err)
@@ -125,6 +128,7 @@ func (a *Adapter) fetchChanges(ctx context.Context) (*changeList, error) {
 	defer resp.Body.Close() //nolint:errcheck
 
 	if resp.StatusCode != http.StatusOK {
+		io.Copy(io.Discard, resp.Body) //nolint:errcheck,gosec // drain for connection reuse
 		return nil, fmt.Errorf("redhat: changes.csv HTTP %d", resp.StatusCode)
 	}
 	changes, err := parseChanges(resp.Body, maxChangesSize)

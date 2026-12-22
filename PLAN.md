@@ -700,7 +700,7 @@ token, err := jwt.ParseWithClaims(tokenString, &Claims{}, keyFunc,
 ```
 
 - **Algorithm:** `HS256` (HMAC-SHA256, symmetric), hard-coded. Single binary with a shared signing secret; no key distribution needed. A `JWT_ALGORITHM` config variable exists; it is shown by `GET /api/v1/admin/config` but does not affect signing.
-- **Secret rotation:** `JWT_SECRET_PREVIOUS` holds the previous secret during a rotation. A token whose signature fails under `JWT_SECRET` is tried under the previous secret. Both can be reloaded without a restart (`POST /api/v1/admin/reload-config` or SIGHUP).
+- **Secret rotation:** `JWT_SECRET_PREVIOUS` holds the previous secret during a rotation. A token whose signature fails under `JWT_SECRET` is tried under the previous secret. Both can be reloaded without a restart (`POST /api/v1/admin/reload-config` or SIGHUP). A reload ends the previous secret when the secrets file gives it an empty value, or no longer names it while setting `JWT_SECRET` or having set it before; a file that names neither secret leaves the environment's previous secret in place.
 - **Secret:** `JWT_SECRET` env var; minimum 32 cryptographically random bytes; validated at startup (reject startup if too short or not set). The server MUST `log.Fatalf` and exit immediately if `JWT_SECRET` is missing or too short — **never auto-generate an ephemeral key**. An auto-generated ephemeral secret invalidates all existing sessions on every restart, creating a confusing and undiscoverable bug: self-hosted operators find users constantly logged out with no error logged, no session, and no explanation. Missing `JWT_SECRET` is a misconfiguration that must be surfaced loudly at startup.
 - **`WithValidMethods` is mandatory** on every parse call — including refresh token validation. Add a linting check or code review gate to prevent unguarded `jwt.Parse`/`jwt.ParseWithClaims` calls.
 - **`WithExpirationRequired`** rejects tokens without an `exp` claim, preventing accidentally-issued non-expiring tokens from being permanently valid.
@@ -1064,7 +1064,7 @@ A watchlist is an org-defined set of things the org cares about:
 
 ### 9.2 Matching Semantics
 - For packages: match if CVE has affected package entry with same ecosystem + normalized package name.
-- For CPE: match exact or prefix-pattern match (define pattern rule: "startsWith on normalized CPE string").
+- For CPE: match if the item is a literal prefix of a normalized CPE string of the CVE. Every character stands for itself, including the backslashes, underscores and percent signs CPE names hold. Letters match in either case: feeds' CPEs and items are both stored in lower case, and the match folds an item stored otherwise.
 - For CVE IDs: match if the CVE's ID equals the item's `cve_id`, which is stored in upper case. An item can name a CVE that is not in the corpus; it starts matching when a feed delivers that CVE.
 
 **Replacing a whole list:** `PUT /orgs/{org_id}/watchlists/{id}/items` (member+) makes the watchlist hold exactly the items in the request, in one transaction, and returns counts of `added`, `removed` and `unchanged` items.
@@ -1099,6 +1099,7 @@ Alert rules and watchlists are **independent but composable.** An alert rule opt
 - `alert_rules.watchlist_ids` (nullable array of UUIDs): if present, the rule evaluates **only** against CVEs that match at least one of the referenced watchlists. If null/empty, the rule evaluates against the entire CVE corpus.
 - This binding is a filter, not a join condition in the DSL. Conceptually: `matched_cves = (watchlist_matches ∩ dsl_filter_results)` when watchlists are bound, or `matched_cves = dsl_filter_results` when unbound.
 - Scheduled digests (section 12) store `watchlist_ids` too, but the digest query does not apply them yet (§12).
+- Deleting a watchlist deletes its items in the same transaction, so a rule still bound to it matches nothing through it. The rule keeps its status. Open events that the list's CVE items caused resolve on the next batch or EPSS run, as when the items are removed (§9.2), and the rule's channels get the resolution notices; an event a package or CPE item caused resolves when its CVE is next evaluated.
 
 This design means:
 - Simple use case (homelab): create a watchlist of your packages, create a rule "severity ≥ high", bind the rule to the watchlist → you get alerts only for high-severity CVEs affecting your packages.
@@ -1642,6 +1643,7 @@ Feature flag precedence:
   - SSRF tests for webhook URLs
 - Static scanning: `golangci-lint` (with `govet`, `staticcheck`, `gosec`, `depguard`, `bodyclose`, `noctx`) on CI
 - Security events (sign-in failures, lockouts, token reuse, MFA and admin actions) go to `security_events` through an asynchronous, rate-limited writer (`internal/secure`); site admins read them at `GET /api/v1/admin/security-events`
+- `SIEM_SYSLOG_ADDR` also forwards them to a syslog collector over UDP or TCP, as JSON or CEF behind an RFC 5424 header. The forwarder holds a queue of 1,000 events and reconnects by itself, so a slow or dead collector delays neither requests nor the database write; events it cannot deliver are counted (`cvertops_security_events_syslog_dropped_total`). TCP messages end with a line feed (RFC 6587 §3.4.2) rather than carrying an octet count: Splunk TCP inputs and line-based collectors read that directly, and no message contains a line feed because JSON and CEF escape it
 - Org audit log (`audit_log`, Enterprise) records changes with secrets redacted (`internal/audit`)
 
 ---
@@ -1833,14 +1835,14 @@ Built in Phase 8 (operational maturity). Designs: `dev/plans/2026-03-10-phase8-o
 
 - **Health:** `GET /healthz` is liveness only. `GET /readyz` checks the database, that the schema version matches the binary, and that the delivery worker is running. The container image has a small `healthcheck` binary (`cmd/healthcheck`) for Docker `HEALTHCHECK`, since the distroless image has no shell.
 - **Metrics:** Prometheus on its own listener, `METRICS_PORT` (default 9090), not on the API port. Grafana dashboards, alert rules and Prometheus/Alloy config are in `deploy/grafana/`.
-- **Doctor:** `cvert-ops doctor` and `GET /api/v1/admin/doctor` run the checks in `internal/doctor`: database connectivity, migration currency, database role permissions, RLS enforcement, the encryption key sentinel, JWT configuration, SMTP connectivity, temp disk space, feed schedule and security headers. The sentinel check fails when the stored sentinel decrypts with neither configured encryption key, and warns when no `serve` or `worker` has started yet to write it.
+- **Doctor:** `cvert-ops doctor` and `GET /api/v1/admin/doctor` run the checks in `internal/doctor`: database connectivity, migration currency, database role permissions, RLS enforcement, the encryption key sentinel, JWT configuration, SMTP connectivity, temp disk space, feed schedule, security headers, SSRF protection and CORS configuration. The RLS check finds the org-scoped tables in the database catalog (an `org_id` column, or a foreign key to `organizations` or to another org-scoped table) and the views that read them, and fails unless row-level security is enabled and forced on each table and each view has `security_invoker`; the only exception is `security_events`, an instance-wide log read only by site admins. The feed check warns about a scheduled feed that has not completed a run, or whose last success is older than two of its own intervals plus an hour, and about persistent failures; paused feeds are named but not judged, and with `FEED_SCHEDULER_ENABLED=false` only failures are reported. The SSRF check has the webhook client request private addresses and fails unless its guard refuses each one. The sentinel check fails when the stored sentinel decrypts with neither configured encryption key, and warns when no `serve` or `worker` has started yet to write it.
 - **Site admin API** (`/api/v1/admin`, site admin only; Appendix B) and SPA pages (§20):
   - feeds: status, run now (a normal run; there is no window parameter), pause, resume, fetch logs
   - orgs: list, set tier and overrides, suspend and unsuspend, usage. A suspended org's members, API keys and SCIM token get 403 `urn:cvert:error:org_suspended` (non-members a plain 403; a suspended org's API key on every route), invitations to it cannot be accepted, its rules are still evaluated but every fire is recorded with delivery suppressed and no resolution is sent (the suspension that decides a fire or a resolution is read when its event is written, under a share lock on the org row, so a suspend or unsuspend waits for that write to commit; §10.3–10.4), its pending deliveries are held until unsuspend and its digests are skipped; sign-in and site-admin routes are unaffected, and unsuspending sends nothing for the suspension period. Full semantics: `dev/plans/2026-12-13-org-suspension-design.md`; reading the suspension when each event is written: `dev/plans/2026-12-14-suspension-decided-at-event-write.md`
   - users: list, disable, enable, unlock, force a password reset
   - deliveries: list across orgs, retry one, retry all failed
   - `POST /admin/reindex` rebuilds the search index (`system_reindex` job)
-  - `POST /admin/reload-config` (also SIGHUP) reloads rotatable secrets; `GET /admin/config` shows the configuration with secrets masked
+  - `POST /admin/reload-config` (also SIGHUP) reloads the rotatable secrets and the SMTP, SIEM and log level settings; `GET /admin/config` shows the configuration in force, reloaded settings included, secrets masked
   - `GET /admin/version`, `GET /admin/audit-log`, `GET /admin/security-events`
 - **Org audit log:** `GET /api/v1/orgs/{org_id}/audit-log` (admin+, Enterprise).
 - **Configuration checks:** `cvert-ops validate-feeds` checks generic feed YAML files; `cvert-ops quota` manages AI quota overrides; `cvert-ops rotate-encryption-key` re-encrypts every encrypted column after an encryption key change (below).
@@ -2233,7 +2235,7 @@ Context propagation: HTTP middleware stores log attributes in the request contex
 All configuration via environment variables (12-factor). Docker Compose `.env` files are the primary config surface for self-hosted deployments.
 
 - Secret redaction: `Config.LogValue()` masks sensitive fields when the config is logged, and `GET /api/v1/admin/config` returns it masked
-- Rotatable secrets (`JWT_SECRET`, `JWT_SECRET_PREVIOUS`, the encryption keys) reload in `serve` on SIGHUP or `POST /api/v1/admin/reload-config`. The standalone `worker` reads them at startup only, so a change reaches it when it restarts. An encryption key change uses restarts, not a reload (§17)
+- Rotatable secrets (`JWT_SECRET`, `JWT_SECRET_PREVIOUS`, the encryption keys) and the SMTP (`SMTP_*`), syslog (`SIEM_SYSLOG_ADDR`, `SIEM_SYSLOG_FORMAT`) and `LOG_LEVEL` settings reload in `serve` on SIGHUP or `POST /api/v1/admin/reload-config`; every email is sent with the settings loaded at that moment. A secrets file with an invalid value (an unknown `LOG_LEVEL` included, which `serve` and `worker` also refuse at startup) or a line that is not `KEY=VALUE` changes nothing. The standalone `worker` reads them at startup only, so a change reaches it when it restarts. An encryption key change uses restarts, not a reload (§17)
 - `.env.example` file in repo documents all available config vars with defaults and descriptions
 
 **PgBouncer / connection pooler compatibility (required):**
@@ -2429,7 +2431,7 @@ Retention defaults should be generous enough to be useful out-of-the-box but bou
 | `alert_events` | 365 days (`RETENTION_ALERT_EVENTS_DAYS`) | `retention_alert_events_days` | An event's age counts from its most recent fire (`last_fired_at`). An open event whose fan-out is still owed (§11.2) is kept until it is fanned out; a resolved event is deleted by age whatever its stored payload. |
 | `notification_deliveries` | 90 days (`RETENTION_NOTIFICATION_DELIVERIES_DAYS`) | `retention_notification_deliveries_days` | Delivery log; useful for debugging. |
 | `audit_log` | 365 days (`RETENTION_AUDIT_LOG_DAYS`) | `retention_audit_log_days` | |
-| `watchlist_items` (removed items) | 30 days after removal (`RETENTION_WATCHLIST_ITEMS_DAYS`), minimum 7 | — | Removing an item, or replacing a watchlist's items, soft-deletes rows; the cleanup job hard-deletes rows whose `deleted_at` is older than the window. Live items are never purged. The batch and EPSS alert evaluators read CVE items removed since their cursor to resolve those CVEs' events, and the EPSS evaluator can hold its cursor for three daily runs (§10.3, cursor advancement), so a configured window below 7 days is raised to 7. |
+| `watchlist_items` (removed items) | 30 days after removal (`RETENTION_WATCHLIST_ITEMS_DAYS`), minimum 7 | — | Removing an item, replacing a watchlist's items, or deleting the watchlist soft-deletes rows; the cleanup job hard-deletes rows whose `deleted_at` is older than the window. Live items are never purged. The batch and EPSS alert evaluators read CVE items removed since their cursor to resolve those CVEs' events, and the EPSS evaluator can hold its cursor for three daily runs (§10.3, cursor advancement), so a configured window below 7 days is raised to 7. |
 
 A per-org override of -1 keeps that table's rows forever. The planned per-tier ranges (for example "Enterprise: 30–365 days") are not enforced, and every tier has the same defaults.
 
@@ -2685,7 +2687,7 @@ The order the migrations were written in, which is also the dependency order:
 - `GET /api/v1/admin/users` — all users; `POST /api/v1/admin/users/{user_id}/disable`, `/enable`, `/unlock`, `/reset-password`
 - `GET /api/v1/admin/deliveries` — deliveries across orgs, with an optional `status` filter (pending, processing, succeeded, failed, cancelled); `POST /api/v1/admin/deliveries/{id}/retry`; `POST /api/v1/admin/deliveries/retry-failed`
 - `POST /api/v1/admin/reindex` — rebuild the search index (202 Accepted)
-- `POST /api/v1/admin/reload-config` — reload rotatable secrets; `GET /api/v1/admin/config` — configuration, secrets masked
+- `POST /api/v1/admin/reload-config` — reload the settings in the secrets file; `GET /api/v1/admin/config` — configuration, secrets masked
 - `GET /api/v1/admin/version`, `GET /api/v1/admin/doctor`
 - `GET /api/v1/admin/audit-log` — audit log across orgs; `GET /api/v1/admin/security-events` — security event log
 

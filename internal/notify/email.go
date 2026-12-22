@@ -21,6 +21,15 @@ type SmtpConfig struct {
 	TLS      bool
 }
 
+// SMTPSource gives the mail server to send the next email through. It must be safe for
+// concurrent use.
+type SMTPSource func() SmtpConfig
+
+// FixedSMTP returns a source that always gives cfg.
+func FixedSMTP(cfg SmtpConfig) SMTPSource {
+	return func() SmtpConfig { return cfg }
+}
+
 // EmailSend sends one HTML+plaintext multipart email to all recipients. A single recipient
 // is named in To. Several are in Bcc, so that none sees the others, and To is the empty
 // group undisclosed-recipients (RFC 5322 section 3.4).

@@ -260,8 +260,8 @@ func TestAdminReloadConfig_CallsRescan(t *testing.T) {
 	srv.cfg.SecretsFile = secretsPath
 	srv.configHolder = holder
 
-	var rescanCalled atomic.Bool
-	srv.rescanFunc = func() { rescanCalled.Store(true) }
+	var applied atomic.Bool
+	srv.applyReload = func() { applied.Store(true) }
 
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
@@ -279,8 +279,8 @@ func TestAdminReloadConfig_CallsRescan(t *testing.T) {
 		t.Fatalf("got %d, want 200", resp.StatusCode)
 	}
 
-	if !rescanCalled.Load() {
-		t.Error("rescanFunc was not called after successful config reload")
+	if !applied.Load() {
+		t.Error("applyReload was not called after successful config reload")
 	}
 }
 

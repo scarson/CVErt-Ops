@@ -707,7 +707,8 @@ func (srv *Server) resendInvitationHandler(w http.ResponseWriter, r *http.Reques
 // sendInvitationEmail sends the invitation email via SMTP. Best-effort — logs
 // warnings on failure but never returns an error to the caller.
 func (srv *Server) sendInvitationEmail(ctx context.Context, orgID, callerID uuid.UUID, inv *generated.OrgInvitation) {
-	if srv.cfg.SMTPHost == "" {
+	smtpCfg := srv.smtpConfig()
+	if smtpCfg.Host == "" {
 		return
 	}
 	org, err := srv.store.GetOrgByID(ctx, orgID)
@@ -739,14 +740,6 @@ func (srv *Server) sendInvitationEmail(ctx context.Context, orgID, callerID uuid
 	if renderErr != nil {
 		slog.ErrorContext(ctx, "invitation email: render", "error", renderErr)
 		return
-	}
-	smtpCfg := notify.SmtpConfig{
-		Host:     srv.cfg.SMTPHost,
-		Port:     srv.cfg.SMTPPort,
-		From:     srv.cfg.SMTPFrom,
-		Username: srv.cfg.SMTPUsername,
-		Password: srv.cfg.SMTPPassword,
-		TLS:      srv.cfg.SMTPTLS,
 	}
 	if emailErr := notify.EmailSend(ctx, smtpCfg, []string{inv.Email}, subject, htmlBody, textBody); emailErr != nil {
 		slog.WarnContext(ctx, "invitation email failed", "email", inv.Email, "error", emailErr)

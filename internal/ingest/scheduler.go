@@ -55,6 +55,18 @@ var defaultSchedule = []FeedScheduleEntry{
 	{FeedName: "alert:zombie_sweep", Queue: "alert_zombie_sweep", Interval: 5 * time.Minute},
 }
 
+// BuiltInFeedSchedule returns the schedule entries of the built-in feeds, without the
+// alert evaluation jobs that the scheduler also runs.
+func BuiltInFeedSchedule() []FeedScheduleEntry {
+	var feeds []FeedScheduleEntry
+	for _, entry := range defaultSchedule {
+		if IsReservedSourceName(entry.FeedName) {
+			feeds = append(feeds, entry)
+		}
+	}
+	return feeds
+}
+
 // Scheduler periodically enqueues feed ingestion jobs.
 type Scheduler struct {
 	store        SchedulerStore

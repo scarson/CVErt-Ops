@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,7 +45,7 @@ func TestAdminConfigHandler_SecretsRedacted(t *testing.T) {
 		DatabaseURL:        "postgres://user:pass@localhost/db",
 		DatabaseURLMigrate: "postgres://admin:secret@localhost/db",
 		SMTPPassword:       "smtp-secret-password",
-		SSOEncryptionKey:   "0123456789abcdef0123456789abcdef",
+		SSOEncryptionKey:   "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		GeminiAPIKey:       "gemini-api-key-value",
 		NVDAPIKey:          "nvd-api-key-value",
 	}
@@ -207,6 +210,72 @@ func TestAdminConfigHandler_ShowsCookieSecureAndDBSCEnabled(t *testing.T) {
 			t.Errorf("cookie_secure=%v dbsc_enabled=%v, want %v and %v", body["cookie_secure"], body["dbsc_enabled"], tc.cookieSecure, tc.dbscEnabled)
 		}
 	}
+}
+
+// TestAdminConfigHandler_ShowsReloadedSettings reloads every setting a secrets file can
+// change and checks that the endpoint shows the values in force, secrets masked.
+func TestAdminConfigHandler_ShowsReloadedSettings(t *testing.T) {
+	t.Parallel()
+	startupKey, reloadedKey := strings.Repeat("ab", 32), strings.Repeat("cd", 32)
+	cfg := &config.Config{ //nolint:exhaustruct,gosec // test: only reloadable settings; the secrets are test values
+		JWTSecret:                "startup-secret-of-at-least-32-bytes!",
+		JWTSecretPrevious:        "previous-secret-of-at-least-32-bytes",
+		SSOEncryptionKey:         startupKey,
+		SSOEncryptionKeyPrevious: "",
+		LogLevel:                 "info",
+		SMTPHost:                 "startup.example.com",
+		SMTPPort:                 25,
+		SMTPFrom:                 "startup@example.com",
+		SIEMSyslogFormat:         "json",
+	}
+	srv := &Server{cfg: cfg, configHolder: config.NewHolder(config.LoadFromConfig(cfg))} //nolint:exhaustruct // test: only what the handler reads
+	show := func() map[string]any {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		srv.adminConfigHandler(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/admin/config", nil))
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode %q: %v", rec.Body, err)
+		}
+		for _, secret := range []string{"secret-of-at-least", startupKey, reloadedKey, "smtp-password"} {
+			if strings.Contains(rec.Body.String(), secret) {
+				t.Errorf("response holds the secret %q", secret)
+			}
+		}
+		return body
+	}
+	check := func(when string, want map[string]any) {
+		t.Helper()
+		body := show()
+		for field, value := range want {
+			if body[field] != value {
+				t.Errorf("%s: %s = %v, want %v", when, field, body[field], value)
+			}
+		}
+	}
+
+	check("at startup", map[string]any{
+		"jwt_secret": "***", "jwt_secret_previous": "***", "sso_encryption_key": "***", "sso_encryption_key_previous": "",
+		"log_level": "info", "smtp_host": "startup.example.com", "smtp_port": 25.0, "smtp_from": "startup@example.com",
+		"smtp_username": "", "smtp_password": "", "smtp_tls": false, "siem_syslog_addr": "", "siem_syslog_format": "json",
+	})
+
+	path := filepath.Join(t.TempDir(), "secrets.env")
+	content := "JWT_SECRET=reloaded-secret-of-at-least-32-bytes\nJWT_SECRET_PREVIOUS=\n" +
+		"SSO_ENCRYPTION_KEY=" + reloadedKey + "\nSSO_ENCRYPTION_KEY_PREVIOUS=" + startupKey + "\nLOG_LEVEL=warn\n" +
+		"SMTP_HOST=mail.example.com\nSMTP_PORT=587\nSMTP_FROM=ops@example.com\nSMTP_USERNAME=mailer\nSMTP_PASSWORD=smtp-password\nSMTP_TLS=true\n" +
+		"SIEM_SYSLOG_ADDR=tcp://siem.example.com:601\nSIEM_SYSLOG_FORMAT=cef\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write secrets file: %v", err)
+	}
+	config.ReloadConfig(srv.configHolder, path, nil)
+
+	check("after a reload", map[string]any{
+		"jwt_secret": "***", "jwt_secret_previous": "", "sso_encryption_key": "***", "sso_encryption_key_previous": "***",
+		"log_level": "warn", "smtp_host": "mail.example.com", "smtp_port": 587.0, "smtp_from": "ops@example.com",
+		"smtp_username": "mailer", "smtp_password": "***", "smtp_tls": true,
+		"siem_syslog_addr": "tcp://siem.example.com:601", "siem_syslog_format": "cef",
+	})
 }
 
 func TestAdminConfigHandler_NonAdmin_403(t *testing.T) {

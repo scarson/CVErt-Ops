@@ -245,8 +245,10 @@ YOU MUST follow this debugging framework for ANY technical issue:
 ```bash
 golangci-lint run                    # lint (NOT go vet alone)
 sqlc generate                        # regenerate type-safe query code after changing .sql files
-migrate -path migrations -database "$DATABASE_URL" up      # run migrations
-migrate -path migrations -database "$DATABASE_URL" down 1  # rollback one migration
+# x-multi-statement=true is required: without it a file with a CONCURRENTLY index fails and leaves the schema dirty.
+# The & assumes DATABASE_URL already has a query (?sslmode=...), as in .env.example.
+migrate -path migrations -database "$DATABASE_URL&x-multi-statement=true" up      # run migrations
+migrate -path migrations -database "$DATABASE_URL&x-multi-statement=true" down 1  # rollback one migration
 docker compose -f docker/compose.yml --env-file .env up -d   # start dev Postgres + Mailpit
 go run ./cmd/cvert-ops serve         # run server (HTTP + worker)
 go run ./cmd/cvert-ops worker        # run standalone worker

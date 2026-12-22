@@ -58,6 +58,9 @@ func TestParseTimeOfDay(t *testing.T) {
 		{"23:59:59", 23, 59, 59, false},
 		{"bad", 0, 0, 0, true},
 		{"25:00", 0, 0, 0, true},
+		{"24:00:00", 0, 0, 0, true},
+		{"09:00:30.5", 0, 0, 0, true},
+		{"09:00:30,5", 0, 0, 0, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.input, func(t *testing.T) {

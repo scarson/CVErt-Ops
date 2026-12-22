@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -66,14 +67,16 @@ func expandSeverityThreshold(threshold string) []string {
 	return result
 }
 
-// parseTimeOfDay parses "HH:MM" or "HH:MM:SS" and returns (hour, min, sec).
+// parseTimeOfDay parses "HH:MM" or "HH:MM:SS" and returns (hour, min, sec). It refuses a
+// fraction of a second, which time.Parse accepts after the seconds: Postgres rounds a stored
+// 23:59:59.9999999 to 24:00:00, a time that no run can be computed from.
 func parseTimeOfDay(s string) (int, int, int, error) {
 	t, err := time.Parse("15:04:05", s)
 	if err != nil {
 		t, err = time.Parse("15:04", s)
-		if err != nil {
-			return 0, 0, 0, fmt.Errorf("scheduled_time must be HH:MM or HH:MM:SS, got %q", s)
-		}
+	}
+	if err != nil || strings.ContainsAny(s, ".,") {
+		return 0, 0, 0, fmt.Errorf("scheduled_time must be HH:MM or HH:MM:SS, got %q", s)
 	}
 	return t.Hour(), t.Minute(), t.Second(), nil
 }

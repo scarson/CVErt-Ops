@@ -178,6 +178,14 @@ func TestCreateReport_Schedule(t *testing.T) {
 			requireOneProblem(t, a.create(t, body, http.StatusUnprocessableEntity), tc.location, tc.message)
 		})
 	}
+	// Postgres would round the second of these times to 24:00:00, which no run can have.
+	for _, at := range []string{"09:00:30.5", "23:59:59.9999999", "09:00:30,5"} {
+		t.Run("time "+at, func(t *testing.T) {
+			body := fmt.Sprintf(`{"name":%q,"scheduled_time":%q,"timezone":"UTC"}`, "time "+at, at)
+			requireOneProblem(t, a.create(t, body, http.StatusUnprocessableEntity), "body.scheduled_time",
+				fmt.Sprintf("scheduled_time must be HH:MM or HH:MM:SS, got %q", at))
+		})
+	}
 	var stored int
 	if err := db.DB().QueryRowContext(context.Background(), `SELECT count(*) FROM scheduled_reports`).Scan(&stored); err != nil {
 		t.Fatalf("count reports: %v", err)
@@ -281,6 +289,7 @@ func TestPatchReport_Schedule(t *testing.T) {
 		{"patch to an unknown weekday", weekly, `{"weekday":"Friday"}`, "body.weekday", weekdayList},
 		{"patch to an empty weekday", weekly, `{"weekday":""}`, "body.weekday", weekdayList},
 		{"patch to a time that does not parse", weekly, `{"scheduled_time":"9am","weekday":"friday"}`, "body.scheduled_time", `scheduled_time must be HH:MM or HH:MM:SS, got "9am"`},
+		{"patch to a time with a fraction", weekly, `{"scheduled_time":"23:59:59.9999999"}`, "body.scheduled_time", `scheduled_time must be HH:MM or HH:MM:SS, got "23:59:59.9999999"`},
 		{"patch to a blank name", weekly, `{"name":" \t","weekday":"friday"}`, "body.name", "name must not be empty"},
 	}
 	for _, tc := range refused {

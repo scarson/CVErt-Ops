@@ -399,11 +399,35 @@ describe('CveDetailView', () => {
       expect(wrapper.text()).toContain('Maven')
     })
 
-    it('displays affected CPEs', async () => {
+    it('displays NVD CPE matches and the products the CNA lists', async () => {
+      mockCveResponse(
+        makeCVEDetail({
+          affected_packages: [],
+          affected_cpe_matches: [
+            {
+              cpe: 'cpe:2.3:a:apache:log4j:*:*:*:*:*:*:*:*',
+              cpe_normalized: 'cpe:2.3:a:apache:log4j',
+              version_end_excluding: '2.15.0',
+            },
+          ],
+          cna_affected: [{ vendor: 'Apache', product: 'Log4j2', versions: [] }],
+        }),
+      )
       const wrapper = await mountView()
       await flushPromises()
 
-      expect(wrapper.text()).toContain('apache log4j 2.14.1')
+      expect(wrapper.find('[data-testid="cpe-match"]').text()).toContain('2.15.0')
+      expect(wrapper.find('[data-testid="cna-affected"]').text()).toContain('Apache Log4j2')
+      expect(wrapper.text()).not.toContain('No affected products listed')
+    })
+
+    it('does not present every CPE the sources name as affected', async () => {
+      const wrapper = await mountView()
+      await flushPromises()
+
+      const cpe = 'cpe:2.3:a:apache:log4j:2.14.1:*:*:*:*:*:*:*'
+      expect(wrapper.find('[data-testid="named-cpes"]').text()).toContain(cpe)
+      expect(wrapper.find('[data-testid="cpe-match"]').exists()).toBe(false)
     })
 
     it('shows empty state when no affected products', async () => {

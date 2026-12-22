@@ -9,6 +9,7 @@ import client from '@/lib/api/client'
 import type { components } from '@/lib/api/schema'
 import { safeHref } from '@/lib/utils'
 import { formatCalendarDate } from '@/lib/dates'
+import CveAffectedProducts from '@/components/cve/CveAffectedProducts.vue'
 import CveScoreCard from '@/components/cve/CveScoreCard.vue'
 import CveSourceComparison from '@/components/cve/CveSourceComparison.vue'
 import CveFixStatus from '@/components/cve/CveFixStatus.vue'
@@ -73,13 +74,6 @@ function severityLevel(severity: string | undefined): SeverityLevel | undefined 
 function cvssVector(detail: CVEDetail): string | undefined {
   return detail.cvss_v3_vector ?? detail.cvss_v4_vector
 }
-
-const hasAffectedProducts = computed(() => {
-  if (!cve.value) return false
-  const pkgs = cve.value.affected_packages
-  const cpes = cve.value.affected_cpes
-  return (pkgs && pkgs.length > 0) || (cpes && cpes.length > 0)
-})
 
 const hasReferences = computed(() => {
   if (!cve.value) return false
@@ -299,39 +293,12 @@ defineExpose({ fetchCve })
       <!-- Affected products -->
       <section class="space-y-2">
         <h2 class="text-lg font-semibold">Affected Products</h2>
-
-        <div v-if="!hasAffectedProducts" class="text-sm text-muted-foreground italic">
-          No affected products listed
-        </div>
-
-        <!-- Packages -->
-        <div v-if="cve.affected_packages && cve.affected_packages.length > 0" class="space-y-2">
-          <div
-            v-for="(pkg, idx) in cve.affected_packages"
-            :key="idx"
-            class="rounded-md border px-4 py-3 text-sm"
-          >
-            <div class="font-mono font-medium">{{ pkg.package_name }}</div>
-            <div class="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-              <span>Ecosystem: {{ pkg.ecosystem }}</span>
-              <span v-if="pkg.introduced">Introduced: {{ pkg.introduced }}</span>
-              <span v-if="pkg.fixed">Fixed: {{ pkg.fixed }}</span>
-              <span v-if="pkg.namespace">Namespace: {{ pkg.namespace }}</span>
-            </div>
-          </div>
-        </div>
-
-        <!-- CPEs -->
-        <div v-if="cve.affected_cpes && cve.affected_cpes.length > 0" class="space-y-2">
-          <div
-            v-for="(cpeEntry, idx) in cve.affected_cpes"
-            :key="idx"
-            class="rounded-md border px-4 py-3 text-sm"
-          >
-            <div class="font-medium">{{ cpeEntry.cpe_normalized }}</div>
-            <div class="mt-1 font-mono text-xs text-muted-foreground">{{ cpeEntry.cpe }}</div>
-          </div>
-        </div>
+        <CveAffectedProducts
+          :packages="cve.affected_packages"
+          :cpe-matches="cve.affected_cpe_matches"
+          :cna-affected="cve.cna_affected"
+          :cpes="cve.affected_cpes"
+        />
       </section>
 
       <!-- Fix status per distribution release -->

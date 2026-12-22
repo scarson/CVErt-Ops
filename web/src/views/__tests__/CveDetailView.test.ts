@@ -594,7 +594,7 @@ describe('CveDetailView', () => {
       await flushPromises()
 
       expect(wrapper.text()).not.toContain('Loading sources')
-      expect(wrapper.text()).toContain('No source data available')
+      expect(wrapper.text()).toContain('Source data could not be loaded.')
     })
 
     it('stops loading sources when the sources request throws', async () => {
@@ -611,7 +611,7 @@ describe('CveDetailView', () => {
       await flushPromises()
 
       expect(wrapper.text()).not.toContain('Loading sources')
-      expect(wrapper.text()).toContain('No source data available')
+      expect(wrapper.text()).toContain('Source data could not be loaded.')
       expect(wrapper.text()).toContain('A critical vulnerability in Apache Log4j')
     })
   })

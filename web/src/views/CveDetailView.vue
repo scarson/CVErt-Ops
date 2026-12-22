@@ -28,6 +28,7 @@ const sources = ref<CVESourceResponse[]>([])
 const fixStatus = ref<CVEFixStatusResponse | null>(null)
 const loading = ref(true)
 const sourcesLoading = ref(true)
+const sourcesFailed = ref(false)
 const fixStatusLoading = ref(true)
 const fixStatusFailed = ref(false)
 const notFound = ref(false)
@@ -117,17 +118,20 @@ async function fetchCve() {
 async function fetchSources() {
   const currentFetchId = fetchId
   sourcesLoading.value = true
+  sourcesFailed.value = false
 
-  // A thrown request (such as a body that is not JSON) shows the empty state, not endless loading.
+  // A thrown request (such as a body that is not JSON) shows the section's quiet error, not endless loading.
   try {
     const { data } = await client.GET('/cves/{cve_id}/sources', {
       params: { path: { cve_id: cveId.value } },
     })
     if (currentFetchId !== fetchId) return
     sources.value = data?.sources ?? []
+    sourcesFailed.value = !data
   } catch {
     if (currentFetchId !== fetchId) return
     sources.value = []
+    sourcesFailed.value = true
   } finally {
     if (currentFetchId === fetchId) sourcesLoading.value = false
   }
@@ -382,7 +386,7 @@ defineExpose({ fetchCve })
       <!-- Source comparison -->
       <section class="space-y-2">
         <h2 class="text-lg font-semibold">Sources</h2>
-        <CveSourceComparison :sources="sources" :loading="sourcesLoading" />
+        <CveSourceComparison :sources="sources" :loading="sourcesLoading" :failed="sourcesFailed" />
       </section>
     </template>
     </div>

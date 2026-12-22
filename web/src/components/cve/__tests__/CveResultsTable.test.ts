@@ -68,7 +68,8 @@ describe('CveResultsTable', () => {
       // The description column shows the first 120 characters and an ellipsis.
       const descCell = wrapper.find('tbody tr').findAll('td')[1]!
       expect(descCell.text()).toBe('A'.repeat(120) + '...')
-      // No other cell carries the full text either.
+      expect(descCell.attributes('title')).toBe(longDesc)
+      // No other cell shows the full text either.
       expect(wrapper.text()).not.toContain(longDesc)
     })
 

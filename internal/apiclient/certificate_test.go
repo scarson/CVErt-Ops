@@ -14,10 +14,12 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/scarson/cvert-ops/internal/apiclient"
+	"github.com/scarson/cvert-ops/internal/apiclient/gen"
 )
 
 // refusedCertificate is the error of a TLS handshake whose certificate, leaf, was refused with cause.
@@ -90,5 +92,32 @@ func TestCertificateFaultNamesTheProxy(t *testing.T) {
 	viaProxy := &net.OpError{Op: "proxyconnect", Net: "tcp", Err: host}
 	if got := apiclient.CertificateFault(viaProxy); !strings.HasPrefix(got, "the proxy's TLS certificate is for another host name than the one in the proxy's URL") {
 		t.Errorf("%q, want the proxy's certificate and URL named", got)
+	}
+}
+
+// A replace is sent once more after a lost connection. The first send may have replaced the
+// items, so a certificate refused on the second one must not read as a write that never happened.
+func TestCertificateRefusedOnConnectionRetryKeepsOutcomeUnknown(t *testing.T) {
+	t.Parallel()
+	for name, policy := range map[string]apiclient.Policy{
+		"attempts left": {},
+		"last attempt":  {MaxAttempts: 2},
+	} {
+		sends := 0
+		c := inProcessClient(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
+			sends++
+			if sends == 1 {
+				return nil, &net.OpError{Op: "read", Err: syscall.ECONNRESET}
+			}
+			return nil, &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}
+		}))
+		_, err := c.ReplaceWatchlistItems(apiclient.NewExecution(t.Context(), policy), orgID, watchlistID, []gen.CreateWatchlistItemBody{})
+		if sends != 2 {
+			t.Errorf("%s: %d sends, want 2", name, sends)
+		}
+		if fault := apiclient.CertificateFault(err); fault != "" || !apiclient.WriteOutcomeUnknown(err) {
+			t.Errorf("%s: fault %q, outcome unknown %v for %v; want no fault and an unknown outcome",
+				name, fault, apiclient.WriteOutcomeUnknown(err), err)
+		}
 	}
 }

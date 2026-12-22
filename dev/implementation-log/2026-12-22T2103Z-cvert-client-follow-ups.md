@@ -10,7 +10,7 @@
 |---|---|---|
 | A closed stderr or stdout | `cmd/cvert/main.go` | `cvert mcp` ignores SIGPIPE. A stderr the host closed only loses the log records; a closed stdout ends the process with exit 1, and a refused flag or configuration exits 2 |
 | TLS certificate errors | `internal/apiclient/certificate.go`, `cmd/cvert/report.go`, `cmd/cvert/mcp.go`, `internal/mcpserver/results.go` | `CertificateFault` names the cause in fixed text, and tells the server's certificate, an https proxy's and a signing authority's apart. `cvert mcp`'s startup line has it and points to `cvert whoami`; a tool call that meets it gives it in place of the advice to retry; every other command prints it as a `cause:` line under the error |
-| Writes stopped by a certificate | `internal/apiclient/writes.go`, `internal/mcpserver/writerun.go` | Nothing was sent, so the outcome is not reported as unknown |
+| Writes stopped by a certificate | `internal/apiclient/writes.go`, `internal/mcpserver/writerun.go` | Nothing was sent, so the outcome is not reported as unknown. When the certificate is refused on the resend after a lost connection, `internal/apiclient/request.go` returns the lost connection's error, because the first send may have taken effect |
 | Empty IDs | `cmd/cvert/cves.go` | `cves get`, `cves sources` and `cves fix-status` refuse an empty or blank ID, and the IDs `.` and `..`, which a URL resolves to another path, with exit 2 |
 | Byte order mark | `cmd/cvert/checkinput.go`, `cmd/cvert/watchlistitems.go` | `watchlists items replace --cves` skips one at the start, as `check`'s purl input does |
 | UTF-16 input | `cmd/cvert/checkinput.go` | `check` and `watchlists items replace` say that the input is UTF-16 and send nothing |

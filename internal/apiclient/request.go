@@ -244,7 +244,10 @@ const busyDefaultWait = time.Second
 //     waits Retry-After plus jitter;
 //   - a connection failure before any response is sent once more when the
 //     failure is transient, the context is live and the operation is
-//     replayable (the body is rebuilt from bytes the client holds);
+//     replayable (the body is rebuilt from bytes the client holds). When a
+//     certificate is refused on that second send, the first failure is
+//     returned: the first send may have taken effect, and a CertificateFault
+//     says that nothing was sent;
 //   - anything else, time limits and a refusal by the hook included, is
 //     returned at once.
 //
@@ -257,7 +260,7 @@ func (c *Client) do(exec *Execution, op Operation, call callFunc) (*response, se
 	if exec == nil || exec.ctx == nil {
 		return nil, meta, &InputError{Operation: op, Field: "execution", Reason: "is nil: build one with NewExecution"}
 	}
-	connRetried := false
+	var lost error // the connection failure after which the request was sent once more
 	for attempt := 1; ; attempt++ {
 		if err := exec.ctx.Err(); err != nil {
 			return nil, meta, err
@@ -278,14 +281,17 @@ func (c *Client) do(exec *Execution, op Operation, call callFunc) (*response, se
 		if refusal, ok := err.(*AttemptRefusedError); ok {
 			return nil, meta, refusal
 		}
+		if lost != nil && CertificateFault(err) != "" {
+			return nil, meta, lost
+		}
 		if attempt >= exec.maxAttempts() {
 			return nil, meta, err
 		}
 		if te, ok := err.(*TransportError); ok {
-			if connRetried || !op.replayable() || !te.transient() || exec.ctx.Err() != nil {
+			if lost != nil || !op.replayable() || !te.transient() || exec.ctx.Err() != nil {
 				return nil, meta, err
 			}
-			connRetried = true
+			lost = te
 			continue
 		}
 		wait, ok := waitFor(exec, op, err)

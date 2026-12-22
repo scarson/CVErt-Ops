@@ -1,5 +1,5 @@
 <!-- ABOUTME: The CVEs an alert rule has matched, newest first, open and resolved. -->
-<!-- ABOUTME: Loads again when the rule's status changes, because an activation scan records matches. -->
+<!-- ABOUTME: Loads again when an activation scan ends, because the scan records matches. -->
 
 <script setup lang="ts">
 import { ref, useId, watch } from 'vue'
@@ -47,7 +47,12 @@ watch(matching, () => {
   reset()
   void reload()
 })
-watch(() => props.ruleStatus, refresh)
+watch(
+  () => props.ruleStatus,
+  (_status, before) => {
+    if (before === 'activating') void refresh()
+  },
+)
 
 const EMPTY = { '': 'No matches yet.', true: 'No open matches.', false: 'No resolved matches.' }
 

@@ -10,8 +10,16 @@ type WatchlistEntry = components['schemas']['WatchlistEntry']
 const PAGE_SIZE = 20
 const MAX_PAGES = 50
 
-/** Resolves to the watchlists of all pages, or to the first page request that failed. */
-export async function loadWatchlists(orgId: string, signal: AbortSignal): Promise<ApiResult<WatchlistEntry[]>> {
+/**
+ * Resolves to the watchlists of all pages, or to the first page request that failed. With
+ * `wanted`, it asks for no more pages once it has the watchlists with these IDs.
+ */
+export async function loadWatchlists(
+  orgId: string,
+  signal: AbortSignal,
+  wanted?: readonly string[],
+): Promise<ApiResult<WatchlistEntry[]>> {
+  const missing = wanted && new Set(wanted)
   const watchlists: WatchlistEntry[] = []
   let cursor: string | undefined
   for (let page = 1; ; page++) {
@@ -21,8 +29,9 @@ export async function loadWatchlists(orgId: string, signal: AbortSignal): Promis
     })
     if (!result.data) return result
     watchlists.push(...result.data.items)
+    for (const { id } of result.data.items) missing?.delete(id)
     cursor = result.data.next_cursor
-    if (!cursor || page === MAX_PAGES) return { data: watchlists, response: result.response }
+    if (!cursor || missing?.size === 0 || page === MAX_PAGES) return { data: watchlists, response: result.response }
   }
 }
 

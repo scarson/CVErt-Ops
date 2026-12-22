@@ -97,9 +97,10 @@ async function setEnabled(enabled: boolean): Promise<string | null> {
     if (!data) return problemMessage(error, fallback)
     // Another rule or organization is on screen, or about to be.
     if (left || params.path.id !== props.id || params.path.org_id !== auth.activeOrgId) return null
+    const mayBePolling = rule.value?.status === 'activating'
     rule.value = data
-    // Also overtakes a poll that was answered before the change.
-    void refresh()
+    // Overtakes a poll that was answered before the change.
+    if (mayBePolling) void refresh()
     return null
   } catch {
     return fallback
@@ -228,7 +229,10 @@ function onDeleted() {
 
         <section aria-labelledby="rule-matches-heading" class="space-y-3">
           <h2 id="rule-matches-heading" class="text-lg font-semibold">Matches</h2>
-          <RuleMatches :rule-id="rule.id" :rule-status="rule.status" />
+          <p v-if="rule.status === 'draft'" class="text-sm text-muted-foreground">
+            This rule has not run yet, so it has no matches.
+          </p>
+          <RuleMatches v-else :rule-id="rule.id" :rule-status="rule.status" />
         </section>
       </div>
     </PageState>

@@ -55,6 +55,12 @@ const queryChanged = computed(() => {
 const watchlistsChanged = computed(() => !stored || !sameWatchlists(watchlistIds.value, stored.watchlistIds))
 const scansAgain = computed(() => stored?.status === 'active' && (queryChanged.value || watchlistsChanged.value))
 
+// The check reads only whether there are watchlists, and is a request for each change of these.
+const checkedWatchlistIds = computed<string[]>((before) => {
+  if (watchlistIds.value.length === 0) return []
+  return before?.length ? before : watchlistIds.value.slice(0, 1)
+})
+
 const nameError = ref('')
 const watchlistError = ref('')
 const formError = ref('')
@@ -187,7 +193,7 @@ async function showPreviewErrors(errors: FieldError[]) {
           <QueryEditor
             ref="editor"
             :initial="stored?.query ?? null"
-            :watchlist-ids="watchlistIds"
+            :watchlist-ids="checkedWatchlistIds"
             :submit-errors="queryErrors"
             @change="edited = $event"
           />

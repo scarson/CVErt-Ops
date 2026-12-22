@@ -175,6 +175,46 @@ describe('AlertRuleDetailView', () => {
     })
   })
 
+  // The free tier gives an organization 60 requests a minute and 10 at once, for all its users.
+  describe('requests', () => {
+    const paths = () => api.GET.mock.calls.map((c) => (c[0] as string).replace('/orgs/{org_id}', '')).sort()
+
+    it.each<[string, string, Parameters<typeof makeAlertRule>[0], string[]]>([
+      ['member', 'a running rule', {}, ['/alert-events', '/alert-rules/{id}', '/alert-rules/{id}/channels', '/channels']],
+      ['viewer', 'a running rule', {}, ['/alert-events', '/alert-rules/{id}', '/alert-rules/{id}/channels']],
+      ['member', 'a draft', { status: 'draft' }, ['/alert-rules/{id}', '/alert-rules/{id}/channels', '/channels']],
+    ])('a %s opens %s with these', async (role, _what, rule, expected) => {
+      setRule(rule)
+      await openPage({ role })
+      expect(paths()).toEqual(expected)
+    })
+
+    it('ask for no more pages of watchlists once every name is known', async () => {
+      answers['/orgs/{org_id}/watchlists'] = ok({
+        items: [makeWatchlist({ id: 'wl-1', name: 'Production' }), makeWatchlist({ id: 'wl-2', name: 'Lab' })],
+        next_cursor: 'c1',
+      })
+      setRule({ watchlist_ids: ['wl-2', 'wl-1'] })
+      await openPage()
+      expect(paths().filter((p) => p === '/watchlists')).toHaveLength(1)
+      expect(get('rule-watchlists').findAll('li').map((li) => li.text())).toEqual(['Lab', 'Production'])
+    })
+
+    it.each<[RuleStatus, boolean]>([
+      ['disabled', true],
+      ['active', false],
+    ])('are not made after a change of a rule that was %s: its answer is the rule', async (status, enabled) => {
+      setRule({ status })
+      await openPage()
+      api.GET.mockClear()
+      api.PATCH.mockResolvedValue(ok(makeAlertRule({ status: enabled ? 'activating' : 'disabled' })))
+      await press('toggle-rule')
+      if (!enabled) await press('confirm-action')
+      expect(get('toggle-rule').text()).toBe(enabled ? 'Disable' : 'Activate')
+      expect(paths()).toEqual([])
+    })
+  })
+
   describe('controls', () => {
     const CONTROLS = ['toggle-rule', 'edit-rule', 'delete-rule', 'bind-channel-channel-001']
 
@@ -251,6 +291,16 @@ describe('AlertRuleDetailView', () => {
       answers[RULE] = problem(500, undefined, 'internal error')
       await press('toggle-rule')
       expect(wrapper.get('[role="status"]').text()).toContain('Scanning existing CVEs')
+    })
+
+    it('starts to list the matches of a draft', async () => {
+      setRule({ status: 'draft' })
+      await openPage()
+      expect(wrapper.text()).toContain('This rule has not run yet, so it has no matches.')
+      expect(wrapper.text()).not.toContain('CVE-2024-12345')
+      api.PATCH.mockResolvedValue(ok(makeAlertRule({ status: 'activating' })))
+      await press('toggle-rule')
+      expect(wrapper.text()).toContain('CVE-2024-12345')
     })
   })
 
@@ -362,6 +412,45 @@ describe('AlertRuleDetailView', () => {
       await wait(5)
       expect(has('stale')).toBe(false)
       expect(wrapper.get('[role="status"]').text()).toContain('Active')
+    })
+
+    it('names the watchlists that the rule has since then', async () => {
+      vi.useFakeTimers({ toFake: [...FAKED.toFake] })
+      const watchlistRequests = () => api.GET.mock.calls.filter((c) => c[0] === '/orgs/{org_id}/watchlists').length
+      setRule({ status: 'activating', watchlist_ids: ['wl-1'] })
+      await openPage()
+      await wait(5)
+      expect(watchlistRequests()).toBe(1)
+
+      answers['/orgs/{org_id}/watchlists'] = ok({ items: [makeWatchlist({ id: 'wl-9', name: 'Added' })] })
+      setRule({ status: 'activating', watchlist_ids: ['wl-9'] })
+      await wait(5)
+      expect(get('rule-watchlists').findAll('li').map((li) => li.text())).toEqual(['Added'])
+      expect(watchlistRequests()).toBe(2)
+    })
+
+    it('does not bring the scan back when it is answered after the rule was disabled', async () => {
+      vi.useFakeTimers({ toFake: [...FAKED.toFake] })
+      setRule({ status: 'activating' })
+      await openPage()
+      let answer!: (result: unknown) => void
+      let aborted!: AbortSignal
+      api.GET.mockImplementationOnce((_path, { signal }) => {
+        aborted = signal
+        return new Promise((resolve) => (answer = resolve))
+      })
+      await wait(5)
+      api.PATCH.mockImplementation(() => {
+        setRule({ status: 'disabled' })
+        return Promise.resolve(answers[RULE])
+      })
+      await press('toggle-rule')
+      await press('confirm-action')
+      expect(aborted.aborted).toBe(true)
+      answer(ok(makeAlertRule({ status: 'activating' })))
+      await flushPromises()
+      expect(get('toggle-rule').text()).toBe('Activate')
+      expect(wrapper.get('[role="status"]').text()).toContain('Disabled')
     })
 
     it('stops when the page is left', async () => {

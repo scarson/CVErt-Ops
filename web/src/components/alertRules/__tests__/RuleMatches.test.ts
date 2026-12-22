@@ -99,7 +99,19 @@ describe('RuleMatches', () => {
     expect(wrapper.text()).toContain('CVE-2024-12345')
   })
 
-  it('loads again when the status of the rule changes, with the rows on screen', async () => {
+  it.each([
+    ['active', 'disabled'],
+    ['disabled', 'activating'],
+  ] as const)('does not load again when the rule goes from %s to %s, which records no match', async (from, to) => {
+    await mountMatches()
+    await wrapper.setProps({ ruleStatus: from })
+    await flushPromises()
+    mockGET.mockClear()
+    await wrapper.setProps({ ruleStatus: to })
+    expect(mockGET).not.toHaveBeenCalled()
+  })
+
+  it('loads again when a scan ends, with the rows on screen', async () => {
     await mountMatches()
     let answer!: (result: unknown) => void
     mockGET.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))

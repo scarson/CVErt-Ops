@@ -2,19 +2,30 @@
 <!-- ABOUTME: One that is not among the organization's watchlists any more is named as deleted. -->
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import PageState from '@/components/PageState.vue'
 import { useOrgResource } from '@/composables/useOrgResource'
-import { deletedWatchlistName, loadWatchlists } from '@/lib/watchlists'
+import { deletedWatchlistName, loadWatchlists, sameWatchlists } from '@/lib/watchlists'
 
 const props = defineProps<{ ids: string[] }>()
 
-const { data, status, message, reload } = useOrgResource(loadWatchlists, {
-  fallback: 'Failed to load the names of the watchlists. Please try again.',
-  // The rule belongs to the org that was active, and the page leaves with it.
-  onOrgChange: () => {},
-})
+const { data, status, message, reload } = useOrgResource(
+  (orgId, signal) => loadWatchlists(orgId, signal, props.ids),
+  {
+    fallback: 'Failed to load the names of the watchlists. Please try again.',
+    // The rule belongs to the org that was active, and the page leaves with it.
+    onOrgChange: () => {},
+  },
+)
+
+// Each refresh of the rule brings another array, mostly with the same IDs.
+watch(
+  () => props.ids,
+  (ids, before) => {
+    if (!sameWatchlists(ids, before)) void reload()
+  },
+)
 
 const rows = computed(() => {
   const names = new Map(data.value?.map(({ id, name }) => [id, name]))

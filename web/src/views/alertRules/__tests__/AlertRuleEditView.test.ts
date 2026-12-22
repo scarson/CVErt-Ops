@@ -190,6 +190,24 @@ describe('AlertRuleEditView', () => {
       expect(wrapper.text()).toContain('Scanning existing CVEs')
     })
 
+    it('checks the query again for the first watchlist and for none, but not for each one', async () => {
+      await openNew()
+      await get('condition-value').setValue('high')
+      await checked()
+      const counts = () => sent('POST', VALIDATE).map((body) => body.watchlist_ids.length)
+      expect(counts()).toEqual([0])
+      await get('watchlist-wl-1').setValue(true)
+      await checked()
+      await get('watchlist-wl-2').setValue(true)
+      await checked()
+      await get('watchlist-wl-1').setValue(false)
+      await checked()
+      expect(counts()).toEqual([0, 1])
+      await get('watchlist-wl-2').setValue(false)
+      await checked()
+      expect(counts()).toEqual([0, 1, 0])
+    })
+
     it('submits with a button that saves a draft', async () => {
       await openNew()
       const submits = wrapper.findAll('[data-testid="rule-form"] button[type="submit"]')

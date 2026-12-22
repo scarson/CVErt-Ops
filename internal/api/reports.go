@@ -4,6 +4,7 @@ package api
 
 import (
 	"database/sql"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -296,6 +297,91 @@ func (srv *Server) listReportsHandler(w http.ResponseWriter, r *http.Request) {
 	writeList(w, items, "")
 }
 
+// checkReportPatch checks the fields of a PATCH whose rules do not depend on the stored
+// report. It returns the parsed watchlist IDs, or the first field's error.
+func checkReportPatch(req *patchReportBody) ([]uuid.UUID, *huma.ErrorDetail) {
+	if req.Name != nil {
+		if strings.TrimSpace(*req.Name) == "" {
+			return nil, &huma.ErrorDetail{Message: "name must not be empty", Location: "body.name", Value: ""}
+		}
+		if detail := nameTooLong(*req.Name); detail != nil {
+			return nil, detail
+		}
+	}
+	if req.Timezone != nil && !notify.ValidDigestTimezone(*req.Timezone) {
+		return nil, &huma.ErrorDetail{Message: "invalid timezone", Location: "body.timezone", Value: *req.Timezone}
+	}
+	if req.SeverityThreshold != nil && *req.SeverityThreshold != "" && !validSeverityThresholds[*req.SeverityThreshold] {
+		return nil, &huma.ErrorDetail{Message: "severity_threshold must be critical, high, medium, or low", Location: "body.severity_threshold", Value: *req.SeverityThreshold}
+	}
+	if req.Status != nil && *req.Status != "active" && *req.Status != "paused" {
+		return nil, &huma.ErrorDetail{Message: "status must be 'active' or 'paused'", Location: "body.status", Value: *req.Status}
+	}
+	if req.WatchlistIDs == nil {
+		return nil, nil
+	}
+	ids := make([]uuid.UUID, len(*req.WatchlistIDs))
+	for i, s := range *req.WatchlistIDs {
+		id, err := uuid.Parse(s)
+		if err != nil {
+			return nil, &huma.ErrorDetail{Message: "invalid watchlist_id: " + s, Location: "body.watchlist_ids", Value: s}
+		}
+		ids[i] = id
+	}
+	return ids, nil
+}
+
+// rescheduleReport applies the status and schedule fields of a PATCH to report. It
+// recalculates the next run, from the present time, when a schedule field is sent or the
+// report is unpaused. An error is a *huma.ErrorDetail.
+func rescheduleReport(report *store.ScheduledReportRow, req *patchReportBody) error {
+	recalculate := req.ScheduledTime != nil || req.Timezone != nil || req.Frequency != nil || req.Weekday != nil
+	if req.Status != nil {
+		if report.Status == "paused" && *req.Status == "active" {
+			recalculate = true
+		}
+		report.Status = *req.Status
+	}
+	if !recalculate {
+		return nil
+	}
+
+	if req.ScheduledTime != nil {
+		report.ScheduledTime = *req.ScheduledTime
+	}
+	if req.Timezone != nil {
+		report.Timezone = *req.Timezone
+	}
+	if req.Frequency != nil {
+		report.Frequency = *req.Frequency
+	}
+	// A weekly report keeps its weekday unless another is sent. A daily one has none.
+	weekday := req.Weekday
+	if weekday == nil && report.Frequency == notify.DigestWeekly && report.Weekday.Valid {
+		weekday = &report.Weekday.String
+	}
+	if detail := reportScheduleProblem(report.Frequency, weekday); detail != nil {
+		return detail
+	}
+	if weekday == nil {
+		report.Weekday = sql.NullString{}
+	} else {
+		report.Weekday = sql.NullString{String: *weekday, Valid: true}
+	}
+
+	nextRun, err := notify.DigestSchedule{
+		Frequency: report.Frequency,
+		Weekday:   report.Weekday.String,
+		TimeOfDay: report.ScheduledTime,
+		Timezone:  report.Timezone,
+	}.NextAfter(time.Now())
+	if err != nil {
+		return &huma.ErrorDetail{Message: err.Error(), Location: "body.scheduled_time", Value: report.ScheduledTime}
+	}
+	report.NextRunAt = nextRun
+	return nil
+}
+
 // patchReportHandler handles PATCH /api/v1/orgs/{org_id}/reports/{id}.
 func (srv *Server) patchReportHandler(w http.ResponseWriter, r *http.Request) {
 	orgID, ok := r.Context().Value(ctxOrgID).(uuid.UUID)
@@ -314,135 +400,37 @@ func (srv *Server) patchReportHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	current, err := srv.store.GetScheduledReport(r.Context(), orgID, id)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "get scheduled report for patch", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if current == nil {
-		writeProblem(w, http.StatusNotFound, "not found")
+	watchlistIDs, detail := checkReportPatch(&req)
+	if detail != nil {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 		return
 	}
 
-	params := store.UpdateScheduledReportParams{
-		Name:              current.Name,
-		ScheduledTime:     current.ScheduledTime,
-		Timezone:          current.Timezone,
-		Frequency:         current.Frequency,
-		Weekday:           current.Weekday,
-		SeverityThreshold: current.SeverityThreshold,
-		WatchlistIds:      current.WatchlistIds,
-		SendOnEmpty:       current.SendOnEmpty,
-		AiSummary:         current.AiSummary,
-		Status:            current.Status,
-	}
-
-	recalcNextRun := false
-
-	if req.Name != nil {
-		if strings.TrimSpace(*req.Name) == "" {
-			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
-				&huma.ErrorDetail{Message: "name must not be empty", Location: "body.name", Value: ""})
-			return
+	current, updated, err := srv.store.UpdateScheduledReport(r.Context(), orgID, id, func(report *store.ScheduledReportRow) error {
+		if req.Name != nil {
+			report.Name = *req.Name
 		}
-		if detail := nameTooLong(*req.Name); detail != nil {
-			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
-			return
-		}
-		params.Name = *req.Name
-	}
-	if req.ScheduledTime != nil {
-		params.ScheduledTime = *req.ScheduledTime
-		recalcNextRun = true
-	}
-	if req.Timezone != nil {
-		if !notify.ValidDigestTimezone(*req.Timezone) {
-			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: "invalid timezone", Location: "body.timezone", Value: *req.Timezone})
-			return
-		}
-		params.Timezone = *req.Timezone
-		recalcNextRun = true
-	}
-	if req.Frequency != nil || req.Weekday != nil {
-		if req.Frequency != nil {
-			params.Frequency = *req.Frequency
-		}
-		// A weekly report keeps its weekday unless another is sent. A daily one has none.
-		weekday := req.Weekday
-		if weekday == nil && params.Frequency == notify.DigestWeekly && current.Weekday.Valid {
-			weekday = &current.Weekday.String
-		}
-		if detail := reportScheduleProblem(params.Frequency, weekday); detail != nil {
-			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
-			return
-		}
-		params.Weekday = sql.NullString{}
-		if weekday != nil {
-			params.Weekday = sql.NullString{String: *weekday, Valid: true}
-		}
-		recalcNextRun = true
-	}
-	if req.SeverityThreshold != nil {
-		if *req.SeverityThreshold == "" {
+		if req.SeverityThreshold != nil {
 			// Empty string clears the severity threshold to NULL (no filter).
-			params.SeverityThreshold = sql.NullString{}
-		} else if !validSeverityThresholds[*req.SeverityThreshold] {
-			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: "severity_threshold must be critical, high, medium, or low", Location: "body.severity_threshold", Value: *req.SeverityThreshold})
-			return
-		} else {
-			params.SeverityThreshold = sql.NullString{String: *req.SeverityThreshold, Valid: true}
+			report.SeverityThreshold = sql.NullString{String: *req.SeverityThreshold, Valid: *req.SeverityThreshold != ""}
 		}
-	}
-	if req.WatchlistIDs != nil {
-		ids := make([]uuid.UUID, len(*req.WatchlistIDs))
-		for i, s := range *req.WatchlistIDs {
-			wID, err := uuid.Parse(s)
-			if err != nil {
-				writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: "invalid watchlist_id: " + s, Location: "body.watchlist_ids", Value: s})
-				return
-			}
-			ids[i] = wID
+		if req.WatchlistIDs != nil {
+			report.WatchlistIds = watchlistIDs
 		}
-		params.WatchlistIds = ids
-	}
-	if req.SendOnEmpty != nil {
-		params.SendOnEmpty = *req.SendOnEmpty
-	}
-	if req.AISummary != nil {
-		params.AiSummary = *req.AISummary
-	}
-	if req.Status != nil {
-		switch *req.Status {
-		case "active", "paused":
-			// Un-pausing: recalculate next_run_at so the report resumes from now.
-			if current.Status == "paused" && *req.Status == "active" {
-				recalcNextRun = true
-			}
-			params.Status = *req.Status
-		default:
-			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: "status must be 'active' or 'paused'", Location: "body.status", Value: *req.Status})
-			return
+		if req.SendOnEmpty != nil {
+			report.SendOnEmpty = *req.SendOnEmpty
 		}
-	}
-
-	if recalcNextRun {
-		schedule := notify.DigestSchedule{
-			Frequency: params.Frequency,
-			Weekday:   params.Weekday.String,
-			TimeOfDay: params.ScheduledTime,
-			Timezone:  params.Timezone,
+		if req.AISummary != nil {
+			report.AiSummary = *req.AISummary
 		}
-		nextRun, err := schedule.NextAfter(time.Now())
-		if err != nil {
-			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: err.Error(), Location: "body.scheduled_time", Value: params.ScheduledTime})
-			return
-		}
-		params.NextRunAt = sql.NullTime{Time: nextRun, Valid: true}
-	}
-
-	updated, err := srv.store.UpdateScheduledReport(r.Context(), orgID, id, params)
+		return rescheduleReport(report, &req)
+	})
 	if err != nil {
+		var detail *huma.ErrorDetail
+		if errors.As(err, &detail) {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
+			return
+		}
 		if isUniqueViolation(err) {
 			writeProblem(w, http.StatusConflict, "a report with this name already exists")
 			return

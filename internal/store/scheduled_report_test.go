@@ -425,23 +425,21 @@ func TestUpdateScheduledReport(t *testing.T) {
 
 	// Update name, timezone, severity_threshold, send_on_empty, ai_summary, status.
 	nextRun := time.Now().Add(48 * time.Hour).Truncate(time.Microsecond)
-	updated, err := s.UpdateScheduledReport(ctx, org.ID, created.ID, store.UpdateScheduledReportParams{
-		Name:              "AfterUpdate",
-		ScheduledTime:     "14:30:00",
-		Timezone:          "Europe/London",
-		NextRunAt:         sql.NullTime{Time: nextRun, Valid: true},
-		Frequency:         "weekly",
-		Weekday:           sql.NullString{String: "friday", Valid: true},
-		SeverityThreshold: sql.NullString{String: "medium", Valid: true},
-		SendOnEmpty:       false,
-		AiSummary:         true,
-		Status:            "paused",
+	before, updated, err := s.UpdateScheduledReport(ctx, org.ID, created.ID, func(r *store.ScheduledReportRow) error {
+		r.Name, r.ScheduledTime, r.Timezone, r.NextRunAt = "AfterUpdate", "14:30:00", "Europe/London", nextRun
+		r.Frequency, r.Weekday = "weekly", sql.NullString{String: "friday", Valid: true}
+		r.SeverityThreshold = sql.NullString{String: "medium", Valid: true}
+		r.SendOnEmpty, r.AiSummary, r.Status = false, true, "paused"
+		return nil
 	})
 	if err != nil {
 		t.Fatalf("UpdateScheduledReport: %v", err)
 	}
-	if updated == nil {
-		t.Fatal("UpdateScheduledReport returned nil")
+	if before == nil || updated == nil {
+		t.Fatalf("UpdateScheduledReport = %v, %v, want the report before and after", before, updated)
+	}
+	if before.Name != "BeforeUpdate" || before.Frequency != "daily" || before.Status != "active" {
+		t.Errorf("before = %q %s %s, want BeforeUpdate daily active", before.Name, before.Frequency, before.Status)
 	}
 	if updated.Name != "AfterUpdate" {
 		t.Errorf("Name = %q, want AfterUpdate", updated.Name)
@@ -472,9 +470,8 @@ func TestUpdateScheduledReport(t *testing.T) {
 	}
 }
 
-// TestUpdateScheduledReport_KeepsAdvancedNextRun covers a rename whose report was read
-// before a digest run advanced it. The run's next_run_at must stay, or the digest is sent
-// again.
+// TestUpdateScheduledReport_KeepsAdvancedNextRun covers a rename after a digest run. The
+// run's next_run_at must stay, or the digest is sent again.
 func TestUpdateScheduledReport_KeepsAdvancedNextRun(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -486,12 +483,9 @@ func TestUpdateScheduledReport_KeepsAdvancedNextRun(t *testing.T) {
 	advanced := time.Now().Add(24 * time.Hour).Truncate(time.Microsecond)
 	mustAdvanceDueReport(t, s, ctx, due.ID, time.Now(), advanced, nil)
 
-	updated, err := s.UpdateScheduledReport(ctx, org.ID, due.ID, store.UpdateScheduledReportParams{
-		Name:          "AfterRename",
-		ScheduledTime: due.ScheduledTime,
-		Timezone:      due.Timezone,
-		Frequency:     due.Frequency,
-		Status:        due.Status,
+	_, updated, err := s.UpdateScheduledReport(ctx, org.ID, due.ID, func(r *store.ScheduledReportRow) error {
+		r.Name = "AfterRename"
+		return nil
 	})
 	if err != nil {
 		t.Fatalf("UpdateScheduledReport: %v", err)
@@ -504,40 +498,39 @@ func TestUpdateScheduledReport_KeepsAdvancedNextRun(t *testing.T) {
 	}
 }
 
-// TestUpdateScheduledReport_KeepsScheduleWithNextRun covers a rename whose report was read
-// before another update made it weekly. The rename keeps the stored next_run_at, so it must
-// keep the schedule that next_run_at was computed from.
+// TestUpdateScheduledReport_KeepsScheduleWithNextRun covers a rename that waits for another
+// update, in progress when the rename starts, that makes the report weekly. The rename keeps
+// both the weekly schedule and the next run that was computed from it.
 func TestUpdateScheduledReport_KeepsScheduleWithNextRun(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
 	org := s.MustCreateOrg(t, ctx, "ReportStaleOrg")
-	read := mustCreateScheduledReport(t, s, ctx, org.ID, "BeforeStale")
+	created := mustCreateScheduledReport(t, s, ctx, org.ID, "BeforeStale")
 
 	weeklyRun := time.Now().Add(6 * 24 * time.Hour).Truncate(time.Microsecond)
-	if _, err := s.UpdateScheduledReport(ctx, org.ID, read.ID, store.UpdateScheduledReportParams{
-		Name:          read.Name,
-		ScheduledTime: "14:30:00",
-		Timezone:      "Europe/London",
-		Frequency:     "weekly",
-		Weekday:       sql.NullString{String: "friday", Valid: true},
-		NextRunAt:     sql.NullTime{Time: weeklyRun, Valid: true},
-		Status:        read.Status,
+	renamed := make(chan struct{})
+	var got *store.ScheduledReportRow
+	var renameErr error
+	if _, _, err := s.UpdateScheduledReport(ctx, org.ID, created.ID, func(r *store.ScheduledReportRow) error {
+		go func() {
+			defer close(renamed)
+			_, got, renameErr = s.UpdateScheduledReport(ctx, org.ID, created.ID, func(r *store.ScheduledReportRow) error {
+				r.Name = "AfterStale"
+				return nil
+			})
+		}()
+		s.WaitForLockWait(t, ctx, "GetScheduledReportForUpdate", renamed)
+		r.ScheduledTime, r.Timezone, r.NextRunAt = "14:30:00", "Europe/London", weeklyRun
+		r.Frequency, r.Weekday = "weekly", sql.NullString{String: "friday", Valid: true}
+		return nil
 	}); err != nil {
 		t.Fatalf("UpdateScheduledReport (schedule): %v", err)
 	}
-
-	got, err := s.UpdateScheduledReport(ctx, org.ID, read.ID, store.UpdateScheduledReportParams{
-		Name:          "AfterStale",
-		ScheduledTime: read.ScheduledTime,
-		Timezone:      read.Timezone,
-		Frequency:     read.Frequency,
-		Weekday:       read.Weekday,
-		Status:        read.Status,
-	})
-	if err != nil {
-		t.Fatalf("UpdateScheduledReport (rename): %v", err)
+	<-renamed
+	if renameErr != nil || got == nil {
+		t.Fatalf("UpdateScheduledReport (rename) = %v, %v", got, renameErr)
 	}
 	if got.Name != "AfterStale" {
 		t.Errorf("Name = %q, want AfterStale", got.Name)
@@ -546,6 +539,38 @@ func TestUpdateScheduledReport_KeepsScheduleWithNextRun(t *testing.T) {
 		got.Frequency != "weekly" || got.Weekday.String != "friday" || !got.NextRunAt.Equal(weeklyRun) {
 		t.Errorf("schedule = %s %s %s %q, next run %v; want 14:30:00 Europe/London weekly friday, next run %v",
 			got.ScheduledTime, got.Timezone, got.Frequency, got.Weekday.String, got.NextRunAt, weeklyRun)
+	}
+}
+
+// TestUpdateScheduledReport_RefusedByEditStoresNothing covers an edit that changes a field
+// and then fails: its error reaches the caller and the stored report is unchanged.
+func TestUpdateScheduledReport_RefusedByEditStoresNothing(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "ReportRefusedEditOrg")
+	created := mustCreateScheduledReport(t, s, ctx, org.ID, "Original")
+
+	refused := errors.New("refused")
+	before, after, err := s.UpdateScheduledReport(ctx, org.ID, created.ID, func(r *store.ScheduledReportRow) error {
+		r.Name = "Changed"
+		return refused
+	})
+	if !errors.Is(err, refused) || before != nil || after != nil {
+		t.Errorf("UpdateScheduledReport = (%v, %v, %v), want (nil, nil, refused)", before, after, err)
+	}
+	got, err := s.GetScheduledReport(ctx, org.ID, created.ID)
+	if err != nil || got == nil || got.Name != "Original" {
+		t.Errorf("stored report = (%v, %v), want the name Original", got, err)
+	}
+}
+
+// editMustNotRun is an edit of a report that the caller must not reach.
+func editMustNotRun(t *testing.T) func(*store.ScheduledReportRow) error {
+	return func(r *store.ScheduledReportRow) error {
+		t.Errorf("edit was called with report %s", r.ID)
+		r.Name = "Hijacked"
+		return nil
 	}
 }
 
@@ -610,18 +635,11 @@ func TestUpdateScheduledReport_NotFound(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "ReportUpdateNFOrg")
 
-	result, err := s.UpdateScheduledReport(ctx, org.ID, uuid.New(), store.UpdateScheduledReportParams{
-		Name:          "Ghost",
-		ScheduledTime: "08:00:00",
-		Timezone:      "UTC",
-		Frequency:     "daily",
-		NextRunAt:     sql.NullTime{Time: time.Now().Add(24 * time.Hour), Valid: true},
-		Status:        "active",
-	})
+	before, result, err := s.UpdateScheduledReport(ctx, org.ID, uuid.New(), editMustNotRun(t))
 	if err != nil {
 		t.Fatalf("UpdateScheduledReport: %v", err)
 	}
-	if result != nil {
+	if before != nil || result != nil {
 		t.Error("expected nil for nonexistent report update")
 	}
 }
@@ -685,18 +703,11 @@ func TestScheduledReport_CrossOrgIsolation(t *testing.T) {
 	}
 
 	// Update with wrong org → nil (no-op).
-	updated, err := s.UpdateScheduledReport(ctx, org2.ID, report.ID, store.UpdateScheduledReportParams{
-		Name:          "Hijacked",
-		ScheduledTime: "12:00:00",
-		Timezone:      "UTC",
-		Frequency:     "daily",
-		NextRunAt:     sql.NullTime{Time: report.NextRunAt, Valid: true},
-		Status:        "active",
-	})
+	before, updated, err := s.UpdateScheduledReport(ctx, org2.ID, report.ID, editMustNotRun(t))
 	if err != nil {
 		t.Fatalf("UpdateScheduledReport(wrong org): %v", err)
 	}
-	if updated != nil {
+	if before != nil || updated != nil {
 		t.Error("UpdateScheduledReport with wrong org should return nil")
 	}
 	// Verify name unchanged.
@@ -737,18 +748,11 @@ func TestUpdateScheduledReport_SoftDeleted(t *testing.T) {
 	}
 
 	// Update on soft-deleted report → nil.
-	result, err := s.UpdateScheduledReport(ctx, org.ID, report.ID, store.UpdateScheduledReportParams{
-		Name:          "Revived",
-		ScheduledTime: "08:00:00",
-		Timezone:      "UTC",
-		Frequency:     "daily",
-		NextRunAt:     sql.NullTime{Time: report.NextRunAt, Valid: true},
-		Status:        "active",
-	})
+	before, result, err := s.UpdateScheduledReport(ctx, org.ID, report.ID, editMustNotRun(t))
 	if err != nil {
 		t.Fatalf("UpdateScheduledReport(soft-deleted): %v", err)
 	}
-	if result != nil {
+	if before != nil || result != nil {
 		t.Error("expected nil for soft-deleted report update")
 	}
 }

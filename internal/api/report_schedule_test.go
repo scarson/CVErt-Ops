@@ -363,9 +363,113 @@ func TestPatchReport_Schedule(t *testing.T) {
 	}
 }
 
+// patchUntilLockWait sends a PATCH in the background and returns once waiters PATCHes wait
+// for the report's row lock.
+func (a *reportAPI) patchUntilLockWait(t *testing.T, ctx context.Context, id, body string, waiters int) <-chan lockedResponse {
+	t.Helper()
+	return sendUntilLockWait(t, ctx, a.db, a.ts, http.MethodPatch, "/api/v1/orgs/"+a.orgID+"/reports/"+id, body,
+		[]*http.Cookie{requestCookie("access_token", a.token)}, "ScheduledReport", waiters)
+}
+
+// TestPatchReport_ConcurrentPatchesKeepEachOthersFields sends two PATCHes of different
+// fields while the report's row is locked. Both are applied, whichever runs first, and the
+// next run is that of the schedule they add up to.
+func TestPatchReport_ConcurrentPatchesKeepEachOthersFields(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	_, ts := newRegisterServer(t, db, "open")
+	a := newReportAPI(t, db, ts)
+	ctx := context.Background()
+	created := a.createWith(t, "Shared", "")
+
+	tx := holdLock(t, ctx, db, "SELECT 1 FROM scheduled_reports WHERE id = $1 FOR UPDATE", created.ID)
+	var responses []<-chan lockedResponse
+	for i, body := range []string{
+		`{"name":"Renamed","severity_threshold":"high","timezone":"Asia/Tokyo"}`,
+		`{"send_on_empty":false,"scheduled_time":"18:30","frequency":"weekly","weekday":"friday"}`,
+	} {
+		responses = append(responses, a.patchUntilLockWait(t, ctx, created.ID, body, i+1))
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	for _, r := range responses {
+		if resp := receiveResponse(t, r); resp.StatusCode != http.StatusOK {
+			t.Errorf("patch: got %d, want 200 (body %s)", resp.StatusCode, resp.body)
+		}
+	}
+
+	body := a.get(t, created.ID)
+	requireSchedule(t, body, "weekly", "friday")
+	got := decodeReport(t, body)
+	if got.Name != "Renamed" || got.SeverityThreshold == nil || *got.SeverityThreshold != "high" || got.SendOnEmpty ||
+		got.Timezone != "Asia/Tokyo" || got.ScheduledTime != "18:30:00" {
+		t.Errorf("report = %s, want the changes of both PATCHes", body)
+	}
+}
+
+// TestPatchReport_ChecksTheScheduleStoredWhenItWrites covers a PATCH of a weekly report's
+// weekday that waits for a writer making the report daily. A daily report has no weekday.
+func TestPatchReport_ChecksTheScheduleStoredWhenItWrites(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	_, ts := newRegisterServer(t, db, "open")
+	a := newReportAPI(t, db, ts)
+	ctx := context.Background()
+	created := a.createWith(t, "Switched", `,"frequency":"weekly","weekday":"monday"`)
+
+	tx := holdLock(t, ctx, db, "UPDATE scheduled_reports SET frequency = 'daily', weekday = NULL WHERE id = $1", created.ID)
+	patched := a.patchUntilLockWait(t, ctx, created.ID, `{"weekday":"friday"}`, 1)
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	resp := receiveResponse(t, patched)
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("patch: got %d, want 422 (body %s)", resp.StatusCode, resp.body)
+	}
+	requireOneProblem(t, resp.body, "body.weekday", "weekday applies only to a weekly report")
+	if got := decodeReport(t, a.get(t, created.ID)); got.Frequency != "daily" || got.Weekday != nil {
+		t.Errorf("report after a refused PATCH = %s, weekday %v, want daily without a weekday", got.Frequency, got.Weekday)
+	}
+}
+
+// TestPatchReport_ScheduleDuringDigestRun changes a report's time to one that passes while
+// a digest run holds the report. The PATCH takes effect after the run, so its next run is
+// the day after: the time that has passed would make the report due again at once.
+func TestPatchReport_ScheduleDuringDigestRun(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	_, ts := newRegisterServer(t, db, "open")
+	a := newReportAPI(t, db, ts)
+	ctx := context.Background()
+	created := decodeReport(t, a.create(t, `{"name":"Held","scheduled_time":"09:00","timezone":"UTC"}`, http.StatusCreated))
+	if _, err := db.DB().ExecContext(ctx,
+		`UPDATE scheduled_reports SET next_run_at = now() - interval '1 minute' WHERE id = $1`, created.ID); err != nil {
+		t.Fatalf("make report due: %v", err)
+	}
+
+	var slot time.Time
+	var patched <-chan lockedResponse
+	claimed, err := db.RunDueDigest(ctx, nil, func(run *store.DigestRun) error {
+		slot = time.Now().UTC().Truncate(time.Second).Add(3 * time.Second)
+		patched = a.patchUntilLockWait(t, ctx, created.ID, fmt.Sprintf(`{"scheduled_time":%q}`, slot.Format("15:04:05")), 1)
+		time.Sleep(time.Until(slot.Add(time.Millisecond))) // the slot has to pass on the clock the handler reads
+		return run.Advance(ctx, time.Now(), slot.Add(24*time.Hour), nil)
+	})
+	if err != nil || claimed == nil {
+		t.Fatalf("RunDueDigest = %v, %v, want the report claimed", claimed, err)
+	}
+	if resp := receiveResponse(t, patched); resp.StatusCode != http.StatusOK {
+		t.Fatalf("patch: got %d, want 200 (body %s)", resp.StatusCode, resp.body)
+	}
+	if got, want := decodeReport(t, a.get(t, created.ID)).NextRunAt, slot.Add(24*time.Hour).Format(time.RFC3339); got != want {
+		t.Errorf("next_run_at = %s, want %s", got, want)
+	}
+}
+
 // TestPatchReport_OverlappingDigestRun renames a report while a digest run holds it. The
-// handler has read the report before the run advances it, and must not write the old
-// next_run_at back: the report would be due again and its digest sent twice.
+// rename must keep the next_run_at the run sets: with the earlier one, the report would be
+// due again and its digest sent twice.
 func TestPatchReport_OverlappingDigestRun(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -382,9 +486,7 @@ func TestPatchReport_OverlappingDigestRun(t *testing.T) {
 	advanced := time.Now().UTC().Add(7 * 24 * time.Hour).Truncate(time.Second)
 	var patched <-chan lockedResponse
 	claimed, err := db.RunDueDigest(ctx, nil, func(run *store.DigestRun) error {
-		patched = sendUntilLockWait(t, ctx, db, ts, http.MethodPatch,
-			"/api/v1/orgs/"+a.orgID+"/reports/"+created.ID, `{"name":"Renamed"}`,
-			[]*http.Cookie{requestCookie("access_token", a.token)}, "UpdateScheduledReport", 1)
+		patched = a.patchUntilLockWait(t, ctx, created.ID, `{"name":"Renamed"}`, 1)
 		return run.Advance(ctx, time.Now(), advanced, nil)
 	})
 	if err != nil || claimed == nil {

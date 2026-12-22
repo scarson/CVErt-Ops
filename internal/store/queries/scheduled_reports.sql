@@ -25,22 +25,22 @@ SELECT * FROM scheduled_reports
 WHERE org_id = $1 AND deleted_at IS NULL
 ORDER BY created_at DESC, id DESC;
 
+-- name: GetScheduledReportForUpdate :one
+-- Locks the report for an edit computed from the values read, against other edits and
+-- digest runs. Unlike FOR UPDATE, this lock does not block the foreign-key checks of the
+-- tables that refer to the report.
+SELECT * FROM scheduled_reports
+WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+FOR NO KEY UPDATE;
+
 -- name: UpdateScheduledReport :one
--- A null next_run_at keeps the stored one, which a digest run may have advanced since
--- the caller read the report. It keeps the stored schedule too (scheduled_time,
--- timezone, frequency, weekday), which another update may have changed since then, so
--- that next_run_at always belongs to the schedule beside it.
 UPDATE scheduled_reports
 SET name               = @name,
-    scheduled_time     = CASE WHEN sqlc.narg('next_run_at')::timestamptz IS NULL
-                              THEN scheduled_time ELSE @scheduled_time END,
-    timezone           = CASE WHEN sqlc.narg('next_run_at')::timestamptz IS NULL
-                              THEN timezone ELSE @timezone END,
-    frequency          = CASE WHEN sqlc.narg('next_run_at')::timestamptz IS NULL
-                              THEN frequency ELSE @frequency END,
-    weekday            = CASE WHEN sqlc.narg('next_run_at')::timestamptz IS NULL
-                              THEN weekday ELSE sqlc.narg('weekday')::text END,
-    next_run_at        = COALESCE(sqlc.narg('next_run_at')::timestamptz, next_run_at),
+    scheduled_time     = @scheduled_time,
+    timezone           = @timezone,
+    frequency          = @frequency,
+    weekday            = @weekday,
+    next_run_at        = @next_run_at,
     severity_threshold = @severity_threshold,
     watchlist_ids      = @watchlist_ids,
     send_on_empty      = @send_on_empty,

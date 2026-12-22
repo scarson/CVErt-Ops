@@ -1521,9 +1521,9 @@ func TestWorker_Digest_FrequencyChange(t *testing.T) {
 		{notify.DigestWeekly, weekday},
 		{notify.DigestDaily, sql.NullString{}},
 	} {
-		if _, err := s.UpdateScheduledReport(ctx, org.ID, report.ID, store.UpdateScheduledReportParams{
-			Name: report.Name, ScheduledTime: report.ScheduledTime, Timezone: report.Timezone, Status: report.Status,
-			Frequency: step.frequency, Weekday: step.weekday, NextRunAt: sql.NullTime{Time: due, Valid: true},
+		if _, _, err := s.UpdateScheduledReport(ctx, org.ID, report.ID, func(r *store.ScheduledReportRow) error {
+			r.Frequency, r.Weekday, r.NextRunAt = step.frequency, step.weekday, due
+			return nil
 		}); err != nil {
 			t.Fatalf("make the report %s: %v", step.frequency, err)
 		}

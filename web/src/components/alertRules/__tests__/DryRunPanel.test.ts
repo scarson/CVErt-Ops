@@ -76,6 +76,14 @@ describe('DryRunPanel', () => {
     vi.useRealTimers()
   })
 
+  it('names the scrolling list of weeks, which takes keyboard focus', async () => {
+    mountPanel()
+    await run()
+    const scroller = wrapper.get('[tabindex="0"]')
+    expect(scroller.attributes('role')).toBe('region')
+    expect(scroller.attributes('aria-label')).toBe('Matching CVEs per week')
+  })
+
   it('sends nothing until it is asked, then the draft and 30 days', async () => {
     mountPanel()
     await vi.advanceTimersByTimeAsync(5000)

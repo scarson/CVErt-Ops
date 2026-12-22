@@ -220,7 +220,13 @@ function reportFailure(error: unknown) {
         <dt class="border-t pt-1">In the CISA KEV catalog</dt>
         <dd class="border-t pt-1 text-right tabular-nums">{{ formatCount(result.lookback.in_cisa_kev ?? 0) }}</dd>
       </dl>
-      <div v-if="result.lookback.per_week?.length" class="max-h-56 overflow-y-auto" tabindex="0">
+      <div
+        v-if="result.lookback.per_week?.length"
+        class="max-h-56 overflow-y-auto"
+        role="region"
+        aria-label="Matching CVEs per week"
+        tabindex="0"
+      >
         <table class="w-full">
           <caption class="sr-only">Matching CVEs per week</caption>
           <thead class="text-left text-muted-foreground">

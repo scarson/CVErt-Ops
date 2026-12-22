@@ -158,6 +158,23 @@ const whoamiBody = `{
 
 const testOrgID = "6f1c2b0e-3d4a-4e5f-8a9b-0c1d2e3f4a5b"
 
+// TestCVECommandsNameAnUnusableID checks that a lookup by an ID that names no record is refused before
+// the configuration is read, with what is wrong with the ID.
+func TestCVECommandsNameAnUnusableID(t *testing.T) {
+	for _, command := range []string{"get", "sources", "fix-status"} {
+		for id, fault := range map[string]string{
+			"\u00a0": "is blank",
+			"..":     "is a part of a URL path, not the ID of a record",
+		} {
+			res := runWith(t, testKey, nil, "", "cves", command, id)
+			want := "cvert: the ID " + fault + ": give a CVE ID or an advisory ID"
+			if res.code != exitUsage || res.stdout != "" || !strings.HasPrefix(res.stderr, want) {
+				t.Errorf("cves %s %q: exit %d, stdout %q, stderr %q; want 2 and %q", command, id, res.code, res.stdout, res.stderr, want)
+			}
+		}
+	}
+}
+
 // An unset shell variable expands to an empty value. A command that dropped it would answer for
 // more than was asked, or ask the server for another resource.
 func TestCommandsRefuseEmptyValues(t *testing.T) {

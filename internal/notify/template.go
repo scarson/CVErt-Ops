@@ -44,12 +44,14 @@ type ResolutionTemplateData struct {
 
 // DigestTemplateData is the context passed to digest email templates.
 type DigestTemplateData struct {
+	Title       string // "Daily Digest" or "Weekly Digest"
 	OrgName     string
 	ReportName  string
 	Date        string
 	CVEs        []CVESummary
 	TotalCount  int
 	Truncated   bool
+	EmptyText   string // shown when CVEs is empty
 	ViewAllURL  string
 	AISummary   string
 	CVErtOpsURL string

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1346,6 +1347,174 @@ func TestWorker_DigestPipeline_EndToEnd(t *testing.T) {
 	}
 	if lastRunAt.IsZero() {
 		t.Error("last_run_at should be set after digest execution")
+	}
+}
+
+// newBoundReport creates an active report with p's schedule and send_on_empty, bound to
+// a channel of its own.
+func newBoundReport(t *testing.T, ctx context.Context, s *testutil.TestDB, orgID uuid.UUID, p store.CreateScheduledReportParams) *store.ScheduledReportRow {
+	t.Helper()
+	p.Status = "active"
+	report, err := s.CreateScheduledReport(ctx, orgID, p)
+	if err != nil {
+		t.Fatalf("CreateScheduledReport: %v", err)
+	}
+	chanID, _ := mustCreateNotificationChannel(t, s, ctx, orgID, p.Name+"Chan")
+	if err := s.BindChannelToReport(ctx, orgID, report.ID, chanID); err != nil {
+		t.Fatalf("BindChannelToReport: %v", err)
+	}
+	return report
+}
+
+// weeklySchedule sets p to run weekly at the UTC weekday and time of slot, next at slot.
+func weeklySchedule(p store.CreateScheduledReportParams, slot time.Time) store.CreateScheduledReportParams {
+	slot = slot.UTC()
+	p.Frequency = sql.NullString{String: notify.DigestWeekly, Valid: true}
+	p.Weekday = sql.NullString{String: strings.ToLower(slot.Weekday().String()), Valid: true}
+	p.ScheduledTime = slot.Format("15:04:05")
+	p.Timezone = "UTC"
+	p.NextRunAt = slot
+	return p
+}
+
+var digestWorkerConfig = notify.WorkerConfig{
+	ClaimBatchSize:      10,
+	MaxAttempts:         3,
+	BackoffBaseSeconds:  1,
+	MaxConcurrentPerOrg: 4,
+}
+
+// TestWorker_Digest_Weekly runs a due weekly report with nothing to report: it sends one
+// digest and is next due a week after the slot it ran.
+func TestWorker_Digest_Weekly(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "DigestWeeklyOrg")
+
+	slot := time.Now().Add(-time.Hour).Truncate(time.Second)
+	report := newBoundReport(t, ctx, s, org.ID, weeklySchedule(store.CreateScheduledReportParams{
+		Name: "DigestWeekly", SendOnEmpty: true,
+	}, slot))
+
+	w := newTestWorker(s, plainHTTPClient(), digestWorkerConfig)
+	w.RunDigestOnce(ctx)
+	w.RunDigestOnce(ctx) // the report is no longer due
+
+	var deliveries int
+	var payload []byte
+	if err := s.DB().QueryRowContext(ctx,
+		`SELECT count(*), min(payload::text) FROM notification_deliveries WHERE report_id = $1`, report.ID).Scan(&deliveries, &payload); err != nil {
+		t.Fatalf("read deliveries: %v", err)
+	}
+	if deliveries != 1 {
+		t.Errorf("digest deliveries = %d, want 1", deliveries)
+	}
+	if want := `{"cves": [], "frequency": "weekly", "total_count": 0}`; string(payload) != want {
+		t.Errorf("payload = %s, want %s", payload, want)
+	}
+	got, err := s.GetScheduledReport(ctx, org.ID, report.ID)
+	if err != nil || got == nil {
+		t.Fatalf("GetScheduledReport = %v, %v", got, err)
+	}
+	if want := slot.AddDate(0, 0, 7); !got.NextRunAt.Equal(want) {
+		t.Errorf("next_run_at = %v, want %v", got.NextRunAt, want)
+	}
+}
+
+// TestWorker_Digest_WeeklyCatchUp runs a weekly report after three weeks without a
+// worker: one digest covers everything since the last run, and the next run is ahead.
+func TestWorker_Digest_WeeklyCatchUp(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "DigestCatchUpOrg")
+
+	const day = 24 * time.Hour
+	lastRun := time.Now().Add(-time.Hour).Truncate(time.Second).Add(-21 * day)
+	report := newBoundReport(t, ctx, s, org.ID, weeklySchedule(store.CreateScheduledReportParams{
+		Name: "DigestCatchUp",
+	}, lastRun.Add(7*day)))
+	if _, err := s.DB().ExecContext(ctx, `UPDATE scheduled_reports SET last_run_at = $2 WHERE id = $1`, report.ID, lastRun); err != nil {
+		t.Fatalf("set last_run_at: %v", err)
+	}
+	for id, modified := range map[string]time.Time{
+		"CVE-2026-1001": lastRun.Add(-day),
+		"CVE-2026-1002": lastRun.Add(day),
+		"CVE-2026-1003": lastRun.Add(10 * day),
+		"CVE-2026-1004": lastRun.Add(20 * day),
+	} {
+		s.SeedTestCVE(t, id, "high", &testutil.SeedCVEOpts{DateModifiedCanonical: &modified})
+	}
+
+	w := newTestWorker(s, plainHTTPClient(), digestWorkerConfig)
+	w.RunDigestOnce(ctx)
+	w.RunDigestOnce(ctx)
+
+	if n := len(digestPayloads(t, ctx, s.DB(), report.ID)); n != 1 {
+		t.Errorf("digest deliveries = %d, want 1 for all the missed runs", n)
+	}
+	want := map[string]int{"CVE-2026-1002": 1, "CVE-2026-1003": 1, "CVE-2026-1004": 1}
+	if got := digestCVECounts(t, ctx, s.DB(), report.ID); !maps.Equal(got, want) {
+		t.Errorf("digests per CVE = %v, want %v", got, want)
+	}
+	got, err := s.GetScheduledReport(ctx, org.ID, report.ID)
+	if err != nil || got == nil {
+		t.Fatalf("GetScheduledReport = %v, %v", got, err)
+	}
+	if want := lastRun.Add(28 * day); !got.NextRunAt.Equal(want) {
+		t.Errorf("next_run_at = %v, want the next slot %v", got.NextRunAt, want)
+	}
+}
+
+// TestWorker_Digest_FrequencyChange changes a report from daily to weekly and back
+// between runs. Each digest covers the time since the last one whatever the frequency,
+// so every CVE is in exactly one digest.
+func TestWorker_Digest_FrequencyChange(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "DigestFrequencyOrg")
+
+	due := time.Now().Add(-time.Hour).Truncate(time.Second)
+	report := newBoundReport(t, ctx, s, org.ID, store.CreateScheduledReportParams{
+		Name: "DigestFrequency", ScheduledTime: "10:00:00", Timezone: "UTC", NextRunAt: due,
+	})
+	weekday := sql.NullString{String: strings.ToLower(due.UTC().Weekday().String()), Valid: true}
+	w := newTestWorker(s, plainHTTPClient(), digestWorkerConfig)
+
+	want := map[string]int{}
+	for i, step := range []struct {
+		frequency string
+		weekday   sql.NullString
+	}{
+		{notify.DigestDaily, sql.NullString{}},
+		{notify.DigestWeekly, weekday},
+		{notify.DigestDaily, sql.NullString{}},
+	} {
+		if _, err := s.UpdateScheduledReport(ctx, org.ID, report.ID, store.UpdateScheduledReportParams{
+			Name: report.Name, ScheduledTime: report.ScheduledTime, Timezone: report.Timezone, Status: report.Status,
+			Frequency: step.frequency, Weekday: step.weekday, NextRunAt: sql.NullTime{Time: due, Valid: true},
+		}); err != nil {
+			t.Fatalf("make the report %s: %v", step.frequency, err)
+		}
+		// Stamped by the database's clock, as the report's creation is.
+		var now time.Time
+		if err := s.DB().QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+			t.Fatalf("read the database clock: %v", err)
+		}
+		id := fmt.Sprintf("CVE-2026-200%d", i)
+		s.SeedTestCVE(t, id, "high", &testutil.SeedCVEOpts{DateModifiedCanonical: &now})
+		want[id] = 1
+		w.RunDigestOnce(ctx)
+
+		payloads := digestPayloads(t, ctx, s.DB(), report.ID)
+		if len(payloads) != i+1 {
+			t.Fatalf("after the %s run %d: %d digests, want %d", step.frequency, i, len(payloads), i+1)
+		}
+	}
+	if got := digestCVECounts(t, ctx, s.DB(), report.ID); !maps.Equal(got, want) {
+		t.Errorf("digests per CVE = %v, want %v", got, want)
 	}
 }
 

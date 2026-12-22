@@ -3,6 +3,7 @@
 package notify
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -198,5 +199,24 @@ func TestDigestTemplateData(t *testing.T) {
 				t.Errorf("Truncated = %v, want %v", got.Truncated, tc.wantTruncated)
 			}
 		})
+	}
+}
+
+// TestDigestPayload_JSON pins the payload that webhook consumers read.
+func TestDigestPayload_JSON(t *testing.T) {
+	t.Parallel()
+	severity, score := "HIGH", 8.1
+	got, err := json.Marshal(digestPayload{
+		Frequency:  DigestWeekly,
+		TotalCount: 2,
+		CVEs:       []cveSnapshot{{CVEID: "CVE-2026-0001", Severity: &severity, CVSSV3Score: &score, InCISAKEV: true}},
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	const want = `{"frequency":"weekly","total_count":2,"cves":[` +
+		`{"cve_id":"CVE-2026-0001","severity":"HIGH","cvss_v3_score":8.1,"exploit_available":false,"in_cisa_kev":true}]}`
+	if string(got) != want {
+		t.Errorf("payload = %s, want %s", got, want)
 	}
 }

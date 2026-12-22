@@ -129,7 +129,7 @@ func slackMessages(kind string, payload []byte, title, baseURL string) ([][]byte
 			sections = append(sections, slackCVESection(s, "", baseURL))
 		}
 		if digest.TotalCount == 0 && len(digest.CVEs) == 0 {
-			sections = []string{"No CVEs matched."}
+			sections = []string{digestEmptyText}
 		}
 		remainder = slackDigestRemainder(digest.TotalCount, len(digest.CVEs), baseURL)
 	default:

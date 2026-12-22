@@ -24,10 +24,16 @@ const digestRescanWindow = 2 * time.Minute
 // digestEmailCVECap is the most CVEs one digest email lists (PLAN.md §12.1).
 const digestEmailCVECap = 25
 
-// digestPayload is the payload of a digest delivery. CVEs holds at most the
+// digestEmptyText is what a digest says when no CVE matched the report. It names no
+// period, because a run after an outage covers more than one.
+const digestEmptyText = "No new or changed CVEs matched this report since its last run."
+
+// digestPayload is the payload of a digest delivery. Frequency is the report's, daily or
+// weekly. CVEs holds at most the
 // digest query's row limit, highest severity first. TotalCount is the number of
 // CVEs that matched, so a consumer can tell when CVEs holds only part of them.
 type digestPayload struct {
+	Frequency  string        `json:"frequency"`
 	TotalCount int           `json:"total_count"`
 	CVEs       []cveSnapshot `json:"cves"`
 }
@@ -156,28 +162,10 @@ func (w *Worker) executeDigestReport(ctx context.Context, run *store.DigestRun) 
 	// Build the payload from the CVE rows. Every row carries the same total.
 	snaps := make([]cveSnapshot, len(cves))
 	for i, row := range cves {
-		var sev *string
-		if row.Severity.Valid {
-			sev = &row.Severity.String
-		}
-		snaps[i] = cveSnapshot{
-			CVEID:        row.CveID,
-			Severity:     sev,
-			Description:  row.DescriptionPrimary.String,
-			ExploitAvail: row.ExploitAvailable,
-			InCISAKEV:    row.InCisaKev,
-		}
-		if row.CvssV3Score.Valid {
-			snaps[i].CVSSV3Score = &row.CvssV3Score.Float64
-		}
-		if row.CvssV4Score.Valid {
-			snaps[i].CVSSV4Score = &row.CvssV4Score.Float64
-		}
-		if row.EpssScore.Valid {
-			snaps[i].EPSSScore = &row.EpssScore.Float64
-		}
+		snaps[i] = store.NewCVESnapshot(row.CveID, row.Severity, row.CvssV3Score, row.CvssV4Score, row.EpssScore,
+			row.DescriptionPrimary.String, row.ExploitAvailable, row.InCisaKev)
 	}
-	digest := digestPayload{CVEs: snaps}
+	digest := digestPayload{Frequency: report.Frequency, CVEs: snaps}
 	if len(cves) > 0 {
 		digest.TotalCount = int(cves[0].TotalCount)
 	}
@@ -211,13 +199,19 @@ func digestTemplateData(p digestPayload, reportName, orgName, externalURL string
 	if len(summaries) > digestEmailCVECap {
 		summaries = summaries[:digestEmailCVECap]
 	}
+	title := "Daily Digest"
+	if p.Frequency == DigestWeekly {
+		title = "Weekly Digest"
+	}
 	return DigestTemplateData{
+		Title:       title,
 		OrgName:     orgName,
 		ReportName:  reportName,
 		Date:        time.Now().UTC().Format("2006-01-02"),
 		CVEs:        summaries,
 		TotalCount:  p.TotalCount,
 		Truncated:   p.TotalCount > len(summaries),
+		EmptyText:   digestEmptyText,
 		ViewAllURL:  externalURL,
 		CVErtOpsURL: externalURL,
 	}

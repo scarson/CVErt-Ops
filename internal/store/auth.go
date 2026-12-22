@@ -148,13 +148,23 @@ func replacePassword(ctx context.Context, q *generated.Queries, id uuid.UUID, to
 	if err != nil {
 		return 0, fmt.Errorf("update password hash: %w", err)
 	}
-	if _, err := q.DeleteRememberDeviceTokens(ctx, id); err != nil {
-		return 0, fmt.Errorf("delete remember device tokens: %w", err)
-	}
-	if err := q.InvalidatePasswordResetTokens(ctx, id); err != nil {
-		return 0, fmt.Errorf("invalidate password reset tokens: %w", err)
+	if err := revokeDevicesAndResetLinks(ctx, q, id); err != nil {
+		return 0, err
 	}
 	return newVersion, nil
+}
+
+// revokeDevicesAndResetLinks deletes the user's remember-device tokens and invalidates the
+// user's outstanding password reset tokens. The caller's transaction holds the lock on the
+// user's row, which every transaction that writes these rows takes first.
+func revokeDevicesAndResetLinks(ctx context.Context, q *generated.Queries, userID uuid.UUID) error {
+	if _, err := q.DeleteRememberDeviceTokens(ctx, userID); err != nil {
+		return fmt.Errorf("delete remember device tokens: %w", err)
+	}
+	if err := q.InvalidatePasswordResetTokens(ctx, userID); err != nil {
+		return fmt.Errorf("invalidate password reset tokens: %w", err)
+	}
+	return nil
 }
 
 // UpsertUserIdentity creates or updates a user_identities row for the given provider.
@@ -321,6 +331,16 @@ func (s *Store) RecordLoginFailure(ctx context.Context, email string, threshold 
 func (s *Store) RecordLoginSuccess(ctx context.Context, email string) error {
 	return s.withBypassTx(ctx, func(q *generated.Queries) error {
 		return q.RecordLoginSuccess(ctx, email)
+	})
+}
+
+// ClearLoginLock resets the lockout state of an account whose current lock was set at
+// lockedAt. It changes nothing when the account has no lock or another one, so of the
+// attempts that find one lock expired, only the first resets the failure count.
+// Uses withBypassTx since it runs from the login flow before org context.
+func (s *Store) ClearLoginLock(ctx context.Context, email string, lockedAt time.Time) error {
+	return s.withBypassTx(ctx, func(q *generated.Queries) error {
+		return q.ClearLoginLock(ctx, generated.ClearLoginLockParams{Email: email, LockedAt: lockedAt})
 	})
 }
 

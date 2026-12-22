@@ -15,6 +15,17 @@ import (
 const (
 	semverIdentifiers = `[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*`
 	semverSuffixes    = `(?:-` + semverIdentifiers + `)?(?:\+` + semverIdentifiers + `)?$`
+
+	// gemCPU and gemOS are the processors and operating systems of a gem platform.
+	// The operating systems are those RubyGems knows (Gem::Platform#initialize), with
+	// the version or C library it accepts after each, and "ruby", its name for a gem
+	// with no compiled part.
+	gemCPU = `(?:x86(?:_64)?|i[3-6]86|x64|amd64|ia64|arm(?:64|v[5-8][a-z]*)?|aarch64|` +
+		`(?:ppc|powerpc)(?:64)?(?:le)?|s390x?|riscv(?:32|64)|sparc(?:64)?|mips(?:64)?(?:el)?|loongarch64|wasm32|universal)`
+	gemOS = `(?:ruby|jruby|java(?:-?[0-9]+(?:\.[0-9]+)*)?|linux(?:-[0-9a-z]+)?|darwin(?:-?[0-9]+)?|` +
+		`mingw(?:32|-?ucrt)?|mswin(?:32|64)(?:[-_][0-9]+)?|cygwin|(?:freebsd|aix|dalvik)(?:-?[0-9]+)?|` +
+		`(?:openbsd|solaris|dotnet|macruby)(?:-?[0-9]+(?:\.[0-9]+)*)?|netbsdelf|wasi)`
+	gemPlatformSuffix = `-(?:` + gemCPU + `-)?` + gemOS
 )
 
 // The patterns below are the only check on syntax. semantic.Parse succeeds for
@@ -26,7 +37,7 @@ var (
 	semverSyntax = regexp.MustCompile(`^v?[0-9]+(?:\.[0-9]+){0,2}` + semverSuffixes)
 	nugetSyntax  = regexp.MustCompile(`^v?[0-9]+(?:\.[0-9]+){0,3}` + semverSuffixes)
 	mavenSyntax  = regexp.MustCompile(`^[0-9][0-9A-Za-z._+-]*$`)
-	gemSyntax    = regexp.MustCompile(`^[0-9]+(?:\.[0-9A-Za-z]+)*(?:-` + semverIdentifiers + `)?$`)
+	gemSyntax    = regexp.MustCompile(`^[0-9]+(?:\.[0-9A-Za-z]+)*(?:-` + semverIdentifiers + `)?(?:` + gemPlatformSuffix + `)?$`)
 	dpkgSyntax   = regexp.MustCompile(`^(?:[0-9]+:)?[0-9](?:[0-9A-Za-z.+~-]*[0-9A-Za-z.+~])?$`)
 	rpmSyntax    = regexp.MustCompile(`^(?:[0-9]+:)?[0-9](?:[0-9A-Za-z._+~^-]*[0-9A-Za-z._+~^])?$`)
 	apkSyntax    = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)*[a-z]?(?:_(?:alpha|beta|pre|rc|cvs|svn|git|hg|p)[0-9]*)*(?:-r[0-9]+)?$`)
@@ -47,6 +58,8 @@ var (
 		`(?:[.-]?(dev))?` +
 		`(?:\+[0-9A-Za-z._+-]+)?$`)
 
+	gemPlatform = regexp.MustCompile(gemPlatformSuffix + `$`)
+
 	// gitCommit matches the commit hashes in OSV ranges of type GIT, which have
 	// no version order. One can start with a digit and pass the patterns above.
 	gitCommit = regexp.MustCompile(`^[0-9a-f]{40}(?:[0-9a-f]{24})?$`)
@@ -63,6 +76,17 @@ type ecosystemRule struct {
 	rangeStart         func(introduced string) string
 	againstBound       func(version, bound string) string
 	takesReleaseSuffix bool
+}
+
+// withoutGemPlatform drops the platform that Gemfile.lock and a gem's file name write
+// after the version, as in 1.15.6-x86_64-linux: it names a build of the release. Only
+// a platform RubyGems knows is dropped, because any other suffix, as in 1.0.0-rc1,
+// makes a pre-release.
+func withoutGemPlatform(v string) string {
+	if at := gemPlatform.FindStringIndex(v); at != nil {
+		return v[:at[0]]
+	}
+	return v
 }
 
 // withoutLocalLabel drops the local label of a PyPI version, such as +cu118, unless
@@ -125,7 +149,7 @@ var ecosystems = map[string]ecosystemRule{
 	"PyPI":      {syntax: pep440Syntax, againstBound: withoutLocalLabel},
 	"Maven":     {syntax: mavenSyntax},
 	"Packagist": composerRule,
-	"RubyGems":  {syntax: gemSyntax},
+	"RubyGems":  {syntax: gemSyntax, canonical: withoutGemPlatform},
 	"Debian":    {syntax: dpkgSyntax, takesReleaseSuffix: true},
 	"Ubuntu":    {syntax: dpkgSyntax, takesReleaseSuffix: true},
 	"Alpine":    {syntax: apkSyntax, takesReleaseSuffix: true},

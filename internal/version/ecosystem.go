@@ -42,7 +42,9 @@ var (
 	// branch (1.0.x-dev), or a Drupal module numbered after its core release
 	// (8.x-5.25). The library would read the number before the x as the major version.
 	composerWildcard = regexp.MustCompile(`(?i)\.x(?:[-._+]|$)`)
-	composerRelease  = regexp.MustCompile(`^(v?[0-9]+(?:\.[0-9]+)*)([^+]*)`)
+	// composerParts captures a version's release numbers and its suffix, without
+	// build metadata.
+	composerParts = regexp.MustCompile(`^(v?[0-9]+(?:\.[0-9]+)*)([^+]*)`)
 
 	// gitCommit matches the commit hashes in OSV ranges of type GIT, which have
 	// no version order. One can start with a digit and pass the patterns above.
@@ -52,24 +54,32 @@ var (
 // ecosystemRule describes one ecosystem. A release suffix is the part of a
 // distribution's name after the first colon, such as Ubuntu:26.04:LTS. refused,
 // where set, matches versions that pass syntax but have no certain order.
-// normalize, where set, gives the spelling of a version that is compared.
+// align, where set, gives the spellings under which two versions are compared.
 type ecosystemRule struct {
 	syntax             *regexp.Regexp
 	refused            *regexp.Regexp
-	normalize          func(string) string
+	align              func(a, b string) (alignedA, alignedB string)
 	takesReleaseSuffix bool
 }
 
-var composerRule = ecosystemRule{syntax: composerSyntax, refused: composerWildcard, normalize: normalizeComposer}
+var composerRule = ecosystemRule{syntax: composerSyntax, refused: composerWildcard, align: alignComposer}
 
-// normalizeComposer pads a version's release to four numbers and drops its build
-// metadata, as Composer does, so that 2.5 and 2.5.0 are one version.
-func normalizeComposer(v string) string {
-	m := composerRelease.FindStringSubmatch(v)
-	if m == nil {
-		return v
+// alignComposer gives two Composer versions the same count of release numbers, so
+// that 2.5 and 2.5.0 are equal, and drops their build metadata, which has no order.
+// A release and a suffixed version keep their counts, because a range from 8.0 is
+// written to include 8.0.0-beta10, and the library orders them so.
+func alignComposer(a, b string) (alignedA, alignedB string) {
+	ma, mb := composerParts.FindStringSubmatch(a), composerParts.FindStringSubmatch(b)
+	if ma == nil || mb == nil {
+		return a, b
 	}
-	return m[1] + strings.Repeat(".0", max(0, 3-strings.Count(m[1], "."))) + m[2]
+	releaseA, releaseB := ma[1], mb[1]
+	if (ma[2] == "") == (mb[2] == "") {
+		missing := strings.Count(releaseA, ".") - strings.Count(releaseB, ".")
+		releaseA += strings.Repeat(".0", max(0, -missing))
+		releaseB += strings.Repeat(".0", max(0, missing))
+	}
+	return releaseA + ma[2], releaseB + mb[2]
 }
 
 // ecosystems holds every supported ecosystem under its OSV name. Names are
@@ -174,8 +184,8 @@ func ecosystemScheme(ecosystem string) (scheme, error) {
 				(rule.refused == nil || !rule.refused.MatchString(v))
 		},
 		compare: func(a, b string) (int, error) {
-			if rule.normalize != nil {
-				a, b = rule.normalize(a), rule.normalize(b)
+			if rule.align != nil {
+				a, b = rule.align(a, b)
 			}
 			return compareInEcosystem(name, a, b)
 		},

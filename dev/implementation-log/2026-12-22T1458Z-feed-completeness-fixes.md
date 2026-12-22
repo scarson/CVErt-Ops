@@ -17,7 +17,7 @@ Fixes for records that feeds serve and the application lost, or stored wrongly, 
 | Reference URLs | `internal/merge/resolve.go` | A query that Go cannot parse is kept as sent, so gitweb commit links stay distinct. |
 | OSV ranges | `internal/feed/osv` | A range whose events cannot be read is stored without bounds, which a check cannot evaluate. |
 | EPSS | `internal/store/queries/cves.sql` | The daily update leaves out rejected and withdrawn CVEs. |
-| Drupal modules | `internal/ecosystem`, `internal/version` | A Composer item also reads `Packagist:https://packages.drupal.org/8`; Composer versions are padded to four numbers, and `8.x-5.25` and `1.0.x-dev` cannot be evaluated. |
+| Drupal modules | `internal/ecosystem`, `internal/version` | A Composer item also reads `Packagist:https://packages.drupal.org/8`; `2.5` and `2.5.0` are one Composer version, and `8.x-5.25` and `1.0.x-dev` cannot be evaluated. |
 
 ## Key implementation decisions
 
@@ -28,5 +28,6 @@ Fixes for records that feeds serve and the application lost, or stored wrongly, 
 
 ## Gotchas discovered
 
+- **Composer versions cannot simply be padded to one length.** A range from `8.0` is written to include `8.0.0-beta10`, and OSV lists it so (GHSA-7fh9-933g-885p). Padding `8.0` to `8.0.0.0` puts the pre-release outside the range. The pinned hash of CVE-2018-7600 caught it. Two versions are given the same length only when both or neither has a suffix.
 - **A stored GHSA 0.0 stays until the advisory is ingested again.** The merge recomputes from `cve_sources.normalized_json`. `UPDATE feed_sync_state SET cursor_json = NULL WHERE feed_name = 'ghsa'` makes the next run read every advisory.
 - **References are not a `material_hash` input**, so the URL fix moves no hash. The score fix moves ten of the pinned hashes in `internal/merge/testdata/golden_material_hashes.json`.

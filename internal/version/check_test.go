@@ -114,10 +114,14 @@ func TestCheck_NativeOrdering(t *testing.T) {
 		{"nuget fourth component is above three", "NuGet", "1.0.0.1", Range{Introduced: "0", Fixed: "1.0.0"}, NotAffected},
 		{"rubygems letter segment is a pre-release", "RubyGems", "1.0.0.pre", Range{Introduced: "0", Fixed: "1.0.0"}, Affected},
 		{"packagist beta is below release", "Packagist", "1.0.0-beta1", Range{Introduced: "0", Fixed: "1.0.0"}, Affected},
-		// Composer pads a release to four numbers and drops build metadata.
+		// To Composer 2.5 and 2.5.0 are one version, and build metadata does not count.
 		{"packagist implicit zeros equal the last affected", "Packagist", "2.5.0", Range{Introduced: "0", LastAffected: "2.5"}, Affected},
 		{"packagist implicit zeros equal introduced", "Packagist", "v6.2", Range{Introduced: "6.2.0", Fixed: "6.2.1"}, Affected},
 		{"packagist pre-release with implicit zeros", "Packagist", "1.0-beta1", Range{Introduced: "1.0.0-beta1", Fixed: "1.0.0-beta2"}, Affected},
+		// A bound written short covers its pre-releases: OSV lists 8.0.0-beta10 as inside
+		// a range introduced at 8.0 (GHSA-7fh9-933g-885p).
+		{"packagist pre-release is inside a range from its short release", "Packagist", "8.0.0-beta10", Range{Introduced: "8.0", Fixed: "8.3.9"}, Affected},
+		{"packagist pre-release is below its full release", "Packagist", "8.0.0-beta10", Range{Introduced: "8.0.0", Fixed: "8.3.9"}, NotAffected},
 		{"packagist fourth number is above three", "Packagist", "1.0.0.1", Range{Introduced: "0", Fixed: "1.0.0"}, NotAffected},
 		{"packagist patch is above release", "Packagist", "2.4.6-p1", Range{Introduced: "0", Fixed: "2.4.6"}, NotAffected},
 		{"packagist build metadata is ignored", "Packagist", "1.0.0+build5", Range{Introduced: "1.0.0", Fixed: "1.0.1"}, Affected},

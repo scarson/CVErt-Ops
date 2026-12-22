@@ -314,7 +314,7 @@ func TestTeamsMessages_Size(t *testing.T) {
 			}{
 				{"alert", alerts, count / teamsCVEsPerMessage},
 				{kindResolution, resolutions, count / teamsCVEsPerMessage},
-				{"digest", digestPayload{TotalCount: 9999, CVEs: alerts[:500]}, 3},
+				{"digest", digestPayload{DeletedWatchlists: 9999, TotalCount: 9999, CVEs: alerts[:500]}, 3},
 			} {
 				bodies := renderTeams(t, tc.kind, tc.payload, long, baseURL)
 				if len(bodies) != tc.want {

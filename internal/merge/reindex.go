@@ -1,4 +1,4 @@
-// ABOUTME: Full rebuild of cve_search_index from the canonical cves rows and their packages.
+// ABOUTME: Rebuild of cve_search_index from the canonical cves rows and their packages, in resumable slices.
 // ABOUTME: Runs as the system_reindex job behind POST /api/v1/admin/reindex.
 package merge
 
@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -17,10 +18,29 @@ import (
 // The admin API enqueues on it and the worker pool consumes it.
 const SearchReindexQueue = "system_reindex"
 
-// RebuildSearchIndex recomputes every cve_search_index row from the canonical
-// cves row and its affected packages, using the same tsvector recipe as merge
-// step 10 (UpsertCVESearchIndex). It walks the corpus in cve_id order, in
-// batches of batchSize, and returns the number of CVEs it rebuilt.
+// SearchReindexMaxAttempts is how often one run of a rebuild job is tried. Each run
+// continues from the last one's progress (RebuildProgress), and a run that advanced gives
+// the next one all its attempts.
+const SearchReindexMaxAttempts = 5
+
+// RebuildProgress is how far a rebuild has got. It is the payload of the rebuild's job;
+// the zero value starts from the first CVE.
+type RebuildProgress struct {
+	// After is the last CVE ID rebuilt.
+	After string `json:"after,omitempty"`
+	// Rebuilt is the number of CVEs rebuilt so far.
+	Rebuilt int `json:"rebuilt,omitempty"`
+}
+
+// RebuildSearchIndex recomputes cve_search_index rows from the canonical cves
+// row and its affected packages, using the same tsvector recipe as merge
+// step 10 (UpsertCVESearchIndex). It walks the corpus in cve_id order from
+// progress, in batches of batchSize, until it reaches the end, which it reports
+// as done, or until it has worked for the time slice. It rebuilds at least one
+// batch, and returns the progress the next call continues from.
+//
+// A CVE added or changed while a rebuild is in progress needs no second visit:
+// its merge writes the row itself, wherever the rebuild has got to.
 //
 // Each batch is one transaction that takes the per-CVE merge advisory lock
 // for every CVE in the batch before reading them. Under READ COMMITTED the read
@@ -31,23 +51,22 @@ const SearchReindexQueue = "system_reindex"
 // ID while waiting for its destination can deadlock with it. Postgres aborts
 // one of the two transactions; when the batch is the one aborted, it is rolled
 // back whole and retried up to maxBatchAttempts times.
-func RebuildSearchIndex(ctx context.Context, s Store, batchSize int32) (int, error) {
+func RebuildSearchIndex(ctx context.Context, s Store, batchSize int32, progress RebuildProgress, slice time.Duration) (next RebuildProgress, done bool, err error) {
 	if batchSize <= 0 {
-		return 0, errors.New("rebuild search index: batch size must be positive")
+		return progress, false, errors.New("rebuild search index: batch size must be positive")
 	}
 
-	total := 0
-	after := ""
+	start := time.Now()
 	for {
 		ids, err := generated.New(s.DB()).ListCVEIDsAfter(ctx, generated.ListCVEIDsAfterParams{
-			AfterCveID: after,
+			AfterCveID: progress.After,
 			BatchSize:  batchSize,
 		})
 		if err != nil {
-			return total, fmt.Errorf("rebuild search index: list CVE IDs after %q: %w", after, err)
+			return progress, false, fmt.Errorf("rebuild search index: list CVE IDs after %q: %w", progress.After, err)
 		}
 		if len(ids) == 0 {
-			return total, nil
+			return progress, true, nil
 		}
 
 		var n int
@@ -58,10 +77,13 @@ func RebuildSearchIndex(ctx context.Context, s Store, batchSize int32) (int, err
 			}
 		}
 		if err != nil {
-			return total, fmt.Errorf("rebuild search index: batch after %q: %w", after, err)
+			return progress, false, fmt.Errorf("rebuild search index: batch after %q: %w", progress.After, err)
 		}
-		total += n
-		after = ids[len(ids)-1]
+		progress.Rebuilt += n
+		progress.After = ids[len(ids)-1]
+		if time.Since(start) >= slice {
+			return progress, false, nil
+		}
 	}
 }
 
@@ -99,15 +121,20 @@ func rebuildSearchIndexBatch(ctx context.Context, s Store, ids []string) (int, e
 	if err != nil {
 		return 0, fmt.Errorf("read search index inputs: %w", err)
 	}
-	for _, r := range rows {
-		if err := q.UpsertCVESearchIndex(ctx, generated.UpsertCVESearchIndexParams{
-			CveID:        r.CveID,
-			Description:  r.DescriptionPrimary.String,
-			CweNames:     strings.Join(r.CweIds, " "),
-			PackageNames: strings.Join(ftsPackageNames(r.PackageNames), " "),
-		}); err != nil {
-			return 0, fmt.Errorf("upsert search index for %s: %w", r.CveID, err)
-		}
+	batch := generated.UpsertCVESearchIndexBatchParams{
+		CveIds:       make([]string, len(rows)),
+		Descriptions: make([]string, len(rows)),
+		CweNames:     make([]string, len(rows)),
+		PackageNames: make([]string, len(rows)),
+	}
+	for i, r := range rows {
+		batch.CveIds[i] = r.CveID
+		batch.Descriptions[i] = r.DescriptionPrimary.String
+		batch.CweNames[i] = strings.Join(r.CweIds, " ")
+		batch.PackageNames[i] = strings.Join(ftsPackageNames(r.PackageNames), " ")
+	}
+	if err := q.UpsertCVESearchIndexBatch(ctx, batch); err != nil {
+		return 0, fmt.Errorf("upsert search index: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {

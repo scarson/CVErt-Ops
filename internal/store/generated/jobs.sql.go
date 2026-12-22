@@ -62,7 +62,7 @@ func (q *Queries) ClaimJob(ctx context.Context, arg ClaimJobParams) (JobQueue, e
 	return i, err
 }
 
-const completeJob = `-- name: CompleteJob :exec
+const completeJob = `-- name: CompleteJob :execrows
 UPDATE job_queue
 SET
     status      = 'succeeded',
@@ -70,11 +70,76 @@ SET
     locked_by   = NULL,
     locked_at   = NULL
 WHERE id = $1
+  AND status = 'running'
+  AND locked_by = $2
+  AND attempts = $3
+  AND locked_at = $4
 `
 
-func (q *Queries) CompleteJob(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.ExecContext(ctx, completeJob, id)
-	return err
+type CompleteJobParams struct {
+	ID       uuid.UUID
+	LockedBy sql.NullString
+	Attempts int32
+	LockedAt sql.NullTime
+}
+
+// Affects no row unless the caller's claim still holds the job: stale recovery may have
+// released it, and another claim may have taken it since. locked_at tells two claims of
+// one worker apart when ContinueJob has set attempts back between them.
+func (q *Queries) CompleteJob(ctx context.Context, arg CompleteJobParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, completeJob,
+		arg.ID,
+		arg.LockedBy,
+		arg.Attempts,
+		arg.LockedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const continueJob = `-- name: ContinueJob :execrows
+UPDATE job_queue
+SET
+    status     = 'pending',
+    payload    = $1,
+    attempts   = 0,
+    last_error = NULL,
+    run_after  = now(),
+    locked_by  = NULL,
+    locked_at  = NULL
+WHERE id = $2
+  AND status = 'running'
+  AND locked_by = $3
+  AND attempts = $4
+  AND locked_at = $5
+`
+
+type ContinueJobParams struct {
+	Payload  json.RawMessage
+	ID       uuid.UUID
+	LockedBy sql.NullString
+	Attempts int32
+	LockedAt sql.NullTime
+}
+
+// Returns the job to 'pending' with the payload its next run starts from and with all its
+// attempts. The row keeps its lock key throughout, so no second job can be enqueued
+// between two runs.
+// Affects no row unless the caller's claim still holds the job (see CompleteJob).
+func (q *Queries) ContinueJob(ctx context.Context, arg ContinueJobParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, continueJob,
+		arg.Payload,
+		arg.ID,
+		arg.LockedBy,
+		arg.Attempts,
+		arg.LockedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const enqueueJob = `-- name: EnqueueJob :one
@@ -107,10 +172,10 @@ func (q *Queries) EnqueueJob(ctx context.Context, arg EnqueueJobParams) (uuid.UU
 	return id, err
 }
 
-const failJob = `-- name: FailJob :exec
+const failJob = `-- name: FailJob :execrows
 UPDATE job_queue
 SET
-    last_error  = $2,
+    last_error  = $1,
     locked_by   = NULL,
     locked_at   = NULL,
     status      = CASE
@@ -125,19 +190,36 @@ SET
                       WHEN attempts >= max_attempts THEN now()
                       ELSE NULL
                   END
-WHERE id = $1
+WHERE id = $2
+  AND status = 'running'
+  AND locked_by = $3
+  AND attempts = $4
+  AND locked_at = $5
 `
 
 type FailJobParams struct {
-	ID        uuid.UUID
 	LastError sql.NullString
+	ID        uuid.UUID
+	LockedBy  sql.NullString
+	Attempts  int32
+	LockedAt  sql.NullTime
 }
 
 // Moves job to 'pending' with exponential backoff, or 'dead' if attempts exhausted.
 // Note: attempts was already incremented by ClaimJob.
-func (q *Queries) FailJob(ctx context.Context, arg FailJobParams) error {
-	_, err := q.db.ExecContext(ctx, failJob, arg.ID, arg.LastError)
-	return err
+// Affects no row unless the caller's claim still holds the job (see CompleteJob).
+func (q *Queries) FailJob(ctx context.Context, arg FailJobParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, failJob,
+		arg.LastError,
+		arg.ID,
+		arg.LockedBy,
+		arg.Attempts,
+		arg.LockedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const hasPendingOrRunningJob = `-- name: HasPendingOrRunningJob :one
@@ -212,4 +294,24 @@ func (q *Queries) RecoverStaleJobs(ctx context.Context, dollar_1 interface{}) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const setPendingJobPayload = `-- name: SetPendingJobPayload :one
+UPDATE job_queue SET payload = $1
+WHERE lock_key = $2::text AND status = 'pending' AND payload IS DISTINCT FROM $1
+RETURNING id
+`
+
+type SetPendingJobPayloadParams struct {
+	Payload json.RawMessage
+	LockKey string
+}
+
+// Replaces the payload of the pending job with the lock key. No row when there is no
+// such job, it is running, or it has this payload already.
+func (q *Queries) SetPendingJobPayload(ctx context.Context, arg SetPendingJobPayloadParams) (uuid.UUID, error) {
+	row := q.db.QueryRowContext(ctx, setPendingJobPayload, arg.Payload, arg.LockKey)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }

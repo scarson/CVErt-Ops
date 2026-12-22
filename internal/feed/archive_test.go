@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -253,19 +254,27 @@ func TestArchivePager_RemovesDownloadedArchive(t *testing.T) {
 		entry("a/1.json"), entry("a/2.json"), entry("a/3.json"),
 	}))
 
+	requireGone := func(t *testing.T, f *TempFile) {
+		t.Helper()
+		if _, err := f.Stat(); !errors.Is(err, os.ErrClosed) {
+			t.Errorf("archive file still open: Stat error = %v", err)
+		}
+		if _, err := os.Stat(f.Name()); !os.IsNotExist(err) {
+			t.Errorf("archive still in the temp directory: %v", err)
+		}
+	}
+
 	t.Run("closed part-way", func(t *testing.T) {
 		pager := newTestPager(srv, 2)
 		readPage(t, pager, "")
-		path := pager.archivePath()
-		if _, err := os.Stat(path); err != nil {
-			t.Fatalf("archive missing while the pass is in progress: %v", err)
+		held := pager.archive.file
+		if _, err := held.Stat(); err != nil {
+			t.Fatalf("archive closed while the pass is in progress: %v", err)
 		}
 		if err := pager.Close(); err != nil {
 			t.Fatalf("Close: %v", err)
 		}
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Errorf("archive still present after Close: %v", err)
-		}
+		requireGone(t, held)
 		if err := pager.Close(); err != nil {
 			t.Errorf("second Close: %v", err)
 		}
@@ -274,11 +283,9 @@ func TestArchivePager_RemovesDownloadedArchive(t *testing.T) {
 	t.Run("pass ends", func(t *testing.T) {
 		pager := newTestPager(srv, 2)
 		page1 := readPage(t, pager, "")
-		path := pager.archivePath()
+		held := pager.archive.file
 		readPage(t, pager, page1.Last)
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Errorf("archive still present after the last page: %v", err)
-		}
+		requireGone(t, held)
 	})
 }
 

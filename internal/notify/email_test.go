@@ -35,6 +35,87 @@ func TestEmailSend_BasicDelivery(t *testing.T) {
 	require.Equal(t, "Test Subject", msgs[0].Subject)
 }
 
+// smtpConfig returns the settings that send to smtp from the tests' sender address.
+func smtpConfig(smtp *testutil.TestSMTP) notify.SmtpConfig {
+	return notify.SmtpConfig{Host: smtp.Host, Port: smtp.Port, From: "test@cvert-ops.local"}
+}
+
+// receivedMessage waits for the one message in mbx and returns it with its headers.
+func receivedMessage(t *testing.T, mbx testutil.Mailbox) testutil.InboxMessageDetail {
+	t.Helper()
+	msgs := mbx.WaitForMessages(t, 1)
+	require.Len(t, msgs, 1)
+	msg := mbx.Message(t, msgs[0].ID)
+	// Checks for an absent header would pass on headers that were not decoded.
+	require.Lenf(t, msg.Headers["Subject"], 1, "Subject header in %v", msg.Headers)
+	return msg
+}
+
+// requireNoHeader fails if msg has a header called name, in any case.
+func requireNoHeader(t *testing.T, msg testutil.InboxMessageDetail, name string) {
+	t.Helper()
+	for header, values := range msg.Headers {
+		require.Falsef(t, strings.EqualFold(header, name), "message has the header %s: %q", header, values)
+	}
+}
+
+func TestEmailSend_SingleRecipientInTo(t *testing.T) {
+	t.Parallel()
+	smtp := testutil.SharedSMTP(t)
+	recipient := smtp.NewMailbox(t)
+
+	require.NoError(t, notify.EmailSend(context.Background(), smtpConfig(smtp),
+		[]string{recipient.Address}, "One recipient", "<p>html</p>", "text"))
+
+	msg := receivedMessage(t, recipient)
+	require.Equal(t, []string{"<" + recipient.Address + ">"}, msg.Headers["To"])
+	requireNoHeader(t, msg, "Bcc")
+}
+
+func TestEmailSend_SingleRecipientWithName(t *testing.T) {
+	t.Parallel()
+	smtp := testutil.SharedSMTP(t)
+	recipient := smtp.NewMailbox(t)
+
+	require.NoError(t, notify.EmailSend(context.Background(), smtpConfig(smtp),
+		[]string{"Ana <" + recipient.Address + ">"}, "Named recipient", "<p>html</p>", "text"))
+
+	msg := receivedMessage(t, recipient)
+	require.Equal(t, []string{`"Ana" <` + recipient.Address + ">"}, msg.Headers["To"])
+	requireNoHeader(t, msg, "Bcc")
+}
+
+func TestEmailSend_SeveralRecipientsHidden(t *testing.T) {
+	t.Parallel()
+	smtp := testutil.SharedSMTP(t)
+	recipients := []testutil.Mailbox{smtp.NewMailbox(t), smtp.NewMailbox(t), smtp.NewMailbox(t)}
+	addresses := make([]string, len(recipients))
+	for i, r := range recipients {
+		addresses[i] = r.Address
+	}
+
+	require.NoError(t, notify.EmailSend(context.Background(), smtpConfig(smtp),
+		addresses, "Several recipients", "<p>html</p>", "text"))
+
+	for _, r := range recipients {
+		msg := receivedMessage(t, r)
+		require.Equal(t, []string{"undisclosed-recipients:;"}, msg.Headers["To"])
+		requireNoHeader(t, msg, "Bcc")
+		requireNoHeader(t, msg, "Cc")
+		require.Contains(t, msg.Body.Text, "text", "the body must have been decoded")
+		require.Contains(t, msg.Body.HTML, "html", "the body must have been decoded")
+		for _, address := range addresses {
+			for header, values := range msg.Headers {
+				for _, value := range values {
+					require.NotContainsf(t, value, address, "header %s names a recipient", header)
+				}
+			}
+			require.NotContains(t, msg.Body.Text, address)
+			require.NotContains(t, msg.Body.HTML, address)
+		}
+	}
+}
+
 func TestEmailSend_EmptyRecipients(t *testing.T) {
 	cfg := notify.SmtpConfig{
 		Host: "localhost",

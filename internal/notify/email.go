@@ -1,5 +1,5 @@
 // ABOUTME: SMTP email delivery using go-mail. Dial-per-send for sporadic alert traffic.
-// ABOUTME: BCC all recipients in a single email. Retry = retry all recipients.
+// ABOUTME: One message per send: a single recipient is in To, several are in Bcc. Retry = retry all recipients.
 package notify
 
 import (
@@ -21,7 +21,9 @@ type SmtpConfig struct {
 	TLS      bool
 }
 
-// EmailSend sends an HTML+plaintext multipart email to all recipients via BCC.
+// EmailSend sends one HTML+plaintext multipart email to all recipients. A single recipient
+// is named in To. Several are in Bcc, so that none sees the others, and To is the empty
+// group undisclosed-recipients (RFC 5322 section 3.4).
 // Uses DialAndSend (dial-per-send) — no persistent SMTP connection.
 func EmailSend(ctx context.Context, cfg SmtpConfig, recipients []string, subject, htmlBody, textBody string) error {
 	if len(recipients) == 0 {
@@ -35,8 +37,16 @@ func EmailSend(ctx context.Context, cfg SmtpConfig, recipients []string, subject
 	if err := m.FromFormat("CVErt Ops", cfg.From); err != nil {
 		return fmt.Errorf("email send: set from: %w", err)
 	}
-	if err := m.Bcc(recipients...); err != nil {
-		return fmt.Errorf("email send: set bcc: %w", err)
+	if len(recipients) == 1 {
+		if err := m.To(recipients[0]); err != nil {
+			return fmt.Errorf("email send: set to: %w", err)
+		}
+	} else {
+		if err := m.Bcc(recipients...); err != nil {
+			return fmt.Errorf("email send: set bcc: %w", err)
+		}
+		// go-mail's address headers cannot hold an empty group.
+		m.SetGenHeader(mail.Header("To"), "undisclosed-recipients:;")
 	}
 	m.Subject(subject)
 	m.SetBodyString(mail.TypeTextPlain, textBody)

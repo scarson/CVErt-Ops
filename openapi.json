@@ -2887,6 +2887,7 @@
             "type": "string"
           },
           "watchlist_ids": {
+            "description": "CVEs that match at least one item of these watchlists. Empty: every CVE. A digest lists CVEs that changed since the last one, so adding an item does not list CVEs that did not change.",
             "items": {
               "type": "string"
             },
@@ -5103,6 +5104,7 @@
             "type": "string"
           },
           "watchlist_ids": {
+            "description": "CVEs that match at least one item of these watchlists. Empty: every CVE. A digest lists CVEs that changed since the last one, so adding an item does not list CVEs that did not change.",
             "items": {
               "type": "string"
             },

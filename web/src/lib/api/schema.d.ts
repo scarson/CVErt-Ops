@@ -3093,6 +3093,7 @@ export interface components {
             severity_threshold: string | null;
             /** @description IANA time zone name, such as America/New_York. Omitted or blank means UTC. Local is refused. */
             timezone?: string;
+            /** @description CVEs that match at least one item of these watchlists. Empty: every CVE. A digest lists CVEs that changed since the last one, so adding an item does not list CVEs that did not change. */
             watchlist_ids: string[];
             /**
              * @description The day a weekly report runs, in the report's timezone. A daily report has no weekday.
@@ -3965,6 +3966,7 @@ export interface components {
             status?: string;
             /** @description IANA time zone name, such as America/New_York. Blank and Local are refused. */
             timezone?: string;
+            /** @description CVEs that match at least one item of these watchlists. Empty: every CVE. A digest lists CVEs that changed since the last one, so adding an item does not list CVEs that did not change. */
             watchlist_ids?: string[];
             /**
              * @description The day a weekly report runs, in the report's timezone. Refused when the report is or becomes daily.

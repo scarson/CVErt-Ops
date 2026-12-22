@@ -293,7 +293,7 @@ func TestPatchReport_Schedule(t *testing.T) {
 	}{
 		{"weekly to daily", weekly, `{"frequency":"daily"}`, "daily", ""},
 		{"weekly to another weekday", weekly, `{"weekday":"friday"}`, "weekly", "friday"},
-		{"weekly to weekly", weekly, `{"frequency":"weekly"}`, "weekly", "monday"},
+		{"weekly to weekly on another weekday", weekly, `{"frequency":"weekly","weekday":"friday"}`, "weekly", "friday"},
 		{"weekly at another time", weekly, `{"scheduled_time":"18:30"}`, "weekly", "monday"},
 		{"weekly in another time zone", weekly, `{"timezone":"Asia/Tokyo"}`, "weekly", "monday"},
 		{"weekly with everything changed", weekly, `{"frequency":"weekly","weekday":"sunday","scheduled_time":"23:15","timezone":"Pacific/Auckland"}`, "weekly", "sunday"},

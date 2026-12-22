@@ -30,6 +30,10 @@ export async function clickTestId(id: string) {
   requireTestId(id).click()
 }
 
+export async function pressEscape() {
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+}
+
 // Removes what reka-ui portals leave in document.body.
 export function cleanupPortals() {
   document

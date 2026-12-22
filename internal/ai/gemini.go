@@ -178,12 +178,16 @@ func finishedText(r *genai.GenerateContentResponse) (string, error) {
 	return r.Text(), nil
 }
 
-// tokenCounts returns the prompt and answer tokens that the API counted for a call.
+// tokenCounts returns the input and output tokens of a call. The API counts the model's
+// thinking apart from the answer's tokens, and bills both as output. The prompt's count already
+// holds the cached tokens. The API's total is the sum of the prompt's, the answer's and the
+// thinking tokens, and of tool results, which these calls never have.
 func tokenCounts(r *genai.GenerateContentResponse) (input, output int) {
-	if r.UsageMetadata == nil {
+	u := r.UsageMetadata
+	if u == nil {
 		return 0, 0
 	}
-	return int(r.UsageMetadata.PromptTokenCount), int(r.UsageMetadata.CandidatesTokenCount)
+	return int(u.PromptTokenCount), int(u.CandidatesTokenCount) + int(u.ThoughtsTokenCount)
 }
 
 const summarizeSystemPrompt = `You are a cybersecurity analyst summarizing CVE vulnerability data.

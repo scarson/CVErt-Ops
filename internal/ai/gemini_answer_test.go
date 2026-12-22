@@ -195,3 +195,34 @@ func TestGemini_FailedCallKeepsItsCause(t *testing.T) {
 		})
 	}
 }
+
+// TestGemini_CountsThinkingTokens checks that the answer's tokens include the model's thinking,
+// which is billed as output, and that no token is counted twice: the input and output counts add
+// up to the total the API gives, and cached prompt tokens are part of the prompt's.
+func TestGemini_CountsThinkingTokens(t *testing.T) {
+	t.Parallel()
+	const usage = `"usageMetadata":{"promptTokenCount":11,"cachedContentTokenCount":4,"candidatesTokenCount":5,"thoughtsTokenCount":70,"totalTokenCount":86}`
+	for name, tc := range map[string]struct {
+		body    string
+		wantErr bool
+	}{
+		"finished": {`{"candidates":[{"content":{"parts":[{"text":"thinking","thought":true},{"text":"{}"}]},"finishReason":"STOP"}],` + usage + `}`, false},
+		"cut off":  {`{"candidates":[{"content":{"parts":[{"text":"{}"}]},"finishReason":"MAX_TOKENS"}],` + usage + `}`, true},
+	} {
+		for method, call := range geminiMethods {
+			t.Run(name+"/"+method, func(t *testing.T) {
+				t.Parallel()
+				answer, in, out, err := call(geminiAnswering(t, tc.body))
+				if (err != nil) != tc.wantErr {
+					t.Fatalf("error = %v, want one: %v", err, tc.wantErr)
+				}
+				if !tc.wantErr && answer != "{}" {
+					t.Errorf("answer = %q, want {} without the thinking", answer)
+				}
+				if in != 11 || out != 75 || in+out != 86 {
+					t.Errorf("tokens = %d in, %d out; want 11 and 75", in, out)
+				}
+			})
+		}
+	}
+}

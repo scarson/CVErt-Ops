@@ -1808,7 +1808,7 @@ Built in Phase 8 (operational maturity). Designs: `dev/plans/2026-03-10-phase8-o
   - users: list, disable, enable, unlock, force a password reset
   - deliveries: list across orgs, retry one, retry all failed
   - `POST /admin/reindex` rebuilds the search index (`system_reindex` job)
-  - `POST /admin/reload-config` (also SIGHUP) reloads the rotatable secrets and the SMTP, SIEM and log level settings; `GET /admin/config` shows the configuration the process started with, secrets masked
+  - `POST /admin/reload-config` (also SIGHUP) reloads the rotatable secrets and the SMTP, SIEM and log level settings; `GET /admin/config` shows the configuration in force, reloaded settings included, secrets masked
   - `GET /admin/version`, `GET /admin/audit-log`, `GET /admin/security-events`
 - **Org audit log:** `GET /api/v1/orgs/{org_id}/audit-log` (admin+, Enterprise).
 - **Configuration checks:** `cvert-ops validate-feeds` checks generic feed YAML files; `cvert-ops quota` manages AI quota overrides; `cvert-ops rotate-encryption-key` re-encrypts every encrypted column after an encryption key change (below).

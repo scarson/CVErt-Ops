@@ -16,6 +16,14 @@ export function canModify(
   return hasRole(role, 'member') && (search.is_creator || (search.is_shared && hasRole(role, 'admin')))
 }
 
+/**
+ * The stored query as it is, for the query editor, which shows one it cannot read as JSON and
+ * says why. Narrowing it here would hide what has to be repaired.
+ */
+export function storedQuery(search: Pick<SavedSearch, 'query_json'>): RuleQuery {
+  return search.query_json as RuleQuery
+}
+
 /** The query's conditions in words. A stored value that is not a query is given as its JSON. */
 export function queryInWords(stored: unknown): { logic: RuleQuery['logic']; conditions: string[] } {
   const json = JSON.stringify(stored)

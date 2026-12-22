@@ -268,12 +268,39 @@ func itemWork(n planNode) (itemRows, refusedPairs float64) {
 	return itemRows, refusedPairs
 }
 
+// watchlistSetWork runs the statement of the set that list matches among candidates, or
+// among every CVE without them, as the digest runner does: as the application role with RLS
+// bypassed. It returns the itemWork of its plan, and the plan.
+func watchlistSetWork(t *testing.T, ctx context.Context, tdb *testutil.TestDB, orgID, list uuid.UUID, candidates []string) (itemRows, refusedPairs float64, plan []byte) {
+	t.Helper()
+	tx, err := tdb.AppStore.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, "SET LOCAL app.bypass_rls = 'on'"); err != nil {
+		t.Fatalf("set bypass_rls: %v", err)
+	}
+	if err := dsl.PrepareRuleQueryTx(ctx, tx); err != nil {
+		t.Fatalf("PrepareRuleQueryTx: %v", err)
+	}
+	query, args := watchlistSetQuery(t, orgID, []uuid.UUID{list}, candidates)
+	if err := tx.QueryRowContext(ctx, "EXPLAIN (ANALYZE, FORMAT JSON) "+query, args...).Scan(&plan); err != nil {
+		t.Fatalf("explain: %v", err)
+	}
+	var plans []struct{ Plan planNode }
+	if err := json.Unmarshal(plan, &plans); err != nil || len(plans) != 1 {
+		t.Fatalf("parse plan: %v\n%s", err, plan)
+	}
+	itemRows, refusedPairs = itemWork(plans[0].Plan)
+	return itemRows, refusedPairs, plan
+}
+
 // TestWatchlistCVESetSQL_WorkDoesNotGrowWithItems counts the rows the set's statement
 // handles for lists of 1,000 items that match nothing. It must read the items a fixed number
 // of times and compare each stored package and CPE with the items' ecosystems and lengths,
 // not with the items, whatever the planner expects of the list's size
-// (implementation-pitfalls.md DB-30). It runs as the digest runner runs it, as the
-// application role with RLS bypassed.
+// (implementation-pitfalls.md DB-30).
 func TestWatchlistCVESetSQL_WorkDoesNotGrowWithItems(t *testing.T) {
 	t.Parallel()
 	tdb := testutil.NewCorpusDB(t)
@@ -300,6 +327,10 @@ func TestWatchlistCVESetSQL_WorkDoesNotGrowWithItems(t *testing.T) {
 		t.Fatalf("analyze: %v", err)
 	}
 
+	// The statement's reads of the items: whether there are any, their ecosystems and their
+	// names for packages; for CPEs also the shortest length, twice, and the starts.
+	itemReads := map[string]int{"cve_affected_packages": 3, "cve_affected_cpes": 6}
+
 	allIDs := queryCVEIDs(t, ctx, tdb.DB(), `SELECT cve_id FROM cves ORDER BY cve_id`)
 	for table, list := range lists {
 		for name, candidates := range map[string][]string{"every CVE": nil, "half the CVEs": everySecond(allIDs)} {
@@ -309,29 +340,8 @@ func TestWatchlistCVESetSQL_WorkDoesNotGrowWithItems(t *testing.T) {
 					t.Fatalf("count %s: %v", table, err)
 				}
 
-				tx, err := tdb.AppStore.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-				if err != nil {
-					t.Fatalf("begin: %v", err)
-				}
-				defer func() { _ = tx.Rollback() }()
-				if _, err := tx.ExecContext(ctx, "SET LOCAL app.bypass_rls = 'on'"); err != nil {
-					t.Fatalf("set bypass_rls: %v", err)
-				}
-				if err := dsl.PrepareRuleQueryTx(ctx, tx); err != nil {
-					t.Fatalf("PrepareRuleQueryTx: %v", err)
-				}
-				query, args := watchlistSetQuery(t, orgID, []uuid.UUID{list}, candidates)
-				var plan []byte
-				if err := tx.QueryRowContext(ctx, "EXPLAIN (ANALYZE, FORMAT JSON) "+query, args...).Scan(&plan); err != nil {
-					t.Fatalf("explain: %v", err)
-				}
-				var plans []struct{ Plan planNode }
-				if err := json.Unmarshal(plan, &plans); err != nil || len(plans) != 1 {
-					t.Fatalf("parse plan: %v\n%s", err, plan)
-				}
-
-				itemRows, refused := itemWork(plans[0].Plan)
-				if most := float64(3 * items); itemRows < items || itemRows > most {
+				itemRows, refused, plan := watchlistSetWork(t, ctx, tdb, orgID, list, candidates)
+				if most := float64(itemReads[table] * items); itemRows < items || itemRows > most {
 					t.Errorf("read %v item rows, want from %d to %v", itemRows, items, most)
 				}
 				// A node reports its rows as a rounded average over its loops, so the
@@ -344,5 +354,34 @@ func TestWatchlistCVESetSQL_WorkDoesNotGrowWithItems(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestWatchlistCVESetSQL_WorkDoesNotGrowWithItemLengths counts the row pairs the set's
+// statement compares for CPE items of 40 different lengths, as the product names of a real
+// list have. A CPE that starts as no item does must be ruled out by one lookup and not by
+// one for each length (implementation-pitfalls.md DB-30).
+func TestWatchlistCVESetSQL_WorkDoesNotGrowWithItemLengths(t *testing.T) {
+	t.Parallel()
+	tdb := testutil.NewCorpusDB(t)
+	ctx := context.Background()
+	orgID := createTestOrg(t, tdb.DB())
+
+	items := make([]store.CreateWatchlistItemParams, 40)
+	for i := range items {
+		items[i] = cpeItem("cpe:2.3:a:acme:" + strings.Repeat("x", i+1) + ":")
+	}
+	list := watchlistOf(t, ctx, tdb, orgID, items...)
+	if _, err := tdb.DB().ExecContext(ctx, `ANALYZE watchlist_items, cves, cve_affected_cpes`); err != nil {
+		t.Fatalf("analyze: %v", err)
+	}
+	var stored float64
+	if err := tdb.DB().QueryRowContext(ctx, `SELECT count(*) FROM cve_affected_cpes`).Scan(&stored); err != nil {
+		t.Fatalf("count CPEs: %v", err)
+	}
+
+	_, refused, plan := watchlistSetWork(t, ctx, tdb, orgID, list, nil)
+	if refused > stored {
+		t.Errorf("joins refused %v row pairs for %v stored CPEs, want at most one each\n%s", refused, stored, plan)
 	}
 }

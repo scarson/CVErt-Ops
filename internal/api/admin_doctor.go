@@ -40,6 +40,8 @@ func (srv *Server) doctorHandler(w http.ResponseWriter, r *http.Request) {
 		CORSAllowedOrigins:       srv.cfg.CORSAllowedOrigins,
 		CookieAuth:               true,
 		ServerAddr:               "http://" + srv.cfg.ListenAddr,
+		ConfiguredFeeds:          srv.configuredFeeds,
+		PrivateDestinations:      srv.privateDests,
 	})
 
 	results := doctor.Run(r.Context(), checks)

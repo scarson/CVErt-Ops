@@ -212,12 +212,13 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	}
 
 	apiSrv, auditWriter, err := newAPIServer(st, cfg, api.ServerDeps{
-		AlertCache:     alertCache,
-		AlertEvaluator: alertEval,
-		LLM:            llm,
-		EventWriter:    eventWriter,
-		ConfigHolder:   configHolder,
-		RescanFunc:     nil, // Feed rescan wiring is future work.
+		AlertCache:      alertCache,
+		AlertEvaluator:  alertEval,
+		LLM:             llm,
+		EventWriter:     eventWriter,
+		ConfigHolder:    configHolder,
+		RescanFunc:      nil, // Feed rescan wiring is future work.
+		ConfiguredFeeds: generic.ScheduleEntries(genericConfigs),
 	})
 	if err != nil {
 		return err

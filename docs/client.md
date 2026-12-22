@@ -255,7 +255,7 @@ A write can take effect although the host never sees its answer: when a request'
 
 ### Input and output
 
-Each line of the input holds one JSON-RPC message in strict JSON, at most 1 MiB. A line that is not one valid MCP message (invalid JSON, a repeated member name, a batch, a cancellation that carries an ID, an oversized line) ends the session with exit 1, and nothing is sent for it. Arguments that a tool refuses do not end the session.
+Each line of the input holds one JSON-RPC message in strict JSON, at most 1 MiB. A line that is not one valid MCP message (invalid JSON, a repeated member name, a batch, a cancellation that carries an ID, an oversized line) ends the session with exit 1, and nothing is sent for it. Arguments that a tool refuses do not end the session. A call that reuses the ID of a call still running gets no answer, and the process then exits 1 at the end of its input.
 
 Stdout carries MCP messages only. A message that would hold the configured key is not written: the session ends with exit 1. A host never needs to send the key, and one that uses it as a method name or a request ID ends the session this way.
 

@@ -38,29 +38,16 @@ func dialRaw(t *testing.T, ts *httptest.Server, request string) net.Conn {
 }
 
 // TestWriteDeadline_SlowReaders checks that a handler is released, and the connection closed,
-// when the client reads nothing, and also when it keeps reading but too slowly to finish.
+// when the client reads nothing, and also when it keeps reading a response that does not end:
+// the deadline does not move as the client reads.
 func TestWriteDeadline_SlowReaders(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		read func(net.Conn, <-chan struct{})
+		read func(net.Conn)
 	}{
-		{"reads nothing", func(net.Conn, <-chan struct{}) {}},
-		{"reads a little at a time", func(conn net.Conn, stop <-chan struct{}) {
-			buf := make([]byte, 1024)
-			tick := time.NewTicker(5 * time.Millisecond)
-			defer tick.Stop()
-			for {
-				select {
-				case <-stop:
-					return
-				case <-tick.C:
-					if _, err := conn.Read(buf); err != nil {
-						return
-					}
-				}
-			}
-		}},
+		{"reads nothing", func(net.Conn) {}},
+		{"keeps reading", func(conn net.Conn) { io.Copy(io.Discard, conn) }}, //nolint:errcheck,gosec // test: it ends when the connection does
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -86,9 +73,7 @@ func TestWriteDeadline_SlowReaders(t *testing.T) {
 			t.Cleanup(ts.Close)
 
 			conn := dialRaw(t, ts, "GET / HTTP/1.1\r\nHost: test\r\n\r\n")
-			stop := make(chan struct{})
-			defer close(stop)
-			go tc.read(conn, stop)
+			go tc.read(conn)
 
 			select {
 			case err := <-released:
@@ -96,7 +81,7 @@ func TestWriteDeadline_SlowReaders(t *testing.T) {
 					t.Errorf("the handler's write failed with %v, want a passed deadline", err)
 				}
 			case <-time.After(writeDeadlineWait):
-				t.Fatal("the handler is still held by a client that does not read its response")
+				t.Fatal("the handler is still held by a client that does not finish its response")
 			}
 			select {
 			case <-closed:
@@ -156,20 +141,26 @@ func TestWriteDeadline_ServerCutsOffUnreadResponses(t *testing.T) {
 }
 
 // TestWriteDeadline_SlowHandlerIsAnswered checks that the time a handler takes before it
-// answers does not count, and that a request on a kept-alive connection is not cut by the
-// deadline of the one before it.
+// answers does not count, whether the response starts with a write, with a flush or after the
+// handler returns, and that a request on a kept-alive connection is not cut by the deadline of
+// the one before it.
 func TestWriteDeadline_SlowHandlerIsAnswered(t *testing.T) {
 	t.Parallel()
 	const timeout = time.Second
 	ts := httptest.NewServer(writeDeadline(timeout)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		<-time.After(timeout + timeout/4) // the handler's own work, longer than the deadline
-		if r.URL.Path == "/body" {
+		if r.URL.Path == "/flushed" {
+			if err := http.NewResponseController(w).Flush(); err != nil {
+				t.Errorf("flush: %v", err)
+			}
+		}
+		if r.URL.Path != "/empty" {
 			fmt.Fprint(w, "done") //nolint:errcheck // test
 		}
 	})))
 	t.Cleanup(ts.Close)
 
-	for i, tc := range []struct{ path, want string }{{"/body", "done"}, {"/empty", ""}, {"/body", "done"}} {
+	for i, tc := range []struct{ path, want string }{{"/body", "done"}, {"/empty", ""}, {"/flushed", "done"}, {"/body", "done"}} {
 		var reused bool
 		ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{ //nolint:exhaustruct // test
 			GotConn: func(info httptrace.GotConnInfo) { reused = info.Reused },
@@ -219,6 +210,18 @@ func TestWriteDeadline_HandlerDeadlineWins(t *testing.T) {
 	if n := len(w.deadlines); n == 0 || !w.deadlines[n-1].Equal(own) {
 		t.Errorf("deadlines = %v, want the last to be the handler's %v", w.deadlines, own)
 	}
+}
+
+// TestWriteDeadline_SetBeforeHandlerRuns checks that a deadline is in place while the handler
+// reads the request, when the server may write a 100 Continue.
+func TestWriteDeadline_SetBeforeHandlerRuns(t *testing.T) {
+	t.Parallel()
+	w := &deadlineWriter{ResponseRecorder: httptest.NewRecorder()} //nolint:exhaustruct // test
+	writeDeadline(time.Minute)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		if len(w.deadlines) != 1 {
+			t.Errorf("deadlines when the handler starts = %v, want one", w.deadlines)
+		}
+	})).ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", nil))
 }
 
 // TestWriteDeadline_BodyLimitStillClosesConnection checks that a request body over the global

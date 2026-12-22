@@ -25,8 +25,8 @@ func writeDeadline(timeout time.Duration) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			dw := &deadlineResponseWriter{ResponseWriter: w, request: r, timeout: timeout}
-			// The connection still has the deadline of the request before this one, which would
-			// cut a 100 Continue sent while the handler reads the body.
+			// Until the response starts, the server may write a 100 Continue as the handler reads
+			// the body, and a client that reads nothing could hold that write too.
 			dw.setDeadline()
 			next.ServeHTTP(dw, r)
 			// The server sends the headers of a response the handler never wrote.
@@ -51,6 +51,13 @@ func (w *deadlineResponseWriter) WriteHeader(code int) {
 func (w *deadlineResponseWriter) Write(b []byte) (int, error) {
 	w.start()
 	return w.ResponseWriter.Write(b)
+}
+
+// FlushError sends what the handler wrote so far, or only the headers, called through
+// http.ResponseController.
+func (w *deadlineResponseWriter) FlushError() error {
+	w.start()
+	return http.NewResponseController(w.ResponseWriter).Flush()
 }
 
 // SetWriteDeadline sets a handler's own deadline, called through http.ResponseController.

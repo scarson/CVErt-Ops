@@ -542,6 +542,29 @@ func TestSCIMUpdateUser_ManagedAccount(t *testing.T) {
 	}
 }
 
+// TestSCIMPatchUser_AddReplacesSingleValuedAttributes verifies RFC 7644 section
+// 3.5.2.1 for a user: an add to a single-valued attribute replaces its value.
+func TestSCIMPatchUser_AddReplacesSingleValuedAttributes(t *testing.T) {
+	t.Parallel()
+	env := newSCIMOwnershipTestEnv(t)
+	userID := env.createSCIMUser(t, "add-before", "add-before@example.com", "Before")
+	resp := env.scimRequest(t, http.MethodPatch, "/Users/"+userID.String(), map[string]any{
+		"Operations": []map[string]any{
+			{"op": "Add", "path": "userName", "value": "add-after@example.com"},
+			{"op": "add", "path": "displayName", "value": "After"},
+			{"op": "add", "path": "externalId", "value": "add-after"},
+			{"op": "add", "path": "active", "value": false},
+		},
+	})
+	defer resp.Body.Close() //nolint:errcheck
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	got := decodeSCIMUser(t, resp)
+	assert.Equal(t, "add-after@example.com", got.UserName)
+	assert.Equal(t, "After", got.DisplayName)
+	assert.False(t, got.Active)
+	assert.Equal(t, []string{"add-after"}, env.externalIDs(t, userID))
+}
+
 // TestSCIMUpdateUser_UserNameTaken verifies that a rename to another account's
 // email, in any letter case, is refused.
 func TestSCIMUpdateUser_UserNameTaken(t *testing.T) {

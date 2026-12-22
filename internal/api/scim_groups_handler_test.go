@@ -802,6 +802,51 @@ func TestSCIMPatchGroup_RemoveAllMembers(t *testing.T) {
 	}
 }
 
+// TestSCIMPatchGroup_SingleValuedAttributes verifies RFC 7644 section 3.5.2.1: an
+// add to a single-valued attribute replaces its value. A change of one attribute
+// leaves the other as it is, and a value another group has is refused with the
+// group and its members unchanged.
+func TestSCIMPatchGroup_SingleValuedAttributes(t *testing.T) {
+	t.Parallel()
+	env := newSCIMGroupTestEnv(t)
+	ctx := context.Background()
+	taken := "ext-taken"
+	_, err := env.db.CreateSCIMGroup(ctx, env.orgID, &taken, "Taken")
+	require.NoError(t, err)
+	member := env.createTestUser(t, ctx, "viewer")
+
+	for _, op := range []string{"add", "Replace"} {
+		t.Run(op, func(t *testing.T) {
+			before := "ext-before-" + op
+			group, err := env.db.CreateSCIMGroup(ctx, env.orgID, &before, "Before "+op)
+			require.NoError(t, err)
+			for _, step := range []struct{ path, value, wantName, wantExternalID string }{
+				{"displayName", "After " + op, "After " + op, before},
+				{"externalId", "ext-after-" + op, "After " + op, "ext-after-" + op},
+			} {
+				resp := env.patchSCIMGroupRaw(t, group.ID, fmt.Sprintf(`{"op":%q,"path":%q,"value":%q}`, op, step.path, step.value))
+				require.Equal(t, http.StatusOK, resp.StatusCode)
+				var patched SCIMGroup
+				require.NoError(t, json.NewDecoder(resp.Body).Decode(&patched))
+				_ = resp.Body.Close()
+				assert.Equal(t, step.wantName, patched.DisplayName)
+				assert.Equal(t, step.wantExternalID, patched.ExternalID)
+			}
+			for path, value := range map[string]string{"displayName": "Taken", "externalId": taken} {
+				resp := env.patchSCIMGroupRaw(t, group.ID, fmt.Sprintf(
+					`{"op":"add","path":"members","value":[{"value":%q}]},{"op":%q,"path":%q,"value":%q}`, member, op, path, value))
+				requireSCIMError(t, resp, http.StatusConflict, "uniqueness", path)
+				_ = resp.Body.Close()
+				env.assertSCIMGroupMembers(t, group.ID)
+			}
+			stored, err := env.db.GetSCIMGroup(ctx, env.orgID, group.ID)
+			require.NoError(t, err)
+			assert.Equal(t, "After "+op, stored.DisplayName)
+			assert.Equal(t, "ext-after-"+op, stored.ExternalID.String)
+		})
+	}
+}
+
 // TestSCIMPatchGroup_UnrecognisedShapeRefused verifies that an add or remove the
 // server does not act on is refused, and that nothing of the request is applied:
 // each request adds a member in an earlier operation.
@@ -815,7 +860,8 @@ func TestSCIMPatchGroup_UnrecognisedShapeRefused(t *testing.T) {
 	for i, tc := range []struct{ name, operation, scimType string }{
 		{"add without a path", fmt.Sprintf(`{"op":"add","value":{"members":[{"value":%q}]}}`, other), "invalidPath"},
 		{"add to an unknown path", `{"op":"add","path":"nickName","value":"x"}`, "invalidPath"},
-		{"add to displayName", `{"op":"add","path":"displayName","value":"x"}`, "invalidPath"},
+		{"add of a displayName that is no string", `{"op":"add","path":"displayName","value":[{"value":"x"}]}`, "invalidValue"},
+		{"add of an empty externalId", `{"op":"add","path":"externalId","value":""}`, "invalidValue"},
 		{"remove without a path", `{"op":"remove"}`, "noTarget"},
 		{"remove without a path, members in the value", fmt.Sprintf(`{"op":"remove","value":{"members":[{"value":%q}]}}`, member), "noTarget"},
 		{"remove of displayName", `{"op":"remove","path":"displayName"}`, "invalidPath"},

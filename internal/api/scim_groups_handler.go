@@ -3,6 +3,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
@@ -54,8 +55,8 @@ func (srv *Server) scimCreateGroup(w http.ResponseWriter, r *http.Request) {
 
 	group, err := srv.store.CreateSCIMGroup(ctx, orgID, externalID, body.DisplayName)
 	if err != nil {
-		if strings.Contains(err.Error(), "duplicate key") || strings.Contains(err.Error(), "unique constraint") {
-			writeSCIMError(w, http.StatusConflict, "uniqueness", "group displayName already exists in this organization")
+		if isUniqueViolation(err) {
+			writeSCIMGroupConflict(w, err)
 			return
 		}
 		slog.ErrorContext(ctx, "scim: create group", "error", err)
@@ -236,8 +237,8 @@ func (srv *Server) scimReplaceGroup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := srv.store.UpdateSCIMGroup(ctx, orgID, groupID, body.DisplayName, externalID); err != nil {
-		if strings.Contains(err.Error(), "duplicate key") || strings.Contains(err.Error(), "unique constraint") {
-			writeSCIMError(w, http.StatusConflict, "uniqueness", "group displayName already exists in this organization")
+		if isUniqueViolation(err) {
+			writeSCIMGroupConflict(w, err)
 			return
 		}
 		slog.ErrorContext(ctx, "scim: update group", "error", err)
@@ -391,6 +392,26 @@ func (srv *Server) scimPatchGroup(w http.ResponseWriter, r *http.Request) {
 		changes = append(changes, change)
 	}
 
+	// The attributes are set once, before the members change, so that a value
+	// another group holds is refused with the group unchanged. The last operation
+	// that sets an attribute wins.
+	var displayName, externalID *string
+	for _, change := range changes {
+		displayName = cmp.Or(change.displayName, displayName)
+		externalID = cmp.Or(change.externalID, externalID)
+	}
+	if displayName != nil || externalID != nil {
+		if err := srv.store.PatchSCIMGroup(ctx, orgID, group.ID, displayName, externalID); err != nil {
+			if isUniqueViolation(err) {
+				writeSCIMGroupConflict(w, err)
+				return
+			}
+			slog.ErrorContext(ctx, "scim: patch group attributes", "error", err)
+			writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
+			return
+		}
+	}
+
 	for _, change := range changes {
 		for _, userID := range change.add {
 			memberChange, addErr := srv.store.AddSCIMGroupMemberAndSetRole(ctx, orgID, group.ID, userID, defaultRole)
@@ -433,18 +454,6 @@ func (srv *Server) scimPatchGroup(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			srv.finishSCIMMemberChange(ctx, orgID, userID, group.ID, memberChange, false)
-		}
-
-		if change.displayName != "" {
-			if updateErr := srv.store.UpdateSCIMGroup(ctx, orgID, group.ID, change.displayName, nil); updateErr != nil {
-				if strings.Contains(updateErr.Error(), "duplicate key") || strings.Contains(updateErr.Error(), "unique constraint") {
-					writeSCIMError(w, http.StatusConflict, "uniqueness", "group displayName already exists in this organization")
-					return
-				}
-				slog.ErrorContext(ctx, "scim: patch replace displayName", "error", updateErr)
-				writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
-				return
-			}
 		}
 	}
 
@@ -572,7 +581,8 @@ type scimGroupChange struct {
 	add         []uuid.UUID
 	remove      []uuid.UUID
 	removeAll   bool
-	displayName string // empty unless the operation sets it
+	displayName *string // nil unless the operation sets it
+	externalID  *string // nil unless the operation sets it
 }
 
 // scimRefusal is the scimType and detail of a 400 response.
@@ -583,7 +593,8 @@ type scimRefusal struct{ scimType, detail string }
 //   - remove, path "members" without a value: every member (RFC 7644 section 3.5.2.2);
 //   - remove, path "members" with a value: the members in it (Entra ID);
 //   - remove, path members[value eq "user-uuid"]: that member;
-//   - replace, path "displayName".
+//   - add or replace, path "displayName" or "externalId": the attribute gets the
+//     value. An add to a single-valued attribute replaces it (RFC 7644 section 3.5.2.1).
 //
 // Anything else is refused.
 func parseSCIMGroupOperation(ctx context.Context, op SCIMPatchOperation) (scimGroupChange, *scimRefusal) {
@@ -602,7 +613,8 @@ func parseSCIMGroupOperation(ctx context.Context, op SCIMPatchOperation) (scimGr
 	switch strings.ToLower(op.Op) {
 	case "add":
 		if !strings.EqualFold(op.Path, "members") {
-			return change, unrecognizedSCIMPath(op.Path)
+			refusal = setSCIMGroupAttribute(&change, op)
+			return change, refusal
 		}
 		change.add, refusal = members()
 		return change, refusal
@@ -630,20 +642,46 @@ func parseSCIMGroupOperation(ctx context.Context, op SCIMPatchOperation) (scimGr
 		return change, refusal
 
 	case "replace":
-		if !strings.EqualFold(op.Path, "displayName") {
-			return change, unrecognizedSCIMPath(op.Path)
-		}
-		if err := json.Unmarshal(op.Value, &change.displayName); err != nil {
-			return change, &scimRefusal{"invalidValue", "displayName value must be a string"}
-		}
-		if strings.TrimSpace(change.displayName) == "" {
-			return change, &scimRefusal{"invalidValue", "displayName cannot be empty"}
-		}
-		return change, nil
+		refusal = setSCIMGroupAttribute(&change, op)
+		return change, refusal
 
 	default:
 		return change, &scimRefusal{"invalidValue", fmt.Sprintf("unsupported operation: %q", op.Op)}
 	}
+}
+
+// setSCIMGroupAttribute sets the field of change that op's path names to op's value,
+// a string that is not empty.
+func setSCIMGroupAttribute(change *scimGroupChange, op SCIMPatchOperation) *scimRefusal {
+	var name string
+	var field **string
+	switch {
+	case strings.EqualFold(op.Path, "displayName"):
+		name, field = "displayName", &change.displayName
+	case strings.EqualFold(op.Path, "externalId"):
+		name, field = "externalId", &change.externalID
+	default:
+		return unrecognizedSCIMPath(op.Path)
+	}
+	var value string
+	if err := json.Unmarshal(op.Value, &value); err != nil {
+		return &scimRefusal{"invalidValue", name + " value must be a string"}
+	}
+	if strings.TrimSpace(value) == "" {
+		return &scimRefusal{"invalidValue", name + " cannot be empty"}
+	}
+	*field = &value
+	return nil
+}
+
+// writeSCIMGroupConflict answers 409 for a unique violation on scim_groups and
+// names the attribute whose value another group of the org has.
+func writeSCIMGroupConflict(w http.ResponseWriter, err error) {
+	attribute := "displayName"
+	if strings.Contains(err.Error(), "scim_groups_org_external_id_idx") {
+		attribute = "externalId"
+	}
+	writeSCIMError(w, http.StatusConflict, "uniqueness", "group "+attribute+" already exists in this organization")
 }
 
 // unrecognizedSCIMPath is the refusal of an operation on a path the server does not support.

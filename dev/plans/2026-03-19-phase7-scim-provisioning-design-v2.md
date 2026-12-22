@@ -460,11 +460,14 @@ Index-based pagination.
    op: "remove", path: "members", no value
      → removes every member, as above (RFC 7644 §3.5.2.2)
 
-   op: "add" or "remove" in any other shape → 400 (invalidPath, or noTarget for a remove
+   Any other shape → 400 (invalidPath, or noTarget for a remove
    without a path), before any operation of the request is applied
 
-   op: "replace", path: "displayName", value: "new name"
-     → UPDATE scim_groups.display_name
+   op: "add" or "replace", path: "displayName" or "externalId", value: a non-empty string
+     → UPDATE that column of scim_groups; the other keeps its value. An add to a
+       single-valued attribute replaces it (RFC 7644 §3.5.2.1). Applied before the member
+       operations; the last operation on an attribute wins. Another group of the org has
+       the value → 409 uniqueness, nothing changed
 
 4. Return updated SCIM Group (200)
 ```

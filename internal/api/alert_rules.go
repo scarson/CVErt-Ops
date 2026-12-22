@@ -843,7 +843,7 @@ func exponentValue(exp string) int64 {
 	exp = strings.TrimLeft(strings.TrimLeft(exp, "+-"), "0")
 	// An exponent with fewer digits than maxExponent is smaller than it.
 	var n int64 = maxExponent
-	if len(exp) < len(strconv.Itoa(maxExponent)) {
+	if len(exp) < len(strconv.FormatInt(maxExponent, 10)) {
 		n = 0
 		for _, c := range exp {
 			n = n*10 + int64(c-'0')

@@ -65,6 +65,15 @@ func itemRefusalMessage(item gen.CreateWatchlistItemBody, r *watchlistitem.Refus
 		default:
 			return fmt.Sprintf("a CPE must be at most %d characters", watchlistitem.MaxCPELen)
 		}
+	case watchlistitem.ReasonSurroundingSpace:
+		value := item.PackageName
+		switch r.Field {
+		case "namespace":
+			value = item.Namespace
+		case "cpe_normalized":
+			value = item.CpeNormalized
+		}
+		return fmt.Sprintf("%s %q must not start or end with white space", r.Field, deref(value))
 	default:
 		return fmt.Sprintf("%q is not a CVE ID such as CVE-2024-3094 of at most %d characters", deref(item.CveId), watchlistitem.MaxCVEIDLen)
 	}

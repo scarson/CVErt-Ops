@@ -173,6 +173,13 @@ func validWatchlistItemText(s string, maxLen int) bool {
 	return strings.TrimSpace(s) != "" && utf8.RuneCountInString(s) <= maxLen && !strings.ContainsRune(s, 0)
 }
 
+// hasSurroundingSpace reports whether s starts or ends with white space. An item's text is
+// compared exactly, a CPE as a prefix, and the names feeds send have none: such an item would
+// match nothing with no hint why.
+func hasSurroundingSpace(s string) bool {
+	return strings.TrimSpace(s) != s
+}
+
 // foreignWatchlistItemField returns the name of the first field of req that applies to an
 // item type other than req.ItemType, or "" when there is none or req.ItemType is not an
 // item type. A field sent as null counts as absent.
@@ -213,6 +220,10 @@ func parseWatchlistItem(req createWatchlistItemBody, loc string) (store.CreateWa
 		return invalid(fmt.Sprintf("%s does not apply to %s items", field, req.ItemType), "."+field)
 	}
 
+	surroundingSpace := func(value, field string) (store.CreateWatchlistItemParams, *huma.ErrorDetail) {
+		return invalid(fmt.Sprintf("%s %q must not start or end with white space", field, value), "."+field)
+	}
+
 	switch req.ItemType {
 	case "package":
 		if req.Ecosystem == nil || req.PackageName == nil {
@@ -224,12 +235,18 @@ func parseWatchlistItem(req createWatchlistItemBody, loc string) (store.CreateWa
 		if !validWatchlistItemText(*req.PackageName, maxWatchlistPackageNameLen) {
 			return invalid(fmt.Sprintf("package_name must be 1 to %d characters", maxWatchlistPackageNameLen), ".package_name")
 		}
+		if hasSurroundingSpace(*req.PackageName) {
+			return surroundingSpace(*req.PackageName, "package_name")
+		}
 		namespace := req.Namespace
 		if namespace != nil && *namespace == "" {
 			namespace = nil
 		}
 		if namespace != nil && !validWatchlistItemText(*namespace, maxWatchlistNamespaceLen) {
 			return invalid(fmt.Sprintf("namespace must be at most %d characters", maxWatchlistNamespaceLen), ".namespace")
+		}
+		if namespace != nil && hasSurroundingSpace(*namespace) {
+			return surroundingSpace(*namespace, "namespace")
 		}
 		return store.CreateWatchlistItemParams{
 			ItemType:    store.WatchlistItemType("package"),
@@ -248,6 +265,9 @@ func parseWatchlistItem(req createWatchlistItemBody, loc string) (store.CreateWa
 		}
 		if !validWatchlistItemText(cpe, maxWatchlistCPELen) {
 			return invalid(fmt.Sprintf("cpe_normalized must be at most %d characters", maxWatchlistCPELen), ".cpe_normalized")
+		}
+		if hasSurroundingSpace(cpe) {
+			return surroundingSpace(cpe, "cpe_normalized")
 		}
 		return store.CreateWatchlistItemParams{
 			ItemType:      store.WatchlistItemType("cpe"),

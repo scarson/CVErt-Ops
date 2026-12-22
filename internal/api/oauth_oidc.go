@@ -390,26 +390,18 @@ func (srv *Server) oidcLinkCallbackHandler(w http.ResponseWriter, r *http.Reques
 	}
 	userID := jwtClaims.UserID
 
-	// Check if this provider identity is already linked to a different user.
-	existingUser, err := srv.store.GetUserBySSOIdentity(ctx, conn.ID, conn.IssuerUrl, claims.Sub)
-	if err != nil {
-		slog.ErrorContext(ctx, "oidc link: check existing", "error", err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	if existingUser != nil && existingUser.ID != userID {
+	// Create/update identity link.
+	err = srv.store.LinkSSOIdentity(ctx, conn.ID, conn.IssuerUrl, userID, claims.Sub, claims.Email)
+	if errors.Is(err, store.ErrSSOIdentityTaken) {
 		http.Error(w, "identity already linked to another user", http.StatusConflict)
 		return
 	}
-
-	// Create/update identity link.
-	err = srv.store.LinkSSOIdentity(ctx, conn.ID, conn.IssuerUrl, userID, claims.Sub, claims.Email)
 	if errors.Is(err, store.ErrSSOIssuerChanged) {
 		http.Error(w, "the SSO connection has changed: start linking again", http.StatusConflict)
 		return
 	}
 	if err != nil {
-		slog.ErrorContext(ctx, "oidc link: upsert identity", "error", err)
+		slog.ErrorContext(ctx, "oidc link: link identity", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}

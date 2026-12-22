@@ -58,6 +58,42 @@ func TestLinkSSOIdentity_WaitsForIssuerChange(t *testing.T) {
 	}
 }
 
+// An identity that another user linked while this link was starting stays theirs: the
+// second link is refused, and does not change the email of the first.
+func TestLinkSSOIdentity_LinkedToAnotherUser(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	const issuer = "https://idp.example.com"
+	_, connID, firstID := newLinkTarget(t, ctx, db, issuer)
+	secondID := db.MustCreateUser(t, ctx, "second@example.com", "Second", "", 0).ID
+
+	link := func(userID uuid.UUID, email string) error {
+		return db.AppStore.LinkSSOIdentity(ctx, connID, issuer, userID, "subject", email)
+	}
+	if err := link(firstID, "first@idp.example.com"); err != nil {
+		t.Fatalf("first link: %v", err)
+	}
+	if err := link(secondID, "second@idp.example.com"); !errors.Is(err, store.ErrSSOIdentityTaken) {
+		t.Errorf("second user's link = %v, want ErrSSOIdentityTaken", err)
+	}
+	identityEmail := func() (email string) {
+		if err := db.DB().QueryRowContext(ctx, "SELECT email FROM user_identities WHERE provider_user_id = 'subject' AND user_id = $1", firstID).Scan(&email); err != nil {
+			t.Fatalf("read the first user's link: %v", err)
+		}
+		return email
+	}
+	if got := identityEmail(); got != "first@idp.example.com" {
+		t.Errorf("email of the first link = %q after the refused one, want first@idp.example.com", got)
+	}
+	if err := link(firstID, "renamed@idp.example.com"); err != nil {
+		t.Errorf("the first user's link again: %v", err)
+	}
+	if got := identityEmail(); got != "renamed@idp.example.com" {
+		t.Errorf("email after linking again = %q, want renamed@idp.example.com", got)
+	}
+}
+
 // An issuer change that starts while an identity is being linked waits for the link and
 // removes it.
 func TestUpdateSSOConnection_RemovesLinkInProgress(t *testing.T) {
@@ -82,7 +118,7 @@ func TestUpdateSSOConnection_RemovesLinkInProgress(t *testing.T) {
 		defer close(linkFinished)
 		linked <- db.AppStore.LinkSSOIdentity(ctx, connID, issuer, userID, "subject", "sso-link@example.com")
 	}()
-	db.WaitForLockWait(t, ctx, "UpsertUserIdentity", linkFinished)
+	db.WaitForLockWait(t, ctx, "LinkUserIdentity", linkFinished)
 
 	type change struct {
 		removed int64

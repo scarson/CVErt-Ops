@@ -116,10 +116,14 @@ func (s *Store) UpdateSSOConnection(ctx context.Context, orgID uuid.UUID, edit f
 // that vouched for an identity, so the identity must not be linked.
 var ErrSSOIssuerChanged = errors.New("the SSO connection no longer has this issuer")
 
+// ErrSSOIdentityTaken reports that an SSO identity is linked to another user.
+var ErrSSOIdentityTaken = errors.New("the SSO identity is linked to another user")
+
 // LinkSSOIdentity links subject, an identity that issuerURL vouched for, to the user, or
-// updates the email of the link. It returns ErrSSOIssuerChanged and links nothing when
-// issuerURL is not the connection's issuer at the write. Uses withBypassTx: the link
-// callback has no org context.
+// updates the email of the link the user has. It returns ErrSSOIssuerChanged when issuerURL
+// is not the connection's issuer at the write, and ErrSSOIdentityTaken when the identity is
+// linked to another user; both change nothing. Uses withBypassTx: the link callback has no
+// org context.
 func (s *Store) LinkSSOIdentity(ctx context.Context, connectionID uuid.UUID, issuerURL string, userID uuid.UUID, subject, email string) error {
 	return s.withBypassTx(ctx, func(q *generated.Queries) error {
 		_, err := q.LockSSOConnectionForIssuer(ctx, generated.LockSSOConnectionForIssuerParams{ID: connectionID, IssuerUrl: issuerURL})
@@ -129,13 +133,17 @@ func (s *Store) LinkSSOIdentity(ctx context.Context, connectionID uuid.UUID, iss
 		if err != nil {
 			return fmt.Errorf("lock sso connection: %w", err)
 		}
-		if err := q.UpsertUserIdentity(ctx, generated.UpsertUserIdentityParams{
+		linked, err := q.LinkUserIdentity(ctx, generated.LinkUserIdentityParams{
 			UserID:         userID,
 			Provider:       SSOIdentityProvider(connectionID),
 			ProviderUserID: subject,
 			Email:          TrimEmail(email),
-		}); err != nil {
+		})
+		if err != nil {
 			return fmt.Errorf("link sso identity: %w", err)
+		}
+		if linked == 0 {
+			return ErrSSOIdentityTaken
 		}
 		return nil
 	})

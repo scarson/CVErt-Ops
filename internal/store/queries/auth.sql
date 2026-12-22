@@ -46,6 +46,14 @@ VALUES ($1, $2, $3, $4)
 ON CONFLICT (provider, provider_user_id)
 DO UPDATE SET email = EXCLUDED.email;
 
+-- name: LinkUserIdentity :execrows
+-- Links the identity to the user, or updates the email of the link the user has.
+-- Returns 0 rows, and changes nothing, if the identity is linked to another user.
+INSERT INTO user_identities (user_id, provider, provider_user_id, email)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (provider, provider_user_id)
+DO UPDATE SET email = EXCLUDED.email WHERE user_identities.user_id = EXCLUDED.user_id;
+
 -- name: DeleteIdentitiesOfProvider :execrows
 DELETE FROM user_identities WHERE provider = $1;
 

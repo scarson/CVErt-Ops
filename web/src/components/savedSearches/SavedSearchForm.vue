@@ -21,6 +21,8 @@ const props = defineProps<{ search: SavedSearch | null }>()
 const LIST = '/saved-searches'
 const FAILED = 'Could not save the search. Please try again.'
 const CANNOT_CREATE = 'You cannot create searches in this organization. Your role may have changed.'
+const CHANGED_ELSEWHERE =
+  'The conditions of this search were changed elsewhere while you were editing. Nothing was saved. Open the search in another tab to see that change, or save again to replace it with yours.'
 
 const auth = useAuthStore()
 const router = useRouter()
@@ -79,6 +81,9 @@ const busy = computed(() => saving.value || saved.value)
 let left = false
 onScopeDispose(() => (left = true))
 
+// The query on the server when it was loaded, or when the user was told of a change to it.
+let seenQuery = stored?.query
+
 const refusedWith = (status: number, detail: string) => ({
   error: { detail },
   response: new Response(null, { status }),
@@ -100,7 +105,21 @@ async function change(org_id: string, id: string): Promise<ApiResult<SavedSearch
     ...(queryChanged.value && { query_json: edited.value.query }),
     ...(isShared.value !== stored!.isShared && { is_shared: isShared.value }),
   }
-  const result = await client.PATCH('/orgs/{org_id}/saved-searches/{id}', { params, body })
+  let result: ApiResult<SavedSearch> | null = null
+  if (queryChanged.value) {
+    // The API would replace a query changed elsewhere without a word.
+    const current = await client.GET('/orgs/{org_id}/saved-searches/{id}', { params })
+    if (current.data) {
+      const before = seenQuery!
+      seenQuery = storedQuery(current.data)
+      if (!sameQuery(seenQuery, before) && !sameQuery(seenQuery, edited.value.query!)) {
+        return refusedWith(412, CHANGED_ELSEWHERE)
+      }
+    } else {
+      result = current
+    }
+  }
+  result ??= await client.PATCH('/orgs/{org_id}/saved-searches/{id}', { params, body })
   const { error, response } = result
   return response.status === 403 || response.status === 404
     ? refusedWith(response.status, changeRefusal(error, response.status, FAILED))

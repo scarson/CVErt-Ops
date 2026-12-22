@@ -449,6 +449,55 @@ describe('SavedSearchEditView', () => {
       if (text !== null) expect(get('shared-notice').text()).toBe(text)
     })
 
+    describe('of conditions that were changed elsewhere meanwhile', () => {
+      const NONE = { ...HIGH, value: 'none' }
+      const changeElsewhere = (query_json: unknown) => (answers[SEARCH] = ok(makeSavedSearch({ query_json })))
+
+      it('says so once and keeps what was typed, then replaces them', async () => {
+        await openEdit()
+        await get('condition-value').setValue('low')
+        changeElsewhere(all(NONE))
+        await submit()
+        expect(saves()).toEqual([])
+        expect(get('form-error').text()).toBe(
+          'The conditions of this search were changed elsewhere while you were editing. Nothing was saved. Open the search in another tab to see that change, or save again to replace it with yours.',
+        )
+        expect(get('condition-value').element.value).toBe('low')
+        await submit()
+        expect(saves()).toEqual([{ query_json: all({ ...HIGH, value: 'low' }) }])
+      })
+
+      it('saves when they were changed to the same', async () => {
+        await openEdit()
+        await get('condition-value').setValue('low')
+        changeElsewhere(all({ ...HIGH, value: 'low' }))
+        await submit()
+        expect(saves()).toEqual([{ query_json: all({ ...HIGH, value: 'low' }) }])
+      })
+
+      it('renames without a word, since that leaves them alone', async () => {
+        await openEdit()
+        await get('search-name').setValue('Renamed')
+        changeElsewhere(all(NONE))
+        await submit()
+        expect(saves()).toEqual([{ name: 'Renamed' }])
+        await vi.waitFor(() => expect(path()).toBe('/saved-searches/search-001'))
+        await flushPromises()
+        // Once for the form and once for the page of the search: the save itself asks for nothing.
+        expect(api.GET.mock.calls.filter((c) => c[0] === SEARCH)).toHaveLength(2)
+      })
+
+      it('sends nothing when the search cannot be read any more, and says why', async () => {
+        await openEdit()
+        await get('condition-value').setValue('low')
+        answers[SEARCH] = problem(404, undefined, 'not found')
+        await submit()
+        expect(saves()).toEqual([])
+        expect(get('form-error').text()).toBe('This search cannot be saved any more. It was deleted, or it is no longer shared.')
+        expect(get('condition-value').element.value).toBe('low')
+      })
+    })
+
     describe('of another member’s search', () => {
       const theirs = { is_creator: false, is_shared: true }
 

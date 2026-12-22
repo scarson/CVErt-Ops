@@ -127,7 +127,7 @@ func TestRecordActivationAlertEvents_MatchesPerEventPath(t *testing.T) {
 	setUp := func(name string) uuid.UUID {
 		rule := mustCreateAlertRule(t, s, ctx, org.ID, name)
 		for _, e := range []struct{ cve, hash string }{{openCVE, "h"}, {resolvedCVE, "h"}, {rehashedCVE, "h1"}} {
-			if _, _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, e.cve, e.hash, nil); err != nil {
+			if _, _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, e.cve, e.hash, testutil.FirePayload(e.cve)); err != nil {
 				t.Fatalf("setup RecordAlertEvent %s: %v", e.cve, err)
 			}
 		}
@@ -151,7 +151,7 @@ func TestRecordActivationAlertEvents_MatchesPerEventPath(t *testing.T) {
 		if !exists {
 			continue
 		}
-		if _, _, err := s.RecordAlertEvent(ctx, org.ID, perEventRule, m.CVEID, m.MaterialHash, nil); err != nil {
+		if _, _, err := s.RecordAlertEvent(ctx, org.ID, perEventRule, m.CVEID, m.MaterialHash, testutil.FirePayload(m.CVEID)); err != nil {
 			t.Fatalf("RecordAlertEvent %s: %v", m.CVEID, err)
 		}
 	}

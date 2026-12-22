@@ -6,7 +6,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"sync"
 	"testing"
 	"time"
@@ -175,7 +177,7 @@ func TestRecordAlertEvent_DeduplicatesOnConflict(t *testing.T) {
 	r := mustCreateAlertRule(t, s, ctx, org.ID, "DedupeRule")
 
 	// First record returns a new ID.
-	id1, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0001", "hash1", nil)
+	id1, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0001", "hash1", testutil.FirePayload("CVE-2024-0001"))
 	if err != nil {
 		t.Fatalf("RecordAlertEvent (first): %v", err)
 	}
@@ -184,7 +186,7 @@ func TestRecordAlertEvent_DeduplicatesOnConflict(t *testing.T) {
 	}
 
 	// Second record with same (org, rule, cve, hash) finds the event open and returns zero UUID.
-	id2, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0001", "hash1", nil)
+	id2, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0001", "hash1", testutil.FirePayload("CVE-2024-0001"))
 	if err != nil {
 		t.Fatalf("RecordAlertEvent (duplicate): %v", err)
 	}
@@ -269,7 +271,7 @@ type recordedFire struct {
 // path does. The caller is eligible to fan out when the result has an ID and is not
 // suppressed.
 func recordMatch(ctx context.Context, s *testutil.TestDB, orgID, ruleID uuid.UUID, cveID, hash string) (recordedFire, error) {
-	id, suppressed, err := s.RecordAlertEvent(ctx, orgID, ruleID, cveID, hash, nil)
+	id, suppressed, err := s.RecordAlertEvent(ctx, orgID, ruleID, cveID, hash, testutil.FirePayload(cveID))
 	return recordedFire{ID: id, Suppressed: suppressed}, err
 }
 
@@ -737,7 +739,7 @@ func TestResolveAlertEvent(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "AROrg7")
 	r := mustCreateAlertRule(t, s, ctx, org.ID, "ResolveRule")
 
-	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0002", "hash2", nil); err != nil {
+	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0002", "hash2", testutil.FirePayload("CVE-2024-0002")); err != nil {
 		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
 
@@ -835,7 +837,7 @@ func TestResolveAlertEvent_ConcurrentResolversNotifyOnce(t *testing.T) {
 	r := mustCreateAlertRule(t, s, ctx, org.ID, "ResolveRaceRule")
 
 	const cveID = "CVE-2024-7100"
-	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, cveID, "hash", nil); err != nil {
+	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, cveID, "hash", testutil.FirePayload(cveID)); err != nil {
 		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
 
@@ -998,10 +1000,10 @@ func TestListAlertEvents_RLSIsolation(t *testing.T) {
 	r1 := mustCreateAlertRule(t, s, ctx, org1.ID, "RLSEventRule1")
 	r2 := mustCreateAlertRule(t, s, ctx, org2.ID, "RLSEventRule2")
 
-	if _, _, err := s.RecordAlertEvent(ctx, org1.ID, r1.ID, "CVE-2024-0100", "rls1", nil); err != nil {
+	if _, _, err := s.RecordAlertEvent(ctx, org1.ID, r1.ID, "CVE-2024-0100", "rls1", testutil.FirePayload("CVE-2024-0100")); err != nil {
 		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
-	if _, _, err := s.RecordAlertEvent(ctx, org2.ID, r2.ID, "CVE-2024-0101", "rls2", nil); err != nil {
+	if _, _, err := s.RecordAlertEvent(ctx, org2.ID, r2.ID, "CVE-2024-0101", "rls2", testutil.FirePayload("CVE-2024-0101")); err != nil {
 		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
 
@@ -1026,13 +1028,13 @@ func TestListAlertEvents_Filters(t *testing.T) {
 	r1 := mustCreateAlertRule(t, s, ctx, org.ID, "EventRule1")
 	r2 := mustCreateAlertRule(t, s, ctx, org.ID, "EventRule2")
 
-	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r1.ID, "CVE-2024-0010", "h10", nil); err != nil {
+	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r1.ID, "CVE-2024-0010", "h10", testutil.FirePayload("CVE-2024-0010")); err != nil {
 		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
-	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r1.ID, "CVE-2024-0011", "h11", nil); err != nil {
+	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r1.ID, "CVE-2024-0011", "h11", testutil.FirePayload("CVE-2024-0011")); err != nil {
 		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
-	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r2.ID, "CVE-2024-0012", "h12", nil); err != nil {
+	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r2.ID, "CVE-2024-0012", "h12", testutil.FirePayload("CVE-2024-0012")); err != nil {
 		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
 
@@ -1186,7 +1188,7 @@ func TestRecordAlertEvent_DifferentMaterialHash(t *testing.T) {
 	r := mustCreateAlertRule(t, s, ctx, org.ID, "DiffHashRule")
 
 	// Same (org, rule, cve) but different material_hash should create separate events.
-	id1, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0020", "hashA", nil)
+	id1, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0020", "hashA", testutil.FirePayload("CVE-2024-0020"))
 	if err != nil {
 		t.Fatalf("RecordAlertEvent (hashA): %v", err)
 	}
@@ -1194,7 +1196,7 @@ func TestRecordAlertEvent_DifferentMaterialHash(t *testing.T) {
 		t.Error("first record should return non-nil UUID")
 	}
 
-	id2, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0020", "hashB", nil)
+	id2, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0020", "hashB", testutil.FirePayload("CVE-2024-0020"))
 	if err != nil {
 		t.Fatalf("RecordAlertEvent (hashB): %v", err)
 	}
@@ -1214,10 +1216,10 @@ func TestListAlertEvents_LastMatchStateFilter(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "AROrg16")
 	r := mustCreateAlertRule(t, s, ctx, org.ID, "MatchStateRule")
 
-	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0030", "h30", nil); err != nil {
+	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0030", "h30", testutil.FirePayload("CVE-2024-0030")); err != nil {
 		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
-	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0031", "h31", nil); err != nil {
+	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0031", "h31", testutil.FirePayload("CVE-2024-0031")); err != nil {
 		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
 
@@ -1265,7 +1267,7 @@ func TestListAlertEvents_SinceFilter(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "AROrg17")
 	r := mustCreateAlertRule(t, s, ctx, org.ID, "SinceRule")
 
-	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0040", "h40", nil); err != nil {
+	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0040", "h40", testutil.FirePayload("CVE-2024-0040")); err != nil {
 		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
 
@@ -1338,7 +1340,7 @@ func TestListAlertEvents_Pagination(t *testing.T) {
 	for i := range 5 {
 		cveID := "CVE-2024-005" + string(rune('0'+i))
 		hash := "ph" + string(rune('0'+i))
-		if _, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, cveID, hash, nil); err != nil {
+		if _, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, cveID, hash, testutil.FirePayload(cveID)); err != nil {
 			t.Fatalf("setup: RecordAlertEvent: %v", err)
 		}
 	}
@@ -1486,7 +1488,7 @@ func TestListAlertEvents_DefaultLimit(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "AROrg23")
 	r := mustCreateAlertRule(t, s, ctx, org.ID, "DefaultLimitRule")
-	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0070", "h70", nil); err != nil {
+	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0070", "h70", testutil.FirePayload("CVE-2024-0070")); err != nil {
 		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
 
@@ -1567,7 +1569,7 @@ func eventIDAt(t *testing.T, s *testutil.TestDB, ruleID uuid.UUID, cveID, hash s
 
 // TestRecordAlertEvent_StoresPayload checks that an inserted event stores the payload
 // passed in, that a record of the open event leaves it, and that a reopen replaces it
-// with the reopening fire's payload. A fire with no payload stores null.
+// with the reopening fire's payload.
 func TestRecordAlertEvent_StoresPayload(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -1595,12 +1597,43 @@ func TestRecordAlertEvent_StoresPayload(t *testing.T) {
 		t.Fatalf("reopen = %+v, want ID %v with delivery enabled", reopen, fire.ID)
 	}
 	assertFanoutPayload(t, s, fire.ID, p2, "reopened event")
+}
 
-	noPayload := mustRecordFire(t, ctx, s, org.ID, r.ID, "CVE-2024-71002", hash, nil)
-	if noPayload.ID == uuid.Nil {
-		t.Fatal("insert without a payload returned uuid.Nil")
+// TestRecordAlertEvent_RefusesDeliverableFireWithoutPayload checks that a match recorded
+// without a payload is an error that leaves the event as it was, unless the org is
+// suspended: nothing could deliver such a fire, since fan-out and recovery send the
+// stored payload.
+func TestRecordAlertEvent_RefusesDeliverableFireWithoutPayload(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "PayloadMissingOrg")
+	r := mustCreateAlertRule(t, s, ctx, org.ID, "PayloadMissingRule")
+	const newCVE, resolvedCVE, hash = "CVE-2024-71002", "CVE-2024-71003", "h"
+	resolvedID := mustSeedResolvedEvent(t, ctx, s, org.ID, r.ID, resolvedCVE, hash, false)
+	before := feedPositions(t, s, r.ID)
+
+	for name, payload := range map[string]json.RawMessage{"nil": nil, "empty": {}} {
+		for _, cveID := range []string{newCVE, resolvedCVE} {
+			id, suppressed, err := s.RecordAlertEvent(ctx, org.ID, r.ID, cveID, hash, payload)
+			if !errors.Is(err, store.ErrFireWithoutPayload) || id != uuid.Nil || suppressed {
+				t.Errorf("%s payload for %s = %v, suppressed %v, %v; want uuid.Nil, false, ErrFireWithoutPayload",
+					name, cveID, id, suppressed, err)
+			}
+		}
 	}
-	assertFanoutPayload(t, s, noPayload.ID, nil, "event recorded without a payload")
+	if after := feedPositions(t, s, r.ID); !maps.Equal(after, before) {
+		t.Errorf("events after the refused fires = %v, want %v", after, before)
+	}
+	if e := readAlertEventState(t, s, resolvedID); e.LastMatchState {
+		t.Errorf("resolved event after the refused fire = %+v, want it still resolved", e)
+	}
+
+	// A suppressed fire stores no payload, so it needs none.
+	setOrgSuspended(t, s, org.ID, true)
+	if fire := mustRecordFire(t, ctx, s, org.ID, r.ID, newCVE, hash, nil); fire.ID == uuid.Nil || !fire.Suppressed {
+		t.Errorf("suppressed fire without a payload = %+v, want an event ID with suppressed = true", fire)
+	}
 }
 
 // TestRecordAlertEvent_SuspendedStoresNoPayload records a fire while the org is

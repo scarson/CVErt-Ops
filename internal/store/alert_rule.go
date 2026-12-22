@@ -344,6 +344,10 @@ func (s *Store) UpdateAlertRuleRun(ctx context.Context, id uuid.UUID, status str
 	})
 }
 
+// ErrFireWithoutPayload is returned by RecordAlertEvent for a match with no delivery
+// payload while the org is not suspended.
+var ErrFireWithoutPayload = errors.New("a match with delivery enabled has no delivery payload")
+
 // RecordAlertEvent records that the rule matched the CVE at materialHash, in one statement.
 // Its result decides whether the caller may fan out:
 //   - No event at the key: inserts an open event and returns its ID.
@@ -363,6 +367,10 @@ func (s *Store) UpdateAlertRuleRun(ctx context.Context, id uuid.UUID, status str
 // enabled stores it in fanout_payload for its fan-out to claim; a reopen replaces any
 // earlier payload. A suppressed fire stores null, whatever payload was passed: the
 // table's CHECK refuses a payload on a suppressed event.
+//
+// Without a payload the call records nothing and returns ErrFireWithoutPayload, unless the
+// org is suspended: fan-out and recovery both send the stored payload, so an event with
+// delivery enabled and none stored would never be delivered.
 //
 // An inserted or reopened event at the CVE's current material_hash supersedes the rule's
 // events for the CVE at other hashes, in the same statement: their stored payloads, owed
@@ -398,7 +406,10 @@ func (s *Store) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, c
 			return fmt.Errorf("check org suspended: %w", err)
 		}
 		var stored pqtype.NullRawMessage
-		if !suppressed && payload != nil {
+		if !suppressed {
+			if len(payload) == 0 {
+				return ErrFireWithoutPayload
+			}
 			stored = pqtype.NullRawMessage{RawMessage: payload, Valid: true}
 		}
 		id, err = q.RecordAlertEvent(ctx, generated.RecordAlertEventParams{

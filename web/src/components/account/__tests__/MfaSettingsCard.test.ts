@@ -154,6 +154,7 @@ describe('MfaSettingsCard', () => {
     wrapper.findComponent(MfaEnrollmentStub).vm.$emit('enrolled', ['abcde-12345'])
     await flushPromises()
     expect(document.activeElement?.textContent).toContain('Save these recovery codes')
+    expect(document.activeElement).not.toBe(document.body)
     await wrapper.find('input#recovery-codes-saved').setValue(true)
     await wrapper.find('[data-testid="recovery-codes-done"]').trigger('click')
     await flushPromises()

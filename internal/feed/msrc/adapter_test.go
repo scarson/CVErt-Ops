@@ -198,7 +198,8 @@ func TestCSAFToPatches_AffectedProductNames(t *testing.T) {
     ]},
     {"category": "vendor", "name": "Microsoft", "branches": [
       {"category": "product_name", "name": "Inclusive\u0000 Product", "branches": [
-        {"category": "product_version_range", "name": "<=4.2", "product": {"product_id": "3", "name": "Inclusive Product <=4.2"}}
+        {"category": "product_version_range", "name": "<=4.2", "product": {"product_id": "3", "name": "Inclusive Product <=4.2"}},
+        {"category": "product_version_range", "name": "<= 9.5\u0000", "product": {"product_id": "6", "name": "Inclusive Product <=9.5"}}
       ]}
     ]},
     {"category": "product_name", "name": "Microsoft Office LTSC 2024", "branches": [
@@ -208,7 +209,7 @@ func TestCSAFToPatches_AffectedProductNames(t *testing.T) {
   ]},
   "vulnerabilities": [{
     "cve": "CVE-2026-21002",
-    "product_status": {"fixed": ["11923", "5"], "known_affected": ["1", "2", "1", "3", "4", "missing"]}
+    "product_status": {"fixed": ["11923", "5"], "known_affected": ["1", "2", "1", "3", "6", "4", "missing"]}
   }]
 }`
 	patches, err := csafToPatchesFromJSON([]byte(doc))
@@ -223,7 +224,10 @@ func TestCSAFToPatches_AffectedProductNames(t *testing.T) {
 			{LessThan: "10.0.20348.4773", Status: "affected"},
 			{LessThan: "10.0.20348.4711", Status: "affected"},
 		}},
-		{Vendor: "Microsoft", Product: "Inclusive Product", Versions: []feed.CNAVersion{{LessThanOrEqual: "4.2", Status: "affected"}}},
+		{Vendor: "Microsoft", Product: "Inclusive Product", Versions: []feed.CNAVersion{
+			{LessThanOrEqual: "4.2", Status: "affected"},
+			{LessThanOrEqual: "9.5", Status: "affected"},
+		}},
 		// The range is a link, not a version: MSRC says the product is affected, and not
 		// in which versions.
 		{Vendor: "Microsoft", Product: "Microsoft Office LTSC 2024", Versions: []feed.CNAVersion{{Status: "affected"}}},

@@ -234,7 +234,10 @@ func TestProductTree_NamedProducts(t *testing.T) {
 			{"category": "vendor", "name": "V", "branches": [
 				{"category": "product_name", "name": "Widget", "branches": [
 					{"category": "product_version_range", "name": "<2.0", "product": {"product_id": "RANGE", "name": "Widget <2.0"}},
-					{"category": "product_version", "name": "2.0", "product": {"product_id": "VERSION", "name": "Widget 2.0"}}
+					{"category": "product_version", "name": "2.0", "product": {"product_id": "VERSION", "name": "Widget 2.0"}},
+					{"category": "product_name", "name": "Widget Server", "branches": [
+						{"category": "product_version_range", "name": "<=7", "product": {"product_id": "NESTED", "name": "Widget Server <=7"}}
+					]}
 				]}
 			]},
 			{"category": "product_name", "name": "Gadget", "product": {"product_id": "DIRECT", "name": "Gadget Pro"}},
@@ -250,6 +253,7 @@ func TestProductTree_NamedProducts(t *testing.T) {
 	want := map[string]NamedProduct{
 		"RANGE":   {Name: "Widget", VersionRange: "<2.0"},
 		"VERSION": {Name: "Widget"},
+		"NESTED":  {Name: "Widget Server", VersionRange: "<=7"},
 		"DIRECT":  {Name: "Gadget Pro"},
 		"UNNAMED": {Name: "Gizmo <3", VersionRange: "<3"},
 	}

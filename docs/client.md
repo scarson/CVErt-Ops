@@ -207,7 +207,7 @@ cvert check inventory.txt | jq -c '.unanswered[] | {index, cause}'
 
 ### Setting up a host
 
-Keep the key in a file that only you can read, and give the host the file's name, so the host's own configuration holds no key. Use absolute paths: a host may start the process in any directory and with few environment variables.
+Keep the key in a file that only you can read, and give the host the file's name, so the host's own configuration holds no key. Use absolute paths: a host may start the process in any directory and with few environment variables. Name every setting the process needs in the host's configuration, `HTTPS_PROXY` included when the server is reached through a proxy. The key is read once, at the start: after you replace it, reconnect the server in the host.
 
 Claude Code:
 
@@ -230,6 +230,53 @@ startup_timeout_sec = 15
 CVERT_URL = "https://cvert.example.internal"
 CVERT_API_KEY_FILE = "/home/me/.config/cvert/key"
 ```
+
+On Windows, write the key file in PowerShell with an encoding that adds no byte order mark. This asks for the key, so the key does not enter the command history:
+
+```powershell
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.config\cvert" | Out-Null
+Read-Host 'API key' | Set-Content -Encoding ascii "$env:USERPROFILE\.config\cvert\key"
+```
+
+A file that Windows PowerShell 5.1 writes with `>` (UTF-16) or with `-Encoding utf8` (UTF-8 with a byte order mark) is refused as a malformed key, exit 2. `icacls` followed by the file's path shows who can read it.
+
+To try the configuration in a PowerShell window, set the variables for that window and run `whoami`:
+
+```powershell
+$env:CVERT_URL = 'https://cvert.example.internal'
+$env:CVERT_API_KEY_FILE = "$env:USERPROFILE\.config\cvert\key"
+C:\Tools\cvert.exe whoami
+```
+
+In the host's configuration, give the full Windows paths, written out: `cvert` expands no variable in them. JSON needs each backslash doubled; TOML takes them as they are between single quotes:
+
+```json
+{
+  "mcpServers": {
+    "cvert": {
+      "command": "C:\\Tools\\cvert.exe",
+      "args": ["mcp"],
+      "env": {
+        "CVERT_URL": "https://cvert.example.internal",
+        "CVERT_API_KEY_FILE": "C:\\Users\\me\\.config\\cvert\\key"
+      }
+    }
+  }
+}
+```
+
+```toml
+[mcp_servers.cvert]
+command = 'C:\Tools\cvert.exe'
+args = ["mcp"]
+startup_timeout_sec = 15
+
+[mcp_servers.cvert.env]
+CVERT_URL = "https://cvert.example.internal"
+CVERT_API_KEY_FILE = 'C:\Users\me\.config\cvert\key'
+```
+
+The JSON form is that of Claude Code's `.mcp.json`. `cvert mcp` has not been tested on Windows.
 
 The process answers the host only after its startup `whoami`, which can take up to 5 seconds, so a host's startup timeout must be longer than that.
 
@@ -259,7 +306,7 @@ Each line of the input holds one JSON-RPC message in strict JSON, at most 1 MiB.
 
 Stdout carries MCP messages only. A message that would hold the configured key is not written: the session ends with exit 1. A host never needs to send the key, and one that uses it as a method name or a request ID ends the session this way.
 
-Stderr carries one JSON log record per tool call (the tool, the key's ID, a request ID, the outcome) and the diagnostics, which start with `cvert: mcp:`. A record that would hold a key setting's value is withheld. When nobody reads stderr, up to 256 records wait, later ones are dropped and counted, and calls continue.
+Stderr carries one JSON log record per call of an offered tool (the tool, the key's ID, a request ID, the outcome) and the diagnostics, which start with `cvert: mcp:`. A record that would hold a key setting's value is withheld. When nobody reads stderr, up to 256 records wait, later ones are dropped and counted, and calls continue; the number dropped and the reason for the session's end are written last. A host that does not want stderr must leave it open or send it to a file or the null device, not close its end of the pipe (see the limits below).
 
 ### The end of the process
 
@@ -267,7 +314,7 @@ At the end of its input the process finishes the calls it has read, for up to 2 
 
 | Code | `cvert mcp` |
 |---:|---|
-| 0 | The input ended and every call was answered. |
+| 0 | The input ended and every call the host had not cancelled was answered. |
 | 1 | The session ended in another way (a signal, a line that is not a valid message, a stream that failed, a call without an answer), or the server's first answer is one this client cannot use. |
 | 2 | Usage or configuration error. Nothing was sent. |
 | 4 | The key was refused at startup (401). |
@@ -276,7 +323,7 @@ At the end of its input the process finishes the calls it has read, for up to 2 
 
 A 401 or 403 after startup is a tool error, and the process keeps running.
 
-Two limits of the platform: on Unix, a write to a stdout that the host has closed ends the process by SIGPIPE, so the host sees that signal in place of exit 1; and a write to a stdout that nobody reads is abandoned when the process ends, so its last line can be incomplete.
+Limits of the platform: on Unix, a write to a stdout or stderr whose reading end the host has closed ends the process by SIGPIPE, so the host sees that signal in place of an exit code, and a call running then gets no answer; on Windows, a host that terminates the process ends it at once, with no diagnostic; and a write to a stdout that nobody reads is abandoned when the process ends, so its last line can be incomplete.
 
 ## Exit codes
 

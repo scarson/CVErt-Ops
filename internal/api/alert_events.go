@@ -56,7 +56,7 @@ type AlertEventWatchlistMatch struct {
 	CveID       *string `json:"cve_id,omitzero" nullable:"false" doc:"For a cve item: the CVE ID."`
 	Ecosystem   *string `json:"ecosystem,omitzero" nullable:"false" doc:"For a package item: the ecosystem as listed."`
 	PackageName *string `json:"package_name,omitzero" nullable:"false" doc:"For a package item: the package name as listed."`
-	Namespace   *string `json:"namespace,omitzero" nullable:"false" doc:"For a package item: the namespace, when listed."`
+	Namespace   *string `json:"namespace,omitzero" nullable:"false" doc:"For a package item: the namespace, when listed. Not used for matching."`
 	CPE         *string `json:"cpe,omitzero" nullable:"false" doc:"For a cpe item: the normalized CPE prefix."`
 }
 

@@ -1162,6 +1162,22 @@ func writeDryRunFailure(w http.ResponseWriter, r *http.Request, err error) {
 	writeProblem(w, http.StatusInternalServerError, "internal error")
 }
 
+// requireAlertRule returns the rule a sub-resource belongs to. If the org has no such rule,
+// or it is deleted, it writes 404 and returns false.
+func (srv *Server) requireAlertRule(w http.ResponseWriter, r *http.Request, orgID, ruleID uuid.UUID) (*store.AlertRuleRow, bool) {
+	rule, err := srv.store.GetAlertRule(r.Context(), orgID, ruleID)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "get alert rule", "error", err)
+		writeProblem(w, http.StatusInternalServerError, "internal error")
+		return nil, false
+	}
+	if rule == nil {
+		writeProblem(w, http.StatusNotFound, "not found")
+		return nil, false
+	}
+	return rule, true
+}
+
 // listRuleChannelsHandler handles GET /api/v1/orgs/{org_id}/alert-rules/{id}/channels.
 // Returns all non-deleted notification channels bound to the rule.
 func (srv *Server) listRuleChannelsHandler(w http.ResponseWriter, r *http.Request) {
@@ -1173,6 +1189,9 @@ func (srv *Server) listRuleChannelsHandler(w http.ResponseWriter, r *http.Reques
 	ruleID, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
 		writeProblem(w, http.StatusBadRequest, "invalid id")
+		return
+	}
+	if _, ok := srv.requireAlertRule(w, r, orgID, ruleID); !ok {
 		return
 	}
 	rows, err := srv.store.ListChannelsForRule(r.Context(), ruleID, orgID)
@@ -1207,15 +1226,8 @@ func (srv *Server) bindRuleChannelHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Verify the rule exists within this org.
-	rule, err := srv.store.GetAlertRule(r.Context(), orgID, ruleID)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "get alert rule for bind", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if rule == nil {
-		writeProblem(w, http.StatusNotFound, "not found")
+	rule, ok := srv.requireAlertRule(w, r, orgID, ruleID)
+	if !ok {
 		return
 	}
 
@@ -1270,6 +1282,11 @@ func (srv *Server) unbindRuleChannelHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	rule, ok := srv.requireAlertRule(w, r, orgID, ruleID)
+	if !ok {
+		return
+	}
+
 	unbound, err := srv.store.UnbindChannelFromRule(r.Context(), ruleID, channelID, orgID)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "unbind channel from rule", "error", err)
@@ -1285,6 +1302,7 @@ func (srv *Server) unbindRuleChannelHandler(w http.ResponseWriter, r *http.Reque
 		Action:     "unbind",
 		EntityType: "alert_rule_channel_binding",
 		EntityID:   ruleID.String(),
+		EntityName: rule.Name,
 		Success:    true,
 		OldState:   map[string]any{"rule_id": ruleID.String(), "channel_id": channelID.String()},
 	})

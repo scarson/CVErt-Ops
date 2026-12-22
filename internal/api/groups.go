@@ -263,6 +263,22 @@ func (srv *Server) deleteGroupHandler(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// requireGroup returns the group a sub-resource belongs to. If the org has no such group,
+// or it is deleted, it writes 404 and returns false.
+func (srv *Server) requireGroup(w http.ResponseWriter, r *http.Request, orgID, groupID uuid.UUID) (*generated.Group, bool) {
+	group, err := srv.store.GetGroup(r.Context(), orgID, groupID)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "get group", "error", err)
+		writeProblem(w, http.StatusInternalServerError, "internal error")
+		return nil, false
+	}
+	if group == nil {
+		writeProblem(w, http.StatusNotFound, "group not found")
+		return nil, false
+	}
+	return group, true
+}
+
 // listGroupMembersHandler handles GET /api/v1/orgs/{org_id}/groups/{group_id}/members.
 // Requires viewer+.
 func (srv *Server) listGroupMembersHandler(w http.ResponseWriter, r *http.Request) {
@@ -275,6 +291,10 @@ func (srv *Server) listGroupMembersHandler(w http.ResponseWriter, r *http.Reques
 	groupID, err := uuid.Parse(chi.URLParam(r, "group_id"))
 	if err != nil {
 		writeProblem(w, http.StatusBadRequest, "invalid group_id")
+		return
+	}
+
+	if _, ok := srv.requireGroup(w, r, orgID, groupID); !ok {
 		return
 	}
 
@@ -312,15 +332,8 @@ func (srv *Server) addGroupMemberHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// Verify group exists.
-	group, err := srv.store.GetGroup(r.Context(), orgID, groupID)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "get group", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if group == nil {
-		writeProblem(w, http.StatusNotFound, "group not found")
+	group, ok := srv.requireGroup(w, r, orgID, groupID)
+	if !ok {
 		return
 	}
 
@@ -377,15 +390,8 @@ func (srv *Server) removeGroupMemberHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Verify group exists.
-	group, err := srv.store.GetGroup(r.Context(), orgID, groupID)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "get group", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if group == nil {
-		writeProblem(w, http.StatusNotFound, "group not found")
+	group, ok := srv.requireGroup(w, r, orgID, groupID)
+	if !ok {
 		return
 	}
 

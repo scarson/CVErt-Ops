@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/scarson/cvert-ops/internal/store"
+	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -364,7 +365,7 @@ func TestRemoveGroupMember(t *testing.T) {
 
 	mustAddGroupMember(t, s.Store, org.ID, grp.ID, user.ID)
 
-	if err := s.RemoveGroupMember(ctx, org.ID, grp.ID, user.ID); err != nil {
+	if _, err := s.RemoveGroupMember(ctx, org.ID, grp.ID, user.ID); err != nil {
 		t.Fatalf("RemoveGroupMember: %v", err)
 	}
 
@@ -387,7 +388,7 @@ func TestRemoveGroupMember_NonExistentIsNoOp(t *testing.T) {
 	user := s.MustCreateUser(t, ctx, "grpnoopremove@example.com", "GrpNoopRemove", "", 0)
 
 	// Removing a user who was never added should not error.
-	if err := s.RemoveGroupMember(ctx, org.ID, grp.ID, user.ID); err != nil {
+	if _, err := s.RemoveGroupMember(ctx, org.ID, grp.ID, user.ID); err != nil {
 		t.Fatalf("RemoveGroupMember (non-existent): %v", err)
 	}
 }
@@ -417,7 +418,10 @@ func TestUpdateGroup(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "GroupOrg9")
 	grp := s.MustCreateGroup(t, ctx, org.ID, "OriginalTeam", "old desc")
 
-	if err := s.UpdateGroup(ctx, org.ID, grp.ID, "RenamedTeam", "new desc"); err != nil {
+	if _, _, err := s.UpdateGroup(ctx, org.ID, grp.ID, func(group *generated.Group) error {
+		group.Name, group.Description = "RenamedTeam", "new desc"
+		return nil
+	}); err != nil {
 		t.Fatalf("UpdateGroup: %v", err)
 	}
 

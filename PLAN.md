@@ -684,7 +684,7 @@ Tables with denormalized `org_id` include `watchlist_items`, `alert_events`, `al
 - JWT access tokens (15 min; 10 min for the access cookies DBSC registration and DBSC renewal set, below) + refresh tokens (rotating, 7 days), using `golang-jwt/jwt/v5`. Each token carries a `token_type` claim (`access`, `refresh`, `pending` for a sign-in waiting on MFA or a password reset, `enrollment` for MFA enrolment). An access token issued to a browser session also carries `sid`, the session's `browser_sessions` ID ("Device-bound sessions (DBSC)" below). JWTs carry no org or role claims; the role is read from `org_members` on every request (§7.3).
 - **Transport:** HttpOnly cookies with SameSite=Lax for the web app: `access_token` (path `/`), `refresh_token` (path `/api/v1/auth`), and short-lived `mfa_pending_token`, `mfa_enroll_token`, `mfa_device_token` (remember this device), `oauth_state` and `oidc_nonce` cookies on narrower paths.
 - API keys for automation — opaque high-entropy strings (NOT JWTs), stored as `sha256(raw_key)` in the `api_keys` table, scoped to org + role (see "API key implementation" note below)
-- **Account email:** one account per address, whatever its letter case. The address is stored and mailed to as it was typed. A unique index on `lower(email)` enforces this, and every lookup by email (sign-in, lockout, registration, password reset, SCIM) compares `lower()` of both sides in SQL.
+- **Account email:** one account per address, whatever its letter case. The address is stored and mailed to as it was typed, without the spaces around it: `TrimEmail` in `internal/store` is the one rule, applied by every store method that stores or looks up the address of an account or an invitation. A unique index on `lower(email)` enforces this, and every lookup by email (sign-in, lockout, registration, password reset, SCIM) compares `lower()` of both sides in SQL.
 - **Account lockout:** `LOCKOUT_THRESHOLD` (default 5) failed attempts lock the account for `LOCKOUT_DURATION` (default 15 minutes). Password and MFA failures share one counter, and so do wrong current passwords at the endpoints that ask a signed-in user for one (change-password, adding and removing an MFA method, recovery code regeneration): those apply the per-IP auth rate limit, refuse a locked account and write the same events as sign-in. At sign-in a correct password clears the counter only when no MFA challenge remains, and at those endpoints only for an account without MFA: otherwise the password alone would clear failed guesses at the MFA code. An attempt refused by the lock answers 429 with the remaining seconds in `Retry-After`. The first attempt after the lock expires clears the lock and the counter; attempts that saw the same expired lock clear nothing more, so failures counted since then stay. The lockout's reads and writes do not end with the request, so they do not depend on whether the client waits for its answer. A site admin can unlock a user.
 - **Logout** ends the browser session the access cookie's `sid` names and the session the refresh cookie's row belongs to (both, when they differ), which retires their refresh tokens, before it responds and clears the auth cookies. A store error answers 500 and clears no cookie, so the browser does not show the user signed out while the session can still renew. Cookies that name no session are only cleared.
 
@@ -889,7 +889,7 @@ Required pattern:
 **Sign-in methods as built:**
 - Native email/password (argon2id hashing, see 7.1), with MFA (§7.4)
 - GitHub OAuth and Google OIDC, enabled when their client credentials are configured. They create a new user only when `REGISTRATION_MODE=open`, and they cannot be linked to an existing account: an email that already belongs to a user, in any letter case, gets 409.
-- **Per-org generic OIDC SSO** (Enterprise tier): one SSO connection per org (`sso_connections`), for an identity provider such as Microsoft Entra ID, Okta or Keycloak. The client secret is encrypted at rest with AES-256-GCM (`internal/crypto`; key storage: `dev/specs/sso-secret-storage.md`). The org lists its email domains (`sso_email_domains`), and `POST /api/v1/auth/discover` maps a sign-in email to its org's connection. There is no just-in-time user creation: a signed-in member (member+) links their identity through `GET /api/v1/orgs/{org_id}/sso/link`, and an unlinked OIDC subject gets 403. Users can also be provisioned by SCIM (§7.5). The identity provider key is `oidc:<connection_id>`.
+- **Per-org generic OIDC SSO** (Enterprise tier): one SSO connection per org (`sso_connections`), for an identity provider such as Microsoft Entra ID, Okta or Keycloak. The client secret is encrypted at rest with AES-256-GCM (`internal/crypto`; key storage: `dev/specs/sso-secret-storage.md`). The org lists its email domains (`sso_email_domains`), and `POST /api/v1/auth/discover` maps a sign-in email to its org's connection. There is no just-in-time user creation: a signed-in member (member+) links their identity through `GET /api/v1/orgs/{org_id}/sso/link`, and an unlinked OIDC subject gets 403. Users can also be provisioned by SCIM (§7.5). The identity provider key is `oidc:<connection_id>`. A link belongs to the issuer it was made under, since a subject is unique only within its issuer: a PATCH that changes the stored `issuer_url`, compared as an exact string as sign-in compares it with the provider's metadata and ID tokens, removes the connection's links in the same transaction (`UpdateSSOConnection`), its audit entry holds their number, a sign-in or link callback that read the earlier issuer finds or creates no link, and members link again.
 - **SSO outbound requests (SSRF):** an org owner chooses the issuer URL, so the server's requests to it are treated like webhook calls (§11.3). Create and update refuse, with 422 on `issuer_url`, an issuer that is not an absolute `https` URL with a host, that has user information or a fragment, or whose host is `localhost`, `*.local`, `*.internal` or a loopback, private, link-local or unspecified IP literal. Every SSO request (discovery, the key fetch, the code exchange) goes through a `doyensec/safeurl` client with redirects off and a 10-second timeout (`notify.BuildSafeClient`), which blocks private addresses and allows only ports 80 and 443, so a discovery document cannot send the later requests to an internal address either. Each response body is capped at 1 MiB (`notify.LimitResponseBody`). Discovery and the key fetch read to the end of the body, so a larger document fails with an error rather than being cut short; the code exchange reads through oauth2's own 1 MiB reader, which stops at its limit without reporting the excess, so an oversized token response fails only if the truncated body does not parse. Because the client does not follow redirects, an issuer whose discovery URL answers with a redirect fails discovery; the connection must name the issuer URL the provider serves its discovery document from. **Private identity providers (opt-in):** `SSO_PRIVATE_HOSTS` lists hosts allowed on a private network, such as Keycloak on a LAN; a listed host may also be an issuer over plain `http`, may resolve only into `SSO_PRIVATE_CIDRS` and may also use `SSO_PRIVATE_PORTS`. The settings follow the `WEBHOOK_PRIVATE_*` rules, an invalid one stops startup, and the list applies to every org's SSO connection. Discovered providers are cached by issuer URL, at most 1,000; a connection update that changes the issuer, or a delete, evicts the old entry, and adding to a full cache evicts an arbitrary entry.
 - SAML is not built.
 - **Sign-in steps after a provider:** once the GitHub, Google or OIDC callback has resolved the account, it applies the same steps as password sign-in (§7.4): an MFA challenge when the user has MFA and no valid remember-device token, a forced password change, MFA enrollment under a mandate. Org SSO applies the app's MFA as well; it does not trust the identity provider's MFA. With steps pending, the callback sets the pending-token cookie and redirects to the frontend's `/login?continue=1`; the URL carries no steps and no token. The SPA reads the steps from `GET /api/v1/auth/sign-in-state`. Without steps, the callback issues full tokens and redirects to the frontend root. A disabled account gets no tokens and is redirected to `/login?error=account_disabled`. Redirect URLs are built from `FRONTEND_URL` (`/` for the API's own origin, or an absolute origin); hosting the SPA under a subpath is not supported. The callback does not know which page the user asked for before signing in: the SPA keeps it in session storage while the browser is at the provider and opens it on return (`web/src/lib/signInRedirect.ts`). It gives the value only to its router, which resolves it as a path of the app, so a crafted `redirect` parameter cannot lead to another site.
@@ -984,7 +984,7 @@ Groups do **not** define roles. Every user's permissions come from their org-lev
 |---|---|---|---|---|
 | SSO connection, SCIM configuration, org MFA policy | Y | — | — | — |
 | Org settings (name and others) | Y | Y | — | — |
-| Invite / remove members, assign roles (up to admin) | Y | Y | — | — |
+| Invite / remove members, assign roles (up to admin), deactivate and reactivate members | Y | Y (not an owner) | — | — |
 | Reset a member's MFA, force a password reset, require MFA for a member | Y | Y | — | — |
 | Manage groups | Y | Y | — | — |
 | CRUD notification channels, rotate secrets, test, replay deliveries | Y | Y | — | — |
@@ -999,7 +999,7 @@ Groups do **not** define roles. Every user's permissions come from their org-lev
 
 A `watch`-scoped API key (§7.1, "Route scope") acts as a member on the watch allow-list only: watchlist and watchlist item reads, item add, replace and remove, alert event reads, version checks, CVE reads and `whoami`. Every other row above answers it 403 `urn:cvert:error:key_scope`, whatever its role.
 
-Watchlists, watchlist items, alert rules and scheduled reports are shared org resources (decided 2026-12-12; reasoning in `dev/plans/2026-12-12-security-gaps-design.md` §4): every role with write access (`member`, `admin`, `owner`) may change or delete any of them, and `viewer` is read-only. No per-user ownership is recorded or enforced, so a member cannot keep resources that teammates cannot change. The original design's "own" (member+) and "any" (admin+) split was dropped. Only saved searches check the owner. Edits are traced only as far as the audit log goes: the org audit log is Enterprise-only, its writes are best-effort, and watchlist item changes and rule channel bindings may not be audited.
+Watchlists, watchlist items, alert rules and scheduled reports are shared org resources (decided 2026-12-12; reasoning in `dev/plans/2026-12-12-security-gaps-design.md` §4): every role with write access (`member`, `admin`, `owner`) may change or delete any of them, and `viewer` is read-only. No per-user ownership is recorded or enforced, so a member cannot keep resources that teammates cannot change. The original design's "own" (member+) and "any" (admin+) split was dropped. Only saved searches check the owner. Edits are traced only as far as the audit log goes: the org audit log is Enterprise-only, and its writes are best-effort.
 
 **Enforcement:**
 - Every org-scoped endpoint checks `(org_id, user_id) → role` before processing, through the `RequireOrgRole` chi middleware, which reads `org_members` on each request.
@@ -1657,7 +1657,7 @@ Required mitigations for `LLMClient.Summarize`:
 
 ## 14. Account Tiers & Feature Flags
 
-Tier matrix with hard API enforcement. The defaults are the single source of truth in `internal/tier/limits.go`; a site admin sets an org's tier (`PATCH /api/v1/admin/orgs/{org_id}`), which applies to the org's next request, and `GET /api/v1/orgs/{org_id}/tier` reports the resolved values.
+Tier matrix with hard API enforcement. The defaults are the single source of truth in `internal/tier/limits.go`; a site admin sets an org's tier (`PATCH /api/v1/admin/orgs/{org_id}`), which applies to the org's next request on the server process that handled the change, and `GET /api/v1/orgs/{org_id}/tier` reports the resolved values. Each process caches an org's tier for 30 seconds (`tierCache`): a second server process keeps answering with the earlier tier for up to that long, and nothing tells it of the change.
 
 | Limit or flag | Free | Pro | Enterprise |
 |---|---|---|---|
@@ -1670,7 +1670,7 @@ Tier matrix with hard API enforcement. The defaults are the single source of tru
 | AI daily quotas | §13.4 | §13.4 | §13.4 |
 | SSO, SCIM, org audit log | — | — | yes |
 
-A request over a limit gets 403 with problem type `urn:cvert:error:tier-limit`. Retention windows are the same on every tier unless an org override sets them (§21.2). Exports and billing are not built.
+A request over a limit gets 403 with problem type `urn:cvert:error:tier-limit`. A limit also holds when several requests create at once (required): the count and the insert run in one transaction, under an advisory lock per org and resource (`requireBelowTierLimit`, `internal/store/tier_limit.go`). That lock is the first the transaction takes, before any row lock or other advisory lock, and a transaction takes it for one resource only. `max_members` counts members and pending invitations when an invitation is created; accepting one keeps the number, so acceptance does not check the limit. A tier or limit that becomes smaller removes nothing: the org keeps what it has and cannot create more. Retention windows are the same on every tier unless an org override sets them (§21.2). Exports and billing are not built.
 
 **Overrides.** `organizations.tier_overrides` holds per-org values by the names above. No API writes it (**Open**): an operator sets it in the database, and it applies within 30 seconds, when the server's cached copy expires. A negative number is unlimited for every numeric limit. `0` means none for `max_alert_rules`, `max_watchlists` and `max_members`; for `api_rate_limit` it gives the tier's default, because a rate of zero would refuse every request for ever. An API that writes overrides must refuse an `api_rate_limit` of `0` with 422 (required).
 
@@ -1797,9 +1797,11 @@ Rate limiting is enforced at the API middleware layer to protect against abuse a
 | Auth routes (sign-in, registration, password reset, discovery) | 10 per minute per client IP, burst 10 |
 | SCIM v2 | `SCIM_RATE_LIMIT` = 50 requests per second per org |
 | AI | Daily quotas, not rates (§13.4) |
+| `POST /api/v1/orgs` | Per user: 5 at once, then one every 3 minutes. A request whose body is refused spends nothing. |
+| `GET /api/v1/whoami` | A key spends from its org's bucket, a session from its user's bucket for the global CVE routes. |
 | Delivery replay | 10 per org per hour (§11.2) |
 
-The org and CVE limits answer 429 with problem type `urn:cvert:error:rate_limited` and a `Retry-After` computed from the bucket. `POST /api/v1/orgs` and a session's `GET /api/v1/whoami` have no limit.
+Every 429 has a `Retry-After` (required). The org, CVE, org creation and `whoami` limits answer it with problem type `urn:cvert:error:rate_limited` and the wait computed from the bucket; the replay limit's wait is the rest of its hour.
 
 ### Decision D6 — Rate limiting storage (MVP)
 
@@ -1825,7 +1827,7 @@ The org and CVE limits answer 429 with problem type `urn:cvert:error:rate_limite
 A naive `sync.Map[string]*rate.Limiter` keyed by IP address accumulates one entry per unique client IP and never releases them. Each entry holds a `golang.org/x/time/rate.Limiter` struct (~200 bytes). A public API with 10,000 unique IPs per day accumulates 3.65 million entries per year — roughly 730 MB of permanently occupied heap. The garbage collector never reclaims these because the map holds a strong reference to each limiter. After weeks to months of operation, memory growth triggers OOM on constrained containers before any individual request rate is exceeded.
 
 **Required:** The in-memory rate limiter must use a TTL-based cache or explicit eviction:
-- **Built:** a map of limiters with a `lastSeen` time per entry and a background sweeper that deletes entries not used within `RATE_LIMIT_EVICT_TTL` (default 15 minutes).
+- **Built:** a map of limiters with a `lastSeen` time per entry and a background sweeper that deletes entries not used within `RATE_LIMIT_EVICT_TTL` (default 15 minutes). The org creation limit keeps an entry for its 15-minute refill window even if the variable is shorter.
 - **Considered:** `github.com/hashicorp/golang-lru/v2/expirable`, a thread-safe LRU+TTL cache that needs no sweeper goroutine. Not used, so it is not a dependency.
 
 The eviction TTL must be longer than the rate limiter's refill window to avoid evicting an active client's rate state mid-window (i.e., `RATE_LIMIT_EVICT_TTL` > per-org token refill period).
@@ -2761,7 +2763,7 @@ The order the migrations were written in, which is also the dependency order:
 - `PATCH /api/v1/orgs/{org_id}` — update org settings (admin+)
 - `GET /api/v1/orgs/{org_id}/tier` — org tier + resolved limits (viewer+)
 - `GET /api/v1/orgs/{org_id}/members` — list members (viewer+)
-- `PATCH /api/v1/orgs/{org_id}/members/{user_id}` — update member role (admin+)
+- `PATCH /api/v1/orgs/{org_id}/members/{user_id}` — update a member's role, active state and SCIM exemption (admin+; owner when the member is an owner)
 - `DELETE /api/v1/orgs/{org_id}/members/{user_id}` — remove member (admin+)
 - `POST /api/v1/orgs/{org_id}/invitations` — create invitation (admin+)
 - `GET /api/v1/orgs/{org_id}/invitations` — list pending invitations (admin+)
@@ -2833,7 +2835,7 @@ The order the migrations were written in, which is also the dependency order:
 - `DELETE /api/v1/orgs/{org_id}/reports/{id}` — delete (member+)
 - `GET /api/v1/orgs/{org_id}/reports/{id}/channels` — list bound channels (viewer+)
 - `PUT /api/v1/orgs/{org_id}/reports/{id}/channels/{channel_id}` — bind channel (member+)
-- `DELETE /api/v1/orgs/{org_id}/reports/{id}/channels/{channel_id}` — unbind channel (member+)
+- `DELETE /api/v1/orgs/{org_id}/reports/{id}/channels/{channel_id}` — unbind channel (member+; 404 if it is not bound)
 
 **Saved searches (chi-registered):**
 - `GET /api/v1/orgs/{org_id}/saved-searches` — list (viewer+)

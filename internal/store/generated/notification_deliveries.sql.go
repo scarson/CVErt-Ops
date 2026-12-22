@@ -504,7 +504,7 @@ func (q *Queries) RenewDeliveryClaim(ctx context.Context, arg RenewDeliveryClaim
 	return result.RowsAffected()
 }
 
-const replayDelivery = `-- name: ReplayDelivery :exec
+const replayDelivery = `-- name: ReplayDelivery :execrows
 UPDATE notification_deliveries
 SET status        = 'pending',
     batch_open    = false,
@@ -525,9 +525,12 @@ type ReplayDeliveryParams struct {
 }
 
 // A replay sends every chunk again.
-func (q *Queries) ReplayDelivery(ctx context.Context, arg ReplayDeliveryParams) error {
-	_, err := q.db.ExecContext(ctx, replayDelivery, arg.ID, arg.OrgID)
-	return err
+func (q *Queries) ReplayDelivery(ctx context.Context, arg ReplayDeliveryParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, replayDelivery, arg.ID, arg.OrgID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const resetStuckDeliveries = `-- name: ResetStuckDeliveries :exec

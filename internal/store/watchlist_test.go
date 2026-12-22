@@ -118,10 +118,10 @@ func TestUpdateWatchlist(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "WLOrg4")
 	w := mustCreateWatchlist(t, s, ctx, org.ID, "Original")
 
-	updated, err := s.UpdateWatchlist(ctx, org.ID, w.ID, store.UpdateWatchlistParams{
-		Name:        "Renamed",
-		Description: sql.NullString{Valid: true, String: "new desc"},
-		GroupID:     uuid.NullUUID{},
+	_, updated, err := s.UpdateWatchlist(ctx, org.ID, w.ID, func(watchlist *store.WatchlistRow) error {
+		watchlist.Name = "Renamed"
+		watchlist.Description = sql.NullString{Valid: true, String: "new desc"}
+		return nil
 	})
 	if err != nil {
 		t.Fatalf("UpdateWatchlist: %v", err)
@@ -141,7 +141,10 @@ func TestUpdateWatchlist_NotFound(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "WLOrg4b")
 
-	updated, err := s.UpdateWatchlist(ctx, org.ID, uuid.New(), store.UpdateWatchlistParams{Name: "X"})
+	_, updated, err := s.UpdateWatchlist(ctx, org.ID, uuid.New(), func(*store.WatchlistRow) error {
+		t.Error("edit was called for a watchlist that does not exist")
+		return nil
+	})
 	if err != nil {
 		t.Fatalf("UpdateWatchlist(not found): %v", err)
 	}

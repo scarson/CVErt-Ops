@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/audit"
 	"github.com/scarson/cvert-ops/internal/notify"
+	"github.com/scarson/cvert-ops/internal/store"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/tier"
 )
@@ -60,6 +62,10 @@ func (srv *Server) createOrgHandler(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.Name) == "" {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 			&huma.ErrorDetail{Message: "name is required", Location: "body.name"})
+		return
+	}
+
+	if !srv.allowOrgCreation(w, userID) {
 		return
 	}
 
@@ -118,30 +124,18 @@ func (srv *Server) updateOrgHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Read current org to merge pointer fields.
-	existing, err := srv.store.GetOrgByID(r.Context(), orgID)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "update org: read existing", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if existing == nil {
-		writeProblem(w, http.StatusNotFound, "org not found")
+	if req.Name != nil && strings.TrimSpace(*req.Name) == "" {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
+			&huma.ErrorDetail{Message: "name is required", Location: "body.name"})
 		return
 	}
 
-	// Merge: use existing value when pointer field is nil.
-	name := existing.Name
-	if req.Name != nil {
-		if strings.TrimSpace(*req.Name) == "" {
-			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
-				&huma.ErrorDetail{Message: "name is required", Location: "body.name"})
-			return
+	before, org, err := srv.store.UpdateOrg(r.Context(), orgID, func(org *generated.Organization) error {
+		if req.Name != nil {
+			org.Name = *req.Name
 		}
-		name = *req.Name
-	}
-
-	org, err := srv.store.UpdateOrg(r.Context(), orgID, name)
+		return nil
+	})
 	if err != nil {
 		slog.ErrorContext(r.Context(), "update org", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
@@ -150,6 +144,18 @@ func (srv *Server) updateOrgHandler(w http.ResponseWriter, r *http.Request) {
 	if org == nil {
 		writeProblem(w, http.StatusNotFound, "org not found")
 		return
+	}
+	if org.Name != before.Name {
+		srv.auditLog(r, audit.Entry{
+			OrgID:      orgID,
+			Action:     "update",
+			EntityType: "organization",
+			EntityID:   orgID.String(),
+			EntityName: org.Name,
+			Success:    true,
+			OldState:   map[string]any{"name": before.Name},
+			NewState:   map[string]any{"name": org.Name},
+		})
 	}
 
 	writeJSON(w, http.StatusOK, orgResponseBody{
@@ -266,7 +272,13 @@ func (srv *Server) updateMemberRoleHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	oldState := map[string]any{"role": current.Role}
+	if current.Role == "owner" && callerRole < RoleOwner {
+		writeProblem(w, http.StatusForbidden, "only owners can change another owner's membership")
+		return
+	}
+
+	// The fields the request changes. One that already has the value sent is not written.
+	oldState := map[string]any{}
 	newState := map[string]any{}
 
 	// Handle role update.
@@ -295,16 +307,19 @@ func (srv *Server) updateMemberRoleHandler(w http.ResponseWriter, r *http.Reques
 			return
 		}
 
-		if err := srv.store.UpdateOrgMemberRole(r.Context(), orgID, targetID, role); err != nil {
-			slog.ErrorContext(r.Context(), "update member role", "error", err)
-			writeProblem(w, http.StatusInternalServerError, "internal error")
-			return
+		if role != current.Role {
+			if err := srv.store.UpdateOrgMemberRole(r.Context(), orgID, targetID, role); err != nil {
+				slog.ErrorContext(r.Context(), "update member role", "error", err)
+				writeProblem(w, http.StatusInternalServerError, "internal error")
+				return
+			}
+			oldState["role"], newState["role"] = current.Role, role
 		}
-		newState["role"] = role
 	}
 
 	// Handle active status (deactivation/reactivation).
-	if req.Active != nil {
+	active := !current.DeactivatedAt.Valid
+	if req.Active != nil && *req.Active != active {
 		if !*req.Active {
 			// Deactivation: protect sole owner.
 			if current.Role == "owner" {
@@ -324,25 +339,24 @@ func (srv *Server) updateMemberRoleHandler(w http.ResponseWriter, r *http.Reques
 				writeProblem(w, http.StatusInternalServerError, "internal error")
 				return
 			}
-			newState["active"] = false
 		} else {
 			if err := srv.store.ReactivateOrgMember(r.Context(), orgID, targetID); err != nil {
 				slog.ErrorContext(r.Context(), "reactivate member", "error", err)
 				writeProblem(w, http.StatusInternalServerError, "internal error")
 				return
 			}
-			newState["active"] = true
 		}
+		oldState["active"], newState["active"] = active, *req.Active
 	}
 
 	// Handle scim_exempt flag.
-	if req.SCIMExempt != nil {
+	if req.SCIMExempt != nil && *req.SCIMExempt != current.ScimExempt {
 		if err := srv.store.UpdateOrgMemberSCIMExempt(r.Context(), orgID, targetID, *req.SCIMExempt); err != nil {
 			slog.ErrorContext(r.Context(), "update scim exempt", "error", err)
 			writeProblem(w, http.StatusInternalServerError, "internal error")
 			return
 		}
-		newState["scim_exempt"] = *req.SCIMExempt
+		oldState["scim_exempt"], newState["scim_exempt"] = current.ScimExempt, *req.SCIMExempt
 	}
 
 	// Re-read to get current state for response.
@@ -492,25 +506,11 @@ func (srv *Server) createInvitationHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// Tier gating: check member count limit.
 	resolver, ok := r.Context().Value(ctxTierResolver).(*tier.Resolver)
 	if !ok {
 		slog.ErrorContext(r.Context(), "tier resolver missing from context")
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
-	}
-	limit := resolver.ResolveInt(tier.LimitMembers)
-	if limit >= 0 {
-		count, err := srv.store.CountMemberSlotsUsedByOrg(r.Context(), orgID)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "count member slots for tier check", "error", err)
-			writeProblem(w, http.StatusInternalServerError, "internal error")
-			return
-		}
-		if count >= int64(limit) {
-			writeProblemTyped(w, http.StatusForbidden, problemTypeTierLimit, "tier limit: max members reached")
-			return
-		}
 	}
 
 	// Caller cannot invite with a role higher than their own effective role.
@@ -524,18 +524,6 @@ func (srv *Server) createInvitationHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// Reject duplicate pending invitations for the same email.
-	hasPending, err := srv.store.HasPendingInvitation(r.Context(), orgID, req.Email)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "create invitation: check pending", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if hasPending {
-		writeProblem(w, http.StatusConflict, "a pending invitation already exists for this email")
-		return
-	}
-
 	tokenBytes := make([]byte, 32)
 	if _, err := rand.Read(tokenBytes); err != nil {
 		slog.ErrorContext(r.Context(), "create invitation: generate token", "error", err)
@@ -545,7 +533,15 @@ func (srv *Server) createInvitationHandler(w http.ResponseWriter, r *http.Reques
 	token := hex.EncodeToString(tokenBytes)
 	expiresAt := time.Now().UTC().Add(7 * 24 * time.Hour)
 
-	inv, err := srv.store.CreateOrgInvitation(r.Context(), orgID, req.Email, req.Role, token, callerID, expiresAt)
+	inv, err := srv.store.InviteToOrg(r.Context(), orgID, resolver.ResolveInt(tier.LimitMembers), req.Email, req.Role, token, callerID, expiresAt)
+	if errors.Is(err, store.ErrTierLimit) {
+		writeProblemTyped(w, http.StatusForbidden, problemTypeTierLimit, "tier limit: max members reached")
+		return
+	}
+	if errors.Is(err, store.ErrInvitationPending) {
+		writeProblem(w, http.StatusConflict, "a pending invitation already exists for this email")
+		return
+	}
 	if err != nil {
 		slog.ErrorContext(r.Context(), "create invitation", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")

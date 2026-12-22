@@ -39,18 +39,6 @@ type CreateAlertRuleParams struct {
 	Status           string
 }
 
-// UpdateAlertRuleParams holds the mutable fields for updating an alert rule.
-// Status is included so the content update and status transition are atomic.
-type UpdateAlertRuleParams struct {
-	Name             string
-	Logic            string
-	Conditions       json.RawMessage
-	WatchlistIds     []uuid.UUID
-	HasEpssCondition bool
-	IsEpssOnly       bool
-	Status           string
-}
-
 // ListAlertEventsParams holds optional filters for listing alert events.
 type ListAlertEventsParams struct {
 	RuleID         *uuid.UUID
@@ -120,8 +108,9 @@ type AlertEventWatchlistMatch struct {
 // AlertRuleStore defines the DB operations for alert rule, run, and event management.
 type AlertRuleStore interface {
 	CreateAlertRule(ctx context.Context, orgID uuid.UUID, p CreateAlertRuleParams) (*AlertRuleRow, error)
+	CreateAlertRuleWithinLimit(ctx context.Context, orgID uuid.UUID, limit int, p CreateAlertRuleParams) (*AlertRuleRow, error)
 	GetAlertRule(ctx context.Context, orgID, id uuid.UUID) (*AlertRuleRow, error)
-	UpdateAlertRule(ctx context.Context, orgID, id uuid.UUID, p UpdateAlertRuleParams) (*AlertRuleRow, error)
+	UpdateAlertRule(ctx context.Context, orgID, id uuid.UUID, edit func(rule *AlertRuleRow) error) (before, after *AlertRuleRow, err error)
 	SoftDeleteAlertRule(ctx context.Context, orgID, id uuid.UUID) error
 	SetAlertRuleStatus(ctx context.Context, orgID, id uuid.UUID, status string) error
 	SetAlertRuleStatusIf(ctx context.Context, orgID, id uuid.UUID, newStatus, requiredCurrentStatus string) (bool, error)
@@ -149,12 +138,22 @@ type ActiveRuleRow struct {
 
 // CreateAlertRule inserts a new alert rule for the given org.
 func (s *Store) CreateAlertRule(ctx context.Context, orgID uuid.UUID, p CreateAlertRuleParams) (*AlertRuleRow, error) {
+	return s.CreateAlertRuleWithinLimit(ctx, orgID, noTierLimit, p)
+}
+
+// CreateAlertRuleWithinLimit is CreateAlertRule for an org whose tier allows limit rules; a
+// negative limit does not apply. It returns ErrTierLimit, and creates nothing, if the org
+// has that many, also when several rules are created at once.
+func (s *Store) CreateAlertRuleWithinLimit(ctx context.Context, orgID uuid.UUID, limit int, p CreateAlertRuleParams) (*AlertRuleRow, error) {
 	ids := p.WatchlistIds
 	if ids == nil {
 		ids = []uuid.UUID{}
 	}
 	var row generated.AlertRule
 	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		if err := requireBelowTierLimit(ctx, q, orgID, limitedAlertRules, limit, q.CountAlertRulesByOrg); err != nil {
+			return err
+		}
 		var err error
 		row, err = q.CreateAlertRule(ctx, generated.CreateAlertRuleParams{
 			OrgID:            orgID,
@@ -193,36 +192,33 @@ func (s *Store) GetAlertRule(ctx context.Context, orgID, id uuid.UUID) (*AlertRu
 	return result, err
 }
 
-// UpdateAlertRule updates the mutable fields of an alert rule. Returns (nil, nil) if the
-// rule is not found or has been soft-deleted.
-func (s *Store) UpdateAlertRule(ctx context.Context, orgID, id uuid.UUID, p UpdateAlertRuleParams) (*AlertRuleRow, error) {
-	ids := p.WatchlistIds
-	if ids == nil {
-		ids = []uuid.UUID{}
-	}
-	var result *AlertRuleRow
-	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		row, err := q.UpdateAlertRule(ctx, generated.UpdateAlertRuleParams{
-			ID:               id,
-			OrgID:            orgID,
-			Name:             p.Name,
-			Logic:            p.Logic,
-			Conditions:       p.Conditions,
-			WatchlistIds:     ids,
-			HasEpssCondition: p.HasEpssCondition,
-			IsEpssOnly:       p.IsEpssOnly,
-			Status:           p.Status,
+// UpdateAlertRule applies edit to an alert rule and returns the rule as it was before and
+// after, or (nil, nil, nil) if it is not found or soft-deleted. edit may change the name,
+// the condition fields (logic, conditions, watchlists and the two EPSS flags computed from
+// them) and the status, which are stored together. See editRow.
+func (s *Store) UpdateAlertRule(ctx context.Context, orgID, id uuid.UUID, edit func(rule *AlertRuleRow) error) (before, after *AlertRuleRow, err error) {
+	return editRow(ctx, s, orgID, "alert rule",
+		func(q *generated.Queries) (AlertRuleRow, error) {
+			return q.GetAlertRuleForUpdate(ctx, generated.GetAlertRuleForUpdateParams{ID: id, OrgID: orgID})
+		},
+		edit,
+		func(q *generated.Queries, rule *AlertRuleRow) (AlertRuleRow, error) {
+			ids := rule.WatchlistIds
+			if ids == nil {
+				ids = []uuid.UUID{}
+			}
+			return q.UpdateAlertRule(ctx, generated.UpdateAlertRuleParams{
+				ID:               id,
+				OrgID:            orgID,
+				Name:             rule.Name,
+				Logic:            rule.Logic,
+				Conditions:       rule.Conditions,
+				WatchlistIds:     ids,
+				HasEpssCondition: rule.HasEpssCondition,
+				IsEpssOnly:       rule.IsEpssOnly,
+				Status:           rule.Status,
+			})
 		})
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("update alert rule: %w", err)
-		}
-		result = &row
-		return nil
-	})
-	return result, err
 }
 
 // SoftDeleteAlertRule soft-deletes an alert rule by setting deleted_at.

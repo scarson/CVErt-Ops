@@ -2,7 +2,7 @@
 <!-- ABOUTME: A change sends the name only if it changed, and the whole config if anything in it did. -->
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, useId, useTemplateRef } from 'vue'
+import { computed, nextTick, onMounted, ref, useId, useTemplateRef, watch } from 'vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import EmailConfigFields from './EmailConfigFields.vue'
@@ -62,6 +62,14 @@ onMounted(() => {
 
 const fields = ref<ChannelFieldErrors>({})
 const summary = ref('')
+
+// "Choose a format" would contradict the format just chosen.
+watch(
+  () => webhook.value.format,
+  () => {
+    delete fields.value.format
+  },
+)
 
 const config = computed(() =>
   type.value === 'email' ? emailConfig(email.value) : webhookConfig(webhook.value),

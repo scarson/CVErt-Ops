@@ -130,6 +130,7 @@ describe('ChannelForm', () => {
       expect(document.activeElement).toBe(byId('webhook-format').element)
 
       await setValue('webhook-format', 'json')
+      expect(isInvalid('webhook-format')).toBe(false)
       expect(byId('format-hint').text()).toContain('posts nothing')
 
       await setValue('webhook-format', 'teams')

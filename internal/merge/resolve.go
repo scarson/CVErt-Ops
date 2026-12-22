@@ -232,21 +232,25 @@ func resolve(sources []generated.CveSource) (ResolvedCVE, error) {
 	}
 	sort.Strings(r.CWEIDs)
 
-	// --- References: union, deduped by url_canonical ---
-	refSeen := make(map[string]struct{})
+	// --- References: union, deduped by url_canonical; each keeps the first
+	//     source's spelling of the URL and the tags of every source ---
+	refIndex := make(map[string]int)
 	for _, src := range slices.Sorted(maps.Keys(patches)) {
 		for _, ref := range patches[src].References {
 			canon := canonicalizeURL(ref.URL)
-			if _, seen := refSeen[canon]; seen {
-				continue
+			i, seen := refIndex[canon]
+			if !seen {
+				i = len(r.References)
+				refIndex[canon] = i
+				r.References = append(r.References, ResolvedReference{URL: ref.URL, URLCanonical: canon})
 			}
-			refSeen[canon] = struct{}{}
-			r.References = append(r.References, ResolvedReference{
-				URL:          ref.URL,
-				URLCanonical: canon,
-				Tags:         ref.Tags,
-			})
+			r.References[i].Tags = append(r.References[i].Tags, ref.Tags...)
 		}
+	}
+	for i := range r.References {
+		tags := r.References[i].Tags
+		slices.Sort(tags)
+		r.References[i].Tags = slices.Compact(tags)
 	}
 
 	// --- Affected packages: union of whole ranges ---

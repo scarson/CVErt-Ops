@@ -476,7 +476,7 @@ Define precedence **per field**, not globally. The orders are in `internal/merge
 | Package ecosystems + version ranges | Union of distinct ranges from every source (§5.2); the order OSV → GHSA → NVD → MITRE → Red Hat → MSRC only picks which copy of an identical range is kept |
 | CWE IDs | Sorted union |
 | `date_published` | Earliest across sources |
-| References | Union (dedupe by URL canonicalization), keep tags per-source |
+| References | Union (dedupe by URL canonicalization); a reference keeps the sorted, distinct tags of all its sources |
 | `epss_score` | EPSS (sole source; not merged) |
 
 **NVD enrichment backlog (known limitation):** NVD has a documented history of enrichment backlogs where recently-published CVEs sit without CVSS scores or CWE assignments for weeks to months. The GHSA/OSV fallback in the precedence table handles the common case (NVD has no score → use GHSA/OSV). However, when NVD *has* scored a CVE with a stale or generic assessment and GHSA/OSV has a more accurate ecosystem-specific score, NVD still wins. For package-ecosystem CVEs (npm, Go, PyPI, RubyGems, Maven, etc.), GHSA and OSV maintainers often have deeper context than NVD's generalist analysts.

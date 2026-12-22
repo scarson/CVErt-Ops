@@ -34,7 +34,12 @@ Step-by-step verification for CVErt Ops version upgrades.
   ```bash
   docker compose -f docker/compose.yml -f docker/compose.prod.yml pull
   ```
-- [ ] Restart services:
+- [ ] If the database is at migration 73 or lower, stop every `serve` and `worker` process, on every host, before the next step migrates it (see "Restart Services" in [Upgrading](../upgrading.md)). For the Compose install:
+  ```bash
+  docker compose -f docker/compose.yml -f docker/compose.prod.yml \
+    --profile app --env-file .env stop --timeout 70 app
+  ```
+- [ ] Restart services (start only upgraded processes):
   ```bash
   docker compose -f docker/compose.yml -f docker/compose.prod.yml \
     --profile app --env-file .env up -d

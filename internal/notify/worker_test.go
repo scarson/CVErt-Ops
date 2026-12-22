@@ -1089,24 +1089,16 @@ func TestWorker_Recovery_OrphanedEvents(t *testing.T) {
 	ctx := context.Background()
 
 	org := s.MustCreateOrg(t, ctx, "WorkerRecoveryOrg")
-	rule := mustCreateAlertRule(t, s, ctx, org.ID, "WorkerRecoveryRule")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "WorkerRecoveryChan")
+	// An active rule bound to the channel, so the recovered fan-out has a recipient.
+	rule := mustCreateActiveBoundRule(t, s, ctx, org.ID, "WorkerRecoveryRule", chanID)
 
-	// Activate the rule so it's eligible.
-	if err := s.SetAlertRuleStatus(ctx, org.ID, rule.ID, "active"); err != nil {
-		t.Fatalf("SetAlertRuleStatus: %v", err)
-	}
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
-		t.Fatalf("BindChannelToRule: %v", err)
-	}
-
-	// Create an orphaned alert event: fired > 1 minute ago, no delivery exists.
-	if _, err := s.DB().ExecContext(ctx, `
-		INSERT INTO alert_events (id, org_id, rule_id, cve_id, material_hash, first_fired_at, last_fired_at, last_match_state, suppress_delivery, feed_seq)
-		VALUES ($1, $2, $3, $4, $5, NOW() - INTERVAL '5 minutes', NOW() - INTERVAL '5 minutes', true, false, nextval('alert_event_feed_seq'))`,
-		uuid.New(), org.ID, rule.ID, "CVE-2025-ORPHAN", uuid.New()); err != nil {
-		t.Fatalf("insert orphaned alert event: %v", err)
-	}
+	// An orphaned alert event: a fire whose own fan-out never ran, so its payload is
+	// still owed, aged past recovery's bound.
+	const cveID = "CVE-2025-ORPHAN"
+	ingestCVE(t, s, ctx, cveID, "Analyzed", 9.8, false)
+	eventID, payload := mustRecordFire(t, s, ctx, org.ID, rule.ID, cveID)
+	ageAlertEvents(t, s, ctx, eventID)
 
 	dispatcher := notify.NewDispatcher(s.Store, 0)
 	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
@@ -1127,6 +1119,11 @@ func TestWorker_Recovery_OrphanedEvents(t *testing.T) {
 	}
 	if count != 1 {
 		t.Errorf("recovery delivery rows = %d, want 1", count)
+	}
+	// The delivery carries the payload stored at the fire, and recovery claimed it.
+	assertBatchEntries(t, s, ctx, rule.ID, chanID, payload)
+	if p := storedFanoutPayload(t, s, ctx, eventID); p != nil {
+		t.Errorf("fanout_payload = %s after recovery, want null (claimed)", p)
 	}
 }
 
@@ -2017,6 +2014,70 @@ func TestWorker_Digest_RunsEveryDueReportInOneTick(t *testing.T) {
 		}
 		if !lastRunSet {
 			t.Errorf("report %v last_run_at not set after the tick", id)
+		}
+	}
+}
+
+// TestWorker_Digest_SkipsOtherOrgChannel runs the digest of a report bound to a channel of
+// its own org and to a channel of another org. The bind handler refuses a channel of
+// another org, and the schema does not, since the binding's foreign key names the channel
+// by ID alone, so the test writes that binding row with the superuser pool. The digest
+// run reads its channels with row-level security bypassed, so only the query's org
+// condition keeps the other org's channel out: only the report's org's channel gets a
+// digest delivery.
+func TestWorker_Digest_SkipsOtherOrgChannel(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	db := s.DB()
+
+	org := s.MustCreateOrg(t, ctx, "DigestOtherOrgChanA")
+	other := s.MustCreateOrg(t, ctx, "DigestOtherOrgChanB")
+	own, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "DigestOtherOrgChanOwn")
+	foreign, _ := mustCreateNotificationChannel(t, s, ctx, other.ID, "DigestOtherOrgChanForeign")
+	report, err := s.CreateScheduledReport(ctx, org.ID, store.CreateScheduledReportParams{
+		Name:          "DigestOtherOrgChanReport",
+		ScheduledTime: "10:00:00",
+		Timezone:      "UTC",
+		NextRunAt:     time.Now().Add(-1 * time.Hour),
+		SendOnEmpty:   true,
+		Status:        "active",
+	})
+	if err != nil {
+		t.Fatalf("CreateScheduledReport: %v", err)
+	}
+	if err := s.BindChannelToReport(ctx, org.ID, report.ID, own); err != nil {
+		t.Fatalf("BindChannelToReport: %v", err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO report_channels (report_id, channel_id, org_id) VALUES ($1, $2, $3)`,
+		report.ID, foreign, org.ID); err != nil {
+		t.Fatalf("bind report to the other org's channel: %v", err)
+	}
+
+	newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+		ClaimBatchSize:      10,
+		MaxAttempts:         3,
+		BackoffBaseSeconds:  1,
+		MaxConcurrentPerOrg: 4,
+	}).RunDigestOnce(ctx)
+
+	for _, c := range []struct {
+		name      string
+		channelID uuid.UUID
+		want      int
+	}{
+		{"the report's org's channel", own, 1},
+		{"the other org's channel", foreign, 0},
+	} {
+		var n int
+		if err := db.QueryRowContext(ctx,
+			`SELECT count(*) FROM notification_deliveries WHERE report_id = $1 AND channel_id = $2`,
+			report.ID, c.channelID).Scan(&n); err != nil {
+			t.Fatalf("count digest deliveries to %s: %v", c.name, err)
+		}
+		if n != c.want {
+			t.Errorf("%s has %d digest deliveries, want %d", c.name, n, c.want)
 		}
 	}
 }

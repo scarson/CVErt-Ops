@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -131,6 +132,75 @@ func TestFanoutResolution_CarriesCurrentScore(t *testing.T) {
 	}
 }
 
+// TestFanoutResolution_FullCVESnapshot sends a resolution for a CVE with every snapshot
+// field set: the entry carries each of the CVE row's values, read by the dispatcher's
+// snapshot builder. The three scores are distinct and the exploit and KEV flags differ,
+// so a builder that passes one in another's place fails. Characterization: it describes
+// the builder as it is.
+func TestFanoutResolution_FullCVESnapshot(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "ResolutionFullOrg")
+	rule := mustCreateAlertRule(t, s, ctx, org.ID, "ResolutionFullRule")
+	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "ResolutionFullChan")
+	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
+		t.Fatalf("BindChannelToRule: %v", err)
+	}
+
+	// The merge pipeline writes every field but the EPSS score, which the EPSS adapter writes.
+	const cveID = "CVE-2025-7012"
+	severity, description := "HIGH", "Heap overflow in the resolution snapshot component"
+	cvssV3, cvssV4, yes, no := 9.1, 7.3, true, false
+	const epssScore = 0.42
+	if err := merge.Ingest(ctx, s.Store, feed.CanonicalPatch{
+		CVEID:              cveID,
+		Status:             "Analyzed",
+		Severity:           &severity,
+		DescriptionPrimary: &description,
+		CVSSv3Score:        &cvssV3,
+		CVSSv4Score:        &cvssV4,
+		ExploitAvailable:   &yes,
+		InCISAKEV:          &no,
+	}, "nvd"); err != nil {
+		t.Fatalf("merge.Ingest(%s): %v", cveID, err)
+	}
+	applyEPSSScore(t, s, ctx, cveID, epssScore)
+
+	if err := notify.NewDispatcher(s.Store, 300).FanoutResolution(ctx, org.ID, rule.ID, cveID); err != nil {
+		t.Fatalf("FanoutResolution: %v", err)
+	}
+
+	var raw []byte
+	if err := s.DB().QueryRowContext(ctx,
+		`SELECT payload FROM notification_deliveries
+		 WHERE rule_id = $1 AND channel_id = $2 AND kind = 'resolution' AND status = 'pending'`,
+		rule.ID, chanID).Scan(&raw); err != nil {
+		t.Fatalf("scan resolution delivery: %v", err)
+	}
+	var items []map[string]any
+	if err := json.Unmarshal(raw, &items); err != nil {
+		t.Fatalf("unmarshal resolution payload %s: %v", raw, err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("payload items = %d, want 1: %s", len(items), raw)
+	}
+	want := map[string]any{
+		"cve_id":              cveID,
+		"severity":            severity,
+		"cvss_v3_score":       cvssV3,
+		"cvss_v4_score":       cvssV4,
+		"epss_score":          epssScore,
+		"description_primary": description,
+		"exploit_available":   true,
+		"in_cisa_kev":         false,
+		"reason":              "CVE no longer matches this rule's conditions",
+	}
+	if !reflect.DeepEqual(items[0], want) {
+		t.Errorf("resolution entry = %v, want %v", items[0], want)
+	}
+}
+
 func TestFanoutResolution_EveryBoundChannelGetsOneDelivery(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -157,6 +227,50 @@ func TestFanoutResolution_EveryBoundChannelGetsOneDelivery(t *testing.T) {
 		if items := pendingResolutionItems(t, s, ctx, rule.ID, chanID); len(items) != 1 {
 			t.Errorf("channel %s payload items = %d, want 1", chanID, len(items))
 		}
+	}
+}
+
+// TestFanoutResolution_SkipsOtherOrgChannel sends a resolution for a rule bound to a
+// channel of its own org and to a channel of another org. The bind handler refuses a
+// channel of another org, and the schema does not, since the binding's foreign key names
+// the channel by ID alone, so the test writes that binding row with the superuser pool.
+// The channel list is read with row-level security bypassed, so only the query's org
+// condition keeps the other org's channel out: only the rule's org's channel gets a
+// resolution delivery.
+func TestFanoutResolution_SkipsOtherOrgChannel(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "ResolutionOtherOrgChanA")
+	other := s.MustCreateOrg(t, ctx, "ResolutionOtherOrgChanB")
+	rule := mustCreateAlertRule(t, s, ctx, org.ID, "ResolutionOtherOrgChanRule")
+	own, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "ResolutionOtherOrgChanOwn")
+	foreign, _ := mustCreateNotificationChannel(t, s, ctx, other.ID, "ResolutionOtherOrgChanForeign")
+	if err := s.BindChannelToRule(ctx, rule.ID, own, org.ID); err != nil {
+		t.Fatalf("BindChannelToRule: %v", err)
+	}
+	if _, err := s.DB().ExecContext(ctx,
+		`INSERT INTO alert_rule_channels (rule_id, channel_id, org_id) VALUES ($1, $2, $3)`,
+		rule.ID, foreign, org.ID); err != nil {
+		t.Fatalf("bind rule to the other org's channel: %v", err)
+	}
+	const cveID = "CVE-2025-7013"
+	ingestCVE(t, s, ctx, cveID, "Analyzed", 4.3, false)
+
+	if err := notify.NewDispatcher(s.Store, 300).FanoutResolution(ctx, org.ID, rule.ID, cveID); err != nil {
+		t.Fatalf("FanoutResolution: %v", err)
+	}
+
+	if items := pendingResolutionItems(t, s, ctx, rule.ID, own); len(items) != 1 || items[0].CVEID != cveID {
+		t.Errorf("the rule's org's channel: resolution items %+v, want one for %s", items, cveID)
+	}
+	var n int
+	if err := s.DB().QueryRowContext(ctx,
+		`SELECT count(*) FROM notification_deliveries WHERE channel_id = $1`, foreign).Scan(&n); err != nil {
+		t.Fatalf("count deliveries to the other org's channel: %v", err)
+	}
+	if n != 0 {
+		t.Errorf("the other org's channel has %d deliveries, want none", n)
 	}
 }
 
@@ -242,7 +356,12 @@ func TestWorker_AlertWebhookBodyStaysAnArray(t *testing.T) {
 	ingestCVE(t, s, ctx, cveID, "Analyzed", 9.8, false)
 
 	body := webhookBodyAfterDelivery(t, s, ctx, "AlertWebhookShape", func(orgID, ruleID uuid.UUID) {
-		if err := notify.NewDispatcher(s.Store, 0).Fanout(ctx, orgID, ruleID, cveID); err != nil {
+		// An alert fan-out delivers only for an active rule; the helper's channel is bound.
+		if err := s.SetAlertRuleStatus(ctx, orgID, ruleID, "active"); err != nil {
+			t.Fatalf("SetAlertRuleStatus(active): %v", err)
+		}
+		eventID, _ := mustRecordFire(t, s, ctx, orgID, ruleID, cveID)
+		if err := notify.NewDispatcher(s.Store, 0).Fanout(ctx, orgID, eventID); err != nil {
 			t.Fatalf("Fanout: %v", err)
 		}
 	})

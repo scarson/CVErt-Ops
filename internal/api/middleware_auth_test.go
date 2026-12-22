@@ -234,21 +234,15 @@ func TestRequireAuthenticated_APIKey_Valid(t *testing.T) {
 		t.Errorf("ctxAPIKeyRole = %q, want %q", gotAPIKeyRole, "member")
 	}
 
-	// RequireAuthenticated records last_used_at in a goroutine that nothing waits for.
-	// The change from NULL shows this request caused the update, and waiting for it
-	// keeps the write inside the test, before the database is closed. One 5s context
-	// bounds the whole wait: every read and every pause between reads.
-	const stillNull = "last_used_at still NULL 5s after an authenticated request"
-	pollCtx, cancelPoll := context.WithTimeout(ctx, 5*time.Second)
-	defer cancelPoll()
-	ticker := time.NewTicker(20 * time.Millisecond)
-	defer ticker.Stop()
-	for !readLastUsed(pollCtx, stillNull).Valid {
-		select {
-		case <-pollCtx.Done():
-			t.Fatal(stillNull)
-		case <-ticker.C:
-		}
+	// RequireAuthenticated records last_used_at in the background. The change from NULL
+	// shows this request caused the update.
+	if !srv.background.stop(30 * time.Second) {
+		t.Fatal("the last-used update did not finish within 30s")
+	}
+	postCtx, cancelPost := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelPost()
+	if !readLastUsed(postCtx, "reading the key after the request took over 5s").Valid {
+		t.Error("last_used_at is NULL after an authenticated request")
 	}
 }
 

@@ -18,6 +18,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/testutil/reroute"
 
 	"github.com/scarson/cvert-ops/internal/feed"
+	"github.com/scarson/cvert-ops/internal/version"
 )
 
 func TestPackagesFromVersions(t *testing.T) {
@@ -700,16 +701,17 @@ func TestExtractPackageRange(t *testing.T) {
 		}
 	})
 
-	t.Run("malformed event objects skipped gracefully", func(t *testing.T) {
+	t.Run("malformed event object keeps the readable range and adds one without bounds", func(t *testing.T) {
 		t.Parallel()
 		rng := osvRange{
 			Type:   "SEMVER",
 			Events: json.RawMessage(`[{"introduced":"1.0.0"},42,{"fixed":"2.0.0"}]`),
 		}
 		pkgs := extractPackageRanges("npm", "foo", rng)
-		if len(pkgs) != 1 {
-			t.Fatalf("expected 1 package, got %d", len(pkgs))
+		if len(pkgs) != 2 {
+			t.Fatalf("expected 2 packages, got %d", len(pkgs))
 		}
+		assertNoBounds(t, pkgs[1])
 		if pkgs[0].Introduced != "1.0.0" {
 			t.Errorf("Introduced = %q, want %q", pkgs[0].Introduced, "1.0.0")
 		}
@@ -718,17 +720,79 @@ func TestExtractPackageRange(t *testing.T) {
 		}
 	})
 
-	t.Run("malformed events array returns nil", func(t *testing.T) {
+	t.Run("malformed events array returns a range without bounds", func(t *testing.T) {
 		t.Parallel()
 		rng := osvRange{
 			Type:   "SEMVER",
 			Events: json.RawMessage(`not-json`),
 		}
 		pkgs := extractPackageRanges("npm", "bar", rng)
-		if len(pkgs) != 0 {
-			t.Errorf("expected 0 packages for malformed JSON, got %d", len(pkgs))
+		if len(pkgs) != 1 {
+			t.Fatalf("expected 1 package for malformed JSON, got %d", len(pkgs))
 		}
+		assertNoBounds(t, pkgs[0])
 	})
+}
+
+// assertNoBounds checks that p names a package with no version bound, which a
+// version check cannot evaluate.
+func assertNoBounds(t *testing.T, p feed.AffectedPackage) {
+	t.Helper()
+	if p.Ecosystem == "" || p.PackageName == "" || p.Introduced != "" || p.Fixed != "" || p.LastAffected != "" || p.Events != nil {
+		t.Errorf("row = %+v, want a package with no bounds and no events", p)
+	}
+	if status, err := version.Check(p.Ecosystem, "1.0.0", version.Range{Introduced: p.Introduced, Fixed: p.Fixed, LastAffected: p.LastAffected}); status != version.CannotEvaluate {
+		t.Errorf("version check = %v, %v, want cannot evaluate", status, err)
+	}
+}
+
+// A range that cannot be read must stay visible beside one that can, or a version
+// outside the readable range would check as not affected.
+func TestParseAdvisory_UnreadableRangeIsStoredWithoutBounds(t *testing.T) {
+	t.Parallel()
+
+	const readable = `{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"1.2.0"}]}`
+	tests := []struct {
+		name, unreadable, wantType string
+	}{
+		{"events is an object", `{"type":"SEMVER","events":{"introduced":"2.0.0"}}`, "VERSIONS"},
+		{"event is a string", `{"type":"ECOSYSTEM","events":["2.0.0"]}`, "VERSIONS"},
+		{"event version is a number", `{"type":"SEMVER","events":[{"introduced":2}]}`, "VERSIONS"},
+		{"event kind is unknown", `{"type":"SEMVER","events":[{"starts":"2.0.0"}]}`, "VERSIONS"},
+		{"event version is null", `{"type":"SEMVER","events":[{"introduced":null}]}`, "VERSIONS"},
+		{"event version is empty", `{"type":"SEMVER","events":[{"introduced":""}]}`, "VERSIONS"},
+		// Commit ranges are never compared, so one cannot hide a version either way.
+		{"commit range", `{"type":"GIT","events":{"introduced":"0"}}`, "GIT"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			patch, err := parseAdvisory(strings.NewReader(`{"id":"GHSA-aaaa-bbbb-cccc","affected":[{"package":{"ecosystem":"npm","name":"foo"},"ranges":[` +
+				readable + `,` + tt.unreadable + `]}]}`))
+			if err != nil {
+				t.Fatalf("parseAdvisory: %v", err)
+			}
+			if len(patch.AffectedPackages) != 2 {
+				t.Fatalf("rows = %+v, want the readable range and one without bounds", patch.AffectedPackages)
+			}
+			if patch.AffectedPackages[0].Fixed != "1.2.0" {
+				t.Errorf("first row = %+v, want the readable range", patch.AffectedPackages[0])
+			}
+			assertNoBounds(t, patch.AffectedPackages[1])
+			if got := patch.AffectedPackages[1].RangeType; got != tt.wantType {
+				t.Errorf("range type = %q, want %q", got, tt.wantType)
+			}
+		})
+	}
+}
+
+// A limit event bounds a range from above; the row leaves it out and covers more.
+func TestExtractPackageRange_LimitEventIsReadable(t *testing.T) {
+	t.Parallel()
+	pkgs := extractPackageRanges("npm", "foo", osvRange{Type: "SEMVER", Events: json.RawMessage(`[{"introduced":"1.0.0"},{"limit":"2.0.0"}]`)})
+	if len(pkgs) != 1 || pkgs[0].Introduced != "1.0.0" {
+		t.Errorf("rows = %+v, want one range introduced at 1.0.0", pkgs)
+	}
 }
 
 // TestParseAdvisoryInvalidJSON verifies that malformed JSON returns an error.

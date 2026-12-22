@@ -1,10 +1,11 @@
 // ABOUTME: Test-only hooks into Worker internals for the notify_test package.
-// ABOUTME: They replace the Slack pacer, take, record or hook its slots, swap the logger, run one claim tick, fail a progress write or claim renewal, hook a renewal and shorten chunk requests.
+// ABOUTME: They replace the Slack pacer, take, record or hook its slots, swap the logger, run one claim tick, fail a progress write or claim renewal, hook a renewal, shorten chunk requests, replace recovery's page size, bound and page source, and read recovery's traversal state.
 package notify
 
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -12,7 +13,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/scarson/cvert-ops/internal/store"
+	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
 
 // PacerClock is the clock a Slack pacer reads and waits on.
@@ -94,6 +98,48 @@ func AfterClaimRenewal(w *Worker, renewal int, fn func()) {
 // after its claim renewal began, in place of the webhook client timeout.
 func SetChunkRequestTimeout(w *Worker, timeout time.Duration) {
 	w.chunkTimeout = timeout
+}
+
+// SetRecoveryPageSize makes each recovery pass of w read at most size orphaned events.
+// It panics when size is below 1: no page would then be short, so a traversal would
+// never end.
+func SetRecoveryPageSize(w *Worker, size int) {
+	if size < 1 {
+		panic(fmt.Sprintf("notify.SetRecoveryPageSize: size must be at least 1, got %d", size))
+	}
+	w.recoveryPageSize = size
+}
+
+// SetRecoveryBound makes w's recovery passes read their bound from bound in place of the
+// store's AlertRecoveryBound.
+func SetRecoveryBound(w *Worker, bound func(ctx context.Context) (time.Time, error)) {
+	w.recoveryBound = bound
+}
+
+// SetOrphanPage makes w's recovery passes read orphaned events from page in place of the
+// store's OrphanedAlertEvents.
+func SetOrphanPage(w *Worker, page func(ctx context.Context, cursorTime time.Time, cursorID uuid.UUID, bound time.Time, limit int) ([]generated.OrphanedAlertEventsRow, error)) {
+	w.orphanPage = page
+}
+
+// RecoveryTraversalState is the state of a Worker's recovery traversal after a pass:
+// whether a traversal is active, its bound, and its cursor.
+type RecoveryTraversalState struct {
+	Active     bool
+	Bound      time.Time
+	CursorTime time.Time
+	CursorID   uuid.UUID
+}
+
+// RecoveryTraversal returns the state of w's recovery traversal. Call it from the
+// goroutine that runs w's recovery passes.
+func RecoveryTraversal(w *Worker) RecoveryTraversalState {
+	return RecoveryTraversalState{
+		Active:     w.recovery.active,
+		Bound:      w.recovery.bound,
+		CursorTime: w.recovery.cursorTime,
+		CursorID:   w.recovery.cursorID,
+	}
 }
 
 // OutboundClientTimeout bounds one webhook or SSO request.

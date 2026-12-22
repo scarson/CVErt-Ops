@@ -894,21 +894,51 @@ func TestEvaluatorBatch(t *testing.T) {
 
 type mockDispatcher struct {
 	calls []struct {
-		orgID  uuid.UUID
-		ruleID uuid.UUID
-		cveID  string
+		orgID   uuid.UUID
+		eventID uuid.UUID
+		ruleID  uuid.UUID
+		cveID   string
 	}
-	mu sync.Mutex
+	// lookup reads the event's rule and CVE when Fanout is called. A lookup made later
+	// would credit a call made under a CVE's old ID to its new ID after a rename.
+	lookup func(ctx context.Context, eventID uuid.UUID) (ruleID uuid.UUID, cveID string, err error)
+	t      *testing.T
+	mu     sync.Mutex
 }
 
-func (m *mockDispatcher) Fanout(_ context.Context, orgID, ruleID uuid.UUID, cveID string) error {
+// newMockDispatcher returns a mockDispatcher that reads each called event's rule and CVE
+// from tdb's alert_events.
+func newMockDispatcher(t *testing.T, tdb *testutil.TestDB) *mockDispatcher {
+	t.Helper()
+	return &mockDispatcher{
+		t: t,
+		lookup: func(ctx context.Context, eventID uuid.UUID) (uuid.UUID, string, error) {
+			var ruleID uuid.UUID
+			var cveID string
+			err := tdb.DB().QueryRowContext(ctx,
+				`SELECT rule_id, cve_id FROM alert_events WHERE id = $1`, eventID).Scan(&ruleID, &cveID)
+			return ruleID, cveID, err
+		},
+	}
+}
+
+func (m *mockDispatcher) Fanout(ctx context.Context, orgID, eventID uuid.UUID) error {
+	if m.lookup == nil {
+		panic("mockDispatcher.Fanout: no event lookup; build the mock with newMockDispatcher")
+	}
+	ruleID, cveID, err := m.lookup(ctx, eventID)
+	if err != nil {
+		m.t.Errorf("mockDispatcher.Fanout: look up event %s: %v", eventID, err)
+		return err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.calls = append(m.calls, struct {
-		orgID  uuid.UUID
-		ruleID uuid.UUID
-		cveID  string
-	}{orgID, ruleID, cveID})
+		orgID   uuid.UUID
+		eventID uuid.UUID
+		ruleID  uuid.UUID
+		cveID   string
+	}{orgID, eventID, ruleID, cveID})
 	return nil
 }
 
@@ -922,7 +952,7 @@ func TestEvaluateRealtime_FanoutCalledForNewEvent(t *testing.T) {
 	ctx := context.Background()
 	orgID := createTestOrg(t, tdb.DB())
 
-	disp := &mockDispatcher{}
+	disp := newMockDispatcher(t, tdb)
 	ev.SetDispatcher(disp)
 
 	const cvssCondition = `[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`
@@ -944,6 +974,18 @@ func TestEvaluateRealtime_FanoutCalledForNewEvent(t *testing.T) {
 	}
 	if disp.calls[0].cveID != cveID {
 		t.Fatalf("want Fanout cveID=%q, got %q", cveID, disp.calls[0].cveID)
+	}
+	var eventID uuid.UUID
+	if err := tdb.DB().QueryRowContext(ctx,
+		`SELECT id FROM alert_events WHERE org_id = $1 AND rule_id = $2 AND cve_id = $3`,
+		orgID, rule.ID, cveID).Scan(&eventID); err != nil {
+		t.Fatalf("read recorded event: %v", err)
+	}
+	if disp.calls[0].eventID != eventID {
+		t.Fatalf("want Fanout eventID=%s (the event recorded for the rule and CVE), got %s", eventID, disp.calls[0].eventID)
+	}
+	if disp.calls[0].orgID != orgID {
+		t.Fatalf("want Fanout orgID=%s, got %s", orgID, disp.calls[0].orgID)
 	}
 }
 
@@ -980,7 +1022,7 @@ func TestEvaluateRealtime_FanoutNotCalledForSuppressedEvent(t *testing.T) {
 	cache := alert.NewRuleCache()
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
 	ev := alert.New(tdb.DB(), tdb.Store, cache, log, 0)
-	disp := &mockDispatcher{}
+	disp := newMockDispatcher(t, tdb)
 	ev.SetDispatcher(disp)
 
 	if err := ev.EvaluateActivation(ctx, row.ID, orgID); err != nil {
@@ -1000,7 +1042,7 @@ func TestEvaluateRealtime_FanoutNotCalledForDuplicateEvent(t *testing.T) {
 	ctx := context.Background()
 	orgID := createTestOrg(t, tdb.DB())
 
-	disp := &mockDispatcher{}
+	disp := newMockDispatcher(t, tdb)
 	ev.SetDispatcher(disp)
 
 	const cvssCondition = `[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`
@@ -1678,7 +1720,7 @@ type failingDispatcher struct {
 	mu    sync.Mutex
 }
 
-func (f *failingDispatcher) Fanout(_ context.Context, _, _ uuid.UUID, _ string) error {
+func (f *failingDispatcher) Fanout(_ context.Context, _, _ uuid.UUID) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
@@ -2117,7 +2159,7 @@ func TestEvaluatorCursor_RescanDoesNotRedispatch(t *testing.T) {
 	ctx := context.Background()
 	orgID := createTestOrg(t, tdb.DB())
 
-	disp := &mockDispatcher{}
+	disp := newMockDispatcher(t, tdb)
 	ev.SetDispatcher(disp)
 
 	const cvssCond = `[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`
@@ -2242,7 +2284,7 @@ type eventRecordFailingStore struct {
 	failuresLeft int
 }
 
-func (s *eventRecordFailingStore) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string) (uuid.UUID, bool, error) {
+func (s *eventRecordFailingStore) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, payload json.RawMessage) (uuid.UUID, bool, error) {
 	if ruleID == s.ruleID {
 		s.mu.Lock()
 		fail := s.failuresLeft != 0
@@ -2254,7 +2296,7 @@ func (s *eventRecordFailingStore) RecordAlertEvent(ctx context.Context, orgID, r
 			return uuid.Nil, false, errors.New("simulated record failure")
 		}
 	}
-	return s.AlertRuleStore.RecordAlertEvent(ctx, orgID, ruleID, cveID, materialHash)
+	return s.AlertRuleStore.RecordAlertEvent(ctx, orgID, ruleID, cveID, materialHash, payload)
 }
 
 // newLoggedEvaluator returns an evaluator over st whose error log is written to the

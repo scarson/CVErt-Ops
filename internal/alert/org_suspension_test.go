@@ -10,8 +10,10 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/scarson/cvert-ops/internal/alert"
@@ -21,6 +23,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/notify"
 	"github.com/scarson/cvert-ops/internal/store"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
+	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
 // setSuspended sets or clears organizations.suspended_at for orgID.
@@ -33,6 +36,33 @@ func setSuspended(t *testing.T, db *sql.DB, orgID uuid.UUID, suspended bool) {
 	if _, err := db.ExecContext(context.Background(), query, orgID); err != nil {
 		t.Fatalf("set suspended=%v: %v", suspended, err)
 	}
+}
+
+// agedFireTime is a fire time well before orphan recovery's bound (the database's now()
+// minus five minutes), set on events a recovery pass must not skip for their age.
+var agedFireTime = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+
+// ageAlertEvents sets first_fired_at and last_fired_at of the rule's events for cveIDs
+// to agedFireTime, so recovery treats them as past its bound.
+func ageAlertEvents(t *testing.T, db *sql.DB, ruleID uuid.UUID, cveIDs ...string) {
+	t.Helper()
+	res, err := db.ExecContext(context.Background(),
+		`UPDATE alert_events SET first_fired_at = $1, last_fired_at = $1 WHERE rule_id = $2 AND cve_id = ANY($3::text[])`,
+		agedFireTime, ruleID, pq.Array(cveIDs))
+	if err != nil {
+		t.Fatalf("age alert events: %v", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != int64(len(cveIDs)) {
+		t.Fatalf("aged %d alert events (%v), want %d", n, err, len(cveIDs))
+	}
+}
+
+// runRecoveryPass runs one orphan recovery pass of a notification worker over tdb's store,
+// with the real dispatcher and debounceSeconds.
+func runRecoveryPass(ctx context.Context, tdb *testutil.TestDB, debounceSeconds int) {
+	w := notify.NewWorker(tdb.Store, nil, notify.WorkerConfig{MaxConcurrentPerOrg: 1}, notify.FixedSMTP(notify.SmtpConfig{}), "", nil)
+	w.SetDispatcher(notify.NewDispatcher(tdb.Store, debounceSeconds))
+	w.RunRecoveryOnce(ctx)
 }
 
 // eventStates returns how many of the rule's events for cveID are open, and how many
@@ -454,8 +484,8 @@ func (s *fallbackStore) RecordSuspendedOrgAlertEvents(ctx context.Context, orgID
 	return written, suspended, err
 }
 
-func (s *fallbackStore) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string) (uuid.UUID, bool, error) {
-	id, suppressed, err := s.AlertRuleStore.RecordAlertEvent(ctx, orgID, ruleID, cveID, materialHash)
+func (s *fallbackStore) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, payload json.RawMessage) (uuid.UUID, bool, error) {
+	id, suppressed, err := s.AlertRuleStore.RecordAlertEvent(ctx, orgID, ruleID, cveID, materialHash, payload)
 	if err != nil || id == uuid.Nil {
 		return id, suppressed, err
 	}
@@ -563,8 +593,11 @@ func TestStaleSuspensionHint_FallbackRecordsEachMatch(t *testing.T) {
 
 // TestStaleSuspensionHint_SuspendedDuringFallback loads the rules of a suspended org,
 // unsuspends it before the batch path records two new matches, and suspends it again
-// after the first is recorded. Each fire follows the suspension when it is written: the
-// first is fanned out, the second is recorded with delivery suppressed.
+// after the first is recorded, before its fan-out. Each fire follows the suspension when
+// it is written: the first is recorded with delivery enabled and keeps its payload, since
+// its fan-out finds the org suspended and claims nothing; the second is recorded with
+// delivery suppressed and no payload. After unsuspend, one recovery pass delivers
+// exactly the first fire.
 func TestStaleSuspensionHint_SuspendedDuringFallback(t *testing.T) {
 	f := newResolutionFixture(t)
 	ctx := context.Background()
@@ -595,7 +628,26 @@ func TestStaleSuspensionHint_SuspendedDuringFallback(t *testing.T) {
 	if open, suppressed := eventStates(t, db, rule.ID, second); open != 1 || suppressed != 1 {
 		t.Errorf("fire after the suspend (%s): open=%d suppressed=%d, want 1 and 1", second, open, suppressed)
 	}
+	if storedFanoutPayload(t, ctx, f.tdb, rule.ID, first) == nil {
+		t.Errorf("fire before the suspend (%s): fanout_payload is null, want it kept for after unsuspend", first)
+	}
+	if p := storedFanoutPayload(t, ctx, f.tdb, rule.ID, second); p != nil {
+		t.Errorf("fire after the suspend (%s): fanout_payload %s, want null (suppressed)", second, p)
+	}
+	if got := queuedCVEs(t, db, rule.ID, "alert"); len(got) != 0 {
+		t.Errorf("alert deliveries while suspended %v, want none (the fan-out found the org suspended)", got)
+	}
+
+	// After unsuspend, both events are aged past the recovery bound, so the second is
+	// left out for having no payload, not for its age.
+	setSuspended(t, db, f.orgID, false)
+	ageAlertEvents(t, db, rule.ID, first, second)
+	runRecoveryPass(ctx, f.tdb, 300)
+
 	if got := queuedCVEs(t, db, rule.ID, "alert"); !slices.Equal(got, []string{first}) {
-		t.Errorf("alert deliveries %v, want only [%s]", got, first)
+		t.Errorf("alert deliveries after recovery %v, want only [%s]", got, first)
+	}
+	if p := storedFanoutPayload(t, ctx, f.tdb, rule.ID, first); p != nil {
+		t.Errorf("fire before the suspend (%s): fanout_payload %s after recovery, want null (claimed)", first, p)
 	}
 }

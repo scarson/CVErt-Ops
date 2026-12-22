@@ -21,6 +21,7 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/metrics"
 	"github.com/scarson/cvert-ops/internal/store"
+	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
 
 // kindResolution is the notification_deliveries.kind of a resolution notification, and
@@ -71,7 +72,34 @@ type Worker struct {
 	// chunkTimeout bounds one chunk's request, counted from before its claim renewal;
 	// it is outboundClientTimeout, replaced only by tests.
 	chunkTimeout time.Duration
+	// recoveryPageSize is the most orphaned events one recovery pass reads; it is
+	// defaultRecoveryPageSize, replaced only by tests.
+	recoveryPageSize int
+	// recoveryBound returns the newest fire time a recovery pass reads; it is the
+	// store's AlertRecoveryBound, replaced only by tests.
+	recoveryBound func(ctx context.Context) (time.Time, error)
+	// orphanPage reads one page of orphaned events after a cursor; it is the store's
+	// OrphanedAlertEvents, replaced only by tests.
+	orphanPage func(ctx context.Context, cursorTime time.Time, cursorID uuid.UUID, bound time.Time, limit int) ([]generated.OrphanedAlertEventsRow, error)
+	// recovery is the orphan recovery traversal in progress. Only the goroutine that
+	// runs recovery passes (the recovery ticker in Start, or RunRecoveryOnce in tests)
+	// reads or writes it, so it needs no mutex.
+	recovery recoveryTraversal
 }
+
+// recoveryTraversal is one walk of recovery passes over the orphaned events, in
+// (last_fired_at, id) order, that fired before a bound read when the walk started.
+// Each pass reads the page after the cursor and moves the cursor to the page's last
+// row; a short page ends the walk.
+type recoveryTraversal struct {
+	active     bool
+	bound      time.Time
+	cursorTime time.Time
+	cursorID   uuid.UUID
+}
+
+// defaultRecoveryPageSize is the most orphaned events one recovery pass reads.
+const defaultRecoveryPageSize = 100
 
 // NewWorker creates a Worker. client should be the production safeurl-wrapped client.
 // keys gives the keys webhook signing secrets are decrypted with; the worker calls it
@@ -92,19 +120,22 @@ func NewWorker(st *store.Store, client *http.Client, cfg WorkerConfig, smtp SMTP
 		panic(fmt.Sprintf("notify.NewWorker: StuckThreshold must be at least %v, got %v", minStuckThreshold, cfg.StuckThreshold))
 	}
 	return &Worker{
-		store:           st,
-		client:          client,
-		cfg:             cfg,
-		smtp:            smtp,
-		externalURL:     externalURL,
-		keys:            keys,
-		log:             slog.Default(),
-		sems:            make(map[uuid.UUID]chan struct{}),
-		semsLastUsed:    make(map[uuid.UUID]time.Time),
-		pacer:           slackPacer,
-		recordChunkSent: st.RecordChunkSent,
-		renewClaim:      st.RenewDeliveryClaim,
-		chunkTimeout:    outboundClientTimeout,
+		store:            st,
+		client:           client,
+		cfg:              cfg,
+		smtp:             smtp,
+		externalURL:      externalURL,
+		keys:             keys,
+		log:              slog.Default(),
+		sems:             make(map[uuid.UUID]chan struct{}),
+		semsLastUsed:     make(map[uuid.UUID]time.Time),
+		pacer:            slackPacer,
+		recordChunkSent:  st.RecordChunkSent,
+		renewClaim:       st.RenewDeliveryClaim,
+		chunkTimeout:     outboundClientTimeout,
+		recoveryPageSize: defaultRecoveryPageSize,
+		recoveryBound:    st.AlertRecoveryBound,
+		orphanPage:       st.OrphanedAlertEvents,
 	}
 }
 
@@ -183,6 +214,8 @@ func (w *Worker) RunStuckResetOnce(ctx context.Context) {
 }
 
 // RunRecoveryOnce executes a single orphaned-event recovery tick. Used in tests only.
+// It must not run concurrently with Start: the recovery traversal state has no mutex,
+// and Start's recovery ticker also runs recovery passes.
 func (w *Worker) RunRecoveryOnce(ctx context.Context) {
 	w.runRecovery(ctx)
 }
@@ -588,19 +621,38 @@ func (w *Worker) runStuckReset(ctx context.Context) {
 	}
 }
 
+// runRecovery runs one pass of the recovery traversal: it starts a traversal when none
+// is active, reads the next page of orphaned events and fans out each one. The cursor
+// moves past every row read, whether its fan-out succeeded or not, so events that keep
+// failing cannot hold the head of the scan; they are retried by the next traversal.
 func (w *Worker) runRecovery(ctx context.Context) {
 	if w.dispatcher == nil {
 		return
 	}
-	rows, err := w.store.OrphanedAlertEvents(ctx, 100)
+	if !w.recovery.active {
+		bound, err := w.recoveryBound(ctx)
+		if err != nil {
+			w.log.Error("orphaned event recovery bound", "err", err)
+			return
+		}
+		w.recovery = recoveryTraversal{active: true, bound: bound}
+	}
+	rows, err := w.orphanPage(ctx, w.recovery.cursorTime, w.recovery.cursorID, w.recovery.bound, w.recoveryPageSize)
 	if err != nil {
 		w.log.Error("orphaned event scan", "err", err)
 		return
 	}
 	for _, row := range rows {
-		if err := w.dispatcher.Fanout(ctx, row.OrgID, row.RuleID, row.CveID); err != nil {
-			w.log.Error("recovery fanout", "rule_id", row.RuleID, "cve_id", row.CveID, "err", err)
+		if err := w.dispatcher.RecoverFanout(ctx, row.OrgID, row.ID); err != nil {
+			w.log.Error("recovery fanout", "org_id", row.OrgID, "event_id", row.ID, "err", err)
 		}
+	}
+	if len(rows) > 0 {
+		last := rows[len(rows)-1]
+		w.recovery.cursorTime, w.recovery.cursorID = last.LastFiredAt, last.ID
+	}
+	if len(rows) < w.recoveryPageSize {
+		w.recovery.active = false
 	}
 }
 

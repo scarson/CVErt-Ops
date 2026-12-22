@@ -15,6 +15,19 @@ import (
 	"github.com/lib/pq"
 )
 
+const alertRecoveryBound = `-- name: AlertRecoveryBound :one
+SELECT (now() - interval '5 minutes')::timestamptz
+`
+
+// The newest fire time recovery reads: an event that fired more recently may still have
+// its own fan-out running.
+func (q *Queries) AlertRecoveryBound(ctx context.Context) (time.Time, error) {
+	row := q.db.QueryRowContext(ctx, alertRecoveryBound)
+	var column_1 time.Time
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const beginChunkedDelivery = `-- name: BeginChunkedDelivery :one
 UPDATE notification_deliveries
 SET chunks_sent = CASE WHEN chunks_destination IS NOT DISTINCT FROM $1::text
@@ -348,45 +361,44 @@ func (q *Queries) MarkDeliveriesProcessing(ctx context.Context, arg MarkDeliveri
 }
 
 const orphanedAlertEvents = `-- name: OrphanedAlertEvents :many
-SELECT ae.org_id, ae.rule_id, ae.cve_id
+SELECT ae.org_id, ae.id, ae.last_fired_at
 FROM alert_events ae
-WHERE ae.suppress_delivery = false
-  AND ae.last_match_state  = true
-  AND ae.last_fired_at < now() - interval '5 minutes'
-  -- A suspended org's deliveries are held pending, so fanning its events out again
-  -- would append them to a held open batch on every pass. Recovery resumes on unsuspend.
+WHERE ae.fanout_payload IS NOT NULL
+  AND ae.last_match_state
+  AND ae.last_fired_at < $1::timestamptz
+  AND (ae.last_fired_at, ae.id) > ($2::timestamptz, $3::uuid)
   AND NOT EXISTS (SELECT 1 FROM organizations o
                   WHERE o.id = ae.org_id AND o.suspended_at IS NOT NULL)
-  -- Recovery builds its payload from the CVE's current row, so an event the CVE has
-  -- since fired past (a newer material hash, fanned out by its own event or recorded
-  -- with delivery suppressed) is not recovered.
-  AND NOT EXISTS (SELECT 1 FROM alert_events newer
-                  WHERE newer.org_id = ae.org_id AND newer.rule_id = ae.rule_id
-                    AND newer.cve_id = ae.cve_id AND newer.last_fired_at > ae.last_fired_at)
-  AND NOT EXISTS (
-      SELECT 1
-      FROM notification_deliveries nd
-      WHERE nd.rule_id  = ae.rule_id
-        AND nd.org_id   = ae.org_id
-        AND nd.kind     = 'alert'
-        AND nd.status   IN ('pending', 'processing', 'succeeded', 'failed', 'cancelled')
-        AND nd.created_at >= ae.last_fired_at - interval '1 minute'
-  )
-LIMIT $1
+ORDER BY ae.last_fired_at, ae.id
+LIMIT $4
 `
 
-type OrphanedAlertEventsRow struct {
-	OrgID  uuid.UUID
-	RuleID uuid.UUID
-	CveID  string
+type OrphanedAlertEventsParams struct {
+	Bound      time.Time
+	CursorTime time.Time
+	CursorID   uuid.UUID
+	RowLimit   int32
 }
 
-// Recovery scan: alert_events with no corresponding delivery rows, left when the
-// fan-out after the event's transaction was lost. A delivery in any status shows the
-// fan-out ran: a failed or cancelled one is re-sent only by replay or admin retry, so
-// recovery must not fan the event out again.
-func (q *Queries) OrphanedAlertEvents(ctx context.Context, limit int32) ([]OrphanedAlertEventsRow, error) {
-	rows, err := q.db.QueryContext(ctx, orphanedAlertEvents, limit)
+type OrphanedAlertEventsRow struct {
+	OrgID       uuid.UUID
+	ID          uuid.UUID
+	LastFiredAt time.Time
+}
+
+// Recovery scan: open alert events whose fan-out is owed (fanout_payload not null) and
+// that fired before bound, in (last_fired_at, id) order after the cursor. The partial
+// index alert_events_fanout_pending_idx holds exactly the owed payloads of open events.
+// Deliveries are not part of the condition: a fan-out claims the payload in the
+// transaction that writes its deliveries, so a null payload is the record that it ran.
+// A suspended org's events are skipped, and recovered once the org is unsuspended.
+func (q *Queries) OrphanedAlertEvents(ctx context.Context, arg OrphanedAlertEventsParams) ([]OrphanedAlertEventsRow, error) {
+	rows, err := q.db.QueryContext(ctx, orphanedAlertEvents,
+		arg.Bound,
+		arg.CursorTime,
+		arg.CursorID,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -394,7 +406,7 @@ func (q *Queries) OrphanedAlertEvents(ctx context.Context, limit int32) ([]Orpha
 	var items []OrphanedAlertEventsRow
 	for rows.Next() {
 		var i OrphanedAlertEventsRow
-		if err := rows.Scan(&i.OrgID, &i.RuleID, &i.CveID); err != nil {
+		if err := rows.Scan(&i.OrgID, &i.ID, &i.LastFiredAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

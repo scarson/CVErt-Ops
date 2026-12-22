@@ -14,15 +14,6 @@ import (
 	"github.com/lib/pq"
 )
 
-const clearForcePasswordReset = `-- name: ClearForcePasswordReset :exec
-UPDATE users SET force_password_reset = false WHERE id = $1
-`
-
-func (q *Queries) ClearForcePasswordReset(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.ExecContext(ctx, clearForcePasswordReset, id)
-	return err
-}
-
 const countUsers = `-- name: CountUsers :one
 SELECT COUNT(*) FROM users
 `
@@ -362,6 +353,24 @@ func (q *Queries) ListIdentitiesByProviderAndUsers(ctx context.Context, arg List
 	return items, nil
 }
 
+const lockUserForCredentialChange = `-- name: LockUserForCredentialChange :one
+SELECT token_version, disabled_at FROM users WHERE id = $1 FOR NO KEY UPDATE
+`
+
+type LockUserForCredentialChangeRow struct {
+	TokenVersion int32
+	DisabledAt   sql.NullTime
+}
+
+// Locks the user's row before a transaction writes the user's MFA or token rows, and
+// reads the state such a write depends on.
+func (q *Queries) LockUserForCredentialChange(ctx context.Context, id uuid.UUID) (LockUserForCredentialChangeRow, error) {
+	row := q.db.QueryRowContext(ctx, lockUserForCredentialChange, id)
+	var i LockUserForCredentialChangeRow
+	err := row.Scan(&i.TokenVersion, &i.DisabledAt)
+	return i, err
+}
+
 const markRefreshTokenUsedIfUnused = `-- name: MarkRefreshTokenUsedIfUnused :one
 UPDATE refresh_tokens
 SET used_at = $1::timestamptz, replaced_by_jti = $2
@@ -423,6 +432,25 @@ func (q *Queries) RecordLoginSuccess(ctx context.Context, email string) error {
 	return err
 }
 
+const revokeTokenVersion = `-- name: RevokeTokenVersion :execrows
+UPDATE users SET token_version = token_version + 1 WHERE id = $1 AND token_version = $2
+`
+
+type RevokeTokenVersionParams struct {
+	ID           uuid.UUID
+	TokenVersion int32
+}
+
+// Increments token_version only while it is token_version, so revoking the tokens of
+// one version leaves the sessions of a later one alone.
+func (q *Queries) RevokeTokenVersion(ctx context.Context, arg RevokeTokenVersionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, revokeTokenVersion, arg.ID, arg.TokenVersion)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const setFirstSiteAdmin = `-- name: SetFirstSiteAdmin :exec
 UPDATE users SET is_site_admin = true
 WHERE users.id = $1
@@ -444,21 +472,34 @@ func (q *Queries) UpdateLastLogin(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
-const updatePasswordHash = `-- name: UpdatePasswordHash :exec
+const updatePasswordHash = `-- name: UpdatePasswordHash :one
 UPDATE users
-SET password_hash = $2, password_hash_version = $3, token_version = token_version + 1
-WHERE id = $1
+SET password_hash = $1, password_hash_version = $2,
+    token_version = token_version + 1, force_password_reset = false
+WHERE id = $3 AND token_version = $4
+RETURNING token_version
 `
 
 type UpdatePasswordHashParams struct {
-	ID                  uuid.UUID
 	PasswordHash        sql.NullString
 	PasswordHashVersion int32
+	ID                  uuid.UUID
+	TokenVersion        int32
 }
 
-func (q *Queries) UpdatePasswordHash(ctx context.Context, arg UpdatePasswordHashParams) error {
-	_, err := q.db.ExecContext(ctx, updatePasswordHash, arg.ID, arg.PasswordHash, arg.PasswordHashVersion)
-	return err
+// Sets the password of a user still at token_version, ends the user's sessions by
+// incrementing it, and clears a forced password reset, which the password satisfies.
+// No row means the user is at another token_version.
+func (q *Queries) UpdatePasswordHash(ctx context.Context, arg UpdatePasswordHashParams) (int32, error) {
+	row := q.db.QueryRowContext(ctx, updatePasswordHash,
+		arg.PasswordHash,
+		arg.PasswordHashVersion,
+		arg.ID,
+		arg.TokenVersion,
+	)
+	var token_version int32
+	err := row.Scan(&token_version)
+	return token_version, err
 }
 
 const updateUserDisplayName = `-- name: UpdateUserDisplayName :exec

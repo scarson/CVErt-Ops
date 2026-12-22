@@ -54,18 +54,24 @@ var (
 	debDistro    = regexp.MustCompile(`^(ubuntu|debian)-(0|[1-9][0-9]*)(?:\.([0-9]+))?$`)
 	alpineDistro = regexp.MustCompile(`^(?:alpine-)?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))?$`)
 	allDigits    = regexp.MustCompile(`^[0-9]+$`)
-	leadingEpoch = regexp.MustCompile(`^([0-9]+):`)
+	// drupalRepository matches the repository_url of DrupalPackages, with or without
+	// the scheme and the path that names the core API it serves.
+	drupalRepository = regexp.MustCompile(`(?i)^(?:https://)?packages\.drupal\.org(?:/8)?/?$`)
+	leadingEpoch     = regexp.MustCompile(`^([0-9]+):`)
 )
 
 // FromPurl resolves a package URL. A purl that could name a package the public
-// registry does not hold is refused rather than mapped to the public name.
+// registry does not hold is refused rather than mapped to the public name. The one
+// other repository it knows is Drupal's, which has its own ecosystem.
 func FromPurl(raw string) (PurlComponent, error) {
 	p, err := packageurl.FromString(raw)
 	if err != nil || p.Subpath != "" {
 		return PurlComponent{}, purlError("invalid_purl")
 	}
 	qualifiers := p.Qualifiers.Map()
-	if _, ok := qualifiers["repository_url"]; ok {
+	repository, hasRepository := qualifiers["repository_url"]
+	fromDrupal := p.Type == "composer" && drupalRepository.MatchString(repository)
+	if hasRepository && !fromDrupal {
 		return PurlComponent{}, purlError("unsupported_repository")
 	}
 
@@ -95,6 +101,9 @@ func FromPurl(raw string) (PurlComponent, error) {
 	name, err := joinPurlName(p.Type, p.Namespace, p.Name)
 	if err != nil {
 		return PurlComponent{}, err
+	}
+	if fromDrupal {
+		eco = DrupalPackages
 	}
 	return validated(PurlComponent{Ecosystem: eco, Name: name, Version: p.Version})
 }
@@ -231,7 +240,11 @@ func PackageKey(raw string) string {
 	return key
 }
 
-// PackageKeyFor returns the identity a package item looks up.
+// PackageKeyFor returns the identity a package item looks up. A Drupal package has
+// one identity whether or not its CNA's URL or the item names Drupal's repository.
 func PackageKeyFor(ecosystem, name string) string {
+	if ecosystem == DrupalPackages {
+		ecosystem = packagist
+	}
 	return ecosystem + "/" + FoldPackageName(ecosystem, name)
 }

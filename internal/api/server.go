@@ -49,7 +49,7 @@ type ServerDeps struct {
 	ConfiguredFeeds       []ingest.FeedScheduleEntry // schedule of the generic feeds and presets, for the doctor
 	ExpectedSchemaVersion int
 	VersionInfo           VersionInfo
-	// OrgRateLimitClock is the time source of the per-org API rate limiter;
+	// OrgRateLimitClock is the time source of the API rate limiters of the org routes and the global CVE routes;
 	// nil means the real clock. A test holds it still so no bucket refills.
 	OrgRateLimitClock func() time.Time
 	// MCPLogger receives the MCP endpoint's identity errors and its tools' access-log lines;
@@ -73,6 +73,7 @@ type Server struct {
 	googleOIDC            *oidc.Provider             // nil when Google OIDC is not configured
 	googleOAuth           *oauth2.Config             // nil when Google OIDC is not configured
 	orgRL                 *orgRateLimiter            // per-org API rate limiter
+	corpusRL              *orgRateLimiter            // rate limiter of the global CVE routes, by org for keys and by user for sessions
 	scimRL                *scimRateLimiter           // per-org SCIM rate limiter (separate from API)
 	tierCache             *tierCache                 // short-lived cache for org tier + overrides
 	oidcProviders         oidcProviderCache          // issuer URL → *oidc.Provider; lazy-loaded per SSO connection
@@ -98,6 +99,8 @@ type Server struct {
 	dbscDeadline          time.Duration              // bounds the work of one DBSC request; dbscRequestDeadline outside tests
 	mcpLogger             *slog.Logger               // the MCP endpoint's logger; nil means slog.Default()
 	mcpCatalog            *mcpserver.Catalog         // the MCP tools, built once with the configured write tools
+	writeTimeout          time.Duration              // how long a client may take to read a response, from its first byte
+	background            backgroundWork             // work that outlives its request; Close waits for it
 }
 
 // ssoMaxResponseBytes caps one SSO response body (a discovery document, a key
@@ -155,6 +158,7 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 		orgClock = deps.OrgRateLimitClock
 	}
 	orgRL := newOrgRateLimiter(orgClock, evictTTL)
+	corpusRL := newOrgRateLimiter(orgClock, evictTTL)
 	tc := newTierCache(time.Now, 30*time.Second, 5*time.Minute)
 	lockoutThreshold := cfg.LockoutThreshold
 	if lockoutThreshold == 0 {
@@ -175,6 +179,7 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 		dbscIPLimiter:         newIPRateLimiter(dbscIPRate, dbscIPBurst, evictTTL),
 		dbscSessionLimiter:    newIPRateLimiter(rate.Every(dbscSessionInterval), dbscSessionBurst, evictTTL),
 		orgRL:                 orgRL,
+		corpusRL:              corpusRL,
 		tierCache:             tc,
 		ghAPIBaseURL:          "https://api.github.com",
 		eventWriter:           deps.EventWriter,
@@ -195,6 +200,8 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 		dbscDeadline:          dbscRequestDeadline,
 		mcpLogger:             deps.MCPLogger,
 		mcpCatalog:            mcpCatalog,
+		writeTimeout:          responseWriteTimeout,
+		background:            backgroundWork{stopTimeout: backgroundStopTimeout},
 	}
 
 	// ── GitHub OAuth (optional) ───────────────────────────────────────────────
@@ -240,6 +247,7 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 }
 
 // Close releases resources held by the server (e.g., the rate limiter cleanup goroutine).
+// It waits for background work in flight, up to a bound, so close the database after it.
 func (srv *Server) Close() {
 	if srv.rateLimiter != nil {
 		srv.rateLimiter.Stop()
@@ -253,11 +261,17 @@ func (srv *Server) Close() {
 	if srv.orgRL != nil {
 		srv.orgRL.Stop()
 	}
+	if srv.corpusRL != nil {
+		srv.corpusRL.Stop()
+	}
 	if srv.scimRL != nil {
 		srv.scimRL.Stop()
 	}
 	if srv.tierCache != nil {
 		srv.tierCache.Stop()
+	}
+	if !srv.background.stop(srv.background.stopTimeout) {
+		slog.Warn("server close: timed out waiting for background work")
 	}
 	if srv.eventWriter != nil {
 		srv.eventWriter.Stop()
@@ -289,7 +303,15 @@ func (srv *Server) Handler() http.Handler {
 		})
 	})
 
-	// ── CORS (after security headers, before other middleware) ──────────────
+	// ── Request and response limits ───────────────────────────────────────────
+	// Ahead of every middleware that can answer a request, CORS included.
+	// 1 MB global body limit — protect against OOM from large request bodies
+	// (PLAN.md §18.3 "HTTP request body size limit").
+	r.Use(middleware.RequestSize(1 << 20))
+	// A client that does not read its response is cut off (PLAN.md §18.3).
+	r.Use(writeDeadline(srv.writeTimeout))
+
+	// ── CORS (after security headers, after the limits) ───────────────────────
 	if corsHandler := srv.corsMiddleware(); corsHandler != nil {
 		r.Use(corsHandler)
 	}
@@ -301,9 +323,6 @@ func (srv *Server) Handler() http.Handler {
 	r.Use(echoRequestID)
 	r.Use(clientIPMiddleware(srv.trustedProxies))
 	r.Use(contextLoggerMiddleware)
-	// 1 MB global body limit — protect against OOM from large request bodies
-	// (PLAN.md §18.3 "HTTP request body size limit").
-	r.Use(middleware.RequestSize(1 << 20))
 	r.Use(middleware.Recoverer)
 	// Tells the MCP endpoint's in-process transport of a panic after a committed status,
 	// which Recoverer cannot answer with a 500. It must come right after Recoverer.

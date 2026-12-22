@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
@@ -159,4 +160,28 @@ func (s *Store) AdminForcePasswordReset(ctx context.Context, userID uuid.UUID) (
 		return nil, err
 	}
 	return &user, nil
+}
+
+// ForcePasswordReset requires the user to set a new password at the next sign-in and
+// ends what the user's earlier credentials gave access to, in one transaction: it sets
+// force_password_reset, increments token_version, deletes the user's remember-device
+// tokens and invalidates the user's outstanding password reset tokens. A flag that is
+// already set is not an error, so a repeated call still ends the user's sessions.
+func (s *Store) ForcePasswordReset(ctx context.Context, userID uuid.UUID) error {
+	return s.withBypassTx(ctx, func(q *generated.Queries) error {
+		// The user's row comes first, as in replacePassword.
+		if _, err := q.AdminForcePasswordReset(ctx, userID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("set force_password_reset: %w", err)
+		}
+		if _, err := q.IncrementTokenVersion(ctx, userID); err != nil {
+			return fmt.Errorf("invalidate sessions: %w", err)
+		}
+		if _, err := q.DeleteRememberDeviceTokens(ctx, userID); err != nil {
+			return fmt.Errorf("delete remember device tokens: %w", err)
+		}
+		if err := q.InvalidatePasswordResetTokens(ctx, userID); err != nil {
+			return fmt.Errorf("invalidate password reset tokens: %w", err)
+		}
+		return nil
+	})
 }

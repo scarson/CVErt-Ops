@@ -627,6 +627,7 @@ func TestSummarizeHandler_Unauthenticated(t *testing.T) {
 
 // ── Boundary: exactly 1000-char query is accepted ────────────────────────────
 
+// The limit counts characters: a letter that takes two bytes counts once.
 func TestNLSearchHandler_1000CharQueryAccepted(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -640,14 +641,14 @@ func TestNLSearchHandler_1000CharQueryAccepted(t *testing.T) {
 	defer loginResp.Body.Close() //nolint:errcheck,gosec
 	token := cookieValue(loginResp, "access_token")
 
-	// Exactly 1000 characters — should be accepted.
-	query1000 := strings.Repeat("a", 1000)
-	body := `{"query":"` + query1000 + `"}`
-	resp := doNLSearch(t, ctx, ts, token, reg.OrgID, body)
-	defer resp.Body.Close() //nolint:errcheck,gosec
-
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("nl-search 1000-char query: got %d, want 200", resp.StatusCode)
+	for _, letter := range []string{"a", "é"} {
+		for length, want := range map[int]int{1000: http.StatusOK, 1001: http.StatusUnprocessableEntity} {
+			resp := doNLSearch(t, ctx, ts, token, reg.OrgID, `{"query":"`+strings.Repeat(letter, length)+`"}`)
+			resp.Body.Close() //nolint:errcheck,gosec
+			if resp.StatusCode != want {
+				t.Errorf("nl-search with %d times %q: got %d, want %d", length, letter, resp.StatusCode, want)
+			}
+		}
 	}
 }
 

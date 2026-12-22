@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
@@ -82,7 +83,7 @@ func (srv *Server) nlSearchHandler(w http.ResponseWriter, r *http.Request) {
 			&huma.ErrorDetail{Message: "query must not be empty", Location: "body.query"})
 		return
 	}
-	if len(query) > 1000 {
+	if utf8.RuneCountInString(query) > maxNlQueryLength {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 			&huma.ErrorDetail{Message: "query must not exceed 1000 characters", Location: "body.query"})
 		return

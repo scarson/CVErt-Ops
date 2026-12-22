@@ -202,3 +202,46 @@ func TestFeedRules_UseExportedMetrics(t *testing.T) {
 		}
 	}
 }
+
+// TestFeedHealthDashboard_RedWhereTheAlertFires keeps the Feed Health dashboard's failure
+// panel and FeedConsecutiveFailures (more than 5) on one threshold, so that a red feed that
+// is not paused is a feed the alert reports.
+func TestFeedHealthDashboard_RedWhereTheAlertFires(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("../../deploy/grafana/dashboards/feed-health.json")
+	if err != nil {
+		t.Fatalf("read dashboard: %v", err)
+	}
+	var dashboard struct {
+		Panels []struct {
+			Title       string `json:"title"`
+			FieldConfig struct {
+				Defaults struct {
+					Thresholds struct {
+						Steps []struct {
+							Color string   `json:"color"`
+							Value *float64 `json:"value"`
+						} `json:"steps"`
+					} `json:"thresholds"`
+				} `json:"defaults"`
+			} `json:"fieldConfig"`
+		} `json:"panels"`
+	}
+	if err := json.Unmarshal(raw, &dashboard); err != nil {
+		t.Fatalf("parse dashboard: %v", err)
+	}
+	for _, panel := range dashboard.Panels {
+		if panel.Title != "Consecutive Failures" {
+			continue
+		}
+		for _, step := range panel.FieldConfig.Defaults.Thresholds.Steps {
+			if step.Color == "red" && step.Value != nil {
+				if *step.Value != 6 {
+					t.Errorf("the panel turns red at %v failures, want 6, where the alert fires", *step.Value)
+				}
+				return
+			}
+		}
+	}
+	t.Fatal("the dashboard has no panel Consecutive Failures with a red threshold")
+}

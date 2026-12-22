@@ -143,7 +143,7 @@ func (q *Queries) GetIdentityByProviderAndUser(ctx context.Context, arg GetIdent
 }
 
 const getLoginLockoutState = `-- name: GetLoginLockoutState :one
-SELECT failed_login_count, locked_at FROM users WHERE email = $1
+SELECT failed_login_count, locked_at FROM users WHERE lower(email) = lower($1)
 `
 
 type GetLoginLockoutStateRow struct {
@@ -200,9 +200,10 @@ func (q *Queries) GetUserAuthStatus(ctx context.Context, id uuid.UUID) (GetUserA
 }
 
 const getUserByEmail = `-- name: GetUserByEmail :one
-SELECT id, email, display_name, password_hash, password_hash_version, token_version, created_at, last_login_at, is_site_admin, email_verified, disabled_at, locked_at, failed_login_count, force_password_reset FROM users WHERE email = $1 LIMIT 1
+SELECT id, email, display_name, password_hash, password_hash_version, token_version, created_at, last_login_at, is_site_admin, email_verified, disabled_at, locked_at, failed_login_count, force_password_reset FROM users WHERE lower(email) = lower($1) LIMIT 1
 `
 
+// Matches the address whatever its letter case (users_email_lower_uq).
 func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error) {
 	row := q.db.QueryRowContext(ctx, getUserByEmail, email)
 	var i User
@@ -391,7 +392,7 @@ SET failed_login_count = failed_login_count + 1,
         WHEN failed_login_count + 1 >= $1::int THEN COALESCE(locked_at, now())
         ELSE locked_at
     END
-WHERE email = $2
+WHERE lower(email) = lower($2)
 RETURNING failed_login_count, locked_at
 `
 
@@ -414,7 +415,7 @@ func (q *Queries) RecordLoginFailure(ctx context.Context, arg RecordLoginFailure
 }
 
 const recordLoginSuccess = `-- name: RecordLoginSuccess :exec
-UPDATE users SET failed_login_count = 0, locked_at = NULL WHERE email = $1
+UPDATE users SET failed_login_count = 0, locked_at = NULL WHERE lower(email) = lower($1)
 `
 
 // Resets lockout state after a successful login.

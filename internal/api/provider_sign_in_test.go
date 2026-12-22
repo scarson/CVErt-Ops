@@ -144,11 +144,23 @@ func newSignInClient(t *testing.T) *http.Client {
 	return &http.Client{Jar: jar, CheckRedirect: noRedirect}
 }
 
-// signIn starts the provider flow with client, then calls the callback as the
+// signIn runs the provider flow as runFlow does and fails the test unless the
+// callback redirects; the caller closes the body.
+func (p *providerSignIn) signIn(t *testing.T, client *http.Client, extra ...*http.Cookie) *http.Response {
+	t.Helper()
+	resp := p.runFlow(t, client, extra...)
+	if resp.StatusCode != http.StatusFound {
+		resp.Body.Close() //nolint:errcheck,gosec // G104
+		t.Fatalf("callback: status = %d, want 302", resp.StatusCode)
+	}
+	return resp
+}
+
+// runFlow starts the provider flow with client, then calls the callback as the
 // provider's redirect would, with extra added to the callback request. The
 // client's jar carries the state and nonce cookies from the init response. It
-// fails the test unless the callback redirects; the caller closes the body.
-func (p *providerSignIn) signIn(t *testing.T, client *http.Client, extra ...*http.Cookie) *http.Response {
+// returns the callback's response, whose body the caller closes.
+func (p *providerSignIn) runFlow(t *testing.T, client *http.Client, extra ...*http.Cookie) *http.Response {
 	t.Helper()
 	ctx := context.Background()
 	initReq, err := http.NewRequestWithContext(ctx, http.MethodGet, p.ts.URL+p.initPath, nil)
@@ -180,10 +192,6 @@ func (p *providerSignIn) signIn(t *testing.T, client *http.Client, extra ...*htt
 	resp, err := client.Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
 	if err != nil {
 		t.Fatalf("callback: %v", err)
-	}
-	if resp.StatusCode != http.StatusFound {
-		resp.Body.Close() //nolint:errcheck,gosec // G104
-		t.Fatalf("callback: status = %d, want 302", resp.StatusCode)
 	}
 	return resp
 }

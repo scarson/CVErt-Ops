@@ -49,6 +49,10 @@ func (s *Store) GetUserByID(ctx context.Context, id uuid.UUID) (*generated.User,
 }
 
 // GetUserByEmail returns the user with the given email, or (nil, nil) if not found.
+// Letter case is ignored: users_email_lower_uq allows one account per address in
+// any case. Postgres does the folding for the index and for every lookup, so
+// callers pass the address as typed: Go's case mapping differs from Postgres's for
+// some non-ASCII letters.
 // SECURITY: call only from auth flows — never from org-admin endpoints.
 func (s *Store) GetUserByEmail(ctx context.Context, email string) (*generated.User, error) {
 	row, err := s.q.GetUserByEmail(ctx, email)

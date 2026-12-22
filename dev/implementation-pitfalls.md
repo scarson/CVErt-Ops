@@ -1367,7 +1367,7 @@ API keys must only be accepted in the `Authorization: Bearer <key>` header, neve
 
 **The Fix:**
 - **Eviction:** Use `github.com/hashicorp/golang-lru/v2/expirable` with a TTL (default 15 minutes via `RATE_LIMIT_EVICT_TTL` env var). TTL must be longer than the token refill window. Alternative: explicit background sweeper goroutine deleting entries idle beyond the TTL.
-- **Key normalization:** `strings.ToLower(email)` before any map lookup on email-keyed state. IP addresses are already case-insensitive (IPv6 hex digits normalized by `net.ParseIP`).
+- **Key normalization:** `strings.ToLower(email)` before any map lookup on email-keyed state held in memory. For state in the database, pass the address as typed and compare `lower(email) = lower(@email)` in SQL, on every query that finds the account. The lockout manager lowercased the address in Go while the queries compared it with `users.email` exactly, so for an account stored as `Victim@Example.com` the failure count matched no row, and the lockout never engaged (`TestLogin_LockoutIgnoresEmailCase`). Folding in one place also avoids a second mismatch: Go and Postgres map some non-ASCII letters differently (`İ` becomes two code points in Go and `i` in Postgres). IP addresses are already case-insensitive (IPv6 hex digits normalized by `net.ParseIP`).
 - **Persistence for lockout:** Security-critical lockout state (failed login counters, account disabled flags) must be stored in the database, not just in-memory. Rate limiting can remain in-memory with TTL eviction — it is a performance optimization, not a security control.
 
 **The Lesson:** Any in-memory cache without eviction is a memory leak with a very slow drip. For any map keyed by unbounded external input (IP addresses, user agents, emails), eviction is a correctness requirement for long-running processes. When the cache serves a security purpose (lockout), the state must survive restarts and the keys must be normalized to prevent bypass via trivial variations.
@@ -1650,7 +1650,7 @@ Use this checklist when implementing or reviewing authentication and security co
 - [ ] **One-time tokens:** Consumed (`SELECT FOR UPDATE` + mark used) in the same transaction as the authorized action
 - [ ] **Enumeration-safe endpoints:** Every error path returns the same status — no conditional 500s that leak user existence
 - [ ] **Security code deduplication:** Auth/crypto/validation logic lives in shared helpers, never copy-pasted across functions
-- [ ] **In-memory security state:** TTL-based eviction, keys normalized (`strings.ToLower` for emails), lockout state persisted to DB
+- [ ] **In-memory security state:** TTL-based eviction, keys normalized (`strings.ToLower` for emails; in the database, `lower()` on both sides of every comparison), lockout state persisted to DB
 - [ ] **Webhook signatures:** HMAC includes timestamp; consumer rejects `abs(now - timestamp) > 300s`
 - [ ] **Webhook client:** Redirect following disabled (`CheckRedirect` returns `http.ErrUseLastResponse`)
 - [ ] **Tenant-configured URLs the server fetches (SSO issuer and the like):** validated on create and update; every request they lead to, including URLs a fetched document names, carries the SSRF-safe client (`srv.ssoContext` for SSO), never `http.DefaultClient` (AUTH-37)

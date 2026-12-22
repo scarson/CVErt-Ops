@@ -10,7 +10,8 @@ RETURNING *;
 SELECT * FROM users WHERE id = $1 LIMIT 1;
 
 -- name: GetUserByEmail :one
-SELECT * FROM users WHERE email = $1 LIMIT 1;
+-- Matches the address whatever its letter case (users_email_lower_uq).
+SELECT * FROM users WHERE lower(email) = lower(@email) LIMIT 1;
 
 -- name: UpdateLastLogin :exec
 UPDATE users SET last_login_at = now() WHERE id = $1;
@@ -89,16 +90,16 @@ SET failed_login_count = failed_login_count + 1,
         WHEN failed_login_count + 1 >= @threshold::int THEN COALESCE(locked_at, now())
         ELSE locked_at
     END
-WHERE email = @email
+WHERE lower(email) = lower(@email)
 RETURNING failed_login_count, locked_at;
 
 -- name: RecordLoginSuccess :exec
 -- Resets lockout state after a successful login.
-UPDATE users SET failed_login_count = 0, locked_at = NULL WHERE email = @email;
+UPDATE users SET failed_login_count = 0, locked_at = NULL WHERE lower(email) = lower(@email);
 
 -- name: GetLoginLockoutState :one
 -- Returns lockout state for a user by email.
-SELECT failed_login_count, locked_at FROM users WHERE email = @email;
+SELECT failed_login_count, locked_at FROM users WHERE lower(email) = lower(@email);
 
 -- name: UpdateUserEmail :exec
 -- Updates a user's email. Used by SCIM user provisioning.

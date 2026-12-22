@@ -7,7 +7,8 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
-	"strings"
+	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -16,6 +17,7 @@ import (
 )
 
 // lockoutStore defines the database operations needed by the lockout manager.
+// Each finds the account by email whatever the letter case, as login does.
 type lockoutStore interface {
 	RecordLoginFailure(ctx context.Context, email string, threshold int) (*store.LoginLockoutState, error)
 	RecordLoginSuccess(ctx context.Context, email string) error
@@ -44,8 +46,6 @@ func newLockoutManager(s lockoutStore, threshold int, duration time.Duration) *l
 // If locked, retryAfter indicates the remaining lockout duration.
 // Nonexistent users are always allowed (timing normalization handles them).
 func (m *lockoutManager) Check(ctx context.Context, email string) (allowed bool, retryAfter time.Duration) {
-	email = strings.ToLower(email)
-
 	state, err := m.store.GetLoginLockoutState(ctx, email)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -73,19 +73,11 @@ func (m *lockoutManager) Check(ctx context.Context, email string) (allowed bool,
 }
 
 // accountLockedError builds the 429 response returned while an account is
-// locked, carrying the remaining lockout time in whole seconds (at least 1).
+// locked, with the remaining lockout time in Retry-After.
 func accountLockedError(retryAfter time.Duration) error {
-	retrySeconds := int(retryAfter.Seconds())
-	if retrySeconds < 1 {
-		retrySeconds = 1
-	}
-	return huma.Error429TooManyRequests(
-		"account temporarily locked due to too many failed login attempts",
-		&huma.ErrorDetail{
-			Message:  "retry_after_seconds",
-			Location: "header",
-			Value:    retrySeconds,
-		},
+	return huma.ErrorWithHeaders(
+		huma.Error429TooManyRequests("account temporarily locked due to too many failed login attempts"),
+		http.Header{"Retry-After": {strconv.Itoa(retryAfterSeconds(retryAfter))}},
 	)
 }
 
@@ -93,8 +85,6 @@ func accountLockedError(retryAfter time.Duration) error {
 // When the threshold is reached, the account becomes locked.
 // Nonexistent users are silently ignored.
 func (m *lockoutManager) RecordFailure(ctx context.Context, email string) {
-	email = strings.ToLower(email)
-
 	_, err := m.store.RecordLoginFailure(ctx, email, m.threshold)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -106,8 +96,6 @@ func (m *lockoutManager) RecordFailure(ctx context.Context, email string) {
 
 // RecordSuccess resets the failure count for an email.
 func (m *lockoutManager) RecordSuccess(ctx context.Context, email string) {
-	email = strings.ToLower(email)
-
 	if err := m.store.RecordLoginSuccess(ctx, email); err != nil {
 		slog.ErrorContext(ctx, "lockout: record success", "error", err)
 	}

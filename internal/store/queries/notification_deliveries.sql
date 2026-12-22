@@ -117,35 +117,27 @@ WHERE status = 'processing'
   AND updated_at < now() - ($1 * interval '1 second');
 
 -- name: OrphanedAlertEvents :many
--- Recovery scan: alert_events with no corresponding delivery rows, left when the
--- fan-out after the event's transaction was lost. A delivery in any status shows the
--- fan-out ran: a failed or cancelled one is re-sent only by replay or admin retry, so
--- recovery must not fan the event out again.
-SELECT ae.org_id, ae.rule_id, ae.cve_id
+-- Recovery scan: open alert events whose fan-out is owed (fanout_payload not null) and
+-- that fired before bound, in (last_fired_at, id) order after the cursor. The partial
+-- index alert_events_fanout_pending_idx holds exactly the owed payloads of open events.
+-- Deliveries are not part of the condition: a fan-out claims the payload in the
+-- transaction that writes its deliveries, so a null payload is the record that it ran.
+-- A suspended org's events are skipped, and recovered once the org is unsuspended.
+SELECT ae.org_id, ae.id, ae.last_fired_at
 FROM alert_events ae
-WHERE ae.suppress_delivery = false
-  AND ae.last_match_state  = true
-  AND ae.last_fired_at < now() - interval '5 minutes'
-  -- A suspended org's deliveries are held pending, so fanning its events out again
-  -- would append them to a held open batch on every pass. Recovery resumes on unsuspend.
+WHERE ae.fanout_payload IS NOT NULL
+  AND ae.last_match_state
+  AND ae.last_fired_at < sqlc.arg(bound)::timestamptz
+  AND (ae.last_fired_at, ae.id) > (sqlc.arg(cursor_time)::timestamptz, sqlc.arg(cursor_id)::uuid)
   AND NOT EXISTS (SELECT 1 FROM organizations o
                   WHERE o.id = ae.org_id AND o.suspended_at IS NOT NULL)
-  -- Recovery builds its payload from the CVE's current row, so an event the CVE has
-  -- since fired past (a newer material hash, fanned out by its own event or recorded
-  -- with delivery suppressed) is not recovered.
-  AND NOT EXISTS (SELECT 1 FROM alert_events newer
-                  WHERE newer.org_id = ae.org_id AND newer.rule_id = ae.rule_id
-                    AND newer.cve_id = ae.cve_id AND newer.last_fired_at > ae.last_fired_at)
-  AND NOT EXISTS (
-      SELECT 1
-      FROM notification_deliveries nd
-      WHERE nd.rule_id  = ae.rule_id
-        AND nd.org_id   = ae.org_id
-        AND nd.kind     = 'alert'
-        AND nd.status   IN ('pending', 'processing', 'succeeded', 'failed', 'cancelled')
-        AND nd.created_at >= ae.last_fired_at - interval '1 minute'
-  )
-LIMIT $1;
+ORDER BY ae.last_fired_at, ae.id
+LIMIT sqlc.arg(row_limit);
+
+-- name: AlertRecoveryBound :one
+-- The newest fire time recovery reads: an event that fired more recently may still have
+-- its own fan-out running.
+SELECT (now() - interval '5 minutes')::timestamptz;
 
 -- name: ListDeliveries :many
 SELECT id, org_id, rule_id, channel_id, kind, report_id, status, attempt_count,

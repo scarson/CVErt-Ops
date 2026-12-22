@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -584,6 +585,76 @@ func TestAdapter_OffsetPaginationWithoutPageSize_EmptyPageIsLast(t *testing.T) {
 		assert.Empty(t, r2.Patches, root)
 		assert.True(t, r2.LastPage, root)
 		srv.Close()
+	}
+}
+
+// Every run reads the whole feed from its first page: the last page of one run
+// leaves no position for the next, whichever way the feed marks its end.
+func TestAdapter_PaginationRestartsAfterTheLastPage(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		pagination PaginationConfig
+		// pastEnd is the body of a page after the last record.
+		pastEnd string
+	}{
+		{"short page", PaginationConfig{Type: "offset", PageParam: "page", PageSize: 2}, `{"items": [], "data": {"items": []}}`},
+		{"empty page", PaginationConfig{Type: "offset", PageParam: "page"}, `{"items": [], "data": {"items": []}}`},
+		{"page without the root array", PaginationConfig{Type: "offset", PageParam: "page"}, `{"message": "no such page"}`},
+		{"cursor to a page without the root array", PaginationConfig{Type: "cursor", CursorParam: "page", CursorPath: "next"}, `{"message": "no such page"}`},
+	}
+	pages := map[string]string{
+		"1": `{"cve": "CVE-2026-0001"}, {"cve": "CVE-2026-0002"}`,
+		"2": `{"cve": "CVE-2026-0003"}`,
+	}
+	for _, tt := range tests {
+		for _, root := range []string{"items", "data.items"} { // streaming and buffered paths
+			t.Run(tt.name+" "+root, func(t *testing.T) {
+				t.Parallel()
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					page := r.URL.Query().Get("page")
+					if page == "" {
+						page = "1"
+					}
+					items, ok := pages[page]
+					if !ok {
+						fmt.Fprint(w, tt.pastEnd)
+						return
+					}
+					n, err := strconv.Atoi(page)
+					if err != nil {
+						t.Errorf("page = %q", page)
+					}
+					fmt.Fprintf(w, `{"next": "%d", "items": [%s], "data": {"items": [%s]}}`, n+1, items, items)
+				}))
+				defer srv.Close()
+				adapter := NewAdapter(&Config{
+					Name: "restart-feed", URL: srv.URL, Format: "json", RateLimit: 1000, Timeout: "5s",
+					Pagination: tt.pagination,
+					Mapping:    MappingConfig{Root: root, Fields: map[string]string{"cve_id": "cve"}},
+				}, srv.Client())
+
+				var cursor json.RawMessage
+				for run := 1; run <= 2; run++ {
+					var got []string
+					for page := 1; ; page++ {
+						require.LessOrEqual(t, page, 3, "run %d does not end", run)
+						result, err := adapter.Fetch(context.Background(), cursor)
+						require.NoError(t, err)
+						for _, p := range result.Patches {
+							got = append(got, p.CVEID)
+						}
+						cursor = result.NextCursor
+						if result.LastPage {
+							break
+						}
+					}
+					assert.Equal(t, []string{"CVE-2026-0001", "CVE-2026-0002", "CVE-2026-0003"}, got, "run %d", run)
+				}
+			})
+		}
 	}
 }
 

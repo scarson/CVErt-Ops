@@ -39,6 +39,12 @@ const (
 	// download at one request per second. A page of 100 takes about 100 seconds,
 	// inside the ingest handler's per-page time reserve.
 	csafFilesPerPage = 100
+
+	// overlap is how far before the newest merged file each run starts. Most MSRC
+	// timestamps carry only the release date, so a file can be listed after others
+	// with the same or a later timestamp are merged, and a second revision on one
+	// day keeps the timestamp of the first.
+	overlap = 72 * time.Hour
 )
 
 // Cursor is the JSON-serializable sync state for the MSRC adapter. Files are
@@ -48,6 +54,23 @@ type Cursor struct {
 	// LastPath is the path of the last file merged at LastUpdated. Many files
 	// share a timestamp, so a page can end partway through them.
 	LastPath string `json:"last_path,omitempty"`
+	// CaughtUp is true once a run has merged the last file listed. The next run
+	// then starts overlap before LastUpdated. It is false partway through a run,
+	// so the overlap is read once per run however many pages it takes.
+	CaughtUp bool `json:"caught_up,omitempty"`
+}
+
+// start returns the position a Fetch call reads from.
+func (c Cursor) start() Cursor {
+	if !c.CaughtUp {
+		return c
+	}
+	// Without a path, every file at the timestamp comes after the position.
+	newest := feed.ParseTime(c.LastUpdated)
+	if newest.IsZero() {
+		return Cursor{LastUpdated: c.LastUpdated}
+	}
+	return Cursor{LastUpdated: newest.Add(-overlap).UTC().Format(time.RFC3339)}
 }
 
 // Adapter implements feed.Adapter for the MSRC CSAF feed.
@@ -300,7 +323,7 @@ func buildVendorEnrichment(vuln csaf.Vulnerability, lookup map[string]string) *f
 }
 
 // Fetch implements feed.Adapter. Two-phase:
-// 1. Download changes.csv to find the CSAF files after the cursor, in (timestamp, path) order
+// 1. Download changes.csv to find the CSAF files after the start position, in (timestamp, path) order
 // 2. Download the first page of those files, parse, convert to patches
 func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.FetchResult, error) {
 	var cur Cursor
@@ -338,10 +361,11 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 		return nil, err
 	}
 
-	// Keep the entries after the cursor, in the order they are merged.
+	// Keep the entries after the start position, in the order they are merged.
+	start := cur.start()
 	var pending []changeEntry
 	for _, entry := range allEntries {
-		if compareEntry(entry, cur) > 0 {
+		if compareEntry(entry, start) > 0 {
 			pending = append(pending, entry)
 		}
 	}
@@ -351,6 +375,7 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 
 	// Short-circuit: no pending entries
 	if len(pending) == 0 {
+		cur.CaughtUp = true
 		nextCursorJSON, err := json.Marshal(cur)
 		if err != nil {
 			return nil, fmt.Errorf("msrc: marshal cursor: %w", err)
@@ -412,9 +437,10 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 		allPatches = append(allPatches, patches...)
 	}
 
-	// The cursor names the last file in this page.
+	// The cursor names the last file in this page. On the last page that is the
+	// newest file listed.
 	last := pending[len(pending)-1]
-	nextCursor := Cursor{LastUpdated: last.Timestamp, LastPath: last.Path}
+	nextCursor := Cursor{LastUpdated: last.Timestamp, LastPath: last.Path, CaughtUp: lastPage}
 	nextCursorJSON, err := json.Marshal(nextCursor)
 	if err != nil {
 		return nil, fmt.Errorf("msrc: marshal cursor: %w", err)

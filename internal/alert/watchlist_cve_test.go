@@ -51,7 +51,7 @@ func newCVEListFixture(t *testing.T, ctx context.Context, tdb *testutil.TestDB, 
 	rule := mustRule(t, ctx, tdb.Store, orgID, "and", conditions, []uuid.UUID{wl.ID})
 	activateRule(t, ctx, tdb.Store, orgID, rule.ID)
 
-	dispatcher := &mockDispatcher{}
+	dispatcher := newMockDispatcher(t, tdb)
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
 	evaluator := alert.New(tdb.AppStore.DB(), tdb.AppStore, alert.NewRuleCache(), log, 0)
 	evaluator.SetDispatcher(dispatcher)

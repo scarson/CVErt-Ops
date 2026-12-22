@@ -4,6 +4,7 @@ package alert_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
@@ -38,9 +39,9 @@ func (s *pageCountingStore) RecordActivationAlertEvents(ctx context.Context, org
 	return s.AlertRuleStore.RecordActivationAlertEvents(ctx, orgID, ruleID, matches)
 }
 
-func (s *pageCountingStore) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string) (uuid.UUID, bool, error) {
+func (s *pageCountingStore) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, payload json.RawMessage) (uuid.UUID, bool, error) {
 	s.eventRecords.Add(1)
-	return s.AlertRuleStore.RecordAlertEvent(ctx, orgID, ruleID, cveID, materialHash)
+	return s.AlertRuleStore.RecordAlertEvent(ctx, orgID, ruleID, cveID, materialHash, payload)
 }
 
 // newActivatingRule creates a rule in the 'activating' state, as the API does before it

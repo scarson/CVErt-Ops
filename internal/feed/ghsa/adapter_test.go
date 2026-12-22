@@ -286,16 +286,16 @@ func TestParseAdvisory(t *testing.T) {
 		rec := ghsaAdvisory{
 			GHSAID: "GHSA-cvss-sev-0001",
 			CVSS: &ghsaCVSSEntry{
-				Score:        5.0,
+				Score:        new(5.0),
 				VectorString: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N",
 			},
 			CVSSSeverities: &ghsaCVSSSeverities{
 				CVSSv3: &ghsaCVSSEntry{
-					Score:        9.8,
+					Score:        new(9.8),
 					VectorString: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
 				},
 				CVSSv4: &ghsaCVSSEntry{
-					Score:        8.5,
+					Score:        new(8.5),
 					VectorString: "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N",
 				},
 			},
@@ -324,7 +324,7 @@ func TestParseAdvisory(t *testing.T) {
 		rec := ghsaAdvisory{
 			GHSAID: "GHSA-cvss-fb-0001",
 			CVSS: &ghsaCVSSEntry{
-				Score:        7.5,
+				Score:        new(7.5),
 				VectorString: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
 			},
 			CVSSSeverities: nil,
@@ -346,12 +346,12 @@ func TestParseAdvisory(t *testing.T) {
 		rec := ghsaAdvisory{
 			GHSAID: "GHSA-cvss-fb-0002",
 			CVSS: &ghsaCVSSEntry{
-				Score:        6.0,
+				Score:        new(6.0),
 				VectorString: "CVSS:3.1/AV:L/AC:H/PR:H/UI:R/S:C/C:L/I:L/A:N",
 			},
 			CVSSSeverities: &ghsaCVSSSeverities{
 				CVSSv3: nil, // v3 not set in severities
-				CVSSv4: &ghsaCVSSEntry{Score: 3.0, VectorString: "CVSS:4.0/AV:L"},
+				CVSSv4: &ghsaCVSSEntry{Score: new(3.0), VectorString: "CVSS:4.0/AV:L"},
 			},
 		}
 		patch := parseAdvisory(rec)
@@ -373,11 +373,11 @@ func TestParseAdvisory(t *testing.T) {
 		rec := ghsaAdvisory{
 			GHSAID: "GHSA-cvss-zero-0001",
 			CVSS: &ghsaCVSSEntry{
-				Score:        4.5,
+				Score:        new(4.5),
 				VectorString: "CVSS:3.1/AV:N/AC:H/PR:L/UI:R/S:U/C:L/I:L/A:N",
 			},
 			CVSSSeverities: &ghsaCVSSSeverities{
-				CVSSv3: &ghsaCVSSEntry{Score: 0, VectorString: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N"},
+				CVSSv3: &ghsaCVSSEntry{Score: new(0.0), VectorString: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N"},
 			},
 		}
 		patch := parseAdvisory(rec)
@@ -769,16 +769,16 @@ func TestParseAdvisory_NullByteStripping(t *testing.T) {
 		PublishedAt: "2024-01-15T10:00:00Z",
 		UpdatedAt:   "2024-01-16T12:00:00Z",
 		CVSS: &ghsaCVSSEntry{
-			Score:        7.5,
+			Score:        new(7.5),
 			VectorString: "CVSS:3.1/AV:\x00N/AC:L",
 		},
 		CVSSSeverities: &ghsaCVSSSeverities{
 			CVSSv3: &ghsaCVSSEntry{
-				Score:        9.8,
+				Score:        new(9.8),
 				VectorString: "CVSS:3.1/AV:N\x00/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
 			},
 			CVSSv4: &ghsaCVSSEntry{
-				Score:        8.5,
+				Score:        new(8.5),
 				VectorString: "CVSS:4.0/AV:N\x00/AC:L/AT:N/PR:N/UI:N",
 			},
 		},

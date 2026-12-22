@@ -57,7 +57,7 @@ func (q *Queries) ChannelRuleBindingExists(ctx context.Context, arg ChannelRuleB
 const listActiveChannelsForFanout = `-- name: ListActiveChannelsForFanout :many
 SELECT nc.id, nc.type, nc.config
 FROM alert_rule_channels arc
-JOIN notification_channels nc ON nc.id = arc.channel_id
+JOIN notification_channels nc ON nc.id = arc.channel_id AND nc.org_id = arc.org_id
 WHERE arc.rule_id = $1 AND arc.org_id = $2
   AND nc.deleted_at IS NULL
 `
@@ -73,7 +73,9 @@ type ListActiveChannelsForFanoutRow struct {
 	Config json.RawMessage
 }
 
-// Used by Dispatcher.Fanout: fetches the channels to create delivery rows for.
+// Used by resolution fan-out (Dispatcher.FanoutResolution): fetches the channels to
+// create resolution delivery rows for. Alert fan-out lists its recipients with
+// ListFanoutRecipients, in the transaction that claims the event's payload.
 // Signing secrets are not selected. The delivery worker reads them when it sends.
 func (q *Queries) ListActiveChannelsForFanout(ctx context.Context, arg ListActiveChannelsForFanoutParams) ([]ListActiveChannelsForFanoutRow, error) {
 	rows, err := q.db.QueryContext(ctx, listActiveChannelsForFanout, arg.RuleID, arg.OrgID)
@@ -102,7 +104,7 @@ const listChannelsForRule = `-- name: ListChannelsForRule :many
 SELECT nc.id, nc.org_id, nc.name, nc.type, nc.config, nc.deleted_at, nc.created_at, nc.updated_at,
     (nc.signing_secret_secondary_enc IS NOT NULL)::boolean AS has_secondary_secret
 FROM alert_rule_channels arc
-JOIN notification_channels nc ON nc.id = arc.channel_id
+JOIN notification_channels nc ON nc.id = arc.channel_id AND nc.org_id = arc.org_id
 WHERE arc.rule_id = $1 AND arc.org_id = $2
   AND nc.deleted_at IS NULL
 ORDER BY arc.created_at
@@ -125,6 +127,9 @@ type ListChannelsForRuleRow struct {
 	HasSecondarySecret bool
 }
 
+// Returns the rule's bound, not-deleted channels, oldest binding first. The binding's
+// foreign key names the channel by ID alone, so the join also requires the channel to
+// belong to the binding's org, as the joins of the two queries below do.
 // The columns are those of GetNotificationChannel, so the rows convert to its type.
 func (q *Queries) ListChannelsForRule(ctx context.Context, arg ListChannelsForRuleParams) ([]ListChannelsForRuleRow, error) {
 	rows, err := q.db.QueryContext(ctx, listChannelsForRule, arg.RuleID, arg.OrgID)
@@ -149,6 +154,50 @@ func (q *Queries) ListChannelsForRule(ctx context.Context, arg ListChannelsForRu
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFanoutRecipients = `-- name: ListFanoutRecipients :many
+SELECT nc.id FROM alert_rules r
+JOIN alert_rule_channels arc ON arc.rule_id = r.id AND arc.org_id = r.org_id
+JOIN notification_channels nc ON nc.id = arc.channel_id AND nc.org_id = arc.org_id
+WHERE r.id = $1 AND r.org_id = $2
+  AND r.deleted_at IS NULL AND r.status NOT IN ('draft', 'disabled')
+  AND nc.deleted_at IS NULL
+ORDER BY nc.id
+`
+
+type ListFanoutRecipientsParams struct {
+	RuleID uuid.UUID
+	OrgID  uuid.UUID
+}
+
+// Returns the IDs of the channels an alert fan-out writes deliveries to: the rule's bound,
+// not-deleted channels of the rule's org, ordered by channel ID, the order in which the
+// fan-out takes their batch rows. Joined to the rule, it returns nothing for a deleted
+// rule or one whose status is draft or disabled, the statuses the channel-delete
+// pre-flight treats as inactive (ChannelHasActiveBoundRules). One statement reads the
+// rule's state and its bindings from one snapshot, without locks.
+func (q *Queries) ListFanoutRecipients(ctx context.Context, arg ListFanoutRecipientsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.QueryContext(ctx, listFanoutRecipients, arg.RuleID, arg.OrgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

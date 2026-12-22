@@ -390,6 +390,7 @@ describe('QueryEditor', () => {
       ['text that is not JSON', '{"logic":', 'not valid JSON'],
       ['another logic', '{"logic":"xor","conditions":[]}', '"logic"'],
       ['a member that would be dropped', '{"logic":"and","conditions":[],"watchlist_ids":[]}', '"watchlist_ids"'],
+      ['a member given twice', '{"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"high","value":"low"}]}', '"value" is given twice'],
     ])('blocks on %s and says why', async (_name, text, message) => {
       await mountEditor(all(severity('high')))
       await open('json')

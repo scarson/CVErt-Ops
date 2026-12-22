@@ -203,6 +203,26 @@ function readQuery(value: unknown): { ok: true; query: RuleQuery } | { ok: false
   return { ok: true, query: { logic, conditions } }
 }
 
+// A string, with the colon after it if it is a member's name; or the start or end of an object.
+const NAME_OR_BRACE = /("[^"\\]*(?:\\.[^"\\]*)*")(\s*:)?|[{}]/g
+
+// Finds a member that an object of valid JSON names twice. The server refuses such an object,
+// but JSON.parse keeps only the last of the two.
+function repeatedMember(json: string): { name: string; line: number } | null {
+  const objects: Set<string>[] = []
+  for (const { 0: token, 1: quoted, 2: colon, index } of json.matchAll(NAME_OR_BRACE)) {
+    if (token === '{') objects.push(new Set())
+    else if (token === '}') objects.pop()
+    else if (colon !== undefined) {
+      const name = JSON.parse(quoted!) as string
+      const names = objects.at(-1)!
+      if (names.has(name)) return { name, line: json.slice(0, index).split('\n').length }
+      names.add(name)
+    }
+  }
+  return null
+}
+
 /** Reads the text of the JSON view. The message says why the text is not a query. */
 export function parseQueryText(
   text: string,
@@ -212,6 +232,11 @@ export function parseQueryText(
     value = JSON.parse(text)
   } catch (error) {
     return { ok: false, message: `This is not valid JSON: ${(error as Error).message}` }
+  }
+  const repeated = repeatedMember(text)
+  if (repeated) {
+    const { name, line } = repeated
+    return { ok: false, message: `This cannot be used: "${name}" is given twice in one object (line ${line}).` }
   }
   const result = readQuery(value)
   return result.ok ? result : { ok: false, message: `This cannot be used: ${result.reason}.` }
@@ -249,7 +274,8 @@ function readCondition(input: unknown): { condition: ConditionDraft } | { reason
 
   switch (kind) {
     case 'number':
-      if (typeof value !== 'number') return wrongType
+      // JSON.parse gives Infinity for a number that is too large for the server too.
+      if (typeof value !== 'number' || !Number.isFinite(value)) return wrongType
       return { condition: { ...condition, text: String(value) } }
     case 'boolean':
       if (typeof value !== 'boolean') return wrongType

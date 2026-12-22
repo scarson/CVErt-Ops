@@ -109,6 +109,7 @@ describe('a query the builder cannot show', () => {
     ['an empty list', { field: 'severity', operator: 'in', value: [] }, 'empty'],
     ['empty text', { field: 'description_primary', operator: 'contains', value: '' }, 'empty'],
     ['text for a number', { field: 'cvss_v3_score', operator: 'gt', value: '7' }, 'number'],
+    ['a number too large for the server', { field: 'cvss_v3_score', operator: 'gt', value: Infinity }, 'number'],
     ['null for a number', { field: 'cvss_v3_score', operator: 'gt', value: null }, 'number'],
     ['text for a yes or no', { field: 'in_cisa_kev', operator: 'eq', value: 'true' }, 'true or false'],
     ['a date without a time', { field: 'date_published', operator: 'gt', value: '2024-01-01' }, 'date'],
@@ -216,9 +217,24 @@ describe('parseQueryText', () => {
     ['another logic', '{"logic":"xor","conditions":[]}', 'logic'],
     ['another member', '{"logic":"and","conditions":[],"watchlist_ids":[]}', 'watchlist_ids'],
     ['no conditions', '{"logic":"and"}', 'conditions'],
+    ['a member given twice', '{"logic":"and","logic":"or","conditions":[]}', '"logic" is given twice'],
+    ['a member of a condition given twice', '{"logic":"and","conditions":[{"field":"cve_id","field":"severity"}]}', '"field" is given twice'],
+    ['a member given twice, once escaped', String.raw`{"logic":"and","conditions":[{"value":1,"va\u006cue" : 2}]}`, '"value" is given twice'],
+    ['a member given twice after a list', '{"logic":"and","conditions":[{"value":[{"a":1},{"b":[]}],"value":1}]}', '"value" is given twice'],
+    ['a member given twice inside a value', '{"logic":"and","conditions":[{"value":[{"a":1,"a":1}]}]}', '"a" is given twice'],
+    ['a member given twice on another line', '{\n"logic":"and",\n"conditions":[],\n"logic":"and"}', 'line 4'],
   ])('gives a message for %s', (_name, text, part) => {
     const result = parseQueryText(text)
     expect(result.ok).toBe(false)
     expect(result.ok ? '' : result.message).toContain(part)
+  })
+
+  it.each([
+    ['in different conditions', '{"logic":"and","conditions":[{"value":1},{"value":1}]}'],
+    ['in an object and one inside it', '{"logic":"and","conditions":[{"value":{"value":1}}]}'],
+    ['in text that looks like a member', String.raw`{"logic":"and","conditions":[{"value":"\",\"value\":{","field":"\\"}]}`],
+    ['as a value', '{"logic":"and","conditions":[{"value":["a","a"],"a":"a"}]}'],
+  ])('takes a name that comes again %s', (_name, text) => {
+    expect(parseQueryText(text)).toEqual({ ok: true, query: JSON.parse(text) })
   })
 })

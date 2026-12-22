@@ -190,6 +190,8 @@ describe('SCIMSettingsView', () => {
     it('creates the configuration and shows its token once', async () => {
       await mountPage()
       mockPOST.mockResolvedValue(ok(makeSCIMConfig({ enabled: false, token: TOKEN })))
+      expect(text('scim-create')).toBe('Set up SCIM provisioning')
+      expect(wrapper.text()).toContain('Provisioning stays disabled until you enable it')
       await click('scim-create')
 
       expect(mockPOST).toHaveBeenCalledExactlyOnceWith(PATH, { params: { path: { org_id: 'org-1' } } })

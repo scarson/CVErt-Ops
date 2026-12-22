@@ -214,7 +214,7 @@ async function deleteConfig(): Promise<string | null> {
         This creates a token for your identity provider. Provisioning stays disabled until you enable it.
       </p>
       <Button type="button" data-testid="scim-create" :disabled="creating" @click="create">
-        {{ creating ? 'Setting up...' : 'Enable SCIM provisioning' }}
+        {{ creating ? 'Setting up...' : 'Set up SCIM provisioning' }}
       </Button>
       <p v-if="createError" class="text-sm text-destructive" role="alert" data-testid="scim-create-error">
         {{ createError }}

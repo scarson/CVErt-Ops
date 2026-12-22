@@ -1522,6 +1522,9 @@ func TestPatchSSO_StoredSecretStaysWithItsIssuer(t *testing.T) {
 		{"another port", `{"issuer_url":"https://idp.example.com:8443/a"}`, http.StatusUnprocessableEntity},
 		{"the same host in capitals", `{"issuer_url":"https://IDP.example.com/a"}`, http.StatusOK},
 		{"another path", `{"issuer_url":"https://idp.example.com/b"}`, http.StatusOK},
+		{"the default port written out", `{"issuer_url":"https://idp.example.com:443/b"}`, http.StatusOK},
+		{"the port of the other scheme", `{"issuer_url":"https://idp.example.com:80/b"}`, http.StatusUnprocessableEntity},
+		{"the default port left out", `{"issuer_url":"https://idp.example.com/b"}`, http.StatusOK},
 		{"another host with a secret", `{"issuer_url":"https://idp.example.net/a","client_secret":"second-secret"}`, http.StatusOK},
 	} {
 		t.Run(tc.label, func(t *testing.T) {

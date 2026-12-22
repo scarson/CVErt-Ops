@@ -153,12 +153,26 @@ func validateIssuerURL(rawURL string, private notify.PrivateDestinations) error 
 // other than the one it was saved for.
 var errIssuerNeedsSecret = errors.New("client_secret is required when the issuer moves to another host")
 
-// sameSchemeAndHost reports whether two URLs have the same scheme, host and port,
-// compared without letter case. A URL that does not parse matches none.
+// sameSchemeAndHost reports whether two URLs have the same scheme, host and port, compared
+// without letter case. A port left out is the scheme's default port, as in a browser's
+// URL.origin, which the SPA compares. A URL that does not parse matches none.
 func sameSchemeAndHost(a, b string) bool {
 	urlA, errA := url.Parse(a)
 	urlB, errB := url.Parse(b)
-	return errA == nil && errB == nil && strings.EqualFold(urlA.Scheme, urlB.Scheme) && strings.EqualFold(urlA.Host, urlB.Host)
+	return errA == nil && errB == nil && strings.EqualFold(urlA.Scheme, urlB.Scheme) &&
+		strings.EqualFold(urlA.Hostname(), urlB.Hostname()) && portOf(urlA) == portOf(urlB)
+}
+
+// portOf returns the port an http or https URL names, or its scheme's default port.
+func portOf(u *url.URL) string {
+	switch {
+	case u.Port() != "":
+		return u.Port()
+	case strings.EqualFold(u.Scheme, "http"):
+		return "80"
+	default:
+		return "443"
+	}
 }
 
 // ── Handlers ────────────────────────────────────────────────────────────────

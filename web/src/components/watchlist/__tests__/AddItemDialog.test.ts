@@ -316,6 +316,26 @@ describe('AddItemDialog', () => {
     )
   })
 
+  it('accepts a CPE typed in upper case', async () => {
+    mockAddSuccess(makeCpeItem())
+
+    await mountDialog()
+    await flushPromises()
+    await clickTestId('item-type-cpe')
+    await flushPromises()
+    await setInputValue('cpe-input', 'CPE:2.3:A:Vendor:Product')
+    await flushPromises()
+    await clickTestId('add-item-btn')
+    await flushPromises()
+
+    expect(mockPOST).toHaveBeenCalledWith(
+      '/orgs/{org_id}/watchlists/{id}/items',
+      expect.objectContaining({
+        body: { item_type: 'cpe', cpe_normalized: 'CPE:2.3:A:Vendor:Product' },
+      }),
+    )
+  })
+
   it('shows error on 409 duplicate', async () => {
     mockAddConflict()
 

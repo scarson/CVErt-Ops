@@ -484,6 +484,139 @@ func TestDeleteWatchlist_ItemCountDropsToZero(t *testing.T) {
 	}
 }
 
+// itemStates returns, per item ID, whether the item is soft-deleted, for every item row of a
+// watchlist, read past the store so that the items of a deleted list are visible.
+func itemStates(t *testing.T, s *testutil.TestDB, ctx context.Context, watchlistID uuid.UUID) map[uuid.UUID]bool {
+	t.Helper()
+	rows, err := s.DB().QueryContext(ctx,
+		`SELECT id, deleted_at IS NOT NULL FROM watchlist_items WHERE watchlist_id = $1`, watchlistID)
+	if err != nil {
+		t.Fatalf("read items: %v", err)
+	}
+	defer rows.Close() //nolint:errcheck // read-only rows
+	states := make(map[uuid.UUID]bool)
+	for rows.Next() {
+		var id uuid.UUID
+		var deleted bool
+		if err := rows.Scan(&id, &deleted); err != nil {
+			t.Fatalf("scan item: %v", err)
+		}
+		states[id] = deleted
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read items: %v", err)
+	}
+	return states
+}
+
+// TestDeleteWatchlist_DeletesItems: deleting a list deletes its items of every type, and no
+// item of another list, in the same org or in another.
+func TestDeleteWatchlist_DeletesItems(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "WLDeleteItems")
+	otherOrg := s.MustCreateOrg(t, ctx, "WLDeleteItemsOther")
+
+	addItems := func(orgID, watchlistID uuid.UUID) {
+		t.Helper()
+		for _, p := range []store.CreateWatchlistItemParams{
+			{ItemType: "package", Ecosystem: new("npm"), PackageName: new("lodash")},
+			{ItemType: "cpe", CpeNormalized: new("cpe:2.3:a:v:p:")},
+			cveItem("CVE-2024-0001"),
+		} {
+			mustAddWatchlistItem(t, s, ctx, orgID, watchlistID, p)
+		}
+	}
+	deleted := mustCreateWatchlist(t, s, ctx, org.ID, "Deleted")
+	sibling := mustCreateWatchlist(t, s, ctx, org.ID, "Sibling")
+	foreign := mustCreateWatchlist(t, s, ctx, otherOrg.ID, "Foreign")
+	addItems(org.ID, deleted.ID)
+	addItems(org.ID, sibling.ID)
+	addItems(otherOrg.ID, foreign.ID)
+
+	// Another org's delete of the list changes nothing.
+	if err := s.AppStore.DeleteWatchlist(ctx, otherOrg.ID, deleted.ID); err != nil {
+		t.Fatalf("DeleteWatchlist from another org: %v", err)
+	}
+	for id, isDeleted := range itemStates(t, s, ctx, deleted.ID) {
+		if isDeleted {
+			t.Errorf("item %s was deleted by another org's delete", id)
+		}
+	}
+
+	if err := s.AppStore.DeleteWatchlist(ctx, org.ID, deleted.ID); err != nil {
+		t.Fatalf("DeleteWatchlist: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		id   uuid.UUID
+		want bool
+	}{
+		{"deleted list", deleted.ID, true},
+		{"sibling list", sibling.ID, false},
+		{"other org's list", foreign.ID, false},
+	} {
+		states := itemStates(t, s, ctx, tc.id)
+		if len(states) != 3 {
+			t.Errorf("%s has %d item rows, want 3", tc.name, len(states))
+		}
+		for id, isDeleted := range states {
+			if isDeleted != tc.want {
+				t.Errorf("%s: item %s deleted = %v, want %v", tc.name, id, isDeleted, tc.want)
+			}
+		}
+	}
+}
+
+// TestDeleteWatchlist_WaitsForItemWriter: an item writer holds the watchlist row lock until it
+// commits. A delete that took its items before waiting for that lock would miss the item the
+// writer adds. The test holds the lock as a writer does, checks that the delete waits on the
+// list row, adds an item in the locking transaction, and checks that the item is deleted too.
+func TestDeleteWatchlist_WaitsForItemWriter(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), lockWaitTestTimeout)
+	defer cancel()
+	org := s.MustCreateOrg(t, ctx, "WLDeleteWaits")
+	w := mustCreateWatchlist(t, s, ctx, org.ID, "CVEs")
+	existing := mustAddWatchlistItem(t, s, ctx, org.ID, w.ID, cveItem("CVE-2024-0001"))
+	writer := holdWatchlistLock(t, s, ctx, w.ID)
+
+	var deleteErr error
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		deleteErr = s.AppStore.DeleteWatchlist(ctx, org.ID, w.ID)
+	}()
+	s.WaitForLockWait(t, ctx, "-- name: SoftDeleteWatchlist :exec", finished)
+
+	var added uuid.UUID
+	if err := writer.QueryRowContext(ctx, `
+		INSERT INTO watchlist_items (watchlist_id, org_id, item_type, cve_id)
+		VALUES ($1, $2, 'cve', 'CVE-2024-0002') RETURNING id`, w.ID, org.ID).Scan(&added); err != nil {
+		t.Fatalf("add an item in the locking transaction: %v", err)
+	}
+	if err := writer.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	select {
+	case <-finished:
+	case <-ctx.Done():
+		t.Fatal("delete did not return after the watchlist lock was released")
+	}
+	if deleteErr != nil {
+		t.Fatalf("DeleteWatchlist: %v", deleteErr)
+	}
+	states := itemStates(t, s, ctx, w.ID)
+	for _, id := range []uuid.UUID{existing.ID, added} {
+		if isDeleted, found := states[id]; !found || !isDeleted {
+			t.Errorf("item %s: found = %v, deleted = %v, want a deleted item", id, found, isDeleted)
+		}
+	}
+}
+
 func TestListWatchlistItems_Pagination(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)

@@ -608,7 +608,8 @@ func (srv *Server) testChannelHandler(w http.ResponseWriter, r *http.Request) {
 func (srv *Server) testWebhookChannel(ctx context.Context, orgID, channelID uuid.UUID) error {
 	delivery, err := srv.store.GetNotificationChannelWithSecrets(ctx, orgID, channelID)
 	if err != nil {
-		return fmt.Errorf("load channel: %w", err)
+		slog.ErrorContext(ctx, "load channel for test", "channel_id", channelID, "error", err)
+		return notify.ErrCauseWithheld
 	}
 	if delivery == nil {
 		return errors.New("channel not found")
@@ -616,7 +617,8 @@ func (srv *Server) testWebhookChannel(ctx context.Context, orgID, channelID uuid
 
 	client, err := notify.BuildSafeClient(srv.privateDests)
 	if err != nil {
-		return fmt.Errorf("build webhook client: %w", err)
+		slog.ErrorContext(ctx, "build webhook client for channel test", "channel_id", channelID, "error", err)
+		return notify.ErrCauseWithheld
 	}
 
 	// The error names the offending key, JSON pointer or header name but no
@@ -673,7 +675,13 @@ func (srv *Server) testEmailChannel(ctx context.Context, config json.RawMessage)
 	htmlBody := "<p>This is a test notification from CVErt Ops. If you received this, your email channel is configured correctly.</p>"
 	textBody := "This is a test notification from CVErt Ops. If you received this, your email channel is configured correctly."
 
-	return notify.EmailSend(ctx, smtpCfg, recipients, subject, htmlBody, textBody)
+	// The full error names the operator's mail server and quotes its answers, so the
+	// caller gets only what org members may read, as for a webhook.
+	if err := notify.EmailSend(ctx, smtpCfg, recipients, subject, htmlBody, textBody); err != nil {
+		slog.WarnContext(ctx, "channel test email failed", "error", err)
+		return notify.ErrorForOrg(err)
+	}
+	return nil
 }
 
 // channelResponseConfig returns the config every API caller reads: secrets are

@@ -5,6 +5,8 @@ package msrc_test
 import (
 	"context"
 	"encoding/json"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -88,6 +90,30 @@ func TestFetch_GoldenFiles(t *testing.T) {
 	for _, p := range allPatches {
 		if p.CVSSv3Score != nil && *p.CVSSv3Score == 0.0 {
 			t.Logf("falsy-value check: %s has CVSSv3Score=0.0 (correctly preserved)", p.CVEID)
+		}
+	}
+
+	// Assertion 7: products are named, with the version they are affected below, and
+	// no name is given as a CPE.
+	wantProducts := map[string]int{"CVE-2025-14174": 1, "CVE-2026-21510": 31, "CVE-2026-32194": 0}
+	products := make(map[string][]feed.CNAAffected)
+	for _, p := range allPatches {
+		products[p.CVEID] = p.CNAAffected
+		if len(p.CNAAffected) != wantProducts[p.CVEID] {
+			t.Errorf("%s: %d affected products, want %d", p.CVEID, len(p.CNAAffected), wantProducts[p.CVEID])
+		}
+		if len(p.AffectedCPEs) != 0 {
+			t.Errorf("%s: AffectedCPEs = %+v, want none", p.CVEID, p.AffectedCPEs)
+		}
+	}
+	for cveID, want := range map[string]feed.CNAAffected{
+		"CVE-2025-14174": {Vendor: "Microsoft", Product: "Microsoft Edge (Chromium-based)",
+			Versions: []feed.CNAVersion{{LessThan: "143.0.3650.80", Status: "affected"}}},
+		"CVE-2026-21510": {Vendor: "Microsoft", Product: "Windows Server 2022",
+			Versions: []feed.CNAVersion{{LessThan: "10.0.20348.4773", Status: "affected"}}},
+	} {
+		if !slices.ContainsFunc(products[cveID], func(got feed.CNAAffected) bool { return reflect.DeepEqual(got, want) }) {
+			t.Errorf("%s: affected products = %+v, want one of them %+v", cveID, products[cveID], want)
 		}
 	}
 

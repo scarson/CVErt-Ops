@@ -23,6 +23,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/crypto"
 	"github.com/scarson/cvert-ops/internal/secure"
+	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -2585,7 +2586,7 @@ func TestTOTPConfirm_CodeCannotBeReplayedAtLogin(t *testing.T) {
 	}
 }
 
-// TestTOTP_ReplayAcrossStepBoundaries drives verifyTOTP with fixed times, so the
+// TestTOTP_ReplayAcrossStepBoundaries verifies codes at fixed times, so the
 // step boundaries it exercises do not depend on when the test happens to run.
 func TestTOTP_ReplayAcrossStepBoundaries(t *testing.T) {
 	t.Parallel()
@@ -2649,12 +2650,16 @@ func TestTOTP_ReplayAcrossStepBoundaries(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: generate TOTP: %v", a.name, err)
 				}
-				got, err := srv.verifyTOTP(ctx, userID, code, time.Unix((baseStep+a.clockStep)*30+10, 0))
-				if err != nil {
-					t.Fatalf("%s: verifyTOTP: %v", a.name, err)
+				step, err := srv.matchTOTP(ctx, userID, code, time.Unix((baseStep+a.clockStep)*30+10, 0))
+				if err != nil || step == nil {
+					t.Fatalf("%s: matchTOTP = %v, %v, want the code's step", a.name, step, err)
 				}
-				if got != a.want {
-					t.Errorf("%s: verifyTOTP = %v, want %v", a.name, got, a.want)
+				got, err := srv.store.AcceptMFACode(ctx, userID, step, nil)
+				if err != nil {
+					t.Fatalf("%s: AcceptMFACode: %v", a.name, err)
+				}
+				if got.Accepted != a.want {
+					t.Errorf("%s: accepted = %v, want %v", a.name, got.Accepted, a.want)
 				}
 			}
 		})
@@ -2733,8 +2738,8 @@ func TestTOTP_ConcurrentReplay(t *testing.T) {
 	}
 }
 
-// TestTOTP_VerifyAndUpdateTOTPStep_Store tests the atomic store method directly.
-func TestTOTP_VerifyAndUpdateTOTPStep_Store(t *testing.T) {
+// TestTOTP_AcceptedStepIsUsedUp tests the atomic store method directly.
+func TestTOTP_AcceptedStepIsUsedUp(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -2745,39 +2750,39 @@ func TestTOTP_VerifyAndUpdateTOTPStep_Store(t *testing.T) {
 	enrollTOTP(t, ctx, srv, userID)
 
 	// First call with step 100 — should succeed.
-	ok, err := srv.store.VerifyAndUpdateTOTPStep(ctx, userID, 100)
+	res, err := srv.store.AcceptMFACode(ctx, userID, store.TOTPStep(100), nil)
 	if err != nil {
-		t.Fatalf("first VerifyAndUpdateTOTPStep: %v", err)
+		t.Fatalf("first AcceptMFACode: %v", err)
 	}
-	if !ok {
-		t.Fatal("expected first VerifyAndUpdateTOTPStep to return true")
+	if !res.Accepted {
+		t.Fatal("expected first AcceptMFACode to accept the step")
 	}
 
 	// Same step — should fail (replay).
-	ok, err = srv.store.VerifyAndUpdateTOTPStep(ctx, userID, 100)
+	res, err = srv.store.AcceptMFACode(ctx, userID, store.TOTPStep(100), nil)
 	if err != nil {
-		t.Fatalf("replay VerifyAndUpdateTOTPStep: %v", err)
+		t.Fatalf("replay AcceptMFACode: %v", err)
 	}
-	if ok {
-		t.Fatal("expected replay VerifyAndUpdateTOTPStep to return false")
+	if res.Accepted {
+		t.Fatal("expected replay AcceptMFACode to refuse the step")
 	}
 
 	// Lower step — should also fail.
-	ok, err = srv.store.VerifyAndUpdateTOTPStep(ctx, userID, 99)
+	res, err = srv.store.AcceptMFACode(ctx, userID, store.TOTPStep(99), nil)
 	if err != nil {
-		t.Fatalf("lower step VerifyAndUpdateTOTPStep: %v", err)
+		t.Fatalf("lower step AcceptMFACode: %v", err)
 	}
-	if ok {
-		t.Fatal("expected lower step VerifyAndUpdateTOTPStep to return false")
+	if res.Accepted {
+		t.Fatal("expected lower step AcceptMFACode to refuse the step")
 	}
 
 	// Higher step — should succeed.
-	ok, err = srv.store.VerifyAndUpdateTOTPStep(ctx, userID, 101)
+	res, err = srv.store.AcceptMFACode(ctx, userID, store.TOTPStep(101), nil)
 	if err != nil {
-		t.Fatalf("higher step VerifyAndUpdateTOTPStep: %v", err)
+		t.Fatalf("higher step AcceptMFACode: %v", err)
 	}
-	if !ok {
-		t.Fatal("expected higher step VerifyAndUpdateTOTPStep to return true")
+	if !res.Accepted {
+		t.Fatal("expected higher step AcceptMFACode to accept the step")
 	}
 }
 
@@ -4016,11 +4021,11 @@ func TestMFAManagement_RefusesAccessTokenOfDisabledOrStaleAccount(t *testing.T) 
 			}
 			// Regeneration replaces every code, so an original code that still
 			// verifies shows the codes were not regenerated.
-			ok, _, err := srv.store.VerifyRecoveryCode(ctx, user.ID, codes[0])
+			res, err := srv.store.AcceptMFACode(ctx, user.ID, store.RecoveryCode(codes[0]), nil)
 			if err != nil {
-				t.Fatalf("VerifyRecoveryCode: %v", err)
+				t.Fatalf("AcceptMFACode: %v", err)
 			}
-			if !ok {
+			if !res.Accepted {
 				t.Error("the original recovery codes were replaced")
 			}
 		})

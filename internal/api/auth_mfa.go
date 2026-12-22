@@ -262,49 +262,64 @@ func (srv *Server) mfaVerifyHandler(ctx context.Context, input *mfaVerifyInput) 
 		return nil, accountLockedError(retryAfter)
 	}
 
-	// Verify the code based on method.
-	var verified bool
+	var code store.MFACode
 	switch input.Body.Method {
 	case "totp":
-		verified, err = srv.verifyTOTP(ctx, claims.UserID, input.Body.Code, time.Now())
+		code, err = srv.matchTOTP(ctx, claims.UserID, input.Body.Code, time.Now())
 	case "email_otp":
-		verified, err = srv.verifyEmailOTP(ctx, claims.UserID, input.Body.Code)
-	case "recovery":
-		var remaining int
-		verified, remaining, err = srv.store.VerifyRecoveryCode(ctx, claims.UserID, input.Body.Code)
-		if verified {
-			slog.InfoContext(ctx, "mfa-verify: recovery code used", "user_id", claims.UserID, "remaining", remaining)
-			if srv.eventWriter != nil {
-				srv.eventWriter.Write(ctx, secure.Event{
-					Type:     secure.EventMFARecoveryCodeUsed,
-					Severity: secure.SeverityWarning,
-					ActorIP:  clientIP(ctx),
-					UserID:   &claims.UserID,
-					Details:  map[string]any{"codes_remaining": remaining},
-				})
-			}
-			if remaining <= 2 {
-				slog.WarnContext(ctx, "mfa-verify: recovery codes running low", "user_id", claims.UserID, "remaining", remaining)
-			}
-		} else if err == nil {
-			if srv.eventWriter != nil {
-				srv.eventWriter.Write(ctx, secure.Event{
-					Type:     secure.EventMFARecoveryCodeFailed,
-					Severity: secure.SeverityWarning,
-					ActorIP:  clientIP(ctx),
-					UserID:   &claims.UserID,
-				})
-			}
+		code = store.EmailCode{
+			Hash:        sha256Hex(input.Body.Code),
+			MaxAttempts: int32(srv.cfg.MFAChallengeMaxAttempts), //nolint:gosec // G115: config value, bounded by env default (3)
 		}
+	case "recovery":
+		code = store.RecoveryCode(input.Body.Code)
 	default:
 		return nil, huma.Error400BadRequest("unsupported MFA method")
 	}
-
 	if err != nil {
-		slog.ErrorContext(ctx, "mfa-verify: verification error", "method", input.Body.Method, "error", err)
+		slog.ErrorContext(ctx, "mfa-verify: check code", "method", input.Body.Method, "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
-	if !verified {
+
+	// What the sign-in gets for a good code is signed first, so that nothing after the
+	// code is consumed can fail and lose it.
+	var (
+		cookies []string
+		session *store.SignInSession
+	)
+	remaining := removePendingItem(claims.Pending, "mfa_challenge")
+	if len(remaining) > 0 {
+		// More steps needed: a pending token with the remaining ones. Its methods are
+		// no longer relevant once the MFA challenge is done.
+		next := *claims
+		next.Pending, next.Methods = remaining, nil
+		cookies, err = srv.reissuePendingTokenCookies(&next)
+	} else {
+		session, cookies, err = srv.signSession(user)
+	}
+	if err != nil {
+		slog.ErrorContext(ctx, "mfa-verify: sign tokens", "error", err)
+		return nil, huma.Error500InternalServerError("internal error")
+	}
+	if session != nil {
+		session.PriorSessionID = srv.sessionNamedByAccessToken(input.AccessToken)
+	}
+
+	var result store.MFACodeResult
+	if code != nil {
+		result, err = srv.store.AcceptMFACode(ctx, claims.UserID, code, session)
+		if err != nil {
+			slog.ErrorContext(ctx, "mfa-verify: accept code", "method", input.Body.Method, "error", err)
+			return nil, huma.Error500InternalServerError("internal error")
+		}
+	}
+	if input.Body.Method == "recovery" {
+		srv.reportRecoveryCodeUse(ctx, claims.UserID, result)
+	}
+	if result.EmailCodeExhausted {
+		srv.reportEmailCodeExhausted(ctx, claims.UserID)
+	}
+	if !result.Accepted {
 		srv.lockout.RecordFailure(ctx, user.Email)
 		if srv.eventWriter != nil {
 			srv.eventWriter.Write(ctx, secure.Event{
@@ -333,36 +348,13 @@ func (srv *Server) mfaVerifyHandler(ctx context.Context, input *mfaVerifyInput) 
 		})
 	}
 
-	// Progress the pending token.
-	remaining := removePendingItem(claims.Pending, "mfa_challenge")
-
-	out := &mfaVerifyOutput{}
+	out := &mfaVerifyOutput{SetCookie: cookies}
 	out.Body.UserID = claims.UserID
-
+	out.Body.Pending = remaining
 	if len(remaining) > 0 {
-		// More steps needed — reissue pending token with remaining items.
-		secret := srv.jwtSecret()
-		// Methods are no longer relevant after MFA challenge is cleared.
-		pendingToken, ptErr := auth.IssuePendingToken(
-			secret, claims.UserID, claims.TokenVersion,
-			remaining, nil, claims.Reasons, srv.cfg.MFAPendingTokenTTL,
-		)
-		if ptErr != nil {
-			slog.ErrorContext(ctx, "mfa-verify: reissue pending token", "error", ptErr)
-			return nil, huma.Error500InternalServerError("internal error")
-		}
-		out.Body.Pending = remaining
-		out.SetCookie = pendingTokenCookies(pendingToken, srv.cfg.CookieSecure, srv.cfg.MFAPendingTokenTTL)
 		return out, nil
 	}
-
-	// All steps complete — issue full auth tokens.
 	out.Body.Pending = []string{}
-	cookies, err := srv.issueFullAuthTokens(ctx, user, input.AccessToken)
-	if err != nil {
-		return nil, err
-	}
-	out.SetCookie = cookies
 
 	// Handle remember-device if requested.
 	if input.Body.RememberDevice != nil && *input.Body.RememberDevice {
@@ -501,22 +493,36 @@ func (srv *Server) issueFullAuthTokens(ctx context.Context, user *generated.User
 		slog.ErrorContext(ctx, "sign-in: end earlier session", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
+	session, cookies, err := srv.signSession(user)
+	if err != nil {
+		slog.ErrorContext(ctx, "sign-in: sign session tokens", "error", err)
+		return nil, huma.Error500InternalServerError("internal error")
+	}
+	if err := srv.store.CreateBrowserSession(ctx, session.NewBrowserSession); err != nil {
+		slog.ErrorContext(ctx, "sign-in: create browser session", "error", err)
+		return nil, huma.Error500InternalServerError("internal error")
+	}
+	return cookies, nil
+}
+
+// signSession signs the access and refresh tokens of a session for user that is not stored
+// yet. It returns the session to store and the cookies of a sign-in that starts it: both
+// tokens, and expirations for the sign-in cookies a completed sign-in no longer needs.
+func (srv *Server) signSession(user *generated.User) (*store.SignInSession, []string, error) {
 	secret := srv.jwtSecret()
 	sessionID := uuid.New()
 	jti := uuid.New()
 	accessToken, err := auth.IssueAccessToken(secret, user.ID, int(user.TokenVersion), sessionID, accessTokenTTL)
 	if err != nil {
-		slog.ErrorContext(ctx, "sign-in: issue access token", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
+		return nil, nil, fmt.Errorf("issue access token: %w", err)
 	}
 	// One clock reading for the refresh JWT and its row, so both expire together.
 	now := time.Now()
 	refreshToken, err := auth.IssueRefreshTokenUntil(secret, user.ID, int(user.TokenVersion), jti, now.Add(refreshTokenTTL))
 	if err != nil {
-		slog.ErrorContext(ctx, "sign-in: issue refresh token", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
+		return nil, nil, fmt.Errorf("issue refresh token: %w", err)
 	}
-	if err := srv.store.CreateBrowserSession(ctx, store.NewBrowserSession{
+	session := &store.SignInSession{NewBrowserSession: store.NewBrowserSession{
 		SessionID:        sessionID,
 		UserID:           user.ID,
 		TokenVersion:     int(user.TokenVersion),
@@ -524,77 +530,82 @@ func (srv *Server) issueFullAuthTokens(ctx context.Context, user *generated.User
 		IdleTTL:          sessionIdleTTL,
 		RefreshJTI:       jti,
 		RefreshExpiresAt: now.Add(refreshTokenTTL),
-	}); err != nil {
-		slog.ErrorContext(ctx, "sign-in: create browser session", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
-	}
-	return append(
+	}}
+	return session, append(
 		authCookies(accessToken, refreshToken, srv.cfg.CookieSecure),
 		clearSignInCookies(srv.cfg.CookieSecure)...,
 	), nil
 }
 
-// verifyTOTP validates a TOTP code against the user's enrolled credential.
-func (srv *Server) verifyTOTP(ctx context.Context, userID uuid.UUID, code string, now time.Time) (bool, error) {
+// matchTOTP returns the time step of the user's enrolled TOTP credential that code belongs
+// to at now, for AcceptMFACode, or nil when the code matches none or the user has no
+// credential. AcceptMFACode refuses a step already used. It compares the code's own step
+// because that stays fixed for as long as the code is valid, while a step derived from
+// the clock advances past the value recorded earlier.
+func (srv *Server) matchTOTP(ctx context.Context, userID uuid.UUID, code string, now time.Time) (store.MFACode, error) {
 	cred, err := srv.store.GetMFACredentialByUserAndMethod(ctx, userID, "totp")
 	if err != nil {
-		return false, fmt.Errorf("get TOTP credential: %w", err)
+		return nil, fmt.Errorf("get TOTP credential: %w", err)
 	}
 	if cred == nil {
-		return false, nil
+		return nil, nil
 	}
 
 	// Decrypt the TOTP secret.
 	encKey, err := srv.ssoEncryptionKey()
 	if err != nil {
-		return false, fmt.Errorf("encryption key: %w", err)
+		return nil, fmt.Errorf("encryption key: %w", err)
 	}
 	prevKey := srv.ssoEncryptionKeyPrevious()
 	secretBytes, err := crypto.DecryptWithFallback(encKey, prevKey, cred.SecretEnc, userID[:])
 	if err != nil {
-		return false, fmt.Errorf("decrypt TOTP secret: %w", err)
+		return nil, fmt.Errorf("decrypt TOTP secret: %w", err)
 	}
 
 	// Validate the TOTP code and identify the step it belongs to.
 	step, valid, err := matchingTOTPStep(code, string(secretBytes), now)
 	if err != nil {
-		return false, fmt.Errorf("validate TOTP: %w", err)
+		return nil, fmt.Errorf("validate TOTP: %w", err)
 	}
 	if !valid {
-		return false, nil
+		return nil, nil
 	}
-
-	// Atomic replay prevention with FOR UPDATE lock. The check uses the code's
-	// own step because that stays fixed for as long as the code is valid, while
-	// a step derived from the clock advances past the value recorded earlier.
-	fresh, stepErr := srv.store.VerifyAndUpdateTOTPStep(ctx, userID, step)
-	if stepErr != nil {
-		return false, fmt.Errorf("totp step check: %w", stepErr)
-	}
-	if !fresh {
-		return false, nil // replay
-	}
-
-	return true, nil
+	return store.TOTPStep(step), nil
 }
 
-// verifyEmailOTP validates an email OTP code against the active challenge.
-func (srv *Server) verifyEmailOTP(ctx context.Context, userID uuid.UUID, code string) (bool, error) {
-	codeHash := sha256Hex(code)
-	maxAttempts := int32(srv.cfg.MFAChallengeMaxAttempts) //nolint:gosec // G115: config value, bounded by env default (3)
-	matched, exhausted, err := srv.store.VerifyEmailOTPChallenge(ctx, userID, codeHash, maxAttempts)
-	if err != nil {
-		return false, err
+// reportRecoveryCodeUse records the event of a recovery code accepted or refused at sign-in.
+func (srv *Server) reportRecoveryCodeUse(ctx context.Context, userID uuid.UUID, result store.MFACodeResult) {
+	event := secure.Event{
+		Type:     secure.EventMFARecoveryCodeFailed,
+		Severity: secure.SeverityWarning,
+		ActorIP:  clientIP(ctx),
+		UserID:   &userID,
 	}
-	if exhausted && srv.eventWriter != nil {
-		srv.eventWriter.Write(ctx, secure.Event{
-			Type:     secure.EventMFAChallengeExhausted,
-			Severity: secure.SeverityWarning,
-			ActorIP:  clientIP(ctx),
-			UserID:   &userID,
-		})
+	if result.Accepted {
+		event.Type = secure.EventMFARecoveryCodeUsed
+		event.Details = map[string]any{"codes_remaining": result.RecoveryCodesLeft}
+		slog.InfoContext(ctx, "mfa-verify: recovery code used", "user_id", userID, "remaining", result.RecoveryCodesLeft)
+		if result.RecoveryCodesLeft <= 2 {
+			slog.WarnContext(ctx, "mfa-verify: recovery codes running low", "user_id", userID, "remaining", result.RecoveryCodesLeft)
+		}
 	}
-	return matched, nil
+	if srv.eventWriter != nil {
+		srv.eventWriter.Write(ctx, event)
+	}
+}
+
+// reportEmailCodeExhausted records the event of an emailed code deleted after too many
+// wrong guesses.
+func (srv *Server) reportEmailCodeExhausted(ctx context.Context, userID uuid.UUID) {
+	if srv.eventWriter == nil {
+		return
+	}
+	srv.eventWriter.Write(ctx, secure.Event{
+		Type:     secure.EventMFAChallengeExhausted,
+		Severity: secure.SeverityWarning,
+		ActorIP:  clientIP(ctx),
+		UserID:   &userID,
+	})
 }
 
 // generateEmailOTPCode generates a cryptographically random 6-digit code.
@@ -1020,13 +1031,8 @@ func (srv *Server) mfaEmailOTPConfirmHandler(ctx context.Context, input *mfaEmai
 		slog.ErrorContext(ctx, "email-otp-confirm: verify", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
-	if exhausted && srv.eventWriter != nil {
-		srv.eventWriter.Write(ctx, secure.Event{
-			Type:     secure.EventMFAChallengeExhausted,
-			Severity: secure.SeverityWarning,
-			ActorIP:  clientIP(ctx),
-			UserID:   &userID,
-		})
+	if exhausted {
+		srv.reportEmailCodeExhausted(ctx, userID)
 	}
 	if !matched {
 		if srv.eventWriter != nil {

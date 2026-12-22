@@ -21,6 +21,7 @@
 - The ownership check is a statement after the lock, not part of it: under READ COMMITTED only a later statement sees the rows a waited-for transaction committed.
 - An account and its membership are created in one transaction. An account left without its membership would be refused as "not a member" on every retry.
 - A used invitation is not an error for a user who is already a member, so two concurrent accepts by one user both succeed.
+- `AcceptOrgInvitation` reports whether it created the membership, and only then does the handler write the audit entry: two concurrent accepts leave one entry, and a member's role is not recorded as granted again.
 
 ## Gotchas discovered
 
@@ -30,6 +31,7 @@
 ## Quality checks
 
 - `go test ./internal/api ./internal/store -count=1`: pass.
-- With the account lock weakened to `FOR NO KEY UPDATE`, the ownership check moved under the org's RLS context, or the invitation lock removed, the store tests fail.
+- Every store test of the SCIM user methods and of `AcceptOrgInvitation` fails when the rule it covers is taken out of the code (account, membership and invitation locks, RLS bypass, exemption, membership check, transaction boundary, letter case, expiry, used invitation).
+- A 40-second mix of SCIM user, group, mapping, membership and invitation changes on the same few accounts from ten goroutines gave no deadlock.
 - `golangci-lint run ./internal/api/... ./internal/store/...`: 0 issues.
 - `security-review` skill: no failures.

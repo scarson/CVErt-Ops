@@ -144,9 +144,13 @@ func feedStatus(feeds map[string]FeedStatus, name string) FeedStatus {
 	return FeedStatus{Name: name}
 }
 
-// isRetracted reports a cves.status that excludes the CVE from verdicts (design
-// section 8), compared in lower case because feeds send mixed case.
-func isRetracted(status string) bool {
+// IsRetracted reports a cves.status that says the CVE is no longer in force:
+// rejected or withdrawn, compared in lower case because feeds send mixed case. An
+// empty status, as for a CVE with no status, is not retracted. It excludes the CVE
+// from verdicts (design section 8), and the merge's tombstone and material hash
+// read it. The SQL of the alert evaluator, the EPSS writes and the digest state
+// the same rule, with a NULL status read as empty.
+func IsRetracted(status string) bool {
 	switch strings.ToLower(status) {
 	case "rejected", "withdrawn":
 		return true
@@ -176,7 +180,7 @@ func (r *itemRows) advisory(cveID, status string) *advisoryRows {
 		a = &advisoryRows{}
 		r.advisories[cveID] = a
 	}
-	a.retracted = a.retracted || isRetracted(status)
+	a.retracted = a.retracted || IsRetracted(status)
 	return a
 }
 

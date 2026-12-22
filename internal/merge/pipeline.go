@@ -771,7 +771,9 @@ func moveFixFirstSeen(ctx context.Context, tx *sql.Tx, oldID, newID string) erro
 }
 
 // migrateCVEPKRename handles the simple case: newID doesn't exist yet, so all
-// rows are renamed from oldID to newID.
+// rows are renamed from oldID to newID. An EPSS score belongs to its CVE ID, so the
+// record drops oldID's, and a score staged for either ID stays under that ID: Ingest
+// step 9 applies newID's.
 func migrateCVEPKRename(ctx context.Context, tx *sql.Tx, oldID, newID string) error {
 	// Delete search index first — FK to cves without ON UPDATE CASCADE.
 	if _, err := tx.ExecContext(ctx,
@@ -791,8 +793,7 @@ func migrateCVEPKRename(ctx context.Context, tx *sql.Tx, oldID, newID string) er
 		{"update CNA affected", "UPDATE cve_cna_affected SET cve_id = $2 WHERE cve_id = $1"},
 		{"update vendor enrichment", "UPDATE cve_vendor_enrichment SET cve_id = $2 WHERE cve_id = $1"},
 		{"update raw payloads", "UPDATE cve_raw_payloads SET cve_id = $2 WHERE cve_id = $1"},
-		{"update EPSS staging", "UPDATE epss_staging SET cve_id = $2 WHERE cve_id = $1"},
-		{"update cves PK", "UPDATE cves SET cve_id = $2 WHERE cve_id = $1"},
+		{"update cves PK", "UPDATE cves SET cve_id = $2, epss_score = NULL, date_epss_updated = NULL WHERE cve_id = $1"},
 	}
 	for _, step := range updates {
 		if _, err := tx.ExecContext(ctx, step.q, oldID, newID); err != nil {

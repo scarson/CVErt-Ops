@@ -222,6 +222,7 @@ If several CVE IDs appear in the `aliases` array (rare but possible), the lowest
 
 **Late-binding alias migration (required, in the merge pipeline):** The alias resolution rule (use CVE ID as `cve_id` PK when present in `aliases`) handles the case where an alias is known at ingest time. However, GHSA/OSV frequently publish advisories (`GHSA-1234`) days or weeks before MITRE mints the official CVE ID. On Day 1, the advisory is stored under `GHSA-1234`. On Day 10, the advisory is updated to include `CVE-2026-9999` in its `aliases`. The merge pipeline (`bindAdvisoryToCVE` in `internal/merge/pipeline.go`) looks up the advisory by `(source_name, source_id)` and, when it is stored under its native ID, moves it to the CVE ID before the normal merge:
 - If the advisory is the native-ID record's only source, the record is renamed to the CVE ID, or merged into the CVE's existing record, with every child table and org-scoped reference (alert events, watchlist items) moved with it.
+- An EPSS score belongs to one CVE ID, so a renamed record drops the score it had and takes the one staged for its own ID, if any.
 - If other sources remain on the native-ID record, only this advisory's source row moves.
 
 Without this migration, the database ends up with two separate rows (`GHSA-1234` and `CVE-2026-9999`) that the merge pipeline never reconciles, fragmenting alert history and tracking. A moved CVE is re-checked by the alert evaluators (§10.3).

@@ -352,3 +352,50 @@ func TestIngest_RenamesWithLateOrgDoNotDeadlock(t *testing.T) {
 		}
 	}
 }
+
+// TestIngest_Rename_EPSSBelongsToTheID: EPSS scores CVE IDs, so a renamed record does not
+// keep the score of its former ID. It takes the score staged for its own ID, or none.
+func TestIngest_Rename_EPSSBelongsToTheID(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	stage := func(cveID string, score float64) {
+		t.Helper()
+		if _, err := s.DB().ExecContext(ctx, "INSERT INTO epss_staging (cve_id, epss_score, as_of_date) VALUES ($1, $2, CURRENT_DATE)", cveID, score); err != nil {
+			t.Fatalf("stage EPSS for %s: %v", cveID, err)
+		}
+	}
+	for i, tt := range []struct {
+		name        string
+		stagedOldID bool // the former ID has a staged score too
+		stagedNewID bool
+	}{
+		{"no score for the CVE ID", false, false},
+		{"score staged for the CVE ID", false, true},
+		{"scores staged for both IDs", true, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			oldID, newID, advisory := fmt.Sprintf("CVE-2026-3010%d", i), fmt.Sprintf("CVE-2026-3020%d", i), fmt.Sprintf("GHSA-epss-%d", i)
+			stage(oldID, 0.9)
+			mustIngest(t, s, withPackage(oldID, advisory, "scored"), "osv")
+			if before := s.MustGetCVE(t, ctx, oldID); before.EpssScore.Float64 != 0.9 || !before.DateEpssUpdated.Valid {
+				t.Fatalf("score before the rename = %v at %v, want 0.9", before.EpssScore, before.DateEpssUpdated)
+			}
+			if tt.stagedOldID {
+				stage(oldID, 0.8)
+			}
+			if tt.stagedNewID {
+				stage(newID, 0.2)
+			}
+			mustIngest(t, s, withPackage(newID, advisory, "scored"), "osv")
+
+			after := s.MustGetCVE(t, ctx, newID)
+			if after.EpssScore.Valid != tt.stagedNewID || after.DateEpssUpdated.Valid != tt.stagedNewID {
+				t.Errorf("score after the rename = %v at %v, want set = %v", after.EpssScore, after.DateEpssUpdated, tt.stagedNewID)
+			}
+			if tt.stagedNewID && after.EpssScore.Float64 != 0.2 {
+				t.Errorf("score after the rename = %v, want the CVE ID's own 0.2", after.EpssScore.Float64)
+			}
+		})
+	}
+}

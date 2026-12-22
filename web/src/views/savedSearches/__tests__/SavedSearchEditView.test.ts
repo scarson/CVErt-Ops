@@ -236,6 +236,7 @@ describe('SavedSearchEditView', () => {
       it.each([
         ['by a suspended organization', () => problem(403, PROBLEM_ORG_SUSPENDED, 'organization is suspended'), 'organization is suspended'],
         ['by the role', () => problem(403, undefined, 'member role required'), 'member role required'],
+        ['by the server’s “forbidden”', () => problem(403, undefined, 'forbidden'), 'You cannot create searches in this organization. Your role may have changed.'],
         ['by a server error', () => problem(500, undefined, 'internal error'), 'Could not save the search. Please try again.'],
         ['by the request limit', () => problem(429, PROBLEM_RATE_LIMITED, 'rate limit exceeded'), 'rate limit exceeded'],
         [
@@ -422,6 +423,20 @@ describe('SavedSearchEditView', () => {
       await submit()
       expect(get('name-error').text()).toBe('another saved search by the same person has this name')
       expect(document.activeElement).toBe(get('search-name').element)
+    })
+
+    it.each([
+      ['it was deleted or stopped being shared', () => problem(404, undefined, 'not found'), 'This search cannot be saved any more. It was deleted, or it is no longer shared.'],
+      ['the caller may not change it', () => problem(403, undefined, 'forbidden'), 'You can no longer change or delete this search. It may not be shared any more, or your role may have changed.'],
+      ['the membership ended', () => problem(403, undefined, 'Your membership in this organization has been deactivated.'), 'Your membership in this organization has been deactivated.'],
+    ])('says that %s, and keeps what was typed', async (_why, answer, text) => {
+      await openEdit()
+      await get('search-name').setValue('Renamed')
+      api.PATCH.mockResolvedValue(answer())
+      await submit()
+      expect(get('form-error').text()).toBe(text)
+      expect(get('search-name').element.value).toBe('Renamed')
+      expect(path()).toBe(EDIT)
     })
 
     describe('of another member’s search', () => {

@@ -1,6 +1,7 @@
 // ABOUTME: What the saved search pages share: who may change a search, and its query as stored and in words.
 // ABOUTME: The server decides on every request; the pages only leave out what it would refuse.
 
+import { problemDetail, problemMessage } from '@/lib/api/problems'
 import type { components } from '@/lib/api/schema'
 import { describeCondition } from '@/lib/alertRules/describe'
 import { parseQueryText, type RuleQuery } from '@/lib/alertRules/draft'
@@ -14,6 +15,18 @@ export function canModify(
   role: string | undefined,
 ): boolean {
   return hasRole(role, 'member') && (search.is_creator || (search.is_shared && hasRole(role, 'admin')))
+}
+
+/**
+ * The text for a refused change of a search. Several details of the server are only "forbidden",
+ * "not found" or "internal error", which do not tell the user what happened.
+ */
+export function changeRefusal(error: unknown, status: number, fallback: string): string {
+  if (status === 404) return 'This search cannot be saved any more. It was deleted, or it is no longer shared.'
+  if (status === 403 && problemDetail(error, '') === 'forbidden') {
+    return 'You can no longer change or delete this search. It may not be shared any more, or your role may have changed.'
+  }
+  return status === 500 ? fallback : problemMessage(error, fallback)
 }
 
 /**

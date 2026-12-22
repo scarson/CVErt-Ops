@@ -10,9 +10,9 @@ import { Input } from '@/components/ui/input'
 import { useFormSave } from '@/composables/useFormSave'
 import type { ApiResult } from '@/composables/useOrgResource'
 import client from '@/lib/api/client'
-import { errorsUnder, type FieldError } from '@/lib/api/problems'
+import { errorsUnder, problemDetail, type FieldError } from '@/lib/api/problems'
 import { sameQuery, type RuleQuery } from '@/lib/alertRules/draft'
-import { storedQuery, type SavedSearch } from '@/lib/savedSearches'
+import { changeRefusal, storedQuery, type SavedSearch } from '@/lib/savedSearches'
 import { useAuthStore } from '@/stores/auth'
 
 // Read once: the page gives the form the search's ID as its key.
@@ -20,6 +20,7 @@ const props = defineProps<{ search: SavedSearch | null }>()
 
 const LIST = '/saved-searches'
 const FAILED = 'Could not save the search. Please try again.'
+const CANNOT_CREATE = 'You cannot create searches in this organization. Your role may have changed.'
 
 const auth = useAuthStore()
 const router = useRouter()
@@ -78,21 +79,32 @@ const busy = computed(() => saving.value || saved.value)
 let left = false
 onScopeDispose(() => (left = true))
 
-function create(org_id: string): Promise<ApiResult<SavedSearch>> {
-  return client.POST('/orgs/{org_id}/saved-searches', {
+const refusedWith = (status: number, detail: string) => ({
+  error: { detail },
+  response: new Response(null, { status }),
+})
+
+async function create(org_id: string): Promise<ApiResult<SavedSearch>> {
+  const result = await client.POST('/orgs/{org_id}/saved-searches', {
     params: { path: { org_id } },
     body: { name: name.value, query_json: edited.value.query, is_shared: isShared.value },
   })
+  const { error, response } = result
+  return response.status === 403 && problemDetail(error, '') === 'forbidden' ? refusedWith(403, CANNOT_CREATE) : result
 }
 
-function change(org_id: string, id: string): Promise<ApiResult<SavedSearch>> {
+async function change(org_id: string, id: string): Promise<ApiResult<SavedSearch>> {
   const params = { path: { org_id, id } }
   const body = {
     ...(name.value !== stored!.name && { name: name.value }),
     ...(queryChanged.value && { query_json: edited.value.query }),
     ...(isShared.value !== stored!.isShared && { is_shared: isShared.value }),
   }
-  return client.PATCH('/orgs/{org_id}/saved-searches/{id}', { params, body })
+  const result = await client.PATCH('/orgs/{org_id}/saved-searches/{id}', { params, body })
+  const { error, response } = result
+  return response.status === 403 || response.status === 404
+    ? refusedWith(response.status, changeRefusal(error, response.status, FAILED))
+    : result
 }
 
 async function save() {

@@ -21,18 +21,21 @@ Step-by-step verification for CVErt Ops version upgrades.
     exec postgres psql -U cvert_ops -d cvert_ops \
     -c "SELECT version, dirty FROM schema_migrations;"
   ```
-- [ ] Note the current app version:
+- [ ] Note the current app version (`ACCESS_TOKEN`: see [Admin Endpoints from the Command Line](../production.md#admin-endpoints-from-the-command-line)):
   ```bash
-  curl -s https://your-domain.com/api/v1/admin/version
+  curl -s -b "access_token=$ACCESS_TOKEN" https://your-domain.com/api/v1/admin/version
   ```
 - [ ] Schedule a maintenance window if needed
 - [ ] Notify users of planned downtime (if applicable)
 
 ## Upgrade
 
-- [ ] Pull the new version:
+- [ ] Note the commit you are on (for rollback), then get and build the new version:
   ```bash
-  docker compose -f docker/compose.yml -f docker/compose.prod.yml pull
+  git rev-parse HEAD
+  git pull origin main
+  docker compose -f docker/compose.yml -f docker/compose.prod.yml \
+    --profile app --env-file .env build
   ```
 - [ ] If the database is at migration 73 or lower, stop every `serve` and `worker` process, on every host, before the next step migrates it (see "Restart Services" in [Upgrading](../upgrading.md)). For the Compose install:
   ```bash
@@ -46,7 +49,8 @@ Step-by-step verification for CVErt Ops version upgrades.
   ```
 - [ ] Watch startup logs for migration output:
   ```bash
-  docker compose logs -f app --since 1m
+  docker compose -f docker/compose.yml -f docker/compose.prod.yml \
+    --profile app --env-file .env logs -f app --since 1m
   ```
 
 ## Post-Upgrade Verification
@@ -63,32 +67,33 @@ Step-by-step verification for CVErt Ops version upgrades.
   ```
 - [ ] Check version:
   ```bash
-  curl -s -H "Authorization: Bearer $TOKEN" \
+  curl -s -b "access_token=$ACCESS_TOKEN" \
     https://your-domain.com/api/v1/admin/version
   # Expected: new version number
   ```
 - [ ] Run doctor:
   ```bash
-  curl -s -H "Authorization: Bearer $TOKEN" \
+  curl -s -b "access_token=$ACCESS_TOKEN" \
     https://your-domain.com/api/v1/admin/doctor
   # Expected: all checks pass
   ```
 - [ ] Verify feed status:
   ```bash
-  curl -s -H "Authorization: Bearer $TOKEN" \
+  curl -s -b "access_token=$ACCESS_TOKEN" \
     https://your-domain.com/api/v1/admin/feeds
   # Expected: feeds running, no new failures
   ```
 - [ ] Check for failed deliveries:
   ```bash
-  curl -s -H "Authorization: Bearer $TOKEN" \
+  curl -s -b "access_token=$ACCESS_TOKEN" \
     "https://your-domain.com/api/v1/admin/deliveries?status=failed&limit=5"
   # Expected: no new failures
   ```
 - [ ] Spot-check the web UI — login, search CVEs, view a watchlist
 - [ ] Check application logs for errors:
   ```bash
-  docker compose logs app --since 5m | grep -i error
+  docker compose -f docker/compose.yml -f docker/compose.prod.yml \
+    --profile app --env-file .env logs app --since 5m | grep -i error
   ```
 
 ## Rollback (if needed)
@@ -102,12 +107,16 @@ If any verification step fails:
    ```
 2. Roll back migrations one at a time with the golang-migrate image, before you check out the previous version: the commands are under "Roll Back Database Migrations" in [Upgrading](../upgrading.md).
    If this rolls back migration 55 on a Docker Compose install, restore the table privileges it revoked: see the command under "Roll Back Database Migrations" in [Upgrading](../upgrading.md).
-3. Restore the previous image version
+3. Check out the commit you noted before the upgrade
 4. If migration rollback fails, restore from backup:
    ```bash
    docker compose -f docker/compose.yml -f docker/compose.prod.yml --env-file .env \
      exec -T postgres pg_restore -U cvert_ops -d cvert_ops --clean --if-exists < backup_pre_upgrade.dump
    ```
-5. Restart with the previous version
+5. Build and start the previous version:
+   ```bash
+   docker compose -f docker/compose.yml -f docker/compose.prod.yml \
+     --profile app --env-file .env up -d --build
+   ```
 
 See [Upgrading](../upgrading.md) for detailed rollback procedures.

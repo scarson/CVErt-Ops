@@ -16,19 +16,19 @@ import (
 
 // AdminDeliveryRow holds a single row from the admin delivery listing query.
 type AdminDeliveryRow struct {
-	ID              uuid.UUID    `json:"id"`
-	OrgID           uuid.UUID    `json:"org_id"`
-	RuleID          *uuid.UUID   `json:"rule_id,omitempty"`
-	ChannelID       uuid.UUID    `json:"channel_id"`
-	Kind            string       `json:"kind"`
-	Status          string       `json:"status"`
-	AttemptCount    int32        `json:"attempt_count"`
-	SendAfter       time.Time    `json:"send_after"`
-	LastAttemptedAt *time.Time   `json:"last_attempted_at,omitempty"`
-	DeliveredAt     *time.Time   `json:"delivered_at,omitempty"`
-	LastError       string       `json:"last_error,omitempty"`
-	CreatedAt       time.Time    `json:"created_at"`
-	UpdatedAt       time.Time    `json:"updated_at"`
+	ID              uuid.UUID  `json:"id"`
+	OrgID           uuid.UUID  `json:"org_id"`
+	RuleID          *uuid.UUID `json:"rule_id,omitempty"`
+	ChannelID       uuid.UUID  `json:"channel_id"`
+	Kind            string     `json:"kind"`
+	Status          string     `json:"status"`
+	AttemptCount    int32      `json:"attempt_count"`
+	SendAfter       time.Time  `json:"send_after"`
+	LastAttemptedAt *time.Time `json:"last_attempted_at,omitempty"`
+	DeliveredAt     *time.Time `json:"delivered_at,omitempty"`
+	LastError       string     `json:"last_error,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
 // AdminListDeliveries lists deliveries across all orgs with optional status filter

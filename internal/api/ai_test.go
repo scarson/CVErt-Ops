@@ -6,10 +6,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -410,7 +410,7 @@ func TestSummarizeHandler_InvalidCVEID(t *testing.T) {
 	badIDs := []string{
 		"not-a-cve",
 		"GHSA-1234-5678",
-		"CVE-2024-123", // too short serial
+		"CVE-2024-123",  // too short serial
 		"cve-2024-0001", // lowercase
 	}
 	for _, badID := range badIDs {
@@ -856,13 +856,13 @@ func TestSummarizeHandler_QuotaDisabled(t *testing.T) {
 	db.SeedTestCVE(t, "CVE-2024-8003", "high", nil)
 
 	cfg := &config.Config{ //nolint:exhaustruct // test: only relevant fields set
-		JWTSecret:            "aitestsecret",
-		RegistrationMode:     "open",
-		Argon2MaxConcurrent:  5,
-		AIQuotaEnabled:       false,
-		GeminiModel:          "gemini-2.0-flash",
-		GeminiTimeout:        30 * time.Second,
-		AICacheSummarizeTTL:  24 * time.Hour,
+		JWTSecret:           "aitestsecret",
+		RegistrationMode:    "open",
+		Argon2MaxConcurrent: 5,
+		AIQuotaEnabled:      false,
+		GeminiModel:         "gemini-2.0-flash",
+		GeminiTimeout:       30 * time.Second,
+		AICacheSummarizeTTL: 24 * time.Hour,
 	}
 	srv, err := NewServer(db.Store, cfg, ServerDeps{LLM: ai.NewMockClient()})
 	if err != nil {

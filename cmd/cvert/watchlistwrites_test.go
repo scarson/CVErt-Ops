@@ -288,6 +288,25 @@ func TestWatchlistWrites(t *testing.T) {
 		}
 	})
 
+	t.Run("white space around an item's text is refused with the value quoted", func(t *testing.T) {
+		srv := unusedServer(t)
+		for _, tc := range []struct {
+			args    []string
+			file    string
+			message string
+		}{
+			{[]string{"add", testWatchlistID, "--package", "npm/lodash "}, "", `package_name "lodash " must not start or end with white space`},
+			{[]string{"add", testWatchlistID, "--cpe", "cpe:2.3:a:acme:widget\t"}, "", `cpe_normalized "cpe:2.3:a:acme:widget\t" must not start or end with white space`},
+			{[]string{"replace", testWatchlistID, "--file", "-"}, `{"items":[{"item_type":"package","ecosystem":"npm","package_name":"lodash","namespace":" @corp"}]}`,
+				`namespace " @corp" must not start or end with white space`},
+		} {
+			res := runCLI(t, srv.URL, tc.file, append([]string{"watchlists", "items"}, tc.args...)...)
+			if res.code != exitUsage || res.stdout != "" || !strings.Contains(res.stderr, tc.message) {
+				t.Errorf("%q: exit %d, stdout %q, stderr %q; want 2 and %s", tc.args, res.code, res.stdout, res.stderr, tc.message)
+			}
+		}
+	})
+
 	t.Run("remove stops at the first failure and prints what was removed", func(t *testing.T) {
 		srv := writeServer(t, func(n int, w http.ResponseWriter, _ *http.Request, _ string) {
 			if n == 0 {

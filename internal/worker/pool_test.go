@@ -55,7 +55,7 @@ func (f *fakeJobStore) FailJob(ctx context.Context, job *store.Job, errMsg strin
 	return nil
 }
 
-func (f *fakeJobStore) ContinueJob(context.Context, *store.Job, json.RawMessage) error {
+func (f *fakeJobStore) ContinueJob(context.Context, *store.Job, json.RawMessage, time.Duration) error {
 	return nil
 }
 

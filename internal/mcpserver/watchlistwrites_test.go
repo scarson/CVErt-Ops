@@ -226,6 +226,8 @@ func TestWatchlistWriteTools(t *testing.T) {
 			{map[string]any{"ecosystem": "NPM", "package_name": "lodash"}, "ecosystem"},
 			{map[string]any{"ecosystem": "npm", "package_name": "   "}, "package_name"},
 			{map[string]any{"ecosystem": "npm", "package_name": "a\x00b"}, "package_name"},
+			{map[string]any{"ecosystem": "npm", "package_name": "lodash "}, "package_name"},
+			{map[string]any{"cpe": "cpe:2.3:a:vendor:product "}, "cpe"},
 			{map[string]any{"cpe": "cpe:/a:vendor:product"}, "cpe"},
 			// The key with text around it, as a package name and as a CPE: the guard refuses
 			// it before the schema step, so the result names no field.

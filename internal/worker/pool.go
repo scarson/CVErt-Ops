@@ -25,7 +25,7 @@ type JobStore interface {
 	// claim that returned job no longer holds it.
 	CompleteJob(ctx context.Context, job *store.Job) error
 	FailJob(ctx context.Context, job *store.Job, errMsg string) error
-	ContinueJob(ctx context.Context, job *store.Job, payload json.RawMessage) error
+	ContinueJob(ctx context.Context, job *store.Job, payload json.RawMessage, delay time.Duration) error
 	RecoverStaleJobs(ctx context.Context, staleAfter time.Duration) (int, error)
 	CountPendingJobs(ctx context.Context) (int64, error)
 }
@@ -237,7 +237,7 @@ func (p *Pool) processOne(ctx context.Context, queue string) {
 
 	var next *continuation
 	if errors.As(err, &next) {
-		err = p.store.ContinueJob(recordCtx, job, next.payload)
+		err = p.store.ContinueJob(recordCtx, job, next.payload, next.delay)
 		if errors.Is(err, store.ErrJobNotOwned) {
 			warnJobLost(job, "continued")
 			return
@@ -248,7 +248,7 @@ func (p *Pool) processOne(ctx context.Context, queue string) {
 		}
 		metrics.WorkerJobsCompletedTotal.WithLabelValues(queue, "continued").Inc()
 		metrics.WorkerJobDuration.WithLabelValues(queue).Observe(time.Since(start).Seconds())
-		slog.Info("job continues in another run", "queue", queue, "job_id", job.ID)
+		slog.Info("job continues in another run", "queue", queue, "job_id", job.ID, "delay", next.delay)
 		return
 	}
 

@@ -4,7 +4,9 @@ package retention_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"slices"
 	"testing"
@@ -13,11 +15,13 @@ import (
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
-// globalTables are the tables Run cleans before the tier-gated ones, in its order.
-var globalTables = []string{
-	"cve_raw_payloads", "feed_fetch_log", "job_queue", "refresh_tokens", "dbsc_challenges",
-	"browser_sessions", "ai_request_log", "ai_cache", "ai_usage_counters", "security_events",
-	"watchlist_items", "password_reset_tokens", "email_verification_tokens", "org_invitations",
+// runOnce executes a cleanup that is expected to finish in one run.
+func runOnce(ctx context.Context, runner *retention.Runner) error {
+	next, err := runner.Run(ctx, retention.Progress{})
+	if err == nil && next.First != "" {
+		return fmt.Errorf("the run did not finish: another one starts with %s", next.First)
+	}
+	return err
 }
 
 // newTestRunner returns a Runner for db that logs as JSON to the returned buffer,

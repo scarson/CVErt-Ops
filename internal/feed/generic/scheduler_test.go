@@ -18,10 +18,10 @@ func TestCronToInterval(t *testing.T) {
 		{"0 */4 * * *", 4 * time.Hour},
 		{"0 */1 * * *", 1 * time.Hour},
 		{"0 0 * * *", 24 * time.Hour},
-		{"30 2 * * *", 24 * time.Hour},   // fixed time → daily
-		{"0 0 * * 1", 24 * time.Hour},    // weekly → defaults to daily
-		{"", 24 * time.Hour},             // empty → default
-		{"bad", 24 * time.Hour},          // invalid → default
+		{"30 2 * * *", 24 * time.Hour}, // fixed time → daily
+		{"0 0 * * 1", 24 * time.Hour},  // weekly → defaults to daily
+		{"", 24 * time.Hour},           // empty → default
+		{"bad", 24 * time.Hour},        // invalid → default
 	}
 	for _, tc := range tests {
 		got := cronToInterval(tc.cron)
@@ -35,7 +35,7 @@ func TestScheduleEntries_FiltersEmptySchedule(t *testing.T) {
 	t.Parallel()
 	configs := []Config{
 		{Name: "feed-a", Schedule: "0 */6 * * *"},
-		{Name: "feed-b", Schedule: ""},         // no schedule → skipped
+		{Name: "feed-b", Schedule: ""}, // no schedule → skipped
 		{Name: "feed-c", Schedule: "*/15 * * * *"},
 	}
 	entries := ScheduleEntries(configs)

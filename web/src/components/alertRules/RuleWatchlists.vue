@@ -31,6 +31,7 @@ const rows = computed(() => {
   const names = new Map(data.value?.map(({ id, name }) => [id, name]))
   return props.ids.map((id) => ({ id, name: names.get(id) }))
 })
+const allDeleted = computed(() => rows.value.every(({ name }) => name === undefined))
 </script>
 
 <template>
@@ -43,5 +44,8 @@ const rows = computed(() => {
         <template v-else>{{ deletedWatchlistName(id) }}</template>
       </li>
     </ul>
+    <p v-if="allDeleted" class="mt-2 text-sm font-medium">
+      No watchlist is left, so this rule matches no CVE until other watchlists are chosen for it, or none.
+    </p>
   </PageState>
 </template>

@@ -30,6 +30,11 @@ const rows = computed(() => {
   return [...listed, ...deleted.map((id) => ({ id, name: deletedWatchlistName(id) }))]
 })
 
+const deletedSelected = computed(() => {
+  const listed = new Set(data.value?.map(({ id }) => id))
+  return selected.value.some((id) => !listed.has(id))
+})
+
 function toggle(id: string, event: Event) {
   const others = selected.value.filter((other) => other !== id)
   selected.value = (event.target as HTMLInputElement).checked ? [...others, id] : others
@@ -41,7 +46,7 @@ function toggle(id: string, event: Event) {
     <legend class="text-lg font-semibold">Watchlists</legend>
     <p :id="hintId" class="text-sm text-muted-foreground">
       With watchlists selected, only CVEs that affect an item of one of them match. This applies in addition to
-      the conditions, even when any one condition is enough.
+      the conditions, even when any one condition is enough. With none selected, the conditions alone decide.
     </p>
     <PageState :status="status" :message="message" loading-text="Loading watchlists..." @retry="reload">
       <p v-if="rows.length === 0" class="text-sm">This organization has no watchlists.</p>
@@ -57,6 +62,9 @@ function toggle(id: string, event: Event) {
           <span class="min-w-0 break-words">{{ row.name }}</span>
         </label>
       </div>
+      <p v-if="deletedSelected" class="text-sm">
+        Clear the deleted watchlists: they match no CVE, and a preview or another selection is refused with them.
+      </p>
     </PageState>
     <p :id="errorId" class="text-sm text-destructive" :role="error ? 'alert' : undefined">{{ error }}</p>
   </fieldset>

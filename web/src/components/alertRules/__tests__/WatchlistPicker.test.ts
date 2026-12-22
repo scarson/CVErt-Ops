@@ -79,10 +79,12 @@ describe('WatchlistPicker', () => {
     expect(box('gone').element.checked).toBe(true)
     expect(box('gone').element.labels![0]!.textContent).toContain('Deleted watchlist')
     expect(selected()).toEqual(['gone', 'a'])
+    expect(wrapper.text()).toContain('Clear the deleted watchlists')
 
     box('gone').element.focus()
     await box('gone').setValue(false)
     expect(selected()).toEqual(['a'])
+    expect(wrapper.text()).not.toContain('Clear the deleted watchlists')
     // The row stays, so focus does.
     expect(document.activeElement).toBe(box('gone').element)
   })

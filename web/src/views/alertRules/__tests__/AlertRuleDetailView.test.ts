@@ -112,6 +112,15 @@ describe('AlertRuleDetailView', () => {
       expect(wrapper.find('img').exists()).toBe(false)
     })
 
+    it.each([
+      [['deadbeef-0000', 'feedbeef-0000'], true],
+      [['deadbeef-0000', 'wl-1'], false],
+    ])('says that a rule matches nothing when its watchlists %j are all deleted: %s', async (ids, said) => {
+      setRule({ status: 'active', watchlist_ids: ids })
+      await openPage()
+      expect(get('rule-watchlists').text().includes('this rule matches no CVE')).toBe(said)
+    })
+
     it('does not load watchlists for a rule without any', async () => {
       await openPage()
       expect(api.GET.mock.calls.some((c) => c[0] === '/orgs/{org_id}/watchlists')).toBe(false)
@@ -242,7 +251,7 @@ describe('AlertRuleDetailView', () => {
       ['draft', 'Draft'],
       ['activating', 'Scanning existing CVEs. Matches found by this scan are recorded and send no notification.'],
       ['active', 'Active'],
-      ['error', 'The activation scan failed. Activate the rule again to retry.'],
+      ['error', 'This rule is not running. Its scan failed, or the server could not evaluate its conditions.'],
       ['disabled', 'Disabled'],
     ])('explain the status %s', async (status, text) => {
       setRule({ status })

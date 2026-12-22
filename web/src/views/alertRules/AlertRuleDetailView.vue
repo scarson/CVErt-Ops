@@ -71,7 +71,8 @@ const STATUS_TEXTS: Record<RuleStatus, string> = {
   draft: 'This rule is not running yet.',
   activating: 'Scanning existing CVEs. Matches found by this scan are recorded and send no notification.',
   active: 'This rule is running.',
-  error: 'The activation scan failed. Activate the rule again to retry.',
+  error:
+    'This rule is not running. Its scan failed, or the server could not evaluate its conditions. Activate it again to retry.',
   disabled: 'This rule is not running.',
 }
 

@@ -3,7 +3,7 @@
 // @vitest-environment node
 
 import { describe, it, expect } from 'vitest'
-import { problemDetail, problemMessage, problemType, splitFieldErrors, PROBLEM_INVALID_CODE } from '../problems'
+import { errorsUnder, problemDetail, problemMessage, problemType, splitFieldErrors, PROBLEM_INVALID_CODE } from '../problems'
 import type { components } from '../schema'
 
 type ErrorModel = components['schemas']['ErrorModel']
@@ -133,5 +133,34 @@ describe('splitFieldErrors', () => {
 
   it('gives the fallback when there is no detail either', () => {
     expect(split(undefined)).toEqual({ fields: {}, rest: ['fallback'] })
+  })
+})
+
+describe('errorsUnder', () => {
+  const problem = (base: string): ErrorModel => ({
+    type: 'about:blank',
+    status: 422,
+    detail: 'validation failed',
+    errors: [
+      { location: `${base}.name`, message: 'name is required' },
+      { location: `${base}.conditions`, message: 'at least one condition is required' },
+      { location: `${base}.conditions[2].value`, message: 'must be a number' },
+      { location: `${base}.conditions_note`, message: 'unknown' },
+      { location: `${base}.logic`, message: 'must be and or or' },
+      { location: base, message: 'query is invalid' },
+      { message: 'no location' },
+    ],
+  })
+
+  it.each(['body', 'body.query_json'])('gives the messages of the named members, located from %s', (base) => {
+    expect(errorsUnder(problem(base), base, ['logic', 'conditions'])).toEqual([
+      { location: 'conditions', message: 'at least one condition is required' },
+      { location: 'conditions[2].value', message: 'must be a number' },
+      { location: 'logic', message: 'must be and or or' },
+    ])
+  })
+
+  it('gives none for another status', () => {
+    expect(errorsUnder({ ...problem('body'), status: 400 }, 'body', ['conditions'])).toEqual([])
   })
 })

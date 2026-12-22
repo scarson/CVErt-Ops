@@ -30,7 +30,8 @@ export function problemType(error: unknown): string | undefined {
   return type
 }
 
-interface FieldError {
+/** A message of a 422 and the member of the request body it is about. */
+export interface FieldError {
   location: string
   message: string
 }
@@ -59,6 +60,11 @@ export function problemMessage(error: unknown, fallback: string): string {
   return messages.length > 0 ? messages.join('; ') : problemDetail(error, fallback)
 }
 
+// Whether a location is the prefix itself or a member or item under it.
+function isUnder(location: string, prefix: string): boolean {
+  return location === prefix || location.startsWith(`${prefix}.`) || location.startsWith(`${prefix}[`)
+}
+
 /**
  * Sorts a 422's messages by form field. `locations` maps a location prefix, such as
  * `body.config.url`, to a field name; the longest matching prefix wins, and a prefix matches
@@ -77,9 +83,7 @@ export function splitFieldErrors<K extends string>(
   const fields: Partial<Record<K, string>> = {}
   const rest: string[] = []
   for (const { location, message } of errors) {
-    const prefix = prefixes.find(
-      (p) => location === p || location.startsWith(`${p}.`) || location.startsWith(`${p}[`),
-    )
+    const prefix = prefixes.find((p) => isUnder(location, p))
     if (prefix === undefined) {
       rest.push(message)
       continue
@@ -88,6 +92,17 @@ export function splitFieldErrors<K extends string>(
     fields[field] = fields[field] ? `${fields[field]}; ${message}` : message
   }
   return { fields, rest }
+}
+
+/**
+ * Returns a 422's messages at or under the named members of `base`, with locations relative to
+ * it: under `body.query_json`, `body.query_json.conditions[2].value` becomes
+ * `conditions[2].value`. For an editor that places the messages of its own part of the body.
+ */
+export function errorsUnder(error: unknown, base: string, members: string[]): FieldError[] {
+  return validationErrors(error)
+    .filter(({ location }) => members.some((member) => isUnder(location, `${base}.${member}`)))
+    .map(({ location, message }) => ({ location: location.slice(base.length + 1), message }))
 }
 
 /** Returns the problem detail, or the fallback when the error carries none. */

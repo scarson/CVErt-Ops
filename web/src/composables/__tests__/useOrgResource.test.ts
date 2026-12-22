@@ -11,7 +11,7 @@ import { makeOrg, makeUser, ok, problem } from '@/__tests__/fixtures'
 
 vi.mock('@/lib/api/client', () => ({ default: {} }))
 
-type Load = (orgId: string, signal: AbortSignal) => Promise<ApiResult<string>>
+type Load = (orgId: string, signal: AbortSignal) => Promise<ApiResult<string>> | null
 type Options = Parameters<typeof useOrgResource>[1]
 
 interface HeldLoad {
@@ -259,6 +259,46 @@ describe('useOrgResource', () => {
 
       expect(status.value).toBe('ready')
       expect(load.mock.calls.map(([orgId]) => orgId)).toEqual(['org-2'])
+    })
+  })
+
+  describe('a load with nothing to ask for, as on the page of a new record', () => {
+    it('is ready without data', async () => {
+      const { data, status } = use(() => null)
+      await flushPromises()
+
+      expect(status.value).toBe('ready')
+      expect(data.value).toBeNull()
+    })
+
+    it('is suspended in a suspended org', async () => {
+      const auth = useAuthStore()
+      auth.user = makeUser({ orgs: [makeOrg({ suspended: true })] })
+      const { status, message } = use(() => null)
+      await flushPromises()
+
+      expect(status.value).toBe('suspended')
+      expect(message.value).toBe('This organization is suspended.')
+    })
+
+    it('is forbidden below the role', async () => {
+      const { status } = use(() => null, { minRole: 'owner' })
+      await flushPromises()
+
+      expect(status.value).toBe('forbidden')
+    })
+
+    it('replaces the record of a page that goes from editing to a new one', async () => {
+      let editing = true
+      const { held, load } = heldLoads()
+      const { data, status, reload } = use((orgId, signal) => (editing ? load(orgId, signal) : null))
+      editing = false
+      await reload()
+      held[0]!.resolve(ok('record'))
+      await flushPromises()
+
+      expect(status.value).toBe('ready')
+      expect(data.value).toBeNull()
     })
   })
 

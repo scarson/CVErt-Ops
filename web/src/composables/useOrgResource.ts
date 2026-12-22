@@ -45,6 +45,8 @@ interface Failure {
   message: string
 }
 
+const SUSPENDED = 'This organization is suspended.'
+
 function classify(result: ApiResult<unknown>, fallback: string): Failure {
   const { error, response } = result
   if (response.status === 404) {
@@ -56,7 +58,7 @@ function classify(result: ApiResult<unknown>, fallback: string): Failure {
   if (response.status === 403) {
     const type = problemType(error)
     if (type === PROBLEM_ORG_SUSPENDED) {
-      return { status: 'suspended', message: problemMessage(error, 'This organization is suspended.') }
+      return { status: 'suspended', message: problemMessage(error, SUSPENDED) }
     }
     if (type === PROBLEM_TIER_LIMIT) {
       return {
@@ -77,9 +79,12 @@ function classify(result: ApiResult<unknown>, fallback: string): Failure {
  * Loads once on creation and again when the active org changes. With `onOrgChange`, an org
  * change calls it instead of loading: a paged list resets its cursor there and calls `reload`,
  * a detail page goes to its list. A role below `minRole` is `forbidden`, and nothing is sent.
+ *
+ * A `load` that returns null has nothing to ask for, as on the page of a new record: the status
+ * is `suspended` or `ready`, with null data.
  */
 export function useOrgResource<T>(
-  load: (orgId: string, signal: AbortSignal) => Promise<ApiResult<T>>,
+  load: (orgId: string, signal: AbortSignal) => Promise<ApiResult<T>> | null,
   options: { fallback: string; minRole?: OrgRole; onOrgChange?: () => void },
 ): OrgResource<T> {
   const { fallback, minRole, onOrgChange } = options
@@ -122,7 +127,13 @@ export function useOrgResource<T>(
 
     let failure: Failure
     try {
-      const result = await load(orgId, controller.signal)
+      const request = load(orgId, controller.signal)
+      if (request === null) {
+        if (auth.activeOrg?.suspended) show('suspended', SUSPENDED)
+        else show('ready')
+        return
+      }
+      const result = await request
       if (current !== controller) return
       if (result.response.ok) {
         show('ready', '', result.data as T)

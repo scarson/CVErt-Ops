@@ -62,7 +62,8 @@ func TestParseCursor(t *testing.T) {
 		raw := json.RawMessage(`{
 			"window_start": "2024-01-15T00:00:00Z",
 			"window_end":   "2024-05-14T00:00:00Z",
-			"start_index":  4000
+			"start_index":  4000,
+			"total_results": 5000
 		}`)
 		cur, err := parseCursor(raw)
 		if err != nil {
@@ -1381,6 +1382,8 @@ func TestFetch_WithCursor(t *testing.T) {
 		WindowStart: windowStart,
 		WindowEnd:   windowEnd,
 		StartIndex:  2000,
+		// The response's count, so no record has left the window.
+		TotalResults: 2,
 	})
 
 	result, err := adapter.Fetch(context.Background(), cursorJSON)
@@ -1398,9 +1401,9 @@ func TestFetch_WithCursor(t *testing.T) {
 		t.Fatal("expected lastModEndDate query param")
 	}
 
-	// Verify startIndex from the cursor was forwarded.
-	if capturedQuery.Get("startIndex") != "2000" {
-		t.Errorf("startIndex = %q, want %q", capturedQuery.Get("startIndex"), "2000")
+	// The request repeats the last pageOverlap records before the cursor's position.
+	if capturedQuery.Get("startIndex") != "1900" {
+		t.Errorf("startIndex = %q, want %q", capturedQuery.Get("startIndex"), "1900")
 	}
 
 	// We should still get patches from the response.

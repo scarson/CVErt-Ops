@@ -247,6 +247,8 @@ Without this migration, the database ends up with two separate rows (`GHSA-1234`
 
 **NVD adapter: per-page cursor persistence (required):** If a paginated NVD fetch fails mid-window (e.g., on page 5 of 10), the adapter must save the exact page offset (`startIndex`) to `feed_sync_state`, not just the date-window cursor. On the next run, it resumes from the saved page offset. Do NOT advance the date-window cursor on partial failure (which silently skips pages 5-10), and do NOT reset to page 1 of the same window on every retry (which causes permanent looping on a flaky page). The `feed_sync_state.cursor_json` must carry both the date-window position AND the intra-window page offset. It also carries `caught_up`, set once a walk reaches the present and carried forward by every later cursor, so a reader can tell that the first full walk has finished. A cleared cursor starts without it.
 
+**NVD adapter: records leave a window while it is read (required):** A CVE modified during a multi-page read moves past the window's end, and every later record moves forward one place, so the next `startIndex` would skip as many records as left. The cursor keeps `total_results`, the count from the last response. Each page request repeats the 100 records before the cursor's position, and when the count has dropped by more than 100 the cursor steps back by the whole drop. Each step back uses up departures that cannot recur in that window, so the walk ends however often NVD changes.
+
 **Idempotency**
 - All writes are **upserts** keyed by `cve_id`.
 - Each upsert updates `date_modified_canonical` only if the merge result (including `material_hash`) actually changes.

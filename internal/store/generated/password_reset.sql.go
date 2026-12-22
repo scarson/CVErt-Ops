@@ -129,6 +129,18 @@ func (q *Queries) InvalidatePasswordResetTokens(ctx context.Context, userID uuid
 	return err
 }
 
+const lockUserForPasswordReset = `-- name: LockUserForPasswordReset :one
+SELECT disabled_at FROM users WHERE id = $1 FOR NO KEY UPDATE
+`
+
+// Locks the user's row for a password reset and says whether the account is disabled.
+func (q *Queries) LockUserForPasswordReset(ctx context.Context, id uuid.UUID) (sql.NullTime, error) {
+	row := q.db.QueryRowContext(ctx, lockUserForPasswordReset, id)
+	var disabled_at sql.NullTime
+	err := row.Scan(&disabled_at)
+	return disabled_at, err
+}
+
 const markPasswordResetTokenUsed = `-- name: MarkPasswordResetTokenUsed :exec
 UPDATE password_reset_tokens SET used_at = now() WHERE id = $1
 `

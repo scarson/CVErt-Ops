@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -753,5 +754,48 @@ func TestPasswordChange_InvalidatesOtherResetLinks(t *testing.T) {
 				t.Errorf("login with the new password: got %d, want 200", loginResp.StatusCode)
 			}
 		})
+	}
+}
+
+// A reset refused because every password-hashing slot is busy leaves the link usable:
+// the 503 asks the user to retry. A token that is not valid is refused before the
+// slot is taken, so it costs no password hash.
+func TestResetPassword_BusyKeepsLink(t *testing.T) {
+	t.Parallel()
+	db, srv, ts := newPasswordResetMFAServer(t)
+	ctx := context.Background()
+	mbx := newMailbox(t)
+	userID := uuid.MustParse(doRegister(t, ctx, ts, mbx.Address, "test-password-1234").UserID)
+	wantMail(t, mbx, verifySubject)
+	link := createResetToken(t, ctx, db, userID)
+	const newPassword = "brand-new-password-123"
+
+	taken := 0
+	for srv.acquireArgon2() {
+		taken++
+	}
+	busyResp := doResetPassword(t, ctx, ts, link, newPassword)
+	busyResp.Body.Close() //nolint:errcheck,gosec // G104
+	unknownResp := doResetPassword(t, ctx, ts, strings.Repeat("ab", 32), newPassword)
+	unknownResp.Body.Close() //nolint:errcheck,gosec // G104
+	for range taken {
+		srv.releaseArgon2()
+	}
+	if busyResp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("reset with every slot busy: got %d, want 503", busyResp.StatusCode)
+	}
+	if unknownResp.StatusCode != http.StatusBadRequest {
+		t.Errorf("unknown token with every slot busy: got %d, want 400", unknownResp.StatusCode)
+	}
+
+	resp := doResetPassword(t, ctx, ts, link, newPassword)
+	resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("retry with the same link: got %d, want 200", resp.StatusCode)
+	}
+	loginResp := doLogin(t, ctx, ts, mbx.Address, newPassword)
+	loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	if loginResp.StatusCode != http.StatusOK {
+		t.Errorf("login with the new password: got %d, want 200", loginResp.StatusCode)
 	}
 }

@@ -34,16 +34,45 @@ func (s *Store) CreatePasswordResetToken(ctx context.Context, userID uuid.UUID, 
 	})
 }
 
-// ConsumePasswordResetToken atomically looks up a valid token and marks it used.
-// Returns (nil, nil) if the token doesn't exist, is expired, or was already consumed.
-func (s *Store) ConsumePasswordResetToken(ctx context.Context, tokenHash []byte) (*PasswordResetToken, error) {
+// ResetPassword sets the password of the user a reset token belongs to and consumes
+// the token, in one transaction, so a reset that fails leaves the token usable. The
+// password is set as replacePassword describes. It returns the consumed token, or
+// (nil, nil) when the token does not exist, is expired or used, or its user is
+// disabled; a disabled user's token is consumed without setting the password.
+//
+// The caller hashes the password first and should check the token with
+// GetPasswordResetTokenByHash before spending that work.
+func (s *Store) ResetPassword(ctx context.Context, tokenHash []byte, passwordHash string, hashVersion int) (*PasswordResetToken, error) {
 	var tok *PasswordResetToken
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
+		tok = nil
+		// The user's row is locked before any token row: a reset writes every token
+		// row of the user, so two resets with different tokens that each held their
+		// own token first would deadlock.
+		presented, err := q.GetPasswordResetTokenByHash(ctx, tokenHash)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		disabledAt, err := q.LockUserForPasswordReset(ctx, presented.UserID)
+		if err != nil {
+			return err
+		}
+		// Another reset or password change may have used the token while this
+		// transaction waited for the lock.
 		row, err := q.ConsumePasswordResetToken(ctx, tokenHash)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
+			return err
+		}
+		if disabledAt.Valid {
+			return nil
+		}
+		if err := replacePassword(ctx, q, row.UserID, passwordHash, hashVersion); err != nil {
 			return err
 		}
 		tok = &PasswordResetToken{
@@ -56,7 +85,7 @@ func (s *Store) ConsumePasswordResetToken(ctx context.Context, tokenHash []byte)
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("consume password reset token: %w", err)
+		return nil, fmt.Errorf("reset password: %w", err)
 	}
 	return tok, nil
 }

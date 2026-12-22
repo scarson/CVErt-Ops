@@ -96,31 +96,37 @@ func (s *Store) IncrementTokenVersion(ctx context.Context, id uuid.UUID) (int32,
 	return v, nil
 }
 
-// UpdatePasswordHash replaces the password hash and bumps token_version to
-// invalidate all active sessions (forces re-login after password change). In the
-// same transaction it deletes the user's remember-device tokens, so a sign-in with
-// the new password needs the MFA challenge, and invalidates the user's outstanding
-// password reset tokens, so a link mailed earlier cannot replace the new password.
-// Uses withBypassTx — runs from password reset/change flows before org context.
+// UpdatePasswordHash sets the password of a user (see replacePassword).
+// Uses withBypassTx — runs from the change-password flow before org context.
 func (s *Store) UpdatePasswordHash(ctx context.Context, id uuid.UUID, passwordHash string, hashVersion int) error {
 	return s.withBypassTx(ctx, func(q *generated.Queries) error {
-		// The user's row comes first, as in ResetUserMFA: both lock it and the
-		// user's mfa_challenges rows, and opposite orders could deadlock.
-		if err := q.UpdatePasswordHash(ctx, generated.UpdatePasswordHashParams{
-			ID:                  id,
-			PasswordHash:        dbutil.NullString(passwordHash),
-			PasswordHashVersion: int32(hashVersion), //nolint:gosec // hashVersion is a small constant (1-255)
-		}); err != nil {
-			return fmt.Errorf("update password hash: %w", err)
-		}
-		if _, err := q.DeleteRememberDeviceTokens(ctx, id); err != nil {
-			return fmt.Errorf("delete remember device tokens: %w", err)
-		}
-		if err := q.InvalidatePasswordResetTokens(ctx, id); err != nil {
-			return fmt.Errorf("invalidate password reset tokens: %w", err)
-		}
-		return nil
+		return replacePassword(ctx, q, id, passwordHash, hashVersion)
 	})
+}
+
+// replacePassword replaces the user's password hash and bumps token_version to
+// invalidate all active sessions (forces re-login after password change). It also
+// deletes the user's remember-device tokens, so a sign-in with the new password
+// needs the MFA challenge, and invalidates the user's outstanding password reset
+// tokens, so a link mailed earlier cannot replace the new password.
+func replacePassword(ctx context.Context, q *generated.Queries, id uuid.UUID, passwordHash string, hashVersion int) error {
+	// The user's row comes first, as in ResetUserMFA and ResetPassword: each locks it
+	// and the user's mfa_challenges or password_reset_tokens rows, and opposite
+	// orders could deadlock.
+	if err := q.UpdatePasswordHash(ctx, generated.UpdatePasswordHashParams{
+		ID:                  id,
+		PasswordHash:        dbutil.NullString(passwordHash),
+		PasswordHashVersion: int32(hashVersion), //nolint:gosec // hashVersion is a small constant (1-255)
+	}); err != nil {
+		return fmt.Errorf("update password hash: %w", err)
+	}
+	if _, err := q.DeleteRememberDeviceTokens(ctx, id); err != nil {
+		return fmt.Errorf("delete remember device tokens: %w", err)
+	}
+	if err := q.InvalidatePasswordResetTokens(ctx, id); err != nil {
+		return fmt.Errorf("invalidate password reset tokens: %w", err)
+	}
+	return nil
 }
 
 // UpsertUserIdentity creates or updates a user_identities row for the given provider.

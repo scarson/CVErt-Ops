@@ -1399,6 +1399,10 @@ _, err = tx.Exec("UPDATE password_reset_tokens SET used_at = now() WHERE token_h
 
 **The Lesson:** One-time-use tokens MUST be marked consumed in the same transaction as the action they authorize. A check-then-act pattern across transactions is never atomic. The gap between "check" and "act" is a race condition window whose width is the network round-trip plus the action's execution time — easily exploitable with concurrent requests.
 
+**Lock order:** An action that also writes the user's row and the user's other tokens must lock the `users` row first, before any token row, in every transaction that writes both. `Store.ResetPassword` marks all of the user's reset tokens used, so two resets with different tokens that each locked their own token first would wait for each other and one would fail with a deadlock (SQLSTATE 40P01). It reads the token unlocked, locks the user, then consumes the token, which refuses one used meanwhile.
+
+**Expensive work first:** Check the token, then acquire a limited resource such as a password hashing slot, then consume the token with the action. Consuming it first turns a 503 "please retry" into a dead link.
+
 ---
 
 ### AUTH-24: Security-Critical Code Must Not Be Copy-Pasted

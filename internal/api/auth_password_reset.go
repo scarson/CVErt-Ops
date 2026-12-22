@@ -202,27 +202,15 @@ func (srv *Server) resetPasswordHandler(ctx context.Context, input *resetPasswor
 	}
 	tokenHash := sha256.Sum256(tokenBytes)
 
-	// Atomically consume the token (mark used + return in one statement).
-	// Prevents TOCTOU race where two concurrent requests both read the token
-	// as unused and both proceed to change the password.
-	tok, err := srv.store.ConsumePasswordResetToken(ctx, tokenHash[:])
+	// Check the token before hashing, so an invalid one costs no password hash. The
+	// token is consumed only with the password update below: a busy server (503)
+	// leaves the link usable for the retry the response asks for.
+	valid, err := srv.store.GetPasswordResetTokenByHash(ctx, tokenHash[:])
 	if err != nil {
-		slog.ErrorContext(ctx, "reset-password: consume token", "error", err)
+		slog.ErrorContext(ctx, "reset-password: look up token", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
-	if tok == nil {
-		return nil, huma.Error400BadRequest("invalid or expired reset token")
-	}
-
-	// A token issued before the account was disabled is refused like an
-	// invalid one: no password is set and no pending sign-in is issued. The
-	// token stays consumed.
-	owner, err := srv.store.GetUserByID(ctx, tok.UserID)
-	if err != nil {
-		slog.ErrorContext(ctx, "reset-password: get user", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
-	}
-	if owner == nil || owner.DisabledAt.Valid {
+	if valid == nil {
 		return nil, huma.Error400BadRequest("invalid or expired reset token")
 	}
 
@@ -240,12 +228,19 @@ func (srv *Server) resetPasswordHandler(ctx context.Context, input *resetPasswor
 		return nil, huma.Error500InternalServerError("internal error")
 	}
 
-	// Update the password (also increments token_version, invalidating all
-	// sessions, deletes the user's remember-device tokens and invalidates the
-	// user's other reset tokens).
-	if err := srv.store.UpdatePasswordHash(ctx, tok.UserID, newHash, 1); err != nil {
-		slog.ErrorContext(ctx, "reset-password: update password", "error", err)
+	// Consume the token and update the password in one transaction, which also
+	// increments token_version, invalidating all sessions, deletes the user's
+	// remember-device tokens and invalidates the user's other reset tokens. A
+	// token another request used meanwhile is refused, and so is a disabled
+	// account's, like an invalid one: no password is set and no pending sign-in
+	// is issued.
+	tok, err := srv.store.ResetPassword(ctx, tokenHash[:], newHash, 1)
+	if err != nil {
+		slog.ErrorContext(ctx, "reset-password: set password", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
+	}
+	if tok == nil {
+		return nil, huma.Error400BadRequest("invalid or expired reset token")
 	}
 
 	// The user has just chosen a new password, which satisfies a forced reset.

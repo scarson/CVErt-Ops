@@ -38,6 +38,7 @@ Inputs:
 - exactly one of: cve_id (a CVE ID such as CVE-2024-3094, stored in upper case); ecosystem (an OSV ecosystem name, compared exactly, such as npm or Debian:13) with package_name (1 to 255 characters, stored exactly as given); or cpe (a CPE 2.3 prefix starting cpe:2.3:, at most 512 characters, stored in lower case).
 - package_name is the full name as the ecosystem writes it, any scope or group included: @types/node on npm, org.apache.logging.log4j:log4j-core on Maven, github.com/gin-gonic/gin on Go. An item matches an advisory by its ecosystem and this whole name: node on npm never matches advisories for @types/node.
 - An advisory names a source package on Debian, Ubuntu, Alpine and Alpaquita, so give that name as package_name there: an item with the name of a binary package built from it, such as libssl3 from openssl, never matches when the two names differ.
+- cpe is a prefix, not a pattern: the item matches a CVE that names a CPE starting with it. Letters match in either case, and every other character stands for itself, so * is not a wildcard. cpe:2.3:a:apache:http_server: covers every version of that product, and cpe:2.3:o:redhat:enterprise_linux:9: that Red Hat release.
 
 Result:
 - already_present: false when the item was added; true when the watchlist already held exactly this item (the server's type urn:cvert:error:watchlist_item_exists), which is a success that added nothing.

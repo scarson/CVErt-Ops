@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/metrics"
@@ -33,6 +34,11 @@ const (
 
 	// syslogDrainTimeout caps how long Close waits for queued events to be sent.
 	syslogDrainTimeout = 3 * time.Second
+
+	// syslogMaxDetails is the longest encoding of an event's details that is forwarded.
+	// With the header and the other fields it fits the 2,048 bytes that RFC 5424 §6.1
+	// says every receiver should accept. It also keeps the queue small.
+	syslogMaxDetails = 1000
 )
 
 var (
@@ -302,24 +308,17 @@ func syslogPriority(severity string) int {
 
 // formatMessage produces the syslog-formatted message bytes for the given event.
 func (sw *SyslogWriter) formatMessage(event Event) ([]byte, error) {
-	pri := syslogPriority(event.Severity)
-	timestamp := time.Now().UTC().Format(time.RFC3339)
-	hostname := "cvert-ops"
-
-	var payload string
-	switch sw.format {
-	case "cef":
-		payload = formatCEF(event)
-	default:
-		b, err := formatJSON(event)
-		if err != nil {
-			return nil, err
-		}
-		payload = string(b)
+	format := formatJSON
+	if sw.format == "cef" {
+		format = formatCEF
+	}
+	payload, err := format(event)
+	if err != nil {
+		return nil, err
 	}
 
 	// Syslog header: <priority>timestamp hostname: message
-	msg := fmt.Sprintf("<%d>%s %s: %s", pri, timestamp, hostname, payload)
+	msg := fmt.Sprintf("<%d>%s cvert-ops: %s", syslogPriority(event.Severity), time.Now().UTC().Format(time.RFC3339), payload)
 	if sw.network == "tcp" {
 		// RFC 6587 §3.4.2: a line feed ends each message on a TCP stream. Neither payload
 		// format leaves a line feed inside a message, so the delimiter is unambiguous.
@@ -330,24 +329,45 @@ func (sw *SyslogWriter) formatMessage(event Event) ([]byte, error) {
 
 // syslogEvent is the JSON structure emitted for JSON-format syslog messages.
 type syslogEvent struct {
-	Timestamp  string         `json:"timestamp"`
-	EventType  string         `json:"event_type"`
-	Severity   string         `json:"severity"`
-	ActorIP    string         `json:"actor_ip,omitempty"`
-	ActorEmail string         `json:"actor_email,omitempty"`
-	UserID     string         `json:"user_id,omitempty"`
-	OrgID      string         `json:"org_id,omitempty"`
-	Details    map[string]any `json:"details,omitempty"`
+	Timestamp  string          `json:"timestamp"`
+	EventType  string          `json:"event_type"`
+	Severity   string          `json:"severity"`
+	ActorIP    string          `json:"actor_ip,omitempty"`
+	ActorEmail string          `json:"actor_email,omitempty"`
+	UserID     string          `json:"user_id,omitempty"`
+	OrgID      string          `json:"org_id,omitempty"`
+	Details    json.RawMessage `json:"details,omitempty"`
 }
 
-func formatJSON(event Event) ([]byte, error) {
+// encodeDetails returns an event's details as a JSON object, or nil if it has none. In
+// place of details longer than syslogMaxDetails it returns an object that says so: they can
+// hold text a user chose, which must not make the event too long to arrive.
+func encodeDetails(details map[string]any) (json.RawMessage, error) {
+	if len(details) == 0 {
+		return nil, nil
+	}
+	encoded, err := json.Marshal(details)
+	if err != nil {
+		return nil, fmt.Errorf("encode event details: %w", err)
+	}
+	if len(encoded) > syslogMaxDetails {
+		return json.RawMessage(fmt.Sprintf(`{"omitted":"%d bytes, see the event in the database"}`, len(encoded))), nil
+	}
+	return encoded, nil
+}
+
+func formatJSON(event Event) (string, error) {
+	details, err := encodeDetails(event.Details)
+	if err != nil {
+		return "", err
+	}
 	se := syslogEvent{
 		Timestamp:  time.Now().UTC().Format(time.RFC3339),
 		EventType:  event.Type,
 		Severity:   event.Severity,
 		ActorIP:    event.ActorIP,
 		ActorEmail: event.ActorEmail,
-		Details:    event.Details,
+		Details:    details,
 	}
 	if event.UserID != nil {
 		se.UserID = event.UserID.String()
@@ -355,7 +375,11 @@ func formatJSON(event Event) ([]byte, error) {
 	if event.OrgID != nil {
 		se.OrgID = event.OrgID.String()
 	}
-	return json.Marshal(se)
+	encoded, err := json.Marshal(se)
+	if err != nil {
+		return "", fmt.Errorf("encode event: %w", err)
+	}
+	return string(encoded), nil
 }
 
 // cefSeverity maps internal severity to CEF numeric severity (0-10).
@@ -370,43 +394,55 @@ func cefSeverity(severity string) int {
 	}
 }
 
-func formatCEF(event Event) string {
+func formatCEF(event Event) (string, error) {
 	// CEF:Version|Device Vendor|Device Product|Device Version|Signature ID|Name|Severity|Extensions
 	sevNum := cefSeverity(event.Severity)
 
-	var ext strings.Builder
+	details, err := encodeDetails(event.Details)
+	if err != nil {
+		return "", err
+	}
+
+	var ext []string
+	add := func(key, value string) {
+		ext = append(ext, key+"="+cefExtensionEscaper.Replace(cefText(value)))
+	}
 	if event.ActorIP != "" {
-		ext.WriteString("src=")
-		ext.WriteString(cefExtensionEscaper.Replace(event.ActorIP))
+		add("src", event.ActorIP)
 	}
 	if event.ActorEmail != "" {
-		if ext.Len() > 0 {
-			ext.WriteByte(' ')
-		}
-		ext.WriteString("suser=")
-		ext.WriteString(cefExtensionEscaper.Replace(event.ActorEmail))
+		add("suser", event.ActorEmail)
 	}
 	if event.UserID != nil {
-		if ext.Len() > 0 {
-			ext.WriteByte(' ')
-		}
-		ext.WriteString("duid=")
-		ext.WriteString(event.UserID.String())
+		add("suid", event.UserID.String())
 	}
 	if event.OrgID != nil {
-		if ext.Len() > 0 {
-			ext.WriteByte(' ')
-		}
-		ext.WriteString("cs1Label=org_id cs1=")
-		ext.WriteString(event.OrgID.String())
+		add("cs1Label", "org_id")
+		add("cs1", event.OrgID.String())
+	}
+	if details != nil {
+		add("cs2Label", "details")
+		add("cs2", string(details))
 	}
 
 	return fmt.Sprintf("CEF:0|CVErt-Ops|Security|1.0|%s|%s|%d|%s",
-		cefHeaderEscaper.Replace(event.Type),
-		cefHeaderEscaper.Replace(event.Type),
+		cefHeaderEscaper.Replace(cefText(event.Type)),
+		cefHeaderEscaper.Replace(cefText(event.Type)),
 		sevNum,
-		ext.String(),
-	)
+		strings.Join(ext, " "),
+	), nil
+}
+
+// cefText replaces the characters CEF cannot escape and a collector may take for the end of
+// a message or a line: control characters except CR and LF, and the Unicode line and
+// paragraph separators, by a space, and invalid UTF-8 by U+FFFD.
+func cefText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r != '\r' && r != '\n' && (unicode.IsControl(r) || r == '\u2028' || r == '\u2029') {
+			return ' '
+		}
+		return r
+	}, s)
 }
 
 // cefHeaderEscaper escapes a CEF header field: backslash and pipe. The header is a

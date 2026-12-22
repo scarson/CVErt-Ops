@@ -398,7 +398,9 @@ func TestSyslogWriter_CloseIsBoundedWhenCollectorStalls(t *testing.T) {
 	ln := listenSyslog(t, "127.0.0.1:0")
 	sw := newTestSyslogWriter(t, "tcp://"+ln.Addr().String(), "json")
 	for range 64 {
-		mustSend(t, sw, Event{Type: "large", Details: map[string]any{"padding": strings.Repeat("x", 1<<20)}})
+		if err := sw.enqueue(syslogMessage{eventType: "large", data: make([]byte, 1<<20)}); err != nil {
+			t.Fatalf("enqueue: %v", err)
+		}
 	}
 
 	start := time.Now()
@@ -444,7 +446,7 @@ func TestNewSyslogWriter_RefusesAddressWithoutHostOrPort(t *testing.T) {
 // header is one line and has no encoding for a newline.
 func TestFormatCEF_Escaping(t *testing.T) {
 	t.Parallel()
-	got := formatCEF(Event{
+	got := mustFormatCEF(t, Event{
 		Type:       "a|b\\c=d\r\ne",
 		Severity:   SeverityInfo,
 		ActorIP:    "10.0.0.1",
@@ -454,6 +456,68 @@ func TestFormatCEF_Escaping(t *testing.T) {
 		`src=10.0.0.1 suser=x|y\\z\=1\r\nCEF:0|forged\ntail`
 	if got != want {
 		t.Errorf("formatCEF =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func mustFormatCEF(t *testing.T, event Event) string {
+	t.Helper()
+	got, err := formatCEF(event)
+	if err != nil {
+		t.Fatalf("formatCEF: %v", err)
+	}
+	return got
+}
+
+// TestFormatCEF_Details checks that a CEF message carries what a JSON message does, and
+// that a value a user chose cannot add a field or end the message.
+func TestFormatCEF_Details(t *testing.T) {
+	t.Parallel()
+	userID, orgID := uuid.New(), uuid.New()
+	got := mustFormatCEF(t, Event{
+		Type: EventAuthLoginFailed, Severity: SeverityWarning, UserID: &userID, OrgID: &orgID,
+		Details: map[string]any{"key_name": "ci act=allowed\nCEF:0|x", "attempts": 3},
+	})
+	want := fmt.Sprintf(`CEF:0|CVErt-Ops|Security|1.0|%[1]s|%[1]s|6|suid=%[2]s cs1Label=org_id cs1=%[3]s `+
+		`cs2Label=details cs2={"attempts":3,"key_name":"ci act\=allowed\\nCEF:0|x"}`, EventAuthLoginFailed, userID, orgID)
+	if got != want {
+		t.Errorf("formatCEF =\n%s\nwant\n%s", got, want)
+	}
+	if _, err := formatCEF(Event{Details: map[string]any{"bad": func() {}}}); err == nil {
+		t.Error("details that cannot be encoded gave no error")
+	}
+}
+
+// TestSyslogWriter_BoundsDetails covers details too long for a collector or a datagram, such
+// as an API key's name, which its creator chooses. The event must still arrive, whole.
+func TestSyslogWriter_BoundsDetails(t *testing.T) {
+	t.Parallel()
+	for _, format := range []string{"json", "cef"} {
+		sw := newTestSyslogWriter(t, "udp://127.0.0.1:9", format)
+		msg, err := sw.formatMessage(Event{
+			Type: "large", ActorIP: "203.0.113.9", Details: map[string]any{"key_name": strings.Repeat("x", 100_000)},
+		})
+		if err != nil {
+			t.Fatalf("%s: format: %v", format, err)
+		}
+		if len(msg) > 2048 {
+			t.Errorf("%s: message of %d bytes, want at most the 2048 every receiver should accept", format, len(msg))
+		}
+		for _, part := range []string{"large", "203.0.113.9", `{"omitted":"100015 bytes`} {
+			if !strings.Contains(string(msg), part) {
+				t.Errorf("%s: message %q lacks %q", format, msg, part)
+			}
+		}
+	}
+}
+
+// TestFormatCEF_ControlCharacters covers characters CEF has no escape for. Some collectors
+// end a message at a NUL, and U+0085 and U+2028 are line breaks to others.
+func TestFormatCEF_ControlCharacters(t *testing.T) {
+	t.Parallel()
+	got := mustFormatCEF(t, Event{Type: "t\x00u", ActorEmail: "a\x00<82>b\x1b[0m\u0085c\u2028d\u2029e\xfff\tg"})
+	want := "CEF:0|CVErt-Ops|Security|1.0|t u|t u|3|suser=a <82>b [0m c d e\uFFFDf g"
+	if got != want {
+		t.Errorf("formatCEF = %q\nwant        %q", got, want)
 	}
 }
 

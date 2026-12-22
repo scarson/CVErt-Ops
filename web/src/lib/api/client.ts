@@ -1,9 +1,11 @@
 // ABOUTME: Typed API client for the CVErt Ops backend.
-// ABOUTME: Auto-configured with CSRF header, 401 refresh, forced-password-change, and network-failure handling.
+// ABOUTME: Auto-configured with CSRF header, 401 refresh, forced-password-change, rate-limit and network-failure handling.
 
 import createClient, { type Middleware } from 'openapi-fetch'
 import type { paths } from './schema'
 import { PROBLEM_ORG_SUSPENDED, PROBLEM_PASSWORD_CHANGE_REQUIRED, problemType } from './problems'
+import { rateLimitMiddleware } from './rateLimit'
+import { networkErrorResponse, send, sendAgain } from './transport'
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 
@@ -18,21 +20,6 @@ export const csrfMiddleware: Middleware = {
   },
 }
 
-// Builds the RFC 9457 problem response that stands in for a request that never
-// reached the server, so callers see it through the same `error` branch as a
-// server-side failure.
-function networkErrorResponse(): Response {
-  return new Response(
-    JSON.stringify({
-      type: 'about:blank',
-      title: 'Network Error',
-      status: 503,
-      detail: 'Could not reach the server. Check your connection and try again.',
-    }),
-    { status: 503, headers: { 'Content-Type': 'application/problem+json' } },
-  )
-}
-
 // Bounds each request made while holding the cross-tab refresh lock, so a stalled
 // request in one tab does not keep the other tabs from refreshing.
 const LOCKED_REQUEST_TIMEOUT_MS = 15_000
@@ -44,19 +31,14 @@ const LOCKED_REQUEST_TIMEOUT_MS = 15_000
 // behind several slow holders.
 const LOCK_WAIT_TIMEOUT_MS = 45_000
 
-// Sends a request and reports whether it succeeded. It calls fetch directly so a
-// 401 here does not re-enter the refresh middleware. With timeoutMs, it gives up
-// after that many milliseconds.
+// Sends a request and reports whether it succeeded. It bypasses the client, so a 401
+// here does not re-enter the refresh middleware. With timeoutMs, it gives up after
+// that many milliseconds instead of the limit of every request.
 async function requestSucceeds(url: string, init: RequestInit, timeoutMs?: number): Promise<boolean> {
-  const controller = new AbortController()
-  const timer = timeoutMs === undefined ? undefined : setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const res = await fetch(url, { ...init, credentials: 'include', signal: controller.signal })
-    return res.ok
+    return (await send(url, { ...init, credentials: 'include' }, timeoutMs)).ok
   } catch {
     return false
-  } finally {
-    clearTimeout(timer)
   }
 }
 
@@ -186,15 +168,7 @@ export const refreshMiddleware: Middleware = {
     // request's body, so the retry sends the copy made in onRequest. A request that
     // did not pass through onRequest (a direct call) has no copy and is cloned here,
     // which works only for a request without a body.
-    // A rejection here bypasses onError middleware, so network failures are converted in place.
-    try {
-      return await fetch(retryCopy ?? request.clone(), { credentials: 'include' })
-    } catch (err) {
-      if (request.signal.aborted) {
-        throw err
-      }
-      return networkErrorResponse()
-    }
+    return sendAgain(retryCopy ?? request.clone())
   },
 }
 
@@ -294,6 +268,7 @@ export const networkErrorMiddleware: Middleware = {
 const client = createClient<paths>({
   baseUrl: '/api/v1',
   credentials: 'include',
+  fetch: send,
 })
 
 // Error middleware runs in reverse order of registration and stops at the first
@@ -308,6 +283,9 @@ client.use(csrfMiddleware)
 // Response middleware runs in reverse order of registration, so the org-access
 // middleware, registered before the refresh middleware, sees the retried response.
 client.use(orgAccessMiddleware)
+// Between the two, so that a request refused for its rate only after a token refresh
+// waits too, and the org-access middleware sees the answer after the wait.
+client.use(rateLimitMiddleware)
 client.use(refreshMiddleware)
 client.use(passwordChangeRequiredMiddleware)
 

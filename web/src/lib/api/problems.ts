@@ -30,6 +30,12 @@ export function problemType(error: unknown): string | undefined {
   return type
 }
 
+/** The whole seconds a refusal asks to wait, or undefined when it names none. */
+export function retryAfterSeconds(response: Response): number | undefined {
+  const value = response.headers.get('Retry-After')
+  return value !== null && /^\d+$/.test(value) ? Number(value) : undefined
+}
+
 /** A message of a 422 and the member of the request body it is about. */
 export interface FieldError {
   location: string
@@ -116,8 +122,9 @@ export function problemDetail(error: unknown, fallback: string): string {
 }
 
 /**
- * Whether a failed request may have done its work all the same: the connection broke (which the
- * client reports as a 503), or a proxy answered in place of the server.
+ * Whether a failed request may have done its work all the same: the connection broke or no answer
+ * came in time (which the client reports as a 503 and a 504), or a proxy answered in place of the
+ * server.
  */
 export function isUnconfirmed(response: Response): boolean {
   return response.status >= 502 && response.status <= 504

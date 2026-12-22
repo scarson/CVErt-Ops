@@ -13,6 +13,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -279,11 +280,11 @@ func detailToPatch(d detailRecord) feed.CanonicalPatch {
 		}
 	}
 
-	// Affected CPEs from affected_release[].cpe (dedup on normalized key). Red Hat
-	// sends CPE 2.2 URIs; a value that is no CPE name is left out, and Fetch logs it.
+	// Affected CPEs (dedup on normalized key). Red Hat sends CPE 2.2 URIs; a value
+	// that is no CPE name is left out, and fetchDetail logs it.
 	seen := make(map[string]struct{})
-	for _, ar := range d.AffectedRelease {
-		cpe, ok := feed.NewAffectedCPE(ar.CPE)
+	for _, sent := range affectedProductCPEs(d) {
+		cpe, ok := feed.NewAffectedCPE(sent)
 		if !ok {
 			continue
 		}
@@ -298,6 +299,39 @@ func detailToPatch(d detailRecord) feed.CanonicalPatch {
 	p.VendorEnrichment = buildVendorEnrichment(d)
 
 	return p
+}
+
+// affectedProductCPEs returns the product CPEs of the entries that say a product is
+// affected, as Red Hat sent them and once each: every affected_release, which is a
+// shipped fix, and the package_state entries with an affected state. A product with
+// one affected package is affected, whatever the state of its other packages.
+func affectedProductCPEs(d detailRecord) []string {
+	var cpes []string
+	add := func(cpe string) {
+		if cpe != "" && !slices.Contains(cpes, cpe) {
+			cpes = append(cpes, cpe)
+		}
+	}
+	for _, ar := range d.AffectedRelease {
+		add(ar.CPE)
+	}
+	for _, ps := range d.PackageState {
+		if isAffectedState(ps.FixState) {
+			add(ps.CPE)
+		}
+	}
+	return cpes
+}
+
+// isAffectedState reports whether a package_state fix_state says the product is
+// affected. Red Hat's CSAF VEX files list the products it gives as "Affected", "Will
+// not fix", "Fix deferred" and "Out of support scope" as known_affected, and
+// those "Under investigation" under a status of their own: Red Hat has not decided
+// yet, and its record changes when it does. A value Red Hat is not known to send
+// counts as affected, as in the fix-status view: package_state holds no fixed
+// package, and a missed alert is worse than one too many.
+func isAffectedState(fixState string) bool {
+	return fixState != "Not affected" && fixState != "Under investigation"
 }
 
 // buildVendorEnrichment extracts Red Hat-specific metadata.
@@ -656,11 +690,11 @@ func (a *Adapter) fetchDetail(ctx context.Context, cveID string) (*feed.Canonica
 			slog.String("cve_id", cveID),
 			slog.String("score_raw", detail.CVSS3.BaseScore))
 	}
-	for _, ar := range detail.AffectedRelease {
-		if _, ok := feed.NewAffectedCPE(ar.CPE); !ok && ar.CPE != "" {
+	for _, cpe := range affectedProductCPEs(*detail) {
+		if _, ok := feed.NewAffectedCPE(cpe); !ok {
 			a.log.WarnContext(ctx, "redhat: dropping unusable CPE",
 				slog.String("cve_id", cveID),
-				slog.String("cpe_raw", ar.CPE))
+				slog.String("cpe_raw", cpe))
 		}
 	}
 	patch.RawPayload = raw

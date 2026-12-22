@@ -254,12 +254,16 @@ func TestDetailToPatch(t *testing.T) {
 		t.Errorf("References[1].URL = %q, want example advisory URL", p.References[1].URL)
 	}
 
-	// Affected CPEs from affected_release[].cpe
-	if len(p.AffectedCPEs) != 1 {
-		t.Fatalf("len(AffectedCPEs) = %d, want 1", len(p.AffectedCPEs))
+	// Affected CPEs from affected_release[].cpe and the unfixed package_state[].cpe
+	var cpes []string
+	for _, cpe := range p.AffectedCPEs {
+		cpes = append(cpes, cpe.CPE)
 	}
-	if p.AffectedCPEs[0].CPE != "cpe:2.3:a:redhat:enterprise_linux:9:*:*:*:*:*:*:*" {
-		t.Errorf("AffectedCPEs[0].CPE = %q", p.AffectedCPEs[0].CPE)
+	if want := []string{
+		"cpe:2.3:a:redhat:enterprise_linux:9:*:*:*:*:*:*:*",
+		"cpe:2.3:a:redhat:enterprise_linux:8:*:*:*:*:*:*:*",
+	}; !slices.Equal(cpes, want) {
+		t.Errorf("AffectedCPEs = %q, want %q", cpes, want)
 	}
 }
 
@@ -307,6 +311,51 @@ func TestDetailToPatch_AffectedCPEs(t *testing.T) {
 		if sentCPE := feed.StripNullBytes(sent[i]); release.CPE != sentCPE {
 			t.Errorf("enrichment CPE %d = %q, want %q as sent", i, release.CPE, sentCPE)
 		}
+	}
+}
+
+// TestDetailToPatch_AffectedCPEsFromPackageState: a release Red Hat lists only in
+// package_state is affected in every state but the two in which Red Hat does not say so.
+func TestDetailToPatch_AffectedCPEsFromPackageState(t *testing.T) {
+	t.Parallel()
+
+	const rhel9 = "cpe:/o:redhat:enterprise_linux:9"
+	stored := feed.AffectedCPE{
+		CPE:           "cpe:2.3:o:redhat:enterprise_linux:9:*:*:*:*:*:*:*",
+		CPENormalized: "cpe:2.3:o:redhat:enterprise_linux:9:*:*:*:*:*:*:*",
+	}
+	tests := []struct {
+		name    string
+		release []affectedRelease
+		states  []string
+		want    []feed.AffectedCPE
+	}{
+		{name: "affected", states: []string{"Affected"}, want: []feed.AffectedCPE{stored}},
+		{name: "will not fix", states: []string{"Will not fix"}, want: []feed.AffectedCPE{stored}},
+		{name: "fix deferred", states: []string{"Fix deferred"}, want: []feed.AffectedCPE{stored}},
+		{name: "out of support", states: []string{"Out of support scope"}, want: []feed.AffectedCPE{stored}},
+		{name: "a state Red Hat is not known to send", states: []string{"Pending review"}, want: []feed.AffectedCPE{stored}},
+		{name: "not affected", states: []string{"Not affected"}},
+		{name: "under investigation", states: []string{"Under investigation"}},
+		{name: "one affected package of several", states: []string{"Not affected", "Under investigation", "Fix deferred", "Affected"}, want: []feed.AffectedCPE{stored}},
+		{
+			name:    "a fixed package beside one not affected",
+			release: []affectedRelease{{CPE: rhel9}},
+			states:  []string{"Not affected"},
+			want:    []feed.AffectedCPE{stored},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			detail := detailRecord{Name: "CVE-2025-0001", AffectedRelease: tt.release}
+			for _, state := range tt.states {
+				detail.PackageState = append(detail.PackageState, packageState{FixState: state, CPE: rhel9, PackageName: "kernel"})
+			}
+			if got := detailToPatch(detail).AffectedCPEs; !slices.Equal(got, tt.want) {
+				t.Errorf("AffectedCPEs = %+v, want %+v", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -942,6 +991,11 @@ func TestFetch_UnusableCPELogged(t *testing.T) {
 				{"product_name": "Product A", "cpe": "cpe:/a:redhat:a++"},
 				{"product_name": "Product B", "cpe": "cpe:/a:redhat:b:1"},
 				{"product_name": "Product C", "cpe": ""}
+			],
+			"package_state": [
+				{"product_name": "Product D", "fix_state": "Affected", "package_name": "d1", "cpe": "cpe:/a:redhat:d++"},
+				{"product_name": "Product D", "fix_state": "Affected", "package_name": "d2", "cpe": "cpe:/a:redhat:d++"},
+				{"product_name": "Product E", "fix_state": "Not affected", "package_name": "e", "cpe": "cpe:/a:redhat:e++"}
 			]
 		}`))
 	}))
@@ -958,9 +1012,10 @@ func TestFetch_UnusableCPELogged(t *testing.T) {
 		t.Fatalf("Patches = %+v, want one record with one CPE", result.Patches)
 	}
 	logged := logBuf.String()
-	if strings.Count(logged, "\n") != 1 || !strings.Contains(logged, "redhat: dropping unusable CPE") ||
-		!strings.Contains(logged, "cve_id=CVE-2025-0001") || !strings.Contains(logged, "cpe_raw=cpe:/a:redhat:a++") {
-		t.Errorf("log = %q, want one warning that names the CVE and the CPE", logged)
+	if strings.Count(logged, "\n") != 2 || strings.Count(logged, "redhat: dropping unusable CPE") != 2 ||
+		strings.Count(logged, "cve_id=CVE-2025-0001") != 2 ||
+		!strings.Contains(logged, "cpe_raw=cpe:/a:redhat:a++") || !strings.Contains(logged, "cpe_raw=cpe:/a:redhat:d++") {
+		t.Errorf("log = %q, want one warning for each unusable CPE of an affected product", logged)
 	}
 }
 

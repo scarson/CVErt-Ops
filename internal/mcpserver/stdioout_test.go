@@ -71,15 +71,12 @@ func within[T any](t *testing.T, ch <-chan T, what string) T {
 	}
 }
 
-func newTestOutput(t *testing.T, w io.Writer) (*outputOwner, *bool) {
+// newTestOutput starts an output owner on w, and returns it and a channel that receives each
+// fatal signal. The signal can come after the failed Write has returned.
+func newTestOutput(t *testing.T, w io.Writer) (*outputOwner, <-chan struct{}) {
 	t.Helper()
-	fatal := new(bool)
-	var mu sync.Mutex
-	o := newOutputOwner(w, newTestClient(t, never(t)), func() {
-		mu.Lock()
-		defer mu.Unlock()
-		*fatal = true
-	})
+	fatal := make(chan struct{}, 4)
+	o := newOutputOwner(w, newTestClient(t, never(t)), func() { fatal <- struct{}{} })
 	t.Cleanup(func() {
 		o.shutdown()
 		within(t, o.done(), "the output goroutine to end")
@@ -123,8 +120,9 @@ func TestStdioOutputOwner(t *testing.T) {
 			if got, calls := w.state(); got != "" || calls != 0 {
 				t.Errorf("%s: %d writes, %q forwarded", name, calls, got)
 			}
-			if fatal, _ := o.failure(); !errors.Is(fatal, ErrOutputHeldKey) || !*onFatal {
-				t.Errorf("%s: failure %v, fatal signalled %v; want ErrOutputHeldKey, signalled", name, fatal, *onFatal)
+			within(t, onFatal, name+": the fatal signal")
+			if fatal, _ := o.failure(); !errors.Is(fatal, ErrOutputHeldKey) {
+				t.Errorf("%s: failure %v, want ErrOutputHeldKey", name, fatal)
 			}
 			if _, err := o.Write(frame); err == nil {
 				t.Errorf("%s: a frame was accepted after the failure", name)
@@ -148,8 +146,9 @@ func TestStdioOutputOwner(t *testing.T) {
 			if err == nil || errors.Is(err, io.EOF) || strings.Contains(err.Error(), testKey) {
 				t.Errorf("%s: Write error %v; want a fixed error that is not io.EOF", name, err)
 			}
-			if fatal, _ := o.failure(); !errors.Is(fatal, ErrOutputFailed) || !*onFatal {
-				t.Errorf("%s: failure %v, fatal signalled %v; want ErrOutputFailed, signalled", name, fatal, *onFatal)
+			within(t, onFatal, name+": the fatal signal")
+			if fatal, _ := o.failure(); !errors.Is(fatal, ErrOutputFailed) {
+				t.Errorf("%s: failure %v, want ErrOutputFailed", name, fatal)
 			}
 			if _, err := o.Write(frame); err == nil {
 				t.Errorf("%s: a frame was accepted after the failure", name)

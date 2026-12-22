@@ -35,6 +35,22 @@ func (o *laneOrder) all() []int {
 	return slices.Clone(o.order)
 }
 
+// quietContext is a context whose end shows in Err alone: Done never fires, so only the lane's
+// hand-over can wake a waiter that holds it.
+type quietContext struct {
+	context.Context
+	ended atomic.Bool
+}
+
+func (*quietContext) Done() <-chan struct{} { return nil }
+
+func (c *quietContext) Err() error {
+	if c.ended.Load() {
+		return context.Canceled
+	}
+	return nil
+}
+
 func TestStdioLane(t *testing.T) {
 	t.Parallel()
 
@@ -147,6 +163,30 @@ func TestStdioLane(t *testing.T) {
 			release()
 			if err := <-done; !errors.Is(err, context.Canceled) {
 				t.Errorf("the cancelled winner got %v, want context.Canceled", err)
+			}
+			rel, err := l.acquire(t.Context())
+			if err != nil {
+				t.Fatalf("the lane was stranded: %v", err)
+			}
+			rel()
+		})
+	})
+
+	t.Run("a waiter woken by the lane checks its context before taking it", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			l := &lane{}
+			release, _ := l.acquire(t.Context())
+			ctx := &quietContext{Context: t.Context()}
+			done := make(chan error, 1)
+			go func() {
+				_, err := l.acquire(ctx)
+				done <- err
+			}()
+			synctest.Wait()
+			ctx.ended.Store(true)
+			release()
+			if err := <-done; !errors.Is(err, context.Canceled) {
+				t.Errorf("the winner whose context had ended got %v, want context.Canceled", err)
 			}
 			rel, err := l.acquire(t.Context())
 			if err != nil {

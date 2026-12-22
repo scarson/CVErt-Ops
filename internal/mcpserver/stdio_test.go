@@ -336,16 +336,24 @@ func TestStdioIdentityGate(t *testing.T) {
 		for _, version := range []string{"2025-11-25", "2026-07-28"} {
 			api := whoamiAPI(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
 			h := startStdio(t, api, stdioOptions{})
-			changed, acked := make(chan struct{}, 8), make(chan struct{}, 8)
+			// A slow registration announces more than one change: only the first is kept, so the
+			// client's handler never waits for the test.
+			changed, acked := make(chan struct{}, 1), make(chan struct{}, 1)
+			signal := func(ch chan struct{}) {
+				select {
+				case ch <- struct{}{}:
+				default:
+				}
+			}
 			c := mcp.NewClient(&mcp.Implementation{Name: "stdio-test", Version: "v0"}, &mcp.ClientOptions{
-				ToolListChangedHandler: func(context.Context, *mcp.ToolListChangedRequest) { changed <- struct{}{} },
+				ToolListChangedHandler: func(context.Context, *mcp.ToolListChangedRequest) { signal(changed) },
 			})
 			// The client subscribes in the background and does nothing on the acknowledgement:
 			// this observes it, so the recovery below comes after the subscription.
 			c.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 				return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 					if method == "notifications/subscriptions/acknowledged" {
-						acked <- struct{}{}
+						signal(acked)
 					}
 					return next(ctx, method, req)
 				}

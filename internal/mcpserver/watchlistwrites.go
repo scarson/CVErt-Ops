@@ -35,13 +35,14 @@ const addWatchlistItemDescription = `Add one item to one of the org's watchlists
 
 Inputs:
 - watchlist_id: the watchlist's ID (a UUID), as list_watchlists gives it.
-- exactly one of: cve_id (a CVE ID such as CVE-2024-3094, stored in upper case); ecosystem (an OSV ecosystem name, compared exactly, such as npm or Debian:13) with package_name (1 to 255 characters, stored exactly as given; send the name without a namespace); or cpe (a CPE 2.3 prefix starting cpe:2.3:, at most 512 characters, stored exactly as given).
+- exactly one of: cve_id (a CVE ID such as CVE-2024-3094, stored in upper case); ecosystem (an OSV ecosystem name, compared exactly, such as npm or Debian:13) with package_name (1 to 255 characters, stored exactly as given); or cpe (a CPE 2.3 prefix starting cpe:2.3:, at most 512 characters, stored exactly as given).
+- package_name is the full name as the ecosystem writes it, any scope or group included: @types/node on npm, org.apache.logging.log4j:log4j-core on Maven, github.com/gin-gonic/gin on Go. An item matches an advisory by its ecosystem and this whole name: node on npm never matches advisories for @types/node.
 
 Result:
 - already_present: false when the item was added; true when the watchlist already held exactly this item (the server's type urn:cvert:error:watchlist_item_exists), which is a success that added nothing.
 - item: when added, the stored item as list_watchlist_items shows it (id, item_type, value, the type's own fields, created_at); when already present, the item as requested: item_type and its own fields (cve_id, ecosystem and package_name, or cpe_normalized), with no id and no created_at.
 
-A conflict of another kind is a tool error with status 409 and no type: for example the package is on the watchlist with a namespace, or the item was removed while the add ran. A watchlist that does not exist in the org, or has been deleted, is a tool error with status 404. A refused rate limit (status 429, type urn:cvert:error:rate_limited) is a tool error with retry_after_seconds; the write was not carried out.
+A conflict of another kind is a tool error with status 409 and no type: for example the package is already on the watchlist with a namespace stored beside its name (that item matches the same advisories as the one requested, because a namespace is not used for matching), or the item was removed while the add ran. A watchlist that does not exist in the org, or has been deleted, is a tool error with status 404. A refused rate limit (status 429, type urn:cvert:error:rate_limited) is a tool error with retry_after_seconds; the write was not carried out.
 
 ` + writeOutcomeNote + `
 

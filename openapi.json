@@ -666,7 +666,7 @@
             "type": "string"
           },
           "namespace": {
-            "description": "For a package item: the namespace, when listed.",
+            "description": "For a package item: the namespace, when listed. Not used for matching.",
             "type": "string"
           },
           "package_name": {
@@ -3019,9 +3019,11 @@
             "type": "string"
           },
           "namespace": {
+            "description": "Stored with the item and not used for matching. Leave it out, and give the scope or group in package_name.",
             "type": "string"
           },
           "package_name": {
+            "description": "The package's full name as its ecosystem writes it, any scope or group included, such as @types/node on npm or org.apache.logging.log4j:log4j-core on Maven. The item matches advisories by ecosystem and this whole name.",
             "type": "string"
           }
         },
@@ -6687,6 +6689,7 @@
             "type": "string"
           },
           "namespace": {
+            "description": "The namespace stored with a package item. Not used for matching.",
             "type": "string"
           },
           "package_name": {

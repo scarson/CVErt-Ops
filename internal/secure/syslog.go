@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -39,6 +40,9 @@ const (
 	// With the header and the other fields it fits the 2,048 bytes that RFC 5424 §6.1
 	// says every receiver should accept. It also keeps the queue small.
 	syslogMaxDetails = 1000
+
+	// syslogTimestamp is RFC 5424's timestamp format, which allows six fraction digits.
+	syslogTimestamp = "2006-01-02T15:04:05.000000Z07:00"
 )
 
 var (
@@ -306,6 +310,15 @@ func syslogPriority(severity string) int {
 	return facility + sev
 }
 
+// syslogHostname returns this host's name, or RFC 5424's "-" if it is unknown.
+func syslogHostname() string {
+	name, err := os.Hostname()
+	if err != nil || name == "" {
+		return "-"
+	}
+	return name
+}
+
 // formatMessage produces the syslog-formatted message bytes for the given event.
 func (sw *SyslogWriter) formatMessage(event Event) ([]byte, error) {
 	format := formatJSON
@@ -317,8 +330,10 @@ func (sw *SyslogWriter) formatMessage(event Event) ([]byte, error) {
 		return nil, err
 	}
 
-	// Syslog header: <priority>timestamp hostname: message
-	msg := fmt.Sprintf("<%d>%s cvert-ops: %s", syslogPriority(event.Severity), time.Now().UTC().Format(time.RFC3339), payload)
+	// RFC 5424 §6: <priority>version timestamp hostname application process-ID message-ID
+	// structured-data message, with "-" for a field that is not given.
+	msg := fmt.Sprintf("<%d>1 %s %s cvert-ops %d - - %s", syslogPriority(event.Severity),
+		time.Now().UTC().Format(syslogTimestamp), syslogHostname(), os.Getpid(), payload)
 	if sw.network == "tcp" {
 		// RFC 6587 §3.4.2: a line feed ends each message on a TCP stream. Neither payload
 		// format leaves a line feed inside a message, so the delimiter is unambiguous.

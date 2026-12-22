@@ -1610,7 +1610,7 @@ Feature flag precedence:
   - SSRF tests for webhook URLs
 - Static scanning: `golangci-lint` (with `govet`, `staticcheck`, `gosec`, `depguard`, `bodyclose`, `noctx`) on CI
 - Security events (sign-in failures, lockouts, token reuse, MFA and admin actions) go to `security_events` through an asynchronous, rate-limited writer (`internal/secure`); site admins read them at `GET /api/v1/admin/security-events`
-- `SIEM_SYSLOG_ADDR` also forwards them to a syslog collector over UDP or TCP, as JSON or CEF. The forwarder holds a queue of 1,000 events and reconnects by itself, so a slow or dead collector delays neither requests nor the database write; events it cannot deliver are counted (`cvertops_security_events_syslog_dropped_total`). TCP messages end with a line feed (RFC 6587 §3.4.2) rather than carrying an octet count: Splunk TCP inputs and line-based collectors read that directly, and no message contains a line feed because JSON and CEF escape it
+- `SIEM_SYSLOG_ADDR` also forwards them to a syslog collector over UDP or TCP, as JSON or CEF behind an RFC 5424 header. The forwarder holds a queue of 1,000 events and reconnects by itself, so a slow or dead collector delays neither requests nor the database write; events it cannot deliver are counted (`cvertops_security_events_syslog_dropped_total`). TCP messages end with a line feed (RFC 6587 §3.4.2) rather than carrying an octet count: Splunk TCP inputs and line-based collectors read that directly, and no message contains a line feed because JSON and CEF escape it
 - Org audit log (`audit_log`, Enterprise) records changes with secrets redacted (`internal/audit`)
 
 ---

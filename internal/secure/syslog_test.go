@@ -9,7 +9,10 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -225,7 +228,7 @@ func syslogEventTypes(t *testing.T, r *bufio.Reader, n int) []string {
 		if err != nil {
 			t.Fatalf("read message %d: %v (got %q)", len(types)+1, err, line)
 		}
-		_, payload, ok := strings.Cut(line, "cvert-ops: ")
+		_, payload, ok := strings.Cut(line, " - - ")
 		if !ok {
 			t.Fatalf("message %q has no syslog header", line)
 		}
@@ -518,6 +521,37 @@ func TestFormatCEF_ControlCharacters(t *testing.T) {
 	want := "CEF:0|CVErt-Ops|Security|1.0|t u|t u|3|suser=a <82>b [0m c d e\uFFFDf g"
 	if got != want {
 		t.Errorf("formatCEF = %q\nwant        %q", got, want)
+	}
+}
+
+// TestSyslogWriter_RFC5424Header checks the header fields of RFC 5424 §6.2: PRI and version,
+// timestamp, host, application, process ID, message ID and structured data.
+func TestSyslogWriter_RFC5424Header(t *testing.T) {
+	t.Parallel()
+	hostname, err := os.Hostname()
+	if err != nil {
+		t.Fatalf("hostname: %v", err)
+	}
+	for _, tc := range []struct{ severity, format, pri, payload string }{
+		{SeverityCritical, "json", "82", "{"},
+		{SeverityWarning, "json", "84", "{"},
+		{SeverityInfo, "cef", "86", "CEF:0|"},
+	} {
+		sw := newTestSyslogWriter(t, "udp://127.0.0.1:9", tc.format)
+		msg, err := sw.formatMessage(Event{Type: EventAuthLoginFailed, Severity: tc.severity})
+		if err != nil {
+			t.Fatalf("format: %v", err)
+		}
+		header := regexp.MustCompile(`^<(\d+)>1 (\S+) (\S+) cvert-ops (\d+) - - (.*)$`).FindStringSubmatch(string(msg))
+		if header == nil {
+			t.Fatalf("message %q has no RFC 5424 header", msg)
+		}
+		if _, err := time.Parse(time.RFC3339Nano, header[2]); err != nil {
+			t.Errorf("timestamp: %v", err)
+		}
+		if header[1] != tc.pri || header[3] != hostname || header[4] != strconv.Itoa(os.Getpid()) || !strings.HasPrefix(header[5], tc.payload) {
+			t.Errorf("message = %q, want priority %s, host %s, process %d and a payload starting %s", msg, tc.pri, hostname, os.Getpid(), tc.payload)
+		}
 	}
 }
 

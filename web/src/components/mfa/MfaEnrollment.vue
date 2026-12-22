@@ -16,6 +16,7 @@ import type { MfaMethod } from '@/stores/auth'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { useCopyText } from '@/composables/useCopyText'
 
 const props = defineProps<{ enrolledMethods: string[] }>()
 const emit = defineEmits<{
@@ -39,6 +40,7 @@ const showSecret = ref(false)
 const code = ref('')
 const error = ref('')
 const busy = ref(false)
+const { copyState, copyText } = useCopyText()
 
 // Reports a failed call: a rejected sign-in session goes to the parent,
 // anything else is shown inline.
@@ -59,6 +61,7 @@ async function setupTotp() {
   }
   qrDataUrl.value = `data:image/svg+xml,${encodeURIComponent(renderSVG(data.qr_code_uri))}`
   secret.value = data.secret
+  copyState.value = 'none'
   showSecret.value = false
   return true
 }
@@ -101,10 +104,6 @@ async function confirm() {
   busy.value = false
   emit('enrolled', data?.recovery_codes ?? [])
 }
-
-async function copySecret() {
-  await navigator.clipboard.writeText(secret.value)
-}
 </script>
 
 <template>
@@ -145,8 +144,24 @@ async function copySecret() {
           </button>
           <div v-if="showSecret" class="mt-2 flex items-center gap-2">
             <code class="break-all rounded bg-muted px-2 py-1 font-mono text-xs">{{ secret }}</code>
-            <Button type="button" size="sm" variant="outline" @click="copySecret">Copy</Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="copy-totp-secret"
+              @click="copyText(secret)"
+            >
+              {{ copyState === 'copied' ? 'Copied' : 'Copy' }}
+            </Button>
           </div>
+          <p
+            v-if="showSecret && copyState === 'failed'"
+            class="mt-2 text-destructive"
+            role="alert"
+            data-testid="copy-failed"
+          >
+            The key could not be copied. Select it above and copy it yourself.
+          </p>
         </div>
       </div>
       <p v-else class="text-sm text-muted-foreground">

@@ -3979,6 +3979,7 @@ export interface components {
             client_secret?: string;
             display_name?: string;
             enabled?: boolean;
+            /** @description The provider's issuer, exactly as its metadata and ID tokens give it. A different value, even by a trailing slash, removes every member's link to an account at the provider: members must link again before they can sign in through SSO. Changing the scheme or host needs client_secret in the same request. */
             issuer_url?: string;
             scopes?: string[];
         };

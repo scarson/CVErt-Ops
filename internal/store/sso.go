@@ -65,19 +65,33 @@ func (s *Store) GetSSOConnection(ctx context.Context, orgID uuid.UUID) (*SSOConn
 	return result, nil
 }
 
+// SSOIdentityProvider is the user_identities provider of the identities linked through an
+// SSO connection.
+func SSOIdentityProvider(connectionID uuid.UUID) string {
+	return "oidc:" + connectionID.String()
+}
+
 // UpdateSSOConnection applies edit to the org's SSO connection and returns the connection as
-// it was before and after, or (nil, nil, nil) if none exists. The row stays locked from the
-// read that edit receives until the write, so a concurrent edit or key rotation is neither
-// lost nor mixed with this one. edit changes the mutable fields in place. An error from edit
-// is returned as it is and stores nothing. edit must not block: it runs inside the transaction.
-func (s *Store) UpdateSSOConnection(ctx context.Context, orgID uuid.UUID, edit func(conn *SSOConnectionRow) error) (before, after *SSOConnectionRow, err error) {
-	return editRow(ctx, s, orgID, "sso connection",
+// it was before and after, or (nil, nil, 0, nil) if none exists. A concurrent edit or key
+// rotation is neither lost nor mixed with this one (see editRow). edit changes the mutable
+// fields in place.
+//
+// A subject is unique only within its issuer, so a changed issuer_url removes the identities
+// linked through the connection in the same transaction, and linksRemoved counts them. Two
+// issuers are the same only if the strings are equal: that is how sign-in compares the
+// stored issuer with the provider's metadata and the ID token's iss (OpenID Connect
+// Discovery 4.3 and Core 3.1.3.7), so a difference as small as a trailing slash is a change.
+func (s *Store) UpdateSSOConnection(ctx context.Context, orgID uuid.UUID, edit func(conn *SSOConnectionRow) error) (before, after *SSOConnectionRow, linksRemoved int64, err error) {
+	var issuer string
+	before, after, err = editRow(ctx, s, orgID, "sso connection",
 		func(q *generated.Queries) (SSOConnectionRow, error) {
-			return q.GetSSOConnectionForUpdate(ctx, orgID)
+			conn, err := q.GetSSOConnectionForUpdate(ctx, orgID)
+			issuer = conn.IssuerUrl
+			return conn, err
 		},
 		edit,
 		func(q *generated.Queries, conn *SSOConnectionRow) (SSOConnectionRow, error) {
-			return q.UpdateSSOConnection(ctx, generated.UpdateSSOConnectionParams{
+			updated, err := q.UpdateSSOConnection(ctx, generated.UpdateSSOConnectionParams{
 				OrgID:           orgID,
 				DisplayName:     conn.DisplayName,
 				IssuerUrl:       conn.IssuerUrl,
@@ -86,7 +100,69 @@ func (s *Store) UpdateSSOConnection(ctx context.Context, orgID uuid.UUID, edit f
 				Scopes:          conn.Scopes,
 				Enabled:         conn.Enabled,
 			})
+			if err != nil || updated.IssuerUrl == issuer {
+				return updated, err
+			}
+			linksRemoved, err = q.DeleteIdentitiesOfProvider(ctx, SSOIdentityProvider(updated.ID))
+			return updated, err
 		})
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	return before, after, linksRemoved, nil
+}
+
+// ErrSSOIssuerChanged reports that an SSO connection was deleted or no longer has the issuer
+// that vouched for an identity, so the identity must not be linked.
+var ErrSSOIssuerChanged = errors.New("the SSO connection no longer has this issuer")
+
+// LinkSSOIdentity links subject, an identity that issuerURL vouched for, to the user, or
+// updates the email of the link. It returns ErrSSOIssuerChanged and links nothing when
+// issuerURL is not the connection's issuer at the write. Uses withBypassTx: the link
+// callback has no org context.
+func (s *Store) LinkSSOIdentity(ctx context.Context, connectionID uuid.UUID, issuerURL string, userID uuid.UUID, subject, email string) error {
+	return s.withBypassTx(ctx, func(q *generated.Queries) error {
+		_, err := q.LockSSOConnectionForIssuer(ctx, generated.LockSSOConnectionForIssuerParams{ID: connectionID, IssuerUrl: issuerURL})
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrSSOIssuerChanged
+		}
+		if err != nil {
+			return fmt.Errorf("lock sso connection: %w", err)
+		}
+		if err := q.UpsertUserIdentity(ctx, generated.UpsertUserIdentityParams{
+			UserID:         userID,
+			Provider:       SSOIdentityProvider(connectionID),
+			ProviderUserID: subject,
+			Email:          email,
+		}); err != nil {
+			return fmt.Errorf("link sso identity: %w", err)
+		}
+		return nil
+	})
+}
+
+// GetUserBySSOIdentity returns the user linked to subject, an identity that issuerURL
+// vouched for, or (nil, nil) if there is none or issuerURL is not the connection's issuer.
+// Uses withBypassTx: the sign-in callback has no org context.
+func (s *Store) GetUserBySSOIdentity(ctx context.Context, connectionID uuid.UUID, issuerURL, subject string) (*generated.User, error) {
+	var result *generated.User
+	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
+		row, err := q.GetUserBySSOIdentity(ctx, generated.GetUserBySSOIdentityParams{
+			ConnectionID: connectionID,
+			IssuerUrl:    issuerURL,
+			Provider:     SSOIdentityProvider(connectionID),
+			Subject:      subject,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("get user by sso identity: %w", err)
+		}
+		result = &row
+		return nil
+	})
+	return result, err
 }
 
 // DeleteSSOConnection removes the org's SSO connection (cascades to email domains).

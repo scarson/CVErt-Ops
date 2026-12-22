@@ -84,7 +84,7 @@ func TestSSOConnection_Update(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 
-	before, after, err := db.UpdateSSOConnection(ctx, org.ID, func(conn *store.SSOConnectionRow) error {
+	before, after, _, err := db.UpdateSSOConnection(ctx, org.ID, func(conn *store.SSOConnectionRow) error {
 		conn.DisplayName, conn.IssuerUrl, conn.ClientID = "Updated", "https://new-idp.example.com", "new-client"
 		conn.ClientSecretEnc, conn.Scopes, conn.Enabled = []byte("enc2"), []string{"openid"}, true
 		return nil
@@ -129,7 +129,7 @@ func TestSSOConnection_UpdateRefusedByEditStoresNothing(t *testing.T) {
 	}
 
 	refused := errors.New("refused")
-	before, after, err := db.UpdateSSOConnection(ctx, org.ID, func(conn *store.SSOConnectionRow) error {
+	before, after, _, err := db.UpdateSSOConnection(ctx, org.ID, func(conn *store.SSOConnectionRow) error {
 		conn.DisplayName = "Changed"
 		return refused
 	})
@@ -150,7 +150,7 @@ func TestSSOConnection_UpdateWithoutConnection(t *testing.T) {
 	ctx := context.Background()
 	org := db.MustCreateOrg(t, ctx, "SSONoConnectionOrg")
 
-	before, after, err := db.UpdateSSOConnection(ctx, org.ID, func(*store.SSOConnectionRow) error {
+	before, after, _, err := db.UpdateSSOConnection(ctx, org.ID, func(*store.SSOConnectionRow) error {
 		t.Error("edit was called")
 		return nil
 	})
@@ -179,7 +179,7 @@ func TestSSOConnection_MetadataUpdateKeepsStoredSecret(t *testing.T) {
 		t.Fatalf("replace ciphertext: %v", err)
 	}
 
-	if _, _, err := db.UpdateSSOConnection(ctx, org.ID, func(conn *store.SSOConnectionRow) error {
+	if _, _, _, err := db.UpdateSSOConnection(ctx, org.ID, func(conn *store.SSOConnectionRow) error {
 		conn.DisplayName, conn.Enabled = "Renamed", true
 		return nil
 	}); err != nil {

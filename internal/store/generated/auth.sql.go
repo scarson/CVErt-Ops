@@ -107,6 +107,18 @@ func (q *Queries) DeleteExpiredRefreshTokens(ctx context.Context) (int64, error)
 	return result.RowsAffected()
 }
 
+const deleteIdentitiesOfProvider = `-- name: DeleteIdentitiesOfProvider :execrows
+DELETE FROM user_identities WHERE provider = $1
+`
+
+func (q *Queries) DeleteIdentitiesOfProvider(ctx context.Context, provider string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteIdentitiesOfProvider, provider)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const getIdentityByProviderAndUser = `-- name: GetIdentityByProviderAndUser :one
 SELECT id, user_id, provider, provider_user_id, email, created_at FROM user_identities
 WHERE provider = $1 AND user_id = $2

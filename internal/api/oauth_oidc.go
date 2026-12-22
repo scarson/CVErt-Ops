@@ -175,42 +175,43 @@ func (srv *Server) oidcInitRedirect(w http.ResponseWriter, r *http.Request, conn
 }
 
 // oidcVerifyCallback validates state/nonce, loads the SSO connection, exchanges the
-// authorization code, and verifies the ID token. Returns the connection ID and claims.
+// authorization code, and verifies the ID token. Returns the claims and the connection as it
+// was loaded: its IssuerUrl is the issuer that vouched for the claims.
 // On failure writes an error response and returns ok=false.
-func (srv *Server) oidcVerifyCallback(w http.ResponseWriter, r *http.Request, redirectURL string) (connID uuid.UUID, claims *oidcClaims, ok bool) {
+func (srv *Server) oidcVerifyCallback(w http.ResponseWriter, r *http.Request, redirectURL string) (conn *store.SSOConnectionRow, claims *oidcClaims, ok bool) {
 	ctx := r.Context()
 
 	// 1. Validate CSRF state and extract connection_id.
 	state := r.URL.Query().Get("state")
 	if err := srv.validateStateCookie(r, w, state); err != nil {
 		http.Error(w, "invalid state: "+err.Error(), http.StatusBadRequest)
-		return uuid.Nil, nil, false
+		return nil, nil, false
 	}
 	parts := strings.SplitN(state, "_", 2)
 	if len(parts) != 2 {
 		http.Error(w, "malformed state", http.StatusBadRequest)
-		return uuid.Nil, nil, false
+		return nil, nil, false
 	}
 	cID, err := uuid.Parse(parts[1])
 	if err != nil {
 		http.Error(w, "invalid connection_id in state", http.StatusBadRequest)
-		return uuid.Nil, nil, false
+		return nil, nil, false
 	}
 
 	// 2. Load SSO connection.
-	conn, err := srv.store.GetSSOConnectionByID(ctx, cID)
+	conn, err = srv.store.GetSSOConnectionByID(ctx, cID)
 	if err != nil {
 		slog.ErrorContext(ctx, "oidc callback: get connection", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
-		return uuid.Nil, nil, false
+		return nil, nil, false
 	}
 	if conn == nil {
 		http.Error(w, "SSO connection not found", http.StatusNotFound)
-		return uuid.Nil, nil, false
+		return nil, nil, false
 	}
 	if !conn.Enabled {
 		http.Error(w, "SSO connection is disabled", http.StatusForbidden)
-		return uuid.Nil, nil, false
+		return nil, nil, false
 	}
 
 	// 3. Build OIDC provider + oauth2 config.
@@ -218,7 +219,7 @@ func (srv *Server) oidcVerifyCallback(w http.ResponseWriter, r *http.Request, re
 	if err != nil {
 		slog.ErrorContext(ctx, "oidc callback: build config", "error", err)
 		http.Error(w, "SSO configuration error", http.StatusInternalServerError)
-		return uuid.Nil, nil, false
+		return nil, nil, false
 	}
 
 	// 4. Exchange authorization code for tokens, through the SSRF-safe client:
@@ -229,7 +230,7 @@ func (srv *Server) oidcVerifyCallback(w http.ResponseWriter, r *http.Request, re
 	if err != nil {
 		slog.ErrorContext(ctx, "oidc callback: exchange code", "error", err)
 		http.Error(w, "authentication failed", http.StatusBadRequest)
-		return uuid.Nil, nil, false
+		return nil, nil, false
 	}
 
 	// 5. Extract and verify the ID token.
@@ -237,14 +238,14 @@ func (srv *Server) oidcVerifyCallback(w http.ResponseWriter, r *http.Request, re
 	if !isStr || rawIDToken == "" {
 		slog.ErrorContext(ctx, "oidc callback: missing id_token in token response")
 		http.Error(w, "authentication failed", http.StatusBadRequest)
-		return uuid.Nil, nil, false
+		return nil, nil, false
 	}
 	verifier := provider.Verifier(&oidc.Config{ClientID: conn.ClientID}) //nolint:exhaustruct // only ClientID needed
 	idToken, err := verifier.Verify(ssoCtx, rawIDToken)
 	if err != nil {
 		slog.ErrorContext(ctx, "oidc callback: verify id token", "error", err)
 		http.Error(w, "authentication failed", http.StatusBadRequest)
-		return uuid.Nil, nil, false
+		return nil, nil, false
 	}
 
 	// 6. Extract claims.
@@ -252,25 +253,25 @@ func (srv *Server) oidcVerifyCallback(w http.ResponseWriter, r *http.Request, re
 	if err := idToken.Claims(&c); err != nil {
 		slog.ErrorContext(ctx, "oidc callback: extract claims", "error", err)
 		http.Error(w, "authentication failed", http.StatusInternalServerError)
-		return uuid.Nil, nil, false
+		return nil, nil, false
 	}
 	if c.Sub == "" {
 		http.Error(w, "missing sub in ID token", http.StatusBadRequest)
-		return uuid.Nil, nil, false
+		return nil, nil, false
 	}
 
 	// 7. Validate nonce.
 	storedNonce, err := srv.validateNonceCookie(r, w)
 	if err != nil {
 		http.Error(w, "invalid nonce: "+err.Error(), http.StatusBadRequest)
-		return uuid.Nil, nil, false
+		return nil, nil, false
 	}
 	if subtle.ConstantTimeCompare([]byte(storedNonce), []byte(c.Nonce)) != 1 {
 		http.Error(w, "nonce mismatch", http.StatusBadRequest)
-		return uuid.Nil, nil, false
+		return nil, nil, false
 	}
 
-	return cID, &c, true
+	return conn, &c, true
 }
 
 // ── Login flow ──────────────────────────────────────────────────────────────
@@ -312,15 +313,14 @@ func (srv *Server) oidcLoginHandler(w http.ResponseWriter, r *http.Request) {
 func (srv *Server) oidcCallbackHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	connID, claims, ok := srv.oidcVerifyCallback(w, r, srv.cfg.ExternalURL+"/api/v1/auth/oidc/callback")
+	conn, claims, ok := srv.oidcVerifyCallback(w, r, srv.cfg.ExternalURL+"/api/v1/auth/oidc/callback")
 	if !ok {
 		return
 	}
 
-	// Look up user by provider identity: "oidc:{connection_id}" + sub.
+	// Look up user by provider identity: the connection, its issuer and sub.
 	// SSO does NOT auto-create users — admin must link identities first.
-	providerKey := "oidc:" + connID.String()
-	user, err := srv.store.GetUserByProviderID(ctx, providerKey, claims.Sub)
+	user, err := srv.store.GetUserBySSOIdentity(ctx, conn.ID, conn.IssuerUrl, claims.Sub)
 	if err != nil {
 		slog.ErrorContext(ctx, "oidc callback: get user", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
@@ -365,11 +365,12 @@ func (srv *Server) oidcLinkInitHandler(w http.ResponseWriter, r *http.Request) {
 // oidcLinkCallbackHandler handles GET /api/v1/auth/oidc/link-callback.
 // Validates the OIDC token, reads the authenticated user from the JWT cookie,
 // and creates a user_identities record linking the user to their SSO identity.
-// Returns 409 if the provider identity is already linked to a different user.
+// Returns 409 if the provider identity is already linked to a different user, or if the
+// connection's issuer has changed since the callback read it.
 func (srv *Server) oidcLinkCallbackHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	connID, claims, ok := srv.oidcVerifyCallback(w, r, srv.cfg.ExternalURL+"/api/v1/auth/oidc/link-callback")
+	conn, claims, ok := srv.oidcVerifyCallback(w, r, srv.cfg.ExternalURL+"/api/v1/auth/oidc/link-callback")
 	if !ok {
 		return
 	}
@@ -390,8 +391,7 @@ func (srv *Server) oidcLinkCallbackHandler(w http.ResponseWriter, r *http.Reques
 	userID := jwtClaims.UserID
 
 	// Check if this provider identity is already linked to a different user.
-	providerKey := "oidc:" + connID.String()
-	existingUser, err := srv.store.GetUserByProviderID(ctx, providerKey, claims.Sub)
+	existingUser, err := srv.store.GetUserBySSOIdentity(ctx, conn.ID, conn.IssuerUrl, claims.Sub)
 	if err != nil {
 		slog.ErrorContext(ctx, "oidc link: check existing", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
@@ -403,30 +403,31 @@ func (srv *Server) oidcLinkCallbackHandler(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Create/update identity link.
-	if err := srv.store.UpsertUserIdentity(ctx, userID, providerKey, claims.Sub, claims.Email); err != nil {
+	err = srv.store.LinkSSOIdentity(ctx, conn.ID, conn.IssuerUrl, userID, claims.Sub, claims.Email)
+	if errors.Is(err, store.ErrSSOIssuerChanged) {
+		http.Error(w, "the SSO connection has changed: start linking again", http.StatusConflict)
+		return
+	}
+	if err != nil {
 		slog.ErrorContext(ctx, "oidc link: upsert identity", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 
-	// Audit: load connection to get orgID (link callback is a public route, no org context).
-	conn, connErr := srv.store.GetSSOConnectionByID(ctx, connID)
-	if connErr == nil && conn != nil {
-		srv.auditLog(r, audit.Entry{ //nolint:exhaustruct // optional fields
-			OrgID:      conn.OrgID,
-			ActorID:    &userID,
-			Action:     "create",
-			EntityType: "sso_identity",
-			EntityID:   userID.String(),
-			EntityName: claims.Email,
-			Success:    true,
-			NewState: map[string]any{
-				"provider_key":     providerKey,
-				"provider_user_id": claims.Sub,
-				"email":            claims.Email,
-			},
-		})
-	}
+	srv.auditLog(r, audit.Entry{ //nolint:exhaustruct // optional fields
+		OrgID:      conn.OrgID,
+		ActorID:    &userID,
+		Action:     "create",
+		EntityType: "sso_identity",
+		EntityID:   userID.String(),
+		EntityName: claims.Email,
+		Success:    true,
+		NewState: map[string]any{
+			"provider_key":     store.SSOIdentityProvider(conn.ID),
+			"provider_user_id": claims.Sub,
+			"email":            claims.Email,
+		},
+	})
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "linked"})
 }

@@ -36,7 +36,7 @@ type createSSOBody struct {
 
 type patchSSOBody struct {
 	DisplayName  *string  `json:"display_name,omitempty"`
-	IssuerURL    *string  `json:"issuer_url,omitempty"`
+	IssuerURL    *string  `json:"issuer_url,omitempty" doc:"The provider's issuer, exactly as its metadata and ID tokens give it. A different value, even by a trailing slash, removes every member's link to an account at the provider: members must link again before they can sign in through SSO. Changing the scheme or host needs client_secret in the same request."`
 	ClientID     *string  `json:"client_id,omitempty"`
 	ClientSecret *string  `json:"client_secret,omitempty"`
 	Scopes       []string `json:"scopes,omitempty"`
@@ -400,7 +400,7 @@ func (srv *Server) patchSSOHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	current, updated, err := srv.store.UpdateSSOConnection(r.Context(), orgID, func(conn *store.SSOConnectionRow) error {
+	current, updated, linksRemoved, err := srv.store.UpdateSSOConnection(r.Context(), orgID, func(conn *store.SSOConnectionRow) error {
 		// Sign-in sends the client secret to the issuer's token endpoint, so a stored secret
 		// stays with the scheme and host it was saved for.
 		if req.IssuerURL != nil && secretEnc == nil && !sameSchemeAndHost(*req.IssuerURL, conn.IssuerUrl) {
@@ -470,6 +470,15 @@ func (srv *Server) patchSSOHandler(w http.ResponseWriter, r *http.Request) {
 		UpdatedAt:    updated.UpdatedAt.Format(time.RFC3339),
 	}
 
+	newState := map[string]any{
+		"display_name": updated.DisplayName,
+		"issuer_url":   updated.IssuerUrl,
+		"client_id":    updated.ClientID,
+		"enabled":      updated.Enabled,
+	}
+	if updated.IssuerUrl != current.IssuerUrl {
+		newState["identity_links_removed"] = linksRemoved
+	}
 	srv.auditLog(r, audit.Entry{ //nolint:exhaustruct // optional fields
 		OrgID:      orgID,
 		Action:     "update",
@@ -483,12 +492,7 @@ func (srv *Server) patchSSOHandler(w http.ResponseWriter, r *http.Request) {
 			"client_id":    current.ClientID,
 			"enabled":      current.Enabled,
 		},
-		NewState: map[string]any{
-			"display_name": updated.DisplayName,
-			"issuer_url":   updated.IssuerUrl,
-			"client_id":    updated.ClientID,
-			"enabled":      updated.Enabled,
-		},
+		NewState: newState,
 	})
 
 	writeJSON(w, http.StatusOK, resp)

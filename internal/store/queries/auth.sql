@@ -46,6 +46,9 @@ VALUES ($1, $2, $3, $4)
 ON CONFLICT (provider, provider_user_id)
 DO UPDATE SET email = EXCLUDED.email;
 
+-- name: DeleteIdentitiesOfProvider :execrows
+DELETE FROM user_identities WHERE provider = $1;
+
 -- name: GetUserByProviderID :one
 SELECT u.* FROM users u
 JOIN user_identities ui ON ui.user_id = u.id

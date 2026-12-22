@@ -536,7 +536,7 @@ func TestRotateEncryptionKey_SSOMetadataEditKeepsNewCiphertext(t *testing.T) {
 		t.Fatalf("reEncryptAllEncryptedColumns: %v", err)
 	}
 
-	if _, _, err := db.UpdateSSOConnection(ctx, f.orgID, func(conn *store.SSOConnectionRow) error {
+	if _, _, _, err := db.UpdateSSOConnection(ctx, f.orgID, func(conn *store.SSOConnectionRow) error {
 		conn.DisplayName = "Renamed IDP"
 		return nil
 	}); err != nil {

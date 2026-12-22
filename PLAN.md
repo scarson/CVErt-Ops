@@ -1550,6 +1550,7 @@ AI augments UX; canonical data remains sourced from feeds.
 `POST /api/v1/orgs/{org_id}/ai/summarize/{cve_id}` (viewer+). A summary may include CVE content (description, scores, affected products) but must:
 - cite source fields, not invent
 - be cached per org, keyed by `(org_id, feature, prompt_version, input_hash)` with `input_hash = sha256(cve_id + material_hash)`, so a material change produces a new summary
+- name affected packages from the stored ones: at most 20, each at most 200 bytes with its ecosystem, cleaned like the description. When packages are left out, the prompt gives their number (`affected_packages_omitted`) and tells the model that the list is not complete. The material hash covers the packages, so a change to them produces a new summary
 
 Summaries are available on every tier within its daily quota; the planned Pro+ gate is not built.
 

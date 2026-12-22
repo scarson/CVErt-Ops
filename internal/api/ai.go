@@ -21,6 +21,7 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/ai"
 	"github.com/scarson/cvert-ops/internal/alert/dsl"
+	"github.com/scarson/cvert-ops/internal/ecosystem"
 	"github.com/scarson/cvert-ops/internal/metrics"
 	"github.com/scarson/cvert-ops/internal/store"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
@@ -199,7 +200,15 @@ func (srv *Server) summarizeHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Build input hash from CVE ID + material hash for cache key stability.
+	pkgs, err := srv.store.GetCVEAffectedPackageNames(r.Context(), cveID)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "ai: get affected packages", "error", err)
+		writeProblem(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+
+	// Build input hash from CVE ID + material hash for cache key stability. The material
+	// hash covers the affected packages.
 	materialHash := ""
 	if cve.MaterialHash.Valid {
 		materialHash = cve.MaterialHash.String
@@ -220,7 +229,7 @@ func (srv *Server) summarizeHandler(w http.ResponseWriter, r *http.Request) {
 		start:     start,
 	}
 	answer, ok := srv.answerAIRequest(w, r, req, checkSummaryAnswer, func(ctx context.Context) (aiAnswer, error) {
-		result, err := srv.llm.Summarize(ctx, buildSummaryInput(cve))
+		result, err := srv.llm.Summarize(ctx, buildSummaryInput(cve, pkgs))
 		response, _ := json.Marshal(result.Summary) // a string always marshals
 		return aiAnswer{response: response, inputTokens: result.InputTokens, outputTokens: result.OutputTokens}, err
 	})
@@ -490,13 +499,21 @@ func (srv *Server) logAIRequest(ctx context.Context, req aiRequest, answer aiAns
 	}
 }
 
-// buildSummaryInput constructs a CVESummaryInput from a CVE row.
-func buildSummaryInput(cve *generated.CVE) ai.CVESummaryInput {
+// The bounds on the affected packages in a summary prompt. A distribution's kernel advisories
+// can name hundreds, and the names are feed text of up to a kilobyte.
+const (
+	maxSummaryPackages     = 20
+	maxSummaryPackageBytes = 200 // a name with its ecosystem
+)
+
+// buildSummaryInput constructs a CVESummaryInput from a CVE row and its affected packages.
+func buildSummaryInput(cve *generated.CVE, pkgs []generated.GetCVEAffectedPackageNamesRow) ai.CVESummaryInput {
 	input := ai.CVESummaryInput{
 		CVEID:            cve.CveID,
 		ExploitAvailable: cve.ExploitAvailable,
 		InCISAKEV:        cve.InCisaKev,
 	}
+	input.AffectedPackages, input.AffectedPackagesOmitted = summaryPackages(pkgs)
 	if cve.Severity.Valid {
 		input.Severity = cve.Severity.String
 	}
@@ -516,6 +533,29 @@ func buildSummaryInput(cve *generated.CVE) ai.CVESummaryInput {
 		input.CWEIDs = cve.CweIds
 	}
 	return input
+}
+
+// summaryPackages returns pkgs as "name (ecosystem)", cleaned like the other feed text and
+// within the bounds of a summary prompt, and how many packages that leaves out. A name that is
+// too long is left out, not cut: a cut name is the name of another package. Spellings that
+// stand for one package count once.
+func summaryPackages(pkgs []generated.GetCVEAffectedPackageNamesRow) (listed []string, omitted int) {
+	seen := make(map[[2]string]bool, len(pkgs))
+	for _, p := range pkgs {
+		key := [2]string{p.Ecosystem, ecosystem.FoldPackageName(p.Ecosystem, p.PackageName)}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		name := textclean.Sanitize(p.PackageName)
+		entry := name + " (" + textclean.Sanitize(p.Ecosystem) + ")"
+		if name == "" || len(entry) > maxSummaryPackageBytes || len(listed) == maxSummaryPackages {
+			omitted++
+			continue
+		}
+		listed = append(listed, entry)
+	}
+	return listed, omitted
 }
 
 // cveIDPattern matches standard CVE identifiers (CVE-YYYY-NNNNN+).

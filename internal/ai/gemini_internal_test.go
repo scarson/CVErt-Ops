@@ -3,6 +3,7 @@
 package ai
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -64,6 +65,24 @@ func TestSummarizeSystemPrompt_SecurityPhrases(t *testing.T) {
 	for _, tc := range checks {
 		if !strings.Contains(summarizeSystemPrompt, tc.phrase) {
 			t.Errorf("summarizeSystemPrompt missing %s: %q", tc.name, tc.phrase)
+		}
+	}
+}
+
+// TestSummarizeSystemPrompt_NamesTheInputFields checks that the prompt explains the package
+// fields under the names that the input's JSON gives them.
+func TestSummarizeSystemPrompt_NamesTheInputFields(t *testing.T) {
+	t.Parallel()
+	input, err := json.Marshal(CVESummaryInput{AffectedPackages: []string{"libfoo (npm)"}, AffectedPackagesOmitted: 3}) //nolint:exhaustruct // test: only relevant fields set
+	if err != nil {
+		t.Fatalf("marshal the input: %v", err)
+	}
+	for _, field := range []string{"affected_packages", "affected_packages_omitted"} {
+		if !strings.Contains(string(input), `"`+field+`":`) {
+			t.Errorf("the input %s has no field %q", input, field)
+		}
+		if !strings.Contains(summarizeSystemPrompt, field+" ") {
+			t.Errorf("the summary prompt does not explain %q", field)
 		}
 	}
 }

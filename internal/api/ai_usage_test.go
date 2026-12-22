@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/ai"
 	"github.com/scarson/cvert-ops/internal/config"
+	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -36,8 +38,9 @@ const (
 // scriptedLLM is an LLM client whose answer to every call, of either feature, is the text
 // and the error that answer returns.
 type scriptedLLM struct {
-	calls  atomic.Int32
-	answer func(ctx context.Context) (string, error)
+	calls        atomic.Int32
+	answer       func(ctx context.Context) (string, error)
+	summaryInput atomic.Pointer[ai.CVESummaryInput] // of the latest summary request
 }
 
 func (l *scriptedLLM) GenerateStructuredQuery(ctx context.Context, _ string) (ai.GenerateResult, error) {
@@ -46,8 +49,9 @@ func (l *scriptedLLM) GenerateStructuredQuery(ctx context.Context, _ string) (ai
 	return ai.GenerateResult{QueryJSON: json.RawMessage(text), InputTokens: scriptedInputTokens, OutputTokens: scriptedOutputTokens}, err
 }
 
-func (l *scriptedLLM) Summarize(ctx context.Context, _ ai.CVESummaryInput) (ai.SummarizeResult, error) {
+func (l *scriptedLLM) Summarize(ctx context.Context, input ai.CVESummaryInput) (ai.SummarizeResult, error) {
 	l.calls.Add(1)
+	l.summaryInput.Store(&input)
 	text, err := l.answer(ctx)
 	return ai.SummarizeResult{Summary: text, InputTokens: scriptedInputTokens, OutputTokens: scriptedOutputTokens}, err
 }
@@ -407,6 +411,31 @@ func TestAIUsage_AnswersCarryTheirPromptVersion(t *testing.T) {
 		wantStatus(t, e.send(ctx, 0), http.StatusOK)
 		e.wantCalls(t, 2)
 	})
+}
+
+// TestSummarizeHandler_AffectedPackages checks that a summary request names the packages the
+// merge stored, each once, and that a change to them asks for another summary.
+func TestSummarizeHandler_AffectedPackages(t *testing.T) {
+	t.Parallel()
+	e := newAIUsageEnv(t, summarizeCase)
+	ctx := context.Background()
+	ranges := []feed.AffectedPackage{
+		{Ecosystem: "npm", PackageName: "libfoo", RangeType: "SEMVER", Introduced: "0", Fixed: "1.2.0"},
+		{Ecosystem: "npm", PackageName: "libfoo", RangeType: "SEMVER", Introduced: "2.0.0", Fixed: "2.1.0"},
+	}
+	summarize := func(wantCalls int32, wantPackages ...string) {
+		t.Helper()
+		e.db.MustIngest(t, ctx, feed.CanonicalPatch{CVEID: aiTestCVE(100), AffectedPackages: ranges}, "osv")
+		wantStatus(t, e.send(ctx, 100), http.StatusOK)
+		e.wantCalls(t, wantCalls)
+		if got := e.llm.summaryInput.Load().AffectedPackages; !slices.Equal(got, wantPackages) {
+			t.Errorf("affected packages in the prompt = %q, want %q", got, wantPackages)
+		}
+	}
+	summarize(1, "libfoo (npm)")
+	summarize(1, "libfoo (npm)") // the same packages: from the cache
+	ranges = append(ranges, feed.AffectedPackage{Ecosystem: "npm", PackageName: "libfoo-extra", RangeType: "SEMVER", Introduced: "0"})
+	summarize(2, "libfoo (npm)", "libfoo-extra (npm)")
 }
 
 // TestAIUsage_FailedCacheWriteKeepsTheAnswer checks that an answer which cannot be cached is

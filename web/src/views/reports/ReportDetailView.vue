@@ -57,6 +57,13 @@ const toggling = ref(false)
 const outcome = ref('')
 const actionError = ref('')
 
+// Without its text, an equal outcome of the next change is announced too.
+function openEdit() {
+  outcome.value = ''
+  actionError.value = ''
+  editOpen.value = true
+}
+
 function closeDialogs() {
   editOpen.value = false
   deleteOpen.value = false
@@ -156,7 +163,7 @@ async function deleteReport(): Promise<string | null> {
             <template v-if="report.status === 'paused'">{{ toggling ? 'Resuming...' : 'Resume' }}</template>
             <template v-else>{{ toggling ? 'Pausing...' : 'Pause' }}</template>
           </Button>
-          <Button type="button" variant="outline" data-testid="edit-report" :disabled="toggling" @click="editOpen = true">
+          <Button type="button" variant="outline" data-testid="edit-report" :disabled="toggling" @click="openEdit">
             <Pencil class="mr-1 size-4" aria-hidden="true" />
             Edit
           </Button>
@@ -166,7 +173,16 @@ async function deleteReport(): Promise<string | null> {
           </Button>
         </div>
       </div>
-      <p role="status" class="text-sm" :class="{ 'sr-only': !outcome }" data-testid="report-status">{{ outcome }}</p>
+      <!-- An open dialog hides the page from screen readers, except what has aria-live. -->
+      <p
+        role="status"
+        aria-live="polite"
+        class="text-sm"
+        :class="{ 'sr-only': !outcome }"
+        data-testid="report-status"
+      >
+        {{ outcome }}
+      </p>
       <p v-if="actionError" class="text-sm break-words text-destructive" role="alert" data-testid="action-error">
         {{ actionError }}
       </p>

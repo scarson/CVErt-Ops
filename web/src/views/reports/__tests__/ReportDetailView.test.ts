@@ -336,6 +336,20 @@ describe('ReportDetailView', () => {
       expect(findTestId('report-name')).toBeNull()
     })
 
+    // An equal text in the live region would not be announced a second time.
+    it('drops the outcome of the last change when the form opens', async () => {
+      mockPATCH.mockResolvedValue(ok({ ...weekly, name: 'Ops' }))
+      await openForm()
+      await setInputValue('report-name', 'Ops')
+      await submit()
+      const status = findTestId('report-status')!
+      expect(status.textContent).toBe('Report saved.')
+      // A dialog hides the page behind it from screen readers, except elements with aria-live.
+      expect(status.getAttribute('aria-live')).toBe('polite')
+      await click('edit-report')
+      expect(status.textContent).toBe('')
+    })
+
     it('says that the report is gone', async () => {
       mockPATCH.mockResolvedValue(problem(404, undefined, 'not found'))
       await openForm()

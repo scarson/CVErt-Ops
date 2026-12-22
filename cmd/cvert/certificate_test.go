@@ -190,3 +190,45 @@ func TestMCPNamesACertificateFaultDuringTheSession(t *testing.T) {
 		t.Errorf("whoami after the renewal: %v, want the identity", got)
 	}
 }
+
+// TestMCPToolListNamesACertificateFault starts cvert mcp against a server whose certificate cannot be
+// verified. A request for the tool list names the cause without the server's address, a name from the
+// certificate or the key, and lists the tools once the server shows a valid certificate.
+func TestMCPToolListNamesACertificateFault(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		edit func(*x509.Certificate)
+		want string
+	}{
+		"expired": {func(c *x509.Certificate) { c.NotAfter = time.Now().Add(-24 * time.Hour) }, "the server's TLS certificate has expired"},
+		"another host name": {func(c *x509.Certificate) {
+			c.IPAddresses, c.DNSNames = nil, []string{"elsewhere.example.test"}
+		}, "the server's TLS certificate is for another host name"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			authority := issueCertificate(t, nil, func(*x509.Certificate) {})
+			var shown atomic.Pointer[tls.Certificate]
+			shown.Store(issueCertificate(t, authority, tc.edit))
+			url, caFile := certificateServer(t, &shown, authority)
+			session := startMCP(t, url, mcpOptions{env: []string{"CVERT_CA_FILE=" + caFile}}).client(t)
+
+			_, err := session.ListTools(t.Context(), nil)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "the tool list is not available") {
+				t.Fatalf("tool list: %v, want an error that says the list is not available and %q", err, tc.want)
+			}
+			address := strings.TrimPrefix(url, "https://")
+			host, _, _ := strings.Cut(address, ":")
+			for _, detail := range []string{host, "elsewhere", testKey, "x509"} {
+				if strings.Contains(err.Error(), detail) {
+					t.Errorf("tool list: error %q holds %q", err, detail)
+				}
+			}
+
+			shown.Store(issueCertificate(t, authority, func(*x509.Certificate) {}))
+			if list, err := session.ListTools(t.Context(), nil); err != nil || len(list.Tools) == 0 {
+				t.Errorf("tool list after the renewal: %v, error %v; want the offered tools", list, err)
+			}
+		})
+	}
+}

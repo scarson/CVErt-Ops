@@ -47,13 +47,14 @@ func TestBuildSchemaDescription_Deterministic(t *testing.T) {
 
 func TestPromptVersion_Stable(t *testing.T) {
 	t.Parallel()
-	v1 := ai.PromptVersion()
-	v2 := ai.PromptVersion()
-	if v1 != v2 {
-		t.Errorf("PromptVersion not stable: %q vs %q", v1, v2)
-	}
-	if len(v1) != 8 {
-		t.Errorf("PromptVersion length = %d, want 8", len(v1))
+	for name, version := range map[string]func() string{"query": ai.QueryPromptVersion, "summary": ai.SummaryPromptVersion} {
+		v1, v2 := version(), version()
+		if v1 != v2 {
+			t.Errorf("%s prompt version not stable: %q vs %q", name, v1, v2)
+		}
+		if len(v1) != 8 {
+			t.Errorf("%s prompt version length = %d, want 8", name, len(v1))
+		}
 	}
 }
 

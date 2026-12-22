@@ -33,6 +33,6 @@
 - **go build ./...:** clean, after merging `dev` at `738b4fc3`
 - **golangci-lint run ./cmd/cvert/... ./internal/mcpserver/...:** 0 issues
 - **Tests:** each `TestMCP*` test failed first against a command that served nothing, then passed; the final run was with `-race`. `internal/mcpserver` whole once: ok. `TestCommandsAgainstARealServer/stdio`: one failing run (write tools never offered), one passing.
-- **Review:** the leaked server bytes and the lost last diagnostic each had a failing test first. Seventeen deliberate defects in `cmd/cvert` were each run against the narrowest test: all are caught except the removal of the web base's whole-string key check, which the checks of its path and host repeat.
+- **Review:** the leaked server bytes and the lost last diagnostic each had a failing test first. Sixteen deliberate defects in `cmd/cvert` were each run against the narrowest test. Two in the check of stderr for the key passed until `TestMCPStderrWithholdsTheKey` was added; the rest are caught except the removal of the web base's whole-string key check, which the checks of its path and host repeat.
 - **Clients that do not use the Go SDK:** the built binary against a stub API with the official TypeScript SDK 1.32.3 and Python SDK 2.4.0: initialize, tool list, one read, a write tool not offered (refused, no request), end of input. The TypeScript run also had a named write that the API refused with 403, and saw exit 0.
 - **Not run:** a real agent host, Windows, macOS. `GOOS=windows go vet ./cmd/cvert` is clean.

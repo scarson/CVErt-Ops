@@ -13,8 +13,12 @@ import client from '@/lib/api/client'
 
 const props = defineProps<{ searchId: string; canEdit: boolean }>()
 
-// The caller may not see the search any more, or not now, so the page must not show it either.
-const emit = defineEmits<{ refused: [status: ResourceStatus, message: string] }>()
+const emit = defineEmits<{
+  /** The caller may not see the search any more, or not now, so the page must not show it either. */
+  refused: [status: ResourceStatus, message: string]
+  /** The results come from a later run than the first, and the search may have been changed since. */
+  ranAgain: []
+}>()
 
 const { cursor, hasPrev, hasNext, setNextCursor, goNext, goPrev } = usePagination()
 
@@ -61,9 +65,14 @@ const emptyText = computed(() => {
   return hasPrev.value ? 'No more CVEs match.' : 'No CVE matches this search.'
 })
 
+async function runAgain() {
+  await reload()
+  if (status.value === 'ready') emit('ranAgain')
+}
+
 function turn(page: () => void) {
   page()
-  void reload()
+  void runAgain()
 }
 </script>
 
@@ -81,7 +90,7 @@ function turn(page: () => void) {
       :message="message"
       :empty="isEmpty"
       loading-text="Running the search..."
-      @retry="reload"
+      @retry="runAgain"
     >
       <template #empty>
         <p class="text-sm text-muted-foreground" data-testid="no-results">{{ emptyText }}</p>

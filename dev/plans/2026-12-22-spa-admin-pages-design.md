@@ -86,7 +86,7 @@ Every page and every independently loaded section uses one composable and one co
 
 A **background refresh** (polling, or reloading after a mutation) keeps the content on screen and does not go back to `loading`. If it fails, the content stays and a line above it says that it may be out of date.
 
-**Org switch.** List and settings pages reload, and drop what belongs to the other org: the page cursor and a filter that holds an ID. Detail, new and edit pages go to their list, as `WatchlistDetailView` does, because the record and the watchlists in a draft belong to the other org.
+**Org switch.** List and settings pages reload, and drop what belongs to the other org: the page cursor and a filter that holds an ID. Detail, new and edit pages go to their list, as `WatchlistDetailView` does, because the record and the watchlists in a draft belong to the other org. A form with unsaved changes is asked about before the switch, not after it, when nothing could be kept.
 
 **Empty states** say what the thing is for and offer the create button to those who may create. A filtered list that is empty says so and offers to clear the filter instead.
 
@@ -183,7 +183,7 @@ A saved search holds a DSL query, not the filters of the CVE Search page. So it 
 
 **List** (`list-saved-searches`, up to 200, not paged): name (link), Private or Shared, "Yours" for the caller's own, last updated. A filter All, Private or Shared (`visibility`), in the URL.
 
-**Detail** (`get-saved-search`, `execute-saved-search`): the query in words, and its results at once, in the existing `CveResultsTable` with Previous and Next, 25 per page. A 422 "saved search has invalid query" says so and offers Edit to those who may. Edit and Delete show when the caller is a member or above and `is_creator` is true, or the search is shared and the caller is an admin or above.
+**Detail** (`get-saved-search`, `execute-saved-search`): the query in words, and its results at once, in the existing `CveResultsTable` with Previous and Next, 25 per page. After each later page the search is loaded again, because another user may have changed its conditions. A 422 "saved search has invalid query" says so and offers Edit to those who may. Edit and Delete show when the caller is a member or above and `is_creator` is true, or the search is shared and the caller is an admin or above.
 
 **New and edit**: name (at most 255 characters), "Share with everyone in the organization", and the query. The API reports an invalid `query_json` as one message without a condition, so the page checks through `validate-alert-rule` with no watchlists, as the rule editor does, and shows messages at their conditions. A stored `nl_query` is shown read-only and never sent; writing one belongs to natural-language search.
 
@@ -380,7 +380,7 @@ Choices made here. Say so if you want one changed:
 | Forbidden pages explain themselves; navigation hides their entries | a redirect |
 | Native selects and checkboxes on these pages | reka-ui selects |
 | Watchlists and AI summary left out of reports until the digest uses them | offering stored settings that do nothing |
-| No warning when leaving an editor with unsaved changes | a leave guard. Cheap to add if testers lose work |
+| One question, "Discard your changes?", before a form with unsaved changes is left: rules, saved searches, channels, reports, the SSO connection and its domains (`useUnsavedChanges`). It is asked on a link, Back, Cancel, closing a dialog and choosing another organization; closing or reloading the tab gets the browser's own question. Signing out and the end of a session are never held up | no warning. Losing a long query to a stray click costs more than one question |
 | Dates in rules edited in UTC | local time, converted |
 | A generated vocabulary file with a drift test | a vocabulary endpoint |
 | The API asks for the SSO client secret again when the issuer moves to another host (G10), as it does for channels | keeping the stored secret |

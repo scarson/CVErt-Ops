@@ -14,6 +14,7 @@ import {
   isComplete,
   parseQueryText,
   queryFromDraft,
+  type EditedQuery,
   type QueryDraft,
   type RuleQuery,
 } from '@/lib/alertRules/draft'
@@ -34,9 +35,8 @@ const props = defineProps<{
   submitErrors?: FieldError[]
 }>()
 
-// `query` is null while it is unfinished or not readable. `blocked` says that it cannot be saved
-// as it is: the page then sends nothing and calls focusFirstError.
-const emit = defineEmits<{ change: [state: { query: RuleQuery | null; blocked: boolean }] }>()
+// While the query is `blocked`, the page sends nothing and calls focusFirstError.
+const emit = defineEmits<{ change: [state: EditedQuery] }>()
 
 type View = 'builder' | 'json'
 
@@ -67,6 +67,15 @@ let textOfDraft: string | null = null
 
 // The keys of a query's conditions in the draft it was built from.
 const keysOf = new WeakMap<RuleQuery, number[]>()
+
+// What the user sees and can change, whichever view it is in.
+const content = computed(() =>
+  view.value === 'json' && text.value !== textOfDraft
+    ? text.value
+    : JSON.stringify([draft.value.logic, draft.value.conditions.map((condition) => ({ ...condition, key: 0 }))]),
+)
+const openedContent = content.value
+const touched = computed(() => content.value !== openedContent)
 
 const parsed = computed(() => parseQueryText(text.value))
 
@@ -182,10 +191,10 @@ const blocked = computed(
 )
 
 function emitState() {
-  emit('change', { query: query.value, blocked: blocked.value })
+  emit('change', { query: query.value, blocked: blocked.value, touched: touched.value })
 }
 onMounted(emitState)
-watch([query, blocked], emitState)
+watch([query, blocked, touched], emitState)
 
 /** Shows every error, those of unfinished conditions included, and focuses the first. */
 async function focusFirstError() {

@@ -10,6 +10,16 @@ export interface RuleQuery {
   conditions: unknown[]
 }
 
+/** What the query editor tells the form around it. */
+export interface EditedQuery {
+  /** Null while it is unfinished or not readable. */
+  query: RuleQuery | null
+  /** It cannot be saved as it is. */
+  blocked: boolean
+  /** The editor holds something else than when it opened. */
+  touched: boolean
+}
+
 export type EditorKind =
   | 'number'
   | 'datetime'

@@ -6,7 +6,9 @@ import { ref, computed } from 'vue'
 import client from '@/lib/api/client'
 import { useOrgRequests, type OrgRequest } from '@/composables/useOrgRequests'
 import { useOrgRole } from '@/composables/useOrgRole'
+import { problemMessage } from '@/lib/api/problems'
 import { rolesAssignableBy } from '@/lib/roles'
+import PageState from '@/components/PageState.vue'
 import InviteMemberDialog from '@/components/settings/InviteMemberDialog.vue'
 import type { InvitationEntry } from '@/components/settings/InviteMemberDialog.vue'
 import { Button } from '@/components/ui/button'
@@ -47,6 +49,8 @@ interface MemberEntry {
 
 const members = ref<MemberEntry[]>([])
 const invitations = ref<InvitationEntry[]>([])
+const invitationsStatus = ref<'loading' | 'ready' | 'error'>('ready')
+const invitationsError = ref('')
 const loading = ref(true)
 const error = ref('')
 const inviteDialogOpen = ref(false)
@@ -98,6 +102,7 @@ async function fetchMembers() {
   loading.value = true
   error.value = ''
   invitations.value = []
+  invitationsStatus.value = 'ready'
 
   try {
     const { data, error: fetchError } = await client.GET('/orgs/{org_id}/members', {
@@ -125,6 +130,9 @@ async function fetchMembers() {
 }
 
 async function fetchInvitations({ orgId, isCurrent }: OrgRequest) {
+  const fallback = 'Failed to load invitations. Please try again.'
+  invitationsStatus.value = 'loading'
+
   try {
     const { data, error: fetchError } = await client.GET('/orgs/{org_id}/invitations', {
       params: { path: { org_id: orgId } },
@@ -133,10 +141,15 @@ async function fetchInvitations({ orgId, isCurrent }: OrgRequest) {
 
     if (!fetchError) {
       invitations.value = data.items as InvitationEntry[]
+      invitationsStatus.value = 'ready'
+      return
     }
+    invitationsError.value = problemMessage(fetchError, fallback)
   } catch {
-    // Silently fail — invitations are supplementary
+    if (!isCurrent()) return
+    invitationsError.value = fallback
   }
+  invitationsStatus.value = 'error'
 }
 
 async function changeRole(userId: string, newRole: string) {
@@ -227,7 +240,7 @@ async function cancelInvitation(invitationId: string) {
 
 function onInvited(entry: InvitationEntry) {
   // The list on its way may or may not hold the entry, and a failed one hides it.
-  if (loading.value || error.value) {
+  if (loading.value || error.value || invitationsStatus.value !== 'ready') {
     fetchMembers()
     return
   }
@@ -350,9 +363,15 @@ defineExpose({ changeRole, rolesAssignableBy })
       </Table>
 
       <!-- Pending Invitations -->
-      <div v-if="invitations.length > 0" class="space-y-4">
+      <div v-if="invitations.length > 0 || invitationsStatus !== 'ready'" class="space-y-4">
         <h2 class="text-lg font-semibold tracking-tight">Pending Invitations</h2>
         <p v-if="cancelError" class="text-sm text-destructive" role="alert">{{ cancelError }}</p>
+        <PageState
+          :status="invitationsStatus"
+          :message="invitationsError"
+          loading-text="Loading invitations..."
+          @retry="fetchInvitations(startLoad())"
+        >
         <Table>
           <TableHeader>
             <TableRow>
@@ -390,6 +409,7 @@ defineExpose({ changeRole, rolesAssignableBy })
             </TableRow>
           </TableBody>
         </Table>
+        </PageState>
       </div>
     </template>
     </div>

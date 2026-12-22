@@ -493,6 +493,28 @@ describe('route guards', () => {
       }
     })
 
+    it('leaves the title and focus alone when a navigation is cancelled', async () => {
+      const auth = useAuthStore()
+      auth.user = makeUser({ orgs: [makeOrg()] })
+      auth.setActiveOrg('org-1')
+      const router = createTestRouter()
+      await router.push('/cves')
+      await nextTick()
+      const link = document.body.appendChild(document.createElement('button'))
+      const h1 = document.body.appendChild(document.createElement('h1'))
+      try {
+        link.focus()
+        router.beforeEach(() => false)
+        await router.push('/watchlists')
+        await nextTick()
+        expect(document.title).toBe('CVE Search | CVErt Ops')
+        expect(document.activeElement).toBe(link)
+      } finally {
+        link.remove()
+        h1.remove()
+      }
+    })
+
     it('focuses the h1 element after route change', async () => {
       const auth = useAuthStore()
       auth.user = makeUser({ orgs: [makeOrg()] })

@@ -21,12 +21,18 @@ const props = defineProps<{
   description: string
   confirmLabel: string
   pendingLabel: string
+  cancelLabel?: string
   phrase?: string
   /** Runs the action. Resolves to null on success, or to the error to show. */
   action: () => Promise<string | null>
 }>()
 
-const emit = defineEmits<{ 'update:open': [open: boolean]; done: [] }>()
+const emit = defineEmits<{
+  'update:open': [open: boolean]
+  done: []
+  /** The dialog has left the screen, and keyboard focus goes back to where it was. */
+  closed: []
+}>()
 
 // The error slot shows an error that needs more than text, such as a link to what blocks the action.
 defineSlots<{ error?: (props: { message: string }) => unknown }>()
@@ -94,6 +100,7 @@ async function confirm() {
     <AlertDialogContent
       class="max-h-[calc(100dvh-2rem)] overflow-y-auto wrap-anywhere"
       @open-auto-focus.prevent="focusFirst"
+      @close-auto-focus="emit('closed')"
     >
       <AlertDialogHeader>
         <AlertDialogTitle>{{ title }}</AlertDialogTitle>
@@ -126,7 +133,7 @@ async function confirm() {
           :disabled="pending"
           @click="onUpdateOpen(false)"
         >
-          Cancel
+          {{ cancelLabel ?? 'Cancel' }}
         </Button>
         <Button
           type="button"

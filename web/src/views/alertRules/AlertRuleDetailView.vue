@@ -16,7 +16,7 @@ import { useActivationPolling } from '@/composables/useActivationPolling'
 import { useOrgResource } from '@/composables/useOrgResource'
 import { useOrgRole } from '@/composables/useOrgRole'
 import client from '@/lib/api/client'
-import { problemMessage } from '@/lib/api/problems'
+import { isUnconfirmed, problemMessage } from '@/lib/api/problems'
 import { describeConditions } from '@/lib/alertRules/describe'
 import { isRunning, type RuleStatus } from '@/lib/alertRules/status'
 import { formatDateTime } from '@/lib/dates'
@@ -90,22 +90,32 @@ onScopeDispose(() => (left = true))
 async function setEnabled(enabled: boolean): Promise<string | null> {
   const fallback = `Could not ${enabled ? 'activate' : 'disable'} the rule. Please try again.`
   const params = ruleParams()
+  // Another rule or organization is on screen, or about to be.
+  const elsewhere = () => left || params.path.id !== props.id || params.path.org_id !== auth.activeOrgId
+  let failure = fallback
   try {
-    const { data, error } = await client.PATCH('/orgs/{org_id}/alert-rules/{id}', {
+    const { data, error, response } = await client.PATCH('/orgs/{org_id}/alert-rules/{id}', {
       params,
       body: { enabled },
     })
-    if (!data) return problemMessage(error, fallback)
-    // Another rule or organization is on screen, or about to be.
-    if (left || params.path.id !== props.id || params.path.org_id !== auth.activeOrgId) return null
-    const mayBePolling = rule.value?.status === 'activating'
-    rule.value = data
-    // Overtakes a poll that was answered before the change.
-    if (mayBePolling) void refresh()
-    return null
+    if (data) {
+      if (elsewhere()) return null
+      const mayBePolling = rule.value?.status === 'activating'
+      rule.value = data
+      // Overtakes a poll that was answered before the change.
+      if (mayBePolling) void refresh()
+      return null
+    }
+    failure = problemMessage(error, fallback)
+    if (!isUnconfirmed(response)) return failure
   } catch {
-    return fallback
+    // Without an answer either.
   }
+  if (elsewhere()) return null
+  // The change may have been made all the same, which the rule says once it is loaded again.
+  await refresh()
+  if (elsewhere() || !rule.value) return null
+  return running.value === enabled ? null : failure
 }
 
 async function activate() {
@@ -224,7 +234,11 @@ function onDeleted() {
             :id="rule.id"
             resource="alert-rules"
             :can-edit="canEdit"
-            empty-warning="This rule notifies nobody until you add a channel."
+            :empty-warning="
+              canEdit
+                ? 'This rule notifies nobody until you add a channel.'
+                : 'This rule has no channels, so it notifies nobody.'
+            "
           />
         </section>
 

@@ -187,8 +187,33 @@ describe('SavedSearchDetailView', () => {
       expect(lastQuery()).toEqual({ cursor: 'c1', limit: 25 })
       await press('prev-page')
       expect(lastQuery()).toEqual({ cursor: undefined, limit: 25 })
-      // Turning a page asks only for the page.
-      expect(api.GET).toHaveBeenCalledTimes(1)
+      // Turning a page asks for the page, and once for the search it was found by.
+      expect(api.GET.mock.calls.map((c) => c[0])).toEqual(Array(5).fill(SEARCH))
+    })
+
+    it('bring the conditions they were found by, when another user changed those before the next page', async () => {
+      api.POST.mockResolvedValue(results(['CVE-2024-0001'], 'c1'))
+      await openPage()
+      expect(get('search-query').text()).not.toContain('Severity')
+      api.POST.mockImplementation(() => {
+        // Changed while the page is on its way, so only a load after it can tell.
+        setSearch({ query_json: { logic: 'and', conditions: [{ field: 'severity', operator: 'eq', value: 'low' }] } })
+        return Promise.resolve(results(['CVE-2024-0002']))
+      })
+      await press('next-page')
+      expect(get('search-query').text()).toContain('Severity is low')
+      expect(wrapper.text()).toContain('CVE-2024-0002')
+      expect(runs()).toHaveLength(2)
+    })
+
+    it('of another page stay when the search cannot be loaded again', async () => {
+      api.POST.mockResolvedValueOnce(results(['CVE-2024-0001'], 'c1')).mockResolvedValue(results(['CVE-2024-0002']))
+      await openPage()
+      answers[SEARCH] = problem(500, undefined, 'internal error')
+      await press('next-page')
+      expect(wrapper.text()).toContain('CVE-2024-0002')
+      expect(has('search-query')).toBe(true)
+      expect(has('retry')).toBe(false)
     })
 
     it('are asked for once however often a button is pressed, and focus stays on it', async () => {

@@ -24,7 +24,7 @@
     {{if eq (len .CVEs) 0}}
     <div style="text-align:center;padding:32px 0">
       <p style="font-size:14px;color:#888">{{.EmptyText}}</p>
-      <p style="font-size:13px;color:#aaa">CVErt Ops is running and will report changes when they appear.</p>
+      {{if .EmptyNote}}<p style="font-size:13px;color:#aaa">{{.EmptyNote}}</p>{{end}}
     </div>
     {{else}}
     <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">

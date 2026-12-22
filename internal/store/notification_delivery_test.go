@@ -1424,7 +1424,7 @@ func TestDigestCVEs(t *testing.T) {
 	}
 
 	// Test 1: No severity filter — should return D001 and D002 (not D003, too old).
-	all, err := s.DigestCVEs(ctx, since, nil, nil)
+	all, err := s.DigestCVEs(ctx, store.DigestQuery{Since: since})
 	if err != nil {
 		t.Fatalf("DigestCVEs(all): %v", err)
 	}
@@ -1450,7 +1450,7 @@ func TestDigestCVEs(t *testing.T) {
 	}
 
 	// Test 2: Severity filter [critical, high] — only D001 should match.
-	filtered, err := s.DigestCVEs(ctx, since, []string{"critical", "high"}, nil)
+	filtered, err := s.DigestCVEs(ctx, store.DigestQuery{Since: since, Severities: []string{"critical", "high"}})
 	if err != nil {
 		t.Fatalf("DigestCVEs(critical,high): %v", err)
 	}
@@ -1508,7 +1508,7 @@ func TestDigestCVEs_ExcludesRejectedAndWithdrawn(t *testing.T) {
 		t.Fatalf("insert published CVE: %v", err)
 	}
 
-	rows, err := s.DigestCVEs(ctx, since, nil, nil)
+	rows, err := s.DigestCVEs(ctx, store.DigestQuery{Since: since})
 	if err != nil {
 		t.Fatalf("DigestCVEs: %v", err)
 	}
@@ -1564,7 +1564,7 @@ func TestDigestCVEs_StatusFilter(t *testing.T) {
 		}
 	}
 
-	rows, err := s.DigestCVEs(ctx, time.Now().Add(-time.Hour), nil, nil)
+	rows, err := s.DigestCVEs(ctx, store.DigestQuery{Since: time.Now().Add(-time.Hour)})
 	if err != nil {
 		t.Fatalf("DigestCVEs: %v", err)
 	}
@@ -1605,7 +1605,7 @@ func TestDigestCVEs_SeverityMatchesStoredCase(t *testing.T) {
 		}
 	}
 
-	rows, err := s.DigestCVEs(ctx, time.Now().Add(-time.Hour), []string{"critical", "high"}, nil)
+	rows, err := s.DigestCVEs(ctx, store.DigestQuery{Since: time.Now().Add(-time.Hour), Severities: []string{"critical", "high"}})
 	if err != nil {
 		t.Fatalf("DigestCVEs: %v", err)
 	}
@@ -1635,7 +1635,7 @@ func TestDigestCVEs_ExcludesSentVersions(t *testing.T) {
 		{CVEID: "CVE-2025-SENT-A", DateModifiedCanonical: stampA},
 		{CVEID: "CVE-2025-SENT-B", DateModifiedCanonical: stampB.Add(-time.Minute)},
 	}
-	rows, err := s.DigestCVEs(ctx, since, nil, sent)
+	rows, err := s.DigestCVEs(ctx, store.DigestQuery{Since: since, Sent: sent})
 	if err != nil {
 		t.Fatalf("DigestCVEs: %v", err)
 	}
@@ -1692,7 +1692,7 @@ func TestDigestCVEs_SortOrder(t *testing.T) {
 		}
 	}
 
-	rows, err := s.DigestCVEs(ctx, since, nil, nil)
+	rows, err := s.DigestCVEs(ctx, store.DigestQuery{Since: since})
 	if err != nil {
 		t.Fatalf("DigestCVEs: %v", err)
 	}
@@ -1754,7 +1754,7 @@ func TestDigestCVEs_TotalCountBeyondLimit(t *testing.T) {
 		{"low only", []string{"low"}, 1, 1},
 	}
 	for _, tc := range cases {
-		rows, err := s.DigestCVEs(ctx, since, tc.severities, sent)
+		rows, err := s.DigestCVEs(ctx, store.DigestQuery{Since: since, Severities: tc.severities, Sent: sent})
 		if err != nil {
 			t.Fatalf("%s: DigestCVEs: %v", tc.name, err)
 		}

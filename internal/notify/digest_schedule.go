@@ -59,6 +59,24 @@ type DigestSchedule struct {
 	Timezone  string // IANA name
 }
 
+// Same reports whether s and other run at the same times. "09:00" and "09:00:00" are one
+// time of day. A time of day that does not parse is the same as no other text.
+func (s DigestSchedule) Same(other DigestSchedule) bool {
+	if s == other {
+		return true
+	}
+	hour, minute, sec, err := parseTimeOfDay(s.TimeOfDay)
+	if err != nil {
+		return false
+	}
+	otherHour, otherMinute, otherSec, err := parseTimeOfDay(other.TimeOfDay)
+	if err != nil {
+		return false
+	}
+	return hour == otherHour && minute == otherMinute && sec == otherSec &&
+		s.Frequency == other.Frequency && s.Weekday == other.Weekday && s.Timezone == other.Timezone
+}
+
 // NextAfter returns the schedule's first run strictly after t, in UTC. A run is on a
 // calendar date of the time zone, at TimeOfDay. On a date whose clock change skips that
 // time, the run is at one of the two readings time.Date can give, off by at most the size of

@@ -178,6 +178,9 @@ func TestListAlertEvents_NoExpandLeavesContextNil(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListAlertEvents: %v", err)
 	}
+	if len(rows) != 4 {
+		t.Fatalf("ExpandCVE only: got %d events, want 4", len(rows))
+	}
 	for _, r := range rows {
 		if r.Rule != nil {
 			t.Errorf("%s: rule expanded without ExpandRule", r.CveID)
@@ -186,6 +189,9 @@ func TestListAlertEvents_NoExpandLeavesContextNil(t *testing.T) {
 	rows, err = s.AppStore.ListAlertEvents(ctx, f.org, store.ListAlertEventsParams{Limit: 10, ExpandRule: true})
 	if err != nil {
 		t.Fatalf("ListAlertEvents: %v", err)
+	}
+	if len(rows) != 4 {
+		t.Fatalf("ExpandRule only: got %d events, want 4", len(rows))
 	}
 	for _, r := range rows {
 		if r.CVE != nil {
@@ -206,6 +212,9 @@ func TestListAlertEvents_ExpandRuleDeletedRule(t *testing.T) {
 	rows, err := s.AppStore.ListAlertEvents(ctx, f.org, store.ListAlertEventsParams{Limit: 10, ExpandRule: true})
 	if err != nil {
 		t.Fatalf("ListAlertEvents: %v", err)
+	}
+	if len(rows) != 4 {
+		t.Fatalf("got %d events, want the fixture's 4 after the rule's deletion", len(rows))
 	}
 	for _, r := range rows {
 		if r.Rule == nil || r.Rule.Name != "Stack watch" || !r.Rule.Deleted {

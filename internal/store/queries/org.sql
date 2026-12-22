@@ -77,6 +77,12 @@ SELECT (suspended_at IS NOT NULL)::boolean AS org_suspended
 FROM organizations WHERE id = $1
 FOR SHARE;
 
+-- name: GetOrgSuspended :one
+-- Takes no lock: the org can be suspended or unsuspended right after this read. What
+-- depends on the answer checks it again with GetOrgSuspendedForShare.
+SELECT (suspended_at IS NOT NULL)::boolean AS org_suspended
+FROM organizations WHERE id = $1;
+
 -- name: ListOrgInvitations :many
 SELECT * FROM org_invitations
 WHERE org_id = $1 AND accepted_at IS NULL AND expires_at > now()

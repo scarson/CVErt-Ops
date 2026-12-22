@@ -173,7 +173,7 @@ The format choices and their labels live in one list, `CHANNEL_FORMATS`, so that
 
 **Create and edit** (dialog): name; time (`<input type="time">`, minutes); time zone, a select over `Intl.supportedValuesOf('timeZone')` plus `UTC` and the stored value if the browser lacks it, starting at the browser's zone; minimum severity, "All severities" being null on create and `""` on edit; "Send even when there is nothing to report". Edit sends only changed fields.
 
-Reports are daily. The API stores two settings that the digest does not use: `watchlist_ids`, which `internal/notify/digest.go` never reads, and `ai_summary`, which generates nothing. The form does not offer them, because a scoped-looking report that covers every CVE misleads. If a stored report has watchlists, the detail page says "This report lists watchlists, but digests cover all CVEs". The work that adds watchlist-scoped and weekly digests adds these fields with it.
+Reports are daily. The form does not offer two settings that the API stores: `watchlist_ids`, which limits the digest and needs a picker, and `ai_summary`, which generates nothing. If a stored report has watchlists, the detail page says "Digests of this report list only CVEs that match its watchlists". The work that adds watchlist-scoped and weekly digests adds these fields with it.
 
 **Detail** (`get-report`): the settings, next and last run in the report's time zone, Pause or Resume (`status`), Edit, Delete, and `ChannelBindings` with the same warning when empty.
 

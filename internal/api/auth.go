@@ -397,7 +397,8 @@ func (srv *Server) loginHandler(ctx context.Context, input *loginInput) (*loginO
 // signInSteps returns the steps a user must complete before full tokens are
 // issued, in the order the client presents them, and the MFA methods the user
 // can answer a challenge with. deviceToken is the remember-device cookie, or
-// "" when the request has none; a valid one skips the MFA challenge.
+// "" when the request has none; one that is valid under the orgs' policy in force
+// skips the MFA challenge, and one that cannot be checked does not.
 func (srv *Server) signInSteps(ctx context.Context, user *generated.User, deviceToken string) (pending, methods []string, err error) {
 	hasMFA, err := srv.store.UserHasMFACredentials(ctx, user.ID)
 	if err != nil {

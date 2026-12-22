@@ -992,6 +992,67 @@ func TestMFAChallenge_RememberDeviceToken(t *testing.T) {
 	}
 }
 
+// The orgs' remember-device policy applies when a token is used as it does when one
+// is issued: a token issued under a looser policy, or before the user joined a
+// stricter org, does not outlive the policy in force.
+func TestValidateRememberDeviceToken_AppliesOrgPolicyAtUse(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	type orgPolicy struct {
+		allowed bool
+		days    int32
+	}
+	const day = 24 * time.Hour
+	for _, tc := range []struct {
+		name string
+		orgs []orgPolicy
+		age  time.Duration
+		want bool
+	}{
+		{"no org, inside the default 30 days", nil, 30*day - time.Hour, true},
+		{"no org, past the default 30 days", nil, 30*day + time.Hour, false},
+		{"allowed, inside the org's days", []orgPolicy{{true, 7}}, 7*day - time.Hour, true},
+		{"allowed, past the org's days", []orgPolicy{{true, 7}}, 7*day + time.Hour, false},
+		{"not allowed", []orgPolicy{{false, 90}}, time.Hour, false},
+		{"one org of two not allowed", []orgPolicy{{true, 90}, {false, 90}}, time.Hour, false},
+		{"past the smaller of two orgs' days", []orgPolicy{{true, 90}, {true, 14}}, 15 * day, false},
+		{"inside the smaller of two orgs' days", []orgPolicy{{true, 90}, {true, 14}}, 13 * day, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			user := s.MustCreateUser(t, ctx, uuid.NewString()+"@example.com", "Remember Policy", "", 0)
+			for _, policy := range tc.orgs {
+				org, err := s.CreateOrg(ctx, "Remember Policy Org")
+				if err != nil {
+					t.Fatalf("CreateOrg: %v", err)
+				}
+				s.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
+				if _, err := s.UpdateOrgMFASettings(ctx, org.ID, false, policy.allowed, policy.days); err != nil {
+					t.Fatalf("UpdateOrgMFASettings: %v", err)
+				}
+			}
+			tokenHash := hashCode(user.ID.String())
+			if err := s.CreateRememberDeviceToken(ctx, user.ID, tokenHash, time.Now().Add(day)); err != nil {
+				t.Fatalf("CreateRememberDeviceToken: %v", err)
+			}
+			if _, err := s.DB().ExecContext(ctx,
+				"UPDATE mfa_challenges SET created_at = $2 WHERE user_id = $1", user.ID, time.Now().Add(-tc.age)); err != nil {
+				t.Fatalf("backdate token: %v", err)
+			}
+
+			valid, err := s.ValidateRememberDeviceToken(ctx, user.ID, tokenHash)
+			if err != nil {
+				t.Fatalf("ValidateRememberDeviceToken: %v", err)
+			}
+			if valid != tc.want {
+				t.Errorf("valid = %t, want %t", valid, tc.want)
+			}
+		})
+	}
+}
+
 func TestMFAChallenge_ExpiredRememberDevice(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)

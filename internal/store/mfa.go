@@ -460,23 +460,35 @@ func (s *Store) CreateRememberDeviceToken(ctx context.Context, userID uuid.UUID,
 	})
 }
 
-// ValidateRememberDeviceToken checks whether a valid (non-expired) remember-device
-// token exists for the given user and token hash.
+// ValidateRememberDeviceToken checks whether the user holds an unexpired
+// remember-device token with the given hash that the remember-device policy in
+// force allows: every org the user belongs to allows remembered devices, and the
+// token is younger than the smallest number of days among them. The token's own
+// expiry was set from the policy at issue, which an org can tighten afterwards.
+// An error reports no decision; the caller must then treat the device as unknown.
 func (s *Store) ValidateRememberDeviceToken(ctx context.Context, userID uuid.UUID, tokenHash string) (bool, error) {
 	var valid bool
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		_, err := q.GetRememberDeviceToken(ctx, generated.GetRememberDeviceTokenParams{
+		valid = false
+		token, err := q.GetRememberDeviceToken(ctx, generated.GetRememberDeviceTokenParams{
 			UserID:    userID,
 			TokenHash: tokenHash,
 		})
 		if errors.Is(err, sql.ErrNoRows) {
-			valid = false
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		valid = true
+		allowed, err := q.AllUserOrgsAllowRememberDevice(ctx, userID)
+		if err != nil {
+			return fmt.Errorf("read org policy: %w", err)
+		}
+		days, err := q.MinRememberDeviceDays(ctx, userID)
+		if err != nil {
+			return fmt.Errorf("read org policy days: %w", err)
+		}
+		valid = allowed && time.Since(token.CreatedAt) < time.Duration(days)*24*time.Hour
 		return nil
 	})
 	if err != nil {

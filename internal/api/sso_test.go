@@ -637,7 +637,7 @@ func TestDiscover_MatchingDomain(t *testing.T) {
 
 	setupSSOWithDomains(t, db, srv, ts, "disc-owner@example.com", []string{"acme.com"}, true)
 
-	resp := doDiscover(t, ctx, ts, "user@acme.com")
+	resp := doDiscover(t, ctx, ts, " user@acme.com ")
 	defer resp.Body.Close() //nolint:errcheck,gosec // G104
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)

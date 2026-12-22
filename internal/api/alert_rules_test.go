@@ -1032,6 +1032,40 @@ func TestPatchStateMachine_ActiveDSLChange(t *testing.T) {
 	}
 }
 
+// A PATCH of the conditions decides anew which evaluators run the rule: the EPSS evaluator
+// takes rules with an EPSS condition, and the batch evaluator skips those with no other.
+func TestAlertRule_PatchConditionsSetsEPSSFlags(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+	orgID, token := signInAdmin(t, ctx, ts)
+	rule := db.MustCreateAlertRule(t, ctx, mustParseUUID(t, orgID), "rule")
+
+	const epss, severity = `{"field":"epss_score","operator":"gte","value":0.5}`, `{"field":"severity","operator":"eq","value":"critical"}`
+	for _, tc := range []struct {
+		conditions        string
+		hasEPSS, epssOnly bool
+	}{
+		{epss, true, true},
+		{epss + "," + severity, true, false},
+		{severity, false, false},
+	} {
+		resp := doPatchAlertRule(t, ctx, ts, token, orgID, rule.ID.String(), `{"conditions":[`+tc.conditions+`]}`)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("PATCH of %s = %d, want 200", tc.conditions, resp.StatusCode)
+		}
+		stored, err := db.GetAlertRule(ctx, mustParseUUID(t, orgID), rule.ID)
+		if err != nil || stored == nil {
+			t.Fatalf("GetAlertRule = (%v, %v)", stored, err)
+		}
+		if stored.HasEpssCondition != tc.hasEPSS || stored.IsEpssOnly != tc.epssOnly {
+			t.Errorf("%s: has EPSS %v, only EPSS %v; want %v and %v", tc.conditions, stored.HasEpssCondition, stored.IsEpssOnly, tc.hasEPSS, tc.epssOnly)
+		}
+	}
+}
+
 // TestPatchStateMachine_ActiveNameOnly verifies that PATCH with name-only change
 // on an active rule returns 200 with status staying active.
 func TestPatchStateMachine_ActiveNameOnly(t *testing.T) {
@@ -1172,7 +1206,8 @@ func TestPatchStateMachine_ActiveDisable(t *testing.T) {
 
 // TestPatchStateMachine_DisableWins verifies that enabled=false ends disabled whatever
 // else the PATCH changes: a rule in use that gets conditions in the same request is not
-// activated again, and a rule in error stops counting as in use.
+// activated again, and a rule in error stops counting as in use. A draft was never in use
+// and stays a draft.
 func TestPatchStateMachine_DisableWins(t *testing.T) {
 	t.Parallel()
 	const conditions = `[{"field":"severity","operator":"eq","value":"critical"}]`
@@ -1180,11 +1215,13 @@ func TestPatchStateMachine_DisableWins(t *testing.T) {
 		name   string
 		status string
 		body   string
+		want   string
 	}{
-		{"active with conditions", "active", `{"enabled":false,"conditions":` + conditions + `}`},
-		{"active with logic", "active", `{"enabled":false,"logic":"or"}`},
-		{"error", "error", `{"enabled":false}`},
-		{"error with conditions", "error", `{"enabled":false,"conditions":` + conditions + `}`},
+		{"active with conditions", "active", `{"enabled":false,"conditions":` + conditions + `}`, "disabled"},
+		{"active with logic", "active", `{"enabled":false,"logic":"or"}`, "disabled"},
+		{"error", "error", `{"enabled":false}`, "disabled"},
+		{"error with conditions", "error", `{"enabled":false,"conditions":` + conditions + `}`, "disabled"},
+		{"draft", "draft", `{"enabled":false}`, "draft"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1213,12 +1250,12 @@ func TestPatchStateMachine_DisableWins(t *testing.T) {
 			if err := json.Unmarshal(body, &patched); err != nil {
 				t.Fatalf("decode PATCH answer: %v", err)
 			}
-			if patched.Status != "disabled" {
-				t.Errorf("status in the answer = %q, want disabled", patched.Status)
+			if patched.Status != tc.want {
+				t.Errorf("status in the answer = %q, want %s", patched.Status, tc.want)
 			}
 			stored, err := db.GetAlertRule(ctx, orgID, rule.ID)
-			if err != nil || stored == nil || stored.Status != "disabled" {
-				t.Errorf("stored rule = (%+v, %v), want status disabled", stored, err)
+			if err != nil || stored == nil || stored.Status != tc.want {
+				t.Errorf("stored rule = (%+v, %v), want status %s", stored, err, tc.want)
 			}
 			var scans int
 			if err := db.DB().QueryRowContext(ctx, "SELECT count(*) FROM job_queue").Scan(&scans); err != nil {

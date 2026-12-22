@@ -56,6 +56,7 @@ func TestEmail_SpacesAroundAddress(t *testing.T) {
 		t.Errorf("invitation = %s, want email guest@example.com", answer)
 	}
 	send(token, invitations, `{"email":"guest@example.com"}`, http.StatusConflict)
+	send(token, invitations, `{"email":"guest@example.com  "}`, http.StatusConflict)
 }
 
 // TestEmail_StoreIgnoresSurroundingSpaces covers the store methods that take an address:

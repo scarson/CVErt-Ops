@@ -3,7 +3,7 @@
 // @vitest-environment node
 
 import { describe, it, expect } from 'vitest'
-import { describeCondition } from '../describe'
+import { describeCondition, describeConditions } from '../describe'
 
 describe('describeCondition', () => {
   it.each([
@@ -41,5 +41,20 @@ describe('describeCondition', () => {
     ['null', null],
   ])('shows the JSON of %s', (_name, condition) => {
     expect(describeCondition(condition)).toBe(JSON.stringify(condition))
+  })
+})
+
+describe('describeConditions', () => {
+  it('gives one text per condition', () => {
+    expect(
+      describeConditions([
+        { field: 'severity', operator: 'eq', value: 'high' },
+        { field: 'vendor', operator: 'eq', value: 'x' },
+      ]),
+    ).toEqual(['Severity is high', '{"field":"vendor","operator":"eq","value":"x"}'])
+  })
+
+  it('gives the JSON of anything that is not a list', () => {
+    expect(describeConditions({ severity: 'high' })).toEqual(['{"severity":"high"}'])
   })
 })

@@ -1558,17 +1558,31 @@ AI augments UX; canonical data remains sourced from feeds.
 `POST /api/v1/orgs/{org_id}/ai/summarize/{cve_id}` (viewer+). A summary may include CVE content (description, scores, affected products) but must:
 - cite source fields, not invent
 - be cached per org, keyed by `(org_id, feature, prompt_version, input_hash)` with `input_hash = sha256(cve_id + material_hash + match_inputs_hash)`, so a material change or another description produces a new summary
+- name affected packages from the stored ones: at most 20, each at most 200 bytes with its ecosystem, cleaned like the description. When packages are left out, the prompt gives their number (`affected_packages_omitted`) and tells the model that the list is not complete. The material hash covers the packages, so a change to them produces a new summary
 
 Summaries are available on every tier within its daily quota; the planned Pro+ gate is not built.
 
 ### 13.4 AI Gateway Requirements
 Central service enforces:
-- per-org daily quota: NL search 10 / 100 / 1000 and summaries 5 / 50 / 500 per day for Free / Pro / Enterprise, with per-org overrides in `ai_quota_overrides` (set with `cvert-ops quota set|get|list|delete`)
+- per-org daily quota: NL search 10 / 100 / 1000 and summaries 5 / 50 / 500 per UTC day for Free / Pro / Enterprise (`AI_NL_SEARCH_LIMIT_*`, `AI_SUMMARIZE_LIMIT_*`), with per-org overrides in `ai_quota_overrides` (set with `cvert-ops quota set|get|list|delete`)
 - request logging without prompt content (`ai_request_log`, with token counts)
-- caching (`ai_cache`) keyed by `(org_id, feature, prompt_version, input_hash)`
-- token counters for cost tracking
+- caching (`ai_cache`) keyed by `(org_id, feature, prompt_version, input_hash)`; `prompt_version` is a hash of the feature's own system prompt, so a change to a prompt invalidates that feature's answers and no others
+- token counters for cost tracking; the model's thinking tokens count as output, as the vendor bills them
 
-**`ai_usage_counters` table:** one row per org, feature and day: `(org_id, feature, date, count, input_tokens, output_tokens)`. Used for quota enforcement (section 14). Rows are deleted after `AI_LOG_RETENTION_DAYS` (default 90); there is no monthly rollup for billing yet.
+**`ai_usage_counters` table:** one row per org, feature and UTC day: `(org_id, feature, date, count, input_tokens, output_tokens)`. No row is written while `AI_QUOTA_ENABLED` is false. Used for quota enforcement (section 14). Rows are deleted after `AI_LOG_RETENTION_DAYS` (default 90); there is no monthly rollup for billing yet.
+
+**Quota rules (required):**
+- The limit is read first, for every request: the org's override, else its tier's limit. If the override cannot be read, the request gets 500. A changed limit applies to the next request.
+- A request is counted only while the day's count is under the limit, by one statement that checks and counts (`IncrementAIUsage`), so concurrent requests cannot pass the limit together. A refused request (429, `Retry-After` until 00:00 UTC) changes no counter.
+- A limit of 0 refuses every request that needs the LLM. A negative tier limit is unlimited; its requests are still counted. An override is 0 or more.
+- A cached answer is free: the cache is read before the quota.
+- A call that gives no answer is refunded, on the day it was counted on and never below zero. Its tokens stay counted, because the vendor bills them.
+
+**A call without a usable answer (required)** gets 503, is refunded, is logged in `ai_request_log` as `llm_failure` and is not cached. The server log gives the reason (for an API error its status), never the prompt or the vendor's message, which can quote it. This covers an API error, a timeout, a blocked prompt, an answer with any finish reason but the model's own stop (blocked, or cut off at the token limit) and an answer with no text. An empty response found in the cache is not served. A cut-off summary is a failure, not a shorter summary: it can end before the severity or the impact, or in the middle of a number, the response has no field that says so, and the cache would serve it for a day. The app sets no token limit, so a 2–3 sentence summary that reaches the model's own limit has gone wrong.
+
+**A generated query that fails validation (required)** gets 502, with `dsl_parse`, `dsl_validate` or `dsl_compile` as its error type in `ai_request_log`. The LLM answered, so the request stays charged. The server log gives the error type and the query's length, never the query or the validator's message, which can repeat the user's words. The query is not cached, so a retry asks the LLM again. A cached query is checked in the same way, and one that fails is a cache miss.
+
+**Recording (required):** the charge, the refund, the request log row, the token counts and the cache write run on a context detached from the request, for at most 5 seconds per group, before the handler returns. They happen when the client disconnects during the call, when the call times out and when it panics. Every AI handler takes this path (`answerAIRequest`, `internal/api/ai.go`).
 
 **AI gateway design:** The gateway is implemented as an internal Go interface (`internal/ai`), with vendor-specific adapters behind it. Each result carries the call's token counts:
 ```go

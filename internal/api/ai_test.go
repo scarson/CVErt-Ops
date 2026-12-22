@@ -393,26 +393,6 @@ func TestIsValidCVEID(t *testing.T) {
 	}
 }
 
-func TestTruncateForLog(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		input  string
-		maxLen int
-		want   string
-	}{
-		{"short", 10, "short"},                                    // under limit
-		{"exactly10!", 10, "exactly10!"},                          // at limit
-		{"this is too long", 10, "this is to...(truncated)"},      // over limit
-		{"", 5, ""},                                               // empty string
-		{"abcdef", 3, "abc...(truncated)"},                        // small limit
-	}
-	for _, tc := range cases {
-		if got := truncateForLog(tc.input, tc.maxLen); got != tc.want {
-			t.Errorf("truncateForLog(%q, %d) = %q, want %q", tc.input, tc.maxLen, got, tc.want)
-		}
-	}
-}
-
 // ── Summarize: invalid CVE ID format ─────────────────────────────────────────
 
 func TestSummarizeHandler_InvalidCVEID(t *testing.T) {
@@ -1006,7 +986,7 @@ func TestBuildSummaryInput_SanitizesDescription(t *testing.T) {
 	cve.DescriptionPrimary.Valid = true
 	cve.DescriptionPrimary.String = "Vuln in [lib](https://evil.com/exfil) <script>alert(1)</script>"
 
-	input := buildSummaryInput(cve)
+	input := buildSummaryInput(cve, nil)
 
 	// Markdown link URL and HTML tags should be stripped by Sanitize().
 	if strings.Contains(input.Description, "evil.com") {
@@ -1021,6 +1001,49 @@ func TestBuildSummaryInput_SanitizesDescription(t *testing.T) {
 	}
 }
 
+func TestBuildSummaryInput_AffectedPackages(t *testing.T) {
+	t.Parallel()
+	pkg := func(ecosystem, name string) generated.GetCVEAffectedPackageNamesRow {
+		return generated.GetCVEAffectedPackageNamesRow{Ecosystem: ecosystem, PackageName: name}
+	}
+	many := make([]generated.GetCVEAffectedPackageNamesRow, maxSummaryPackages+3)
+	firstOfMany := make([]string, maxSummaryPackages)
+	for i := range many {
+		many[i] = pkg("npm", fmt.Sprintf("lib-%02d", i))
+		if i < maxSummaryPackages {
+			firstOfMany[i] = fmt.Sprintf("lib-%02d (npm)", i)
+		}
+	}
+	atLimit := strings.Repeat("a", maxSummaryPackageBytes-len(" (npm)"))
+	cases := []struct {
+		name        string
+		pkgs        []generated.GetCVEAffectedPackageNamesRow
+		want        []string
+		wantOmitted int
+	}{
+		{"none", nil, nil, 0},
+		{"names and ecosystems", []generated.GetCVEAffectedPackageNamesRow{pkg("Debian:12", "openssl"), pkg("npm", "@scope/lib")}, []string{"openssl (Debian:12)", "@scope/lib (npm)"}, 0},
+		{"two spellings of one package", []generated.GetCVEAffectedPackageNamesRow{pkg("PyPI", "Foo_Bar"), pkg("PyPI", "foo-bar"), pkg("npm", "foo-bar")}, []string{"Foo_Bar (PyPI)", "foo-bar (npm)"}, 0},
+		{
+			"untrusted text",
+			[]generated.GetCVEAffectedPackageNamesRow{pkg("npm", "[lib](https://evil.example/x)<b>\u202e\x01"), pkg("<i>npm</i>", "other")},
+			[]string{"lib (npm)", "other (npm)"}, 0,
+		},
+		{"nothing left of the name", []generated.GetCVEAffectedPackageNamesRow{pkg("npm", "<script>"), pkg("npm", "lib")}, []string{"lib (npm)"}, 1},
+		{"too many", many, firstOfMany, 3},
+		{"name at the length limit and over it", []generated.GetCVEAffectedPackageNamesRow{pkg("npm", atLimit), pkg("npm", atLimit+"a")}, []string{atLimit + " (npm)"}, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			input := buildSummaryInput(&generated.CVE{CveID: "CVE-2024-0003"}, tc.pkgs) //nolint:exhaustruct // test: only relevant fields set
+			if fmt.Sprintf("%q", input.AffectedPackages) != fmt.Sprintf("%q", tc.want) || input.AffectedPackagesOmitted != tc.wantOmitted {
+				t.Errorf("packages = %q with %d omitted, want %q with %d", input.AffectedPackages, input.AffectedPackagesOmitted, tc.want, tc.wantOmitted)
+			}
+		})
+	}
+}
+
 func TestBuildSummaryInput_NullFields(t *testing.T) {
 	t.Parallel()
 	// All NullXxx fields are zero-valued (not valid).
@@ -1028,7 +1051,7 @@ func TestBuildSummaryInput_NullFields(t *testing.T) {
 		CveID: "CVE-2024-0002",
 	}
 
-	input := buildSummaryInput(cve)
+	input := buildSummaryInput(cve, nil)
 
 	if input.CVEID != "CVE-2024-0002" {
 		t.Errorf("CVEID = %q, want CVE-2024-0002", input.CVEID)

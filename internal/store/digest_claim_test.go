@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -86,16 +87,16 @@ func TestDigestRun_Claim(t *testing.T) {
 			org := s.MustCreateOrg(t, ctx, uuid.NewString())
 			report := mustCreateDueScheduledReport(t, s, ctx, org.ID, "Claimed")
 			channel, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "ClaimChan")
-			set := func(columns string) {
-				t.Helper()
+			set := func(columns string) error {
 				waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 				defer cancel()
-				if _, err := s.DB().ExecContext(waitCtx, `UPDATE scheduled_reports SET `+columns+` WHERE id = $1`, report.ID); err != nil {
-					t.Fatalf("set %s: %v", columns, err)
-				}
+				_, err := s.DB().ExecContext(waitCtx, `UPDATE scheduled_reports SET `+columns+` WHERE id = $1`, report.ID)
+				return err
 			}
 			if tc.before != "" {
-				set(tc.before)
+				if err := set(tc.before); err != nil {
+					t.Fatalf("set %s: %v", tc.before, err)
+				}
 			}
 
 			ran, err := s.AppStore.RunDueDigest(ctx, nil, func(run *store.DigestRun) error {
@@ -105,7 +106,9 @@ func TestDigestRun_Claim(t *testing.T) {
 				if err := run.Advance(ctx, time.Now(), time.Now().Add(time.Hour), nil); err == nil {
 					t.Error("Advance before Claim succeeded")
 				}
-				set(tc.change)
+				if err := set(tc.change); err != nil {
+					return fmt.Errorf("set %s: %w", tc.change, err)
+				}
 				if err := run.Claim(ctx); err != nil {
 					return err
 				}
@@ -141,7 +144,9 @@ func TestDigestRun_Claim(t *testing.T) {
 			if deliveries != wantDeliveries {
 				t.Errorf("deliveries = %d, want %d", deliveries, wantDeliveries)
 			}
-			set(`status = 'paused'`) // out of the next case's way
+			if err := set(`status = 'paused'`); err != nil { // out of the next case's way
+				t.Fatalf("pause the report: %v", err)
+			}
 		})
 	}
 }
@@ -155,13 +160,11 @@ func TestDigestRun_ClaimReadsSuspension(t *testing.T) {
 	ctx := context.Background()
 	org := s.MustCreateOrg(t, ctx, "DigestClaimSuspendOrg")
 	mustCreateDueScheduledReport(t, s, ctx, org.ID, "Suspended")
-	suspend := func(value string) {
-		t.Helper()
+	suspend := func(value string) error {
 		waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		if _, err := s.DB().ExecContext(waitCtx, `UPDATE organizations SET suspended_at = `+value+` WHERE id = $1`, org.ID); err != nil {
-			t.Fatalf("set suspended_at: %v", err)
-		}
+		_, err := s.DB().ExecContext(waitCtx, `UPDATE organizations SET suspended_at = `+value+` WHERE id = $1`, org.ID)
+		return err
 	}
 
 	run := func(wantBefore bool, during string) (after bool, err error) {
@@ -170,7 +173,9 @@ func TestDigestRun_ClaimReadsSuspension(t *testing.T) {
 			if run.OrgSuspended != wantBefore {
 				t.Errorf("OrgSuspended at the start = %v, want %v", run.OrgSuspended, wantBefore)
 			}
-			suspend(during)
+			if err := suspend(during); err != nil {
+				return fmt.Errorf("set suspended_at: %w", err)
+			}
 			err := run.Claim(ctx)
 			after = run.OrgSuspended
 			return err

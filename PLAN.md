@@ -1557,7 +1557,7 @@ AI augments UX; canonical data remains sourced from feeds.
 ### 13.3 Summaries
 `POST /api/v1/orgs/{org_id}/ai/summarize/{cve_id}` (viewer+). A summary may include CVE content (description, scores, affected products) but must:
 - cite source fields, not invent
-- be cached per org, keyed by `(org_id, feature, prompt_version, input_hash)` with `input_hash = sha256(cve_id + material_hash)`, so a material change produces a new summary
+- be cached per org, keyed by `(org_id, feature, prompt_version, input_hash)` with `input_hash = sha256(cve_id + material_hash + match_inputs_hash)`, so a material change or another description produces a new summary
 
 Summaries are available on every tier within its daily quota; the planned Pro+ gate is not built.
 

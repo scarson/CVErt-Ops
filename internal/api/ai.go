@@ -281,12 +281,9 @@ func (srv *Server) summarizeHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Build input hash from CVE ID + material hash for cache key stability.
-	materialHash := ""
-	if cve.MaterialHash.Valid {
-		materialHash = cve.MaterialHash.String
-	}
-	inputHash := fmt.Sprintf("%x", sha256.Sum256([]byte(cveID+materialHash)))
+	// Build input hash from CVE ID + both change hashes for cache key stability. The
+	// material hash leaves out the description, which the match inputs hash covers.
+	inputHash := fmt.Sprintf("%x", sha256.Sum256([]byte(cveID+cve.MaterialHash.String+cve.MatchInputsHash.String)))
 
 	// Cache check (before quota — cache hits don't cost LLM API calls).
 	var summary string

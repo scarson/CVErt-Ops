@@ -100,34 +100,3 @@ func (s *Store) ReportChannelBindingExists(ctx context.Context, orgID, reportID,
 	}
 	return result, nil
 }
-
-// ChannelHasActiveBoundReports returns true if the channel is bound to any active scheduled report.
-// Used as a pre-flight check before soft-deleting a channel.
-func (s *Store) ChannelHasActiveBoundReports(ctx context.Context, orgID, channelID uuid.UUID) (bool, error) {
-	var result bool
-	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		var err error
-		result, err = q.ChannelHasActiveBoundReports(ctx, generated.ChannelHasActiveBoundReportsParams{
-			ChannelID: channelID,
-			OrgID:     orgID,
-		})
-		return err
-	})
-	if err != nil {
-		return false, fmt.Errorf("channel has active bound reports: %w", err)
-	}
-	return result, nil
-}
-
-// ChannelHasActiveBindings returns true if the channel is bound to any active
-// alert rule OR active digest report. Used as pre-flight check before soft-delete.
-func (s *Store) ChannelHasActiveBindings(ctx context.Context, orgID, channelID uuid.UUID) (bool, error) {
-	hasRules, err := s.ChannelHasActiveBoundRules(ctx, orgID, channelID)
-	if err != nil {
-		return false, err
-	}
-	if hasRules {
-		return true, nil
-	}
-	return s.ChannelHasActiveBoundReports(ctx, orgID, channelID)
-}

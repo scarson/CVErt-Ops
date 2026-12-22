@@ -5,10 +5,15 @@
 -- The caller supplies the ID: the signing secret's ciphertext is bound to it.
 INSERT INTO notification_channels (id, org_id, name, type, config, signing_secret_enc)
 VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, org_id, name, type, config, deleted_at, created_at, updated_at;
+RETURNING id, org_id, name, type, config, deleted_at, created_at, updated_at,
+    (signing_secret_secondary_enc IS NOT NULL)::boolean AS has_secondary_secret;
 
 -- name: GetNotificationChannel :one
-SELECT id, org_id, name, type, config, deleted_at, created_at, updated_at
+-- The queries that return a channel for the API select the same columns, so their rows
+-- convert to one type. has_secondary_secret says that a previous signing secret is still
+-- in use. The ciphertext itself is not selected.
+SELECT id, org_id, name, type, config, deleted_at, created_at, updated_at,
+    (signing_secret_secondary_enc IS NOT NULL)::boolean AS has_secondary_secret
 FROM notification_channels
 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
 LIMIT 1;
@@ -29,7 +34,8 @@ WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
 LIMIT 1;
 
 -- name: ListNotificationChannels :many
-SELECT id, org_id, name, type, config, deleted_at, created_at, updated_at
+SELECT id, org_id, name, type, config, deleted_at, created_at, updated_at,
+    (signing_secret_secondary_enc IS NOT NULL)::boolean AS has_secondary_secret
 FROM notification_channels
 WHERE org_id = $1 AND deleted_at IS NULL
 ORDER BY created_at DESC, id DESC;
@@ -42,7 +48,8 @@ SET name       = $3,
     config     = $4,
     updated_at = now()
 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
-RETURNING id, org_id, name, type, config, deleted_at, created_at, updated_at;
+RETURNING id, org_id, name, type, config, deleted_at, created_at, updated_at,
+    (signing_secret_secondary_enc IS NOT NULL)::boolean AS has_secondary_secret;
 
 -- name: SoftDeleteNotificationChannel :exec
 UPDATE notification_channels

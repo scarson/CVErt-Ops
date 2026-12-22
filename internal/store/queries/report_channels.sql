@@ -14,7 +14,9 @@ WHERE report_id = $1 AND channel_id = $2 AND org_id = $3;
 -- Returns the report's bound, not-deleted channels, oldest binding first. The binding's
 -- foreign key names the channel by ID alone, so the join also requires the channel to
 -- belong to the binding's org, as the join of ListActiveChannelsForDigest does.
-SELECT nc.id, nc.org_id, nc.name, nc.type, nc.config, nc.created_at, nc.updated_at
+-- The columns are those of GetNotificationChannel, so the rows convert to its type.
+SELECT nc.id, nc.org_id, nc.name, nc.type, nc.config, nc.deleted_at, nc.created_at, nc.updated_at,
+    (nc.signing_secret_secondary_enc IS NOT NULL)::boolean AS has_secondary_secret
 FROM report_channels rc
 JOIN notification_channels nc ON nc.id = rc.channel_id AND nc.org_id = rc.org_id
 WHERE rc.report_id = $1 AND rc.org_id = $2

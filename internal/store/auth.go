@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -14,6 +15,13 @@ import (
 	"github.com/scarson/cvert-ops/internal/dbutil"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
+
+// TrimEmail returns the address without the spaces around it, which are not part of it. Every
+// store method that stores or looks up an account's or an invitation's address applies it,
+// so callers may pass the address as typed.
+func TrimEmail(email string) string {
+	return strings.TrimSpace(email)
+}
 
 // CreateUser inserts a new user row. Returns the created user.
 // Pass an empty passwordHash for OAuth-only accounts.
@@ -23,7 +31,7 @@ func (s *Store) CreateUser(ctx context.Context, email, displayName, passwordHash
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
 		var err error
 		row, err = q.CreateUser(ctx, generated.CreateUserParams{
-			Email:               email,
+			Email:               TrimEmail(email),
 			DisplayName:         displayName,
 			PasswordHash:        dbutil.NullString(passwordHash),
 			PasswordHashVersion: int32(hashVersion), //nolint:gosec // hashVersion is a small constant (1-255)
@@ -49,13 +57,14 @@ func (s *Store) GetUserByID(ctx context.Context, id uuid.UUID) (*generated.User,
 }
 
 // GetUserByEmail returns the user with the given email, or (nil, nil) if not found.
-// Letter case is ignored: users_email_lower_uq allows one account per address in
-// any case. Postgres does the folding for the index and for every lookup, so
+// Letter case and the spaces around the address are ignored (TrimEmail):
+// users_email_lower_uq allows one account per address in any case. Postgres
+// does the folding for the index and for every lookup, so
 // callers pass the address as typed: Go's case mapping differs from Postgres's for
 // some non-ASCII letters.
 // SECURITY: call only from auth flows — never from org-admin endpoints.
 func (s *Store) GetUserByEmail(ctx context.Context, email string) (*generated.User, error) {
-	row, err := s.q.GetUserByEmail(ctx, email)
+	row, err := s.q.GetUserByEmail(ctx, TrimEmail(email))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -163,7 +172,7 @@ func (s *Store) UpsertUserIdentity(ctx context.Context, userID uuid.UUID, provid
 		UserID:         userID,
 		Provider:       provider,
 		ProviderUserID: providerUserID,
-		Email:          email,
+		Email:          TrimEmail(email),
 	}); err != nil {
 		return fmt.Errorf("upsert user identity: %w", err)
 	}
@@ -297,7 +306,7 @@ func (s *Store) RecordLoginFailure(ctx context.Context, email string, threshold 
 	var state LoginLockoutState
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
 		row, err := q.RecordLoginFailure(ctx, generated.RecordLoginFailureParams{
-			Email:     email,
+			Email:     TrimEmail(email),
 			Threshold: int32(threshold), //nolint:gosec // threshold is a small config constant (1-100)
 		})
 		if err != nil {
@@ -320,7 +329,7 @@ func (s *Store) RecordLoginFailure(ctx context.Context, email string, threshold 
 // Uses withBypassTx since it runs from the login flow before org context.
 func (s *Store) RecordLoginSuccess(ctx context.Context, email string) error {
 	return s.withBypassTx(ctx, func(q *generated.Queries) error {
-		return q.RecordLoginSuccess(ctx, email)
+		return q.RecordLoginSuccess(ctx, TrimEmail(email))
 	})
 }
 
@@ -329,7 +338,7 @@ func (s *Store) RecordLoginSuccess(ctx context.Context, email string) error {
 func (s *Store) GetLoginLockoutState(ctx context.Context, email string) (*LoginLockoutState, error) {
 	var state LoginLockoutState
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		row, err := q.GetLoginLockoutState(ctx, email)
+		row, err := q.GetLoginLockoutState(ctx, TrimEmail(email))
 		if err != nil {
 			return err
 		}
@@ -352,7 +361,7 @@ func (s *Store) UpdateUserEmail(ctx context.Context, id uuid.UUID, email string)
 	return s.withBypassTx(ctx, func(q *generated.Queries) error {
 		if err := q.UpdateUserEmail(ctx, generated.UpdateUserEmailParams{
 			ID:    id,
-			Email: email,
+			Email: TrimEmail(email),
 		}); err != nil {
 			return fmt.Errorf("update user email: %w", err)
 		}
@@ -380,7 +389,7 @@ func (s *Store) UpdateUserProfile(ctx context.Context, id uuid.UUID, email, disp
 	return s.withBypassTx(ctx, func(q *generated.Queries) error {
 		if err := q.UpdateUserProfile(ctx, generated.UpdateUserProfileParams{
 			ID:          id,
-			Email:       email,
+			Email:       TrimEmail(email),
 			DisplayName: displayName,
 		}); err != nil {
 			return fmt.Errorf("update user profile: %w", err)

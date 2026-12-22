@@ -343,7 +343,7 @@ func (s *Store) InviteToOrg(ctx context.Context, orgID uuid.UUID, limit int, ema
 			return err
 		}
 		// The lock covers this check too.
-		_, err := q.GetPendingInvitationByEmail(ctx, generated.GetPendingInvitationByEmailParams{OrgID: orgID, Email: email})
+		_, err := q.GetPendingInvitationByEmail(ctx, generated.GetPendingInvitationByEmailParams{OrgID: orgID, Email: TrimEmail(email)})
 		if err == nil {
 			return ErrInvitationPending
 		}
@@ -352,7 +352,7 @@ func (s *Store) InviteToOrg(ctx context.Context, orgID uuid.UUID, limit int, ema
 		}
 		row, err = q.CreateOrgInvitation(ctx, generated.CreateOrgInvitationParams{
 			OrgID:     orgID,
-			Email:     email,
+			Email:     TrimEmail(email),
 			Role:      role,
 			Token:     token,
 			CreatedBy: createdBy,
@@ -373,7 +373,7 @@ func (s *Store) CreateOrgInvitation(ctx context.Context, orgID uuid.UUID, email,
 		var err error
 		row, err = q.CreateOrgInvitation(ctx, generated.CreateOrgInvitationParams{
 			OrgID:     orgID,
-			Email:     email,
+			Email:     TrimEmail(email),
 			Role:      role,
 			Token:     token,
 			CreatedBy: createdBy,

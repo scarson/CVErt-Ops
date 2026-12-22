@@ -133,7 +133,7 @@ func (s *Store) LinkSSOIdentity(ctx context.Context, connectionID uuid.UUID, iss
 			UserID:         userID,
 			Provider:       SSOIdentityProvider(connectionID),
 			ProviderUserID: subject,
-			Email:          email,
+			Email:          TrimEmail(email),
 		}); err != nil {
 			return fmt.Errorf("link sso identity: %w", err)
 		}

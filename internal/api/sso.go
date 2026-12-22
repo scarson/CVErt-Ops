@@ -658,7 +658,7 @@ func (srv *Server) discoverHandler(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	email := strings.TrimSpace(req.Email)
+	email := store.TrimEmail(req.Email)
 	if email == "" {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 			&huma.ErrorDetail{Message: "email is required", Location: "body.email"})

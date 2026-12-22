@@ -1,8 +1,8 @@
 // ABOUTME: Tests for the layout shared by every signed-in page.
-// ABOUTME: Covers the NVD attribution notice that the NVD API's terms of use require.
+// ABOUTME: Covers the NVD attribution notice that the NVD API's terms of use require, and the mobile navigation.
 
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 
 vi.mock('vue-router', async () => ({
@@ -44,5 +44,20 @@ describe('AuthenticatedLayout', () => {
     expect(main.text()).toBe('Page content')
     expect(main.find('footer').exists()).toBe(false)
     expect(main.element.nextElementSibling).toBe(wrapper.get('footer').element)
+  })
+  it('opens the mobile navigation as a dialog with a name and no missing description', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const wrapper = mount(AuthenticatedLayout, { attachTo: document.body })
+    try {
+      await wrapper.get('header button').trigger('click')
+      await flushPromises()
+      const dialog = document.querySelector('[role="dialog"]')!
+      expect(document.getElementById(dialog.getAttribute('aria-labelledby')!)!.textContent).toBe('Navigation')
+      expect(dialog.hasAttribute('aria-describedby')).toBe(false)
+      expect(warn).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+      warn.mockRestore()
+    }
   })
 })

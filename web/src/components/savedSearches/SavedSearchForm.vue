@@ -2,17 +2,16 @@
 <!-- ABOUTME: An edit sends only what changed, so a query the builder cannot show survives a new name. -->
 
 <script setup lang="ts">
-import { computed, nextTick, onScopeDispose, ref, shallowRef, useId, useTemplateRef } from 'vue'
-import { RouterLink, useRouter } from 'vue-router'
+import { computed, ref, useId, useTemplateRef } from 'vue'
+import { RouterLink } from 'vue-router'
 import QueryEditor from '@/components/alertRules/QueryEditor.vue'
 import SettingsField from '@/components/identity/SettingsField.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { useFormSave } from '@/composables/useFormSave'
 import type { ApiResult } from '@/composables/useOrgResource'
+import { changedElsewhere, refusedWith, useQueryForm } from '@/composables/useQueryForm'
 import client from '@/lib/api/client'
-import { errorsUnder, isUnconfirmed, problemDetail, type FieldError } from '@/lib/api/problems'
-import { sameQuery, type RuleQuery } from '@/lib/alertRules/draft'
+import { isUnconfirmed, maybeCreated, problemDetail } from '@/lib/api/problems'
 import { changeRefusal, storedQuery, type SavedSearch } from '@/lib/savedSearches'
 import { useAuthStore } from '@/stores/auth'
 
@@ -22,18 +21,11 @@ const props = defineProps<{ search: SavedSearch | null }>()
 const LIST = '/saved-searches'
 const FAILED = 'Could not save the search. Please try again.'
 const CANNOT_CREATE = 'You cannot create searches in this organization. Your role may have changed.'
-const MAYBE_CREATED =
-  'No answer came back, so the search may have been created all the same. Look for it in the list before you try again.'
-const CHANGED_ELSEWHERE =
-  'The conditions of this search were changed elsewhere while you were editing. Nothing was saved. Open the search in another tab to see that change, or save again to replace it with yours.'
 
 const auth = useAuthStore()
-const router = useRouter()
 
 const sharedId = useId()
 const sharedHintId = useId()
-const editor = useTemplateRef('editor')
-const nameInput = useTemplateRef('nameInput')
 
 const stored = props.search && {
   id: props.search.id,
@@ -45,50 +37,18 @@ const stored = props.search && {
 }
 const back = stored ? `${LIST}/${stored.id}` : LIST
 
-const name = ref(stored?.name ?? '')
 const isShared = ref(stored?.isShared ?? false)
-const edited = shallowRef<{ query: RuleQuery | null; blocked: boolean }>({ query: null, blocked: true })
-
-const queryChanged = computed(() => {
-  const { query } = edited.value
-  return !stored || !query || !sameQuery(query, stored.query)
-})
 // An admin may stop sharing another member's search, which hides it from the admin too.
 const hidesFromCaller = computed(() => stored?.isCreator === false && !isShared.value)
 
-const queryErrors = shallowRef<FieldError[]>([])
-
-const form = useTemplateRef('form')
-const {
-  saving,
-  errors,
-  summary: formError,
-  show,
-  save: sendForm,
-} = useFormSave<'name' | 'query'>({
-  form,
-  locations: {
-    'body.name': 'name',
-    'body.query_json.conditions': 'query',
-    'body.query_json.logic': 'query',
-  },
+const { name, edited, queryChanged, queryErrors, losesQuery, errors, formError, busy, readAgain, save } = useQueryForm({
+  stored,
+  form: useTemplateRef('form'),
+  editor: useTemplateRef('editor'),
+  back,
+  queryAt: 'body.query_json',
   fallback: FAILED,
-  // The only conflict of a saved search is its name.
-  conflict: 'name',
-})
-
-// The page changes a moment after a save, and Save must not send a second search meanwhile.
-const saved = ref(false)
-const busy = computed(() => saving.value || saved.value)
-let left = false
-onScopeDispose(() => (left = true))
-
-// The query on the server when it was loaded, or when the user was told of a change to it.
-let seenQuery = stored?.query
-
-const refusedWith = (status: number, detail: string) => ({
-  error: { detail },
-  response: new Response(null, { status }),
+  otherChanges: () => isShared.value !== (stored?.isShared ?? false),
 })
 
 async function create(org_id: string): Promise<ApiResult<SavedSearch>> {
@@ -97,78 +57,44 @@ async function create(org_id: string): Promise<ApiResult<SavedSearch>> {
     body: { name: name.value, query_json: edited.value.query, is_shared: isShared.value },
   })
   const { error, response } = result
-  if (isUnconfirmed(response)) return refusedWith(response.status, MAYBE_CREATED)
-  return response.status === 403 && problemDetail(error, '') === 'forbidden' ? refusedWith(403, CANNOT_CREATE) : result
+  if (isUnconfirmed(response)) return refusedWith(maybeCreated('search'))
+  return response.status === 403 && problemDetail(error, '') === 'forbidden' ? refusedWith(CANNOT_CREATE) : result
 }
 
 async function change(org_id: string, id: string): Promise<ApiResult<SavedSearch>> {
   const params = { path: { org_id, id } }
-  const body = {
-    ...(name.value !== stored!.name && { name: name.value }),
-    ...(queryChanged.value && { query_json: edited.value.query }),
-    ...(isShared.value !== stored!.isShared && { is_shared: isShared.value }),
-  }
   let result: ApiResult<SavedSearch> | null = null
   if (queryChanged.value) {
-    // The API would replace a query changed elsewhere without a word.
-    const current = await client.GET('/orgs/{org_id}/saved-searches/{id}', { params })
-    if (current.data) {
-      const before = seenQuery!
-      seenQuery = storedQuery(current.data)
-      if (!sameQuery(seenQuery, before) && !sameQuery(seenQuery, edited.value.query!)) {
-        return refusedWith(412, CHANGED_ELSEWHERE)
-      }
-    } else {
-      result = current
-    }
+    result = await readAgain(
+      () => client.GET('/orgs/{org_id}/saved-searches/{id}', { params }),
+      (current) => (losesQuery(storedQuery(current)) ? changedElsewhere(['conditions'], 'search') : ''),
+    )
   }
-  result ??= await client.PATCH('/orgs/{org_id}/saved-searches/{id}', { params, body })
+  result ??= await client.PATCH('/orgs/{org_id}/saved-searches/{id}', {
+    params,
+    body: {
+      ...(name.value !== stored!.name && { name: name.value }),
+      ...(queryChanged.value && { query_json: edited.value.query }),
+      ...(isShared.value !== stored!.isShared && { is_shared: isShared.value }),
+    },
+  })
   const { error, response } = result
   return response.status === 403 || response.status === 404
-    ? refusedWith(response.status, changeRefusal(error, response.status, FAILED))
+    ? refusedWith(changeRefusal(error, response.status, FAILED))
     : result
 }
 
-async function save() {
-  if (busy.value) return
-  const nameMissing = name.value.trim() === ''
-  show(nameMissing ? { name: 'Enter a name.' } : {})
-  // An unchanged query is not sent, so its errors do not stop a new name.
-  const queryBlocked = queryChanged.value && edited.value.blocked
-  if (queryBlocked) await editor.value?.focusFirstError()
-  if (nameMissing) nameInput.value?.$el.focus()
-  if (nameMissing || queryBlocked) return
-
-  if (stored && name.value === stored.name && isShared.value === stored.isShared && !queryChanged.value) {
-    void router.push(back)
-    return
-  }
-
-  queryErrors.value = []
+function submit() {
   const org_id = auth.activeOrgId!
-  const data = await sendForm(async () => {
-    const result = await (stored ? change(org_id, stored.id) : create(org_id))
-    queryErrors.value = errorsUnder(result.error, 'body.query_json', ['conditions', 'logic'])
-    return result
-  })
-  if (left) return
-  if (data) {
-    saved.value = true
-    try {
-      await router.push(data.is_creator || data.is_shared ? `${LIST}/${data.id}` : LIST)
-    } finally {
-      saved.value = false
-    }
-    return
-  }
-  await nextTick()
-  if (errors.value.name) nameInput.value?.$el.focus()
-  else if (queryErrors.value.length > 0) await editor.value?.focusFirstError()
+  return save(
+    () => (stored ? change(org_id, stored.id) : create(org_id)),
+    (search) => (search.is_creator || search.is_shared ? `${LIST}/${search.id}` : LIST),
+  )
 }
 </script>
 
 <template>
-  <form ref="form" novalidate class="max-w-4xl" data-testid="search-form" @submit.prevent="save">
+  <form ref="form" novalidate class="max-w-4xl" data-testid="search-form" @submit.prevent="submit">
     <fieldset :disabled="busy" class="min-w-0 space-y-8">
       <p v-if="stored?.isShared" class="text-sm text-muted-foreground" data-testid="shared-notice">
         {{ stored.isCreator ? 'This search is shared' : 'Another member made this search. It is shared' }}:
@@ -178,11 +104,10 @@ async function save() {
       <SettingsField v-slot="attributes" label="Name" testid="search-name" :error="errors.name">
         <Input
           v-bind="attributes"
-          ref="nameInput"
           v-model="name"
           maxlength="255"
           autocomplete="off"
-          @update:model-value="errors = {}"
+          @update:model-value="errors = { ...errors, name: undefined }"
         />
       </SettingsField>
 

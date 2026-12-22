@@ -8,7 +8,7 @@ import { useAuthStore } from '@/stores/auth'
 import { PROBLEM_ORG_SUSPENDED, PROBLEM_RATE_LIMITED } from '@/lib/api/problems'
 import { makeSavedSearch, ok, problem } from '@/__tests__/fixtures'
 import { loseFocus } from '@/__tests__/dom'
-import { mountAt, signIn } from '@/__tests__/page'
+import { leaveForm, mountAt, signIn } from '@/__tests__/page'
 
 const api = vi.hoisted(() => {
   const method = () => vi.fn<(...args: any[]) => any>()
@@ -146,8 +146,7 @@ describe('SavedSearchEditView', () => {
       await openEdit({ name: 'First', is_shared: true })
       await get('search-name').setValue('Typed')
       answers[SEARCH] = ok(makeSavedSearch({ id: 'search-002', name: 'Second', query_json: all(VENDOR) }))
-      await router.push('/saved-searches/search-002/edit')
-      await flushPromises()
+      await leaveForm(router, '/saved-searches/search-002/edit')
       expect(get('search-name').element.value).toBe('Second')
       expect(get('search-shared').element.checked).toBe(false)
       expect(has('query-json')).toBe(true)
@@ -328,8 +327,7 @@ describe('SavedSearchEditView', () => {
       let answer!: (result: unknown) => void
       api.POST.mockImplementation(() => new Promise((resolve) => (answer = resolve)))
       await submit()
-      await router.push('/saved-searches')
-      await flushPromises()
+      await leaveForm(router, '/saved-searches')
       answer(ok(makeSavedSearch({ id: 'new-1' })))
       await flushPromises()
       expect(path()).toBe('/saved-searches')
@@ -480,6 +478,21 @@ describe('SavedSearchEditView', () => {
         await flushPromises()
         // Once for the form and once for the page of the search: the save itself asks for nothing.
         expect(api.GET.mock.calls.filter((c) => c[0] === SEARCH)).toHaveLength(2)
+      })
+
+      it('sends nothing when the page is left before they are read', async () => {
+        await openEdit()
+        await get('condition-value').setValue('low')
+        let answer!: (result: unknown) => void
+        api.GET.mockImplementation((p) =>
+          p === SEARCH ? new Promise((resolve) => (answer = resolve)) : Promise.resolve(answers[p]),
+        )
+        await submit()
+        await leaveForm(router, '/saved-searches')
+        answer(answers[SEARCH])
+        await flushPromises()
+        expect(saves()).toEqual([])
+        expect(path()).toBe('/saved-searches')
       })
 
       it('sends nothing when the search cannot be read any more, and says why', async () => {

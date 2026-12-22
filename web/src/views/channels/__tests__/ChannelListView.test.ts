@@ -15,7 +15,11 @@ import {
 } from '@/__tests__/dom'
 import { makeChannel, makeEmailChannel, ok, problem } from '@/__tests__/fixtures'
 import { PROBLEM_ORG_SUSPENDED, PROBLEM_TIER_LIMIT } from '@/lib/api/problems'
-import { mountAt, signIn } from './page'
+import { mountAt, signIn } from '@/__tests__/page'
+// Imported here so that loading them does not count against the first test's time.
+import '@/views/channels/ChannelDetailView.vue'
+import '@/views/channels/ChannelListView.vue'
+import '@/views/channels/DeliveryLogView.vue'
 
 const mockGET = vi.fn<(...args: unknown[]) => unknown>()
 const mockPOST = vi.fn<(...args: unknown[]) => unknown>()
@@ -268,6 +272,8 @@ describe('ChannelListView', () => {
     answer(problem(422, undefined, 'validation failed'))
     await flushPromises()
     await clickTestId('cancel-channel')
+    await flushPromises()
+    await clickTestId('confirm-action')
     await flushPromises()
     expect(findTestId('channel-name')).toBeNull()
     expect(bodyText()).not.toContain('secret-path')

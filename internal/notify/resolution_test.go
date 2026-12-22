@@ -399,7 +399,7 @@ func TestWorker_ResolutionEmailReachesSMTP(t *testing.T) {
 	runClaimUntilAttempted(t, s, ctx, w)
 	lastError, _ := scanDeliveryErrors(t, s, ctx, chanRow.ID)
 	assertLogged(t, logs, slog.LevelWarn, "delivery failed", "type=email", "err="+strconv.Quote(lastError), "attempt=1")
-	if !strings.Contains(lastError, "dial tcp 127.0.0.1:"+port) {
+	if !strings.Contains(lastError, "dial tcp 127.0.0.1:"+port+":") {
 		t.Errorf("last_error = %q, want a failed dial to the SMTP address 127.0.0.1:%s", lastError, port)
 	}
 

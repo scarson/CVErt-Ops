@@ -888,6 +888,29 @@ func TestInsertAndUpdateAlertRuleRun(t *testing.T) {
 	if err := s.UpdateAlertRuleRun(ctx, run.ID, "complete", 100, 5, nil); err != nil {
 		t.Fatalf("UpdateAlertRuleRun: %v", err)
 	}
+	assertFinishedRun(t, ctx, s, run.ID, finishedRun{Status: "complete", Candidates: 100, Matches: 5})
+}
+
+// finishedRun is what UpdateAlertRuleRun stores of a run, apart from the time it finished.
+type finishedRun struct {
+	Status              string
+	Candidates, Matches int32
+	ErrorMessage        sql.NullString
+}
+
+// assertFinishedRun fails unless the run is stored as want, with a finish time.
+func assertFinishedRun(t *testing.T, ctx context.Context, s *testutil.TestDB, runID uuid.UUID, want finishedRun) {
+	t.Helper()
+	var got finishedRun
+	var finished bool
+	if err := s.DB().QueryRowContext(ctx,
+		`SELECT status, candidates_evaluated, matches_found, error_message, finished_at IS NOT NULL FROM alert_rule_runs WHERE id = $1`,
+		runID).Scan(&got.Status, &got.Candidates, &got.Matches, &got.ErrorMessage, &finished); err != nil {
+		t.Fatalf("read run %s: %v", runID, err)
+	}
+	if got != want || !finished {
+		t.Errorf("stored run = %+v, finished %v; want %+v, finished", got, finished, want)
+	}
 }
 
 func TestListActiveRulesForEvaluation(t *testing.T) {
@@ -897,7 +920,9 @@ func TestListActiveRulesForEvaluation(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "AROrg9")
 	r := mustCreateAlertRule(t, s, ctx, org.ID, "ActiveRule")
-	_ = s.SetAlertRuleStatus(ctx, org.ID, r.ID, "active")
+	if err := s.SetAlertRuleStatus(ctx, org.ID, r.ID, "active"); err != nil {
+		t.Fatalf("SetAlertRuleStatus: %v", err)
+	}
 
 	// Also create a draft rule — should not appear.
 	_ = mustCreateAlertRule(t, s, ctx, org.ID, "DraftRule")
@@ -935,7 +960,9 @@ func TestListAlertRules_StatusFilter(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "AROrg10")
 	r1 := mustCreateAlertRule(t, s, ctx, org.ID, "Draft1")
 	r2 := mustCreateAlertRule(t, s, ctx, org.ID, "Active1")
-	_ = s.SetAlertRuleStatus(ctx, org.ID, r2.ID, "active")
+	if err := s.SetAlertRuleStatus(ctx, org.ID, r2.ID, "active"); err != nil {
+		t.Fatalf("SetAlertRuleStatus(r2): %v", err)
+	}
 
 	// No filter: both rules returned.
 	all, err := s.ListAlertRules(ctx, org.ID, nil, nil, nil, 10)
@@ -1154,11 +1181,15 @@ func TestListActiveRulesForEPSS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateAlertRule (EPSS): %v", err)
 	}
-	_ = s.SetAlertRuleStatus(ctx, org.ID, epssRule.ID, "active")
+	if err := s.SetAlertRuleStatus(ctx, org.ID, epssRule.ID, "active"); err != nil {
+		t.Fatalf("SetAlertRuleStatus(epssRule): %v", err)
+	}
 
 	// Create a non-EPSS active rule — should not appear in EPSS list.
 	nonEpss := mustCreateAlertRule(t, s, ctx, org.ID, "NonEPSSRule")
-	_ = s.SetAlertRuleStatus(ctx, org.ID, nonEpss.ID, "active")
+	if err := s.SetAlertRuleStatus(ctx, org.ID, nonEpss.ID, "active"); err != nil {
+		t.Fatalf("SetAlertRuleStatus(nonEpss): %v", err)
+	}
 
 	rules, err := s.ListActiveRulesForEPSS(ctx)
 	if err != nil {
@@ -1224,7 +1255,9 @@ func TestListAlertEvents_LastMatchStateFilter(t *testing.T) {
 	}
 
 	// Resolve one event.
-	_, _ = s.ResolveAlertEvent(ctx, r.ID, org.ID, "CVE-2024-0030")
+	if _, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, "CVE-2024-0030"); err != nil {
+		t.Fatalf("ResolveAlertEvent: %v", err)
+	}
 
 	// Filter for unresolved (last_match_state = true).
 	matchTrue := true
@@ -1386,7 +1419,9 @@ func TestSoftDeleteAlertRule_NotVisibleInList(t *testing.T) {
 	r1 := mustCreateAlertRule(t, s, ctx, org.ID, "ActiveRule19")
 	r2 := mustCreateAlertRule(t, s, ctx, org.ID, "DeletedRule19")
 
-	_ = s.SoftDeleteAlertRule(ctx, org.ID, r2.ID)
+	if err := s.SoftDeleteAlertRule(ctx, org.ID, r2.ID); err != nil {
+		t.Fatalf("SoftDeleteAlertRule: %v", err)
+	}
 
 	rules, err := s.ListAlertRules(ctx, org.ID, nil, nil, nil, 10)
 	if err != nil {
@@ -1457,6 +1492,9 @@ func TestUpdateAlertRuleRun_WithError(t *testing.T) {
 	if err := s.UpdateAlertRuleRun(ctx, run.ID, "error", 50, 0, &errMsg); err != nil {
 		t.Fatalf("UpdateAlertRuleRun (error): %v", err)
 	}
+	assertFinishedRun(t, ctx, s, run.ID, finishedRun{
+		Status: "error", Candidates: 50, ErrorMessage: sql.NullString{String: errMsg, Valid: true},
+	})
 }
 
 func TestCreateAlertRule_WithWatchlistIds(t *testing.T) {

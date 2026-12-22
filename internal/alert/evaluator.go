@@ -730,9 +730,10 @@ func (e *Evaluator) cveExists(ctx context.Context, cveID string) (bool, error) {
 }
 
 // evaluateRuleInChunks runs evaluateRule over candidateIDs in chunks of at most
-// e.chunkSize IDs, which New sets to the candidate cap. The batch and EPSS paths advance
-// their cursor past every candidate once the run ends, so a rule that hit the cap on the
-// whole change set would never evaluate those CVEs. The candidate query returns at most
+// e.chunkSize IDs, which New sets to the candidate cap. A rule that hit the cap on the
+// whole change set would return a partial candidate set on every run, which holds the
+// batch or EPSS cursor for batchMaxHeldRuns or epssMaxHeldRuns runs and then passes the
+// CVEs that were not evaluated. The candidate query returns at most
 // one row per candidate ID (the only join is the 1:1 cve_search_index), so no chunk can
 // exceed the cap. Resolution detection stays correct per chunk because chunks are
 // disjoint. A chunk whose only failures were resolves (a resolveError) does not stop the

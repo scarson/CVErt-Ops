@@ -1326,8 +1326,8 @@ func TestDryRun_CandidateCapFailClosed(t *testing.T) {
 
 // TestEvaluateBatch_RuleMatchingMoreThanCandidateCap verifies that a batch run evaluates
 // every changed CVE for a rule whose prefilter matches more than the candidate cap: one
-// full chunk of cap CVEs and a remainder. The run advances the cursor past these CVEs, so
-// any that are not evaluated in this run are never evaluated by the batch path. Its
+// full chunk of cap CVEs and a remainder. The run reports success and advances the cursor
+// past these CVEs, so one that it missed would never be evaluated by the batch path. Its
 // changed CVEs fit one candidate page; TestEvaluateBatch_PaginatesMultiplePages crosses it.
 func TestEvaluateBatch_RuleMatchingMoreThanCandidateCap(t *testing.T) {
 	t.Parallel()

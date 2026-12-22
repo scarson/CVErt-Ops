@@ -21,9 +21,9 @@ Step-by-step verification for CVErt Ops version upgrades.
     exec postgres psql -U cvert_ops -d cvert_ops \
     -c "SELECT version, dirty FROM schema_migrations;"
   ```
-- [ ] Note the current app version:
+- [ ] Note the current app version (`ACCESS_TOKEN`: see [Admin Endpoints from the Command Line](../production.md#admin-endpoints-from-the-command-line)):
   ```bash
-  curl -s https://your-domain.com/api/v1/admin/version
+  curl -s -b "access_token=$ACCESS_TOKEN" https://your-domain.com/api/v1/admin/version
   ```
 - [ ] Schedule a maintenance window if needed
 - [ ] Notify users of planned downtime (if applicable)
@@ -63,25 +63,25 @@ Step-by-step verification for CVErt Ops version upgrades.
   ```
 - [ ] Check version:
   ```bash
-  curl -s -H "Authorization: Bearer $TOKEN" \
+  curl -s -b "access_token=$ACCESS_TOKEN" \
     https://your-domain.com/api/v1/admin/version
   # Expected: new version number
   ```
 - [ ] Run doctor:
   ```bash
-  curl -s -H "Authorization: Bearer $TOKEN" \
+  curl -s -b "access_token=$ACCESS_TOKEN" \
     https://your-domain.com/api/v1/admin/doctor
   # Expected: all checks pass
   ```
 - [ ] Verify feed status:
   ```bash
-  curl -s -H "Authorization: Bearer $TOKEN" \
+  curl -s -b "access_token=$ACCESS_TOKEN" \
     https://your-domain.com/api/v1/admin/feeds
   # Expected: feeds running, no new failures
   ```
 - [ ] Check for failed deliveries:
   ```bash
-  curl -s -H "Authorization: Bearer $TOKEN" \
+  curl -s -b "access_token=$ACCESS_TOKEN" \
     "https://your-domain.com/api/v1/admin/deliveries?status=failed&limit=5"
   # Expected: no new failures
   ```

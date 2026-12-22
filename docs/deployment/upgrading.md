@@ -46,15 +46,17 @@ Migrations run automatically on startup. The app acquires an advisory lock to pr
 
 ### 4. Verify the Upgrade
 
+`ACCESS_TOKEN` is the session of a site admin; see [Admin Endpoints from the Command Line](production.md#admin-endpoints-from-the-command-line).
+
 ```bash
 # Check version
-curl -s https://your-domain.com/api/v1/admin/version
+curl -s -b "access_token=$ACCESS_TOKEN" https://your-domain.com/api/v1/admin/version
 
 # Run health check
 curl -s https://your-domain.com/readyz
 
-# Run doctor (requires admin auth)
-curl -s -H "Authorization: Bearer $TOKEN" https://your-domain.com/api/v1/admin/doctor
+# Run doctor
+curl -s -b "access_token=$ACCESS_TOKEN" https://your-domain.com/api/v1/admin/doctor
 ```
 
 Or use the CLI:

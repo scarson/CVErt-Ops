@@ -16,11 +16,11 @@ After each failure the server waits longer before the next run, up to 8.5 hours.
 
 **Via admin UI:** Navigate to `/admin/feeds` — shows status, failure count, and last error for each feed.
 
-**Via API:**
+**Via API** (`ACCESS_TOKEN`: see [Admin Endpoints from the Command Line](../production.md#admin-endpoints-from-the-command-line)):
 
 ```bash
-curl -s -H "Authorization: Bearer $TOKEN" \
-  https://your-domain.com/api/v1/admin/feeds | jq '.feeds[] | select(.consecutive_failures > 0)'
+curl -s -b "access_token=$ACCESS_TOKEN" \
+  https://your-domain.com/api/v1/admin/feeds | jq '.items[] | select(.consecutive_failures > 0)'
 ```
 
 ### 2. Check Recent Logs
@@ -57,7 +57,7 @@ docker compose logs app --since 1h | grep -i "feed"
 Only a site admin pauses a feed; the server never does. A paused feed does not run, and neither the alert rules nor the doctor report it as a problem. It stays visible, with its failures, as "Paused" on the feed status page, on the Feed Health dashboard (`cvertops_feed_paused`) and in the doctor's message.
 
 ```bash
-curl -X POST -H "Authorization: Bearer $TOKEN" \
+curl -X POST -b "access_token=$ACCESS_TOKEN" -H "X-Requested-By: CVErt-Ops" \
   https://your-domain.com/api/v1/admin/feeds/{feed_name}/pause
 ```
 
@@ -66,7 +66,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" \
 A resumed feed that had failed more than 5 times in a row alerts again until a run succeeds.
 
 ```bash
-curl -X POST -H "Authorization: Bearer $TOKEN" \
+curl -X POST -b "access_token=$ACCESS_TOKEN" -H "X-Requested-By: CVErt-Ops" \
   https://your-domain.com/api/v1/admin/feeds/{feed_name}/resume
 ```
 
@@ -75,7 +75,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" \
 This also runs a paused feed once, and leaves it paused. A first load that needs more than one 10-minute job continues only when you trigger it again or resume the feed.
 
 ```bash
-curl -X POST -H "Authorization: Bearer $TOKEN" \
+curl -X POST -b "access_token=$ACCESS_TOKEN" -H "X-Requested-By: CVErt-Ops" \
   https://your-domain.com/api/v1/admin/feeds/{feed_name}/run
 ```
 

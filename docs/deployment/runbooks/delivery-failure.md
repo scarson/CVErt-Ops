@@ -5,7 +5,7 @@
 - Admin dashboard shows failed delivery count > 0
 - Delivery status page shows deliveries with `failed` status
 - Users report not receiving notifications
-- `notification_deliveries_total{status="failed"}` metric increasing
+- `cvertops_notification_deliveries_total` metric increasing with `status` `failure` (an attempt that failed) or `exhausted` (no attempts left)
 
 ## Diagnosis
 
@@ -13,11 +13,11 @@
 
 **Via admin UI:** Navigate to `/admin/deliveries` — filter by "Failed" status to see error details.
 
-**Via API:**
+**Via API** (`ACCESS_TOKEN`: see [Admin Endpoints from the Command Line](../production.md#admin-endpoints-from-the-command-line)):
 
 ```bash
-curl -s -H "Authorization: Bearer $TOKEN" \
-  https://your-domain.com/api/v1/admin/deliveries?status=failed&limit=20 | jq '.items[]'
+curl -s -b "access_token=$ACCESS_TOKEN" \
+  "https://your-domain.com/api/v1/admin/deliveries?status=failed&limit=20" | jq '.items[]'
 ```
 
 ### 2. Check the Last Error
@@ -53,7 +53,7 @@ Verify `.env` settings:
 ### Retry a Single Delivery
 
 ```bash
-curl -X POST -H "Authorization: Bearer $TOKEN" \
+curl -X POST -b "access_token=$ACCESS_TOKEN" -H "X-Requested-By: CVErt-Ops" \
   https://your-domain.com/api/v1/admin/deliveries/{delivery_id}/retry
 ```
 
@@ -66,7 +66,7 @@ Returns `409` if the delivery is already in progress (not retryable).
 **Via API:**
 
 ```bash
-curl -X POST -H "Authorization: Bearer $TOKEN" \
+curl -X POST -b "access_token=$ACCESS_TOKEN" -H "X-Requested-By: CVErt-Ops" \
   https://your-domain.com/api/v1/admin/deliveries/retry-failed
 ```
 

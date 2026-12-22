@@ -227,7 +227,7 @@ func TestTOTPSetup_RefusesAnotherUsersPendingToken(t *testing.T) {
 	}
 
 	// The browser has dropped the expired pending cookie: A's setup succeeds.
-	again := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/totp/setup", "", sessionA)
+	again := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/totp/setup", addMethodBody, sessionA)
 	defer again.Body.Close() //nolint:errcheck,gosec // G104
 	if again.StatusCode != http.StatusOK {
 		t.Fatalf("setup without the pending cookie: got %d, want 200", again.StatusCode)
@@ -347,7 +347,7 @@ func TestTOTPConfirm_TypedProblems(t *testing.T) {
 		t.Errorf("confirm without enrollment token: type = %q, want %q", got, problemTypeEnrollmentExpired)
 	}
 
-	setup := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/totp/setup", "", cookies)
+	setup := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/totp/setup", addMethodBody, cookies)
 	enrollToken := cookieValue(setup, "mfa_enroll_token")
 	setup.Body.Close() //nolint:errcheck,gosec // G104
 	if enrollToken == "" {
@@ -374,7 +374,7 @@ func TestEmailOTPConfirm_WrongCodeIsTyped(t *testing.T) {
 	doRegister(t, ctx, ts, "email-typed@example.com", "test-password-1234")
 	cookies := fullSessionCookies(t, ctx, ts, "email-typed@example.com", "test-password-1234")
 
-	setup := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/email-otp/setup", "", cookies)
+	setup := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/email-otp/setup", addMethodBody, cookies)
 	setup.Body.Close() //nolint:errcheck,gosec // G104
 	if setup.StatusCode != http.StatusOK {
 		t.Fatalf("email setup: got %d, want 200", setup.StatusCode)

@@ -31,21 +31,53 @@ type NewBrowserSession struct {
 // Uses withBypassTx since it runs from sign-in before org context.
 func (s *Store) CreateBrowserSession(ctx context.Context, p NewBrowserSession) error {
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		if err := q.CreateBrowserSession(ctx, generated.CreateBrowserSessionParams{
-			ID:            p.SessionID,
-			UserID:        p.UserID,
-			TokenVersion:  int32(p.TokenVersion), //nolint:gosec // tokenVersion is a small counter
-			Now:           p.Now,
-			IdleExpiresAt: p.Now.Add(p.IdleTTL),
-		}); err != nil {
-			return err
-		}
-		return q.CreateRefreshToken(ctx, refreshTokenParams(p.RefreshJTI, p.UserID, p.SessionID, p.TokenVersion, p.RefreshExpiresAt, p.Now))
+		return insertBrowserSession(ctx, q, p)
 	})
 	if err != nil {
 		return fmt.Errorf("create browser session: %w", err)
 	}
 	return nil
+}
+
+// insertBrowserSession inserts a session and its first refresh token.
+func insertBrowserSession(ctx context.Context, q *generated.Queries, p NewBrowserSession) error {
+	if err := q.CreateBrowserSession(ctx, generated.CreateBrowserSessionParams{
+		ID:            p.SessionID,
+		UserID:        p.UserID,
+		TokenVersion:  int32(p.TokenVersion), //nolint:gosec // tokenVersion is a small counter
+		Now:           p.Now,
+		IdleExpiresAt: p.Now.Add(p.IdleTTL),
+	}); err != nil {
+		return err
+	}
+	return q.CreateRefreshToken(ctx, refreshTokenParams(p.RefreshJTI, p.UserID, p.SessionID, p.TokenVersion, p.RefreshExpiresAt, p.Now))
+}
+
+// SignInState says how a signed-in user can show, before a change to the account's sign-in
+// methods, that the account is theirs.
+type SignInState struct {
+	HasPassword      bool
+	SignedInRecently bool // the session began within the window asked about
+}
+
+// GetSignInState returns the state of userID for a request made in the browser session
+// sessionID (uuid.Nil for none). Only a session of that user that has not ended counts, and
+// its age is that of the sign-in that started it, by the database's clock: a renewal does not
+// make it younger. One statement reads both, so they belong to one moment.
+// Uses withBypassTx since browser_sessions is a global table.
+func (s *Store) GetSignInState(ctx context.Context, userID, sessionID uuid.UUID, window time.Duration) (SignInState, error) {
+	var state SignInState
+	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
+		row, err := q.GetSignInState(ctx, generated.GetSignInStateParams{
+			SessionID: sessionID, WindowSecs: window.Seconds(), UserID: userID,
+		})
+		state = SignInState{HasPassword: row.HasPassword, SignedInRecently: row.SignedInRecently}
+		return err
+	})
+	if err != nil {
+		return SignInState{}, fmt.Errorf("get sign-in state: %w", err)
+	}
+	return state, nil
 }
 
 // RefreshOutcome is what RefreshBrowserSession decided about a presented refresh token.
@@ -119,6 +151,8 @@ type RefreshParams struct {
 // (LockBrowserSession, FOR UPDATE), then token rows (the UPDATEs of
 // refresh_tokens), then users row (RevokeTokenVersion, an UPDATE of a non-key
 // column, so FOR NO KEY UPDATE); a writer that takes more than one must follow it.
+// AcceptMFACode locks the row of the MFA code it consumes before all of them. Nothing
+// that holds a session or token row waits for such a row.
 //
 // PostgreSQL also takes FOR KEY SHARE on each row a new or changed foreign key
 // references, outside that order: CreateBrowserSession's session insert and its
@@ -330,8 +364,8 @@ const (
 // its user was disabled or is at another token_version.
 const endReasonUserState = "user_state"
 
-// endReasonSignIn is the end_reason of a session a DBSC renewal ended because a
-// newer session's access cookie came with it: a sign-in replaced it.
+// endReasonSignIn is the end_reason of a session a sign-in replaced: AcceptMFACode ended
+// it, or a DBSC renewal did because a newer session's access cookie came with it.
 const endReasonSignIn = "sign_in"
 
 // DBSCRefusal is the result of a DBSC store operation: DBSCAccepted, or why the
@@ -892,20 +926,26 @@ func (s *Store) RenewDBSCSession(ctx context.Context, p RenewDBSCParams) (*DBSCR
 // Uses withBypassTx since it runs from sign-in and logout before org context.
 func (s *Store) EndBrowserSession(ctx context.Context, sessionID uuid.UUID, reason string, now time.Time) error {
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		session, err := q.LockBrowserSession(ctx, sessionID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if session.EndedAt.Valid {
-			return nil
-		}
-		return endSession(ctx, q, sessionID, reason, now)
+		return endLiveSession(ctx, q, sessionID, reason, now)
 	})
 	if err != nil {
 		return fmt.Errorf("end browser session: %w", err)
 	}
 	return nil
+}
+
+// endLiveSession takes the session row's lock and ends the session as endSession does. It
+// changes nothing for a session that is ended or unknown.
+func endLiveSession(ctx context.Context, q *generated.Queries, sessionID uuid.UUID, reason string, now time.Time) error {
+	session, err := q.LockBrowserSession(ctx, sessionID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if session.EndedAt.Valid {
+		return nil
+	}
+	return endSession(ctx, q, sessionID, reason, now)
 }

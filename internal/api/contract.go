@@ -133,6 +133,7 @@ const (
 	problemTypeInvalidCode           = "urn:cvert:error:invalid-code"
 	problemTypeInvalidPassword       = "urn:cvert:error:invalid-password" //nolint:gosec // G101: public problem type URI, not a credential
 	problemTypeEnrollmentExpired     = "urn:cvert:error:enrollment-expired"
+	problemTypeRecentSignInRequired  = "urn:cvert:error:recent-sign-in-required"
 )
 
 // typedProblem returns an error that huma handlers can return to produce an

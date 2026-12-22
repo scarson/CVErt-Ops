@@ -114,7 +114,7 @@ func TestAuthRetryAfter_HourlyMailLimits(t *testing.T) {
 	srv.cfg.EmailVerificationMaxPerHour = 0
 	srv.cfg.MFAEmailOTPMaxPerHour = 0
 	requireRetryAfter(t, ts, authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/resend-verification", "", cookies), 3600, 3600)
-	requireRetryAfter(t, ts, authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/email-otp/setup", "", cookies), 3600, 3600)
+	requireRetryAfter(t, ts, authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/email-otp/setup", addMethodBody, cookies), 3600, 3600)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/challenge",
 		bytes.NewBufferString(`{"method":"email_otp"}`))
 	if err != nil {

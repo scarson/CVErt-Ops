@@ -328,6 +328,77 @@ func TestCreateBrowserSession_StoresSessionAndToken(t *testing.T) {
 	}
 }
 
+// TestCreateBrowserSession_StartIsNotAheadOfTheDatabase creates a session on a server whose
+// clock runs ahead: it begins at the database's time.
+func TestCreateBrowserSession_StartIsNotAheadOfTheDatabase(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "session-ahead@example.com", "SessionAhead", "", 0)
+	ahead := testNow().Add(time.Hour)
+	sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, ahead)
+	if n := countRows(t, ctx, s, `SELECT count(*) FROM browser_sessions WHERE id = $1 AND created_at <= now()`, sessionID); n != 1 {
+		t.Errorf("created_at = %v, want at most the database's time", loadSession(t, ctx, s, sessionID).CreatedAt)
+	}
+	if sess := loadSession(t, ctx, s, sessionID); !sess.LastRenewedAt.Equal(ahead) {
+		t.Errorf("last_renewed_at = %v, want the server's time %v", sess.LastRenewedAt, ahead)
+	}
+}
+
+// TestGetSignInState covers both sides of the window, sessions that do not count, and that
+// nothing a session goes through after its sign-in makes it younger.
+func TestGetSignInState(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	const window = 10 * time.Minute
+	user := s.MustCreateUser(t, ctx, "sign-in-state@example.com", "SignInState", "", 0)
+	other := s.MustCreateUser(t, ctx, "sign-in-state-other@example.com", "Other", "a-hash", 1)
+	now := testNow()
+	require := func(what string, userID, sessionID uuid.UUID, want store.SignInState) {
+		t.Helper()
+		if got, err := s.AppStore.GetSignInState(ctx, userID, sessionID, window); err != nil || got != want {
+			t.Errorf("%s: state = %+v (%v), want %+v", what, got, err, want)
+		}
+	}
+	recent, stale := store.SignInState{SignedInRecently: true}, store.SignInState{} //nolint:exhaustruct // the other fields are false
+
+	inTime, _ := createSessionWithToken(t, ctx, s, user.ID, now.Add(time.Minute-window))
+	require("a minute inside the window", user.ID, inTime, recent)
+	tooOld, _ := createSessionWithToken(t, ctx, s, user.ID, now.Add(-window))
+	require("just past the window", user.ID, tooOld, stale)
+	require("no session", user.ID, uuid.Nil, stale)
+	require("another user's session", other.ID, inTime, store.SignInState{HasPassword: true, SignedInRecently: false})
+	othersOwn, _ := createSessionWithToken(t, ctx, s, other.ID, now)
+	require("an account with a password", other.ID, othersOwn, store.SignInState{HasPassword: true, SignedInRecently: true})
+	markSessionEnded(t, ctx, s, inTime, now)
+	require("an ended session", user.ID, inTime, stale)
+	if _, err := s.GetSignInState(ctx, uuid.New(), inTime, window); err == nil {
+		t.Error("an unknown user: no error, want one")
+	}
+
+	signedIn := now.Add(-time.Hour)
+	sessionID, jti := createSessionWithToken(t, ctx, s, user.ID, signedIn)
+	unmoved := func(after string) {
+		t.Helper()
+		if got := loadSession(t, ctx, s, sessionID).CreatedAt; !got.Equal(signedIn) {
+			t.Errorf("created_at after %s = %v, want %v", after, got, signedIn)
+		}
+		require("after "+after, user.ID, sessionID, stale)
+	}
+	rotation := refreshParams(jti, now)
+	mustRefresh(t, ctx, s, rotation, store.RefreshRotated)
+	unmoved("a token rotation")
+	mustRefresh(t, ctx, s, refreshParams(jti, now), store.RefreshGrace)
+	unmoved("a refresh within the grace window")
+	_, challenge := registerSession(t, ctx, s, sessionID, now)
+	unmoved("a device registration")
+	issue(t, ctx, s, sessionID, newChallenge(), now, store.DBSCAccepted)
+	unmoved("a refresh challenge")
+	mustRenew(t, ctx, s, renewParams(sessionID, challenge, now, now), store.DBSCAccepted)
+	unmoved("a device-bound renewal")
+}
+
 // TestBrowserSession_AppRoleGrants runs session creation, token lookup and refresh as
 // the application role (cvert_ops_app), so a missing GRANT on browser_sessions or
 // refresh_tokens fails here rather than in production.

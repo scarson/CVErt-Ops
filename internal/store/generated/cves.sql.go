@@ -1038,6 +1038,7 @@ const updateCVEEPSS = `-- name: UpdateCVEEPSS :exec
 UPDATE cves
 SET epss_score = $2, date_epss_updated = now()
 WHERE cve_id = $1 AND epss_score IS DISTINCT FROM $2
+  AND COALESCE(lower(status), '') NOT IN ('rejected', 'withdrawn')
 `
 
 type UpdateCVEEPSSParams struct {
@@ -1046,6 +1047,7 @@ type UpdateCVEEPSSParams struct {
 }
 
 // Two-statement EPSS pattern step 1: update live CVE row if score changed.
+// A rejected or withdrawn CVE has no scores (TombstoneCVE), so it gets none here.
 func (q *Queries) UpdateCVEEPSS(ctx context.Context, arg UpdateCVEEPSSParams) error {
 	_, err := q.db.ExecContext(ctx, updateCVEEPSS, arg.CveID, arg.EpssScore)
 	return err
@@ -1059,6 +1061,7 @@ FROM (
            unnest($2::double precision[]) AS epss_score
 ) AS s
 WHERE c.cve_id = s.cve_id AND c.epss_score IS DISTINCT FROM s.epss_score
+  AND COALESCE(lower(c.status), '') NOT IN ('rejected', 'withdrawn')
 `
 
 type UpdateCVEEPSSBatchParams struct {
@@ -1068,6 +1071,7 @@ type UpdateCVEEPSSBatchParams struct {
 
 // Two-statement EPSS pattern step 1 for a batch: update each live CVE row whose
 // score changed. cve_ids[i] pairs with epss_scores[i]; cve_ids must not repeat.
+// Leaves out rejected and withdrawn CVEs, as UpdateCVEEPSS does.
 func (q *Queries) UpdateCVEEPSSBatch(ctx context.Context, arg UpdateCVEEPSSBatchParams) error {
 	_, err := q.db.ExecContext(ctx, updateCVEEPSSBatch, pq.Array(arg.CveIds), pq.Array(arg.EpssScores))
 	return err

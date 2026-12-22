@@ -53,18 +53,25 @@ func newResolutionFixture(t *testing.T) *resolutionFixture {
 	ev := newTestEvaluator(t, tdb)
 	ev.SetDispatcher(notify.NewDispatcher(tdb.Store, 300))
 	orgID := createTestOrg(t, tdb.DB())
-	// The fixture's deliveries are only queued, never sent, so any key will do.
+	channelID := createWebhookChannel(t, context.Background(), tdb, orgID, "resolution-channel")
+	return &resolutionFixture{tdb: tdb, ev: ev, orgID: orgID, channelID: channelID}
+}
+
+// createWebhookChannel creates a webhook channel for the org and returns its ID.
+func createWebhookChannel(t *testing.T, ctx context.Context, tdb *testutil.TestDB, orgID uuid.UUID, name string) uuid.UUID {
+	t.Helper()
+	// The channel's deliveries are only queued, never sent, so any key will do.
 	channelID := uuid.New()
 	_, secretEnc, err := notify.NewSigningSecret([32]byte{0x01}, channelID)
 	if err != nil {
 		t.Fatalf("NewSigningSecret: %v", err)
 	}
-	channel, err := tdb.CreateNotificationChannel(context.Background(), orgID, channelID, "resolution-channel", "webhook",
+	channel, err := tdb.CreateNotificationChannel(ctx, orgID, channelID, name, "webhook",
 		json.RawMessage(`{"url":"https://example.com/hook"}`), secretEnc)
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}
-	return &resolutionFixture{tdb: tdb, ev: ev, orgID: orgID, channelID: channel.ID}
+	return channel.ID
 }
 
 func (f *resolutionFixture) bindChannel(t *testing.T, ctx context.Context, ruleID uuid.UUID) {
@@ -342,7 +349,7 @@ type failingResolutionDispatcher struct {
 	calls atomic.Int32
 }
 
-func (d *failingResolutionDispatcher) Fanout(context.Context, uuid.UUID, uuid.UUID, string) error {
+func (d *failingResolutionDispatcher) Fanout(context.Context, uuid.UUID, uuid.UUID) error {
 	return nil
 }
 
@@ -568,7 +575,7 @@ func TestResolutionNotification_CVEWithTwoOpenEventsResolvesOnce(t *testing.T) {
 
 	f.ingestScore(t, ctx, cveID, 4.3)
 	st := &reopenAfterResolveStore{AlertRuleStore: f.tdb.Store, reopen: func() {
-		if id, _, err := f.tdb.RecordAlertEvent(ctx, f.orgID, rule.ID, cveID, reopenedHash); err != nil || id == uuid.Nil {
+		if id, _, err := f.tdb.RecordAlertEvent(ctx, f.orgID, rule.ID, cveID, reopenedHash, nil); err != nil || id == uuid.Nil {
 			t.Errorf("reopen: id %v, err %v; want the event reopened", id, err)
 		}
 	}}

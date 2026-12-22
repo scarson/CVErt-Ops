@@ -429,7 +429,9 @@ func computeScoreDiverges(patches map[string]feed.CanonicalPatch) bool {
 
 // canonicalizeURL normalizes a reference URL for deduplication across sources.
 // Scheme and host are lowercased; fragment is stripped; trailing path slash is
-// removed; query parameters are lexicographically sorted.
+// removed; query parameters are lexicographically sorted. A query that does not
+// parse, such as gitweb's "p=repo;a=commit;h=<hash>", is kept as sent: Go drops the
+// parameters it cannot parse, so different commit links would become one reference.
 func canonicalizeURL(rawURL string) string {
 	rawURL = strings.TrimSpace(rawURL)
 	u, err := url.Parse(rawURL)
@@ -443,8 +445,8 @@ func canonicalizeURL(rawURL string) string {
 	if u.Path == "" {
 		u.Path = "/"
 	}
-	if u.RawQuery != "" {
-		u.RawQuery = u.Query().Encode()
+	if query, err := url.ParseQuery(u.RawQuery); err == nil {
+		u.RawQuery = query.Encode()
 	}
 	return u.String()
 }

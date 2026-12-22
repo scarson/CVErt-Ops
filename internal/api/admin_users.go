@@ -192,7 +192,7 @@ func (srv *Server) adminUnlockUserHandler(w http.ResponseWriter, r *http.Request
 }
 
 // adminResetPasswordHandler handles POST /api/v1/admin/users/{user_id}/reset-password.
-// Sets force_password_reset=true, increments token_version, and deletes device tokens.
+// The user must set a new password at the next sign-in (store.ForcePasswordReset).
 func (srv *Server) adminResetPasswordHandler(w http.ResponseWriter, r *http.Request) {
 	userID, err := uuid.Parse(chi.URLParam(r, "user_id"))
 	if err != nil {
@@ -221,7 +221,7 @@ func (srv *Server) adminResetPasswordHandler(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	if err := srv.forcePasswordReset(r.Context(), userID); err != nil {
+	if err := srv.store.ForcePasswordReset(r.Context(), userID); err != nil {
 		slog.ErrorContext(r.Context(), "admin reset password", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return

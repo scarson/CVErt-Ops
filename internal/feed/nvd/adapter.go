@@ -12,6 +12,8 @@
 //   - Cursor upper bound from response JSON `timestamp` field (not time.Now())
 //   - 120-day window hard limit: chunk time ranges into sequential ≤120-day windows
 //   - Per-page cursor (startIndex) persisted so partial-window failures are resumable
+//   - Pages overlap, and the window's record count is compared between pages, because
+//     a record modified during a walk leaves the window and moves later ones forward
 //   - Streaming parse: Token()/More() loop on "vulnerabilities" nested array
 //   - strings.Clone on all extracted fields from large NVD pages (>5 MB typical)
 package nvd
@@ -43,6 +45,12 @@ const (
 	// resultsPerPage is the NVD maximum page size.
 	resultsPerPage = 2000
 
+	// pageOverlap is how many records before the cursor's position a page request
+	// reads again. A record modified during a walk leaves the window, which moves
+	// every later record forward by one place, so a few departures between two
+	// requests cost no extra request.
+	pageOverlap = 100
+
 	// windowMax is the NVD hard limit on date-range query width.
 	windowMax = 120 * 24 * time.Hour
 
@@ -60,10 +68,21 @@ const (
 type Cursor struct {
 	WindowStart time.Time `json:"window_start"`
 	WindowEnd   time.Time `json:"window_end"`
-	StartIndex  int       `json:"start_index"`
+	// StartIndex is how many of the window's records, in NVD's order, have been read.
+	StartIndex int `json:"start_index"`
+	// TotalResults is how many records the window held at the last request, set
+	// while StartIndex is above zero. A lower count in the next response means
+	// records have left the window and later ones have moved forward.
+	TotalResults int `json:"total_results,omitempty"`
 	// CaughtUp is true once a walk has reached the present. A cleared cursor
 	// starts false, so a refill reports NVD data as incomplete until it finishes.
 	CaughtUp bool `json:"caught_up,omitempty"`
+}
+
+// requestIndex is the startIndex of the cursor's page request, which repeats the
+// last pageOverlap records read.
+func (c Cursor) requestIndex() int {
+	return max(0, c.StartIndex-pageOverlap)
 }
 
 // Adapter implements feed.Adapter for the NVD API 2.0.
@@ -104,7 +123,8 @@ func New(client *http.Client) *Adapter {
 // The ingest handler ends a run on an empty page, and NVD has no modifications in
 // its earliest windows, so Fetch walks past empty windows to the next page with
 // data. Each request passes through the rate limiter, and the walk ends because
-// every window starts later than the one before it.
+// every window starts later than the one before it and paging inside one ends (see
+// computeNextCursor).
 func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.FetchResult, error) {
 	cur, err := parseCursor(cursorJSON)
 	if err != nil {
@@ -156,7 +176,7 @@ func (a *Adapter) fetchPage(ctx context.Context, cur Cursor) ([]feed.CanonicalPa
 			resp.StatusCode,
 			cur.WindowStart.Format(time.RFC3339),
 			cur.WindowEnd.Format(time.RFC3339),
-			cur.StartIndex,
+			cur.requestIndex(),
 		)
 	}
 
@@ -198,7 +218,7 @@ func (a *Adapter) doRequest(ctx context.Context, cur Cursor) (*http.Response, ti
 	// Direct string concatenation sends literal '+' which NVD reads as a space → 400.
 	q := req.URL.Query()
 	q.Set("resultsPerPage", fmt.Sprintf("%d", resultsPerPage))
-	q.Set("startIndex", fmt.Sprintf("%d", cur.StartIndex))
+	q.Set("startIndex", fmt.Sprintf("%d", cur.requestIndex()))
 
 	// Timestamp format: use 'Z' suffix to avoid '+' encoding entirely.
 	// NVD docs accept both "+00:00" and "Z" for UTC; 'Z' is simpler and safe.
@@ -237,6 +257,10 @@ func parseCursor(raw json.RawMessage) (Cursor, error) {
 	if cur.WindowStart.IsZero() {
 		return zeroValueCursor(), nil
 	}
+	if cur.TotalResults == 0 {
+		// Without the earlier count, records that left the window go unnoticed.
+		cur.StartIndex = 0
+	}
 	return cur, nil
 }
 
@@ -259,15 +283,28 @@ func zeroValueCursor() Cursor {
 // Returns a "caught up" cursor (not nil) when all windows up to effectiveNow
 // have been processed, so the handler always has a valid cursor to persist.
 func computeNextCursor(cur Cursor, totalResults int, effectiveNow time.Time) (*Cursor, bool) {
-	nextStartIndex := cur.StartIndex + resultsPerPage
+	requested := cur.requestIndex()
 
-	if nextStartIndex < totalResults {
+	// More records have left the window since the last request than the page
+	// overlaps, so records that were beyond the last page can lie before this one.
+	// Step back by the whole count, as if every one of them had been read. This
+	// ends: each step back uses up more than pageOverlap departures, and a record
+	// that leaves a window does not come back to it.
+	if departed := cur.TotalResults - totalResults; requested > 0 && departed > pageOverlap {
+		back := cur
+		back.StartIndex = max(0, cur.StartIndex-departed)
+		back.TotalResults = totalResults
+		return &back, false
+	}
+
+	if read := requested + resultsPerPage; read < totalResults {
 		// More pages in the current window.
 		return &Cursor{
-			WindowStart: cur.WindowStart,
-			WindowEnd:   cur.WindowEnd,
-			StartIndex:  nextStartIndex,
-			CaughtUp:    cur.CaughtUp,
+			WindowStart:  cur.WindowStart,
+			WindowEnd:    cur.WindowEnd,
+			StartIndex:   read,
+			TotalResults: totalResults,
+			CaughtUp:     cur.CaughtUp,
 		}, false
 	}
 
@@ -395,6 +432,8 @@ type nvdReference struct {
 // parseNVDResponse streams the NVD API response, collecting patches and metadata.
 // It navigates the top-level JSON object via Token() and processes the
 // "vulnerabilities" array one record at a time (never buffering the full array).
+// A body that ends early, or has no result count or no vulnerabilities array, is an
+// error: read as an empty page, it would move the cursor past records not read.
 func parseNVDResponse(body interface{ Read([]byte) (int, error) }) (
 	patches []feed.CanonicalPatch,
 	totalResults int,
@@ -403,11 +442,12 @@ func parseNVDResponse(body interface{ Read([]byte) (int, error) }) (
 ) {
 	dec := json.NewDecoder(body)
 
-	// Consume opening '{'.
-	if _, err = dec.Token(); err != nil {
+	if err := feed.ExpectDelim(dec, '{'); err != nil {
 		return nil, 0, time.Time{}, fmt.Errorf("opening brace: %w", err)
 	}
 
+	var total *int
+	var arrayRead bool
 	for dec.More() {
 		key, err := dec.Token()
 		if err != nil {
@@ -424,7 +464,7 @@ func parseNVDResponse(body interface{ Read([]byte) (int, error) }) (
 
 		switch keyStr {
 		case "totalResults":
-			if err := dec.Decode(&totalResults); err != nil {
+			if err := dec.Decode(&total); err != nil {
 				return nil, 0, time.Time{}, fmt.Errorf("decode totalResults: %w", err)
 			}
 
@@ -436,22 +476,24 @@ func parseNVDResponse(body interface{ Read([]byte) (int, error) }) (
 			responseTimestamp = feed.ParseTime(ts)
 
 		case "vulnerabilities":
-			// Consume opening '['.
-			if _, err := dec.Token(); err != nil {
+			if err := feed.ExpectDelim(dec, '['); err != nil {
 				return nil, 0, time.Time{}, fmt.Errorf("vulnerabilities '[': %w", err)
 			}
 			for dec.More() {
 				var wrapper nvdVulnWrapper
 				if err := dec.Decode(&wrapper); err != nil {
+					if feed.IsTruncatedJSON(err) {
+						return nil, 0, time.Time{}, fmt.Errorf("page ends early: %w", err)
+					}
 					var syntaxErr *json.SyntaxError
-					if errors.As(err, &syntaxErr) {
+					if errors.As(err, &syntaxErr) && total != nil {
 						slog.Warn("JSON syntax error in feed stream, stopping parse",
 							"feed", SourceName, "error", err)
-						return patches, totalResults, responseTimestamp, nil
+						return patches, *total, responseTimestamp, nil
 					}
 					// Only a type error leaves the decoder past the record. Any other
-					// error, such as a body cut short, is sticky: every later Decode
-					// returns it again, so the page fails and is fetched again.
+					// error is sticky: every later Decode returns it again, so the page
+					// fails and is fetched again.
 					var typeErr *json.UnmarshalTypeError
 					if !errors.As(err, &typeErr) {
 						return nil, 0, time.Time{}, fmt.Errorf("decode vulnerability: %w", err)
@@ -467,10 +509,10 @@ func parseNVDResponse(body interface{ Read([]byte) (int, error) }) (
 					patches = append(patches, *p)
 				}
 			}
-			// Consume closing ']'.
-			if _, err := dec.Token(); err != nil {
+			if err := feed.ExpectDelim(dec, ']'); err != nil {
 				return nil, 0, time.Time{}, fmt.Errorf("vulnerabilities ']': %w", err)
 			}
+			arrayRead = true
 
 		default:
 			var discard json.RawMessage
@@ -480,7 +522,13 @@ func parseNVDResponse(body interface{ Read([]byte) (int, error) }) (
 		}
 	}
 
-	return patches, totalResults, responseTimestamp, nil
+	if err := feed.ExpectDelim(dec, '}'); err != nil {
+		return nil, 0, time.Time{}, fmt.Errorf("closing brace: %w", err)
+	}
+	if !arrayRead || total == nil {
+		return nil, 0, time.Time{}, errors.New("response has no vulnerabilities array or no totalResults")
+	}
+	return patches, *total, responseTimestamp, nil
 }
 
 // cveToCanonical converts an NVD CVE record to a CanonicalPatch.

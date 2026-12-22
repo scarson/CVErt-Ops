@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -138,6 +139,51 @@ func TestListActiveChannelsForFanout_ReturnsChannel(t *testing.T) {
 	}
 	if !strings.Contains(string(got.Config), "https://example.com/hook") {
 		t.Errorf("Config = %s, want the channel's stored config", got.Config)
+	}
+}
+
+// mustBindOtherOrgChannel inserts a binding of the org's rule to channelID, a channel of
+// another org. The bind handler refuses a channel of another org, and the schema does
+// not: the binding's foreign key names the channel by ID alone. The insert goes through
+// the superuser pool, the only way a test can build the state.
+func mustBindOtherOrgChannel(t *testing.T, ctx context.Context, s *testutil.TestDB, orgID, ruleID, channelID uuid.UUID) {
+	t.Helper()
+	if _, err := s.DB().ExecContext(ctx,
+		`INSERT INTO alert_rule_channels (rule_id, channel_id, org_id) VALUES ($1, $2, $3)`,
+		ruleID, channelID, orgID); err != nil {
+		t.Fatalf("bind rule %s to channel %s of another org: %v", ruleID, channelID, err)
+	}
+}
+
+// TestListChannelsForRule_LeavesOutOtherOrgChannel binds a rule to a channel of its own
+// org and, with a binding row the API refuses to create, to a channel of another org.
+// The superuser store is not filtered by row-level security, so the call checks the
+// query's own org condition: it returns only the channel of the rule's org.
+func TestListChannelsForRule_LeavesOutOtherOrgChannel(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	org := s.MustCreateOrg(t, ctx, "ARCOtherOrgChanA")
+	other := s.MustCreateOrg(t, ctx, "ARCOtherOrgChanB")
+	rule := s.MustCreateAlertRule(t, ctx, org.ID, "OtherOrgChanRule")
+	own, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "OtherOrgChanOwn")
+	foreign, _ := mustCreateNotificationChannel(t, s, ctx, other.ID, "OtherOrgChanForeign")
+	if err := s.BindChannelToRule(ctx, rule.ID, own, org.ID); err != nil {
+		t.Fatalf("BindChannelToRule: %v", err)
+	}
+	mustBindOtherOrgChannel(t, ctx, s, org.ID, rule.ID, foreign)
+
+	channels, err := s.ListChannelsForRule(ctx, rule.ID, org.ID)
+	if err != nil {
+		t.Fatalf("ListChannelsForRule: %v", err)
+	}
+	if len(channels) != 1 || channels[0].ID != own {
+		ids := make([]uuid.UUID, len(channels))
+		for i, c := range channels {
+			ids[i] = c.ID
+		}
+		t.Errorf("ListChannelsForRule = %v, want only the rule's org's channel %s (not %s)", ids, own, foreign)
 	}
 }
 

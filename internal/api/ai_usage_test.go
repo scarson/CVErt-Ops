@@ -636,6 +636,11 @@ func TestAIUsage_AbandonedCallsAreBounded(t *testing.T) {
 	t.Parallel()
 	e := newAIUsageEnv(t, summarizeCase)
 	e.feature.setLimit(e.srv.cfg, -1)
+	// The test sends more requests than the API rate limiter's burst for the tier.
+	if _, err := e.db.DB().ExecContext(context.Background(),
+		`UPDATE organizations SET tier_overrides = '{"api_rate_limit": -1}' WHERE id = $1`, e.orgID); err != nil {
+		t.Fatalf("lift the API rate limit: %v", err)
+	}
 	type callKey struct{}
 	release := make(chan struct{})
 	e.llm.answer = func(callCtx context.Context) (string, error) {
@@ -648,15 +653,19 @@ func TestAIUsage_AbandonedCallsAreBounded(t *testing.T) {
 		}
 		return validSummaryAnswer, callCtx.Err()
 	}
-	abandon := func(n int) {
+	// abandon sends request n, whose client goes during the call, and checks what the handler
+	// answers although nobody reads it: 503 for a call that was cancelled.
+	abandon := func(n, want int) {
 		ctx, disconnect := context.WithCancel(context.Background())
 		defer disconnect()
-		e.send(context.WithValue(ctx, callKey{}, disconnect), n)
+		if rec := e.send(context.WithValue(ctx, callKey{}, disconnect), n); rec.Code != want {
+			t.Errorf("abandoned request %d: status = %d, want %d; body: %s", n, rec.Code, want, rec.Body)
+		}
 	}
 
 	var held sync.WaitGroup
 	for n := range maxAbandonedAICalls {
-		held.Go(func() { abandon(n) })
+		held.Go(func() { abandon(n, http.StatusOK) })
 	}
 	poll := time.NewTicker(time.Millisecond)
 	defer poll.Stop()
@@ -668,7 +677,7 @@ func TestAIUsage_AbandonedCallsAreBounded(t *testing.T) {
 			t.Fatalf("%d calls go on without a client, want %d", len(e.srv.abandonedAICallSem), maxAbandonedAICalls)
 		}
 	}
-	abandon(maxAbandonedAICalls)
+	abandon(maxAbandonedAICalls, http.StatusServiceUnavailable)
 	e.wantLog(t, llmFailureRow)
 	e.wantCacheEntries(t, 0)
 	wantStatus(t, e.send(context.Background(), maxAbandonedAICalls+1), http.StatusOK)
@@ -680,7 +689,7 @@ func TestAIUsage_AbandonedCallsAreBounded(t *testing.T) {
 	if n := len(e.srv.abandonedAICallSem); n != 0 {
 		t.Errorf("%d places are taken after the calls ended, want 0", n)
 	}
-	abandon(maxAbandonedAICalls)
+	abandon(maxAbandonedAICalls, http.StatusOK)
 	e.wantCacheEntries(t, maxAbandonedAICalls+2)
 }
 

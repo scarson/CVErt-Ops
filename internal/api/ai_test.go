@@ -464,6 +464,8 @@ func TestNLSearchHandler_TokenCountsPersisted(t *testing.T) {
 }
 
 // newAITestServerWithLLM creates a Server with a custom LLM client (e.g. error-injecting mock).
+// The API rate limiter's clock stands still, so a test that sends an org more requests than
+// its burst (10 on the free tier) is refused however slowly it runs.
 func newAITestServerWithLLM(t *testing.T, db *testutil.TestDB, llm ai.LLMClient) (*Server, *httptest.Server) {
 	t.Helper()
 	cfg := &config.Config{ //nolint:exhaustruct // test: only relevant fields set
@@ -482,7 +484,7 @@ func newAITestServerWithLLM(t *testing.T, db *testutil.TestDB, llm ai.LLMClient)
 		GeminiModel:                "gemini-2.0-flash",
 		GeminiTimeout:              30 * time.Second,
 	}
-	srv, err := NewServer(db.Store, cfg, ServerDeps{LLM: llm})
+	srv, err := NewServer(db.Store, cfg, ServerDeps{LLM: llm, OrgRateLimitClock: func() time.Time { return time.Unix(1, 0) }})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}

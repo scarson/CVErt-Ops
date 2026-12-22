@@ -30,6 +30,10 @@ describe('problemDetail', () => {
     expect(problemDetail({}, 'fallback')).toBe('fallback')
     expect(problemDetail(undefined, 'fallback')).toBe('fallback')
   })
+
+  it('returns the fallback for a fault of the server, which its detail does not describe', () => {
+    expect(problemDetail({ status: 500, detail: 'internal error' }, 'fallback')).toBe('fallback')
+  })
 })
 
 describe('problemMessage', () => {

@@ -13,9 +13,9 @@ import (
 )
 
 var (
-	schemaOnce sync.Once
-	schemaDesc string
-	promptVer  string
+	schemaOnce     sync.Once
+	schemaDesc     string
+	queryPromptVer string
 )
 
 // BuildSchemaDescription generates a text description of all queryable
@@ -27,11 +27,24 @@ func BuildSchemaDescription() string {
 	return schemaDesc
 }
 
-// PromptVersion returns the first 8 hex characters of the SHA-256 hash
-// of the system prompt. Changes automatically when the schema changes.
-func PromptVersion() string {
+// QueryPromptVersion returns the version of the NL search system prompt. It
+// changes automatically when the schema changes.
+func QueryPromptVersion() string {
 	schemaOnce.Do(buildSchema)
-	return promptVer
+	return queryPromptVer
+}
+
+// SummaryPromptVersion returns the version of the summary system prompt.
+func SummaryPromptVersion() string {
+	return promptVersion(summarizeSystemPrompt)
+}
+
+// promptVersion returns the first 8 hex characters of the SHA-256 hash of a
+// system prompt. It is part of the cache key, so an answer is served only for
+// the prompt that produced it.
+func promptVersion(prompt string) string {
+	h := sha256.Sum256([]byte(prompt))
+	return fmt.Sprintf("%x", h[:4])
 }
 
 func buildSchema() {
@@ -71,6 +84,5 @@ func buildSchema() {
 	b.WriteString("- \"kev_date_added\" and \"kev_due_date\" are the dates CISA added the CVE to KEV and set for remediation, at 00:00 UTC (e.g., \"2024-08-19T00:00:00Z\").\n")
 
 	schemaDesc = b.String()
-	h := sha256.Sum256([]byte(schemaDesc))
-	promptVer = fmt.Sprintf("%x", h[:4])
+	queryPromptVer = promptVersion(schemaDesc)
 }

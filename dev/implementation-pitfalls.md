@@ -2901,18 +2901,28 @@ if hit {
     return cachedResp // No quota consumed.
 }
 
-// 2. Check quota (only on cache miss — this will cost money).
+// 2. Check quota (only on cache miss — this will cost money). One statement checks the
+//    limit and counts the request, so a refused request leaves the count alone.
 if srv.cfg.AIQuotaEnabled {
-    count, err := srv.store.IncrementAIUsage(ctx, orgID, userID, feature)
-    if count > limit {
+    day, counted, err := srv.store.IncrementAIUsage(ctx, orgID, feature, limit)
+    if !counted {
         return 429 // Quota exceeded.
     }
 }
 
-// 3. Call LLM and cache result.
+// 3. Call LLM and cache result. A call without an answer is refunded, on the day it was
+//    counted on. The writes after the call use a detached context with a timeout, because
+//    the client may have disconnected during it. Check the answer before caching it: a cached
+//    answer that the handler then refuses fails every retry until it expires.
 result, err := srv.llm.Generate(ctx, prompt)
-srv.store.SetAICache(ctx, cacheKey, result, ttl)
+if check(result) == nil {
+    srv.store.SetAICache(detachedCtx, cacheKey, result, ttl)
+}
 ```
+
+The cache key must hold the version of the prompt that produced the answer, one version per feature: a version shared between features keeps answers of a changed prompt alive.
+
+**What to log of a failed call:** not the SDK's error as it is. `genai.APIError` prints the API's message, which can quote the prompt, and the SDK's error for a response it cannot parse holds the whole body. The DSL's validation errors quote the generated query in the same way. Log the status, the failure's type and the length (`callFailure` in `internal/ai/gemini.go`, `invalidAnswerError` in `internal/api/ai.go`).
 
 **Testing implication:** Quota exhaustion tests must use **unique inputs per request** to avoid hitting the cache. If a test sends the same query 10 times to exhaust a quota of 5, requests 2-10 will hit the cache and silently not consume quota — the test passes for the wrong reason.
 

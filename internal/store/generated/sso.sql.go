@@ -118,6 +118,30 @@ func (q *Queries) GetSSOConnectionByID(ctx context.Context, id uuid.UUID) (SsoCo
 	return i, err
 }
 
+const getSSOConnectionForUpdate = `-- name: GetSSOConnectionForUpdate :one
+SELECT id, org_id, display_name, issuer_url, client_id, client_secret_enc, scopes, enabled, created_at, updated_at FROM sso_connections WHERE org_id = $1 FOR NO KEY UPDATE
+`
+
+// Locks the connection for an edit computed from the values read. Unlike FOR UPDATE, this
+// lock does not block the foreign-key checks of the tables that refer to the connection.
+func (q *Queries) GetSSOConnectionForUpdate(ctx context.Context, orgID uuid.UUID) (SsoConnection, error) {
+	row := q.db.QueryRowContext(ctx, getSSOConnectionForUpdate, orgID)
+	var i SsoConnection
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.DisplayName,
+		&i.IssuerUrl,
+		&i.ClientID,
+		&i.ClientSecretEnc,
+		pq.Array(&i.Scopes),
+		&i.Enabled,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const listSSOEmailDomains = `-- name: ListSSOEmailDomains :many
 SELECT domain FROM sso_email_domains WHERE sso_connection_id = $1 ORDER BY domain
 `
@@ -177,11 +201,11 @@ func (q *Queries) LookupSSOByDomain(ctx context.Context, domain string) (LookupS
 	return i, err
 }
 
-const updateSSOConnection = `-- name: UpdateSSOConnection :exec
+const updateSSOConnection = `-- name: UpdateSSOConnection :one
 UPDATE sso_connections SET display_name = $2, issuer_url = $3, client_id = $4,
-    client_secret_enc = COALESCE($7, client_secret_enc),
-    scopes = $5, enabled = $6, updated_at = now()
+    client_secret_enc = $5, scopes = $6, enabled = $7, updated_at = now()
 WHERE org_id = $1
+RETURNING id, org_id, display_name, issuer_url, client_id, client_secret_enc, scopes, enabled, created_at, updated_at
 `
 
 type UpdateSSOConnectionParams struct {
@@ -189,24 +213,35 @@ type UpdateSSOConnectionParams struct {
 	DisplayName     string
 	IssuerUrl       string
 	ClientID        string
+	ClientSecretEnc []byte
 	Scopes          []string
 	Enabled         bool
-	ClientSecretEnc []byte
 }
 
-// A NULL client_secret_enc keeps the stored ciphertext as it is when the update
-// runs, so a metadata-only edit cannot write back a value that key rotation replaced.
-func (q *Queries) UpdateSSOConnection(ctx context.Context, arg UpdateSSOConnectionParams) error {
-	_, err := q.db.ExecContext(ctx, updateSSOConnection,
+func (q *Queries) UpdateSSOConnection(ctx context.Context, arg UpdateSSOConnectionParams) (SsoConnection, error) {
+	row := q.db.QueryRowContext(ctx, updateSSOConnection,
 		arg.OrgID,
 		arg.DisplayName,
 		arg.IssuerUrl,
 		arg.ClientID,
+		arg.ClientSecretEnc,
 		pq.Array(arg.Scopes),
 		arg.Enabled,
-		arg.ClientSecretEnc,
 	)
-	return err
+	var i SsoConnection
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.DisplayName,
+		&i.IssuerUrl,
+		&i.ClientID,
+		&i.ClientSecretEnc,
+		pq.Array(&i.Scopes),
+		&i.Enabled,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const upsertSSOEmailDomain = `-- name: UpsertSSOEmailDomain :exec

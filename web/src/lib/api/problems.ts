@@ -11,6 +11,14 @@ export const PROBLEM_INVALID_PASSWORD = 'urn:cvert:error:invalid-password'
 export const PROBLEM_ENROLLMENT_EXPIRED = 'urn:cvert:error:enrollment-expired'
 /** A site admin has suspended the organization the request acts in. */
 export const PROBLEM_ORG_SUSPENDED = 'urn:cvert:error:org_suspended'
+/** The organization's tier does not include the feature, or its limit is reached. */
+export const PROBLEM_TIER_LIMIT = 'urn:cvert:error:tier-limit'
+/** Every dry-run slot of the server is in use; Retry-After says when to try again. */
+export const PROBLEM_DRY_RUN_BUSY = 'urn:cvert:error:dry_run_busy'
+/** A dry run took too long; the same request would again. */
+export const PROBLEM_DRY_RUN_TIME_LIMIT = 'urn:cvert:error:dry_run_time_limit'
+/** The organization sent too many requests; Retry-After says when to try again. */
+export const PROBLEM_RATE_LIMITED = 'urn:cvert:error:rate_limited'
 /** The account must change its password before using the app. */
 export const PROBLEM_PASSWORD_CHANGE_REQUIRED = 'password_change_required'
 
@@ -22,23 +30,79 @@ export function problemType(error: unknown): string | undefined {
   return type
 }
 
+/** A message of a 422 and the member of the request body it is about. */
+export interface FieldError {
+  location: string
+  message: string
+}
+
+// The messages a 422 lists in errors[]. Other statuses can carry decoder diagnostics there,
+// which are not for the user, so they have none.
+function validationErrors(error: unknown): FieldError[] {
+  if (typeof error !== 'object' || error === null) return []
+  const { status, errors } = error as { status?: unknown; errors?: unknown }
+  if (status !== 422 || !Array.isArray(errors)) return []
+  return errors.flatMap((e: unknown) => {
+    if (typeof e !== 'object' || e === null) return []
+    const { location, message } = e as { location?: unknown; message?: unknown }
+    if (typeof message !== 'string' || message === '') return []
+    return [{ location: typeof location === 'string' ? location : '', message }]
+  })
+}
+
 /**
  * Returns the text to show a user for a failed request. A 422 names each
  * problem in errors[], because its detail only says that validation failed.
  * Other statuses can carry decoder diagnostics there, so they give the detail.
  */
 export function problemMessage(error: unknown, fallback: string): string {
-  if (typeof error === 'object' && error !== null) {
-    const { status, errors } = error as { status?: unknown; errors?: unknown }
-    if (status === 422 && Array.isArray(errors)) {
-      const messages = errors
-        .map((e: unknown) => (typeof e === 'object' && e !== null ? (e as { message?: unknown }).message : undefined))
-        .filter((m): m is string => typeof m === 'string' && m !== '')
-        .join('; ')
-      if (messages) return messages
+  const messages = validationErrors(error).map((e) => e.message)
+  return messages.length > 0 ? messages.join('; ') : problemDetail(error, fallback)
+}
+
+// Whether a location is the prefix itself or a member or item under it.
+function isUnder(location: string, prefix: string): boolean {
+  return location === prefix || location.startsWith(`${prefix}.`) || location.startsWith(`${prefix}[`)
+}
+
+/**
+ * Sorts a 422's messages by form field. `locations` maps a location prefix, such as
+ * `body.config.url`, to a field name; the longest matching prefix wins, and a prefix matches
+ * at '.', '[' or the end. `rest` holds every message that matches none, and the detail when
+ * the problem lists no messages.
+ */
+export function splitFieldErrors<K extends string>(
+  error: unknown,
+  locations: Record<string, K>,
+  fallback: string,
+): { fields: Partial<Record<K, string>>; rest: string[] } {
+  const errors = validationErrors(error)
+  if (errors.length === 0) return { fields: {}, rest: [problemDetail(error, fallback)] }
+
+  const prefixes = Object.keys(locations).sort((a, b) => b.length - a.length)
+  const fields: Partial<Record<K, string>> = {}
+  const rest: string[] = []
+  for (const { location, message } of errors) {
+    const prefix = prefixes.find((p) => isUnder(location, p))
+    if (prefix === undefined) {
+      rest.push(message)
+      continue
     }
+    const field = locations[prefix]!
+    fields[field] = fields[field] ? `${fields[field]}; ${message}` : message
   }
-  return problemDetail(error, fallback)
+  return { fields, rest }
+}
+
+/**
+ * Returns a 422's messages at or under the named members of `base`, with locations relative to
+ * it: under `body.query_json`, `body.query_json.conditions[2].value` becomes
+ * `conditions[2].value`. For an editor that places the messages of its own part of the body.
+ */
+export function errorsUnder(error: unknown, base: string, members: string[]): FieldError[] {
+  return validationErrors(error)
+    .filter(({ location }) => members.some((member) => isUnder(location, `${base}.${member}`)))
+    .map(({ location, message }) => ({ location: location.slice(base.length + 1), message }))
 }
 
 /** Returns the problem detail, or the fallback when the error carries none. */

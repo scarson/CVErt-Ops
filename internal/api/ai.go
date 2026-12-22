@@ -21,6 +21,7 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/ai"
 	"github.com/scarson/cvert-ops/internal/alert/dsl"
+	"github.com/scarson/cvert-ops/internal/ecosystem"
 	"github.com/scarson/cvert-ops/internal/metrics"
 	"github.com/scarson/cvert-ops/internal/store"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
@@ -69,13 +70,13 @@ func (srv *Server) nlSearchHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Parse request body.
-	var req nlSearchRequest
-	if !decodeJSON(w, r, &req) {
+	var body nlSearchRequest
+	if !decodeJSON(w, r, &body) {
 		return
 	}
 
 	// Validate query.
-	query := strings.TrimSpace(req.Query)
+	query := strings.TrimSpace(body.Query)
 	if query == "" {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 			&huma.ErrorDetail{Message: "query must not be empty", Location: "body.query"})
@@ -98,106 +99,30 @@ func (srv *Server) nlSearchHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Compute input hash for caching.
-	inputHash := fmt.Sprintf("%x", sha256.Sum256([]byte(query)))
-
-	const feature = "nl_search"
-	promptVersion := ai.PromptVersion()
-
-	// Cache check (before quota — cache hits don't cost LLM API calls).
-	var queryJSON json.RawMessage
-	var inputTokens, outputTokens int
-	cached := false
-
-	cachedResp, hit, err := srv.store.GetAICache(r.Context(), orgID, feature, promptVersion, inputHash)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "ai: cache get", "error", err)
-		// Non-fatal — proceed without cache.
+	req := aiRequest{
+		feature:       "nl_search",
+		promptVersion: ai.QueryPromptVersion(),
+		limits: ai.TierLimits{
+			Free:       srv.cfg.AINLSearchLimitFree,
+			Pro:        srv.cfg.AINLSearchLimitPro,
+			Enterprise: srv.cfg.AINLSearchLimitEnterprise,
+		},
+		cacheTTL:  srv.cfg.AICacheNLSearchTTL,
+		orgID:     orgID,
+		userID:    userID,
+		inputHash: fmt.Sprintf("%x", sha256.Sum256([]byte(query))),
+		start:     start,
 	}
-	if hit {
-		metrics.AICacheHitsTotal.WithLabelValues(feature).Inc()
-		queryJSON = cachedResp
-		cached = true
-	} else {
-		metrics.AICacheMissesTotal.WithLabelValues(feature).Inc()
-
-		// Quota check (only on cache miss — cache hits are free).
-		if srv.cfg.AIQuotaEnabled {
-			count, qErr := srv.store.IncrementAIUsage(r.Context(), orgID, feature)
-			if qErr != nil {
-				slog.ErrorContext(r.Context(), "ai: increment usage", "error", qErr)
-				writeProblem(w, http.StatusInternalServerError, "internal error")
-				return
-			}
-			dailyLimit := srv.resolveAIQuotaLimit(r.Context(), orgID, feature, ai.TierLimits{
-				Free:       srv.cfg.AINLSearchLimitFree,
-				Pro:        srv.cfg.AINLSearchLimitPro,
-				Enterprise: srv.cfg.AINLSearchLimitEnterprise,
-			})
-			if count > dailyLimit {
-				metrics.AIQuotaDenialsTotal.WithLabelValues(feature).Inc()
-				w.Header().Set("Retry-After", retryAfterMidnight())
-				writeProblem(w, http.StatusTooManyRequests, "daily AI quota exceeded")
-				return
-			}
-		}
-
-		// Call LLM.
-		result, llmErr := srv.llm.GenerateStructuredQuery(r.Context(), query)
-		if llmErr != nil {
-			slog.ErrorContext(r.Context(), "ai: llm generate", "error", llmErr)
-			// Decrement quota on infrastructure failure.
-			if decErr := srv.store.DecrementAIUsage(r.Context(), orgID, feature); decErr != nil {
-				slog.ErrorContext(r.Context(), "ai: decrement usage after failure", "error", decErr)
-			}
-			srv.logAIRequest(r, orgID, userID, feature, inputHash, promptVersion, false, 0, 0, start, "error", "llm_failure")
-			metrics.AIRequestsTotal.WithLabelValues(feature, "error").Inc()
-			writeProblem(w, http.StatusServiceUnavailable, "AI service unavailable")
-			return
-		}
-
-		queryJSON = result.QueryJSON
-		inputTokens = result.InputTokens
-		outputTokens = result.OutputTokens
-
-		// Update token counts.
-		if err := srv.store.UpdateAIUsageTokens(r.Context(), orgID, feature, inputTokens, outputTokens); err != nil {
-			slog.ErrorContext(r.Context(), "ai: update tokens", "error", err)
-		}
-		metrics.AITokensTotal.WithLabelValues(feature, "input").Add(float64(inputTokens))
-		metrics.AITokensTotal.WithLabelValues(feature, "output").Add(float64(outputTokens))
-
-		// Write to cache.
-		if err := srv.store.PutAICache(r.Context(), orgID, feature, promptVersion, inputHash, queryJSON, srv.cfg.AICacheNLSearchTTL); err != nil {
-			slog.ErrorContext(r.Context(), "ai: cache put", "error", err)
-		}
+	var compiled *dsl.CompiledRule
+	check := func(response json.RawMessage) (err error) {
+		compiled, err = compileQueryAnswer(response)
+		return err
 	}
-
-	// Parse, validate, and compile the DSL.
-	rule, parseErr := dsl.Parse(queryJSON)
-	if parseErr != nil {
-		slog.ErrorContext(r.Context(), "ai: dsl parse", "error", parseErr, "query_json", truncateForLog(string(queryJSON), 500))
-		srv.logAIRequest(r, orgID, userID, feature, inputHash, promptVersion, cached, 0, 0, start, "error", "dsl_parse")
-		metrics.AIRequestsTotal.WithLabelValues(feature, "error").Inc()
-		writeProblem(w, http.StatusBadGateway, "AI returned invalid query structure")
-		return
-	}
-
-	valErrs, _, _ := dsl.Validate(rule, false)
-	if hasBlockingErrors(valErrs) {
-		slog.ErrorContext(r.Context(), "ai: dsl validation failed", "errors", valErrs, "query_json", truncateForLog(string(queryJSON), 500))
-		srv.logAIRequest(r, orgID, userID, feature, inputHash, promptVersion, cached, 0, 0, start, "error", "dsl_validate")
-		metrics.AIRequestsTotal.WithLabelValues(feature, "error").Inc()
-		writeProblem(w, http.StatusBadGateway, "AI returned invalid query")
-		return
-	}
-
-	compiled, compileErr := dsl.Compile(rule, uuid.Nil, 0, uuid.Nil, nil)
-	if compileErr != nil {
-		slog.ErrorContext(r.Context(), "ai: dsl compile", "error", compileErr)
-		srv.logAIRequest(r, orgID, userID, feature, inputHash, promptVersion, cached, 0, 0, start, "error", "dsl_compile")
-		metrics.AIRequestsTotal.WithLabelValues(feature, "error").Inc()
-		writeProblem(w, http.StatusBadGateway, "AI returned invalid query")
+	answer, ok := srv.answerAIRequest(w, r, req, check, func(ctx context.Context) (aiAnswer, error) {
+		result, err := srv.llm.GenerateStructuredQuery(ctx, query)
+		return aiAnswer{response: result.QueryJSON, inputTokens: result.InputTokens, outputTokens: result.OutputTokens}, err
+	})
+	if !ok {
 		return
 	}
 
@@ -212,8 +137,7 @@ func (srv *Server) nlSearchHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if execErr != nil {
 		slog.ErrorContext(r.Context(), "ai: execute dsl query", "error", execErr)
-		srv.logAIRequest(r, orgID, userID, feature, inputHash, promptVersion, cached, 0, 0, start, "error", "query_exec")
-		metrics.AIRequestsTotal.WithLabelValues(feature, "error").Inc()
+		srv.recordAIFailure(r.Context(), req, answer, "query_exec")
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
@@ -225,16 +149,14 @@ func (srv *Server) nlSearchHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Log and respond.
-	srv.logAIRequest(r, orgID, userID, feature, inputHash, promptVersion, cached, inputTokens, outputTokens, start, "success", "")
-	metrics.AIRequestsTotal.WithLabelValues(feature, "ok").Inc()
-	metrics.AIRequestDuration.WithLabelValues(feature).Observe(time.Since(start).Seconds())
+	srv.recordAISuccess(r.Context(), req, answer)
 
 	writeJSON(w, http.StatusOK, nlSearchResult{
-		InterpretedQuery: queryJSON,
+		InterpretedQuery: answer.response,
 		Results:          items,
 		NextCursor:       nextCursor,
 		Model:            srv.cfg.GeminiModel,
-		Cached:           cached,
+		Cached:           answer.cached,
 	})
 }
 
@@ -266,9 +188,6 @@ func (srv *Server) summarizeHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	const feature = "summarize"
-	promptVersion := ai.PromptVersion()
-
 	// Fetch CVE.
 	cve, err := srv.store.GetCVE(r.Context(), cveID)
 	if err != nil {
@@ -281,151 +200,320 @@ func (srv *Server) summarizeHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Build input hash from CVE ID + material hash for cache key stability.
+	pkgs, err := srv.store.GetCVEAffectedPackageNames(r.Context(), cveID)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "ai: get affected packages", "error", err)
+		writeProblem(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+
+	// Build input hash from CVE ID + material hash for cache key stability. The material
+	// hash covers the affected packages.
 	materialHash := ""
 	if cve.MaterialHash.Valid {
 		materialHash = cve.MaterialHash.String
 	}
-	inputHash := fmt.Sprintf("%x", sha256.Sum256([]byte(cveID+materialHash)))
 
-	// Cache check (before quota — cache hits don't cost LLM API calls).
-	var summary string
-	var inputTokens, outputTokens int
-	cached := false
-
-	cachedResp, hit, err := srv.store.GetAICache(r.Context(), orgID, feature, promptVersion, inputHash)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "ai: cache get", "error", err)
+	req := aiRequest{
+		feature:       "summarize",
+		promptVersion: ai.SummaryPromptVersion(),
+		limits: ai.TierLimits{
+			Free:       srv.cfg.AISummarizeLimitFree,
+			Pro:        srv.cfg.AISummarizeLimitPro,
+			Enterprise: srv.cfg.AISummarizeLimitEnterprise,
+		},
+		cacheTTL:  srv.cfg.AICacheSummarizeTTL,
+		orgID:     orgID,
+		userID:    userID,
+		inputHash: fmt.Sprintf("%x", sha256.Sum256([]byte(cveID+materialHash))),
+		start:     start,
 	}
-	if hit {
-		metrics.AICacheHitsTotal.WithLabelValues(feature).Inc()
-		// Cached response is the summary string as JSON.
-		var cachedSummary string
-		if err := json.Unmarshal(cachedResp, &cachedSummary); err != nil {
-			slog.ErrorContext(r.Context(), "ai: unmarshal cached summary", "error", err)
-			// Fall through to LLM call.
-		} else {
-			summary = cachedSummary
-			cached = true
-		}
-	}
-
-	if !cached {
-		metrics.AICacheMissesTotal.WithLabelValues(feature).Inc()
-
-		// Quota check (only on cache miss — cache hits are free).
-		if srv.cfg.AIQuotaEnabled {
-			count, qErr := srv.store.IncrementAIUsage(r.Context(), orgID, feature)
-			if qErr != nil {
-				slog.ErrorContext(r.Context(), "ai: increment usage", "error", qErr)
-				writeProblem(w, http.StatusInternalServerError, "internal error")
-				return
-			}
-			dailyLimit := srv.resolveAIQuotaLimit(r.Context(), orgID, feature, ai.TierLimits{
-				Free:       srv.cfg.AISummarizeLimitFree,
-				Pro:        srv.cfg.AISummarizeLimitPro,
-				Enterprise: srv.cfg.AISummarizeLimitEnterprise,
-			})
-			if count > dailyLimit {
-				metrics.AIQuotaDenialsTotal.WithLabelValues(feature).Inc()
-				w.Header().Set("Retry-After", retryAfterMidnight())
-				writeProblem(w, http.StatusTooManyRequests, "daily AI quota exceeded")
-				return
-			}
-		}
-
-		// Build CVESummaryInput.
-		input := buildSummaryInput(cve)
-
-		// Call LLM.
-		result, llmErr := srv.llm.Summarize(r.Context(), input)
-		if llmErr != nil {
-			slog.ErrorContext(r.Context(), "ai: llm summarize", "error", llmErr)
-			if decErr := srv.store.DecrementAIUsage(r.Context(), orgID, feature); decErr != nil {
-				slog.ErrorContext(r.Context(), "ai: decrement usage after failure", "error", decErr)
-			}
-			srv.logAIRequest(r, orgID, userID, feature, inputHash, promptVersion, false, 0, 0, start, "error", "llm_failure")
-			metrics.AIRequestsTotal.WithLabelValues(feature, "error").Inc()
-			writeProblem(w, http.StatusServiceUnavailable, "AI service unavailable")
-			return
-		}
-
-		summary = result.Summary
-		inputTokens = result.InputTokens
-		outputTokens = result.OutputTokens
-
-		// Update token counts.
-		if err := srv.store.UpdateAIUsageTokens(r.Context(), orgID, feature, inputTokens, outputTokens); err != nil {
-			slog.ErrorContext(r.Context(), "ai: update tokens", "error", err)
-		}
-		metrics.AITokensTotal.WithLabelValues(feature, "input").Add(float64(inputTokens))
-		metrics.AITokensTotal.WithLabelValues(feature, "output").Add(float64(outputTokens))
-
-		// Write to cache (store summary as JSON string).
-		summaryJSON, _ := json.Marshal(summary)
-		if err := srv.store.PutAICache(r.Context(), orgID, feature, promptVersion, inputHash, summaryJSON, srv.cfg.AICacheSummarizeTTL); err != nil {
-			slog.ErrorContext(r.Context(), "ai: cache put", "error", err)
-		}
+	answer, ok := srv.answerAIRequest(w, r, req, checkSummaryAnswer, func(ctx context.Context) (aiAnswer, error) {
+		result, err := srv.llm.Summarize(ctx, buildSummaryInput(cve, pkgs))
+		response, _ := json.Marshal(result.Summary) // a string always marshals
+		return aiAnswer{response: response, inputTokens: result.InputTokens, outputTokens: result.OutputTokens}, err
+	})
+	if !ok {
+		return
 	}
 
 	// Log and respond.
-	srv.logAIRequest(r, orgID, userID, feature, inputHash, promptVersion, cached, inputTokens, outputTokens, start, "success", "")
-	metrics.AIRequestsTotal.WithLabelValues(feature, "ok").Inc()
-	metrics.AIRequestDuration.WithLabelValues(feature).Observe(time.Since(start).Seconds())
+	srv.recordAISuccess(r.Context(), req, answer)
 
 	writeJSON(w, http.StatusOK, summarizeResponse{
 		CVEID:   cveID,
-		Summary: summary,
+		Summary: summaryText(answer.response),
 		Model:   srv.cfg.GeminiModel,
-		Cached:  cached,
+		Cached:  answer.cached,
 	})
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────────────
 
-// resolveAIQuotaLimit fetches any per-org override and resolves the effective
-// daily limit using the tier hierarchy.
-func (srv *Server) resolveAIQuotaLimit(ctx context.Context, orgID uuid.UUID, feature string, tierLimits ai.TierLimits) int {
-	override, hasOverride, err := srv.store.GetAIQuotaOverride(ctx, orgID, feature)
+// aiBookkeepingTimeout bounds each group of database writes that charge or record an AI request.
+const aiBookkeepingTimeout = 5 * time.Second
+
+// aiBookkeepingContext returns a context for the writes that charge or record an AI request.
+// It keeps the values of ctx but not its cancellation: a client that disconnects must not lose
+// a refund, a request log row, a token count or an answer that is already paid for. The writes
+// run in the handler's own goroutine, so a graceful shutdown waits for them.
+func aiBookkeepingContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), aiBookkeepingTimeout)
+}
+
+// aiRequest is what the quota, the cache and the request log need to know of one AI request.
+type aiRequest struct {
+	feature       string
+	promptVersion string // of the feature's own prompt
+	limits        ai.TierLimits
+	cacheTTL      time.Duration
+	orgID, userID uuid.UUID
+	inputHash     string
+	start         time.Time
+}
+
+// aiAnswer is the answer to an AI request, from the LLM or from the cache. Beside a failed
+// call's error it holds the call's token counts.
+type aiAnswer struct {
+	response                  json.RawMessage // in the form the cache stores
+	inputTokens, outputTokens int             // zero for a cached answer
+	cached                    bool
+}
+
+// errNoAnswer is the failure of an LLM call whose response holds no answer.
+var errNoAnswer = errors.New("the answer is empty")
+
+// errCallPanicked is the failure recorded for an LLM call that panics.
+var errCallPanicked = errors.New("the call panicked")
+
+// invalidAnswerError is the failure of a request whose answer is there but breaks the rules
+// for it. The LLM did its work, so the request stays charged. It leaves out the rule's own
+// error, which quotes the answer: a generated query can repeat the user's words.
+type invalidAnswerError struct {
+	errorType string // for the logs
+	detail    string // for the problem response
+}
+
+func (e *invalidAnswerError) Error() string { return "invalid answer: " + e.errorType }
+
+// answerAIRequest is the path that every AI handler takes to an answer: the cache, then the
+// quota, then call, which asks the LLM. check returns nil for an answer that can be served,
+// an *invalidAnswerError for one that breaks the rules, and any other error for a response
+// that holds no answer, which is a failed call. Only an answer that passes is cached, and a
+// cached one that does not pass is not served. When there is no answer to serve it writes the
+// problem response and returns false.
+func (srv *Server) answerAIRequest(w http.ResponseWriter, r *http.Request, req aiRequest, check func(json.RawMessage) error, call func(context.Context) (aiAnswer, error)) (aiAnswer, bool) {
+	ctx := r.Context()
+
+	// Cache check (before quota — cache hits don't cost LLM API calls).
+	cached, hit, err := srv.store.GetAICache(ctx, req.orgID, req.feature, req.promptVersion, req.inputHash)
+	if err != nil {
+		slog.ErrorContext(ctx, "ai: cache get", "error", err)
+		// Non-fatal — proceed without cache.
+	}
+	if hit && check(cached) == nil {
+		metrics.AICacheHitsTotal.WithLabelValues(req.feature).Inc()
+		return aiAnswer{response: cached, cached: true}, true
+	}
+	metrics.AICacheMissesTotal.WithLabelValues(req.feature).Inc()
+
+	chargedOn, ok := srv.chargeAIRequest(w, r, req)
+	if !ok {
+		return aiAnswer{}, false
+	}
+	answer, err := srv.callLLM(ctx, req, chargedOn, check, call)
+	if invalid, ok := errors.AsType[*invalidAnswerError](err); ok {
+		slog.ErrorContext(ctx, "ai: invalid answer", "feature", req.feature, "error_type", invalid.errorType,
+			"response_bytes", len(answer.response))
+		writeProblem(w, http.StatusBadGateway, invalid.detail)
+		return aiAnswer{}, false
+	}
+	if err != nil {
+		slog.ErrorContext(ctx, "ai: llm call", "feature", req.feature, "error", err)
+		writeProblem(w, http.StatusServiceUnavailable, "AI service unavailable")
+		return aiAnswer{}, false
+	}
+	return answer, true
+}
+
+// chargeAIRequest counts the request against the org's daily quota and returns the day it was
+// counted on, nil when quotas are off. When the request may not run it writes the problem
+// response and returns false, and the request is not counted.
+func (srv *Server) chargeAIRequest(w http.ResponseWriter, r *http.Request, req aiRequest) (chargedOn *time.Time, ok bool) {
+	if !srv.cfg.AIQuotaEnabled {
+		return nil, true
+	}
+	// Detached, so that a disconnect cannot leave it unknown whether the request was counted.
+	ctx, cancel := aiBookkeepingContext(r.Context())
+	defer cancel()
+	limit, err := srv.resolveAIQuotaLimit(ctx, req)
 	if err != nil {
 		slog.ErrorContext(ctx, "ai: get quota override", "error", err)
-		// Fall through to tier default.
+		writeProblem(w, http.StatusInternalServerError, "internal error")
+		return nil, false
+	}
+	day, counted, err := srv.store.IncrementAIUsage(ctx, req.orgID, req.feature, limit)
+	if err != nil {
+		slog.ErrorContext(ctx, "ai: increment usage", "error", err)
+		writeProblem(w, http.StatusInternalServerError, "internal error")
+		return nil, false
+	}
+	if !counted {
+		metrics.AIQuotaDenialsTotal.WithLabelValues(req.feature).Inc()
+		w.Header().Set("Retry-After", retryAfterMidnight())
+		writeProblem(w, http.StatusTooManyRequests, "daily AI quota exceeded")
+		return nil, false
+	}
+	return &day, true
+}
+
+// callLLM makes the call and records it, also when the call panics.
+func (srv *Server) callLLM(ctx context.Context, req aiRequest, chargedOn *time.Time, check func(json.RawMessage) error, call func(context.Context) (aiAnswer, error)) (answer aiAnswer, err error) {
+	failure := errCallPanicked
+	defer func() { srv.recordLLMCall(ctx, req, chargedOn, answer, failure) }()
+
+	answer, failure = call(ctx)
+	if failure == nil {
+		failure = check(answer.response)
+	}
+	return answer, failure
+}
+
+// recordLLMCall records a call that ended with failure, nil for an answer that can be served.
+// It caches such an answer, refunds a call without an answer, logs either kind of failure, and
+// adds the token counts of every call to the day the request was charged on.
+func (srv *Server) recordLLMCall(ctx context.Context, req aiRequest, chargedOn *time.Time, answer aiAnswer, failure error) {
+	ctx, cancel := aiBookkeepingContext(ctx)
+	defer cancel()
+
+	if invalid, ok := errors.AsType[*invalidAnswerError](failure); ok {
+		srv.recordAIFailure(ctx, req, answer, invalid.errorType)
+	} else if failure != nil {
+		if chargedOn != nil {
+			if err := srv.store.DecrementAIUsage(ctx, req.orgID, req.feature, *chargedOn); err != nil {
+				slog.ErrorContext(ctx, "ai: decrement usage after failure", "error", err)
+			}
+		}
+		srv.recordAIFailure(ctx, req, answer, "llm_failure")
+	}
+
+	if chargedOn != nil {
+		if err := srv.store.UpdateAIUsageTokens(ctx, req.orgID, req.feature, *chargedOn, answer.inputTokens, answer.outputTokens); err != nil {
+			slog.ErrorContext(ctx, "ai: update tokens", "error", err)
+		}
+	}
+	metrics.AITokensTotal.WithLabelValues(req.feature, "input").Add(float64(answer.inputTokens))
+	metrics.AITokensTotal.WithLabelValues(req.feature, "output").Add(float64(answer.outputTokens))
+
+	if failure == nil {
+		if err := srv.store.PutAICache(ctx, req.orgID, req.feature, req.promptVersion, req.inputHash, answer.response, req.cacheTTL); err != nil {
+			slog.ErrorContext(ctx, "ai: cache put", "error", err)
+		}
+	}
+}
+
+// compileQueryAnswer checks and compiles the query in a structured query response.
+func compileQueryAnswer(response json.RawMessage) (*dsl.CompiledRule, error) {
+	if text := strings.TrimSpace(string(response)); text == "" || text == "null" {
+		return nil, errNoAnswer
+	}
+	rule, err := dsl.Parse(response)
+	if err != nil {
+		return nil, &invalidAnswerError{errorType: "dsl_parse", detail: "AI returned invalid query structure"}
+	}
+	if valErrs, _, _ := dsl.Validate(rule, false); hasBlockingErrors(valErrs) {
+		return nil, &invalidAnswerError{errorType: "dsl_validate", detail: "AI returned invalid query"}
+	}
+	compiled, err := dsl.Compile(rule, uuid.Nil, 0, uuid.Nil, nil)
+	if err != nil {
+		return nil, &invalidAnswerError{errorType: "dsl_compile", detail: "AI returned invalid query"}
+	}
+	return compiled, nil
+}
+
+// checkSummaryAnswer returns errNoAnswer for a summarize response without text.
+func checkSummaryAnswer(response json.RawMessage) error {
+	if strings.TrimSpace(summaryText(response)) == "" {
+		return errNoAnswer
+	}
+	return nil
+}
+
+// summaryText returns the summary in a summarize response, a JSON string, or "" when the
+// response is no string.
+func summaryText(response json.RawMessage) string {
+	var summary string
+	if err := json.Unmarshal(response, &summary); err != nil {
+		return ""
+	}
+	return summary
+}
+
+// resolveAIQuotaLimit fetches any per-org override and resolves the effective
+// daily limit using the tier hierarchy. A negative limit is unlimited.
+func (srv *Server) resolveAIQuotaLimit(ctx context.Context, req aiRequest) (int, error) {
+	override, hasOverride, err := srv.store.GetAIQuotaOverride(ctx, req.orgID, req.feature)
+	if err != nil {
+		return 0, err
 	}
 	orgTier := "free"
 	if resolver, ok := ctx.Value(ctxTierResolver).(*tier.Resolver); ok {
 		orgTier = resolver.Tier
 	}
-	return ai.ResolveLimit(override, hasOverride, tierLimits, orgTier)
+	return ai.ResolveLimit(override, hasOverride, req.limits, orgTier), nil
+}
+
+// recordAISuccess logs and counts an AI request that is about to be answered.
+func (srv *Server) recordAISuccess(ctx context.Context, req aiRequest, answer aiAnswer) {
+	srv.logAIRequest(ctx, req, answer, "success", "")
+	metrics.AIRequestsTotal.WithLabelValues(req.feature, "ok").Inc()
+	metrics.AIRequestDuration.WithLabelValues(req.feature).Observe(time.Since(req.start).Seconds())
+}
+
+// recordAIFailure logs and counts an AI request that failed for the reason errorType names.
+func (srv *Server) recordAIFailure(ctx context.Context, req aiRequest, answer aiAnswer, errorType string) {
+	srv.logAIRequest(ctx, req, answer, "error", errorType)
+	metrics.AIRequestsTotal.WithLabelValues(req.feature, "error").Inc()
 }
 
 // logAIRequest records an AI request to the request log table.
-func (srv *Server) logAIRequest(r *http.Request, orgID, userID uuid.UUID, feature, inputHash, promptVersion string, cacheHit bool, inputTokens, outputTokens int, start time.Time, status, errorType string) {
-	latency := time.Since(start).Milliseconds()
-	if err := srv.store.InsertAIRequestLog(r.Context(), store.AIRequestLogEntry{
-		OrgID:         orgID,
-		UserID:        userID,
-		Feature:       feature,
-		InputHash:     inputHash,
-		PromptVersion: promptVersion,
+func (srv *Server) logAIRequest(ctx context.Context, req aiRequest, answer aiAnswer, status, errorType string) {
+	ctx, cancel := aiBookkeepingContext(ctx)
+	defer cancel()
+	latency := time.Since(req.start).Milliseconds()
+	if err := srv.store.InsertAIRequestLog(ctx, store.AIRequestLogEntry{
+		OrgID:         req.orgID,
+		UserID:        req.userID,
+		Feature:       req.feature,
+		InputHash:     req.inputHash,
+		PromptVersion: req.promptVersion,
 		Model:         srv.cfg.GeminiModel,
-		CacheHit:      cacheHit,
-		InputTokens:   inputTokens,
-		OutputTokens:  outputTokens,
+		CacheHit:      answer.cached,
+		InputTokens:   answer.inputTokens,
+		OutputTokens:  answer.outputTokens,
 		LatencyMS:     int(latency), //nolint:gosec // G115: latency in ms fits int
 		Status:        status,
 		ErrorType:     errorType,
 	}); err != nil {
-		slog.ErrorContext(r.Context(), "ai: log request", "error", err)
+		slog.ErrorContext(ctx, "ai: log request", "error", err)
 	}
 }
 
-// buildSummaryInput constructs a CVESummaryInput from a CVE row.
-func buildSummaryInput(cve *generated.CVE) ai.CVESummaryInput {
+// The bounds on the affected packages in a summary prompt. A distribution's kernel advisories
+// can name hundreds, and the names are feed text of up to a kilobyte.
+const (
+	maxSummaryPackages     = 20
+	maxSummaryPackageBytes = 200 // a name with its ecosystem
+)
+
+// buildSummaryInput constructs a CVESummaryInput from a CVE row and its affected packages.
+func buildSummaryInput(cve *generated.CVE, pkgs []generated.GetCVEAffectedPackageNamesRow) ai.CVESummaryInput {
 	input := ai.CVESummaryInput{
 		CVEID:            cve.CveID,
 		ExploitAvailable: cve.ExploitAvailable,
 		InCISAKEV:        cve.InCisaKev,
 	}
+	input.AffectedPackages, input.AffectedPackagesOmitted = summaryPackages(pkgs)
 	if cve.Severity.Valid {
 		input.Severity = cve.Severity.String
 	}
@@ -447,20 +535,35 @@ func buildSummaryInput(cve *generated.CVE) ai.CVESummaryInput {
 	return input
 }
 
+// summaryPackages returns pkgs as "name (ecosystem)", cleaned like the other feed text and
+// within the bounds of a summary prompt, and how many packages that leaves out. A name that is
+// too long is left out, not cut: a cut name is the name of another package. Spellings that
+// stand for one package count once.
+func summaryPackages(pkgs []generated.GetCVEAffectedPackageNamesRow) (listed []string, omitted int) {
+	seen := make(map[[2]string]bool, len(pkgs))
+	for _, p := range pkgs {
+		key := [2]string{p.Ecosystem, ecosystem.FoldPackageName(p.Ecosystem, p.PackageName)}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		name := textclean.Sanitize(p.PackageName)
+		entry := name + " (" + textclean.Sanitize(p.Ecosystem) + ")"
+		if name == "" || len(entry) > maxSummaryPackageBytes || len(listed) == maxSummaryPackages {
+			omitted++
+			continue
+		}
+		listed = append(listed, entry)
+	}
+	return listed, omitted
+}
+
 // cveIDPattern matches standard CVE identifiers (CVE-YYYY-NNNNN+).
 var cveIDPattern = regexp.MustCompile(`^CVE-\d{4}-\d{4,}$`)
 
 // isValidCVEID checks whether s is a well-formed CVE identifier.
 func isValidCVEID(s string) bool {
 	return cveIDPattern.MatchString(s)
-}
-
-// truncateForLog returns s truncated to maxLen characters for safe logging.
-func truncateForLog(s string, maxLen int) string {
-	if len(s) <= maxLen {
-		return s
-	}
-	return s[:maxLen] + "...(truncated)"
 }
 
 // retryAfterMidnight returns the number of seconds until the next UTC midnight

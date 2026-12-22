@@ -467,6 +467,32 @@ describe('route guards', () => {
       expect(document.title).toBe('CVErt Ops')
     })
 
+    it('leaves focus where it is when only the query changes', async () => {
+      const auth = useAuthStore()
+      auth.user = makeUser({ orgs: [makeOrg()] })
+      auth.setActiveOrg('org-1')
+      const router = createTestRouter()
+      await router.push('/cves')
+      await nextTick()
+
+      const h1 = document.createElement('h1')
+      const filter = document.createElement('input')
+      document.body.append(h1, filter)
+      try {
+        filter.focus()
+        await router.push('/cves?severity=high')
+        await nextTick()
+        expect(document.activeElement).toBe(filter)
+
+        await router.push('/watchlists')
+        await nextTick()
+        expect(document.activeElement).toBe(h1)
+      } finally {
+        h1.remove()
+        filter.remove()
+      }
+    })
+
     it('focuses the h1 element after route change', async () => {
       const auth = useAuthStore()
       auth.user = makeUser({ orgs: [makeOrg()] })

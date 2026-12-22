@@ -414,9 +414,7 @@ func (c *Catalog) logRequestPanic(ctx context.Context, v any) {
 // fixed error, which is not io.EOF. At the clean end of input the pipe ends with io.EOF once the
 // calls already read are answered: the SDK cancels every running call on it, and writes no
 // response after it. ended is closed as the input ends, either way, without waiting for those
-// calls. The SDK takes a frame without waiting for the output, except after a
-// notifications/cancelled that has an ID and that it cannot decode, whose error it writes before
-// it reads on.
+// calls or for the output: the SDK takes every frame a frameReader passes without writing one.
 type inputPump struct {
 	src   io.Reader
 	calls *unansweredCalls

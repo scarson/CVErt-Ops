@@ -682,7 +682,8 @@ func TestStdioServe(t *testing.T) {
 
 	t.Run("a malformed frame or a frame that is no JSON-RPC message ends the session, stdin left open", func(t *testing.T) {
 		t.Parallel()
-		for name, line := range map[string]string{"malformed": "{\"jsonrpc\":\n", "not JSON-RPC": "{}\n", "a batch": "[" + pingFrame + "]\n"} {
+		for name, line := range map[string]string{"malformed": "{\"jsonrpc\":\n", "not JSON-RPC": "{}\n", "a batch": "[" + pingFrame + "]\n",
+			"a cancellation with an ID": cancelWithIDFrame + "\n"} {
 			api := whoamiAPI(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
 			h := startStdio(t, api, stdioOptions{startup: memberIdentity()})
 			if _, err := io.WriteString(h.stdinW, line); err != nil {
@@ -739,6 +740,24 @@ func TestStdioServe(t *testing.T) {
 			}
 			within(t, h.s.out.done(), "the output goroutine to be joined")
 		}
+	})
+
+	t.Run("a cancellation with an ID, then frames and the end of input, does not hang on a blocked stdout", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			stdoutR, stdoutW := io.Pipe()
+			defer func() { _ = stdoutR.Close() }()
+			s := stdioTestServer(t, newTestCatalogOnly(t), never(t))
+			// The SDK answers a cancellation it cannot decode from its read loop.
+			s.stdin = strings.NewReader(`{"jsonrpc":"2.0","id":5,"method":"notifications/cancelled","params":{"requestId":{}}}` + "\n" +
+				strings.Repeat(pingFrame+"\n", 200))
+			s.stdout = stdoutW
+			// The bubble's clock reaches this only when nothing else can happen.
+			ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+			defer cancel()
+			if err := s.Serve(ctx, memberIdentity()); !errors.Is(err, ErrMalformedInput) || ctx.Err() != nil {
+				t.Errorf("Serve = %v, context %v; want ErrMalformedInput before the context ends", err, ctx.Err())
+			}
+		})
 	})
 
 	t.Run("a request read just before the end of input is answered", func(t *testing.T) {

@@ -36,13 +36,12 @@ func (u *unansweredCalls) read(msg jsonrpc.Message) {
 	if !ok {
 		return
 	}
-	if req.IsCall() && req.Method != "subscriptions/listen" {
+	switch {
+	case req.IsCall() && req.Method != "subscriptions/listen":
 		u.mu.Lock()
+		defer u.mu.Unlock()
 		u.ids[req.ID]++
-		u.mu.Unlock()
-	}
-	// The SDK takes a cancellation from a call of this method too.
-	if req.Method == "notifications/cancelled" {
+	case req.Method == "notifications/cancelled":
 		if id, ok := cancelledID(req.Params); ok {
 			u.mu.Lock()
 			defer u.mu.Unlock()

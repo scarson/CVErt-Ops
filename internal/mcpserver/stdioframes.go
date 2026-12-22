@@ -1,5 +1,5 @@
 // ABOUTME: The stdio frame reader: one JSON-RPC object per line, read with bounded memory and checked whole (strict JSON,
-// ABOUTME: one object of at most 1 MiB, a JSON-RPC message) before any of it reaches the SDK, which gets the original bytes.
+// ABOUTME: one object of at most 1 MiB, a valid message) before any of it reaches the SDK, which gets the original bytes.
 package mcpserver
 
 import (
@@ -15,8 +15,9 @@ import (
 const maxFrameBytes = 1 << 20
 
 // ErrMalformedInput ends a stdio session whose input held a line that is not one JSON-RPC
-// message of at most 1 MiB. Its text is fixed and repeats nothing of the input.
-var ErrMalformedInput = errors.New("the input held a line that is not one JSON-RPC message of at most 1 MiB in strict JSON")
+// message of at most 1 MiB, or that is a cancellation with an ID. Its text is fixed and repeats
+// nothing of the input.
+var ErrMalformedInput = errors.New("the input held a line that is not one valid MCP message of at most 1 MiB in strict JSON")
 
 // ErrInputFailed ends a stdio session whose input could not be read. Its text is fixed.
 var ErrInputFailed = errors.New("reading the input failed")
@@ -42,7 +43,10 @@ func newFrameReader(in io.Reader) *frameReader {
 //
 // A frame is valid when its object is at most maxFrameBytes long, is strict JSON (valid
 // UTF-8 and escapes, no unpaired surrogate, no repeated member name at any depth, as
-// jsontext.Value.IsValid checks), and decodes as a JSON-RPC message with the SDK's own decoder.
+// jsontext.Value.IsValid checks), and decodes as a JSON-RPC message with the SDK's own decoder
+// that is not a notifications/cancelled with an ID. MCP allows a notification no ID, and the SDK
+// answers that one from its read loop, which a blocked output would then keep from the end of
+// input.
 func (r *frameReader) next() ([]byte, jsonrpc.Message, error) {
 	// Leading whitespace, blank lines included; the end of input here is the clean end.
 	var b byte
@@ -113,6 +117,9 @@ func (r *frameReader) next() ([]byte, jsonrpc.Message, error) {
 	}
 	msg, err := jsonrpc.DecodeMessage(r.buf)
 	if err != nil {
+		return nil, nil, ErrMalformedInput
+	}
+	if req, ok := msg.(*jsonrpc.Request); ok && req.IsCall() && req.Method == "notifications/cancelled" {
 		return nil, nil, ErrMalformedInput
 	}
 	return r.buf, msg, nil

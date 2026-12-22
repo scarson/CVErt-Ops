@@ -49,9 +49,6 @@ func TestStdioUnansweredCalls(t *testing.T) {
 			`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestid":"a"}}`}, nil, true},
 		{"a cancellation whose reason is not a string", []string{call,
 			`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"a","reason":1}}`}, nil, true},
-		{"a cancellation sent as a call", []string{call,
-			`{"jsonrpc":"2.0","id":"c","method":"notifications/cancelled","params":{"requestId":"a"}}`},
-			[]string{`{"jsonrpc":"2.0","id":"c","error":{"code":-32600,"message":"x"}}`}, false},
 		{"a cancellation without an ID", []string{call, `{"jsonrpc":"2.0","method":"notifications/cancelled"}`}, nil, true},
 	} {
 		u := newUnansweredCalls()

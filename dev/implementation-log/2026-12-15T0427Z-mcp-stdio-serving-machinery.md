@@ -11,7 +11,7 @@
 | One-request lane | `internal/mcpserver/stdiolane.go` | FIFO by entry, cancellation that leaves or passes the lane on, a release that takes effect once; the `Call.BeforeAttempt` of every tool call and identity lookup |
 | Identity | `internal/mcpserver/stdioidentity.go` | `LookupIdentity` (whoami through the lane, 5-second deadline, no late answer); `identityFromWhoami` and `*IdentityError` for the usable-identity rules |
 | Server and gate | `internal/mcpserver/stdio.go` | `NewStdioServer`, `Serve`; serialized lookups, single publication, permanent failed registration state, lifetime-linked requests, JSON-RPC error for a failed `tools/list`, fixed errors per ending with a precedence |
-| Frame reader | `internal/mcpserver/stdioframes.go` | one object per line, bounded memory, strict JSON and `jsonrpc.DecodeMessage` before the SDK sees any byte |
+| Frame reader | `internal/mcpserver/stdioframes.go` | one object per line, bounded memory, strict JSON and `jsonrpc.DecodeMessage` before the SDK sees any byte; a cancellation with an ID is refused |
 | Unanswered calls | `internal/mcpserver/stdiocalls.go` | the calls read from the input whose response is not written, counted by ID; the end of the input reaches the SDK once none is left |
 | Output owner | `internal/mcpserver/stdioout.go` | one writer goroutine, outbound key guard, fatal failed and short writes, shutdown that abandons a blocked write |
 
@@ -30,7 +30,7 @@
 - **A host can reuse an answered call's ID before the server's write of that answer has returned**, so the unanswered calls are counted by ID; a set lost the second call.
 - **The SDK drops a call whose ID is in flight without a response**: it clears the rejected request's ID, which makes it a notification. Serve reports the call as unanswered.
 - **The SDK matches member names exactly and cancels nothing when a member of `notifications/cancelled` has the wrong type**; `encoding/json` matches names in any case. `TestStdioCancelledID` compares the two decoders.
-- **The SDK writes one kind of response from its read loop**: the error for a `notifications/cancelled` that carries an ID and that it cannot decode. With stdout blocked at that point it reads no further frame, so an end of input behind more frames goes unseen until the process is cancelled or stdout breaks.
+- **The SDK writes one kind of response from its read loop**: the error for a `notifications/cancelled` that carries an ID and that it cannot decode. With stdout blocked it would read no further frame, and an end of input behind more frames would go unseen. MCP allows a notification no ID, so the frame reader refuses every cancellation with one as malformed input. Every other response comes from a handler goroutine, and the calls the read loop itself rejects get none (an ID in flight) or an error that the closing connection does not write.
 - **A slow registration announces several list changes**: the SDK debounces by 10 ms from each `AddTool`, so a client handler in a test must not block on a bounded channel.
 - **A request cancelled by the client returns on the client before the server has processed `notifications/cancelled`**: a test must wait for the queued attempt to leave the lane before releasing the lane, or the cancelled call can still be admitted.
 - **A test that blocks an httptest handler must release it at cleanup**, before `httptest.Server.Close`, which waits for every handler.

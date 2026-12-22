@@ -14,6 +14,9 @@ import (
 // pingFrame is a JSON-RPC request the reader passes on.
 const pingFrame = `{"jsonrpc":"2.0","id":1,"method":"ping"}`
 
+// cancelWithIDFrame is a cancellation that carries an ID, which no MCP notification may.
+const cancelWithIDFrame = `{"jsonrpc":"2.0","id":5,"method":"notifications/cancelled","params":{"requestId":1}}`
+
 // sizedFrame returns a JSON-RPC notification of exactly n bytes.
 func sizedFrame(t *testing.T, n int) string {
 	t.Helper()
@@ -121,6 +124,8 @@ func TestStdioFrameReader(t *testing.T) {
 			{"invalid UTF-8", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"x\":\"\xff\"}\n"},
 			{"an unpaired surrogate", `{"jsonrpc":"2.0","id":1,"method":"ping","x":"` + `\` + `ud800"}` + "\n"},
 			{"valid JSON that is not a JSON-RPC message", "{}\n"},
+			{"a cancellation with an ID", cancelWithIDFrame + "\n"},
+			{"a cancellation with an ID and no params", `{"jsonrpc":"2.0","id":"c","method":"notifications/cancelled"}` + "\n"},
 		} {
 			frames, err := readFrames(strings.NewReader(tc.in))
 			if !errors.Is(err, ErrMalformedInput) {

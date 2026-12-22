@@ -613,3 +613,20 @@ func TestParseCVELinesSkipsOneLeadingByteOrderMark(t *testing.T) {
 		}
 	}
 }
+
+func TestParseCVELinesNamesAnotherEncoding(t *testing.T) {
+	const ids = "CVE-2026-0001\nCVE-2026-0002\n"
+	for name, tc := range map[string]struct{ input, want string }{
+		"UTF-16 with its mark":            {utf16Text(true, ids), "UTF-16"},
+		"UTF-16 without a mark":           {utf16Text(false, ids), "UTF-16"},
+		"UTF-16, high byte first":         {"\xfe\xff\x00C\x00V\x00E", "UTF-16"},
+		"a UTF-16 mark with nothing else": {utf16Text(true, ""), "UTF-16"},
+		"an invalid byte":                 {"CVE-2026-0001\n\xe9\n", "not valid UTF-8: byte offset 14"},
+	} {
+		got, err := parseCVELines([]byte(tc.input))
+		var ue *usageError
+		if !errors.As(err, &ue) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %q, %v; want a usage error with %q", name, got, err, tc.want)
+		}
+	}
+}

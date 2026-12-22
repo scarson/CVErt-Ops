@@ -84,8 +84,12 @@ func itemLabel(item gen.CreateWatchlistItemBody) string {
 
 // parseCVELines reads one CVE ID per line: each trimmed and upper-cased,
 // blank lines and one byte order mark at the start skipped, duplicates kept
-// once in the order first seen. Any other line refuses the whole input.
+// once in the order first seen. Any other line refuses the whole input, and so
+// does an input that is not UTF-8.
 func parseCVELines(data []byte) ([]string, error) {
+	if err := checkUTF8(data); err != nil {
+		return nil, err
+	}
 	data = withoutByteOrderMark(data)
 	ids := []string{}
 	seen := map[string]bool{}

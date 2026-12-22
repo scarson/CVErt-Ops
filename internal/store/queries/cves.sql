@@ -325,6 +325,12 @@ SELECT * FROM cve_references WHERE cve_id = $1 ORDER BY url_canonical;
 -- name: GetCVEAffectedPackages :many
 SELECT * FROM cve_affected_packages WHERE cve_id = $1 ORDER BY ecosystem, package_name;
 
+-- name: GetCVEAffectedPackageNames :many
+-- Each affected package once, whatever its number of version ranges.
+SELECT DISTINCT ecosystem, package_name FROM cve_affected_packages
+WHERE cve_id = $1
+ORDER BY ecosystem, package_name;
+
 -- name: GetCVEAffectedCPEs :many
 SELECT * FROM cve_affected_cpes WHERE cve_id = $1 ORDER BY cpe_normalized;
 

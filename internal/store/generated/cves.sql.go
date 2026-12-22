@@ -313,6 +313,41 @@ func (q *Queries) GetCVEAffectedCPEs(ctx context.Context, cveID string) ([]CveAf
 	return items, nil
 }
 
+const getCVEAffectedPackageNames = `-- name: GetCVEAffectedPackageNames :many
+SELECT DISTINCT ecosystem, package_name FROM cve_affected_packages
+WHERE cve_id = $1
+ORDER BY ecosystem, package_name
+`
+
+type GetCVEAffectedPackageNamesRow struct {
+	Ecosystem   string
+	PackageName string
+}
+
+// Each affected package once, whatever its number of version ranges.
+func (q *Queries) GetCVEAffectedPackageNames(ctx context.Context, cveID string) ([]GetCVEAffectedPackageNamesRow, error) {
+	rows, err := q.db.QueryContext(ctx, getCVEAffectedPackageNames, cveID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetCVEAffectedPackageNamesRow
+	for rows.Next() {
+		var i GetCVEAffectedPackageNamesRow
+		if err := rows.Scan(&i.Ecosystem, &i.PackageName); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getCVEAffectedPackages = `-- name: GetCVEAffectedPackages :many
 SELECT id, cve_id, ecosystem, package_name, namespace, range_type, introduced, fixed, last_affected, events FROM cve_affected_packages WHERE cve_id = $1 ORDER BY ecosystem, package_name
 `

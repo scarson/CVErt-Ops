@@ -84,7 +84,8 @@ describe('ConditionBuilder', () => {
     it('says how a CPE product is written', async () => {
       mountBuilder({ logic: 'and', conditions: [emptyCondition()] })
       await choose(1, 'affected.cpe_product')
-      expect(row(1).text()).toContain('vendor:product')
+      const hint = part(1, 'condition-value').attributes('aria-describedby')!
+      expect(document.getElementById(hint)!.textContent).toContain('vendor:product')
     })
 
     it('shows a stored value in its editor', () => {
@@ -223,6 +224,33 @@ describe('ConditionBuilder', () => {
       expect(conditions()[0]).toEqual({ field: 'severity', operator: 'in', value: [] })
     })
 
+    it('does not carry a value over to an operator with another editor, nor back', async () => {
+      mountQuery(['affected.package', 'eq', 'lodash'])
+      await part(1, 'condition-operator').setValue('in')
+      expect(conditions()[0]).toEqual({ field: 'affected.package', operator: 'in', value: [] })
+      await part(1, 'condition-value').setValue('lodash\nleft-pad')
+      await part(1, 'condition-operator').setValue('contains')
+      expect(conditions()[0]).toEqual({ field: 'affected.package', operator: 'contains', value: '' })
+    })
+
+    it('leaves the other conditions as they are', async () => {
+      mountQuery(
+        ['description_primary', 'contains', ' heap '],
+        ['severity', 'in', ['low', 'low']],
+        ['date_published', 'gt', '2024-01-02T03:04:05.5+02:00'],
+      )
+      const before = conditions()
+      await part(2, 'condition-field').setValue('cve_id')
+      expect(conditions()).toEqual([before[0], { field: 'cve_id', operator: 'eq', value: '' }, before[2]])
+    })
+
+    it('keeps focus on the field that was changed', async () => {
+      mountQuery(['severity', 'eq', 'high'], ['severity', 'eq', 'low'])
+      part(2, 'condition-field').element.focus()
+      await part(2, 'condition-field').setValue('cve_id')
+      expect(document.activeElement).toBe(part(2, 'condition-field').element)
+    })
+
     it('offers the operators of the field only, in words', () => {
       mountQuery(['date_published', 'gt', '2024-01-02T03:04:05Z'])
       const words = part(1, 'condition-operator').findAll('option').map((o) => o.text())
@@ -233,6 +261,8 @@ describe('ConditionBuilder', () => {
       mountQuery(['severity', 'eq', 'high'])
       await wrapper.get('[data-testid="query-logic"]').setValue('or')
       expect(queryFromDraft(draft.value).logic).toBe('or')
+      await wrapper.get('[data-testid="query-logic"]').setValue('and')
+      expect(queryFromDraft(draft.value).logic).toBe('and')
     })
   })
 

@@ -191,6 +191,38 @@ describe('QueryEditor', () => {
       expect(rowMessages(1)).toBe('')
     })
 
+    it('go away when the condition has another operator', async () => {
+      mockPOST.mockResolvedValueOnce(verdict([{ index: 0, message: 'bad' }]))
+      await mountEditor(all(severity('high')))
+      await settle()
+      await inRow(1, 'condition-operator').setValue('neq')
+      expect(rowMessages(1)).toBe('')
+      expect(state().blocked).toBe(false)
+    })
+
+    it('go away while the condition is unfinished, which blocks by itself', async () => {
+      mockPOST.mockResolvedValueOnce(verdict([{ index: 0, message: 'bad' }]))
+      await mountEditor(all(severity('high')))
+      await settle()
+      await inRow(1, 'condition-value').setValue('')
+      expect(rowMessages(1)).toBe('')
+      expect(state()).toEqual({ query: null, blocked: true })
+    })
+
+    it('find their condition when the view changed while the check was under way', async () => {
+      let answer!: (result: unknown) => void
+      mockPOST.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+      await mountEditor(null)
+      await open('json')
+      await get('query-json').setValue(JSON.stringify(all(severity('high'), severity('low'))))
+      await settle()
+      await open('builder')
+      answer(verdict([{ index: 1, message: 'about low' }]))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(rowMessages(2)).toBe('about low')
+      expect(mockPOST).toHaveBeenCalledTimes(1)
+    })
+
     it('are replaced by those of the next check', async () => {
       mockPOST.mockResolvedValueOnce(verdict([{ index: 0, message: 'bad' }]))
       await mountEditor(all(severity('high')))
@@ -229,6 +261,9 @@ describe('QueryEditor', () => {
 
       await inRow(2, 'condition-value').setValue('low')
       expect(rowMessages(2)).toBe('')
+      // Typing goes on: what is still missing is not read out at once.
+      expect(rowMessages(3)).toBe('Enter a number.')
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
     })
 
     it('does not mark a condition added afterwards', async () => {

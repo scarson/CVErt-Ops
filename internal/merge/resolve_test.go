@@ -776,6 +776,24 @@ func TestCanonicalizeURLQueryParamsSorted(t *testing.T) {
 	}
 }
 
+// Go's query parser rejects ";" as a separator, which gitweb uses.
+func TestCanonicalizeURLKeepsQueryThatDoesNotParse(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct{ in, want string }{
+		{
+			"https://Git.example.org/repos/asf?p=struts.git;a=commit;h=352306493971e7d5a756d61780d57a76eb1f519a#l1",
+			"https://git.example.org/repos/asf?p=struts.git;a=commit;h=352306493971e7d5a756d61780d57a76eb1f519a",
+		},
+		{"https://example.com/page?z=1&a=2;b=3", "https://example.com/page?z=1&a=2;b=3"},
+		{"https://example.com/page?z=100%&a=2", "https://example.com/page?z=100%&a=2"},
+	} {
+		if got := canonicalizeURL(tt.in); got != tt.want {
+			t.Errorf("canonicalizeURL(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
 func TestCanonicalizeURLSchemePreserved(t *testing.T) {
 	t.Parallel()
 

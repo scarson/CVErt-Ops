@@ -432,6 +432,8 @@ type nvdReference struct {
 // parseNVDResponse streams the NVD API response, collecting patches and metadata.
 // It navigates the top-level JSON object via Token() and processes the
 // "vulnerabilities" array one record at a time (never buffering the full array).
+// A body that ends early, or has no result count or no vulnerabilities array, is an
+// error: read as an empty page, it would move the cursor past records not read.
 func parseNVDResponse(body interface{ Read([]byte) (int, error) }) (
 	patches []feed.CanonicalPatch,
 	totalResults int,
@@ -440,11 +442,12 @@ func parseNVDResponse(body interface{ Read([]byte) (int, error) }) (
 ) {
 	dec := json.NewDecoder(body)
 
-	// Consume opening '{'.
-	if _, err = dec.Token(); err != nil {
+	if err := feed.ExpectDelim(dec, '{'); err != nil {
 		return nil, 0, time.Time{}, fmt.Errorf("opening brace: %w", err)
 	}
 
+	var total *int
+	var arrayRead bool
 	for dec.More() {
 		key, err := dec.Token()
 		if err != nil {
@@ -461,7 +464,7 @@ func parseNVDResponse(body interface{ Read([]byte) (int, error) }) (
 
 		switch keyStr {
 		case "totalResults":
-			if err := dec.Decode(&totalResults); err != nil {
+			if err := dec.Decode(&total); err != nil {
 				return nil, 0, time.Time{}, fmt.Errorf("decode totalResults: %w", err)
 			}
 
@@ -473,22 +476,24 @@ func parseNVDResponse(body interface{ Read([]byte) (int, error) }) (
 			responseTimestamp = feed.ParseTime(ts)
 
 		case "vulnerabilities":
-			// Consume opening '['.
-			if _, err := dec.Token(); err != nil {
+			if err := feed.ExpectDelim(dec, '['); err != nil {
 				return nil, 0, time.Time{}, fmt.Errorf("vulnerabilities '[': %w", err)
 			}
 			for dec.More() {
 				var wrapper nvdVulnWrapper
 				if err := dec.Decode(&wrapper); err != nil {
+					if feed.IsTruncatedJSON(err) {
+						return nil, 0, time.Time{}, fmt.Errorf("page ends early: %w", err)
+					}
 					var syntaxErr *json.SyntaxError
-					if errors.As(err, &syntaxErr) {
+					if errors.As(err, &syntaxErr) && total != nil {
 						slog.Warn("JSON syntax error in feed stream, stopping parse",
 							"feed", SourceName, "error", err)
-						return patches, totalResults, responseTimestamp, nil
+						return patches, *total, responseTimestamp, nil
 					}
 					// Only a type error leaves the decoder past the record. Any other
-					// error, such as a body cut short, is sticky: every later Decode
-					// returns it again, so the page fails and is fetched again.
+					// error is sticky: every later Decode returns it again, so the page
+					// fails and is fetched again.
 					var typeErr *json.UnmarshalTypeError
 					if !errors.As(err, &typeErr) {
 						return nil, 0, time.Time{}, fmt.Errorf("decode vulnerability: %w", err)
@@ -504,10 +509,10 @@ func parseNVDResponse(body interface{ Read([]byte) (int, error) }) (
 					patches = append(patches, *p)
 				}
 			}
-			// Consume closing ']'.
-			if _, err := dec.Token(); err != nil {
+			if err := feed.ExpectDelim(dec, ']'); err != nil {
 				return nil, 0, time.Time{}, fmt.Errorf("vulnerabilities ']': %w", err)
 			}
+			arrayRead = true
 
 		default:
 			var discard json.RawMessage
@@ -517,7 +522,13 @@ func parseNVDResponse(body interface{ Read([]byte) (int, error) }) (
 		}
 	}
 
-	return patches, totalResults, responseTimestamp, nil
+	if err := feed.ExpectDelim(dec, '}'); err != nil {
+		return nil, 0, time.Time{}, fmt.Errorf("closing brace: %w", err)
+	}
+	if !arrayRead || total == nil {
+		return nil, 0, time.Time{}, errors.New("response has no vulnerabilities array or no totalResults")
+	}
+	return patches, *total, responseTimestamp, nil
 }
 
 // cveToCanonical converts an NVD CVE record to a CanonicalPatch.

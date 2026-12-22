@@ -200,18 +200,17 @@ func (a *Adapter) fetchPage(ctx context.Context, since, after string) ([]feed.Ca
 	// (unlike NVD which wraps in an object). Open '[' directly, then More() loop.
 	const maxGHSAPageSize = 20 << 20 // 20 MB
 	dec := json.NewDecoder(io.LimitReader(resp.Body, maxGHSAPageSize))
-	t, err := dec.Token()
-	if err != nil {
+	if err := feed.ExpectDelim(dec, '['); err != nil {
 		return nil, "", fmt.Errorf("ghsa: read array open: %w", err)
-	}
-	if d, ok := t.(json.Delim); !ok || d != '[' {
-		return nil, "", fmt.Errorf("ghsa: expected '[', got %v", t)
 	}
 
 	var patches []feed.CanonicalPatch
 	for dec.More() {
 		var rec ghsaAdvisory
 		if err := dec.Decode(&rec); err != nil {
+			if feed.IsTruncatedJSON(err) {
+				return nil, "", fmt.Errorf("ghsa: page ends early: %w", err)
+			}
 			var syntaxErr *json.SyntaxError
 			if errors.As(err, &syntaxErr) {
 				slog.Warn("JSON syntax error in feed stream, stopping parse",
@@ -219,8 +218,8 @@ func (a *Adapter) fetchPage(ctx context.Context, since, after string) ([]feed.Ca
 				return patches, nextAfter, nil
 			}
 			// Only a type error leaves the decoder past the record. Any other
-			// error, such as a body cut short, is sticky: every later Decode
-			// returns it again, so the page fails and is fetched again.
+			// error is sticky: every later Decode returns it again, so the page
+			// fails and is fetched again.
 			var typeErr *json.UnmarshalTypeError
 			if !errors.As(err, &typeErr) {
 				return nil, "", fmt.Errorf("ghsa: decode advisory: %w", err)
@@ -236,6 +235,10 @@ func (a *Adapter) fetchPage(ctx context.Context, since, after string) ([]feed.Ca
 			}
 			patches = append(patches, *patch)
 		}
+	}
+	// A page that ends before the closing bracket may lack advisories.
+	if err := feed.ExpectDelim(dec, ']'); err != nil {
+		return nil, "", fmt.Errorf("ghsa: read array close: %w", err)
 	}
 
 	return patches, nextAfter, nil

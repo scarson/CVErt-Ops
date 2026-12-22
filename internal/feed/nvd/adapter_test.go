@@ -431,21 +431,14 @@ func TestParseNVDResponse(t *testing.T) {
 		}
 	})
 
-	t.Run("response with only metadata no vulnerabilities key", func(t *testing.T) {
+	t.Run("response with only metadata no vulnerabilities key returns an error", func(t *testing.T) {
 		t.Parallel()
 		body := `{
 			"totalResults": 42,
 			"timestamp": "2024-06-01T12:00:00.000"
 		}`
-		patches, total, _, err := parseNVDResponse(strings.NewReader(body))
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if total != 42 {
-			t.Fatalf("totalResults = %d, want 42", total)
-		}
-		if len(patches) != 0 {
-			t.Fatalf("len(patches) = %d, want 0", len(patches))
+		if patches, _, _, err := parseNVDResponse(strings.NewReader(body)); err == nil {
+			t.Fatalf("parsed %d patches from a page without a vulnerabilities array, want an error", len(patches))
 		}
 	})
 

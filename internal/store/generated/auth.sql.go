@@ -353,6 +353,24 @@ func (q *Queries) ListIdentitiesByProviderAndUsers(ctx context.Context, arg List
 	return items, nil
 }
 
+const lockUserForCredentialChange = `-- name: LockUserForCredentialChange :one
+SELECT token_version, disabled_at FROM users WHERE id = $1 FOR NO KEY UPDATE
+`
+
+type LockUserForCredentialChangeRow struct {
+	TokenVersion int32
+	DisabledAt   sql.NullTime
+}
+
+// Locks the user's row before a transaction writes the user's MFA or token rows, and
+// reads the state such a write depends on.
+func (q *Queries) LockUserForCredentialChange(ctx context.Context, id uuid.UUID) (LockUserForCredentialChangeRow, error) {
+	row := q.db.QueryRowContext(ctx, lockUserForCredentialChange, id)
+	var i LockUserForCredentialChangeRow
+	err := row.Scan(&i.TokenVersion, &i.DisabledAt)
+	return i, err
+}
+
 const markRefreshTokenUsedIfUnused = `-- name: MarkRefreshTokenUsedIfUnused :one
 UPDATE refresh_tokens
 SET used_at = $1::timestamptz, replaced_by_jti = $2

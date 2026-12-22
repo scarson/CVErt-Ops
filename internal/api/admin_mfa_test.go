@@ -837,7 +837,7 @@ func TestAdminForcePasswordReset_AllSideEffects(t *testing.T) {
 	// Create a remember-device token for member.
 	tokenBytes := sha256.Sum256([]byte("test-device-token"))
 	tokenHash := hex.EncodeToString(tokenBytes[:])
-	if err := srv.store.CreateRememberDeviceToken(ctx, actors.memberID, tokenHash, time.Now().Add(24*time.Hour)); err != nil {
+	if err := srv.store.CreateRememberDeviceToken(ctx, actors.memberID, 1, tokenHash, time.Now().Add(24*time.Hour)); err != nil {
 		t.Fatalf("CreateRememberDeviceToken: %v", err)
 	}
 

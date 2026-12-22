@@ -346,7 +346,7 @@ func TestUpdatePasswordHash_AtAnotherTokenVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("IncrementTokenVersion: %v", err)
 	}
-	if err := s.CreateRememberDeviceToken(ctx, user.ID, hashCode("device"), time.Now().Add(24*time.Hour)); err != nil {
+	if err := s.CreateRememberDeviceToken(ctx, user.ID, version, hashCode("device"), time.Now().Add(24*time.Hour)); err != nil {
 		t.Fatalf("CreateRememberDeviceToken: %v", err)
 	}
 	if err := s.CreatePasswordResetToken(ctx, user.ID, resetTokenHash("link"), time.Now().Add(time.Hour)); err != nil {
@@ -375,7 +375,7 @@ func TestUpdatePasswordHash_DeletesRememberDeviceTokens(t *testing.T) {
 	user := s.MustCreateUser(t, ctx, "pwchange-devices@example.com", "PwChange Devices", "$argon2id$old", 1)
 	other := s.MustCreateUser(t, ctx, "pwchange-devices-other@example.com", "PwChange Other", "$argon2id$old", 1)
 	for _, id := range []uuid.UUID{user.ID, other.ID} {
-		if err := s.CreateRememberDeviceToken(ctx, id, hashCode(id.String()), time.Now().Add(24*time.Hour)); err != nil {
+		if err := s.CreateRememberDeviceToken(ctx, id, 1, hashCode(id.String()), time.Now().Add(24*time.Hour)); err != nil {
 			t.Fatalf("CreateRememberDeviceToken: %v", err)
 		}
 	}
@@ -458,7 +458,7 @@ func TestUpdatePasswordHash_ConcurrentMFAReset(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	user := s.MustCreateUser(t, ctx, "pwchange-mfa-reset@example.com", "PwChange MFA Reset", "$argon2id$old", 1)
-	if err := s.CreateRememberDeviceToken(ctx, user.ID, hashCode("device"), time.Now().Add(24*time.Hour)); err != nil {
+	if err := s.CreateRememberDeviceToken(ctx, user.ID, user.TokenVersion, hashCode("device"), time.Now().Add(24*time.Hour)); err != nil {
 		t.Fatalf("CreateRememberDeviceToken: %v", err)
 	}
 

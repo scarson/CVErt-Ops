@@ -249,7 +249,7 @@ func TestResetPassword_SetsPasswordAndConsumesToken(t *testing.T) {
 			t.Fatalf("CreatePasswordResetToken: %v", err)
 		}
 	}
-	if err := s.CreateRememberDeviceToken(ctx, user.ID, hashCode("device"), time.Now().Add(time.Hour)); err != nil {
+	if err := s.CreateRememberDeviceToken(ctx, user.ID, user.TokenVersion, hashCode("device"), time.Now().Add(time.Hour)); err != nil {
 		t.Fatalf("CreateRememberDeviceToken: %v", err)
 	}
 
@@ -394,9 +394,9 @@ func TestResetPassword_ConcurrentDifferentTokens(t *testing.T) {
 		return out
 	}
 	first := start("first", "$argon2id$first")
-	s.WaitForLockWaiters(t, ctx, "name: LockUserForPasswordReset", 1)
+	s.WaitForLockWaiters(t, ctx, "name: LockUserForCredentialChange", 1)
 	second := start("second", "$argon2id$second")
-	s.WaitForLockWaiters(t, ctx, "name: LockUserForPasswordReset", 2)
+	s.WaitForLockWaiters(t, ctx, "name: LockUserForCredentialChange", 2)
 	if err := tx.Commit(); err != nil {
 		t.Fatalf("commit: %v", err)
 	}

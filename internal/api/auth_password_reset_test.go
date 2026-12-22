@@ -689,7 +689,7 @@ func TestResetPassword_ForgetsRememberedDevices(t *testing.T) {
 	userID := uuid.MustParse(reg.UserID)
 	enrollTOTP(t, ctx, srv, userID)
 	const deviceToken = "device-token-before-reset" //nolint:gosec // G101: test token
-	if err := db.CreateRememberDeviceToken(ctx, userID, sha256Hex(deviceToken), time.Now().Add(30*24*time.Hour)); err != nil {
+	if err := db.CreateRememberDeviceToken(ctx, userID, 1, sha256Hex(deviceToken), time.Now().Add(30*24*time.Hour)); err != nil {
 		t.Fatalf("CreateRememberDeviceToken: %v", err)
 	}
 

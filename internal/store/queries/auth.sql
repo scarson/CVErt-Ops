@@ -19,6 +19,11 @@ UPDATE users SET last_login_at = now() WHERE id = $1;
 UPDATE users SET token_version = token_version + 1 WHERE id = $1
 RETURNING token_version;
 
+-- name: LockUserForCredentialChange :one
+-- Locks the user's row before a transaction writes the user's MFA or token rows, and
+-- reads the state such a write depends on.
+SELECT token_version, disabled_at FROM users WHERE id = $1 FOR NO KEY UPDATE;
+
 -- name: RevokeTokenVersion :execrows
 -- Increments token_version only while it is token_version, so revoking the tokens of
 -- one version leaves the sessions of a later one alone.

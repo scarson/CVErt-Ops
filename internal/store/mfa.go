@@ -159,6 +159,54 @@ func (s *Store) DeleteMFACredential(ctx context.Context, userID uuid.UUID, metho
 	return n, nil
 }
 
+// Refusals of RemoveMFAMethod.
+var (
+	ErrMFAMethodNotEnrolled = errors.New("MFA method not enrolled")
+	ErrMFARequired          = errors.New("MFA is required for the user")
+)
+
+// RemoveMFAMethod removes one of the user's MFA methods. With the last one it also
+// removes the recovery codes and remembered devices, which must not pass or skip the
+// challenge of a method enrolled later, and reports lastRemoved. It changes nothing
+// and returns ErrMFAMethodNotEnrolled if the user does not have the method, or
+// ErrMFARequired if it is the last one and required is true.
+func (s *Store) RemoveMFAMethod(ctx context.Context, userID uuid.UUID, method string, required bool) (lastRemoved bool, err error) {
+	err = s.withBypassTx(ctx, func(q *generated.Queries) error {
+		// The user's row comes first, as in ResetUserMFA. It also makes two removals run
+		// one after the other, so both cannot count the other's method as remaining.
+		if _, err := q.LockUserForCredentialChange(ctx, userID); err != nil {
+			return err
+		}
+		deleted, err := q.DeleteMFACredential(ctx, generated.DeleteMFACredentialParams{UserID: userID, Method: method})
+		if err != nil {
+			return err
+		}
+		if deleted == 0 {
+			return ErrMFAMethodNotEnrolled
+		}
+		remaining, err := q.CountMFACredentialsByUser(ctx, userID)
+		if err != nil {
+			return err
+		}
+		lastRemoved = remaining == 0
+		if !lastRemoved {
+			return nil
+		}
+		if required {
+			return ErrMFARequired
+		}
+		if _, err := q.DeleteAllRecoveryCodes(ctx, userID); err != nil {
+			return err
+		}
+		_, err = q.DeleteRememberDeviceTokens(ctx, userID)
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("remove mfa method: %w", err)
+	}
+	return lastRemoved, nil
+}
+
 // DeleteAllMFACredentials removes all MFA credentials for a user.
 // Returns the number of rows deleted.
 func (s *Store) DeleteAllMFACredentials(ctx context.Context, userID uuid.UUID) (int64, error) {
@@ -450,9 +498,20 @@ func (s *Store) VerifyEmailOTPChallenge(ctx context.Context, userID uuid.UUID, c
 }
 
 // CreateRememberDeviceToken stores a remember-device token for the user.
-func (s *Store) CreateRememberDeviceToken(ctx context.Context, userID uuid.UUID, tokenHash string, expiresAt time.Time) error {
+// tokenVersion is the user's token_version when the sign-in that remembers the device
+// was accepted. When the user is at another one, it stores nothing and returns
+// ErrTokenVersionChanged: a password change or an MFA reset has forgotten the user's
+// devices since, and this one must not outlive it.
+func (s *Store) CreateRememberDeviceToken(ctx context.Context, userID uuid.UUID, tokenVersion int32, tokenHash string, expiresAt time.Time) error {
 	return s.withBypassTx(ctx, func(q *generated.Queries) error {
-		_, err := q.CreateMFAChallenge(ctx, generated.CreateMFAChallengeParams{
+		user, err := q.LockUserForCredentialChange(ctx, userID)
+		if err != nil {
+			return err
+		}
+		if user.TokenVersion != tokenVersion {
+			return ErrTokenVersionChanged
+		}
+		_, err = q.CreateMFAChallenge(ctx, generated.CreateMFAChallengeParams{
 			UserID:        userID,
 			ChallengeType: "remember_device",
 			TokenHash:     tokenHash,

@@ -1732,7 +1732,7 @@ func TestRememberDevice_OrgDisallowsAfterIssue(t *testing.T) {
 	userID, orgID := uuid.MustParse(reg.UserID), uuid.MustParse(reg.OrgID)
 	enrollTOTP(t, ctx, srv, userID)
 	const deviceToken = "device-token-issued-while-allowed" //nolint:gosec // G101: test token
-	if err := db.CreateRememberDeviceToken(ctx, userID, sha256Hex(deviceToken), time.Now().Add(30*24*time.Hour)); err != nil {
+	if err := db.CreateRememberDeviceToken(ctx, userID, 1, sha256Hex(deviceToken), time.Now().Add(30*24*time.Hour)); err != nil {
 		t.Fatalf("CreateRememberDeviceToken: %v", err)
 	}
 	if _, err := db.UpdateOrgMFASettings(ctx, orgID, false, false, 30); err != nil {
@@ -1760,7 +1760,7 @@ func TestRememberDevice_UnreadablePolicyRequiresMFA(t *testing.T) {
 	userID := uuid.MustParse(reg.UserID)
 	enrollTOTP(t, ctx, srv, userID)
 	const deviceToken = "device-token-unreadable-policy" //nolint:gosec // G101: test token
-	if err := db.CreateRememberDeviceToken(ctx, userID, sha256Hex(deviceToken), time.Now().Add(30*24*time.Hour)); err != nil {
+	if err := db.CreateRememberDeviceToken(ctx, userID, 1, sha256Hex(deviceToken), time.Now().Add(30*24*time.Hour)); err != nil {
 		t.Fatalf("CreateRememberDeviceToken: %v", err)
 	}
 	if _, err := db.DB().ExecContext(ctx,
@@ -1791,7 +1791,7 @@ func TestRememberDeviceInvalidatedOnPasswordChange(t *testing.T) {
 
 	// Create a device token directly in the DB.
 	tokenHash := sha256Hex("fake-device-token-123")
-	if err := srv.store.CreateRememberDeviceToken(ctx, userID, tokenHash, time.Now().Add(30*24*time.Hour)); err != nil {
+	if err := srv.store.CreateRememberDeviceToken(ctx, userID, 1, tokenHash, time.Now().Add(30*24*time.Hour)); err != nil {
 		t.Fatalf("create device token: %v", err)
 	}
 
@@ -1841,9 +1841,12 @@ func TestRememberDeviceCookie_Path(t *testing.T) {
 	srv, ts := newMFAServer(t, db)
 
 	reg := doRegister(t, ctx, ts, "remember-path@example.com", "test-password-1234")
-	userID := uuid.MustParse(reg.UserID)
+	user, err := db.GetUserByID(ctx, uuid.MustParse(reg.UserID))
+	if err != nil || user == nil {
+		t.Fatalf("GetUserByID: user=%v err=%v", user, err)
+	}
 
-	setCookie, err := srv.issueRememberDeviceToken(ctx, userID)
+	setCookie, err := srv.issueRememberDeviceToken(ctx, user)
 	if err != nil {
 		t.Fatalf("issueRememberDeviceToken: %v", err)
 	}

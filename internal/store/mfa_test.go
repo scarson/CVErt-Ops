@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"regexp"
 	"strings"
 	"sync"
@@ -963,7 +964,7 @@ func TestMFAChallenge_RememberDeviceToken(t *testing.T) {
 	tokenHash := hashCode("random-device-token")
 	expiresAt := time.Now().Add(30 * 24 * time.Hour)
 
-	err = s.CreateRememberDeviceToken(ctx, user.ID, tokenHash, expiresAt)
+	err = s.CreateRememberDeviceToken(ctx, user.ID, user.TokenVersion, tokenHash, expiresAt)
 	if err != nil {
 		t.Fatalf("CreateRememberDeviceToken: %v", err)
 	}
@@ -989,6 +990,107 @@ func TestMFAChallenge_RememberDeviceToken(t *testing.T) {
 	}
 	if ok {
 		t.Error("expected token validation to fail after deletion")
+	}
+}
+
+// Removing the last MFA method and the recovery codes and remembered devices that go
+// with it happens together or not at all.
+func TestRemoveMFAMethod(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "remove-method@example.com", "Remove Method", "$argon2id$old", 1)
+	for method, secret := range map[string][]byte{"totp": []byte("secret"), "email_otp": nil} {
+		if _, err := s.CreateMFACredential(ctx, user.ID, method, secret); err != nil {
+			t.Fatalf("CreateMFACredential %s: %v", method, err)
+		}
+	}
+	if _, err := s.GenerateRecoveryCodes(ctx, user.ID); err != nil {
+		t.Fatalf("GenerateRecoveryCodes: %v", err)
+	}
+	if err := s.CreateRememberDeviceToken(ctx, user.ID, user.TokenVersion, hashCode("device"), time.Now().Add(24*time.Hour)); err != nil {
+		t.Fatalf("CreateRememberDeviceToken: %v", err)
+	}
+	requireState := func(when string, wantMethods, wantCodes int64, wantDevice bool) {
+		t.Helper()
+		methods, err := s.CountMFACredentialsByUser(ctx, user.ID)
+		if err != nil {
+			t.Fatalf("CountMFACredentialsByUser: %v", err)
+		}
+		codes, err := s.CountUnusedRecoveryCodes(ctx, user.ID)
+		if err != nil {
+			t.Fatalf("CountUnusedRecoveryCodes: %v", err)
+		}
+		device, err := s.ValidateRememberDeviceToken(ctx, user.ID, hashCode("device"))
+		if err != nil {
+			t.Fatalf("ValidateRememberDeviceToken: %v", err)
+		}
+		if methods != wantMethods || codes != wantCodes || device != wantDevice {
+			t.Errorf("%s: methods=%d recovery codes=%d device=%t, want %d, %d, %t", when, methods, codes, device, wantMethods, wantCodes, wantDevice)
+		}
+	}
+
+	if last, err := s.RemoveMFAMethod(ctx, user.ID, "totp", true); err != nil || last {
+		t.Fatalf("remove one of two while required: last=%t err=%v, want false, nil", last, err)
+	}
+	requireState("one of two removed", 1, 10, true)
+	if _, err := s.RemoveMFAMethod(ctx, user.ID, "totp", false); !errors.Is(err, store.ErrMFAMethodNotEnrolled) {
+		t.Errorf("remove a method the user does not have: %v, want ErrMFAMethodNotEnrolled", err)
+	}
+	if _, err := s.RemoveMFAMethod(ctx, user.ID, "email_otp", true); !errors.Is(err, store.ErrMFARequired) {
+		t.Errorf("remove the last method while required: %v, want ErrMFARequired", err)
+	}
+	requireState("last removal refused", 1, 10, true)
+
+	if _, err := s.DB().ExecContext(ctx, "ALTER TABLE mfa_recovery_codes RENAME TO test_hidden_codes"); err != nil {
+		t.Fatalf("hide recovery codes: %v", err)
+	}
+	if _, err := s.RemoveMFAMethod(ctx, user.ID, "email_otp", false); err == nil {
+		t.Error("remove the last method with unreachable recovery codes: no error")
+	}
+	if _, err := s.DB().ExecContext(ctx, "ALTER TABLE test_hidden_codes RENAME TO mfa_recovery_codes"); err != nil {
+		t.Fatalf("restore recovery codes: %v", err)
+	}
+	requireState("last removal failed", 1, 10, true)
+
+	if last, err := s.RemoveMFAMethod(ctx, user.ID, "email_otp", false); err != nil || !last {
+		t.Fatalf("remove the last method: last=%t err=%v, want true, nil", last, err)
+	}
+	requireState("last method removed", 0, 0, false)
+}
+
+// A device is not remembered for a sign-in accepted at an earlier token_version, also
+// when the revocation commits while the store waits for it.
+func TestCreateRememberDeviceToken_AtAnotherTokenVersion(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	user := s.MustCreateUser(t, ctx, "remember-stale@example.com", "Remember Stale", "$argon2id$old", 1)
+
+	tx, err := s.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op once committed
+	if _, err := tx.ExecContext(ctx, "UPDATE users SET token_version = token_version + 1 WHERE id = $1", user.ID); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	expiresAt := time.Now().Add(24 * time.Hour)
+	created := make(chan error, 1)
+	go func() {
+		created <- s.CreateRememberDeviceToken(ctx, user.ID, user.TokenVersion, hashCode("device"), expiresAt)
+	}()
+	s.WaitForLockWait(t, ctx, "name: LockUserForCredentialChange", nil)
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	if err := <-created; !errors.Is(err, store.ErrTokenVersionChanged) {
+		t.Errorf("CreateRememberDeviceToken: %v, want ErrTokenVersionChanged", err)
+	}
+	if valid, err := s.ValidateRememberDeviceToken(ctx, user.ID, hashCode("device")); err != nil || valid {
+		t.Errorf("remembered device valid = %t err=%v, want none stored", valid, err)
 	}
 }
 
@@ -1034,7 +1136,7 @@ func TestValidateRememberDeviceToken_AppliesOrgPolicyAtUse(t *testing.T) {
 				}
 			}
 			tokenHash := hashCode(user.ID.String())
-			if err := s.CreateRememberDeviceToken(ctx, user.ID, tokenHash, time.Now().Add(day)); err != nil {
+			if err := s.CreateRememberDeviceToken(ctx, user.ID, user.TokenVersion, tokenHash, time.Now().Add(day)); err != nil {
 				t.Fatalf("CreateRememberDeviceToken: %v", err)
 			}
 			if _, err := s.DB().ExecContext(ctx,
@@ -1066,7 +1168,7 @@ func TestMFAChallenge_ExpiredRememberDevice(t *testing.T) {
 	tokenHash := hashCode("expired-device-token")
 	expiresAt := time.Now().Add(-1 * time.Minute) // Already expired.
 
-	err = s.CreateRememberDeviceToken(ctx, user.ID, tokenHash, expiresAt)
+	err = s.CreateRememberDeviceToken(ctx, user.ID, user.TokenVersion, tokenHash, expiresAt)
 	if err != nil {
 		t.Fatalf("CreateRememberDeviceToken: %v", err)
 	}
@@ -1191,7 +1293,7 @@ func TestMFAChallenge_DeleteAllUserChallenges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateEmailOTPChallenge: %v", err)
 	}
-	err = s.CreateRememberDeviceToken(ctx, user.ID, hashCode("device-token"), time.Now().Add(30*24*time.Hour))
+	err = s.CreateRememberDeviceToken(ctx, user.ID, user.TokenVersion, hashCode("device-token"), time.Now().Add(30*24*time.Hour))
 	if err != nil {
 		t.Fatalf("CreateRememberDeviceToken: %v", err)
 	}
@@ -1232,7 +1334,7 @@ func TestMFAChallenge_DeleteExpiredRememberDevice(t *testing.T) {
 	}
 
 	// Create an expired remember-device token.
-	err = s.CreateRememberDeviceToken(ctx, user.ID, hashCode("expired-rd"), time.Now().Add(-1*time.Minute))
+	err = s.CreateRememberDeviceToken(ctx, user.ID, user.TokenVersion, hashCode("expired-rd"), time.Now().Add(-1*time.Minute))
 	if err != nil {
 		t.Fatalf("CreateRememberDeviceToken (expired): %v", err)
 	}
@@ -1242,7 +1344,7 @@ func TestMFAChallenge_DeleteExpiredRememberDevice(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser (2): %v", err)
 	}
-	err = s.CreateRememberDeviceToken(ctx, user2.ID, hashCode("valid-rd"), time.Now().Add(30*24*time.Hour))
+	err = s.CreateRememberDeviceToken(ctx, user2.ID, user2.TokenVersion, hashCode("valid-rd"), time.Now().Add(30*24*time.Hour))
 	if err != nil {
 		t.Fatalf("CreateRememberDeviceToken (valid): %v", err)
 	}
@@ -1281,7 +1383,7 @@ func TestMFAChallenge_RememberDeviceCrossUserIsolation(t *testing.T) {
 	}
 
 	tokenHash := hashCode("shared-device-token")
-	err = s.CreateRememberDeviceToken(ctx, userA.ID, tokenHash, time.Now().Add(30*24*time.Hour))
+	err = s.CreateRememberDeviceToken(ctx, userA.ID, userA.TokenVersion, tokenHash, time.Now().Add(30*24*time.Hour))
 	if err != nil {
 		t.Fatalf("CreateRememberDeviceToken for A: %v", err)
 	}
@@ -1987,7 +2089,7 @@ func TestStore_ResetUserMFA(t *testing.T) {
 
 	// Create a remember-device token.
 	tokenHash := sha256.Sum256([]byte("device-token"))
-	if err := s.CreateRememberDeviceToken(ctx, user.ID, hex.EncodeToString(tokenHash[:]), time.Now().Add(24*time.Hour)); err != nil {
+	if err := s.CreateRememberDeviceToken(ctx, user.ID, user.TokenVersion, hex.EncodeToString(tokenHash[:]), time.Now().Add(24*time.Hour)); err != nil {
 		t.Fatalf("CreateRememberDeviceToken: %v", err)
 	}
 

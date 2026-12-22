@@ -17,10 +17,6 @@ UPDATE password_reset_tokens SET used_at = now() WHERE id = $1;
 SELECT COUNT(*) FROM password_reset_tokens
 WHERE user_id = $1 AND created_at > $2;
 
--- name: LockUserForPasswordReset :one
--- Locks the user's row for a password reset and reads whether the account is disabled.
-SELECT token_version, disabled_at FROM users WHERE id = $1 FOR NO KEY UPDATE;
-
 -- name: ConsumePasswordResetToken :one
 -- Atomically marks a token as used and returns it, preventing concurrent use.
 UPDATE password_reset_tokens

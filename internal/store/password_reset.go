@@ -56,7 +56,7 @@ func (s *Store) ResetPassword(ctx context.Context, tokenHash []byte, passwordHas
 		if err != nil {
 			return err
 		}
-		user, err := q.LockUserForPasswordReset(ctx, presented.UserID)
+		user, err := q.LockUserForCredentialChange(ctx, presented.UserID)
 		if err != nil {
 			return err
 		}

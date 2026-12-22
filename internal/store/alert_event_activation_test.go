@@ -24,9 +24,11 @@ import (
 // matters here.
 func ingestCVEs(t *testing.T, s *testutil.TestDB, cveIDs ...string) {
 	t.Helper()
-	for _, id := range cveIDs {
-		ingestPatch(t, s, "nvd", feed.CanonicalPatch{CVEID: id})
+	specs := make([]testutil.CVESpec, len(cveIDs))
+	for i, id := range cveIDs {
+		specs[i].ID = id
 	}
+	s.IngestCVEs(t, context.Background(), "nvd", specs)
 }
 
 // activationEventRow is the part of an alert event that the activation writers decide.

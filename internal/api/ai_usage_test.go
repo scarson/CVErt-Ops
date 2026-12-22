@@ -341,6 +341,30 @@ func TestAIUsage_InvalidQueryIsChargedAndNotCached(t *testing.T) {
 	e.wantCacheEntries(t, 1)
 }
 
+// TestAIUsage_LogsDoNotQuoteTheQuery checks what the server logs of a generated query that it
+// cannot run: the kind of failure and the query's length, and nothing that the query says. It
+// replaces the default logger, so it does not run in parallel.
+func TestAIUsage_LogsDoNotQuoteTheQuery(t *testing.T) {
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	e := newAIUsageEnv(t, nlSearchCase)
+
+	for _, tc := range invalidQueryAnswers {
+		logs.Reset()
+		e.llm.answer = func(context.Context) (string, error) { return tc.answer, nil }
+		wantStatus(t, e.send(context.Background(), 0), http.StatusBadGateway)
+		if strings.Contains(logs.String(), aiPromptEcho) {
+			t.Errorf("%s: the log quotes the query: %s", tc.name, logs)
+		}
+		records := logs.JSONRecords(t, "msg", "ai: invalid answer")
+		if len(records) != 1 {
+			t.Fatalf("%s: %d records of the invalid answer, want 1; log: %s", tc.name, len(records), logs)
+		}
+		if got := records[0]; got["error_type"] != tc.errorType || got["response_bytes"] != float64(len(tc.answer)) {
+			t.Errorf("%s: logged %v, want error_type %s and response_bytes %d", tc.name, got, tc.errorType, len(tc.answer))
+		}
+	}
+}
+
 // TestAIUsage_CachedInvalidQueryIsNotServed covers a cached query that the DSL's rules refuse,
 // as one stored under other rules can be.
 func TestAIUsage_CachedInvalidQueryIsNotServed(t *testing.T) {
@@ -356,6 +380,77 @@ func TestAIUsage_CachedInvalidQueryIsNotServed(t *testing.T) {
 	e.wantCalls(t, 2)
 	wantStatus(t, e.send(ctx, 0), http.StatusOK)
 	e.wantCalls(t, 2)
+}
+
+// TestAIUsage_FailedCacheWriteKeepsTheAnswer checks that an answer which cannot be cached is
+// still served, and charged once.
+func TestAIUsage_FailedCacheWriteKeepsTheAnswer(t *testing.T) {
+	t.Parallel()
+	forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
+		if _, err := e.db.DB().ExecContext(context.Background(), `ALTER TABLE ai_cache RENAME COLUMN response TO renamed`); err != nil {
+			t.Fatalf("rename the column: %v", err)
+		}
+		wantStatus(t, e.send(context.Background(), 0), http.StatusOK)
+		e.wantUsage(t, 1, scriptedInputTokens, scriptedOutputTokens)
+		e.wantLog(t, aiLogRow{"success", "", scriptedInputTokens, scriptedOutputTokens})
+		e.wantCacheEntries(t, 0)
+	})
+}
+
+// TestAIUsage_ShutdownWaitsForTheRefund stops the HTTP server during a call whose client has
+// gone. Shutdown must return only after the handler has recorded the call, because the
+// process closes the database next.
+func TestAIUsage_ShutdownWaitsForTheRefund(t *testing.T) {
+	t.Parallel()
+	e := newAIUsageEnv(t, summarizeCase)
+	ts := httptest.NewServer(e.handler)
+	defer ts.Close()
+
+	called, abandoned, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	e.llm.answer = func(ctx context.Context) (string, error) {
+		close(called)
+		<-ctx.Done()
+		close(abandoned)
+		<-release
+		return "", ctx.Err()
+	}
+	ctx, disconnect := context.WithCancel(context.Background())
+	defer disconnect()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/orgs/"+e.orgID.String()+"/ai/summarize/"+aiTestCVE(0), nil)
+	if err != nil {
+		t.Fatalf("build the request: %v", err)
+	}
+	req.Header.Set("Cookie", "access_token="+e.token)
+	req.Header.Set("X-Requested-By", "CVErt-Ops")
+	requestDone := make(chan struct{})
+	go func() {
+		defer close(requestDone)
+		if resp, err := ts.Client().Do(req); err == nil { //nolint:gosec // G704: the URL is the test server's
+			_ = resp.Body.Close()
+			t.Errorf("status = %d, want a request that its client cancelled", resp.StatusCode)
+		}
+	}()
+	<-called
+	disconnect()
+	<-abandoned
+	<-requestDone
+
+	shutdown := make(chan error, 1)
+	stopping := make(chan struct{})
+	ts.Config.RegisterOnShutdown(func() { close(stopping) })
+	go func() { shutdown <- ts.Config.Shutdown(context.Background()) }()
+	<-stopping
+	select {
+	case err := <-shutdown:
+		t.Fatalf("Shutdown returned %v during the call", err)
+	default:
+	}
+	close(release)
+	if err := <-shutdown; err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	e.wantUsage(t, 0, scriptedInputTokens, scriptedOutputTokens)
+	e.wantLog(t, llmFailureRow)
 }
 
 func TestAIUsage_ClientDisconnectsDuringTheCall(t *testing.T) {

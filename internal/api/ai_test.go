@@ -391,26 +391,6 @@ func TestIsValidCVEID(t *testing.T) {
 	}
 }
 
-func TestTruncateForLog(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		input  string
-		maxLen int
-		want   string
-	}{
-		{"short", 10, "short"},                                    // under limit
-		{"exactly10!", 10, "exactly10!"},                          // at limit
-		{"this is too long", 10, "this is to...(truncated)"},      // over limit
-		{"", 5, ""},                                               // empty string
-		{"abcdef", 3, "abc...(truncated)"},                        // small limit
-	}
-	for _, tc := range cases {
-		if got := truncateForLog(tc.input, tc.maxLen); got != tc.want {
-			t.Errorf("truncateForLog(%q, %d) = %q, want %q", tc.input, tc.maxLen, got, tc.want)
-		}
-	}
-}
-
 // ── Summarize: invalid CVE ID format ─────────────────────────────────────────
 
 func TestSummarizeHandler_InvalidCVEID(t *testing.T) {

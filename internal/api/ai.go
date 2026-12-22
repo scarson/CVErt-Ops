@@ -275,14 +275,14 @@ var errNoAnswer = errors.New("the answer is empty")
 var errCallPanicked = errors.New("the call panicked")
 
 // invalidAnswerError is the failure of a request whose answer is there but breaks the rules
-// for it. The LLM did its work, so the request stays charged.
+// for it. The LLM did its work, so the request stays charged. It leaves out the rule's own
+// error, which quotes the answer: a generated query can repeat the user's words.
 type invalidAnswerError struct {
-	errorType string // for the request log
+	errorType string // for the logs
 	detail    string // for the problem response
-	cause     error
 }
 
-func (e *invalidAnswerError) Error() string { return e.errorType + ": " + e.cause.Error() }
+func (e *invalidAnswerError) Error() string { return "invalid answer: " + e.errorType }
 
 // answerAIRequest is the path that every AI handler takes to an answer: the cache, then the
 // quota, then call, which asks the LLM. check returns nil for an answer that can be served,
@@ -312,7 +312,7 @@ func (srv *Server) answerAIRequest(w http.ResponseWriter, r *http.Request, req a
 	answer, err := srv.callLLM(ctx, req, chargedOn, check, call)
 	if invalid, ok := errors.AsType[*invalidAnswerError](err); ok {
 		slog.ErrorContext(ctx, "ai: invalid answer", "feature", req.feature, "error_type", invalid.errorType,
-			"error", invalid.cause, "response", truncateForLog(string(answer.response), 500))
+			"response_bytes", len(answer.response))
 		writeProblem(w, http.StatusBadGateway, invalid.detail)
 		return aiAnswer{}, false
 	}
@@ -407,14 +407,14 @@ func compileQueryAnswer(response json.RawMessage) (*dsl.CompiledRule, error) {
 	}
 	rule, err := dsl.Parse(response)
 	if err != nil {
-		return nil, &invalidAnswerError{errorType: "dsl_parse", detail: "AI returned invalid query structure", cause: err}
+		return nil, &invalidAnswerError{errorType: "dsl_parse", detail: "AI returned invalid query structure"}
 	}
 	if valErrs, _, _ := dsl.Validate(rule, false); hasBlockingErrors(valErrs) {
-		return nil, &invalidAnswerError{errorType: "dsl_validate", detail: "AI returned invalid query", cause: fmt.Errorf("%v", valErrs)}
+		return nil, &invalidAnswerError{errorType: "dsl_validate", detail: "AI returned invalid query"}
 	}
 	compiled, err := dsl.Compile(rule, uuid.Nil, 0, uuid.Nil, nil)
 	if err != nil {
-		return nil, &invalidAnswerError{errorType: "dsl_compile", detail: "AI returned invalid query", cause: err}
+		return nil, &invalidAnswerError{errorType: "dsl_compile", detail: "AI returned invalid query"}
 	}
 	return compiled, nil
 }
@@ -521,14 +521,6 @@ var cveIDPattern = regexp.MustCompile(`^CVE-\d{4}-\d{4,}$`)
 // isValidCVEID checks whether s is a well-formed CVE identifier.
 func isValidCVEID(s string) bool {
 	return cveIDPattern.MatchString(s)
-}
-
-// truncateForLog returns s truncated to maxLen characters for safe logging.
-func truncateForLog(s string, maxLen int) string {
-	if len(s) <= maxLen {
-		return s
-	}
-	return s[:maxLen] + "...(truncated)"
 }
 
 // retryAfterMidnight returns the number of seconds until the next UTC midnight

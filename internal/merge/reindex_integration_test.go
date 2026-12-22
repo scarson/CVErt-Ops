@@ -49,6 +49,16 @@ func ingestForReindex(t *testing.T, s *testutil.TestDB) map[string]string {
 	return want
 }
 
+// rebuildSearchIndex rebuilds the whole index in one slice and returns the number of CVEs
+// rebuilt.
+func rebuildSearchIndex(ctx context.Context, s *testutil.TestDB, batchSize int32) (int, error) {
+	progress, done, err := merge.RebuildSearchIndex(ctx, s.Store, batchSize, merge.RebuildProgress{}, time.Hour)
+	if err == nil && !done {
+		err = errors.New("rebuild stopped before the end of the corpus")
+	}
+	return progress.Rebuilt, err
+}
+
 func readFTSDocument(t *testing.T, s *testutil.TestDB, cveID string) string {
 	t.Helper()
 	var doc string
@@ -79,7 +89,7 @@ func TestRebuildSearchIndex_RestoresMissingAndStaleRows(t *testing.T) {
 	}
 
 	// Batch size 2 forces the three CVEs across a batch boundary.
-	n, err := merge.RebuildSearchIndex(ctx, s.Store, 2)
+	n, err := rebuildSearchIndex(ctx, s, 2)
 	if err != nil {
 		t.Fatalf("RebuildSearchIndex: %v", err)
 	}
@@ -123,7 +133,7 @@ func TestRebuildSearchIndex_PackageOrderIgnoresCollation(t *testing.T) {
 	}
 	want := readFTSDocument(t, s, cveID)
 
-	if _, err := merge.RebuildSearchIndex(ctx, s.Store, 100); err != nil {
+	if _, err := rebuildSearchIndex(ctx, s, 100); err != nil {
 		t.Fatalf("RebuildSearchIndex: %v", err)
 	}
 	if got := readFTSDocument(t, s, cveID); got != want {
@@ -181,7 +191,7 @@ func TestRebuildSearchIndex_RetriesBatchAfterDeadlock(t *testing.T) {
 
 	rebuildErr := make(chan error, 1)
 	go func() {
-		_, err := merge.RebuildSearchIndex(ctx, s.Store, 100)
+		_, err := rebuildSearchIndex(ctx, s, 100)
 		rebuildErr <- err
 	}()
 	waitForAdvisoryWaiters(t, s, merge.CVEAdvisoryKey(lowID), 1)
@@ -261,7 +271,7 @@ func TestRebuildSearchIndex_EmptyCorpus(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 
-	n, err := merge.RebuildSearchIndex(context.Background(), s.Store, 100)
+	n, err := rebuildSearchIndex(context.Background(), s, 100)
 	if err != nil {
 		t.Fatalf("RebuildSearchIndex: %v", err)
 	}
@@ -293,7 +303,7 @@ func TestRebuildSearchIndex_WaitsForMergeLock(t *testing.T) {
 
 	blockedCtx, cancel := context.WithTimeout(ctx, 1*time.Second)
 	defer cancel()
-	if _, err := merge.RebuildSearchIndex(blockedCtx, s.Store, 100); err == nil {
+	if _, err := rebuildSearchIndex(blockedCtx, s, 100); err == nil {
 		t.Fatal("RebuildSearchIndex completed while the merge lock was held; want it to block")
 	} else if !errors.Is(blockedCtx.Err(), context.DeadlineExceeded) {
 		t.Fatalf("RebuildSearchIndex failed before the deadline: %v", err)
@@ -302,7 +312,58 @@ func TestRebuildSearchIndex_WaitsForMergeLock(t *testing.T) {
 	if _, err := conn.ExecContext(ctx, "SELECT pg_advisory_unlock($1)", key); err != nil {
 		t.Fatalf("release advisory lock: %v", err)
 	}
-	if _, err := merge.RebuildSearchIndex(ctx, s.Store, 100); err != nil {
+	if _, err := rebuildSearchIndex(ctx, s, 100); err != nil {
 		t.Fatalf("RebuildSearchIndex after lock release: %v", err)
+	}
+}
+
+// TestRebuildSearchIndex_ResumesFromProgress runs a rebuild with a time slice that ends
+// after each batch, and changes the corpus between the calls on both sides of the point
+// reached: every row must match merge's in the end, and no CVE is visited twice.
+func TestRebuildSearchIndex_ResumesFromProgress(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	want := ingestForReindex(t, s)
+	if _, err := s.DB().ExecContext(ctx, "DELETE FROM cve_search_index"); err != nil {
+		t.Fatalf("clear index: %v", err)
+	}
+
+	progress, done, err := merge.RebuildSearchIndex(ctx, s.Store, 2, merge.RebuildProgress{}, 0)
+	if err != nil || done {
+		t.Fatalf("first slice: done = %v, err = %v; want more to do", done, err)
+	}
+	if want := (merge.RebuildProgress{After: "CVE-2024-99951", Rebuilt: 2}); progress != want {
+		t.Fatalf("progress after the first slice = %+v, want %+v", progress, want)
+	}
+
+	// A CVE before the point reached is added, one before it changes, and one after it
+	// changes.
+	for id, desc := range map[string]string{
+		"CVE-2024-99940": "Added behind the rebuild",
+		"CVE-2024-99950": "Changed behind the rebuild",
+		"CVE-2024-99952": "Changed ahead of the rebuild",
+	} {
+		if err := merge.Ingest(ctx, s.Store, feed.CanonicalPatch{CVEID: id, Status: "published", DescriptionPrimary: &desc}, "nvd"); err != nil {
+			t.Fatalf("Ingest %s: %v", id, err)
+		}
+		want[id] = readFTSDocument(t, s, id)
+	}
+
+	for calls := 0; !done; calls++ {
+		if calls == 5 {
+			t.Fatalf("rebuild not done after %d more calls, progress %+v", calls, progress)
+		}
+		if progress, done, err = merge.RebuildSearchIndex(ctx, s.Store, 2, progress, 0); err != nil {
+			t.Fatalf("RebuildSearchIndex: %v", err)
+		}
+	}
+	if progress.Rebuilt != 3 {
+		t.Errorf("rebuilt %d CVEs, want the 2 of the first slice and the 1 after it", progress.Rebuilt)
+	}
+	for id, doc := range want {
+		if got := readFTSDocument(t, s, id); got != doc {
+			t.Errorf("%s fts_document after rebuild:\n got  %s\n want %s", id, got, doc)
+		}
 	}
 }

@@ -197,7 +197,7 @@ func fromNullRawMessage(nrm pqtype.NullRawMessage) json.RawMessage {
 	return nrm.RawMessage
 }
 
-// PauseFeed marks a feed as paused. No-ops if already paused.
+// PauseFeed marks a feed as paused, whether or not it has run yet. No-ops if already paused.
 func (s *Store) PauseFeed(ctx context.Context, feedName string) error {
 	return s.withBypassTx(ctx, func(q *generated.Queries) error {
 		return q.PauseFeed(ctx, feedName)

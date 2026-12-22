@@ -18,7 +18,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -208,7 +207,6 @@ func (a *Adapter) download(ctx context.Context) error {
 	ar, err := openArchive(tmpFile)
 	if err != nil {
 		_ = tmpFile.Close()
-		_ = os.Remove(tmpFile.Name()) //nolint:gosec // G703: path from os.CreateTemp
 		return fmt.Errorf("mitre: %w", err)
 	}
 	// The ingest handler does not close adapters; the job context ends with the job.

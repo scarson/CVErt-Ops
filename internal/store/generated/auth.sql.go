@@ -124,6 +124,18 @@ func (q *Queries) DeleteExpiredRefreshTokens(ctx context.Context) (int64, error)
 	return result.RowsAffected()
 }
 
+const deleteIdentitiesOfProvider = `-- name: DeleteIdentitiesOfProvider :execrows
+DELETE FROM user_identities WHERE provider = $1
+`
+
+func (q *Queries) DeleteIdentitiesOfProvider(ctx context.Context, provider string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteIdentitiesOfProvider, provider)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const getIdentityByProviderAndUser = `-- name: GetIdentityByProviderAndUser :one
 SELECT id, user_id, provider, provider_user_id, email, created_at FROM user_identities
 WHERE provider = $1 AND user_id = $2
@@ -327,6 +339,35 @@ func (q *Queries) IsUserEnabled(ctx context.Context, id uuid.UUID) (bool, error)
 	var enabled bool
 	err := row.Scan(&enabled)
 	return enabled, err
+}
+
+const linkUserIdentity = `-- name: LinkUserIdentity :execrows
+INSERT INTO user_identities (user_id, provider, provider_user_id, email)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (provider, provider_user_id)
+DO UPDATE SET email = EXCLUDED.email WHERE user_identities.user_id = EXCLUDED.user_id
+`
+
+type LinkUserIdentityParams struct {
+	UserID         uuid.UUID
+	Provider       string
+	ProviderUserID string
+	Email          string
+}
+
+// Links the identity to the user, or updates the email of the link the user has.
+// Returns 0 rows, and changes nothing, if the identity is linked to another user.
+func (q *Queries) LinkUserIdentity(ctx context.Context, arg LinkUserIdentityParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, linkUserIdentity,
+		arg.UserID,
+		arg.Provider,
+		arg.ProviderUserID,
+		arg.Email,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const listIdentitiesByProviderAndUsers = `-- name: ListIdentitiesByProviderAndUsers :many

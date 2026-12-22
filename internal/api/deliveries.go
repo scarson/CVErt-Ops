@@ -6,11 +6,14 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+
+	"github.com/scarson/cvert-ops/internal/audit"
 )
 
 // ── Rate limiter ──────────────────────────────────────────────────────────────
@@ -29,8 +32,9 @@ var replayBuckets sync.Map
 const replayMaxPerHour = 10
 
 // checkReplayLimit returns true if the org is within the rate limit and increments the
-// counter. Returns false (caller should respond 429) if the limit is exceeded.
-func checkReplayLimit(orgID uuid.UUID) bool {
+// counter. If the limit is exceeded it returns false and the time until the window ends,
+// for the caller's 429 and its Retry-After.
+func checkReplayLimit(orgID uuid.UUID) (allowed bool, wait time.Duration) {
 	key := orgID.String()
 	val, _ := replayBuckets.LoadOrStore(key, &replayBucket{})
 	bucket := val.(*replayBucket) //nolint:forcetypeassert // type is always *replayBucket
@@ -45,10 +49,10 @@ func checkReplayLimit(orgID uuid.UUID) bool {
 		bucket.resetAt = now.Add(time.Hour)
 	}
 	if bucket.count >= replayMaxPerHour {
-		return false
+		return false, bucket.resetAt.Sub(now)
 	}
 	bucket.count++
-	return true
+	return true, 0
 }
 
 // ── Response types ────────────────────────────────────────────────────────────
@@ -306,15 +310,27 @@ func (srv *Server) replayDeliveryHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if !checkReplayLimit(orgID) {
+	if allowed, wait := checkReplayLimit(orgID); !allowed {
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds(wait)))
 		writeProblem(w, http.StatusTooManyRequests, "rate limit exceeded: max 10 replays per hour per org")
 		return
 	}
 
-	if err := srv.store.ReplayDelivery(r.Context(), id, orgID); err != nil {
+	replayed, err := srv.store.ReplayDelivery(r.Context(), id, orgID)
+	if err != nil {
 		slog.ErrorContext(r.Context(), "replay delivery", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
+	}
+	if replayed {
+		srv.auditLog(r, audit.Entry{
+			OrgID:      orgID,
+			Action:     "update",
+			EntityType: "delivery",
+			EntityID:   id.String(),
+			Success:    true,
+			NewState:   map[string]any{"replayed": true, "channel_id": delivery.ChannelID.String()},
+		})
 	}
 
 	w.WriteHeader(http.StatusNoContent)

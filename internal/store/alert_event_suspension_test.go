@@ -97,7 +97,7 @@ func TestRecordAlertEvent_SuspendWaitsForRecording(t *testing.T) {
 	recorded, recordDone := startRecordMatch(t, ctx, s, release, org.ID, r.ID, cveID, "h")
 	s.WaitForLockWait(t, ctx, "alert_events", recordDone)
 
-	suspended, suspendDone := startHeldCall(t, ctx, release, func(ctx context.Context) (*store.AdminOrgRow, error) {
+	suspended, suspendDone := startHeldCall(t, ctx, release, func(ctx context.Context) (*store.AdminPatchedOrg, error) {
 		suspend := true
 		return s.AdminPatchOrg(ctx, org.ID, store.AdminPatchOrgParams{Suspend: &suspend})
 	})

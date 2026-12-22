@@ -1822,6 +1822,58 @@ func TestPatchMember_SoleOwnerProtection(t *testing.T) {
 	}
 }
 
+// TestPatchMember_OwnerNeedsOwner requires an owner for every change of an owner's
+// membership: an admin's is refused and changes nothing. The org has two owners, so the
+// protection of the sole owner has no part in it.
+func TestPatchMember_OwnerNeedsOwner(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	s := newTestServer(t, db)
+
+	alice := s.firstUser(t, "alice@example.com")
+	bob := s.user(t, "bob@example.com")
+	carol := s.user(t, "carol@example.com")
+	orgID, bobID := uuid.MustParse(alice.OrgID), uuid.MustParse(bob.UserID)
+	if err := db.CreateOrgMember(ctx, orgID, bobID, "owner"); err != nil {
+		t.Fatalf("add bob: %v", err)
+	}
+	if err := db.CreateOrgMember(ctx, orgID, uuid.MustParse(carol.UserID), "admin"); err != nil {
+		t.Fatalf("add carol: %v", err)
+	}
+	patch := func(token, body string, want int) {
+		t.Helper()
+		resp := doPatchMember(t, ctx, s.ts, token, alice.OrgID, bob.UserID, body)
+		defer resp.Body.Close() //nolint:errcheck,gosec // G104
+		if resp.StatusCode != want {
+			answer, _ := io.ReadAll(resp.Body)
+			t.Errorf("PATCH an owner with %s = %d %s, want %d", body, resp.StatusCode, answer, want)
+		}
+	}
+	requireBob := func(active, scimExempt bool) {
+		t.Helper()
+		member, err := db.GetOrgMemberFull(ctx, orgID, bobID)
+		if err != nil || member == nil {
+			t.Fatalf("get bob = (%v, %v)", member, err)
+		}
+		if member.Role != "owner" || member.DeactivatedAt.Valid == active || member.ScimExempt != scimExempt {
+			t.Errorf("bob = role %s, deactivated %v, scim_exempt %v; want owner, active %v, scim_exempt %v",
+				member.Role, member.DeactivatedAt, member.ScimExempt, active, scimExempt)
+		}
+	}
+
+	for _, body := range []string{`{"active": false}`, `{"scim_exempt": true}`, `{"role": "member"}`, `{"role": "viewer", "active": false}`} {
+		patch(carol.Token, body, http.StatusForbidden)
+		requireBob(true, false)
+	}
+	patch(alice.Token, `{"active": false, "scim_exempt": true}`, http.StatusOK)
+	requireBob(false, true)
+	patch(carol.Token, `{"active": true}`, http.StatusForbidden)
+	requireBob(false, true)
+	patch(alice.Token, `{"active": true}`, http.StatusOK)
+	requireBob(true, true)
+}
+
 // TestPatchMember_SCIMExempt verifies that PATCH {"scim_exempt": true} sets the flag.
 func TestPatchMember_SCIMExempt(t *testing.T) {
 	t.Parallel()

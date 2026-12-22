@@ -500,7 +500,7 @@ describe('SSOSettingsView', () => {
     })
 
     it.each([
-      ['sso-issuer-url', 'https://idp.example.com/tenant', 'have every member who linked their account link it again'],
+      ['sso-issuer-url', 'https://idp.example.com/tenant', 'removes every member\'s link to the identity provider'],
       ['sso-client-id', 'other-client', 'Members may also have to link their account again'],
     ])('says how a changed %s affects the links of members', async (id, value, linking) => {
       await mountWith(makeSSO())
@@ -508,6 +508,17 @@ describe('SSOSettingsView', () => {
       await saveConnection()
 
       expect(bodyText()).toContain(linking)
+    })
+
+    it.each([
+      ['sso-issuer-url', 'https://idp.example.com/tenant', 'is locked out'],
+      ['sso-client-id', 'other-client', 'can be locked out'],
+    ])('says who a changed %s locks out', async (id, value, lockedOut) => {
+      await mountWith(makeSSO())
+      await setInputValue(id, value)
+      await saveConnection()
+
+      expect(bodyText()).toContain(`without another way to sign in, such as a password, ${lockedOut}`)
     })
 
     it.each([
@@ -537,7 +548,7 @@ describe('SSOSettingsView', () => {
       await saveConnection()
 
       expect(mockPATCH).not.toHaveBeenCalled()
-      expect(bodyText()).toContain('have every member who linked their account link it again')
+      expect(bodyText()).toContain('removes every member\'s link to the identity provider')
       expect(bodyText()).not.toContain('If a value is wrong')
     })
 
@@ -549,7 +560,7 @@ describe('SSOSettingsView', () => {
 
       expect(bodyText()).toContain('Disable single sign-on?')
       expect(bodyText()).toContain('while it is disabled')
-      expect(bodyText()).toContain('have every member who linked their account link it again')
+      expect(bodyText()).toContain('removes every member\'s link to the identity provider')
     })
 
     it('does not warn before other changes while the connection is disabled', async () => {

@@ -75,6 +75,7 @@ type Server struct {
 	googleOAuth           *oauth2.Config             // nil when Google OIDC is not configured
 	orgRL                 *orgRateLimiter            // per-org API rate limiter
 	corpusRL              *orgRateLimiter            // rate limiter of the global CVE routes, by org for keys and by user for sessions
+	createOrgRL           *orgRateLimiter            // rate limiter of creating orgs, by user
 	scimRL                *scimRateLimiter           // per-org SCIM rate limiter (separate from API)
 	tierCache             *tierCache                 // short-lived cache for org tier + overrides
 	oidcProviders         oidcProviderCache          // issuer URL → *oidc.Provider; lazy-loaded per SSO connection
@@ -182,6 +183,7 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 		dbscSessionLimiter:    newIPRateLimiter(rate.Every(dbscSessionInterval), dbscSessionBurst, evictTTL),
 		orgRL:                 orgRL,
 		corpusRL:              corpusRL,
+		createOrgRL:           newOrgRateLimiter(orgClock, max(evictTTL, createOrgRefill)),
 		tierCache:             tc,
 		ghAPIBaseURL:          "https://api.github.com",
 		eventWriter:           deps.EventWriter,
@@ -265,6 +267,9 @@ func (srv *Server) Close() {
 	}
 	if srv.corpusRL != nil {
 		srv.corpusRL.Stop()
+	}
+	if srv.createOrgRL != nil {
+		srv.createOrgRL.Stop()
 	}
 	if srv.scimRL != nil {
 		srv.scimRL.Stop()

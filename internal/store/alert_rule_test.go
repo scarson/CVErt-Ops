@@ -99,13 +99,12 @@ func TestUpdateAlertRule(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "AROrg3")
 	r := mustCreateAlertRule(t, s, ctx, org.ID, "Original")
 
-	updated, err := s.UpdateAlertRule(ctx, org.ID, r.ID, store.UpdateAlertRuleParams{
-		Name:             "Updated",
-		Logic:            "or",
-		Conditions:       json.RawMessage(`[{"field":"in_cisa_kev","operator":"eq","value":true}]`),
-		HasEpssCondition: false,
-		IsEpssOnly:       false,
-		Status:           "activating",
+	_, updated, err := s.UpdateAlertRule(ctx, org.ID, r.ID, func(rule *store.AlertRuleRow) error {
+		rule.Name = "Updated"
+		rule.Logic = "or"
+		rule.Conditions = json.RawMessage(`[{"field":"in_cisa_kev","operator":"eq","value":true}]`)
+		rule.Status = "activating"
+		return nil
 	})
 	if err != nil {
 		t.Fatalf("UpdateAlertRule: %v", err)
@@ -1119,11 +1118,9 @@ func TestUpdateAlertRule_NotFound(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "AROrg13")
 
-	updated, err := s.UpdateAlertRule(ctx, org.ID, uuid.New(), store.UpdateAlertRuleParams{
-		Name:       "Ghost",
-		Logic:      "and",
-		Conditions: json.RawMessage(`[]`),
-		Status:     "draft",
+	_, updated, err := s.UpdateAlertRule(ctx, org.ID, uuid.New(), func(*store.AlertRuleRow) error {
+		t.Error("edit was called for a rule that does not exist")
+		return nil
 	})
 	if err != nil {
 		t.Fatalf("UpdateAlertRule(not found): %v", err)

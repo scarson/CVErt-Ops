@@ -22,12 +22,12 @@ func TestBindChannelToRule_Idempotent(t *testing.T) {
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "BindChan")
 
 	// First bind.
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule (first): %v", err)
 	}
 
 	// Second bind must not error (ON CONFLICT DO NOTHING).
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule (second, idempotent): %v", err)
 	}
 
@@ -50,7 +50,7 @@ func TestUnbindChannelFromRule(t *testing.T) {
 	rule := s.MustCreateAlertRule(t, ctx, org.ID, "UnbindRule")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "UnbindChan")
 
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 
@@ -63,7 +63,7 @@ func TestUnbindChannelFromRule(t *testing.T) {
 		t.Fatalf("expected 1 channel before unbind, got %d", len(channels))
 	}
 
-	if err := s.UnbindChannelFromRule(ctx, rule.ID, chanID, org.ID); err != nil {
+	if _, err := s.UnbindChannelFromRule(ctx, rule.ID, chanID, org.ID); err != nil {
 		t.Fatalf("UnbindChannelFromRule: %v", err)
 	}
 
@@ -86,7 +86,7 @@ func TestListChannelsForRule_ExcludesSoftDeletedChannels(t *testing.T) {
 	rule := s.MustCreateAlertRule(t, ctx, org.ID, "SoftDeleteRule")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "SoftDeleteChan")
 
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 
@@ -118,7 +118,7 @@ func TestListActiveChannelsForFanout_ReturnsChannel(t *testing.T) {
 	rule := s.MustCreateAlertRule(t, ctx, org.ID, "FanoutRule")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "FanoutChan")
 
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 
@@ -169,7 +169,7 @@ func TestListChannelsForRule_LeavesOutOtherOrgChannel(t *testing.T) {
 	rule := s.MustCreateAlertRule(t, ctx, org.ID, "OtherOrgChanRule")
 	own, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "OtherOrgChanOwn")
 	foreign, _ := mustCreateNotificationChannel(t, s, ctx, other.ID, "OtherOrgChanForeign")
-	if err := s.BindChannelToRule(ctx, rule.ID, own, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, own, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 	mustBindOtherOrgChannel(t, ctx, s, org.ID, rule.ID, foreign)
@@ -197,7 +197,7 @@ func TestListChannelsForRule_CrossOrgIsolation(t *testing.T) {
 	rule := s.MustCreateAlertRule(t, ctx, org1.ID, "CrossOrgRule")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org1.ID, "CrossOrgChan")
 
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org1.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org1.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 
@@ -220,7 +220,7 @@ func TestListActiveChannelsForFanout_ExcludesSoftDeletedChannels(t *testing.T) {
 	rule := s.MustCreateAlertRule(t, ctx, org.ID, "FanoutSoftDeleteRule")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "FanoutSoftDeleteChan")
 
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 
@@ -257,7 +257,7 @@ func TestChannelRuleBindingExists(t *testing.T) {
 		t.Error("expected false before binding")
 	}
 
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 
@@ -282,7 +282,7 @@ func TestBindChannelToRule_CrossOrgIsolation(t *testing.T) {
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org1.ID, "IsoBindChan")
 
 	// org2 must not be able to bind org1's channel to org1's rule.
-	err := s.BindChannelToRule(ctx, rule.ID, chanID, org2.ID)
+	_, err := s.BindChannelToRule(ctx, rule.ID, chanID, org2.ID)
 	// RLS should cause a FK violation or silently fail. Either an error or no binding is acceptable.
 	if err == nil {
 		// If no error, the binding must not exist in org1.
@@ -306,12 +306,12 @@ func TestUnbindChannelFromRule_CrossOrgIsolation(t *testing.T) {
 	rule := s.MustCreateAlertRule(t, ctx, org1.ID, "IsoUnbindRule")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org1.ID, "IsoUnbindChan")
 
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org1.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org1.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 
 	// org2 must not be able to unbind org1's binding (silent no-op).
-	if err := s.UnbindChannelFromRule(ctx, rule.ID, chanID, org2.ID); err != nil {
+	if _, err := s.UnbindChannelFromRule(ctx, rule.ID, chanID, org2.ID); err != nil {
 		t.Fatalf("UnbindChannelFromRule(wrong org): %v", err)
 	}
 
@@ -335,7 +335,7 @@ func TestListActiveChannelsForFanout_CrossOrgIsolation(t *testing.T) {
 	rule := s.MustCreateAlertRule(t, ctx, org1.ID, "IsoFanoutRule")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org1.ID, "IsoFanoutChan")
 
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org1.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org1.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 
@@ -368,7 +368,7 @@ func TestChannelRuleBindingExists_CrossOrgIsolation(t *testing.T) {
 	rule := s.MustCreateAlertRule(t, ctx, org1.ID, "IsoExistsRule")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org1.ID, "IsoExistsChan")
 
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org1.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org1.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 
@@ -392,7 +392,7 @@ func TestUnbindChannelFromRule_NoOp(t *testing.T) {
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "UnbindNoOpChan")
 
 	// Unbinding something that was never bound should not error.
-	if err := s.UnbindChannelFromRule(ctx, rule.ID, chanID, org.ID); err != nil {
+	if _, err := s.UnbindChannelFromRule(ctx, rule.ID, chanID, org.ID); err != nil {
 		t.Fatalf("UnbindChannelFromRule(never bound): %v", err)
 	}
 }

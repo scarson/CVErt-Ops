@@ -1131,7 +1131,7 @@ func TestValidateRememberDeviceToken_AppliesOrgPolicyAtUse(t *testing.T) {
 					t.Fatalf("CreateOrg: %v", err)
 				}
 				s.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
-				if _, err := s.UpdateOrgMFASettings(ctx, org.ID, false, policy.allowed, policy.days); err != nil {
+				if _, _, err := s.UpdateOrgMFASettings(ctx, org.ID, testutil.SetMFASettings(false, policy.allowed, policy.days)); err != nil {
 					t.Fatalf("UpdateOrgMFASettings: %v", err)
 				}
 			}
@@ -2025,7 +2025,7 @@ func TestUpdateOrgMFASettings(t *testing.T) {
 	}
 
 	t.Run("update all settings", func(t *testing.T) {
-		updated, err := s.UpdateOrgMFASettings(ctx, org.ID, true, true, 14)
+		_, updated, err := s.UpdateOrgMFASettings(ctx, org.ID, testutil.SetMFASettings(true, true, 14))
 		if err != nil {
 			t.Fatalf("UpdateOrgMFASettings: %v", err)
 		}
@@ -2044,7 +2044,7 @@ func TestUpdateOrgMFASettings(t *testing.T) {
 	})
 
 	t.Run("non-existent org returns nil", func(t *testing.T) {
-		result, err := s.UpdateOrgMFASettings(ctx, uuid.New(), true, true, 7)
+		_, result, err := s.UpdateOrgMFASettings(ctx, uuid.New(), testutil.SetMFASettings(true, true, 7))
 		if err != nil {
 			t.Fatalf("UpdateOrgMFASettings(not found): %v", err)
 		}
@@ -2286,7 +2286,7 @@ func TestStore_UserMFARequiredOrgNames_Direct(t *testing.T) {
 	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 
 	// Set mfa_required_all=true via UpdateOrgMFASettings.
-	_, err = tdb.UpdateOrgMFASettings(ctx, org.ID, true, true, 30)
+	_, _, err = tdb.UpdateOrgMFASettings(ctx, org.ID, testutil.SetMFASettings(true, true, 30))
 	if err != nil {
 		t.Fatalf("UpdateOrgMFASettings: %v", err)
 	}
@@ -2394,7 +2394,7 @@ func TestStore_AllUserOrgsAllowRememberDevice_Direct(t *testing.T) {
 		t.Fatalf("CreateOrg B: %v", err)
 	}
 	tdb.MustCreateOrgMember(t, ctx, orgB.ID, user.ID, "member")
-	_, err = tdb.UpdateOrgMFASettings(ctx, orgB.ID, false, false, 30)
+	_, _, err = tdb.UpdateOrgMFASettings(ctx, orgB.ID, testutil.SetMFASettings(false, false, 30))
 	if err != nil {
 		t.Fatalf("UpdateOrgMFASettings B: %v", err)
 	}
@@ -2424,7 +2424,7 @@ func TestStore_MinRememberDeviceDays_Direct(t *testing.T) {
 	}
 	tdb.MustCreateOrgMember(t, ctx, orgA.ID, user.ID, "member")
 	// Set orgA to 30 days.
-	_, err = tdb.UpdateOrgMFASettings(ctx, orgA.ID, false, true, 30)
+	_, _, err = tdb.UpdateOrgMFASettings(ctx, orgA.ID, testutil.SetMFASettings(false, true, 30))
 	if err != nil {
 		t.Fatalf("UpdateOrgMFASettings A: %v", err)
 	}
@@ -2443,7 +2443,7 @@ func TestStore_MinRememberDeviceDays_Direct(t *testing.T) {
 		t.Fatalf("CreateOrg B: %v", err)
 	}
 	tdb.MustCreateOrgMember(t, ctx, orgB.ID, user.ID, "member")
-	_, err = tdb.UpdateOrgMFASettings(ctx, orgB.ID, false, true, 14)
+	_, _, err = tdb.UpdateOrgMFASettings(ctx, orgB.ID, testutil.SetMFASettings(false, true, 14))
 	if err != nil {
 		t.Fatalf("UpdateOrgMFASettings B: %v", err)
 	}
@@ -2478,11 +2478,11 @@ func TestStore_RememberDevice_MultiOrg_MostRestrictive(t *testing.T) {
 	tdb.MustCreateOrgMember(t, ctx, orgB.ID, user.ID, "member")
 
 	// Org A: allowed=true, days=30. Org B: allowed=true, days=14.
-	_, err = tdb.UpdateOrgMFASettings(ctx, orgA.ID, false, true, 30)
+	_, _, err = tdb.UpdateOrgMFASettings(ctx, orgA.ID, testutil.SetMFASettings(false, true, 30))
 	if err != nil {
 		t.Fatalf("UpdateOrgMFASettings A: %v", err)
 	}
-	_, err = tdb.UpdateOrgMFASettings(ctx, orgB.ID, false, true, 14)
+	_, _, err = tdb.UpdateOrgMFASettings(ctx, orgB.ID, testutil.SetMFASettings(false, true, 14))
 	if err != nil {
 		t.Fatalf("UpdateOrgMFASettings B: %v", err)
 	}
@@ -2503,7 +2503,7 @@ func TestStore_RememberDevice_MultiOrg_MostRestrictive(t *testing.T) {
 	}
 
 	// Update Org B to disallow remember device.
-	_, err = tdb.UpdateOrgMFASettings(ctx, orgB.ID, false, false, 14)
+	_, _, err = tdb.UpdateOrgMFASettings(ctx, orgB.ID, testutil.SetMFASettings(false, false, 14))
 	if err != nil {
 		t.Fatalf("UpdateOrgMFASettings B (disable): %v", err)
 	}
@@ -2612,7 +2612,7 @@ func TestStore_UpdateOrgMFASettings_OrgNotFound(t *testing.T) {
 	ctx := context.Background()
 
 	// Non-existent org — should return (nil, nil).
-	result, err := tdb.UpdateOrgMFASettings(ctx, uuid.New(), true, true, 30)
+	_, result, err := tdb.UpdateOrgMFASettings(ctx, uuid.New(), testutil.SetMFASettings(true, true, 30))
 	if err != nil {
 		t.Fatalf("UpdateOrgMFASettings: unexpected error %v", err)
 	}

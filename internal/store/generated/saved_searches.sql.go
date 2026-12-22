@@ -95,6 +95,36 @@ func (q *Queries) GetSavedSearch(ctx context.Context, arg GetSavedSearchParams) 
 	return i, err
 }
 
+const getSavedSearchForUpdate = `-- name: GetSavedSearchForUpdate :one
+SELECT id, org_id, user_id, name, query_json, nl_query, is_shared, created_at, updated_at, deleted_at FROM saved_searches
+WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+FOR NO KEY UPDATE
+`
+
+type GetSavedSearchForUpdateParams struct {
+	ID    uuid.UUID
+	OrgID uuid.UUID
+}
+
+// Locks the search for an edit computed from the values read.
+func (q *Queries) GetSavedSearchForUpdate(ctx context.Context, arg GetSavedSearchForUpdateParams) (SavedSearch, error) {
+	row := q.db.QueryRowContext(ctx, getSavedSearchForUpdate, arg.ID, arg.OrgID)
+	var i SavedSearch
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.UserID,
+		&i.Name,
+		&i.QueryJson,
+		&i.NlQuery,
+		&i.IsShared,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+	)
+	return i, err
+}
+
 const listSavedSearches = `-- name: ListSavedSearches :many
 SELECT id, org_id, user_id, name, query_json, nl_query, is_shared, created_at, updated_at, deleted_at FROM saved_searches
 WHERE org_id = $1 AND deleted_at IS NULL

@@ -452,19 +452,22 @@ func (s *Store) GetDelivery(ctx context.Context, id, orgID uuid.UUID) (*generate
 }
 
 // ReplayDelivery resets a failed or cancelled delivery back to pending with attempt_count=0
-// and no chunk progress, so every chunk is sent again.
-// No-ops silently if the delivery is not in a replayable state.
-func (s *Store) ReplayDelivery(ctx context.Context, id, orgID uuid.UUID) error {
+// and no chunk progress, so every chunk is sent again. It reports false, and changes
+// nothing, if the delivery is not in a replayable state.
+func (s *Store) ReplayDelivery(ctx context.Context, id, orgID uuid.UUID) (bool, error) {
+	var changed int64
 	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		return q.ReplayDelivery(ctx, generated.ReplayDeliveryParams{
+		var err error
+		changed, err = q.ReplayDelivery(ctx, generated.ReplayDeliveryParams{
 			ID:    id,
 			OrgID: orgID,
 		})
+		return err
 	})
 	if err != nil {
-		return fmt.Errorf("replay delivery: %w", err)
+		return false, fmt.Errorf("replay delivery: %w", err)
 	}
-	return nil
+	return changed > 0, nil
 }
 
 // InsertDigestDelivery inserts a digest delivery for a report+channel.

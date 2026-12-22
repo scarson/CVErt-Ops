@@ -130,10 +130,9 @@ func TestSavedSearch_Update(t *testing.T) {
 		t.Fatalf("CreateSavedSearch: %v", err)
 	}
 
-	updated, err := s.UpdateSavedSearch(ctx, org.ID, created.ID, store.UpdateSavedSearchParams{
-		Name:      "Renamed",
-		QueryJSON: json.RawMessage(`{"q":"new"}`),
-		IsShared:  true,
+	_, updated, err := s.UpdateSavedSearch(ctx, org.ID, created.ID, func(search *store.SavedSearchRow) error {
+		search.Name, search.QueryJSON, search.IsShared = "Renamed", json.RawMessage(`{"q":"new"}`), true
+		return nil
 	})
 	if err != nil {
 		t.Fatalf("UpdateSavedSearch: %v", err)
@@ -554,10 +553,9 @@ func TestUpdateSavedSearch_AppStoreRLS(t *testing.T) {
 	}
 
 	// Update via AppStore with correct org — should succeed.
-	updated, err := s.AppStore.UpdateSavedSearch(ctx, org1.ID, created.ID, store.UpdateSavedSearchParams{
-		Name:      "After Update",
-		QueryJSON: json.RawMessage(`{}`),
-		IsShared:  true,
+	_, updated, err := s.AppStore.UpdateSavedSearch(ctx, org1.ID, created.ID, func(search *store.SavedSearchRow) error {
+		search.Name, search.QueryJSON, search.IsShared = "After Update", json.RawMessage(`{}`), true
+		return nil
 	})
 	if err != nil {
 		t.Fatalf("AppStore.UpdateSavedSearch org1: %v", err)
@@ -570,10 +568,9 @@ func TestUpdateSavedSearch_AppStoreRLS(t *testing.T) {
 	}
 
 	// Update via AppStore with wrong org — should return nil (RLS hides the row).
-	updated2, err := s.AppStore.UpdateSavedSearch(ctx, org2.ID, created.ID, store.UpdateSavedSearchParams{
-		Name:      "Cross-Org Attack",
-		QueryJSON: json.RawMessage(`{}`),
-		IsShared:  false,
+	_, updated2, err := s.AppStore.UpdateSavedSearch(ctx, org2.ID, created.ID, func(search *store.SavedSearchRow) error {
+		search.Name, search.QueryJSON, search.IsShared = "Cross-Org Attack", json.RawMessage(`{}`), false
+		return nil
 	})
 	if err != nil {
 		t.Fatalf("AppStore.UpdateSavedSearch org2: %v", err)

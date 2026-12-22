@@ -70,14 +70,23 @@ UPDATE notification_channels
 SET signing_secret_secondary_enc = NULL, updated_at = now()
 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL;
 
--- name: ChannelHasActiveBoundRules :one
--- Pre-flight check before soft-delete. Active = not draft/disabled/deleted.
-SELECT EXISTS(
-    SELECT 1
-    FROM alert_rule_channels arc
-    JOIN alert_rules ar ON ar.id = arc.rule_id
-    WHERE arc.channel_id = $1
-      AND ar.org_id = $2
-      AND ar.status NOT IN ('draft', 'disabled', 'deleted')
-      AND ar.deleted_at IS NULL
-) AS has_active_rules;
+-- name: ListActiveChannelBindings :many
+-- The names of what keeps a channel from being deleted: the active alert rules (not
+-- draft, disabled or deleted) and active reports of the org bound to it. Rules come
+-- before reports, each in name order.
+SELECT 'rule'::text AS kind, ar.name, ar.id
+FROM alert_rule_channels arc
+JOIN alert_rules ar ON ar.id = arc.rule_id
+WHERE arc.channel_id = sqlc.arg(channel_id)
+  AND ar.org_id = sqlc.arg(org_id)
+  AND ar.status NOT IN ('draft', 'disabled', 'deleted')
+  AND ar.deleted_at IS NULL
+UNION ALL
+SELECT 'report'::text AS kind, sr.name, sr.id
+FROM report_channels rc
+JOIN scheduled_reports sr ON sr.id = rc.report_id
+WHERE rc.channel_id = sqlc.arg(channel_id)
+  AND sr.org_id = sqlc.arg(org_id)
+  AND sr.status = 'active'
+  AND sr.deleted_at IS NULL
+ORDER BY kind DESC, name, id;

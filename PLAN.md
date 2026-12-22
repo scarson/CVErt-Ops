@@ -491,7 +491,7 @@ Define precedence **per field**, not globally. The orders are in `internal/merge
 - For list-like fields (CWEs, references, affected products): **union + normalize + dedupe**.
 - A source can hold several rows for one CVE, one per advisory. They are collapsed in `source_id` order before per-field precedence applies.
 - Affected package ranges union on the whole range: ecosystem, folded package name, `introduced`, `fixed`, `last_affected` and range class. Source precedence (§5.1) chooses only which duplicate's `range_type` and `events` are stored. The stored name stays as the kept row spelled it.
-- A withdrawn advisory contributes nothing. A CVE is tombstoned only when the highest-precedence status source says so or every source row is withdrawn.
+- A withdrawn advisory contributes nothing. A CVE is tombstoned only when its resolved status is rejected or withdrawn; when every source row is withdrawn, the resolved status says so.
 - Ecosystem names are OSV's (`internal/ecosystem`); GHSA's spellings are mapped at parse time.
 - Preserve all per-source normalized documents in `cve_sources`.
 - On each adapter write, the merge function re-reads all `cve_sources` rows for the given `cve_id` and recomputes the canonical record from scratch. This ensures consistency regardless of ingestion order and makes the merge purely a function of current source state. The write amplification (~5 source rows read per CVE upsert) is acceptable at MVP scale; an incremental merge approach would be more complex and prone to drift.
@@ -499,7 +499,7 @@ Define precedence **per field**, not globally. The orders are in `internal/merge
 
 ### 5.3 Material Change Definition (for Alert Dedup)
 A "material change" is any change to one of these, after normalization:
-- `severity`
+- `severity`, without its letter case
 - `cvss_v3_score`, `cvss_v3_vector`
 - `cvss_v4_score`, `cvss_v4_vector`
 - `exploit_available`
@@ -507,13 +507,16 @@ A "material change" is any change to one of these, after normalization:
 - `kev_ransomware_use` (left out of the hash input when false, so it changes only the hashes of CVEs with known ransomware use)
 - affected packages (ecosystem/package/version range set, including `last_affected` and whether a range is a commit-hash or SemVer range)
 - affected CPE set
-- `status` transition to `rejected` or from `rejected` to active
+- `cwe_ids`
+- `status` transition to `rejected` or `withdrawn`, or from either back to active
 - description changes are **non-material by default** (stored but do not re-fire alerts); the description and `date_published` are match inputs (below)
 - `kev_date_added` and `kev_due_date` are non-material; they are match inputs (below)
 
 **`epss_score` is NOT in `material_hash`** (see below).
 
 Implementation: `material_hash = sha256(json_canonical(material_fields))`. If hash changes, alerts may re-fire depending on rule settings. JSON canonicalization uses deterministic key ordering and encoding (RFC 8785, via the standard library's `jsontext.Value.Canonicalize`).
+
+**Status and severity normalization (required before hashing):** `status` enters the hash as one of two values: `retracted` when it is `rejected` or `withdrawn` in any letter case (`check.IsRetracted`), and `active` for every other status, including none. A CVE normally passes through NVD's `Received`, `Awaiting Analysis`, `Undergoing Analysis`, `Analyzed` and `Modified` and MITRE's `PUBLISHED` with nothing about the vulnerability changing, and hashing the word itself would fire every matching rule at each step. `severity` enters the hash in lower case, because feeds send mixed case and every reader compares it without case. Both are hash input only: `cves.status` and `cves.severity` keep the source's text. The merge's tombstone reads the same rule from the resolved status.
 
 **CVSS vector normalization (required before hashing):** Different sources may represent the same CVSS vector with components in different order (e.g., `AV:N/AC:L` vs `AC:L/AV:N`) or with minor formatting differences. Including a raw CVSS vector string in `material_hash` would cause cosmetic source differences to trigger false material changes and spurious alerts. Before computing `material_hash`, CVSS vector strings must be normalized: split the vector into its metric components after the version prefix (`CVSS:3.1`) and sort them lexicographically. This ensures the hash is stable regardless of which source provided the vector or in which order it listed the metrics. Any fixed order would do; the sort is not the spec's metric order, and changing the order would change every stored `material_hash` once. The normalized form is hash input only: the stored vector keeps the source's order.
 

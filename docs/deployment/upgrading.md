@@ -54,6 +54,8 @@ docker compose exec app /cvert-ops doctor
 
 All doctor checks should return `pass`.
 
+Some releases change how a CVE's material hash is computed; the release notes say which. Stored CVEs then get a new hash when a feed next updates them, and an alert rule that already fired for such a CVE can fire for it once more.
+
 ## Rollback Procedure
 
 If the upgrade fails:

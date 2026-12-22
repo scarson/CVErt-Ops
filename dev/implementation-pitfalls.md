@@ -29,7 +29,7 @@ This document serves three audiences. Start here, then go directly to the sectio
 | 3 | [Authentication & Security](#3-authentication--security) | Auth, OAuth, JWT, API keys, MFA, lockout, secrets, DBSC | AUTH-1 – AUTH-38 | §3.C |
 | 4 | [API Design & HTTP](#4-api-design--http) | HTTP handlers, middleware, pagination, validation | API-1 – API-17 | §4.C |
 | 5 | [Notification & Alert Evaluation](#5-notification--alert-evaluation) | Alerts, delivery, webhooks, fan-out, debounce | NOTIFY-1 – NOTIFY-26 | §5.C |
-| 6 | [Architecture & Operations](#6-architecture--operations) | Startup, config, deployment, scheduling, cross-cutting | ARCH-1 – ARCH-48 | §6.C |
+| 6 | [Architecture & Operations](#6-architecture--operations) | Startup, config, deployment, scheduling, cross-cutting | ARCH-1 – ARCH-49 | §6.C |
 | A | [Historical Changelog](#appendix-a-historical-changelog) | Provenance, validation dates, review process meta-observations | — | — |
 | B | [Unified Summary Table](#appendix-b-unified-summary-table) | All pitfalls at a glance, with severity and status | — | — |
 | C | [Document Maintenance Guide](#appendix-c-document-maintenance-guide) | How to update this document correctly | — | — |
@@ -3158,7 +3158,7 @@ Every consumer hit is a call site that needs updating. Infrastructure without co
 
 **Why Tests Missed It:** Store tests seeded lowercase values and API tests seeded and queried uppercase ones, so each side agreed with itself.
 
-**The Fix:** Compare with `lower(cves.severity)` and lowercase input. Do not normalize the stored value without a plan for `material_hash`, which includes severity: a changed hash fires alerts for every matching rule.
+**The Fix:** Compare with `lower(cves.severity)` and lowercase input. `material_hash` lower-cases severity in its input (ARCH-49), so the case a feed sends does not move it.
 
 **The Lesson:** When values cross a boundary between components, test with what the real source sends. Seeding the value a query expects proves only that the query matches itself.
 
@@ -3182,6 +3182,20 @@ Every consumer hit is a call site that needs updating. Infrastructure without co
 **The Fix:** Hash and dedupe inputs MUST stay on v1 `json.Marshal` (`internal/merge/hash.go`, `match_inputs.go`, `resolve.go`, `internal/check/names.go`), and hashed bytes are canonicalized to RFC 8785 by `canonicalJSON` (`internal/merge/canonical.go`, `jsontext.Value.Canonicalize`). Wherever `jsonv2.Marshal` output is compared or reused as a key, pass `jsonv2.Deterministic(true)`; the API's `responseJSONOptions` include it. `Deterministic(true)` is not enough for a value that is stored and compared later: Go documents its output as stable across instances of one binary, not across builds (source, toolchain version, GOOS/GOARCH, build flags), so a stored hash still needs RFC 8785 canonicalization. Tests that compare JSON bytes use v1 or `Deterministic(true)`.
 
 **The Lesson:** Moving a call site to a new encoder changes every property its callers relied on, including ones nobody wrote down, such as key order. Before moving a marshal call, find what consumes the bytes; if anything hashes, stores or compares them, keep the bytes stable and prove it with a pinned test (`internal/merge/testdata/golden_material_hashes.json`).
+
+---
+
+### ARCH-49: A Hash Input Must Drop Differences That Carry No Change
+
+**The Flaw:** `material_hash` took `cves.status` and `cves.severity` as the sources spell them. NVD's analysis states and MITRE's `PUBLISHED` each gave the CVE a new hash, as did one source's `high` against another's `HIGH`.
+
+**Why It Matters:** `alert_events` is unique per material hash, so a rule that matched the CVE fired again at each step: seven events for one unchanged vulnerability on its normal way from first advisory to analysis.
+
+**Why Tests Missed It:** Hash tests compared single fields, and evaluator tests merged one source once. None took one CVE through the sequence of updates its sources really send.
+
+**The Fix:** Reduce each hash input to what is material about it (`ComputeMaterialHash`): status to retracted or active through `check.IsRetracted`, severity to lower case. Keep the source's text in the column. A field that a rule can read but that is not material belongs in `match_inputs_hash`, or a rule that starts to match is not evaluated.
+
+**The Lesson:** For every hash input, ask which of its values mean the same thing, and test the whole life of a record in several arrival orders.
 
 ---
 
@@ -3255,6 +3269,7 @@ These findings were predictive. Many proved accurate when implementation began; 
 | 2026-12-14 | Last review round of pull request 507 (the MCP write tools brief); fixed under `docs/handoffs/2026-12-14-agent-access/request-id-credential-brief.md` | Auth (AUTH-38) | Empirical — chi adopted a caller's `X-Request-Id` as given, so a credential pasted there reached the response header, the contextual logs, the MCP access log and the MCP inner requests |
 | 2026-12-22 | Feed completeness review | Feeds (FEED-28) | Empirical — against servers whose lists change, the NVD and MSRC adapters missed records and reported success; a GHSA or NVD body cut between two records moved the cursor past the missing ones |
 | 2026-12-22 | Red Hat change discovery | Feeds (FEED-29) | Empirical — Red Hat's `after` filter compares the publication date, so the adapter never saw a change to an older CVE |
+| 2026-12-22 | Material change review | Architecture (ARCH-46 updated, ARCH-49) | Empirical — one unchanged CVE on its way from an advisory through NVD's analysis states to MITRE's publication gave a matching rule seven alert events |
 
 ## A.3 Meta-Observations on the Review Process
 
@@ -3299,7 +3314,7 @@ All pitfalls by domain, with entry count and key themes. For detailed status per
 | §3 Auth & Security | AUTH-1 – AUTH-38 | JWT WithValidMethods, argon2 semaphore (non-blocking), refresh JTI + theft detection, OAuth state/nonce, API keys (opaque + sha256), webhook HMAC + redirect SSRF, identity by provider_user_id, atomic token consumption, security code dedup, enumeration-safe error paths, in-memory state eviction/normalization, DBSC status codes and single-use challenges, registration bound by challenge and refresh cookie, no session end from unauthenticated refusals, 503 for server faults, earlier session ended on hand-over to another identity, org-configured identity provider URLs fetched only through the SSRF-safe client, credential-bearing request IDs replaced before adoption |
 | §4 API & HTTP | API-1 – API-17 | WithoutCancel for background goroutines, PATCH pointer types, RequestSize + Slowloris timeouts, keyset pagination composite cursor, pgx SimpleProtocol, unique constraint → 409, PATCH/POST validation parity, API contract consistency, admin dynamic resource discovery, commit-order polling cursor, fresh context for in-process dispatch, one decoder for a value validated and used in different places, validator and decoder agreeing on member names (security: API-15), `UnmarshalJSONFrom` for v2 strictness, `omitzero` + `nullable:"false"` |
 | §5 Notification & Alert | NOTIFY-1 – NOTIFY-26 | Activation scan (silent + async + paginated + zombie sweep), EPSS separate evaluator, dry-run isolation, rejected CVE filter, webhook delivery (3-phase + timeout + MaxConnsPerHost + body drain), fan-out (WaitGroup + per-channel continue), debounce, soft-delete channels, retry jitter, evaluator cursor re-scan window, digest re-scan window with sent-version list, digest total count beyond the row limit, digest claim held for the whole run, alert debounce index over open batches only, per-event state read in the writing transaction |
-| §6 Architecture & Ops | ARCH-1 – ARCH-48 | RLS deployment config, timezone/automemlimit/SimpleProtocol imports, migration locks, DST-safe scheduling, connection pool sizing, statement timeout, rate limiter eviction, feature flag enforcement points, infrastructure-consumer connection, silent error suppression, config constant invariants, goroutine lifecycle (WithoutCancel + join + semaphore + timeout), stable bytes for hash inputs (v1 marshal, RFC 8785, v2 map order) |
+| §6 Architecture & Ops | ARCH-1 – ARCH-49 | RLS deployment config, timezone/automemlimit/SimpleProtocol imports, migration locks, DST-safe scheduling, connection pool sizing, statement timeout, rate limiter eviction, feature flag enforcement points, infrastructure-consumer connection, silent error suppression, config constant invariants, goroutine lifecycle (WithoutCancel + join + semaphore + timeout), stable bytes for hash inputs (v1 marshal, RFC 8785, v2 map order), hash inputs reduced to what is material |
 
 **Total: 184 pitfall IDs across 6 domains (FEED 27, DB 28, AUTH 38, API 17, NOTIFY 26, ARCH 48); DB-23 and ARCH-27 point to other entries.**
 

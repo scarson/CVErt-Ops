@@ -1,5 +1,5 @@
 // ABOUTME: Computes the material_hash for a canonical CVE row via sha256(jcs(fields)).
-// ABOUTME: Excludes EPSS score, normalizes CVSS vectors, and sorts all slices for determinism.
+// ABOUTME: Excludes EPSS score, normalizes status, severity and CVSS vectors, and sorts all slices for determinism.
 package merge
 
 import (
@@ -11,6 +11,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/scarson/cvert-ops/internal/check"
 )
 
 // MaterialFields contains all fields that contribute to material_hash. Any
@@ -20,6 +22,9 @@ import (
 // epss_score is explicitly excluded per PLAN.md §5.3 — EPSS changes do not
 // represent a material change to the CVE record itself. The KEV date added
 // and due date are not material either; they are match_inputs_hash inputs.
+//
+// Status takes part as "active" or "retracted" only (materialStatus), and
+// Severity without its letter case.
 //
 // KEVRansomwareUse is omitted when false, so it adds nothing to the hash of a
 // CVE without known ransomware use.
@@ -53,11 +58,17 @@ type affectedPkgKey struct {
 
 // ComputeMaterialHash returns the hex-encoded SHA-256 of the JCS (RFC 8785)
 // serialization of f. Before hashing:
+//   - Status becomes "active" or "retracted", so moving between two statuses that
+//     both leave the CVE in force does not move the hash
+//   - Severity is lower-cased, as every reader of cves.severity compares it
 //   - CVSS vector metrics are sorted, so metric order does not move the hash
 //   - All string slice fields are sorted lexicographically
 //   - affectedPkgs is sorted by every field, so ranges that tie on some fields
 //     still have one order
 func ComputeMaterialHash(f MaterialFields) string {
+	f.Status = materialStatus(f.Status)
+	f.Severity = lowerASCII(f.Severity)
+
 	// Sort CVSS vector metrics so metric order does not move the hash.
 	f.CVSSv3Vector = normalizeCVSSVector(f.CVSSv3Vector)
 	f.CVSSv4Vector = normalizeCVSSVector(f.CVSSv4Vector)
@@ -101,6 +112,16 @@ func ComputeMaterialHash(f MaterialFields) string {
 
 	sum := sha256.Sum256(jcs)
 	return hex.EncodeToString(sum[:])
+}
+
+// materialStatus returns the part of a CVE's status that is material: whether the
+// CVE is retracted (PLAN.md section 5.3). Sources use many words for a CVE in
+// force, such as NVD's "Awaiting Analysis" and "Analyzed" and MITRE's "PUBLISHED".
+func materialStatus(status string) string {
+	if check.IsRetracted(status) {
+		return "retracted"
+	}
+	return "active"
 }
 
 // normalizeCVSSVector sorts CVSS vector metrics lexicographically after the

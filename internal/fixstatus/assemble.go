@@ -246,7 +246,7 @@ func Assemble(in Input, now time.Time) Response {
 		SourcesUnavailable: []string{},
 		UnparsedSourceIDs:  []string{},
 	}
-	if in.CVEStatus != nil && isRetired(*in.CVEStatus) {
+	if in.CVEStatus != nil && check.IsRetracted(*in.CVEStatus) {
 		return resp
 	}
 
@@ -301,13 +301,6 @@ func Assemble(in Input, now time.Time) Response {
 		)
 	})
 	return resp
-}
-
-// isRetired reports whether a cves.status value is rejected or withdrawn. Feeds
-// send mixed case, so the comparison ignores case.
-func isRetired(status string) bool {
-	s := strings.ToLower(status)
-	return s == "rejected" || s == "withdrawn"
 }
 
 // addOSV adds the distribution ranges of the live OSV rows. It returns the

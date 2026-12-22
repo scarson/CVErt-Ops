@@ -51,8 +51,8 @@ func TestComputeMaterialHashKEVRansomwareUse(t *testing.T) {
 	// A CVE in KEV without known ransomware use keeps this hash: false adds
 	// nothing to the hash input. Pinned from the hash input
 	// {"affected_cpes":[],"affected_packages":[],"cvss_v3_vector":"","cvss_v4_vector":"",
-	// "cwe_ids":[],"exploit_available":false,"in_cisa_kev":true,"severity":"","status":"published"}.
-	const noRansomware = "863db25c37a34a08b9e0633eba0796c165a96497860006d40fbcd450d4e3526c"
+	// "cwe_ids":[],"exploit_available":false,"in_cisa_kev":true,"severity":"","status":"active"}.
+	const noRansomware = "2f940bfef96b7d882c8b8c0a53409399a454013524eb4cb5c86448ef93e025ac"
 	f := MaterialFields{Status: "published", InCISAKEV: true}
 	if got := ComputeMaterialHash(f); got != noRansomware {
 		t.Errorf("hash without ransomware use = %s, want %s", got, noRansomware)
@@ -326,5 +326,35 @@ func TestComputeMaterialHash_RangeClassIsAnInput(t *testing.T) {
 	if ComputeMaterialHash(MaterialFields{AffectedPkgs: []affectedPkgKey{git}}) ==
 		ComputeMaterialHash(MaterialFields{AffectedPkgs: []affectedPkgKey{plain}}) {
 		t.Error("a range class change did not change the hash")
+	}
+}
+
+// TestComputeMaterialHashStatusIsActiveOrRetracted: only whether the CVE is in force
+// is material, in any letter case; a CVE with no status is in force.
+func TestComputeMaterialHashStatusIsActiveOrRetracted(t *testing.T) {
+	t.Parallel()
+	hash := func(status string) string {
+		return ComputeMaterialHash(MaterialFields{Status: status, Severity: "HIGH"})
+	}
+	active, retracted := hash(""), hash("rejected")
+	if active == retracted {
+		t.Fatal("a rejected CVE has the hash of one in force")
+	}
+	for _, status := range []string{"PUBLISHED", "Received", "Awaiting Analysis", "Undergoing Analysis", "Analyzed", "Modified", "Deferred"} {
+		if hash(status) != active {
+			t.Errorf("status %q moved the hash of a CVE in force", status)
+		}
+	}
+	for _, status := range []string{"Rejected", "REJECTED", "withdrawn", "Withdrawn"} {
+		if hash(status) != retracted {
+			t.Errorf("status %q does not hash as retracted", status)
+		}
+	}
+}
+
+func TestComputeMaterialHashSeverityLetterCase(t *testing.T) {
+	t.Parallel()
+	if ComputeMaterialHash(MaterialFields{Severity: "high"}) != ComputeMaterialHash(MaterialFields{Severity: "HIGH"}) {
+		t.Error("the letter case of a severity moved the hash")
 	}
 }

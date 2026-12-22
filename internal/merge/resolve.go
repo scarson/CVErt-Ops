@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/scarson/cvert-ops/internal/check"
 	"github.com/scarson/cvert-ops/internal/feed"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
@@ -118,18 +119,14 @@ func resolve(sources []generated.CveSource) (ResolvedCVE, error) {
 	// --- Status (MITRE > NVD > OSV > GHSA, then unknown sources) ---
 	r.Status = firstStr(patches, func(p feed.CanonicalPatch) string { return p.Status }, statusPriority)
 
-	// --- IsWithdrawn: the CVE is withdrawn when every row is, or when the
-	//     highest-precedence source with a status says so. A withdrawn advisory
-	//     is absent from patches, so it cannot reach this check. ---
-	r.IsWithdrawn = allWithdrawn
-	if !r.IsWithdrawn {
-		for _, src := range statusPriority {
-			if p, ok := patches[src]; ok && p.Status != "" {
-				r.IsWithdrawn = p.IsWithdrawn
-				break
-			}
-		}
+	// --- IsWithdrawn: read from the status, so that the tombstone, the hash and
+	//     every reader of cves.status agree. A CVE whose rows are all withdrawn
+	//     has a status that says so. A withdrawn advisory beside a live row is
+	//     absent from patches, so its status cannot reach this check. ---
+	if allWithdrawn && !check.IsRetracted(r.Status) {
+		r.Status = "withdrawn"
 	}
+	r.IsWithdrawn = check.IsRetracted(r.Status)
 
 	// --- Description (MITRE > NVD > OSV > GHSA, then unknown sources) ---
 	r.DescriptionPrimary = firstStrPtr(patches, func(p feed.CanonicalPatch) *string { return p.DescriptionPrimary }, statusPriority)

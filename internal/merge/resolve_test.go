@@ -203,6 +203,23 @@ func TestResolveEveryRowWithdrawnTombstones(t *testing.T) {
 	}
 }
 
+// A CVE whose rows are all withdrawn says so in its status, which is what the readers
+// of cves.status go by.
+func TestResolveEveryRowWithdrawnSetsStatus(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"", "published"} {
+		r, err := resolve([]generated.CveSource{
+			makeSource(SourceRedHat, feed.CanonicalPatch{CVEID: "CVE-1", IsWithdrawn: true, Status: status}),
+		})
+		if err != nil {
+			t.Fatalf("resolve: %v", err)
+		}
+		if !r.IsWithdrawn || r.Status != "withdrawn" {
+			t.Errorf("row status %q: IsWithdrawn = %v, Status = %q, want true and withdrawn", status, r.IsWithdrawn, r.Status)
+		}
+	}
+}
+
 func TestResolveWithdrawnGHSADoesNotTombstoneLiveOSV(t *testing.T) {
 	t.Parallel()
 	r, err := resolve([]generated.CveSource{

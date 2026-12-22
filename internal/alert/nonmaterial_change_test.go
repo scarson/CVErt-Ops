@@ -55,3 +55,40 @@ func TestNonMaterialChange_DescriptionAndPublishedDateReachRules(t *testing.T) {
 		}
 	}
 }
+
+// TestNonMaterialChange_StatusWordsFireOnce takes a matching CVE through NVD's analysis
+// states and MITRE's publication, evaluating on the realtime and batch paths after each
+// merge as production does. The rule has exactly one event and one notification.
+func TestNonMaterialChange_StatusWordsFireOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newRecheckFixture(t)
+	const cveID = "CVE-2026-33002"
+	rule := f.activeRule(t, ctx, highSeverityCond)
+
+	upper, lower, score := "HIGH", "high", 8.1
+	deliveries := []struct {
+		source, status string
+		severity       *string
+	}{
+		{"acme-feed", "", &lower},
+		{"ghsa", "", &upper},
+		{"nvd", "Received", &upper},
+		{"nvd", "Awaiting Analysis", &upper},
+		{"nvd", "Undergoing Analysis", &upper},
+		{"nvd", "Analyzed", &upper},
+		{"mitre", "PUBLISHED", &upper},
+		{"nvd", "Modified", &upper},
+	}
+	for _, d := range deliveries {
+		f.mergeAndEvaluate(t, ctx, f.tdb.Store, feed.CanonicalPatch{
+			CVEID: cveID, Status: d.status, Severity: d.severity, CVSSv3Score: &score,
+		}, d.source)
+		if err := f.evaluator.EvaluateBatch(ctx); err != nil {
+			t.Fatalf("EvaluateBatch after %s %q: %v", d.source, d.status, err)
+		}
+		if n, sent := countAlertEvents(t, f.db, rule.ID, cveID), f.fanouts(rule.ID, cveID); n != 1 || sent != 1 {
+			t.Errorf("after %s %q: %d events, %d notifications, want 1 and 1", d.source, d.status, n, sent)
+		}
+	}
+}

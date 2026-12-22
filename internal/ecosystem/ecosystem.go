@@ -137,8 +137,15 @@ func FoldPackageName(ecosystem, name string) string {
 // name column, for queries that compare package names in the database. Indexes are
 // built on its exact text.
 func FoldedNameSQL(ecosystemColumn, nameColumn string) string {
-	return fmt.Sprintf(`CASE WHEN %s = 'PyPI' THEN %s ELSE %s END`,
-		ecosystemColumn, FoldedValueSQL("PyPI", nameColumn), FoldedValueSQL("", nameColumn))
+	return fmt.Sprintf(`CASE WHEN %s THEN %s ELSE %s END`,
+		CollapsesSeparatorsSQL(ecosystemColumn), FoldedValueSQL("PyPI", nameColumn), FoldedValueSQL("", nameColumn))
+}
+
+// CollapsesSeparatorsSQL returns the SQL condition under which FoldedNameSQL folds a name
+// as FoldedValueSQL folds one of PyPI. Otherwise it folds the name as FoldedValueSQL folds
+// one of any other ecosystem.
+func CollapsesSeparatorsSQL(ecosystemColumn string) string {
+	return ecosystemColumn + ` = 'PyPI'`
 }
 
 // FoldedValueSQL returns a SQL expression that folds expr as FoldedNameSQL folds a

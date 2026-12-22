@@ -313,17 +313,8 @@ func (srv *Server) createAlertRuleHandler(w http.ResponseWriter, r *http.Request
 	}
 	_ = rule // rule fields already captured via parseDSL; meta used below
 
-	if len(wlUUIDs) > 0 {
-		owned, err := srv.store.ValidateWatchlistsOwnership(r.Context(), orgID, wlUUIDs)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "validate watchlists ownership", "error", err)
-			writeProblem(w, http.StatusInternalServerError, "internal error")
-			return
-		}
-		if !owned {
-			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: "one or more watchlist_ids not found in this org", Location: "body.watchlist_ids"})
-			return
-		}
+	if !srv.requireOwnedWatchlists(w, r, orgID, wlUUIDs) {
+		return
 	}
 
 	status := "activating"
@@ -580,17 +571,8 @@ func (srv *Server) updateAlertRuleHandler(w http.ResponseWriter, r *http.Request
 	}
 
 	// Validate watchlist ownership if watchlist IDs changed.
-	if req.WatchlistIDs != nil && len(wlIDs) > 0 {
-		owned, err := srv.store.ValidateWatchlistsOwnership(r.Context(), orgID, wlIDs)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "validate watchlists ownership", "error", err)
-			writeProblem(w, http.StatusInternalServerError, "internal error")
-			return
-		}
-		if !owned {
-			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: "one or more watchlist_ids not found in this org", Location: "body.watchlist_ids"})
-			return
-		}
+	if req.WatchlistIDs != nil && !srv.requireOwnedWatchlists(w, r, orgID, wlIDs) {
+		return
 	}
 
 	// Determine new status via state machine.
@@ -1063,9 +1045,24 @@ func (srv *Server) dryRunUnsavedRuleHandler(w http.ResponseWriter, r *http.Reque
 	}
 }
 
-// errWatchlistsNotOwned reports that an unsaved dry-run named a watchlist its org does
-// not own.
+// errWatchlistsNotOwned reports that a request named a watchlist its org does not own.
 var errWatchlistsNotOwned = errors.New("one or more watchlist_ids not found in this org")
+
+// requireOwnedWatchlists reports whether every one of ids is a live watchlist of the org,
+// each named once. If not, it has written the response.
+func (srv *Server) requireOwnedWatchlists(w http.ResponseWriter, r *http.Request, orgID uuid.UUID, ids []uuid.UUID) bool {
+	owned, err := srv.store.ValidateWatchlistsOwnership(r.Context(), orgID, ids)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "validate watchlists ownership", "error", err)
+		writeProblem(w, http.StatusInternalServerError, "internal error")
+		return false
+	}
+	if !owned {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: errWatchlistsNotOwned.Error(), Location: "body.watchlist_ids"})
+		return false
+	}
+	return true
+}
 
 // acquireDryRun takes a dry-run slot without waiting, and reports whether one was free.
 func (srv *Server) acquireDryRun() bool {

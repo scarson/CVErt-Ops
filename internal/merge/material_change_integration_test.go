@@ -12,6 +12,7 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/check"
 	"github.com/scarson/cvert-ops/internal/feed"
+	"github.com/scarson/cvert-ops/internal/store"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -183,11 +184,11 @@ func TestIngest_RetractedStatusHasOneMeaning(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetCVE(%s): %v", cveID, err)
 		}
-		digest, err := q.DigestCVEs(ctx, generated.DigestCVEsParams{DateModifiedCanonical: time.Now().Add(-time.Hour), Column3: []byte("[]")})
+		digest, err := s.DigestCVEs(ctx, store.DigestQuery{Since: time.Now().Add(-time.Hour)})
 		if err != nil {
 			t.Fatalf("DigestCVEs: %v", err)
 		}
-		inDigest := slices.ContainsFunc(digest, func(r generated.DigestCVEsRow) bool { return r.CveID == cveID })
+		inDigest := slices.ContainsFunc(digest, func(r store.DigestCVEsRow) bool { return r.CveID == cveID })
 
 		want := check.IsRetracted(status)
 		for reader, got := range map[string]bool{

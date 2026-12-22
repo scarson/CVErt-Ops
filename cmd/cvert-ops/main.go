@@ -236,6 +236,8 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		BackoffBaseSeconds:  cfg.NotifyBackoffBaseSeconds,
 		MaxConcurrentPerOrg: cfg.NotifyMaxConcurrentPerOrg,
 		RetentionEnabled:    cfg.RetentionCleanupEnabled,
+
+		DigestStatementTimeoutMS: cfg.DBLongStatementTimeoutMS,
 	}, reloadableSMTP(configHolder), cfg.ExternalURL, reloadableSigningKeys(configHolder))
 	deliveryWorker.SetDispatcher(dispatcher)
 	apiSrv.AddHealthCheck(deliveryWorker.Healthy)
@@ -434,6 +436,8 @@ func runWorker(cmd *cobra.Command, _ []string) error {
 		BackoffBaseSeconds:  cfg.NotifyBackoffBaseSeconds,
 		MaxConcurrentPerOrg: cfg.NotifyMaxConcurrentPerOrg,
 		RetentionEnabled:    cfg.RetentionCleanupEnabled,
+
+		DigestStatementTimeoutMS: cfg.DBLongStatementTimeoutMS,
 	}, notify.FixedSMTP(notify.SmtpConfig(cfg.SMTP())), cfg.ExternalURL, signingKeys)
 	alertEval.SetDispatcher(dispatcher)
 	deliveryWorker.SetDispatcher(dispatcher)

@@ -178,6 +178,9 @@ func TestTeamsMessages_WeeklyDigest(t *testing.T) {
 		{"empty", `{"frequency":"weekly","total_count":0,"cves":[]}`, `
 			{"type":"RichTextBlock","inlines":[{"type":"TextRun","text":"Exposure: 0 CVE(s)","weight":"Bolder","size":"Large"}]},
 			{"type":"RichTextBlock","inlines":[{"type":"TextRun","text":"No new or changed CVEs matched this report since its last run."}]}`},
+		{"watchlists without items", `{"frequency":"weekly","scope":"watchlists_empty","total_count":0,"cves":[]}`, `
+			{"type":"RichTextBlock","inlines":[{"type":"TextRun","text":"Exposure: 0 CVE(s)","weight":"Bolder","size":"Large"}]},
+			{"type":"RichTextBlock","inlines":[{"type":"TextRun","text":"This report's watchlists have no items, so no CVE can match."}]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bodies, err := teamsMessages("digest", []byte(tc.payload), "Exposure", "")

@@ -95,9 +95,12 @@ func TestCvesSearchSendsFiltersAndPrintsTheEnvelope(t *testing.T) {
 func TestCvesSearchUsageErrorsSendNothing(t *testing.T) {
 	srv := unusedServer(t)
 	for name, args := range map[string][]string{
-		"--package without --ecosystem": {"--package", "left-pad"},
-		"--limit with --all":            {"--limit", "5", "--all"},
-		"an argument":                   {"log4j"},
+		"--package without --ecosystem":       {"--package", "left-pad"},
+		"--limit with --all":                  {"--limit", "5", "--all"},
+		"an argument":                         {"log4j"},
+		"one empty severity of several":       {"--severity", "high", "--severity="},
+		"an empty severity in a list":         {"--severity", "high,"},
+		"--package with an empty --ecosystem": {"--package", "left-pad", "--ecosystem="},
 	} {
 		t.Run(name, func(t *testing.T) {
 			res := runCLI(t, srv.URL, "", append([]string{"cves", "search"}, args...)...)
@@ -105,6 +108,30 @@ func TestCvesSearchUsageErrorsSendNothing(t *testing.T) {
 				t.Errorf("exit %d, stdout %q, stderr %q; want 2 and a cvert: line", res.code, res.stdout, res.stderr)
 			}
 		})
+	}
+}
+
+// An empty value, as an unset shell variable expands, would otherwise drop the
+// filter and search every CVE.
+func TestCvesSearchRefusesEmptyFilters(t *testing.T) {
+	srv := unusedServer(t)
+	for _, flag := range []string{"--q", "--severity", "--date-from", "--date-to", "--cwe", "--ecosystem", "--package",
+		"--kev-added-since", "--cvss-min", "--cvss-max", "--epss-min", "--epss-max"} {
+		t.Run(flag, func(t *testing.T) {
+			res := runCLI(t, srv.URL, "", "cves", "search", flag+"=")
+			want := "cvert: " + flag + " is empty: give a value, or leave the flag out\n"
+			if res.code != exitUsage || res.stdout != "" || res.stderr != want {
+				t.Errorf("exit %d, stdout %q, stderr %q; want 2 and %q", res.code, res.stdout, res.stderr, want)
+			}
+		})
+	}
+}
+
+func TestCvesSearchEmptyCursorStartsFromTheFirstPage(t *testing.T) {
+	srv := newAPIServer(t, func(w http.ResponseWriter, _ *http.Request, _ string) { writeJSON(w, 200, `{"items":[]}`) })
+	res := runCLI(t, srv.URL, "", "cves", "search", "--kev", "--cursor=")
+	if reqs := srv.recorded(); res.code != exitOK || len(reqs) != 1 || reqs[0].query != "in_cisa_kev=true" {
+		t.Errorf("exit %d, stderr %q, requests %+v; want 0 and one request without a cursor", res.code, res.stderr, reqs)
 	}
 }
 
@@ -304,8 +331,8 @@ func TestCvesGetTableSeparatesTheLastAffectedVersion(t *testing.T) {
 		t.Fatalf("exit %d, stdout:\n%s", res.code, res.stdout)
 	}
 	for first, want := range map[string][]string{
-		"npm":  {"npm", "through", "1.0", "-", "2.4"},
-		"PyPI": {"PyPI", "fixed", "0", "3.0", "-"},
+		"npm":                                   {"npm", "through", "1.0", "-", "2.4"},
+		"PyPI":                                  {"PyPI", "fixed", "0", "3.0", "-"},
 		"cpe:2.3:a:acme:widget:*:*:*:*:*:*:*:*": {"cpe:2.3:a:acme:widget:*:*:*:*:*:*:*:*", "acme:widget", ">1.0", "-", "3.1"},
 	} {
 		if got := tableRow(t, res.stdout, first); strings.Join(got, " ") != strings.Join(want, " ") {

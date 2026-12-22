@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -45,7 +46,7 @@ func (inv *invocation) cvesSearchCommand() *cobra.Command {
 	}
 	fl := cmd.Flags()
 	fl.StringVar(&f.q, "q", "", "full-text query; quoted phrases and negation are supported")
-	fl.StringSliceVar(&f.severity, "severity", nil, "severity to match; repeat the flag or separate values with commas")
+	fl.StringArrayVar(&f.severity, "severity", nil, "severity to match; repeat the flag or separate values with commas")
 	fl.StringVar(&f.dateFrom, "date-from", "", "modified at or after this date (YYYY-MM-DD) or RFC 3339 time")
 	fl.StringVar(&f.dateTo, "date-to", "", "modified at or before this date (the whole day) or RFC 3339 time")
 	fl.StringVar(&f.cwe, "cwe", "", "CWE ID, such as CWE-79")
@@ -92,8 +93,41 @@ func (inv *invocation) cvesSearchCommand() *cobra.Command {
 	return cmd
 }
 
-// params builds the query of GET /cves from the flags that were given.
+// severities splits each --severity value at its commas.
+func (f *searchFlags) severities() []string {
+	var out []string
+	for _, v := range f.severity {
+		out = append(out, strings.Split(v, ",")...)
+	}
+	return out
+}
+
+// refuseEmptyFilters refuses a filter flag given with an empty value, as an
+// unset shell variable expands: without the filter the search would match more
+// CVEs than asked for.
+func (f *searchFlags) refuseEmptyFilters(cmd *cobra.Command) error {
+	for _, filter := range []struct {
+		flag   string
+		values []string
+	}{
+		{"q", []string{f.q}}, {"severity", f.severities()}, {"date-from", []string{f.dateFrom}}, {"date-to", []string{f.dateTo}},
+		{"cwe", []string{f.cwe}}, {"ecosystem", []string{f.ecosystem}}, {"package", []string{f.pkg}},
+		{"kev-added-since", []string{f.kevAddedSince}}, {"cvss-min", []string{f.cvssMin}}, {"cvss-max", []string{f.cvssMax}},
+		{"epss-min", []string{f.epssMin}}, {"epss-max", []string{f.epssMax}},
+	} {
+		if cmd.Flags().Changed(filter.flag) && slices.Contains(filter.values, "") {
+			return &usageError{msg: "--" + filter.flag + " is empty: give a value, or leave the flag out"}
+		}
+	}
+	return nil
+}
+
+// params checks the flags and builds the query of GET /cves from those that
+// were given. Every error is a *usageError: nothing has been sent.
 func (f *searchFlags) params(cmd *cobra.Command) (gen.ListCvesParams, error) {
+	if err := f.refuseEmptyFilters(cmd); err != nil {
+		return gen.ListCvesParams{}, err
+	}
 	if f.pkg != "" && f.ecosystem == "" {
 		return gen.ListCvesParams{}, &usageError{msg: "--package needs --ecosystem: the server matches a package name only within an ecosystem"}
 	}
@@ -118,8 +152,7 @@ func (f *searchFlags) params(cmd *cobra.Command) (gen.ListCvesParams, error) {
 	p.Ecosystem, p.PackageName, p.KevAddedSince = str(f.ecosystem), str(f.pkg), str(f.kevAddedSince)
 	p.CvssMin, p.CvssMax, p.EpssMin, p.EpssMax, p.Cursor = str(f.cvssMin), str(f.cvssMax), str(f.epssMin), str(f.epssMax), str(f.cursor)
 	p.InCisaKev, p.KevRansomwareUse, p.ExploitAvailable = boolFlag("kev", f.kev), boolFlag("kev-ransomware", f.kevRansomware), boolFlag("exploit", f.exploit)
-	if len(f.severity) > 0 {
-		sev := f.severity
+	if sev := f.severities(); len(sev) > 0 {
 		p.Severity = &sev
 	}
 	if cmd.Flags().Changed("limit") {

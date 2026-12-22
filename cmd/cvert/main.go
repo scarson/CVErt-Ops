@@ -9,8 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -27,6 +30,9 @@ const defaultMaxWait = 2 * time.Minute
 const withheldMessage = "cvert: output withheld: it contained the configured API key or a key setting's value"
 
 func main() {
+	// cvert writes nothing to the standard logger. Go's HTTP transport does: its records can quote bytes a
+	// server sent, the key included, and would reach stderr past the check for the key.
+	log.SetOutput(io.Discard)
 	os.Exit(run(os.Args[1:], os.Environ(), os.Stdin, os.Stdout, os.Stderr))
 }
 
@@ -34,9 +40,18 @@ func main() {
 // after the program name, env holds NAME=value entries. Nothing is written to
 // stdout or stderr until the command has finished, and text that holds the
 // configured key is not written at all.
+//
+// cvert mcp is the exception once its configuration is accepted: it serves its
+// session on the real streams, which keep their own checks for the key, until
+// the input ends or an interrupt or termination signal arrives.
 func run(args, env []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	inv := newInvocation(env, stdin)
 	code := inv.execute(args)
+	if inv.session != nil {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return inv.session.serve(ctx, stdin, stdout, stderr)
+	}
 	return inv.flush(stdout, stderr, code)
 }
 
@@ -69,6 +84,10 @@ type invocation struct {
 	clock apiclient.Clock
 	// walkMaxBytes overrides the byte bound of an --all walk when positive.
 	walkMaxBytes int
+
+	// session is the MCP session to serve once the command tree has run, set
+	// by cvert mcp when its configuration is accepted.
+	session *mcpSession
 
 	// stdoutWithheld is set when a table cell held a supplied secret before it
 	// was cut, so the final check would not see the whole value.
@@ -223,7 +242,8 @@ func (inv *invocation) rootCommand() *cobra.Command {
 			"Configuration:\n" +
 			"  CVERT_URL           server base URL, such as https://cvert.example.internal (or --url)\n" +
 			"  CVERT_API_KEY       the API key; or CVERT_API_KEY_FILE, naming a file that holds it (exactly one)\n" +
-			"  CVERT_CA_FILE       optional PEM file of extra trusted CA certificates\n\n" +
+			"  CVERT_CA_FILE       optional PEM file of extra trusted CA certificates\n" +
+			"  CVERT_WEB_URL       optional web UI base URL for the links in cvert mcp's results (default: the server URL)\n\n" +
 			"Exit codes:\n" + exitCodeHelp(),
 		Version:           buildVersion(),
 		SilenceErrors:     true,
@@ -238,7 +258,7 @@ func (inv *invocation) rootCommand() *cobra.Command {
 	pf.StringVarP(&inv.output, "output", "o", outputJSON, "output format: json or table")
 	pf.DurationVar(&inv.maxWait, "max-wait", defaultMaxWait, "longest total wait on refusals (rate limits, busy checks, busy dry-runs); 0 allows only zero-second waits; pacing waits are separate")
 	root.AddCommand(inv.whoamiCommand(), inv.cvesCommand(), inv.checkCommand(), inv.eventsCommand(), inv.watchlistsCommand(),
-		inv.rulesCommand())
+		inv.rulesCommand(), inv.mcpCommand())
 	return root
 }
 

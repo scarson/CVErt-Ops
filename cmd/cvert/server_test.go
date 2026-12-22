@@ -20,11 +20,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/scarson/cvert-ops/internal/alert"
 	"github.com/scarson/cvert-ops/internal/api"
 	"github.com/scarson/cvert-ops/internal/auth"
 	"github.com/scarson/cvert-ops/internal/config"
+	"github.com/scarson/cvert-ops/internal/mcpserver"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -470,6 +472,62 @@ func TestCommandsAgainstARealServer(t *testing.T) {
 		if after, _ := stored(t); !maps.Equal(after, before) {
 			t.Errorf("after the viewer's refused add, stored items %v, want them unchanged: %v", after, before)
 		}
+	})
+
+	// One cvert mcp session: whoami at startup and five org-scoped tool calls, so six of the
+	// free tier's burst of 10 under the held limiter clock. The tool list, a tool that is not
+	// offered and an advisory spend none.
+	t.Run("stdio", func(t *testing.T) {
+		ctx := context.Background()
+		key := f.newKey(t)
+		wl, err := f.db.CreateWatchlist(ctx, key.orgID, uuid.NullUUID{}, "agent", sql.NullString{})
+		if err != nil {
+			t.Fatalf("create watchlist: %v", err)
+		}
+		r := startMCP(t, f.ts.URL, mcpOptions{key: key.raw, args: []string{"--enable-write-tool", mcpserver.ToolAddWatchlistItem}})
+		session := r.client(t)
+
+		offered := slices.Sorted(slices.Values(append([]string{mcpserver.ToolAddWatchlistItem}, memberReadTools...)))
+		if names := toolNames(t, session); !slices.Equal(names, offered) {
+			t.Errorf("tools %q, want %q", names, offered)
+		}
+		if res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: mcpserver.ToolRemoveWatchlistItem,
+			Arguments: map[string]any{"watchlist_id": wl.ID.String(), "item_id": uuid.NewString()}}); err == nil {
+			t.Errorf("remove_watchlist_item, not enabled: %+v, want an unknown tool", res)
+		}
+		succeed := func(name string, args map[string]any) map[string]any {
+			t.Helper()
+			res, got := toolCall(t, session, name, args)
+			if res.IsError {
+				t.Fatalf("%s: %v", name, got)
+			}
+			return got
+		}
+		if got := fmt.Sprint(succeed(mcpserver.ToolWhoami, nil)); !strings.Contains(got, key.orgID.String()) {
+			t.Errorf("whoami %s, want org %s", got, key.orgID)
+		}
+		if got := succeed(mcpserver.ToolGetAdvisory, map[string]any{"id": drupalCVE}); got["id"] != drupalCVE || got["url"] != f.ts.URL+"/cves/"+drupalCVE {
+			t.Errorf("get_advisory %v, want %s with a link to the server", got, drupalCVE)
+		}
+		if got := fmt.Sprint(succeed(mcpserver.ToolListWatchlists, nil)); !strings.Contains(got, wl.ID.String()) {
+			t.Errorf("list_watchlists %s, want watchlist %s", got, wl.ID)
+		}
+		add := map[string]any{"watchlist_id": wl.ID.String(), "cve_id": drupalCVE}
+		for _, already := range []bool{false, true} {
+			if got := succeed(mcpserver.ToolAddWatchlistItem, add); got["already_present"] != already {
+				t.Errorf("add_watchlist_item %v, want already_present %v", got, already)
+			}
+		}
+		if items, ok := succeed(mcpserver.ToolListWatchlistItems, map[string]any{"watchlist_id": wl.ID.String()})["items"].([]any); !ok || len(items) != 1 {
+			t.Errorf("list_watchlist_items %v, want the one item", items)
+		}
+		_ = r.stdin.Close()
+		r.ended(t, exitOK, "")
+
+		for range 4 {
+			f.direct(t, key, http.MethodGet, "/api/v1/whoami", "")
+		}
+		wantExit(t, f.cli(t, key, "", "--max-wait", "0", "whoami"), exitRateLimited)
 	})
 
 	// Five rule commands through the CLI, each with its whoami: the free

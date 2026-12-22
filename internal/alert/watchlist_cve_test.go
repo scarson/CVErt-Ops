@@ -381,6 +381,10 @@ func TestWatchlistCVE_DeletedListSendsResolution(t *testing.T) {
 	ageCorpus(t, ctx, f.tdb.DB())
 	f.runBatch(t, ctx)
 	f.assertOneResolution(t, ctx, rule.ID, listed, noMatchReason)
+
+	// The deleted item is still inside the next run's change window.
+	f.runBatch(t, ctx)
+	f.assertOneResolution(t, ctx, rule.ID, listed, noMatchReason)
 }
 
 func TestWatchlistCVE_ListedBeforeFeedDeliversIt(t *testing.T) {

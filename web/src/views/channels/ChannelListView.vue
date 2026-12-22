@@ -34,7 +34,7 @@ const createOpen = ref(false)
 // The channel just created, while its signing secret is on screen.
 const created = ref<{ id: string; secret: string } | null>(null)
 
-const { data, status, message, reload } = useOrgResource(
+const { data, status, message, stale, reload, refresh } = useOrgResource(
   (orgId, signal) =>
     client.GET('/orgs/{org_id}/channels', { params: { path: { org_id: orgId } }, signal }),
   {
@@ -89,6 +89,7 @@ function onSecretSaved() {
     <PageState
       :status="status"
       :message="message"
+      :stale="stale"
       loading-text="Loading channels..."
       :empty="channels.length === 0"
       @retry="reload"
@@ -137,6 +138,7 @@ function onSecretSaved() {
       v-model:open="createOpen"
       :org-id="auth.activeOrgId"
       @created="onCreated"
+      @unconfirmed="refresh"
     />
 
     <OneTimeSecretDialog

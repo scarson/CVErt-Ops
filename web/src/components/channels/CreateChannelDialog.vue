@@ -18,6 +18,8 @@ defineProps<{ open: boolean; orgId: string }>()
 const emit = defineEmits<{
   'update:open': [open: boolean]
   created: [channel: components['schemas']['ChannelCreateEntry']]
+  /** No answer came back, so the channel may be there. */
+  unconfirmed: []
 }>()
 
 const saving = ref(false)
@@ -37,6 +39,7 @@ const saving = ref(false)
         :org-id="orgId"
         @saved="emit('created', $event)"
         @cancel="emit('update:open', false)"
+        @unconfirmed="emit('unconfirmed')"
       />
     </DialogContent>
   </Dialog>

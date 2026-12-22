@@ -2,11 +2,11 @@
 <!-- ABOUTME: Admins can rotate the signing secret, and clear the previous one once receivers have changed. -->
 
 <script setup lang="ts">
-import { computed, ref, useId, watch } from 'vue'
+import { computed, nextTick, ref, useId, watch } from 'vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import { Button } from '@/components/ui/button'
 import client from '@/lib/api/client'
-import { problemMessage } from '@/lib/api/problems'
+import { isUnconfirmed, problemMessage } from '@/lib/api/problems'
 import type { components } from '@/lib/api/schema'
 import { unsignedReceiver } from '@/lib/channels'
 
@@ -40,27 +40,47 @@ const rotateText = computed(() => {
     : consequence
 })
 
+const UNCONFIRMED_ROTATION =
+  'No answer came back. The secret may have been rotated all the same, and the one it was replaced with cannot be shown any more. In that case another rotation shows you a secret, but stops the one your receivers have.'
+
+// Both load the channel again after a failure too, because the answer can be lost once the server
+// has done its work. The rotation dialog then warns that another rotation stops the secret
+// receivers have, and the dialog for clearing closes if there is nothing left to clear.
 async function rotate(): Promise<string | null> {
-  const { data, error } = await client.POST('/orgs/{org_id}/channels/{id}/rotate-secret', request.value)
-  if (data) emit('rotated', data.signing_secret)
-  // Also after a failure: the answer can be lost once the secret is rotated, and the dialog
-  // then warns that another rotation stops the secret receivers have.
-  emit('changed')
-  return data ? null : problemMessage(error, 'Could not rotate the secret. Please try again.')
+  try {
+    const { data, error, response } = await client.POST('/orgs/{org_id}/channels/{id}/rotate-secret', request.value)
+    if (data) {
+      emit('rotated', data.signing_secret)
+      return null
+    }
+    if (isUnconfirmed(response)) return UNCONFIRMED_ROTATION
+    return problemMessage(error, 'Could not rotate the secret. Please try again.')
+  } catch {
+    return UNCONFIRMED_ROTATION
+  } finally {
+    emit('changed')
+  }
 }
 
 async function clearPrevious(): Promise<string | null> {
-  const { error, response } = await client.POST('/orgs/{org_id}/channels/{id}/clear-secondary', request.value)
-  return response.ok ? null : problemMessage(error, 'Could not clear the previous secret. Please try again.')
+  try {
+    const { error, response } = await client.POST('/orgs/{org_id}/channels/{id}/clear-secondary', request.value)
+    return response.ok ? null : problemMessage(error, 'Could not clear the previous secret. Please try again.')
+  } finally {
+    emit('changed')
+  }
 }
 
 // The button that cleared the secret goes away with it. Focus is then on nothing, or still in
 // the dialog while that fades out.
 watch(
   () => props.channel.has_secondary_secret,
-  (inUse) => {
+  async (inUse) => {
+    if (inUse) return
+    clearOpen.value = false
+    await nextTick()
     const focused = document.activeElement
-    if (!inUse && (focused === document.body || focused?.closest('[role="alertdialog"]'))) {
+    if (focused === document.body || focused?.closest('[role="alertdialog"]')) {
       document.getElementById(rotateId)?.focus()
     }
   },
@@ -147,7 +167,6 @@ watch(
         confirm-label="Clear previous secret"
         pending-label="Clearing..."
         :action="clearPrevious"
-        @done="emit('changed')"
       />
     </template>
   </section>

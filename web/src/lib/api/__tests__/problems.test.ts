@@ -3,7 +3,7 @@
 // @vitest-environment node
 
 import { describe, it, expect } from 'vitest'
-import { errorsUnder, problemDetail, problemMessage, problemType, splitFieldErrors, PROBLEM_INVALID_CODE } from '../problems'
+import { errorsUnder, isUnconfirmed, problemDetail, problemMessage, problemType, splitFieldErrors, PROBLEM_INVALID_CODE } from '../problems'
 import type { components } from '../schema'
 
 type ErrorModel = components['schemas']['ErrorModel']
@@ -33,6 +33,19 @@ describe('problemDetail', () => {
 
   it('returns the fallback for a fault of the server, which its detail does not describe', () => {
     expect(problemDetail({ status: 500, detail: 'internal error' }, 'fallback')).toBe('fallback')
+  })
+})
+
+describe('isUnconfirmed', () => {
+  it.each([
+    [502, true],
+    [503, true],
+    [504, true],
+    [500, false],
+    [429, false],
+    [403, false],
+  ])('for status %i: %s', (status, expected) => {
+    expect(isUnconfirmed(new Response(null, { status }))).toBe(expected)
   })
 })
 

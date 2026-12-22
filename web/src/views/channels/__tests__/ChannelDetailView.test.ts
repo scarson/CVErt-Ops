@@ -311,16 +311,29 @@ describe('ChannelDetailView', () => {
 
     // The answer can be lost after the server has rotated the secret. A second rotation
     // would then stop the one the receiver has.
-    it('looks at the channel again after a failed rotation', async () => {
-      mockPOST.mockResolvedValue(problem(503, undefined, 'Could not reach the server.'))
+    it.each([
+      ['is lost', () => Promise.resolve(problem(503, undefined, 'Could not reach the server. Try again.'))],
+      ['breaks off', () => Promise.reject(new SyntaxError('Unexpected end of JSON input'))],
+    ])('looks at the channel again when the answer to a rotation %s, and says what may have happened', async (_case, answer) => {
+      mockPOST.mockImplementation(answer)
       await open()
       await click('rotate-secret')
       channel = () => ok({ ...webhook, has_secondary_secret: true })
       await click('confirm-action')
 
-      expect(findTestId('confirm-error')!.textContent).toContain('Could not reach the server.')
+      expect(findTestId('confirm-error')!.textContent).toContain('may have been rotated all the same')
+      expect(findTestId('confirm-error')!.textContent).not.toMatch(/try again/i)
       expect(findTestId('one-time-secret')).toBeNull()
       expect(bodyText()).toContain('stops now')
+    })
+
+    it('shows the reason when the server refuses a rotation', async () => {
+      mockPOST.mockResolvedValue(problem(403, undefined, 'insufficient permissions'))
+      await open()
+      await click('rotate-secret')
+      await click('confirm-action')
+
+      expect(findTestId('confirm-error')!.textContent).toBe('insufficient permissions')
     })
 
     it.each([
@@ -362,6 +375,19 @@ describe('ChannelDetailView', () => {
       await click('confirm-action')
 
       expect(mockPOST.mock.calls).toEqual([[`${CHANNEL}/clear-secondary`, ofChannel]])
+      expect(findTestId('clear-secret')).toBeNull()
+      await vi.waitFor(() => expect(document.activeElement).toBe(findTestId('rotate-secret')))
+    })
+
+    it('takes the previous secret as cleared when only the answer was lost', async () => {
+      channel = () => ok({ ...webhook, has_secondary_secret: true })
+      mockPOST.mockResolvedValue(problem(503, undefined, 'Could not reach the server.'))
+      await open()
+      await click('clear-secret')
+      channel = () => ok(webhook)
+      await click('confirm-action')
+
+      await vi.waitFor(() => expect(findTestId('confirm-action')).toBeNull())
       expect(findTestId('clear-secret')).toBeNull()
       await vi.waitFor(() => expect(document.activeElement).toBe(findTestId('rotate-secret')))
     })

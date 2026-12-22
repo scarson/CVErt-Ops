@@ -206,6 +206,16 @@ describe('ChannelListView', () => {
     expect(router.currentRoute.value.path).toBe('/settings/channels')
   })
 
+  it('looks at the list again when the answer to a creation is lost', async () => {
+    mockPOST.mockResolvedValue(problem(503, undefined, 'Could not reach the server.'))
+    await open()
+    mockGET.mockResolvedValue(ok({ items: [makeChannel({ name: 'Ops' })] }))
+    await createWebhook()
+
+    expect(findTestId('form-error')!.textContent).toContain('may have been created all the same')
+    expect(wrapper.find('tbody').text()).toContain('Ops')
+  })
+
   // Teams checks no signature, so there is nobody to give the secret to.
   it('opens a new Teams channel at once', async () => {
     const config = { url: 'https://a.logic.azure.com/***', format: 'teams' }

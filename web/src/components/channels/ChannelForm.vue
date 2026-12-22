@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input'
 import EmailConfigFields from './EmailConfigFields.vue'
 import WebhookConfigFields from './WebhookConfigFields.vue'
 import client from '@/lib/api/client'
+import { isUnconfirmed } from '@/lib/api/problems'
 import type { components } from '@/lib/api/schema'
 import {
   channelErrors,
@@ -39,6 +40,8 @@ const emit = defineEmits<{
   /** With the server's answer. For a webhook channel just created it holds the signing secret. */
   saved: [channel: components['schemas']['ChannelCreateEntry']]
   cancel: []
+  /** No answer to a creation came back, so the channel may be there. */
+  unconfirmed: []
 }>()
 
 /** True while a request is running, when what holds the form must not close it. */
@@ -99,6 +102,13 @@ async function focusFirstInvalid(): Promise<boolean> {
   return !!control
 }
 
+// Creating again would find the name in use, or make a second channel under another one.
+function reportUnconfirmed() {
+  summary.value =
+    'No answer came back, so the channel may have been created all the same. Look for it in the list before you try again.'
+  emit('unconfirmed')
+}
+
 async function save() {
   if (saving.value) return
   summary.value = ''
@@ -122,11 +132,16 @@ async function save() {
       emit('saved', result.data)
       return
     }
-    const errors = channelErrors(result, fallback)
-    fields.value = errors.fields
-    summary.value = errors.rest.join('; ')
+    if (!props.channel && isUnconfirmed(result.response)) {
+      reportUnconfirmed()
+    } else {
+      const errors = channelErrors(result, fallback)
+      fields.value = errors.fields
+      summary.value = errors.rest.join('; ')
+    }
   } catch {
-    summary.value = fallback
+    if (props.channel) summary.value = fallback
+    else reportUnconfirmed()
   } finally {
     saving.value = false
   }

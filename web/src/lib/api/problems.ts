@@ -114,3 +114,11 @@ export function problemDetail(error: unknown, fallback: string): string {
   const detail = (error as { detail?: unknown }).detail
   return typeof detail === 'string' && detail !== '' && detail !== INTERNAL_ERROR ? detail : fallback
 }
+
+/**
+ * Whether a failed request may have done its work all the same: the connection broke (which the
+ * client reports as a 503), or a proxy answered in place of the server.
+ */
+export function isUnconfirmed(response: Response): boolean {
+  return response.status >= 502 && response.status <= 504
+}

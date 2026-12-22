@@ -223,8 +223,20 @@ describe('ChannelForm', () => {
       await setValue('webhook-url', 'https://hooks.example.com/secret-path')
       await submit()
 
-      expect(byId('form-error').text()).toBe('Could not create the channel. Please try again.')
+      expect(byId('form-error').text()).toContain('may have been created all the same')
+      expect(wrapper.emitted('unconfirmed')).toHaveLength(1)
       expect(document.body.textContent).not.toContain('secret-path')
+    })
+
+    it('does not suspect a channel that the server refused to create', async () => {
+      mockPOST.mockResolvedValue(problem(500, undefined, 'internal error'))
+      mountForm()
+      await setValue('channel-name', 'Ops')
+      await setValue('webhook-url', 'https://hooks.example.com/a')
+      await submit()
+
+      expect(byId('form-error').text()).toBe('Could not create the channel. Please try again.')
+      expect(wrapper.emitted('unconfirmed')).toBeUndefined()
     })
 
     it('sends one request for two submits, and disables the form meanwhile', async () => {
@@ -283,6 +295,15 @@ describe('ChannelForm', () => {
       expect(patchBody()).toEqual({
         config: { ...config, format: 'slack' },
       })
+    })
+
+    it('asks to save again when the answer to a change is lost', async () => {
+      mockPATCH.mockRejectedValue(new Error('network'))
+      mountForm(channel)
+      await setValue('channel-name', 'Ops 2')
+      await submit()
+
+      expect(byId('form-error').text()).toBe('Could not save the channel. Please try again.')
     })
 
     it('goes back without a request when nothing changed', async () => {

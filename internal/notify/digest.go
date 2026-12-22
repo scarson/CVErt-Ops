@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/scarson/cvert-ops/internal/store"
 )
 
@@ -129,7 +131,8 @@ func (w *Worker) startDigest(ctx context.Context) {
 // runDigest runs up to digestReportsPerTick due reports, each in its own
 // transaction. More than one notify worker can be live (serve and worker both
 // start one); a report another worker is running is skipped. A report whose run
-// fails is rolled back, stays due, and is left out until its wait in digestRetries ends.
+// fails is rolled back, stays due, and is left out until its wait in digestRetries ends or
+// it is changed. The failure is stored on the report, for its org to see.
 // One that changed during its run is left for the next tick, as is one that the end of ctx
 // cancels, which is no failure and ends the tick.
 func (w *Worker) runDigest(ctx context.Context) {
@@ -149,16 +152,35 @@ func (w *Worker) runDigest(ctx context.Context) {
 			}
 			return
 		}
-		skip = append(skip, report.ID)
+		skip = append(skip, store.DigestSkip{ReportID: report.ID})
 		if err != nil && !errors.Is(err, store.ErrDigestReportChanged) {
-			wait := w.digestRetries.failed(report.ID, time.Now())
+			wait := w.digestRetries.failed(report.ID, report.UpdatedAt, time.Now())
 			w.log.Error("execute digest report", "report_id", report.ID, "org_id", report.OrgID, "retry_in", wait, "err", err)
+			if err := w.store.RecordDigestFailure(ctx, report.OrgID, report.ID, report.UpdatedAt, digestFailureCause(err)); err != nil {
+				w.log.Error("record digest failure", "report_id", report.ID, "org_id", report.OrgID, "err", err)
+			}
 			continue
 		}
 		delete(w.digestRetries, report.ID)
 		if err != nil {
 			w.log.Info("digest run dropped: its report changed meanwhile", "report_id", report.ID, "org_id", report.OrgID)
 		}
+	}
+}
+
+// errDigestNoNextRun reports that a run cannot advance its report.
+var errDigestNoNextRun = errors.New("no next run can be computed from the report's schedule")
+
+// digestFailureCause returns the store.DigestFailure constant for err, the error of a run.
+func digestFailureCause(err error) string {
+	var pgErr *pgconn.PgError
+	switch {
+	case errors.Is(err, errDigestNoNextRun):
+		return store.DigestFailureSchedule
+	case errors.As(err, &pgErr) && pgErr.Code == store.SQLStateQueryCanceled:
+		return store.DigestFailureTimeout
+	default:
+		return store.DigestFailureInternal
 	}
 }
 
@@ -386,7 +408,7 @@ func nextRunAfter(report store.ScheduledReportRow, now time.Time) (time.Time, er
 func (w *Worker) advanceReport(ctx context.Context, run *store.DigestRun, cursor time.Time, sent []store.DigestSentCVE) error {
 	nextRun, err := nextRunAfter(run.Report, time.Now())
 	if err != nil {
-		return fmt.Errorf("advance next_run_at: %w", err)
+		return fmt.Errorf("%w: %w", errDigestNoNextRun, err)
 	}
 	return run.Advance(ctx, cursor, nextRun, sent)
 }

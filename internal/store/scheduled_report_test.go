@@ -237,7 +237,7 @@ func TestRunDueDigest_ClaimsActiveDueReport(t *testing.T) {
 
 	// The run did not advance the report, so it is still due; skipping it
 	// leaves nothing to claim.
-	claimed, err = s.RunDueDigest(ctx, []uuid.UUID{dueReport.ID}, record)
+	claimed, err = s.RunDueDigest(ctx, []store.DigestSkip{{ReportID: dueReport.ID}}, record)
 	if err != nil {
 		t.Fatalf("RunDueDigest with skip: %v", err)
 	}

@@ -1,5 +1,5 @@
 // ABOUTME: Store methods for scheduled_reports digest configuration CRUD.
-// ABOUTME: The digest runner (RunDueDigest, DigestRun) uses withBypassRawTx; API ops use withOrgTx.
+// ABOUTME: The digest runner (RunDueDigest, DigestRun, RecordDigestFailure) bypasses RLS; API ops use withOrgTx.
 package store
 
 import (
@@ -181,11 +181,20 @@ type DigestRun struct {
 	q            *generated.Queries
 }
 
-// RunDueDigest calls fn with the earliest due scheduled report that is not in skip and that
-// no other run works on, in one bypass-RLS (worker context) transaction. The transaction
-// commits if fn returns nil and rolls back otherwise, leaving the report due. Returns the
-// report, or nil when none is due, together with fn's error.
-func (s *Store) RunDueDigest(ctx context.Context, skip []uuid.UUID, fn func(*DigestRun) error) (*ScheduledReportRow, error) {
+// DigestSkip is a report that RunDueDigest passes over. With UpdatedAt, it does so only while
+// the report's updated_at is that: a report changed since then runs, but after every other
+// due report.
+type DigestSkip struct {
+	ReportID  uuid.UUID
+	UpdatedAt time.Time
+}
+
+// RunDueDigest calls fn with the earliest due scheduled report that skip does not pass over
+// and that no other run works on, in one bypass-RLS (worker context) transaction. The
+// transaction commits if fn returns nil and rolls back otherwise, leaving the report due.
+// Returns the report as read when the run started, or nil when none is due, together with
+// fn's error.
+func (s *Store) RunDueDigest(ctx context.Context, skip []DigestSkip, fn func(*DigestRun) error) (*ScheduledReportRow, error) {
 	var ran *ScheduledReportRow
 	err := s.withBypassRawTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
@@ -203,14 +212,22 @@ func (s *Store) RunDueDigest(ctx context.Context, skip []uuid.UUID, fn func(*Dig
 	return ran, err
 }
 
-// nextDigestReport returns the earliest due report that is not in skip and whose digest run
-// lock it could take, or nil. A run that ended just before leaves its report as this read
-// saw it at worst: Claim refuses it then.
-func nextDigestReport(ctx context.Context, q *generated.Queries, skip []uuid.UUID) (*ScheduledReportRow, error) {
+// nextDigestReport returns the earliest due report that skip does not pass over and whose
+// digest run lock it could take, or nil. A run that ended just before leaves its report as
+// this read saw it at worst: Claim refuses it then.
+func nextDigestReport(ctx context.Context, q *generated.Queries, skip []DigestSkip) (*ScheduledReportRow, error) {
 	// Not nil: a nil array binds as NULL, and id <> ALL(NULL) matches no rows.
-	skip = append([]uuid.UUID{}, skip...)
+	params := generated.NextDueReportParams{SkipIds: []uuid.UUID{}, WaitingIds: []uuid.UUID{}, WaitingUpdatedAt: []time.Time{}}
+	for _, s := range skip {
+		if s.UpdatedAt.IsZero() {
+			params.SkipIds = append(params.SkipIds, s.ReportID)
+			continue
+		}
+		params.WaitingIds = append(params.WaitingIds, s.ReportID)
+		params.WaitingUpdatedAt = append(params.WaitingUpdatedAt, s.UpdatedAt)
+	}
 	for {
-		report, err := q.NextDueReport(ctx, skip)
+		report, err := q.NextDueReport(ctx, params)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
@@ -224,8 +241,33 @@ func nextDigestReport(ctx context.Context, q *generated.Queries, skip []uuid.UUI
 		if locked {
 			return &report, nil
 		}
-		skip = append(skip, report.ID)
+		params.SkipIds = append(params.SkipIds, report.ID)
 	}
+}
+
+// The causes of a failed digest run that a report stores, for its org to read.
+const (
+	DigestFailureTimeout  = "timeout"  // a statement ran into its time limit
+	DigestFailureSchedule = "schedule" // no next run can be computed from the report's schedule
+	DigestFailureInternal = "internal" // anything else
+)
+
+// RecordDigestFailure stores on the org's report that its digest run failed just now, and
+// cause, one of the DigestFailure constants. updatedAt is that of the report the run
+// started from: nothing is stored when the report has changed since, or another worker ran
+// it. The next run that succeeds clears both. Uses bypass-RLS (worker context).
+func (s *Store) RecordDigestFailure(ctx context.Context, orgID, reportID uuid.UUID, updatedAt time.Time, cause string) error {
+	return s.withBypassTx(ctx, func(q *generated.Queries) error {
+		if err := q.RecordDigestFailure(ctx, generated.RecordDigestFailureParams{
+			ID:        reportID,
+			OrgID:     orgID,
+			UpdatedAt: updatedAt,
+			Cause:     cause,
+		}); err != nil {
+			return fmt.Errorf("record digest failure: %w", err)
+		}
+		return nil
+	})
 }
 
 // Claim locks the report and its org for the rest of the run, and reads both again into
@@ -279,6 +321,19 @@ func (r *DigestRun) HasWatchlistItems(ctx context.Context) (bool, error) {
 	return has, nil
 }
 
+// DeletedWatchlists returns how many of the report's watchlists the report's org does not
+// have any more.
+func (r *DigestRun) DeletedWatchlists(ctx context.Context) (int, error) {
+	n, err := r.q.CountDeletedWatchlists(ctx, generated.CountDeletedWatchlistsParams{
+		WatchlistIds: r.Report.WatchlistIds,
+		OrgID:        r.Report.OrgID,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("count deleted watchlists: %w", err)
+	}
+	return int(n), nil
+}
+
 // CVEs returns the CVEs for this digest; see Store.DigestCVEs. The org and the watchlists
 // are the report's: q's are ignored. The statement runs under dsl.RuleQuerySettings and may
 // take statementTimeoutMS, until Claim.
@@ -309,7 +364,7 @@ func (r *DigestRun) InsertDelivery(ctx context.Context, channelID uuid.UUID, pay
 }
 
 // Advance updates last_run_at, next_run_at, and the sent CVE versions the next
-// run's re-scan window must leave out, of the claimed report.
+// run's re-scan window must leave out, of the claimed report, and clears its last failure.
 func (r *DigestRun) Advance(ctx context.Context, lastRunAt, nextRunAt time.Time, sent []DigestSentCVE) error {
 	if !r.claimed {
 		return errDigestNotClaimed

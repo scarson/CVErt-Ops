@@ -113,7 +113,7 @@ metrics: {
 
 > **"This product uses the NVD API but is not endorsed or certified by the NVD."**
 
-This notice MUST appear in the frontend (Phase 6+). Tracked via `TODO(attribution)` comment in `internal/feed/nvd/adapter.go` package doc.
+This notice MUST appear in the frontend. The SPA shows it in the footer of every signed-in page (`web/src/layouts/AuthenticatedLayout.vue`).
 
 ## Bulk Source
 

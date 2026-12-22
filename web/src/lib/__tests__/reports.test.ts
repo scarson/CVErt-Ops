@@ -21,9 +21,11 @@ const edited = (report: typeof weekly, change: Partial<ReportDraft>) =>
 
 describe('scheduleText', () => {
   it.each([
-    [weekly, 'Weekly on Monday at 08:00, Europe/Berlin'],
-    [makeReport({ scheduled_time: '17:05:00' }), 'Daily at 17:05, UTC'],
-    [daily, 'Daily at 08:00:30, UTC'],
+    [weekly, 'Weekly on Monday at 8:00 AM, Europe/Berlin'],
+    [makeReport({ scheduled_time: '17:05:00' }), 'Daily at 5:05 PM, UTC'],
+    [makeReport({ scheduled_time: '00:00:00' }), 'Daily at 12:00 AM, UTC'],
+    [makeReport({ scheduled_time: '12:30:00' }), 'Daily at 12:30 PM, UTC'],
+    [daily, 'Daily at 8:00:30 AM, UTC'],
   ])('says when a report runs', (report, text) => {
     expect(scheduleText(report)).toBe(text)
   })

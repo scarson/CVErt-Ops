@@ -107,9 +107,9 @@ describe('ReportListView', () => {
       ])
       const rows = wrapper.findAll('tbody tr').map((row) => row.findAll('td').map((cell) => cell.text()))
       expect(rows).toEqual([
-        ['Morning <b>x</b>', 'Daily at 09:00, UTC', 'Jan 16, 2025, 9:00 AM UTC', 'Active'],
-        ['Week', 'Weekly on Monday at 08:00, America/New_York', 'Jan 20, 2025, 8:00 AM EST', 'Active'],
-        ['Old', 'Daily at 09:00, UTC', 'None while paused', 'Paused'],
+        ['Morning <b>x</b>', 'Daily at 9:00 AM, UTC', 'Jan 16, 2025, 9:00 AM UTC', 'Active'],
+        ['Week', 'Weekly on Monday at 8:00 AM, America/New_York', 'Jan 20, 2025, 8:00 AM EST', 'Active'],
+        ['Old', 'Daily at 9:00 AM, UTC', 'None while paused', 'Paused'],
       ])
       expect(wrapper.get('tbody a').attributes('href')).toBe('/reports/r-1')
     })

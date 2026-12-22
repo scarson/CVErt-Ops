@@ -42,7 +42,7 @@ export const STATUS_LABELS: Record<Report['status'], string> = {
   paused: 'Paused',
 }
 
-// The API gives HH:MM:SS. Seconds are shown only when there are any.
+// The API gives HH:MM:SS. The form shows seconds only when there are any.
 function shortTime(time: string): string {
   return time.replace(/^(\d\d:\d\d):00$/, '$1')
 }
@@ -52,10 +52,20 @@ function withSeconds(time: string): string {
   return /^\d\d:\d\d$/.test(time) ? `${time}:00` : time
 }
 
-/** Says when a report runs, such as "Weekly on Monday at 08:00, Europe/Berlin". */
+// Writes HH:MM:SS as the pages write the time of a run, such as "8:00 AM".
+function timeText(time: string): string {
+  return new Date(`1970-01-01T${time}Z`).toLocaleTimeString('en-US', {
+    hour: 'numeric',
+    minute: '2-digit',
+    second: time.endsWith(':00') ? undefined : '2-digit',
+    timeZone: 'UTC',
+  })
+}
+
+/** Says when a report runs, such as "Weekly on Monday at 8:00 AM, Europe/Berlin". */
 export function scheduleText(report: Report): string {
   const day = report.weekday ? ` on ${WEEKDAY_LABELS[report.weekday]}` : ''
-  const time = shortTime(report.scheduled_time)
+  const time = timeText(report.scheduled_time)
   return `${FREQUENCY_LABELS[report.frequency]}${day} at ${time}, ${report.timezone}`
 }
 

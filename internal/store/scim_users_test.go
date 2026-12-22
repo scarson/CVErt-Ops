@@ -335,3 +335,56 @@ func TestLinkSCIMUser_WaitsForMembershipRemoval(t *testing.T) {
 		t.Errorf("identity = %+v, want none", identity)
 	}
 }
+
+// TestSCIMDeactivation_SoleOwnerUnderConcurrency verifies that a deactivation of
+// one of the org's two active owners waits for a deactivation of the other in
+// progress, and is then refused: the org keeps an active owner.
+func TestSCIMDeactivation_SoleOwnerUnderConcurrency(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	inactive := false
+
+	for _, tc := range []struct {
+		name       string
+		deactivate func(orgID, userID uuid.UUID, email string) error
+	}{
+		{"update", func(orgID, userID uuid.UUID, _ string) error {
+			_, err := s.AppStore.UpdateSCIMUser(ctx, orgID, testSCIMProvider, userID, store.SCIMUserUpdate{Active: &inactive})
+			return err
+		}},
+		{"create", func(orgID, _ uuid.UUID, email string) error {
+			_, err := s.AppStore.LinkSCIMUser(ctx, orgID, testSCIMProvider, "ext-owner", email, false)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			org := s.MustCreateOrg(t, ctx, "SCIMOwners-"+tc.name)
+			first := mustCreateOrgMemberUser(t, s, org.ID, "first-owner-"+tc.name+"@example.com", "owner")
+			email := "second-owner-" + tc.name + "@example.com"
+			second := mustCreateOrgMemberUser(t, s, org.ID, email, "owner")
+			other := mustBegin(t, s.DB())
+			mustExec(t, other, `UPDATE org_members SET deactivated_at = now() WHERE org_id = $1 AND user_id = $2`, org.ID, first)
+
+			finished := make(chan struct{})
+			done := make(chan error, 1)
+			go func() {
+				defer close(finished)
+				done <- tc.deactivate(org.ID, second, email)
+			}()
+			s.WaitForLockWait(t, ctx, "LockSCIMDeactivation", finished)
+			mustCommit(t, other)
+			<-finished
+			if err := <-done; !errors.Is(err, store.ErrSCIMSoleOwner) {
+				t.Errorf("error = %v, want ErrSCIMSoleOwner", err)
+			}
+			owners, err := s.CountActiveOrgOwners(ctx, org.ID)
+			if err != nil {
+				t.Fatalf("CountActiveOrgOwners: %v", err)
+			}
+			if owners != 1 {
+				t.Errorf("active owners = %d, want 1", owners)
+			}
+		})
+	}
+}

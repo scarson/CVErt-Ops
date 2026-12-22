@@ -187,6 +187,28 @@ func (q *Queries) LockMembershipForSCIMUser(ctx context.Context, arg LockMembers
 	return i, err
 }
 
+const lockSCIMDeactivation = `-- name: LockSCIMDeactivation :exec
+SELECT 1 FROM org_members
+WHERE org_id = $1
+  AND (user_id = $2 OR (role = 'owner' AND deactivated_at IS NULL))
+ORDER BY user_id
+FOR NO KEY UPDATE
+`
+
+type LockSCIMDeactivationParams struct {
+	OrgID  uuid.UUID
+	UserID uuid.UUID
+}
+
+// Locks the memberships that decide a deactivation: the member's own and those of
+// the org's active owners. A deactivation or removal of an owner in progress is
+// waited for, and the next statement counts the owners it leaves. The user ID order
+// is that of every transaction that locks several memberships (scim_roles.go).
+func (q *Queries) LockSCIMDeactivation(ctx context.Context, arg LockSCIMDeactivationParams) error {
+	_, err := q.db.ExecContext(ctx, lockSCIMDeactivation, arg.OrgID, arg.UserID)
+	return err
+}
+
 const unlinkOtherSCIMIdentities = `-- name: UnlinkOtherSCIMIdentities :exec
 DELETE FROM user_identities
 WHERE user_id = $1 AND provider = $2 AND provider_user_id <> $3

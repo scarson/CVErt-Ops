@@ -18,8 +18,9 @@ import (
 // its org, and changes an account's email or display name only while the account
 // is wholly its own (IsAccountManagedBySCIM).
 //
-// A SCIM user transaction locks the org_members row, then the users row, then
-// writes user_identities. This follows the order in scim_roles.go, where inserts
+// A SCIM user transaction locks the org_members row (and those of the org's active
+// owners for a deactivation, in user ID order), then the users row, then writes
+// user_identities. This follows the order in scim_roles.go, where inserts
 // into group tables take a foreign key lock on the users row after the
 // org_members row.
 
@@ -97,15 +98,12 @@ func (s *Store) LinkSCIMUser(ctx context.Context, orgID uuid.UUID, provider, ext
 			return fmt.Errorf("find account by externalId: %w", err)
 		}
 
-		member, err := q.LockMembershipForSCIMUser(ctx, generated.LockMembershipForSCIMUserParams{
-			OrgID:  orgID,
-			UserID: userID,
-		})
+		member, err := lockSCIMMembership(ctx, q, orgID, userID, !active)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrSCIMAccountNotMember
 		}
 		if err != nil {
-			return fmt.Errorf("lock membership: %w", err)
+			return err
 		}
 
 		if !linked {
@@ -140,10 +138,10 @@ func (s *Store) LinkSCIMUser(ctx context.Context, orgID uuid.UUID, provider, ext
 }
 
 // CreateSCIMUser creates an account with no password, its link to the externalId
-// and its membership of the org, deactivated unless active, in one transaction: an account left without its
-// membership could not be provisioned again (ErrSCIMAccountNotMember). It returns
-// ErrSCIMUserNameTaken if the email exists in any letter case, or
-// ErrSCIMExternalIDTaken.
+// and its membership of the org, deactivated unless active, in one transaction: an
+// account left without its membership could not be provisioned again
+// (ErrSCIMAccountNotMember). It returns ErrSCIMUserNameTaken if the email exists in
+// any letter case, or ErrSCIMExternalIDTaken.
 func (s *Store) CreateSCIMUser(ctx context.Context, orgID uuid.UUID, provider, externalID, userName, displayName, role string, active bool) (*SCIMUserResult, error) {
 	var result SCIMUserResult
 	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
@@ -222,15 +220,12 @@ func (s *Store) UpdateSCIMUser(ctx context.Context, orgID uuid.UUID, provider st
 func (s *Store) applySCIMUserUpdate(ctx context.Context, orgID uuid.UUID, provider string, userID uuid.UUID, update SCIMUserUpdate) (*SCIMUserResult, error) {
 	var result *SCIMUserResult
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		member, err := q.LockMembershipForSCIMUser(ctx, generated.LockMembershipForSCIMUserParams{
-			OrgID:  orgID,
-			UserID: userID,
-		})
+		member, err := lockSCIMMembership(ctx, q, orgID, userID, update.Active != nil && !*update.Active)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
-			return fmt.Errorf("lock membership: %w", err)
+			return err
 		}
 		change := SCIMUserResult{}
 		if !member.ScimExempt {
@@ -262,6 +257,23 @@ func (s *Store) applySCIMUserUpdate(ctx context.Context, orgID uuid.UUID, provid
 		return nil, fmt.Errorf("update scim user: %w", err)
 	}
 	return result, nil
+}
+
+// lockSCIMMembership locks and reads the membership a SCIM user request changes. A
+// deactivation also locks the org's active owners, so that of two that run at the
+// same time the later one sees the owners the earlier one leaves. The error wraps
+// sql.ErrNoRows if the user is not a member.
+func lockSCIMMembership(ctx context.Context, q *generated.Queries, orgID, userID uuid.UUID, deactivates bool) (generated.LockMembershipForSCIMUserRow, error) {
+	if deactivates {
+		if err := q.LockSCIMDeactivation(ctx, generated.LockSCIMDeactivationParams{OrgID: orgID, UserID: userID}); err != nil {
+			return generated.LockMembershipForSCIMUserRow{}, fmt.Errorf("lock active owners: %w", err)
+		}
+	}
+	member, err := q.LockMembershipForSCIMUser(ctx, generated.LockMembershipForSCIMUserParams{OrgID: orgID, UserID: userID})
+	if err != nil {
+		return member, fmt.Errorf("lock membership: %w", err)
+	}
+	return member, nil
 }
 
 // updateSCIMProfile sets the account's email and display name. Values equal to
@@ -353,8 +365,8 @@ func setSCIMExternalID(ctx context.Context, q *generated.Queries, provider strin
 }
 
 // setSCIMActive activates or deactivates the membership, whose row the
-// transaction holds, and records the change. The org's sole active owner is not
-// deactivated.
+// transaction holds (lockSCIMMembership), and records the change. The org's sole
+// active owner is not deactivated.
 func setSCIMActive(ctx context.Context, q *generated.Queries, orgID, userID uuid.UUID, member generated.LockMembershipForSCIMUserRow, active bool, change *SCIMUserResult) error {
 	if active == !member.DeactivatedAt.Valid {
 		return nil

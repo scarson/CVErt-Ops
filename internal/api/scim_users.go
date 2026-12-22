@@ -726,50 +726,19 @@ func (srv *Server) scimDeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	member, err := srv.store.GetOrgMemberFull(ctx, orgID, userID)
+	inactive := false
+	result, err := srv.store.UpdateSCIMUser(ctx, orgID, scimProvider(scimConfigID), userID, store.SCIMUserUpdate{Active: &inactive}) //nolint:exhaustruct // nothing else changes
 	if err != nil {
-		slog.ErrorContext(ctx, "scim delete user: lookup", "error", err)
-		writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
+		srv.writeSCIMUserError(w, r, orgID, err)
 		return
 	}
-
-	// Not found — 204 (idempotent).
-	if member == nil {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-
-	// SCIM-exempt: return 204 without modification.
-	if member.ScimExempt {
+	if result != nil && result.Member.ScimExempt {
 		srv.recordSCIMExempt(r, orgID, scimConfigID, userID)
+	}
+	// 204 without a change (idempotent) for a user who is not a member, is exempt or
+	// is deactivated already.
+	if result == nil || !result.Deactivated {
 		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-
-	// Already deactivated — 204 (idempotent).
-	if member.DeactivatedAt.Valid {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-
-	// Sole-owner protection.
-	if member.Role == "owner" {
-		count, err := srv.store.CountActiveOrgOwners(ctx, orgID)
-		if err != nil {
-			slog.ErrorContext(ctx, "scim delete user: count owners", "error", err)
-			writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
-			return
-		}
-		if count <= 1 {
-			srv.fireSCIMEvent(ctx, secure.EventSCIMSoleOwnerProtected, &orgID)
-			writeSCIMError(w, http.StatusBadRequest, "", "cannot deactivate the sole owner")
-			return
-		}
-	}
-
-	if err := srv.store.DeactivateOrgMember(ctx, orgID, userID); err != nil {
-		slog.ErrorContext(ctx, "scim delete user: deactivate", "error", err)
-		writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
 		return
 	}
 

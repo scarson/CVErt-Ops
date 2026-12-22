@@ -20,6 +20,17 @@ SELECT role, scim_exempt, deactivated_at FROM org_members
 WHERE org_id = @org_id AND user_id = @user_id
 FOR NO KEY UPDATE;
 
+-- name: LockSCIMDeactivation :exec
+-- Locks the memberships that decide a deactivation: the member's own and those of
+-- the org's active owners. A deactivation or removal of an owner in progress is
+-- waited for, and the next statement counts the owners it leaves. The user ID order
+-- is that of every transaction that locks several memberships (scim_roles.go).
+SELECT 1 FROM org_members
+WHERE org_id = @org_id
+  AND (user_id = @user_id OR (role = 'owner' AND deactivated_at IS NULL))
+ORDER BY user_id
+FOR NO KEY UPDATE;
+
 -- name: LockAccountForSCIMUser :one
 -- Locks the account row before its email or display name is changed. FOR UPDATE
 -- conflicts with the FOR KEY SHARE that the foreign keys of org_members and

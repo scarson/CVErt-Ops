@@ -87,7 +87,7 @@ func TestWorker_Digest_WatchlistScope(t *testing.T) {
 	ingestPackageCVE(t, ctx, s, "CVE-2026-51001", "widget")
 	ingestPackageCVE(t, ctx, s, "CVE-2026-51002", "sprocket")
 
-	newTestWorker(s, plainHTTPClient(), digestWorkerConfig).RunDigestOnce(ctx)
+	newTestWorker(s, plainHTTPClient(t), digestWorkerConfig).RunDigestOnce(ctx)
 
 	for _, tc := range []struct {
 		report *store.ScheduledReportRow
@@ -143,7 +143,7 @@ func TestWorker_Digest_EmptyScope(t *testing.T) {
 	}
 	ingestPackageCVE(t, ctx, s, "CVE-2026-52001", "widget")
 
-	w := newTestWorker(s, plainHTTPClient(), digestWorkerConfig)
+	w := newTestWorker(s, plainHTTPClient(t), digestWorkerConfig)
 	log := notify.CaptureLog(w)
 	w.RunDigestOnce(ctx)
 
@@ -269,7 +269,7 @@ func TestWorker_Start_DigestDoesNotBlockClaims(t *testing.T) {
 	}
 
 	release := holdOrg(t, ctx, s, org.ID)
-	w := newTestWorker(s, plainHTTPClient(), digestWorkerConfig)
+	w := newTestWorker(s, plainHTTPClient(t), digestWorkerConfig)
 	log := notify.CaptureLog(w)
 	notify.SetTickIntervals(w, 20*time.Millisecond, 20*time.Millisecond)
 	_, stopped := startWorker(t, w)
@@ -312,7 +312,7 @@ func TestWorker_Start_ShutdownCancelsDigest(t *testing.T) {
 	report := newBoundReport(t, ctx, s, org.ID, dueReportParams("Shutdown", true))
 
 	holdOrg(t, ctx, s, org.ID)
-	w := newTestWorker(s, plainHTTPClient(), digestWorkerConfig)
+	w := newTestWorker(s, plainHTTPClient(t), digestWorkerConfig)
 	log := notify.CaptureLog(w)
 	notify.SetTickIntervals(w, time.Hour, 20*time.Millisecond)
 	stop, stopped := startWorker(t, w)
@@ -357,7 +357,7 @@ func TestWorker_Digest_ScopeChangedDuringRun(t *testing.T) {
 	if _, err := holder.ExecContext(ctx, `LOCK TABLE cve_affected_packages IN ACCESS EXCLUSIVE MODE`); err != nil {
 		t.Fatalf("lock table: %v", err)
 	}
-	w := newTestWorker(s, plainHTTPClient(), digestWorkerConfig)
+	w := newTestWorker(s, plainHTTPClient(t), digestWorkerConfig)
 	log := notify.CaptureLog(w)
 	done := make(chan struct{})
 	go func() {
@@ -413,7 +413,7 @@ func TestWorker_Digest_FailingReportsDoNotHoldUpOthers(t *testing.T) {
 	}
 	good := newBoundReport(t, ctx, s, org.ID, dueReportParams("Good", true))
 
-	w := newTestWorker(s, plainHTTPClient(), digestWorkerConfig)
+	w := newTestWorker(s, plainHTTPClient(t), digestWorkerConfig)
 	log := notify.CaptureLog(w)
 	w.RunDigestOnce(ctx)
 	if n := strings.Count(log.String(), "execute digest report"); n != len(failing) {

@@ -89,7 +89,7 @@ func TestWorker_HoldsSuspendedOrgDeliveries(t *testing.T) {
 	other := queue(otherOrg.ID, otherSrv.URL, "NotHeld")
 
 	setOrgSuspended(t, s, suspendedOrg.ID, true)
-	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -163,7 +163,7 @@ func TestDigest_SuspendedOrgReportAdvancesWithoutDelivery(t *testing.T) {
 	}
 
 	setOrgSuspended(t, s, org.ID, true)
-	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,

@@ -85,7 +85,7 @@ func TestWorker_FinishedDeliveryFreesSlotBeforeRunOnceReturns(t *testing.T) {
 		}
 	}
 
-	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      1,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -174,7 +174,7 @@ func TestWorker_OrgWithoutFreeSlotDoesNotHoldClaimTick(t *testing.T) {
 
 	// The client's timeout is longer than any wait below, so the held request ends only
 	// when the test releases it.
-	w := newTestWorker(s, &http.Client{Timeout: 2 * slotTestTimeout}, notify.WorkerConfig{
+	w := newTestWorker(s, &http.Client{Timeout: 2 * slotTestTimeout, Transport: testutil.NewOwnTransport(t)}, notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,

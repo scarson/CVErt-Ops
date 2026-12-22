@@ -772,12 +772,13 @@ func TestOIDCStart_DiscoveryFailureKeepsSession(t *testing.T) {
 
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	mock := testutil.NewMockOIDC(t, testutil.WithSharedKey())
-	srv, ts := newOIDCTestServer(t, db, mock)
-	_, connID := setupOIDCConnection(t, db, srv, ts, mock, "discovery-owner@example.com", nil, true)
+	// Nothing listens on port 1. A port that a closed provider had can belong to a server
+	// of another package's tests, which run at the same time.
+	unreachable := &testutil.MockOIDC{Server: &httptest.Server{URL: "http://127.0.0.1:1"}, ClientID: "test-sso-client"}
+	srv, ts := newOIDCTestServer(t, db, unreachable)
+	_, connID := setupOIDCConnection(t, db, srv, ts, unreachable, "discovery-owner@example.com", nil, true)
 	userID := uuid.MustParse(doRegister(t, ctx, ts, "discovery-user@example.com", testPassword).UserID)
 	access, _, sessionID := signedInSession(t, ctx, ts, db, srv.jwtSecret(), "discovery-user@example.com", userID)
-	mock.Server.Close()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/auth/oidc/"+connID+"/login", nil)
 	if err != nil {

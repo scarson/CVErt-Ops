@@ -13,6 +13,7 @@ type CVESourceResponse = components['schemas']['CVESourceResponse']
 const props = defineProps<{
   sources: CVESourceResponse[]
   loading: boolean
+  failed: boolean
 }>()
 
 const KNOWN_UPPERCASE = new Set(['nvd', 'mitre', 'ghsa', 'osv', 'kev', 'epss'])
@@ -70,6 +71,10 @@ const defaultTab = computed(() =>
     <div v-if="loading" class="flex items-center justify-center py-8 text-muted-foreground">
       <Loader2 class="mr-2 size-4 animate-spin" aria-hidden="true" />
       Loading sources...
+    </div>
+
+    <div v-else-if="failed" class="text-sm text-muted-foreground italic">
+      Source data could not be loaded.
     </div>
 
     <div

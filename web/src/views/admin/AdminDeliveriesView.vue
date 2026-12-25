@@ -217,7 +217,7 @@ onMounted(fetchDeliveries)
       <Table v-else>
         <TableHeader>
           <TableRow>
-            <TableHead>Channel</TableHead>
+            <TableHead>Kind</TableHead>
             <TableHead class="w-28">Status</TableHead>
             <TableHead class="w-24">Failed Tries</TableHead>
             <TableHead>Last Error</TableHead>

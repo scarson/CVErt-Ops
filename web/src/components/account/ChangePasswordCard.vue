@@ -37,8 +37,8 @@ async function onSubmit() {
         : problemDetail(err, 'Password change failed')
     return
   }
-  // The server bumps the session version without issuing new cookies, so the
-  // current session would end at the next refresh; end it now instead.
+  // The change ended every session of the user, this one included, and gave it no new
+  // cookies. Sign out, so that the browser drops them.
   await auth.logout()
   auth.signInNotice = 'Password changed. Sign in again.'
   submitting.value = false

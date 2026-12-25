@@ -326,10 +326,16 @@ func (e *Evaluator) evaluateBatchPath(ctx context.Context, cfg batchConfig) erro
 	return e.writeCursor(ctx, cfg.feedName, evalCursor{Since: batchTime})
 }
 
-// EvaluateActivation runs the activation scan for a newly created rule. Iterates the full
+// EvaluateActivation runs the activation scan of an activating rule. Iterates the full
 // CVE corpus in 1,000-row keyset pages, writes each page's events with
 // suppress_delivery=true in one statement, then
 // transitions the rule to 'active'. Called by the worker processing 'alert_activation' jobs.
+//
+// A rule in any other status is not scanned: another run activated it, or the user disabled
+// it. The user can disable the rule, change its definition and enable it again during the
+// scan. The scan then leaves the status alone, whether it finished or failed: enabling the
+// rule had its job run again (store.EnqueueJobOrRerun), and that run scans the rule as it
+// is then.
 func (e *Evaluator) EvaluateActivation(ctx context.Context, ruleID, orgID uuid.UUID) error {
 	rule, err := e.rules.GetAlertRule(ctx, orgID, ruleID)
 	if err != nil {
@@ -338,10 +344,14 @@ func (e *Evaluator) EvaluateActivation(ctx context.Context, ruleID, orgID uuid.U
 	if rule == nil {
 		return fmt.Errorf("rule %s not found", ruleID)
 	}
+	if rule.Status != "activating" {
+		e.log.Info("activation scan not needed: rule is not activating", "rule_id", ruleID, "status", rule.Status)
+		return nil
+	}
 
 	compiled, err := e.loadAndCompileRule(rule)
 	if err != nil {
-		_, _ = e.rules.SetAlertRuleStatusIf(ctx, orgID, ruleID, "error", "activating")
+		_, _ = e.rules.FinishAlertRuleActivation(ctx, rule, "error")
 		return fmt.Errorf("compile rule %s: %w", ruleID, err)
 	}
 
@@ -378,15 +388,15 @@ func (e *Evaluator) EvaluateActivation(ctx context.Context, ruleID, orgID uuid.U
 	_ = e.rules.UpdateAlertRuleRun(ctx, run.ID, status, totalCandidates, totalMatches, errMsg)
 
 	if runErr != nil {
-		_, _ = e.rules.SetAlertRuleStatusIf(ctx, orgID, ruleID, "error", "activating")
+		_, _ = e.rules.FinishAlertRuleActivation(ctx, rule, "error")
 		return fmt.Errorf("activation scan for %s: %w", ruleID, runErr)
 	}
-	updated, err := e.rules.SetAlertRuleStatusIf(ctx, orgID, ruleID, "active", "activating")
+	updated, err := e.rules.FinishAlertRuleActivation(ctx, rule, "active")
 	if err != nil {
 		return fmt.Errorf("set rule %s active: %w", ruleID, err)
 	}
 	if !updated {
-		e.log.Info("activation complete but rule status changed concurrently", "rule_id", ruleID)
+		e.log.Info("activation scan complete but the rule's status or definition changed during it", "rule_id", ruleID)
 	}
 	return nil
 }

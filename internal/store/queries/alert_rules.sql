@@ -48,6 +48,19 @@ SET status     = $3,
     updated_at = now()
 WHERE id = $1 AND org_id = $2;
 
+-- name: FinishAlertRuleActivation :execrows
+-- Moves a rule out of 'activating' at the end of a scan, only if it still has the
+-- definition the scan read: every column its matches are compiled from. The columns are
+-- compared rather than updated_at, so a rename during the scan does not void the scan.
+UPDATE alert_rules
+SET status     = @status,
+    updated_at = now()
+WHERE id = @id AND org_id = @org_id AND status = 'activating' AND deleted_at IS NULL
+  AND logic = @logic
+  AND conditions = @conditions
+  AND COALESCE(watchlist_ids, '{}') = COALESCE(@watchlist_ids::uuid[], '{}')
+  AND dsl_version = @dsl_version;
+
 -- name: ListActiveRulesForEvaluation :many
 -- Loads all active non-EPSS-only rules across all orgs for realtime and batch evaluation.
 -- Called from worker (bypass_rls); no org_id filter. org_suspended chooses how the

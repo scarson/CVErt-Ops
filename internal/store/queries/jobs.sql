@@ -20,13 +20,16 @@ WHERE id = (
 RETURNING *;
 
 -- name: CompleteJob :execrows
+-- A job that EnqueueJobOrRerun asked to run again while it ran (run_after > locked_at)
+-- returns to 'pending' with all its attempts instead of succeeding.
 -- Affects no row unless the caller's claim still holds the job: stale recovery may have
 -- released it, and another claim may have taken it since. locked_at tells two claims of
--- one worker apart when ContinueJob has set attempts back between them.
+-- one worker apart when attempts was set back between them.
 UPDATE job_queue
 SET
-    status      = 'succeeded',
-    finished_at = now(),
+    status      = CASE WHEN run_after > locked_at THEN 'pending' ELSE 'succeeded' END,
+    attempts    = CASE WHEN run_after > locked_at THEN 0 ELSE attempts END,
+    finished_at = CASE WHEN run_after > locked_at THEN NULL ELSE now() END,
     locked_by   = NULL,
     locked_at   = NULL
 WHERE id = @id
@@ -37,6 +40,8 @@ WHERE id = @id
 
 -- name: FailJob :execrows
 -- Moves job to 'pending' with exponential backoff, or 'dead' if attempts exhausted.
+-- A job that EnqueueJobOrRerun asked to run again while it ran (run_after > locked_at)
+-- returns to 'pending' with all its attempts and no backoff.
 -- Note: attempts was already incremented by ClaimJob.
 -- Affects no row unless the caller's claim still holds the job (see CompleteJob).
 UPDATE job_queue
@@ -45,14 +50,18 @@ SET
     locked_by   = NULL,
     locked_at   = NULL,
     status      = CASE
+                      WHEN run_after > locked_at THEN 'pending'
                       WHEN attempts >= max_attempts THEN 'dead'
                       ELSE 'pending'
                   END,
+    attempts    = CASE WHEN run_after > locked_at THEN 0 ELSE attempts END,
     run_after   = CASE
+                      WHEN run_after > locked_at THEN run_after
                       WHEN attempts >= max_attempts THEN run_after
                       ELSE now() + (power(2, attempts) * interval '1 second')
                   END,
     finished_at = CASE
+                      WHEN run_after > locked_at THEN NULL
                       WHEN attempts >= max_attempts THEN now()
                       ELSE NULL
                   END
@@ -117,6 +126,18 @@ INSERT INTO job_queue (queue, priority, payload, lock_key, max_attempts, run_aft
 VALUES ($1, $2, $3, $4, $5, coalesce($6, now()))
 ON CONFLICT (lock_key) WHERE status IN ('pending', 'running') DO NOTHING
 RETURNING id;
+
+-- name: EnqueueJobOrRerun :exec
+-- Enqueues a job, or has the one with the lock key run once more: a pending job is left as
+-- it is, since its run is still to come, and a running job gets a run_after later than its
+-- locked_at, which CompleteJob and FailJob read as "run again". A claim sets locked_at no
+-- earlier than run_after, so a running job has run_after > locked_at only after this
+-- statement. GREATEST keeps that true if the clock was set back since the claim.
+INSERT INTO job_queue (queue, priority, payload, lock_key, max_attempts)
+VALUES (@queue, @priority, @payload, @lock_key::text, @max_attempts)
+ON CONFLICT (lock_key) WHERE status IN ('pending', 'running') DO UPDATE
+SET run_after = GREATEST(now(), job_queue.locked_at + interval '1 microsecond')
+WHERE job_queue.status = 'running';
 
 -- name: HasPendingOrRunningJob :one
 SELECT EXISTS(

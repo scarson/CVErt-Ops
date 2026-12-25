@@ -100,6 +100,152 @@ func TestEnqueueJob_DedupByLockKey(t *testing.T) {
 	}
 }
 
+// ── EnqueueJobOrRerun tests ───────────────────────────────────────────────────
+
+// jobRunState is what decides whether and how a job runs again.
+type jobRunState struct {
+	Status   string
+	Attempts int32
+	Finished bool
+	Jobs     int // jobs in the table
+}
+
+func readJobRunState(t *testing.T, db *testutil.TestDB, id uuid.UUID) jobRunState {
+	t.Helper()
+	var s jobRunState
+	if err := db.Pool().QueryRow(t.Context(),
+		"SELECT status, attempts, finished_at IS NOT NULL, (SELECT count(*) FROM job_queue) FROM job_queue WHERE id = $1", id,
+	).Scan(&s.Status, &s.Attempts, &s.Finished, &s.Jobs); err != nil {
+		t.Fatalf("read job: %v", err)
+	}
+	return s
+}
+
+// TestEnqueueJobOrRerun checks the job after its run ends, by outcome, when it was enqueued
+// during the run and when it was not.
+func TestEnqueueJobOrRerun(t *testing.T) {
+	t.Parallel()
+	const queue, lockKey, maxAttempts = "rerunnable", "rerun:1", 2
+	enqueue := func(t *testing.T, db *testutil.TestDB) {
+		t.Helper()
+		if err := db.AppStore.EnqueueJobOrRerun(t.Context(), queue, 10, json.RawMessage(`{}`), lockKey, maxAttempts); err != nil {
+			t.Fatalf("EnqueueJobOrRerun: %v", err)
+		}
+	}
+	claim := func(t *testing.T, db *testutil.TestDB) *store.Job {
+		t.Helper()
+		job, err := db.AppStore.ClaimJob(t.Context(), queue, "worker-1")
+		if err != nil || job == nil {
+			t.Fatalf("ClaimJob = %+v, %v; want a job", job, err)
+		}
+		return job
+	}
+	complete := func(t *testing.T, db *testutil.TestDB, job *store.Job) {
+		t.Helper()
+		if err := db.AppStore.CompleteJob(t.Context(), job); err != nil {
+			t.Fatalf("CompleteJob: %v", err)
+		}
+	}
+	fail := func(t *testing.T, db *testutil.TestDB, job *store.Job) {
+		t.Helper()
+		if err := db.AppStore.FailJob(t.Context(), job, "run failed"); err != nil {
+			t.Fatalf("FailJob: %v", err)
+		}
+	}
+
+	for _, tt := range []struct {
+		name           string
+		attemptsUsed   int // before the claim
+		enqueuesDuring int // while the job runs
+		outcome        func(t *testing.T, db *testutil.TestDB, job *store.Job)
+		want           jobRunState
+	}{
+		{"completed, not enqueued during the run", 0, 0, complete, jobRunState{Status: "succeeded", Attempts: 1, Finished: true, Jobs: 1}},
+		{"completed, enqueued during the run", 0, 1, complete, jobRunState{Status: "pending", Jobs: 1}},
+		{"completed, enqueued twice during the run", 0, 2, complete, jobRunState{Status: "pending", Jobs: 1}},
+		{"failed with an attempt left, enqueued during the run", 0, 1, fail, jobRunState{Status: "pending", Jobs: 1}},
+		{"failed on the last attempt, enqueued during the run", maxAttempts - 1, 1, fail, jobRunState{Status: "pending", Jobs: 1}},
+		{"failed on the last attempt, not enqueued during the run", maxAttempts - 1, 0, fail, jobRunState{Status: "dead", Attempts: maxAttempts, Finished: true, Jobs: 1}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			db := testutil.NewTestDB(t)
+			enqueue(t, db)
+			enqueue(t, db) // leaves the pending job as it is
+			if _, err := db.Pool().Exec(t.Context(), "UPDATE job_queue SET attempts = $1", tt.attemptsUsed); err != nil {
+				t.Fatalf("use up attempts: %v", err)
+			}
+			job := claim(t, db)
+			for range tt.enqueuesDuring {
+				enqueue(t, db)
+			}
+			// The rerun waits for this run: no second job runs beside it.
+			if beside, err := db.AppStore.ClaimJob(t.Context(), queue, "worker-2"); err != nil || beside != nil {
+				t.Fatalf("claim during the run = %+v, %v; want no job", beside, err)
+			}
+			tt.outcome(t, db, job)
+			if got := readJobRunState(t, db, job.ID); got != tt.want {
+				t.Fatalf("job after its run = %+v, want %+v", got, tt.want)
+			}
+			if tt.want.Status != "pending" {
+				return
+			}
+			// It can be claimed at once, and runs once more, not again after that.
+			complete(t, db, claim(t, db))
+			if got, want := readJobRunState(t, db, job.ID), (jobRunState{Status: "succeeded", Attempts: 1, Finished: true, Jobs: 1}); got != want {
+				t.Errorf("job after its second run = %+v, want %+v", got, want)
+			}
+		})
+	}
+
+	t.Run("after the job finished", func(t *testing.T) {
+		t.Parallel()
+		db := testutil.NewTestDB(t)
+		enqueue(t, db)
+		first := claim(t, db)
+		complete(t, db, first)
+		enqueue(t, db)
+		if second := claim(t, db); second.ID == first.ID {
+			t.Errorf("claimed the finished job %s again, want another job", first.ID)
+		}
+	})
+
+	t.Run("job waiting to retry", func(t *testing.T) {
+		t.Parallel()
+		db := testutil.NewTestDB(t)
+		enqueue(t, db)
+		fail(t, db, claim(t, db))
+		readRunAfter := func() (runAfter time.Time) {
+			t.Helper()
+			if err := db.Pool().QueryRow(t.Context(), "SELECT run_after FROM job_queue").Scan(&runAfter); err != nil {
+				t.Fatalf("read run_after: %v", err)
+			}
+			return runAfter
+		}
+		before := readRunAfter()
+		enqueue(t, db)
+		if after := readRunAfter(); !after.Equal(before) {
+			t.Errorf("run_after = %v, want %v: the pending job keeps its backoff", after, before)
+		}
+	})
+
+	t.Run("clock set back since the claim", func(t *testing.T) {
+		t.Parallel()
+		db := testutil.NewTestDB(t)
+		enqueue(t, db)
+		job := claim(t, db)
+		if err := db.Pool().QueryRow(t.Context(),
+			"UPDATE job_queue SET locked_at = locked_at + interval '1 hour' WHERE id = $1 RETURNING locked_at", job.ID).Scan(&job.LockedAt); err != nil {
+			t.Fatalf("move the claim into the future: %v", err)
+		}
+		enqueue(t, db)
+		complete(t, db, job)
+		if got := readJobRunState(t, db, job.ID); got.Status != "pending" {
+			t.Errorf("job status = %q, want pending", got.Status)
+		}
+	})
+}
+
 // ── ClaimJob tests ────────────────────────────────────────────────────────────
 
 func TestClaimJob_HappyPath(t *testing.T) {

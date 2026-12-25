@@ -111,6 +111,46 @@ func (q *Queries) CreateAlertRule(ctx context.Context, arg CreateAlertRuleParams
 	return i, err
 }
 
+const finishAlertRuleActivation = `-- name: FinishAlertRuleActivation :execrows
+UPDATE alert_rules
+SET status     = $1,
+    updated_at = now()
+WHERE id = $2 AND org_id = $3 AND status = 'activating' AND deleted_at IS NULL
+  AND logic = $4
+  AND conditions = $5
+  AND COALESCE(watchlist_ids, '{}') = COALESCE($6::uuid[], '{}')
+  AND dsl_version = $7
+`
+
+type FinishAlertRuleActivationParams struct {
+	Status       string
+	ID           uuid.UUID
+	OrgID        uuid.UUID
+	Logic        string
+	Conditions   json.RawMessage
+	WatchlistIds []uuid.UUID
+	DslVersion   int32
+}
+
+// Moves a rule out of 'activating' at the end of a scan, only if it still has the
+// definition the scan read: every column its matches are compiled from. The columns are
+// compared rather than updated_at, so a rename during the scan does not void the scan.
+func (q *Queries) FinishAlertRuleActivation(ctx context.Context, arg FinishAlertRuleActivationParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, finishAlertRuleActivation,
+		arg.Status,
+		arg.ID,
+		arg.OrgID,
+		arg.Logic,
+		arg.Conditions,
+		pq.Array(arg.WatchlistIds),
+		arg.DslVersion,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const getAlertRule = `-- name: GetAlertRule :one
 SELECT id, org_id, name, logic, conditions, watchlist_ids, dsl_version, has_epss_condition, is_epss_only, status, created_at, updated_at, deleted_at FROM alert_rules
 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL

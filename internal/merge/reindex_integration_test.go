@@ -447,3 +447,27 @@ func TestRebuildSearchIndex_DatabaseFailureEndsIt(t *testing.T) {
 		t.Errorf("progress %+v, done = %v, err = %v; want a failure without progress", next, done, err)
 	}
 }
+
+// It also ends the rebuild when it comes up while the CVEs of a refused batch are rebuilt
+// one at a time, and the CVE it hits is not left out.
+func TestRebuildSearchIndex_DatabaseFailureAfterARefusedCVE(t *testing.T) {
+	// Not parallel: it replaces the default logger.
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	s := testutil.NewTestDB(t)
+	ingestForReindex(t, s)
+	refuseIndexRows(t, s, "CVE-2024-99950", "54000")
+	if _, err := s.DB().ExecContext(t.Context(), `
+		CREATE FUNCTION disk_full() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'no space left on device' USING ERRCODE = '53100'; END $$;
+		CREATE TRIGGER disk_full BEFORE INSERT OR UPDATE ON cve_search_index
+		FOR EACH ROW WHEN (NEW.cve_id = 'CVE-2024-99951') EXECUTE FUNCTION disk_full()`); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+	next, done, err := merge.RebuildSearchIndex(t.Context(), s.Store, 2, merge.RebuildProgress{}, time.Hour)
+	if refused := new(merge.RefusedError); err == nil || errors.As(err, &refused) || done || next != (merge.RebuildProgress{}) {
+		t.Errorf("progress %+v, done = %v, err = %v; want the disk's failure without progress", next, done, err)
+	}
+	if n := len(logs.JSONRecords(t, "msg", "search index rebuild: CVE left out")); n != 1 {
+		t.Errorf("%d CVEs left out, want only the refused one", n)
+	}
+}

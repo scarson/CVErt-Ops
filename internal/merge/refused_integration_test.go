@@ -325,3 +325,28 @@ func TestIngest_FailureThatIsNotTheRecords(t *testing.T) {
 		}
 	})
 }
+
+// PostgreSQL quotes the value in the message of some data exceptions. The refusal's text,
+// which goes to the log and to the feed's last error, does not repeat it.
+func TestIngest_RefusalDoesNotQuoteTheRecord(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	if _, err := s.DB().ExecContext(t.Context(), `
+		CREATE FUNCTION description_as_number() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN PERFORM NEW.description_primary::integer; RETURN NEW; END $$;
+		CREATE TRIGGER description_as_number BEFORE INSERT ON cves FOR EACH ROW EXECUTE FUNCTION description_as_number()`); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+	desc := "text of the record"
+	err := merge.Ingest(t.Context(), s.Store, feed.CanonicalPatch{CVEID: "CVE-2026-0001", DescriptionPrimary: &desc}, "nvd")
+	refused := new(merge.RefusedError)
+	if !errors.As(err, &refused) {
+		t.Fatalf("Ingest = %v, want a refusal", err)
+	}
+	if !strings.Contains(refused.Unwrap().Error(), desc) {
+		t.Fatalf("the cause %q does not quote the record, so this test shows nothing", refused.Unwrap())
+	}
+	if text := refused.Error(); strings.Contains(text, desc) || !strings.HasSuffix(text, "SQLSTATE 22P02") {
+		t.Errorf("refusal %q, want the SQLSTATE without the record's text", text)
+	}
+}

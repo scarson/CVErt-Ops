@@ -187,44 +187,14 @@ func (q *Queries) DeleteAllRecoveryCodes(ctx context.Context, userID uuid.UUID) 
 	return result.RowsAffected()
 }
 
-const deleteAllUserChallenges = `-- name: DeleteAllUserChallenges :execrows
-DELETE FROM mfa_challenges WHERE user_id = $1
-`
-
-func (q *Queries) DeleteAllUserChallenges(ctx context.Context, userID uuid.UUID) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteAllUserChallenges, userID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const deleteChallenge = `-- name: DeleteChallenge :exec
-DELETE FROM mfa_challenges WHERE id = $1
-`
-
-func (q *Queries) DeleteChallenge(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.ExecContext(ctx, deleteChallenge, id)
-	return err
-}
-
-const deleteEmailOTPChallenges = `-- name: DeleteEmailOTPChallenges :execrows
-DELETE FROM mfa_challenges
-WHERE user_id = $1 AND challenge_type = 'email_otp'
-`
-
-func (q *Queries) DeleteEmailOTPChallenges(ctx context.Context, userID uuid.UUID) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteEmailOTPChallenges, userID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const deleteExpiredChallenges = `-- name: DeleteExpiredChallenges :execrows
-DELETE FROM mfa_challenges WHERE expires_at < now()
+DELETE FROM mfa_challenges
+WHERE expires_at < now()
+  AND (challenge_type <> 'email_otp' OR created_at < now() - interval '1 day')
 `
 
+// An emailed code also stays for a day after it was sent, used or not: the hourly limit
+// counts the rows.
 func (q *Queries) DeleteExpiredChallenges(ctx context.Context) (int64, error) {
 	result, err := q.db.ExecContext(ctx, deleteExpiredChallenges)
 	if err != nil {
@@ -278,28 +248,6 @@ func (q *Queries) DeleteRememberDeviceTokens(ctx context.Context, userID uuid.UU
 		return 0, err
 	}
 	return result.RowsAffected()
-}
-
-const getActiveEmailOTPChallenge = `-- name: GetActiveEmailOTPChallenge :one
-SELECT id, user_id, challenge_type, token_hash, attempts, expires_at, created_at FROM mfa_challenges
-WHERE user_id = $1 AND challenge_type = 'email_otp' AND expires_at > now()
-ORDER BY created_at DESC
-LIMIT 1
-`
-
-func (q *Queries) GetActiveEmailOTPChallenge(ctx context.Context, userID uuid.UUID) (MfaChallenge, error) {
-	row := q.db.QueryRowContext(ctx, getActiveEmailOTPChallenge, userID)
-	var i MfaChallenge
-	err := row.Scan(
-		&i.ID,
-		&i.UserID,
-		&i.ChallengeType,
-		&i.TokenHash,
-		&i.Attempts,
-		&i.ExpiresAt,
-		&i.CreatedAt,
-	)
-	return i, err
 }
 
 const getActiveEmailOTPChallengeForUpdate = `-- name: GetActiveEmailOTPChallengeForUpdate :one
@@ -567,6 +515,30 @@ func (q *Queries) MinRememberDeviceDays(ctx context.Context, userID uuid.UUID) (
 	var days int32
 	err := row.Scan(&days)
 	return days, err
+}
+
+const retireEmailOTPChallenge = `-- name: RetireEmailOTPChallenge :exec
+UPDATE mfa_challenges SET expires_at = 'epoch' WHERE id = $1
+`
+
+// Makes an emailed code unusable for good and keeps its row, which the hourly limit counts.
+// The expiry is the epoch and not now(), which is the start of this transaction: a
+// transaction that started earlier would still find the code unexpired.
+func (q *Queries) RetireEmailOTPChallenge(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.ExecContext(ctx, retireEmailOTPChallenge, id)
+	return err
+}
+
+const retireEmailOTPChallenges = `-- name: RetireEmailOTPChallenges :exec
+UPDATE mfa_challenges SET expires_at = 'epoch'
+WHERE user_id = $1 AND challenge_type = 'email_otp' AND expires_at > now()
+`
+
+// Does for every emailed code of the user that can still be used what
+// RetireEmailOTPChallenge does for one.
+func (q *Queries) RetireEmailOTPChallenges(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.ExecContext(ctx, retireEmailOTPChallenges, userID)
+	return err
 }
 
 const updateMFACredentialLastUsed = `-- name: UpdateMFACredentialLastUsed :exec

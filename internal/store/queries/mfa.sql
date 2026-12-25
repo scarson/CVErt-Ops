@@ -60,12 +60,6 @@ INSERT INTO mfa_challenges (user_id, challenge_type, token_hash, expires_at)
 VALUES ($1, $2, $3, $4)
 RETURNING *;
 
--- name: GetActiveEmailOTPChallenge :one
-SELECT * FROM mfa_challenges
-WHERE user_id = $1 AND challenge_type = 'email_otp' AND expires_at > now()
-ORDER BY created_at DESC
-LIMIT 1;
-
 -- name: GetActiveEmailOTPChallengeForUpdate :one
 SELECT * FROM mfa_challenges
 WHERE user_id = $1 AND challenge_type = 'email_otp' AND expires_at > now()
@@ -78,12 +72,17 @@ UPDATE mfa_challenges SET attempts = attempts + 1
 WHERE id = $1
 RETURNING attempts;
 
--- name: DeleteEmailOTPChallenges :execrows
-DELETE FROM mfa_challenges
-WHERE user_id = $1 AND challenge_type = 'email_otp';
+-- name: RetireEmailOTPChallenge :exec
+-- Makes an emailed code unusable for good and keeps its row, which the hourly limit counts.
+-- The expiry is the epoch and not now(), which is the start of this transaction: a
+-- transaction that started earlier would still find the code unexpired.
+UPDATE mfa_challenges SET expires_at = 'epoch' WHERE id = $1;
 
--- name: DeleteAllUserChallenges :execrows
-DELETE FROM mfa_challenges WHERE user_id = $1;
+-- name: RetireEmailOTPChallenges :exec
+-- Does for every emailed code of the user that can still be used what
+-- RetireEmailOTPChallenge does for one.
+UPDATE mfa_challenges SET expires_at = 'epoch'
+WHERE user_id = $1 AND challenge_type = 'email_otp' AND expires_at > now();
 
 -- name: DeleteRememberDeviceTokens :execrows
 DELETE FROM mfa_challenges
@@ -101,10 +100,11 @@ WHERE user_id = $1 AND challenge_type = 'email_otp'
   AND created_at > $2;
 
 -- name: DeleteExpiredChallenges :execrows
-DELETE FROM mfa_challenges WHERE expires_at < now();
-
--- name: DeleteChallenge :exec
-DELETE FROM mfa_challenges WHERE id = $1;
+-- An emailed code also stays for a day after it was sent, used or not: the hourly limit
+-- counts the rows.
+DELETE FROM mfa_challenges
+WHERE expires_at < now()
+  AND (challenge_type <> 'email_otp' OR created_at < now() - interval '1 day');
 
 -- name: IsOrgOwner :one
 -- Does this user have the 'owner' role in any org?

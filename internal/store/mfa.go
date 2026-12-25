@@ -328,7 +328,8 @@ func (s *Store) CountUnusedRecoveryCodes(ctx context.Context, userID uuid.UUID) 
 
 // ResetUserMFA atomically removes all MFA state for a user and increments
 // token_version to invalidate all sessions. All operations run in a single
-// transaction to prevent inconsistent intermediate states.
+// transaction to prevent inconsistent intermediate states. The rows of emailed codes
+// stay, unusable, because the hourly limit counts them.
 func (s *Store) ResetUserMFA(ctx context.Context, userID uuid.UUID) (int32, error) {
 	var newVersion int32
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
@@ -345,10 +346,10 @@ func (s *Store) ResetUserMFA(ctx context.Context, userID uuid.UUID) (int32, erro
 		if _, err := q.DeleteAllRecoveryCodes(ctx, userID); err != nil {
 			return err
 		}
-		if _, err := q.DeleteAllUserChallenges(ctx, userID); err != nil {
+		if _, err := q.DeleteRememberDeviceTokens(ctx, userID); err != nil {
 			return err
 		}
-		return nil
+		return q.RetireEmailOTPChallenges(ctx, userID)
 	})
 	if err != nil {
 		return 0, fmt.Errorf("reset user mfa: %w", err)
@@ -358,14 +359,33 @@ func (s *Store) ResetUserMFA(ctx context.Context, userID uuid.UUID) (int32, erro
 
 // --- MFA Challenge Operations (Email OTP + Remember Device) ---
 
-// CreateEmailOTPChallenge stores a new email OTP challenge for the user.
-// Previous challenges are left in place (expired rows are harmless since
-// verification filters on expires_at > now()) so that
-// CountRecentEmailOTPChallenges can count all requests within the rate
-// limit window.
-func (s *Store) CreateEmailOTPChallenge(ctx context.Context, userID uuid.UUID, codeHash string, expiresAt time.Time) error {
+// ErrEmailCodeLimit reports that the user was sent the most emailed codes allowed in an hour.
+var ErrEmailCodeLimit = errors.New("hourly limit of emailed codes reached")
+
+// CreateEmailOTPChallenge stores a code to email to the user, and from then on none of the
+// user's earlier codes can be used. If maxPerHour or more codes were stored for the user in
+// the last hour, whatever became of them, it changes nothing and returns ErrEmailCodeLimit.
+func (s *Store) CreateEmailOTPChallenge(ctx context.Context, userID uuid.UUID, codeHash string, expiresAt time.Time, maxPerHour int) error {
 	return s.withBypassTx(ctx, func(q *generated.Queries) error {
-		_, err := q.CreateMFAChallenge(ctx, generated.CreateMFAChallengeParams{
+		// The user's row comes first, as in ResetUserMFA. It also makes two requests of
+		// one user run one after the other, so the second counts the first one's code.
+		if _, err := q.LockUserForCredentialChange(ctx, userID); err != nil {
+			return err
+		}
+		sent, err := q.CountRecentEmailOTPChallenges(ctx, generated.CountRecentEmailOTPChallengesParams{
+			UserID:    userID,
+			CreatedAt: time.Now().Add(-time.Hour),
+		})
+		if err != nil {
+			return fmt.Errorf("count recent codes: %w", err)
+		}
+		if sent >= int64(maxPerHour) {
+			return ErrEmailCodeLimit
+		}
+		if err := q.RetireEmailOTPChallenges(ctx, userID); err != nil {
+			return fmt.Errorf("retire earlier codes: %w", err)
+		}
+		_, err = q.CreateMFAChallenge(ctx, generated.CreateMFAChallengeParams{
 			UserID:        userID,
 			ChallengeType: "email_otp",
 			TokenHash:     codeHash,
@@ -377,7 +397,7 @@ func (s *Store) CreateEmailOTPChallenge(ctx context.Context, userID uuid.UUID, c
 
 // VerifyEmailOTPChallenge consumes the active email OTP challenge as EmailCode describes.
 // Returns matched=true if the code was correct, exhausted=true if max attempts
-// were reached (challenge deleted).
+// were reached (the code cannot be used any more).
 func (s *Store) VerifyEmailOTPChallenge(ctx context.Context, userID uuid.UUID, codeHash string, maxAttempts int32) (matched bool, exhausted bool, err error) {
 	var res MFACodeResult
 	err = s.withBypassTx(ctx, func(q *generated.Queries) error {
@@ -460,16 +480,8 @@ func (s *Store) DeleteRememberDeviceTokens(ctx context.Context, userID uuid.UUID
 	})
 }
 
-// DeleteAllUserChallenges removes all challenges (email OTP + remember-device) for a user.
-func (s *Store) DeleteAllUserChallenges(ctx context.Context, userID uuid.UUID) error {
-	return s.withBypassTx(ctx, func(q *generated.Queries) error {
-		_, err := q.DeleteAllUserChallenges(ctx, userID)
-		return err
-	})
-}
-
 // CountRecentEmailOTPChallenges returns the number of email OTP challenges created
-// after the given timestamp, for rate limiting.
+// after the given timestamp, used and unusable ones included.
 func (s *Store) CountRecentEmailOTPChallenges(ctx context.Context, userID uuid.UUID, since time.Time) (int64, error) {
 	var n int64
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
@@ -486,8 +498,9 @@ func (s *Store) CountRecentEmailOTPChallenges(ctx context.Context, userID uuid.U
 	return n, nil
 }
 
-// DeleteExpiredChallenges removes all challenges past their expiry time.
-// Returns the number of rows deleted.
+// DeleteExpiredChallenges removes the remember-device tokens past their expiry time, and
+// the emailed codes past theirs that were sent more than a day ago: the hourly limit counts
+// the later ones. Returns the number of rows deleted.
 func (s *Store) DeleteExpiredChallenges(ctx context.Context) (int64, error) {
 	var n int64
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {

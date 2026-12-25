@@ -365,6 +365,7 @@ watch(
           <div class="flex items-center gap-2">
             <Input
               v-model="editName"
+              maxlength="255"
               data-testid="edit-name-input"
               aria-label="Watchlist name"
               class="max-w-sm text-lg font-semibold"

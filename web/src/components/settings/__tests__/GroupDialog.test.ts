@@ -79,6 +79,13 @@ describe('GroupDialog', () => {
       expect(descInput.value).toBe('')
     })
 
+    it('takes a name of at most 255 characters', async () => {
+      await mountDialog()
+      await flushPromises()
+
+      expect(getInput('group-name-input').maxLength).toBe(255)
+    })
+
     it('shows "Create" button text', async () => {
       await mountDialog()
       await flushPromises()

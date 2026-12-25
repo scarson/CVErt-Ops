@@ -29,14 +29,14 @@ const maxNlQueryLength = 1000
 // ── Request / response types ────────────────────────────────────────────────────
 
 type createSavedSearchRequest struct {
-	Name      string          `json:"name"`
+	Name      string          `json:"name" maxLength:"255"`
 	QueryJSON json.RawMessage `json:"query_json"`
 	NlQuery   *string         `json:"nl_query,omitempty"`
 	IsShared  bool            `json:"is_shared"`
 }
 
 type patchSavedSearchRequest struct {
-	Name      *string          `json:"name,omitempty"`
+	Name      *string          `json:"name,omitempty" maxLength:"255"`
 	QueryJSON *json.RawMessage `json:"query_json,omitempty"`
 	NlQuery   *string          `json:"nl_query,omitempty"`
 	IsShared  *bool            `json:"is_shared,omitempty"`

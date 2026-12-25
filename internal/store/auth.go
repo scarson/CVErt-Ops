@@ -76,9 +76,15 @@ var ErrProviderIdentityTaken = errors.New("the provider identity is linked to an
 // every later user. The user, the role, the link to the provider identity and the org are written
 // in one transaction, so a failure leaves none of them, and sign-ups run one at a time, so exactly
 // one of several concurrent ones is first, whichever server process runs them. If the identity is
-// linked to another user, it returns ErrProviderIdentityTaken.
+// linked to another user, it returns ErrProviderIdentityTaken; if the identity is not valid
+// (CheckProviderUserID), ErrProviderUserIDInvalid.
 // Uses withBypassTx — runs during registration before org context is established.
 func (s *Store) SignUpUser(ctx context.Context, signUp SignUp) (*generated.User, *generated.Organization, error) {
+	if signUp.Provider != "" {
+		if err := CheckProviderUserID(signUp.Provider, signUp.ProviderUserID); err != nil {
+			return nil, nil, fmt.Errorf("sign up user: %w", err)
+		}
+	}
 	var user generated.User
 	var org *generated.Organization
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
@@ -117,7 +123,7 @@ func (s *Store) SignUpUser(ctx context.Context, signUp SignUp) (*generated.User,
 		if !row.IsFirst {
 			return nil
 		}
-		created, err := createOrgWithOwner(ctx, q, signUp.DisplayName+"'s Organization", user.ID)
+		created, err := createOrgWithOwner(ctx, q, firstOrgName(signUp.DisplayName), user.ID)
 		if err != nil {
 			return err
 		}
@@ -128,6 +134,13 @@ func (s *Store) SignUpUser(ctx context.Context, signUp SignUp) (*generated.User,
 		return nil, nil, fmt.Errorf("sign up user: %w", err)
 	}
 	return &user, org, nil
+}
+
+// firstOrgName returns the name of the org created for the installation's first user. The
+// display name in it is cut where the whole would be longer than a name may be.
+func firstOrgName(displayName string) string {
+	const suffix = "'s Organization"
+	return truncateRunes(displayName, MaxNameLength-len(suffix)) + suffix
 }
 
 // GetUserByID returns the user with the given ID, or (nil, nil) if not found.
@@ -262,8 +275,12 @@ func revokeDevicesAndResetLinks(ctx context.Context, q *generated.Queries, userI
 	return nil
 }
 
-// UpsertUserIdentity creates or updates a user_identities row for the given provider.
+// UpsertUserIdentity creates or updates a user_identities row for the given provider. It
+// returns ErrProviderUserIDInvalid for an ID that CheckProviderUserID refuses.
 func (s *Store) UpsertUserIdentity(ctx context.Context, userID uuid.UUID, provider, providerUserID, email string) error {
+	if err := CheckProviderUserID(provider, providerUserID); err != nil {
+		return fmt.Errorf("upsert user identity: %w", err)
+	}
 	if err := s.q.UpsertUserIdentity(ctx, generated.UpsertUserIdentityParams{
 		UserID:         userID,
 		Provider:       provider,
@@ -276,8 +293,12 @@ func (s *Store) UpsertUserIdentity(ctx context.Context, userID uuid.UUID, provid
 }
 
 // GetUserByProviderID returns the user linked to the given OAuth provider identity,
-// or (nil, nil) if no such identity exists.
+// or (nil, nil) if no such identity exists. It returns ErrProviderUserIDInvalid for an ID that
+// CheckProviderUserID refuses.
 func (s *Store) GetUserByProviderID(ctx context.Context, provider, providerUserID string) (*generated.User, error) {
+	if err := CheckProviderUserID(provider, providerUserID); err != nil {
+		return nil, fmt.Errorf("get user by provider id: %w", err)
+	}
 	row, err := s.q.GetUserByProviderID(ctx, generated.GetUserByProviderIDParams{
 		Provider:       provider,
 		ProviderUserID: providerUserID,

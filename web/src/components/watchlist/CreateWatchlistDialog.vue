@@ -116,6 +116,7 @@ async function onUpdateOpen(open: boolean) {
           <Input
             id="watchlist-name"
             v-model="name"
+            maxlength="255"
             data-testid="watchlist-name-input"
             placeholder="e.g. Production Dependencies"
             :disabled="saving"

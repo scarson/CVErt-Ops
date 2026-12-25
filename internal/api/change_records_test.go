@@ -225,6 +225,16 @@ func TestAudit_Member(t *testing.T) {
 		{name: "one changed field", method: http.MethodPatch, path: path, body: `{"role":"member","active":true}`, status: http.StatusOK, action: "update", old: `{"active":false}`, new: `{"active":true}`},
 		{name: "refused role", method: http.MethodPatch, path: path, body: `{"role":"owner","active":false}`, status: http.StatusUnprocessableEntity},
 	})
+
+	// The end of an exemption gives the member the role their SCIM groups map.
+	setupSCIMGroupWithMapping(t, f.db, ctx, f.orgID, user.ID, "Admins", new("admin"))
+	requireAuditSteps(t, f, "member", user.ID.String(), []auditStep{
+		{name: "end the exemption", method: http.MethodPatch, path: path, body: `{"scim_exempt":false}`, status: http.StatusOK, action: "update", old: `{"scim_exempt":true,"role":"member"}`, new: `{"scim_exempt":false,"role":"admin"}`},
+		{name: "exempt again", method: http.MethodPatch, path: path, body: `{"role":"viewer","scim_exempt":true}`, status: http.StatusOK, action: "update", old: `{"scim_exempt":false,"role":"admin"}`, new: `{"scim_exempt":true,"role":"viewer"}`},
+		{name: "end it with a role the groups replace", method: http.MethodPatch, path: path, body: `{"role":"member","scim_exempt":false}`, status: http.StatusOK, action: "update", old: `{"scim_exempt":true,"role":"viewer"}`, new: `{"scim_exempt":false,"role":"admin"}`},
+		{name: "exempt as admin", method: http.MethodPatch, path: path, body: `{"scim_exempt":true}`, status: http.StatusOK, action: "update", old: `{"scim_exempt":false}`, new: `{"scim_exempt":true}`},
+		{name: "end it with a role the groups restore", method: http.MethodPatch, path: path, body: `{"role":"member","scim_exempt":false}`, status: http.StatusOK, action: "update", old: `{"scim_exempt":true}`, new: `{"scim_exempt":false}`},
+	})
 }
 
 func TestAudit_MFASettings(t *testing.T) {

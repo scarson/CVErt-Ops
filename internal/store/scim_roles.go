@@ -314,6 +314,34 @@ func (s *Store) RecomputeSCIMRole(ctx context.Context, orgID, userID uuid.UUID, 
 	return change, nil
 }
 
+// EndSCIMExemption clears userID's SCIM exemption in orgID and gives them the highest
+// role their SCIM groups map, in one transaction: the group changes made while they were
+// exempt skipped them. A member whose groups map no role keeps the role they have, as does
+// an owner. It returns the role change made, or nil.
+func (s *Store) EndSCIMExemption(ctx context.Context, orgID, userID uuid.UUID) (*SCIMRoleChange, error) {
+	var change *SCIMRoleChange
+	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		member, isMember, err := lockMemberForSCIMRole(ctx, q, orgID, userID)
+		if err != nil || !isMember {
+			return err
+		}
+		if err := q.UpdateOrgMemberSCIMExempt(ctx, generated.UpdateOrgMemberSCIMExemptParams{
+			OrgID:      orgID,
+			UserID:     userID,
+			ScimExempt: false,
+		}); err != nil {
+			return fmt.Errorf("clear exemption: %w", err)
+		}
+		member.ScimExempt = false
+		change, err = setSCIMRole(ctx, q, orgID, userID, member, member.Role)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("end SCIM exemption: %w", err)
+	}
+	return change, nil
+}
+
 // lockSCIMGroupForMemberChange locks the SCIM group row FOR SHARE and returns its
 // mapping, or found false if the group does not exist.
 func lockSCIMGroupForMemberChange(ctx context.Context, q *generated.Queries, orgID, scimGroupID uuid.UUID) (generated.LockSCIMGroupForMemberChangeRow, bool, error) {

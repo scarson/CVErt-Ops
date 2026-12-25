@@ -4,6 +4,8 @@ package store_test
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -599,5 +601,90 @@ func TestDeleteSCIMGroupAndSetRoles_SkipsReplacedMembership(t *testing.T) {
 	}
 	if got := mustOrgRole(t, s, f.org, second); got != "member" {
 		t.Errorf("replaced membership role = %q, want member (unchanged)", got)
+	}
+}
+
+// TestEndSCIMExemption verifies that ending a member's exemption gives them the highest
+// role their SCIM groups map, in the transaction that clears the flag, and leaves the role
+// of an owner and of a member whose groups map none.
+func TestEndSCIMExemption(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := testutil.NewTestDB(t)
+	viewer, admin := "viewer", "admin"
+	for _, tc := range []struct {
+		name, role string
+		mapped     []*string
+		want       string
+	}{
+		{"the highest mapped role", "member", []*string{&viewer, &admin}, "admin"},
+		{"a lower mapped role", "admin", []*string{&viewer, nil}, "viewer"},
+		{"a mapped role they have", "viewer", []*string{&viewer}, "viewer"},
+		{"no mapped role", "admin", []*string{nil}, "admin"},
+		{"no SCIM group", "member", nil, "member"},
+		{"an owner", "owner", []*string{&viewer}, "owner"},
+	} {
+		org := s.MustCreateOrg(t, ctx, tc.name)
+		user := mustCreateOrgMemberUser(t, s, org.ID, strings.ReplaceAll(tc.name, " ", "-")+"@example.com", tc.role)
+		for i, role := range tc.mapped {
+			group := mustCreateSCIMGroup(t, s, org.ID, fmt.Sprintf("group %d", i))
+			if err := s.UpdateSCIMGroupMapping(ctx, org.ID, group, role, nil); err != nil {
+				t.Fatalf("UpdateSCIMGroupMapping: %v", err)
+			}
+			mustAddSCIMGroupMember(t, s, org.ID, group, user)
+		}
+		if err := s.UpdateOrgMemberSCIMExempt(ctx, org.ID, user, true); err != nil {
+			t.Fatalf("UpdateOrgMemberSCIMExempt: %v", err)
+		}
+
+		change, err := s.AppStore.EndSCIMExemption(ctx, org.ID, user)
+		if err != nil {
+			t.Fatalf("%s: EndSCIMExemption: %v", tc.name, err)
+		}
+		if tc.role == tc.want && change != nil {
+			t.Errorf("%s: change = %+v, want none", tc.name, change)
+		}
+		if tc.role != tc.want && (change == nil || *change != store.SCIMRoleChange{UserID: user, OldRole: tc.role, NewRole: tc.want}) {
+			t.Errorf("%s: change = %+v, want %s to %s", tc.name, change, tc.role, tc.want)
+		}
+		member, err := s.GetOrgMemberFull(ctx, org.ID, user)
+		if err != nil || member == nil {
+			t.Fatalf("GetOrgMemberFull = %+v, %v", member, err)
+		}
+		if member.Role != tc.want || member.ScimExempt {
+			t.Errorf("%s: member has role %s, exempt %v; want %s and not exempt", tc.name, member.Role, member.ScimExempt, tc.want)
+		}
+	}
+}
+
+// TestEndSCIMExemption_WaitsForMappingChange verifies that the role comes from the mapping
+// as a mapping change in progress commits it: that change skipped the member, who was exempt.
+func TestEndSCIMExemption_WaitsForMappingChange(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := testutil.NewTestDB(t)
+	f := newSCIMRoleFixture(t, s, "viewer")
+	if err := s.UpdateOrgMemberSCIMExempt(ctx, f.org, f.user, true); err != nil {
+		t.Fatalf("UpdateOrgMemberSCIMExempt: %v", err)
+	}
+	mapping := mustBegin(t, s.DB())
+	mustExec(t, mapping, `UPDATE scim_groups SET mapped_role = 'member' WHERE id = $1`, f.scimGroup)
+	mustExec(t, mapping, `SELECT 1 FROM org_members WHERE org_id = $1 AND user_id = $2 FOR NO KEY UPDATE`, f.org, f.user)
+
+	finished := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		defer close(finished)
+		_, err := s.AppStore.EndSCIMExemption(ctx, f.org, f.user)
+		done <- err
+	}()
+	s.WaitForLockWait(t, ctx, "GetOrgMemberForSCIMRole", finished)
+	mustCommit(t, mapping)
+	<-finished
+	if err := <-done; err != nil {
+		t.Fatalf("EndSCIMExemption: %v", err)
+	}
+	if got := mustOrgRole(t, s, f.org, f.user); got != "member" {
+		t.Errorf("role = %q, want member, the role the change mapped", got)
 	}
 }

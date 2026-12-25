@@ -5,12 +5,15 @@ package store_test
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -1321,5 +1324,199 @@ func TestCleanupBrowserSessions_BatchSizeLimit(t *testing.T) {
 		if n != want {
 			t.Errorf("batch %d deleted = %d, want %d", i+1, n, want)
 		}
+	}
+}
+
+// ruleRunIDs returns the IDs of the rule runs left, read with the superuser store.
+func ruleRunIDs(t *testing.T, ctx context.Context, db *testutil.TestDB) map[uuid.UUID]bool {
+	t.Helper()
+	var ids []uuid.UUID
+	if err := db.Pool().QueryRow(ctx, "SELECT COALESCE(array_agg(id), '{}') FROM alert_rule_runs").Scan(&ids); err != nil {
+		t.Fatalf("read rule runs: %v", err)
+	}
+	left := make(map[uuid.UUID]bool, len(ids))
+	for _, id := range ids {
+		left[id] = true
+	}
+	return left
+}
+
+// TestCleanupAlertRuleRuns_StartedBeforeCutoff cleans as the app role, which row-level
+// security binds: the runs of every org go by the time they started, whatever their
+// status, and whether or not their rule or org still exists.
+func TestCleanupAlertRuleRuns_StartedBeforeCutoff(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	org := db.MustCreateOrg(t, ctx, "RuleRunOrg")
+	rule := db.MustCreateAlertRule(t, ctx, org.ID, "LiveRule")
+	deletedRule := db.MustCreateAlertRule(t, ctx, org.ID, "DeletedRule")
+	if err := db.SoftDeleteAlertRule(ctx, org.ID, deletedRule.ID); err != nil {
+		t.Fatalf("SoftDeleteAlertRule: %v", err)
+	}
+	deletedOrg := db.MustCreateOrg(t, ctx, "DeletedRuleRunOrg")
+	orphanRule := db.MustCreateAlertRule(t, ctx, deletedOrg.ID, "RuleOfDeletedOrg")
+	if _, err := db.DB().ExecContext(ctx, `UPDATE organizations SET deleted_at = now() WHERE id = $1`, deletedOrg.ID); err != nil {
+		t.Fatalf("delete org: %v", err)
+	}
+
+	cutoff := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	before, after := cutoff.Add(-time.Microsecond), cutoff.Add(time.Microsecond)
+	expired, kept := map[string]uuid.UUID{}, map[string]uuid.UUID{}
+	for _, status := range []string{"complete", "partial", "error", "running"} {
+		expired[status] = db.MustRecordRuleRun(t, ctx, org.ID, rule.ID, status, before)
+		kept[status] = db.MustRecordRuleRun(t, ctx, org.ID, rule.ID, status, after)
+	}
+	kept["started at the cutoff"] = db.MustRecordRuleRun(t, ctx, org.ID, rule.ID, "complete", cutoff)
+	expired["deleted rule"] = db.MustRecordRuleRun(t, ctx, org.ID, deletedRule.ID, "complete", before)
+	kept["deleted rule"] = db.MustRecordRuleRun(t, ctx, org.ID, deletedRule.ID, "complete", after)
+	expired["deleted org"] = db.MustRecordRuleRun(t, ctx, deletedOrg.ID, orphanRule.ID, "complete", before)
+	kept["deleted org"] = db.MustRecordRuleRun(t, ctx, deletedOrg.ID, orphanRule.ID, "complete", after)
+
+	n, err := db.AppStore.CleanupAlertRuleRuns(ctx, cutoff, 100)
+	if err != nil {
+		t.Fatalf("CleanupAlertRuleRuns: %v", err)
+	}
+	if n != int64(len(expired)) {
+		t.Errorf("deleted = %d, want %d", n, len(expired))
+	}
+	left := ruleRunIDs(t, ctx, db)
+	for name, id := range expired {
+		if left[id] {
+			t.Errorf("%s: the run started before the cutoff was kept", name)
+		}
+	}
+	for name, id := range kept {
+		if !left[id] {
+			t.Errorf("%s: the run not started before the cutoff was deleted", name)
+		}
+	}
+
+	// A process that records the outcome of a deleted run gets no error and no row.
+	interrupted := expired["running"]
+	if err := db.AppStore.UpdateAlertRuleRun(ctx, interrupted, "complete", 1, 0, nil); err != nil {
+		t.Errorf("UpdateAlertRuleRun of a deleted run: %v", err)
+	}
+	if ruleRunIDs(t, ctx, db)[interrupted] {
+		t.Error("recording the outcome of a deleted run brought its row back")
+	}
+}
+
+// TestCleanupAlertRuleRuns_OldestFirstInBatches deletes at most a batch at a time, the
+// oldest runs first.
+func TestCleanupAlertRuleRuns_OldestFirstInBatches(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := db.MustCreateOrg(t, ctx, "RuleRunBatchOrg")
+	rule := db.MustCreateAlertRule(t, ctx, org.ID, "BatchRule")
+
+	cutoff := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	runs := make([]uuid.UUID, 5) // runs[i] is the i-th oldest, inserted newest first
+	for i := len(runs) - 1; i >= 0; i-- {
+		runs[i] = db.MustRecordRuleRun(t, ctx, org.ID, rule.ID, "complete", cutoff.Add(time.Duration(i-len(runs))*time.Hour))
+	}
+	deleted := 0
+	for _, want := range []int64{2, 2, 1, 0} {
+		n, err := db.AppStore.CleanupAlertRuleRuns(ctx, cutoff, 2)
+		if err != nil {
+			t.Fatalf("CleanupAlertRuleRuns: %v", err)
+		}
+		if n != want {
+			t.Fatalf("batch deleted %d runs, want %d", n, want)
+		}
+		deleted += int(n)
+		left := ruleRunIDs(t, ctx, db)
+		for i, id := range runs {
+			if left[id] != (i >= deleted) {
+				t.Errorf("after %d deletions the run at place %d by age is there: %v, want %v", deleted, i, left[id], i >= deleted)
+			}
+		}
+	}
+}
+
+// explainedExec runs a statement sent with ExecContext under EXPLAIN ANALYZE and keeps its
+// plan. It reports no affected rows.
+type explainedExec struct {
+	*sql.Tx
+	plan []byte
+}
+
+func (e *explainedExec) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	return driver.RowsAffected(0), e.QueryRowContext(ctx, "EXPLAIN (ANALYZE, FORMAT JSON) "+query, args...).Scan(&e.plan)
+}
+
+// TestCleanupAlertRuleRuns_ReadsOnlyExpiredRuns explains the cleanup as the app role over a
+// month of runs, one day of which has expired. It must find the expired runs through the
+// index on started_at and read no other run.
+func TestCleanupAlertRuleRuns_ReadsOnlyExpiredRuns(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := db.MustCreateOrg(t, ctx, "RuleRunPlanOrg")
+	rule := db.MustCreateAlertRule(t, ctx, org.ID, "PlanRule")
+
+	const days, perDay = 31, 1000
+	start := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	// One statement: as many calls of the store method would take most of the test's time.
+	if _, err := db.DB().ExecContext(ctx, `
+		INSERT INTO alert_rule_runs (rule_id, org_id, path, status, started_at, finished_at)
+		SELECT $1, $2, 'batch', 'complete', s, s
+		FROM (SELECT $3::timestamptz + n * interval '1 day' / $4::int AS s FROM generate_series(0, $5::int - 1) n) runs`,
+		rule.ID, org.ID, start, perDay, days*perDay); err != nil {
+		t.Fatalf("seed rule runs: %v", err)
+	}
+	if _, err := db.DB().ExecContext(ctx, "ANALYZE alert_rule_runs"); err != nil {
+		t.Fatalf("analyze: %v", err)
+	}
+
+	tx, err := db.AppStore.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, "SET LOCAL app.bypass_rls = 'on'"); err != nil {
+		t.Fatalf("set bypass_rls: %v", err)
+	}
+	explained := &explainedExec{Tx: tx}
+	if _, err := generated.New(explained).CleanupAlertRuleRuns(ctx, generated.CleanupAlertRuleRunsParams{
+		Cutoff: start.AddDate(0, 0, 1), BatchSize: 10000,
+	}); err != nil {
+		t.Fatalf("explain: %v", err)
+	}
+
+	type node struct {
+		Type     string  `json:"Node Type"`
+		Relation string  `json:"Relation Name"`
+		Index    string  `json:"Index Name"`
+		Cond     string  `json:"Index Cond"`
+		Rows     float64 `json:"Actual Rows"`
+		Loops    float64 `json:"Actual Loops"`
+		Plans    []node  `json:"Plans"`
+	}
+	var plans []struct{ Plan node }
+	if err := json.Unmarshal(explained.plan, &plans); err != nil || len(plans) != 1 {
+		t.Fatalf("parse plan: %v\n%s", err, explained.plan)
+	}
+	found := 0.0 // runs that a condition on started_at found in its index
+	var check func(n node)
+	check = func(n node) {
+		if n.Type == "Seq Scan" && n.Relation == "alert_rule_runs" {
+			t.Error("the cleanup reads the whole table")
+		}
+		if n.Index == "alert_rule_runs_started_at_idx" && strings.Contains(n.Cond, "started_at <") {
+			found += n.Rows * n.Loops
+		}
+		for _, child := range n.Plans {
+			check(child)
+		}
+	}
+	check(plans[0].Plan)
+	if found != perDay {
+		t.Errorf("the index on started_at gave %v runs, want the %d expired ones", found, perDay)
+	}
+	if t.Failed() {
+		t.Logf("plan: %s", explained.plan)
 	}
 }

@@ -45,6 +45,24 @@ func (s *Store) CleanupFeedFetchLog(ctx context.Context, cutoff time.Time, batch
 	return n, nil
 }
 
+// CleanupAlertRuleRuns deletes up to batchSize alert rule runs, across all orgs, that
+// started before cutoff, whatever their status.
+func (s *Store) CleanupAlertRuleRuns(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+	var n int64
+	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
+		var err error
+		n, err = q.CleanupAlertRuleRuns(ctx, generated.CleanupAlertRuleRunsParams{
+			Cutoff:    cutoff,
+			BatchSize: int32(batchSize), //nolint:gosec // G115: batch sizes are always small
+		})
+		return err
+	})
+	if err != nil {
+		return 0, fmt.Errorf("cleanup alert_rule_runs: %w", err)
+	}
+	return n, nil
+}
+
 // CleanupAlertEvents deletes up to batchSize rows for the given orgs older than cutoff.
 func (s *Store) CleanupAlertEvents(ctx context.Context, orgIDs []uuid.UUID, cutoff time.Time, batchSize int) (int64, error) {
 	var n int64

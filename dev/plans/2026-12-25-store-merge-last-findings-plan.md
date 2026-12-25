@@ -102,11 +102,11 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-25 — 1 round (Astra turn 033, plan and diff together): no findings on the changes; corrections to the list for Sam applied
-**Overall:** 1/1 phases shipped.
+**Overall:** 1/1 phases shipped; PR #595 merged at `e1cd307e` on 2026-12-25.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — merge-fed DSL status test; `new(value)` | ✅ Shipped | `f8f9b58a`, `65b86eaf` | PR to follow |
+| 1 — merge-fed DSL status test; `new(value)` | ✅ Shipped | `f8f9b58a`, `65b86eaf` | PR #595 merged at `e1cd307e` |
 
 ### Deviations
 - _None yet._
@@ -116,7 +116,7 @@ notes and commit messages.
 
 ## Phase 1 — merge-fed DSL status test; `new(value)`
 
-**Execution Status:** ✅ SHIPPED at `f8f9b58a` and `65b86eaf` on 2026-12-25 (PR to dev to follow; merge SHA recorded after merge)
+**Execution Status:** ✅ SHIPPED at `f8f9b58a` and `65b86eaf` on 2026-12-25 (PR #595 merged at `e1cd307e`)
 
 1. `internal/store/dsl_executor_test.go`, `TestExecuteDSLQuery_StatusFilter`: ingest the CVE with no status from CISA KEV, which sends none, and the rejected one from NVD with `Rejected`, both through `TestDB.IngestCVEs`. IDs become `CVE-2024-1001` and `CVE-2024-1002`, because `IngestCVEs` accepts only canonical IDs. The assertion stays: only the CVE with no status comes back.
 2. `internal/merge`: replace the 23 `f64Ptr(value)` calls with `new(value)` and delete the helper. By file: `resolve_test.go` 18, `resolve_custom_test.go` 3, `canonical_test.go` 2. Every argument is a float64, so the pointer type does not change.

@@ -90,14 +90,23 @@ docker compose -f docker/compose.yml --env-file .env --profile app run --rm migr
 
 ## 5. Create First Admin User
 
-Register the first user through the API or web UI. Then promote them to site admin via the database:
+Register the first user with an email address and a password, at `/register` in the web UI or through `POST /api/v1/auth/register`. This works in both registration modes. That user is the site admin and the owner of a first organization.
+
+An instance has at most one site admin, and neither the API nor the web UI can change who it is. Set it in the database in two cases:
+
+- The first user signed up through GitHub or Google, which makes nobody site admin.
+- Another user is to be the site admin.
+
+The command takes the role from its holder, if there is one, and gives it to the account with the address you put in place of `admin@example.com`:
 
 ```bash
 docker compose -f docker/compose.yml --env-file .env exec postgres psql -U cvert_ops -d cvert_ops \
-  -c "UPDATE users SET is_site_admin = true WHERE lower(email) = lower('admin@example.com');"
+  -c "UPDATE users SET is_site_admin = false WHERE is_site_admin; UPDATE users SET is_site_admin = true WHERE lower(email) = lower('admin@example.com');"
 ```
 
-Once you have a site admin, they can manage all users, organizations, and system settings through the admin UI at `/admin/dashboard`.
+The last line of its output must be `UPDATE 1`. `UPDATE 0` means that no account has that address, and that the instance has no site admin until you run the command with the right one.
+
+The site admin manages users, organizations, feeds and deliveries in the web UI, from `/admin/dashboard`. After a change in the database, reload the web UI to see the admin pages.
 
 ## 6. Verify Installation
 

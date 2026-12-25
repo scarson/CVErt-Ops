@@ -27,9 +27,10 @@
 - A body that cannot be decoded, an attribute named twice and an unreadable `active` stay 400 with `active: false` present: they leave open what was asked.
 - A create with `active: false` ends with a deactivated membership whether it finds the member or creates them. The membership exists, so a later `active: true` through PUT, PATCH or POST activates it.
 - A group PATCH sets the group's attributes once, before its member operations, so a 409 leaves the group and its members unchanged. An attribute the PATCH does not name keeps its value; a PUT without `externalId` clears it.
-- A group `replace` of `members` with null or no value gets 400. Okta's documentation shows a group rename as a `replace` without a path whose value holds `id` and `displayName`, and a full membership push as a `replace` of path `members`; Entra ID's shows a path in every group operation.
+- A group `replace` of `members` with null, no value or a member whose value is no user ID gets 400: skipping such a member would remove everyone the request could not name. An `add` and a `remove` skip it. Okta's documentation shows a group rename as a `replace` without a path whose value holds `id` and `displayName`, and a full membership push as a `replace` of path `members`; Entra ID's shows a path in every group operation.
 - A deactivation locks the memberships of the org's active owners, in user ID order, before it counts them.
 - A value PostgreSQL cannot store (SQLSTATE 22021 or 54000) is a refusal of that attribute; any other database error stays a 500 and applies nothing.
+- `LinkSCIMUser` leaves the member one `externalId`, the one the create names, so the answer and later lookups agree. It looks the link up again under the membership lock: a create that waited for a PUT changing the `externalId` gets 409 and does not undo the change.
 - An account disabled by a site admin counts as not wholly managed. The disable is an UPDATE of the account row, so the same lock orders it against a SCIM change.
 - An `oidc:` identity of the org's own SSO connection counts as another identity. An exception for it would change nothing: linking one needs a signed-in user, who therefore has a password or another provider's identity, and nothing removes either.
 

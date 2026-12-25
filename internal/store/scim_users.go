@@ -67,7 +67,7 @@ type SCIMUserUpdate struct {
 }
 
 // LinkSCIMUser finds the member a SCIM create names, by externalId and otherwise
-// by email, links the externalId to them, and activates or deactivates the
+// by email, makes the externalId their only link, and activates or deactivates the
 // membership unless the member is SCIM-exempt. It returns (nil, nil) if no
 // account has the externalId or the email. It changes nothing when it returns an
 // error: ErrSCIMAccountNotMember, ErrSCIMExternalIDTaken if the account linked to
@@ -84,11 +84,8 @@ func (s *Store) LinkSCIMUser(ctx context.Context, orgID uuid.UUID, provider, ext
 	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
 		linked := true
 		var userID uuid.UUID
-		account, err := q.GetAccountBySCIMIdentity(ctx, generated.GetAccountBySCIMIdentityParams{
-			UserName:   userName,
-			Provider:   provider,
-			ExternalID: externalID,
-		})
+		identity := generated.GetAccountBySCIMIdentityParams{UserName: userName, Provider: provider, ExternalID: externalID}
+		account, err := q.GetAccountBySCIMIdentity(ctx, identity)
 		switch {
 		case err == nil:
 			if !account.UserNameMatches {
@@ -116,6 +113,14 @@ func (s *Store) LinkSCIMUser(ctx context.Context, orgID uuid.UUID, provider, ext
 			return err
 		}
 
+		if linked {
+			// A request that held the membership may have changed the member's externalId.
+			account, err = q.GetAccountBySCIMIdentity(ctx, identity)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("find account by externalId: %w", err)
+			}
+			linked = err == nil && account.ID == userID
+		}
 		if !linked {
 			current, err := scimExternalID(ctx, q, provider, userID)
 			if err != nil {
@@ -124,9 +129,9 @@ func (s *Store) LinkSCIMUser(ctx context.Context, orgID uuid.UUID, provider, ext
 			if current != "" && current != externalID {
 				return ErrSCIMUserNameTaken
 			}
-			if err := setSCIMExternalID(ctx, q, provider, userID, externalID, userName); err != nil {
-				return err
-			}
+		}
+		if err := setSCIMExternalID(ctx, q, provider, userID, externalID, userName); err != nil {
+			return err
 		}
 
 		change := SCIMUserResult{}

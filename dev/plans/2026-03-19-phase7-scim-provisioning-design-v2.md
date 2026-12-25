@@ -297,6 +297,7 @@ or POST with active = true activates the member.
 1. Check user_identities for provider='scim:{config_id}', provider_user_id=externalId
    → If found AND the account's email is not userName (ignoring case) → 409
    → If found AND NOT a member of this org → 409, audit entry
+   → If found AND a member, any other externalId of this config linked to the user is unlinked
    → If found AND org member is active:
        return existing user (200). Idempotent — initial sync hits this.
    → If found AND org member is deactivated:
@@ -464,7 +465,8 @@ Index-based pagination.
    op: "replace", path: "members", value: [{value: "user-uuid"}, ...]
      → adds and removes members so that the group has exactly those listed
        (RFC 7644 §3.5.2.3; Okta's full membership push). [] removes every member;
-       null or no value → 400 invalidValue, because neither says so
+       null, no value, or a member whose value is no user ID → 400 invalidValue,
+       because none of them says who is to go
 
    op: "add" or "replace", path: "displayName" or "externalId", value: a non-empty string
      → UPDATE that column of scim_groups; the other keeps its value. An add to a

@@ -303,6 +303,62 @@ func TestCreateSCIMUser_AllOrNothing(t *testing.T) {
 	}
 }
 
+// TestLinkSCIMUser_KeepsOneLink verifies that a create which names one of several externalIds
+// linked to a member answers with that one and removes the others.
+func TestLinkSCIMUser_KeepsOneLink(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "SCIMOneLinkOrg")
+	userID := mustCreateSCIMUser(t, s, org.ID, "e1", "linked@example.com")
+	if err := s.UpsertUserIdentity(ctx, userID, testSCIMProvider, "e2", "linked@example.com"); err != nil {
+		t.Fatalf("UpsertUserIdentity: %v", err)
+	}
+	result, err := s.AppStore.LinkSCIMUser(ctx, org.ID, testSCIMProvider, "e2", "linked@example.com", true)
+	if err != nil || result == nil || result.ExternalID != "e2" {
+		t.Fatalf("LinkSCIMUser = %+v, %v; want the member under e2", result, err)
+	}
+	var links int
+	if err := s.DB().QueryRowContext(ctx, `SELECT count(*) FROM user_identities WHERE user_id = $1 AND provider = $2`, userID, testSCIMProvider).Scan(&links); err != nil {
+		t.Fatalf("count links: %v", err)
+	}
+	if links != 1 {
+		t.Errorf("links = %d, want 1", links)
+	}
+}
+
+// TestLinkSCIMUser_WaitsForExternalIDChange verifies that a create which names the member's
+// externalId, and waits while another request changes that externalId, does not undo the change.
+func TestLinkSCIMUser_WaitsForExternalIDChange(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "SCIMLinkRaceOrg")
+	userID := mustCreateSCIMUser(t, s, org.ID, "e1", "relinked@example.com")
+
+	change := mustBegin(t, s.DB())
+	mustExec(t, change, `SELECT 1 FROM org_members WHERE org_id = $1 AND user_id = $2 FOR NO KEY UPDATE`, org.ID, userID)
+	mustExec(t, change, `UPDATE user_identities SET provider_user_id = 'e2' WHERE user_id = $1 AND provider = $2`, userID, testSCIMProvider)
+
+	finished := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		defer close(finished)
+		_, err := s.AppStore.LinkSCIMUser(ctx, org.ID, testSCIMProvider, "e1", "relinked@example.com", true)
+		done <- err
+	}()
+	s.WaitForLockWait(t, ctx, "LockMembershipForSCIMUser", finished)
+	mustCommit(t, change)
+	<-finished
+	if err := <-done; !errors.Is(err, store.ErrSCIMUserNameTaken) {
+		t.Errorf("error = %v, want ErrSCIMUserNameTaken", err)
+	}
+	identity, err := s.GetIdentityByProviderAndUser(ctx, testSCIMProvider, userID)
+	if err != nil || identity == nil || identity.ProviderUserID != "e2" {
+		t.Errorf("identity = %+v, %v; want e2", identity, err)
+	}
+}
+
 // TestLinkSCIMUser_WaitsForMembershipRemoval verifies that a link which runs
 // while the member is being removed from the org waits and then refuses, linking
 // nothing.

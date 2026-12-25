@@ -5,6 +5,7 @@
 import { ref, computed } from 'vue'
 import { useRoute, useRouter, RouterLink } from 'vue-router'
 import { useCheckedMessage } from '@/composables/useCheckedMessage'
+import { MIN_PASSWORD_LENGTH, validateNewPassword } from '@/lib/password'
 import { useAuthStore } from '@/stores/auth'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -22,7 +23,7 @@ const submitting = ref(false)
 const success = ref(false)
 const error = ref('')
 
-const checkPasswords = () => (password.value === confirmPassword.value ? '' : 'Passwords do not match')
+const checkPasswords = () => validateNewPassword(password.value, confirmPassword.value)
 useCheckedMessage(error, checkPasswords)
 
 async function onSubmit() {
@@ -81,9 +82,9 @@ async function onSubmit() {
               id="password"
               v-model="password"
               type="password"
-              placeholder="Minimum 16 characters"
+              :placeholder="`Minimum ${MIN_PASSWORD_LENGTH} characters`"
               required
-              minlength="16"
+              :minlength="MIN_PASSWORD_LENGTH"
               autocomplete="new-password"
             />
           </div>
@@ -95,7 +96,7 @@ async function onSubmit() {
               type="password"
               placeholder="Re-enter your password"
               required
-              minlength="16"
+              :minlength="MIN_PASSWORD_LENGTH"
               autocomplete="new-password"
             />
           </div>

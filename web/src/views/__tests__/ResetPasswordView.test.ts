@@ -100,6 +100,22 @@ describe('ResetPasswordView', () => {
       await wrapper.find('#confirm-password').setValue('new-password-1234567')
       expect(wrapper.text()).not.toContain('Passwords do not match')
     })
+
+    // The browser's own check of minlength skips a value that a password manager filled in.
+    it('says the minimum length before it asks the server', async () => {
+      const auth = useAuthStore()
+      vi.spyOn(auth, 'resetPassword')
+      const wrapper = await mountResetPassword()
+      expect(wrapper.get('#password').attributes('minlength')).toBe('16')
+
+      await wrapper.find('#password').setValue('fifteen-chars-x')
+      await wrapper.find('#confirm-password').setValue('fifteen-chars-x')
+      await wrapper.find('form').trigger('submit')
+      await flushPromises()
+
+      expect(wrapper.get('[role="alert"]').text()).toBe('Password must be at least 16 characters')
+      expect(auth.resetPassword).not.toHaveBeenCalled()
+    })
   })
 
   describe('form submission', () => {

@@ -357,7 +357,7 @@ func TestAuditAPI_CrossOrgIsolation(t *testing.T) {
 	srv, ts, _, tokenA, orgIDA := setupAuditAPIOrg(t, db)
 
 	// Create org B (enterprise) with a separate user.
-	// BootstrapFirstUserOrg only creates an org for the first user, so we
+	// SignUpUser only creates an org for the first user, so we
 	// must create org B explicitly and add user B as owner.
 	regB := doRegister(t, ctx, ts, "audit-orgb@example.com", "test-password-1234")
 	userBID, _ := uuid.Parse(regB.UserID)

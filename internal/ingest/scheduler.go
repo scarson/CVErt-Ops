@@ -1,4 +1,4 @@
-// ABOUTME: Periodically enqueues feed ingestion jobs based on configured intervals.
+// ABOUTME: Periodically enqueues feed ingestion and alert evaluation jobs at their intervals.
 // ABOUTME: Checks sync state timing and deduplicates to avoid double-scheduling.
 package ingest
 
@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -34,7 +35,7 @@ type SchedulerStore interface {
 	EnqueueJob(ctx context.Context, queue string, priority int32, payload json.RawMessage, lockKey *string, maxAttempts int32, runAfter *time.Time) (uuid.UUID, error)
 }
 
-// FeedScheduleEntry defines a single feed's scheduling parameters.
+// FeedScheduleEntry defines the scheduling parameters of a single feed or alert job.
 // Exported so that main.go can build entries from generic feed configs.
 type FeedScheduleEntry struct {
 	FeedName string
@@ -42,7 +43,8 @@ type FeedScheduleEntry struct {
 	Interval time.Duration
 }
 
-var defaultSchedule = []FeedScheduleEntry{
+// builtInFeedSchedule has one entry for each of KnownFeeds.
+var builtInFeedSchedule = []FeedScheduleEntry{
 	{FeedName: "nvd", Queue: "feed_ingest", Interval: 2 * time.Hour},
 	{FeedName: "mitre", Queue: "feed_ingest", Interval: 24 * time.Hour},
 	{FeedName: "kev", Queue: "feed_ingest", Interval: 24 * time.Hour},
@@ -51,24 +53,29 @@ var defaultSchedule = []FeedScheduleEntry{
 	{FeedName: "msrc", Queue: "feed_ingest", Interval: 24 * time.Hour},
 	{FeedName: "redhat", Queue: "feed_ingest", Interval: 12 * time.Hour},
 	{FeedName: "epss", Queue: "epss_ingest", Interval: 24 * time.Hour},
+}
+
+// AlertZombieSweepName is the feed_sync_state name of the job that sweeps rules stuck in
+// activation.
+const AlertZombieSweepName = "alert:zombie_sweep"
+
+// alertSchedule holds the alert evaluation jobs. Every scheduler runs them, whatever feeds
+// it has: CVEs also arrive through the ingest endpoint. The job of each entry records its
+// runs in feed_sync_state under the entry's name, which spaces them by the interval across
+// all processes.
+var alertSchedule = []FeedScheduleEntry{
 	{FeedName: "alert:batch", Queue: "alert_batch", Interval: 2 * time.Minute},
 	{FeedName: "alert:epss", Queue: "alert_epss", Interval: 24 * time.Hour},
-	{FeedName: "alert:zombie_sweep", Queue: "alert_zombie_sweep", Interval: 5 * time.Minute},
+	{FeedName: AlertZombieSweepName, Queue: "alert_zombie_sweep", Interval: 5 * time.Minute},
 }
 
 // BuiltInFeedSchedule returns the schedule entries of the built-in feeds, without the
 // alert evaluation jobs that the scheduler also runs.
 func BuiltInFeedSchedule() []FeedScheduleEntry {
-	var feeds []FeedScheduleEntry
-	for _, entry := range defaultSchedule {
-		if IsReservedSourceName(entry.FeedName) {
-			feeds = append(feeds, entry)
-		}
-	}
-	return feeds
+	return slices.Clone(builtInFeedSchedule)
 }
 
-// Scheduler periodically enqueues feed ingestion jobs.
+// Scheduler periodically enqueues feed ingestion and alert evaluation jobs.
 type Scheduler struct {
 	store        SchedulerStore
 	schedule     []FeedScheduleEntry
@@ -77,12 +84,12 @@ type Scheduler struct {
 	feedState    metrics.FeedStateGauges
 }
 
-// NewScheduler creates a scheduler that uses the default feed schedule
-// and the default Prometheus registry.
-func NewScheduler(st SchedulerStore) *Scheduler {
+// NewScheduler creates a scheduler of the given feeds, which may be none, and the alert
+// evaluation jobs. It uses the default Prometheus registry.
+func NewScheduler(st SchedulerStore, feeds []FeedScheduleEntry) *Scheduler {
 	return &Scheduler{
 		store:        st,
-		schedule:     defaultSchedule,
+		schedule:     slices.Concat(feeds, alertSchedule),
 		jobsEnqueued: defaultJobsEnqueued,
 		jobsSkipped:  defaultJobsSkipped,
 		feedState:    metrics.FeedState,
@@ -91,10 +98,10 @@ func NewScheduler(st SchedulerStore) *Scheduler {
 
 // NewSchedulerWithRegistry creates a scheduler with metrics registered in the
 // given Prometheus registry. Useful for testing with isolated registries.
-func NewSchedulerWithRegistry(st SchedulerStore, reg prometheus.Registerer) *Scheduler {
+func NewSchedulerWithRegistry(st SchedulerStore, reg prometheus.Registerer, feeds []FeedScheduleEntry) *Scheduler {
 	return &Scheduler{
 		store:    st,
-		schedule: defaultSchedule,
+		schedule: slices.Concat(feeds, alertSchedule),
 		jobsEnqueued: promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
 			Name: "cvert_feed_jobs_enqueued_total",
 			Help: "Total feed ingestion jobs enqueued by the scheduler.",
@@ -107,16 +114,10 @@ func NewSchedulerWithRegistry(st SchedulerStore, reg prometheus.Registerer) *Sch
 	}
 }
 
-// AddEntries appends additional schedule entries (e.g., from generic feed configs).
-// Must be called before Start.
-func (s *Scheduler) AddEntries(entries []FeedScheduleEntry) {
-	s.schedule = append(s.schedule, entries...)
-}
-
 // Start runs the scheduler loop, ticking every minute. It runs the first tick
 // immediately so feeds start fetching on first boot. Blocks until ctx is cancelled.
 func (s *Scheduler) Start(ctx context.Context) {
-	slog.Info("feed scheduler started", "feeds", len(s.schedule))
+	slog.Info("scheduler started", "feeds", len(s.schedule)-len(alertSchedule))
 	s.tick(ctx)
 
 	ticker := time.NewTicker(1 * time.Minute)
@@ -132,7 +133,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 	}
 }
 
-// tick checks each feed and enqueues jobs for feeds that are due.
+// tick checks each entry and enqueues jobs for those that are due.
 func (s *Scheduler) tick(ctx context.Context) {
 	for _, entry := range s.schedule {
 		s.maybeEnqueue(ctx, entry)

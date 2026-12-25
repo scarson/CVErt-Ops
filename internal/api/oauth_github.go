@@ -4,10 +4,13 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
+
+	"github.com/scarson/cvert-ops/internal/store"
 )
 
 // githubUser is the subset of fields returned by GET https://api.github.com/user.
@@ -144,31 +147,32 @@ func (srv *Server) githubCallbackHandler(w http.ResponseWriter, r *http.Request)
 		if displayName == "" {
 			displayName = ghUser.Login
 		}
-		user, err = srv.store.CreateUser(ctx, primaryEmail, displayName, "", 0)
+		user, _, err = srv.store.SignUpUser(ctx, store.SignUp{
+			Email:          primaryEmail,
+			DisplayName:    displayName,
+			Provider:       "github",
+			ProviderUserID: providerUserID,
+		})
 		if err != nil {
+			if errors.Is(err, store.ErrProviderIdentityTaken) { // race with another sign-up through this account
+				http.Error(w, "GitHub account already registered, please sign in again", http.StatusConflict)
+				return
+			}
 			if pgErrCode(err) == "23505" {
 				http.Error(w, "email already registered via another method", http.StatusConflict)
 				return
 			}
-			slog.ErrorContext(ctx, "github oauth: create user", "error", err)
+			slog.ErrorContext(ctx, "github oauth: sign up user", "error", err)
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
 		}
-
-		// Bootstrap a default org for the first user (mirrors native register flow).
-		if _, err := srv.store.BootstrapFirstUserOrg(ctx, user.ID, displayName+"'s Organization"); err != nil {
-			slog.ErrorContext(ctx, "github oauth: bootstrap org", "error", err)
-			// Non-fatal: user was created, proceed with login.
-		}
-	}
-
-	// 6. Upsert identity to keep email current (GitHub email may change).
-	if err := srv.store.UpsertUserIdentity(ctx, user.ID, "github", providerUserID, primaryEmail); err != nil {
+	} else if err := srv.store.UpsertUserIdentity(ctx, user.ID, "github", providerUserID, primaryEmail); err != nil {
+		// The upsert keeps the identity's email current (GitHub email may change).
 		slog.ErrorContext(ctx, "github oauth: upsert identity", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 
-	// 7. Apply the remaining sign-in steps, issue tokens and redirect to the SPA.
+	// 6. Apply the remaining sign-in steps, issue tokens and redirect to the SPA.
 	srv.finishProviderSignIn(w, r, user)
 }

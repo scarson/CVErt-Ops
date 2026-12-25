@@ -936,7 +936,7 @@ func TestAIHandlers_CrossOrgIsolation(t *testing.T) {
 	tokenA := cookieValue(loginA, "access_token")
 
 	// User B: second user must create their own org explicitly
-	// (BootstrapFirstUserOrg only fires for the first registration).
+	// (registration creates one only for the first user).
 	doRegister(t, ctx, ts, "ai-orgB@example.com", "test-password-1234")
 	loginB := doLogin(t, ctx, ts, "ai-orgB@example.com", "test-password-1234")
 	defer loginB.Body.Close() //nolint:errcheck,gosec

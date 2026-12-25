@@ -87,41 +87,41 @@ type registerOutput struct {
 	}
 }
 
+// errRegistrationDisabled answers a registration in invite-only mode once a user exists.
+func errRegistrationDisabled() error {
+	return huma.Error403Forbidden("registration is disabled — use an invitation link")
+}
+
 // registerHandler handles POST /api/v1/auth/register.
-// In "open" mode the first registered user gets a default org (owner role).
+// The installation's first user becomes site admin and owner of a default org, in every
+// registration mode (store.SignUpUser).
 func (srv *Server) registerHandler(ctx context.Context, input *registerInput) (*registerOutput, error) {
 	if err := srv.checkAuthRateLimit(ctx); err != nil {
 		return nil, err
 	}
-	if srv.cfg.RegistrationMode != "open" {
-		// Allow first user to bootstrap even in invite-only mode.
-		// Mutex serializes concurrent bootstrap attempts to prevent TOCTOU races
-		// where two requests both see userCount==0 and both proceed.
-		srv.bootstrapMu.Lock()
-		userCount, err := srv.store.CountUsers(ctx)
-		if err != nil {
-			srv.bootstrapMu.Unlock()
-			slog.ErrorContext(ctx, "register: count users", "error", err)
-			return nil, huma.Error403Forbidden("registration is disabled — use an invitation link")
-		}
-		if userCount > 0 {
-			srv.bootstrapMu.Unlock()
-			return nil, huma.Error403Forbidden("registration is disabled — use an invitation link")
-		}
-		// Hold mutex through user creation + bootstrap. Released by defer.
-		defer srv.bootstrapMu.Unlock()
-	}
-
 	input.Body.Email = store.TrimEmail(input.Body.Email)
 
-	// Reject duplicate email before the expensive hash.
-	existing, err := srv.store.GetUserByEmail(ctx, input.Body.Email)
-	if err != nil {
-		slog.ErrorContext(ctx, "register: lookup email", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
-	}
-	if existing != nil {
-		return nil, huma.Error409Conflict("email already registered")
+	// Refuse what can be refused before the expensive hash. SignUpUser decides both again.
+	firstUserOnly := srv.cfg.RegistrationMode != "open"
+	if firstUserOnly {
+		// The first user can register even in invite-only mode.
+		userCount, err := srv.store.CountUsers(ctx)
+		if err != nil {
+			slog.ErrorContext(ctx, "register: count users", "error", err)
+			return nil, errRegistrationDisabled()
+		}
+		if userCount > 0 {
+			return nil, errRegistrationDisabled()
+		}
+	} else {
+		existing, err := srv.store.GetUserByEmail(ctx, input.Body.Email)
+		if err != nil {
+			slog.ErrorContext(ctx, "register: lookup email", "error", err)
+			return nil, huma.Error500InternalServerError("internal error")
+		}
+		if existing != nil {
+			return nil, huma.Error409Conflict("email already registered")
+		}
 	}
 
 	if !srv.acquireArgon2() {
@@ -145,32 +145,27 @@ func (srv *Server) registerHandler(ctx context.Context, input *registerInput) (*
 		}
 	}
 
-	user, err := srv.store.CreateUser(ctx, input.Body.Email, displayName, hash, 1)
+	user, org, err := srv.store.SignUpUser(ctx, store.SignUp{
+		Email:               input.Body.Email,
+		DisplayName:         displayName,
+		PasswordHash:        hash,
+		PasswordHashVersion: 1,
+		FirstUserOnly:       firstUserOnly,
+	})
 	if err != nil {
+		if errors.Is(err, store.ErrUserExists) { // race with another first registration
+			return nil, errRegistrationDisabled()
+		}
 		if pgErrCode(err) == "23505" { // unique_violation — race on concurrent register
 			return nil, huma.Error409Conflict("email already registered")
 		}
-		slog.ErrorContext(ctx, "register: create user", "error", err)
+		slog.ErrorContext(ctx, "register: sign up user", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
-	}
-
-	// Promote first user to site admin (atomic — no-op if one already exists).
-	if err := srv.store.SetFirstSiteAdmin(ctx, user.ID); err != nil {
-		slog.ErrorContext(ctx, "register: set first site admin", "error", err)
-		// Non-fatal — user is created, they just won't be admin.
 	}
 
 	out := &registerOutput{}
 	out.Status = http.StatusCreated
 	out.Body.UserID = user.ID.String()
-
-	// Atomically bootstrap a default org for the first user.
-	orgName := displayName + "'s Organization"
-	org, err := srv.store.BootstrapFirstUserOrg(ctx, user.ID, orgName)
-	if err != nil {
-		// Non-fatal: user is created and can log in. Org can be created manually.
-		slog.ErrorContext(ctx, "register: bootstrap org", "error", err)
-	}
 	if org != nil {
 		out.Body.OrgID = org.ID.String()
 	}

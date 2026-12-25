@@ -647,15 +647,15 @@ func insertActivationJob(t *testing.T, db *sql.DB, orgID, ruleID uuid.UUID, stat
 		        CASE WHEN $3 = 'running' THEN now() - $4::interval END,
 		        CASE WHEN $3 = 'dead' THEN now() END)
 		RETURNING id
-	`, alert.ActivationLockKey(ruleID), payload, status, fmt.Sprintf("%d seconds", int(lockedAgo.Seconds()))).Scan(&jobID); err != nil {
+	`, store.ActivationLockKey(ruleID), payload, status, fmt.Sprintf("%d seconds", int(lockedAgo.Seconds()))).Scan(&jobID); err != nil {
 		t.Fatalf("insert %s activation job: %v", status, err)
 	}
 	return jobID
 }
 
 // TestEvaluatorSweepZombieActivations checks that the sweeper moves a rule from
-// 'activating' to 'error' only when the rule was last updated over 15 minutes ago and
-// has no pending or running activation job, and that it leaves job rows as they are.
+// 'activating' to 'error' only when the rule has no pending or running activation job,
+// however recently it was saved, and that it leaves job rows as they are.
 func TestEvaluatorSweepZombieActivations(t *testing.T) {
 	t.Parallel()
 	tdb := testutil.NewTestDB(t)
@@ -675,28 +675,25 @@ func TestEvaluatorSweepZombieActivations(t *testing.T) {
 		name       string
 		orgID      uuid.UUID
 		status     string
-		updatedAgo time.Duration
 		jobs       []job
 		deleted    bool
 		wantStatus string
 	}{
-		{name: "dead job", orgID: orgID, status: "activating", updatedAgo: 20 * time.Minute,
+		{name: "dead job", orgID: orgID, status: "activating",
 			jobs: []job{{status: "dead"}}, wantStatus: "error"},
-		{name: "no job", orgID: otherOrgID, status: "activating", updatedAgo: 20 * time.Minute,
+		{name: "no job", orgID: otherOrgID, status: "activating",
 			wantStatus: "error"},
-		{name: "pending job", orgID: orgID, status: "activating", updatedAgo: 20 * time.Minute,
+		{name: "pending job", orgID: orgID, status: "activating",
 			jobs: []job{{status: "pending"}}, wantStatus: "activating"},
-		{name: "running job locked long ago", orgID: orgID, status: "activating", updatedAgo: 20 * time.Minute,
+		{name: "running job locked long ago", orgID: orgID, status: "activating",
 			jobs: []job{{status: "running", lockedAgo: 20 * time.Minute}}, wantStatus: "activating"},
-		{name: "dead job then pending job", orgID: orgID, status: "activating", updatedAgo: 20 * time.Minute,
+		{name: "dead job then pending job", orgID: orgID, status: "activating",
 			jobs: []job{{status: "dead"}, {status: "pending"}}, wantStatus: "activating"},
-		{name: "no job, recently updated", orgID: orgID, status: "activating", updatedAgo: 5 * time.Minute,
-			wantStatus: "activating"},
-		{name: "active rule, no job", orgID: orgID, status: "active", updatedAgo: 20 * time.Minute,
+		{name: "active rule, no job", orgID: orgID, status: "active",
 			wantStatus: "active"},
-		{name: "active rule, dead job", orgID: orgID, status: "active", updatedAgo: 20 * time.Minute,
+		{name: "active rule, dead job", orgID: orgID, status: "active",
 			jobs: []job{{status: "dead"}}, wantStatus: "active"},
-		{name: "deleted rule, no job", orgID: orgID, status: "activating", updatedAgo: 20 * time.Minute,
+		{name: "deleted rule, no job", orgID: orgID, status: "activating",
 			deleted: true, wantStatus: "activating"},
 	}
 
@@ -708,7 +705,7 @@ func TestEvaluatorSweepZombieActivations(t *testing.T) {
 			Name:       tc.name,
 			Logic:      "and",
 			Conditions: conds,
-			Status:     tc.status,
+			Status:     "draft", // the store enqueues a job for a rule it saves as activating
 		})
 		if err != nil {
 			t.Fatalf("%s: create alert rule: %v", tc.name, err)
@@ -724,10 +721,9 @@ func TestEvaluatorSweepZombieActivations(t *testing.T) {
 			}
 		}
 		if _, err := tdb.DB().ExecContext(ctx,
-			`UPDATE alert_rules SET updated_at = now() - $2::interval WHERE id = $1`,
-			row.ID, fmt.Sprintf("%d seconds", int(tc.updatedAgo.Seconds())),
+			`UPDATE alert_rules SET status = $2, updated_at = now() WHERE id = $1`, row.ID, tc.status,
 		); err != nil {
-			t.Fatalf("%s: set updated_at: %v", tc.name, err)
+			t.Fatalf("%s: set status: %v", tc.name, err)
 		}
 	}
 

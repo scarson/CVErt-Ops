@@ -48,14 +48,14 @@ SET status     = $3,
     updated_at = now()
 WHERE id = $1 AND org_id = $2;
 
--- name: FinishAlertRuleActivation :execrows
--- Moves a rule out of 'activating' at the end of a scan, only if it still has the
--- definition the scan read: every column its matches are compiled from. The columns are
--- compared rather than updated_at, so a rename during the scan does not void the scan.
+-- name: SetAlertRuleStatusIfUnchanged :execrows
+-- Changes the status of a rule read earlier, only if it still has the status and the
+-- definition that were read: every column its matches are compiled from. The columns are
+-- compared rather than updated_at, so a rename since the read does not void the change.
 UPDATE alert_rules
 SET status     = @status,
     updated_at = now()
-WHERE id = @id AND org_id = @org_id AND status = 'activating' AND deleted_at IS NULL
+WHERE id = @id AND org_id = @org_id AND status = @read_status AND deleted_at IS NULL
   AND logic = @logic
   AND conditions = @conditions
   AND COALESCE(watchlist_ids, '{}') = COALESCE(@watchlist_ids::uuid[], '{}')

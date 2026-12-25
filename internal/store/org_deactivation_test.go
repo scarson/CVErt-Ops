@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -86,12 +87,12 @@ func TestCountActiveOrgOwners_SoleOwner(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, count)
 
-	// Deactivate the sole owner.
-	require.NoError(t, s.DeactivateOrgMember(ctx, org.ID, owner.ID))
+	// The sole owner stays active.
+	require.ErrorIs(t, s.DeactivateOrgMember(ctx, org.ID, owner.ID), store.ErrSoleOwner)
 
 	count, err = s.CountActiveOrgOwners(ctx, org.ID)
 	require.NoError(t, err)
-	require.Equal(t, 0, count)
+	require.Equal(t, 1, count)
 }
 
 func TestCountActiveOrgOwners_MultipleOwners(t *testing.T) {

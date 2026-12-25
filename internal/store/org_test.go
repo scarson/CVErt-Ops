@@ -329,28 +329,6 @@ func TestAcceptOrgInvitation_Flow(t *testing.T) {
 	}
 }
 
-func TestGetOrgOwnerCount(t *testing.T) {
-	t.Parallel()
-	s := testutil.NewTestDB(t)
-	ctx := context.Background()
-
-	org := s.MustCreateOrg(t, ctx, "OwnerCountOrg")
-	user1 := s.MustCreateUser(t, ctx, "owner1@example.com", "Owner1", "", 0)
-	user2 := s.MustCreateUser(t, ctx, "owner2@example.com", "Owner2", "", 0)
-	user3 := s.MustCreateUser(t, ctx, "member1@example.com", "Member1", "", 0)
-	s.MustCreateOrgMember(t, ctx, org.ID, user1.ID, "owner")
-	s.MustCreateOrgMember(t, ctx, org.ID, user2.ID, "owner")
-	s.MustCreateOrgMember(t, ctx, org.ID, user3.ID, "member")
-
-	n, err := s.GetOrgOwnerCount(ctx, org.ID)
-	if err != nil {
-		t.Fatalf("GetOrgOwnerCount: %v", err)
-	}
-	if n != 2 {
-		t.Errorf("GetOrgOwnerCount = %d, want 2", n)
-	}
-}
-
 func TestCreateOrgWithOwner(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)

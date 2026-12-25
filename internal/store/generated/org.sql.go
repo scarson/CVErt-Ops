@@ -36,8 +36,9 @@ func (q *Queries) CountActiveOrgMembers(ctx context.Context, orgID uuid.UUID) (i
 }
 
 const countActiveOrgOwners = `-- name: CountActiveOrgOwners :one
-SELECT COUNT(*)::int FROM org_members
-WHERE org_id = $1 AND role = 'owner' AND deactivated_at IS NULL
+SELECT COUNT(*)::int FROM org_members om
+JOIN users u ON u.id = om.user_id
+WHERE om.org_id = $1 AND om.role = 'owner' AND om.deactivated_at IS NULL AND u.disabled_at IS NULL
 `
 
 func (q *Queries) CountActiveOrgOwners(ctx context.Context, orgID uuid.UUID) (int32, error) {
@@ -415,17 +416,6 @@ func (q *Queries) GetOrgMemberRoleAndStatus(ctx context.Context, arg GetOrgMembe
 	var i GetOrgMemberRoleAndStatusRow
 	err := row.Scan(&i.Role, &i.DeactivatedAt, &i.OrgSuspended)
 	return i, err
-}
-
-const getOrgOwnerCount = `-- name: GetOrgOwnerCount :one
-SELECT COUNT(*) FROM org_members WHERE org_id = $1 AND role = 'owner'
-`
-
-func (q *Queries) GetOrgOwnerCount(ctx context.Context, orgID uuid.UUID) (int64, error) {
-	row := q.db.QueryRowContext(ctx, getOrgOwnerCount, orgID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
 }
 
 const getOrgSuspended = `-- name: GetOrgSuspended :one

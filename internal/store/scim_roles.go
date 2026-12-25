@@ -25,7 +25,8 @@ import (
 // groups FOR KEY SHARE (RemoveOrgMember). A member's role is recomputed while its
 // org_members row is held FOR NO KEY UPDATE, in the same transaction as the
 // change that requires it, so no change commits between the reads that decide a
-// role and the write that sets it.
+// role and the write that sets it. A removal or deactivation of a member holds the
+// org_members rows of the org's active owners too (org_owner.go).
 
 // scimRoleRank maps SCIM-assignable roles to a numeric rank for comparison.
 // Owner is excluded — SCIM never assigns owner.

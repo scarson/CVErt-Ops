@@ -357,7 +357,7 @@ func TestRemoveOrgMember_SkipsGroupsWhenNoMembershipDeleted(t *testing.T) {
 		defer close(finished)
 		removeErr <- s.AppStore.RemoveOrgMember(ctx, org.ID, user.ID)
 	}()
-	s.WaitForLockWait(t, ctx, "DeleteOrgMember", finished)
+	s.WaitForLockWait(t, ctx, "LockMemberAndActiveOwners", finished)
 	mustExec(t, first, `INSERT INTO org_members (org_id, user_id, role) VALUES ($1, $2, 'viewer')`, org.ID, user.ID)
 	mustExec(t, first, `INSERT INTO group_members (org_id, group_id, user_id) VALUES ($1, $2, $3)`, org.ID, grp.ID, user.ID)
 	mustExec(t, first, `INSERT INTO scim_group_members (scim_group_id, user_id, org_id) VALUES ($1, $2, $3)`, scimGroup, user.ID, org.ID)

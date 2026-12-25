@@ -65,7 +65,8 @@ func TestAlertEventsResolvedAtMigration(t *testing.T) {
 	orgID, ruleID := createFanoutFixtureRule(t, ctx, tdb)
 	open := insertFanoutFixtureEvent(t, ctx, db, orgID, ruleID, "CVE-2024-1", false)
 	resolved := insertFanoutFixtureEvent(t, ctx, db, orgID, ruleID, "CVE-2024-2", false)
-	if _, err := db.ExecContext(ctx, `UPDATE alert_events SET last_match_state = false WHERE id = $1`, resolved); err != nil {
+	if _, err := db.ExecContext(ctx, `UPDATE alert_events SET last_match_state = false, first_fired_at = first_fired_at - interval '2 years',
+		last_fired_at = last_fired_at - interval '2 years' WHERE id = $1`, resolved); err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
 

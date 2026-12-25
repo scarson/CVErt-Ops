@@ -163,3 +163,54 @@ func TestEvaluation_RecheckAgreesWithFirstReading(t *testing.T) {
 		}
 	}
 }
+
+// recordCounter is an evaluator's store that counts the matches passed to the event writers.
+type recordCounter struct {
+	store.AlertRuleStore
+	matches int
+}
+
+func (s *recordCounter) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, payload json.RawMessage, recheck *store.AlertRecheck) (uuid.UUID, bool, error) {
+	s.matches++
+	return s.AlertRuleStore.RecordAlertEvent(ctx, orgID, ruleID, cveID, materialHash, payload, recheck)
+}
+
+func (s *recordCounter) RecordSuspendedOrgAlertEvents(ctx context.Context, orgID, ruleID uuid.UUID, matches []store.AlertEventMatch, recheck *store.AlertRecheck) (int64, bool, error) {
+	s.matches += len(matches)
+	return s.AlertRuleStore.RecordSuspendedOrgAlertEvents(ctx, orgID, ruleID, matches, recheck)
+}
+
+// TestEvaluateBatch_OpenEventIsNotWrittenAgain evaluates the same CVE twice. Each write judges
+// the CVE again, which costs a query, and every batch run evaluates the CVEs of the rescan
+// window again.
+func TestEvaluateBatch_OpenEventIsNotWrittenAgain(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, suspended := range []bool{false, true} {
+		t.Run(fmt.Sprintf("suspended=%v", suspended), func(t *testing.T) {
+			t.Parallel()
+			f := newResolutionFixture(t)
+			rule := f.activeBoundRule(t, ctx, highScoreCondition)
+			const cveID = "CVE-2026-95101"
+			f.ingestScore(t, ctx, cveID, 9.0)
+			setSuspended(t, f.tdb.DB(), f.orgID, suspended)
+			counter := &recordCounter{AlertRuleStore: f.tdb.Store}
+			ev, logBuf := f.evaluatorOver(counter)
+			for run, want := range []int{1, 0} {
+				counter.matches = 0
+				if err := ev.EvaluateBatch(ctx); err != nil {
+					t.Fatalf("EvaluateBatch: %v", err)
+				}
+				if counter.matches != want {
+					t.Errorf("run %d wrote %d matches, want %d", run+1, counter.matches, want)
+				}
+			}
+			if open, _ := eventStates(t, f.tdb.DB(), rule.ID, cveID); open != 1 {
+				t.Errorf("%d open events, want 1", open)
+			}
+			if logBuf.Len() > 0 {
+				t.Errorf("evaluation logged errors:\n%s", logBuf)
+			}
+		})
+	}
+}

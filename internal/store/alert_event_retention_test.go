@@ -164,23 +164,23 @@ func TestCleanupAlertEvents_OpenEventsNothingResolves(t *testing.T) {
 		}},
 		"another open event at a hash that is not current": {keep: true, setup: func(t *testing.T, ctx context.Context, f *agedEventFixture) uuid.UUID {
 			id := f.openEvent(t, ctx, agedCVE, f.hash, false)
-			mustRecordMatch(t, ctx, f.TestDB, f.orgID, f.ruleID, agedCVE, otherHash, true)
+			mustRecordMatch(t, ctx, f.TestDB, f.orgID, f.ruleID, agedCVE, otherHash, false)
 			return id
 		}},
 		"two open events, neither at the current hash": {keep: true, setup: func(t *testing.T, ctx context.Context, f *agedEventFixture) uuid.UUID {
 			id := f.openEvent(t, ctx, agedCVE, otherHash, false)
-			mustRecordMatch(t, ctx, f.TestDB, f.orgID, f.ruleID, agedCVE, "third-hash", true)
+			mustRecordMatch(t, ctx, f.TestDB, f.orgID, f.ruleID, agedCVE, "third-hash", false)
 			return id
 		}},
 		"resolved event at the CVE's current hash": {keep: true, setup: func(t *testing.T, ctx context.Context, f *agedEventFixture) uuid.UUID {
-			mustRecordMatch(t, ctx, f.TestDB, f.orgID, f.ruleID, agedCVE, f.hash, true)
+			mustRecordMatch(t, ctx, f.TestDB, f.orgID, f.ruleID, agedCVE, f.hash, false)
 			if _, err := f.ResolveAlertEvent(ctx, f.ruleID, f.orgID, agedCVE, nil, nil); err != nil {
 				t.Fatalf("resolve: %v", err)
 			}
 			return f.openEvent(t, ctx, agedCVE, otherHash, false)
 		}},
 		"another rule's open event at the current hash": {keep: true, setup: func(t *testing.T, ctx context.Context, f *agedEventFixture) uuid.UUID {
-			mustRecordMatch(t, ctx, f.TestDB, f.orgID, f.MustCreateAlertRule(t, ctx, f.orgID, "other").ID, agedCVE, f.hash, true)
+			mustRecordMatch(t, ctx, f.TestDB, f.orgID, f.MustCreateAlertRule(t, ctx, f.orgID, "other").ID, agedCVE, f.hash, false)
 			return f.openEvent(t, ctx, agedCVE, otherHash, false)
 		}},
 	}

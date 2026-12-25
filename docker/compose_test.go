@@ -513,6 +513,41 @@ func TestDevelopmentStackRendersFromEnvExample(t *testing.T) {
 	}
 }
 
+// TestEnvExampleDatabaseURLsMatchTheDevelopmentDatabase keeps the binary run outside
+// Compose working from a copy of .env.example: the app connects as the restricted role
+// that init-app-role.sh creates, so RLS applies to it, and migrations as the role that
+// owns the schema. Each URL's password, database and port must be the ones the
+// development stack is started with.
+func TestEnvExampleDatabaseURLsMatchTheDevelopmentDatabase(t *testing.T) {
+	t.Parallel()
+	example, err := os.ReadFile("../.env.example")
+	if err != nil {
+		t.Fatalf("read .env.example: %v", err)
+	}
+	settings := make(map[string]string)
+	for line := range strings.Lines(string(example)) {
+		if name, value, ok := strings.Cut(strings.TrimSpace(line), "="); ok && !strings.HasPrefix(name, "#") {
+			settings[name] = value
+		}
+	}
+	for name, want := range map[string]struct{ user, password string }{
+		"DATABASE_URL":         {"cvert_ops_app", settings["APP_DB_PASSWORD"]},
+		"DATABASE_URL_MIGRATE": {settings["POSTGRES_USER"], settings["POSTGRES_PASSWORD"]},
+	} {
+		cfg, err := pgx.ParseConfig(settings[name])
+		if err != nil {
+			t.Errorf("parse %s: %v", name, err)
+			continue
+		}
+		if cfg.User != want.user || cfg.Password != want.password || want.password == "" {
+			t.Errorf("%s connects as %q with password %q, want %q with %q", name, cfg.User, cfg.Password, want.user, want.password)
+		}
+		if port := strconv.Itoa(int(cfg.Port)); cfg.Database != settings["POSTGRES_DB"] || port != settings["POSTGRES_PORT"] {
+			t.Errorf("%s names database %q on port %s, want %q on %s", name, cfg.Database, port, settings["POSTGRES_DB"], settings["POSTGRES_PORT"])
+		}
+	}
+}
+
 // TestNoComposeFileHoldsAnAppPassword keeps credentials in .env, where
 // production replaces them.
 func TestNoComposeFileHoldsAnAppPassword(t *testing.T) {

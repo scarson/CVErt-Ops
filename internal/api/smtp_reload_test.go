@@ -83,8 +83,8 @@ func TestReloadedSMTP_EverySender(t *testing.T) {
 		"sign-in code": func(ctx context.Context, email string, _ uuid.UUID) error {
 			return srv.sendMFAOTPEmail(ctx, email, "123456")
 		},
-		"email verification": func(ctx context.Context, email string, userID uuid.UUID) error {
-			return srv.sendVerificationEmail(ctx, userID, email, 1)
+		"email verification": func(ctx context.Context, _ string, userID uuid.UUID) error {
+			return srv.sendVerificationEmail(ctx, userID, 1)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

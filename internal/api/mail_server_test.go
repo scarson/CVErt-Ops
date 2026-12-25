@@ -69,8 +69,8 @@ func newMailRequests(t *testing.T, ctx context.Context) (*Server, *testutil.Test
 	}
 	return srv, db, send, []mailRequest{
 		{"verification email", "resend-verification", "", verifyCookies, stored(db.CountRecentEmailVerificationTokens, verifyID), "failed to send verification email"},
-		{"code at MFA setup", "mfa/email-otp/setup", addMethodBody, setupCookies, stored(db.CountRecentEmailOTPChallenges, setupID), "failed to send the verification code"},
-		{"code at sign-in", "mfa/challenge", `{"method":"email_otp"}`, []*http.Cookie{pending}, stored(db.CountRecentEmailOTPChallenges, challengeID), "failed to send the verification code"},
+		{"code at MFA setup", "mfa/email-otp/setup", addMethodBody, setupCookies, stored(db.CountRecentEmailOTPChallenges, setupID), "The code could not be sent, and codes sent before it no longer work. Please try again."},
+		{"code at sign-in", "mfa/challenge", `{"method":"email_otp"}`, []*http.Cookie{pending}, stored(db.CountRecentEmailOTPChallenges, challengeID), "The code could not be sent, and codes sent before it no longer work. Please try again."},
 	}
 }
 
@@ -133,7 +133,7 @@ func TestResendVerification_VerifiedWithoutMailServer(t *testing.T) {
 	if err != nil || user == nil {
 		t.Fatalf("GetUserByEmail: %v, %v", user, err)
 	}
-	if err := db.SetEmailVerified(ctx, user.ID); err != nil {
+	if err := db.SetEmailVerified(ctx, user.ID, user.Email); err != nil {
 		t.Fatalf("SetEmailVerified: %v", err)
 	}
 	if status, detail := send(requests[0]); status != http.StatusOK {

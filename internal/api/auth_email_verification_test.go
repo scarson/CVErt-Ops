@@ -507,7 +507,7 @@ func TestResendVerification_AlreadyVerified(t *testing.T) {
 	}
 
 	// Mark as verified.
-	if err := db.SetEmailVerified(ctx, user.ID); err != nil {
+	if err := db.SetEmailVerified(ctx, user.ID, user.Email); err != nil {
 		t.Fatalf("SetEmailVerified: %v", err)
 	}
 

@@ -172,7 +172,7 @@ func (srv *Server) registerHandler(ctx context.Context, input *registerInput) (*
 
 	// Send email verification (non-blocking — failure doesn't prevent registration). It is the
 	// first one to this account, so EMAIL_VERIFICATION_MAX_PER_HOUR does not apply.
-	if err := srv.sendVerificationEmail(ctx, user.ID, input.Body.Email, 1); err != nil {
+	if err := srv.sendVerificationEmail(ctx, user.ID, 1); err != nil {
 		slog.WarnContext(ctx, "register: send verification email failed", "email", input.Body.Email, "error", err)
 	}
 
@@ -1135,9 +1135,9 @@ func (srv *Server) acceptInvitationHandler(ctx context.Context, input *acceptInv
 		return nil, huma.Error500InternalServerError("internal error")
 	}
 
-	// Auto-verify email — the invitation proves the user controls this email address.
+	// Auto-verify email — the invitation proves the user controls the address it was sent to.
 	if !user.EmailVerified {
-		if err := srv.store.SetEmailVerified(ctx, claims.UserID); err != nil {
+		if err := srv.store.SetEmailVerified(ctx, claims.UserID, inv.Email); err != nil {
 			slog.ErrorContext(ctx, "accept invitation: set email verified", "error", err)
 			// Non-fatal — membership is already created.
 		}

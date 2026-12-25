@@ -474,33 +474,42 @@ func (s *Store) GetLoginLockoutState(ctx context.Context, email string) (*LoginL
 	return &state, nil
 }
 
-// UpdateUserEmail updates a user's email address. Another address than before, letter case
-// aside, is unverified, and the verification links mailed to the one before stop working.
+// UpdateUserEmail changes a user's email address as setUserEmail describes.
 // Uses withBypassTx — users is a global table with no RLS.
 func (s *Store) UpdateUserEmail(ctx context.Context, id uuid.UUID, email string) error {
-	email = TrimEmail(email)
 	return s.withBypassTx(ctx, func(q *generated.Queries) error {
-		if err := invalidateVerificationLinks(ctx, q, id, email); err != nil {
-			return err
-		}
-		if err := q.UpdateUserEmail(ctx, generated.UpdateUserEmailParams{
-			ID:    id,
-			Email: email,
-		}); err != nil {
-			return fmt.Errorf("update user email: %w", err)
-		}
-		return nil
+		return setUserEmail(ctx, q, id, email)
 	})
 }
 
-// invalidateVerificationLinks makes the links that verify the user's address useless when email,
-// the address the caller is about to store, is another one.
-func invalidateVerificationLinks(ctx context.Context, q *generated.Queries, id uuid.UUID, email string) error {
-	if err := q.InvalidateEmailVerificationTokensOfOtherAddress(ctx, generated.InvalidateEmailVerificationTokensOfOtherAddressParams{
-		UserID: id,
-		Email:  email,
-	}); err != nil {
+// setUserEmail makes email the address of an existing account. Every change of an address goes
+// through it. Nobody has shown yet that another address than before, letter case aside, is the
+// user's: it is unverified. Whoever reads the mailbox before the change must not act for the
+// account after it, so the verification links, password reset links and sign-in codes mailed so
+// far stop working.
+//
+// The user's row is locked first, as by every transaction that stores or uses such a link, or
+// stores such a code. So a link stored or used at the same time comes wholly before or after.
+func setUserEmail(ctx context.Context, q *generated.Queries, id uuid.UUID, email string) error {
+	email = TrimEmail(email)
+	other, err := q.LockUserForEmailChange(ctx, generated.LockUserForEmailChangeParams{Email: email, ID: id})
+	if err != nil {
+		return fmt.Errorf("lock user for email change: %w", err)
+	}
+	if err := q.UpdateUserEmail(ctx, generated.UpdateUserEmailParams{Email: email, ID: id}); err != nil {
+		return fmt.Errorf("update user email: %w", err)
+	}
+	if !other {
+		return nil
+	}
+	if err := q.InvalidateEmailVerificationTokens(ctx, id); err != nil {
 		return fmt.Errorf("invalidate email verification tokens: %w", err)
+	}
+	if err := q.InvalidatePasswordResetTokens(ctx, id); err != nil {
+		return fmt.Errorf("invalidate password reset tokens: %w", err)
+	}
+	if err := q.RetireEmailOTPChallenges(ctx, id); err != nil {
+		return fmt.Errorf("retire emailed codes: %w", err)
 	}
 	return nil
 }
@@ -519,21 +528,16 @@ func (s *Store) UpdateUserDisplayName(ctx context.Context, id uuid.UUID, display
 	})
 }
 
-// UpdateUserProfile updates a user's email and display name in one statement. A change of the
-// address has the consequences it has in UpdateUserEmail.
+// UpdateUserProfile changes a user's email address, as setUserEmail describes, and display name
+// in one transaction.
 // Uses withBypassTx — users is a global table with no RLS.
 func (s *Store) UpdateUserProfile(ctx context.Context, id uuid.UUID, email, displayName string) error {
-	email = TrimEmail(email)
 	return s.withBypassTx(ctx, func(q *generated.Queries) error {
-		if err := invalidateVerificationLinks(ctx, q, id, email); err != nil {
+		if err := setUserEmail(ctx, q, id, email); err != nil {
 			return err
 		}
-		if err := q.UpdateUserProfile(ctx, generated.UpdateUserProfileParams{
-			ID:          id,
-			Email:       email,
-			DisplayName: displayName,
-		}); err != nil {
-			return fmt.Errorf("update user profile: %w", err)
+		if err := q.UpdateUserDisplayName(ctx, generated.UpdateUserDisplayNameParams{ID: id, DisplayName: displayName}); err != nil {
+			return fmt.Errorf("update user display name: %w", err)
 		}
 		return nil
 	})

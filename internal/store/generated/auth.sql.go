@@ -440,6 +440,25 @@ func (q *Queries) LockUserForCredentialChange(ctx context.Context, id uuid.UUID)
 	return i, err
 }
 
+const lockUserForEmailChange = `-- name: LockUserForEmailChange :one
+SELECT (lower(email) <> lower($1::text))::boolean AS is_other_address
+FROM users WHERE id = $2 FOR NO KEY UPDATE
+`
+
+type LockUserForEmailChangeParams struct {
+	Email string
+	ID    uuid.UUID
+}
+
+// Locks the user's row before its address changes, and tells whether @email is another address
+// than the user has, letter case aside.
+func (q *Queries) LockUserForEmailChange(ctx context.Context, arg LockUserForEmailChangeParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, lockUserForEmailChange, arg.Email, arg.ID)
+	var is_other_address bool
+	err := row.Scan(&is_other_address)
+	return is_other_address, err
+}
+
 const markRefreshTokenUsedIfUnused = `-- name: MarkRefreshTokenUsedIfUnused :one
 UPDATE refresh_tokens
 SET used_at = $1::timestamptz, replaced_by_jti = $2
@@ -647,30 +666,10 @@ type UpdateUserEmailParams struct {
 	ID    uuid.UUID
 }
 
-// Updates a user's email. Used by SCIM user provisioning. Nobody has verified another address
-// yet. A change of letter case alone leaves the address verified.
+// Updates a user's email. Nobody has verified another address yet. A change of letter case alone
+// leaves the address verified. Only setUserEmail runs it: an address change has more consequences.
 func (q *Queries) UpdateUserEmail(ctx context.Context, arg UpdateUserEmailParams) error {
 	_, err := q.db.ExecContext(ctx, updateUserEmail, arg.Email, arg.ID)
-	return err
-}
-
-const updateUserProfile = `-- name: UpdateUserProfile :exec
-UPDATE users
-SET email = $1::text, display_name = $2,
-    email_verified = email_verified AND lower(email) = lower($1::text)
-WHERE id = $3
-`
-
-type UpdateUserProfileParams struct {
-	Email       string
-	DisplayName string
-	ID          uuid.UUID
-}
-
-// Updates a user's email and display name. Used by SCIM PUT (full replacement). Another address
-// is unverified, as in UpdateUserEmail.
-func (q *Queries) UpdateUserProfile(ctx context.Context, arg UpdateUserProfileParams) error {
-	_, err := q.db.ExecContext(ctx, updateUserProfile, arg.Email, arg.DisplayName, arg.ID)
 	return err
 }
 

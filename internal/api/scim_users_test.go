@@ -687,7 +687,7 @@ func TestSCIMReplaceUser_Success(t *testing.T) {
 		t.Fatalf("CreateOrgMember: %v", err)
 	}
 
-	if err := env.db.SetEmailVerified(ctx, user.ID); err != nil {
+	if err := env.db.SetEmailVerified(ctx, user.ID, user.Email); err != nil {
 		t.Fatalf("SetEmailVerified: %v", err)
 	}
 

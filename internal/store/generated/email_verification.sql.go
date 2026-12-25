@@ -13,6 +13,27 @@ import (
 	"github.com/google/uuid"
 )
 
+const consumeEmailVerificationToken = `-- name: ConsumeEmailVerificationToken :one
+UPDATE email_verification_tokens SET used_at = now()
+FROM users
+WHERE email_verification_tokens.token_hash = $1 AND email_verification_tokens.used_at IS NULL
+  AND email_verification_tokens.expires_at > now() AND users.id = email_verification_tokens.user_id
+RETURNING users.id, users.email
+`
+
+type ConsumeEmailVerificationTokenRow struct {
+	ID    uuid.UUID
+	Email string
+}
+
+// Marks the token used, unless it is used or expired, and returns its user and the user's address.
+func (q *Queries) ConsumeEmailVerificationToken(ctx context.Context, tokenHash []byte) (ConsumeEmailVerificationTokenRow, error) {
+	row := q.db.QueryRowContext(ctx, consumeEmailVerificationToken, tokenHash)
+	var i ConsumeEmailVerificationTokenRow
+	err := row.Scan(&i.ID, &i.Email)
+	return i, err
+}
+
 const createEmailVerificationToken = `-- name: CreateEmailVerificationToken :exec
 
 INSERT INTO email_verification_tokens (user_id, token_hash, expires_at)
@@ -59,22 +80,13 @@ func (q *Queries) GetEmailVerificationTokenByHash(ctx context.Context, tokenHash
 	return i, err
 }
 
-const invalidateEmailVerificationTokensOfOtherAddress = `-- name: InvalidateEmailVerificationTokensOfOtherAddress :exec
-UPDATE email_verification_tokens SET used_at = now()
-FROM users
-WHERE users.id = $1 AND lower(users.email) <> lower($2::text)
-  AND email_verification_tokens.user_id = users.id AND email_verification_tokens.used_at IS NULL
+const invalidateEmailVerificationTokens = `-- name: InvalidateEmailVerificationTokens :exec
+UPDATE email_verification_tokens SET used_at = now() WHERE user_id = $1 AND used_at IS NULL
 `
 
-type InvalidateEmailVerificationTokensOfOtherAddressParams struct {
-	UserID uuid.UUID
-	Email  string
-}
-
-// Invalidates the user's tokens if the user's address is not @email in any letter case: they were
-// mailed to the address the user has. Run it before the change to @email, in one transaction.
-func (q *Queries) InvalidateEmailVerificationTokensOfOtherAddress(ctx context.Context, arg InvalidateEmailVerificationTokensOfOtherAddressParams) error {
-	_, err := q.db.ExecContext(ctx, invalidateEmailVerificationTokensOfOtherAddress, arg.UserID, arg.Email)
+// Marks every unused verification token of the user used, so no outstanding verification link works.
+func (q *Queries) InvalidateEmailVerificationTokens(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.ExecContext(ctx, invalidateEmailVerificationTokens, userID)
 	return err
 }
 
@@ -113,20 +125,17 @@ func (q *Queries) ListRecentEmailVerificationTokenTimes(ctx context.Context, arg
 	return items, nil
 }
 
-const markEmailVerificationTokenUsed = `-- name: MarkEmailVerificationTokenUsed :exec
-UPDATE email_verification_tokens SET used_at = now() WHERE id = $1
+const setEmailVerified = `-- name: SetEmailVerified :exec
+UPDATE users SET email_verified = true WHERE id = $1 AND lower(email) = lower($2)
 `
 
-func (q *Queries) MarkEmailVerificationTokenUsed(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.ExecContext(ctx, markEmailVerificationTokenUsed, id)
-	return err
+type SetEmailVerifiedParams struct {
+	ID    uuid.UUID
+	Email string
 }
 
-const setEmailVerified = `-- name: SetEmailVerified :exec
-UPDATE users SET email_verified = true WHERE id = $1
-`
-
-func (q *Queries) SetEmailVerified(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.ExecContext(ctx, setEmailVerified, id)
+// Marks the user's address verified if it is @email in any letter case.
+func (q *Queries) SetEmailVerified(ctx context.Context, arg SetEmailVerifiedParams) error {
+	_, err := q.db.ExecContext(ctx, setEmailVerified, arg.ID, arg.Email)
 	return err
 }

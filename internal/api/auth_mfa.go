@@ -611,9 +611,14 @@ func (srv *Server) sendNewEmailCode(ctx context.Context, user *generated.User, o
 		return huma.Error500InternalServerError("internal error")
 	}
 
-	if err := srv.sendMFAOTPEmail(ctx, user.Email, code); err != nil {
+	email, err := srv.addressToMail(ctx, user.ID)
+	if err != nil {
+		slog.ErrorContext(ctx, operation+": read address", "error", err)
+		return huma.Error500InternalServerError("internal error")
+	}
+	if err := srv.sendMFAOTPEmail(ctx, email, code); err != nil {
 		slog.ErrorContext(ctx, operation+": send email", "error", err)
-		return huma.Error500InternalServerError("failed to send the verification code")
+		return huma.Error500InternalServerError("The code could not be sent, and codes sent before it no longer work. Please try again.")
 	}
 	return nil
 }

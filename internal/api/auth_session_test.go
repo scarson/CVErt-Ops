@@ -570,7 +570,7 @@ func TestMe_ReportsWhetherEmailIsVerified(t *testing.T) {
 	if readEmailVerified(t, ctx, ts, cookies) {
 		t.Error("email_verified = true after a registration with a password, want false")
 	}
-	if err := db.SetEmailVerified(ctx, uuid.MustParse(reg.UserID)); err != nil {
+	if err := db.SetEmailVerified(ctx, uuid.MustParse(reg.UserID), "me-verified@example.com"); err != nil {
 		t.Fatalf("SetEmailVerified: %v", err)
 	}
 	if !readEmailVerified(t, ctx, ts, cookies) {

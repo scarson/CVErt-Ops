@@ -82,7 +82,7 @@ func (f fanoutFixture) startFanOut(t *testing.T, ctx context.Context, s *testuti
 // resolve resolves the fixture rule's events for cveID.
 func (f fanoutFixture) resolve(t *testing.T, ctx context.Context, s *testutil.TestDB, cveID string) {
 	t.Helper()
-	if _, err := s.ResolveAlertEvent(ctx, f.ruleID, f.orgID, cveID, nil); err != nil {
+	if _, err := s.ResolveAlertEvent(ctx, f.ruleID, f.orgID, cveID, nil, nil); err != nil {
 		t.Fatalf("ResolveAlertEvent %s: %v", cveID, err)
 	}
 }
@@ -793,7 +793,7 @@ func TestFanOutAlertEvent_ClaimAndReopen(t *testing.T) {
 	startRecord := func(t *testing.T, s *testutil.TestDB, f fanoutFixture, release func(), payload json.RawMessage) (<-chan callResult[recordedFire], <-chan struct{}) {
 		t.Helper()
 		return startHeldCall(t, ctx, release, func(ctx context.Context) (recordedFire, error) {
-			id, suppressed, err := s.AppStore.RecordAlertEvent(ctx, f.orgID, f.ruleID, cveID, "h", payload)
+			id, suppressed, err := s.AppStore.RecordAlertEvent(ctx, f.orgID, f.ruleID, cveID, "h", payload, nil)
 			return recordedFire{ID: id, Suppressed: suppressed}, err
 		})
 	}
@@ -918,7 +918,7 @@ func TestFanOutAlertEvent_DelayedFanoutAfterReopen(t *testing.T) {
 			first, second := fanoutPayloadFor(t, cveID, 0.48), fanoutPayloadFor(t, cveID, 0.49)
 			ev := f.fire(t, ctx, s, cveID, "h", first)
 			f.resolve(t, ctx, s, cveID)
-			reopened, suppressed, err := s.AppStore.RecordAlertEvent(ctx, f.orgID, f.ruleID, cveID, "h", second)
+			reopened, suppressed, err := s.AppStore.RecordAlertEvent(ctx, f.orgID, f.ruleID, cveID, "h", second, nil)
 			if err != nil || reopened != ev || suppressed {
 				t.Fatalf("reopen = %s, suppressed %v, err %v; want event %s with delivery enabled", reopened, suppressed, err, ev)
 			}

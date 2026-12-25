@@ -63,12 +63,17 @@ func (s *Store) CleanupAlertRuleRuns(ctx context.Context, cutoff time.Time, batc
 	return n, nil
 }
 
-// CleanupAlertEvents deletes up to batchSize rows for the given orgs older than cutoff.
+// CleanupAlertEvents deletes up to batchSize alert events of the given orgs: events that
+// resolved before cutoff, and then open events older than cutoff that nothing can resolve
+// (CleanupUnresolvableAlertEvents). Every other open event stays, whatever its age: without
+// it the rule would fire again at the CVE's next change, and send no resolution when the
+// CVE stops matching. Each kind has a transaction of its own, so a failure of the second,
+// which reads every old open event, does not bring back the resolved ones.
 func (s *Store) CleanupAlertEvents(ctx context.Context, orgIDs []uuid.UUID, cutoff time.Time, batchSize int) (int64, error) {
-	var n int64
+	var resolved, unresolvable int64
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
 		var err error
-		n, err = q.CleanupAlertEvents(ctx, generated.CleanupAlertEventsParams{
+		resolved, err = q.CleanupResolvedAlertEvents(ctx, generated.CleanupResolvedAlertEventsParams{
 			OrgIds:    orgIDs,
 			Cutoff:    cutoff,
 			BatchSize: int32(batchSize), //nolint:gosec // G115: batch sizes are always small
@@ -76,9 +81,24 @@ func (s *Store) CleanupAlertEvents(ctx context.Context, orgIDs []uuid.UUID, cuto
 		return err
 	})
 	if err != nil {
-		return 0, fmt.Errorf("cleanup alert_events: %w", err)
+		return 0, fmt.Errorf("cleanup alert_events, resolved: %w", err)
 	}
-	return n, nil
+	if resolved >= int64(batchSize) {
+		return resolved, nil
+	}
+	err = s.withBypassTx(ctx, func(q *generated.Queries) error {
+		var err error
+		unresolvable, err = q.CleanupUnresolvableAlertEvents(ctx, generated.CleanupUnresolvableAlertEventsParams{
+			OrgIds:    orgIDs,
+			Cutoff:    cutoff,
+			BatchSize: int32(int64(batchSize) - resolved), //nolint:gosec // G115: batch sizes are always small
+		})
+		return err
+	})
+	if err != nil {
+		return resolved, fmt.Errorf("cleanup alert_events, unresolvable: %w", err)
+	}
+	return resolved + unresolvable, nil
 }
 
 // CleanupNotificationDeliveries deletes up to batchSize rows for the given orgs older than cutoff.

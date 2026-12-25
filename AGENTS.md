@@ -347,6 +347,7 @@ Mailpit UI: http://localhost:8025
 **API correctness**
 - PATCH request structs: every optional field must be a pointer type (`*bool`, `*string`, `*int`) — non-pointer `omitempty` silently discards zero-value updates
 - A PATCH reads and writes its row in one transaction under the row's lock (`editRow`, an edit callback); a tier limit counts and inserts in one transaction under a lock per org and resource (`requireBelowTierLimit`) (implementation-pitfalls.md API-18)
+- Text fields: a stored or searched text has a limit from `internal/api/text_limits.go`, checked in the handler (422 at the field, only for a changed value on PATCH) and stated as `maxLength`; NUL characters are refused where bodies are decoded (`decodeJSON`), never per handler
 - Keyset pagination: composite cursor `(sort_col, cve_id)` in both `ORDER BY` and `WHERE`; nullable sort columns use `COALESCE` with a sentinel value
 
 **HTTP server**

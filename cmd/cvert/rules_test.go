@@ -485,3 +485,19 @@ func TestRulesCommands(t *testing.T) {
 		}
 	})
 }
+
+// TestReadRule_NotStrictJSON requires the message for input that is not one JSON value to say
+// what is wrong with the text, without the name of the parser.
+func TestReadRule_NotStrictJSON(t *testing.T) {
+	t.Parallel()
+	for input, want := range map[string]string{
+		`{"logic":"and","logic":"or"}`: `duplicate object member name "logic"`,
+		`{"logic":"and"`:               `unexpected EOF after offset 14`,
+		`{} {}`:                        `more data follows the value at byte 4`,
+	} {
+		_, err := readRule(strings.NewReader(input), "-")
+		if err == nil || err.Error() != "the rule input is not one strict JSON value: "+want {
+			t.Errorf("%s: error %v, want %q", input, err, want)
+		}
+	}
+}

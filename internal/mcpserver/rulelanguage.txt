@@ -23,12 +23,11 @@ Fields (name, value type, operators; enum values where the field has a fixed set
 - severity (enum): eq, neq, in, not_in; values: critical, high, medium, low, none.
 
 Values:
-- in, not_in, contains_any and contains_all take a JSON array of strings. Every other operator takes one value of the field's type: a number for a number field, an RFC 3339 string such as "2024-01-01T00:00:00Z" for a datetime field, true or false for a boolean field, a string otherwise.
+- in, not_in, contains_any and contains_all take a JSON array of at least one string. An empty array, null for the array and a null item are each refused, on every field: leave a condition out to not filter on its field. Every other operator takes one value of the field's type: a number for a number field, an RFC 3339 string such as "2024-01-01T00:00:00Z" for a datetime field, true or false for a boolean field, a string otherwise.
 - A boolean field takes only eq.
-- A field marked nullable can lack a value on a CVE. Every operator that takes one value refuses null as that value. Give in, not_in, contains_any and contains_all an array, never null.
+- A field marked nullable can lack a value on a CVE. No operator takes null as its value.
 - A value of eq, neq, in, not_in, contains_any or contains_all must not start or end with white space. contains, starts_with, ends_with, regex and matches keep the spaces of their value.
 - affected.ecosystem takes the listed base names, compared exactly (case included), and for a base that takes one, a release suffix after a colon, such as Debian:13 or Ubuntu:26.04:LTS.
-- affected.package in and affected.cpe_product in need a non-empty list. (This does not make every empty array or null a refusal elsewhere.)
 - affected.package eq and in are exact matches: every name, each member of an in list included, must not be blank, and names are compared folded for the row's ecosystem (lower case, and for PyPI with runs of "-", "_" and "." treated as one separator).
 - affected.cpe_product takes a literal CPE vendor:product pair as a CPE 2.3 name writes it, such as "nodejs:node.js": at most 255 characters of printable ASCII with no spaces, special characters escaped with a backslash as NVD writes them (in JSON, each backslash doubled: "notepad-plus-plus:notepad\\+\\+"), no "*", "-" or pattern with an unescaped "*" or "?", and no trailing unescaped backslash.
 - A rule may name at most 50 products in total: each condition's values are counted after normalisation and de-duplication within that condition, and the counts are summed, so the same product in two conditions counts twice.

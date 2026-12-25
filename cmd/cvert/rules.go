@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
@@ -335,7 +336,7 @@ func readRule(stdin io.Reader, name string) ([]byte, error) {
 func jsonFault(data []byte) string {
 	dec := jsontext.NewDecoder(bytes.NewReader(data))
 	if _, err := dec.ReadValue(); err != nil {
-		return err.Error()
+		return strings.TrimPrefix(err.Error(), "jsontext: ")
 	}
 	if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) {
 		return fmt.Sprintf("more data follows the value at byte %d", dec.InputOffset())

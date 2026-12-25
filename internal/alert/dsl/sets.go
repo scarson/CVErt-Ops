@@ -586,24 +586,15 @@ func allOf(parts []sqlPart) (string, []any) {
 	return strings.Join(sqls, "\n      AND "), args
 }
 
-// conditionValues returns an eq/neq condition's value, or an in/not_in
-// condition's list. A JSON null list returns an empty list, not nil: pq.Array(nil)
-// binds SQL NULL, and = ANY(NULL) and LIKE ANY(NULL) are NULL, not false. A JSON
-// null eq/neq value is an error (decodeScalar).
+// conditionValues returns the list of an operator that takes one, which holds at
+// least one value (decodeStrings), or the one value of any other operator.
 func conditionValues(c Condition) ([]string, error) {
-	if c.Op == "in" || c.Op == "not_in" {
-		var vals []string
-		if err := json.Unmarshal(c.Value, &vals); err != nil {
-			return nil, fmt.Errorf("array value: %w", err)
-		}
-		if vals == nil {
-			vals = []string{}
-		}
-		return vals, nil
+	if takesList(c.Op) {
+		return decodeStrings(c.Value)
 	}
 	var v string
 	if err := decodeScalar(c.Value, &v); err != nil {
-		return nil, fmt.Errorf("string value: %w", err)
+		return nil, err
 	}
 	return []string{v}, nil
 }

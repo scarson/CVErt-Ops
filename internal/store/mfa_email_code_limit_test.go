@@ -158,6 +158,23 @@ func TestCreateEmailOTPChallenge_RefusalChangesNothing(t *testing.T) {
 	}
 }
 
+// Remembered devices share the table with the codes. They do not count toward the limit, and
+// sending a code leaves them.
+func TestCreateEmailOTPChallenge_LeavesRememberedDevices(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "remembered@example.com", "Remembered", "", 0)
+	if err := s.CreateRememberDeviceToken(ctx, user.ID, user.TokenVersion, hashCode("device"), time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("CreateRememberDeviceToken: %v", err)
+	}
+
+	mustSendCode(t, ctx, s, user.ID, "111111", 1)
+	if known, err := s.ValidateRememberDeviceToken(ctx, user.ID, hashCode("device")); err != nil || !known {
+		t.Errorf("remembered device after a code was sent: known = %t, err = %v, want known", known, err)
+	}
+}
+
 // A request for a code waits for a sign-in that is using the earlier one. Both succeed.
 func TestCreateEmailOTPChallenge_WhileTheEarlierCodeIsUsed(t *testing.T) {
 	t.Parallel()

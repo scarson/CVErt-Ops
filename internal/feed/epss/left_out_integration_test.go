@@ -80,6 +80,25 @@ func TestApply_ManyMalformedIDs(t *testing.T) {
 	}
 }
 
+// Many unusable scores mean that the file states its scores in another way, so the ones that
+// still look usable are not applied.
+func TestApply_ManyUnusableScoresStopTheRun(t *testing.T) {
+	epss.CaptureWarnings(t)
+	db := testutil.NewTestDB(t)
+	rows := []string{"no-cve,0.5,0.9", "no-cve,0.5,0.9"}
+	for i := range feed.MaxLeftOutRecords + 1 {
+		rows = append(rows, fmt.Sprintf("CVE-2024-20%02d,45.1,0.9", i))
+	}
+	_, err := fileAdapter(t, append(rows, "CVE-2024-1001,0.5,0.9")...).Apply(context.Background(), db.DB(), nil)
+	if err == nil || !strings.Contains(err.Error(), "13 rows could not be used (2 with a malformed CVE ID") {
+		t.Errorf("Apply error = %v, want one that counts both kinds", err)
+	}
+	var staged int
+	if err := db.DB().QueryRowContext(context.Background(), "SELECT count(*) FROM epss_staging").Scan(&staged); err != nil || staged != 0 {
+		t.Errorf("%d scores applied, error %v; want none", staged, err)
+	}
+}
+
 // Rows of different kinds count together.
 func TestApply_CountsEveryKindOfRowLeftOut(t *testing.T) {
 	warnings := epss.CaptureWarnings(t)

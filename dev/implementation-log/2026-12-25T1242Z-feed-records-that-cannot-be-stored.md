@@ -28,5 +28,7 @@
 
 - Tests run against PostgreSQL 18 with its own errors where a record can cause them (22021, 22P02, 54000, 54001, 57014, 55P03, 57P01, 25006, 42P01, 42703, 23502, 23505, 23514), and with a trigger that raises the code for the others. They check that a refused record leaves no row, no advisory lock and no open transaction.
 - `internal/merge`, `internal/ingest`, `internal/feed/...` and `internal/metrics` pass in full. The ingest endpoint and the rebuild job's tests pass by name.
-- 31 deliberate breaks, each caught by a test. Two were first missed and led to tests: the refusal's text quoting the record, and a rebuild that meets a full disk while it repeats a refused batch.
+- The limit is tested with the real generic, MITRE, OSV and GHSA adapters: the runs before the repair fail, and the one after it merges every record.
+- `promtool test rules` with a rule test of its own: the alert fires from the first record left out for a day, does not fire at a restart or for malformed IDs, and sees a count that grows between a restart and the next scrape, and in one of several processes. It misses a record that a process counted before Prometheus ever scraped that process under its address. The log and the fetch log still show it.
+- 54 deliberate breaks, each caught by a test. Four were first missed and led to tests: the refusal's text quoting the record, a rebuild that meets a full disk while it repeats a refused batch, a last success that the fetch log no longer holds, and an EPSS file with many unusable scores.
 - `go vet`, `go build` and `golangci-lint` report nothing. The pitfall check found nothing.

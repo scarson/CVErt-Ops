@@ -371,6 +371,22 @@ func TestFeedHandler_ContinuedRunIsNotASmallRun(t *testing.T) {
 	}
 }
 
+// The fetch log keeps a success only for its retention period. A feed that has succeeded
+// and has no such entry left is held to the rule for small runs.
+func TestFeedHandler_SmallRunWithoutALoggedSuccess(t *testing.T) {
+	testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	db := testutil.NewTestDB(t)
+	if err := leftOutHandler(db, newRecordPages("+", "+"), merge.Ingest)(t.Context(), testFeedJob); err != nil {
+		t.Fatalf("first run: %v", err)
+	}
+	if _, err := db.DB().ExecContext(t.Context(), "DELETE FROM feed_fetch_log"); err != nil {
+		t.Fatalf("clear fetch log: %v", err)
+	}
+	if err := leftOutHandler(db, newRecordPages("+", "--"), merge.Ingest)(t.Context(), testFeedJob); err == nil {
+		t.Error("the run of 2 refused records succeeded")
+	}
+}
+
 // A small run that fails returns to its own start and not to a page in the middle, or the
 // run after it would count as one that continues, and would pass over the records.
 func TestFeedHandler_SmallRunFailsUntilItsCauseIsRepaired(t *testing.T) {

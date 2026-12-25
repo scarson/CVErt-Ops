@@ -119,6 +119,10 @@ func writeOrgSuspended(w http.ResponseWriter) {
 // dry-run's statement timeout. The caller narrows the rule or the look-back.
 const problemTypeDryRunTimeLimit = "urn:cvert:error:dry_run_time_limit"
 
+// problemTypeSearchTimeLimit marks a search by rule conditions, saved or in natural language,
+// whose query ran past the statement timeout. The caller narrows the search.
+const problemTypeSearchTimeLimit = "urn:cvert:error:search_time_limit"
+
 // Sign-in problem type URIs. They let a client tell a mistyped code or
 // password (stay on the step) from a missing or expired session (start over),
 // which share the 401 status.

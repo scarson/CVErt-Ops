@@ -109,7 +109,7 @@ func encodeDSLCursor(c dslCursor) (string, error) {
 
 // decodeDSLCursor decodes a base64 JSON cursor. Returns zero-value cursor and
 // nil error for empty input. The caller sends the cursor back and can edit it,
-// so the JSON is decoded strictly: an unknown, case-variant or duplicate member
+// so the JSON is decoded strictly: an unknown, case-variant or duplicate member,
 // trailing data or a NUL character makes the cursor invalid.
 func decodeDSLCursor(s string) (dslCursor, error) {
 	if s == "" {

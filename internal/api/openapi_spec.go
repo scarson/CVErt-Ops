@@ -1608,7 +1608,8 @@ func registerSavedSearchesSpecOps(api huma.API) {
 		Path:        "/orgs/{org_id}/saved-searches/{id}/execute",
 		Summary:     "Execute a saved search",
 		Description: "A search whose stored query is not valid answers 422 with errors located in it: at query_json.conditions[i], " +
-			"with the condition's field or the key at fault appended, at query_json.logic or query_json.conditions, or at query_json.",
+			"with the condition's field or the key at fault appended, at query_json.logic or query_json.conditions, or at query_json. " +
+			"A search whose query runs past the time limit answers 503 with problem type urn:cvert:error:search_time_limit: narrow its conditions.",
 		Tags: []string{"Saved Searches"},
 	}, noopHandler[specExecuteSavedSearchInput, specExecuteSavedSearchOutput]())
 }
@@ -1875,6 +1876,7 @@ func registerAISpecOps(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        "/orgs/{org_id}/ai/nl-search",
 		Summary:     "Natural language CVE search",
+		Description: "A search whose query runs past the time limit answers 503 with problem type urn:cvert:error:search_time_limit: ask for less.",
 		Tags:        []string{"AI"},
 	}, noopHandler[struct {
 		OrgID  string `path:"org_id" format:"uuid"`

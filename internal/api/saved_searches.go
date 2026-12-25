@@ -446,8 +446,7 @@ func (srv *Server) executeSavedSearchHandler(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if execErr != nil {
-		slog.ErrorContext(r.Context(), "saved search: execute dsl query", "error", execErr)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
+		writeSearchFailure(w, r, execErr)
 		return
 	}
 
@@ -460,6 +459,24 @@ func (srv *Server) executeSavedSearchHandler(w http.ResponseWriter, r *http.Requ
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────────────
+
+// writeSearchFailure answers a search whose query failed, as writeDryRunFailure does a dry-run:
+// 503 with problem type problemTypeSearchTimeLimit when it ran past the statement timeout, and
+// 500 otherwise. A request whose client went away is no fault of the server.
+func writeSearchFailure(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case r.Context().Err() != nil:
+		slog.InfoContext(r.Context(), "search ended: the request was cancelled", "error", err)
+	case pgErrCode(err) == store.SQLStateQueryCanceled:
+		slog.WarnContext(r.Context(), "search exceeded its time limit", "error", err)
+		writeProblemTyped(w, http.StatusServiceUnavailable, problemTypeSearchTimeLimit,
+			"the search exceeded its time limit; narrow its conditions")
+		return
+	default:
+		slog.ErrorContext(r.Context(), "execute search", "error", err)
+	}
+	writeProblem(w, http.StatusInternalServerError, "internal error")
+}
 
 // isSavedSearchCreator reports whether callerID created the search. A search whose creator
 // is gone has no user.

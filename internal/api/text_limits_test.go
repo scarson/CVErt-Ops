@@ -4,9 +4,11 @@ package api
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -16,7 +18,7 @@ import (
 func TestTextLimits_StoredLongerText(t *testing.T) {
 	t.Parallel()
 	o := newOrgAPI(t)
-	long := strings.Repeat("é", 5000)
+	long := strings.Repeat("é", 9000)
 	groupID := member(t, o.must(t, http.MethodPost, "/groups", `{"name":"g"}`, http.StatusCreated), "id")
 	watchlistID := member(t, o.must(t, http.MethodPost, "/watchlists", `{"name":"w"}`, http.StatusCreated), "id")
 	o.must(t, http.MethodPost, "/sso", `{"display_name":"s","issuer_url":"https://idp.example.com","client_id":"c","client_secret":"s"}`, http.StatusCreated)
@@ -124,5 +126,46 @@ func TestCursors_NullCharacter(t *testing.T) {
 	var page struct{ T, ID string }
 	if err := decodePageCursor(base64.RawURLEncoding.EncodeToString([]byte(`{"T":"a\u0000"}`)), &page); err == nil {
 		t.Error("decodePageCursor took a NUL character")
+	}
+}
+
+// TestTextLimits_SeverityList sends the CVE search as many severities as it takes, and one more.
+func TestTextLimits_SeverityList(t *testing.T) {
+	t.Parallel()
+	o := newOrgAPI(t)
+	search := func(count int) (int, []byte) {
+		return sendAs(t, o, http.MethodGet, "/api/v1/cves?severity="+strings.Repeat("high,", count-1)+"low", "")
+	}
+	if status, body := search(50); status != http.StatusOK {
+		t.Errorf("50 severities: got %d %.300s, want 200", status, body)
+	}
+	for _, count := range []int{51, 70000} {
+		if status, body := search(count); status != http.StatusUnprocessableEntity || !slices.Equal(problemLocations(t, body), []string{"query.severity"}) {
+			t.Errorf("%d severities: got %d %.300s, want 422 at query.severity", count, status, body)
+		}
+	}
+}
+
+// TestTextLimits_ReceiversHeader stores a header value as long as web servers take by default,
+// 8 KiB: a signed token with many claims is longer than 4,096 characters.
+func TestTextLimits_ReceiversHeader(t *testing.T) {
+	t.Parallel()
+	o := newOrgAPI(t)
+	token := "Bearer " + strings.Repeat("a", 8<<10-len("Bearer "))
+	o.must(t, http.MethodPost, "/channels",
+		`{"name":"hook","type":"webhook","config":{"url":"https://hooks.example.com/x","custom_headers":{"Authorization":"`+token+`"}}}`, http.StatusCreated)
+}
+
+// TestTextLimits_EmptyDescription sends an empty description to a watchlist that has none.
+func TestTextLimits_EmptyDescription(t *testing.T) {
+	t.Parallel()
+	o := newOrgAPI(t)
+	watchlistID := member(t, o.must(t, http.MethodPost, "/watchlists", `{"name":"w"}`, http.StatusCreated), "id")
+	var watchlist struct{ Description *string }
+	if err := json.Unmarshal(o.must(t, http.MethodPatch, "/watchlists/"+watchlistID, `{"description":""}`, http.StatusOK), &watchlist); err != nil {
+		t.Fatalf("decode the watchlist: %v", err)
+	}
+	if watchlist.Description == nil || *watchlist.Description != "" {
+		t.Errorf("description = %v, want the empty text that was sent", watchlist.Description)
 	}
 }

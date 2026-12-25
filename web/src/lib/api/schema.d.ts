@@ -956,7 +956,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Natural language CVE search */
+        /**
+         * Natural language CVE search
+         * @description A search whose query runs past the time limit answers 503 with problem type urn:cvert:error:search_time_limit: ask for less.
+         */
         post: operations["nl-search"];
         delete?: never;
         options?: never;
@@ -1751,7 +1754,7 @@ export interface paths {
         put?: never;
         /**
          * Execute a saved search
-         * @description A search whose stored query is not valid answers 422 with errors located in it: at query_json.conditions[i], with the condition's field or the key at fault appended, at query_json.logic or query_json.conditions, or at query_json.
+         * @description A search whose stored query is not valid answers 422 with errors located in it: at query_json.conditions[i], with the condition's field or the key at fault appended, at query_json.logic or query_json.conditions, or at query_json. A search whose query runs past the time limit answers 503 with problem type urn:cvert:error:search_time_limit: narrow its conditions.
          */
         post: operations["execute-saved-search"];
         delete?: never;
@@ -3070,7 +3073,7 @@ export interface components {
              * @example /api/v1/schemas/CreateChannelBody.json
              */
             readonly $schema?: string;
-            /** @description A JSON object. Webhook channels take url (required, not blank), custom_headers (an object of header names to string values) and format (json for the CVErt Ops JSON body, slack for Slack Block Kit messages, teams for Adaptive Cards posted by a Microsoft Teams workflow; required when the url's host is a Power Automate host, one that ends in .logic.azure.com or .api.powerplatform.com; when omitted for any other host, the stored config is given slack if the host is hooks.slack.com and json otherwise). A Teams workflow must accept requests from Anyone, that is without a Microsoft sign-in, and a custom Authorization header makes such a workflow fail; email channels take recipients (an array of 1 to 50 RFC 5322 addresses, no address twice). Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. The most characters are 2048 for url, 255 for a header name, 4096 for a header value and 254 for an address. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary. */
+            /** @description A JSON object. Webhook channels take url (required, not blank), custom_headers (an object of header names to string values) and format (json for the CVErt Ops JSON body, slack for Slack Block Kit messages, teams for Adaptive Cards posted by a Microsoft Teams workflow; required when the url's host is a Power Automate host, one that ends in .logic.azure.com or .api.powerplatform.com; when omitted for any other host, the stored config is given slack if the host is hooks.slack.com and json otherwise). A Teams workflow must accept requests from Anyone, that is without a Microsoft sign-in, and a custom Authorization header makes such a workflow fail; email channels take recipients (an array of 1 to 50 RFC 5322 addresses, no address twice). Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. The most characters are 2048 for url, 255 for a header name, 8192 for a header value and 254 for an address. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary. */
             config: unknown;
             name: string;
             type: string;
@@ -6360,7 +6363,7 @@ export interface operations {
             query?: {
                 /** @description Full-text search query (supports quoted phrases and negation), at most 1000 characters */
                 q?: string;
-                /** @description Comma-separated severities to match, such as critical,high. Each value is compared, without regard to case, with the severity stored for the CVE. Feeds normally send a CVSS rating: critical, high, medium, low or none. Values are not checked against a list, so a value no CVE holds matches nothing. unknown is matched as a literal value too: it matches only a CVE whose stored severity is the text unknown. A CVE with no severity matches no value, so this filter cannot select CVEs without one. Empty = no filter. */
+                /** @description Comma-separated severities to match, such as critical,high, at most 50. Each value is compared, without regard to case, with the severity stored for the CVE. Feeds normally send a CVSS rating: critical, high, medium, low or none. Values are not checked against a list, so a value no CVE holds matches nothing. unknown is matched as a literal value too: it matches only a CVE whose stored severity is the text unknown. A CVE with no severity matches no value, so this filter cannot select CVEs without one. Empty = no filter. */
                 severity?: string[];
                 /** @description Keep CVEs whose date_modified is at or after this point. A date (YYYY-MM-DD) means 00:00:00 UTC on that day, so the whole day is included. An RFC 3339 timestamp with a UTC offset (2026-12-01T12:00:00Z or 2026-12-01T07:00:00-05:00, fractional seconds allowed) means that instant, included. A value that parses as neither a date nor an RFC 3339 timestamp is refused with 422 at query.date_from. Empty = no filter. */
                 date_from?: string;

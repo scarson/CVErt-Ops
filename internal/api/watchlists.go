@@ -549,8 +549,8 @@ func (srv *Server) updateWatchlistHandler(w http.ResponseWriter, r *http.Request
 		if req.Name != nil {
 			watchlist.Name = *req.Name
 		}
-		if req.Description != nil && *req.Description != watchlist.Description.String {
-			if detail := textTooLong("description", *req.Description, maxDescriptionLength); detail != nil {
+		if req.Description != nil {
+			if detail := textTooLong("description", *req.Description, maxDescriptionLength); detail != nil && *req.Description != watchlist.Description.String {
 				return invalidEdit(detail)
 			}
 			watchlist.Description = sql.NullString{String: *req.Description, Valid: true}

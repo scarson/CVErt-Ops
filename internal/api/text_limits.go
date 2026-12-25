@@ -32,9 +32,10 @@ const (
 	maxClientSecretLength = 1024
 	maxScopeLength        = 255
 	maxScopes             = 50
-	// maxHeaderNameLength and maxHeaderValueLength are for a custom header of a webhook.
+	// maxHeaderNameLength and maxHeaderValueLength are for a custom header of a webhook. Web
+	// servers refuse a header of more than about 8 KiB unless they are configured otherwise.
 	maxHeaderNameLength  = 255
-	maxHeaderValueLength = 4096
+	maxHeaderValueLength = 8192
 )
 
 // textTooLong returns the error detail for a value of the body's member longer than limit

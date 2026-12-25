@@ -460,7 +460,7 @@ func TestMFAVerifyEmailOTP(t *testing.T) {
 	code := "123456"
 	codeHash := sha256Hex(code)
 	expiresAt := time.Now().Add(10 * time.Minute)
-	if err := srv.store.CreateEmailOTPChallenge(ctx, userID, codeHash, expiresAt); err != nil {
+	if err := srv.store.CreateEmailOTPChallenge(ctx, userID, codeHash, expiresAt, 5); err != nil {
 		t.Fatalf("create email OTP challenge: %v", err)
 	}
 
@@ -1171,7 +1171,7 @@ func TestEmailOTPConfirm(t *testing.T) {
 	code := "654321"
 	codeHash := sha256Hex(code)
 	expiresAt := time.Now().Add(10 * time.Minute)
-	if err := srv.store.CreateEmailOTPChallenge(ctx, userID, codeHash, expiresAt); err != nil {
+	if err := srv.store.CreateEmailOTPChallenge(ctx, userID, codeHash, expiresAt, 5); err != nil {
 		t.Fatalf("create challenge: %v", err)
 	}
 
@@ -1218,7 +1218,7 @@ func TestEmailOTPAlreadyEnrolled(t *testing.T) {
 	// Create a challenge and verify email OTP to get access token.
 	otpCode := "111222"
 	codeHash := sha256Hex(otpCode)
-	if err := srv.store.CreateEmailOTPChallenge(ctx, userID, codeHash, time.Now().Add(10*time.Minute)); err != nil {
+	if err := srv.store.CreateEmailOTPChallenge(ctx, userID, codeHash, time.Now().Add(10*time.Minute), 5); err != nil {
 		t.Fatalf("create challenge: %v", err)
 	}
 	verifyBody := fmt.Sprintf(`{"method":"email_otp","code":%q}`, otpCode)
@@ -2150,7 +2150,7 @@ func TestEnrollment_RefusesAccessAndPendingTokensOfDifferentUsers(t *testing.T) 
 			t.Helper()
 			// A's challenge is stored directly so the code is valid for A.
 			code := "654321"
-			if err := e.db.CreateEmailOTPChallenge(ctx, e.userA, sha256Hex(code), time.Now().Add(10*time.Minute)); err != nil {
+			if err := e.db.CreateEmailOTPChallenge(ctx, e.userA, sha256Hex(code), time.Now().Add(10*time.Minute), 5); err != nil {
 				t.Fatalf("create email OTP challenge: %v", err)
 			}
 			return doSessionRequest(t, ctx, e.ts, http.MethodPost, "/api/v1/auth/mfa/email-otp/confirm", fmt.Sprintf(`{"code":%q}`, code), cookies)

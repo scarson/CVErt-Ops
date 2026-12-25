@@ -84,7 +84,7 @@ func TestAdminDisableUser_ForgetsDevicesAndResetLinks(t *testing.T) {
 		if err := s.CreateRememberDeviceToken(ctx, id, 1, hashCode("device"), time.Now().Add(time.Hour)); err != nil {
 			t.Fatalf("CreateRememberDeviceToken: %v", err)
 		}
-		if err := s.CreatePasswordResetToken(ctx, id, resetTokenHash(link), time.Now().Add(time.Hour)); err != nil {
+		if err := s.CreatePasswordResetToken(ctx, id, resetTokenHash(link), time.Now().Add(time.Hour), 5); err != nil {
 			t.Fatalf("CreatePasswordResetToken: %v", err)
 		}
 	}
@@ -143,7 +143,7 @@ func TestCreatePasswordResetToken_RefusedAfterConcurrentDisable(t *testing.T) {
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		created <- s.CreatePasswordResetToken(ctx, user.ID, resetTokenHash("link"), time.Now().Add(time.Hour))
+		created <- s.CreatePasswordResetToken(ctx, user.ID, resetTokenHash("link"), time.Now().Add(time.Hour), 5)
 	}()
 	s.WaitForLockWait(t, ctx, "name: LockUserForCredentialChange", finished)
 	if err := disable.Commit(); err != nil {

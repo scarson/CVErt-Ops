@@ -18,6 +18,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/notify"
 	"github.com/scarson/cvert-ops/internal/secure"
 	"github.com/scarson/cvert-ops/internal/store"
+	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
 
 // formatTTL converts a duration to a human-readable string for email templates.
@@ -62,12 +63,13 @@ type forgotPasswordOutput struct {
 // Every path (unknown user, rate-limited, success) returns this to prevent email enumeration.
 const forgotPasswordResponse = "If an account with that email exists, a password reset link has been sent." //nolint:gosec // G101 false positive: user-facing response message, not a credential
 
-// resetEmailTimeout bounds the background send of one reset email.
+// resetEmailTimeout bounds the background work of one reset email: storing its token and
+// sending it.
 const resetEmailTimeout = 30 * time.Second
 
 // forgotPasswordHandler handles POST /api/v1/auth/forgot-password.
-// Always returns 200 to prevent email enumeration. Email delivery is async
-// so all paths have indistinguishable response times.
+// Always returns 200 to prevent email enumeration. What only an address with an
+// account needs, storing the token and sending the mail, happens after the answer.
 func (srv *Server) forgotPasswordHandler(ctx context.Context, input *forgotPasswordInput) (*forgotPasswordOutput, error) {
 	if err := srv.checkAuthRateLimit(ctx); err != nil {
 		return nil, err
@@ -99,72 +101,56 @@ func (srv *Server) forgotPasswordHandler(ctx context.Context, input *forgotPassw
 	// Unknown user, OAuth-only account or disabled account — return identical
 	// 200. A disabled account gets no reset token: resetPasswordHandler would
 	// refuse it.
-	// Burn a small amount of CPU (token gen + hash) to normalize timing against
-	// the token-creation path. The significant gap (SMTP) is eliminated by
-	// making email delivery async on all paths.
 	if user == nil || !user.PasswordHash.Valid || user.DisabledAt.Valid {
-		dummyBytes := make([]byte, 32)
-		_, _ = rand.Read(dummyBytes)
-		_ = sha256.Sum256(dummyBytes)
 		return out, nil
 	}
 
-	// Per-user rate limit: silently drop excess requests (returning 200).
-	// A distinct status code here would confirm the email is registered.
-	// Accepted risk (A10): the count-then-insert pattern has a TOCTOU race under
-	// concurrent requests, but the blast radius is bounded by the IP rate limiter
-	// (10/min) and all tokens go to the same legitimate email.
-	count, err := srv.store.CountRecentPasswordResetTokens(ctx, user.ID, time.Now().Add(-1*time.Hour))
-	if err != nil {
-		// Return 200 to preserve anti-enumeration invariant — a 500 only on this
-		// path would confirm the email is registered.
-		slog.ErrorContext(ctx, "forgot-password: count recent tokens", "error", err)
-		return out, nil
-	}
-	if int(count) >= srv.cfg.PasswordResetMaxPerHour {
-		return out, nil
-	}
+	// Store the token and deliver the email asynchronously so response time doesn't leak
+	// user existence: the answer to an address with an account does not wait for the lock on
+	// the user's row or for the mail server.
+	// The background context has no cancellation: both must survive the HTTP response.
+	srv.background.run(ctx, resetEmailTimeout, func(bgCtx context.Context) {
+		srv.sendResetEmail(bgCtx, user)
+	})
+	return out, nil
+}
 
+// sendResetEmail stores a password reset token for the user and emails the link that holds
+// it. It sends nothing to a user who was sent PASSWORD_RESET_MAX_PER_HOUR links in the last
+// hour, or whose account was disabled meanwhile. It runs after the request was answered, so
+// it only logs a failure.
+func (srv *Server) sendResetEmail(ctx context.Context, user *generated.User) {
 	// Generate 32-byte random token.
 	tokenBytes := make([]byte, 32)
 	if _, err := rand.Read(tokenBytes); err != nil {
 		slog.ErrorContext(ctx, "forgot-password: generate token", "error", err)
-		return out, nil
+		return
 	}
-	tokenHex := hex.EncodeToString(tokenBytes)
 	tokenHash := sha256.Sum256(tokenBytes)
-	expiresAt := time.Now().Add(srv.cfg.PasswordResetTokenTTL)
+	ttl := srv.cfg.PasswordResetTokenTTL
 
-	if err := srv.store.CreatePasswordResetToken(ctx, user.ID, tokenHash[:], expiresAt); err != nil {
-		if errors.Is(err, store.ErrUserDisabled) { // disabled since the lookup above
-			return out, nil
-		}
+	err := srv.store.CreatePasswordResetToken(ctx, user.ID, tokenHash[:], time.Now().Add(ttl), srv.cfg.PasswordResetMaxPerHour)
+	var limit *store.MailLimitError
+	if errors.As(err, &limit) || errors.Is(err, store.ErrUserDisabled) {
+		return
+	}
+	if err != nil {
 		slog.ErrorContext(ctx, "forgot-password: create token", "error", err)
-		return out, nil
+		return
 	}
 
-	// Deliver email asynchronously so response time doesn't leak user existence.
-	// The background context has no cancellation: email delivery must survive the HTTP response.
-	email := user.Email
-	ttl := srv.cfg.PasswordResetTokenTTL
-	srv.background.run(ctx, resetEmailTimeout, func(bgCtx context.Context) {
-		resetURL := srv.cfg.ExternalURL + "/reset-password?token=" + tokenHex
-		subject, htmlBody, textBody, renderErr := notify.RenderPasswordReset(notify.PasswordResetData{
-			Email:     email,
-			ResetURL:  resetURL,
-			ExpiresIn: formatTTL(ttl),
-		})
-		if renderErr != nil {
-			slog.ErrorContext(bgCtx, "forgot-password: render email", "error", renderErr)
-			return
-		}
-		smtpCfg := srv.smtpConfig()
-		if emailErr := notify.EmailSend(bgCtx, smtpCfg, []string{email}, subject, htmlBody, textBody); emailErr != nil {
-			slog.WarnContext(bgCtx, "forgot-password: send email failed", "email", email, "error", emailErr)
-		}
+	subject, htmlBody, textBody, err := notify.RenderPasswordReset(notify.PasswordResetData{
+		Email:     user.Email,
+		ResetURL:  srv.cfg.ExternalURL + "/reset-password?token=" + hex.EncodeToString(tokenBytes),
+		ExpiresIn: formatTTL(ttl),
 	})
-
-	return out, nil
+	if err != nil {
+		slog.ErrorContext(ctx, "forgot-password: render email", "error", err)
+		return
+	}
+	if err := notify.EmailSend(ctx, srv.smtpConfig(), []string{user.Email}, subject, htmlBody, textBody); err != nil {
+		slog.WarnContext(ctx, "forgot-password: send email failed", "email", user.Email, "error", err)
+	}
 }
 
 // ── Reset Password ─────────────────────────────────────────────────────────────

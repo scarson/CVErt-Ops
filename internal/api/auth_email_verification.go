@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/notify"
+	"github.com/scarson/cvert-ops/internal/store"
 )
 
 // ── Verify Email ──────────────────────────────────────────────────────────────
@@ -116,20 +118,15 @@ func (srv *Server) resendVerificationHandler(ctx context.Context, input *resendV
 		}{Message: "Email already verified."}}, nil
 	}
 
-	// Per-user rate limit: reject excess requests with 429.
-	// The resend endpoint is authenticated — no email-enumeration risk from distinct status codes.
-	count, err := srv.store.CountRecentEmailVerificationTokens(ctx, user.ID, time.Now().Add(-1*time.Hour))
+	// Generate and send a verification email. Excess requests get 429.
+	// Return the error to the caller — this endpoint is authenticated, so neither distinct
+	// status codes nor timing reveal which addresses have an account.
+	err = srv.sendVerificationEmail(ctx, user.ID, user.Email, srv.cfg.EmailVerificationMaxPerHour)
+	var limit *store.MailLimitError
+	if errors.As(err, &limit) {
+		return nil, tooManyRequestsError("too many verification requests, please try again later", limit.RetryAfter)
+	}
 	if err != nil {
-		slog.ErrorContext(ctx, "resend-verification: count recent tokens", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
-	}
-	if int(count) >= srv.cfg.EmailVerificationMaxPerHour {
-		return nil, hourlyMailLimitError("too many verification requests, please try again later")
-	}
-
-	// Generate and send a verification email.
-	// Return the error to the caller — this endpoint is authenticated, so no timing-oracle risk.
-	if err := srv.sendVerificationEmail(ctx, user.ID, user.Email); err != nil {
 		slog.ErrorContext(ctx, "resend-verification: send email", "error", err)
 		return nil, huma.Error500InternalServerError("failed to send verification email")
 	}
@@ -142,7 +139,8 @@ func (srv *Server) resendVerificationHandler(ctx context.Context, input *resendV
 // sendVerificationEmail generates a token, stores it, and sends a verification email.
 // Used by both registration and the resend endpoint.
 // If SMTP is not configured (SMTPHost is empty), the token is still created but no email is sent.
-func (srv *Server) sendVerificationEmail(ctx context.Context, userID uuid.UUID, email string) error {
+// If the user was sent maxPerHour or more in the last hour, it returns a store.MailLimitError.
+func (srv *Server) sendVerificationEmail(ctx context.Context, userID uuid.UUID, email string, maxPerHour int) error {
 	tokenBytes := make([]byte, 32)
 	if _, err := rand.Read(tokenBytes); err != nil {
 		return err
@@ -151,7 +149,7 @@ func (srv *Server) sendVerificationEmail(ctx context.Context, userID uuid.UUID, 
 	tokenHash := sha256.Sum256(tokenBytes)
 	expiresAt := time.Now().Add(srv.cfg.EmailVerificationTokenTTL)
 
-	if err := srv.store.CreateEmailVerificationToken(ctx, userID, tokenHash[:], expiresAt); err != nil {
+	if err := srv.store.CreateEmailVerificationToken(ctx, userID, tokenHash[:], expiresAt, maxPerHour); err != nil {
 		return err
 	}
 

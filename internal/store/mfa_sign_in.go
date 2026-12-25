@@ -26,7 +26,7 @@ type MFACode interface {
 // MFACodeResult is what became of a submitted MFA code.
 type MFACodeResult struct {
 	Accepted           bool
-	EmailCodeExhausted bool // this failed guess was the last one allowed: the emailed code is deleted
+	EmailCodeExhausted bool // this failed guess was the last one allowed: the emailed code cannot be used any more
 	RecoveryCodesLeft  int  // unused recovery codes, for a RecoveryCode only
 }
 
@@ -43,9 +43,9 @@ type SignInSession struct {
 //
 // The code's row is locked first, then the earlier session and its tokens in the order
 // RefreshBrowserSession gives. This cannot deadlock: no transaction waits for a code's row
-// while it holds a session or token row. RemoveMFAMethod and ResetUserMFA wait for one while
-// they hold the users row, but FOR NO KEY UPDATE, which does not block the FOR KEY SHARE that
-// the inserts here take on it.
+// while it holds a session or token row. RemoveMFAMethod, ResetUserMFA and
+// CreateEmailOTPChallenge wait for one while they hold the users row, but FOR NO KEY UPDATE,
+// which does not block the FOR KEY SHARE that the inserts here take on it.
 // Uses withBypassTx since it runs from sign-in before org context.
 func (s *Store) AcceptMFACode(ctx context.Context, userID uuid.UUID, code MFACode, session *SignInSession) (MFACodeResult, error) {
 	var res MFACodeResult
@@ -97,7 +97,7 @@ func (step TOTPStep) consume(ctx context.Context, q *generated.Queries, userID u
 }
 
 // EmailCode is a guess at the code emailed to the user, by its hash. Each guess is counted.
-// The code is deleted when it is accepted, and after MaxAttempts wrong guesses. A
+// The code cannot be used again once it is accepted, or after MaxAttempts wrong guesses. A
 // transaction that is using the code makes the others skip it (SKIP LOCKED), as if there
 // were none.
 type EmailCode struct {
@@ -121,8 +121,8 @@ func (code EmailCode) consume(ctx context.Context, q *generated.Queries, userID 
 	res := MFACodeResult{Accepted: subtle.ConstantTimeCompare([]byte(challenge.TokenHash), []byte(code.Hash)) == 1}
 	res.EmailCodeExhausted = !res.Accepted && attempts >= code.MaxAttempts
 	if res.Accepted || res.EmailCodeExhausted {
-		if err := q.DeleteChallenge(ctx, challenge.ID); err != nil {
-			return MFACodeResult{}, fmt.Errorf("delete email code: %w", err)
+		if err := q.RetireEmailOTPChallenge(ctx, challenge.ID); err != nil {
+			return MFACodeResult{}, fmt.Errorf("retire email code: %w", err)
 		}
 	}
 	return res, nil

@@ -332,7 +332,7 @@ func TestResendVerification_RefusesDisabledAccount(t *testing.T) {
 // email, and creates no reset token.
 func TestForgotPassword_DisabledAccountGetsNoToken(t *testing.T) {
 	t.Parallel()
-	db, ts := newPasswordResetServer(t)
+	db, srv, ts := newPasswordResetServerWithBackground(t)
 	ctx := context.Background()
 
 	mbx := newMailbox(t)
@@ -349,6 +349,7 @@ func TestForgotPassword_DisabledAccountGetsNoToken(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (same as an unknown email)", resp.StatusCode)
 	}
+	finishBackground(t, srv)
 	count, err := db.CountRecentPasswordResetTokens(ctx, user.ID, time.Now().Add(-time.Hour))
 	if err != nil {
 		t.Fatalf("CountRecentPasswordResetTokens: %v", err)
@@ -382,7 +383,7 @@ func TestResetPassword_RefusesDisabledAccount(t *testing.T) {
 		tokenBytes[i] = byte(i + 1)
 	}
 	tokenHash := sha256.Sum256(tokenBytes)
-	if err := db.CreatePasswordResetToken(ctx, user.ID, tokenHash[:], time.Now().Add(time.Hour)); err != nil {
+	if err := db.CreatePasswordResetToken(ctx, user.ID, tokenHash[:], time.Now().Add(time.Hour), 5); err != nil {
 		t.Fatalf("CreatePasswordResetToken: %v", err)
 	}
 	setDisabled(true)

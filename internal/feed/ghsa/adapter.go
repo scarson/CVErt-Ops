@@ -119,7 +119,7 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 		return nil, fmt.Errorf("ghsa: rate limit: %w", err)
 	}
 
-	page, nextAfter, servedAt, err := a.fetchPage(ctx, sinceStr, cur.After)
+	page, err := a.fetchPage(ctx, sinceStr, cur.After)
 	if err != nil {
 		return nil, err
 	}
@@ -128,13 +128,14 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 	var nextCursor Cursor
 	var lastPage bool
 
-	if nextAfter != "" {
+	if page.nextAfter != "" {
 		// More pages remain — carry the after cursor and the original since.
-		nextCursor = Cursor{Since: cur.Since, After: nextAfter}
+		nextCursor = Cursor{Since: cur.Since, After: page.nextAfter}
 		lastPage = false
 	} else {
 		// Final page — advance since to the time GitHub served it, clear after.
 		// This host's clock can run ahead of GitHub's by more than the overlap.
+		servedAt := page.servedAt
 		if servedAt.IsZero() {
 			servedAt = fetchedAt
 		}
@@ -148,7 +149,9 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 	}
 
 	return &feed.FetchResult{
-		Patches: page,
+		Patches:    page.patches,
+		Unreadable: page.unreadable,
+		Incomplete: page.incomplete,
 		SourceMeta: feed.SourceMeta{
 			SourceName: SourceName,
 			FetchedAt:  fetchedAt,
@@ -158,10 +161,20 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 	}, nil
 }
 
-// fetchPage fetches one page of advisories and returns the parsed patches, the
-// next page cursor (empty string if no more pages exist) and the response's Date
-// (zero without one).
-func (a *Adapter) fetchPage(ctx context.Context, since, after string) (patches []feed.CanonicalPatch, nextAfter string, servedAt time.Time, err error) {
+var errNoGHSAID = errors.New("the advisory has no GHSA ID")
+
+// advisoryPage is one page of advisories.
+type advisoryPage struct {
+	patches    []feed.CanonicalPatch
+	unreadable feed.UnreadableRecords
+	// incomplete says why the advisories after patches could not be read, or is nil.
+	incomplete error
+	nextAfter  string    // the next page's cursor, empty on the last page
+	servedAt   time.Time // the response's Date, zero without one
+}
+
+// fetchPage fetches one page of advisories.
+func (a *Adapter) fetchPage(ctx context.Context, since, after string) (*advisoryPage, error) {
 	q := url.Values{}
 	q.Set("per_page", "100")
 	q.Set("sort", "updated")
@@ -178,7 +191,7 @@ func (a *Adapter) fetchPage(ctx context.Context, since, after string) (patches [
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, advisoriesURL+"?"+q.Encode(), nil)
 	if err != nil {
-		return nil, "", time.Time{}, fmt.Errorf("ghsa: build request: %w", err)
+		return nil, fmt.Errorf("ghsa: build request: %w", err)
 	}
 
 	if a.token != "" {
@@ -189,64 +202,67 @@ func (a *Adapter) fetchPage(ctx context.Context, since, after string) (patches [
 
 	resp, err := a.client.Do(req) //nolint:gosec // G107: URL is a constant
 	if err != nil {
-		return nil, "", time.Time{}, fmt.Errorf("ghsa: do request: %w", err)
+		return nil, fmt.Errorf("ghsa: do request: %w", err)
 	}
 	defer resp.Body.Close() //nolint:errcheck
 
 	if resp.StatusCode != http.StatusOK {
 		io.Copy(io.Discard, resp.Body) //nolint:errcheck,gosec // drain for connection reuse
-		return nil, "", time.Time{}, fmt.Errorf("ghsa: HTTP %d from %s", resp.StatusCode, advisoriesURL)
+		return nil, fmt.Errorf("ghsa: HTTP %d from %s", resp.StatusCode, advisoriesURL)
 	}
 
 	// Extract the next-page cursor from the Link header before reading the body.
-	nextAfter = parseLinkHeader(resp.Header.Get("Link"))
-	servedAt = feed.ParseTime(resp.Header.Get("Date"))
+	page := &advisoryPage{
+		nextAfter: parseLinkHeader(resp.Header.Get("Link")),
+		servedAt:  feed.ParseTime(resp.Header.Get("Date")),
+	}
 
 	// Stream the top-level JSON array. The GHSA REST response is a raw array
 	// (unlike NVD which wraps in an object). Open '[' directly, then More() loop.
 	const maxGHSAPageSize = 20 << 20 // 20 MB
-	dec := json.NewDecoder(io.LimitReader(resp.Body, maxGHSAPageSize))
+	dec := json.NewDecoder(feed.LimitBody(resp.Body, maxGHSAPageSize))
 	if err := feed.ExpectDelim(dec, '['); err != nil {
-		return nil, "", time.Time{}, fmt.Errorf("ghsa: read array open: %w", err)
+		return nil, fmt.Errorf("ghsa: read array open: %w", err)
 	}
 
 	for dec.More() {
 		var rec ghsaAdvisory
-		if err := dec.Decode(&rec); err != nil {
+		unreadable, err := feed.DecodeRecord(dec, &rec)
+		if err != nil {
 			if feed.IsTruncatedJSON(err) {
-				return nil, "", time.Time{}, fmt.Errorf("ghsa: page ends early: %w", err)
+				return nil, fmt.Errorf("ghsa: page ends early: %w", err)
 			}
 			var syntaxErr *json.SyntaxError
 			if errors.As(err, &syntaxErr) {
 				slog.Warn("JSON syntax error in feed stream, stopping parse",
 					"feed", SourceName, "error", err)
-				return patches, nextAfter, servedAt, nil
+				page.incomplete = fmt.Errorf("ghsa: the page cannot be read to its end: %w", err)
+				return page, nil
 			}
-			// Only a type error leaves the decoder past the record. Any other
-			// error is sticky: every later Decode returns it again, so the page
-			// fails and is fetched again.
-			var typeErr *json.UnmarshalTypeError
-			if !errors.As(err, &typeErr) {
-				return nil, "", time.Time{}, fmt.Errorf("ghsa: decode advisory: %w", err)
+			return nil, fmt.Errorf("ghsa: decode advisory: %w", err)
+		}
+		var patch *feed.CanonicalPatch
+		if unreadable == nil {
+			if patch = parseAdvisory(rec); patch == nil {
+				unreadable = errNoGHSAID
 			}
-			slog.Warn("skipping malformed record in feed stream",
-				"feed", SourceName, "error", err)
+		}
+		if unreadable != nil {
+			page.unreadable.Add(slog.Default(), "skipping malformed record in feed stream", unreadable,
+				"feed", SourceName, "ghsa_id", feed.CutForLog(rec.GHSAID))
 			continue
 		}
-		patch := parseAdvisory(rec)
-		if patch != nil {
-			if rawBytes, err := json.Marshal(rec); err == nil {
-				patch.RawPayload = rawBytes
-			}
-			patches = append(patches, *patch)
+		if rawBytes, err := json.Marshal(rec); err == nil {
+			patch.RawPayload = rawBytes
 		}
+		page.patches = append(page.patches, *patch)
 	}
 	// A page that ends before the closing bracket may lack advisories.
 	if err := feed.ExpectDelim(dec, ']'); err != nil {
-		return nil, "", time.Time{}, fmt.Errorf("ghsa: read array close: %w", err)
+		return nil, fmt.Errorf("ghsa: read array close: %w", err)
 	}
 
-	return patches, nextAfter, servedAt, nil
+	return page, nil
 }
 
 // parseLinkHeader extracts the `after` cursor value from the GitHub Link header.
@@ -448,7 +464,7 @@ func parseAdvisory(rec ghsaAdvisory) *feed.CanonicalPatch {
 
 		bounds, ok := parseVulnerableRange(eco, rawRange, patched)
 		if !ok && rawRange != "" {
-			slog.Warn("unreadable GHSA version range", "ghsa_id", nativeID, "package", pkg, "range", rawRange)
+			slog.Warn("unreadable GHSA version range", "ghsa_id", feed.CutForLog(nativeID), "package", feed.CutForLog(pkg), "range", feed.CutForLog(rawRange))
 		}
 
 		patch.AffectedPackages = append(patch.AffectedPackages, feed.AffectedPackage{

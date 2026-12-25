@@ -107,10 +107,12 @@ func TestParseChanges_AcceptsAFileOfExactlyTheSizeLimit(t *testing.T) {
 // CVEs whose details were requested and counts changes.csv downloads.
 type redHatServer struct {
 	csv       string
-	listed    []string        // the CVEs on every list page
-	date      time.Time       // the Date header of changes.csv; a day after noon when zero
-	notHeld   map[string]bool // answered with 404
-	failing   map[string]bool // answered with 500
+	listed    []string          // the CVEs on every list page
+	date      time.Time         // the Date header of changes.csv; a day after noon when zero
+	notHeld   map[string]bool   // answered with 404
+	failing   map[string]bool   // answered with 500
+	names     map[string]string // the name in the detail, when it is not the CVE asked for
+	bodies    map[string]string // the whole answer for a detail, when it is another one
 	details   []string
 	downloads int
 }
@@ -140,7 +142,15 @@ func (s *redHatServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case s.failing[id]:
 			w.WriteHeader(http.StatusInternalServerError)
 		default:
-			_ = json.NewEncoder(w).Encode(map[string]any{"name": id, "details": []string{"test"}})
+			if body, ok := s.bodies[id]; ok {
+				_, _ = io.WriteString(w, body)
+				return
+			}
+			name := id
+			if other, ok := s.names[id]; ok {
+				name = other
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": name, "details": []string{"test"}})
 		}
 	default:
 		w.WriteHeader(http.StatusTeapot)
@@ -421,12 +431,13 @@ func TestFetch_PassMovesThroughALongRunTheAPIDoesNotHold(t *testing.T) {
 
 // The API can stop serving records after a pass has merged some. A long run of
 // 404s then ends the pass's position where it was, whether or not the run
-// reaches the last change.
+// reaches the last change. A list entry without a CVE ID cannot be asked for, and says
+// nothing about that.
 func TestFetch_PassFailsWhenTheAPIStopsServingRecords(t *testing.T) {
 	t.Parallel()
 	for _, changes := range []int{minNotHeldToFail, maxNotHeldPerFetch + 1} {
 		ids, csv := numbered(changes, noon)
-		s := &redHatServer{csv: csv, notHeld: setOf(ids), listed: ids[:3]}
+		s := &redHatServer{csv: csv, notHeld: setOf(ids), listed: append([]string{""}, ids[:3]...)}
 		a := adapterFor(t, s)
 		a.pageSize = changesPageSize
 		in, _ := json.Marshal(Cursor{ChangedAt: noon.Add(-time.Second), ChangedCVE: "CVE-2026-0001", NextPass: noon, CaughtUp: true})
@@ -537,4 +548,102 @@ func TestFetch_PassWithNothingToFetchKeepsAPosition(t *testing.T) {
 	s.csv = row("CVE-2026-0002", noon.Add(time.Hour)) + "\n" + s.csv
 	result, _ = mustFetch(t, a, cur)
 	wantCVEs(t, "next pass", patchIDs(result), "CVE-2026-0001", "CVE-2026-0002")
+}
+
+// A page whose only details are unreadable is returned, not passed over as one that the API
+// does not hold, and its position is kept.
+func TestFetch_PassReturnsAPageOfUnreadableDetails(t *testing.T) {
+	t.Parallel()
+	s := &redHatServer{
+		csv:   row("CVE-2026-0003", noon.Add(time.Minute)) + "\n" + row("CVE-2026-0002", noon) + "\n" + row("CVE-2026-0001", noon) + "\n",
+		names: map[string]string{"CVE-2026-0001": "RHSA-1", "CVE-2026-0002": "CVE-2026-2x"},
+	}
+	result, next := mustFetch(t, adapterFor(t, s), Cursor{ChangedAt: noon.Add(-time.Hour)})
+	if len(result.Patches) != 0 || result.Unreadable.Count != 2 || result.LastPage || next.ChangedCVE != "CVE-2026-0002" {
+		t.Errorf("%d patches, %d unreadable, last page %v, cursor %+v; want the 2 unreadable ones and a position after them",
+			len(result.Patches), result.Unreadable.Count, result.LastPage, next)
+	}
+}
+
+// The API is asked for no more details once the page has too many unreadable ones.
+func TestFetch_StopsAtTooManyUnreadableDetails(t *testing.T) {
+	t.Parallel()
+	ids, csv := numbered(30, noon)
+	names := map[string]string{}
+	for _, id := range ids {
+		names[id] = "RHSA-1"
+	}
+	for name, cur := range map[string]Cursor{"walk": {}, "pass": {ChangedAt: noon.Add(-time.Hour)}} {
+		s := &redHatServer{csv: csv, listed: ids, names: names}
+		a := adapterFor(t, s)
+		a.pageSize = 100
+		result, _ := mustFetch(t, a, cur)
+		if result.Unreadable.Count != feed.MaxLeftOutRecords+1 || len(s.details) != feed.MaxLeftOutRecords+1 {
+			t.Errorf("%s: %d unreadable of %d details asked for, want 11 of 11", name, result.Unreadable.Count, len(s.details))
+		}
+	}
+}
+
+// One detail of another form costs the feed that CVE. Failing on it would keep the walk, or a
+// pass, at its page for as long as Red Hat serves it so.
+func TestFetch_DetailOfAnotherFormIsUnreadable(t *testing.T) {
+	t.Parallel()
+	ids, csv := numbered(3, noon)
+	for what, body := range map[string]string{
+		"a list":       `["CVE-2026-0002"]`,
+		"a bad field":  `{"threat_severity": {"text": "Low"}, "name": "` + ids[1] + `"}`,
+		"a bad number": `{"name": 1e999}`,
+	} {
+		for name, cur := range map[string]Cursor{"walk": {}, "pass": {ChangedAt: noon.Add(-time.Hour)}} {
+			a := adapterFor(t, &redHatServer{csv: csv, listed: ids, bodies: map[string]string{ids[1]: body}})
+			a.pageSize = 100
+			result, _ := mustFetch(t, a, cur)
+			if result.Unreadable.Count != 1 || len(result.Patches) != 2 {
+				t.Errorf("%s, %s: %d unreadable, %d patches; want 1 and the other 2", name, what, result.Unreadable.Count, len(result.Patches))
+			}
+		}
+	}
+}
+
+// An API that answers a listed CVE with something else than 404 serves records, readable or not,
+// so a pass goes on past a long run of 404s.
+func TestFetch_DetailOfAnotherFormShowsThatTheAPIServesRecords(t *testing.T) {
+	t.Parallel()
+	ids, csv := numbered(minNotHeldToFail, noon)
+	s := &redHatServer{csv: csv, notHeld: setOf(ids), listed: []string{"CVE-2026-0009"}, bodies: map[string]string{"CVE-2026-0009": `[]`}}
+	a := adapterFor(t, s)
+	a.pageSize = changesPageSize
+	result, _ := mustFetch(t, a, Cursor{ChangedAt: noon.Add(-time.Second), ChangedCVE: "CVE-2026-0001", NextPass: noon, CaughtUp: true})
+	if !result.LastPage || len(s.details) != minNotHeldToFail+1 {
+		t.Errorf("last page %v after %d details, want the end of the pass after the listed CVE's", result.LastPage, len(s.details))
+	}
+}
+
+// Red Hat's edge cache can hold a detail as one JSON string with the record's JSON in it
+// (CVE-2026-157637 on 2026-12-25). It is the same record.
+func TestFetch_ReadsADetailServedAsAString(t *testing.T) {
+	t.Parallel()
+	const record = `{"name": "CVE-2026-0001", "details": ["a \"quoted\" text"]}`
+	quoted, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &redHatServer{listed: []string{"CVE-2026-0001"}, bodies: map[string]string{"CVE-2026-0001": string(quoted)}}
+	result, _ := mustFetch(t, adapterFor(t, s), Cursor{Page: 1, NextPass: noon})
+	wantCVEs(t, "page", patchIDs(result), "CVE-2026-0001")
+	if len(result.Patches) == 1 && string(result.Patches[0].RawPayload) != record {
+		t.Errorf("raw payload = %s, want the record's own JSON", result.Patches[0].RawPayload)
+	}
+}
+
+// A detail that is no JSON at all, or a text in place of the record, can be the answer of a
+// server in trouble, so the page is read again.
+func TestFetch_FailsOnADetailThatIsNotJSON(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{`{"name": "CVE-2026-0001"`, `<html>`, `"try later"`, `""`, ``} {
+		s := &redHatServer{listed: []string{"CVE-2026-0001"}, bodies: map[string]string{"CVE-2026-0001": body}}
+		if result, err := adapterFor(t, s).Fetch(context.Background(), walkCursor(1)); err == nil {
+			t.Errorf("detail %q: Fetch = %+v, want an error", body, result)
+		}
+	}
 }

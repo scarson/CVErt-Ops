@@ -3,9 +3,11 @@
 package osv
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -15,6 +17,9 @@ import (
 	"time"
 
 	"golang.org/x/time/rate"
+
+	"github.com/scarson/cvert-ops/internal/feed"
+	"github.com/scarson/cvert-ops/internal/testutil/defaultlog"
 )
 
 // testBucket stands in for the osv-vulnerabilities bucket: all.zip,
@@ -352,4 +357,72 @@ func TestFetch_Incremental_RecordFetchFailures(t *testing.T) {
 			t.Fatalf("Fetch error = %v, want one naming status 503", err)
 		}
 	})
+}
+
+// Listed advisories that are missing are passed over, but a bucket that has none of many is
+// another layout than the adapter reads.
+func TestFetch_Incremental_BucketWithoutTheListedAdvisories(t *testing.T) {
+	defaultlog.Replace(t, slog.DiscardHandler)
+	cursor, _ := json.Marshal(Cursor{LastModified: changeBase.Add(-time.Hour)})
+	for _, tt := range []struct {
+		name             string
+		missing, present int
+		wantError        bool
+	}{
+		{"ten missing", 10, 0, false},
+		{"eleven missing", 11, 0, true},
+		{"eleven missing and one there", 11, 1, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b := newTestBucket(nil, "")
+			var lines []string
+			for i := range tt.missing + tt.present {
+				key := fmt.Sprintf("Go/GO-2026-%02d", i)
+				lines = append(lines, csvLine(changeBase, key))
+				if i >= tt.missing {
+					b.addRecord(key)
+				}
+			}
+			b.setCSV(csvLines(lines...))
+			result, err := newBucketAdapter(t, b, 100).Fetch(t.Context(), cursor)
+			if (err != nil) != tt.wantError {
+				t.Fatalf("Fetch error = %v, want one: %v", err, tt.wantError)
+			}
+			if err == nil && (len(result.Patches) != tt.present || result.Unreadable.Count != 0) {
+				t.Errorf("%d patches, %d unreadable; want %d and 0", len(result.Patches), result.Unreadable.Count, tt.present)
+			}
+		})
+	}
+}
+
+// The rule holds for a pass that found nothing at all. After a page with records the bucket is
+// known to serve them, and a pass has a fixed end: failed there, it would ask for the same
+// missing advisories on every run, whatever else changes.
+func TestFetch_Incremental_PassEndsAtMissingAdvisories(t *testing.T) {
+	var logged bytes.Buffer
+	defaultlog.Replace(t, slog.NewTextHandler(&logged, nil))
+	b := newTestBucket(nil, "")
+	lines := []string{csvLine(changeBase, "Go/GO-2026-01"), csvLine(changeBase, "Go/GO-2026-02")}
+	b.addRecord("Go/GO-2026-01")
+	b.addRecord("Go/GO-2026-02")
+	for i := range 20 {
+		lines = append(lines, csvLine(changeBase, fmt.Sprintf("npm/MAL-2026-%02d", i)))
+	}
+	b.setCSV(csvLines(lines...))
+	cursor, _ := json.Marshal(Cursor{LastModified: changeBase.Add(-time.Hour)})
+	a := newBucketAdapter(t, b, 2)
+	first, err := a.Fetch(t.Context(), cursor)
+	if err != nil || len(first.Patches) != 2 || first.LastPage {
+		t.Fatalf("first page = %+v, %v; want 2 patches and another page", first, err)
+	}
+	second, err := a.Fetch(t.Context(), first.NextCursor)
+	if err != nil || len(second.Patches) != 0 || !second.LastPage {
+		t.Fatalf("second page = %+v, %v; want the end of the pass", second, err)
+	}
+	if next := decodeCursor(t, second.NextCursor); !next.Snapshot.IsZero() || next.After != "" {
+		t.Errorf("cursor = %+v, want one between passes", next)
+	}
+	if n := strings.Count(logged.String(), "\n"); n != feed.MaxLeftOutRecords+2 || !strings.Contains(logged.String(), "count=20") {
+		t.Errorf("log of %d lines, want 11 advisories and the count:\n%s", n, logged.String())
+	}
 }

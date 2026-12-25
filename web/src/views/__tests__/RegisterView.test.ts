@@ -127,6 +127,9 @@ describe('RegisterView', () => {
       expect(wrapper.text()).toContain('Passwords do not match')
       // Should not call the API
       expect(mockClient.POST).not.toHaveBeenCalled()
+
+      await wrapper.find('#confirm-password').setValue('abcdefghijklmnop')
+      expect(wrapper.text()).not.toContain('Passwords do not match')
     })
   })
 

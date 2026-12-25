@@ -278,6 +278,32 @@ describe('ReportListView', () => {
       }
     })
 
+    it('drops each message once its field is filled in, and keeps the other', async () => {
+      await open()
+      await openForm()
+      await setInputValue('report-time', '')
+      await submit()
+
+      await setInputValue('report-name', ' ')
+      await flushPromises()
+      expect(findTestId('report-name-error')!.textContent!.trim()).toBe('Enter a name.')
+
+      await setInputValue('report-name', 'M')
+      await flushPromises()
+      expect(findTestId('report-name-error')).toBeNull()
+      expect(getInput('report-name').getAttribute('aria-invalid')).toBeNull()
+      expect(findTestId('report-time-error')!.textContent!.trim()).toBe('Enter a time.')
+
+      // An emptied field is told of by the next save.
+      await setInputValue('report-name', '')
+      await flushPromises()
+      expect(findTestId('report-name-error')).toBeNull()
+
+      await setInputValue('report-time', '09:00')
+      await flushPromises()
+      expect(findTestId('report-time-error')).toBeNull()
+    })
+
     it('focuses the time when only that is missing', async () => {
       await open()
       await openForm()

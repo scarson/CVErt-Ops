@@ -45,7 +45,7 @@ const running = defineModel<boolean>('saving', { default: false })
 
 const fallback = `Could not ${props.report ? 'save' : 'create'} the report. Please try again.`
 
-const { saving, errors, summary, show, save, focusError } = useFormSave({
+const { saving, errors, summary, show, passes, save, focusError } = useFormSave({
   form: useTemplateRef<HTMLFormElement>('form'),
   locations: {
     'body.name': 'name',
@@ -119,12 +119,7 @@ async function sendChange(id: string, body: ReturnType<typeof patchBody>) {
 
 async function submit() {
   if (saving.value) return
-  const missing = missingFields()
-  show(missing)
-  if (Object.keys(missing).length > 0) {
-    await focusError()
-    return
-  }
+  if (!passes(missingFields)) return
   const change = patchBody(stored, draft)
   if (props.report && Object.keys(change).length === 0) {
     emit('cancel')

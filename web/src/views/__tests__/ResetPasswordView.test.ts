@@ -96,6 +96,9 @@ describe('ResetPasswordView', () => {
 
       expect(wrapper.text()).toContain('Passwords do not match')
       expect(auth.resetPassword).not.toHaveBeenCalled()
+
+      await wrapper.find('#confirm-password').setValue('new-password-1234567')
+      expect(wrapper.text()).not.toContain('Passwords do not match')
     })
   })
 

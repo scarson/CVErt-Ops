@@ -70,6 +70,17 @@ describe('ForcedPasswordStep', () => {
     expect(wrapper.find('[role="alert"]').text()).toContain('do not match')
   })
 
+  it('says what is still wrong while the passwords are corrected, then nothing', async () => {
+    const { wrapper } = await mountStep()
+    await fill(wrapper, 'short-pass', 'a-long-new-password-1')
+
+    await wrapper.find('input#new-password').setValue('a-long-new-password')
+    expect(wrapper.find('[role="alert"]').text()).toContain('do not match')
+
+    await wrapper.find('input#new-password').setValue('a-long-new-password-1')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+  })
+
   it('submits the new password and emits complete', async () => {
     const { wrapper, changeSpy } = await mountStep()
 

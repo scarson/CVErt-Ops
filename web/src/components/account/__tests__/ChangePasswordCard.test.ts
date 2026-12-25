@@ -59,6 +59,16 @@ describe('ChangePasswordCard', () => {
     expect(wrapper.find('[role="alert"]').text()).toContain('at least 16 characters')
   })
 
+  it('drops the message once the new password is valid', async () => {
+    signIn()
+    const wrapper = mountCard()
+    await submit(wrapper, 'old-password-123456', 'short')
+
+    await wrapper.find('input#account-new-password').setValue('a-long-new-password-1')
+    await wrapper.find('input#account-confirm-password').setValue('a-long-new-password-1')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+  })
+
   it('reports a wrong current password', async () => {
     signIn()
     mockPOST.mockResolvedValueOnce({

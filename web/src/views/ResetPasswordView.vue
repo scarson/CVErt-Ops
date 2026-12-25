@@ -4,6 +4,7 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
 import { useRoute, useRouter, RouterLink } from 'vue-router'
+import { useCheckedMessage } from '@/composables/useCheckedMessage'
 import { useAuthStore } from '@/stores/auth'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -21,13 +22,12 @@ const submitting = ref(false)
 const success = ref(false)
 const error = ref('')
 
-async function onSubmit() {
-  error.value = ''
+const checkPasswords = () => (password.value === confirmPassword.value ? '' : 'Passwords do not match')
+useCheckedMessage(error, checkPasswords)
 
-  if (password.value !== confirmPassword.value) {
-    error.value = 'Passwords do not match'
-    return
-  }
+async function onSubmit() {
+  error.value = checkPasswords()
+  if (error.value) return
 
   submitting.value = true
 

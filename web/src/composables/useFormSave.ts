@@ -1,7 +1,8 @@
 // ABOUTME: Sends a settings form's request and keeps its outcome: messages by field, a summary, or success.
 // ABOUTME: Runs one request at a time, and keeps keyboard focus where the user can go on.
 
-import { nextTick, ref, shallowRef, type ShallowRef } from 'vue'
+import { nextTick, ref, shallowRef, watch, type ShallowRef } from 'vue'
+import { currentMessage } from '@/composables/useCheckedMessage'
 import type { ApiResult } from '@/composables/useOrgResource'
 import { isUnconfirmed, splitFieldErrors } from '@/lib/api/problems'
 import { rememberFocus } from '@/lib/focus'
@@ -37,6 +38,32 @@ export function useFormSave<K extends string>(options: {
     errors.value = fields
     summary.value = rest
     outcome.value = text
+  }
+
+  // The form's own check of its fields, from the first time it ran.
+  const latestCheck = shallowRef<() => FieldErrors<K>>(() => ({}))
+  watch(
+    () => latestCheck.value(),
+    (found, before) => {
+      const messages = Object.entries<string | undefined>(errors.value).map(([key, shown]) => [
+        key,
+        currentMessage(shown, before[key as K], found[key as K]),
+      ])
+      errors.value = Object.fromEntries(messages.filter(([, message]) => message !== ''))
+    },
+  )
+
+  /**
+   * Shows what `check` finds wrong with the fields, focuses the first of them, and tells whether
+   * nothing is. Each message then changes with what `check` says of its field, and goes once the
+   * field is valid.
+   */
+  function passes(check: () => FieldErrors<K>): boolean {
+    latestCheck.value = check
+    show(check())
+    if (Object.keys(errors.value).length === 0) return true
+    void focusError()
+    return false
   }
 
   /** Sends the request and resolves to its data, or to null when it fails or one is running. */
@@ -88,5 +115,5 @@ export function useFormSave<K extends string>(options: {
       .join('; ')
   }
 
-  return { saving, errors, summary, outcome, show, save, focusError, refusal }
+  return { saving, errors, summary, outcome, show, passes, save, focusError, refusal }
 }

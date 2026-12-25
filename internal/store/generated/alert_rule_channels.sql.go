@@ -57,52 +57,6 @@ func (q *Queries) ChannelRuleBindingExists(ctx context.Context, arg ChannelRuleB
 	return exists, err
 }
 
-const listActiveChannelsForFanout = `-- name: ListActiveChannelsForFanout :many
-SELECT nc.id, nc.type, nc.config
-FROM alert_rule_channels arc
-JOIN notification_channels nc ON nc.id = arc.channel_id AND nc.org_id = arc.org_id
-WHERE arc.rule_id = $1 AND arc.org_id = $2
-  AND nc.deleted_at IS NULL
-`
-
-type ListActiveChannelsForFanoutParams struct {
-	RuleID uuid.UUID
-	OrgID  uuid.UUID
-}
-
-type ListActiveChannelsForFanoutRow struct {
-	ID     uuid.UUID
-	Type   string
-	Config json.RawMessage
-}
-
-// Used by resolution fan-out (Dispatcher.FanoutResolution): fetches the channels to
-// create resolution delivery rows for. Alert fan-out lists its recipients with
-// ListFanoutRecipients, in the transaction that claims the event's payload.
-// Signing secrets are not selected. The delivery worker reads them when it sends.
-func (q *Queries) ListActiveChannelsForFanout(ctx context.Context, arg ListActiveChannelsForFanoutParams) ([]ListActiveChannelsForFanoutRow, error) {
-	rows, err := q.db.QueryContext(ctx, listActiveChannelsForFanout, arg.RuleID, arg.OrgID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListActiveChannelsForFanoutRow
-	for rows.Next() {
-		var i ListActiveChannelsForFanoutRow
-		if err := rows.Scan(&i.ID, &i.Type, &i.Config); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listChannelsForRule = `-- name: ListChannelsForRule :many
 SELECT nc.id, nc.org_id, nc.name, nc.type, nc.config, nc.deleted_at, nc.created_at, nc.updated_at,
     (nc.signing_secret_secondary_enc IS NOT NULL)::boolean AS has_secondary_secret
@@ -182,9 +136,9 @@ type ListFanoutRecipientsParams struct {
 	OrgID  uuid.UUID
 }
 
-// Returns the IDs of the channels an alert fan-out writes deliveries to: the rule's bound,
-// not-deleted channels of the rule's org, ordered by channel ID, the order in which the
-// fan-out takes their batch rows. Joined to the rule, it returns nothing for a deleted
+// Returns the IDs of the channels an alert fan-out or a resolve writes deliveries to: the
+// rule's bound, not-deleted channels of the rule's org, ordered by channel ID, the order in
+// which the writer takes their batch rows. Joined to the rule, it returns nothing for a deleted
 // rule or one whose status is draft or disabled, the statuses the channel-delete
 // pre-flight treats as inactive (ListActiveChannelBindings). One statement reads the
 // rule's state and its bindings from one snapshot, without locks.

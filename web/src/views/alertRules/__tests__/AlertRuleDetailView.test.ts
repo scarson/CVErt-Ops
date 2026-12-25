@@ -103,6 +103,15 @@ describe('AlertRuleDetailView', () => {
       expect(wrapper.find('img').exists()).toBe(false)
     })
 
+    it('links watchlists whose names are beyond those it loads, and calls none deleted', async () => {
+      setRule({ status: 'active', watchlist_ids: ['deadbeef-0000'] })
+      answers['/orgs/{org_id}/watchlists'] = ok({ items: [makeWatchlist({ id: 'wl-1' })], next_cursor: 'more' })
+      await openPage()
+      const link = get('rule-watchlists').get('a[href="/watchlists/deadbeef-0000"]')
+      expect(link.text()).toBe('Watchlist (deadbeef), name not loaded')
+      expect(get('rule-watchlists').text()).not.toContain('this rule matches no CVE')
+    })
+
     it.each([
       [['deadbeef-0000', 'feedbeef-0000'], true],
       [['deadbeef-0000', 'wl-1'], false],

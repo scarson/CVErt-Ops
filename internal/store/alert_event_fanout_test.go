@@ -82,37 +82,37 @@ func (f fanoutFixture) startFanOut(t *testing.T, ctx context.Context, s *testuti
 // resolve resolves the fixture rule's events for cveID.
 func (f fanoutFixture) resolve(t *testing.T, ctx context.Context, s *testutil.TestDB, cveID string) {
 	t.Helper()
-	if _, err := s.ResolveAlertEvent(ctx, f.ruleID, f.orgID, cveID); err != nil {
+	if _, err := s.ResolveAlertEvent(ctx, f.ruleID, f.orgID, cveID, nil); err != nil {
 		t.Fatalf("ResolveAlertEvent %s: %v", cveID, err)
 	}
 }
 
-// alertBatches returns the entries of each pending alert delivery of the rule on the
+// pendingBatches returns the entries of each pending delivery of kind of the rule on the
 // channel, oldest first.
-func alertBatches(t *testing.T, s *testutil.TestDB, ruleID, channelID uuid.UUID) [][]json.RawMessage {
+func pendingBatches(t *testing.T, s *testutil.TestDB, ruleID, channelID uuid.UUID, kind string) [][]json.RawMessage {
 	t.Helper()
 	rows, err := s.DB().QueryContext(context.Background(), `
 		SELECT payload FROM notification_deliveries
-		WHERE rule_id = $1 AND channel_id = $2 AND kind = 'alert' AND status = 'pending'
-		ORDER BY created_at, id`, ruleID, channelID)
+		WHERE rule_id = $1 AND channel_id = $2 AND kind = $3 AND status = 'pending'
+		ORDER BY created_at, id`, ruleID, channelID, kind)
 	if err != nil {
-		t.Fatalf("read alert deliveries: %v", err)
+		t.Fatalf("read %s deliveries: %v", kind, err)
 	}
 	defer func() { _ = rows.Close() }()
 	var batches [][]json.RawMessage
 	for rows.Next() {
 		var raw []byte
 		if err := rows.Scan(&raw); err != nil {
-			t.Fatalf("scan alert delivery: %v", err)
+			t.Fatalf("scan %s delivery: %v", kind, err)
 		}
 		var entries []json.RawMessage
 		if err := json.Unmarshal(raw, &entries); err != nil {
-			t.Fatalf("decode alert delivery payload %s: %v", raw, err)
+			t.Fatalf("decode %s delivery payload %s: %v", kind, raw, err)
 		}
 		batches = append(batches, entries)
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("read alert deliveries: %v", err)
+		t.Fatalf("read %s deliveries: %v", kind, err)
 	}
 	return batches
 }
@@ -147,15 +147,21 @@ func canonicalEntries(t *testing.T, entries []json.RawMessage) []string {
 // no pending alert delivery.
 func assertAlertBatch(t *testing.T, s *testutil.TestDB, ruleID, channelID uuid.UUID, want []json.RawMessage, msg string) {
 	t.Helper()
-	batches := alertBatches(t, s, ruleID, channelID)
+	assertBatch(t, s, ruleID, channelID, "alert", want, msg)
+}
+
+// assertBatch is assertAlertBatch for deliveries of any kind.
+func assertBatch(t *testing.T, s *testutil.TestDB, ruleID, channelID uuid.UUID, kind string, want []json.RawMessage, msg string) {
+	t.Helper()
+	batches := pendingBatches(t, s, ruleID, channelID, kind)
 	if len(want) == 0 {
 		if len(batches) != 0 {
-			t.Errorf("%s: channel %s has pending alert deliveries %v, want none", msg, channelID, batches)
+			t.Errorf("%s: channel %s has pending %s deliveries %v, want none", msg, channelID, kind, batches)
 		}
 		return
 	}
 	if len(batches) != 1 {
-		t.Errorf("%s: channel %s has %d pending alert deliveries %v, want one", msg, channelID, len(batches), batches)
+		t.Errorf("%s: channel %s has %d pending %s deliveries %v, want one", msg, channelID, len(batches), kind, batches)
 		return
 	}
 	assert.Equal(t, canonicalEntries(t, want), canonicalEntries(t, batches[0]), "%s: channel %s batch entries", msg, channelID)
@@ -1010,7 +1016,7 @@ func TestFanOutAlertEvent_TwoEventsOneRuleConcurrent(t *testing.T) {
 	want := canonicalEntries(t, []json.RawMessage{p0, p1, p2})
 	slices.Sort(want)
 	for _, ch := range f.channels {
-		batches := alertBatches(t, s, f.ruleID, ch)
+		batches := pendingBatches(t, s, f.ruleID, ch, "alert")
 		if len(batches) != 1 {
 			t.Errorf("channel %s has %d pending alert deliveries %v, want one", ch, len(batches), batches)
 			continue

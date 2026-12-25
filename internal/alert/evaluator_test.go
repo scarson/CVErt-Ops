@@ -857,8 +857,9 @@ func (m *mockDispatcher) Fanout(ctx context.Context, orgID, eventID uuid.UUID) e
 	return nil
 }
 
-func (m *mockDispatcher) FanoutResolution(_ context.Context, _, _ uuid.UUID, _ string) error {
-	return nil
+// ResolutionDelivery returns no delivery, so a resolve tells nobody.
+func (m *mockDispatcher) ResolutionDelivery(context.Context, string) (*store.ResolutionDelivery, error) {
+	return nil, nil
 }
 
 func TestEvaluateRealtime_FanoutCalledForNewEvent(t *testing.T) {
@@ -1686,8 +1687,8 @@ func (f *failingDispatcher) Fanout(_ context.Context, _, _ uuid.UUID) error {
 	return fmt.Errorf("simulated fanout failure")
 }
 
-func (f *failingDispatcher) FanoutResolution(_ context.Context, _, _ uuid.UUID, _ string) error {
-	return fmt.Errorf("simulated resolution fanout failure")
+func (f *failingDispatcher) ResolutionDelivery(context.Context, string) (*store.ResolutionDelivery, error) {
+	return nil, errors.New("simulated resolution delivery failure")
 }
 
 func TestEvaluateRealtime_FanoutErrorContinuesProcessing(t *testing.T) {

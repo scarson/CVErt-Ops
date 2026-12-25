@@ -4,7 +4,7 @@ package store_test
 
 import (
 	"context"
-	"strings"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -105,43 +105,6 @@ func TestListChannelsForRule_ExcludesSoftDeletedChannels(t *testing.T) {
 	}
 }
 
-// TestListActiveChannelsForFanout_ReturnsChannel checks the fanout row, and that its
-// type has no signing secret fields: fanout does not read them, so the query must
-// not select them.
-func TestListActiveChannelsForFanout_ReturnsChannel(t *testing.T) {
-	t.Parallel()
-	assertNoSecretFields(t, generated.ListActiveChannelsForFanoutRow{})
-	s := testutil.NewTestDB(t)
-	ctx := context.Background()
-
-	org := s.MustCreateOrg(t, ctx, "ARCOrg4")
-	rule := s.MustCreateAlertRule(t, ctx, org.ID, "FanoutRule")
-	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "FanoutChan")
-
-	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
-		t.Fatalf("BindChannelToRule: %v", err)
-	}
-
-	rows, err := s.ListActiveChannelsForFanout(ctx, rule.ID, org.ID)
-	if err != nil {
-		t.Fatalf("ListActiveChannelsForFanout: %v", err)
-	}
-	if len(rows) != 1 {
-		t.Fatalf("expected 1 fanout row, got %d", len(rows))
-	}
-
-	got := rows[0]
-	if got.ID != chanID {
-		t.Errorf("ID = %v, want %v", got.ID, chanID)
-	}
-	if got.Type != "webhook" {
-		t.Errorf("Type = %q, want webhook", got.Type)
-	}
-	if !strings.Contains(string(got.Config), "https://example.com/hook") {
-		t.Errorf("Config = %s, want the channel's stored config", got.Config)
-	}
-}
-
 // mustBindOtherOrgChannel inserts a binding of the org's rule to channelID, a channel of
 // another org. The bind handler refuses a channel of another org, and the schema does
 // not: the binding's foreign key names the channel by ID alone. The insert goes through
@@ -211,31 +174,37 @@ func TestListChannelsForRule_CrossOrgIsolation(t *testing.T) {
 	}
 }
 
-func TestListActiveChannelsForFanout_ExcludesSoftDeletedChannels(t *testing.T) {
+// TestListFanoutRecipients_OnlyTheRulesOrg lists the recipients of a rule bound to a
+// channel of its own org and, with a binding row the API refuses to create, to a channel
+// of another org under that org's ID. The superuser connection is not filtered by
+// row-level security, so the calls check the query's own org conditions: the rule's org
+// gets its own channel alone, and the other org gets nothing for a rule that is not its
+// own.
+func TestListFanoutRecipients_OnlyTheRulesOrg(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
+	f := newFanoutFixture(t, ctx, s, "RecipientsOrg", 1)
+	other := s.MustCreateOrg(t, ctx, "RecipientsOrgOther")
+	foreign, _ := mustCreateNotificationChannel(t, s, ctx, other.ID, "RecipientsOrgForeign")
+	mustBindOtherOrgChannel(t, ctx, s, other.ID, f.ruleID, foreign)
 
-	org := s.MustCreateOrg(t, ctx, "ARCOrg7")
-	rule := s.MustCreateAlertRule(t, ctx, org.ID, "FanoutSoftDeleteRule")
-	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "FanoutSoftDeleteChan")
-
-	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
-		t.Fatalf("BindChannelToRule: %v", err)
-	}
-
-	// Soft-delete the channel.
-	if err := s.SoftDeleteNotificationChannel(ctx, org.ID, chanID); err != nil {
-		t.Fatalf("SoftDeleteNotificationChannel: %v", err)
-	}
-
-	// Fanout must exclude the soft-deleted channel.
-	rows, err := s.ListActiveChannelsForFanout(ctx, rule.ID, org.ID)
-	if err != nil {
-		t.Fatalf("ListActiveChannelsForFanout (after soft-delete): %v", err)
-	}
-	if len(rows) != 0 {
-		t.Errorf("expected 0 fanout rows after channel soft-delete, got %d", len(rows))
+	q := generated.New(s.DB())
+	for _, tc := range []struct {
+		name  string
+		orgID uuid.UUID
+		want  []uuid.UUID
+	}{
+		{"the rule's org", f.orgID, f.channels},
+		{"another org", other.ID, nil},
+	} {
+		got, err := q.ListFanoutRecipients(ctx, generated.ListFanoutRecipientsParams{RuleID: f.ruleID, OrgID: tc.orgID})
+		if err != nil {
+			t.Fatalf("ListFanoutRecipients for %s: %v", tc.name, err)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("recipients for %s = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
 
@@ -322,39 +291,6 @@ func TestUnbindChannelFromRule_CrossOrgIsolation(t *testing.T) {
 	}
 	if !exists {
 		t.Error("binding should still exist after cross-org unbind attempt")
-	}
-}
-
-func TestListActiveChannelsForFanout_CrossOrgIsolation(t *testing.T) {
-	t.Parallel()
-	s := testutil.NewTestDB(t)
-	ctx := context.Background()
-
-	org1 := s.MustCreateOrg(t, ctx, "ARCIsoFanoutA")
-	org2 := s.MustCreateOrg(t, ctx, "ARCIsoFanoutB")
-	rule := s.MustCreateAlertRule(t, ctx, org1.ID, "IsoFanoutRule")
-	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org1.ID, "IsoFanoutChan")
-
-	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org1.ID); err != nil {
-		t.Fatalf("BindChannelToRule: %v", err)
-	}
-
-	// Verify org1 sees the channel.
-	rows, err := s.ListActiveChannelsForFanout(ctx, rule.ID, org1.ID)
-	if err != nil {
-		t.Fatalf("ListActiveChannelsForFanout(org1): %v", err)
-	}
-	if len(rows) != 1 {
-		t.Fatalf("org1 should see 1 fanout channel, got %d", len(rows))
-	}
-
-	// org2 must not see org1's channels (SQL WHERE filters by orgID).
-	rows, err = s.ListActiveChannelsForFanout(ctx, rule.ID, org2.ID)
-	if err != nil {
-		t.Fatalf("ListActiveChannelsForFanout(wrong org): %v", err)
-	}
-	if len(rows) != 0 {
-		t.Errorf("expected 0 fanout channels for wrong org, got %d", len(rows))
 	}
 }
 

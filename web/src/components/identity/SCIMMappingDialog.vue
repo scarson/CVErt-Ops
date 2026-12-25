@@ -2,7 +2,7 @@
 <!-- ABOUTME: Sends only what changed, and asks before a changed role, which applies to every member at once. -->
 
 <script setup lang="ts">
-import { computed, reactive, ref, useTemplateRef } from 'vue'
+import { computed, reactive, ref, useTemplateRef, watch } from 'vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import SettingsField from '@/components/identity/SettingsField.vue'
 import { Button } from '@/components/ui/button'
@@ -19,6 +19,7 @@ import { useFormSave } from '@/composables/useFormSave'
 import { useOrgRole } from '@/composables/useOrgRole'
 import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import client from '@/lib/api/client'
+import { MAYBE_SAVED } from '@/lib/api/problems'
 import type { components } from '@/lib/api/schema'
 
 type SCIMGroup = components['schemas']['ScimGroupItem']
@@ -35,6 +36,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:open': [open: boolean]
   saved: [mapping: Pick<SCIMGroup, 'mapped_role' | 'mapped_group_id'>]
+  /** No answer came back, so the group may have the mapping. */
+  unconfirmed: []
 }>()
 
 const { atLeast } = useOrgRole()
@@ -43,20 +46,32 @@ const { saving, summary, save, refusal } = useFormSave({
   form: useTemplateRef<HTMLFormElement>('form'),
   locations: {},
   fallback: 'Could not save the mapping. Please try again.',
+  unconfirmed: () => {
+    emit('unconfirmed')
+    return MAYBE_SAVED
+  },
 })
 
 // Selects have no null, so an empty text stands for no mapping.
-const saved = { role: props.group.mapped_role ?? '', groupId: props.group.mapped_group_id ?? '' }
-const draft = reactive({ ...saved })
+const saved = computed(() => ({
+  role: props.group.mapped_role ?? '',
+  groupId: props.group.mapped_group_id ?? '',
+}))
+const draft = reactive({ ...saved.value })
+// What the user did not edit follows a group that is loaded again.
+watch(saved, (latest, before) => {
+  if (draft.role === before.role) draft.role = latest.role
+  if (draft.groupId === before.groupId) draft.groupId = latest.groupId
+})
 const confirming = ref(false)
 
 const { mayClose } = useUnsavedChanges(
-  () => props.open && (draft.role !== saved.role || draft.groupId !== saved.groupId),
+  () => props.open && (draft.role !== saved.value.role || draft.groupId !== saved.value.groupId),
 )
 
 // A mapping can name a group that was deleted since. It stays unless it is changed.
 const showsUnknownGroup = computed(
-  () => saved.groupId !== '' && !props.orgGroups?.some((group) => group.id === saved.groupId),
+  () => saved.value.groupId !== '' && !props.orgGroups?.some((group) => group.id === saved.value.groupId),
 )
 
 const consequence = computed(() => {
@@ -71,12 +86,15 @@ const consequence = computed(() => {
   ].join(' ')
 })
 
+/** Resolves to whether the group has the mapping. */
 async function send(): Promise<boolean> {
   const params = { path: { org_id: props.orgId, id: props.group.id } }
   const body = {
-    ...(draft.role !== saved.role && { mapped_role: draft.role }),
-    ...(draft.groupId !== saved.groupId && { mapped_group_id: draft.groupId || null }),
+    ...(draft.role !== saved.value.role && { mapped_role: draft.role }),
+    ...(draft.groupId !== saved.value.groupId && { mapped_group_id: draft.groupId || null }),
   }
+  // Loading the group again can show that an earlier try was saved.
+  if (Object.keys(body).length === 0) return true
   const mapping = await save(() =>
     client.PATCH('/orgs/{org_id}/sso/scim/groups/{id}/mapping', { params, body }),
   )
@@ -98,11 +116,11 @@ async function onUpdateOpen(open: boolean) {
 
 async function submit() {
   if (saving.value) return
-  if (draft.role !== saved.role) {
+  if (draft.role !== saved.value.role) {
     confirming.value = true
     return
   }
-  if (draft.groupId === saved.groupId || (await send())) close()
+  if (draft.groupId === saved.value.groupId || (await send())) close()
 }
 </script>
 

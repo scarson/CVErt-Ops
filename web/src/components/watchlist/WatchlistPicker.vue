@@ -5,7 +5,7 @@
 import { computed, ref, useId, watch } from 'vue'
 import PageState from '@/components/PageState.vue'
 import { useOrgResource } from '@/composables/useOrgResource'
-import { deletedWatchlistName, loadWatchlists } from '@/lib/watchlists'
+import { loadWatchlists, MAX_WATCHLISTS, unlistedWatchlistName } from '@/lib/watchlists'
 
 const props = defineProps<{
   error?: string
@@ -31,6 +31,8 @@ const { data, status, message, reload, refresh } = useOrgResource(loadWatchlists
   onOrgChange: () => {},
 })
 
+const complete = computed(() => data.value?.complete ?? false)
+
 // Every watchlist that was selected so far. A deleted one keeps its row when it is unchecked, so
 // that keyboard focus stays there.
 const held = ref([...selected.value])
@@ -40,7 +42,7 @@ watch(selected, (ids) => {
   const added = ids.filter((id) => !held.value.includes(id))
   if (added.length === 0) return
   held.value = [...held.value, ...added]
-  if (added.some((id) => !data.value?.some((listed) => listed.id === id))) void refresh()
+  if (added.some((id) => !data.value?.watchlists.some((listed) => listed.id === id))) void refresh()
 })
 
 // A selection is refused when one of its watchlists was deleted, and the list then shows which.
@@ -52,15 +54,15 @@ watch(
 )
 
 const rows = computed(() => {
-  const listed = (data.value ?? []).map(({ id, name }) => ({ id, name }))
+  const listed = (data.value?.watchlists ?? []).map(({ id, name }) => ({ id, name }))
   const known = new Set(listed.map(({ id }) => id))
-  const deleted = held.value.filter((id) => !known.has(id))
-  return [...listed, ...deleted.map((id) => ({ id, name: deletedWatchlistName(id) }))]
+  const unlisted = held.value.filter((id) => !known.has(id))
+  return [...listed, ...unlisted.map((id) => ({ id, name: unlistedWatchlistName(id, complete.value) }))]
 })
 
 const deletedSelected = computed(() => {
-  const listed = new Set(data.value?.map(({ id }) => id))
-  return selected.value.some((id) => !listed.has(id))
+  const listed = new Set(data.value?.watchlists.map(({ id }) => id))
+  return complete.value && selected.value.some((id) => !listed.has(id))
 })
 
 function toggle(id: string, event: Event) {
@@ -88,6 +90,9 @@ function toggle(id: string, event: Event) {
           <span class="min-w-0 break-words">{{ row.name }}</span>
         </label>
       </div>
+      <p v-if="!complete" class="mt-2 text-sm">
+        Only the {{ MAX_WATCHLISTS }} newest watchlists are listed. Older ones that are selected stay selected.
+      </p>
       <p v-if="deletedSelected" class="mt-2 text-sm"><slot name="deleted" /></p>
     </PageState>
     <p :id="errorId" class="text-sm text-destructive" :role="error ? 'alert' : undefined">{{ error }}</p>

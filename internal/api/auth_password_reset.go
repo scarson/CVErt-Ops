@@ -138,9 +138,14 @@ func (srv *Server) sendResetEmail(ctx context.Context, user *generated.User) {
 		slog.ErrorContext(ctx, "forgot-password: create token", "error", err)
 		return
 	}
+	email, err := srv.addressToMail(ctx, user.ID)
+	if err != nil {
+		slog.ErrorContext(ctx, "forgot-password: read address", "error", err)
+		return
+	}
 
 	subject, htmlBody, textBody, err := notify.RenderPasswordReset(notify.PasswordResetData{
-		Email:     user.Email,
+		Email:     email,
 		ResetURL:  srv.cfg.ExternalURL + "/reset-password?token=" + hex.EncodeToString(tokenBytes),
 		ExpiresIn: formatTTL(ttl),
 	})
@@ -148,8 +153,8 @@ func (srv *Server) sendResetEmail(ctx context.Context, user *generated.User) {
 		slog.ErrorContext(ctx, "forgot-password: render email", "error", err)
 		return
 	}
-	if err := notify.EmailSend(ctx, srv.smtpConfig(), []string{user.Email}, subject, htmlBody, textBody); err != nil {
-		slog.WarnContext(ctx, "forgot-password: send email failed", "email", user.Email, "error", err)
+	if err := notify.EmailSend(ctx, srv.smtpConfig(), []string{email}, subject, htmlBody, textBody); err != nil {
+		slog.WarnContext(ctx, "forgot-password: send email failed", "email", email, "error", err)
 	}
 }
 

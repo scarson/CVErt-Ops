@@ -177,7 +177,7 @@ func TestRequestIDCredentialDetection(t *testing.T) {
 			detectionCase{name: form + " embedded between letters and hyphens", id: "trace-abc" + token + "def-attempt2", want: true},
 		)
 	}
-	for _, name := range []string{"access_token", "refresh_token", "mfa_pending_token", "mfa_enroll_token", "mfa_device_token", "oauth_state", "oidc_nonce"} {
+	for _, name := range []string{"access_token", "refresh_token", "mfa_pending_token", "mfa_enroll_token", "mfa_device_token", "sso_link_flow", "oauth_state", "oidc_nonce"} {
 		value := name + "-presented-value"
 		cases = append(cases,
 			detectionCase{name: "a " + name + " cookie", header: ridHeader("Cookie", "theme=dark; "+name+"="+value), id: value, want: true},

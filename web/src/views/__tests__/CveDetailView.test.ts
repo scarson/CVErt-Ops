@@ -590,7 +590,7 @@ describe('CveDetailView', () => {
       const wrapper = await mountView()
       await flushPromises()
 
-      expect(wrapper.text()).toContain('Failed to load CVE')
+      expect(wrapper.text()).toContain('Could not reach the server. Check your connection and try again.')
     })
 
     it('shows the error message when the CVE request throws', async () => {

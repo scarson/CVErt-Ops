@@ -369,7 +369,8 @@ func TestEmailOTPConfirm_WrongCodeIsTyped(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newMFAServer(t, db)
+	srv, ts := newMFAServer(t, db)
+	useSharedSMTP(t, srv)
 
 	doRegister(t, ctx, ts, "email-typed@example.com", "test-password-1234")
 	cookies := fullSessionCookies(t, ctx, ts, "email-typed@example.com", "test-password-1234")
@@ -532,6 +533,48 @@ func TestMe_ReportsWhetherAccountHasPassword(t *testing.T) {
 	}
 	if readHasPassword() {
 		t.Error("has_password = true for an account without a password, want false")
+	}
+}
+
+// ── /auth/me email_verified ─────────────────────────────────────────────────
+
+// readEmailVerified returns the email_verified that GET /auth/me answers for cookies.
+func readEmailVerified(t *testing.T, ctx context.Context, ts *httptest.Server, cookies []*http.Cookie) bool {
+	t.Helper()
+	resp := doSessionRequest(t, ctx, ts, http.MethodGet, "/api/v1/auth/me", "", cookies)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("me: got %d, want 200", resp.StatusCode)
+	}
+	var body struct {
+		EmailVerified *bool `json:"email_verified"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode me: %v", err)
+	}
+	if body.EmailVerified == nil {
+		t.Fatal("me response has no email_verified field")
+	}
+	return *body.EmailVerified
+}
+
+func TestMe_ReportsWhetherEmailIsVerified(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newMFAServer(t, db)
+
+	reg := doRegister(t, ctx, ts, "me-verified@example.com", "test-password-1234")
+	cookies := fullSessionCookies(t, ctx, ts, "me-verified@example.com", "test-password-1234")
+
+	if readEmailVerified(t, ctx, ts, cookies) {
+		t.Error("email_verified = true after a registration with a password, want false")
+	}
+	if err := db.SetEmailVerified(ctx, uuid.MustParse(reg.UserID), "me-verified@example.com"); err != nil {
+		t.Fatalf("SetEmailVerified: %v", err)
+	}
+	if !readEmailVerified(t, ctx, ts, cookies) {
+		t.Error("email_verified = false for a verified address, want true")
 	}
 }
 

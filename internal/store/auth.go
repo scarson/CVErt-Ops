@@ -56,6 +56,8 @@ type SignUp struct {
 	// with, linked to the account under Email. Both are empty for a sign-up with a password.
 	Provider       string
 	ProviderUserID string
+	// EmailVerified tells that the provider has verified that Email is the person's.
+	EmailVerified bool
 	// FirstUserOnly refuses the sign-up with ErrUserExists unless it is the installation's first.
 	FirstUserOnly bool
 }
@@ -94,6 +96,7 @@ func (s *Store) SignUpUser(ctx context.Context, signUp SignUp) (*generated.User,
 			DisplayName:         signUp.DisplayName,
 			PasswordHash:        dbutil.NullString(signUp.PasswordHash),
 			PasswordHashVersion: int32(signUp.PasswordHashVersion), //nolint:gosec // the version is a small constant (1-255)
+			EmailVerified:       signUp.EmailVerified,
 			FirstUserOnly:       signUp.FirstUserOnly,
 		})
 		if errors.Is(err, sql.ErrNoRows) {
@@ -374,13 +377,14 @@ func (s *Store) IsUserEnabled(ctx context.Context, userID uuid.UUID) (bool, erro
 	return enabled, nil
 }
 
-// UserAuthStatus holds the auth-relevant flags for a user.
+// UserAuthStatus holds what decides whether an access token of the user is accepted.
 type UserAuthStatus struct {
 	Enabled            bool
 	ForcePasswordReset bool
+	TokenVersion       int // a token issued at another version has been revoked
 }
 
-// GetUserAuthStatus returns the enabled and force_password_reset status for a user.
+// GetUserAuthStatus returns the user's UserAuthStatus, read in one statement.
 // Uses withBypassTx since it runs from auth middleware before org context.
 func (s *Store) GetUserAuthStatus(ctx context.Context, userID uuid.UUID) (*UserAuthStatus, error) {
 	var status UserAuthStatus
@@ -391,6 +395,7 @@ func (s *Store) GetUserAuthStatus(ctx context.Context, userID uuid.UUID) (*UserA
 		}
 		status.Enabled = row.Enabled
 		status.ForcePasswordReset = row.ForcePasswordReset
+		status.TokenVersion = int(row.TokenVersion)
 		return nil
 	})
 	if err != nil {
@@ -471,18 +476,44 @@ func (s *Store) GetLoginLockoutState(ctx context.Context, email string) (*LoginL
 	return &state, nil
 }
 
-// UpdateUserEmail updates a user's email address.
+// UpdateUserEmail changes a user's email address as setUserEmail describes.
 // Uses withBypassTx — users is a global table with no RLS.
 func (s *Store) UpdateUserEmail(ctx context.Context, id uuid.UUID, email string) error {
 	return s.withBypassTx(ctx, func(q *generated.Queries) error {
-		if err := q.UpdateUserEmail(ctx, generated.UpdateUserEmailParams{
-			ID:    id,
-			Email: TrimEmail(email),
-		}); err != nil {
-			return fmt.Errorf("update user email: %w", err)
-		}
-		return nil
+		return setUserEmail(ctx, q, id, email)
 	})
+}
+
+// setUserEmail makes email the address of an existing account. Every change of an address goes
+// through it. Nobody has shown yet that another address than before, letter case aside, is the
+// user's: it is unverified. Whoever reads the mailbox before the change must not act for the
+// account after it, so the verification links, password reset links and sign-in codes mailed so
+// far stop working.
+//
+// The user's row is locked first, as by every transaction that stores or uses such a link, or
+// stores such a code. So a link stored or used at the same time comes wholly before or after.
+func setUserEmail(ctx context.Context, q *generated.Queries, id uuid.UUID, email string) error {
+	email = TrimEmail(email)
+	other, err := q.LockUserForEmailChange(ctx, generated.LockUserForEmailChangeParams{Email: email, ID: id})
+	if err != nil {
+		return fmt.Errorf("lock user for email change: %w", err)
+	}
+	if err := q.UpdateUserEmail(ctx, generated.UpdateUserEmailParams{Email: email, ID: id}); err != nil {
+		return fmt.Errorf("update user email: %w", err)
+	}
+	if !other {
+		return nil
+	}
+	if err := q.InvalidateEmailVerificationTokens(ctx, id); err != nil {
+		return fmt.Errorf("invalidate email verification tokens: %w", err)
+	}
+	if err := q.InvalidatePasswordResetTokens(ctx, id); err != nil {
+		return fmt.Errorf("invalidate password reset tokens: %w", err)
+	}
+	if err := q.RetireEmailOTPChallenges(ctx, id); err != nil {
+		return fmt.Errorf("retire emailed codes: %w", err)
+	}
+	return nil
 }
 
 // UpdateUserDisplayName updates a user's display name.
@@ -499,16 +530,16 @@ func (s *Store) UpdateUserDisplayName(ctx context.Context, id uuid.UUID, display
 	})
 }
 
-// UpdateUserProfile updates a user's email and display name in one statement.
+// UpdateUserProfile changes a user's email address, as setUserEmail describes, and display name
+// in one transaction.
 // Uses withBypassTx — users is a global table with no RLS.
 func (s *Store) UpdateUserProfile(ctx context.Context, id uuid.UUID, email, displayName string) error {
 	return s.withBypassTx(ctx, func(q *generated.Queries) error {
-		if err := q.UpdateUserProfile(ctx, generated.UpdateUserProfileParams{
-			ID:          id,
-			Email:       TrimEmail(email),
-			DisplayName: displayName,
-		}); err != nil {
-			return fmt.Errorf("update user profile: %w", err)
+		if err := setUserEmail(ctx, q, id, email); err != nil {
+			return err
+		}
+		if err := q.UpdateUserDisplayName(ctx, generated.UpdateUserDisplayNameParams{ID: id, DisplayName: displayName}); err != nil {
+			return fmt.Errorf("update user display name: %w", err)
 		}
 		return nil
 	})

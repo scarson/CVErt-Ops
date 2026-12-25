@@ -150,7 +150,7 @@ Endpoints under `/api/v1/admin` accept only the session of a signed-in site admi
    curl -s -b "access_token=$ACCESS_TOKEN" https://your-domain.com/api/v1/admin/doctor
    ```
 
-The cookie is valid for 15 minutes (10 when the browser uses device-bound sessions). After that a command answers 401: reload the web UI and copy the new value. Anyone who has the value acts as that admin until then:
+The cookie is valid for 15 minutes (10 when the browser uses device-bound sessions). After that a command answers 401: reload the web UI and copy the new value. Anyone who has the value acts as that admin until then, or until the admin's sessions are ended (a password change does that):
 
 - Do not put it in a script, a ticket or a chat, and do not type it into the command itself, which would write it to the history.
 - `curl` receives it as an argument, and on most systems every user of a machine can read the arguments of running programs. Do not run these commands on a machine you share with others.

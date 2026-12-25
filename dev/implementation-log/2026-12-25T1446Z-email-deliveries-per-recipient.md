@@ -30,7 +30,12 @@
 
 ## Gotchas discovered
 
-- A caller's context does not bound the exchange after go-mail has dialed. `allow` puts its deadline on each step.
+- A caller's context does not bound the exchange after go-mail has dialed. `allow` puts its deadline on each step, and `connect` closes the connection when the time for connecting and signing in is over. go-mail's timeout applies to each step of that, so it could take three times as long as set.
+- go-mail's `WithTLSPortPolicy` replaces port 25 with 587. `WithTLSPolicy` keeps the configured port.
+- The time for asking about recipients runs from the start of the envelope. Were it to run from the first `RCPT`, a server that is slow to answer about the sender and the recipients would use up the whole envelope at every attempt, and nobody would get the message.
+- A server that has the whole text and does not answer may have taken the message. It is sent again: arriving twice is better than being lost.
+- Zero-width joiners belong to words in Persian and Malayalam and to emoji such as a family, so `textclean` keeps them after a visible character. Every other format character becomes a space.
+- A word longer than an HTML email is wide stretches the whole message, so the templates let words break.
 - The time limit for asking about recipients is separate from the one for the envelope. Without it, a server that takes a second per answer would never get a message to a long list.
 - When the channel cannot be read at the last try, its recipients are not known. The text then says how many have the message.
 - Mailpit refuses recipients with `--smtp-allowed-recipients`, which makes a check by hand easy.
@@ -42,4 +47,6 @@
 - **Tests:** `internal/notify` in full; the delivery, channel and SMTP tests of `internal/store` and `internal/api` by name; the migration's test; the generated API files' guards; the web unit tests. The whole suites ran in CI
 - **49 deliberate changes** to the code each fail a test
 - **By hand:** a message to three recipients through Mailpit 1.35.1, one of them refused: the other two got it once, and none is named in `To`
-- **In a browser:** the delivery log, the channel test and the members page at 375 and 1280 pixels
+- **Review, 27 more deliberate changes:** those that no test noticed have a test, or make no difference
+- **By hand against Postfix 3.11.8:** refused and deferred recipients, STARTTLS offered, demanded and missing, an untrusted certificate, a recipient limit, a size limit and 50 recipients
+- **In a browser:** the delivery log, the channel test, the members page and the admin deliveries page at 375 and 1280 pixels

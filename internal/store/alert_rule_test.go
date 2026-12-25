@@ -2392,4 +2392,39 @@ func TestAlertRule_SavedAsActivatingWithItsJob(t *testing.T) {
 			t.Errorf("rules = %+v, want the draft alone, unchanged", rules)
 		}
 	})
+
+	// The commit itself fails here, after the job was enqueued without an error.
+	t.Run("rule cannot be committed", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		db := testutil.NewTestDB(t)
+		orgID := db.MustCreateOrg(t, ctx, "saved with its job").ID
+		draft, err := db.AppStore.CreateAlertRule(ctx, orgID, params("draft"))
+		if err != nil {
+			t.Fatalf("CreateAlertRule: %v", err)
+		}
+		if _, err := db.DB().ExecContext(ctx, `
+			CREATE FUNCTION refuse_commit() RETURNS trigger LANGUAGE plpgsql AS
+				$$ BEGIN RAISE EXCEPTION 'refuse_commit'; END $$;
+			CREATE CONSTRAINT TRIGGER refuse_commit AFTER INSERT OR UPDATE ON alert_rules
+				DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse_commit()`); err != nil {
+			t.Fatalf("refuse commits: %v", err)
+		}
+
+		refused := params("activating")
+		refused.Name = "refused"
+		if rule, err := db.AppStore.CreateAlertRule(ctx, orgID, refused); err == nil || !strings.Contains(err.Error(), "refuse_commit") {
+			t.Errorf("CreateAlertRule = %+v, %v; want the commit's error", rule, err)
+		}
+		if _, after, err := db.AppStore.UpdateAlertRule(ctx, orgID, draft.ID, activate); err == nil || !strings.Contains(err.Error(), "refuse_commit") {
+			t.Errorf("UpdateAlertRule = %+v, %v; want the commit's error", after, err)
+		}
+		var jobs int
+		if err := db.DB().QueryRowContext(ctx, `SELECT count(*) FROM job_queue WHERE queue = $1`, store.ActivationQueue).Scan(&jobs); err != nil {
+			t.Fatalf("count jobs: %v", err)
+		}
+		if jobs != 0 {
+			t.Errorf("activation jobs = %d, want none without a saved rule", jobs)
+		}
+	})
 }

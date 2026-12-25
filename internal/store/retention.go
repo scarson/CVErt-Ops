@@ -348,3 +348,21 @@ func (s *Store) CleanupOrgInvitations(ctx context.Context, cutoff time.Time, bat
 	}
 	return n, nil
 }
+
+// CleanupInvitationMails deletes up to batchSize records of invitation mails, across all orgs,
+// that were sent before cutoff.
+func (s *Store) CleanupInvitationMails(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+	var n int64
+	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
+		var err error
+		n, err = q.CleanupInvitationMails(ctx, generated.CleanupInvitationMailsParams{
+			Cutoff:    cutoff,
+			BatchSize: int32(batchSize), //nolint:gosec // G115: batch sizes are always small
+		})
+		return err
+	})
+	if err != nil {
+		return 0, fmt.Errorf("cleanup invitation_mails: %w", err)
+	}
+	return n, nil
+}

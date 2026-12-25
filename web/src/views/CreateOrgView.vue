@@ -12,7 +12,7 @@ import client from '@/lib/api/client'
 import type { components } from '@/lib/api/schema'
 import { isUnconfirmed } from '@/lib/api/problems'
 import { networkErrorResponse } from '@/lib/api/transport'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -71,7 +71,7 @@ async function onSubmit() {
 <template>
   <Card class="mx-auto max-w-md">
     <CardHeader class="text-center">
-      <CardTitle class="text-xl">Create your organization</CardTitle>
+      <h1 class="text-xl leading-none font-semibold">Create your organization</h1>
     </CardHeader>
     <CardContent>
       <form class="space-y-4" @submit.prevent="onSubmit">
@@ -80,6 +80,7 @@ async function onSubmit() {
           <Input
             id="org-name"
             v-model="orgName"
+            maxlength="255"
             type="text"
             data-testid="org-name"
             placeholder="My Organization"

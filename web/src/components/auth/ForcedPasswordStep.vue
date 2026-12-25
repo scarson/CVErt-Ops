@@ -7,6 +7,7 @@ import { useAuthStore } from '@/stores/auth'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { useCheckedMessage } from '@/composables/useCheckedMessage'
 import { MIN_PASSWORD_LENGTH, validateNewPassword } from '@/lib/password'
 
 const emit = defineEmits<{ complete: [] }>()
@@ -20,8 +21,11 @@ const heading = ref<HTMLHeadingElement | null>(null)
 
 onMounted(() => heading.value?.focus())
 
+const checkPasswords = () => validateNewPassword(newPassword.value, confirmPassword.value)
+useCheckedMessage(error, checkPasswords)
+
 async function onSubmit() {
-  error.value = validateNewPassword(newPassword.value, confirmPassword.value)
+  error.value = checkPasswords()
   if (error.value || submitting.value) return
   submitting.value = true
   const result = await auth.completeForcedPasswordChange(newPassword.value)

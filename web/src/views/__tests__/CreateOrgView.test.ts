@@ -45,10 +45,20 @@ describe('CreateOrgView', () => {
   })
 
   describe('rendering', () => {
+    it('has a page heading', async () => {
+      const wrapper = await mountCreateOrg()
+      expect(wrapper.findAll('h1').map((h) => h.text())).toEqual(['Create your organization'])
+    })
+
     it('renders org name input', async () => {
       const wrapper = await mountCreateOrg()
       const nameInput = wrapper.find('#org-name')
       expect(nameInput.exists()).toBe(true)
+    })
+
+    it('takes a name of at most 255 characters', async () => {
+      const wrapper = await mountCreateOrg()
+      expect(wrapper.find('#org-name').attributes('maxlength')).toBe('255')
     })
 
     it('renders create button', async () => {

@@ -67,8 +67,8 @@ function isActive(to: string): boolean {
   <aside
     class="flex h-full w-60 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground"
   >
-    <!-- Header: org switcher -->
-    <div class="flex h-14 items-center border-b border-sidebar-border px-3">
+    <!-- Header: org switcher. On a narrow screen the sidebar is a sheet, whose close button is on the right. -->
+    <div class="flex h-14 items-center border-b border-sidebar-border pr-11 pl-3 md:pr-3">
       <OrgSwitcher />
     </div>
 

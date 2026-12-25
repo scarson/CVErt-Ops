@@ -218,3 +218,12 @@ WITH doomed AS (
     FOR UPDATE SKIP LOCKED
 )
 DELETE FROM org_invitations i USING doomed WHERE i.id = doomed.id;
+
+-- name: CleanupInvitationMails :execrows
+-- The SELECT around the batch size is explained at CleanupAlertRuleRuns.
+WITH doomed AS (
+    SELECT id FROM invitation_mails
+    WHERE created_at < @cutoff::timestamptz
+    ORDER BY created_at LIMIT (SELECT @batch_size::int)
+)
+DELETE FROM invitation_mails m USING doomed WHERE m.id = doomed.id;

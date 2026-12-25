@@ -87,7 +87,7 @@ function toggle(id: string, event: Event) {
             :aria-invalid="error ? 'true' : undefined"
             @change="toggle(row.id, $event)"
           />
-          <span class="min-w-0 break-words">{{ row.name }}</span>
+          <span class="min-w-0 wrap-anywhere">{{ row.name }}</span>
         </label>
       </div>
       <p v-if="!complete" class="mt-2 text-sm">

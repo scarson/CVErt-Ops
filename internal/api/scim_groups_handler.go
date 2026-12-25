@@ -45,6 +45,10 @@ func (srv *Server) scimCreateGroup(w http.ResponseWriter, r *http.Request) {
 		writeSCIMError(w, http.StatusBadRequest, "invalidValue", "displayName is required")
 		return
 	}
+	if problem := scimGroupProblem(&body); problem != "" {
+		writeSCIMError(w, http.StatusBadRequest, "invalidValue", problem)
+		return
+	}
 
 	var externalID *string
 	if body.ExternalID != "" {
@@ -226,6 +230,10 @@ func (srv *Server) scimReplaceGroup(w http.ResponseWriter, r *http.Request) {
 
 	if strings.TrimSpace(body.DisplayName) == "" {
 		writeSCIMError(w, http.StatusBadRequest, "invalidValue", "displayName is required")
+		return
+	}
+	if problem := scimGroupProblem(&body); problem != "" {
+		writeSCIMError(w, http.StatusBadRequest, "invalidValue", problem)
 		return
 	}
 
@@ -444,6 +452,10 @@ func (srv *Server) scimPatchGroup(w http.ResponseWriter, r *http.Request) {
 				}
 				if strings.TrimSpace(newName) == "" {
 					writeSCIMError(w, http.StatusBadRequest, "invalidValue", "displayName cannot be empty")
+					return
+				}
+				if problem := scimValueProblem("displayName", newName); problem != "" {
+					writeSCIMError(w, http.StatusBadRequest, "invalidValue", problem)
 					return
 				}
 				if updateErr := srv.store.UpdateSCIMGroup(ctx, orgID, group.ID, newName, nil); updateErr != nil {

@@ -197,8 +197,11 @@ describe('SavedSearchEditView', () => {
       expect(wrapper.text()).toContain('Choose a value.')
       expect(document.activeElement).toBe(get('search-name').element)
 
+      await get('search-name').setValue(' ')
+      expect(get('search-name-error').text()).toBe('Enter a name.')
       await get('search-name').setValue('My search')
       expect(has('search-name-error')).toBe(false)
+      expect(wrapper.text()).toContain('Choose a value.')
       await submit()
       expect(document.activeElement).toBe(get('condition-value').element)
       expect(saves()).toEqual([])
@@ -270,6 +273,9 @@ describe('SavedSearchEditView', () => {
         expect(has('form-error')).toBe(false)
         expect(document.activeElement).toBe(get('search-name').element)
         expectDraftKept()
+
+        await get('search-name').setValue('My search 2')
+        expect(get('search-name-error').text()).toBe('another saved search by the same person has this name')
       })
 
       it('for a condition shows it at the condition, also a second time', async () => {

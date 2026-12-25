@@ -241,7 +241,7 @@ func TestEmailCase_InvitationAcceptedByCaseVariant(t *testing.T) {
 		t.Fatalf("CreateOrgInvitation: %v", err)
 	}
 	if _, err := db.InviteToOrg(ctx, orgID, -1, "INVITED.USER@example.com", "member", "other-casing-token",
-		uuid.MustParse(owner.UserID), time.Now().Add(time.Hour)); !errors.Is(err, store.ErrInvitationPending) {
+		uuid.MustParse(owner.UserID), time.Now().Add(time.Hour), nil); !errors.Is(err, store.ErrInvitationPending) {
 		t.Errorf("InviteToOrg for another casing = %v, want ErrInvitationPending", err)
 	}
 

@@ -206,6 +206,8 @@ In production only Caddy publishes host ports, so everything else goes through y
 | `SMTP_USERNAME` | (none) | SMTP auth username |
 | `SMTP_PASSWORD` | (none) | SMTP auth password |
 | `SMTP_TLS` | `false` | Enable STARTTLS |
+| `INVITATION_MAX_PER_ADDRESS_PER_HOUR` | `3` | Most invitation emails to one address in an hour, from all organizations together |
+| `INVITATION_MAX_PER_ORG_PER_HOUR` | `50` | Most invitation emails from one organization in an hour |
 
 ### OAuth / SSO (optional)
 

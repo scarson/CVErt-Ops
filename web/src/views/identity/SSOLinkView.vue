@@ -4,6 +4,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, shallowRef, useTemplateRef } from 'vue'
 import { useRoute } from 'vue-router'
+import { useEventListener } from '@vueuse/core'
 import PageState from '@/components/PageState.vue'
 import PasswordConfirmDialog from '@/components/account/PasswordConfirmDialog.vue'
 import SignInAgain from '@/components/account/SignInAgain.vue'
@@ -38,6 +39,7 @@ const busy = ref(false)
 const error = ref('')
 const signInTooOld = ref(false)
 const signInPanel = useTemplateRef('signInPanel')
+const errorText = useTemplateRef('errorText')
 
 const hasPassword = computed(() => auth.user?.has_password === true)
 
@@ -92,6 +94,14 @@ async function load() {
 
 onMounted(load)
 
+// The browser's back button can show the page as it was when it left for the provider, busy and
+// with the dialog open, instead of loading it.
+useEventListener(window, 'pageshow', (event) => {
+  if (!event.persisted) return
+  busy.value = false
+  confirming.value = false
+})
+
 function link() {
   error.value = ''
   if (hasPassword.value) confirming.value = true
@@ -136,6 +146,8 @@ async function start(password?: string) {
     confirming.value = false
     await load()
     error.value = 'The identity provider has changed. Check it above before you link.'
+    await nextTick()
+    errorText.value?.focus()
     return
   }
   error.value = problemMessage(result.error, START_FAILED)
@@ -166,6 +178,8 @@ async function start(password?: string) {
 
         <SettingsSection title="Where you link to">
           <dl class="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-[auto_1fr]">
+            <dt class="text-muted-foreground">Your account</dt>
+            <dd class="break-words" data-testid="sso-link-user">{{ auth.user?.email }}</dd>
             <dt class="text-muted-foreground">Organization</dt>
             <dd class="break-words" data-testid="sso-link-org">{{ page.org_name }}</dd>
             <dt class="text-muted-foreground">Connection</dt>
@@ -235,7 +249,13 @@ async function start(password?: string) {
               You can link within 10 minutes of signing in. After that, sign out and sign in again
               first.
             </p>
-            <p v-if="error && !confirming" class="text-sm text-destructive" role="alert">
+            <p
+              v-if="error && !confirming"
+              ref="errorText"
+              tabindex="-1"
+              class="text-sm text-destructive outline-none"
+              role="alert"
+            >
               {{ error }}
             </p>
             <Button data-testid="sso-link-start" :disabled="busy" @click="link"
@@ -249,7 +269,7 @@ async function start(password?: string) {
     <PasswordConfirmDialog
       :open="confirming"
       title="Link your account"
-      :description="`Enter your current password. ${page?.issuer_url ?? ''} will then be able to sign in as you.`"
+      :description="`Enter your current password. ${page?.issuer_url ?? ''} will then be able to sign in as ${auth.user?.email ?? 'you'}.`"
       confirm-label="Link my account"
       :busy="busy"
       :error="error"

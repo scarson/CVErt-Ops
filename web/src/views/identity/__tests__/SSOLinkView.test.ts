@@ -116,11 +116,20 @@ describe('SSOLinkView', () => {
     expect(useAuthStore().activeOrgId).toBe('org-9')
   })
 
+  it('names the account that the provider will be able to sign in to', async () => {
+    useAuthStore().user = makeUser({ email: 'member@acme.example' })
+    await open()
+    expect(findTestId('sso-link-user')?.textContent).toBe('member@acme.example')
+
+    await start()
+    expect(document.body.textContent).toContain('sign in as member@acme.example')
+  })
+
   it('asks for the password, then sends the browser to the provider', async () => {
     await open()
     await start()
     expect(mockPOST).not.toHaveBeenCalled()
-    expect(document.body.textContent).toContain(`${ISSUER} will then be able to sign in as you`)
+    expect(document.body.textContent).toContain(`${ISSUER} will then be able to sign in as test@example.com`)
 
     mockPOST.mockResolvedValueOnce(ok({ authorization_url: AUTHORIZATION_URL }))
     await confirmPassword('my-password')
@@ -130,6 +139,25 @@ describe('SSOLinkView', () => {
       body: { issuer_url: ISSUER, current_password: 'my-password' },
     })
     expect(sentTo).toEqual([AUTHORIZATION_URL])
+  })
+
+  const startButton = () => findTestId('sso-link-start') as HTMLButtonElement
+
+  it('can be used again when the browser comes back to it from the provider', async () => {
+    await open()
+    await start()
+    mockPOST.mockResolvedValue(ok({ authorization_url: AUTHORIZATION_URL }))
+    await confirmPassword('my-password')
+    expect(startButton().disabled).toBe(true)
+
+    // The back button can show the page as it was left, without loading it again.
+    window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+    await flushPromises()
+    expect(bodyQuery('#confirm-current-password')).toBeNull()
+    expect(startButton().disabled).toBe(false)
+    await start()
+    await confirmPassword('my-password')
+    expect(sentTo).toEqual([AUTHORIZATION_URL, AUTHORIZATION_URL])
   })
 
   it('keeps the dialog open for a wrong password', async () => {
@@ -186,6 +214,7 @@ describe('SSOLinkView', () => {
     expect(bodyQuery('#confirm-current-password')).toBeNull()
     expect(findTestId('sso-link-issuer')?.textContent).toBe('https://other.example')
     expect(alertText()).toContain('The identity provider has changed.')
+    expect(document.activeElement).toBe(bodyQuery('[role="alert"]'))
     expect(sentTo).toEqual([])
   })
 

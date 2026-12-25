@@ -34,5 +34,7 @@
 ## Quality checks
 
 - **go build ./..., go vet, golangci-lint** on the changed packages: clean
-- **Tests:** `internal/notify`, `internal/retention`, `internal/config`, `migrations` and `docker` in full; the tests of invitations and their limits in `internal/store` and `internal/api` by name; the whole suites in CI. Of 25 deliberate changes to the code, each fails a test
-- **With 400,000 rows,** an invitation took 18 ms, a refusal for an address with 2,000 mails 5 ms and a retention batch of 10,000 rows 39 ms
+- **Tests:** the tests of invitations, their limits and the read across orgs in `internal/store` and `internal/api` by name, the rendering tests of `internal/notify`, and the whole suites in CI. In two rounds, 25 and 19 deliberate changes to the code each fail a test
+- **Load:** 24 workers that invited, resent, cancelled, accepted, removed, provisioned and suspended over 4 orgs met no deadlock, and each org ended at exactly its limit
+- **With 400,000 rows,** an invitation took 18 ms, a refusal for an address with 2,000 mails 5 ms and a retention batch of 10,000 rows 39 ms. The plans for the app's database role use the three indexes
+- **In a browser,** the invite dialog shows the refusal with its wait and keeps the address

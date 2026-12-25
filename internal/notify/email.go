@@ -251,7 +251,7 @@ func connect(ctx context.Context, cfg SmtpConfig, limit time.Duration) (*smtp.Cl
 	}
 	client, err := c.DialToSMTPClientWithContext(ctx)
 	if !stopWatching() { // the time is over, and the connection closed
-		err = fmt.Errorf("%w: %v", ctx.Err(), err)
+		err = errorAfter(ctx.Err(), err)
 	}
 	if err != nil {
 		if conn != nil {
@@ -260,6 +260,14 @@ func connect(ctx context.Context, cfg SmtpConfig, limit time.Duration) (*smtp.Cl
 		return nil, fmt.Errorf("email send: dial failed: %w", err)
 	}
 	return client, nil
+}
+
+// errorAfter returns cause with what then failed because of it, if anything did.
+func errorAfter(cause, failure error) error {
+	if failure == nil {
+		return cause
+	}
+	return fmt.Errorf("%w: %w", cause, failure)
 }
 
 // newMailClient returns a go-mail client for cfg's mail server with these further options.

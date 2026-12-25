@@ -672,10 +672,47 @@ func TestEmailSend_ConnectingTakesTooLong(t *testing.T) {
 
 	err := notify.EmailSendSignedInWithin(context.Background(), scriptedConfig(smtp), limit, "a@example.com")
 
-	if err == nil || !strings.Contains(err.Error(), "dial failed") || !strings.Contains(err.Error(), "deadline exceeded") {
-		t.Errorf("error = %v, want one that says the time to connect was over", err)
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "use of closed network connection") {
+		t.Errorf("error = %v, want one that says the time was over and the connection closed", err)
 	}
 	assertReceived(t, smtp, map[string]int{})
+}
+
+// Nothing is sent, and no password, when the connection is not as safe as it is meant to be.
+func TestEmailSend_ConnectionNotSafe(t *testing.T) {
+	t.Parallel()
+	hello := func(extensions ...string) func() string {
+		return func() string { return "250-scripted\r\n250 " + strings.Join(extensions, "\r\n250 ") }
+	}
+	for name, tc := range map[string]struct {
+		script         testutil.SMTPScript
+		host, username string
+		tls            bool
+		wantError      string
+	}{
+		"SMTP_TLS and a server without STARTTLS": {tls: true, wantError: "does not support STARTTLS"},
+		// The server offers STARTTLS and then does not start it.
+		"STARTTLS fails":             {script: testutil.SMTPScript{Hello: hello("STARTTLS")}, wantError: "dial failed"},
+		"no sign-in offered":         {username: "cvert", wantError: "does not support SMTP AUTH"},
+		"sign-in without encryption": {script: testutil.SMTPScript{Hello: hello("AUTH PLAIN")}, host: "LOCALHOST", username: "cvert", wantError: "unencrypted connection"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			smtp := testutil.NewScriptedSMTP(t, tc.script)
+			cfg := scriptedConfig(smtp)
+			cfg.TLS, cfg.Username, cfg.Password = tc.tls, tc.username, "secret"
+			if tc.host != "" { // go-mail signs in without encryption at "localhost" and "127.0.0.1"
+				cfg.Host = tc.host
+			}
+			err := notify.EmailSend(context.Background(), cfg, []string{"a@example.com"}, "Subject", "<p>Text</p>", "Text")
+			if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Errorf("error = %v, want one that contains %q", err, tc.wantError)
+			}
+			if got := smtp.Asked(); len(got) > 0 {
+				t.Errorf("the server was asked about %v, want nobody", got)
+			}
+		})
+	}
 }
 
 // The port is the configured one, also when it is 25.

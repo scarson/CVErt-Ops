@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -16,6 +17,7 @@ import (
 
 	"golang.org/x/time/rate"
 
+	"github.com/scarson/cvert-ops/internal/testutil/defaultlog"
 	"github.com/scarson/cvert-ops/internal/testutil/reroute"
 )
 
@@ -150,5 +152,42 @@ func TestParseCursor_OffsetWithoutTotalRestartsWindow(t *testing.T) {
 	}
 	if want := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC); !cur.WindowStart.Equal(want) || !cur.CaughtUp {
 		t.Errorf("cursor = %+v, want the same window and caught_up", cur)
+	}
+}
+
+// An early window without records is passed over, but not one whose records are unreadable
+// or whose page breaks off: the caller must learn of them.
+func TestFetch_StopsAtAWindowItCannotRead(t *testing.T) {
+	defaultlog.Replace(t, slog.DiscardHandler)
+	for _, tt := range []struct {
+		name, vulnerabilities      string
+		wantUnreadable, wantServed int
+		wantIncomplete             bool
+	}{
+		{"empty", ``, 0, 3, false},
+		{"unreadable records", `{"cve":{}},"text"`, 2, 1, false},
+		{"malformed JSON", `{BAD}`, 0, 1, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			served := 0
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				served++
+				vulnerabilities := tt.vulnerabilities
+				if served == 3 {
+					vulnerabilities = `{"cve":{"id":"CVE-2003-0001"}}`
+				}
+				_, _ = fmt.Fprintf(w, `{"totalResults":2,"timestamp":"2026-06-01T12:00:00.000","vulnerabilities":[%s]}`, vulnerabilities)
+			}))
+			defer ts.Close()
+			adapter := &Adapter{client: &http.Client{Transport: reroute.To(ts.URL)}, rateLimiter: rate.NewLimiter(rate.Inf, 1)}
+			result, err := adapter.Fetch(t.Context(), nil)
+			if err != nil {
+				t.Fatalf("Fetch: %v", err)
+			}
+			if served != tt.wantServed || result.Unreadable.Count != tt.wantUnreadable || (result.Incomplete != nil) != tt.wantIncomplete {
+				t.Errorf("%d requests, %d unreadable, incomplete %v; want %d, %d and %v",
+					served, result.Unreadable.Count, result.Incomplete, tt.wantServed, tt.wantUnreadable, tt.wantIncomplete)
+			}
+		})
 	}
 }

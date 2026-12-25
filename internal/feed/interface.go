@@ -33,6 +33,14 @@ type FetchResult struct {
 	// MalformedIDs counts the page's records that are absent from Patches because their
 	// CVE ID is malformed. The adapter has logged them.
 	MalformedIDs int
+	// Unreadable counts the page's records that are absent from Patches because the adapter
+	// could not read them. The adapter has logged them. They count towards the limit of
+	// records a run may leave out; those in MalformedIDs do not.
+	Unreadable UnreadableRecords
+	// Incomplete says why the records after Patches could not be read, such as malformed
+	// JSON in the middle of a page. It is nil when the whole page was read. The handler
+	// merges Patches and then fails the run, which keeps the cursor that reads this page.
+	Incomplete error
 	// SourceMeta contains metadata about the fetch operation.
 	SourceMeta SourceMeta
 	// NextCursor is the opaque cursor for the next Fetch call.

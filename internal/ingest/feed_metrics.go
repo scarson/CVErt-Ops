@@ -18,7 +18,7 @@ func exportFeedState(gauges metrics.FeedStateGauges, entry FeedScheduleEntry, st
 	if !IsKnownFeed(entry.FeedName) {
 		return
 	}
-	for _, reason := range []string{metrics.LeftOutRefused, metrics.LeftOutMalformedID} {
+	for _, reason := range []string{metrics.LeftOutRefused, metrics.LeftOutUnreadable, metrics.LeftOutMalformedID} {
 		metrics.FeedRecordsLeftOutTotal.WithLabelValues(entry.FeedName, reason)
 	}
 	if state != nil {

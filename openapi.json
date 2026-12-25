@@ -2728,7 +2728,7 @@
             "type": "string"
           },
           "config": {
-            "description": "A JSON object. Webhook channels take url (required, not blank), custom_headers (an object of header names to string values) and format (json for the CVErt Ops JSON body, slack for Slack Block Kit messages, teams for Adaptive Cards posted by a Microsoft Teams workflow; required when the url's host is a Power Automate host, one that ends in .logic.azure.com or .api.powerplatform.com; when omitted for any other host, the stored config is given slack if the host is hooks.slack.com and json otherwise). A Teams workflow must accept requests from Anyone, that is without a Microsoft sign-in, and a custom Authorization header makes such a workflow fail; email channels take recipients (an array of 1 to 50 RFC 5322 addresses, no address twice). Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary."
+            "description": "A JSON object. Webhook channels take url (required, not blank), custom_headers (an object of header names to string values) and format (json for the CVErt Ops JSON body, slack for Slack Block Kit messages, teams for Adaptive Cards posted by a Microsoft Teams workflow; required when the url's host is a Power Automate host, one that ends in .logic.azure.com or .api.powerplatform.com; when omitted for any other host, the stored config is given slack if the host is hooks.slack.com and json otherwise). A Teams workflow must accept requests from Anyone, that is without a Microsoft sign-in, and a custom Authorization header makes such a workflow fail; email channels take recipients (an array of 1 to 50 RFC 5322 addresses, no address twice). Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. The most characters are 2048 for url, 255 for a header name, 8192 for a header value and 254 for an address. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary."
           },
           "name": {
             "maxLength": 255,
@@ -2758,6 +2758,7 @@
             "type": "string"
           },
           "description": {
+            "maxLength": 1000,
             "type": "string"
           },
           "name": {
@@ -2893,6 +2894,7 @@
           },
           "timezone": {
             "description": "IANA time zone name, such as America/New_York. Omitted or blank means UTC. Local is refused.",
+            "maxLength": 40,
             "type": "string"
           },
           "watchlist_ids": {
@@ -2939,9 +2941,11 @@
             "type": "string"
           },
           "client_id": {
+            "maxLength": 255,
             "type": "string"
           },
           "client_secret": {
+            "maxLength": 1024,
             "type": "string"
           },
           "display_name": {
@@ -2955,13 +2959,16 @@
             ]
           },
           "issuer_url": {
+            "maxLength": 2048,
             "type": "string"
           },
           "scopes": {
             "description": "OIDC scopes to request. Omit to request openid, profile and email.",
             "items": {
+              "maxLength": 255,
               "type": "string"
             },
+            "maxItems": 50,
             "type": "array"
           }
         },
@@ -2994,6 +3001,7 @@
             "type": "string"
           },
           "nl_query": {
+            "maxLength": 1000,
             "type": "string"
           },
           "query_json": {}
@@ -3018,6 +3026,7 @@
             "type": "string"
           },
           "description": {
+            "maxLength": 1000,
             "type": [
               "string",
               "null"
@@ -3054,13 +3063,16 @@
             "type": "string"
           },
           "cpe_normalized": {
+            "maxLength": 512,
             "type": "string"
           },
           "cve_id": {
             "description": "CVE identifier such as CVE-2024-3094. Stored in upper case.",
+            "maxLength": 32,
             "type": "string"
           },
           "ecosystem": {
+            "maxLength": 64,
             "type": "string"
           },
           "item_type": {
@@ -3073,10 +3085,12 @@
           },
           "namespace": {
             "description": "Stored with the item and not used for matching. Leave it out, and give the scope or group in package_name.",
+            "maxLength": 255,
             "type": "string"
           },
           "package_name": {
             "description": "The package's full name as its ecosystem writes it, any scope or group included, such as @types/node on npm or org.apache.logging.log4j:log4j-core on Maven. The item matches advisories by ecosystem and this whole name.",
+            "maxLength": 255,
             "type": "string"
           }
         },
@@ -3259,6 +3273,7 @@
             "type": "string"
           },
           "email": {
+            "maxLength": 254,
             "type": "string"
           }
         },
@@ -3964,6 +3979,8 @@
             "type": "array"
           },
           "source_name": {
+            "description": "The name the records are stored under, at most 256 bytes of UTF-8.",
+            "maxLength": 256,
             "type": "string"
           }
         },
@@ -4653,6 +4670,7 @@
           },
           "current_password": {
             "description": "Current password for re-authentication",
+            "maxLength": 1024,
             "minLength": 1,
             "type": "string"
           }
@@ -4701,6 +4719,7 @@
           },
           "current_password": {
             "description": "Current password for re-authentication",
+            "maxLength": 1024,
             "minLength": 1,
             "type": "string"
           }
@@ -4889,6 +4908,7 @@
             "type": "string"
           },
           "query": {
+            "maxLength": 1000,
             "type": "string"
           }
         },
@@ -5144,6 +5164,7 @@
           },
           "timezone": {
             "description": "IANA time zone name, such as America/New_York. Blank and Local are refused.",
+            "maxLength": 40,
             "type": "string"
           },
           "watchlist_ids": {
@@ -5227,9 +5248,11 @@
             "type": "string"
           },
           "client_id": {
+            "maxLength": 255,
             "type": "string"
           },
           "client_secret": {
+            "maxLength": 1024,
             "type": "string"
           },
           "display_name": {
@@ -5241,12 +5264,15 @@
           },
           "issuer_url": {
             "description": "The provider's issuer, exactly as its metadata and ID tokens give it. A different value, even by a trailing slash, removes every member's link to an account at the provider: members must link again before they can sign in through SSO. Changing the scheme or host needs client_secret in the same request.",
+            "maxLength": 2048,
             "type": "string"
           },
           "scopes": {
             "items": {
+              "maxLength": 255,
               "type": "string"
             },
+            "maxItems": 50,
             "type": "array"
           }
         },
@@ -5272,6 +5298,7 @@
             "type": "string"
           },
           "nl_query": {
+            "maxLength": 1000,
             "type": "string"
           },
           "query_json": {}
@@ -5291,6 +5318,7 @@
             "type": "string"
           },
           "description": {
+            "maxLength": 1000,
             "type": "string"
           },
           "group_id": {
@@ -5320,6 +5348,7 @@
           },
           "domains": {
             "items": {
+              "maxLength": 253,
               "type": "string"
             },
             "type": "array"
@@ -5424,6 +5453,7 @@
           "cve_ids": {
             "description": "The complete set of CVE identifiers the watchlist's CVE items should hold, such as CVE-2024-3094. Stored in upper case. An empty array removes every CVE item.",
             "items": {
+              "maxLength": 32,
               "type": "string"
             },
             "maxItems": 10000,
@@ -5635,6 +5665,7 @@
           },
           "token": {
             "description": "Password reset token (hex-encoded)",
+            "maxLength": 128,
             "minLength": 1,
             "type": "string"
           }
@@ -6772,6 +6803,7 @@
             "type": "string"
           },
           "description": {
+            "maxLength": 1000,
             "type": "string"
           },
           "name": {
@@ -6912,6 +6944,7 @@
           },
           "token": {
             "description": "Email verification token (hex-encoded)",
+            "maxLength": 128,
             "minLength": 1,
             "type": "string"
           }
@@ -9677,25 +9710,27 @@
         "operationId": "list-cves",
         "parameters": [
           {
-            "description": "Full-text search query (supports quoted phrases and negation)",
+            "description": "Full-text search query (supports quoted phrases and negation), at most 1000 characters",
             "explode": false,
             "in": "query",
             "name": "q",
             "schema": {
-              "description": "Full-text search query (supports quoted phrases and negation)",
+              "description": "Full-text search query (supports quoted phrases and negation), at most 1000 characters",
+              "maxLength": 1000,
               "type": "string"
             }
           },
           {
-            "description": "Comma-separated severities to match, such as critical,high. Each value is compared, without regard to case, with the severity stored for the CVE. Feeds normally send a CVSS rating: critical, high, medium, low or none. Values are not checked against a list, so a value no CVE holds matches nothing. unknown is matched as a literal value too: it matches only a CVE whose stored severity is the text unknown. A CVE with no severity matches no value, so this filter cannot select CVEs without one. Empty = no filter.",
+            "description": "Comma-separated severities to match, such as critical,high, at most 50. Each value is compared, without regard to case, with the severity stored for the CVE. Feeds normally send a CVSS rating: critical, high, medium, low or none. Values are not checked against a list, so a value no CVE holds matches nothing. unknown is matched as a literal value too: it matches only a CVE whose stored severity is the text unknown. A CVE with no severity matches no value, so this filter cannot select CVEs without one. Empty = no filter.",
             "explode": false,
             "in": "query",
             "name": "severity",
             "schema": {
-              "description": "Comma-separated severities to match, such as critical,high. Each value is compared, without regard to case, with the severity stored for the CVE. Feeds normally send a CVSS rating: critical, high, medium, low or none. Values are not checked against a list, so a value no CVE holds matches nothing. unknown is matched as a literal value too: it matches only a CVE whose stored severity is the text unknown. A CVE with no severity matches no value, so this filter cannot select CVEs without one. Empty = no filter.",
+              "description": "Comma-separated severities to match, such as critical,high, at most 50. Each value is compared, without regard to case, with the severity stored for the CVE. Feeds normally send a CVSS rating: critical, high, medium, low or none. Values are not checked against a list, so a value no CVE holds matches nothing. unknown is matched as a literal value too: it matches only a CVE whose stored severity is the text unknown. A CVE with no severity matches no value, so this filter cannot select CVEs without one. Empty = no filter.",
               "items": {
                 "type": "string"
               },
+              "maxItems": 50,
               "type": "array"
             }
           },
@@ -9873,7 +9908,7 @@
                 }
               }
             },
-            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A cursor the server cannot decode answers with problem type urn:cvert:error:invalid_cursor: list again from the first page, without cursor."
+            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A cursor the server cannot decode answers with problem type urn:cvert:error:invalid_cursor: list again from the first page, without cursor."
           },
           "401": {
             "content": {
@@ -9987,7 +10022,7 @@
                 }
               }
             },
-            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request."
+            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request."
           },
           "401": {
             "content": {
@@ -10101,7 +10136,7 @@
                 }
               }
             },
-            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request."
+            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request."
           },
           "401": {
             "content": {
@@ -10225,7 +10260,7 @@
                 }
               }
             },
-            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request."
+            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request."
           },
           "401": {
             "content": {
@@ -10496,6 +10531,7 @@
     },
     "/orgs/{org_id}/ai/nl-search": {
       "post": {
+        "description": "A search whose query runs past the time limit answers 503 with problem type urn:cvert:error:search_time_limit: ask for less.",
         "operationId": "nl-search",
         "parameters": [
           {
@@ -10781,7 +10817,7 @@
                 }
               }
             },
-            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. So is an invalid filter, order, expand or limit (at most 1000, and at most 100 with expand=rule), after with the default order, and cursor with order=asc. A cursor or after value the server cannot decode answers with problem type urn:cvert:error:invalid_cursor: a feed poller starts again without after and reconciles what it holds by event id; a list in the default order lists again without cursor."
+            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. So is an invalid filter, order, expand or limit (at most 1000, and at most 100 with expand=rule), after with the default order, and cursor with order=asc. A cursor or after value the server cannot decode answers with problem type urn:cvert:error:invalid_cursor: a feed poller starts again without after and reconciles what it holds by event id; a list in the default order lists again without cursor."
           },
           "401": {
             "content": {
@@ -10928,7 +10964,7 @@
                 }
               }
             },
-            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. So is an invalid status filter. A cursor the server cannot decode answers with problem type urn:cvert:error:invalid_cursor: list again from the first page, without cursor."
+            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. So is an invalid status filter. A cursor the server cannot decode answers with problem type urn:cvert:error:invalid_cursor: list again from the first page, without cursor."
           },
           "401": {
             "content": {
@@ -11142,7 +11178,7 @@
                 }
               }
             },
-            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way."
+            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way."
           },
           "401": {
             "content": {
@@ -11294,7 +11330,7 @@
                 }
               }
             },
-            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way."
+            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way."
           },
           "401": {
             "content": {
@@ -11847,7 +11883,7 @@
                 }
               }
             },
-            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way."
+            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way."
           },
           "401": {
             "content": {
@@ -12895,7 +12931,7 @@
                 }
               }
             },
-            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way."
+            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way."
           },
           "401": {
             "content": {
@@ -15499,7 +15535,7 @@
     },
     "/orgs/{org_id}/saved-searches/{id}/execute": {
       "post": {
-        "description": "A search whose stored query is not valid answers 422 with errors located in it: at query_json.conditions[i], with the condition's field or the key at fault appended, at query_json.logic or query_json.conditions, or at query_json.",
+        "description": "A search whose stored query is not valid answers 422 with errors located in it: at query_json.conditions[i], with the condition's field or the key at fault appended, at query_json.logic or query_json.conditions, or at query_json. A search whose query runs past the time limit answers 503 with problem type urn:cvert:error:search_time_limit: narrow its conditions.",
         "operationId": "execute-saved-search",
         "parameters": [
           {
@@ -16534,7 +16570,7 @@
                 }
               }
             },
-            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A cursor the server cannot decode answers with problem type urn:cvert:error:invalid_cursor: list again from the first page, without cursor."
+            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A cursor the server cannot decode answers with problem type urn:cvert:error:invalid_cursor: list again from the first page, without cursor."
           },
           "401": {
             "content": {
@@ -16789,7 +16825,7 @@
                 }
               }
             },
-            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way."
+            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way."
           },
           "401": {
             "content": {
@@ -17001,7 +17037,7 @@
                 }
               }
             },
-            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way."
+            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way."
           },
           "401": {
             "content": {
@@ -17187,7 +17223,7 @@
                 }
               }
             },
-            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. So is an empty, repeated or unknown item_type. A cursor the server cannot decode answers with problem type urn:cvert:error:invalid_cursor: list again from the first page, without cursor."
+            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. So is an empty, repeated or unknown item_type. A cursor the server cannot decode answers with problem type urn:cvert:error:invalid_cursor: list again from the first page, without cursor."
           },
           "401": {
             "content": {
@@ -17339,7 +17375,7 @@
                 }
               }
             },
-            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way."
+            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way."
           },
           "401": {
             "content": {
@@ -17504,7 +17540,7 @@
                 }
               }
             },
-            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way."
+            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way."
           },
           "401": {
             "content": {
@@ -17664,7 +17700,7 @@
                 }
               }
             },
-            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way."
+            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way."
           },
           "401": {
             "content": {
@@ -17767,7 +17803,7 @@
                 }
               }
             },
-            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request."
+            "description": "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request."
           },
           "401": {
             "content": {

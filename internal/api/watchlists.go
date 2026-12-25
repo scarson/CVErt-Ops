@@ -51,7 +51,7 @@ const (
 
 type createWatchlistBody struct {
 	Name        string  `json:"name" maxLength:"255"`
-	Description *string `json:"description"`
+	Description *string `json:"description" maxLength:"1000"`
 	GroupID     *string `json:"group_id"`
 }
 
@@ -59,7 +59,7 @@ type createWatchlistBody struct {
 // value, and group_id null removes the watchlist from its group.
 type patchWatchlistBody struct {
 	Name        *string                `json:"name,omitempty" maxLength:"255"`
-	Description *string                `json:"description,omitempty"`
+	Description *string                `json:"description,omitempty" maxLength:"1000"`
 	GroupID     clearableField[string] `json:"group_id,omitempty"`
 }
 
@@ -78,11 +78,11 @@ type watchlistEntry struct {
 // parseWatchlistItem refuses a field of another type.
 type createWatchlistItemBody struct {
 	ItemType      string  `json:"item_type" enum:"package,cpe,cve"`
-	Ecosystem     *string `json:"ecosystem,omitempty"`
-	PackageName   *string `json:"package_name,omitempty" doc:"The package's full name as its ecosystem writes it, any scope or group included, such as @types/node on npm or org.apache.logging.log4j:log4j-core on Maven. The item matches advisories by ecosystem and this whole name."`
-	Namespace     *string `json:"namespace,omitempty" doc:"Stored with the item and not used for matching. Leave it out, and give the scope or group in package_name."`
-	CpeNormalized *string `json:"cpe_normalized,omitempty"`
-	CveID         *string `json:"cve_id,omitempty" doc:"CVE identifier such as CVE-2024-3094. Stored in upper case."`
+	Ecosystem     *string `json:"ecosystem,omitempty" maxLength:"64"`
+	PackageName   *string `json:"package_name,omitempty" maxLength:"255" doc:"The package's full name as its ecosystem writes it, any scope or group included, such as @types/node on npm or org.apache.logging.log4j:log4j-core on Maven. The item matches advisories by ecosystem and this whole name."`
+	Namespace     *string `json:"namespace,omitempty" maxLength:"255" doc:"Stored with the item and not used for matching. Leave it out, and give the scope or group in package_name."`
+	CpeNormalized *string `json:"cpe_normalized,omitempty" maxLength:"512"`
+	CveID         *string `json:"cve_id,omitempty" maxLength:"32" doc:"CVE identifier such as CVE-2024-3094. Stored in upper case."`
 }
 
 type watchlistItemEntry struct {
@@ -101,7 +101,7 @@ type replaceWatchlistItemsBody struct {
 }
 
 type replaceWatchlistCVEItemsBody struct {
-	CveIDs []string `json:"cve_ids" maxItems:"10000" doc:"The complete set of CVE identifiers the watchlist's CVE items should hold, such as CVE-2024-3094. Stored in upper case. An empty array removes every CVE item."`
+	CveIDs []string `json:"cve_ids" maxItems:"10000" maxLength:"32" doc:"The complete set of CVE identifiers the watchlist's CVE items should hold, such as CVE-2024-3094. Stored in upper case. An empty array removes every CVE item."`
 }
 
 type watchlistItemsReplaced struct {
@@ -168,9 +168,9 @@ func watchlistItemToEntry(item store.WatchlistItemRow) watchlistItemEntry {
 }
 
 // validWatchlistItemText reports whether s can be stored in a watchlist item text field:
-// not blank, within maxLen characters, and without the NUL byte Postgres text rejects.
+// not blank and within maxLen characters.
 func validWatchlistItemText(s string, maxLen int) bool {
-	return strings.TrimSpace(s) != "" && utf8.RuneCountInString(s) <= maxLen && !strings.ContainsRune(s, 0)
+	return strings.TrimSpace(s) != "" && utf8.RuneCountInString(s) <= maxLen
 }
 
 // hasSurroundingSpace reports whether s starts or ends with white space. An item's text is
@@ -333,6 +333,12 @@ func (srv *Server) createWatchlistHandler(w http.ResponseWriter, r *http.Request
 	if detail := nameTooLong(req.Name); detail != nil {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 		return
+	}
+	if req.Description != nil {
+		if detail := textTooLong("description", *req.Description, maxDescriptionLength); detail != nil {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
+			return
+		}
 	}
 
 	var groupID uuid.NullUUID
@@ -544,6 +550,9 @@ func (srv *Server) updateWatchlistHandler(w http.ResponseWriter, r *http.Request
 			watchlist.Name = *req.Name
 		}
 		if req.Description != nil {
+			if detail := textTooLong("description", *req.Description, maxDescriptionLength); detail != nil && *req.Description != watchlist.Description.String {
+				return invalidEdit(detail)
+			}
 			watchlist.Description = sql.NullString{String: *req.Description, Valid: true}
 		}
 		if req.GroupID.Sent {

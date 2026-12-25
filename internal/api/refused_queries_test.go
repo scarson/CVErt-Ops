@@ -3,8 +3,10 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"slices"
@@ -12,6 +14,8 @@ import (
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/scarson/cvert-ops/internal/alert"
 )
 
 // refusedQuery is an entry of the rule language's list of refused queries, which the
@@ -165,6 +169,36 @@ func TestRefusedQueries_StoredRuleDryRun(t *testing.T) {
 	}
 	f.storeRow(t, `UPDATE alert_rules SET conditions = $1 WHERE id = $2`, sound, id)
 	f.mustPost(t, "/alert-rules/"+id+"/dry-run", "", http.StatusOK)
+}
+
+// TestStoredRuleOverValueLimits checks saved rules whose values are over the limits of a rule: the
+// dry-run evaluates one, and says which limit it is over when the database refuses its query. A
+// change of another member is not refused for it.
+func TestStoredRuleOverValueLimits(t *testing.T) {
+	t.Parallel()
+	f := newDryRunFixture(t)
+	id := f.createRule(t, `{"name":"Stored","enabled":false,"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"high"}]}`)
+	long := `[{"field":"fts_query","operator":"matches","value":"` + strings.Repeat("a1 ", 1000) + `"}]`
+	f.storeRow(t, `UPDATE alert_rules SET conditions = $1 WHERE id = $2`, long, id)
+	if status, _, raw := f.post(t, f.token, "/alert-rules/"+id+"/dry-run", ""); status != http.StatusOK {
+		t.Errorf("dry-run of a long search text: got %d %s, want 200", status, raw)
+	}
+	if status, raw := f.send(t, http.MethodPatch, "/alert-rules/"+id, `{"name":"Renamed"}`); status != http.StatusOK {
+		t.Errorf("rename: got %d %s, want 200", status, raw)
+	}
+
+	db, err := sql.Open("pgx", f.db.URL+"&max_stack_depth=100kB")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close() //nolint:errcheck // test cleanup
+	f.srv.alertEvaluator = alert.New(db, f.db.Store, alert.NewRuleCache(), slog.New(slog.DiscardHandler), 0)
+	status, _, raw := f.post(t, f.token, "/alert-rules/"+id+"/dry-run", "")
+	detail, got := problemErrors(t, raw)
+	want := []string{"rule.conditions[0].fts_query: value must not exceed 1000 characters"}
+	if status != http.StatusUnprocessableEntity || detail != storedRuleInvalid || !slices.Equal(got, want) {
+		t.Errorf("dry-run that the database refuses: got %d %q %q, want 422 %q", status, detail, got, want)
+	}
 }
 
 // TestRefusedQueries_StoredRuleActivate checks that a saved rule that cannot be evaluated is

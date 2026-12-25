@@ -142,7 +142,7 @@ describe('AddItemDialog', () => {
     await flushPromises()
 
     expect(findTestId('ecosystem-select-trigger')).not.toBeNull()
-    expect(findTestId('package-name-input')).not.toBeNull()
+    expect((findTestId('package-name-input') as HTMLInputElement).maxLength).toBe(255)
   })
 
   // Matching compares the full package name and ignores a namespace.
@@ -203,7 +203,7 @@ describe('AddItemDialog', () => {
     await clickTestId('item-type-cpe')
     await flushPromises()
 
-    expect(findTestId('cpe-input')).not.toBeNull()
+    expect((findTestId('cpe-input') as HTMLInputElement).maxLength).toBe(512)
     // Package fields should be hidden
     expect(findTestId('package-name-input')).toBeNull()
   })

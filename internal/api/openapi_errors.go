@@ -22,7 +22,7 @@ type errorResponse struct {
 // Descriptions shared by several operations. Each says when the status is answered, which
 // problem types it carries, and what the caller does. A problem with no type has no type member.
 const (
-	errMalformedQuery = "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), " +
+	errMalformedQuery = "Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, " +
 		"or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case " +
 		"(credentials are never accepted in a URL). No problem type. Fix the request."
 	errPathID          = " A path ID that is not a UUID is answered the same way."

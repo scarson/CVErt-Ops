@@ -229,7 +229,7 @@ func (a *Adapter) listDocuments(ctx context.Context, index string) ([]listedDoc,
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("generic %s: index HTTP %d from %s", a.cfg.Name, resp.StatusCode, a.cfg.URL)
 	}
-	body := &cappedReader{r: resp.Body, remaining: a.maxBody}
+	body := feed.LimitBody(resp.Body, a.maxBody)
 
 	var entries []indexEntry
 	var skipped int
@@ -356,7 +356,7 @@ func (a *Adapter) visitDocument(ctx context.Context, docURL string, prev ledgerE
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("generic %s: document HTTP %d from %s", a.cfg.Name, resp.StatusCode, docURL)
 	}
-	body, err := io.ReadAll(&cappedReader{r: resp.Body, remaining: a.maxBody})
+	body, err := io.ReadAll(feed.LimitBody(resp.Body, a.maxBody))
 	if err != nil {
 		return nil, fmt.Errorf("generic %s: read %s: %w", a.cfg.Name, docURL, err)
 	}
@@ -381,32 +381,6 @@ func (a *Adapter) get(ctx context.Context, rawURL string, header http.Header) (*
 	}
 	a.applyAuth(req)
 	return a.client.Do(req) //nolint:gosec // G704: index URL from admin config; document URLs checked by documentURL
-}
-
-// errBodyTooLarge reports a response body longer than the feed's cap.
-var errBodyTooLarge = errors.New("response body exceeds the size cap")
-
-// cappedReader reads at most remaining bytes and fails, rather than ending
-// early, when the body is longer: a truncated changes.csv would otherwise
-// parse as a shorter index.
-type cappedReader struct {
-	r         io.Reader
-	remaining int64
-}
-
-func (c *cappedReader) Read(p []byte) (int, error) {
-	if c.remaining < 0 {
-		return 0, errBodyTooLarge
-	}
-	if int64(len(p)) > c.remaining+1 {
-		p = p[:c.remaining+1]
-	}
-	n, err := c.r.Read(p)
-	c.remaining -= int64(n)
-	if c.remaining < 0 {
-		return n + int(c.remaining), errBodyTooLarge
-	}
-	return n, err
 }
 
 // documentRequestKey marks the context of a request for a document listed by

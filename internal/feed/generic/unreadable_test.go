@@ -56,18 +56,58 @@ func TestAdapter_CountsUnreadableRecords(t *testing.T) {
 	}
 }
 
-// A first page without the array of records is a changed layout. After the last record, it
-// is how some feeds end.
-func TestAdapter_FirstPageWithoutTheRootArrayFails(t *testing.T) {
+// A first page without the array of records is a changed layout when the records are at
+// another place, or when something else is at the root path.
+func TestAdapter_FirstPageWithTheRecordsElsewhereFails(t *testing.T) {
 	t.Parallel()
 	for _, root := range []string{"items", "data.items"} {
-		for _, body := range []string{`{"entries":[{"cve":"CVE-2026-0001"}]}`, `{"items":{"cve":"CVE-2026-0001"},"data":{"items":{"cve":"CVE-2026-0001"}}}`} {
+		for _, body := range []string{
+			`{"entries":[{"cve":"CVE-2026-0001"}]}`,
+			`{"total":1,"result":{"entries":[{"cve":"CVE-2026-0001"}]}}`,
+			`{"items":{"cve":"CVE-2026-0001"},"data":{"items":{"cve":"CVE-2026-0001"}}}`,
+			`{"items":"CVE-2026-0001","data":{"items":"CVE-2026-0001"}}`,
+		} {
 			_, err := jsonFeed(t, root, "cve", body).Fetch(context.Background(), nil)
-			assert.Error(t, err, "%s of %s", root, body)
+			if assert.Error(t, err, "%s of %s", root, body) {
+				assert.NotContains(t, err.Error(), "CVE-2026-0001")
+			}
 		}
-		result, err := jsonFeed(t, root, "cve", `{}`).Fetch(context.Background(), []byte(`{"page":2}`))
-		require.NoError(t, err)
-		assert.True(t, result.LastPage)
+	}
+}
+
+// Sources say in several ways that they have no records: an empty array, null, as Go
+// encodes an empty slice, no array at all, or 204 No Content.
+func TestAdapter_AnswerWithoutRecordsIsAnEmptyFeed(t *testing.T) {
+	defaultlog.Replace(t, slog.DiscardHandler)
+	for _, root := range []string{"items", "data.items"} {
+		for _, body := range []string{
+			`{"items":[],"data":{"items":[]}}`,
+			`{"total":0,"items":null,"data":{"items":null}}`,
+			`{"data":null,"total":0,"kinds":["cve"],"others":[]}`,
+			`{}`,
+			"", // 204
+		} {
+			for _, cursor := range []string{``, `{"page":2}`} {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					if body == "" {
+						w.WriteHeader(http.StatusNoContent)
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, body)
+				}))
+				a := jsonFeed(t, root, "cve", "")
+				a.cfg.URL = srv.URL
+				result, err := a.Fetch(context.Background(), []byte(cursor))
+				srv.Close()
+				if assert.NoError(t, err, "%s of %q after %q", root, body, cursor) {
+					assert.Empty(t, result.Patches)
+					assert.Zero(t, result.Unreadable.Count)
+					assert.True(t, result.LastPage)
+					assert.JSONEq(t, `{}`, string(result.NextCursor), "the next run reads the feed from its first page")
+				}
+			}
+		}
 	}
 }
 

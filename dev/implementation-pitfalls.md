@@ -469,7 +469,8 @@ CSAF 2.0 names a note's kind in `notes[].category` (`description`, `summary`, `d
 **The Fix:**
 - Decode each element with `feed.DecodeRecord`, and check its ID (`feed.CheckCVEID`, or that a native ID is there). Count a failure with `UnreadableRecords.Add`, which also logs it, and return the count in `FetchResult.Unreadable`. The handler applies the limit, returns the cursor and reports it.
 - When the JSON is malformed in the middle of a page, return the records before it with `FetchResult.Incomplete`, or an error. NEVER return them as a whole page.
-- When the place of the records is missing (the array, the archive's entries, every document of a listing), return an error. A feed is empty only when that place is there and holds nothing.
+- When the place of the records is missing (the array, the archive's entries, every document of a listing), return an error. A feed is empty only when that place is there and holds nothing. A custom feed's source is the exception: some leave the array out when they have no records, so its first page fails only when it names a CVE elsewhere.
+- Read a response through `feed.LimitBody`, NEVER `io.LimitReader`: a response cut off at the limit looks like malformed JSON, on every run.
 - A record that the source means to be passed over (no CVE assigned, a draft) is not counted. Say in the code why.
 - NEVER log a JSON type error as it is: it quotes a number in full, however long. Use `feed.WithoutValues`.
 

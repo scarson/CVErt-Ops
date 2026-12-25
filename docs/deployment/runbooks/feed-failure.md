@@ -47,7 +47,8 @@ docker compose -f docker/compose.yml -f docker/compose.prod.yml \
 | `N records cannot be stored and M were stored`, or `cannot be read`, or `cannot be read or stored` | More records were left out than a run may leave out | See [Records Left Out](#records-left-out) |
 | `cannot be read to its end` | The source sent malformed JSON. The records before it are stored | The next run reads the page again. If it repeats, report it to the source |
 | `the archive holds no records`, `no complete vulnerabilities array`, `the document lists no vulnerabilities`, `the file has no rows of scores` | The source answered with something else, or has changed its format | Check the source's status page; check for application updates; report issue |
-| `the first page has nothing at the root path`, `the value at the root path is not an array`, `none of the N index entries can be used` | The configuration of a custom feed does not match what the source sends | Compare `mapping.root`, or the index type and `csaf.document_prefix`, with a response of the source |
+| `response body exceeds the size limit` | The source sends more in one response than the feed reads. Every run ends there, and the records behind it are not read | Check for application updates; report issue |
+| `has nothing at the root path`, `the value at the root path "…" is not an array`, `none of the N index entries can be used` | The configuration of a custom feed does not match what the source sends | Compare `mapping.root`, or the index type and `csaf.document_prefix`, with a response of the source |
 | `epss: N rows could not be used` | The EPSS file holds more than 10 unusable rows. When all of them have a malformed CVE ID, the other scores are applied, and the feed only shows as failing. Otherwise the run stopped at the eleventh | The warnings that start with `epss:` name the first of them; check for application updates; report issue |
 
 ### 4. Check Upstream Status

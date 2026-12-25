@@ -865,3 +865,15 @@ func TestNullByteStripping(t *testing.T) {
 		t.Errorf("StripNullBytes all-null = %q, want empty", empty)
 	}
 }
+
+// A file without a row of scores is not a day on which nothing changed.
+func TestApply_FileWithoutRowsFails(t *testing.T) {
+	t.Parallel()
+	body := makeEPSSGzip(t, nil)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) }))
+	defer srv.Close()
+	adapter := New(&http.Client{Transport: reroute.To(srv.URL)})
+	if result, err := adapter.Apply(context.Background(), nil, nil); err == nil || result.Cursor != nil {
+		t.Errorf("Apply = cursor %s, error %v; want a failure without a cursor", result.Cursor, err)
+	}
+}

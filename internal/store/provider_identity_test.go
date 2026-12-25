@@ -4,8 +4,11 @@ package store_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
@@ -98,6 +101,42 @@ func TestProviderUserID_RefusedEverywhere(t *testing.T) {
 	}
 	if identities != 3 || kept != 3 || users != 1 {
 		t.Errorf("rows = %d identities, %d unchanged, %d users; want 3, 3, 1", identities, kept, users)
+	}
+}
+
+// TestProviderUserID_ComparedExactly links one user to each of several IDs that look alike. Every
+// ID finds its own user, through each method that looks one up.
+func TestProviderUserID_ComparedExactly(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := t.Context()
+	const issuer = "https://idp.example.com"
+	_, connID, _ := newLinkTarget(t, ctx, db, issuer)
+	// The last two are the same letter, composed and decomposed.
+	ids := []string{"abc7", "ABC7", " abc7", "abc7 ", "abc7\n", "abc07", "+7", "7", "07", "\u00e9", "e\u0301"}
+	users := make(map[string]uuid.UUID)
+	for i, id := range ids {
+		user, _, err := db.AppStore.SignUpUser(ctx, store.SignUp{Email: fmt.Sprintf("user%d@example.com", i), DisplayName: "User", Provider: "google", ProviderUserID: id})
+		if err != nil {
+			t.Fatalf("SignUpUser(%q): %v", id, err)
+		}
+		users[id] = user.ID
+		if err := db.AppStore.UpsertUserIdentity(ctx, user.ID, "scim:x", id, "user@example.com"); err != nil {
+			t.Fatalf("UpsertUserIdentity(%q): %v", id, err)
+		}
+		if err := db.AppStore.LinkSSOIdentity(ctx, connID, issuer, user.ID, id, "user@example.com"); err != nil {
+			t.Fatalf("LinkSSOIdentity(%q): %v", id, err)
+		}
+	}
+	for _, id := range ids {
+		for _, provider := range []string{"google", "scim:x"} {
+			if user, err := db.AppStore.GetUserByProviderID(ctx, provider, id); err != nil || user == nil || user.ID != users[id] {
+				t.Errorf("GetUserByProviderID(%q, %q) = %+v, %v; want its own user", provider, id, user, err)
+			}
+		}
+		if user, err := db.AppStore.GetUserBySSOIdentity(ctx, connID, issuer, id); err != nil || user == nil || user.ID != users[id] {
+			t.Errorf("GetUserBySSOIdentity(%q) = %+v, %v; want its own user", id, user, err)
+		}
 	}
 }
 

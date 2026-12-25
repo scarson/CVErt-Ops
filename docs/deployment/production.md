@@ -158,6 +158,8 @@ The cookie is valid for 15 minutes (10 when the browser uses device-bound sessio
 
 On the server itself, `cvert-ops doctor` needs no session.
 
+`POST /api/v1/admin/users/{user_id}/disable` ends an account's access at once, also when it is the only owner of an organization. The organization goes on working for its other members, but nobody can change its SSO, SCIM or MFA settings until the account is enabled again with `POST /api/v1/admin/users/{user_id}/enable`.
+
 ### Prometheus + Grafana
 
 CVErt Ops exposes Prometheus metrics at `/metrics` on a separate port (`METRICS_PORT`, default 9090), with no authentication. In the Compose stack that port has no host mapping, so attach Prometheus to the stack's `cvert-public-net` network and scrape:

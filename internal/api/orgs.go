@@ -351,7 +351,7 @@ func (srv *Server) updateMemberRoleHandler(w http.ResponseWriter, r *http.Reques
 				writeProblem(w, http.StatusForbidden, "only owners can change another owner's membership")
 				return
 			case errors.Is(err, store.ErrSoleOwner):
-				writeProblem(w, http.StatusBadRequest, "cannot deactivate this owner: the organization must keep at least one active owner")
+				writeProblem(w, http.StatusBadRequest, "Cannot deactivate this owner: the organization must keep at least one active owner.")
 				return
 			case err != nil:
 				slog.ErrorContext(r.Context(), "deactivate member", "error", err)
@@ -455,7 +455,7 @@ func (srv *Server) removeMemberHandler(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusForbidden, "only owners can remove other owners")
 		return
 	case errors.Is(err, store.ErrSoleOwner):
-		writeProblem(w, http.StatusForbidden, "cannot remove this owner: the organization must keep at least one active owner")
+		writeProblem(w, http.StatusForbidden, "Cannot remove this owner: the organization must keep at least one active owner.")
 		return
 	case err != nil:
 		slog.ErrorContext(r.Context(), "remove member", "error", err)

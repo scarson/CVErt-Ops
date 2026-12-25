@@ -182,6 +182,24 @@ func TestTakeAwayOwner_WhoDoesNotCount(t *testing.T) {
 	}
 }
 
+// TestTakeAwayOwner_CountsOwnersOfTheOrg refuses to take an org's only owner away beside another
+// org's owner on a connection that row level security does not apply to.
+func TestTakeAwayOwner_CountsOwnersOfTheOrg(t *testing.T) {
+	t.Parallel()
+	for _, change := range ownerTakeAways {
+		t.Run(change.name, func(t *testing.T) {
+			t.Parallel()
+			s := testutil.NewTestDB(t)
+			orgID, owners := ownerOrgOf(t, s, "one", 1)
+			ownerOrgOf(t, s, "other", 1)
+			if err := change.run(context.Background(), s.Store, orgID, owners[0]); !errors.Is(err, store.ErrSoleOwner) {
+				t.Errorf("%s the only owner = %v, want ErrSoleOwner", change.name, err)
+			}
+			requireActiveOwner(t, s, orgID, owners[0])
+		})
+	}
+}
+
 // TestTakeAwayBelowOwner refuses an owner, also one of several, and takes anyone else away.
 func TestTakeAwayBelowOwner(t *testing.T) {
 	t.Parallel()
@@ -328,6 +346,83 @@ func TestTakeAwayOwner_WaitsForOther(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// TestTakeAwayOwner_ReliesOnHeldOwner does not count an owner who is reactivated while the
+// change waits: it does not hold that membership, so another change could take it away as well.
+func TestTakeAwayOwner_ReliesOnHeldOwner(t *testing.T) {
+	t.Parallel()
+	for _, change := range ownerTakeAways {
+		t.Run(change.name, func(t *testing.T) {
+			t.Parallel()
+			s := testutil.NewTestDB(t)
+			ctx := context.Background()
+			orgID, owners := ownerOrg(t, s, 2)
+			if err := s.DeactivateOrgMember(ctx, orgID, owners[1]); err != nil {
+				t.Fatalf("DeactivateOrgMember: %v", err)
+			}
+			holder := mustBegin(t, s.DB())
+			mustExec(t, holder, `SELECT 1 FROM org_members WHERE org_id = $1 AND user_id = $2 FOR UPDATE`, orgID, owners[0])
+			finished := make(chan struct{})
+			result := make(chan error, 1)
+			go func() {
+				defer close(finished)
+				result <- change.run(ctx, s.AppStore, orgID, owners[0])
+			}()
+			s.WaitForLockWait(t, ctx, "LockMemberAndActiveOwners", finished)
+			if err := s.ReactivateOrgMember(ctx, orgID, owners[1]); err != nil {
+				t.Fatalf("ReactivateOrgMember: %v", err)
+			}
+			mustCommit(t, holder)
+			if err := <-result; !errors.Is(err, store.ErrSoleOwner) {
+				t.Errorf("%s = %v, want ErrSoleOwner", change.name, err)
+			}
+			if err := change.run(ctx, s.AppStore, orgID, owners[0]); err != nil {
+				t.Errorf("%s again: %v", change.name, err)
+			}
+		})
+	}
+}
+
+// TestTakeAwayOwner_LocksInUserIDOrder checks that a change which waits for the membership of
+// the owner with the smallest ID holds none of the others, whichever was created first. Every
+// transaction that locks several memberships takes them in this order (scim_roles.go).
+func TestTakeAwayOwner_LocksInUserIDOrder(t *testing.T) {
+	t.Parallel()
+	for _, change := range ownerTakeAways {
+		t.Run(change.name, func(t *testing.T) {
+			t.Parallel()
+			s := testutil.NewTestDB(t)
+			ctx := context.Background()
+			org := s.MustCreateOrg(t, ctx, "Order")
+			users := make([]uuid.UUID, 0, 3)
+			for i := range 3 {
+				users = append(users, s.MustCreateUser(t, ctx, fmt.Sprintf("order-%d@example.com", i), "Owner", "", 0).ID)
+			}
+			slices.SortFunc(users, func(a, b uuid.UUID) int { return bytes.Compare(b[:], a[:]) })
+			for _, user := range users {
+				s.MustCreateOrgMember(t, ctx, org.ID, user, "owner")
+			}
+			largest, smallest := users[0], users[2]
+
+			holder := mustBegin(t, s.DB())
+			mustExec(t, holder, `SELECT 1 FROM org_members WHERE org_id = $1 AND user_id = $2 FOR UPDATE`, org.ID, smallest)
+			finished := make(chan struct{})
+			result := make(chan error, 1)
+			go func() {
+				defer close(finished)
+				result <- change.run(ctx, s.AppStore, org.ID, largest)
+			}()
+			s.WaitForLockWait(t, ctx, "LockMemberAndActiveOwners", finished)
+			probe := mustBegin(t, s.DB())
+			mustExec(t, probe, `SELECT 1 FROM org_members WHERE org_id = $1 AND user_id <> $2 FOR UPDATE NOWAIT`, org.ID, smallest)
+			mustCommit(t, probe)
+			mustCommit(t, holder)
+			if err := <-result; err != nil {
+				t.Errorf("%s: %v", change.name, err)
+			}
+		})
 	}
 }
 

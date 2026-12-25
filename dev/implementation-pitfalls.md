@@ -2125,6 +2125,7 @@ v1 `json.Unmarshal` also calls `UnmarshalJSONFrom`, so v1 callers keep working. 
 **The Fix:**
 - PATCH: `editRow` (`internal/store/edit_row.go`) reads the row `FOR NO KEY UPDATE`, hands it to an edit callback and writes the result in one transaction. Checks that depend on the row's present state belong in the callback; checks of the body alone run before it.
 - Limits: `requireBelowTierLimit` (`internal/store/tier_limit.go`) takes an advisory lock per org and resource, then counts, in the transaction that inserts. It is the first lock the transaction takes.
+- At least one must stay (an org's active owner): `lockMemberToTakeAway` (`internal/store/org_owner.go`) locks the row that goes and every row that may stay, in a fixed order, and relies only on rows it holds. Rows that a statement after the lock finds, such as an owner reactivated meanwhile, are not held and do not count.
 
 **The Lesson:** What a write depends on is read in the write's transaction, under a lock that every competing writer takes. Prove it with a forced order: hold the lock in the test, wait until both requests wait for it (`WaitForLockWaiters`), then release it. Two goroutines started together pass by luck.
 
@@ -2161,7 +2162,7 @@ When writing or reviewing HTTP handlers and middleware, verify each item:
 - [ ] `huma.ValidateStrictCasing` stays true, so huma's validator matches member names exactly as the `encoding/json/v2` request format decodes them (API-15)
 - [ ] No type reachable from a strict `encoding/json/v2` decode implements `UnmarshalJSON([]byte)`; it implements `UnmarshalJSONFrom` with `jsonv2.UnmarshalDecode` (API-16)
 - [ ] A response field retagged `omitzero` that is a pointer to a scalar also has `nullable:"false"`, and `openapi.json` regenerates without a diff (API-17)
-- [ ] Does every PATCH read and write its row in one transaction under the row's lock, and does every limit count and insert in one transaction under a lock that all creates take (API-18)?
+- [ ] Does every PATCH read and write its row in one transaction under the row's lock, and does every limit count and insert in one transaction under a lock that all creates take, and does a removal hold the rows it relies on to stay (API-18)?
 - [ ] No response and no test's expected text contains the text of a `*jsonv2.SemanticError`; `jsontype.Mismatch` words it (API-19)
 
 ---
@@ -3499,6 +3500,7 @@ These findings were predictive. Many proved accurate when implementation began; 
 | 2026-12-25 | Alert events written from an earlier reading | Notification (NOTIFY-31) | Empirical — with a change placed between an evaluation's read and its writes, a newer fire was closed with a false resolution and an ended match fired, on the realtime, batch and EPSS paths |
 | 2026-12-25 | Batch run at the job's time limit | Notification (NOTIFY-32) | Empirical — with a job limit shorter than one rule's evaluation, the cursor, the held-run count and the run rows were never written, and the next run did the same work again |
 | 2026-12-25 | Retention of open alert events | Notification (NOTIFY-33) | Empirical — after a cleanup, the same match fired a second time and the end of the match sent nothing |
+| 2026-12-25 | Active owners of an organisation | API (API-18 updated) | Design — a rule that one row of several must stay needs the rows it relies on held, not only counted |
 | 2026-12-25 | Review of what feed adapters pass over | Feeds (FEED-30) | Source trace and tests — in every adapter, a record that could not be read, or that had no ID, was passed over with a log line at most while the run succeeded |
 
 ## A.3 Meta-Observations on the Review Process

@@ -136,8 +136,8 @@ func TestTakeOwnerAway_Refusal(t *testing.T) {
 		status int
 		detail string
 	}{
-		"remove":      {http.StatusForbidden, "cannot remove this owner: the organization must keep at least one active owner"},
-		"deactivate":  {http.StatusBadRequest, "cannot deactivate this owner: the organization must keep at least one active owner"},
+		"remove":      {http.StatusForbidden, "Cannot remove this owner: the organization must keep at least one active owner."},
+		"deactivate":  {http.StatusBadRequest, "Cannot deactivate this owner: the organization must keep at least one active owner."},
 		"SCIM delete": {http.StatusBadRequest, "cannot deactivate the sole owner"},
 	}
 	others := []struct {

@@ -1004,7 +1004,22 @@ cfg.ExternalURL + "/api/v1/auth/oauth/" + provider + "/callback"
 | `viewer` | org | Read-only access to CVE data, watchlists, alerts and reports within the org; version checks, rule validation and dry-run, AI features. |
 | site admin | instance | `users.is_site_admin`, at most one per instance: the instance's first user, if that user registered with a password. Manages feeds, all orgs and users, deliveries, reindexing, config reload and the security event log under `/api/v1/admin` (Appendix B). There is no endpoint to grant or move it. |
 
-Roles are stored on `org_members(org_id, user_id, role)`. A user's effective role in an org is determined solely by their `org_members` row; group membership does not escalate role, except through a SCIM group mapping, which sets the `org_members` role (§7.5). A deactivated membership (`org_members.deactivated_at`, set by SCIM) gets 403.
+Roles are stored on `org_members(org_id, user_id, role)`. A user's effective role in an org is determined solely by their `org_members` row; group membership does not escalate role, except through a SCIM group mapping, which sets the `org_members` role (§7.5). A deactivated membership (`org_members.deactivated_at`, set by SCIM or by an admin) gets 403.
+
+**Active owner (required).** An active owner is an owner whose membership is not deactivated and whose account is not disabled. An owner's membership is removed or deactivated only while another active owner stays, also when several such changes run at once:
+
+| Change | For an owner |
+|---|---|
+| Change of role (`PATCH /members/{user_id}`) | Refused with 403, whoever asks and however many owners the org has. A SCIM group mapping leaves owners as they are (§7.5). |
+| Removal (`DELETE /members/{user_id}`), also of oneself, which is how a member leaves | Only an owner may ask. 403 if no other owner is active. |
+| Deactivation (`PATCH`, `active: false`) | Only an owner may ask. 400 if no other owner is active. |
+| Deactivation or delete by SCIM (§7.5) | Refused with 400 if no other owner is active. |
+| Account disabled by a site admin | Goes through, because the site admin must be able to stop an account at once. An org whose only active owner this was has none until the account is enabled again: its other members, rules, reports and deliveries go on, and what only an owner may do (SSO, SCIM, the MFA policy) waits. |
+| Suspension or change of tier by a site admin | Leaves the memberships as they are. |
+
+An account that is locked after failed sign-ins, or that must change its password, still counts as active. An owner who is deactivated keeps the role: once the membership is active again, by an owner or by SCIM, they are an active owner again. An owner who was removed and accepts an invitation has the invitation's role. No API deletes an account or an org.
+
+The check and the write are one transaction (`internal/store/org_owner.go`). It locks the member's `org_members` row and those of the org's owners that are not deactivated, in user ID order, which is step 2 of the lock order that SCIM role changes and member removals follow (`internal/store/scim_roles.go`), and relies only on an owner whose row it holds. The role that decides who may ask is read under the same lock.
 
 **Groups**
 

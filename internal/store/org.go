@@ -685,8 +685,8 @@ func (s *Store) CountActiveOrgMembers(ctx context.Context, orgID uuid.UUID) (int
 	return int(n), err
 }
 
-// CountActiveOrgOwners returns the count of the org's active owners: the membership is not
-// deactivated and the account is not disabled.
+// CountActiveOrgOwners returns the count of non-deactivated owners in the org.
+// An owner whose account is disabled does not count.
 func (s *Store) CountActiveOrgOwners(ctx context.Context, orgID uuid.UUID) (int, error) {
 	var n int32
 	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {

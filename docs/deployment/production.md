@@ -217,6 +217,19 @@ Security events (sign-in failures, lockouts, token reuse, MFA and admin actions)
 - **Lost events.** `cvertops_security_events_syslog_dropped_total` counts events that were not forwarded, and the server log records them; alert on any increase. Syslog over UDP or plain TCP has no acknowledgements, so events in flight when a collector dies can be lost without being counted. They are still in the database (`GET /api/v1/admin/security-events`).
 - **Changing it.** Both settings can be reloaded without a restart: set them in the secrets file (`CVERTOPS_SECRETS_FILE`) and reload, as the [secret rotation runbook](runbooks/secret-rotation.md) describes. The previous collector gets up to 3 seconds to take the events already queued for it; what it does not take is counted and logged as lost. Change the environment as well, because a restart reads only that.
 
+## Single Sign-On for an Organization
+
+An organization's owner sets up its connection on the **Single Sign-On** page of the web application. It shows two redirect URIs to register at the organization's identity provider, also before the connection exists:
+
+- Sign-in: `https://your-domain.com/api/v1/auth/oidc/<organization ID>/callback`
+- Linking accounts: `https://your-domain.com/api/v1/auth/oidc/<organization ID>/link-callback`
+
+Register both, exactly as shown and without a wildcard. They stay the same when the connection is deleted and created again. They are built from `EXTERNAL_URL`, so that setting must be the address people open.
+
+- If the provider names its issuer in its answer (the `iss` parameter), it must be exactly the connection's issuer URL, with the same letter case and the same or no trailing slash. Otherwise the sign-in ends with an error page, and the server logs `oidc callback: issuer of the answer` with both values.
+- Only active members of the organization can sign in through its connection. A member links their account first, on the page the settings show.
+- Removing a member removes their links to the connection, and deleting the connection removes everyone's. They link again after they join again or after a connection is created. A deactivated member's link stays and works again when they are reactivated.
+
 ## Security Checklist
 
 - [ ] `COOKIE_SECURE=true` — HTTPS-only cookies

@@ -1,12 +1,12 @@
 <!-- ABOUTME: The names of the watchlists that narrow an alert rule or a report, each a link to its page. -->
-<!-- ABOUTME: One that is not among the organization's watchlists any more is named as deleted. -->
+<!-- ABOUTME: One that the organization no longer has is named as deleted. -->
 
 <script setup lang="ts">
 import { computed, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import PageState from '@/components/PageState.vue'
 import { useOrgResource } from '@/composables/useOrgResource'
-import { deletedWatchlistName, loadWatchlists, sameWatchlists } from '@/lib/watchlists'
+import { loadWatchlists, sameWatchlists, unlistedWatchlistName } from '@/lib/watchlists'
 
 const props = defineProps<{ ids: string[] }>()
 
@@ -33,20 +33,25 @@ watch(
 )
 
 const rows = computed(() => {
-  const names = new Map(data.value?.map(({ id, name }) => [id, name]))
-  return props.ids.map((id) => ({ id, name: names.get(id) }))
+  const { watchlists = [], complete = false } = data.value ?? {}
+  const names = new Map(watchlists.map(({ id, name }) => [id, name]))
+  return props.ids.map((id) => ({
+    id,
+    name: names.get(id) ?? unlistedWatchlistName(id, complete),
+    deleted: complete && !names.has(id),
+  }))
 })
-const allDeleted = computed(() => rows.value.every(({ name }) => name === undefined))
+const allDeleted = computed(() => rows.value.every(({ deleted }) => deleted))
 </script>
 
 <template>
   <PageState :status="status" :message="message" loading-text="Loading watchlists..." @retry="reload">
     <ul class="list-disc space-y-1 pl-5 text-sm">
-      <li v-for="{ id, name } in rows" :key="id" class="break-words">
-        <RouterLink v-if="name !== undefined" :to="`/watchlists/${id}`" class="underline underline-offset-4">
+      <li v-for="{ id, name, deleted } in rows" :key="id" class="break-words">
+        <RouterLink v-if="!deleted" :to="`/watchlists/${id}`" class="underline underline-offset-4">
           {{ name }}
         </RouterLink>
-        <template v-else>{{ deletedWatchlistName(id) }}</template>
+        <template v-else>{{ name }}</template>
       </li>
     </ul>
     <p v-if="allDeleted" class="mt-2 text-sm font-medium"><slot name="allDeleted" /></p>

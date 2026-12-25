@@ -69,12 +69,34 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  // Records the user's role in an org as the server gave it after the memberships were loaded, so
+  // the pages show the controls that the server still accepts from them.
+  function setOrgRole(orgId: string, role: string) {
+    const org = user.value?.orgs?.find((o) => o.org_id === orgId)
+    if (org) {
+      org.role = role
+    }
+  }
+
+  // Drops an org that the user is no longer a member of. While none is active, the next page that
+  // needs one takes another of theirs, or leads to the page that creates one.
+  function removeOrg(orgId: string) {
+    if (!user.value) return
+    user.value = { ...user.value, orgs: (user.value.orgs ?? []).filter((o) => o.org_id !== orgId) }
+    if (activeOrgId.value === orgId) clearActiveOrg()
+  }
+
   // Records an org the user created, for when their memberships could not be loaded after it.
   // The server makes the creator its owner.
   function addCreatedOrg({ org_id, name }: Pick<UserOrg, 'org_id' | 'name'>) {
     if (!user.value) return
     const org: UserOrg = { org_id, name, role: 'owner', suspended: false }
     user.value = { ...user.value, orgs: [...(user.value.orgs ?? []), org] }
+  }
+
+  function clearActiveOrg() {
+    activeOrgId.value = null
+    localStorage.removeItem(ACTIVE_ORG_KEY)
   }
 
   function loadPersistedOrg() {
@@ -97,10 +119,7 @@ export const useAuthStore = defineStore('auth', () => {
     // Validate persisted org is still in user's org list.
     if (activeOrgId.value) {
       const stillMember = user.value.orgs?.some((o) => o.org_id === activeOrgId.value) ?? false
-      if (!stillMember) {
-        activeOrgId.value = null
-        localStorage.removeItem(ACTIVE_ORG_KEY)
-      }
+      if (!stillMember) clearActiveOrg()
     }
 
     // Auto-select if user has exactly one org.
@@ -319,9 +338,8 @@ export const useAuthStore = defineStore('auth', () => {
 
   function clearAuth() {
     user.value = null
-    activeOrgId.value = null
+    clearActiveOrg()
     sessionChecked.value = false
-    localStorage.removeItem(ACTIVE_ORG_KEY)
     localStorage.removeItem(SIGNED_IN_USER_KEY)
   }
 
@@ -338,6 +356,8 @@ export const useAuthStore = defineStore('auth', () => {
     signInNotice,
     setActiveOrg,
     setOrgSuspended,
+    setOrgRole,
+    removeOrg,
     addCreatedOrg,
     loadPersistedOrg,
     fetchMe,

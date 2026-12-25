@@ -57,12 +57,23 @@ describe('WatchlistPicker', () => {
     ])
     expect(['a', 'b', 'c'].map((id) => box(id).element.checked)).toEqual([false, true, false])
     expect(box('b').element.labels![0]!.textContent).toContain('List b')
+    expect(wrapper.text()).not.toContain('newest watchlists are listed')
   })
 
   it('stops at 50 pages', async () => {
     mockGET.mockResolvedValue(page(['a'], 'again'))
     await mountPicker([])
     expect(mockGET).toHaveBeenCalledTimes(50)
+  })
+
+  it('calls no selected watchlist deleted when there are more than it loads', async () => {
+    mockGET.mockResolvedValue(page(['a'], 'again'))
+    await mountPicker(['a', '12345678-further'])
+    const further = box('12345678-further')
+    expect(further.element.checked).toBe(true)
+    expect(further.element.labels![0]!.textContent).toBe('Watchlist (12345678), name not loaded')
+    expect(wrapper.text()).toContain('Only the 1000 newest watchlists are listed.')
+    expect(wrapper.text()).not.toContain('Clear the deleted watchlists')
   })
 
   it('adds and removes', async () => {

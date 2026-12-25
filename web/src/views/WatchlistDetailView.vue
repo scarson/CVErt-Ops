@@ -2,13 +2,14 @@
 <!-- ABOUTME: Supports adding/removing items and editing watchlist name/description inline. -->
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter, RouterLink } from 'vue-router'
 import { useFormSave } from '@/composables/useFormSave'
 import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
 import { isUnconfirmed, MAYBE_SAVED } from '@/lib/api/problems'
+import { rememberFocus } from '@/lib/focus'
 import { hasRole } from '@/lib/roles'
 import type { WatchlistEntry } from '@/components/watchlist/CreateWatchlistDialog.vue'
 import AddItemDialog from '@/components/watchlist/AddItemDialog.vue'
@@ -58,6 +59,7 @@ const itemsError = ref('')
 const deleteError = ref('')
 const deletingItemIds = ref<string[]>([])
 const addDialogOpen = ref(false)
+const itemsHeading = useTemplateRef<HTMLHeadingElement>('itemsHeading')
 
 // Inline edit state
 const editingName = ref(false)
@@ -199,6 +201,7 @@ async function saveName() {
 }
 
 async function deleteItem(itemId: string) {
+  const returnFocus = rememberFocus(itemsHeading)
   deleteError.value = ''
   deletingItemIds.value = [...deletingItemIds.value, itemId]
 
@@ -222,6 +225,7 @@ async function deleteItem(itemId: string) {
     deleteError.value = 'Failed to delete item. Please try again.'
   } finally {
     deletingItemIds.value = deletingItemIds.value.filter((id) => id !== itemId)
+    await returnFocus()
   }
 }
 
@@ -410,7 +414,7 @@ watch(
 
       <!-- Items section -->
       <div class="flex items-center justify-between">
-        <h2 class="text-lg font-medium">Items</h2>
+        <h2 ref="itemsHeading" tabindex="-1" class="text-lg font-medium">Items</h2>
         <Button
           v-if="canEdit"
           data-testid="add-item-btn-trigger"

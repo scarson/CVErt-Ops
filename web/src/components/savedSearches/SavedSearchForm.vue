@@ -37,18 +37,35 @@ const stored = props.search && {
 }
 const back = stored ? `${LIST}/${stored.id}` : LIST
 
+// As the server is known to have it, which decides whether a save sends it. Undefined while a save
+// of it may or may not have been made.
+const knownShared = ref<boolean | undefined>(stored?.isShared ?? false)
 const isShared = ref(stored?.isShared ?? false)
+const sharingChanged = computed(() => isShared.value !== knownShared.value)
 // An admin may stop sharing another member's search, which hides it from the admin too.
 const hidesFromCaller = computed(() => stored?.isCreator === false && !isShared.value)
 
-const { name, edited, queryChanged, queryErrors, losesQuery, errors, formError, busy, readAgain, save } = useQueryForm({
+const {
+  name,
+  nameChanged,
+  edited,
+  queryChanged,
+  queryErrors,
+  lostParts,
+  errors,
+  formError,
+  busy,
+  follow,
+  sendChange,
+  save,
+} = useQueryForm({
   stored,
   form: useTemplateRef('form'),
   editor: useTemplateRef('editor'),
   back,
   queryAt: 'body.query_json',
   fallback: FAILED,
-  otherChanges: () => isShared.value !== (stored?.isShared ?? false),
+  otherChanges: () => sharingChanged.value,
 })
 
 async function create(org_id: string): Promise<ApiResult<SavedSearch>> {
@@ -61,22 +78,33 @@ async function create(org_id: string): Promise<ApiResult<SavedSearch>> {
   return response.status === 403 && problemDetail(error, '') === 'forbidden' ? refusedWith(CANNOT_CREATE) : result
 }
 
+function obstacle(current: SavedSearch): string {
+  const lost = lostParts({ name: current.name, query: storedQuery(current) })
+  return lost.length === 0 ? '' : changedElsewhere(lost, 'search')
+}
+
+function followSearch(current: SavedSearch | null) {
+  follow(current && { name: current.name, query: storedQuery(current) })
+  if (current && !sharingChanged.value) isShared.value = current.is_shared
+  if (current || sharingChanged.value) knownShared.value = current?.is_shared
+}
+
 async function change(org_id: string, id: string): Promise<ApiResult<SavedSearch>> {
   const params = { path: { org_id, id } }
-  let result: ApiResult<SavedSearch> | null = null
-  if (queryChanged.value) {
-    result = await readAgain(
-      () => client.GET('/orgs/{org_id}/saved-searches/{id}', { params }),
-      (current) => (losesQuery(storedQuery(current)) ? changedElsewhere(['conditions'], 'search') : ''),
-    )
-  }
-  result ??= await client.PATCH('/orgs/{org_id}/saved-searches/{id}', {
-    params,
-    body: {
-      ...(name.value !== stored!.name && { name: name.value }),
-      ...(queryChanged.value && { query_json: edited.value.query }),
-      ...(isShared.value !== stored!.isShared && { is_shared: isShared.value }),
-    },
+  const result = await sendChange({
+    replaces: queryChanged.value,
+    read: () => client.GET('/orgs/{org_id}/saved-searches/{id}', { params }),
+    obstacle,
+    followRecord: followSearch,
+    request: () =>
+      client.PATCH('/orgs/{org_id}/saved-searches/{id}', {
+        params,
+        body: {
+          ...(nameChanged.value && { name: name.value }),
+          ...(queryChanged.value && { query_json: edited.value.query }),
+          ...(sharingChanged.value && { is_shared: isShared.value }),
+        },
+      }),
   })
   const { error, response } = result
   return response.status === 403 || response.status === 404
@@ -96,7 +124,7 @@ function submit() {
 <template>
   <form ref="form" novalidate class="max-w-4xl" data-testid="search-form" @submit.prevent="submit">
     <fieldset :disabled="busy" class="min-w-0 space-y-8">
-      <p v-if="stored?.isShared" class="text-sm text-muted-foreground" data-testid="shared-notice">
+      <p v-if="stored && knownShared" class="text-sm text-muted-foreground" data-testid="shared-notice">
         {{ stored.isCreator ? 'This search is shared' : 'Another member made this search. It is shared' }}:
         everyone in the organization sees what you change.
       </p>

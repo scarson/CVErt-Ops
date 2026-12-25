@@ -6,8 +6,11 @@
 // check. The Go client has the same limit (internal/apiclient, RequestTimeout).
 const REQUEST_TIMEOUT_MS = 60_000
 
-// The statuses are ones that isUnconfirmed (problems.ts) reads as "no answer came back".
-function problemResponse(status: number, title: string, detail: string): Response {
+/**
+ * An answer that the client gives in place of the server. isUnconfirmed (problems.ts) reads a 503
+ * and a 504 as "no answer came back".
+ */
+export function problemResponse(status: number, title: string, detail: string): Response {
   return new Response(JSON.stringify({ type: 'about:blank', title, status, detail }), {
     status,
     headers: { 'Content-Type': 'application/problem+json' },

@@ -2080,7 +2080,7 @@ type WatchlistItemsReplaced struct {
 
 // ListCvesParams defines parameters for ListCves.
 type ListCvesParams struct {
-	// Q Full-text search query (supports quoted phrases and negation)
+	// Q Full-text search query (supports quoted phrases and negation), at most 1000 characters
 	Q *string `form:"q,omitempty" json:"q,omitempty"`
 
 	// Severity Comma-separated severities to match, such as critical,high. Each value is compared, without regard to case, with the severity stored for the CVE. Feeds normally send a CVSS rating: critical, high, medium, low or none. Values are not checked against a list, so a value no CVE holds matches nothing. unknown is matched as a literal value too: it matches only a CVE whose stored severity is the text unknown. A CVE with no severity matches no value, so this filter cannot select CVEs without one. Empty = no filter.

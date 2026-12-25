@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -211,6 +212,9 @@ func decodeCursor(s string) (*cveListCursor, error) {
 	if err := jsonv2.Unmarshal(b, &c, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return nil, fmt.Errorf("invalid cursor (json): %w", err)
 	}
+	if problem := nullCharacterProblem(b); problem != nil {
+		return nil, errors.New("invalid cursor: " + problem.Message)
+	}
 	if c.CVEID == "" {
 		return nil, fmt.Errorf("invalid cursor: missing cve_id")
 	}
@@ -269,7 +273,7 @@ func cveToItem(c generated.CVE) CVEItem {
 // (0 and false are valid filter values) are declared as strings and parsed in
 // the Resolve method.
 type ListCVEsInput struct {
-	Q           string   `query:"q" doc:"Full-text search query (supports quoted phrases and negation)"`
+	Q           string   `query:"q" maxLength:"1000" doc:"Full-text search query (supports quoted phrases and negation), at most 1000 characters"`
 	Severity    []string `query:"severity" doc:"Comma-separated severities to match, such as critical,high. Each value is compared, without regard to case, with the severity stored for the CVE. Feeds normally send a CVSS rating: critical, high, medium, low or none. Values are not checked against a list, so a value no CVE holds matches nothing. unknown is matched as a literal value too: it matches only a CVE whose stored severity is the text unknown. A CVE with no severity matches no value, so this filter cannot select CVEs without one. Empty = no filter."`
 	DateFrom    string   `query:"date_from" doc:"Keep CVEs whose date_modified is at or after this point. A date (YYYY-MM-DD) means 00:00:00 UTC on that day, so the whole day is included. An RFC 3339 timestamp with a UTC offset (2026-12-01T12:00:00Z or 2026-12-01T07:00:00-05:00, fractional seconds allowed) means that instant, included. A value that parses as neither a date nor an RFC 3339 timestamp is refused with 422 at query.date_from. Empty = no filter."`
 	DateTo      string   `query:"date_to" doc:"Keep CVEs whose date_modified is at or before this point. A date (YYYY-MM-DD) covers that whole UTC day: CVEs modified before 00:00:00 UTC on the next day. An RFC 3339 timestamp with a UTC offset (2026-12-01T12:00:00Z or 2026-12-01T07:00:00-05:00, fractional seconds allowed) means that instant, included. A value that parses as neither a date nor an RFC 3339 timestamp is refused with 422 at query.date_to. Empty = no filter."`

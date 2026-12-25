@@ -21,23 +21,19 @@ import (
 	"github.com/scarson/cvert-ops/internal/store"
 )
 
-// maxNlQueryLength is the most characters, not bytes, a natural-language query can have, in a
-// search and in a saved search, whose table has CHECK (char_length(nl_query) <= 1000).
-const maxNlQueryLength = 1000
-
 // ── Request / response types ────────────────────────────────────────────────────
 
 type createSavedSearchRequest struct {
 	Name      string          `json:"name" maxLength:"255"`
 	QueryJSON json.RawMessage `json:"query_json"`
-	NlQuery   *string         `json:"nl_query,omitempty"`
+	NlQuery   *string         `json:"nl_query,omitempty" maxLength:"1000"`
 	IsShared  bool            `json:"is_shared"`
 }
 
 type patchSavedSearchRequest struct {
 	Name      *string          `json:"name,omitempty" maxLength:"255"`
 	QueryJSON *json.RawMessage `json:"query_json,omitempty"`
-	NlQuery   *string          `json:"nl_query,omitempty"`
+	NlQuery   *string          `json:"nl_query,omitempty" maxLength:"1000"`
 	IsShared  *bool            `json:"is_shared,omitempty"`
 }
 
@@ -113,7 +109,7 @@ func (srv *Server) createSavedSearchHandler(w http.ResponseWriter, r *http.Reque
 	userID, _ := r.Context().Value(ctxUserID).(uuid.UUID)
 
 	var req createSavedSearchRequest
-	if !decodeJSON(w, r, &req) {
+	if !decodeJSON(w, r, &req, "query_json") {
 		return
 	}
 
@@ -264,7 +260,7 @@ func (srv *Server) patchSavedSearchHandler(w http.ResponseWriter, r *http.Reques
 	}
 
 	var req patchSavedSearchRequest
-	if !decodeJSON(w, r, &req) {
+	if !decodeJSON(w, r, &req, "query_json") {
 		return
 	}
 	if req.Name != nil {

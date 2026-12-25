@@ -350,9 +350,10 @@ func (srv *Server) Handler() http.Handler {
 	apiRouter.Use(csrfProtect)
 	apiRouter.Use(noCacheMiddleware)
 	apiRouter.Use(rejectMalformedQuery)
-	apiRouter.Use(rejectNullBytes)
+	apiRouter.Use(rejectUnstorableText)
 	apiRouter.Use(rejectAPIKeyQueryParams)
 	api := humachi.New(apiRouter, newHumaConfig())
+	api.UseMiddleware(refuseNullCharacter(api))
 	srv.humaAPI = api
 	registerAuthRoutes(api, srv)
 	registerMFARoutes(api, srv)

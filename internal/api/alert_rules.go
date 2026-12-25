@@ -227,7 +227,7 @@ func (srv *Server) createAlertRuleHandler(w http.ResponseWriter, r *http.Request
 	}
 
 	var req createAlertRuleBody
-	if !decodeJSON(w, r, &req) {
+	if !decodeJSON(w, r, &req, "conditions") {
 		return
 	}
 	if strings.TrimSpace(req.Name) == "" {
@@ -498,7 +498,7 @@ func (srv *Server) updateAlertRuleHandler(w http.ResponseWriter, r *http.Request
 	}
 
 	var req patchAlertRuleBody
-	if !decodeJSON(w, r, &req) {
+	if !decodeJSON(w, r, &req, "conditions") {
 		return
 	}
 	if req.Name != nil {
@@ -608,7 +608,7 @@ func (srv *Server) validateAlertRuleHandler(w http.ResponseWriter, r *http.Reque
 	}
 
 	var req validateRuleBody
-	if !decodeJSON(w, r, &req) {
+	if !decodeJSON(w, r, &req, "conditions") {
 		return
 	}
 
@@ -909,7 +909,7 @@ func (srv *Server) dryRunUnsavedRuleHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var req dryRunRuleBody
-	if !decodeJSON(w, r, &req) {
+	if !decodeJSON(w, r, &req, "conditions") {
 		return
 	}
 	opts, ok := dryRunOptions(w, req.LookbackDays)

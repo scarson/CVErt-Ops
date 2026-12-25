@@ -16,13 +16,11 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/validation"
 
 	"github.com/scarson/cvert-ops/internal/jsontype"
-	"github.com/scarson/cvert-ops/internal/store"
 )
 
 // responseJSONOptions encode API responses: nil slices and maps as [] and {},
@@ -91,24 +89,6 @@ func writeProblemTypedWithErrors(w http.ResponseWriter, status int, problemType,
 	})
 }
 
-// maxNameLength is the most characters the name of a user, an organization, a group or any
-// other named resource can have. The request structs state it as maxLength:"255".
-const maxNameLength = store.MaxNameLength
-
-// nameTooLong returns the error detail for a body's name longer than maxNameLength
-// characters, or nil. Like char_length, it counts code points, not bytes.
-func nameTooLong(name string) *huma.ErrorDetail {
-	return nameMemberTooLong("name", name)
-}
-
-// nameMemberTooLong is nameTooLong for a name that the body holds in another member.
-func nameMemberTooLong(member, name string) *huma.ErrorDetail {
-	if utf8.RuneCountInString(name) <= maxNameLength {
-		return nil
-	}
-	return &huma.ErrorDetail{Message: fmt.Sprintf("%s must not exceed %d characters", member, maxNameLength), Location: "body." + member}
-}
-
 // writeProblemTyped writes an RFC 9457 response with a custom problem type URI.
 // Used for tier-limit failures to distinguish from RBAC 403s.
 func writeProblemTyped(w http.ResponseWriter, status int, problemType, detail string) {
@@ -166,26 +146,32 @@ func typedProblem(status int, problemType, detail string) error {
 // the request size limit, 422 for an object member that dst does not define,
 // which the published request schemas forbid with additionalProperties false,
 // and 400 for anything else that does not decode into dst. Member names match case-sensitively, as in the schemas.
+// A NUL character in a text answers 422 at the text (nullCharacterProblem), except in the
+// top-level members named in checksOwnText, whose text the caller checks and answers itself.
 // The caller is responsible for semantic validation after decode.
-func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any, checksOwnText ...string) bool {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		writeBodyDecodeFailure(w, err)
 		return false
 	}
-	return decodeJSONBytes(w, body, dst)
+	return decodeJSONBytes(w, body, dst, checksOwnText...)
 }
 
 // decodeJSONBytes decodes an already-read request body into dst as decodeJSON
 // does, and reports whether it succeeded. On failure it has already written the
 // problem response.
-func decodeJSONBytes(w http.ResponseWriter, body []byte, dst any) bool {
-	err := jsonv2.Unmarshal(withoutSchemaLink(body), dst, jsonv2.RejectUnknownMembers(true))
-	if err == nil {
-		return true
+func decodeJSONBytes(w http.ResponseWriter, body []byte, dst any, checksOwnText ...string) bool {
+	body = withoutSchemaLink(body)
+	if err := jsonv2.Unmarshal(body, dst, jsonv2.RejectUnknownMembers(true)); err != nil {
+		writeBodyDecodeFailure(w, err)
+		return false
 	}
-	writeBodyDecodeFailure(w, err)
-	return false
+	if problem := nullCharacterProblem(body, checksOwnText...); problem != nil {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", problem)
+		return false
+	}
+	return true
 }
 
 // writeBodyDecodeFailure answers a request body that could not be read or
@@ -351,7 +337,7 @@ func encodePageCursor(v any) string {
 // for cursors issued before the encoding was standardized.
 // The caller sends the cursor back and can edit it, so the JSON is decoded
 // strictly: a member dst does not define, a member name in another case, a
-// duplicate member or trailing data makes the cursor invalid.
+// duplicate member, trailing data or a NUL character makes the cursor invalid.
 func decodePageCursor(s string, dst any) error {
 	raw, err := base64.RawURLEncoding.DecodeString(s)
 	if err != nil {
@@ -363,6 +349,9 @@ func decodePageCursor(s string, dst any) error {
 	}
 	if err := jsonv2.Unmarshal(raw, dst, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return fmt.Errorf("invalid cursor format: %w", err)
+	}
+	if problem := nullCharacterProblem(raw); problem != nil {
+		return errors.New("invalid cursor: " + problem.Message)
 	}
 	return nil
 }

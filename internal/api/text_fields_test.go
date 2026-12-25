@@ -5,7 +5,6 @@ package api
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -184,7 +183,7 @@ func newTextFieldAPI(t *testing.T) *orgAPI {
 	o.srv.orgRL.Stop()
 	o.srv.orgRL = newOrgRateLimiter(func() time.Time { return time.Unix(minutes.Add(10)*60, 0) }, time.Hour)
 	o.srv.llm = ai.NewMockClient()
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	log := slog.New(slog.DiscardHandler)
 	o.srv.alertEvaluator = alert.New(o.db.DB(), o.db.Store, alert.NewRuleCache(), log, 0)
 	return o
 }

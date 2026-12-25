@@ -49,10 +49,13 @@ const stored = props.rule && {
 }
 const back = stored ? `${LIST}/${stored.id}` : LIST
 
-// As the server is known to have them, which decides whether a save sends them.
-const knownWatchlistIds = shallowRef(stored?.watchlistIds ?? [])
-const watchlistIds = ref<string[]>([...knownWatchlistIds.value])
-const watchlistsChanged = computed(() => !sameWatchlists(watchlistIds.value, knownWatchlistIds.value))
+// As the server is known to have them, which decides whether a save sends them. Undefined while a
+// save of them may or may not have been made.
+const knownWatchlistIds = shallowRef<string[] | undefined>(stored?.watchlistIds ?? [])
+const watchlistIds = ref<string[]>([...(stored?.watchlistIds ?? [])])
+const watchlistsChanged = computed(
+  () => !knownWatchlistIds.value || !sameWatchlists(watchlistIds.value, knownWatchlistIds.value),
+)
 
 const editor = useTemplateRef('editor')
 const {
@@ -61,12 +64,12 @@ const {
   edited,
   queryChanged,
   queryErrors,
-  losesQuery,
+  lostParts,
   errors,
   formError,
   busy,
   follow,
-  readAgain,
+  sendChange,
   save,
 } = useQueryForm({
   stored,
@@ -95,42 +98,41 @@ async function create(org_id: string, enabled: boolean): Promise<ApiResult<Alert
   return isUnconfirmed(result.response) ? refusedWith(maybeCreated('rule')) : result
 }
 
-const replacesWatchlists = trackStored(stored?.watchlistIds ?? [], sameWatchlists)
+const storedWatchlists = trackStored(stored?.watchlistIds ?? [], sameWatchlists)
 
 // Why the changed query or watchlists should not be sent, or ''.
 function obstacle(current: AlertRule): string {
   if (current.status === 'activating') {
     return 'This rule is being scanned. Nothing was saved: save again when the scan has finished.'
   }
-  const lost: string[] = []
-  if (losesQuery(storedQuery(current))) lost.push('conditions')
-  if (watchlistsChanged.value && replacesWatchlists(current.watchlist_ids, watchlistIds.value)) lost.push('watchlists')
+  const lost = lostParts({ name: current.name, query: storedQuery(current) })
+  if (watchlistsChanged.value && storedWatchlists.replaces(current.watchlist_ids, watchlistIds.value)) lost.push('watchlists')
   return lost.length === 0 ? '' : changedElsewhere(lost, 'rule')
 }
 
-function followRule(current: AlertRule) {
-  follow({ name: current.name, query: storedQuery(current) })
-  if (!watchlistsChanged.value) {
-    watchlistIds.value = [...current.watchlist_ids]
-    // Watchlists that the form shows are no change the user has yet to hear of.
-    replacesWatchlists(current.watchlist_ids, watchlistIds.value)
-  }
-  knownWatchlistIds.value = current.watchlist_ids
+function followRule(current: AlertRule | null) {
+  follow(current && { name: current.name, query: storedQuery(current) })
+  if (current && !watchlistsChanged.value) watchlistIds.value = [...current.watchlist_ids]
+  if (current || watchlistsChanged.value) knownWatchlistIds.value = current?.watchlist_ids
+  if (!current || !watchlistsChanged.value) storedWatchlists.expect(watchlistIds.value)
 }
 
 async function change(org_id: string, id: string): Promise<ApiResult<AlertRule>> {
   const params = { path: { org_id, id } }
-  if (queryChanged.value || watchlistsChanged.value) {
-    const stop = await readAgain(() => client.GET('/orgs/{org_id}/alert-rules/{id}', { params }), obstacle, followRule)
-    if (stop) return stop
-  }
-  const result = await client.PATCH('/orgs/{org_id}/alert-rules/{id}', {
-    params,
-    body: {
-      ...(nameChanged.value && { name: name.value }),
-      ...(queryChanged.value && edited.value.query),
-      ...(watchlistsChanged.value && { watchlist_ids: watchlistIds.value }),
-    },
+  const result = await sendChange({
+    replaces: queryChanged.value || watchlistsChanged.value,
+    read: () => client.GET('/orgs/{org_id}/alert-rules/{id}', { params }),
+    obstacle,
+    followRecord: followRule,
+    request: () =>
+      client.PATCH('/orgs/{org_id}/alert-rules/{id}', {
+        params,
+        body: {
+          ...(nameChanged.value && { name: name.value }),
+          ...(queryChanged.value && edited.value.query),
+          ...(watchlistsChanged.value && { watchlist_ids: watchlistIds.value }),
+        },
+      }),
   })
   const { error, response } = result
   // The other conflict is a change of the query while the rule is being scanned.

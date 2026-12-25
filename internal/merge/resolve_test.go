@@ -53,9 +53,6 @@ func TestResolveSeveralRowsOfOneSourceUnionTheirRanges(t *testing.T) {
 	}
 }
 
-// f64Ptr is a convenience helper for *float64 literals in test data.
-func f64Ptr(f float64) *float64 { return &f }
-
 // ── CPE matches + CNA affected ────────────────────────────────────────────────
 
 func TestResolveCPEMatchesKeepEveryDistinctEntry(t *testing.T) {
@@ -342,8 +339,8 @@ func TestResolveCVSSv3NVDWinsOverGHSA(t *testing.T) {
 	t.Parallel()
 
 	sources := []generated.CveSource{
-		makeSource(SourceGHSA, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv3Score: f64Ptr(7.0)}),
-		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv3Score: f64Ptr(9.0)}),
+		makeSource(SourceGHSA, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv3Score: new(7.0)}),
+		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv3Score: new(9.0)}),
 	}
 	r, err := resolve(sources)
 	if err != nil {
@@ -364,7 +361,7 @@ func TestResolveCVSSv3VectorCaptured(t *testing.T) {
 	sources := []generated.CveSource{
 		makeSource(SourceNVD, feed.CanonicalPatch{
 			CVEID:        "CVE-1",
-			CVSSv3Score:  f64Ptr(9.8),
+			CVSSv3Score:  new(9.8),
 			CVSSv3Vector: &vec,
 		}),
 	}
@@ -384,8 +381,8 @@ func TestResolveScoreDivergesTrue(t *testing.T) {
 
 	// NVD = 9.0, MITRE = 5.0 → diff = 4.0 ≥ 2.0
 	sources := []generated.CveSource{
-		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv3Score: f64Ptr(9.0)}),
-		makeSource(SourceMITRE, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv3Score: f64Ptr(5.0)}),
+		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv3Score: new(9.0)}),
+		makeSource(SourceMITRE, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv3Score: new(5.0)}),
 	}
 	r, err := resolve(sources)
 	if err != nil {
@@ -401,8 +398,8 @@ func TestResolveScoreDivergesFalse(t *testing.T) {
 
 	// NVD = 7.5, OSV = 7.0 → diff = 0.5 < 2.0
 	sources := []generated.CveSource{
-		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv3Score: f64Ptr(7.5)}),
-		makeSource(SourceOSV, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv3Score: f64Ptr(7.0)}),
+		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv3Score: new(7.5)}),
+		makeSource(SourceOSV, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv3Score: new(7.0)}),
 	}
 	r, err := resolve(sources)
 	if err != nil {
@@ -756,8 +753,8 @@ func TestResolveCVSSv4NVDWinsOverOSV(t *testing.T) {
 	t.Parallel()
 
 	sources := []generated.CveSource{
-		makeSource(SourceOSV, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv4Score: f64Ptr(6.5)}),
-		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv4Score: f64Ptr(8.0)}),
+		makeSource(SourceOSV, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv4Score: new(6.5)}),
+		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv4Score: new(8.0)}),
 	}
 	r, err := resolve(sources)
 	if err != nil {
@@ -778,7 +775,7 @@ func TestResolveCVSSv4VectorCaptured(t *testing.T) {
 	sources := []generated.CveSource{
 		makeSource(SourceNVD, feed.CanonicalPatch{
 			CVEID:        "CVE-1",
-			CVSSv4Score:  f64Ptr(9.3),
+			CVSSv4Score:  new(9.3),
 			CVSSv4Vector: &vec,
 		}),
 	}
@@ -800,7 +797,7 @@ func TestResolveCVSSv4SeverityResolution(t *testing.T) {
 	sources := []generated.CveSource{
 		makeSource(SourceNVD, feed.CanonicalPatch{
 			CVEID:       "CVE-1",
-			CVSSv4Score: f64Ptr(9.3),
+			CVSSv4Score: new(9.3),
 			Severity:    &sev,
 		}),
 	}
@@ -1082,8 +1079,8 @@ func TestComputeScoreDivergesExactlyTwoPoint0(t *testing.T) {
 
 	// Exactly 2.0 difference → true.
 	patches := map[string]feed.CanonicalPatch{
-		SourceNVD: {CVSSv3Score: f64Ptr(7.0)},
-		SourceOSV: {CVSSv3Score: f64Ptr(5.0)},
+		SourceNVD: {CVSSv3Score: new(7.0)},
+		SourceOSV: {CVSSv3Score: new(5.0)},
 	}
 	if !computeScoreDiverges(patches) {
 		t.Error("computeScoreDiverges: exactly 2.0 difference should return true")
@@ -1095,8 +1092,8 @@ func TestComputeScoreDivergesJustUnderTwoPoint0(t *testing.T) {
 
 	// 1.99 difference → false.
 	patches := map[string]feed.CanonicalPatch{
-		SourceNVD: {CVSSv3Score: f64Ptr(6.99)},
-		SourceOSV: {CVSSv3Score: f64Ptr(5.0)},
+		SourceNVD: {CVSSv3Score: new(6.99)},
+		SourceOSV: {CVSSv3Score: new(5.0)},
 	}
 	if computeScoreDiverges(patches) {
 		t.Error("computeScoreDiverges: 1.99 difference should return false")
@@ -1119,7 +1116,7 @@ func TestComputeScoreDivergesOneNilOneNonNil(t *testing.T) {
 	t.Parallel()
 
 	patches := map[string]feed.CanonicalPatch{
-		SourceNVD: {CVSSv3Score: f64Ptr(7.0)},
+		SourceNVD: {CVSSv3Score: new(7.0)},
 		SourceOSV: {},
 	}
 	if computeScoreDiverges(patches) {
@@ -1134,8 +1131,8 @@ func TestResolveCVSSv3NVDWinsOverMSRC(t *testing.T) {
 
 	// When MSRC and NVD both provide CVSSv3, NVD should win (higher priority).
 	sources := []generated.CveSource{
-		makeSource(SourceMSRC, feed.CanonicalPatch{CVEID: "CVE-2025-0001", CVSSv3Score: f64Ptr(9.8)}),
-		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-2025-0001", CVSSv3Score: f64Ptr(8.1)}),
+		makeSource(SourceMSRC, feed.CanonicalPatch{CVEID: "CVE-2025-0001", CVSSv3Score: new(9.8)}),
+		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-2025-0001", CVSSv3Score: new(8.1)}),
 	}
 	r, err := resolve(sources)
 	if err != nil {

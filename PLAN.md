@@ -279,7 +279,7 @@ A new instance populates itself from the feeds' normal sync: the first run of ea
 | Red Hat | Paged walk of the Security Data API's CVE list, about 73,000 CVEs at two requests a second | The CVEs `changes.csv` lists as changed since the cursor, with a 48-hour overlap |
 | EPSS | The current daily CSV | The next day's CSV |
 
-A bulk-file loader (`cvert-ops import-bulk`) was planned for airgapped installs and development seeding. It is a stub that logs "not yet implemented" (§17.1). Development and test databases are seeded with `testutil.SeedCorpus`, which runs 65 real CVEs from eight feeds' golden fixtures through the real merge pipeline.
+A bulk-file loader (`cvert-ops import-bulk`) was planned for airgapped installs and development seeding. It is a stub that logs "not yet implemented" (§17.1). Development and test databases are seeded with `testutil.SeedCorpus`, which runs real CVEs from eight feeds' golden fixtures through the real merge pipeline.
 
 - **Streaming parse (required):** Bulk files and large API responses must be parsed as streams using `json.Decoder`. Never buffer the full body in memory. The OSV `all.zip` and cvelistV5 archives are hundreds of MB, and NVD API pages are large. **Critical Go implementation notes:**
   - `json.NewDecoder(r).Decode(&bigSlice)` still reads the entire stream into memory before returning, even though it uses a Decoder — there is no streaming benefit when decoding into a slice. **`Decode(&slice)` is forbidden for large feeds.**
@@ -1064,7 +1064,7 @@ A watchlist is an org-defined set of things the org cares about:
 - Vendors/products: not built as an item type. Alert rules match products with `affected.cpe_product` (§10.1); a shared product-list item is deferred (`dev/deferred-features.md` §12, MATCH-2 deferred items)
 
 ### 9.2 Matching Semantics
-- For packages: match if CVE has affected package entry with same ecosystem + normalized package name.
+- For packages: match if CVE has affected package entry with same ecosystem + normalized package name. An item's ecosystem also covers a stored ecosystem that starts with it followed by a colon, so `Debian` covers `Debian:12`. A rule statement looks each stored package up in a hash of the items, once for each ecosystem that could cover its own, so its cost does not follow the number of items or of their ecosystems. Over the whole corpus it first leaves out the packages that have no item's name (implementation-pitfalls.md DB-30).
 - For CPE: match if the item is a literal prefix of a normalized CPE string of the CVE. Every character stands for itself, including the backslashes, underscores and percent signs CPE names hold. Letters match in either case: feeds' CPEs and items are both stored in lower case, and the match folds an item stored otherwise. An item is a CPE 2.3 string, so a source's CPE 2.2 URIs are converted when they are read (Appendix A.2, `cve_affected_cpes`). A Red Hat release matches when it has a fix or an unfixed state that says it is affected. MSRC sends no CPE, so a Microsoft product matches through NVD's or the CVE record's CPEs, or by name with `affected.cpe_product` (§10.1). A rule statement looks each CPE up, cut to each of the items' lengths, in a hash of the items, so its cost follows the number of different lengths and not of items. Over the whole corpus it first leaves out the CPEs that start as no item does (implementation-pitfalls.md DB-30).
 - For CVE IDs: match if the CVE's ID equals the item's `cve_id`, which is stored in upper case. An item can name a CVE that is not in the corpus; it starts matching when a feed delivers that CVE.
 
@@ -1961,6 +1961,7 @@ All numbered phases are complete. The record of each is in `dev/implementation-l
 | 11 — MFA | TOTP, email codes, recovery codes, org and member mandates (§7.4) | 2026-03-17 to 2026-03-18 |
 | 7 — SCIM | SCIM 2.0 provisioning with group-to-role mapping (§7.5) | 2026-03-19 to 2026-03-26 |
 | 10 — Test fixture corpus | Golden fixtures for every adapter, `testutil.SeedCorpus`, MSRC CSAF and GHSA reference fixes | 2026-04-05 |
+| SPA pages for organizations | Alert rules, saved searches, reports, notification channels with the delivery log, SSO and SCIM settings (§20.2) | 2026-12-22 to 2026-12-25 |
 
 **Work after the phases (November 2026).** Work moved from numbered phases to one design or fix at a time, each in `dev/plans/` and `dev/implementation-log/`. The larger pieces:
 - **Self-hosted deployment:** production compose fixes, database settings under the app role, private webhook destinations (§11.3), SPA sign-in with MFA steps.
@@ -1979,7 +1980,7 @@ All numbered phases are complete. The record of each is in `dev/implementation-l
 - **Gaps between the design and the code, found in the 2026-11-14 review of this document** (marked **Open** where they are described): no write deadline on the metrics listener (§18.3).
 - **Built, not yet checked against the real service:** Teams messages not yet checked in a real tenant (§11.1; the checks are listed in `dev/plans/2026-12-22-teams-channels-and-digests-plan.md`, Task 3.5).
 - **Built, measured only on synthetic data:** the CVE query of digests limited to watchlists (§12.1; what to measure on a kept full ingest is in the same plan, Task 5.5).
-- **Planned and not built:** AI digest summaries; CWE dictionary ingestion (§8.2); `import-bulk` (§17.1); CVE annotations and assignment, watchlist templates (§19.5); org deletion and ownership transfer; a session list and per-device sign-out; ecosystem-aware CVSS precedence (§5.1); CVSS and EPSS search filters (§8.1); SAML and WebAuthn; custom notification templates; tracing; exports and billing; SPA pages for alert rules, channels, reports, saved searches and SSO/SCIM settings (§20; design `dev/plans/2026-12-22-spa-admin-pages-design.md`).
+- **Planned and not built:** AI digest summaries; CWE dictionary ingestion (§8.2); `import-bulk` (§17.1); CVE annotations and assignment, watchlist templates (§19.5); org deletion and ownership transfer; a session list and per-device sign-out; ecosystem-aware CVSS precedence (§5.1); CVSS and EPSS search filters (§8.1); SAML and WebAuthn; custom notification templates; tracing; exports and billing; the SPA pages that §20.2 lists as not built.
 
 ### 18.1 Worker Architecture (Decision)
 
@@ -2356,12 +2357,12 @@ Connections idle for more than 5 minutes are proactively closed and returned to 
 ## 19.3 Testing Strategy
 
 - **Unit tests:** Table-driven tests for pure logic (merge rules, DSL compiler, validation, version comparison, check verdicts).
-- **Golden tests:** every feed adapter except the generic and CSAF helpers replays captured real responses (`internal/feed/<adapter>/golden_test.go`) to catch upstream schema drift.
+- **Golden tests:** every feed adapter replays captured real responses (`internal/feed/<adapter>/golden_test.go`; the generic adapter's cover the vendor presets and, through them, the CSAF parser) to catch upstream schema drift.
 - **Integration tests:** `testcontainers-go` with one PostgreSQL 18 container per test binary (`internal/testutil`). Realistic database testing without a shared dev instance; the app role, RLS and production settings are exercised.
-- **Seeded corpus:** `testutil.SeedCorpus` runs 65 real CVEs from eight feeds' golden fixtures through the real merge pipeline, for tests that need a realistic corpus (alert evaluation, search, digests, checks). Raw SQL inserts of CVE data are not used, because they bypass `material_hash`, child tables and the FTS index (`dev/testing-pitfalls.md`).
+- **Seeded corpus:** `testutil.SeedCorpus` runs real CVEs from eight feeds' golden fixtures through the real merge pipeline, for tests that need a realistic corpus (alert evaluation, search, digests, checks). Raw SQL inserts of CVE data are not used, because they bypass `material_hash`, child tables and the FTS index (`dev/testing-pitfalls.md`).
 - **Email testing:** Mailpit in docker-compose as a local SMTP trap for dev/test. Real SMTP configured via env vars for production.
 - **Frontend:** Vitest unit tests under `web/`; type checking with `vue-tsc`; lint with oxlint and eslint. No browser end-to-end suite.
-- **CI pipeline** (`.github/workflows/ci.yml`, on pushes and pull requests to `main`): golangci-lint; API and store tests, each sharded in two; other Go tests; `govulncheck`; web type check, lint, unit tests and a check that the generated API types match `openapi.json`; Go binary build; a smoke test that starts the production compose stack; web build. Pull requests to `dev` run no CI, so a merge to `dev` must follow a local test run.
+- **CI pipeline** (`.github/workflows/ci.yml`, on pull requests to `dev` and `main` and on pushes to `main`): golangci-lint; API and store tests, each sharded in two; other Go tests; `govulncheck`; web type check, lint, unit tests and a check that the generated API types match `openapi.json`; Go binary build; a smoke test that starts the production compose stack; web build. A pull request's run tests its merge with the base branch as that branch was when the run started. A push to `dev`, which the merge of a pull request is too, starts no run.
 - **RBAC test matrix:** Integration tests cover each role × each endpoint from the permission matrix (section 7.3).
 - **RLS isolation tests:** Org A creates data → Org B queries → 0 results, run as the non-bypass app role.
 
@@ -2457,7 +2458,7 @@ cvert-ops/
 
 ## 20. Frontend
 
-A Vue 3 single-page app in `web/` (§18, "Frontend"; design `dev/plans/2026-03-03-frontend-design.md`). The API stays the primary interface; the SPA covers sign-in, CVE search and detail, watchlists, account and org membership settings, and site administration. The tabs of a browser share one session, so when one tab signs its user out or signs someone else in, the other tabs reload: none shows one user's data while its requests act as another.
+A Vue 3 single-page app in `web/` (§18, "Frontend"; design `dev/plans/2026-03-03-frontend-design.md`). The API stays the primary interface; the SPA covers sign-in, CVE search and detail, watchlists, alert rules, saved searches, reports, notification channels, account settings, members, groups, SSO and SCIM settings, and site administration (§20.2). The tabs of a browser share one session, so when one tab signs its user out or signs someone else in, the other tabs reload: none shows one user's data while its requests act as another.
 
 ### 20.1 Decisions taken
 The frontend was deferred until the API stabilized; these were the open decisions, now taken:
@@ -2472,12 +2473,19 @@ The frontend was deferred until the API stabilized; these were the open decision
 | API client | `openapi-fetch` with types generated from `openapi.json` |
 
 ### 20.2 Pages
-Built (`web/src/router/index.ts`):
+Built (routes in `web/src/router/index.ts` and, for the organization pages from alert rules on, `web/src/router/areas/`; the design of those pages is `dev/plans/2026-12-22-spa-admin-pages-design.md`):
 - **Public:** login (with MFA steps), register, invitation, forgot and reset password, verify email
 - **Signed in:** create org, CVE search, CVE detail (scores, affected packages and ranges, fix status by distribution (§9.4), source comparison), watchlists and watchlist detail, members, groups, account (password, MFA enrolment and methods)
+- **Alert rules:** list with a status filter; detail with the conditions, the bound channels, the matches (alert events), and activate or disable; an editor with a condition builder, a JSON view and a preview (the dry run with look-back, §10.6)
+- **Saved searches:** list with a visibility filter, detail with the results, editor with the same condition builder
+- **Reports:** list, and detail with the schedule, next and last run, watchlists and bound channels; a form for all settings but the channels
+- **Notification channels:** list; detail with the settings, how to verify a signature (§11.3), secret rotation, a test, and the channel's deliveries; and a delivery log for the org that shows each payload and sends a failed delivery again
+- **Identity (Enterprise tier):** the SSO connection, its email domains and the addresses members link and sign in with; the SCIM configuration, token and group mappings
 - **Site admin:** dashboard, orgs, users, feeds, deliveries, audit log, system
 
-Not built: alert rules (list, builder, event history), notification channels and org delivery log, scheduled reports, saved searches, AI natural-language search and summaries, SSO and SCIM settings, the org audit log, billing. The pages for alert rules, channels, reports, saved searches and SSO/SCIM are designed in `dev/plans/2026-12-22-spa-admin-pages-design.md`, with a plan beside it.
+The organization pages show a control only to the roles the server lets use it (§7.3). A page that a role may not open says which role it needs, and the sidebar leaves it out: SSO is for owners, SCIM for admins and owners.
+
+Not built: SSO sign-in on the login page (members use the sign-in address that the SSO page shows), AI natural-language search and summaries, API keys, the org audit log, billing. The report form does not offer AI summaries, which digests do not have (§12). The API can also change the org's name and MFA policy, act on a member's MFA and password (§7.4), send an invitation or a verification email again and check versions (§16), and for the site admin (§17) read an org's usage and the security event log, rebuild the search index and reload the configuration; no page does.
 
 ### 20.3 API Design Implications
 

@@ -342,18 +342,42 @@ arg 23: ["PyPI"]
           AND wi.deleted_at IS NULL
           AND wi.cve_id       = cves.cve_id
     )
-    OR EXISTS (
-        SELECT 1 FROM watchlist_items wi
-        JOIN cve_affected_packages cap
-          ON (lower(cap.ecosystem) = lower(wi.ecosystem)
-              OR starts_with(lower(cap.ecosystem), lower(wi.ecosystem) || ':'))
-         AND CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(cap.package_name), '[-_.]+', '-', 'g') ELSE lower(cap.package_name) END = CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(wi.package_name), '[-_.]+', '-', 'g') ELSE lower(wi.package_name) END
-        WHERE wi.watchlist_id = ANY(?)
-          AND wi.org_id       = ?
-          AND wi.item_type    = 'package'
-          AND wi.deleted_at IS NULL
-          AND cap.cve_id      = cves.cve_id
-    )
+    OR (EXISTS (SELECT 1 FROM watchlist_items wi
+                  WHERE wi.watchlist_id = ANY(?)
+                    AND wi.org_id       = ?
+                    AND wi.item_type    = 'package'
+                    AND wi.deleted_at IS NULL) AND EXISTS (
+        SELECT 1 FROM cve_affected_packages cap
+        CROSS JOIN LATERAL unnest(string_to_array(':' || left(lower(cap.ecosystem), 256), ':')) WITH ORDINALITY AS covering(part, position)
+        WHERE cap.cve_id = cves.cve_id
+          AND (CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(cap.package_name), '[-_.]+', '-', 'g') ELSE lower(cap.package_name) END IN (
+              SELECT CASE WHEN item.separators_collapsed THEN regexp_replace(lower(item.package_name), '[-_.]+', '-', 'g') ELSE lower(item.package_name) END
+                  FROM (
+                      SELECT lower(wi.ecosystem) AS ecosystem, wi.package_name,
+                             unnest(CASE WHEN lower(wi.ecosystem) = lower('PyPI') THEN '{true,false}'::boolean[] ELSE '{false}'::boolean[] END) AS separators_collapsed
+                      FROM watchlist_items wi
+                  WHERE wi.watchlist_id = ANY(?)
+                    AND wi.org_id       = ?
+                    AND wi.item_type    = 'package'
+                    AND wi.deleted_at IS NULL
+                        AND (wi.package_name IS NOT NULL)::int = 1
+                  ) item
+          ))::int = 1
+          AND covering.position > 1
+          AND ((array_to_string((string_to_array(':' || left(lower(cap.ecosystem), 256), ':'))[2:covering.position], ':'), cap.ecosystem = 'PyPI', CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(cap.package_name), '[-_.]+', '-', 'g') ELSE lower(cap.package_name) END) IN (
+              SELECT item.ecosystem, item.separators_collapsed, CASE WHEN item.separators_collapsed THEN regexp_replace(lower(item.package_name), '[-_.]+', '-', 'g') ELSE lower(item.package_name) END
+                  FROM (
+                      SELECT lower(wi.ecosystem) AS ecosystem, wi.package_name,
+                             unnest(CASE WHEN lower(wi.ecosystem) = lower('PyPI') THEN '{true,false}'::boolean[] ELSE '{false}'::boolean[] END) AS separators_collapsed
+                      FROM watchlist_items wi
+                  WHERE wi.watchlist_id = ANY(?)
+                    AND wi.org_id       = ?
+                    AND wi.item_type    = 'package'
+                    AND wi.deleted_at IS NULL
+                        AND (wi.package_name IS NOT NULL)::int = 1
+                  ) item
+          )) IS TRUE
+    ))
     OR (EXISTS (SELECT 1 FROM watchlist_items wi
                   WHERE wi.watchlist_id = ANY(?)
                     AND wi.org_id       = ?
@@ -413,6 +437,10 @@ arg 14: pq.GenericArray pq.GenericArray{A:[]uuid.UUID{uuid.UUID{0x33, 0x33, 0x33
 arg 15: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22}
 arg 16: pq.GenericArray pq.GenericArray{A:[]uuid.UUID{uuid.UUID{0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33}}}
 arg 17: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22}
+arg 18: pq.GenericArray pq.GenericArray{A:[]uuid.UUID{uuid.UUID{0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33}}}
+arg 19: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22}
+arg 20: pq.GenericArray pq.GenericArray{A:[]uuid.UUID{uuid.UUID{0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33}}}
+arg 21: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22}
 === and: package, FTS, watchlist, candidates ["CVE-1" "CVE-2"]
 (cves.cve_id IN (
     SELECT cap.cve_id FROM cve_affected_packages cap
@@ -427,18 +455,30 @@ arg 17: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22
           AND wi.deleted_at IS NULL
           AND wi.cve_id       = cves.cve_id
     )
-    OR EXISTS (
-        SELECT 1 FROM watchlist_items wi
-        JOIN cve_affected_packages cap
-          ON (lower(cap.ecosystem) = lower(wi.ecosystem)
-              OR starts_with(lower(cap.ecosystem), lower(wi.ecosystem) || ':'))
-         AND CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(cap.package_name), '[-_.]+', '-', 'g') ELSE lower(cap.package_name) END = CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(wi.package_name), '[-_.]+', '-', 'g') ELSE lower(wi.package_name) END
-        WHERE wi.watchlist_id = ANY(?)
-          AND wi.org_id       = ?
-          AND wi.item_type    = 'package'
-          AND wi.deleted_at IS NULL
-          AND cap.cve_id      = cves.cve_id
-    )
+    OR (EXISTS (SELECT 1 FROM watchlist_items wi
+                  WHERE wi.watchlist_id = ANY(?)
+                    AND wi.org_id       = ?
+                    AND wi.item_type    = 'package'
+                    AND wi.deleted_at IS NULL) AND EXISTS (
+        SELECT 1 FROM cve_affected_packages cap
+        CROSS JOIN LATERAL unnest(string_to_array(':' || left(lower(cap.ecosystem), 256), ':')) WITH ORDINALITY AS covering(part, position)
+        WHERE cap.cve_id = cves.cve_id
+          AND covering.position > 1
+          AND ((array_to_string((string_to_array(':' || left(lower(cap.ecosystem), 256), ':'))[2:covering.position], ':'), cap.ecosystem = 'PyPI', CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(cap.package_name), '[-_.]+', '-', 'g') ELSE lower(cap.package_name) END) IN (
+              SELECT item.ecosystem, item.separators_collapsed, CASE WHEN item.separators_collapsed THEN regexp_replace(lower(item.package_name), '[-_.]+', '-', 'g') ELSE lower(item.package_name) END
+                  FROM (
+                      SELECT lower(wi.ecosystem) AS ecosystem, wi.package_name,
+                             unnest(CASE WHEN lower(wi.ecosystem) = lower('PyPI') THEN '{true,false}'::boolean[] ELSE '{false}'::boolean[] END) AS separators_collapsed
+                      FROM watchlist_items wi
+                  WHERE wi.watchlist_id = ANY(?)
+                    AND wi.org_id       = ?
+                    AND wi.item_type    = 'package'
+                    AND wi.deleted_at IS NULL
+                        AND (wi.package_name IS NOT NULL)::int = 1
+                  ) item
+          )) IS TRUE
+        OFFSET 0
+    ))
     OR (EXISTS (SELECT 1 FROM watchlist_items wi
                   WHERE wi.watchlist_id = ANY(?)
                     AND wi.org_id       = ?
@@ -479,6 +519,8 @@ arg 9: pq.GenericArray pq.GenericArray{A:[]uuid.UUID{uuid.UUID{0x33, 0x33, 0x33,
 arg 10: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22}
 arg 11: pq.GenericArray pq.GenericArray{A:[]uuid.UUID{uuid.UUID{0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33}}}
 arg 12: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22}
+arg 13: pq.GenericArray pq.GenericArray{A:[]uuid.UUID{uuid.UUID{0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33}}}
+arg 14: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22}
 === or: one product, severity, KEV, candidates []
 (lower(cves.severity) = ? OR cves.cve_id IN (
     SELECT m.cve_id FROM cve_cpe_matches m
@@ -588,18 +630,42 @@ arg 12: bool true
           AND wi.deleted_at IS NULL
           AND wi.cve_id       = cves.cve_id
     )
-    OR EXISTS (
-        SELECT 1 FROM watchlist_items wi
-        JOIN cve_affected_packages cap
-          ON (lower(cap.ecosystem) = lower(wi.ecosystem)
-              OR starts_with(lower(cap.ecosystem), lower(wi.ecosystem) || ':'))
-         AND CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(cap.package_name), '[-_.]+', '-', 'g') ELSE lower(cap.package_name) END = CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(wi.package_name), '[-_.]+', '-', 'g') ELSE lower(wi.package_name) END
-        WHERE wi.watchlist_id = ANY(?)
-          AND wi.org_id       = ?
-          AND wi.item_type    = 'package'
-          AND wi.deleted_at IS NULL
-          AND cap.cve_id      = cves.cve_id
-    )
+    OR (EXISTS (SELECT 1 FROM watchlist_items wi
+                  WHERE wi.watchlist_id = ANY(?)
+                    AND wi.org_id       = ?
+                    AND wi.item_type    = 'package'
+                    AND wi.deleted_at IS NULL) AND EXISTS (
+        SELECT 1 FROM cve_affected_packages cap
+        CROSS JOIN LATERAL unnest(string_to_array(':' || left(lower(cap.ecosystem), 256), ':')) WITH ORDINALITY AS covering(part, position)
+        WHERE cap.cve_id = cves.cve_id
+          AND (CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(cap.package_name), '[-_.]+', '-', 'g') ELSE lower(cap.package_name) END IN (
+              SELECT CASE WHEN item.separators_collapsed THEN regexp_replace(lower(item.package_name), '[-_.]+', '-', 'g') ELSE lower(item.package_name) END
+                  FROM (
+                      SELECT lower(wi.ecosystem) AS ecosystem, wi.package_name,
+                             unnest(CASE WHEN lower(wi.ecosystem) = lower('PyPI') THEN '{true,false}'::boolean[] ELSE '{false}'::boolean[] END) AS separators_collapsed
+                      FROM watchlist_items wi
+                  WHERE wi.watchlist_id = ANY(?)
+                    AND wi.org_id       = ?
+                    AND wi.item_type    = 'package'
+                    AND wi.deleted_at IS NULL
+                        AND (wi.package_name IS NOT NULL)::int = 1
+                  ) item
+          ))::int = 1
+          AND covering.position > 1
+          AND ((array_to_string((string_to_array(':' || left(lower(cap.ecosystem), 256), ':'))[2:covering.position], ':'), cap.ecosystem = 'PyPI', CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(cap.package_name), '[-_.]+', '-', 'g') ELSE lower(cap.package_name) END) IN (
+              SELECT item.ecosystem, item.separators_collapsed, CASE WHEN item.separators_collapsed THEN regexp_replace(lower(item.package_name), '[-_.]+', '-', 'g') ELSE lower(item.package_name) END
+                  FROM (
+                      SELECT lower(wi.ecosystem) AS ecosystem, wi.package_name,
+                             unnest(CASE WHEN lower(wi.ecosystem) = lower('PyPI') THEN '{true,false}'::boolean[] ELSE '{false}'::boolean[] END) AS separators_collapsed
+                      FROM watchlist_items wi
+                  WHERE wi.watchlist_id = ANY(?)
+                    AND wi.org_id       = ?
+                    AND wi.item_type    = 'package'
+                    AND wi.deleted_at IS NULL
+                        AND (wi.package_name IS NOT NULL)::int = 1
+                  ) item
+          )) IS TRUE
+    ))
     OR (EXISTS (SELECT 1 FROM watchlist_items wi
                   WHERE wi.watchlist_id = ANY(?)
                     AND wi.org_id       = ?
@@ -661,6 +727,10 @@ arg 16: pq.GenericArray pq.GenericArray{A:[]uuid.UUID{uuid.UUID{0x33, 0x33, 0x33
 arg 17: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22}
 arg 18: pq.GenericArray pq.GenericArray{A:[]uuid.UUID{uuid.UUID{0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33}}}
 arg 19: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22}
+arg 20: pq.GenericArray pq.GenericArray{A:[]uuid.UUID{uuid.UUID{0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33}}}
+arg 21: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22}
+arg 22: pq.GenericArray pq.GenericArray{A:[]uuid.UUID{uuid.UUID{0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33}}}
+arg 23: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22}
 === or: one package, negative ecosystem, CWE, watchlist, candidates ["CVE-1" "CVE-2"]
 ((NOT EXISTS (
     SELECT 1 FROM cve_affected_packages cap
@@ -679,18 +749,30 @@ arg 19: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22
           AND wi.deleted_at IS NULL
           AND wi.cve_id       = cves.cve_id
     )
-    OR EXISTS (
-        SELECT 1 FROM watchlist_items wi
-        JOIN cve_affected_packages cap
-          ON (lower(cap.ecosystem) = lower(wi.ecosystem)
-              OR starts_with(lower(cap.ecosystem), lower(wi.ecosystem) || ':'))
-         AND CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(cap.package_name), '[-_.]+', '-', 'g') ELSE lower(cap.package_name) END = CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(wi.package_name), '[-_.]+', '-', 'g') ELSE lower(wi.package_name) END
-        WHERE wi.watchlist_id = ANY(?)
-          AND wi.org_id       = ?
-          AND wi.item_type    = 'package'
-          AND wi.deleted_at IS NULL
-          AND cap.cve_id      = cves.cve_id
-    )
+    OR (EXISTS (SELECT 1 FROM watchlist_items wi
+                  WHERE wi.watchlist_id = ANY(?)
+                    AND wi.org_id       = ?
+                    AND wi.item_type    = 'package'
+                    AND wi.deleted_at IS NULL) AND EXISTS (
+        SELECT 1 FROM cve_affected_packages cap
+        CROSS JOIN LATERAL unnest(string_to_array(':' || left(lower(cap.ecosystem), 256), ':')) WITH ORDINALITY AS covering(part, position)
+        WHERE cap.cve_id = cves.cve_id
+          AND covering.position > 1
+          AND ((array_to_string((string_to_array(':' || left(lower(cap.ecosystem), 256), ':'))[2:covering.position], ':'), cap.ecosystem = 'PyPI', CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(cap.package_name), '[-_.]+', '-', 'g') ELSE lower(cap.package_name) END) IN (
+              SELECT item.ecosystem, item.separators_collapsed, CASE WHEN item.separators_collapsed THEN regexp_replace(lower(item.package_name), '[-_.]+', '-', 'g') ELSE lower(item.package_name) END
+                  FROM (
+                      SELECT lower(wi.ecosystem) AS ecosystem, wi.package_name,
+                             unnest(CASE WHEN lower(wi.ecosystem) = lower('PyPI') THEN '{true,false}'::boolean[] ELSE '{false}'::boolean[] END) AS separators_collapsed
+                      FROM watchlist_items wi
+                  WHERE wi.watchlist_id = ANY(?)
+                    AND wi.org_id       = ?
+                    AND wi.item_type    = 'package'
+                    AND wi.deleted_at IS NULL
+                        AND (wi.package_name IS NOT NULL)::int = 1
+                  ) item
+          )) IS TRUE
+        OFFSET 0
+    ))
     OR (EXISTS (SELECT 1 FROM watchlist_items wi
                   WHERE wi.watchlist_id = ANY(?)
                     AND wi.org_id       = ?
@@ -733,6 +815,8 @@ arg 11: pq.GenericArray pq.GenericArray{A:[]uuid.UUID{uuid.UUID{0x33, 0x33, 0x33
 arg 12: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22}
 arg 13: pq.GenericArray pq.GenericArray{A:[]uuid.UUID{uuid.UUID{0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33}}}
 arg 14: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22}
+arg 15: pq.GenericArray pq.GenericArray{A:[]uuid.UUID{uuid.UUID{0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33}}}
+arg 16: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22}
 === or: two products, package, severity, candidates []
 (cves.cve_id IN (
     SELECT m.cve_id FROM cve_cpe_matches m

@@ -170,8 +170,9 @@ func (srv *Server) registerHandler(ctx context.Context, input *registerInput) (*
 		out.Body.OrgID = org.ID.String()
 	}
 
-	// Send email verification (non-blocking — failure doesn't prevent registration).
-	if err := srv.sendVerificationEmail(ctx, user.ID, input.Body.Email); err != nil {
+	// Send email verification (non-blocking — failure doesn't prevent registration). It is the
+	// first one to this account, so EMAIL_VERIFICATION_MAX_PER_HOUR does not apply.
+	if err := srv.sendVerificationEmail(ctx, user.ID, input.Body.Email, 1); err != nil {
 		slog.WarnContext(ctx, "register: send verification email failed", "email", input.Body.Email, "error", err)
 	}
 

@@ -343,7 +343,7 @@ watch(
       <div class="space-y-2">
         <!-- Name display / edit -->
         <div v-if="!editingName" class="flex items-center gap-2">
-          <h1 class="text-2xl font-semibold tracking-tight" data-testid="watchlist-name">
+          <h1 class="min-w-0 text-2xl font-semibold tracking-tight wrap-anywhere" data-testid="watchlist-name">
             {{ watchlist.name }}
           </h1>
           <Button
@@ -406,7 +406,7 @@ watch(
         <!-- Description display -->
         <p
           v-if="!editingName && watchlist.description"
-          class="text-muted-foreground text-sm"
+          class="text-muted-foreground text-sm wrap-anywhere"
           data-testid="watchlist-description"
         >
           {{ watchlist.description }}

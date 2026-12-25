@@ -82,6 +82,7 @@
         "additionalProperties": false,
         "properties": {
           "attempt_count": {
+            "description": "How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded.",
             "format": "int32",
             "type": "integer"
           },
@@ -3095,6 +3096,7 @@
             "type": "string"
           },
           "attempt_count": {
+            "description": "How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded.",
             "format": "int32",
             "type": "integer"
           },
@@ -3171,6 +3173,7 @@
         "additionalProperties": false,
         "properties": {
           "attempt_count": {
+            "description": "How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded.",
             "format": "int32",
             "type": "integer"
           },

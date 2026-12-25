@@ -7,7 +7,7 @@ import MfaSettingsCard from '@/components/account/MfaSettingsCard.vue'
 </script>
 
 <template>
-  <div class="mx-auto max-w-3xl space-y-6">
+  <div class="max-w-3xl space-y-6">
     <h1 class="text-2xl font-semibold">Account</h1>
 
     <ChangePasswordCard />

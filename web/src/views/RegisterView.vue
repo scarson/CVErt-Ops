@@ -4,9 +4,12 @@
 <script setup lang="ts">
 import { computed, ref, onMounted } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { useCheckedMessage } from '@/composables/useCheckedMessage'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
+import { problemMessage } from '@/lib/api/problems'
 import type { components } from '@/lib/api/schema'
+import { MIN_PASSWORD_LENGTH, validateNewPassword } from '@/lib/password'
 import { forgetRememberedRedirect, redirectFrom, signInWithProvider, withRedirect } from '@/lib/signInRedirect'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -25,6 +28,8 @@ const email = ref('')
 const password = ref('')
 const confirmPassword = ref('')
 const displayName = ref('')
+const passwordError = ref('')
+// Why the registration was refused.
 const error = ref('')
 const submitting = ref(false)
 const githubEnabled = ref(false)
@@ -40,13 +45,13 @@ onMounted(async () => {
   }
 })
 
+const checkPasswords = () => validateNewPassword(password.value, confirmPassword.value)
+useCheckedMessage(passwordError, checkPasswords)
+
 async function onSubmit() {
   error.value = ''
-
-  if (password.value !== confirmPassword.value) {
-    error.value = 'Passwords do not match'
-    return
-  }
+  passwordError.value = checkPasswords()
+  if (passwordError.value) return
 
   submitting.value = true
 
@@ -67,7 +72,7 @@ async function onSubmit() {
       } else if (response?.status === 403) {
         error.value = 'Registration is invite-only'
       } else {
-        error.value = 'Registration failed'
+        error.value = problemMessage(apiError, 'Registration failed')
       }
       return
     }
@@ -76,7 +81,8 @@ async function onSubmit() {
     const result = await auth.login(email.value, password.value)
     if (result.success) {
       forgetRememberedRedirect()
-      router.push(redirect.value ?? '/create-org')
+      // The router sends a user without an organization on to creating one. The first user has one.
+      router.push(redirect.value ?? '/cves')
     } else {
       error.value = result.error ?? 'Login failed after registration'
     }
@@ -125,11 +131,13 @@ async function onSubmit() {
             type="password"
             placeholder="Enter your password"
             required
+            :minlength="MIN_PASSWORD_LENGTH"
             autocomplete="new-password"
-            :aria-invalid="!!error || undefined"
-            :aria-describedby="error ? 'register-error' : undefined"
+            :aria-invalid="!!(passwordError || error) || undefined"
+            :aria-describedby="passwordError ? 'password-error password-hint' : error ? 'register-error password-hint' : 'password-hint'"
           />
-          <p class="text-xs text-muted-foreground">16+ characters</p>
+          <p v-if="passwordError" id="password-error" class="text-sm text-destructive" role="alert">{{ passwordError }}</p>
+          <p id="password-hint" class="text-xs text-muted-foreground">{{ MIN_PASSWORD_LENGTH }}+ characters</p>
         </div>
         <div class="space-y-2">
           <Label for="confirm-password">Confirm password</Label>
@@ -140,8 +148,8 @@ async function onSubmit() {
             placeholder="Confirm your password"
             required
             autocomplete="new-password"
-            :aria-invalid="!!error || undefined"
-            :aria-describedby="error ? 'register-error' : undefined"
+            :aria-invalid="!!(passwordError || error) || undefined"
+            :aria-describedby="passwordError ? 'password-error' : error ? 'register-error' : undefined"
           />
         </div>
 

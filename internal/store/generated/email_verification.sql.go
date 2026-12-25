@@ -13,23 +13,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const countRecentEmailVerificationTokens = `-- name: CountRecentEmailVerificationTokens :one
-SELECT COUNT(*) FROM email_verification_tokens
-WHERE user_id = $1 AND created_at > $2
-`
-
-type CountRecentEmailVerificationTokensParams struct {
-	UserID    uuid.UUID
-	CreatedAt time.Time
-}
-
-func (q *Queries) CountRecentEmailVerificationTokens(ctx context.Context, arg CountRecentEmailVerificationTokensParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countRecentEmailVerificationTokens, arg.UserID, arg.CreatedAt)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const createEmailVerificationToken = `-- name: CreateEmailVerificationToken :exec
 
 INSERT INTO email_verification_tokens (user_id, token_hash, expires_at)
@@ -74,6 +57,41 @@ func (q *Queries) GetEmailVerificationTokenByHash(ctx context.Context, tokenHash
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const listRecentEmailVerificationTokenTimes = `-- name: ListRecentEmailVerificationTokenTimes :many
+SELECT created_at FROM email_verification_tokens
+WHERE user_id = $1 AND created_at > $2
+ORDER BY created_at DESC
+`
+
+type ListRecentEmailVerificationTokenTimesParams struct {
+	UserID uuid.UUID
+	Since  time.Time
+}
+
+// When each token of the user was created after @since, used and expired ones included.
+func (q *Queries) ListRecentEmailVerificationTokenTimes(ctx context.Context, arg ListRecentEmailVerificationTokenTimesParams) ([]time.Time, error) {
+	rows, err := q.db.QueryContext(ctx, listRecentEmailVerificationTokenTimes, arg.UserID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []time.Time
+	for rows.Next() {
+		var created_at time.Time
+		if err := rows.Scan(&created_at); err != nil {
+			return nil, err
+		}
+		items = append(items, created_at)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const markEmailVerificationTokenUsed = `-- name: MarkEmailVerificationTokenUsed :exec

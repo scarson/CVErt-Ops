@@ -28,8 +28,10 @@ var ErrUserDisabled = errors.New("user is disabled")
 
 // CreatePasswordResetToken inserts a hashed password reset token for the given user. For a
 // disabled user it stores nothing and returns ErrUserDisabled: disabling has ended the
-// user's reset links, and this one must not outlive it.
-func (s *Store) CreatePasswordResetToken(ctx context.Context, userID uuid.UUID, tokenHash []byte, expiresAt time.Time) error {
+// user's reset links, and this one must not outlive it. If maxPerHour or more tokens were
+// stored for the user in the last hour, used or not, it stores nothing and returns a
+// MailLimitError.
+func (s *Store) CreatePasswordResetToken(ctx context.Context, userID uuid.UUID, tokenHash []byte, expiresAt time.Time, maxPerHour int) error {
 	return s.withBypassTx(ctx, func(q *generated.Queries) error {
 		user, err := q.LockUserForCredentialChange(ctx, userID)
 		if err != nil {
@@ -37,6 +39,11 @@ func (s *Store) CreatePasswordResetToken(ctx context.Context, userID uuid.UUID, 
 		}
 		if user.DisabledAt.Valid {
 			return ErrUserDisabled
+		}
+		if err := requireBelowMailLimit(maxPerHour, func(since time.Time) ([]time.Time, error) {
+			return q.ListRecentPasswordResetTokenTimes(ctx, generated.ListRecentPasswordResetTokenTimesParams{UserID: userID, Since: since})
+		}); err != nil {
+			return err
 		}
 		return q.CreatePasswordResetToken(ctx, generated.CreatePasswordResetTokenParams{
 			UserID:    userID,
@@ -142,11 +149,8 @@ func (s *Store) MarkPasswordResetTokenUsed(ctx context.Context, tokenID uuid.UUI
 func (s *Store) CountRecentPasswordResetTokens(ctx context.Context, userID uuid.UUID, since time.Time) (int64, error) {
 	var count int64
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		var err error
-		count, err = q.CountRecentPasswordResetTokens(ctx, generated.CountRecentPasswordResetTokensParams{
-			UserID:    userID,
-			CreatedAt: since,
-		})
+		times, err := q.ListRecentPasswordResetTokenTimes(ctx, generated.ListRecentPasswordResetTokenTimesParams{UserID: userID, Since: since})
+		count = int64(len(times))
 		return err
 	})
 	if err != nil {

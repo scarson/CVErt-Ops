@@ -45,7 +45,7 @@ func mfaCodeKinds() []mfaCodeKind {
 		}, store.TOTPStep(100)},
 		{"email_otp", func(t *testing.T, ctx context.Context, s *testutil.TestDB, userID uuid.UUID) store.MFACode {
 			t.Helper()
-			if err := s.CreateEmailOTPChallenge(ctx, userID, hashCode("123456"), time.Now().Add(time.Hour)); err != nil {
+			if err := s.CreateEmailOTPChallenge(ctx, userID, hashCode("123456"), time.Now().Add(time.Hour), 5); err != nil {
 				t.Fatalf("CreateEmailOTPChallenge: %v", err)
 			}
 			return store.EmailCode{Hash: hashCode("123456"), MaxAttempts: 3}

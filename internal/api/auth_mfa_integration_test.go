@@ -174,7 +174,7 @@ func TestFullEmailOTPLoginFlow(t *testing.T) {
 	// 2b. Confirm enrollment (inject OTP challenge directly since we can't read email).
 	otpCode := "987654"
 	codeHash := sha256Hex(otpCode)
-	if err := srv.store.CreateEmailOTPChallenge(ctx, userID, codeHash, time.Now().Add(10*time.Minute)); err != nil {
+	if err := srv.store.CreateEmailOTPChallenge(ctx, userID, codeHash, time.Now().Add(10*time.Minute), 5); err != nil {
 		t.Fatalf("create challenge: %v", err)
 	}
 	confirmReq := authedRequest(t, ctx, http.MethodPost,
@@ -207,7 +207,7 @@ func TestFullEmailOTPLoginFlow(t *testing.T) {
 
 	// 4. Create a verification challenge and verify.
 	verifyCode := "112233"
-	if err := srv.store.CreateEmailOTPChallenge(ctx, userID, sha256Hex(verifyCode), time.Now().Add(10*time.Minute)); err != nil {
+	if err := srv.store.CreateEmailOTPChallenge(ctx, userID, sha256Hex(verifyCode), time.Now().Add(10*time.Minute), 5); err != nil {
 		t.Fatalf("create verify challenge: %v", err)
 	}
 	verifyBody := fmt.Sprintf(`{"method":"email_otp","code":%q}`, verifyCode)

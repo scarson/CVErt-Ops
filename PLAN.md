@@ -2627,7 +2627,7 @@ WHERE p.id = doomed.id;
 
 # Appendix A — Schema (Models, Keys, Indexes, Migrations)
 
-The migrations in `migrations/` (78 up/down pairs, latest `000078_create_invitation_mails`) are the authority; this appendix describes the tables and the reasons for their shape.
+The migrations in `migrations/` (79 up/down pairs, latest `000081_delivery_email_recipients`) are the authority; this appendix describes the tables and the reasons for their shape.
 
 ## A.1 Conventions
 - **DB:** Postgres 18+  
@@ -2761,7 +2761,7 @@ The order the migrations were written in, which is also the dependency order:
 5. AI quota, cache and request log (000020–000022), saved searches (000023–000024)
 6. Tiers, retention indexes, audit log, SSO, vendor enrichment, site admin, password reset, email verification, system settings, admin columns, feed pause (000025–000037)
 7. Security events, MFA, SCIM (000039–000045)
-8. Later changes: RLS policy rewrite (000051), watchlist CVE items (000052), version ranges and CNA data (000053), per-advisory source rows (000057), resolution deliveries (000058), check lookup indexes (000059), bounded index keys (000060–000061), alert-event feed positions (000062), match-inputs re-check (000063), keyset indexes (000065), CISA KEV ransomware use and dates on `cves` (000066), API key scope (000067), delivery chunk progress (000068), distribution fix first sightings (000069), encrypted channel signing secrets (000070), browser sessions and DBSC challenges (000071), `refresh_tokens.session_id` (000072) and its index (000073), alert-event fan-out payloads (000074), account emails unique whatever their case (000075), report frequency and weekday (000076), last failure of a report (000077), invitation mail records (000078)
+8. Later changes: RLS policy rewrite (000051), watchlist CVE items (000052), version ranges and CNA data (000053), per-advisory source rows (000057), resolution deliveries (000058), check lookup indexes (000059), bounded index keys (000060–000061), alert-event feed positions (000062), match-inputs re-check (000063), keyset indexes (000065), CISA KEV ransomware use and dates on `cves` (000066), API key scope (000067), delivery chunk progress (000068), distribution fix first sightings (000069), encrypted channel signing secrets (000070), browser sessions and DBSC challenges (000071), `refresh_tokens.session_id` (000072) and its index (000073), alert-event fan-out payloads (000074), account emails unique whatever their case (000075), report frequency and weekday (000076), last failure of a report (000077), invitation mail records (000078), email recipients on `notification_deliveries` (000081)
 
 ---
 

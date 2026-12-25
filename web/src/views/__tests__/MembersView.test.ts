@@ -391,6 +391,26 @@ describe('MembersView', () => {
         expect(mockPush.mock.calls).toEqual([['/cves']])
       })
 
+      it('leaves the page of another organization alone that is on screen by then', async () => {
+        const auth = setupAuthStore('admin')
+        const deletes = holdOrgRequests(mockDELETE)
+        mockMembersSuccess([makeMember({ user_id: TEST_USER_ID, role: 'admin' })])
+        mockInvitationsSuccess([])
+        await mountView()
+        await flushPromises()
+        await clickTestId('remove-member-btn')
+        await flushPromises()
+        await clickTestId('confirm-remove-btn')
+        mockMembersSuccess()
+        mockInvitationsSuccess([])
+        auth.setActiveOrg(ORG_B_ID)
+        await flushPromises()
+        await deletes.answer('/orgs/{org_id}/members/{user_id}', TEST_ORG_ID, ok(undefined))
+        expect(auth.user!.orgs!.map((org) => org.org_id)).toEqual([ORG_B_ID])
+        expect(auth.activeOrgId).toBe(ORG_B_ID)
+        expect(mockPush).not.toHaveBeenCalled()
+      })
+
       it('changes nothing when it is refused', async () => {
         const auth = await removeSelf(problem(403, undefined, 'forbidden'))
         expect(auth.user!.orgs).toHaveLength(2)

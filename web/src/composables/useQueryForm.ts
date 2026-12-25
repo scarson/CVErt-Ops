@@ -155,9 +155,8 @@ export function useQueryForm(options: {
       }
     }
     const result = await request()
-    if (left || !isUnconfirmed(result.response)) return result
+    if (!isUnconfirmed(result.response)) return result
     const { data, response } = await read()
-    if (left) return refusedWith('')
     followRecord(data ?? null)
     return data && !changed() ? { data, response } : refusedWith(MAYBE_SAVED)
   }

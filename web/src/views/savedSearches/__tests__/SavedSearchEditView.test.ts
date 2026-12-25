@@ -585,6 +585,16 @@ describe('SavedSearchEditView', () => {
         expect(saves()).toEqual([{ query_json: LOW, is_shared: true }])
       })
 
+      it('sends only the part again that it sent before', async () => {
+        await openEdit({ name: 'Before' })
+        await get('search-name').setValue('Mine')
+        answers[SEARCH] = lost
+        api.PATCH.mockResolvedValue(lost)
+        await submit()
+        await submit()
+        expect(saves()).toEqual([{ name: 'Mine' }, { name: 'Mine' }])
+      })
+
       it('sends the earlier values while it cannot tell what is saved', async () => {
         await loseAnswer(lost)
         expect(get('form-error').text()).toBe(MAYBE)

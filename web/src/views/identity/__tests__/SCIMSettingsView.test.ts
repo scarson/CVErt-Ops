@@ -442,6 +442,18 @@ describe('SCIMSettingsView', () => {
         expect(text('scim-form-outcome')).toBe('Saved.')
       })
 
+      it('keeps an edit that is not stored', async () => {
+        await mountPage()
+        await click('scim-enabled')
+        const edited = getInput('scim-enabled').checked
+        answers[PATH] = ok(makeSCIMConfig())
+        mockPATCH.mockResolvedValue(noAnswer())
+        await save()
+        expect(getInput('scim-enabled').checked).toBe(edited)
+        await save()
+        expect(mockPATCH.mock.lastCall![1]).toMatchObject({ body: { enabled: edited } })
+      })
+
       it('compares with what is stored by then', async () => {
         await mountPage()
         await select('scim-default-role', 'member')

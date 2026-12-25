@@ -28,7 +28,7 @@ This document serves three audiences. Start here, then go directly to the sectio
 | 2 | [Database & Query Patterns](#2-database--query-patterns) | Store methods, migrations, SQL, RLS, transaction helpers | DB-1 – DB-30 | §2.C |
 | 3 | [Authentication & Security](#3-authentication--security) | Auth, OAuth, JWT, API keys, MFA, lockout, secrets, DBSC | AUTH-1 – AUTH-38 | §3.C |
 | 4 | [API Design & HTTP](#4-api-design--http) | HTTP handlers, middleware, pagination, validation | API-1 – API-19 | §4.C |
-| 5 | [Notification & Alert Evaluation](#5-notification--alert-evaluation) | Alerts, delivery, webhooks, fan-out, debounce | NOTIFY-1 – NOTIFY-33 | §5.C |
+| 5 | [Notification & Alert Evaluation](#5-notification--alert-evaluation) | Alerts, delivery, webhooks, fan-out, debounce | NOTIFY-1 – NOTIFY-34 | §5.C |
 | 6 | [Architecture & Operations](#6-architecture--operations) | Startup, config, deployment, scheduling, cross-cutting | ARCH-1 – ARCH-49 | §6.C |
 | A | [Historical Changelog](#appendix-a-historical-changelog) | Provenance, validation dates, review process meta-observations | — | — |
 | B | [Unified Summary Table](#appendix-b-unified-summary-table) | All pitfalls at a glance, with severity and status | — | — |
@@ -2430,7 +2430,7 @@ A batch evaluator cycle that matches 200 CVEs against a single rule produces 200
 
 Grouped notifications (see NOTIFY-15) can produce payloads that exceed channel-specific size limits. Slack Block Kit rejects messages over 50 blocks with `400 invalid_blocks`, silently dropping the entire batch. Email providers reject messages over typical size limits.
 
-**Fix:** Truncate notification payloads at channel-appropriate limits. Email: cap at 25 CVEs with a "N more — view in dashboard" footer (implemented). Slack (webhook `format` `slack`): chunk at 20 CVEs per message, delivered one after another, with progress recorded per chunk so a retry resumes after the last accepted chunk (implemented, `internal/notify/chunked_delivery.go`; PLAN.md §11.3). Teams (`format` `teams`): 10 CVEs per message through the same loop, with text cut so a message stays below 28 KB in UTF-8 and in UTF-16; a card over the limit fails inside the workflow after the request was answered `202`, so no error reports it. Webhook: no truncation needed (consumers control their own parsing).
+**Fix:** Truncate notification payloads at channel-appropriate limits. Email: at most 25 CVEs in alert, resolution and digest emails (`emailCVECap`), then "Showing 25 of N CVEs" with a link; the subject and the heading keep N (implemented). Slack (webhook `format` `slack`): chunk at 20 CVEs per message, delivered one after another, with progress recorded per chunk so a retry resumes after the last accepted chunk (implemented, `internal/notify/chunked_delivery.go`; PLAN.md §11.3). Teams (`format` `teams`): 10 CVEs per message through the same loop, with text cut so a message stays below 28 KB in UTF-8 and in UTF-16; a card over the limit fails inside the workflow after the request was answered `202`, so no error reports it. Webhook: no truncation needed (consumers control their own parsing).
 
 ---
 
@@ -2636,6 +2636,18 @@ The same lock waits moved fire times. A new event took `now()` for `first_fired_
 
 ---
 
+### NOTIFY-34: A Mail Server Answers per Recipient, and "Accepted" Comes Before the Last Error
+
+**The Flaw:** An email to several recipients was treated as one request with one answer. go-mail's `Send` asks the server about every recipient and, when it refuses one, resets the transaction, so nobody gets the message. And `DialAndSend` reports any later error of the connection, such as a failed `RSET` or `QUIT`, although the server had already accepted the message.
+
+**Why It Matters:** One mailbox that no longer exists stopped a channel's email for everybody in it. A server that closed the connection right after its `250` got the same message again at every retry. A person asking for a sign-in code read that no mail was sent, while the code was in the inbox.
+
+**The Fix:** `EmailSendToEach` (`internal/notify/email.go`) runs the SMTP transaction on go-mail's `smtp.Client`, under time limits of its own (`connect`, `allow`), because go-mail applies its timeout to each step of connecting and ignores the context afterwards: `RCPT` for each recipient, `DATA` for those accepted. A `5xx` refuses that recipient for good; a `4xx`, a `552` or a lost connection leaves them waiting. After the `250` that follows the text, errors go to the log only. When the connection or the time ends before that `250`, the server may have the message all the same: the recipients stay waiting, so a message can arrive twice but is never lost. The worker stores the answers (`RecordEmailRecipients`) under its claim and sends the next attempt only to recipients without one. Do not send email with go-mail's `Send` or `DialAndSend`. Tests: `internal/notify/email_recipients_test.go`, against `testutil.ScriptedSMTP`.
+
+**The Lesson:** When a request concerns several parties, find out for which of them the other side answers, and store the answers one by one. When a protocol has a point at which the other side takes responsibility, an error after that point is not a failure: decide the outcome there, not at the end of the call.
+
+---
+
 ### Review Checklist
 
 - [ ] Activation scan runs in silent mode (writes `alert_events` but does NOT enqueue notification deliveries)?
@@ -2667,6 +2679,7 @@ The same lock waits moved fire times. A new event took `now()` for `first_fired_
 - [ ] Retention keeps a row while another component reads it as state, and ages it from the end of that state; rows whose state cannot end are deleted too (NOTIFY-33)?
 - [ ] Whether an alert event's fan-out is still owed is read from the event (`fanout_payload` not null on an open event), and the claim that clears it commits with the deliveries; nothing infers a fan-out from delivery rows or their timestamps; a resolution's deliveries commit with the resolve (NOTIFY-27)?
 - [ ] Every occurrence of a recurring schedule is built from the stored time of day and a calendar date, never from the previous occurrence, and is tested at a time a clock change skips (NOTIFY-28)?
+- [ ] An email's outcome is decided per recipient and at the server's `250` after the text: a refused recipient does not stop the others, a retry goes only to those without an answer, and a later connection error is only logged (NOTIFY-34)?
 - [ ] A long job writes its result only if the input it read is unchanged, compared in the writing statement and not by status alone, and a request that arrives while the job runs causes another run (`EnqueueJobOrRerun`) (NOTIFY-29)?
 
 ### See Also
@@ -3518,6 +3531,7 @@ These findings were predictive. Many proved accurate when implementation began; 
 | 2026-12-25 | Alert events written from an earlier reading | Notification (NOTIFY-31) | Empirical — with a change placed between an evaluation's read and its writes, a newer fire was closed with a false resolution and an ended match fired, on the realtime, batch and EPSS paths |
 | 2026-12-25 | Batch run at the job's time limit | Notification (NOTIFY-32) | Empirical — with a job limit shorter than one rule's evaluation, the cursor, the held-run count and the run rows were never written, and the next run did the same work again |
 | 2026-12-25 | Retention of open alert events | Notification (NOTIFY-33) | Empirical — after a cleanup, the same match fired a second time and the end of the match sent nothing |
+| 2026-12-25 | Email deliveries to several recipients | Notification (NOTIFY-34; NOTIFY-16 updated) | Empirical — review of email delivery; each case was reproduced by a failing test |
 | 2026-12-25 | Review of what feed adapters pass over | Feeds (FEED-30) | Source trace and tests — in every adapter, a record that could not be read, or that had no ID, was passed over with a log line at most while the run succeeded |
 | 2026-12-25 | First imports that made no progress | Feeds (FEED-31) | Empirical — NVD's first 66 windows were empty and none was saved; tests with sources that refuse the fourth request of each run never finished a walk |
 
@@ -3563,10 +3577,10 @@ All pitfalls by domain, with entry count and key themes. For detailed status per
 | §2 Database & Query | DB-1 – DB-30 | EPSS two-statement pattern + advisory locks, FTS isolation, RLS dual-layer (org_id + SET LOCAL), transaction helper selection, IS DISTINCT FROM guards, CREATE INDEX CONCURRENTLY, soft-delete partial indexes, ANY() arrays, nullable zero-value, bounded btree keys over feed text, cleanup deletes and upserts safe against a concurrent writer, literal prefixes without LIKE |
 | §3 Auth & Security | AUTH-1 – AUTH-38 | JWT WithValidMethods, argon2 semaphore (non-blocking), refresh JTI + theft detection, OAuth state/nonce, API keys (opaque + sha256), webhook HMAC + redirect SSRF, identity by provider_user_id, atomic token consumption, security code dedup, enumeration-safe error paths, in-memory state eviction/normalization, DBSC status codes and single-use challenges, registration bound by challenge and refresh cookie, no session end from unauthenticated refusals, 503 for server faults, earlier session ended on hand-over to another identity, org-configured identity provider URLs fetched only through the SSRF-safe client, credential-bearing request IDs replaced before adoption |
 | §4 API & HTTP | API-1 – API-19 | WithoutCancel for background goroutines, PATCH pointer types, RequestSize + Slowloris timeouts, keyset pagination composite cursor, pgx SimpleProtocol, unique constraint → 409, PATCH/POST validation parity, API contract consistency, admin dynamic resource discovery, commit-order polling cursor, fresh context for in-process dispatch, one decoder for a value validated and used in different places, validator and decoder agreeing on member names (security: API-15), `UnmarshalJSONFrom` for v2 strictness, `omitzero` + `nullable:"false"`, own wording for json/v2 errors |
-| §5 Notification & Alert | NOTIFY-1 – NOTIFY-33 | Activation scan (silent + async + paginated + zombie sweep), EPSS separate evaluator, dry-run isolation, rejected CVE filter, webhook delivery (3-phase + timeout + MaxConnsPerHost + body drain), fan-out (WaitGroup + per-channel continue), debounce, soft-delete channels, retry jitter, evaluator cursor re-scan window, digest re-scan window with sent-version list, digest total count beyond the row limit, digest claim held for the whole run, alert debounce index over open batches only, per-event state read in the writing transaction, fan-out obligation recorded on the event and claimed with its deliveries, recurring runs built from their calendar date, long job result tied to the input it read, job outcome written after the time limit, retention of rows that hold state |
+| §5 Notification & Alert | NOTIFY-1 – NOTIFY-34 | Activation scan (silent + async + paginated + zombie sweep), EPSS separate evaluator, dry-run isolation, rejected CVE filter, webhook delivery (3-phase + timeout + MaxConnsPerHost + body drain), fan-out (WaitGroup + per-channel continue), debounce, soft-delete channels, retry jitter, evaluator cursor re-scan window, digest re-scan window with sent-version list, digest total count beyond the row limit, digest claim held for the whole run, alert debounce index over open batches only, per-event state read in the writing transaction, fan-out obligation recorded on the event and claimed with its deliveries, recurring runs built from their calendar date, long job result tied to the input it read, job outcome written after the time limit, retention of rows that hold state, email outcome per recipient |
 | §6 Architecture & Ops | ARCH-1 – ARCH-49 | RLS deployment config, timezone/automemlimit/SimpleProtocol imports, migration locks, DST-safe scheduling, connection pool sizing, statement timeout, rate limiter eviction, feature flag enforcement points, infrastructure-consumer connection, silent error suppression, config constant invariants, goroutine lifecycle (WithoutCancel + join + semaphore + timeout), stable bytes for hash inputs (v1 marshal, RFC 8785, v2 map order), hash inputs reduced to what is material |
 
-**Total: 199 pitfall IDs across 6 domains (FEED 30, DB 30, AUTH 38, API 19, NOTIFY 33, ARCH 49); DB-23 and ARCH-27 point to other entries.**
+**Total: 200 pitfall IDs across 6 domains (FEED 30, DB 30, AUTH 38, API 19, NOTIFY 34, ARCH 49); DB-23 and ARCH-27 point to other entries.**
 
 ---
 

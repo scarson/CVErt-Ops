@@ -25,9 +25,6 @@ import (
 // versions already sent out of it (implementation-pitfalls.md NOTIFY-21).
 const digestRescanWindow = 2 * time.Minute
 
-// digestEmailCVECap is the most CVEs one digest email lists (PLAN.md §12.1).
-const digestEmailCVECap = 25
-
 // What a digest covers, the scope of its payload. A payload without one covers every CVE.
 const (
 	digestScopeAll             = "all"              // the report has no watchlists
@@ -373,13 +370,10 @@ func (w *Worker) digestScope(ctx context.Context, run *store.DigestRun) (string,
 }
 
 // digestTemplateData builds the digest email's template data from a digest
-// payload: the first digestEmailCVECap CVEs and the payload's total, marked
+// payload: the first emailCVECap CVEs and the payload's total, marked
 // truncated when the total exceeds the CVEs listed.
 func digestTemplateData(p digestPayload, reportName, orgName, externalURL string) DigestTemplateData {
-	summaries := snapshotsToCVESummaries(p.CVEs, externalURL)
-	if len(summaries) > digestEmailCVECap {
-		summaries = summaries[:digestEmailCVECap]
-	}
+	summaries := snapshotsToCVESummaries(p.CVEs[:min(len(p.CVEs), emailCVECap)], externalURL)
 	title := "Daily Digest"
 	if p.Frequency == DigestWeekly {
 		title = "Weekly Digest"

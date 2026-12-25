@@ -280,7 +280,7 @@ func TestLoad_Defaults(t *testing.T) {
 		{"DBSCEnabled", cfg.DBSCEnabled, true},
 		{"Argon2MaxConcurrent", cfg.Argon2MaxConcurrent, 5},
 		// Email
-		{"SMTPHost", cfg.SMTPHost, "localhost"},
+		{"SMTPHost", cfg.SMTPHost, ""},
 		{"SMTPPort", cfg.SMTPPort, 1025},
 		{"SMTPFrom", cfg.SMTPFrom, "cvert-ops@localhost"},
 		{"SMTPTLS", cfg.SMTPTLS, false},

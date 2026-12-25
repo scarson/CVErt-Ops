@@ -27,10 +27,10 @@ func TestNewWorker_RefusesMaxConcurrentPerOrgBelowOne(t *testing.T) {
 	}
 }
 
-// TestNewWorker_RefusesStuckThresholdBelowSlackAttempt checks that a stuck threshold a
-// Slack attempt can outlast (the attempt budget plus one client timeout) is refused: the
+// TestNewWorker_RefusesStuckThresholdBelowAttempt checks that a stuck threshold that a
+// Slack attempt (the attempt budget plus one client timeout) or an email can outlast is refused: the
 // delivery could be handed to another claim while this attempt still sends.
-func TestNewWorker_RefusesStuckThresholdBelowSlackAttempt(t *testing.T) {
+func TestNewWorker_RefusesStuckThresholdBelowAttempt(t *testing.T) {
 	t.Parallel()
 	for _, threshold := range []time.Duration{time.Second, slackAttemptBudget, minStuckThreshold - time.Millisecond, -time.Minute} {
 		func() {
@@ -44,8 +44,8 @@ func TestNewWorker_RefusesStuckThresholdBelowSlackAttempt(t *testing.T) {
 			NewWorker(nil, nil, WorkerConfig{MaxConcurrentPerOrg: 1, StuckThreshold: threshold}, FixedSMTP(SmtpConfig{}), "", SecretKeys)
 		}()
 	}
-	if minStuckThreshold != 40*time.Second {
-		t.Errorf("minStuckThreshold = %v, want 40s (30s attempt budget plus 10s client timeout)", minStuckThreshold)
+	if minStuckThreshold != 75*time.Second {
+		t.Errorf("minStuckThreshold = %v, want 75s (an email's 15s dial, 25s envelope, 30s message and 5s QUIT)", minStuckThreshold)
 	}
 	for _, threshold := range []time.Duration{0, minStuckThreshold, 2 * time.Minute} {
 		if w := NewWorker(nil, nil, WorkerConfig{MaxConcurrentPerOrg: 1, StuckThreshold: threshold}, FixedSMTP(SmtpConfig{}), "", SecretKeys); w == nil {

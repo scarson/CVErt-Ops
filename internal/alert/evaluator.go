@@ -153,10 +153,7 @@ func (e *Evaluator) EvaluateRealtime(ctx context.Context, cveID string) error {
 		totalMatches += matchCount
 		// Realtime: only write a run row if there was a match, partial, or error.
 		if matchCount > 0 || partial || evalErr != nil {
-			status, errMsg := runStatus(partial, evalErr)
-			if run, runErr := e.rules.InsertAlertRuleRun(ctx, rule.ID, rule.OrgID, "realtime"); runErr == nil {
-				_ = e.rules.UpdateAlertRuleRun(ctx, run.ID, status, int32(candidatesEval), int32(matchCount), errMsg) //nolint:gosec // G115: one candidate CVE, so both counts are at most 1
-			}
+			e.recordRun(ctx, rule, "realtime", candidatesEval, matchCount, partial, evalErr)
 		}
 	}
 	metrics.AlertRulesEvaluatedTotal.WithLabelValues("realtime").Add(float64(len(rules)))
@@ -301,10 +298,7 @@ func (e *Evaluator) evaluateBatchPath(ctx context.Context, cfg batchConfig) erro
 			failedRuleIDs = append(failedRuleIDs, rule.ID)
 		}
 		totalMatches += matchCount
-		status, errMsg := runStatus(partial, evalErr)
-		if run, runErr := e.rules.InsertAlertRuleRun(ctx, rule.ID, rule.OrgID, cfg.metricsLabel); runErr == nil {
-			_ = e.rules.UpdateAlertRuleRun(ctx, run.ID, status, int32(candidatesEval), int32(matchCount), errMsg) //nolint:gosec // G115: summed over the run's changed CVEs; assumes fewer than 2^31 of them
-		}
+		e.recordRun(ctx, rule, cfg.metricsLabel, candidatesEval, matchCount, partial, evalErr)
 	}
 
 	metrics.AlertRulesEvaluatedTotal.WithLabelValues(cfg.metricsLabel).Add(float64(len(rules)))
@@ -1304,6 +1298,20 @@ func (e *Evaluator) writeCursor(ctx context.Context, feedName string, cur evalCu
 		return fmt.Errorf("write cursor %s: %w", feedName, err)
 	}
 	return nil
+}
+
+// recordRun writes the alert_rule_runs row of a finished evaluation of rule on path. A
+// failed write is logged and does not fail the evaluation, whose events are committed: it
+// leaves the run without a row, or its row in status 'running'.
+func (e *Evaluator) recordRun(ctx context.Context, rule *store.ActiveRuleRow, path string, candidatesEval, matchCount int, partial bool, evalErr error) {
+	status, errMsg := runStatus(partial, evalErr)
+	run, err := e.rules.InsertAlertRuleRun(ctx, rule.ID, rule.OrgID, path)
+	if err == nil {
+		err = e.rules.UpdateAlertRuleRun(ctx, run.ID, status, int32(candidatesEval), int32(matchCount), errMsg) //nolint:gosec // G115: summed over the run's changed CVEs; assumes fewer than 2^31 of them
+	}
+	if err != nil {
+		e.log.Error("record rule run", "rule_id", rule.ID, "path", path, "status", status, "err", err)
+	}
 }
 
 // runStatus returns the run status string and optional error message for UpdateAlertRuleRun.

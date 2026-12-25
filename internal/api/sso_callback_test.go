@@ -3,9 +3,11 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -31,7 +33,14 @@ const (
 type callbackOrg struct {
 	id, connID string
 	mock       *testutil.MockOIDC
-	tokenCalls *atomic.Int32 // requests to the provider's token endpoint
+	tokenCalls *tokenCalls
+}
+
+// tokenCalls counts the requests to a provider's token endpoint and keeps the redirect_uri of the
+// last one, which RFC 6749 §4.1.3 has a provider compare with that of the authorization request.
+type tokenCalls struct {
+	atomic.Int32
+	redirectURI atomic.Value
 }
 
 // callbackFixture is a server with GitHub and Google sign-in and two orgs with an SSO connection
@@ -47,17 +56,21 @@ type callbackFixture struct {
 
 const callbackMemberEmail = "callback-member@example.com"
 
-// countTokenCalls puts a proxy that counts requests in front of the mock's token endpoint.
-func countTokenCalls(t *testing.T, mock *testutil.MockOIDC) (proxy *testutil.MockOIDC, calls *atomic.Int32) {
+// countTokenCalls puts a proxy that records requests in front of the mock's token endpoint.
+func countTokenCalls(t *testing.T, mock *testutil.MockOIDC) (proxy *testutil.MockOIDC, calls *tokenCalls) {
 	t.Helper()
 	target, err := url.Parse(mock.Server.URL)
 	if err != nil {
 		t.Fatalf("parse provider URL: %v", err)
 	}
-	calls = new(atomic.Int32)
+	calls = &tokenCalls{} //nolint:exhaustruct // zero values
 	toMock := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) { r.SetURL(target) }}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		form, _ := url.ParseQuery(string(body))
+		calls.redirectURI.Store(form.Get("redirect_uri"))
 		toMock.ServeHTTP(w, r)
 	}))
 	t.Cleanup(server.Close)
@@ -258,6 +271,14 @@ func TestCallbacks_FinishOnlyTheirOwnFlows(t *testing.T) {
 						requireLinkOutcome(t, answer, first.id, "linked")
 					} else {
 						requireSignedIn(t, answer)
+					}
+					for _, org := range f.orgs {
+						if s.own != signInCallbackPath(org.id) && s.own != linkCallbackPath(org.id) {
+							continue
+						}
+						if sent := org.tokenCalls.redirectURI.Load(); sent != flow.redirectURI {
+							t.Errorf("the code exchange sent the redirect_uri %q, want the one of the start, %q", sent, flow.redirectURI)
+						}
 					}
 					return
 				}

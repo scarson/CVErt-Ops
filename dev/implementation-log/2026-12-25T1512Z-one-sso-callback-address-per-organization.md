@@ -42,5 +42,5 @@
 - **Web:** all unit tests, lint, type-check and build pass
 - **Deliberate breaks:** 41, of which 40 are caught by a test. The other one, an ignored error of the delete of links, changes nothing: Postgres refuses to commit the failed transaction
 - **Keycloak 26.4:** two orgs with a realm each, and then both with one realm and one client, in Chrome: linking, sign-ins side by side, answers taken to the other org's address, another `iss` or none, another flow's code, org IDs in other forms, a membership that ends and an issuer that changes during a sign-in
-- **Load:** links, sign-ins, removals, joins, deactivations, role and SCIM group changes, issuer changes and deletes of the connection against one org for a minute: no error, no deadlock, and no link without the membership it was made under
+- **Load:** links, sign-ins, removals, joins, deactivations, role and SCIM group changes, issuer changes and deletes of the connection against one org for a minute: no deadlock and no other error. That a link cannot outlive the membership is shown by the tests that hold one transaction open, not by this run
 - **Browser:** the settings page, a link, sign-ins of two orgs side by side, a refused answer, a connection made again and a removed member, in Chrome against the server, a database and a mock provider that accepts registered addresses only, at 1280 and 375 px

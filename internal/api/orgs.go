@@ -248,7 +248,9 @@ func (srv *Server) listMembersHandler(w http.ResponseWriter, r *http.Request) {
 
 // updateMemberRoleHandler handles PATCH /api/v1/orgs/{org_id}/members/{user_id}.
 // Requires admin+ (enforced by middleware). Supports updating role, active status,
-// and scim_exempt flag. Cannot change an existing owner's role or assign the owner
+// and scim_exempt flag; clearing the flag applies the role and the groups that the
+// member's SCIM groups map.
+// Cannot change an existing owner's role or assign the owner
 // role (use a transfer-ownership endpoint for that).
 func (srv *Server) updateMemberRoleHandler(w http.ResponseWriter, r *http.Request) {
 	orgID, ok := r.Context().Value(ctxOrgID).(uuid.UUID)
@@ -363,14 +365,29 @@ func (srv *Server) updateMemberRoleHandler(w http.ResponseWriter, r *http.Reques
 		oldState["active"], newState["active"] = active, *req.Active
 	}
 
-	// Handle scim_exempt flag.
+	// Handle scim_exempt flag. The end of an exemption gives the member the role their SCIM
+	// groups map, which replaces a role in the same request.
 	if req.SCIMExempt != nil && *req.SCIMExempt != current.ScimExempt {
-		if err := srv.store.UpdateOrgMemberSCIMExempt(r.Context(), orgID, targetID, *req.SCIMExempt); err != nil {
+		var roleChange *store.SCIMRoleChange
+		if *req.SCIMExempt {
+			err = srv.store.UpdateOrgMemberSCIMExempt(r.Context(), orgID, targetID, true)
+		} else {
+			roleChange, err = srv.store.EndSCIMExemption(r.Context(), orgID, targetID)
+		}
+		if err != nil {
 			slog.ErrorContext(r.Context(), "update scim exempt", "error", err)
 			writeProblem(w, http.StatusInternalServerError, "internal error")
 			return
 		}
 		oldState["scim_exempt"], newState["scim_exempt"] = current.ScimExempt, *req.SCIMExempt
+		if roleChange != nil {
+			if roleChange.NewRole != current.Role {
+				oldState["role"], newState["role"] = current.Role, roleChange.NewRole
+			} else {
+				delete(oldState, "role")
+				delete(newState, "role")
+			}
+		}
 	}
 
 	// Re-read to get current state for response.

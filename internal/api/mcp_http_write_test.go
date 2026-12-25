@@ -180,8 +180,8 @@ func testMCPHTTPWriteTools(t *testing.T, f *mcpHTTPFixture, defaultEndpoint stri
 					t.Errorf("%s on %s: whoami write_tools_offered %q, want %q", tc.name, ws.name, got, want)
 				}
 				// A tool this key is not offered cannot be called: the SDK refuses it as unknown,
-				// with no inner request and no change.
-				before := ws.server.tokens(k.orgID)
+				// with no inner request and no change. Each such call spends one token.
+				before, refused := ws.server.tokens(k.orgID), 0.0
 				for _, name := range []string{add, remove} {
 					if slices.Contains(want, name) {
 						continue
@@ -191,9 +191,10 @@ func testMCPHTTPWriteTools(t *testing.T, f *mcpHTTPFixture, defaultEndpoint stri
 						args = removeArgs(wl, itemID)
 					}
 					assertUnknownTool(t, tc.name+" on "+ws.name, session, name, args)
+					refused++
 				}
-				if after := ws.server.tokens(k.orgID); after != before {
-					t.Errorf("%s on %s: refused calls spent %v tokens", tc.name, ws.name, before-after)
+				if spent := before - ws.server.tokens(k.orgID); spent != refused {
+					t.Errorf("%s on %s: %v refused calls spent %v tokens, want one each", tc.name, ws.name, refused, spent)
 				}
 			}
 			if got := f.watchlistItemIDs(t, k.orgID, wl); !slices.Equal(got, []string{"cve:CVE-2021-44228"}) {
@@ -211,8 +212,8 @@ func testMCPHTTPWriteTools(t *testing.T, f *mcpHTTPFixture, defaultEndpoint stri
 		for name, args := range map[string]map[string]any{add: addArgs(wl, "CVE-2026-0001"), remove: removeArgs(wl, f.onlyItemID(t, k.orgID, wl))} {
 			assertUnknownTool(t, "default deployment", session, name, args)
 		}
-		if after := f.tokens(k.orgID, 1000); after != before {
-			t.Errorf("default deployment: refused calls spent %v tokens", before-after)
+		if spent := before - f.tokens(k.orgID, 1000); spent != 2 {
+			t.Errorf("default deployment: 2 refused calls spent %v tokens, want one each", spent)
 		}
 		if got := f.watchlistItemIDs(t, k.orgID, wl); !slices.Equal(got, []string{"cve:CVE-2021-44228"}) {
 			t.Errorf("default deployment: watchlist holds %q, want it unchanged", got)

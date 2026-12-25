@@ -691,7 +691,9 @@ func (s *Store) CountActiveOrgOwners(ctx context.Context, orgID uuid.UUID) (int,
 	return int(n), err
 }
 
-// UpdateOrgMemberSCIMExempt sets the scim_exempt flag on the org member row.
+// UpdateOrgMemberSCIMExempt sets the scim_exempt flag on the org member row, and nothing
+// else: EndSCIMExemption clears it and applies the role and the groups that the
+// member's SCIM groups map.
 func (s *Store) UpdateOrgMemberSCIMExempt(ctx context.Context, orgID, userID uuid.UUID, exempt bool) error {
 	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
 		if err := q.UpdateOrgMemberSCIMExempt(ctx, generated.UpdateOrgMemberSCIMExemptParams{

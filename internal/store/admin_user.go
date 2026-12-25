@@ -109,8 +109,9 @@ func (s *Store) AdminGetUserByID(ctx context.Context, userID uuid.UUID) (*genera
 // one transaction: it sets disabled_at, increments token_version, which ends every session
 // and pending sign-in, deletes the user's remember-device tokens and invalidates the user's
 // outstanding password reset tokens. Enabling the account restores none of them. For a user
-// already disabled it changes nothing and returns sql.ErrNoRows.
-func (s *Store) AdminDisableUser(ctx context.Context, userID uuid.UUID) (*generated.User, error) {
+// already disabled it changes nothing and returns sql.ErrNoRows. The events are stored in the
+// same transaction.
+func (s *Store) AdminDisableUser(ctx context.Context, userID uuid.UUID, events ...InsertSecurityEventParams) (*generated.User, error) {
 	var user generated.User
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
 		var err error
@@ -119,7 +120,10 @@ func (s *Store) AdminDisableUser(ctx context.Context, userID uuid.UUID) (*genera
 		if err != nil {
 			return err
 		}
-		return revokeDevicesAndResetLinks(ctx, q, userID)
+		if err := revokeDevicesAndResetLinks(ctx, q, userID); err != nil {
+			return err
+		}
+		return insertSecurityEvents(ctx, q, events...)
 	})
 	if err != nil {
 		return nil, err
@@ -127,13 +131,17 @@ func (s *Store) AdminDisableUser(ctx context.Context, userID uuid.UUID) (*genera
 	return &user, nil
 }
 
-// AdminEnableUser clears disabled_at on a user.
-func (s *Store) AdminEnableUser(ctx context.Context, userID uuid.UUID) (*generated.User, error) {
+// AdminEnableUser clears disabled_at on a user and stores the events in the same transaction.
+// For a user who is not disabled it changes nothing and returns sql.ErrNoRows.
+func (s *Store) AdminEnableUser(ctx context.Context, userID uuid.UUID, events ...InsertSecurityEventParams) (*generated.User, error) {
 	var user generated.User
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
 		var err error
 		user, err = q.AdminEnableUser(ctx, userID)
-		return err
+		if err != nil {
+			return err
+		}
+		return insertSecurityEvents(ctx, q, events...)
 	})
 	if err != nil {
 		return nil, err
@@ -141,13 +149,17 @@ func (s *Store) AdminEnableUser(ctx context.Context, userID uuid.UUID) (*generat
 	return &user, nil
 }
 
-// AdminUnlockUser clears locked_at and resets failed_login_count.
-func (s *Store) AdminUnlockUser(ctx context.Context, userID uuid.UUID) (*generated.User, error) {
+// AdminUnlockUser clears locked_at, resets failed_login_count and stores the events in the
+// same transaction. For a user who is not locked it changes nothing and returns sql.ErrNoRows.
+func (s *Store) AdminUnlockUser(ctx context.Context, userID uuid.UUID, events ...InsertSecurityEventParams) (*generated.User, error) {
 	var user generated.User
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
 		var err error
 		user, err = q.AdminUnlockUser(ctx, userID)
-		return err
+		if err != nil {
+			return err
+		}
+		return insertSecurityEvents(ctx, q, events...)
 	})
 	if err != nil {
 		return nil, err
@@ -173,8 +185,9 @@ func (s *Store) AdminForcePasswordReset(ctx context.Context, userID uuid.UUID) (
 // ends what the user's earlier credentials gave access to, in one transaction: it sets
 // force_password_reset, increments token_version, deletes the user's remember-device
 // tokens and invalidates the user's outstanding password reset tokens. A flag that is
-// already set is not an error, so a repeated call still ends the user's sessions.
-func (s *Store) ForcePasswordReset(ctx context.Context, userID uuid.UUID) error {
+// already set is not an error, so a repeated call still ends the user's sessions. The events
+// are stored in the same transaction.
+func (s *Store) ForcePasswordReset(ctx context.Context, userID uuid.UUID, events ...InsertSecurityEventParams) error {
 	return s.withBypassTx(ctx, func(q *generated.Queries) error {
 		// The user's row comes first, as in replacePassword.
 		if _, err := q.AdminForcePasswordReset(ctx, userID); err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -183,6 +196,9 @@ func (s *Store) ForcePasswordReset(ctx context.Context, userID uuid.UUID) error 
 		if _, err := q.IncrementTokenVersion(ctx, userID); err != nil {
 			return fmt.Errorf("invalidate sessions: %w", err)
 		}
-		return revokeDevicesAndResetLinks(ctx, q, userID)
+		if err := revokeDevicesAndResetLinks(ctx, q, userID); err != nil {
+			return err
+		}
+		return insertSecurityEvents(ctx, q, events...)
 	})
 }

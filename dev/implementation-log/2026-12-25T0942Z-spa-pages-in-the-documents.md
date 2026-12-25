@@ -26,5 +26,5 @@ The binary with the embedded SPA, its own PostgreSQL 18, 71 CVEs from `testutil.
 
 ## Gotchas discovered
 
-- **Alert evaluation needs the feed scheduler:** `alert:batch` and `alert:epss` are entries of the feed scheduler (`internal/ingest/scheduler.go`), so a server with `FEED_SCHEDULER_ENABLED=false` does not evaluate rules for changed CVEs. To test alerts without reaching the feeds, leave the scheduler on and give the server a proxy that refuses connections.
+- **The batch and EPSS evaluations need the feed scheduler:** `alert:batch` and `alert:epss` are entries of it (`internal/ingest/scheduler.go`). With `FEED_SCHEDULER_ENABLED=false`, rules are evaluated only for the CVEs of a feed run, not for one that arrives through the ingest endpoint. To test alerts without reaching the feeds, leave the scheduler on and give the server a proxy that refuses connections.
 - **The browser logs a console error for every 4xx answer.** The SSO and SCIM pages read a configuration that may not exist, so a 404 there is expected.

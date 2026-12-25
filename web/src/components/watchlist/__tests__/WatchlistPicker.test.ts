@@ -1,4 +1,4 @@
-// ABOUTME: Tests the choice of a rule's watchlists: every page loaded, and the selection kept.
+// ABOUTME: Tests the choice of watchlists: every page loaded, and the selection kept.
 // ABOUTME: Neither a failed load nor a deleted watchlist may change the selection by itself.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
@@ -22,6 +22,7 @@ async function mountPicker(modelValue: string[], props: Record<string, unknown> 
       'onUpdate:modelValue': (value: string[]) => wrapper.setProps({ modelValue: value } as never),
       ...props,
     },
+    slots: { hint: 'What the selection does.', deleted: 'Clear the deleted watchlists.' },
   })
   await flushPromises()
 }
@@ -100,6 +101,32 @@ describe('WatchlistPicker', () => {
     await wrapper.get('[data-testid="retry"]').trigger('click')
     await flushPromises()
     expect(box('b').element.checked).toBe(true)
+  })
+
+  // What holds the picker can give it the selection that the server has by now.
+  it('lists a watchlist that is selected from outside, by its name or as deleted', async () => {
+    mockGET.mockResolvedValue(page(['a']))
+    await mountPicker(['a'])
+    mockGET.mockResolvedValue(page(['a', 'made-since']))
+    await wrapper.setProps({ modelValue: ['a', 'made-since', 'gone'] } as never)
+    await flushPromises()
+    expect(box('made-since').element.labels![0]!.textContent).toContain('List made-since')
+    expect(box('gone').element.labels![0]!.textContent).toContain('Deleted watchlist')
+    expect(box('gone').element.checked).toBe(true)
+  })
+
+  it('loads the watchlists again when the selection is refused, so that a deleted one shows', async () => {
+    mockGET.mockResolvedValue(page(['a', 'b']))
+    await mountPicker(['a', 'b'])
+    expect(box('b').attributes('aria-invalid')).toBeUndefined()
+
+    mockGET.mockResolvedValue(page(['a']))
+    await wrapper.setProps({ error: 'one or more not found' } as never)
+    expect(box('b').attributes('aria-invalid')).toBe('true')
+    await flushPromises()
+    expect(box('b').element.labels![0]!.textContent).toContain('Deleted watchlist')
+    expect(selected()).toEqual(['a', 'b'])
+    expect(wrapper.text()).toContain('Clear the deleted watchlists.')
   })
 
   it('says when there is none', async () => {

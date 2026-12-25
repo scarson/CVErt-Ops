@@ -1509,7 +1509,7 @@ func TestWorker_Digest_Weekly(t *testing.T) {
 	if deliveries != 1 {
 		t.Errorf("digest deliveries = %d, want 1", deliveries)
 	}
-	if want := `{"cves": [], "scope": "all", "frequency": "weekly", "total_count": 0}`; string(payload) != want {
+	if want := `{"cves": [], "scope": "all", "frequency": "weekly", "total_count": 0, "deleted_watchlists": 0}`; string(payload) != want {
 		t.Errorf("payload = %s, want %s", payload, want)
 	}
 	got, err := s.GetScheduledReport(ctx, org.ID, report.ID)

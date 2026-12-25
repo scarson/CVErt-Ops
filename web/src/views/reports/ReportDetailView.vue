@@ -1,4 +1,4 @@
-<!-- ABOUTME: Page of one scheduled report: its settings, its runs and the channels it is sent to. -->
+<!-- ABOUTME: Page of one scheduled report: its settings, its runs, its watchlists and the channels it is sent to. -->
 <!-- ABOUTME: Members can edit, pause, resume and delete it. -->
 
 <script setup lang="ts">
@@ -10,15 +10,24 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import PageState from '@/components/PageState.vue'
 import ReportFormDialog from '@/components/reports/ReportFormDialog.vue'
 import ReportStatusBadge from '@/components/reports/ReportStatusBadge.vue'
-import ReportWatchlistsNote from '@/components/reports/ReportWatchlistsNote.vue'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import WatchlistLinks from '@/components/watchlist/WatchlistLinks.vue'
 import { useOrgResource } from '@/composables/useOrgResource'
 import { useOrgRole } from '@/composables/useOrgRole'
 import client from '@/lib/api/client'
 import { isUnconfirmed, problemMessage } from '@/lib/api/problems'
 import { formatDateTime } from '@/lib/dates'
 import { rememberFocus } from '@/lib/focus'
-import { nextRunText, scheduleText, SEVERITY_LABELS, type Report } from '@/lib/reports'
+import {
+  coveredSince,
+  FAILURE_LABELS,
+  failureText,
+  nextRunText,
+  scheduleText,
+  SEVERITY_LABELS,
+  type Report,
+} from '@/lib/reports'
 
 const props = defineProps<{ id: string }>()
 
@@ -216,12 +225,42 @@ async function deleteReport(): Promise<string | null> {
             <dd>{{ nextRunText(report) }}</dd>
             <dt class="text-muted-foreground">Last run</dt>
             <dd>{{ report.last_run_at ? formatDateTime(report.last_run_at, report.timezone) : 'Never' }}</dd>
+            <template v-if="report.last_failure">
+              <dt class="text-muted-foreground">Last failure</dt>
+              <dd class="min-w-0 space-y-1" data-testid="report-failure">
+                <p class="flex flex-wrap items-center gap-2">
+                  {{ formatDateTime(report.last_failure.at, report.timezone) }}
+                  <Badge variant="destructive">Run failed</Badge>
+                </p>
+                <p>{{ FAILURE_LABELS[report.last_failure.cause] }} {{ failureText(report) }}</p>
+              </dd>
+            </template>
             <dt class="text-muted-foreground">Severity</dt>
             <dd>{{ SEVERITY_LABELS[report.severity_threshold ?? ''] }}</dd>
             <dt class="text-muted-foreground">Empty digest</dt>
             <dd>{{ report.send_on_empty ? 'Sent' : 'Not sent' }}</dd>
           </dl>
-          <ReportWatchlistsNote :watchlist-ids="report.watchlist_ids" />
+        </section>
+
+        <section
+          aria-labelledby="report-watchlists-heading"
+          class="space-y-3"
+          data-testid="report-watchlists-section"
+        >
+          <h2 id="report-watchlists-heading" class="text-lg font-semibold">Watchlists</h2>
+          <p v-if="report.watchlist_ids.length === 0" class="text-sm">Digests of this report cover all CVEs.</p>
+          <template v-else>
+            <p class="text-sm">Digests of this report list only CVEs that affect an item of one of these watchlists:</p>
+            <WatchlistLinks :ids="report.watchlist_ids">
+              <template #allDeleted>
+                No watchlist is left, so no CVE can match this report until other watchlists are chosen for it, or none.
+                Until then, {{ report.send_on_empty ? 'its digests only say so' : 'it sends nothing' }}.
+              </template>
+            </WatchlistLinks>
+            <p class="text-sm text-muted-foreground">
+              Adding an item to a watchlist does not list CVEs that did not change since {{ coveredSince(report) }}.
+            </p>
+          </template>
         </section>
 
         <section aria-labelledby="report-channels-heading" class="space-y-3">

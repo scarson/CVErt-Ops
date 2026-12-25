@@ -70,6 +70,17 @@ Items that the orchestrator and Astra could not agree on, proposed test deletion
 
 **For you.** The old test now adds nothing the new one does not assert more strictly, but the two are not identical, so under the brief its removal is yours to decide. Options: delete it; fold it into the new test's file as one more case; or leave it. The orchestrator recommends deleting it, because a test that accepts every status but 200 reads as coverage and is not.
 
+### From PR #574, merged 2026-12-25: one proposed deletion and two production changes (open, needs Sam)
+
+PR #574 ("Alert and notification tests", from a cloud session its body names "Token budget orchestration") merged to `dev` at 08:45 UTC on 2026-12-25 as `d17006cb`, from Sam's GitHub account. It was not a campaign pull request and the campaign did not review it before it merged; the items below are from the `alert-notify` session's reading of it on `dev`.
+
+- **Proposed deletion, not done:** the pull request's body proposes deleting `TestEvaluatorActivation_KeysetPagination` (1,005 CVEs) because `TestEvaluateActivation_WritesEachPageOnce` (2,005 CVEs) covers nearly the same thing. The test is still there. The campaign's rule applies: a test is deleted only when it is provably identical to another, and any other deletion is Sam's. "Nearly the same" is not identical, so it stays until Sam says.
+- **Production change 1:** `RecordAlertEvent` (`internal/store/alert_rule.go`) returns `ErrFireWithoutPayload` and records nothing when an unsuspended org's match has no payload. Before, it stored an event that could never be delivered. The one production caller (`internal/alert/evaluator.go:697`) passes the payload its own query built.
+- **Production change 2:** `internal/notify/worker.go` logs a delivery whose channel was deleted at Info instead of Error. The delivery still fails as before, and a failed channel lookup is still an error.
+- **Three tests got slower**, by the pull request's own numbers, because they now seed through the merge pipeline: 2,005 CVEs from 4 to 10 s up to 13 to 17 s; 1,050 from 3 to 5 s up to 11 to 23 s; 1,005 from about 1 s up to 10 s. The `internal/alert` package as a whole got faster, 128 to 196 s down to 68 to 75 s.
+
+The campaign is reproducing the case comparison by name for the three packages and three break runs on `dev` (assigned to the `alert-notify` session at 08:48 UTC on 2026-12-25); the result goes in `review-pr-574-alert-and-notify-tests.md` in this directory.
+
 ### Part of the campaign cannot finish until the fan-out change merges (2026-12-14, for Sam's information)
 
 **What holds what.** The fan-out-per-event implementation (session "Implement alert fan-out recorded on the event", branch `claude/alert-fanout-impl-7f13e9`, plan `dev/plans/2026-12-14-alert-fanout-recorded-on-event-plan.md`) started at about 07:52 UTC. Its session said its PR is "many hours away, not tonight", and that you decide when it merges. Its file list (`CAMPAIGN.md` section 3) covers the large test files of `internal/alert` and `internal/notify`, nine test files in `internal/store`, and `internal/alert/evaluator.go`.
@@ -433,6 +444,24 @@ Sam can type into any child session, and the orchestrator does not see those mes
 **Outcome.** PR #500, merged at 22:31 UTC on 2026-12-14 as `b8f5c952`. Astra's review found no request, transaction or connection-pool ordering that makes the database-clock difference shorter than the statement timeout; the one exception is the database server's own clock stepping backwards, which the test comment states and for which no tolerance was added. `internal/api` passed whole-package on `dev` at 22:32 UTC.
 
 **Assigned** to the `api` session at 22:16 UTC, with a break (a shortened statement timeout must turn the test red) and an Astra review that is asked whether any ordering lets the database-clock difference fall short of the statement's wait. If reading the database clock does not work in that test, the session stops and reports options.
+
+### D18. The campaign lands the work of draft PR #574 in a successor pull request (2026-12-25, decided by the orchestrator on Sam's "You decide")
+
+**The problem.** On 2026-12-22 the fan-out work merged (PR #540) and the held units were released. Ten minutes later a session the campaign cannot identify (no session in the desktop app's list has its branch, `claude/alert-and-notify-tests`) opened draft PR #574. It contains the candidate-cap change of D11 and most of the `alert-notify` session's held units, and it changes the files of the `store-data` session's second unit. Both children stopped before pushing duplicates. Their read-only review (`review-pr-574-alert-and-notify-tests.md` in this directory) found the code good and found that the pull request shows no case set by name, no break runs and no review. PR #574 has had no commit since 23:16 UTC on 2026-12-22. Sam was asked on 2026-12-22 which session owns it and whether the campaign stands down; his answer on 2026-12-25 was "You decide".
+
+**Options considered.**
+- Land the children's own versions and let #574 conflict. Rejected: #574 covers more findings, some of its tests are stronger, and two versions of one change waste one of them.
+- Wait for #574's owner. Rejected: nobody has worked on it for two and a half days, and every remaining campaign unit in three packages is held by it.
+- Push the missing evidence and fixes to #574's branch. Rejected: two writers on one branch, and the owner cannot be told.
+- A successor pull request from a campaign branch that starts at #574's head. Chosen.
+
+**Decision.** The `alert-notify` session creates `claude/test-audit-alert-notify-tests` from #574's head, merges `dev`, and adds what a campaign pull request needs: the case set before and after by name, break runs (the cap, each helper, each strengthened test), timings for the tests that now seed thousands of CVEs through the merge pipeline, race and lint results, one Astra review, and the two leftovers of the review (a stale cursor comment and the SMTP dial check without a trailing colon). It does not push to, edit or close #574. The orchestrator comments once on #574 with a link when the successor is open. The children's own duplicate branches stay local and unpushed (`claude/test-audit-alert-cap` at `66fb117c`, `claude/store-activation-bulk-ingest` at `5c37691a`). The `store-data` session's remaining units in those files follow after the successor merges.
+
+**A production change carried by #574, listed here for Sam's later review.** `RecordAlertEvent` (`internal/store/alert_rule.go`) returns `ErrFireWithoutPayload` and records nothing when an unsuspended org's match has no payload; before, it stored an event that could never be delivered. The orchestrator judges it an unambiguous, safe correctness fix under the brief, on the child's reading that the one production caller always passes a payload. It stays in the successor with its test and a break run. If the child finds any caller that can reach it without a payload, it comes out of the pull request and becomes a question for Sam.
+
+**If #574's owner resumes.** The child checks #574's head before opening the successor and stops if it moved.
+
+**Outcome: overtaken, nothing was done.** PR #574 merged at 08:45:00 UTC on 2026-12-25 as `d17006cb`, four minutes after the read this decision was based on and about a minute before the child got its brief. The child found the merge before creating a branch; no successor exists. By its reading of `dev`, the merged pull request fixed both leftovers of the review and its body now carries case counts, break groups, timings, lint and race results, none of which the campaign has reproduced. What the campaign does instead is in "From PR #574" in the top section.
 
 ### D7. Up to four campaign Codex turns at once, when the owning session waits idle (2026-12-14, withdrawn the same hour)
 

@@ -34,22 +34,9 @@ func mustUpsertDelivery(t *testing.T, s *testutil.TestDB, ctx context.Context, o
 func setupDeliveryFixture(t *testing.T, s *testutil.TestDB, ctx context.Context, orgSuffix string) (uuid.UUID, uuid.UUID, uuid.UUID) {
 	t.Helper()
 	org := s.MustCreateOrg(t, ctx, "NDOrg"+orgSuffix)
-	rule := mustCreateAlertRule(t, s, ctx, org.ID, "NDRule"+orgSuffix)
+	rule := s.MustCreateAlertRule(t, ctx, org.ID, "NDRule"+orgSuffix)
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "NDChan"+orgSuffix)
 	return org.ID, rule.ID, chanID
-}
-
-// countPendingDeliveries counts pending delivery rows for a (rule_id, channel_id) pair via raw SQL.
-func countPendingDeliveries(t *testing.T, s *testutil.TestDB, ctx context.Context, ruleID, chanID uuid.UUID) int {
-	t.Helper()
-	var count int
-	row := s.DB().QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM notification_deliveries WHERE rule_id=$1 AND channel_id=$2 AND status='pending'`,
-		ruleID, chanID)
-	if err := row.Scan(&count); err != nil {
-		t.Fatalf("countPendingDeliveries: %v", err)
-	}
-	return count
 }
 
 // getDeliveryStatus reads the status of a delivery row by ID via raw SQL.
@@ -174,7 +161,7 @@ func TestUpsertDelivery_CreatesThenDebounces(t *testing.T) {
 	// First upsert: creates a new pending row.
 	mustUpsertDelivery(t, s, ctx, orgID, ruleID, chanID, snapshot1, 0)
 
-	count := countPendingDeliveries(t, s, ctx, ruleID, chanID)
+	count := s.CountPendingDeliveries(t, ctx, ruleID, chanID)
 	if count != 1 {
 		t.Fatalf("after first upsert: got %d pending rows, want 1", count)
 	}
@@ -182,7 +169,7 @@ func TestUpsertDelivery_CreatesThenDebounces(t *testing.T) {
 	// Second upsert for the same rule+channel: must debounce into the same row.
 	mustUpsertDelivery(t, s, ctx, orgID, ruleID, chanID, snapshot2, 0)
 
-	count = countPendingDeliveries(t, s, ctx, ruleID, chanID)
+	count = s.CountPendingDeliveries(t, ctx, ruleID, chanID)
 	if count != 1 {
 		t.Fatalf("after second upsert: got %d pending rows, want 1 (debounce)", count)
 	}
@@ -733,7 +720,7 @@ func TestListDeliveries_FilterByStatus(t *testing.T) {
 
 	// One org; two independent rule+channel pairs so each UpsertDelivery gets its own row.
 	orgID, ruleID1, chanID1 := setupDeliveryFixture(t, s, ctx, "9a")
-	rule2 := mustCreateAlertRule(t, s, ctx, orgID, "NDRule9b")
+	rule2 := s.MustCreateAlertRule(t, ctx, orgID, "NDRule9b")
 	chanID2, _ := mustCreateNotificationChannel(t, s, ctx, orgID, "NDChan9b")
 	ruleID2 := rule2.ID
 
@@ -1028,7 +1015,7 @@ func TestListDeliveries_FilterByRuleAndChannel(t *testing.T) {
 	ctx := context.Background()
 
 	orgID, ruleID1, chanID1 := setupDeliveryFixture(t, s, ctx, "FilterRC1")
-	rule2 := mustCreateAlertRule(t, s, ctx, orgID, "FilterRule2")
+	rule2 := s.MustCreateAlertRule(t, ctx, orgID, "FilterRule2")
 	chanID2, _ := mustCreateNotificationChannel(t, s, ctx, orgID, "FilterChan2")
 
 	mustUpsertDelivery(t, s, ctx, orgID, ruleID1, chanID1, []byte(`{"cve_id":"CVE-2024-F1"}`), 0)
@@ -1072,12 +1059,12 @@ func TestOrphanedAlertEvents_SuppressedAndNonMatchingExcluded(t *testing.T) {
 	f := newFanoutFixture(t, ctx, s, "OrphFilter", 1)
 
 	// A suppressed event: recorded while the org is suspended, so it stores no payload.
-	setOrgSuspended(t, s, f.orgID, true)
+	s.SetOrgSuspended(t, ctx, f.orgID, true)
 	suppressed := mustRecordFire(t, ctx, s, f.orgID, f.ruleID, "CVE-SUPPRESS-1", "h", fanoutPayloadFor(t, "CVE-SUPPRESS-1", 0.1))
 	if suppressed.ID == uuid.Nil || !suppressed.Suppressed {
 		t.Fatalf("fire while suspended = %+v, want a suppressed event", suppressed)
 	}
-	setOrgSuspended(t, s, f.orgID, false)
+	s.SetOrgSuspended(t, ctx, f.orgID, false)
 	assertFanoutPayload(t, s, suppressed.ID, nil, "suppressed event")
 
 	// A non-matching (resolved) event with a leftover payload: recorded, then resolved.
@@ -1382,91 +1369,63 @@ func TestDigestCVEs(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
-	db := s.DB()
-
-	// Insert CVEs with different severities and timestamps.
 	since := time.Now().Add(-1 * time.Hour)
 
-	// CVE-2025-D001: critical, modified recently — should match.
-	_, err := db.ExecContext(ctx, `
-		INSERT INTO cves (cve_id, status, severity, description_primary, cvss_v3_score, material_hash, date_modified_canonical)
-		VALUES ($1, 'published', 'critical', 'Critical vuln', 9.8, $2, $3)
-		ON CONFLICT (cve_id) DO UPDATE SET
-			severity = EXCLUDED.severity,
-			date_modified_canonical = EXCLUDED.date_modified_canonical`,
-		"CVE-2025-D001", uuid.New().String(), time.Now())
-	if err != nil {
-		t.Fatalf("insert CVE-2025-D001: %v", err)
-	}
+	// Ingest stamps each CVE as modified now, inside the period.
+	s.IngestCVEs(t, ctx, "nvd", []testutil.CVESpec{
+		// Critical: should match with and without the severity filter.
+		{ID: "CVE-2025-1001", Status: "published", Severity: "critical", Description: "Critical vuln", CVSSv3: new(9.8)},
+		// Low: should match only without the severity filter.
+		{ID: "CVE-2025-1002", Status: "published", Severity: "low", Description: "Low vuln", CVSSv3: new(2.0)},
+		// Critical but old: should NOT match (before since).
+		{ID: "CVE-2025-1003", Status: "published", Severity: "critical", Description: "Old critical vuln", CVSSv3: new(9.5)},
+	})
+	s.SetModifiedCanonical(t, ctx, []string{"CVE-2025-1003"}, time.Now().Add(-2*time.Hour))
 
-	// CVE-2025-D002: low, modified recently — should match only without severity filter.
-	_, err = db.ExecContext(ctx, `
-		INSERT INTO cves (cve_id, status, severity, description_primary, cvss_v3_score, material_hash, date_modified_canonical)
-		VALUES ($1, 'published', 'low', 'Low vuln', 2.0, $2, $3)
-		ON CONFLICT (cve_id) DO UPDATE SET
-			severity = EXCLUDED.severity,
-			date_modified_canonical = EXCLUDED.date_modified_canonical`,
-		"CVE-2025-D002", uuid.New().String(), time.Now())
-	if err != nil {
-		t.Fatalf("insert CVE-2025-D002: %v", err)
-	}
-
-	// CVE-2025-D003: critical but old — should NOT match (before since).
-	_, err = db.ExecContext(ctx, `
-		INSERT INTO cves (cve_id, status, severity, description_primary, cvss_v3_score, material_hash, date_modified_canonical)
-		VALUES ($1, 'published', 'critical', 'Old critical vuln', 9.5, $2, $3)
-		ON CONFLICT (cve_id) DO UPDATE SET
-			severity = EXCLUDED.severity,
-			date_modified_canonical = EXCLUDED.date_modified_canonical`,
-		"CVE-2025-D003", uuid.New().String(), time.Now().Add(-2*time.Hour))
-	if err != nil {
-		t.Fatalf("insert CVE-2025-D003: %v", err)
-	}
-
-	// Test 1: No severity filter — should return D001 and D002 (not D003, too old).
+	// Test 1: No severity filter — should return 1001 and 1002 (not 1003, too old).
 	all, err := s.DigestCVEs(ctx, store.DigestQuery{Since: since})
 	if err != nil {
 		t.Fatalf("DigestCVEs(all): %v", err)
 	}
-	foundD001, foundD002, foundD003 := false, false, false
+	found1001, found1002, found1003 := false, false, false
 	for _, row := range all {
 		switch row.CveID {
-		case "CVE-2025-D001":
-			foundD001 = true
-		case "CVE-2025-D002":
-			foundD002 = true
-		case "CVE-2025-D003":
-			foundD003 = true
+		case "CVE-2025-1001":
+			found1001 = true
+		case "CVE-2025-1002":
+			found1002 = true
+		case "CVE-2025-1003":
+			found1003 = true
 		}
 	}
-	if !foundD001 {
-		t.Error("DigestCVEs(all): expected CVE-2025-D001")
+	if !found1001 {
+		t.Error("DigestCVEs(all): expected CVE-2025-1001")
 	}
-	if !foundD002 {
-		t.Error("DigestCVEs(all): expected CVE-2025-D002")
+	if !found1002 {
+		t.Error("DigestCVEs(all): expected CVE-2025-1002")
 	}
-	if foundD003 {
-		t.Error("DigestCVEs(all): should not include CVE-2025-D003 (too old)")
+	if found1003 {
+		t.Error("DigestCVEs(all): should not include CVE-2025-1003 (too old)")
 	}
 
-	// Test 2: Severity filter [critical, high] — only D001 should match.
+	// Test 2: Severity filter [critical, high] — only 1001 should match.
 	filtered, err := s.DigestCVEs(ctx, store.DigestQuery{Since: since, Severities: []string{"critical", "high"}})
 	if err != nil {
 		t.Fatalf("DigestCVEs(critical,high): %v", err)
 	}
 	for _, row := range filtered {
-		if row.CveID == "CVE-2025-D002" {
-			t.Error("DigestCVEs(critical,high): should not include low-severity CVE-2025-D002")
+		if row.CveID == "CVE-2025-1002" {
+			t.Error("DigestCVEs(critical,high): should not include low-severity CVE-2025-1002")
 		}
 	}
-	foundD001 = false
+	found1001 = false
 	for _, row := range filtered {
-		if row.CveID == "CVE-2025-D001" {
-			foundD001 = true
+		if row.CveID == "CVE-2025-1001" {
+			found1001 = true
 		}
 	}
-	if !foundD001 {
-		t.Error("DigestCVEs(critical,high): expected CVE-2025-D001")
+	if !found1001 {
+		t.Error("DigestCVEs(critical,high): expected CVE-2025-1001")
 	}
 }
 
@@ -1475,38 +1434,13 @@ func TestDigestCVEs_ExcludesRejectedAndWithdrawn(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
-	db := s.DB()
 	since := time.Now().Add(-1 * time.Hour)
-
-	// Rejected CVE — must be excluded.
-	_, err := db.ExecContext(ctx, `
-		INSERT INTO cves (cve_id, status, severity, description_primary, material_hash, date_modified_canonical)
-		VALUES ($1, 'rejected', 'critical', 'Rejected vuln', $2, $3)
-		ON CONFLICT (cve_id) DO UPDATE SET status = EXCLUDED.status, date_modified_canonical = EXCLUDED.date_modified_canonical`,
-		"CVE-2025-REJ1", uuid.New().String(), time.Now())
-	if err != nil {
-		t.Fatalf("insert rejected CVE: %v", err)
-	}
-
-	// Withdrawn CVE — must be excluded.
-	_, err = db.ExecContext(ctx, `
-		INSERT INTO cves (cve_id, status, severity, description_primary, material_hash, date_modified_canonical)
-		VALUES ($1, 'withdrawn', 'high', 'Withdrawn vuln', $2, $3)
-		ON CONFLICT (cve_id) DO UPDATE SET status = EXCLUDED.status, date_modified_canonical = EXCLUDED.date_modified_canonical`,
-		"CVE-2025-WITH1", uuid.New().String(), time.Now())
-	if err != nil {
-		t.Fatalf("insert withdrawn CVE: %v", err)
-	}
-
-	// Published CVE — should be included as control.
-	_, err = db.ExecContext(ctx, `
-		INSERT INTO cves (cve_id, status, severity, description_primary, material_hash, date_modified_canonical)
-		VALUES ($1, 'published', 'critical', 'Published vuln', $2, $3)
-		ON CONFLICT (cve_id) DO UPDATE SET status = EXCLUDED.status, date_modified_canonical = EXCLUDED.date_modified_canonical`,
-		"CVE-2025-PUB1", uuid.New().String(), time.Now())
-	if err != nil {
-		t.Fatalf("insert published CVE: %v", err)
-	}
+	s.IngestCVEs(t, ctx, "nvd", []testutil.CVESpec{
+		{ID: "CVE-2025-1101", Status: "rejected", Severity: "critical", Description: "Rejected vuln"},
+		{ID: "CVE-2025-1102", Status: "withdrawn", Severity: "high", Description: "Withdrawn vuln"},
+		// The control: a published CVE is included.
+		{ID: "CVE-2025-1103", Status: "published", Severity: "critical", Description: "Published vuln"},
+	})
 
 	rows, err := s.DigestCVEs(ctx, store.DigestQuery{Since: since})
 	if err != nil {
@@ -1516,11 +1450,11 @@ func TestDigestCVEs_ExcludesRejectedAndWithdrawn(t *testing.T) {
 	foundRejected, foundWithdrawn, foundPublished := false, false, false
 	for _, row := range rows {
 		switch row.CveID {
-		case "CVE-2025-REJ1":
+		case "CVE-2025-1101":
 			foundRejected = true
-		case "CVE-2025-WITH1":
+		case "CVE-2025-1102":
 			foundWithdrawn = true
-		case "CVE-2025-PUB1":
+		case "CVE-2025-1103":
 			foundPublished = true
 		}
 	}
@@ -1545,23 +1479,20 @@ func TestDigestCVEs_StatusFilter(t *testing.T) {
 
 	cases := []struct {
 		cveID  string
-		status any
+		source string
+		status string // empty: the feed sends none, and the CVE's status is NULL
 		want   bool
 	}{
-		{"CVE-2025-NOSTATUS", nil, true},
-		{"CVE-2025-ANALYZED", "Analyzed", true},
-		{"CVE-2025-NVDREJ", "Rejected", false},
-		{"CVE-2025-MITREREJ", "REJECTED", false},
-		{"CVE-2025-WITHDRAWN", "Withdrawn", false},
+		{"CVE-2025-1201", "kev", "", true},
+		{"CVE-2025-1202", "nvd", "Analyzed", true},
+		{"CVE-2025-1203", "nvd", "Rejected", false},
+		{"CVE-2025-1204", "mitre", "REJECTED", false},
+		{"CVE-2025-1205", "nvd", "Withdrawn", false},
 	}
 	for _, tc := range cases {
-		_, err := s.DB().ExecContext(ctx, `
-			INSERT INTO cves (cve_id, status, severity, description_primary, material_hash, date_modified_canonical)
-			VALUES ($1, $2, 'critical', 'status filter', $3, now())`,
-			tc.cveID, tc.status, uuid.New().String())
-		if err != nil {
-			t.Fatalf("insert %s: %v", tc.cveID, err)
-		}
+		s.IngestCVEs(t, ctx, tc.source, []testutil.CVESpec{
+			{ID: tc.cveID, Status: tc.status, Severity: "critical", Description: "status filter"},
+		})
 	}
 
 	rows, err := s.DigestCVEs(ctx, store.DigestQuery{Since: time.Now().Add(-time.Hour)})
@@ -1574,13 +1505,14 @@ func TestDigestCVEs_StatusFilter(t *testing.T) {
 	}
 	for _, tc := range cases {
 		if found[tc.cveID] != tc.want {
-			t.Errorf("%s (status %v): in digest = %v, want %v", tc.cveID, tc.status, found[tc.cveID], tc.want)
+			t.Errorf("%s (%s status %q): in digest = %v, want %v", tc.cveID, tc.source, tc.status, found[tc.cveID], tc.want)
 		}
 	}
 }
 
 // TestDigestCVEs_SeverityMatchesStoredCase verifies a threshold, which is lowercase,
-// filters and ranks values as feeds store them: NVD and MITRE uppercase, GHSA lowercase.
+// filters and ranks values as feeds store them: NVD and MITRE uppercase, and a custom feed
+// in whatever case its source sends.
 func TestDigestCVEs_SeverityMatchesStoredCase(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -1588,21 +1520,16 @@ func TestDigestCVEs_SeverityMatchesStoredCase(t *testing.T) {
 
 	for _, tc := range []struct {
 		cveID    string
+		source   string
 		severity string
 		score    float64
 	}{
-		{"CVE-2025-HIGH", "HIGH", 8.9},
-		{"CVE-2025-CRIT", "CRITICAL", 9.0},
-		{"CVE-2025-GHSA", "critical", 9.5},
-		{"CVE-2025-LOW", "LOW", 2.0},
+		{"CVE-2025-1301", "nvd", "HIGH", 8.9},
+		{"CVE-2025-1302", "mitre", "CRITICAL", 9.0},
+		{"CVE-2025-1303", "custom-feed", "critical", 9.5},
+		{"CVE-2025-1304", "nvd", "LOW", 2.0},
 	} {
-		_, err := s.DB().ExecContext(ctx, `
-			INSERT INTO cves (cve_id, severity, cvss_v3_score, material_hash, date_modified_canonical)
-			VALUES ($1, $2, $3, $4, now())`,
-			tc.cveID, tc.severity, tc.score, uuid.New().String())
-		if err != nil {
-			t.Fatalf("insert %s: %v", tc.cveID, err)
-		}
+		s.IngestCVEs(t, ctx, tc.source, []testutil.CVESpec{{ID: tc.cveID, Severity: tc.severity, CVSSv3: &tc.score}})
 	}
 
 	rows, err := s.DigestCVEs(ctx, store.DigestQuery{Since: time.Now().Add(-time.Hour), Severities: []string{"critical", "high"}})
@@ -1613,7 +1540,7 @@ func TestDigestCVEs_SeverityMatchesStoredCase(t *testing.T) {
 	for _, row := range rows {
 		got = append(got, row.CveID)
 	}
-	want := []string{"CVE-2025-GHSA", "CVE-2025-CRIT", "CVE-2025-HIGH"}
+	want := []string{"CVE-2025-1303", "CVE-2025-1302", "CVE-2025-1301"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("digest = %v, want %v", got, want)
 	}
@@ -1662,35 +1589,18 @@ func TestDigestCVEs_SortOrder(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
-	db := s.DB()
 	since := time.Now().Add(-1 * time.Hour)
 
-	// Insert CVEs with different severities to verify sort order:
+	// Ingest CVEs with different severities to verify sort order:
 	// critical > high > medium > low, with CVSS v3 tiebreaker.
-	cves := []struct {
-		id       string
-		severity string
-		cvss     float64
-	}{
-		{"CVE-2025-SORT-LOW", "low", 2.0},
-		{"CVE-2025-SORT-MED", "medium", 5.0},
-		{"CVE-2025-SORT-CRIT1", "critical", 9.0},
-		{"CVE-2025-SORT-CRIT2", "critical", 10.0},
-		{"CVE-2025-SORT-HIGH", "high", 7.5},
+	cves := []testutil.CVESpec{
+		{ID: "CVE-2025-1401", Status: "published", Severity: "low", Description: "Sort test", CVSSv3: new(2.0)},
+		{ID: "CVE-2025-1402", Status: "published", Severity: "medium", Description: "Sort test", CVSSv3: new(5.0)},
+		{ID: "CVE-2025-1403", Status: "published", Severity: "critical", Description: "Sort test", CVSSv3: new(9.0)},
+		{ID: "CVE-2025-1404", Status: "published", Severity: "critical", Description: "Sort test", CVSSv3: new(10.0)},
+		{ID: "CVE-2025-1405", Status: "published", Severity: "high", Description: "Sort test", CVSSv3: new(7.5)},
 	}
-	for _, c := range cves {
-		_, err := db.ExecContext(ctx, `
-			INSERT INTO cves (cve_id, status, severity, description_primary, cvss_v3_score, material_hash, date_modified_canonical)
-			VALUES ($1, 'published', $2, 'Sort test', $3, $4, $5)
-			ON CONFLICT (cve_id) DO UPDATE SET
-				severity = EXCLUDED.severity,
-				cvss_v3_score = EXCLUDED.cvss_v3_score,
-				date_modified_canonical = EXCLUDED.date_modified_canonical`,
-			c.id, c.severity, c.cvss, uuid.New().String(), time.Now())
-		if err != nil {
-			t.Fatalf("insert %s: %v", c.id, err)
-		}
-	}
+	s.IngestCVEs(t, ctx, "nvd", cves)
 
 	rows, err := s.DigestCVEs(ctx, store.DigestQuery{Since: since})
 	if err != nil {
@@ -1701,19 +1611,19 @@ func TestDigestCVEs_SortOrder(t *testing.T) {
 	var sortIDs []string
 	for _, row := range rows {
 		for _, c := range cves {
-			if row.CveID == c.id {
+			if row.CveID == c.ID {
 				sortIDs = append(sortIDs, row.CveID)
 			}
 		}
 	}
 
-	// Expected order: CRIT2 (10.0) > CRIT1 (9.0) > HIGH (7.5) > MED (5.0) > LOW (2.0)
+	// Expected order: critical (10.0) > critical (9.0) > high (7.5) > medium (5.0) > low (2.0)
 	expected := []string{
-		"CVE-2025-SORT-CRIT2",
-		"CVE-2025-SORT-CRIT1",
-		"CVE-2025-SORT-HIGH",
-		"CVE-2025-SORT-MED",
-		"CVE-2025-SORT-LOW",
+		"CVE-2025-1404",
+		"CVE-2025-1403",
+		"CVE-2025-1405",
+		"CVE-2025-1402",
+		"CVE-2025-1401",
 	}
 	if len(sortIDs) != len(expected) {
 		t.Fatalf("expected %d sort-test CVEs, got %d: %v", len(expected), len(sortIDs), sortIDs)
@@ -1735,13 +1645,21 @@ func TestDigestCVEs_TotalCountBeyondLimit(t *testing.T) {
 
 	since := time.Now().Add(-1 * time.Hour)
 	stamp := time.Now().Add(-10 * time.Minute).Truncate(time.Microsecond)
-	for i := range 500 {
-		s.SeedTestCVE(t, fmt.Sprintf("CVE-2025-TOTAL-%04d", i), "high", &testutil.SeedCVEOpts{DateModifiedCanonical: &stamp})
+	specs := []testutil.CVESpec{
+		{ID: "CVE-2025-20500", Status: "published", Severity: "low"},
+		{ID: "CVE-2025-20501", Status: "rejected", Severity: "high"},
+		{ID: "CVE-2025-20502", Status: "published", Severity: "high"},
 	}
-	s.SeedTestCVE(t, "CVE-2025-TOTAL-LOW", "low", &testutil.SeedCVEOpts{DateModifiedCanonical: &stamp})
-	s.SeedTestCVE(t, "CVE-2025-TOTAL-REJECTED", "high", &testutil.SeedCVEOpts{Status: "rejected", DateModifiedCanonical: &stamp})
-	s.SeedTestCVE(t, "CVE-2025-TOTAL-SENT", "high", &testutil.SeedCVEOpts{DateModifiedCanonical: &stamp})
-	sent := []store.DigestSentCVE{{CVEID: "CVE-2025-TOTAL-SENT", DateModifiedCanonical: stamp}}
+	for i := range 500 {
+		specs = append(specs, testutil.CVESpec{ID: fmt.Sprintf("CVE-2025-20%03d", i), Status: "published", Severity: "high"})
+	}
+	s.IngestCVEs(t, ctx, "nvd", specs)
+	ids := make([]string, len(specs))
+	for i, spec := range specs {
+		ids[i] = spec.ID
+	}
+	s.SetModifiedCanonical(t, ctx, ids, stamp)
+	sent := []store.DigestSentCVE{{CVEID: "CVE-2025-20502", DateModifiedCanonical: stamp}}
 
 	cases := []struct {
 		name       string
@@ -2377,12 +2295,12 @@ func TestOrphanedAlertEvents_SkipsSupersededEvent(t *testing.T) {
 
 	// The CVE fires again at a newer hash, recorded with delivery suppressed.
 	newerHash := v.at(6.0)
-	setOrgSuspended(t, s, f.orgID, true)
+	s.SetOrgSuspended(t, ctx, f.orgID, true)
 	newer := mustRecordFire(t, ctx, s, f.orgID, f.ruleID, cveID, newerHash, fanoutPayloadFor(t, cveID, 0.2))
 	if newer.ID == uuid.Nil || !newer.Suppressed {
 		t.Fatalf("newer fire = %+v, want a suppressed event", newer)
 	}
-	setOrgSuspended(t, s, f.orgID, false)
+	s.SetOrgSuspended(t, ctx, f.orgID, false)
 	agePastRecoveryBound(t, s, ctx, newer.ID)
 	assertFanoutPayload(t, s, older, nil, "superseded event")
 
@@ -2614,7 +2532,7 @@ func TestOrphanedAlertEvents_ScanExclusions(t *testing.T) {
 	suspended := newFanoutFixture(t, ctx, s, "ScanSuspended", 1)
 	suspendedEvent := suspended.fire(t, ctx, s, "CVE-2024-0110", "h", fanoutPayloadFor(t, "CVE-2024-0110", 0.1))
 	setFireTimes(t, s, ctx, fired, suspendedEvent)
-	setOrgSuspended(t, s, suspended.orgID, true)
+	s.SetOrgSuspended(t, ctx, suspended.orgID, true)
 	if readFanoutPayload(t, s, suspendedEvent) == nil {
 		t.Fatalf("suspended org's event %s has no payload, want it owed", suspendedEvent)
 	}

@@ -1511,7 +1511,8 @@ func TestDigestCVEs_StatusFilter(t *testing.T) {
 }
 
 // TestDigestCVEs_SeverityMatchesStoredCase verifies a threshold, which is lowercase,
-// filters and ranks values as feeds store them: NVD and MITRE uppercase, GHSA lowercase.
+// filters and ranks values as feeds store them: NVD and MITRE uppercase, and a custom feed
+// in whatever case its source sends.
 func TestDigestCVEs_SeverityMatchesStoredCase(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -1525,7 +1526,7 @@ func TestDigestCVEs_SeverityMatchesStoredCase(t *testing.T) {
 	}{
 		{"CVE-2025-1301", "nvd", "HIGH", 8.9},
 		{"CVE-2025-1302", "mitre", "CRITICAL", 9.0},
-		{"CVE-2025-1303", "ghsa", "critical", 9.5},
+		{"CVE-2025-1303", "custom-feed", "critical", 9.5},
 		{"CVE-2025-1304", "nvd", "LOW", 2.0},
 	} {
 		s.IngestCVEs(t, ctx, tc.source, []testutil.CVESpec{{ID: tc.cveID, Severity: tc.severity, CVSSv3: &tc.score}})

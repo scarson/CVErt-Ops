@@ -14,6 +14,7 @@ import (
 
 	sq "github.com/Masterminds/squirrel"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/lib/pq"
 
 	"github.com/scarson/cvert-ops/internal/alert/dsl"
@@ -141,6 +142,7 @@ func (e *Evaluator) EvaluateRealtime(ctx context.Context, cveID string) error {
 		matchCount, partial, candidatesEval, evalErr := e.evaluateRule(ctx, compiled, candidateIDs, rule.OrgID, recordingFor(rule.OrgSuspended), 0)
 		if evalErr != nil {
 			e.log.Error("evaluate rule realtime", "rule_id", rule.ID, "cve_id", cveID, "err", evalErr)
+			e.stopRefusedRule(ctx, &rule.AlertRuleRow, evalErr)
 		}
 		totalMatches += matchCount
 		// Realtime: only write a run row if there was a match, partial, or error.
@@ -302,7 +304,9 @@ func (e *Evaluator) evaluateBatchPath(ctx context.Context, cfg batchConfig) erro
 		if evalErr != nil {
 			e.log.Error("evaluate rule "+cfg.metricsLabel, "rule_id", rule.ID, "err", evalErr)
 		}
-		if evalErr != nil || partial {
+		// The next run would not evaluate a stopped rule, so it does not hold the cursor.
+		stopped := e.stopRefusedRule(ctx, &rule.AlertRuleRow, evalErr)
+		if (evalErr != nil || partial) && !stopped {
 			failedRuleIDs = append(failedRuleIDs, rule.ID)
 		}
 		totalMatches += matchCount
@@ -346,8 +350,8 @@ func (e *Evaluator) evaluateBatchPath(ctx context.Context, cfg batchConfig) erro
 // failing scan does not do so on the last attempt itself: the handler is not told which
 // attempt it runs, and an attempt that is the last by number is followed by a full set of
 // attempts if the rule was enabled again during it, which only the statement that ends the
-// job decides (store.FailJob). A rule that does not compile becomes 'error' at once, since
-// another attempt would not change that.
+// job decides (store.FailJob). A rule that does not compile, or whose query the
+// database refuses, becomes 'error' at once, since another attempt would not change that.
 func (e *Evaluator) EvaluateActivation(ctx context.Context, ruleID, orgID uuid.UUID) error {
 	rule, err := e.rules.GetAlertRule(ctx, orgID, ruleID)
 	if err != nil {
@@ -412,6 +416,7 @@ func (e *Evaluator) EvaluateActivation(ctx context.Context, ruleID, orgID uuid.U
 	e.completeRun(outcomeCtx, run.ID, ruleID, "activation", totalCandidates, totalMatches, false, runErr)
 
 	if runErr != nil {
+		e.stopRefusedRule(outcomeCtx, rule, runErr)
 		return fmt.Errorf("activation scan for %s: %w", ruleID, runErr)
 	}
 	updated, err := e.rules.SetAlertRuleStatusIfUnchanged(outcomeCtx, rule, "active")
@@ -965,6 +970,21 @@ type candidateQuerySource struct {
 	path   string
 }
 
+// ErrQueryRefused is returned, wrapped, when the database refuses a rule's query because the
+// rule's values pass a limit of PostgreSQL's. The query fails again however often it runs.
+var ErrQueryRefused = errors.New("the database refuses the rule's query")
+
+// asQueryRefused returns err wrapped in ErrQueryRefused when it is one of PostgreSQL's limits on
+// a statement and its values: 54000 (program_limit_exceeded) or 54001
+// (statement_too_complex). Any other err is returned as it is.
+func asQueryRefused(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && (pgErr.Code == "54000" || pgErr.Code == "54001") {
+		return fmt.Errorf("%w: %w", ErrQueryRefused, err)
+	}
+	return err
+}
+
 // runCandidateQuery runs a candidate statement built by candidateSelect in tx under
 // dsl.RuleQuerySettings, which last until tx ends, and scans each row with scan.
 // Returns (candidates, partial, error). partial=true means > maxCandidates rows
@@ -986,7 +1006,7 @@ func runCandidateQuery[T any](
 
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, false, fmt.Errorf("execute candidate query: %w", err)
+		return nil, false, fmt.Errorf("execute candidate query: %w", asQueryRefused(err))
 	}
 	defer rows.Close() //nolint:errcheck
 
@@ -999,7 +1019,7 @@ func runCandidateQuery[T any](
 		candidates = append(candidates, c)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, false, fmt.Errorf("iterate candidates: %w", err)
+		return nil, false, fmt.Errorf("iterate candidates: %w", asQueryRefused(err))
 	}
 	if len(candidates) > maxCandidates {
 		metrics.AlertCandidateCapExceededTotal.Inc()
@@ -1071,6 +1091,20 @@ func (e *Evaluator) failUncompilableRule(ctx context.Context, rule *store.AlertR
 	if _, err := e.rules.SetAlertRuleStatusIfUnchanged(ctx, rule, "error"); err != nil {
 		e.log.Error("set uncompilable rule to error", "rule_id", rule.ID, "err", err)
 	}
+}
+
+// stopRefusedRule marks rule status=error, as failUncompilableRule does, when err says that the
+// database refused its query, and reports whether it did. The rule is then not evaluated again
+// until it is changed or enabled.
+func (e *Evaluator) stopRefusedRule(ctx context.Context, rule *store.AlertRuleRow, err error) bool {
+	if !errors.Is(err, ErrQueryRefused) {
+		return false
+	}
+	if _, err := e.rules.SetAlertRuleStatusIfUnchanged(ctx, rule, "error"); err != nil {
+		e.log.Error("set refused rule to error", "rule_id", rule.ID, "err", err)
+		return false
+	}
+	return true
 }
 
 // loadAndCompileRule returns the CompiledRule from cache, or compiles it from the rule's

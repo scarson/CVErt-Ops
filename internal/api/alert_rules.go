@@ -472,12 +472,10 @@ func applyAlertRulePatch(rule *store.AlertRuleRow, req *patchAlertRuleBody, watc
 		rule.Status = "disabled"
 	case rule.Status == "active" && dslChange,
 		enable && (rule.Status == "error" || rule.Status == "draft" || rule.Status == "disabled"):
-		// A rule changed here is valid. One stored as it is may not be, and its scan would only
-		// set it to error.
-		if !dslChange {
-			if errs := storedRuleErrors(rule); len(errs) > 0 {
-				return &editRefusal{status: http.StatusUnprocessableEntity, detail: storedRuleInvalid, fields: errs}
-			}
+		// A rule that this request does not change may be stored with conditions that cannot be
+		// evaluated. Its scan would only set it to error.
+		if errs := storedRuleErrors(rule); len(errs) > 0 {
+			return &editRefusal{status: http.StatusUnprocessableEntity, detail: storedRuleInvalid, fields: errs}
 		}
 		rule.Status = "activating"
 	}

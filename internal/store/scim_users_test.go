@@ -303,6 +303,28 @@ func TestCreateSCIMUser_AllOrNothing(t *testing.T) {
 	}
 }
 
+// TestUpdateSCIMUser_ProfileNotStorable verifies that a value PostgreSQL cannot store refuses the
+// update, and that a deactivation is applied without it.
+func TestUpdateSCIMUser_ProfileNotStorable(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "SCIMStorableOrg")
+	userID := mustCreateSCIMUser(t, s, org.ID, "e1", "storable@example.com")
+	name, inactive := "with\x00NUL", false
+
+	if _, err := s.AppStore.UpdateSCIMUser(ctx, org.ID, testSCIMProvider, userID, store.SCIMUserUpdate{DisplayName: &name}); !errors.Is(err, store.ErrSCIMProfileNotStorable) {
+		t.Errorf("error = %v, want ErrSCIMProfileNotStorable", err)
+	}
+	result, err := s.AppStore.UpdateSCIMUser(ctx, org.ID, testSCIMProvider, userID, store.SCIMUserUpdate{DisplayName: &name, Active: &inactive})
+	if err != nil || result == nil || !result.Deactivated || result.Member.DisplayName != "SCIM User" {
+		t.Fatalf("UpdateSCIMUser = %+v, %v; want the member deactivated with the display name unchanged", result, err)
+	}
+	if len(result.Refused) != 1 || !errors.Is(result.Refused[0], store.ErrSCIMProfileNotStorable) {
+		t.Errorf("refused = %v, want ErrSCIMProfileNotStorable", result.Refused)
+	}
+}
+
 // TestLinkSCIMUser_KeepsOneLink verifies that a create which names one of several externalIds
 // linked to a member answers with that one and removes the others.
 func TestLinkSCIMUser_KeepsOneLink(t *testing.T) {

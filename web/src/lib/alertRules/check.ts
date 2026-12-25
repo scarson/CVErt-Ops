@@ -11,11 +11,35 @@ const MEMBERS = ['field', 'operator', 'value']
 /** How many characters of a name the server repeats. */
 const MAX_ECHOED = 64
 
+// The characters that the server gives a short escape, and the ones it writes as they are.
+const SHORT_ESCAPES: Record<string, string> = {
+  '"': '\\"',
+  '\\': '\\\\',
+  '\x07': '\\a',
+  '\b': '\\b',
+  '\f': '\\f',
+  '\n': '\\n',
+  '\r': '\\r',
+  '\t': '\\t',
+  '\v': '\\v',
+}
+const SHOWN = /^[ \p{L}\p{M}\p{N}\p{P}\p{S}]$/u
+
+function escaped(character: string): string {
+  const short = SHORT_ESCAPES[character]
+  if (short !== undefined) return short
+  if (SHOWN.test(character)) return character
+  const code = character.codePointAt(0)!
+  const hex = (digits: number) => code.toString(16).padStart(digits, '0')
+  if (code < 0x80) return `\\x${hex(2)}`
+  return code < 0x10000 ? `\\u${hex(4)}` : `\\U${hex(8)}`
+}
+
+// Quotes a name as the server does, so that a character without a shape of its own is seen.
 function echo(name: string): string {
   const characters = Array.from(name)
-  return characters.length > MAX_ECHOED
-    ? `${JSON.stringify(characters.slice(0, MAX_ECHOED).join(''))}...`
-    : JSON.stringify(name)
+  const quoted = `"${characters.slice(0, MAX_ECHOED).map(escaped).join('')}"`
+  return characters.length > MAX_ECHOED ? `${quoted}...` : quoted
 }
 
 function kindOf(value: unknown): string {
@@ -42,7 +66,9 @@ function holdsNul(value: unknown): boolean {
 function listProblem(value: unknown): string | null {
   if (!Array.isArray(value)) return `value must be an array of strings, not ${kindOf(value)}`
   if (value.length === 0) return 'value must list at least one item'
-  const at = value.findIndex((item) => typeof item !== 'string' || holdsNul(item))
+  // The server names an item of another type before one that is null.
+  const other = value.findIndex((item) => item !== null && typeof item !== 'string')
+  const at = other !== -1 ? other : value.findIndex((item) => item === null || holdsNul(item))
   if (at === -1) return null
   return holdsNul(value[at])
     ? `value[${at}] ${HOLDS_NUL}`
@@ -58,6 +84,8 @@ function valueProblem(condition: Record<string, unknown>, type: ValueType, opera
   const kind = kindOf(value)
   if (kind !== wanted) return `${name} must be ${wanted}, not ${kind}`
   if (holdsNul(value)) return `${name} ${HOLDS_NUL}`
+  // JSON.parse gives Infinity for a number that is too large.
+  if (typeof value === 'number' && !Number.isFinite(value)) return `${name} must be a number in the allowed range`
   return null
 }
 

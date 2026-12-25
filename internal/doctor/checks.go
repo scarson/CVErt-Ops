@@ -389,7 +389,7 @@ func (c *FeedCheck) Run(ctx context.Context) (string, string, error) {
 		}
 		switch {
 		case strings.HasPrefix(row.name, "alert:"):
-			// A cursor of the alert evaluator, not a feed.
+			// State of an alert evaluation job, not a feed.
 		case !c.configured(row.name):
 			unconfigured = append(unconfigured, detail)
 		case row.paused != nil:

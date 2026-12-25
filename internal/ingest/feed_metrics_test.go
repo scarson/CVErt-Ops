@@ -49,7 +49,7 @@ func TestScheduler_ExportsFeedState(t *testing.T) {
 	ms.syncStates["nvd"] = &store.FeedSyncState{FeedName: "nvd", LastSuccessAt: &success, ConsecutiveFailures: 3}
 	ms.syncStates["kev"] = &store.FeedSyncState{FeedName: "kev", LastSuccessAt: &success, PausedAt: &paused}
 	reg := prometheus.NewRegistry()
-	s := NewSchedulerWithRegistry(ms, reg)
+	s := NewSchedulerWithRegistry(ms, reg, BuiltInFeedSchedule())
 	s.tick(context.Background())
 
 	const lastSuccess, failures, interval = "cvertops_feed_last_success_timestamp",
@@ -144,7 +144,7 @@ func TestScheduler_BackoffIsNotAPause(t *testing.T) {
 	ms := newMockSchedulerStore()
 	ms.syncStates["nvd"] = &store.FeedSyncState{FeedName: "nvd", ConsecutiveFailures: 9, BackoffUntil: &until}
 	reg := prometheus.NewRegistry()
-	NewSchedulerWithRegistry(ms, reg).tick(context.Background())
+	NewSchedulerWithRegistry(ms, reg, BuiltInFeedSchedule()).tick(context.Background())
 	for name, want := range map[string]float64{
 		"cvertops_feed_paused": 0, "cvertops_feed_consecutive_failures": 9, "cvertops_feed_interval_seconds": 7200,
 	} {

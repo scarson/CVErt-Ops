@@ -7,11 +7,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/ingest"
+	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -95,6 +98,32 @@ func TestAdminFeeds_PauseFeedThatNeverRan(t *testing.T) {
 	}
 	if isPaused() {
 		t.Error("nvd is still paused after the resume request")
+	}
+}
+
+// TestAdminFeeds_AlertJobIsNotAFeed: the alert jobs keep their state beside the feeds', and
+// a site admin can neither see them in the feed list nor run, pause or resume them there.
+func TestAdminFeeds_AlertJobIsNotAFeed(t *testing.T) {
+	t.Parallel()
+	a := newFeedAdmin(t)
+	ctx := context.Background()
+	now := time.Now()
+	if err := a.db.UpsertFeedSyncState(ctx, store.FeedSyncState{FeedName: ingest.AlertZombieSweepName, LastSuccessAt: &now}); err != nil {
+		t.Fatalf("UpsertFeedSyncState: %v", err)
+	}
+	resp := doGetFeeds(t, ctx, a.ts, a.token)
+	defer resp.Body.Close() //nolint:errcheck
+	if body := string(mustReadAll(t, resp.Body)); resp.StatusCode != http.StatusOK || strings.Contains(body, "alert:") {
+		t.Errorf("feed list = %d %s, want 200 without the alert job", resp.StatusCode, body)
+	}
+	for _, action := range []string{"run", "pause", "resume"} {
+		if status, _ := a.post(t, ingest.AlertZombieSweepName, action); status != http.StatusBadRequest {
+			t.Errorf("%s the alert job: status %d, want 400", action, status)
+		}
+	}
+	state, err := a.db.GetFeedSyncState(ctx, ingest.AlertZombieSweepName)
+	if err != nil || state == nil || state.PausedAt != nil {
+		t.Errorf("state of the alert job = %+v, %v; want it not paused", state, err)
 	}
 }
 

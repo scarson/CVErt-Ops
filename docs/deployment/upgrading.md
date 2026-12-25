@@ -143,7 +143,7 @@ Migrations change none of them, because only their owner knows what the list was
 
 ## Single Sign-On Redirect URIs
 
-Each organization has two addresses of its own for single sign-on: one address per organization for sign-in and one for linking accounts. **An organization with a connection must register them at its identity provider. Until it does, nobody can sign in or link an account through the connection**, because the provider refuses the address or sends the browser to one that answers 404. Other ways to sign in are not affected, and existing links stay.
+Each organization has two addresses of its own for single sign-on: one address per organization for sign-in and one for linking accounts. **An organization with a connection must register them at its identity provider. Until it does, nobody can sign in or link an account through the connection**, because the provider refuses the address or sends the browser to one that answers 404. Other ways to sign in are not affected, and members keep their links.
 
 1. Before the upgrade, connect to the database as the user that runs migrations and list the organizations that have a connection. The first line lets a user that is not a superuser see every organization's rows; without it the list is empty.
    ```sql

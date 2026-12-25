@@ -156,7 +156,7 @@ func TestMFASetup_RefreshIsNoSignIn(t *testing.T) {
 	ctx := context.Background()
 	srv, ts := newMFAServer(t, db)
 	_, sessionID, cookies := signedInWithoutPassword(t, ctx, srv, db, "refresh-no-sign-in@example.com")
-	setSessionAge(t, ctx, db, sessionID, mfaAddSignInWindow+time.Second)
+	setSessionAge(t, ctx, db, sessionID, recentSignInWindow+time.Second)
 
 	resp := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/refresh", "", cookies)
 	defer resp.Body.Close() //nolint:errcheck // nothing is read from it
@@ -202,7 +202,7 @@ func TestMFAConfirm_WithoutPasswordFinishesAfterTheWindow(t *testing.T) {
 	enrollment, secret := requireSetup(t, ctx, ts, "totp", "", cookies, http.StatusOK, "")
 	requireSetup(t, ctx, ts, "email-otp", "", cookies, http.StatusOK, "")
 	emailCode := knownEmailCode(t, ctx, srv, user.ID)
-	setSessionAge(t, ctx, db, sessionID, mfaAddSignInWindow+time.Second)
+	setSessionAge(t, ctx, db, sessionID, recentSignInWindow+time.Second)
 
 	for method, code := range map[string]string{"totp": totpCode(t, secret), "email-otp": emailCode} {
 		resp := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/"+method+"/confirm",

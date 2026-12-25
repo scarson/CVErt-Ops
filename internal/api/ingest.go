@@ -169,6 +169,17 @@ func (srv *Server) ingestHandler(w http.ResponseWriter, r *http.Request) {
 			})
 			continue
 		}
+		if refused, ok := errors.AsType[*merge.RefusedError](err); ok {
+			slog.WarnContext(r.Context(), "ingest: patch refused for its data",
+				"cve_id", feed.CutForLog(p.CVEID), "source", req.SourceName, "error", refused)
+			resp.Rejected++
+			resp.Errors = append(resp.Errors, ingestError{
+				Index: i,
+				CVEID: p.CVEID,
+				Error: "the patch holds data that cannot be stored",
+			})
+			continue
+		}
 		if err != nil {
 			slog.ErrorContext(r.Context(), "ingest: merge failed",
 				"cve_id", p.CVEID, "source", req.SourceName, "error", err)

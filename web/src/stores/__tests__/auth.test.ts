@@ -4,7 +4,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
 import { useAuthStore } from '../auth'
-import { makeOrg, makeUser } from '@/__tests__/fixtures'
+import { makeOrg, makeUser, ok } from '@/__tests__/fixtures'
 
 // Mock the API client
 vi.mock('@/lib/api/client', () => ({
@@ -135,11 +135,7 @@ describe('auth store', () => {
         display_name: 'Test User',
         orgs: [makeOrg({ name: 'Org One', role: 'owner' })],
       })
-      vi.mocked(client.GET).mockResolvedValue({
-        data: meData,
-        error: undefined,
-        response: {} as Response,
-      })
+      vi.mocked(client.GET).mockResolvedValue(ok(meData))
 
       const auth = useAuthStore()
       const result = await auth.fetchMe()
@@ -177,11 +173,7 @@ describe('auth store', () => {
 
     it('auto-selects org when user has exactly one', async () => {
       const meData = makeUser({ orgs: [makeOrg({ org_id: 'only-org', name: 'Only Org' })] })
-      vi.mocked(client.GET).mockResolvedValue({
-        data: meData,
-        error: undefined,
-        response: {} as Response,
-      })
+      vi.mocked(client.GET).mockResolvedValue(ok(meData))
 
       const auth = useAuthStore()
       await auth.fetchMe()
@@ -194,11 +186,7 @@ describe('auth store', () => {
       const meData = makeUser({
         orgs: [makeOrg({ name: 'Org One' }), makeOrg({ org_id: 'org-2', name: 'Org Two', role: 'member' })],
       })
-      vi.mocked(client.GET).mockResolvedValue({
-        data: meData,
-        error: undefined,
-        response: {} as Response,
-      })
+      vi.mocked(client.GET).mockResolvedValue(ok(meData))
 
       const auth = useAuthStore()
       await auth.fetchMe()
@@ -209,11 +197,7 @@ describe('auth store', () => {
     it('clears persisted org if user is no longer a member', async () => {
       localStorage.setItem('activeOrgId', 'removed-org')
       const meData = makeUser({ orgs: [makeOrg({ org_id: 'current-org', name: 'Current' })] })
-      vi.mocked(client.GET).mockResolvedValue({
-        data: meData,
-        error: undefined,
-        response: {} as Response,
-      })
+      vi.mocked(client.GET).mockResolvedValue(ok(meData))
 
       const auth = useAuthStore()
       await auth.fetchMe()
@@ -228,11 +212,7 @@ describe('auth store', () => {
       const meData = makeUser({
         orgs: [makeOrg({ name: 'Org One' }), makeOrg({ org_id: 'org-2', name: 'Org Two', role: 'member' })],
       })
-      vi.mocked(client.GET).mockResolvedValue({
-        data: meData,
-        error: undefined,
-        response: {} as Response,
-      })
+      vi.mocked(client.GET).mockResolvedValue(ok(meData))
 
       const auth = useAuthStore()
       await auth.fetchMe()
@@ -249,11 +229,7 @@ describe('auth store', () => {
 
     it('is set to true after successful fetchMe', async () => {
       const meData = makeUser()
-      vi.mocked(client.GET).mockResolvedValue({
-        data: meData,
-        error: undefined,
-        response: {} as Response,
-      })
+      vi.mocked(client.GET).mockResolvedValue(ok(meData))
 
       const auth = useAuthStore()
       await auth.fetchMe()
@@ -275,11 +251,7 @@ describe('auth store', () => {
     })
 
     it('is reset to false on clearAuth', async () => {
-      vi.mocked(client.POST).mockResolvedValue({
-        data: undefined,
-        error: undefined,
-        response: {} as Response,
-      })
+      vi.mocked(client.POST).mockResolvedValue(ok(undefined))
 
       const auth = useAuthStore()
       auth.sessionChecked = true
@@ -298,11 +270,7 @@ describe('auth store', () => {
         error: undefined,
         response: { status: 200, ok: true } as Response,
       })
-      vi.mocked(client.GET).mockResolvedValue({
-        data: meData,
-        error: undefined,
-        response: {} as Response,
-      })
+      vi.mocked(client.GET).mockResolvedValue(ok(meData))
 
       const auth = useAuthStore()
       const result = await auth.login('test@example.com', 'password123')
@@ -359,11 +327,7 @@ describe('auth store', () => {
 
   describe('logout', () => {
     it('calls logout endpoint and clears auth state', async () => {
-      vi.mocked(client.POST).mockResolvedValue({
-        data: undefined,
-        error: undefined,
-        response: {} as Response,
-      })
+      vi.mocked(client.POST).mockResolvedValue(ok(undefined))
 
       const auth = useAuthStore()
       auth.user = makeUser()

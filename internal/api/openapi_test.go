@@ -712,7 +712,6 @@ func TestOpenAPISpec_SuccessStatusMatchesHandler(t *testing.T) {
 		wantStatuses []string
 		wantLocation bool
 		noBody       bool
-		contentType  string // body media type when not application/json
 	}{
 		{path: "/admin/reindex", method: "post", wantStatuses: []string{"202"}},
 		{path: "/admin/feeds/{feed}/run", method: "post", wantStatuses: []string{"202"}},
@@ -760,10 +759,6 @@ func TestOpenAPISpec_SuccessStatusMatchesHandler(t *testing.T) {
 		{path: "/orgs/{org_id}/groups/{group_id}/members/{user_id}", method: "delete", wantStatuses: []string{"204"}, noBody: true},
 		{path: "/orgs/{org_id}/members/{user_id}/require-mfa", method: "delete", wantStatuses: []string{"204"}, noBody: true},
 		{path: "/orgs/{org_id}/sso/scim", method: "delete", wantStatuses: []string{"204"}, noBody: true},
-
-		// 302 Found redirecting the browser to the identity provider; http.Redirect
-		// adds a short HTML body naming the target.
-		{path: "/orgs/{org_id}/sso/link", method: "get", wantStatuses: []string{"302"}, wantLocation: true, contentType: "text/html"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
@@ -790,10 +785,7 @@ func TestOpenAPISpec_SuccessStatusMatchesHandler(t *testing.T) {
 					continue
 				}
 				content, _ := resp["content"].(map[string]any)
-				contentType := tc.contentType
-				if contentType == "" {
-					contentType = "application/json"
-				}
+				const contentType = "application/json"
 				if tc.noBody {
 					if len(content) != 0 {
 						t.Errorf("response %s documents a body, which the handler never sends", status)

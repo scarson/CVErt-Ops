@@ -43,7 +43,7 @@ type SignInSession struct {
 //
 // The code's row is locked first, then the earlier session and its tokens in the order
 // RefreshBrowserSession gives. This cannot deadlock: no transaction waits for a code's row
-// while it holds a session or token row. RemoveMFAMethod, ResetUserMFA and
+// while it holds a session or token row. RemoveMFAMethod, ResetUserMFA, setUserEmail and
 // CreateEmailOTPChallenge wait for one while they hold the users row, but FOR NO KEY UPDATE,
 // which does not block the FOR KEY SHARE that the inserts here take on it.
 // Uses withBypassTx since it runs from sign-in before org context.

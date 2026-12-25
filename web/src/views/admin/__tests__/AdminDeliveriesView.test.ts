@@ -134,6 +134,17 @@ describe('AdminDeliveriesView', () => {
     ])
   })
 
+  // jsdom has no layout, so this checks the classes that let a table cell wrap.
+  it('wraps a long error instead of cutting it off', async () => {
+    const lastError = 'the mail server refused 1 of 3 recipients: left@example.com; the other 2 have the message'
+    respondTo(LIST, () => json({ items: [makeDelivery({ status: 'succeeded', last_error: lastError })] }))
+    const view = await mountView()
+
+    const cell = view.findAll('td').find((td) => td.text() === lastError)!
+    expect(cell.classes()).toEqual(expect.arrayContaining(['whitespace-normal', 'break-words']))
+    expect(cell.classes()).not.toContain('truncate')
+  })
+
   it('says so when there are no deliveries', async () => {
     respondTo(LIST, () => json({ items: [] }))
     const view = await mountView()

@@ -239,7 +239,7 @@ onMounted(fetchDeliveries)
               </Badge>
             </TableCell>
             <TableCell class="text-muted-foreground">{{ d.attempt_count }}</TableCell>
-            <TableCell class="max-w-xs truncate text-sm text-muted-foreground">
+            <TableCell class="max-w-sm min-w-40 break-words whitespace-normal text-sm text-muted-foreground">
               {{ d.last_error || '—' }}
             </TableCell>
             <TableCell class="text-muted-foreground">{{ formatDate(d.created_at) }}</TableCell>

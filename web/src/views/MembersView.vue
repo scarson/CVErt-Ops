@@ -474,7 +474,7 @@ defineExpose({ changeRole, rolesAssignableBy })
                 <Button
                   variant="ghost"
                   size="sm"
-                  aria-label="Send invitation email again"
+                  :aria-label="`Send the invitation email to ${inv.email} again`"
                   title="Send email again"
                   data-testid="resend-invitation-btn"
                   :disabled="busyInvitationIds.includes(inv.id)"

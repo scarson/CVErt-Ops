@@ -200,7 +200,7 @@ In production only Caddy publishes host ports, so everything else goes through y
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `SMTP_HOST` | `localhost` | SMTP server hostname |
+| `SMTP_HOST` | (none) | SMTP server hostname. Unset or empty: the instance has no mail server and sends no email |
 | `SMTP_PORT` | `1025` | SMTP server port |
 | `SMTP_FROM` | `cvert-ops@localhost` | From address for emails |
 | `SMTP_USERNAME` | (none) | SMTP auth username |

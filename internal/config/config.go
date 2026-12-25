@@ -100,7 +100,8 @@ type Config struct {
 	GoogleClientSecret string `env:"GOOGLE_CLIENT_SECRET"`
 
 	// ── Email — SMTP ─────────────────────────────────────────────────────────────
-	SMTPHost     string `env:"SMTP_HOST" envDefault:"localhost"`
+	// SMTPHost is the mail server. Empty means that the instance has none and sends no email.
+	SMTPHost     string `env:"SMTP_HOST"`
 	SMTPPort     int    `env:"SMTP_PORT" envDefault:"1025"`
 	SMTPFrom     string `env:"SMTP_FROM" envDefault:"cvert-ops@localhost"`
 	SMTPUsername string `env:"SMTP_USERNAME"`

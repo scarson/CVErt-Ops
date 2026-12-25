@@ -175,7 +175,7 @@ COMPOSE="docker compose -f docker/compose.yml -f docker/compose.prod.yml --profi
    - `SMTP_PASSWORD`
    - `SMTP_TLS`
 
-   An empty `SMTP_USERNAME` or `SMTP_PASSWORD` clears the loaded value. A missing line, and an empty `SMTP_PORT` or `SMTP_TLS`, keep it. Make the same change in the environment, so that a restart does not bring back the old values.
+   An empty `SMTP_USERNAME` or `SMTP_PASSWORD` clears the loaded value, and an empty `SMTP_HOST` means that there is no mail server. A missing line, and an empty `SMTP_PORT` or `SMTP_TLS`, keep it. Make the same change in the environment, so that a restart does not bring back the old values.
 
 2. Reload config (SIGHUP or admin API). `serve` sends the next email, of every kind, with the new settings; an email already being sent finishes with the old ones.
 

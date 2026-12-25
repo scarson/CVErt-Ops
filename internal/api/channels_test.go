@@ -1501,8 +1501,8 @@ func TestTestChannel_EmailNoSMTP(t *testing.T) {
 	if result.Success {
 		t.Error("expected success=false when SMTP is not configured")
 	}
-	if !strings.Contains(strings.ToLower(result.Error), "smtp") {
-		t.Errorf("error should mention SMTP, got: %q", result.Error)
+	if result.Error != notify.ErrNoMailServer.Error() {
+		t.Errorf("error = %q, want %q", result.Error, notify.ErrNoMailServer)
 	}
 }
 
@@ -2020,7 +2020,7 @@ func TestTestEmailChannel_StoredConfigErrorNamesNoRecipient(t *testing.T) {
 		{`["secret-person@example.com"]`, "stored email config is invalid: email config must include a recipients array"},
 	}
 	for _, tc := range cases {
-		err := srv.testEmailChannel(context.Background(), json.RawMessage(tc.stored))
+		_, err := srv.testEmailChannel(context.Background(), json.RawMessage(tc.stored))
 		if err == nil || err.Error() != tc.wantErr {
 			t.Errorf("testEmailChannel(%s) = %v, want %q", tc.stored, err, tc.wantErr)
 		}

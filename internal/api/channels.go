@@ -541,7 +541,7 @@ func (srv *Server) clearSecondarySecretHandler(w http.ResponseWriter, r *http.Re
 type testChannelResult struct {
 	Success bool   `json:"success"`
 	Error   string `json:"error,omitempty"`
-	Note    string `json:"note,omitempty" doc:"What a successful test does not prove. Set for a webhook channel with format teams: Microsoft accepts a request before the workflow posts the message, so check that the message appeared."`
+	Note    string `json:"note,omitempty" doc:"What a successful test does not prove. Set for a webhook channel with format teams: Microsoft accepts a request before the workflow posts the message, so check that the message appeared. Set for an email channel when the message reached only some of its recipients: names the others."`
 }
 
 // teamsTestNote is the note of a successful test of a Teams channel: the workflow
@@ -550,8 +550,8 @@ const teamsTestNote = "Microsoft accepted the test message. Check that it appear
 
 // testChannelHandler handles POST /api/v1/orgs/{org_id}/channels/{id}/test.
 // Sends a test notification through the channel and reports the outcome in a
-// testChannelResult body: 200 with success true, and for a Teams channel a note, when
-// the send succeeded, 502 with success false and the error when it failed. A webhook
+// testChannelResult body: 200 with success true, and for a Teams channel or an email that
+// did not reach every recipient a note, when the send succeeded, 502 with success false and the error when it failed. A webhook
 // channel whose signing secret is missing or cannot be decrypted is not tested: the
 // answer is a 409 problem whose detail is the reason, and nothing is sent.
 func (srv *Server) testChannelHandler(w http.ResponseWriter, r *http.Request) {
@@ -586,7 +586,7 @@ func (srv *Server) testChannelHandler(w http.ResponseWriter, r *http.Request) {
 	case "webhook":
 		note, testErr = srv.testWebhookChannel(r.Context(), orgID, id)
 	case "email":
-		testErr = srv.testEmailChannel(r.Context(), ch.Config)
+		note, testErr = srv.testEmailChannel(r.Context(), ch.Config)
 	default:
 		writeProblem(w, http.StatusUnprocessableEntity, "unsupported channel type")
 		return
@@ -666,10 +666,12 @@ func (srv *Server) testWebhookChannel(ctx context.Context, orgID, channelID uuid
 	return note, nil
 }
 
-func (srv *Server) testEmailChannel(ctx context.Context, config json.RawMessage) error {
+// testEmailChannel sends a test message to an email channel's recipients. note names those
+// that the message did not reach when it reached others, and is empty when it reached all.
+func (srv *Server) testEmailChannel(ctx context.Context, config json.RawMessage) (note string, err error) {
 	smtpCfg := srv.smtpConfig()
 	if smtpCfg.Host == "" {
-		return fmt.Errorf("SMTP not configured — set SMTP_HOST to enable email delivery")
+		return "", notify.ErrNoMailServer
 	}
 
 	// The error names the problem but not the stored recipient it concerns.
@@ -679,7 +681,7 @@ func (srv *Server) testEmailChannel(ctx context.Context, config json.RawMessage)
 		if recipientErr, ok := errors.AsType[*notify.RecipientError](err); ok {
 			reason = recipientErr.Problem
 		}
-		return errors.New("stored email config is invalid: " + reason)
+		return "", errors.New("stored email config is invalid: " + reason)
 	}
 
 	subject := "CVErt Ops — Test Notification"
@@ -688,11 +690,15 @@ func (srv *Server) testEmailChannel(ctx context.Context, config json.RawMessage)
 
 	// The full error names the operator's mail server and quotes its answers, so the
 	// caller gets only what org members may read, as for a webhook.
-	if err := notify.EmailSend(ctx, smtpCfg, recipients, subject, htmlBody, textBody); err != nil {
-		slog.WarnContext(ctx, "channel test email failed", "error", err)
-		return notify.ErrorForOrg(err)
+	outcome := notify.EmailSendToEach(ctx, smtpCfg, recipients, subject, htmlBody, textBody)
+	if err := outcome.Err(); err != nil {
+		slog.WarnContext(ctx, "channel test email did not reach every recipient", "error", err)
+		if len(outcome.Accepted) == 0 {
+			return "", notify.ErrorForOrg(err)
+		}
+		return fmt.Sprintf("The test message was sent, but %v.", notify.ErrorForOrg(err)), nil
 	}
-	return nil
+	return "", nil
 }
 
 // channelResponseConfig returns the config every API caller reads: secrets are

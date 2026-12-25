@@ -1,4 +1,4 @@
-{{define "subject"}}[CVErt Ops] Alert: {{.RuleName}} — {{len .CVEs}} CVE(s){{end}}
+{{define "subject"}}[CVErt Ops] Alert: {{.RuleName}} — {{.TotalCount}} CVE(s){{end}}
 {{define "body"}}<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width"></head>
@@ -11,7 +11,7 @@
   </td></tr>
   <tr><td style="padding:24px">
     <p style="margin:0 0 4px;color:#555;font-size:13px">Rule: <strong>{{.RuleName}}</strong></p>
-    <p style="margin:0 0 16px;color:#555;font-size:13px">Matched <strong>{{len .CVEs}}</strong> CVE(s)</p>
+    <p style="margin:0 0 16px;color:#555;font-size:13px">Matched <strong>{{.TotalCount}}</strong> CVE(s)</p>
 
     <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">
       <tr style="background:#f8f9fa">
@@ -42,6 +42,13 @@
       <tr><td colspan="4" style="padding:4px 12px 10px;font-size:12px;color:#666;border-bottom:1px solid #eee">{{.Description}}</td></tr>
       {{end}}
     </table>
+
+    {{if .Truncated}}
+    <p style="margin:16px 0 0;font-size:13px;color:#888;text-align:center">
+      Showing {{len .CVEs}} of {{.TotalCount}} CVEs.
+      {{if .ViewAllURL}}<a href="{{.ViewAllURL}}" style="color:#0066cc">View all</a>{{end}}
+    </p>
+    {{end}}
   </td></tr>
   {{if .CVErtOpsURL}}
   <tr><td style="padding:16px 24px;background:#f8f9fa;text-align:center">

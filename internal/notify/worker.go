@@ -563,17 +563,11 @@ func (w *Worker) renderEmail(ctx context.Context, row store.ClaimedDelivery) (su
 		if err := json.Unmarshal(row.Payload, &snaps); err != nil {
 			return "", "", "", fmt.Errorf("unmarshal delivery payload: %w", err)
 		}
-		summaries := snapshotsToCVESummaries(snaps, w.externalURL)
 		ruleName, ruleID, err := w.ruleIdentity(ctx, row)
 		if err != nil {
 			return "", "", "", err
 		}
-		subject, htmlBody, textBody, renderErr = RenderAlert(AlertTemplateData{
-			RuleName:    ruleName,
-			RuleID:      ruleID,
-			CVEs:        summaries,
-			CVErtOpsURL: w.externalURL,
-		})
+		subject, htmlBody, textBody, renderErr = RenderAlert(alertTemplateData(snaps, ruleName, ruleID, w.externalURL))
 	case kindResolution:
 		var items []resolutionSnapshot
 		if err := json.Unmarshal(row.Payload, &items); err != nil {
@@ -583,12 +577,7 @@ func (w *Worker) renderEmail(ctx context.Context, row store.ClaimedDelivery) (su
 		if err != nil {
 			return "", "", "", err
 		}
-		subject, htmlBody, textBody, renderErr = RenderResolution(ResolutionTemplateData{
-			RuleName:    ruleName,
-			RuleID:      ruleID,
-			CVEs:        resolutionsToSummaries(items, w.externalURL),
-			CVErtOpsURL: w.externalURL,
-		})
+		subject, htmlBody, textBody, renderErr = RenderResolution(resolutionTemplateData(items, ruleName, ruleID, w.externalURL))
 	case "digest":
 		var digest digestPayload
 		if err := json.Unmarshal(row.Payload, &digest); err != nil {

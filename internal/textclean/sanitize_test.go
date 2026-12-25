@@ -200,3 +200,20 @@ func TestSanitize_Combined(t *testing.T) {
 		t.Errorf("Sanitize = %q, want %q", got, want)
 	}
 }
+
+func TestOneLine(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"":                              "",
+		" \t\r\n ":                      "",
+		"plain text":                    "plain text",
+		"a\r\nb\u2028c\u2029d\u0085e":   "a b c d e",
+		"a\u202eb\u2066c\u2069d\u200fe": "a b c d e", // bidirectional controls
+		"a\u200bb\ufeffc\x00d\x1b[1me":  "a b c d [1me",
+		"  много   слов — 漢字 ":          "много слов — 漢字",
+	} {
+		if got := textclean.OneLine(in); got != want {
+			t.Errorf("OneLine(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

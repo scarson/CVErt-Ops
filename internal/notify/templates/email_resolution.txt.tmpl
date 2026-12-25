@@ -1,7 +1,7 @@
-{{define "subject"}}[CVErt Ops] Resolved: {{.RuleName}} — {{len .CVEs}} CVE(s){{end}}
+{{define "subject"}}[CVErt Ops] Resolved: {{.RuleName}} — {{.TotalCount}} CVE(s){{end}}
 {{define "body"}}CVErt Ops Resolution: {{.RuleName}}
 Rule ID: {{.RuleID}}
-CVEs no longer matching: {{len .CVEs}}
+CVEs no longer matching: {{.TotalCount}}
 ========================================
 {{range .CVEs}}
 CVE: {{.CVEID}}
@@ -11,6 +11,9 @@ Description: {{.Description}}
 {{- if .DetailURL}}
 Details: {{.DetailURL}}{{end}}
 ----------------------------------------
+{{end}}{{if .Truncated}}
+Showing {{len .CVEs}} of {{.TotalCount}} CVEs.
+{{- if .ViewAllURL}} View all: {{.ViewAllURL}}{{end}}
 {{end}}
 {{- if .CVErtOpsURL}}View in CVErt Ops: {{.CVErtOpsURL}}{{end}}
 {{end}}

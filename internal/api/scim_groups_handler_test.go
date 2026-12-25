@@ -984,6 +984,8 @@ func TestSCIMPatchGroup_UnrecognisedShapeRefused(t *testing.T) {
 		{"replace without a path, attribute named twice", `{"op":"replace","value":{"displayName":"x","DisplayName":"y"}}`, "invalidValue"},
 		{"replace without a path, empty displayName", `{"op":"replace","value":{"displayName":" ","members":[]}}`, "invalidValue"},
 		{"replace of members without a value", `{"op":"replace","path":"members"}`, "invalidValue"},
+		{"replace of members with a value that is no user ID", fmt.Sprintf(`{"op":"replace","path":"members","value":[{"value":%q},{"value":"jsmith"}]}`, member), "invalidValue"},
+		{"replace of members without a path, member without a value", `{"op":"replace","value":{"members":[{"display":"J. Smith"}]}}`, "invalidValue"},
 		{"replace of a member by filter", fmt.Sprintf(`{"op":"replace","path":"members[value eq \"%s\"]","value":{}}`, member), "invalidPath"},
 		{"add to an unknown path", `{"op":"add","path":"nickName","value":"x"}`, "invalidPath"},
 		{"add of a displayName that is no string", `{"op":"add","path":"displayName","value":[{"value":"x"}]}`, "invalidValue"},

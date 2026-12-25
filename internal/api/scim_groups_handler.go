@@ -551,38 +551,38 @@ func (srv *Server) scimDeleteGroup(w http.ResponseWriter, r *http.Request) {
 // or null value has no members. Members are decoded with scimJSONOptions, so a
 // member object that names one attribute twice (in any spelling) is an error,
 // as is a value that is neither an array nor an object. Member values that are
-// not UUIDs are skipped.
-func extractMemberValues(raw json.RawMessage) ([]uuid.UUID, error) {
+// not UUIDs are skipped, and skipped counts them.
+func extractMemberValues(raw json.RawMessage) (userIDs []uuid.UUID, skipped int, err error) {
 	if len(raw) == 0 {
-		return nil, nil
+		return nil, 0, nil
 	}
 
 	var members []SCIMGroupMember
 	switch jsontext.Value(raw).Kind() {
 	case jsontext.KindNull:
-		return nil, nil
+		return nil, 0, nil
 	case jsontext.KindBeginArray:
 		if err := jsonv2.Unmarshal(raw, &members, scimJSONOptions); err != nil {
-			return nil, fmt.Errorf("decode members array: %w", err)
+			return nil, 0, fmt.Errorf("decode members array: %w", err)
 		}
 	case jsontext.KindBeginObject:
 		var single SCIMGroupMember
 		if err := jsonv2.Unmarshal(raw, &single, scimJSONOptions); err != nil {
-			return nil, fmt.Errorf("decode member object: %w", err)
+			return nil, 0, fmt.Errorf("decode member object: %w", err)
 		}
 		members = []SCIMGroupMember{single}
 	default:
-		return nil, fmt.Errorf("members value must be an array or an object, got %s", jsontext.Value(raw).Kind())
+		return nil, 0, fmt.Errorf("members value must be an array or an object, got %s", jsontext.Value(raw).Kind())
 	}
 
-	result := make([]uuid.UUID, 0, len(members))
+	userIDs = make([]uuid.UUID, 0, len(members))
 	for _, m := range members {
 		uid, err := uuid.Parse(m.Value)
 		if err == nil {
-			result = append(result, uid)
+			userIDs = append(userIDs, uid)
 		}
 	}
-	return result, nil
+	return userIDs, len(members) - len(userIDs), nil
 }
 
 // scimGroupChange is what one operation of a group PATCH does.
@@ -716,12 +716,17 @@ func setSCIMGroupAttribute(ctx context.Context, change *scimGroupChange, op, att
 }
 
 // readSCIMGroupMembers reads the members in the value of a group PATCH operation (extractMemberValues).
+// It refuses a replace that lists a member whose value is no user ID: the group would lose the
+// members the request meant to keep.
 func readSCIMGroupMembers(ctx context.Context, op string, value json.RawMessage) ([]uuid.UUID, *scimRefusal) {
-	userIDs, err := extractMemberValues(value)
+	userIDs, skipped, err := extractMemberValues(value)
 	if err != nil {
 		// The error names JSON pointers, member names and Go types, never member values.
 		slog.DebugContext(ctx, "scim: patch members value refused", "op", op, "error", err)
 		return nil, &scimRefusal{"invalidValue", "invalid members value"}
+	}
+	if skipped > 0 && strings.EqualFold(op, "replace") {
+		return nil, &scimRefusal{"invalidValue", "a replace of members needs the user ID of every member as its value"}
 	}
 	return userIDs, nil
 }

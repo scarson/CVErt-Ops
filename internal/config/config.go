@@ -192,6 +192,7 @@ type Config struct {
 	// ever, any other value below 1 is refused. AI_LOG_RETENTION_DAYS above is one too.
 	RetentionRawPayloadDays      int `env:"RETENTION_RAW_PAYLOAD_DAYS"              envDefault:"90"`
 	RetentionFeedFetchLogDays    int `env:"RETENTION_FEED_FETCH_LOG_DAYS"           envDefault:"90"`
+	RetentionAlertRuleRunsDays   int `env:"RETENTION_ALERT_RULE_RUNS_DAYS"          envDefault:"30"`
 	RetentionAlertEventsDays     int `env:"RETENTION_ALERT_EVENTS_DAYS"             envDefault:"365"`
 	RetentionNotifDeliveriesDays int `env:"RETENTION_NOTIFICATION_DELIVERIES_DAYS"  envDefault:"90"`
 	RetentionAuditLogDays        int `env:"RETENTION_AUDIT_LOG_DAYS"                envDefault:"365"`
@@ -248,6 +249,7 @@ func (c *Config) validateRetention() error {
 	}{
 		{"RETENTION_RAW_PAYLOAD_DAYS", c.RetentionRawPayloadDays},
 		{"RETENTION_FEED_FETCH_LOG_DAYS", c.RetentionFeedFetchLogDays},
+		{"RETENTION_ALERT_RULE_RUNS_DAYS", c.RetentionAlertRuleRunsDays},
 		{"RETENTION_ALERT_EVENTS_DAYS", c.RetentionAlertEventsDays},
 		{"RETENTION_NOTIFICATION_DELIVERIES_DAYS", c.RetentionNotifDeliveriesDays},
 		{"RETENTION_AUDIT_LOG_DAYS", c.RetentionAuditLogDays},

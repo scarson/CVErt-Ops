@@ -651,6 +651,7 @@ func retentionHandler(st *store.Store, cfg *config.Config) worker.Handler {
 			AILogDays:          cfg.AILogRetentionDays,
 			SecurityEventsDays: cfg.RetentionSecurityEventsDays,
 			WatchlistItemsDays: cfg.RetentionWatchlistItemsDays,
+			AlertRuleRunsDays:  cfg.RetentionAlertRuleRunsDays,
 			AlertEventsDays:    cfg.RetentionAlertEventsDays,
 			NotifDelivDays:     cfg.RetentionNotifDeliveriesDays,
 			AuditLogDays:       cfg.RetentionAuditLogDays,
@@ -813,6 +814,7 @@ func newPool(ctx context.Context, cfg *config.Config) (*pgxpool.Pool, error) {
 		return nil, err
 	}
 	poolCfg.ConnConfig.DefaultQueryExecMode = execMode
+	store.ScanTimestampsInUTC(poolCfg)
 
 	// Global per-query statement timeout prevents runaway queries from holding
 	// connections indefinitely (PLAN.md §19.2).

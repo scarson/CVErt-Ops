@@ -1,5 +1,5 @@
 // ABOUTME: Tests that a request with an API key never has site admin rights, whoever created the key.
-// ABOUTME: Compares a site admin's keys with the same user's browser session on the member reset and MFA routes.
+// ABOUTME: Calls every operation with such keys, and compares them with the user's session on the member reset and MFA routes.
 package api
 
 import (
@@ -103,5 +103,40 @@ func TestAPIKey_OfSiteAdminFollowsOrgRoles(t *testing.T) {
 				t.Errorf("%s: the %s's sessions ended = %v", tc.name, role, changed)
 			}
 		}
+	}
+}
+
+// TestAPIKey_OfSiteAdminIsRefusedAboveItsRole calls every operation of the spec with keys of each
+// role that belong to a site admin who owns the org. A key is refused where the operation asks
+// for a higher role than the key's, for a browser session, or for a site admin.
+func TestAPIKey_OfSiteAdminIsRefusedAboveItsRole(t *testing.T) {
+	t.Parallel()
+	f := newSecurityFixture(t)
+	owner, err := f.db.GetUserByEmail(t.Context(), "conformance-owner@example.test")
+	if err != nil || owner == nil {
+		t.Fatalf("GetUserByEmail = %v (%v)", owner, err)
+	}
+	f.makeOwnerSiteAdmin(t, owner.ID)
+	if status := f.call(t, "GET /admin/users", "", f.session); status != http.StatusOK {
+		t.Fatalf("the owner's session on /admin/users = %d, want 200", status)
+	}
+	refused := map[string]int{}
+	for _, op := range declaredOperations(t, f.server.Config.Handler) {
+		access := operationAccess[op.name]
+		if access.kind != accessSession && access.kind != accessAny {
+			continue
+		}
+		for role, key := range f.keys {
+			if access.kind == accessAny && parseRole(access.minRole) <= parseRole(role) {
+				continue
+			}
+			refused[role]++
+			if status := f.call(t, op.name, key, ""); !deniedStatus(status) {
+				t.Errorf("%s with a %s key = %d, want 401 or 403", op.name, role, status)
+			}
+		}
+	}
+	if refused["viewer"] <= refused["member"] || refused["member"] <= refused["admin"] || refused["admin"] <= refused["owner"] || refused["owner"] < 25 {
+		t.Errorf("operations refused by key role = %v, want fewer for each higher role, and the session and site admin ones for an owner key", refused)
 	}
 }

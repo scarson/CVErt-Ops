@@ -298,6 +298,46 @@ func TestSSOLink_RefusesAPIKeys(t *testing.T) {
 	}
 }
 
+// TestSSOLink_NeedsAMemberOfTheOrg has a viewer, a deactivated member and the owner of another
+// org read the page data and start a link. The refusals tell them nothing about the connection.
+func TestSSOLink_NeedsAMemberOfTheOrg(t *testing.T) {
+	t.Parallel()
+	f := newLinkFixture(t)
+	ctx := context.Background()
+	orgID := mustParseUUID(t, f.orgID)
+	newUser := func(email string) uuid.UUID {
+		t.Helper()
+		return mustParseUUID(t, doRegister(t, ctx, f.ts, email, linkTestPassword).UserID)
+	}
+	if err := f.db.CreateOrgMember(ctx, orgID, newUser("viewer@example.com"), "viewer"); err != nil {
+		t.Fatalf("CreateOrgMember: %v", err)
+	}
+	deactivated := newUser("deactivated@example.com")
+	if err := f.db.CreateOrgMember(ctx, orgID, deactivated, "member"); err != nil {
+		t.Fatalf("CreateOrgMember: %v", err)
+	}
+	if err := f.db.DeactivateOrgMember(ctx, orgID, deactivated); err != nil {
+		t.Fatalf("DeactivateOrgMember: %v", err)
+	}
+	if _, err := f.db.CreateOrgWithOwner(ctx, "Another Org", newUser("stranger@example.com")); err != nil {
+		t.Fatalf("CreateOrgWithOwner: %v", err)
+	}
+	for _, email := range []string{"viewer@example.com", "deactivated@example.com", "stranger@example.com"} {
+		session := f.signIn(t, email)
+		for _, method := range []string{http.MethodGet, http.MethodPost} {
+			resp := doSessionRequest(t, ctx, f.ts, method, "/api/v1/orgs/"+f.orgID+"/sso/link", f.startBody(linkTestPassword), []*http.Cookie{session})
+			answer := readLinkAnswer(t, resp)
+			resp.Body.Close() //nolint:errcheck,gosec // G104
+			requireNotStarted(t, answer, http.StatusForbidden, "")
+			for _, secret := range []string{f.mock.Server.URL, "Mock IdP", "Organization"} {
+				if strings.Contains(string(answer.body), secret) {
+					t.Errorf("%s as %s tells %q: %s", method, email, secret, answer.body)
+				}
+			}
+		}
+	}
+}
+
 // TestSSOLink_CallbackNeedsAFlowOfThisSession covers callbacks that no link of the caller's
 // own session leads to. Each has a valid code and ID token, and none links anything.
 func TestSSOLink_CallbackNeedsAFlowOfThisSession(t *testing.T) {
@@ -483,6 +523,38 @@ func TestSSOLink_CallbackEndsTheFlow(t *testing.T) {
 	}
 }
 
+// TestOIDCCallbacks_NoCode has the provider send the browser back without a code, as it does
+// when the person cancels there. The mock's token endpoint would give an ID token all the same.
+func TestOIDCCallbacks_NoCode(t *testing.T) {
+	t.Parallel()
+	f := newLinkFixture(t)
+	ctx := context.Background()
+	const message = "the identity provider sent no confirmation: the request was cancelled or refused there"
+	callback := func(address string, cookies ...*http.Cookie) linkAnswer {
+		t.Helper()
+		f.ts.Client().CheckRedirect = noRedirect
+		resp, err := f.ts.Client().Do(authedRequest(t, ctx, http.MethodGet, f.ts.URL+address, "", cookies)) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
+		if err != nil {
+			t.Fatalf("GET %s: %v", address, err)
+		}
+		defer resp.Body.Close() //nolint:errcheck // read in full
+		return readLinkAnswer(t, resp)
+	}
+
+	flow := f.start(t)
+	link := callback("/api/v1/auth/oidc/link-callback?error=access_denied&state="+url.QueryEscape(flow.state), flow.cookie, f.member)
+	requireBrowserErrorPage(t, f.srv, link.status, link.header, string(link.body), http.StatusBadRequest, message, "/settings/account")
+
+	started := callback("/api/v1/auth/oidc/" + f.connID + "/login")
+	state := started.cookie("oauth_state")
+	f.mock.SetNonce(started.cookie("oidc_nonce"))
+	signIn := callback("/api/v1/auth/oidc/callback?error=access_denied&state="+url.QueryEscape(state),
+		requestCookie("oauth_state", state), requestCookie("oidc_nonce", started.cookie("oidc_nonce")))
+	requireBrowserErrorPage(t, f.srv, signIn.status, signIn.header, string(signIn.body), http.StatusBadRequest, message, "/login")
+
+	f.requireNoLink(t)
+}
+
 // TestSSOLink_ConnectionChangedSinceTheStart changes the connection between the start and the
 // callback. The member agreed to the issuer the page named, so no other one is asked.
 func TestSSOLink_ConnectionChangedSinceTheStart(t *testing.T) {
@@ -520,6 +592,70 @@ func TestSSOLink_ConnectionChangedSinceTheStart(t *testing.T) {
 		t.Errorf("the other issuer was asked for %s", <-asked)
 	}
 	f.requireNoLink(t)
+}
+
+// TestSSOLink_MembershipChangedSinceTheStart changes what the org lets the member do while the
+// member is at the provider. Whoever could not start the link then does not finish it either.
+func TestSSOLink_MembershipChangedSinceTheStart(t *testing.T) {
+	t.Parallel()
+	f := newLinkFixture(t)
+	ctx := context.Background()
+	orgID := mustParseUUID(t, f.orgID)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := f.db.DB().ExecContext(ctx, query, args...); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+	}
+	for _, tc := range []struct{ name, change, undo string }{
+		{"deactivated", `UPDATE org_members SET deactivated_at = now() WHERE org_id = $1 AND user_id = $2`,
+			`UPDATE org_members SET deactivated_at = NULL WHERE org_id = $1 AND user_id = $2`},
+		{"viewer", `UPDATE org_members SET role = 'viewer' WHERE org_id = $1 AND user_id = $2`,
+			`UPDATE org_members SET role = 'member' WHERE org_id = $1 AND user_id = $2`},
+		{"org suspended", `UPDATE organizations SET suspended_at = now() WHERE id = $1 AND $2::uuid IS NOT NULL`,
+			`UPDATE organizations SET suspended_at = NULL WHERE id = $1 AND $2::uuid IS NOT NULL`},
+		{"removed", `DELETE FROM org_members WHERE org_id = $1 AND user_id = $2`,
+			`INSERT INTO org_members (org_id, user_id, role) VALUES ($1, $2, 'member')`},
+	} {
+		flow := f.start(t)
+		exec(tc.change, orgID, f.memberID)
+		resp := doLinkCallback(t, ctx, f.ts, flow.state, flow.cookie, f.member)
+		requireBrowserErrorPage(t, f.srv, resp.status, resp.header, string(resp.body), http.StatusForbidden,
+			"your membership in this organization no longer lets you link an identity", "/settings/account")
+		f.requireNoLink(t)
+		exec(tc.undo, orgID, f.memberID)
+	}
+
+	flow := f.start(t)
+	requireLinkOutcome(t, doLinkCallback(t, ctx, f.ts, flow.state, flow.cookie, f.member), f.orgID, "linked")
+}
+
+// TestSSOLink_ConnectionMadeAgain deletes the connection while the member is at the provider and
+// creates one with the same settings. The link was agreed for the deleted one.
+func TestSSOLink_ConnectionMadeAgain(t *testing.T) {
+	t.Parallel()
+	f := newLinkFixture(t)
+	ctx := context.Background()
+	orgID := mustParseUUID(t, f.orgID)
+	flow := f.start(t)
+	conn, err := f.db.GetSSOConnection(ctx, orgID)
+	if err != nil || conn == nil {
+		t.Fatalf("GetSSOConnection = %v (%v)", conn, err)
+	}
+	if err := f.db.DeleteSSOConnection(ctx, orgID); err != nil {
+		t.Fatalf("DeleteSSOConnection: %v", err)
+	}
+	again, err := f.db.CreateSSOConnection(ctx, orgID, conn.DisplayName, conn.IssuerUrl, conn.ClientID, conn.ClientSecretEnc, conn.Scopes, true)
+	if err != nil {
+		t.Fatalf("CreateSSOConnection: %v", err)
+	}
+	if resp := doLinkCallback(t, ctx, f.ts, flow.state, flow.cookie, f.member); resp.status != http.StatusNotFound {
+		t.Errorf("callback = %d %s, want 404", resp.status, resp.body)
+	}
+	f.requireNoLink(t)
+	if links := identityLinks(t, ctx, f.db, "oidc:"+again.ID.String()); len(links) != 0 {
+		t.Errorf("links of the connection made again = %v, want none", links)
+	}
 }
 
 // TestSSOLink_AuthorizationURLIsAWebAddress has the provider name an authorization endpoint

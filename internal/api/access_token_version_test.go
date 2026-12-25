@@ -7,9 +7,12 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/time/rate"
 
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -158,5 +161,81 @@ func TestAccessToken_EveryCookieOperationComparesTokenVersion(t *testing.T) {
 	}
 	if called < 100 {
 		t.Errorf("called %d operations, want at least 100", called)
+	}
+}
+
+// TestAccessToken_EveryRouteIgnoresARevokedToken calls every route of the router, those that the
+// spec leaves out included, without a credential, with a token of an earlier token_version, and
+// with a current one. A route that answers the current token otherwise than no credential reads
+// the token, and must answer the revoked one as it answers none.
+func TestAccessToken_EveryRouteIgnoresARevokedToken(t *testing.T) {
+	t.Parallel()
+	f := newSecurityFixture(t)
+	f.api.rateLimiter = newIPRateLimiter(rate.Inf, 1, time.Minute)
+	revoked := f.session
+	owner, err := f.db.GetUserByEmail(t.Context(), "conformance-owner@example.test")
+	if err != nil || owner == nil {
+		t.Fatalf("GetUserByEmail = %v (%v)", owner, err)
+	}
+	// A site admin who owns the org reaches every route.
+	f.makeOwnerSiteAdmin(t, owner.ID)
+	if owner.TokenVersion, err = f.db.IncrementTokenVersion(t.Context(), owner.ID); err != nil {
+		t.Fatalf("IncrementTokenVersion: %v", err)
+	}
+	current := currentAccessToken(t, f.api, owner)
+	walked, _, err := walkRouteKeys(f.api.rootRouter)
+	if err != nil {
+		t.Fatalf("walk routes: %v", err)
+	}
+	f.server.Client().CheckRedirect = noRedirect
+
+	// The text of a problem is left out: it may say that the token, not its absence, is the reason.
+	answer := func(method, path, token string) string {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), method, f.server.URL+"/api/v1"+f.fillPath(path), strings.NewReader(sessionOnlyBodies[method+" "+path]))
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		if req.ContentLength > 0 {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.Header.Set("X-Requested-By", "CVErt-Ops")
+		if token != "" {
+			req.AddCookie(requestCookie("access_token", token))
+		}
+		resp, err := f.server.Client().Do(req) //nolint:gosec // G704: httptest server URL
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		defer resp.Body.Close() //nolint:errcheck // read in full
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatalf("%s %s: read body: %v", method, path, err)
+		}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			t.Fatalf("%s %s: rate limited, so the token was not read", method, path)
+		}
+		if resp.StatusCode < http.StatusBadRequest || !strings.HasPrefix(resp.Header.Get("Content-Type"), "application/problem+json") {
+			return resp.Status + " " + string(body)
+		}
+		problemType, _, _ := problemOf(t, body)
+		return resp.Status + " " + problemType
+	}
+	for key := range walked {
+		method, path, _ := strings.Cut(key, " ")
+		path, underAPI := strings.CutPrefix(path, "/api/v1")
+		if !underAPI {
+			continue
+		}
+		none := answer(method, path, "")
+		if got := answer(method, path, revoked); got != none {
+			t.Errorf("%s with a revoked token = %.200s, want the answer without one, %.200s", key, got, none)
+		}
+		// Otherwise a request that ends before its credential is read would prove nothing.
+		access, declared := operationAccess[method+" "+path]
+		needsCredential := declared && (access.kind == accessSession || access.kind == accessAny)
+		if needsCredential && answer(method, path, current) == none {
+			t.Errorf("%s answers a current token as it answers none: %.200s", key, none)
+		}
 	}
 }

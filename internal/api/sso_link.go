@@ -235,11 +235,23 @@ func (srv *Server) takeSSOLinkFlow(w http.ResponseWriter, r *http.Request) *auth
 	return flow
 }
 
+// mayLinkSSO reports whether the user may link an identity through the org's SSO connection, by
+// the rules of the route that starts a link: an active member+ of an org that is not suspended.
+// The callback has no org in its path, so RequireOrgRole does not check it there.
+func (srv *Server) mayLinkSSO(ctx context.Context, orgID, userID uuid.UUID) (bool, error) {
+	member, err := srv.store.GetOrgMemberRoleAndStatus(ctx, orgID, userID)
+	if err != nil || member == nil {
+		return false, err
+	}
+	return !member.DeactivatedAt.Valid && !member.OrgSuspended && parseRole(member.Role) >= RoleMember, nil
+}
+
 // oidcLinkCallbackHandler handles GET /api/v1/auth/oidc/link-callback.
 // It finishes only a link that startSSOLinkHandler began in the same browser session: it
-// links the identity the provider vouches for to the user who started the link, and sends the
-// browser back to the link page with the outcome. What fails before the link is identified, or
-// at the provider, is answered in plain text, which ssoLinkErrorPage makes a page.
+// links the identity the provider vouches for to the user who started the link, if their
+// membership still allows it, and sends the browser back to the link page with the outcome. What
+// fails before the link is identified, at the provider, or because the member could not open the
+// link page either, is answered in plain text, which ssoLinkErrorPage makes a page.
 func (srv *Server) oidcLinkCallbackHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	flow := srv.takeSSOLinkFlow(w, r)
@@ -273,7 +285,18 @@ func (srv *Server) oidcLinkCallbackHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	err := srv.store.LinkSSOIdentity(ctx, conn.ID, conn.IssuerUrl, flow.LinkUserID, claims.Sub, claims.Email)
+	allowed, err := srv.mayLinkSSO(ctx, conn.OrgID, flow.LinkUserID)
+	if err != nil {
+		slog.ErrorContext(ctx, "oidc link: get membership", "error", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	if !allowed {
+		http.Error(w, "your membership in this organization no longer lets you link an identity", http.StatusForbidden)
+		return
+	}
+
+	err = srv.store.LinkSSOIdentity(ctx, conn.ID, conn.IssuerUrl, flow.LinkUserID, claims.Sub, claims.Email)
 	switch {
 	case errors.Is(err, store.ErrSSOIdentityTaken):
 		finish(ssoLinkOutcomeTaken)

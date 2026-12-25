@@ -238,6 +238,13 @@ func (srv *Server) enabledOIDCConnection(w http.ResponseWriter, r *http.Request,
 func (srv *Server) oidcExchangeCode(w http.ResponseWriter, r *http.Request, conn *store.SSOConnectionRow, redirectURL, wantNonce string) (claims *oidcClaims, ok bool) {
 	ctx := r.Context()
 
+	// The provider reports a refusal, such as the person cancelling, with an error and no code.
+	code := r.URL.Query().Get("code")
+	if code == "" {
+		http.Error(w, "the identity provider sent no confirmation: the request was cancelled or refused there", http.StatusBadRequest)
+		return nil, false
+	}
+
 	// 3. Build OIDC provider + oauth2 config.
 	oauthCfg, provider, err := srv.oidcBuildOAuthConfig(ctx, conn, redirectURL)
 	if err != nil {
@@ -249,7 +256,6 @@ func (srv *Server) oidcExchangeCode(w http.ResponseWriter, r *http.Request, conn
 	// 4. Exchange authorization code for tokens, through the SSRF-safe client:
 	// the token endpoint is whatever the provider's discovery document names.
 	ssoCtx := srv.ssoContext(ctx)
-	code := r.URL.Query().Get("code")
 	token, err := oauthCfg.Exchange(ssoCtx, code)
 	if err != nil {
 		slog.ErrorContext(ctx, "oidc callback: exchange code", "error", codeExchangeError(err))

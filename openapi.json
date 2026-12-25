@@ -3098,7 +3098,7 @@
             "type": "string"
           },
           "attempt_count": {
-            "description": "How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded.",
+            "description": "How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded. A try of an email that did not reach every recipient counts as failed.",
             "format": "int32",
             "type": "integer"
           },
@@ -3126,6 +3126,7 @@
             "type": "string"
           },
           "last_error": {
+            "description": "Why the last failed try failed. On an email with status succeeded: which recipients did not get it.",
             "type": "string"
           },
           "org_id": {
@@ -3175,7 +3176,7 @@
         "additionalProperties": false,
         "properties": {
           "attempt_count": {
-            "description": "How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded.",
+            "description": "How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded. A try of an email that did not reach every recipient counts as failed.",
             "format": "int32",
             "type": "integer"
           },
@@ -3203,6 +3204,7 @@
             "type": "string"
           },
           "last_error": {
+            "description": "Why the last failed try failed. On an email with status succeeded: which recipients did not get it.",
             "type": "string"
           },
           "org_id": {
@@ -6600,7 +6602,7 @@
             "type": "string"
           },
           "note": {
-            "description": "What a successful test does not prove. Set for a webhook channel with format teams: Microsoft accepts a request before the workflow posts the message, so check that the message appeared.",
+            "description": "What a successful test does not prove. Set for a webhook channel with format teams: Microsoft accepts a request before the workflow posts the message, so check that the message appeared. Set for an email channel when the message reached only some of its recipients: names the others.",
             "type": "string"
           },
           "success": {

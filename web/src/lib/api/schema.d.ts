@@ -3204,7 +3204,7 @@ export interface components {
             readonly $schema?: string;
             /**
              * Format: int32
-             * @description How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded.
+             * @description How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded. A try of an email that did not reach every recipient counts as failed.
              */
             attempt_count: number;
             channel_id: string;
@@ -3214,6 +3214,7 @@ export interface components {
             /** @enum {string} */
             kind: "alert" | "digest" | "resolution";
             last_attempted_at?: string;
+            /** @description Why the last failed try failed. On an email with status succeeded: which recipients did not get it. */
             last_error?: string;
             org_id: string;
             payload: unknown;
@@ -3229,7 +3230,7 @@ export interface components {
         DeliveryEntry: {
             /**
              * Format: int32
-             * @description How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded.
+             * @description How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded. A try of an email that did not reach every recipient counts as failed.
              */
             attempt_count: number;
             channel_id: string;
@@ -3239,6 +3240,7 @@ export interface components {
             /** @enum {string} */
             kind: "alert" | "digest" | "resolution";
             last_attempted_at?: string;
+            /** @description Why the last failed try failed. On an email with status succeeded: which recipients did not get it. */
             last_error?: string;
             org_id: string;
             /** @description The report of a digest delivery. Absent on other deliveries. */
@@ -4548,7 +4550,7 @@ export interface components {
              */
             readonly $schema?: string;
             error?: string;
-            /** @description What a successful test does not prove. Set for a webhook channel with format teams: Microsoft accepts a request before the workflow posts the message, so check that the message appeared. */
+            /** @description What a successful test does not prove. Set for a webhook channel with format teams: Microsoft accepts a request before the workflow posts the message, so check that the message appeared. Set for an email channel when the message reached only some of its recipients: names the others. */
             note?: string;
             success: boolean;
         };

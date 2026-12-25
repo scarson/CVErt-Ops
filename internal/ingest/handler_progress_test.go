@@ -150,7 +150,7 @@ func TestFeedHandler_FailuresWithProgressKeepTheBreakerClosed(t *testing.T) {
 			db := testutil.NewTestDB(t)
 			adapter := &mockAdapter{}
 			adapter.fetchFunc = func(context.Context, json.RawMessage) (*feed.FetchResult, error) {
-				if page := tt.page(adapter.callCount); page != nil {
+				if page := tt.page(adapter.callCount); page != nil && adapter.callCount <= runs {
 					return page, nil
 				}
 				return nil, errors.New("down")

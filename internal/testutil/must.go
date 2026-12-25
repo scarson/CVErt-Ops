@@ -4,7 +4,9 @@ package testutil
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/google/uuid"
@@ -87,6 +89,18 @@ func (tdb *TestDB) MustCreateAlertRule(t testing.TB, ctx context.Context, orgID 
 		t.Fatalf("setup: CreateAlertRule(%q): %v", name, err)
 	}
 	return r
+}
+
+// FirePayload returns the delivery payload of a fire of cveID with no score, severity or
+// description, for a test that records an alert event and does not look at its delivery.
+// RecordAlertEvent refuses a deliverable fire without a payload.
+func FirePayload(cveID string) json.RawMessage {
+	payload, err := json.Marshal(store.NewCVESnapshot(cveID, sql.NullString{},
+		sql.NullFloat64{}, sql.NullFloat64{}, sql.NullFloat64{}, "", false, false))
+	if err != nil {
+		panic(fmt.Sprintf("marshal payload of %s: %v", cveID, err)) // the snapshot holds only strings, numbers and booleans
+	}
+	return payload
 }
 
 // SetOrgSuspended suspends or unsuspends an org through AdminPatchOrg, the path

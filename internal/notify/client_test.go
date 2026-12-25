@@ -116,11 +116,7 @@ func TestParseSSOPrivateDestinations_ListsHosts(t *testing.T) {
 // loopbackReceiver starts a receiver on 127.0.0.1 and returns its port.
 func loopbackReceiver(t *testing.T) string {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	t.Cleanup(srv.Close)
-	u, err := url.Parse(srv.URL)
+	u, err := url.Parse(newWebhookReceiver(t, nil).URL)
 	require.NoError(t, err)
 	return u.Port()
 }
@@ -132,6 +128,25 @@ func clientFor(t *testing.T, hosts, cidrs, ports string) *http.Client {
 	client, err := notify.BuildSafeClient(dests)
 	require.NoError(t, err)
 	return client
+}
+
+// receiverClient returns the client production delivers webhooks with, allowed to reach
+// the loopback receivers at receiverURLs. A request to any other loopback port is
+// refused, and with no receiverURLs the client is the one a server with no private
+// destinations configured has.
+func receiverClient(t *testing.T, receiverURLs ...string) *http.Client {
+	t.Helper()
+	if len(receiverURLs) == 0 {
+		return clientFor(t, "", "", "")
+	}
+	ports := make([]string, len(receiverURLs))
+	for i, raw := range receiverURLs {
+		u, err := url.Parse(raw)
+		require.NoError(t, err)
+		require.Equal(t, "127.0.0.1", u.Hostname(), "receiver URL %s", raw)
+		ports[i] = u.Port()
+	}
+	return clientFor(t, "127.0.0.1", "127.0.0.1/32", strings.Join(ports, ","))
 }
 
 func send(t *testing.T, client *http.Client, rawURL string) error {

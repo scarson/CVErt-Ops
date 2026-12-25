@@ -114,7 +114,8 @@ func newRegisterServerWithEvents(t *testing.T, db *testutil.TestDB) (*Server, *h
 }
 
 // newRegisterServerWithDeps works as newRegisterServerWithSecrets, with deps
-// passed to NewServer.
+// passed to NewServer. The org rate limiter's clock is heldOrgRateLimitClock unless
+// deps sets one.
 func newRegisterServerWithDeps(t *testing.T, db *testutil.TestDB, regMode, jwtSecret, jwtSecretPrevious string, deps ServerDeps) (*Server, *httptest.Server) {
 	t.Helper()
 	cfg := &config.Config{ //nolint:exhaustruct // test: only relevant fields set
@@ -124,6 +125,9 @@ func newRegisterServerWithDeps(t *testing.T, db *testutil.TestDB, regMode, jwtSe
 		Argon2MaxConcurrent: 5,
 		MFAPendingTokenTTL:  5 * time.Minute,
 		SSOEncryptionKey:    channelEncryptionKeyHex,
+	}
+	if deps.OrgRateLimitClock == nil {
+		deps.OrgRateLimitClock = heldOrgRateLimitClock
 	}
 	srv, err := NewServer(db.Store, cfg, deps)
 	if err != nil {

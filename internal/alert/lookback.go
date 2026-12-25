@@ -82,13 +82,13 @@ type SeverityCounts struct {
 // with no counts (fail closed). orgID attributes a candidate-cap warning.
 func (e *Evaluator) dryRunLookback(ctx context.Context, tx *sql.Tx, compiled *dsl.CompiledRule, orgID uuid.UUID, days int, now time.Time) (*LookbackResult, error) {
 	since := lookbackSince(now, days)
-	query, args, err := candidateSelect(compiled, nil, lookbackColumns,
+	query, args, err := candidateSelect(compiled, nil, lookbackColumns, e.maxCandidates,
 		sq.Expr("cves.date_published >= ?", since), sq.Expr("cves.date_published <= ?", now.UTC()))
 	if err != nil {
 		return nil, err
 	}
 	source := candidateQuerySource{ruleID: compiled.RuleID, orgID: orgID, path: candidatePathDryRunLookback}
-	candidates, partial, err := runCandidateQuery(ctx, tx, e.log, source, query, args,
+	candidates, partial, err := runCandidateQuery(ctx, tx, e.log, source, e.maxCandidates, query, args,
 		func(rows *sql.Rows) (dryRunCandidate, error) {
 			var c dryRunCandidate
 			err := rows.Scan(&c.CVEID, &c.MaterialHash, &c.Description, &c.DatePublished, &c.Severity, &c.InCISAKEV)

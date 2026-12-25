@@ -27,10 +27,17 @@ type testServer struct {
 	db  *testutil.TestDB
 }
 
+// heldOrgRateLimitClock is a ServerDeps.OrgRateLimitClock that stands still. No org's
+// bucket refills, so a test that sends an org more requests than its burst (10 on the
+// free tier) is refused however slowly it runs. A test that needs more requests gives its
+// org a higher tier.
+func heldOrgRateLimitClock() time.Time { return time.Unix(1, 0) }
+
 // newTestServer starts an API server over db. Its configuration is the one most
 // tests in this package need: open registration, the package's JWT secret, and an
 // SSO encryption key. Each option edits the configuration before the server is
-// built. The server and its HTTP listener are closed when the test ends.
+// built. The org rate limiter's clock is heldOrgRateLimitClock. The server and its
+// HTTP listener are closed when the test ends.
 func newTestServer(t *testing.T, db *testutil.TestDB, opts ...func(*config.Config)) *testServer {
 	t.Helper()
 	cfg := &config.Config{ //nolint:exhaustruct // test: only relevant fields set
@@ -43,7 +50,7 @@ func newTestServer(t *testing.T, db *testutil.TestDB, opts ...func(*config.Confi
 	for _, opt := range opts {
 		opt(cfg)
 	}
-	srv, err := NewServer(db.Store, cfg, ServerDeps{})
+	srv, err := NewServer(db.Store, cfg, ServerDeps{OrgRateLimitClock: heldOrgRateLimitClock})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}

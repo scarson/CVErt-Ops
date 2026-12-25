@@ -1056,7 +1056,7 @@ func TestMCPHTTP(t *testing.T) {
 		cves := []string{"CVE-2021-44228", "CVE-2025-14174", "CVE-2099-0001"}
 		event := map[string]string{}
 		for _, cve := range cves {
-			id, _, err := f.db.RecordAlertEvent(ctx, orgID, rule.ID, cve, "hash-1", nil)
+			id, _, err := f.db.RecordAlertEvent(ctx, orgID, rule.ID, cve, "hash-1", testutil.FirePayload(cve))
 			if err != nil {
 				t.Fatalf("record event %s: %v", cve, err)
 			}
@@ -1132,7 +1132,7 @@ func TestMCPHTTP(t *testing.T) {
 		if _, err := f.db.ResolveAlertEvent(ctx, rule.ID, orgID, cves[0]); err != nil {
 			t.Fatalf("resolve: %v", err)
 		}
-		if _, _, err := f.db.RecordAlertEvent(ctx, orgID, rule.ID, cves[0], "hash-1", nil); err != nil {
+		if _, _, err := f.db.RecordAlertEvent(ctx, orgID, rule.ID, cves[0], "hash-1", testutil.FirePayload(cves[0])); err != nil {
 			t.Fatalf("reopen: %v", err)
 		}
 		reopened, reopenedEntries := poll(t, map[string]any{"after": end})

@@ -10,6 +10,7 @@ import (
 )
 
 func TestApplyPostFilters_RegexMatch(t *testing.T) {
+	t.Parallel()
 	candidates := []cveSummary{
 		{CVEID: "CVE-1", Description: "apache http server vulnerability"},
 		{CVEID: "CVE-2", Description: "windows kernel flaw"},

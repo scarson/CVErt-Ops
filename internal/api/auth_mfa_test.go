@@ -219,6 +219,7 @@ func TestMFAChallengeEmailOTP(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	srv, ts := newMFAServer(t, db)
+	useSharedSMTP(t, srv)
 
 	reg := doRegister(t, ctx, ts, "emailotp@example.com", "test-password-1234")
 	userID, _ := uuid.Parse(reg.UserID)
@@ -248,13 +249,14 @@ func TestMFAChallengeEmailOTP(t *testing.T) {
 
 // TestMFAChallenge_LogRecordNamesCaller: the challenge handler validates a pending
 // token, not an access token, and its records must still carry the caller's
-// user_id. With no SMTP configured, sending the OTP logs a warning. It replaces
-// the default logger, so it does not run in parallel.
+// user_id. No mail server listens where this one sends, which the handler logs. It
+// replaces the default logger, so it does not run in parallel.
 func TestMFAChallenge_LogRecordNamesCaller(t *testing.T) {
 	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	srv, ts := newMFAServer(t, db)
+	useUnreachableSMTP(srv)
 
 	const email = "emailotp-log@example.com"
 	reg := doRegister(t, ctx, ts, email, "test-password-1234")
@@ -274,18 +276,18 @@ func TestMFAChallenge_LogRecordNamesCaller(t *testing.T) {
 		t.Fatalf("challenge request: %v", err)
 	}
 	defer resp.Body.Close() //nolint:errcheck,gosec
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("challenge: got %d, want 200", resp.StatusCode)
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("challenge: got %d, want 500", resp.StatusCode)
 	}
 
-	var warnings int
+	var failures int
 	for _, record := range logs.JSONRecords(t, "user_id", reg.UserID) {
-		if record["msg"] == "mfa-otp: SMTP not configured, skipping email" && record["email"] == email {
-			warnings++
+		if record["msg"] == "mfa-challenge: send email" {
+			failures++
 		}
 	}
-	if warnings != 1 {
-		t.Errorf("OTP warnings carrying user_id %s = %d, want 1; logs:\n%s", reg.UserID, warnings, logs.String())
+	if failures != 1 {
+		t.Errorf("failed sends carrying user_id %s = %d, want 1; logs:\n%s", reg.UserID, failures, logs.String())
 	}
 }
 
@@ -1044,7 +1046,8 @@ func TestEmailOTPSetup(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newMFAServer(t, db)
+	srv, ts := newMFAServer(t, db)
+	useSharedSMTP(t, srv)
 
 	doRegister(t, ctx, ts, "email-setup@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "email-setup@example.com", "test-password-1234")
@@ -1106,6 +1109,7 @@ func TestEmailOTPSetup_ReissuesPendingTokenTTL(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	srv, ts := newMFAServer(t, db)
+	useSharedSMTP(t, srv)
 
 	reg := doRegister(t, ctx, ts, "email-reissue@example.com", "test-password-1234")
 	userID, err := uuid.Parse(reg.UserID)
@@ -1151,6 +1155,7 @@ func TestEmailOTPConfirm(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	srv, ts := newMFAServer(t, db)
+	useSharedSMTP(t, srv)
 
 	reg := doRegister(t, ctx, ts, "email-confirm@example.com", "test-password-1234")
 	userID, _ := uuid.Parse(reg.UserID)
@@ -2005,6 +2010,7 @@ func TestEnrollment_StepEndsWithTheFirstMethod(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	srv, ts := newMFAServer(t, db)
+	useSharedSMTP(t, srv)
 	const email, password = "one-enrollment@example.com", "test-password-1234"
 	reg := doRegister(t, ctx, ts, email, password)
 	userID := uuid.MustParse(reg.UserID)
@@ -2302,6 +2308,7 @@ func TestEmailOTPSetup_IgnoresOtherUsersPendingToken(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	srv, ts := newMFAServer(t, db)
+	useSharedSMTP(t, srv)
 
 	doRegister(t, ctx, ts, "otp-setup-owner@example.com", "test-password-1234")
 	login := doLogin(t, ctx, ts, "otp-setup-owner@example.com", "test-password-1234")
@@ -2978,7 +2985,8 @@ func TestEmailOTPConfirm_WrongCode(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newMFAServer(t, db)
+	srv, ts := newMFAServer(t, db)
+	useSharedSMTP(t, srv)
 
 	doRegister(t, ctx, ts, "eotpwrong@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "eotpwrong@example.com", "test-password-1234")
@@ -3634,6 +3642,7 @@ func TestTOTPConfirm_SecondEnrollment_NoRecoveryCodes(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	srv, ts := newMFAServer(t, db)
+	useSharedSMTP(t, srv)
 
 	reg := doRegister(t, ctx, ts, "secondenroll@example.com", "test-password-1234")
 	userID, _ := uuid.Parse(reg.UserID)
@@ -3736,6 +3745,7 @@ func TestEmailOTPSetup_RateLimit(t *testing.T) {
 	t.Cleanup(ts.Close)
 	t.Cleanup(srv.Close)
 
+	useSharedSMTP(t, srv)
 	doRegister(t, ctx, ts, "emailrl@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "emailrl@example.com", "test-password-1234")
 	cookies := authedCookies(t, loginResp)

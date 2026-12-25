@@ -369,7 +369,8 @@ func TestEmailOTPConfirm_WrongCodeIsTyped(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newMFAServer(t, db)
+	srv, ts := newMFAServer(t, db)
+	useSharedSMTP(t, srv)
 
 	doRegister(t, ctx, ts, "email-typed@example.com", "test-password-1234")
 	cookies := fullSessionCookies(t, ctx, ts, "email-typed@example.com", "test-password-1234")

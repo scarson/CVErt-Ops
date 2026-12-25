@@ -578,10 +578,14 @@ func (srv *Server) reportEmailCodeExhausted(ctx context.Context, userID uuid.UUI
 }
 
 // sendNewEmailCode emails the user a code in place of any earlier one, or returns the
-// response of a refusal: 429 when the user was sent MFA_EMAIL_OTP_MAX_PER_HOUR codes in the
-// last hour. A mail that cannot be sent is logged and is no error; its code counts too.
-// operation names the request in the log.
+// response of a refusal: 503 when no mail server is configured, 429 when the user was sent
+// MFA_EMAIL_OTP_MAX_PER_HOUR codes in the last hour, and 500 when the mail cannot be sent.
+// The code of a mail that could not be sent counts too. operation names the request in the log.
 func (srv *Server) sendNewEmailCode(ctx context.Context, user *generated.User, operation string) error {
+	if err := srv.requireMailServer(); err != nil {
+		return err
+	}
+
 	code, err := generateEmailOTPCode()
 	if err != nil {
 		slog.ErrorContext(ctx, operation+": generate code", "error", err)
@@ -608,7 +612,8 @@ func (srv *Server) sendNewEmailCode(ctx context.Context, user *generated.User, o
 	}
 
 	if err := srv.sendMFAOTPEmail(ctx, user.Email, code); err != nil {
-		slog.WarnContext(ctx, operation+": send email", "error", err)
+		slog.ErrorContext(ctx, operation+": send email", "error", err)
+		return huma.Error500InternalServerError("failed to send the verification code")
 	}
 	return nil
 }
@@ -633,12 +638,6 @@ func generateSecureToken(n int) (string, error) {
 
 // sendMFAOTPEmail sends a verification code email to the user.
 func (srv *Server) sendMFAOTPEmail(ctx context.Context, email, code string) error {
-	smtpCfg := srv.smtpConfig()
-	if smtpCfg.Host == "" {
-		slog.WarnContext(ctx, "mfa-otp: SMTP not configured, skipping email", "email", email)
-		return nil
-	}
-
 	subject, htmlBody, textBody, err := notify.RenderMFAOTP(notify.MFAOTPData{
 		Code:      code,
 		ExpiresIn: formatTTL(srv.cfg.MFAEmailOTPTTL),
@@ -647,7 +646,7 @@ func (srv *Server) sendMFAOTPEmail(ctx context.Context, email, code string) erro
 		return fmt.Errorf("render MFA OTP email: %w", err)
 	}
 
-	return notify.EmailSend(ctx, smtpCfg, []string{email}, subject, htmlBody, textBody)
+	return notify.EmailSend(ctx, srv.smtpConfig(), []string{email}, subject, htmlBody, textBody)
 }
 
 // removePendingItem returns a new slice without the specified item.

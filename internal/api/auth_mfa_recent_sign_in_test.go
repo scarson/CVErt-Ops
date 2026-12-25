@@ -94,6 +94,7 @@ func TestMFASetup_WithoutPasswordNeedsRecentSignIn(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	srv, ts := newMFAServer(t, db)
+	useSharedSMTP(t, srv)
 	user, sessionID, cookies := signedInWithoutPassword(t, ctx, srv, db, "recent-sign-in@example.com")
 
 	for _, method := range mfaSetupMethods {
@@ -195,6 +196,7 @@ func TestMFAConfirm_WithoutPasswordFinishesAfterTheWindow(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	srv, ts := newMFAServer(t, db)
+	useSharedSMTP(t, srv)
 	user, sessionID, cookies := signedInWithoutPassword(t, ctx, srv, db, "finishes-later@example.com")
 
 	enrollment, secret := requireSetup(t, ctx, ts, "totp", "", cookies, http.StatusOK, "")

@@ -74,7 +74,7 @@ describe('EmailCard', () => {
   })
 
   it('shows why no email was sent', async () => {
-    const refusal = 'This server has no mail server configured, so it cannot send email.'
+    const refusal = 'This server cannot send email because no mail server is configured.'
     POST.mockResolvedValue(problem(503, undefined, refusal))
     await mountCard(false)
 

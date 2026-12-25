@@ -271,11 +271,13 @@ func TestResendVerification_Authenticated(t *testing.T) {
 
 // TestResendVerification_LogRecordNamesCaller: the handler authenticates its own
 // access token rather than going through RequireAuthenticated, and its log records
-// must still carry the caller's user_id. With no SMTP configured, the resend logs
-// a warning. It replaces the default logger, so it does not run in parallel.
+// must still carry the caller's user_id. No mail server listens where this one sends,
+// which the resend logs. It replaces the default logger, so it does not run in parallel.
 func TestResendVerification_LogRecordNamesCaller(t *testing.T) {
 	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
-	_, ts := newEmailVerificationServer(t)
+	srv, ts := newMFAServer(t, testutil.NewTestDB(t))
+	useUnreachableSMTP(srv)
+	srv.cfg.EmailVerificationMaxPerHour = 10
 	ctx := context.Background()
 
 	const email = "resend-log@example.com"
@@ -292,8 +294,8 @@ func TestResendVerification_LogRecordNamesCaller(t *testing.T) {
 		t.Fatalf("request: %v", err)
 	}
 	defer resp.Body.Close() //nolint:errcheck,gosec // G104
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("resend: got %d, want 200", resp.StatusCode)
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("resend: got %d, want 500", resp.StatusCode)
 	}
 
 	var callerRecords int
@@ -302,13 +304,12 @@ func TestResendVerification_LogRecordNamesCaller(t *testing.T) {
 		if err := json.Unmarshal(line, &record); err != nil {
 			t.Fatalf("parse log line %q: %v", line, err)
 		}
-		if record["msg"] == "send-verification: SMTP not configured, skipping email" &&
-			record["email"] == email && record["user_id"] == reg.UserID {
+		if record["msg"] == "resend-verification: send email" && record["user_id"] == reg.UserID {
 			callerRecords++
 		}
 	}
 	if callerRecords != 1 {
-		t.Errorf("resend warnings carrying user_id %s = %d, want 1; logs:\n%s", reg.UserID, callerRecords, logs.String())
+		t.Errorf("failed sends carrying user_id %s = %d, want 1; logs:\n%s", reg.UserID, callerRecords, logs.String())
 	}
 }
 

@@ -89,7 +89,8 @@ type resendVerificationOutput struct {
 }
 
 // resendVerificationHandler handles POST /api/v1/auth/resend-verification.
-// Requires authentication. Sends a verification email to the current user.
+// Requires authentication. Sends a verification email to the current user, or answers 503
+// when no mail server is configured.
 func (srv *Server) resendVerificationHandler(ctx context.Context, input *resendVerificationInput) (*resendVerificationOutput, error) {
 	if err := srv.checkAuthRateLimit(ctx); err != nil {
 		return nil, err
@@ -116,6 +117,10 @@ func (srv *Server) resendVerificationHandler(ctx context.Context, input *resendV
 		return &resendVerificationOutput{Body: struct {
 			Message string `json:"message"`
 		}{Message: "Email already verified."}}, nil
+	}
+
+	if err := srv.requireMailServer(); err != nil {
+		return nil, err
 	}
 
 	// Generate and send a verification email. Excess requests get 429.

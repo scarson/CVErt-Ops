@@ -8,6 +8,7 @@ import ConditionBuilder from './ConditionBuilder.vue'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { useQueryValidation } from '@/composables/useQueryValidation'
+import { checkQuery } from '@/lib/alertRules/check'
 import {
   draftFromQuery,
   emptyCondition,
@@ -22,6 +23,7 @@ import {
   messageAt,
   messageKey,
   missingValues,
+  numbered,
   type ConditionMessage,
   type QueryMessage,
 } from '@/lib/alertRules/messages'
@@ -89,9 +91,15 @@ const query = computed<RuleQuery | null>(() => {
 
 // ── Messages ─────────────────────────────────────────────────────────────────
 
+// What the server is known to refuse in the text. The builder makes no such query. The server is
+// asked about the rest once these are gone.
+const refusedHere = computed<QueryMessage[]>(() =>
+  view.value === 'json' && query.value ? checkQuery(query.value) : [],
+)
+
 const NO_IDS: string[] = []
 const { errors, warnings, state, checkedQuery } = useQueryValidation(
-  query,
+  computed(() => (refusedHere.value.length > 0 ? null : query.value)),
   computed(() => props.watchlistIds ?? NO_IDS),
 )
 
@@ -138,11 +146,22 @@ function place(source: RuleQuery | null, messages: QueryMessage[], severity: Pla
   })
 }
 
+// What is said about the text can change with every key, so it waits for a pause in typing,
+// unless it answers an attempt to save or to change the view.
+function settled<T extends string | unknown[]>(said: Ref<T>) {
+  const later = refDebounced(said, 500)
+  return computed(() => (said.value.length === 0 || urgent.value ? said.value : later.value))
+}
+
 const checkErrors = computed(() => place(checkedQuery.value, errors.value, 'error'))
-const shown = computed(() => [
-  ...(submitted.value ? place(submitted.value.query, submitted.value.errors, 'error') : checkErrors.value),
-  ...place(checkedQuery.value, warnings.value, 'warning'),
-])
+const refusedHereShown = settled(refusedHere)
+const shown = computed(() => {
+  if (refusedHere.value.length > 0) return place(query.value, refusedHereShown.value, 'error')
+  return [
+    ...(submitted.value ? place(submitted.value.query, submitted.value.errors, 'error') : checkErrors.value),
+    ...place(checkedQuery.value, warnings.value, 'warning'),
+  ]
+})
 
 const conditionMessages = computed(() => {
   const byKey = new Map<number, ConditionMessage[]>()
@@ -157,10 +176,7 @@ const conditionMessages = computed(() => {
 
 const queryMessages = computed<ConditionMessage[]>(() => {
   if (view.value === 'json') {
-    return shown.value.map(({ index, severity, message }) => ({
-      severity,
-      message: index < 0 ? message : `Condition ${index + 1}: ${message}`,
-    }))
+    return shown.value.map((message) => ({ severity: message.severity, message: numbered(message) }))
   }
   const missing = attemptedEmpty.value && draft.value.conditions.length === 0
   return [
@@ -169,13 +185,6 @@ const queryMessages = computed<ConditionMessage[]>(() => {
   ]
 })
 const hasQueryError = computed(() => queryMessages.value.some((m) => m.severity === 'error'))
-
-// What is said about the text can change with every key, so it waits for a pause in typing,
-// unless it answers an attempt to save or to change the view.
-function settled(message: Ref<string>) {
-  const later = refDebounced(message, 500)
-  return computed(() => (message.value === '' || urgent.value ? message.value : later.value))
-}
 
 const parseError = computed(() =>
   view.value === 'json' && !parsed.value.ok ? parsed.value.message : '',
@@ -187,7 +196,10 @@ const jsonError = settled(parseError)
 // While a changed query waits for its check, the errors of the last one do not block it: saving
 // checks it too.
 const blocked = computed(
-  () => query.value === null || (state.value === 'checked' && checkErrors.value.length > 0),
+  () =>
+    query.value === null ||
+    refusedHere.value.length > 0 ||
+    (state.value === 'checked' && checkErrors.value.length > 0),
 )
 
 function emitState() {
@@ -267,7 +279,7 @@ function switchView(next: string | number) {
       <div aria-live="polite">
         <p
           v-if="refusal"
-          class="rounded-md border p-3 text-sm break-words"
+          class="rounded-md border p-3 text-sm wrap-anywhere"
           data-testid="builder-refusal"
         >
           {{ refusal }}
@@ -285,7 +297,7 @@ function switchView(next: string | number) {
           <p
             v-for="({ severity, message }, index) in queryMessages"
             :key="index"
-            class="break-words"
+            class="wrap-anywhere"
             :class="severity === 'error' && 'text-destructive'"
             :role="urgent && severity === 'error' ? 'alert' : undefined"
           >
@@ -308,7 +320,7 @@ function switchView(next: string | number) {
           spellcheck="false"
           autocomplete="off"
           data-testid="query-json"
-          :aria-invalid="parseError !== '' || hasQueryError || undefined"
+          :aria-invalid="parseError !== '' || refusedHere.length > 0 || hasQueryError || undefined"
           :aria-describedby="`${hintId} ${jsonErrorId} ${messagesId}`"
         />
         <p :id="hintId" class="text-xs text-muted-foreground">
@@ -318,7 +330,7 @@ function switchView(next: string | number) {
           :id="jsonErrorId"
           aria-live="polite"
           :role="urgent && jsonError ? 'alert' : undefined"
-          class="text-sm break-words text-destructive"
+          class="text-sm wrap-anywhere text-destructive"
           data-testid="json-error"
         >
           {{ jsonError }}

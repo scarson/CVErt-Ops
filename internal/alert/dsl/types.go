@@ -149,8 +149,8 @@ type PostFilter struct {
 // ValidationError describes a single validation problem.
 // Multiple errors may be returned together so callers see the full problem list.
 type ValidationError struct {
-	Index    int // condition index; -1 for rule-level errors
-	Field    string
+	Index    int    // condition index; -1 for rule-level errors
+	Field    string // the condition's field, or the key at fault (LocateParseError); may be empty
 	Message  string
 	Severity string // "error" (blocks save) | "warning" (advisory only)
 }

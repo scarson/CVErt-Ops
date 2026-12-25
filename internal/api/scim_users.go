@@ -117,6 +117,10 @@ func (srv *Server) scimCreateUser(w http.ResponseWriter, r *http.Request) {
 		writeSCIMError(w, http.StatusBadRequest, "invalidValue", "externalId is required")
 		return
 	}
+	if problem := scimUserProblem(provider, &req); problem != "" {
+		writeSCIMError(w, http.StatusBadRequest, "invalidValue", problem)
+		return
+	}
 
 	slog.InfoContext(ctx, "scim create user",
 		slog.String("org_id", orgID.String()),
@@ -615,6 +619,10 @@ func (srv *Server) scimReplaceUser(w http.ResponseWriter, r *http.Request) {
 		writeSCIMError(w, http.StatusBadRequest, "invalidValue", "userName is required")
 		return
 	}
+	if problem := scimUserProblem(provider, &req); problem != "" {
+		writeSCIMError(w, http.StatusBadRequest, "invalidValue", problem)
+		return
+	}
 
 	member, err := srv.store.GetOrgMemberFull(ctx, orgID, userID)
 	if err != nil {
@@ -866,6 +874,10 @@ func (srv *Server) scimPatchUser(w http.ResponseWriter, r *http.Request) {
 				writeSCIMError(w, http.StatusBadRequest, "invalidValue", "userName cannot be empty")
 				return
 			}
+			if problem := scimValueProblem("userName", userName); problem != "" {
+				writeSCIMError(w, http.StatusBadRequest, "invalidValue", problem)
+				return
+			}
 			if err := srv.store.UpdateUserEmail(ctx, userID, userName); err != nil {
 				if strings.Contains(err.Error(), "duplicate key") || strings.Contains(err.Error(), "unique") {
 					writeSCIMError(w, http.StatusConflict, "uniqueness", "userName already exists")
@@ -882,6 +894,10 @@ func (srv *Server) scimPatchUser(w http.ResponseWriter, r *http.Request) {
 				writeSCIMError(w, http.StatusBadRequest, "invalidValue", "displayName must be a string")
 				return
 			}
+			if problem := scimValueProblem("displayName", displayName); problem != "" {
+				writeSCIMError(w, http.StatusBadRequest, "invalidValue", problem)
+				return
+			}
 			if err := srv.store.UpdateUserDisplayName(ctx, userID, displayName); err != nil {
 				slog.ErrorContext(ctx, "scim patch: update display name", "error", err)
 				writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
@@ -892,6 +908,10 @@ func (srv *Server) scimPatchUser(w http.ResponseWriter, r *http.Request) {
 			var externalID string
 			if err := json.Unmarshal(op.Value, &externalID); err != nil {
 				writeSCIMError(w, http.StatusBadRequest, "invalidValue", "externalId must be a string")
+				return
+			}
+			if problem := scimExternalIDProblem(provider, externalID); problem != "" {
+				writeSCIMError(w, http.StatusBadRequest, "invalidValue", problem)
 				return
 			}
 			if err := srv.store.UpsertUserIdentity(ctx, userID, provider, externalID, member.Email); err != nil {

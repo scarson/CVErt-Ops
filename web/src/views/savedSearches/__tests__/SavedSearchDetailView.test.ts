@@ -318,6 +318,16 @@ describe('SavedSearchDetailView', () => {
       expect(get('search-query').text()).toContain('In CISA KEV is yes')
     })
 
+    it('of a query that is not valid say what is wrong with it', async () => {
+      const errors = [{ location: 'query_json.conditions[0].severity', message: 'value must list at least one item' }]
+      api.POST.mockResolvedValue(problem(422, undefined, 'saved search has invalid query', { errors }))
+      await openPage()
+      expect(get('invalid-query').text().replace(/\s+/g, ' ')).toBe(
+        'This search cannot be run, because its query is not valid. ' +
+          'Condition 1: value must list at least one item. Edit the search',
+      )
+    })
+
     it('of a query that is not valid do not offer Edit to those who may not', async () => {
       setSearch({ is_shared: true, is_creator: false })
       api.POST.mockResolvedValue(invalidQuery())

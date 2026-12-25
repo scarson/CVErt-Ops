@@ -66,13 +66,13 @@ func TestApply_GoldenFiles(t *testing.T) {
 	adapter := epss.New(client)
 
 	// Apply EPSS scores.
-	cursor, err := adapter.Apply(ctx, db.DB(), nil)
+	result, err := adapter.Apply(ctx, db.DB(), nil)
 	if err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 
 	// Assertion 1: cursor is non-nil (EPSS returns an updated cursor).
-	if cursor == nil {
+	if result.Cursor == nil {
 		t.Error("Apply returned nil cursor")
 	}
 

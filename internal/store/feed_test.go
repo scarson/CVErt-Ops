@@ -216,6 +216,40 @@ func TestInsertAndListFeedFetchLogs(t *testing.T) {
 	}
 }
 
+func TestGetLastFeedSuccessCursor(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := t.Context()
+
+	if cursor, found, err := db.GetLastFeedSuccessCursor(ctx, "kev"); err != nil || found || cursor != nil {
+		t.Errorf("without runs = %s, found %v, error %v; want nothing", cursor, found, err)
+	}
+	start := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	for i, run := range []struct{ feed, status, cursor string }{
+		{"kev", "success", `{"page":1}`},
+		{"kev", "success", `{"page":2}`},
+		{"kev", "partial", `{"page":3}`},
+		{"kev", "error", `{"page":4}`},
+		{"nvd", "success", `{"page":5}`},
+	} {
+		if _, err := db.InsertFeedFetchLog(ctx, store.FeedFetchLog{
+			FeedName: run.feed, StartedAt: start.Add(time.Duration(i) * time.Hour), Status: run.status, CursorAfter: json.RawMessage(run.cursor),
+		}); err != nil {
+			t.Fatalf("InsertFeedFetchLog: %v", err)
+		}
+	}
+	if cursor, found, err := db.GetLastFeedSuccessCursor(ctx, "kev"); err != nil || !found || string(cursor) != `{"page": 2}` {
+		t.Errorf("cursor %s, found %v, error %v; want the one of the last success, page 2", cursor, found, err)
+	}
+
+	if _, err := db.InsertFeedFetchLog(ctx, store.FeedFetchLog{FeedName: "ghsa", StartedAt: start, Status: "success"}); err != nil {
+		t.Fatalf("InsertFeedFetchLog: %v", err)
+	}
+	if cursor, found, err := db.GetLastFeedSuccessCursor(ctx, "ghsa"); err != nil || !found || cursor != nil {
+		t.Errorf("a success without a cursor = %s, found %v, error %v; want none, found", cursor, found, err)
+	}
+}
+
 func TestInsertFeedFetchLog_PersistsTimestamps(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)

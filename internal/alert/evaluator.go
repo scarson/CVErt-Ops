@@ -19,6 +19,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/alert/dsl"
 	"github.com/scarson/cvert-ops/internal/metrics"
 	"github.com/scarson/cvert-ops/internal/store"
+	"github.com/scarson/cvert-ops/internal/worker"
 )
 
 const (
@@ -354,7 +355,11 @@ func (e *Evaluator) EvaluateActivation(ctx context.Context, ruleID, orgID uuid.U
 
 	compiled, err := e.loadAndCompileRule(rule)
 	if err != nil {
-		_, _ = e.rules.FinishAlertRuleActivation(ctx, rule, "error")
+		outcomeCtx, cancelOutcome := worker.OutcomeContext(ctx)
+		defer cancelOutcome()
+		if _, finishErr := e.rules.FinishAlertRuleActivation(outcomeCtx, rule, "error"); finishErr != nil {
+			e.log.Error("set uncompilable rule to error", "rule_id", ruleID, "err", finishErr)
+		}
 		return fmt.Errorf("compile rule %s: %w", ruleID, err)
 	}
 
@@ -363,7 +368,7 @@ func (e *Evaluator) EvaluateActivation(ctx context.Context, ruleID, orgID uuid.U
 		return fmt.Errorf("insert run for activation %s: %w", ruleID, err)
 	}
 
-	var totalMatches, totalCandidates int32
+	var totalMatches, totalCandidates int
 	var runErr error
 	var lastID string
 
@@ -378,8 +383,8 @@ func (e *Evaluator) EvaluateActivation(ctx context.Context, ruleID, orgID uuid.U
 		}
 
 		matchCount, _, candidatesEval, evalErr := e.evaluateRule(ctx, compiled, batch, orgID, recordActivation, e.longStatementTimeoutMS)
-		totalCandidates += int32(candidatesEval) //nolint:gosec // G115: bounded by activationBatch
-		totalMatches += int32(matchCount)        //nolint:gosec // G115: bounded by activationBatch
+		totalCandidates += candidatesEval
+		totalMatches += matchCount
 		if evalErr != nil {
 			runErr = evalErr
 			break
@@ -387,13 +392,15 @@ func (e *Evaluator) EvaluateActivation(ctx context.Context, ruleID, orgID uuid.U
 		lastID = batch[len(batch)-1]
 	}
 
-	status, errMsg := runStatus(false, runErr)
-	_ = e.rules.UpdateAlertRuleRun(ctx, run.ID, status, totalCandidates, totalMatches, errMsg)
+	// The job's context may have expired: a scan can run to the job's time limit.
+	outcomeCtx, cancelOutcome := worker.OutcomeContext(ctx)
+	defer cancelOutcome()
+	e.completeRun(outcomeCtx, run.ID, ruleID, "activation", totalCandidates, totalMatches, false, runErr)
 
 	if runErr != nil {
 		return fmt.Errorf("activation scan for %s: %w", ruleID, runErr)
 	}
-	updated, err := e.rules.FinishAlertRuleActivation(ctx, rule, "active")
+	updated, err := e.rules.FinishAlertRuleActivation(outcomeCtx, rule, "active")
 	if err != nil {
 		return fmt.Errorf("set rule %s active: %w", ruleID, err)
 	}
@@ -1322,14 +1329,26 @@ func (e *Evaluator) writeCursor(ctx context.Context, feedName string, cur evalCu
 // failed write is logged and does not fail the evaluation, whose events are committed: it
 // leaves the run without a row, or its row in status 'running'.
 func (e *Evaluator) recordRun(ctx context.Context, rule *store.ActiveRuleRow, path string, candidatesEval, matchCount int, partial bool, evalErr error) {
-	status, errMsg := runStatus(partial, evalErr)
 	run, err := e.rules.InsertAlertRuleRun(ctx, rule.ID, rule.OrgID, path)
-	if err == nil {
-		err = e.rules.UpdateAlertRuleRun(ctx, run.ID, status, int32(candidatesEval), int32(matchCount), errMsg) //nolint:gosec // G115: summed over the run's changed CVEs; assumes fewer than 2^31 of them
-	}
 	if err != nil {
-		e.log.Error("record rule run", "rule_id", rule.ID, "path", path, "status", status, "err", err)
+		status, _ := runStatus(partial, evalErr)
+		e.logRunNotRecorded(rule.ID, path, status, err)
+		return
 	}
+	e.completeRun(ctx, run.ID, rule.ID, path, candidatesEval, matchCount, partial, evalErr)
+}
+
+// completeRun writes the outcome of an evaluation of the rule on path to its
+// alert_rule_runs row. A failed write is logged and leaves the row in status 'running'.
+func (e *Evaluator) completeRun(ctx context.Context, runID, ruleID uuid.UUID, path string, candidatesEval, matchCount int, partial bool, evalErr error) {
+	status, errMsg := runStatus(partial, evalErr)
+	if err := e.rules.UpdateAlertRuleRun(ctx, runID, status, int32(candidatesEval), int32(matchCount), errMsg); err != nil { //nolint:gosec // G115: summed over the CVEs of one run; assumes fewer than 2^31 of them
+		e.logRunNotRecorded(ruleID, path, status, err)
+	}
+}
+
+func (e *Evaluator) logRunNotRecorded(ruleID uuid.UUID, path, status string, err error) {
+	e.log.Error("record rule run", "rule_id", ruleID, "path", path, "status", status, "err", err)
 }
 
 // runStatus returns the run status string and optional error message for UpdateAlertRuleRun.

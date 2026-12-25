@@ -502,7 +502,9 @@ func TestValidateWebhookURL(t *testing.T) {
 	valid := []string{
 		"https://example.com/hook",
 		"http://example.com/hook",
-		"https://hooks.example.com:8443/path?foo=bar",
+		"https://hooks.example.com:443/path?foo=bar",
+		"https://hooks.example.com:80/hook",
+		"http://1.1.1.1/hook",
 	}
 	for _, u := range valid {
 		if err := validateWebhookURL(u, notify.PrivateDestinations{}); err != nil {
@@ -528,6 +530,9 @@ func TestValidateWebhookURL(t *testing.T) {
 		{"http://192.168.99.1/hook", "RFC1918 192.168/16"},
 		{"http://169.254.100.200/hook", "link-local"},
 		{"http://0.0.0.0/hook", "unspecified"},
+		{"https://hooks.example.com:8443/path", "a port other than 80 and 443"},
+		{"http://100.64.0.1/hook", "shared address space"},
+		{"http://[2606:4700::1111]/hook", "IPv6 address"},
 	}
 	for _, tc := range invalid {
 		if err := validateWebhookURL(tc.url, notify.PrivateDestinations{}); err == nil {
@@ -555,10 +560,64 @@ func TestValidateWebhookURL_PrivateDestinations(t *testing.T) {
 		}
 	}
 
-	for _, u := range []string{"https://other.internal/hook", "http://10.0.0.6/hook", "http://localhost/hook", "ftp://ntfy.internal/hook"} {
+	for _, u := range []string{"https://other.internal/hook", "http://10.0.0.6/hook", "http://localhost/hook", "ftp://ntfy.internal/hook",
+		"https://ntfy.internal:8443/alerts", "http://10.0.0.5:9000/hook", "https://hooks.example.com:8080/hook"} {
 		if err := validateWebhookURL(u, dests); err == nil {
-			t.Errorf("validateWebhookURL(%q) = nil, want error: not listed or bad scheme", u)
+			t.Errorf("validateWebhookURL(%q) = nil, want error: not listed, bad scheme or port", u)
 		}
+	}
+}
+
+// TestChannel_PortTheSenderRefuses covers a webhook URL on a listed host with a port that
+// WEBHOOK_PRIVATE_PORTS does not list: create and update refuse it at the URL field. A
+// channel stored with such a URL can still be renamed.
+func TestChannel_PortTheSenderRefuses(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	ts := newPrivateDestServer(t, db, "ntfy.example.test", "10.0.0.0/8", "8443")
+	reg := doRegister(t, ctx, ts, "admin@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "admin@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	token := cookieValue(loginResp, "access_token")
+	const (
+		allowed = `{"url":"https://ntfy.example.test:8443/alerts"}`
+		refused = `{"url":"https://ntfy.example.test:9000/alerts"}`
+	)
+	wantRefused := func(action string, resp *http.Response) {
+		t.Helper()
+		body := mustReadAll(t, resp.Body)
+		var problem struct {
+			Errors []struct{ Message, Location string }
+		}
+		if err := json.Unmarshal(body, &problem); err != nil {
+			t.Fatalf("%s: decode %s: %v", action, body, err)
+		}
+		const message = "webhook url: port 9000 is not allowed for this host; ports 80 and 443 are"
+		if resp.StatusCode != http.StatusUnprocessableEntity || len(problem.Errors) != 1 ||
+			problem.Errors[0].Location != "body.config.url" || problem.Errors[0].Message != message {
+			t.Errorf("%s: got %d %s, want 422 with %q at body.config.url", action, resp.StatusCode, body, message)
+		}
+	}
+
+	refusedCreate := doCreateChannel(t, ctx, ts, token, reg.OrgID, `{"name":"refused","type":"webhook","config":`+refused+`}`)
+	defer refusedCreate.Body.Close() //nolint:errcheck,gosec // G104
+	wantRefused("create", refusedCreate)
+	createResp := doCreateChannel(t, ctx, ts, token, reg.OrgID, `{"name":"allowed","type":"webhook","config":`+allowed+`}`)
+	defer createResp.Body.Close() //nolint:errcheck,gosec // G104
+	created := mustReadAll(t, createResp.Body)
+	if createResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create with a listed port: got %d %s, want 201", createResp.StatusCode, created)
+	}
+	refusedUpdate := doPatchChannel(t, ctx, ts, token, reg.OrgID, decodeID(t, created), `{"config":`+refused+`}`)
+	defer refusedUpdate.Body.Close() //nolint:errcheck,gosec // G104
+	wantRefused("update", refusedUpdate)
+
+	stored, _ := mustStoreChannel(t, db, ctx, uuid.MustParse(reg.OrgID), "stored", "webhook", json.RawMessage(refused))
+	renameResp := doPatchChannel(t, ctx, ts, token, reg.OrgID, stored.ID.String(), `{"name":"renamed"}`)
+	defer renameResp.Body.Close() //nolint:errcheck,gosec // G104
+	if renameResp.StatusCode != http.StatusOK {
+		t.Errorf("rename a stored channel: got %d %s, want 200", renameResp.StatusCode, mustReadAll(t, renameResp.Body))
 	}
 }
 

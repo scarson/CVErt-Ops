@@ -188,6 +188,94 @@ func TestBuildSafeClient_ListedHostOnUnlistedPortBlocked(t *testing.T) {
 	assert.ErrorContains(t, send(t, client, "http://127.0.0.1:"+port+"/hook"), "port: "+port+" not found in allowlist")
 }
 
+// TestCheckDestination_AgreesWithClient compares the check with the client on URLs the
+// client judges without a name lookup: what the check refuses the client refuses to
+// dial, and what the check passes the client sends.
+func TestCheckDestination_AgreesWithClient(t *testing.T) {
+	port := loopbackReceiver(t)
+	cases := []struct{ name, hosts, cidrs, ports, url, refusal string }{
+		{"listed address and port", "127.0.0.1", "127.0.0.0/8", port, "http://127.0.0.1:" + port + "/hook", ""},
+		{"listed address as IPv4-mapped IPv6", "127.0.0.1", "127.0.0.0/8", port, "http://[::ffff:127.0.0.1]:" + port + "/hook", ""},
+		{"listed address, port not listed", "127.0.0.1", "127.0.0.0/8", "", "http://127.0.0.1:" + port + "/hook", "port"},
+		{"listed address outside the listed networks", "127.0.0.1", "10.0.0.0/8", port, "http://127.0.0.1:" + port + "/hook", "ip"},
+		{"unlisted port", "", "", "", "http://1.1.1.1:8080/hook", "port"},
+		{"port listed for another host", "10.0.0.5", "10.0.0.0/8", "8080", "http://1.1.1.1:8080/hook", "port"},
+		{"port zero", "", "", "", "http://1.1.1.1:0/hook", "port"},
+		{"port out of range", "", "", "", "http://1.1.1.1:70000/hook", "port"},
+		{"private address", "", "", "", "http://10.0.0.1/hook", "ip"},
+		{"private address while others are listed", "10.0.0.5", "10.0.0.0/8", "", "http://10.0.0.6/hook", "ip"},
+		{"loopback address", "", "", "", "https://127.0.0.1/hook", "ip"},
+		{"IPv4-mapped loopback address", "", "", "", "http://[::ffff:127.0.0.1]/hook", "ip"},
+		{"unspecified address", "", "", "", "http://0.0.0.0/hook", "ip"},
+		{"metadata address", "", "", "", "http://169.254.169.254/latest", "ip"},
+		{"shared address space", "", "", "", "http://100.64.0.1/hook", "ip"},
+		{"documentation address", "", "", "", "http://192.0.2.1/hook", "ip"},
+		{"multicast address", "", "", "", "http://224.0.0.1/hook", "ip"},
+		{"cloud platform address", "", "", "", "http://168.63.129.16/hook", "ip"},
+		{"IPv6 loopback address", "", "", "", "http://[::1]/hook", "ipv6"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dests, err := notify.ParsePrivateDestinations(tc.hosts, tc.cidrs, tc.ports)
+			require.NoError(t, err)
+			u, err := url.Parse(tc.url)
+			require.NoError(t, err)
+			checkErr := dests.CheckDestination(u)
+			sendErr := send(t, clientFor(t, tc.hosts, tc.cidrs, tc.ports), tc.url)
+			switch tc.refusal {
+			case "":
+				assert.NoError(t, checkErr)
+				assert.NoError(t, sendErr)
+			case "port":
+				assert.ErrorContains(t, checkErr, "port "+u.Port()+" is not allowed")
+				assert.Error(t, sendErr)
+			case "ip":
+				assert.EqualError(t, checkErr, "the address "+u.Hostname()+" is not one this server sends to")
+				assert.ErrorContains(t, sendErr, "not found in allowlist")
+			case "ipv6":
+				assert.EqualError(t, checkErr, "IPv6 addresses are not supported")
+				assert.Error(t, sendErr)
+			}
+		})
+	}
+}
+
+// TestCheckDestination_HostNames covers hosts that are names. The check judges their port
+// and looks no name up, so a name in the reserved .invalid domain passes.
+func TestCheckDestination_HostNames(t *testing.T) {
+	dests, err := notify.ParsePrivateDestinations("ntfy.example.test", "10.0.0.0/8", "8443")
+	require.NoError(t, err)
+	for rawURL, allowed := range map[string]bool{
+		"https://hooks.invalid/x":                          true,
+		"http://hooks.invalid/x":                           true,
+		"https://hooks.invalid:443/x":                      true,
+		"https://hooks.invalid:80/x":                       true,
+		"https://hooks.invalid:/x":                         true,
+		"https://hooks.invalid:8443/x":                     false,
+		"https://ntfy.example.test/x":                      true,
+		"https://NTFY.example.test:8443/x":                 true,
+		"https://ntfy.example.test:9000/x":                 false,
+		"https://ntfy.example.test:08443/x":                true,
+		"https://ntfy.example.test:99999999999999999999/x": false,
+	} {
+		u, err := url.Parse(rawURL)
+		require.NoError(t, err)
+		if err := dests.CheckDestination(u); (err == nil) != allowed {
+			t.Errorf("CheckDestination(%s) = %v, want allowed %v", rawURL, err, allowed)
+		}
+	}
+}
+
+// TestCheckDestination_IPv6 covers public IPv6 addresses, which the client never dials,
+// with and without a zone.
+func TestCheckDestination_IPv6(t *testing.T) {
+	for _, rawURL := range []string{"https://[2606:4700:4700::1111]/x", "https://[fe80::1%25eth0]/x"} {
+		u, err := url.Parse(rawURL)
+		require.NoError(t, err)
+		assert.EqualError(t, notify.PrivateDestinations{}.CheckDestination(u), "IPv6 addresses are not supported", rawURL)
+	}
+}
+
 // bodyServer starts a server on 127.0.0.1 that answers every request with size bytes.
 func bodyServer(t *testing.T, size int) string {
 	t.Helper()

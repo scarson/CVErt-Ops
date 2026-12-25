@@ -47,7 +47,7 @@ func TestChannelTest_Webhook_Unreachable(t *testing.T) {
 	token := cookieValue(loginResp, "access_token")
 
 	// Create a webhook channel pointing to a host that won't respond.
-	channelBody := `{"name":"bad-hook","type":"webhook","config":{"url":"https://unreachable.invalid:9999/hook"}}`
+	channelBody := `{"name":"bad-hook","type":"webhook","config":{"url":"https://unreachable.invalid/hook"}}`
 	createResp := doCreateChannel(t, ctx, ts, token, reg.OrgID, channelBody)
 	defer createResp.Body.Close() //nolint:errcheck,gosec
 	if createResp.StatusCode != http.StatusCreated {
@@ -164,8 +164,8 @@ func newPrivateDestServerWithPreviousKey(t *testing.T, db *testutil.TestDB, host
 	return ts
 }
 
-// testLoopbackChannel registers a webhook channel at a loopback receiver that
-// answers with status, tests it, and returns the response status and body.
+// testLoopbackChannel registers a webhook channel at the host name localhost, where a
+// receiver answers with status, tests it, and returns the response status and body.
 func testLoopbackChannel(t *testing.T, cidrs string, status int) (int, testChannelResult) {
 	t.Helper()
 	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -179,13 +179,13 @@ func testLoopbackChannel(t *testing.T, cidrs string, status int) (int, testChann
 
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	ts := newPrivateDestServer(t, db, "127.0.0.1", cidrs, u.Port())
+	ts := newPrivateDestServer(t, db, "localhost", cidrs, u.Port())
 	reg := doRegister(t, ctx, ts, "admin@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "admin@example.com", "test-password-1234")
 	defer loginResp.Body.Close() //nolint:errcheck,gosec
 	token := cookieValue(loginResp, "access_token")
 
-	channelBody := `{"name":"lan-hook","type":"webhook","config":{"url":"` + receiver.URL + `/hook"}}`
+	channelBody := `{"name":"lan-hook","type":"webhook","config":{"url":"http://localhost:` + u.Port() + `/hook"}}`
 	createResp := doCreateChannel(t, ctx, ts, token, reg.OrgID, channelBody)
 	defer createResp.Body.Close() //nolint:errcheck,gosec
 	if createResp.StatusCode != http.StatusCreated {
@@ -211,7 +211,7 @@ func testLoopbackChannel(t *testing.T, cidrs string, status int) (int, testChann
 // internal DNS by registering host names and testing them.
 func TestChannelTest_Webhook_RefusedDestinationHidesAddress(t *testing.T) {
 	t.Parallel()
-	// 127.0.0.1 is listed, but its network is not, so the dial is refused with
+	// localhost is listed, but its network is not, so the dial is refused with
 	// "ip: 127.0.0.1 not found in allowlist".
 	status, result := testLoopbackChannel(t, "10.0.0.0/8", http.StatusOK)
 	if status != http.StatusBadGateway {

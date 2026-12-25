@@ -164,6 +164,7 @@ services:
       GITHUB_GHSA_TOKEN:
       CVERTOPS_FEEDS_DIR:
       CVERTOPS_FEED_PRESETS:
+      # false stops the automatic feed runs only; alert rules are still evaluated.
       FEED_SCHEDULER_ENABLED:
 
       # Notifications

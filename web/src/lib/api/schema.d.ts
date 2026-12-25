@@ -2054,7 +2054,10 @@ export interface components {
             status: string;
         };
         AdminDeliveryRow: {
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded.
+             */
             attempt_count: number;
             channel_id: string;
             /** Format: date-time */
@@ -3185,7 +3188,10 @@ export interface components {
              * @example /api/v1/schemas/DeliveryDetail.json
              */
             readonly $schema?: string;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded.
+             */
             attempt_count: number;
             channel_id: string;
             created_at: string;
@@ -3207,7 +3213,10 @@ export interface components {
             updated_at: string;
         };
         DeliveryEntry: {
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded.
+             */
             attempt_count: number;
             channel_id: string;
             created_at: string;

@@ -84,6 +84,8 @@ describe('AdminDeliveriesView', () => {
 
       expect(requestsTo(LIST).map((url) => url.searchParams.get('status'))).toEqual(['failed'])
       expect(view.text()).toContain('webhook returned 500')
+      const column = view.findAll('th').findIndex((th) => th.text() === 'Failed Tries')
+      expect(view.findAll('tbody td')[column]!.text()).toBe('3')
     })
 
     it('offers every status a delivery can have', async () => {

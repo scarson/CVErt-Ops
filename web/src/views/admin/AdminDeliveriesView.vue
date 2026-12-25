@@ -219,7 +219,7 @@ onMounted(fetchDeliveries)
           <TableRow>
             <TableHead>Channel</TableHead>
             <TableHead class="w-28">Status</TableHead>
-            <TableHead class="w-20">Attempts</TableHead>
+            <TableHead class="w-24">Failed Tries</TableHead>
             <TableHead>Last Error</TableHead>
             <TableHead class="w-40">Created</TableHead>
             <TableHead class="w-20">

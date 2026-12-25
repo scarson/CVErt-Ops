@@ -94,15 +94,15 @@ func TestExecuteDSLQuery_StatusFilter(t *testing.T) {
 }
 
 // TestExecuteDSLQuery_SeverityMatchesStoredCase verifies a rule, which only accepts
-// lowercase severities, matches values as feeds store them: NVD and MITRE uppercase,
-// GHSA lowercase.
+// lowercase severities, matches values as feeds store them: NVD and MITRE uppercase, and
+// a custom feed in whatever case its source sends.
 func TestExecuteDSLQuery_SeverityMatchesStoredCase(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
 	s.SeedTestCVE(t, "CVE-2024-NVD", "CRITICAL", nil)
-	s.SeedTestCVE(t, "CVE-2024-GHSA", "critical", nil)
+	s.SeedTestCVE(t, "CVE-2024-CUSTOM", "critical", nil)
 	s.SeedTestCVE(t, "CVE-2024-LOW", "LOW", nil)
 
 	rule := dsl.Rule{
@@ -124,8 +124,8 @@ func TestExecuteDSLQuery_SeverityMatchesStoredCase(t *testing.T) {
 	for _, r := range results {
 		got[r.CveID] = true
 	}
-	if len(got) != 2 || !got["CVE-2024-NVD"] || !got["CVE-2024-GHSA"] {
-		t.Fatalf("matched %v, want CVE-2024-NVD and CVE-2024-GHSA", got)
+	if len(got) != 2 || !got["CVE-2024-NVD"] || !got["CVE-2024-CUSTOM"] {
+		t.Fatalf("matched %v, want CVE-2024-NVD and CVE-2024-CUSTOM", got)
 	}
 }
 

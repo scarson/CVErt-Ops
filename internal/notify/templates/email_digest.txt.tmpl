@@ -4,6 +4,8 @@ Report: {{.ReportName}}
 Organization: {{.OrgName}}
 Date: {{.Date}}
 Total CVEs: {{.TotalCount}}
+{{- if .DeletedText}}
+{{.DeletedText}}{{end}}
 ========================================
 {{if .AISummary}}
 AI Summary:

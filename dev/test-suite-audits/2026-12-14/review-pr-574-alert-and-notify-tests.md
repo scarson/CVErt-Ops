@@ -135,7 +135,56 @@ fails the test with "written = 999, want 1000".
 573, merged at 21:28 UTC, after 574 opened. 574 will meet that change when it
 merges dev.
 
-## Suggested order
+## After the merge: the campaign's reproduction on dev (added 08:55 UTC on 2026-12-25)
+
+Pull request 574 merged at 08:45:00 UTC on 2026-12-25 as `d17006cb`. The
+`alert-notify` session then compared the cases by name across the merge,
+before `555abeff` and after `d17006cb`, one whole-package run per side, and
+ran three breaks. Its report, not re-run by the orchestrator. Logs and the
+rename map are in
+`C:\Users\Sam\.local\state\cvert-test-audit\2026-12-25\runs\alert-notify\`.
+
+| Package | Cases | Removed | Renamed | Added | After: pass / fail / skip | Package time, before to after |
+|---|---|---|---|---|---|---|
+| `internal/alert` | 381 to 393 | 0 | 0 | 12 | 393 / 0 / 0 | 132 s to 31 s |
+| `internal/notify` | 744 to 745 | 0 | 1 | 1 | 742 / 3 / 0 | 12.5 s to 10.3 s |
+| `internal/store` | 1,110 to 1,111 | 0 | 0 | 1 | 1,110 / 1 / 0 | 37 s to 34 s |
+
+Times are single runs on a shared host.
+
+- Renamed: `TestPlainHTTPClient_SurvivesCloseOfAnotherTestsServer` is now
+  `TestReceiverClient_SurvivesCloseOfAnotherTestsServer`; the body is the
+  same except that it uses the production client.
+- Added: in `internal/alert`, `TestNew_CandidateCapIsFiveThousand`,
+  `TestSetCandidateCap` (3 subtests) and
+  `TestCandidateSelect_LimitIsOnePastCap` (6); in `internal/notify`,
+  `TestWorker_ChannelLookupErrorIsLogged`; in `internal/store`,
+  `TestRecordAlertEvent_RefusesDeliverableFireWithoutPayload`.
+- The four failing cases are not caused by 574: `TestRenderDigest_Title` and
+  its two subtests fail on both sides (line endings of embedded templates on
+  a Windows checkout), and `TestCreateBrowserSession_StoresSessionAndToken`
+  fails when the database clock is behind the host. Both are in
+  `FINDINGS.md` and assigned.
+
+Breaks, each red and each restored with a clean `git status`:
+
+- The SQL limit set to 5001 in `candidateSelect`: three rows of
+  `TestCandidateSelect_LimitIsOnePastCap` fail.
+- `RecordAlertEvent` stores the event without a payload again: only
+  `TestRecordAlertEvent_RefusesDeliverableFireWithoutPayload` fails, of 33
+  `TestRecordAlertEvent` cases.
+- The webhook client follows redirects: `TestSend_RedirectRejected`,
+  `TestBuildSafeClient_ReturnsValidClient` and
+  `TestBuildSafeClient_PrivateDestinationsKeepClientLimits` fail.
+
+Not checked: the pull request's other break groups, its `internal/api`
+counts and its own timings.
+
+The sections above this one describe the pull request as read on 2026-12-22,
+before it merged; the two leftovers they name were fixed in the merged
+version, by the child's reading of dev.
+
+## Suggested order (written 2026-12-22, before the merge)
 
 Sam's agreement to the production change; break runs for the cap and the new
 helpers; case sets by name; one review; then the two leftovers.

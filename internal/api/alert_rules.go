@@ -999,8 +999,9 @@ func (srv *Server) dryRunUnsavedRuleHandler(w http.ResponseWriter, r *http.Reque
 	}
 }
 
-// errWatchlistsNotOwned reports that a request named a watchlist its org does not own.
-var errWatchlistsNotOwned = errors.New("one or more watchlist_ids not found in this org")
+// errWatchlistsNotOwned reports that a request named a watchlist its org does not own, or one
+// twice. Its text is shown to people beside the watchlists of a form.
+var errWatchlistsNotOwned = errors.New("one or more watchlists do not exist in this organization, or one is listed twice")
 
 // requireOwnedWatchlists reports whether every one of ids is a live watchlist of the org,
 // each named once. If not, it has written the response.

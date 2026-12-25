@@ -100,11 +100,11 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-22 — 1 round (Astra turn 026, plan and diff together): no findings on the change, one plan wording nit applied
-**Overall:** 1/1 phases shipped.
+**Overall:** 1/1 phases shipped; PR #573 merged at `a770bcf3` on 2026-12-22.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — count before the row loops | ✅ Shipped | `e6dcf488` | PR to follow |
+| 1 — count before the row loops | ✅ Shipped | `e6dcf488` | PR #573 merged at `a770bcf3` |
 
 ### Deviations
 - _None yet._
@@ -114,7 +114,7 @@ notes and commit messages.
 
 ## Phase 1 — count before the row loops
 
-**Execution Status:** ✅ SHIPPED at `e6dcf488` on 2026-12-22 (PR to dev to follow; merge SHA recorded after merge)
+**Execution Status:** ✅ SHIPPED at `e6dcf488` on 2026-12-22 (PR #573 merged at `a770bcf3`)
 
 Files: `internal/store/alert_event_expand_test.go` only. It was free at 2026-12-22T21:13Z (`gh pr list --base dev --state open --json number,files`).
 

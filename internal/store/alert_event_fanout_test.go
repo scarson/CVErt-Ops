@@ -36,7 +36,7 @@ type fanoutFixture struct {
 func newFanoutFixture(t *testing.T, ctx context.Context, s *testutil.TestDB, name string, channels int) fanoutFixture {
 	t.Helper()
 	org := s.MustCreateOrg(t, ctx, name+"Org")
-	rule := mustCreateAlertRule(t, s, ctx, org.ID, name+"Rule")
+	rule := s.MustCreateAlertRule(t, ctx, org.ID, name+"Rule")
 	if err := s.SetAlertRuleStatus(ctx, org.ID, rule.ID, "active"); err != nil {
 		t.Fatalf("activate rule: %v", err)
 	}
@@ -325,14 +325,14 @@ func TestFanOutAlertEvent_SuspendedOrgKeepsPayload(t *testing.T) {
 	p := fanoutPayloadFor(t, cveID, 0.32)
 	ev := f.fire(t, ctx, s, cveID, "h", p)
 
-	setOrgSuspended(t, s, f.orgID, true)
+	s.SetOrgSuspended(t, ctx, f.orgID, true)
 	if f.fanOut(t, ctx, s, ev, false) {
 		t.Error("fan-out while suspended returned true, want false")
 	}
 	assertNoDeliveries(t, s, f.ruleID, "fan-out while suspended")
 	assertOwed(t, s, ev, p, "event after the fan-out while suspended")
 
-	setOrgSuspended(t, s, f.orgID, false)
+	s.SetOrgSuspended(t, ctx, f.orgID, false)
 	if !f.fanOut(t, ctx, s, ev, false) {
 		t.Fatal("fan-out after unsuspend returned false, want true")
 	}

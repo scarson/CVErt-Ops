@@ -100,21 +100,21 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-25 — 1 round (Astra turn 028, plan and diff together): one should-fix (GHSA does not store lowercase severity) and one nit (row mappings in the PR body), both applied
-**Overall:** 1/1 phases shipped.
+**Overall:** 1/1 phases shipped; PR #585 merged at `918e0d32` on 2026-12-25.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — digest CVEs through the merge | ✅ Shipped | `f2f514da`, `26e6353b`, `2f187208` | PR to follow |
+| 1 — digest CVEs through the merge | ✅ Shipped | `f2f514da`, `26e6353b`, `2f187208` | PR #585 merged at `918e0d32` |
 
 ### Deviations
 - Phase 1, step 3: this file's three `mustCreateAlertRule` and five `setOrgSuspended` calls also moved to the `TestDB` methods, once PR #574 had merged (orchestrator's decision).
 
 ### Discoveries
-- `internal/store/dsl_executor_test.go:98` also says GHSA stores lowercase severity. The adapter uppercases it (`internal/feed/ghsa/adapter.go:406-410`). Not fixed here.
+- `internal/store/dsl_executor_test.go:98` also says GHSA stores lowercase severity. The adapter uppercases it (`internal/feed/ghsa/adapter.go:406-410`). Fixed in the next unit, `dev/plans/2026-12-25-store-remove-local-rule-helpers-plan.md`.
 
 ## Phase 1 — digest CVEs through the merge
 
-**Execution Status:** ✅ SHIPPED at `f2f514da`, `26e6353b`, `2f187208` on 2026-12-25 (PR to dev to follow; merge SHA recorded after merge)
+**Execution Status:** ✅ SHIPPED at `f2f514da`, `26e6353b`, `2f187208` on 2026-12-25 (PR #585 merged at `918e0d32`)
 
 Files: `internal/store/notification_delivery_test.go` only. No open PR changed it at 2026-12-25T08:42Z. Check again before pushing.
 

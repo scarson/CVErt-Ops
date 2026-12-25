@@ -393,6 +393,37 @@ func TestScheduler_WithoutFeedsSchedulesAlertJobsOnly(t *testing.T) {
 	}
 }
 
+// TestScheduler_AlertJobsBecomeDue checks how long after its last run each alert job runs
+// again: batch evaluation within minutes, the activation sweep after 5 and EPSS daily.
+func TestScheduler_AlertJobsBecomeDue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		sinceLastRun time.Duration
+		want         []string
+	}{
+		{time.Minute, nil},
+		{3 * time.Minute, []string{"alert_batch"}},
+		{6 * time.Minute, []string{"alert_batch", "alert_zombie_sweep"}},
+		{23 * time.Hour, []string{"alert_batch", "alert_zombie_sweep"}},
+		{25 * time.Hour, []string{"alert_batch", "alert_epss", "alert_zombie_sweep"}},
+	} {
+		ms := newMockSchedulerStore()
+		lastRun := time.Now().Add(-tc.sinceLastRun)
+		for _, name := range []string{"alert:batch", "alert:epss", AlertZombieSweepName} {
+			ms.syncStates[name] = &store.FeedSyncState{FeedName: name, LastSuccessAt: &lastRun}
+		}
+		NewSchedulerWithRegistry(ms, prometheus.NewRegistry(), nil).tick(context.Background())
+		var queues []string
+		for _, job := range ms.Enqueued() {
+			queues = append(queues, job.Queue)
+		}
+		slices.Sort(queues)
+		if !slices.Equal(queues, tc.want) {
+			t.Errorf("%v after the last run, queues with a job = %v, want %v", tc.sinceLastRun, queues, tc.want)
+		}
+	}
+}
+
 // TestScheduler_TwoProcessesRunEachJobOnce ticks the schedulers of a serve and a worker
 // process on one database: neither enqueues a job that the other has pending or running, or
 // that was done within its interval.

@@ -148,15 +148,12 @@ func (d PrivateDestinations) CheckDestination(u *url.URL) error {
 	host := u.Hostname()
 	policy := d.safeurlConfig(d.Allows(host))
 
-	port := u.Port()
-	if port == "" {
-		port = "443"
-		if u.Scheme == "http" {
-			port = "80"
+	// A URL without a port has the default port of its scheme, 80 or 443. Both are allowed
+	// for every host.
+	if port := u.Port(); port != "" {
+		if n, err := strconv.Atoi(port); err != nil || !slices.Contains(policy.AllowedPorts, n) {
+			return fmt.Errorf("port %s is not allowed for this host; ports 80 and 443 are", port)
 		}
-	}
-	if n, err := strconv.Atoi(port); err != nil || !slices.Contains(policy.AllowedPorts, n) {
-		return fmt.Errorf("port %s is not allowed for this host; ports 80 and 443 are", port)
 	}
 
 	addr, err := netip.ParseAddr(host)

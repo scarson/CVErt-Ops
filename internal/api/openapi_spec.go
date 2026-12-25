@@ -513,6 +513,7 @@ func registerOrgsSpecOps(api huma.API) {
 		Method:      http.MethodDelete,
 		Path:        "/orgs/{org_id}/members/{user_id}",
 		Summary:     "Remove a member from the organization",
+		Description: "Also removes the member's group memberships in the organization and their links to its SSO connection.",
 		Tags:        []string{"Members"},
 	}, noopHandler[specRemoveMemberInput, struct{}]())
 
@@ -1690,10 +1691,12 @@ type specStartSSOLinkOutput struct {
 
 func registerSSOSpecOps(api huma.API) {
 	huma.Register(api, huma.Operation{
-		OperationID:   "create-sso",
-		Method:        http.MethodPost,
-		Path:          "/orgs/{org_id}/sso",
-		Summary:       "Create an SSO connection",
+		OperationID: "create-sso",
+		Method:      http.MethodPost,
+		Path:        "/orgs/{org_id}/sso",
+		Summary:     "Create an SSO connection",
+		Description: "Register two redirect URIs at the identity provider first, exactly and without a wildcard: /api/v1/auth/oidc/{org_id}/callback for sign-in and /api/v1/auth/oidc/{org_id}/link-callback for linking accounts, " +
+			"both after the server's EXTERNAL_URL. They stay the same when the connection is deleted and created again.",
 		Tags:          []string{"SSO"},
 		DefaultStatus: http.StatusCreated,
 	}, noopHandler[specCreateSSOInput, specCreateSSOOutput]())
@@ -1719,6 +1722,7 @@ func registerSSOSpecOps(api huma.API) {
 		Method:      http.MethodDelete,
 		Path:        "/orgs/{org_id}/sso",
 		Summary:     "Delete SSO connection",
+		Description: "Also removes the links between members' accounts and identities at its provider.",
 		Tags:        []string{"SSO"},
 	}, noopHandler[specDeleteSSOInput, struct{}]())
 
@@ -1754,7 +1758,7 @@ func registerSSOSpecOps(api huma.API) {
 		Summary:     "Start linking the caller's account to an identity at the org's SSO provider",
 		Description: "A user whose account has a password sends current_password. One whose account has none must have signed in at most 10 minutes ago; otherwise the answer is 403 with problem type " +
 			problemTypeRecentSignInRequired + ": sign out, sign in again and repeat the request. " +
-			"The answer sets a cookie that lets this browser session finish this link once, within 5 minutes. The provider returns the browser to /auth/oidc/link-callback, which sends it on to the web app's link page.",
+			"The answer sets a cookie that lets this browser session finish this link once, within 5 minutes. The provider returns the browser to /api/v1/auth/oidc/{org_id}/link-callback, which sends it on to the web app's link page.",
 		Tags: []string{"SSO"},
 	}, noopHandler[specStartSSOLinkInput, specStartSSOLinkOutput]())
 }

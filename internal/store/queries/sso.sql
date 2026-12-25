@@ -19,8 +19,8 @@ UPDATE sso_connections SET display_name = $2, issuer_url = $3, client_id = $4,
 WHERE org_id = $1
 RETURNING *;
 
--- name: DeleteSSOConnection :exec
-DELETE FROM sso_connections WHERE org_id = $1;
+-- name: DeleteSSOConnection :one
+DELETE FROM sso_connections WHERE org_id = $1 RETURNING id;
 
 -- name: UpsertSSOEmailDomain :exec
 INSERT INTO sso_email_domains (domain, sso_connection_id, org_id)
@@ -47,12 +47,30 @@ SELECT * FROM sso_connections WHERE id = $1;
 -- the connection (FOR NO KEY UPDATE) wait for them and them for it.
 SELECT id FROM sso_connections WHERE id = @id AND issuer_url = @issuer_url FOR SHARE;
 
+-- name: LockSSOConnectionOfOrg :one
+-- Locks the org's connection while links made through it are removed, so that a change or a
+-- delete of the connection, which removes links too, waits.
+SELECT id FROM sso_connections WHERE org_id = $1 FOR SHARE;
+
+-- name: LockSSOLinkMembership :one
+-- Locks the user's active membership in the connection's org while an identity is linked, if the
+-- org is not deleted. FOR KEY SHARE makes a removal of the membership wait, and nothing else.
+SELECT m.user_id FROM org_members m
+JOIN sso_connections c ON c.org_id = m.org_id
+JOIN organizations o ON o.id = m.org_id
+WHERE c.id = @connection_id AND m.user_id = @user_id
+  AND m.deactivated_at IS NULL AND o.deleted_at IS NULL
+FOR KEY SHARE OF m;
+
 -- name: GetUserBySSOIdentity :one
 -- Returns the user linked to a subject of issuer_url, if that is still the issuer of the
--- connection. One statement reads the connection and the link, so the link it returns was
--- made under that issuer.
+-- connection and the user is an active member of the connection's org, which is not deleted.
+-- One statement reads the connection and the link, so the link it returns was made under
+-- that issuer.
 SELECT u.* FROM users u
 JOIN user_identities ui ON ui.user_id = u.id
 JOIN sso_connections c ON c.id = @connection_id AND c.issuer_url = @issuer_url
+JOIN org_members m ON m.org_id = c.org_id AND m.user_id = u.id AND m.deactivated_at IS NULL
+JOIN organizations o ON o.id = c.org_id AND o.deleted_at IS NULL
 WHERE ui.provider = @provider AND ui.provider_user_id = @subject
 LIMIT 1;

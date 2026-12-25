@@ -945,6 +945,34 @@ describe('MembersView', () => {
     })
   })
 
+  // The list on the page can show a member who has become an owner since as an admin.
+  describe('a refusal that keeps an owner', () => {
+    it('is shown in the words of the server', async () => {
+      setupAuthStore('owner')
+      mockMembersSuccess([makeMember({ user_id: 'u1', role: 'admin', email: 'promoted@example.com' })])
+      mockInvitationsSuccess([])
+      await mountView()
+      await flushPromises()
+
+      const roleRefusal = 'cannot change role of an org owner'
+      mockPATCH.mockReset()
+      mockPATCH.mockResolvedValueOnce(problem(403, undefined, roleRefusal))
+      await (wrapper.vm as any).changeRole('u1', 'member')
+      await flushPromises()
+      expect(wrapper.text()).toContain(roleRefusal)
+
+      const removeRefusal = 'Cannot remove this owner: the organization must keep at least one active owner.'
+      mockDELETE.mockReset()
+      mockDELETE.mockResolvedValueOnce(problem(403, undefined, removeRefusal))
+      await clickTestId('remove-member-btn')
+      await flushPromises()
+      await clickTestId('confirm-remove-btn')
+      await flushPromises()
+      expect(bodyText()).toContain(removeRefusal)
+      expect(wrapper.text()).toContain('promoted@example.com')
+    })
+  })
+
   describe('remove member error handling', () => {
     it('stays open until the removal ends, so a failure is seen', async () => {
       setupAuthStore('admin')

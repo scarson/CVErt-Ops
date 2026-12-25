@@ -1554,7 +1554,10 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Remove a member from the organization */
+        /**
+         * Remove a member from the organization
+         * @description Also removes the member's group memberships in the organization and their links to its SSO connection.
+         */
         delete: operations["remove-member"];
         options?: never;
         head?: never;
@@ -1773,9 +1776,15 @@ export interface paths {
         /** Get SSO connection */
         get: operations["get-sso"];
         put?: never;
-        /** Create an SSO connection */
+        /**
+         * Create an SSO connection
+         * @description Register two redirect URIs at the identity provider first, exactly and without a wildcard: /api/v1/auth/oidc/{org_id}/callback for sign-in and /api/v1/auth/oidc/{org_id}/link-callback for linking accounts, both after the server's EXTERNAL_URL. They stay the same when the connection is deleted and created again.
+         */
         post: operations["create-sso"];
-        /** Delete SSO connection */
+        /**
+         * Delete SSO connection
+         * @description Also removes the links between members' accounts and identities at its provider.
+         */
         delete: operations["delete-sso"];
         options?: never;
         head?: never;
@@ -1815,7 +1824,7 @@ export interface paths {
         put?: never;
         /**
          * Start linking the caller's account to an identity at the org's SSO provider
-         * @description A user whose account has a password sends current_password. One whose account has none must have signed in at most 10 minutes ago; otherwise the answer is 403 with problem type urn:cvert:error:recent-sign-in-required: sign out, sign in again and repeat the request. The answer sets a cookie that lets this browser session finish this link once, within 5 minutes. The provider returns the browser to /auth/oidc/link-callback, which sends it on to the web app's link page.
+         * @description A user whose account has a password sends current_password. One whose account has none must have signed in at most 10 minutes ago; otherwise the answer is 403 with problem type urn:cvert:error:recent-sign-in-required: sign out, sign in again and repeat the request. The answer sets a cookie that lets this browser session finish this link once, within 5 minutes. The provider returns the browser to /api/v1/auth/oidc/{org_id}/link-callback, which sends it on to the web app's link page.
          */
         post: operations["start-sso-link"];
         delete?: never;

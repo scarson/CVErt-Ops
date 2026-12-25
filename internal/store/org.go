@@ -185,9 +185,17 @@ func (s *Store) ListOrgMembers(ctx context.Context, orgID uuid.UUID) ([]generate
 	return rows, err
 }
 
-// UpdateOrgMemberRole changes the role of userID in orgID.
+// UpdateOrgMemberRole changes the role of userID in orgID. It returns ErrMemberIsOwner, and
+// changes nothing, if the member is an owner when the change is made.
 func (s *Store) UpdateOrgMemberRole(ctx context.Context, orgID, userID uuid.UUID, role string) error {
 	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		member, isMember, err := lockMemberForSCIMRole(ctx, q, orgID, userID)
+		if err != nil || !isMember {
+			return err
+		}
+		if member.Role == "owner" {
+			return ErrMemberIsOwner
+		}
 		if err := q.UpdateOrgMemberRole(ctx, generated.UpdateOrgMemberRoleParams{
 			OrgID:  orgID,
 			UserID: userID,
@@ -200,17 +208,31 @@ func (s *Store) UpdateOrgMemberRole(ctx context.Context, orgID, userID uuid.UUID
 }
 
 // RemoveOrgMember removes userID from orgID, together with their notification
-// group and SCIM group memberships in orgID, so that a user who rejoins the org
-// starts with no groups. It follows the lock order in scim_roles.go: the user's
+// group and SCIM group memberships in orgID and the identities they linked
+// through its SSO connection, so that a user who rejoins the org starts with no
+// groups and no links. It follows the lock order in scim_roles.go: the user's
 // SCIM groups first (FOR KEY SHARE, so a mapping change or delete of one of them
-// finishes first), then the membership row, then the group rows. A group or SCIM
-// group add running concurrently locks the membership row, so it either commits
-// before the group rows are deleted here, or waits for this transaction and then
-// finds no membership. The removal deletes only the membership it found first:
-// while it waits for a SCIM group lock, another removal can commit and the user
-// can rejoin, and the new membership is not the one being removed. When no
-// membership row is deleted, the group rows are left alone for the same reason.
+// finishes first), then the membership row, then the group rows and the SSO
+// connection. A group add, a SCIM group add or a link running concurrently locks
+// the membership row, so it either commits before its rows are deleted here, or
+// waits for this transaction and then finds no membership. The removal deletes
+// only the membership it found first: while it waits for a SCIM group lock,
+// another removal can commit and the user can rejoin, and the new membership is
+// not the one being removed. When no membership row is deleted, the other rows
+// are left alone for the same reason.
+// It returns ErrSoleOwner, and changes nothing, if the user is an owner and no other
+// owner of the org is active (org_owner.go).
 func (s *Store) RemoveOrgMember(ctx context.Context, orgID, userID uuid.UUID) error {
+	return s.removeOrgMember(ctx, orgID, userID, true)
+}
+
+// RemoveOrgMemberBelowOwner is RemoveOrgMember for a caller who may not remove an owner: it
+// returns ErrMemberIsOwner, and changes nothing, if the user is one when the change is made.
+func (s *Store) RemoveOrgMemberBelowOwner(ctx context.Context, orgID, userID uuid.UUID) error {
+	return s.removeOrgMember(ctx, orgID, userID, false)
+}
+
+func (s *Store) removeOrgMember(ctx context.Context, orgID, userID uuid.UUID, mayBeOwner bool) error {
 	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
 		memberSince, err := q.GetOrgMemberCreatedAt(ctx, generated.GetOrgMemberCreatedAtParams{
 			OrgID:  orgID,
@@ -227,6 +249,9 @@ func (s *Store) RemoveOrgMember(ctx context.Context, orgID, userID uuid.UUID) er
 			UserID: userID,
 		}); err != nil {
 			return fmt.Errorf("remove org member: lock SCIM groups: %w", err)
+		}
+		if _, err := lockMemberToTakeAway(ctx, q, orgID, userID, mayBeOwner); err != nil {
+			return fmt.Errorf("remove org member: %w", err)
 		}
 		deleted, err := q.DeleteOrgMember(ctx, generated.DeleteOrgMemberParams{
 			OrgID:     orgID,
@@ -251,6 +276,19 @@ func (s *Store) RemoveOrgMember(ctx context.Context, orgID, userID uuid.UUID) er
 		}); err != nil {
 			return fmt.Errorf("remove org member: delete SCIM group memberships: %w", err)
 		}
+		connectionID, err := q.LockSSOConnectionOfOrg(ctx, orgID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("remove org member: lock SSO connection: %w", err)
+		}
+		if err := q.DeleteUserIdentitiesOfProvider(ctx, generated.DeleteUserIdentitiesOfProviderParams{
+			UserID:   userID,
+			Provider: SSOIdentityProvider(connectionID),
+		}); err != nil {
+			return fmt.Errorf("remove org member: delete SSO identity links: %w", err)
+		}
 		return nil
 	})
 }
@@ -268,21 +306,6 @@ func (s *Store) ListUserOrgs(ctx context.Context, userID uuid.UUID) ([]generated
 		return nil
 	})
 	return rows, err
-}
-
-// GetOrgOwnerCount returns the number of owners in the given org.
-// Used to prevent removing the last owner.
-func (s *Store) GetOrgOwnerCount(ctx context.Context, orgID uuid.UUID) (int64, error) {
-	var n int64
-	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		var err error
-		n, err = q.GetOrgOwnerCount(ctx, orgID)
-		if err != nil {
-			return fmt.Errorf("get org owner count: %w", err)
-		}
-		return nil
-	})
-	return n, err
 }
 
 // ErrInvitationPending reports that an unexpired, unaccepted invitation to the email exists.
@@ -598,9 +621,24 @@ func (s *Store) CountMemberSlotsUsedByOrg(ctx context.Context, orgID uuid.UUID) 
 	return n, err
 }
 
-// DeactivateOrgMember sets deactivated_at on the org member row.
+// DeactivateOrgMember sets deactivated_at on the org member row. It returns ErrSoleOwner, and
+// changes nothing, if the user is an owner and no other owner of the org is active (org_owner.go).
 func (s *Store) DeactivateOrgMember(ctx context.Context, orgID, userID uuid.UUID) error {
+	return s.deactivateOrgMember(ctx, orgID, userID, true)
+}
+
+// DeactivateOrgMemberBelowOwner is DeactivateOrgMember for a caller who may not deactivate an
+// owner: it returns ErrMemberIsOwner, and changes nothing, if the user is one when the change
+// is made.
+func (s *Store) DeactivateOrgMemberBelowOwner(ctx context.Context, orgID, userID uuid.UUID) error {
+	return s.deactivateOrgMember(ctx, orgID, userID, false)
+}
+
+func (s *Store) deactivateOrgMember(ctx context.Context, orgID, userID uuid.UUID, mayBeOwner bool) error {
 	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		if member, err := lockMemberToTakeAway(ctx, q, orgID, userID, mayBeOwner); err != nil || member == nil {
+			return err
+		}
 		if err := q.DeactivateOrgMember(ctx, generated.DeactivateOrgMemberParams{
 			OrgID:  orgID,
 			UserID: userID,
@@ -663,6 +701,7 @@ func (s *Store) CountActiveOrgMembers(ctx context.Context, orgID uuid.UUID) (int
 }
 
 // CountActiveOrgOwners returns the count of non-deactivated owners in the org.
+// An owner whose account is disabled does not count.
 func (s *Store) CountActiveOrgOwners(ctx context.Context, orgID uuid.UUID) (int, error) {
 	var n int32
 	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {

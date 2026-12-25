@@ -210,7 +210,7 @@ func TestSSOConnection_Delete(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 
-	err = db.DeleteSSOConnection(ctx, org.ID)
+	_, err = db.DeleteSSOConnection(ctx, org.ID)
 	if err != nil {
 		t.Fatalf("DeleteSSOConnection: %v", err)
 	}
@@ -311,7 +311,7 @@ func TestSSOEmailDomain_CascadeDelete(t *testing.T) {
 	}
 
 	// Delete the connection — domains should cascade.
-	if err := db.DeleteSSOConnection(ctx, org.ID); err != nil {
+	if _, err := db.DeleteSSOConnection(ctx, org.ID); err != nil {
 		t.Fatalf("delete connection: %v", err)
 	}
 

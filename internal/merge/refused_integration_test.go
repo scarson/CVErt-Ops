@@ -84,10 +84,10 @@ func TestIngest_RecordRefusedForItsOwnData(t *testing.T) {
 		t.Fatalf("create index: %v", err)
 	}
 
-	secret := "text-of-the-record"
+	recordText := "text-of-the-record"
 	nan := math.NaN()
 	farFuture := time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
-	invalidUTF8 := secret + "\xff"
+	invalidUTF8 := recordText + "\xff"
 	longURL := []feed.ReferenceEntry{{URL: "https://example.com/" + testutil.RandomText(t, 8000, 'a', 26)}}
 	desc := "Stored before the refused record"
 	mustIngest(t, tdb, feed.CanonicalPatch{CVEID: "CVE-2026-30300", SourceID: "GHSA-stored", DescriptionPrimary: &desc}, "ghsa")
@@ -110,7 +110,7 @@ func TestIngest_RecordRefusedForItsOwnData(t *testing.T) {
 		{
 			name: "text that is not UTF-8, refused after the other rows were written",
 			patch: feed.CanonicalPatch{
-				CVEID: "CVE-2026-30302", DescriptionPrimary: &secret,
+				CVEID: "CVE-2026-30302", DescriptionPrimary: &recordText,
 				RawPayload:       json.RawMessage(`{"a":1}`),
 				References:       []feed.ReferenceEntry{{URL: "https://example.com/a"}},
 				VendorEnrichment: &feed.VendorEnrichment{VendorSeverity: &invalidUTF8, Data: json.RawMessage(`{}`)},
@@ -130,7 +130,7 @@ func TestIngest_RecordRefusedForItsOwnData(t *testing.T) {
 			name: "value a check constraint refuses",
 			patch: feed.CanonicalPatch{
 				CVEID:            "CVE-2026-30304",
-				VendorEnrichment: &feed.VendorEnrichment{VendorSeverity: &secret, Data: json.RawMessage(`{}`)},
+				VendorEnrichment: &feed.VendorEnrichment{VendorSeverity: &recordText, Data: json.RawMessage(`{}`)},
 			},
 			source:   "nvd",
 			wantCode: "23514",
@@ -182,7 +182,7 @@ func TestIngest_RecordRefusedForItsOwnData(t *testing.T) {
 			if !strings.Contains(err.Error(), tc.wantText) {
 				t.Errorf("error %q does not contain %q", err, tc.wantText)
 			}
-			if strings.Contains(err.Error(), secret) {
+			if strings.Contains(err.Error(), recordText) {
 				t.Errorf("error %q quotes the record's text", err)
 			}
 

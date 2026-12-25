@@ -814,6 +814,7 @@ func newPool(ctx context.Context, cfg *config.Config) (*pgxpool.Pool, error) {
 		return nil, err
 	}
 	poolCfg.ConnConfig.DefaultQueryExecMode = execMode
+	store.ScanTimestampsInUTC(poolCfg)
 
 	// Global per-query statement timeout prevents runaway queries from holding
 	// connections indefinitely (PLAN.md §19.2).

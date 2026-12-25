@@ -119,22 +119,36 @@ var ErrSSOIssuerChanged = errors.New("the SSO connection no longer has this issu
 // ErrSSOIdentityTaken reports that an SSO identity is linked to another user.
 var ErrSSOIdentityTaken = errors.New("the SSO identity is linked to another user")
 
+// ErrSSONotActiveMember reports that a user is not an active member of the SSO connection's org,
+// or that the org is deleted, so no identity must be linked to them.
+var ErrSSONotActiveMember = errors.New("the user is not an active member of the SSO connection's organization")
+
 // LinkSSOIdentity links subject, an identity that issuerURL vouched for, to the user, or
 // updates the email of the link the user has. It returns ErrSSOIssuerChanged when issuerURL
-// is not the connection's issuer at the write, ErrSSOIdentityTaken when the identity is
-// linked to another user, and ErrProviderUserIDInvalid for a subject that CheckProviderUserID
-// refuses; all three change nothing. Uses withBypassTx: the link callback has no org context.
+// is not the connection's issuer at the write, ErrSSONotActiveMember when the user is not an
+// active member of the connection's org then, ErrSSOIdentityTaken when the identity is linked to
+// another user, and ErrProviderUserIDInvalid for a subject that CheckProviderUserID refuses; all
+// four change nothing. It locks the membership before the connection, as RemoveOrgMember does.
+// Uses withBypassTx: the link callback has no org context.
 func (s *Store) LinkSSOIdentity(ctx context.Context, connectionID uuid.UUID, issuerURL string, userID uuid.UUID, subject, email string) error {
 	if err := CheckProviderUserID(SSOIdentityProvider(connectionID), subject); err != nil {
 		return fmt.Errorf("link sso identity: %w", err)
 	}
 	return s.withBypassTx(ctx, func(q *generated.Queries) error {
-		_, err := q.LockSSOConnectionForIssuer(ctx, generated.LockSSOConnectionForIssuerParams{ID: connectionID, IssuerUrl: issuerURL})
+		_, err := q.LockSSOLinkMembership(ctx, generated.LockSSOLinkMembershipParams{ConnectionID: connectionID, UserID: userID})
+		isMember := !errors.Is(err, sql.ErrNoRows)
+		if err != nil && isMember {
+			return fmt.Errorf("lock membership: %w", err)
+		}
+		_, err = q.LockSSOConnectionForIssuer(ctx, generated.LockSSOConnectionForIssuerParams{ID: connectionID, IssuerUrl: issuerURL})
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrSSOIssuerChanged
 		}
 		if err != nil {
 			return fmt.Errorf("lock sso connection: %w", err)
+		}
+		if !isMember {
+			return ErrSSONotActiveMember
 		}
 		linked, err := q.LinkUserIdentity(ctx, generated.LinkUserIdentityParams{
 			UserID:         userID,
@@ -153,7 +167,9 @@ func (s *Store) LinkSSOIdentity(ctx context.Context, connectionID uuid.UUID, iss
 }
 
 // GetUserBySSOIdentity returns the user linked to subject, an identity that issuerURL
-// vouched for, or (nil, nil) if there is none or issuerURL is not the connection's issuer.
+// vouched for, or (nil, nil) if there is none, issuerURL is not the connection's issuer, or the
+// user is not an active member of the connection's org. A deleted org has no active members; a
+// suspended one does.
 // It returns ErrProviderUserIDInvalid for a subject that CheckProviderUserID refuses.
 // Uses withBypassTx: the sign-in callback has no org context.
 func (s *Store) GetUserBySSOIdentity(ctx context.Context, connectionID uuid.UUID, issuerURL, subject string) (*generated.User, error) {
@@ -180,11 +196,27 @@ func (s *Store) GetUserBySSOIdentity(ctx context.Context, connectionID uuid.UUID
 	return result, err
 }
 
-// DeleteSSOConnection removes the org's SSO connection (cascades to email domains).
-func (s *Store) DeleteSSOConnection(ctx context.Context, orgID uuid.UUID) error {
-	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		return q.DeleteSSOConnection(ctx, orgID)
+// DeleteSSOConnection removes the org's SSO connection (cascades to email domains) and the
+// identity links made through it, in one transaction. linksRemoved is the number of links.
+func (s *Store) DeleteSSOConnection(ctx context.Context, orgID uuid.UUID) (linksRemoved int64, err error) {
+	err = s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		connectionID, err := q.DeleteSSOConnection(ctx, orgID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("delete sso connection: %w", err)
+		}
+		linksRemoved, err = q.DeleteIdentitiesOfProvider(ctx, SSOIdentityProvider(connectionID))
+		if err != nil {
+			return fmt.Errorf("delete sso connection: delete identity links: %w", err)
+		}
+		return nil
 	})
+	if err != nil {
+		return 0, err
+	}
+	return linksRemoved, nil
 }
 
 // SetSSOEmailDomains replaces all email domains for a connection (delete all, insert new).

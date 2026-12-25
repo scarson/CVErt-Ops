@@ -3,11 +3,11 @@
 
 const API_BASE = '/api/v1'
 
-/** The two redirect URIs to register at the identity provider. */
-export function ssoRedirectUris(origin: string): { signIn: string; link: string } {
+/** The two redirect URIs to register at the organization's identity provider. */
+export function ssoRedirectUris(origin: string, orgId: string): { signIn: string; link: string } {
   return {
-    signIn: `${origin}${API_BASE}/auth/oidc/callback`,
-    link: `${origin}${API_BASE}/auth/oidc/link-callback`,
+    signIn: `${origin}${API_BASE}/auth/oidc/${orgId}/callback`,
+    link: `${origin}${API_BASE}/auth/oidc/${orgId}/link-callback`,
   }
 }
 

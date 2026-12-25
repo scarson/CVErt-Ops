@@ -17,7 +17,9 @@ Microsoft's own steps: [Create webhooks using Workflows](https://learn.microsoft
 
 ## 2. Create the channel in CVErt Ops
 
-`POST /api/v1/orgs/{org_id}/channels`:
+In the web UI, as an admin or owner: open **Channels**, select **New channel**, keep the type **Webhook**, enter the workflow's webhook URL and choose the format **Microsoft Teams**.
+
+Through the API, `POST /api/v1/orgs/{org_id}/channels`:
 
 ```json
 {
@@ -37,7 +39,7 @@ Then bind the channel to alert rules or reports, as any other channel.
 
 ## 3. Test it
 
-`POST /api/v1/orgs/{org_id}/channels/{id}/test` sends one card. **Look in Teams for it.** Microsoft answers before the workflow posts, so `"success": true` means only that the request was accepted. The same is true of every delivery to Teams that CVErt Ops lists as `succeeded`.
+**Send test notification** on the channel's page, or `POST /api/v1/orgs/{org_id}/channels/{id}/test`, sends one card. **Look in Teams for it.** Microsoft answers before the workflow posts, so `"success": true` means only that the request was accepted. The same is true of every delivery to Teams that CVErt Ops lists as `succeeded` ("Delivered" in the web UI).
 
 ## If a message does not appear
 

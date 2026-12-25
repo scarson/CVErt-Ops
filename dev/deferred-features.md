@@ -19,7 +19,7 @@ Nothing in this document is required for MVP. When a section is promoted to acti
 
 ## 1. Frontend UI/UX
 
-*Corresponds to PLAN.md §20 (Frontend Deferred). These notes extend §20.3 (Provisional Page Inventory) with design detail.*
+*Corresponds to PLAN.md §20 (Frontend). These notes extend §20.2 (Pages) with design detail.*
 
 ### 1.1 CVE List View — Information Density
 
@@ -49,16 +49,16 @@ Nothing in this document is required for MVP. When a section is promoted to acti
 
 ### 1.4 Alert Rule Dry-Run Sidebar
 
-**Design:** Real-time dry-run feedback as the user types a rule. Frontend polls a preview endpoint and displays: "This rule would have triggered N alerts in the last 48 hours. [See samples]."
+**Status:** built as the "Preview" panel of the rule editor (`web/src/components/alertRules/DryRunPanel.vue`), beside the form on wide screens and below it on others. It shows the number of matching CVEs published in the last 7, 30, 90 or another number of days (1–365), by severity and by week, how many are in CISA KEV, and the newest of them.
 
-**Status:** the API is built; the sidebar UI remains deferred.
+**It runs on a button, not while the user types:** the server runs at most 2 dry runs at once for all organizations, and one may take 10 seconds, so a request after each pause in typing would take the slots from others. After a change to the rule, the panel says that the rule has changed since the preview.
 
-**API:** PLAN.md §10.6 (Rule Validation & Dry-Run Endpoints) is the specification. `POST /api/v1/orgs/{org_id}/alert-rules/dry-run` runs an unsaved rule (`logic`, `conditions`, `watchlist_ids`) and is the endpoint the sidebar calls while the user edits; `POST /api/v1/orgs/{org_id}/alert-rules/{id}/dry-run` runs a saved rule. Both take an optional `lookback_days` (1–365) and then return a `lookback` block with a total, weekly counts, severity buckets, a CISA KEV count and up to 10 sample CVE IDs for CVEs published in the window. The sidebar calls the unsaved endpoint with a debounce (300ms after last keystroke).
+**API:** PLAN.md §10.6 (Rule Validation & Dry-Run Endpoints) is the specification. `POST /api/v1/orgs/{org_id}/alert-rules/dry-run` runs an unsaved rule (`logic`, `conditions`, `watchlist_ids`) and is the endpoint the panel calls, for a stored rule too; `POST /api/v1/orgs/{org_id}/alert-rules/{id}/dry-run` runs a saved rule. Both take an optional `lookback_days` (1–365) and then return a `lookback` block with a total, weekly counts, severity buckets, a CISA KEV count and up to 10 sample CVE IDs for CVEs published in the window.
 
-**Constraints for the sidebar:**
-- The look-back counts matches on current data, not alerts or notifications, and is not a replay of past state (`basis: "current_data_published_in_window"`). Copy should read "N CVEs published in the last D days match this rule", not "would have triggered N alerts".
-- When `lookback.partial` is true the candidate cap was exceeded and the counts are absent; show that the rule is too broad to estimate instead of a zero.
-- The server runs at most 2 dry-runs at once and answers 503 with `Retry-After: 1` beyond that, and 503 `urn:cvert:error:dry_run_time_limit` for a query over 10 s. The sidebar shows both as "estimate unavailable", not as a rule error; after the first it may retry once `Retry-After` has passed.
+**Constraints for the panel:**
+- The look-back counts matches on current data, not alerts or notifications, and is not a replay of past state (`basis: "current_data_published_in_window"`). The panel says "N CVEs published in the last D days match this rule", not "would have triggered N alerts".
+- When `lookback.partial` is true the candidate cap was exceeded and the counts are absent; the panel says that the rule is too broad to estimate.
+- The server runs at most 2 dry-runs at once and answers 503 with `Retry-After: 1` beyond that, and 503 `urn:cvert:error:dry_run_time_limit` for a query over 10 s. The panel shows both as "Estimate unavailable", not as a rule error; after the first it tries once more when `Retry-After` has passed.
 
 **Pitfall (already in PLAN.md §10.6):** Dry-run runs in a read-only transaction. Never commit to `alert_events`.
 
@@ -66,7 +66,7 @@ Nothing in this document is required for MVP. When a section is promoted to acti
 
 **Design:** A "System Health" persistent indicator in the global navigation. If any background delivery has failed, a non-intrusive alert icon appears. Clicking opens a dead-letter view showing: exact failed payload, error from the destination server, and a one-click Retry button.
 
-**API dependency:** `GET /api/v1/orgs/{org_id}/channels/{id}/deliveries?status=dead` and `POST .../deliveries/{id}/replay` are already planned (Appendix B). The UI just needs to surface them prominently.
+**Status:** the view is built, the indicator is not. The delivery log (`/settings/deliveries`) and a channel's page list the deliveries with a status filter; each shows its payload and last error, and an admin or owner can send a failed one again. They use `GET /api/v1/orgs/{org_id}/deliveries` and `POST .../deliveries/{id}/replay`.
 
 **Pitfall:** The global navigation icon requires a lightweight "health summary" API endpoint (e.g., `GET /api/v1/orgs/{org_id}/health`) returning the count of dead-letter deliveries. Polling the full delivery list is too expensive for a nav badge.
 
@@ -81,6 +81,13 @@ Nothing in this document is required for MVP. When a section is promoted to acti
 **Design:** Destructive actions on "live" resources (deleting an active API key, removing an alert rule) require the user to type the key's name or the word `REVOKE` to confirm. Standard confirm dialogs are clicked through without reading.
 
 **Scope:** API key deletion, active alert rule deletion, org member removal. NOT required for deletion of drafts or inactive resources.
+
+**Status:** `ConfirmDialog` (`web/src/components/ConfirmDialog.vue`) can ask for a phrase. These ask for one:
+- deleting an alert rule that is active or activating: the rule's name
+- deleting the SSO connection: its display name
+- deleting the SCIM configuration: the organization's name
+
+Every other confirmation, removing a member included, is a dialog without a phrase. The SPA has no page for API keys.
 
 ---
 
@@ -199,7 +206,7 @@ A single statically-linked Go binary for SBOM ingestion from CI/CD pipelines.
 
 ## 3. Admin & Governance UI
 
-*These are the Org Admin and Global Admin UI pages referenced in PLAN.md §20.3.*
+*Additions to the org and site admin pages of PLAN.md §20.2.*
 
 ### 3.1 Org Admin: Permission Matrix View
 
@@ -211,7 +218,9 @@ A single statically-linked Go binary for SBOM ingestion from CI/CD pipelines.
 
 **Design:** A "Test Configuration" button on the SSO setup page opens a popup that initiates a mock SAML/OIDC flow *without saving the configuration*. Displays the raw attributes returned by the IdP (`email`, `groups`, `first_name`, etc.) and shows how they map to CVErt Ops roles under the current mapping logic.
 
-**Why critical:** One wrong Entity ID or ACS URL locks out the entire team. Testing before committing eliminates the most common SSO onboarding incident.
+**Status:** not built. The SSO page (`web/src/views/identity/SSOSettingsView.vue`) saves without a test, and the API has no test operation. An owner checks a saved and enabled connection by linking their own account through it ("Link my account"), which takes the real path to the identity provider.
+
+**When it matters:** a wrong configuration breaks only sign-in through the connection, because password sign-in stays available. Build the test before any setting that makes SSO the only way to sign in.
 
 ### 3.3 Global Admin: Background Worker Observatory
 
@@ -250,7 +259,7 @@ These review findings from rounds 46–52 are specific enough to record even tho
 | F-8 | Admin | Org Admin can downgrade or delete themselves → no remaining admin → org permanently locked | High |
 | F-9 | Admin | User invitations with no expiry sit in email archives indefinitely; 72-hour hard expiry required | High |
 | F-10 | Admin | Audit log records raw new secret value in diffs → credentials exposed in audit trail | Critical |
-| F-11 | Admin | SSO config saved before test → one wrong field locks out entire org | High |
+| F-11 | Admin | SSO config saved before test → one wrong field breaks SSO sign-in for the org; once SSO can be the only way to sign in, it locks out the entire org (§3.2) | High |
 | F-12 | Frontend | `IN ($1...$N)` for watchlist/SBOM matching panics pgx at 65,536 items → use `ANY($1::text[])` | Critical |
 | F-13 | Admin | Filter state in admin audit log / CVE list fires N separate API requests per state change; debounce 300ms | Low |
 

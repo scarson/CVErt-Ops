@@ -1957,6 +1957,7 @@ All numbered phases are complete. The record of each is in `dev/implementation-l
 | 11 — MFA | TOTP, email codes, recovery codes, org and member mandates (§7.4) | 2026-03-17 to 2026-03-18 |
 | 7 — SCIM | SCIM 2.0 provisioning with group-to-role mapping (§7.5) | 2026-03-19 to 2026-03-26 |
 | 10 — Test fixture corpus | Golden fixtures for every adapter, `testutil.SeedCorpus`, MSRC CSAF and GHSA reference fixes | 2026-04-05 |
+| SPA pages for organizations | Alert rules, saved searches, reports, notification channels with the delivery log, SSO and SCIM settings (§20.2) | 2026-12-22 to 2026-12-25 |
 
 **Work after the phases (November 2026).** Work moved from numbered phases to one design or fix at a time, each in `dev/plans/` and `dev/implementation-log/`. The larger pieces:
 - **Self-hosted deployment:** production compose fixes, database settings under the app role, private webhook destinations (§11.3), SPA sign-in with MFA steps.
@@ -1975,7 +1976,7 @@ All numbered phases are complete. The record of each is in `dev/implementation-l
 - **Gaps between the design and the code, found in the 2026-11-14 review of this document** (marked **Open** where they are described): no write deadline on the metrics listener (§18.3).
 - **Built, not yet checked against the real service:** Teams messages not yet checked in a real tenant (§11.1; the checks are listed in `dev/plans/2026-12-22-teams-channels-and-digests-plan.md`, Task 3.5).
 - **Built, measured only on synthetic data:** the CVE query of digests limited to watchlists (§12.1; what to measure on a kept full ingest is in the same plan, Task 5.5).
-- **Planned and not built:** AI digest summaries; CWE dictionary ingestion (§8.2); `import-bulk` (§17.1); CVE annotations and assignment, watchlist templates (§19.5); org deletion and ownership transfer; a session list and per-device sign-out; ecosystem-aware CVSS precedence (§5.1); CVSS and EPSS search filters (§8.1); SAML and WebAuthn; custom notification templates; tracing; exports and billing; SPA pages for alert rules, channels, reports, saved searches and SSO/SCIM settings (§20; design `dev/plans/2026-12-22-spa-admin-pages-design.md`).
+- **Planned and not built:** AI digest summaries; CWE dictionary ingestion (§8.2); `import-bulk` (§17.1); CVE annotations and assignment, watchlist templates (§19.5); org deletion and ownership transfer; a session list and per-device sign-out; ecosystem-aware CVSS precedence (§5.1); CVSS and EPSS search filters (§8.1); SAML and WebAuthn; custom notification templates; tracing; exports and billing; the SPA pages that §20.2 lists as not built.
 
 ### 18.1 Worker Architecture (Decision)
 
@@ -2451,7 +2452,7 @@ cvert-ops/
 
 ## 20. Frontend
 
-A Vue 3 single-page app in `web/` (§18, "Frontend"; design `dev/plans/2026-03-03-frontend-design.md`). The API stays the primary interface; the SPA covers sign-in, CVE search and detail, watchlists, account and org membership settings, and site administration. The tabs of a browser share one session, so when one tab signs its user out or signs someone else in, the other tabs reload: none shows one user's data while its requests act as another.
+A Vue 3 single-page app in `web/` (§18, "Frontend"; design `dev/plans/2026-03-03-frontend-design.md`). The API stays the primary interface; the SPA covers sign-in, CVE search and detail, watchlists, alert rules, saved searches, reports, notification channels, account settings, members, groups, SSO and SCIM settings, and site administration (§20.2). The tabs of a browser share one session, so when one tab signs its user out or signs someone else in, the other tabs reload: none shows one user's data while its requests act as another.
 
 ### 20.1 Decisions taken
 The frontend was deferred until the API stabilized; these were the open decisions, now taken:
@@ -2466,12 +2467,19 @@ The frontend was deferred until the API stabilized; these were the open decision
 | API client | `openapi-fetch` with types generated from `openapi.json` |
 
 ### 20.2 Pages
-Built (`web/src/router/index.ts`):
+Built (routes in `web/src/router/index.ts` and, for the organization pages from alert rules on, `web/src/router/areas/`; the design of those pages is `dev/plans/2026-12-22-spa-admin-pages-design.md`):
 - **Public:** login (with MFA steps), register, invitation, forgot and reset password, verify email
 - **Signed in:** create org, CVE search, CVE detail (scores, affected packages and ranges, fix status by distribution (§9.4), source comparison), watchlists and watchlist detail, members, groups, account (password, MFA enrolment and methods)
+- **Alert rules:** list with a status filter; detail with the conditions, the bound channels, the matches (alert events), and activate or disable; an editor with a condition builder, a JSON view and a preview (the dry run with look-back, §10.6)
+- **Saved searches:** list with a visibility filter, detail with the results, editor with the same condition builder
+- **Reports:** list, and detail with the schedule, next and last run, watchlists and bound channels; a form for all settings but the channels
+- **Notification channels:** list; detail with the settings, how to verify a signature (§11.3), secret rotation, a test, and the channel's deliveries; and a delivery log for the org that shows each payload and sends a failed delivery again
+- **Identity (Enterprise tier):** the SSO connection, its email domains and the addresses members link and sign in with; the SCIM configuration, token and group mappings
 - **Site admin:** dashboard, orgs, users, feeds, deliveries, audit log, system
 
-Not built: alert rules (list, builder, event history), notification channels and org delivery log, scheduled reports, saved searches, AI natural-language search and summaries, SSO and SCIM settings, the org audit log, billing. The pages for alert rules, channels, reports, saved searches and SSO/SCIM are designed in `dev/plans/2026-12-22-spa-admin-pages-design.md`, with a plan beside it.
+The organization pages show a control only to the roles the server lets use it (§7.3). A page that a role may not open says which role it needs, and the sidebar leaves it out: SSO is for owners, SCIM for admins and owners.
+
+Not built: SSO sign-in on the login page (members use the sign-in address that the SSO page shows), AI natural-language search and summaries, API keys, the org audit log, billing. The report form does not offer AI summaries, which digests do not have (§12). The API can also change the org's name and MFA policy, act on a member's MFA and password (§7.4), resend an invitation and check versions (§16); no page does.
 
 ### 20.3 API Design Implications
 

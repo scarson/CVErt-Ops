@@ -49,6 +49,8 @@ docker compose -f docker/compose.yml -f docker/compose.prod.yml \
 
 Migrations run automatically on startup. The app acquires an advisory lock to prevent multiple instances from migrating concurrently.
 
+If you stop the app while it migrates, it finishes the migration that is running and exits with `stopped by a signal at schema version …`; the next start applies the rest. `cvert-ops migrate` does the same. A process manager that kills the app before the migration has finished (after 75 seconds under the Compose files) leaves it half done: see [A Migration That Did Not Finish](#a-migration-that-did-not-finish).
+
 ### 4. Verify the Upgrade
 
 **If the installation has users but no site admin**, nobody can open the admin pages or the admin endpoints below. An upgrade does not choose one: give the role to an account with the command in [Create First Admin User](getting-started.md#5-create-first-admin-user).
@@ -76,6 +78,24 @@ docker compose -f docker/compose.yml -f docker/compose.prod.yml \
 All doctor checks should return `pass`.
 
 Some releases change how a CVE's material hash is computed; the release notes say which. Stored CVEs then get a new hash when a feed next updates them, and an alert rule that already fired for such a CVE can fire for it once more.
+
+## A Migration That Did Not Finish
+
+A migration that fails, or whose process is killed, leaves the schema version marked dirty. Until the mark is cleared, `cvert-ops migrate` and every start of `serve` stop with `Dirty database version N. Fix and force version.`, and the doctor's migration check fails. The mark is there because the statements of a migration take effect one by one: some of migration N's can be in place and others not. Only the attempt that failed logs the reason.
+
+If the migration was meant to upgrade a database you have just backed up, restoring the backup and starting again is the simplest way out. Otherwise:
+
+1. Stop every `serve` and `worker` process, so that none starts a migration or uses a half-changed schema.
+2. Find the version and the reason. Connect to the database as the user that runs migrations: `SELECT version, dirty FROM schema_migrations;`. The reason is in the log of the first failed start, as `migrate up: …`.
+3. Remove the reason, such as a full disk, a lock another session holds, or data that a new constraint refuses. If this page or the migration's file names the case, follow that.
+4. Open `migrations/<N>_….up.sql` of the version you upgraded to and compare it with the database (`\d <table>` in `psql`) to see which statements took effect. Statements between `BEGIN` and `COMMIT` take effect together or not at all. A `CREATE INDEX CONCURRENTLY` that was cut off leaves an invalid index, which `SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;` lists: `DROP INDEX CONCURRENTLY` it.
+5. Set the version to what the database really is:
+   - **All statements took effect:** `UPDATE schema_migrations SET dirty = false;`
+   - **None did:** `UPDATE schema_migrations SET version = <N - 1>, dirty = false;` (if N is 1, delete the database and create it again instead)
+   - **Some did:** undo them by hand, with the matching statements of `migrations/<N>_….down.sql`, then set the version as if none did. A statement that can run twice, such as one with `IF NOT EXISTS`, need not be undone.
+6. Start the server, or run `cvert-ops migrate`, again.
+
+Clearing the mark without step 4 can leave out a part of the schema that no later migration adds.
 
 ## Accounts Whose Emails Differ Only in Case
 

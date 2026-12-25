@@ -2030,7 +2030,8 @@ The CVErt Ops binary uses cobra for CLI subcommands:
 **Graceful shutdown:**
 - On SIGTERM/SIGINT: stop accepting new HTTP requests and new jobs
 - `serve` waits up to `SHUTDOWN_TIMEOUT_SECONDS` (default 60) for in-flight HTTP requests and for running deliveries and jobs, then up to 10 seconds for the work that requests left running (an API key's last-used update, a password reset email). `worker` waits up to the same `SHUTDOWN_TIMEOUT_SECONDS` for running jobs and deliveries. Both then wait up to 3 seconds for database connections to be returned. Jobs still running at exit are reclaimed by stale lock detection (below).
-- A second SIGTERM/SIGINT during the shutdown ends the process at once. The Compose `app` service has `stop_grace_period: 75s`, because Docker kills a container after 10 seconds by default
+- On SIGTERM/SIGINT during a migration, `serve` and `migrate` finish the migration that is running, apply no other one, and exit with an error, so that the schema version is not left marked dirty. `migrate` does the same on SIGHUP, which a closed terminal sends. A migration that outlasts the grace period of the process manager is killed: `docs/deployment/upgrading.md` ("A Migration That Did Not Finish") says how to recover
+- A second SIGTERM/SIGINT during the shutdown or a migration ends the process at once. The Compose `app` service has `stop_grace_period: 75s`, because Docker kills a container after 10 seconds by default
 
 The binary runs two logical components:
 - **HTTP server** (goroutines managed by `net/http`)
@@ -2343,7 +2344,7 @@ Context propagation: HTTP middleware stores log attributes in the request contex
 All configuration via environment variables (12-factor). Docker Compose `.env` files are the primary config surface for self-hosted deployments.
 
 - Secret redaction: `Config.LogValue()` masks sensitive fields when the config is logged, and `GET /api/v1/admin/config` returns it masked
-- Rotatable secrets (`JWT_SECRET`, `JWT_SECRET_PREVIOUS`, the encryption keys) and the SMTP (`SMTP_*`), syslog (`SIEM_SYSLOG_ADDR`, `SIEM_SYSLOG_FORMAT`) and `LOG_LEVEL` settings reload in `serve` on SIGHUP or `POST /api/v1/admin/reload-config`; every email is sent with the settings loaded at that moment. A secrets file with an invalid value (an unknown `LOG_LEVEL` included, which `serve` and `worker` also refuse at startup) or a line that is not `KEY=VALUE` changes nothing. The standalone `worker` reads them at startup only, so a change reaches it when it restarts. An encryption key change uses restarts, not a reload (§17)
+- Rotatable secrets (`JWT_SECRET`, `JWT_SECRET_PREVIOUS`, the encryption keys) and the SMTP (`SMTP_*`), syslog (`SIEM_SYSLOG_ADDR`, `SIEM_SYSLOG_FORMAT`) and `LOG_LEVEL` settings reload in `serve` on SIGHUP or `POST /api/v1/admin/reload-config`; every email is sent with the settings loaded at that moment. A secrets file with an invalid value (an unknown `LOG_LEVEL` included, which `serve` and `worker` also refuse at startup) or a line that is not `KEY=VALUE` changes nothing. On SIGHUP the standalone `worker` reloads the settings it uses in the same way: the encryption keys, `SMTP_*` and `LOG_LEVEL`. Without `CVERTOPS_SECRETS_FILE` a SIGHUP changes nothing and is logged. An encryption key change uses restarts, not a reload (§17)
 - `.env.example` file in repo documents all available config vars with defaults and descriptions
 
 **PgBouncer / connection pooler compatibility (required):**

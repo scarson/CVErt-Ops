@@ -1,10 +1,10 @@
 # Design: SPA pages for alert rules, channels, reports, saved searches, SSO and SCIM
 
-Date: 2026-12-22. Author: Claude, for Sam. Status: draft for review. Plan: `dev/plans/2026-12-22-spa-admin-pages-plan.md`.
+Date: 2026-12-22. Author: Claude, for Sam. Status: built. Plan: `dev/plans/2026-12-22-spa-admin-pages-plan.md`.
 
 ## 1. Goal and scope
 
-The REST API manages alert rules, notification channels, scheduled reports, saved searches, and SSO and SCIM settings. The SPA has no pages for them (PLAN.md §18, "Planned and not built"; §20.2). This design adds those pages over the existing operations.
+The REST API manages alert rules, notification channels, scheduled reports, saved searches, and SSO and SCIM settings. This design adds pages for them to the SPA, over the existing operations. PLAN.md §20.2 lists the pages.
 
 In scope: list, create, edit, delete and the area-specific actions for the five areas; the history an area needs to be usable (alert events of a rule, deliveries of a channel, an org delivery log); the shared pieces under them; and the small API fixes the pages need (section 11).
 

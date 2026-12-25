@@ -209,7 +209,7 @@ func (a *Adapter) download(ctx context.Context) error {
 		_ = tmpFile.Close()
 		return fmt.Errorf("mitre: %w", err)
 	}
-	// The ingest handler does not close adapters; the job context ends with the job.
+	// The end of the job context releases the archive even if nothing calls Close.
 	ar.stopRelease = context.AfterFunc(ctx, func() { a.releaseArchive(ar) })
 	a.archive = ar
 	return nil

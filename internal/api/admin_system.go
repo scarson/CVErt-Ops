@@ -83,6 +83,7 @@ func (srv *Server) adminConfigHandler(w http.ResponseWriter, _ *http.Request) {
 		"retention_cleanup_batch_size":    cfg.RetentionCleanupBatchSize,
 		"retention_raw_payload_days":      cfg.RetentionRawPayloadDays,
 		"retention_feed_fetch_log_days":   cfg.RetentionFeedFetchLogDays,
+		"retention_alert_rule_runs_days":  cfg.RetentionAlertRuleRunsDays,
 		"retention_alert_events_days":     cfg.RetentionAlertEventsDays,
 		"retention_notif_deliveries_days": cfg.RetentionNotifDeliveriesDays,
 		"retention_audit_log_days":        cfg.RetentionAuditLogDays,

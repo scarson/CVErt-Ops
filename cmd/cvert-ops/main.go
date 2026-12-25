@@ -651,6 +651,7 @@ func retentionHandler(st *store.Store, cfg *config.Config) worker.Handler {
 			AILogDays:          cfg.AILogRetentionDays,
 			SecurityEventsDays: cfg.RetentionSecurityEventsDays,
 			WatchlistItemsDays: cfg.RetentionWatchlistItemsDays,
+			AlertRuleRunsDays:  cfg.RetentionAlertRuleRunsDays,
 			AlertEventsDays:    cfg.RetentionAlertEventsDays,
 			NotifDelivDays:     cfg.RetentionNotifDeliveriesDays,
 			AuditLogDays:       cfg.RetentionAuditLogDays,

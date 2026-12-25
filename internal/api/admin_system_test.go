@@ -212,6 +212,23 @@ func TestAdminConfigHandler_ShowsCookieSecureAndDBSCEnabled(t *testing.T) {
 	}
 }
 
+// TestAdminConfigHandler_ShowsRuleRunRetention checks that the endpoint shows how long rule
+// runs are kept.
+func TestAdminConfigHandler_ShowsRuleRunRetention(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{RetentionAlertRuleRunsDays: 12, RetentionAlertEventsDays: 34}  //nolint:exhaustruct // test: only the settings compared
+	srv := &Server{cfg: cfg, configHolder: config.NewHolder(config.LoadFromConfig(cfg))} //nolint:exhaustruct // test: only what the handler reads
+	rec := httptest.NewRecorder()
+	srv.adminConfigHandler(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/admin/config", nil))
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode %q: %v", rec.Body, err)
+	}
+	if got := body["retention_alert_rule_runs_days"]; got != 12.0 {
+		t.Errorf("retention_alert_rule_runs_days = %v, want 12", got)
+	}
+}
+
 // TestAdminConfigHandler_ShowsReloadedSettings reloads every setting a secrets file can
 // change and checks that the endpoint shows the values in force, secrets masked.
 func TestAdminConfigHandler_ShowsReloadedSettings(t *testing.T) {

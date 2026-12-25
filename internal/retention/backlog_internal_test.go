@@ -45,7 +45,7 @@ func TestRunner_BacklogDoesNotHoldUpOtherTables(t *testing.T) {
 	runner := NewRunner(db.Store, Config{
 		Enabled: true, BatchSize: 1, MaxRuntimeSeconds: 100, SecurityEventsDays: 90,
 		RawPayloadDays: 90, FeedFetchLogDays: 90, JobQueueHours: 24, AILogDays: 90,
-		WatchlistItemsDays: 30, AlertEventsDays: 365, NotifDelivDays: 90, AuditLogDays: 365,
+		WatchlistItemsDays: 30, AlertRuleRunsDays: 30, AlertEventsDays: 365, NotifDelivDays: 90, AuditLogDays: 365,
 	}, slog.New(slog.DiscardHandler))
 	clock := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
 	runner.now = func() time.Time {

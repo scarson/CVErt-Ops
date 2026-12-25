@@ -25,7 +25,7 @@ func TestRunner_HostClockAhead(t *testing.T) {
 	runner := NewRunner(db.Store, Config{
 		Enabled: true, BatchSize: 100, MaxRuntimeSeconds: 60, SecurityEventsDays: 90,
 		RawPayloadDays: 90, FeedFetchLogDays: 90, JobQueueHours: 24, AILogDays: 90,
-		WatchlistItemsDays: 30, AlertEventsDays: 365, NotifDelivDays: 90, AuditLogDays: 365,
+		WatchlistItemsDays: 30, AlertRuleRunsDays: 30, AlertEventsDays: 365, NotifDelivDays: 90, AuditLogDays: 365,
 	}, slog.New(slog.DiscardHandler))
 	runner.now = func() time.Time { return time.Now().AddDate(3, 0, 0) }
 	if _, err := runner.Run(ctx, Progress{}); err != nil {

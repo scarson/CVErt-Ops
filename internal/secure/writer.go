@@ -1,9 +1,10 @@
-// ABOUTME: Async, non-blocking security event writer for the security event pipeline.
-// ABOUTME: Rate-limits by (event_type, actor_ip) and writes via bounded goroutine pool.
+// ABOUTME: Security event writer: stores events in the database and forwards them to syslog.
+// ABOUTME: Actions are stored at once and never dropped; other events are rate-limited and written in the background.
 package secure
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -20,6 +21,10 @@ const (
 	// writerTimeout caps how long a single event write can take.
 	writerTimeout = 10 * time.Second
 
+	// recordTimeout caps how long Record waits for the database. The caller's request waits
+	// with it.
+	recordTimeout = 5 * time.Second
+
 	// stopTimeout caps how long Stop waits for in-flight writes to drain.
 	stopTimeout = 10 * time.Second
 )
@@ -35,9 +40,25 @@ type Event struct {
 	Details    map[string]any
 }
 
-// EventWriter writes security events asynchronously. Write failures are
-// logged via slog and never propagated to callers. When syslog
-// forwarding is configured, events are also forwarded to a remote syslog endpoint.
+// StoreParams returns the event as the store takes it.
+func (e Event) StoreParams() store.InsertSecurityEventParams {
+	return store.InsertSecurityEventParams{
+		EventType:  e.Type,
+		Severity:   e.Severity,
+		ActorIP:    e.ActorIP,
+		ActorEmail: e.ActorEmail,
+		UserID:     e.UserID,
+		OrgID:      e.OrgID,
+		Details:    e.Details,
+	}
+}
+
+// EventWriter writes security events. The event of an action (IsAction) is stored before the
+// call returns and is never dropped by a limit: with the action, in the store method's own
+// transaction, followed by Stored; or straight after it, by Record or Write. Write stores
+// other events in the background, within limits that keep a stranger from filling the table.
+// When syslog forwarding is configured, events are also forwarded to a remote syslog
+// endpoint, which no caller waits for.
 type EventWriter struct {
 	store       *store.Store
 	rateLimiter *eventRateLimiter
@@ -65,7 +86,7 @@ func NewEventWriter(s *store.Store) *EventWriter {
 	}
 }
 
-// ConfigureSyslog forwards non-rate-limited events to the syslog endpoint at addr in
+// ConfigureSyslog forwards the events that are not dropped to the syslog endpoint at addr in
 // format, in addition to the database; an empty addr turns forwarding off. It does
 // nothing if both are unchanged. A writer it replaces finishes its queue in the
 // background, within the bound of SyslogWriter.Close. On an error the forwarding in
@@ -103,11 +124,68 @@ func (w *EventWriter) forward(event Event) {
 	}
 }
 
-// Write records a security event asynchronously. If the rate limit for the
-// event's (type, actor_ip) key is exceeded, the event is dropped with a log
-// message. If all concurrency slots are occupied, the event is dropped.
+// Record stores event before it returns, whatever the rate limit and the background writes
+// are doing, and forwards it to syslog. Ending ctx does not stop it. If the event cannot be
+// stored, Record returns an error and logs the whole event, so that the server log has it, and
+// syslog gets it all the same. A nil writer records nothing.
+func (w *EventWriter) Record(ctx context.Context, event Event) error {
+	if w == nil {
+		return nil
+	}
+	defer w.forward(event)
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+	defer cancel()
+	if err := w.store.InsertSecurityEvent(ctx, event.StoreParams()); err != nil {
+		logWriteFailure(ctx, event, err)
+		return fmt.Errorf("record security event %s: %w", event.Type, err)
+	}
+	countStored(event)
+	return nil
+}
+
+// Stored counts events that a store method has written in the transaction of their action and
+// forwards them to syslog. A nil writer does nothing.
+func (w *EventWriter) Stored(events ...Event) {
+	if w == nil {
+		return
+	}
+	for _, event := range events {
+		countStored(event)
+		w.forward(event)
+	}
+}
+
+// countStored counts event as stored in the database.
+func countStored(event Event) {
+	metrics.SecurityEventsTotal.WithLabelValues(event.Type, event.Severity).Inc()
+}
+
+// logWriteFailure logs all of an event that could not be stored, and counts it.
+func logWriteFailure(ctx context.Context, event Event, err error) {
+	slog.ErrorContext(ctx, "security event write failed",
+		"event_type", event.Type,
+		"severity", event.Severity,
+		"actor_ip", event.ActorIP,
+		"actor_email", event.ActorEmail,
+		"actor_user_id", event.UserID,
+		"event_org_id", event.OrgID,
+		"details", event.Details,
+		"error", err,
+	)
+	metrics.SecurityEventsWriteFailed.Inc()
+}
+
+// Write records a security event. The event of an action (IsAction) goes through Record. Any
+// other event is written in the background: if the rate limit for the event's (type, actor_ip)
+// key is exceeded, or all concurrency slots are occupied, it is dropped with a log message.
 // Write errors are logged, never returned or panicked.
 func (w *EventWriter) Write(ctx context.Context, event Event) {
+	if IsAction(event.Type) {
+		_ = w.Record(ctx, event) // Record has logged the error
+		return
+	}
+
 	key := event.Type + "|" + event.ActorIP
 	if !w.rateLimiter.Allow(key) {
 		slog.Warn("security event rate limited",
@@ -143,23 +221,10 @@ func (w *EventWriter) Write(ctx context.Context, event Event) {
 			}
 		}()
 
-		err := w.store.InsertSecurityEvent(writeCtx, store.InsertSecurityEventParams{
-			EventType:  event.Type,
-			Severity:   event.Severity,
-			ActorIP:    event.ActorIP,
-			ActorEmail: event.ActorEmail,
-			UserID:     event.UserID,
-			OrgID:      event.OrgID,
-			Details:    event.Details,
-		})
-		if err != nil {
-			slog.Error("security event write failed",
-				"event_type", event.Type,
-				"error", err,
-			)
-			metrics.SecurityEventsWriteFailed.Inc()
+		if err := w.store.InsertSecurityEvent(writeCtx, event.StoreParams()); err != nil {
+			logWriteFailure(writeCtx, event, err)
 		} else {
-			metrics.SecurityEventsTotal.WithLabelValues(event.Type, event.Severity).Inc()
+			countStored(event)
 		}
 
 		// Forward to syslog independently of DB result.

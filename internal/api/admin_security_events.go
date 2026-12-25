@@ -90,20 +90,17 @@ func (srv *Server) adminSecurityEventsHandler(w http.ResponseWriter, r *http.Req
 	writeList(w, rows, nextCursor)
 }
 
-// recordSiteAdminAction records an action of the signed-in site admin as a security event of
-// the type's default severity. orgID is the org acted on, nil if there is none.
-func (srv *Server) recordSiteAdminAction(r *http.Request, eventType string, orgID *uuid.UUID, details map[string]any) {
-	if srv.eventWriter == nil {
-		return
-	}
+// actionEvent is the security event of an action by the signed-in caller, with the type's
+// default severity. orgID is the org acted on, nil if there is none.
+func actionEvent(r *http.Request, eventType string, orgID *uuid.UUID, details map[string]any) secure.Event {
 	callerID, _ := r.Context().Value(ctxUserID).(uuid.UUID)
 	severity, _ := secure.Severity(eventType)
-	srv.eventWriter.Write(r.Context(), secure.Event{
+	return secure.Event{
 		Type:     eventType,
 		Severity: severity,
 		ActorIP:  clientIP(r.Context()),
 		OrgID:    orgID,
 		UserID:   &callerID,
 		Details:  details,
-	})
+	}
 }

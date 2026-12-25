@@ -200,7 +200,12 @@ CVErt Ops outputs structured JSON logs (`LOG_FORMAT=json`). Ship to your log agg
 
 ### SIEM Forwarding (syslog)
 
-Security events (sign-in failures, lockouts, token reuse, MFA and admin actions) are written to the database, at most 10 a minute for one event type and client address. `serve` also forwards the same events to a syslog collector when `SIEM_SYSLOG_ADDR` is set:
+Security events (sign-in failures, lockouts, token reuse, MFA and admin actions) are written to the database:
+
+- **What a signed-in person did** (every action of a site admin, completed sign-ins, changes to passwords, MFA, API keys and SCIM tokens) is stored before the request is answered, however many there are. If the database cannot store the event of a site admin's action, of an MFA reset or of a forced password reset, the action does not happen and the request gets 500. A configuration reload has already happened by then: its answer says that the event is missing. That event, or the event of any other action that could not be stored, is in the server log with all its details (`security event write failed`, level error), is still sent to syslog and is counted by `cvertops_security_events_write_failed_total`.
+- **Everything else** (events that people who are not signed in can cause, and requests of identity providers) is stored in the background, at most 10 a minute for one event type and client address. `cvertops_security_events_dropped_total` counts the rest.
+
+`serve` also forwards the same events to a syslog collector when `SIEM_SYSLOG_ADDR` is set:
 
 | Setting | Value |
 |---------|-------|

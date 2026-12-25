@@ -57,7 +57,7 @@ func TestAdminBulkRetryFailed_TwoAlertBatchesFailed(t *testing.T) {
 		mustExhaustDelivery(t, s, ctx, claimed[0], failure)
 	}
 
-	n, err := s.AdminBulkRetryFailed(ctx, 10)
+	n, err := s.AdminBulkRetryFailed(ctx, 10, nil)
 	if err != nil {
 		t.Fatalf("AdminBulkRetryFailed: %v", err)
 	}
@@ -102,7 +102,7 @@ func TestAdminBulkRetryFailed_LeavesProcessingDelivery(t *testing.T) {
 	claim := claimOneDelivery(t, s, ctx, "AdminBulkProcessing")
 	mustSendChunks(t, s, ctx, claim, "dest-a", 2)
 
-	if n, err := s.AdminBulkRetryFailed(ctx, 10); err != nil || n != 0 {
+	if n, err := s.AdminBulkRetryFailed(ctx, 10, nil); err != nil || n != 0 {
 		t.Fatalf("AdminBulkRetryFailed = (%d, %v), want (0, nil)", n, err)
 	}
 	assertClaimKept(t, s, ctx, claim)
@@ -141,7 +141,7 @@ func TestAdminBulkRetryFailed_SkipsDeliveryClaimedMeanwhile(t *testing.T) {
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		n, err := s.AdminBulkRetryFailed(ctx, 10)
+		n, err := s.AdminBulkRetryFailed(ctx, 10, nil)
 		done <- bulkResult{n, err}
 	}()
 	s.WaitForLockWait(t, ctx, "AdminBulkRetryFailed", finished)
@@ -181,7 +181,7 @@ func TestAdminBulkRetryFailed_ResetsChunkProgress(t *testing.T) {
 	mustSendChunks(t, s, ctx, claim, "dest-a", 2)
 	mustExhaustDelivery(t, s, ctx, claim, store.DeliveryFailure{Detail: "permanent failure", ForOrg: "permanent failure"})
 
-	if n, err := s.AdminBulkRetryFailed(ctx, 10); err != nil || n != 1 {
+	if n, err := s.AdminBulkRetryFailed(ctx, 10, nil); err != nil || n != 1 {
 		t.Fatalf("AdminBulkRetryFailed = (%d, %v), want (1, nil)", n, err)
 	}
 	st := readDeliveryState(t, s, ctx, claim.ID)
@@ -242,5 +242,27 @@ func TestCleanupNotificationDeliveries_SkipsDeliveryRetriedMeanwhile(t *testing.
 	}
 	if st := readDeliveryState(t, s, ctx, claim.ID); st.status != "pending" {
 		t.Errorf("retried delivery status = %q, want pending (not deleted)", st.status)
+	}
+}
+
+// TestAdminRetryDelivery_EventOnlyWithARetry retries a failed delivery twice: the second call
+// finds it pending, changes nothing and stores no event.
+func TestAdminRetryDelivery_EventOnlyWithARetry(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	claim := claimOneDelivery(t, s, ctx, "AdminRetryEvent")
+	mustExhaustDelivery(t, s, ctx, claim, store.DeliveryFailure{Detail: "permanent failure", ForOrg: "permanent failure"})
+
+	event := store.InsertSecurityEventParams{EventType: "admin.delivery_retried", Severity: "info"}
+	for _, want := range []int64{1, 0} {
+		if n, err := s.AdminRetryDelivery(ctx, claim.ID, event); err != nil || n != want {
+			t.Errorf("AdminRetryDelivery = (%d, %v), want (%d, nil)", n, err, want)
+		}
+	}
+	events, err := s.ListSecurityEvents(ctx, event.EventType, "", "", nil, nil, nil, nil, 10)
+	if err != nil || len(events) != 1 {
+		t.Errorf("events = %v, %v, want one", events, err)
 	}
 }

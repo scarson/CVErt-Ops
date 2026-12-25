@@ -197,18 +197,32 @@ func fromNullRawMessage(nrm pqtype.NullRawMessage) json.RawMessage {
 	return nrm.RawMessage
 }
 
-// PauseFeed marks a feed as paused, whether or not it has run yet. No-ops if already paused.
-func (s *Store) PauseFeed(ctx context.Context, feedName string) error {
-	return s.withBypassTx(ctx, func(q *generated.Queries) error {
-		return q.PauseFeed(ctx, feedName)
-	})
+// PauseFeed marks a feed as paused, whether or not it has run yet, and stores the events in the
+// same transaction. It reports whether it changed anything: for a feed already paused it does
+// nothing.
+func (s *Store) PauseFeed(ctx context.Context, feedName string, events ...InsertSecurityEventParams) (bool, error) {
+	return s.changeFeedPause(ctx, feedName, (*generated.Queries).PauseFeed, events)
 }
 
-// ResumeFeed clears the paused flag on a feed. No-ops if not paused.
-func (s *Store) ResumeFeed(ctx context.Context, feedName string) error {
-	return s.withBypassTx(ctx, func(q *generated.Queries) error {
-		return q.ResumeFeed(ctx, feedName)
+// ResumeFeed clears the paused flag on a feed and stores the events in the same transaction. It
+// reports whether it changed anything: for a feed that is not paused it does nothing.
+func (s *Store) ResumeFeed(ctx context.Context, feedName string, events ...InsertSecurityEventParams) (bool, error) {
+	return s.changeFeedPause(ctx, feedName, (*generated.Queries).ResumeFeed, events)
+}
+
+// changeFeedPause runs change, which returns the number of rows it changed, and stores the
+// events if there are any.
+func (s *Store) changeFeedPause(ctx context.Context, feedName string, change func(*generated.Queries, context.Context, string) (int64, error), events []InsertSecurityEventParams) (bool, error) {
+	var changed bool
+	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
+		n, err := change(q, ctx, feedName)
+		if err != nil || n == 0 {
+			return err
+		}
+		changed = true
+		return insertSecurityEvents(ctx, q, events...)
 	})
+	return changed && err == nil, err
 }
 
 // ListFeedFetchLogsPaginated returns paginated fetch logs for a single feed.

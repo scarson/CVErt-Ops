@@ -421,7 +421,7 @@ internal/notify/     # notification channels + delivery
 internal/report/     # report generation
 internal/retention/  # data retention policies
 internal/search/     # FTS + facets
-internal/secure/     # security event pipeline (async writer + rate limiting)
+internal/secure/     # security event pipeline (actions stored at once, other events rate-limited)
 internal/store/      # repository layer (sqlc + squirrel)
 internal/testutil/   # shared test helpers
 internal/textclean/  # strips markdown links, HTML tags and control characters from untrusted text

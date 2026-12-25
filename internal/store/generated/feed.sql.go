@@ -212,25 +212,31 @@ func (q *Queries) ListRecentFeedFetchLogs(ctx context.Context, arg ListRecentFee
 	return items, nil
 }
 
-const pauseFeed = `-- name: PauseFeed :exec
+const pauseFeed = `-- name: PauseFeed :execrows
 INSERT INTO feed_sync_state (feed_name, paused_at) VALUES ($1, now())
 ON CONFLICT (feed_name) DO UPDATE SET paused_at = EXCLUDED.paused_at
 WHERE feed_sync_state.paused_at IS NULL
 `
 
 // Inserts the row of a feed that has not run yet. A feed already paused keeps its time.
-func (q *Queries) PauseFeed(ctx context.Context, feedName string) error {
-	_, err := q.db.ExecContext(ctx, pauseFeed, feedName)
-	return err
+func (q *Queries) PauseFeed(ctx context.Context, feedName string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, pauseFeed, feedName)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
-const resumeFeed = `-- name: ResumeFeed :exec
+const resumeFeed = `-- name: ResumeFeed :execrows
 UPDATE feed_sync_state SET paused_at = NULL WHERE feed_name = $1 AND paused_at IS NOT NULL
 `
 
-func (q *Queries) ResumeFeed(ctx context.Context, feedName string) error {
-	_, err := q.db.ExecContext(ctx, resumeFeed, feedName)
-	return err
+func (q *Queries) ResumeFeed(ctx context.Context, feedName string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, resumeFeed, feedName)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const upsertFeedSyncState = `-- name: UpsertFeedSyncState :exec

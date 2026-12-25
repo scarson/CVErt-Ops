@@ -1,5 +1,5 @@
 // ABOUTME: Tests for security event constants — verifies EventSeverity map is exhaustive.
-// ABOUTME: Catches any new event constant added without a corresponding severity entry.
+// ABOUTME: Catches an event constant without a severity entry, or not decided to be an action or not.
 package secure
 
 import "testing"
@@ -26,6 +26,10 @@ func TestEventSeverityMapIsExhaustive(t *testing.T) {
 		EventAdminDeliveryRetried,
 		EventAdminConfigReloaded,
 		EventAdminBulkRetryTriggered,
+		EventAdminReindexStarted,
+		EventAdminFeedRunStarted,
+		EventAdminFeedPaused,
+		EventAdminFeedResumed,
 		// MFA authentication events
 		EventMFAChallengeRequested,
 		EventMFAVerifySuccess,
@@ -85,6 +89,48 @@ func TestEventSeverityValues(t *testing.T) {
 	for event, severity := range eventSeverity {
 		if !validSeverities[severity] {
 			t.Errorf("Severity(%q) = %q, not a valid severity level", event, severity)
+		}
+	}
+}
+
+// limitedEvents are the types a stranger can cause, or that record an attempt that changed
+// nothing or a request of an identity provider. Their number per address is limited.
+var limitedEvents = []string{
+	EventAuthLoginFailed,
+	EventAuthAccountLocked,
+	EventAuthPasswordResetReq,
+	EventAuthTokenReuseDetected,
+	EventAuthClosedSessionRefresh,
+	EventAuthDBSCProofInvalid,
+	EventAuthAPIKeyUsedAfterRevoke,
+	EventMFAChallengeRequested,
+	EventMFAVerifyFailed,
+	EventMFAChallengeExhausted,
+	EventMFAEmailOTPRateLimited,
+	EventMFARecoveryCodeFailed,
+	EventMFAEnrollmentFailed,
+	EventMFADisableBlocked,
+	EventSCIMAuthFailed,
+	EventSCIMAuthOrgMismatch,
+	EventSCIMAuthDisabled,
+	EventSCIMUserProvisioned,
+	EventSCIMUserDeprovisioned,
+	EventSCIMSoleOwnerProtected,
+	EventSCIMExemptSuppressed,
+	EventSCIMRateLimited,
+}
+
+// TestIsAction has every event type on one side: a type added to the package fails it until
+// somebody has decided whether its events may be dropped.
+func TestIsAction(t *testing.T) {
+	t.Parallel()
+	limited := make(map[string]bool, len(limitedEvents))
+	for _, eventType := range limitedEvents {
+		limited[eventType] = true
+	}
+	for eventType := range eventSeverity {
+		if IsAction(eventType) == limited[eventType] {
+			t.Errorf("%s: IsAction = %v and in limitedEvents = %v, want exactly one", eventType, IsAction(eventType), limited[eventType])
 		}
 	}
 }

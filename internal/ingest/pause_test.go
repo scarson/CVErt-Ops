@@ -34,7 +34,7 @@ func TestHandlers_PausedFeed(t *testing.T) {
 			db := testutil.NewTestDB(t)
 			ctx := context.Background()
 			if tt.paused {
-				if err := db.PauseFeed(ctx, tt.feed); err != nil {
+				if _, err := db.PauseFeed(ctx, tt.feed); err != nil {
 					t.Fatalf("PauseFeed: %v", err)
 				}
 			}

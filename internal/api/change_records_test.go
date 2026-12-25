@@ -364,6 +364,8 @@ func TestSecurityEvents_SiteAdminActions(t *testing.T) {
 		{secure.EventAdminUserEnabled, secure.SeverityInfo, http.MethodPost, userPath + "/enable", "", http.StatusOK, nil, target},
 		{secure.EventAuthAccountUnlocked, secure.SeverityInfo, http.MethodPost, userPath + "/unlock", "", http.StatusOK, nil, target},
 		{secure.EventAdminDeliveryRetried, secure.SeverityInfo, http.MethodPost, retryPath, "", http.StatusConflict, &org.ID, `{"delivery_id":"` + delivery.String() + `"}`},
+		{secure.EventAdminFeedPaused, secure.SeverityWarning, http.MethodPost, "/api/v1/admin/feeds/kev/pause", "", http.StatusOK, nil, `{"feed":"kev"}`},
+		{secure.EventAdminFeedResumed, secure.SeverityInfo, http.MethodPost, "/api/v1/admin/feeds/kev/resume", "", http.StatusOK, nil, `{"feed":"kev"}`},
 	}
 	for _, a := range actions {
 		for _, want := range []int{http.StatusOK, a.again} {

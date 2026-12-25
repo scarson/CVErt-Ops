@@ -6,8 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/google/uuid"
-
 	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/secure"
 )
@@ -40,15 +38,11 @@ func (srv *Server) adminReloadConfigHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if srv.eventWriter != nil {
-		callerID, _ := r.Context().Value(ctxUserID).(uuid.UUID)
-		srv.eventWriter.Write(r.Context(), secure.Event{
-			Type:     secure.EventAdminConfigReloaded,
-			Severity: secure.SeverityInfo,
-			ActorIP:  clientIP(r.Context()),
-			UserID:   &callerID,
-		})
+	// The configuration is in force by now, so the caller hears of a missing event, not of a
+	// failure. Record has put the event into the server log.
+	message := "config reloaded"
+	if err := srv.eventWriter.Record(r.Context(), actionEvent(r, secure.EventAdminConfigReloaded, nil, nil)); err != nil {
+		message = "config reloaded, but the security event could not be stored: the server log has it"
 	}
-
-	writeJSON(w, http.StatusOK, map[string]string{"message": "config reloaded"})
+	writeJSON(w, http.StatusOK, map[string]string{"message": message})
 }

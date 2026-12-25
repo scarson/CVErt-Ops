@@ -347,6 +347,9 @@ func TestSCIMAudit_TokenCreateSecurityEvent(t *testing.T) {
 		if ev["event_type"] != secure.EventSCIMTokenCreated {
 			t.Errorf("event_type = %v, want %v", ev["event_type"], secure.EventSCIMTokenCreated)
 		}
+		if userID, _ := ev["user_id"].(*uuid.UUID); userID == nil {
+			t.Error("the event does not name the user who created the token")
+		}
 	}
 }
 

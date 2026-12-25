@@ -87,7 +87,7 @@ type Server struct {
 	privateDests          notify.PrivateDestinations // webhook hosts allowed on private networks
 	providerClient        *http.Client               // client for every request to GitHub and Google
 	trustedProxies        []string                   // TRUSTED_PROXIES CIDRs whose X-Forwarded-For is honoured
-	eventWriter           *secure.EventWriter        // async security event recording
+	eventWriter           *secure.EventWriter        // security event recording; nil records none
 	lockout               *lockoutManager            // brute-force login protection
 	configHolder          *config.Holder             // hot-reloadable config for admin reload endpoint
 	applyReload           func()                     // passes reloaded settings on after a successful config reload

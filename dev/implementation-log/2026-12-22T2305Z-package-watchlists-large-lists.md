@@ -17,6 +17,8 @@
 - **`WatchlistPackageMatchSQL` defines the comparison and the alert event listing uses it.** `TestWatchlistPackage_MatchesPairwiseComparison` holds the rule and digest forms to it over seeded random lists.
 - **Only a PyPI item gets a second key,** because only PyPI names have their separators collapsed.
 - **`OFFSET 0` with candidate IDs is kept as in the CPE branch.** On this data the planner chose the lookup per CVE without it too, so only the golden SQL test notices when it is missing.
+- **A stored ecosystem is read up to its 256th character.** An item's holds at most 64, so no match is lost, and a feed's text has no limit: with 10,000 colons in one ecosystem, one rule took 13 s for that CVE, and 0.08 s with the bound.
+- **The items' estimate is lowered with a condition that is always true.** PostgreSQL expected 10 rows for each item from `unnest`, and does not hash more than it expects to fit in memory. The RLS policy lowers the estimate for the app role alone. For a superuser, which `.env.example` sets for development, a list of 10,000 items ran past 60 s in a batch, a dry run and a digest, and takes 0.3 to 2 s with the condition.
 - **A test for package items comes first.** It costs about 0.07 ms per evaluation and keeps lists of CVEs or CPEs from reading any package.
 
 ## Measurements
@@ -61,7 +63,7 @@ The CVEs selected were the same in every cell where both forms finished.
 
 - **A condition that is fast in a rule can be slow in a digest.** With the ecosystems tested in an `EXISTS` per package, all rule statements were fast, but a digest over 200,000 CVEs with 200 items went from 4.7 s to 17 s of CPU time and one with 5,000 items ran past 90 s. DB-30 has the cause. `TestWatchlistPackage_CorpusSetJoinsMatchesByHash` fails on that form.
 - **The planner's work counts for one candidate.** A join with `VALUES` for the two folding rules added 0.1 ms to every evaluation. `unnest` in the select list does not.
-
+- **A rule statement's plan depends on the role.** Measure as the app role and as a superuser: the policy's own estimate can hide a bad one.
 - **Measure under `PrepareRuleQueryTx`'s settings.** With PostgreSQL's default `jit = on`, a dry run over only 3,000 CVEs took 420 ms on average, against 19 ms with the setting that rule statements and digests use.
 
 ## Quality checks
@@ -69,8 +71,10 @@ The CVEs selected were the same in every cell where both forms finished.
 - `go vet ./internal/... ./cmd/...`, `go build ./...` and `golangci-lint` on `./internal/alert/...`: clean.
 - `go test ./internal/alert/dsl`; `./internal/alert -run '^(TestWatchlist|TestEcosystemMatch|TestPackageMatch)'`; `./internal/store -run '^(TestDigest|TestRecordActivationAlertEvents_MatchesPerEventPath|TestListAlertEvents)'`: pass.
 - `TestWatchlistPackage_WorkDoesNotGrowWithItems` failed in all six cases before the change.
-- Mutations of the condition were caught by the package watchlist tests: `org_id` left out of the item keys or of every read, deleted items, each of the two folding rules, letter case, only the first part of an ecosystem, the whole ecosystem left out, no name test, no test for package items, the lookup as a join. Two survived them: `OFFSET 0` (above), and looking up the empty part before the first colon, which finds nothing unless an item's ecosystem is empty.
+- Mutations of the condition were caught by the package watchlist tests: `org_id` left out of the item keys or of every read, deleted items, each of the two folding rules, letter case, only the first part of an ecosystem, the whole ecosystem left out, no name test, no test for package items, the lookup as a join. Two survive them: `OFFSET 0` (above), and looking up the empty part before the first colon, which finds nothing because the store refuses an item with an empty ecosystem. The bound on the ecosystem's length, the estimate, and the second key of an item that spells PyPI in other letter case each have a test.
 - A one-off comparison on PostgreSQL 18 with 3,000 CVEs, 6,113 packages and 400 random lists of 21,538 items: 400 sets of one to four lists, 338 of them with matches, 204,816 matches. For each set the rule with no candidates, all, about a third and one, and the digest set, selected what the pairwise join selects.
+- A second random comparison, with ecosystems and names of quotes, backslashes, braces, control and combining characters, letters with special case rules, empty parts and long texts: over 38 million pairs of a package and an item in databases with the libc, ICU, Turkish ICU and built-in locales, the rule, its `and` and `or` forms and the digest set selected what `WatchlistPackageMatchSQL` selects.
+- With fresh, stale and no statistics, with custom and generic plans, and as the app role and a superuser, lists of 1 to 20,000 items took at most 0.8 s for 5,000 candidates and 4.8 s over the corpus.
 
 ## Not addressed
 

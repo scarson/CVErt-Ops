@@ -17,13 +17,13 @@ var ErrTierLimit = errors.New("tier limit reached")
 
 // limitedResource names what a tier limits the number of. It is the first key of the
 // advisory lock LockTierLimit takes, so no value may equal the first key of another
-// two-key advisory lock (LockAlertEventFeed).
+// two-key advisory lock (LockAlertEventFeed, LockInvitationMailAddress).
 type limitedResource int32
 
 const (
 	limitedAlertRules  limitedResource = 0x544C0001
 	limitedWatchlists  limitedResource = 0x544C0002
-	limitedMemberSlots limitedResource = 0x544C0003 // members and pending invitations
+	limitedMemberSlots limitedResource = 0x544C0003 // members and pending invitations; ResendOrgInvitation takes its lock too
 )
 
 // noTierLimit is a limit that does not apply, as every negative limit.

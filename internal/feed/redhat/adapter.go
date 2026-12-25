@@ -259,7 +259,7 @@ func detailToPatch(d detailRecord) feed.CanonicalPatch {
 
 	// CVSS v3: score is a string in the API, needs parsing. ParseFloat accepts
 	// NaN and infinity spellings; a non-finite score cannot be marshaled to JSON,
-	// so it would fail merge.Ingest and stop the feed run. Fetch logs the drop.
+	// so merge.Ingest would refuse the whole record. Fetch logs the drop.
 	if d.CVSS3 != nil && d.CVSS3.BaseScore != "" {
 		score, err := strconv.ParseFloat(d.CVSS3.BaseScore, 64)
 		if err == nil && !math.IsNaN(score) && !math.IsInf(score, 0) {

@@ -960,7 +960,7 @@ func TestFetch_NonFiniteCVSSScoreDropped(t *testing.T) {
 		t.Errorf("DescriptionPrimary = %v, want the record's description", p.DescriptionPrimary)
 	}
 	// merge.Ingest marshals the patch before anything else; a non-finite score
-	// would fail it and stop the feed run at this CVE.
+	// would make it refuse the whole record.
 	if _, err := json.Marshal(p); err != nil {
 		t.Errorf("json.Marshal(patch) = %v, want nil", err)
 	}

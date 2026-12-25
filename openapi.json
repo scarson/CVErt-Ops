@@ -2784,6 +2784,8 @@
             "type": "string"
           },
           "email": {
+            "format": "email",
+            "maxLength": 254,
             "type": "string"
           },
           "role": {
@@ -13891,6 +13893,7 @@
         "x-min-role": "admin"
       },
       "post": {
+        "description": "Stores an invitation to one email address and mails it. The number of invitation emails in an hour is limited; a request over a limit answers 429 with Retry-After, and nothing is stored or sent.",
         "operationId": "create-invitation",
         "parameters": [
           {
@@ -14024,6 +14027,7 @@
     },
     "/orgs/{org_id}/invitations/{id}/resend": {
       "post": {
+        "description": "Mails a pending invitation again. The number of invitation emails in an hour is limited; a request over a limit answers 429 with Retry-After, and nothing is stored or sent.",
         "operationId": "resend-invitation",
         "parameters": [
           {

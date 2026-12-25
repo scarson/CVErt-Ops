@@ -94,8 +94,8 @@ func assertRawPayloadStored(t *testing.T, ctx context.Context, db *testutil.Test
 }
 
 // unstorableText are JSON string contents Go decodes without error and
-// Postgres jsonb rejects; a raw payload holding one would fail the merge and
-// stop the feed at that page.
+// Postgres jsonb rejects; a raw payload holding one would cost the feed
+// the whole record.
 var unstorableText = map[string]string{
 	"escaped NUL":         `bad\u0000value`,
 	"invalid UTF-8":       "bad\xff\xfevalue",

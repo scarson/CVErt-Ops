@@ -189,8 +189,8 @@ func TestWatchlistCPE_SelectsPrefixMatches(t *testing.T) {
 }
 
 // everySecond returns every second value of s.
-func everySecond(s []string) []string {
-	var out []string
+func everySecond[T any](s []T) []T {
+	var out []T
 	for i := 0; i < len(s); i += 2 {
 		out = append(out, s[i])
 	}

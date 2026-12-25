@@ -61,16 +61,9 @@ func (s *Store) UpdateOrgMFASettings(ctx context.Context, id uuid.UUID, edit fun
 func (s *Store) CreateOrgWithOwner(ctx context.Context, name string, ownerID uuid.UUID) (*generated.Organization, error) {
 	var org generated.Organization
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		created, err := q.CreateOrg(ctx, name)
-		if err != nil {
-			return fmt.Errorf("create org: %w", err)
-		}
-		org = created
-		return q.CreateOrgMember(ctx, generated.CreateOrgMemberParams{
-			OrgID:  org.ID,
-			UserID: ownerID,
-			Role:   "owner",
-		})
+		var err error
+		org, err = createOrgWithOwner(ctx, q, name, ownerID)
+		return err
 	})
 	if err != nil {
 		return nil, err
@@ -78,47 +71,18 @@ func (s *Store) CreateOrgWithOwner(ctx context.Context, name string, ownerID uui
 	return &org, nil
 }
 
-// BootstrapFirstUserOrg atomically checks whether ownerID is the only user in
-// the system. If so, it creates a default org and adds ownerID as owner.
-// Returns (nil, nil) if there is more than one user — no org is created.
-// Uses an advisory lock to prevent TOCTOU races when two users register
-// concurrently on a fresh instance.
-func (s *Store) BootstrapFirstUserOrg(ctx context.Context, ownerID uuid.UUID, orgName string) (*generated.Organization, error) {
-	var org *generated.Organization
-	err := s.withBypassRawTx(ctx, func(tx *sql.Tx) error {
-		// Advisory lock serializes concurrent first-user bootstrap attempts.
-		// Key 0x435654_626F6F74 = "CVTboot" — unique domain to avoid collisions.
-		const bootstrapLockKey int64 = 0x435654626F6F74
-		if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1)", bootstrapLockKey); err != nil {
-			return fmt.Errorf("bootstrap advisory lock: %w", err)
-		}
-
-		var count int64
-		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM users").Scan(&count); err != nil {
-			return fmt.Errorf("count users: %w", err)
-		}
-		if count != 1 {
-			return nil // not the first user — no org to create
-		}
-
-		q := s.q.WithTx(tx)
-		created, err := q.CreateOrg(ctx, orgName)
-		if err != nil {
-			return fmt.Errorf("create bootstrap org: %w", err)
-		}
-		if err := q.CreateOrgMember(ctx, generated.CreateOrgMemberParams{
-			OrgID:  created.ID,
-			UserID: ownerID,
-			Role:   "owner",
-		}); err != nil {
-			return fmt.Errorf("create bootstrap owner: %w", err)
-		}
-
-		org = &created
-		return nil
-	})
+// createOrgWithOwner creates an org and its owner's membership in the transaction of q.
+func createOrgWithOwner(ctx context.Context, q *generated.Queries, name string, ownerID uuid.UUID) (generated.Organization, error) {
+	org, err := q.CreateOrg(ctx, name)
 	if err != nil {
-		return nil, err
+		return generated.Organization{}, fmt.Errorf("create org: %w", err)
+	}
+	if err := q.CreateOrgMember(ctx, generated.CreateOrgMemberParams{
+		OrgID:  org.ID,
+		UserID: ownerID,
+		Role:   "owner",
+	}); err != nil {
+		return generated.Organization{}, fmt.Errorf("create owner membership: %w", err)
 	}
 	return org, nil
 }

@@ -82,6 +82,20 @@ func TestEmails_ListAtMostCap(t *testing.T) {
 	}
 }
 
+// A word longer than the message is wide breaks, instead of stretching every line.
+func TestEmails_BreakLongWords(t *testing.T) {
+	t.Parallel()
+	for _, kind := range emailKinds() {
+		_, html, _, err := kind.render("Rule", cveSnapshot{Description: strings.Repeat("a", 280)}, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(html, "word-break:break-word") {
+			t.Errorf("%s: the HTML does not let long words break", kind.name)
+		}
+	}
+}
+
 // A rule that no longer exists has no page; the link then goes to the app.
 func TestEmails_ViewAllWithoutRule(t *testing.T) {
 	t.Parallel()

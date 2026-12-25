@@ -351,6 +351,22 @@ describe('GroupMembersDialog', () => {
         expect(listed()).toEqual([])
         expect(bodyText()).toContain('No members in this group yet.')
       })
+
+      it('keeps the members of the group on screen when those of an earlier one arrive late', async () => {
+        let answerFirst!: (result: unknown) => void
+        mockGET.mockReturnValueOnce(new Promise((resolve) => (answerFirst = resolve)))
+        mockOrgMembersSuccess([makeOrgMember(alice), makeOrgMember(bob)])
+        await mountDialog()
+        await wrapper.setProps({ open: false })
+        mockGroupMembersSuccess([makeGroupMember(bob)])
+        mockOrgMembersSuccess([makeOrgMember(alice), makeOrgMember(bob)])
+        await wrapper.setProps({ open: true, groupId: 'grp-002', groupName: 'Operations' })
+        await flushPromises()
+        answerFirst(ok({ items: [makeGroupMember(alice)] }))
+        await flushPromises()
+
+        expect(listed()).toEqual(['bob@example.com'])
+      })
     })
 
     it('keeps the list after a refusal, and loads nothing', async () => {

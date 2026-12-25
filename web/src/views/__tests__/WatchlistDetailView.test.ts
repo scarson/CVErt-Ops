@@ -806,6 +806,33 @@ describe('WatchlistDetailView', () => {
         expect(partialNote()).toContain('1 of 4')
       })
 
+      it('waits for the items when every listed one was removed meanwhile', async () => {
+        await unconfirmed()
+        for (const _item of [one, two]) {
+          await clickTestId('delete-item-btn')
+          await deletes.answer(ITEM, TEST_ORG_ID, ok(undefined))
+        }
+        const three = makePackageItem({ id: 'i-3', package_name: 'three' })
+        await gets.answer(ITEMS, TEST_ORG_ID, page(three))
+
+        expect(wrapper.text()).toContain('npm/three')
+        expect(loadMore().disabled).toBe(false)
+      })
+
+      it('keeps the latest number when an earlier one arrives after it', async () => {
+        let answerFirst!: (result: unknown) => void
+        mockGET.mockReturnValueOnce(Promise.resolve(page(one, two)))
+        mockGET.mockReturnValueOnce(new Promise((resolve) => (answerFirst = resolve)))
+        mockGET.mockReturnValueOnce(Promise.resolve(counted(4)))
+        await unconfirmed()
+        await clickTestId('delete-item-btn')
+        await deletes.answer(ITEM, TEST_ORG_ID, ok(undefined))
+        answerFirst(counted(5))
+        await flushPromises()
+
+        expect(partialNote()).toContain('1 of 4')
+      })
+
       it('counts a removal once that ends after the items were loaded', async () => {
         await clickTestId('delete-item-btn')
         await unconfirmed()

@@ -4,6 +4,7 @@ package ingest
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/scarson/cvert-ops/internal/feed"
+	"github.com/scarson/cvert-ops/internal/feed/epss"
 	"github.com/scarson/cvert-ops/internal/merge"
 	"github.com/scarson/cvert-ops/internal/metrics"
 	"github.com/scarson/cvert-ops/internal/testutil"
@@ -330,5 +332,29 @@ func TestFeedHandler_PartialRunReportsRecordsLeftOut(t *testing.T) {
 		if log.Status != "partial" || log.ErrorSummary != "8 records left out: their data cannot be stored" || cursorPage(t, state.CursorJSON) != float64(run) {
 			t.Errorf("fetch log %q with summary %q, cursor %s; want a partial run up to page %d", log.Status, log.ErrorSummary, state.CursorJSON, run)
 		}
+	}
+}
+
+// An EPSS run reports the rows it left out as a feed run does its records.
+func TestEPSSHandler_ReportsRowsLeftOut(t *testing.T) {
+	testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	db := testutil.NewTestDB(t)
+	count := metrics.FeedRecordsLeftOutTotal.WithLabelValues("epss", metrics.LeftOutRefused)
+	counted := promtestutil.ToFloat64(count)
+	apply := func(context.Context, *sql.DB, json.RawMessage) (epss.Result, error) {
+		return epss.Result{Cursor: json.RawMessage(`{}`), LeftOut: 3}, nil
+	}
+	if err := EPSSHandler(db.Store, apply)(t.Context(), nil); err != nil {
+		t.Fatalf("handler: %v", err)
+	}
+	logs, err := db.ListRecentFeedFetchLogs(t.Context(), "epss", 1)
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("ListRecentFeedFetchLogs = %d logs, error %v", len(logs), err)
+	}
+	if logs[0].Status != "success" || logs[0].ErrorSummary != "3 records left out: their data cannot be stored" {
+		t.Errorf("fetch log %q with summary %q", logs[0].Status, logs[0].ErrorSummary)
+	}
+	if got := promtestutil.ToFloat64(count) - counted; got != 3 {
+		t.Errorf("counter grew by %v, want 3", got)
 	}
 }

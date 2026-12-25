@@ -345,7 +345,7 @@ func (m *malformedIDs) add(id string) {
 	}
 	m.count++
 	if len(m.first) < maxLoggedMalformedIDs {
-		m.first = append(m.first, feed.IDForLog(id))
+		m.first = append(m.first, feed.CutForLog(id))
 	}
 }
 
@@ -489,7 +489,7 @@ func (a *Adapter) mapScore(raw, field, cveID string) *float64 {
 	f := v.Float()
 	if math.IsNaN(f) || math.IsInf(f, 0) {
 		slog.Warn("generic feed: dropping non-finite CVSS score",
-			"feed", a.cfg.Name, "cve_id", feed.IDForLog(cveID), "field", field, "score_raw", v.Raw)
+			"feed", a.cfg.Name, "cve_id", feed.CutForLog(cveID), "field", field, "score_raw", v.Raw)
 		return nil
 	}
 	return &f

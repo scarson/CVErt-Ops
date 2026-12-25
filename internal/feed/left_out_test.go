@@ -1,5 +1,5 @@
-// ABOUTME: Tests that a feed's IDs are cut to a length that is safe to log.
-// ABOUTME: Covers IDs at and over the limit, and a cut inside a character.
+// ABOUTME: Tests that a feed's text is cut to a length that is safe to log.
+// ABOUTME: Covers text at and over the limit, and a cut inside a character.
 package feed
 
 import (
@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestIDForLog(t *testing.T) {
+func TestCutForLog(t *testing.T) {
 	t.Parallel()
 	atLimit := strings.Repeat("9", 64)
 	for _, tc := range []struct{ id, want string }{
@@ -17,8 +17,8 @@ func TestIDForLog(t *testing.T) {
 		{atLimit + "9", atLimit + "…"},
 		{strings.Repeat("9", 63) + "é", strings.Repeat("9", 63) + "…"},
 	} {
-		if got := IDForLog(tc.id); got != tc.want {
-			t.Errorf("IDForLog(%q) = %q, want %q", tc.id, got, tc.want)
+		if got := CutForLog(tc.id); got != tc.want {
+			t.Errorf("CutForLog(%q) = %q, want %q", tc.id, got, tc.want)
 		}
 	}
 }

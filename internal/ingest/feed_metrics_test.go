@@ -17,6 +17,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"go.yaml.in/yaml/v4"
 
+	"github.com/scarson/cvert-ops/internal/feed/epss"
 	"github.com/scarson/cvert-ops/internal/metrics"
 	"github.com/scarson/cvert-ops/internal/store"
 	dbtestutil "github.com/scarson/cvert-ops/internal/testutil"
@@ -100,8 +101,8 @@ func TestEPSSHandler_RecordsMetrics(t *testing.T) {
 	db := dbtestutil.NewTestDB(t)
 	ctx := context.Background()
 	var applyErr error
-	handler := EPSSHandler(db.Store, func(context.Context, *sql.DB, json.RawMessage) (json.RawMessage, error) {
-		return json.RawMessage(`{}`), applyErr
+	handler := EPSSHandler(db.Store, func(context.Context, *sql.DB, json.RawMessage) (epss.Result, error) {
+		return epss.Result{Cursor: json.RawMessage(`{}`)}, applyErr
 	})
 	epssErrors := metrics.FeedErrorsTotal.WithLabelValues("epss")
 	epssFailures := metrics.FeedState.ConsecutiveFailures.WithLabelValues("epss")

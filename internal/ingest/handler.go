@@ -208,7 +208,7 @@ func handlerWithStore(syncSt HandlerStore, mergeSt merge.Store, client *http.Cli
 					if hashErr != nil {
 						slog.Error("pre-merge hash read failed",
 							"feed", p.FeedName,
-							"cve_id", feed.IDForLog(patch.CVEID),
+							"cve_id", feed.CutForLog(patch.CVEID),
 							"error", hashErr,
 						)
 					} else {
@@ -246,14 +246,14 @@ func handlerWithStore(syncSt HandlerStore, mergeSt merge.Store, client *http.Cli
 					if hashErr != nil {
 						slog.Error("post-merge hash read failed",
 							"feed", p.FeedName,
-							"cve_id", feed.IDForLog(patch.CVEID),
+							"cve_id", feed.CutForLog(patch.CVEID),
 							"error", hashErr,
 						)
 					} else if hashReadOK && hashAfter != hashBefore {
 						if evalErr := eval.EvaluateRealtime(ctx, patch.CVEID); evalErr != nil {
 							slog.Error("realtime alert evaluation failed",
 								"feed", p.FeedName,
-								"cve_id", feed.IDForLog(patch.CVEID),
+								"cve_id", feed.CutForLog(patch.CVEID),
 								"error", evalErr,
 							)
 						}

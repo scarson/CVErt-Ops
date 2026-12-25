@@ -24,8 +24,8 @@ type leftOutRecords struct {
 func (l *leftOutRecords) refuse(feedName string, patch feed.CanonicalPatch, pageCursor json.RawMessage, reason error) {
 	slog.Warn("feed record left out",
 		"feed", feedName,
-		"cve_id", feed.IDForLog(patch.CVEID),
-		"source_id", feed.IDForLog(patch.SourceID),
+		"cve_id", feed.CutForLog(patch.CVEID),
+		"source_id", feed.CutForLog(patch.SourceID),
 		"error", reason,
 	)
 	if l.refused == 0 {

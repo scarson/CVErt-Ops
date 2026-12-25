@@ -1436,6 +1436,19 @@ func TestCleanupAlertRuleRuns_OldestFirstInBatches(t *testing.T) {
 	}
 }
 
+// TestCleanupAlertRuleRuns_ReportsFailure requires an error from a cleanup that could not
+// run: a count of 0 without one means that no expired run is left.
+func TestCleanupAlertRuleRuns_ReportsFailure(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	if _, err := db.DB().ExecContext(t.Context(), "REVOKE DELETE ON alert_rule_runs FROM cvert_ops_app"); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	if n, err := db.AppStore.CleanupAlertRuleRuns(t.Context(), time.Now(), 10); err == nil || !strings.Contains(err.Error(), "cleanup alert_rule_runs") {
+		t.Errorf("cleanup without the right to delete = %d, %v, want an error that names the cleanup", n, err)
+	}
+}
+
 // explainedExec runs a statement sent with ExecContext under EXPLAIN ANALYZE and keeps its
 // plan. It reports no affected rows.
 type explainedExec struct {

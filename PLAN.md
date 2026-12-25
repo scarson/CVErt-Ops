@@ -2503,6 +2503,7 @@ Retention defaults should be generous enough to be useful out-of-the-box but bou
 | `refresh_tokens` | Expiry plus 60 seconds | — | Kept for the refresh grace window (§7.1). |
 | `dbsc_challenges` | Until a minute after expiry | — | Deleted by the first retention run that starts more than a minute after it expires; the minute covers a request that read the clock before the challenge expired and consumes it after (§7.1, DBSC). |
 | `browser_sessions` | 24 hours after it ended or went idle, and until its last refresh token expires | — | Cleaned after `refresh_tokens`. Deleted when `COALESCE(ended_at, idle_expires_at)` is more than 24 hours before the run's start and none of its refresh tokens, used or unused, expires at or after that cutoff; logout retires tokens without shortening their expiry, so an ended session is kept for at least a day and until its last refresh token expires. Meanwhile its browser's DBSC refresh is answered with termination and its end reason stays available for investigation. The delete cascades to the session's refresh tokens and challenges (§7.1). |
+| `mfa_challenges` | Until expiry: `MFA_EMAIL_OTP_TTL` (10 minutes) for an email code; for a remembered device, the days that the user's orgs allow (§7.4) | — | Not part of the retention job: every `serve` and `worker` process deletes the expired rows once an hour, first an hour after its start, also when `RETENTION_CLEANUP_ENABLED` is false. A row goes earlier when its code is used or has had its last try, and when the user's MFA is reset or remembered devices are forgotten. |
 | `ai_request_log`, `ai_cache`, `ai_usage_counters` | 90 days (`AI_LOG_RETENTION_DAYS`) | — | No monthly rollup is kept (§13.4). |
 | `security_events` | 90 days (`RETENTION_SECURITY_EVENTS_DAYS`) | — | |
 | `alert_rule_runs` | 30 days after the run started (`RETENTION_ALERT_RULE_RUNS_DAYS`) | — | One row for each rule that a batch or EPSS evaluation checks (the batch evaluation runs every 2 minutes), for each match or failure of the realtime path, and for each activation. No API, page or command reads them: they are for an operator with access to the database. Cleaned across all orgs, deleted ones included, whatever the row's status: a job may run for 10 minutes, so a run still `running` after a day belongs to a process that stopped, or its outcome could not be written. |
@@ -2548,6 +2549,8 @@ DELETE FROM cve_raw_payloads p
 USING doomed
 WHERE p.id = doomed.id;
 ```
+
+`CleanupAlertRuleRuns` writes the limit as `LIMIT (SELECT $2)`. For a table with row-level security the planner expects the policy to let 1 in 200 rows through, and so expects a large expired range to be smaller than a batch: with the plain limit it can read and sort the whole range for each batch. The subquery hides the limit from the planner, which then stops the index on the retention timestamp at the limit. Tables without row-level security gain nothing from it.
 
 **Required indexes (per table):**
 - `cve_raw_payloads(ingested_at)`

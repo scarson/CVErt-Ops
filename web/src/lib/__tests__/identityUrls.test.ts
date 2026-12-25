@@ -3,6 +3,7 @@
 
 import { describe, it, expect } from 'vitest'
 import {
+  isWebAddress,
   sameOrigin,
   scimBaseUrl,
   ssoLinkUrl,
@@ -27,11 +28,24 @@ describe('identity addresses', () => {
   })
 
   it('gives the link address of an organization', () => {
-    expect(ssoLinkUrl(ORIGIN, 'org-1')).toBe('https://cvert.example.com/api/v1/orgs/org-1/sso/link')
+    expect(ssoLinkUrl(ORIGIN, 'org-1')).toBe('https://cvert.example.com/orgs/org-1/sso/link')
   })
 
   it('gives the SCIM base URL of an organization', () => {
     expect(scimBaseUrl(ORIGIN, 'org-1')).toBe('https://cvert.example.com/api/v1/orgs/org-1/scim/v2')
+  })
+})
+
+describe('isWebAddress', () => {
+  it.each([
+    ['https://idp.example.com/authorize?state=s', true],
+    ['http://192.168.1.10:8080/authorize', true],
+    ['javascript:alert(1)//', false],
+    ['data:text/html,x', false],
+    ['/authorize', false],
+    ['', false],
+  ])('%s: %s', (address, expected) => {
+    expect(isWebAddress(address)).toBe(expected)
   })
 })
 

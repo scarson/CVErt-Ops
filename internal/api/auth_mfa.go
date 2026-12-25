@@ -31,9 +31,9 @@ import (
 // enrollmentTokenTTL is the duration a TOTP enrollment token is valid.
 const enrollmentTokenTTL = 5 * time.Minute
 
-// mfaAddSignInWindow is how long after signing in an account without a password can start to
-// add an MFA method.
-const mfaAddSignInWindow = 10 * time.Minute
+// recentSignInWindow is how long after signing in an account without a password can start to
+// add an MFA method or to link an SSO identity (reauthenticate).
+const recentSignInWindow = 10 * time.Minute
 
 // TOTP time step length and the number of steps accepted either side of the
 // server's current step.
@@ -578,10 +578,14 @@ func (srv *Server) reportEmailCodeExhausted(ctx context.Context, userID uuid.UUI
 }
 
 // sendNewEmailCode emails the user a code in place of any earlier one, or returns the
-// response of a refusal: 429 when the user was sent MFA_EMAIL_OTP_MAX_PER_HOUR codes in the
-// last hour. A mail that cannot be sent is logged and is no error; its code counts too.
-// operation names the request in the log.
+// response of a refusal: 503 when no mail server is configured, 429 when the user was sent
+// MFA_EMAIL_OTP_MAX_PER_HOUR codes in the last hour, and 500 when the mail cannot be sent.
+// The code of a mail that could not be sent counts too. operation names the request in the log.
 func (srv *Server) sendNewEmailCode(ctx context.Context, user *generated.User, operation string) error {
+	if err := srv.requireMailServer(); err != nil {
+		return err
+	}
+
 	code, err := generateEmailOTPCode()
 	if err != nil {
 		slog.ErrorContext(ctx, operation+": generate code", "error", err)
@@ -607,8 +611,14 @@ func (srv *Server) sendNewEmailCode(ctx context.Context, user *generated.User, o
 		return huma.Error500InternalServerError("internal error")
 	}
 
-	if err := srv.sendMFAOTPEmail(ctx, user.Email, code); err != nil {
-		slog.WarnContext(ctx, operation+": send email", "error", err)
+	email, err := srv.addressToMail(ctx, user.ID)
+	if err != nil {
+		slog.ErrorContext(ctx, operation+": read address", "error", err)
+		return huma.Error500InternalServerError("internal error")
+	}
+	if err := srv.sendMFAOTPEmail(ctx, email, code); err != nil {
+		slog.ErrorContext(ctx, operation+": send email", "error", err)
+		return huma.Error500InternalServerError("The code could not be sent, and codes sent before it no longer work. Please try again.")
 	}
 	return nil
 }
@@ -633,12 +643,6 @@ func generateSecureToken(n int) (string, error) {
 
 // sendMFAOTPEmail sends a verification code email to the user.
 func (srv *Server) sendMFAOTPEmail(ctx context.Context, email, code string) error {
-	smtpCfg := srv.smtpConfig()
-	if smtpCfg.Host == "" {
-		slog.WarnContext(ctx, "mfa-otp: SMTP not configured, skipping email", "email", email)
-		return nil
-	}
-
 	subject, htmlBody, textBody, err := notify.RenderMFAOTP(notify.MFAOTPData{
 		Code:      code,
 		ExpiresIn: formatTTL(srv.cfg.MFAEmailOTPTTL),
@@ -647,7 +651,7 @@ func (srv *Server) sendMFAOTPEmail(ctx context.Context, email, code string) erro
 		return fmt.Errorf("render MFA OTP email: %w", err)
 	}
 
-	return notify.EmailSend(ctx, smtpCfg, []string{email}, subject, htmlBody, textBody)
+	return notify.EmailSend(ctx, srv.smtpConfig(), []string{email}, subject, htmlBody, textBody)
 }
 
 // removePendingItem returns a new slice without the specified item.
@@ -713,7 +717,7 @@ type mfaSetupBody struct {
 // reauthenticateToAddMethod asks a signed-in user for the current password before an MFA
 // method is added, as removing one does: otherwise whoever holds a stolen session could
 // add a factor of their own. A user without a password must have signed in within
-// mfaAddSignInWindow, in the browser session that accessToken names. An enrollment that a
+// recentSignInWindow, in the browser session that accessToken names. An enrollment that a
 // sign-in requires (pending is its pending token) needs neither, because the user has just
 // signed in.
 //
@@ -724,21 +728,34 @@ func (srv *Server) reauthenticateToAddMethod(ctx context.Context, userID uuid.UU
 	if pending != nil {
 		return nil
 	}
-	state, err := srv.store.GetSignInState(ctx, userID, srv.sessionNamedByAccessToken(accessToken), mfaAddSignInWindow)
+	var password *string
+	if body != nil {
+		password = body.CurrentPassword
+	}
+	return srv.reauthenticate(ctx, userID, srv.sessionNamedByAccessToken(accessToken), password, "mfa-add", "add the method")
+}
+
+// reauthenticate asks a signed-in user to show again that they are the account's user before
+// an action that gives another way to sign in: with the current password, or, for a user
+// without one, by having signed in within recentSignInWindow in the browser session
+// sessionID. logPrefix names the caller in log records; action completes the refusal "sign out
+// and sign in again, then ... within 10 minutes".
+func (srv *Server) reauthenticate(ctx context.Context, userID, sessionID uuid.UUID, password *string, logPrefix, action string) error {
+	state, err := srv.store.GetSignInState(ctx, userID, sessionID, recentSignInWindow)
 	if err != nil {
-		slog.ErrorContext(ctx, "mfa-add: get sign-in state", "error", err)
+		slog.ErrorContext(ctx, logPrefix+": get sign-in state", "error", err)
 		return huma.Error500InternalServerError("internal error")
 	}
 	if !state.HasPassword {
 		if !state.SignedInRecently {
-			return typedProblem(http.StatusForbidden, problemTypeRecentSignInRequired, "sign out and sign in again, then add the method within 10 minutes")
+			return typedProblem(http.StatusForbidden, problemTypeRecentSignInRequired, "sign out and sign in again, then "+action+" within 10 minutes")
 		}
 		return nil
 	}
-	if body == nil || body.CurrentPassword == nil {
+	if password == nil {
 		return huma.Error422UnprocessableEntity("current_password is required")
 	}
-	_, err = srv.reauthenticatePassword(ctx, userID, *body.CurrentPassword, "mfa-add")
+	_, err = srv.reauthenticatePassword(ctx, userID, *password, logPrefix)
 	return err
 }
 
@@ -1499,28 +1516,16 @@ func (srv *Server) resolveEnrollmentUserID(ctx context.Context, accessToken, pen
 	return ctx, uuid.Nil, nil, huma.Error401Unauthorized("authentication required")
 }
 
-// accessTokenAccountActive reports whether the account an access token was
-// issued to is enabled and still at the token's token_version. Handlers that
-// read the access token cookie themselves, outside RequireAuthenticated, call
-// it so that disabling an account or invalidating its sessions takes effect
-// there too. A store error counts as inactive.
-func (srv *Server) accessTokenAccountActive(ctx context.Context, claims *auth.AccessClaims) bool {
-	user, err := srv.store.GetUserByID(ctx, claims.UserID)
-	if err != nil {
-		slog.ErrorContext(ctx, "access token: get user", "user_id", claims.UserID, "error", err)
-		return false
-	}
-	return user != nil && !user.DisabledAt.Valid && int(user.TokenVersion) == claims.TokenVersion
-}
-
-// activeAccessToken parses an access token and reports whether it is valid and its
-// account active (accessTokenAccountActive). For such a token it also returns ctx
-// with the token's user as the log user_id, as RequireAuthenticated does, so the
-// handler's later records name the caller. Otherwise it returns ctx unchanged.
+// activeAccessToken parses an access token and reports whether it is valid, its
+// account enabled and the account still at the token's token_version. Handlers that
+// read the access token cookie themselves, outside RequireAuthenticated, call it, so
+// that disabling an account or invalidating its sessions takes effect there too. For
+// such a token it also returns ctx with the token's user as the log user_id, as
+// RequireAuthenticated does, so the handler's later records name the caller.
+// Otherwise it returns ctx unchanged.
 func (srv *Server) activeAccessToken(ctx context.Context, token string) (context.Context, *auth.AccessClaims, bool) {
-	active, previous := srv.jwtVerifySecrets()
-	claims, err := auth.ParseAccessToken(token, active, previous)
-	if err != nil || !srv.accessTokenAccountActive(ctx, claims) {
+	claims, status, ok := srv.accessTokenOfEnabledUser(ctx, token)
+	if !ok || status.TokenVersion != claims.TokenVersion {
 		return ctx, nil, false
 	}
 	return logpkg.Enrich(ctx, "user_id", claims.UserID), claims, true

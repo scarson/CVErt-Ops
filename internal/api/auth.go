@@ -172,7 +172,7 @@ func (srv *Server) registerHandler(ctx context.Context, input *registerInput) (*
 
 	// Send email verification (non-blocking — failure doesn't prevent registration). It is the
 	// first one to this account, so EMAIL_VERIFICATION_MAX_PER_HOUR does not apply.
-	if err := srv.sendVerificationEmail(ctx, user.ID, input.Body.Email, 1); err != nil {
+	if err := srv.sendVerificationEmail(ctx, user.ID, 1); err != nil {
 		slog.WarnContext(ctx, "register: send verification email failed", "email", input.Body.Email, "error", err)
 	}
 
@@ -781,6 +781,7 @@ type meOutput struct {
 		IsSiteAdmin        bool       `json:"is_site_admin"`
 		ForcePasswordReset bool       `json:"force_password_reset"`
 		HasPassword        bool       `json:"has_password" doc:"False for accounts that sign in only through an external identity provider"`
+		EmailVerified      bool       `json:"email_verified" doc:"True when the user has shown that the email address is theirs: by the link of a verification email, by accepting an invitation sent to it, or by signing up through GitHub or Google, which had verified it"`
 		Orgs               []orgEntry `json:"orgs"`
 	}
 }
@@ -822,6 +823,7 @@ func (srv *Server) meHandler(ctx context.Context, input *meInput) (*meOutput, er
 	out.Body.IsSiteAdmin = isSiteAdmin
 	out.Body.ForcePasswordReset = user.ForcePasswordReset
 	out.Body.HasPassword = user.PasswordHash.Valid
+	out.Body.EmailVerified = user.EmailVerified
 	out.Body.Orgs = make([]orgEntry, 0, len(orgRows))
 	for _, row := range orgRows {
 		out.Body.Orgs = append(out.Body.Orgs, orgEntry{
@@ -1133,9 +1135,9 @@ func (srv *Server) acceptInvitationHandler(ctx context.Context, input *acceptInv
 		return nil, huma.Error500InternalServerError("internal error")
 	}
 
-	// Auto-verify email — the invitation proves the user controls this email address.
+	// Auto-verify email — the invitation proves the user controls the address it was sent to.
 	if !user.EmailVerified {
-		if err := srv.store.SetEmailVerified(ctx, claims.UserID); err != nil {
+		if err := srv.store.SetEmailVerified(ctx, claims.UserID, inv.Email); err != nil {
 			slog.ErrorContext(ctx, "accept invitation: set email verified", "error", err)
 			// Non-fatal — membership is already created.
 		}

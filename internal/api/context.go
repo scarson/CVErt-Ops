@@ -16,4 +16,5 @@ const (
 	ctxSCIMConfigID                       // uuid.UUID — SCIM config ID (set by requireSCIMAuth)
 	ctxAPIKeyID                           // uuid.UUID — ID of the API key that authenticated the request
 	ctxAPIKeyScope                        // string — scope of the API key that authenticated the request (full or watch)
+	ctxSessionID                          // uuid.UUID — browser session of the access token that authenticated the request (uuid.Nil if the token names none); absent for an API key
 )

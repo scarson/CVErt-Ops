@@ -102,6 +102,7 @@ func TestAuthRetryAfter_HourlyMailLimits(t *testing.T) {
 	ctx := context.Background()
 	db := testutil.NewTestDB(t)
 	srv, ts := newMFAServer(t, db)
+	useSharedSMTP(t, srv)
 	const password = "test-password-1234"
 	registered := doRegister(t, ctx, ts, "retry-after-mail@example.com", password)
 	login := doLogin(t, ctx, ts, "retry-after-mail@example.com", password)

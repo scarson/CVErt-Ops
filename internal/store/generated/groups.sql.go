@@ -90,6 +90,28 @@ func (q *Queries) AddGroupMemberSCIMManaged(ctx context.Context, arg AddGroupMem
 	return err
 }
 
+const addUserToSCIMMappedGroups = `-- name: AddUserToSCIMMappedGroups :exec
+INSERT INTO group_members (group_id, user_id, org_id, scim_managed)
+SELECT DISTINCT g.id, sgm.user_id, sgm.org_id, true
+FROM scim_group_members sgm
+JOIN scim_groups sg ON sg.id = sgm.scim_group_id AND sg.org_id = sgm.org_id
+JOIN groups g ON g.id = sg.mapped_group_id AND g.org_id = sg.org_id AND g.deleted_at IS NULL
+WHERE sgm.org_id = $1 AND sgm.user_id = $2
+ON CONFLICT (group_id, user_id) DO NOTHING
+`
+
+type AddUserToSCIMMappedGroupsParams struct {
+	OrgID  uuid.UUID
+	UserID uuid.UUID
+}
+
+// Adds the user, as a SCIM-managed member, to each group that one of their SCIM groups maps.
+// A deleted group and a membership that is there already are left as they are.
+func (q *Queries) AddUserToSCIMMappedGroups(ctx context.Context, arg AddUserToSCIMMappedGroupsParams) error {
+	_, err := q.db.ExecContext(ctx, addUserToSCIMMappedGroups, arg.OrgID, arg.UserID)
+	return err
+}
+
 const createGroup = `-- name: CreateGroup :one
 
 INSERT INTO groups (org_id, name, description) VALUES ($1, $2, $3) RETURNING id, org_id, name, description, created_at, deleted_at
@@ -343,6 +365,33 @@ type RemoveSCIMManagedGroupMemberParams struct {
 
 func (q *Queries) RemoveSCIMManagedGroupMember(ctx context.Context, arg RemoveSCIMManagedGroupMemberParams) error {
 	_, err := q.db.ExecContext(ctx, removeSCIMManagedGroupMember, arg.GroupID, arg.UserID, arg.OrgID)
+	return err
+}
+
+const removeUserFromOtherSCIMMappedGroups = `-- name: RemoveUserFromOtherSCIMMappedGroups :exec
+DELETE FROM group_members gm
+WHERE gm.org_id = $1 AND gm.user_id = $2 AND gm.scim_managed
+  AND EXISTS (
+      SELECT 1 FROM scim_groups sg
+      WHERE sg.org_id = gm.org_id AND sg.mapped_group_id = gm.group_id
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM scim_groups sg
+      JOIN scim_group_members sgm ON sgm.scim_group_id = sg.id AND sgm.org_id = sg.org_id
+      WHERE sg.org_id = gm.org_id AND sg.mapped_group_id = gm.group_id AND sgm.user_id = gm.user_id
+  )
+`
+
+type RemoveUserFromOtherSCIMMappedGroupsParams struct {
+	OrgID  uuid.UUID
+	UserID uuid.UUID
+}
+
+// Removes the user's SCIM-managed membership of each group that SCIM groups map, but none of
+// the user's. A group that no SCIM group maps keeps the user: deleting a SCIM group takes
+// nobody out of the group it mapped.
+func (q *Queries) RemoveUserFromOtherSCIMMappedGroups(ctx context.Context, arg RemoveUserFromOtherSCIMMappedGroupsParams) error {
+	_, err := q.db.ExecContext(ctx, removeUserFromOtherSCIMMappedGroups, arg.OrgID, arg.UserID)
 	return err
 }
 

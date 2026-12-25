@@ -1,5 +1,5 @@
-// ABOUTME: Key sources the delivery worker decrypts webhook signing secrets with.
-// ABOUTME: serve follows its reloadable configuration; the standalone worker keeps the keys it started with.
+// ABOUTME: Key source the delivery worker decrypts webhook signing secrets with.
+// ABOUTME: It follows the reloadable configuration, in serve and in the standalone worker.
 package main
 
 import (
@@ -18,16 +18,4 @@ func reloadableSigningKeys(holder *config.Holder) notify.EncryptionKeys {
 		}
 		return rc.SSOEncryptionKey, rc.SSOEncryptionKeyPrev
 	}
-}
-
-// startupSigningKeys returns a key source giving the keys in cfg, decoded once. A
-// key change takes effect when the process restarts. SSO_ENCRYPTION_KEY is
-// required; an unset SSO_ENCRYPTION_KEY_PREVIOUS gives the zero key, which means
-// none.
-func startupSigningKeys(cfg *config.Config) (notify.EncryptionKeys, error) {
-	current, previous, err := cfg.EncryptionKeys()
-	if err != nil {
-		return nil, err
-	}
-	return func() (c, p [32]byte) { return current, previous }, nil
 }

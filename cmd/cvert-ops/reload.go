@@ -1,4 +1,4 @@
-// ABOUTME: Applies reloaded settings to the parts of serve that do not read the reloadable config themselves.
+// ABOUTME: Applies reloaded settings to the parts of serve and worker that do not read the reloadable config themselves.
 // ABOUTME: Covers the log level and syslog forwarding; also gives the delivery worker its mail server settings.
 package main
 
@@ -18,14 +18,21 @@ func reloadApplier(holder *config.Holder, eventWriter *secure.EventWriter) func(
 		if rc == nil {
 			return
 		}
-		if level, err := config.ParseLogLevel(rc.LogLevel); err != nil {
-			slog.Error("log level not updated", "error", err)
-		} else {
-			logLevel.Set(level)
-			slog.Info("log level updated", "level", level)
-		}
+		applyLogLevel(rc)
 		configureSyslog(eventWriter, rc)
 	}
+}
+
+// applyLogLevel sets the process's log level to rc's. A value that is no level is logged and
+// changes nothing.
+func applyLogLevel(rc *config.ReloadableConfig) {
+	level, err := config.ParseLogLevel(rc.LogLevel)
+	if err != nil {
+		slog.Error("log level not updated", "error", err)
+		return
+	}
+	logLevel.Set(level)
+	slog.Info("log level updated", "level", level)
 }
 
 // configureSyslog applies rc's SIEM settings to eventWriter. A failure is logged and

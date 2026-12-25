@@ -113,6 +113,7 @@ func (srv *Server) nlSearchHandler(w http.ResponseWriter, r *http.Request) {
 		userID:    userID,
 		inputHash: fmt.Sprintf("%x", sha256.Sum256([]byte(query))),
 		start:     start,
+		cutDetail: "the AI's answer to this question was too long and was cut off; ask a shorter or simpler question",
 	}
 	var compiled *dsl.CompiledRule
 	check := func(response json.RawMessage) (err error) {
@@ -229,6 +230,7 @@ func (srv *Server) summarizeHandler(w http.ResponseWriter, r *http.Request) {
 		// out the description, which the match inputs hash covers.
 		inputHash: fmt.Sprintf("%x", sha256.Sum256([]byte(cveID+cve.MaterialHash.String+cve.MatchInputsHash.String))),
 		start:     start,
+		cutDetail: "the AI's summary was too long and was cut off; try again later",
 	}
 	answer, ok := srv.answerAIRequest(w, r, req, checkSummaryAnswer, func(ctx context.Context) (aiAnswer, error) {
 		result, err := srv.llm.Summarize(ctx, buildSummaryInput(cve, pkgs))
@@ -306,6 +308,7 @@ type aiRequest struct {
 	orgID, userID uuid.UUID
 	inputHash     string // of the input alone, for the request log
 	start         time.Time
+	cutDetail     string // tells the caller that the answer reached its token limit
 }
 
 // aiCacheHash returns the hash that the answer to req is cached under, beside its org, feature
@@ -330,8 +333,9 @@ var errNoAnswer = errors.New("the answer is empty")
 var errCallPanicked = errors.New("the call panicked")
 
 // invalidAnswerError is the failure of a request whose answer is there but breaks the rules
-// for it. The LLM did its work, so the request stays charged. It leaves out the rule's own
-// error, which quotes the answer: a generated query can repeat the user's words.
+// for it, or was cut off at its token limit. The LLM did its work, so the request stays
+// charged. It leaves out the rule's own error, which quotes the answer: a generated query can
+// repeat the user's words.
 type invalidAnswerError struct {
 	errorType string // for the logs
 	detail    string // for the problem response
@@ -376,7 +380,11 @@ func (srv *Server) answerAIRequest(w http.ResponseWriter, r *http.Request, req a
 	}
 	if err != nil {
 		slog.ErrorContext(ctx, "ai: llm call", "feature", req.feature, "error", err)
-		writeProblem(w, http.StatusServiceUnavailable, "AI service unavailable")
+		detail := "AI service unavailable"
+		if errors.Is(err, ai.ErrModelNotFound) {
+			detail = "the AI model set on this server is not available; its operator has to set another one"
+		}
+		writeProblem(w, http.StatusServiceUnavailable, detail)
 		return aiAnswer{}, false
 	}
 	return answer, true
@@ -421,15 +429,28 @@ func (srv *Server) callLLM(ctx context.Context, req aiRequest, chargedOn *time.T
 	callCtx, ended := srv.llmCallContext(ctx)
 	defer ended()
 	answer, failure = call(callCtx)
-	if failure == nil {
+	switch {
+	case failure == nil:
 		failure = check(answer.response)
+	case errors.Is(failure, ai.ErrAnswerCut):
+		failure = &invalidAnswerError{errorType: "answer_cut", detail: req.cutDetail}
 	}
 	return answer, failure
 }
 
+// refundable reports whether a call without an answer gives the request back: only when the
+// model wrote nothing that the vendor bills. A call that was stopped, by its time limit or
+// because its client left, and one whose response could not be read have no token counts and
+// may have been billed, so they stay charged, and the daily limit bounds the cost of answers
+// that never end.
+func refundable(answer aiAnswer, failure error) bool {
+	return answer.outputTokens == 0 && !errors.Is(failure, ai.ErrAnswerUnread) &&
+		!errors.Is(failure, context.DeadlineExceeded) && !errors.Is(failure, context.Canceled)
+}
+
 // recordLLMCall records a call that ended with failure, nil for an answer that can be served.
-// It caches such an answer, refunds a call without an answer, logs either kind of failure, and
-// adds the token counts of every call to the day the request was charged on.
+// It caches such an answer, refunds a refundable call, logs either kind of failure, and adds
+// the token counts of every call to the day the request was charged on.
 func (srv *Server) recordLLMCall(ctx context.Context, req aiRequest, chargedOn *time.Time, answer aiAnswer, failure error) {
 	ctx, cancel := aiBookkeepingContext(ctx)
 	defer cancel()
@@ -437,7 +458,7 @@ func (srv *Server) recordLLMCall(ctx context.Context, req aiRequest, chargedOn *
 	if invalid, ok := errors.AsType[*invalidAnswerError](failure); ok {
 		srv.recordAIFailure(ctx, req, answer, invalid.errorType)
 	} else if failure != nil {
-		if chargedOn != nil {
+		if chargedOn != nil && refundable(answer, failure) {
 			if err := srv.store.DecrementAIUsage(ctx, req.orgID, req.feature, *chargedOn); err != nil {
 				slog.ErrorContext(ctx, "ai: decrement usage after failure", "error", err)
 			}

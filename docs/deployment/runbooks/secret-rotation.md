@@ -4,9 +4,9 @@ This runbook documents step-by-step procedures for rotating secrets used by CVEr
 
 ## The secrets file
 
-`CVERTOPS_SECRETS_FILE` names a file of settings that `serve` can take on without a restart: the JWT secrets, the encryption keys, `SMTP_*`, `SIEM_SYSLOG_*` and `LOG_LEVEL`. It ignores any other name in the file.
+`CVERTOPS_SECRETS_FILE` names a file of settings that `serve` can take on without a restart: the JWT secrets, the encryption keys, `SMTP_*`, `SIEM_SYSLOG_*` and `LOG_LEVEL`. The standalone `worker` takes on those it uses: the encryption keys, `SMTP_*` and `LOG_LEVEL`. Any other name in the file is ignored.
 
-- **Only a reload reads it.** At startup every process reads its environment, and the standalone `worker` never reads the file. Make each change in the environment as well (under Docker Compose, in `.env`): otherwise the next restart brings back the environment's older values.
+- **Only a reload reads it.** At startup every process reads its environment, not the file. Make each change in the environment as well (under Docker Compose, in `.env`): otherwise the next restart brings back the environment's older values.
 - **Format.** One `KEY=VALUE` per line, `#` for comments. The value is everything after the first `=`, so do not put quotes around it, even if `.env` has them. A reload refuses the whole file, and changes nothing, if a line is not `KEY=VALUE` or a value is invalid.
 - **Writing it.** Write a new file and move it over the old one, so that a reload never reads half a file.
 - **Under Docker Compose** the file must be in the `app` container: mount its directory (not the file alone, which would keep showing the old file after a move) with a Compose override, and set `CVERTOPS_SECRETS_FILE` to the path inside the container. The container's user (uid 65532) must be able to read it.
@@ -14,7 +14,7 @@ This runbook documents step-by-step procedures for rotating secrets used by CVEr
 **To reload,** do one of these:
 
 ```bash
-# Unix: the process ID of serve. SIGHUP would end a standalone worker.
+# Unix: the process ID of serve, or of a standalone worker, which has no other way to reload.
 kill -HUP <pid>
 
 # Docker Compose ($COMPOSE is defined under "Encryption Key Rotation")
@@ -26,7 +26,7 @@ curl -X POST -b "access_token=$ACCESS_TOKEN" -H "X-Requested-By: CVErt-Ops" \
   https://<host>/api/v1/admin/reload-config
 ```
 
-The API answers `{"message":"config reloaded"}`, or `400` if the file was refused; the server log says why. After SIGHUP, look for "config reloaded successfully" (written at `LOG_LEVEL=info` or `debug`) or "config reload failed" in the log. Reload every `serve` process if you run more than one. `GET /api/v1/admin/config` (or Admin > System) shows the settings in force, secrets as `***`.
+The API answers `{"message":"config reloaded"}`, or `400` if the file was refused; the server log says why. After SIGHUP, look for "config reloaded successfully" (written at `LOG_LEVEL=info` or `debug`) or "config reload failed" in the log. Without `CVERTOPS_SECRETS_FILE` a SIGHUP changes nothing, and the log says so. Reload every `serve` and `worker` process if you run more than one. `GET /api/v1/admin/config` (or Admin > System) shows the settings in force, secrets as `***`.
 
 ## JWT Key Rotation (dual-key, zero-downtime)
 
@@ -66,7 +66,7 @@ If the current secret may have leaked, do not keep it as the previous one: leave
 
 ## Encryption Key Rotation (dual-key + re-encryption)
 
-`SSO_ENCRYPTION_KEY` encrypts SSO client secrets, TOTP secrets and webhook signing secrets. `serve` and `worker` refuse to start without it. A config reload (SIGHUP or the admin API) is not used for this rotation: a request that has already read the old key still writes with it after a reload, while a restart waits for in-flight requests to finish. The standalone `worker` does not reload at all.
+`SSO_ENCRYPTION_KEY` encrypts SSO client secrets, TOTP secrets and webhook signing secrets. `serve` and `worker` refuse to start without it. A config reload (SIGHUP or the admin API) is not used for this rotation: a request that has already read the old key still writes with it after a reload, while a restart waits for in-flight requests to finish.
 
 **Startup key check:** at startup, `serve` (after its migrations) and `worker` write an encryption sentinel, a fixed value encrypted under `SSO_ENCRYPTION_KEY`, to the `system_settings` row `encryption_sentinel` if there is none. They refuse to start if the stored sentinel decrypts with neither `SSO_ENCRYPTION_KEY` nor `SSO_ENCRYPTION_KEY_PREVIOUS`: the error begins "refusing to start: encryption sentinel decrypts with neither SSO_ENCRYPTION_KEY nor SSO_ENCRYPTION_KEY_PREVIOUS" (under Compose, see `$COMPOSE logs app`). A database error while writing or reading the sentinel also stops startup, with "refusing to start:" followed by that error. `cvert-ops doctor` reports an undecryptable sentinel as a failed `encryption_sentinel` check. The procedure below never trips the check: step 2 keeps the old key as `SSO_ENCRYPTION_KEY_PREVIOUS`, step 3 re-encrypts the sentinel under the new key, and step 5 removes the previous key only after that.
 
@@ -179,7 +179,7 @@ COMPOSE="docker compose -f docker/compose.yml -f docker/compose.prod.yml --profi
 
 2. Reload config (SIGHUP or admin API). `serve` sends the next email, of every kind, with the new settings; an email already being sent finishes with the old ones.
 
-3. If you run the standalone `worker`, restart it with the changed environment (under Docker Compose, `$COMPOSE up -d`): it sends notifications too, and does not reload.
+3. If you run the standalone `worker`, reload it as well: it sends notifications too. It needs `CVERTOPS_SECRETS_FILE` and takes SIGHUP, not the admin API. Without a secrets file, restart it with the changed environment.
 
 4. **Verify:** the `smtp_connectivity` check of `GET /api/v1/admin/doctor` should pass. It connects to the server the reloaded settings name, but does not sign in to it. The `cvert-ops doctor` command checks its own environment instead.
 

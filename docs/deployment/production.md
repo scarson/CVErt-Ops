@@ -204,7 +204,25 @@ CVErt Ops outputs structured JSON logs (`LOG_FORMAT=json`). Ship to your log agg
 
 ### SIEM Forwarding (syslog)
 
-Security events (sign-in failures, lockouts, token reuse, MFA and admin actions) are written to the database, at most 10 a minute for one event type and client address. `serve` also forwards the same events to a syslog collector when `SIEM_SYSLOG_ADDR` is set:
+Security events (sign-in failures, lockouts, token reuse, MFA and admin actions) are written to the database:
+
+- **What a signed-in person did** (every action of a site admin, completed sign-ins, changes to passwords, MFA, API keys and SCIM tokens) is stored before the request is answered, however many there are. If the database cannot store the event of a site admin's action, of an MFA reset or of a forced password reset, the action does not happen and the request gets 500. A configuration reload has already happened by then: its answer says that the event is missing. That event, or the event of any other action that could not be stored, is in the server log with all its details (`security event write failed`, level error), is still sent to syslog and is counted by `cvertops_security_events_write_failed_total`.
+- **Everything else** (events that people who are not signed in can cause, and requests of identity providers) is stored in the background, at most 10 a minute for one event type and client address. Critical events (`auth.account_locked`, `auth.token_reuse_detected`, `auth.api_key_used_after_revocation`) have that limit for each account they name, and a queue of their own, so events about one account never displace those about another. Background writes use at most a quarter of `DB_MAX_CONNS`.
+- **What was left out** is in the log too. Each minute in which events were not stored, because of a limit, a full queue or the database, ends with one event `security.events_left_out` per event type, whose details give the `event_type`, the `count` and the time `since` which it counts. `cvertops_security_events_dropped_total` counts the events left out by a limit or a full queue, `cvertops_security_events_write_failed_total` those the database did not store.
+
+If an account has to be disabled while the database cannot store security events, do in the database what `POST /api/v1/admin/users/{user_id}/disable` does. Connect as the user that runs migrations:
+
+```sql
+BEGIN;
+UPDATE users SET disabled_at = now(), token_version = token_version + 1 WHERE id = '<user id>' AND disabled_at IS NULL;
+DELETE FROM mfa_challenges WHERE user_id = '<user id>' AND challenge_type = 'remember_device';
+UPDATE password_reset_tokens SET used_at = now() WHERE user_id = '<user id>' AND used_at IS NULL;
+COMMIT;
+```
+
+The security event log then has no entry for it: note who did it, when and why.
+
+`serve` also forwards the same events to a syslog collector when `SIEM_SYSLOG_ADDR` is set:
 
 | Setting | Value |
 |---------|-------|

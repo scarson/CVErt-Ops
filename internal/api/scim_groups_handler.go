@@ -239,6 +239,16 @@ func (srv *Server) scimReplaceGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	newMemberSet := make(map[uuid.UUID]bool, len(body.Members))
+	for _, m := range body.Members {
+		uid, parseErr := uuid.Parse(m.Value)
+		if parseErr != nil {
+			writeSCIMError(w, http.StatusBadRequest, "invalidValue", scimMemberIDNeeded)
+			return
+		}
+		newMemberSet[uid] = true
+	}
+
 	var externalID *string
 	if body.ExternalID != "" {
 		externalID = &body.ExternalID
@@ -272,15 +282,6 @@ func (srv *Server) scimReplaceGroup(w http.ResponseWriter, r *http.Request) {
 		slog.ErrorContext(ctx, "scim: list members for diff", "error", err)
 		writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
 		return
-	}
-
-	newMemberSet := make(map[uuid.UUID]bool, len(body.Members))
-	for _, m := range body.Members {
-		uid, parseErr := uuid.Parse(m.Value)
-		if parseErr != nil {
-			continue
-		}
-		newMemberSet[uid] = true
 	}
 
 	currentSet := make(map[uuid.UUID]bool, len(currentMembers))
@@ -715,9 +716,12 @@ func setSCIMGroupAttribute(ctx context.Context, change *scimGroupChange, op, att
 	}
 }
 
+// scimMemberIDNeeded refuses a request that replaces a group's members and lists one whose value is
+// no user ID: the group would lose the members the request meant to keep.
+const scimMemberIDNeeded = "replacing the members of a group needs the user ID of every member as its value"
+
 // readSCIMGroupMembers reads the members in the value of a group PATCH operation (extractMemberValues).
-// It refuses a replace that lists a member whose value is no user ID: the group would lose the
-// members the request meant to keep.
+// It refuses a replace that lists a member whose value is no user ID.
 func readSCIMGroupMembers(ctx context.Context, op string, value json.RawMessage) ([]uuid.UUID, *scimRefusal) {
 	userIDs, skipped, err := extractMemberValues(value)
 	if err != nil {
@@ -726,7 +730,7 @@ func readSCIMGroupMembers(ctx context.Context, op string, value json.RawMessage)
 		return nil, &scimRefusal{"invalidValue", "invalid members value"}
 	}
 	if skipped > 0 && strings.EqualFold(op, "replace") {
-		return nil, &scimRefusal{"invalidValue", "a replace of members needs the user ID of every member as its value"}
+		return nil, &scimRefusal{"invalidValue", scimMemberIDNeeded}
 	}
 	return userIDs, nil
 }

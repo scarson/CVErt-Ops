@@ -474,6 +474,33 @@ func TestSCIMReplaceGroup_MemberDiff(t *testing.T) {
 	assert.Equal(t, user2.String(), replaced.Members[0].Value)
 }
 
+// TestSCIMReplaceGroup_MemberWithoutUserID verifies that a PUT which lists a member whose value is
+// no user ID is refused and changes nothing: the group would lose the members it meant to keep.
+func TestSCIMReplaceGroup_MemberWithoutUserID(t *testing.T) {
+	t.Parallel()
+	env := newSCIMGroupTestEnv(t)
+	ctx := context.Background()
+	member := env.createTestUser(t, ctx, "viewer")
+	group, err := env.db.CreateSCIMGroup(ctx, env.orgID, nil, "Before")
+	require.NoError(t, err)
+	require.NoError(t, env.db.AddSCIMGroupMember(ctx, group.ID, member, env.orgID))
+
+	resp := env.scimRequest(t, "PUT", "/Groups/"+group.ID.String(), map[string]any{
+		"schemas":     []string{"urn:ietf:params:scim:schemas:core:2.0:Group"},
+		"displayName": "After",
+		"members":     []map[string]string{{"value": "jsmith"}},
+	})
+	defer resp.Body.Close()
+	requireSCIMError(t, resp, http.StatusBadRequest, "invalidValue", "user ID")
+
+	stored, err := env.db.GetSCIMGroup(ctx, env.orgID, group.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "Before", stored.DisplayName)
+	members, err := env.db.ListSCIMGroupMembers(ctx, env.orgID, group.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []uuid.UUID{member}, members)
+}
+
 func TestSCIMDeleteGroup_CascadesMembers(t *testing.T) {
 	t.Parallel()
 	env := newSCIMGroupTestEnv(t)

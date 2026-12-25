@@ -488,7 +488,7 @@ Index-based pagination.
 
 ```
 1. Lookup scim_groups by id (withOrgTx)
-2. Not found → 404
+2. Not found → 404; a member whose value is no user ID → 400 invalidValue
 3. Update display_name, external_id
 4. Diff current members vs new members:
    Added → INSERT scim_group_members, recompute roles, sync notification group

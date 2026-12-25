@@ -266,7 +266,7 @@ describe('refresh middleware', () => {
     expect((result as Response).status).toBe(503)
   })
 
-  it('returns original 401 response when refresh fails', async () => {
+  it('says what to do in place of the 401 when the refresh fails', async () => {
     const { refreshMiddleware } = await import('../client')
 
     const fetchMock = vi.fn<typeof fetch>()
@@ -283,6 +283,9 @@ describe('refresh middleware', () => {
     })
 
     expect((result as Response).status).toBe(401)
+    const problem = (await (result as Response).json()) as { status: number; detail: string }
+    expect(problem.status).toBe(401)
+    expect(problem.detail).toContain('Your session has ended or could not be renewed.')
   })
 })
 

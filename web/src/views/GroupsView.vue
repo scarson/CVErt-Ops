@@ -2,10 +2,11 @@
 <!-- ABOUTME: Admin+ can create/edit/delete groups and manage membership. -->
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, useTemplateRef } from 'vue'
 import client from '@/lib/api/client'
 import { useOrgRequests } from '@/composables/useOrgRequests'
 import { useOrgRole } from '@/composables/useOrgRole'
+import { useReturnFocus } from '@/composables/useReturnFocus'
 import GroupDialog from '@/components/settings/GroupDialog.vue'
 import type { GroupEntry } from '@/components/settings/GroupDialog.vue'
 import GroupMembersDialog from '@/components/settings/GroupMembersDialog.vue'
@@ -43,6 +44,10 @@ const deleteError = ref('')
 const membersDialogOpen = ref(false)
 const membersTarget = ref<GroupEntry | null>(null)
 const membersDialogKey = ref(0)
+const returnFocus = useReturnFocus(
+  () => groupDialogOpen.value || deleteDialogOpen.value,
+  useTemplateRef<HTMLHeadingElement>('heading'),
+)
 
 const { atLeast } = useOrgRole()
 const isAdmin = computed(() => atLeast('admin'))
@@ -172,7 +177,7 @@ function formatDate(dateStr: string): string {
     <!-- Header -->
     <div class="flex items-center justify-between">
       <div>
-        <h1 class="text-2xl font-semibold tracking-tight">Groups</h1>
+        <h1 ref="heading" tabindex="-1" class="text-2xl font-semibold tracking-tight">Groups</h1>
         <p class="text-sm text-muted-foreground">
           Organize members into groups for watchlist sharing
         </p>
@@ -285,6 +290,7 @@ function formatDate(dateStr: string): string {
       :group="editTarget"
       @update:open="groupDialogOpen = $event"
       @saved="onGroupSaved"
+      @closed="returnFocus"
       @unconfirmed="fetchGroups"
     />
 
@@ -300,7 +306,7 @@ function formatDate(dateStr: string): string {
 
     <!-- Delete confirmation dialog -->
     <AlertDialog :open="deleteDialogOpen" @update:open="deleteDialogOpen = deleting || $event">
-      <AlertDialogContent>
+      <AlertDialogContent @close-auto-focus="returnFocus">
         <AlertDialogHeader>
           <AlertDialogTitle>Are you sure?</AlertDialogTitle>
           <AlertDialogDescription>

@@ -364,7 +364,7 @@ func TestRecoverFanout_ResolvedAfterScanWritesNothing(t *testing.T) {
 	if orgID, ok := orphanedEvents(t, s, ctx)[eventID]; !ok || orgID != org.ID {
 		t.Fatalf("owed event %s: scan returned %v with org %s, want returned with org %s", eventID, ok, orgID, org.ID)
 	}
-	if _, err := s.ResolveAlertEvent(ctx, rule.ID, org.ID, cveID); err != nil {
+	if _, err := s.ResolveAlertEvent(ctx, rule.ID, org.ID, cveID, nil); err != nil {
 		t.Fatalf("ResolveAlertEvent: %v", err)
 	}
 

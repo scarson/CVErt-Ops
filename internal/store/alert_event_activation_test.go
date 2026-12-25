@@ -132,7 +132,7 @@ func TestRecordActivationAlertEvents_MatchesPerEventPath(t *testing.T) {
 			}
 		}
 		for _, cve := range []string{resolvedCVE, rehashedCVE} {
-			if _, err := s.ResolveAlertEvent(ctx, rule.ID, org.ID, cve); err != nil {
+			if _, err := s.ResolveAlertEvent(ctx, rule.ID, org.ID, cve, nil); err != nil {
 				t.Fatalf("setup ResolveAlertEvent %s: %v", cve, err)
 			}
 		}
@@ -474,7 +474,7 @@ func TestRecordActivationAlertEvents_AppRole(t *testing.T) {
 	if n, err := s.AppStore.RecordActivationAlertEvents(ctx, org.ID, rule.ID, page); err != nil || n != 1 {
 		t.Fatalf("AppStore.RecordActivationAlertEvents (insert): written %d, err %v", n, err)
 	}
-	if _, err := s.AppStore.ResolveAlertEvent(ctx, rule.ID, org.ID, cve); err != nil {
+	if _, err := s.AppStore.ResolveAlertEvent(ctx, rule.ID, org.ID, cve, nil); err != nil {
 		t.Fatalf("AppStore.ResolveAlertEvent: %v", err)
 	}
 	if n, err := s.AppStore.RecordActivationAlertEvents(ctx, org.ID, rule.ID, page); err != nil || n != 1 {

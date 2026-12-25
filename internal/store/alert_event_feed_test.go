@@ -153,7 +153,7 @@ func TestAlertEventFeed_WritersTakeFeedLock(t *testing.T) {
 			return id != uuid.Nil, err
 		}},
 		{"resolve", func() (bool, error) {
-			return s.ResolveAlertEvent(ctx, rule.ID, org.ID, cve)
+			return s.ResolveAlertEvent(ctx, rule.ID, org.ID, cve, nil)
 		}},
 		{"reopen", func() (bool, error) {
 			id, _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", testutil.FirePayload(cve))
@@ -198,7 +198,7 @@ func TestAlertEventFeed_AppRoleCanDrawPositions(t *testing.T) {
 	if err != nil || id == uuid.Nil {
 		t.Fatalf("AppStore.RecordAlertEvent: id %v, err %v", id, err)
 	}
-	if _, err := s.AppStore.ResolveAlertEvent(ctx, rule.ID, org.ID, cve); err != nil {
+	if _, err := s.AppStore.ResolveAlertEvent(ctx, rule.ID, org.ID, cve, nil); err != nil {
 		t.Fatalf("AppStore.ResolveAlertEvent: %v", err)
 	}
 	if e := readAlertEventState(t, s, id); e.LastMatchState {
@@ -238,7 +238,7 @@ func TestAlertEventFeed_ConcurrentWritersDoNotDeadlock(t *testing.T) {
 			errs <- err
 		}()
 		go func() {
-			_, err := s.ResolveAlertEvent(ctx, rule.ID, org.ID, cve)
+			_, err := s.ResolveAlertEvent(ctx, rule.ID, org.ID, cve, nil)
 			errs <- err
 		}()
 		for range 3 {
@@ -350,7 +350,7 @@ func TestListAlertEvents_AscendingChangesReenterFeed(t *testing.T) {
 	if rows := p.poll(); len(rows) != 1 || !rows[0].LastMatchState {
 		t.Fatalf("after insert: %+v, want the open event", rows)
 	}
-	if _, err := s.ResolveAlertEvent(ctx, rule.ID, org.ID, cve); err != nil {
+	if _, err := s.ResolveAlertEvent(ctx, rule.ID, org.ID, cve, nil); err != nil {
 		t.Fatalf("ResolveAlertEvent: %v", err)
 	}
 	if rows := p.poll(); len(rows) != 1 || rows[0].LastMatchState {
@@ -369,10 +369,10 @@ func TestListAlertEvents_AscendingChangesReenterFeed(t *testing.T) {
 	p.requireSeen(cve, cve, cve)
 
 	// A resolve that changes nothing does not move the event.
-	if _, err := s.ResolveAlertEvent(ctx, rule.ID, org.ID, cve); err != nil {
+	if _, err := s.ResolveAlertEvent(ctx, rule.ID, org.ID, cve, nil); err != nil {
 		t.Fatalf("ResolveAlertEvent: %v", err)
 	}
-	if _, err := s.ResolveAlertEvent(ctx, rule.ID, org.ID, cve); err != nil {
+	if _, err := s.ResolveAlertEvent(ctx, rule.ID, org.ID, cve, nil); err != nil {
 		t.Fatalf("ResolveAlertEvent (again): %v", err)
 	}
 	p.poll()

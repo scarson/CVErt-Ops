@@ -488,6 +488,21 @@ describe('WatchlistListView', () => {
       )
     })
 
+    it('moves keyboard focus to the heading, since the button is gone', async () => {
+      mockListSuccess([makeWatchlist()])
+      wrapper = mount(WatchlistListView, { attachTo: document.body })
+      await flushPromises()
+      findTestId('delete-watchlist-btn')!.focus()
+      await clickTestId('delete-watchlist-btn')
+      await flushPromises()
+      mockDeleteSuccess()
+      await clickTestId('confirm-delete-btn')
+      await vi.waitFor(() => expect(document.activeElement).toBe(wrapper.get('h1').element))
+      // The dialog gives focus back in a timer, which must leave it there.
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(document.activeElement).toBe(wrapper.get('h1').element)
+    })
+
     it('removes watchlist from list after successful delete', async () => {
       mockListSuccess([
         makeWatchlist({ id: 'wl-1', name: 'Keep Me' }),

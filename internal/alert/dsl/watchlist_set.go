@@ -20,8 +20,8 @@ import (
 //
 // orgID is in every read of watchlist_items, because digests run with RLS bypassed. The
 // packages and the CPEs are read only for lists that hold an item of that type. The source can
-// be the whole corpus, so watchlistsCPEStartSQL first rules out CPEs that start as no item
-// does.
+// be the whole corpus, so watchlistsPackageNameSQL and watchlistsCPEStartSQL first rule out
+// the packages with no item's name and the CPEs that start as no item does.
 func WatchlistCVESetSQL(source string, watchlistIDs []uuid.UUID, orgID uuid.UUID) (string, []any) {
 	ids := pq.Array(watchlistIDs)
 	return `
@@ -29,7 +29,9 @@ func WatchlistCVESetSQL(source string, watchlistIDs []uuid.UUID, orgID uuid.UUID
     UNION ALL
     SELECT cap.cve_id FROM ` + source + ` src
     JOIN cve_affected_packages cap ON cap.cve_id = src.cve_id
+    CROSS JOIN LATERAL ` + coveringEcosystemsSQL("cap") + `
     WHERE EXISTS (SELECT 1 ` + liveItemsSQL("package") + `)
+      AND ` + watchlistsPackageNameSQL("cap") + `
       AND ` + watchlistsPackageMatchSQL("cap") + `
     UNION ALL
     SELECT cac.cve_id FROM ` + source + ` src

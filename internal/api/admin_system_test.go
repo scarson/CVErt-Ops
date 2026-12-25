@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -208,6 +209,52 @@ func TestAdminConfigHandler_ShowsCookieSecureAndDBSCEnabled(t *testing.T) {
 		}
 		if body["cookie_secure"] != tc.cookieSecure || body["dbsc_enabled"] != tc.dbscEnabled {
 			t.Errorf("cookie_secure=%v dbsc_enabled=%v, want %v and %v", body["cookie_secure"], body["dbsc_enabled"], tc.cookieSecure, tc.dbscEnabled)
+		}
+	}
+}
+
+// TestAdminConfigHandler_ShowsRetentionSettings sets every retention setting of the config
+// to a value of its own and checks that the endpoint shows it. A setting that is not a
+// number or a switch fails the test: decide first whether it may be shown.
+func TestAdminConfigHandler_ShowsRetentionSettings(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{} //nolint:exhaustruct // test: only the settings compared, set below
+	want := map[string]any{}
+	settings := reflect.ValueOf(cfg).Elem()
+	for i := range settings.NumField() {
+		env, _, _ := strings.Cut(settings.Type().Field(i).Tag.Get("env"), ",")
+		if !strings.Contains(env, "RETENTION") {
+			continue
+		}
+		field := strings.ToLower(env)
+		if env == "RETENTION_NOTIFICATION_DELIVERIES_DAYS" {
+			field = "retention_notif_deliveries_days"
+		}
+		switch setting := settings.Field(i); setting.Kind() { //nolint:exhaustive // any other kind fails
+		case reflect.Int:
+			setting.SetInt(int64(1000 + i))
+			want[field] = float64(1000 + i)
+		case reflect.Bool:
+			setting.SetBool(true)
+			want[field] = true
+		default:
+			t.Errorf("%s is a %s, not a number or a switch", env, setting.Kind())
+		}
+	}
+	if len(want) < 13 {
+		t.Fatalf("found %d retention settings in the config, want at least 13: %v", len(want), want)
+	}
+
+	srv := &Server{cfg: cfg, configHolder: config.NewHolder(config.LoadFromConfig(cfg))} //nolint:exhaustruct // test: only what the handler reads
+	rec := httptest.NewRecorder()
+	srv.adminConfigHandler(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/admin/config", nil))
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode %q: %v", rec.Body, err)
+	}
+	for field, value := range want {
+		if body[field] != value {
+			t.Errorf("%s = %v, want %v", field, body[field], value)
 		}
 	}
 }

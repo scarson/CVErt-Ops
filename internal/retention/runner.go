@@ -40,6 +40,7 @@ type Config struct {
 	// WatchlistItemsDays is how long a soft-deleted watchlist item is kept before
 	// it is purged. Positive values below minWatchlistItemsDays are raised to it.
 	WatchlistItemsDays int
+	AlertRuleRunsDays  int
 	// Per-table retention windows (tier-gated tables — fallback defaults).
 	AlertEventsDays int
 	NotifDelivDays  int
@@ -164,6 +165,7 @@ func (r *Runner) steps() []step {
 		window("ai_usage_counters", r.cfg.AILogDays, day, r.store.CleanupAIUsageCounters),
 		window("security_events", r.cfg.SecurityEventsDays, day, r.store.CleanupSecurityEvents),
 		window("watchlist_items", r.watchlistItemsDays(), day, r.store.CleanupWatchlistItems),
+		window("alert_rule_runs", r.cfg.AlertRuleRunsDays, day, r.store.CleanupAlertRuleRuns),
 		// An expired token still counts toward the hourly limit on requests for one.
 		fixed("password_reset_tokens", day, r.store.CleanupPasswordResetTokens),
 		fixed("email_verification_tokens", day, r.store.CleanupEmailVerificationTokens),

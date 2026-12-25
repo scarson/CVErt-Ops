@@ -39,7 +39,7 @@ func ParseQueryExecMode(name string) (pgx.QueryExecMode, error) {
 // values in UTC. pgx otherwise returns them in the process's time zone, and the API, whose
 // timestamps are all UTC, would answer with that zone's offset. The instant is the same
 // either way. It covers single values, read through the pool or through a database/sql
-// handle on it. A timestamptz inside an array or a range keeps the process's zone. It sets
+// handle on it, and promises nothing for a timestamptz inside an array or a range. It sets
 // cfg.AfterConnect.
 func ScanTimestampsInUTC(cfg *pgxpool.Config) {
 	timestamptz := &pgtype.Type{

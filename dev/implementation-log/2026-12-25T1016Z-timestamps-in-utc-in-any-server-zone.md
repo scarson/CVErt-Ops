@@ -8,10 +8,10 @@ report tests failed on a Windows host in UTC-6, with
 
 ## Cause
 
-pgx returns a `timestamptz` in the process's time zone (`time.Unix`, which gives
-`time.Local`). About 60 `Format` calls in `internal/api` and about 25 response
-fields of type `time.Time` then answered with that zone's offset. Only some
-handlers converted to UTC. The SCIM group handlers write the letter Z
+pgx returns a `timestamptz` in the process's time zone (its binary decoder uses
+`time.Unix`, which gives `time.Local`). About 60 `Format` calls in
+`internal/api` and about 25 response fields of type `time.Time` then answered
+with that zone's offset. Only some handlers converted to UTC. The SCIM group handlers write the letter Z
 themselves, so there the answer named the wrong instant: with the process at
 UTC+9, a group created at 10:14:01Z had `meta.created` 19:14:01Z.
 
@@ -26,9 +26,12 @@ built on the same pool and reads the same type map, so it is covered.
 Converting at each site was the alternative: about 85 edits, and the next
 handler can forget one. No existing `.UTC()` call was removed.
 
-Not covered: a timestamptz inside an array or a range, whose codec pgx builds
-with its own element type. Production code reads none. The migration
-connection is not a pool and reads no timestamp.
+Not covered: a timestamptz inside an array or a range. pgx picks the codec for
+those by the destination type, and no test covers them. Production code reads
+none. The migration connection is not a pool and reads no timestamp.
+
+On a server in UTC the API's answers do not change. The Go value does: its
+location is `time.UTC` and no longer `time.Local`.
 
 ## What depends on the zone of a scanned time
 
@@ -72,5 +75,5 @@ Unaffected:
 
 Logs: `C:/Users/Sam/.local/state/cvert-test-audit/2026-12-25/runs/api/`
 (`utc-*`). Red before the setting, green after. With the call removed from
-`newPool` only its own test fails. With the function set to the local zone the
-store and API tests fail.
+`newPool`, `TestNewPool_ReturnsTimestampsInUTC` fails. With the function set to
+the local zone the store and API tests fail.

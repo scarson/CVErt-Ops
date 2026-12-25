@@ -657,6 +657,132 @@ func TestEndSCIMExemption(t *testing.T) {
 	}
 }
 
+// TestEndSCIMExemption_NotificationGroups verifies that ending a member's exemption brings their
+// groups in line with their SCIM groups: a mapped group is joined, one that only other SCIM
+// groups map is left, and what an admin did by hand or no SCIM group maps stays as it is.
+func TestEndSCIMExemption_NotificationGroups(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := testutil.NewTestDB(t)
+	org := s.MustCreateOrg(t, ctx, "notification groups")
+	user := mustCreateOrgMemberUser(t, s, org.ID, "exempt@example.com", "member")
+	other := mustCreateOrgMemberUser(t, s, org.ID, "other@example.com", "member")
+
+	// Each case is a group of its own, mapped by SCIM groups that have the user or not.
+	type membership struct{ member, scimManaged bool }
+	none, byHand, bySCIM := membership{}, membership{true, false}, membership{true, true}
+	cases := map[string]struct {
+		mappedBy []bool // a SCIM group each: whether the user is in it
+		before   membership
+		deleted  bool
+		want     membership
+	}{
+		"joined while exempt":                {[]bool{true}, none, false, bySCIM},
+		"joined through two SCIM groups":     {[]bool{true, true}, none, false, bySCIM},
+		"left while exempt":                  {[]bool{false}, bySCIM, false, none},
+		"left one of two SCIM groups":        {[]bool{false, true}, bySCIM, false, bySCIM},
+		"added by hand, in the SCIM group":   {[]bool{true}, byHand, false, byHand},
+		"added by hand, not in it":           {[]bool{false}, byHand, false, byHand},
+		"its SCIM group is gone":             {nil, bySCIM, false, bySCIM},
+		"in no SCIM group and not in it":     {[]bool{false}, none, false, none},
+		"deleted group mapped by SCIM group": {[]bool{true}, none, true, none},
+	}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := s.DB().ExecContext(ctx, query, args...); err != nil {
+			t.Fatalf("exec %q: %v", query, err)
+		}
+	}
+	groups := map[string]uuid.UUID{}
+	for name, tc := range cases {
+		group := s.MustCreateGroup(t, ctx, org.ID, name, "").ID
+		groups[name] = group
+		if tc.before.member {
+			exec(`INSERT INTO group_members (org_id, group_id, user_id, scim_managed) VALUES ($1, $2, $3, $4)`,
+				org.ID, group, user, tc.before.scimManaged)
+		}
+		// Another member's row is not the exempt member's.
+		exec(`INSERT INTO group_members (org_id, group_id, user_id, scim_managed) VALUES ($1, $2, $3, true)`, org.ID, group, other)
+		for i, isMember := range tc.mappedBy {
+			scimGroup := mustCreateSCIMGroup(t, s, org.ID, fmt.Sprintf("%s %d", name, i))
+			if err := s.UpdateSCIMGroupMapping(ctx, org.ID, scimGroup, nil, &group); err != nil {
+				t.Fatalf("UpdateSCIMGroupMapping: %v", err)
+			}
+			if isMember {
+				mustAddSCIMGroupMember(t, s, org.ID, scimGroup, user)
+			}
+		}
+		if tc.deleted {
+			exec(`UPDATE groups SET deleted_at = now() WHERE id = $1`, group)
+		}
+	}
+	if err := s.UpdateOrgMemberSCIMExempt(ctx, org.ID, user, true); err != nil {
+		t.Fatalf("UpdateOrgMemberSCIMExempt: %v", err)
+	}
+
+	if _, err := s.AppStore.EndSCIMExemption(ctx, org.ID, user); err != nil {
+		t.Fatalf("EndSCIMExemption: %v", err)
+	}
+	for name, tc := range cases {
+		members, err := s.ListGroupMembers(ctx, org.ID, groups[name])
+		if err != nil {
+			t.Fatalf("ListGroupMembers: %v", err)
+		}
+		var got membership
+		others := 0
+		for _, m := range members {
+			if m.UserID == user {
+				got = membership{true, m.ScimManaged}
+			} else {
+				others++
+			}
+		}
+		if got != tc.want || others != 1 {
+			t.Errorf("%s: membership %+v and %d other members, want %+v and 1", name, got, others, tc.want)
+		}
+	}
+}
+
+// TestEndSCIMExemption_WaitsForGroupMapping verifies that the member joins the group of a
+// mapping change in progress, not the one it replaces.
+func TestEndSCIMExemption_WaitsForGroupMapping(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := testutil.NewTestDB(t)
+	f := newSCIMRoleFixture(t, s, "viewer")
+	replaced := s.MustCreateGroup(t, ctx, f.org, "replaced", "").ID
+	wanted := s.MustCreateGroup(t, ctx, f.org, "wanted", "").ID
+	if err := s.UpdateSCIMGroupMapping(ctx, f.org, f.scimGroup, nil, &replaced); err != nil {
+		t.Fatalf("UpdateSCIMGroupMapping: %v", err)
+	}
+	if err := s.UpdateOrgMemberSCIMExempt(ctx, f.org, f.user, true); err != nil {
+		t.Fatalf("UpdateOrgMemberSCIMExempt: %v", err)
+	}
+	mapping := mustBegin(t, s.DB())
+	mustExec(t, mapping, `SELECT 1 FROM scim_groups WHERE id = $1 FOR UPDATE`, f.scimGroup) // LockSCIMGroupForUpdate
+	mustExec(t, mapping, `UPDATE scim_groups SET mapped_group_id = $2 WHERE id = $1`, f.scimGroup, wanted)
+
+	finished := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		defer close(finished)
+		_, err := s.AppStore.EndSCIMExemption(ctx, f.org, f.user)
+		done <- err
+	}()
+	s.WaitForLockWait(t, ctx, "LockUserSCIMGroups", finished)
+	mustCommit(t, mapping)
+	<-finished
+	if err := <-done; err != nil {
+		t.Fatalf("EndSCIMExemption: %v", err)
+	}
+	for group, want := range map[uuid.UUID]int{replaced: 0, wanted: 1} {
+		members, err := s.ListGroupMembers(ctx, f.org, group)
+		if err != nil || len(members) != want {
+			t.Errorf("group %s has members %v (%v), want %d", group, members, err, want)
+		}
+	}
+}
+
 // TestEndSCIMExemption_WaitsForMappingChange verifies that the role comes from the mapping
 // as a mapping change in progress commits it: that change skipped the member, who was exempt.
 func TestEndSCIMExemption_WaitsForMappingChange(t *testing.T) {

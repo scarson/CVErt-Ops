@@ -248,7 +248,8 @@ func (srv *Server) listMembersHandler(w http.ResponseWriter, r *http.Request) {
 
 // updateMemberRoleHandler handles PATCH /api/v1/orgs/{org_id}/members/{user_id}.
 // Requires admin+ (enforced by middleware). Supports updating role, active status,
-// and scim_exempt flag; clearing the flag applies the role of the member's SCIM groups.
+// and scim_exempt flag; clearing the flag applies the role and the groups that the
+// member's SCIM groups map.
 // Cannot change an existing owner's role or assign the owner
 // role (use a transfer-ownership endpoint for that).
 func (srv *Server) updateMemberRoleHandler(w http.ResponseWriter, r *http.Request) {

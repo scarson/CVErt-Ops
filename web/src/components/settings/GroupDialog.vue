@@ -19,6 +19,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { MAX_DESCRIPTION } from '@/lib/textLimits'
 
 export interface GroupEntry {
   id: string
@@ -154,6 +155,7 @@ async function onUpdateOpen(open: boolean) {
           <Input
             id="group-description"
             v-model="description"
+            :maxlength="MAX_DESCRIPTION"
             data-testid="group-description-input"
             placeholder="Optional description"
             :disabled="saving"

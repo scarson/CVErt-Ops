@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 )
@@ -110,10 +111,21 @@ var scimJSONOptions = jsonv2.JoinOptions(jsonv2.MatchCaseInsensitiveNames(true),
 // Two spellings of an attribute that dst defines count as a duplicate; inside a
 // value kept raw (a json.RawMessage field, such as a PATCH operation's value)
 // only exact duplicate names are refused, so the code that decodes such a value
-// checks the rest. scimType is the SCIM error type the caller reports.
+// checks the rest. scimType is the SCIM error type the caller reports. A NUL character in any
+// text of the body is refused too, as invalidValue, with its place in the detail.
 func decodeSCIMBody(w http.ResponseWriter, r *http.Request, dst any, scimType string) bool {
-	if err := jsonv2.UnmarshalRead(r.Body, dst, scimJSONOptions); err != nil {
+	body, err := io.ReadAll(r.Body)
+	if err == nil {
+		err = jsonv2.Unmarshal(body, dst, scimJSONOptions)
+	}
+	if err != nil {
 		writeSCIMError(w, http.StatusBadRequest, scimType, "invalid JSON body")
+		return false
+	}
+	if problem := nullCharacterProblem(body); problem != nil {
+		// A SCIM error has no member for the location.
+		where := strings.TrimPrefix(problem.Location, "body.")
+		writeSCIMError(w, http.StatusBadRequest, "invalidValue", where+" "+holdsNullCharacter)
 		return false
 	}
 	return true

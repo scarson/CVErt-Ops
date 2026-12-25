@@ -256,8 +256,10 @@ func TestArchivePager_RemovesDownloadedArchive(t *testing.T) {
 
 	requireGone := func(t *testing.T, f *TempFile) {
 		t.Helper()
-		if _, err := f.Stat(); !errors.Is(err, os.ErrClosed) {
-			t.Errorf("archive file still open: Stat error = %v", err)
+		// Seek reports ErrClosed on every system. Stat on a closed file does not on
+		// Windows, where it returns the system's invalid-handle error.
+		if _, err := f.Seek(0, io.SeekCurrent); !errors.Is(err, os.ErrClosed) {
+			t.Errorf("archive file still open: Seek error = %v", err)
 		}
 		if _, err := os.Stat(f.Name()); !os.IsNotExist(err) {
 			t.Errorf("archive still in the temp directory: %v", err)

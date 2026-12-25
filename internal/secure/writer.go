@@ -174,7 +174,7 @@ func (w *EventWriter) storeSummaries(ctx context.Context) {
 			Details: map[string]any{
 				"event_type": eventType,
 				"count":      sum.count,
-				"since":      sum.since.UTC().Format(time.RFC3339),
+				"since":      sum.since.UTC().Format(time.RFC3339Nano),
 			},
 		}
 		if err := w.store.InsertSecurityEvent(ctx, event.StoreParams()); err != nil {

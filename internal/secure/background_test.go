@@ -6,7 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -183,14 +186,20 @@ func TestEventWriter_LeavesConnectionsFree(t *testing.T) {
 	}
 }
 
-// TestEventWriter_KeepsCountUntilStored: a summary that the database refuses is not lost.
+// TestEventWriter_KeepsCountUntilStored: a summary that the database refuses is not lost, and
+// an event it refused is in the summary that follows. The summaries go to syslog too.
 func TestEventWriter_KeepsCountUntilStored(t *testing.T) {
-	const summaryFailedMsg = "security event summary not stored"
+	const summaryFailedMsg, writeFailedMsg = "security event summary not stored", "security event write failed"
 	db := testutil.NewTestDB(t)
 	ctx := t.Context()
-	logs := captureWriterLog(t, rateLimitedMsg, summaryFailedMsg)
+	logs := captureWriterLog(t, rateLimitedMsg, summaryFailedMsg, writeFailedMsg)
 	w := secure.NewEventWriter(db.Store)
 	defer w.Stop()
+	collector, err := (&net.ListenConfig{}).ListenPacket(ctx, "udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer collector.Close() //nolint:errcheck // test collector
 	flood := func() {
 		for range 13 {
 			w.Write(ctx, secure.Event{Type: secure.EventSCIMAuthFailed, Severity: secure.SeverityWarning, ActorIP: "10.0.0.1"})
@@ -198,21 +207,37 @@ func TestEventWriter_KeepsCountUntilStored(t *testing.T) {
 	}
 	flood()
 	w.Drain()
+	floodEnd := time.Now()
 	if _, err := db.Pool().Exec(ctx, "ALTER TABLE security_events ADD CONSTRAINT refuse_events CHECK (false) NOT VALID"); err != nil {
 		t.Fatalf("add constraint: %v", err)
 	}
+	w.Write(ctx, secure.Event{Type: secure.EventAuthLoginFailed, Severity: secure.SeverityWarning, ActorIP: "10.0.0.1"})
+	w.Drain()
 	w.StoreSummaries()
-	if got := len(logs.JSONRecords(t, "msg", summaryFailedMsg)); got != 1 {
-		t.Errorf("%d records say that the summary was not stored, want 1", got)
+	if got := len(logs.JSONRecords(t, "msg", summaryFailedMsg)); got != 2 {
+		t.Errorf("%d records say that a summary was not stored, want 2", got)
 	}
 	if _, err := db.Pool().Exec(ctx, "ALTER TABLE security_events DROP CONSTRAINT refuse_events"); err != nil {
 		t.Fatalf("drop constraint: %v", err)
 	}
 	flood() // all 13 are over the limit
+	if err := w.ConfigureSyslog("udp://"+collector.LocalAddr().String(), "json"); err != nil {
+		t.Fatalf("configure syslog: %v", err)
+	}
 	w.StoreSummaries()
 	w.StoreSummaries() // nothing left to count
-	checkWriterLog(t, logs, rateLimitedMsg, summaryFailedMsg)
-	if got := leftOut(t, db); len(got) != 1 || got[secure.EventSCIMAuthFailed] != 16 {
-		t.Errorf("summaries = %v, want 16 of %s", got, secure.EventSCIMAuthFailed)
+	checkWriterLog(t, logs, rateLimitedMsg, summaryFailedMsg, writeFailedMsg)
+	if got := leftOut(t, db); len(got) != 2 || got[secure.EventSCIMAuthFailed] != 16 || got[secure.EventAuthLoginFailed] != 1 {
+		t.Errorf("summaries = %v, want 16 of %s and 1 of %s", got, secure.EventSCIMAuthFailed, secure.EventAuthLoginFailed)
+	}
+	if got := countEvents(t, db, "details->>'event_type' = $1 AND (details->>'since')::timestamptz < $2", secure.EventSCIMAuthFailed, floodEnd); got != 1 {
+		t.Error("the summary does not count from the first event left out")
+	}
+	if err := collector.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatalf("set deadline: %v", err)
+	}
+	message := make([]byte, 65536)
+	if n, _, err := collector.ReadFrom(message); err != nil || !strings.Contains(string(message[:n]), secure.EventSecurityEventsLeftOut) {
+		t.Errorf("collector got %q, %v, want a summary", message[:n], err)
 	}
 }

@@ -137,3 +137,13 @@ func TestBuildSchemaDescription_FieldsSortedByName(t *testing.T) {
 		}
 	}
 }
+
+// TestBuildSchemaDescription_ListNote checks that the model is told what a list value must
+// hold, because a query with an empty list or a null item is refused.
+func TestBuildSchemaDescription_ListNote(t *testing.T) {
+	t.Parallel()
+	const note = "The value of in, not_in, contains_any and contains_all is an array of at least one string, and none of its items is null."
+	if desc := ai.BuildSchemaDescription(); !strings.Contains(desc, note) {
+		t.Errorf("schema description lacks %q", note)
+	}
+}

@@ -13,7 +13,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/danielgtaylor/huma/v2/validation"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
@@ -82,25 +81,20 @@ func savedSearchForCaller(row *store.SavedSearchRow, callerID uuid.UUID) savedSe
 	return savedSearchEntry{SavedSearch: savedSearchToEntry(row), IsCreator: isSavedSearchCreator(row, callerID)}
 }
 
-// validateDSL parses and validates a DSL query JSON blob. It returns the 422
-// error details for an invalid query, or none. Each is located at the condition
-// it is about, as an alert rule's are, under body.query_json. A key the DSL does
-// not define is located like the request body's own unknown members: at
-// body.query_json.conditions[i].<key>, or body.query_json.<key> for a key of
-// the query object. An error in the query's structure is at body.query_json.
-func validateDSL(queryJSON json.RawMessage) []*huma.ErrorDetail {
-	const base = "body.query_json"
+// parseSearchQuery parses and validates the query of a saved search. It returns the error
+// details of a 422 for an invalid query, or none. base locates the query. Each error is at
+// the condition it is about, as an alert rule's are, at base.<key> for logic, conditions or
+// a key the query does not have, or at base when the value is no query at all.
+func parseSearchQuery(queryJSON json.RawMessage, base string) (dsl.Rule, []*huma.ErrorDetail) {
 	rule, err := dsl.Parse(queryJSON)
-	if unknown, ok := errors.AsType[*dsl.UnknownKeyError](err); ok && unknown.Index < 0 {
-		return []*huma.ErrorDetail{{Message: validation.MsgUnexpectedProperty, Location: base + "." + unknown.Key}}
-	}
 	if err != nil {
-		if parseErr := parseErrorValidation(err); parseErr.Index >= 0 {
-			return dslErrorDetailsUnder(base, []dsl.ValidationError{parseErr})
+		fault := dsl.LocateParseError(err)
+		if fault.Index < 0 && fault.Field == "" {
+			return dsl.Rule{}, []*huma.ErrorDetail{{Message: fault.Message, Location: base}}
 		}
-		return []*huma.ErrorDetail{{Message: "invalid query_json: " + err.Error(), Location: base}}
+		return dsl.Rule{}, dslErrorDetailsUnder(base, []dsl.ValidationError{fault})
 	}
-	return dslErrorDetailsUnder(base, dsl.ValidateSearch(rule))
+	return rule, dslErrorDetailsUnder(base, dsl.ValidateSearch(rule))
 }
 
 // savedSearchNameInUse is the detail of the 409 for a name in use. Names are unique per
@@ -144,7 +138,7 @@ func (srv *Server) createSavedSearchHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if details := validateDSL(req.QueryJSON); len(details) > 0 {
+	if _, details := parseSearchQuery(req.QueryJSON, "body.query_json"); len(details) > 0 {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", details...)
 		return
 	}
@@ -290,7 +284,7 @@ func (srv *Server) patchSavedSearchHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if req.QueryJSON != nil {
-		if details := validateDSL(*req.QueryJSON); len(details) > 0 {
+		if _, details := parseSearchQuery(*req.QueryJSON, "body.query_json"); len(details) > 0 {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", details...)
 			return
 		}
@@ -434,17 +428,10 @@ func (srv *Server) executeSavedSearchHandler(w http.ResponseWriter, r *http.Requ
 	}
 
 	// Parse, validate, compile DSL.
-	rule, parseErr := dsl.Parse(row.QueryJSON)
-	if parseErr != nil {
-		slog.ErrorContext(r.Context(), "saved search: dsl parse", "error", parseErr)
-		writeProblem(w, http.StatusUnprocessableEntity, "saved search has invalid query")
-		return
-	}
-
-	valErrs := dsl.ValidateSearch(rule)
-	if hasBlockingErrors(valErrs) {
-		slog.ErrorContext(r.Context(), "saved search: dsl validation failed", "errors", valErrs)
-		writeProblem(w, http.StatusUnprocessableEntity, "saved search has invalid query")
+	rule, errs := parseSearchQuery(row.QueryJSON, "query_json")
+	if len(errs) > 0 {
+		slog.ErrorContext(r.Context(), "saved search: stored query is invalid", "search_id", row.ID, "error", errs[0])
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "saved search has invalid query", errs...)
 		return
 	}
 

@@ -18,6 +18,7 @@ import { useOrgRole } from '@/composables/useOrgRole'
 import client from '@/lib/api/client'
 import { isUnconfirmed, problemMessage } from '@/lib/api/problems'
 import { describeConditions } from '@/lib/alertRules/describe'
+import { storedQueryFaults } from '@/lib/alertRules/messages'
 import { isRunning, type RuleStatus } from '@/lib/alertRules/status'
 import { formatDateTime } from '@/lib/dates'
 import { rememberFocus } from '@/lib/focus'
@@ -106,7 +107,10 @@ async function setEnabled(enabled: boolean): Promise<string | null> {
       if (mayBePolling) void refresh()
       return null
     }
-    failure = problemMessage(error, fallback)
+    const faults = storedQueryFaults(error, 'rule')
+    failure = faults
+      ? `This rule cannot run as it is saved. ${faults}. Edit the rule to correct it.`
+      : problemMessage(error, fallback)
     if (!isUnconfirmed(response)) return failure
   } catch {
     // Without an answer either.
@@ -180,7 +184,7 @@ function onDeleted() {
         </Button>
       </div>
     </div>
-    <p v-if="actionError" class="text-sm break-words text-destructive" role="alert" data-testid="action-error">
+    <p v-if="actionError" class="text-sm wrap-anywhere text-destructive" role="alert" data-testid="action-error">
       {{ actionError }}
     </p>
 

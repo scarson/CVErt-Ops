@@ -3,6 +3,7 @@
 package alert
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -76,6 +77,7 @@ type Evaluator struct {
 	now                    func() time.Time // the clock of a dry-run's look-back window and of an activation's passes over changed CVEs
 	dryRunTimeoutMS        int              // statement timeout of the dry-run transaction
 	chunkSize              int              // candidates per evaluateRule call on the batch and EPSS paths and for the changes of an activation
+	runSlice               time.Duration    // how long a batch or EPSS run starts chunks (see evalRunSlice)
 	maxCandidates          int              // the candidate cap: a query matching more rows than this fails closed
 }
 
@@ -92,6 +94,7 @@ func New(db *sql.DB, rules store.AlertRuleStore, cache *RuleCache, log *slog.Log
 		now:                    time.Now,
 		dryRunTimeoutMS:        dryRunStatementTimeoutMS,
 		chunkSize:              candidateCap,
+		runSlice:               evalRunSlice,
 		maxCandidates:          candidateCap,
 	}
 }
@@ -155,7 +158,9 @@ func (e *Evaluator) EvaluateRealtime(ctx context.Context, cveID string) error {
 }
 
 // EvaluateBatch evaluates all active non-EPSS-only rules against CVEs modified since the
-// last batch cursor. Advances the cursor only after all rules have been attempted.
+// last batch cursor. Advances the cursor only after all rules have been attempted, which can
+// take several runs: until then it returns a worker.ContinueWith error, so that the job runs
+// again (see evaluateBatchPath).
 func (e *Evaluator) EvaluateBatch(ctx context.Context) error {
 	return e.evaluateBatchPath(ctx, batchConfig{
 		feedName:      batchFeedName,
@@ -167,7 +172,8 @@ func (e *Evaluator) EvaluateBatch(ctx context.Context) error {
 }
 
 // EvaluateEPSS evaluates all active rules with EPSS conditions against CVEs whose EPSS
-// score has been updated since the last EPSS cursor.
+// score has been updated since the last EPSS cursor. It continues in further runs as
+// EvaluateBatch does.
 func (e *Evaluator) EvaluateEPSS(ctx context.Context) error {
 	return e.evaluateBatchPath(ctx, batchConfig{
 		feedName:      epssFeedName,
@@ -196,13 +202,14 @@ const candidatePageSize = 1000
 // a batch run, which is scheduled every two minutes.
 const cursorRescanWindow = 2 * time.Minute
 
-// A run in which any rule fails to evaluate (an error, or a partial candidate set) keeps
-// the cursor where it was, so the next run re-evaluates the same CVEs for every rule.
-// Re-evaluation is idempotent (see cursorRescanWindow). The cursor is held for at most
-// this many consecutive runs, so a rule that fails on every run cannot stall the cursor
-// and grow every rule's candidate set without bound; the run after the last held run
-// advances the cursor and logs the rules whose CVEs were not evaluated. The batch job runs
-// every 2 minutes (about an hour of retries) and the EPSS job daily (three days).
+// A pass (see evalPass) in which any rule fails to evaluate (an error, a partial candidate
+// set, or a chunk that used up the job's time) keeps the cursor where it was, so the next
+// pass re-evaluates the same CVEs for every rule. Re-evaluation is idempotent (see
+// cursorRescanWindow). The cursor is held for at most this many consecutive passes, so a
+// rule that fails in every pass cannot stall the cursor and grow every rule's candidate set
+// without bound; the pass after the last held one advances the cursor and logs the rules
+// whose CVEs were not evaluated. A pass normally takes one run. The batch job runs every 2
+// minutes (about an hour of retries) and the EPSS job daily (three days).
 const (
 	batchMaxHeldRuns = 30
 	epssMaxHeldRuns  = 3
@@ -224,6 +231,13 @@ const (
 	activationMaxPasses = 5
 )
 
+// evalRunSlice is how long a batch or EPSS run starts chunks. A run that has worked this
+// long stores where the pass stands and lets the job continue in another run, which starts
+// at once. It is below the default shutdown timeout, so a process that stops lets the run
+// finish, and one that is killed repeats at most this much. It also leaves a run's last
+// chunk more than nine of the ten minutes that a job may run.
+const evalRunSlice = 30 * time.Second
+
 // batchConfig parameterizes the shared batch/EPSS evaluation loop.
 type batchConfig struct {
 	feedName      string
@@ -234,23 +248,50 @@ type batchConfig struct {
 }
 
 // evalCursor is the batch/EPSS cursor stored in feed_sync_state.cursor_json. HeldRuns
-// counts consecutive runs that kept Since because a rule failed to evaluate.
+// counts consecutive passes that kept Since because a rule failed to evaluate. Pass is the
+// pass under way, nil between passes.
 type evalCursor struct {
 	Since    time.Time `json:"since"`
 	HeldRuns int       `json:"held_runs,omitempty"`
+	Pass     *evalPass `json:"pass,omitempty"`
+}
+
+// evalPass is one evaluation of every rule against the CVEs that changed since the cursor,
+// in as many runs as it takes. It says where the next run starts. The rules are taken in ID
+// order and each rule's candidates in cve_id order, so a run goes on after the last chunk
+// that was evaluated, whatever was added to or left the lists meanwhile. What the pass
+// misses because it changed after Start is a candidate of the next pass, whose cursor is
+// Start: a CVE that changed again, a watchlist item, and a CVE of a rule that became active,
+// whose activation scan evaluated the changes before that.
+type evalPass struct {
+	Start       time.Time   `json:"start"`                  // the evaluator's clock when the pass began
+	RuleID      uuid.UUID   `json:"rule_id"`                // the rules before this one are done
+	AfterCVE    string      `json:"after_cve,omitempty"`    // RuleID's candidates up to this one are done
+	FailedRules []uuid.UUID `json:"failed_rules,omitempty"` // the rules of the pass that failed to evaluate
 }
 
 // evaluateBatchPath implements the shared evaluation loop for both EvaluateBatch and
-// EvaluateEPSS. Reads cursor, fetches paginated candidates, runs all rules against
-// each page, records metrics, then advances the cursor only after all pages complete
-// and every rule evaluated (see batchMaxHeldRuns).
+// EvaluateEPSS. Reads cursor, fetches paginated candidates, runs all rules against them in
+// chunks, records metrics, then advances the cursor only after every rule was attempted and
+// evaluated (see batchMaxHeldRuns).
+//
+// A run that has worked for the run slice stores its position in the cursor and returns
+// worker.ContinueWith. Each run evaluates at least one chunk, or counts the chunk's rule as
+// failed and goes on with the next rule, so a pass always ends. The position and the outcome
+// are stored on the worker's outcome context: at the job's time limit the job's own context
+// can store nothing. That limit ends a chunk only if the chunk itself took nearly all of the
+// job's time, so its rule counts as failed. A cancelled context says nothing about the rule:
+// the next run evaluates the rule from where this one began, and no pass is held for it.
 func (e *Evaluator) evaluateBatchPath(ctx context.Context, cfg batchConfig) error {
 	start := time.Now()
 	cursor, err := e.readCursor(ctx, cfg.feedName)
 	if err != nil {
 		return fmt.Errorf("read %s cursor: %w", cfg.feedName, err)
 	}
-	batchTime := time.Now().UTC()
+	pass := cursor.Pass
+	if pass == nil {
+		pass = &evalPass{Start: start.UTC()}
+	}
 
 	// A zero cursor means no previous run: scan everything.
 	since := cursor.Since
@@ -264,16 +305,18 @@ func (e *Evaluator) evaluateBatchPath(ctx context.Context, cfg batchConfig) erro
 	}
 
 	// Collect all candidate IDs across pages before evaluating rules.
-	// This avoids creating duplicate rule run records per page (one run per rule per batch).
-	// The scan reads changes stamped up to cursorRescanWindow after batchTime, so a
+	// This avoids creating duplicate rule run records per page.
+	// The scan reads changes stamped up to cursorRescanWindow after the pass began, so a
 	// stamping clock that runs ahead of this one by less than the window delays nothing.
-	// Later changes are left to the next run, whose scan starts before batchTime (see
+	// Later changes are left to the next pass, whose scan starts before this one began (see
 	// changeScan).
-	until := batchTime.Add(cursorRescanWindow)
+	until := pass.Start.Add(cursorRescanWindow)
 	allCandidateIDs, err := cfg.getCandidates(ctx, since, until, candidatePageSize)
 	if err != nil {
 		return fmt.Errorf("get %s candidates: %w", cfg.feedName, err)
 	}
+	// The database's collation can order the IDs otherwise than AfterCVE is compared.
+	slices.Sort(allCandidateIDs)
 
 	listChanges, err := e.getWatchlistCVEChangesSince(ctx, since)
 	if err != nil {
@@ -281,51 +324,126 @@ func (e *Evaluator) evaluateBatchPath(ctx context.Context, cfg batchConfig) erro
 	}
 
 	// Short-circuit if no candidates — still write cursor to advance past this window.
-	if len(allCandidateIDs) == 0 && len(listChanges) == 0 {
-		return e.writeCursor(ctx, cfg.feedName, evalCursor{Since: batchTime})
+	if cursor.Pass == nil && len(allCandidateIDs) == 0 && len(listChanges) == 0 {
+		return e.writeCursor(ctx, cfg.feedName, evalCursor{Since: pass.Start})
 	}
 
-	var totalMatches int
-	var failedRuleIDs []uuid.UUID
+	var totalMatches, evaluatedRules int
+	attempted := false // whether this run evaluated a chunk, or tried to
+	sliceUsed := func() bool { return attempted && time.Since(start) >= e.runSlice }
+	// stop stores that the pass goes on with the rule's candidates after afterCVE.
+	stop := func(ruleID uuid.UUID, afterCVE string) error {
+		pass.RuleID, pass.AfterCVE = ruleID, afterCVE
+		outcomeCtx, cancelOutcome := worker.OutcomeContext(ctx)
+		defer cancelOutcome()
+		return e.writeCursor(outcomeCtx, cfg.feedName, evalCursor{Since: cursor.Since, HeldRuns: cursor.HeldRuns, Pass: pass})
+	}
+	defer func() {
+		metrics.AlertRulesEvaluatedTotal.WithLabelValues(cfg.metricsLabel).Add(float64(evaluatedRules))
+		metrics.AlertMatchesTotal.WithLabelValues(cfg.metricsLabel).Add(float64(totalMatches))
+		metrics.AlertEvaluationDuration.WithLabelValues(cfg.metricsLabel).Observe(time.Since(start).Seconds())
+	}()
+
 	for i := range rules {
 		rule := &rules[i]
-		ruleCandidateIDs := candidatesForRule(allCandidateIDs, rule.WatchlistIds, listChanges)
-		if len(ruleCandidateIDs) == 0 {
+		position := bytes.Compare(rule.ID[:], pass.RuleID[:])
+		if position < 0 {
 			continue
 		}
+		afterCVE := ""
+		if position == 0 {
+			afterCVE = pass.AfterCVE
+		}
+		ruleCandidateIDs := candidatesForRule(allCandidateIDs, rule.WatchlistIds, listChanges)
+		ruleCandidateIDs = ruleCandidateIDs[candidatesUpTo(ruleCandidateIDs, afterCVE):]
+		if len(ruleCandidateIDs) == 0 {
+			evaluatedRules++
+			continue
+		}
+		if ctx.Err() != nil || sliceUsed() {
+			if err := stop(rule.ID, afterCVE); err != nil {
+				return err
+			}
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return ctx.Err()
+			}
+			return e.continueBatchPath(cfg)
+		}
+		evaluatedRules++
 		compiled, compErr := e.loadAndCompileRule(&rule.AlertRuleRow)
 		if compErr != nil {
 			e.failUncompilableRule(ctx, &rule.AlertRuleRow, cfg.metricsLabel, compErr)
 			continue
 		}
-		matchCount, partial, candidatesEval, evalErr := e.evaluateRuleInChunks(ctx, compiled, ruleCandidateIDs, rule.OrgID, recordingFor(rule.OrgSuspended))
+		attempted = true
+		result, evalErr := e.evaluateRuleInChunks(ctx, compiled, ruleCandidateIDs, rule.OrgID, recordingFor(rule.OrgSuspended), sliceUsed)
 		if evalErr != nil {
 			e.log.Error("evaluate rule "+cfg.metricsLabel, "rule_id", rule.ID, "err", evalErr)
 		}
-		if evalErr != nil || partial {
-			failedRuleIDs = append(failedRuleIDs, rule.ID)
+		cancelled := evalErr != nil && errors.Is(ctx.Err(), context.Canceled)
+		if (evalErr != nil || result.partial) && !cancelled && !slices.Contains(pass.FailedRules, rule.ID) {
+			pass.FailedRules = append(pass.FailedRules, rule.ID)
 		}
-		totalMatches += matchCount
-		e.recordRun(ctx, rule, cfg.metricsLabel, candidatesEval, matchCount, partial, evalErr)
+		totalMatches += result.matches
+		e.recordEndedRun(ctx, rule, cfg.metricsLabel, result, evalErr)
+
+		if cancelled || result.stoppedAfter != "" {
+			if result.stoppedAfter != "" {
+				afterCVE = result.stoppedAfter
+			}
+			if err := stop(rule.ID, afterCVE); err != nil {
+				return err
+			}
+			if cancelled {
+				return ctx.Err()
+			}
+			return e.continueBatchPath(cfg)
+		}
 	}
 
-	metrics.AlertRulesEvaluatedTotal.WithLabelValues(cfg.metricsLabel).Add(float64(len(rules)))
-	metrics.AlertMatchesTotal.WithLabelValues(cfg.metricsLabel).Add(float64(totalMatches))
-	metrics.AlertEvaluationDuration.WithLabelValues(cfg.metricsLabel).Observe(time.Since(start).Seconds())
-
-	if len(failedRuleIDs) > 0 {
+	outcomeCtx, cancelOutcome := worker.OutcomeContext(ctx)
+	defer cancelOutcome()
+	if len(pass.FailedRules) > 0 {
 		if cursor.HeldRuns < cfg.maxHeldRuns {
 			held := evalCursor{Since: cursor.Since, HeldRuns: cursor.HeldRuns + 1}
 			e.log.Warn("holding "+cfg.metricsLabel+" cursor: rules failed to evaluate",
-				"rule_ids", failedRuleIDs, "held_runs", held.HeldRuns, "max_held_runs", cfg.maxHeldRuns)
-			return e.writeCursor(ctx, cfg.feedName, held)
+				"rule_ids", pass.FailedRules, "held_runs", held.HeldRuns, "max_held_runs", cfg.maxHeldRuns)
+			return e.writeCursor(outcomeCtx, cfg.feedName, held)
 		}
 		e.log.Error("advancing "+cfg.metricsLabel+" cursor past CVEs that failing rules did not evaluate",
-			"rule_ids", failedRuleIDs, "since", cursor.Since, "held_runs", cursor.HeldRuns)
+			"rule_ids", pass.FailedRules, "since", cursor.Since, "held_runs", cursor.HeldRuns)
 	}
 
-	// Cursor is written only after ALL pages have been processed.
-	return e.writeCursor(ctx, cfg.feedName, evalCursor{Since: batchTime})
+	// Cursor is written only after every rule was attempted.
+	return e.writeCursor(outcomeCtx, cfg.feedName, evalCursor{Since: pass.Start})
+}
+
+// continueBatchPath returns the error that has the path's job run again at once. The position
+// is in the cursor, so the payload only names the path, as the scheduler's does.
+func (e *Evaluator) continueBatchPath(cfg batchConfig) error {
+	payload, err := json.Marshal(map[string]string{"feed_name": cfg.feedName})
+	if err != nil {
+		return err
+	}
+	e.log.Info(cfg.metricsLabel + " evaluation continues in another run")
+	return worker.ContinueWith(payload)
+}
+
+// candidatesUpTo returns how many of the sorted ids are at or before last.
+func candidatesUpTo(ids []string, last string) int {
+	n, found := slices.BinarySearch(ids, last)
+	if found {
+		n++
+	}
+	return n
+}
+
+// recordEndedRun is recordRun on a context that outlives the job's, for a rule whose
+// evaluation may have ended at the job's time limit.
+func (e *Evaluator) recordEndedRun(ctx context.Context, rule *store.ActiveRuleRow, path string, result chunksResult, evalErr error) {
+	outcomeCtx, cancelOutcome := worker.OutcomeContext(ctx)
+	defer cancelOutcome()
+	e.recordRun(outcomeCtx, rule, path, result.candidates, result.matches, result.partial, evalErr)
 }
 
 // EvaluateActivation runs the activation scan of an activating rule. Iterates the full
@@ -862,31 +980,44 @@ func (e *Evaluator) cveExists(ctx context.Context, cveID string) (bool, error) {
 // would not bring it back if the CVE stopped matching before the next run. The resolve
 // failures are returned together at the end. Any other error, or a partial chunk, stops
 // the rule. recording is passed to each chunk's evaluateRule.
-// Returns (matchCount, partial, candidatesEval, err) summed over the evaluated chunks.
+//
+// stop is asked after each chunk whether to leave the rest of the candidates to another run.
 func (e *Evaluator) evaluateRuleInChunks(
 	ctx context.Context,
 	compiled *dsl.CompiledRule,
 	candidateIDs []string,
 	orgID uuid.UUID,
 	recording eventRecording,
-) (int, bool, int, error) {
-	var totalMatches, totalEvaluated int
+	stop func() bool,
+) (chunksResult, error) {
+	var result chunksResult
 	var resolveErrs []error
 	for start := 0; start < len(candidateIDs); start += e.chunkSize {
 		end := min(start+e.chunkSize, len(candidateIDs))
 		matchCount, partial, candidatesEval, err := e.evaluateRule(ctx, compiled, candidateIDs[start:end], orgID, recording, 0)
-		totalMatches += matchCount
-		totalEvaluated += candidatesEval
+		result.matches += matchCount
+		result.candidates += candidatesEval
 		var resErr *resolveError
 		if errors.As(err, &resErr) {
 			resolveErrs = append(resolveErrs, err)
-			continue
+		} else if err != nil || partial {
+			result.partial = partial
+			return result, errors.Join(append(resolveErrs, err)...)
 		}
-		if err != nil || partial {
-			return totalMatches, partial, totalEvaluated, errors.Join(append(resolveErrs, err)...)
+		if stop() && end < len(candidateIDs) {
+			result.stoppedAfter = candidateIDs[end-1]
+			break
 		}
 	}
-	return totalMatches, false, totalEvaluated, errors.Join(resolveErrs...)
+	return result, errors.Join(resolveErrs...)
+}
+
+// chunksResult is what evaluateRuleInChunks did, summed over the evaluated chunks.
+type chunksResult struct {
+	matches      int
+	candidates   int
+	partial      bool
+	stoppedAfter string // the last candidate evaluated, if candidates are left for another run
 }
 
 // queryCandidates runs the compiled DSL query against CVEs. If candidateIDs is
@@ -1406,8 +1537,10 @@ func (e *Evaluator) readCursor(ctx context.Context, feedName string) (evalCursor
 }
 
 // writeCursor upserts the batch/EPSS cursor in feed_sync_state. It sets last_success_at
-// for held runs too: the scheduler enqueues the next run from last_success_at, and a held
-// run has completed; the hold itself is recorded in cursor_json.
+// for held passes too: the scheduler enqueues the next run from last_success_at, and a held
+// pass has completed; the hold itself is recorded in cursor_json. While a pass is under way
+// it leaves last_success_at alone: if the job that continues the pass is lost, the scheduler
+// finds the evaluator due and enqueues another.
 func (e *Evaluator) writeCursor(ctx context.Context, feedName string, cur evalCursor) error {
 	raw, err := json.Marshal(cur)
 	if err != nil {
@@ -1416,12 +1549,12 @@ func (e *Evaluator) writeCursor(ctx context.Context, feedName string, cur evalCu
 	_, err = e.db.ExecContext(ctx, `
 		INSERT INTO feed_sync_state
 			(feed_name, cursor_json, last_success_at, last_attempt_at, consecutive_failures)
-		VALUES ($1, $2, now(), now(), 0)
+		VALUES ($1, $2, CASE WHEN $3 THEN now() END, now(), 0)
 		ON CONFLICT (feed_name) DO UPDATE
 			SET cursor_json     = EXCLUDED.cursor_json,
-			    last_success_at = now(),
+			    last_success_at = COALESCE(EXCLUDED.last_success_at, feed_sync_state.last_success_at),
 			    last_attempt_at = now()
-	`, feedName, raw)
+	`, feedName, raw, cur.Pass == nil)
 	if err != nil {
 		return fmt.Errorf("write cursor %s: %w", feedName, err)
 	}

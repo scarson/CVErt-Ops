@@ -430,7 +430,9 @@ watch(
       </div>
 
       <!-- Items error -->
-      <p v-if="itemsError" class="text-sm text-destructive" role="alert">{{ itemsError }}</p>
+      <p v-if="itemsError" class="text-sm text-destructive" role="alert">
+        {{ itemsError }}{{ items.length > 0 ? ' The list below may be incomplete or out of date.' : '' }}
+      </p>
       <p v-if="deleteError" class="text-sm text-destructive" role="alert">{{ deleteError }}</p>
 
       <!-- Empty items state -->

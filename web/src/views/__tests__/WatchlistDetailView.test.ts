@@ -727,7 +727,9 @@ describe('WatchlistDetailView', () => {
       mockGET.mockResolvedValueOnce(problem(503, undefined, 'Could not reach the server.'))
       await unconfirmed()
 
-      expect(wrapper.get('[role="alert"]').text()).toBe('Could not reach the server.')
+      expect(wrapper.get('[role="alert"]').text()).toBe(
+        'Could not reach the server. The list below may be incomplete or out of date.',
+      )
       expect(wrapper.text()).toContain('npm/one')
     })
 

@@ -416,7 +416,7 @@ describe('MembersView', () => {
         expect(auth.user!.orgs).toHaveLength(2)
         expect(auth.activeOrgId).toBe(TEST_ORG_ID)
         expect(mockPush).not.toHaveBeenCalled()
-        expect(document.querySelector('[role="alert"]')!.textContent).toBe('forbidden')
+        expect(document.querySelector('[role="alert"]')!.textContent).toBe('You do not have permission to do this.')
       })
     })
 

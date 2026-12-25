@@ -92,6 +92,48 @@ describe('EmailCard', () => {
     expect(button().exists()).toBe(false)
   })
 
+  it('says a verification from elsewhere to a screen reader, and leaves the focus where it is', async () => {
+    verified = true
+    useAuthStore().user = makeUser({ email: EMAIL, email_verified: false })
+    wrapper = mount(EmailCard, { attachTo: document.body })
+    const live = wrapper.get('[aria-live="polite"]').element
+    expect(live.textContent!.trim()).toBe('Not verified')
+    await flushPromises()
+
+    // The same element, or a screen reader says nothing.
+    expect(wrapper.get('[aria-live="polite"]').element).toBe(live)
+    expect(live.textContent!.trim()).toBe('Verified')
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('leaves the focus on what the user moved to while the answer was on its way', async () => {
+    const elsewhere = document.body.appendChild(document.createElement('input'))
+    POST.mockResolvedValue(ok({ message: 'Email already verified.' }))
+    await mountCard(false)
+    let resolve!: (answer: unknown) => void
+    GET.mockReturnValue(new Promise((r) => (resolve = r)))
+    await send()
+
+    elsewhere.focus()
+    resolve(ok(makeUser({ email: EMAIL, email_verified: true })))
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="email-state"]').text()).toBe('Verified')
+    expect(document.activeElement).toBe(elsewhere)
+    elsewhere.remove()
+  })
+
+  it('asks for the account once when it opens and once after each answer', async () => {
+    POST.mockResolvedValue(ok({ message: 'Verification email sent.' }))
+    await mountCard(false)
+    expect(GET).toHaveBeenCalledTimes(1)
+
+    await send()
+    await send()
+
+    expect(GET).toHaveBeenCalledTimes(3)
+  })
+
   it('shows a verification from elsewhere after the server says that there is one', async () => {
     POST.mockResolvedValue(ok({ message: 'Email already verified.' }))
     await mountCard(false)

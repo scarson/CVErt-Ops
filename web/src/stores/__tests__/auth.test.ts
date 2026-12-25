@@ -163,6 +163,18 @@ describe('auth store', () => {
       expect(auth.user).toBeNull()
     })
 
+    it('keeps the org of this tab when another tab has chosen one since', async () => {
+      const orgs = [makeOrg({ org_id: 'org-a', name: 'Org A' }), makeOrg({ org_id: 'org-b', name: 'Org B' })]
+      vi.mocked(client.GET).mockResolvedValue({ data: makeUser({ orgs }), error: undefined, response: {} as Response })
+      const auth = useAuthStore()
+      auth.setActiveOrg('org-a')
+      localStorage.setItem('activeOrgId', 'org-b')
+
+      await auth.fetchMe()
+
+      expect(auth.activeOrgId).toBe('org-a')
+    })
+
     it('auto-selects org when user has exactly one', async () => {
       const meData = makeUser({ orgs: [makeOrg({ org_id: 'only-org', name: 'Only Org' })] })
       vi.mocked(client.GET).mockResolvedValue({

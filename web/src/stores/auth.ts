@@ -114,7 +114,8 @@ export const useAuthStore = defineStore('auth', () => {
     }
     user.value = data
     localStorage.setItem(SIGNED_IN_USER_KEY, data.user_id)
-    loadPersistedOrg()
+    // The choice of another tab since is for that tab.
+    if (!activeOrgId.value) loadPersistedOrg()
 
     // Validate persisted org is still in user's org list.
     if (activeOrgId.value) {

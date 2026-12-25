@@ -47,9 +47,9 @@ docker compose -f docker/compose.yml -f docker/compose.prod.yml \
   --profile app --env-file .env up -d
 ```
 
-Migrations run automatically on startup. The app acquires an advisory lock to prevent multiple instances from migrating concurrently.
+Migrations run automatically on startup. Of several processes that start together, one migrates and the others wait for it (`waiting for another process to finish its migrations`).
 
-If you stop the app while it migrates, it finishes the migration that is running and exits with `stopped by a signal at schema version …`; the next start applies the rest. `cvert-ops migrate` does the same. A process manager that kills the app before the migration has finished (after 75 seconds under the Compose files) leaves it half done: see [A Migration That Did Not Finish](#a-migration-that-did-not-finish).
+If you stop the app while it migrates, it finishes the migration that is running and exits with `stopped by a signal at schema version …`; the next start applies the rest. `cvert-ops migrate` does the same. A process manager that kills the app before the migration has finished (after 90 seconds under the Compose files, and after 30 by default in Kubernetes) leaves it half done: see [A Migration That Did Not Finish](#a-migration-that-did-not-finish).
 
 ### 4. Verify the Upgrade
 
@@ -85,7 +85,7 @@ A migration that fails, or whose process is killed, leaves the schema version ma
 
 If the migration was meant to upgrade a database you have just backed up, restoring the backup and starting again is the simplest way out. Otherwise:
 
-1. Stop every `serve` and `worker` process, so that none starts a migration or uses a half-changed schema.
+1. Stop every `serve` and `worker` process, so that none starts a migration or uses a half-changed schema. Then check that the database is not still working on the migration, because it goes on with a statement such as `CREATE INDEX CONCURRENTLY` after the process that sent it was killed: `SELECT pid, state, query FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid();` must list none of the migration's statements. Wait for such a statement to end, or end it with `SELECT pg_cancel_backend(<pid>);`.
 2. Find the version and the reason. Connect to the database as the user that runs migrations: `SELECT version, dirty FROM schema_migrations;`. The reason is in the log of the first failed start, as `migrate up: …`.
 3. Remove the reason, such as a full disk, a lock another session holds, or data that a new constraint refuses. If this page or the migration's file names the case, follow that.
 4. Open `migrations/<N>_….up.sql` of the version you upgraded to and compare it with the database (`\d <table>` in `psql`) to see which statements took effect. Statements between `BEGIN` and `COMMIT` take effect together or not at all. A `CREATE INDEX CONCURRENTLY` that was cut off leaves an invalid index, which `SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;` lists: `DROP INDEX CONCURRENTLY` it.

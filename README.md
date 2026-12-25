@@ -198,7 +198,7 @@ internal/
   report/            Scheduled report generation
   retention/         Data retention policies
   search/            Full-text search and facets
-  secure/            Async security event pipeline
+  secure/            Security event log and its syslog forwarding
   store/             Repository layer (sqlc + squirrel) + SCIM store methods
   textclean/         Strips markdown links, HTML tags and control characters from untrusted text
   tier/              Subscription tier logic

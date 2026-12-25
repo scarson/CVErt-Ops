@@ -626,6 +626,7 @@ func moveAlertEvents(ctx context.Context, tx *sql.Tx, oldID, newID string) (bool
 			UPDATE alert_events
 			SET fanout_payload = NULL,
 			    last_match_state = false,
+			    resolved_at = COALESCE(resolved_at, statement_timestamp()),
 			    feed_seq = CASE WHEN last_match_state THEN nextval('alert_event_feed_seq') ELSE feed_seq END
 			WHERE cve_id = $1 AND org_id = ANY($2) AND (last_match_state OR fanout_payload IS NOT NULL)`, oldID, pq.Array(locked)); err != nil {
 			return false, fmt.Errorf("close alert events (%s→%s): %w", oldID, newID, err)

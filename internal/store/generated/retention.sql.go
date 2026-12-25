@@ -81,43 +81,6 @@ func (q *Queries) CleanupAIUsageCounters(ctx context.Context, arg CleanupAIUsage
 	return result.RowsAffected()
 }
 
-const cleanupAlertEvents = `-- name: CleanupAlertEvents :execrows
-WITH doomed AS (
-    SELECT id FROM alert_events
-    WHERE org_id = ANY($1::uuid[])
-      AND first_fired_at < $2::timestamptz
-      AND last_fired_at < $2::timestamptz
-      AND (fanout_payload IS NULL OR NOT last_match_state)
-    ORDER BY first_fired_at LIMIT $3::int
-    FOR UPDATE SKIP LOCKED
-)
-DELETE FROM alert_events ae USING doomed WHERE ae.id = doomed.id
-`
-
-type CleanupAlertEventsParams struct {
-	OrgIds    []uuid.UUID
-	Cutoff    time.Time
-	BatchSize int32
-}
-
-// An event's age counts from its most recent fire. last_fired_at is never earlier than
-// first_fired_at, so the bound on first_fired_at lets this scan use that column's index.
-// The CTE locks the rows it picks and skips rows another transaction holds, so retention
-// waits on no writer's row lock. A row a writer holds is skipped by this batch rather
-// than waited on: the retention runner repeats batches and runs, so a row that is still
-// expired is deleted later. A row reopened and committed after this statement's snapshot
-// is re-read when the CTE locks it, fails the age test on its new version, and is left
-// out of doomed. An open event whose fan-out is owed is kept, and FOR UPDATE re-checks
-// this on the newest version, so an event reopened with a payload after the snapshot is
-// kept too.
-func (q *Queries) CleanupAlertEvents(ctx context.Context, arg CleanupAlertEventsParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, cleanupAlertEvents, pq.Array(arg.OrgIds), arg.Cutoff, arg.BatchSize)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const cleanupAlertRuleRuns = `-- name: CleanupAlertRuleRuns :execrows
 WITH doomed AS (
     SELECT id FROM alert_rule_runs
@@ -414,6 +377,38 @@ func (q *Queries) CleanupRefreshTokens(ctx context.Context, arg CleanupRefreshTo
 	return result.RowsAffected()
 }
 
+const cleanupResolvedAlertEvents = `-- name: CleanupResolvedAlertEvents :execrows
+WITH doomed AS (
+    SELECT id FROM alert_events
+    WHERE org_id = ANY($1::uuid[]) AND resolved_at < $2::timestamptz
+    ORDER BY resolved_at LIMIT (SELECT $3::int)
+    FOR UPDATE SKIP LOCKED
+)
+DELETE FROM alert_events ae USING doomed WHERE ae.id = doomed.id
+`
+
+type CleanupResolvedAlertEventsParams struct {
+	OrgIds    []uuid.UUID
+	Cutoff    time.Time
+	BatchSize int32
+}
+
+// A resolved event's age counts from its resolution, whatever payload is left on it. An
+// open event has no resolved_at, so it is not deleted here, however long ago it fired.
+// The CTE locks the rows it picks and skips rows another transaction holds, so retention
+// waits on no writer's row lock. A row a writer holds is skipped by this batch rather
+// than waited on: the retention runner repeats batches and runs, so a row that is still
+// expired is deleted later. A row reopened and committed after this statement's snapshot
+// is re-read when the CTE locks it, fails the age test on its new version, and is left
+// out of doomed.
+func (q *Queries) CleanupResolvedAlertEvents(ctx context.Context, arg CleanupResolvedAlertEventsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, cleanupResolvedAlertEvents, pq.Array(arg.OrgIds), arg.Cutoff, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const cleanupSecurityEvents = `-- name: CleanupSecurityEvents :execrows
 WITH doomed AS (
     SELECT id FROM security_events
@@ -430,6 +425,58 @@ type CleanupSecurityEventsParams struct {
 
 func (q *Queries) CleanupSecurityEvents(ctx context.Context, arg CleanupSecurityEventsParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, cleanupSecurityEvents, arg.Cutoff, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const cleanupUnresolvableAlertEvents = `-- name: CleanupUnresolvableAlertEvents :execrows
+WITH doomed AS (
+    SELECT ae.id FROM alert_events ae
+    JOIN alert_rules r ON r.id = ae.rule_id AND r.org_id = ae.org_id
+    WHERE ae.org_id = ANY($1::uuid[])
+      AND ae.last_match_state AND ae.last_fired_at < $2::timestamptz
+      AND ae.fanout_payload IS NULL
+      AND (((r.deleted_at IS NOT NULL OR r.status NOT IN ('active', 'activating'))
+             AND COALESCE(r.deleted_at, r.updated_at) < $2::timestamptz)
+           OR NOT EXISTS (SELECT 1 FROM cves c WHERE c.cve_id = ae.cve_id)
+           OR EXISTS (SELECT 1 FROM cves c
+                      JOIN alert_events current_event
+                        ON current_event.org_id = ae.org_id AND current_event.rule_id = ae.rule_id
+                       AND current_event.cve_id = c.cve_id AND current_event.material_hash = c.material_hash
+                       AND current_event.last_match_state
+                      WHERE c.cve_id = ae.cve_id AND c.material_hash <> ae.material_hash))
+    LIMIT (SELECT $3::int)
+    FOR UPDATE OF ae SKIP LOCKED
+    FOR SHARE OF r SKIP LOCKED
+)
+DELETE FROM alert_events ae USING doomed WHERE ae.id = doomed.id
+`
+
+type CleanupUnresolvableAlertEventsParams struct {
+	OrgIds    []uuid.UUID
+	Cutoff    time.Time
+	BatchSize int32
+}
+
+// Deletes open events that no evaluation will resolve and that say nothing more about
+// their rule and CVE, once both the last fire and the end of the evaluation are past the
+// cutoff. There are three kinds:
+//   - The rule is deleted, or neither active nor activating. A rule that becomes active
+//     again scans the whole corpus first and records its matches without alerts, so it
+//     does not need the events.
+//   - The CVE is not in cves, so nothing evaluates its ID.
+//   - The rule has another open event for the CVE at the CVE's current material_hash. That
+//     one keeps the rule from firing again and brings the resolution.
+//
+// An event whose fan-out is owed is kept until it is fanned out. The CTE locks the event
+// and its rule and skips a pair with a row that another transaction holds, so it never
+// waits. The conditions on both rows are checked again on their newest versions, so an
+// event reopened with a payload, or a rule activated, after the snapshot is left out. The
+// share lock keeps the rule from being activated before the delete commits.
+func (q *Queries) CleanupUnresolvableAlertEvents(ctx context.Context, arg CleanupUnresolvableAlertEventsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, cleanupUnresolvableAlertEvents, pq.Array(arg.OrgIds), arg.Cutoff, arg.BatchSize)
 	if err != nil {
 		return 0, err
 	}

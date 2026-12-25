@@ -158,6 +158,7 @@ WITH fired AS (
             sqlc.narg(fanout_payload)::jsonb)
     ON CONFLICT (org_id, rule_id, cve_id, material_hash) DO UPDATE
     SET last_match_state  = true,
+        resolved_at       = NULL,
         suppress_delivery = EXCLUDED.suppress_delivery,
         last_fired_at     = statement_timestamp(),
         times_fired       = alert_events.times_fired + 1,
@@ -215,6 +216,7 @@ WITH fired AS (
     ORDER BY m.cve_id, m.material_hash
     ON CONFLICT (org_id, rule_id, cve_id, material_hash) DO UPDATE
     SET last_match_state  = true,
+        resolved_at       = NULL,
         suppress_delivery = true,
         last_fired_at     = statement_timestamp(),
         times_fired       = alert_events.times_fired + 1,
@@ -245,11 +247,13 @@ WHERE rule_id = @rule_id AND org_id = @org_id AND last_match_state = true
 -- Marks the CVE's still-matching events as no longer matching and returns the
 -- suppress_delivery flag of each one it changed. A row already resolved is left out,
 -- and a concurrent resolver waits on the row lock and then finds nothing to change.
--- A resolved event moves to a new feed position, so a feed poller sees it close. The
+-- A resolved event moves to a new feed position, so a feed poller sees it close, and
+-- stores this statement's start in resolved_at, from which retention counts its age. The
 -- caller holds the org's feed lock (LockAlertEventFeed), taken before this statement
 -- locks the rows.
 UPDATE alert_events
 SET last_match_state = false,
+    resolved_at      = statement_timestamp(),
     feed_seq         = nextval('alert_event_feed_seq')
 WHERE rule_id = $1 AND org_id = $2 AND cve_id = $3 AND last_match_state = true
 RETURNING suppress_delivery;

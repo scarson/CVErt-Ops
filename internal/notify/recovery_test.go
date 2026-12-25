@@ -301,7 +301,7 @@ func TestRecovery_SuspendResolveUnsuspend(t *testing.T) {
 	assertBatchEntries(t, s, ctx, controlRule.ID, controlChan, controlPayload)
 	assertNoErrorLogged(t, logs)
 
-	// 5. Retention with a cutoff after the fire deletes the resolved event, whatever its
+	// 5. Retention with a cutoff after the resolution deletes the resolved event, whatever its
 	// payload.
 	cutoff := agedFireTime.Add(time.Hour)
 	if n, err := s.CleanupAlertEvents(ctx, []uuid.UUID{org.ID}, cutoff, 100); err != nil || n != 1 {

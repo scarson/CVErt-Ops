@@ -1152,8 +1152,10 @@ func registerAlertEventsSpecOps(api huma.API) {
 			"must see them does not filter on state. The filters are part of a polling subscription: do not change them between polls that " +
 			"use one stored cursor. since compares the last fire, which a resolve does not move, so since with after can hide a recent " +
 			"resolve of an older fire.\n\n" +
-			"Retention deletes events, open or resolved, whose last fire is older than the org's alert-event retention period, and a " +
-			"deletion has no feed entry, however short the poller's absence. A consumer that keeps a complete local copy reconciles " +
+			"Retention deletes an event once it has been resolved for longer than the org's alert-event retention period, and an open " +
+			"event only if it last fired longer ago than that and can no longer resolve: its rule was deleted or switched off that long " +
+			"ago, its CVE ID no longer exists, or a later open event of the same rule and CVE took its place. A deletion has no feed " +
+			"entry, however short the poller's absence. A consumer that keeps a complete local copy reconciles " +
 			"periodically (reads again without after, matching events by id) instead of trusting its cursor alone.\n\n" +
 			"expand fields describe the rule and the CVE as they are now, not as they were when the event fired. With expand=rule, " +
 			"limit is at most 100. A query string that does not parse (a semicolon separator, a bad percent escape) answers 400.",

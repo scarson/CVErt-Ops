@@ -128,11 +128,14 @@ func ageAlertEvents(t *testing.T, s *testutil.TestDB, ctx context.Context, event
 	setFireTimes(t, s, ctx, agedFireTime, eventIDs...)
 }
 
-// setFireTimes sets first_fired_at and last_fired_at of each event to at.
+// setFireTimes sets first_fired_at and last_fired_at of each event to at, and resolved_at of
+// each resolved one.
 func setFireTimes(t *testing.T, s *testutil.TestDB, ctx context.Context, at time.Time, eventIDs ...uuid.UUID) {
 	t.Helper()
 	res, err := s.DB().ExecContext(ctx,
-		`UPDATE alert_events SET first_fired_at = $1, last_fired_at = $1 WHERE id = ANY($2::uuid[])`,
+		`UPDATE alert_events SET first_fired_at = $1, last_fired_at = $1,
+		        resolved_at = CASE WHEN last_match_state THEN NULL ELSE $1::timestamptz END
+		 WHERE id = ANY($2::uuid[])`,
 		at, pq.Array(eventIDs))
 	if err != nil {
 		t.Fatalf("set alert event fire times: %v", err)

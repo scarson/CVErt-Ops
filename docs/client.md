@@ -108,7 +108,7 @@ To keep a copy of the events in step:
 1. Poll without `--after`. Upsert each entry into your copy by event `id`, processing entries in the printed order, so that the last occurrence of an ID decides its state: an event that changes while `--all` walks the pages can appear twice, and every occurrence is printed.
 2. Commit the effects of the page, then store its `next_cursor`. Store it only after the commit, so that a crash does not skip a page.
 3. Poll again with `--after` set to the stored cursor, with the same filters as the poll that produced it.
-4. Read the events again without `--after` from time to time, matching them by `id`: retention deletes events, open or resolved, and a deletion has no feed entry.
+4. Read the events again without `--after` from time to time, matching them by `id`: retention deletes events that resolved long ago and old open events that can no longer resolve, and a deletion has no feed entry.
 
 Rules:
 

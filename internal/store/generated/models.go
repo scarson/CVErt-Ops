@@ -116,6 +116,8 @@ type AlertEvent struct {
 	FeedSeq int64
 	// Delivery snapshot of the latest fire with delivery enabled, set to null when a fan-out claims it or a newer fire retires it.
 	FanoutPayload pqtype.NullRawMessage
+	// When the event resolved, null while it is open (last_match_state). A reopen sets it to null.
+	ResolvedAt sql.NullTime
 }
 
 type AlertRule struct {

@@ -14,6 +14,7 @@
 | Channel test | `internal/api/channels.go` | A note names the recipients that the message did not reach |
 | Content | `internal/notify/template.go`, `render.go`, `internal/textclean` | Alert and resolution emails list at most 25 CVEs, as digests do. Text from the feeds and names are on one line without control, format or bidirectional characters |
 | No mail server | `internal/config`, `internal/doctor` | `SMTP_HOST` has no default. Unset or empty means that there is no mail server |
+| Invitations | `internal/api/orgs.go`, `InviteMemberDialog.vue`, `MembersView.vue` | The answers to a create and a resend hold `email_error` when no email went out. The members page shows it and what to do, and has a button that sends the email again |
 | Test server | `internal/testutil/scriptedsmtp.go` | `ScriptedSMTP` refuses, defers, hangs up or stays silent as a test says |
 
 ## Key implementation decisions
@@ -24,6 +25,7 @@
 - **552 waits like 452.** RFC 5321 section 4.5.3.1.10 tells clients to read it so, because older servers answer it when a message has too many recipients. A 421 needs no case of its own: the next command fails if the server hangs up.
 - **The status is decided in SQL** from the stored recipients, not from what the worker remembers. Only a `failed` delivery can be sent again by hand, so a delivery that reached somebody is never sent twice that way.
 - **Addresses are compared without letter case,** as the check of a channel's recipients does, and without the display name.
+- **The invitation's link stays in the email only.** Accepting an invitation verifies the account's address, which holds because nobody but the reader of that mailbox has the link. So an admin whose invitation email did not go out is told to have the cause fixed and to send it again, not given the link.
 - **The stuck threshold's minimum is 75 seconds,** the sum of an email's time limits. The default stays at 2 minutes. The claim is renewed right before the send, and the time for sending runs from before the renewal.
 
 ## Gotchas discovered
@@ -32,11 +34,12 @@
 - The time limit for asking about recipients is separate from the one for the envelope. Without it, a server that takes a second per answer would never get a message to a long list.
 - When the channel cannot be read at the last try, its recipients are not known. The text then says how many have the message.
 - Mailpit refuses recipients with `--smtp-allowed-recipients`, which makes a check by hand easy.
+- huma leaves the fields of an embedded struct out of the schema unless the embedded type is exported, so `mailedInvitation` embeds `InvitationEntry`, as `channelCreateEntry` does `ChannelEntry`.
 
 ## Quality checks
 
 - **go vet, golangci-lint** on the changed packages: clean
 - **Tests:** `internal/notify` in full; the delivery, channel and SMTP tests of `internal/store` and `internal/api` by name; the migration's test; the generated API files' guards; the web unit tests. The whole suites ran in CI
-- **42 deliberate changes** to the code each fail a test
+- **49 deliberate changes** to the code each fail a test
 - **By hand:** a message to three recipients through Mailpit 1.35.1, one of them refused: the other two got it once, and none is named in `To`
-- **In a browser:** the delivery log and the channel test at 375 and 1280 pixels
+- **In a browser:** the delivery log, the channel test and the members page at 375 and 1280 pixels

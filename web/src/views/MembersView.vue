@@ -10,6 +10,7 @@ import { useOrgRole } from '@/composables/useOrgRole'
 import { useReturnFocus } from '@/composables/useReturnFocus'
 import { isUnconfirmed, MAYBE_SAVED, problemMessage } from '@/lib/api/problems'
 import { rememberFocus } from '@/lib/focus'
+import { noInvitationEmail } from '@/lib/invitationEmail'
 import { rolesAssignableBy } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth'
 import PageState from '@/components/PageState.vue'
@@ -41,7 +42,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import { Plus, Trash2, Loader2 } from 'lucide-vue-next'
+import { Plus, Send, Trash2, Loader2 } from 'lucide-vue-next'
 
 interface MemberEntry {
   user_id: string
@@ -63,8 +64,9 @@ const removeDialogOpen = ref(false)
 const removing = ref(false)
 const removeError = ref('')
 const roleChangeError = ref('')
-const cancelError = ref('')
-const cancellingIds = ref<string[]>([])
+const invitationError = ref('')
+const resentTo = ref('')
+const busyInvitationIds = ref<string[]>([])
 
 const heading = useTemplateRef<HTMLHeadingElement>('heading')
 const returnFocus = useReturnFocus(() => removeDialogOpen.value, heading)
@@ -103,7 +105,8 @@ const { shownOrgId, startAction, startLoad } = useOrgRequests({
     removeDialogOpen.value = false
     removing.value = false
     roleChangeError.value = ''
-    cancelError.value = ''
+    invitationError.value = ''
+    resentTo.value = ''
   },
 })
 
@@ -252,8 +255,9 @@ async function cancelInvitation(invitationId: string) {
   const fallback = 'Failed to cancel invitation. Please try again.'
   const { orgId, isCurrent } = startAction()
   const returnFocus = rememberFocus(heading)
-  cancelError.value = ''
-  cancellingIds.value = [...cancellingIds.value, invitationId]
+  invitationError.value = ''
+  resentTo.value = ''
+  busyInvitationIds.value = [...busyInvitationIds.value, invitationId]
 
   try {
     const { error: fetchError, response } = await client.DELETE('/orgs/{org_id}/invitations/{id}', {
@@ -265,13 +269,44 @@ async function cancelInvitation(invitationId: string) {
     if (!fetchError || response.status === 404) {
       invitations.value = invitations.value.filter((i) => i.id !== invitationId)
     } else {
-      cancelError.value = problemMessage(fetchError, fallback)
+      invitationError.value = problemMessage(fetchError, fallback)
     }
   } catch {
     if (!isCurrent()) return
-    cancelError.value = fallback
+    invitationError.value = fallback
   } finally {
-    cancellingIds.value = cancellingIds.value.filter((id) => id !== invitationId)
+    busyInvitationIds.value = busyInvitationIds.value.filter((id) => id !== invitationId)
+    if (isCurrent()) await returnFocus()
+  }
+}
+
+async function resendInvitation(invitation: InvitationEntry) {
+  const fallback = 'Failed to send the invitation again. Please try again.'
+  const { orgId, isCurrent } = startAction()
+  const returnFocus = rememberFocus(heading)
+  invitationError.value = ''
+  resentTo.value = ''
+  busyInvitationIds.value = [...busyInvitationIds.value, invitation.id]
+
+  try {
+    const { data, error: fetchError, response } = await client.POST('/orgs/{org_id}/invitations/{id}/resend', {
+      params: { path: { org_id: orgId, id: invitation.id } },
+    })
+    if (!isCurrent()) return
+
+    if (!fetchError) {
+      invitationError.value = noInvitationEmail(data)
+      if (!invitationError.value) resentTo.value = data.email
+    } else if (isUnconfirmed(response)) {
+      invitationError.value = 'No answer came back, so the email may have been sent all the same.'
+    } else {
+      invitationError.value = problemMessage(fetchError, fallback)
+    }
+  } catch {
+    if (!isCurrent()) return
+    invitationError.value = fallback
+  } finally {
+    busyInvitationIds.value = busyInvitationIds.value.filter((id) => id !== invitation.id)
     if (isCurrent()) await returnFocus()
   }
 }
@@ -403,7 +438,10 @@ defineExpose({ changeRole, rolesAssignableBy })
       <!-- Pending Invitations -->
       <div v-if="isAdmin && (invitations.length > 0 || invitationsStatus !== 'ready')" class="space-y-4">
         <h2 class="text-lg font-semibold tracking-tight">Pending Invitations</h2>
-        <p v-if="cancelError" class="text-sm text-destructive" role="alert">{{ cancelError }}</p>
+        <p v-if="invitationError" class="text-sm text-destructive [overflow-wrap:anywhere]" role="alert">{{ invitationError }}</p>
+        <p v-if="resentTo" class="text-sm text-muted-foreground [overflow-wrap:anywhere]" role="status" data-testid="invitation-sent">
+          The invitation email to {{ resentTo }} was sent again.
+        </p>
         <PageState
           :status="invitationsStatus"
           :message="invitationsError"
@@ -416,7 +454,7 @@ defineExpose({ changeRole, rolesAssignableBy })
               <TableHead>Email</TableHead>
               <TableHead class="w-28">Role</TableHead>
               <TableHead class="w-36">Expires</TableHead>
-              <TableHead class="w-16">
+              <TableHead class="w-24">
                 <span class="sr-only">Actions</span>
               </TableHead>
             </TableRow>
@@ -432,13 +470,24 @@ defineExpose({ changeRole, rolesAssignableBy })
               <TableCell class="text-muted-foreground">
                 {{ formatDate(inv.expires_at) }}
               </TableCell>
-              <TableCell>
+              <TableCell class="whitespace-nowrap">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label="Send invitation email again"
+                  title="Send email again"
+                  data-testid="resend-invitation-btn"
+                  :disabled="busyInvitationIds.includes(inv.id)"
+                  @click="resendInvitation(inv)"
+                >
+                  <Send class="size-4" />
+                </Button>
                 <Button
                   variant="ghost"
                   size="sm"
                   aria-label="Cancel invitation"
                   data-testid="cancel-invitation-btn"
-                  :disabled="cancellingIds.includes(inv.id)"
+                  :disabled="busyInvitationIds.includes(inv.id)"
                   @click="cancelInvitation(inv.id)"
                 >
                   <Trash2 class="size-4 text-destructive" />

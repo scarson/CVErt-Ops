@@ -1478,7 +1478,7 @@ export interface paths {
         put?: never;
         /**
          * Create an invitation
-         * @description Stores an invitation to one email address and mails it. The number of invitation emails in an hour is limited; a request over a limit answers 429 with Retry-After, and nothing is stored or sent.
+         * @description Stores an invitation to one email address and mails it. The answer is a success also if no email went out; `email_error` then says why. No answer holds the invitation's link: accepting it proves that the address is the user's. The number of invitation emails in an hour is limited; a request over a limit answers 429 with Retry-After, and nothing is stored or sent.
          */
         post: operations["create-invitation"];
         delete?: never;
@@ -1515,7 +1515,7 @@ export interface paths {
         put?: never;
         /**
          * Resend an invitation email
-         * @description Mails a pending invitation again. The number of invitation emails in an hour is limited; a request over a limit answers 429 with Retry-After, and nothing is stored or sent.
+         * @description Mails a pending invitation again. The answer is a success also if no email went out; `email_error` then says why. No answer holds the invitation's link: accepting it proves that the address is the user's. The number of invitation emails in an hour is limited; a request over a limit answers 429 with Retry-After, and nothing is stored or sent.
          */
         post: operations["resend-invitation"];
         delete?: never;
@@ -3581,12 +3581,6 @@ export interface components {
             rejected: number;
         };
         InvitationEntry: {
-            /**
-             * Format: uri
-             * @description A URL to the JSON Schema for this object.
-             * @example /api/v1/schemas/InvitationEntry.json
-             */
-            readonly $schema?: string;
             created_at: string;
             email: string;
             expires_at: string;
@@ -3733,6 +3727,21 @@ export interface components {
             org_name?: string;
             /** @description Reason source (site_admin, org_owner, org_policy, per_member, db_error) */
             source: string;
+        };
+        MailedInvitation: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/MailedInvitation.json
+             */
+            readonly $schema?: string;
+            created_at: string;
+            email: string;
+            /** @description Why no email went out, with the recipient's address if the mail server refused it. Absent if the mail server has taken the email. The invitation stands either way, and can be mailed again. */
+            email_error?: string;
+            expires_at: string;
+            id: string;
+            role: string;
         };
         MeOutputBody: {
             /**
@@ -8641,7 +8650,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InvitationEntry"];
+                    "application/json": components["schemas"]["MailedInvitation"];
                 };
             };
             /** @description Error */
@@ -8707,7 +8716,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InvitationEntry"];
+                    "application/json": components["schemas"]["MailedInvitation"];
                 };
             };
             /** @description Error */

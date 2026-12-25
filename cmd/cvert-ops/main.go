@@ -586,7 +586,7 @@ func alertZombieSweepHandler(eval *alert.Evaluator, st *store.Store) worker.Hand
 
 // registerAlertJobs registers the alert evaluation queues on p. Both serve and worker call it.
 func registerAlertJobs(p *worker.Pool, st *store.Store, eval *alert.Evaluator) {
-	p.Register("alert_activation", activationHandler(eval))
+	p.Register(store.ActivationQueue, activationHandler(eval))
 	p.Register("alert_batch", alertBatchHandler(eval))
 	p.Register("alert_epss", alertEPSSHandler(eval))
 	p.Register("alert_zombie_sweep", alertZombieSweepHandler(eval, st))

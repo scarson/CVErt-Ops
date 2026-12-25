@@ -165,6 +165,7 @@ func TestEvaluateActivation_RedefinedRuleHasBaseline(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newMidScanFixture(t, ctx)
+	ageCorpus(t, ctx, f.tdb.DB()) // a CVE that changed lately is evaluated again as the scan ends
 
 	if err := f.scan(t, ctx, func() error {
 		f.redefine(t, ctx, setConditions(matchesLow))

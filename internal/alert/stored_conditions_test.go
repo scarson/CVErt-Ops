@@ -28,7 +28,7 @@ func TestEvaluateBatch_StoredConditionWithUnknownKeyFailsClosed(t *testing.T) {
 	ingestTargetedCVE(t, ctx, tdb, "CVE-2025-90021", "CRITICAL", published)
 	ingestTargetedCVE(t, ctx, tdb, "CVE-2025-90022", "CRITICAL", published)
 	ingestTargetedCVE(t, ctx, tdb, "CVE-2025-90023", "LOW", published)
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	var wantControlEvents int
 	if err := tdb.DB().QueryRowContext(ctx, `

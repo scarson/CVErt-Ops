@@ -41,7 +41,7 @@ func newRecheckFixture(t *testing.T) *recheckFixture {
 	evaluator := alert.New(tdb.AppStore.DB(), tdb.AppStore, alert.NewRuleCache(), log, 0)
 	evaluator.SetDispatcher(dispatcher)
 	return &recheckFixture{
-		tdb: tdb, db: tdb.DB(), orgID: createTestOrg(t, tdb.DB()),
+		tdb: tdb, db: tdb.DB(), orgID: tdb.MustCreateOrg(t, context.Background(), "alert evaluator").ID,
 		evaluator: evaluator, dispatcher: dispatcher,
 	}
 }
@@ -342,6 +342,7 @@ func TestRecheck_NullStoredHashRechecksOnceWithoutDuplicate(t *testing.T) {
 // TestRecheck_LateBindingProductRuleMatchesNewID: after a native advisory ID is promoted
 // to its CVE ID, the CNA rows are under the new ID and a product rule matches it.
 func TestRecheck_LateBindingProductRuleMatchesNewID(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newRecheckFixture(t)
 	const native, cveID = "GHSA-recheck-move", "CVE-2026-32006"

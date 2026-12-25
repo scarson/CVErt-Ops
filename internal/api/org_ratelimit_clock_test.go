@@ -1,5 +1,5 @@
 // ABOUTME: The org rate limiter's clock given through ServerDeps: with the clock held, a spent bucket stays spent
-// ABOUTME: and the request after the burst is refused; advancing the clock refills it. No database is used.
+// ABOUTME: and the request after the burst is refused; advancing the clock refills it. The shared test servers hold theirs.
 package api
 
 import (
@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/config"
+	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
 func TestServerDepsOrgRateLimitClockHoldsTheBucket(t *testing.T) {
@@ -39,5 +40,22 @@ func TestServerDepsOrgRateLimitClockHoldsTheBucket(t *testing.T) {
 	nowNanos.Add(int64(time.Second))
 	if !srv.allowOrgRequest(httptest.NewRecorder(), orgID, limit) {
 		t.Error("the request one second later was refused, want it admitted by the refill")
+	}
+}
+
+// TestSharedTestServersHoldTheOrgRateLimitClock checks that the package's shared test
+// servers refill no org's bucket, so a test that sends more requests than the burst is
+// refused on a slow machine too.
+func TestSharedTestServersHoldTheOrgRateLimitClock(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	registerServer, _ := newRegisterServer(t, db, "open")
+	for name, srv := range map[string]*Server{
+		"newTestServer":     newTestServer(t, db).srv,
+		"newRegisterServer": registerServer,
+	} {
+		if first, second := srv.orgRL.now(), srv.orgRL.now(); !first.Equal(second) {
+			t.Errorf("%s: the org rate limiter's clock went from %v to %v, want it held still", name, first, second)
+		}
 	}
 }

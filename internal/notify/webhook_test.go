@@ -30,7 +30,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/store"
 )
 
-// TestPlainHTTPClient_SurvivesCloseOfAnotherTestsServer closes http.DefaultTransport's
+// TestReceiverClient_SurvivesCloseOfAnotherTestsServer closes http.DefaultTransport's
 // idle connections, as every httptest.Server.Close does, from a PutIdleConn trace hook.
 // net/http calls that hook after it pools the connection of an answer with no body and
 // before it hands the answer to the caller, so the close lands in that gap on every send.
@@ -38,11 +38,12 @@ import (
 // called".
 //
 // It is not parallel: its closes could hit a parallel test that uses the default transport.
-func TestPlainHTTPClient_SurvivesCloseOfAnotherTestsServer(t *testing.T) {
+func TestReceiverClient_SurvivesCloseOfAnotherTestsServer(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK) // no body, so the connection is pooled before the answer is returned
 	}))
 	t.Cleanup(srv.Close)
+
 	var pooled atomic.Int32
 	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{PutIdleConn: func(err error) {
 		if err == nil {
@@ -50,8 +51,8 @@ func TestPlainHTTPClient_SurvivesCloseOfAnotherTestsServer(t *testing.T) {
 			http.DefaultTransport.(*http.Transport).CloseIdleConnections()
 		}
 	}})
-	client := plainHTTPClient(t)
 
+	client := receiverClient(t, srv.URL)
 	const n = 2000
 	for i := range n {
 		if err := notify.Send(ctx, client, notify.WebhookConfig{URL: srv.URL}, []byte(`{}`)); err != nil {
@@ -78,7 +79,7 @@ func TestSend_HMACHeadersCorrect(t *testing.T) {
 	payload := []byte(`[{"cve_id":"CVE-2024-1234","severity":"CRITICAL"}]`)
 	secret := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" // 64 hex chars = 32 bytes
 
-	err := notify.Send(context.Background(), plainHTTPClient(t), notify.WebhookConfig{
+	err := notify.Send(context.Background(), receiverClient(t, srv.URL), notify.WebhookConfig{
 		URL:           srv.URL,
 		SigningSecret: secret,
 	}, payload)
@@ -89,13 +90,10 @@ func TestSend_HMACHeadersCorrect(t *testing.T) {
 }
 
 func TestSend_Non2xxReturnsError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer srv.Close()
+	recv := newWebhookReceiver(t, answerEvery(http.StatusInternalServerError))
 
-	err := notify.Send(context.Background(), plainHTTPClient(t), notify.WebhookConfig{
-		URL: srv.URL, SigningSecret: "x",
+	err := notify.Send(context.Background(), receiverClient(t, recv.URL), notify.WebhookConfig{
+		URL: recv.URL, SigningSecret: "x",
 	}, []byte(`[]`))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "500")
@@ -143,15 +141,14 @@ func TestSend_RetryAfter(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			header := tc.retryAfter()
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			recv := newWebhookReceiver(t, func(_ int, w http.ResponseWriter) {
 				if header != "" {
 					w.Header().Set("Retry-After", header)
 				}
 				w.WriteHeader(tc.status)
-			}))
-			defer srv.Close()
+			})
 
-			err := notify.Send(context.Background(), plainHTTPClient(t), notify.WebhookConfig{URL: srv.URL}, []byte(`{}`))
+			err := notify.Send(context.Background(), receiverClient(t, recv.URL), notify.WebhookConfig{URL: recv.URL}, []byte(`{}`))
 			statusErr, ok := errors.AsType[*notify.StatusError](err)
 			require.True(t, ok, "error %v must be a *notify.StatusError", err)
 			assert.Equal(t, tc.status, statusErr.StatusCode)
@@ -175,7 +172,7 @@ func TestSend_DeniedHeaderStripped(t *testing.T) {
 
 	secret := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	payload := []byte(`[]`)
-	err := notify.Send(context.Background(), plainHTTPClient(t), notify.WebhookConfig{
+	err := notify.Send(context.Background(), receiverClient(t, srv.URL), notify.WebhookConfig{
 		URL:           srv.URL,
 		SigningSecret: secret,
 		CustomHeaders: map[string]string{
@@ -220,7 +217,7 @@ func TestSend_SecondarySignatureEmittedWhenSet(t *testing.T) {
 	secondary := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	payload := []byte(`{"cve_id":"CVE-2024-9999"}`)
 
-	err := notify.Send(context.Background(), plainHTTPClient(t), notify.WebhookConfig{
+	err := notify.Send(context.Background(), receiverClient(t, srv.URL), notify.WebhookConfig{
 		URL:                    srv.URL,
 		SigningSecret:          primary,
 		SigningSecretSecondary: secondary,
@@ -252,7 +249,7 @@ func TestSend_SecondarySignatureAbsentWhenNotSet(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	err := notify.Send(context.Background(), plainHTTPClient(t), notify.WebhookConfig{
+	err := notify.Send(context.Background(), receiverClient(t, srv.URL), notify.WebhookConfig{
 		URL:           srv.URL,
 		SigningSecret: "x",
 	}, []byte(`[]`))
@@ -279,7 +276,7 @@ func TestSend_DeniedHeaderMixedCase(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	err := notify.Send(context.Background(), plainHTTPClient(t), notify.WebhookConfig{
+	err := notify.Send(context.Background(), receiverClient(t, srv.URL), notify.WebhookConfig{
 		URL:           srv.URL,
 		SigningSecret: "x",
 		CustomHeaders: map[string]string{
@@ -304,8 +301,9 @@ func TestSend_DeniedHeaderMixedCase(t *testing.T) {
 
 func TestSend_NetworkError(t *testing.T) {
 	// Point at a port that's not listening.
-	err := notify.Send(context.Background(), plainHTTPClient(t), notify.WebhookConfig{
-		URL: "http://127.0.0.1:1", SigningSecret: "x",
+	refusedURL := "http://127.0.0.1:" + closedPort(t)
+	err := notify.Send(context.Background(), receiverClient(t, refusedURL), notify.WebhookConfig{
+		URL: refusedURL, SigningSecret: "x",
 	}, []byte(`[]`))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "webhook POST")
@@ -359,7 +357,7 @@ func TestSend_ErrorHidesURLPath(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			err := notify.Send(context.Background(), plainHTTPClient(t), notify.WebhookConfig{URL: tc.url}, []byte(`[]`))
+			err := notify.Send(context.Background(), receiverClient(t, "http://127.0.0.1:"+port), notify.WebhookConfig{URL: tc.url}, []byte(`[]`))
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.wantText)
 			assert.NotContains(t, err.Error(), "xoxSecretToken")
@@ -409,7 +407,7 @@ func TestSend_MalformedRedirectLocationHidesURLPath(t *testing.T) {
 			t.Parallel()
 			srv := redirectEchoingPath(t, location)
 			for _, suffix := range []string{"/services/T0/B0/secret", "/services/T0/B0/secret?token=querysecret"} {
-				err := notify.Send(context.Background(), plainHTTPClient(t), notify.WebhookConfig{URL: srv.URL + suffix}, []byte(`[]`))
+				err := notify.Send(context.Background(), receiverClient(t, srv.URL), notify.WebhookConfig{URL: srv.URL + suffix}, []byte(`[]`))
 				require.Error(t, err)
 				assert.Equal(t, `webhook POST: Post "`+srv.URL+`/***": `+malformedLocationDiagnostic, err.Error())
 				for _, leaked := range []string{"secret", "services/", "%zz"} {
@@ -431,7 +429,7 @@ func TestSend_TimeoutKeepsItsType(t *testing.T) {
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() { close(release) })
 
-	client := plainHTTPClient(t)
+	client := receiverClient(t, srv.URL)
 	client.Timeout = 50 * time.Millisecond
 	err := notify.Send(context.Background(), client, notify.WebhookConfig{URL: srv.URL + "/services/T0/B0/secret"}, []byte(`[]`))
 	var urlErr *url.Error
@@ -465,8 +463,9 @@ func TestErrorForOrg(t *testing.T) {
 	assert.Equal(t, wrapped, notify.ErrorForOrg(wrapped))
 
 	// A failure before any answer can name the address a host name resolved to.
-	dialErr := notify.Send(context.Background(), plainHTTPClient(t), notify.WebhookConfig{
-		URL: "http://127.0.0.1:1", SigningSecret: "x",
+	refusedURL := "http://127.0.0.1:" + closedPort(t)
+	dialErr := notify.Send(context.Background(), receiverClient(t, refusedURL), notify.WebhookConfig{
+		URL: refusedURL, SigningSecret: "x",
 	}, []byte(`[]`))
 	require.Error(t, dialErr)
 	assert.Equal(t, notify.ErrCauseWithheld, notify.ErrorForOrg(dialErr))
@@ -474,37 +473,31 @@ func TestErrorForOrg(t *testing.T) {
 }
 
 func TestSend_ContextCancellation(t *testing.T) {
-	var requests atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		requests.Add(1)
-		w.WriteHeader(http.StatusOK)
-	}))
+	recv := newWebhookReceiver(t, nil)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel before the send: it must fail without reaching the server.
 
-	err := notify.Send(ctx, plainHTTPClient(t), notify.WebhookConfig{
-		URL: srv.URL, SigningSecret: "x",
+	err := notify.Send(ctx, receiverClient(t, recv.URL), notify.WebhookConfig{
+		URL: recv.URL, SigningSecret: "x",
 	}, []byte(`[]`))
 	// Close waits for any request still in its handler, so the count below is final.
-	srv.Close()
+	recv.Close()
 	require.ErrorIs(t, err, context.Canceled)
-	assert.Zero(t, requests.Load(), "a cancelled send must not reach the server")
+	assert.Empty(t, recv.received(), "a cancelled send must not reach the server")
 }
 
 func TestSend_EmptySecret_NoSignatureHeaders(t *testing.T) {
-	var capturedHeaders http.Header
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		capturedHeaders = r.Header.Clone()
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
+	recv := newWebhookReceiver(t, nil)
 
-	err := notify.Send(context.Background(), plainHTTPClient(t), notify.WebhookConfig{
-		URL:           srv.URL,
+	err := notify.Send(context.Background(), receiverClient(t, recv.URL), notify.WebhookConfig{
+		URL:           recv.URL,
 		SigningSecret: "",
 	}, []byte(`{"test":true}`))
 	require.NoError(t, err)
+	headers := recv.receivedHeaders()
+	require.Len(t, headers, 1)
+	capturedHeaders := headers[0]
 
 	// Signature headers must NOT be present when secret is empty.
 	assert.Empty(t, capturedHeaders.Get("X-CVErtOps-Signature"), "signature header should be absent with empty secret")
@@ -512,19 +505,17 @@ func TestSend_EmptySecret_NoSignatureHeaders(t *testing.T) {
 }
 
 func TestSend_NonEmptySecret_SignatureHeadersPresent(t *testing.T) {
-	var capturedHeaders http.Header
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		capturedHeaders = r.Header.Clone()
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
+	recv := newWebhookReceiver(t, nil)
 
 	secret := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	err := notify.Send(context.Background(), plainHTTPClient(t), notify.WebhookConfig{
-		URL:           srv.URL,
+	err := notify.Send(context.Background(), receiverClient(t, recv.URL), notify.WebhookConfig{
+		URL:           recv.URL,
 		SigningSecret: secret,
 	}, []byte(`{"test":true}`))
 	require.NoError(t, err)
+	headers := recv.receivedHeaders()
+	require.Len(t, headers, 1)
+	capturedHeaders := headers[0]
 
 	// Signature headers MUST be present when secret is non-empty.
 	assert.NotEmpty(t, capturedHeaders.Get("X-CVErtOps-Signature"), "signature header should be present with non-empty secret")
@@ -534,10 +525,7 @@ func TestSend_NonEmptySecret_SignatureHeadersPresent(t *testing.T) {
 
 func TestBuildSafeClient_BlocksPrivateIPs(t *testing.T) {
 	// Start a local httptest server (binds to 127.0.0.1).
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
+	srv := newWebhookReceiver(t, nil)
 
 	client, err := notify.BuildSafeClient(notify.PrivateDestinations{})
 	require.NoError(t, err)
@@ -568,28 +556,21 @@ func TestBuildSafeClient_ReturnsValidClient(t *testing.T) {
 }
 
 func TestSend_RedirectRejected(t *testing.T) {
-	inner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer inner.Close()
+	inner := newWebhookReceiver(t, nil)
 
 	outer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, inner.URL, http.StatusFound)
 	}))
 	defer outer.Close()
 
-	client := &http.Client{
-		Timeout: 2 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	err := notify.Send(context.Background(), client, notify.WebhookConfig{
+	// Both receivers are allowed, so only the redirect policy keeps the request from inner.
+	err := notify.Send(context.Background(), receiverClient(t, outer.URL, inner.URL), notify.WebhookConfig{
 		URL: outer.URL, SigningSecret: "x",
 	}, []byte(`[]`))
 	// Non-2xx (302) → error
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "302")
+	assert.Empty(t, inner.received(), "the redirect's target must get no request")
 }
 
 func TestChannelWebhookConfig_CustomHeadersReachReceiver(t *testing.T) {
@@ -610,7 +591,7 @@ func TestChannelWebhookConfig_CustomHeadersReachReceiver(t *testing.T) {
 	withCustomHeaders := channel(`{"url":"` + srv.URL + `","custom_headers":{"Authorization":"Bearer tk_test"}}`)
 	cfg, err := notify.ChannelWebhookConfig(withCustomHeaders, notify.SecretKeys, discardLog)
 	require.NoError(t, err)
-	err = notify.Send(context.Background(), plainHTTPClient(t), cfg, []byte(`[]`))
+	err = notify.Send(context.Background(), receiverClient(t, srv.URL), cfg, []byte(`[]`))
 	require.NoError(t, err, "header set in custom_headers must reach the receiver")
 
 	// Only custom_headers is applied to deliveries; a config with any other key is refused.

@@ -297,8 +297,11 @@ func (w *Worker) deliver(ctx context.Context, row store.ClaimedDelivery) {
 		failure := store.DeliveryFailure{Detail: "channel lookup failed", ForOrg: "channel lookup failed"}
 		if err != nil {
 			failure.Detail = fmt.Sprintf("channel lookup failed: %v", err)
+			w.log.Error("get channel for delivery", "channel_id", row.ChannelID, "err", err)
+		} else {
+			// The lookup leaves out a deleted channel, whose queued deliveries stay queued.
+			w.log.Info("delivery failed: its channel was deleted", "id", row.ID, "channel_id", row.ChannelID)
 		}
-		w.log.Error("get channel for delivery", "channel_id", row.ChannelID, "err", err)
 		w.exhaust(ctx, row, failure)
 		metrics.NotificationDeliveriesTotal.WithLabelValues("unknown", "failure").Inc()
 		metrics.NotificationDeliveryDuration.WithLabelValues("unknown").Observe(time.Since(start).Seconds())

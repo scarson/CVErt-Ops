@@ -40,7 +40,7 @@ func TestWorker_Digest_RunWithoutChannelCounts(t *testing.T) {
 	const day = 24 * time.Hour
 	makeDue(due.Add(-2 * day))
 	seed("CVE-2026-3001", due.Add(-day))
-	w := newTestWorker(s, plainHTTPClient(t), digestWorkerConfig)
+	w := newTestWorker(s, receiverClient(t), digestWorkerConfig)
 	w.RunDigestOnce(ctx)
 	if n := len(digestPayloads(t, ctx, s.DB(), report.ID)); n != 0 {
 		t.Fatalf("a report without a channel made %d deliveries, want 0", n)

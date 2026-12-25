@@ -24,9 +24,11 @@ import (
 // matters here.
 func ingestCVEs(t *testing.T, s *testutil.TestDB, cveIDs ...string) {
 	t.Helper()
-	for _, id := range cveIDs {
-		ingestPatch(t, s, "nvd", feed.CanonicalPatch{CVEID: id})
+	specs := make([]testutil.CVESpec, len(cveIDs))
+	for i, id := range cveIDs {
+		specs[i].ID = id
 	}
+	s.IngestCVEs(t, context.Background(), "nvd", specs)
 }
 
 // activationEventRow is the part of an alert event that the activation writers decide.
@@ -123,9 +125,9 @@ func TestRecordActivationAlertEvents_MatchesPerEventPath(t *testing.T) {
 	}
 
 	setUp := func(name string) uuid.UUID {
-		rule := mustCreateAlertRule(t, s, ctx, org.ID, name)
+		rule := s.MustCreateAlertRule(t, ctx, org.ID, name)
 		for _, e := range []struct{ cve, hash string }{{openCVE, "h"}, {resolvedCVE, "h"}, {rehashedCVE, "h1"}} {
-			if _, _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, e.cve, e.hash, nil); err != nil {
+			if _, _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, e.cve, e.hash, testutil.FirePayload(e.cve)); err != nil {
 				t.Fatalf("setup RecordAlertEvent %s: %v", e.cve, err)
 			}
 		}
@@ -140,7 +142,7 @@ func TestRecordActivationAlertEvents_MatchesPerEventPath(t *testing.T) {
 	perEventRule := setUp("ActivationPagePerEvent")
 	perEventBefore := feedPositions(t, s, perEventRule)
 	// The per-event path records fires with delivery suppressed while the org is suspended.
-	setOrgSuspended(t, s, org.ID, true)
+	s.SetOrgSuspended(t, ctx, org.ID, true)
 	for _, m := range page {
 		var exists bool
 		if err := s.DB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM cves WHERE cve_id = $1)`, m.CVEID).Scan(&exists); err != nil {
@@ -149,11 +151,11 @@ func TestRecordActivationAlertEvents_MatchesPerEventPath(t *testing.T) {
 		if !exists {
 			continue
 		}
-		if _, _, err := s.RecordAlertEvent(ctx, org.ID, perEventRule, m.CVEID, m.MaterialHash, nil); err != nil {
+		if _, _, err := s.RecordAlertEvent(ctx, org.ID, perEventRule, m.CVEID, m.MaterialHash, testutil.FirePayload(m.CVEID)); err != nil {
 			t.Fatalf("RecordAlertEvent %s: %v", m.CVEID, err)
 		}
 	}
-	setOrgSuspended(t, s, org.ID, false)
+	s.SetOrgSuspended(t, ctx, org.ID, false)
 	want := readActivationEvents(t, s, perEventRule, perEventBefore)
 
 	pageRule := setUp("ActivationPageBatched")
@@ -220,7 +222,7 @@ func TestRecordSuspendedOrgAlertEvents(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	org := s.MustCreateOrg(t, ctx, "SuspendedPageOrg")
-	rule := mustCreateAlertRule(t, s, ctx, org.ID, "SuspendedPageRule")
+	rule := s.MustCreateAlertRule(t, ctx, org.ID, "SuspendedPageRule")
 
 	const newCVE, resolvedCVE = "CVE-2024-87401", "CVE-2024-87402"
 	ingestCVEs(t, s, newCVE, resolvedCVE)
@@ -239,7 +241,7 @@ func TestRecordSuspendedOrgAlertEvents(t *testing.T) {
 		t.Errorf("active org: events changed from %v to %v, want nothing written", before, after)
 	}
 
-	setOrgSuspended(t, s, org.ID, true)
+	s.SetOrgSuspended(t, ctx, org.ID, true)
 	written, suspended, err = s.RecordSuspendedOrgAlertEvents(ctx, org.ID, rule.ID, page)
 	if err != nil {
 		t.Fatalf("RecordSuspendedOrgAlertEvents (suspended org): %v", err)
@@ -271,7 +273,7 @@ func TestRecordSuspendedOrgAlertEvents_Supersession(t *testing.T) {
 
 	writePage := func(t *testing.T, orgID, ruleID uuid.UUID, page []store.AlertEventMatch) int64 {
 		t.Helper()
-		setOrgSuspended(t, s, orgID, true)
+		s.SetOrgSuspended(t, ctx, orgID, true)
 		n, suspended, err := s.RecordSuspendedOrgAlertEvents(ctx, orgID, ruleID, page)
 		if err != nil {
 			t.Fatalf("RecordSuspendedOrgAlertEvents: %v", err)
@@ -287,7 +289,7 @@ func TestRecordSuspendedOrgAlertEvents_Supersession(t *testing.T) {
 	// survive with or without retirement.
 	t.Run("open pair and missing CVE", func(t *testing.T) {
 		org := s.MustCreateOrg(t, ctx, "PageSupersessionOpenOrg")
-		r := mustCreateAlertRule(t, s, ctx, org.ID, "PageSupersessionOpenRule")
+		r := s.MustCreateAlertRule(t, ctx, org.ID, "PageSupersessionOpenRule")
 		const cveX, cveM = "CVE-2024-72170", "CVE-2024-72171"
 		x := newCVEVersions(t, s, cveX)
 		pA, pB, pM := fanoutPayloadFor(t, cveX, 0.61), fanoutPayloadFor(t, cveX, 0.62), fanoutPayloadFor(t, cveM, 0.63)
@@ -332,7 +334,7 @@ func TestRecordSuspendedOrgAlertEvents_Supersession(t *testing.T) {
 	// retires the owed payload at the older hash.
 	t.Run("unseen pair repeated", func(t *testing.T) {
 		org := s.MustCreateOrg(t, ctx, "PageSupersessionUnseenOrg")
-		r := mustCreateAlertRule(t, s, ctx, org.ID, "PageSupersessionUnseenRule")
+		r := s.MustCreateAlertRule(t, ctx, org.ID, "PageSupersessionUnseenRule")
 		const cveY = "CVE-2024-72180"
 		y := newCVEVersions(t, s, cveY)
 		pA := fanoutPayloadFor(t, cveY, 0.71)
@@ -364,7 +366,7 @@ func TestRecordSuspendedOrgAlertEvents_Supersession(t *testing.T) {
 	// payload without error.
 	t.Run("two hashes and a third owed", func(t *testing.T) {
 		org := s.MustCreateOrg(t, ctx, "PageSupersessionTwoHashOrg")
-		r := mustCreateAlertRule(t, s, ctx, org.ID, "PageSupersessionTwoHashRule")
+		r := s.MustCreateAlertRule(t, ctx, org.ID, "PageSupersessionTwoHashRule")
 		const cveZ = "CVE-2024-72190"
 		z := newCVEVersions(t, s, cveZ)
 		pT := fanoutPayloadFor(t, cveZ, 0.81)
@@ -393,7 +395,7 @@ func TestRecordActivationAlertEvents_FullPage(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	org := s.MustCreateOrg(t, ctx, "ActivationFullPageOrg")
-	rule := mustCreateAlertRule(t, s, ctx, org.ID, "ActivationFullPageRule")
+	rule := s.MustCreateAlertRule(t, ctx, org.ID, "ActivationFullPageRule")
 
 	page := make([]store.AlertEventMatch, 1000)
 	ids := make([]string, len(page))
@@ -428,7 +430,7 @@ func TestRecordActivationAlertEvents_TakesFeedLock(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	org := s.MustCreateOrg(t, ctx, "ActivationFeedLockOrg")
-	rule := mustCreateAlertRule(t, s, ctx, org.ID, "ActivationFeedLockRule")
+	rule := s.MustCreateAlertRule(t, ctx, org.ID, "ActivationFeedLockRule")
 	const cve = "CVE-2024-86001"
 	ingestCVEs(t, s, cve)
 
@@ -464,7 +466,7 @@ func TestRecordActivationAlertEvents_AppRole(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	org := s.MustCreateOrg(t, ctx, "ActivationAppRoleOrg")
-	rule := mustCreateAlertRule(t, s, ctx, org.ID, "ActivationAppRoleRule")
+	rule := s.MustCreateAlertRule(t, ctx, org.ID, "ActivationAppRoleRule")
 	const cve = "CVE-2024-86101"
 	ingestCVEs(t, s, cve)
 	page := []store.AlertEventMatch{{CVEID: cve, MaterialHash: "h"}}
@@ -489,7 +491,7 @@ func TestRecordActivationAlertEvents_RetentionDeletesEventDuringPage(t *testing.
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	org := s.MustCreateOrg(t, ctx, "ActivationRetentionRaceOrg")
-	rule := mustCreateAlertRule(t, s, ctx, org.ID, "ActivationRetentionRaceRule")
+	rule := s.MustCreateAlertRule(t, ctx, org.ID, "ActivationRetentionRaceRule")
 	const cve = "CVE-2024-86201"
 	// The page skips a pair whose CVE has no cves row, before it could wait on the event.
 	ingestPatch(t, s, "nvd", feed.CanonicalPatch{CVEID: cve})
@@ -545,7 +547,7 @@ func TestRecordActivationAlertEvents_ReopenTimeIsRecordingStatementStart(t *test
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	org := s.MustCreateOrg(t, ctx, "ActivationReopenTimeOrg")
-	rule := mustCreateAlertRule(t, s, ctx, org.ID, "ActivationReopenTimeRule")
+	rule := s.MustCreateAlertRule(t, ctx, org.ID, "ActivationReopenTimeRule")
 	const cve = "CVE-2024-86301"
 	ingestPatch(t, s, "nvd", feed.CanonicalPatch{CVEID: cve})
 

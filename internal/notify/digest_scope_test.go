@@ -7,11 +7,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -87,7 +84,7 @@ func TestWorker_Digest_WatchlistScope(t *testing.T) {
 	ingestPackageCVE(t, ctx, s, "CVE-2026-51001", "widget")
 	ingestPackageCVE(t, ctx, s, "CVE-2026-51002", "sprocket")
 
-	newTestWorker(s, plainHTTPClient(t), digestWorkerConfig).RunDigestOnce(ctx)
+	newTestWorker(s, receiverClient(t), digestWorkerConfig).RunDigestOnce(ctx)
 
 	for _, tc := range []struct {
 		report *store.ScheduledReportRow
@@ -143,7 +140,7 @@ func TestWorker_Digest_EmptyScope(t *testing.T) {
 	}
 	ingestPackageCVE(t, ctx, s, "CVE-2026-52001", "widget")
 
-	w := newTestWorker(s, plainHTTPClient(t), digestWorkerConfig)
+	w := newTestWorker(s, receiverClient(t), digestWorkerConfig)
 	log := notify.CaptureLog(w)
 	w.RunDigestOnce(ctx)
 
@@ -233,12 +230,8 @@ func TestWorker_Start_DigestDoesNotBlockClaims(t *testing.T) {
 	if _, err := s.DB().ExecContext(ctx, `UPDATE notification_channels SET deleted_at = now() WHERE org_id = $1`, org.ID); err != nil {
 		t.Fatalf("delete the report's channel: %v", err)
 	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
-	channel, _, err := notify.CreateChannel(s, ctx, org.ID, "Hook", "webhook", json.RawMessage(`{"url":"`+srv.URL+`"}`))
+	recv := newWebhookReceiver(t, nil)
+	channel, _, err := notify.CreateChannel(s, ctx, org.ID, "Hook", "webhook", json.RawMessage(`{"url":"`+recv.URL+`"}`))
 	if err != nil {
 		t.Fatalf("CreateChannel: %v", err)
 	}
@@ -269,7 +262,7 @@ func TestWorker_Start_DigestDoesNotBlockClaims(t *testing.T) {
 	}
 
 	release := holdOrg(t, ctx, s, org.ID)
-	w := newTestWorker(s, plainHTTPClient(t), digestWorkerConfig)
+	w := newTestWorker(s, receiverClient(t, recv.URL), digestWorkerConfig)
 	log := notify.CaptureLog(w)
 	notify.SetTickIntervals(w, 20*time.Millisecond, 20*time.Millisecond)
 	_, stopped := startWorker(t, w)
@@ -312,7 +305,7 @@ func TestWorker_Start_ShutdownCancelsDigest(t *testing.T) {
 	report := newBoundReport(t, ctx, s, org.ID, dueReportParams("Shutdown", true))
 
 	holdOrg(t, ctx, s, org.ID)
-	w := newTestWorker(s, plainHTTPClient(t), digestWorkerConfig)
+	w := newTestWorker(s, receiverClient(t), digestWorkerConfig)
 	log := notify.CaptureLog(w)
 	notify.SetTickIntervals(w, time.Hour, 20*time.Millisecond)
 	stop, stopped := startWorker(t, w)
@@ -357,7 +350,7 @@ func TestWorker_Digest_ScopeChangedDuringRun(t *testing.T) {
 	if _, err := holder.ExecContext(ctx, `LOCK TABLE cve_affected_packages IN ACCESS EXCLUSIVE MODE`); err != nil {
 		t.Fatalf("lock table: %v", err)
 	}
-	w := newTestWorker(s, plainHTTPClient(t), digestWorkerConfig)
+	w := newTestWorker(s, receiverClient(t), digestWorkerConfig)
 	log := notify.CaptureLog(w)
 	done := make(chan struct{})
 	go func() {
@@ -417,7 +410,7 @@ func TestWorker_Digest_StatementTimeout(t *testing.T) {
 
 	cfg := digestWorkerConfig
 	cfg.DigestStatementTimeoutMS = 200
-	w := newTestWorker(s, plainHTTPClient(t), cfg)
+	w := newTestWorker(s, receiverClient(t), cfg)
 	log := notify.CaptureLog(w)
 	runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -456,7 +449,7 @@ func TestWorker_Digest_FailingReportsDoNotHoldUpOthers(t *testing.T) {
 	}
 	good := newBoundReport(t, ctx, s, org.ID, dueReportParams("Good", true))
 
-	w := newTestWorker(s, plainHTTPClient(t), digestWorkerConfig)
+	w := newTestWorker(s, receiverClient(t), digestWorkerConfig)
 	log := notify.CaptureLog(w)
 	w.RunDigestOnce(ctx)
 	if n := strings.Count(log.String(), "execute digest report"); n != len(failing) {

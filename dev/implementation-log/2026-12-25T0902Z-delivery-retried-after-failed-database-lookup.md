@@ -11,6 +11,7 @@
 | Failed channel lookup | `internal/notify/worker.go` | An error from the channel lookup is recorded by `recordFailure`, the function that records a failed send: one attempt, the same backoff, limit, log record and metrics (channel type `unknown`). A deleted channel still ends the delivery at once |
 | Failed name lookup | `internal/notify/worker.go`, `internal/notify/chunked_delivery.go` | An error from the read of the rule, report or organization name is recorded the same way. No message goes out under the general names ("Alert Rule", "Digest Report", "Organization") because of a database error |
 | Rule run rows | `internal/alert/evaluator.go` | The realtime, batch and EPSS paths write the `alert_rule_runs` row through `recordRun`, which logs a failed write at Error |
+| Runbook | `docs/deployment/runbooks/delivery-failure.md` | What `last_error` says for a deleted channel and for a failed lookup |
 
 ## Key implementation decisions
 
@@ -26,4 +27,5 @@
 ## Quality checks
 
 - **go build ./..., go vet and golangci-lint on the changed packages:** clean
+- **Edge cases with tests:** a name lookup that fails after the first Slack message was sent keeps the chunk progress and the heading; a rule with no row is not an error, and its message goes out under the general name; when the lookup and the write of its retry both fail, the delivery stays claimed with no attempt counted, and is sent once after stuck-delivery recovery.
 - **Tests:** the worker tests of `internal/notify` and the realtime, batch, EPSS and resolution tests of `internal/alert` pass with `-race`. The full suites run in CI on the pull request.

@@ -28,7 +28,6 @@
 - **`StackIndex` tells a member name from its value** by the parity of the object's length.
 - **huma reads the body itself**, so a middleware that read it must hand on the same bytes and the same read error, or a body over the size limit no longer answers 413.
 - **`maxlength` in a browser counts UTF-16 units**, the server counts code points: a form can stop earlier for emoji, never later.
-- **`max_stack_depth` can be lowered per session to 100 kB**, which gives a test a query the database refuses without a large one.
 
 ## Quality checks
 

@@ -1792,12 +1792,16 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Start linking the caller's account to the org's SSO identity
-         * @description Redirects the browser to the identity provider. The provider returns to /auth/oidc/link-callback.
+         * Describe the org's SSO connection to a member who may link to it
+         * @description What the web app shows a member before they link: the org, the connection, its issuer and the member's own linked identities. It starts nothing.
          */
-        get: operations["link-sso-identity"];
+        get: operations["get-sso-link"];
         put?: never;
-        post?: never;
+        /**
+         * Start linking the caller's account to an identity at the org's SSO provider
+         * @description A user whose account has a password sends current_password. One whose account has none must have signed in at most 10 minutes ago; otherwise the answer is 403 with problem type urn:cvert:error:recent-sign-in-required: sign out, sign in again and repeat the request. The answer sets a cookie that lets this browser session finish this link once, within 5 minutes. The provider returns the browser to /auth/oidc/link-callback, which sends it on to the web app's link page.
+         */
+        post: operations["start-sso-link"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4486,6 +4490,33 @@ export interface components {
             mfa_remember_device_days: number;
             mfa_required_all: boolean;
         };
+        SsoLinkEntry: {
+            /** @description The email address the provider gave with the identity. */
+            email: string;
+            /**
+             * Format: date-time
+             * @description When the identity was linked.
+             */
+            linked_at: string;
+        };
+        SsoLinkPageResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/SsoLinkPageResponse.json
+             */
+            readonly $schema?: string;
+            /** @description Name the org's owner gave the SSO connection. */
+            display_name: string;
+            /** @description False when the connection is disabled: it takes no link and no sign-in. */
+            enabled: boolean;
+            /** @description The identity provider. Whoever runs it can sign in as the user of any identity linked to it. */
+            issuer_url: string;
+            /** @description The caller's own identities linked through the connection. */
+            links: components["schemas"]["SsoLinkEntry"][];
+            /** @description Name of the organization. */
+            org_name: string;
+        };
         SsoResponse: {
             /**
              * Format: uri
@@ -4504,6 +4535,28 @@ export interface components {
             org_id: string;
             scopes: string[];
             updated_at: string;
+        };
+        StartSSOLinkBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/StartSSOLinkBody.json
+             */
+            readonly $schema?: string;
+            /** @description Current password. Required for an account that has one */
+            current_password?: string;
+            /** @description The issuer_url the user was shown and agreed to. If the connection has another one by now, the answer is 409. */
+            issuer_url: string;
+        };
+        StartSSOLinkResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/StartSSOLinkResponse.json
+             */
+            readonly $schema?: string;
+            /** @description The identity provider's address to open in the same browser within 5 minutes. */
+            authorization_url: string;
         };
         SummarizeResponse: {
             /**
@@ -9576,7 +9629,7 @@ export interface operations {
             };
         };
     };
-    "link-sso-identity": {
+    "get-sso-link": {
         parameters: {
             query?: never;
             header?: never;
@@ -9588,14 +9641,50 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Found */
-            302: {
+            /** @description OK */
+            200: {
                 headers: {
-                    Location?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    "text/html": string;
+                    "application/json": components["schemas"]["SsoLinkPageResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "start-sso-link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization ID */
+                org_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartSSOLinkBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StartSSOLinkResponse"];
                 };
             };
             /** @description Error */

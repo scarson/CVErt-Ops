@@ -5,6 +5,8 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -419,39 +421,117 @@ func TestOIDCFlow_CrossOrgIsolation(t *testing.T) {
 
 // ── Identity linking helpers ────────────────────────────────────────────────
 
-// doLinkInit starts the SSO identity link flow and returns state + nonce cookies.
-func doLinkInit(t *testing.T, ctx context.Context, ts *httptest.Server, orgID, accessToken string) (stateCookie, nonceCookie *http.Cookie) {
+// linkFlow is a link that a member has started: the cookie that carries it and the state
+// and nonce that the identity provider is sent.
+type linkFlow struct {
+	cookie *http.Cookie
+	state  string
+	nonce  string
+}
+
+// linkAnswer is a response of the link endpoints, read in full.
+type linkAnswer struct {
+	status int
+	header http.Header
+	body   []byte
+}
+
+func readLinkAnswer(t *testing.T, resp *http.Response) linkAnswer {
 	t.Helper()
-	client := ts.Client()
-	client.CheckRedirect = noRedirect
-	initReq, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/orgs/"+orgID+"/sso/link", nil)
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	return linkAnswer{status: resp.StatusCode, header: resp.Header, body: body}
+}
+
+// cookies returns the cookies that the response sets.
+func (a linkAnswer) cookies() []*http.Cookie {
+	return (&http.Response{Header: a.header}).Cookies() //nolint:exhaustruct // only the cookies are read
+}
+
+// cookie returns the value of the cookie that the response sets, "" for none.
+func (a linkAnswer) cookie(name string) string {
+	return cookieValue(&http.Response{Header: a.header}, name) //nolint:exhaustruct // only the cookies are read
+}
+
+// postLinkStart sends POST /orgs/{org_id}/sso/link as the web app does.
+func postLinkStart(t *testing.T, ctx context.Context, ts *httptest.Server, orgID, body string, cookies ...*http.Cookie) linkAnswer {
+	t.Helper()
+	ts.Client().CheckRedirect = noRedirect
+	resp := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/orgs/"+orgID+"/sso/link", body, cookies)
+	defer resp.Body.Close() //nolint:errcheck // read in full
+	return readLinkAnswer(t, resp)
+}
+
+// linkFlowOf reads the started link from an answer to postLinkStart, which must be a 200.
+func linkFlowOf(t *testing.T, answer linkAnswer) linkFlow {
+	t.Helper()
+	if answer.status != http.StatusOK {
+		t.Fatalf("link start: got %d %s, want 200", answer.status, answer.body)
+	}
+	var started struct {
+		AuthorizationURL string `json:"authorization_url"`
+	}
+	if err := json.Unmarshal(answer.body, &started); err != nil {
+		t.Fatalf("decode %s: %v", answer.body, err)
+	}
+	authURL, err := url.Parse(started.AuthorizationURL)
+	if err != nil {
+		t.Fatalf("parse authorization_url: %v", err)
+	}
+	cookie := answer.cookie("sso_link_flow")
+	state, nonce := authURL.Query().Get("state"), authURL.Query().Get("nonce")
+	if cookie == "" || state == "" || nonce == "" {
+		t.Fatalf("link start: cookie %q, state %q, nonce %q, want all three", cookie, state, nonce)
+	}
+	return linkFlow{cookie: requestCookie("sso_link_flow", cookie), state: state, nonce: nonce}
+}
+
+// doLinkInit starts a link to the org's SSO connection with the password that
+// setupOIDCConnection gives its owner.
+func doLinkInit(t *testing.T, ctx context.Context, ts *httptest.Server, orgID, accessToken string) linkFlow {
+	t.Helper()
+	session := requestCookie("access_token", accessToken)
+	resp := doSessionRequest(t, ctx, ts, http.MethodGet, "/api/v1/orgs/"+orgID+"/sso/link", "", []*http.Cookie{session})
+	defer resp.Body.Close() //nolint:errcheck // read in full
+	page := readLinkAnswer(t, resp)
+	var shown struct {
+		IssuerURL string `json:"issuer_url"`
+	}
+	if err := json.Unmarshal(page.body, &shown); err != nil || page.status != http.StatusOK {
+		t.Fatalf("link page data: got %d (%v), want 200", page.status, err)
+	}
+	return linkFlowOf(t, postLinkStart(t, ctx, ts, orgID, fmt.Sprintf(`{"issuer_url":%q,"current_password":"test-password-1234"}`, shown.IssuerURL), session))
+}
+
+// doLinkCallback has the identity provider send the browser back with state and a code.
+func doLinkCallback(t *testing.T, ctx context.Context, ts *httptest.Server, state string, cookies ...*http.Cookie) linkAnswer {
+	t.Helper()
+	ts.Client().CheckRedirect = noRedirect
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/auth/oidc/link-callback?code=mock-code&state="+url.QueryEscape(state), nil)
 	if err != nil {
 		t.Fatalf("new request: %v", err)
 	}
-	initReq.AddCookie(requestCookie("access_token", accessToken))
-	initResp, err := client.Do(initReq) //nolint:gosec // G704 false positive
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
 	if err != nil {
-		t.Fatalf("link init: %v", err)
+		t.Fatalf("link callback: %v", err)
 	}
-	defer initResp.Body.Close() //nolint:errcheck,gosec // G104
-	if initResp.StatusCode != http.StatusFound {
-		t.Fatalf("link init: got %d, want 302", initResp.StatusCode)
+	defer resp.Body.Close() //nolint:errcheck // read in full
+	return readLinkAnswer(t, resp)
+}
+
+// requireLinkOutcome checks that the callback sent the browser back to the org's link page
+// with the outcome.
+func requireLinkOutcome(t *testing.T, answer linkAnswer, orgID, outcome string) {
+	t.Helper()
+	want := "/orgs/" + orgID + "/sso/link?outcome=" + outcome
+	if got := answer.header.Get("Location"); answer.status != http.StatusFound || got != want {
+		t.Fatalf("link callback = %d to %q (%s), want 302 to %q", answer.status, got, answer.body, want)
 	}
-	for _, c := range initResp.Cookies() {
-		switch c.Name {
-		case "oauth_state":
-			stateCookie = c
-		case "oidc_nonce":
-			nonceCookie = c
-		}
-	}
-	if stateCookie == nil {
-		t.Fatal("missing oauth_state cookie")
-	}
-	if nonceCookie == nil {
-		t.Fatal("missing oidc_nonce cookie")
-	}
-	return stateCookie, nonceCookie
 }
 
 // ── Identity linking tests ──────────────────────────────────────────────────
@@ -470,60 +550,12 @@ func TestIdentityLinking_Success(t *testing.T) {
 	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
 	accessToken := cookieValue(loginResp, "access_token")
 
-	// Step 1: Init link — should redirect to IdP.
-	client := ts.Client()
-	client.CheckRedirect = noRedirect
-	initReq, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/orgs/"+orgID+"/sso/link", nil)
-	if err != nil {
-		t.Fatalf("new request: %v", err)
-	}
-	initReq.AddCookie(requestCookie("access_token", accessToken))
-	initResp, err := client.Do(initReq) //nolint:gosec // G704 false positive
-	if err != nil {
-		t.Fatalf("init: %v", err)
-	}
-	defer initResp.Body.Close() //nolint:errcheck,gosec // G104
-	if initResp.StatusCode != http.StatusFound {
-		t.Fatalf("init link: got %d, want 302", initResp.StatusCode)
-	}
-
-	// Extract state and nonce cookies.
-	var stateCookie, nonceCookie *http.Cookie
-	for _, c := range initResp.Cookies() {
-		switch c.Name {
-		case "oauth_state":
-			stateCookie = c
-		case "oidc_nonce":
-			nonceCookie = c
-		}
-	}
-	if stateCookie == nil {
-		t.Fatal("missing oauth_state cookie")
-	}
-	if nonceCookie == nil {
-		t.Fatal("missing oidc_nonce cookie")
-	}
-	mock.SetNonce(nonceCookie.Value)
+	flow := doLinkInit(t, ctx, ts, orgID, accessToken)
+	mock.SetNonce(flow.nonce)
 
 	// Step 2: Call link callback with code + state + nonce + access_token cookies.
-	callbackURL := ts.URL + "/api/v1/auth/oidc/link-callback?code=mock-code&state=" + stateCookie.Value
-	cbReq, err := http.NewRequestWithContext(ctx, http.MethodGet, callbackURL, nil)
-	if err != nil {
-		t.Fatalf("new request: %v", err)
-	}
-	cbReq.AddCookie(stateCookie)
-	cbReq.AddCookie(nonceCookie)
-	cbReq.AddCookie(requestCookie("access_token", accessToken))
-	cbResp, err := client.Do(cbReq) //nolint:gosec // G704 false positive
-	if err != nil {
-		t.Fatalf("callback: %v", err)
-	}
-	defer cbResp.Body.Close() //nolint:errcheck,gosec // G104
-	if cbResp.StatusCode != http.StatusOK {
-		var body json.RawMessage
-		json.NewDecoder(cbResp.Body).Decode(&body) //nolint:errcheck,gosec // diagnostic
-		t.Fatalf("link callback: got %d, want 200. Body: %s", cbResp.StatusCode, body)
-	}
+	cbResp := doLinkCallback(t, ctx, ts, flow.state, flow.cookie, requestCookie("access_token", accessToken))
+	requireLinkOutcome(t, cbResp, orgID, "linked")
 
 	// Verify identity was created.
 	providerKey := "oidc:" + connID
@@ -560,60 +592,16 @@ func TestIdentityLinking_AlreadyLinked(t *testing.T) {
 	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
 	accessToken := cookieValue(loginResp, "access_token")
 
-	// Init link flow.
-	client := ts.Client()
-	client.CheckRedirect = noRedirect
-	initReq, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/orgs/"+orgID+"/sso/link", nil)
-	if err != nil {
-		t.Fatalf("new request: %v", err)
-	}
-	initReq.AddCookie(requestCookie("access_token", accessToken))
-	initResp, err := client.Do(initReq) //nolint:gosec // G704 false positive
-	if err != nil {
-		t.Fatalf("init: %v", err)
-	}
-	defer initResp.Body.Close() //nolint:errcheck,gosec // G104
-	if initResp.StatusCode != http.StatusFound {
-		t.Fatalf("init link: got %d, want 302", initResp.StatusCode)
-	}
+	flow := doLinkInit(t, ctx, ts, orgID, accessToken)
+	mock.SetNonce(flow.nonce)
 
-	var stateCookie, nonceCookie *http.Cookie
-	for _, c := range initResp.Cookies() {
-		switch c.Name {
-		case "oauth_state":
-			stateCookie = c
-		case "oidc_nonce":
-			nonceCookie = c
-		}
-	}
-	if stateCookie == nil {
-		t.Fatal("missing oauth_state cookie")
-	}
-	if nonceCookie == nil {
-		t.Fatal("missing oidc_nonce cookie")
-	}
-	mock.SetNonce(nonceCookie.Value)
+	// Call link callback — identity already linked to different user → refused.
+	cbResp := doLinkCallback(t, ctx, ts, flow.state, flow.cookie, requestCookie("access_token", accessToken))
 
-	// Call link callback — identity already linked to different user → 409.
-	callbackURL := ts.URL + "/api/v1/auth/oidc/link-callback?code=mock-code&state=" + stateCookie.Value
-	cbReq, err := http.NewRequestWithContext(ctx, http.MethodGet, callbackURL, nil)
-	if err != nil {
-		t.Fatalf("new request: %v", err)
-	}
-	cbReq.AddCookie(stateCookie)
-	cbReq.AddCookie(nonceCookie)
-	cbReq.AddCookie(requestCookie("access_token", accessToken))
-	cbResp, err := client.Do(cbReq) //nolint:gosec // G704 false positive
-	if err != nil {
-		t.Fatalf("callback: %v", err)
-	}
-	defer cbResp.Body.Close() //nolint:errcheck,gosec // G104
-
-	// Should get 409 Conflict — identity already linked to different user.
-	if cbResp.StatusCode != http.StatusConflict {
-		var body json.RawMessage
-		json.NewDecoder(cbResp.Body).Decode(&body) //nolint:errcheck,gosec // diagnostic
-		t.Errorf("link callback: got %d, want 409 (identity already linked to different user). Body: %s", cbResp.StatusCode, body)
+	// The identity stays with the user it is linked to.
+	requireLinkOutcome(t, cbResp, orgID, "taken")
+	if links := identityLinks(t, ctx, db, providerKey); len(links) != 1 || links[mock.Sub] != otherUser.ID {
+		t.Errorf("links = %v, want only %s for the other user", links, mock.Sub)
 	}
 }
 
@@ -624,34 +612,20 @@ func TestIdentityLinking_NoAuthCookie(t *testing.T) {
 	mock := testutil.NewMockOIDC(t, testutil.WithSharedKey())
 	srv, ts := newOIDCTestServer(t, db, mock)
 
-	orgID, _ := setupOIDCConnection(t, db, srv, ts, mock, "link-noauth@example.com", nil, true)
+	orgID, connID := setupOIDCConnection(t, db, srv, ts, mock, "link-noauth@example.com", nil, true)
 
 	loginResp := doLogin(t, ctx, ts, "link-noauth@example.com", "test-password-1234")
 	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
 	accessToken := cookieValue(loginResp, "access_token")
 
-	stateCookie, nonceCookie := doLinkInit(t, ctx, ts, orgID, accessToken)
-	mock.SetNonce(nonceCookie.Value)
+	flow := doLinkInit(t, ctx, ts, orgID, accessToken)
+	mock.SetNonce(flow.nonce)
 
-	// Call link callback WITHOUT access_token cookie → must be 401.
-	client := ts.Client()
-	client.CheckRedirect = noRedirect
-	callbackURL := ts.URL + "/api/v1/auth/oidc/link-callback?code=mock-code&state=" + stateCookie.Value
-	cbReq, err := http.NewRequestWithContext(ctx, http.MethodGet, callbackURL, nil)
-	if err != nil {
-		t.Fatalf("new request: %v", err)
-	}
-	cbReq.AddCookie(stateCookie)
-	cbReq.AddCookie(nonceCookie)
-	// Deliberately omitting access_token cookie.
-	cbResp, err := client.Do(cbReq) //nolint:gosec // G704 false positive
-	if err != nil {
-		t.Fatalf("callback: %v", err)
-	}
-	defer cbResp.Body.Close() //nolint:errcheck,gosec // G104
-
-	if cbResp.StatusCode != http.StatusUnauthorized {
-		t.Errorf("link callback without auth cookie: got %d, want 401", cbResp.StatusCode)
+	// Call link callback WITHOUT access_token cookie → must not link.
+	cbResp := doLinkCallback(t, ctx, ts, flow.state, flow.cookie)
+	requireLinkOutcome(t, cbResp, orgID, "session")
+	if links := identityLinks(t, ctx, db, "oidc:"+connID); len(links) != 0 {
+		t.Errorf("links = %v, want none", links)
 	}
 }
 
@@ -662,34 +636,20 @@ func TestIdentityLinking_InvalidJWT(t *testing.T) {
 	mock := testutil.NewMockOIDC(t, testutil.WithSharedKey())
 	srv, ts := newOIDCTestServer(t, db, mock)
 
-	orgID, _ := setupOIDCConnection(t, db, srv, ts, mock, "link-badjwt@example.com", nil, true)
+	orgID, connID := setupOIDCConnection(t, db, srv, ts, mock, "link-badjwt@example.com", nil, true)
 
 	loginResp := doLogin(t, ctx, ts, "link-badjwt@example.com", "test-password-1234")
 	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
 	accessToken := cookieValue(loginResp, "access_token")
 
-	stateCookie, nonceCookie := doLinkInit(t, ctx, ts, orgID, accessToken)
-	mock.SetNonce(nonceCookie.Value)
+	flow := doLinkInit(t, ctx, ts, orgID, accessToken)
+	mock.SetNonce(flow.nonce)
 
-	// Call link callback with invalid JWT → must be 401.
-	client := ts.Client()
-	client.CheckRedirect = noRedirect
-	callbackURL := ts.URL + "/api/v1/auth/oidc/link-callback?code=mock-code&state=" + stateCookie.Value
-	cbReq, err := http.NewRequestWithContext(ctx, http.MethodGet, callbackURL, nil)
-	if err != nil {
-		t.Fatalf("new request: %v", err)
-	}
-	cbReq.AddCookie(stateCookie)
-	cbReq.AddCookie(nonceCookie)
-	cbReq.AddCookie(requestCookie("access_token", "not-a-valid-jwt"))
-	cbResp, err := client.Do(cbReq) //nolint:gosec // G704 false positive
-	if err != nil {
-		t.Fatalf("callback: %v", err)
-	}
-	defer cbResp.Body.Close() //nolint:errcheck,gosec // G104
-
-	if cbResp.StatusCode != http.StatusUnauthorized {
-		t.Errorf("link callback with invalid JWT: got %d, want 401", cbResp.StatusCode)
+	// Call link callback with invalid JWT → must not link.
+	cbResp := doLinkCallback(t, ctx, ts, flow.state, flow.cookie, requestCookie("access_token", "not-a-valid-jwt"))
+	requireLinkOutcome(t, cbResp, orgID, "session")
+	if links := identityLinks(t, ctx, db, "oidc:"+connID); len(links) != 0 {
+		t.Errorf("links = %v, want none", links)
 	}
 }
 
@@ -706,21 +666,11 @@ func TestIdentityLinking_NoSSOConnection(t *testing.T) {
 	accessToken := cookieValue(loginResp, "access_token")
 
 	// Hit link endpoint — should get 404 (no SSO connection for this org).
-	client := ts.Client()
-	client.CheckRedirect = noRedirect
-	initReq, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/orgs/"+reg.OrgID+"/sso/link", nil)
-	if err != nil {
-		t.Fatalf("new request: %v", err)
-	}
-	initReq.AddCookie(requestCookie("access_token", accessToken))
-	initResp, err := client.Do(initReq) //nolint:gosec // G704 false positive
-	if err != nil {
-		t.Fatalf("link init: %v", err)
-	}
-	defer initResp.Body.Close() //nolint:errcheck,gosec // G104
+	initResp := postLinkStart(t, ctx, ts, reg.OrgID, `{"issuer_url":"https://idp.example.com","current_password":"test-password-1234"}`,
+		requestCookie("access_token", accessToken))
 
-	if initResp.StatusCode != http.StatusNotFound {
-		t.Errorf("link init without SSO connection: got %d, want 404", initResp.StatusCode)
+	if initResp.status != http.StatusNotFound {
+		t.Errorf("link init without SSO connection: got %d, want 404", initResp.status)
 	}
 }
 
@@ -739,21 +689,11 @@ func TestIdentityLinking_DisabledSSO(t *testing.T) {
 	accessToken := cookieValue(loginResp, "access_token")
 
 	// Hit link endpoint — should get 403 (SSO disabled).
-	client := ts.Client()
-	client.CheckRedirect = noRedirect
-	initReq, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/orgs/"+orgID+"/sso/link", nil)
-	if err != nil {
-		t.Fatalf("new request: %v", err)
-	}
-	initReq.AddCookie(requestCookie("access_token", accessToken))
-	initResp, err := client.Do(initReq) //nolint:gosec // G704 false positive
-	if err != nil {
-		t.Fatalf("link init: %v", err)
-	}
-	defer initResp.Body.Close() //nolint:errcheck,gosec // G104
+	initResp := postLinkStart(t, ctx, ts, orgID, `{"issuer_url":"https://idp.example.com","current_password":"test-password-1234"}`,
+		requestCookie("access_token", accessToken))
 
-	if initResp.StatusCode != http.StatusForbidden {
-		t.Errorf("link init with disabled SSO: got %d, want 403", initResp.StatusCode)
+	if initResp.status != http.StatusForbidden {
+		t.Errorf("link init with disabled SSO: got %d, want 403", initResp.status)
 	}
 }
 
@@ -771,47 +711,12 @@ func TestIdentityLinking_Idempotent(t *testing.T) {
 	accessToken := cookieValue(loginResp, "access_token")
 	authCookie := requestCookie("access_token", accessToken)
 
-	client := ts.Client()
-	client.CheckRedirect = noRedirect
-
-	// First link cycle.
-	state1, nonce1 := doLinkInit(t, ctx, ts, orgID, accessToken)
-	mock.SetNonce(nonce1.Value)
-	cbURL1 := ts.URL + "/api/v1/auth/oidc/link-callback?code=mock-code&state=" + state1.Value
-	cbReq1, err := http.NewRequestWithContext(ctx, http.MethodGet, cbURL1, nil)
-	if err != nil {
-		t.Fatalf("new request: %v", err)
-	}
-	cbReq1.AddCookie(state1)
-	cbReq1.AddCookie(nonce1)
-	cbReq1.AddCookie(authCookie)
-	cbResp1, err := client.Do(cbReq1) //nolint:gosec // G704 false positive
-	if err != nil {
-		t.Fatalf("callback 1: %v", err)
-	}
-	defer cbResp1.Body.Close() //nolint:errcheck,gosec // G104
-	if cbResp1.StatusCode != http.StatusOK {
-		t.Fatalf("first link: got %d, want 200", cbResp1.StatusCode)
-	}
-
-	// Second link cycle (same user, same identity) — must be idempotent.
-	state2, nonce2 := doLinkInit(t, ctx, ts, orgID, accessToken)
-	mock.SetNonce(nonce2.Value)
-	cbURL2 := ts.URL + "/api/v1/auth/oidc/link-callback?code=mock-code&state=" + state2.Value
-	cbReq2, err := http.NewRequestWithContext(ctx, http.MethodGet, cbURL2, nil)
-	if err != nil {
-		t.Fatalf("new request: %v", err)
-	}
-	cbReq2.AddCookie(state2)
-	cbReq2.AddCookie(nonce2)
-	cbReq2.AddCookie(authCookie)
-	cbResp2, err := client.Do(cbReq2) //nolint:gosec // G704 false positive
-	if err != nil {
-		t.Fatalf("callback 2: %v", err)
-	}
-	defer cbResp2.Body.Close() //nolint:errcheck,gosec // G104
-	if cbResp2.StatusCode != http.StatusOK {
-		t.Fatalf("second link (idempotent): got %d, want 200", cbResp2.StatusCode)
+	// The second cycle has the same user and identity.
+	for range 2 {
+		flow := doLinkInit(t, ctx, ts, orgID, accessToken)
+		mock.SetNonce(flow.nonce)
+		cbResp := doLinkCallback(t, ctx, ts, flow.state, flow.cookie, authCookie)
+		requireLinkOutcome(t, cbResp, orgID, "linked")
 	}
 
 	// Verify identity still exists.
@@ -850,59 +755,12 @@ func TestAudit_IdentityLinking(t *testing.T) {
 	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
 	accessToken := cookieValue(loginResp, "access_token")
 
-	// Init link.
-	client := ts.Client()
-	client.CheckRedirect = noRedirect
-	initReq, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/orgs/"+orgID+"/sso/link", nil)
-	if err != nil {
-		t.Fatalf("new request: %v", err)
-	}
-	initReq.AddCookie(requestCookie("access_token", accessToken))
-	initResp, err := client.Do(initReq) //nolint:gosec // G704 false positive
-	if err != nil {
-		t.Fatalf("init: %v", err)
-	}
-	defer initResp.Body.Close() //nolint:errcheck,gosec // G104
-	if initResp.StatusCode != http.StatusFound {
-		t.Fatalf("init link: got %d, want 302", initResp.StatusCode)
-	}
-
-	var stateCookie, nonceCookie *http.Cookie
-	for _, c := range initResp.Cookies() {
-		switch c.Name {
-		case "oauth_state":
-			stateCookie = c
-		case "oidc_nonce":
-			nonceCookie = c
-		}
-	}
-	if stateCookie == nil {
-		t.Fatal("missing oauth_state cookie")
-	}
-	if nonceCookie == nil {
-		t.Fatal("missing oidc_nonce cookie")
-	}
-	mock.SetNonce(nonceCookie.Value)
+	flow := doLinkInit(t, ctx, ts, orgID, accessToken)
+	mock.SetNonce(flow.nonce)
 
 	// Call link callback.
-	callbackURL := ts.URL + "/api/v1/auth/oidc/link-callback?code=mock-code&state=" + stateCookie.Value
-	cbReq, err := http.NewRequestWithContext(ctx, http.MethodGet, callbackURL, nil)
-	if err != nil {
-		t.Fatalf("new request: %v", err)
-	}
-	cbReq.AddCookie(stateCookie)
-	cbReq.AddCookie(nonceCookie)
-	cbReq.AddCookie(requestCookie("access_token", accessToken))
-	cbResp, err := client.Do(cbReq) //nolint:gosec // G704 false positive
-	if err != nil {
-		t.Fatalf("callback: %v", err)
-	}
-	defer cbResp.Body.Close() //nolint:errcheck,gosec // G104
-	if cbResp.StatusCode != http.StatusOK {
-		var body json.RawMessage
-		json.NewDecoder(cbResp.Body).Decode(&body) //nolint:errcheck,gosec // diagnostic
-		t.Fatalf("link callback: got %d, want 200. Body: %s", cbResp.StatusCode, body)
-	}
+	cbResp := doLinkCallback(t, ctx, ts, flow.state, flow.cookie, requestCookie("access_token", accessToken))
+	requireLinkOutcome(t, cbResp, orgID, "linked")
 
 	aw.Flush()
 

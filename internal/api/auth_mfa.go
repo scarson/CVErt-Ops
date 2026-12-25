@@ -31,9 +31,9 @@ import (
 // enrollmentTokenTTL is the duration a TOTP enrollment token is valid.
 const enrollmentTokenTTL = 5 * time.Minute
 
-// mfaAddSignInWindow is how long after signing in an account without a password can start to
-// add an MFA method.
-const mfaAddSignInWindow = 10 * time.Minute
+// recentSignInWindow is how long after signing in an account without a password can start to
+// add an MFA method or to link an SSO identity (reauthenticate).
+const recentSignInWindow = 10 * time.Minute
 
 // TOTP time step length and the number of steps accepted either side of the
 // server's current step.
@@ -712,7 +712,7 @@ type mfaSetupBody struct {
 // reauthenticateToAddMethod asks a signed-in user for the current password before an MFA
 // method is added, as removing one does: otherwise whoever holds a stolen session could
 // add a factor of their own. A user without a password must have signed in within
-// mfaAddSignInWindow, in the browser session that accessToken names. An enrollment that a
+// recentSignInWindow, in the browser session that accessToken names. An enrollment that a
 // sign-in requires (pending is its pending token) needs neither, because the user has just
 // signed in.
 //
@@ -723,21 +723,34 @@ func (srv *Server) reauthenticateToAddMethod(ctx context.Context, userID uuid.UU
 	if pending != nil {
 		return nil
 	}
-	state, err := srv.store.GetSignInState(ctx, userID, srv.sessionNamedByAccessToken(accessToken), mfaAddSignInWindow)
+	var password *string
+	if body != nil {
+		password = body.CurrentPassword
+	}
+	return srv.reauthenticate(ctx, userID, srv.sessionNamedByAccessToken(accessToken), password, "mfa-add", "add the method")
+}
+
+// reauthenticate asks a signed-in user to show again that they are the account's user before
+// an action that gives another way to sign in: with the current password, or, for a user
+// without one, by having signed in within recentSignInWindow in the browser session
+// sessionID. logPrefix names the caller in log records; action completes the refusal "sign out
+// and sign in again, then ... within 10 minutes".
+func (srv *Server) reauthenticate(ctx context.Context, userID, sessionID uuid.UUID, password *string, logPrefix, action string) error {
+	state, err := srv.store.GetSignInState(ctx, userID, sessionID, recentSignInWindow)
 	if err != nil {
-		slog.ErrorContext(ctx, "mfa-add: get sign-in state", "error", err)
+		slog.ErrorContext(ctx, logPrefix+": get sign-in state", "error", err)
 		return huma.Error500InternalServerError("internal error")
 	}
 	if !state.HasPassword {
 		if !state.SignedInRecently {
-			return typedProblem(http.StatusForbidden, problemTypeRecentSignInRequired, "sign out and sign in again, then add the method within 10 minutes")
+			return typedProblem(http.StatusForbidden, problemTypeRecentSignInRequired, "sign out and sign in again, then "+action+" within 10 minutes")
 		}
 		return nil
 	}
-	if body == nil || body.CurrentPassword == nil {
+	if password == nil {
 		return huma.Error422UnprocessableEntity("current_password is required")
 	}
-	_, err = srv.reauthenticatePassword(ctx, userID, *body.CurrentPassword, "mfa-add")
+	_, err = srv.reauthenticatePassword(ctx, userID, *password, logPrefix)
 	return err
 }
 

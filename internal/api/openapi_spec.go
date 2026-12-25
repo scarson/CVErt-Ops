@@ -1647,11 +1647,20 @@ type specDiscoverOutput struct {
 	Body discoverResponse
 }
 
-type specSSOLinkInput struct {
+type specGetSSOLinkInput struct {
 	OrgID string `path:"org_id" format:"uuid" doc:"Organization ID"`
 }
-type specSSOLinkOutput struct {
-	Location string `header:"Location" doc:"Identity provider authorization URL"`
+type specGetSSOLinkOutput struct {
+	Body ssoLinkPageResponse
+}
+
+type specStartSSOLinkInput struct {
+	OrgID string           `path:"org_id" format:"uuid" doc:"Organization ID"`
+	Body  startSSOLinkBody `json:"body"`
+}
+type specStartSSOLinkOutput struct {
+	SetCookie string `header:"Set-Cookie" doc:"The started link, sent to the callback only."`
+	Body      startSSOLinkResponse
 }
 
 func registerSSOSpecOps(api huma.API) {
@@ -1705,23 +1714,24 @@ func registerSSOSpecOps(api huma.API) {
 	}, noopHandler[specDiscoverInput, specDiscoverOutput]())
 
 	huma.Register(api, huma.Operation{
-		OperationID:   "link-sso-identity",
-		Method:        http.MethodGet,
-		Path:          "/orgs/{org_id}/sso/link",
-		Summary:       "Start linking the caller's account to the org's SSO identity",
-		Description:   "Redirects the browser to the identity provider. The provider returns to /auth/oidc/link-callback.",
-		Tags:          []string{"SSO"},
-		DefaultStatus: http.StatusFound,
-		// http.Redirect writes a short HTML body linking to the target for GET requests.
-		Responses: map[string]*huma.Response{
-			"302": {
-				Description: "Found",
-				Content: map[string]*huma.MediaType{
-					"text/html": {Schema: &huma.Schema{Type: huma.TypeString}},
-				},
-			},
-		},
-	}, noopHandler[specSSOLinkInput, specSSOLinkOutput]())
+		OperationID: "get-sso-link",
+		Method:      http.MethodGet,
+		Path:        "/orgs/{org_id}/sso/link",
+		Summary:     "Describe the org's SSO connection to a member who may link to it",
+		Description: "What the web app shows a member before they link: the org, the connection, its issuer and the member's own linked identities. It starts nothing.",
+		Tags:        []string{"SSO"},
+	}, noopHandler[specGetSSOLinkInput, specGetSSOLinkOutput]())
+
+	huma.Register(api, huma.Operation{
+		OperationID: "start-sso-link",
+		Method:      http.MethodPost,
+		Path:        "/orgs/{org_id}/sso/link",
+		Summary:     "Start linking the caller's account to an identity at the org's SSO provider",
+		Description: "A user whose account has a password sends current_password. One whose account has none must have signed in at most 10 minutes ago; otherwise the answer is 403 with problem type " +
+			problemTypeRecentSignInRequired + ": sign out, sign in again and repeat the request. " +
+			"The answer sets a cookie that lets this browser session finish this link once, within 5 minutes. The provider returns the browser to /auth/oidc/link-callback, which sends it on to the web app's link page.",
+		Tags: []string{"SSO"},
+	}, noopHandler[specStartSSOLinkInput, specStartSSOLinkOutput]())
 }
 
 // ── SCIM config spec-only declarations ───────────────────────────────────────

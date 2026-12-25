@@ -605,6 +605,20 @@ func TestFetch_DetailOfAnotherFormIsUnreadable(t *testing.T) {
 	}
 }
 
+// An API that answers a listed CVE with something else than 404 serves records, readable or not,
+// so a pass goes on past a long run of 404s.
+func TestFetch_DetailOfAnotherFormShowsThatTheAPIServesRecords(t *testing.T) {
+	t.Parallel()
+	ids, csv := numbered(minNotHeldToFail, noon)
+	s := &redHatServer{csv: csv, notHeld: setOf(ids), listed: []string{"CVE-2026-0009"}, bodies: map[string]string{"CVE-2026-0009": `[]`}}
+	a := adapterFor(t, s)
+	a.pageSize = changesPageSize
+	result, _ := mustFetch(t, a, Cursor{ChangedAt: noon.Add(-time.Second), ChangedCVE: "CVE-2026-0001", NextPass: noon, CaughtUp: true})
+	if !result.LastPage || len(s.details) != minNotHeldToFail+1 {
+		t.Errorf("last page %v after %d details, want the end of the pass after the listed CVE's", result.LastPage, len(s.details))
+	}
+}
+
 // Red Hat's edge cache can hold a detail as one JSON string with the record's JSON in it
 // (CVE-2026-157637 on 2026-12-25). It is the same record.
 func TestFetch_ReadsADetailServedAsAString(t *testing.T) {

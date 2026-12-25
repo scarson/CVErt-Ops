@@ -877,3 +877,14 @@ func TestApply_FileWithoutRowsFails(t *testing.T) {
 		t.Errorf("Apply = cursor %s, error %v; want a failure without a cursor", result.Cursor, err)
 	}
 }
+
+// A file over the size limit fails with an error that says so, not as a broken gzip file.
+func TestApply_FileOverTheSizeLimitSaysSo(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(make([]byte, 51<<20)) }))
+	defer srv.Close()
+	adapter := New(&http.Client{Transport: reroute.To(srv.URL)})
+	if _, err := adapter.Apply(context.Background(), nil, nil); !errors.Is(err, feed.ErrBodyTooLarge) {
+		t.Errorf("Apply error = %v, want %v", err, feed.ErrBodyTooLarge)
+	}
+}

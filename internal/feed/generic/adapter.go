@@ -44,7 +44,7 @@ type Adapter struct {
 	cfg         *Config
 	client      *http.Client
 	rateLimiter *rate.Limiter
-	// maxBody caps a CSAF index or document body; a longer body is an error.
+	// maxBody caps a response body; a longer body is an error.
 	maxBody int64
 	// pageBudget bounds how long a CSAF index page visits documents
 	// while it holds no patch.
@@ -160,7 +160,7 @@ func (a *Adapter) fetchJSON(ctx context.Context, cursorJSON json.RawMessage) (*f
 // fetchJSONBuffered reads the entire response body and uses gjson to extract records.
 // Used for nested root paths (e.g. "data.items") that require full-body access.
 func (a *Adapter) fetchJSONBuffered(_ context.Context, resp *http.Response, cur *cursor) (*feed.FetchResult, error) {
-	body, err := io.ReadAll(feed.LimitBody(resp.Body, maxResponseSize))
+	body, err := io.ReadAll(feed.LimitBody(resp.Body, a.maxBody))
 	if err != nil {
 		return nil, fmt.Errorf("generic %s: read body: %w", a.cfg.Name, err)
 	}
@@ -208,7 +208,7 @@ func (a *Adapter) fetchJSONBuffered(_ context.Context, resp *http.Response, cur 
 // body. It streams through a top-level JSON object, processing the array at the
 // configured root key element-by-element.
 func (a *Adapter) fetchJSONStream(_ context.Context, resp *http.Response, cur *cursor) (*feed.FetchResult, error) {
-	dec := json.NewDecoder(feed.LimitBody(resp.Body, maxResponseSize))
+	dec := json.NewDecoder(feed.LimitBody(resp.Body, a.maxBody))
 
 	// Expect opening '{' of top-level object.
 	if err := feed.ExpectDelim(dec, '{'); err != nil {

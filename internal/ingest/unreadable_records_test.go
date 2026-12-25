@@ -480,18 +480,18 @@ func TestFeedHandler_PageWithMalformedJSONFailsTheRun(t *testing.T) {
 	}
 }
 
-// paddedBody puts white space, which JSON allows, before the JSON answers for one path.
+// paddedBody puts empty lines, which JSON and CSV allow, before the answers for one path.
 type paddedBody struct {
 	next    http.RoundTripper
 	path    string // the end of the path
 	padding int64
 }
 
-type spaces struct{}
+type emptyLines struct{}
 
-func (spaces) Read(p []byte) (int, error) {
+func (emptyLines) Read(p []byte) (int, error) {
 	for i := range p {
-		p[i] = ' '
+		p[i] = '\n'
 	}
 	return len(p), nil
 }
@@ -502,7 +502,7 @@ func (p paddedBody) RoundTrip(r *http.Request) (*http.Response, error) {
 		resp.Body = struct {
 			io.Reader
 			io.Closer
-		}{io.MultiReader(io.LimitReader(spaces{}, p.padding), resp.Body), resp.Body}
+		}{io.MultiReader(io.LimitReader(emptyLines{}, p.padding), resp.Body), resp.Body}
 	}
 	return resp, err
 }
@@ -521,6 +521,7 @@ func TestAdapters_ResponseOverTheSizeLimitSaysSo(t *testing.T) {
 		{"kev", ""},
 		{"ghsa", ""},
 		{"generic", ""},
+		{"msrc", "changes.csv"},
 		{"msrc", "msrc_doc.json"},
 		{"redhat", "/cve.json"},
 		{"redhat", recordID(0) + ".json"},

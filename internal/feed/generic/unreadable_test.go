@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/testutil"
 	"github.com/scarson/cvert-ops/internal/testutil/defaultlog"
 )
@@ -63,7 +64,7 @@ func TestAdapter_FirstPageWithTheRecordsElsewhereFails(t *testing.T) {
 	for _, root := range []string{"items", "data.items"} {
 		for _, body := range []string{
 			`{"entries":[{"cve":"CVE-2026-0001"}]}`,
-			`{"total":1,"result":{"entries":[{"cve":"CVE-2026-0001"}]}}`,
+			`{"result":{"entries":[{"cve":"CVE-2026-0001"}]},"total":1}`,
 			`{"items":{"cve":"CVE-2026-0001"},"data":{"items":{"cve":"CVE-2026-0001"}}}`,
 			`{"items":"CVE-2026-0001","data":{"items":"CVE-2026-0001"}}`,
 		} {
@@ -72,6 +73,44 @@ func TestAdapter_FirstPageWithTheRecordsElsewhereFails(t *testing.T) {
 				assert.NotContains(t, err.Error(), "CVE-2026-0001")
 			}
 		}
+	}
+}
+
+// Past the last record, a page without the array ends the feed whatever else it holds.
+func TestAdapter_LaterPageWithoutTheRootArrayEndsTheFeed(t *testing.T) {
+	t.Parallel()
+	for _, root := range []string{"items", "data.items"} {
+		result, err := jsonFeed(t, root, "cve", `{"message":"nothing after CVE-2026-0001"}`).Fetch(context.Background(), []byte(`{"page":2}`))
+		require.NoError(t, err)
+		assert.True(t, result.LastPage)
+		assert.JSONEq(t, `{}`, string(result.NextCursor))
+	}
+}
+
+// Both ways to read a page end the feed at null, whatever the page says of a next one.
+func TestAdapter_NullInPlaceOfTheArrayEndsTheFeed(t *testing.T) {
+	t.Parallel()
+	for _, root := range []string{"items", "data.items"} {
+		a := jsonFeed(t, root, "cve", `{"items":null,"data":{"items":null},"next":"p2"}`)
+		a.cfg.Pagination = PaginationConfig{Type: "cursor", CursorPath: "next", CursorParam: "after"}
+		result, err := a.Fetch(context.Background(), nil)
+		require.NoError(t, err)
+		assert.True(t, result.LastPage)
+		assert.JSONEq(t, `{}`, string(result.NextCursor))
+	}
+}
+
+func TestAdapter_ResponseOverTheSizeLimitSaysSo(t *testing.T) {
+	t.Parallel()
+	const body = `{"items":[{"cve":"CVE-2026-0001"}],"data":{"items":[{"cve":"CVE-2026-0001"}]}}`
+	for _, root := range []string{"items", "data.items"} {
+		a := jsonFeed(t, root, "cve", body)
+		a.maxBody = int64(len(body))
+		_, err := a.Fetch(context.Background(), nil)
+		require.NoError(t, err)
+		a.maxBody--
+		_, err = a.Fetch(context.Background(), nil)
+		assert.ErrorIs(t, err, feed.ErrBodyTooLarge)
 	}
 }
 

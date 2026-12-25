@@ -846,3 +846,58 @@ func TestResolutionNotification_FailedDeliveryKeepsEventOpen(t *testing.T) {
 		})
 	}
 }
+
+// lostCommitAnswerStore uses the real store but reports an error for the first
+// ResolveAlertEvent although it committed, as a connection lost before the answer to the
+// COMMIT would.
+type lostCommitAnswerStore struct {
+	store.AlertRuleStore
+	resolves atomic.Int32
+}
+
+func (s *lostCommitAnswerStore) ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, cveID string, delivery *store.ResolutionDelivery) (bool, error) {
+	notified, err := s.AlertRuleStore.ResolveAlertEvent(ctx, ruleID, orgID, cveID, delivery)
+	if s.resolves.Add(1) == 1 && err == nil {
+		return false, errors.New("simulated lost commit answer")
+	}
+	return notified, err
+}
+
+// TestResolutionNotification_LostCommitAnswerSendsOnce commits a resolve whose caller gets
+// an error. The run records the error and holds its cursor, so the next run evaluates the
+// CVE again. That run finds no open event, and the resolution is not sent a second time.
+func TestResolutionNotification_LostCommitAnswerSendsOnce(t *testing.T) {
+	t.Parallel()
+	f := newResolutionFixture(t)
+	ctx := context.Background()
+	db := f.tdb.DB()
+
+	const cveID = "CVE-2098-7004"
+	f.ingestScore(t, ctx, cveID, 9.8)
+	rule := f.activeBoundRule(t, ctx, highScoreCondition)
+	f.runBatch(t, ctx)
+	assertEventOpen(t, db, rule.ID, cveID)
+	f.ingestScore(t, ctx, cveID, 4.3)
+
+	ev, logBuf := f.evaluatorOver(&lostCommitAnswerStore{AlertRuleStore: f.tdb.Store})
+	if err := ev.EvaluateBatch(ctx); err != nil {
+		t.Fatalf("EvaluateBatch with the lost answer: %v", err)
+	}
+	assertOneErrorLine(t, logBuf, "evaluate rule batch", rule.ID, "resolve alert event "+cveID, "simulated lost commit answer")
+	if n := getCursorHeldRuns(t, db, "alert:batch"); n != 1 {
+		t.Errorf("held_runs = %d after the lost answer, want 1", n)
+	}
+	if getMatchState(t, db, rule.ID, cveID) {
+		t.Error("event open although its resolve committed")
+	}
+
+	logBuf.Reset()
+	if err := ev.EvaluateBatch(ctx); err != nil {
+		t.Fatalf("EvaluateBatch after the lost answer: %v", err)
+	}
+	assertNoErrorLog(t, logBuf)
+	if s := getLatestRunStatus(t, db, rule.ID); s != "complete" {
+		t.Errorf("run status after the lost answer = %q, want complete", s)
+	}
+	f.assertOneResolution(t, ctx, rule.ID, cveID, noMatchReason)
+}

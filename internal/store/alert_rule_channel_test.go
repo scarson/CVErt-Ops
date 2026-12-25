@@ -4,9 +4,11 @@ package store_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
+	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -169,6 +171,40 @@ func TestListChannelsForRule_CrossOrgIsolation(t *testing.T) {
 	}
 	if len(channels) != 0 {
 		t.Errorf("expected 0 channels for wrong org, got %d", len(channels))
+	}
+}
+
+// TestListFanoutRecipients_OnlyTheRulesOrg lists the recipients of a rule bound to a
+// channel of its own org and, with a binding row the API refuses to create, to a channel
+// of another org under that org's ID. The superuser connection is not filtered by
+// row-level security, so the calls check the query's own org conditions: the rule's org
+// gets its own channel alone, and the other org gets nothing for a rule that is not its
+// own.
+func TestListFanoutRecipients_OnlyTheRulesOrg(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	f := newFanoutFixture(t, ctx, s, "RecipientsOrg", 1)
+	other := s.MustCreateOrg(t, ctx, "RecipientsOrgOther")
+	foreign, _ := mustCreateNotificationChannel(t, s, ctx, other.ID, "RecipientsOrgForeign")
+	mustBindOtherOrgChannel(t, ctx, s, other.ID, f.ruleID, foreign)
+
+	q := generated.New(s.DB())
+	for _, tc := range []struct {
+		name  string
+		orgID uuid.UUID
+		want  []uuid.UUID
+	}{
+		{"the rule's org", f.orgID, f.channels},
+		{"another org", other.ID, nil},
+	} {
+		got, err := q.ListFanoutRecipients(ctx, generated.ListFanoutRecipientsParams{RuleID: f.ruleID, OrgID: tc.orgID})
+		if err != nil {
+			t.Fatalf("ListFanoutRecipients for %s: %v", tc.name, err)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("recipients for %s = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
 

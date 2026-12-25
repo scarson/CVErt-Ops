@@ -44,7 +44,7 @@ type Dispatcher struct {
 }
 
 // NewDispatcher creates a Dispatcher backed by st.
-// debounceSeconds controls the UpsertDelivery window: 0 means deliver immediately.
+// debounceSeconds is the debounce window of the deliveries: 0 means deliver immediately.
 func NewDispatcher(st *store.Store, debounceSeconds int) *Dispatcher {
 	return &Dispatcher{st: st, debounceSeconds: debounceSeconds}
 }

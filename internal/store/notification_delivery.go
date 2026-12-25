@@ -92,17 +92,17 @@ func (s *Store) upsertOpenBatch(ctx context.Context, query string, orgID, ruleID
 // worker holds the deliveries until unsuspend.
 //
 // With no recipient (see enqueueForRecipients) the claim commits with no delivery, and
-// the obligation is retired. If any delivery write fails, the transaction rolls back, no channel gets a delivery,
-// and the payload stays on the event for recovery.
+// the obligation is retired. If any delivery write fails, the transaction rolls back, no
+// channel gets a delivery, and the payload stays on the event for recovery.
 //
 // Locks: the org row (shared), then the event row, then the channels' open alert batch
 // rows in channel-ID order, so two fan-outs on one rule take them in the same order. Event
 // writers take the org's feed lock, the org row (shared) and then event rows; of them only
 // ResolveAlertEvent goes on to batch rows, the open resolution batches, also in channel-ID
-// order. A suspend or unsuspend takes only the org row. The delivery worker
-// takes batch rows with SKIP LOCKED and never takes event rows. Every path that takes two
-// of these locks takes them in the order feed lock, org row, event row, batch rows, so no
-// wait cycle is possible.
+// order. A suspend or unsuspend takes only the org row. The delivery worker takes batch
+// rows with SKIP LOCKED and never takes event rows. Every path that takes two of these
+// locks takes them in the order feed lock, org row, event row, batch rows, so no wait
+// cycle is possible.
 // Worker path: uses bypass_rls since this is called from the dispatcher.
 func (s *Store) FanOutAlertEvent(ctx context.Context, orgID, eventID uuid.UUID, onlyIfOpen bool, debounceSeconds int) (claimed bool, err error) {
 	err = s.withBypassRawTx(ctx, func(tx *sql.Tx) error {

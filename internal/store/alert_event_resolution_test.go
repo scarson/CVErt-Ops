@@ -137,8 +137,10 @@ func TestResolveAlertEvent_EnqueuesForRecipients(t *testing.T) {
 	}
 }
 
-// TestResolveAlertEvent_QuietResolveEnqueuesNothing resolves events nobody is to be told
-// about, each on a rule with a live channel: the event resolves and nothing is enqueued.
+// TestResolveAlertEvent_QuietResolveEnqueuesNothing makes resolves that nobody is to be
+// told about, each on a rule with a live channel. Nothing is enqueued. An event of a
+// suspended org or an activation scan resolves; a resolve that names another org or
+// another rule leaves the event open.
 func TestResolveAlertEvent_QuietResolveEnqueuesNothing(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -184,6 +186,27 @@ func TestResolveAlertEvent_QuietResolveEnqueuesNothing(t *testing.T) {
 		}
 		assertMatchState(t, s, ev, true, "after a resolve naming another org")
 		assertNoDeliveries(t, s, f.ruleID, "resolve naming another org")
+	})
+
+	t.Run("another rule", func(t *testing.T) {
+		f := newFanoutFixture(t, ctx, s, "ResolveQuietRule", 1)
+		other := s.MustCreateAlertRule(t, ctx, f.orgID, "ResolveQuietOtherRule").ID
+		if err := s.SetAlertRuleStatus(ctx, f.orgID, other, "active"); err != nil {
+			t.Fatalf("activate the other rule: %v", err)
+		}
+		if _, err := s.BindChannelToRule(ctx, other, f.channels[0], f.orgID); err != nil {
+			t.Fatalf("bind the channel to the other rule: %v", err)
+		}
+		const cveID = "CVE-2024-74024"
+		ev := f.fire(t, ctx, s, cveID, "h", fanoutPayloadFor(t, cveID, 0.31))
+		notify, err := s.AppStore.ResolveAlertEvent(ctx, other, f.orgID, cveID,
+			&store.ResolutionDelivery{Payload: resolutionPayload(cveID, "quiet"), DebounceSeconds: 0})
+		if err != nil || notify {
+			t.Fatalf("resolve for a rule with no event = %v, err %v; want false", notify, err)
+		}
+		assertMatchState(t, s, ev, true, "after a resolve for another rule")
+		assertNoDeliveries(t, s, f.ruleID, "resolve for another rule")
+		assertNoDeliveries(t, s, other, "resolve for a rule with no event")
 	})
 }
 

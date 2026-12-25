@@ -269,7 +269,7 @@ func TestRecovery_SuspendResolveUnsuspend(t *testing.T) {
 	assertPayloadEqual(t, s, ctx, eventID, payload, "after the fan-out while suspended")
 
 	// 2. The event resolves while the org is suspended.
-	if notifyResolution, err := s.ResolveAlertEvent(ctx, rule.ID, org.ID, cveID); err != nil || notifyResolution {
+	if notifyResolution, err := s.ResolveAlertEvent(ctx, rule.ID, org.ID, cveID, nil); err != nil || notifyResolution {
 		t.Fatalf("ResolveAlertEvent while suspended = %v, %v; want no resolution to send", notifyResolution, err)
 	}
 	if open, _ := alertEventFlags(t, s, ctx, eventID); open {
@@ -358,7 +358,7 @@ func TestRecovery_SupersededWithInvertedTransactionOrder(t *testing.T) {
 	ingestCVE(t, s, ctx, cveID, "Analyzed", 5.0, false)
 	olderHash := mustCurrentHash(t, s, ctx, cveID)
 	idA, leftover := mustRecordFire(t, s, ctx, org.ID, rule.ID, cveID)
-	if _, err := s.ResolveAlertEvent(ctx, rule.ID, org.ID, cveID); err != nil {
+	if _, err := s.ResolveAlertEvent(ctx, rule.ID, org.ID, cveID, nil); err != nil {
 		t.Fatalf("ResolveAlertEvent (seed): %v", err)
 	}
 	applyEPSSScore(t, s, ctx, cveID, 0.4)

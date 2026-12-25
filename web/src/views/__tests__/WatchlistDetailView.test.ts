@@ -7,7 +7,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { answerUnsavedChanges } from '@/composables/useUnsavedChanges'
 import { useAuthStore } from '@/stores/auth'
 import WatchlistDetailView from '@/views/WatchlistDetailView.vue'
-import { clickTestId, findTestId, getInput, setInputValue } from '@/__tests__/dom'
+import { clickTestId, findTestId, getInput, loseFocus, setInputValue } from '@/__tests__/dom'
 import {
   makeOrg,
   makeUser,
@@ -568,6 +568,23 @@ describe('WatchlistDetailView', () => {
     })
 
     // The answer to an earlier try can be lost after the server removed the item.
+    it.each([
+      ['heading of the items, when the button is gone', ok(undefined), () => wrapper.get('h2').element],
+      ['button, when the item stays', problem(500, undefined, 'boom'), () => findTestId('delete-item-btn')],
+    ])('moves keyboard focus to the %s', async (_where, answer, target) => {
+      mockWatchlistSuccess()
+      mockItemsSuccess([makePackageItem()])
+      const deletes = holdOrgRequests(mockDELETE)
+      await mountView()
+      await flushPromises()
+      findTestId('delete-item-btn')!.focus()
+      await clickTestId('delete-item-btn')
+      await flushPromises()
+      loseFocus()
+      await deletes.answer('/orgs/{org_id}/watchlists/{id}/items/{item_id}', TEST_ORG_ID, answer)
+      expect(document.activeElement).toBe(target())
+    })
+
     it('removes an item that the server no longer has', async () => {
       mockWatchlistSuccess()
       mockItemsSuccess([makePackageItem()])

@@ -1129,7 +1129,7 @@ func TestMCPHTTP(t *testing.T) {
 		}
 
 		// Resolved and reopened between two polls: one entry, in its current state.
-		if _, err := f.db.ResolveAlertEvent(ctx, rule.ID, orgID, cves[0]); err != nil {
+		if _, err := f.db.ResolveAlertEvent(ctx, rule.ID, orgID, cves[0], nil); err != nil {
 			t.Fatalf("resolve: %v", err)
 		}
 		if _, _, err := f.db.RecordAlertEvent(ctx, orgID, rule.ID, cves[0], "hash-1", testutil.FirePayload(cves[0])); err != nil {
@@ -1144,7 +1144,7 @@ func TestMCPHTTP(t *testing.T) {
 
 		// Filters apply to the current state: a resolve shows to state closed and to no filter,
 		// and not to state open.
-		if _, err := f.db.ResolveAlertEvent(ctx, rule.ID, orgID, cves[1]); err != nil {
+		if _, err := f.db.ResolveAlertEvent(ctx, rule.ID, orgID, cves[1], nil); err != nil {
 			t.Fatalf("resolve: %v", err)
 		}
 		if _, closed := poll(t, map[string]any{"state": "closed"}); !slices.Equal(ids(closed), []string{event[cves[1]]}) || closed[0]["open"] != false {

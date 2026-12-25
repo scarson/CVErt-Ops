@@ -28,7 +28,7 @@ defineProps<{ orgId: string }>()
 // The page loads the configuration of another org first, and mounts this section again after.
 const onOrgChange = () => {}
 
-const { data, status, message, reload } = useOrgResource(
+const { data, status, message, reload, refresh } = useOrgResource(
   (org_id, signal) =>
     client.GET('/orgs/{org_id}/sso/scim/groups', { params: { path: { org_id } }, signal }),
   { fallback: 'Failed to load groups. Please try again.', onOrgChange },
@@ -48,13 +48,14 @@ function groupName(id: string | null): string {
   return orgGroups.value.items.find((group) => group.id === id)?.name ?? 'Unknown group'
 }
 
-const edited = ref<SCIMGroup | null>(null)
+const editedId = ref<string | null>(null)
+const edited = computed(() => groups.value.find((group) => group.id === editedId.value))
 const editing = ref(false)
 // Gives each opening of the dialog its own state.
 const openings = ref(0)
 
 function edit(group: SCIMGroup) {
-  edited.value = group
+  editedId.value = group.id
   openings.value++
   editing.value = true
 }
@@ -126,6 +127,7 @@ function onSaved(id: string, { mapped_role, mapped_group_id }: Mapping) {
       :org-groups="orgGroups?.items ?? null"
       :org-groups-loading="orgGroupsStatus === 'loading'"
       @saved="onSaved(edited.id, $event)"
+      @unconfirmed="refresh"
     />
   </SettingsSection>
 </template>

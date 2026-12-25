@@ -318,6 +318,63 @@ describe('GroupsView', () => {
     })
   })
 
+  describe('keyboard focus', () => {
+    const heading = () => wrapper.get('h1').element
+    // The dialogs give focus back in timers, so the last of them must leave it there.
+    const settled = () => new Promise((resolve) => setTimeout(resolve, 20))
+
+    async function open(id: string) {
+      findTestId(id)!.focus()
+      await clickTestId(id)
+      await flushPromises()
+    }
+
+    it('goes to the heading after the first group, whose button is gone', async () => {
+      setupAuthStore('admin')
+      mockGroupsSuccess([])
+      await mountView()
+      await flushPromises()
+      await open('empty-create-group-btn')
+      await setInputValue('group-name-input', 'First')
+      mockPOST.mockResolvedValue(ok(makeGroup({ name: 'First' })))
+      await clickTestId('group-submit-btn')
+      await vi.waitFor(() => expect(document.activeElement).toBe(heading()))
+      await settled()
+      expect(document.activeElement).toBe(heading())
+    })
+
+    it('goes to the heading after a deletion, whose button is gone', async () => {
+      setupAuthStore('admin')
+      mockGroupsSuccess()
+      await mountView()
+      await flushPromises()
+      await open('delete-group-btn')
+      mockDELETE.mockResolvedValue(ok(undefined))
+      await clickTestId('confirm-delete-group-btn')
+      await vi.waitFor(() => expect(document.activeElement).toBe(heading()))
+      await settled()
+      expect(document.activeElement).toBe(heading())
+    })
+
+    it.each([
+      ['empty-create-group-btn', []],
+      ['new-group-btn', []],
+      ['edit-group-btn', [makeGroup()]],
+      ['delete-group-btn', [makeGroup()]],
+    ])('goes back to %s when the dialog is closed', async (opener, groups) => {
+      setupAuthStore('admin')
+      mockGroupsSuccess(groups)
+      await mountView()
+      await flushPromises()
+      await open(opener)
+      expect(document.activeElement).not.toBe(findTestId(opener))
+      await pressEscape()
+      await vi.waitFor(() => expect(document.activeElement).toBe(findTestId(opener)))
+      await settled()
+      expect(document.activeElement).toBe(findTestId(opener))
+    })
+  })
+
   describe('create before the list is on screen', () => {
     it.each(['are still loading', 'failed to load'])(
       'loads the list again when the rows %s',

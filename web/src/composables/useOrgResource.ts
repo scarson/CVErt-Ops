@@ -28,6 +28,7 @@ export interface ApiResult<T> {
 }
 
 export interface OrgResource<T> {
+  /** A page may write what a save returned. A load that started before that does not replace it. */
   data: ShallowRef<T | null>
   status: Ref<ResourceStatus>
   /** The text for every status except loading and ready. */
@@ -112,7 +113,7 @@ export function useOrgResource<T>(
     current = null
   }
 
-  async function run(keepData: boolean) {
+  async function run(keepData: boolean): Promise<void> {
     abort()
     const orgId = auth.activeOrgId
     if (disposed || !orgId) return
@@ -124,6 +125,9 @@ export function useOrgResource<T>(
     const controller = new AbortController()
     current = controller
     if (!keepData) show('loading')
+    const before = data.value
+    // The answer may be older than what a save has written since, so it is asked for once more.
+    const overtaken = () => data.value !== before
 
     let failure: Failure
     try {
@@ -135,6 +139,7 @@ export function useOrgResource<T>(
       }
       const result = await request
       if (current !== controller) return
+      if (overtaken()) return refresh()
       if (result.response.ok) {
         show('ready', '', result.data as T)
         return
@@ -142,6 +147,7 @@ export function useOrgResource<T>(
       failure = classify(result, fallback)
     } catch {
       if (current !== controller) return
+      if (overtaken()) return refresh()
       failure = { status: 'error', message: fallback }
     }
 

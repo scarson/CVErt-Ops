@@ -538,7 +538,7 @@ func TestStaleSuspensionHint_FallbackRecordsEachMatch(t *testing.T) {
 	}
 	f.ingestScore(t, ctx, lowCVE, 2.0)
 	f.runBatch(t, ctx)
-	if _, err := f.tdb.ResolveAlertEvent(ctx, rule.ID, f.orgID, resolvedCVE); err != nil {
+	if _, err := f.tdb.ResolveAlertEvent(ctx, rule.ID, f.orgID, resolvedCVE, nil); err != nil {
 		t.Fatalf("ResolveAlertEvent: %v", err)
 	}
 	f.ingestScore(t, ctx, newCVE, 9.0)

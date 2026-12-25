@@ -503,6 +503,104 @@ describe('AlertRuleEditView', () => {
       expect(saves()).toEqual([{ watchlist_ids: [] }])
     })
 
+    it('puts the earlier conditions back when they are chosen again after that', async () => {
+      await openEdit()
+      await get('condition-value').setValue('low')
+      stored({ conditions: [HIGH, VENDOR] })
+      await submit()
+      await get('condition-value').setValue('high')
+      expect(wrapper.text()).toContain('will be scanned again')
+      await submit()
+      expect(saves()).toEqual([{ logic: 'and', conditions: [HIGH] }])
+    })
+
+    it('puts the earlier watchlists and name back when they are chosen again after that', async () => {
+      await openEdit({ watchlist_ids: ['wl-1'], name: 'Mine' })
+      await get('rule-name').setValue('Edited')
+      await get('watchlist-wl-1').setValue(false)
+      stored({ watchlist_ids: ['wl-1', 'wl-2'], name: 'Theirs' })
+      await submit()
+      expect(get('form-error').text()).toContain('The name and watchlists of this rule were changed elsewhere')
+      await get('rule-name').setValue('Mine')
+      await get('watchlist-wl-1').setValue(true)
+      await submit()
+      expect(saves()).toEqual([{ name: 'Mine', watchlist_ids: ['wl-1'] }])
+    })
+
+    it('shows the other changes after that, and does not take them for the user\'s', async () => {
+      await openEdit({ watchlist_ids: ['wl-1'], name: 'Before' })
+      await get('condition-value').setValue('low')
+      stored({ conditions: [VENDOR], watchlist_ids: ['wl-2'], name: 'Theirs' })
+      await submit()
+      expect(get('rule-name').element.value).toBe('Theirs')
+      expect([get('watchlist-wl-1').element.checked, get('watchlist-wl-2').element.checked]).toEqual([false, true])
+      await submit()
+      expect(saves()).toEqual([{ logic: 'and', conditions: [LOW] }])
+    })
+
+    it('keeps a name that was edited here', async () => {
+      await openEdit({ name: 'Before' })
+      await get('rule-name').setValue('Mine')
+      await get('condition-value').setValue('low')
+      stored({ conditions: [VENDOR], name: 'Theirs' })
+      await submit()
+      expect(get('rule-name').element.value).toBe('Mine')
+      await submit()
+      expect(saves()).toEqual([{ name: 'Mine', logic: 'and', conditions: [LOW] }])
+    })
+
+    it('asks no second time about watchlists that it shows', async () => {
+      await openEdit({ watchlist_ids: ['wl-1'] })
+      await get('condition-value').setValue('low')
+      stored({ conditions: [VENDOR], watchlist_ids: ['wl-2'] })
+      await submit()
+      await get('watchlist-wl-2').setValue(false)
+      await submit()
+      expect(saves()).toEqual([{ logic: 'and', conditions: [LOW], watchlist_ids: [] }])
+    })
+
+    it('says so before it replaces the name, when it reads the rule for another change', async () => {
+      await openEdit({ name: 'Before' })
+      await get('rule-name').setValue('Mine')
+      await get('condition-value').setValue('low')
+      stored({ name: 'Theirs' })
+      await submit()
+      expect(saves()).toEqual([])
+      expect(get('form-error').text()).toContain('The name of this rule was changed elsewhere')
+      await submit()
+      expect(saves()).toEqual([{ name: 'Mine', logic: 'and', conditions: [LOW] }])
+    })
+
+    it('names every part that it would replace', async () => {
+      await openEdit({ name: 'Before', watchlist_ids: ['wl-1'] })
+      await get('rule-name').setValue('Mine')
+      await get('condition-value').setValue('low')
+      await get('watchlist-wl-1').setValue(false)
+      stored({ name: 'Theirs', conditions: [VENDOR], watchlist_ids: ['wl-2'] })
+      await submit()
+      expect(get('form-error').text()).toContain('The name, conditions and watchlists of this rule were changed elsewhere')
+    })
+
+    it('says so also when a scan held up the save before', async () => {
+      await openEdit()
+      await get('condition-value').setValue('low')
+      stored({ status: 'activating', conditions: [VENDOR] })
+      await submit()
+      stored({ status: 'active', conditions: [VENDOR] })
+      await submit()
+      expect(saves()).toEqual([])
+      expect(get('form-error').text()).toContain('The conditions of this rule were changed elsewhere')
+    })
+
+    it('leaves conditions alone that were changed elsewhere and not here', async () => {
+      await openEdit({ watchlist_ids: ['wl-1'] })
+      await get('watchlist-wl-1').setValue(false)
+      stored({ conditions: [VENDOR], watchlist_ids: ['wl-2'] })
+      await submit()
+      await submit()
+      expect(saves()).toEqual([{ watchlist_ids: [] }])
+    })
+
     it.each([
       ['another part', { watchlist_ids: ['wl-2'], name: 'Other' }],
       ['the same part in the same way', { conditions: [LOW] }],
@@ -579,6 +677,130 @@ describe('AlertRuleEditView', () => {
       expect(api.GET).not.toHaveBeenCalled()
       answer(problem(403, undefined, 'member role required'))
       await flushPromises()
+    })
+  })
+
+  describe('edit whose answer was lost', () => {
+    const LOW = { ...HIGH, value: 'low' }
+    const MAYBE = 'No answer came back, so the changes may have been saved all the same. You can save them again.'
+    const lost = problem(503, undefined, 'Could not reach the server. Check your connection and try again.')
+    const stored = (rule: Parameters<typeof makeAlertRule>[0]) =>
+      (answers[RULE] = ok(makeAlertRule({ name: 'Before', conditions: [HIGH], watchlist_ids: ['wl-1'], ...rule })))
+
+    /** Opens the rule, edits all of it and saves, without an answer. `after` is what is read then. */
+    async function loseAnswer(after: () => void) {
+      await openEdit({ name: 'Before', watchlist_ids: ['wl-1'] })
+      await get('rule-name').setValue('Mine')
+      await get('condition-value').setValue('low')
+      await get('watchlist-wl-1').setValue(false)
+      api.PATCH.mockImplementationOnce(() => {
+        after()
+        return Promise.resolve(lost)
+      })
+      api.PATCH.mockResolvedValue(ok(makeAlertRule()))
+      await submit()
+      api.PATCH.mockClear()
+    }
+    async function restore() {
+      await get('rule-name').setValue('Before')
+      await get('condition-value').setValue('high')
+      await get('watchlist-wl-1').setValue(true)
+    }
+    const MINE = { name: 'Mine', logic: 'and', conditions: [LOW], watchlist_ids: [] }
+    const EARLIER = { name: 'Before', logic: 'and', conditions: [HIGH], watchlist_ids: ['wl-1'] }
+
+    it('shows the rule when all of it turns out to be saved', async () => {
+      await loseAnswer(() => stored({ name: 'Mine', conditions: [LOW], watchlist_ids: [] }))
+      await vi.waitFor(() => expect(path()).toBe('/alert-rules/rule-001'))
+    })
+
+    it('says so when it is not saved, and saves again', async () => {
+      await loseAnswer(() => {})
+      expect(get('form-error').text()).toBe(MAYBE)
+      expect(path()).toBe('/alert-rules/rule-001/edit')
+      await submit()
+      expect(saves()).toEqual([MINE])
+    })
+
+    it('goes back without a request when it is not saved and the user takes it back', async () => {
+      await loseAnswer(() => {})
+      await restore()
+      await submit()
+      expect(saves()).toEqual([])
+      await vi.waitFor(() => expect(path()).toBe('/alert-rules/rule-001'))
+    })
+
+    it.each([
+      ['again', () => Promise.resolve(), MINE],
+      ['as it was before', restore, EARLIER],
+    ])('sends everything %s while it cannot tell what is saved', async (_what, edit, body) => {
+      await loseAnswer(() => (answers[RULE] = lost))
+      expect(get('form-error').text()).toBe(MAYBE)
+      await edit()
+      stored({})
+      await submit()
+      expect(saves()).toEqual([body])
+    })
+
+    it('undoes a change that was saved without its answer or a look at it since', async () => {
+      await loseAnswer(() => (answers[RULE] = lost))
+      await restore()
+      stored({ name: 'Mine', conditions: [LOW], watchlist_ids: [] })
+      await submit()
+      expect(saves()).toEqual([EARLIER])
+    })
+
+    it('leaves alone what was not sent, while it cannot tell what is saved', async () => {
+      await openEdit({ name: 'Before', watchlist_ids: ['wl-1'] })
+      await get('rule-name').setValue('Mine')
+      answers[RULE] = lost
+      api.PATCH.mockResolvedValue(lost)
+      await submit()
+      await submit()
+      expect(saves()).toEqual([{ name: 'Mine' }, { name: 'Mine' }])
+    })
+
+    it('does not take its own change for one made elsewhere', async () => {
+      // Another name keeps the form open, although the rest is saved.
+      await loseAnswer(() => stored({ name: 'Theirs', conditions: [LOW], watchlist_ids: [] }))
+      expect(get('form-error').text()).toBe(MAYBE)
+      await get('rule-name').setValue('Theirs')
+      await get('condition-value').setValue('high')
+      await get('watchlist-wl-2').setValue(true)
+      await submit()
+      expect(saves()).toEqual([{ logic: 'and', conditions: [HIGH], watchlist_ids: ['wl-2'] }])
+    })
+
+    it('still tells of a change made elsewhere meanwhile', async () => {
+      await loseAnswer(() => stored({ conditions: [VENDOR] }))
+      expect(get('form-error').text()).toBe(MAYBE)
+      await submit()
+      expect(saves()).toEqual([])
+      expect(get('form-error').text()).toContain('The conditions of this rule were changed elsewhere')
+    })
+
+    it('does nothing more when the page was left meanwhile', async () => {
+      await openEdit()
+      await get('rule-name').setValue('Mine')
+      let answer!: (result: unknown) => void
+      api.PATCH.mockResolvedValue(lost)
+      api.GET.mockImplementation((p) =>
+        p === RULE ? new Promise((resolve) => (answer = resolve)) : Promise.resolve(answers[p]),
+      )
+      await submit()
+      await leaveForm(router, '/alert-rules')
+      answer(ok(makeAlertRule({ name: 'Mine', conditions: [HIGH] })))
+      await flushPromises()
+      expect(path()).toBe('/alert-rules')
+    })
+
+    it('says that nothing was sent when the rule could not even be read before', async () => {
+      await openEdit()
+      await get('condition-value').setValue('low')
+      answers[RULE] = lost
+      await submit()
+      expect(saves()).toEqual([])
+      expect(get('form-error').text()).toBe('Could not reach the server. Check your connection and try again.')
     })
   })
 

@@ -63,14 +63,15 @@ type matchedCVE struct {
 	Payload json.RawMessage
 }
 
-// Dispatcher triggers notification delivery for a newly fired alert event and for a
-// CVE that stopped matching a rule. Fanout enqueues the payload stored on the event when
-// it fired; FanoutResolution builds its payload from the CVE's current row. A nil
-// dispatcher disables delivery (tests, startup): a fired event then keeps its payload
-// for orphan recovery.
+// Dispatcher triggers notification delivery for a newly fired alert event and builds the
+// delivery for a CVE that stopped matching a rule. Fanout enqueues the payload stored on
+// the event when it fired. ResolutionDelivery only reads: the evaluator passes its result
+// to ResolveAlertEvent, which enqueues it with the resolve. A nil dispatcher disables
+// delivery (tests, startup): a fired event then keeps its payload for orphan recovery, and
+// a resolution tells nobody.
 type Dispatcher interface {
 	Fanout(ctx context.Context, orgID, eventID uuid.UUID) error
-	FanoutResolution(ctx context.Context, orgID, ruleID uuid.UUID, cveID string) error
+	ResolutionDelivery(ctx context.Context, cveID string) (*store.ResolutionDelivery, error)
 }
 
 // Evaluator runs alert DSL rules against the CVE corpus across three evaluation paths.
@@ -565,8 +566,10 @@ func recordingFor(orgSuspended bool) eventRecording {
 // alert_events as recording selects, and detects resolutions unless recording is
 // recordActivation. Whether a fire or a resolution is fanned out follows the org's
 // suspension when its event is written, which the store reads in the writing transaction.
-// A failed resolve is returned as an evaluation error (a resolveError) after the other
-// resolves, so the batch and EPSS paths hold their cursor and evaluate the CVE again.
+// A failed resolve, which leaves the event open and its resolution unsent, is returned as
+// an evaluation error (a resolveError) after the other resolves, so the batch and EPSS
+// paths hold their cursor and evaluate the CVE again. The realtime path has no cursor: the
+// change it evaluated is a candidate of the next batch run.
 // statementTimeoutMS overrides the connection-level statement_timeout when > 0.
 // Returns (matchCount, partial, candidatesEval, err); matchCount is the number of matched
 // candidates, whichever events were written.
@@ -626,18 +629,8 @@ func (e *Evaluator) evaluateRule(
 		}
 		for _, prevID := range prevMatched {
 			if candidateSet[prevID] && !matchedIDs[prevID] {
-				// shouldNotify is true only when the org is not suspended at the resolve and
-				// at least one row this call changed has suppress_delivery = false.
-				shouldNotify, err := e.rules.ResolveAlertEvent(ctx, compiled.RuleID, orgID, prevID)
-				if err != nil {
+				if err := e.resolveMatch(ctx, compiled.RuleID, orgID, prevID); err != nil {
 					resolveErrs = append(resolveErrs, fmt.Errorf("resolve alert event %s: %w", prevID, err))
-					continue
-				}
-				if e.dispatcher != nil && shouldNotify {
-					if fErr := e.dispatcher.FanoutResolution(ctx, orgID, compiled.RuleID, prevID); fErr != nil {
-						e.log.Error("fanout resolution notification", "rule_id", compiled.RuleID, "cve_id", prevID, "err", fErr)
-						// Do not return: the resolve is committed; log and continue.
-					}
 				}
 			}
 		}
@@ -647,6 +640,21 @@ func (e *Evaluator) evaluateRule(
 	}
 
 	return len(matched), false, len(candidateIDs), nil
+}
+
+// resolveMatch resolves the rule's open events for a CVE that stopped matching, and
+// enqueues the resolution to the rule's channels with the resolve. On an error the events
+// stay open and nothing was enqueued.
+func (e *Evaluator) resolveMatch(ctx context.Context, ruleID, orgID uuid.UUID, cveID string) error {
+	var delivery *store.ResolutionDelivery
+	if e.dispatcher != nil {
+		var err error
+		if delivery, err = e.dispatcher.ResolutionDelivery(ctx, cveID); err != nil {
+			return err
+		}
+	}
+	_, err := e.rules.ResolveAlertEvent(ctx, ruleID, orgID, cveID, delivery)
+	return err
 }
 
 // resolveError is an evaluateRule error from resolving events. The chunk's matches were

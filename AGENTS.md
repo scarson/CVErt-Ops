@@ -339,7 +339,7 @@ Mailpit UI: http://localhost:8025
 
 **Notification delivery**
 - Never hold an open DB transaction during an outbound webhook HTTP call — claim job → commit → call webhook → update status in a new transaction
-- Fan-out: the enqueue of an alert event's deliveries is one transaction over its rule's channels in channel-ID order (`FanOutAlertEvent`, which claims the event's stored payload); a failed upsert rolls back every channel and leaves the payload for recovery. Each channel's delivery attempts stay independent jobs: the delivery worker `continue`s on one channel's failure; never `errgroup` (cancels siblings on first error)
+- Fan-out: the enqueue of an alert event's deliveries is one transaction over its rule's channels in channel-ID order (`FanOutAlertEvent`, which claims the event's stored payload); a failed upsert rolls back every channel and leaves the payload for recovery. `ResolveAlertEvent` enqueues a resolution's deliveries the same way, in the transaction that resolves the event: a failure leaves the event open for the next evaluation (PLAN.md §11.2). Each channel's delivery attempts stay independent jobs: the delivery worker `continue`s on one channel's failure; never `errgroup` (cancels siblings on first error)
 - Delivery worker: `continue` on per-channel HTTP failures; only propagate errors on DB transaction failure
 - Webhook client: `doyensec/safeurl`, redirect following disabled, 10s timeout, `MaxConnsPerHost: 50`
 

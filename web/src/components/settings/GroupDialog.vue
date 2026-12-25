@@ -37,6 +37,8 @@ const emit = defineEmits<{
   saved: [entry: GroupEntry]
   /** No answer came back, so the group may be there, or have the changes. */
   unconfirmed: []
+  /** The dialog has left the screen. Unless the event is prevented, focus goes back to where it was. */
+  closed: [event: Event]
 }>()
 
 const auth = useAuthStore()
@@ -124,7 +126,7 @@ async function onUpdateOpen(open: boolean) {
     :open="props.open"
     @update:open="onUpdateOpen"
   >
-    <DialogContent :show-close-button="true">
+    <DialogContent :show-close-button="true" @close-auto-focus="emit('closed', $event)">
       <DialogHeader>
         <DialogTitle>{{ isEdit ? 'Edit Group' : 'Create Group' }}</DialogTitle>
         <DialogDescription>

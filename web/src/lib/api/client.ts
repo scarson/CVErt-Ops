@@ -5,7 +5,7 @@ import createClient, { type Middleware } from 'openapi-fetch'
 import type { paths } from './schema'
 import { PROBLEM_ORG_SUSPENDED, PROBLEM_PASSWORD_CHANGE_REQUIRED, problemType } from './problems'
 import { rateLimitMiddleware } from './rateLimit'
-import { networkErrorResponse, send, sendAgain } from './transport'
+import { networkErrorResponse, problemResponse, send, sendAgain } from './transport'
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 
@@ -136,7 +136,14 @@ async function responseProblemType(response: Response): Promise<string | undefin
 // onResponse does not run (a response handler registered after it throws).
 const retryCopies = new WeakMap<Request, Request>()
 
+// The page stays as it is when a session ends, so that nothing typed there is lost. A reload leads
+// to the login page and back, and a sign-in in another tab serves this one too.
+const SESSION_NOT_RENEWED =
+  'Your session has ended or could not be renewed. Reload the page to sign in again. ' +
+  'To keep what you entered here, sign in in another tab instead, then try again.'
+
 // Attempts token refresh on 401 responses, then retries the original request.
+// A 401 that a refresh cannot repair says what to do, in place of the server's "unauthorized".
 // A typed 401 (wrong code, wrong password, expired sign-in step) is an answer
 // about the request, not an expired access token, so it is passed through.
 export const refreshMiddleware: Middleware = {
@@ -158,7 +165,7 @@ export const refreshMiddleware: Middleware = {
     const success = await coalescedRefresh()
 
     if (!success) {
-      return response
+      return problemResponse(401, 'Unauthorized', SESSION_NOT_RENEWED)
     }
 
     // Retry the original request with fresh cookies. The first fetch consumed the

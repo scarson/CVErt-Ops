@@ -1068,7 +1068,7 @@ func registerAlertRulesSpecOps(api huma.API) {
 			"The first check that fails answers 422 with errors at: body.lookback_days (outside 1-365); " +
 			"body.watchlist_ids[i] for each watchlist ID that is not a UUID, the first 10 by index at most; " +
 			"body.logic (not \"and\" or \"or\"); " +
-			"body.conditions[i], with .<field> appended when the error names a field, or body.conditions, for DSL errors " +
+			"body.conditions[i], with the condition's field or the key at fault appended (.<field> or .<key>), or body.conditions, for DSL errors " +
 			"(warnings do not block); body.watchlist_ids when a watchlist is not in this org. " +
 			"An API key with the watch scope is refused (403, urn:cvert:error:key_scope).",
 		Tags: []string{"Alert Rules"},
@@ -1079,7 +1079,10 @@ func registerAlertRulesSpecOps(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        "/orgs/{org_id}/alert-rules/{id}/dry-run",
 		Summary:     "Dry-run an alert rule",
-		Description: dryRunDescription + "\n\nThe request body is optional; with none, the response has no lookback block.",
+		Description: dryRunDescription + "\n\nThe request body is optional; with none, the response has no lookback block.\n\n" +
+			"A saved rule that cannot be evaluated as it is stored answers 422 with errors at rule.conditions[i], " +
+			"with the condition's field or the key at fault appended, or at rule.conditions. " +
+			"Create and update refuse such a rule, so only one stored before a check existed, or written in the database, can be one.",
 		Tags:        []string{"Alert Rules"},
 	}, noopHandler[specDryRunAlertRuleInput, specDryRunAlertRuleOutput]())
 
@@ -1596,6 +1599,8 @@ func registerSavedSearchesSpecOps(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        "/orgs/{org_id}/saved-searches/{id}/execute",
 		Summary:     "Execute a saved search",
+		Description: "A search whose stored query is not valid answers 422 with errors located in it: at query_json.conditions[i], " +
+			"with the condition's field or the key at fault appended, at query_json.logic or query_json.conditions, or at query_json.",
 		Tags:        []string{"Saved Searches"},
 	}, noopHandler[specExecuteSavedSearchInput, specExecuteSavedSearchOutput]())
 }

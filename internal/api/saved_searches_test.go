@@ -262,7 +262,7 @@ func TestSavedSearch_UnknownQueryKeyRefused(t *testing.T) {
 	defer loginResp.Body.Close() //nolint:errcheck,gosec
 	token := cookieValue(loginResp, "access_token")
 
-	wantProblem := func(t *testing.T, resp *http.Response, wantLocation string) {
+	wantProblem := func(t *testing.T, resp *http.Response, wantLocation, wantMessage string) {
 		t.Helper()
 		if resp.StatusCode != http.StatusUnprocessableEntity {
 			t.Fatalf("got %d, want 422", resp.StatusCode)
@@ -273,8 +273,8 @@ func TestSavedSearch_UnknownQueryKeyRefused(t *testing.T) {
 		}
 		if len(problem.Errors) != 1 ||
 			problem.Errors[0].Location != wantLocation ||
-			problem.Errors[0].Message != "unexpected property" {
-			t.Errorf("errors = %+v, want one unexpected property at %s", problem.Errors, wantLocation)
+			problem.Errors[0].Message != wantMessage {
+			t.Errorf("errors = %+v, want %s at %s", problem.Errors, wantMessage, wantLocation)
 		}
 	}
 
@@ -282,7 +282,7 @@ func TestSavedSearch_UnknownQueryKeyRefused(t *testing.T) {
 		body := `{"name":"Negated","query_json":{"logic":"and","conditions":[{"field":"severity","operator":"in","value":["critical"],"negate":true}]}}`
 		resp := doCreateSavedSearch(t, ctx, ts, token, reg.OrgID, body)
 		defer resp.Body.Close() //nolint:errcheck,gosec
-		wantProblem(t, resp, "body.query_json.conditions[0].negate")
+		wantProblem(t, resp, "body.query_json.conditions[0].negate", negateRefused)
 	})
 
 	t.Run("query key on PATCH", func(t *testing.T) {
@@ -301,7 +301,7 @@ func TestSavedSearch_UnknownQueryKeyRefused(t *testing.T) {
 		resp := doPatchSavedSearch(t, ctx, ts, token, reg.OrgID, search.ID,
 			`{"query_json":{"logic":"and","limit":5,"conditions":[{"field":"severity","operator":"in","value":["critical"]}]}}`)
 		defer resp.Body.Close() //nolint:errcheck,gosec
-		wantProblem(t, resp, "body.query_json.limit")
+		wantProblem(t, resp, "body.query_json.limit", `"limit" is not part of a query, which has only "logic" and "conditions"`)
 	})
 }
 
@@ -348,16 +348,19 @@ func TestSavedSearch_QueryErrorsAreLocated(t *testing.T) {
 			{"body.query_json.conditions", "a regex search needs a condition that narrows the CVEs it is checked on (severity eq or in; in_cisa_kev eq true; date_published or date_modified_source_max gt, gte or eq; affected.ecosystem or affected.cpe_product eq or in; any affected.package condition; fts_query)"},
 		}},
 		{"operator of the wrong type", `{"logic":"and","conditions":[{"field":"severity","operator":5,"value":"high"}]}`, []located{
-			{"body.query_json.conditions[0].operator", "dsl: conditions[0].operator must be a string, not a number"},
+			{"body.query_json.conditions[0].operator", "operator must be a string, not a number"},
 		}},
 		{"condition that is no object", `{"logic":"and","conditions":[5]}`, []located{
-			{"body.query_json.conditions[0]", "dsl: conditions[0] must be an object, not a number"},
+			{"body.query_json.conditions[0]", "a condition must be an object, not a number"},
 		}},
 		{"logic of the wrong type", `{"logic":5,"conditions":[]}`, []located{
-			{"body.query_json", "invalid query_json: dsl: logic must be a string, not a number"},
+			{"body.query_json.logic", "logic must be a string, not a number"},
 		}},
 		{"unknown logic", `{"logic":"nope","conditions":[{"field":"severity","operator":"eq","value":"high"}]}`, []located{
-			{"body.query_json", `invalid query_json: dsl: logic must be "and" or "or", got "nope"`},
+			{"body.query_json.logic", `logic must be "and" or "or", not "nope"`},
+		}},
+		{"query that is no object", `"severity"`, []located{
+			{"body.query_json", "the query must be an object, not a string"},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

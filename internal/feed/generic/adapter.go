@@ -180,15 +180,19 @@ func (a *Adapter) fetchJSONBuffered(_ context.Context, resp *http.Response, cur 
 	}
 
 	var patches []feed.CanonicalPatch
+	var malformed malformedIDs
 	var rawCount int
 	rootResult.ForEach(func(_, record gjson.Result) bool {
 		rawCount++
 		p := a.mapRecord(record)
 		if feed.IsCVEID(p.CVEID) {
 			patches = append(patches, p)
+		} else {
+			malformed.add(p.CVEID)
 		}
 		return true
 	})
+	malformed.log(a.cfg.Name)
 
 	// Determine pagination state using raw record count (before CVE ID filtering)
 	// so that filtered-out records don't cause premature last-page detection.
@@ -196,10 +200,11 @@ func (a *Adapter) fetchJSONBuffered(_ context.Context, resp *http.Response, cur 
 
 	nextCurJSON, _ := json.Marshal(nextCur)
 	return &feed.FetchResult{
-		Patches:    patches,
-		SourceMeta: feed.SourceMeta{SourceName: a.cfg.Name, FetchedAt: time.Now().UTC()},
-		NextCursor: nextCurJSON,
-		LastPage:   lastPage,
+		Patches:      patches,
+		MalformedIDs: malformed.count,
+		SourceMeta:   feed.SourceMeta{SourceName: a.cfg.Name, FetchedAt: time.Now().UTC()},
+		NextCursor:   nextCurJSON,
+		LastPage:     lastPage,
 	}, nil
 }
 
@@ -226,6 +231,7 @@ func (a *Adapter) fetchJSONStream(_ context.Context, resp *http.Response, cur *c
 	}
 
 	var patches []feed.CanonicalPatch
+	var malformed malformedIDs
 	var rawCount int
 	var nextCursorValue string
 	foundRoot := false
@@ -263,6 +269,8 @@ func (a *Adapter) fetchJSONStream(_ context.Context, resp *http.Response, cur *c
 				p := a.mapRecord(record)
 				if feed.IsCVEID(p.CVEID) {
 					patches = append(patches, p)
+				} else {
+					malformed.add(p.CVEID)
 				}
 			}
 
@@ -295,6 +303,8 @@ func (a *Adapter) fetchJSONStream(_ context.Context, resp *http.Response, cur *c
 		return nil, fmt.Errorf("generic %s: stream: read object close: %w", a.cfg.Name, err)
 	}
 
+	malformed.log(a.cfg.Name)
+
 	if !foundRoot {
 		// Root key not found — return empty results. No pages follow it.
 		nextCurJSON, _ := json.Marshal(cursor{})
@@ -310,11 +320,42 @@ func (a *Adapter) fetchJSONStream(_ context.Context, resp *http.Response, cur *c
 
 	nextCurJSON, _ := json.Marshal(nextCur)
 	return &feed.FetchResult{
-		Patches:    patches,
-		SourceMeta: feed.SourceMeta{SourceName: a.cfg.Name, FetchedAt: time.Now().UTC()},
-		NextCursor: nextCurJSON,
-		LastPage:   lastPage,
+		Patches:      patches,
+		MalformedIDs: malformed.count,
+		SourceMeta:   feed.SourceMeta{SourceName: a.cfg.Name, FetchedAt: time.Now().UTC()},
+		NextCursor:   nextCurJSON,
+		LastPage:     lastPage,
 	}, nil
+}
+
+// maxLoggedMalformedIDs is how many malformed CVE IDs the warning about a page names.
+const maxLoggedMalformedIDs = 5
+
+// malformedIDs collects the records of one page that name a CVE ID which is not one.
+type malformedIDs struct {
+	count int
+	first []string // the first few, cut for the log
+}
+
+// add records an ID that is not a CVE ID. A record without an ID is not malformed: a feed
+// can list advisories that have no CVE.
+func (m *malformedIDs) add(id string) {
+	if id == "" {
+		return
+	}
+	m.count++
+	if len(m.first) < maxLoggedMalformedIDs {
+		m.first = append(m.first, feed.IDForLog(id))
+	}
+}
+
+// log warns about the page's malformed IDs, if it has any.
+func (m *malformedIDs) log(feedName string) {
+	if m.count == 0 {
+		return
+	}
+	slog.Warn("generic feed: records with a malformed CVE ID left out",
+		"feed", feedName, "records", m.count, "cve_ids", m.first)
 }
 
 // buildURL constructs the request URL with pagination query parameters.
@@ -448,7 +489,7 @@ func (a *Adapter) mapScore(raw, field, cveID string) *float64 {
 	f := v.Float()
 	if math.IsNaN(f) || math.IsInf(f, 0) {
 		slog.Warn("generic feed: dropping non-finite CVSS score",
-			"feed", a.cfg.Name, "cve_id", cveID, "field", field, "score_raw", v.Raw)
+			"feed", a.cfg.Name, "cve_id", feed.IDForLog(cveID), "field", field, "score_raw", v.Raw)
 		return nil
 	}
 	return &f

@@ -3,6 +3,7 @@
 package ingest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -276,6 +277,7 @@ func handlerWithStore(syncSt HandlerStore, mergeSt merge.Store, client *http.Cli
 
 			// Update cursor checkpoint. Adapters are required to return a non-nil
 			// NextCursor on every page (including the last); see feed.Adapter doc.
+			cursorMoved := !bytes.Equal(result.NextCursor, cursor)
 			lastSuccessfulCursor = result.NextCursor
 			cursor = result.NextCursor
 			pageCompleted = true
@@ -303,6 +305,13 @@ func handlerWithStore(syncSt HandlerStore, mergeSt merge.Store, client *http.Cli
 					"feed", p.FeedName, "error", syncErr)
 			}
 
+			// The page is stored, and what ended it early fails the run.
+			if result.Interrupted != nil {
+				slog.Error("feed page interrupted", "feed", p.FeedName, "error", result.Interrupted)
+				fetchErr = result.Interrupted
+				break
+			}
+
 			// Three-layer loop termination:
 			// 1. LastPage — adapter explicitly signals final page
 			if result.LastPage {
@@ -313,8 +322,10 @@ func handlerWithStore(syncSt HandlerStore, mergeSt merge.Store, client *http.Cli
 				break
 			}
 			// 3. Empty page — safety net against infinite loops. A page whose records were
-			// all unreadable is not empty, and the limit of those ends such a loop.
-			if len(result.Patches) == 0 && result.Unreadable.Count == 0 {
+			// all unreadable is not empty, and the limit of those ends such a loop. Nor does
+			// a page end the run that passed over a part of the source without records and
+			// moved the cursor: the source ends, and so does the job time.
+			if len(result.Patches) == 0 && result.Unreadable.Count == 0 && !(result.PassedEmpty && cursorMoved) {
 				break
 			}
 
@@ -340,16 +351,27 @@ func handlerWithStore(syncSt HandlerStore, mergeSt merge.Store, client *http.Cli
 
 		// A run that left out too many records fails, and the cursor returns to before the
 		// first of them, so that they are read again once the defect is repaired.
+		cursorReturned := false
 		if returnTo, tooMany := leftOut.tooMany(itemsUpserted); tooMany != nil {
 			lastSuccessfulCursor = returnTo
+			cursorReturned = true
 			leftOut.passed = leftOutCounts{}
 			if fetchErr == nil {
 				fetchErr = tooMany
 			}
 		}
 
+		// A failed run that completed a page moved the feed on, unless the cursor returned.
+		// Such runs are how a long walk of a source with a request limit proceeds, so they
+		// neither add up to a longer backoff nor open the circuit breaker.
+		progressed := pageCompleted && !cursorReturned
+		breakerOutcome := fetchErr
+		if progressed {
+			breakerOutcome = nil
+		}
+
 		// Report fetch outcome to circuit breaker so it can track consecutive failures.
-		cb.Execute(func() (struct{}, error) { return struct{}{}, fetchErr }) //nolint:errcheck,gosec // G104: reporting outcome to breaker; result already in fetchErr
+		cb.Execute(func() (struct{}, error) { return struct{}{}, breakerOutcome }) //nolint:errcheck,gosec // G104: reporting outcome to breaker; result already in fetchErr
 
 		now := time.Now()
 
@@ -360,7 +382,10 @@ func handlerWithStore(syncSt HandlerStore, mergeSt merge.Store, client *http.Cli
 		if fetchErr != nil {
 			// Persist failure state with last successful cursor.
 			failures := prevFailures + 1
-			backoff := now.Add(backoffDuration(failures))
+			if progressed {
+				failures = 1
+			}
+			backoff := now.Add(waitAfterFailure(failures, fetchErr))
 			if syncErr := syncSt.UpsertFeedSyncState(outcomeCtx, store.FeedSyncState{
 				FeedName:            p.FeedName,
 				CursorJSON:          lastSuccessfulCursor,
@@ -406,7 +431,7 @@ func handlerWithStore(syncSt HandlerStore, mergeSt merge.Store, client *http.Cli
 		// Success: persist final cursor and reset failure counters. A run stopped at
 		// the time limit has not caught up, so it leaves LastSuccessAt alone. That
 		// keeps the feed due, and the scheduler starts the next job on its next tick,
-		// with fresh attempts, unless the feed has since been paused.
+		// unless the feed has since been paused.
 		lastSuccess := &now
 		logStatus := "success"
 		if stoppedAtTimeLimit {
@@ -467,6 +492,16 @@ func handlerWithStore(syncSt HandlerStore, mergeSt merge.Store, client *http.Cli
 		)
 		return nil
 	}
+}
+
+// waitAfterFailure is how long a feed waits after its run failed with err, the given number
+// of failures in a row: at least as long as the source asked for.
+func waitAfterFailure(failures int32, err error) time.Duration {
+	wait := backoffDuration(failures)
+	if busy, ok := errors.AsType[*feed.BusyError](err); ok {
+		wait = max(wait, busy.RetryAfter)
+	}
+	return wait
 }
 
 // backoffDuration computes exponential backoff: 30s * 2^min(failures, 10),

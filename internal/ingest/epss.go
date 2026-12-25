@@ -70,7 +70,7 @@ func epssHandlerWithStore(syncSt HandlerStore, mergeSt *store.Store, applyFn App
 
 		if applyErr != nil {
 			failures := prevFailures + 1
-			backoff := now.Add(backoffDuration(failures))
+			backoff := now.Add(waitAfterFailure(failures, applyErr))
 			if syncErr := syncSt.UpsertFeedSyncState(outcomeCtx, store.FeedSyncState{
 				FeedName:            "epss",
 				CursorJSON:          cursor,

@@ -101,7 +101,8 @@ func (srv *Server) triggerFeedHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	paused := state != nil && state.PausedAt != nil
 	payload, _ := json.Marshal(ingest.Payload{FeedName: feedName, RunPaused: paused})
-	jobID, err := srv.store.EnqueueJob(ctx, queue, 0, payload, &lockKey, 3, nil)
+	// One attempt, as the scheduler's feed jobs have: a failed run records when the next is due.
+	jobID, err := srv.store.EnqueueJob(ctx, queue, 0, payload, &lockKey, 1, nil)
 	if err == nil && jobID == uuid.Nil && paused {
 		// The job already waiting was queued before the pause and would end without a
 		// fetch: make it the run asked for.

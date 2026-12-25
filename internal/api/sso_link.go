@@ -52,7 +52,7 @@ type ssoLinkPageResponse struct {
 
 // ssoLinkEntry is one identity linked to the caller.
 type ssoLinkEntry struct {
-	Email    string `json:"email" doc:"The email address the provider gave with the identity."`
+	Email    string `json:"email" doc:"The email address the provider gave with the identity; empty if it gave none that can be stored."`
 	LinkedAt string `json:"linked_at" format:"date-time" doc:"When the identity was linked."`
 }
 
@@ -239,7 +239,7 @@ func (srv *Server) takeSSOLinkFlow(w http.ResponseWriter, r *http.Request) *auth
 // It finishes only a link that startSSOLinkHandler began in the same browser session: it
 // links the identity the provider vouches for to the user who started the link, and sends the
 // browser back to the link page with the outcome. What fails before the link is identified, or
-// at the provider, is answered in plain text, as at the sign-in callback.
+// at the provider, is answered in plain text, which ssoLinkErrorPage makes a page.
 func (srv *Server) oidcLinkCallbackHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	flow := srv.takeSSOLinkFlow(w, r)

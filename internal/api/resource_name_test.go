@@ -1,5 +1,5 @@
-// ABOUTME: Integration tests for the names of alert rules, channels, reports, saved searches and watchlists.
-// ABOUTME: Covers names already in use (409), and blank names and names longer than the database allows (422), on create and patch.
+// ABOUTME: Integration tests for the names of alert rules, channels, groups, reports, saved searches and watchlists.
+// ABOUTME: Covers names already in use (409), and blank names and names longer than the limit (422), on create and patch.
 package api
 
 import (
@@ -37,6 +37,10 @@ var namedResources = map[string]namedResource{
 	"channel": {
 		path: "/channels",
 		body: `{"name":NAME,"type":"webhook","config":{"url":"https://hooks.example.com/a"}}`,
+	},
+	"group": {
+		path: "/groups",
+		body: `{"name":NAME,"description":"People"}`,
 	},
 	"report": {
 		path: "/reports",

@@ -178,7 +178,7 @@ async function start(password?: string) {
             <p v-if="page.links.length === 0" class="text-muted-foreground">None.</p>
             <ul v-else class="space-y-1" data-testid="sso-link-list">
               <li v-for="(linked, i) in page.links" :key="i" class="break-words">
-                {{ linked.email }}
+                {{ linked.email || 'An identity without an email address' }}
                 <span class="text-muted-foreground">
                   · linked {{ new Date(linked.linked_at).toLocaleDateString() }}
                 </span>

@@ -234,6 +234,14 @@ describe('SSOLinkView', () => {
       expect(findTestId('sso-link-list')?.textContent).toContain(linked.email)
     })
 
+    it('lists an identity that the provider gave without an address', async () => {
+      mockGET.mockResolvedValue(ok(connection({ links: [{ ...linked, email: '' }] })))
+      await open('/orgs/org-1/sso/link?outcome=linked')
+      expect(findTestId('sso-link-list')?.textContent).toContain(
+        'An identity without an email address',
+      )
+    })
+
     it('claims no link that the server does not list', async () => {
       await open('/orgs/org-1/sso/link?outcome=linked')
       expect(findTestId('sso-link-outcome')).toBeNull()

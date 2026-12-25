@@ -4500,7 +4500,7 @@ export interface components {
             mfa_required_all: boolean;
         };
         SsoLinkEntry: {
-            /** @description The email address the provider gave with the identity. */
+            /** @description The email address the provider gave with the identity; empty if it gave none that can be stored. */
             email: string;
             /**
              * Format: date-time

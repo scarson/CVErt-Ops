@@ -310,9 +310,8 @@ func TestSSOLink_CallbackNeedsAFlowOfThisSession(t *testing.T) {
 	t.Run("no flow", func(t *testing.T) {
 		flow := f.start(t)
 		resp := doLinkCallback(t, ctx, f.ts, flow.state, f.member)
-		if resp.status != http.StatusBadRequest {
-			t.Errorf("callback = %d, want 400", resp.status)
-		}
+		requireBrowserErrorPage(t, f.srv, resp.status, resp.header, string(resp.body), http.StatusBadRequest,
+			"no link was started in this browser, or it ran out: open the link page and start again", "/settings/account")
 	})
 	t.Run("a sign-in's state", func(t *testing.T) {
 		login, err := http.NewRequestWithContext(ctx, http.MethodGet, f.ts.URL+"/api/v1/auth/oidc/"+f.connID+"/login", nil)

@@ -167,7 +167,7 @@ onMounted(fetchDeliveries)
 
 <template>
   <div class="space-y-6">
-    <div class="flex items-center justify-between">
+    <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
       <div>
         <h1 class="text-2xl font-bold tracking-tight">Deliveries</h1>
         <p class="text-muted-foreground">Monitor and retry notification deliveries</p>

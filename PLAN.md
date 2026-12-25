@@ -61,7 +61,7 @@ The product ships as:
 | **Feed resilience** | `sony/gobreaker/v2`, `golang.org/x/time/rate` | Per-feed circuit breaker and per-adapter rate limiters |
 | **Generic feeds** | `tidwall/gjson`, `go.yaml.in/yaml/v4` | Operator-defined JSON feeds configured in YAML (§3.1) |
 | **Background jobs** | Goroutine worker pool + Postgres job queue | See section 18.1 |
-| **CLI** | `cobra` | Subcommands: `serve`, `worker`, `migrate`, `import-bulk` (stub), `quota`, `validate-feeds`, `doctor`, `rotate-encryption-key` (§18.1) |
+| **CLI** | `cobra` | Subcommands: `serve`, `worker`, `migrate`, `import-bulk` (not built), `quota`, `validate-feeds`, `doctor`, `rotate-encryption-key` (§18.1) |
 | **Logging** | `slog` (stdlib) | Structured JSON logging |
 | **Configuration** | `caarlos0/env/v11` | Env var parsing; startup checks are handwritten |
 | **Metrics** | `prometheus/client_golang` | `/metrics` endpoint |
@@ -279,7 +279,7 @@ A new instance populates itself from the feeds' normal sync: the first run of ea
 | Red Hat | Paged walk of the Security Data API's CVE list, about 73,000 CVEs at two requests a second | The CVEs `changes.csv` lists as changed since the cursor, with a 48-hour overlap |
 | EPSS | The current daily CSV | The next day's CSV |
 
-A bulk-file loader (`cvert-ops import-bulk`) was planned for airgapped installs and development seeding. It is a stub that logs "not yet implemented" (§17.1). Development and test databases are seeded with `testutil.SeedCorpus`, which runs real CVEs from eight feeds' golden fixtures through the real merge pipeline.
+A bulk-file loader (`cvert-ops import-bulk`) was planned for airgapped installs and development seeding. It is not built: the command fails and says so (§17.1). Development and test databases are seeded with `testutil.SeedCorpus`, which runs real CVEs from eight feeds' golden fixtures through the real merge pipeline.
 
 - **Streaming parse (required):** Bulk files and large API responses must be parsed as streams using `json.Decoder`. Never buffer the full body in memory. The OSV `all.zip` and cvelistV5 archives are hundreds of MB, and NVD API pages are large. **Critical Go implementation notes:**
   - `json.NewDecoder(r).Decode(&bigSlice)` still reads the entire stream into memory before returning, even though it uses a Decoder — there is no streaming benefit when decoding into a slice. **`Decode(&slice)` is forbidden for large feeds.**
@@ -1954,7 +1954,7 @@ Built in Phase 8 (operational maturity). Designs: `dev/plans/2026-03-10-phase8-o
 
 ### 17.1 Bulk Import CLI (`import-bulk`) — not built
 
-`cvert-ops import-bulk` exists as a subcommand but only logs "not yet implemented". Development and test databases are seeded with `testutil.SeedCorpus` (§3.3), and production instances populate themselves through the feeds' first walks. The design below is kept for airgapped deployments, should one need it.
+`cvert-ops import-bulk` exists as a subcommand but is not built: it fails with a message and exit code 1. Development and test databases are seeded with `testutil.SeedCorpus` (§3.3), and production instances populate themselves through the feeds' first walks. The design below is kept for airgapped deployments, should one need it.
 
 Planned behaviour: load CVE data from local files (captured feed snapshots) into the database, for offline/airgapped deployments where API access is unavailable.
 
@@ -2021,7 +2021,7 @@ The CVErt Ops binary uses cobra for CLI subcommands:
 - `cvert-ops serve` — runs HTTP server + worker pool + delivery worker in one process, and applies pending migrations at startup under a PostgreSQL advisory lock unless `--skip-auto-migrate` is given. Suitable for self-hosted single-instance deployments.
 - `cvert-ops worker` — runs everything except the HTTP API: the worker pool, the delivery worker (with its digest and retention tickers) and the scheduler of feeds and alert evaluation jobs. For SaaS scaling where API and workers run separately. Does not migrate.
 - `cvert-ops migrate` — runs pending database migrations and exits.
-- `cvert-ops import-bulk` — stub; not built (section 17.1).
+- `cvert-ops import-bulk` — not built: fails with a message (section 17.1).
 - `cvert-ops quota` (`set`, `get`, `list`, `delete`) — per-org AI quota overrides (§13.4).
 - `cvert-ops validate-feeds` — checks the syntax of generic feed YAML files (§3.1). Its `--dry-run` flag returns "not yet implemented".
 - `cvert-ops doctor` — runs the health checks (§17).
@@ -2276,7 +2276,7 @@ chi includes `middleware.RequestSize(n int64)` which rejects requests with a `Co
 ```go
 r.Use(middleware.RequestSize(1 << 20)) // 1 MB global limit
 ```
-The `import-bulk` subcommand is a cobra CLI path that reads files directly via the OS filesystem — it is not an HTTP endpoint and is unaffected. If any future HTTP endpoint legitimately requires larger payloads, override the limit on that specific subrouter only rather than raising the global default.
+If any future HTTP endpoint legitimately requires larger payloads, override the limit on that specific subrouter only rather than raising the global default.
 
 **Response write deadline (required, non-obvious):**
 

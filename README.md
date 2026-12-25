@@ -152,7 +152,7 @@ CVErt Ops is a single Go binary (`cvert-ops`) with cobra subcommands covering ev
 | `cvert-ops serve` | HTTP API server + embedded background worker pool |
 | `cvert-ops worker` | Standalone worker pool (no HTTP) |
 | `cvert-ops migrate` | Database migrations |
-| `cvert-ops import-bulk` | Not implemented yet: only logs a message. Planned to bulk-import CVE data from a file |
+| `cvert-ops import-bulk` | Not implemented yet: fails with a message. Planned to bulk-import CVE data from a file |
 | `cvert-ops doctor` | System health checks (DB, feeds, config, migrations) |
 | `cvert-ops validate-feeds` | Validate feed configuration without running a sync; `--list-presets` prints the vendor presets |
 | `cvert-ops quota` | Manage per-org AI quota (`set`/`get`/`list`/`delete`) |

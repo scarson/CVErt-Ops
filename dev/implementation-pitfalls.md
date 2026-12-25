@@ -107,7 +107,7 @@ for _, entry := range zr.File {
 ```
 Remove the directory entry right after creating the file, not in a `defer`: a killed process runs no `defer`, and each kill would leave a multi-GB archive in the temp directory. `feed.DownloadToTemp` does this, and its `TempFile.Close` removes the file on Windows, which does not remove an open file.
 
-For local file paths (`import-bulk` CLI), skip the temp file — pass the local `os.File` directly to `zip.NewReader`.
+For local file paths, skip the temp file — pass the local `os.File` directly to `zip.NewReader`.
 
 **The Lesson:** Go's `archive/zip` and `archive/tar` have different reader interfaces. ZIP requires seekable access to read the central directory at the end of the file. Any code that processes ZIP archives from HTTP must account for this. `io.ReadAll()` for large files is never the answer — always ask "what is the interface this library actually requires?" before writing the integration.
 
@@ -221,7 +221,7 @@ for _, entry := range zr.File {
     // ... parse and process
 }
 ```
-For a full `import-bulk` run `lastCursor` is the zero `time.Time`, so `lastCursor.IsZero()` is true and the pre-filter is a no-op — all entries are processed.
+For a full run `lastCursor` is the zero `time.Time`, so `lastCursor.IsZero()` is true and the pre-filter is a no-op — all entries are processed.
 
 **Only where the archive stamps each entry with its own change time.** GitHub's archive of a repository branch stamps every entry with the commit time. In the cvelistV5 archive downloaded on 2026-11-07, all 420,947 CVE entries carried one time, so the pre-filter kept every entry once upstream had a newer commit, and skipped every entry otherwise. The MITRE adapter therefore selects records by `cveMetadata.dateUpdated`, read by decoding each entry only as far as `cveMetadata` (`internal/feed/mitre/archive.go`). Before relying on entry times, check that they differ across the entries of a real archive.
 
@@ -237,15 +237,15 @@ Streaming decoders (`json.Decoder`), `gjson`, and `csv.Reader` with `ReuseRecord
 
 ---
 
-### FEED-9: Bulk Import Is Required — API Polling Cannot Handle Initial Population
+### FEED-9: Load Full History From Bulk Archives — API Polling Is Too Slow for Initial Population
 
 **The Flaw:** The initial plan used normal incremental API polling to populate a fresh instance.
 
 **Why It Matters:** NVD API rate limits (5 req/30s with API key, ~2000 results/page) make a from-scratch API sync of the full historical corpus (250k+ CVEs) take many hours under ideal conditions, and any network error or API downtime forces a retry from an earlier cursor. This makes a fresh instance unusable until polling catches up.
 
-**The Fix:** Feeds with bulk archive sources (OSV GCS bucket, MITRE cvelistV5 ZIP) use the `cvert-ops import-bulk` CLI subcommand for initial load through the same merge pipeline as incremental polling. After bulk import, the feed cursor is initialized to a timestamp just before the archive's "as-of" date, and normal incremental polling takes over. **NVD does not offer bulk download files** — their [developer documentation](https://nvd.nist.gov/developers/start-here) recommends iterative API calls with `startIndex` pagination. NVD initial population uses the adapter's normal paginated sync with chunked <=120-day windows (see FEED-10). This is slow but there is no alternative.
+**The Fix:** Feeds with bulk archive sources (OSV GCS bucket, MITRE cvelistV5 ZIP) download the archive themselves on their first run, stream it through the same merge pipeline as incremental polling, and continue from its cursor (PLAN.md §3.3). **NVD does not offer bulk download files** — their [developer documentation](https://nvd.nist.gov/developers/start-here) recommends iterative API calls with `startIndex` pagination. NVD initial population uses the adapter's normal paginated sync with chunked <=120-day windows (see FEED-10). This is slow but there is no alternative.
 
-> **Status:** CLI stub exists (`cmd/cvert-ops/main.go`), implementation pending.
+> **Status:** Loading an archive from a local file, `cvert-ops import-bulk`, is not built: the command fails and says so (PLAN.md §17.1).
 
 **The Lesson:** Design the initial data population path explicitly. API rate limits that are tolerable for incremental updates are often prohibitive for full-corpus initial loads. Where bulk archives exist, provide a "bulk load from archive" path separate from the "incremental sync" path, and share the downstream pipeline to avoid divergence. Where they don't (NVD), accept the slow initial sync and design the adapter's cursor chunking to handle it.
 
@@ -1820,7 +1820,7 @@ In the handler, only generate SQL SET clauses for fields where the pointer is no
 ```go
 r.Use(middleware.RequestSize(1 << 20)) // 1 MB global limit
 ```
-This rejects requests with a `Content-Length` header exceeding 1 MB with `413 Request Entity Too Large` before the body is read. The `import-bulk` subcommand is a CLI path that reads local files — not an HTTP endpoint — and is unaffected. Raise the limit only on specific subrouters where larger payloads are legitimately required.
+This rejects requests with a `Content-Length` header exceeding 1 MB with `413 Request Entity Too Large` before the body is read. Raise the limit only on specific subrouters where larger payloads are legitimately required.
 
 **The Lesson:** Request body size limits are a basic web API hardening requirement — not an optimization. Without them, any endpoint is an OOM vector regardless of authentication. Global middleware registered before all routes is the correct pattern: it applies universally without requiring per-handler awareness. Middleware that enforces size limits early in the stack prevents reading any body content at all.
 

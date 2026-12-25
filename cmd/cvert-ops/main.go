@@ -788,10 +788,9 @@ func migrateUp(db *sql.DB) error {
 func importBulkCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "import-bulk",
-		Short: "Import a local bulk data file for a feed source (Phase 2)",
+		Short: "Import a local bulk data file for a feed source (not built: always fails)",
 		RunE: func(_ *cobra.Command, _ []string) error {
-			slog.Info("import-bulk not yet implemented — coming in Phase 2")
-			return nil
+			return errors.New("import-bulk is not built and imported nothing: the scheduled feeds load the CVE data from their sources")
 		},
 	}
 }

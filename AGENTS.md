@@ -235,7 +235,7 @@ docker compose -f docker/compose.yml --env-file .env up -d   # start dev Postgre
 go run ./cmd/cvert-ops serve         # run server (HTTP + worker)
 go run ./cmd/cvert-ops worker        # run standalone worker
 go run ./cmd/cvert-ops migrate       # run migrations programmatically
-go run ./cmd/cvert-ops import-bulk   # not implemented yet: only logs a message (bulk import of CVE data from a file)
+go run ./cmd/cvert-ops import-bulk   # not implemented yet: fails with a message (bulk import of CVE data from a file)
 go run ./cmd/cvert-ops doctor        # run system health checks
 go run ./cmd/cvert-ops quota         # manage AI quota
 go run ./cmd/cvert-ops validate-feeds         # validate feed configurations

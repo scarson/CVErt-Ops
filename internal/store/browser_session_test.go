@@ -2110,6 +2110,7 @@ func TestRegisterDBSCKey_RefreshToken(t *testing.T) {
 		requireTokenUnused(t, ctx, s, replacementJTI)
 	})
 
+	const anotherSessionsToken = "another session's token"
 	refused := []struct {
 		name  string
 		setup func(t *testing.T) (sessionID, presented uuid.UUID, now time.Time)
@@ -2130,7 +2131,7 @@ func TestRegisterDBSCKey_RefreshToken(t *testing.T) {
 			}
 			return sessionID, jti, t0.Add(time.Second)
 		}},
-		{"another session's token", func(t *testing.T) (uuid.UUID, uuid.UUID, time.Time) {
+		{anotherSessionsToken, func(t *testing.T) (uuid.UUID, uuid.UUID, time.Time) {
 			sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
 			_, otherJTI := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
 			return sessionID, otherJTI, t0
@@ -2149,8 +2150,12 @@ func TestRegisterDBSCKey_RefreshToken(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GetRefreshToken: %v", err)
 			}
+			otherSession := token != nil && token.SessionID != sessionID
+			if want := c.name == anotherSessionsToken; otherSession != want {
+				t.Fatalf("presented token = %+v, belongs to another session = %v, want %v", token, otherSession, want)
+			}
 			var otherBefore *sessionState
-			if token != nil && token.SessionID != sessionID {
+			if otherSession {
 				st := snapshotSession(t, ctx, s, token.SessionID)
 				otherBefore = &st
 			}

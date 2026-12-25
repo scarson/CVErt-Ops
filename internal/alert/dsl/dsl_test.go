@@ -1162,6 +1162,20 @@ func TestCompile_SetListIsOneParameter(t *testing.T) {
 	}
 }
 
+// TestCompile_NullListRefused checks that Compile refuses a JSON null list on its own, so a
+// stored rule holding one never runs: as SQL NULL, <> ALL(NULL) would make not_in match
+// nothing, and as an empty array it would match every CVE.
+func TestCompile_NullListRefused(t *testing.T) {
+	t.Parallel()
+	for _, op := range []string{"in", "not_in"} {
+		r := mustParse(t, `{"logic":"and","conditions":[{"field":"severity","operator":"`+op+`","value":null}]}`)
+		c, err := dsl.Compile(r, testRuleID, 1, testOrgID, nil)
+		if want := `compile: condition "severity" ` + op + `: ` + msgNullList; err == nil || err.Error() != want || c != nil {
+			t.Errorf("%s: Compile = %v, %v; want no rule and %q", op, c, err, want)
+		}
+	}
+}
+
 func TestCompile_TimeValueIsParameterized(t *testing.T) {
 	t.Parallel()
 	c := compileRule(t, `{"logic":"and","conditions":[{"field":"date_published","operator":"lt","value":"2025-06-15T12:00:00Z"}]}`, nil)
@@ -2030,6 +2044,19 @@ func TestValidate_PackageEmptyValues(t *testing.T) {
 				t.Errorf("%s: errors = %+v, want one error %q at index 1", tt.name, errs, tt.msg)
 			}
 		})
+	}
+}
+
+// TestValidate_EmptyInOnOtherFieldsRefused checks that the empty-list error is not limited to
+// affected.package and affected.cpe_product.
+func TestValidate_EmptyInOnOtherFieldsRefused(t *testing.T) {
+	t.Parallel()
+	for _, field := range []string{"severity", "affected.ecosystem"} {
+		r := mustParse(t, ruleJSON("and", `{"field":"`+field+`","operator":"in","value":[]}`))
+		want := dsl.ValidationError{Index: 0, Field: field, Message: msgEmptyList, Severity: "error"}
+		if errs, _, _ := dsl.Validate(r, false); len(errs) != 1 || errs[0] != want {
+			t.Errorf("%s: errors = %+v, want only %+v", field, errs, want)
+		}
 	}
 }
 

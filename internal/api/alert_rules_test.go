@@ -1915,6 +1915,53 @@ func TestAlertRule_ValidateStructuralParseError(t *testing.T) {
 	}
 }
 
+// TestAlertRule_WrongTypedConditionMemberIsLocated verifies create and validate report a
+// condition member of the wrong JSON type at its condition and member, as the unsaved dry-run
+// does (TestDryRunUnsaved_Refused).
+func TestAlertRule_WrongTypedConditionMemberIsLocated(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	token := cookieValue(loginResp, "access_token")
+
+	const conditions = `[{"field":"cvss_v3_score","operator":"gte","value":7.0},{"field":"severity","operator":5,"value":"high"}]`
+
+	resp := doValidateAlertRule(t, ctx, ts, token, aliceReg.OrgID, `{"logic":"and","conditions":`+conditions+`}`)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	var result struct {
+		Valid  bool `json:"valid"`
+		Errors []struct {
+			Index   int    `json:"index"`
+			Field   string `json:"field"`
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		t.Fatalf("decode validate: %v", err)
+	}
+	const message = "operator must be a string, not a number"
+	if resp.StatusCode != http.StatusOK || result.Valid || len(result.Errors) != 1 ||
+		result.Errors[0].Index != 1 || result.Errors[0].Field != "operator" || result.Errors[0].Message != message {
+		t.Errorf("validate: got %d %+v, want 200, invalid, one error at index 1 and operator, %q", resp.StatusCode, result, message)
+	}
+
+	createResp := doCreateAlertRule(t, ctx, ts, token, aliceReg.OrgID, `{"name":"Typed","logic":"and","conditions":`+conditions+`}`)
+	defer createResp.Body.Close() //nolint:errcheck,gosec // G104
+	raw, err := io.ReadAll(createResp.Body)
+	if err != nil {
+		t.Fatalf("read create response: %v", err)
+	}
+	if got := problemLocations(t, raw); createResp.StatusCode != http.StatusUnprocessableEntity ||
+		!slices.Equal(got, []string{"body.conditions[1].operator"}) {
+		t.Errorf("create: got %d at %v, want 422 at [body.conditions[1].operator] (body %s)", createResp.StatusCode, got, raw)
+	}
+}
+
 // TestAlertRule_ListWithStatusFilter verifies the ?status= filter on list endpoint.
 func TestAlertRule_ListWithStatusFilter(t *testing.T) {
 	t.Parallel()

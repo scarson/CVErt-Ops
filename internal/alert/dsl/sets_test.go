@@ -549,6 +549,21 @@ func TestCompile_WorstRuleStaysUnderTheParameterLimit(t *testing.T) {
 	}
 }
 
+// TestCompile_EcosystemNullListRefused covers the ecosystem condition alone and beside a
+// package condition, whose set reads the ecosystems by a path of its own.
+func TestCompile_EcosystemNullListRefused(t *testing.T) {
+	t.Parallel()
+	for _, op := range []string{"in", "not_in"} {
+		eco := `{"field":"affected.ecosystem","operator":"` + op + `","value":null}`
+		for _, conds := range [][]string{{eco}, {`{"field":"affected.package","operator":"eq","value":"lodash"}`, eco}} {
+			c, err := dsl.Compile(mustParse(t, ruleJSON("and", conds...)), testRuleID, 1, testOrgID, nil)
+			if want := `compile: condition "affected.ecosystem" ` + op + `: ` + msgNullList; err == nil || err.Error() != want || c != nil {
+				t.Errorf("%s in %v: Compile = %v, %v; want no rule and %q", op, conds, c, err, want)
+			}
+		}
+	}
+}
+
 // ─── "or" rules: every set condition in one CVE set ─────────────────────────
 
 const (

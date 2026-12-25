@@ -16,7 +16,7 @@ func Mismatch(err *jsonv2.SemanticError) string {
 	if inner, ok := errors.AsType[*jsonv2.SemanticError](err.Err); ok {
 		return Mismatch(inner)
 	}
-	sent := kindName(byte(err.JSONKind))
+	sent := KindName(byte(err.JSONKind))
 	want := targetName(err.GoType)
 	switch {
 	case want == "" || sent == "":
@@ -34,8 +34,9 @@ const (
 	wholeNumber = "a whole number"
 )
 
-// kindName names a JSON value by the first byte of its kind, or returns "" for none.
-func kindName(kind byte) string {
+// KindName names a JSON value by the first byte of its kind, such as "a number", or returns
+// "" for none.
+func KindName(kind byte) string {
 	switch kind {
 	case 'n':
 		return "null"

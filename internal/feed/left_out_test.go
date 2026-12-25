@@ -90,6 +90,23 @@ func TestDecodeRecord_MalformedJSONIsAnError(t *testing.T) {
 	}
 }
 
+// The error of an answer that has something else in place of the records goes to the operator,
+// so it says what it is and holds none of its text.
+func TestExpectDelim_ErrorHoldsNoTextOfTheAnswer(t *testing.T) {
+	t.Parallel()
+	for body, want := range map[string]string{
+		`"text of the answer"`: `expected "[", got a string`,
+		`1234567890`:           `expected "[", got a float64`,
+		`true`:                 `expected "[", got a bool`,
+		`null`:                 `expected "[", got null`,
+		`{}`:                   `expected "[", got "{"`,
+	} {
+		if err := ExpectDelim(json.NewDecoder(strings.NewReader(body)), '['); err == nil || err.Error() != want {
+			t.Errorf("%s: error %v, want %q", body, err, want)
+		}
+	}
+}
+
 func TestUnreadableRecords_LogsUpToTheLimit(t *testing.T) {
 	t.Parallel()
 	var logs bytes.Buffer

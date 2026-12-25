@@ -424,7 +424,7 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 		return nil, fmt.Errorf("msrc: changes.csv HTTP %d", resp.StatusCode)
 	}
 
-	allEntries, err := parseChangesCSV(io.LimitReader(resp.Body, maxChangesSize))
+	allEntries, err := parseChangesCSV(feed.LimitBody(resp.Body, maxChangesSize))
 	if err != nil {
 		return nil, err
 	}
@@ -491,7 +491,7 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 			return nil, fmt.Errorf("msrc: csaf %s HTTP %d", entry.Path, fileResp.StatusCode)
 		}
 
-		body, err := io.ReadAll(io.LimitReader(fileResp.Body, maxCSAFDocSize))
+		body, err := io.ReadAll(feed.LimitBody(fileResp.Body, maxCSAFDocSize))
 		fileResp.Body.Close() //nolint:errcheck,gosec // read-only response body close
 		if err != nil {
 			return nil, fmt.Errorf("msrc: read csaf %s: %w", entry.Path, err)

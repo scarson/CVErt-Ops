@@ -108,7 +108,7 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 	fetchedAt := time.Now().UTC()
 
 	const maxKEVSize = 20 << 20 // 20 MB
-	catalogue, err := parseCatalogue(io.LimitReader(resp.Body, maxKEVSize), cur)
+	catalogue, err := parseCatalogue(feed.LimitBody(resp.Body, maxKEVSize), cur)
 	if err != nil {
 		return nil, fmt.Errorf("kev: parse feed: %w", err)
 	}
@@ -299,7 +299,7 @@ func parseCatalogue(body io.Reader, stored Cursor) (*kevCatalogue, error) {
 			// Unknown key: discard value.
 			var discard json.RawMessage
 			if err := dec.Decode(&discard); err != nil {
-				return nil, fmt.Errorf("discard unknown key %q: %w", keyStr, err)
+				return nil, fmt.Errorf("discard unknown key %q: %w", feed.CutForLog(keyStr), err)
 			}
 		}
 	}

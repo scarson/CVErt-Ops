@@ -202,7 +202,7 @@ func (a *Adapter) Apply(ctx context.Context, db *sql.DB, cursorJSON json.RawMess
 	// timeout covers reading the body, so applying rows while the body streams
 	// in would let a slow apply fail the download partway through the file.
 	const maxEPSSSize = 50 << 20 // 50 MB (compressed stream limit)
-	compressed, err := io.ReadAll(io.LimitReader(resp.Body, maxEPSSSize))
+	compressed, err := io.ReadAll(feed.LimitBody(resp.Body, maxEPSSSize))
 	if err != nil {
 		return Result{}, fmt.Errorf("epss: download: %w", err)
 	}
@@ -239,7 +239,7 @@ func (a *Adapter) Apply(ctx context.Context, db *sql.DB, cursorJSON json.RawMess
 
 	asOfDate := feed.ParseTime(newCursor.ScoreDate)
 	if asOfDate.IsZero() {
-		return Result{}, fmt.Errorf("epss: unparseable score_date %q", newCursor.ScoreDate)
+		return Result{}, fmt.Errorf("epss: unparseable score_date %q", feed.CutForLog(newCursor.ScoreDate))
 	}
 
 	// The csv.NewReader wraps the same bufio.Reader, now positioned at line 2.
@@ -556,7 +556,7 @@ func parseLine1(line string) (Cursor, error) {
 		}
 	}
 	if cur.ScoreDate == "" {
-		return cur, fmt.Errorf("score_date not found in line 1 %q", line)
+		return cur, fmt.Errorf("score_date not found in line 1 %q", feed.CutForLog(line))
 	}
 	return cur, nil
 }

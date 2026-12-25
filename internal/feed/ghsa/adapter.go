@@ -220,7 +220,7 @@ func (a *Adapter) fetchPage(ctx context.Context, since, after string) (*advisory
 	// Stream the top-level JSON array. The GHSA REST response is a raw array
 	// (unlike NVD which wraps in an object). Open '[' directly, then More() loop.
 	const maxGHSAPageSize = 20 << 20 // 20 MB
-	dec := json.NewDecoder(io.LimitReader(resp.Body, maxGHSAPageSize))
+	dec := json.NewDecoder(feed.LimitBody(resp.Body, maxGHSAPageSize))
 	if err := feed.ExpectDelim(dec, '['); err != nil {
 		return nil, fmt.Errorf("ghsa: read array open: %w", err)
 	}

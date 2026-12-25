@@ -183,7 +183,7 @@ func (a *Adapter) fetchPage(ctx context.Context, cur Cursor) (*nvdPage, *Cursor,
 	}
 
 	const maxNVDResponseSize = 50 << 20 // 50 MB
-	page, err := parsePage(io.LimitReader(resp.Body, maxNVDResponseSize))
+	page, err := parsePage(feed.LimitBody(resp.Body, maxNVDResponseSize))
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("nvd: parse response: %w", err)
 	}
@@ -533,7 +533,7 @@ func parsePage(body io.Reader) (*nvdPage, error) {
 		default:
 			var discard json.RawMessage
 			if err := dec.Decode(&discard); err != nil {
-				return nil, fmt.Errorf("discard %q: %w", keyStr, err)
+				return nil, fmt.Errorf("discard %q: %w", feed.CutForLog(keyStr), err)
 			}
 		}
 	}

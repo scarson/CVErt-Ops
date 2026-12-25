@@ -34,6 +34,15 @@ describe('problemDetail', () => {
   it('returns the fallback for a fault of the server, which its detail does not describe', () => {
     expect(problemDetail({ status: 500, detail: 'internal error' }, 'fallback')).toBe('fallback')
   })
+
+  it('returns the fallback for a 404 that does not say what is missing', () => {
+    expect(problemDetail({ status: 404, detail: 'not found' }, 'fallback')).toBe('fallback')
+    expect(problemDetail({ status: 404, detail: 'group not found' }, 'fallback')).toBe('group not found')
+  })
+
+  it.each(['forbidden', 'forbidden: site admin required'])('puts "%s" in a sentence', (detail) => {
+    expect(problemDetail({ status: 403, detail }, 'fallback')).toBe('You do not have permission to do this.')
+  })
 })
 
 describe('isUnconfirmed', () => {

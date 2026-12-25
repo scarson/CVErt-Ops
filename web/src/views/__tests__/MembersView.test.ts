@@ -65,7 +65,7 @@ function mockInvitationsSuccess(invitations = [makeInvitation()]) {
 function mockMembersError() {
   mockGET.mockResolvedValueOnce({
     data: undefined,
-    error: { status: 500, detail: 'Internal Server Error' },
+    error: { status: 500, detail: 'internal error' },
   })
 }
 
@@ -416,7 +416,7 @@ describe('MembersView', () => {
         expect(auth.user!.orgs).toHaveLength(2)
         expect(auth.activeOrgId).toBe(TEST_ORG_ID)
         expect(mockPush).not.toHaveBeenCalled()
-        expect(bodyText()).toContain('Failed to remove member')
+        expect(document.querySelector('[role="alert"]')!.textContent).toBe('You do not have permission to do this.')
       })
     })
 
@@ -792,7 +792,7 @@ describe('MembersView', () => {
       await deletes.answer(
         '/orgs/{org_id}/invitations/{id}',
         TEST_ORG_ID,
-        problem(500, undefined, 'boom'),
+        problem(500, undefined, 'internal error'),
       )
       await clickTestId('cancel-invitation-btn')
       expect(mockDELETE).toHaveBeenCalledTimes(2)
@@ -816,7 +816,7 @@ describe('MembersView', () => {
 
     it.each([
       ['heading, when the button is gone', ok(undefined), () => wrapper.get('h1').element],
-      ['button, when the invitation stays', problem(500, undefined, 'boom'), () => findTestId('cancel-invitation-btn')],
+      ['button, when the invitation stays', problem(500, undefined, 'internal error'), () => findTestId('cancel-invitation-btn')],
     ])('cancelling moves keyboard focus to the %s', async (_where, answer, target) => {
       setupAuthStore('admin')
       const deletes = holdOrgRequests(mockDELETE)
@@ -855,7 +855,7 @@ describe('MembersView', () => {
       await flushPromises()
 
       mockDELETE.mockReset()
-      mockDELETE.mockResolvedValueOnce(problem(500, undefined, 'Server error'))
+      mockDELETE.mockResolvedValueOnce(problem(500, undefined, 'internal error'))
 
       const cancelBtns = wrapper.findAll('[data-testid="cancel-invitation-btn"]')
       await cancelBtns[0]!.trigger('click')
@@ -908,7 +908,7 @@ describe('MembersView', () => {
       await deletes.answer(
         '/orgs/{org_id}/members/{user_id}',
         TEST_ORG_ID,
-        problem(500, undefined, 'boom'),
+        problem(500, undefined, 'internal error'),
       )
 
       expect(bodyText()).toContain('Failed to remove member')
@@ -944,7 +944,7 @@ describe('MembersView', () => {
       await flushPromises()
 
       mockDELETE.mockReset()
-      mockDELETE.mockResolvedValueOnce(problem(500, undefined, 'Server error'))
+      mockDELETE.mockResolvedValueOnce(problem(500, undefined, 'internal error'))
 
       const confirmBtn = findTestId('confirm-remove-btn')
       confirmBtn!.click()
@@ -1035,7 +1035,7 @@ describe('MembersView', () => {
         if (outcome === 'a thrown request') {
           await gets.fail(MEMBERS_PATH, TEST_ORG_ID)
         } else {
-          await gets.answer(MEMBERS_PATH, TEST_ORG_ID, problem(500, undefined, 'boom'))
+          await gets.answer(MEMBERS_PATH, TEST_ORG_ID, problem(500, undefined, 'internal error'))
         }
 
         expect(wrapper.text()).toContain('b@example.com')
@@ -1146,7 +1146,7 @@ describe('MembersView', () => {
       await deletes.answer(
         '/orgs/{org_id}/invitations/{id}',
         TEST_ORG_ID,
-        problem(500, undefined, 'boom'),
+        problem(500, undefined, 'internal error'),
       )
 
       expect(wrapper.text()).toContain('a@example.com')

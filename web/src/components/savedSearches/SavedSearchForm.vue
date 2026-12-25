@@ -11,7 +11,7 @@ import { Input } from '@/components/ui/input'
 import type { ApiResult } from '@/composables/useOrgResource'
 import { changedElsewhere, refusedWith, useQueryForm } from '@/composables/useQueryForm'
 import client from '@/lib/api/client'
-import { isUnconfirmed, maybeCreated, problemDetail } from '@/lib/api/problems'
+import { isUnconfirmed, maybeCreated, NO_PERMISSION, problemDetail } from '@/lib/api/problems'
 import { changeRefusal, storedQuery, type SavedSearch } from '@/lib/savedSearches'
 import { useAuthStore } from '@/stores/auth'
 
@@ -75,7 +75,7 @@ async function create(org_id: string): Promise<ApiResult<SavedSearch>> {
   })
   const { error, response } = result
   if (isUnconfirmed(response)) return refusedWith(maybeCreated('search'))
-  return response.status === 403 && problemDetail(error, '') === 'forbidden' ? refusedWith(CANNOT_CREATE) : result
+  return response.status === 403 && problemDetail(error, '') === NO_PERMISSION ? refusedWith(CANNOT_CREATE) : result
 }
 
 function obstacle(current: SavedSearch): string {

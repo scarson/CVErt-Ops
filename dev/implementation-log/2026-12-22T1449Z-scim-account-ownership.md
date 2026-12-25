@@ -50,3 +50,12 @@
 - A 40-second mix of SCIM user, group, mapping, membership and invitation changes on the same few accounts from ten goroutines gave no deadlock.
 - `golangci-lint run ./internal/api/... ./internal/store/...`: 0 issues.
 - `security-review` skill: no failures.
+
+## Merge with dev (2026-12-25)
+
+The branch merged `origin/dev`, which had gained the provider-identity and name-length checks. They apply on every path of this branch:
+
+- `CheckProviderUserID` (store) now guards every SCIM identity write and lookup: `LinkSCIMUser`, `CreateSCIMUser` and `setSCIMExternalID` refuse an `externalId` that identifies no one (blank, over 255 characters, or unstorable). The handler keeps its `scimValueProblem` and `scimExternalIDProblem` checks in `setSCIMUserAttribute` and `parseSCIMGroupOperation`, so a value that cannot be stored is a 400 before the store is reached, and a request that deactivates still leaves such a value out and deactivates.
+- `CreateSCIMUser` now creates within the tier's member limit under the org's member-slot lock (`requireBelowTierLimit`, `limitedMemberSlots`), the same functions and lock `InviteToOrg` uses. The count includes deactivated members and pending invitations; reactivating a member or linking an existing one needs no free slot, as accepting an invitation does not. The handler's `checkSCIMMemberLimit`/`CountActiveOrgMembers` path is removed; the store is the one place the limit holds, so two concurrent creates cannot both pass.
+- Addresses are trimmed (`store.TrimEmail`) wherever a SCIM method stores or compares one.
+- `AcceptOrgInvitation` keeps the renamed sentinel `ErrInvitationAccepted` (was `ErrInvitationUsed`) to match dev's invitation-mail work.

@@ -30,6 +30,9 @@ type Adapter interface {
 type FetchResult struct {
 	// Patches is the canonical CVE data for this page.
 	Patches []CanonicalPatch
+	// MalformedIDs counts the page's records that are absent from Patches because their
+	// CVE ID is malformed. The adapter has logged them.
+	MalformedIDs int
 	// SourceMeta contains metadata about the fetch operation.
 	SourceMeta SourceMeta
 	// NextCursor is the opaque cursor for the next Fetch call.

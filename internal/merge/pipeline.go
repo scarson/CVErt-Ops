@@ -41,20 +41,32 @@ import (
 //  10. Upsert FTS index — update cve_search_index (IS DISTINCT FROM guard) from bounded text (searchTextOf)
 //
 // A value too long for its index is left out with a warning and the rest is stored
-// (dropUnindexable). A record whose CVE ID or source ID is too long is refused with ErrIDTooLong.
+// (dropUnindexable). A record that its own data keeps from being stored gives a RefusedError,
+// which wraps ErrIDTooLong when its CVE ID or source ID is too long. A failed merge leaves
+// nothing stored and no lock held.
 func Ingest(
 	ctx context.Context,
 	s Store,
 	patch feed.CanonicalPatch,
 	sourceName string,
 ) error {
+	err := ingest(ctx, s, patch, sourceName)
+	if refusedByDatabase(err) {
+		return &RefusedError{cause: err}
+	}
+	return err
+}
+
+// ingest does the work of Ingest. It returns a RefusedError only for a refusal of its own
+// code, and the database's as they are.
+func ingest(ctx context.Context, s Store, patch feed.CanonicalPatch, sourceName string) error {
 	// A feed with no native advisory ID identifies its row by the CVE.
 	sourceID := patch.SourceID
 	if sourceID == "" {
 		sourceID = patch.CVEID
 	}
 	if err := checkIDLengths(patch.CVEID, sourceID); err != nil {
-		return err
+		return &RefusedError{cause: err}
 	}
 
 	patch.AffectedPackages = withStorableEvents(patch.AffectedPackages)
@@ -62,7 +74,7 @@ func Ingest(
 	// Serialize and sanitize normalized patch for cve_sources.normalized_json.
 	normalizedJSON, err := json.Marshal(patch)
 	if err != nil {
-		return fmt.Errorf("merge: marshal patch: %w", err)
+		return &RefusedError{cause: fmt.Errorf("merge: marshal patch: %w", err)}
 	}
 	// Text jsonb rejects (pitfall DB-10) can reach the patch through embedded
 	// raw JSON, such as OSV affected-range events, and through strings an
@@ -70,7 +82,7 @@ func Ingest(
 	// byte-level strip would not see it.
 	storable := feed.StorableJSON(normalizedJSON)
 	if storable == nil {
-		return fmt.Errorf("merge: patch for %s holds a number Postgres cannot store", patch.CVEID)
+		return &RefusedError{cause: fmt.Errorf("merge: patch for %s holds a number Postgres cannot store", patch.CVEID)}
 	}
 	normalizedJSON = storable
 
@@ -152,7 +164,7 @@ func Ingest(
 		if patch.VendorEnrichment.Data != nil {
 			enrichmentJSON = feed.StorableJSON(patch.VendorEnrichment.Data)
 			if enrichmentJSON == nil {
-				return fmt.Errorf("merge: vendor enrichment for %s is not storable JSON", patch.CVEID)
+				return &RefusedError{cause: fmt.Errorf("merge: vendor enrichment for %s is not storable JSON", patch.CVEID)}
 			}
 		}
 		severity := indexableVendorValue(ctx, patch.CVEID, sourceName, "vendor severity", patch.VendorEnrichment.VendorSeverity)

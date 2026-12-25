@@ -106,6 +106,15 @@ type applyBatchFunc func(ctx context.Context, db *sql.DB, rows []scoreRow, asOfD
 // applyRowFunc is the signature for the per-row DB write function.
 type applyRowFunc func(ctx context.Context, db *sql.DB, cveID string, score float64, asOfDate time.Time) error
 
+// Result is the outcome of a completed Apply.
+type Result struct {
+	// Cursor is the cursor JSON for the caller to persist in feed_sync_state.
+	Cursor json.RawMessage
+	// LeftOut is the number of rows left out because they are malformed or the database
+	// refused them. Apply has logged each one.
+	LeftOut int
+}
+
 // Adapter downloads and applies EPSS scores to the canonical CVE corpus.
 // It does NOT implement feed.Adapter — call Apply for each sync cycle.
 type Adapter struct {
@@ -145,12 +154,17 @@ func New(client *http.Client) *Adapter {
 // are evaluated DB-side. Branching on RowsAffected causes scoring thrash — see
 // PLAN.md §5.3 for the full explanation.
 //
-// Returns the updated cursor JSON for the caller to persist in feed_sync_state.
-func (a *Adapter) Apply(ctx context.Context, db *sql.DB, cursorJSON json.RawMessage) (json.RawMessage, error) {
+// A row that is malformed, or that the database refuses, is left out with a warning. More
+// than feed.MaxLeftOutRecords of them fail the run, because every row of the file has one
+// known form: that many mean that the form has changed, or a defect. Malformed IDs fail it
+// at its end, with the scores of the other rows applied. Unusable scores and refused rows
+// stop it, because the scores of the other rows are then in doubt too. The next run applies
+// the whole file again.
+func (a *Adapter) Apply(ctx context.Context, db *sql.DB, cursorJSON json.RawMessage) (Result, error) {
 	var cur Cursor
 	if len(cursorJSON) > 0 {
 		if err := json.Unmarshal(cursorJSON, &cur); err != nil {
-			return nil, fmt.Errorf("epss: parse cursor: %w", err)
+			return Result{}, fmt.Errorf("epss: parse cursor: %w", err)
 		}
 	}
 
@@ -160,28 +174,28 @@ func (a *Adapter) Apply(ctx context.Context, db *sql.DB, cursorJSON json.RawMess
 		if !curDate.IsZero() {
 			today := time.Now().UTC().Truncate(24 * time.Hour)
 			if curDate.UTC().Truncate(24 * time.Hour).Equal(today) {
-				return cursorJSON, nil
+				return Result{Cursor: cursorJSON}, nil
 			}
 		}
 	}
 
 	if err := a.rateLimiter.Wait(ctx); err != nil {
-		return nil, fmt.Errorf("epss: rate limit: %w", err)
+		return Result{}, fmt.Errorf("epss: rate limit: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, feedURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("epss: build request: %w", err)
+		return Result{}, fmt.Errorf("epss: build request: %w", err)
 	}
 	resp, err := a.client.Do(req) //nolint:gosec // G704: URL is a hardcoded constant
 	if err != nil {
-		return nil, fmt.Errorf("epss: fetch: %w", err)
+		return Result{}, fmt.Errorf("epss: fetch: %w", err)
 	}
 	defer resp.Body.Close() //nolint:errcheck
 
 	if resp.StatusCode != http.StatusOK {
 		io.Copy(io.Discard, resp.Body) //nolint:errcheck,gosec // drain for connection reuse
-		return nil, fmt.Errorf("epss: HTTP %d", resp.StatusCode)
+		return Result{}, fmt.Errorf("epss: HTTP %d", resp.StatusCode)
 	}
 
 	// Read the whole compressed file before applying any row. The feed client's
@@ -190,11 +204,11 @@ func (a *Adapter) Apply(ctx context.Context, db *sql.DB, cursorJSON json.RawMess
 	const maxEPSSSize = 50 << 20 // 50 MB (compressed stream limit)
 	compressed, err := io.ReadAll(io.LimitReader(resp.Body, maxEPSSSize))
 	if err != nil {
-		return nil, fmt.Errorf("epss: download: %w", err)
+		return Result{}, fmt.Errorf("epss: download: %w", err)
 	}
 	gz, err := gzip.NewReader(bytes.NewReader(compressed))
 	if err != nil {
-		return nil, fmt.Errorf("epss: gzip reader: %w", err)
+		return Result{}, fmt.Errorf("epss: gzip reader: %w", err)
 	}
 	defer gz.Close() //nolint:errcheck
 
@@ -206,12 +220,12 @@ func (a *Adapter) Apply(ctx context.Context, db *sql.DB, cursorJSON json.RawMess
 	// Line 1: "#model_version:v2025.03.14,score_date:2026-02-25T12:55:00Z"
 	line1, err := br.ReadString('\n')
 	if err != nil && err != io.EOF {
-		return nil, fmt.Errorf("epss: read line 1: %w", err)
+		return Result{}, fmt.Errorf("epss: read line 1: %w", err)
 	}
 
 	newCursor, err := parseLine1(line1)
 	if err != nil {
-		return nil, fmt.Errorf("epss: parse line 1: %w", err)
+		return Result{}, fmt.Errorf("epss: parse line 1: %w", err)
 	}
 
 	// Warn when the model version changes — all ~250k scores shift together, not
@@ -225,7 +239,7 @@ func (a *Adapter) Apply(ctx context.Context, db *sql.DB, cursorJSON json.RawMess
 
 	asOfDate := feed.ParseTime(newCursor.ScoreDate)
 	if asOfDate.IsZero() {
-		return nil, fmt.Errorf("epss: unparseable score_date %q", newCursor.ScoreDate)
+		return Result{}, fmt.Errorf("epss: unparseable score_date %q", newCursor.ScoreDate)
 	}
 
 	// The csv.NewReader wraps the same bufio.Reader, now positioned at line 2.
@@ -235,9 +249,10 @@ func (a *Adapter) Apply(ctx context.Context, db *sql.DB, cursorJSON json.RawMess
 	cr.ReuseRecord = true  // reuses backing slice; clone fields before next Read
 
 	if _, err := cr.Read(); err != nil {
-		return nil, fmt.Errorf("epss: read csv header: %w", err)
+		return Result{}, fmt.Errorf("epss: read csv header: %w", err)
 	}
 
+	var leftOut leftOutRows
 	batch := make([]scoreRow, 0, a.batchSize)
 	for {
 		record, err := cr.Read()
@@ -245,7 +260,7 @@ func (a *Adapter) Apply(ctx context.Context, db *sql.DB, cursorJSON json.RawMess
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("epss: read csv row: %w", err)
+			return Result{}, fmt.Errorf("epss: read csv row: %w", err)
 		}
 
 		// Clone fields before the next cr.Read() overwrites the ReuseRecord buffer.
@@ -254,10 +269,7 @@ func (a *Adapter) Apply(ctx context.Context, db *sql.DB, cursorJSON json.RawMess
 			continue
 		}
 		if len(cveID) > maxCVEIDLength || !feed.IsCVEID(cveID) {
-			slog.WarnContext(ctx, "epss: skip row with malformed CVE ID",
-				"cve_id", cveID[:min(len(cveID), maxCVEIDLength)],
-				"length", len(cveID),
-			)
+			leftOut.addMalformedID(ctx, cveID)
 			continue
 		}
 
@@ -265,9 +277,11 @@ func (a *Adapter) Apply(ctx context.Context, db *sql.DB, cursorJSON json.RawMess
 		if parseErr != nil {
 			slog.WarnContext(ctx, "epss: skip row with unparseable score",
 				"cve_id", cveID,
-				"score_raw", record[1],
-				"err", parseErr,
+				"score_raw", feed.CutForLog(record[1]),
 			)
+			if err := leftOut.add(); err != nil {
+				return Result{}, err
+			}
 			continue
 		}
 		// ParseFloat accepts NaN and infinity. The API cannot marshal them to JSON,
@@ -277,36 +291,44 @@ func (a *Adapter) Apply(ctx context.Context, db *sql.DB, cursorJSON json.RawMess
 				"cve_id", cveID,
 				"score", score,
 			)
+			if err := leftOut.add(); err != nil {
+				return Result{}, err
+			}
 			continue
 		}
 
 		batch = append(batch, scoreRow{cveID: cveID, score: score})
 		if len(batch) == a.batchSize {
-			if err := a.applyRows(ctx, db, batch, asOfDate); err != nil {
-				return nil, err
+			if err := a.applyRows(ctx, db, batch, asOfDate, &leftOut); err != nil {
+				return Result{}, err
 			}
 			batch = batch[:0]
 		}
 	}
 	if len(batch) > 0 {
-		if err := a.applyRows(ctx, db, batch, asOfDate); err != nil {
-			return nil, err
+		if err := a.applyRows(ctx, db, batch, asOfDate, &leftOut); err != nil {
+			return Result{}, err
 		}
+	}
+
+	if err := leftOut.tooMany(); err != nil {
+		return Result{}, err
 	}
 
 	nextCursorJSON, err := json.Marshal(newCursor)
 	if err != nil {
-		return nil, fmt.Errorf("epss: marshal cursor: %w", err)
+		return Result{}, fmt.Errorf("epss: marshal cursor: %w", err)
 	}
 
-	return nextCursorJSON, nil
+	return Result{Cursor: nextCursorJSON, LeftOut: leftOut.count}, nil
 }
 
 // applyRows applies one batch. When the batch fails for any reason other than
 // the end of ctx, its rows are applied one at a time, so a row the database
-// rejects costs only that row. Returns an error when ctx has ended or a row fails
-// for any other reason, because a returned cursor records the run as complete.
-func (a *Adapter) applyRows(ctx context.Context, db *sql.DB, rows []scoreRow, asOfDate time.Time) error {
+// rejects costs only that row, which leftOut counts. Returns an error when ctx has ended,
+// a row fails for any other reason or leftOut has too many rows, because a returned
+// cursor records the run as complete.
+func (a *Adapter) applyRows(ctx context.Context, db *sql.DB, rows []scoreRow, asOfDate time.Time, leftOut *leftOutRows) error {
 	err := a.applyBatchFn(ctx, db, rows, asOfDate)
 	if err == nil {
 		return nil
@@ -329,9 +351,55 @@ func (a *Adapter) applyRows(ctx context.Context, db *sql.DB, rows []scoreRow, as
 			}
 			slog.WarnContext(ctx, "epss: skipping row with DB error",
 				"cve_id", r.cveID, "error", err)
+			if err := leftOut.add(); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
+}
+
+// leftOutRows counts the rows of one file that were left out.
+type leftOutRows struct {
+	count            int
+	malformedIDs     int
+	firstMalformedID string // cut for the log
+}
+
+// addMalformedID counts a row whose ID is not a CVE ID, and logs the first of them: a file
+// can hold any number.
+func (l *leftOutRows) addMalformedID(ctx context.Context, id string) {
+	if l.malformedIDs == 0 {
+		l.firstMalformedID = feed.CutForLog(id)
+	}
+	l.count++
+	l.malformedIDs++
+	if l.malformedIDs <= feed.MaxLeftOutRecords+1 {
+		slog.WarnContext(ctx, "epss: skip row with malformed CVE ID",
+			"cve_id", feed.CutForLog(id), "length", len(id))
+	}
+}
+
+// add counts a row with an unusable score or one that the database refused, and returns an
+// error once there are too many for the run to go on.
+func (l *leftOutRows) add() error {
+	l.count++
+	if l.count-l.malformedIDs > feed.MaxLeftOutRecords {
+		return l.tooMany()
+	}
+	return nil
+}
+
+// tooMany returns an error when the rows are too many for the run to succeed.
+func (l *leftOutRows) tooMany() error {
+	if l.count <= feed.MaxLeftOutRecords {
+		return nil
+	}
+	detail := ""
+	if l.malformedIDs > 0 {
+		detail = fmt.Sprintf(" (%d with a malformed CVE ID, the first %q)", l.malformedIDs, l.firstMalformedID)
+	}
+	return fmt.Errorf("epss: %d rows could not be used%s, which points at a defect or a changed file format and not at the rows", l.count, detail)
 }
 
 // isRowRejected reports whether err is Postgres refusing a value in a row: SQLSTATE

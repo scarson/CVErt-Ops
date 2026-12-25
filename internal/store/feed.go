@@ -138,6 +138,24 @@ func (s *Store) ListRecentFeedFetchLogs(ctx context.Context, feedName string, li
 	return logs, nil
 }
 
+// GetLastFeedSuccessCursor returns the cursor that the feed's last successful run ended
+// with, from the fetch log. found is false when the log holds no such run.
+func (s *Store) GetLastFeedSuccessCursor(ctx context.Context, feedName string) (cursor json.RawMessage, found bool, err error) {
+	var row pqtype.NullRawMessage
+	err = s.withBypassTx(ctx, func(q *generated.Queries) error {
+		var err error
+		row, err = q.GetLastFeedSuccessCursor(ctx, feedName)
+		return err
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("get last feed success cursor: %w", err)
+	}
+	return fromNullRawMessage(row), true, nil
+}
+
 // --- conversion helpers ---
 
 func syncStateFromRow(r generated.FeedSyncState) *FeedSyncState {

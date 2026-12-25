@@ -332,11 +332,11 @@ func applyEPSSGolden(ctx context.Context, db *sql.DB, projectRoot string) (int, 
 	client := NewFixtureClient("https://epss.empiricalsecurity.com", srv)
 
 	adapter := epss.New(client)
-	cursor, err := adapter.Apply(ctx, db, nil)
+	result, err := adapter.Apply(ctx, db, nil)
 	if err != nil {
 		return 0, fmt.Errorf("EPSS Apply: %w", err)
 	}
-	if cursor == nil {
+	if result.Cursor == nil {
 		return 0, errors.New("EPSS Apply returned nil cursor")
 	}
 

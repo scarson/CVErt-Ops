@@ -17,6 +17,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"go.yaml.in/yaml/v4"
 
+	"github.com/scarson/cvert-ops/internal/feed/epss"
 	"github.com/scarson/cvert-ops/internal/metrics"
 	"github.com/scarson/cvert-ops/internal/store"
 	dbtestutil "github.com/scarson/cvert-ops/internal/testutil"
@@ -100,8 +101,8 @@ func TestEPSSHandler_RecordsMetrics(t *testing.T) {
 	db := dbtestutil.NewTestDB(t)
 	ctx := context.Background()
 	var applyErr error
-	handler := EPSSHandler(db.Store, func(context.Context, *sql.DB, json.RawMessage) (json.RawMessage, error) {
-		return json.RawMessage(`{}`), applyErr
+	handler := EPSSHandler(db.Store, func(context.Context, *sql.DB, json.RawMessage) (epss.Result, error) {
+		return epss.Result{Cursor: json.RawMessage(`{}`)}, applyErr
 	})
 	epssErrors := metrics.FeedErrorsTotal.WithLabelValues("epss")
 	epssFailures := metrics.FeedState.ConsecutiveFailures.WithLabelValues("epss")
@@ -154,7 +155,20 @@ func TestScheduler_BackoffIsNotAPause(t *testing.T) {
 	}
 }
 
-// TestFeedRules_UseExportedMetrics ties the alert rules to the gauges: a rule on
+// increase() does not see the step from no series to its first value, so the scheduler
+// creates the counters of every feed at zero, a paused one's too.
+func TestExportFeedState_CreatesTheLeftOutCounters(t *testing.T) {
+	// Not parallel: the counters are the process's own.
+	metrics.FeedRecordsLeftOutTotal.DeletePartialMatch(prometheus.Labels{"feed": "kev"})
+	paused := time.Now()
+	exportFeedState(metrics.NewFeedStateGauges(prometheus.NewRegistry()), FeedScheduleEntry{FeedName: "kev", Interval: time.Hour},
+		&store.FeedSyncState{FeedName: "kev", PausedAt: &paused})
+	if n := metrics.FeedRecordsLeftOutTotal.DeletePartialMatch(prometheus.Labels{"feed": "kev"}); n != 2 {
+		t.Errorf("%d counters for the feed, want one for each of the 2 reasons", n)
+	}
+}
+
+// TestFeedRules_UseExportedMetrics ties the alert rules to the metrics: a rule on
 // a renamed metric never fires and reports nothing.
 func TestFeedRules_UseExportedMetrics(t *testing.T) {
 	t.Parallel()
@@ -184,19 +198,21 @@ func TestFeedRules_UseExportedMetrics(t *testing.T) {
 		"max by (job, feed) (cvertops_feed_interval_seconds) " +
 			"unless on (job, feed) cvertops_feed_last_success_timestamp " +
 			"and on (job, feed) count_over_time(max by (job, feed) (cvertops_feed_interval_seconds)[2d:5m]) > 518",
+		"sum by (job, feed) (increase(cvertops_feed_records_left_out_total{reason=\"" + metrics.LeftOutRefused + "\"}[1d])) > 0",
 	} {
 		if !slices.Contains(expressions, want) {
 			t.Errorf("alerts.yml has no rule with the expression %q", want)
 		}
 	}
-	for name, gauge := range map[string]*prometheus.GaugeVec{
+	for name, metric := range map[string]prometheus.Collector{
 		"cvertops_feed_consecutive_failures":   metrics.FeedState.ConsecutiveFailures,
 		"cvertops_feed_paused":                 metrics.FeedState.Paused,
 		"cvertops_feed_last_success_timestamp": metrics.FeedState.LastSuccess,
 		"cvertops_feed_interval_seconds":       metrics.FeedState.Interval,
+		"cvertops_feed_records_left_out_total": metrics.FeedRecordsLeftOutTotal,
 	} {
 		descs := make(chan *prometheus.Desc, 1)
-		gauge.Describe(descs)
+		metric.Describe(descs)
 		if desc := (<-descs).String(); !strings.Contains(desc, `"`+name+`"`) {
 			t.Errorf("metric %s is defined as %s", name, desc)
 		}

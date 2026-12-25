@@ -181,8 +181,8 @@ func TestApply_SameDayCursorSkips(t *testing.T) {
 	}
 
 	// The returned cursor should be identical to the input (no work done).
-	if string(result) != string(cursorJSON) {
-		t.Errorf("Apply returned cursor %s, want unchanged %s", string(result), string(cursorJSON))
+	if string(result.Cursor) != string(cursorJSON) {
+		t.Errorf("Apply returned cursor %s, want unchanged %s", string(result.Cursor), string(cursorJSON))
 	}
 }
 
@@ -257,7 +257,7 @@ func TestApply_SkipsPoisonRows(t *testing.T) {
 	}
 
 	// Verify cursor was returned.
-	if len(result) == 0 {
+	if len(result.Cursor) == 0 {
 		t.Fatal("expected non-empty cursor")
 	}
 
@@ -318,8 +318,8 @@ func TestApply_ContextEndsDuringRows_ReturnsError(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("Apply error = %v, want context.Canceled", err)
 	}
-	if result != nil {
-		t.Errorf("Apply returned cursor %s, want nil for an interrupted run", result)
+	if result.Cursor != nil {
+		t.Errorf("Apply returned cursor %s, want nil for an interrupted run", result.Cursor)
 	}
 	if len(attempted) != 2 {
 		t.Errorf("attempted rows = %v, want the run to stop at the interrupted row", attempted)
@@ -369,8 +369,8 @@ func TestApply_ContextEndsDuringRowFallback_ReturnsError(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("Apply error = %v, want context.Canceled", err)
 	}
-	if result != nil {
-		t.Errorf("Apply returned cursor %s, want nil for an interrupted run", result)
+	if result.Cursor != nil {
+		t.Errorf("Apply returned cursor %s, want nil for an interrupted run", result.Cursor)
 	}
 	if len(attempted) != 2 {
 		t.Errorf("attempted rows = %v, want the run to stop at the interrupted row", attempted)
@@ -616,11 +616,11 @@ func TestApply_FailedRunSucceedsOnLaterAttempt(t *testing.T) {
 
 			elapseLimiterTime(adapter.rateLimiter, minDownloadInterval)
 
-			cursor, err := adapter.Apply(context.Background(), nil, nil)
+			result, err := adapter.Apply(context.Background(), nil, nil)
 			if err != nil {
 				t.Fatalf("second Apply: %v", err)
 			}
-			if len(cursor) == 0 {
+			if len(result.Cursor) == 0 {
 				t.Error("second Apply returned an empty cursor")
 			}
 			if len(applied) != 1 || applied[0] != "CVE-2024-0001" {
@@ -660,11 +660,11 @@ func TestApply_SkipsRowsWithMalformedCVEID(t *testing.T) {
 		return nil
 	}
 
-	cursor, err := adapter.Apply(context.Background(), nil, nil)
+	result, err := adapter.Apply(context.Background(), nil, nil)
 	if err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
-	if len(cursor) == 0 {
+	if len(result.Cursor) == 0 {
 		t.Error("Apply returned an empty cursor")
 	}
 	if fmt.Sprint(applied) != fmt.Sprint([]string{"CVE-2024-0001", "CVE-2024-0002"}) {
@@ -788,12 +788,12 @@ func TestApply_DatabaseOutage_FailsRunAndLaterAttemptSucceeds(t *testing.T) {
 		return errConnLost
 	}
 
-	cursor, err := adapter.Apply(context.Background(), nil, nil)
+	result, err := adapter.Apply(context.Background(), nil, nil)
 	if !errors.Is(err, errConnLost) {
 		t.Fatalf("Apply during the outage: error = %v, want %v", err, errConnLost)
 	}
-	if cursor != nil {
-		t.Errorf("Apply during the outage returned cursor %s, want nil", cursor)
+	if result.Cursor != nil {
+		t.Errorf("Apply during the outage returned cursor %s, want nil", result.Cursor)
 	}
 	if len(attemptedDuringOutage) != 1 {
 		t.Errorf("rows attempted during the outage = %v, want the run to stop at the first", attemptedDuringOutage)
@@ -805,11 +805,11 @@ func TestApply_DatabaseOutage_FailsRunAndLaterAttemptSucceeds(t *testing.T) {
 	outage = false
 	elapseLimiterTime(adapter.rateLimiter, minDownloadInterval)
 
-	cursor, err = adapter.Apply(context.Background(), nil, nil)
+	result, err = adapter.Apply(context.Background(), nil, nil)
 	if err != nil {
 		t.Fatalf("Apply after the outage: %v", err)
 	}
-	if len(cursor) == 0 {
+	if len(result.Cursor) == 0 {
 		t.Error("Apply after the outage returned an empty cursor")
 	}
 	if len(applied) != 2 {

@@ -176,6 +176,7 @@ Key metrics to monitor:
 - `cvertops_http_request_duration_seconds` — request latency
 - `cvertops_feed_fetch_duration_seconds` — feed ingestion timing
 - `cvertops_feed_last_success_timestamp` and `cvertops_feed_interval_seconds` — when each feed last succeeded and how often it runs
+- `cvertops_feed_records_left_out_total{feed, reason}` — records that runs left out and went on past: `refused` (the record's data cannot be stored) or `malformed_id` (a custom feed's record with a malformed CVE ID)
 - `cvertops_feed_consecutive_failures` and `cvertops_feed_paused` — how often each feed failed in a row, and whether a site admin has paused it
 - `cvertops_notification_deliveries_total` — delivery success/failure counts
 
@@ -185,6 +186,7 @@ Key metrics to monitor:
 |-----------|-----------|--------|
 | `/readyz` returns non-200 | Any occurrence | Check database and migrations |
 | Feed consecutive failures | > 5, unless a site admin paused the feed | Rule `FeedConsecutiveFailures` in `deploy/grafana/alerts.yml`. Check feed adapter logs, see [Feed Failure Runbook](runbooks/feed-failure.md) |
+| Feed records left out | Any refused record in the last day | Rule `FeedRecordsLeftOut` in `deploy/grafana/alerts.yml`, see [Records Left Out](runbooks/feed-failure.md#records-left-out) |
 | Feed last success | Older than two of its intervals plus an hour | Rule `FeedStale` in `deploy/grafana/alerts.yml`, see [Feed Failure Runbook](runbooks/feed-failure.md) |
 | Failed delivery count growing | > 10/hour | Check notification channels, see [Delivery Failure Runbook](runbooks/delivery-failure.md) |
 | Disk usage | > 80% | Run retention cleanup, check `pg_dump` backups |

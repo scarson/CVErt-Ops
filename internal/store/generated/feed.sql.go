@@ -34,6 +34,21 @@ func (q *Queries) GetFeedSyncState(ctx context.Context, feedName string) (FeedSy
 	return i, err
 }
 
+const getLastFeedSuccessCursor = `-- name: GetLastFeedSuccessCursor :one
+SELECT cursor_after FROM feed_fetch_log
+WHERE feed_name = $1 AND status = 'success'
+ORDER BY started_at DESC
+LIMIT 1
+`
+
+// Where the feed's last run that succeeded ended.
+func (q *Queries) GetLastFeedSuccessCursor(ctx context.Context, feedName string) (pqtype.NullRawMessage, error) {
+	row := q.db.QueryRowContext(ctx, getLastFeedSuccessCursor, feedName)
+	var cursor_after pqtype.NullRawMessage
+	err := row.Scan(&cursor_after)
+	return cursor_after, err
+}
+
 const insertFeedFetchLog = `-- name: InsertFeedFetchLog :one
 INSERT INTO feed_fetch_log (
     feed_name, started_at, ended_at, status, items_fetched, items_upserted,

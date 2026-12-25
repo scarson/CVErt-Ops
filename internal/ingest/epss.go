@@ -11,13 +11,14 @@ import (
 
 	"database/sql"
 
+	"github.com/scarson/cvert-ops/internal/feed/epss"
 	"github.com/scarson/cvert-ops/internal/metrics"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/worker"
 )
 
 // ApplyFunc matches the signature of epss.Adapter.Apply. Defined as a type for test injection.
-type ApplyFunc func(ctx context.Context, db *sql.DB, cursor json.RawMessage) (json.RawMessage, error)
+type ApplyFunc func(ctx context.Context, db *sql.DB, cursor json.RawMessage) (epss.Result, error)
 
 // EPSSHandler returns a worker.Handler that runs the EPSS adapter and persists sync state.
 // In production, pass epssAdapter.Apply as applyFn.
@@ -59,7 +60,7 @@ func epssHandlerWithStore(syncSt HandlerStore, mergeSt *store.Store, applyFn App
 		cursorBefore := cursor
 
 		// Run the EPSS adapter.
-		newCursor, applyErr := applyFn(ctx, mergeSt.DB(), cursor)
+		result, applyErr := applyFn(ctx, mergeSt.DB(), cursor)
 
 		now := time.Now()
 
@@ -101,10 +102,12 @@ func epssHandlerWithStore(syncSt HandlerStore, mergeSt *store.Store, applyFn App
 			return applyErr
 		}
 
+		leftOut := leftOutCounts{refused: result.LeftOut}
+
 		// Success: persist new cursor and reset failure counters.
 		if syncErr := syncSt.UpsertFeedSyncState(outcomeCtx, store.FeedSyncState{
 			FeedName:            "epss",
-			CursorJSON:          newCursor,
+			CursorJSON:          result.Cursor,
 			LastSuccessAt:       &now,
 			LastAttemptAt:       &now,
 			ConsecutiveFailures: 0,
@@ -119,12 +122,14 @@ func epssHandlerWithStore(syncSt HandlerStore, mergeSt *store.Store, applyFn App
 			EndedAt:      &now,
 			Status:       "success",
 			CursorBefore: cursorBefore,
-			CursorAfter:  newCursor,
+			CursorAfter:  result.Cursor,
+			ErrorSummary: leftOut.summary(),
 		}); logErr != nil {
 			slog.Error("epss fetch log write failed", "error", logErr)
 		}
 		// Record metrics AFTER DB writes (tp§9.6). The adapter does not report how many
 		// scores it read or changed, so the item counters have no epss series.
+		leftOut.count("epss")
 		metrics.FeedFetchDuration.WithLabelValues("epss").Observe(time.Since(start).Seconds())
 		metrics.FeedState.ConsecutiveFailures.WithLabelValues("epss").Set(0)
 		metrics.FeedState.LastSuccess.WithLabelValues("epss").SetToCurrentTime()

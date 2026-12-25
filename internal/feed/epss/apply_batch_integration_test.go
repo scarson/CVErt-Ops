@@ -122,13 +122,13 @@ func TestApply_UnreachableDatabase_FailsRun(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	cursor, err := fileAdapter(t, "CVE-2024-1001,0.5,0.9", "CVE-2024-1002,0.4,0.8").
+	result, err := fileAdapter(t, "CVE-2024-1001,0.5,0.9", "CVE-2024-1002,0.4,0.8").
 		Apply(context.Background(), db, nil)
 	if err == nil {
-		t.Fatalf("Apply succeeded against an unreachable database, cursor %s", cursor)
+		t.Fatalf("Apply succeeded against an unreachable database, cursor %s", result.Cursor)
 	}
-	if cursor != nil {
-		t.Errorf("Apply returned cursor %s, want nil", cursor)
+	if result.Cursor != nil {
+		t.Errorf("Apply returned cursor %s, want nil", result.Cursor)
 	}
 	if !strings.Contains(logs.String(), "batch failed") {
 		t.Errorf("expected a warning about the failed batch, got: %s", logs.String())
@@ -152,12 +152,12 @@ func TestApply_ConstraintViolation_FailsRun(t *testing.T) {
 		t.Fatalf("drop default: %v", err)
 	}
 
-	cursor, err := fileAdapter(t, "CVE-2024-9001,0.7,0.95").Apply(context.Background(), db.DB(), nil)
+	result, err := fileAdapter(t, "CVE-2024-9001,0.7,0.95").Apply(context.Background(), db.DB(), nil)
 	if err == nil || !strings.Contains(err.Error(), "23502") {
 		t.Fatalf("Apply error = %v, want one reporting SQLSTATE 23502", err)
 	}
-	if cursor != nil {
-		t.Errorf("Apply returned cursor %s, want nil", cursor)
+	if result.Cursor != nil {
+		t.Errorf("Apply returned cursor %s, want nil", result.Cursor)
 	}
 	if !strings.Contains(logs.String(), "batch failed") {
 		t.Errorf("expected a warning about the failed batch, got: %s", logs.String())

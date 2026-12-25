@@ -350,7 +350,7 @@ func TestUpdatePasswordHash_AtAnotherTokenVersion(t *testing.T) {
 	if err := s.CreateRememberDeviceToken(ctx, user.ID, version, hashCode("device"), time.Now().Add(24*time.Hour)); err != nil {
 		t.Fatalf("CreateRememberDeviceToken: %v", err)
 	}
-	if err := s.CreatePasswordResetToken(ctx, user.ID, resetTokenHash("link"), time.Now().Add(time.Hour)); err != nil {
+	if err := s.CreatePasswordResetToken(ctx, user.ID, resetTokenHash("link"), time.Now().Add(time.Hour), 5); err != nil {
 		t.Fatalf("CreatePasswordResetToken: %v", err)
 	}
 
@@ -409,7 +409,7 @@ func TestUpdatePasswordHash_InvalidatesPasswordResetTokens(t *testing.T) {
 	user := s.MustCreateUser(t, ctx, "pwchange-links@example.com", "PwChange Links", "$argon2id$old", 1)
 	other := s.MustCreateUser(t, ctx, "pwchange-links-other@example.com", "PwChange Links Other", "$argon2id$old", 1)
 	for token, id := range map[string]uuid.UUID{"first": user.ID, "second": user.ID, "other": other.ID} {
-		if err := s.CreatePasswordResetToken(ctx, id, resetTokenHash(token), time.Now().Add(time.Hour)); err != nil {
+		if err := s.CreatePasswordResetToken(ctx, id, resetTokenHash(token), time.Now().Add(time.Hour), 5); err != nil {
 			t.Fatalf("CreatePasswordResetToken: %v", err)
 		}
 	}
@@ -431,7 +431,7 @@ func TestUpdatePasswordHash_ResetTokenInvalidationFails(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	user := s.MustCreateUser(t, ctx, "pwchange-links-fail@example.com", "PwChange Links Fail", "$argon2id$old", 1)
-	if err := s.CreatePasswordResetToken(ctx, user.ID, resetTokenHash("link"), time.Now().Add(time.Hour)); err != nil {
+	if err := s.CreatePasswordResetToken(ctx, user.ID, resetTokenHash("link"), time.Now().Add(time.Hour), 5); err != nil {
 		t.Fatalf("CreatePasswordResetToken: %v", err)
 	}
 	if _, err := s.DB().ExecContext(ctx,

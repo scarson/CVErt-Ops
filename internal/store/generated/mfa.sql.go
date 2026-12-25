@@ -41,24 +41,6 @@ func (q *Queries) CountMFACredentialsByUser(ctx context.Context, userID uuid.UUI
 	return count, err
 }
 
-const countRecentEmailOTPChallenges = `-- name: CountRecentEmailOTPChallenges :one
-SELECT COUNT(*) FROM mfa_challenges
-WHERE user_id = $1 AND challenge_type = 'email_otp'
-  AND created_at > $2
-`
-
-type CountRecentEmailOTPChallengesParams struct {
-	UserID    uuid.UUID
-	CreatedAt time.Time
-}
-
-func (q *Queries) CountRecentEmailOTPChallenges(ctx context.Context, arg CountRecentEmailOTPChallengesParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countRecentEmailOTPChallenges, arg.UserID, arg.CreatedAt)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countUnusedRecoveryCodes = `-- name: CountUnusedRecoveryCodes :one
 SELECT COUNT(*) FROM mfa_recovery_codes
 WHERE user_id = $1 AND used_at IS NULL
@@ -492,6 +474,42 @@ func (q *Queries) IsOrgOwner(ctx context.Context, userID uuid.UUID) (bool, error
 	return is_owner, err
 }
 
+const listRecentEmailOTPChallengeTimes = `-- name: ListRecentEmailOTPChallengeTimes :many
+SELECT created_at FROM mfa_challenges
+WHERE user_id = $1 AND challenge_type = 'email_otp'
+  AND created_at > $2
+ORDER BY created_at DESC
+`
+
+type ListRecentEmailOTPChallengeTimesParams struct {
+	UserID uuid.UUID
+	Since  time.Time
+}
+
+// When each emailed code of the user was sent after @since, used and unusable ones included.
+func (q *Queries) ListRecentEmailOTPChallengeTimes(ctx context.Context, arg ListRecentEmailOTPChallengeTimesParams) ([]time.Time, error) {
+	rows, err := q.db.QueryContext(ctx, listRecentEmailOTPChallengeTimes, arg.UserID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []time.Time
+	for rows.Next() {
+		var created_at time.Time
+		if err := rows.Scan(&created_at); err != nil {
+			return nil, err
+		}
+		items = append(items, created_at)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markRecoveryCodeUsed = `-- name: MarkRecoveryCodeUsed :exec
 UPDATE mfa_recovery_codes SET used_at = now() WHERE id = $1
 `
@@ -531,11 +549,12 @@ func (q *Queries) RetireEmailOTPChallenge(ctx context.Context, id uuid.UUID) err
 
 const retireEmailOTPChallenges = `-- name: RetireEmailOTPChallenges :exec
 UPDATE mfa_challenges SET expires_at = 'epoch'
-WHERE user_id = $1 AND challenge_type = 'email_otp' AND expires_at > now()
+WHERE user_id = $1 AND challenge_type = 'email_otp' AND expires_at > 'epoch'
 `
 
-// Does for every emailed code of the user that can still be used what
-// RetireEmailOTPChallenge does for one.
+// Does for every emailed code of the user what RetireEmailOTPChallenge does for one, also
+// for a code that has expired: a transaction that started earlier would still find it
+// unexpired.
 func (q *Queries) RetireEmailOTPChallenges(ctx context.Context, userID uuid.UUID) error {
 	_, err := q.db.ExecContext(ctx, retireEmailOTPChallenges, userID)
 	return err

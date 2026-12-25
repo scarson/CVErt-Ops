@@ -359,33 +359,24 @@ func (s *Store) ResetUserMFA(ctx context.Context, userID uuid.UUID) (int32, erro
 
 // --- MFA Challenge Operations (Email OTP + Remember Device) ---
 
-// ErrEmailCodeLimit reports that the user was sent the most emailed codes allowed in an hour.
-var ErrEmailCodeLimit = errors.New("hourly limit of emailed codes reached")
-
 // CreateEmailOTPChallenge stores a code to email to the user, and from then on none of the
 // user's earlier codes can be used. If maxPerHour or more codes were stored for the user in
-// the last hour, whatever became of them, it changes nothing and returns ErrEmailCodeLimit.
+// the last hour, whatever became of them, it changes nothing and returns a MailLimitError.
 func (s *Store) CreateEmailOTPChallenge(ctx context.Context, userID uuid.UUID, codeHash string, expiresAt time.Time, maxPerHour int) error {
 	return s.withBypassTx(ctx, func(q *generated.Queries) error {
-		// The user's row comes first, as in ResetUserMFA. It also makes two requests of
-		// one user run one after the other, so the second counts the first one's code.
+		// The user's row comes first, as in ResetUserMFA.
 		if _, err := q.LockUserForCredentialChange(ctx, userID); err != nil {
 			return err
 		}
-		sent, err := q.CountRecentEmailOTPChallenges(ctx, generated.CountRecentEmailOTPChallengesParams{
-			UserID:    userID,
-			CreatedAt: time.Now().Add(-time.Hour),
-		})
-		if err != nil {
-			return fmt.Errorf("count recent codes: %w", err)
-		}
-		if sent >= int64(maxPerHour) {
-			return ErrEmailCodeLimit
+		if err := requireBelowMailLimit(maxPerHour, func(since time.Time) ([]time.Time, error) {
+			return q.ListRecentEmailOTPChallengeTimes(ctx, generated.ListRecentEmailOTPChallengeTimesParams{UserID: userID, Since: since})
+		}); err != nil {
+			return err
 		}
 		if err := q.RetireEmailOTPChallenges(ctx, userID); err != nil {
 			return fmt.Errorf("retire earlier codes: %w", err)
 		}
-		_, err = q.CreateMFAChallenge(ctx, generated.CreateMFAChallengeParams{
+		_, err := q.CreateMFAChallenge(ctx, generated.CreateMFAChallengeParams{
 			UserID:        userID,
 			ChallengeType: "email_otp",
 			TokenHash:     codeHash,
@@ -485,11 +476,8 @@ func (s *Store) DeleteRememberDeviceTokens(ctx context.Context, userID uuid.UUID
 func (s *Store) CountRecentEmailOTPChallenges(ctx context.Context, userID uuid.UUID, since time.Time) (int64, error) {
 	var n int64
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		var err error
-		n, err = q.CountRecentEmailOTPChallenges(ctx, generated.CountRecentEmailOTPChallengesParams{
-			UserID:    userID,
-			CreatedAt: since,
-		})
+		times, err := q.ListRecentEmailOTPChallengeTimes(ctx, generated.ListRecentEmailOTPChallengeTimesParams{UserID: userID, Since: since})
+		n = int64(len(times))
 		return err
 	})
 	if err != nil {

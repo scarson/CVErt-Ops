@@ -22,14 +22,13 @@ func TestEmailCodeLimit_CountsCodesNoLongerUsable(t *testing.T) {
 	srv.cfg.MFAEmailOTPMaxPerHour = 2
 	const password = "test-password-1234"
 
-	post := func(t *testing.T, path, body string, cookies []*http.Cookie, want int) http.Header {
+	post := func(t *testing.T, path, body string, cookies []*http.Cookie, want int) {
 		t.Helper()
 		resp := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/"+path, body, cookies)
 		resp.Body.Close() //nolint:errcheck,gosec // G104
 		if resp.StatusCode != want {
 			t.Fatalf("%s: status = %d, want %d", path, resp.StatusCode, want)
 		}
-		return resp.Header
 	}
 	signIn := func(t *testing.T, email string) (uuid.UUID, []*http.Cookie) {
 		t.Helper()
@@ -45,10 +44,7 @@ func TestEmailCodeLimit_CountsCodesNoLongerUsable(t *testing.T) {
 	code := knownEmailCode(t, ctx, srv, usedID)
 	post(t, "email-otp/confirm", fmt.Sprintf(`{"code":%q}`, code), usedCookies, http.StatusOK)
 	pending := requestCookie("mfa_pending_token", loginForPendingToken(t, ctx, ts, "code-used@example.com", password))
-	refusal := post(t, "challenge", `{"method":"email_otp"}`, []*http.Cookie{pending}, http.StatusTooManyRequests)
-	if got := refusal.Get("Retry-After"); got != "3600" {
-		t.Errorf("challenge Retry-After = %q, want 3600", got)
-	}
+	post(t, "challenge", `{"method":"email_otp"}`, []*http.Cookie{pending}, http.StatusTooManyRequests)
 
 	// The second of two codes has had its last try, and enrollment gets no third.
 	failedID, failedCookies := signIn(t, "code-failed@example.com")

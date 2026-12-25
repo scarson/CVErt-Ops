@@ -109,22 +109,6 @@ func (srv *Server) forgotPasswordHandler(ctx context.Context, input *forgotPassw
 		return out, nil
 	}
 
-	// Per-user rate limit: silently drop excess requests (returning 200).
-	// A distinct status code here would confirm the email is registered.
-	// Accepted risk (A10): the count-then-insert pattern has a TOCTOU race under
-	// concurrent requests, but the blast radius is bounded by the IP rate limiter
-	// (10/min) and all tokens go to the same legitimate email.
-	count, err := srv.store.CountRecentPasswordResetTokens(ctx, user.ID, time.Now().Add(-1*time.Hour))
-	if err != nil {
-		// Return 200 to preserve anti-enumeration invariant — a 500 only on this
-		// path would confirm the email is registered.
-		slog.ErrorContext(ctx, "forgot-password: count recent tokens", "error", err)
-		return out, nil
-	}
-	if int(count) >= srv.cfg.PasswordResetMaxPerHour {
-		return out, nil
-	}
-
 	// Generate 32-byte random token.
 	tokenBytes := make([]byte, 32)
 	if _, err := rand.Read(tokenBytes); err != nil {
@@ -135,10 +119,18 @@ func (srv *Server) forgotPasswordHandler(ctx context.Context, input *forgotPassw
 	tokenHash := sha256.Sum256(tokenBytes)
 	expiresAt := time.Now().Add(srv.cfg.PasswordResetTokenTTL)
 
-	if err := srv.store.CreatePasswordResetToken(ctx, user.ID, tokenHash[:], expiresAt); err != nil {
+	// Per-user rate limit: silently drop excess requests (returning 200).
+	// A distinct status code here would confirm the email is registered.
+	if err := srv.store.CreatePasswordResetToken(ctx, user.ID, tokenHash[:], expiresAt, srv.cfg.PasswordResetMaxPerHour); err != nil {
+		var limit *store.MailLimitError
+		if errors.As(err, &limit) {
+			return out, nil
+		}
 		if errors.Is(err, store.ErrUserDisabled) { // disabled since the lookup above
 			return out, nil
 		}
+		// Return 200 to preserve anti-enumeration invariant — a 500 only on this
+		// path would confirm the email is registered.
 		slog.ErrorContext(ctx, "forgot-password: create token", "error", err)
 		return out, nil
 	}

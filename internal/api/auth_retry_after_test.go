@@ -95,14 +95,15 @@ func TestAuthRetryAfter_MFAVerifyWhileLocked(t *testing.T) {
 	requireRetryAfter(t, ts, req, 1740, 1800)
 }
 
-// TestAuthRetryAfter_HourlyMailLimits covers the limits on mails sent to one user
-// in the last hour. After an hour, no mail counted at the refusal still counts.
+// TestAuthRetryAfter_HourlyMailLimits covers the limits on mails sent to one user in the
+// last hour. The wait ends when the oldest mail that counts is an hour old.
 func TestAuthRetryAfter_HourlyMailLimits(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	srv, ts := newMFAServer(t, testutil.NewTestDB(t))
+	db := testutil.NewTestDB(t)
+	srv, ts := newMFAServer(t, db)
 	const password = "test-password-1234"
-	doRegister(t, ctx, ts, "retry-after-mail@example.com", password)
+	registered := doRegister(t, ctx, ts, "retry-after-mail@example.com", password)
 	login := doLogin(t, ctx, ts, "retry-after-mail@example.com", password)
 	cookies := authedCookies(t, login)
 	login.Body.Close() //nolint:errcheck,gosec // G104
@@ -110,17 +111,33 @@ func TestAuthRetryAfter_HourlyMailLimits(t *testing.T) {
 	enrollEmailOTP(t, ctx, srv, uuid.MustParse(enrolled.UserID))
 	pending := loginForPendingToken(t, ctx, ts, "retry-after-otp@example.com", password)
 
-	// A limit of none refuses the first mail.
-	srv.cfg.EmailVerificationMaxPerHour = 0
-	srv.cfg.MFAEmailOTPMaxPerHour = 0
-	requireRetryAfter(t, ts, authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/resend-verification", "", cookies), 3600, 3600)
-	requireRetryAfter(t, ts, authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/email-otp/setup", addMethodBody, cookies), 3600, 3600)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/challenge",
-		bytes.NewBufferString(`{"method":"email_otp"}`))
-	if err != nil {
-		t.Fatalf("new request: %v", err)
+	limited := func(t *testing.T, maxPerHour, low, high int) {
+		t.Helper()
+		srv.cfg.EmailVerificationMaxPerHour = maxPerHour
+		srv.cfg.MFAEmailOTPMaxPerHour = maxPerHour
+		requireRetryAfter(t, ts, authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/resend-verification", "", cookies), low, high)
+		requireRetryAfter(t, ts, authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/email-otp/setup", addMethodBody, cookies), low, high)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/challenge",
+			bytes.NewBufferString(`{"method":"email_otp"}`))
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(requestCookie("mfa_pending_token", pending))
+		requireRetryAfter(t, ts, req, low, high)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.AddCookie(requestCookie("mfa_pending_token", pending))
-	requireRetryAfter(t, ts, req, 3600, 3600)
+
+	// A limit of none refuses the first mail.
+	limited(t, 0, 3600, 3600)
+
+	// Registration sent a verification link, and each user was sent a code.
+	knownEmailCode(t, ctx, srv, uuid.MustParse(registered.UserID))
+	knownEmailCode(t, ctx, srv, uuid.MustParse(enrolled.UserID))
+	for _, table := range []string{"email_verification_tokens", "mfa_challenges"} {
+		if _, err := db.Pool().Exec(ctx, "UPDATE "+table+" SET created_at = created_at - interval '40 minutes'"); err != nil {
+			t.Fatalf("backdate %s: %v", table, err)
+		}
+	}
+	// 1200 seconds remain; allow a slow run a minute.
+	limited(t, 1, 1140, 1200)
 }

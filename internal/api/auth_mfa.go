@@ -590,7 +590,8 @@ func (srv *Server) sendNewEmailCode(ctx context.Context, user *generated.User, o
 
 	expiresAt := time.Now().Add(srv.cfg.MFAEmailOTPTTL)
 	err = srv.store.CreateEmailOTPChallenge(ctx, user.ID, sha256Hex(code), expiresAt, srv.cfg.MFAEmailOTPMaxPerHour)
-	if errors.Is(err, store.ErrEmailCodeLimit) {
+	var limit *store.MailLimitError
+	if errors.As(err, &limit) {
 		if srv.eventWriter != nil {
 			srv.eventWriter.Write(ctx, secure.Event{
 				Type:     secure.EventMFAEmailOTPRateLimited,
@@ -599,7 +600,7 @@ func (srv *Server) sendNewEmailCode(ctx context.Context, user *generated.User, o
 				UserID:   &user.ID,
 			})
 		}
-		return hourlyMailLimitError("too many email OTP requests — try again later")
+		return tooManyRequestsError("too many email OTP requests — try again later", limit.RetryAfter)
 	}
 	if err != nil {
 		slog.ErrorContext(ctx, operation+": create challenge", "error", err)

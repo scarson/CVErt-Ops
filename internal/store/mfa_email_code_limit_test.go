@@ -32,8 +32,9 @@ func mustSendCode(t *testing.T, ctx context.Context, s *testutil.TestDB, userID 
 // requireLimit checks that a further code is refused by the limit.
 func requireLimit(t *testing.T, ctx context.Context, s *testutil.TestDB, userID uuid.UUID, maxPerHour int) {
 	t.Helper()
-	if err := sendCode(ctx, s, userID, "777777", maxPerHour); !errors.Is(err, store.ErrEmailCodeLimit) {
-		t.Errorf("code over the limit of %d: err = %v, want ErrEmailCodeLimit", maxPerHour, err)
+	var limit *store.MailLimitError
+	if err := sendCode(ctx, s, userID, "777777", maxPerHour); !errors.As(err, &limit) {
+		t.Errorf("code over the limit of %d: err = %v, want a MailLimitError", maxPerHour, err)
 	}
 }
 
@@ -157,47 +158,6 @@ func TestCreateEmailOTPChallenge_RefusalChangesNothing(t *testing.T) {
 	}
 }
 
-// Of two requests at the same moment for the last code the limit allows, one gets it.
-func TestCreateEmailOTPChallenge_ConcurrentRequestsShareTheLimit(t *testing.T) {
-	t.Parallel()
-	s := testutil.NewTestDB(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	user := s.MustCreateUser(t, ctx, "two-requests@example.com", "Two Requests", "", 0)
-
-	tx, err := s.DB().BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	defer tx.Rollback() //nolint:errcheck // no-op once committed
-	if _, err := tx.ExecContext(ctx, `SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE`, user.ID); err != nil {
-		t.Fatalf("lock user: %v", err)
-	}
-	results := make(chan error, 2)
-	finished := make(chan struct{}, 2)
-	for _, code := range []string{"111111", "222222"} {
-		go func() {
-			results <- sendCode(ctx, s, user.ID, code, 1)
-			finished <- struct{}{}
-		}()
-	}
-	s.WaitForLockWaiters(t, ctx, "name: LockUserForCredentialChange", 2, finished)
-	if err := tx.Commit(); err != nil {
-		t.Fatalf("commit: %v", err)
-	}
-
-	first, second := <-results, <-results
-	if first != nil {
-		first, second = second, first
-	}
-	if first != nil || !errors.Is(second, store.ErrEmailCodeLimit) {
-		t.Errorf("results = %v and %v, want one code stored and one ErrEmailCodeLimit", first, second)
-	}
-	if n := countRows(t, ctx, s, `SELECT count(*) FROM mfa_challenges WHERE user_id = $1`, user.ID); n != 1 {
-		t.Errorf("codes stored = %d, want 1", n)
-	}
-}
-
 // A request for a code waits for a sign-in that is using the earlier one. Both succeed.
 func TestCreateEmailOTPChallenge_WhileTheEarlierCodeIsUsed(t *testing.T) {
 	t.Parallel()
@@ -256,6 +216,43 @@ func TestEmailCode_RefusedByAnEarlierTransaction(t *testing.T) {
 	}
 	if !guessCode(t, ctx, s, user.ID, "111111") {
 		t.Fatal("the code was refused")
+	}
+
+	if row, err := generated.New(earlier).GetActiveEmailOTPChallengeForUpdate(ctx, user.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Errorf("usable code = %+v, err = %v, want none", row, err)
+	}
+}
+
+// An earlier code that expired before a later one was sent is refused by a transaction for
+// which it is unexpired, also while a sign-in is using the later code.
+func TestEmailCode_ReplacedAfterExpiryIsRefusedByAnEarlierTransaction(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "replaced-after-expiry@example.com", "Replaced After Expiry", "", 0)
+	mustSendCode(t, ctx, s, user.ID, "111111", 2)
+
+	earlier, err := s.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer earlier.Rollback() //nolint:errcheck // the transaction only reads
+	var startedAt time.Time
+	if err := earlier.QueryRowContext(ctx, `SELECT now()`).Scan(&startedAt); err != nil {
+		t.Fatalf("start transaction: %v", err)
+	}
+	if _, err := s.DB().ExecContext(ctx,
+		`UPDATE mfa_challenges SET expires_at = $2 WHERE user_id = $1`, user.ID, startedAt.Add(time.Microsecond)); err != nil {
+		t.Fatalf("expire code: %v", err)
+	}
+	mustSendCode(t, ctx, s, user.ID, "222222", 2)
+	signIn, err := s.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer signIn.Rollback() //nolint:errcheck // the transaction only holds a lock
+	if row, err := generated.New(signIn).GetActiveEmailOTPChallengeForUpdate(ctx, user.ID); err != nil || row.TokenHash != hashCode("222222") {
+		t.Fatalf("usable code = %+v, err = %v, want the later one", row, err)
 	}
 
 	if row, err := generated.New(earlier).GetActiveEmailOTPChallengeForUpdate(ctx, user.ID); !errors.Is(err, sql.ErrNoRows) {

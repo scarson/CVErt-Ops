@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -232,6 +233,65 @@ func TestForgotPassword_RateLimit(t *testing.T) {
 	requireSameIDs(t, delivered, mbx.ListMessages(t))
 }
 
+// TestForgotPassword_AnswersEveryAddressAlike requires the same status, headers and body for
+// an address that gets a mail, one over the hourly limit, a disabled account's and an unknown
+// one. The limit is no failure, so it leaves no error in the log.
+func TestForgotPassword_AnswersEveryAddressAlike(t *testing.T) { // not parallel: it replaces the default logger
+	db, ts := newPasswordResetServer(t)
+	ctx := t.Context()
+	mbx := newMailbox(t)
+	user := db.MustCreateUser(t, ctx, mbx.Address, "Reset", "fakehash", 1)
+	disabled := createDisabledUser(t, ctx, db, "disabled-"+uuid.NewString()+"@example.com")
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+
+	ask := func(address string) string {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/auth/forgot-password",
+			bytes.NewBufferString(fmt.Sprintf(`{"email":%q}`, address)))
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
+		if err != nil {
+			t.Fatalf("request: %v", err)
+		}
+		defer resp.Body.Close() //nolint:errcheck,gosec // G104
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatalf("read body: %v", err)
+		}
+		for _, perRequest := range []string{"Date", "X-Request-Id"} {
+			resp.Header.Del(perRequest)
+		}
+		return fmt.Sprintf("%d %v %s", resp.StatusCode, resp.Header, body)
+	}
+
+	unknown := ask("unknown-" + uuid.NewString() + "@example.com")
+	if !strings.Contains(unknown, forgotPasswordResponse) {
+		t.Errorf("unknown address: answer = %s, want the message %q", unknown, forgotPasswordResponse)
+	}
+	for i := range 3 {
+		if got := ask(mbx.Address); got != unknown {
+			t.Errorf("mail %d: answer = %s, want %s", i+1, got, unknown)
+		}
+	}
+	if got := ask(mbx.Address); got != unknown {
+		t.Errorf("over the limit: answer = %s, want %s", got, unknown)
+	}
+	if got := ask(disabled.Email); got != unknown {
+		t.Errorf("disabled account: answer = %s, want %s", got, unknown)
+	}
+
+	wantMail(t, mbx, resetSubject, resetSubject, resetSubject)
+	if count, err := db.CountRecentPasswordResetTokens(ctx, user.ID, time.Now().Add(-time.Minute)); err != nil || count != 3 {
+		t.Errorf("reset tokens = %d (%v), want 3", count, err)
+	}
+	if records := logs.JSONRecords(t, "level", "ERROR"); len(records) != 0 {
+		t.Errorf("errors logged: %s", logs)
+	}
+}
+
 func TestResetPassword_ValidToken(t *testing.T) {
 	t.Parallel()
 	db, ts := newPasswordResetServer(t)
@@ -268,7 +328,7 @@ func TestResetPassword_ValidToken(t *testing.T) {
 	tokenHash := sha256.Sum256(tokenBytes)
 	expiresAt := time.Now().Add(1 * time.Hour)
 
-	if err := db.CreatePasswordResetToken(ctx, user.ID, tokenHash[:], expiresAt); err != nil {
+	if err := db.CreatePasswordResetToken(ctx, user.ID, tokenHash[:], expiresAt, 5); err != nil {
 		t.Fatalf("CreatePasswordResetToken: %v", err)
 	}
 
@@ -314,7 +374,7 @@ func TestResetPassword_ExpiredToken(t *testing.T) {
 	tokenBytes := []byte("expired-reset-token-bytes-32char")
 	tokenHex := hex.EncodeToString(tokenBytes)
 	tokenHash := sha256.Sum256(tokenBytes)
-	if err := db.CreatePasswordResetToken(ctx, user.ID, tokenHash[:], time.Now().Add(-1*time.Hour)); err != nil {
+	if err := db.CreatePasswordResetToken(ctx, user.ID, tokenHash[:], time.Now().Add(-1*time.Hour), 5); err != nil {
 		t.Fatalf("CreatePasswordResetToken: %v", err)
 	}
 
@@ -348,7 +408,7 @@ func TestResetPassword_UsedToken(t *testing.T) {
 	tokenBytes := []byte("used-reset-token-bytes-32-chars!")
 	tokenHex := hex.EncodeToString(tokenBytes)
 	tokenHash := sha256.Sum256(tokenBytes)
-	if err := db.CreatePasswordResetToken(ctx, user.ID, tokenHash[:], time.Now().Add(1*time.Hour)); err != nil {
+	if err := db.CreatePasswordResetToken(ctx, user.ID, tokenHash[:], time.Now().Add(1*time.Hour), 5); err != nil {
 		t.Fatalf("CreatePasswordResetToken: %v", err)
 	}
 
@@ -415,7 +475,7 @@ func TestResetPassword_WeakPassword(t *testing.T) {
 	tokenBytes := []byte("weak-password-token-bytes-32chr!")
 	tokenHex := hex.EncodeToString(tokenBytes)
 	tokenHash := sha256.Sum256(tokenBytes)
-	if err := db.CreatePasswordResetToken(ctx, user.ID, tokenHash[:], time.Now().Add(1*time.Hour)); err != nil {
+	if err := db.CreatePasswordResetToken(ctx, user.ID, tokenHash[:], time.Now().Add(1*time.Hour), 5); err != nil {
 		t.Fatalf("CreatePasswordResetToken: %v", err)
 	}
 
@@ -454,7 +514,7 @@ func TestResetPassword_ConcurrentUse(t *testing.T) {
 	tokenHex := hex.EncodeToString(tokenBytes)
 	tokenHash := sha256.Sum256(tokenBytes)
 	expiresAt := time.Now().Add(1 * time.Hour)
-	if err := db.CreatePasswordResetToken(ctx, user.ID, tokenHash[:], expiresAt); err != nil {
+	if err := db.CreatePasswordResetToken(ctx, user.ID, tokenHash[:], expiresAt, 5); err != nil {
 		t.Fatalf("CreatePasswordResetToken: %v", err)
 	}
 
@@ -535,7 +595,7 @@ func createResetToken(t *testing.T, ctx context.Context, db *testutil.TestDB, us
 	tokenHex := hex.EncodeToString(tokenBytes)
 	tokenHash := sha256.Sum256(tokenBytes)
 	expiresAt := time.Now().Add(1 * time.Hour)
-	if err := db.CreatePasswordResetToken(ctx, userID, tokenHash[:], expiresAt); err != nil {
+	if err := db.CreatePasswordResetToken(ctx, userID, tokenHash[:], expiresAt, 5); err != nil {
 		t.Fatalf("CreatePasswordResetToken: %v", err)
 	}
 	return tokenHex
@@ -786,7 +846,7 @@ func TestPasswordChange_InvalidatesOtherResetLinks(t *testing.T) {
 			wantMail(t, mbx, verifySubject)
 			linkToken := []byte("link-mailed-before-the-change-32")
 			link, linkHash := hex.EncodeToString(linkToken), sha256.Sum256(linkToken)
-			if err := db.CreatePasswordResetToken(ctx, userID, linkHash[:], time.Now().Add(time.Hour)); err != nil {
+			if err := db.CreatePasswordResetToken(ctx, userID, linkHash[:], time.Now().Add(time.Hour), 5); err != nil {
 				t.Fatalf("CreatePasswordResetToken: %v", err)
 			}
 

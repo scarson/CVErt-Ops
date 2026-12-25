@@ -79,10 +79,11 @@ RETURNING attempts;
 UPDATE mfa_challenges SET expires_at = 'epoch' WHERE id = $1;
 
 -- name: RetireEmailOTPChallenges :exec
--- Does for every emailed code of the user that can still be used what
--- RetireEmailOTPChallenge does for one.
+-- Does for every emailed code of the user what RetireEmailOTPChallenge does for one, also
+-- for a code that has expired: a transaction that started earlier would still find it
+-- unexpired.
 UPDATE mfa_challenges SET expires_at = 'epoch'
-WHERE user_id = $1 AND challenge_type = 'email_otp' AND expires_at > now();
+WHERE user_id = $1 AND challenge_type = 'email_otp' AND expires_at > 'epoch';
 
 -- name: DeleteRememberDeviceTokens :execrows
 DELETE FROM mfa_challenges
@@ -94,10 +95,12 @@ WHERE user_id = $1 AND challenge_type = 'remember_device'
   AND token_hash = $2 AND expires_at > now()
 LIMIT 1;
 
--- name: CountRecentEmailOTPChallenges :one
-SELECT COUNT(*) FROM mfa_challenges
-WHERE user_id = $1 AND challenge_type = 'email_otp'
-  AND created_at > $2;
+-- name: ListRecentEmailOTPChallengeTimes :many
+-- When each emailed code of the user was sent after @since, used and unusable ones included.
+SELECT created_at FROM mfa_challenges
+WHERE user_id = @user_id AND challenge_type = 'email_otp'
+  AND created_at > @since
+ORDER BY created_at DESC;
 
 -- name: DeleteExpiredChallenges :execrows
 -- An emailed code also stays for a day after it was sent, used or not: the hourly limit

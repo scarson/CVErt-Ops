@@ -60,6 +60,15 @@ func (f *agedEventFixture) openEvent(t *testing.T, ctx context.Context, cveID, h
 	return id
 }
 
+// supersededEvent records an old open event at a former material_hash of the CVE, and then one
+// at its current hash, and returns the first.
+func (f *agedEventFixture) supersededEvent(t *testing.T, ctx context.Context, suppressed, currentSuppressed bool) uuid.UUID {
+	t.Helper()
+	id := f.openEvent(t, ctx, agedCVE, "former-hash", suppressed)
+	mustRecordMatch(t, ctx, f.TestDB, f.orgID, f.ruleID, agedCVE, f.hash, currentSuppressed)
+	return id
+}
+
 func (f *agedEventFixture) claimed(t *testing.T, ctx context.Context, id uuid.UUID) {
 	t.Helper()
 	f.age(t, ctx, `UPDATE alert_events SET first_fired_at = $1, last_fired_at = $1, fanout_payload = NULL WHERE id = $2`, id)
@@ -143,9 +152,15 @@ func TestCleanupAlertEvents_OpenEventsNothingResolves(t *testing.T) {
 			return f.openEvent(t, ctx, missingCVE, f.hash, false)
 		}},
 		"another open event at the CVE's current hash": {setup: func(t *testing.T, ctx context.Context, f *agedEventFixture) uuid.UUID {
-			id := f.openEvent(t, ctx, agedCVE, otherHash, false)
-			mustRecordMatch(t, ctx, f.TestDB, f.orgID, f.ruleID, agedCVE, f.hash, true)
-			return id
+			return f.supersededEvent(t, ctx, false, false)
+		}},
+		"suppressed, another open event at the CVE's current hash": {setup: func(t *testing.T, ctx context.Context, f *agedEventFixture) uuid.UUID {
+			return f.supersededEvent(t, ctx, true, true)
+		}},
+		// The channels heard of the alert only from the event that was delivered, and a resolve
+		// that closes suppressed events alone sends nothing.
+		"delivered, the open event at the CVE's current hash suppressed": {keep: true, setup: func(t *testing.T, ctx context.Context, f *agedEventFixture) uuid.UUID {
+			return f.supersededEvent(t, ctx, false, true)
 		}},
 		"another open event at a hash that is not current": {keep: true, setup: func(t *testing.T, ctx context.Context, f *agedEventFixture) uuid.UUID {
 			id := f.openEvent(t, ctx, agedCVE, f.hash, false)

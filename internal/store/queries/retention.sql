@@ -60,7 +60,9 @@ DELETE FROM alert_events ae USING doomed WHERE ae.id = doomed.id;
 --     does not need the events.
 --   - The CVE is not in cves, so nothing evaluates its ID.
 --   - The rule has another open event for the CVE at the CVE's current material_hash. That
---     one keeps the rule from firing again and brings the resolution.
+--     one keeps the rule from firing again and brings the resolution. If that event is
+--     suppressed and this one was delivered, this one stays: ResolveAlertEvent sends a
+--     resolution only when it closes an event that is not suppressed.
 -- An event whose fan-out is owed is kept until it is fanned out. The CTE locks the event
 -- and its rule and skips a pair with a row that another transaction holds, so it never
 -- waits. The conditions on both rows are checked again on their newest versions, so an
@@ -80,6 +82,7 @@ WITH doomed AS (
                         ON current_event.org_id = ae.org_id AND current_event.rule_id = ae.rule_id
                        AND current_event.cve_id = c.cve_id AND current_event.material_hash = c.material_hash
                        AND current_event.last_match_state
+                       AND (ae.suppress_delivery OR NOT current_event.suppress_delivery)
                       WHERE c.cve_id = ae.cve_id AND c.material_hash <> ae.material_hash))
     LIMIT (SELECT @batch_size::int)
     FOR UPDATE OF ae SKIP LOCKED

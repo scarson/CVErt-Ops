@@ -681,7 +681,9 @@ func docsComposeCommands(t *testing.T) map[string]string {
 			return err
 		}
 		inCode := false
-		for line := range strings.Lines(strings.ReplaceAll(string(text), "\\\n", " ")) {
+		// A Windows checkout can end lines with CRLF; the join below looks for a backslash and LF.
+		lines := strings.ReplaceAll(string(text), "\r\n", "\n")
+		for line := range strings.Lines(strings.ReplaceAll(lines, "\\\n", " ")) {
 			line = strings.TrimSpace(line)
 			if strings.HasPrefix(line, "```") {
 				inCode = !inCode

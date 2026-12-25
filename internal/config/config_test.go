@@ -186,6 +186,7 @@ func TestLoad_RetentionWindows(t *testing.T) {
 	windows := map[string]func(*Config) int{
 		"RETENTION_RAW_PAYLOAD_DAYS":             func(c *Config) int { return c.RetentionRawPayloadDays },
 		"RETENTION_FEED_FETCH_LOG_DAYS":          func(c *Config) int { return c.RetentionFeedFetchLogDays },
+		"RETENTION_ALERT_RULE_RUNS_DAYS":         func(c *Config) int { return c.RetentionAlertRuleRunsDays },
 		"RETENTION_ALERT_EVENTS_DAYS":            func(c *Config) int { return c.RetentionAlertEventsDays },
 		"RETENTION_NOTIFICATION_DELIVERIES_DAYS": func(c *Config) int { return c.RetentionNotifDeliveriesDays },
 		"RETENTION_AUDIT_LOG_DAYS":               func(c *Config) int { return c.RetentionAuditLogDays },
@@ -311,6 +312,7 @@ func TestLoad_Defaults(t *testing.T) {
 		{"RetentionCleanupBatchSize", cfg.RetentionCleanupBatchSize, 10000},
 		{"RetentionRawPayloadDays", cfg.RetentionRawPayloadDays, 90},
 		{"RetentionFeedFetchLogDays", cfg.RetentionFeedFetchLogDays, 90},
+		{"RetentionAlertRuleRunsDays", cfg.RetentionAlertRuleRunsDays, 30},
 		{"RetentionAlertEventsDays", cfg.RetentionAlertEventsDays, 365},
 		{"RetentionNotifDeliveriesDays", cfg.RetentionNotifDeliveriesDays, 90},
 		{"RetentionAuditLogDays", cfg.RetentionAuditLogDays, 365},

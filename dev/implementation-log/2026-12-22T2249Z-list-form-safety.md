@@ -37,7 +37,7 @@
 
 ## Quality checks
 
-- **Frontend:** the whole Vitest suite (111 files, 2483 tests), lint, type-check and build passed
+- **Frontend:** the whole Vitest suite (111 files, 2517 tests), lint, type-check and build passed
 - **Tests checked by breaking the code:** 36 deliberate breaks, one at a time. Four went unseen at first; three have a test, and the fourth (`release` in `CreateOrgView.vue`) changes nothing, because the form stops counting once the created organization is the active one
 - **Chromium against a real server and database:** each form with a refusal, a success and an answer that never arrived, at 1280 and 375 px, light and dark; a repeat after each lost answer; the viewer role; Escape, a click outside, Cancel, keyboard focus, an org switch and an expired session
 - **Not covered:** a screen reader, and browsers other than Chromium

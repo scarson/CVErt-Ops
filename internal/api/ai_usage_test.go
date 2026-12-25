@@ -317,6 +317,10 @@ var invalidQueryAnswers = []struct{ name, answer, errorType string }{
 	{"no conditions", `{"logic":"and","conditions":[]}`, "dsl_parse"},
 	{"unknown field", `{"logic":"and","conditions":[{"field":"` + aiPromptEcho + `","operator":"eq","value":"high"}]}`, "dsl_validate"},
 	{"unknown operator", `{"logic":"and","conditions":[{"field":"severity","operator":"` + aiPromptEcho + `","value":"high"}]}`, "dsl_validate"},
+	{"null in a list", `{"logic":"and","conditions":[{"field":"cve_id","operator":"in","value":["` + aiPromptEcho + `",null]}]}`, "dsl_validate"},
+	{"empty list", `{"logic":"or","conditions":[{"field":"cwe_ids","operator":"contains_all","value":[]},{"field":"description_primary","operator":"contains","value":"` + aiPromptEcho + `"}]}`, "dsl_validate"},
+	{"null for a list", `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"not_in","value":null}]}`, "dsl_validate"},
+	{"null for a condition", `{"logic":"and","conditions":[null]}`, "dsl_parse"},
 	{"unknown value", `{"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"` + aiPromptEcho + `"}]}`, "dsl_validate"},
 }
 
@@ -327,6 +331,12 @@ func TestAIUsage_InvalidQueryIsChargedAndNotCached(t *testing.T) {
 	t.Parallel()
 	e := newAIUsageEnv(t, nlSearchCase)
 	ctx := context.Background()
+	// The test sends more requests than the tier's daily AI quota and API rate allow.
+	e.feature.setLimit(e.srv.cfg, -1)
+	if _, err := e.db.DB().ExecContext(ctx,
+		`UPDATE organizations SET tier_overrides = '{"api_rate_limit": -1}' WHERE id = $1`, e.orgID); err != nil {
+		t.Fatalf("lift the API rate limit: %v", err)
+	}
 	var logged []aiLogRow
 	for i, tc := range invalidQueryAnswers {
 		e.llm.answer = func(context.Context) (string, error) { return tc.answer, nil }

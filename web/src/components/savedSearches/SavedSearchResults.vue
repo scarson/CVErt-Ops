@@ -10,6 +10,7 @@ import CveResultsTable from '@/components/cve/CveResultsTable.vue'
 import { useOrgResource, type ResourceStatus } from '@/composables/useOrgResource'
 import { usePagination } from '@/composables/usePagination'
 import client from '@/lib/api/client'
+import { storedQueryFaults } from '@/lib/alertRules/messages'
 
 const props = defineProps<{ searchId: string; canEdit: boolean }>()
 
@@ -24,6 +25,7 @@ const { cursor, hasPrev, hasNext, setNextCursor, goNext, goPrev } = usePaginatio
 
 // The stored query is one the server does not accept. Running it again would not help.
 const invalidQuery = ref(false)
+const queryFaults = ref('')
 
 const { data, status, message, reload } = useOrgResource(
   async (orgId, signal) => {
@@ -34,7 +36,10 @@ const { data, status, message, reload } = useOrgResource(
       },
       signal,
     })
-    if (result.response.status === 422) invalidQuery.value = true
+    if (result.response.status === 422) {
+      queryFaults.value = storedQueryFaults(result.error, 'query_json')
+      invalidQuery.value = true
+    }
     return result
   },
   {
@@ -77,8 +82,8 @@ function turn(page: () => void) {
 </script>
 
 <template>
-  <p v-if="invalidQuery" ref="notice" tabindex="-1" class="text-sm" role="alert" data-testid="invalid-query">
-    This search cannot be run, because its query is not valid.
+  <p v-if="invalidQuery" ref="notice" tabindex="-1" class="text-sm wrap-anywhere" role="alert" data-testid="invalid-query">
+    This search cannot be run, because its query is not valid.{{ queryFaults && ` ${queryFaults}.` }}
     <RouterLink v-if="canEdit" :to="`/saved-searches/${searchId}/edit`" class="underline underline-offset-4">
       Edit the search
     </RouterLink>

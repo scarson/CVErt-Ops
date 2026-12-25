@@ -51,12 +51,12 @@ func Compile(r Rule, ruleID uuid.UUID, dslVersion int, orgID uuid.UUID, watchlis
 	for _, c := range r.Conditions {
 		spec, ok := fields[c.Field]
 		if !ok {
-			return nil, fmt.Errorf("compile: unknown field %q", c.Field)
+			return nil, fmt.Errorf("compile: %s", fieldRefusal(c.Field))
 		}
 		// Validate refuses this at save; a stored rule with an operator its field
 		// does not take fails closed here instead of compiling as another operator.
 		if !containsStr(spec.validOps, c.Op) {
-			return nil, fmt.Errorf("compile: condition %q: "+msgInvalidOperator, c.Field, echoValue(c.Op), c.Field)
+			return nil, fmt.Errorf("compile: condition %q: %s", c.Field, operatorRefusal(c))
 		}
 
 		if c.Field == "epss_score" {
@@ -178,7 +178,7 @@ func orProductArrays(logic Logic, predicates []predicate) *productArrays {
 // empty list.
 func compileProducts(c Condition) ([]check.ProductRef, error) {
 	if c.Op != "eq" && c.Op != "in" {
-		return nil, fmt.Errorf(msgInvalidOperator, echoValue(c.Op), c.Field)
+		return nil, errors.New(operatorRefusal(c))
 	}
 	refs, refused, err := productValues(c)
 	if err != nil {
@@ -186,9 +186,6 @@ func compileProducts(c Condition) ([]check.ProductRef, error) {
 	}
 	if refused != nil {
 		return nil, refused
-	}
-	if len(refs) == 0 {
-		return nil, errors.New(msgEmptyList)
 	}
 	return refs, nil
 }
@@ -458,11 +455,11 @@ func conditionToSQL(c Condition, spec fieldSpec) (sq.Sqlizer, error) {
 		if c.Field == "cve_id" {
 			canon = canonicalCVEID
 		}
-		return setSQL(spec.sqlExpr, c.Op, c.Value, canon)
+		return setSQL(spec.sqlExpr, c, canon)
 	case kindStrArray:
-		var vals []string
-		if err := json.Unmarshal(c.Value, &vals); err != nil {
-			return nil, fmt.Errorf("array value: %w", err)
+		vals, err := conditionValues(c)
+		if err != nil {
+			return nil, err
 		}
 		switch c.Op {
 		case "contains_any":
@@ -526,35 +523,24 @@ func canonicalCVEID(v string) string {
 // (pitfall DB-12: one placeholder per list value can pass PostgreSQL's 65,535
 // parameter limit), each value passed through canon first. sqlExpr is a field
 // registry constant, never user input.
-func setSQL(sqlExpr, op string, raw json.RawMessage, canon func(string) string) (sq.Sqlizer, error) {
-	if op == "in" || op == "not_in" {
-		var vals []string
-		if err := json.Unmarshal(raw, &vals); err != nil {
-			return nil, fmt.Errorf("array value: %w", err)
-		}
-		// A JSON null list unmarshals to nil, and pq.Array(nil) binds SQL NULL:
-		// <> ALL(NULL) is NULL, so not_in null would match nothing. An empty array
-		// gives false for = ANY and true for <> ALL.
-		if vals == nil {
-			vals = []string{}
-		}
-		for i, v := range vals {
-			vals[i] = canon(v)
-		}
-		if op == "in" {
-			return sq.Expr(sqlExpr+" = ANY(?)", pq.Array(vals)), nil
-		}
+func setSQL(sqlExpr string, c Condition, canon func(string) string) (sq.Sqlizer, error) {
+	vals, err := conditionValues(c)
+	if err != nil {
+		return nil, err
+	}
+	for i, v := range vals {
+		vals[i] = canon(v)
+	}
+	switch c.Op {
+	case "in":
+		return sq.Expr(sqlExpr+" = ANY(?)", pq.Array(vals)), nil
+	case "not_in":
 		return sq.Expr(sqlExpr+" <> ALL(?)", pq.Array(vals)), nil
+	case "eq":
+		return sq.Eq{sqlExpr: vals[0]}, nil
+	default:
+		return sq.NotEq{sqlExpr: vals[0]}, nil
 	}
-	var v string
-	if err := decodeScalar(raw, &v); err != nil {
-		return nil, fmt.Errorf("string value: %w", err)
-	}
-	v = canon(v)
-	if op == "eq" {
-		return sq.Eq{sqlExpr: v}, nil
-	}
-	return sq.NotEq{sqlExpr: v}, nil
 }
 
 // escapeLike escapes ILIKE metacharacters (%, _, \) so they are treated as

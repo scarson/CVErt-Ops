@@ -102,7 +102,7 @@ const invalid = computed(() => props.messages.some((m) => m.severity === 'error'
       <p
         v-for="({ severity, message }, index) in messages"
         :key="index"
-        class="mt-2 text-sm break-words"
+        class="mt-2 text-sm wrap-anywhere"
         :class="severity === 'error' && 'text-destructive'"
         :role="urgent && severity === 'error' ? 'alert' : undefined"
       >

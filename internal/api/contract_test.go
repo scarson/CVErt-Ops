@@ -817,11 +817,13 @@ func TestHumaResponseFormat_MarshalFailureWritesNothing(t *testing.T) {
 func TestDecodeJSON_WrongType(t *testing.T) {
 	t.Parallel()
 	for body, want := range map[string]string{
-		`{"name":5}`:             `invalid JSON: the value at "/name" must be a string, not a number`,
-		`{"name":"a","ids":[1]}`: `invalid JSON: the value at "/ids/0" must be a string, not a number`,
-		`{"count":1.5}`:          `invalid JSON: the value at "/count" must be a whole number in the allowed range`,
-		`{"group":5}`:            `invalid JSON: the value at "/group" must be a string, not a number`,
-		`[]`:                     `invalid JSON: the body must be an object, not an array`,
+		`{"name":5}`:              `invalid JSON: the value at "/name" must be a string, not a number`,
+		`{"name":"a","ids":[1]}`:  `invalid JSON: the value at "/ids/0" must be a string, not a number`,
+		`{"count":1.5}`:           `invalid JSON: the value at "/count" must be a whole number in the allowed range`,
+		`{"group":5}`:             `invalid JSON: the value at "/group" must be a string, not a number`,
+		`[]`:                      `invalid JSON: the body must be an object, not an array`,
+		`{"name":"a","name":"b"}`: `invalid JSON: duplicate object member name "name"`,
+		`{"name":"a"`:             `invalid JSON: unexpected EOF after offset 11`,
 	} {
 		var dst struct {
 			Name  string                 `json:"name"`

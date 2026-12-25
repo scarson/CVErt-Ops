@@ -1915,11 +1915,10 @@ func TestAlertRule_ValidateStructuralParseError(t *testing.T) {
 	}
 }
 
-// TestAlertRule_WrongTypedConditionMemberIsRuleLevel verifies create and validate
-// report a condition member of the wrong JSON type about the conditions as a whole:
-// validate at index -1 with no field, create at body.conditions. The unsaved dry-run
-// locates the same error at its condition (TestDryRunUnsaved_Refused).
-func TestAlertRule_WrongTypedConditionMemberIsRuleLevel(t *testing.T) {
+// TestAlertRule_WrongTypedConditionMemberIsLocated verifies create and validate report a
+// condition member of the wrong JSON type at its condition and member, as the unsaved dry-run
+// does (TestDryRunUnsaved_Refused).
+func TestAlertRule_WrongTypedConditionMemberIsLocated(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -1945,10 +1944,10 @@ func TestAlertRule_WrongTypedConditionMemberIsRuleLevel(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		t.Fatalf("decode validate: %v", err)
 	}
-	const message = "dsl: conditions[1].operator must be a string, not a number"
+	const message = "operator must be a string, not a number"
 	if resp.StatusCode != http.StatusOK || result.Valid || len(result.Errors) != 1 ||
-		result.Errors[0].Index != -1 || result.Errors[0].Field != "" || result.Errors[0].Message != message {
-		t.Errorf("validate: got %d %+v, want 200, invalid, one error at index -1 with no field, %q", resp.StatusCode, result, message)
+		result.Errors[0].Index != 1 || result.Errors[0].Field != "operator" || result.Errors[0].Message != message {
+		t.Errorf("validate: got %d %+v, want 200, invalid, one error at index 1 and operator, %q", resp.StatusCode, result, message)
 	}
 
 	createResp := doCreateAlertRule(t, ctx, ts, token, aliceReg.OrgID, `{"name":"Typed","logic":"and","conditions":`+conditions+`}`)
@@ -1958,8 +1957,8 @@ func TestAlertRule_WrongTypedConditionMemberIsRuleLevel(t *testing.T) {
 		t.Fatalf("read create response: %v", err)
 	}
 	if got := problemLocations(t, raw); createResp.StatusCode != http.StatusUnprocessableEntity ||
-		!slices.Equal(got, []string{"body.conditions"}) {
-		t.Errorf("create: got %d at %v, want 422 at [body.conditions] (body %s)", createResp.StatusCode, got, raw)
+		!slices.Equal(got, []string{"body.conditions[1].operator"}) {
+		t.Errorf("create: got %d at %v, want 422 at [body.conditions[1].operator] (body %s)", createResp.StatusCode, got, raw)
 	}
 }
 
@@ -2305,6 +2304,9 @@ func TestCreateAlertRule_UnknownFieldRefused(t *testing.T) {
 	}
 }
 
+// negateRefused is the message for the key "negate" in a condition.
+const negateRefused = `"negate" is not part of a condition, which has only "field", "operator" and "value"`
+
 // TestAlertRule_UnknownConditionKeyRefused verifies that a key a condition does
 // not define is refused with its location on create, PATCH and validate, rather
 // than dropped. Dropping "negate" would save a rule that matches the opposite of
@@ -2332,8 +2334,8 @@ func TestAlertRule_UnknownConditionKeyRefused(t *testing.T) {
 		}
 		if len(problem.Errors) != 1 ||
 			problem.Errors[0].Location != "body.conditions[0].negate" ||
-			problem.Errors[0].Message != "unexpected property" {
-			t.Errorf("errors = %+v, want one unexpected property at body.conditions[0].negate", problem.Errors)
+			problem.Errors[0].Message != negateRefused {
+			t.Errorf("errors = %+v, want %s at body.conditions[0].negate", problem.Errors, negateRefused)
 		}
 	}
 
@@ -2376,7 +2378,7 @@ func TestAlertRule_UnknownConditionKeyRefused(t *testing.T) {
 		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 			t.Fatalf("decode validate: %v", err)
 		}
-		want := dslErrorEntry{Index: 0, Field: "negate", Message: "unexpected property", Severity: "error"}
+		want := dslErrorEntry{Index: 0, Field: "negate", Message: negateRefused, Severity: "error"}
 		if result.Valid || len(result.Errors) != 1 || result.Errors[0] != want {
 			t.Errorf("validate = %+v, want invalid with one error %+v", result, want)
 		}

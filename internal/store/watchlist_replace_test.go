@@ -142,6 +142,9 @@ func TestReplaceWatchlistItems_SameListChangesNothing(t *testing.T) {
 
 	mustReplace(t, s.Store, ctx, org.ID, w.ID, items)
 	before := liveCVEIDs(t, s.Store, ctx, org.ID, w.ID)
+	if len(before) != len(items) {
+		t.Fatalf("live items = %v, want %d", before, len(items))
+	}
 
 	got := mustReplace(t, s.Store, ctx, org.ID, w.ID, items)
 

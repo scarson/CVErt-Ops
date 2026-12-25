@@ -2575,6 +2575,9 @@ func TestRenewDBSCSession_NewerSession(t *testing.T) {
 		if st.Session.DbscConfirmedAt.Valid || !st.Session.LastRenewedAt.Equal(now.Add(-time.Hour)) {
 			t.Errorf("session = %+v, want unconfirmed and not renewed", st.Session)
 		}
+		if len(st.Tokens) != 1 {
+			t.Fatalf("session has %d refresh tokens, want 1", len(st.Tokens))
+		}
 		for _, rt := range st.Tokens {
 			if !rt.UsedAt.Valid || !rt.UsedAt.Time.Equal(now) || rt.ReplacedByJti.UUID != rt.Jti {
 				t.Errorf("token %v used_at, replaced_by_jti = %v, %v; want retired at %v naming itself", rt.Jti, rt.UsedAt, rt.ReplacedByJti, now)

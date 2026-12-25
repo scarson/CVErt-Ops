@@ -145,19 +145,26 @@ func refusalDetail(t *testing.T, resp *http.Response) string {
 	return detail
 }
 
-// TestRegister_InviteOnlyTwoServers starts one registration on each of two servers that share
-// an empty database in invite-only mode. The test holds the sign-up lock until both have found
-// no user and wait for the lock, so the database alone decides. Postgres grants the lock in the
-// order the two asked for it: the earlier registration is accepted, and the later one is refused
-// as one that arrives when a user exists, also if both ask for the same address.
-func TestRegister_InviteOnlyTwoServers(t *testing.T) {
+// TestRegister_TwoServers starts one registration on each of two servers that share an empty
+// database. The test holds the sign-up lock until both have found nothing against them and wait
+// for the lock, so the database alone decides. Postgres grants the lock in the order the two
+// asked for it: the earlier registration is accepted, and the later one is refused as one that
+// arrives after it. In invite-only mode that answer is the same whatever the address; in open
+// mode only a taken address is refused.
+func TestRegister_TwoServers(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		emails [2]string
+		name, mode string
+		emails     [2]string
+		wantStatus int
+		wantDetail string
 	}{
-		{"two addresses", [2]string{"early@two-servers.test", "late@two-servers.test"}},
-		{"one address", [2]string{"same@two-servers.test", "Same@two-servers.test"}},
+		{"invite-only, two addresses", "invite-only", [2]string{"early@two-servers.test", "late@two-servers.test"},
+			http.StatusForbidden, registrationRefusal},
+		{"invite-only, one address", "invite-only", [2]string{"same@two-servers.test", "Same@two-servers.test"},
+			http.StatusForbidden, registrationRefusal},
+		{"open, one address", "open", [2]string{"same@two-servers.test", "Same@two-servers.test"},
+			http.StatusConflict, "email already registered"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -179,7 +186,7 @@ func TestRegister_InviteOnlyTwoServers(t *testing.T) {
 				finished [2]chan struct{}
 			)
 			for i, email := range tc.emails {
-				_, ts := newRegisterServer(t, db, "invite-only")
+				_, ts := newRegisterServer(t, db, tc.mode)
 				finished[i] = make(chan struct{})
 				go func() {
 					defer close(finished[i])
@@ -202,10 +209,10 @@ func TestRegister_InviteOnlyTwoServers(t *testing.T) {
 			if resps[0].StatusCode != http.StatusCreated {
 				t.Errorf("earlier registration: status = %d, want 201", resps[0].StatusCode)
 			}
-			if resps[1].StatusCode != http.StatusForbidden {
-				t.Errorf("later registration: status = %d, want 403", resps[1].StatusCode)
-			} else if detail := refusalDetail(t, resps[1]); detail != registrationRefusal {
-				t.Errorf("later registration: detail = %q, want %q", detail, registrationRefusal)
+			if resps[1].StatusCode != tc.wantStatus {
+				t.Errorf("later registration: status = %d, want %d", resps[1].StatusCode, tc.wantStatus)
+			} else if detail := refusalDetail(t, resps[1]); detail != tc.wantDetail {
+				t.Errorf("later registration: detail = %q, want %q", detail, tc.wantDetail)
 			}
 			if n, err := db.CountUsers(ctx); err != nil || n != 1 {
 				t.Errorf("CountUsers = %d, %v; want 1", n, err)
@@ -341,6 +348,38 @@ func TestProviderSignUp_IdentityTakenMeanwhile(t *testing.T) {
 			var email string
 			if err := p.db.Pool().QueryRow(ctx, "SELECT email FROM user_identities").Scan(&email); err != nil || email != owner.Email {
 				t.Errorf("email of the identity = %q, %v; want %q", email, err, owner.Email)
+			}
+		})
+	}
+}
+
+// TestProviderSignIn_UpdatesIdentityEmail signs in a user whose address at GitHub or Google
+// has changed since the identity was linked. The identity gets the address the provider sends,
+// and the account keeps its own.
+func TestProviderSignIn_UpdatesIdentityEmail(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, providerEmail string
+		setup               func(t *testing.T) *providerSignIn
+	}{
+		{"github", "ghuser@example.com", newGitHubSignIn},
+		{"google", "guser@example.com", newGoogleSignIn},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := tc.setup(t)
+			user := p.newLinkedUser(t, "earlier@identity-email.test", "")
+			p.signIn(t, newSignInClient(t)).Body.Close() //nolint:errcheck,gosec // G104
+
+			var accountEmail, identityEmail string
+			if err := p.db.Pool().QueryRow(t.Context(),
+				"SELECT u.email, i.email FROM users u JOIN user_identities i ON i.user_id = u.id WHERE u.id = $1", user.ID).
+				Scan(&accountEmail, &identityEmail); err != nil {
+				t.Fatalf("read emails: %v", err)
+			}
+			if accountEmail != user.Email || identityEmail != tc.providerEmail {
+				t.Errorf("email of the account = %q and of the identity = %q, want %q and %q",
+					accountEmail, identityEmail, user.Email, tc.providerEmail)
 			}
 		})
 	}

@@ -25,7 +25,7 @@ func resolutionPayload(cveID, tag string) json.RawMessage {
 // enqueueing payload, and returns whether the resolve is one to notify.
 func (f fanoutFixture) resolveNotifying(ctx context.Context, s *testutil.TestDB, cveID string, payload json.RawMessage) (bool, error) {
 	return s.AppStore.ResolveAlertEvent(ctx, f.ruleID, f.orgID, cveID,
-		&store.ResolutionDelivery{Payload: payload, DebounceSeconds: fanoutDebounceSeconds})
+		&store.ResolutionDelivery{Payload: payload, DebounceSeconds: fanoutDebounceSeconds}, nil)
 }
 
 // startResolve runs resolveNotifying with startHeldCall.
@@ -180,7 +180,7 @@ func TestResolveAlertEvent_QuietResolveEnqueuesNothing(t *testing.T) {
 		const cveID = "CVE-2024-74023"
 		ev := f.fire(t, ctx, s, cveID, "h", fanoutPayloadFor(t, cveID, 0.31))
 		notify, err := s.AppStore.ResolveAlertEvent(ctx, f.ruleID, other.ID, cveID,
-			&store.ResolutionDelivery{Payload: resolutionPayload(cveID, "quiet"), DebounceSeconds: 0})
+			&store.ResolutionDelivery{Payload: resolutionPayload(cveID, "quiet"), DebounceSeconds: 0}, nil)
 		if err != nil || notify {
 			t.Fatalf("resolve naming another org = %v, err %v; want false", notify, err)
 		}
@@ -200,7 +200,7 @@ func TestResolveAlertEvent_QuietResolveEnqueuesNothing(t *testing.T) {
 		const cveID = "CVE-2024-74024"
 		ev := f.fire(t, ctx, s, cveID, "h", fanoutPayloadFor(t, cveID, 0.31))
 		notify, err := s.AppStore.ResolveAlertEvent(ctx, other, f.orgID, cveID,
-			&store.ResolutionDelivery{Payload: resolutionPayload(cveID, "quiet"), DebounceSeconds: 0})
+			&store.ResolutionDelivery{Payload: resolutionPayload(cveID, "quiet"), DebounceSeconds: 0}, nil)
 		if err != nil || notify {
 			t.Fatalf("resolve for a rule with no event = %v, err %v; want false", notify, err)
 		}

@@ -352,7 +352,7 @@ func TestResolutionNotification_ActivationBaselineStaysQuiet(t *testing.T) {
 
 // resolveFailingStore uses the real store but fails ResolveAlertEvent while
 // failuresLeft > 0, as a database failure during the resolve would. When cveID is set,
-// only resolves of that CVE fail. It returns the unresolved CVEs in ascending order, so a
+// only resolves of that CVE fail. It returns the open events in ascending CVE order, so a
 // test knows which resolves the evaluator attempts before and after the failing one.
 type resolveFailingStore struct {
 	store.AlertRuleStore
@@ -360,17 +360,17 @@ type resolveFailingStore struct {
 	failuresLeft atomic.Int32
 }
 
-func (s *resolveFailingStore) GetUnresolvedAlertEventCVEs(ctx context.Context, ruleID, orgID uuid.UUID) ([]string, error) {
-	cveIDs, err := s.AlertRuleStore.GetUnresolvedAlertEventCVEs(ctx, ruleID, orgID)
-	slices.Sort(cveIDs)
-	return cveIDs, err
+func (s *resolveFailingStore) GetOpenAlertEvents(ctx context.Context, ruleID, orgID uuid.UUID, cveIDs []string) ([]store.AlertEventMatch, error) {
+	open, err := s.AlertRuleStore.GetOpenAlertEvents(ctx, ruleID, orgID, cveIDs)
+	slices.SortFunc(open, func(a, b store.AlertEventMatch) int { return strings.Compare(a.CVEID, b.CVEID) })
+	return open, err
 }
 
-func (s *resolveFailingStore) ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, cveID string, delivery *store.ResolutionDelivery) (bool, error) {
+func (s *resolveFailingStore) ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, cveID string, delivery *store.ResolutionDelivery, recheck *store.AlertRecheck) (bool, error) {
 	if (s.cveID == "" || s.cveID == cveID) && s.failuresLeft.Add(-1) >= 0 {
 		return false, errors.New("simulated resolve failure")
 	}
-	return s.AlertRuleStore.ResolveAlertEvent(ctx, ruleID, orgID, cveID, delivery)
+	return s.AlertRuleStore.ResolveAlertEvent(ctx, ruleID, orgID, cveID, delivery, recheck)
 }
 
 // TestResolutionNotification_ResolveErrorDoesNotStopTheRule fails the resolve of one CVE
@@ -536,8 +536,8 @@ type reopenAfterResolveStore struct {
 	resolves atomic.Int32
 }
 
-func (s *reopenAfterResolveStore) ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, cveID string, delivery *store.ResolutionDelivery) (bool, error) {
-	notify, err := s.AlertRuleStore.ResolveAlertEvent(ctx, ruleID, orgID, cveID, delivery)
+func (s *reopenAfterResolveStore) ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, cveID string, delivery *store.ResolutionDelivery, recheck *store.AlertRecheck) (bool, error) {
+	notify, err := s.AlertRuleStore.ResolveAlertEvent(ctx, ruleID, orgID, cveID, delivery, recheck)
 	s.resolves.Add(1)
 	s.once.Do(s.reopen)
 	return notify, err
@@ -569,7 +569,7 @@ func TestResolutionNotification_CVEWithTwoOpenEventsResolvesOnce(t *testing.T) {
 
 	f.ingestScore(t, ctx, cveID, 4.3)
 	st := &reopenAfterResolveStore{AlertRuleStore: f.tdb.Store, reopen: func() {
-		if id, _, err := f.tdb.RecordAlertEvent(ctx, f.orgID, rule.ID, cveID, reopenedHash, testutil.FirePayload(cveID)); err != nil || id == uuid.Nil {
+		if id, _, err := f.tdb.RecordAlertEvent(ctx, f.orgID, rule.ID, cveID, reopenedHash, testutil.FirePayload(cveID), nil); err != nil || id == uuid.Nil {
 			t.Errorf("reopen: id %v, err %v; want the event reopened", id, err)
 		}
 	}}
@@ -855,8 +855,8 @@ type lostCommitAnswerStore struct {
 	resolves atomic.Int32
 }
 
-func (s *lostCommitAnswerStore) ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, cveID string, delivery *store.ResolutionDelivery) (bool, error) {
-	notified, err := s.AlertRuleStore.ResolveAlertEvent(ctx, ruleID, orgID, cveID, delivery)
+func (s *lostCommitAnswerStore) ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, cveID string, delivery *store.ResolutionDelivery, recheck *store.AlertRecheck) (bool, error) {
+	notified, err := s.AlertRuleStore.ResolveAlertEvent(ctx, ruleID, orgID, cveID, delivery, recheck)
 	if s.resolves.Add(1) == 1 && err == nil {
 		return false, errors.New("simulated lost commit answer")
 	}

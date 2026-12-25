@@ -2180,3 +2180,99 @@ func TestRecordAlertEvent_EqualFireTimesStillRetire(t *testing.T) {
 	assertFanoutPayload(t, s, a, nil, "A's event after the fire at B")
 	assertFanoutPayload(t, s, b, pB, "fire at B")
 }
+
+// TestFinishAlertRuleActivation checks that an activating rule changes status only for a
+// scan that read the rule's present definition, whatever that scan's rule is called.
+func TestFinishAlertRuleActivation(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	orgID := s.MustCreateOrg(t, ctx, "FinishActivation").ID
+	otherOrgID := s.MustCreateOrg(t, ctx, "FinishActivationOther").ID
+	listIDs := []uuid.UUID{uuid.New(), uuid.New()}
+
+	activating := func(t *testing.T, name string) *store.AlertRuleRow {
+		t.Helper()
+		rule, err := s.CreateAlertRule(ctx, orgID, store.CreateAlertRuleParams{
+			Name: name, Logic: "and", WatchlistIds: listIDs, Status: "activating",
+			Conditions: json.RawMessage(`[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`),
+		})
+		if err != nil {
+			t.Fatalf("CreateAlertRule: %v", err)
+		}
+		return rule
+	}
+	finish := func(t *testing.T, scanned *store.AlertRuleRow, want bool) {
+		t.Helper()
+		got, err := s.AppStore.FinishAlertRuleActivation(ctx, scanned, "active")
+		if err != nil {
+			t.Fatalf("FinishAlertRuleActivation: %v", err)
+		}
+		if got != want {
+			t.Errorf("FinishAlertRuleActivation = %v, want %v", got, want)
+		}
+		wantStatus := "activating"
+		if want {
+			wantStatus = "active"
+		}
+		var status string
+		if err := s.DB().QueryRowContext(ctx, `SELECT status FROM alert_rules WHERE id = $1`, scanned.ID).Scan(&status); err != nil {
+			t.Fatalf("read status: %v", err)
+		}
+		if status != wantStatus {
+			t.Errorf("rule status = %q, want %q", status, wantStatus)
+		}
+	}
+
+	for _, tt := range []struct {
+		name   string
+		differ func(scanned *store.AlertRuleRow)
+		want   bool
+	}{
+		{"same definition", func(*store.AlertRuleRow) {}, true},
+		{"other name", func(r *store.AlertRuleRow) { r.Name = "another name" }, true},
+		{"other logic", func(r *store.AlertRuleRow) { r.Logic = "or" }, false},
+		{"other conditions", func(r *store.AlertRuleRow) {
+			r.Conditions = json.RawMessage(`[{"field":"cvss_v3_score","operator":"gte","value":7.1}]`)
+		}, false},
+		{"other watchlists", func(r *store.AlertRuleRow) { r.WatchlistIds = listIDs[:1] }, false},
+		{"no watchlists", func(r *store.AlertRuleRow) { r.WatchlistIds = nil }, false},
+		{"other DSL version", func(r *store.AlertRuleRow) { r.DslVersion++ }, false},
+		{"other org", func(r *store.AlertRuleRow) { r.OrgID = otherOrgID }, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			scanned := activating(t, tt.name)
+			tt.differ(scanned)
+			finish(t, scanned, tt.want)
+		})
+	}
+
+	t.Run("other org without row-level security", func(t *testing.T) {
+		scanned := activating(t, "other org without row-level security")
+		scanned.OrgID = otherOrgID
+		// s runs as a superuser, so only the org_id comparison keeps the orgs apart.
+		if changed, err := s.FinishAlertRuleActivation(ctx, scanned, "active"); err != nil || changed {
+			t.Errorf("FinishAlertRuleActivation = %v, %v; want false", changed, err)
+		}
+	})
+
+	t.Run("null watchlists", func(t *testing.T) {
+		rule := activating(t, "null watchlists")
+		if _, err := s.DB().ExecContext(ctx, `UPDATE alert_rules SET watchlist_ids = NULL WHERE id = $1`, rule.ID); err != nil {
+			t.Fatalf("clear watchlists: %v", err)
+		}
+		scanned, err := s.AppStore.GetAlertRule(ctx, orgID, rule.ID)
+		if err != nil {
+			t.Fatalf("GetAlertRule: %v", err)
+		}
+		finish(t, scanned, true)
+	})
+
+	t.Run("deleted rule", func(t *testing.T) {
+		rule := activating(t, "deleted rule")
+		if err := s.SoftDeleteAlertRule(ctx, orgID, rule.ID); err != nil {
+			t.Fatalf("SoftDeleteAlertRule: %v", err)
+		}
+		finish(t, rule, false)
+	})
+}

@@ -1313,7 +1313,9 @@ func (srv *Server) unbindRuleChannelHandler(w http.ResponseWriter, r *http.Reque
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// enqueueActivation enqueues an alert_activation job for the given rule.
+// enqueueActivation enqueues an alert_activation job for the given rule. If the rule's job
+// is running, it runs once more: the running scan may have read the rule before the change
+// this call is for.
 // Errors are logged but not propagated — the rule is already persisted, and the
 // zombie activation sweeper moves a rule left activating with no job to 'error'.
 func (srv *Server) enqueueActivation(ctx context.Context, orgID, ruleID uuid.UUID) {
@@ -1321,8 +1323,7 @@ func (srv *Server) enqueueActivation(ctx context.Context, orgID, ruleID uuid.UUI
 		"rule_id": ruleID.String(),
 		"org_id":  orgID.String(),
 	})
-	lockKey := alert.ActivationLockKey(ruleID)
-	if _, err := srv.store.EnqueueJob(ctx, "alert_activation", 10, payload, &lockKey, 3, nil); err != nil {
+	if err := srv.store.EnqueueJobOrRerun(ctx, "alert_activation", 10, payload, alert.ActivationLockKey(ruleID), 3); err != nil {
 		slog.ErrorContext(ctx, "enqueue activation job", "rule_id", ruleID, "error", err)
 	}
 }

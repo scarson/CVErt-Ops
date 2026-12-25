@@ -34,7 +34,7 @@ func mustUpsertDelivery(t *testing.T, s *testutil.TestDB, ctx context.Context, o
 func setupDeliveryFixture(t *testing.T, s *testutil.TestDB, ctx context.Context, orgSuffix string) (uuid.UUID, uuid.UUID, uuid.UUID) {
 	t.Helper()
 	org := s.MustCreateOrg(t, ctx, "NDOrg"+orgSuffix)
-	rule := mustCreateAlertRule(t, s, ctx, org.ID, "NDRule"+orgSuffix)
+	rule := s.MustCreateAlertRule(t, ctx, org.ID, "NDRule"+orgSuffix)
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "NDChan"+orgSuffix)
 	return org.ID, rule.ID, chanID
 }
@@ -720,7 +720,7 @@ func TestListDeliveries_FilterByStatus(t *testing.T) {
 
 	// One org; two independent rule+channel pairs so each UpsertDelivery gets its own row.
 	orgID, ruleID1, chanID1 := setupDeliveryFixture(t, s, ctx, "9a")
-	rule2 := mustCreateAlertRule(t, s, ctx, orgID, "NDRule9b")
+	rule2 := s.MustCreateAlertRule(t, ctx, orgID, "NDRule9b")
 	chanID2, _ := mustCreateNotificationChannel(t, s, ctx, orgID, "NDChan9b")
 	ruleID2 := rule2.ID
 
@@ -1015,7 +1015,7 @@ func TestListDeliveries_FilterByRuleAndChannel(t *testing.T) {
 	ctx := context.Background()
 
 	orgID, ruleID1, chanID1 := setupDeliveryFixture(t, s, ctx, "FilterRC1")
-	rule2 := mustCreateAlertRule(t, s, ctx, orgID, "FilterRule2")
+	rule2 := s.MustCreateAlertRule(t, ctx, orgID, "FilterRule2")
 	chanID2, _ := mustCreateNotificationChannel(t, s, ctx, orgID, "FilterChan2")
 
 	mustUpsertDelivery(t, s, ctx, orgID, ruleID1, chanID1, []byte(`{"cve_id":"CVE-2024-F1"}`), 0)
@@ -1059,12 +1059,12 @@ func TestOrphanedAlertEvents_SuppressedAndNonMatchingExcluded(t *testing.T) {
 	f := newFanoutFixture(t, ctx, s, "OrphFilter", 1)
 
 	// A suppressed event: recorded while the org is suspended, so it stores no payload.
-	setOrgSuspended(t, s, f.orgID, true)
+	s.SetOrgSuspended(t, ctx, f.orgID, true)
 	suppressed := mustRecordFire(t, ctx, s, f.orgID, f.ruleID, "CVE-SUPPRESS-1", "h", fanoutPayloadFor(t, "CVE-SUPPRESS-1", 0.1))
 	if suppressed.ID == uuid.Nil || !suppressed.Suppressed {
 		t.Fatalf("fire while suspended = %+v, want a suppressed event", suppressed)
 	}
-	setOrgSuspended(t, s, f.orgID, false)
+	s.SetOrgSuspended(t, ctx, f.orgID, false)
 	assertFanoutPayload(t, s, suppressed.ID, nil, "suppressed event")
 
 	// A non-matching (resolved) event with a leftover payload: recorded, then resolved.
@@ -2294,12 +2294,12 @@ func TestOrphanedAlertEvents_SkipsSupersededEvent(t *testing.T) {
 
 	// The CVE fires again at a newer hash, recorded with delivery suppressed.
 	newerHash := v.at(6.0)
-	setOrgSuspended(t, s, f.orgID, true)
+	s.SetOrgSuspended(t, ctx, f.orgID, true)
 	newer := mustRecordFire(t, ctx, s, f.orgID, f.ruleID, cveID, newerHash, fanoutPayloadFor(t, cveID, 0.2))
 	if newer.ID == uuid.Nil || !newer.Suppressed {
 		t.Fatalf("newer fire = %+v, want a suppressed event", newer)
 	}
-	setOrgSuspended(t, s, f.orgID, false)
+	s.SetOrgSuspended(t, ctx, f.orgID, false)
 	agePastRecoveryBound(t, s, ctx, newer.ID)
 	assertFanoutPayload(t, s, older, nil, "superseded event")
 
@@ -2531,7 +2531,7 @@ func TestOrphanedAlertEvents_ScanExclusions(t *testing.T) {
 	suspended := newFanoutFixture(t, ctx, s, "ScanSuspended", 1)
 	suspendedEvent := suspended.fire(t, ctx, s, "CVE-2024-0110", "h", fanoutPayloadFor(t, "CVE-2024-0110", 0.1))
 	setFireTimes(t, s, ctx, fired, suspendedEvent)
-	setOrgSuspended(t, s, suspended.orgID, true)
+	s.SetOrgSuspended(t, ctx, suspended.orgID, true)
 	if readFanoutPayload(t, s, suspendedEvent) == nil {
 		t.Fatalf("suspended org's event %s has no payload, want it owed", suspendedEvent)
 	}

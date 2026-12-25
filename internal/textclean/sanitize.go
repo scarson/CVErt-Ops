@@ -38,22 +38,44 @@ func Sanitize(s string) string {
 }
 
 // OneLine returns s on one line, without control and format characters, and with every run
-// of white space collapsed to one space.
+// of white space collapsed to one space. Joiners inside a word stay, as in ReplaceHidden.
 func OneLine(s string) string {
 	return strings.Join(strings.Fields(ReplaceHidden(s)), " ")
 }
 
+// zeroWidthJoiner and zeroWidthNonJoiner are the format characters that belong to a word:
+// scripts such as Persian and Malayalam are misspelled without them, and an emoji such as a
+// family falls apart.
+const (
+	zeroWidthNonJoiner = '\u200c'
+	zeroWidthJoiner    = '\u200d'
+)
+
 // ReplaceHidden returns s with a space in place of every control character
 // (line breaks included), format character (Unicode Cf: bidirectional overrides and
-// isolates, zero-width characters) and line or paragraph separator. Messages show feed text
+// isolates, zero-width spaces) and line or paragraph separator. A joiner stays after
+// a visible character and is dropped elsewhere. Messages show feed text
 // on lines CVErt Ops starts: a line break in it would start a line that can pass for
 // one CVErt Ops writes, such as the KEV marker, and a bidirectional override would
 // reorder the text that follows it.
 func ReplaceHidden(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
-			return ' '
+	var b strings.Builder
+	b.Grow(len(s))
+	afterVisible := false
+	for _, r := range s {
+		switch {
+		case r == zeroWidthJoiner || r == zeroWidthNonJoiner:
+			if afterVisible {
+				b.WriteRune(r)
+				afterVisible = false
+			}
+		case unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp):
+			b.WriteByte(' ')
+			afterVisible = false
+		default:
+			b.WriteRune(r)
+			afterVisible = !unicode.IsSpace(r)
 		}
-		return r
-	}, s)
+	}
+	return b.String()
 }

@@ -211,6 +211,10 @@ func TestOneLine(t *testing.T) {
 		"a\u202eb\u2066c\u2069d\u200fe": "a b c d e", // bidirectional controls
 		"a\u200bb\ufeffc\x00d\x1b[1me":  "a b c d [1me",
 		"  много   слов — 漢字 ":          "много слов — 漢字",
+		// Zero-width joiners and non-joiners inside a word or an emoji are part of it.
+		"👩\u200d👩\u200d👧 family":               "👩\u200d👩\u200d👧 family",
+		"می\u200cخواهم 🏳\ufe0f\u200d🌈":         "می\u200cخواهم 🏳\ufe0f\u200d🌈",
+		"\u200da \u200cb\u200d\u200dc\n\u200d": "a b\u200dc",
 	} {
 		if got := textclean.OneLine(in); got != want {
 			t.Errorf("OneLine(%q) = %q, want %q", in, got, want)

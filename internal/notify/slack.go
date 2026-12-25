@@ -84,15 +84,16 @@ func slackMessages(kind string, payload []byte, title, baseURL string) ([][]byte
 		sections = []string{content.emptyText}
 	}
 	remainder := slackDigestRemainder(content.total, len(content.cves), baseURL)
-	return slackChunks(header, fallback, sections, remainder)
+	return slackChunks(header, fallback, content.introText, sections, remainder)
 }
 
 // slackChunks splits sections into messages of at most slackCVEsPerMessage sections,
 // each starting with a header block of header and, when there is more than one
 // message, ending with a "Message k of n" context line. fallback is each message's
-// top-level text. remainder, when not empty, is added to the context of the last
-// message.
-func slackChunks(header, fallback string, sections []string, remainder string) ([][]byte, error) {
+// top-level text. intro, when not empty, is a context line below the header of the first
+// message, and holds no character slackEscape changes. remainder, when not empty, is
+// added to the context of the last message.
+func slackChunks(header, fallback, intro string, sections []string, remainder string) ([][]byte, error) {
 	n := max(1, (len(sections)+slackCVEsPerMessage-1)/slackCVEsPerMessage)
 	bodies := make([][]byte, 0, n)
 	for k := range n {
@@ -102,6 +103,9 @@ func slackChunks(header, fallback string, sections []string, remainder string) (
 		msg := slackMessage{
 			Text:   fallback,
 			Blocks: []slackBlock{{Type: "header", Text: &slackText{Type: "plain_text", Text: header}}},
+		}
+		if k == 0 && intro != "" {
+			msg.Blocks = append(msg.Blocks, slackBlock{Type: "context", Elements: []slackText{*slackMrkdwn(intro)}})
 		}
 		for i, section := range sections[start:end] {
 			if i > 0 {

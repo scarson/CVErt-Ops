@@ -35,6 +35,8 @@ type messageContent struct {
 	// total is the number of CVEs the delivery is about. A digest's payload can list
 	// fewer.
 	total int
+	// introText is a line below the heading of the first message, unless empty.
+	introText string
 	// emptyText is shown in place of the CVEs when not empty.
 	emptyText string
 }
@@ -79,6 +81,7 @@ func parseMessageContent(kind string, payload []byte) (messageContent, error) {
 			headingSuffix: fmt.Sprintf(": %d CVE(s)", digest.TotalCount),
 			cves:          withoutReasons(digest.CVEs),
 			total:         digest.TotalCount,
+			introText:     digestDeletedText(digest.DeletedWatchlists),
 		}
 		if digest.TotalCount == 0 && len(digest.CVEs) == 0 {
 			content.emptyText = digestEmptyText(digest.Scope)

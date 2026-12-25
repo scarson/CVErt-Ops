@@ -13,7 +13,7 @@ import {
   pressEscape,
   setInputValue,
 } from '@/__tests__/dom'
-import { makeReport, ok, problem } from '@/__tests__/fixtures'
+import { makeReport, makeWatchlist, ok, problem } from '@/__tests__/fixtures'
 import { mountAt, signIn } from '@/__tests__/page'
 import { PROBLEM_ORG_SUSPENDED } from '@/lib/api/problems'
 import '@/views/reports/ReportDetailView.vue'
@@ -31,6 +31,7 @@ vi.mock('@/lib/api/client', () => ({
 
 const LIST = '/orgs/{org_id}/reports'
 const REPORT = '/orgs/{org_id}/reports/{id}'
+const WATCHLISTS = '/orgs/{org_id}/watchlists'
 
 let wrapper: VueWrapper
 let router: Router
@@ -64,7 +65,11 @@ describe('ReportListView', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     // The report that a creation opens, beside the lists.
-    mockGET.mockImplementation(async (path) => (path === REPORT ? ok(makeReport({ id: 'r-9' })) : ok({ items: [] })))
+    mockGET.mockImplementation(async (path) => {
+      if (path === REPORT) return ok(makeReport({ id: 'r-9' }))
+      if (path === WATCHLISTS) return ok({ items: [makeWatchlist({ id: 'wl-1', name: 'Production' })] })
+      return ok({ items: [] })
+    })
     vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockReturnValue({
       timeZone: 'Europe/Berlin',
     } as Intl.ResolvedDateTimeFormatOptions)
@@ -114,6 +119,21 @@ describe('ReportListView', () => {
         ['Old', 'Daily at 9:00 AM, UTC', 'None while paused', 'Paused'],
       ])
       expect(wrapper.get('tbody a').attributes('href')).toBe('/reports/r-1')
+    })
+
+    // In a narrow window the table scrolls, and only the names are in view.
+    it('marks a report whose last run failed, in words beside its name', async () => {
+      mockGET.mockResolvedValue(
+        ok({
+          items: [
+            makeReport({ id: 'r-1', last_failure: { at: '2025-01-15T09:00:00Z', cause: 'timeout' } }),
+            makeReport({ id: 'r-2' }),
+          ],
+        }),
+      )
+      await open('viewer')
+      const names = wrapper.findAll('tbody tr').map((row) => row.get('td').text())
+      expect(names.map((text) => text.includes('Run failed'))).toEqual([true, false])
     })
 
     it.each([
@@ -207,6 +227,7 @@ describe('ReportListView', () => {
       await choose('report-timezone', 'UTC')
       await choose('report-severity', 'high')
       await clickTestId('report-send-on-empty')
+      await clickTestId('watchlist-wl-1')
       await submit()
 
       expect((mockPOST.mock.calls[0]![1] as { body: unknown }).body).toEqual({
@@ -217,16 +238,26 @@ describe('ReportListView', () => {
         timezone: 'UTC',
         severity_threshold: 'high',
         send_on_empty: false,
-        watchlist_ids: [],
+        watchlist_ids: ['wl-1'],
         ai_summary: false,
       })
     })
 
-    // The form has no watchlist picker, and the API stores ai_summary without using it.
-    it('offers neither watchlists nor an AI summary', async () => {
+    // The API stores ai_summary without using it.
+    it('offers no AI summary', async () => {
       await open()
       await openForm()
-      expect(document.body.textContent).not.toMatch(/watchlist|summary|\bAI\b/i)
+      expect(document.body.textContent).not.toMatch(/summary|\bAI\b/i)
+    })
+
+    it('says what no selected watchlist means', async () => {
+      await open()
+      await openForm()
+      const group = findTestId('report-watchlists')!
+      const described = group.getAttribute('aria-describedby')!.split(' ')
+      expect(described.map((id) => document.getElementById(id)!.textContent).join(' ')).toContain(
+        'With none selected, it covers all CVEs.',
+      )
     })
 
     it('asks for a name and a time before it sends anything', async () => {
@@ -271,6 +302,7 @@ describe('ReportListView', () => {
       ['body.frequency', 'report-frequency'],
       ['body.weekday', 'report-weekday'],
       ['body.severity_threshold', 'report-severity'],
+      ['body.watchlist_ids', 'watchlist-wl-1'],
     ])('shows a refusal of %s at its field and focuses it', async (location, id) => {
       mockPOST.mockResolvedValue(
         problem(422, undefined, 'validation failed', { errors: [{ location, message: 'the reason' }] }),
@@ -283,7 +315,8 @@ describe('ReportListView', () => {
 
       const field = findTestId(id)!
       expect(field.getAttribute('aria-invalid')).toBe('true')
-      expect(document.getElementById(field.getAttribute('aria-describedby')!.split(' ')[0]!)!.textContent).toContain('the reason')
+      const describedBy = field.closest('[aria-describedby]')!.getAttribute('aria-describedby')!.split(' ')
+      expect(describedBy.map((part) => document.getElementById(part)?.textContent).join(' ')).toContain('the reason')
       expect(document.activeElement).toBe(field)
       expect(findTestId('form-error')).toBeNull()
     })

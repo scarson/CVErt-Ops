@@ -109,3 +109,12 @@ SELECT EXISTS (
     SELECT 1 FROM watchlist_items
     WHERE watchlist_id = ANY(@watchlist_ids::uuid[]) AND org_id = @org_id AND deleted_at IS NULL
 );
+
+-- name: CountDeletedWatchlists :one
+-- Counts the watchlists that are not live in the org. Digest runs bypass RLS, so the org
+-- condition is what keeps another org's lists from counting as this org's.
+SELECT count(*) FROM unnest(@watchlist_ids::uuid[]) AS wanted(id)
+WHERE NOT EXISTS (
+    SELECT 1 FROM watchlists w
+    WHERE w.id = wanted.id AND w.org_id = @org_id AND w.deleted_at IS NULL
+);

@@ -391,6 +391,17 @@ describe('AlertRuleEditView', () => {
       expect(saves()).toEqual([{ name: 'Renamed' }])
     })
 
+    it('says what a selection of watchlists does, and what to do about a deleted one', async () => {
+      await openEdit({ watchlist_ids: ['wl-1', 'deadbeef-0000'] })
+      const text = () => get('watchlist-section').text().replace(/\s+/g, ' ')
+      expect(text()).toContain('With none selected, the conditions alone decide.')
+      const advice =
+        'The deleted watchlists no longer match any CVE. Uncheck them before you preview the rule or save another selection.'
+      expect(text()).toContain(advice)
+      await get('watchlist-deadbeef-0000').setValue(false)
+      expect(text()).not.toContain(advice)
+    })
+
     it('goes back without a request when nothing has changed', async () => {
       await openEdit({ watchlist_ids: ['wl-1', 'wl-2'] })
       await get('watchlist-wl-1').setValue(false)

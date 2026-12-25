@@ -2,16 +2,19 @@
 <!-- ABOUTME: A change sends only the fields that differ, so that a new name leaves the next run as it is planned. -->
 
 <script setup lang="ts">
-import { computed, reactive, useId, useTemplateRef, watch } from 'vue'
+import { computed, onScopeDispose, reactive, useId, useTemplateRef, watch } from 'vue'
 import SettingsField from '@/components/identity/SettingsField.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
+import WatchlistPicker from '@/components/watchlist/WatchlistPicker.vue'
 import { useFormSave } from '@/composables/useFormSave'
+import { changedElsewhere, refusedWith, trackStored } from '@/composables/useQueryForm'
 import { mayLoseChanges, useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import client from '@/lib/api/client'
 import { isUnconfirmed, maybeCreated } from '@/lib/api/problems'
 import {
+  changedFields,
   createBody,
   FREQUENCY_LABELS,
   patchBody,
@@ -19,9 +22,9 @@ import {
   SEVERITY_LABELS,
   WEEKDAY_LABELS,
   type Report,
-  type ReportDraft,
 } from '@/lib/reports'
 import { timeZoneOptions } from '@/lib/timeZones'
+import { sameWatchlists } from '@/lib/watchlists'
 
 const props = defineProps<{
   orgId: string
@@ -51,6 +54,7 @@ const { saving, errors, summary, show, save, focusError } = useFormSave({
     'body.scheduled_time': 'time',
     'body.timezone': 'timezone',
     'body.severity_threshold': 'severity',
+    'body.watchlist_ids': 'watchlists',
   },
   fallback,
   conflict: 'name',
@@ -66,18 +70,21 @@ const { release } = useUnsavedChanges(() => Object.keys(patchBody(stored, draft)
 
 // A report that is loaded again while the form is open may already have what was sent. Only what
 // still differs is sent the next time, and what the user did not edit follows the server.
-watch(
-  () => props.report,
-  (report) => {
-    const latest = reportDraft(report)
-    const edited = (Object.keys(latest) as (keyof ReportDraft)[]).filter((key) => draft[key] !== stored[key])
-    // The day shown with another frequency was chosen with it.
-    if (edited.includes('frequency')) edited.push('weekday')
-    const kept = Object.fromEntries(edited.map((key) => [key, draft[key]]))
-    Object.assign(stored, latest)
-    Object.assign(draft, latest, kept)
-  },
-)
+function follow(report?: Report) {
+  const latest = reportDraft(report)
+  const edited = changedFields(stored, draft)
+  // The day shown with another frequency was chosen with it.
+  if (edited.includes('frequency')) edited.push('weekday')
+  const kept = Object.fromEntries(edited.map((key) => [key, draft[key]]))
+  Object.assign(stored, latest)
+  Object.assign(draft, latest, kept)
+  // Watchlists that the form shows are no change the user has yet to hear of.
+  if (sameWatchlists(stored.watchlistIds, draft.watchlistIds)) replacesWatchlists(stored.watchlistIds, draft.watchlistIds)
+}
+watch(() => props.report, follow)
+
+const replacesWatchlists = trackStored(stored.watchlistIds, sameWatchlists)
+const widensToAll = computed(() => stored.watchlistIds.length > 0 && draft.watchlistIds.length === 0)
 
 const zones = computed(() => timeZoneOptions(stored.timezone))
 // A stored time with seconds keeps them in view, and they can be edited.
@@ -88,6 +95,26 @@ function missingFields() {
     ...(draft.name.trim() === '' && { name: 'Enter a name.' }),
     ...(draft.time === '' && { time: 'Enter a time.' }),
   }
+}
+
+let left = false
+onScopeDispose(() => (left = true))
+
+// Sends the change. One of the watchlists replaces them all, which the API does without a word about
+// a change made meanwhile, so the report is read first.
+async function sendChange(id: string, body: ReturnType<typeof patchBody>) {
+  const params = { path: { org_id: props.orgId, id } }
+  if (body.watchlist_ids) {
+    const current = await client.GET('/orgs/{org_id}/reports/{id}', { params })
+    if (left) return refusedWith('')
+    if (!current.data) return current
+    if (replacesWatchlists(current.data.watchlist_ids, body.watchlist_ids)) {
+      // The next save is a change of these, so that selecting the earlier ones again is one too.
+      follow(current.data)
+      return refusedWith(changedElsewhere(['watchlists'], 'report'))
+    }
+  }
+  return client.PATCH('/orgs/{org_id}/reports/{id}', { params, body })
 }
 
 async function submit() {
@@ -108,10 +135,7 @@ async function submit() {
   let answered = false
   const report = await save(async () => {
     const result = await (props.report
-      ? client.PATCH('/orgs/{org_id}/reports/{id}', {
-          params: { path: { org_id: props.orgId, id: props.report.id } },
-          body: change,
-        })
+      ? sendChange(props.report.id, change)
       : client.POST('/orgs/{org_id}/reports', {
           params: { path: { org_id: props.orgId } },
           body: createBody(draft),
@@ -199,6 +223,27 @@ async function cancel() {
         <option v-for="(label, value) in SEVERITY_LABELS" :key="value" :value="value">{{ label }}</option>
       </NativeSelect>
     </SettingsField>
+
+    <div class="space-y-2">
+      <WatchlistPicker
+        v-model="draft.watchlistIds"
+        compact
+        :error="errors.watchlists"
+        :disabled="saving"
+        data-testid="report-watchlists"
+      >
+        <template #hint>
+          With watchlists selected, the report covers only CVEs that affect an item of one of them. With none selected,
+          it covers all CVEs. Adding an item to a watchlist does not list CVEs that did not change since the last run.
+        </template>
+        <template #deleted>
+          The deleted watchlists no longer match any CVE. Uncheck them before you save another selection.
+        </template>
+      </WatchlistPicker>
+      <p role="status" class="text-sm font-medium" data-testid="report-covers-all">
+        <template v-if="widensToAll">No watchlist is selected. Digests will cover all CVEs.</template>
+      </p>
+    </div>
 
     <div class="flex items-center gap-2 text-sm">
       <input

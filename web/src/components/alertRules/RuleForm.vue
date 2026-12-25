@@ -6,10 +6,10 @@ import { computed, nextTick, ref, useTemplateRef } from 'vue'
 import { RouterLink } from 'vue-router'
 import DryRunPanel from './DryRunPanel.vue'
 import QueryEditor from './QueryEditor.vue'
-import WatchlistPicker from './WatchlistPicker.vue'
 import SettingsField from '@/components/identity/SettingsField.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import WatchlistPicker from '@/components/watchlist/WatchlistPicker.vue'
 import type { ApiResult } from '@/composables/useOrgResource'
 import { changedElsewhere, refusedWith, trackStored, useQueryForm } from '@/composables/useQueryForm'
 import client from '@/lib/api/client'
@@ -159,7 +159,16 @@ async function showPreviewErrors(found: FieldError[]) {
           />
         </section>
 
-        <WatchlistPicker v-model="watchlistIds" :error="errors.watchlists" data-testid="watchlist-section" />
+        <WatchlistPicker v-model="watchlistIds" :error="errors.watchlists" data-testid="watchlist-section">
+          <template #hint>
+            With watchlists selected, only CVEs that affect an item of one of them match. This applies in addition to
+            the conditions, even when any one condition is enough. With none selected, the conditions alone decide.
+          </template>
+          <template #deleted>
+            The deleted watchlists no longer match any CVE. Uncheck them before you preview the rule or save another
+            selection.
+          </template>
+        </WatchlistPicker>
 
         <div class="space-y-3">
           <p role="status" class="text-sm empty:hidden">

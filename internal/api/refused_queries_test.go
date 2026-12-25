@@ -16,6 +16,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/scarson/cvert-ops/internal/alert"
+	"github.com/scarson/cvert-ops/internal/alert/dsl"
 )
 
 // refusedQuery is an entry of the rule language's list of refused queries, which the
@@ -59,6 +60,8 @@ func (q refusedQuery) located(base string) []string {
 		}
 		if e.Field != "" {
 			loc += "." + e.Field
+		} else if e.Index < 0 {
+			loc += ".conditions"
 		}
 		located = append(located, loc+": "+e.Message)
 	}
@@ -198,6 +201,38 @@ func TestStoredRuleOverValueLimits(t *testing.T) {
 	want := []string{"rule.conditions[0].fts_query: value must not exceed 1000 characters"}
 	if status != http.StatusUnprocessableEntity || detail != storedRuleInvalid || !slices.Equal(got, want) {
 		t.Errorf("dry-run that the database refuses: got %d %q %q, want 422 %q", status, detail, got, want)
+	}
+}
+
+// TestStoredQueryOverTextSearchLimit checks a saved rule and a saved search with more text searches
+// than a query may hold. The rule is evaluated, renamed and activated as it is, and a change of its
+// conditions has to come within the limit. The search is refused until it is edited.
+func TestStoredQueryOverTextSearchLimit(t *testing.T) {
+	t.Parallel()
+	f := newDryRunFixture(t)
+	const tooMany = "a rule may hold at most 10 text search conditions: fts_query, and contains, starts_with and ends_with on description_primary and affected.package"
+	const sound = `"logic":"or","conditions":[{"field":"severity","operator":"eq","value":"high"}]`
+	const search = `{"field":"description_primary","operator":"contains","value":"overflow"}`
+	above := `[` + strings.Repeat(search+",", dsl.MaxTextSearches) + search + `]`
+
+	id := f.createRule(t, `{"name":"Stored","enabled":false,`+sound+`}`)
+	f.storeRow(t, `UPDATE alert_rules SET conditions = $1 WHERE id = $2`, above, id)
+	f.mustPost(t, "/alert-rules/"+id+"/dry-run", "", http.StatusOK)
+	for _, body := range []string{`{"name":"Renamed"}`, `{"enabled":true}`, `{"enabled":false}`} {
+		if status, raw := f.send(t, http.MethodPatch, "/alert-rules/"+id, body); status != http.StatusOK {
+			t.Errorf("PATCH %s: got %d %s, want 200", body, status, raw)
+		}
+	}
+	status, raw := f.send(t, http.MethodPatch, "/alert-rules/"+id, `{"conditions":`+above+`}`)
+	if _, got := problemErrors(t, raw); status != http.StatusUnprocessableEntity || !slices.Equal(got, []string{"body.conditions: " + tooMany}) {
+		t.Errorf("PATCH of the conditions: got %d %q", status, got)
+	}
+
+	id = decodeID(t, f.mustPost(t, "/saved-searches", `{"name":"Stored","query_json":{`+sound+`}}`, http.StatusCreated))
+	f.storeRow(t, `UPDATE saved_searches SET query_json = $1 WHERE id = $2`, `{"logic":"or","conditions":`+above+`}`, id)
+	status, _, raw = f.post(t, f.token, "/saved-searches/"+id+"/execute", "")
+	if _, got := problemErrors(t, raw); status != http.StatusUnprocessableEntity || !slices.Equal(got, []string{"query_json.conditions: " + tooMany}) {
+		t.Errorf("execute: got %d %q", status, got)
 	}
 }
 

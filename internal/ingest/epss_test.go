@@ -124,7 +124,6 @@ func TestEPSSHandler_Error(t *testing.T) {
 	}
 }
 
-// The failure must reach the database even though the job context has expired.
 func TestEPSSHandler_WaitsAsLongAsTheSourceAsks(t *testing.T) {
 	defaultlog.Replace(t, slog.DiscardHandler)
 	db := testutil.NewTestDB(t)
@@ -143,6 +142,7 @@ func TestEPSSHandler_WaitsAsLongAsTheSourceAsks(t *testing.T) {
 	}
 }
 
+// The failure must reach the database even though the job context has expired.
 func TestEPSSHandler_DeadlineDuringApply_RecordsFailure(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	testutil.CaptureDefaultLog(t, testutil.TextLog, nil)

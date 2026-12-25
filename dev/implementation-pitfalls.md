@@ -107,7 +107,7 @@ for _, entry := range zr.File {
 ```
 Remove the directory entry right after creating the file, not in a `defer`: a killed process runs no `defer`, and each kill would leave a multi-GB archive in the temp directory. `feed.DownloadToTemp` does this, and its `TempFile.Close` removes the file on Windows, which does not remove an open file.
 
-For local file paths (`import-bulk` CLI), skip the temp file — pass the local `os.File` directly to `zip.NewReader`.
+For local file paths, skip the temp file — pass the local `os.File` directly to `zip.NewReader`.
 
 **The Lesson:** Go's `archive/zip` and `archive/tar` have different reader interfaces. ZIP requires seekable access to read the central directory at the end of the file. Any code that processes ZIP archives from HTTP must account for this. `io.ReadAll()` for large files is never the answer — always ask "what is the interface this library actually requires?" before writing the integration.
 
@@ -221,7 +221,7 @@ for _, entry := range zr.File {
     // ... parse and process
 }
 ```
-For a full `import-bulk` run `lastCursor` is the zero `time.Time`, so `lastCursor.IsZero()` is true and the pre-filter is a no-op — all entries are processed.
+For a full run `lastCursor` is the zero `time.Time`, so `lastCursor.IsZero()` is true and the pre-filter is a no-op — all entries are processed.
 
 **Only where the archive stamps each entry with its own change time.** GitHub's archive of a repository branch stamps every entry with the commit time. In the cvelistV5 archive downloaded on 2026-11-07, all 420,947 CVE entries carried one time, so the pre-filter kept every entry once upstream had a newer commit, and skipped every entry otherwise. The MITRE adapter therefore selects records by `cveMetadata.dateUpdated`, read by decoding each entry only as far as `cveMetadata` (`internal/feed/mitre/archive.go`). Before relying on entry times, check that they differ across the entries of a real archive.
 
@@ -237,15 +237,15 @@ Streaming decoders (`json.Decoder`), `gjson`, and `csv.Reader` with `ReuseRecord
 
 ---
 
-### FEED-9: Bulk Import Is Required — API Polling Cannot Handle Initial Population
+### FEED-9: Load Full History From Bulk Archives — API Polling Is Too Slow for Initial Population
 
 **The Flaw:** The initial plan used normal incremental API polling to populate a fresh instance.
 
 **Why It Matters:** NVD API rate limits (5 req/30s without an API key, 50 with one, 2,000 results/page) make a from-scratch API sync of the full historical corpus (250k+ CVEs) take many hours under ideal conditions, and any network error or API downtime forces a retry from an earlier cursor. This makes a fresh instance unusable until polling catches up.
 
-**The Fix:** Feeds with bulk archive sources (OSV GCS bucket, MITRE cvelistV5 ZIP) use the `cvert-ops import-bulk` CLI subcommand for initial load through the same merge pipeline as incremental polling. After bulk import, the feed cursor is initialized to a timestamp just before the archive's "as-of" date, and normal incremental polling takes over. **NVD does not offer bulk download files** — their [developer documentation](https://nvd.nist.gov/developers/start-here) recommends iterative API calls with `startIndex` pagination. NVD initial population uses the adapter's normal paginated sync with chunked <=120-day windows (see FEED-10). This is slow but there is no alternative.
+**The Fix:** Feeds with bulk archive sources (OSV GCS bucket, MITRE cvelistV5 ZIP) download the archive themselves on their first run, stream it through the same merge pipeline as incremental polling, and continue from its cursor (PLAN.md §3.3). **NVD does not offer bulk download files** — their [developer documentation](https://nvd.nist.gov/developers/start-here) recommends iterative API calls with `startIndex` pagination. NVD initial population uses the adapter's normal paginated sync with chunked <=120-day windows (see FEED-10). This is slow but there is no alternative.
 
-> **Status:** CLI stub exists (`cmd/cvert-ops/main.go`), implementation pending.
+> **Status:** Loading an archive from a local file, `cvert-ops import-bulk`, is not built: the command fails and says so (PLAN.md §17.1).
 
 **The Lesson:** Design the initial data population path explicitly. API rate limits that are tolerable for incremental updates are often prohibitive for full-corpus initial loads. Where bulk archives exist, provide a "bulk load from archive" path separate from the "incremental sync" path, and share the downstream pipeline to avoid divergence. Where they don't (NVD), accept the slow initial sync and design the adapter's cursor chunking to handle it.
 
@@ -913,7 +913,7 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_cves_epss_score
 ```
 Use `IF NOT EXISTS` on the index as a safety net — if a previous failed attempt left a partial index, the retry succeeds. The down migration must use `DROP INDEX CONCURRENTLY IF EXISTS` with the same `-- migrate:no-transaction` directive.
 
-**How this project's runner actually behaves.** `cvert-ops migrate` and `internal/testutil` run golang-migrate with pgx's simple query protocol (`openMigrateDB` in `cmd/cvert-ops/main.go`) and `MultiStatementEnabled` (`migrateUp` in the same file, and `internal/testutil/postgres.go`). Each statement of a file is sent on its own in autocommit, so no file is wrapped in a transaction and the `-- migrate:no-transaction` marker changes nothing at run time; keep it as the project's convention and as a signal to reviewers. The consequence that matters: a file whose statements must succeed or fail together (for example a `DELETE` followed by an `ALTER ... NOT NULL`) is not atomic unless it says so. Write `BEGIN;` and `COMMIT;` around those statements in the file, take any table lock needed first, and put a concurrent index in a separate file (`migrations/000072_refresh_tokens_session_id.up.sql` and `000073_refresh_tokens_session_idx.up.sql` are an example, tested by `TestRefreshTokensSessionMigrationIsAtomic`). When a statement inside such a `BEGIN` fails, golang-migrate has already recorded the version as dirty; the connection keeps the aborted transaction and its table lock until it closes (which rolls the transaction back), and golang-migrate's failed advisory unlock is joined to the migration error.
+**How this project's runner actually behaves.** `cvert-ops migrate` and `internal/testutil` run golang-migrate with pgx's simple query protocol (`openMigrateDB` in `cmd/cvert-ops/main.go`) and `MultiStatementEnabled` (`newMigrator` in the same file, and `internal/testutil/postgres.go`). Each statement of a file is sent on its own in autocommit, so no file is wrapped in a transaction and the `-- migrate:no-transaction` marker changes nothing at run time; keep it as the project's convention and as a signal to reviewers. The consequence that matters: a file whose statements must succeed or fail together (for example a `DELETE` followed by an `ALTER ... NOT NULL`) is not atomic unless it says so. Write `BEGIN;` and `COMMIT;` around those statements in the file, take any table lock needed first, and put a concurrent index in a separate file (`migrations/000072_refresh_tokens_session_id.up.sql` and `000073_refresh_tokens_session_idx.up.sql` are an example, tested by `TestRefreshTokensSessionMigrationIsAtomic`). When a statement inside such a `BEGIN` fails, golang-migrate has already recorded the version as dirty; the connection keeps the aborted transaction and its table lock until it closes (which rolls the transaction back), and golang-migrate's failed advisory unlock is joined to the migration error. A process that waits for the migration lock must do so with `pg_try_advisory_lock` in a loop (`lockMigrations`): a session waiting inside `pg_advisory_lock` keeps a snapshot open, and the `CREATE INDEX CONCURRENTLY` of the process that has the lock waits for every open snapshot, so Postgres ends one of the two with a deadlock error (`TestMigration_TwoProcessesAtOnce`).
 
 **The Lesson:** `CREATE INDEX CONCURRENTLY` is a Postgres feature that requires framework awareness to use correctly. With a runner that sends a whole file as one query, the conflict between its implicit transaction and Postgres's concurrency requirement is invisible until deployment; with this project's runner, the hidden hazard is the opposite one, a file whose statements must be atomic but are not. Every migration containing a concurrent index must be tested by running the full migration suite, not just validating the SQL syntax. This is a code review checklist item for all migration files.
 
@@ -1858,7 +1858,7 @@ In the handler, only generate SQL SET clauses for fields where the pointer is no
 ```go
 r.Use(middleware.RequestSize(1 << 20)) // 1 MB global limit
 ```
-This rejects requests with a `Content-Length` header exceeding 1 MB with `413 Request Entity Too Large` before the body is read. The `import-bulk` subcommand is a CLI path that reads local files — not an HTTP endpoint — and is unaffected. Raise the limit only on specific subrouters where larger payloads are legitimately required.
+This rejects requests with a `Content-Length` header exceeding 1 MB with `413 Request Entity Too Large` before the body is read. Raise the limit only on specific subrouters where larger payloads are legitimately required.
 
 **The Lesson:** Request body size limits are a basic web API hardening requirement — not an optimization. Without them, any endpoint is an OOM vector regardless of authentication. Global middleware registered before all routes is the correct pattern: it applies universally without requiring per-handler awareness. Middleware that enforces size limits early in the stack prevents reading any body content at all.
 
@@ -3083,10 +3083,12 @@ if srv.cfg.AIQuotaEnabled {
     }
 }
 
-// 3. Call LLM and cache result. A call without an answer is refunded, on the day it was
-//    counted on. The writes after the call use a detached context with a timeout, because
-//    the client may have disconnected during it. Check the answer before caching it: a cached
-//    answer that the handler then refuses fails every retry until it expires.
+// 3. Call LLM and cache result. A call for which the model wrote nothing is refunded, on
+//    the day it was counted on; one that was stopped or cut off stays charged, so
+//    that the quota bounds the cost of answers that never end. The writes after the call use a
+//    detached context with a timeout, because the client may have disconnected during it.
+//    Check the answer before caching it: a cached answer that the handler then refuses fails
+//    every retry until it expires.
 result, err := srv.llm.Generate(ctx, prompt)
 if check(result) == nil {
     srv.store.SetAICache(detachedCtx, cacheKey, result, ttl)

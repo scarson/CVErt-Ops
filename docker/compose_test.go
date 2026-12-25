@@ -260,11 +260,11 @@ func TestComposeCarriesBothEncryptionKeys(t *testing.T) {
 
 // TestComposeGivesAppTimeToShutDown checks that Docker waits longer for the app to stop
 // than serve takes at most: SHUTDOWN_TIMEOUT_SECONDS, 10 seconds for work requests left
-// running, and 3 seconds for database connections. Docker's default is 10 seconds, after
-// which it kills the container.
+// running, 10 seconds for security events, 3 seconds for syslog and 3 seconds for database
+// connections. Docker's default is 10 seconds, after which it kills the container.
 func TestComposeGivesAppTimeToShutDown(t *testing.T) {
 	t.Parallel()
-	const afterShutdownTimeout = 13 * time.Second
+	const afterShutdownTimeout = 26 * time.Second
 	envContent := requiredWithoutAppPassword + "APP_DB_PASSWORD=test-app-password\n"
 	for name, files := range map[string][]string{
 		"development": {baseFile},

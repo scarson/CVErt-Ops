@@ -21,11 +21,11 @@ import (
 //  3. scim_group_members and group_members rows.
 //
 // A SCIM group member add or removal holds its group FOR SHARE; a mapping change
-// or a group delete holds it FOR UPDATE; an org member removal holds the user's
-// groups FOR KEY SHARE (RemoveOrgMember). A member's role is recomputed while its
-// org_members row is held FOR NO KEY UPDATE, in the same transaction as the
-// change that requires it, so no change commits between the reads that decide a
-// role and the write that sets it.
+// or a group delete holds it FOR UPDATE; an org member removal and the end of a SCIM
+// exemption hold the user's groups FOR KEY SHARE (RemoveOrgMember, EndSCIMExemption).
+// A member's role is recomputed while its org_members row is held FOR NO KEY UPDATE,
+// in the same transaction as the change that requires it, so no change commits between
+// the reads that decide a role and the write that sets it.
 
 // scimRoleRank maps SCIM-assignable roles to a numeric rank for comparison.
 // Owner is excluded — SCIM never assigns owner.
@@ -310,6 +310,46 @@ func (s *Store) RecomputeSCIMRole(ctx context.Context, orgID, userID uuid.UUID, 
 	})
 	if err != nil {
 		return nil, fmt.Errorf("recompute SCIM role: %w", err)
+	}
+	return change, nil
+}
+
+// EndSCIMExemption clears userID's SCIM exemption in orgID and gives them the highest
+// role their SCIM groups map and the groups those map, in one transaction: the group changes
+// made while they were exempt skipped them. A member whose groups map no role keeps the role
+// they have, as does an owner. Group memberships that SCIM does not manage stay. It returns
+// the role change made, or nil.
+func (s *Store) EndSCIMExemption(ctx context.Context, orgID, userID uuid.UUID) (*SCIMRoleChange, error) {
+	var change *SCIMRoleChange
+	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		// A mapping change moves the group's members after it commits. With the lock, either
+		// this transaction reads the changed mapping or that move finds its memberships.
+		if err := q.LockUserSCIMGroups(ctx, generated.LockUserSCIMGroupsParams{OrgID: orgID, UserID: userID}); err != nil {
+			return fmt.Errorf("lock SCIM groups: %w", err)
+		}
+		member, isMember, err := lockMemberForSCIMRole(ctx, q, orgID, userID)
+		if err != nil || !isMember {
+			return err
+		}
+		if err := q.UpdateOrgMemberSCIMExempt(ctx, generated.UpdateOrgMemberSCIMExemptParams{
+			OrgID:      orgID,
+			UserID:     userID,
+			ScimExempt: false,
+		}); err != nil {
+			return fmt.Errorf("clear exemption: %w", err)
+		}
+		if err := q.RemoveUserFromOtherSCIMMappedGroups(ctx, generated.RemoveUserFromOtherSCIMMappedGroupsParams{OrgID: orgID, UserID: userID}); err != nil {
+			return fmt.Errorf("leave groups: %w", err)
+		}
+		if err := q.AddUserToSCIMMappedGroups(ctx, generated.AddUserToSCIMMappedGroupsParams{OrgID: orgID, UserID: userID}); err != nil {
+			return fmt.Errorf("join groups: %w", err)
+		}
+		member.ScimExempt = false
+		change, err = setSCIMRole(ctx, q, orgID, userID, member, member.Role)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("end SCIM exemption: %w", err)
 	}
 	return change, nil
 }

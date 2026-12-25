@@ -110,7 +110,7 @@ type Config struct {
 
 	// ── AI — Google Gemini ───────────────────────────────────────────────────────
 	GeminiAPIKey string `env:"GEMINI_API_KEY"`
-	GeminiModel  string `env:"GEMINI_MODEL" envDefault:"gemini-2.0-flash"`
+	GeminiModel  string `env:"GEMINI_MODEL" envDefault:"gemini-3.5-flash-lite"`
 
 	// ── AI — Quotas & Behavior ───────────────────────────────────────────────────
 	GeminiTimeout              time.Duration `env:"GEMINI_TIMEOUT"                  envDefault:"30s"`

@@ -52,7 +52,7 @@ const savingModel = defineModel<boolean>('saving', { default: false })
 
 const id = useId()
 const form = useTemplateRef<HTMLFormElement>('form')
-const { saving, errors, summary, show, save, focusError } = useFormSave<ChannelField>({
+const { saving, errors, summary, show, passes, save, focusError } = useFormSave<ChannelField>({
   form,
   locations: CHANNEL_LOCATIONS,
   fallback: `Could not ${props.channel ? 'save' : 'create'} the channel. Please try again.`,
@@ -126,12 +126,7 @@ function reportUnconfirmed() {
 
 async function submit() {
   if (saving.value) return
-  const missing = missingFields()
-  if (Object.keys(missing).length > 0) {
-    show(missing)
-    await focusError()
-    return
-  }
+  if (!passes(missingFields)) return
   const body = changes()
   if (props.channel && Object.keys(body).length === 0) {
     emit('cancel')

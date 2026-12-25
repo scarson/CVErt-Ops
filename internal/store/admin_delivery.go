@@ -22,7 +22,7 @@ type AdminDeliveryRow struct {
 	ChannelID       uuid.UUID  `json:"channel_id"`
 	Kind            string     `json:"kind"`
 	Status          string     `json:"status"`
-	AttemptCount    int32      `json:"attempt_count"`
+	AttemptCount    int32      `json:"attempt_count" doc:"How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded."`
 	SendAfter       time.Time  `json:"send_after"`
 	LastAttemptedAt *time.Time `json:"last_attempted_at,omitempty"`
 	DeliveredAt     *time.Time `json:"delivered_at,omitempty"`

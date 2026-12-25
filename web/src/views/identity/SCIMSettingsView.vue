@@ -144,7 +144,7 @@ async function deleteConfig(): Promise<string | null> {
 </script>
 
 <template>
-  <div class="mx-auto max-w-3xl space-y-6">
+  <div class="max-w-3xl space-y-6">
     <div>
       <h1 ref="heading" tabindex="-1" class="text-2xl font-semibold tracking-tight">SCIM Provisioning</h1>
       <p class="text-sm text-muted-foreground">

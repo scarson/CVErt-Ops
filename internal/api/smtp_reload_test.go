@@ -19,6 +19,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/ingest"
 	"github.com/scarson/cvert-ops/internal/testutil"
+	"github.com/scarson/cvert-ops/internal/tier"
 )
 
 // reloadedSMTPServer returns a server that started with an SMTP host that does not
@@ -37,6 +38,9 @@ func reloadedSMTPServer(t *testing.T, db *testutil.TestDB, deps ServerDeps) *Ser
 		PasswordResetMaxPerHour:   3,
 		EmailVerificationTokenTTL: time.Hour,
 		FeedSchedulerEnabled:      true,
+
+		InvitationMaxPerAddressPerHour: 1,
+		InvitationMaxPerOrgPerHour:     1,
 	}
 	deps.ConfigHolder = config.NewHolder(config.LoadFromConfig(cfg))
 	srv, err := NewServer(db.Store, cfg, deps)
@@ -67,11 +71,16 @@ func TestReloadedSMTP_EverySender(t *testing.T) {
 		},
 		"invitation": func(ctx context.Context, email string, userID uuid.UUID) error {
 			org := db.MustCreateOrg(t, ctx, "Mail Org")
-			inv, err := db.CreateOrgInvitation(ctx, org.ID, email, "member", uuid.NewString(), userID, time.Now().Add(time.Hour))
-			if err != nil {
-				return err
+			ctx = context.WithValue(ctx, ctxOrgID, org.ID)
+			ctx = context.WithValue(ctx, ctxUserID, userID)
+			ctx = context.WithValue(ctx, ctxRole, RoleOwner)
+			ctx = context.WithValue(ctx, ctxTierResolver, &tier.Resolver{Tier: "free"}) //nolint:exhaustruct // no overrides
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", strings.NewReader(`{"email":"`+email+`"}`))
+			w := httptest.NewRecorder()
+			srv.createInvitationHandler(w, req)
+			if w.Code != http.StatusAccepted {
+				return fmt.Errorf("create invitation: %d %s", w.Code, w.Body)
 			}
-			srv.sendInvitationEmail(ctx, org.ID, userID, inv)
 			return nil
 		},
 		"password reset": func(ctx context.Context, email string, _ uuid.UUID) error {

@@ -1290,6 +1290,9 @@ func TestCreateInvitation_EmailFailureDoesNotBlock(t *testing.T) {
 			SMTPPort:            9999,
 			SMTPFrom:            "test@cvert-ops.test",
 			ExternalURL:         "https://app.cvert-ops.test",
+
+			InvitationMaxPerAddressPerHour: 1,
+			InvitationMaxPerOrgPerHour:     50,
 		}
 	})
 	ts := s.ts
@@ -1332,6 +1335,12 @@ func TestCreateInvitation_EmailFailureDoesNotBlock(t *testing.T) {
 	}
 	if id, _ := warning["request_id"].(string); id == "" {
 		t.Errorf("warning has no request_id: %v", warning)
+	}
+	// A mail that fails counts: the mail server may have taken it all the same.
+	resend := doResendInvitation(t, ctx, ts, token, reg.OrgID, invitations[0].ID.String())
+	resend.Body.Close() //nolint:errcheck,gosec // G104
+	if resend.StatusCode != http.StatusTooManyRequests {
+		t.Errorf("resend after a failed mail, limit 1: got %d, want 429", resend.StatusCode)
 	}
 	if warning["user_id"] != reg.UserID || warning["org_id"] != reg.OrgID {
 		t.Errorf("warning user_id = %v, org_id = %v; want %s, %s", warning["user_id"], warning["org_id"], reg.UserID, reg.OrgID)

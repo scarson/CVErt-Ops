@@ -413,7 +413,7 @@ Within the same DB transaction:
 - `epss_staging`, `feed_sync_state`, `feed_fetch_log`, `job_queue`, `system_settings`, `security_events`
 
 **Org/Tenant scoped** (Appendix A.3 has the full list)
-- `organizations`, `users`, `user_identities` (federated login links), `org_members`, `org_invitations`, `groups`, `group_members`, `api_keys`
+- `organizations`, `users`, `user_identities` (federated login links), `org_members`, `org_invitations`, `invitation_mails`, `groups`, `group_members`, `api_keys`
 - `watchlists`, `watchlist_items`
 - `alert_rules`, `alert_rule_runs`, `alert_rule_channels`, `alert_events`
 - `notification_channels`, `notification_deliveries`
@@ -687,6 +687,7 @@ Tables with denormalized `org_id` include `watchlist_items`, `alert_events`, `al
 - **Account email:** one account per address, whatever its letter case. The address is stored and mailed to as it was typed, without the spaces around it: `TrimEmail` in `internal/store` is the one rule, applied by every store method that stores or looks up the address of an account or an invitation. A unique index on `lower(email)` enforces this, and every lookup by email (sign-in, lockout, registration, password reset, SCIM) compares `lower()` of both sides in SQL.
 - **Verified email:** `users.email_verified` says whether the user has shown that the account's address is theirs, and `GET /auth/me` returns it. It is set by the link of a verification email, by accepting an invitation (sent to the account's own address), and at a sign-up through GitHub or Google, which are refused unless the provider has verified the address. An account that SCIM created starts unverified, because the organization named the address and not the user. Every change of an account's address goes through `setUserEmail` in `internal/store`: with another address (more than a change of letter case) the account is unverified again, and the verification links, password reset links and sign-in codes mailed before the change stop working. It locks the user's row first, as storing and using a link do, so of two at the same moment one comes first; a link or code is mailed to the address the account has after it was stored. Nothing requires a verified address; the account page shows the state and sends another verification email.
 - **Account mail limits:** a user is sent at most `PASSWORD_RESET_MAX_PER_HOUR` = 3 password reset mails and `EMAIL_VERIFICATION_MAX_PER_HOUR` = 3 email verification mails in an hour. Every one in the last hour counts, used or not, and the limits hold for concurrent requests: the count and the insert are one transaction under the lock on the user's row, as for emailed sign-in codes (§7.4). Resend-verification over the limit answers 429 with `Retry-After`. A mail that a signed-in or signing-in user asks for (another verification email, a code at MFA setup or sign-in) is refused with 503 and a plain text when no mail server is configured, before anything is stored, and answers 500 when it cannot be sent. Forgot-password always answers 200 with the same body; it stores the token and sends the mail after the answer, which waits for neither.
+- **Invitation mail limits:** at most `INVITATION_MAX_PER_ADDRESS_PER_HOUR` = 3 invitation mails go to one address in an hour, from all orgs together, and at most `INVITATION_MAX_PER_ORG_PER_HOUR` = 50 from one org. Creating an invitation and resending one each count, whatever became of the invitation or the mail: `invitation_mails` holds a row for each, which cancelling leaves in place and retention deletes after a day (§21.2). Without a mail server configured no mail is sent and none counts. The count and the insert are part of the transaction that creates the invitation or checks the one to resend, under the org's member-slot lock (§14) and then a lock on the address, in that order, so the limits hold for concurrent requests. Over a limit the request answers 429 with the wait in `Retry-After` and stores and sends nothing. The answer is the same for both limits, and the count over all orgs returns times only. An invitation goes to one bare address of at most 254 characters at a domain name, not at an IP address in brackets. Every spelling of the address in letter case, and of its domain in letters beyond ASCII or their `xn--` form, counts as one address. The mail shows the org's and the inviter's name as one line of at most 100 characters each, without control characters, and with a space inside whatever a mail program would make a link of.
 - **Account lockout:** `LOCKOUT_THRESHOLD` (default 5) failed attempts lock the account for `LOCKOUT_DURATION` (default 15 minutes). Password and MFA failures share one counter, and so do wrong current passwords at the endpoints that ask a signed-in user for one (change-password, adding and removing an MFA method, recovery code regeneration): those apply the per-IP auth rate limit, refuse a locked account and write the same events as sign-in. At sign-in a correct password clears the counter only when no MFA challenge remains, and at those endpoints only for an account without MFA: otherwise the password alone would clear failed guesses at the MFA code. An attempt refused by the lock answers 429 with the remaining seconds in `Retry-After`. The first attempt after the lock expires clears the lock and the counter; attempts that saw the same expired lock clear nothing more, so failures counted since then stay. The lockout's reads and writes do not end with the request, so they do not depend on whether the client waits for its answer. A site admin can unlock a user.
 - **Logout** ends the browser session the access cookie's `sid` names and the session the refresh cookie's row belongs to (both, when they differ), which retires their refresh tokens, before it responds and clears the auth cookies. A store error answers 500 and clears no cookie, so the browser does not show the user signed out while the session can still renew. Cookies that name no session are only cleared.
 
@@ -1843,8 +1844,9 @@ Rate limiting is enforced at the API middleware layer to protect against abuse a
 | `POST /api/v1/orgs` | Per user: 5 at once, then one every 3 minutes. A request whose body is refused spends nothing. |
 | `GET /api/v1/whoami` | A key spends from its org's bucket, a session from its user's bucket for the global CVE routes. |
 | Delivery replay | 10 per org per hour (§11.2) |
+| Invitation mails | Per address over all orgs and per org, each hour, counted in the database (§7.1) |
 
-Every 429 has a `Retry-After` (required). The org, CVE, org creation and `whoami` limits answer it with problem type `urn:cvert:error:rate_limited` and the wait computed from the bucket; the replay limit's wait is the rest of its hour.
+Every 429 has a `Retry-After` (required). The org, CVE, org creation and `whoami` limits answer it with problem type `urn:cvert:error:rate_limited` and the wait computed from the bucket; the replay limit's wait is the rest of its hour, and that of a mail limit (§7.1) lasts until fewer mails than the limit are less than an hour old.
 
 ### Decision D6 — Rate limiting storage (MVP)
 
@@ -2550,6 +2552,7 @@ Retention defaults should be generous enough to be useful out-of-the-box but bou
 | `audit_log` | 365 days (`RETENTION_AUDIT_LOG_DAYS`) | `retention_audit_log_days` | |
 | `password_reset_tokens`, `email_verification_tokens` | 24 hours after expiry | — | Used and unused alike. The margin keeps the rows that the hourly limit on token requests counts. |
 | `org_invitations` | 30 days after acceptance or, never accepted, after expiry | — | Across all orgs. |
+| `invitation_mails` | 24 hours after the mail | — | Across all orgs. The hourly limits on invitation mails count the rows of the last hour (§7.1). |
 | `system_jobs_log` | Indefinite | — | One row per completed retention cleanup (§21.3). |
 | `watchlist_items` (removed items) | 30 days after removal (`RETENTION_WATCHLIST_ITEMS_DAYS`), minimum 7 | — | Removing an item, replacing a watchlist's items, or deleting the watchlist soft-deletes rows; the cleanup job hard-deletes rows whose `deleted_at` is older than the window. Live items are never purged. The batch and EPSS alert evaluators read CVE items removed since their cursor to resolve those CVEs' events, and the EPSS evaluator can hold its cursor for three daily runs (§10.3, cursor advancement), so a configured window of 1 to 6 days is raised to 7. |
 
@@ -2612,7 +2615,7 @@ WHERE p.id = doomed.id;
 
 # Appendix A — Schema (Models, Keys, Indexes, Migrations)
 
-The migrations in `migrations/` (76 up/down pairs, latest `000076_scheduled_report_frequency`) are the authority; this appendix describes the tables and the reasons for their shape.
+The migrations in `migrations/` (78 up/down pairs, latest `000078_create_invitation_mails`) are the authority; this appendix describes the tables and the reasons for their shape.
 
 ## A.1 Conventions
 - **DB:** Postgres 18+  
@@ -2710,7 +2713,7 @@ See section 18.1 for full schema.
 ## A.3 Org/Tenant Tables
 
 Org-scoped, with `org_id`, a `BTREE(org_id)` index and the RLS policy of §6.2:
-- **Org and membership:** `org_members` (`role`, `deactivated_at`, `scim_exempt`), `org_invitations`, `groups` (soft-deleted), `group_members` (`scim_managed`), `api_keys`
+- **Org and membership:** `org_members` (`role`, `deactivated_at`, `scim_exempt`), `org_invitations`, `invitation_mails` (`email` trimmed and in lower case, `created_at`; a row for each mail, never updated, §7.1), `groups` (soft-deleted), `group_members` (`scim_managed`), `api_keys`
 - **Watchlists:** `watchlists` (`group_id` nullable), `watchlist_items` (package, CPE or CVE items; soft-deleted)
 - **Alerts:** `alert_rules` (`watchlist_ids uuid[]`, `dsl_version`, `status`), `alert_rule_runs`, `alert_rule_channels`, `alert_events` (`last_match_state`, `last_fired_at`, `times_fired`, feed position, `fanout_payload jsonb`: the delivery payload a fire stores until its fan-out claims it or it is retired, §11.2)
 - **Notifications and reports:** `notification_channels`, `notification_deliveries` (`kind`, chunk progress below), `scheduled_reports` (`frequency`, `weekday`, `rescan_sent_cves`, `last_failure_at`, `last_failure_cause`, §12.1), `report_channels`
@@ -2742,7 +2745,7 @@ The order the migrations were written in, which is also the dependency order:
 5. AI quota, cache and request log (000020–000022), saved searches (000023–000024)
 6. Tiers, retention indexes, audit log, SSO, vendor enrichment, site admin, password reset, email verification, system settings, admin columns, feed pause (000025–000037)
 7. Security events, MFA, SCIM (000039–000045)
-8. Later changes: RLS policy rewrite (000051), watchlist CVE items (000052), version ranges and CNA data (000053), per-advisory source rows (000057), resolution deliveries (000058), check lookup indexes (000059), bounded index keys (000060–000061), alert-event feed positions (000062), match-inputs re-check (000063), keyset indexes (000065), CISA KEV ransomware use and dates on `cves` (000066), API key scope (000067), delivery chunk progress (000068), distribution fix first sightings (000069), encrypted channel signing secrets (000070), browser sessions and DBSC challenges (000071), `refresh_tokens.session_id` (000072) and its index (000073), alert-event fan-out payloads (000074), account emails unique whatever their case (000075), report frequency and weekday (000076)
+8. Later changes: RLS policy rewrite (000051), watchlist CVE items (000052), version ranges and CNA data (000053), per-advisory source rows (000057), resolution deliveries (000058), check lookup indexes (000059), bounded index keys (000060–000061), alert-event feed positions (000062), match-inputs re-check (000063), keyset indexes (000065), CISA KEV ransomware use and dates on `cves` (000066), API key scope (000067), delivery chunk progress (000068), distribution fix first sightings (000069), encrypted channel signing secrets (000070), browser sessions and DBSC challenges (000071), `refresh_tokens.session_id` (000072) and its index (000073), alert-event fan-out payloads (000074), account emails unique whatever their case (000075), report frequency and weekday (000076), last failure of a report (000077), invitation mail records (000078)
 
 ---
 
@@ -2824,10 +2827,10 @@ The order the migrations were written in, which is also the dependency order:
 - `GET /api/v1/orgs/{org_id}/members` — list members (viewer+)
 - `PATCH /api/v1/orgs/{org_id}/members/{user_id}` — update a member's role, active state and SCIM exemption (admin+; owner when the member is an owner)
 - `DELETE /api/v1/orgs/{org_id}/members/{user_id}` — remove member (admin+)
-- `POST /api/v1/orgs/{org_id}/invitations` — create invitation (admin+)
+- `POST /api/v1/orgs/{org_id}/invitations` — create an invitation and mail it (admin+, §7.1 limits)
 - `GET /api/v1/orgs/{org_id}/invitations` — list pending invitations (admin+)
 - `DELETE /api/v1/orgs/{org_id}/invitations/{id}` — cancel invitation (admin+)
-- `POST /api/v1/orgs/{org_id}/invitations/{id}/resend` — resend invitation email (admin+)
+- `POST /api/v1/orgs/{org_id}/invitations/{id}/resend` — resend invitation email (admin+, §7.1 limits)
 - `PATCH /api/v1/orgs/{org_id}/mfa-settings` — org MFA policy (owner)
 - `POST /api/v1/orgs/{org_id}/members/{user_id}/reset-mfa` — remove a member's MFA methods (admin+)
 - `POST /api/v1/orgs/{org_id}/members/{user_id}/force-password-reset` — require a new password at next sign-in (admin+)

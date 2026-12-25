@@ -6,7 +6,7 @@
 
 ## Email template line endings
 
-- **Cause:** `internal/notify/render.go` embeds `templates/*.tmpl` as they are checked out. With `core.autocrlf=true` they had CRLF, so `TestRenderDigest_Title`, which checks that the heading ends in `\n`, failed. A binary built from such a checkout would also send emails with those line endings.
+- **Cause:** `internal/notify/render.go` embeds `templates/*.tmpl` as they are checked out. With `core.autocrlf=true` they had CRLF, so `TestRenderDigest_Title`, which checks that the heading ends in `\n`, failed. A binary built from such a checkout also renders its emails with CRLF. The bytes sent are the same either way, because go-mail's quoted-printable encoding normalises line endings.
 - **Fix:** `.gitattributes` gets `internal/notify/templates/*.tmpl text eol=lf`, as it already has for the embedded `docs/agents.md` and `internal/mcpserver/rulelanguage.txt`.
 - **Existing Windows checkouts keep their CRLF copies**, because git does not rewrite files whose content did not change. To refresh them: `rm internal/notify/templates/*.tmpl`, then `git checkout -- internal/notify/templates`.
 - **Other text checked:** nothing else needs a change.
@@ -21,7 +21,7 @@
   - `LEAST(p, T)`, with `T` between the two readings, lies between `min(p, before)` and `min(p, after)`. `requireStartedAt` checks that range.
   - When the server's time is not after the first reading, the range is that one value, as strict as before.
 - **`TestCreateBrowserSession_StartIsNotAheadOfTheDatabase`** uses the same check. Before, it accepted any `created_at` that was not after the database's time, however old.
-- **`TestGetSignInState`** asked whether a session created exactly one window ago by the host's clock is recent by the database's. It now takes its time from the database's clock, which the query measures by, so the boundary check stays exact.
+- **`TestGetSignInState`** asked whether a session created exactly one window ago by the host's clock is recent by the database's. It now takes its time from the database's clock, which the query measures by, so a session that began one window before that reading is always past the window when it is asked about. This tests the stale side of the boundary. It does not tell `>=` from `>`.
 
 ## How the affected tests were found
 
@@ -42,18 +42,19 @@ Runner `test-targeted`. Logs are in `C:\Users\Sam\.local\state\cvert-test-audit\
 
 Breaks, each in the generated query (`browser_sessions.sql.go`) and restored with `git checkout --`. The first three were also run with the database 2 s behind:
 
-| Break | Clocks in step | Database behind |
+| Break | No artificial shift | Database 2 s behind |
 |---|---|---|
 | Server time stored without `LEAST` | `StoresSessionAndToken` and `StartIsNotAhead` fail | the same two fail |
 | `created_at` a day too old | all three fail | all three fail |
 | Database time stored, server time ignored | `StoresSessionAndToken` and `TestGetSignInState` fail | `TestGetSignInState` fails |
 | Sign-in window one second too long | `TestGetSignInState` fails | not run |
 
-In the third row, `StoresSessionAndToken` passes with the database behind because the database's time is then the right value to store.
+- **First row, no artificial shift:** the VM's clock was a few milliseconds behind during that run. With the clocks exactly in step, `StoresSessionAndToken` can pass, because the server's time is then the right value to store. `StartIsNotAhead` fails in every clock state.
+- **Third row:** `StoresSessionAndToken` passes with the database behind, because the database's time is then the right value to store. `TestGetSignInState` fails in every clock state: its session is an hour old.
 
 `golangci-lint run ./internal/store/...`: 0 issues.
 
 ## Limits
 
 - `requireStartedAt` assumes that the database's clock does not step backwards between the two readings.
-- In `TestCreateBrowserSession_StoresSessionAndToken`, a wrong value inside the few milliseconds between the readings would pass when the database is behind. The two other tests use times an hour apart and do not have that gap.
+- When the server's time is after the first reading, `requireStartedAt` accepts any value in the few milliseconds between the readings. That is always so in `StartIsNotAheadOfTheDatabase`. So a query that used `clock_timestamp()` or `statement_timestamp()` in place of `now()` could pass all three tests. No narrower range follows from the two readings.

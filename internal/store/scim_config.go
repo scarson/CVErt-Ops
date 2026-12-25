@@ -105,15 +105,22 @@ func (s *Store) LookupSCIMConfigBySSOConnectionID(ctx context.Context, ssoConnID
 	return result, nil
 }
 
-// UpdateSCIMConfig updates the enabled flag and default role for an org's SCIM config.
-func (s *Store) UpdateSCIMConfig(ctx context.Context, orgID uuid.UUID, enabled bool, defaultRole string) error {
-	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		return q.UpdateSCIMConfig(ctx, generated.UpdateSCIMConfigParams{
-			OrgID:       orgID,
-			Enabled:     enabled,
-			DefaultRole: defaultRole,
+// UpdateSCIMConfig applies edit to the org's SCIM config and returns it as it was before and
+// after, or (nil, nil, nil) if the org has none (see editRow). edit changes Enabled and
+// DefaultRole in place.
+func (s *Store) UpdateSCIMConfig(ctx context.Context, orgID uuid.UUID, edit func(cfg *SCIMConfigRow) error) (before, after *SCIMConfigRow, err error) {
+	return editRow(ctx, s, orgID, "scim config",
+		func(q *generated.Queries) (SCIMConfigRow, error) {
+			return q.GetSCIMConfigForUpdate(ctx, orgID)
+		},
+		edit,
+		func(q *generated.Queries, cfg *SCIMConfigRow) (SCIMConfigRow, error) {
+			return q.UpdateSCIMConfig(ctx, generated.UpdateSCIMConfigParams{
+				OrgID:       orgID,
+				Enabled:     cfg.Enabled,
+				DefaultRole: cfg.DefaultRole,
+			})
 		})
-	})
 }
 
 // RotateSCIMToken replaces the token hash and prefix for an org's SCIM config.

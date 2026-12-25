@@ -21,6 +21,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/scarson/cvert-ops/internal/metrics"
+	apptestutil "github.com/scarson/cvert-ops/internal/testutil"
 )
 
 func TestSyslogWriter_Disabled(t *testing.T) {
@@ -270,6 +271,26 @@ func listenSyslog(t *testing.T, addr string) net.Listener {
 	return ln
 }
 
+// stoppedCollector returns the address of a TCP collector that has stopped: connections
+// to it are refused until the test listens on it again. A connection the collector
+// accepted stays open until the test ends. That keeps the port in use, so the system does
+// not give it to another test's server or client in the meantime.
+func stoppedCollector(t *testing.T) string {
+	t.Helper()
+	ln := listenSyslog(t, "127.0.0.1:0")
+	addr := ln.Addr().String()
+	client, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", addr)
+	if err != nil {
+		t.Fatalf("dial the collector: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	acceptSyslog(t, ln)
+	if err := ln.Close(); err != nil {
+		t.Fatalf("close listener: %v", err)
+	}
+	return addr
+}
+
 func newTestSyslogWriter(t *testing.T, addr, format string) *SyslogWriter {
 	t.Helper()
 	sw, err := NewSyslogWriter(addr, format)
@@ -305,7 +326,8 @@ func TestSyslogWriter_TCPMessagesAreDelimited(t *testing.T) {
 }
 
 // TestSyslogWriter_ReconnectsAfterCollectorRestart restarts the collector on the same
-// address and sends while it is down.
+// address and sends while it is down. The connection the first collector accepted, which
+// it ends first, keeps the port in use meanwhile, as in stoppedCollector.
 func TestSyslogWriter_ReconnectsAfterCollectorRestart(t *testing.T) {
 	t.Parallel()
 	ln := listenSyslog(t, "127.0.0.1:0")
@@ -336,17 +358,19 @@ func TestSyslogWriter_ReconnectsAfterCollectorRestart(t *testing.T) {
 	}
 }
 
-// TestSyslogWriter_CollectorDownAtStart starts the collector after the writer.
+// TestSyslogWriter_CollectorDownAtStart starts the collector after the writer has logged
+// that it could not connect. It is serial: it captures the process-wide default logger.
 func TestSyslogWriter_CollectorDownAtStart(t *testing.T) {
-	t.Parallel()
-	ln := listenSyslog(t, "127.0.0.1:0")
-	addr := ln.Addr().String()
-	if err := ln.Close(); err != nil {
-		t.Fatalf("close listener: %v", err)
-	}
+	logs := apptestutil.CaptureDefaultLog(t, apptestutil.JSONLog, nil)
+	addr := stoppedCollector(t)
 	sw := newTestSyslogWriter(t, "tcp://"+addr, "json")
 
 	mustSend(t, sw, Event{Type: "early"})
+	for deadline := time.Now().Add(10 * time.Second); len(logs.JSONRecords(t, "address", addr)) == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the writer logged no failed attempt to reach the collector:\n%s", logs)
+		}
+	}
 	_, r := acceptSyslog(t, listenSyslog(t, addr))
 	if got := syslogEventTypes(t, r, 1); got[0] != "early" {
 		t.Errorf("event = %v, want early", got)
@@ -356,12 +380,9 @@ func TestSyslogWriter_CollectorDownAtStart(t *testing.T) {
 // TestSyslogWriter_FullQueueDropsAndCounts sends more events than the queue holds to a
 // collector that is down. It is serial: it reads the process-wide drop counter.
 func TestSyslogWriter_FullQueueDropsAndCounts(t *testing.T) {
-	ln := listenSyslog(t, "127.0.0.1:0")
-	addr := ln.Addr().String()
-	if err := ln.Close(); err != nil {
-		t.Fatalf("close listener: %v", err)
-	}
-	sw := newTestSyslogWriter(t, "tcp://"+addr, "json")
+	// Nothing listens on port 1. A port that a closed listener had can belong to a server
+	// of another package's tests, which run at the same time.
+	sw := newTestSyslogWriter(t, "tcp://127.0.0.1:1", "json")
 	before := testutil.ToFloat64(metrics.SecurityEventsSyslogDropped)
 
 	// One event may have left the queue for the delivery that is being retried.

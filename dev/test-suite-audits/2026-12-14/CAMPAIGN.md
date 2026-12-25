@@ -54,6 +54,8 @@ It does not change `internal/testutil`.
 
 **Update, 2026-12-14 about 15:00 UTC.** That session's implementation is done and in Codex review; whole-package runs of `internal/store`, `internal/alert` and `internal/notify` passed after its first round of fixes. Its PR now also changes, for a tenant-isolation fix to report digests that its coordinator approved: `internal/store/queries/report_channels.sql` and the generated file, `internal/store/report_channel.go`, `internal/store/scheduled_report.go`, `internal/store/report_channel_test.go` and `internal/notify/worker_test.go`. Campaign sessions leave those alone too. No campaign unit in flight touches them.
 
+**Update, 2026-12-22 21:12 UTC. The fan-out work merged to `dev` as PR #540 at 16:23 UTC on 2026-12-22 (`31e69d57`); its claim on the files above has ended.** The general rule of this section now decides each file: at 21:11 UTC six other pull requests to `dev` were open (#539, #562, #565, #566, #568, #569), and #565 and #566 change several of the formerly held test files in `internal/store`, `internal/notify` and `internal/alert`. A campaign unit starts only when no open pull request changes its files. The `alert-notify`, `store-data` and `infra` sessions were told at 21:12 UTC.
+
 The session "CVErt Ops agent accessibility assessment" is fixing API contract defects. At 2026-12-14 07:12 UTC it had two open PRs to `dev`, and the general rule above applies to their files until each merges:
 
 - PR #331 (CVE search filter and version check): `internal/api/check_test.go`, `cves_test.go`, and `web/src/lib/api/schema.d.ts`.

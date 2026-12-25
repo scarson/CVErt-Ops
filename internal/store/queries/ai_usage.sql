@@ -2,22 +2,28 @@
 -- ABOUTME: Counters are per-org per-feature per-day; overrides are per-org per-feature.
 
 -- name: IncrementAIUsage :one
+-- Counts one request against daily_limit on the current UTC day and returns that day. Returns
+-- no row, and changes nothing, when the count has reached the limit. The ON CONFLICT condition
+-- reads the latest committed count, so concurrent requests cannot pass the limit together. A
+-- negative limit is unlimited. A limit of 0 must not insert the first row either.
 INSERT INTO ai_usage_counters (org_id, feature, date, count, input_tokens, output_tokens)
-VALUES ($1, $2, CURRENT_DATE, 1, 0, 0)
+SELECT @org_id::uuid, @feature::text, (now() AT TIME ZONE 'UTC')::date, 1, 0, 0
+WHERE @daily_limit::bigint <> 0
 ON CONFLICT (org_id, feature, date)
 DO UPDATE SET count = ai_usage_counters.count + 1
-RETURNING count;
+WHERE @daily_limit::bigint < 0 OR ai_usage_counters.count < @daily_limit::bigint
+RETURNING date;
 
 -- name: DecrementAIUsage :exec
 UPDATE ai_usage_counters
 SET count = GREATEST(count - 1, 0)
-WHERE org_id = $1 AND feature = $2 AND date = CURRENT_DATE;
+WHERE org_id = $1 AND feature = $2 AND date = $3;
 
 -- name: UpdateAIUsageTokens :exec
 UPDATE ai_usage_counters
-SET input_tokens = input_tokens + $3,
-    output_tokens = output_tokens + $4
-WHERE org_id = $1 AND feature = $2 AND date = CURRENT_DATE;
+SET input_tokens = input_tokens + $4,
+    output_tokens = output_tokens + $5
+WHERE org_id = $1 AND feature = $2 AND date = $3;
 
 -- name: GetAIQuotaOverride :one
 SELECT daily_limit FROM ai_quota_overrides

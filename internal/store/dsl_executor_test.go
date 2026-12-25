@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"testing"
 	"time"
 
@@ -64,14 +65,10 @@ func TestExecuteDSLQuery_StatusFilter(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
-	for cveID, status := range map[string]any{"CVE-2024-NOSTATUS": nil, "CVE-2024-REJECTED": "Rejected"} {
-		_, err := s.DB().ExecContext(ctx, `
-			INSERT INTO cves (cve_id, status, severity, material_hash) VALUES ($1, $2, 'critical', $3)`,
-			cveID, status, uuid.New().String())
-		if err != nil {
-			t.Fatalf("insert %s: %v", cveID, err)
-		}
-	}
+	// CISA KEV sends no status, so the CVE's status is NULL.
+	const noStatus, rejected = "CVE-2024-1001", "CVE-2024-1002"
+	s.IngestCVEs(t, ctx, "kev", []testutil.CVESpec{{ID: noStatus, Severity: "critical"}})
+	s.IngestCVEs(t, ctx, "nvd", []testutil.CVESpec{{ID: rejected, Status: "Rejected", Severity: "critical"}})
 
 	rule := dsl.Rule{
 		Logic: dsl.LogicAnd,
@@ -88,21 +85,21 @@ func TestExecuteDSLQuery_StatusFilter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExecuteDSLQuery: %v", err)
 	}
-	if len(results) != 1 || results[0].CveID != "CVE-2024-NOSTATUS" {
-		t.Fatalf("results = %+v, want only CVE-2024-NOSTATUS", results)
+	if len(results) != 1 || results[0].CveID != noStatus {
+		t.Fatalf("results = %+v, want only %s, which has no status", results, noStatus)
 	}
 }
 
 // TestExecuteDSLQuery_SeverityMatchesStoredCase verifies a rule, which only accepts
-// lowercase severities, matches values as feeds store them: NVD and MITRE uppercase,
-// GHSA lowercase.
+// lowercase severities, matches values as feeds store them: NVD and MITRE uppercase, and
+// a custom feed in whatever case its source sends.
 func TestExecuteDSLQuery_SeverityMatchesStoredCase(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
 	s.SeedTestCVE(t, "CVE-2024-NVD", "CRITICAL", nil)
-	s.SeedTestCVE(t, "CVE-2024-GHSA", "critical", nil)
+	s.SeedTestCVE(t, "CVE-2024-CUSTOM", "critical", nil)
 	s.SeedTestCVE(t, "CVE-2024-LOW", "LOW", nil)
 
 	rule := dsl.Rule{
@@ -124,8 +121,8 @@ func TestExecuteDSLQuery_SeverityMatchesStoredCase(t *testing.T) {
 	for _, r := range results {
 		got[r.CveID] = true
 	}
-	if len(got) != 2 || !got["CVE-2024-NVD"] || !got["CVE-2024-GHSA"] {
-		t.Fatalf("matched %v, want CVE-2024-NVD and CVE-2024-GHSA", got)
+	if len(got) != 2 || !got["CVE-2024-NVD"] || !got["CVE-2024-CUSTOM"] {
+		t.Fatalf("matched %v, want CVE-2024-NVD and CVE-2024-CUSTOM", got)
 	}
 }
 
@@ -316,42 +313,43 @@ func TestExecuteDSLQuery_ExcludesRejectedWithdrawn(t *testing.T) {
 	}
 }
 
-// TestExecuteDSLQuery_EmptySeverityLists checks a null or empty severity list binds
-// as an empty array: not_in matches every CVE that is not rejected or withdrawn,
-// including CVEs with no severity, and in matches none.
-func TestExecuteDSLQuery_EmptySeverityLists(t *testing.T) {
+// TestExecuteDSLQuery_SeverityListsLeaveOutMissingSeverity checks that in and not_in divide
+// the visible CVEs that have a severity between them, and that neither matches one without:
+// SQL compares its NULL severity with a list as neither equal nor different.
+func TestExecuteDSLQuery_SeverityListsLeaveOutMissingSeverity(t *testing.T) {
 	t.Parallel()
 	tdb := testutil.NewCorpusDB(t)
 	ctx := context.Background()
 
-	want := map[string]bool{}
+	severities := map[string]string{} // of the visible CVEs that have one, in lower case
 	nullSeverity := 0
 	rows, err := tdb.DB().QueryContext(ctx, `
-		SELECT cve_id, severity IS NULL FROM cves
+		SELECT cve_id, COALESCE(lower(severity), ''), severity IS NULL FROM cves
 		WHERE COALESCE(lower(status), '') NOT IN ('rejected', 'withdrawn')`)
 	if err != nil {
 		t.Fatalf("read visible CVEs: %v", err)
 	}
 	for rows.Next() {
-		var id string
+		var id, severity string
 		var isNull bool
-		if err := rows.Scan(&id, &isNull); err != nil {
+		if err := rows.Scan(&id, &severity, &isNull); err != nil {
 			t.Fatalf("scan visible CVE: %v", err)
 		}
-		want[id] = true
 		if isNull {
 			nullSeverity++
+			continue
 		}
+		severities[id] = severity
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read visible CVEs: %v", err)
 	}
 	_ = rows.Close()
-	if len(want) == 0 || len(want) > 100 {
-		t.Fatalf("corpus has %d visible CVEs; the test reads one page of at most 100", len(want))
+	if n := len(severities) + nullSeverity; n == 0 || n > 100 {
+		t.Fatalf("corpus has %d visible CVEs; the test reads one page of at most 100", n)
 	}
 	if nullSeverity == 0 {
-		t.Fatal("corpus has no visible CVE with NULL severity; the not_in case would not cover one")
+		t.Fatal("corpus has no visible CVE with NULL severity; no case would cover one")
 	}
 
 	run := func(op, value string) []string {
@@ -380,19 +378,29 @@ func TestExecuteDSLQuery_EmptySeverityLists(t *testing.T) {
 		return ids
 	}
 
-	for _, value := range []string{"null", "[]"} {
-		got := run("not_in", value)
-		gotSet := map[string]bool{}
-		for _, id := range got {
-			gotSet[id] = true
+	for _, list := range [][]string{{"high"}, {"critical", "low"}} {
+		value, err := json.Marshal(list)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if len(got) != len(want) || !reflect.DeepEqual(gotSet, want) {
-			t.Errorf("severity not_in %s matched %d CVEs, want all %d visible CVEs (%d with NULL severity)",
-				value, len(got), len(want), nullSeverity)
+		var wantIn, wantNotIn []string
+		for id, severity := range severities {
+			if slices.Contains(list, severity) {
+				wantIn = append(wantIn, id)
+			} else {
+				wantNotIn = append(wantNotIn, id)
+			}
 		}
-
-		if got := run("in", value); len(got) != 0 {
-			t.Errorf("severity in %s matched %v, want none", value, got)
+		if len(wantIn) == 0 || len(wantNotIn) == 0 {
+			t.Fatalf("corpus has %d CVEs in %s and %d not in it", len(wantIn), value, len(wantNotIn))
+		}
+		for op, want := range map[string][]string{"in": wantIn, "not_in": wantNotIn} {
+			got := run(op, string(value))
+			slices.Sort(got)
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Errorf("severity %s %s matched %v, want %v (%d visible CVEs have no severity)", op, value, got, want, nullSeverity)
+			}
 		}
 	}
 }

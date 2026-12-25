@@ -3,17 +3,16 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/danielgtaylor/huma/v2/validation"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
@@ -22,21 +21,21 @@ import (
 	"github.com/scarson/cvert-ops/internal/store"
 )
 
-// maxNlQueryLength is the most characters, not bytes, a saved search's natural-language
-// query can have: the table's CHECK (char_length(nl_query) <= 1000).
+// maxNlQueryLength is the most characters, not bytes, a natural-language query can have, in a
+// search and in a saved search, whose table has CHECK (char_length(nl_query) <= 1000).
 const maxNlQueryLength = 1000
 
 // ── Request / response types ────────────────────────────────────────────────────
 
 type createSavedSearchRequest struct {
-	Name      string          `json:"name"`
+	Name      string          `json:"name" maxLength:"255"`
 	QueryJSON json.RawMessage `json:"query_json"`
 	NlQuery   *string         `json:"nl_query,omitempty"`
 	IsShared  bool            `json:"is_shared"`
 }
 
 type patchSavedSearchRequest struct {
-	Name      *string          `json:"name,omitempty"`
+	Name      *string          `json:"name,omitempty" maxLength:"255"`
 	QueryJSON *json.RawMessage `json:"query_json,omitempty"`
 	NlQuery   *string          `json:"nl_query,omitempty"`
 	IsShared  *bool            `json:"is_shared,omitempty"`
@@ -82,28 +81,20 @@ func savedSearchForCaller(row *store.SavedSearchRow, callerID uuid.UUID) savedSe
 	return savedSearchEntry{SavedSearch: savedSearchToEntry(row), IsCreator: isSavedSearchCreator(row, callerID)}
 }
 
-// validateDSL parses and validates a DSL query JSON blob. It returns the 422
-// error detail for an invalid query, or nil. A key the DSL does not define is
-// located like the request body's own unknown members: at
-// body.query_json.conditions[i].<key>, or body.query_json.<key> for a key of
-// the query object.
-func validateDSL(queryJSON json.RawMessage) *huma.ErrorDetail {
+// parseSearchQuery parses and validates the query of a saved search. It returns the error
+// details of a 422 for an invalid query, or none. base locates the query. Each error is at
+// the condition it is about, as an alert rule's are, at base.<key> for logic, conditions or
+// a key the query does not have, or at base when the value is no query at all.
+func parseSearchQuery(queryJSON json.RawMessage, base string) (dsl.Rule, []*huma.ErrorDetail) {
 	rule, err := dsl.Parse(queryJSON)
-	if unknown, ok := errors.AsType[*dsl.UnknownKeyError](err); ok {
-		loc := "body.query_json." + unknown.Key
-		if unknown.Index >= 0 {
-			loc = "body.query_json.conditions[" + strconv.Itoa(unknown.Index) + "]." + unknown.Key
-		}
-		return &huma.ErrorDetail{Message: validation.MsgUnexpectedProperty, Location: loc}
-	}
 	if err != nil {
-		return &huma.ErrorDetail{Message: "invalid query_json: " + err.Error(), Location: "body.query_json"}
+		fault := dsl.LocateParseError(err)
+		if fault.Index < 0 && fault.Field == "" {
+			return dsl.Rule{}, []*huma.ErrorDetail{{Message: fault.Message, Location: base}}
+		}
+		return dsl.Rule{}, dslErrorDetailsUnder(base, []dsl.ValidationError{fault})
 	}
-	valErrs, _, _ := dsl.Validate(rule, false)
-	if hasBlockingErrors(valErrs) {
-		return &huma.ErrorDetail{Message: "query_json validation failed", Location: "body.query_json"}
-	}
-	return nil
+	return rule, dslErrorDetailsUnder(base, dsl.ValidateSearch(rule))
 }
 
 // savedSearchNameInUse is the detail of the 409 for a name in use. Names are unique per
@@ -147,8 +138,8 @@ func (srv *Server) createSavedSearchHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if detail := validateDSL(req.QueryJSON); detail != nil {
-		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
+	if _, details := parseSearchQuery(req.QueryJSON, "body.query_json"); len(details) > 0 {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", details...)
 		return
 	}
 
@@ -272,42 +263,10 @@ func (srv *Server) patchSavedSearchHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// Fetch existing search.
-	existing, err := srv.store.GetSavedSearch(r.Context(), orgID, id)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "get saved search for patch", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if existing == nil {
-		writeProblem(w, http.StatusNotFound, "not found")
-		return
-	}
-
-	oldEntry := savedSearchToEntry(existing)
-
-	// RBAC: private → only creator; shared → creator OR admin+.
-	if !canModifySavedSearch(existing, userID, role) {
-		writeProblem(w, http.StatusForbidden, "forbidden")
-		return
-	}
-
 	var req patchSavedSearchRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-
-	// Apply updates (read-then-write).
-	params := store.UpdateSavedSearchParams{
-		Name:      existing.Name,
-		QueryJSON: existing.QueryJSON,
-		IsShared:  existing.IsShared,
-	}
-	if existing.NlQuery.Valid {
-		s := existing.NlQuery.String
-		params.NlQuery = &s
-	}
-
 	if req.Name != nil {
 		if strings.TrimSpace(*req.Name) == "" {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
@@ -318,7 +277,6 @@ func (srv *Server) patchSavedSearchHandler(w http.ResponseWriter, r *http.Reques
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 			return
 		}
-		params.Name = *req.Name
 	}
 	if req.NlQuery != nil && utf8.RuneCountInString(*req.NlQuery) > maxNlQueryLength {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
@@ -326,28 +284,33 @@ func (srv *Server) patchSavedSearchHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if req.QueryJSON != nil {
-		// Validate the provided DSL.
-		if detail := validateDSL(*req.QueryJSON); detail != nil {
-			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
+		if _, details := parseSearchQuery(*req.QueryJSON, "body.query_json"); len(details) > 0 {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", details...)
 			return
 		}
-		params.QueryJSON = *req.QueryJSON
-	}
-	if req.NlQuery != nil {
-		params.NlQuery = req.NlQuery
-	}
-	if req.IsShared != nil {
-		params.IsShared = *req.IsShared
 	}
 
-	updated, err := srv.store.UpdateSavedSearch(r.Context(), orgID, id, params)
-	if err != nil {
-		if isUniqueViolation(err) {
-			writeProblem(w, http.StatusConflict, savedSearchNameInUse)
-			return
+	existing, updated, err := srv.store.UpdateSavedSearch(r.Context(), orgID, id, func(search *store.SavedSearchRow) error {
+		// RBAC: private → only creator; shared → creator OR admin+.
+		if !canModifySavedSearch(search, userID, role) {
+			return &editRefusal{status: http.StatusForbidden, detail: "forbidden"}
 		}
-		slog.ErrorContext(r.Context(), "update saved search", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
+		if req.Name != nil {
+			search.Name = *req.Name
+		}
+		if req.QueryJSON != nil {
+			search.QueryJSON = *req.QueryJSON
+		}
+		if req.NlQuery != nil {
+			search.NlQuery = sql.NullString{String: *req.NlQuery, Valid: true}
+		}
+		if req.IsShared != nil {
+			search.IsShared = *req.IsShared
+		}
+		return nil
+	})
+	if err != nil {
+		writeEditError(w, r, err, "update saved search", "", savedSearchNameInUse)
 		return
 	}
 	if updated == nil {
@@ -363,7 +326,7 @@ func (srv *Server) patchSavedSearchHandler(w http.ResponseWriter, r *http.Reques
 		EntityID:   id.String(),
 		EntityName: updated.Name,
 		Success:    true,
-		OldState:   oldEntry,
+		OldState:   savedSearchToEntry(existing),
 		NewState:   savedSearchToEntry(updated),
 	})
 }
@@ -465,17 +428,10 @@ func (srv *Server) executeSavedSearchHandler(w http.ResponseWriter, r *http.Requ
 	}
 
 	// Parse, validate, compile DSL.
-	rule, parseErr := dsl.Parse(row.QueryJSON)
-	if parseErr != nil {
-		slog.ErrorContext(r.Context(), "saved search: dsl parse", "error", parseErr)
-		writeProblem(w, http.StatusUnprocessableEntity, "saved search has invalid query")
-		return
-	}
-
-	valErrs, _, _ := dsl.Validate(rule, false)
-	if hasBlockingErrors(valErrs) {
-		slog.ErrorContext(r.Context(), "saved search: dsl validation failed", "errors", valErrs)
-		writeProblem(w, http.StatusUnprocessableEntity, "saved search has invalid query")
+	rule, errs := parseSearchQuery(row.QueryJSON, "query_json")
+	if len(errs) > 0 {
+		slog.ErrorContext(r.Context(), "saved search: stored query is invalid", "search_id", row.ID, "error", errs[0])
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "saved search has invalid query", errs...)
 		return
 	}
 

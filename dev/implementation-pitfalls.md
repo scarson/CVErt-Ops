@@ -25,11 +25,11 @@ This document serves three audiences. Start here, then go directly to the sectio
 | § | Section | You're working on... | Entries | Checklist |
 |---|---------|---------------------|---------|-----------|
 | 1 | [Feed Adapters & Data Ingestion](#1-feed-adapters--data-ingestion) | Feed adapters, streaming, ZIP, cursors, aliases | FEED-1 – FEED-29 | §1.C |
-| 2 | [Database & Query Patterns](#2-database--query-patterns) | Store methods, migrations, SQL, RLS, transaction helpers | DB-1 – DB-29 | §2.C |
+| 2 | [Database & Query Patterns](#2-database--query-patterns) | Store methods, migrations, SQL, RLS, transaction helpers | DB-1 – DB-30 | §2.C |
 | 3 | [Authentication & Security](#3-authentication--security) | Auth, OAuth, JWT, API keys, MFA, lockout, secrets, DBSC | AUTH-1 – AUTH-38 | §3.C |
-| 4 | [API Design & HTTP](#4-api-design--http) | HTTP handlers, middleware, pagination, validation | API-1 – API-17 | §4.C |
-| 5 | [Notification & Alert Evaluation](#5-notification--alert-evaluation) | Alerts, delivery, webhooks, fan-out, debounce | NOTIFY-1 – NOTIFY-27 | §5.C |
-| 6 | [Architecture & Operations](#6-architecture--operations) | Startup, config, deployment, scheduling, cross-cutting | ARCH-1 – ARCH-48 | §6.C |
+| 4 | [API Design & HTTP](#4-api-design--http) | HTTP handlers, middleware, pagination, validation | API-1 – API-19 | §4.C |
+| 5 | [Notification & Alert Evaluation](#5-notification--alert-evaluation) | Alerts, delivery, webhooks, fan-out, debounce | NOTIFY-1 – NOTIFY-30 | §5.C |
+| 6 | [Architecture & Operations](#6-architecture--operations) | Startup, config, deployment, scheduling, cross-cutting | ARCH-1 – ARCH-49 | §6.C |
 | A | [Historical Changelog](#appendix-a-historical-changelog) | Provenance, validation dates, review process meta-observations | — | — |
 | B | [Unified Summary Table](#appendix-b-unified-summary-table) | All pitfalls at a glance, with severity and status | — | — |
 | C | [Document Maintenance Guide](#appendix-c-document-maintenance-guide) | How to update this document correctly | — | — |
@@ -89,8 +89,8 @@ if _, err := dec.Token(); err != nil { return err } // consume ']'
 ```go
 f, err := os.CreateTemp("", "cvert-bulk-*.zip")
 if err != nil { return err }
-defer os.Remove(f.Name())
-defer f.Close()
+os.Remove(f.Name()) // no name left behind if the process is killed; the open file stays readable
+defer f.Close()     // on Windows an open file cannot be removed, so remove it here
 if _, err := io.Copy(f, resp.Body); err != nil { return err }
 info, err := f.Stat()
 if err != nil { return err }
@@ -105,6 +105,8 @@ for _, entry := range zr.File {
     // process record
 }
 ```
+Remove the directory entry right after creating the file, not in a `defer`: a killed process runs no `defer`, and each kill would leave a multi-GB archive in the temp directory. `feed.DownloadToTemp` does this, and its `TempFile.Close` removes the file on Windows, which does not remove an open file.
+
 For local file paths (`import-bulk` CLI), skip the temp file — pass the local `os.File` directly to `zip.NewReader`.
 
 **The Lesson:** Go's `archive/zip` and `archive/tar` have different reader interfaces. ZIP requires seekable access to read the central directory at the end of the file. Any code that processes ZIP archives from HTTP must account for this. `io.ReadAll()` for large files is never the answer — always ask "what is the interface this library actually requires?" before writing the integration.
@@ -915,7 +917,7 @@ The prescribed sort order: `cve_references` by `url_canonical ASC`, `cve_affecte
 
 **The Flaw:** The `ai_request_log` table has `input_tokens INT NULL` and `output_tokens INT NULL`. A helper function `toNullInt32(v int32)` was used to convert Go values to `sql.NullInt32`. The implementation treated `0` as "no value" and mapped it to `NULL`.
 
-**Status: DIVERGED — `toNullInt32()` maps 0 to NULL. Zero token counts are indistinguishable from "not measured."**
+**Status: FIXED — `InsertAIRequestLog` stores every token count as given, so a request that used no tokens has 0.**
 
 **Why It Matters:** An LLM response that consumed 0 output tokens (e.g., the model returned an empty structured response that was parsed from headers, or a cached response with no generation) is a valid measurement. Mapping `0 -> NULL` loses the distinction between "we measured the token count and it was zero" and "we didn't measure the token count." This corrupts analytics: `AVG(output_tokens)` excludes NULL rows, so zero-token responses are invisible in cost tracking. For billing purposes, the difference between "zero cost" and "unknown cost" matters.
 
@@ -938,14 +940,20 @@ Alternatively, if the helper takes a plain `int32`, document that `0` is a valid
 
 **The Flaw:** `cve_references` had btree indexes on `(cve_id, url_canonical)` and on `url_canonical`. A btree row holds at most 2,704 bytes (after PostgreSQL compresses the key), and a reference URL has no length bound. Red Hat sends a reference over 3,000 bytes for CVE-2006-4339.
 
-**Status: FIXED — migration 000060 enforces reference uniqueness on `text_key_digest(url_canonical)`, a SHA-256 digest, and drops the index on `url_canonical` alone, which no query used. Migration 000061 does the same for `cve_affected_cpes`, keys `cve_cpe_matches_check_idx` on `left(cpe_normalized, 512)`, and drops two indexes no query could use. The merge leaves out package names over 1,024 bytes (`maxIndexedPackageNameBytes`).**
+**Status: FIXED — migration 000060 enforces reference uniqueness on `text_key_digest(url_canonical)`, a SHA-256 digest, and drops the index on `url_canonical` alone, which no query used. Migration 000061 does the same for `cve_affected_cpes`, keys `cve_cpe_matches_check_idx` on `left(cpe_normalized, 512)`, and drops two indexes no query could use. The merge leaves out package names over 1,024 bytes (`maxIndexedPackageNameBytes`), and ecosystems (unless a shorter one covers the entry), severities, CWE IDs, vendor severities and vendor fix states over 256 (`maxIndexedLabelBytes`). It refuses a record whose CVE ID or source ID is over 512 bytes with `ErrIDTooLong`, which the feed handler skips.**
 
 **Why It Matters:** The insert fails with `index row size N exceeds btree version 4 maximum 2704` (SQLSTATE 54000). That rolls back the merge of the CVE, and the feed job stops at the same record on every run. Red Hat failed this way on every run of a full ingest and never recorded a success. Nothing in the data looks wrong until a feed sends one long value.
 
 **The Fix:** Index a bounded form of any feed-supplied text that has no length limit:
 - for uniqueness, an IMMUTABLE digest of the value (`text_key_digest` in migration 000060), and name the same expression in the `ON CONFLICT` target
 - for prefix or equality lookups that tolerate truncation, `left(value, N)` with the query's bounds cut the same way and a recheck of the whole value (`cve_cna_affected_check_idx` in migration 000059, `cve_cpe_matches_check_idx` in migration 000061)
-- or refuse the value where it is parsed or merged, when no value that long can be real (`maxPackageKeyBytes` in `internal/ecosystem/purl.go`, `maxIndexedPackageNameBytes` in `internal/merge/pipeline.go`). Allow for folding: `lower()` can make text longer in bytes.
+- or refuse the value where it is parsed or merged, when no value that long can be real (`maxPackageKeyBytes` in `internal/ecosystem/purl.go`, the bounds in `internal/merge/index_bounds.go`). Allow for folding: `lower()` can make text longer in bytes. The row limit applies to all of an index's columns together, so bound every one of them, with bounds that add up to less than the limit. Drop the value before the merge resolves fields and computes hashes (`dropUnindexable`), not at the insert: a value that is hashed but not stored makes a change to it fire alert rules for a CVE that shows no change.
+
+A GIN index has a limit too, 2,712 bytes for one key, so an array of feed text such as `cves.cwe_ids` needs the same bound.
+
+A `tsvector` holds at most 1,048,575 bytes of words and positions, and `to_tsvector` fails above that with `string is too long for tsvector` (also SQLSTATE 54000). The document can be longer than its text: hyphenated words are stored whole and in parts, and 3.1 times was measured. So bound the text, not the document (`searchTextOf` in `internal/merge/search_text.go`), in the one place that every writer of the document uses.
+
+Leaving a value out must not make a CVE read as "not affected". Where a shorter value covers it, store that one without what depended on the rest (`coveringEntry`), and where a reader shows less than the source sent, let it say so (`sources_unavailable` in the fix-status view).
 
 An index that no query can use still fails the insert, so drop it rather than bound it.
 
@@ -1002,7 +1010,7 @@ On the candidate paths the `OR`-ed range and name terms cost planning time inste
 
 **The Flaw:** A CPE watchlist item was matched with `cpe_normalized LIKE (item || '%')`, which reads the item as a pattern. In a `LIKE` pattern `_` matches any character, `%` any text, and a backslash makes the next character literal and is itself dropped. CPE 2.3 names hold backslashes, which escape punctuation, and underscores, which stand for spaces, and nothing keeps a percent sign out.
 
-**Status: FIXED — `WatchlistCPEMatchSQL` (`internal/alert/dsl/compiler.go`) uses `starts_with(stored, prefix)`.**
+**Status: FIXED — `WatchlistCPEMatchSQL` (`internal/alert/dsl/compiler.go`) compares the prefix with the stored CPE cut to the prefix's length, `left(stored, length(prefix)) = prefix`, the equality form of `starts_with(stored, prefix)`. Rule evaluation needs the equality to look items up by hash (DB-30).**
 
 **Why It Matters:** It fails in both directions, with no error:
 - `cpe:2.3:a:gnu:g\+\+:` never matched the stored `cpe:2.3:a:gnu:g\+\+:9.1:...`, because the pattern looks for `g++`. The item looks valid and no alert ever comes: a missed alert.
@@ -1011,6 +1019,38 @@ On the candidate paths the `OR`-ed range and name terms cost planning time inste
 **The Fix:** For a prefix of stored or user text, use `starts_with(value, prefix)` or `value ^@ prefix`, and `strpos` for a substring. Where `LIKE` or `ILIKE` is needed, such as for a trigram index, escape `\`, `%` and `_` in the text first.
 
 **The Lesson:** Text from a user or a feed is data, not a pattern. Test a text match with values that hold a backslash, an underscore and a percent sign; plain names pass either way.
+
+---
+
+### DB-30: The Planner Expects One Row From an Org's List, Whatever Its Size
+
+**The Flaw:** A rule's CPE watchlist condition was `EXISTS (SELECT 1 FROM (<the list's CPE items>) item JOIN cve_affected_cpes cac ON starts_with(cac.cpe_normalized, item.prefix) WHERE cac.cve_id = cves.cve_id)`. The filters on list, org, item type and `deleted_at`, and the RLS policy, multiply to an estimate of about one item for a list of any size. Two bad plans follow, on 200,000 CVEs and 1,000,000 CPEs in PostgreSQL 18:
+- **Items times CPEs.** A nested loop compared every item with every CPE.
+- **The whole table for one batch.** For an `EXISTS` that is `OR`-ed with others, PostgreSQL can run the subquery per outer row or build the set of every matching CVE once (a hashed SubPlan). With 5,000 candidate CVEs it built the set from all 1,000,000 CPEs, so a batch with a list of 200 items took 85 s of CPU time.
+
+Rewriting the condition as an equality, the usual cure, is not enough: with one row expected, the planner still chose a nested loop, and `cac.cve_id = ... JOIN watchlist_items ON prefix = left(cac.cpe_normalized, len)` over 5,000 CVEs also ran past 100 s.
+
+**Status: FIXED — `watchlistsCPEMatchSQL` and `watchlistsPackageMatchSQL` (`internal/alert/dsl/compiler.go`).** Rules (`watchlistExpr`) and digests (`WatchlistCVESetSQL`) are built from both, with `watchlistsCPEStartSQL` and `watchlistsPackageNameSQL` before them where a statement can cover the whole corpus. The package branch had the same flaw: a join that compared every item with every stored package took 4.9 s of CPU time for 5 items and 5,000 candidates, and was cancelled at 90 s for 200 items. `digestStatement` looks the changed CVEs up in that set with the cast to a number. A bare `IN` became a nested loop there: a digest covers the newest CVEs, the statistics end before them, and the planner expected one or two.
+
+**Why It Matters:** Batch and activation give a rule statement up to 5,000 candidates and a dry run gives it none, so a rule with a list of a few hundred items hits its statement timeout. Realtime evaluation, with one candidate, shows nothing.
+
+**The Fix:** Write the shape so that a good plan does not depend on the estimate:
+- **Look items up with `key IN (SELECT ...)` where `key` reads the outer row,** here the CPE cut to a length, or the package's folded name with an ecosystem that covers its own. It stays a hashed SubPlan: the items are read once and each lookup is one probe. A join on the same equality is planned from the estimate.
+- **Keep the planner's estimate of the looked-up rows low.** It hashes a SubPlan only when it expects the rows to fit in `work_mem` times `hash_mem_multiplier`, and otherwise reads all of them for every lookup. It expects 10 rows of an `unnest` in the select list, so for a role that the RLS policy does not apply to, such as a development database's superuser, a list of 10,000 package items passed 8 MB and every statement ran past 60 s, realtime with 120 packages 1.6 s. The policy hides this from the app role, because the planner expects it to pass one item in 200. `foldedPackageItemsSQL` adds a condition that is always true and counts the same, `(wi.package_name IS NOT NULL)::int = 1`.
+- **Correct the estimate where a set must be hashed: `(key IN (SELECT ...))::int = 1`.** PostgreSQL builds the set of matching CVEs only when it expects the set to fit in `work_mem` times `hash_mem_multiplier` (8 MB by default). It expects half of the rows to pass a bare `IN`, so about 1.3 million CPEs exceed that, and one row in 200 to pass a number compared with 1. With the limit halved, the bare form looked up every CVE, for twice the CPU time and 1.6 million buffer reads instead of 24,000.
+- **Read a small set used per row through `unnest(ARRAY(SELECT DISTINCT ...))`,** which is evaluated once per statement.
+- **Take the keys to try from the stored row, not from the items, where the row determines them.** An item of `Debian` or `Debian:12` covers a package of `Debian:12`, so the keys are the stored ecosystem and its starts up to each colon, a handful for the ecosystems that feeds send. Comparing the package with each different ecosystem of the items instead took 27 s of CPU time over the corpus for a list of 48 ecosystems, against 0.7 s. The items' CPE lengths are not known from a stored CPE, so there the keys come from the items. Bound the number of keys, because a feed's text has no length limit: a stored ecosystem with 10,000 colons took 18 s for one rule and one candidate. `splitEcosystemSQL` reads its first 256 characters, more than an item's ecosystem can hold.
+- **Rule most rows out with one lookup before a lookup for each length.** One lookup per CPE and item length is still too much for the whole corpus: 40 products of a real list have names of up to 40 different lengths, which took 13 s of CPU time, over the 10 s limit of a dry run. A CPE that matches an item also starts with some item's first *n* characters, *n* being the shortest item's length, so `watchlistsCPEStartSQL` tests that first and the list takes 0.4 s. It gains nothing when the list also holds an item as short as `cpe:2.3:a:`: the 13 s remain. With candidate IDs it is left out, because it adds about 0.4 ms of planning to each realtime check and a full batch takes about 0.5 s without it. `watchlistsPackageNameSQL` does the same for packages, by name alone: 0.5 s instead of 4 s over 918,000 packages. It gains nothing for a list of the most common names (3 to 4 s for 5,000 of them).
+- **Join the keys of a stored row instead of testing them in an `EXISTS` per row, and do not cast twice in a row.** Both spoil the plan around the lookup. The planner adds the cost of building the hash table to every row's `EXISTS`, and beside a cost that high it takes comparing every changed CVE with every match for as good as a hash join. Each `(…)::int = 1` also counts as one row in 200, so two of them made it expect about one match. Either way a digest over 200,000 CVEs compared 339 million pairs for 200 package items, and ran past 90 s for 5,000. `watchlistsPackageMatchSQL` joins `coveringEcosystemsSQL` and ends in `IS TRUE`, which keeps the lookup out of the joins as the cast does but counts as half of the rows. Measure every statement that shares a condition: the rule statements were fast in both forms.
+- **Keep the added planning small: a rule is planned anew for each evaluation, most often for one candidate.** `foldedPackageItemsSQL` gives a PyPI item its second key with `unnest` in the select list, because the same rows from a join with `VALUES` added 0.1 ms to every evaluation.
+- **End a per-row `EXISTS` with `OFFSET 0` when the statement has candidate IDs.** It leaves only the lookup per CVE. Without it the planner built the set from the whole CPE table for 5,000 candidates, at 30 times the CPU time. Leave it out when there are no candidate IDs: for the whole corpus the set is the cheaper plan (0.8 s against 1.6 s for one item).
+- **Skip the branch with an uncorrelated `EXISTS` when the list has no item of its type.** Otherwise a list of CVE items pays for the CPE table.
+
+Putting all item types in one `cves.cve_id IN (... UNION ALL ...)`, as DB-27 does for conditions, was measured and not used: a page of a saved search (`ORDER BY ... LIMIT`) with a list of 2,000 CVE items went from 13 ms to about 1 s of CPU time, because the set is built before the first row.
+
+A list of 200 items and 5,000 candidates takes 0.2 s of CPU time in this form when the items have few different lengths, and 0.5 s for 35 lengths. A list of 200 or 5,000 package items also takes 0.2 s. `TestWatchlistCPE_WorkDoesNotGrowWithItems`, `TestWatchlistCPE_CorpusWorkDoesNotGrowWithItemLengths`, `TestWatchlistPackage_WorkDoesNotGrowWithItems`, `TestWatchlistPackage_CorpusRulesPackagesOutByName`, `TestWatchlistPackage_CorpusSetJoinsMatchesByHash`, `TestWatchlistPackage_LooksUpItemsWhateverTheirEstimate` and `TestWatchlistPackage_LongEcosystemIsTakenApartOnlySoFar` count the rows the plan handles, not time.
+
+**The Lesson:** An estimate for rows picked by tenant and list says nothing about their number. Measure such a condition with a large list, with items as different in length as real ones, and with a list that has no item of the type, for one candidate, for a full batch, for none, and for one page of a sorted search.
 
 ---
 
@@ -1035,6 +1075,7 @@ Use this checklist when reviewing store methods, migrations, or SQL queries.
 - [ ] **Cleanup delete re-check:** Does every `DELETE ... USING` a candidate CTE either lock the candidates in the CTE (`FOR UPDATE SKIP LOCKED`) or repeat the CTE's eligibility conditions on the outer `DELETE`, unless no statement can move a qualifying row back out of eligibility (DB-28)?
 - [ ] **One-statement upsert:** Is every insert-or-update of a row that another transaction can delete written as one `INSERT ... ON CONFLICT ... DO UPDATE`, never `ON CONFLICT DO NOTHING` followed by a separate `UPDATE` (DB-28)?
 - [ ] **Text is not a pattern:** Is user or feed text compared with `starts_with`, `^@` or `strpos`, or escaped before `LIKE`/`ILIKE` (DB-29)?
+- [ ] **List size the planner cannot see:** Was a condition over an org's list items measured with a large list, for one candidate, a full batch and none, and are the items looked up by hash whatever the planner expects (DB-30)?
 
 ---
 
@@ -1441,6 +1482,8 @@ _, err = tx.Exec("UPDATE password_reset_tokens SET used_at = now() WHERE token_h
 **The Lesson:** One-time-use tokens MUST be marked consumed in the same transaction as the action they authorize. A check-then-act pattern across transactions is never atomic. The gap between "check" and "act" is a race condition window whose width is the network round-trip plus the action's execution time — easily exploitable with concurrent requests.
 
 **Lock order:** An action that also writes the user's row and the user's other tokens must lock the `users` row first, before any token row, in every transaction that writes both. `Store.ResetPassword` marks all of the user's reset tokens used, so two resets with different tokens that each locked their own token first would wait for each other and one would fail with a deadlock (SQLSTATE 40P01). It reads the token unlocked, locks the user, then consumes the token, which refuses one used meanwhile.
+
+**MFA codes:** An MFA code is a one-time token too, and the action it authorizes is the session. `Store.AcceptMFACode` consumes the code, ends the browser's earlier session and starts the session in one transaction, with the tokens signed beforehand, so a sign-in that fails leaves a recovery code or an emailed code usable. A wrong guess still commits, because it must be counted.
 
 **Expensive work first:** Check the token, then acquire a limited resource such as a password hashing slot, then consume the token with the action. Consuming it first turns a 503 "please retry" into a dead link.
 
@@ -2052,6 +2095,30 @@ v1 `json.Unmarshal` also calls `UnmarshalJSONFrom`, so v1 callers keep working. 
 
 **The Lesson:** A struct tag is read by every library that reflects over the type, not only by the encoder. When a tag changes for one of them, regenerate every artifact the others derive from it (here `openapi.json` and `web/src/lib/api/schema.d.ts`) and diff it.
 
+### API-18: A Decision on a Row or a Count Read Before the Write's Transaction
+
+**The Flaw:** A PATCH handler reads a row, puts the request's fields into the copy, and writes every column back in a second transaction. A create handler counts an org's resources in one transaction, compares the count with the tier's limit, and inserts in another. In both, the write relies on a read that no lock keeps true.
+
+**Why It Matters:** Of two PATCHes at once that change different fields, the second restores the first one's field, and both answer 200. Of two creates at one below the limit, both pass the check and the org ends over it. One transaction is not enough: at READ COMMITTED neither sees the other's uncommitted row.
+
+**The Fix:**
+- PATCH: `editRow` (`internal/store/edit_row.go`) reads the row `FOR NO KEY UPDATE`, hands it to an edit callback and writes the result in one transaction. Checks that depend on the row's present state belong in the callback; checks of the body alone run before it.
+- Limits: `requireBelowTierLimit` (`internal/store/tier_limit.go`) takes an advisory lock per org and resource, then counts, in the transaction that inserts. It is the first lock the transaction takes.
+
+**The Lesson:** What a write depends on is read in the write's transaction, under a lock that every competing writer takes. Prove it with a forced order: hold the lock in the test, wait until both requests wait for it (`WaitForLockWaiters`), then release it. Two goroutines started together pass by luck.
+
+---
+
+### API-19: `encoding/json/v2` Words the Same Error in Two Ways
+
+**The Flaw:** `(*jsonv2.SemanticError).Error()` says "cannot unmarshal" or "unable to unmarshal", chosen at random once per process (`errorModalVerb`, `encoding/json/v2/errors.go`, go1.27.5) so that nobody relies on the text. Saved searches passed that text on to clients, and a test required one of the two wordings.
+
+**Why It Matters:** The test failed in about half of all CI runs. An API client saw a different message after each server restart, and one that names Go types (`Go dsl.Condition`), which means nothing to the person who wrote the rule.
+
+**The Fix:** Build the message from the error's exported fields. `jsontype.Mismatch` (`internal/jsontype`) does it: "must be a string, not a number". `decodeErrorText` (`internal/api/contract.go`) uses it for request bodies and `ConditionDecodeError` for rules and saved searches. The text of `*jsontext.SyntacticError` does not vary.
+
+**The Lesson:** An error text from a library is for the log. What a client reads, or a test compares, is a message of our own. Do not make a test pass by accepting both wordings: that leaves the client with the varying one.
+
 ---
 
 ### Review Checklist
@@ -2073,6 +2140,8 @@ When writing or reviewing HTTP handlers and middleware, verify each item:
 - [ ] `huma.ValidateStrictCasing` stays true, so huma's validator matches member names exactly as the `encoding/json/v2` request format decodes them (API-15)
 - [ ] No type reachable from a strict `encoding/json/v2` decode implements `UnmarshalJSON([]byte)`; it implements `UnmarshalJSONFrom` with `jsonv2.UnmarshalDecode` (API-16)
 - [ ] A response field retagged `omitzero` that is a pointer to a scalar also has `nullable:"false"`, and `openapi.json` regenerates without a diff (API-17)
+- [ ] Does every PATCH read and write its row in one transaction under the row's lock, and does every limit count and insert in one transaction under a lock that all creates take (API-18)?
+- [ ] No response and no test's expected text contains the text of a `*jsonv2.SemanticError`; `jsontype.Mismatch` words it (API-19)
 
 ---
 
@@ -2158,7 +2227,7 @@ The worker runs the scan asynchronously using `workerTx`, writes to `alert_event
 
 **Why It Matters:** In containerized environments, workers are subject to OOM-kills, crashes, and routine deployment restarts. If the worker dies while processing an activation scan, the rule remains permanently in `status = 'activating'` — it never fires alerts, users cannot tell if it's broken or still running, and there's no recovery path without direct DB intervention.
 
-**The Fix:** The worker pool's stale lock recovery re-enqueues a job whose worker stopped responding until the job's attempts are used up, then marks it `dead`. A periodic sweeper (runs every 5 minutes) finds rules in `status = 'activating'` with `updated_at` more than 15 minutes ago and no `pending` or `running` `alert_activation` job under the rule's lock key, and transitions each to `status = 'error'`. The sweeper reads `alert_rules` across orgs, so it runs in an RLS bypass transaction. Users can retry by PATCHing the rule. Without the attempt limit, a scan that OOM-kills its worker is re-queued forever and the rule never leaves `activating`.
+**The Fix:** The worker pool's stale lock recovery re-enqueues a job whose worker stopped responding until the job's attempts are used up, then marks it `dead`. A periodic sweeper (runs every 5 minutes) finds rules in `status = 'activating'` with no `pending` or `running` `alert_activation` job under the rule's lock key, and transitions each to `status = 'error'`. The store saves an activating rule and its job in one transaction, so a rule found without one is not still waiting for its job. The sweeper reads `alert_rules` across orgs, so it runs in an RLS bypass transaction. Users can retry by PATCHing the rule. Without the attempt limit, a scan that OOM-kills its worker is re-queued forever and the rule never leaves `activating`.
 
 **The Lesson:** Any background state machine needs a recovery path for crash-in-progress scenarios. `status = 'activating'` is a transient state that must have a reachable next state even if the worker responsible never completes. Design state machines with explicit timeout/recovery transitions, not just happy-path transitions.
 
@@ -2321,7 +2390,7 @@ A batch evaluator cycle that matches 200 CVEs against a single rule produces 200
 
 Grouped notifications (see NOTIFY-15) can produce payloads that exceed channel-specific size limits. Slack Block Kit rejects messages over 50 blocks with `400 invalid_blocks`, silently dropping the entire batch. Email providers reject messages over typical size limits.
 
-**Fix:** Truncate notification payloads at channel-appropriate limits. Email: cap at 25 CVEs with a "N more — view in dashboard" footer (implemented). Slack (webhook `format` `slack`): chunk at 20 CVEs per message, delivered one after another, with progress recorded per chunk so a retry resumes after the last accepted chunk (implemented, `internal/notify/slack_delivery.go`; PLAN.md §11.3). Webhook: no truncation needed (consumers control their own parsing).
+**Fix:** Truncate notification payloads at channel-appropriate limits. Email: cap at 25 CVEs with a "N more — view in dashboard" footer (implemented). Slack (webhook `format` `slack`): chunk at 20 CVEs per message, delivered one after another, with progress recorded per chunk so a retry resumes after the last accepted chunk (implemented, `internal/notify/chunked_delivery.go`; PLAN.md §11.3). Teams (`format` `teams`): 10 CVEs per message through the same loop, with text cut so a message stays below 28 KB in UTF-8 and in UTF-16; a card over the limit fails inside the workflow after the request was answered `202`, so no error reports it. Webhook: no truncation needed (consumers control their own parsing).
 
 ---
 
@@ -2406,9 +2475,11 @@ When a webhook endpoint goes down, all deliveries targeting it fail and are sche
 
 **Why It Matters:** Every channel bound to the report gets the digest twice. The later `AdvanceReport` also overwrites `last_run_at` and `rescan_sent_cves` with the values from its own run, so the recorded sent versions match only one of the two digests. Nothing logs an error, and the overlap occurs only with two live workers, so single-process tests do not catch it.
 
-**The Fix:** `Store.RunDueDigest` claims one report (`LIMIT 1 FOR UPDATE SKIP LOCKED`) and runs the whole digest in that transaction: CVE query, channel list, delivery inserts, and advance, through `DigestRun` methods bound to the transaction. A concurrent tick skips the locked row. Once the run commits, `next_run_at` is in the future. Any error rolls back the deliveries and the advance together, and the report stays due for the next tick. `runDigest` passes the IDs it has already attempted as `skip`, so a report whose run failed is not claimed again in the same tick. This is allowed because the digest makes no outbound HTTP call. Delivery happens later in the delivery worker. Two alternatives were rejected. Advancing `next_run_at` in the claim transaction delays a run that fails after the claim until the next day, and the inserts can still commit without the advance. Advancing only when `next_run_at` still matches the claimed value needs the same single-transaction plumbing, and the losing run still does all its work before rolling back.
+**The Fix:** `Store.RunDueDigest` runs the whole digest of one report in one transaction: CVE query, channel list, delivery inserts, and advance, through `DigestRun` methods bound to the transaction. The transaction first takes an advisory lock for the report (`TryLockDigestRun`), so a concurrent tick passes over the report. Once the run commits, `next_run_at` is in the future. Any error rolls back the deliveries and the advance together, and the report stays due. `runDigest` passes the IDs it has already attempted as `skip`, so a report whose run failed is not run again in the same tick, and `digestRetries` leaves it out of later ticks for a growing time. This is allowed because the digest makes no outbound HTTP call. Delivery happens later in the delivery worker. Advancing `next_run_at` in a claim transaction of its own was rejected: it delays a run that fails after the claim until the next day, and the inserts can still commit without the advance.
 
-**The Lesson:** `FOR UPDATE SKIP LOCKED` stops a second claimer only while the claiming transaction is open. If the claim commits before the work, something else has to mark the row as taken: a status or lease written in the claim (as `ClaimPendingDeliveries` does with `processing`), or the work done inside the claiming transaction.
+The row lock MUST NOT be held while the CVEs are read. The query can take minutes, and every writer of the report's or the org's row would wait for it and fail at its own statement timeout. `DigestRun.Claim` locks both rows after the query, and refuses the report (`ErrDigestReportChanged`) if it is no longer due or if a column that decides the digest's CVEs has changed since they were read. A column that starts to decide them MUST be added to `sameDigestCVEs`. Tests: `internal/store/digest_claim_test.go`.
+
+**The Lesson:** `FOR UPDATE SKIP LOCKED` stops a second claimer only while the claiming transaction is open. If the claim commits before the work, something else has to mark the row as taken: a status or lease written in the claim (as `ClaimPendingDeliveries` does with `processing`), or the work done inside the claiming transaction. When that work is slow, hold a lock nobody else needs during it, and lock and re-check the row before the writes.
 
 ---
 
@@ -2449,7 +2520,43 @@ The same lock waits moved fire times. A new event took `now()` for `first_fired_
 
 **The Fix:** Record the fan-out obligation on the event (migration 000074). A fire with delivery enabled stores its delivery payload, the CVE snapshot read by the candidate query that matched it, in `alert_events.fanout_payload`; a suppressed fire stores none. `Store.FanOutAlertEvent` (`internal/store/notification_delivery.go`) claims the payload in the transaction that writes the deliveries: it reads the org's suspension under a share lock (NOTIFY-26), then locks the event row and sets the payload to null, only if the payload is not null and the org is not suspended (and, for recovery, the event is open), then upserts one delivery per bound channel in channel-ID order. Any upsert failure rolls the claim back, and the payload stays for recovery. `OrphanedAlertEvents` selects open events with a non-null payload and reads no delivery. A null payload is the record that the fan-out committed or the fire was retired, so batch appends, delivery retention and other deliveries on the rule have no effect, and the claim lets one process enqueue a fire. Retention keeps an open event whose payload is owed. Tests: `internal/store/alert_event_fanout_test.go`, the `TestOrphanedAlertEvents_*` tests in `internal/store/notification_delivery_test.go` (the late-append boundary and the retention case among them), and `internal/notify/recovery_test.go`. Design: `dev/plans/2026-12-13-alert-fanout-recorded-on-event-design.md` (alert fan-out recorded on the event).
 
-**The Lesson:** Do not infer that work was done from rows or timestamps that other writers append to, delete or share across items. Record the obligation on the row it belongs to, and clear it in the transaction that does the work, so a reader checks a fact instead of a guess.
+**The same gap in resolutions:** `ResolveAlertEvent` committed, and `Dispatcher.FanoutResolution` then wrote one delivery per channel, each in its own transaction, logging a failed one. A database failure or a stopped process between them lost the resolution for good: the event was resolved, so no evaluation looked at it again, and recovery reads only open events. `ResolveAlertEvent` now writes the deliveries in its own transaction, through the function that the alert fan-out uses (`enqueueForRecipients`). No stored payload is needed, because the evaluator already repeats a failed resolve while the event is open. A failed read of the CVE also fails the resolve, where it used to send a message without the CVE's data and with the general reason. Tests: `internal/store/alert_event_resolution_test.go` and `TestResolutionNotification_FailedDeliveryKeepsEventOpen` in `internal/alert/resolution_notification_test.go`.
+
+**The Lesson:** Do not infer that work was done from rows or timestamps that other writers append to, delete or share across items. Record the obligation on the row it belongs to, and clear it in the transaction that does the work, so a reader checks a fact instead of a guess. If the change that creates the obligation is itself retried until it commits, do the work in that transaction instead: then no obligation is left to record.
+
+### NOTIFY-28: Next Run Computed From the Previous Instant
+
+**The Flaw:** The digest runner computed a report's next run by adding a calendar day to the previous one: `next_run_at.In(loc).AddDate(0, 0, 1)`. It chose `AddDate` over `Add(24 * time.Hour)` for daylight saving, and PLAN.md prescribed the same.
+
+**Why It Matters:** The previous run is not always at the scheduled time. A daily report at 02:30 in New York ran at 01:30 on 2026-03-08, because clocks skip 02:30 that day and `time.Date` picks one of the two readings. `AddDate` then took 01:30 as the time of day, so every later run was an hour early, until someone changed the schedule. Nothing failed and nothing was logged. A test with a clock change passes as long as the scheduled time itself exists on that day.
+
+**The Fix:** `DigestSchedule.NextAfter` (`internal/notify/digest_schedule.go`) builds every run from the stored time of day and a calendar date: `time.Date(year, month, day, h, m, s, 0, loc)`, the first one strictly after the given instant. The weekday of a weekly report is that of the calendar date, not of the resulting instant: in Havana clocks skip midnight to 01:00, so the run of Sunday 2026-03-08 at 00:30 falls on Saturday at 23:30. After a run, the instant is the later of now and the report's `next_run_at`, because the database's clock decides that a report is due and the worker's clock can be behind it.
+
+**The Lesson:** NEVER derive a recurring time from the previous occurrence. Keep the rule (time of day, weekday, time zone) and compute each occurrence from it. Test a recurring schedule with a time that a clock change skips, with one it repeats, and with the run after each.
+
+---
+
+### NOTIFY-29: A Long Job Finished by Status Alone, and Its Second Request Dropped
+
+**The Flaw:** An activation scan read a rule, scanned the CVE corpus with it, and then ran `UPDATE ... SET status = 'active' WHERE status = 'activating'`. While it ran, a user could disable the rule, change its conditions and enable it again, which put the rule back in `activating`. The status was the expected one, so the scan of the former conditions activated the rule, or marked it `error` if it failed. Enabling the rule enqueued an activation, but `EnqueueJob` inserts nothing while a job with the same `lock_key` is running, and returns no error.
+
+**Why It Matters:** The rule was active although no scan had read its conditions. CVEs that already matched had no event, so evaluating one again at the same `material_hash` sent an alert for a historical match. The dropped request also lost activations with no edit during the scan: a request made after the job had set the rule's status and before the job was recorded as finished left the rule in `activating` until the sweeper marked it `error`.
+
+**The Fix:** `SetAlertRuleStatusIfUnchanged` (`internal/store/queries/alert_rules.sql`) compares the status and every column the rule is compiled from with the values the scan read, in the `UPDATE` that sets the status. `EnqueueJobOrRerun` (`internal/store/queries/jobs.sql`) has a running job run once more, and `CompleteJob` and `FailJob` honour that in the statement that ends the run, so no request falls between them. Runs with one lock key stay one after the other. A run that finds nothing to do returns at once. Tests: `internal/alert/activation_definition_test.go`, `internal/api/alert_rules_activation_test.go` and `TestEnqueueJobOrRerun`.
+
+**The Lesson:** A status that can leave a value and come back does not prove that nothing changed. When a long job writes its result, compare the input it read, in the statement that writes. When a job reads its input at its start, a request that arrives during the run is a request for another run: NEVER drop it because the lock key is taken. `EnqueueJob` is right only where a running job will do the requested work anyway or the next scheduled run will.
+
+---
+
+### NOTIFY-30: An Activation Scan's Gaps Before, During and After the Scan
+
+**The Flaw:** The scan itself was correct, but the steps around it were not. The API enqueued the scan's job after the rule's transaction had committed, on the request's context. A failed scan set the rule to `error` although its job had attempts left. The writes that end a scan ran on the job's context, which has expired when a scan reaches the job's time limit, and their errors were discarded. The sweep listed activating rules without a job and set them to `error` by status alone, later. And nothing looked again at a CVE that changed after the scan had read its page: the realtime, batch and EPSS paths evaluate only `active` rules, while the batch and EPSS cursors move on.
+
+**Why It Matters:** A client that disconnected left a rule with no job. One short database fault put a rule in `error` for good, since the job's next attempts found a rule that was not `activating` and ended. A scan stopped by the time limit left its run row in `running`. A rule enabled again during the sweep went to `error`. A CVE that began to match during the scan had no event, and one that stopped matching kept an open one, until its next change; no log line showed either.
+
+**The Fix:** The store enqueues the job in the transaction that saves the rule as `activating` (`enqueueActivation`, `internal/store/alert_rule.go`). `EvaluateActivation` (`internal/alert/evaluator.go`) returns a scan's error and leaves the status alone; the sweep sets `error` once the job is `dead`. The writes that end a scan use `worker.OutcomeContext` and log a failure. The sweep locks the rules in one statement and reads the job queue in the next: a single `UPDATE ... WHERE NOT EXISTS (...)` that waits for the rule's row reads the queue as it was before the wait. `evaluateChangedCVEs` evaluates the CVEs changed since the rule was saved before the rule becomes `active`, and repeats a pass that took more than half of `cursorRescanWindow`, at most five times. Tests: `internal/alert/activation_changes_test.go`, `activation_outcome_test.go` and `rule_error_status_test.go`, `TestAlertRule_FailedActivationIsRetried` and `TestAlertRule_SavedAsActivatingWithItsJob`.
+
+**The Lesson:** When a long job hands a record over to the regular paths, ask what happens to a change made while it ran, and whose cursor covers it. When a status is set because of something that is absent, such as a job, the check must see everything committed before the write takes effect. A row lock taken in the same statement is too late for the tables that statement also reads.
 
 ---
 
@@ -2458,7 +2565,9 @@ The same lock waits moved fire times. A new event took `now()` for `first_fired_
 - [ ] Activation scan runs in silent mode (writes `alert_events` but does NOT enqueue notification deliveries)?
 - [ ] Activation scan is async (`status = 'activating'`, background job, handler returns 202)?
 - [ ] Activation scan paginates in 1,000-row batches (keyset pagination, not full-corpus load)?
-- [ ] Zombie rule sweeper runs periodically (detects `activating` + stale `locked_at`, transitions to `error`)?
+- [ ] Zombie rule sweeper runs periodically (detects `activating` with no pending or running activation job, transitions to `error`)?
+- [ ] A failed activation scan leaves the rule `activating` while its job has attempts left, and records its outcome on `worker.OutcomeContext` (NOTIFY-30, activation gaps around a scan)?
+- [ ] A rule saved as `activating` and its job are written in one transaction (NOTIFY-30, activation gaps around a scan)?
 - [ ] All evaluation passes and digests filter `COALESCE(lower(cves.status), '') NOT IN ('rejected', 'withdrawn')`, so that mixed-case statuses are excluded and CVEs with no status still match?
 - [ ] Outbound delivery attempts run as independent per-channel jobs, with independent error recording (`sync.WaitGroup`, not `errgroup`), while the enqueue of one alert event's deliveries is one transaction over its channels in channel-ID order (`FanOutAlertEvent`)?
 - [ ] Delivery loop uses `continue` on per-channel HTTP failures (never `return err`)?
@@ -2475,9 +2584,11 @@ The same lock waits moved fire times. A new event took `now()` for `first_fired_
 - [ ] Timestamp-cursor scans start a re-scan window behind the stored cursor, and re-processing a row in that window is idempotent (NOTIFY-20)?
 - [ ] Digest scans start a re-scan window behind `last_run_at`, take the next cursor before the query, and leave out CVE versions already sent (NOTIFY-21)?
 - [ ] A row-limited digest or report query carries the match count before the limit, and renderers report that count rather than the number of rows (NOTIFY-23)?
-- [ ] A `FOR UPDATE SKIP LOCKED` claim either marks the row as taken before it commits or runs the work inside the claiming transaction (NOTIFY-24)?
+- [ ] A `FOR UPDATE SKIP LOCKED` claim either marks the row as taken before it commits or runs the work inside the claiming transaction; and slow reads come before the row lock, with a check under the lock that their inputs have not changed (NOTIFY-24)?
 - [ ] State that decides each event of a long run (such as org suspension) is read in the transaction that writes the event, under a lock the state change waits for, not taken from the value read when the run loaded its rules; and a timestamp that orders writes is taken after those locks (`statement_timestamp()`, not `now()`) (NOTIFY-26)?
-- [ ] Whether an alert event's fan-out is still owed is read from the event (`fanout_payload` not null on an open event), and the claim that clears it commits with the deliveries; nothing infers a fan-out from delivery rows or their timestamps (NOTIFY-27)?
+- [ ] Whether an alert event's fan-out is still owed is read from the event (`fanout_payload` not null on an open event), and the claim that clears it commits with the deliveries; nothing infers a fan-out from delivery rows or their timestamps; a resolution's deliveries commit with the resolve (NOTIFY-27)?
+- [ ] Every occurrence of a recurring schedule is built from the stored time of day and a calendar date, never from the previous occurrence, and is tested at a time a clock change skips (NOTIFY-28)?
+- [ ] A long job writes its result only if the input it read is unchanged, compared in the writing statement and not by status alone, and a request that arrives while the job runs causes another run (`EnqueueJobOrRerun`) (NOTIFY-29)?
 
 ### See Also
 - Webhook SSRF and redirect bypass: see AUTH-17
@@ -2692,11 +2803,9 @@ status, err := version.Check("Ubuntu:26.04:LTS", "8.5.4-0ubuntu1.4",
 
 ---
 
-### ARCH-15: Digest Scheduling Uses AddDate for DST-Safe Day Advancement
+### ARCH-15: Digest Scheduling Builds Each Run From Its Calendar Date
 
-Digest scheduling must advance by one calendar day using `AddDate(0, 0, 1)` in the user's timezone — never `24 * time.Hour`. Adding 24 hours drifts by +/- 1 hour across DST boundaries: a digest configured for 14:00 EST delivers at 15:00 EDT (or 13:00 EST) once per year. Compute next run time in the user's timezone, then convert back to UTC.
-
-**Verification (2026-03-18):** VALIDATED. `internal/notify/digest.go:57,70` uses `AddDate(0,0,1)` with comment: "Uses AddDate for DST correctness — never adds 24*time.Hour." DST test at `digest_test.go:79-98` covers the spring-forward boundary.
+Never schedule a digest's next run by adding `24 * time.Hour`: a digest configured for 14:00 EST delivers at 15:00 EDT after the clocks change. Adding a calendar day to the previous run, `AddDate(0, 0, 1)`, is wrong too: after a clock change skips the report's time, every later run stays an hour off (NOTIFY-28). Build each run from the stored time of day and a calendar date in the report's timezone, then convert to UTC. `DigestSchedule.NextAfter` (`internal/notify/digest_schedule.go`) does this.
 
 ---
 
@@ -2873,18 +2982,29 @@ if hit {
     return cachedResp // No quota consumed.
 }
 
-// 2. Check quota (only on cache miss — this will cost money).
+// 2. Check quota (only on cache miss — this will cost money). One statement checks the
+//    limit and counts the request, so a refused request leaves the count alone.
 if srv.cfg.AIQuotaEnabled {
-    count, err := srv.store.IncrementAIUsage(ctx, orgID, userID, feature)
-    if count > limit {
+    day, counted, err := srv.store.IncrementAIUsage(ctx, orgID, feature, limit)
+    if !counted {
         return 429 // Quota exceeded.
     }
 }
 
-// 3. Call LLM and cache result.
+// 3. Call LLM and cache result. A call without an answer is refunded, on the day it was
+//    counted on. The writes after the call use a detached context with a timeout, because
+//    the client may have disconnected during it. Check the answer before caching it: a cached
+//    answer that the handler then refuses fails every retry until it expires.
 result, err := srv.llm.Generate(ctx, prompt)
-srv.store.SetAICache(ctx, cacheKey, result, ttl)
+if check(result) == nil {
+    srv.store.SetAICache(detachedCtx, cacheKey, result, ttl)
+}
 ```
+
+The cache key must hold the version of the prompt that produced the answer, one version per feature: a version shared between features keeps answers of a changed prompt alive.
+It must hold the model too (`aiCacheHash` in `internal/api/ai.go`): without it, a change of the configured model serves the other model's answers under its own name.
+
+**What to log of a failed call:** not the SDK's error as it is. `genai.APIError` prints the API's message, which can quote the prompt, and the SDK's error for a response it cannot parse holds the whole body. The DSL's validation errors quote the generated query in the same way. Log the status, the failure's type and the length (`callFailure` in `internal/ai/gemini.go`, `invalidAnswerError` in `internal/api/ai.go`).
 
 **Testing implication:** Quota exhaustion tests must use **unique inputs per request** to avoid hitting the cache. If a test sends the same query 10 times to exhaust a quota of 5, requests 2-10 will hit the cache and silently not consume quota — the test passes for the wrong reason.
 
@@ -2896,7 +3016,7 @@ srv.store.SetAICache(ctx, cacheKey, result, ttl)
 
 ### ARCH-30: Deployment Configuration Must Match Code-Level Protections
 
-**The Flaw:** Pitfalls ARCH-1, DB-4, DB-9, DB-13, DB-14, and DB-17 meticulously document RLS code patterns — `SET LOCAL app.org_id`, `FORCE ROW LEVEL SECURITY`, `NOBYPASSRLS`, transaction helper selection. Every store method follows these patterns correctly. But the Docker Compose configuration connects the application service as the database superuser (`${POSTGRES_USER:-cvert_ops}`), which inherently bypasses all RLS policies. The restricted `cvert_ops_app` role existed in `init.sql` but was never wired into the deployment.
+**The Flaw:** Pitfalls ARCH-1, DB-4, DB-9, DB-13, DB-14, and DB-17 meticulously document RLS code patterns — `SET LOCAL app.org_id`, `FORCE ROW LEVEL SECURITY`, `NOBYPASSRLS`, transaction helper selection. Every store method follows these patterns correctly. But the Docker Compose configuration connected the application service as the database superuser (`${POSTGRES_USER:-cvert_ops}`), which inherently bypasses all RLS policies. The restricted `cvert_ops_app` role existed in `init.sql` but was never wired into the deployment.
 
 **Why It Matters:** The entire RLS architecture — every `SET LOCAL` call, every `NOBYPASSRLS` assertion, every transaction helper — is a no-op when the database connection uses a superuser role. A SQL injection or application-layer tenant isolation bug has no database-level safety net. All the careful code-level work provides zero defense-in-depth because the deployment config doesn't match. This failure is invisible: the application behaves identically whether RLS is active or bypassed. Only a deliberate cross-tenant attack or a security audit reveals the gap.
 
@@ -2915,7 +3035,7 @@ grep -n 'POSTGRES_USER\|DB_USER\|cvert_ops_app' docker/compose.yml .env.example
 
 **The Lesson:** Code-level security protections are only as strong as their deployment configuration. A perfectly implemented RLS layer connected via a superuser role is equivalent to having no RLS at all. Security features MUST be verified at both the code level and the deployment level. When this document prescribes a code-level pattern, the implicit requirement is that the deployment activates it — make that explicit.
 
-**Verification (2026-03-18):** STILL AN ACTIVE GAP. Docker Compose connects as superuser (`${POSTGRES_USER:-cvert_ops}`). The restricted `cvert_ops_app` role exists in `docker/init.sql` but is not wired into the application. All RLS protections are dormant in default deployment.
+**Status: FIXED — `docker/init-app-role.sh` creates the restricted `cvert_ops_app` role, and the `app` service in `docker/compose.yml`, which the production overlay keeps, connects as it. Only the one-shot `migrate` service connects as the owner of the schema. `DATABASE_URL` in `.env.example`, for running the binary outside Compose, names the same role, and `docker/compose_test.go` checks it.**
 
 ---
 
@@ -3007,13 +3127,13 @@ A rate limiter was built (`ipRateLimiter` with per-IP token buckets) but never w
 
 ### ARCH-36: Atomic First-User Bootstrap
 
-The first-user org bootstrap did `CountUsers()` -> `CreateUser()` -> `if priorCount == 0 { CreateOrgWithOwner() }`. Two concurrent registrations on a fresh instance could both see `priorCount == 0`, creating two default orgs. Fixed with `BootstrapFirstUserOrg()` — a single store method using `pg_advisory_xact_lock` + `SELECT COUNT(*)` + conditional org creation inside one transaction. Any "check then act" pattern on shared mutable state needs atomicity.
+The first-user org bootstrap did `CountUsers()` -> `CreateUser()` -> `if priorCount == 0 { CreateOrgWithOwner() }`. Two concurrent registrations on a fresh instance could both see `priorCount == 0`, creating two default orgs. `store.SignUpUser` is a single store method: under `pg_advisory_xact_lock`, one statement creates the user and decides whether it is the first, and the same transaction gives the first user the org and, with a password, the site admin role. A failure leaves none of them, so the next attempt is again the first. In `invite-only` mode the same statement creates nothing if a user exists (`SignUp.FirstUserOnly`): a mutex in the process cannot decide this, because another server process does not see it. Any "check then act" pattern on shared mutable state needs atomicity.
 
 ---
 
 ### ARCH-37: OAuth Flow Parity with Native Auth
 
-GitHub OAuth and Google OIDC callback handlers created new users but did not call `BootstrapFirstUserOrg`. If the first user on a fresh instance registered via OAuth, they got no default org. When implementing a behavior in one auth flow, check all auth flows. Native register, GitHub OAuth, Google OIDC, and future providers must produce the same post-registration state. Maintain a checklist of "things that happen on first registration" and verify each flow against it.
+GitHub OAuth and Google OIDC callback handlers created new users but did not create the first user's org. If the first user on a fresh instance registered via OAuth, they got no default org. All three flows create the user through `store.SignUpUser`, which holds the first-user rules. When implementing a behavior in one auth flow, check all auth flows. Native register, GitHub OAuth, Google OIDC, and future providers must produce the same post-registration state. Maintain a checklist of "things that happen on first registration" and verify each flow against it.
 
 ---
 
@@ -3135,6 +3255,8 @@ Every consumer hit is a call site that needs updating. Infrastructure without co
 - **No concurrency cap:** Each incoming request can spawn a background goroutine. Under load, hundreds of concurrent background goroutines compete for CPU, connections, and memory with no upper bound.
 - **No timeout:** If the background work involves an external call (email SMTP, webhook HTTP) that hangs, the goroutine lives forever.
 
+Detached work that stays in the handler's own goroutine has a join point already, because `http.Server.Shutdown` waits for handlers, but it needs the other two: a client can leave any amount of it behind by sending requests and disconnecting. `llmCallContext` (`internal/api/ai.go`) gives an LLM call a time limit and takes a slot only once the client has gone; without a free slot the call is cancelled, as it would be without the detachment.
+
 **The Fix:** Every `context.WithoutCancel` goroutine MUST be paired with all three controls:
 
 1. **Join point for shutdown coordination:** Use a `sync.WaitGroup` that the shutdown path waits on:
@@ -3186,13 +3308,13 @@ Every consumer hit is a call site that needs updating. Infrastructure without co
 
 ### ARCH-46: `cves.severity` Is Stored in the Case the Feed Sent
 
-**The Flaw:** The NVD and MITRE adapters store severity in uppercase and the GHSA adapter in lowercase, while the rule DSL, digest thresholds and the web UI's filter use lowercase, and all of them compared with `=`.
+**The Flaw:** The NVD, MITRE and GHSA adapters store severity in uppercase and a custom feed as its source sends it, while the rule DSL, digest thresholds and the web UI's filter use lowercase, and all of them compared with `=`.
 
 **Why It Matters:** Measured on 2026-11-06 with live NVD data: a rule on `severity eq critical` matched no NVD-scored CVE, a digest with a severity threshold left out every one, and the web UI's severity filter returned nothing. Each reported success.
 
 **Why Tests Missed It:** Store tests seeded lowercase values and API tests seeded and queried uppercase ones, so each side agreed with itself.
 
-**The Fix:** Compare with `lower(cves.severity)` and lowercase input. Do not normalize the stored value without a plan for `material_hash`, which includes severity: a changed hash fires alerts for every matching rule.
+**The Fix:** Compare with `lower(cves.severity)` and lowercase input. `material_hash` lower-cases severity in its input (ARCH-49), so the case a feed sends does not move it.
 
 **The Lesson:** When values cross a boundary between components, test with what the real source sends. Seeding the value a query expects proves only that the query matches itself.
 
@@ -3216,6 +3338,20 @@ Every consumer hit is a call site that needs updating. Infrastructure without co
 **The Fix:** Hash and dedupe inputs MUST stay on v1 `json.Marshal` (`internal/merge/hash.go`, `match_inputs.go`, `resolve.go`, `internal/check/names.go`), and hashed bytes are canonicalized to RFC 8785 by `canonicalJSON` (`internal/merge/canonical.go`, `jsontext.Value.Canonicalize`). Wherever `jsonv2.Marshal` output is compared or reused as a key, pass `jsonv2.Deterministic(true)`; the API's `responseJSONOptions` include it. `Deterministic(true)` is not enough for a value that is stored and compared later: Go documents its output as stable across instances of one binary, not across builds (source, toolchain version, GOOS/GOARCH, build flags), so a stored hash still needs RFC 8785 canonicalization. Tests that compare JSON bytes use v1 or `Deterministic(true)`.
 
 **The Lesson:** Moving a call site to a new encoder changes every property its callers relied on, including ones nobody wrote down, such as key order. Before moving a marshal call, find what consumes the bytes; if anything hashes, stores or compares them, keep the bytes stable and prove it with a pinned test (`internal/merge/testdata/golden_material_hashes.json`).
+
+---
+
+### ARCH-49: A Hash Input Must Drop Differences That Carry No Change
+
+**The Flaw:** `material_hash` took `cves.status` and `cves.severity` as the sources spell them. NVD's analysis states and MITRE's `PUBLISHED` each gave the CVE a new hash, as did one source's `high` against another's `HIGH`.
+
+**Why It Matters:** `alert_events` is unique per material hash, so a rule that matched the CVE fired again at each step: seven events for one unchanged vulnerability on its normal way from first advisory to analysis.
+
+**Why Tests Missed It:** Hash tests compared single fields, and evaluator tests merged one source once. None took one CVE through the sequence of updates its sources really send.
+
+**The Fix:** Reduce each hash input to what is material about it (`ComputeMaterialHash`): status to retracted or active through `check.IsRetracted`, severity to lower case, a CVSS vector without its Not Defined (`:X`) metrics, which NVD writes and advisories leave out. Keep the source's text in the column. A field that a rule can read but that is not material belongs in `match_inputs_hash`, or a rule that starts to match is not evaluated. So does what a reduced input leaves out and a rule reads, such as the spelling of a package name that `material_hash` takes folded. `TestEveryRuleField_StoredChangeIsEvaluated` changes each rule field and fails for one without a case.
+
+**The Lesson:** For every hash input, ask which of its values mean the same thing, and test the whole life of a record in several arrival orders.
 
 ---
 
@@ -3291,6 +3427,15 @@ These findings were predictive. Many proved accurate when implementation began; 
 | 2026-12-22 | Design of watchlist-scoped digests (`dev/plans/2026-12-22-teams-channels-and-digests-design.md`, section 4) | Database (DB-29) | Empirical — a CPE watchlist item with an escaped character never matched, and one with an underscore matched other products; both checked on PostgreSQL 18 |
 | 2026-12-22 | Feed completeness review | Feeds (FEED-28) | Empirical — against servers whose lists change, the NVD and MSRC adapters missed records and reported success; a GHSA or NVD body cut between two records moved the cursor past the missing ones |
 | 2026-12-22 | Red Hat change discovery | Feeds (FEED-29) | Empirical — Red Hat's `after` filter compares the publication date, so the adapter never saw a change to an older CVE |
+| 2026-12-22 | Material change review | Architecture (ARCH-46 updated, ARCH-49) | Empirical — one unchanged CVE on its way from an advisory through NVD's analysis states to MITRE's publication gave a matching rule seven alert events |
+| 2026-12-22 | Weekly digests (`dev/plans/2026-12-22-teams-channels-and-digests-plan.md`) | Notification (NOTIFY-28) | Empirical — a daily digest at a time that a clock change skipped ran an hour early on every later day |
+| 2026-12-22 | CPE watchlists with many items | Database (DB-30) | Empirical — a rule with 200 CPE items took 85 s of CPU time for 5,000 candidate CVEs, because the planner expected about one item; measured on 200,000 CVEs and 1,000,000 CPEs |
+| 2026-12-22 | Package watchlists with many items | Database (DB-30 updated) | Empirical — a rule with 200 package items ran past 90 s for 5,000 candidate CVEs; measured on 200,000 CVEs and 918,000 packages |
+| 2026-12-22 | Review of the organisation API | API (API-18) | Empirical — with both requests held at the lock, one of two PATCHes of a resource was lost and two creates passed a limit with room for one |
+| 2026-12-22 | Review of the operations and rule values change | API (API-19) | Empirical — a test that required the text of a json/v2 decode error passed in one process and failed in the next |
+| 2026-12-25 | Resolution enqueued with the resolve | Notification (NOTIFY-27 updated) | Empirical — a delivery insert refused by the database after the resolve committed lost the resolution, on the batch and realtime paths |
+| 2026-12-25 | Rule edited during its activation scan | Notification (NOTIFY-29) | Empirical — a rule disabled, changed and enabled during its scan became active with no scan of its conditions, and the second activation job was dropped |
+| 2026-12-25 | Gaps before, during and after an activation scan | Notification (NOTIFY-30) | Empirical — review of the activation scan; each gap was reproduced by a failing test |
 
 ## A.3 Meta-Observations on the Review Process
 
@@ -3314,7 +3459,7 @@ These findings were predictive. Many proved accurate when implementation began; 
 |--------|-------|-------|
 | VALIDATED | 106 | Code matches prescription |
 | DIVERGED (better) | 2 | 5.8 (chi RealIP vs custom TRUSTED_PROXIES), 6.2 (strings.Clone in 8/9 adapters) |
-| DIVERGED (gap) | 2 | 10.3s (toNullInt32 maps 0→NULL), 13.1 (Docker Compose superuser) |
+| DIVERGED (gap) | 2 | 10.3s (toNullInt32 maps 0→NULL; fixed since, see DB-25), 13.1 (Docker Compose superuser; fixed since, see ARCH-30) |
 | PARTIALLY IMPLEMENTED | 2 | 8.8 (query string rejection), 9.1 (23505→409 coverage) |
 | UNIMPLEMENTED (expected) | 3 | 5.2 (bulk import Phase 2), 9.5 (Slack), 5.17 (child sort) |
 | SUPERSEDED | 1 | 5.12 (semver — not implemented yet) |
@@ -3331,13 +3476,13 @@ All pitfalls by domain, with entry count and key themes. For detailed status per
 | Section | Entries | Key Themes |
 |---------|---------|------------|
 | §1 Feed Adapters | FEED-1 – FEED-29 | Streaming JSON (Token/More), ZIP temp-file bridging, timestamp parsing, null bytes, alias PK resolution, NVD rate limits/cursors, one-page-per-Fetch, response body drain, range dedupe and withdrawal semantics, upstream JSON kept on v1 `encoding/json`, non-finite scores dropped, one source ID per CVE, CSAF note `category`, cursors that never pass unread records, date filters that compare the publication date |
-| §2 Database & Query | DB-1 – DB-29 | EPSS two-statement pattern + advisory locks, FTS isolation, RLS dual-layer (org_id + SET LOCAL), transaction helper selection, IS DISTINCT FROM guards, CREATE INDEX CONCURRENTLY, soft-delete partial indexes, ANY() arrays, nullable zero-value, bounded btree keys over feed text, cleanup deletes and upserts safe against a concurrent writer, literal prefixes without LIKE |
+| §2 Database & Query | DB-1 – DB-30 | EPSS two-statement pattern + advisory locks, FTS isolation, RLS dual-layer (org_id + SET LOCAL), transaction helper selection, IS DISTINCT FROM guards, CREATE INDEX CONCURRENTLY, soft-delete partial indexes, ANY() arrays, nullable zero-value, bounded btree keys over feed text, cleanup deletes and upserts safe against a concurrent writer, literal prefixes without LIKE |
 | §3 Auth & Security | AUTH-1 – AUTH-38 | JWT WithValidMethods, argon2 semaphore (non-blocking), refresh JTI + theft detection, OAuth state/nonce, API keys (opaque + sha256), webhook HMAC + redirect SSRF, identity by provider_user_id, atomic token consumption, security code dedup, enumeration-safe error paths, in-memory state eviction/normalization, DBSC status codes and single-use challenges, registration bound by challenge and refresh cookie, no session end from unauthenticated refusals, 503 for server faults, earlier session ended on hand-over to another identity, org-configured identity provider URLs fetched only through the SSRF-safe client, credential-bearing request IDs replaced before adoption |
-| §4 API & HTTP | API-1 – API-17 | WithoutCancel for background goroutines, PATCH pointer types, RequestSize + Slowloris timeouts, keyset pagination composite cursor, pgx SimpleProtocol, unique constraint → 409, PATCH/POST validation parity, API contract consistency, admin dynamic resource discovery, commit-order polling cursor, fresh context for in-process dispatch, one decoder for a value validated and used in different places, validator and decoder agreeing on member names (security: API-15), `UnmarshalJSONFrom` for v2 strictness, `omitzero` + `nullable:"false"` |
-| §5 Notification & Alert | NOTIFY-1 – NOTIFY-27 | Activation scan (silent + async + paginated + zombie sweep), EPSS separate evaluator, dry-run isolation, rejected CVE filter, webhook delivery (3-phase + timeout + MaxConnsPerHost + body drain), fan-out (WaitGroup + per-channel continue), debounce, soft-delete channels, retry jitter, evaluator cursor re-scan window, digest re-scan window with sent-version list, digest total count beyond the row limit, digest claim held for the whole run, alert debounce index over open batches only, per-event state read in the writing transaction, fan-out obligation recorded on the event and claimed with its deliveries |
-| §6 Architecture & Ops | ARCH-1 – ARCH-48 | RLS deployment config, timezone/automemlimit/SimpleProtocol imports, migration locks, DST-safe scheduling, connection pool sizing, statement timeout, rate limiter eviction, feature flag enforcement points, infrastructure-consumer connection, silent error suppression, config constant invariants, goroutine lifecycle (WithoutCancel + join + semaphore + timeout), stable bytes for hash inputs (v1 marshal, RFC 8785, v2 map order) |
+| §4 API & HTTP | API-1 – API-19 | WithoutCancel for background goroutines, PATCH pointer types, RequestSize + Slowloris timeouts, keyset pagination composite cursor, pgx SimpleProtocol, unique constraint → 409, PATCH/POST validation parity, API contract consistency, admin dynamic resource discovery, commit-order polling cursor, fresh context for in-process dispatch, one decoder for a value validated and used in different places, validator and decoder agreeing on member names (security: API-15), `UnmarshalJSONFrom` for v2 strictness, `omitzero` + `nullable:"false"`, own wording for json/v2 errors |
+| §5 Notification & Alert | NOTIFY-1 – NOTIFY-30 | Activation scan (silent + async + paginated + zombie sweep), EPSS separate evaluator, dry-run isolation, rejected CVE filter, webhook delivery (3-phase + timeout + MaxConnsPerHost + body drain), fan-out (WaitGroup + per-channel continue), debounce, soft-delete channels, retry jitter, evaluator cursor re-scan window, digest re-scan window with sent-version list, digest total count beyond the row limit, digest claim held for the whole run, alert debounce index over open batches only, per-event state read in the writing transaction, fan-out obligation recorded on the event and claimed with its deliveries, recurring runs built from their calendar date, long job result tied to the input it read |
+| §6 Architecture & Ops | ARCH-1 – ARCH-49 | RLS deployment config, timezone/automemlimit/SimpleProtocol imports, migration locks, DST-safe scheduling, connection pool sizing, statement timeout, rate limiter eviction, feature flag enforcement points, infrastructure-consumer connection, silent error suppression, config constant invariants, goroutine lifecycle (WithoutCancel + join + semaphore + timeout), stable bytes for hash inputs (v1 marshal, RFC 8785, v2 map order), hash inputs reduced to what is material |
 
-**Total: 188 pitfall IDs across 6 domains (FEED 29, DB 29, AUTH 38, API 17, NOTIFY 27, ARCH 48); DB-23 and ARCH-27 point to other entries.**
+**Total: 195 pitfall IDs across 6 domains (FEED 29, DB 30, AUTH 38, API 19, NOTIFY 30, ARCH 49); DB-23 and ARCH-27 point to other entries.**
 
 ---
 

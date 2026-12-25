@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/scarson/cvert-ops/internal/check"
 	"github.com/scarson/cvert-ops/internal/feed"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
@@ -83,6 +84,10 @@ type ResolvedCVE struct {
 	AffectedCPEs     []feed.AffectedCPE
 	CPEMatches       []feed.CPEMatch    // not a material_hash input
 	CNAAffected      []feed.CNAAffected // not a material_hash input
+
+	// leftOut lists the sources' values that no field above covers because they are too
+	// long to index.
+	leftOut []leftOutValue
 }
 
 // resolve builds a ResolvedCVE from the given cve_sources rows by applying
@@ -91,6 +96,7 @@ type ResolvedCVE struct {
 // but never win scalar precedence over the named sources.
 func resolve(sources []generated.CveSource) (ResolvedCVE, error) {
 	rows := make([]sourceRow, 0, len(sources))
+	var leftOut []leftOutValue
 	var latestModified *time.Time
 
 	for _, src := range sources {
@@ -100,7 +106,11 @@ func resolve(sources []generated.CveSource) (ResolvedCVE, error) {
 			// with remaining well-formed sources rather than failing the whole CVE.
 			continue
 		}
-		rows = append(rows, sourceRow{name: src.SourceName, id: src.SourceID, patch: p})
+		row := sourceRow{name: src.SourceName, id: src.SourceID, patch: p}
+		var dropped []leftOutValue
+		row.patch, dropped = dropUnindexable(row)
+		leftOut = append(leftOut, dropped...)
+		rows = append(rows, row)
 		if src.SourceDateModified.Valid {
 			t := src.SourceDateModified.Time
 			if latestModified == nil || t.After(*latestModified) {
@@ -112,24 +122,20 @@ func resolve(sources []generated.CveSource) (ResolvedCVE, error) {
 
 	patches, allWithdrawn := collapseSources(rows)
 
-	var r ResolvedCVE
+	r := ResolvedCVE{leftOut: leftOut}
 	r.DateModifiedSourceMax = latestModified
 
 	// --- Status (MITRE > NVD > OSV > GHSA, then unknown sources) ---
 	r.Status = firstStr(patches, func(p feed.CanonicalPatch) string { return p.Status }, statusPriority)
 
-	// --- IsWithdrawn: the CVE is withdrawn when every row is, or when the
-	//     highest-precedence source with a status says so. A withdrawn advisory
-	//     is absent from patches, so it cannot reach this check. ---
-	r.IsWithdrawn = allWithdrawn
-	if !r.IsWithdrawn {
-		for _, src := range statusPriority {
-			if p, ok := patches[src]; ok && p.Status != "" {
-				r.IsWithdrawn = p.IsWithdrawn
-				break
-			}
-		}
+	// --- IsWithdrawn: read from the status, so that the tombstone, the hash and
+	//     every reader of cves.status agree. A CVE whose rows are all withdrawn
+	//     has a status that says so. A withdrawn advisory beside a live row is
+	//     absent from patches, so its status cannot reach this check. ---
+	if allWithdrawn && !check.IsRetracted(r.Status) {
+		r.Status = "withdrawn"
 	}
+	r.IsWithdrawn = check.IsRetracted(r.Status)
 
 	// --- Description (MITRE > NVD > OSV > GHSA, then unknown sources) ---
 	r.DescriptionPrimary = firstStrPtr(patches, func(p feed.CanonicalPatch) *string { return p.DescriptionPrimary }, statusPriority)
@@ -235,21 +241,25 @@ func resolve(sources []generated.CveSource) (ResolvedCVE, error) {
 	}
 	sort.Strings(r.CWEIDs)
 
-	// --- References: union, deduped by url_canonical ---
-	refSeen := make(map[string]struct{})
+	// --- References: union, deduped by url_canonical; each keeps the first
+	//     source's spelling of the URL and the tags of every source ---
+	refIndex := make(map[string]int)
 	for _, src := range slices.Sorted(maps.Keys(patches)) {
 		for _, ref := range patches[src].References {
 			canon := canonicalizeURL(ref.URL)
-			if _, seen := refSeen[canon]; seen {
-				continue
+			i, seen := refIndex[canon]
+			if !seen {
+				i = len(r.References)
+				refIndex[canon] = i
+				r.References = append(r.References, ResolvedReference{URL: ref.URL, URLCanonical: canon})
 			}
-			refSeen[canon] = struct{}{}
-			r.References = append(r.References, ResolvedReference{
-				URL:          ref.URL,
-				URLCanonical: canon,
-				Tags:         ref.Tags,
-			})
+			r.References[i].Tags = append(r.References[i].Tags, ref.Tags...)
 		}
+	}
+	for i := range r.References {
+		tags := r.References[i].Tags
+		slices.Sort(tags)
+		r.References[i].Tags = slices.Compact(tags)
 	}
 
 	// --- Affected packages: union of whole ranges ---
@@ -324,9 +334,22 @@ func boolRank(b bool) int {
 // ordered by their JSON form. CNAs repeat whole entries within one record, and the
 // MITRE copy and NVD's relay can differ. CNA data can only report a version as
 // affected or unresolved, so keeping a stale copy is the safe direction.
+//
+// The product names MSRC sends are left out when another source's entries name
+// Microsoft. Both are then Microsoft's list of the same products, and MSRC's has no
+// lower bounds and one entry for each processor architecture and edition.
 func resolveCNAAffected(patches map[string]feed.CanonicalPatch) ([]feed.CNAAffected, error) {
+	recordNamesMicrosoft := false
+	for source, p := range patches {
+		if source != SourceMSRC && slices.ContainsFunc(p.CNAAffected, namesMicrosoft) {
+			recordNamesMicrosoft = true
+		}
+	}
 	byKey := make(map[string]feed.CNAAffected)
-	for _, p := range patches {
+	for source, p := range patches {
+		if source == SourceMSRC && recordNamesMicrosoft {
+			continue
+		}
 		for _, a := range p.CNAAffected {
 			key, err := json.Marshal(a)
 			if err != nil {
@@ -343,6 +366,11 @@ func resolveCNAAffected(patches map[string]feed.CanonicalPatch) ([]feed.CNAAffec
 		entries = append(entries, byKey[key])
 	}
 	return entries, nil
+}
+
+// namesMicrosoft reports whether an affected entry's vendor is Microsoft.
+func namesMicrosoft(a feed.CNAAffected) bool {
+	return strings.EqualFold(a.Vendor, "microsoft")
 }
 
 // firstStr returns the first non-empty string produced by field() when

@@ -16,6 +16,11 @@ describe('validateNewPassword', () => {
     )
   })
 
+  it('counts characters like the server, so one outside the basic plane is one', () => {
+    expect(validateNewPassword('🔑'.repeat(15), '🔑'.repeat(15))).toBe('Password must be at least 16 characters')
+    expect(validateNewPassword('🔑'.repeat(16), '🔑'.repeat(16))).toBe('')
+  })
+
   it('rejects a mismatched confirmation', () => {
     expect(validateNewPassword('sixteen-chars-ab', 'sixteen-chars-ac')).toBe('Passwords do not match')
   })

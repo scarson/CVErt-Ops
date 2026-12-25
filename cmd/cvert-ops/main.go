@@ -117,7 +117,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return fmt.Errorf("database: %w", err)
 	}
-	defer db.Close()
+	defer closePool(db)
 
 	// Auto-migrate: run pending migrations before starting the server.
 	// Skippable for operators who run migrations via a separate init container.
@@ -236,6 +236,8 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		BackoffBaseSeconds:  cfg.NotifyBackoffBaseSeconds,
 		MaxConcurrentPerOrg: cfg.NotifyMaxConcurrentPerOrg,
 		RetentionEnabled:    cfg.RetentionCleanupEnabled,
+
+		DigestStatementTimeoutMS: cfg.DBLongStatementTimeoutMS,
 	}, reloadableSMTP(configHolder), cfg.ExternalURL, reloadableSigningKeys(configHolder))
 	deliveryWorker.SetDispatcher(dispatcher)
 	apiSrv.AddHealthCheck(deliveryWorker.Healthy)
@@ -245,10 +247,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		close(deliveryDone)
 	}()
 
-	workerPool.Register("alert_activation", activationHandler(alertEval))
-	workerPool.Register("alert_batch", alertBatchHandler(alertEval))
-	workerPool.Register("alert_epss", alertEPSSHandler(alertEval))
-	workerPool.Register("alert_zombie_sweep", alertZombieSweepHandler(alertEval))
+	registerAlertJobs(workerPool, st, alertEval)
 	registerMaintenanceJobs(workerPool, st, cfg)
 	workerPool.RegisterPeriodic(worker.PeriodicTask{
 		Name:     "mfa-challenge-cleanup",
@@ -264,14 +263,12 @@ func runServe(cmd *cobra.Command, _ []string) error {
 			return nil
 		},
 	})
-	if cfg.FeedSchedulerEnabled {
-		feedScheduler := ingest.NewScheduler(st)
-		if len(genericConfigs) > 0 {
-			feedScheduler.AddEntries(generic.ScheduleEntries(genericConfigs))
-		}
-		go feedScheduler.Start(ctx) //nolint:contextcheck // ctx is the process-lifetime context
-	}
-	go workerPool.Start(ctx) //nolint:contextcheck // ctx is the process-lifetime context
+	go ingest.NewScheduler(st, scheduledFeeds(cfg, genericConfigs)).Start(ctx) //nolint:contextcheck // ctx is the process-lifetime context
+	poolDone := make(chan struct{})
+	go func() {
+		workerPool.Start(ctx) //nolint:contextcheck // ctx is the process-lifetime context
+		close(poolDone)
+	}()
 
 	handler := apiSrv.Handler()
 
@@ -332,13 +329,9 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("graceful shutdown: %w", err)
 	}
 
-	// Wait for delivery worker to drain in-flight deliveries before DB close.
-	select {
-	case <-deliveryDone:
-		slog.Info("delivery worker stopped")
-	case <-shutdownCtx.Done():
-		slog.Warn("delivery worker did not stop within shutdown timeout")
-	}
+	// Deliveries and jobs in progress may finish before the database closes.
+	waitStopped(shutdownCtx, "delivery worker", deliveryDone)
+	waitStopped(shutdownCtx, "worker pool", poolDone)
 
 	slog.Info("server stopped")
 	return nil
@@ -376,7 +369,7 @@ func runWorker(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return fmt.Errorf("database: %w", err)
 	}
-	defer db.Close()
+	defer closePool(db)
 
 	st := store.New(db)
 	if err := ensureStartupEncryptionSentinel(cmd.Context(), st, cfg); err != nil {
@@ -413,10 +406,7 @@ func runWorker(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("build EPSS feed client: %w", err)
 	}
 	workerPool.Register("epss_ingest", ingest.EPSSHandler(st, epss.New(epssClient).Apply))
-	workerPool.Register("alert_activation", activationHandler(alertEval))
-	workerPool.Register("alert_batch", alertBatchHandler(alertEval))
-	workerPool.Register("alert_epss", alertEPSSHandler(alertEval))
-	workerPool.Register("alert_zombie_sweep", alertZombieSweepHandler(alertEval))
+	registerAlertJobs(workerPool, st, alertEval)
 
 	// Start notification delivery worker alongside the job queue worker pool.
 	privateDests, err := notify.ParsePrivateDestinations(cfg.WebhookPrivateHosts, cfg.WebhookPrivateCIDRs, cfg.WebhookPrivatePorts)
@@ -434,6 +424,8 @@ func runWorker(cmd *cobra.Command, _ []string) error {
 		BackoffBaseSeconds:  cfg.NotifyBackoffBaseSeconds,
 		MaxConcurrentPerOrg: cfg.NotifyMaxConcurrentPerOrg,
 		RetentionEnabled:    cfg.RetentionCleanupEnabled,
+
+		DigestStatementTimeoutMS: cfg.DBLongStatementTimeoutMS,
 	}, notify.FixedSMTP(notify.SmtpConfig(cfg.SMTP())), cfg.ExternalURL, signingKeys)
 	alertEval.SetDispatcher(dispatcher)
 	deliveryWorker.SetDispatcher(dispatcher)
@@ -458,13 +450,7 @@ func runWorker(cmd *cobra.Command, _ []string) error {
 			return nil
 		},
 	})
-	if cfg.FeedSchedulerEnabled {
-		feedScheduler := ingest.NewScheduler(st)
-		if len(genericConfigs) > 0 {
-			feedScheduler.AddEntries(generic.ScheduleEntries(genericConfigs))
-		}
-		go feedScheduler.Start(ctx) //nolint:contextcheck // ctx is the process-lifetime context
-	}
+	go ingest.NewScheduler(st, scheduledFeeds(cfg, genericConfigs)).Start(ctx) //nolint:contextcheck // ctx is the process-lifetime context
 
 	// Metrics endpoint so Prometheus can scrape the standalone worker.
 	metricsMux := http.NewServeMux()
@@ -482,23 +468,63 @@ func runWorker(cmd *cobra.Command, _ []string) error {
 	}()
 
 	slog.Info("worker started")
-	workerPool.Start(ctx) // blocks until ctx cancelled, then drains in-flight jobs
+	poolDone := make(chan struct{})
+	go func() {
+		workerPool.Start(ctx) //nolint:contextcheck // ctx is the process-lifetime context
+		close(poolDone)
+	}()
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	<-ctx.Done()
+	stop() // release signal notification, so that a second signal ends the process at once
+	slog.Info("shutting down", "timeout_seconds", cfg.ShutdownTimeoutSeconds)
+	shutdownCtx, cancel := context.WithTimeout(
+		context.Background(),
+		time.Duration(cfg.ShutdownTimeoutSeconds)*time.Second,
+	)
 	defer cancel()
 
-	// Wait for delivery worker to drain in-flight deliveries before DB close.
-	select {
-	case <-deliveryDone:
-		slog.Info("delivery worker stopped")
-	case <-shutdownCtx.Done():
-		slog.Warn("delivery worker did not stop within shutdown timeout")
-	}
+	// Jobs and deliveries in progress may finish before the database closes.
+	waitStopped(shutdownCtx, "worker pool", poolDone)
+	waitStopped(shutdownCtx, "delivery worker", deliveryDone)
 
 	if err := metricsSrv.Shutdown(shutdownCtx); err != nil {
 		slog.Error("metrics server shutdown error", "error", err)
 	}
 	return nil
+}
+
+// waitStopped waits until the named component closes done or ctx ends, and logs which.
+func waitStopped(ctx context.Context, component string, done <-chan struct{}) {
+	select {
+	case <-done:
+	case <-ctx.Done():
+		select {
+		case <-done: // stopped too, while ctx was used up on another component
+		default:
+			slog.Warn(component + " did not stop within shutdown timeout")
+			return
+		}
+	}
+	slog.Info(component + " stopped")
+}
+
+// closePoolTimeout bounds the wait for database connections at exit.
+const closePoolTimeout = 3 * time.Second
+
+// closePool closes the pool at exit. pgxpool's Close waits until every connection is
+// returned, and a job that outlasted the shutdown timeout may hold one for up to its
+// 10 minute limit; the process exits without it, and stale lock detection releases its job.
+func closePool(db *pgxpool.Pool) {
+	closed := make(chan struct{})
+	go func() {
+		db.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(closePoolTimeout):
+		slog.Warn("database connections still in use at exit")
+	}
 }
 
 // activationHandler returns a worker.Handler that runs the activation scan for
@@ -539,18 +565,38 @@ func alertEPSSHandler(eval *alert.Evaluator) worker.Handler {
 }
 
 // alertZombieSweepHandler returns a worker.Handler that moves rules stuck in
-// 'activating' with no pending or running activation job to 'error'.
-func alertZombieSweepHandler(eval *alert.Evaluator) worker.Handler {
+// 'activating' with no pending or running activation job to 'error'. It records the run, so
+// that the scheduler of any process enqueues the next one an interval later.
+func alertZombieSweepHandler(eval *alert.Evaluator, st *store.Store) worker.Handler {
 	return func(ctx context.Context, _ json.RawMessage) error {
-		return eval.SweepZombieActivations(ctx)
+		if err := eval.SweepZombieActivations(ctx); err != nil {
+			return err
+		}
+		now := time.Now()
+		if err := st.UpsertFeedSyncState(ctx, store.FeedSyncState{
+			FeedName:      ingest.AlertZombieSweepName,
+			LastSuccessAt: &now,
+			LastAttemptAt: &now,
+		}); err != nil {
+			return fmt.Errorf("record activation sweep: %w", err)
+		}
+		return nil
 	}
+}
+
+// registerAlertJobs registers the alert evaluation queues on p. Both serve and worker call it.
+func registerAlertJobs(p *worker.Pool, st *store.Store, eval *alert.Evaluator) {
+	p.Register(store.ActivationQueue, activationHandler(eval))
+	p.Register("alert_batch", alertBatchHandler(eval))
+	p.Register("alert_epss", alertEPSSHandler(eval))
+	p.Register("alert_zombie_sweep", alertZombieSweepHandler(eval, st))
 }
 
 // registerMaintenanceJobs registers the system maintenance queues (retention
 // cleanup and search index rebuild) on p. Both serve and worker call it.
 func registerMaintenanceJobs(p *worker.Pool, st *store.Store, cfg *config.Config) {
-	p.Register("retention_cleanup", retentionHandler(st, cfg))
-	p.Register(merge.SearchReindexQueue, searchReindexHandler(st))
+	p.Register(retention.JobQueue, retentionHandler(st, cfg))
+	p.Register(merge.SearchReindexQueue, searchReindexHandler(st, searchReindexSlice))
 }
 
 // searchReindexBatchSize is how many CVEs each search index rebuild transaction
@@ -558,22 +604,45 @@ func registerMaintenanceJobs(p *worker.Pool, st *store.Store, cfg *config.Config
 // so this stays well below the shared lock table size.
 const searchReindexBatchSize = 200
 
+// searchReindexSlice is how long one run of a search index rebuild works before it saves
+// its progress and lets the job continue in another run. It is well below the shutdown
+// timeout, so a process that stops loses no work, and one that is killed loses this much.
+const searchReindexSlice = 30 * time.Second
+
 // searchReindexHandler returns a worker.Handler that rebuilds cve_search_index
-// for the whole corpus. The job payload carries no parameters.
-func searchReindexHandler(st *store.Store) worker.Handler {
-	return func(ctx context.Context, _ json.RawMessage) error {
-		n, err := merge.RebuildSearchIndex(ctx, st, searchReindexBatchSize)
+// for the whole corpus, one slice per run. The job payload holds the progress.
+func searchReindexHandler(st *store.Store, slice time.Duration) worker.Handler {
+	return func(ctx context.Context, payload json.RawMessage) error {
+		var progress merge.RebuildProgress
+		if err := json.Unmarshal(payload, &progress); err != nil {
+			return fmt.Errorf("unmarshal search reindex payload: %w", err)
+		}
+		next, done, err := merge.RebuildSearchIndex(ctx, st, searchReindexBatchSize, progress, slice)
 		if err != nil {
 			return err
 		}
-		slog.InfoContext(ctx, "search index rebuilt", "cves", n)
-		return nil
+		if done {
+			slog.InfoContext(ctx, "search index rebuilt", "cves", next.Rebuilt)
+			return nil
+		}
+		slog.InfoContext(ctx, "search index rebuild in progress", "cves", next.Rebuilt, "after", next.After)
+		nextPayload, err := json.Marshal(next)
+		if err != nil {
+			return fmt.Errorf("marshal search reindex progress: %w", err)
+		}
+		return worker.ContinueWith(nextPayload)
 	}
 }
 
-// retentionHandler returns a worker.Handler that runs the retention cleanup runner.
+// retentionHandler returns a worker.Handler that runs the retention cleanup runner. The job
+// payload holds where the run starts. A run that did not get through every table within the
+// max runtime has the job run again after retention.RunPause.
 func retentionHandler(st *store.Store, cfg *config.Config) worker.Handler {
-	return func(ctx context.Context, _ json.RawMessage) error {
+	return func(ctx context.Context, payload json.RawMessage) error {
+		var progress retention.Progress
+		if err := json.Unmarshal(payload, &progress); err != nil {
+			return fmt.Errorf("unmarshal retention payload: %w", err)
+		}
 		r := retention.NewRunner(st, retention.Config{
 			Enabled:            cfg.RetentionCleanupEnabled,
 			BatchSize:          cfg.RetentionCleanupBatchSize,
@@ -584,11 +653,20 @@ func retentionHandler(st *store.Store, cfg *config.Config) worker.Handler {
 			AILogDays:          cfg.AILogRetentionDays,
 			SecurityEventsDays: cfg.RetentionSecurityEventsDays,
 			WatchlistItemsDays: cfg.RetentionWatchlistItemsDays,
+			AlertRuleRunsDays:  cfg.RetentionAlertRuleRunsDays,
 			AlertEventsDays:    cfg.RetentionAlertEventsDays,
 			NotifDelivDays:     cfg.RetentionNotifDeliveriesDays,
 			AuditLogDays:       cfg.RetentionAuditLogDays,
 		}, slog.Default())
-		return r.Run(ctx)
+		next, err := r.Run(ctx, progress)
+		if err != nil || next.First == "" {
+			return err
+		}
+		nextPayload, err := json.Marshal(next)
+		if err != nil {
+			return fmt.Errorf("marshal retention progress: %w", err)
+		}
+		return worker.ContinueAfter(retention.RunPause, nextPayload)
 	}
 }
 
@@ -738,6 +816,7 @@ func newPool(ctx context.Context, cfg *config.Config) (*pgxpool.Pool, error) {
 		return nil, err
 	}
 	poolCfg.ConnConfig.DefaultQueryExecMode = execMode
+	store.ScanTimestampsInUTC(poolCfg)
 
 	// Global per-query statement timeout prevents runaway queries from holding
 	// connections indefinitely (PLAN.md §19.2).

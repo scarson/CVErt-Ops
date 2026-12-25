@@ -317,6 +317,7 @@ func testDataResults(t *testing.T) {
 			// get_advisory's schema requires at least one character.
 			{"an empty ID", "", false},
 			{"an ID with a slash", "CVE-2026-0010/sources", false},
+			{"an ID that is a path segment", "..", false},
 		} {
 			// The URL carries the size, so that the entry is too large whatever its ID.
 			entry := searchEntry{ID: tc.id, URL: "https://cvert.example.test/cves/" + strings.Repeat("u", ResultBudget), Modified: "2026-12-01T00:00:00Z"}

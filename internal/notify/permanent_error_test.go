@@ -62,6 +62,16 @@ func TestIsPermanentDeliveryError_WebhookTextLikeSMTPCode(t *testing.T) {
 	}
 }
 
+// TestIsPermanentDeliveryError_LookupTextLikeSMTPCode covers a database error, met while an
+// email was prepared, whose text holds what looks like an SMTP 5xx code.
+func TestIsPermanentDeliveryError_LookupTextLikeSMTPCode(t *testing.T) {
+	t.Parallel()
+	err := &lookupError{what: "rule name", err: errors.New("ERROR: could not read block 550 in file (SQLSTATE XX001)")}
+	if isPermanentDeliveryError(err, "email") {
+		t.Errorf("lookup error %q classified as permanent, want retryable", err)
+	}
+}
+
 func TestIsPermanentDeliveryError_StringFallback5xx(t *testing.T) {
 	t.Parallel()
 

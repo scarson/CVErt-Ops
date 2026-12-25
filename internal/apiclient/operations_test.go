@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -688,6 +689,49 @@ func TestWhoamiNullObjectsRefused(t *testing.T) {
 		var de *apiclient.DecodeError
 		if !errors.As(err, &de) {
 			t.Errorf("%s: err = %v, want a DecodeError", name, err)
+		}
+	}
+}
+
+// TestLookupIDs sends record lookups by ID: one that a URL would resolve to another path, or a blank one,
+// is refused with nothing sent, and any other reaches the server as one path segment that decodes to it.
+func TestLookupIDs(t *testing.T) {
+	t.Parallel()
+	lookups := map[string]func(*apiclient.Client, *apiclient.Execution, string) error{
+		"": func(c *apiclient.Client, e *apiclient.Execution, id string) error {
+			_, err := c.GetCVE(e, id)
+			return err
+		},
+		"/sources": func(c *apiclient.Client, e *apiclient.Execution, id string) error {
+			_, err := c.GetCVESources(e, id)
+			return err
+		},
+		"/fix-status": func(c *apiclient.Client, e *apiclient.Execution, id string) error {
+			_, err := c.GetCVEFixStatus(e, id)
+			return err
+		},
+	}
+	for suffix, lookup := range lookups {
+		for _, id := range []string{"", " ", "\u00a0", ".", "..", " .. "} {
+			c, rc := recordingClient(t, 200, `{}`)
+			err := lookup(c, apiclient.NewExecution(t.Context(), apiclient.MCPPolicy()), id)
+			var ie *apiclient.InputError
+			if !errors.As(err, &ie) || ie.Field != "id" || len(rc.all()) != 0 {
+				t.Errorf("lookup%s of %q: err = %v with %d requests, want an InputError on id and none", suffix, id, err, len(rc.all()))
+			}
+		}
+		for _, id := range []string{"RHSA-2026:0001", "a/b", "a/../b", "..a", "a?b=c", "a#b", "a%2Fb", "%2e%2e", "a;b,c", "a b", "a+b&c", `a\b`, "é"} {
+			c, rc := recordingClient(t, 200, `{}`)
+			_ = lookup(c, apiclient.NewExecution(t.Context(), apiclient.MCPPolicy()), id)
+			got := rc.all()
+			if len(got) != 1 {
+				t.Errorf("lookup%s of %q: %d requests, want 1", suffix, id, len(got))
+				continue
+			}
+			segment := strings.TrimSuffix(strings.TrimPrefix(got[0].path, "/api/v1/cves/"), suffix)
+			if decoded, err := url.PathUnescape(segment); err != nil || decoded != id || strings.Contains(segment, "/") || got[0].query != "" {
+				t.Errorf("lookup%s of %q: sent path %q, query %q; want the ID as one escaped segment", suffix, id, got[0].path, got[0].query)
+			}
 		}
 	}
 }

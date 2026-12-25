@@ -9,6 +9,7 @@ import client from '@/lib/api/client'
 import type { components } from '@/lib/api/schema'
 import { safeHref } from '@/lib/utils'
 import { formatCalendarDate } from '@/lib/dates'
+import { severityLevel } from '@/lib/severity'
 import CveAffectedProducts from '@/components/cve/CveAffectedProducts.vue'
 import CveScoreCard from '@/components/cve/CveScoreCard.vue'
 import CveSourceComparison from '@/components/cve/CveSourceComparison.vue'
@@ -19,7 +20,6 @@ import { Loader2, ArrowLeft, ExternalLink } from 'lucide-vue-next'
 type CVEDetail = components['schemas']['CVEDetail']
 type CVESourceResponse = components['schemas']['CVESourceResponse']
 type CVEFixStatusResponse = components['schemas']['CVEFixStatus']
-type SeverityLevel = 'critical' | 'high' | 'medium' | 'low'
 
 const route = useRoute()
 const cveId = computed(() => route.params.cveId as string)
@@ -59,16 +59,6 @@ function cvssDisplay(detail: CVEDetail): string | undefined {
 function epssDisplay(detail: CVEDetail): string | undefined {
   if (detail.epss_score == null) return undefined
   return `${(detail.epss_score * 100).toFixed(1)}%`
-}
-
-function severityLevel(severity: string | undefined): SeverityLevel | undefined {
-  switch (severity?.toLowerCase()) {
-    case 'critical': return 'critical'
-    case 'high': return 'high'
-    case 'medium': return 'medium'
-    case 'low': return 'low'
-    default: return undefined
-  }
 }
 
 function cvssVector(detail: CVEDetail): string | undefined {

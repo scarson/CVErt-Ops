@@ -1,5 +1,5 @@
 // ABOUTME: Integration tests for the rate limit and account lockout on current-password checks.
-// ABOUTME: Covers change-password, MFA method removal and recovery code regeneration.
+// ABOUTME: Covers change-password, adding and removing an MFA method, and recovery code regeneration.
 package api
 
 import (
@@ -25,6 +25,8 @@ var currentPasswordEndpoints = []struct {
 	action                   string // the "method" detail of the endpoint's failure events
 }{
 	{"change password", http.MethodPost, "/api/v1/auth/change-password", `{"current_password":%q,"new_password":"brand-new-password-123"}`, "change-password"},
+	{"add an authenticator app", http.MethodPost, "/api/v1/auth/mfa/totp/setup", `{"current_password":%q}`, "mfa-add"},
+	{"add email codes", http.MethodPost, "/api/v1/auth/mfa/email-otp/setup", `{"current_password":%q}`, "mfa-add"},
 	{"remove MFA method", http.MethodDelete, "/api/v1/auth/mfa/methods/email_otp", `{"current_password":%q}`, "mfa-remove"},
 	{"regenerate recovery codes", http.MethodPost, "/api/v1/auth/mfa/recovery-codes/regenerate", `{"current_password":%q}`, "recovery-regen"},
 }
@@ -214,5 +216,58 @@ func TestCurrentPassword_AuthRateLimit(t *testing.T) {
 	}
 	if n := failedLoginCount(t, ctx, db, email); n != 0 {
 		t.Errorf("failed_login_count = %d, want 0 (a rate-limited request checks no password)", n)
+	}
+}
+
+// Adding an MFA method asks a signed-in user for the current password: without it, or with
+// a wrong one, no secret is issued and no code is stored.
+func TestMFASetup_NeedsCurrentPassword(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts := newMFAServer(t, db)
+	const password = "test-password-1234"
+	userID := uuid.MustParse(doRegister(t, ctx, ts, "setup-password@example.com", password).UserID)
+	cookies := fullSessionCookies(t, ctx, ts, "setup-password@example.com", password)
+
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		detail     string
+	}{
+		{"no body", "", http.StatusUnprocessableEntity, "current_password is required"},
+		{"no password", `{}`, http.StatusUnprocessableEntity, "current_password is required"},
+		{"empty password", `{"current_password":""}`, http.StatusUnprocessableEntity, "body.current_password"},
+		{"wrong password", `{"current_password":"wrong-password"}`, http.StatusUnauthorized, problemTypeInvalidPassword},
+	} {
+		for _, method := range []string{"totp", "email-otp"} {
+			resp, err := ts.Client().Do(authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/"+method+"/setup", tc.body, cookies)) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
+			if err != nil {
+				t.Fatalf("%s setup: %v", method, err)
+			}
+			body, err := io.ReadAll(resp.Body)
+			resp.Body.Close() //nolint:errcheck,gosec // G104
+			if err != nil {
+				t.Fatalf("read body: %v", err)
+			}
+			if resp.StatusCode != tc.status || !strings.Contains(string(body), tc.detail) {
+				t.Errorf("%s, %s: got %d %s, want %d with %q", method, tc.name, resp.StatusCode, body, tc.status, tc.detail)
+			}
+			if cookieValue(resp, "mfa_enroll_token") != "" {
+				t.Errorf("%s, %s: a refused setup set an enrollment cookie", method, tc.name)
+			}
+		}
+	}
+	if n := failedLoginCount(t, ctx, db, "setup-password@example.com"); n != 2 {
+		t.Errorf("failed_login_count = %d, want 2 (one wrong password for each method)", n)
+	}
+	if n := emailCodeCount(t, ctx, srv, userID); n != 0 {
+		t.Errorf("email codes stored = %d, want 0", n)
+	}
+
+	resp := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/totp/setup", fmt.Sprintf(`{"current_password":%q}`, password), cookies)
+	resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusOK || cookieValue(resp, "mfa_enroll_token") == "" {
+		t.Errorf("setup with the current password: got %d, want 200 with an enrollment cookie", resp.StatusCode)
 	}
 }

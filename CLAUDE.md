@@ -246,18 +246,19 @@ YOU MUST follow this debugging framework for ANY technical issue:
 golangci-lint run                    # lint (NOT go vet alone)
 sqlc generate                        # regenerate type-safe query code after changing .sql files
 # x-multi-statement=true is required: without it a file with a CONCURRENTLY index fails and leaves the schema dirty.
-# The & assumes DATABASE_URL already has a query (?sslmode=...), as in .env.example.
-migrate -path migrations -database "$DATABASE_URL&x-multi-statement=true" up      # run migrations
-migrate -path migrations -database "$DATABASE_URL&x-multi-statement=true" down 1  # rollback one migration
+# DATABASE_URL_MIGRATE connects as the role that owns the schema; DATABASE_URL's restricted role cannot change it.
+# The & assumes DATABASE_URL_MIGRATE already has a query (?sslmode=...), as in .env.example.
+migrate -path migrations -database "$DATABASE_URL_MIGRATE&x-multi-statement=true" up      # run migrations
+migrate -path migrations -database "$DATABASE_URL_MIGRATE&x-multi-statement=true" down 1  # rollback one migration
 docker compose -f docker/compose.yml --env-file .env up -d   # start dev Postgres + Mailpit
 go run ./cmd/cvert-ops serve         # run server (HTTP + worker)
 go run ./cmd/cvert-ops worker        # run standalone worker
 go run ./cmd/cvert-ops migrate       # run migrations programmatically
-go run ./cmd/cvert-ops import-bulk   # bulk-import CVE data from file
+go run ./cmd/cvert-ops import-bulk   # not implemented yet: only logs a message (bulk import of CVE data from a file)
 go run ./cmd/cvert-ops doctor        # run system health checks
 go run ./cmd/cvert-ops quota         # manage AI quota
-go run ./cmd/cvert-ops validate      # validate feed configurations
-go run ./cmd/cvert-ops rotate        # rotate encryption key
+go run ./cmd/cvert-ops validate-feeds         # validate feed configurations
+go run ./cmd/cvert-ops rotate-encryption-key  # rotate encryption key
 go test ./...                        # run all Go tests
 go test ./internal/store/... -count=1  # run store tests (needs test DB)
 go test -run TestFoo ./internal/...  # run a specific test
@@ -315,10 +316,10 @@ DBSC (device-bound sessions in Chrome) never runs over http://localhost: to test
 ## Architecture (Key Points)
 
 **Data model**
-- Single binary: HTTP server + worker pool via cobra subcommands (`serve`, `worker`, `migrate`, `import-bulk`, `doctor`, `quota`, `validate`, `rotate`); no external queue
+- Single binary: HTTP server + worker pool via cobra subcommands (`serve`, `worker`, `migrate`, `import-bulk` (not implemented yet), `doctor`, `quota`, `validate-feeds`, `rotate-encryption-key`); no external queue
 - CVE corpus is global/shared; all tenant data is org-scoped — every org-scoped store method MUST take `orgID` as a parameter
 - `cve_search_index(cve_id, fts_document tsvector)` is a separate 1:1 table — never put FTS on `cves`; GIN rewrites on every timestamp/score update cause severe write amplification
-- `material_hash = sha256(jcs(material_fields))`; EPSS score explicitly excluded (§5.3). Before hashing: sort each CVSS vector's metrics after the version prefix (hash input only; stored vectors keep the source's order); sort all string arrays (URLs, CWE IDs, CPEs) lexicographically
+- `material_hash = sha256(jcs(material_fields))`; EPSS score explicitly excluded (§5.3). Before hashing: reduce `status` to retracted (`check.IsRetracted`: rejected or withdrawn, any case) or active, and lower-case `severity` (stored values keep the source's text); drop each CVSS vector's `:X` (Not Defined) metrics and sort the rest after the version prefix (hash input only; stored vectors keep the source's text); sort all string arrays (URLs, CWE IDs, CPEs) lexicographically
 - Merge re-reads all `cve_sources` rows and recomputes the canonical `cves` row from scratch on every source write — not incremental; field precedence is per-field (§5.1)
 - `cve_sources` is keyed `(cve_id, source_name, source_id)`: one row per advisory, so a feed can hold several rows for one CVE. A withdrawn advisory contributes nothing; a CVE is tombstoned only when its status authority says so or every row is withdrawn
 - `cve_affected_packages` holds every distinct range; `material_hash` covers ecosystem, folded package name, `introduced`, `fixed`, `last_affected` and range class, under a sort that compares all of them
@@ -360,12 +361,13 @@ DBSC (device-bound sessions in Chrome) never runs over http://localhost: to test
 
 **Notification delivery**
 - Never hold an open DB transaction during an outbound webhook HTTP call — claim job → commit → call webhook → update status in a new transaction
-- Fan-out: the enqueue of an alert event's deliveries is one transaction over its rule's channels in channel-ID order (`FanOutAlertEvent`, which claims the event's stored payload); a failed upsert rolls back every channel and leaves the payload for recovery. Each channel's delivery attempts stay independent jobs: the delivery worker `continue`s on one channel's failure; never `errgroup` (cancels siblings on first error)
+- Fan-out: the enqueue of an alert event's deliveries is one transaction over its rule's channels in channel-ID order (`FanOutAlertEvent`, which claims the event's stored payload); a failed upsert rolls back every channel and leaves the payload for recovery. `ResolveAlertEvent` enqueues a resolution's deliveries the same way, in the transaction that resolves the event: a failure leaves the event open for the next evaluation (PLAN.md §11.2). Each channel's delivery attempts stay independent jobs: the delivery worker `continue`s on one channel's failure; never `errgroup` (cancels siblings on first error)
 - Delivery worker: `continue` on per-channel HTTP failures; only propagate errors on DB transaction failure
 - Webhook client: `doyensec/safeurl`, redirect following disabled, 10s timeout, `MaxConnsPerHost: 50`
 
 **API correctness**
 - PATCH request structs: every optional field must be a pointer type (`*bool`, `*string`, `*int`) — non-pointer `omitempty` silently discards zero-value updates
+- A PATCH reads and writes its row in one transaction under the row's lock (`editRow`, an edit callback); a tier limit counts and inserts in one transaction under a lock per org and resource (`requireBelowTierLimit`) (implementation-pitfalls.md API-18)
 - Keyset pagination: composite cursor `(sort_col, cve_id)` in both `ORDER BY` and `WHERE`; nullable sort columns use `COALESCE` with a sentinel value
 
 **HTTP server**

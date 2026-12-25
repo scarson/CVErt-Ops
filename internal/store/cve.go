@@ -81,6 +81,16 @@ func (s *Store) GetCVEDetail(ctx context.Context, cveID string) (
 	return cve, refs, pkgs, cpes, nil
 }
 
+// GetCVEAffectedPackageNames returns the ecosystem and name of each package that a CVE
+// affects, once each, ordered by ecosystem and name.
+func (s *Store) GetCVEAffectedPackageNames(ctx context.Context, cveID string) ([]generated.GetCVEAffectedPackageNamesRow, error) {
+	names, err := s.q.GetCVEAffectedPackageNames(ctx, cveID)
+	if err != nil {
+		return nil, fmt.Errorf("get affected package names: %w", err)
+	}
+	return names, nil
+}
+
 // GetCVEVersionRanges returns what a CVE affects by version: its vulnerable NVD
 // CPE matches, which skip "running on" platforms, and its CNA affected entries.
 func (s *Store) GetCVEVersionRanges(ctx context.Context, cveID string) ([]generated.CveCpeMatch, []generated.CveCnaAffected, error) {

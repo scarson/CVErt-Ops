@@ -19,6 +19,11 @@ func TestEventSeverityMapIsExhaustive(t *testing.T) {
 		EventAuthAPIKeyCreated,
 		EventAuthAPIKeyUsedAfterRevoke,
 		EventAdminUserDisabled,
+		EventAdminUserEnabled,
+		EventAdminOrgTierChanged,
+		EventAdminOrgSuspended,
+		EventAdminOrgUnsuspended,
+		EventAdminDeliveryRetried,
 		EventAdminConfigReloaded,
 		EventAdminBulkRetryTriggered,
 		// MFA authentication events

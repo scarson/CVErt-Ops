@@ -1141,11 +1141,11 @@ type CVEDetail struct {
 	// AffectedCpeMatches NVD's affected CPEs with their version ranges, one entry per range: NVD repeats a CPE with a different range per release branch. Empty until CVErt Ops ingests an NVD record with configurations for the CVE. A CPE that carries its version in the string has no range fields.
 	AffectedCpeMatches []CPEMatchResponse `json:"affected_cpe_matches"`
 
-	// AffectedCpes Every CPE the sources name for this CVE, once each. Includes platforms NVD marks not vulnerable, such as the operating system an affected application runs on. For what is affected, read affected_cpe_matches.
+	// AffectedCpes Every CPE the sources name for this CVE, once each. Includes platforms NVD marks not vulnerable, such as the operating system an affected application runs on. For what is affected, read affected_cpe_matches. From Red Hat it holds the releases with a fix and those Red Hat gives as affected without one, and none it gives as not affected or under investigation.
 	AffectedCpes     []AffectedCPEResponse     `json:"affected_cpes"`
 	AffectedPackages []AffectedPackageResponse `json:"affected_packages"`
 
-	// CnaAffected Products and versions as the CVE Numbering Authority published them, which can be present before NVD analyses the CVE. Holds the distinct entries of both the CVE record and NVD's copy of it, so a product can appear twice when one copy lags the other. Empty until CVErt Ops ingests a record carrying this data, so an empty list does not mean the CNA published none.
+	// CnaAffected Products and versions as the CVE Numbering Authority published them, which can be present before NVD analyses the CVE. Holds the distinct entries of both the CVE record and NVD's copy of it, so a product can appear twice when one copy lags the other. When neither names Microsoft, it also holds the products Microsoft's own advisory (MSRC) names as affected, with the upper bound of the affected versions where it gives one. Empty until CVErt Ops ingests a record carrying this data, so an empty list does not mean the CNA published none.
 	CnaAffected        []CNAAffectedResponse `json:"cna_affected"`
 	CveId              string                `json:"cve_id"`
 	CvssScoreDiverges  bool                  `json:"cvss_score_diverges"`
@@ -1222,7 +1222,7 @@ type CVEFixStatusPackage struct {
 	// Source osv: OSV distribution advisories and per-CVE tracker records. redhat: the Red Hat Security Data API.
 	Source CVEFixStatusPackageSource `json:"source"`
 
-	// Status fixed: a fix has shipped; fixed_version gives its version. fixed_version_unknown: an OSV range with a last affected version and no fixed version; the distribution states which versions are affected, not which version fixes it, so this does not say whether a fix has shipped. affected_no_fix: affected with no fix, from an OSV range with neither a fixed nor a last affected version in a distribution whose feed lists unfixed issues (in a distribution whose feed lists only fixes such a range gives no entry), or from Red Hat's Affected state or a state Red Hat is not known to send. not_affected, fix_deferred, will_not_fix, out_of_support and under_investigation: Red Hat's package states.
+	// Status fixed: a fix has shipped; fixed_version gives its version. fixed_version_unknown: an OSV range with a last affected version and no fixed version, where the distribution states which versions are affected and not which version fixes it, or a range whose versions could not be read; this does not say whether a fix has shipped. affected_no_fix: affected with no fix, from an OSV range with an introduced version and neither a fixed nor a last affected version in a distribution whose feed lists unfixed issues (in a distribution whose feed lists only fixes such a range gives no entry), or from Red Hat's Affected state or a state Red Hat is not known to send. not_affected, fix_deferred, will_not_fix, out_of_support and under_investigation: Red Hat's package states.
 	Status CVEFixStatusPackageStatus `json:"status"`
 }
 
@@ -1235,7 +1235,7 @@ type CVEFixStatusPackagePackageKind string
 // CVEFixStatusPackageSource osv: OSV distribution advisories and per-CVE tracker records. redhat: the Red Hat Security Data API.
 type CVEFixStatusPackageSource string
 
-// CVEFixStatusPackageStatus fixed: a fix has shipped; fixed_version gives its version. fixed_version_unknown: an OSV range with a last affected version and no fixed version; the distribution states which versions are affected, not which version fixes it, so this does not say whether a fix has shipped. affected_no_fix: affected with no fix, from an OSV range with neither a fixed nor a last affected version in a distribution whose feed lists unfixed issues (in a distribution whose feed lists only fixes such a range gives no entry), or from Red Hat's Affected state or a state Red Hat is not known to send. not_affected, fix_deferred, will_not_fix, out_of_support and under_investigation: Red Hat's package states.
+// CVEFixStatusPackageStatus fixed: a fix has shipped; fixed_version gives its version. fixed_version_unknown: an OSV range with a last affected version and no fixed version, where the distribution states which versions are affected and not which version fixes it, or a range whose versions could not be read; this does not say whether a fix has shipped. affected_no_fix: affected with no fix, from an OSV range with an introduced version and neither a fixed nor a last affected version in a distribution whose feed lists unfixed issues (in a distribution whose feed lists only fixes such a range gives no entry), or from Red Hat's Affected state or a state Red Hat is not known to send. not_affected, fix_deferred, will_not_fix, out_of_support and under_investigation: Red Hat's package states.
 type CVEFixStatusPackageStatus string
 
 // CVEFixStatusRelease defines model for CVEFixStatusRelease.
@@ -2360,7 +2360,7 @@ type ClientInterface interface {
 	//
 	// Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit: narrow the rule or the look-back. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with problem type urn:cvert:error:dry_run_busy and Retry-After: 1: retry after that many seconds.
 	//
-	// The rule is validated as create validates it, compiled for this org, and evaluated; nothing is stored. The first check that fails answers 422 with errors at: body.lookback_days (outside 1-365); body.watchlist_ids[i] for each watchlist ID that is not a UUID, the first 10 by index at most; body.logic (not "and" or "or"); body.conditions[i], with .<field> appended when the error names a field, or body.conditions, for DSL errors (warnings do not block); body.watchlist_ids when a watchlist is not in this org. An API key with the watch scope is refused (403, urn:cvert:error:key_scope).
+	// The rule is validated as create validates it, compiled for this org, and evaluated; nothing is stored. The first check that fails answers 422 with errors at: body.lookback_days (outside 1-365); body.watchlist_ids[i] for each watchlist ID that is not a UUID, the first 10 by index at most; body.logic (not "and" or "or"); body.conditions[i], with the condition's field or the key at fault appended (.<field> or .<key>), or body.conditions, for DSL errors (warnings do not block); body.watchlist_ids when a watchlist is not in this org. An API key with the watch scope is refused (403, urn:cvert:error:key_scope).
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2375,7 +2375,7 @@ type ClientInterface interface {
 	//
 	// Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit: narrow the rule or the look-back. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with problem type urn:cvert:error:dry_run_busy and Retry-After: 1: retry after that many seconds.
 	//
-	// The rule is validated as create validates it, compiled for this org, and evaluated; nothing is stored. The first check that fails answers 422 with errors at: body.lookback_days (outside 1-365); body.watchlist_ids[i] for each watchlist ID that is not a UUID, the first 10 by index at most; body.logic (not "and" or "or"); body.conditions[i], with .<field> appended when the error names a field, or body.conditions, for DSL errors (warnings do not block); body.watchlist_ids when a watchlist is not in this org. An API key with the watch scope is refused (403, urn:cvert:error:key_scope).
+	// The rule is validated as create validates it, compiled for this org, and evaluated; nothing is stored. The first check that fails answers 422 with errors at: body.lookback_days (outside 1-365); body.watchlist_ids[i] for each watchlist ID that is not a UUID, the first 10 by index at most; body.logic (not "and" or "or"); body.conditions[i], with the condition's field or the key at fault appended (.<field> or .<key>), or body.conditions, for DSL errors (warnings do not block); body.watchlist_ids when a watchlist is not in this org. An API key with the watch scope is refused (403, urn:cvert:error:key_scope).
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2406,6 +2406,8 @@ type ClientInterface interface {
 	//
 	// The request body is optional; with none, the response has no lookback block.
 	//
+	// A saved rule that cannot be evaluated as it is stored answers 422 with errors at rule.conditions[i], with the condition's field or the key at fault appended, or at rule.conditions. Create and update refuse such a rule, so only one stored before a check existed, or written in the database, can be one.
+	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /orgs/{org_id}/alert-rules/{id}/dry-run (the `DryRunAlertRule` operationId).
@@ -2420,6 +2422,8 @@ type ClientInterface interface {
 	// Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit: narrow the rule or the look-back. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with problem type urn:cvert:error:dry_run_busy and Retry-After: 1: retry after that many seconds.
 	//
 	// The request body is optional; with none, the response has no lookback block.
+	//
+	// A saved rule that cannot be evaluated as it is stored answers 422 with errors at rule.conditions[i], with the condition's field or the key at fault appended, or at rule.conditions. Create and update refuse such a rule, so only one stored before a check existed, or written in the database, can be one.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2522,7 +2526,7 @@ type ClientInterface interface {
 
 	// Whoami Describe the calling credential
 	//
-	// For an API key: the key's ID, name, role and expiry, and its org with the role the key acts with, the org's tier and its rate limit. A key's request counts against its org's rate limit, and one over it answers 429 with problem type urn:cvert:error:rate_limited and Retry-After. For a browser session: the user and each org where the membership is active, with whether a site admin has suspended it. For both, the server's build version, for diagnostics. Answers 403 for a key whose creator is no longer an active member of the key's org, and 403 with problem type urn:cvert:error:org_suspended for a key of a suspended org.
+	// For an API key: the key's ID, name, role and expiry, and its org with the role the key acts with, the org's tier and its rate limit. A key's request counts against its org's rate limit, and one over it answers 429 with problem type urn:cvert:error:rate_limited and Retry-After. For a browser session: the user and each org where the membership is active, with whether a site admin has suspended it; the request counts against the user's limit for the /cves routes. For both, the server's build version, for diagnostics. Answers 403 for a key whose creator is no longer an active member of the key's org, and 403 with problem type urn:cvert:error:org_suspended for a key of a suspended org.
 	//
 	// Corresponds with GET /whoami (the `Whoami` operationId).
 	Whoami(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -2646,7 +2650,7 @@ func (c *Client) ListAlertRules(ctx context.Context, orgId openapi_types.UUID, p
 //
 // Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit: narrow the rule or the look-back. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with problem type urn:cvert:error:dry_run_busy and Retry-After: 1: retry after that many seconds.
 //
-// The rule is validated as create validates it, compiled for this org, and evaluated; nothing is stored. The first check that fails answers 422 with errors at: body.lookback_days (outside 1-365); body.watchlist_ids[i] for each watchlist ID that is not a UUID, the first 10 by index at most; body.logic (not "and" or "or"); body.conditions[i], with .<field> appended when the error names a field, or body.conditions, for DSL errors (warnings do not block); body.watchlist_ids when a watchlist is not in this org. An API key with the watch scope is refused (403, urn:cvert:error:key_scope).
+// The rule is validated as create validates it, compiled for this org, and evaluated; nothing is stored. The first check that fails answers 422 with errors at: body.lookback_days (outside 1-365); body.watchlist_ids[i] for each watchlist ID that is not a UUID, the first 10 by index at most; body.logic (not "and" or "or"); body.conditions[i], with the condition's field or the key at fault appended (.<field> or .<key>), or body.conditions, for DSL errors (warnings do not block); body.watchlist_ids when a watchlist is not in this org. An API key with the watch scope is refused (403, urn:cvert:error:key_scope).
 //
 // Takes any type of body and a specified content type.
 //
@@ -2671,7 +2675,7 @@ func (c *Client) DryRunUnsavedAlertRuleWithBody(ctx context.Context, orgId opena
 //
 // Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit: narrow the rule or the look-back. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with problem type urn:cvert:error:dry_run_busy and Retry-After: 1: retry after that many seconds.
 //
-// The rule is validated as create validates it, compiled for this org, and evaluated; nothing is stored. The first check that fails answers 422 with errors at: body.lookback_days (outside 1-365); body.watchlist_ids[i] for each watchlist ID that is not a UUID, the first 10 by index at most; body.logic (not "and" or "or"); body.conditions[i], with .<field> appended when the error names a field, or body.conditions, for DSL errors (warnings do not block); body.watchlist_ids when a watchlist is not in this org. An API key with the watch scope is refused (403, urn:cvert:error:key_scope).
+// The rule is validated as create validates it, compiled for this org, and evaluated; nothing is stored. The first check that fails answers 422 with errors at: body.lookback_days (outside 1-365); body.watchlist_ids[i] for each watchlist ID that is not a UUID, the first 10 by index at most; body.logic (not "and" or "or"); body.conditions[i], with the condition's field or the key at fault appended (.<field> or .<key>), or body.conditions, for DSL errors (warnings do not block); body.watchlist_ids when a watchlist is not in this org. An API key with the watch scope is refused (403, urn:cvert:error:key_scope).
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2732,6 +2736,8 @@ func (c *Client) ValidateAlertRule(ctx context.Context, orgId openapi_types.UUID
 //
 // The request body is optional; with none, the response has no lookback block.
 //
+// A saved rule that cannot be evaluated as it is stored answers 422 with errors at rule.conditions[i], with the condition's field or the key at fault appended, or at rule.conditions. Create and update refuse such a rule, so only one stored before a check existed, or written in the database, can be one.
+//
 // Takes any type of body and a specified content type.
 //
 // Corresponds with POST /orgs/{org_id}/alert-rules/{id}/dry-run (the `DryRunAlertRule` operationId).
@@ -2756,6 +2762,8 @@ func (c *Client) DryRunAlertRuleWithBody(ctx context.Context, orgId openapi_type
 // Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit: narrow the rule or the look-back. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with problem type urn:cvert:error:dry_run_busy and Retry-After: 1: retry after that many seconds.
 //
 // The request body is optional; with none, the response has no lookback block.
+//
+// A saved rule that cannot be evaluated as it is stored answers 422 with errors at rule.conditions[i], with the condition's field or the key at fault appended, or at rule.conditions. Create and update refuse such a rule, so only one stored before a check existed, or written in the database, can be one.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2988,7 +2996,7 @@ func (c *Client) DeleteWatchlistItem(ctx context.Context, orgId openapi_types.UU
 
 // Whoami Describe the calling credential
 //
-// For an API key: the key's ID, name, role and expiry, and its org with the role the key acts with, the org's tier and its rate limit. A key's request counts against its org's rate limit, and one over it answers 429 with problem type urn:cvert:error:rate_limited and Retry-After. For a browser session: the user and each org where the membership is active, with whether a site admin has suspended it. For both, the server's build version, for diagnostics. Answers 403 for a key whose creator is no longer an active member of the key's org, and 403 with problem type urn:cvert:error:org_suspended for a key of a suspended org.
+// For an API key: the key's ID, name, role and expiry, and its org with the role the key acts with, the org's tier and its rate limit. A key's request counts against its org's rate limit, and one over it answers 429 with problem type urn:cvert:error:rate_limited and Retry-After. For a browser session: the user and each org where the membership is active, with whether a site admin has suspended it; the request counts against the user's limit for the /cves routes. For both, the server's build version, for diagnostics. Answers 403 for a key whose creator is no longer an active member of the key's org, and 403 with problem type urn:cvert:error:org_suspended for a key of a suspended org.
 //
 // Corresponds with GET /whoami (the `Whoami` operationId).
 func (c *Client) Whoami(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -4345,7 +4353,7 @@ type ClientWithResponsesInterface interface {
 	//
 	// Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit: narrow the rule or the look-back. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with problem type urn:cvert:error:dry_run_busy and Retry-After: 1: retry after that many seconds.
 	//
-	// The rule is validated as create validates it, compiled for this org, and evaluated; nothing is stored. The first check that fails answers 422 with errors at: body.lookback_days (outside 1-365); body.watchlist_ids[i] for each watchlist ID that is not a UUID, the first 10 by index at most; body.logic (not "and" or "or"); body.conditions[i], with .<field> appended when the error names a field, or body.conditions, for DSL errors (warnings do not block); body.watchlist_ids when a watchlist is not in this org. An API key with the watch scope is refused (403, urn:cvert:error:key_scope).
+	// The rule is validated as create validates it, compiled for this org, and evaluated; nothing is stored. The first check that fails answers 422 with errors at: body.lookback_days (outside 1-365); body.watchlist_ids[i] for each watchlist ID that is not a UUID, the first 10 by index at most; body.logic (not "and" or "or"); body.conditions[i], with the condition's field or the key at fault appended (.<field> or .<key>), or body.conditions, for DSL errors (warnings do not block); body.watchlist_ids when a watchlist is not in this org. An API key with the watch scope is refused (403, urn:cvert:error:key_scope).
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -4360,7 +4368,7 @@ type ClientWithResponsesInterface interface {
 	//
 	// Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit: narrow the rule or the look-back. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with problem type urn:cvert:error:dry_run_busy and Retry-After: 1: retry after that many seconds.
 	//
-	// The rule is validated as create validates it, compiled for this org, and evaluated; nothing is stored. The first check that fails answers 422 with errors at: body.lookback_days (outside 1-365); body.watchlist_ids[i] for each watchlist ID that is not a UUID, the first 10 by index at most; body.logic (not "and" or "or"); body.conditions[i], with .<field> appended when the error names a field, or body.conditions, for DSL errors (warnings do not block); body.watchlist_ids when a watchlist is not in this org. An API key with the watch scope is refused (403, urn:cvert:error:key_scope).
+	// The rule is validated as create validates it, compiled for this org, and evaluated; nothing is stored. The first check that fails answers 422 with errors at: body.lookback_days (outside 1-365); body.watchlist_ids[i] for each watchlist ID that is not a UUID, the first 10 by index at most; body.logic (not "and" or "or"); body.conditions[i], with the condition's field or the key at fault appended (.<field> or .<key>), or body.conditions, for DSL errors (warnings do not block); body.watchlist_ids when a watchlist is not in this org. An API key with the watch scope is refused (403, urn:cvert:error:key_scope).
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -4391,6 +4399,8 @@ type ClientWithResponsesInterface interface {
 	//
 	// The request body is optional; with none, the response has no lookback block.
 	//
+	// A saved rule that cannot be evaluated as it is stored answers 422 with errors at rule.conditions[i], with the condition's field or the key at fault appended, or at rule.conditions. Create and update refuse such a rule, so only one stored before a check existed, or written in the database, can be one.
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /orgs/{org_id}/alert-rules/{id}/dry-run (the `DryRunAlertRule` operationId).
@@ -4405,6 +4415,8 @@ type ClientWithResponsesInterface interface {
 	// Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit: narrow the rule or the look-back. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with problem type urn:cvert:error:dry_run_busy and Retry-After: 1: retry after that many seconds.
 	//
 	// The request body is optional; with none, the response has no lookback block.
+	//
+	// A saved rule that cannot be evaluated as it is stored answers 422 with errors at rule.conditions[i], with the condition's field or the key at fault appended, or at rule.conditions. Create and update refuse such a rule, so only one stored before a check existed, or written in the database, can be one.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -4515,7 +4527,7 @@ type ClientWithResponsesInterface interface {
 
 	// WhoamiWithResponse Describe the calling credential
 	//
-	// For an API key: the key's ID, name, role and expiry, and its org with the role the key acts with, the org's tier and its rate limit. A key's request counts against its org's rate limit, and one over it answers 429 with problem type urn:cvert:error:rate_limited and Retry-After. For a browser session: the user and each org where the membership is active, with whether a site admin has suspended it. For both, the server's build version, for diagnostics. Answers 403 for a key whose creator is no longer an active member of the key's org, and 403 with problem type urn:cvert:error:org_suspended for a key of a suspended org.
+	// For an API key: the key's ID, name, role and expiry, and its org with the role the key acts with, the org's tier and its rate limit. A key's request counts against its org's rate limit, and one over it answers 429 with problem type urn:cvert:error:rate_limited and Retry-After. For a browser session: the user and each org where the membership is active, with whether a site admin has suspended it; the request counts against the user's limit for the /cves routes. For both, the server's build version, for diagnostics. Answers 403 for a key whose creator is no longer an active member of the key's org, and 403 with problem type urn:cvert:error:org_suspended for a key of a suspended org.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -6389,7 +6401,7 @@ func (c *ClientWithResponses) ListAlertRulesWithResponse(ctx context.Context, or
 //
 // Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit: narrow the rule or the look-back. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with problem type urn:cvert:error:dry_run_busy and Retry-After: 1: retry after that many seconds.
 //
-// The rule is validated as create validates it, compiled for this org, and evaluated; nothing is stored. The first check that fails answers 422 with errors at: body.lookback_days (outside 1-365); body.watchlist_ids[i] for each watchlist ID that is not a UUID, the first 10 by index at most; body.logic (not "and" or "or"); body.conditions[i], with .<field> appended when the error names a field, or body.conditions, for DSL errors (warnings do not block); body.watchlist_ids when a watchlist is not in this org. An API key with the watch scope is refused (403, urn:cvert:error:key_scope).
+// The rule is validated as create validates it, compiled for this org, and evaluated; nothing is stored. The first check that fails answers 422 with errors at: body.lookback_days (outside 1-365); body.watchlist_ids[i] for each watchlist ID that is not a UUID, the first 10 by index at most; body.logic (not "and" or "or"); body.conditions[i], with the condition's field or the key at fault appended (.<field> or .<key>), or body.conditions, for DSL errors (warnings do not block); body.watchlist_ids when a watchlist is not in this org. An API key with the watch scope is refused (403, urn:cvert:error:key_scope).
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -6410,7 +6422,7 @@ func (c *ClientWithResponses) DryRunUnsavedAlertRuleWithBodyWithResponse(ctx con
 //
 // Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit: narrow the rule or the look-back. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with problem type urn:cvert:error:dry_run_busy and Retry-After: 1: retry after that many seconds.
 //
-// The rule is validated as create validates it, compiled for this org, and evaluated; nothing is stored. The first check that fails answers 422 with errors at: body.lookback_days (outside 1-365); body.watchlist_ids[i] for each watchlist ID that is not a UUID, the first 10 by index at most; body.logic (not "and" or "or"); body.conditions[i], with .<field> appended when the error names a field, or body.conditions, for DSL errors (warnings do not block); body.watchlist_ids when a watchlist is not in this org. An API key with the watch scope is refused (403, urn:cvert:error:key_scope).
+// The rule is validated as create validates it, compiled for this org, and evaluated; nothing is stored. The first check that fails answers 422 with errors at: body.lookback_days (outside 1-365); body.watchlist_ids[i] for each watchlist ID that is not a UUID, the first 10 by index at most; body.logic (not "and" or "or"); body.conditions[i], with the condition's field or the key at fault appended (.<field> or .<key>), or body.conditions, for DSL errors (warnings do not block); body.watchlist_ids when a watchlist is not in this org. An API key with the watch scope is refused (403, urn:cvert:error:key_scope).
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -6459,6 +6471,8 @@ func (c *ClientWithResponses) ValidateAlertRuleWithResponse(ctx context.Context,
 //
 // The request body is optional; with none, the response has no lookback block.
 //
+// A saved rule that cannot be evaluated as it is stored answers 422 with errors at rule.conditions[i], with the condition's field or the key at fault appended, or at rule.conditions. Create and update refuse such a rule, so only one stored before a check existed, or written in the database, can be one.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /orgs/{org_id}/alert-rules/{id}/dry-run (the `DryRunAlertRule` operationId).
@@ -6479,6 +6493,8 @@ func (c *ClientWithResponses) DryRunAlertRuleWithBodyWithResponse(ctx context.Co
 // Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit: narrow the rule or the look-back. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with problem type urn:cvert:error:dry_run_busy and Retry-After: 1: retry after that many seconds.
 //
 // The request body is optional; with none, the response has no lookback block.
+//
+// A saved rule that cannot be evaluated as it is stored answers 422 with errors at rule.conditions[i], with the condition's field or the key at fault appended, or at rule.conditions. Create and update refuse such a rule, so only one stored before a check existed, or written in the database, can be one.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -6667,7 +6683,7 @@ func (c *ClientWithResponses) DeleteWatchlistItemWithResponse(ctx context.Contex
 
 // WhoamiWithResponse Describe the calling credential
 //
-// For an API key: the key's ID, name, role and expiry, and its org with the role the key acts with, the org's tier and its rate limit. A key's request counts against its org's rate limit, and one over it answers 429 with problem type urn:cvert:error:rate_limited and Retry-After. For a browser session: the user and each org where the membership is active, with whether a site admin has suspended it. For both, the server's build version, for diagnostics. Answers 403 for a key whose creator is no longer an active member of the key's org, and 403 with problem type urn:cvert:error:org_suspended for a key of a suspended org.
+// For an API key: the key's ID, name, role and expiry, and its org with the role the key acts with, the org's tier and its rate limit. A key's request counts against its org's rate limit, and one over it answers 429 with problem type urn:cvert:error:rate_limited and Retry-After. For a browser session: the user and each org where the membership is active, with whether a site admin has suspended it; the request counts against the user's limit for the /cves routes. For both, the server's build version, for diagnostics. Answers 403 for a key whose creator is no longer an active member of the key's org, and 403 with problem type urn:cvert:error:org_suspended for a key of a suspended org.
 //
 // Returns a wrapper object for the known response body format(s).
 //

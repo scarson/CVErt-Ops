@@ -7,6 +7,7 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -14,16 +15,17 @@ import (
 const decrementAIUsage = `-- name: DecrementAIUsage :exec
 UPDATE ai_usage_counters
 SET count = GREATEST(count - 1, 0)
-WHERE org_id = $1 AND feature = $2 AND date = CURRENT_DATE
+WHERE org_id = $1 AND feature = $2 AND date = $3
 `
 
 type DecrementAIUsageParams struct {
 	OrgID   uuid.UUID
 	Feature string
+	Date    time.Time
 }
 
 func (q *Queries) DecrementAIUsage(ctx context.Context, arg DecrementAIUsageParams) error {
-	_, err := q.db.ExecContext(ctx, decrementAIUsage, arg.OrgID, arg.Feature)
+	_, err := q.db.ExecContext(ctx, decrementAIUsage, arg.OrgID, arg.Feature, arg.Date)
 	return err
 }
 
@@ -61,24 +63,31 @@ func (q *Queries) GetAIQuotaOverride(ctx context.Context, arg GetAIQuotaOverride
 const incrementAIUsage = `-- name: IncrementAIUsage :one
 
 INSERT INTO ai_usage_counters (org_id, feature, date, count, input_tokens, output_tokens)
-VALUES ($1, $2, CURRENT_DATE, 1, 0, 0)
+SELECT $1::uuid, $2::text, (now() AT TIME ZONE 'UTC')::date, 1, 0, 0
+WHERE $3::bigint <> 0
 ON CONFLICT (org_id, feature, date)
 DO UPDATE SET count = ai_usage_counters.count + 1
-RETURNING count
+WHERE $3::bigint < 0 OR ai_usage_counters.count < $3::bigint
+RETURNING date
 `
 
 type IncrementAIUsageParams struct {
-	OrgID   uuid.UUID
-	Feature string
+	OrgID      uuid.UUID
+	Feature    string
+	DailyLimit int64
 }
 
 // ABOUTME: sqlc queries for AI usage quota tracking and quota overrides.
 // ABOUTME: Counters are per-org per-feature per-day; overrides are per-org per-feature.
-func (q *Queries) IncrementAIUsage(ctx context.Context, arg IncrementAIUsageParams) (int32, error) {
-	row := q.db.QueryRowContext(ctx, incrementAIUsage, arg.OrgID, arg.Feature)
-	var count int32
-	err := row.Scan(&count)
-	return count, err
+// Counts one request against daily_limit on the current UTC day and returns that day. Returns
+// no row, and changes nothing, when the count has reached the limit. The ON CONFLICT condition
+// reads the latest committed count, so concurrent requests cannot pass the limit together. A
+// negative limit is unlimited. A limit of 0 must not insert the first row either.
+func (q *Queries) IncrementAIUsage(ctx context.Context, arg IncrementAIUsageParams) (time.Time, error) {
+	row := q.db.QueryRowContext(ctx, incrementAIUsage, arg.OrgID, arg.Feature, arg.DailyLimit)
+	var date time.Time
+	err := row.Scan(&date)
+	return date, err
 }
 
 const listAIQuotaOverrides = `-- name: ListAIQuotaOverrides :many
@@ -163,14 +172,15 @@ func (q *Queries) SetAIQuotaOverride(ctx context.Context, arg SetAIQuotaOverride
 
 const updateAIUsageTokens = `-- name: UpdateAIUsageTokens :exec
 UPDATE ai_usage_counters
-SET input_tokens = input_tokens + $3,
-    output_tokens = output_tokens + $4
-WHERE org_id = $1 AND feature = $2 AND date = CURRENT_DATE
+SET input_tokens = input_tokens + $4,
+    output_tokens = output_tokens + $5
+WHERE org_id = $1 AND feature = $2 AND date = $3
 `
 
 type UpdateAIUsageTokensParams struct {
 	OrgID        uuid.UUID
 	Feature      string
+	Date         time.Time
 	InputTokens  int32
 	OutputTokens int32
 }
@@ -179,6 +189,7 @@ func (q *Queries) UpdateAIUsageTokens(ctx context.Context, arg UpdateAIUsageToke
 	_, err := q.db.ExecContext(ctx, updateAIUsageTokens,
 		arg.OrgID,
 		arg.Feature,
+		arg.Date,
 		arg.InputTokens,
 		arg.OutputTokens,
 	)

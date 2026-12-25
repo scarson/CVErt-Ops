@@ -31,15 +31,15 @@ import (
 // ── Request / response types ──────────────────────────────────────────────────
 
 type createChannelBody struct {
-	Name   string          `json:"name"`
+	Name   string          `json:"name" maxLength:"255"`
 	Type   string          `json:"type"`
-	Config json.RawMessage `json:"config" doc:"A JSON object. Webhook channels take url (required, not blank), custom_headers (an object of header names to string values) and format (json for the CVErt Ops JSON body, slack for Slack Block Kit messages; when omitted, the stored config is given slack if the url's host is hooks.slack.com and json otherwise); email channels take recipients (an array of 1 to 50 RFC 5322 addresses, no address twice). Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary."`
+	Config json.RawMessage `json:"config" doc:"A JSON object. Webhook channels take url (required, not blank), custom_headers (an object of header names to string values) and format (json for the CVErt Ops JSON body, slack for Slack Block Kit messages, teams for Adaptive Cards posted by a Microsoft Teams workflow; required when the url's host is a Power Automate host, one that ends in .logic.azure.com or .api.powerplatform.com; when omitted for any other host, the stored config is given slack if the host is hooks.slack.com and json otherwise). A Teams workflow must accept requests from Anyone, that is without a Microsoft sign-in, and a custom Authorization header makes such a workflow fail; email channels take recipients (an array of 1 to 50 RFC 5322 addresses, no address twice). Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary."`
 }
 
 // patchChannelBody uses pointer fields so only supplied keys are updated.
 type patchChannelBody struct {
-	Name   *string          `json:"name,omitempty"`
-	Config *json.RawMessage `json:"config,omitempty" doc:"Replaces the whole config, with the keys the channel's type takes: url (not blank), custom_headers and format (json or slack) for webhook, recipients (1 to 50 RFC 5322 addresses, no address twice) for email. Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary. Masked values read from this API may be sent back to keep the stored secret while the webhook scheme and host are unchanged. A changed scheme or host needs each secret sent again. A webhook config sent without format is given one as on create: slack if the url's host is hooks.slack.com, json otherwise."`
+	Name   *string          `json:"name,omitempty" maxLength:"255"`
+	Config *json.RawMessage `json:"config,omitempty" doc:"Replaces the whole config, with the keys the channel's type takes: url (not blank), custom_headers and format (json, slack or teams) for webhook, recipients (1 to 50 RFC 5322 addresses, no address twice) for email. Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary. Masked values read from this API may be sent back to keep the stored secret while the webhook scheme and host are unchanged. A changed scheme or host needs each secret sent again. A webhook config sent without format is given one as on create: slack if the url's host is hooks.slack.com, json otherwise. For a Power Automate host, one that ends in .logic.azure.com or .api.powerplatform.com, format is required. A Teams workflow must accept requests from Anyone, that is without a Microsoft sign-in, and a custom Authorization header makes such a workflow fail."`
 }
 
 // ChannelEntry is the API shape of a notification channel. It is exported so
@@ -49,7 +49,7 @@ type ChannelEntry struct {
 	OrgID              string          `json:"org_id"`
 	Name               string          `json:"name"`
 	Type               string          `json:"type" enum:"webhook,email"`
-	Config             json.RawMessage `json:"config" doc:"Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. A webhook format of json or slack is shown unmasked; a webhook config stored without a format is delivered as json. The value of any field delivery does not read is replaced by [REDACTED]."`
+	Config             json.RawMessage `json:"config" doc:"Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. A webhook format of json, slack or teams is shown unmasked; teams posts to a Microsoft Teams workflow, which must accept requests from Anyone (no Microsoft sign-in) and fails when a custom Authorization header is sent, and format is required for a Power Automate host; a webhook config stored without a format is delivered as json. The value of any field delivery does not read is replaced by [REDACTED]."`
 	HasSecondarySecret bool            `json:"has_secondary_secret" doc:"True while a webhook channel's previous signing secret is still in use beside the current one: from a rotation of the secret until the previous one is cleared."`
 	CreatedAt          string          `json:"created_at" format:"date-time"`
 	UpdatedAt          string          `json:"updated_at" format:"date-time"`
@@ -263,23 +263,6 @@ func (srv *Server) patchChannelHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Fetch current row to preserve unpatched fields.
-	current, err := srv.store.GetNotificationChannel(r.Context(), orgID, id)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "get notification channel for patch", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if current == nil {
-		writeProblem(w, http.StatusNotFound, "not found")
-		return
-	}
-	oldState := channelAuditState(current.Name, current.Type, current.Config)
-
-	params := store.UpdateNotificationChannelParams{
-		Name:   current.Name,
-		Config: current.Config,
-	}
 	if req.Name != nil {
 		if strings.TrimSpace(*req.Name) == "" {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: "name cannot be empty", Location: "body.name"})
@@ -289,44 +272,34 @@ func (srv *Server) patchChannelHandler(w http.ResponseWriter, r *http.Request) {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 			return
 		}
-		params.Name = *req.Name
-	}
-	if req.Config != nil {
-		resolved, resolveErr := resolveMaskedChannelConfig(*req.Config, current.Config)
-		if resolveErr != nil {
-			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: resolveErr.Error(), Location: "body.config"})
-			return
-		}
-		req.Config = &resolved
-		// Re-validate config when updated.
-		if detail := srv.validateChannelConfig(current.Type, *req.Config); detail != nil {
-			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
-			return
-		}
-		withFormat, err := withChannelFormat(current.Type, *req.Config)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "set channel format", "error", err)
-			writeProblem(w, http.StatusInternalServerError, "internal error")
-			return
-		}
-		params.Config = withFormat
 	}
 
-	updated, err := srv.store.UpdateNotificationChannel(r.Context(), orgID, id, params)
-	if err != nil {
-		if isUniqueViolation(err) {
-			writeProblem(w, http.StatusConflict, "a channel with this name already exists")
-			return
+	current, updated, err := srv.store.UpdateNotificationChannel(r.Context(), orgID, id, func(ch *store.NotificationChannelRow) error {
+		if req.Name != nil {
+			ch.Name = *req.Name
 		}
-		slog.ErrorContext(r.Context(), "update notification channel", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
+		if req.Config == nil {
+			return nil
+		}
+		resolved, err := resolveMaskedChannelConfig(*req.Config, ch.Config)
+		if err != nil {
+			return invalidEdit(&huma.ErrorDetail{Message: err.Error(), Location: "body.config"})
+		}
+		if detail := srv.validateChannelConfig(ch.Type, resolved); detail != nil {
+			return invalidEdit(detail)
+		}
+		ch.Config, err = withChannelFormat(ch.Type, resolved)
+		return err
+	})
+	if err != nil {
+		writeEditError(w, r, err, "update notification channel", "", "a channel with this name already exists")
 		return
 	}
 	if updated == nil {
 		writeProblem(w, http.StatusNotFound, "not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, channelToEntry(store.NotificationChannelRow(*updated)))
+	writeJSON(w, http.StatusOK, channelToEntry(*updated))
 	srv.auditLog(r, audit.Entry{
 		OrgID:      orgID,
 		Action:     "update",
@@ -334,13 +307,13 @@ func (srv *Server) patchChannelHandler(w http.ResponseWriter, r *http.Request) {
 		EntityID:   id.String(),
 		EntityName: updated.Name,
 		Success:    true,
-		OldState:   oldState,
+		OldState:   channelAuditState(current.Name, current.Type, current.Config),
 		NewState:   channelAuditState(updated.Name, updated.Type, updated.Config),
 	})
 }
 
 // deleteChannelHandler handles DELETE /api/v1/orgs/{org_id}/channels/{id}.
-// Returns 409 if the channel has active bound rules; 204 on success.
+// Returns 409, naming them, if active rules or reports are bound to the channel; 204 on success.
 func (srv *Server) deleteChannelHandler(w http.ResponseWriter, r *http.Request) {
 	orgID, ok := r.Context().Value(ctxOrgID).(uuid.UUID)
 	if !ok {
@@ -365,14 +338,14 @@ func (srv *Server) deleteChannelHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	hasBindings, err := srv.store.ChannelHasActiveBindings(r.Context(), orgID, id)
+	bindings, err := srv.store.GetActiveChannelBindings(r.Context(), orgID, id)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "check channel active bindings", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	if hasBindings {
-		writeProblem(w, http.StatusConflict, "channel has active bound rules or reports")
+	if len(bindings.RuleNames)+len(bindings.ReportNames) > 0 {
+		writeProblem(w, http.StatusConflict, channelInUseDetail(bindings))
 		return
 	}
 
@@ -391,6 +364,36 @@ func (srv *Server) deleteChannelHandler(w http.ResponseWriter, r *http.Request) 
 		OldState:   channelAuditState(current.Name, current.Type, current.Config),
 	})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// channelInUseNames is how many rules and reports the refusal to delete a channel names.
+const channelInUseNames = 5
+
+// channelInUseDetail says which rules and reports keep a channel from being deleted:
+// `channel is used by alert rules "A", "B" and report "C"`. It names channelInUseNames
+// of them, rules first, and then says how many more there are.
+func channelInUseDetail(bindings store.ActiveChannelBindings) string {
+	rules := bindings.RuleNames[:min(len(bindings.RuleNames), channelInUseNames)]
+	reports := bindings.ReportNames[:min(len(bindings.ReportNames), channelInUseNames-len(rules))]
+
+	var parts []string
+	for _, group := range []struct {
+		noun  string
+		names []string
+	}{{"alert rule", rules}, {"report", reports}} {
+		if len(group.names) == 0 {
+			continue
+		}
+		noun := group.noun
+		if len(group.names) > 1 {
+			noun += "s"
+		}
+		parts = append(parts, noun+` "`+strings.Join(group.names, `", "`)+`"`)
+	}
+	if more := len(bindings.RuleNames) + len(bindings.ReportNames) - len(rules) - len(reports); more > 0 {
+		parts = append(parts, fmt.Sprintf("%d more", more))
+	}
+	return "channel is used by " + strings.Join(parts, " and ")
 }
 
 // rotateSecretHandler handles POST /api/v1/orgs/{org_id}/channels/{id}/rotate-secret.
@@ -437,6 +440,16 @@ func (srv *Server) rotateSecretHandler(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusNotFound, "not found")
 		return
 	}
+	// The entry says which secrets the channel has, never a secret or a hash of one.
+	srv.auditLog(r, audit.Entry{
+		OrgID:      orgID,
+		Action:     "update",
+		EntityType: "channel_signing_secret",
+		EntityID:   id.String(),
+		EntityName: ch.Name,
+		Success:    true,
+		NewState:   map[string]any{"rotated": true, "secondary_stored": true},
+	})
 	writeJSON(w, http.StatusOK, rotateSecretResponse{SigningSecret: secret})
 }
 
@@ -504,10 +517,23 @@ func (srv *Server) clearSecondarySecretHandler(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	if err := srv.store.ClearSecondarySecret(r.Context(), orgID, id); err != nil {
+	cleared, err := srv.store.ClearSecondarySecret(r.Context(), orgID, id)
+	if err != nil {
 		slog.ErrorContext(r.Context(), "clear secondary secret", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
+	}
+	if cleared {
+		srv.auditLog(r, audit.Entry{
+			OrgID:      orgID,
+			Action:     "delete",
+			EntityType: "channel_signing_secret",
+			EntityID:   id.String(),
+			EntityName: ch.Name,
+			Success:    true,
+			OldState:   map[string]any{"secondary_stored": true},
+			NewState:   map[string]any{"secondary_stored": false},
+		})
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -515,14 +541,19 @@ func (srv *Server) clearSecondarySecretHandler(w http.ResponseWriter, r *http.Re
 type testChannelResult struct {
 	Success bool   `json:"success"`
 	Error   string `json:"error,omitempty"`
+	Note    string `json:"note,omitempty" doc:"What a successful test does not prove. Set for a webhook channel with format teams: Microsoft accepts a request before the workflow posts the message, so check that the message appeared."`
 }
+
+// teamsTestNote is the note of a successful test of a Teams channel: the workflow
+// answers before it posts the card, so a 2xx is not proof that the message appeared.
+const teamsTestNote = "Microsoft accepted the test message. Check that it appeared in Teams: a workflow that fails after accepting a request is not reported to CVErt Ops."
 
 // testChannelHandler handles POST /api/v1/orgs/{org_id}/channels/{id}/test.
 // Sends a test notification through the channel and reports the outcome in a
-// testChannelResult body: 200 with success true when the send succeeded, 502 with
-// success false and the error when it failed. A webhook channel whose signing
-// secret is missing or cannot be decrypted is not tested: the answer is a 409
-// problem whose detail is the reason, and nothing is sent.
+// testChannelResult body: 200 with success true, and for a Teams channel a note, when
+// the send succeeded, 502 with success false and the error when it failed. A webhook
+// channel whose signing secret is missing or cannot be decrypted is not tested: the
+// answer is a 409 problem whose detail is the reason, and nothing is sent.
 func (srv *Server) testChannelHandler(w http.ResponseWriter, r *http.Request) {
 	orgID, ok := r.Context().Value(ctxOrgID).(uuid.UUID)
 	if !ok {
@@ -547,10 +578,13 @@ func (srv *Server) testChannelHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var testErr error
+	var (
+		note    string
+		testErr error
+	)
 	switch ch.Type {
 	case "webhook":
-		testErr = srv.testWebhookChannel(r.Context(), orgID, id)
+		note, testErr = srv.testWebhookChannel(r.Context(), orgID, id)
 	case "email":
 		testErr = srv.testEmailChannel(r.Context(), ch.Config)
 	default:
@@ -566,7 +600,7 @@ func (srv *Server) testChannelHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp := testChannelResult{Success: testErr == nil}
+	resp := testChannelResult{Success: testErr == nil, Note: note}
 	status := http.StatusOK
 	if testErr != nil {
 		resp.Error = testErr.Error()
@@ -575,18 +609,22 @@ func (srv *Server) testChannelHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, resp)
 }
 
-func (srv *Server) testWebhookChannel(ctx context.Context, orgID, channelID uuid.UUID) error {
+// testWebhookChannel sends a test message through a webhook channel. note is what the
+// caller should know about a send that succeeded, empty when there is nothing to add.
+func (srv *Server) testWebhookChannel(ctx context.Context, orgID, channelID uuid.UUID) (note string, err error) {
 	delivery, err := srv.store.GetNotificationChannelWithSecrets(ctx, orgID, channelID)
 	if err != nil {
-		return fmt.Errorf("load channel: %w", err)
+		slog.ErrorContext(ctx, "load channel for test", "channel_id", channelID, "error", err)
+		return "", notify.ErrCauseWithheld
 	}
 	if delivery == nil {
-		return errors.New("channel not found")
+		return "", errors.New("channel not found")
 	}
 
 	client, err := notify.BuildSafeClient(srv.privateDests)
 	if err != nil {
-		return fmt.Errorf("build webhook client: %w", err)
+		slog.ErrorContext(ctx, "build webhook client for channel test", "channel_id", channelID, "error", err)
+		return "", notify.ErrCauseWithheld
 	}
 
 	// The error names the offending key, JSON pointer or header name but no
@@ -597,15 +635,20 @@ func (srv *Server) testWebhookChannel(ctx context.Context, orgID, channelID uuid
 	// which testChannelHandler answers with a 409.
 	cfg, err := notify.ChannelWebhookConfig(delivery, srv.signingSecretKeys, slog.Default())
 	if err != nil {
-		return err
+		return "", err
 	}
 
-	// A Slack channel gets a Slack message, so the user sees how it renders. The
-	// test is one message, so it is not paced like deliveries to the same URL.
+	// A Slack or Teams channel gets a message in its format, so the user sees how it
+	// renders. The test is one message, so it is not paced like deliveries to the same
+	// URL.
 	var payload []byte
-	if cfg.Format == notify.WebhookFormatSlack {
+	switch cfg.Format {
+	case notify.WebhookFormatSlack:
 		payload = notify.SlackTestMessage()
-	} else {
+	case notify.WebhookFormatTeams:
+		payload = notify.TeamsTestMessage()
+		note = teamsTestNote
+	default:
 		payload, _ = json.Marshal(map[string]any{
 			"test":      true,
 			"message":   "Test notification from CVErt Ops",
@@ -618,9 +661,9 @@ func (srv *Server) testWebhookChannel(ctx context.Context, orgID, channelID uuid
 	// names, so the caller gets only what org members may read.
 	if err := notify.Send(ctx, client, cfg, payload); err != nil {
 		slog.WarnContext(ctx, "channel test webhook failed", "channel_id", channelID, "error", err)
-		return notify.ErrorForOrg(err)
+		return "", notify.ErrorForOrg(err)
 	}
-	return nil
+	return note, nil
 }
 
 func (srv *Server) testEmailChannel(ctx context.Context, config json.RawMessage) error {
@@ -643,7 +686,13 @@ func (srv *Server) testEmailChannel(ctx context.Context, config json.RawMessage)
 	htmlBody := "<p>This is a test notification from CVErt Ops. If you received this, your email channel is configured correctly.</p>"
 	textBody := "This is a test notification from CVErt Ops. If you received this, your email channel is configured correctly."
 
-	return notify.EmailSend(ctx, smtpCfg, recipients, subject, htmlBody, textBody)
+	// The full error names the operator's mail server and quotes its answers, so the
+	// caller gets only what org members may read, as for a webhook.
+	if err := notify.EmailSend(ctx, smtpCfg, recipients, subject, htmlBody, textBody); err != nil {
+		slog.WarnContext(ctx, "channel test email failed", "error", err)
+		return notify.ErrorForOrg(err)
+	}
+	return nil
 }
 
 // channelResponseConfig returns the config every API caller reads: secrets are
@@ -794,6 +843,18 @@ const emailConfigNotObject = "email config must include a recipients array"
 // sent without a format is given the slack format when its url has this host.
 const slackWebhookHost = "hooks.slack.com"
 
+// powerAutomateFormatRequired is the message for a webhook config that sends a Power
+// Automate url and no format.
+const powerAutomateFormatRequired = "format is required for a Power Automate URL: use 'teams' for a Teams workflow, or 'json' for a flow that reads the CVErt Ops JSON body"
+
+// isPowerAutomateHost reports whether host (as url.URL.Hostname returns it) is one
+// Power Automate serves flow triggers from. Both a Teams workflow and a flow that reads
+// the CVErt Ops JSON body have such a url, so the url does not tell which format fits.
+func isPowerAutomateHost(host string) bool {
+	h := strings.TrimSuffix(strings.ToLower(host), ".")
+	return strings.HasSuffix(h, ".logic.azure.com") || strings.HasSuffix(h, ".api.powerplatform.com")
+}
+
 // withChannelFormat returns the config to store for a channel of type chType.
 // Config of a type other than webhook, and webhook config with a format, is
 // returned unchanged. Webhook config without a format is given
@@ -821,10 +882,12 @@ func withChannelFormat(chType string, config json.RawMessage) (json.RawMessage, 
 
 // validateWebhookConfig validates webhook channel config: it must decode with
 // notify.ParseWebhookSettings, pass notify.CheckWebhookSettings (non-empty url,
-// json or slack format, sendable custom headers), and hold an SSRF-safe url. A
-// format key sent with an empty string is refused: CheckWebhookSettings reads an
-// empty format as an omitted one, which withChannelFormat would replace with the
-// format the url implies, while only json and slack may be sent.
+// a known format, sendable custom headers), and hold an SSRF-safe url. A format
+// key sent with an empty string is refused: CheckWebhookSettings reads an empty
+// format as an omitted one, which withChannelFormat would replace with the format
+// the url implies, while only the format names may be sent. An omitted format is
+// refused for a Power Automate url (isPowerAutomateHost): the default, json, would be
+// accepted by a Teams workflow, which would then post nothing.
 func validateWebhookConfig(config json.RawMessage, private notify.PrivateDestinations) *huma.ErrorDetail {
 	settings, err := notify.ParseWebhookSettings(config)
 	if err != nil {
@@ -849,6 +912,9 @@ func validateWebhookConfig(config json.RawMessage, private notify.PrivateDestina
 	if settings.Format == "" {
 		if _, sent := decodeConfigObject(config)["format"]; sent {
 			return &huma.ErrorDetail{Message: notify.ErrWebhookFormat.Error(), Location: "body.config.format"}
+		}
+		if u, err := url.Parse(settings.URL); err == nil && isPowerAutomateHost(u.Hostname()) {
+			return &huma.ErrorDetail{Message: powerAutomateFormatRequired, Location: "body.config.format"}
 		}
 	}
 	if err := validateWebhookURL(settings.URL, private); err != nil {
@@ -912,7 +978,9 @@ func channelConfigParseError(err error, fallback string) *huma.ErrorDetail {
 }
 
 // validateWebhookURL performs SSRF-safe static validation of a webhook URL at registration time.
-// Dynamic validation occurs again at delivery time via the safeurl-wrapped client.
+// It refuses internal hosts (isInternalHost) and any URL that the delivery client would always
+// refuse (PrivateDestinations.CheckDestination), without a name lookup. Dynamic validation
+// occurs again at delivery time via the safeurl-wrapped client.
 func validateWebhookURL(rawURL string, private notify.PrivateDestinations) error {
 	u, err := url.Parse(rawURL)
 	if err != nil {
@@ -927,11 +995,11 @@ func validateWebhookURL(rawURL string, private notify.PrivateDestinations) error
 	}
 	// Hosts the operator listed in WEBHOOK_PRIVATE_HOSTS may be private. The
 	// delivery client still confines them to WEBHOOK_PRIVATE_CIDRS.
-	if private.Allows(host) {
-		return nil
-	}
-	if isInternalHost(host) {
+	if !private.Allows(host) && isInternalHost(host) {
 		return errors.New("webhook url must not target private or internal addresses")
+	}
+	if err := private.CheckDestination(u); err != nil {
+		return fmt.Errorf("webhook url: %w", err)
 	}
 	return nil
 }

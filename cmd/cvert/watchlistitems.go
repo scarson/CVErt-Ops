@@ -65,6 +65,15 @@ func itemRefusalMessage(item gen.CreateWatchlistItemBody, r *watchlistitem.Refus
 		default:
 			return fmt.Sprintf("a CPE must be at most %d characters", watchlistitem.MaxCPELen)
 		}
+	case watchlistitem.ReasonSurroundingSpace:
+		value := item.PackageName
+		switch r.Field {
+		case "namespace":
+			value = item.Namespace
+		case "cpe_normalized":
+			value = item.CpeNormalized
+		}
+		return fmt.Sprintf("%s %q must not start or end with white space", r.Field, deref(value))
 	default:
 		return fmt.Sprintf("%q is not a CVE ID such as CVE-2024-3094 of at most %d characters", deref(item.CveId), watchlistitem.MaxCVEIDLen)
 	}
@@ -83,9 +92,14 @@ func itemLabel(item gen.CreateWatchlistItemBody) string {
 }
 
 // parseCVELines reads one CVE ID per line: each trimmed and upper-cased,
-// blank lines skipped, duplicates kept once in the order first seen. Any
-// other line refuses the whole input.
+// blank lines and one byte order mark at the start skipped, duplicates kept
+// once in the order first seen. Any other line refuses the whole input, and so
+// does an input that is not UTF-8.
 func parseCVELines(data []byte) ([]string, error) {
+	if err := checkUTF8(data); err != nil {
+		return nil, err
+	}
+	data = withoutByteOrderMark(data)
 	ids := []string{}
 	seen := map[string]bool{}
 	sc := bufio.NewScanner(bytes.NewReader(data))

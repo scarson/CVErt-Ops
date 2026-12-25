@@ -97,7 +97,7 @@ func TestPackageMatch_RuleConditions(t *testing.T) {
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 	ingestPackageMatchCorpus(t, ctx, tdb)
 
 	tests := []struct {
@@ -228,7 +228,7 @@ func TestPackageMatch_EventsResolveUnderCorrelation(t *testing.T) {
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 	ingestPackageMatchCorpus(t, ctx, tdb)
 
 	var hash string
@@ -249,7 +249,7 @@ func TestPackageMatch_EventsResolveUnderCorrelation(t *testing.T) {
 			t.Fatalf("rule status %q, want active", s)
 		}
 		// An event opened under the uncorrelated reading, at the CVE's current hash.
-		id, _, err := tdb.RecordAlertEvent(ctx, orgID, rule.ID, cvePkgMixed, hash, nil)
+		id, _, err := tdb.RecordAlertEvent(ctx, orgID, rule.ID, cvePkgMixed, hash, testutil.FirePayload(cvePkgMixed))
 		if err != nil || id == uuid.Nil {
 			t.Fatalf("RecordAlertEvent: id %v, err %v", id, err)
 		}

@@ -59,18 +59,15 @@ func newActivatingRule(t *testing.T, ctx context.Context, st store.AlertRuleStor
 // of CVEs and checks that each page with matches is written by one call, with no
 // per-event records.
 func TestEvaluateActivation_WritesEachPageOnce(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	// Two full pages and part of a third, all matching.
 	const total = 2*1000 + 5
-	if _, err := tdb.DB().ExecContext(ctx, `
-		INSERT INTO cves (cve_id, status, cvss_v3_score, material_hash)
-		SELECT format('CVE-2099-%s', lpad(i::text, 6, '0')), 'Analyzed', 9.0, 'page-hash-' || i
-		FROM generate_series(1, $1) AS i`, total); err != nil {
-		t.Fatalf("insert CVEs: %v", err)
-	}
+	ingestScoredCVEs(t, ctx, tdb, 2025, total, lookbackNow)
+	ageCorpus(t, ctx, tdb.DB()) // a CVE that changed lately is written again as the scan ends
 	const cvssCond = `[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`
 	ruleID := newActivatingRule(t, ctx, tdb.Store, orgID, cvssCond)
 
@@ -105,6 +102,7 @@ func TestEvaluateActivation_WritesEachPageOnce(t *testing.T) {
 // the page's candidate read and its write. No event may be recorded under the old ID,
 // which no longer exists and so could never resolve.
 func TestEvaluateActivation_SkipsCVERenamedAfterCandidateRead(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
 	const native, cve, other = "GHSA-late-activation", "CVE-2026-40101", "CVE-2026-40102"
@@ -113,7 +111,7 @@ func TestEvaluateActivation_SkipsCVERenamedAfterCandidateRead(t *testing.T) {
 			t.Fatalf("merge.Ingest %s: %v", id, err)
 		}
 	}
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 	ruleID := newActivatingRule(t, ctx, tdb.AppStore, orgID, kevCondition)
 
 	renamed := false
@@ -141,14 +139,15 @@ func TestEvaluateActivation_SkipsCVERenamedAfterCandidateRead(t *testing.T) {
 	}
 }
 
-// TestEvaluateActivation_PageWriteFailureFailsActivation checks that a failed page
-// write puts the rule in 'error' rather than activating it with a partial baseline.
-func TestEvaluateActivation_PageWriteFailureFailsActivation(t *testing.T) {
+// TestEvaluateActivation_PageWriteFailureLeavesRuleActivating checks that a failed page
+// write fails the run and leaves the rule 'activating', neither active with a partial
+// baseline nor in 'error', and that the job's next attempt then activates it.
+func TestEvaluateActivation_PageWriteFailureLeavesRuleActivating(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
-	score := 9.0
-	insertCVE(t, tdb.DB(), "CVE-2099-7001", "Analyzed", "page failure", &score, "page-fail-hash")
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
+	ingestAnalyzed(t, ctx, tdb, "CVE-2099-7001", "page failure", 9.0)
 	const cvssCond = `[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`
 	ruleID := newActivatingRule(t, ctx, tdb.Store, orgID, cvssCond)
 
@@ -162,8 +161,8 @@ func TestEvaluateActivation_PageWriteFailureFailsActivation(t *testing.T) {
 	if want := "simulated page failure"; !strings.Contains(err.Error(), want) {
 		t.Errorf("error %q does not mention %q", err, want)
 	}
-	if s := getRuleStatus(t, tdb.DB(), ruleID); s != "error" {
-		t.Errorf("rule status = %q, want error", s)
+	if s := getRuleStatus(t, tdb.DB(), ruleID); s != "activating" {
+		t.Errorf("rule status = %q, want activating", s)
 	}
 	// The run counts the failed page's candidates and matches.
 	if s := getLatestRunStatus(t, tdb.DB(), ruleID); s != "error" {
@@ -171,6 +170,16 @@ func TestEvaluateActivation_PageWriteFailureFailsActivation(t *testing.T) {
 	}
 	if candidates, matches := latestRunCounts(t, tdb.DB(), ruleID); candidates != 1 || matches != 1 {
 		t.Errorf("run candidates_evaluated %d, matches_found %d; want 1 and 1", candidates, matches)
+	}
+
+	if err := alert.New(tdb.DB(), tdb.Store, alert.NewRuleCache(), log, 0).EvaluateActivation(ctx, ruleID, orgID); err != nil {
+		t.Fatalf("next attempt: %v", err)
+	}
+	if s := getRuleStatus(t, tdb.DB(), ruleID); s != "active" {
+		t.Errorf("rule status after the next attempt = %q, want active", s)
+	}
+	if n := countAlertEvents(t, tdb.DB(), ruleID, "CVE-2099-7001"); n != 1 {
+		t.Errorf("%d events after the next attempt, want 1", n)
 	}
 }
 

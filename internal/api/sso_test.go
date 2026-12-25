@@ -637,7 +637,7 @@ func TestDiscover_MatchingDomain(t *testing.T) {
 
 	setupSSOWithDomains(t, db, srv, ts, "disc-owner@example.com", []string{"acme.com"}, true)
 
-	resp := doDiscover(t, ctx, ts, "user@acme.com")
+	resp := doDiscover(t, ctx, ts, " user@acme.com ")
 	defer resp.Body.Close() //nolint:errcheck,gosec // G104
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
@@ -1519,7 +1519,6 @@ func TestPatchSSO_StoredSecretStaysWithItsIssuer(t *testing.T) {
 		{"blank secret", `{"client_secret":"  "}`, http.StatusUnprocessableEntity},
 		{"another host", `{"issuer_url":"https://idp.example.net/a"}`, http.StatusUnprocessableEntity},
 		{"another host with a blank secret", `{"issuer_url":"https://idp.example.net/a","client_secret":" "}`, http.StatusUnprocessableEntity},
-		{"another port", `{"issuer_url":"https://idp.example.com:8443/a"}`, http.StatusUnprocessableEntity},
 		{"the same host in capitals", `{"issuer_url":"https://IDP.example.com/a"}`, http.StatusOK},
 		{"another path", `{"issuer_url":"https://idp.example.com/b"}`, http.StatusOK},
 		{"the default port written out", `{"issuer_url":"https://idp.example.com:443/b"}`, http.StatusOK},
@@ -1547,5 +1546,44 @@ func TestPatchSSO_StoredSecretStaysWithItsIssuer(t *testing.T) {
 				t.Errorf("a refused patch changed the connection: issuer %q to %q", before.IssuerUrl, after.IssuerUrl)
 			}
 		})
+	}
+}
+
+// TestSSODomains_SameDomainTwice verifies that entries that name one domain, differing only
+// in letter case or surrounding spaces, are one domain: it is stored and answered once, in
+// the place of its first entry.
+func TestSSODomains_SameDomainTwice(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts := newSSOServer(t, db)
+	token, orgID := setupSSOWithDomains(t, db, srv, ts, "sso-twice@example.com", nil, false)
+
+	resp := doPutSSODomains(t, ctx, ts, token, orgID, `{"domains":["b.example.com","a.example.com"," B.Example.com ","a.example.com"]}`)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT domains = %d (%v), want 200. Body: %s", resp.StatusCode, err, body)
+	}
+	var answer struct {
+		Domains []string `json:"domains"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		t.Fatalf("decode answer: %v", err)
+	}
+	if want := []string{"b.example.com", "a.example.com"}; !slices.Equal(answer.Domains, want) {
+		t.Errorf("domains in the answer = %v, want %v", answer.Domains, want)
+	}
+	orgUUID := mustParseUUID(t, orgID)
+	conn, err := db.GetSSOConnection(ctx, orgUUID)
+	if err != nil || conn == nil {
+		t.Fatalf("GetSSOConnection = (%v, %v)", conn, err)
+	}
+	stored, err := db.ListSSOEmailDomains(ctx, orgUUID, conn.ID)
+	if err != nil {
+		t.Fatalf("ListSSOEmailDomains: %v", err)
+	}
+	if want := []string{"a.example.com", "b.example.com"}; !slices.Equal(stored, want) {
+		t.Errorf("stored domains = %v, want %v", stored, want)
 	}
 }

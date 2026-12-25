@@ -42,6 +42,8 @@ const (
 	ReasonInvalidEcosystem Reason = "invalid_ecosystem"
 	// ReasonInvalidText: the text is not valid UTF-8, is blank, holds a NUL, or is too long.
 	ReasonInvalidText Reason = "invalid_text"
+	// ReasonSurroundingSpace: the text starts or ends with white space.
+	ReasonSurroundingSpace Reason = "surrounding_space"
 	// ReasonCPEPrefix: the CPE does not start with cpe:2.3:.
 	ReasonCPEPrefix Reason = "invalid_cpe_prefix"
 	// ReasonInvalidCVEID: the CVE ID is not CVE-YYYY-NNNN... of at most MaxCVEIDLen characters.
@@ -61,12 +63,19 @@ func NormalizeCVEID(id string) (string, bool) {
 	return upper, len(upper) <= MaxCVEIDLen && cveIDPattern.MatchString(upper)
 }
 
-// ValidText reports whether s can be stored in a watchlist item field: valid
-// UTF-8, not blank, at most maxLen characters, and without a NUL. A string that
-// is not valid UTF-8 would be encoded with each invalid byte replaced, and the
-// server would store another value than the one given.
-func ValidText(s string, maxLen int) bool {
-	return utf8.ValidString(s) && strings.TrimSpace(s) != "" && utf8.RuneCountInString(s) <= maxLen && !strings.ContainsRune(s, 0)
+// textRefusal returns why the text s cannot be stored in a watchlist item field, or nil:
+// it must be valid UTF-8, not blank, at most maxLen characters, without a NUL, and without
+// white space at either end. A string that is not valid UTF-8 would be encoded with each
+// invalid byte replaced, and the server would store another value than the one given.
+func textRefusal(field, s string, maxLen int) *Refusal {
+	trimmed := strings.TrimSpace(s)
+	switch {
+	case !utf8.ValidString(s) || trimmed == "" || utf8.RuneCountInString(s) > maxLen || strings.ContainsRune(s, 0):
+		return &Refusal{Field: field, Reason: ReasonInvalidText}
+	case trimmed != s:
+		return &Refusal{Field: field, Reason: ReasonSurroundingSpace}
+	}
+	return nil
 }
 
 // ParseUUID reads a UUID in one of the forms uuid.Validate accepts, the whole
@@ -117,13 +126,13 @@ func Validate(item gen.CreateWatchlistItemBody) (gen.CreateWatchlistItemBody, *R
 		if !utf8.ValidString(*item.Ecosystem) || !ecosystem.Valid(*item.Ecosystem) {
 			return refuse("ecosystem", ReasonInvalidEcosystem)
 		}
-		if !ValidText(*item.PackageName, MaxPackageNameLen) {
-			return refuse("package_name", ReasonInvalidText)
+		if r := textRefusal("package_name", *item.PackageName, MaxPackageNameLen); r != nil {
+			return refuse(r.Field, r.Reason)
 		}
 		out := gen.CreateWatchlistItemBody{ItemType: item.ItemType, Ecosystem: item.Ecosystem, PackageName: item.PackageName}
 		if item.Namespace != nil && *item.Namespace != "" {
-			if !ValidText(*item.Namespace, MaxNamespaceLen) {
-				return refuse("namespace", ReasonInvalidText)
+			if r := textRefusal("namespace", *item.Namespace, MaxNamespaceLen); r != nil {
+				return refuse(r.Field, r.Reason)
 			}
 			out.Namespace = item.Namespace
 		}
@@ -137,8 +146,8 @@ func Validate(item gen.CreateWatchlistItemBody) (gen.CreateWatchlistItemBody, *R
 			return refuse("cpe_normalized", ReasonCPEPrefix)
 		}
 		// Checked as given: ToLower replaces bytes that are not valid UTF-8.
-		if !ValidText(*item.CpeNormalized, MaxCPELen) {
-			return refuse("cpe_normalized", ReasonInvalidText)
+		if r := textRefusal("cpe_normalized", *item.CpeNormalized, MaxCPELen); r != nil {
+			return refuse(r.Field, r.Reason)
 		}
 		return gen.CreateWatchlistItemBody{ItemType: item.ItemType, CpeNormalized: &cpe}, nil
 	default:

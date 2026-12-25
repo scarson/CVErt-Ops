@@ -30,7 +30,7 @@ func (q *Queries) ConfirmBrowserSessionDBSC(ctx context.Context, arg ConfirmBrow
 const createBrowserSession = `-- name: CreateBrowserSession :exec
 
 INSERT INTO browser_sessions (id, user_id, token_version, created_at, last_renewed_at, idle_expires_at)
-VALUES ($1, $2, $3, $4, $4, $5)
+VALUES ($1, $2, $3, LEAST($4::timestamptz, now()), $4, $5)
 `
 
 type CreateBrowserSessionParams struct {
@@ -43,6 +43,8 @@ type CreateBrowserSessionParams struct {
 
 // ABOUTME: sqlc queries for browser sessions, the unit a sign-in creates and DBSC binds to a device.
 // ABOUTME: Used by store/browser_session.go. No RLS (browser_sessions is a global table).
+// created_at is when the user signed in: no other query writes it. It is at most the database's
+// time, so that a server clock that runs ahead does not make the session count as recent for longer.
 func (q *Queries) CreateBrowserSession(ctx context.Context, arg CreateBrowserSessionParams) error {
 	_, err := q.db.ExecContext(ctx, createBrowserSession,
 		arg.ID,
@@ -135,6 +137,36 @@ func (q *Queries) GetBrowserSession(ctx context.Context, id uuid.UUID) (BrowserS
 		&i.DbscRegisteredAt,
 		&i.DbscConfirmedAt,
 	)
+	return i, err
+}
+
+const getSignInState = `-- name: GetSignInState :one
+SELECT (u.password_hash IS NOT NULL)::boolean AS has_password,
+       EXISTS (
+           SELECT 1 FROM browser_sessions s
+           WHERE s.id = $1 AND s.user_id = u.id AND s.ended_at IS NULL
+             AND s.created_at >= now() - make_interval(secs => $2::float8)
+       ) AS signed_in_recently
+FROM users u WHERE u.id = $3
+`
+
+type GetSignInStateParams struct {
+	SessionID  uuid.UUID
+	WindowSecs float64
+	UserID     uuid.UUID
+}
+
+type GetSignInStateRow struct {
+	HasPassword      bool
+	SignedInRecently bool
+}
+
+// Whether the user has a password, and whether the session is the user's own, not ended, and
+// began at most window_secs ago by the database's clock.
+func (q *Queries) GetSignInState(ctx context.Context, arg GetSignInStateParams) (GetSignInStateRow, error) {
+	row := q.db.QueryRowContext(ctx, getSignInState, arg.SessionID, arg.WindowSecs, arg.UserID)
+	var i GetSignInStateRow
+	err := row.Scan(&i.HasPassword, &i.SignedInRecently)
 	return i, err
 }
 

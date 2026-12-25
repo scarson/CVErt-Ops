@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -175,12 +176,67 @@ func TestCSAFToPatches(t *testing.T) {
 		t.Errorf("References[0].URL = %q", p.References[0].URL)
 	}
 
-	// Affected CPEs (product names from product tree lookup)
-	if len(p.AffectedCPEs) != 1 {
-		t.Fatalf("len(AffectedCPEs) = %d, want 1", len(p.AffectedCPEs))
+	// MSRC names its products and sends no CPE for them.
+	if len(p.AffectedCPEs) != 0 {
+		t.Errorf("AffectedCPEs = %+v, want none", p.AffectedCPEs)
 	}
-	if p.AffectedCPEs[0].CPE != "Windows 11 Version 22H2" {
-		t.Errorf("AffectedCPEs[0].CPE = %q, want %q", p.AffectedCPEs[0].CPE, "Windows 11 Version 22H2")
+	if want := []feed.CNAAffected{{Vendor: "Microsoft", Product: "Windows 11 Version 22H2", Versions: []feed.CNAVersion{{Status: "affected"}}}}; !reflect.DeepEqual(p.CNAAffected, want) {
+		t.Errorf("CNAAffected = %+v, want %+v", p.CNAAffected, want)
+	}
+}
+
+func TestCSAFToPatches_AffectedProductNames(t *testing.T) {
+	t.Parallel()
+
+	doc := `{
+  "document": {"title": "T", "tracking": {"id": "T"}},
+  "product_tree": {"branches": [
+    {"category": "product_name", "name": "Windows Server 2022", "branches": [
+      {"category": "product_version_range", "name": "<10.0.20348.4773", "product": {"product_id": "1", "name": "Windows Server 2022 <10.0.20348.4773"}},
+      {"category": "product_version_range", "name": "<10.0.20348.4711", "product": {"product_id": "2", "name": "Windows Server 2022 <10.0.20348.4711"}},
+      {"category": "product_version", "name": "10.0.20348.4773", "product": {"product_id": "11923", "name": "Windows Server 2022 10.0.20348.4773"}}
+    ]},
+    {"category": "vendor", "name": "Microsoft", "branches": [
+      {"category": "product_name", "name": "Inclusive\u0000 Product", "branches": [
+        {"category": "product_version_range", "name": "<=4.2", "product": {"product_id": "3", "name": "Inclusive Product <=4.2"}},
+        {"category": "product_version_range", "name": "<= 9.5\u0000", "product": {"product_id": "6", "name": "Inclusive Product <=9.5"}}
+      ]}
+    ]},
+    {"category": "product_name", "name": "Microsoft Office LTSC 2024", "branches": [
+      {"category": "product_version_range", "name": "<https://aka.ms/OfficeSecurityReleases", "product": {"product_id": "4", "name": "Microsoft Office LTSC 2024 <https://aka.ms/OfficeSecurityReleases"}}
+    ]},
+    {"category": "product_name", "name": "Azure Service", "product": {"product_id": "5", "name": "Azure Service"}}
+  ]},
+  "vulnerabilities": [{
+    "cve": "CVE-2026-21002",
+    "product_status": {"fixed": ["11923", "5"], "known_affected": ["1", "2", "1", "3", "6", "4", "missing"]}
+  }]
+}`
+	patches, err := csafToPatchesFromJSON([]byte(doc))
+	if err != nil {
+		t.Fatalf("csafToPatches: %v", err)
+	}
+	if len(patches) != 1 {
+		t.Fatalf("len(patches) = %d, want 1", len(patches))
+	}
+	want := []feed.CNAAffected{
+		{Vendor: "Microsoft", Product: "Windows Server 2022", Versions: []feed.CNAVersion{
+			{LessThan: "10.0.20348.4773", Status: "affected"},
+			{LessThan: "10.0.20348.4711", Status: "affected"},
+		}},
+		{Vendor: "Microsoft", Product: "Inclusive Product", Versions: []feed.CNAVersion{
+			{LessThanOrEqual: "4.2", Status: "affected"},
+			{LessThanOrEqual: "9.5", Status: "affected"},
+		}},
+		// The range is a link, not a version: MSRC says the product is affected, and not
+		// in which versions.
+		{Vendor: "Microsoft", Product: "Microsoft Office LTSC 2024", Versions: []feed.CNAVersion{{Status: "affected"}}},
+	}
+	if got := patches[0].CNAAffected; !reflect.DeepEqual(got, want) {
+		t.Errorf("CNAAffected =\n%+v\nwant\n%+v", got, want)
+	}
+	if got := patches[0].AffectedCPEs; len(got) != 0 {
+		t.Errorf("AffectedCPEs = %+v, want none", got)
 	}
 }
 

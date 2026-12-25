@@ -49,7 +49,7 @@ const (
 	errRateLimited       = "Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket."
 	errCorpusRateLimited = "Rate limited: the caller's bucket for the /cves routes is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds. " +
 		"An API key spends from a bucket shared by its org's keys, the size of the org's rate limit (whoami's org.rate_limit) and separate from it; a browser session spends from its user's."
-	errWhoamiRate = "Rate limited, for an API key: a key's whoami call spends one request from its org's bucket, and the bucket is empty. " +
+	errWhoamiRate = "Rate limited: a key's whoami call spends one request from its org's bucket, a session's one from its user's bucket for the /cves routes, and the bucket is empty. " +
 		"Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds."
 	errDryRunUnavailable = "Service unavailable, three kinds; only the first is worth resending unchanged. " +
 		"Problem type urn:cvert:error:dry_run_busy, with Retry-After: every dry-run slot of the server is in use; wait the Retry-After seconds and send the same request. " +

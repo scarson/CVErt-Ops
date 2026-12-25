@@ -184,12 +184,25 @@ func (inv *invocation) cveTable(items []gen.CVEItem) {
 	inv.writeTable([]string{"CVE", "SEVERITY", "CVSS V3", "EPSS", "KEV", "MODIFIED"}, rows)
 }
 
+// refuseUnusableID refuses a lookup by an ID that cannot name a record, before the
+// configuration is read. A blank one, as an unset shell variable expands, would
+// otherwise read as a record that is not stored.
+func refuseUnusableID(id string) error {
+	if fault := apiclient.RecordIDFault(id); fault != "" {
+		return &usageError{msg: "the ID " + fault + ": give a CVE ID or an advisory ID"}
+	}
+	return nil
+}
+
 func (inv *invocation) cvesGetCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "get <id>",
 		Short: "Show one stored record (GET /cves/{id}); takes a CVE ID or an advisory ID the check returns",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
+			if err := refuseUnusableID(args[0]); err != nil {
+				return inv.fail(err, true)
+			}
 			client, exec, err := inv.api()
 			if err != nil {
 				return inv.fail(err, true)
@@ -232,10 +245,11 @@ func (inv *invocation) rangeTable(d gen.CVEDetail) {
 	}
 }
 
-// cnaTable writes one row per version entry the CNA published, and one for an
-// entry without versions. The columns are the CNA's own fields, because an
-// entry's status can be affected, unaffected or unknown: a bound is the end of
-// an affected range only where STATUS says affected. CHANGES lists the versions
+// cnaTable writes one row per version entry the CNA (or Microsoft, for its
+// products in another CNA's CVE) published, and one for an entry without
+// versions. The columns are the CNA's own fields, because an entry's status can
+// be affected, unaffected or unknown: a bound is the end of an affected range
+// only where STATUS says affected. CHANGES lists the versions
 // inside a range where its status changes. OTHER VERSIONS is the status of
 // every version the entry's list does not mention.
 func (inv *invocation) cnaTable(entries []gen.CNAAffectedResponse) {
@@ -325,6 +339,9 @@ func (inv *invocation) rawLookupCommand(use, short, name string,
 		Short: short,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
+			if err := refuseUnusableID(args[0]); err != nil {
+				return inv.fail(err, true)
+			}
 			client, exec, err := inv.api()
 			if err != nil {
 				return inv.fail(err, true)

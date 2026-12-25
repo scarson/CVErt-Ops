@@ -4,11 +4,15 @@ package feed
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -68,6 +72,27 @@ func TestParseTimeInvalidReturnsZero(t *testing.T) {
 	got := ParseTime("not-a-date")
 	if !got.IsZero() {
 		t.Errorf("ParseTime(invalid) = %v, want zero", got)
+	}
+}
+
+// JSON holds a year from 0 to 9999 only, so a time that UTC moves outside that range
+// could not be stored with its record.
+func TestParseTimeOutsideTheYearsJSONHoldsReturnsZero(t *testing.T) {
+	t.Parallel()
+
+	for _, s := range []string{"9999-12-31T23:59:59-05:00", "0000-01-01T00:00:00+01:00"} {
+		if got := ParseTime(s); !got.IsZero() {
+			t.Errorf("ParseTime(%q) = %v, want zero", s, got)
+		}
+	}
+	for _, s := range []string{"9999-12-31T23:59:59Z", "0000-01-01T00:00:00Z"} {
+		got := ParseTime(s)
+		if got.IsZero() {
+			t.Errorf("ParseTime(%q) = zero, want the time", s)
+		}
+		if _, err := json.Marshal(got); err != nil {
+			t.Errorf("ParseTime(%q) does not marshal: %v", s, err)
+		}
 	}
 }
 
@@ -275,6 +300,8 @@ func TestIsCVEID(t *testing.T) {
 		{"cve-2024-1234", false},
 		{"CVE-24-1234", false},
 		{"CVE-2024-", false},
+		{"CVE-2024-" + strings.Repeat("9", 19), true},
+		{"CVE-2024-" + strings.Repeat("9", 20), false},
 		{"CVE-2024-1234\n", false},
 		{"CVE-2024-\xff", false},
 		{"GHSA-1234-5678-9012", false},
@@ -306,6 +333,20 @@ func TestResolveCanonicalIDNoAlias(t *testing.T) {
 	got := ResolveCanonicalID("GHSA-1234-5678-9012", []string{"PYSEC-2024-123"})
 	if got != "GHSA-1234-5678-9012" {
 		t.Errorf("ResolveCanonicalID = %q, want %q", got, "GHSA-1234-5678-9012")
+	}
+}
+
+// An alias with more digits than a CVE ID can have is not one. Taking it would lose the
+// record, whose other IDs are good.
+func TestResolveCanonicalIDPassesOverLongAlias(t *testing.T) {
+	t.Parallel()
+
+	long := "CVE-2024-" + strings.Repeat("0", 4096)
+	if got := ResolveCanonicalID("GHSA-1234-5678-9012", []string{long, "CVE-2024-12345"}); got != "CVE-2024-12345" {
+		t.Errorf("ResolveCanonicalID with a good alias too = %.40q, want CVE-2024-12345", got)
+	}
+	if got := ResolveCanonicalID("GHSA-1234-5678-9012", []string{long}); got != "GHSA-1234-5678-9012" {
+		t.Errorf("ResolveCanonicalID with the long alias alone = %.40q, want the native ID", got)
 	}
 }
 
@@ -445,16 +486,57 @@ func TestDownloadToTemp_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DownloadToTemp error: %v", err)
 	}
-	defer os.Remove(f.Name()) //nolint:gosec // G703: path from os.CreateTemp
-	defer f.Close()           //nolint:errcheck
+	defer f.Close() //nolint:errcheck
 
 	// File should be seeked to start — read should give us the full payload.
-	got, err := os.ReadFile(f.Name()) //nolint:gosec // G304: path from os.CreateTemp
+	got, err := io.ReadAll(f)
 	if err != nil {
-		t.Fatalf("ReadFile error: %v", err)
+		t.Fatalf("read downloaded file: %v", err)
 	}
 	if string(got) != payload {
 		t.Errorf("file content = %q, want %q", got, payload)
+	}
+}
+
+// TestDownloadToTemp_LeavesNoFileBehind covers a process that is killed while it holds a
+// download: nothing runs after the kill, so the file must have no directory entry while
+// it is still in use.
+func TestDownloadToTemp_LeavesNoFileBehind(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not remove an open file")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, "payload")
+	}))
+	defer srv.Close()
+
+	f, err := DownloadToTemp(t.Context(), srv.Client(), srv.URL, "cvert-test-*.dat", MaxDownloadSize) //nolint:gosec // G704: test URL
+	if err != nil {
+		t.Fatalf("DownloadToTemp error: %v", err)
+	}
+	if _, err := os.Stat(f.Name()); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("open download has a directory entry: Stat error = %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Errorf("Close: %v", err)
+	}
+}
+
+// TestTempFile_CloseRemovesFileStillOnDisk covers a system that does not remove an open
+// file: Close must remove it.
+func TestTempFile_CloseRemovesFileStillOnDisk(t *testing.T) {
+	t.Parallel()
+	file, err := os.Create(filepath.Join(t.TempDir(), "download.zip")) //nolint:gosec // G304: test temp dir
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &TempFile{File: file, onDisk: true}
+	if err := f.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := os.Stat(f.Name()); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("file still on disk after Close: Stat error = %v", err)
 	}
 }
 
@@ -469,7 +551,6 @@ func TestDownloadToTemp_SizeLimit(t *testing.T) {
 	f, err := DownloadToTemp(t.Context(), srv.Client(), srv.URL, "cvert-test-*.dat", 1024) //nolint:gosec // G704: test URL
 	if err == nil {
 		_ = f.Close()
-		_ = os.Remove(f.Name()) //nolint:gosec // G703: path from os.CreateTemp, not user input
 		t.Fatal("expected error for oversized response")
 	}
 	if !strings.Contains(err.Error(), "exceeds") {
@@ -488,7 +569,6 @@ func TestDownloadToTemp_HTTPError(t *testing.T) {
 	f, err := DownloadToTemp(t.Context(), srv.Client(), srv.URL, "cvert-test-*.dat", MaxDownloadSize) //nolint:gosec // G704: test URL
 	if err == nil {
 		_ = f.Close()
-		_ = os.Remove(f.Name()) //nolint:gosec // G703: path from os.CreateTemp, not user input
 		t.Fatal("expected error for HTTP 500, got nil")
 	}
 	if f != nil {

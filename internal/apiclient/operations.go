@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 
 	openapi_types "github.com/oapi-codegen/runtime/types"
 
@@ -47,26 +48,48 @@ func (c *Client) ListCVEs(exec *Execution, params *gen.ListCvesParams) (*Result[
 	}, nil, nil)
 }
 
+// RecordIDFault says in plain words why id cannot name a stored record, or
+// returns "" when it can. A blank ID is most often an unset variable, and a URL
+// resolves the path segments . and .. to another path.
+func RecordIDFault(id string) string {
+	switch strings.TrimSpace(id) {
+	case "":
+		return "is blank"
+	case ".", "..":
+		return "is a part of a URL path, not the ID of a record"
+	}
+	return ""
+}
+
+// lookUp calls op, a lookup of one record by id. An id with a RecordIDFault is
+// an *InputError, with nothing sent.
+func lookUp[T any](c *Client, exec *Execution, op Operation, id string, call callFunc) (*Result[T], error) {
+	if fault := RecordIDFault(id); fault != "" {
+		return nil, &InputError{Operation: op, Field: "id", Reason: fault}
+	}
+	return run[T](c, exec, op, call, nil, nil)
+}
+
 // GetCVE returns one stored record by its ID, which may be an advisory ID
 // that is not a CVE ID.
 func (c *Client) GetCVE(exec *Execution, id string) (*Result[gen.CVEDetail], error) {
-	return run[gen.CVEDetail](c, exec, OpGetCVE, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
+	return lookUp[gen.CVEDetail](c, exec, OpGetCVE, id, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.GetCve(ctx, id, ed...)
-	}, nil, nil)
+	})
 }
 
 // GetCVESources returns a CVE's per-source payloads.
 func (c *Client) GetCVESources(exec *Execution, id string) (*Result[gen.GetCVESourcesBody], error) {
-	return run[gen.GetCVESourcesBody](c, exec, OpGetCVESources, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
+	return lookUp[gen.GetCVESourcesBody](c, exec, OpGetCVESources, id, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.GetCveSources(ctx, id, ed...)
-	}, nil, nil)
+	})
 }
 
 // GetCVEFixStatus returns a CVE's fix status per distribution release.
 func (c *Client) GetCVEFixStatus(exec *Execution, id string) (*Result[gen.CVEFixStatus], error) {
-	return run[gen.CVEFixStatus](c, exec, OpGetCVEFixStatus, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
+	return lookUp[gen.CVEFixStatus](c, exec, OpGetCVEFixStatus, id, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.GetCveFixStatus(ctx, id, ed...)
-	}, nil, nil)
+	})
 }
 
 // ListAlertEvents lists an org's alert events. A page that lacks a required member, or a

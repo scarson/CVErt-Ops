@@ -39,14 +39,14 @@ var searchDescription = `Search the global CVE corpus (GET /api/v1/cves). ` + co
 
 Inputs:
 - query: full-text search; quoted phrases and negation are supported.
-- severity: a list of severities. Each is compared, without regard to case, with the severity stored for the CVE. The documented values are critical, high, medium, low and none. Values are not checked against a list, so a value no CVE holds matches nothing; unknown matches only a CVE whose stored severity is the text unknown; no value selects a CVE that has no severity. The stored severity can come from the CVSS v3 rating while min_cvss compares the v4 score, so the two filters can disagree for one CVE.
+- severity: a list of severities, each compared, without regard to case, with the severity stored for the CVE. The documented values are critical, high, medium, low and none. Any other value is accepted and matches only a CVE stored with that text, unknown included; no value selects a CVE that has no severity. The stored severity can come from the CVSS v3 rating while min_cvss compares the v4 score, so the two filters can disagree for one CVE.
 - in_cisa_kev: true or false.
 - kev_ransomware_use: true, or false (which includes CVEs not in CISA KEV).
 - kev_added_since: a date YYYY-MM-DD, read as 00:00 UTC; CVEs added to CISA KEV on or after it. It excludes CVEs not in KEV.
 - ecosystem: an OSV ecosystem name; a name without a release matches every release. An unknown name is refused with status 422.
 - package_name: an affected package name within ecosystem; it needs ecosystem.
 - cwe_id: such as CWE-79.
-- modified_since: keep CVEs whose modified time is at or after this point: a date YYYY-MM-DD (00:00 UTC that day) or an RFC 3339 timestamp with a UTC offset (2026-12-01T12:00:00Z).
+- modified_since: keep CVEs whose modified time is at or after this point: a date YYYY-MM-DD (00:00 UTC that day) or an RFC 3339 timestamp with a UTC offset.
 - min_cvss: 0 to 10. It compares the CVSS v4 score where the CVE has one, and the CVSS v3 score otherwise; a CVE with neither does not match.
 - min_epss: an EPSS probability from 0 to 1 (0.05 means 5 percent, not a percentage). A CVE with no EPSS score does not match.
 - limit: entries per page, 1 to 50, default 20.
@@ -56,14 +56,13 @@ Result:
 - items: one entry per CVE record:
   - id: the record's ID, usually a CVE ID; pass it to get_advisory, which takes IDs of up to 256 characters (a longer ID cannot be read with it).
   - url: the record's page in the web UI.
-  - status: the record's stored status, such as PUBLISHED or REJECTED (compare without regard to case); null when none is stored.
-  - severity: the severity stored for the record (compare without regard to case); null when none is stored.
+  - status, such as PUBLISHED or REJECTED, and severity: as stored (compare without regard to case); null when none is stored.
   - cvss_v3, cvss_v4: base scores from 0 to 10; null when the record has none.
   - epss: the EPSS probability from 0 to 1; null when not scored.
   - in_cisa_kev, exploit_available: true or false.
   - modified: the record's date_modified (RFC 3339, UTC), which modified_since compares.
   - summary: the description, cut at 300 characters, with HTML tags removed, ordinary inline markdown links reduced to their text, and control and format characters other than tabs and newlines removed (other markup can remain, a link with nested brackets included); absent when the record has none. summary_truncated is true when it was cut.
-- next_cursor: present when another page follows; absent on the last page. When a page does not fit this tool's result budget, the tool asks again from the same cursor for a page of half as many entries, so a page can hold fewer entries than limit while next_cursor is present. Pass next_cursor as given: it continues after the last entry shown, so these smaller pages skip no entry. The corpus can change between requests: a record modified between two pages can move out of the pages that remain, so paging is not a snapshot.
+- next_cursor: present when another page follows; absent on the last page. When a page does not fit this tool's result budget, the tool asks again from the same cursor for a page of half as many entries, so a page can hold fewer entries than limit while next_cursor is present. Pass next_cursor as given: it continues after the last entry shown, so these smaller pages skip no entry. The corpus can change between requests: a record modified meanwhile can move out of the pages that remain.
 - continuation_unavailable: true, with no next_cursor, when the server's cursor for the next page is longer than the 2,048 characters this tool accepts as cursor. More entries may follow, and this tool cannot page to them; narrow the filters instead.
 
 A cursor the server cannot decode is refused with type urn:cvert:error:invalid_cursor: search again from the first page. A filter value that does not parse is refused with status 422.
@@ -287,11 +286,11 @@ func fitOneSearchEntry(page searchResult) (*mcp.CallToolResult, outcome) {
 }
 
 // entryTooLarge is the error for a search entry whose fields other than its summary do not
-// fit the budget. It names get_advisory only for an ID that tool's schema admits.
+// fit the budget. It names get_advisory only for an ID that tool reads.
 func entryTooLarge(id string) (*mcp.CallToolResult, outcome) {
 	advice := "read it with get_advisory"
 	if !advisoryIDAdmitted(id) {
-		advice = fmt.Sprintf("its ID is not one get_advisory takes (1 to %d characters, with no space or slash), so it cannot be read with get_advisory", advisoryMaxID)
+		advice = fmt.Sprintf("its ID is not one get_advisory takes (1 to %d characters, with no space or slash, and not . or ..), so it cannot be read with get_advisory", advisoryMaxID)
 	}
 	return errorOutcome(errorBody{Kind: kindResultTooLarge, Operation: string(apiclient.OpListCVEs), Message: fmt.Sprintf(
 		"The search entry %s is larger than this tool's result budget of %d characters even without its summary; %s.",

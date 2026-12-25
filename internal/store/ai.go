@@ -39,40 +39,48 @@ type QuotaOverrideRow struct {
 	DailyLimit int
 }
 
-// IncrementAIUsage increments the daily usage counter for an AI feature
-// and returns the new count.
-func (s *Store) IncrementAIUsage(ctx context.Context, orgID uuid.UUID, feature string) (int, error) {
-	var count int32
-	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+// IncrementAIUsage counts one request for an AI feature against dailyLimit, unless the
+// current UTC day's count has reached it: then counted is false and nothing changes. A
+// negative dailyLimit is unlimited. day is the day the request was counted on; pass it to
+// DecrementAIUsage and UpdateAIUsageTokens, which may run after midnight.
+func (s *Store) IncrementAIUsage(ctx context.Context, orgID uuid.UUID, feature string, dailyLimit int) (day time.Time, counted bool, err error) {
+	err = s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
 		var err error
-		count, err = q.IncrementAIUsage(ctx, generated.IncrementAIUsageParams{
-			OrgID:   orgID,
-			Feature: feature,
+		day, err = q.IncrementAIUsage(ctx, generated.IncrementAIUsageParams{
+			OrgID:      orgID,
+			Feature:    feature,
+			DailyLimit: int64(dailyLimit),
 		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		counted = err == nil
 		return err
 	})
 	if err != nil {
-		return 0, fmt.Errorf("increment ai usage: %w", err)
+		return time.Time{}, false, fmt.Errorf("increment ai usage: %w", err)
 	}
-	return int(count), nil
+	return day, counted, nil
 }
 
-// DecrementAIUsage decrements the daily counter (floor 0) on LLM failure.
-func (s *Store) DecrementAIUsage(ctx context.Context, orgID uuid.UUID, feature string) error {
+// DecrementAIUsage takes back one request that IncrementAIUsage counted on day (floor 0).
+func (s *Store) DecrementAIUsage(ctx context.Context, orgID uuid.UUID, feature string, day time.Time) error {
 	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
 		return q.DecrementAIUsage(ctx, generated.DecrementAIUsageParams{
 			OrgID:   orgID,
 			Feature: feature,
+			Date:    day,
 		})
 	})
 }
 
-// UpdateAIUsageTokens adds token counts to the current day's usage entry.
-func (s *Store) UpdateAIUsageTokens(ctx context.Context, orgID uuid.UUID, feature string, inputTokens, outputTokens int) error {
+// UpdateAIUsageTokens adds token counts to the usage entry of day, which IncrementAIUsage returned.
+func (s *Store) UpdateAIUsageTokens(ctx context.Context, orgID uuid.UUID, feature string, day time.Time, inputTokens, outputTokens int) error {
 	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
 		return q.UpdateAIUsageTokens(ctx, generated.UpdateAIUsageTokensParams{
 			OrgID:        orgID,
 			Feature:      feature,
+			Date:         day,
 			InputTokens:  int32(inputTokens),  //nolint:gosec // G115: token counts are always small
 			OutputTokens: int32(outputTokens), //nolint:gosec // G115: token counts are always small
 		})
@@ -208,7 +216,21 @@ func (s *Store) PutAICache(ctx context.Context, orgID uuid.UUID, feature, prompt
 	})
 }
 
-// InsertAIRequestLog records an AI request for observability. Uses org TX.
+// DeleteAICache removes response from the cache. It leaves an answer that has replaced it.
+func (s *Store) DeleteAICache(ctx context.Context, orgID uuid.UUID, feature, promptVersion, inputHash string, response json.RawMessage) error {
+	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		return q.DeleteAICache(ctx, generated.DeleteAICacheParams{
+			OrgID:         orgID,
+			Feature:       feature,
+			PromptVersion: promptVersion,
+			InputHash:     inputHash,
+			Response:      response,
+		})
+	})
+}
+
+// InsertAIRequestLog records an AI request for observability. A request that used no tokens,
+// as one answered from the cache, is stored with counts of zero. Uses org TX.
 func (s *Store) InsertAIRequestLog(ctx context.Context, entry AIRequestLogEntry) error {
 	return s.withOrgTx(ctx, entry.OrgID, func(q *generated.Queries) error {
 		return q.InsertAIRequestLog(ctx, generated.InsertAIRequestLogParams{
@@ -219,8 +241,8 @@ func (s *Store) InsertAIRequestLog(ctx context.Context, entry AIRequestLogEntry)
 			PromptVersion: entry.PromptVersion,
 			Model:         entry.Model,
 			CacheHit:      entry.CacheHit,
-			InputTokens:   toNullInt32(entry.InputTokens),
-			OutputTokens:  toNullInt32(entry.OutputTokens),
+			InputTokens:   tokenCount(entry.InputTokens),
+			OutputTokens:  tokenCount(entry.OutputTokens),
 			LatencyMs:     int32(entry.LatencyMS), //nolint:gosec // G115: latency in ms fits int32
 			Status:        entry.Status,
 			ErrorType:     dbutil.NullString(entry.ErrorType),
@@ -228,12 +250,7 @@ func (s *Store) InsertAIRequestLog(ctx context.Context, entry AIRequestLogEntry)
 	})
 }
 
-
-// toNullInt32 converts an int to sql.NullInt32; zero maps to NULL.
-func toNullInt32(v int) sql.NullInt32 {
-	if v == 0 {
-		return sql.NullInt32{}
-	}
-	return sql.NullInt32{Int32: int32(v), Valid: true} //nolint:gosec // G115: token counts fit int32
+// tokenCount is a measured token count for a nullable column: zero is stored as zero.
+func tokenCount(n int) sql.NullInt32 {
+	return sql.NullInt32{Int32: int32(n), Valid: true} //nolint:gosec // G115: token counts fit int32
 }
-

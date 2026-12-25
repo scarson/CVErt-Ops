@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -62,11 +63,11 @@ func TestEmailCase_RegisterRefusesCaseVariant(t *testing.T) {
 }
 
 // TestEmailCase_ForgotPasswordMailsStoredAddress requires a reset asked for in
-// another casing to reach the account, and its mail to go to the address the
+// another casing, with spaces around the address, to reach the account, and its mail to go to the address the
 // account holds, never to the address in the request.
 func TestEmailCase_ForgotPasswordMailsStoredAddress(t *testing.T) {
 	t.Parallel()
-	db, ts := newPasswordResetServer(t)
+	db, srv, ts := newPasswordResetServerWithBackground(t)
 	ctx := context.Background()
 	mbx := newMailbox(t)
 	reg := doRegister(t, ctx, ts, mbx.Address, "test-password-1234")
@@ -77,7 +78,7 @@ func TestEmailCase_ForgotPasswordMailsStoredAddress(t *testing.T) {
 		t.Fatalf("setup: mailbox address %q has no lowercase letter", mbx.Address)
 	}
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/auth/forgot-password",
-		bytes.NewBufferString(fmt.Sprintf(`{"email":%q}`, typed)))
+		bytes.NewBufferString(fmt.Sprintf(`{"email":%q}`, " "+typed+" ")))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
 	if err != nil {
@@ -87,6 +88,7 @@ func TestEmailCase_ForgotPasswordMailsStoredAddress(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("forgot-password: got %d, want 200", resp.StatusCode)
 	}
+	finishBackground(t, srv)
 	count, err := db.CountRecentPasswordResetTokens(ctx, uuid.MustParse(reg.UserID), time.Now().Add(-time.Minute))
 	if err != nil {
 		t.Fatalf("CountRecentPasswordResetTokens: %v", err)
@@ -238,12 +240,9 @@ func TestEmailCase_InvitationAcceptedByCaseVariant(t *testing.T) {
 		uuid.MustParse(owner.UserID), time.Now().Add(time.Hour)); err != nil {
 		t.Fatalf("CreateOrgInvitation: %v", err)
 	}
-	pending, err := db.HasPendingInvitation(ctx, orgID, "INVITED.USER@example.com")
-	if err != nil {
-		t.Fatalf("HasPendingInvitation: %v", err)
-	}
-	if !pending {
-		t.Error("HasPendingInvitation for another casing = false, want true")
+	if _, err := db.InviteToOrg(ctx, orgID, -1, "INVITED.USER@example.com", "member", "other-casing-token",
+		uuid.MustParse(owner.UserID), time.Now().Add(time.Hour)); !errors.Is(err, store.ErrInvitationPending) {
+		t.Errorf("InviteToOrg for another casing = %v, want ErrInvitationPending", err)
 	}
 
 	login := doLogin(t, ctx, ts, "invited.user@example.com", "test-password-1234")

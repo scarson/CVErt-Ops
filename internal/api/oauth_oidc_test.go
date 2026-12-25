@@ -75,7 +75,7 @@ func setupOIDCConnection(t *testing.T, db *testutil.TestDB, srv *Server, ts *htt
 	token := cookieValue(loginResp, "access_token")
 	orgID = reg.OrgID
 
-	// BootstrapFirstUserOrg only creates an org for the first user on the server.
+	// SignUpUser only creates an org for the first user on the server.
 	// Subsequent users need an org created explicitly.
 	if orgID == "" {
 		userID := mustParseUUID(t, reg.UserID)

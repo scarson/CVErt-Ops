@@ -143,6 +143,40 @@ func (q *Queries) GetAlertRule(ctx context.Context, arg GetAlertRuleParams) (Ale
 	return i, err
 }
 
+const getAlertRuleForUpdate = `-- name: GetAlertRuleForUpdate :one
+SELECT id, org_id, name, logic, conditions, watchlist_ids, dsl_version, has_epss_condition, is_epss_only, status, created_at, updated_at, deleted_at FROM alert_rules
+WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+FOR NO KEY UPDATE
+`
+
+type GetAlertRuleForUpdateParams struct {
+	ID    uuid.UUID
+	OrgID uuid.UUID
+}
+
+// Locks the rule for an edit computed from the values read. Unlike FOR UPDATE, this does
+// not hold up the alert events the evaluator records for the rule.
+func (q *Queries) GetAlertRuleForUpdate(ctx context.Context, arg GetAlertRuleForUpdateParams) (AlertRule, error) {
+	row := q.db.QueryRowContext(ctx, getAlertRuleForUpdate, arg.ID, arg.OrgID)
+	var i AlertRule
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.Name,
+		&i.Logic,
+		&i.Conditions,
+		pq.Array(&i.WatchlistIds),
+		&i.DslVersion,
+		&i.HasEpssCondition,
+		&i.IsEpssOnly,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+	)
+	return i, err
+}
+
 const getUnresolvedAlertEventCVEs = `-- name: GetUnresolvedAlertEventCVEs :many
 SELECT DISTINCT cve_id FROM alert_events
 WHERE rule_id = $1 AND org_id = $2 AND last_match_state = true
@@ -544,6 +578,48 @@ type SetAlertRuleStatusParams struct {
 func (q *Queries) SetAlertRuleStatus(ctx context.Context, arg SetAlertRuleStatusParams) error {
 	_, err := q.db.ExecContext(ctx, setAlertRuleStatus, arg.ID, arg.OrgID, arg.Status)
 	return err
+}
+
+const setAlertRuleStatusIfUnchanged = `-- name: SetAlertRuleStatusIfUnchanged :execrows
+UPDATE alert_rules
+SET status     = $1,
+    updated_at = now()
+WHERE id = $2 AND org_id = $3 AND status = $4 AND deleted_at IS NULL
+  AND logic = $5
+  AND conditions = $6
+  AND COALESCE(watchlist_ids, '{}') = COALESCE($7::uuid[], '{}')
+  AND dsl_version = $8
+`
+
+type SetAlertRuleStatusIfUnchangedParams struct {
+	Status       string
+	ID           uuid.UUID
+	OrgID        uuid.UUID
+	ReadStatus   string
+	Logic        string
+	Conditions   json.RawMessage
+	WatchlistIds []uuid.UUID
+	DslVersion   int32
+}
+
+// Changes the status of a rule read earlier, only if it still has the status and the
+// definition that were read: every column its matches are compiled from. The columns are
+// compared rather than updated_at, so a rename since the read does not void the change.
+func (q *Queries) SetAlertRuleStatusIfUnchanged(ctx context.Context, arg SetAlertRuleStatusIfUnchangedParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setAlertRuleStatusIfUnchanged,
+		arg.Status,
+		arg.ID,
+		arg.OrgID,
+		arg.ReadStatus,
+		arg.Logic,
+		arg.Conditions,
+		pq.Array(arg.WatchlistIds),
+		arg.DslVersion,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const softDeleteAlertRule = `-- name: SoftDeleteAlertRule :exec

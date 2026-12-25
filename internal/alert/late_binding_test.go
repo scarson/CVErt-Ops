@@ -5,6 +5,7 @@ package alert_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"reflect"
@@ -381,6 +382,7 @@ func cveMaterialHash(t *testing.T, ctx context.Context, tdb *testutil.TestDB, cv
 }
 
 func TestLateBinding_MovesOpenAlertToNewCVE(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
 	const native, cve = "GHSA-late-move", "CVE-2026-40001"
@@ -422,6 +424,7 @@ func TestLateBinding_MovesOpenAlertToNewCVE(t *testing.T) {
 }
 
 func TestLateBinding_EventCollidingAtTargetIsClosed(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
 	const native, cve = "GHSA-late-collide", "CVE-2026-40002"
@@ -460,6 +463,7 @@ func TestLateBinding_EventCollidingAtTargetIsClosed(t *testing.T) {
 // does not change and which is outside the batch window. The rule's watchlist names only
 // the old ID, so the moved alert no longer matches and must resolve.
 func TestLateBinding_UnchangedTargetResolvesMovedAlert(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
 	const native, cve = "GHSA-late-unchanged", "CVE-2026-40003"
@@ -489,6 +493,7 @@ func TestLateBinding_UnchangedTargetResolvesMovedAlert(t *testing.T) {
 // only the rename's re-check stamp brings the CVE into the next batch run, where a rule whose
 // watchlist names the new ID matches it.
 func TestLateBinding_RenamedCVEReachesBatch(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
 	const native, cve = "GHSA-late-recheck", "CVE-2026-40005"
@@ -540,11 +545,61 @@ func TestLateBinding_RenamedCVEReachesBatch(t *testing.T) {
 	}
 }
 
+// TestLateBinding_EPSSOnlyAlertFollowsTheNewIDsScore: an EPSS-only rule is evaluated on
+// the EPSS path alone, so its moved event must reach that path when the CVE it moved to has
+// no score, or has its own score that did not change.
+func TestLateBinding_EPSSOnlyAlertFollowsTheNewIDsScore(t *testing.T) {
+	t.Parallel()
+	tdb := testutil.NewTestDB(t)
+	ctx := context.Background()
+	ev := newTestEvaluator(t, tdb)
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
+	for i, tt := range []struct {
+		name     string
+		newScore float64 // 0: the new ID has no record before the rename
+		wantOpen bool
+	}{
+		{"no score", 0, false},
+		{"its own low score", 0.1, false},
+		{"its own high score", 0.97, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			oldID, newID, advisory := fmt.Sprintf("CVE-2026-4005%d", i), fmt.Sprintf("CVE-2026-4006%d", i), fmt.Sprintf("GHSA-late-epss-%d", i)
+			if err := merge.Ingest(ctx, tdb.Store, kevPatch(oldID, advisory), "osv"); err != nil {
+				t.Fatalf("merge.Ingest: %v", err)
+			}
+			applyEPSSScore(t, ctx, tdb, oldID, 0.95)
+			rule := mustEPSSRule(t, ctx, tdb.Store, orgID, "and", `[{"field":"epss_score","operator":"gte","value":0.9}]`, true)
+			activateRule(t, ctx, tdb.Store, orgID, rule.ID)
+			if err := ev.EvaluateEPSS(ctx); err != nil {
+				t.Fatalf("EvaluateEPSS before the rename: %v", err)
+			}
+			assertEventOpen(t, tdb.DB(), rule.ID, oldID)
+			if tt.newScore != 0 {
+				ingestCritical(t, ctx, tdb, newID)
+				applyEPSSScore(t, ctx, tdb, newID, tt.newScore)
+			}
+			ageCorpus(t, ctx, tdb.DB())
+
+			if err := merge.Ingest(ctx, tdb.AppStore, kevPatch(newID, advisory), "osv"); err != nil {
+				t.Fatalf("merge.Ingest (rename): %v", err)
+			}
+			if err := ev.EvaluateEPSS(ctx); err != nil {
+				t.Fatalf("EvaluateEPSS after the rename: %v", err)
+			}
+			if open := getMatchState(t, tdb.DB(), rule.ID, newID); open != tt.wantOpen {
+				t.Errorf("moved event open = %v, want %v", open, tt.wantOpen)
+			}
+		})
+	}
+}
+
 // TestEvaluate_SkipsCVERenamedAfterCandidateRead renames a matching record to its CVE ID
 // after the batch evaluation's candidate read and before it records any event: nothing
 // is recorded or sent under the old ID. Another matching CVE of the same candidate read
 // (the control) is recorded and sent.
 func TestEvaluate_SkipsCVERenamedAfterCandidateRead(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
 	const native, cve, control = "GHSA-late-racing", "CVE-2026-40004", "CVE-2026-40014"
@@ -670,6 +725,7 @@ func (f *renameFixture) rewrittenSourcePayload(t *testing.T, ctx context.Context
 // retired. With a resolved canonical event, only a later evaluation that matches while
 // the org is active leaves a payload owed, the reopened canonical event's own.
 func TestLateBinding_SameHashCollisionRetiresPayload(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("open canonical event", func(t *testing.T) {
@@ -731,6 +787,7 @@ func TestLateBinding_SameHashCollisionRetiresPayload(t *testing.T) {
 // and its payload is retired: the canonical CVE's alert is already sent, owed or
 // suppressed. The canonical event is unchanged.
 func TestLateBinding_OpenEventAtOtherHashRetiresMovedPayload(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name      string
@@ -755,6 +812,7 @@ func TestLateBinding_OpenEventAtOtherHashRetiresMovedPayload(t *testing.T) {
 // gives another payload, so the assertion tells a rewrite from a rebuild. A source event
 // whose payload was already claimed keeps a null payload (characterization).
 func TestLateBinding_MovedPayloadRewritesCVEID(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name      string
@@ -787,6 +845,7 @@ func TestLateBinding_MovedPayloadRewritesCVEID(t *testing.T) {
 // open event (characterization). With an open canonical event at another hash, the
 // leftover payload is retired (characterization).
 func TestLateBinding_ResolvedSourceLeftoverMoves(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("no canonical event", func(t *testing.T) {
@@ -809,6 +868,7 @@ func TestLateBinding_ResolvedSourceLeftoverMoves(t *testing.T) {
 // batch evaluation does not evaluate EPSS-only rules, so although the canonical CVE is
 // listed and a batch candidate, nothing reopens the canonical event and no alert is owed.
 func TestLateBinding_SameHashCollisionEPSSOnlyRuleLeavesNothingOwed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newEPSSOnlyRenameFixture(t, canonicalResolvedSameHash, sourceOpen)
 	f.assertSourceClosedOnNative(t, ctx)
@@ -833,6 +893,7 @@ func TestLateBinding_SameHashCollisionEPSSOnlyRuleLeavesNothingOwed(t *testing.T
 // leftover payload is retired, and its feed position is unchanged (characterization): it
 // did not change from open to resolved.
 func TestLateBinding_ResolvedSourceLeftoverRetiredWithoutNewPosition(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newRenameFixture(t, canonicalOpenSameHash, sourceResolvedLeftover)
 	f.assertSourceClosedOnNative(t, ctx)
@@ -849,7 +910,7 @@ func TestLateBinding_ResolvedSourceLeftoverRetiredWithoutNewPosition(t *testing.
 func (f *renameFixture) useDeliveringDispatcher(t *testing.T, ctx context.Context, pause func(orgID, eventID uuid.UUID)) (*pausingDispatcher, uuid.UUID) {
 	t.Helper()
 	channelID := createWebhookChannel(t, ctx, f.tdb, f.orgID, "rename-channel")
-	if err := f.tdb.BindChannelToRule(ctx, f.rule.ID, channelID, f.orgID); err != nil {
+	if _, err := f.tdb.BindChannelToRule(ctx, f.rule.ID, channelID, f.orgID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 	d := &pausingDispatcher{Dispatcher: notify.NewDispatcher(f.tdb.Store, 0), pause: pause}
@@ -876,7 +937,7 @@ func (f *renameFixture) recordOwedControl(t *testing.T, ctx context.Context, cha
 		t.Fatalf("merge.Ingest(%s): %v", cveID, err)
 	}
 	rule := mustRule(t, ctx, f.tdb.Store, f.orgID, "and", kevCondition, nil)
-	if err := f.tdb.BindChannelToRule(ctx, rule.ID, channelID, f.orgID); err != nil {
+	if _, err := f.tdb.BindChannelToRule(ctx, rule.ID, channelID, f.orgID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 	activateRule(t, ctx, f.tdb.Store, f.orgID, rule.ID)
@@ -896,6 +957,7 @@ func (f *renameFixture) recordOwedControl(t *testing.T, ctx context.Context, cha
 // does not match sends nothing (characterization), and one while the org is suspended
 // sends nothing, also after unsuspend and a recovery pass (characterization).
 func TestLateBinding_RenameDeliveries_SameHashResolvedCanonical(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("matching, org active", func(t *testing.T) {
@@ -966,6 +1028,7 @@ func TestLateBinding_RenameDeliveries_SameHashResolvedCanonical(t *testing.T) {
 // open canonical event at the same hash. The fan-out writes nothing. The control is the
 // canonical event's fan-out, which sends its owed payload.
 func TestLateBinding_RenameDeliveries_ResolvedSourceLeftover(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newRenameFixture(t, canonicalOpenSameHash, sourceResolvedLeftover)
 	d, _ := f.useDeliveringDispatcher(t, ctx, nil)

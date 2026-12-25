@@ -207,6 +207,7 @@ export function makeReport(
     name: 'Daily Digest',
     scheduled_time: '09:00:00',
     timezone: 'UTC',
+    frequency: 'daily',
     next_run_at: '2025-01-16T09:00:00Z',
     watchlist_ids: [],
     send_on_empty: false,

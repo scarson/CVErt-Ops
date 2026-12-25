@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -140,5 +141,31 @@ func TestGetOrgTier_APIRateOverride(t *testing.T) {
 				t.Errorf("api_rate_limit = %v, want %d", limit, tc.want)
 			}
 		})
+	}
+}
+
+// TestGetOrgTier_FollowsTierChange reads the tier, which caches it, and reads it again after
+// a site admin's PATCH: the same process answers with the changed tier at once.
+func TestGetOrgTier_FollowsTierChange(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+	orgID, token := signInAdmin(t, ctx, ts)
+	admin, err := db.GetUserByEmail(ctx, "admin@example.com")
+	if err != nil || admin == nil {
+		t.Fatalf("GetUserByEmail: %v", err)
+	}
+	if err := db.SetFirstSiteAdmin(ctx, admin.ID); err != nil {
+		t.Fatalf("SetFirstSiteAdmin: %v", err)
+	}
+	for _, tier := range []string{"free", "pro", "free"} {
+		if status, body := sendWithToken(t, ctx, ts, token, http.MethodPatch, "/api/v1/admin/orgs/"+orgID, `{"tier":"`+tier+`"}`); status != http.StatusOK {
+			t.Fatalf("PATCH tier %s = %d %s, want 200", tier, status, body)
+		}
+		status, body := sendWithToken(t, ctx, ts, token, http.MethodGet, "/api/v1/orgs/"+orgID+"/tier", "")
+		if status != http.StatusOK || !strings.Contains(body, `"tier":"`+tier+`"`) {
+			t.Errorf("tier after PATCH to %s = %d %s", tier, status, body)
+		}
 	}
 }

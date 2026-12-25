@@ -23,7 +23,7 @@ import (
 
 func TestValidateIssuerURL(t *testing.T) {
 	t.Parallel()
-	listed, err := notify.ParseSSOPrivateDestinations("127.0.0.1,idp.lan.example.test", "127.0.0.0/8,10.0.0.0/8", "8443")
+	listed, err := notify.ParseSSOPrivateDestinations("127.0.0.1,192.168.7.7,idp.lan.example.test", "127.0.0.0/8,10.0.0.0/8", "8443")
 	if err != nil {
 		t.Fatalf("ParseSSOPrivateDestinations: %v", err)
 	}
@@ -32,10 +32,12 @@ func TestValidateIssuerURL(t *testing.T) {
 	}{
 		{"https public host", "https://idp.example.com", ""},
 		{"https public host with path", "https://login.example.com/tenant/v2.0", ""},
-		{"https public IP", "https://203.0.113.10", ""},
+		{"https public IP", "https://1.1.1.1", ""},
+		{"port 80 over https", "https://idp.example.com:80", ""},
 		{"listed IP over http", "http://127.0.0.1:8443", ""},
 		{"listed IP over https", "https://127.0.0.1", ""},
 		{"listed host name over http", "http://IdP.LAN.example.test", ""},
+		{"listed host name on a listed port", "https://idp.lan.example.test:8443/realms/corp", ""},
 
 		{"http on a public host", "http://idp.example.com", "issuer_url must use https"},
 		{"other scheme", "ftp://idp.example.com", "issuer_url must use https"},
@@ -57,6 +59,11 @@ func TestValidateIssuerURL(t *testing.T) {
 		{"IPv6 loopback", "https://[::1]", "issuer_url must not target private or internal addresses"},
 		{"IPv4-mapped loopback", "https://[::ffff:127.0.0.2]", "issuer_url must not target private or internal addresses"},
 		{"unlisted private IP over http", "http://10.0.0.5", "issuer_url must use https"},
+		{"port listed for another host", "https://idp.example.com:8443", "issuer_url cannot be used: port 8443 is not allowed for this host; ports 80 and 443 are"},
+		{"listed host on another port", "https://idp.lan.example.test:9000", "issuer_url cannot be used: port 9000 is not allowed for this host; ports 80 and 443 are"},
+		{"listed IP outside the listed networks", "https://192.168.7.7", "issuer_url cannot be used: the address 192.168.7.7 is not one this server sends to"},
+		{"shared address space", "https://100.64.0.1", "issuer_url cannot be used: the address 100.64.0.1 is not one this server sends to"},
+		{"public IPv6 address", "https://[2606:4700:4700::1111]", "issuer_url cannot be used: IPv6 addresses are not supported"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -137,6 +144,8 @@ var unsafeIssuerURLs = []string{
 	"https://169.254.169.254",
 	"https://[::1]",
 	"https://127.0.0.2",
+	"https://100.64.0.1",
+	"https://idp.example.com:8443",
 	"https://admin:secret@idp.example.com",
 	"https://idp.example.com/#frag",
 	"/realms/corp",

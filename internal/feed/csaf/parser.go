@@ -169,22 +169,58 @@ const maxBranchDepth = 64
 // vulnerability sections.
 func (pt *ProductTree) Lookup() map[string]string {
 	m := make(map[string]string)
-	for _, b := range pt.Branches {
-		walkBranches(b, m, 0)
-	}
+	pt.walkProducts(func(p *Product, _ Branch, _ string) { m[p.ProductID] = p.Name })
 	return m
 }
 
-// walkBranches recursively walks a branch tree, collecting product ID to name
-// mappings from leaf nodes. Stops at maxBranchDepth to prevent stack overflow.
-func walkBranches(b Branch, m map[string]string, depth int) {
+// NamedProduct is what the branches of a product tree say about one product.
+type NamedProduct struct {
+	// Name is the name of the nearest product_name branch above the product's own
+	// branch. A product with none above it has its own full name.
+	Name string
+	// VersionRange is the product_version_range the product stands for, as sent, and
+	// empty for a product that stands for one version or for none.
+	VersionRange string
+}
+
+// NamedProducts builds a map from ProductID to the product's name and version
+// range, which the product's full name holds as one text.
+func (pt *ProductTree) NamedProducts() map[string]NamedProduct {
+	m := make(map[string]NamedProduct)
+	pt.walkProducts(func(p *Product, b Branch, productName string) {
+		named := NamedProduct{Name: productName}
+		if named.Name == "" {
+			named.Name = p.Name
+		}
+		if b.Category == "product_version_range" {
+			named.VersionRange = b.Name
+		}
+		m[p.ProductID] = named
+	})
+	return m
+}
+
+// walkProducts calls visit for every product with an ID, with the branch that holds
+// it and the name of the nearest product_name branch above that one.
+func (pt *ProductTree) walkProducts(visit func(p *Product, b Branch, productName string)) {
+	for _, b := range pt.Branches {
+		walkBranches(b, "", visit, 0)
+	}
+}
+
+// walkBranches recursively walks a branch tree for walkProducts. Stops at
+// maxBranchDepth to prevent stack overflow.
+func walkBranches(b Branch, productName string, visit func(*Product, Branch, string), depth int) {
 	if depth >= maxBranchDepth {
 		return
 	}
 	if b.Product != nil && b.Product.ProductID != "" {
-		m[b.Product.ProductID] = b.Product.Name
+		visit(b.Product, b, productName)
+	}
+	if b.Category == "product_name" {
+		productName = b.Name
 	}
 	for _, child := range b.Branches {
-		walkBranches(child, m, depth+1)
+		walkBranches(child, productName, visit, depth+1)
 	}
 }

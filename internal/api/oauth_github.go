@@ -3,11 +3,14 @@
 package api
 
 import (
-	"encoding/json"
-	"io"
+	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
+
+	"github.com/scarson/cvert-ops/internal/store"
 )
 
 // githubUser is the subset of fields returned by GET https://api.github.com/user.
@@ -22,6 +25,27 @@ type githubEmail struct {
 	Email    string `json:"email"`
 	Primary  bool   `json:"primary"`
 	Verified bool   `json:"verified"`
+}
+
+// gitHubAccountUnread answers a sign-in for which GitHub gave no account that can be used.
+const gitHubAccountUnread = "could not read your GitHub account, please sign in again"
+
+// fetchGitHubAccount returns the account that client's access token belongs to and the
+// account's addresses. An account without a positive ID and a login is an error: the ID is
+// what the person is recognized by at every later sign-in (PLAN.md §7.2).
+func (srv *Server) fetchGitHubAccount(ctx context.Context, client *http.Client) (*githubUser, []githubEmail, error) {
+	var user githubUser
+	if err := getProviderJSON(ctx, client, srv.ghAPIBaseURL+"/user", &user); err != nil {
+		return nil, nil, err
+	}
+	if user.ID <= 0 || strings.TrimSpace(user.Login) == "" {
+		return nil, nil, errors.New("GET /user answered an account without a positive ID and a login")
+	}
+	var emails []githubEmail
+	if err := getProviderJSON(ctx, client, srv.ghAPIBaseURL+"/user/emails", &emails); err != nil {
+		return nil, nil, err
+	}
+	return &user, emails, nil
 }
 
 // githubInitHandler handles GET /api/v1/auth/oauth/github.
@@ -46,10 +70,14 @@ func (srv *Server) githubInitHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // githubCallbackHandler handles GET /api/v1/auth/oauth/github/callback.
-// Validates state, exchanges the code, fetches user info, upserts the identity,
+// Validates state, exchanges the code, fetches the account, upserts the identity,
 // and ends the sign-in through finishProviderSignIn.
 func (srv *Server) githubCallbackHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	if srv.ghOAuth == nil {
+		http.Error(w, "GitHub OAuth not configured", http.StatusNotImplemented)
+		return
+	}
 
 	// 1. Validate CSRF state.
 	state := r.URL.Query().Get("state")
@@ -59,62 +87,28 @@ func (srv *Server) githubCallbackHandler(w http.ResponseWriter, r *http.Request)
 	}
 
 	// 2. Exchange authorization code for access token.
+	ctx = srv.providerContext(ctx)
 	code := r.URL.Query().Get("code")
 	token, err := srv.ghOAuth.Exchange(ctx, code)
 	if err != nil {
-		slog.ErrorContext(ctx, "github oauth: exchange code", "error", err)
+		slog.ErrorContext(ctx, "github oauth: exchange code", "error", codeExchangeError(err))
 		http.Error(w, "authentication failed", http.StatusBadRequest)
 		return
 	}
 
-	httpClient := srv.ghOAuth.Client(ctx, token)
-
-	// 3. Fetch GitHub user profile.
-	userReq, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.ghAPIBaseURL+"/user", nil)
+	// 3. Fetch the GitHub account and its addresses (user:email scope required).
+	ghUser, ghEmails, err := srv.fetchGitHubAccount(ctx, srv.ghOAuth.Client(ctx, token))
 	if err != nil {
-		slog.ErrorContext(ctx, "github oauth: build user request", "error", err)
-		http.Error(w, "authentication failed", http.StatusInternalServerError)
-		return
-	}
-	resp, err := httpClient.Do(userReq) //nolint:gosec // G704 false positive: ghAPIBaseURL is internal server config
-	if err != nil {
-		slog.ErrorContext(ctx, "github oauth: fetch user", "error", err)
-		http.Error(w, "authentication failed", http.StatusInternalServerError)
-		return
-	}
-	defer resp.Body.Close() //nolint:errcheck
-	var ghUser githubUser
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&ghUser); err != nil {
-		slog.ErrorContext(ctx, "github oauth: decode user", "error", err)
-		http.Error(w, "authentication failed", http.StatusInternalServerError)
+		slog.ErrorContext(ctx, "github oauth: read account", "error", err)
+		http.Error(w, gitHubAccountUnread, http.StatusBadGateway)
 		return
 	}
 
-	// 4. Fetch verified primary email (user:email scope required).
-	emailsReq, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.ghAPIBaseURL+"/user/emails", nil)
-	if err != nil {
-		slog.ErrorContext(ctx, "github oauth: build emails request", "error", err)
-		http.Error(w, "authentication failed", http.StatusInternalServerError)
-		return
-	}
-	resp2, err := httpClient.Do(emailsReq) //nolint:gosec // G704 false positive: ghAPIBaseURL is internal server config
-	if err != nil {
-		slog.ErrorContext(ctx, "github oauth: fetch emails", "error", err)
-		http.Error(w, "authentication failed", http.StatusInternalServerError)
-		return
-	}
-	defer resp2.Body.Close() //nolint:errcheck
-	var ghEmails []githubEmail
-	if err := json.NewDecoder(io.LimitReader(resp2.Body, 1<<20)).Decode(&ghEmails); err != nil {
-		slog.ErrorContext(ctx, "github oauth: decode emails", "error", err)
-		http.Error(w, "authentication failed", http.StatusInternalServerError)
-		return
-	}
-
+	// 4. Pick the verified primary email.
 	var primaryEmail string
 	for _, e := range ghEmails {
 		if e.Primary && e.Verified {
-			primaryEmail = e.Email
+			primaryEmail = providerEmail(e.Email)
 			break
 		}
 	}
@@ -140,35 +134,32 @@ func (srv *Server) githubCallbackHandler(w http.ResponseWriter, r *http.Request)
 		}
 
 		// New user — create account with no password (OAuth-only).
-		displayName := ghUser.Name
-		if displayName == "" {
-			displayName = ghUser.Login
-		}
-		user, err = srv.store.CreateUser(ctx, primaryEmail, displayName, "", 0)
+		user, _, err = srv.store.SignUpUser(ctx, store.SignUp{
+			Email:          primaryEmail,
+			DisplayName:    providerDisplayName(ghUser.Name, ghUser.Login),
+			Provider:       "github",
+			ProviderUserID: providerUserID,
+		})
 		if err != nil {
+			if errors.Is(err, store.ErrProviderIdentityTaken) { // race with another sign-up through this account
+				http.Error(w, "GitHub account already registered, please sign in again", http.StatusConflict)
+				return
+			}
 			if pgErrCode(err) == "23505" {
 				http.Error(w, "email already registered via another method", http.StatusConflict)
 				return
 			}
-			slog.ErrorContext(ctx, "github oauth: create user", "error", err)
+			slog.ErrorContext(ctx, "github oauth: sign up user", "error", err)
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
 		}
-
-		// Bootstrap a default org for the first user (mirrors native register flow).
-		if _, err := srv.store.BootstrapFirstUserOrg(ctx, user.ID, displayName+"'s Organization"); err != nil {
-			slog.ErrorContext(ctx, "github oauth: bootstrap org", "error", err)
-			// Non-fatal: user was created, proceed with login.
-		}
-	}
-
-	// 6. Upsert identity to keep email current (GitHub email may change).
-	if err := srv.store.UpsertUserIdentity(ctx, user.ID, "github", providerUserID, primaryEmail); err != nil {
+	} else if err := srv.store.UpsertUserIdentity(ctx, user.ID, "github", providerUserID, primaryEmail); err != nil {
+		// The upsert keeps the identity's email current (GitHub email may change).
 		slog.ErrorContext(ctx, "github oauth: upsert identity", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 
-	// 7. Apply the remaining sign-in steps, issue tokens and redirect to the SPA.
+	// 6. Apply the remaining sign-in steps, issue tokens and redirect to the SPA.
 	srv.finishProviderSignIn(w, r, user)
 }

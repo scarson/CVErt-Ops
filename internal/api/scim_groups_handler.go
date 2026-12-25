@@ -47,6 +47,10 @@ func (srv *Server) scimCreateGroup(w http.ResponseWriter, r *http.Request) {
 		writeSCIMError(w, http.StatusBadRequest, "invalidValue", "displayName is required")
 		return
 	}
+	if problem := scimGroupProblem(&body); problem != "" {
+		writeSCIMError(w, http.StatusBadRequest, "invalidValue", problem)
+		return
+	}
 
 	var externalID *string
 	if body.ExternalID != "" {
@@ -228,6 +232,10 @@ func (srv *Server) scimReplaceGroup(w http.ResponseWriter, r *http.Request) {
 
 	if strings.TrimSpace(body.DisplayName) == "" {
 		writeSCIMError(w, http.StatusBadRequest, "invalidValue", "displayName is required")
+		return
+	}
+	if problem := scimGroupProblem(&body); problem != "" {
+		writeSCIMError(w, http.StatusBadRequest, "invalidValue", problem)
 		return
 	}
 
@@ -719,7 +727,7 @@ func readSCIMGroupMembers(ctx context.Context, op string, value json.RawMessage)
 }
 
 // readSCIMGroupString reads the value of the single-valued attribute name, a string
-// that is not empty.
+// that is not empty and can be stored (scimValueProblem).
 func readSCIMGroupString(name string, value json.RawMessage) (*string, *scimRefusal) {
 	var s string
 	if err := json.Unmarshal(value, &s); err != nil {
@@ -727,6 +735,9 @@ func readSCIMGroupString(name string, value json.RawMessage) (*string, *scimRefu
 	}
 	if strings.TrimSpace(s) == "" {
 		return nil, &scimRefusal{"invalidValue", name + " cannot be empty"}
+	}
+	if problem := scimValueProblem(name, s); problem != "" {
+		return nil, &scimRefusal{"invalidValue", problem}
 	}
 	return &s, nil
 }

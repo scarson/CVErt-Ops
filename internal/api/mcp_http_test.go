@@ -262,7 +262,7 @@ func charged(exchanges []mcpExchange) float64 {
 // to endpoint, and returns the session and the recorder of its exchanges.
 func connectWithKey(t *testing.T, ctx context.Context, endpoint, key, protocolVersion string) (*mcp.ClientSession, *mcpExchangeRecorder) {
 	t.Helper()
-	rec := &mcpExchangeRecorder{key: key, base: newOwnTransport(t)}
+	rec := &mcpExchangeRecorder{key: key, base: testutil.NewOwnTransport(t)}
 	session := connectMCPClient(t, ctx, endpoint, &http.Client{Transport: rec}, protocolVersion)
 	return session, rec
 }
@@ -284,7 +284,7 @@ func rawPost(t *testing.T, endpoint, key, body string, headers ...string) (int, 
 	for i := 0; i+1 < len(headers); i += 2 {
 		req.Header.Set(headers[i], headers[i+1])
 	}
-	resp, err := (&http.Client{Transport: newOwnTransport(t)}).Do(req) //nolint:gosec // G704 false positive: the endpoint is an httptest.Server
+	resp, err := (&http.Client{Transport: testutil.NewOwnTransport(t)}).Do(req) //nolint:gosec // G704 false positive: the endpoint is an httptest.Server
 	if err != nil {
 		t.Fatalf("post: %v", err)
 	}
@@ -1056,7 +1056,7 @@ func TestMCPHTTP(t *testing.T) {
 		cves := []string{"CVE-2021-44228", "CVE-2025-14174", "CVE-2099-0001"}
 		event := map[string]string{}
 		for _, cve := range cves {
-			id, _, err := f.db.RecordAlertEvent(ctx, orgID, rule.ID, cve, "hash-1", nil)
+			id, _, err := f.db.RecordAlertEvent(ctx, orgID, rule.ID, cve, "hash-1", testutil.FirePayload(cve))
 			if err != nil {
 				t.Fatalf("record event %s: %v", cve, err)
 			}
@@ -1129,10 +1129,10 @@ func TestMCPHTTP(t *testing.T) {
 		}
 
 		// Resolved and reopened between two polls: one entry, in its current state.
-		if _, err := f.db.ResolveAlertEvent(ctx, rule.ID, orgID, cves[0]); err != nil {
+		if _, err := f.db.ResolveAlertEvent(ctx, rule.ID, orgID, cves[0], nil); err != nil {
 			t.Fatalf("resolve: %v", err)
 		}
-		if _, _, err := f.db.RecordAlertEvent(ctx, orgID, rule.ID, cves[0], "hash-1", nil); err != nil {
+		if _, _, err := f.db.RecordAlertEvent(ctx, orgID, rule.ID, cves[0], "hash-1", testutil.FirePayload(cves[0])); err != nil {
 			t.Fatalf("reopen: %v", err)
 		}
 		reopened, reopenedEntries := poll(t, map[string]any{"after": end})
@@ -1144,7 +1144,7 @@ func TestMCPHTTP(t *testing.T) {
 
 		// Filters apply to the current state: a resolve shows to state closed and to no filter,
 		// and not to state open.
-		if _, err := f.db.ResolveAlertEvent(ctx, rule.ID, orgID, cves[1]); err != nil {
+		if _, err := f.db.ResolveAlertEvent(ctx, rule.ID, orgID, cves[1], nil); err != nil {
 			t.Fatalf("resolve: %v", err)
 		}
 		if _, closed := poll(t, map[string]any{"state": "closed"}); !slices.Equal(ids(closed), []string{event[cves[1]]}) || closed[0]["open"] != false {

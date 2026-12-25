@@ -14,35 +14,11 @@ import (
 	"github.com/google/uuid"
 )
 
-const channelHasActiveBoundRules = `-- name: ChannelHasActiveBoundRules :one
-SELECT EXISTS(
-    SELECT 1
-    FROM alert_rule_channels arc
-    JOIN alert_rules ar ON ar.id = arc.rule_id
-    WHERE arc.channel_id = $1
-      AND ar.org_id = $2
-      AND ar.status NOT IN ('draft', 'disabled', 'deleted')
-      AND ar.deleted_at IS NULL
-) AS has_active_rules
-`
-
-type ChannelHasActiveBoundRulesParams struct {
-	ChannelID uuid.UUID
-	OrgID     uuid.UUID
-}
-
-// Pre-flight check before soft-delete. Active = not draft/disabled/deleted.
-func (q *Queries) ChannelHasActiveBoundRules(ctx context.Context, arg ChannelHasActiveBoundRulesParams) (bool, error) {
-	row := q.db.QueryRowContext(ctx, channelHasActiveBoundRules, arg.ChannelID, arg.OrgID)
-	var has_active_rules bool
-	err := row.Scan(&has_active_rules)
-	return has_active_rules, err
-}
-
-const clearSecondarySecret = `-- name: ClearSecondarySecret :exec
+const clearSecondarySecret = `-- name: ClearSecondarySecret :execrows
 UPDATE notification_channels
 SET signing_secret_secondary_enc = NULL, updated_at = now()
 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+  AND signing_secret_secondary_enc IS NOT NULL
 `
 
 type ClearSecondarySecretParams struct {
@@ -50,9 +26,12 @@ type ClearSecondarySecretParams struct {
 	OrgID uuid.UUID
 }
 
-func (q *Queries) ClearSecondarySecret(ctx context.Context, arg ClearSecondarySecretParams) error {
-	_, err := q.db.ExecContext(ctx, clearSecondarySecret, arg.ID, arg.OrgID)
-	return err
+func (q *Queries) ClearSecondarySecret(ctx context.Context, arg ClearSecondarySecretParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, clearSecondarySecret, arg.ID, arg.OrgID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const createNotificationChannel = `-- name: CreateNotificationChannel :one
@@ -187,6 +166,50 @@ func (q *Queries) GetNotificationChannelForDelivery(ctx context.Context, id uuid
 	return i, err
 }
 
+const getNotificationChannelForUpdate = `-- name: GetNotificationChannelForUpdate :one
+SELECT id, org_id, name, type, config, deleted_at, created_at, updated_at,
+    (signing_secret_secondary_enc IS NOT NULL)::boolean AS has_secondary_secret
+FROM notification_channels
+WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+FOR NO KEY UPDATE
+`
+
+type GetNotificationChannelForUpdateParams struct {
+	ID    uuid.UUID
+	OrgID uuid.UUID
+}
+
+type GetNotificationChannelForUpdateRow struct {
+	ID                 uuid.UUID
+	OrgID              uuid.UUID
+	Name               string
+	Type               string
+	Config             json.RawMessage
+	DeletedAt          sql.NullTime
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	HasSecondarySecret bool
+}
+
+// Locks the channel for an edit computed from the values read. Unlike FOR UPDATE, this
+// does not hold up a delivery or binding that references the channel.
+func (q *Queries) GetNotificationChannelForUpdate(ctx context.Context, arg GetNotificationChannelForUpdateParams) (GetNotificationChannelForUpdateRow, error) {
+	row := q.db.QueryRowContext(ctx, getNotificationChannelForUpdate, arg.ID, arg.OrgID)
+	var i GetNotificationChannelForUpdateRow
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.Name,
+		&i.Type,
+		&i.Config,
+		&i.DeletedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.HasSecondarySecret,
+	)
+	return i, err
+}
+
 const getNotificationChannelWithSecrets = `-- name: GetNotificationChannelWithSecrets :one
 SELECT id, org_id, type, config, signing_secret_enc, signing_secret_secondary_enc
 FROM notification_channels
@@ -222,6 +245,62 @@ func (q *Queries) GetNotificationChannelWithSecrets(ctx context.Context, arg Get
 		&i.SigningSecretSecondaryEnc,
 	)
 	return i, err
+}
+
+const listActiveChannelBindings = `-- name: ListActiveChannelBindings :many
+SELECT 'rule'::text AS kind, ar.name, ar.id
+FROM alert_rule_channels arc
+JOIN alert_rules ar ON ar.id = arc.rule_id
+WHERE arc.channel_id = $1
+  AND ar.org_id = $2
+  AND ar.status NOT IN ('draft', 'disabled', 'deleted')
+  AND ar.deleted_at IS NULL
+UNION ALL
+SELECT 'report'::text AS kind, sr.name, sr.id
+FROM report_channels rc
+JOIN scheduled_reports sr ON sr.id = rc.report_id
+WHERE rc.channel_id = $1
+  AND sr.org_id = $2
+  AND sr.status = 'active'
+  AND sr.deleted_at IS NULL
+ORDER BY kind DESC, name, id
+`
+
+type ListActiveChannelBindingsParams struct {
+	ChannelID uuid.UUID
+	OrgID     uuid.UUID
+}
+
+type ListActiveChannelBindingsRow struct {
+	Kind string
+	Name string
+	ID   uuid.UUID
+}
+
+// The names of what keeps a channel from being deleted: the active alert rules (not
+// draft, disabled or deleted) and active reports of the org bound to it. Rules come
+// before reports, each in name order.
+func (q *Queries) ListActiveChannelBindings(ctx context.Context, arg ListActiveChannelBindingsParams) ([]ListActiveChannelBindingsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listActiveChannelBindings, arg.ChannelID, arg.OrgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListActiveChannelBindingsRow
+	for rows.Next() {
+		var i ListActiveChannelBindingsRow
+		if err := rows.Scan(&i.Kind, &i.Name, &i.ID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listNotificationChannels = `-- name: ListNotificationChannels :many
@@ -346,8 +425,8 @@ type UpdateNotificationChannelRow struct {
 	HasSecondarySecret bool
 }
 
-// Full replacement of mutable fields. Handler reads existing record and applies
-// pointer-typed patch fields before calling this.
+// Full replacement of mutable fields, computed from the row that
+// GetNotificationChannelForUpdate locked.
 func (q *Queries) UpdateNotificationChannel(ctx context.Context, arg UpdateNotificationChannelParams) (UpdateNotificationChannelRow, error) {
 	row := q.db.QueryRowContext(ctx, updateNotificationChannel,
 		arg.ID,

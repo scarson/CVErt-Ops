@@ -40,9 +40,6 @@ var (
 	// ErrSCIMProfileNotStorable is returned for an email or display name that
 	// PostgreSQL cannot store (notStorable).
 	ErrSCIMProfileNotStorable = errors.New("userName or displayName cannot be stored")
-	// ErrSCIMExternalIDNotStorable is returned for an externalId that PostgreSQL
-	// cannot store.
-	ErrSCIMExternalIDNotStorable = errors.New("externalId cannot be stored")
 	// ErrSCIMSoleOwner is returned for a deactivation of the org's only active owner.
 	ErrSCIMSoleOwner = errors.New("member is the sole active owner")
 )
@@ -75,8 +72,14 @@ type SCIMUserUpdate struct {
 // account has the externalId or the email. It changes nothing when it returns an
 // error: ErrSCIMAccountNotMember, ErrSCIMExternalIDTaken if the account linked to
 // the externalId has another email, ErrSCIMUserNameTaken if the member is linked
-// under another externalId, or ErrSCIMSoleOwner.
+// under another externalId, ErrSCIMSoleOwner, or ErrProviderUserIDInvalid.
+// Activating a member needs no check of the tier's member limit: a deactivated member
+// holds a slot already (CountMemberSlotsUsedByOrg).
 func (s *Store) LinkSCIMUser(ctx context.Context, orgID uuid.UUID, provider, externalID, userName string, active bool) (*SCIMUserResult, error) {
+	if err := CheckProviderUserID(provider, externalID); err != nil {
+		return nil, fmt.Errorf("link scim user: %w", err)
+	}
+	userName = TrimEmail(userName)
 	var result *SCIMUserResult
 	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
 		linked := true
@@ -147,11 +150,21 @@ func (s *Store) LinkSCIMUser(ctx context.Context, orgID uuid.UUID, provider, ext
 // CreateSCIMUser creates an account with no password, its link to the externalId
 // and its membership of the org, deactivated unless active, in one transaction: an
 // account left without its membership could not be provisioned again
-// (ErrSCIMAccountNotMember). It returns ErrSCIMUserNameTaken if the email exists in
-// any letter case, or ErrSCIMExternalIDTaken.
-func (s *Store) CreateSCIMUser(ctx context.Context, orgID uuid.UUID, provider, externalID, userName, displayName, role string, active bool) (*SCIMUserResult, error) {
+// (ErrSCIMAccountNotMember). The org's tier allows limit members, counted as for an
+// invitation (InviteToOrg): deactivated members and pending invitations included; a
+// negative limit does not apply. It returns ErrTierLimit if the org has that many,
+// ErrSCIMUserNameTaken if the email exists in any letter case, ErrSCIMExternalIDTaken, or
+// ErrProviderUserIDInvalid, and then creates nothing.
+func (s *Store) CreateSCIMUser(ctx context.Context, orgID uuid.UUID, limit int, provider, externalID, userName, displayName, role string, active bool) (*SCIMUserResult, error) {
+	if err := CheckProviderUserID(provider, externalID); err != nil {
+		return nil, fmt.Errorf("create scim user: %w", err)
+	}
+	userName = TrimEmail(userName)
 	var result SCIMUserResult
 	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		if err := requireBelowTierLimit(ctx, q, orgID, limitedMemberSlots, limit, q.CountMemberSlotsUsedByOrg); err != nil {
+			return err
+		}
 		taken, err := q.IsUserNameTakenByOther(ctx, generated.IsUserNameTakenByOtherParams{UserName: userName, ID: uuid.Nil})
 		if err != nil {
 			return fmt.Errorf("check userName: %w", err)
@@ -188,7 +201,7 @@ func (s *Store) CreateSCIMUser(ctx context.Context, orgID uuid.UUID, provider, e
 // UpdateSCIMUser applies update to a member of the org. It returns (nil, nil) if
 // the user is not a member. A SCIM-exempt member is returned unchanged. It changes
 // nothing when it returns an error: ErrSCIMAccountNotManaged, ErrSCIMUserNameTaken,
-// ErrSCIMProfileNotStorable, ErrSCIMExternalIDTaken, ErrSCIMExternalIDNotStorable or
+// ErrSCIMProfileNotStorable, ErrSCIMExternalIDTaken, ErrProviderUserIDInvalid or
 // ErrSCIMSoleOwner.
 //
 // Only the last stops an update that deactivates the member, because the person
@@ -213,7 +226,7 @@ func (s *Store) UpdateSCIMUser(ctx context.Context, orgID uuid.UUID, provider st
 		case deactivates && (errors.Is(err, ErrSCIMAccountNotManaged) || errors.Is(err, ErrSCIMUserNameTaken) ||
 			errors.Is(err, ErrSCIMProfileNotStorable)):
 			update.UserName, update.DisplayName, update.ResetDisplayName = nil, nil, false
-		case deactivates && (errors.Is(err, ErrSCIMExternalIDTaken) || errors.Is(err, ErrSCIMExternalIDNotStorable)):
+		case deactivates && (errors.Is(err, ErrSCIMExternalIDTaken) || errors.Is(err, ErrProviderUserIDInvalid)):
 			update.ExternalID = nil
 		default:
 			return nil, err
@@ -304,7 +317,7 @@ func updateSCIMProfile(ctx context.Context, q *generated.Queries, orgID uuid.UUI
 	}
 	userName := ""
 	if update.UserName != nil {
-		userName = *update.UserName
+		userName = TrimEmail(*update.UserName)
 	}
 	account, err := q.LockAccountForSCIMUser(ctx, generated.LockAccountForSCIMUserParams{UserName: userName, ID: userID})
 	if err != nil {
@@ -328,7 +341,7 @@ func updateSCIMProfile(ctx context.Context, q *generated.Queries, orgID uuid.UUI
 
 	email, displayName := account.Email, account.DisplayName
 	if update.UserName != nil {
-		email = *update.UserName
+		email = userName
 	}
 	switch {
 	case update.DisplayName != nil:
@@ -360,6 +373,9 @@ func updateSCIMProfile(ctx context.Context, q *generated.Queries, orgID uuid.UUI
 
 // setSCIMExternalID makes externalID the provider's only link to the user.
 func setSCIMExternalID(ctx context.Context, q *generated.Queries, provider string, userID uuid.UUID, externalID, email string) error {
+	if err := CheckProviderUserID(provider, externalID); err != nil {
+		return err
+	}
 	_, err := q.LinkSCIMIdentity(ctx, generated.LinkSCIMIdentityParams{
 		UserID:     userID,
 		Provider:   provider,
@@ -368,9 +384,6 @@ func setSCIMExternalID(ctx context.Context, q *generated.Queries, provider strin
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrSCIMExternalIDTaken
-	}
-	if notStorable(err) {
-		return ErrSCIMExternalIDNotStorable
 	}
 	if err != nil {
 		return fmt.Errorf("link externalId: %w", err)

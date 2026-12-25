@@ -75,10 +75,11 @@ func assertEventResolved(t *testing.T, db *sql.DB, ruleID uuid.UUID, cveID strin
 // Timestamps are aged before the retraction, so only the retraction itself can bring
 // the CVE back into a run's candidate set.
 func TestRetractedCVEResolvesOpenEvent(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	for i, status := range retractedStatuses {
 		t.Run("Batch/"+status, func(t *testing.T) {

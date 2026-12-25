@@ -40,7 +40,7 @@ func RedactChannelConfig(config map[string]any) map[string]any {
 			out[k] = RedactedValue
 		case k == "recipients" && isAddressList(v):
 			out[k] = v
-		case k == "format" && (v == notify.WebhookFormatJSON || v == notify.WebhookFormatSlack):
+		case k == "format" && (v == notify.WebhookFormatJSON || v == notify.WebhookFormatSlack || v == notify.WebhookFormatTeams):
 			out[k] = v
 		default:
 			out[k] = RedactedValue

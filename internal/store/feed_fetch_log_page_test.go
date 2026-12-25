@@ -100,7 +100,11 @@ func TestListFeedFetchLogsPaginated(t *testing.T) {
 			t.Errorf("log = %+v, want kev, error, 7 fetched, 3 upserted, started %v, ended %v", l, kevAt, wantEnded)
 		}
 		// Each nvd row keeps its own counts.
-		for _, l := range list(t, "nvd", nil, nil, 10) {
+		nvdLogs := list(t, "nvd", nil, nil, 10)
+		if len(nvdLogs) != len(nvd) {
+			t.Fatalf("got %d nvd logs, want %d", len(nvdLogs), len(nvd))
+		}
+		for _, l := range nvdLogs {
 			if want := counts[l.ID]; l.ItemsFetched != want[0] || l.ItemsUpserted != want[1] {
 				t.Errorf("nvd log %s: %d fetched, %d upserted; want %d and %d", l.ID, l.ItemsFetched, l.ItemsUpserted, want[0], want[1])
 			}

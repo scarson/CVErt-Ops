@@ -47,13 +47,14 @@ func TestBuildSchemaDescription_Deterministic(t *testing.T) {
 
 func TestPromptVersion_Stable(t *testing.T) {
 	t.Parallel()
-	v1 := ai.PromptVersion()
-	v2 := ai.PromptVersion()
-	if v1 != v2 {
-		t.Errorf("PromptVersion not stable: %q vs %q", v1, v2)
-	}
-	if len(v1) != 8 {
-		t.Errorf("PromptVersion length = %d, want 8", len(v1))
+	for name, version := range map[string]func() string{"query": ai.QueryPromptVersion, "summary": ai.SummaryPromptVersion} {
+		v1, v2 := version(), version()
+		if v1 != v2 {
+			t.Errorf("%s prompt version not stable: %q vs %q", name, v1, v2)
+		}
+		if len(v1) != 8 {
+			t.Errorf("%s prompt version length = %d, want 8", name, len(v1))
+		}
 	}
 }
 
@@ -134,5 +135,15 @@ func TestBuildSchemaDescription_FieldsSortedByName(t *testing.T) {
 		if fieldNames[i-1] > fieldNames[i] {
 			t.Errorf("fields not sorted: %q > %q", fieldNames[i-1], fieldNames[i])
 		}
+	}
+}
+
+// TestBuildSchemaDescription_ListNote checks that the model is told what a list value must
+// hold, because a query with an empty list or a null item is refused.
+func TestBuildSchemaDescription_ListNote(t *testing.T) {
+	t.Parallel()
+	const note = "The value of in, not_in, contains_any and contains_all is an array of at least one string, and none of its items is null."
+	if desc := ai.BuildSchemaDescription(); !strings.Contains(desc, note) {
+		t.Errorf("schema description lacks %q", note)
 	}
 }

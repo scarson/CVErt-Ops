@@ -69,7 +69,7 @@ func mustActivateAndBind(t *testing.T, s *testutil.TestDB, ctx context.Context, 
 		t.Fatalf("SetAlertRuleStatus(%q, active): %v", r.Name, err)
 	}
 	for _, chID := range channelIDs {
-		if err := s.BindChannelToRule(ctx, r.ID, chID, orgID); err != nil {
+		if _, err := s.BindChannelToRule(ctx, r.ID, chID, orgID); err != nil {
 			t.Fatalf("BindChannelToRule(%q, %s): %v", r.Name, chID, err)
 		}
 	}

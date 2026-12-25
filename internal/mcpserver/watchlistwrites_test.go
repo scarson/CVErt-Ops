@@ -5,6 +5,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -20,6 +21,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/scarson/cvert-ops/internal/apiclient"
+	"github.com/scarson/cvert-ops/internal/ecosystem"
 )
 
 // IDs the write tests send.
@@ -224,6 +226,8 @@ func TestWatchlistWriteTools(t *testing.T) {
 			{map[string]any{"ecosystem": "NPM", "package_name": "lodash"}, "ecosystem"},
 			{map[string]any{"ecosystem": "npm", "package_name": "   "}, "package_name"},
 			{map[string]any{"ecosystem": "npm", "package_name": "a\x00b"}, "package_name"},
+			{map[string]any{"ecosystem": "npm", "package_name": "lodash "}, "package_name"},
+			{map[string]any{"cpe": "cpe:2.3:a:vendor:product "}, "cpe"},
 			{map[string]any{"cpe": "cpe:/a:vendor:product"}, "cpe"},
 			// The key with text around it, as a package name and as a CPE: the guard refuses
 			// it before the schema step, so the result names no field.
@@ -426,7 +430,8 @@ func TestWatchlistWriteTools(t *testing.T) {
 			"Never send the write again on that alone: first list the watchlist's items with list_watchlist_items, every page",
 			"If list_watchlist_items reports continuation_unavailable, a missing item on that incomplete listing proves nothing",
 			"An item that is absent shows the current state, not who removed it",
-			"it never makes a repeat after an unknown outcome safe",
+			"read GET /api/v1/orgs/{org_id}/watchlists/{id}/items instead, or treat the outcome as unresolved",
+			"Idempotent means a repeat has no further effect; it never makes a repeat after an unknown outcome safe",
 			"rules bound to the watchlist consider an added or removed CVE item at their next ordinary evaluation",
 			"does not fire again",
 			"starts no scan of the CVEs already held",
@@ -436,8 +441,10 @@ func TestWatchlistWriteTools(t *testing.T) {
 		for name, phrases := range map[string][]string{
 			addWatchlistItemDescription: append([]string{"exactly one of: cve_id", "already_present", "urn:cvert:error:watchlist_item_exists",
 				"package_name is the full name as the ecosystem writes it, any scope or group included",
-				"@types/node on npm", "org.apache.logging.log4j:log4j-core on Maven",
-				"that item matches the same advisories as the one requested, because a namespace is not used for matching",
+				"cpe is a prefix, not a pattern", "Letters match in either case", "* is not a wildcard", "cpe:2.3:a:redhat:enterprise_linux:9:",
+				"@types/node on npm", "org.apache.logging.log4j:log4j-core on Maven", "github.com/gin-gonic/gin on Go",
+				"An item matches by ecosystem and whole name: node never matches @types/node",
+				"it matches the same advisories, as a namespace is not used for matching",
 				"with no id and no created_at", "status 409 and no type", "status 404", "retry_after_seconds", "is untrusted"}, common...),
 			removeWatchlistItemDescription: append([]string{"Take the item ID from list_watchlist_items", "removed_item_id",
 				"it is never a confirmed removal"}, common...),
@@ -446,6 +453,17 @@ func TestWatchlistWriteTools(t *testing.T) {
 				if !strings.Contains(name, p) {
 					t.Errorf("description %.40q... lacks %q", name, p)
 				}
+			}
+		}
+		// The rule names each distribution whose advisories name source packages, and no other.
+		_, rule, found := strings.Cut(addWatchlistItemDescription, "names a source package on ")
+		rule, _, _ = strings.Cut(rule, "\n")
+		if !found || !strings.Contains(rule, "binary package") {
+			t.Fatalf("add_watchlist_item's description does not say where an advisory names a source package: %q", rule)
+		}
+		for _, name := range ecosystem.Names() {
+			if ecosystem.IsDistro(name) && strings.Contains(rule, name) != ecosystem.NamesSourcePackages(name) {
+				t.Errorf("the source package rule %q names %s: want %v", rule, name, ecosystem.NamesSourcePackages(name))
 			}
 		}
 	})
@@ -551,6 +569,21 @@ func testWriteCallEnd(t *testing.T) {
 		assertUnknownOutcome(t, "transport refusal at the deadline", res, decodeObject(t, resultText(t, res)), kindDeadlineExceeded, 0)
 		if n := d.count(); n != 1 {
 			t.Errorf("%d requests, want one", n)
+		}
+	})
+
+	t.Run("a refused server certificate means the write was not sent", func(t *testing.T) {
+		t.Parallel()
+		c, _ := writeCatalog(t)
+		d := &dispatches{answer: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, errors.Unwrap(expiredCertificate(apiclient.OpCreateWatchlistItem))
+		})}
+		call := writeCall(t, d)
+		res := c.runWrite(context.Background(), ToolAddWatchlistItem, call, addBody(c, call))
+		got := decodeObject(t, resultText(t, res))
+		msg, _ := got["message"].(string)
+		if !res.IsError || got["kind"] != kindTransport || got["code"] != nil || !strings.Contains(msg, "was not sent") {
+			t.Errorf("result %v, want a transport error without a code that says the request was not sent", got)
 		}
 	})
 

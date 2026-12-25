@@ -113,11 +113,11 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round, independent (Astra, gpt-6.3-astra, `codex-collab` session `cvert-testaudit-infra` turn 46), verdict mergeable. No blocker. Both should-fix findings were applied: the `ContentLength == 0` check, and the probe's base and what it counts. Both nits were applied: the cost wording, and citations and scope.
-**Overall:** 1/1 phases shipped, in PR #480 (open).
+**Overall:** 1/1 phases shipped; PR #480 merged as `9d128523`.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — Private clone, regression test, evidence | ✅ Shipped | `989d885a` | PR #480 https://github.com/scarson/CVErt-Ops/pull/480 open |
+| 1 — Private clone, regression test, evidence | ✅ Shipped | `989d885a` | PR #480 https://github.com/scarson/CVErt-Ops/pull/480 merged at `9d128523` |
 
 ### Deviations
 - Task 1.1: the regression test and the fix were written and run (red, then green) before this plan was written. The fix is the one approved for `reroute.To` and repeated here. Astra reviews the plan and the diff together.
@@ -128,7 +128,7 @@ notes and commit messages.
 ## Phase 1 — Private clone, regression test, evidence
 
 **Execution Status:** ✅ SHIPPED at `989d885a` on 2026-12-14
-(PR #480 open)
+(PR #480 merged at `9d128523`)
 
 ### Task 1.1: The regression test, then the fix
 

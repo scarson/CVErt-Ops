@@ -5,8 +5,10 @@ package testutil_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -332,7 +335,11 @@ func TestGoldenFeedServer_CheckAtCleanup(t *testing.T) {
 			if refuse {
 				goldenGet(t, srv, http.MethodGet, "/unexpected", nil)
 			}
-			url := srv.URL
+			conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", srv.Listener.Addr().String())
+			if err != nil {
+				t.Fatalf("dial the server: %v", err)
+			}
+			defer conn.Close() //nolint:errcheck // test
 			rec.runCleanups()
 
 			want := 0
@@ -345,13 +352,13 @@ func TestGoldenFeedServer_CheckAtCleanup(t *testing.T) {
 			if refuse && len(rec.errors) == 1 && !strings.Contains(rec.errors[0], "GET /unexpected: no fixture") {
 				t.Errorf("CheckAtCleanup error %q, want it to name the refused request", rec.errors[0])
 			}
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url+mitrePath, nil)
-			if err != nil {
-				t.Fatalf("new request: %v", err)
+			// A closed server ends its open connections. A request to its address proves
+			// nothing: the port can belong to another test's server.
+			if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+				t.Fatalf("set read deadline: %v", err)
 			}
-			if resp, err := http.DefaultClient.Do(req); err == nil {
-				_ = resp.Body.Close()
-				t.Error("the server still answers after CheckAtCleanup's cleanup, want it closed")
+			if _, err := conn.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Errorf("read on a connection opened before CheckAtCleanup's cleanup: %v, want it ended by the server's close", err)
 			}
 		})
 	}

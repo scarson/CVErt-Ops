@@ -3,8 +3,11 @@
 
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
+import { useFormSave } from '@/composables/useFormSave'
+import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
+import { maybeCreated } from '@/lib/api/problems'
 import { rolesAssignableBy } from '@/lib/roles'
 import {
   Dialog,
@@ -42,23 +45,33 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:open': [value: boolean]
   invited: [entry: InvitationEntry]
+  /** No answer came back, so the invitation may be there. */
+  unconfirmed: []
 }>()
 
 const auth = useAuthStore()
 const email = ref('')
 const role = ref('member')
-const submitting = ref(false)
-const error = ref('')
 const success = ref(false)
+
+const { saving, summary: error, show, save } = useFormSave({
+  locations: {},
+  fallback: 'Failed to send invitation',
+  unconfirmed: () => {
+    emit('unconfirmed')
+    return maybeCreated('invitation', 'under Pending Invitations')
+  },
+})
+
+const { mayClose } = useUnsavedChanges(() => props.open && !success.value && email.value.trim() !== '')
 
 const availableRoles = computed(() => rolesAssignableBy(props.currentUserRole))
 
 function resetForm() {
   email.value = ''
   role.value = 'member'
-  error.value = ''
+  show({})
   success.value = false
-  submitting.value = false
 }
 
 watch(
@@ -71,37 +84,28 @@ watch(
 )
 
 async function handleSend() {
-  if (!email.value.trim() || submitting.value) return
+  if (!email.value.trim()) return
 
-  submitting.value = true
-  error.value = ''
-
-  try {
-    const { data, error: fetchError } = await client.POST('/orgs/{org_id}/invitations', {
+  const entry = await save(() =>
+    client.POST('/orgs/{org_id}/invitations', {
       params: { path: { org_id: auth.activeOrgId! } },
       body: { email: email.value.trim(), role: role.value },
-    })
+    }),
+  )
+  if (!entry) return
+  success.value = true
+  emit('invited', entry)
+}
 
-    if (fetchError) {
-      error.value = fetchError.detail ?? 'Failed to send invitation'
-      submitting.value = false
-      return
-    }
-
-    success.value = true
-    emit('invited', data as InvitationEntry)
-  } catch {
-    error.value = 'Network error. Please try again.'
-  } finally {
-    submitting.value = false
-  }
+async function onUpdateOpen(open: boolean) {
+  if (!saving.value && (open || (await mayClose()))) emit('update:open', open)
 }
 </script>
 
 <template>
   <Dialog
     :open="props.open"
-    @update:open="submitting || emit('update:open', $event)"
+    @update:open="onUpdateOpen"
   >
     <DialogContent :show-close-button="true">
       <DialogHeader>
@@ -128,7 +132,7 @@ async function handleSend() {
               type="email"
               data-testid="invite-email-input"
               placeholder="user@example.com"
-              :disabled="submitting"
+              :disabled="saving"
               :aria-invalid="!!error || undefined"
               :aria-describedby="error ? 'invite-error' : undefined"
             />
@@ -162,18 +166,19 @@ async function handleSend() {
       <DialogFooter>
         <Button
           variant="outline"
-          :disabled="submitting"
-          @click="emit('update:open', false)"
+          data-testid="cancel-invite"
+          :disabled="saving"
+          @click="onUpdateOpen(false)"
         >
           {{ success ? 'Close' : 'Cancel' }}
         </Button>
         <Button
           v-if="!success"
           data-testid="send-invite-btn"
-          :disabled="!email.trim() || submitting"
+          :disabled="!email.trim() || saving"
           @click="handleSend"
         >
-          {{ submitting ? 'Sending...' : 'Send Invitation' }}
+          {{ saving ? 'Sending...' : 'Send Invitation' }}
         </Button>
       </DialogFooter>
     </DialogContent>

@@ -350,7 +350,7 @@ func TestUpdatePasswordHash_AtAnotherTokenVersion(t *testing.T) {
 	if err := s.CreateRememberDeviceToken(ctx, user.ID, version, hashCode("device"), time.Now().Add(24*time.Hour)); err != nil {
 		t.Fatalf("CreateRememberDeviceToken: %v", err)
 	}
-	if err := s.CreatePasswordResetToken(ctx, user.ID, resetTokenHash("link"), time.Now().Add(time.Hour)); err != nil {
+	if err := s.CreatePasswordResetToken(ctx, user.ID, resetTokenHash("link"), time.Now().Add(time.Hour), 5); err != nil {
 		t.Fatalf("CreatePasswordResetToken: %v", err)
 	}
 
@@ -409,7 +409,7 @@ func TestUpdatePasswordHash_InvalidatesPasswordResetTokens(t *testing.T) {
 	user := s.MustCreateUser(t, ctx, "pwchange-links@example.com", "PwChange Links", "$argon2id$old", 1)
 	other := s.MustCreateUser(t, ctx, "pwchange-links-other@example.com", "PwChange Links Other", "$argon2id$old", 1)
 	for token, id := range map[string]uuid.UUID{"first": user.ID, "second": user.ID, "other": other.ID} {
-		if err := s.CreatePasswordResetToken(ctx, id, resetTokenHash(token), time.Now().Add(time.Hour)); err != nil {
+		if err := s.CreatePasswordResetToken(ctx, id, resetTokenHash(token), time.Now().Add(time.Hour), 5); err != nil {
 			t.Fatalf("CreatePasswordResetToken: %v", err)
 		}
 	}
@@ -431,7 +431,7 @@ func TestUpdatePasswordHash_ResetTokenInvalidationFails(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	user := s.MustCreateUser(t, ctx, "pwchange-links-fail@example.com", "PwChange Links Fail", "$argon2id$old", 1)
-	if err := s.CreatePasswordResetToken(ctx, user.ID, resetTokenHash("link"), time.Now().Add(time.Hour)); err != nil {
+	if err := s.CreatePasswordResetToken(ctx, user.ID, resetTokenHash("link"), time.Now().Add(time.Hour), 5); err != nil {
 		t.Fatalf("CreatePasswordResetToken: %v", err)
 	}
 	if _, err := s.DB().ExecContext(ctx,
@@ -573,63 +573,6 @@ func TestDeleteExpiredRefreshTokens(t *testing.T) {
 	}
 	if rt2 != nil {
 		t.Error("expired token should have been deleted")
-	}
-}
-
-func TestSetFirstSiteAdmin(t *testing.T) {
-	t.Parallel()
-	s := testutil.NewTestDB(t)
-	ctx := context.Background()
-
-	user1, err := s.CreateUser(ctx, "admin1@example.com", "Admin1", "", 0)
-	if err != nil {
-		t.Fatalf("CreateUser (first): %v", err)
-	}
-	user2, err := s.CreateUser(ctx, "admin2@example.com", "Admin2", "", 0)
-	if err != nil {
-		t.Fatalf("CreateUser (second): %v", err)
-	}
-
-	// Neither user is admin initially.
-	isAdmin, err := s.IsSiteAdmin(ctx, user1.ID)
-	if err != nil {
-		t.Fatalf("IsSiteAdmin: %v", err)
-	}
-	if isAdmin {
-		t.Error("user1 should not be site admin initially")
-	}
-
-	// Promote first user.
-	if err := s.SetFirstSiteAdmin(ctx, user1.ID); err != nil {
-		t.Fatalf("SetFirstSiteAdmin (user1): %v", err)
-	}
-	isAdmin, err = s.IsSiteAdmin(ctx, user1.ID)
-	if err != nil {
-		t.Fatalf("IsSiteAdmin after promotion: %v", err)
-	}
-	if !isAdmin {
-		t.Error("user1 should be site admin after SetFirstSiteAdmin")
-	}
-
-	// Second call for a different user is a no-op (admin already exists).
-	if err := s.SetFirstSiteAdmin(ctx, user2.ID); err != nil {
-		t.Fatalf("SetFirstSiteAdmin (user2): %v", err)
-	}
-	isAdmin2, err := s.IsSiteAdmin(ctx, user2.ID)
-	if err != nil {
-		t.Fatalf("IsSiteAdmin (user2): %v", err)
-	}
-	if isAdmin2 {
-		t.Error("user2 should NOT be site admin — first admin already exists")
-	}
-
-	// user1 should still be admin.
-	isAdmin, err = s.IsSiteAdmin(ctx, user1.ID)
-	if err != nil {
-		t.Fatalf("IsSiteAdmin (user1 recheck): %v", err)
-	}
-	if !isAdmin {
-		t.Error("user1 should still be site admin")
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/merge"
 	"github.com/scarson/cvert-ops/internal/store"
+	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -873,6 +875,39 @@ func TestGetCVEDetail_NoChildRows(t *testing.T) {
 	}
 	if len(cpes) != 0 {
 		t.Errorf("CPEs should be nil or empty, got %d", len(cpes))
+	}
+}
+
+// ── GetCVEAffectedPackageNames tests ──────────────────────────────────────────
+
+func TestGetCVEAffectedPackageNames(t *testing.T) {
+	t.Parallel()
+	tdb := testutil.NewTestDB(t)
+	ctx := context.Background()
+	pkg := func(ecosystem, name, fixed string) feed.AffectedPackage {
+		return feed.AffectedPackage{Ecosystem: ecosystem, PackageName: name, RangeType: "ECOSYSTEM", Introduced: "0", Fixed: fixed} //nolint:exhaustruct // test
+	}
+	tdb.MustIngest(t, ctx, feed.CanonicalPatch{CVEID: "CVE-2026-90101", AffectedPackages: []feed.AffectedPackage{ //nolint:exhaustruct // test
+		pkg("npm", "zeta", "1.0.0"), pkg("npm", "alpha", "1.0.0"), pkg("npm", "alpha", "2.0.0"), pkg("PyPI", "alpha", "3.0.0"),
+	}}, "osv")
+	tdb.MustIngest(t, ctx, feed.CanonicalPatch{CVEID: "CVE-2026-90102", AffectedPackages: []feed.AffectedPackage{pkg("npm", "other", "1.0.0")}}, "osv") //nolint:exhaustruct // test
+
+	got, err := tdb.AppStore.GetCVEAffectedPackageNames(ctx, "CVE-2026-90101")
+	if err != nil {
+		t.Fatalf("GetCVEAffectedPackageNames: %v", err)
+	}
+	slices.SortFunc(got, func(a, b generated.GetCVEAffectedPackageNamesRow) int {
+		return strings.Compare(a.Ecosystem+"/"+a.PackageName, b.Ecosystem+"/"+b.PackageName)
+	})
+	want := []generated.GetCVEAffectedPackageNamesRow{
+		{Ecosystem: "PyPI", PackageName: "alpha"}, {Ecosystem: "npm", PackageName: "alpha"}, {Ecosystem: "npm", PackageName: "zeta"},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("package names = %+v, want %+v", got, want)
+	}
+
+	if got, err := tdb.AppStore.GetCVEAffectedPackageNames(ctx, "CVE-2026-90199"); err != nil || len(got) != 0 {
+		t.Errorf("names of an unknown CVE = %+v, %v; want none", got, err)
 	}
 }
 

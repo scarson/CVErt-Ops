@@ -91,20 +91,18 @@ func (s *Store) upsertOpenBatch(ctx context.Context, query string, orgID, ruleID
 // reads its result. A suspension committed after the call does not undo it; the delivery
 // worker holds the deliveries until unsuspend.
 //
-// The recipients are the rule's bound, not-deleted channels of the rule's org, read in
-// one statement with the rule's state. A deleted rule, a draft or disabled rule, or a
-// rule with no such channel has none: the claim commits with no delivery, and the
-// obligation is retired.
-// If any delivery write fails, the transaction rolls back, no channel gets a delivery,
-// and the payload stays on the event for recovery.
+// With no recipient (see enqueueForRecipients) the claim commits with no delivery, and
+// the obligation is retired. If any delivery write fails, the transaction rolls back, no
+// channel gets a delivery, and the payload stays on the event for recovery.
 //
-// Locks: the org row (shared), then the event row, then the channels' open batch rows in
-// channel-ID order, so two fan-outs on one rule take them in the same order. Event
-// writers take the org's feed lock, the org row (shared) and then event rows, and never
-// take batch rows. A suspend or unsuspend takes only the org row. The delivery worker
-// takes batch rows with SKIP LOCKED and never takes event rows. Every path that takes two
-// of these locks takes them in the order feed lock, org row, event row, batch rows, so no
-// wait cycle is possible.
+// Locks: the org row (shared), then the event row, then the channels' open alert batch
+// rows in channel-ID order, so two fan-outs on one rule take them in the same order. Event
+// writers take the org's feed lock, the org row (shared) and then event rows; of them only
+// ResolveAlertEvent goes on to batch rows, the open resolution batches, also in channel-ID
+// order. A suspend or unsuspend takes only the org row. The delivery worker takes batch
+// rows with SKIP LOCKED and never takes event rows. Every path that takes two of these
+// locks takes them in the order feed lock, org row, event row, batch rows, so no wait
+// cycle is possible.
 // Worker path: uses bypass_rls since this is called from the dispatcher.
 func (s *Store) FanOutAlertEvent(ctx context.Context, orgID, eventID uuid.UUID, onlyIfOpen bool, debounceSeconds int) (claimed bool, err error) {
 	err = s.withBypassRawTx(ctx, func(tx *sql.Tx) error {
@@ -127,18 +125,9 @@ func (s *Store) FanOutAlertEvent(ctx context.Context, orgID, eventID uuid.UUID, 
 		if err != nil {
 			return fmt.Errorf("claim alert event payload: %w", err)
 		}
-		channels, err := q.ListFanoutRecipients(ctx, generated.ListFanoutRecipientsParams{
-			RuleID: row.RuleID,
-			OrgID:  orgID,
-		})
-		if err != nil {
-			return fmt.Errorf("list fan-out recipients: %w", err)
-		}
-		for _, channelID := range channels {
-			if _, err := tx.ExecContext(ctx, upsertDeliverySQL, orgID, row.RuleID, channelID,
-				[]byte(row.FanoutPayload.RawMessage), debounceSeconds); err != nil {
-				return fmt.Errorf("upsert delivery for channel %s: %w", channelID, err)
-			}
+		if err := enqueueForRecipients(ctx, tx, upsertDeliverySQL, orgID, row.RuleID,
+			row.FanoutPayload.RawMessage, debounceSeconds); err != nil {
+			return err
 		}
 		claimed = true
 		return nil
@@ -147,6 +136,28 @@ func (s *Store) FanOutAlertEvent(ctx context.Context, orgID, eventID uuid.UUID, 
 		return false, fmt.Errorf("fan out alert event: %w", err)
 	}
 	return claimed, nil
+}
+
+// enqueueForRecipients adds payload to the open batch of each of the rule's recipients in
+// tx, with one of the debounce INSERTs. The recipients are the rule's bound, not-deleted
+// channels of the rule's org, read in one statement with the rule's state and written in
+// channel-ID order. A deleted rule, a draft or disabled rule, or a rule with no such
+// channel has none, and nothing is written. The caller's transaction bypasses RLS and must
+// roll back on an error, so that no channel keeps a delivery another one missed.
+func enqueueForRecipients(ctx context.Context, tx *sql.Tx, upsertSQL string, orgID, ruleID uuid.UUID, payload json.RawMessage, debounceSeconds int) error {
+	channels, err := generated.New(tx).ListFanoutRecipients(ctx, generated.ListFanoutRecipientsParams{
+		RuleID: ruleID,
+		OrgID:  orgID,
+	})
+	if err != nil {
+		return fmt.Errorf("list fan-out recipients: %w", err)
+	}
+	for _, channelID := range channels {
+		if _, err := tx.ExecContext(ctx, upsertSQL, orgID, ruleID, channelID, []byte(payload), debounceSeconds); err != nil {
+			return fmt.Errorf("upsert delivery for channel %s: %w", channelID, err)
+		}
+	}
+	return nil
 }
 
 // ClaimPendingDeliveries atomically claims up to limit pending delivery rows
@@ -452,19 +463,22 @@ func (s *Store) GetDelivery(ctx context.Context, id, orgID uuid.UUID) (*generate
 }
 
 // ReplayDelivery resets a failed or cancelled delivery back to pending with attempt_count=0
-// and no chunk progress, so every chunk is sent again.
-// No-ops silently if the delivery is not in a replayable state.
-func (s *Store) ReplayDelivery(ctx context.Context, id, orgID uuid.UUID) error {
+// and no chunk progress, so every chunk is sent again. It reports false, and changes
+// nothing, if the delivery is not in a replayable state.
+func (s *Store) ReplayDelivery(ctx context.Context, id, orgID uuid.UUID) (bool, error) {
+	var changed int64
 	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		return q.ReplayDelivery(ctx, generated.ReplayDeliveryParams{
+		var err error
+		changed, err = q.ReplayDelivery(ctx, generated.ReplayDeliveryParams{
 			ID:    id,
 			OrgID: orgID,
 		})
+		return err
 	})
 	if err != nil {
-		return fmt.Errorf("replay delivery: %w", err)
+		return false, fmt.Errorf("replay delivery: %w", err)
 	}
-	return nil
+	return changed > 0, nil
 }
 
 // InsertDigestDelivery inserts a digest delivery for a report+channel.
@@ -485,9 +499,6 @@ func insertDigestDelivery(ctx context.Context, q *generated.Queries, orgID, repo
 	})
 }
 
-// DigestCVEsRow is the row returned by DigestCVEs.
-type DigestCVEsRow = generated.DigestCVEsRow
-
 // DigestSentCVE identifies one version of a CVE that a digest has already sent.
 // date_modified_canonical changes only when the CVE's material content does.
 type DigestSentCVE struct {
@@ -505,35 +516,4 @@ func marshalDigestSentCVEs(sent []DigestSentCVE) (json.RawMessage, error) {
 		return nil, fmt.Errorf("marshal sent digest CVEs: %w", err)
 	}
 	return raw, nil
-}
-
-// DigestCVEs returns CVEs modified since the given time, optionally filtered by severity,
-// leaving out the CVE versions in sent. Uses bypass-RLS (worker context).
-// Returns up to 500 rows sorted by severity desc; each row's TotalCount is the
-// number of matching CVEs before that limit.
-func (s *Store) DigestCVEs(ctx context.Context, since time.Time, severities []string, sent []DigestSentCVE) ([]DigestCVEsRow, error) {
-	var result []DigestCVEsRow
-	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		var err error
-		result, err = digestCVEs(ctx, q, since, severities, sent)
-		return err
-	})
-	return result, err
-}
-
-// digestCVEs runs the DigestCVEs query in q's transaction.
-func digestCVEs(ctx context.Context, q *generated.Queries, since time.Time, severities []string, sent []DigestSentCVE) ([]DigestCVEsRow, error) {
-	sentJSON, err := marshalDigestSentCVEs(sent)
-	if err != nil {
-		return nil, fmt.Errorf("digest cves: %w", err)
-	}
-	result, err := q.DigestCVEs(ctx, generated.DigestCVEsParams{
-		DateModifiedCanonical: since,
-		Column2:               severities,
-		Column3:               sentJSON,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("digest cves: %w", err)
-	}
-	return result, nil
 }

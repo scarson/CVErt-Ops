@@ -57,9 +57,10 @@ func (inv *invocation) noteUnsupported(values []apiclient.UnsupportedValue) {
 }
 
 // reportError writes err to stderr: one line "cvert: <message>", then, for an
-// API error response, its problem's fields. Only the wrapper error's own
-// message and a problem's typed fields are shown, all with control characters
-// replaced.
+// API error response, its problem's fields, and for a TLS certificate that could
+// not be verified, the cause in plain words. Only the wrapper error's own
+// message, a problem's typed fields and fixed text are shown, all with control
+// characters replaced.
 func (inv *invocation) reportError(err error) { writeError(&inv.stderr, err) }
 
 // writeError writes err to w as reportError describes.
@@ -67,6 +68,9 @@ func writeError(w *bytes.Buffer, err error) {
 	p, isProblem := err.(*apiclient.Problem)
 	if !isProblem {
 		fmt.Fprintf(w, "cvert: %s\n", cleanText(strings.TrimPrefix(err.Error(), "apiclient: ")))
+		if fault := apiclient.CertificateFault(err); fault != "" {
+			fmt.Fprintf(w, "  cause: %s\n", fault)
+		}
 		return
 	}
 	fmt.Fprintf(w, "cvert: %s\n", cleanText(problemMessage(p)))

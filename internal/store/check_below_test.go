@@ -380,6 +380,9 @@ func TestReadCheckCandidates_CPERowsBelowKeyLimit(t *testing.T) {
 	if want := (check.Counts{CannotEvaluate: 6, Retracted: 1}); rc.Status != check.StatusCannotEvaluate || !reflect.DeepEqual(countsOf(rc.Counts), want) {
 		t.Errorf("6.12.0-rc1: status %s, counts %+v; want cannot_evaluate, %+v", rc.Status, rc.Counts, want)
 	}
+	if len(rc.Advisories) != 6 {
+		t.Fatalf("6.12.0-rc1: %d advisories listed, want the 6 that cannot be evaluated", len(rc.Advisories))
+	}
 	for _, a := range rc.Advisories {
 		if a.Reason == nil || *a.Reason != check.ReasonInvalidVersion {
 			t.Errorf("6.12.0-rc1: advisory %s reason %v, want invalid_version", a.AdvisoryID, a.Reason)

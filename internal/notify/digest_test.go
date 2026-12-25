@@ -1,9 +1,11 @@
-// ABOUTME: Unit tests for digest runner helpers: severity expansion, time parsing, scheduling.
+// ABOUTME: Unit tests for digest runner helpers: severity expansion, time parsing, sent versions, email data.
 // ABOUTME: Pure function tests — no DB or network required.
 package notify
 
 import (
+	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,6 +59,9 @@ func TestParseTimeOfDay(t *testing.T) {
 		{"23:59:59", 23, 59, 59, false},
 		{"bad", 0, 0, 0, true},
 		{"25:00", 0, 0, 0, true},
+		{"24:00:00", 0, 0, 0, true},
+		{"09:00:30.5", 0, 0, 0, true},
+		{"09:00:30,5", 0, 0, 0, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.input, func(t *testing.T) {
@@ -74,67 +79,6 @@ func TestParseTimeOfDay(t *testing.T) {
 				t.Errorf("parseTimeOfDay(%q) = (%d,%d,%d), want (%d,%d,%d)", tc.input, h, m, s, tc.h, tc.m, tc.s)
 			}
 		})
-	}
-}
-
-func TestAdvanceNextRunAt(t *testing.T) {
-	t.Parallel()
-	// Advance from 2025-03-08 14:00 EST (day before spring-forward).
-	// The next day (March 9) at 14:00 is EDT (UTC-4), so UTC = 18:00.
-	// This verifies AddDate handles the DST transition (not Add(24h) which gives 15:00 EDT).
-	loc, _ := time.LoadLocation("America/New_York")
-	base := time.Date(2025, 3, 8, 14, 0, 0, 0, loc).UTC() // 19:00 UTC (EST = UTC-5)
-
-	next, err := advanceNextRunAt(base, "America/New_York")
-	if err != nil {
-		t.Fatalf("advanceNextRunAt: %v", err)
-	}
-	// March 9 14:00 EDT = 18:00 UTC (EDT = UTC-4, one hour less than EST).
-	expected := time.Date(2025, 3, 9, 18, 0, 0, 0, time.UTC)
-	if !next.Equal(expected) {
-		t.Errorf("advanceNextRunAt DST = %v, want %v", next, expected)
-	}
-
-	// Regular non-DST day.
-	regularBase := time.Date(2025, 6, 15, 14, 0, 0, 0, time.UTC)
-	regularNext, err := advanceNextRunAt(regularBase, "UTC")
-	if err != nil {
-		t.Fatalf("advanceNextRunAt (regular): %v", err)
-	}
-	expectedRegular := time.Date(2025, 6, 16, 14, 0, 0, 0, time.UTC)
-	if !regularNext.Equal(expectedRegular) {
-		t.Errorf("advanceNextRunAt regular = %v, want %v", regularNext, expectedRegular)
-	}
-}
-
-func TestAdvanceNextRunAt_SkipForward(t *testing.T) {
-	t.Parallel()
-	// Simulate missed runs: start 3 days in the past at 10:00 UTC.
-	// Advancing should go +1 day each call. The advanceReport loop
-	// calls advanceNextRunAt repeatedly until result is in the future.
-	start := time.Date(2025, 1, 1, 10, 0, 0, 0, time.UTC)
-	now := time.Date(2025, 1, 4, 12, 0, 0, 0, time.UTC) // 3.x days later
-
-	next := start
-	iterations := 0
-	for !next.After(now) {
-		var err error
-		next, err = advanceNextRunAt(next, "UTC")
-		if err != nil {
-			t.Fatalf("advanceNextRunAt iteration %d: %v", iterations, err)
-		}
-		iterations++
-		if iterations > 100 {
-			t.Fatal("skip-forward loop did not converge")
-		}
-	}
-	// Should have advanced 4 times: Jan 2, 3, 4, 5. Jan 5 10:00 > Jan 4 12:00.
-	if iterations != 4 {
-		t.Errorf("skip-forward iterations = %d, want 4", iterations)
-	}
-	expected := time.Date(2025, 1, 5, 10, 0, 0, 0, time.UTC)
-	if !next.Equal(expected) {
-		t.Errorf("skip-forward result = %v, want %v", next, expected)
 	}
 }
 
@@ -179,52 +123,6 @@ func TestExpandSeverityThreshold_CaseSensitive(t *testing.T) {
 	got2 := expandSeverityThreshold("High")
 	if got2 != nil {
 		t.Errorf("expandSeverityThreshold(\"High\") = %v, want nil (case-sensitive)", got2)
-	}
-}
-
-func TestAdvanceNextRunAt_DSTFallBack(t *testing.T) {
-	t.Parallel()
-	// Test the November DST fall-back (clock goes back 1 hour: EDT→EST).
-	// Nov 2, 2025 is when clocks fall back in the US at 02:00 AM.
-	// A 14:00 EDT (UTC-4) time on Nov 1 should advance to 14:00 EST (UTC-5) on Nov 2.
-	loc, _ := time.LoadLocation("America/New_York")
-	// Nov 1, 2025 14:00 EDT = 18:00 UTC
-	base := time.Date(2025, 11, 1, 14, 0, 0, 0, loc).UTC()
-
-	next, err := advanceNextRunAt(base, "America/New_York")
-	if err != nil {
-		t.Fatalf("advanceNextRunAt: %v", err)
-	}
-	// Nov 2, 2025 14:00 EST = 19:00 UTC (EST = UTC-5, one hour more than EDT)
-	expected := time.Date(2025, 11, 2, 19, 0, 0, 0, time.UTC)
-	if !next.Equal(expected) {
-		t.Errorf("advanceNextRunAt DST fall-back = %v, want %v", next, expected)
-	}
-}
-
-func TestComputeNextRunAt(t *testing.T) {
-	t.Parallel()
-	// Depends on time.Now() so we can only test basic properties:
-	// - Result is in the future
-	// - Invalid timezone returns error
-	// - Invalid time format returns error
-
-	next, err := ComputeNextRunAt("09:00:00", "America/New_York")
-	if err != nil {
-		t.Fatalf("ComputeNextRunAt: %v", err)
-	}
-	if !next.After(time.Now().Add(-1 * time.Second)) {
-		t.Errorf("ComputeNextRunAt result %v should be in the future", next)
-	}
-
-	_, err = ComputeNextRunAt("09:00:00", "Invalid/Timezone")
-	if err == nil {
-		t.Error("ComputeNextRunAt with invalid timezone should return error")
-	}
-
-	_, err = ComputeNextRunAt("bad-time", "UTC")
-	if err == nil {
-		t.Error("ComputeNextRunAt with invalid time should return error")
 	}
 }
 
@@ -306,4 +204,89 @@ func TestDigestTemplateData(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestDigestPayload_JSON pins the payload that webhook consumers read.
+func TestDigestPayload_JSON(t *testing.T) {
+	t.Parallel()
+	severity, score := "HIGH", 8.1
+	got, err := json.Marshal(digestPayload{
+		Frequency:         DigestWeekly,
+		Scope:             digestScopeWatchlists,
+		DeletedWatchlists: 1,
+		TotalCount:        2,
+		CVEs:              []cveSnapshot{{CVEID: "CVE-2026-0001", Severity: &severity, CVSSV3Score: &score, InCISAKEV: true}},
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	const want = `{"frequency":"weekly","scope":"watchlists","deleted_watchlists":1,"total_count":2,"cves":[` +
+		`{"cve_id":"CVE-2026-0001","severity":"HIGH","cvss_v3_score":8.1,"exploit_available":false,"in_cisa_kev":true}]}`
+	if string(got) != want {
+		t.Errorf("payload = %s, want %s", got, want)
+	}
+}
+
+// TestDigest_DeletedWatchlistsLine renders one digest payload in every format. Its first
+// message says in one line how many of the report's watchlists were deleted, and no other
+// message does.
+func TestDigest_DeletedWatchlistsLine(t *testing.T) {
+	t.Parallel()
+	formats := map[string]func(t *testing.T, p digestPayload) []string{
+		"email HTML": func(t *testing.T, p digestPayload) []string {
+			_, html, _, err := RenderDigest(digestTemplateData(p, "Report", "Org", ""))
+			if err != nil {
+				t.Fatalf("RenderDigest: %v", err)
+			}
+			return []string{html}
+		},
+		"email text": func(t *testing.T, p digestPayload) []string {
+			_, _, text, err := RenderDigest(digestTemplateData(p, "Report", "Org", ""))
+			if err != nil {
+				t.Fatalf("RenderDigest: %v", err)
+			}
+			return []string{text}
+		},
+		"Slack": func(t *testing.T, p digestPayload) []string {
+			_, bodies := renderSlack(t, "digest", p, "Report", "")
+			return bodyTexts(bodies)
+		},
+		"Teams": func(t *testing.T, p digestPayload) []string {
+			return bodyTexts(renderTeams(t, "digest", p, "Report", ""))
+		},
+	}
+	for _, tc := range []struct {
+		name    string
+		payload digestPayload
+		want    string
+	}{
+		{"none", digestPayload{Scope: digestScopeWatchlists, TotalCount: 1, CVEs: numberedCVEs(1)}, ""},
+		{"one, split digest", digestPayload{Scope: digestScopeWatchlists, DeletedWatchlists: 1, TotalCount: 25, CVEs: numberedCVEs(25)},
+			"1 watchlist of this report was deleted, so its digests no longer cover it."},
+		{"several, empty digest", digestPayload{Scope: digestScopeWatchlistsEmpty, DeletedWatchlists: 3},
+			"3 watchlists of this report were deleted, so its digests no longer cover them."},
+	} {
+		for format, render := range formats {
+			t.Run(tc.name+", "+format, func(t *testing.T) {
+				t.Parallel()
+				for i, message := range render(t, tc.payload) {
+					deleted, line := strings.Count(message, "deleted"), strings.Count(message, tc.want)
+					switch {
+					case i == 0 && tc.want != "" && (deleted != 1 || line != 1):
+						t.Errorf("the first message has the line %d times, want once:\n%s", line, message)
+					case (i > 0 || tc.want == "") && deleted != 0:
+						t.Errorf("message %d mentions deleted watchlists:\n%s", i+1, message)
+					}
+				}
+			})
+		}
+	}
+}
+
+func bodyTexts(bodies [][]byte) []string {
+	texts := make([]string, len(bodies))
+	for i, body := range bodies {
+		texts[i] = string(body)
+	}
+	return texts
 }

@@ -6,6 +6,27 @@ INSERT INTO users (email, display_name, password_hash, password_hash_version)
 VALUES ($1, $2, $3, $4)
 RETURNING *;
 
+-- name: LockSignUp :exec
+-- Serializes sign-ups until the end of the transaction. The key is "CVTboot" in ASCII.
+SELECT pg_advisory_xact_lock(18953743868325748);
+
+-- name: SignUpUser :one
+-- Creates a user and decides in the same statement whether it is the installation's first:
+-- no users row exists before it, whatever that user's state or origin. Only the first user can
+-- become site admin, and only with a password. With first_user_only, creates nothing and
+-- returns no row unless the user is the first. Run LockSignUp earlier in the transaction, so
+-- that two sign-ups cannot both be first: this relies on READ COMMITTED, where a statement
+-- sees what was committed before it started, so also what the lock's last holder wrote.
+WITH installation AS (
+    SELECT NOT EXISTS (SELECT 1 FROM users) AS is_empty
+)
+INSERT INTO users (email, display_name, password_hash, password_hash_version, is_site_admin)
+SELECT @email::text, @display_name::text, sqlc.narg(password_hash)::text, @password_hash_version::int,
+       installation.is_empty AND sqlc.narg(password_hash)::text IS NOT NULL
+FROM installation
+WHERE installation.is_empty OR NOT @first_user_only::boolean
+RETURNING sqlc.embed(users), (SELECT is_empty FROM installation)::boolean AS is_first;
+
 -- name: GetUserByID :one
 SELECT * FROM users WHERE id = $1 LIMIT 1;
 
@@ -46,6 +67,17 @@ VALUES ($1, $2, $3, $4)
 ON CONFLICT (provider, provider_user_id)
 DO UPDATE SET email = EXCLUDED.email;
 
+-- name: LinkUserIdentity :execrows
+-- Links the identity to the user, or updates the email of the link the user has.
+-- Returns 0 rows, and changes nothing, if the identity is linked to another user.
+INSERT INTO user_identities (user_id, provider, provider_user_id, email)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (provider, provider_user_id)
+DO UPDATE SET email = EXCLUDED.email WHERE user_identities.user_id = EXCLUDED.user_id;
+
+-- name: DeleteIdentitiesOfProvider :execrows
+DELETE FROM user_identities WHERE provider = $1;
+
 -- name: GetUserByProviderID :one
 SELECT u.* FROM users u
 JOIN user_identities ui ON ui.user_id = u.id
@@ -81,12 +113,6 @@ SELECT is_site_admin FROM users WHERE id = $1;
 -- Returns true if the user exists and is not disabled. Used by auth middleware.
 SELECT CAST(disabled_at IS NULL AS boolean) AS enabled FROM users WHERE id = $1;
 
--- name: SetFirstSiteAdmin :exec
--- Atomically promotes a user to site admin only if no admin exists yet.
-UPDATE users SET is_site_admin = true
-WHERE users.id = $1
-  AND NOT EXISTS (SELECT 1 FROM users u2 WHERE u2.is_site_admin = true);
-
 -- name: GetUserAuthStatus :one
 -- Returns enabled status and force_password_reset flag. Used by auth middleware.
 SELECT
@@ -108,6 +134,12 @@ RETURNING failed_login_count, locked_at;
 -- name: RecordLoginSuccess :exec
 -- Resets lockout state after a successful login.
 UPDATE users SET failed_login_count = 0, locked_at = NULL WHERE lower(email) = lower(@email);
+
+-- name: ClearLoginLock :exec
+-- Resets lockout state while the lock set at locked_at is the current one. A caller that read
+-- a lock since cleared or replaced changes nothing, so the failures counted since stay.
+UPDATE users SET failed_login_count = 0, locked_at = NULL
+WHERE lower(email) = lower(@email) AND locked_at = @locked_at::timestamptz;
 
 -- name: GetLoginLockoutState :one
 -- Returns lockout state for a user by email.

@@ -7,7 +7,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import GroupMembersDialog from '@/components/settings/GroupMembersDialog.vue'
 import { bodyText, cleanupPortals } from '@/__tests__/dom'
-import { makeMember as makeOrgMember } from '@/__tests__/fixtures'
+import { holdOrgRequests } from '@/__tests__/requests'
+import { makeMember as makeOrgMember, ok, problem } from '@/__tests__/fixtures'
 import type { components } from '@/lib/api/schema'
 
 type GroupMemberEntry = components['schemas']['GroupMemberEntry']
@@ -59,17 +60,11 @@ function mockOrgMembersSuccess(members = [makeOrgMember()]) {
 }
 
 function mockAddMemberSuccess() {
-  mockPOST.mockResolvedValueOnce({
-    data: undefined,
-    error: undefined,
-  })
+  mockPOST.mockResolvedValueOnce(ok(undefined))
 }
 
 function mockRemoveMemberSuccess() {
-  mockDELETE.mockResolvedValueOnce({
-    data: undefined,
-    error: undefined,
-  })
+  mockDELETE.mockResolvedValueOnce(ok(undefined))
 }
 
 // Dialog content renders inside a portal (teleported to body).
@@ -271,6 +266,121 @@ describe('GroupMembersDialog', () => {
 
       // Member should now appear in the members list
       expect(bodyText()).toContain('alice@example.com')
+    })
+  })
+
+  // The members are loaded again, so that the list shows what the request did.
+  describe('a request without an answer', () => {
+    const alice = { user_id: 'u1', email: 'alice@example.com', display_name: 'Alice' }
+
+    it('says that the member may have been added, and lists who is in the group', async () => {
+      mockGroupMembersSuccess([])
+      mockOrgMembersSuccess([makeOrgMember(alice)])
+      await mountDialog()
+      await flushPromises()
+      mockPOST.mockResolvedValueOnce(problem(504, undefined, 'Please try again.'))
+      mockGroupMembersSuccess([makeGroupMember(alice)])
+      mockOrgMembersSuccess([makeOrgMember(alice)])
+      await (wrapper.vm as any).addMember('u1')
+      await flushPromises()
+
+      expect(document.querySelector('[role="alert"]')!.textContent).toBe(
+        'No answer came back, so the member may have been added all the same. The list below was loaded again.',
+      )
+      expect(findAllTestId('remove-group-member-btn')).toHaveLength(1)
+    })
+
+    it('says that the member may have been removed, and lists who is in the group', async () => {
+      mockGroupMembersSuccess([makeGroupMember(alice)])
+      mockOrgMembersSuccess([makeOrgMember(alice)])
+      await mountDialog()
+      await flushPromises()
+      mockDELETE.mockResolvedValueOnce(problem(503, undefined, 'Please try again.'))
+      mockGroupMembersSuccess([])
+      mockOrgMembersSuccess([makeOrgMember(alice)])
+      findAllTestId('remove-group-member-btn')[0]!.click()
+      await flushPromises()
+
+      expect(document.querySelector('[role="alert"]')!.textContent).toBe(
+        'No answer came back, so the member may have been removed all the same. The list below was loaded again.',
+      )
+      expect(findAllTestId('remove-group-member-btn')).toHaveLength(0)
+    })
+
+    describe('beside another change', () => {
+      const MEMBERS = '/orgs/{org_id}/groups/{group_id}/members'
+      const ORG_MEMBERS = '/orgs/{org_id}/members'
+      const bob = { user_id: 'u2', email: 'bob@example.com', display_name: 'Bob' }
+      const everyone = ok({ items: [makeOrgMember(alice), makeOrgMember(bob)] })
+      const noAnswer = problem(504, undefined, 'Please try again.')
+      const listed = () => bodyText().match(/(alice|bob)@example\.com/g) ?? []
+
+      it('lists a member once whose answer comes after the list', async () => {
+        const gets = holdOrgRequests(mockGET)
+        const posts = holdOrgRequests(mockPOST)
+        await mountDialog()
+        await gets.answer(MEMBERS, TEST_ORG_ID, ok({ items: [] }))
+        await gets.answer(ORG_MEMBERS, TEST_ORG_ID, everyone)
+        void (wrapper.vm as any).addMember('u1')
+        void (wrapper.vm as any).addMember('u2')
+        await posts.answer(MEMBERS, TEST_ORG_ID, noAnswer)
+        await gets.answer(MEMBERS, TEST_ORG_ID, ok({ items: [makeGroupMember(alice), makeGroupMember(bob)] }))
+        await gets.answer(ORG_MEMBERS, TEST_ORG_ID, everyone)
+        await posts.answer(MEMBERS, TEST_ORG_ID, ok(undefined))
+
+        expect(listed()).toEqual(['alice@example.com', 'bob@example.com'])
+      })
+
+      it('does not list a member again who was removed before the list came', async () => {
+        const gets = holdOrgRequests(mockGET)
+        const deletes = holdOrgRequests(mockDELETE)
+        await mountDialog()
+        const both = ok({ items: [makeGroupMember(alice), makeGroupMember(bob)] })
+        await gets.answer(MEMBERS, TEST_ORG_ID, both)
+        await gets.answer(ORG_MEMBERS, TEST_ORG_ID, everyone)
+        const buttons = findAllTestId('remove-group-member-btn')
+        buttons[0]!.click()
+        buttons[1]!.click()
+        await deletes.answer(`${MEMBERS}/{user_id}`, TEST_ORG_ID, noAnswer)
+        await deletes.answer(`${MEMBERS}/{user_id}`, TEST_ORG_ID, ok(undefined))
+        await gets.answer(MEMBERS, TEST_ORG_ID, ok({ items: [makeGroupMember(bob)] }))
+        await gets.answer(ORG_MEMBERS, TEST_ORG_ID, everyone)
+        await gets.answer(MEMBERS, TEST_ORG_ID, ok({ items: [] }))
+        await gets.answer(ORG_MEMBERS, TEST_ORG_ID, everyone)
+
+        expect(listed()).toEqual([])
+        expect(bodyText()).toContain('No members in this group yet.')
+      })
+
+      it('keeps the members of the group on screen when those of an earlier one arrive late', async () => {
+        let answerFirst!: (result: unknown) => void
+        mockGET.mockReturnValueOnce(new Promise((resolve) => (answerFirst = resolve)))
+        mockOrgMembersSuccess([makeOrgMember(alice), makeOrgMember(bob)])
+        await mountDialog()
+        await wrapper.setProps({ open: false })
+        mockGroupMembersSuccess([makeGroupMember(bob)])
+        mockOrgMembersSuccess([makeOrgMember(alice), makeOrgMember(bob)])
+        await wrapper.setProps({ open: true, groupId: 'grp-002', groupName: 'Operations' })
+        await flushPromises()
+        answerFirst(ok({ items: [makeGroupMember(alice)] }))
+        await flushPromises()
+
+        expect(listed()).toEqual(['bob@example.com'])
+      })
+    })
+
+    it('keeps the list after a refusal, and loads nothing', async () => {
+      mockGroupMembersSuccess([makeGroupMember(alice)])
+      mockOrgMembersSuccess([makeOrgMember(alice)])
+      await mountDialog()
+      await flushPromises()
+      mockGET.mockClear()
+      mockDELETE.mockResolvedValueOnce(problem(403, undefined, 'insufficient role'))
+      findAllTestId('remove-group-member-btn')[0]!.click()
+      await flushPromises()
+
+      expect(document.querySelector('[role="alert"]')!.textContent).toBe('Failed to remove member. Please try again.')
+      expect(mockGET).not.toHaveBeenCalled()
     })
   })
 

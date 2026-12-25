@@ -45,6 +45,24 @@ func (s *Store) CleanupFeedFetchLog(ctx context.Context, cutoff time.Time, batch
 	return n, nil
 }
 
+// CleanupAlertRuleRuns deletes up to batchSize alert rule runs, across all orgs, that
+// started before cutoff, whatever their status.
+func (s *Store) CleanupAlertRuleRuns(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+	var n int64
+	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
+		var err error
+		n, err = q.CleanupAlertRuleRuns(ctx, generated.CleanupAlertRuleRunsParams{
+			Cutoff:    cutoff,
+			BatchSize: int32(batchSize), //nolint:gosec // G115: batch sizes are always small
+		})
+		return err
+	})
+	if err != nil {
+		return 0, fmt.Errorf("cleanup alert_rule_runs: %w", err)
+	}
+	return n, nil
+}
+
 // CleanupAlertEvents deletes up to batchSize rows for the given orgs older than cutoff.
 func (s *Store) CleanupAlertEvents(ctx context.Context, orgIDs []uuid.UUID, cutoff time.Time, batchSize int) (int64, error) {
 	var n int64
@@ -253,6 +271,60 @@ func (s *Store) CleanupAIUsageCounters(ctx context.Context, cutoff time.Time, ba
 	})
 	if err != nil {
 		return 0, fmt.Errorf("cleanup ai_usage_counters: %w", err)
+	}
+	return n, nil
+}
+
+// CleanupPasswordResetTokens deletes up to batchSize password reset tokens, used or not, that
+// expired before cutoff.
+func (s *Store) CleanupPasswordResetTokens(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+	var n int64
+	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
+		var err error
+		n, err = q.CleanupPasswordResetTokens(ctx, generated.CleanupPasswordResetTokensParams{
+			Cutoff:    cutoff,
+			BatchSize: int32(batchSize), //nolint:gosec // G115: batch sizes are always small
+		})
+		return err
+	})
+	if err != nil {
+		return 0, fmt.Errorf("cleanup password_reset_tokens: %w", err)
+	}
+	return n, nil
+}
+
+// CleanupEmailVerificationTokens deletes up to batchSize email verification tokens, used or
+// not, that expired before cutoff.
+func (s *Store) CleanupEmailVerificationTokens(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+	var n int64
+	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
+		var err error
+		n, err = q.CleanupEmailVerificationTokens(ctx, generated.CleanupEmailVerificationTokensParams{
+			Cutoff:    cutoff,
+			BatchSize: int32(batchSize), //nolint:gosec // G115: batch sizes are always small
+		})
+		return err
+	})
+	if err != nil {
+		return 0, fmt.Errorf("cleanup email_verification_tokens: %w", err)
+	}
+	return n, nil
+}
+
+// CleanupOrgInvitations deletes up to batchSize invitations, across all orgs, that were
+// accepted before cutoff or, never accepted, expired before it.
+func (s *Store) CleanupOrgInvitations(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+	var n int64
+	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
+		var err error
+		n, err = q.CleanupOrgInvitations(ctx, generated.CleanupOrgInvitationsParams{
+			Cutoff:    cutoff,
+			BatchSize: int32(batchSize), //nolint:gosec // G115: batch sizes are always small
+		})
+		return err
+	})
+	if err != nil {
+		return 0, fmt.Errorf("cleanup org_invitations: %w", err)
 	}
 	return n, nil
 }

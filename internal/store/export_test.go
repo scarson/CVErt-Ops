@@ -59,3 +59,9 @@ func (s *Store) ReadKeyRowsFailingScan(ctx context.Context, orgID uuid.UUID, que
 func EncodeDSLCursor(sortDate time.Time, cveID string) (string, error) {
 	return encodeDSLCursor(dslCursor{SortDate: sortDate, CVEID: cveID})
 }
+
+// Tx is the run's transaction, for the test that reads its settings.
+func (r *DigestRun) Tx() *sql.Tx { return r.tx }
+
+// DigestStatement returns the statement of q and its arguments, for tests that read its plan.
+func DigestStatement(q DigestQuery) (string, []any, error) { return digestStatement(q) }

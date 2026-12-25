@@ -101,13 +101,46 @@ describe('ChannelBindings', () => {
     expect(wrapper.find('input').exists()).toBe(false)
   })
 
+  it('asks only for the bound channels for those who may not edit', async () => {
+    answer({ bound: [] })
+    await mountBindings({ canEdit: false })
+
+    expect(mockGET.mock.calls.map((c) => c[0])).toEqual(['/orgs/{org_id}/alert-rules/{id}/channels'])
+    expect(wrapper.text()).toContain(WARNING)
+    expect(wrapper.text()).not.toContain('has no notification channels')
+  })
+
+  it('loads every channel once the caller may edit', async () => {
+    answer()
+    await mountBindings({ canEdit: false })
+    await wrapper.setProps({ canEdit: true })
+    await flushPromises()
+    expect(box('ch-2').element.checked).toBe(false)
+  })
+
   it('shows a labelled checkbox for every channel to those who may edit', async () => {
     answer()
     await mountBindings()
 
     expect(box('ch-1').element.checked).toBe(true)
     expect(box('ch-2').element.checked).toBe(false)
-    expect(box('ch-2').element.labels![0]!.textContent).toContain('Security Team')
+    const names = box('ch-2').attributes('aria-labelledby')!.split(' ').map((id) => wrapper.get(`#${id}`).text())
+    expect(names).toEqual(['Security Team', 'Email'])
+    expect(box('ch-2').element.labels![0]!.textContent).toContain('security@example.com')
+  })
+
+  it.each([
+    [true, ['/settings/channels/ch-1', '/settings/channels/ch-2']],
+    [false, ['/settings/channels/ch-1']],
+  ])('links each channel shown to its page, may edit: %s', async (canEdit, pages) => {
+    answer()
+    await mountBindings({ canEdit })
+
+    const links = wrapper.findAll('li a')
+    expect(links.map((link) => link.attributes('href'))).toEqual(pages)
+    expect(links[0]!.text()).toBe('Ops Webhook')
+    // A click on a link in a label would follow it and change the box.
+    expect(links[0]!.element.closest('label')).toBeNull()
   })
 
   it.each([

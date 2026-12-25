@@ -318,6 +318,63 @@ describe('GroupsView', () => {
     })
   })
 
+  describe('keyboard focus', () => {
+    const heading = () => wrapper.get('h1').element
+    // The dialogs give focus back in timers, so the last of them must leave it there.
+    const settled = () => new Promise((resolve) => setTimeout(resolve, 20))
+
+    async function open(id: string) {
+      findTestId(id)!.focus()
+      await clickTestId(id)
+      await flushPromises()
+    }
+
+    it('goes to the heading after the first group, whose button is gone', async () => {
+      setupAuthStore('admin')
+      mockGroupsSuccess([])
+      await mountView()
+      await flushPromises()
+      await open('empty-create-group-btn')
+      await setInputValue('group-name-input', 'First')
+      mockPOST.mockResolvedValue(ok(makeGroup({ name: 'First' })))
+      await clickTestId('group-submit-btn')
+      await vi.waitFor(() => expect(document.activeElement).toBe(heading()))
+      await settled()
+      expect(document.activeElement).toBe(heading())
+    })
+
+    it('goes to the heading after a deletion, whose button is gone', async () => {
+      setupAuthStore('admin')
+      mockGroupsSuccess()
+      await mountView()
+      await flushPromises()
+      await open('delete-group-btn')
+      mockDELETE.mockResolvedValue(ok(undefined))
+      await clickTestId('confirm-delete-group-btn')
+      await vi.waitFor(() => expect(document.activeElement).toBe(heading()))
+      await settled()
+      expect(document.activeElement).toBe(heading())
+    })
+
+    it.each([
+      ['empty-create-group-btn', []],
+      ['new-group-btn', []],
+      ['edit-group-btn', [makeGroup()]],
+      ['delete-group-btn', [makeGroup()]],
+    ])('goes back to %s when the dialog is closed', async (opener, groups) => {
+      setupAuthStore('admin')
+      mockGroupsSuccess(groups)
+      await mountView()
+      await flushPromises()
+      await open(opener)
+      expect(document.activeElement).not.toBe(findTestId(opener))
+      await pressEscape()
+      await vi.waitFor(() => expect(document.activeElement).toBe(findTestId(opener)))
+      await settled()
+      expect(document.activeElement).toBe(findTestId(opener))
+    })
+  })
+
   describe('create before the list is on screen', () => {
     it.each(['are still loading', 'failed to load'])(
       'loads the list again when the rows %s',
@@ -341,6 +398,53 @@ describe('GroupsView', () => {
         expect(wrapper.text()).toContain('New Team')
       },
     )
+  })
+
+  it('loads the list again after a create without an answer', async () => {
+    setupAuthStore('admin')
+    mockGroupsSuccess([])
+    await mountView()
+    await flushPromises()
+    mockGroupsSuccess([makeGroup({ name: 'New Team' })])
+    wrapper.findComponent({ name: 'GroupDialog' }).vm.$emit('unconfirmed')
+    await flushPromises()
+    expect(wrapper.text()).toContain('New Team')
+  })
+
+  describe('while the groups load again', () => {
+    async function mountAndReload(groups = [makeGroup({ name: 'Engineering' })]) {
+      setupAuthStore('admin')
+      mockGroupsSuccess(groups)
+      await mountView()
+      await flushPromises()
+      const gets = holdOrgRequests(mockGET)
+      const edit = findTestId('edit-group-btn')
+      wrapper.findComponent({ name: 'GroupDialog' }).vm.$emit('unconfirmed')
+      await flushPromises()
+      return { gets, edit }
+    }
+
+    // Keyboard focus returns to the button when the dialog closes.
+    it('keeps the rows, with the button that opened the dialog', async () => {
+      const { gets, edit } = await mountAndReload()
+      expect(findTestId('edit-group-btn')).toBe(edit)
+      await gets.answer(GROUPS_PATH, TEST_ORG_ID, ok({ items: [makeGroup({ name: 'Renamed' })] }))
+      expect(findTestId('edit-group-btn')).toBe(edit)
+      expect(wrapper.text()).toContain('Renamed')
+    })
+
+    it('does not list a group again that was deleted before the answer', async () => {
+      const { gets } = await mountAndReload()
+      mockDeleteSuccess()
+      await clickTestId('delete-group-btn')
+      await flushPromises()
+      await clickTestId('confirm-delete-group-btn')
+      await flushPromises()
+      await gets.answer(GROUPS_PATH, TEST_ORG_ID, ok({ items: [makeGroup({ name: 'Engineering' })] }))
+      await gets.answer(GROUPS_PATH, TEST_ORG_ID, ok({ items: [] }))
+      expect(wrapper.text()).not.toContain('Engineering')
+      expect(wrapper.text()).toContain('No groups yet')
+    })
   })
 
   describe('edit flow', () => {
@@ -449,6 +553,22 @@ describe('GroupsView', () => {
       expect(bodyText()).toContain('Failed to delete group')
     })
 
+    // The answer to an earlier try can be lost after the server deleted the group.
+    it('removes a group that the server no longer has', async () => {
+      setupAuthStore('admin')
+      mockGroupsSuccess([makeGroup({ name: 'Survivor' })])
+      await mountView()
+      await flushPromises()
+      mockDELETE.mockResolvedValueOnce(problem(404, undefined, 'not found'))
+      await clickTestId('delete-group-btn')
+      await flushPromises()
+      await clickTestId('confirm-delete-group-btn')
+      await flushPromises()
+
+      expect(findTestId('confirm-delete-group-btn')).toBeNull()
+      expect(wrapper.text()).not.toContain('Survivor')
+    })
+
     it('keeps group in list and shows error when DELETE fails', async () => {
       setupAuthStore('admin')
       mockGroupsSuccess([makeGroup({ id: 'g1', name: 'Survivor' })])
@@ -456,10 +576,7 @@ describe('GroupsView', () => {
       await flushPromises()
 
       mockDELETE.mockReset()
-      mockDELETE.mockResolvedValueOnce({
-        data: undefined,
-        error: { status: 500, detail: 'Server error' },
-      })
+      mockDELETE.mockResolvedValueOnce(problem(500, undefined, 'Server error'))
 
       await wrapper.find('[data-testid="delete-group-btn"]').trigger('click')
       await flushPromises()

@@ -1,10 +1,12 @@
 // ABOUTME: Tests for the authenticated sidebar navigation components.
 // ABOUTME: Covers AppSidebar nav links, OrgSwitcher org display, and UserMenu display and logout.
 
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { effectScope } from 'vue'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
+import { answerUnsavedChanges, isAskingAboutChanges, useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import { makeOrg, makeUser } from '@/__tests__/fixtures'
 
 const mockPush = vi.fn<(...args: unknown[]) => unknown>()
@@ -233,6 +235,47 @@ describe('OrgSwitcher', () => {
     const items = wrapper.findAll('[data-testid="menu-item"]')
     expect(items[0]!.text()).toContain('Suspended')
     expect(items[1]!.text()).not.toContain('Suspended')
+  })
+
+  describe('while a form has unsaved changes', () => {
+    let page: ReturnType<typeof effectScope>
+
+    async function choose(index: number) {
+      const auth = seedAuthStore()
+      auth.user!.orgs = [makeOrg({ name: 'Acme Corp' }), makeOrg({ org_id: 'org-2', name: 'Globex Inc' })]
+      page = effectScope()
+      page.run(() => useUnsavedChanges(() => true))
+      const wrapper = mount(OrgSwitcher, { global: { stubs: dropdownStubs } })
+      await wrapper.findAll('[data-testid="menu-item"]')[index]!.trigger('click')
+      return auth
+    }
+    afterEach(() => page.stop())
+
+    it.each([
+      [true, 'org-2'],
+      [false, 'org-1'],
+    ])('asks first, and with the answer %s has %s open', async (leave, org) => {
+      const auth = await choose(1)
+      expect(isAskingAboutChanges.value).toBe(true)
+      expect(auth.activeOrgId).toBe('org-1')
+      answerUnsavedChanges(leave)
+      await flushPromises()
+      expect(auth.activeOrgId).toBe(org)
+    })
+
+    it('opens none when the session has ended before the answer', async () => {
+      const auth = await choose(1)
+      auth.clearAuth()
+      answerUnsavedChanges(true)
+      await flushPromises()
+      expect(auth.activeOrgId).toBeNull()
+      expect(localStorage.getItem('activeOrgId')).toBeNull()
+    })
+
+    it('asks nothing when the organization on screen is chosen', async () => {
+      await choose(0)
+      expect(isAskingAboutChanges.value).toBe(false)
+    })
   })
 })
 

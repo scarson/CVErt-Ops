@@ -19,24 +19,15 @@ import (
 	"github.com/scarson/cvert-ops/internal/alert/dsl"
 	"github.com/scarson/cvert-ops/internal/metrics"
 	"github.com/scarson/cvert-ops/internal/store"
+	"github.com/scarson/cvert-ops/internal/worker"
 )
 
 const (
 	batchFeedName   = "alert:batch"
 	epssFeedName    = "alert:epss"
-	activationQueue = "alert_activation"
 	activationBatch = 1000
 	candidateCap    = 5000
-
-	// activationLockKeyPrefix starts the lock_key of a rule's activation job; the
-	// rule ID follows it. The lock key allows one pending or running job per rule.
-	activationLockKeyPrefix = "activation:"
 )
-
-// ActivationLockKey returns the job_queue lock_key of the activation job for ruleID.
-func ActivationLockKey(ruleID uuid.UUID) string {
-	return activationLockKeyPrefix + ruleID.String()
-}
 
 // cveSummary is a lightweight CVE record produced by the candidate query.
 type cveSummary struct {
@@ -63,14 +54,15 @@ type matchedCVE struct {
 	Payload json.RawMessage
 }
 
-// Dispatcher triggers notification delivery for a newly fired alert event and for a
-// CVE that stopped matching a rule. Fanout enqueues the payload stored on the event when
-// it fired; FanoutResolution builds its payload from the CVE's current row. A nil
-// dispatcher disables delivery (tests, startup): a fired event then keeps its payload
-// for orphan recovery.
+// Dispatcher triggers notification delivery for a newly fired alert event and builds the
+// delivery for a CVE that stopped matching a rule. Fanout enqueues the payload stored on
+// the event when it fired. ResolutionDelivery only reads: the evaluator passes its result
+// to ResolveAlertEvent, which enqueues it with the resolve. A nil dispatcher disables
+// delivery (tests, startup): a fired event then keeps its payload for orphan recovery, and
+// a resolution tells nobody.
 type Dispatcher interface {
 	Fanout(ctx context.Context, orgID, eventID uuid.UUID) error
-	FanoutResolution(ctx context.Context, orgID, ruleID uuid.UUID, cveID string) error
+	ResolutionDelivery(ctx context.Context, cveID string) (*store.ResolutionDelivery, error)
 }
 
 // Evaluator runs alert DSL rules against the CVE corpus across three evaluation paths.
@@ -81,9 +73,10 @@ type Evaluator struct {
 	log                    *slog.Logger
 	dispatcher             Dispatcher       // nil = delivery disabled
 	longStatementTimeoutMS int              // overrides connection-level statement_timeout for activation scans
-	now                    func() time.Time // the clock a dry-run's look-back window ends at
+	now                    func() time.Time // the clock of a dry-run's look-back window and of an activation's passes over changed CVEs
 	dryRunTimeoutMS        int              // statement timeout of the dry-run transaction
-	chunkSize              int              // candidates per evaluateRule call on the batch and EPSS paths
+	chunkSize              int              // candidates per evaluateRule call on the batch and EPSS paths and for the changes of an activation
+	maxCandidates          int              // the candidate cap: a query matching more rows than this fails closed
 }
 
 // New creates an Evaluator. db must be the stdlib-wrapped pool from the same store used by rules.
@@ -99,6 +92,7 @@ func New(db *sql.DB, rules store.AlertRuleStore, cache *RuleCache, log *slog.Log
 		now:                    time.Now,
 		dryRunTimeoutMS:        dryRunStatementTimeoutMS,
 		chunkSize:              candidateCap,
+		maxCandidates:          candidateCap,
 	}
 }
 
@@ -151,10 +145,7 @@ func (e *Evaluator) EvaluateRealtime(ctx context.Context, cveID string) error {
 		totalMatches += matchCount
 		// Realtime: only write a run row if there was a match, partial, or error.
 		if matchCount > 0 || partial || evalErr != nil {
-			status, errMsg := runStatus(partial, evalErr)
-			if run, runErr := e.rules.InsertAlertRuleRun(ctx, rule.ID, rule.OrgID, "realtime"); runErr == nil {
-				_ = e.rules.UpdateAlertRuleRun(ctx, run.ID, status, int32(candidatesEval), int32(matchCount), errMsg) //nolint:gosec // G115: bounded by candidateCap
-			}
+			e.recordRun(ctx, rule, "realtime", candidatesEval, matchCount, partial, evalErr)
 		}
 	}
 	metrics.AlertRulesEvaluatedTotal.WithLabelValues("realtime").Add(float64(len(rules)))
@@ -215,6 +206,22 @@ const cursorRescanWindow = 2 * time.Minute
 const (
 	batchMaxHeldRuns = 30
 	epssMaxHeldRuns  = 3
+)
+
+// An activation scan ends with passes over the CVEs that changed since its rule was saved
+// (see evaluateChangedCVEs). A pass that took at most activationPassLimit is the last. The
+// next batch and EPSS runs start cursorRescanWindow behind a cursor that can be as recent
+// as the end of the activation, so they select a change that the last pass did not see if
+// it was stamped less than cursorRescanWindow before that end. The pass takes half of that
+// at most, which leaves the other half for clock skew and for the gap between a writer's
+// timestamp and its commit.
+//
+// A pass reads the changes of the pass before it and of the window, so passes get shorter
+// unless CVEs change about as fast as they are evaluated. After activationMaxPasses the
+// scan fails, and the job's next attempt starts again.
+const (
+	activationPassLimit = cursorRescanWindow / 2
+	activationMaxPasses = 5
 )
 
 // batchConfig parameterizes the shared batch/EPSS evaluation loop.
@@ -299,10 +306,7 @@ func (e *Evaluator) evaluateBatchPath(ctx context.Context, cfg batchConfig) erro
 			failedRuleIDs = append(failedRuleIDs, rule.ID)
 		}
 		totalMatches += matchCount
-		status, errMsg := runStatus(partial, evalErr)
-		if run, runErr := e.rules.InsertAlertRuleRun(ctx, rule.ID, rule.OrgID, cfg.metricsLabel); runErr == nil {
-			_ = e.rules.UpdateAlertRuleRun(ctx, run.ID, status, int32(candidatesEval), int32(matchCount), errMsg) //nolint:gosec // G115: bounded by candidateCap
-		}
+		e.recordRun(ctx, rule, cfg.metricsLabel, candidatesEval, matchCount, partial, evalErr)
 	}
 
 	metrics.AlertRulesEvaluatedTotal.WithLabelValues(cfg.metricsLabel).Add(float64(len(rules)))
@@ -324,10 +328,26 @@ func (e *Evaluator) evaluateBatchPath(ctx context.Context, cfg batchConfig) erro
 	return e.writeCursor(ctx, cfg.feedName, evalCursor{Since: batchTime})
 }
 
-// EvaluateActivation runs the activation scan for a newly created rule. Iterates the full
+// EvaluateActivation runs the activation scan of an activating rule. Iterates the full
 // CVE corpus in 1,000-row keyset pages, writes each page's events with
-// suppress_delivery=true in one statement, then
-// transitions the rule to 'active'. Called by the worker processing 'alert_activation' jobs.
+// suppress_delivery=true in one statement, evaluates the CVEs that changed since the rule
+// was saved (evaluateChangedCVEs), then transitions the rule to 'active'. Called by the
+// worker processing 'alert_activation' jobs.
+//
+// A rule in any other status is not scanned: another run activated it, or the user disabled
+// it. The user can disable the rule, change its definition and enable it again during the
+// scan. The scan then leaves the status alone, whether it finished or failed: enabling the
+// rule had its job run again (store.EnqueueJobOrRerun), and that run scans the rule as it
+// is then.
+//
+// A scan that fails returns its error and leaves the rule 'activating': the job's next
+// attempt scans from the start, and recording a match again leaves its open event
+// unchanged. When the job is 'dead', SweepZombieActivations moves the rule to 'error'. A
+// failing scan does not do so on the last attempt itself: the handler is not told which
+// attempt it runs, and an attempt that is the last by number is followed by a full set of
+// attempts if the rule was enabled again during it, which only the statement that ends the
+// job decides (store.FailJob). A rule that does not compile becomes 'error' at once, since
+// another attempt would not change that.
 func (e *Evaluator) EvaluateActivation(ctx context.Context, ruleID, orgID uuid.UUID) error {
 	rule, err := e.rules.GetAlertRule(ctx, orgID, ruleID)
 	if err != nil {
@@ -336,10 +356,18 @@ func (e *Evaluator) EvaluateActivation(ctx context.Context, ruleID, orgID uuid.U
 	if rule == nil {
 		return fmt.Errorf("rule %s not found", ruleID)
 	}
+	if rule.Status != "activating" {
+		e.log.Info("activation scan not needed: rule is not activating", "rule_id", ruleID, "status", rule.Status)
+		return nil
+	}
 
 	compiled, err := e.loadAndCompileRule(rule)
 	if err != nil {
-		_, _ = e.rules.SetAlertRuleStatusIf(ctx, orgID, ruleID, "error", "activating")
+		outcomeCtx, cancelOutcome := worker.OutcomeContext(ctx)
+		defer cancelOutcome()
+		if _, finishErr := e.rules.SetAlertRuleStatusIfUnchanged(outcomeCtx, rule, "error"); finishErr != nil {
+			e.log.Error("set uncompilable rule to error", "rule_id", ruleID, "err", finishErr)
+		}
 		return fmt.Errorf("compile rule %s: %w", ruleID, err)
 	}
 
@@ -348,7 +376,7 @@ func (e *Evaluator) EvaluateActivation(ctx context.Context, ruleID, orgID uuid.U
 		return fmt.Errorf("insert run for activation %s: %w", ruleID, err)
 	}
 
-	var totalMatches, totalCandidates int32
+	var totalMatches, totalCandidates int
 	var runErr error
 	var lastID string
 
@@ -363,8 +391,8 @@ func (e *Evaluator) EvaluateActivation(ctx context.Context, ruleID, orgID uuid.U
 		}
 
 		matchCount, _, candidatesEval, evalErr := e.evaluateRule(ctx, compiled, batch, orgID, recordActivation, e.longStatementTimeoutMS)
-		totalCandidates += int32(candidatesEval) //nolint:gosec // G115: bounded by activationBatch
-		totalMatches += int32(matchCount)        //nolint:gosec // G115: bounded by activationBatch
+		totalCandidates += candidatesEval
+		totalMatches += matchCount
 		if evalErr != nil {
 			runErr = evalErr
 			break
@@ -372,58 +400,121 @@ func (e *Evaluator) EvaluateActivation(ctx context.Context, ruleID, orgID uuid.U
 		lastID = batch[len(batch)-1]
 	}
 
-	status, errMsg := runStatus(false, runErr)
-	_ = e.rules.UpdateAlertRuleRun(ctx, run.ID, status, totalCandidates, totalMatches, errMsg)
+	// The run row counts the corpus scan alone: the changed CVEs were counted there, unless
+	// they are new to the corpus.
+	if runErr == nil {
+		runErr = e.evaluateChangedCVEs(ctx, rule, compiled)
+	}
+
+	// The job's context may have expired: a scan can run to the job's time limit.
+	outcomeCtx, cancelOutcome := worker.OutcomeContext(ctx)
+	defer cancelOutcome()
+	e.completeRun(outcomeCtx, run.ID, ruleID, "activation", totalCandidates, totalMatches, false, runErr)
 
 	if runErr != nil {
-		_, _ = e.rules.SetAlertRuleStatusIf(ctx, orgID, ruleID, "error", "activating")
 		return fmt.Errorf("activation scan for %s: %w", ruleID, runErr)
 	}
-	updated, err := e.rules.SetAlertRuleStatusIf(ctx, orgID, ruleID, "active", "activating")
+	updated, err := e.rules.SetAlertRuleStatusIfUnchanged(outcomeCtx, rule, "active")
 	if err != nil {
 		return fmt.Errorf("set rule %s active: %w", ruleID, err)
 	}
 	if !updated {
-		e.log.Info("activation complete but rule status changed concurrently", "rule_id", ruleID)
+		e.log.Info("activation scan complete but the rule's status or definition changed during it", "rule_id", ruleID)
 	}
 	return nil
 }
 
-// SweepZombieActivations moves to 'error' every rule left in 'activating' with no
-// activation job that could still finish it: no pending or running alert_activation
-// job holds the rule's lock key. A rule updated within the last 15 minutes is skipped,
-// which covers the gap between saving the rule and enqueueing its job. The sweep does
-// not change job rows: the worker pool's stale recovery re-queues a job whose worker
-// stopped responding until its attempts are used up, then marks it 'dead', and the
-// next sweep finds the rule. Users retry by PATCHing the rule, which enqueues a new job.
-func (e *Evaluator) SweepZombieActivations(ctx context.Context) error {
-	type zombie struct {
-		RuleID uuid.UUID
-		OrgID  uuid.UUID
+// evaluateChangedCVEs brings the baseline of an activating rule up to date after the scan of
+// the corpus. Until the rule is active, the realtime, batch and EPSS paths do not evaluate
+// it, and the batch and EPSS cursors pass the changes made meanwhile. So a CVE that changed
+// after the scan read its page would keep an event it no longer matches, or have none, until
+// its next change. The changes are those the paths that evaluate the rule select (changeScan,
+// getWatchlistCVEChangesSince), from cursorRescanWindow before the rule was saved: that
+// includes the changes made while the job waited or between its attempts.
+//
+// The matches are recorded as the scan records them, with delivery suppressed: whether a CVE
+// changed before or after the scan reached it is chance, and only changes after the rule is
+// active send alerts (PLAN §10.3). For the same reason the end of such a match is not sent
+// (store.ResolveAlertEvent). The end of an alert that was sent, before the rule was edited
+// or disabled, is.
+//
+// Each evaluateRule call reads all the rule's open events, so the CVEs are evaluated in the
+// largest chunks that cannot exceed the candidate cap (see evaluateRuleInChunks).
+func (e *Evaluator) evaluateChangedCVEs(ctx context.Context, rule *store.AlertRuleRow, compiled *dsl.CompiledRule) error {
+	var scans []changeScan
+	if !rule.IsEpssOnly {
+		scans = append(scans, modifiedScan, matchInputsScan)
+	}
+	if rule.HasEpssCondition {
+		scans = append(scans, epssScan, retractedScan)
 	}
 
+	since := rule.UpdatedAt.Add(-cursorRescanWindow)
+	for range activationMaxPasses {
+		start := e.now()
+		changed, err := e.changedCVEs(ctx, since, start.Add(cursorRescanWindow), candidatePageSize, scans...)
+		if err != nil {
+			return fmt.Errorf("get changed CVEs: %w", err)
+		}
+		if len(rule.WatchlistIds) > 0 {
+			listChanges, err := e.getWatchlistCVEChangesSince(ctx, since)
+			if err != nil {
+				return fmt.Errorf("get watchlist changes: %w", err)
+			}
+			changed = candidatesForRule(changed, rule.WatchlistIds, listChanges)
+		}
+		for chunk := range slices.Chunk(changed, e.chunkSize) {
+			if _, _, _, err := e.evaluateRule(ctx, compiled, chunk, rule.OrgID, recordActivationChanges, e.longStatementTimeoutMS); err != nil {
+				return fmt.Errorf("evaluate changed CVEs: %w", err)
+			}
+		}
+		if e.now().Sub(start) <= activationPassLimit {
+			return nil
+		}
+		since = start.Add(-cursorRescanWindow)
+	}
+	return fmt.Errorf("changed CVEs: %d passes over them each took longer than %s", activationMaxPasses, activationPassLimit)
+}
+
+// SweepZombieActivations moves to 'error' every rule left in 'activating' with no
+// activation job that could still finish it: no pending or running alert_activation
+// job holds the rule's lock key. The store saves an activating rule and its job in one
+// transaction, so such a rule's job has ended. The sweep does not change job rows: the
+// worker pool's stale recovery re-queues a job whose worker stopped responding until its
+// attempts are used up, then marks it 'dead', and the next sweep finds the rule. Users
+// retry by PATCHing the rule, which enqueues a new job.
+func (e *Evaluator) SweepZombieActivations(ctx context.Context) error {
+	type zombie struct {
+		ruleID uuid.UUID
+		orgID  uuid.UUID
+	}
 	var zombies []zombie
 	err := e.bypassTx(ctx, 0, func(tx *sql.Tx) error {
+		// The rules are locked first, in a statement of their own. A save of a rule that
+		// commits while the sweep waits for its lock may have enqueued its job, which only a
+		// statement started after that commit sees.
+		ruleIDs, err := lockActivatingRules(ctx, tx)
+		if err != nil {
+			return fmt.Errorf("lock activating rules: %w", err)
+		}
 		rows, err := tx.QueryContext(ctx, `
-			SELECT r.id, r.org_id
-			FROM alert_rules r
-			WHERE r.status     = 'activating'
-			  AND r.deleted_at IS NULL
-			  AND r.updated_at < now() - interval '15 minutes'
+			UPDATE alert_rules r SET status = 'error', updated_at = now()
+			WHERE r.id = ANY($1)
 			  AND NOT EXISTS (
 			      SELECT 1 FROM job_queue jq
-			      WHERE jq.lock_key = $2 || r.id::text
-			        AND jq.queue    = $1
+			      WHERE jq.lock_key = $3 || r.id::text
+			        AND jq.queue    = $2
 			        AND jq.status   IN ('pending', 'running')
 			  )
-		`, activationQueue, activationLockKeyPrefix)
+			RETURNING r.id, r.org_id
+		`, pq.Array(ruleIDs), store.ActivationQueue, store.ActivationLockKeyPrefix)
 		if err != nil {
-			return fmt.Errorf("query zombie rules: %w", err)
+			return fmt.Errorf("set zombie rules to error: %w", err)
 		}
 		defer rows.Close() //nolint:errcheck
 		for rows.Next() {
 			var z zombie
-			if err := rows.Scan(&z.RuleID, &z.OrgID); err != nil {
+			if err := rows.Scan(&z.ruleID, &z.orgID); err != nil {
 				return fmt.Errorf("scan zombie rule: %w", err)
 			}
 			zombies = append(zombies, z)
@@ -431,17 +522,38 @@ func (e *Evaluator) SweepZombieActivations(ctx context.Context) error {
 		return rows.Err()
 	})
 	if err != nil {
-		return fmt.Errorf("find zombie activating rules: %w", err)
+		return fmt.Errorf("sweep zombie activating rules: %w", err)
 	}
 
 	for _, z := range zombies {
-		e.log.Warn("rule stuck in activating with no pending or running activation job; setting status to error",
-			"rule_id", z.RuleID, "org_id", z.OrgID)
-		if _, err := e.rules.SetAlertRuleStatusIf(ctx, z.OrgID, z.RuleID, "error", "activating"); err != nil {
-			e.log.Error("set zombie rule to error", "rule_id", z.RuleID, "err", err)
-		}
+		e.log.Warn("rule stuck in activating with no pending or running activation job; status set to error",
+			"rule_id", z.ruleID, "org_id", z.orgID)
 	}
 	return nil
+}
+
+// lockActivatingRules locks every activating rule until tx ends, and returns their IDs. The
+// lock does not hold up events recorded for the rules.
+func lockActivatingRules(ctx context.Context, tx *sql.Tx) ([]uuid.UUID, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id FROM alert_rules
+		WHERE status     = 'activating'
+		  AND deleted_at IS NULL
+		ORDER BY id
+		FOR NO KEY UPDATE`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close() //nolint:errcheck
+	var ids []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // DryRun evaluates a saved rule as DryRunRule does. Returns nil result (with no
@@ -505,7 +617,7 @@ func (e *Evaluator) dryRunCorpus(ctx context.Context, tx *sql.Tx, compiled *dsl.
 		return nil, err
 	}
 	if partial {
-		return &DryRunResult{Partial: true, CandidatesEvaluated: candidateCap + 1}, nil
+		return &DryRunResult{Partial: true, CandidatesEvaluated: e.maxCandidates + 1}, nil
 	}
 
 	matched := dsl.ApplyPostFilters(candidates, compiled.PostFilters, compiled.Logic)
@@ -544,6 +656,10 @@ const (
 	// recordActivation writes the matches as one page of the activation baseline, with
 	// delivery suppressed whatever the org's suspension. Resolutions are not detected.
 	recordActivation
+	// recordActivationChanges is recordActivation for the CVEs that changed since the rule
+	// was saved. Resolutions are detected: an event the scan recorded is closed if its CVE
+	// no longer matches.
+	recordActivationChanges
 )
 
 // recordingFor returns the recording of a live path's rule, given whether its org was
@@ -559,8 +675,10 @@ func recordingFor(orgSuspended bool) eventRecording {
 // alert_events as recording selects, and detects resolutions unless recording is
 // recordActivation. Whether a fire or a resolution is fanned out follows the org's
 // suspension when its event is written, which the store reads in the writing transaction.
-// A failed resolve is returned as an evaluation error (a resolveError) after the other
-// resolves, so the batch and EPSS paths hold their cursor and evaluate the CVE again.
+// A failed resolve, which leaves the event open and its resolution unsent, is returned as
+// an evaluation error (a resolveError) after the other resolves, so the batch and EPSS
+// paths hold their cursor and evaluate the CVE again. The realtime path has no cursor: the
+// change it evaluated is a candidate of the next batch run.
 // statementTimeoutMS overrides the connection-level statement_timeout when > 0.
 // Returns (matchCount, partial, candidatesEval, err); matchCount is the number of matched
 // candidates, whichever events were written.
@@ -620,18 +738,8 @@ func (e *Evaluator) evaluateRule(
 		}
 		for _, prevID := range prevMatched {
 			if candidateSet[prevID] && !matchedIDs[prevID] {
-				// shouldNotify is true only when the org is not suspended at the resolve and
-				// at least one row this call changed has suppress_delivery = false.
-				shouldNotify, err := e.rules.ResolveAlertEvent(ctx, compiled.RuleID, orgID, prevID)
-				if err != nil {
+				if err := e.resolveMatch(ctx, compiled.RuleID, orgID, prevID); err != nil {
 					resolveErrs = append(resolveErrs, fmt.Errorf("resolve alert event %s: %w", prevID, err))
-					continue
-				}
-				if e.dispatcher != nil && shouldNotify {
-					if fErr := e.dispatcher.FanoutResolution(ctx, orgID, compiled.RuleID, prevID); fErr != nil {
-						e.log.Error("fanout resolution notification", "rule_id", compiled.RuleID, "cve_id", prevID, "err", fErr)
-						// Do not return: the resolve is committed; log and continue.
-					}
 				}
 			}
 		}
@@ -641,6 +749,21 @@ func (e *Evaluator) evaluateRule(
 	}
 
 	return len(matched), false, len(candidateIDs), nil
+}
+
+// resolveMatch resolves the rule's open events for a CVE that stopped matching, and
+// enqueues the resolution to the rule's channels with the resolve. On an error the events
+// stay open and nothing was enqueued.
+func (e *Evaluator) resolveMatch(ctx context.Context, ruleID, orgID uuid.UUID, cveID string) error {
+	var delivery *store.ResolutionDelivery
+	if e.dispatcher != nil {
+		var err error
+		if delivery, err = e.dispatcher.ResolutionDelivery(ctx, cveID); err != nil {
+			return err
+		}
+	}
+	_, err := e.rules.ResolveAlertEvent(ctx, ruleID, orgID, cveID, delivery)
+	return err
 }
 
 // resolveError is an evaluateRule error from resolving events. The chunk's matches were
@@ -659,7 +782,7 @@ func (e *resolveError) Unwrap() error { return e.err }
 // which stores it unless the fire is suppressed; a page fire stores none.
 func (e *Evaluator) recordMatches(ctx context.Context, ruleID, orgID uuid.UUID, matched []matchedCVE, recording eventRecording) error {
 	switch recording {
-	case recordActivation:
+	case recordActivation, recordActivationChanges:
 		// The activation baseline is never fanned out, so the page is written in one statement.
 		if _, err := e.rules.RecordActivationAlertEvents(ctx, orgID, ruleID, alertEventMatches(matched)); err != nil {
 			return fmt.Errorf("record alert events: %w", err)
@@ -728,9 +851,10 @@ func (e *Evaluator) cveExists(ctx context.Context, cveID string) (bool, error) {
 }
 
 // evaluateRuleInChunks runs evaluateRule over candidateIDs in chunks of at most
-// e.chunkSize IDs, which is candidateCap outside tests. The batch and EPSS paths advance
-// their cursor past every candidate once the run ends, so a rule that hit the cap on the
-// whole change set would never evaluate those CVEs. The candidate query returns at most
+// e.chunkSize IDs, which New sets to the candidate cap. A rule that hit the cap on the
+// whole change set would return a partial candidate set on every run, which holds the
+// batch or EPSS cursor for batchMaxHeldRuns or epssMaxHeldRuns runs and then passes the
+// CVEs that were not evaluated. The candidate query returns at most
 // one row per candidate ID (the only join is the 1:1 cve_search_index), so no chunk can
 // exceed the cap. Resolution detection stays correct per chunk because chunks are
 // disjoint. A chunk whose only failures were resolves (a resolveError) does not stop the
@@ -767,7 +891,7 @@ func (e *Evaluator) evaluateRuleInChunks(
 
 // queryCandidates runs the compiled DSL query against CVEs. If candidateIDs is
 // non-nil, only those CVE IDs are considered; otherwise all CVEs are scanned.
-// Returns (candidates, partial, error). partial=true means > candidateCap
+// Returns (candidates, partial, error). partial=true means > e.maxCandidates
 // rows matched, which triggers fail-closed behavior. The query runs under
 // dsl.RuleQuerySettings, which last until tx ends. orgID and path attribute a
 // candidate-cap warning (see candidateQuerySource).
@@ -779,12 +903,12 @@ func (e *Evaluator) queryCandidates(
 	orgID uuid.UUID,
 	path string,
 ) ([]cveSummary, bool, error) {
-	query, args, err := candidateQuery(compiled, candidateIDs)
+	query, args, err := candidateSelect(compiled, candidateIDs, candidateColumns, e.maxCandidates)
 	if err != nil {
 		return nil, false, err
 	}
 	source := candidateQuerySource{ruleID: compiled.RuleID, orgID: orgID, path: path}
-	return runCandidateQuery(ctx, tx, e.log, source, query, args, func(rows *sql.Rows) (cveSummary, error) {
+	return runCandidateQuery(ctx, tx, e.log, source, e.maxCandidates, query, args, func(rows *sql.Rows) (cveSummary, error) {
 		var s cveSummary
 		err := rows.Scan(&s.CVEID, &s.MaterialHash, &s.Description)
 		return s, err
@@ -802,12 +926,12 @@ func (e *Evaluator) queryEvaluationCandidates(
 	candidateIDs []string,
 	orgID uuid.UUID,
 ) ([]matchedCVE, bool, error) {
-	query, args, err := candidateSelect(compiled, candidateIDs, evaluationColumns)
+	query, args, err := candidateSelect(compiled, candidateIDs, evaluationColumns, e.maxCandidates)
 	if err != nil {
 		return nil, false, err
 	}
 	source := candidateQuerySource{ruleID: compiled.RuleID, orgID: orgID, path: candidatePathEvaluate}
-	return runCandidateQuery(ctx, tx, e.log, source, query, args, func(rows *sql.Rows) (matchedCVE, error) {
+	return runCandidateQuery(ctx, tx, e.log, source, e.maxCandidates, query, args, func(rows *sql.Rows) (matchedCVE, error) {
 		var m matchedCVE
 		var severity sql.NullString
 		var cvssV3, cvssV4, epss sql.NullFloat64
@@ -843,7 +967,7 @@ type candidateQuerySource struct {
 
 // runCandidateQuery runs a candidate statement built by candidateSelect in tx under
 // dsl.RuleQuerySettings, which last until tx ends, and scans each row with scan.
-// Returns (candidates, partial, error). partial=true means > candidateCap rows
+// Returns (candidates, partial, error). partial=true means > maxCandidates rows
 // matched, which triggers fail-closed behavior: no candidates are returned, and a
 // warning names source.
 func runCandidateQuery[T any](
@@ -851,6 +975,7 @@ func runCandidateQuery[T any](
 	tx *sql.Tx,
 	log *slog.Logger,
 	source candidateQuerySource,
+	maxCandidates int,
 	query string,
 	args []any,
 	scan func(*sql.Rows) (T, error),
@@ -876,10 +1001,10 @@ func runCandidateQuery[T any](
 	if err := rows.Err(); err != nil {
 		return nil, false, fmt.Errorf("iterate candidates: %w", err)
 	}
-	if len(candidates) > candidateCap {
+	if len(candidates) > maxCandidates {
 		metrics.AlertCandidateCapExceededTotal.Inc()
 		log.Warn("alert rule candidate query exceeded the candidate cap; the run matches nothing",
-			"rule_id", source.ruleID, "org_id", source.orgID, "path", source.path, "cap", candidateCap)
+			"rule_id", source.ruleID, "org_id", source.orgID, "path", source.path, "cap", maxCandidates)
 		return nil, true, nil
 	}
 	return candidates, false, nil
@@ -906,17 +1031,11 @@ var evaluationColumns = slices.Concat(candidateColumns, []string{
 	"cves.in_cisa_kev",
 })
 
-// candidateQuery builds the statement queryCandidates runs: candidateSelect of
-// candidateColumns for candidateIDs.
-func candidateQuery(compiled *dsl.CompiledRule, candidateIDs []string) (string, []any, error) {
-	return candidateSelect(compiled, candidateIDs, candidateColumns)
-}
-
 // candidateSelect builds a candidate statement selecting columns: the rule's WHERE
 // predicate for candidateIDs, the rejected/withdrawn filter, the outer filter on
 // candidateIDs when there are any, the predicates in narrowing, and a LIMIT one past
-// candidateCap.
-func candidateSelect(compiled *dsl.CompiledRule, candidateIDs []string, columns []string, narrowing ...sq.Sqlizer) (string, []any, error) {
+// maxCandidates.
+func candidateSelect(compiled *dsl.CompiledRule, candidateIDs []string, columns []string, maxCandidates int, narrowing ...sq.Sqlizer) (string, []any, error) {
 	psql := sq.StatementBuilder.PlaceholderFormat(sq.Dollar)
 	combined := sq.And{
 		compiled.Where(candidateIDs),
@@ -935,7 +1054,7 @@ func candidateSelect(compiled *dsl.CompiledRule, candidateIDs []string, columns 
 	}
 	query, args, err := sb.
 		Where(combined).
-		Limit(uint64(candidateCap + 1)). //nolint:gosec // G115: constant, not user input
+		Limit(uint64(maxCandidates + 1)). //nolint:gosec // G115: positive; New sets it from a constant, not user input
 		ToSql()
 	if err != nil {
 		return "", nil, fmt.Errorf("build candidate query: %w", err)
@@ -945,10 +1064,11 @@ func candidateSelect(compiled *dsl.CompiledRule, candidateIDs []string, columns 
 
 // failUncompilableRule logs a rule whose stored conditions do not compile and marks it
 // status=error, so it fails closed visibly instead of being skipped on every run
-// (PLAN §10.5). Re-enabling the rule runs a new activation scan.
+// (PLAN §10.5). A rule repaired or disabled since it was listed keeps its status.
+// Re-enabling the rule runs a new activation scan.
 func (e *Evaluator) failUncompilableRule(ctx context.Context, rule *store.AlertRuleRow, path string, compErr error) {
 	e.log.Error("compile rule for "+path, "rule_id", rule.ID, "err", compErr)
-	if _, err := e.rules.SetAlertRuleStatusIf(ctx, rule.OrgID, rule.ID, "error", "active"); err != nil {
+	if _, err := e.rules.SetAlertRuleStatusIfUnchanged(ctx, rule, "error"); err != nil {
 		e.log.Error("set uncompilable rule to error", "rule_id", rule.ID, "err", err)
 	}
 }
@@ -957,7 +1077,7 @@ func (e *Evaluator) failUncompilableRule(ctx context.Context, rule *store.AlertR
 // stored conditions. rule.Logic and rule.Conditions are stored as separate DB columns;
 // we reconstruct the Rule IR directly rather than re-parsing full DSL JSON.
 func (e *Evaluator) loadAndCompileRule(rule *store.AlertRuleRow) (*dsl.CompiledRule, error) {
-	if compiled, ok := e.cache.Get(rule.ID, int(rule.DslVersion)); ok {
+	if compiled, ok := e.cache.Get(rule.ID, int(rule.DslVersion), rule.UpdatedAt); ok {
 		return compiled, nil
 	}
 	conditions, err := dsl.ParseConditions(rule.Conditions)
@@ -972,7 +1092,7 @@ func (e *Evaluator) loadAndCompileRule(rule *store.AlertRuleRow) (*dsl.CompiledR
 	if err != nil {
 		return nil, fmt.Errorf("compile rule %s: %w", rule.ID, err)
 	}
-	e.cache.Set(rule.ID, int(rule.DslVersion), compiled)
+	e.cache.Set(rule.ID, int(rule.DslVersion), rule.UpdatedAt, compiled)
 	return compiled, nil
 }
 
@@ -1306,6 +1426,32 @@ func (e *Evaluator) writeCursor(ctx context.Context, feedName string, cur evalCu
 		return fmt.Errorf("write cursor %s: %w", feedName, err)
 	}
 	return nil
+}
+
+// recordRun writes the alert_rule_runs row of a finished evaluation of rule on path. A
+// failed write is logged and does not fail the evaluation, whose events are committed: it
+// leaves the run without a row, or its row in status 'running'.
+func (e *Evaluator) recordRun(ctx context.Context, rule *store.ActiveRuleRow, path string, candidatesEval, matchCount int, partial bool, evalErr error) {
+	run, err := e.rules.InsertAlertRuleRun(ctx, rule.ID, rule.OrgID, path)
+	if err != nil {
+		status, _ := runStatus(partial, evalErr)
+		e.logRunNotRecorded(rule.ID, path, status, err)
+		return
+	}
+	e.completeRun(ctx, run.ID, rule.ID, path, candidatesEval, matchCount, partial, evalErr)
+}
+
+// completeRun writes the outcome of an evaluation of the rule on path to its
+// alert_rule_runs row. A failed write is logged and leaves the row in status 'running'.
+func (e *Evaluator) completeRun(ctx context.Context, runID, ruleID uuid.UUID, path string, candidatesEval, matchCount int, partial bool, evalErr error) {
+	status, errMsg := runStatus(partial, evalErr)
+	if err := e.rules.UpdateAlertRuleRun(ctx, runID, status, int32(candidatesEval), int32(matchCount), errMsg); err != nil { //nolint:gosec // G115: summed over the CVEs of one run; assumes fewer than 2^31 of them
+		e.logRunNotRecorded(ruleID, path, status, err)
+	}
+}
+
+func (e *Evaluator) logRunNotRecorded(ruleID uuid.UUID, path, status string, err error) {
+	e.log.Error("record rule run", "rule_id", ruleID, "path", path, "status", status, "err", err)
 }
 
 // runStatus returns the run status string and optional error message for UpdateAlertRuleRun.

@@ -11,20 +11,27 @@ docker compose -f docker/compose.yml -f docker/compose.prod.yml --env-file .env 
   exec -T postgres pg_dump -Fc -U cvert_ops cvert_ops > backup_pre_upgrade_$(date +%Y%m%d_%H%M%S).dump
 ```
 
-### 2. Pull the Latest Image
+### 2. Build the New Image
+
+Compose builds the app's image from the checkout; no image is published. Note the commit you are on, which a rollback needs, then update the checkout and build. The app keeps running on the old image until you restart it:
 
 ```bash
-docker compose -f docker/compose.yml -f docker/compose.prod.yml pull
+git rev-parse HEAD   # the commit to go back to
+git pull origin main
+docker compose -f docker/compose.yml -f docker/compose.prod.yml \
+  --profile app --env-file .env build
 ```
 
-Or if building from source:
+To update the Postgres and Caddy images as well:
 
 ```bash
-git pull origin main
-docker compose -f docker/compose.yml -f docker/compose.prod.yml build
+docker compose -f docker/compose.yml -f docker/compose.prod.yml \
+  --profile app --env-file .env pull --ignore-buildable
 ```
 
 ### 3. Restart Services
+
+**Check the retention settings.** The server does not start when a retention window (`RETENTION_*_DAYS`, `RETENTION_JOB_QUEUE_HOURS`, `AI_LOG_RETENTION_DAYS`) is 0 or below -1. Set -1 to keep that data for ever, or how long to keep it. It also does not start when `RETENTION_MAX_RUNTIME_SECONDS` is outside 1 to 540. The first cleanup runs within seconds of the start and deletes everything past its window, so set the windows before you start the new version.
 
 **If the upgrade includes migration 74** (the database is at version 73 or lower), first stop every `serve` and `worker` process that uses the database, on every host. Migration 74 stores each alert's delivery payload on its alert event. A process of the earlier version that runs after the migration writes events without a payload, and an alert whose delivery was not queued is then never recovered. An alert that was already waiting for recovery before the upgrade is not recovered either. For the Compose install, stop the app and let it finish its work:
 
@@ -44,24 +51,31 @@ Migrations run automatically on startup. The app acquires an advisory lock to pr
 
 ### 4. Verify the Upgrade
 
+**If the installation has users but no site admin**, nobody can open the admin pages or the admin endpoints below. An upgrade does not choose one: give the role to an account with the command in [Create First Admin User](getting-started.md#5-create-first-admin-user).
+
+`ACCESS_TOKEN` is the session of a site admin; see [Admin Endpoints from the Command Line](production.md#admin-endpoints-from-the-command-line).
+
 ```bash
 # Check version
-curl -s https://your-domain.com/api/v1/admin/version
+curl -s -b "access_token=$ACCESS_TOKEN" https://your-domain.com/api/v1/admin/version
 
 # Run health check
 curl -s https://your-domain.com/readyz
 
-# Run doctor (requires admin auth)
-curl -s -H "Authorization: Bearer $TOKEN" https://your-domain.com/api/v1/admin/doctor
+# Run doctor
+curl -s -b "access_token=$ACCESS_TOKEN" https://your-domain.com/api/v1/admin/doctor
 ```
 
 Or use the CLI:
 
 ```bash
-docker compose exec app /cvert-ops doctor
+docker compose -f docker/compose.yml -f docker/compose.prod.yml \
+  --profile app --env-file .env exec app /cvert-ops doctor
 ```
 
 All doctor checks should return `pass`.
+
+Some releases change how a CVE's material hash is computed; the release notes say which. Stored CVEs then get a new hash when a feed next updates them, and an alert rule that already fired for such a CVE can fire for it once more.
 
 ## Accounts Whose Emails Differ Only in Case
 
@@ -79,6 +93,45 @@ Migration 75 allows one account per email address, whatever its letter case. If 
 4. Start the server, or run `cvert-ops migrate`, again.
 
 If migration 75 was interrupted, or stopped with `could not create unique index "users_email_lower_uq"` because an account with a shared address was created while it ran, follow the same steps. Step 1 then may list no account; go on with step 3.
+
+## CPE Watchlists, Red Hat and Microsoft Products
+
+Red Hat, and some records of the CVE Program, name products in the CPE 2.2 form (`cpe:/o:redhat:enterprise_linux:9`). Versions that stored these names as sent could not match them with any CPE watchlist item. They are stored in the CPE 2.3 form (`cpe:2.3:o:redhat:enterprise_linux:9:*:*:*:*:*:*:*`), so an item you already have, such as `cpe:2.3:o:redhat:enterprise_linux:`, can start to match CVEs from Red Hat, and its rules send more alerts.
+
+Earlier versions also stored a Red Hat release only once it had a fix. A release without one is stored too when Red Hat gives its state as "Affected", "Will not fix", "Fix deferred" or "Out of support scope", so an item for that release matches the CVE. A release that is only "Not affected" or "Under investigation" is not stored.
+
+Microsoft's security advisories (the `msrc` feed) name products and give no CPE. Earlier versions stored the names, such as `Windows Server 2022 <10.0.20348.4773`, as if they were CPEs, and no item could match them. They are stored as product names instead, used where neither the CVE record nor NVD's copy of it names Microsoft. An `affected.cpe_product` condition such as `microsoft:windows_server_2022` matches them. A CPE watchlist item still matches a Microsoft product only through the CPEs of NVD or the CVE record.
+
+A CVE stored by an earlier version stays as it is until its source next changes the record and the feed reads it again. To convert every stored CVE instead, make the feeds read all their records again:
+
+1. Stop every `serve` and `worker` process, so that no running feed job writes its position back.
+2. Connect to the database as the user that runs migrations and clear the feeds' positions: `UPDATE feed_sync_state SET cursor_json = NULL WHERE feed_name IN ('redhat', 'mitre');`. Add `'msrc'` to the list to convert Microsoft's names too. That removes the names from the CPE lists but adds few matches, because nearly every such CVE's own record names Microsoft already.
+3. Start the upgraded processes.
+
+The Red Hat feed reads two records a second and the Microsoft feed one, so a full read takes hours, over several runs. Each CVE whose list of CPEs changes gets a new material hash: every alert rule that matches it, on whatever condition, can fire once more. That is most of Red Hat's CVEs and, with `'msrc'`, nearly all of Microsoft's.
+
+## Alert Rules and Saved Searches Without a Value
+
+Earlier versions stored an alert rule or a saved search with a list that names nothing: `[]`, `null` or a list with a `null` in it. `not_in` and `contains_all` with an empty list matched every CVE, `in` and `contains_any` matched none, and a `null` item was read as an empty text. The API refuses such values, and those that are already stored are not evaluated:
+
+- An alert rule that is running goes to status `error` the next time it is evaluated. It sends no more alerts, and nobody is notified of that. The server logs one line with the rule's ID and the reason. Other rules are not affected.
+- An alert rule that is not running keeps its status, and activating it answers 422 with the reason.
+- Running a saved search answers 422 with the reason.
+
+Migrations change none of them, because only their owner knows what the list was meant to hold. To find them before or after the upgrade:
+
+1. Connect to the database as the user that runs migrations and list them:
+   ```sql
+   SELECT 'alert rule' AS kind, org_id, id, name, status FROM alert_rules
+   WHERE deleted_at IS NULL AND (jsonb_path_exists(conditions, '$[*].value[*] ? (@ == null)')
+      OR jsonb_path_exists(conditions, 'strict $[*].value ? (@.type() == "array" && @.size() == 0)', silent => true))
+   UNION ALL
+   SELECT 'saved search', org_id, id, name, NULL FROM saved_searches
+   WHERE deleted_at IS NULL AND (jsonb_path_exists(query_json, '$.conditions[*].value[*] ? (@ == null)')
+      OR jsonb_path_exists(query_json, 'strict $.conditions[*].value ? (@.type() == "array" && @.size() == 0)', silent => true));
+   ```
+2. Have a member of each organization open the rule or the search in the web application, choose **Edit**, and give the list its items or remove the condition. The page names the condition at fault. With the API, send the corrected `conditions` or `query_json` with `PATCH`.
+3. A rule in status `error` stays there when it is corrected. Choose **Activate** on its page, or send `"enabled": true` with the correction.
 
 ## Rollback Procedure
 
@@ -124,10 +177,12 @@ Other installs did not hold these privileges before migration 55 and can skip th
 
 ### 3. Restore the Previous Image
 
+Check out the commit you noted before the upgrade and build it again:
+
 ```bash
-# Tag or note the previous image version before upgrading
+git checkout <previous commit>
 docker compose -f docker/compose.yml -f docker/compose.prod.yml \
-  --profile app --env-file .env up -d --no-build
+  --profile app --env-file .env up -d --build
 ```
 
 ### 4. Restore from Backup (if needed)

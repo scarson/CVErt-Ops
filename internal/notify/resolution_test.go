@@ -5,9 +5,8 @@ package notify_test
 import (
 	"context"
 	"encoding/json"
-	"io"
-	"net/http"
-	"net/http/httptest"
+	"errors"
+	"log/slog"
 	"reflect"
 	"strconv"
 	"strings"
@@ -58,7 +57,64 @@ func pendingResolutionItems(t *testing.T, s *testutil.TestDB, ctx context.Contex
 	return items
 }
 
-func TestFanoutResolution_ReasonFollowsCVEStatus(t *testing.T) {
+// resolveWithDelivery makes the rule active, records a fire of it for the ingested CVE
+// cveID and resolves that event with the dispatcher's resolution delivery, as the
+// evaluator does. It fatals the test unless the resolve is one to notify.
+func resolveWithDelivery(t *testing.T, s *testutil.TestDB, ctx context.Context, debounceSeconds int, orgID, ruleID uuid.UUID, cveID string) {
+	t.Helper()
+	if err := s.SetAlertRuleStatus(ctx, orgID, ruleID, "active"); err != nil {
+		t.Fatalf("SetAlertRuleStatus(active): %v", err)
+	}
+	mustRecordFire(t, s, ctx, orgID, ruleID, cveID)
+	delivery, err := notify.NewDispatcher(s.Store, debounceSeconds).ResolutionDelivery(ctx, cveID)
+	if err != nil {
+		t.Fatalf("ResolutionDelivery(%s): %v", cveID, err)
+	}
+	if notified, err := s.ResolveAlertEvent(ctx, ruleID, orgID, cveID, delivery); err != nil || !notified {
+		t.Fatalf("ResolveAlertEvent(%s) = %v, %v; want a resolution to notify", cveID, notified, err)
+	}
+}
+
+// TestResolutionDelivery_MissingCVE builds the delivery of a CVE that has no row: only the
+// ID, the general reason and the flags' zero values are known, and the debounce window is
+// the dispatcher's.
+func TestResolutionDelivery_MissingCVE(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	delivery, err := notify.NewDispatcher(s.Store, 120).ResolutionDelivery(context.Background(), "CVE-2025-7014")
+	if err != nil {
+		t.Fatalf("ResolutionDelivery: %v", err)
+	}
+	const want = `{"cve_id":"CVE-2025-7014","exploit_available":false,"in_cisa_kev":false,` +
+		`"reason":"CVE no longer matches this rule's conditions"}`
+	if string(delivery.Payload) != want {
+		t.Errorf("payload = %s, want %s", delivery.Payload, want)
+	}
+	if delivery.DebounceSeconds != 120 {
+		t.Errorf("debounce = %d, want the dispatcher's 120", delivery.DebounceSeconds)
+	}
+}
+
+// TestResolutionDelivery_FailedReadIsAnError makes the read of an existing, rejected CVE
+// fail with a cancelled context. The dispatcher returns the error and no delivery: a
+// payload without the row would leave out the CVE's data and state the general reason.
+func TestResolutionDelivery_FailedReadIsAnError(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	const cveID = "CVE-2025-7015"
+	ingestCVE(t, s, context.Background(), cveID, "Rejected", 4.3, true)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	delivery, err := notify.NewDispatcher(s.Store, 120).ResolutionDelivery(ctx, cveID)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("ResolutionDelivery with a failed read: error %v, want context.Canceled", err)
+	}
+	if delivery != nil {
+		t.Errorf("ResolutionDelivery with a failed read = %s, want no delivery", delivery.Payload)
+	}
+}
+
+func TestResolutionDelivery_ReasonFollowsCVEStatus(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -86,14 +142,12 @@ func TestFanoutResolution_ReasonFollowsCVEStatus(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rule := mustCreateAlertRule(t, s, ctx, org.ID, "ResolutionReason "+tc.name)
 			chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "ResolutionReason "+tc.name)
-			if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
+			if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
 				t.Fatalf("BindChannelToRule: %v", err)
 			}
 			ingestCVE(t, s, ctx, tc.cveID, tc.status, 4.3, tc.retracted)
 
-			if err := notify.NewDispatcher(s.Store, 300).FanoutResolution(ctx, org.ID, rule.ID, tc.cveID); err != nil {
-				t.Fatalf("FanoutResolution: %v", err)
-			}
+			resolveWithDelivery(t, s, ctx, 300, org.ID, rule.ID, tc.cveID)
 
 			items := pendingResolutionItems(t, s, ctx, rule.ID, chanID)
 			if len(items) != 1 {
@@ -109,22 +163,20 @@ func TestFanoutResolution_ReasonFollowsCVEStatus(t *testing.T) {
 	}
 }
 
-func TestFanoutResolution_CarriesCurrentScore(t *testing.T) {
+func TestResolutionDelivery_CarriesCurrentScore(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	org := s.MustCreateOrg(t, ctx, "ResolutionScoreOrg")
 	rule := mustCreateAlertRule(t, s, ctx, org.ID, "ResolutionScoreRule")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "ResolutionScoreChan")
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 	const cveID = "CVE-2025-7010"
 	ingestCVE(t, s, ctx, cveID, "Analyzed", 4.3, false)
 
-	if err := notify.NewDispatcher(s.Store, 300).FanoutResolution(ctx, org.ID, rule.ID, cveID); err != nil {
-		t.Fatalf("FanoutResolution: %v", err)
-	}
+	resolveWithDelivery(t, s, ctx, 300, org.ID, rule.ID, cveID)
 
 	items := pendingResolutionItems(t, s, ctx, rule.ID, chanID)
 	if len(items) != 1 || items[0].CVSSV3Score == nil || *items[0].CVSSV3Score != 4.3 {
@@ -132,19 +184,19 @@ func TestFanoutResolution_CarriesCurrentScore(t *testing.T) {
 	}
 }
 
-// TestFanoutResolution_FullCVESnapshot sends a resolution for a CVE with every snapshot
+// TestResolutionDelivery_FullCVESnapshot sends a resolution for a CVE with every snapshot
 // field set: the entry carries each of the CVE row's values, read by the dispatcher's
 // snapshot builder. The three scores are distinct and the exploit and KEV flags differ,
 // so a builder that passes one in another's place fails. Characterization: it describes
 // the builder as it is.
-func TestFanoutResolution_FullCVESnapshot(t *testing.T) {
+func TestResolutionDelivery_FullCVESnapshot(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	org := s.MustCreateOrg(t, ctx, "ResolutionFullOrg")
 	rule := mustCreateAlertRule(t, s, ctx, org.ID, "ResolutionFullRule")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "ResolutionFullChan")
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 
@@ -167,9 +219,7 @@ func TestFanoutResolution_FullCVESnapshot(t *testing.T) {
 	}
 	applyEPSSScore(t, s, ctx, cveID, epssScore)
 
-	if err := notify.NewDispatcher(s.Store, 300).FanoutResolution(ctx, org.ID, rule.ID, cveID); err != nil {
-		t.Fatalf("FanoutResolution: %v", err)
-	}
+	resolveWithDelivery(t, s, ctx, 300, org.ID, rule.ID, cveID)
 
 	var raw []byte
 	if err := s.DB().QueryRowContext(ctx,
@@ -201,7 +251,7 @@ func TestFanoutResolution_FullCVESnapshot(t *testing.T) {
 	}
 }
 
-func TestFanoutResolution_EveryBoundChannelGetsOneDelivery(t *testing.T) {
+func TestResolutionDelivery_EveryBoundChannelGetsOneDelivery(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -213,15 +263,13 @@ func TestFanoutResolution_EveryBoundChannelGetsOneDelivery(t *testing.T) {
 	channels := make([]uuid.UUID, 2)
 	for i, name := range []string{"ResolutionChanA", "ResolutionChanB"} {
 		chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, name)
-		if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
+		if _, err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
 			t.Fatalf("BindChannelToRule: %v", err)
 		}
 		channels[i] = chanID
 	}
 
-	if err := notify.NewDispatcher(s.Store, 300).FanoutResolution(ctx, org.ID, rule.ID, cveID); err != nil {
-		t.Fatalf("FanoutResolution: %v", err)
-	}
+	resolveWithDelivery(t, s, ctx, 300, org.ID, rule.ID, cveID)
 
 	for _, chanID := range channels {
 		if items := pendingResolutionItems(t, s, ctx, rule.ID, chanID); len(items) != 1 {
@@ -230,14 +278,14 @@ func TestFanoutResolution_EveryBoundChannelGetsOneDelivery(t *testing.T) {
 	}
 }
 
-// TestFanoutResolution_SkipsOtherOrgChannel sends a resolution for a rule bound to a
+// TestResolutionDelivery_SkipsOtherOrgChannel sends a resolution for a rule bound to a
 // channel of its own org and to a channel of another org. The bind handler refuses a
 // channel of another org, and the schema does not, since the binding's foreign key names
 // the channel by ID alone, so the test writes that binding row with the superuser pool.
 // The channel list is read with row-level security bypassed, so only the query's org
 // condition keeps the other org's channel out: only the rule's org's channel gets a
 // resolution delivery.
-func TestFanoutResolution_SkipsOtherOrgChannel(t *testing.T) {
+func TestResolutionDelivery_SkipsOtherOrgChannel(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -246,7 +294,7 @@ func TestFanoutResolution_SkipsOtherOrgChannel(t *testing.T) {
 	rule := mustCreateAlertRule(t, s, ctx, org.ID, "ResolutionOtherOrgChanRule")
 	own, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "ResolutionOtherOrgChanOwn")
 	foreign, _ := mustCreateNotificationChannel(t, s, ctx, other.ID, "ResolutionOtherOrgChanForeign")
-	if err := s.BindChannelToRule(ctx, rule.ID, own, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, own, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 	if _, err := s.DB().ExecContext(ctx,
@@ -257,9 +305,7 @@ func TestFanoutResolution_SkipsOtherOrgChannel(t *testing.T) {
 	const cveID = "CVE-2025-7013"
 	ingestCVE(t, s, ctx, cveID, "Analyzed", 4.3, false)
 
-	if err := notify.NewDispatcher(s.Store, 300).FanoutResolution(ctx, org.ID, rule.ID, cveID); err != nil {
-		t.Fatalf("FanoutResolution: %v", err)
-	}
+	resolveWithDelivery(t, s, ctx, 300, org.ID, rule.ID, cveID)
 
 	if items := pendingResolutionItems(t, s, ctx, rule.ID, own); len(items) != 1 || items[0].CVEID != cveID {
 		t.Errorf("the rule's org's channel: resolution items %+v, want one for %s", items, cveID)
@@ -286,38 +332,27 @@ var resolutionWorkerConfig = notify.WorkerConfig{
 // delivers it, and returns the request body the receiver got.
 func webhookBodyAfterDelivery(t *testing.T, s *testutil.TestDB, ctx context.Context, name string, enqueue func(orgID, ruleID uuid.UUID)) []byte {
 	t.Helper()
-	bodies := make(chan []byte, 1)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Errorf("read webhook body: %v", err)
-		}
-		bodies <- body
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
+	recv := newWebhookReceiver(t, nil)
 
 	org := s.MustCreateOrg(t, ctx, name)
 	rule := mustCreateAlertRule(t, s, ctx, org.ID, name)
-	cfg, _ := json.Marshal(map[string]string{"url": srv.URL})
+	cfg, _ := json.Marshal(map[string]string{"url": recv.URL})
 	chanRow, _, err := notify.CreateChannel(s, ctx, org.ID, name, "webhook", json.RawMessage(cfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}
-	if err := s.BindChannelToRule(ctx, rule.ID, chanRow.ID, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanRow.ID, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 	enqueue(org.ID, rule.ID)
 
-	runClaimUntilAttempted(t, s, ctx, newTestWorker(s, plainHTTPClient(), resolutionWorkerConfig))
+	runClaimUntilAttempted(t, s, ctx, newTestWorker(s, receiverClient(t, recv.URL), resolutionWorkerConfig))
 
-	select {
-	case body := <-bodies:
-		return body
-	default:
-		t.Fatal("webhook receiver got no request")
-		return nil
+	bodies := recv.received()
+	if len(bodies) != 1 {
+		t.Fatalf("webhook receiver got %d requests, want 1", len(bodies))
 	}
+	return bodies[0]
 }
 
 func TestWorker_ResolutionWebhookBodyNamesEventType(t *testing.T) {
@@ -328,9 +363,7 @@ func TestWorker_ResolutionWebhookBodyNamesEventType(t *testing.T) {
 	ingestCVE(t, s, ctx, cveID, "Rejected", 4.3, true)
 
 	body := webhookBodyAfterDelivery(t, s, ctx, "ResolutionWebhook", func(orgID, ruleID uuid.UUID) {
-		if err := notify.NewDispatcher(s.Store, 0).FanoutResolution(ctx, orgID, ruleID, cveID); err != nil {
-			t.Fatalf("FanoutResolution: %v", err)
-		}
+		resolveWithDelivery(t, s, ctx, 0, orgID, ruleID, cveID)
 	})
 
 	var got struct {
@@ -389,27 +422,28 @@ func TestWorker_ResolutionEmailReachesSMTP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}
-	if err := s.BindChannelToRule(ctx, rule.ID, chanRow.ID, org.ID); err != nil {
+	if _, err := s.BindChannelToRule(ctx, rule.ID, chanRow.ID, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
 	}
 	const cveID = "CVE-2025-7022"
 	ingestCVE(t, s, ctx, cveID, "Analyzed", 4.3, false)
-	if err := notify.NewDispatcher(s.Store, 0).FanoutResolution(ctx, org.ID, rule.ID, cveID); err != nil {
-		t.Fatalf("FanoutResolution: %v", err)
-	}
+	resolveWithDelivery(t, s, ctx, 0, org.ID, rule.ID, cveID)
 
 	port := closedPort(t)
 	portNum, err := strconv.Atoi(port)
 	if err != nil {
 		t.Fatalf("closed port %q: %v", port, err)
 	}
-	w := notify.NewWorker(s.Store, plainHTTPClient(), resolutionWorkerConfig, notify.FixedSMTP(notify.SmtpConfig{
+	w := notify.NewWorker(s.Store, receiverClient(t), resolutionWorkerConfig, notify.FixedSMTP(notify.SmtpConfig{
 		Host: "127.0.0.1", // nothing listens on port
 		Port: portNum,
 		From: "test@example.com",
 	}), "https://cvert.example.com", notify.SecretKeys)
+	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
-	if lastError, _ := scanDeliveryErrors(t, s, ctx, chanRow.ID); !strings.Contains(lastError, "dial tcp 127.0.0.1:"+port) {
+	lastError, _ := scanDeliveryErrors(t, s, ctx, chanRow.ID)
+	assertLogged(t, logs, slog.LevelWarn, "delivery failed", "type=email", "err="+strconv.Quote(lastError), "attempt=1")
+	if !strings.Contains(lastError, "dial tcp 127.0.0.1:"+port+":") {
 		t.Errorf("last_error = %q, want a failed dial to the SMTP address 127.0.0.1:%s", lastError, port)
 	}
 

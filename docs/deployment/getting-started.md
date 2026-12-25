@@ -16,7 +16,7 @@ cd cvert-ops
 cp .env.example .env
 ```
 
-Edit `.env` and set the required variables. Docker Compose builds the app's `DATABASE_URL` from these; `DATABASE_URL` in `.env` is only for running the binary outside Compose:
+Edit `.env` and set the required variables. Docker Compose builds the app's `DATABASE_URL` from these; `DATABASE_URL` and `DATABASE_URL_MIGRATE` in `.env` are only for running the binary outside Compose, and hold the same two passwords:
 
 ```bash
 # Required
@@ -90,14 +90,23 @@ docker compose -f docker/compose.yml --env-file .env --profile app run --rm migr
 
 ## 5. Create First Admin User
 
-Register the first user through the API or web UI. Then promote them to site admin via the database:
+Register the first user with an email address and a password, at `/register` in the web UI or through `POST /api/v1/auth/register`. This works in both registration modes. That user is the site admin and the owner of a first organization.
+
+An instance has at most one site admin, and neither the API nor the web UI can change who it is. Set it in the database in two cases:
+
+- The first user signed up through GitHub or Google, which makes nobody site admin.
+- Another user is to be the site admin.
+
+The command takes the role from its holder, if there is one, and gives it to the account with the address you put in place of `admin@example.com`:
 
 ```bash
 docker compose -f docker/compose.yml --env-file .env exec postgres psql -U cvert_ops -d cvert_ops \
-  -c "UPDATE users SET is_site_admin = true WHERE lower(email) = lower('admin@example.com');"
+  -c "UPDATE users SET is_site_admin = false WHERE is_site_admin; UPDATE users SET is_site_admin = true WHERE lower(email) = lower('admin@example.com');"
 ```
 
-Once you have a site admin, they can manage all users, organizations, and system settings through the admin UI at `/admin/dashboard`.
+The last line of its output must be `UPDATE 1`. `UPDATE 0` means that no account has that address, and that the instance has no site admin until you run the command with the right one.
+
+The site admin manages users, organizations, feeds and deliveries in the web UI, from `/admin/dashboard`. After a change in the database, reload the web UI to see the admin pages.
 
 ## 6. Verify Installation
 
@@ -149,7 +158,7 @@ In production only Caddy publishes host ports, so everything else goes through y
 |----------|-------------|
 | `POSTGRES_PASSWORD` | Postgres superuser password (Docker Compose) |
 | `APP_DB_PASSWORD` | Password of the restricted `cvert_ops_app` role (Docker Compose) |
-| `DATABASE_URL` | PostgreSQL connection string (running the binary outside Compose; Compose builds it) |
+| `DATABASE_URL` | PostgreSQL connection string of the app, as the restricted `cvert_ops_app` role (running the binary outside Compose; Compose builds it) |
 | `JWT_SECRET` | HMAC secret for JWT signing (≥32 bytes) |
 | `SSO_ENCRYPTION_KEY` | 32-byte hex key (`openssl rand -hex 32`) that encrypts SSO client secrets, TOTP secrets and webhook signing secrets; required by `serve` and `worker` |
 
@@ -161,7 +170,7 @@ In production only Caddy publishes host ports, so everything else goes through y
 | `APP_ENV` | `development` | Environment (`development`, `production`) |
 | `EXTERNAL_URL` | `http://localhost:8080` | Public-facing URL |
 | `FRONTEND_URL` | `/` | Frontend base path |
-| `SHUTDOWN_TIMEOUT_SECONDS` | `60` | Graceful shutdown timeout |
+| `SHUTDOWN_TIMEOUT_SECONDS` | `60` | Graceful shutdown timeout, for `serve` and `worker` |
 | `REGISTRATION_MODE` | `invite-only` | `invite-only` or `open` |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `LOG_FORMAT` | `json` | `json` or `text` |
@@ -170,7 +179,7 @@ In production only Caddy publishes host ports, so everything else goes through y
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `DATABASE_URL_MIGRATE` | (none) | Separate URL for migrations (superuser) |
+| `DATABASE_URL_MIGRATE` | `DATABASE_URL` | Connection string for migrations (`cvert-ops migrate`, and `serve` at startup), as the role that owns the schema |
 | `DB_MAX_CONNS` | `25` | Max pool connections |
 | `DB_MAX_CONN_IDLE_TIME` | `5m` | Max idle connection lifetime |
 | `DB_STATEMENT_TIMEOUT_MS` | `14000` | Statement timeout in milliseconds |
@@ -214,7 +223,7 @@ In production only Caddy publishes host ports, so everything else goes through y
 |----------|---------|-------------|
 | `NVD_API_KEY` | (none) | NVD API key (recommended for higher rate limits) |
 | `GITHUB_GHSA_TOKEN` | (none) | GitHub token for the GHSA feed (recommended for higher rate limits) |
-| `FEED_SCHEDULER_ENABLED` | `true` | Enable automatic feed scheduling |
+| `FEED_SCHEDULER_ENABLED` | `true` | Fetch the feeds automatically, built-in and generic. With `false`, a site admin can still run a feed by hand; alert rules, digests and retention cleanup run either way |
 
 ## Next Steps
 

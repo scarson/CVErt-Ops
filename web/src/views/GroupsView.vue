@@ -2,10 +2,11 @@
 <!-- ABOUTME: Admin+ can create/edit/delete groups and manage membership. -->
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, useTemplateRef } from 'vue'
 import client from '@/lib/api/client'
 import { useOrgRequests } from '@/composables/useOrgRequests'
 import { useOrgRole } from '@/composables/useOrgRole'
+import { useReturnFocus } from '@/composables/useReturnFocus'
 import GroupDialog from '@/components/settings/GroupDialog.vue'
 import type { GroupEntry } from '@/components/settings/GroupDialog.vue'
 import GroupMembersDialog from '@/components/settings/GroupMembersDialog.vue'
@@ -43,6 +44,10 @@ const deleteError = ref('')
 const membersDialogOpen = ref(false)
 const membersTarget = ref<GroupEntry | null>(null)
 const membersDialogKey = ref(0)
+const returnFocus = useReturnFocus(
+  () => groupDialogOpen.value || deleteDialogOpen.value,
+  useTemplateRef<HTMLHeadingElement>('heading'),
+)
 
 const { atLeast } = useOrgRole()
 const isAdmin = computed(() => atLeast('admin'))
@@ -127,15 +132,18 @@ async function confirmDelete() {
   const id = deleteTarget.value.id
 
   try {
-    const { error: fetchError } = await client.DELETE('/orgs/{org_id}/groups/{group_id}', {
+    const { error: fetchError, response } = await client.DELETE('/orgs/{org_id}/groups/{group_id}', {
       params: { path: { org_id: orgId, group_id: id } },
     })
     if (!isCurrent()) return
 
-    if (!fetchError) {
+    // A 404 means that the group is gone, for example by an earlier try whose answer was lost.
+    if (!fetchError || response.status === 404) {
       groups.value = groups.value.filter((g) => g.id !== id)
       deleteDialogOpen.value = false
       deleteTarget.value = null
+      // The list on its way may still hold the group.
+      if (loading.value) fetchGroups()
     } else {
       deleteError.value = 'Failed to delete group. Please try again.'
     }
@@ -167,9 +175,9 @@ function formatDate(dateStr: string): string {
 <template>
   <div class="space-y-6">
     <!-- Header -->
-    <div class="flex items-center justify-between">
+    <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
-        <h1 class="text-2xl font-semibold tracking-tight">Groups</h1>
+        <h1 ref="heading" tabindex="-1" class="text-2xl font-semibold tracking-tight">Groups</h1>
         <p class="text-sm text-muted-foreground">
           Organize members into groups for watchlist sharing
         </p>
@@ -185,8 +193,8 @@ function formatDate(dateStr: string): string {
     </div>
 
     <div aria-live="polite">
-      <!-- Loading state -->
-      <div v-if="loading" class="flex items-center justify-center py-16 text-muted-foreground">
+      <!-- Loading state. Rows that load again stay, and with them the button that keyboard focus returns to. -->
+      <div v-if="loading && groups.length === 0" class="flex items-center justify-center py-16 text-muted-foreground">
         <Loader2 class="mr-2 size-5 animate-spin" aria-hidden="true" />
         Loading groups...
       </div>
@@ -282,6 +290,8 @@ function formatDate(dateStr: string): string {
       :group="editTarget"
       @update:open="groupDialogOpen = $event"
       @saved="onGroupSaved"
+      @closed="returnFocus"
+      @unconfirmed="fetchGroups"
     />
 
     <!-- Members dialog; its key drops the responses to an earlier opening -->
@@ -296,7 +306,7 @@ function formatDate(dateStr: string): string {
 
     <!-- Delete confirmation dialog -->
     <AlertDialog :open="deleteDialogOpen" @update:open="deleteDialogOpen = deleting || $event">
-      <AlertDialogContent>
+      <AlertDialogContent @close-auto-focus="returnFocus">
         <AlertDialogHeader>
           <AlertDialogTitle>Are you sure?</AlertDialogTitle>
           <AlertDialogDescription>

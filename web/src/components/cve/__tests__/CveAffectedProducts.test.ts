@@ -171,6 +171,24 @@ describe('CveAffectedProducts', () => {
       expect(cards[1]!.text()).toContain('All versions: unknown')
     })
 
+    // MSRC's product names are in this list, for a CVE another authority numbered.
+    it('does not give a vendor statement as the CNA\'s', () => {
+      const wrapper = mountSection({
+        cnaAffected: [
+          {
+            vendor: 'Microsoft',
+            product: 'Microsoft Edge (Chromium-based)',
+            versions: [{ less_than: '143.0.3650.80', status: 'affected' }],
+          },
+        ],
+      })
+
+      expect(wrapper.find('h3').text()).toBe('Published by the CVE Numbering Authority or the vendor')
+      expect(wrapper.find('[data-testid="cna-version"]').text()).toContain(
+        'Up to, but not including, 143.0.3650.80',
+      )
+    })
+
     it('shows where the status changes inside a range', () => {
       expect(
         cnaVersions([
@@ -222,10 +240,15 @@ describe('CveAffectedProducts', () => {
       expect(list.text()).toContain(cpe)
     })
 
-    // Some feeds, such as MSRC, state what is affected only in this list.
+    // Red Hat's record of a CVE states what is affected only in this list.
     it('opens the list when nothing else says what is affected', () => {
       const wrapper = mountSection({
-        cpes: [{ cpe: 'Windows Server 2025', cpe_normalized: 'windows server 2025' }],
+        cpes: [
+          {
+            cpe: 'cpe:2.3:o:redhat:enterprise_linux:9:*:*:*:*:*:*:*',
+            cpe_normalized: 'cpe:2.3:o:redhat:enterprise_linux:9:*:*:*:*:*:*:*',
+          },
+        ],
       })
 
       expect(wrapper.text()).not.toContain('No affected products listed')

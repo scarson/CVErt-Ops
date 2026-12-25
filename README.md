@@ -62,15 +62,15 @@ Rules compile to an internal bytecode representation and evaluate across three p
 
 Alert events fan out to configurable notification channels:
 
-- **Webhook** — Outbound HTTP POST with HMAC signing, SSRF protection, and automatic retry
+- **Webhook** — Outbound HTTP POST with HMAC signing, SSRF protection, and automatic retry. The channel's `format` sets the body: CVErt Ops JSON (`json`), Slack messages (`slack`) or Microsoft Teams cards (`teams`; setup in [docs/microsoft-teams.md](docs/microsoft-teams.md))
 - **Email** — SMTP delivery with templated messages
 - **Digest** — Scheduled summary reports with severity threshold filtering
 
-Delivery is transactionally safe — the worker claims a job, commits the transaction, makes the outbound call, then records the result. No open database transactions during HTTP calls. Failed deliveries can be inspected and replayed through the API.
+Delivery is transactionally safe — the worker claims a job, commits the transaction, makes the outbound call, then records the result. No open database transactions during HTTP calls. Failed deliveries can be inspected and replayed through the API and the web UI.
 
 ### Scheduled Reports
 
-Configure recurring digest reports scoped to an org. Reports query for CVEs matching a severity threshold over a time window and deliver results to bound notification channels. Timezone-aware scheduling ensures reports arrive when expected.
+Configure daily or weekly digest reports scoped to an org. Each digest lists the new and changed CVEs since the report's last run that match its severity threshold and, if it names any, at least one of its watchlists, and goes to the bound notification channels. Timezone-aware scheduling ensures reports arrive when expected.
 
 ### AI-Powered Features
 
@@ -96,7 +96,7 @@ MFA can be required per-org or per-user, with TOTP (authenticator apps) and emai
 
 ### Enterprise SSO
 
-Organizations can configure OIDC-based single sign-on with domain-based auto-discovery. Supports GitHub OAuth, Google OIDC, and generic OIDC providers. Users can link SSO identities to existing accounts.
+Organizations on the Enterprise tier can connect their own OIDC identity provider. Members link their identity to their existing account while signed in, and then sign in at the connection's own address; the API also finds the connection for an email domain. GitHub and Google sign-in are set up for the whole instance.
 
 ### SCIM Provisioning
 
@@ -109,16 +109,17 @@ Site admins get a dedicated set of endpoints and UI views for:
 - Feed management (trigger, pause, resume, view logs)
 - Org and user management (disable/enable accounts, reset passwords, unlock lockouts)
 - Delivery inspection and bulk retry
-- Full-text reindexing, system config, and audit log access
+- System config and audit log access
+- Full-text reindexing, config reload and the security event log (endpoints only)
 - System health checks (`doctor` command and endpoint)
 
 ### Testing
 
-CVErt Ops has extensive test coverage — over 2,200 Go test functions across 200+ test files, plus 32 frontend test suites. Aggregate statement coverage is diluted by generated code (sqlc output), test infrastructure, and CLI boilerplate — all at 0% by design. Business logic packages where coverage matters most — alert DSL, feed adapters, auth, merge, retention, worker — sit consistently in the 80–100% range.
+The Go code and the frontend both have extensive test suites, which CI runs on pull requests. Aggregate statement coverage is diluted by generated code (sqlc output), test infrastructure, and CLI boilerplate; the packages where coverage matters most are the business logic: alert DSL, feed adapters, auth, merge, retention, worker.
 
-**Integration tests hit real infrastructure.** Over 100 test files run against a real PostgreSQL instance (via testcontainers) with full RLS enforcement, real migrations, and seeded data. API tests stand up real HTTP servers and exercise the full middleware stack — auth, RBAC, MFA, SCIM, CSRF, tier enforcement, rate limiting. No mocking away the hard parts.
+**Integration tests hit real infrastructure.** Tests that touch the database run against a real PostgreSQL instance (via testcontainers) with full RLS enforcement, real migrations, and seeded data. API tests stand up real HTTP servers and exercise the full middleware stack — auth, RBAC, MFA, SCIM, CSRF, tier enforcement, rate limiting. No mocking away the hard parts.
 
-**Shared test infrastructure** in `internal/testutil/` provides reusable helpers: a managed test database with automatic migration, seed data utilities, a mock OIDC provider for SSO testing, and a local SMTP server for email delivery tests. `testutil.SeedCorpus` seeds a test database with 71 real advisory records across 8 feeds (NVD, MITRE, GHSA, OSV, KEV, MSRC, Red Hat, EPSS) by running captured upstream responses through the real merge pipeline — giving downstream tests (alert evaluation, search, reports) a realistic corpus without hand-crafted fixtures.
+**Shared test infrastructure** in `internal/testutil/` provides reusable helpers: a managed test database with automatic migration, seed data utilities, a mock OIDC provider for SSO testing, and a local SMTP server for email delivery tests. `testutil.SeedCorpus` seeds a test database with real advisory records from 8 feeds (NVD, MITRE, GHSA, OSV, KEV, MSRC, Red Hat, EPSS) by running captured upstream responses through the real merge pipeline — giving downstream tests (alert evaluation, search, reports) a realistic corpus without hand-crafted fixtures.
 
 **Feed adapter tests** use captured HTTP responses served via `httptest` to verify parsing, streaming, error handling, and rate limit compliance without hitting upstream APIs. Each adapter has a golden-file test that runs real captured responses end-to-end, catching upstream schema drift that unit tests with hand-crafted fixtures cannot detect. Alert DSL tests cover the compiler, evaluator, and all three evaluation paths (realtime, batch, EPSS). Notification delivery tests verify the transactional safety guarantees — claim, commit, deliver, record — with real database state.
 
@@ -151,7 +152,7 @@ CVErt Ops is a single Go binary (`cvert-ops`) with cobra subcommands covering ev
 | `cvert-ops serve` | HTTP API server + embedded background worker pool |
 | `cvert-ops worker` | Standalone worker pool (no HTTP) |
 | `cvert-ops migrate` | Database migrations |
-| `cvert-ops import-bulk` | Bulk-import CVE data from a file (dev seed / airgapped loader) |
+| `cvert-ops import-bulk` | Not implemented yet: only logs a message. Planned to bulk-import CVE data from a file |
 | `cvert-ops doctor` | System health checks (DB, feeds, config, migrations) |
 | `cvert-ops validate-feeds` | Validate feed configuration without running a sync; `--list-presets` prints the vendor presets |
 | `cvert-ops quota` | Manage per-org AI quota (`set`/`get`/`list`/`delete`) |
@@ -268,7 +269,8 @@ cd web && npm run type-check         # TypeScript type checking
 
 CVErt Ops is configured via environment variables. Copy `.env.example` to `.env` and adjust for your environment. Key variables include:
 
-- `DATABASE_URL` — PostgreSQL connection string
+- `DATABASE_URL` — PostgreSQL connection string of the app, which connects as the restricted `cvert_ops_app` role so that row-level security applies to it
+- `DATABASE_URL_MIGRATE` — PostgreSQL connection string for migrations (`cvert-ops migrate`, and `serve` at startup), which connect as the role that owns the schema
 - `JWT_SECRET` — Secret for signing JWTs
 - `SSO_ENCRYPTION_KEY` — 32-byte hex key (`openssl rand -hex 32`) that encrypts SSO client secrets, TOTP secrets and webhook signing secrets; `serve` and `worker` refuse to start without it
 - `REGISTRATION_MODE` — `open` or `invite-only` (default: `invite-only`)

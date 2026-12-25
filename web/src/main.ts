@@ -6,6 +6,7 @@ import { createPinia } from 'pinia'
 import App from './App.vue'
 import router, { handlePasswordChangeRequired } from './router'
 import { setOrgAccessHandler, setPasswordChangeRequiredHandler } from './lib/api/client'
+import { dropUnsavedChanges } from './composables/useUnsavedChanges'
 import { onSignedInUserChangedElsewhere, useAuthStore } from './stores/auth'
 import './assets/main.css'
 
@@ -21,8 +22,12 @@ setPasswordChangeRequiredHandler(() => handlePasswordChangeRequired(router))
 // suspension banner follow it.
 setOrgAccessHandler((orgId, suspended) => useAuthStore().setOrgSuspended(orgId, suspended))
 // Reloading drops everything loaded for the earlier user, and the route guard
-// then asks the server who is signed in.
-onSignedInUserChangedElsewhere(() => window.location.reload())
+// then asks the server who is signed in. Unsaved changes must not hold it up: they would
+// be saved as the other user.
+onSignedInUserChangedElsewhere(() => {
+  dropUnsavedChanges()
+  window.location.reload()
+})
 app.config.errorHandler = (err, instance, info) => {
   console.error('Unhandled error:', err, info)
 }

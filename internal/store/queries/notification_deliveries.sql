@@ -165,7 +165,7 @@ LIMIT 1;
 INSERT INTO notification_deliveries (org_id, report_id, channel_id, kind, payload, send_after)
 VALUES ($1, $2, $3, 'digest', $4, now());
 
--- name: ReplayDelivery :exec
+-- name: ReplayDelivery :execrows
 -- A replay sends every chunk again.
 UPDATE notification_deliveries
 SET status        = 'pending',

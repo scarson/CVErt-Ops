@@ -70,6 +70,29 @@ Items that the orchestrator and Astra could not agree on, proposed test deletion
 
 **For you.** The old test now adds nothing the new one does not assert more strictly, but the two are not identical, so under the brief its removal is yours to decide. Options: delete it; fold it into the new test's file as one more case; or leave it. The orchestrator recommends deleting it, because a test that accepts every status but 200 reads as coverage and is not.
 
+### From PR #574, merged 2026-12-25: one proposed deletion and two production changes (open, needs Sam)
+
+PR #574 ("Alert and notification tests", from a cloud session its body names "Token budget orchestration") merged to `dev` at 08:45 UTC on 2026-12-25 as `d17006cb`, from Sam's GitHub account. It was not a campaign pull request and the campaign did not review it before it merged; the items below are from the `alert-notify` session's reading of it on `dev`.
+
+- **Proposed deletion, not done:** the pull request's body proposes deleting `TestEvaluatorActivation_KeysetPagination` (1,005 CVEs) because `TestEvaluateActivation_WritesEachPageOnce` (2,005 CVEs) covers nearly the same thing. The test is still there. The campaign's rule applies: a test is deleted only when it is provably identical to another, and any other deletion is Sam's. "Nearly the same" is not identical, so it stays until Sam says.
+- **Production change 1:** `RecordAlertEvent` (`internal/store/alert_rule.go`) returns `ErrFireWithoutPayload` and records nothing when an unsuspended org's match has no payload. Before, it stored an event that could never be delivered. The one production caller (`internal/alert/evaluator.go:697`) passes the payload its own query built.
+- **Production change 2:** `internal/notify/worker.go` logs a delivery whose channel was deleted at Info instead of Error. The delivery still fails as before, and a failed channel lookup is still an error.
+- **Three tests got slower**, by the pull request's own numbers, because they now seed through the merge pipeline: 2,005 CVEs from 4 to 10 s up to 13 to 17 s; 1,050 from 3 to 5 s up to 11 to 23 s; 1,005 from about 1 s up to 10 s. The `internal/alert` package as a whole got faster, 128 to 196 s down to 68 to 75 s.
+
+The campaign is reproducing the case comparison by name for the three packages and three break runs on `dev` (assigned to the `alert-notify` session at 08:48 UTC on 2026-12-25); the result goes in `review-pr-574-alert-and-notify-tests.md` in this directory.
+
+### Store, merge and feeds area finished: five items wait on Sam (2026-12-25, open, needs Sam)
+
+The `store-data` session closed its last findings with PR #595 and checked this list against dev `13fa6020`; Astra fact-checked it. The full text, with the 33 method names of item 3, is in `dev/implementation-log/2026-12-25T0935Z-store-merge-last-findings.md`. Nothing else waits on these.
+
+1. **Three EPSS tests that always skip** (`internal/feed/epss/apply_integration_test.go`). Two of the cases they stand for have no real test: the error for a file that is not valid gzip, and the warning when the model version changes. Write those two and delete the stubs (recommended), or only delete the stubs.
+2. **Five public store methods that nothing calls:** `AdminUpdateOrgTier`, `AdminSuspendOrg`, `AdminUnsuspendOrg`, `GetSCIMGroupByDisplayName`, `ListCVEs`. Delete (recommended) or keep.
+3. **33 public store methods that only tests or test helpers call** (new on 2026-12-25). Production reaches most of the same SQL another way, for example `CreateWatchlistWithinLimit` and never `CreateWatchlist`, so their tests cover the shared SQL and not the transaction production runs it in. For each: point its tests at the method production uses and delete it, or keep it as a test entry point. No recommendation without reading each one.
+4. **24 public store methods with no direct test in `internal/store`**, 19 of them with no direct test anywhere, against `dev/testing-pitfalls.md` section 7. Write the tests (recommended, starting with methods whose SQL enforces a rule, such as `SetAlertRuleStatusIf`), or relax the rule.
+5. **`testutil.SeedTestCVE`** inserts CVEs with raw SQL and is called 125 times under `internal`. This is the entry "A documented rule and 175 call sites disagree" below, with today's count. Allow it for tests that need only a minimal row (recommended; tests that read the search index would still have to move), or migrate every caller.
+
+Items 2 and 3 come from a compiler check: in a scratch copy of dev every public `*Store` method was renamed and only those needed to build `cmd/cvert-ops` and `cmd/cvert` were restored. A use through reflection would not show.
+
 ### Part of the campaign cannot finish until the fan-out change merges (2026-12-14, for Sam's information)
 
 **What holds what.** The fan-out-per-event implementation (session "Implement alert fan-out recorded on the event", branch `claude/alert-fanout-impl-7f13e9`, plan `dev/plans/2026-12-14-alert-fanout-recorded-on-event-plan.md`) started at about 07:52 UTC. Its session said its PR is "many hours away, not tonight", and that you decide when it merges. Its file list (`CAMPAIGN.md` section 3) covers the large test files of `internal/alert` and `internal/notify`, nine test files in `internal/store`, and `internal/alert/evaluator.go`.
@@ -433,6 +456,59 @@ Sam can type into any child session, and the orchestrator does not see those mes
 **Outcome.** PR #500, merged at 22:31 UTC on 2026-12-14 as `b8f5c952`. Astra's review found no request, transaction or connection-pool ordering that makes the database-clock difference shorter than the statement timeout; the one exception is the database server's own clock stepping backwards, which the test comment states and for which no tolerance was added. `internal/api` passed whole-package on `dev` at 22:32 UTC.
 
 **Assigned** to the `api` session at 22:16 UTC, with a break (a shortened statement timeout must turn the test red) and an Astra review that is asked whether any ordering lets the database-clock difference fall short of the statement's wait. If reading the database clock does not work in that test, the session stops and reports options.
+
+### D18. The campaign lands the work of draft PR #574 in a successor pull request (2026-12-25, decided by the orchestrator on Sam's "You decide")
+
+**The problem.** On 2026-12-22 the fan-out work merged (PR #540) and the held units were released. Ten minutes later a session the campaign cannot identify (no session in the desktop app's list has its branch, `claude/alert-and-notify-tests`) opened draft PR #574. It contains the candidate-cap change of D11 and most of the `alert-notify` session's held units, and it changes the files of the `store-data` session's second unit. Both children stopped before pushing duplicates. Their read-only review (`review-pr-574-alert-and-notify-tests.md` in this directory) found the code good and found that the pull request shows no case set by name, no break runs and no review. PR #574 has had no commit since 23:16 UTC on 2026-12-22. Sam was asked on 2026-12-22 which session owns it and whether the campaign stands down; his answer on 2026-12-25 was "You decide".
+
+**Options considered.**
+- Land the children's own versions and let #574 conflict. Rejected: #574 covers more findings, some of its tests are stronger, and two versions of one change waste one of them.
+- Wait for #574's owner. Rejected: nobody has worked on it for two and a half days, and every remaining campaign unit in three packages is held by it.
+- Push the missing evidence and fixes to #574's branch. Rejected: two writers on one branch, and the owner cannot be told.
+- A successor pull request from a campaign branch that starts at #574's head. Chosen.
+
+**Decision.** The `alert-notify` session creates `claude/test-audit-alert-notify-tests` from #574's head, merges `dev`, and adds what a campaign pull request needs: the case set before and after by name, break runs (the cap, each helper, each strengthened test), timings for the tests that now seed thousands of CVEs through the merge pipeline, race and lint results, one Astra review, and the two leftovers of the review (a stale cursor comment and the SMTP dial check without a trailing colon). It does not push to, edit or close #574. The orchestrator comments once on #574 with a link when the successor is open. The children's own duplicate branches stay local and unpushed (`claude/test-audit-alert-cap` at `66fb117c`, `claude/store-activation-bulk-ingest` at `5c37691a`). The `store-data` session's remaining units in those files follow after the successor merges.
+
+**A production change carried by #574, listed here for Sam's later review.** `RecordAlertEvent` (`internal/store/alert_rule.go`) returns `ErrFireWithoutPayload` and records nothing when an unsuspended org's match has no payload; before, it stored an event that could never be delivered. The orchestrator judges it an unambiguous, safe correctness fix under the brief, on the child's reading that the one production caller always passes a payload. It stays in the successor with its test and a break run. If the child finds any caller that can reach it without a payload, it comes out of the pull request and becomes a question for Sam.
+
+**If #574's owner resumes.** The child checks #574's head before opening the successor and stops if it moved.
+
+**Outcome: overtaken, nothing was done.** PR #574 merged at 08:45:00 UTC on 2026-12-25 as `d17006cb`, four minutes after the read this decision was based on and about a minute before the child got its brief. The child found the merge before creating a branch; no successor exists. By its reading of `dev`, the merged pull request fixed both leftovers of the review and its body now carries case counts, break groups, timings, lint and race results, none of which the campaign has reproduced. What the campaign does instead is in "From PR #574" in the top section.
+
+### D19. One exception to the file rule: PR #592 merged while draft PR #591 changed the same file (2026-12-25, decided by the orchestrator, for Sam's review)
+
+**The problem.** `CAMPAIGN.md` section 3 says a file changed by another session's open pull request belongs to that session until it merges. The `store-data` session opened PR #592 with three added lines in `internal/store/alert_rule_test.go` (inside `TestListAlertRules_StatusFilter`). Draft PR #591 (branch `claude/rule-activation-version`, another session's) had opened between the child's two file checks and appends a new test at the end of the same file. The child had chained its push to the second check, so the pull request opened before it read the result; it reported this itself.
+
+**Options considered.** Take the three lines out and add them after #591 merges; or keep #592 as it is.
+
+**Decision.** Keep it. The rule exists to stop two writers colliding or one overwriting the other. The two changes are in different places, the child's test merge of the two heads (`977cd5ac` and `427351b7`) was clean at 09:23 UTC and again just before its ready line, and the child's work was committed before #591 existed. The pull request's body names the overlap and both commits.
+
+**Outcome.** PR #592 merged at 09:31 UTC on 2026-12-25 as `13fa6020`. #591 was still a draft then.
+
+**Rule kept from this.** A session reads the result of its open-pull-request check before it pushes; a push is never chained to the check it depends on.
+
+### D20. API timestamps depend on the server's time zone: fix it in the connection pool (2026-12-25, decided by the orchestrator, for Sam's review)
+
+**The problem.** The final full-suite run on this host (process time zone US Central) failed twelve report schedule cases: the API answered `next_run_at` as `2026-12-25T03:59:01-06:00` where the tests expect `2026-12-25T09:59:01Z`. The `api` session read the code on dev `e5f571a6` and found the tests right and the API wrong, across the API and not only in reports. pgx returns every `timestamptz` in the process's local zone, and most handlers format it without `.UTC()`: `reports.go` on no timestamp, about 60 other `Format` calls in `internal/api`, and about 25 response fields typed `time.Time`. `cves.go`, `whoami.go`, `scim_users.go`, the page cursors and the MCP tools do convert. `scim_groups_handler.go` formats the local time with a literal `Z` in five lines, so outside UTC it names the wrong instant. `PLAN.md` says all timestamps are UTC ISO 8601. A server whose process zone is UTC answers correctly; the shipped image sets no zone and CI runs in UTC, which is why nothing showed it.
+
+**Options considered.**
+- `.UTC()` at the `reports.go` sites only. Rejected: it makes the failing tests pass and leaves the rest of the API wrong.
+- `.UTC()` at every site. Rejected: about 85 edits, five of them in a file another session's draft pull request holds, and the next handler can forget it.
+- One setting on the connection pool: the `timestamptz` codec scans into UTC, from one function used by the production pool and the test pool. Chosen.
+
+**Why the orchestrator decided it instead of holding it for Sam.** The brief says a defect on a public-API-contract path is flagged when its fix involves a real decision, and merged after the standard review when it is unambiguous and safe. The wanted behaviour is stated in `PLAN.md`. The pool setting changes nothing where the process zone is UTC, which is the shipped configuration. The choice among the three is about mechanism, and only one of them makes the whole API right.
+
+**Conditions given to the `api` session** (10:08 UTC): its own pull request under TDD; a test that requires a scanned `timestamptz` to be in UTC and fails on a UTC host too; a list of every place in production code that could depend on scanned times being local (schedules in an org's zone, retention cut-offs, calendar-day comparisons), with Astra asked the same and asked whether any query path bypasses the codec setting (if sqlc's generated code does, the session stops and reports); whole-package runs of six packages on this host; no existing `.UTC()` removed. It changes one line each in `cmd/cvert-ops/main.go` (draft PR #594 changes another line of that file; a test merge must be clean) and `internal/testutil/postgres.go`.
+
+**Outcome.** PR #604, merged at 10:35 UTC on 2026-12-25 as `8cc57416`. `store.ScanTimestampsInUTC` registers a `timestamptz` codec that scans into UTC on every connection of a pool; `newPool` and testutil's `openPool` call it. The stop condition did not trigger: sqlc's generated code reads through `database/sql` on the same pool and is covered, and a test checks that path. The SCIM defect was shown by a test: with the process at UTC+9, a group created at 10:14:01Z was reported as 19:14:01Z. The orchestrator read the whole diff and confirmed one production pool and no other connect hook. The full suite passed on dev `8cc57416` on this host at 10:39 UTC (`final-run.md`).
+
+**For Sam's review, what the change does and does not do.**
+- On a server whose process zone is UTC, API answers, emails and logs do not change. Scanned times inside the process now have the location `time.UTC` where they had `time.Local`.
+- On a server outside UTC: API timestamps end in `Z`; SCIM group `meta.created` and `meta.lastModified` name the right instant; the expiry date in invitation emails is the UTC date; scanned times in log records are written in UTC.
+- Not covered: a `timestamptz` inside an array or a range. No production code reads one.
+- `internal/api`'s `TestMain` sets the process zone to UTC+9, so CI runs that package outside UTC from now on. Every other package still runs only in the host's zone.
+- `ScanTimestampsInUTC` assigns the pool's `AfterConnect`. A later change that needs its own hook must combine the two; replacing it would fail `TestNewPool_ReturnsTimestampsInUTC`.
+- No existing `.UTC()` call was removed. The five SCIM lines that write a literal `Z` are unchanged and are now right because the time they format is in UTC.
 
 ### D7. Up to four campaign Codex turns at once, when the owning session waits idle (2026-12-14, withdrawn the same hour)
 

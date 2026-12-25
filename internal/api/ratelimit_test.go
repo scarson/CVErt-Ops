@@ -4,11 +4,13 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/danielgtaylor/huma/v2"
 	"golang.org/x/time/rate"
 )
 
@@ -30,7 +32,9 @@ func TestIPRateLimiter_Allow(t *testing.T) {
 
 func TestIPRateLimiter_SeparateBucketsPerIP(t *testing.T) {
 	t.Parallel()
-	rl := newIPRateLimiter(rate.Limit(1), 1, time.Minute)
+	// One token an hour: the second call must find the bucket empty however long
+	// a loaded machine takes between the calls.
+	rl := newIPRateLimiter(rate.Every(time.Hour), 1, time.Minute)
 	if !rl.Allow("1.2.3.4") {
 		t.Error("1.2.3.4 first request should be allowed")
 	}
@@ -213,8 +217,10 @@ func TestCheckAuthRateLimit_AllowsWithinBurst(t *testing.T) {
 // returns a huma 429 error after the burst is exhausted.
 func TestCheckAuthRateLimit_ReturnsErrorAfterBurst(t *testing.T) {
 	t.Parallel()
+	// One token an hour: the second request must find the bucket empty however long
+	// a loaded machine takes between the requests.
 	srv := &Server{ //nolint:exhaustruct // test: only rateLimiter needed
-		rateLimiter: newIPRateLimiter(rate.Limit(100), 1, time.Minute),
+		rateLimiter: newIPRateLimiter(rate.Every(time.Hour), 1, time.Minute),
 	}
 
 	ctx := context.WithValue(context.Background(), ctxClientIP, "10.0.0.2")
@@ -224,8 +230,9 @@ func TestCheckAuthRateLimit_ReturnsErrorAfterBurst(t *testing.T) {
 	}
 	// Second request: exceeds burst.
 	err := srv.checkAuthRateLimit(ctx)
-	if err == nil {
-		t.Fatal("second request: expected error after burst exhausted, got nil")
+	statusErr, ok := errors.AsType[huma.StatusError](err)
+	if !ok || statusErr.GetStatus() != http.StatusTooManyRequests {
+		t.Fatalf("second request: got error %v, want a 429 after the burst is exhausted", err)
 	}
 }
 
@@ -233,8 +240,10 @@ func TestCheckAuthRateLimit_ReturnsErrorAfterBurst(t *testing.T) {
 // is not set in context, checkAuthRateLimit falls back to "unknown" as the IP.
 func TestCheckAuthRateLimit_MissingIPUsesUnknown(t *testing.T) {
 	t.Parallel()
+	// One token an hour: the second request must find the bucket empty however long
+	// a loaded machine takes between the requests.
 	srv := &Server{ //nolint:exhaustruct // test: only rateLimiter needed
-		rateLimiter: newIPRateLimiter(rate.Limit(100), 1, time.Minute),
+		rateLimiter: newIPRateLimiter(rate.Every(time.Hour), 1, time.Minute),
 	}
 
 	// No ctxClientIP in context — should use "unknown" as the IP key.
@@ -242,10 +251,10 @@ func TestCheckAuthRateLimit_MissingIPUsesUnknown(t *testing.T) {
 	if err := srv.checkAuthRateLimit(ctx); err != nil {
 		t.Fatalf("first request with missing IP: unexpected error: %v", err)
 	}
-	// Second request to "unknown" bucket should be rate limited.
-	err := srv.checkAuthRateLimit(ctx)
+	// A request that names the "unknown" bucket must find it already used.
+	err := srv.checkAuthRateLimit(context.WithValue(ctx, ctxClientIP, "unknown"))
 	if err == nil {
-		t.Error("second request with missing IP: expected rate limit error, got nil")
+		t.Error("request to the \"unknown\" bucket: expected rate limit error, got nil")
 	}
 }
 
@@ -253,8 +262,10 @@ func TestCheckAuthRateLimit_MissingIPUsesUnknown(t *testing.T) {
 // correctly strips the port from RemoteAddr before rate limiting.
 func TestAuthRateLimit_ExtractsIPFromHostPort(t *testing.T) {
 	t.Parallel()
+	// One token an hour: the second request must find the bucket empty however long
+	// a loaded machine takes between the requests.
 	srv := &Server{ //nolint:exhaustruct // test: only rateLimiter needed
-		rateLimiter: newIPRateLimiter(rate.Limit(100), 1, time.Minute),
+		rateLimiter: newIPRateLimiter(rate.Every(time.Hour), 1, time.Minute),
 	}
 
 	handler := clientIPMiddleware(nil)(srv.authRateLimit()(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

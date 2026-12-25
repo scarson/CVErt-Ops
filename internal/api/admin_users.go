@@ -105,16 +105,8 @@ func (srv *Server) adminDisableUserHandler(w http.ResponseWriter, r *http.Reques
 			writeProblem(w, http.StatusInternalServerError, "internal error")
 			return
 		}
-	}
-
-	if srv.eventWriter != nil {
-		srv.eventWriter.Write(r.Context(), secure.Event{
-			Type:     secure.EventAdminUserDisabled,
-			Severity: secure.SeverityWarning,
-			ActorIP:  clientIP(r.Context()),
-			UserID:   &callerID,
-			Details:  map[string]any{"target_user_id": userID.String()},
-		})
+	} else {
+		srv.recordSiteAdminAction(r, secure.EventAdminUserDisabled, nil, map[string]any{"target_user_id": userID.String()})
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "disabled", "user_id": user.ID.String()})
@@ -145,6 +137,8 @@ func (srv *Server) adminEnableUserHandler(w http.ResponseWriter, r *http.Request
 			return
 		}
 		// Already enabled — idempotent.
+	} else {
+		srv.recordSiteAdminAction(r, secure.EventAdminUserEnabled, nil, map[string]any{"target_user_id": userID.String()})
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "enabled", "user_id": userID.String()})
@@ -175,17 +169,8 @@ func (srv *Server) adminUnlockUserHandler(w http.ResponseWriter, r *http.Request
 			return
 		}
 		// Not locked — idempotent.
-	}
-
-	if srv.eventWriter != nil {
-		callerID, _ := r.Context().Value(ctxUserID).(uuid.UUID)
-		srv.eventWriter.Write(r.Context(), secure.Event{
-			Type:     secure.EventAuthAccountUnlocked,
-			Severity: secure.SeverityInfo,
-			ActorIP:  clientIP(r.Context()),
-			UserID:   &callerID,
-			Details:  map[string]any{"target_user_id": userID.String()},
-		})
+	} else {
+		srv.recordSiteAdminAction(r, secure.EventAuthAccountUnlocked, nil, map[string]any{"target_user_id": userID.String()})
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "unlocked", "user_id": userID.String()})

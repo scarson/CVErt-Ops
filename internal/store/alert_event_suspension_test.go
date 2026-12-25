@@ -15,14 +15,6 @@ import (
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
-// setOrgSuspended suspends or unsuspends the org through the admin API's store method.
-func setOrgSuspended(t *testing.T, s *testutil.TestDB, orgID uuid.UUID, suspended bool) {
-	t.Helper()
-	if _, err := s.AdminPatchOrg(context.Background(), orgID, store.AdminPatchOrgParams{Suspend: &suspended}); err != nil {
-		t.Fatalf("set org suspended=%v: %v", suspended, err)
-	}
-}
-
 // orgIsSuspended reads whether the org is suspended.
 func orgIsSuspended(t *testing.T, s *testutil.TestDB, orgID uuid.UUID) bool {
 	t.Helper()
@@ -42,7 +34,7 @@ func TestAlertEvent_SuspendedOrgSuppressesFireAndResolution(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	org := s.MustCreateOrg(t, ctx, "SuspendedWriteOrg")
-	r := mustCreateAlertRule(t, s, ctx, org.ID, "SuspendedWriteRule")
+	r := s.MustCreateAlertRule(t, ctx, org.ID, "SuspendedWriteRule")
 	const deliveredCVE, suspendedCVE = "CVE-2024-87001", "CVE-2024-87002"
 
 	delivered := mustRecordMatch(t, ctx, s, org.ID, r.ID, deliveredCVE, "h", false)
@@ -50,7 +42,7 @@ func TestAlertEvent_SuspendedOrgSuppressesFireAndResolution(t *testing.T) {
 		t.Fatalf("fire while the org is active = %+v, want delivery enabled", e)
 	}
 
-	setOrgSuspended(t, s, org.ID, true)
+	s.SetOrgSuspended(t, ctx, org.ID, true)
 
 	fire, err := recordMatch(ctx, s, org.ID, r.ID, suspendedCVE, "h")
 	if err != nil || fire.ID == uuid.Nil {
@@ -63,7 +55,7 @@ func TestAlertEvent_SuspendedOrgSuppressesFireAndResolution(t *testing.T) {
 		t.Errorf("fire while the org is suspended = %+v, want delivery suppressed", e)
 	}
 
-	notify, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, deliveredCVE)
+	notify, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, deliveredCVE, nil)
 	if err != nil {
 		t.Fatalf("ResolveAlertEvent: %v", err)
 	}
@@ -84,7 +76,7 @@ func TestRecordAlertEvent_SuspendWaitsForRecording(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	org := s.MustCreateOrg(t, ctx, "SuspendWaitsOrg")
-	r := mustCreateAlertRule(t, s, ctx, org.ID, "SuspendWaitsRule")
+	r := s.MustCreateAlertRule(t, ctx, org.ID, "SuspendWaitsRule")
 	const cveID = "CVE-2024-87101"
 
 	id := mustSeedResolvedEvent(t, ctx, s, org.ID, r.ID, cveID, "h", false)
@@ -97,7 +89,7 @@ func TestRecordAlertEvent_SuspendWaitsForRecording(t *testing.T) {
 	recorded, recordDone := startRecordMatch(t, ctx, s, release, org.ID, r.ID, cveID, "h")
 	s.WaitForLockWait(t, ctx, "alert_events", recordDone)
 
-	suspended, suspendDone := startHeldCall(t, ctx, release, func(ctx context.Context) (*store.AdminOrgRow, error) {
+	suspended, suspendDone := startHeldCall(t, ctx, release, func(ctx context.Context) (*store.AdminPatchedOrg, error) {
 		suspend := true
 		return s.AdminPatchOrg(ctx, org.ID, store.AdminPatchOrgParams{Suspend: &suspend})
 	})
@@ -182,7 +174,7 @@ func TestEventWriters_WaitForUncommittedSuspensionChange(t *testing.T) {
 				mustRecordMatch(t, ctx, s, org.ID, ruleID, cveID, "h", false)
 			},
 			write: func(ctx context.Context, ruleID uuid.UUID, cveID string) (bool, error) {
-				notify, err := s.ResolveAlertEvent(ctx, ruleID, org.ID, cveID)
+				notify, err := s.ResolveAlertEvent(ctx, ruleID, org.ID, cveID, nil)
 				return !notify, err
 			},
 			check: func(t *testing.T, ruleID uuid.UUID, cveID string, _ bool) {
@@ -233,10 +225,10 @@ func TestEventWriters_WaitForUncommittedSuspensionChange(t *testing.T) {
 			n++
 			cveID := fmt.Sprintf("CVE-2024-872%02d", n)
 			t.Run(w.name+"/"+tc.name, func(t *testing.T) {
-				setOrgSuspended(t, s, org.ID, false)
-				r := mustCreateAlertRule(t, s, ctx, org.ID, "UncommittedChangeRule "+w.name+" "+tc.name)
+				s.SetOrgSuspended(t, ctx, org.ID, false)
+				r := s.MustCreateAlertRule(t, ctx, org.ID, "UncommittedChangeRule "+w.name+" "+tc.name)
 				w.seed(t, r.ID, cveID)
-				setOrgSuspended(t, s, org.ID, tc.suspendedFirst)
+				s.SetOrgSuspended(t, ctx, org.ID, tc.suspendedFirst)
 
 				feedHolder := mustBegin(t, s.DB())
 				mustExec(t, feedHolder, lockFeedSQL, org.ID)
@@ -296,7 +288,7 @@ func TestAlertEvent_FireTimesFollowWriteOrder(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := mustCreateAlertRule(t, s, ctx, org.ID, "FireOrderRule "+tc.name)
+			r := s.MustCreateAlertRule(t, ctx, org.ID, "FireOrderRule "+tc.name)
 			ingestCVEs(t, s, tc.cveID)
 			idA := mustSeedResolvedEvent(t, ctx, s, org.ID, r.ID, tc.cveID, "a", false)
 

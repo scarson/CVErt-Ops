@@ -211,8 +211,11 @@ func describeError(ctx context.Context, err error) errorBody {
 		return errorBody{Kind: kindAttemptRefused, Operation: string(e.Operation),
 			Message: "The request was refused before it was sent."}
 	case *apiclient.TransportError:
-		return errorBody{Kind: kindTransport, Operation: string(e.Operation), Status: e.Status, RequestID: e.RequestID,
-			Message: "The request to the API did not complete. Retry."}
+		message := "The request to the API did not complete. Retry."
+		if fault := apiclient.CertificateFault(e); fault != "" {
+			message = "The request was not sent: " + fault + ". Retrying does not help until that is corrected: tell the user."
+		}
+		return errorBody{Kind: kindTransport, Operation: string(e.Operation), Status: e.Status, RequestID: e.RequestID, Message: message}
 	}
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):

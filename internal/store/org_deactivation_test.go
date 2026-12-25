@@ -50,27 +50,6 @@ func TestReactivateOrgMember(t *testing.T) {
 	require.False(t, member.DeactivatedAt.Valid, "DeactivatedAt should be cleared after reactivation")
 }
 
-func TestCountActiveOrgMembers(t *testing.T) {
-	t.Parallel()
-	s := testutil.NewTestDB(t)
-	ctx := context.Background()
-
-	org := s.MustCreateOrg(t, ctx, "CountActiveOrg")
-	u1 := s.MustCreateUser(t, ctx, "active1@example.com", "Active1", "", 0)
-	u2 := s.MustCreateUser(t, ctx, "active2@example.com", "Active2", "", 0)
-	u3 := s.MustCreateUser(t, ctx, "deact3@example.com", "Deact3", "", 0)
-	require.NoError(t, s.CreateOrgMember(ctx, org.ID, u1.ID, "member"))
-	require.NoError(t, s.CreateOrgMember(ctx, org.ID, u2.ID, "member"))
-	require.NoError(t, s.CreateOrgMember(ctx, org.ID, u3.ID, "member"))
-
-	// Deactivate one member.
-	require.NoError(t, s.DeactivateOrgMember(ctx, org.ID, u3.ID))
-
-	count, err := s.CountActiveOrgMembers(ctx, org.ID)
-	require.NoError(t, err)
-	require.Equal(t, 2, count)
-}
-
 func TestCountActiveOrgOwners_SoleOwner(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)

@@ -208,11 +208,38 @@ Keep a handoff current with: assignments per session, reviews outstanding, held 
 
 ## 8. The fix half
 
-To be written when the campaign ends: how plans were reviewed, how many review rounds PRs needed, how the merge queue and the per-wave checks went, what the before-and-after measurements showed against the estimates in `FINDINGS.md`, and what the final full-suite run cost.
+Written at the end of the campaign, on 2026-12-25. The notes below it were written as things happened and are kept as the record; this summary says what they add up to and what was not measured.
 
-### Notes collected while the fix half runs
+### What the fix half produced
 
-These are observations written down as they happened, so that they survive a loss of the orchestrator's context. They are folded into the text of this section at the end.
+- **85 fix pull requests merged to `dev`**: 76 on 2026-12-14, one on 2026-12-22 and eight on 2026-12-25. Each has its row in `dev/test-suite-audits/2026-12-14/FINDINGS.md`.
+- **The full Go suite passes on the Windows host**: `go test ./... -p 2` on `dev` `8cc57416`, 10,947 of 10,958 cases pass and 11 skip, in 3 min 32 s (`dev/test-suite-audits/2026-12-14/final-run.md`).
+- **Against the baseline of 2026-12-14** (`baseline-timings.md` in the same directory, packages run one at a time): the package times summed to 817 s for 6,989 cases then and to 342 s for 10,958 cases in the final run. `internal/alert` went from 349.5 s to 25.5 s, `internal/api` from 138.7 s to 68.2 s with about 850 more cases, `internal/store` from 76.3 s to 31.5 s with about 440 more cases. The two runs are not like for like: the final run had two packages running at a time, which makes each package slower, not faster, and the suite itself grew by about 4,000 cases from other sessions' work. The figures are single readings on a shared host.
+- **Product defects found by fixing tests**, each recorded in `DECISIONS.md`: account lockout that never engaged for a stored email with capital letters; a 500 response that carried the database's error text; a `RoundTripper` that changed its caller's request; and API timestamps in the server's local time zone. The last was found only by the final run, because the host's zone is not UTC.
+
+### What was not measured
+
+- The saving of each fix against the estimate in `FINDINGS.md`, finding by finding. The pairs of runs are in the pull requests; nobody added them up.
+- How many review rounds each pull request needed. Each had at least one Astra review before it opened; the rounds are in the pull request bodies and the plans.
+- The Vitest suite after the baseline. The web area finished on 2026-12-14 and the web app has changed a great deal since.
+- The cost of `cmd/cvert`, a package that did not exist at the baseline and took 28 to 32 s in the final runs.
+
+### How the merge queue and the checks went
+
+- **The orchestrator read every diff and its evidence before merging**, and said in the record what it had not re-run. That found a duplicated helper and a break test that needed the network before they merged. No campaign pull request was reverted.
+- **Per-wave package checks on `dev` found what pull-request CI could not**: a test that failed only when the Docker VM's clock ran fast, and at the end three groups of tests that failed only on Windows. CI runs on Linux, in UTC, with one clock.
+- **The final run failed the first time**, 20 cases in four packages, all in work other sessions had merged three days earlier. Three fix pull requests later, 37 minutes after the first run ended, it passed. A campaign that ends with "CI is green" has not run the suite where the developers run it.
+
+### What to change next time, beyond the procedure of section 6
+
+1. **Run the whole suite on the developers' host at the start, in a time zone that is not UTC, with CRLF checkouts**, and treat what fails there as findings. Three classes of host dependence were found at the very end that a first-day run would have shown.
+2. **Know who else is writing tests.** Twice a pull request from a session outside the campaign carried work the campaign had planned (PR #409 held 28 test files; PR #574 carried a whole area's remaining units). The open-pull-request list, read by content and not only by file, is the only reliable signal, and it is read immediately before every push, with the result read before the push.
+3. **Decide at the start what the campaign does when the host sleeps or a usage limit stops it.** This campaign lost a week between its 76th and 77th pull request, and found on resuming that others had done part of its remaining work.
+4. **A finished area is stated by its session, against `dev` as it is, with what waits on the user in one list.** The `store-data` session's last report did this (`dev/implementation-log/2026-12-25T0935Z-store-merge-last-findings.md`), and its compiler check found 33 store methods that only tests call, which its own earlier search by name had put at five.
+
+### Notes collected while the fix half ran
+
+These are observations written down as they happened, so that they survive a loss of the orchestrator's context.
 
 - **A message to a working session does not interrupt it.** A message sent to a session that is in the middle of a turn is queued and read when that turn ends. The alert session reported "next is the worker unit" at about 07:55 UTC and then worked on it for one turn of more than fifteen minutes; two messages telling it that the candidate-cap change had a deadline and came first sat unread for that time. A change of priority has to reach a session before its turn starts, or the orchestrator has to be willing to stop the turn. Stopping a turn while the session runs break tests risks leaving a mutated production file in its worktree, so it was not done here. For the next audit: each session's brief ends every report with "wait for the orchestrator's answer before starting the next unit" when an ordering question is open, and a deadline is stated in the brief of the unit it applies to.
 - **A limit that agents apply by hand was exceeded twice; a limit the tool applies was not.** See section 5 and `CAMPAIGN.md` section 5. The tool change took one subagent about fifteen minutes and was switched on at 08:02 UTC with a limit of one while a turn started before the switch was still running, then raised to two.
@@ -246,3 +273,9 @@ These are observations written down as they happened, so that they survive a los
 - **A reviewer of a plan found a site that the search for it could not.** A search for `http.DefaultClient` listed the exposed sites; Astra, reviewing the plan for one of them, found a client built with no transport, which falls back to the default one and matches no such search.
 - **The orchestrator's read of a PR found a helper merged an hour earlier.** Two PRs by one session each added a function that clones the default transport and closes it at cleanup, in the same package. The second PR was sent back to keep one.
 - **Times were still written ahead of the clock.** In the last three hours the orchestrator wrote four more times from expectation instead of from `date -u`, one of them the time of the user's approval, which a child then copied into a PR body. Each was replaced by bounds read from the forge's timestamps.
+- **A decision was overtaken four minutes after the read it rested on.** On 2026-12-25 the orchestrator decided to land a stalled draft's work in a successor pull request. The draft (PR #574) merged between that read and the child's first command. The child checked the draft's state before creating a branch, so nothing was duplicated. Every brief that acts on another session's pull request starts with "read its state now".
+- **A pull request the campaign did not review was checked after it merged.** PR #574 changed about 50 test files in three packages. A child ran each package once on the commit before the merge and once on the merge commit, compared the cases by name (none removed) and ran three of the pull request's own breaks. That cost six whole-package runs and found two unrelated tests that fail only on the Windows host.
+- **Simulating the other clock found more than the failing test.** To find every session test that depends on the database's clock agreeing with the host's, a child shifted the tests' time helper by two seconds in each direction and ran all 105 tests that use it. Two failed, one of which had never failed in a real run. To find every API test that depends on the process time zone, another child ran the package in a Tokyo zone and found a test that passed on an error it never checked.
+- **A compiler check counted what a search by name could not.** Asked which store methods only tests call, a child renamed every public method in a scratch copy and restored only those the two binaries need to build. The answer was 33; a search by name had said 5.
+- **A child chained a push to the check that should have gated it.** The open-pull-request check ran and the push followed in the same command, so a pull request opened beside another session's draft in the same file. The child reported it. The overlap was harmless and was accepted as a recorded exception (`DECISIONS.md`, D19), and the rule became: read the result, then push.
+- **The orchestrator kept writing times ahead of the clock to the end.** On 2026-12-22 and 2026-12-25 it did so four more times, in messages to children and once in a results file. A rule that depends on remembering does not hold; the time has to come out of the command that writes the line.

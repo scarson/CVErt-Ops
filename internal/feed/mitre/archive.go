@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"path"
 	"slices"
 	"strings"
@@ -21,7 +20,7 @@ import (
 
 // archive is a downloaded cvelistV5 ZIP and the records selected from it.
 type archive struct {
-	file *os.File
+	file *feed.TempFile
 	zr   *zip.Reader
 	// stopRelease cancels the removal registered on the context of the job
 	// that downloaded the archive.
@@ -44,7 +43,7 @@ type cveEntry struct {
 }
 
 // openArchive reads the central directory of a downloaded archive.
-func openArchive(f *os.File) (*archive, error) {
+func openArchive(f *feed.TempFile) (*archive, error) {
 	info, err := f.Stat()
 	if err != nil {
 		return nil, fmt.Errorf("stat temp file: %w", err)
@@ -62,7 +61,6 @@ func (ar *archive) remove() {
 		ar.stopRelease()
 	}
 	_ = ar.file.Close()
-	_ = os.Remove(ar.file.Name()) //nolint:gosec // G703: path from os.CreateTemp
 }
 
 // covers reports whether the current selection holds every record a page

@@ -167,7 +167,7 @@ onMounted(fetchDeliveries)
 
 <template>
   <div class="space-y-6">
-    <div class="flex items-center justify-between">
+    <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
       <div>
         <h1 class="text-2xl font-bold tracking-tight">Deliveries</h1>
         <p class="text-muted-foreground">Monitor and retry notification deliveries</p>
@@ -217,9 +217,9 @@ onMounted(fetchDeliveries)
       <Table v-else>
         <TableHeader>
           <TableRow>
-            <TableHead>Channel</TableHead>
+            <TableHead>Kind</TableHead>
             <TableHead class="w-28">Status</TableHead>
-            <TableHead class="w-20">Attempts</TableHead>
+            <TableHead class="w-24">Failed Tries</TableHead>
             <TableHead>Last Error</TableHead>
             <TableHead class="w-40">Created</TableHead>
             <TableHead class="w-20">

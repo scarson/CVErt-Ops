@@ -88,8 +88,8 @@ The `cvert_ops_app` role lives in the cluster, not the database, so it and its p
 # Check readiness
 curl -s https://your-domain.com/readyz
 
-# Run doctor
-curl -s -H "Authorization: Bearer $TOKEN" https://your-domain.com/api/v1/admin/doctor
+# Run doctor ("Admin Endpoints from the Command Line" in ../production.md says how to set ACCESS_TOKEN)
+curl -s -b "access_token=$ACCESS_TOKEN" https://your-domain.com/api/v1/admin/doctor
 
 # Check migration status
 $COMPOSE exec app /cvert-ops doctor

@@ -120,6 +120,10 @@ func (srv *Server) scimCreateUser(w http.ResponseWriter, r *http.Request) {
 		writeSCIMError(w, http.StatusBadRequest, "invalidValue", "externalId is required")
 		return
 	}
+	if problem := cmp.Or(scimUserProblems(provider, &req)); problem != "" {
+		writeSCIMError(w, http.StatusBadRequest, "invalidValue", problem)
+		return
+	}
 
 	slog.InfoContext(ctx, "scim create user",
 		slog.String("org_id", orgID.String()),
@@ -176,17 +180,20 @@ func (srv *Server) scimCreateUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// No account has the externalId or the email.
-	if err := srv.checkSCIMMemberLimit(ctx, orgID); err != nil {
-		writeSCIMError(w, http.StatusForbidden, "", "member limit reached for this organization's tier")
+	tierName, overrides, err := srv.store.GetOrgTier(ctx, orgID)
+	if err != nil {
+		slog.ErrorContext(ctx, "scim create user: get org tier", "error", err)
+		writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
 		return
 	}
+	resolver := &tier.Resolver{Tier: tierName, Overrides: overrides}
 
 	displayName := req.DisplayName
 	if strings.TrimSpace(displayName) == "" {
-		displayName = req.UserName
+		displayName = store.TrimEmail(req.UserName)
 	}
 	defaultRole := srv.getSCIMDefaultRole(ctx, orgID)
-	result, err = srv.store.CreateSCIMUser(ctx, orgID, provider, req.ExternalID, req.UserName, displayName, defaultRole, active)
+	result, err = srv.store.CreateSCIMUser(ctx, orgID, resolver.ResolveInt(tier.LimitMembers), provider, req.ExternalID, req.UserName, displayName, defaultRole, active)
 	if err != nil {
 		srv.writeSCIMUserError(w, r, orgID, err)
 		return
@@ -225,8 +232,8 @@ func (srv *Server) writeSCIMUserError(w http.ResponseWriter, r *http.Request, or
 				"(it has a password, another sign-in identity, a membership of another organization or site admin rights, or a site admin has disabled it)")
 	case errors.Is(err, store.ErrSCIMProfileNotStorable):
 		writeSCIMError(w, http.StatusBadRequest, "invalidValue", store.ErrSCIMProfileNotStorable.Error())
-	case errors.Is(err, store.ErrSCIMExternalIDNotStorable):
-		writeSCIMError(w, http.StatusBadRequest, "invalidValue", store.ErrSCIMExternalIDNotStorable.Error())
+	case errors.Is(err, store.ErrTierLimit):
+		writeSCIMError(w, http.StatusForbidden, "", "member limit reached for this organization's tier")
 	case errors.Is(err, store.ErrSCIMSoleOwner):
 		srv.fireSCIMEvent(r.Context(), secure.EventSCIMSoleOwnerProtected, &orgID)
 		writeSCIMError(w, http.StatusBadRequest, "", "cannot deactivate the sole owner")
@@ -459,6 +466,7 @@ func (srv *Server) scimListUsers(w http.ResponseWriter, r *http.Request) {
 func (srv *Server) scimReplaceUser(w http.ResponseWriter, r *http.Request) {
 	orgID := r.Context().Value(ctxOrgID).(uuid.UUID)
 	scimConfigID := r.Context().Value(ctxSCIMConfigID).(uuid.UUID)
+	provider := scimProvider(scimConfigID)
 	ctx := r.Context()
 
 	slog.InfoContext(ctx, "scim replace user",
@@ -487,21 +495,32 @@ func (srv *Server) scimReplaceUser(w http.ResponseWriter, r *http.Request) {
 		writeSCIMError(w, http.StatusBadRequest, "invalidValue", "userName is required")
 		return
 	}
+	profileProblem, externalIDProblem := scimUserProblems(provider, &req)
+	if problem := cmp.Or(profileProblem, externalIDProblem); problem != "" {
+		if active {
+			writeSCIMError(w, http.StatusBadRequest, "invalidValue", problem)
+			return
+		}
+		slog.InfoContext(ctx, "scim replace: deactivation applied without an attribute that cannot be stored",
+			slog.String("target_user_id", userID.String()))
+	}
 
 	if !srv.checkSCIMUserWritable(w, r, orgID, scimConfigID, userID) {
 		return
 	}
 
 	update := store.SCIMUserUpdate{Active: &active} //nolint:exhaustruct // set below
-	if hasUserName {
-		update.UserName = &req.UserName
+	if profileProblem == "" {
+		if hasUserName {
+			update.UserName = &req.UserName
+		}
+		if strings.TrimSpace(req.DisplayName) != "" {
+			update.DisplayName = &req.DisplayName
+		} else {
+			update.ResetDisplayName = hasUserName
+		}
 	}
-	if strings.TrimSpace(req.DisplayName) != "" {
-		update.DisplayName = &req.DisplayName
-	} else {
-		update.ResetDisplayName = hasUserName
-	}
-	if req.ExternalID != "" {
+	if req.ExternalID != "" && externalIDProblem == "" {
 		update.ExternalID = &req.ExternalID
 	}
 	srv.applySCIMUserUpdate(w, r, orgID, scimConfigID, userID, update)
@@ -511,6 +530,7 @@ func (srv *Server) scimReplaceUser(w http.ResponseWriter, r *http.Request) {
 func (srv *Server) scimPatchUser(w http.ResponseWriter, r *http.Request) {
 	orgID := r.Context().Value(ctxOrgID).(uuid.UUID)
 	scimConfigID := r.Context().Value(ctxSCIMConfigID).(uuid.UUID)
+	provider := scimProvider(scimConfigID)
 	ctx := r.Context()
 
 	slog.InfoContext(ctx, "scim patch user",
@@ -547,7 +567,7 @@ func (srv *Server) scimPatchUser(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if op.Path != "" {
-			known, err := setSCIMUserAttribute(&update, op.Path, op.Value)
+			known, err := setSCIMUserAttribute(&update, provider, op.Path, op.Value)
 			if errors.Is(err, errSCIMInvalidActive) {
 				writeSCIMError(w, http.StatusBadRequest, "invalidValue", err.Error())
 				return
@@ -575,7 +595,7 @@ func (srv *Server) scimPatchUser(w http.ResponseWriter, r *http.Request) {
 		}
 		for attr, val := range valMap {
 			// Unsupported pathless attributes are ignored — IdPs may send extras.
-			_, err := setSCIMUserAttribute(&update, attr, val)
+			_, err := setSCIMUserAttribute(&update, provider, attr, val)
 			if errors.Is(err, errSCIMInvalidActive) {
 				writeSCIMError(w, http.StatusBadRequest, "invalidValue", err.Error())
 				return
@@ -601,7 +621,7 @@ var errSCIMInvalidActive = errors.New("invalid active value")
 // setSCIMUserAttribute sets the field of update that a PATCH attribute names,
 // from its JSON value. known is false for an attribute the server does not
 // support. The error is the detail of a 400 invalidValue response.
-func setSCIMUserAttribute(update *store.SCIMUserUpdate, attr string, value json.RawMessage) (known bool, err error) {
+func setSCIMUserAttribute(update *store.SCIMUserUpdate, provider, attr string, value json.RawMessage) (known bool, err error) {
 	switch strings.ToLower(attr) {
 	case "active":
 		active, err := parseSCIMBool(value)
@@ -618,12 +638,18 @@ func setSCIMUserAttribute(update *store.SCIMUserUpdate, attr string, value json.
 		if strings.TrimSpace(userName) == "" {
 			return true, errors.New("userName cannot be empty")
 		}
+		if problem := scimValueProblem("userName", userName); problem != "" {
+			return true, errors.New(problem)
+		}
 		update.UserName = &userName
 
 	case "displayname":
 		var displayName string
 		if err := json.Unmarshal(value, &displayName); err != nil {
 			return true, errors.New("displayName must be a string")
+		}
+		if problem := scimValueProblem("displayName", displayName); problem != "" {
+			return true, errors.New(problem)
 		}
 		update.DisplayName = &displayName
 
@@ -632,8 +658,8 @@ func setSCIMUserAttribute(update *store.SCIMUserUpdate, attr string, value json.
 		if err := json.Unmarshal(value, &externalID); err != nil {
 			return true, errors.New("externalId must be a string")
 		}
-		if strings.TrimSpace(externalID) == "" {
-			return true, errors.New("externalId cannot be empty")
+		if problem := scimExternalIDProblem(provider, externalID); problem != "" {
+			return true, errors.New(problem)
 		}
 		update.ExternalID = &externalID
 
@@ -763,32 +789,6 @@ func (srv *Server) scimDeleteUser(w http.ResponseWriter, r *http.Request) {
 	})
 
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// checkSCIMMemberLimit checks whether the org has reached its tier member limit.
-// Returns nil if within limits, non-nil error if limit exceeded.
-func (srv *Server) checkSCIMMemberLimit(ctx context.Context, orgID uuid.UUID) error {
-	tierName, overrides, err := srv.store.GetOrgTier(ctx, orgID)
-	if err != nil {
-		slog.ErrorContext(ctx, "scim: get org tier", "error", err)
-		return nil // fail open — let provisioning proceed
-	}
-	resolver := &tier.Resolver{Tier: tierName, Overrides: overrides}
-	limit := resolver.ResolveInt(tier.LimitMembers)
-	if limit < 0 {
-		return nil // unlimited
-	}
-
-	count, err := srv.store.CountActiveOrgMembers(ctx, orgID)
-	if err != nil {
-		slog.ErrorContext(ctx, "scim: count active members", "error", err)
-		return nil // fail open
-	}
-
-	if count >= limit {
-		return fmt.Errorf("member limit %d reached", limit)
-	}
-	return nil
 }
 
 // getSCIMDefaultRole returns the default role from the SCIM config, or "viewer" if unavailable.

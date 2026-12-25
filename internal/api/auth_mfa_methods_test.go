@@ -22,7 +22,7 @@ import (
 func knownEmailCode(t *testing.T, ctx context.Context, srv *Server, userID uuid.UUID) string {
 	t.Helper()
 	const code = "123456"
-	if err := srv.store.CreateEmailOTPChallenge(ctx, userID, sha256Hex(code), time.Now().Add(10*time.Minute)); err != nil {
+	if err := srv.store.CreateEmailOTPChallenge(ctx, userID, sha256Hex(code), time.Now().Add(10*time.Minute), 5); err != nil {
 		t.Fatalf("CreateEmailOTPChallenge: %v", err)
 	}
 	return code
@@ -208,7 +208,7 @@ func TestMFA_UserWithBothMethodsCanUseEither(t *testing.T) {
 			t.Fatalf("email OTP codes after challenge = %d, want 1", n)
 		}
 		// The emailed code is stored only as a hash, so the test stores a newer
-		// code it knows; verification checks the newest active code.
+		// code it knows; verification checks the last code stored.
 		code := knownEmailCode(t, ctx, srv, userID)
 
 		resp := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/verify",

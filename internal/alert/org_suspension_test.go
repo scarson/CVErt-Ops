@@ -121,6 +121,7 @@ func queuedCVEs(t *testing.T, db *sql.DB, ruleID uuid.UUID, kind string) []strin
 }
 
 func TestSuspendedOrg_RealtimeRecordsWithoutDelivery(t *testing.T) {
+	t.Parallel()
 	f := newResolutionFixture(t)
 	ctx := context.Background()
 	db := f.tdb.DB()
@@ -207,6 +208,7 @@ func TestSuspendedOrg_RealtimeRecordsWithoutDelivery(t *testing.T) {
 }
 
 func TestSuspendedOrg_BatchRecordsWithoutDelivery(t *testing.T) {
+	t.Parallel()
 	f := newResolutionFixture(t)
 	ctx := context.Background()
 	db := f.tdb.DB()
@@ -233,6 +235,7 @@ func TestSuspendedOrg_BatchRecordsWithoutDelivery(t *testing.T) {
 }
 
 func TestSuspendedOrg_EPSSRecordsWithoutDelivery(t *testing.T) {
+	t.Parallel()
 	f := newResolutionFixture(t)
 	ctx := context.Background()
 	db := f.tdb.DB()
@@ -342,6 +345,7 @@ func assertNoErrorLog(t *testing.T, logBuf *bytes.Buffer) {
 // its rules and before it records their matches. A fire follows the org's suspension
 // when it is recorded, not when the rules were loaded.
 func TestStaleSuspensionHint_Fire(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	paths := []struct {
 		name string
@@ -416,6 +420,7 @@ func TestStaleSuspensionHint_Fire(t *testing.T) {
 // path has loaded its rules and before it resolves a delivered event. The resolution is
 // sent exactly when the org is not suspended when the event is resolved.
 func TestStaleSuspensionHint_Resolution(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name            string
@@ -533,7 +538,7 @@ func TestStaleSuspensionHint_FallbackRecordsEachMatch(t *testing.T) {
 	}
 	f.ingestScore(t, ctx, lowCVE, 2.0)
 	f.runBatch(t, ctx)
-	if _, err := f.tdb.ResolveAlertEvent(ctx, rule.ID, f.orgID, resolvedCVE); err != nil {
+	if _, err := f.tdb.ResolveAlertEvent(ctx, rule.ID, f.orgID, resolvedCVE, nil); err != nil {
 		t.Fatalf("ResolveAlertEvent: %v", err)
 	}
 	f.ingestScore(t, ctx, newCVE, 9.0)
@@ -599,6 +604,7 @@ func TestStaleSuspensionHint_FallbackRecordsEachMatch(t *testing.T) {
 // delivery suppressed and no payload. After unsuspend, one recovery pass delivers
 // exactly the first fire.
 func TestStaleSuspensionHint_SuspendedDuringFallback(t *testing.T) {
+	t.Parallel()
 	f := newResolutionFixture(t)
 	ctx := context.Background()
 	db := f.tdb.DB()

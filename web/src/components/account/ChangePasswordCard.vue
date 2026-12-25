@@ -6,6 +6,7 @@ import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import client from '@/lib/api/client'
 import { PROBLEM_INVALID_PASSWORD, problemDetail, problemType } from '@/lib/api/problems'
+import { useCheckedMessage } from '@/composables/useCheckedMessage'
 import { MIN_PASSWORD_LENGTH, validateNewPassword } from '@/lib/password'
 import { useAuthStore } from '@/stores/auth'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -22,8 +23,11 @@ const confirmPassword = ref('')
 const error = ref('')
 const submitting = ref(false)
 
+const checkPasswords = () => validateNewPassword(newPassword.value, confirmPassword.value)
+useCheckedMessage(error, checkPasswords)
+
 async function onSubmit() {
-  error.value = validateNewPassword(newPassword.value, confirmPassword.value)
+  error.value = checkPasswords()
   if (error.value || submitting.value) return
   submitting.value = true
   const { error: err } = await client.POST('/auth/change-password', {

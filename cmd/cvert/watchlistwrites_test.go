@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -284,6 +285,25 @@ func TestWatchlistWrites(t *testing.T) {
 					t.Errorf("exit %d, stdout %q, stderr %q; want 2 and a cvert: line", res.code, res.stdout, res.stderr)
 				}
 			})
+		}
+	})
+
+	t.Run("white space around an item's text is refused with the value quoted", func(t *testing.T) {
+		srv := unusedServer(t)
+		for _, tc := range []struct {
+			args    []string
+			file    string
+			message string
+		}{
+			{[]string{"add", testWatchlistID, "--package", "npm/lodash "}, "", `package_name "lodash " must not start or end with white space`},
+			{[]string{"add", testWatchlistID, "--cpe", "cpe:2.3:a:acme:widget\t"}, "", `cpe_normalized "cpe:2.3:a:acme:widget\t" must not start or end with white space`},
+			{[]string{"replace", testWatchlistID, "--file", "-"}, `{"items":[{"item_type":"package","ecosystem":"npm","package_name":"lodash","namespace":" @corp"}]}`,
+				`namespace " @corp" must not start or end with white space`},
+		} {
+			res := runCLI(t, srv.URL, tc.file, append([]string{"watchlists", "items"}, tc.args...)...)
+			if res.code != exitUsage || res.stdout != "" || !strings.Contains(res.stderr, tc.message) {
+				t.Errorf("%q: exit %d, stdout %q, stderr %q; want 2 and %s", tc.args, res.code, res.stdout, res.stderr, tc.message)
+			}
 		}
 	})
 
@@ -587,6 +607,45 @@ func TestUncertainOutcomeOfOversizedResponses(t *testing.T) {
 		}
 		if got := exitCodeFor(err, false); got != exitFailure {
 			t.Errorf("an oversized HTTP %d: exit %d, want %d", tc.status, got, exitFailure)
+		}
+	}
+}
+
+func TestParseCVELinesSkipsOneLeadingByteOrderMark(t *testing.T) {
+	const bom = "\ufeff"
+	for name, tc := range map[string]struct {
+		input string
+		want  []string
+	}{
+		"before an ID":          {bom + "CVE-2026-0001\r\nCVE-2026-0002\r\n", []string{"CVE-2026-0001", "CVE-2026-0002"}},
+		"before a blank line":   {bom + "\nCVE-2026-0001\n", []string{"CVE-2026-0001"}},
+		"with nothing after it": {bom, []string{}},
+	} {
+		got, err := parseCVELines([]byte(tc.input))
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %q, %v; want %q", name, got, err, tc.want)
+		}
+	}
+	for name, input := range map[string]string{"two marks": bom + bom + "CVE-2026-0001\n", "a mark on a later line": "CVE-2026-0001\n" + bom + "CVE-2026-0002\n"} {
+		if got, err := parseCVELines([]byte(input)); err == nil {
+			t.Errorf("%s: %q, want a refusal", name, got)
+		}
+	}
+}
+
+func TestParseCVELinesNamesAnotherEncoding(t *testing.T) {
+	const ids = "CVE-2026-0001\nCVE-2026-0002\n"
+	for name, tc := range map[string]struct{ input, want string }{
+		"UTF-16 with its mark":            {utf16Text(true, ids), "UTF-16"},
+		"UTF-16 without a mark":           {utf16Text(false, ids), "UTF-16"},
+		"UTF-16, high byte first":         {"\xfe\xff\x00C\x00V\x00E", "UTF-16"},
+		"a UTF-16 mark with nothing else": {utf16Text(true, ""), "UTF-16"},
+		"an invalid byte":                 {"CVE-2026-0001\n\xe9\n", "not valid UTF-8: byte offset 14"},
+	} {
+		got, err := parseCVELines([]byte(tc.input))
+		var ue *usageError
+		if !errors.As(err, &ue) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %q, %v; want a usage error with %q", name, got, err, tc.want)
 		}
 	}
 }

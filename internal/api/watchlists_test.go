@@ -272,7 +272,7 @@ func TestWatchlistItems_PackageAndCPE(t *testing.T) {
 	}
 
 	// Add CPE item
-	cpeBody := `{"item_type":"cpe","cpe_normalized":"cpe:2.3:a:apache:log4j:*:*:*:*:*:*:*:*"}`
+	cpeBody := `{"item_type":"cpe","cpe_normalized":"cpe:2.3:a:apache:log4j:"}`
 	cpeResp := doCreateWatchlistItem(t, ctx, ts, token, aliceReg.OrgID, wl.ID, cpeBody)
 	defer cpeResp.Body.Close() //nolint:errcheck,gosec // G104
 	if cpeResp.StatusCode != http.StatusCreated {
@@ -1382,7 +1382,7 @@ func TestWatchlistItemCursorOpaque(t *testing.T) {
 
 	// Insert 51 items directly via the store (limit is 50) to trigger pagination.
 	for i := 0; i < 51; i++ {
-		cpe := fmt.Sprintf("cpe:2.3:a:vendor:product%d:*:*:*:*:*:*:*:*", i)
+		cpe := fmt.Sprintf("cpe:2.3:a:vendor:product%d:", i)
 		_, err := db.CreateWatchlistItem(ctx, orgID, wl.ID, store.CreateWatchlistItemParams{
 			ItemType:      store.WatchlistItemType("cpe"),
 			CpeNormalized: &cpe,

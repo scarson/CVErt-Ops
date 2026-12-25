@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,7 +26,7 @@ import (
 // ── Request / response types ────────────────────────────────────────────────
 
 type createSSOBody struct {
-	DisplayName  string   `json:"display_name"`
+	DisplayName  string   `json:"display_name" maxLength:"255"`
 	IssuerURL    string   `json:"issuer_url"`
 	ClientID     string   `json:"client_id"`
 	ClientSecret string   `json:"client_secret"`
@@ -34,8 +35,8 @@ type createSSOBody struct {
 }
 
 type patchSSOBody struct {
-	DisplayName  *string  `json:"display_name,omitempty"`
-	IssuerURL    *string  `json:"issuer_url,omitempty"`
+	DisplayName  *string  `json:"display_name,omitempty" maxLength:"255"`
+	IssuerURL    *string  `json:"issuer_url,omitempty" doc:"The provider's issuer, exactly as its metadata and ID tokens give it. A different value, even by a trailing slash, removes every member's link to an account at the provider: members must link again before they can sign in through SSO. Changing the scheme or host needs client_secret in the same request."`
 	ClientID     *string  `json:"client_id,omitempty"`
 	ClientSecret *string  `json:"client_secret,omitempty"`
 	Scopes       []string `json:"scopes,omitempty"`
@@ -118,7 +119,8 @@ func requireEnterpriseTier(w http.ResponseWriter, r *http.Request) bool {
 
 // validateIssuerURL checks an SSO connection's issuer URL before it is stored:
 // an absolute https URL with a host, no user information and no fragment, whose
-// host is not internal (isInternalHost). A host the operator listed in
+// host is not internal (isInternalHost) and that srv.ssoClient would not always refuse
+// (PrivateDestinations.CheckDestination). A host the operator listed in
 // SSO_PRIVATE_HOSTS may be internal and may use plain http. These are the static
 // checks; srv.ssoClient checks the resolved address of every SSO request again.
 func validateIssuerURL(rawURL string, private notify.PrivateDestinations) error {
@@ -145,6 +147,9 @@ func validateIssuerURL(rawURL string, private notify.PrivateDestinations) error 
 	}
 	if !listed && isInternalHost(host) {
 		return errors.New("issuer_url must not target private or internal addresses")
+	}
+	if err := private.CheckDestination(u); err != nil {
+		return fmt.Errorf("issuer_url cannot be used: %w", err)
 	}
 	return nil
 }
@@ -195,6 +200,10 @@ func (srv *Server) createSSOHandler(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.DisplayName) == "" {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 			&huma.ErrorDetail{Message: "display_name is required", Location: "body.display_name"})
+		return
+	}
+	if detail := nameMemberTooLong("display_name", strings.TrimSpace(req.DisplayName)); detail != nil {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 		return
 	}
 	if strings.TrimSpace(req.IssuerURL) == "" {
@@ -371,6 +380,12 @@ func (srv *Server) patchSSOHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.DisplayName != nil {
+		if detail := nameMemberTooLong("display_name", *req.DisplayName); detail != nil {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
+			return
+		}
+	}
 	if req.IssuerURL != nil {
 		if err := validateIssuerURL(*req.IssuerURL, srv.ssoPrivateDests); err != nil {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
@@ -399,7 +414,7 @@ func (srv *Server) patchSSOHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	current, updated, err := srv.store.UpdateSSOConnection(r.Context(), orgID, func(conn *store.SSOConnectionRow) error {
+	current, updated, linksRemoved, err := srv.store.UpdateSSOConnection(r.Context(), orgID, func(conn *store.SSOConnectionRow) error {
 		// Sign-in sends the client secret to the issuer's token endpoint, so a stored secret
 		// stays with the scheme and host it was saved for.
 		if req.IssuerURL != nil && secretEnc == nil && !sameSchemeAndHost(*req.IssuerURL, conn.IssuerUrl) {
@@ -469,6 +484,15 @@ func (srv *Server) patchSSOHandler(w http.ResponseWriter, r *http.Request) {
 		UpdatedAt:    updated.UpdatedAt.Format(time.RFC3339),
 	}
 
+	newState := map[string]any{
+		"display_name": updated.DisplayName,
+		"issuer_url":   updated.IssuerUrl,
+		"client_id":    updated.ClientID,
+		"enabled":      updated.Enabled,
+	}
+	if updated.IssuerUrl != current.IssuerUrl {
+		newState["identity_links_removed"] = linksRemoved
+	}
 	srv.auditLog(r, audit.Entry{ //nolint:exhaustruct // optional fields
 		OrgID:      orgID,
 		Action:     "update",
@@ -482,12 +506,7 @@ func (srv *Server) patchSSOHandler(w http.ResponseWriter, r *http.Request) {
 			"client_id":    current.ClientID,
 			"enabled":      current.Enabled,
 		},
-		NewState: map[string]any{
-			"display_name": updated.DisplayName,
-			"issuer_url":   updated.IssuerUrl,
-			"client_id":    updated.ClientID,
-			"enabled":      updated.Enabled,
-		},
+		NewState: newState,
 	})
 
 	writeJSON(w, http.StatusOK, resp)
@@ -577,17 +596,21 @@ func (srv *Server) putSSODomainsHandler(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// Normalize and validate domains (RFC 1035 labels).
-	for i := range req.Domains {
-		req.Domains[i] = strings.ToLower(strings.TrimSpace(req.Domains[i]))
-		d := req.Domains[i]
+	// Entries that are one domain after normalizing are stored once.
+	domains := make([]string, 0, len(req.Domains))
+	for _, d := range req.Domains {
+		d = strings.ToLower(strings.TrimSpace(d))
 		if err := validateDomain(d); err != nil {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 				&huma.ErrorDetail{Message: "invalid domain: " + err.Error(), Location: "body.domains", Value: d})
 			return
 		}
+		if !slices.Contains(domains, d) {
+			domains = append(domains, d)
+		}
 	}
 
-	if err := srv.store.SetSSOEmailDomains(r.Context(), conn.ID, orgID, req.Domains); err != nil {
+	if err := srv.store.SetSSOEmailDomains(r.Context(), conn.ID, orgID, domains); err != nil {
 		if isUniqueViolation(err) {
 			writeProblem(w, http.StatusConflict, "domain already claimed by another organization")
 			return
@@ -606,7 +629,7 @@ func (srv *Server) putSSODomainsHandler(w http.ResponseWriter, r *http.Request) 
 		Success:    true,
 	})
 
-	writeJSON(w, http.StatusOK, map[string]any{"domains": req.Domains})
+	writeJSON(w, http.StatusOK, map[string]any{"domains": domains})
 }
 
 // validateDomain checks that a domain name conforms to RFC 1035 label rules:
@@ -649,7 +672,7 @@ func (srv *Server) discoverHandler(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	email := strings.TrimSpace(req.Email)
+	email := store.TrimEmail(req.Email)
 	if email == "" {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 			&huma.ErrorDetail{Message: "email is required", Location: "body.email"})

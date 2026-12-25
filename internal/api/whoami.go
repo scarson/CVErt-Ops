@@ -130,7 +130,8 @@ func (srv *Server) lookupAPIKeyIdentity(ctx context.Context) (*apiKeyIdentity, e
 }
 
 // whoamiHandler handles GET /api/v1/whoami. A key caller's request counts against its
-// org's rate limit, as any request to an org route does.
+// org's rate limit, as any request to an org route does. A session names no org, so its
+// request counts against its user's bucket of the global CVE routes.
 func (srv *Server) whoamiHandler(w http.ResponseWriter, r *http.Request) {
 	userID, ok := r.Context().Value(ctxUserID).(uuid.UUID)
 	if !ok {
@@ -139,6 +140,9 @@ func (srv *Server) whoamiHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, ok := r.Context().Value(ctxAPIKeyID).(uuid.UUID); ok {
 		srv.whoamiForAPIKey(w, r)
+		return
+	}
+	if !allowRequest(w, srv.corpusRL, userID, orgRateLimitFromPerMinute(corpusSessionRequestsPerMinute)) {
 		return
 	}
 	srv.whoamiForSession(w, r, userID)

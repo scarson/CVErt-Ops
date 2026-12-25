@@ -63,14 +63,15 @@ const (
 	appRolePassword = "apptestpw"
 )
 
-// openPool opens a pool on dbURL with the query mode a deployment runs, so tests
-// encode parameters the way production does.
+// openPool opens a pool on dbURL with the query mode and timestamp location a deployment
+// runs, so tests encode parameters and read times the way production does.
 func openPool(ctx context.Context, dbURL url.URL) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(dbURL.String())
 	if err != nil {
 		return nil, fmt.Errorf("parse pool config: %w", err)
 	}
 	cfg.ConnConfig.DefaultQueryExecMode = store.DefaultQueryExecMode
+	store.ScanTimestampsInUTC(cfg)
 	return pgxpool.NewWithConfig(ctx, cfg)
 }
 

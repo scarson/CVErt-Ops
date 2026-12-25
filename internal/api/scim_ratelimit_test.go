@@ -8,9 +8,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"golang.org/x/time/rate"
 
 	"github.com/scarson/cvert-ops/internal/auth"
 	"github.com/scarson/cvert-ops/internal/config"
@@ -28,7 +30,8 @@ type scimRLTestEnv struct {
 }
 
 // newSCIMRLTestEnv sets up a test environment for SCIM rate limiter tests.
-// The rate limit is set to rateLimit req/sec.
+// The limiter's burst is rateLimit. It refills one token an hour, so that the number of
+// requests it lets through does not depend on how long a loaded machine takes.
 func newSCIMRLTestEnv(t *testing.T, rateLimit float64) *scimRLTestEnv {
 	t.Helper()
 
@@ -76,6 +79,7 @@ func newSCIMRLTestEnv(t *testing.T, rateLimit float64) *scimRLTestEnv {
 			w.WriteHeader(http.StatusOK)
 		})
 	})
+	srv.scimRL.r = rate.Every(time.Hour)
 
 	ts := httptest.NewServer(r)
 	t.Cleanup(ts.Close)
@@ -91,7 +95,7 @@ func newSCIMRLTestEnv(t *testing.T, rateLimit float64) *scimRLTestEnv {
 
 func TestSCIMRateLimit_EnforcesLimit(t *testing.T) {
 	t.Parallel()
-	// 2 req/sec — first 2 succeed, rest get 429.
+	// A burst of 2: the first 2 succeed, the rest get 429.
 	env := newSCIMRLTestEnv(t, 2)
 
 	var successCount, limitedCount int
@@ -121,13 +125,9 @@ func TestSCIMRateLimit_EnforcesLimit(t *testing.T) {
 		resp.Body.Close() //nolint:errcheck,gosec // G104: test cleanup
 	}
 
-	if successCount == 0 {
-		t.Error("expected at least 1 successful request, got 0")
+	if successCount != 2 || limitedCount != 3 {
+		t.Errorf("got %d successful and %d rate-limited requests, want 2 and 3", successCount, limitedCount)
 	}
-	if limitedCount == 0 {
-		t.Error("expected at least 1 rate-limited request, got 0")
-	}
-	t.Logf("success=%d limited=%d", successCount, limitedCount)
 }
 
 func TestSCIMRateLimit_PerOrg(t *testing.T) {
@@ -175,7 +175,7 @@ func TestSCIMRateLimit_PerOrg(t *testing.T) {
 	ew := secure.NewEventWriter(db.Store)
 	cfg := &config.Config{ //nolint:exhaustruct,gosec // test: only relevant fields set; G101 false positive
 		JWTSecret:     "scim-rl-perorg-secret-32bytes-m",
-		SCIMRateLimit: 2, // 2 req/sec
+		SCIMRateLimit: 2, // also the burst
 	}
 	srv, err := NewServer(db.Store, cfg, ServerDeps{EventWriter: ew})
 	if err != nil {
@@ -191,10 +191,13 @@ func TestSCIMRateLimit_PerOrg(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 		})
 	})
+	// One token an hour: org A must stay limited however long a loaded machine takes.
+	srv.scimRL.r = rate.Every(time.Hour)
 	ts := httptest.NewServer(r)
 	t.Cleanup(ts.Close)
 
 	// Exhaust org A's rate limit.
+	limited := false
 	for i := 0; i < 5; i++ {
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet,
 			ts.URL+"/api/v1/orgs/"+orgA.ID.String()+"/scim/v2/test", nil)
@@ -203,7 +206,12 @@ func TestSCIMRateLimit_PerOrg(t *testing.T) {
 		if err != nil {
 			t.Fatalf("orgA request %d: %v", i, err)
 		}
+		limited = resp.StatusCode == http.StatusTooManyRequests
 		resp.Body.Close() //nolint:errcheck,gosec // G104: test cleanup
+	}
+
+	if !limited {
+		t.Fatal("orgA was never rate limited")
 	}
 
 	// Org B should still succeed.

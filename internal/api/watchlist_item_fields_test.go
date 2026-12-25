@@ -104,26 +104,65 @@ func TestWatchlistItemRequests_NullAndEmptyForeignFields(t *testing.T) {
 		{"add", srv.createWatchlistItemHandler, http.MethodPost, cveWithEmpty, "body.package_name"},
 		{"replace", srv.replaceWatchlistItemsHandler, http.MethodPut, `{"items":[` + cveWithNull + `,` + cveWithEmpty + `]}`, "body.items[1].package_name"},
 	} {
-		rctx := chi.NewRouteContext()
-		rctx.URLParams.Add("id", uuid.NewString())
-		ctx := context.WithValue(t.Context(), ctxOrgID, uuid.New())
-		ctx = context.WithValue(ctx, chi.RouteCtxKey, rctx)
-		req := httptest.NewRequestWithContext(ctx, tc.method, "/items", strings.NewReader(tc.body))
-		rec := httptest.NewRecorder()
-		func() {
-			defer func() {
-				if p := recover(); p != nil {
-					t.Fatalf("%s: the handler accepted the body and read the store (%v)", tc.name, p)
-				}
-			}()
-			tc.handler(rec, req)
+		refusedWatchlistItem(t, tc.name, tc.handler, tc.method, tc.body, tc.wantAt)
+	}
+}
+
+// refusedWatchlistItem sends body to an item handler that answers before reading the store, and
+// returns the message of its one error, which must be at wantAt.
+func refusedWatchlistItem(t *testing.T, name string, handler http.HandlerFunc, method, body, wantAt string) string {
+	t.Helper()
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("id", uuid.NewString())
+	ctx := context.WithValue(t.Context(), ctxOrgID, uuid.New())
+	ctx = context.WithValue(ctx, chi.RouteCtxKey, rctx)
+	req := httptest.NewRequestWithContext(ctx, method, "/items", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	func() {
+		defer func() {
+			if p := recover(); p != nil {
+				t.Fatalf("%s: the handler accepted the body and read the store (%v)", name, p)
+			}
 		}()
-		var problem huma.ErrorModel
-		if err := json.Unmarshal(rec.Body.Bytes(), &problem); err != nil {
-			t.Fatalf("%s: decode problem (status %d): %v", tc.name, rec.Code, err)
+		handler(rec, req)
+	}()
+	var problem huma.ErrorModel
+	if err := json.Unmarshal(rec.Body.Bytes(), &problem); err != nil {
+		t.Fatalf("%s: decode problem (status %d): %v", name, rec.Code, err)
+	}
+	if rec.Code != http.StatusUnprocessableEntity || len(problem.Errors) != 1 || problem.Errors[0].Location != wantAt {
+		t.Fatalf("%s: got %d with errors %+v, want 422 with one error at %s", name, rec.Code, problem.Errors, wantAt)
+	}
+	return problem.Errors[0].Message
+}
+
+// TestWatchlistItemRequests_SurroundingSpace requires white space around an item's text to be
+// refused, as around a rule's value: package names compare exactly and a CPE is a prefix, so
+// such an item matches nothing and says nothing.
+func TestWatchlistItemRequests_SurroundingSpace(t *testing.T) {
+	t.Parallel()
+	srv := &Server{}
+	const good = `{"item_type":"cve","cve_id":"CVE-2024-3094"}`
+	for _, tc := range []struct{ item, field, message string }{
+		{`{"item_type":"package","ecosystem":"npm","package_name":"lodash "}`, "package_name", `package_name "lodash " must not start or end with white space`},
+		{`{"item_type":"package","ecosystem":"npm","package_name":"\u00a0lodash"}`, "package_name", `package_name "\u00a0lodash" must not start or end with white space`},
+		{`{"item_type":"package","ecosystem":"npm","package_name":"lodash","namespace":"@corp\t"}`, "namespace", `namespace "@corp\t" must not start or end with white space`},
+		{`{"item_type":"cpe","cpe_normalized":"cpe:2.3:a:acme:widget\n"}`, "cpe_normalized", `cpe_normalized "cpe:2.3:a:acme:widget\n" must not start or end with white space`},
+		{`{"item_type":"package","ecosystem":"npm ","package_name":"lodash"}`, "ecosystem", ""},
+		{`{"item_type":"cve","cve_id":"CVE-2024-3094 "}`, "cve_id", ""},
+	} {
+		add := refusedWatchlistItem(t, "add "+tc.item, srv.createWatchlistItemHandler, http.MethodPost, tc.item, "body."+tc.field)
+		replace := refusedWatchlistItem(t, "replace "+tc.item, srv.replaceWatchlistItemsHandler, http.MethodPut,
+			`{"items":[`+good+`,`+tc.item+`]}`, "body.items[1]."+tc.field)
+		if tc.message != "" && (add != tc.message || replace != tc.message) {
+			t.Errorf("%s: add says %q, replace says %q, want %q", tc.item, add, replace, tc.message)
 		}
-		if rec.Code != http.StatusUnprocessableEntity || len(problem.Errors) != 1 || problem.Errors[0].Location != tc.wantAt {
-			t.Errorf("%s: got %d with errors %+v, want 422 with one error at %s", tc.name, rec.Code, problem.Errors, tc.wantAt)
-		}
+	}
+	const cveIDs = `{"cve_ids":["CVE-2024-3094","CVE-2024-3095 "]}`
+	refusedWatchlistItem(t, "replace CVE items", srv.replaceWatchlistCVEItemsHandler, http.MethodPut, cveIDs, "body.cve_ids[1]")
+
+	inside := createWatchlistItemBody{ItemType: "package", Ecosystem: new("npm"), PackageName: new("some product")}
+	if _, detail := parseWatchlistItem(inside, "body"); detail != nil {
+		t.Errorf("a space inside a package name: refused: %s", detail.Message)
 	}
 }

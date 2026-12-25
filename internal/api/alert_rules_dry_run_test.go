@@ -68,11 +68,23 @@ func (f *dryRunFixture) postToOrg(t *testing.T, token, orgID, path, body string)
 // postWith is postToOrg sent with client.
 func (f *dryRunFixture) postWith(t *testing.T, client *http.Client, token, orgID, path, body string) (int, http.Header, []byte) {
 	t.Helper()
+	return f.do(t, client, http.MethodPost, token, orgID, path, body)
+}
+
+// send sends a request as Alice under her org, and returns the status and response body.
+func (f *dryRunFixture) send(t *testing.T, method, path, body string) (int, []byte) {
+	t.Helper()
+	status, _, respBody := f.do(t, f.ts.Client(), method, f.token, f.orgID, path, body)
+	return status, respBody
+}
+
+func (f *dryRunFixture) do(t *testing.T, client *http.Client, method, token, orgID, path, body string) (int, http.Header, []byte) {
+	t.Helper()
 	var reader io.Reader
 	if body != "" {
 		reader = bytes.NewBufferString(body)
 	}
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, f.ts.URL+"/api/v1/orgs/"+orgID+path, reader)
+	req, err := http.NewRequestWithContext(t.Context(), method, f.ts.URL+"/api/v1/orgs/"+orgID+path, reader)
 	if err != nil {
 		t.Fatalf("build request: %v", err)
 	}
@@ -83,12 +95,12 @@ func (f *dryRunFixture) postWith(t *testing.T, client *http.Client, token, orgID
 	req.Header.Set("X-Requested-By", "CVErt-Ops")
 	resp, err := client.Do(req) //nolint:gosec // G704: httptest server URL
 	if err != nil {
-		t.Fatalf("POST %s: %v", path, err)
+		t.Fatalf("%s %s: %v", method, path, err)
 	}
 	defer resp.Body.Close() //nolint:errcheck
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		t.Fatalf("read POST %s: %v", path, err)
+		t.Fatalf("read %s %s: %v", method, path, err)
 	}
 	return resp.StatusCode, resp.Header, respBody
 }

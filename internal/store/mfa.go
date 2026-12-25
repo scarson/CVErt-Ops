@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
 	"errors"
@@ -106,39 +105,6 @@ func (s *Store) UpdateMFACredentialLastUsed(ctx context.Context, id uuid.UUID, l
 			LastUsedStep: lastUsedStep,
 		})
 	})
-}
-
-// VerifyAndUpdateTOTPStep atomically checks and updates the TOTP last_used_step.
-// Uses FOR UPDATE to prevent concurrent replay. Returns true if the step
-// is fresh (not replayed). The step parameter must be the time step the
-// submitted code belongs to, not one derived from the time of verification.
-func (s *Store) VerifyAndUpdateTOTPStep(ctx context.Context, userID uuid.UUID, step int64) (bool, error) {
-	var ok bool
-	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		cred, err := q.GetMFACredentialByUserAndMethodForUpdate(ctx, generated.GetMFACredentialByUserAndMethodForUpdateParams{
-			UserID: userID,
-			Method: "totp",
-		})
-		if err != nil {
-			return err
-		}
-		if cred.LastUsedStep.Valid && cred.LastUsedStep.Int64 >= step {
-			ok = false
-			return nil
-		}
-		if err := q.UpdateMFACredentialLastUsed(ctx, generated.UpdateMFACredentialLastUsedParams{
-			ID:           cred.ID,
-			LastUsedStep: sql.NullInt64{Int64: step, Valid: true},
-		}); err != nil {
-			return err
-		}
-		ok = true
-		return nil
-	})
-	if err != nil {
-		return false, fmt.Errorf("verify totp step: %w", err)
-	}
-	return ok, nil
 }
 
 // DeleteMFACredential removes a single MFA credential by user and method.
@@ -305,51 +271,6 @@ func (s *Store) GenerateRecoveryCodes(ctx context.Context, userID uuid.UUID) ([]
 	return codes, nil
 }
 
-// VerifyRecoveryCode checks a recovery code and marks it used if valid.
-// Returns (success, remaining_unused_count, error).
-// Uses SELECT FOR UPDATE SKIP LOCKED to prevent concurrent double-consumption.
-func (s *Store) VerifyRecoveryCode(ctx context.Context, userID uuid.UUID, code string) (bool, int, error) {
-	var ok bool
-	var remaining int64
-
-	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		h := hashRecoveryCode(code)
-
-		row, err := q.GetUnusedRecoveryCodeByHashForUpdate(ctx, generated.GetUnusedRecoveryCodeByHashForUpdateParams{
-			UserID:   userID,
-			CodeHash: h,
-		})
-		if errors.Is(err, sql.ErrNoRows) {
-			// Code not found or already used; count remaining and return.
-			remaining, err = q.CountUnusedRecoveryCodes(ctx, userID)
-			if err != nil {
-				return err
-			}
-			ok = false
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-
-		// Mark the code as consumed.
-		if err := q.MarkRecoveryCodeUsed(ctx, row.ID); err != nil {
-			return err
-		}
-
-		remaining, err = q.CountUnusedRecoveryCodes(ctx, userID)
-		if err != nil {
-			return err
-		}
-		ok = true
-		return nil
-	})
-	if err != nil {
-		return false, 0, fmt.Errorf("verify recovery code: %w", err)
-	}
-	return ok, int(remaining), nil
-}
-
 // RegenerateRecoveryCodes deletes all existing codes and generates a fresh set.
 // Returns the new plaintext codes.
 func (s *Store) RegenerateRecoveryCodes(ctx context.Context, userID uuid.UUID) ([]string, error) {
@@ -407,7 +328,8 @@ func (s *Store) CountUnusedRecoveryCodes(ctx context.Context, userID uuid.UUID) 
 
 // ResetUserMFA atomically removes all MFA state for a user and increments
 // token_version to invalidate all sessions. All operations run in a single
-// transaction to prevent inconsistent intermediate states.
+// transaction to prevent inconsistent intermediate states. The rows of emailed codes
+// stay, unusable, because the hourly limit counts them.
 func (s *Store) ResetUserMFA(ctx context.Context, userID uuid.UUID) (int32, error) {
 	var newVersion int32
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
@@ -424,10 +346,10 @@ func (s *Store) ResetUserMFA(ctx context.Context, userID uuid.UUID) (int32, erro
 		if _, err := q.DeleteAllRecoveryCodes(ctx, userID); err != nil {
 			return err
 		}
-		if _, err := q.DeleteAllUserChallenges(ctx, userID); err != nil {
+		if _, err := q.DeleteRememberDeviceTokens(ctx, userID); err != nil {
 			return err
 		}
-		return nil
+		return q.RetireEmailOTPChallenges(ctx, userID)
 	})
 	if err != nil {
 		return 0, fmt.Errorf("reset user mfa: %w", err)
@@ -437,13 +359,23 @@ func (s *Store) ResetUserMFA(ctx context.Context, userID uuid.UUID) (int32, erro
 
 // --- MFA Challenge Operations (Email OTP + Remember Device) ---
 
-// CreateEmailOTPChallenge stores a new email OTP challenge for the user.
-// Previous challenges are left in place (expired rows are harmless since
-// verification filters on expires_at > now()) so that
-// CountRecentEmailOTPChallenges can count all requests within the rate
-// limit window.
-func (s *Store) CreateEmailOTPChallenge(ctx context.Context, userID uuid.UUID, codeHash string, expiresAt time.Time) error {
+// CreateEmailOTPChallenge stores a code to email to the user, and from then on none of the
+// user's earlier codes can be used. If maxPerHour or more codes were stored for the user in
+// the last hour, whatever became of them, it changes nothing and returns a MailLimitError.
+func (s *Store) CreateEmailOTPChallenge(ctx context.Context, userID uuid.UUID, codeHash string, expiresAt time.Time, maxPerHour int) error {
 	return s.withBypassTx(ctx, func(q *generated.Queries) error {
+		// The user's row comes first, as in ResetUserMFA.
+		if _, err := q.LockUserForCredentialChange(ctx, userID); err != nil {
+			return err
+		}
+		if err := requireBelowMailLimit(maxPerHour, func(since time.Time) ([]time.Time, error) {
+			return q.ListRecentEmailOTPChallengeTimes(ctx, generated.ListRecentEmailOTPChallengeTimesParams{UserID: userID, Since: since})
+		}); err != nil {
+			return err
+		}
+		if err := q.RetireEmailOTPChallenges(ctx, userID); err != nil {
+			return fmt.Errorf("retire earlier codes: %w", err)
+		}
 		_, err := q.CreateMFAChallenge(ctx, generated.CreateMFAChallengeParams{
 			UserID:        userID,
 			ChallengeType: "email_otp",
@@ -454,47 +386,20 @@ func (s *Store) CreateEmailOTPChallenge(ctx context.Context, userID uuid.UUID, c
 	})
 }
 
-// VerifyEmailOTPChallenge atomically looks up the active email OTP challenge,
-// increments attempts, checks the hash, and deletes on success or exhaustion.
+// VerifyEmailOTPChallenge consumes the active email OTP challenge as EmailCode describes.
 // Returns matched=true if the code was correct, exhausted=true if max attempts
-// were reached (challenge deleted).
+// were reached (the code cannot be used any more).
 func (s *Store) VerifyEmailOTPChallenge(ctx context.Context, userID uuid.UUID, codeHash string, maxAttempts int32) (matched bool, exhausted bool, err error) {
+	var res MFACodeResult
 	err = s.withBypassTx(ctx, func(q *generated.Queries) error {
-		challenge, err := q.GetActiveEmailOTPChallengeForUpdate(ctx, userID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-
-		attempts, err := q.IncrementChallengeAttempts(ctx, challenge.ID)
-		if err != nil {
-			return err
-		}
-
-		if subtle.ConstantTimeCompare([]byte(challenge.TokenHash), []byte(codeHash)) == 1 {
-			// Correct code — delete the challenge and report success.
-			if err := q.DeleteChallenge(ctx, challenge.ID); err != nil {
-				return err
-			}
-			matched = true
-			return nil
-		}
-
-		// Wrong code — delete if max attempts reached.
-		if attempts >= maxAttempts {
-			if err := q.DeleteChallenge(ctx, challenge.ID); err != nil {
-				return err
-			}
-			exhausted = true
-		}
-		return nil
+		var err error
+		res, err = EmailCode{Hash: codeHash, MaxAttempts: maxAttempts}.consume(ctx, q, userID)
+		return err
 	})
 	if err != nil {
 		return false, false, fmt.Errorf("verify email otp challenge: %w", err)
 	}
-	return matched, exhausted, nil
+	return res.Accepted, res.EmailCodeExhausted, nil
 }
 
 // CreateRememberDeviceToken stores a remember-device token for the user.
@@ -566,24 +471,13 @@ func (s *Store) DeleteRememberDeviceTokens(ctx context.Context, userID uuid.UUID
 	})
 }
 
-// DeleteAllUserChallenges removes all challenges (email OTP + remember-device) for a user.
-func (s *Store) DeleteAllUserChallenges(ctx context.Context, userID uuid.UUID) error {
-	return s.withBypassTx(ctx, func(q *generated.Queries) error {
-		_, err := q.DeleteAllUserChallenges(ctx, userID)
-		return err
-	})
-}
-
 // CountRecentEmailOTPChallenges returns the number of email OTP challenges created
-// after the given timestamp, for rate limiting.
+// after the given timestamp, used and unusable ones included.
 func (s *Store) CountRecentEmailOTPChallenges(ctx context.Context, userID uuid.UUID, since time.Time) (int64, error) {
 	var n int64
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		var err error
-		n, err = q.CountRecentEmailOTPChallenges(ctx, generated.CountRecentEmailOTPChallengesParams{
-			UserID:    userID,
-			CreatedAt: since,
-		})
+		times, err := q.ListRecentEmailOTPChallengeTimes(ctx, generated.ListRecentEmailOTPChallengeTimesParams{UserID: userID, Since: since})
+		n = int64(len(times))
 		return err
 	})
 	if err != nil {
@@ -592,8 +486,9 @@ func (s *Store) CountRecentEmailOTPChallenges(ctx context.Context, userID uuid.U
 	return n, nil
 }
 
-// DeleteExpiredChallenges removes all challenges past their expiry time.
-// Returns the number of rows deleted.
+// DeleteExpiredChallenges removes the remember-device tokens past their expiry time, and
+// the emailed codes past theirs that were sent more than a day ago: the hourly limit counts
+// the later ones. Returns the number of rows deleted.
 func (s *Store) DeleteExpiredChallenges(ctx context.Context) (int64, error) {
 	var n int64
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {

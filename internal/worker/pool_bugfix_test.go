@@ -22,8 +22,8 @@ func TestProcessOne_HandlerPanic(t *testing.T) {
 		claimFn: func(_ context.Context, _, _ string) (*store.Job, error) {
 			return &store.Job{ID: jobID, Queue: "q", Payload: json.RawMessage(`{}`), Attempts: 1}, nil
 		},
-		failFn: func(_ context.Context, id uuid.UUID, errMsg string) error {
-			failedID = id
+		failFn: func(_ context.Context, job *store.Job, errMsg string) error {
+			failedID = job.ID
 			failedMsg = errMsg
 			return nil
 		},

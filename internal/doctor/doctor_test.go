@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -205,13 +206,20 @@ func TestSecurityHeadersCheck_Name(t *testing.T) {
 	}
 }
 
+// writeAlive answers with a body, as the server's /healthz does. The check sends through
+// http.DefaultTransport, where a parallel test's httptest.Server.Close can fail a request
+// whose answer has no body (testutil.NewOwnTransport).
+func writeAlive(w http.ResponseWriter) {
+	_, _ = io.WriteString(w, `{"status":"alive"}`)
+}
+
 func TestSecurityHeadersCheck_AllPresent_Pass(t *testing.T) {
 	t.Parallel()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		for _, h := range securityheaders.All() {
 			w.Header().Set(h.Name, h.Value)
 		}
-		w.WriteHeader(http.StatusOK)
+		writeAlive(w)
 	}))
 	defer ts.Close()
 
@@ -230,7 +238,7 @@ func TestSecurityHeadersCheck_MissingHeaders_Fail(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		// Set only one of the required headers.
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.WriteHeader(http.StatusOK)
+		writeAlive(w)
 	}))
 	defer ts.Close()
 
@@ -250,7 +258,7 @@ func TestSecurityHeadersCheck_MissingCSP_Fail(t *testing.T) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
-		w.WriteHeader(http.StatusOK)
+		writeAlive(w)
 	}))
 	defer ts.Close()
 
@@ -744,8 +752,11 @@ func TestFeedCheck_JudgesEachFeedByItsSchedule(t *testing.T) {
 				t.Fatalf("pause: %v", err)
 			}
 		}, StatusPass, "ghsa"},
-		"recent but failing": {func(t *testing.T, db *testutil.TestDB) {
-			setFeedState(t, db, "msrc", time.Hour, 10)
+		"five failures in a row": {func(t *testing.T, db *testutil.TestDB) {
+			setFeedState(t, db, "msrc", time.Hour, 5)
+		}, StatusPass, ""},
+		"six failures in a row": {func(t *testing.T, db *testutil.TestDB) {
+			setFeedState(t, db, "msrc", time.Hour, 6)
 		}, StatusWarn, "msrc"},
 		"alert evaluation cursor is not a feed": {func(t *testing.T, db *testutil.TestDB) {
 			setFeedState(t, db, "alert:batch", 30*24*time.Hour, 0)
@@ -770,6 +781,52 @@ func TestFeedCheck_JudgesEachFeedByItsSchedule(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestFeedCheck_PausedFailingFeed covers a feed someone paused because it kept failing: it
+// is no problem to report, and the message still tells how often it had failed.
+func TestFeedCheck_PausedFailingFeed(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	for _, f := range ingest.KnownFeeds {
+		setFeedState(t, db, f, time.Hour, 0)
+	}
+	setFeedState(t, db, "ghsa", time.Hour, 12)
+	if err := db.PauseFeed(t.Context(), "ghsa"); err != nil {
+		t.Fatalf("pause: %v", err)
+	}
+	for _, schedulerOff := range []bool{false, true} {
+		cfg := StandardChecksConfig{DB: db.AppStore.Pool(), FeedSchedulerOff: schedulerOff}
+		status, msg := runStandardCheck(t, cfg, "feed_schedule")
+		if status != StatusPass || !strings.HasSuffix(msg, "; paused: ghsa (12 consecutive failures)") {
+			t.Errorf("scheduler off %v: status = %q, message = %q, want a pass that names the paused feed and its failures",
+				schedulerOff, status, msg)
+		}
+	}
+}
+
+// TestFeedCheck_FeedNoLongerConfigured covers the state a configured feed leaves behind when
+// its file or preset is gone: nobody can run, pause or repair the feed, so its failures are
+// no problem to report. The message names it, because a file that no longer loads looks the
+// same as one removed on purpose.
+func TestFeedCheck_FeedNoLongerConfigured(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	for _, f := range append(slices.Clone(ingest.KnownFeeds), "alert:batch") {
+		setFeedState(t, db, f, time.Hour, 0)
+	}
+	setFeedState(t, db, "gone-failing", 30*24*time.Hour, 9)
+	setFeedState(t, db, "gone-paused", 30*24*time.Hour, 0)
+	if err := db.PauseFeed(t.Context(), "gone-paused"); err != nil {
+		t.Fatalf("pause: %v", err)
+	}
+	for _, schedulerOff := range []bool{false, true} {
+		cfg := StandardChecksConfig{DB: db.AppStore.Pool(), FeedSchedulerOff: schedulerOff}
+		status, msg := runStandardCheck(t, cfg, "feed_schedule")
+		if status != StatusPass || !strings.HasSuffix(msg, "; not configured: gone-failing (9 consecutive failures), gone-paused") {
+			t.Errorf("scheduler off %v: status = %q, message = %q, want a pass that names the two feeds", schedulerOff, status, msg)
+		}
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/merge"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -21,7 +22,7 @@ func TestKEVFields_DateComparisons(t *testing.T) {
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	const (
 		cveKEV   = "CVE-2026-95001" // added 2026-12-01, due 2026-12-22
@@ -29,8 +30,11 @@ func TestKEVFields_DateComparisons(t *testing.T) {
 	)
 	added := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	due := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
-	tdb.SeedTestCVE(t, cveKEV, "HIGH", &testutil.SeedCVEOpts{InCisaKev: true, KevDateAdded: &added, KevDueDate: &due})
-	tdb.SeedTestCVE(t, cveNoKEV, "HIGH", nil)
+	inKEV := true
+	tdb.MustIngest(t, ctx, feed.CanonicalPatch{
+		CVEID: cveKEV, InCISAKEV: &inKEV, KEVDateAdded: &added, KEVDueDate: &due,
+	}, merge.SourceKEV)
+	tdb.IngestCVEs(t, ctx, "nvd", []testutil.CVESpec{{ID: cveNoKEV, Status: "Published", Severity: "HIGH"}})
 
 	rule := func(field, op, value string) string {
 		return `[{"field":"` + field + `","operator":"` + op + `","value":"` + value + `"}]`
@@ -140,7 +144,7 @@ func TestKEVFields_SeededCorpus(t *testing.T) {
 	tdb := testutil.NewCorpusDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	tests := []struct {
 		name, conditions string

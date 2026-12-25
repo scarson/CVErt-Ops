@@ -118,13 +118,13 @@ func TestRedactChannelConfig_RecipientsMustBeAddressList(t *testing.T) {
 
 func TestRedactChannelConfig_Format(t *testing.T) {
 	t.Parallel()
-	for _, value := range []string{"json", "slack"} {
+	for _, value := range []string{"json", "slack", "teams"} {
 		got := RedactChannelConfig(map[string]any{"format": value})
 		if got["format"] != value {
 			t.Errorf("format %q: got %v, want it shown unmasked", value, got["format"])
 		}
 	}
-	for _, value := range []any{"teams", "Slack", "Bearer abc123", float64(1), nil, map[string]any{"token": "abc"}} {
+	for _, value := range []any{"discord", "Slack", "Teams", "Bearer abc123", float64(1), nil, map[string]any{"token": "abc"}} {
 		got := RedactChannelConfig(map[string]any{"format": value})
 		if got["format"] != RedactedValue {
 			t.Errorf("format %v: got %v, want %s", value, got["format"], RedactedValue)

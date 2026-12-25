@@ -9,6 +9,8 @@ export const PROBLEM_INVALID_CODE = 'urn:cvert:error:invalid-code'
 export const PROBLEM_INVALID_PASSWORD = 'urn:cvert:error:invalid-password'
 /** The TOTP enrollment step expired; setup must run again. */
 export const PROBLEM_ENROLLMENT_EXPIRED = 'urn:cvert:error:enrollment-expired'
+/** An account without a password signed in too long ago for this change; the user signs in again. */
+export const PROBLEM_RECENT_SIGN_IN_REQUIRED = 'urn:cvert:error:recent-sign-in-required'
 /** A site admin has suspended the organization the request acts in. */
 export const PROBLEM_ORG_SUSPENDED = 'urn:cvert:error:org_suspended'
 /** The organization's tier does not include the feature, or its limit is reached. */
@@ -17,6 +19,8 @@ export const PROBLEM_TIER_LIMIT = 'urn:cvert:error:tier-limit'
 export const PROBLEM_DRY_RUN_BUSY = 'urn:cvert:error:dry_run_busy'
 /** A dry run took too long; the same request would again. */
 export const PROBLEM_DRY_RUN_TIME_LIMIT = 'urn:cvert:error:dry_run_time_limit'
+/** Another alert rule of the organization has the name. */
+export const PROBLEM_ALERT_RULE_NAME_TAKEN = 'urn:cvert:error:alert_rule_name_taken'
 /** The organization sent too many requests; Retry-After says when to try again. */
 export const PROBLEM_RATE_LIMITED = 'urn:cvert:error:rate_limited'
 /** The account must change its password before using the app. */
@@ -28,6 +32,12 @@ export function problemType(error: unknown): string | undefined {
   const type = (error as { type?: unknown }).type
   if (typeof type !== 'string' || type === '' || type === 'about:blank') return undefined
   return type
+}
+
+/** The whole seconds a refusal asks to wait, or undefined when it names none that makes sense. */
+export function retryAfterSeconds(response: Response): number | undefined {
+  const value = response.headers.get('Retry-After')
+  return value !== null && /^\d{1,9}$/.test(value) ? Number(value) : undefined
 }
 
 /** A message of a 422 and the member of the request body it is about. */
@@ -105,9 +115,33 @@ export function errorsUnder(error: unknown, base: string, members: string[]): Fi
     .map(({ location, message }) => ({ location: location.slice(base.length + 1), message }))
 }
 
-/** Returns the problem detail, or the fallback when the error carries none. */
+// What the server says of any failure of its own. The fallback says more.
+const INTERNAL_ERROR = 'internal error'
+
+/** Returns the problem detail, or the fallback when the error carries none that helps the user. */
 export function problemDetail(error: unknown, fallback: string): string {
   if (typeof error !== 'object' || error === null) return fallback
   const detail = (error as { detail?: unknown }).detail
-  return typeof detail === 'string' && detail !== '' ? detail : fallback
+  return typeof detail === 'string' && detail !== '' && detail !== INTERNAL_ERROR ? detail : fallback
 }
+
+/**
+ * Whether a failed request may have done its work all the same: the connection broke or no answer
+ * came in time (which the client reports as a 503 and a 504), or a proxy answered in place of the
+ * server.
+ */
+export function isUnconfirmed(response: Response): boolean {
+  return response.status >= 502 && response.status <= 504
+}
+
+/**
+ * The text for a creation that is unconfirmed. Trying again could make a second one, or find the
+ * name in use. `where` tells where on the page it would be.
+ */
+export function maybeCreated(what: string, where = 'in the list'): string {
+  return `No answer came back, so the ${what} may have been created all the same. Look for it ${where} before you try again.`
+}
+
+/** The text for an edit that is unconfirmed, where saving again does no harm. */
+export const MAYBE_SAVED =
+  'No answer came back, so the changes may have been saved all the same. You can save them again.'

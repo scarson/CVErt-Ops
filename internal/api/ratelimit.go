@@ -198,10 +198,3 @@ func tooManyRequestsError(detail string, retryAfter time.Duration) error {
 		http.Header{"Retry-After": {strconv.Itoa(retryAfterSeconds(retryAfter))}},
 	)
 }
-
-// hourlyMailLimitError builds the 429 response for a user who was sent the most
-// mails of one kind allowed in the last hour. Its Retry-After is an hour, the
-// longest the oldest of them can still count.
-func hourlyMailLimitError(detail string) error {
-	return tooManyRequestsError(detail, time.Hour)
-}

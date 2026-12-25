@@ -20,6 +20,9 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/validation"
+
+	"github.com/scarson/cvert-ops/internal/jsontype"
+	"github.com/scarson/cvert-ops/internal/store"
 )
 
 // responseJSONOptions encode API responses: nil slices and maps as [] and {},
@@ -70,11 +73,17 @@ func writeProblem(w http.ResponseWriter, status int, detail string) {
 // problems (problemWithoutValues), the details are written without their value,
 // so no response echoes request data.
 func writeProblemWithErrors(w http.ResponseWriter, status int, detail string, errs ...*huma.ErrorDetail) {
+	writeProblemTypedWithErrors(w, status, "", detail, errs...)
+}
+
+// writeProblemTypedWithErrors is writeProblemWithErrors with a problem type; "" leaves it out.
+func writeProblemTypedWithErrors(w http.ResponseWriter, status int, problemType, detail string, errs ...*huma.ErrorDetail) {
 	details := make([]*huma.ErrorDetail, len(errs))
 	for i, e := range errs {
 		details[i] = &huma.ErrorDetail{Message: e.Message, Location: e.Location}
 	}
 	writeEncoded(w, status, "application/problem+json", huma.ErrorModel{
+		Type:   problemType,
 		Title:  http.StatusText(status),
 		Status: status,
 		Detail: detail,
@@ -82,17 +91,22 @@ func writeProblemWithErrors(w http.ResponseWriter, status int, detail string, er
 	})
 }
 
-// maxNameLength is the most characters the name of an alert rule, notification channel,
-// report, saved search or watchlist can have: each table's CHECK (char_length(name) <= 255).
-const maxNameLength = 255
+// maxNameLength is the most characters the name of a user, an organization, a group or any
+// other named resource can have. The request structs state it as maxLength:"255".
+const maxNameLength = store.MaxNameLength
 
 // nameTooLong returns the error detail for a body's name longer than maxNameLength
 // characters, or nil. Like char_length, it counts code points, not bytes.
 func nameTooLong(name string) *huma.ErrorDetail {
+	return nameMemberTooLong("name", name)
+}
+
+// nameMemberTooLong is nameTooLong for a name that the body holds in another member.
+func nameMemberTooLong(member, name string) *huma.ErrorDetail {
 	if utf8.RuneCountInString(name) <= maxNameLength {
 		return nil
 	}
-	return &huma.ErrorDetail{Message: fmt.Sprintf("name must not exceed %d characters", maxNameLength), Location: "body.name"}
+	return &huma.ErrorDetail{Message: fmt.Sprintf("%s must not exceed %d characters", member, maxNameLength), Location: "body." + member}
 }
 
 // writeProblemTyped writes an RFC 9457 response with a custom problem type URI.
@@ -133,6 +147,7 @@ const (
 	problemTypeInvalidCode           = "urn:cvert:error:invalid-code"
 	problemTypeInvalidPassword       = "urn:cvert:error:invalid-password" //nolint:gosec // G101: public problem type URI, not a credential
 	problemTypeEnrollmentExpired     = "urn:cvert:error:enrollment-expired"
+	problemTypeRecentSignInRequired  = "urn:cvert:error:recent-sign-in-required"
 )
 
 // typedProblem returns an error that huma handlers can return to produce an
@@ -190,9 +205,23 @@ func writeBodyDecodeFailure(w http.ResponseWriter, err error) {
 		return
 	}
 	writeProblemWithErrors(w, http.StatusBadRequest, "invalid request body", &huma.ErrorDetail{
-		Message:  fmt.Sprintf("invalid JSON: %s", err.Error()),
+		Message:  "invalid JSON: " + decodeErrorText(err),
 		Location: "body",
 	})
+}
+
+// decodeErrorText says why a request body did not decode. A value of the wrong JSON type
+// is described in the API's own words, for the decoder's name Go types and vary. Text that is
+// not JSON is described in the decoder's words, without the name of its package.
+func decodeErrorText(err error) string {
+	semErr, ok := errors.AsType[*jsonv2.SemanticError](err)
+	switch {
+	case !ok:
+		return strings.TrimPrefix(err.Error(), "jsontext: ")
+	case semErr.JSONPointer == "":
+		return "the body " + jsontype.Mismatch(semErr)
+	}
+	return fmt.Sprintf("the value at %q %s", semErr.JSONPointer, jsontype.Mismatch(semErr))
 }
 
 // withoutSchemaLink returns body without its top-level "$schema" member. huma

@@ -163,12 +163,16 @@ func TestUpdateSCIMConfig(t *testing.T) {
 	require.NoError(t, err)
 	baseline := backdateSCIMConfig(t, db, ctx, orgID)
 
-	err = db.UpdateSCIMConfig(ctx, orgID, true, "member")
+	before, after, err := db.UpdateSCIMConfig(ctx, orgID, func(cfg *store.SCIMConfigRow) error {
+		cfg.Enabled, cfg.DefaultRole = true, "member"
+		return nil
+	})
 	require.NoError(t, err)
+	require.Equal(t, baseline, before)
 
 	cfg, err := db.GetSCIMConfig(ctx, orgID)
 	require.NoError(t, err)
-	require.NotNil(t, cfg)
+	require.Equal(t, after, cfg)
 	require.True(t, cfg.Enabled)
 	require.Equal(t, "member", cfg.DefaultRole)
 	require.True(t, cfg.UpdatedAt.After(baseline.UpdatedAt), "updated_at %v, want after %v", cfg.UpdatedAt, baseline.UpdatedAt)

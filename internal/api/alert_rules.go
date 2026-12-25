@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/danielgtaylor/huma/v2/validation"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
@@ -33,7 +32,7 @@ import (
 // ── Request / response types ──────────────────────────────────────────────────
 
 type createAlertRuleBody struct {
-	Name         string          `json:"name"`
+	Name         string          `json:"name" maxLength:"255"`
 	Logic        string          `json:"logic"`
 	Conditions   json.RawMessage `json:"conditions"`
 	WatchlistIDs []string        `json:"watchlist_ids"`
@@ -44,7 +43,7 @@ type createAlertRuleBody struct {
 // json.RawMessage is nil if the key was absent from the PATCH payload.
 // Enabled maps to the status state machine: true → activating, false → disabled.
 type patchAlertRuleBody struct {
-	Name         *string         `json:"name,omitempty"`
+	Name         *string         `json:"name,omitempty" maxLength:"255"`
 	Logic        *string         `json:"logic,omitempty"`
 	Conditions   json.RawMessage `json:"conditions,omitempty"` // nil = not provided
 	WatchlistIDs *[]string       `json:"watchlist_ids,omitempty"`
@@ -117,56 +116,15 @@ type dslMeta struct {
 	isEPSSOnly bool
 }
 
-// parseDSL builds a DSL Rule from logic and raw conditions JSON, validates it,
-// and returns the rule, its metadata and the validation errors. A structural parse
-// error is returned as a validation error: located at its condition and key for an
-// unknown key, and about the conditions as a whole (Index -1) otherwise, as create,
-// update and validate report it. err is a failure to build the payload.
-func parseDSL(logic string, conditionsJSON json.RawMessage, watchlistCount int) (dsl.Rule, dslMeta, []dsl.ValidationError, error) {
-	rule, parseErr, err := parseRule(logic, conditionsJSON)
+// parseDSL parses and validates a rule given as logic and raw conditions JSON. A fault of
+// its structure is returned as a validation error, located as dsl.LocateParseError says.
+func parseDSL(logic string, conditionsJSON json.RawMessage, watchlistCount int) (dsl.Rule, dslMeta, []dsl.ValidationError) {
+	rule, err := dsl.ParseRule(logic, conditionsJSON)
 	if err != nil {
-		return dsl.Rule{}, dslMeta{}, nil, err
-	}
-	if parseErr != nil {
-		valErr := parseErrorValidation(parseErr)
-		if _, ok := errors.AsType[*dsl.ConditionDecodeError](parseErr); ok {
-			valErr.Index, valErr.Field = -1, ""
-		}
-		return dsl.Rule{}, dslMeta{}, []dsl.ValidationError{valErr}, nil
+		return dsl.Rule{}, dslMeta{}, []dsl.ValidationError{dsl.LocateParseError(err)}
 	}
 	errs, hasEPSS, isEPSSOnly := dsl.Validate(rule, watchlistCount > 0)
-	return rule, dslMeta{hasEPSS: hasEPSS, isEPSSOnly: isEPSSOnly}, errs, nil
-}
-
-// parseRule builds the DSL payload from logic and raw conditions JSON and parses it.
-// parseErr is dsl.Parse's structural error; err is a failure to build the payload.
-func parseRule(logic string, conditionsJSON json.RawMessage) (rule dsl.Rule, parseErr, err error) {
-	type rulePayload struct {
-		Logic      string          `json:"logic"`
-		Conditions json.RawMessage `json:"conditions"`
-	}
-	raw, err := json.Marshal(rulePayload{Logic: logic, Conditions: conditionsJSON})
-	if err != nil {
-		return dsl.Rule{}, nil, err
-	}
-	rule, parseErr = dsl.Parse(raw)
-	return rule, parseErr, nil
-}
-
-// parseErrorValidation converts a dsl.Parse error to a blocking validation error at
-// the condition, and the condition member, that the decoder names. A key the
-// condition does not define is located like the request body's own unknown members,
-// at body.conditions[i].<key>; a member of the wrong JSON type at
-// body.conditions[i].<key>, and a condition that is not an object at
-// body.conditions[i]. Any other error is about the conditions as a whole (Index -1).
-func parseErrorValidation(err error) dsl.ValidationError {
-	if unknown, ok := errors.AsType[*dsl.UnknownKeyError](err); ok && unknown.Index >= 0 {
-		return dsl.ValidationError{Index: unknown.Index, Field: unknown.Key, Message: validation.MsgUnexpectedProperty, Severity: "error"}
-	}
-	if decodeErr, ok := errors.AsType[*dsl.ConditionDecodeError](err); ok {
-		return dsl.ValidationError{Index: decodeErr.Index, Field: decodeErr.Key, Message: err.Error(), Severity: "error"}
-	}
-	return dsl.ValidationError{Index: -1, Field: "", Message: err.Error(), Severity: "error"}
+	return rule, dslMeta{hasEPSS: hasEPSS, isEPSSOnly: isEPSSOnly}, errs
 }
 
 // hasBlockingErrors returns true if any validation error has severity "error".
@@ -212,24 +170,43 @@ func parseWatchlistUUIDsAt(ids []string) (result []uuid.UUID, malformed []int) {
 // dslErrorDetails returns the blocking errors among errs as problem details located in
 // a request body that holds the rule's conditions: body.conditions[i], with
 // .<field> appended when the error names a field, for an error in condition i, and
-// body.conditions for an error about the conditions as a whole. Warnings are left out.
+// body.logic or body.conditions for an error about either as a whole. Warnings are left out.
 func dslErrorDetails(errs []dsl.ValidationError) []*huma.ErrorDetail {
+	return dslErrorDetailsUnder("body", errs)
+}
+
+// dslErrorDetailsUnder is dslErrorDetails for conditions held by the member of the request
+// that base locates, such as body.query_json.
+func dslErrorDetailsUnder(base string, errs []dsl.ValidationError) []*huma.ErrorDetail {
 	var details []*huma.ErrorDetail
 	for _, e := range errs {
 		if e.Severity != "error" {
 			continue
 		}
-		loc := "body.conditions"
-		if e.Index >= 0 {
+		loc := base + ".conditions"
+		switch {
+		case e.Index >= 0:
 			loc += "[" + strconv.Itoa(e.Index) + "]"
 			if e.Field != "" {
 				loc += "." + e.Field
 			}
+		case e.Field != "":
+			loc = base + "." + e.Field
 		}
 		details = append(details, &huma.ErrorDetail{Message: e.Message, Location: loc})
 	}
 	return details
 }
+
+// Problem types of the 409s of alert rule create and PATCH. They let a client show a name
+// in use at the name, and tell it from a rule whose scan has to finish first.
+const (
+	problemTypeAlertRuleNameTaken  = "urn:cvert:error:alert_rule_name_taken"
+	problemTypeAlertRuleActivating = "urn:cvert:error:alert_rule_activating"
+)
+
+// alertRuleNameInUse is the detail of the 409 for a name in use. Names are unique per org.
+const alertRuleNameInUse = "an alert rule with this name already exists"
 
 // ── Handlers ──────────────────────────────────────────────────────────────────
 
@@ -242,32 +219,11 @@ func (srv *Server) createAlertRuleHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Tier gating: check alert rule count limit.
 	resolver, ok := r.Context().Value(ctxTierResolver).(*tier.Resolver)
 	if !ok {
 		slog.ErrorContext(r.Context(), "tier resolver missing from context")
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
-	}
-	limit := resolver.ResolveInt(tier.LimitAlertRules)
-	if limit >= 0 {
-		count, err := srv.store.CountAlertRulesByOrg(r.Context(), orgID)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "count alert rules for tier check", "error", err)
-			writeProblem(w, http.StatusInternalServerError, "internal error")
-			return
-		}
-		if count >= int64(limit) {
-			srv.auditLog(r, audit.Entry{
-				OrgID:      orgID,
-				Action:     "create",
-				EntityType: "alert_rule",
-				Success:    false,
-				Metadata:   map[string]any{"reason": "tier_limit"},
-			})
-			writeProblemTyped(w, http.StatusForbidden, problemTypeTierLimit, "alert rule limit reached for current tier")
-			return
-		}
 	}
 
 	var req createAlertRuleBody
@@ -289,28 +245,14 @@ func (srv *Server) createAlertRuleHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	rule, meta, valErrs, err := parseDSL(req.Logic, req.Conditions, len(wlUUIDs))
-	if err != nil {
-		writeProblem(w, http.StatusUnprocessableEntity, "invalid DSL")
-		return
-	}
+	_, meta, valErrs := parseDSL(req.Logic, req.Conditions, len(wlUUIDs))
 	if hasBlockingErrors(valErrs) {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "alert rule DSL validation failed", dslErrorDetails(valErrs)...)
 		return
 	}
-	_ = rule // rule fields already captured via parseDSL; meta used below
 
-	if len(wlUUIDs) > 0 {
-		owned, err := srv.store.ValidateWatchlistsOwnership(r.Context(), orgID, wlUUIDs)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "validate watchlists ownership", "error", err)
-			writeProblem(w, http.StatusInternalServerError, "internal error")
-			return
-		}
-		if !owned {
-			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: "one or more watchlist_ids not found in this org", Location: "body.watchlist_ids"})
-			return
-		}
+	if !srv.requireOwnedWatchlists(w, r, orgID, wlUUIDs) {
+		return
 	}
 
 	status := "activating"
@@ -318,7 +260,7 @@ func (srv *Server) createAlertRuleHandler(w http.ResponseWriter, r *http.Request
 		status = "draft"
 	}
 
-	row, err := srv.store.CreateAlertRule(r.Context(), orgID, store.CreateAlertRuleParams{
+	row, err := srv.store.CreateAlertRuleWithinLimit(r.Context(), orgID, resolver.ResolveInt(tier.LimitAlertRules), store.CreateAlertRuleParams{
 		Name:             req.Name,
 		Logic:            req.Logic,
 		Conditions:       req.Conditions,
@@ -328,8 +270,19 @@ func (srv *Server) createAlertRuleHandler(w http.ResponseWriter, r *http.Request
 		Status:           status,
 	})
 	if err != nil {
+		if errors.Is(err, store.ErrTierLimit) {
+			srv.auditLog(r, audit.Entry{
+				OrgID:      orgID,
+				Action:     "create",
+				EntityType: "alert_rule",
+				Success:    false,
+				Metadata:   map[string]any{"reason": "tier_limit"},
+			})
+			writeProblemTyped(w, http.StatusForbidden, problemTypeTierLimit, "alert rule limit reached for current tier")
+			return
+		}
 		if isUniqueViolation(err) {
-			writeProblem(w, http.StatusConflict, "an alert rule with this name already exists")
+			writeProblemTyped(w, http.StatusConflict, problemTypeAlertRuleNameTaken, alertRuleNameInUse)
 			return
 		}
 		slog.ErrorContext(r.Context(), "create alert rule", "error", err)
@@ -341,7 +294,6 @@ func (srv *Server) createAlertRuleHandler(w http.ResponseWriter, r *http.Request
 	writeLocation(w, r, row.ID.String())
 
 	if status == "activating" {
-		srv.enqueueActivation(r.Context(), orgID, row.ID)
 		writeJSON(w, http.StatusAccepted, entry)
 	} else {
 		writeJSON(w, http.StatusCreated, entry)
@@ -471,14 +423,68 @@ func (srv *Server) listAlertRulesHandler(w http.ResponseWriter, r *http.Request)
 	writeList(w, entries, cursor)
 }
 
-// updateAlertRuleHandler handles PATCH /api/v1/orgs/{org_id}/alert-rules/{id}.
-// Applies a state machine based on current status and the type of change:
+// applyAlertRulePatch applies req to rule. watchlistIDs are req's watchlists, parsed and
+// known to belong to the org. The name in req has been validated. The rule's status follows
+// from its current status and the type of change; "DSL change" is one of the logic, the
+// conditions or the watchlists:
 //   - activating + DSL change → 409 Conflict
 //   - activating + metadata only → 200, update fields, keep activating
+//   - enabled=false → 200, disabled, whatever else changes; a draft stays a draft
 //   - active + DSL change → 200, re-activate (status=activating, evict cache)
 //   - active + metadata only → 200, keep active
-//   - error|draft|disabled + enabled=true → 200, re-activate (status=activating)
-//   - enabled=false → disabled
+//   - error|draft|disabled + enabled=true → 200, re-activate (status=activating); 422 if the
+//     evaluator cannot compile the rule as it is stored and the request does not change it
+//
+// A change the rule's current values rule out is refused with an editRefusal.
+func applyAlertRulePatch(rule *store.AlertRuleRow, req *patchAlertRuleBody, watchlistIDs []uuid.UUID) error {
+	dslChange := req.Logic != nil || len(req.Conditions) > 0 || req.WatchlistIDs != nil
+	if rule.Status == "activating" && dslChange {
+		return &editRefusal{status: http.StatusConflict, problemType: problemTypeAlertRuleActivating, detail: "rule is currently activating; wait for scan to complete before changing DSL"}
+	}
+
+	if req.Name != nil {
+		rule.Name = *req.Name
+	}
+	if req.Logic != nil {
+		rule.Logic = *req.Logic
+	}
+	if len(req.Conditions) > 0 {
+		rule.Conditions = req.Conditions
+	}
+	if req.WatchlistIDs != nil {
+		rule.WatchlistIds = watchlistIDs
+	}
+
+	// The rule as a whole is validated: a field sent may not fit one that stays.
+	if dslChange {
+		_, meta, valErrs := parseDSL(rule.Logic, rule.Conditions, len(rule.WatchlistIds))
+		if hasBlockingErrors(valErrs) {
+			return &editRefusal{status: http.StatusUnprocessableEntity, detail: "alert rule DSL validation failed", fields: dslErrorDetails(valErrs)}
+		}
+		rule.HasEpssCondition = meta.hasEPSS
+		rule.IsEpssOnly = meta.isEPSSOnly
+	}
+
+	disable := req.Enabled != nil && !*req.Enabled
+	enable := req.Enabled != nil && *req.Enabled
+	switch {
+	case disable && rule.Status != "draft":
+		rule.Status = "disabled"
+	case rule.Status == "active" && dslChange,
+		enable && (rule.Status == "error" || rule.Status == "draft" || rule.Status == "disabled"):
+		// A rule that this request does not change may be stored with conditions that cannot be
+		// evaluated. Its scan would only set it to error.
+		if errs := storedRuleErrors(rule); len(errs) > 0 {
+			return &editRefusal{status: http.StatusUnprocessableEntity, detail: storedRuleInvalid, fields: errs}
+		}
+		rule.Status = "activating"
+	}
+	return nil
+}
+
+// updateAlertRuleHandler handles PATCH /api/v1/orgs/{org_id}/alert-rules/{id}. The edit
+// runs on the locked rule, so it starts from what a concurrent PATCH or a finished
+// activation scan stored. applyAlertRulePatch describes the status transitions.
 func (srv *Server) updateAlertRuleHandler(w http.ResponseWriter, r *http.Request) {
 	orgID, ok := r.Context().Value(ctxOrgID).(uuid.UUID)
 	if !ok {
@@ -491,40 +497,10 @@ func (srv *Server) updateAlertRuleHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	current, err := srv.store.GetAlertRule(r.Context(), orgID, id)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "get alert rule for patch", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if current == nil {
-		writeProblem(w, http.StatusNotFound, "not found")
-		return
-	}
-	oldState := alertRuleToEntry(*current)
-
 	var req patchAlertRuleBody
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-
-	// Determine if DSL/watchlist fields are being changed.
-	hasDSLChange := req.Logic != nil || len(req.Conditions) > 0 || req.WatchlistIDs != nil
-
-	// State machine: reject DSL changes while activating.
-	if current.Status == "activating" && hasDSLChange {
-		writeProblem(w, http.StatusConflict, "rule is currently activating; wait for scan to complete before changing DSL")
-		return
-	}
-
-	// Build effective update values from current, overriding with patch fields.
-	name := current.Name
-	logic := current.Logic
-	conditions := current.Conditions
-	wlIDs := current.WatchlistIds
-	hasEPSS := current.HasEpssCondition
-	isEPSSOnly := current.IsEpssOnly
-
 	if req.Name != nil {
 		if strings.TrimSpace(*req.Name) == "" {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: "name cannot be empty", Location: "body.name"})
@@ -534,93 +510,24 @@ func (srv *Server) updateAlertRuleHandler(w http.ResponseWriter, r *http.Request
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 			return
 		}
-		name = *req.Name
 	}
-	if req.Logic != nil {
-		logic = *req.Logic
-	}
-	if len(req.Conditions) > 0 {
-		conditions = req.Conditions
-	}
+	var watchlistIDs []uuid.UUID
 	if req.WatchlistIDs != nil {
-		uuids, err := parseWatchlistUUIDs(*req.WatchlistIDs)
+		watchlistIDs, err = parseWatchlistUUIDs(*req.WatchlistIDs)
 		if err != nil {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: "invalid watchlist_id", Location: "body.watchlist_ids"})
 			return
 		}
-		wlIDs = uuids
-	}
-
-	// Re-validate DSL only if DSL fields changed.
-	if hasDSLChange {
-		_, meta, valErrs, err := parseDSL(logic, conditions, len(wlIDs))
-		if err != nil {
-			writeProblem(w, http.StatusUnprocessableEntity, "invalid DSL")
-			return
-		}
-		if hasBlockingErrors(valErrs) {
-			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "alert rule DSL validation failed", dslErrorDetails(valErrs)...)
-			return
-		}
-		hasEPSS = meta.hasEPSS
-		isEPSSOnly = meta.isEPSSOnly
-	}
-
-	// Validate watchlist ownership if watchlist IDs changed.
-	if req.WatchlistIDs != nil && len(wlIDs) > 0 {
-		owned, err := srv.store.ValidateWatchlistsOwnership(r.Context(), orgID, wlIDs)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "validate watchlists ownership", "error", err)
-			writeProblem(w, http.StatusInternalServerError, "internal error")
-			return
-		}
-		if !owned {
-			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: "one or more watchlist_ids not found in this org", Location: "body.watchlist_ids"})
+		if !srv.requireOwnedWatchlists(w, r, orgID, watchlistIDs) {
 			return
 		}
 	}
 
-	// Determine new status via state machine.
-	newStatus := current.Status
-	needsCacheEvict := false
-
-	switch current.Status {
-	case "activating":
-		// No DSL change allowed (already rejected above). Metadata-only updates keep activating.
-		if req.Enabled != nil && !*req.Enabled {
-			newStatus = "disabled"
-		}
-	case "active":
-		if hasDSLChange {
-			newStatus = "activating"
-			needsCacheEvict = true
-		} else if req.Enabled != nil && !*req.Enabled {
-			newStatus = "disabled"
-			needsCacheEvict = true
-		}
-	case "error", "draft", "disabled":
-		if req.Enabled != nil && *req.Enabled {
-			newStatus = "activating"
-			needsCacheEvict = true
-		}
-	}
-
-	row, err := srv.store.UpdateAlertRule(r.Context(), orgID, id, store.UpdateAlertRuleParams{
-		Name:             name,
-		Logic:            logic,
-		Conditions:       conditions,
-		WatchlistIds:     wlIDs,
-		HasEpssCondition: hasEPSS,
-		IsEpssOnly:       isEPSSOnly,
-		Status:           newStatus,
+	current, row, err := srv.store.UpdateAlertRule(r.Context(), orgID, id, func(rule *store.AlertRuleRow) error {
+		return applyAlertRulePatch(rule, &req, watchlistIDs)
 	})
 	if err != nil {
-		if isUniqueViolation(err) {
-			writeProblem(w, http.StatusConflict, "an alert rule with this name already exists")
-			return
-		}
-		slog.ErrorContext(r.Context(), "update alert rule", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
+		writeEditError(w, r, err, "update alert rule", problemTypeAlertRuleNameTaken, alertRuleNameInUse)
 		return
 	}
 	if row == nil {
@@ -628,11 +535,8 @@ func (srv *Server) updateAlertRuleHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if needsCacheEvict && srv.alertCache != nil {
+	if row.Status != current.Status && srv.alertCache != nil {
 		srv.alertCache.Evict(id)
-	}
-	if newStatus == "activating" {
-		srv.enqueueActivation(r.Context(), orgID, id)
 	}
 
 	newEntry := alertRuleToEntry(*row)
@@ -644,7 +548,7 @@ func (srv *Server) updateAlertRuleHandler(w http.ResponseWriter, r *http.Request
 		EntityID:   id.String(),
 		EntityName: row.Name,
 		Success:    true,
-		OldState:   oldState,
+		OldState:   alertRuleToEntry(*current),
 		NewState:   newEntry,
 	})
 }
@@ -708,15 +612,7 @@ func (srv *Server) validateAlertRuleHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	_, meta, valErrs, err := parseDSL(req.Logic, req.Conditions, len(req.WatchlistIDs))
-	if err != nil {
-		writeJSON(w, http.StatusOK, validateRuleResponse{
-			Valid:    false,
-			Errors:   []dslErrorEntry{{Index: -1, Field: "", Message: "invalid request", Severity: "error"}},
-			Warnings: []dslErrorEntry{},
-		})
-		return
-	}
+	_, meta, valErrs := parseDSL(req.Logic, req.Conditions, len(req.WatchlistIDs))
 
 	errs := make([]dslErrorEntry, 0)
 	warnings := make([]dslErrorEntry, 0)
@@ -936,6 +832,10 @@ func (srv *Server) dryRunHandler(w http.ResponseWriter, r *http.Request) {
 		return srv.alertEvaluator.DryRun(r.Context(), id, orgID, opts)
 	})
 	if err != nil {
+		if errs := srv.dryRunRefusal(r.Context(), orgID, id, err); len(errs) > 0 {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, storedRuleInvalid, errs...)
+			return
+		}
 		writeDryRunFailure(w, r, err)
 		return
 	}
@@ -944,6 +844,36 @@ func (srv *Server) dryRunHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeDryRunResult(w, r, result)
+}
+
+// storedRuleInvalid is the detail of the 422 for the dry-run and the activation of a saved rule
+// that cannot be evaluated as it is stored. The errors beside it say why.
+const storedRuleInvalid = "the saved rule is not valid, so it cannot be evaluated; correct its conditions"
+
+// dryRunRefusal returns the errors of a saved rule whose dry-run failed with cause, or none when
+// cause has nothing to do with how the rule is stored.
+func (srv *Server) dryRunRefusal(ctx context.Context, orgID, id uuid.UUID, cause error) []*huma.ErrorDetail {
+	if ctx.Err() != nil || errors.Is(cause, errDryRunSlotsBusy) || errors.Is(cause, alert.ErrDryRunTimeLimit) {
+		return nil
+	}
+	row, err := srv.store.GetAlertRule(ctx, orgID, id)
+	if err != nil || row == nil {
+		return nil // the dry-run's own error is reported
+	}
+	return storedRuleErrors(row)
+}
+
+// storedRuleErrors returns what keeps the evaluator from compiling a rule as it is stored,
+// located in the rule, or none when it can compile it. The API stores only valid rules, so a
+// rule that cannot be compiled was stored before a check existed, or written in the database.
+func storedRuleErrors(row *store.AlertRuleRow) []*huma.ErrorDetail {
+	rule, _, valErrs := parseDSL(row.Logic, row.Conditions, len(row.WatchlistIds))
+	if len(rule.Conditions) > 0 {
+		if _, err := dsl.Compile(rule, row.ID, int(row.DslVersion), row.OrgID, row.WatchlistIds); err == nil {
+			return nil
+		}
+	}
+	return dslErrorDetailsUnder("rule", valErrs)
 }
 
 // dryRunRuleBody is the request body of an unsaved rule's dry-run.
@@ -991,24 +921,7 @@ func (srv *Server) dryRunUnsavedRuleHandler(w http.ResponseWriter, r *http.Reque
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", details...)
 		return
 	}
-	// The DSL parser reports an unknown logic without a location, so it is checked here.
-	if req.Logic != string(dsl.LogicAnd) && req.Logic != string(dsl.LogicOr) {
-		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
-			&huma.ErrorDetail{Message: `logic must be "and" or "or"`, Location: "body.logic"})
-		return
-	}
-	rule, parseErr, err := parseRule(req.Logic, req.Conditions)
-	if err != nil {
-		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "invalid DSL",
-			&huma.ErrorDetail{Message: "invalid DSL", Location: "body.conditions"})
-		return
-	}
-	var valErrs []dsl.ValidationError
-	if parseErr != nil {
-		valErrs = []dsl.ValidationError{parseErrorValidation(parseErr)}
-	} else {
-		valErrs, _, _ = dsl.Validate(rule, len(wlUUIDs) > 0)
-	}
+	rule, _, valErrs := parseDSL(req.Logic, req.Conditions, len(wlUUIDs))
 	if details := dslErrorDetails(valErrs); len(details) > 0 {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "alert rule DSL validation failed", details...)
 		return
@@ -1050,9 +963,25 @@ func (srv *Server) dryRunUnsavedRuleHandler(w http.ResponseWriter, r *http.Reque
 	}
 }
 
-// errWatchlistsNotOwned reports that an unsaved dry-run named a watchlist its org does
-// not own.
-var errWatchlistsNotOwned = errors.New("one or more watchlist_ids not found in this org")
+// errWatchlistsNotOwned reports that a request named a watchlist its org does not own, or one
+// twice. Its text is shown to people beside the watchlists of a form.
+var errWatchlistsNotOwned = errors.New("one or more watchlists do not exist in this organization, or one is listed twice")
+
+// requireOwnedWatchlists reports whether every one of ids is a live watchlist of the org,
+// each named once. If not, it has written the response.
+func (srv *Server) requireOwnedWatchlists(w http.ResponseWriter, r *http.Request, orgID uuid.UUID, ids []uuid.UUID) bool {
+	owned, err := srv.store.ValidateWatchlistsOwnership(r.Context(), orgID, ids)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "validate watchlists ownership", "error", err)
+		writeProblem(w, http.StatusInternalServerError, "internal error")
+		return false
+	}
+	if !owned {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: errWatchlistsNotOwned.Error(), Location: "body.watchlist_ids"})
+		return false
+	}
+	return true
+}
 
 // acquireDryRun takes a dry-run slot without waiting, and reports whether one was free.
 func (srv *Server) acquireDryRun() bool {
@@ -1201,6 +1130,22 @@ func writeDryRunFailure(w http.ResponseWriter, r *http.Request, err error) {
 	writeProblem(w, http.StatusInternalServerError, "internal error")
 }
 
+// requireAlertRule returns the rule a sub-resource belongs to. If the org has no such rule,
+// or it is deleted, it writes 404 and returns false.
+func (srv *Server) requireAlertRule(w http.ResponseWriter, r *http.Request, orgID, ruleID uuid.UUID) (*store.AlertRuleRow, bool) {
+	rule, err := srv.store.GetAlertRule(r.Context(), orgID, ruleID)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "get alert rule", "error", err)
+		writeProblem(w, http.StatusInternalServerError, "internal error")
+		return nil, false
+	}
+	if rule == nil {
+		writeProblem(w, http.StatusNotFound, "not found")
+		return nil, false
+	}
+	return rule, true
+}
+
 // listRuleChannelsHandler handles GET /api/v1/orgs/{org_id}/alert-rules/{id}/channels.
 // Returns all non-deleted notification channels bound to the rule.
 func (srv *Server) listRuleChannelsHandler(w http.ResponseWriter, r *http.Request) {
@@ -1212,6 +1157,9 @@ func (srv *Server) listRuleChannelsHandler(w http.ResponseWriter, r *http.Reques
 	ruleID, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
 		writeProblem(w, http.StatusBadRequest, "invalid id")
+		return
+	}
+	if _, ok := srv.requireAlertRule(w, r, orgID, ruleID); !ok {
 		return
 	}
 	rows, err := srv.store.ListChannelsForRule(r.Context(), ruleID, orgID)
@@ -1246,15 +1194,8 @@ func (srv *Server) bindRuleChannelHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Verify the rule exists within this org.
-	rule, err := srv.store.GetAlertRule(r.Context(), orgID, ruleID)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "get alert rule for bind", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if rule == nil {
-		writeProblem(w, http.StatusNotFound, "not found")
+	rule, ok := srv.requireAlertRule(w, r, orgID, ruleID)
+	if !ok {
 		return
 	}
 
@@ -1270,10 +1211,22 @@ func (srv *Server) bindRuleChannelHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if err := srv.store.BindChannelToRule(r.Context(), ruleID, channelID, orgID); err != nil {
+	bound, err := srv.store.BindChannelToRule(r.Context(), ruleID, channelID, orgID)
+	if err != nil {
 		slog.ErrorContext(r.Context(), "bind channel to rule", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
+	}
+	if bound {
+		srv.auditLog(r, audit.Entry{
+			OrgID:      orgID,
+			Action:     "bind",
+			EntityType: "alert_rule_channel_binding",
+			EntityID:   ruleID.String(),
+			EntityName: rule.Name,
+			Success:    true,
+			NewState:   map[string]any{"rule_id": ruleID.String(), "channel_id": channelID.String()},
+		})
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1297,36 +1250,29 @@ func (srv *Server) unbindRuleChannelHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Check binding exists before attempting delete (DELETE is a no-op on missing rows).
-	exists, err := srv.store.ChannelRuleBindingExists(r.Context(), ruleID, channelID, orgID)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "check channel rule binding", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if !exists {
-		writeProblem(w, http.StatusNotFound, "not found")
+	rule, ok := srv.requireAlertRule(w, r, orgID, ruleID)
+	if !ok {
 		return
 	}
 
-	if err := srv.store.UnbindChannelFromRule(r.Context(), ruleID, channelID, orgID); err != nil {
+	unbound, err := srv.store.UnbindChannelFromRule(r.Context(), ruleID, channelID, orgID)
+	if err != nil {
 		slog.ErrorContext(r.Context(), "unbind channel from rule", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// enqueueActivation enqueues an alert_activation job for the given rule.
-// Errors are logged but not propagated — the rule is already persisted, and the
-// zombie activation sweeper moves a rule left activating with no job to 'error'.
-func (srv *Server) enqueueActivation(ctx context.Context, orgID, ruleID uuid.UUID) {
-	payload, _ := json.Marshal(map[string]string{
-		"rule_id": ruleID.String(),
-		"org_id":  orgID.String(),
-	})
-	lockKey := alert.ActivationLockKey(ruleID)
-	if _, err := srv.store.EnqueueJob(ctx, "alert_activation", 10, payload, &lockKey, 3, nil); err != nil {
-		slog.ErrorContext(ctx, "enqueue activation job", "rule_id", ruleID, "error", err)
+	if !unbound {
+		writeProblem(w, http.StatusNotFound, "not found")
+		return
 	}
+	srv.auditLog(r, audit.Entry{
+		OrgID:      orgID,
+		Action:     "unbind",
+		EntityType: "alert_rule_channel_binding",
+		EntityID:   ruleID.String(),
+		EntityName: rule.Name,
+		Success:    true,
+		OldState:   map[string]any{"rule_id": ruleID.String(), "channel_id": channelID.String()},
+	})
+	w.WriteHeader(http.StatusNoContent)
 }

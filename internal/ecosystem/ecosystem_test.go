@@ -27,7 +27,7 @@ func TestValid(t *testing.T) {
 		"", "pypi", "PIP", "pip", "cargo", "go", "maven", "NPM", "nuget", "rubygems", "hex", "pub",
 		"packagist", "swift", "cocoapods", "rust", "composer", "erlang", "actions", "other",
 		"Debian:", ":13", "npm:foo", "PyPI:3.11", "Debain:13", "GIT", "[EMPTY]",
-		"Debian:1\x00", "Debian:" + strings.Repeat("9", 58),
+		"Debian:13 ", "Debian: 13", "Debian:13\u00a0", "Debian:1\x00", "Debian:" + strings.Repeat("9", 58),
 	}
 	for _, v := range invalid {
 		if Valid(v) {

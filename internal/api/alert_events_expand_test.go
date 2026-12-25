@@ -92,7 +92,7 @@ func newExpandAPIFixture(t *testing.T) *expandAPIFixture {
 	if err != nil {
 		t.Fatalf("create rule: %v", err)
 	}
-	if _, _, err := db.RecordAlertEvent(ctx, org.ID, rule.ID, expandCVEID, "hash-1", nil); err != nil {
+	if _, _, err := db.RecordAlertEvent(ctx, org.ID, rule.ID, expandCVEID, "hash-1", testutil.FirePayload(expandCVEID)); err != nil {
 		t.Fatalf("insert event: %v", err)
 	}
 

@@ -10,8 +10,15 @@ SELECT * FROM groups WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL LIMIT 
 -- name: ListOrgGroups :many
 SELECT * FROM groups WHERE org_id = $1 AND deleted_at IS NULL ORDER BY name;
 
--- name: UpdateGroup :exec
-UPDATE groups SET name = $3, description = $4 WHERE id = $1 AND org_id = $2;
+-- name: GetGroupForUpdate :one
+-- Locks the group for an edit computed from the values read. Unlike FOR UPDATE, this
+-- does not hold up a membership insert.
+SELECT * FROM groups WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL FOR NO KEY UPDATE;
+
+-- name: UpdateGroup :one
+UPDATE groups SET name = $3, description = $4
+WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+RETURNING *;
 
 -- name: SoftDeleteGroup :exec
 UPDATE groups SET deleted_at = now() WHERE id = $1 AND org_id = $2;
@@ -36,7 +43,7 @@ WITH eligible AS (
 SELECT EXISTS (SELECT 1 FROM eligible) AS eligible,
        EXISTS (SELECT 1 FROM inserted) AS inserted;
 
--- name: RemoveGroupMember :exec
+-- name: RemoveGroupMember :execrows
 DELETE FROM group_members WHERE group_id = $1 AND user_id = $2 AND org_id = $3;
 
 -- name: ListGroupMembers :many

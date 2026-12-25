@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/scarson/cvert-ops/internal/ingest"
+	"github.com/scarson/cvert-ops/internal/merge"
 	"go.yaml.in/yaml/v4"
 )
 
@@ -175,6 +176,11 @@ func (c *Config) Validate() error {
 	// Reserved name check.
 	if c.Name != "" && ingest.IsReservedSourceName(c.Name) {
 		errs = append(errs, fmt.Sprintf("name %q is reserved (built-in feed name)", c.Name))
+	}
+
+	// The name is the source name of every record, in the same index row as its CVE ID.
+	if len(c.Name) > merge.MaxSourceNameBytes {
+		errs = append(errs, fmt.Sprintf("name must be at most %d bytes", merge.MaxSourceNameBytes))
 	}
 
 	// Cron schedule validation (if provided).

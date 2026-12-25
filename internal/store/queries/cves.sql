@@ -211,6 +211,24 @@ ON CONFLICT (cve_id) DO UPDATE
     SET fts_document = EXCLUDED.fts_document
     WHERE cve_search_index.fts_document IS DISTINCT FROM EXCLUDED.fts_document;
 
+-- name: UpsertCVESearchIndexBatch :exec
+-- UpsertCVESearchIndex for many CVEs: element i of each array belongs to CVE i.
+INSERT INTO cve_search_index (cve_id, fts_document)
+SELECT i.cve_id,
+       setweight(to_tsvector('english', i.description), 'A') ||
+       setweight(to_tsvector('english', i.cwe_names), 'B') ||
+       setweight(to_tsvector('english', i.package_names), 'C') ||
+       setweight(to_tsvector(i.cve_id), 'D')
+FROM (
+    SELECT unnest(sqlc.arg(cve_ids)::text[])       AS cve_id,
+           unnest(sqlc.arg(descriptions)::text[])  AS description,
+           unnest(sqlc.arg(cwe_names)::text[])     AS cwe_names,
+           unnest(sqlc.arg(package_names)::text[]) AS package_names
+) AS i
+ON CONFLICT (cve_id) DO UPDATE
+    SET fts_document = EXCLUDED.fts_document
+    WHERE cve_search_index.fts_document IS DISTINCT FROM EXCLUDED.fts_document;
+
 -- name: ListCVEIDsAfter :many
 -- Keyset page of CVE IDs for full-corpus walks (search index rebuild).
 SELECT cve_id FROM cves
@@ -307,6 +325,12 @@ SELECT * FROM cve_references WHERE cve_id = $1 ORDER BY url_canonical;
 -- name: GetCVEAffectedPackages :many
 SELECT * FROM cve_affected_packages WHERE cve_id = $1 ORDER BY ecosystem, package_name;
 
+-- name: GetCVEAffectedPackageNames :many
+-- Each affected package once, whatever its number of version ranges.
+SELECT DISTINCT ecosystem, package_name FROM cve_affected_packages
+WHERE cve_id = $1
+ORDER BY ecosystem, package_name;
+
 -- name: GetCVEAffectedCPEs :many
 SELECT * FROM cve_affected_cpes WHERE cve_id = $1 ORDER BY cpe_normalized;
 
@@ -327,39 +351,6 @@ ORDER BY vendor, product, package_name, collection_url, default_status, versions
 SELECT cve_id, severity, cvss_v3_score, cvss_v4_score, epss_score,
        description_primary, exploit_available, in_cisa_kev, status
 FROM cves WHERE cve_id = $1;
-
--- name: DigestCVEs :many
--- Fetch CVEs modified since $1, optionally filtered by severity, leaving out the
--- CVE versions in $3: a JSON array of {"cve_id", "date_modified_canonical"}
--- objects a previous digest of the report already sent.
--- Sort: severity desc (critical > high > medium > low), CVSS v3 tiebreaker.
--- total_count is the number of matching CVEs before LIMIT, so callers can tell
--- when the limit cut the result short. A window function keeps that count on the
--- same predicate and snapshot as the rows, at the cost of buffering every
--- matching row before the sort.
-SELECT cve_id, severity, cvss_v3_score, cvss_v4_score, epss_score,
-       description_primary, exploit_available, in_cisa_kev, date_modified_canonical,
-       count(*) OVER () AS total_count
-FROM cves
-WHERE date_modified_canonical > $1
-  AND COALESCE(lower(status), '') NOT IN ('rejected', 'withdrawn')
-  AND ($2::text[] IS NULL OR lower(severity) = ANY($2::text[]))
-  AND NOT EXISTS (
-      SELECT 1
-      FROM jsonb_to_recordset($3::jsonb) AS sent(cve_id text, date_modified_canonical timestamptz)
-      WHERE sent.cve_id = cves.cve_id
-        AND sent.date_modified_canonical = cves.date_modified_canonical
-  )
-ORDER BY
-    CASE lower(severity)
-        WHEN 'critical' THEN 1
-        WHEN 'high'     THEN 2
-        WHEN 'medium'   THEN 3
-        WHEN 'low'      THEN 4
-        ELSE 5
-    END,
-    cvss_v3_score DESC NULLS LAST
-LIMIT 500;
 
 -- name: ListCVEs :many
 -- Base list query — dynamic WHERE and ORDER BY built by squirrel in the

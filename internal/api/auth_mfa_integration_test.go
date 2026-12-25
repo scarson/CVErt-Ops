@@ -40,7 +40,7 @@ func TestFullTOTPLoginFlow(t *testing.T) {
 	loginResp.Body.Close() //nolint:errcheck,gosec
 
 	// 3. Enroll TOTP: setup.
-	setupReq := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/totp/setup", "", cookies)
+	setupReq := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/totp/setup", addMethodBody, cookies)
 	setupResp, err := ts.Client().Do(setupReq) //nolint:gosec
 	if err != nil {
 		t.Fatalf("setup: %v", err)
@@ -161,7 +161,7 @@ func TestFullEmailOTPLoginFlow(t *testing.T) {
 
 	// 2. Enroll email OTP: setup.
 	setupReq := authedRequest(t, ctx, http.MethodPost,
-		ts.URL+"/api/v1/auth/mfa/email-otp/setup", "", cookies)
+		ts.URL+"/api/v1/auth/mfa/email-otp/setup", addMethodBody, cookies)
 	setupResp, err := ts.Client().Do(setupReq) //nolint:gosec
 	if err != nil {
 		t.Fatalf("setup: %v", err)
@@ -174,7 +174,7 @@ func TestFullEmailOTPLoginFlow(t *testing.T) {
 	// 2b. Confirm enrollment (inject OTP challenge directly since we can't read email).
 	otpCode := "987654"
 	codeHash := sha256Hex(otpCode)
-	if err := srv.store.CreateEmailOTPChallenge(ctx, userID, codeHash, time.Now().Add(10*time.Minute)); err != nil {
+	if err := srv.store.CreateEmailOTPChallenge(ctx, userID, codeHash, time.Now().Add(10*time.Minute), 5); err != nil {
 		t.Fatalf("create challenge: %v", err)
 	}
 	confirmReq := authedRequest(t, ctx, http.MethodPost,
@@ -207,7 +207,7 @@ func TestFullEmailOTPLoginFlow(t *testing.T) {
 
 	// 4. Create a verification challenge and verify.
 	verifyCode := "112233"
-	if err := srv.store.CreateEmailOTPChallenge(ctx, userID, sha256Hex(verifyCode), time.Now().Add(10*time.Minute)); err != nil {
+	if err := srv.store.CreateEmailOTPChallenge(ctx, userID, sha256Hex(verifyCode), time.Now().Add(10*time.Minute), 5); err != nil {
 		t.Fatalf("create verify challenge: %v", err)
 	}
 	verifyBody := fmt.Sprintf(`{"method":"email_otp","code":%q}`, verifyCode)

@@ -93,7 +93,9 @@ Single-request scope, local variable flag.
 token_version mechanism protects. TestMFAVerifyTokenVersionMismatch verifies stale pending tokens are rejected.
 
 ### C7. FINDING -- Email OTP rate limit check is TOCTOU-vulnerable
-Count-then-insert pattern in mfaChallengeHandler allows concurrent requests to exceed rate limit. Low severity -- bounded by HTTP-level rate limiter. Similar to password reset TOCTOU (Accepted risk A10).
+Count-then-insert pattern in mfaChallengeHandler allows concurrent requests to exceed rate limit. Low severity -- bounded by HTTP-level rate limiter. Similar to password reset TOCTOU (A10).
+
+**State:** both limits hold for concurrent requests: the count and the insert are one transaction under the lock on the user's row (`requireBelowMailLimit`, `internal/store/mail_limit.go`).
 
 ---
 

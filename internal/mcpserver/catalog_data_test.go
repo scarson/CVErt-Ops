@@ -318,7 +318,7 @@ func testDataToolDescriptions(t *testing.T, c *Catalog) {
 		ToolGetFixStatus: {"package_kind", "a second limit of the same size for reading CVEs", "release stream", "package_entry_count", "packages_omitted_total",
 			"cannot be inferred from its release's status", "GET /api/v1/cves/{cve_id}/fix-status returns the whole inventory",
 			"result_too_large", "not a statement that it is unaffected", "keeps first, when it fits",
-			"its source data may be unreadable", "a Red Hat container image fix gives the image digest or tag"},
+			"its source data may be unreadable", "so entries can be missing", "A release can show none of its entries", "a Red Hat container image fix gives the image digest or tag"},
 		ToolCheckComponents: {
 			"Only not_affected clears a version",
 			// The handlers and the agent guide: unresolved also comes when every candidate was
@@ -425,7 +425,7 @@ func testDataToolDescriptions(t *testing.T, c *Catalog) {
 	}
 }
 
-// testSchemaRefusals sends each tool input its schema refuses and expects an error result
+// testSchemaRefusals sends each tool input its schema or the client refuses and expects an error result
 // with no API request made.
 func testSchemaRefusals(t *testing.T, c *Catalog) {
 	sent := 0
@@ -460,6 +460,9 @@ func testSchemaRefusals(t *testing.T, c *Catalog) {
 		{"advisory: no id", ToolGetAdvisory, map[string]any{}},
 		{"advisory: an id with a slash", ToolGetAdvisory, map[string]any{"id": "CVE-2024-1/sources"}},
 		{"advisory: an id over 256 characters", ToolGetAdvisory, map[string]any{"id": strings.Repeat("A", advisoryMaxID+1)}},
+		{"advisory: a blank id", ToolGetAdvisory, map[string]any{"id": "\u00a0"}},
+		{"advisory: the id .", ToolGetAdvisory, map[string]any{"id": "."}},
+		{"advisory: the id ..", ToolGetAdvisory, map[string]any{"id": ".."}},
 		{"search: a cursor over 2,048 characters", ToolSearchAdvisories, map[string]any{"cursor": strings.Repeat("c", searchMaxCursor+1)}},
 		{"fix status: not a CVE ID", ToolGetFixStatus, map[string]any{"cve_id": "GHSA-xxxx-xxxx-xxxx"}},
 		{"check: no items", ToolCheckComponents, map[string]any{"items": []any{}}},

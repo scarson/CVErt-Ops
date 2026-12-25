@@ -1,5 +1,5 @@
 // ABOUTME: Loads the generic feeds a serve or worker process runs: selected vendor presets and feed files.
-// ABOUTME: Registers each feed name with the ingest registry so the scheduler and admin API know it.
+// ABOUTME: Registers each feed name with the ingest registry, and gives the scheduler its feeds.
 package main
 
 import (
@@ -27,4 +27,14 @@ func loadGenericFeeds(cfg *config.Config) []generic.Config {
 	}
 	slog.Info("loaded generic feed configs", "count", len(configs), "dir", cfg.FeedsDir, "presets", cfg.FeedPresets)
 	return configs
+}
+
+// scheduledFeeds returns the schedule of the feeds that a serve or worker process fetches
+// by itself: the built-in feeds and the generic feeds that have one, or none when
+// FEED_SCHEDULER_ENABLED is false.
+func scheduledFeeds(cfg *config.Config, genericConfigs []generic.Config) []ingest.FeedScheduleEntry {
+	if !cfg.FeedSchedulerEnabled {
+		return nil
+	}
+	return append(ingest.BuiltInFeedSchedule(), generic.ScheduleEntries(genericConfigs)...)
 }

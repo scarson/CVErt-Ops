@@ -142,6 +142,51 @@ func (q *Queries) GetSSOConnectionForUpdate(ctx context.Context, orgID uuid.UUID
 	return i, err
 }
 
+const getUserBySSOIdentity = `-- name: GetUserBySSOIdentity :one
+SELECT u.id, u.email, u.display_name, u.password_hash, u.password_hash_version, u.token_version, u.created_at, u.last_login_at, u.is_site_admin, u.email_verified, u.disabled_at, u.locked_at, u.failed_login_count, u.force_password_reset FROM users u
+JOIN user_identities ui ON ui.user_id = u.id
+JOIN sso_connections c ON c.id = $1 AND c.issuer_url = $2
+WHERE ui.provider = $3 AND ui.provider_user_id = $4
+LIMIT 1
+`
+
+type GetUserBySSOIdentityParams struct {
+	ConnectionID uuid.UUID
+	IssuerUrl    string
+	Provider     string
+	Subject      string
+}
+
+// Returns the user linked to a subject of issuer_url, if that is still the issuer of the
+// connection. One statement reads the connection and the link, so the link it returns was
+// made under that issuer.
+func (q *Queries) GetUserBySSOIdentity(ctx context.Context, arg GetUserBySSOIdentityParams) (User, error) {
+	row := q.db.QueryRowContext(ctx, getUserBySSOIdentity,
+		arg.ConnectionID,
+		arg.IssuerUrl,
+		arg.Provider,
+		arg.Subject,
+	)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.DisplayName,
+		&i.PasswordHash,
+		&i.PasswordHashVersion,
+		&i.TokenVersion,
+		&i.CreatedAt,
+		&i.LastLoginAt,
+		&i.IsSiteAdmin,
+		&i.EmailVerified,
+		&i.DisabledAt,
+		&i.LockedAt,
+		&i.FailedLoginCount,
+		&i.ForcePasswordReset,
+	)
+	return i, err
+}
+
 const listSSOEmailDomains = `-- name: ListSSOEmailDomains :many
 SELECT domain FROM sso_email_domains WHERE sso_connection_id = $1 ORDER BY domain
 `
@@ -167,6 +212,25 @@ func (q *Queries) ListSSOEmailDomains(ctx context.Context, ssoConnectionID uuid.
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockSSOConnectionForIssuer = `-- name: LockSSOConnectionForIssuer :one
+SELECT id FROM sso_connections WHERE id = $1 AND issuer_url = $2 FOR SHARE
+`
+
+type LockSSOConnectionForIssuerParams struct {
+	ID        uuid.UUID
+	IssuerUrl string
+}
+
+// Locks the connection while an identity its issuer vouched for is linked, if issuer_url is
+// still its issuer. FOR SHARE lets several users link side by side, and makes a change of
+// the connection (FOR NO KEY UPDATE) wait for them and them for it.
+func (q *Queries) LockSSOConnectionForIssuer(ctx context.Context, arg LockSSOConnectionForIssuerParams) (uuid.UUID, error) {
+	row := q.db.QueryRowContext(ctx, lockSSOConnectionForIssuer, arg.ID, arg.IssuerUrl)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const lookupSSOByDomain = `-- name: LookupSSOByDomain :one

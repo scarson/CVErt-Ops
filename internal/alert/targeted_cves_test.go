@@ -1,4 +1,4 @@
-// ABOUTME: Test helper that writes one CVE with a chosen severity and publication date through the merge pipeline.
+// ABOUTME: Test helpers that write one CVE with a chosen severity, score or publication date through the merge pipeline.
 // ABOUTME: Tests that need a few known CVEs use it in place of the seeded golden corpus.
 package alert_test
 
@@ -28,4 +28,14 @@ func ingestTargetedCVE(t *testing.T, ctx context.Context, tdb *testutil.TestDB, 
 	}, "nvd"); err != nil {
 		t.Fatalf("merge.Ingest(nvd, %s): %v", cveID, err)
 	}
+}
+
+// ingestAnalyzed runs one CVE through the merge pipeline as an NVD record with status
+// Analyzed and the given description and CVSS v3 score. A second call for a CVE replaces
+// its NVD record.
+func ingestAnalyzed(t *testing.T, ctx context.Context, tdb *testutil.TestDB, cveID, description string, cvssV3 float64) {
+	t.Helper()
+	tdb.IngestCVEs(t, ctx, "nvd", []testutil.CVESpec{{
+		ID: cveID, Status: "Analyzed", Description: description, CVSSv3: &cvssV3,
+	}})
 }

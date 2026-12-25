@@ -3,12 +3,9 @@
 package notify
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -56,26 +53,37 @@ func TestChunkError_UnwrapsCause(t *testing.T) {
 func TestChunkDestination(t *testing.T) {
 	t.Parallel()
 	slack := WebhookConfig{URL: "https://hooks.slack.com/services/T/B/x", Format: WebhookFormatSlack}
-	sum := sha256.Sum256([]byte("slack\nhttps://hooks.slack.com/services/T/B/x\n" + strconv.Itoa(slackCVEsPerMessage)))
-	if got, want := chunkDestination(slack), hex.EncodeToString(sum[:]); got != want {
-		t.Errorf("chunkDestination = %q, want %q", got, want)
+	want := chunkDestination(slack, slackCVEsPerMessage)
+	// The SHA-256 of "slack\nhttps://hooks.slack.com/services/T/B/x\n20". Deliveries
+	// in progress store this value, so another one would send their messages again.
+	if stored := "e51cb404de6a8ed1d1c519b13195077c2ded7f6f4bcc1031ae966691df04053d"; want != stored {
+		t.Errorf("chunkDestination = %q, want %q", want, stored)
 	}
 
 	// Secrets and headers do not change where chunks went.
 	withSecret := slack
 	withSecret.SigningSecret = "s"
 	withSecret.CustomHeaders = map[string]string{"X-A": "b"}
-	if chunkDestination(withSecret) != chunkDestination(slack) {
+	if chunkDestination(withSecret, slackCVEsPerMessage) != want {
 		t.Error("chunkDestination depends on the signing secret or headers")
 	}
 
 	otherURL := slack
 	otherURL.URL += "y"
-	otherFormat := slack
-	otherFormat.Format = WebhookFormatJSON
-	for _, cfg := range []WebhookConfig{otherURL, otherFormat} {
-		if chunkDestination(cfg) == chunkDestination(slack) {
-			t.Errorf("chunkDestination(%+v) equals the Slack channel's", cfg)
+	teams := slack
+	teams.Format = WebhookFormatTeams
+	for _, tc := range []struct {
+		name           string
+		cfg            WebhookConfig
+		cvesPerMessage int
+	}{
+		{"another URL", otherURL, slackCVEsPerMessage},
+		{"another chunk size", slack, slackCVEsPerMessage + 1},
+		{"another format", teams, slackCVEsPerMessage},
+		{"Teams at the same URL", teams, teamsCVEsPerMessage},
+	} {
+		if chunkDestination(tc.cfg, tc.cvesPerMessage) == want {
+			t.Errorf("%s: chunkDestination equals the Slack channel's", tc.name)
 		}
 	}
 }

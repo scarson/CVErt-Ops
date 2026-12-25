@@ -119,7 +119,8 @@ func (c *Catalog) writePanicResult(name string, dispatched bool) (*mcp.CallToolR
 //   - an error that leaves a sent write's outcome unknown is an error with code
 //     write_outcome_unknown and the advice to list the items first;
 //   - any other error after sending is a refusal the API answered (such as 404, 409 or 429),
-//     kept as the wrapper returned it whatever the call's end.
+//     or a certificate refused before the transport sent anything, kept as the wrapper returned
+//     it whatever the call's end.
 func (c *Catalog) writeResult(ctx context.Context, call Call, w writeOutcome, dispatched bool) (*mcp.CallToolResult, outcome) {
 	switch {
 	case w.refused != nil:
@@ -163,10 +164,14 @@ func (c *Catalog) writeResult(ctx context.Context, call Call, w writeOutcome, di
 
 // writeOutcomeUnknown reports whether err, returned after a write's request was sent, leaves
 // its outcome unknown: apiclient.WriteOutcomeUnknown, and also any error that is not an answer
-// the API gave, such as the end of the call's context.
+// the API gave, such as the end of the call's context. A certificate that was refused is neither:
+// the transport took the request and never sent it.
 func writeOutcomeUnknown(err error) bool {
 	if apiclient.WriteOutcomeUnknown(err) {
 		return true
+	}
+	if apiclient.CertificateFault(err) != "" {
+		return false
 	}
 	switch err.(type) {
 	case *apiclient.Problem, *apiclient.RedirectError, *apiclient.BodyTooLargeError, *apiclient.InputError, *apiclient.AttemptRefusedError:

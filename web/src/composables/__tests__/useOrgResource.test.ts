@@ -225,6 +225,38 @@ describe('useOrgResource', () => {
       expect(stale.value).toBe(false)
     })
 
+    it.each([
+      ['an answer', ok('first')],
+      ['a failure', problem(500, undefined, 'internal error')],
+      ['a refusal', problem(404, undefined, 'not found')],
+    ])('keeps what a save wrote meanwhile from %s, and loads once more', async (_what, answer) => {
+      const { held, data, status, stale, refresh } = await ready()
+      let done = false
+      void refresh().then(() => (done = true))
+      data.value = 'saved'
+      held[1]!.resolve(answer)
+      await flushPromises()
+      expect([data.value, status.value, stale.value]).toEqual(['saved', 'ready', false])
+      expect(held).toHaveLength(3)
+      expect(done).toBe(false)
+
+      held[2]!.resolve(ok('saved, and more'))
+      await flushPromises()
+      expect(data.value).toBe('saved, and more')
+      expect(held).toHaveLength(3)
+      expect(done).toBe(true)
+    })
+
+    it('keeps what a save wrote meanwhile when the load breaks off', async () => {
+      const { held, data, stale, refresh } = await ready()
+      void refresh()
+      data.value = 'saved'
+      held[1]!.reject(new Error('boom'))
+      await flushPromises()
+      expect([data.value, stale.value]).toEqual(['saved', false])
+      expect(held).toHaveLength(3)
+    })
+
     it('shows a failure when there is no data to keep', async () => {
       const { held, load } = heldLoads()
       const { status, stale, refresh } = use(load)

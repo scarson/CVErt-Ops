@@ -100,7 +100,8 @@ func Names() []string {
 }
 
 // Valid reports whether value is a canonical base name, or one that takes a suffix
-// followed by a colon and a suffix. Matching is exact, including case.
+// followed by a colon and a suffix, with no white space around the suffix. Matching is
+// exact, including case.
 func Valid(value string) bool {
 	if value == "" || utf8.RuneCountInString(value) > maxValueLen || strings.ContainsFunc(value, unicode.IsControl) {
 		return false
@@ -109,7 +110,7 @@ func Valid(value string) bool {
 	if !slices.Contains(names, base) {
 		return false
 	}
-	return !hasSuffix || (takesSuffix[base] && suffix != "")
+	return !hasSuffix || (takesSuffix[base] && suffix != "" && strings.TrimSpace(suffix) == suffix)
 }
 
 // FromGHSA returns the canonical name for a GHSA ecosystem. A name it does not
@@ -136,8 +137,15 @@ func FoldPackageName(ecosystem, name string) string {
 // name column, for queries that compare package names in the database. Indexes are
 // built on its exact text.
 func FoldedNameSQL(ecosystemColumn, nameColumn string) string {
-	return fmt.Sprintf(`CASE WHEN %s = 'PyPI' THEN %s ELSE %s END`,
-		ecosystemColumn, FoldedValueSQL("PyPI", nameColumn), FoldedValueSQL("", nameColumn))
+	return fmt.Sprintf(`CASE WHEN %s THEN %s ELSE %s END`,
+		CollapsesSeparatorsSQL(ecosystemColumn), FoldedValueSQL("PyPI", nameColumn), FoldedValueSQL("", nameColumn))
+}
+
+// CollapsesSeparatorsSQL returns the SQL condition under which FoldedNameSQL folds a name
+// as FoldedValueSQL folds one of PyPI. Otherwise it folds the name as FoldedValueSQL folds
+// one of any other ecosystem.
+func CollapsesSeparatorsSQL(ecosystemColumn string) string {
+	return ecosystemColumn + ` = 'PyPI'`
 }
 
 // FoldedValueSQL returns a SQL expression that folds expr as FoldedNameSQL folds a

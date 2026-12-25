@@ -5,6 +5,7 @@ package fixstatus
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -205,6 +206,41 @@ func TestAssemble(t *testing.T) {
 			},
 			releases: []Release{release("Ubuntu:24.04:LTS", StatusAffectedNoFix, false, intp(30),
 				osvUnfixed("openssl", StatusAffectedNoFix, "UBUNTU-CVE-2026-1234"))},
+		},
+		{
+			// The OSV adapter stores a range it could not read as a row with no bounds.
+			name: "range with no bounds gives fixed_version_unknown, in a fixes-only distribution too",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				unread := func(eco string) feed.AffectedPackage {
+					return feed.AffectedPackage{Ecosystem: eco, PackageName: "openssl", RangeType: "VERSIONS"}
+				}
+				in.OSVSources = []SourceRow{osvRow(t, "UBUNTU-CVE-2026-1234", "2026-10-01T00:00:00Z",
+					unread("Alpine:v3.20"), unread("Debian:12"), unread("Ubuntu:24.04:LTS"))}
+				return in
+			},
+			releases: []Release{
+				release("Alpine:v3.20", StatusFixedVersionUnknown, true, nil, osvUnfixed("openssl", StatusFixedVersionUnknown, "UBUNTU-CVE-2026-1234")),
+				release("Debian:12", StatusFixedVersionUnknown, false, nil, osvUnfixed("openssl", StatusFixedVersionUnknown, "UBUNTU-CVE-2026-1234")),
+				release("Ubuntu:24.04:LTS", StatusFixedVersionUnknown, false, nil, osvUnfixed("openssl", StatusFixedVersionUnknown, "UBUNTU-CVE-2026-1234")),
+			},
+		},
+		{
+			name: "an entry the merge does not store as sent gives no entry and names its source",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.OSVSources = []SourceRow{osvRow(t, "DEBIAN-CVE-2026-1234", "2026-10-01T00:00:00Z",
+					fixedRange("Debian:"+strings.Repeat("1", 5000), "openssl", "3.0.15-1"),
+					fixedRange("Debian:12", strings.Repeat("a", 5000), "3.0.15-1"),
+					fixedRange("Debian:12", "openssl", "3.0.15-1~deb12u1"))}
+				return in
+			},
+			releases: []Release{
+				release("Debian:12", StatusFixed, false, nil,
+					osvFixed("openssl", "3.0.15-1~deb12u1", nil, DateSourceUnknown, "DEBIAN-CVE-2026-1234")),
+			},
+			unavailable: []string{"osv"},
+			unparsed:    []string{"DEBIAN-CVE-2026-1234"},
 		},
 		{
 			name: "release status is the worst of its packages",

@@ -195,7 +195,7 @@ onMounted(fetchOrgs)
                 :model-value="org.tier"
                 @update:model-value="(val) => changeTier(org.id, String(val))"
               >
-                <SelectTrigger class="w-28" size="sm">
+                <SelectTrigger class="w-32" size="sm">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>

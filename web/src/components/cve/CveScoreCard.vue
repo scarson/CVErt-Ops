@@ -4,13 +4,14 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { Card } from '@/components/ui/card'
+import { severityTextClass, type SeverityLevel } from '@/lib/severity'
 
 const props = withDefaults(
   defineProps<{
     label: string
     value?: string
     sublabel?: string
-    severity?: 'critical' | 'high' | 'medium' | 'low'
+    severity?: SeverityLevel
   }>(),
   {
     value: undefined,
@@ -20,21 +21,6 @@ const props = withDefaults(
 )
 
 const displayValue = computed(() => props.value ?? 'N/A')
-
-const severityClasses = computed(() => {
-  switch (props.severity) {
-    case 'critical':
-      return 'text-red-600 dark:text-red-400'
-    case 'high':
-      return 'text-orange-500 dark:text-orange-400'
-    case 'medium':
-      return 'text-yellow-600 dark:text-yellow-400'
-    case 'low':
-      return 'text-green-600 dark:text-green-400'
-    default:
-      return 'text-foreground'
-  }
-})
 </script>
 
 <template>
@@ -44,7 +30,7 @@ const severityClasses = computed(() => {
     </span>
     <span
       data-testid="score-value"
-      :class="['text-2xl font-bold tabular-nums', severityClasses]"
+      :class="['text-2xl font-bold tabular-nums', severityTextClass(severity)]"
     >
       {{ displayValue }}
     </span>

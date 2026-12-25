@@ -6,14 +6,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/notify"
@@ -43,7 +47,7 @@ func TestChannelTest_Webhook_Unreachable(t *testing.T) {
 	token := cookieValue(loginResp, "access_token")
 
 	// Create a webhook channel pointing to a host that won't respond.
-	channelBody := `{"name":"bad-hook","type":"webhook","config":{"url":"https://unreachable.invalid:9999/hook"}}`
+	channelBody := `{"name":"bad-hook","type":"webhook","config":{"url":"https://unreachable.invalid/hook"}}`
 	createResp := doCreateChannel(t, ctx, ts, token, reg.OrgID, channelBody)
 	defer createResp.Body.Close() //nolint:errcheck,gosec
 	if createResp.StatusCode != http.StatusCreated {
@@ -160,8 +164,8 @@ func newPrivateDestServerWithPreviousKey(t *testing.T, db *testutil.TestDB, host
 	return ts
 }
 
-// testLoopbackChannel registers a webhook channel at a loopback receiver that
-// answers with status, tests it, and returns the response status and body.
+// testLoopbackChannel registers a webhook channel at the host name localhost, where a
+// receiver answers with status, tests it, and returns the response status and body.
 func testLoopbackChannel(t *testing.T, cidrs string, status int) (int, testChannelResult) {
 	t.Helper()
 	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -175,13 +179,13 @@ func testLoopbackChannel(t *testing.T, cidrs string, status int) (int, testChann
 
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	ts := newPrivateDestServer(t, db, "127.0.0.1", cidrs, u.Port())
+	ts := newPrivateDestServer(t, db, "localhost", cidrs, u.Port())
 	reg := doRegister(t, ctx, ts, "admin@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "admin@example.com", "test-password-1234")
 	defer loginResp.Body.Close() //nolint:errcheck,gosec
 	token := cookieValue(loginResp, "access_token")
 
-	channelBody := `{"name":"lan-hook","type":"webhook","config":{"url":"` + receiver.URL + `/hook"}}`
+	channelBody := `{"name":"lan-hook","type":"webhook","config":{"url":"http://localhost:` + u.Port() + `/hook"}}`
 	createResp := doCreateChannel(t, ctx, ts, token, reg.OrgID, channelBody)
 	defer createResp.Body.Close() //nolint:errcheck,gosec
 	if createResp.StatusCode != http.StatusCreated {
@@ -207,7 +211,7 @@ func testLoopbackChannel(t *testing.T, cidrs string, status int) (int, testChann
 // internal DNS by registering host names and testing them.
 func TestChannelTest_Webhook_RefusedDestinationHidesAddress(t *testing.T) {
 	t.Parallel()
-	// 127.0.0.1 is listed, but its network is not, so the dial is refused with
+	// localhost is listed, but its network is not, so the dial is refused with
 	// "ip: 127.0.0.1 not found in allowlist".
 	status, result := testLoopbackChannel(t, "10.0.0.0/8", http.StatusOK)
 	if status != http.StatusBadGateway {
@@ -364,6 +368,59 @@ func TestChannelTest_Webhook_BodyFollowsFormat(t *testing.T) {
 	}
 }
 
+// TestChannelTest_Webhook_TeamsNote checks that a Teams channel is sent an Adaptive
+// Card, and that a successful test comes with a note that the message may still not have
+// appeared. A failed test, and a test of a Slack channel, have no note.
+func TestChannelTest_Webhook_TeamsNote(t *testing.T) {
+	t.Parallel()
+	bodies := make(chan []byte, 1)
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		bodies <- body
+		if r.URL.Path == "/refuse" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	t.Cleanup(receiver.Close)
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	ts := newPrivateDestServer(t, db, "127.0.0.1", "127.0.0.0/8", receiverPort(t, receiver))
+	orgID, token := signInAdmin(t, ctx, ts)
+
+	const note = "Microsoft accepted the test message. Check that it appeared in Teams: a workflow that fails after accepting a request is not reported to CVErt Ops."
+	for _, tc := range []struct {
+		name, format, path string
+		wantStatus         int
+		want               map[string]any
+	}{
+		{"teams accepted", "teams", "/accept", http.StatusOK, map[string]any{"success": true, "note": note}},
+		{"teams refused", "teams", "/refuse", http.StatusBadGateway, map[string]any{"success": false, "error": "webhook POST: unexpected status 400"}},
+		{"slack accepted", "slack", "/accept", http.StatusOK, map[string]any{"success": true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := `{"url":"` + receiver.URL + tc.path + `","format":"` + tc.format + `"}`
+			ch, _ := mustStoreChannel(t, db, ctx, mustParseUUID(t, orgID), tc.name, "webhook", json.RawMessage(config))
+			resp := doTestChannel(t, ctx, ts, token, orgID, ch.ID.String())
+			defer resp.Body.Close() //nolint:errcheck,gosec // G104
+			var got map[string]any
+			if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+				t.Fatalf("decode answer: %v", err)
+			}
+			delete(got, "$schema")
+			if resp.StatusCode != tc.wantStatus || !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("answer = %d %v, want %d %v", resp.StatusCode, got, tc.wantStatus, tc.want)
+			}
+
+			body := <-bodies
+			if isCard := bytes.Contains(body, []byte(`"application/vnd.microsoft.card.adaptive"`)); isCard != (tc.format == "teams") {
+				t.Errorf("request body is an Adaptive Card = %v for format %s: %s", isCard, tc.format, body)
+			}
+		})
+	}
+}
+
 func TestChannelTest_Email(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -491,5 +548,35 @@ func TestChannelTest_RequiresAdmin(t *testing.T) {
 	defer resp.Body.Close() //nolint:errcheck,gosec
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("viewer test channel: got %d, want 403", resp.StatusCode)
+	}
+}
+
+// TestTestEmailChannel_WithholdsSMTPError checks that a failed test email does not tell
+// an org admin the address of the operator's mail server or what its connection said, as
+// the delivery log does not.
+func TestTestEmailChannel_WithholdsSMTPError(t *testing.T) {
+	t.Parallel()
+	// Nothing listens on port 1, so the connection is refused. A port that a closed listener
+	// had can belong to a parallel test's server.
+	srv := &Server{cfg: &config.Config{SMTPHost: "127.0.0.1", SMTPPort: 1, SMTPFrom: "cvert@example.com"}}
+
+	err := srv.testEmailChannel(t.Context(), json.RawMessage(`{"recipients":["ops@example.com"]}`))
+	if !errors.Is(err, notify.ErrCauseWithheld) || err.Error() != notify.ErrCauseWithheld.Error() {
+		t.Errorf("testEmailChannel = %v, want %v", err, notify.ErrCauseWithheld)
+	}
+}
+
+// TestTestWebhookChannel_WithholdsDatabaseError checks that a failure to load the channel
+// is not described to the caller.
+func TestTestWebhookChannel_WithholdsDatabaseError(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	srv, _ := newRegisterServer(t, db, "open")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := srv.testWebhookChannel(ctx, uuid.New(), uuid.New())
+	if !errors.Is(err, notify.ErrCauseWithheld) || err.Error() != notify.ErrCauseWithheld.Error() {
+		t.Errorf("testWebhookChannel = %v, want %v", err, notify.ErrCauseWithheld)
 	}
 }

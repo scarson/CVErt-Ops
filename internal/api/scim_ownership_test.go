@@ -461,23 +461,21 @@ func TestSCIMUpdateUser_DeactivationAppliedWithRefusedChange(t *testing.T) {
 	}
 }
 
-// TestSCIMUpdateUser_UnstorableValue verifies that a value PostgreSQL cannot store,
-// for a NUL character or for a length its indexes do not take, is refused with 400,
-// and does not stop a request that deactivates the member.
+// TestSCIMUpdateUser_UnstorableValue verifies that a value that cannot be stored or
+// identifies no one (scimValueProblem, scimExternalIDProblem) is refused with 400, and
+// does not stop a request that deactivates the member.
 func TestSCIMUpdateUser_UnstorableValue(t *testing.T) {
 	t.Parallel()
 	env := newSCIMOwnershipTestEnv(t)
 	ctx := context.Background()
-	var long strings.Builder // of random parts: a repetitive value is compressed to a length that fits
-	for long.Len() < 12000 {
-		long.WriteString(uuid.NewString())
-	}
 	for i, tc := range []struct{ name, attr, value string }{
 		{"NUL in userName", "userName", "a\x00b@example.com"},
 		{"NUL in displayName", "displayName", "a\x00b"},
 		{"NUL in externalId", "externalId", "a\x00b"},
-		{"long userName", "userName", long.String()},
-		{"long externalId", "externalId", long.String()},
+		{"long userName", "userName", strings.Repeat("a", 243) + "@example.com"},
+		{"long displayName", "displayName", tooLongName},
+		{"long externalId", "externalId", tooLongName},
+		{"externalId of spaces", "externalId", "  \t"},
 	} {
 		for j, write := range scimUserWrites {
 			t.Run(tc.name+"/"+write.name, func(t *testing.T) {
@@ -485,7 +483,9 @@ func TestSCIMUpdateUser_UnstorableValue(t *testing.T) {
 				email := externalID + "@example.com"
 				userID := env.createSCIMUser(t, externalID, email, "Stored")
 				for _, active := range []bool{true, false} {
-					resp := write.send(t, env, userID, email, map[string]any{tc.attr: tc.value, "active": active})
+					attrs := map[string]any{"displayName": "Stored", "active": active} // a PUT without displayName resets it
+					attrs[tc.attr] = tc.value
+					resp := write.send(t, env, userID, email, attrs)
 					if active {
 						requireSCIMError(t, resp, http.StatusBadRequest, "invalidValue", tc.attr)
 					} else {
@@ -496,6 +496,7 @@ func TestSCIMUpdateUser_UnstorableValue(t *testing.T) {
 					require.NoError(t, err)
 					assert.Equal(t, active, !member.DeactivatedAt.Valid)
 					assert.Equal(t, email, member.Email)
+					assert.Equal(t, "Stored", member.DisplayName)
 					assert.Equal(t, []string{externalID}, env.externalIDs(t, userID))
 				}
 			})

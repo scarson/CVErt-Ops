@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -145,7 +146,13 @@ func newHumaConfig() huma.Config {
 			_, err = w.Write(append(body, '\n'))
 			return err
 		},
-		Unmarshal: func(data []byte, v any) error { return jsonv2.Unmarshal(data, v) },
+		// huma answers with the error's text.
+		Unmarshal: func(data []byte, v any) error {
+			if err := jsonv2.Unmarshal(data, v); err != nil {
+				return errors.New(decodeErrorText(err))
+			}
+			return nil
+		},
 	}
 	cfg.Formats = map[string]huma.Format{"application/json": jsonFormat, "json": jsonFormat}
 	return cfg
@@ -447,10 +454,12 @@ type specResendInvitationOutput struct {
 
 func registerOrgsSpecOps(api huma.API) {
 	huma.Register(api, huma.Operation{
-		OperationID:   "create-org",
-		Method:        http.MethodPost,
-		Path:          "/orgs",
-		Summary:       "Create an organization",
+		OperationID: "create-org",
+		Method:      http.MethodPost,
+		Path:        "/orgs",
+		Summary:     "Create an organization",
+		Description: "The caller becomes the org's owner. Each user may create five orgs at once and then one every three " +
+			"minutes; a request over the limit answers 429 with problem type urn:cvert:error:rate_limited and Retry-After.",
 		Tags:          []string{"Organizations"},
 		DefaultStatus: http.StatusCreated,
 	}, noopHandler[specCreateOrgInput, specCreateOrgOutput]())
@@ -484,7 +493,10 @@ func registerOrgsSpecOps(api huma.API) {
 		Method:      http.MethodPatch,
 		Path:        "/orgs/{org_id}/members/{user_id}",
 		Summary:     "Update a member's role",
-		Tags:        []string{"Members"},
+		Description: "Changes the member's role, active state and SCIM exemption; a field left out stays as it is. Needs the " +
+			"admin role, and the owner role when the member is an owner. An owner's role cannot be changed, and the " +
+			"owner role cannot be assigned.",
+		Tags: []string{"Members"},
 	}, noopHandler[specUpdateMemberRoleInput, specUpdateMemberRoleOutput]())
 
 	huma.Register(api, huma.Operation{
@@ -986,6 +998,7 @@ func registerAlertRulesSpecOps(api huma.API) {
 		Method:        http.MethodPost,
 		Path:          "/orgs/{org_id}/alert-rules",
 		Summary:       "Create an alert rule",
+		Description:   "A name that another rule of the organization has answers 409 with problem type " + problemTypeAlertRuleNameTaken + ".",
 		Tags:          []string{"Alert Rules"},
 		DefaultStatus: http.StatusCreated,
 		Responses: map[string]*huma.Response{
@@ -1024,7 +1037,11 @@ func registerAlertRulesSpecOps(api huma.API) {
 		Method:      http.MethodPatch,
 		Path:        "/orgs/{org_id}/alert-rules/{id}",
 		Summary:     "Update an alert rule",
-		Tags:        []string{"Alert Rules"},
+		Description: "Two problem types tell the 409s apart. " + problemTypeAlertRuleNameTaken + ": another rule of the organization has the name. " +
+			problemTypeAlertRuleActivating + ": the rule is activating, and logic, conditions and watchlist_ids can change only when its scan has finished.\n\n" +
+			"enabled true on a rule that is not running and cannot be evaluated as it is stored answers 422 with the errors that its dry-run gives, " +
+			"at rule.conditions[i] or rule.conditions; conditions sent in the same request replace the stored ones, and their errors are at body.conditions[i].",
+		Tags: []string{"Alert Rules"},
 	}, noopHandler[specUpdateAlertRuleInput, specUpdateAlertRuleOutput]())
 
 	huma.Register(api, huma.Operation{
@@ -1053,7 +1070,7 @@ func registerAlertRulesSpecOps(api huma.API) {
 			"The first check that fails answers 422 with errors at: body.lookback_days (outside 1-365); " +
 			"body.watchlist_ids[i] for each watchlist ID that is not a UUID, the first 10 by index at most; " +
 			"body.logic (not \"and\" or \"or\"); " +
-			"body.conditions[i], with .<field> appended when the error names a field, or body.conditions, for DSL errors " +
+			"body.conditions[i], with the condition's field or the key at fault appended (.<field> or .<key>), or body.conditions, for DSL errors " +
 			"(warnings do not block); body.watchlist_ids when a watchlist is not in this org. " +
 			"An API key with the watch scope is refused (403, urn:cvert:error:key_scope).",
 		Tags: []string{"Alert Rules"},
@@ -1064,8 +1081,11 @@ func registerAlertRulesSpecOps(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        "/orgs/{org_id}/alert-rules/{id}/dry-run",
 		Summary:     "Dry-run an alert rule",
-		Description: dryRunDescription + "\n\nThe request body is optional; with none, the response has no lookback block.",
-		Tags:        []string{"Alert Rules"},
+		Description: dryRunDescription + "\n\nThe request body is optional; with none, the response has no lookback block.\n\n" +
+			"A saved rule that cannot be evaluated as it is stored answers 422 with errors at rule.conditions[i], " +
+			"with the condition's field or the key at fault appended, or at rule.conditions. " +
+			"Create and update refuse such a rule, so only one stored before a check existed, or written in the database, can be one.",
+		Tags: []string{"Alert Rules"},
 	}, noopHandler[specDryRunAlertRuleInput, specDryRunAlertRuleOutput]())
 
 	huma.Register(api, huma.Operation{
@@ -1343,7 +1363,9 @@ func registerDeliveriesSpecOps(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        "/orgs/{org_id}/deliveries/{id}/replay",
 		Summary:     "Replay a delivery",
-		Tags:        []string{"Deliveries"},
+		Description: "Queues a failed or cancelled delivery again, from its first chunk; a delivery in another state is left as " +
+			"it is. An org may replay 10 deliveries an hour; a request over the limit answers 429 with Retry-After.",
+		Tags: []string{"Deliveries"},
 	}, noopHandler[specReplayDeliveryInput, struct{}]())
 }
 
@@ -1579,7 +1601,9 @@ func registerSavedSearchesSpecOps(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        "/orgs/{org_id}/saved-searches/{id}/execute",
 		Summary:     "Execute a saved search",
-		Tags:        []string{"Saved Searches"},
+		Description: "A search whose stored query is not valid answers 422 with errors located in it: at query_json.conditions[i], " +
+			"with the condition's field or the key at fault appended, at query_json.logic or query_json.conditions, or at query_json.",
+		Tags: []string{"Saved Searches"},
 	}, noopHandler[specExecuteSavedSearchInput, specExecuteSavedSearchOutput]())
 }
 
@@ -2330,7 +2354,7 @@ func registerWhoamiSpecOps(api huma.API) {
 			"the org's tier and its rate limit. A key's request counts against its org's rate limit, and one over it " +
 			"answers 429 with problem type urn:cvert:error:rate_limited and Retry-After. For a browser " +
 			"session: the user and each org where the membership is active, with whether a site admin has suspended " +
-			"it. For both, the server's build version, for diagnostics. Answers 403 for a key whose creator is no " +
+			"it; the request counts against the user's limit for the /cves routes. For both, the server's build version, for diagnostics. Answers 403 for a key whose creator is no " +
 			"longer an active member of the key's org, and 403 with " +
 			"problem type urn:cvert:error:org_suspended for a key of a suspended org.",
 		Tags: []string{"Auth"},

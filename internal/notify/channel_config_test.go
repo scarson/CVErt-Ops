@@ -291,8 +291,10 @@ func TestCheckWebhookSettings(t *testing.T) {
 		{name: "format empty", settings: notify.WebhookSettings{URL: url, Format: ""}},
 		{name: "format json", settings: notify.WebhookSettings{URL: url, Format: notify.WebhookFormatJSON}},
 		{name: "format slack with custom headers", settings: notify.WebhookSettings{URL: url, Format: notify.WebhookFormatSlack, CustomHeaders: map[string]string{"X-Team": "secops"}}},
-		{name: "format unknown", settings: notify.WebhookSettings{URL: url, Format: "teams"}, wantFormat: true},
+		{name: "format unknown", settings: notify.WebhookSettings{URL: url, Format: "discord"}, wantFormat: true},
+		{name: "format teams", settings: notify.WebhookSettings{URL: url, Format: notify.WebhookFormatTeams}},
 		{name: "format case variant", settings: notify.WebhookSettings{URL: url, Format: "Slack"}, wantFormat: true},
+		{name: "teams case variant", settings: notify.WebhookSettings{URL: url, Format: "Teams"}, wantFormat: true},
 		{name: "name empty", settings: notify.WebhookSettings{URL: url, CustomHeaders: map[string]string{"": "v"}}, wantHeader: "", wantMessage: badName},
 		{name: "name with space", settings: notify.WebhookSettings{URL: url, CustomHeaders: map[string]string{"X A": "v"}}, wantHeader: "X A", wantMessage: badName},
 		{name: "name with colon", settings: notify.WebhookSettings{URL: url, CustomHeaders: map[string]string{"X:A": "v"}}, wantHeader: "X:A", wantMessage: badName},
@@ -326,7 +328,7 @@ func TestCheckWebhookSettings(t *testing.T) {
 				if !errors.Is(err, notify.ErrWebhookFormat) {
 					t.Fatalf("error = %v, want ErrWebhookFormat", err)
 				}
-				if want := "webhook format must be 'json' or 'slack'"; err.Error() != want {
+				if want := "webhook format must be 'json', 'slack' or 'teams'"; err.Error() != want {
 					t.Errorf("Error() = %q, want %q", err.Error(), want)
 				}
 			case tc.wantMessage == "":

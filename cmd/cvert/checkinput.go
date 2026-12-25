@@ -17,8 +17,14 @@ import (
 
 // checkUTF8 refuses input that is not valid UTF-8, naming the first invalid
 // byte. Go's JSON decoder would replace such bytes inside a string, and the
-// item would be checked under a name the input did not hold.
+// item would be checked under a name the input did not hold. UTF-16, which
+// Windows PowerShell 5.1 writes with >, is named: it starts with a byte order
+// mark of its own, or holds a NUL byte beside each ASCII character, which is
+// valid UTF-8.
 func checkUTF8(data []byte) error {
+	if bytes.HasPrefix(data, []byte("\xff\xfe")) || bytes.HasPrefix(data, []byte("\xfe\xff")) || bytes.IndexByte(data, 0) >= 0 {
+		return &usageError{msg: "the input is not UTF-8 text but UTF-16 or binary data: save it as UTF-8"}
+	}
 	for off := 0; off < len(data); {
 		r, size := utf8.DecodeRune(data[off:])
 		if r == utf8.RuneError && size == 1 {
@@ -29,11 +35,17 @@ func checkUTF8(data []byte) error {
 	return nil
 }
 
+// withoutByteOrderMark returns data without one UTF-8 byte order mark at its
+// start, which some editors and shells write.
+func withoutByteOrderMark(data []byte) []byte {
+	return bytes.TrimPrefix(data, []byte("\ufeff"))
+}
+
 // parsePurls reads one package URL per line. Blank lines and lines starting
-// with # are skipped, and so is one byte order mark at the start, which some
-// editors and shells write; an input with no purl left is refused.
+// with # are skipped, and so is one byte order mark at the start; an input
+// with no purl left is refused.
 func parsePurls(data []byte) ([]gen.CheckItem, error) {
-	data = bytes.TrimPrefix(data, []byte("\ufeff"))
+	data = withoutByteOrderMark(data)
 	var items []gen.CheckItem
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	sc.Buffer(make([]byte, 0, 64<<10), len(data)+1)

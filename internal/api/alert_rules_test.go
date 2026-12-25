@@ -369,7 +369,7 @@ func TestAlertRule_PatchInvalidDSL(t *testing.T) {
 // refuse the same conditions with the same error list (testing-pitfalls §4): an
 // "and" rule whose correlated ecosystem conditions no ecosystem satisfies together,
 // a rule naming more than 50 products, an "and" rule of more than 10 set
-// conditions, and a malformed product value.
+// conditions, a malformed product value, and a package name with a space after it.
 func TestAlertRule_ValidationErrorsSameOnCreateAndPatch(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -457,11 +457,20 @@ func TestAlertRule_ValidationErrorsSameOnCreateAndPatch(t *testing.T) {
 			}},
 		},
 		{
+			name:       "space after a package name",
+			logic:      "and",
+			conditions: `[{"field": "severity", "operator": "eq", "value": "high"}, {"field": "affected.package", "operator": "eq", "value": "lodash "}]`,
+			want: []problemError{{
+				Message:  `value "lodash " must not start or end with white space`,
+				Location: "body.conditions[1].affected.package",
+			}},
+		},
+		{
 			name:       "null numeric value",
 			logic:      "and",
 			conditions: `[{"field": "cvss_v3_score", "operator": "gt", "value": null}]`,
 			want: []problemError{{
-				Message:  "value must be a number: null is not allowed",
+				Message:  "value must be a number, not null",
 				Location: "body.conditions[0].cvss_v3_score",
 			}},
 		},
@@ -769,7 +778,7 @@ func TestUnbindChannelFromRule_204(t *testing.T) {
 	}
 
 	// Bind via store directly.
-	if err := db.BindChannelToRule(ctx,
+	if _, err := db.BindChannelToRule(ctx,
 		mustParseUUID(t, createdRule.ID),
 		mustParseUUID(t, createdChan.ID),
 		mustParseUUID(t, aliceReg.OrgID),
@@ -872,10 +881,10 @@ func TestListChannelsForRule(t *testing.T) {
 	// Bind both channels via store.
 	orgUUID := mustParseUUID(t, aliceReg.OrgID)
 	ruleUUID := mustParseUUID(t, createdRule.ID)
-	if err := db.BindChannelToRule(ctx, ruleUUID, mustParseUUID(t, chan1.ID), orgUUID); err != nil {
+	if _, err := db.BindChannelToRule(ctx, ruleUUID, mustParseUUID(t, chan1.ID), orgUUID); err != nil {
 		t.Fatalf("bind channel 1: %v", err)
 	}
-	if err := db.BindChannelToRule(ctx, ruleUUID, mustParseUUID(t, chan2.ID), orgUUID); err != nil {
+	if _, err := db.BindChannelToRule(ctx, ruleUUID, mustParseUUID(t, chan2.ID), orgUUID); err != nil {
 		t.Fatalf("bind channel 2: %v", err)
 	}
 
@@ -1032,6 +1041,40 @@ func TestPatchStateMachine_ActiveDSLChange(t *testing.T) {
 	}
 }
 
+// A PATCH of the conditions decides anew which evaluators run the rule: the EPSS evaluator
+// takes rules with an EPSS condition, and the batch evaluator skips those with no other.
+func TestAlertRule_PatchConditionsSetsEPSSFlags(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+	orgID, token := signInAdmin(t, ctx, ts)
+	rule := db.MustCreateAlertRule(t, ctx, mustParseUUID(t, orgID), "rule")
+
+	const epss, severity = `{"field":"epss_score","operator":"gte","value":0.5}`, `{"field":"severity","operator":"eq","value":"critical"}`
+	for _, tc := range []struct {
+		conditions        string
+		hasEPSS, epssOnly bool
+	}{
+		{epss, true, true},
+		{epss + "," + severity, true, false},
+		{severity, false, false},
+	} {
+		resp := doPatchAlertRule(t, ctx, ts, token, orgID, rule.ID.String(), `{"conditions":[`+tc.conditions+`]}`)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("PATCH of %s = %d, want 200", tc.conditions, resp.StatusCode)
+		}
+		stored, err := db.GetAlertRule(ctx, mustParseUUID(t, orgID), rule.ID)
+		if err != nil || stored == nil {
+			t.Fatalf("GetAlertRule = (%v, %v)", stored, err)
+		}
+		if stored.HasEpssCondition != tc.hasEPSS || stored.IsEpssOnly != tc.epssOnly {
+			t.Errorf("%s: has EPSS %v, only EPSS %v; want %v and %v", tc.conditions, stored.HasEpssCondition, stored.IsEpssOnly, tc.hasEPSS, tc.epssOnly)
+		}
+	}
+}
+
 // TestPatchStateMachine_ActiveNameOnly verifies that PATCH with name-only change
 // on an active rule returns 200 with status staying active.
 func TestPatchStateMachine_ActiveNameOnly(t *testing.T) {
@@ -1167,6 +1210,70 @@ func TestPatchStateMachine_ActiveDisable(t *testing.T) {
 	_ = json.NewDecoder(patchResp.Body).Decode(&patched)
 	if patched.Status != "disabled" {
 		t.Errorf("status = %q, want %q", patched.Status, "disabled")
+	}
+}
+
+// TestPatchStateMachine_DisableWins verifies that enabled=false ends disabled whatever
+// else the PATCH changes: a rule in use that gets conditions in the same request is not
+// activated again, and a rule in error stops counting as in use. A draft was never in use
+// and stays a draft.
+func TestPatchStateMachine_DisableWins(t *testing.T) {
+	t.Parallel()
+	const conditions = `[{"field":"severity","operator":"eq","value":"critical"}]`
+	for _, tc := range []struct {
+		name   string
+		status string
+		body   string
+		want   string
+	}{
+		{"active with conditions", "active", `{"enabled":false,"conditions":` + conditions + `}`, "disabled"},
+		{"active with logic", "active", `{"enabled":false,"logic":"or"}`, "disabled"},
+		{"error", "error", `{"enabled":false}`, "disabled"},
+		{"error with conditions", "error", `{"enabled":false,"conditions":` + conditions + `}`, "disabled"},
+		{"draft", "draft", `{"enabled":false}`, "draft"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			db := testutil.NewTestDB(t)
+			ctx := context.Background()
+			_, ts := newRegisterServer(t, db, "open")
+			reg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
+			loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
+			defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+			token := cookieValue(loginResp, "access_token")
+			orgID := mustParseUUID(t, reg.OrgID)
+			rule := db.MustCreateAlertRule(t, ctx, orgID, "rule")
+			if err := db.SetAlertRuleStatus(ctx, orgID, rule.ID, tc.status); err != nil {
+				t.Fatalf("SetAlertRuleStatus(%s): %v", tc.status, err)
+			}
+
+			resp := doPatchAlertRule(t, ctx, ts, token, reg.OrgID, rule.ID.String(), tc.body)
+			defer resp.Body.Close() //nolint:errcheck,gosec // G104
+			body, err := io.ReadAll(resp.Body)
+			if err != nil || resp.StatusCode != http.StatusOK {
+				t.Fatalf("PATCH = %d (%v), want 200. Body: %s", resp.StatusCode, err, body)
+			}
+			var patched struct {
+				Status string `json:"status"`
+			}
+			if err := json.Unmarshal(body, &patched); err != nil {
+				t.Fatalf("decode PATCH answer: %v", err)
+			}
+			if patched.Status != tc.want {
+				t.Errorf("status in the answer = %q, want %s", patched.Status, tc.want)
+			}
+			stored, err := db.GetAlertRule(ctx, orgID, rule.ID)
+			if err != nil || stored == nil || stored.Status != tc.want {
+				t.Errorf("stored rule = (%+v, %v), want status %s", stored, err, tc.want)
+			}
+			var scans int
+			if err := db.DB().QueryRowContext(ctx, "SELECT count(*) FROM job_queue").Scan(&scans); err != nil {
+				t.Fatalf("count jobs: %v", err)
+			}
+			if scans != 0 {
+				t.Errorf("jobs enqueued = %d, want no activation scan", scans)
+			}
+		})
 	}
 }
 
@@ -1808,11 +1915,10 @@ func TestAlertRule_ValidateStructuralParseError(t *testing.T) {
 	}
 }
 
-// TestAlertRule_WrongTypedConditionMemberIsRuleLevel verifies create and validate
-// report a condition member of the wrong JSON type about the conditions as a whole:
-// validate at index -1 with no field, create at body.conditions. The unsaved dry-run
-// locates the same error at its condition (TestDryRunUnsaved_Refused).
-func TestAlertRule_WrongTypedConditionMemberIsRuleLevel(t *testing.T) {
+// TestAlertRule_WrongTypedConditionMemberIsLocated verifies create and validate report a
+// condition member of the wrong JSON type at its condition and member, as the unsaved dry-run
+// does (TestDryRunUnsaved_Refused).
+func TestAlertRule_WrongTypedConditionMemberIsLocated(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -1830,16 +1936,18 @@ func TestAlertRule_WrongTypedConditionMemberIsRuleLevel(t *testing.T) {
 	var result struct {
 		Valid  bool `json:"valid"`
 		Errors []struct {
-			Index int    `json:"index"`
-			Field string `json:"field"`
+			Index   int    `json:"index"`
+			Field   string `json:"field"`
+			Message string `json:"message"`
 		} `json:"errors"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		t.Fatalf("decode validate: %v", err)
 	}
+	const message = "operator must be a string, not a number"
 	if resp.StatusCode != http.StatusOK || result.Valid || len(result.Errors) != 1 ||
-		result.Errors[0].Index != -1 || result.Errors[0].Field != "" {
-		t.Errorf("validate: got %d %+v, want 200, invalid, one error at index -1 with no field", resp.StatusCode, result)
+		result.Errors[0].Index != 1 || result.Errors[0].Field != "operator" || result.Errors[0].Message != message {
+		t.Errorf("validate: got %d %+v, want 200, invalid, one error at index 1 and operator, %q", resp.StatusCode, result, message)
 	}
 
 	createResp := doCreateAlertRule(t, ctx, ts, token, aliceReg.OrgID, `{"name":"Typed","logic":"and","conditions":`+conditions+`}`)
@@ -1849,8 +1957,8 @@ func TestAlertRule_WrongTypedConditionMemberIsRuleLevel(t *testing.T) {
 		t.Fatalf("read create response: %v", err)
 	}
 	if got := problemLocations(t, raw); createResp.StatusCode != http.StatusUnprocessableEntity ||
-		!slices.Equal(got, []string{"body.conditions"}) {
-		t.Errorf("create: got %d at %v, want 422 at [body.conditions] (body %s)", createResp.StatusCode, got, raw)
+		!slices.Equal(got, []string{"body.conditions[1].operator"}) {
+		t.Errorf("create: got %d at %v, want 422 at [body.conditions[1].operator] (body %s)", createResp.StatusCode, got, raw)
 	}
 }
 
@@ -2029,7 +2137,7 @@ func TestAlertRule_ActivatingEnqueuesJob(t *testing.T) {
 	var count int
 	err = db.DB().QueryRowContext(ctx,
 		`SELECT count(*) FROM job_queue WHERE queue = 'alert_activation' AND status = 'pending' AND lock_key = $1`,
-		alert.ActivationLockKey(ruleID),
+		store.ActivationLockKey(ruleID),
 	).Scan(&count)
 	if err != nil {
 		t.Fatalf("query job_queue: %v", err)
@@ -2196,6 +2304,9 @@ func TestCreateAlertRule_UnknownFieldRefused(t *testing.T) {
 	}
 }
 
+// negateRefused is the message for the key "negate" in a condition.
+const negateRefused = `"negate" is not part of a condition, which has only "field", "operator" and "value"`
+
 // TestAlertRule_UnknownConditionKeyRefused verifies that a key a condition does
 // not define is refused with its location on create, PATCH and validate, rather
 // than dropped. Dropping "negate" would save a rule that matches the opposite of
@@ -2223,8 +2334,8 @@ func TestAlertRule_UnknownConditionKeyRefused(t *testing.T) {
 		}
 		if len(problem.Errors) != 1 ||
 			problem.Errors[0].Location != "body.conditions[0].negate" ||
-			problem.Errors[0].Message != "unexpected property" {
-			t.Errorf("errors = %+v, want one unexpected property at body.conditions[0].negate", problem.Errors)
+			problem.Errors[0].Message != negateRefused {
+			t.Errorf("errors = %+v, want %s at body.conditions[0].negate", problem.Errors, negateRefused)
 		}
 	}
 
@@ -2267,7 +2378,7 @@ func TestAlertRule_UnknownConditionKeyRefused(t *testing.T) {
 		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 			t.Fatalf("decode validate: %v", err)
 		}
-		want := dslErrorEntry{Index: 0, Field: "negate", Message: "unexpected property", Severity: "error"}
+		want := dslErrorEntry{Index: 0, Field: "negate", Message: negateRefused, Severity: "error"}
 		if result.Valid || len(result.Errors) != 1 || result.Errors[0] != want {
 			t.Errorf("validate = %+v, want invalid with one error %+v", result, want)
 		}
@@ -2461,6 +2572,64 @@ func TestCreateAlertRule_DuplicateName(t *testing.T) {
 	}
 	if !strings.Contains(problem.Detail, "already exists") {
 		t.Errorf("detail = %q, want substring 'already exists'", problem.Detail)
+	}
+}
+
+// TestAlertRule_ConflictProblemTypes checks that a client can tell the two conflicts of an
+// alert rule apart by their problem type: a name in use, on create and PATCH, and a change
+// of the query while the rule is activating.
+func TestAlertRule_ConflictProblemTypes(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	token := cookieValue(loginResp, "access_token")
+
+	const conditions = `"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"critical"}]`
+	created := map[string]string{} // rule IDs by name; both rules are activating
+	for _, name := range []string{"First", "Second"} {
+		resp := doCreateAlertRule(t, ctx, ts, token, aliceReg.OrgID, `{"name":"`+name+`","enabled":true,`+conditions+`}`)
+		var rule struct {
+			ID string `json:"id"`
+		}
+		err := json.NewDecoder(resp.Body).Decode(&rule)
+		resp.Body.Close() //nolint:errcheck,gosec // G104
+		if err != nil || resp.StatusCode != http.StatusAccepted {
+			t.Fatalf("create %s: got %d (decode error %v), want 202", name, resp.StatusCode, err)
+		}
+		created[name] = rule.ID
+	}
+
+	for _, tc := range []struct {
+		name, wantType string
+		send           func() *http.Response
+	}{
+		{"create with a name in use", "urn:cvert:error:alert_rule_name_taken",
+			func() *http.Response {
+				return doCreateAlertRule(t, ctx, ts, token, aliceReg.OrgID, `{"name":"First",`+conditions+`}`)
+			}},
+		{"PATCH to a name in use", "urn:cvert:error:alert_rule_name_taken",
+			func() *http.Response {
+				return doPatchAlertRule(t, ctx, ts, token, aliceReg.OrgID, created["Second"], `{"name":"First"}`)
+			}},
+		{"PATCH of the query while activating", "urn:cvert:error:alert_rule_activating",
+			func() *http.Response {
+				return doPatchAlertRule(t, ctx, ts, token, aliceReg.OrgID, created["Second"], `{`+conditions+`}`)
+			}},
+	} {
+		var problem struct {
+			Type string `json:"type"`
+		}
+		resp := tc.send()
+		err := json.NewDecoder(resp.Body).Decode(&problem)
+		resp.Body.Close() //nolint:errcheck,gosec // G104
+		if err != nil || resp.StatusCode != http.StatusConflict || problem.Type != tc.wantType {
+			t.Errorf("%s: got %d with type %q (decode error %v), want 409 with %q", tc.name, resp.StatusCode, problem.Type, err, tc.wantType)
+		}
 	}
 }
 

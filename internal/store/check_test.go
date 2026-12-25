@@ -361,9 +361,17 @@ func TestReadCheckCandidates_StatusEnrichmentAndFeeds(t *testing.T) {
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
 	high, medium, score, kev := "HIGH", "MEDIUM", 7.5, true
-	ingestPatch(t, tdb, "nvd", feed.CanonicalPatch{CVEID: "CVE-2026-90051", Status: "REJECTED",
+	ingestPatch(t, tdb, "nvd", feed.CanonicalPatch{CVEID: "CVE-2026-90051", Status: "Analyzed",
 		Severity: &high, CVSSv3Score: &score, InCISAKEV: &kev,
 		AffectedPackages: []feed.AffectedPackage{{Ecosystem: "npm", PackageName: "left-pad", RangeType: "SEMVER", Introduced: "0"}},
+	})
+	// Rejected by NVD while an OSV advisory still lists the package. The merge clears a
+	// rejected CVE's score and KEV listing, and keeps its severity.
+	ingestPatch(t, tdb, "nvd", feed.CanonicalPatch{CVEID: "CVE-2026-90054", Status: "REJECTED", IsWithdrawn: true,
+		Severity: &high, CVSSv3Score: &score, InCISAKEV: &kev,
+	})
+	ingestPatch(t, tdb, "osv", feed.CanonicalPatch{CVEID: "CVE-2026-90054", SourceID: "GHSA-live-advisory",
+		AffectedPackages: []feed.AffectedPackage{{Ecosystem: "npm", PackageName: "right-pad", RangeType: "SEMVER", Introduced: "0"}},
 	})
 	ingestPatch(t, tdb, "osv", feed.CanonicalPatch{CVEID: "UBUNTU-CVE-2026-90052",
 		AffectedPackages: []feed.AffectedPackage{{Ecosystem: "Ubuntu:24.04:LTS", PackageName: "left-pad", RangeType: "ECOSYSTEM", Introduced: "0"}},
@@ -385,11 +393,14 @@ func TestReadCheckCandidates_StatusEnrichmentAndFeeds(t *testing.T) {
 		}
 	}
 
-	keys := check.Keys{Packages: []check.PackageKey{{Ecosystem: "npm", Name: "left-pad"}, {Ecosystem: "Ubuntu:24.04:LTS", Name: "left-pad"}}}
+	keys := check.Keys{Packages: []check.PackageKey{{Ecosystem: "npm", Name: "left-pad"}, {Ecosystem: "Ubuntu:24.04:LTS", Name: "left-pad"}, {Ecosystem: "npm", Name: "right-pad"}}}
 	cands, enrichment, feeds := readCheck(t, tdb, checkOrg(t, tdb), keys, store.DefaultCheckLimits, nil)
 
-	if rows := cands.Packages[0].Rows; len(rows) != 1 || rows[0].Status != "REJECTED" {
-		t.Errorf("npm/left-pad rows = %+v, want one row with status REJECTED as stored", rows)
+	if rows := cands.Packages[0].Rows; len(rows) != 1 || rows[0].Status != "Analyzed" {
+		t.Errorf("npm/left-pad rows = %+v, want one row with status Analyzed as stored", rows)
+	}
+	if rows := cands.Packages[2].Rows; len(rows) != 1 || rows[0].CVEID != "CVE-2026-90054" || rows[0].Status != "REJECTED" {
+		t.Errorf("npm/right-pad rows = %+v, want CVE-2026-90054 with status REJECTED as stored", rows)
 	}
 	if rows := cands.Packages[1].Rows; len(rows) != 1 || rows[0].CVEID != "UBUNTU-CVE-2026-90052" || rows[0].Status != "" {
 		t.Errorf("Ubuntu left-pad rows = %+v, want UBUNTU-CVE-2026-90052 with no status", rows)
@@ -399,6 +410,7 @@ func TestReadCheckCandidates_StatusEnrichmentAndFeeds(t *testing.T) {
 		"CVE-2026-90051":        {Severity: &high, CVSSv3Score: &score, InCISAKEV: true},
 		"UBUNTU-CVE-2026-90052": {},
 		"CVE-2026-90052":        {Severity: &medium},
+		"CVE-2026-90054":        {Severity: &high},
 	}
 	if !reflect.DeepEqual(enrichment, wantEnrichment) {
 		t.Errorf("enrichment = %s, want %s (advisories read and the CVEs they name, nothing else)",

@@ -4,6 +4,7 @@ package notify
 
 import (
 	"fmt"
+	"html"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -172,25 +173,74 @@ func TestRenderDigest_TruncationFooter(t *testing.T) {
 	}
 }
 
+// TestRenderDigest_Title checks that the email names the report's period in its subject
+// and in the heading of both bodies.
+func TestRenderDigest_Title(t *testing.T) {
+	for _, tc := range []struct{ frequency, want, other string }{
+		{DigestDaily, "Daily Digest", "Weekly"},
+		{DigestWeekly, "Weekly Digest", "Daily"},
+	} {
+		t.Run(tc.frequency, func(t *testing.T) {
+			data := digestTemplateData(digestPayload{Frequency: tc.frequency, TotalCount: 3}, "Exposure", "Acme Corp", "")
+			subject, html, text, err := RenderDigest(data)
+			if err != nil {
+				t.Fatalf("RenderDigest: %v", err)
+			}
+			if want := "[CVErt Ops] " + tc.want + " — " + data.Date + " — 3 CVE(s)"; subject != want {
+				t.Errorf("subject = %q, want %q", subject, want)
+			}
+			if !strings.Contains(html, ">CVErt Ops "+tc.want+"<") {
+				t.Errorf("HTML heading does not read %q", "CVErt Ops "+tc.want)
+			}
+			if !strings.HasPrefix(text, "CVErt Ops "+tc.want+"\n") {
+				t.Errorf("text heading does not read %q:\n%s", "CVErt Ops "+tc.want, text)
+			}
+			for part, body := range map[string]string{"HTML": html, "text": text} {
+				if strings.Contains(body, tc.other) {
+					t.Errorf("%s names the other period, %q", part, tc.other)
+				}
+			}
+		})
+	}
+}
+
+// TestRenderDigest_Heartbeat checks what an empty digest says for each scope. A run after
+// an outage covers more than one period, so the text names none.
 func TestRenderDigest_Heartbeat(t *testing.T) {
-	data := DigestTemplateData{
-		OrgName:    "Acme Corp",
-		ReportName: "Daily Digest",
-		Date:       "2026-02-28",
-		CVEs:       nil,
-		TotalCount: 0,
-	}
-
-	_, html, text, err := RenderDigest(data)
-	if err != nil {
-		t.Fatalf("RenderDigest (heartbeat): %v", err)
-	}
-
-	if !strings.Contains(html, "No new CVEs") {
-		t.Error("HTML missing heartbeat message")
-	}
-	if !strings.Contains(text, "No new CVEs") {
-		t.Error("text missing heartbeat message")
+	const (
+		noMatch    = "No new or changed CVEs matched this report since its last run."
+		running    = "CVErt Ops is running and will report changes when they appear."
+		monitored  = "Your watchlists are being monitored."
+		emptyLists = "This report's watchlists have no items, so no CVE can match."
+	)
+	for _, tc := range []struct {
+		scope    string
+		want     []string
+		unwanted []string
+	}{
+		{digestScopeAll, []string{noMatch, running}, []string{"today", "watchlist"}},
+		{digestScopeWatchlists, []string{noMatch, monitored}, []string{"today", running, emptyLists}},
+		{digestScopeWatchlistsEmpty, []string{emptyLists}, []string{"today", noMatch, running, monitored}},
+	} {
+		t.Run(tc.scope, func(t *testing.T) {
+			data := digestTemplateData(digestPayload{Frequency: DigestWeekly, Scope: tc.scope}, "Exposure", "Acme Corp", "")
+			_, htmlBody, text, err := RenderDigest(data)
+			if err != nil {
+				t.Fatalf("RenderDigest (heartbeat): %v", err)
+			}
+			for part, body := range map[string]string{"HTML": html.UnescapeString(htmlBody), "text": text} {
+				for _, want := range tc.want {
+					if !strings.Contains(body, want) {
+						t.Errorf("%s missing %q", part, want)
+					}
+				}
+				for _, unwanted := range tc.unwanted {
+					if strings.Contains(body, unwanted) {
+						t.Errorf("%s contains %q", part, unwanted)
+					}
+				}
+			}
+		})
 	}
 }
 

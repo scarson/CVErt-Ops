@@ -108,7 +108,7 @@ onMounted(fetchAll)
               </div>
               <div>
                 <dt class="text-muted-foreground">Commit</dt>
-                <dd class="font-mono text-xs">{{ version.commit || 'unknown' }}</dd>
+                <dd class="font-mono text-xs wrap-anywhere">{{ version.commit || 'unknown' }}</dd>
               </div>
               <div>
                 <dt class="text-muted-foreground">Build Time</dt>
@@ -148,7 +148,7 @@ onMounted(fetchAll)
                 <div
                   v-for="check in doctor.checks"
                   :key="check.name"
-                  class="flex items-center justify-between rounded-md border px-3 py-2 text-sm"
+                  class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-md border px-3 py-2 text-sm"
                 >
                   <div class="flex items-center gap-2">
                     <Badge :variant="checkBadgeVariant(check.status)" class="text-xs">
@@ -156,7 +156,7 @@ onMounted(fetchAll)
                     </Badge>
                     <span class="font-medium">{{ check.name }}</span>
                   </div>
-                  <span class="text-muted-foreground">{{ check.message }}</span>
+                  <span class="min-w-0 wrap-anywhere text-muted-foreground">{{ check.message }}</span>
                 </div>
               </div>
             </template>

@@ -220,6 +220,11 @@ func TestToolCatalog(t *testing.T) {
 		}
 	})
 
+	t.Run("description lengths", func(t *testing.T) {
+		t.Parallel()
+		testDescriptionLengths(t)
+	})
+
 	t.Run("input schemas", func(t *testing.T) {
 		t.Parallel()
 		tools := c.Offered(Caller{OrgID: testOrgID, Role: "viewer", KeyScope: "full"})
@@ -337,4 +342,32 @@ func findTool(t *testing.T, tools []*mcp.Tool, name string) *mcp.Tool {
 	}
 	t.Fatalf("tool %s not offered", name)
 	return nil
+}
+
+// testDescriptionLengths holds every tool description under the length at which Claude Code cuts it by
+// default (https://code.claude.com/docs/en/mcp, "For MCP server authors"): 4,096 characters for a tool it
+// loads upfront, and 16,384 for one it loads through tool search. A description of the first kind is whole
+// however the tool is loaded. The tools of the second kind are named here with why; a tool that is not named
+// must meet the shorter limit.
+func testDescriptionLengths(t *testing.T) {
+	const upfront, throughToolSearch = 4_096, 16_384
+	long := map[string]string{
+		ToolCheckComponents: "every status, reason and count of an answer, and what each does not say",
+		ToolListAlertEvents: "the feed's rules for a poller, and its recovery from each refusal",
+		ToolValidateRule:    "the rule language, which alone is longer than the shorter limit",
+		ToolDryRunRule:      "the rule language, which alone is longer than the shorter limit",
+	}
+	for _, def := range catalogTools() {
+		name, n := def.tool.Name, utf16Len(def.tool.Description)
+		limit := upfront
+		if long[name] != "" {
+			limit = throughToolSearch
+			if n < upfront {
+				t.Errorf("%s: its description has %d characters, under %d: it needs no exception", name, n, upfront)
+			}
+		}
+		if n >= limit {
+			t.Errorf("%s: its description has %d characters, want fewer than %d", name, n, limit)
+		}
+	}
 }

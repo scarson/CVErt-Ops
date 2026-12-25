@@ -36,6 +36,7 @@ func wantWeek(monday string, count int) WeekCount {
 }
 
 func TestLookbackSince(t *testing.T) {
+	t.Parallel()
 	now := lookbackTime("2026-12-10T00:00:00Z")
 	got := lookbackSince(now, 90)
 	want := lookbackTime("2026-09-11T00:00:00Z")
@@ -64,6 +65,7 @@ func TestLookbackSince(t *testing.T) {
 }
 
 func TestAggregateLookback(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		rows []dryRunCandidate
@@ -263,6 +265,7 @@ func TestAggregateLookback(t *testing.T) {
 // TestAggregateLookback_ReversedWindow checks a negative days, whose window starts
 // after now, counts nothing instead of panicking.
 func TestAggregateLookback_ReversedWindow(t *testing.T) {
+	t.Parallel()
 	now := lookbackTime("2026-12-11T15:00:00Z")
 	rows := []dryRunCandidate{
 		lookbackRow("CVE-2026-0001", "2026-12-11T15:00:00Z", "high", true),
@@ -278,6 +281,7 @@ func TestAggregateLookback_ReversedWindow(t *testing.T) {
 }
 
 func TestLookbackBasis(t *testing.T) {
+	t.Parallel()
 	if LookbackBasis != "current_data_published_in_window" {
 		t.Fatalf("LookbackBasis = %q, want %q", LookbackBasis, "current_data_published_in_window")
 	}

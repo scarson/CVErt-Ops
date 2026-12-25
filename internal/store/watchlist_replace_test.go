@@ -142,6 +142,9 @@ func TestReplaceWatchlistItems_SameListChangesNothing(t *testing.T) {
 
 	mustReplace(t, s.Store, ctx, org.ID, w.ID, items)
 	before := liveCVEIDs(t, s.Store, ctx, org.ID, w.ID)
+	if len(before) != len(items) {
+		t.Fatalf("live items = %v, want %d", before, len(items))
+	}
 
 	got := mustReplace(t, s.Store, ctx, org.ID, w.ID, items)
 
@@ -201,14 +204,21 @@ func TestReplaceWatchlistItems_ReaddedItemIsNewRow(t *testing.T) {
 	w := mustCreateWatchlist(t, s, ctx, org.ID, "CVEs")
 
 	mustReplace(t, s.Store, ctx, org.ID, w.ID, cveItems("CVE-2024-0001"))
-	first := liveCVEIDs(t, s.Store, ctx, org.ID, w.ID)["CVE-2024-0001"]
+	first, ok := liveCVEIDs(t, s.Store, ctx, org.ID, w.ID)["CVE-2024-0001"]
+	if !ok {
+		t.Fatal("added item is not live")
+	}
 	mustReplace(t, s.Store, ctx, org.ID, w.ID, nil)
 	got := mustReplace(t, s.Store, ctx, org.ID, w.ID, cveItems("CVE-2024-0001"))
 
 	if want := (store.ReplaceWatchlistItemsResult{Added: 1}); got != want {
 		t.Errorf("result = %+v, want %+v", got, want)
 	}
-	if second := liveCVEIDs(t, s.Store, ctx, org.ID, w.ID)["CVE-2024-0001"]; second == first {
+	second, ok := liveCVEIDs(t, s.Store, ctx, org.ID, w.ID)["CVE-2024-0001"]
+	if !ok {
+		t.Fatal("re-added item is not live")
+	}
+	if second == first {
 		t.Error("re-added item reused the soft-deleted row")
 	}
 }

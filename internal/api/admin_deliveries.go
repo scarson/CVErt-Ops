@@ -107,6 +107,12 @@ func (srv *Server) adminRetryDeliveryHandler(w http.ResponseWriter, r *http.Requ
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	if n == 0 {
+		// Another retry or replay reset the delivery since it was read.
+		writeProblem(w, http.StatusConflict, "delivery is not in a retryable state (must be 'failed')")
+		return
+	}
+	srv.recordSiteAdminAction(r, secure.EventAdminDeliveryRetried, &delivery.OrgID, map[string]any{"delivery_id": id.String()})
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":        "retried",
@@ -129,16 +135,7 @@ func (srv *Server) adminBulkRetryDeliveriesHandler(w http.ResponseWriter, r *htt
 		return
 	}
 
-	if srv.eventWriter != nil {
-		callerID, _ := r.Context().Value(ctxUserID).(uuid.UUID)
-		srv.eventWriter.Write(r.Context(), secure.Event{
-			Type:     secure.EventAdminBulkRetryTriggered,
-			Severity: secure.SeverityInfo,
-			ActorIP:  clientIP(r.Context()),
-			UserID:   &callerID,
-			Details:  map[string]any{"rows_affected": n},
-		})
-	}
+	srv.recordSiteAdminAction(r, secure.EventAdminBulkRetryTriggered, nil, map[string]any{"rows_affected": n})
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":        "retried",

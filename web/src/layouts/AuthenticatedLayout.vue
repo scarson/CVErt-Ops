@@ -50,7 +50,8 @@ watch(() => route.path, () => {
             <Menu class="size-5" aria-hidden="true" />
             <span class="sr-only">Open navigation</span>
           </Button>
-          <SheetContent side="left" class="w-60 p-0">
+          <!-- Its title is enough. The dialog would otherwise refer to a description that is not there. -->
+          <SheetContent side="left" class="w-60 p-0" :aria-describedby="undefined">
             <SheetTitle class="sr-only">Navigation</SheetTitle>
             <AppSidebar />
           </SheetContent>
@@ -60,8 +61,8 @@ watch(() => route.path, () => {
 
       <OrgSuspendedBanner />
 
-      <!-- Main content -->
-      <main id="main-content" class="flex-1 overflow-y-auto p-4 md:p-6">
+      <!-- Main content. Positioned, so that visually hidden text in it scrolls with it and does not lengthen the page. -->
+      <main id="main-content" class="relative flex-1 overflow-y-auto p-4 md:p-6">
         <slot />
       </main>
 

@@ -676,7 +676,7 @@ func TestAdminMFAReset_SiteAdmin_CanTargetAdmin(t *testing.T) {
 	enrollTOTP(t, ctx, srv, adminID)
 
 	// Register site admin and add to org as member.
-	// The first registered user (owner) is auto-promoted to site admin by BootstrapFirstUserOrg.
+	// The first registered user (owner) is made site admin by SignUpUser.
 	// Clear that before promoting the intended site admin — unique constraint allows only one.
 	ownerID := uuid.MustParse(ownerResult.UserID)
 	_, err := db.Pool().Exec(ctx, "UPDATE users SET is_site_admin = false WHERE id = $1", ownerID)

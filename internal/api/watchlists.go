@@ -50,7 +50,7 @@ const (
 // ── Request / response types ──────────────────────────────────────────────────
 
 type createWatchlistBody struct {
-	Name        string  `json:"name"`
+	Name        string  `json:"name" maxLength:"255"`
 	Description *string `json:"description"`
 	GroupID     *string `json:"group_id"`
 }
@@ -58,7 +58,7 @@ type createWatchlistBody struct {
 // patchWatchlistBody fields are optional: an omitted field keeps its current
 // value, and group_id null removes the watchlist from its group.
 type patchWatchlistBody struct {
-	Name        *string                `json:"name,omitempty"`
+	Name        *string                `json:"name,omitempty" maxLength:"255"`
 	Description *string                `json:"description,omitempty"`
 	GroupID     clearableField[string] `json:"group_id,omitempty"`
 }
@@ -173,6 +173,13 @@ func validWatchlistItemText(s string, maxLen int) bool {
 	return strings.TrimSpace(s) != "" && utf8.RuneCountInString(s) <= maxLen && !strings.ContainsRune(s, 0)
 }
 
+// hasSurroundingSpace reports whether s starts or ends with white space. An item's text is
+// compared exactly, a CPE as a prefix, and the names feeds send have none: such an item would
+// match nothing with no hint why.
+func hasSurroundingSpace(s string) bool {
+	return strings.TrimSpace(s) != s
+}
+
 // foreignWatchlistItemField returns the name of the first field of req that applies to an
 // item type other than req.ItemType, or "" when there is none or req.ItemType is not an
 // item type. A field sent as null counts as absent.
@@ -213,6 +220,10 @@ func parseWatchlistItem(req createWatchlistItemBody, loc string) (store.CreateWa
 		return invalid(fmt.Sprintf("%s does not apply to %s items", field, req.ItemType), "."+field)
 	}
 
+	surroundingSpace := func(value, field string) (store.CreateWatchlistItemParams, *huma.ErrorDetail) {
+		return invalid(fmt.Sprintf("%s %q must not start or end with white space", field, value), "."+field)
+	}
+
 	switch req.ItemType {
 	case "package":
 		if req.Ecosystem == nil || req.PackageName == nil {
@@ -224,12 +235,18 @@ func parseWatchlistItem(req createWatchlistItemBody, loc string) (store.CreateWa
 		if !validWatchlistItemText(*req.PackageName, maxWatchlistPackageNameLen) {
 			return invalid(fmt.Sprintf("package_name must be 1 to %d characters", maxWatchlistPackageNameLen), ".package_name")
 		}
+		if hasSurroundingSpace(*req.PackageName) {
+			return surroundingSpace(*req.PackageName, "package_name")
+		}
 		namespace := req.Namespace
 		if namespace != nil && *namespace == "" {
 			namespace = nil
 		}
 		if namespace != nil && !validWatchlistItemText(*namespace, maxWatchlistNamespaceLen) {
 			return invalid(fmt.Sprintf("namespace must be at most %d characters", maxWatchlistNamespaceLen), ".namespace")
+		}
+		if namespace != nil && hasSurroundingSpace(*namespace) {
+			return surroundingSpace(*namespace, "namespace")
 		}
 		return store.CreateWatchlistItemParams{
 			ItemType:    store.WatchlistItemType("package"),
@@ -248,6 +265,9 @@ func parseWatchlistItem(req createWatchlistItemBody, loc string) (store.CreateWa
 		}
 		if !validWatchlistItemText(cpe, maxWatchlistCPELen) {
 			return invalid(fmt.Sprintf("cpe_normalized must be at most %d characters", maxWatchlistCPELen), ".cpe_normalized")
+		}
+		if hasSurroundingSpace(cpe) {
+			return surroundingSpace(cpe, "cpe_normalized")
 		}
 		return store.CreateWatchlistItemParams{
 			ItemType:      store.WatchlistItemType("cpe"),
@@ -294,32 +314,11 @@ func (srv *Server) createWatchlistHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Tier gating: check watchlist count limit.
 	resolver, ok := r.Context().Value(ctxTierResolver).(*tier.Resolver)
 	if !ok {
 		slog.ErrorContext(r.Context(), "tier resolver missing from context")
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
-	}
-	limit := resolver.ResolveInt(tier.LimitWatchlists)
-	if limit >= 0 {
-		count, err := srv.store.CountWatchlistsByOrg(r.Context(), orgID)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "count watchlists for tier check", "error", err)
-			writeProblem(w, http.StatusInternalServerError, "internal error")
-			return
-		}
-		if count >= int64(limit) {
-			srv.auditLog(r, audit.Entry{
-				OrgID:      orgID,
-				Action:     "create",
-				EntityType: "watchlist",
-				Success:    false,
-				Metadata:   map[string]any{"reason": "tier_limit"},
-			})
-			writeProblemTyped(w, http.StatusForbidden, problemTypeTierLimit, "watchlist limit reached for current tier")
-			return
-		}
 	}
 
 	var req createWatchlistBody
@@ -350,8 +349,19 @@ func (srv *Server) createWatchlistHandler(w http.ResponseWriter, r *http.Request
 		desc = sql.NullString{String: *req.Description, Valid: true}
 	}
 
-	row, err := srv.store.CreateWatchlist(r.Context(), orgID, groupID, req.Name, desc)
+	row, err := srv.store.CreateWatchlistWithinLimit(r.Context(), orgID, resolver.ResolveInt(tier.LimitWatchlists), groupID, req.Name, desc)
 	if err != nil {
+		if errors.Is(err, store.ErrTierLimit) {
+			srv.auditLog(r, audit.Entry{
+				OrgID:      orgID,
+				Action:     "create",
+				EntityType: "watchlist",
+				Success:    false,
+				Metadata:   map[string]any{"reason": "tier_limit"},
+			})
+			writeProblemTyped(w, http.StatusForbidden, problemTypeTierLimit, "watchlist limit reached for current tier")
+			return
+		}
 		if isUniqueViolation(err) {
 			writeProblem(w, http.StatusConflict, "watchlist name already exists")
 			return
@@ -505,29 +515,10 @@ func (srv *Server) updateWatchlistHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	current, err := srv.store.GetWatchlist(r.Context(), orgID, id)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "get watchlist for patch", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if current == nil {
-		writeProblem(w, http.StatusNotFound, "not found")
-		return
-	}
-	oldState := watchlistToEntry(*current)
-
 	var req patchWatchlistBody
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-
-	p := store.UpdateWatchlistParams{
-		Name:        current.Name,
-		Description: current.Description,
-		GroupID:     current.GroupID,
-	}
-
 	if req.Name != nil {
 		if strings.TrimSpace(*req.Name) == "" {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
@@ -538,43 +529,34 @@ func (srv *Server) updateWatchlistHandler(w http.ResponseWriter, r *http.Request
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 			return
 		}
-		p.Name = *req.Name
 	}
-	if req.Description != nil {
-		p.Description = sql.NullString{String: *req.Description, Valid: true}
-	}
-	if req.GroupID.Sent {
-		if req.GroupID.Value == nil {
-			p.GroupID = uuid.NullUUID{}
-		} else {
-			gid, ok := srv.resolveWatchlistGroup(w, r, orgID, *req.GroupID.Value)
-			if !ok {
-				return
-			}
-			p.GroupID = uuid.NullUUID{UUID: gid, Valid: true}
-		}
-	}
-
-	updated, err := srv.store.UpdateWatchlist(r.Context(), orgID, id, p)
-	if err != nil {
-		if isUniqueViolation(err) {
-			writeProblem(w, http.StatusConflict, "watchlist name already exists")
+	var groupID uuid.NullUUID // null takes the watchlist out of its group
+	if req.GroupID.Sent && req.GroupID.Value != nil {
+		gid, ok := srv.resolveWatchlistGroup(w, r, orgID, *req.GroupID.Value)
+		if !ok {
 			return
 		}
-		slog.ErrorContext(r.Context(), "update watchlist", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if updated == nil {
-		writeProblem(w, http.StatusNotFound, "not found")
-		return
+		groupID = uuid.NullUUID{UUID: gid, Valid: true}
 	}
 
-	// Re-fetch to include item_count.
-	row, err := srv.store.GetWatchlist(r.Context(), orgID, id)
-	if err != nil || row == nil {
-		slog.ErrorContext(r.Context(), "re-fetch watchlist after update", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
+	current, row, err := srv.store.UpdateWatchlist(r.Context(), orgID, id, func(watchlist *store.WatchlistRow) error {
+		if req.Name != nil {
+			watchlist.Name = *req.Name
+		}
+		if req.Description != nil {
+			watchlist.Description = sql.NullString{String: *req.Description, Valid: true}
+		}
+		if req.GroupID.Sent {
+			watchlist.GroupID = groupID
+		}
+		return nil
+	})
+	if err != nil {
+		writeEditError(w, r, err, "update watchlist", "", "watchlist name already exists")
+		return
+	}
+	if row == nil {
+		writeProblem(w, http.StatusNotFound, "not found")
 		return
 	}
 	newEntry := watchlistToEntry(*row)
@@ -586,7 +568,7 @@ func (srv *Server) updateWatchlistHandler(w http.ResponseWriter, r *http.Request
 		EntityID:   id.String(),
 		EntityName: row.Name,
 		Success:    true,
-		OldState:   oldState,
+		OldState:   watchlistToEntry(*current),
 		NewState:   newEntry,
 	})
 }

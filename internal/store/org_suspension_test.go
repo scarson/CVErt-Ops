@@ -1,5 +1,5 @@
-// ABOUTME: Tests that a digest run holds its org's suspension steady: the run share-locks the org
-// ABOUTME: row, so a concurrent suspend waits until the run's transaction ends.
+// ABOUTME: Tests that a digest run holds its org's suspension steady: the run's claim share-locks the
+// ABOUTME: org row, so a concurrent suspend waits until the run's transaction ends.
 package store_test
 
 import (
@@ -37,6 +37,9 @@ func TestRunDueDigest_SuspendWaitsForRun(t *testing.T) {
 	runDone := make(chan error, 1)
 	go func() {
 		_, err := s.RunDueDigest(ctx, nil, func(run *store.DigestRun) error {
+			if err := run.Claim(ctx); err != nil {
+				return err
+			}
 			inRun <- run.OrgSuspended
 			<-release
 			return nil

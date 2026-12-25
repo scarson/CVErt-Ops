@@ -316,7 +316,8 @@ or POST with active = true activates the member.
    → If not found, continue to step 3.
 
 3. Create new user:
-   check tier member limit (count active members only)
+   check tier member limit, under the org's member-slot lock (counts deactivated members and pending
+     invitations too, as an invitation does: reactivating a member or accepting an invitation keeps the count)
    create users record + user_identities record + org_members (role = default_role)
    Return user (201)
 ```

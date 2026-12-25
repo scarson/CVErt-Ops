@@ -19,7 +19,7 @@ const testSCIMProvider = "scim:00000000-0000-0000-0000-000000000001"
 
 func mustCreateSCIMUser(t *testing.T, s *testutil.TestDB, orgID uuid.UUID, externalID, userName string) uuid.UUID {
 	t.Helper()
-	result, err := s.AppStore.CreateSCIMUser(context.Background(), orgID, testSCIMProvider, externalID, userName, "SCIM User", "viewer", true)
+	result, err := s.AppStore.CreateSCIMUser(context.Background(), orgID, -1, testSCIMProvider, externalID, userName, "SCIM User", "viewer", true)
 	if err != nil {
 		t.Fatalf("CreateSCIMUser: %v", err)
 	}
@@ -146,8 +146,9 @@ func TestUpdateSCIMUser_OwnershipChangeWaits(t *testing.T) {
 			_, err := s.AppStore.UpdatePasswordHash(ctx, userID, 1, "hash", 1)
 			return err
 		}},
-		{"site-admin", "SetFirstSiteAdmin", func(userID uuid.UUID) error {
-			return s.AppStore.SetFirstSiteAdmin(ctx, userID)
+		{"site-admin", "GrantSiteAdminByHand", func(userID uuid.UUID) error {
+			_, err := s.DB().ExecContext(ctx, `/* GrantSiteAdminByHand */ UPDATE users SET is_site_admin = true WHERE id = $1`, userID)
+			return err
 		}},
 		{"disable", "AdminDisableUser", func(userID uuid.UUID) error {
 			_, err := s.AppStore.AdminDisableUser(ctx, userID)
@@ -287,7 +288,7 @@ func TestCreateSCIMUser_AllOrNothing(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "SCIMCreateOrg")
 	mustCreateSCIMUser(t, s, org.ID, "taken", "first@example.com")
 
-	if _, err := s.AppStore.CreateSCIMUser(ctx, org.ID, testSCIMProvider, "taken", "second@example.com", "Second", "viewer", true); !errors.Is(err, store.ErrSCIMExternalIDTaken) {
+	if _, err := s.AppStore.CreateSCIMUser(ctx, org.ID, -1, testSCIMProvider, "taken", "second@example.com", "Second", "viewer", true); !errors.Is(err, store.ErrSCIMExternalIDTaken) {
 		t.Errorf("create with a linked externalId: error = %v, want ErrSCIMExternalIDTaken", err)
 	}
 	account, err := s.GetUserByEmail(ctx, "second@example.com")
@@ -297,7 +298,7 @@ func TestCreateSCIMUser_AllOrNothing(t *testing.T) {
 	if account != nil {
 		t.Error("the refused create left an account")
 	}
-	if _, err := s.AppStore.CreateSCIMUser(ctx, org.ID, testSCIMProvider, "free", "FIRST@example.com", "First", "viewer", true); !errors.Is(err, store.ErrSCIMUserNameTaken) {
+	if _, err := s.AppStore.CreateSCIMUser(ctx, org.ID, -1, testSCIMProvider, "free", "FIRST@example.com", "First", "viewer", true); !errors.Is(err, store.ErrSCIMUserNameTaken) {
 		t.Errorf("create with an email in another letter case: error = %v, want ErrSCIMUserNameTaken", err)
 	}
 }
@@ -386,5 +387,128 @@ func TestSCIMDeactivation_SoleOwnerUnderConcurrency(t *testing.T) {
 				t.Errorf("active owners = %d, want 1", owners)
 			}
 		})
+	}
+}
+
+// TestCreateSCIMUser_MemberLimit verifies that a SCIM create counts the org's member slots as
+// an invitation does, deactivated members and pending invitations included, that it waits for
+// a create or an invitation in progress, and that activating a member needs no free slot.
+func TestCreateSCIMUser_MemberLimit(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	inviter := s.MustCreateUser(t, ctx, "inviter@example.com", "Inviter", "", 0)
+	create := func(orgID uuid.UUID, limit int, name string) error {
+		_, err := s.AppStore.CreateSCIMUser(ctx, orgID, limit, testSCIMProvider, name, name+"@example.com", name, "viewer", true)
+		return err
+	}
+	invite := func(orgID uuid.UUID, limit int, name string) error {
+		_, err := s.AppStore.InviteToOrg(ctx, orgID, limit, name+"@example.com", "viewer", uuid.NewString(), inviter.ID, time.Now().Add(time.Hour))
+		return err
+	}
+
+	t.Run("slots counted", func(t *testing.T) {
+		org := s.MustCreateOrg(t, ctx, "SCIMLimitOrg")
+		userID := mustCreateSCIMUser(t, s, org.ID, "first", "first@example.com")
+		if err := s.DeactivateOrgMember(ctx, org.ID, userID); err != nil {
+			t.Fatalf("DeactivateOrgMember: %v", err)
+		}
+		if err := invite(org.ID, 2, "invited"); err != nil {
+			t.Fatalf("InviteToOrg: %v", err)
+		}
+		if err := create(org.ID, 2, "second"); !errors.Is(err, store.ErrTierLimit) {
+			t.Errorf("create at the limit = %v, want ErrTierLimit", err)
+		}
+		if account, err := s.GetUserByEmail(ctx, "second@example.com"); err != nil || account != nil {
+			t.Errorf("account after the refused create = %v, %v; want none", account, err)
+		}
+		result, err := s.AppStore.LinkSCIMUser(ctx, org.ID, testSCIMProvider, "first", "first@example.com", true)
+		if err != nil || result == nil || !result.Reactivated {
+			t.Errorf("activate at the limit = %+v, %v; want the member activated", result, err)
+		}
+		if err := create(org.ID, 3, "third"); err != nil {
+			t.Errorf("create below the limit: %v", err)
+		}
+	})
+
+	for name, first := range map[string]func(email string, orgID uuid.UUID) (string, []any){
+		"create": func(email string, orgID uuid.UUID) (string, []any) {
+			return `WITH u AS (INSERT INTO users (email, display_name) VALUES ($2, 'Holder') RETURNING id)
+				INSERT INTO org_members (org_id, user_id, role) SELECT $1, id, 'viewer' FROM u`, []any{orgID, email}
+		},
+		"invitation": func(email string, orgID uuid.UUID) (string, []any) {
+			return `INSERT INTO org_invitations (org_id, email, role, token, created_by, expires_at)
+				VALUES ($1, $2, 'viewer', $3, $4, now() + interval '1 hour')`, []any{orgID, email, uuid.NewString(), inviter.ID}
+		},
+	} {
+		t.Run("waits for "+name, func(t *testing.T) {
+			org := s.MustCreateOrg(t, ctx, "SCIMLimitWait-"+name)
+			holder := mustBegin(t, s.DB())
+			mustExec(t, holder, `SELECT pg_advisory_xact_lock($1, hashtext($2::uuid::text))`, 0x544C0003, org.ID)
+			insert, args := first("holder-"+name+"@example.com", org.ID)
+			mustExec(t, holder, insert, args...)
+
+			finished := make(chan struct{})
+			done := make(chan error, 1)
+			go func() {
+				defer close(finished)
+				done <- create(org.ID, 1, "late-"+name)
+			}()
+			s.WaitForLockWait(t, ctx, "LockTierLimit", finished)
+			mustCommit(t, holder)
+			<-finished
+			if err := <-done; !errors.Is(err, store.ErrTierLimit) {
+				t.Errorf("create after the last slot was taken = %v, want ErrTierLimit", err)
+			}
+		})
+	}
+}
+
+// TestSCIMUser_AddressTrimmed verifies that the spaces around a userName are not part of it
+// (store.TrimEmail) in every method that stores or compares one.
+func TestSCIMUser_AddressTrimmed(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "SCIMTrimOrg")
+	created, err := s.AppStore.CreateSCIMUser(ctx, org.ID, -1, testSCIMProvider, "e1", " first@example.com ", "First", "viewer", true)
+	if err != nil || created.Member.Email != "first@example.com" {
+		t.Fatalf("CreateSCIMUser = %+v, %v; want the address without spaces", created, err)
+	}
+	linked, err := s.AppStore.LinkSCIMUser(ctx, org.ID, testSCIMProvider, "e1", "first@example.com ", true)
+	if err != nil || linked == nil || linked.Member.UserID != created.Member.UserID {
+		t.Errorf("LinkSCIMUser = %+v, %v; want the member", linked, err)
+	}
+	padded, renamed := " First@example.com", " second@example.com "
+	s.MustCreateOrgMember(t, ctx, s.MustCreateOrg(t, ctx, "SCIMTrimOther").ID, created.Member.UserID, "viewer")
+	if _, err := s.AppStore.UpdateSCIMUser(ctx, org.ID, testSCIMProvider, created.Member.UserID, store.SCIMUserUpdate{UserName: &padded}); err != nil {
+		t.Errorf("repeat of the address with spaces on an account the configuration does not manage: %v", err)
+	}
+	managed := mustCreateSCIMUser(t, s, org.ID, "e2", "managed@example.com")
+	updated, err := s.AppStore.UpdateSCIMUser(ctx, org.ID, testSCIMProvider, managed, store.SCIMUserUpdate{UserName: &renamed})
+	if err != nil || updated.Member.Email != "second@example.com" {
+		t.Errorf("UpdateSCIMUser = %+v, %v; want the address without spaces", updated, err)
+	}
+}
+
+// TestUpdateSCIMUser_DeactivationWithInvalidExternalID verifies that an externalId that
+// identifies no one does not stop a deactivation, which leaves the link as it is.
+func TestUpdateSCIMUser_DeactivationWithInvalidExternalID(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "SCIMInvalidIDOrg")
+	userID := mustCreateSCIMUser(t, s, org.ID, "e1", "leaver@example.com")
+	blank, renamed, inactive := " ", "renamed@example.com", false
+	result, err := s.AppStore.UpdateSCIMUser(ctx, org.ID, testSCIMProvider, userID,
+		store.SCIMUserUpdate{UserName: &renamed, ExternalID: &blank, Active: &inactive})
+	if err != nil {
+		t.Fatalf("UpdateSCIMUser: %v", err)
+	}
+	if !result.Deactivated || result.ExternalID != "e1" || result.Member.Email != renamed {
+		t.Errorf("result = %+v, want the member deactivated and renamed with the externalId unchanged", result)
+	}
+	if len(result.Refused) != 1 || !errors.Is(result.Refused[0], store.ErrProviderUserIDInvalid) {
+		t.Errorf("refused = %v, want ErrProviderUserIDInvalid", result.Refused)
 	}
 }

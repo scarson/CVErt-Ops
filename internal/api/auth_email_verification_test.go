@@ -90,7 +90,7 @@ func TestVerifyEmail_ValidToken(t *testing.T) {
 	tokenHash := sha256.Sum256(tokenBytes)
 	expiresAt := time.Now().Add(24 * time.Hour)
 
-	if err := db.CreateEmailVerificationToken(ctx, user.ID, tokenHash[:], expiresAt); err != nil {
+	if err := db.CreateEmailVerificationToken(ctx, user.ID, tokenHash[:], expiresAt, 5); err != nil {
 		t.Fatalf("CreateEmailVerificationToken: %v", err)
 	}
 
@@ -132,7 +132,7 @@ func TestVerifyEmail_ExpiredToken(t *testing.T) {
 	tokenBytes := []byte("expired-email-verify-token-32ch!")
 	tokenHex := hex.EncodeToString(tokenBytes)
 	tokenHash := sha256.Sum256(tokenBytes)
-	if err := db.CreateEmailVerificationToken(ctx, user.ID, tokenHash[:], time.Now().Add(-1*time.Hour)); err != nil {
+	if err := db.CreateEmailVerificationToken(ctx, user.ID, tokenHash[:], time.Now().Add(-1*time.Hour), 5); err != nil {
 		t.Fatalf("CreateEmailVerificationToken: %v", err)
 	}
 
@@ -164,7 +164,7 @@ func TestVerifyEmail_UsedToken(t *testing.T) {
 	tokenBytes := []byte("used-email-verify-token-32chars!")
 	tokenHex := hex.EncodeToString(tokenBytes)
 	tokenHash := sha256.Sum256(tokenBytes)
-	if err := db.CreateEmailVerificationToken(ctx, user.ID, tokenHash[:], time.Now().Add(24*time.Hour)); err != nil {
+	if err := db.CreateEmailVerificationToken(ctx, user.ID, tokenHash[:], time.Now().Add(24*time.Hour), 5); err != nil {
 		t.Fatalf("CreateEmailVerificationToken: %v", err)
 	}
 

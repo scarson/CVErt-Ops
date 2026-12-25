@@ -14,6 +14,13 @@ SELECT * FROM alert_rules
 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
 LIMIT 1;
 
+-- name: GetAlertRuleForUpdate :one
+-- Locks the rule for an edit computed from the values read. Unlike FOR UPDATE, this does
+-- not hold up the alert events the evaluator records for the rule.
+SELECT * FROM alert_rules
+WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+FOR NO KEY UPDATE;
+
 -- name: UpdateAlertRule :one
 -- Updates mutable rule fields. has_epss_condition and is_epss_only are
 -- recomputed by the compiler on each DSL change and passed here.
@@ -40,6 +47,19 @@ UPDATE alert_rules
 SET status     = $3,
     updated_at = now()
 WHERE id = $1 AND org_id = $2;
+
+-- name: SetAlertRuleStatusIfUnchanged :execrows
+-- Changes the status of a rule read earlier, only if it still has the status and the
+-- definition that were read: every column its matches are compiled from. The columns are
+-- compared rather than updated_at, so a rename since the read does not void the change.
+UPDATE alert_rules
+SET status     = @status,
+    updated_at = now()
+WHERE id = @id AND org_id = @org_id AND status = @read_status AND deleted_at IS NULL
+  AND logic = @logic
+  AND conditions = @conditions
+  AND COALESCE(watchlist_ids, '{}') = COALESCE(@watchlist_ids::uuid[], '{}')
+  AND dsl_version = @dsl_version;
 
 -- name: ListActiveRulesForEvaluation :many
 -- Loads all active non-EPSS-only rules across all orgs for realtime and batch evaluation.

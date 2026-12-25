@@ -1,6 +1,6 @@
 # Plan: SPA pages for alert rules, channels, reports, saved searches, SSO and SCIM
 
-Date: 2026-12-22. Author: Claude, for Sam. Status: draft for review. Design: `dev/plans/2026-12-22-spa-admin-pages-design.md` ("the design"). Read the design's sections 2 to 6 and 9 to 11 and your page's part of section 7 before you start; this plan does not repeat the behaviour described there.
+Date: 2026-12-22. Author: Claude, for Sam. Status: built. Design: `dev/plans/2026-12-22-spa-admin-pages-design.md` ("the design"). Read the design's sections 2 to 6 and 9 to 11 and your page's part of section 7 before you start; this plan does not repeat the behaviour described there.
 
 Reviewed by its author for use by agents without this context, in five rounds, on 2026-12-22. The rounds corrected, among others: a wrong operation name, the order of `sqlc generate`, polling and validation rates against the org's request allowance, focus loss when the pager sits inside the loading region, live regions around forms, and rules with an empty list (accepted by the API) that the builder would have blocked. File and line references were checked against `dev` at `a1fcaf56`.
 

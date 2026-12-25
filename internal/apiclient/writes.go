@@ -41,12 +41,15 @@ var watchlistItemsReplacedRule = map[string]objectRule{
 // the client refused, a 5xx answer (a gateway or a failed response encoding can
 // give one after the write committed), or a success or 5xx answer too large to
 // read: the client judges a body's size before its status, so an oversized 5xx
-// arrives as a BodyTooLargeError. Only err's own type is read, never an error
-// it wraps. A caller whose request may not have been sent at all decides that
+// arrives as a BodyTooLargeError. A request that ended with a CertificateFault
+// was never sent. Otherwise only err's own type is read, never an error it
+// wraps. A caller whose request may not have been sent at all decides that
 // separately: an error before any send leaves nothing to be unknown.
 func WriteOutcomeUnknown(err error) bool {
 	switch e := err.(type) {
-	case *TransportError, *DecodeError:
+	case *TransportError:
+		return CertificateFault(e) == ""
+	case *DecodeError:
 		return true
 	case *BodyTooLargeError:
 		return (e.Status >= http.StatusOK && e.Status < http.StatusMultipleChoices) ||

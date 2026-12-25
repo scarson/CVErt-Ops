@@ -34,12 +34,17 @@ var timeLayouts = []string{
 
 // ParseTime parses a feed timestamp using a multi-layout fallback. Returns a
 // zero time.Time (not an error) on failure so callers can use nil-pointer
-// semantics with a simple zero check.
+// semantics with a simple zero check. A time that is outside the years 0 to 9999 once in
+// UTC, such as 9999-12-31T23:59:59-05:00, counts as a failure: JSON cannot hold it, so
+// its record could not be stored.
 func ParseTime(s string) time.Time {
 	s = strings.TrimSpace(s)
 	for _, layout := range timeLayouts {
 		if t, err := time.Parse(layout, s); err == nil {
-			return t.UTC()
+			if t = t.UTC(); t.Year() < 0 || t.Year() > 9999 {
+				return time.Time{}
+			}
+			return t
 		}
 	}
 	return time.Time{}
@@ -198,8 +203,9 @@ func numericStorable(n json.Number) bool {
 	return len(significant)-len(fraction)+exponent <= maxNumericIntegerDigits
 }
 
-// cveIDPattern matches CVE IDs in the canonical format CVE-YYYY-NNNNN+.
-var cveIDPattern = regexp.MustCompile(`^CVE-\d{4}-\d+$`)
+// cveIDPattern matches CVE IDs in the canonical format CVE-YYYY-NNNNN+. The CVE record
+// schema allows at most 19 digits after the year.
+var cveIDPattern = regexp.MustCompile(`^CVE-\d{4}-\d{1,19}$`)
 
 // IsCVEID reports whether s has the canonical CVE ID format.
 func IsCVEID(s string) bool {
@@ -284,11 +290,41 @@ func CloneStrings(ss []string) []string {
 	return out
 }
 
+// TempFile is an open temporary file that leaves nothing on disk once it is closed or
+// its process ends. Its directory entry is removed as soon as the file is created, so
+// the space is freed even when the process is killed. Windows does not remove an open
+// file: there Close removes it, and a killed process leaves it behind.
+type TempFile struct {
+	*os.File
+	// onDisk is true while the file still has a directory entry.
+	onDisk bool
+}
+
+// createTemp creates a TempFile named after pattern, as os.CreateTemp does.
+func createTemp(pattern string) (*TempFile, error) {
+	f, err := os.CreateTemp("", pattern)
+	if err != nil {
+		return nil, err
+	}
+	removeErr := os.Remove(f.Name()) //nolint:gosec // G703: path from os.CreateTemp, not user input
+	return &TempFile{File: f, onDisk: removeErr != nil}, nil
+}
+
+// Close closes the file and removes its directory entry if it still has one.
+func (f *TempFile) Close() error {
+	err := f.File.Close()
+	if f.onDisk {
+		f.onDisk = false
+		err = errors.Join(err, os.Remove(f.Name())) //nolint:gosec // G703: path from os.CreateTemp, not user input
+	}
+	return err
+}
+
 // DownloadToTemp streams an HTTP response body to a temp file for ZIP reading.
-// The caller must defer os.Remove(f.Name()) and f.Close().
+// The caller must close the file; nothing else is needed to delete it.
 // The tempPattern parameter is passed directly to os.CreateTemp (e.g., "cvert-mitre-*.zip").
 // maxSize caps the download; responses at or above this limit are rejected.
-func DownloadToTemp(ctx context.Context, client *http.Client, url, tempPattern string, maxSize int64) (*os.File, error) {
+func DownloadToTemp(ctx context.Context, client *http.Client, url, tempPattern string, maxSize int64) (*TempFile, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -305,7 +341,7 @@ func DownloadToTemp(ctx context.Context, client *http.Client, url, tempPattern s
 		return nil, fmt.Errorf("feed: download %s: HTTP %d", url, resp.StatusCode)
 	}
 
-	f, err := os.CreateTemp("", tempPattern)
+	f, err := createTemp(tempPattern)
 	if err != nil {
 		return nil, err
 	}
@@ -313,19 +349,16 @@ func DownloadToTemp(ctx context.Context, client *http.Client, url, tempPattern s
 	n, err := io.Copy(f, io.LimitReader(resp.Body, maxSize))
 	if err != nil {
 		_ = f.Close()
-		_ = os.Remove(f.Name()) //nolint:gosec // G703: path from os.CreateTemp, not user input
 		return nil, fmt.Errorf("feed: copy to temp: %w", err)
 	}
 	if n >= maxSize {
 		_ = f.Close()
-		_ = os.Remove(f.Name()) //nolint:gosec // G703: path from os.CreateTemp, not user input
 		return nil, fmt.Errorf("feed: download %s: response exceeds %d byte limit", url, maxSize)
 	}
 
 	// Rewind for zip.NewReader.
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		_ = f.Close()
-		_ = os.Remove(f.Name()) //nolint:gosec // G703: path from os.CreateTemp, not user input
 		return nil, fmt.Errorf("feed: seek temp file: %w", err)
 	}
 	return f, nil

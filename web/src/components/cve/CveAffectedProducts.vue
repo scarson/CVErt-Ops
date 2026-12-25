@@ -1,4 +1,4 @@
-<!-- ABOUTME: Affected products of one CVE: package ranges, NVD's CPE matches, and the list its CNA published. -->
+<!-- ABOUTME: Affected products of one CVE: package ranges, NVD's CPE matches, and the list its CNA or vendor published. -->
 <!-- ABOUTME: CPEs that sources only name are kept apart, because some of them are not vulnerable. -->
 
 <script setup lang="ts">
@@ -146,7 +146,7 @@ function statusVariant(status: string | undefined): 'destructive' | 'secondary' 
     </div>
 
     <div v-if="cnaAffected.length > 0" class="space-y-2">
-      <h3 class="text-sm font-medium">Published by the CVE Numbering Authority</h3>
+      <h3 class="text-sm font-medium">Published by the CVE Numbering Authority or the vendor</h3>
       <div
         v-for="(entry, idx) in cnaAffected"
         :key="idx"

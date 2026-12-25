@@ -549,14 +549,17 @@ func TestCompile_WorstRuleStaysUnderTheParameterLimit(t *testing.T) {
 	}
 }
 
-func TestCompile_EcosystemNullListBindsEmptyArray(t *testing.T) {
+// TestCompile_EcosystemNullListRefused covers the ecosystem condition alone and beside a
+// package condition, whose set reads the ecosystems by a path of its own.
+func TestCompile_EcosystemNullListRefused(t *testing.T) {
 	t.Parallel()
 	for _, op := range []string{"in", "not_in"} {
-		c := compileRule(t, `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"`+op+`","value":null}]}`, nil)
-		_, args := whereOf(t, c, nil)
-		assertArrayArgs(t, args, []string{})
-		if got := args[0].(*pq.StringArray); *got == nil {
-			t.Errorf("%s: array arg is nil, which binds SQL NULL; want an empty array", op)
+		eco := `{"field":"affected.ecosystem","operator":"` + op + `","value":null}`
+		for _, conds := range [][]string{{eco}, {`{"field":"affected.package","operator":"eq","value":"lodash"}`, eco}} {
+			c, err := dsl.Compile(mustParse(t, ruleJSON("and", conds...)), testRuleID, 1, testOrgID, nil)
+			if want := `compile: condition "affected.ecosystem" ` + op + `: ` + msgNullList; err == nil || err.Error() != want || c != nil {
+				t.Errorf("%s in %v: Compile = %v, %v; want no rule and %q", op, conds, c, err, want)
+			}
 		}
 	}
 }

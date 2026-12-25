@@ -39,14 +39,6 @@ type CreateSavedSearchParams struct {
 	IsShared  bool
 }
 
-// UpdateSavedSearchParams holds the fields for updating a saved search.
-type UpdateSavedSearchParams struct {
-	Name      string
-	QueryJSON json.RawMessage
-	NlQuery   *string
-	IsShared  bool
-}
-
 func savedSearchFromGenerated(g generated.SavedSearch) SavedSearchRow {
 	return SavedSearchRow{
 		ID:        g.ID,
@@ -129,29 +121,27 @@ func (s *Store) ListSavedSearches(ctx context.Context, orgID, userID uuid.UUID, 
 	return result, err
 }
 
-// UpdateSavedSearch updates a saved search. Returns (nil, nil) if not found or soft-deleted.
-func (s *Store) UpdateSavedSearch(ctx context.Context, orgID, id uuid.UUID, p UpdateSavedSearchParams) (*SavedSearchRow, error) {
-	var result *SavedSearchRow
-	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		row, err := q.UpdateSavedSearch(ctx, generated.UpdateSavedSearchParams{
-			ID:        id,
-			OrgID:     orgID,
-			Name:      p.Name,
-			QueryJson: p.QueryJSON,
-			NlQuery:   dbutil.NullStringPtr(p.NlQuery),
-			IsShared:  p.IsShared,
+// UpdateSavedSearch applies edit to the name, query and visibility of a saved search and
+// returns the search as it was before and after, or (nil, nil, nil) if it is not found or
+// soft-deleted. See editRow.
+func (s *Store) UpdateSavedSearch(ctx context.Context, orgID, id uuid.UUID, edit func(search *SavedSearchRow) error) (before, after *SavedSearchRow, err error) {
+	return editRow(ctx, s, orgID, "saved search",
+		func(q *generated.Queries) (SavedSearchRow, error) {
+			row, err := q.GetSavedSearchForUpdate(ctx, generated.GetSavedSearchForUpdateParams{ID: id, OrgID: orgID})
+			return savedSearchFromGenerated(row), err
+		},
+		edit,
+		func(q *generated.Queries, search *SavedSearchRow) (SavedSearchRow, error) {
+			row, err := q.UpdateSavedSearch(ctx, generated.UpdateSavedSearchParams{
+				ID:        id,
+				OrgID:     orgID,
+				Name:      search.Name,
+				QueryJson: search.QueryJSON,
+				NlQuery:   search.NlQuery,
+				IsShared:  search.IsShared,
+			})
+			return savedSearchFromGenerated(row), err
 		})
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("update saved search: %w", err)
-		}
-		r := savedSearchFromGenerated(row)
-		result = &r
-		return nil
-	})
-	return result, err
 }
 
 // SoftDeleteSavedSearch marks a saved search as deleted.

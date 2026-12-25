@@ -594,7 +594,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Send email OTP verification code for enrollment */
+        /**
+         * Send email OTP verification code for enrollment
+         * @description Starts adding an MFA method. A signed-in user whose account has a password sends current_password. One whose account has none must have signed in at most 10 minutes ago; otherwise the answer is 403 with problem type urn:cvert:error:recent-sign-in-required: sign out, sign in again and repeat the request. A renewed session is as old as its sign-in. A setup begun in time can be confirmed later. An enrollment that a sign-in requires needs neither.
+         */
         post: operations["mfa-email-otp-setup"];
         delete?: never;
         options?: never;
@@ -679,7 +682,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Generate TOTP secret and QR code URI */
+        /**
+         * Generate TOTP secret and QR code URI
+         * @description Starts adding an MFA method. A signed-in user whose account has a password sends current_password. One whose account has none must have signed in at most 10 minutes ago; otherwise the answer is 403 with problem type urn:cvert:error:recent-sign-in-required: sign out, sign in again and repeat the request. A renewed session is as old as its sign-in. A setup begun in time can be confirmed later. An enrollment that a sign-in requires needs neither.
+         */
         post: operations["mfa-totp-setup"];
         delete?: never;
         options?: never;
@@ -912,7 +918,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Create an organization */
+        /**
+         * Create an organization
+         * @description The caller becomes the org's owner. Each user may create five orgs at once and then one every three minutes; a request over the limit answers 429 with problem type urn:cvert:error:rate_limited and Retry-After.
+         */
         post: operations["create-org"];
         delete?: never;
         options?: never;
@@ -1013,7 +1022,10 @@ export interface paths {
          */
         get: operations["list-alert-rules"];
         put?: never;
-        /** Create an alert rule */
+        /**
+         * Create an alert rule
+         * @description A name that another rule of the organization has answers 409 with problem type urn:cvert:error:alert_rule_name_taken.
+         */
         post: operations["create-alert-rule"];
         delete?: never;
         options?: never;
@@ -1038,7 +1050,7 @@ export interface paths {
          *
          *     Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit: narrow the rule or the look-back. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with problem type urn:cvert:error:dry_run_busy and Retry-After: 1: retry after that many seconds.
          *
-         *     The rule is validated as create validates it, compiled for this org, and evaluated; nothing is stored. The first check that fails answers 422 with errors at: body.lookback_days (outside 1-365); body.watchlist_ids[i] for each watchlist ID that is not a UUID, the first 10 by index at most; body.logic (not "and" or "or"); body.conditions[i], with .<field> appended when the error names a field, or body.conditions, for DSL errors (warnings do not block); body.watchlist_ids when a watchlist is not in this org. An API key with the watch scope is refused (403, urn:cvert:error:key_scope).
+         *     The rule is validated as create validates it, compiled for this org, and evaluated; nothing is stored. The first check that fails answers 422 with errors at: body.lookback_days (outside 1-365); body.watchlist_ids[i] for each watchlist ID that is not a UUID, the first 10 by index at most; body.logic (not "and" or "or"); body.conditions[i], with the condition's field or the key at fault appended (.<field> or .<key>), or body.conditions, for DSL errors (warnings do not block); body.watchlist_ids when a watchlist is not in this org. An API key with the watch scope is refused (403, urn:cvert:error:key_scope).
          */
         post: operations["dry-run-unsaved-alert-rule"];
         delete?: never;
@@ -1079,7 +1091,12 @@ export interface paths {
         delete: operations["delete-alert-rule"];
         options?: never;
         head?: never;
-        /** Update an alert rule */
+        /**
+         * Update an alert rule
+         * @description Two problem types tell the 409s apart. urn:cvert:error:alert_rule_name_taken: another rule of the organization has the name. urn:cvert:error:alert_rule_activating: the rule is activating, and logic, conditions and watchlist_ids can change only when its scan has finished.
+         *
+         *     enabled true on a rule that is not running and cannot be evaluated as it is stored answers 422 with the errors that its dry-run gives, at rule.conditions[i] or rule.conditions; conditions sent in the same request replace the stored ones, and their errors are at body.conditions[i].
+         */
         patch: operations["update-alert-rule"];
         trace?: never;
     };
@@ -1136,6 +1153,8 @@ export interface paths {
          *     Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit: narrow the rule or the look-back. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with problem type urn:cvert:error:dry_run_busy and Retry-After: 1: retry after that many seconds.
          *
          *     The request body is optional; with none, the response has no lookback block.
+         *
+         *     A saved rule that cannot be evaluated as it is stored answers 422 with errors at rule.conditions[i], with the condition's field or the key at fault appended, or at rule.conditions. Create and update refuse such a rule, so only one stored before a check existed, or written in the database, can be one.
          */
         post: operations["dry-run-alert-rule"];
         delete?: never;
@@ -1347,7 +1366,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Replay a delivery */
+        /**
+         * Replay a delivery
+         * @description Queues a failed or cancelled delivery again, from its first chunk; a delivery in another state is left as it is. An org may replay 10 deliveries an hour; a request over the limit answers 429 with Retry-After.
+         */
         post: operations["replay-delivery"];
         delete?: never;
         options?: never;
@@ -1527,7 +1549,10 @@ export interface paths {
         delete: operations["remove-member"];
         options?: never;
         head?: never;
-        /** Update a member's role */
+        /**
+         * Update a member's role
+         * @description Changes the member's role, active state and SCIM exemption; a field left out stays as it is. Needs the admin role, and the owner role when the member is an owner. An owner's role cannot be changed, and the owner role cannot be assigned.
+         */
         patch: operations["update-member-role"];
         trace?: never;
     };
@@ -1718,7 +1743,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Execute a saved search */
+        /**
+         * Execute a saved search
+         * @description A search whose stored query is not valid answers 422 with errors located in it: at query_json.conditions[i], with the condition's field or the key at fault appended, at query_json.logic or query_json.conditions, or at query_json.
+         */
         post: operations["execute-saved-search"];
         delete?: never;
         options?: never;
@@ -1985,7 +2013,7 @@ export interface paths {
         };
         /**
          * Describe the calling credential
-         * @description For an API key: the key's ID, name, role and expiry, and its org with the role the key acts with, the org's tier and its rate limit. A key's request counts against its org's rate limit, and one over it answers 429 with problem type urn:cvert:error:rate_limited and Retry-After. For a browser session: the user and each org where the membership is active, with whether a site admin has suspended it. For both, the server's build version, for diagnostics. Answers 403 for a key whose creator is no longer an active member of the key's org, and 403 with problem type urn:cvert:error:org_suspended for a key of a suspended org.
+         * @description For an API key: the key's ID, name, role and expiry, and its org with the role the key acts with, the org's tier and its rate limit. A key's request counts against its org's rate limit, and one over it answers 429 with problem type urn:cvert:error:rate_limited and Retry-After. For a browser session: the user and each org where the membership is active, with whether a site admin has suspended it; the request counts against the user's limit for the /cves routes. For both, the server's build version, for diagnostics. Answers 403 for a key whose creator is no longer an active member of the key's org, and 403 with problem type urn:cvert:error:org_suspended for a key of a suspended org.
          */
         get: operations["whoami"];
         put?: never;
@@ -2033,7 +2061,10 @@ export interface components {
             status: string;
         };
         AdminDeliveryRow: {
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded.
+             */
             attempt_count: number;
             channel_id: string;
             /** Format: date-time */
@@ -2375,10 +2406,10 @@ export interface components {
             readonly $schema?: string;
             /** @description NVD's affected CPEs with their version ranges, one entry per range: NVD repeats a CPE with a different range per release branch. Empty until CVErt Ops ingests an NVD record with configurations for the CVE. A CPE that carries its version in the string has no range fields. */
             affected_cpe_matches: components["schemas"]["CPEMatchResponse"][];
-            /** @description Every CPE the sources name for this CVE, once each. Includes platforms NVD marks not vulnerable, such as the operating system an affected application runs on. For what is affected, read affected_cpe_matches. */
+            /** @description Every CPE the sources name for this CVE, once each. Includes platforms NVD marks not vulnerable, such as the operating system an affected application runs on. For what is affected, read affected_cpe_matches. From Red Hat it holds the releases with a fix and those Red Hat gives as affected without one, and none it gives as not affected or under investigation. */
             affected_cpes: components["schemas"]["AffectedCPEResponse"][];
             affected_packages: components["schemas"]["AffectedPackageResponse"][];
-            /** @description Products and versions as the CVE Numbering Authority published them, which can be present before NVD analyses the CVE. Holds the distinct entries of both the CVE record and NVD's copy of it, so a product can appear twice when one copy lags the other. Empty until CVErt Ops ingests a record carrying this data, so an empty list does not mean the CNA published none. */
+            /** @description Products and versions as the CVE Numbering Authority published them, which can be present before NVD analyses the CVE. Holds the distinct entries of both the CVE record and NVD's copy of it, so a product can appear twice when one copy lags the other. When neither names Microsoft, it also holds the products Microsoft's own advisory (MSRC) names as affected, with the upper bound of the affected versions where it gives one. Empty until CVErt Ops ingests a record carrying this data, so an empty list does not mean the CNA published none. */
             cna_affected: components["schemas"]["CNAAffectedResponse"][];
             cve_id: string;
             cvss_score_diverges: boolean;
@@ -2464,7 +2495,7 @@ export interface components {
              */
             source: "osv" | "redhat";
             /**
-             * @description fixed: a fix has shipped; fixed_version gives its version. fixed_version_unknown: an OSV range with a last affected version and no fixed version; the distribution states which versions are affected, not which version fixes it, so this does not say whether a fix has shipped. affected_no_fix: affected with no fix, from an OSV range with neither a fixed nor a last affected version in a distribution whose feed lists unfixed issues (in a distribution whose feed lists only fixes such a range gives no entry), or from Red Hat's Affected state or a state Red Hat is not known to send. not_affected, fix_deferred, will_not_fix, out_of_support and under_investigation: Red Hat's package states.
+             * @description fixed: a fix has shipped; fixed_version gives its version. fixed_version_unknown: an OSV range with a last affected version and no fixed version, where the distribution states which versions are affected and not which version fixes it, or a range whose versions could not be read; this does not say whether a fix has shipped. affected_no_fix: affected with no fix, from an OSV range with an introduced version and neither a fixed nor a last affected version in a distribution whose feed lists unfixed issues (in a distribution whose feed lists only fixes such a range gives no entry), or from Red Hat's Affected state or a state Red Hat is not known to send. not_affected, fix_deferred, will_not_fix, out_of_support and under_investigation: Red Hat's package states.
              * @enum {string}
              */
             status: "fixed" | "fixed_version_unknown" | "affected_no_fix" | "not_affected" | "fix_deferred" | "will_not_fix" | "out_of_support" | "under_investigation";
@@ -2655,7 +2686,7 @@ export interface components {
              * @example /api/v1/schemas/ChannelCreateEntry.json
              */
             readonly $schema?: string;
-            /** @description Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. A webhook format of json or slack is shown unmasked; a webhook config stored without a format is delivered as json. The value of any field delivery does not read is replaced by [REDACTED]. */
+            /** @description Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. A webhook format of json, slack or teams is shown unmasked; teams posts to a Microsoft Teams workflow, which must accept requests from Anyone (no Microsoft sign-in) and fails when a custom Authorization header is sent, and format is required for a Power Automate host; a webhook config stored without a format is delivered as json. The value of any field delivery does not read is replaced by [REDACTED]. */
             config: unknown;
             /** Format: date-time */
             created_at: string;
@@ -2678,7 +2709,7 @@ export interface components {
              * @example /api/v1/schemas/ChannelEntry.json
              */
             readonly $schema?: string;
-            /** @description Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. A webhook format of json or slack is shown unmasked; a webhook config stored without a format is delivered as json. The value of any field delivery does not read is replaced by [REDACTED]. */
+            /** @description Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. A webhook format of json, slack or teams is shown unmasked; teams posts to a Microsoft Teams workflow, which must accept requests from Anyone (no Microsoft sign-in) and fails when a custom Authorization header is sent, and format is required for a Power Automate host; a webhook config stored without a format is delivered as json. The value of any field delivery does not read is replaced by [REDACTED]. */
             config: unknown;
             /** Format: date-time */
             created_at: string;
@@ -3029,7 +3060,7 @@ export interface components {
              * @example /api/v1/schemas/CreateChannelBody.json
              */
             readonly $schema?: string;
-            /** @description A JSON object. Webhook channels take url (required, not blank), custom_headers (an object of header names to string values) and format (json for the CVErt Ops JSON body, slack for Slack Block Kit messages; when omitted, the stored config is given slack if the url's host is hooks.slack.com and json otherwise); email channels take recipients (an array of 1 to 50 RFC 5322 addresses, no address twice). Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary. */
+            /** @description A JSON object. Webhook channels take url (required, not blank), custom_headers (an object of header names to string values) and format (json for the CVErt Ops JSON body, slack for Slack Block Kit messages, teams for Adaptive Cards posted by a Microsoft Teams workflow; required when the url's host is a Power Automate host, one that ends in .logic.azure.com or .api.powerplatform.com; when omitted for any other host, the stored config is given slack if the host is hooks.slack.com and json otherwise). A Teams workflow must accept requests from Anyone, that is without a Microsoft sign-in, and a custom Authorization header makes such a workflow fail; email channels take recipients (an array of 1 to 50 RFC 5322 addresses, no address twice). Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary. */
             config: unknown;
             name: string;
             type: string;
@@ -3081,12 +3112,25 @@ export interface components {
              */
             readonly $schema?: string;
             ai_summary: boolean | null;
+            /**
+             * @description How often the report runs. Omitted means daily. A weekly report needs weekday.
+             * @enum {string}
+             */
+            frequency?: "daily" | "weekly";
             name: string;
+            /** @description Time of day in the report's timezone, HH:MM or HH:MM:SS, without a fraction of a second. */
             scheduled_time: string;
             send_on_empty: boolean | null;
             severity_threshold: string | null;
-            timezone: string;
+            /** @description IANA time zone name, such as America/New_York. Omitted or blank means UTC. Local is refused. */
+            timezone?: string;
+            /** @description CVEs that match at least one item of these watchlists. Empty: every CVE. A digest lists CVEs that changed since the last one, so adding an item does not list CVEs that did not change. */
             watchlist_ids: string[];
+            /**
+             * @description The day a weekly report runs, in the report's timezone. A daily report has no weekday.
+             * @enum {string}
+             */
+            weekday?: "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday";
         };
         CreateSSOBody: {
             /**
@@ -3151,7 +3195,10 @@ export interface components {
              * @example /api/v1/schemas/DeliveryDetail.json
              */
             readonly $schema?: string;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded.
+             */
             attempt_count: number;
             channel_id: string;
             created_at: string;
@@ -3173,7 +3220,10 @@ export interface components {
             updated_at: string;
         };
         DeliveryEntry: {
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded.
+             */
             attempt_count: number;
             channel_id: string;
             created_at: string;
@@ -3784,6 +3834,16 @@ export interface components {
             /** @description Current password for re-authentication */
             current_password: string;
         };
+        MfaSetupBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/MfaSetupBody.json
+             */
+            readonly $schema?: string;
+            /** @description Current password. Required for an account that has one, except to enroll as a step of signing in */
+            current_password?: string;
+        };
         MfaTOTPConfirmInputBody: {
             /**
              * Format: uri
@@ -3904,7 +3964,7 @@ export interface components {
              * @example /api/v1/schemas/PatchChannelBody.json
              */
             readonly $schema?: string;
-            /** @description Replaces the whole config, with the keys the channel's type takes: url (not blank), custom_headers and format (json or slack) for webhook, recipients (1 to 50 RFC 5322 addresses, no address twice) for email. Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary. Masked values read from this API may be sent back to keep the stored secret while the webhook scheme and host are unchanged. A changed scheme or host needs each secret sent again. A webhook config sent without format is given one as on create: slack if the url's host is hooks.slack.com, json otherwise. */
+            /** @description Replaces the whole config, with the keys the channel's type takes: url (not blank), custom_headers and format (json, slack or teams) for webhook, recipients (1 to 50 RFC 5322 addresses, no address twice) for email. Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary. Masked values read from this API may be sent back to keep the stored secret while the webhook scheme and host are unchanged. A changed scheme or host needs each secret sent again. A webhook config sent without format is given one as on create: slack if the url's host is hooks.slack.com, json otherwise. For a Power Automate host, one that ends in .logic.azure.com or .api.powerplatform.com, format is required. A Teams workflow must accept requests from Anyone, that is without a Microsoft sign-in, and a custom Authorization header makes such a workflow fail. */
             config?: unknown;
             name?: string;
         };
@@ -3940,13 +4000,26 @@ export interface components {
              */
             readonly $schema?: string;
             ai_summary?: boolean;
+            /**
+             * @description How often the report runs. Changing it to weekly needs weekday. Changing it to daily clears the weekday.
+             * @enum {string}
+             */
+            frequency?: "daily" | "weekly";
             name?: string;
+            /** @description Time of day in the report's timezone, HH:MM or HH:MM:SS, without a fraction of a second. */
             scheduled_time?: string;
             send_on_empty?: boolean;
             severity_threshold?: string;
             status?: string;
+            /** @description IANA time zone name, such as America/New_York. Blank and Local are refused. */
             timezone?: string;
+            /** @description CVEs that match at least one item of these watchlists. Empty: every CVE. A digest lists CVEs that changed since the last one, so adding an item does not list CVEs that did not change. */
             watchlist_ids?: string[];
+            /**
+             * @description The day a weekly report runs, in the report's timezone. Refused when the report is or becomes daily.
+             * @enum {string}
+             */
+            weekday?: "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday";
         };
         PatchSCIMConfigBody: {
             /**
@@ -3979,6 +4052,7 @@ export interface components {
             client_secret?: string;
             display_name?: string;
             enabled?: boolean;
+            /** @description The provider's issuer, exactly as its metadata and ID tokens give it. A different value, even by a trailing slash, removes every member's link to an account at the provider: members must link again before they can sign in through SSO. Changing the scheme or host needs client_secret in the same request. */
             issuer_url?: string;
             scopes?: string[];
         };
@@ -4074,7 +4148,12 @@ export interface components {
             readonly $schema?: string;
             ai_summary: boolean;
             created_at: string;
+            /** @enum {string} */
+            frequency: "daily" | "weekly";
             id: string;
+            /** @description The last failed run. Absent when no run has failed since the last one that succeeded. A report whose run failed stays due, and its run is tried again. */
+            last_failure?: components["schemas"]["ReportFailure"];
+            /** @description When the report last ran. A digest lists the CVEs changed since then, or since the report was created. A run with no active channel counts as well: the changes before it are not sent to a channel added later. */
             last_run_at?: string;
             name: string;
             next_run_at: string;
@@ -4087,7 +4166,21 @@ export interface components {
             status: "active" | "paused";
             timezone: string;
             updated_at: string;
+            /** @description The watchlists that limit the report's digests. Empty: every CVE. A deleted watchlist stays listed until a PATCH leaves it out, and matches no CVE. When every one is deleted, no CVE matches the report. */
             watchlist_ids: string[];
+            /**
+             * @description The day a weekly report runs, in the report's timezone. Absent from a daily report.
+             * @enum {string}
+             */
+            weekday?: "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday";
+        };
+        ReportFailure: {
+            at: string;
+            /**
+             * @description timeout: the run ran into a time limit. schedule: no next run can be computed from the report's time, timezone and weekday. internal: any other error, which the server's log holds.
+             * @enum {string}
+             */
+            cause: "timeout" | "schedule" | "internal";
         };
         ResendVerificationOutputBody: {
             /**
@@ -4448,6 +4541,8 @@ export interface components {
              */
             readonly $schema?: string;
             error?: string;
+            /** @description What a successful test does not prove. Set for a webhook channel with format teams: Microsoft accepts a request before the workflow posts the message, so check that the message appeared. */
+            note?: string;
             success: boolean;
         };
         TierResponse: {
@@ -5730,7 +5825,11 @@ export interface operations {
                 mfa_pending_token?: string;
             };
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["MfaSetupBody"];
+            };
+        };
         responses: {
             /** @description OK */
             200: {
@@ -5901,7 +6000,11 @@ export interface operations {
                 mfa_pending_token?: string;
             };
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["MfaSetupBody"];
+            };
+        };
         responses: {
             /** @description OK */
             200: {
@@ -10608,7 +10711,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Rate limited, for an API key: a key's whoami call spends one request from its org's bucket, and the bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds. */
+            /** @description Rate limited: a key's whoami call spends one request from its org's bucket, a session's one from its user's bucket for the /cves routes, and the bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds. */
             429: {
                 headers: {
                     /** @description Seconds to wait before sending the request again. */

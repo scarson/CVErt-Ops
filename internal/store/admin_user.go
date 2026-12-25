@@ -105,14 +105,21 @@ func (s *Store) AdminGetUserByID(ctx context.Context, userID uuid.UUID) (*genera
 	return &user, nil
 }
 
-// AdminDisableUser sets disabled_at on a user and increments its
-// token_version, which ends every session and pending sign-in it holds.
+// AdminDisableUser disables a user and ends what the user's credentials gave access to, in
+// one transaction: it sets disabled_at, increments token_version, which ends every session
+// and pending sign-in, deletes the user's remember-device tokens and invalidates the user's
+// outstanding password reset tokens. Enabling the account restores none of them. For a user
+// already disabled it changes nothing and returns sql.ErrNoRows.
 func (s *Store) AdminDisableUser(ctx context.Context, userID uuid.UUID) (*generated.User, error) {
 	var user generated.User
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
 		var err error
+		// The user's row comes first, as in replacePassword.
 		user, err = q.AdminDisableUser(ctx, userID)
-		return err
+		if err != nil {
+			return err
+		}
+		return revokeDevicesAndResetLinks(ctx, q, userID)
 	})
 	if err != nil {
 		return nil, err
@@ -176,12 +183,6 @@ func (s *Store) ForcePasswordReset(ctx context.Context, userID uuid.UUID) error 
 		if _, err := q.IncrementTokenVersion(ctx, userID); err != nil {
 			return fmt.Errorf("invalidate sessions: %w", err)
 		}
-		if _, err := q.DeleteRememberDeviceTokens(ctx, userID); err != nil {
-			return fmt.Errorf("delete remember device tokens: %w", err)
-		}
-		if err := q.InvalidatePasswordResetTokens(ctx, userID); err != nil {
-			return fmt.Errorf("invalidate password reset tokens: %w", err)
-		}
-		return nil
+		return revokeDevicesAndResetLinks(ctx, q, userID)
 	})
 }

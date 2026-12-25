@@ -62,7 +62,7 @@ func TestMaterialHash_GoldenCorpusMatchesPins(t *testing.T) {
 	// CVE-2023-23752 is in KEV without known ransomware use, so
 	// kev_ransomware_use adds nothing to its hash input. Held here, outside the
 	// pins file, so rewriting the pins cannot move it unnoticed.
-	const kevWithoutRansomware = "3fbc49531a148a5368404eaa566505aa7d1b7c240177f6c0cdfbcfde60cd22c1"
+	const kevWithoutRansomware = "02e9253b94effc9ff074f025be62c786eca3b86ac20acf27eaace580f0418734"
 	if h := got["CVE-2023-23752"]; h != kevWithoutRansomware {
 		t.Errorf("CVE-2023-23752: material_hash = %s, want %s", h, kevWithoutRansomware)
 	}

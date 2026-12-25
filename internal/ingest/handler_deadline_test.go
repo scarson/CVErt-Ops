@@ -265,7 +265,7 @@ func TestFeedHandler_NearDeadlineWithPagesLeft_StopsAndContinues(t *testing.T) {
 
 	// The scheduler sees the feed as due even though its 2-hour interval has
 	// not passed since the job started.
-	sched := NewSchedulerWithRegistry(db.Store, prometheus.NewRegistry())
+	sched := NewSchedulerWithRegistry(db.Store, prometheus.NewRegistry(), nil)
 	sched.maybeEnqueue(bg, FeedScheduleEntry{FeedName: "test-feed", Queue: "feed_ingest", Interval: 2 * time.Hour})
 	enqueued, err := db.HasPendingOrRunningJob(bg, "feed:test-feed")
 	if err != nil {

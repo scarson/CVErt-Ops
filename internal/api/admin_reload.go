@@ -38,7 +38,7 @@ func (srv *Server) adminReloadConfigHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// The configuration is in force by now, so the caller hears of a missing event, not of a
+	// The configuration is already in force here, so the caller hears of a missing event, not of a
 	// failure. Record has put the event into the server log.
 	message := "config reloaded"
 	if err := srv.eventWriter.Record(r.Context(), actionEvent(r, secure.EventAdminConfigReloaded, nil, nil)); err != nil {

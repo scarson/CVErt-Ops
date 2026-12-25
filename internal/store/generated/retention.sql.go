@@ -290,6 +290,29 @@ func (q *Queries) CleanupFeedFetchLog(ctx context.Context, arg CleanupFeedFetchL
 	return result.RowsAffected()
 }
 
+const cleanupInvitationMails = `-- name: CleanupInvitationMails :execrows
+WITH doomed AS (
+    SELECT id FROM invitation_mails
+    WHERE created_at < $1::timestamptz
+    ORDER BY created_at LIMIT (SELECT $2::int)
+)
+DELETE FROM invitation_mails m USING doomed WHERE m.id = doomed.id
+`
+
+type CleanupInvitationMailsParams struct {
+	Cutoff    time.Time
+	BatchSize int32
+}
+
+// The SELECT around the batch size is explained at CleanupAlertRuleRuns.
+func (q *Queries) CleanupInvitationMails(ctx context.Context, arg CleanupInvitationMailsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, cleanupInvitationMails, arg.Cutoff, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const cleanupJobQueue = `-- name: CleanupJobQueue :execrows
 WITH doomed AS (
     SELECT id FROM job_queue

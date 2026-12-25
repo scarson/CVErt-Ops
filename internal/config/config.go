@@ -70,6 +70,10 @@ type Config struct {
 	EmailVerificationTokenTTL   time.Duration `env:"EMAIL_VERIFICATION_TOKEN_TTL"       envDefault:"24h"`
 	EmailVerificationMaxPerHour int           `env:"EMAIL_VERIFICATION_MAX_PER_HOUR" envDefault:"3"`
 
+	// ── Invitation Mails ─────────────────────────────────────────────────────
+	InvitationMaxPerAddressPerHour int `env:"INVITATION_MAX_PER_ADDRESS_PER_HOUR" envDefault:"3"`
+	InvitationMaxPerOrgPerHour     int `env:"INVITATION_MAX_PER_ORG_PER_HOUR"     envDefault:"50"`
+
 	// ── Auth — Account Lockout ───────────────────────────────────────────────
 	LockoutThreshold int           `env:"LOCKOUT_THRESHOLD" envDefault:"5"`
 	LockoutDuration  time.Duration `env:"LOCKOUT_DURATION"  envDefault:"15m"`

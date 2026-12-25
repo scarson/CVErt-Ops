@@ -148,7 +148,7 @@ describe('WatchlistDetailView', () => {
     it('shows error message when API returns 500', async () => {
       mockGET.mockResolvedValueOnce({
         data: undefined,
-        error: { status: 500, detail: 'Internal Server Error' },
+        error: { status: 500, detail: 'internal error' },
       })
       await mountView()
       await flushPromises()
@@ -542,7 +542,7 @@ describe('WatchlistDetailView', () => {
       await clickTestId('delete-item-btn')
       expect(mockDELETE).toHaveBeenCalledOnce()
 
-      await deletes.answer(ITEM_PATH, TEST_ORG_ID, problem(500, undefined, 'boom'))
+      await deletes.answer(ITEM_PATH, TEST_ORG_ID, problem(500, undefined, 'internal error'))
       expect(wrapper.find('[role="alert"]').text()).toContain('Failed to delete item')
 
       await clickTestId('delete-item-btn')
@@ -553,7 +553,7 @@ describe('WatchlistDetailView', () => {
 
     it('keeps saying that the items could not be loaded after an added one is deleted', async () => {
       mockWatchlistSuccess()
-      mockGET.mockResolvedValueOnce(problem(500, undefined, 'boom'))
+      mockGET.mockResolvedValueOnce(problem(500, undefined, 'internal error'))
       await mountView()
       await flushPromises()
       wrapper.findComponent({ name: 'AddItemDialog' }).vm.$emit('added', makePackageItem())
@@ -570,7 +570,7 @@ describe('WatchlistDetailView', () => {
     // The answer to an earlier try can be lost after the server removed the item.
     it.each([
       ['heading of the items, when the button is gone', ok(undefined), () => wrapper.get('h2').element],
-      ['button, when the item stays', problem(500, undefined, 'boom'), () => findTestId('delete-item-btn')],
+      ['button, when the item stays', problem(500, undefined, 'internal error'), () => findTestId('delete-item-btn')],
     ])('moves keyboard focus to the %s', async (_where, answer, target) => {
       mockWatchlistSuccess()
       mockItemsSuccess([makePackageItem()])
@@ -605,7 +605,7 @@ describe('WatchlistDetailView', () => {
       await flushPromises()
 
       mockDELETE.mockReset()
-      mockDELETE.mockResolvedValueOnce(problem(500, undefined, 'Server error'))
+      mockDELETE.mockResolvedValueOnce(problem(500, undefined, 'internal error'))
 
       const deleteBtn = wrapper.find('[data-testid="delete-item-btn"]')
       await deleteBtn.trigger('click')
@@ -726,7 +726,7 @@ describe('WatchlistDetailView', () => {
       mockGET.mockResolvedValueOnce(problem(503, undefined, 'Could not reach the server.'))
       await unconfirmed()
 
-      expect(wrapper.get('[role="alert"]').text()).toBe('Failed to load items. Please try again.')
+      expect(wrapper.get('[role="alert"]').text()).toBe('Could not reach the server.')
       expect(wrapper.text()).toContain('npm/one')
     })
 

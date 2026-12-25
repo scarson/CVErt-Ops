@@ -4,6 +4,7 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import client from '@/lib/api/client'
+import { problemMessage } from '@/lib/api/problems'
 import type { operations } from '@/lib/api/schema'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -73,9 +74,9 @@ async function fetchDeliveries(cursor?: string) {
   if (!cursor) nextCursor.value = undefined
   error.value = ''
   loadMoreError.value = ''
-  const failed = () => {
-    if (cursor) loadMoreError.value = 'Failed to load more deliveries.'
-    else error.value = 'Failed to load deliveries.'
+  const failed = (problem?: unknown) => {
+    if (cursor) loadMoreError.value = problemMessage(problem, 'Failed to load more deliveries.')
+    else error.value = problemMessage(problem, 'Failed to load deliveries.')
   }
 
   try {
@@ -85,7 +86,7 @@ async function fetchDeliveries(cursor?: string) {
     })
     if (id !== fetchId) return
     if (fetchError) {
-      failed()
+      failed(fetchError)
       return
     }
 
@@ -106,6 +107,7 @@ async function fetchDeliveries(cursor?: string) {
 }
 
 async function retryDelivery(id: string) {
+  const fallback = 'Failed to retry delivery'
   if (retrying.value) return
   retrying.value = id
 
@@ -119,16 +121,17 @@ async function retryDelivery(id: string) {
     } else if (fetchError.status === 409) {
       toast.info('Delivery is not in a retryable state')
     } else {
-      toast.error('Failed to retry delivery')
+      toast.error(problemMessage(fetchError, fallback))
     }
   } catch {
-    toast.error('Failed to retry delivery')
+    toast.error(fallback)
   } finally {
     retrying.value = null
   }
 }
 
 async function bulkRetryFailed() {
+  const fallback = 'Failed to bulk retry deliveries'
   if (bulkRetrying.value) return
   bulkRetrying.value = true
 
@@ -138,10 +141,10 @@ async function bulkRetryFailed() {
       toast.success(`${data?.rows_affected ?? 0} deliveries retried`)
       await fetchDeliveries()
     } else {
-      toast.error('Failed to bulk retry deliveries')
+      toast.error(problemMessage(fetchError, fallback))
     }
   } catch {
-    toast.error('Failed to bulk retry deliveries')
+    toast.error(fallback)
   } finally {
     bulkRetrying.value = false
   }

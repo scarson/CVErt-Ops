@@ -28,7 +28,7 @@ This document serves three audiences. Start here, then go directly to the sectio
 | 2 | [Database & Query Patterns](#2-database--query-patterns) | Store methods, migrations, SQL, RLS, transaction helpers | DB-1 – DB-30 | §2.C |
 | 3 | [Authentication & Security](#3-authentication--security) | Auth, OAuth, JWT, API keys, MFA, lockout, secrets, DBSC | AUTH-1 – AUTH-38 | §3.C |
 | 4 | [API Design & HTTP](#4-api-design--http) | HTTP handlers, middleware, pagination, validation | API-1 – API-19 | §4.C |
-| 5 | [Notification & Alert Evaluation](#5-notification--alert-evaluation) | Alerts, delivery, webhooks, fan-out, debounce | NOTIFY-1 – NOTIFY-31 | §5.C |
+| 5 | [Notification & Alert Evaluation](#5-notification--alert-evaluation) | Alerts, delivery, webhooks, fan-out, debounce | NOTIFY-1 – NOTIFY-33 | §5.C |
 | 6 | [Architecture & Operations](#6-architecture--operations) | Startup, config, deployment, scheduling, cross-cutting | ARCH-1 – ARCH-49 | §6.C |
 | A | [Historical Changelog](#appendix-a-historical-changelog) | Provenance, validation dates, review process meta-observations | — | — |
 | B | [Unified Summary Table](#appendix-b-unified-summary-table) | All pitfalls at a glance, with severity and status | — | — |
@@ -2572,6 +2572,30 @@ The same lock waits moved fire times. A new event took `now()` for `first_fired_
 
 ---
 
+### NOTIFY-32: A Run That Reaches Its Time Limit Cannot Write That It Did
+
+**The Flaw:** `evaluateBatchPath` wrote the alert cursor, the count of runs that had held it and each rule's run row with the job's context. When a run reached the worker pool's 10-minute limit, that context had ended, so all of these writes failed too. The next run started at the same cursor, with the same rules in the same order and at least as many CVEs.
+
+**Why It Matters:** The limit on held runs exists so that one failure cannot stop alerting for ever, and it never applied to the failure that repeats most reliably. Every rule after the slow part went without evaluation from then on, and the only trace was a failed job.
+
+**The Fix:** Two parts. What a job writes about its own end goes on `worker.OutcomeContext`, a short context that the job's limit does not end. And a pass over the changed CVEs is cut into runs of 30 seconds that save the rule and the CVE they reached (`evalPass`, `internal/alert/evaluator.go`), so a pass that is longer than one job still ends, and every rule gets its turn. A rule whose statement uses up the job's time counts as failed for the pass; a shutdown is no failure and saves the position. Tests: `internal/alert/batch_pass_test.go`.
+
+**The Lesson:** For each limit on a job, ask what the job writes after it hits the limit, with which context, and whether the next run gets further than this one did. Writing the failure down is not enough if the retry does the same work in the same order.
+
+---
+
+### NOTIFY-33: Retention Deletes a Row That Still Holds State
+
+**The Flaw:** Retention deleted `alert_events` rows 365 days after their last fire, open or not. An event is a log entry, but an open one is also what tells the evaluator that the rule has already fired for the CVE.
+
+**Why It Matters:** A CVE that still matched fired again at its next change, a year after the first alert, and one that stopped matching sent no resolution, because there was no open event to resolve.
+
+**The Fix:** `resolved_at` holds when an event closed, and the age of a resolved event counts from there. An open event stays unless no evaluation can resolve it: its rule has been deleted or not evaluated for the whole window, its CVE is not in `cves`, or a newer open event of the rule and CVE stands for it (`CleanupUnresolvableAlertEvents`, `internal/store/queries/retention.sql`). Tests: `internal/store/alert_event_retention_test.go`.
+
+**The Lesson:** Before a table gets an age limit, list who reads its rows to decide something. Rows in use are kept until the state they hold has ended, and then age from that end. Then list the ways the end can fail to come, or the kept rows grow without limit.
+
+---
+
 ### Review Checklist
 
 - [ ] Activation scan runs in silent mode (writes `alert_events` but does NOT enqueue notification deliveries)?
@@ -2599,6 +2623,8 @@ The same lock waits moved fire times. A new event took `now()` for `first_fired_
 - [ ] A `FOR UPDATE SKIP LOCKED` claim either marks the row as taken before it commits or runs the work inside the claiming transaction; and slow reads come before the row lock, with a check under the lock that their inputs have not changed (NOTIFY-24)?
 - [ ] State that decides each event of a long run (such as org suspension) is read in the transaction that writes the event, under a lock the state change waits for, not taken from the value read when the run loaded its rules; and a timestamp that orders writes is taken after those locks (`statement_timestamp()`, not `now()`) (NOTIFY-26)?
 - [ ] A write that opens or closes an alert event judges the match again in its own transaction, under locks that a change of the CVE and an edit of the rule wait for (`AlertRecheck`), and does not rely on what the run read earlier (NOTIFY-31)?
+- [ ] A job writes its cursor, its failure count and its run rows on `worker.OutcomeContext`, and a run that always reaches the job's time limit still gets further each time (NOTIFY-32)?
+- [ ] Retention keeps a row while another component reads it as state, and ages it from the end of that state; rows whose state cannot end are deleted too (NOTIFY-33)?
 - [ ] Whether an alert event's fan-out is still owed is read from the event (`fanout_payload` not null on an open event), and the claim that clears it commits with the deliveries; nothing infers a fan-out from delivery rows or their timestamps; a resolution's deliveries commit with the resolve (NOTIFY-27)?
 - [ ] Every occurrence of a recurring schedule is built from the stored time of day and a calendar date, never from the previous occurrence, and is tested at a time a clock change skips (NOTIFY-28)?
 - [ ] A long job writes its result only if the input it read is unchanged, compared in the writing statement and not by status alone, and a request that arrives while the job runs causes another run (`EnqueueJobOrRerun`) (NOTIFY-29)?
@@ -3450,6 +3476,8 @@ These findings were predictive. Many proved accurate when implementation began; 
 | 2026-12-25 | Rule edited during its activation scan | Notification (NOTIFY-29) | Empirical — a rule disabled, changed and enabled during its scan became active with no scan of its conditions, and the second activation job was dropped |
 | 2026-12-25 | Gaps before, during and after an activation scan | Notification (NOTIFY-30) | Empirical — review of the activation scan; each gap was reproduced by a failing test |
 | 2026-12-25 | Alert events written from an earlier reading | Notification (NOTIFY-31) | Empirical — with a change placed between an evaluation's read and its writes, a newer fire was closed with a false resolution and an ended match fired, on the realtime, batch and EPSS paths |
+| 2026-12-25 | Batch run at the job's time limit | Notification (NOTIFY-32) | Empirical — with a job limit shorter than one rule's evaluation, the cursor, the held-run count and the run rows were never written, and the next run did the same work again |
+| 2026-12-25 | Retention of open alert events | Notification (NOTIFY-33) | Empirical — after a cleanup, the same match fired a second time and the end of the match sent nothing |
 
 ## A.3 Meta-Observations on the Review Process
 
@@ -3493,10 +3521,10 @@ All pitfalls by domain, with entry count and key themes. For detailed status per
 | §2 Database & Query | DB-1 – DB-30 | EPSS two-statement pattern + advisory locks, FTS isolation, RLS dual-layer (org_id + SET LOCAL), transaction helper selection, IS DISTINCT FROM guards, CREATE INDEX CONCURRENTLY, soft-delete partial indexes, ANY() arrays, nullable zero-value, bounded btree keys over feed text, cleanup deletes and upserts safe against a concurrent writer, literal prefixes without LIKE |
 | §3 Auth & Security | AUTH-1 – AUTH-38 | JWT WithValidMethods, argon2 semaphore (non-blocking), refresh JTI + theft detection, OAuth state/nonce, API keys (opaque + sha256), webhook HMAC + redirect SSRF, identity by provider_user_id, atomic token consumption, security code dedup, enumeration-safe error paths, in-memory state eviction/normalization, DBSC status codes and single-use challenges, registration bound by challenge and refresh cookie, no session end from unauthenticated refusals, 503 for server faults, earlier session ended on hand-over to another identity, org-configured identity provider URLs fetched only through the SSRF-safe client, credential-bearing request IDs replaced before adoption |
 | §4 API & HTTP | API-1 – API-19 | WithoutCancel for background goroutines, PATCH pointer types, RequestSize + Slowloris timeouts, keyset pagination composite cursor, pgx SimpleProtocol, unique constraint → 409, PATCH/POST validation parity, API contract consistency, admin dynamic resource discovery, commit-order polling cursor, fresh context for in-process dispatch, one decoder for a value validated and used in different places, validator and decoder agreeing on member names (security: API-15), `UnmarshalJSONFrom` for v2 strictness, `omitzero` + `nullable:"false"`, own wording for json/v2 errors |
-| §5 Notification & Alert | NOTIFY-1 – NOTIFY-31 | Activation scan (silent + async + paginated + zombie sweep), EPSS separate evaluator, dry-run isolation, rejected CVE filter, webhook delivery (3-phase + timeout + MaxConnsPerHost + body drain), fan-out (WaitGroup + per-channel continue), debounce, soft-delete channels, retry jitter, evaluator cursor re-scan window, digest re-scan window with sent-version list, digest total count beyond the row limit, digest claim held for the whole run, alert debounce index over open batches only, per-event state read in the writing transaction, fan-out obligation recorded on the event and claimed with its deliveries, recurring runs built from their calendar date, long job result tied to the input it read |
+| §5 Notification & Alert | NOTIFY-1 – NOTIFY-33 | Activation scan (silent + async + paginated + zombie sweep), EPSS separate evaluator, dry-run isolation, rejected CVE filter, webhook delivery (3-phase + timeout + MaxConnsPerHost + body drain), fan-out (WaitGroup + per-channel continue), debounce, soft-delete channels, retry jitter, evaluator cursor re-scan window, digest re-scan window with sent-version list, digest total count beyond the row limit, digest claim held for the whole run, alert debounce index over open batches only, per-event state read in the writing transaction, fan-out obligation recorded on the event and claimed with its deliveries, recurring runs built from their calendar date, long job result tied to the input it read, job outcome written after the time limit, retention of rows that hold state |
 | §6 Architecture & Ops | ARCH-1 – ARCH-49 | RLS deployment config, timezone/automemlimit/SimpleProtocol imports, migration locks, DST-safe scheduling, connection pool sizing, statement timeout, rate limiter eviction, feature flag enforcement points, infrastructure-consumer connection, silent error suppression, config constant invariants, goroutine lifecycle (WithoutCancel + join + semaphore + timeout), stable bytes for hash inputs (v1 marshal, RFC 8785, v2 map order), hash inputs reduced to what is material |
 
-**Total: 196 pitfall IDs across 6 domains (FEED 29, DB 30, AUTH 38, API 19, NOTIFY 31, ARCH 49); DB-23 and ARCH-27 point to other entries.**
+**Total: 198 pitfall IDs across 6 domains (FEED 29, DB 30, AUTH 38, API 19, NOTIFY 33, ARCH 49); DB-23 and ARCH-27 point to other entries.**
 
 ---
 

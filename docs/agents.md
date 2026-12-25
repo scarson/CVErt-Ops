@@ -271,6 +271,7 @@ A package is unique on a watchlist by ecosystem and package name. Its identity a
 
 What a change does to alerts:
 
+- Change items only while every rule bound to the watchlist has the `status` `active` (`GET /orgs/{org_id}/alert-rules/{id}`). A rule that was just created or enabled, or whose conditions or watchlists changed, is `activating` until its first scan ends. That scan records the CVEs that already match and sends no alert for them, and this includes CVEs added to the watchlist during the scan. To be alerted about CVEs that already match, create the rule, wait until it is `active`, and then push the list.
 - CVE items: rules bound to the watchlist stay active and are not re-activated. They consider added CVE items at their next evaluation run, under the ordinary event rules: a CVE that already has an open event for a rule at the same material hash does not fire again. A removed CVE item is evaluated again at the next run too, which can resolve its event.
 - Package and CPE items: adding or removing one starts no scan of the CVEs already in the corpus, and resolves no event at once. An existing CVE is evaluated against the changed list only when some other path selects it: the CVE changes, or it falls inside the two-minute window that the batch and EPSS scans re-read behind their cursors.
 

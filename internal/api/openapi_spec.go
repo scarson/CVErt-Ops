@@ -755,7 +755,9 @@ type specDeleteWatchlistItemInput struct {
 const watchlistCVEItemChangeText = "Rules bound to the watchlist stay active and " +
 	"are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event " +
 	"deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash " +
-	"does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open."
+	"does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. " +
+	"Add CVEs only once every bound rule has the status active: while a rule is activating, its first scan records the CVEs that " +
+	"match, those added meanwhile included, and sends no alert for them."
 
 // watchlistPackageItemChangeText says what a change of a watchlist's package or CPE items does to the rules bound to it.
 const watchlistPackageItemChangeText = "Adding or removing a package or CPE item starts no scan of the CVEs already in " +

@@ -2598,7 +2598,7 @@ WHERE p.id = doomed.id;
 
 # Appendix A — Schema (Models, Keys, Indexes, Migrations)
 
-The migrations in `migrations/` (76 up/down pairs, latest `000076_scheduled_report_frequency`) are the authority; this appendix describes the tables and the reasons for their shape.
+The migrations in `migrations/` (numbered up/down pairs, latest `000080_alert_events_resolved_at`) are the authority; this appendix describes the tables and the reasons for their shape.
 
 ## A.1 Conventions
 - **DB:** Postgres 18+  

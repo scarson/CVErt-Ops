@@ -54,6 +54,32 @@ func TestApply_LimitOfRowsLeftOut(t *testing.T) {
 	}
 }
 
+// A malformed ID says nothing about the rows after it, so their scores are applied, and the
+// run fails at its end. IDs of a form that this program does not know, however many, must
+// not leave every other CVE with an old score.
+func TestApply_ManyMalformedIDs(t *testing.T) {
+	warnings := epss.CaptureWarnings(t)
+	db := testutil.NewTestDB(t)
+	var rows []string
+	for i := range 700 {
+		rows = append(rows, fmt.Sprintf("CVE-2024-X%d,0.5,0.9", i), fmt.Sprintf("CVE-2024-%04d,0.5,0.9", i))
+	}
+	result, err := fileAdapter(t, rows...).Apply(context.Background(), db.DB(), nil)
+	if err == nil || !strings.Contains(err.Error(), "700 rows could not be used") || !strings.Contains(err.Error(), "CVE-2024-X0") {
+		t.Errorf("Apply error = %v, want one with the number of rows and the first ID", err)
+	}
+	if result.Cursor != nil {
+		t.Errorf("Apply returned cursor %s, want none", result.Cursor)
+	}
+	var staged int
+	if err := db.DB().QueryRowContext(context.Background(), "SELECT count(*) FROM epss_staging").Scan(&staged); err != nil || staged != 700 {
+		t.Errorf("%d scores applied, error %v; want all 700 usable ones", staged, err)
+	}
+	if n := strings.Count(warnings.String(), "level=WARN"); n != feed.MaxLeftOutRecords+1 {
+		t.Errorf("%d warnings, want %d", n, feed.MaxLeftOutRecords+1)
+	}
+}
+
 // Rows of different kinds count together.
 func TestApply_CountsEveryKindOfRowLeftOut(t *testing.T) {
 	warnings := epss.CaptureWarnings(t)

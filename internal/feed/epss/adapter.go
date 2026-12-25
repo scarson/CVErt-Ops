@@ -156,7 +156,9 @@ func New(client *http.Client) *Adapter {
 //
 // A row that is malformed, or that the database refuses, is left out with a warning. More
 // than feed.MaxLeftOutRecords of them fail the run, because every row of the file has one
-// known form: that many mean that the form has changed, or a defect. The next run applies
+// known form: that many mean that the form has changed, or a defect. Malformed IDs fail it
+// at its end, with the scores of the other rows applied. Unusable scores and refused rows
+// stop it, because the scores of the other rows are then in doubt too. The next run applies
 // the whole file again.
 func (a *Adapter) Apply(ctx context.Context, db *sql.DB, cursorJSON json.RawMessage) (Result, error) {
 	var cur Cursor
@@ -267,13 +269,7 @@ func (a *Adapter) Apply(ctx context.Context, db *sql.DB, cursorJSON json.RawMess
 			continue
 		}
 		if len(cveID) > maxCVEIDLength || !feed.IsCVEID(cveID) {
-			slog.WarnContext(ctx, "epss: skip row with malformed CVE ID",
-				"cve_id", cveID[:min(len(cveID), maxCVEIDLength)],
-				"length", len(cveID),
-			)
-			if err := leftOut.add(); err != nil {
-				return Result{}, err
-			}
+			leftOut.addMalformedID(ctx, cveID)
 			continue
 		}
 
@@ -313,6 +309,10 @@ func (a *Adapter) Apply(ctx context.Context, db *sql.DB, cursorJSON json.RawMess
 		if err := a.applyRows(ctx, db, batch, asOfDate, &leftOut); err != nil {
 			return Result{}, err
 		}
+	}
+
+	if err := leftOut.tooMany(); err != nil {
+		return Result{}, err
 	}
 
 	nextCursorJSON, err := json.Marshal(newCursor)
@@ -361,16 +361,45 @@ func (a *Adapter) applyRows(ctx context.Context, db *sql.DB, rows []scoreRow, as
 
 // leftOutRows counts the rows of one file that were left out.
 type leftOutRows struct {
-	count int
+	count            int
+	malformedIDs     int
+	firstMalformedID string // cut for the log
 }
 
-// add counts a row, and returns an error once there are too many for the run to go on.
+// addMalformedID counts a row whose ID is not a CVE ID, and logs the first of them: a file
+// can hold any number.
+func (l *leftOutRows) addMalformedID(ctx context.Context, id string) {
+	if l.malformedIDs == 0 {
+		l.firstMalformedID = feed.CutForLog(id)
+	}
+	l.count++
+	l.malformedIDs++
+	if l.malformedIDs <= feed.MaxLeftOutRecords+1 {
+		slog.WarnContext(ctx, "epss: skip row with malformed CVE ID",
+			"cve_id", feed.CutForLog(id), "length", len(id))
+	}
+}
+
+// add counts a row with an unusable score or one that the database refused, and returns an
+// error once there are too many for the run to go on.
 func (l *leftOutRows) add() error {
 	l.count++
-	if l.count > feed.MaxLeftOutRecords {
-		return fmt.Errorf("epss: %d rows could not be used, which points at a defect or a changed file format and not at the rows", l.count)
+	if l.count-l.malformedIDs > feed.MaxLeftOutRecords {
+		return l.tooMany()
 	}
 	return nil
+}
+
+// tooMany returns an error when the rows are too many for the run to succeed.
+func (l *leftOutRows) tooMany() error {
+	if l.count <= feed.MaxLeftOutRecords {
+		return nil
+	}
+	detail := ""
+	if l.malformedIDs > 0 {
+		detail = fmt.Sprintf(" (%d with a malformed CVE ID, the first %q)", l.malformedIDs, l.firstMalformedID)
+	}
+	return fmt.Errorf("epss: %d rows could not be used%s, which points at a defect or a changed file format and not at the rows", l.count, detail)
 }
 
 // isRowRejected reports whether err is Postgres refusing a value in a row: SQLSTATE

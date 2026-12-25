@@ -17,6 +17,23 @@ WITH doomed AS (
 )
 DELETE FROM feed_fetch_log f USING doomed WHERE f.id = doomed.id;
 
+-- name: CleanupAlertRuleRuns :execrows
+-- A run's age counts from its start, whatever its status: a job may run for 10 minutes, so
+-- a run still marked running after a day belongs to a process that stopped, or its outcome
+-- could not be written. started_at never changes, so no concurrent write can make an expired
+-- run young again between the read and the delete.
+-- The SELECT around the batch size hides its value from the planner. The planner expects
+-- the table's row-level security policy to let 1 in 200 rows through, so with the value it
+-- can take all expired runs for less than a batch, and reads and sorts every one of them
+-- for each batch. Without the value it plans to return a tenth of the runs, and reads them
+-- in index order up to the limit.
+WITH doomed AS (
+    SELECT id FROM alert_rule_runs
+    WHERE started_at < @cutoff::timestamptz
+    ORDER BY started_at LIMIT (SELECT @batch_size::int)
+)
+DELETE FROM alert_rule_runs r USING doomed WHERE r.id = doomed.id;
+
 -- name: CleanupAlertEvents :execrows
 -- An event's age counts from its most recent fire. last_fired_at is never earlier than
 -- first_fired_at, so the bound on first_fired_at lets this scan use that column's index.

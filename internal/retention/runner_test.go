@@ -29,6 +29,7 @@ func defaultConfig() retention.Config {
 		JobQueueHours:      24,
 		AILogDays:          90,
 		SecurityEventsDays: 90,
+		AlertRuleRunsDays:  30,
 		AlertEventsDays:    365,
 		NotifDelivDays:     90,
 		AuditLogDays:       365,
@@ -193,6 +194,11 @@ func TestRunner_AllTables(t *testing.T) {
 		t.Fatalf("seed alert event: %v", err)
 	}
 
+	// Seed alert_rule_runs (old + recent).
+	for _, ts := range []time.Time{old, recent} {
+		db.MustRecordRuleRun(t, ctx, org.ID, ruleID, "complete", ts)
+	}
+
 	// Seed notification_deliveries (old, finished).
 	var chanID uuid.UUID
 	if err := db.Pool().QueryRow(ctx,
@@ -233,6 +239,7 @@ func TestRunner_AllTables(t *testing.T) {
 		"ai_cache":                0,
 		"ai_usage_counters":       0,
 		"security_events":         0,
+		"alert_rule_runs":         0,
 		"alert_events":            0,
 		"notification_deliveries": 0,
 		"audit_log":               0,
@@ -272,6 +279,10 @@ func TestRunner_AllTables(t *testing.T) {
 	// security_events: old deleted, recent kept → 1
 	if counts["security_events"] != 1 {
 		t.Errorf("security_events remaining = %d, want 1", counts["security_events"])
+	}
+	// alert_rule_runs: old deleted, recent kept → 1
+	if counts["alert_rule_runs"] != 1 {
+		t.Errorf("alert_rule_runs remaining = %d, want 1", counts["alert_rule_runs"])
 	}
 	// Org-scoped: all old → 0
 	if counts["alert_events"] != 0 {
@@ -840,6 +851,15 @@ var configuredWindows = []struct {
 		func(cfg *retention.Config, window int) { cfg.WatchlistItemsDays = window },
 	},
 	{
+		"alert_rule_runs",
+		func(t *testing.T, db *testutil.TestDB, orgID uuid.UUID, old time.Time) {
+			t.Helper()
+			rule := db.MustCreateAlertRule(t, t.Context(), orgID, "rule with a run")
+			db.MustRecordRuleRun(t, t.Context(), orgID, rule.ID, "complete", old)
+		},
+		func(cfg *retention.Config, window int) { cfg.AlertRuleRunsDays = window },
+	},
+	{
 		"alert_events",
 		execSeed(`, r AS (INSERT INTO alert_rules (org_id, name, logic, conditions, status) SELECT org_id, 'r', 'and', '[]', 'active' FROM arg RETURNING id, org_id)
 		          INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, first_fired_at, last_fired_at, feed_seq)
@@ -1369,5 +1389,67 @@ func TestRunner_BrowserSessionsAndChallenges(t *testing.T) {
 		if got := rowExists(t, ctx, db, challengeExists, c.hash); got != c.want {
 			t.Errorf("%s: challenge exists = %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// TestRunner_AlertRuleRuns cleans the rule runs of all orgs, a deleted one included, in
+// batches smaller than their number, and logs how many it deleted. The instance's window
+// applies to every org: a tier override does not lengthen it. A run with no time left goes
+// on with this table.
+func TestRunner_AlertRuleRuns(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	now := time.Now()
+	expired, recent := now.Add(-(30*24+1)*time.Hour), now.Add(-(30*24-1)*time.Hour)
+	var kept []uuid.UUID
+	for _, name := range []string{"LiveOrg", "OverrideOrg", "DeletedOrg"} {
+		org := db.MustCreateOrg(t, ctx, name)
+		rule := db.MustCreateAlertRule(t, ctx, org.ID, "rule")
+		db.MustRecordRuleRun(t, ctx, org.ID, rule.ID, "complete", expired)
+		db.MustRecordRuleRun(t, ctx, org.ID, rule.ID, "running", expired)
+		kept = append(kept, db.MustRecordRuleRun(t, ctx, org.ID, rule.ID, "complete", recent))
+	}
+	if _, err := db.Pool().Exec(ctx, `UPDATE organizations SET
+		tier_overrides = CASE name WHEN 'OverrideOrg' THEN '{"retention_alert_rule_runs_days": 365}'::jsonb ELSE tier_overrides END,
+		deleted_at = CASE name WHEN 'DeletedOrg' THEN now() END`); err != nil {
+		t.Fatalf("set override and delete org: %v", err)
+	}
+
+	cfg := defaultConfig()
+	cfg.BatchSize = 4
+	cfg.MaxRuntimeSeconds = 0
+	runner, _ := newTestRunner(t, db, cfg)
+	next, err := runner.Run(ctx, retention.Progress{First: "alert_rule_runs"})
+	if err != nil {
+		t.Fatalf("Run with no time: %v", err)
+	}
+	if next.First != "alert_rule_runs" {
+		t.Errorf("a run stopped before the rule runs continues with %q", next.First)
+	}
+
+	cfg.MaxRuntimeSeconds = 60
+	runner, logs := newTestRunner(t, db, cfg)
+	next, err = runner.Run(ctx, next)
+	if err != nil || next.First != "" {
+		t.Fatalf("Run = %+v, %v, want a finished cleanup", next, err)
+	}
+	var left []uuid.UUID
+	if err := db.Pool().QueryRow(ctx, "SELECT array_agg(id ORDER BY id) FROM alert_rule_runs").Scan(&left); err != nil {
+		t.Fatalf("read rule runs: %v", err)
+	}
+	slices.SortFunc(kept, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
+	if !slices.Equal(left, kept) {
+		t.Errorf("runs left = %v, want the recent ones %v", left, kept)
+	}
+	var reported []any
+	for _, record := range logs.JSONRecords(t, "msg", "retention cleanup completed") {
+		if record["table"] == "alert_rule_runs" {
+			reported = append(reported, record["deleted"])
+		}
+	}
+	if !slices.Equal(reported, []any{6.0}) {
+		t.Errorf("deleted counts logged for alert_rule_runs = %v, want one of 6", reported)
 	}
 }

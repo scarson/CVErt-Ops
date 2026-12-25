@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/scarson/cvert-ops/internal/feed"
@@ -103,6 +104,27 @@ func (tdb *TestDB) MustCreateAlertRule(t testing.TB, ctx context.Context, orgID 
 		t.Fatalf("setup: CreateAlertRule(%q): %v", name, err)
 	}
 	return r
+}
+
+// MustRecordRuleRun records a run of the rule on the batch path that started at startedAt,
+// on the superuser store, or fatals the test. A run with status "running" is left without
+// its outcome, as by a process that stopped. No store method sets the start of a run, so
+// that is raw SQL.
+func (tdb *TestDB) MustRecordRuleRun(t testing.TB, ctx context.Context, orgID, ruleID uuid.UUID, status string, startedAt time.Time) uuid.UUID {
+	t.Helper()
+	run, err := tdb.InsertAlertRuleRun(ctx, ruleID, orgID, "batch")
+	if err != nil {
+		t.Fatalf("setup: InsertAlertRuleRun: %v", err)
+	}
+	if status != "running" {
+		if err := tdb.UpdateAlertRuleRun(ctx, run.ID, status, 1, 0, nil); err != nil {
+			t.Fatalf("setup: UpdateAlertRuleRun(%q): %v", status, err)
+		}
+	}
+	if _, err := tdb.DB().ExecContext(ctx, `UPDATE alert_rule_runs SET started_at = $2 WHERE id = $1`, run.ID, startedAt); err != nil {
+		t.Fatalf("setup: set start of run: %v", err)
+	}
+	return run.ID
 }
 
 // FirePayload returns the delivery payload of a fire of cveID with no score, severity or

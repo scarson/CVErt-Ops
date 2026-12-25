@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
@@ -310,8 +311,11 @@ func TestAuditAPI_Filters(t *testing.T) {
 		// All entries are recent — filter with after=1 hour ago, before=1 hour from now.
 		after := time.Now().Add(-1 * time.Hour).Format(time.RFC3339)
 		before := time.Now().Add(1 * time.Hour).Format(time.RFC3339)
-		resp := doGetAuditLog(t, ctx, ts, token, orgID.String(), "after="+after+"&before="+before)
+		resp := doGetAuditLog(t, ctx, ts, token, orgID.String(), url.Values{"after": {after}, "before": {before}}.Encode())
 		defer resp.Body.Close() //nolint:errcheck,gosec
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("date range (all recent): status %d, want 200", resp.StatusCode)
+		}
 		var body listResponse[auditLogListEntry]
 		json.NewDecoder(resp.Body).Decode(&body) //nolint:errcheck,gosec
 		if len(body.Items) != 4 {
@@ -320,8 +324,11 @@ func TestAuditAPI_Filters(t *testing.T) {
 
 		// Filter with before=1 hour ago — should get 0.
 		pastBefore := time.Now().Add(-1 * time.Hour).Format(time.RFC3339)
-		resp2 := doGetAuditLog(t, ctx, ts, token, orgID.String(), "before="+pastBefore)
+		resp2 := doGetAuditLog(t, ctx, ts, token, orgID.String(), url.Values{"before": {pastBefore}}.Encode())
 		defer resp2.Body.Close() //nolint:errcheck,gosec
+		if resp2.StatusCode != http.StatusOK {
+			t.Fatalf("date range (past): status %d, want 200", resp2.StatusCode)
+		}
 		var body2 listResponse[auditLogListEntry]
 		json.NewDecoder(resp2.Body).Decode(&body2) //nolint:errcheck,gosec
 		if len(body2.Items) != 0 {

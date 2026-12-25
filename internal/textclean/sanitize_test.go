@@ -221,3 +221,11 @@ func TestOneLine(t *testing.T) {
 		}
 	}
 }
+
+// Slack and Teams messages use ReplaceHidden without OneLine.
+func TestReplaceHidden_LineSeparators(t *testing.T) {
+	t.Parallel()
+	if got := textclean.ReplaceHidden("a\u2028b\u2029c\nd"); got != "a b c d" {
+		t.Errorf("ReplaceHidden = %q, want %q", got, "a b c d")
+	}
+}

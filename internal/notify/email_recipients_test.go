@@ -678,6 +678,24 @@ func TestEmailSend_ConnectingTakesTooLong(t *testing.T) {
 	assertReceived(t, smtp, map[string]int{})
 }
 
+// The caller's deadline also ends the wait for the answer to QUIT.
+func TestEmailSendToEach_QuitWithinCallersTime(t *testing.T) {
+	t.Parallel()
+	smtp := testutil.NewScriptedSMTP(t, testutil.SMTPScript{AfterMessage: testutil.NoAnswer})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	start := time.Now()
+	outcome := notify.EmailSendToEachWithin(ctx, scriptedConfig(smtp), time.Minute, time.Minute, time.Minute, time.Minute, []string{"a@example.com"})
+
+	if err := outcome.Err(); err != nil {
+		t.Errorf("error = %v, want none: the message was accepted", err)
+	}
+	if took := time.Since(start); took > 30*time.Second {
+		t.Errorf("took %v, want an end at the caller's deadline of 2 s", took)
+	}
+}
+
 // Nothing is sent, and no password, when the connection is not as safe as it is meant to be.
 func TestEmailSend_ConnectionNotSafe(t *testing.T) {
 	t.Parallel()

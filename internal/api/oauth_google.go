@@ -4,6 +4,7 @@ package api
 
 import (
 	"crypto/subtle"
+	"errors"
 	"log/slog"
 	"net/http"
 
@@ -135,8 +136,17 @@ func (srv *Server) googleCallbackHandler(w http.ResponseWriter, r *http.Request)
 		if displayName == "" {
 			displayName = claims.Email
 		}
-		user, _, err = srv.store.SignUpUser(ctx, store.SignUp{Email: claims.Email, DisplayName: displayName})
+		user, _, err = srv.store.SignUpUser(ctx, store.SignUp{
+			Email:          claims.Email,
+			DisplayName:    displayName,
+			Provider:       "google",
+			ProviderUserID: claims.Sub,
+		})
 		if err != nil {
+			if errors.Is(err, store.ErrProviderIdentityTaken) { // race with another sign-up through this account
+				http.Error(w, "Google account already registered, please sign in again", http.StatusConflict)
+				return
+			}
 			if pgErrCode(err) == "23505" {
 				http.Error(w, "email already registered via another method", http.StatusConflict)
 				return
@@ -145,15 +155,13 @@ func (srv *Server) googleCallbackHandler(w http.ResponseWriter, r *http.Request)
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
 		}
-	}
-
-	// 7. Upsert identity to keep email current (Google email may change).
-	if err := srv.store.UpsertUserIdentity(ctx, user.ID, "google", claims.Sub, claims.Email); err != nil {
+	} else if err := srv.store.UpsertUserIdentity(ctx, user.ID, "google", claims.Sub, claims.Email); err != nil {
+		// The upsert keeps the identity's email current (Google email may change).
 		slog.ErrorContext(ctx, "google oidc: upsert identity", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 
-	// 8. Apply the remaining sign-in steps, issue tokens and redirect to the SPA.
+	// 7. Apply the remaining sign-in steps, issue tokens and redirect to the SPA.
 	srv.finishProviderSignIn(w, r, user)
 }

@@ -157,10 +157,22 @@ func (p *providerSignIn) signIn(t *testing.T, client *http.Client, extra ...*htt
 }
 
 // runFlow starts the provider flow with client, then calls the callback as the
-// provider's redirect would, with extra added to the callback request. The
-// client's jar carries the state and nonce cookies from the init response. It
+// provider's redirect would, with extra added to the callback request. It
 // returns the callback's response, whose body the caller closes.
 func (p *providerSignIn) runFlow(t *testing.T, client *http.Client, extra ...*http.Cookie) *http.Response {
+	t.Helper()
+	resp, err := client.Do(p.callbackRequest(t, client, extra...)) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
+	if err != nil {
+		t.Fatalf("callback: %v", err)
+	}
+	return resp
+}
+
+// callbackRequest starts the provider flow with client and returns the request
+// that the provider's redirect would send to the callback, with extra added.
+// client must send it: its jar carries the state and nonce cookies from the
+// init response.
+func (p *providerSignIn) callbackRequest(t *testing.T, client *http.Client, extra ...*http.Cookie) *http.Request {
 	t.Helper()
 	ctx := context.Background()
 	initReq, err := http.NewRequestWithContext(ctx, http.MethodGet, p.ts.URL+p.initPath, nil)
@@ -189,11 +201,7 @@ func (p *providerSignIn) runFlow(t *testing.T, client *http.Client, extra ...*ht
 	for _, c := range extra {
 		req.AddCookie(c)
 	}
-	resp, err := client.Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
-	if err != nil {
-		t.Fatalf("callback: %v", err)
-	}
-	return resp
+	return req
 }
 
 // requireProviderRedirect fails the test unless resp, the response to a start,

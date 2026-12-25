@@ -1,5 +1,5 @@
 // ABOUTME: Integration tests of what sign-up gives the installation's first user: the site admin role and an org.
-// ABOUTME: Covers password registration, sign-up through GitHub and Google, and a first registration that fails.
+// ABOUTME: Covers password registration, sign-up through GitHub and Google, sign-ups that fail part-way, and invite-only mode.
 package api
 
 import (
@@ -15,6 +15,17 @@ import (
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
+
+// signUpProviders lists the providers whose callback creates accounts, with the message each
+// logs when it cannot.
+var signUpProviders = []struct {
+	name        string
+	setup       func(t *testing.T) *providerSignIn
+	signUpError string
+}{
+	{"github", newGitHubSignIn, "github oauth: sign up user"},
+	{"google", newGoogleSignIn, "google oidc: sign up user"},
+}
 
 // siteAdmins returns the IDs of the users who hold the site admin role.
 func siteAdmins(t *testing.T, ctx context.Context, db *testutil.TestDB) []uuid.UUID {
@@ -43,13 +54,7 @@ func siteAdmins(t *testing.T, ctx context.Context, db *testutil.TestDB) []uuid.U
 // person who registers with a password afterwards gets neither.
 func TestRegister_AfterProviderFirstUser(t *testing.T) {
 	t.Parallel()
-	for _, provider := range []struct {
-		name  string
-		setup func(t *testing.T) *providerSignIn
-	}{
-		{"github", newGitHubSignIn},
-		{"google", newGoogleSignIn},
-	} {
+	for _, provider := range signUpProviders {
 		t.Run(provider.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
@@ -230,5 +235,113 @@ func TestRegister_InviteOnlyRefusedBeforeHashing(t *testing.T) {
 		if resp.StatusCode != http.StatusForbidden || detail != registrationRefusal {
 			t.Errorf("registration of %s: %d %q, want 403 %q", email, resp.StatusCode, detail, registrationRefusal)
 		}
+	}
+}
+
+// TestProviderSignUp_IdentityFails covers a sign-up through GitHub or Google whose provider
+// identity cannot be written: it answers 500 and leaves no user and no org, so the person can
+// try again and is still the installation's first user. Not parallel: it replaces the default
+// logger to check the error the callback logs.
+func TestProviderSignUp_IdentityFails(t *testing.T) {
+	for _, provider := range signUpProviders {
+		t.Run(provider.name, func(t *testing.T) {
+			logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+			ctx := t.Context()
+			p := provider.setup(t)
+			if _, err := p.db.Pool().Exec(ctx,
+				"ALTER TABLE user_identities ADD CONSTRAINT test_refuse_identity CHECK (false)"); err != nil {
+				t.Fatalf("add refusing constraint: %v", err)
+			}
+
+			resp := p.runFlow(t, newSignInClient(t))
+			resp.Body.Close() //nolint:errcheck,gosec // G104
+			if resp.StatusCode != http.StatusInternalServerError {
+				t.Errorf("callback without its identity: status = %d, want 500", resp.StatusCode)
+			}
+			records := logs.JSONRecords(t, "level", "ERROR")
+			if len(records) != 1 || records[0]["msg"] != provider.signUpError ||
+				!strings.Contains(fmt.Sprint(records[0]["error"]), "test_refuse_identity") {
+				t.Errorf("ERROR log records = %v, want one %q naming test_refuse_identity", records, provider.signUpError)
+			}
+			var users, orgs int
+			if err := p.db.Pool().QueryRow(ctx,
+				"SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM organizations)").Scan(&users, &orgs); err != nil {
+				t.Fatalf("count rows: %v", err)
+			}
+			if users != 0 || orgs != 0 {
+				t.Errorf("rows left = %d users and %d orgs, want none", users, orgs)
+			}
+
+			if _, err := p.db.Pool().Exec(ctx, "ALTER TABLE user_identities DROP CONSTRAINT test_refuse_identity"); err != nil {
+				t.Fatalf("drop refusing constraint: %v", err)
+			}
+			p.signIn(t, newSignInClient(t)).Body.Close() //nolint:errcheck,gosec // G104
+			user, err := p.db.GetUserByProviderID(ctx, p.providerKey, p.providerUserID)
+			if err != nil || user == nil {
+				t.Fatalf("GetUserByProviderID = %v, %v; want the user of the second attempt", user, err)
+			}
+			if userOrgs, err := p.db.ListUserOrgs(ctx, user.ID); err != nil || len(userOrgs) != 1 {
+				t.Errorf("ListUserOrgs = %+v, %v; want the first user's org", userOrgs, err)
+			}
+		})
+	}
+}
+
+// TestProviderSignUp_IdentityTakenMeanwhile covers a callback that found no account for its
+// provider identity while another transaction links that identity to a user with another
+// address. The sign-up answers 409 and creates no second account, and the link stays.
+func TestProviderSignUp_IdentityTakenMeanwhile(t *testing.T) {
+	t.Parallel()
+	for _, provider := range signUpProviders {
+		t.Run(provider.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			p := provider.setup(t)
+			holder, err := p.db.DB().BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatalf("begin lock holder: %v", err)
+			}
+			defer holder.Rollback() //nolint:errcheck // ends the holder when the test stops early
+			if err := generated.New(holder).LockSignUp(ctx); err != nil {
+				t.Fatalf("LockSignUp: %v", err)
+			}
+
+			client := newSignInClient(t)
+			req := p.callbackRequest(t, client)
+			var (
+				resp     *http.Response
+				sendErr  error
+				finished = make(chan struct{})
+			)
+			go func() {
+				defer close(finished)
+				resp, sendErr = client.Do(req) //nolint:bodyclose,gosec // closed below; G704 false positive: ts.URL is httptest.Server
+			}()
+			p.db.WaitForLockWait(t, ctx, "name: LockSignUp", finished)
+			owner := p.newLinkedUser(t, "owner@identity-taken.test", "")
+			if err := holder.Rollback(); err != nil {
+				t.Fatalf("release the sign-up lock: %v", err)
+			}
+
+			<-finished
+			if sendErr != nil {
+				t.Fatalf("callback: %v", sendErr)
+			}
+			resp.Body.Close() //nolint:errcheck,gosec // G104
+			if resp.StatusCode != http.StatusConflict {
+				t.Errorf("callback: status = %d, want 409", resp.StatusCode)
+			}
+			if n, err := p.db.CountUsers(ctx); err != nil || n != 1 {
+				t.Errorf("CountUsers = %d, %v; want 1", n, err)
+			}
+			linked, err := p.db.GetUserByProviderID(ctx, p.providerKey, p.providerUserID)
+			if err != nil || linked == nil || linked.ID != owner.ID {
+				t.Errorf("GetUserByProviderID = %+v, %v; want the user linked meanwhile, %s", linked, err, owner.ID)
+			}
+			var email string
+			if err := p.db.Pool().QueryRow(ctx, "SELECT email FROM user_identities").Scan(&email); err != nil || email != owner.Email {
+				t.Errorf("email of the identity = %q, %v; want %q", email, err, owner.Email)
+			}
+		})
 	}
 }

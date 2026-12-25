@@ -26,6 +26,12 @@ func signUp(email, displayName, hash string) store.SignUp {
 	return store.SignUp{Email: email, DisplayName: displayName, PasswordHash: hash, PasswordHashVersion: version}
 }
 
+// throughProvider returns s with the GitHub account providerUserID as its identity.
+func throughProvider(s store.SignUp, providerUserID string) store.SignUp {
+	s.Provider, s.ProviderUserID = "github", providerUserID
+	return s
+}
+
 // forFirstUserOnly returns s as invite-only mode signs a person up.
 func forFirstUserOnly(s store.SignUp) store.SignUp {
 	s.FirstUserOnly = true
@@ -66,9 +72,23 @@ func requireFirstUserOrg(t *testing.T, ctx context.Context, s *testutil.TestDB, 
 	}
 }
 
+// requireIdentities requires want to be the "user provider account email" of the only provider
+// identity, or no identity to exist if want is "".
+func requireIdentities(t *testing.T, ctx context.Context, s *testutil.TestDB, want string) {
+	t.Helper()
+	var got string
+	if err := s.Pool().QueryRow(ctx,
+		"SELECT COALESCE(string_agg(concat_ws(' ', user_id, provider, provider_user_id, email), ', '), '') FROM user_identities").Scan(&got); err != nil {
+		t.Fatalf("read provider identities: %v", err)
+	}
+	if got != want {
+		t.Errorf("provider identities = %q, want %q", got, want)
+	}
+}
+
 // TestSignUpUser_FirstUser covers the first two sign-ups of an installation, as the
 // application's database role: the first owns an org and is site admin if it has a
-// password, the second gets neither.
+// password, the second gets neither. A sign-up through a provider links its identity.
 func TestSignUpUser_FirstUser(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -88,6 +108,9 @@ func TestSignUpUser_FirstUser(t *testing.T) {
 
 			params := signUp(" Alice@example.com ", "Alice", tc.hash)
 			params.FirstUserOnly = tc.firstUserOnly
+			if tc.hash == "" {
+				params = throughProvider(params, "101")
+			}
 			first, org, err := s.AppStore.SignUpUser(ctx, params)
 			if err != nil {
 				t.Fatalf("SignUpUser(first): %v", err)
@@ -101,6 +124,11 @@ func TestSignUpUser_FirstUser(t *testing.T) {
 				t.Errorf("first user IsSiteAdmin = %v, want %v", first.IsSiteAdmin, tc.wantSiteAdmin)
 			}
 			requireFirstUserOrg(t, ctx, s, org, "Alice's Organization", first.ID)
+			wantIdentities := ""
+			if tc.hash == "" {
+				wantIdentities = first.ID.String() + " github 101 Alice@example.com"
+			}
+			requireIdentities(t, ctx, s, wantIdentities)
 			wantAdmin := uuid.Nil
 			if tc.wantSiteAdmin {
 				wantAdmin = first.ID
@@ -357,4 +385,25 @@ func TestSignUpUser_AddressTaken(t *testing.T) {
 		t.Errorf("CountUsers = %d, %v; want 1", n, err)
 	}
 	requireSiteAdmin(t, ctx, s, first.ID)
+}
+
+// TestSignUpUser_ProviderIdentityTaken signs up with a provider identity that is linked to
+// another user. No account is created, and the link stays as it was.
+func TestSignUpUser_ProviderIdentityTaken(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := t.Context()
+	first, _, err := s.SignUpUser(ctx, throughProvider(signUp("first@example.com", "First", ""), "101"))
+	if err != nil {
+		t.Fatalf("SignUpUser(first): %v", err)
+	}
+
+	user, org, err := s.SignUpUser(ctx, throughProvider(signUp("second@example.com", "Second", ""), "101"))
+	if !errors.Is(err, store.ErrProviderIdentityTaken) || user != nil || org != nil {
+		t.Errorf("SignUpUser(second) = %+v, %+v, %v; want ErrProviderIdentityTaken alone", user, org, err)
+	}
+	if n, err := s.CountUsers(ctx); err != nil || n != 1 {
+		t.Errorf("CountUsers = %d, %v; want 1", n, err)
+	}
+	requireIdentities(t, ctx, s, first.ID.String()+" github 101 first@example.com")
 }

@@ -52,6 +52,10 @@ type SignUp struct {
 	DisplayName         string
 	PasswordHash        string // empty for an account without a password
 	PasswordHashVersion int
+	// Provider ("github" or "google") and ProviderUserID are the identity the person signs up
+	// with, linked to the account under Email. Both are empty for a sign-up with a password.
+	Provider       string
+	ProviderUserID string
 	// FirstUserOnly refuses the sign-up with ErrUserExists unless it is the installation's first.
 	FirstUserOnly bool
 }
@@ -60,12 +64,17 @@ type SignUp struct {
 // first user may make is refused.
 var ErrUserExists = errors.New("the installation has a user already")
 
+// ErrProviderIdentityTaken reports that the provider identity of a sign-up is linked to another
+// user.
+var ErrProviderIdentityTaken = errors.New("the provider identity is linked to another user")
+
 // SignUpUser creates the account that signUp describes. If no user existed before, in any state
 // and however created, the account is the installation's first: it becomes owner of a new org
 // named "<DisplayName>'s Organization", and site admin if it has a password. The org is nil for
-// every later user. The user, the role and the org are written in one transaction, so a failure
-// leaves none of them, and sign-ups run one at a time, so exactly one of several concurrent ones
-// is first, whichever server process runs them.
+// every later user. The user, the role, the link to the provider identity and the org are written
+// in one transaction, so a failure leaves none of them, and sign-ups run one at a time, so exactly
+// one of several concurrent ones is first, whichever server process runs them. If the identity is
+// linked to another user, it returns ErrProviderIdentityTaken.
 // Uses withBypassTx — runs during registration before org context is established.
 func (s *Store) SignUpUser(ctx context.Context, signUp SignUp) (*generated.User, *generated.Organization, error) {
 	var user generated.User
@@ -88,6 +97,20 @@ func (s *Store) SignUpUser(ctx context.Context, signUp SignUp) (*generated.User,
 			return fmt.Errorf("create user: %w", err)
 		}
 		user = row.User
+		if signUp.Provider != "" {
+			linked, err := q.LinkUserIdentity(ctx, generated.LinkUserIdentityParams{
+				UserID:         user.ID,
+				Provider:       signUp.Provider,
+				ProviderUserID: signUp.ProviderUserID,
+				Email:          user.Email,
+			})
+			if err != nil {
+				return fmt.Errorf("link provider identity: %w", err)
+			}
+			if linked == 0 {
+				return ErrProviderIdentityTaken
+			}
+		}
 		if !row.IsFirst {
 			return nil
 		}

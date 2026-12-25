@@ -107,10 +107,11 @@ func TestParseChanges_AcceptsAFileOfExactlyTheSizeLimit(t *testing.T) {
 // CVEs whose details were requested and counts changes.csv downloads.
 type redHatServer struct {
 	csv       string
-	listed    []string        // the CVEs on every list page
-	date      time.Time       // the Date header of changes.csv; a day after noon when zero
-	notHeld   map[string]bool // answered with 404
-	failing   map[string]bool // answered with 500
+	listed    []string          // the CVEs on every list page
+	date      time.Time         // the Date header of changes.csv; a day after noon when zero
+	notHeld   map[string]bool   // answered with 404
+	failing   map[string]bool   // answered with 500
+	names     map[string]string // the name in the detail, when it is not the CVE asked for
 	details   []string
 	downloads int
 }
@@ -140,7 +141,11 @@ func (s *redHatServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case s.failing[id]:
 			w.WriteHeader(http.StatusInternalServerError)
 		default:
-			_ = json.NewEncoder(w).Encode(map[string]any{"name": id, "details": []string{"test"}})
+			name := id
+			if other, ok := s.names[id]; ok {
+				name = other
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": name, "details": []string{"test"}})
 		}
 	default:
 		w.WriteHeader(http.StatusTeapot)
@@ -421,12 +426,13 @@ func TestFetch_PassMovesThroughALongRunTheAPIDoesNotHold(t *testing.T) {
 
 // The API can stop serving records after a pass has merged some. A long run of
 // 404s then ends the pass's position where it was, whether or not the run
-// reaches the last change.
+// reaches the last change. A list entry without a CVE ID cannot be asked for, and says
+// nothing about that.
 func TestFetch_PassFailsWhenTheAPIStopsServingRecords(t *testing.T) {
 	t.Parallel()
 	for _, changes := range []int{minNotHeldToFail, maxNotHeldPerFetch + 1} {
 		ids, csv := numbered(changes, noon)
-		s := &redHatServer{csv: csv, notHeld: setOf(ids), listed: ids[:3]}
+		s := &redHatServer{csv: csv, notHeld: setOf(ids), listed: append([]string{""}, ids[:3]...)}
 		a := adapterFor(t, s)
 		a.pageSize = changesPageSize
 		in, _ := json.Marshal(Cursor{ChangedAt: noon.Add(-time.Second), ChangedCVE: "CVE-2026-0001", NextPass: noon, CaughtUp: true})
@@ -537,4 +543,38 @@ func TestFetch_PassWithNothingToFetchKeepsAPosition(t *testing.T) {
 	s.csv = row("CVE-2026-0002", noon.Add(time.Hour)) + "\n" + s.csv
 	result, _ = mustFetch(t, a, cur)
 	wantCVEs(t, "next pass", patchIDs(result), "CVE-2026-0001", "CVE-2026-0002")
+}
+
+// A page whose only details are unreadable is returned, not passed over as one that the API
+// does not hold, and its position is kept.
+func TestFetch_PassReturnsAPageOfUnreadableDetails(t *testing.T) {
+	t.Parallel()
+	s := &redHatServer{
+		csv:   row("CVE-2026-0003", noon.Add(time.Minute)) + "\n" + row("CVE-2026-0002", noon) + "\n" + row("CVE-2026-0001", noon) + "\n",
+		names: map[string]string{"CVE-2026-0001": "RHSA-1", "CVE-2026-0002": "CVE-2026-2x"},
+	}
+	result, next := mustFetch(t, adapterFor(t, s), Cursor{ChangedAt: noon.Add(-time.Hour)})
+	if len(result.Patches) != 0 || result.Unreadable.Count != 2 || result.LastPage || next.ChangedCVE != "CVE-2026-0002" {
+		t.Errorf("%d patches, %d unreadable, last page %v, cursor %+v; want the 2 unreadable ones and a position after them",
+			len(result.Patches), result.Unreadable.Count, result.LastPage, next)
+	}
+}
+
+// The API is asked for no more details once the page has too many unreadable ones.
+func TestFetch_StopsAtTooManyUnreadableDetails(t *testing.T) {
+	t.Parallel()
+	ids, csv := numbered(30, noon)
+	names := map[string]string{}
+	for _, id := range ids {
+		names[id] = "RHSA-1"
+	}
+	for name, cur := range map[string]Cursor{"walk": {}, "pass": {ChangedAt: noon.Add(-time.Hour)}} {
+		s := &redHatServer{csv: csv, listed: ids, names: names}
+		a := adapterFor(t, s)
+		a.pageSize = 100
+		result, _ := mustFetch(t, a, cur)
+		if result.Unreadable.Count != feed.MaxLeftOutRecords+1 || len(s.details) != feed.MaxLeftOutRecords+1 {
+			t.Errorf("%s: %d unreadable of %d details asked for, want 11 of 11", name, result.Unreadable.Count, len(s.details))
+		}
+	}
 }

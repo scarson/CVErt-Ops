@@ -502,25 +502,27 @@ func (a *Adapter) fetchWalkPage(ctx context.Context, cur Cursor) (*feed.FetchRes
 		return nil, errors.New("redhat: list page 1 is empty")
 	}
 
-	var patches []feed.CanonicalPatch
+	var page detailPage
 	notHeld := 0
 	for _, e := range entries {
-		if e.CVE == "" {
+		if page.unreadable.TooMany() {
+			break
+		}
+		if err := feed.CheckCVEID(e.CVE); err != nil {
+			page.unreadable.Add(a.log, "redhat: skipping unreadable list entry", err, "cve_id", feed.CutForLog(e.CVE))
 			continue
 		}
-		patch, err := a.fetchDetail(ctx, e.CVE)
+		held, err := a.addDetail(ctx, &page, e.CVE)
 		if err != nil {
 			return nil, err
 		}
-		if patch == nil {
+		if !held {
 			a.log.WarnContext(ctx, "redhat: detail 404, skipping CVE",
 				slog.String("cve_id", e.CVE))
 			notHeld++
-			continue
 		}
-		patches = append(patches, *patch)
 	}
-	if len(patches) == 0 && notHeld >= minNotHeldToFail {
+	if page.empty() && notHeld >= minNotHeldToFail {
 		return nil, fmt.Errorf("redhat: the API answered 404 for all %d CVEs on list page %d", notHeld, cur.Page)
 	}
 
@@ -529,7 +531,7 @@ func (a *Adapter) fetchWalkPage(ctx context.Context, cur Cursor) (*feed.FetchRes
 	if lastPage {
 		cur = Cursor{ChangedAt: cur.NextPass, CaughtUp: true}
 	}
-	return newResult(patches, fetchedAt, cur, lastPage)
+	return newResult(page, fetchedAt, cur, lastPage)
 }
 
 // fetchChangesPage fetches the details of the next CVEs changes.csv lists after
@@ -561,26 +563,27 @@ func (a *Adapter) fetchChangesPage(ctx context.Context, cur Cursor) (*feed.Fetch
 
 	fetchedAt := time.Now().UTC()
 	pending := a.changes.after(change{at: cur.ChangedAt, cveID: cur.ChangedCVE})
-	var patches []feed.CanonicalPatch
+	var page detailPage
 	notHeld := 0
-	for len(patches) == 0 && len(pending) > 0 && notHeld < maxNotHeldPerFetch {
-		page := pending[:min(len(pending), a.pageSize)]
-		pending = pending[len(page):]
-		for _, c := range page {
-			patch, err := a.fetchDetail(ctx, c.cveID)
+	for page.empty() && len(pending) > 0 && notHeld < maxNotHeldPerFetch {
+		asked := pending[:min(len(pending), a.pageSize)]
+		pending = pending[len(asked):]
+		for _, c := range asked {
+			if page.unreadable.TooMany() {
+				break
+			}
+			held, err := a.addDetail(ctx, &page, c.cveID)
 			if err != nil {
 				return nil, err
 			}
-			if patch == nil {
+			if !held {
 				notHeld++
-				continue
 			}
-			patches = append(patches, *patch)
 		}
-		last := page[len(page)-1]
+		last := asked[len(asked)-1]
 		cur.ChangedAt, cur.ChangedCVE = last.at, last.cveID
 	}
-	if len(patches) == 0 && notHeld >= minNotHeldToFail {
+	if page.empty() && notHeld >= minNotHeldToFail {
 		if !passHasRecord {
 			return nil, fmt.Errorf("redhat: the API answered 404 for all %d changed CVEs asked for", notHeld)
 		}
@@ -598,7 +601,33 @@ func (a *Adapter) fetchChangesPage(ctx context.Context, cur Cursor) (*feed.Fetch
 		cur = Cursor{ChangedAt: cur.NextPass, CaughtUp: cur.CaughtUp}
 		a.changes = nil
 	}
-	return newResult(patches, fetchedAt, cur, lastPage)
+	return newResult(page, fetchedAt, cur, lastPage)
+}
+
+// detailPage collects the detail records of one page.
+type detailPage struct {
+	patches    []feed.CanonicalPatch
+	unreadable feed.UnreadableRecords
+}
+
+// empty reports whether the API has served no detail record for the page.
+func (p *detailPage) empty() bool {
+	return len(p.patches) == 0 && p.unreadable.Count == 0
+}
+
+// addDetail fetches a CVE's detail record and adds it to the page. held is false when the
+// API does not hold the CVE.
+func (a *Adapter) addDetail(ctx context.Context, page *detailPage, cveID string) (held bool, err error) {
+	patch, err := a.fetchDetail(ctx, cveID)
+	if err != nil || patch == nil {
+		return false, err
+	}
+	if err := feed.CheckCVEID(patch.CVEID); err != nil {
+		page.unreadable.Add(a.log, "redhat: skipping unreadable detail", err, "cve_id", cveID, "name", feed.CutForLog(patch.CVEID))
+		return true, nil
+	}
+	page.patches = append(page.patches, *patch)
+	return true, nil
 }
 
 // checkServesRecords fails when the API answers 404 for every CVE on the first
@@ -608,27 +637,33 @@ func (a *Adapter) checkServesRecords(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	asked := 0
 	for _, e := range entries {
-		patch, err := a.fetchDetail(ctx, e.CVE)
+		if feed.CheckCVEID(e.CVE) != nil {
+			continue
+		}
+		asked++
+		detail, err := a.fetchDetail(ctx, e.CVE)
 		if err != nil {
 			return err
 		}
-		if patch != nil {
+		if detail != nil {
 			return nil
 		}
 	}
-	return fmt.Errorf("redhat: the API answered 404 for all %d CVEs on list page 1", len(entries))
+	return fmt.Errorf("redhat: the API answered 404 for all %d CVEs on list page 1", asked)
 }
 
 // newResult builds the result of one page. NextCursor is always set, so the
 // caller persists the position.
-func newResult(patches []feed.CanonicalPatch, fetchedAt time.Time, next Cursor, lastPage bool) (*feed.FetchResult, error) {
+func newResult(page detailPage, fetchedAt time.Time, next Cursor, lastPage bool) (*feed.FetchResult, error) {
 	nextCursor, err := json.Marshal(next)
 	if err != nil {
 		return nil, fmt.Errorf("redhat: marshal cursor: %w", err)
 	}
 	return &feed.FetchResult{
-		Patches: patches,
+		Patches:    page.patches,
+		Unreadable: page.unreadable,
 		SourceMeta: feed.SourceMeta{
 			SourceName: SourceName,
 			FetchedAt:  fetchedAt,
@@ -714,19 +749,19 @@ func (a *Adapter) fetchDetail(ctx context.Context, cveID string) (*feed.Canonica
 	if detail.CVSS3 != nil && detail.CVSS3.BaseScore != "" && patch.CVSSv3Score == nil {
 		a.log.WarnContext(ctx, "redhat: dropping unusable CVSS v3 score",
 			slog.String("cve_id", cveID),
-			slog.String("score_raw", detail.CVSS3.BaseScore))
+			slog.String("score_raw", feed.CutForLog(detail.CVSS3.BaseScore)))
 	}
 	for _, cpe := range affectedProductCPEs(*detail) {
 		if _, ok := feed.NewAffectedCPE(cpe); !ok {
 			a.log.WarnContext(ctx, "redhat: dropping unusable CPE",
 				slog.String("cve_id", cveID),
-				slog.String("cpe_raw", cpe))
+				slog.String("cpe_raw", feed.CutForLog(cpe)))
 		}
 	}
 	for _, state := range unknownFixStates(detail.PackageState) {
 		a.log.WarnContext(ctx, "redhat: unknown fix state counts as affected",
 			slog.String("cve_id", cveID),
-			slog.String("fix_state", state))
+			slog.String("fix_state", feed.CutForLog(state)))
 	}
 	patch.RawPayload = raw
 	return &patch, nil

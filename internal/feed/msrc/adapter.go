@@ -8,9 +8,12 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -125,18 +128,48 @@ func parseCSAFDocument(data []byte) (*csaf.Document, error) {
 	return csaf.Parse(bytes.NewReader(data))
 }
 
-// csafToPatches converts a parsed CSAF document into CanonicalPatch values.
+// advisoryID matches the ID that MSRC puts in the cve field of an advisory about no
+// CVE, such as ADV260001.
+var advisoryID = regexp.MustCompile(`^ADV\d+$`)
+
+// checkID returns an error when id is neither a CVE ID nor one of MSRC's own.
+func checkID(id string) error {
+	if advisoryID.MatchString(id) {
+		return nil
+	}
+	return feed.CheckCVEID(id)
+}
+
+var errNoVulnerabilities = errors.New("the document lists no vulnerabilities")
+
+// countUnreadable adds what csafToPatches leaves out of the document at path: each
+// vulnerability without a usable ID, or the document when it lists none, as one with
+// other field names would.
+func countUnreadable(doc *csaf.Document, path string, unreadable *feed.UnreadableRecords) {
+	const msg = "skipping unreadable MSRC vulnerability"
+	if len(doc.Vulnerabilities) == 0 {
+		unreadable.Add(slog.Default(), msg, errNoVulnerabilities, "feed", SourceName, "document", feed.CutForLog(path))
+	}
+	for _, vuln := range doc.Vulnerabilities {
+		id := feed.StripNullBytes(vuln.CVE)
+		if err := checkID(id); err != nil {
+			unreadable.Add(slog.Default(), msg, err, "feed", SourceName, "document", feed.CutForLog(path), "cve_id", feed.CutForLog(id))
+		}
+	}
+}
+
+// csafToPatches converts a parsed CSAF document into CanonicalPatch values. A
+// vulnerability without a usable ID gives none.
 func csafToPatches(doc *csaf.Document) []feed.CanonicalPatch {
 	lookup := doc.ProductTree.Lookup()
 	products := doc.ProductTree.NamedProducts()
 	var patches []feed.CanonicalPatch
 
 	for _, vuln := range doc.Vulnerabilities {
-		if vuln.CVE == "" {
+		cveID := strings.Clone(feed.StripNullBytes(vuln.CVE))
+		if checkID(cveID) != nil {
 			continue
 		}
-
-		cveID := strings.Clone(feed.StripNullBytes(vuln.CVE))
 		p := feed.CanonicalPatch{
 			CVEID:    cveID,
 			SourceID: cveID,
@@ -433,6 +466,7 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 	// Phase 2: fetch the CSAF documents in this page
 	fetchedAt := time.Now().UTC()
 	var allPatches []feed.CanonicalPatch
+	var unreadable feed.UnreadableRecords
 
 	for _, entry := range pending {
 		if err := a.rateLimiter.Wait(ctx); err != nil {
@@ -465,11 +499,11 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 
 		doc, err := parseCSAFDocument(body)
 		if err != nil {
-			return nil, fmt.Errorf("msrc: parse csaf %s: %w", entry.Path, err)
+			return nil, fmt.Errorf("msrc: parse csaf %s: %w", entry.Path, feed.WithoutValues(err))
 		}
 
-		patches := csafToPatches(doc)
-		allPatches = append(allPatches, patches...)
+		countUnreadable(doc, entry.Path, &unreadable)
+		allPatches = append(allPatches, csafToPatches(doc)...)
 	}
 
 	// The cursor names the last file in this page. On the last page that is the
@@ -482,7 +516,8 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 	}
 
 	return &feed.FetchResult{
-		Patches: allPatches,
+		Patches:    allPatches,
+		Unreadable: unreadable,
 		SourceMeta: feed.SourceMeta{
 			SourceName: SourceName,
 			FetchedAt:  fetchedAt,

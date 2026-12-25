@@ -75,7 +75,8 @@ func render() ([]byte, error) {
 	slices.SortFunc(fields, func(a, b dsl.FieldDescription) int { return strings.Compare(a.Name, b.Name) })
 	var b bytes.Buffer
 	b.WriteString(header)
-	fmt.Fprintf(&b, "export const MAX_CONDITIONS = %d\n\nexport const VOCABULARY = [\n", dsl.MaxConditions)
+	fmt.Fprintf(&b, "export const MAX_CONDITIONS = %d\nexport const MAX_TEXT_SEARCHES = %d\n\n/** A condition with one of these is a text search. */\nexport const TEXT_SEARCH_OPERATORS: readonly string[] = %s\n\nexport const VOCABULARY = [\n",
+		dsl.MaxConditions, dsl.MaxTextSearches, list(dsl.TextSearchOps))
 	for _, f := range fields {
 		code, err := valueType(f)
 		if err != nil {

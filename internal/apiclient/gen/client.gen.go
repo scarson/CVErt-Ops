@@ -2384,12 +2384,16 @@ type ClientInterface interface {
 
 	// ValidateAlertRuleWithBody Validate alert rule DSL
 	//
+	// Checks a rule as create and update check it, and stores nothing. valid is false when errors holds an entry; index -1 is an error of the rule as a whole. A rule may hold at most 10 text search conditions: fts_query, and contains, starts_with and ends_with on description_primary and affected.package. The same limit holds for a saved search.
+	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /orgs/{org_id}/alert-rules/validate (the `ValidateAlertRule` operationId).
 	ValidateAlertRuleWithBody(ctx context.Context, orgId openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ValidateAlertRule Validate alert rule DSL
+	//
+	// Checks a rule as create and update check it, and stores nothing. valid is false when errors holds an entry; index -1 is an error of the rule as a whole. A rule may hold at most 10 text search conditions: fts_query, and contains, starts_with and ends_with on description_primary and affected.package. The same limit holds for a saved search.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2694,6 +2698,8 @@ func (c *Client) DryRunUnsavedAlertRule(ctx context.Context, orgId openapi_types
 
 // ValidateAlertRuleWithBody Validate alert rule DSL
 //
+// Checks a rule as create and update check it, and stores nothing. valid is false when errors holds an entry; index -1 is an error of the rule as a whole. A rule may hold at most 10 text search conditions: fts_query, and contains, starts_with and ends_with on description_primary and affected.package. The same limit holds for a saved search.
+//
 // Takes any type of body and a specified content type.
 //
 // Corresponds with POST /orgs/{org_id}/alert-rules/validate (the `ValidateAlertRule` operationId).
@@ -2710,6 +2716,8 @@ func (c *Client) ValidateAlertRuleWithBody(ctx context.Context, orgId openapi_ty
 }
 
 // ValidateAlertRule Validate alert rule DSL
+//
+// Checks a rule as create and update check it, and stores nothing. valid is false when errors holds an entry; index -1 is an error of the rule as a whole. A rule may hold at most 10 text search conditions: fts_query, and contains, starts_with and ends_with on description_primary and affected.package. The same limit holds for a saved search.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -4377,12 +4385,16 @@ type ClientWithResponsesInterface interface {
 
 	// ValidateAlertRuleWithBodyWithResponse Validate alert rule DSL
 	//
+	// Checks a rule as create and update check it, and stores nothing. valid is false when errors holds an entry; index -1 is an error of the rule as a whole. A rule may hold at most 10 text search conditions: fts_query, and contains, starts_with and ends_with on description_primary and affected.package. The same limit holds for a saved search.
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /orgs/{org_id}/alert-rules/validate (the `ValidateAlertRule` operationId).
 	ValidateAlertRuleWithBodyWithResponse(ctx context.Context, orgId openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ValidateAlertRuleResponse, error)
 
 	// ValidateAlertRuleWithResponse Validate alert rule DSL
+	//
+	// Checks a rule as create and update check it, and stores nothing. valid is false when errors holds an entry; index -1 is an error of the rule as a whole. A rule may hold at most 10 text search conditions: fts_query, and contains, starts_with and ends_with on description_primary and affected.package. The same limit holds for a saved search.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -6437,6 +6449,8 @@ func (c *ClientWithResponses) DryRunUnsavedAlertRuleWithResponse(ctx context.Con
 
 // ValidateAlertRuleWithBodyWithResponse Validate alert rule DSL
 //
+// Checks a rule as create and update check it, and stores nothing. valid is false when errors holds an entry; index -1 is an error of the rule as a whole. A rule may hold at most 10 text search conditions: fts_query, and contains, starts_with and ends_with on description_primary and affected.package. The same limit holds for a saved search.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /orgs/{org_id}/alert-rules/validate (the `ValidateAlertRule` operationId).
@@ -6449,6 +6463,8 @@ func (c *ClientWithResponses) ValidateAlertRuleWithBodyWithResponse(ctx context.
 }
 
 // ValidateAlertRuleWithResponse Validate alert rule DSL
+//
+// Checks a rule as create and update check it, and stores nothing. valid is false when errors holds an entry; index -1 is an error of the rule as a whole. A rule may hold at most 10 text search conditions: fts_query, and contains, starts_with and ends_with on description_primary and affected.package. The same limit holds for a saved search.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //

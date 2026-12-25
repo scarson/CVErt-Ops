@@ -501,7 +501,11 @@ func compileQueryAnswer(response json.RawMessage) (*dsl.CompiledRule, error) {
 		return nil, &invalidAnswerError{errorType: "dsl_parse", detail: "AI returned invalid query structure"}
 	}
 	if hasBlockingErrors(dsl.ValidateSearch(rule)) {
-		return nil, &invalidAnswerError{errorType: "dsl_validate", detail: "AI returned invalid query"}
+		detail := "AI returned invalid query"
+		if dsl.TooManyTextSearches(rule) {
+			detail = fmt.Sprintf("the generated query has more than %d text search conditions; ask for fewer words or package names at a time", dsl.MaxTextSearches)
+		}
+		return nil, &invalidAnswerError{errorType: "dsl_validate", detail: detail}
 	}
 	compiled, err := dsl.Compile(rule, uuid.Nil, 0, uuid.Nil, nil)
 	if err != nil {

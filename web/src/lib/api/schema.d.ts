@@ -1071,7 +1071,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Validate alert rule DSL */
+        /**
+         * Validate alert rule DSL
+         * @description Checks a rule as create and update check it, and stores nothing. valid is false when errors holds an entry; index -1 is an error of the rule as a whole. A rule may hold at most 10 text search conditions: fts_query, and contains, starts_with and ends_with on description_primary and affected.package. The same limit holds for a saved search.
+         */
         post: operations["validate-alert-rule"];
         delete?: never;
         options?: never;

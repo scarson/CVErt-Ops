@@ -73,6 +73,7 @@ func buildSchema() {
 
 	b.WriteString("Notes:\n")
 	b.WriteString("- Use \"fts_query\" with \"matches\" for full-text search across CVE descriptions.\n")
+	fmt.Fprintf(&b, "- A query holds at most %d text search conditions: \"fts_query\", and contains, starts_with and ends_with on \"description_primary\" and \"affected.package\". To search for more words, put them in one \"fts_query\" value, joined with \"or\" when any of them is enough; to name several packages, use \"affected.package\" with \"in\".\n", dsl.MaxTextSearches)
 	b.WriteString("- Use \"severity\" with values: critical, high, medium, low, none.\n")
 	b.WriteString("- Date values must be RFC 3339 format (e.g., \"2024-01-01T00:00:00Z\").\n")
 	b.WriteString("- For numeric ranges, use gte/lte (e.g., cvss_v3_score gte 7.0).\n")

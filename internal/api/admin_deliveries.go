@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/secure"
+	"github.com/scarson/cvert-ops/internal/store"
 )
 
 // deliveryStatuses are the values the CHECK constraint on
@@ -101,7 +102,8 @@ func (srv *Server) adminRetryDeliveryHandler(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	n, err := srv.store.AdminRetryDelivery(r.Context(), id)
+	event := actionEvent(r, secure.EventAdminDeliveryRetried, &delivery.OrgID, map[string]any{"delivery_id": id.String()})
+	n, err := srv.store.AdminRetryDelivery(r.Context(), id, event.StoreParams())
 	if err != nil {
 		slog.ErrorContext(r.Context(), "admin retry delivery", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
@@ -112,7 +114,7 @@ func (srv *Server) adminRetryDeliveryHandler(w http.ResponseWriter, r *http.Requ
 		writeProblem(w, http.StatusConflict, "delivery is not in a retryable state (must be 'failed')")
 		return
 	}
-	srv.recordSiteAdminAction(r, secure.EventAdminDeliveryRetried, &delivery.OrgID, map[string]any{"delivery_id": id.String()})
+	srv.eventWriter.Stored(event)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":        "retried",
@@ -128,14 +130,17 @@ func (srv *Server) adminBulkRetryDeliveriesHandler(w http.ResponseWriter, r *htt
 		return
 	}
 
-	n, err := srv.store.AdminBulkRetryFailed(r.Context(), limit)
+	var event secure.Event
+	n, err := srv.store.AdminBulkRetryFailed(r.Context(), limit, func(rowsAffected int64) []store.InsertSecurityEventParams {
+		event = actionEvent(r, secure.EventAdminBulkRetryTriggered, nil, map[string]any{"rows_affected": rowsAffected})
+		return []store.InsertSecurityEventParams{event.StoreParams()}
+	})
 	if err != nil {
 		slog.ErrorContext(r.Context(), "admin bulk retry deliveries", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-
-	srv.recordSiteAdminAction(r, secure.EventAdminBulkRetryTriggered, nil, map[string]any{"rows_affected": n})
+	srv.eventWriter.Stored(event)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":        "retried",

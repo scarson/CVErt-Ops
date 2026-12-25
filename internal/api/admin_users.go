@@ -89,7 +89,8 @@ func (srv *Server) adminDisableUserHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	user, err := srv.store.AdminDisableUser(r.Context(), userID)
+	event := actionEvent(r, secure.EventAdminUserDisabled, nil, map[string]any{"target_user_id": userID.String()})
+	user, err := srv.store.AdminDisableUser(r.Context(), userID, event.StoreParams())
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			// Already disabled — idempotent. Re-fetch current state.
@@ -106,7 +107,7 @@ func (srv *Server) adminDisableUserHandler(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	} else {
-		srv.recordSiteAdminAction(r, secure.EventAdminUserDisabled, nil, map[string]any{"target_user_id": userID.String()})
+		srv.eventWriter.Stored(event)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "disabled", "user_id": user.ID.String()})
@@ -130,7 +131,8 @@ func (srv *Server) adminEnableUserHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if _, err := srv.store.AdminEnableUser(r.Context(), userID); err != nil {
+	event := actionEvent(r, secure.EventAdminUserEnabled, nil, map[string]any{"target_user_id": userID.String()})
+	if _, err := srv.store.AdminEnableUser(r.Context(), userID, event.StoreParams()); err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			slog.ErrorContext(r.Context(), "admin enable user", "error", err)
 			writeProblem(w, http.StatusInternalServerError, "internal error")
@@ -138,7 +140,7 @@ func (srv *Server) adminEnableUserHandler(w http.ResponseWriter, r *http.Request
 		}
 		// Already enabled — idempotent.
 	} else {
-		srv.recordSiteAdminAction(r, secure.EventAdminUserEnabled, nil, map[string]any{"target_user_id": userID.String()})
+		srv.eventWriter.Stored(event)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "enabled", "user_id": userID.String()})
@@ -162,7 +164,8 @@ func (srv *Server) adminUnlockUserHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if _, err := srv.store.AdminUnlockUser(r.Context(), userID); err != nil {
+	event := actionEvent(r, secure.EventAuthAccountUnlocked, nil, map[string]any{"target_user_id": userID.String()})
+	if _, err := srv.store.AdminUnlockUser(r.Context(), userID, event.StoreParams()); err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			slog.ErrorContext(r.Context(), "admin unlock user", "error", err)
 			writeProblem(w, http.StatusInternalServerError, "internal error")
@@ -170,7 +173,7 @@ func (srv *Server) adminUnlockUserHandler(w http.ResponseWriter, r *http.Request
 		}
 		// Not locked — idempotent.
 	} else {
-		srv.recordSiteAdminAction(r, secure.EventAuthAccountUnlocked, nil, map[string]any{"target_user_id": userID.String()})
+		srv.eventWriter.Stored(event)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "unlocked", "user_id": userID.String()})
@@ -206,21 +209,13 @@ func (srv *Server) adminResetPasswordHandler(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	if err := srv.store.ForcePasswordReset(r.Context(), userID); err != nil {
+	event := actionEvent(r, secure.EventAuthPasswordResetForced, nil, map[string]any{"target_user_id": userID.String()})
+	if err := srv.store.ForcePasswordReset(r.Context(), userID, event.StoreParams()); err != nil {
 		slog.ErrorContext(r.Context(), "admin reset password", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-
-	if srv.eventWriter != nil {
-		srv.eventWriter.Write(r.Context(), secure.Event{
-			Type:     secure.EventAuthPasswordResetForced,
-			Severity: secure.SeverityCritical,
-			ActorIP:  clientIP(r.Context()),
-			UserID:   &callerID,
-			Details:  map[string]any{"target_user_id": userID.String()},
-		})
-	}
+	srv.eventWriter.Stored(event)
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "password_reset_required", "user_id": userID.String()})
 }

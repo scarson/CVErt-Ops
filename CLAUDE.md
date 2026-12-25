@@ -254,7 +254,7 @@ docker compose -f docker/compose.yml --env-file .env up -d   # start dev Postgre
 go run ./cmd/cvert-ops serve         # run server (HTTP + worker)
 go run ./cmd/cvert-ops worker        # run standalone worker
 go run ./cmd/cvert-ops migrate       # run migrations programmatically
-go run ./cmd/cvert-ops import-bulk   # not implemented yet: only logs a message (bulk import of CVE data from a file)
+go run ./cmd/cvert-ops import-bulk   # not implemented yet: fails with a message (bulk import of CVE data from a file)
 go run ./cmd/cvert-ops doctor        # run system health checks
 go run ./cmd/cvert-ops quota         # manage AI quota
 go run ./cmd/cvert-ops validate-feeds         # validate feed configurations
@@ -449,7 +449,7 @@ internal/notify/     # notification channels + delivery
 internal/report/     # report generation
 internal/retention/  # data retention policies
 internal/search/     # FTS + facets
-internal/secure/     # security event pipeline (async writer + rate limiting)
+internal/secure/     # security event pipeline (actions stored at once, other events rate-limited)
 internal/store/      # repository layer (sqlc + squirrel)
 internal/testutil/   # shared test helpers
 internal/textclean/  # strips markdown links, HTML tags and control characters from untrusted text

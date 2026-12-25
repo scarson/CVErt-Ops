@@ -746,7 +746,7 @@ func TestFeedCheck_JudgesEachFeedByItsSchedule(t *testing.T) {
 		}, StatusWarn, "osv"},
 		"month old and paused": {func(t *testing.T, db *testutil.TestDB) {
 			setFeedState(t, db, "ghsa", 30*24*time.Hour, 0)
-			if err := db.PauseFeed(t.Context(), "ghsa"); err != nil {
+			if _, err := db.PauseFeed(t.Context(), "ghsa"); err != nil {
 				t.Fatalf("pause: %v", err)
 			}
 		}, StatusPass, "ghsa"},
@@ -791,7 +791,7 @@ func TestFeedCheck_PausedFailingFeed(t *testing.T) {
 		setFeedState(t, db, f, time.Hour, 0)
 	}
 	setFeedState(t, db, "ghsa", time.Hour, 12)
-	if err := db.PauseFeed(t.Context(), "ghsa"); err != nil {
+	if _, err := db.PauseFeed(t.Context(), "ghsa"); err != nil {
 		t.Fatalf("pause: %v", err)
 	}
 	for _, schedulerOff := range []bool{false, true} {
@@ -816,7 +816,7 @@ func TestFeedCheck_FeedNoLongerConfigured(t *testing.T) {
 	}
 	setFeedState(t, db, "gone-failing", 30*24*time.Hour, 9)
 	setFeedState(t, db, "gone-paused", 30*24*time.Hour, 0)
-	if err := db.PauseFeed(t.Context(), "gone-paused"); err != nil {
+	if _, err := db.PauseFeed(t.Context(), "gone-paused"); err != nil {
 		t.Fatalf("pause: %v", err)
 	}
 	for _, schedulerOff := range []bool{false, true} {

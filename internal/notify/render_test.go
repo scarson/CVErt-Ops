@@ -544,6 +544,9 @@ func TestRenderInvitation_Names(t *testing.T) {
 		{"other full stops of domain names", "evil\u3002example evil\uff0eexample evil\uff61example", "evil\u3002 example evil\uff0e example evil\uff61 example"},
 		{"100 characters", strings.Repeat("ü", 100), strings.Repeat("ü", 100)},
 		{"101 characters", strings.Repeat("ü", 101), strings.Repeat("ü", 99) + "…"},
+		{"100 characters with the spaces", strings.Repeat("a.b", 33), strings.Repeat("a. b", 24) + "a. …"},
+		{"cut before a letter's accents", strings.Repeat("u", 98) + "u\u0308\u0304u", strings.Repeat("u", 98) + "…"},
+		{"accents only", strings.Repeat("\u0308", 101), "…"},
 	} {
 		for field, data := range map[string]InvitationData{
 			"org":     {OrgName: tc.in, InviterName: "Alice", Role: "member", InviteURL: "https://app.example.com/i/1", ExpiresAt: "May 1"},

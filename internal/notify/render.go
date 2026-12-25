@@ -165,11 +165,16 @@ func invitationName(name string) string {
 		return r
 	}, name)
 	name = strings.Join(strings.Fields(name), " ")
-	if runes := []rune(name); len(runes) > maxInvitationNameLen {
-		name = string(runes[:maxInvitationNameLen-1]) + "…"
-	}
 	name = strings.ReplaceAll(name, ":/", ": /")
-	return domainDot.ReplaceAllString(name, "$1 $2")
+	name = domainDot.ReplaceAllString(name, "$1 $2")
+	if runes := []rune(name); len(runes) > maxInvitationNameLen {
+		cut := maxInvitationNameLen - 1
+		for cut > 0 && unicode.IsMark(runes[cut]) { // a letter goes with the accents that follow it
+			cut--
+		}
+		name = string(runes[:cut]) + "…"
+	}
+	return name
 }
 
 // RenderMFAOTP renders an MFA verification code email. Returns subject, HTML body, and plaintext body.

@@ -36,8 +36,29 @@ func TestDeliveryEmailRecipientsMigration(t *testing.T) {
 	runMigrationFile(t, ctx, db, "000081_delivery_email_recipients.down.sql")
 	assertRecipientColumns(t, ctx, db, 0)
 
+	org := tdb.MustCreateOrg(t, ctx, "Recipients")
+	if _, err := db.ExecContext(ctx, `
+		WITH channel AS (
+			INSERT INTO notification_channels (org_id, name, type, config)
+			VALUES ($1, 'Mail', 'email', '{"recipients":["a@example.com"]}') RETURNING id)
+		INSERT INTO notification_deliveries (org_id, channel_id, kind, status, payload, last_error, last_error_for_org)
+		SELECT $1, id, 'digest', 'failed', '{}', 'refused', 'refused' FROM channel`, org.ID); err != nil {
+		t.Fatalf("insert delivery: %v", err)
+	}
+
 	runMigrationFile(t, ctx, db, "000081_delivery_email_recipients.up.sql")
 	assertRecipientColumns(t, ctx, db, 2)
+	var status string
+	var empty, protected bool
+	if err := db.QueryRowContext(ctx, `
+		SELECT d.status, d.recipients_accepted = '{}' AND d.recipients_refused = '{}', c.relrowsecurity AND c.relforcerowsecurity
+		FROM notification_deliveries d JOIN pg_class c ON c.oid = d.tableoid WHERE d.org_id = $1`, org.ID).
+		Scan(&status, &empty, &protected); err != nil {
+		t.Fatalf("read delivery: %v", err)
+	}
+	if status != "failed" || !empty || !protected {
+		t.Errorf("existing delivery: status %q, no recipients %v, row level security forced %v, want failed, true and true", status, empty, protected)
+	}
 
 	// The up file is safe to run again, as a retried deploy would.
 	runMigrationFile(t, ctx, db, "000081_delivery_email_recipients.up.sql")

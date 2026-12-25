@@ -26,7 +26,9 @@ type refusedQuery struct {
 		Index          int
 		Field, Message string
 	}
-	raw json.RawMessage // the query as the file holds it
+	// Compiles is set where the refusal is for new queries only: a stored rule is evaluated.
+	Compiles bool
+	raw      json.RawMessage // the query as the file holds it
 }
 
 func loadRefusedQueries(t testing.TB) []refusedQuery {
@@ -63,7 +65,7 @@ func problemsOf(parse func() (dsl.Rule, error)) (dsl.Rule, []dsl.ValidationError
 
 // TestRefusedQueries checks the place and the text of each error, for a whole query and for a
 // rule whose logic and conditions come apart, and that Compile refuses what Parse lets through,
-// so that a stored rule holding it fails closed.
+// so that a stored rule holding it fails closed, unless the query says that it compiles.
 func TestRefusedQueries(t *testing.T) {
 	t.Parallel()
 	for _, tt := range loadRefusedQueries(t) {
@@ -81,8 +83,8 @@ func TestRefusedQueries(t *testing.T) {
 				t.Errorf("logic %q and conditions %s:\n got %+v\nwant %+v", tt.Query.Logic, tt.Query.Conditions, got, want)
 			}
 			if parsed {
-				if _, err := dsl.Compile(rule, uuid.New(), 1, uuid.New(), nil); err == nil {
-					t.Error("Compile accepted it")
+				if _, err := dsl.Compile(rule, uuid.New(), 1, uuid.New(), nil); (err == nil) != tt.Compiles {
+					t.Errorf("Compile error = %v, want compiles = %t", err, tt.Compiles)
 				}
 			}
 		})

@@ -3112,7 +3112,7 @@
             "type": "string"
           },
           "attempt_count": {
-            "description": "How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded.",
+            "description": "How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded. A try of an email that did not reach every recipient counts as failed.",
             "format": "int32",
             "type": "integer"
           },
@@ -3140,6 +3140,7 @@
             "type": "string"
           },
           "last_error": {
+            "description": "Why the last failed try failed. On an email with status succeeded: which recipients did not get it.",
             "type": "string"
           },
           "org_id": {
@@ -3189,7 +3190,7 @@
         "additionalProperties": false,
         "properties": {
           "attempt_count": {
-            "description": "How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded.",
+            "description": "How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded. A try of an email that did not reach every recipient counts as failed.",
             "format": "int32",
             "type": "integer"
           },
@@ -3217,6 +3218,7 @@
             "type": "string"
           },
           "last_error": {
+            "description": "Why the last failed try failed. On an email with status succeeded: which recipients did not get it.",
             "type": "string"
           },
           "org_id": {
@@ -4027,15 +4029,6 @@
       "InvitationEntry": {
         "additionalProperties": false,
         "properties": {
-          "$schema": {
-            "description": "A URL to the JSON Schema for this object.",
-            "examples": [
-              "/api/v1/schemas/InvitationEntry.json"
-            ],
-            "format": "uri",
-            "readOnly": true,
-            "type": "string"
-          },
           "created_at": {
             "type": "string"
           },
@@ -4427,6 +4420,47 @@
         },
         "required": [
           "source"
+        ],
+        "type": "object"
+      },
+      "MailedInvitation": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/MailedInvitation.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "email_error": {
+            "description": "Why no email went out, with the recipient's address if the mail server refused it. Absent if the mail server has taken the email. The invitation stands either way, and can be mailed again.",
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "email",
+          "role",
+          "expires_at",
+          "created_at"
         ],
         "type": "object"
       },
@@ -6750,7 +6784,7 @@
             "type": "string"
           },
           "note": {
-            "description": "What a successful test does not prove. Set for a webhook channel with format teams: Microsoft accepts a request before the workflow posts the message, so check that the message appeared.",
+            "description": "What a successful test does not prove. Set for a webhook channel with format teams: Microsoft accepts a request before the workflow posts the message, so check that the message appeared. Set for an email channel when the message reached only some of its recipients: names the others.",
             "type": "string"
           },
           "success": {
@@ -13934,7 +13968,7 @@
         "x-min-role": "admin"
       },
       "post": {
-        "description": "Stores an invitation to one email address and mails it. The number of invitation emails in an hour is limited; a request over a limit answers 429 with Retry-After, and nothing is stored or sent.",
+        "description": "Stores an invitation to one email address and mails it. The answer is a success also if no email went out; `email_error` then says why. No answer holds the invitation's link: accepting it proves that the address is the user's. The number of invitation emails in an hour is limited; a request over a limit answers 429 with Retry-After, and nothing is stored or sent.",
         "operationId": "create-invitation",
         "parameters": [
           {
@@ -13964,7 +13998,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/InvitationEntry"
+                  "$ref": "#/components/schemas/MailedInvitation"
                 }
               }
             },
@@ -14068,7 +14102,7 @@
     },
     "/orgs/{org_id}/invitations/{id}/resend": {
       "post": {
-        "description": "Mails a pending invitation again. The number of invitation emails in an hour is limited; a request over a limit answers 429 with Retry-After, and nothing is stored or sent.",
+        "description": "Mails a pending invitation again. The answer is a success also if no email went out; `email_error` then says why. No answer holds the invitation's link: accepting it proves that the address is the user's. The number of invitation emails in an hour is limited; a request over a limit answers 429 with Retry-After, and nothing is stored or sent.",
         "operationId": "resend-invitation",
         "parameters": [
           {
@@ -14099,7 +14133,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/InvitationEntry"
+                  "$ref": "#/components/schemas/MailedInvitation"
                 }
               }
             },

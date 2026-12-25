@@ -17,7 +17,8 @@ import (
 // takes its locks in this order, so no two of them wait on each other in a cycle:
 //
 //  1. scim_groups rows, in ID order when there are several;
-//  2. org_members rows, in user ID order when there are several;
+//  2. org_members rows, in user ID order when there are several (a removal or
+//     deactivation locks those of the org's active owners too, org_owner.go);
 //  3. scim_group_members and group_members rows.
 //
 // A SCIM group member add or removal holds its group FOR SHARE; a mapping change
@@ -25,8 +26,7 @@ import (
 // groups FOR KEY SHARE (RemoveOrgMember). A member's role is recomputed while its
 // org_members row is held FOR NO KEY UPDATE, in the same transaction as the
 // change that requires it, so no change commits between the reads that decide a
-// role and the write that sets it. A removal or deactivation of a member holds the
-// org_members rows of the org's active owners too (org_owner.go).
+// role and the write that sets it.
 
 // scimRoleRank maps SCIM-assignable roles to a numeric rank for comparison.
 // Owner is excluded — SCIM never assigns owner.

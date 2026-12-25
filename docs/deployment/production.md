@@ -37,7 +37,7 @@ The overlay provides:
 - Production environment defaults (`APP_ENV=production`, `LOG_FORMAT=json`)
 - `COOKIE_SECURE=true` for HTTPS-only cookies
 - Every application setting read from `.env`, except `POSTGRES_PASSWORD` and `DATABASE_URL_MIGRATE`, which stay out of the app container
-- No Mailpit: set `SMTP_HOST` and `SMTP_PORT` to your mail relay. `.env.example` points them at a local trap, and an unset `SMTP_HOST` means `localhost` inside the app container, so email fails until you set it
+- No Mailpit: set `SMTP_HOST` and `SMTP_PORT` to your mail relay. `.env.example` points them at a local trap, which the app container cannot reach. An unset or empty `SMTP_HOST` means that the instance has no mail server: it sends no email, and an email channel fails with an error that says so
 - Host ports on Caddy only (see below)
 
 ### Host Ports

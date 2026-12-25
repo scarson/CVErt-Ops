@@ -268,7 +268,8 @@ cd web && npm run type-check         # TypeScript type checking
 
 CVErt Ops is configured via environment variables. Copy `.env.example` to `.env` and adjust for your environment. Key variables include:
 
-- `DATABASE_URL` — PostgreSQL connection string
+- `DATABASE_URL` — PostgreSQL connection string of the app, which connects as the restricted `cvert_ops_app` role so that row-level security applies to it
+- `DATABASE_URL_MIGRATE` — PostgreSQL connection string for migrations (`cvert-ops migrate`, and `serve` at startup), which connect as the role that owns the schema
 - `JWT_SECRET` — Secret for signing JWTs
 - `SSO_ENCRYPTION_KEY` — 32-byte hex key (`openssl rand -hex 32`) that encrypts SSO client secrets, TOTP secrets and webhook signing secrets; `serve` and `worker` refuse to start without it
 - `REGISTRATION_MODE` — `open` or `invite-only` (default: `invite-only`)

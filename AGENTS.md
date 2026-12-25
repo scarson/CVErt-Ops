@@ -227,9 +227,10 @@ YOU MUST follow this debugging framework for ANY technical issue:
 golangci-lint run                    # lint (NOT go vet alone)
 sqlc generate                        # regenerate type-safe query code after changing .sql files
 # x-multi-statement=true is required: without it a file with a CONCURRENTLY index fails and leaves the schema dirty.
-# The & assumes DATABASE_URL already has a query (?sslmode=...), as in .env.example.
-migrate -path migrations -database "$DATABASE_URL&x-multi-statement=true" up      # run migrations
-migrate -path migrations -database "$DATABASE_URL&x-multi-statement=true" down 1  # rollback one migration
+# DATABASE_URL_MIGRATE connects as the role that owns the schema; DATABASE_URL's restricted role cannot change it.
+# The & assumes DATABASE_URL_MIGRATE already has a query (?sslmode=...), as in .env.example.
+migrate -path migrations -database "$DATABASE_URL_MIGRATE&x-multi-statement=true" up      # run migrations
+migrate -path migrations -database "$DATABASE_URL_MIGRATE&x-multi-statement=true" down 1  # rollback one migration
 docker compose -f docker/compose.yml --env-file .env up -d   # start dev Postgres + Mailpit
 go run ./cmd/cvert-ops serve         # run server (HTTP + worker)
 go run ./cmd/cvert-ops worker        # run standalone worker
@@ -237,8 +238,8 @@ go run ./cmd/cvert-ops migrate       # run migrations programmatically
 go run ./cmd/cvert-ops import-bulk   # bulk-import CVE data from file
 go run ./cmd/cvert-ops doctor        # run system health checks
 go run ./cmd/cvert-ops quota         # manage AI quota
-go run ./cmd/cvert-ops validate      # validate feed configurations
-go run ./cmd/cvert-ops rotate        # rotate encryption key
+go run ./cmd/cvert-ops validate-feeds         # validate feed configurations
+go run ./cmd/cvert-ops rotate-encryption-key  # rotate encryption key
 go test ./...                        # run all Go tests
 go test ./internal/store/... -count=1  # run store tests (needs test DB)
 go test -run TestFoo ./internal/...  # run a specific test
@@ -295,7 +296,7 @@ Mailpit UI: http://localhost:8025
 ## Architecture (Key Points)
 
 **Data model**
-- Single binary: HTTP server + worker pool via cobra subcommands (`serve`, `worker`, `migrate`, `import-bulk`, `doctor`, `quota`, `validate`, `rotate`); no external queue
+- Single binary: HTTP server + worker pool via cobra subcommands (`serve`, `worker`, `migrate`, `import-bulk`, `doctor`, `quota`, `validate-feeds`, `rotate-encryption-key`); no external queue
 - CVE corpus is global/shared; all tenant data is org-scoped — every org-scoped store method MUST take `orgID` as a parameter
 - `cve_search_index(cve_id, fts_document tsvector)` is a separate 1:1 table — never put FTS on `cves`; GIN rewrites on every timestamp/score update cause severe write amplification
 - `material_hash = sha256(jcs(material_fields))`; EPSS score explicitly excluded (§5.3). Before hashing: reduce `status` to retracted (`check.IsRetracted`: rejected or withdrawn, any case) or active, and lower-case `severity` (stored values keep the source's text); drop each CVSS vector's `:X` (Not Defined) metrics and sort the rest after the version prefix (hash input only; stored vectors keep the source's text); sort all string arrays (URLs, CWE IDs, CPEs) lexicographically

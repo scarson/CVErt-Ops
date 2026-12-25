@@ -504,6 +504,29 @@ func TestWorker_EmailChannelUnreadableAtLastTry(t *testing.T) {
 	assertLogged(t, logs, slog.LevelWarn, "email reached only some of its recipients", "attempt=2")
 }
 
+// A channel deleted between tries ends its delivery. The message that one recipient has is
+// not taken back.
+func TestWorker_EmailChannelDeletedBetweenTries(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	smtp := testutil.NewScriptedSMTP(t, testutil.SMTPScript{Rcpt: answerFor("full@example.com", "452 4.2.2 full")})
+	chanID := queueEmail(t, s, ctx, "EmailChannelDeleted", "ana@example.com", "full@example.com")
+	w, _ := newEmailWorker(t, s, smtp, 3)
+	runClaimUntilAttempted(t, s, ctx, w)
+
+	d := readEmailDelivery(t, s, ctx, chanID)
+	if err := s.SoftDeleteNotificationChannel(ctx, d.orgID, chanID); err != nil {
+		t.Fatal(err)
+	}
+	retryNow(t, s, ctx, w, d.id)
+
+	if d = readEmailDelivery(t, s, ctx, chanID); d.status != "succeeded" {
+		t.Errorf("delivery = %+v, want succeeded", d)
+	}
+	assertForOrg(t, d, "the message reached 1 recipient; for the others: channel lookup failed")
+}
+
 // An answer that could not be recorded is unknown to the next try, which sends again. A
 // database error is no answer of the mail server, whatever digits it holds.
 func TestWorker_EmailRecipientsNotRecorded(t *testing.T) {
@@ -636,6 +659,49 @@ func TestEmailSendToEach_StopsAsking(t *testing.T) {
 	assertReceived(t, smtp, map[string]int{"a@example.com": 1})
 	if got, want := notify.ErrorForOrg(outcome.Err()).Error(), "the message has not reached 2 of 3 recipients: b@example.com, c@example.com; the other recipient has the message"; got != want {
 		t.Errorf("text for the org = %q, want %q", got, want)
+	}
+}
+
+// The time for connecting and signing in covers every step of it together, so a server that is
+// slow at each step does not hold the delivery for longer than the stuck threshold allows for.
+func TestEmailSend_ConnectingTakesTooLong(t *testing.T) {
+	t.Parallel()
+	const limit = 900 * time.Millisecond
+	slow := func() string { time.Sleep(limit * 2 / 3); return "" }
+	smtp := testutil.NewScriptedSMTP(t, testutil.SMTPScript{Greeting: slow, Hello: slow})
+
+	err := notify.EmailSendSignedInWithin(context.Background(), scriptedConfig(smtp), limit, "a@example.com")
+
+	if err == nil || !strings.Contains(err.Error(), "dial failed") || !strings.Contains(err.Error(), "deadline exceeded") {
+		t.Errorf("error = %v, want one that says the time to connect was over", err)
+	}
+	assertReceived(t, smtp, map[string]int{})
+}
+
+// The port is the configured one, also when it is 25.
+func TestEmailSend_ConfiguredPort(t *testing.T) {
+	t.Parallel()
+	for _, port := range []int{25, 587, 2525} {
+		for _, tls := range []bool{false, true} {
+			got, err := notify.MailServerAddress(notify.SmtpConfig{Host: "mail.example.com", Port: port, TLS: tls})
+			if want := fmt.Sprintf("mail.example.com:%d", port); err != nil || got != want {
+				t.Errorf("port %d, TLS %v: connects to (%q, %v), want %q", port, tls, got, err, want)
+			}
+		}
+	}
+}
+
+// A server that is slow to answer about the sender leaves less time to ask about recipients:
+// otherwise the envelope's limit would end every attempt before the message is sent.
+func TestEmailSendToEach_SlowAboutTheSender(t *testing.T) {
+	t.Parallel()
+	const ask = 300 * time.Millisecond
+	smtp := testutil.NewScriptedSMTP(t, testutil.SMTPScript{Mail: func() string { time.Sleep(ask); return "" }})
+	outcome := notify.EmailSendToEachWithin(context.Background(), scriptedConfig(smtp), ask, time.Minute, time.Minute, time.Minute,
+		[]string{"a@example.com", "b@example.com"})
+
+	if !slices.Equal(outcome.Accepted, []string{"a@example.com"}) || !slices.Equal(outcome.Waiting, []string{"b@example.com"}) {
+		t.Errorf("outcome = %+v, want a accepted and b waiting", outcome)
 	}
 }
 

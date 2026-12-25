@@ -316,7 +316,8 @@ func (w *Worker) deliver(ctx context.Context, row store.ClaimedDelivery) {
 	if ch == nil {
 		// The lookup leaves out a deleted channel, whose queued deliveries stay queued.
 		w.log.Info("delivery failed: its channel was deleted", "id", row.ID, "channel_id", row.ChannelID)
-		w.exhaust(ctx, row, store.DeliveryFailure{Detail: "channel lookup failed", ForOrg: "channel lookup failed"})
+		const reason = "channel lookup failed"
+		w.exhaust(ctx, row, store.DeliveryFailure{Detail: reason, ForOrg: withReached(len(row.RecipientsAccepted), reason)})
 		metrics.NotificationDeliveriesTotal.WithLabelValues(unknownChannelType, "failure").Inc()
 		metrics.NotificationDeliveryDuration.WithLabelValues(unknownChannelType).Observe(time.Since(start).Seconds())
 		return
@@ -378,8 +379,8 @@ func (w *Worker) recordFailure(ctx context.Context, row store.ClaimedDelivery, c
 	reached := len(row.RecipientsAccepted)
 	if namesRecipients {
 		reached = len(recipientsErr.Accepted)
-	} else if reached > 0 {
-		failure.ForOrg = fmt.Sprintf("the message reached %s; for the others: %s", counted(reached, "recipient"), failure.ForOrg)
+	} else {
+		failure.ForOrg = withReached(reached, failure.ForOrg)
 	}
 	nextAttempt := int(row.AttemptCount) + 1
 	// Permanent errors should exhaust immediately — retrying will never help.
@@ -413,6 +414,15 @@ func (w *Worker) recordFailure(ctx context.Context, row store.ClaimedDelivery, c
 	// Record metrics AFTER DB writes (tp§9.6).
 	metrics.NotificationDeliveriesTotal.WithLabelValues(channelType, "failure").Inc()
 	metrics.NotificationDeliveryDuration.WithLabelValues(channelType).Observe(time.Since(start).Seconds())
+}
+
+// withReached returns reason, why a delivery ended without naming its recipients, with how
+// many of them earlier attempts reached.
+func withReached(reached int, reason string) string {
+	if reached == 0 {
+		return reason
+	}
+	return fmt.Sprintf("the message reached %s; for the others: %s", counted(reached, "recipient"), reason)
 }
 
 func (w *Worker) deliverWebhook(ctx context.Context, row store.ClaimedDelivery, ch *store.NotificationChannelForDeliveryRow) error {

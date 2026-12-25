@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	netmail "net/mail"
 	"net/textproto"
 	"slices"
@@ -49,8 +50,8 @@ type emailTimeLimits struct {
 	envelope time.Duration // the sender and the recipients together
 	message  time.Duration // the text, and the server's answer to it
 	quit     time.Duration
-	// askRecipients is how long the server is asked about recipients before the message
-	// goes to those it accepted. The others wait for the next attempt, so a server that
+	// askRecipients is how long after the start of the envelope the server is asked about
+	// recipients before the message goes to those it accepted. The others wait for the next attempt, so a server that
 	// answers slowly does not keep a long list from ever being sent. At least one recipient
 	// is asked about.
 	askRecipients time.Duration
@@ -170,7 +171,7 @@ func emailSendToEach(ctx context.Context, cfg SmtpConfig, limits emailTimeLimits
 	}
 	defer client.Close() //nolint:errcheck // a QUIT closes it too, unless the QUIT failed
 	letter.send(ctx, client, limits, &outcome)
-	if err := quit(client, limits.quit); err != nil && len(outcome.Accepted) > 0 {
+	if err := quit(ctx, client, limits.quit); err != nil && len(outcome.Accepted) > 0 {
 		// The server has the message, so this is no failure of the send.
 		slog.WarnContext(ctx, "the mail server's connection failed after it accepted a message", "error", err)
 	}
@@ -219,30 +220,62 @@ func connectAndCompose(ctx context.Context, cfg SmtpConfig, limits emailTimeLimi
 		return nil, nil, fmt.Errorf("email send: write message: %w", err)
 	}
 
-	opts := []mail.Option{
-		mail.WithPort(cfg.Port),
-		mail.WithTimeout(limits.dial),
+	client, err := connect(ctx, cfg, limits.dial)
+	if err != nil {
+		return nil, nil, err
 	}
+	return client, l, nil
+}
+
+// connect returns a connection to cfg's mail server that is ready for a message: greeted,
+// encrypted as cfg.TLS says and signed in. All of it together takes at most limit.
+func connect(ctx context.Context, cfg SmtpConfig, limit time.Duration) (*smtp.Client, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	// go-mail gives the connect, the greeting and the rest limit each, does not watch the
+	// context after the connect, and leaves the connection open when a later step fails.
+	var conn net.Conn
+	stopWatching := func() bool { return true }
+	c, err := newMailClient(cfg, mail.WithTimeout(limit), mail.WithDialContextFunc(
+		func(dialCtx context.Context, network, address string) (net.Conn, error) {
+			dialed, err := (&net.Dialer{}).DialContext(dialCtx, network, address)
+			if err != nil {
+				return nil, err
+			}
+			conn = dialed
+			stopWatching = context.AfterFunc(ctx, func() { dialed.Close() }) //nolint:errcheck,gosec // ends the exchange
+			return dialed, nil
+		}))
+	if err != nil {
+		return nil, fmt.Errorf("email send: create client: %w", err)
+	}
+	client, err := c.DialToSMTPClientWithContext(ctx)
+	if !stopWatching() { // the time is over, and the connection closed
+		err = fmt.Errorf("%w: %v", ctx.Err(), err)
+	}
+	if err != nil {
+		if conn != nil {
+			conn.Close() //nolint:errcheck,gosec // it is of no more use
+		}
+		return nil, fmt.Errorf("email send: dial failed: %w", err)
+	}
+	return client, nil
+}
+
+// newMailClient returns a go-mail client for cfg's mail server with these further options.
+func newMailClient(cfg SmtpConfig, opts ...mail.Option) (*mail.Client, error) {
+	// WithTLSPortPolicy would connect to port 587 when cfg.Port is 25.
+	policy := mail.TLSOpportunistic
+	if cfg.TLS {
+		policy = mail.TLSMandatory
+	}
+	opts = append(opts, mail.WithPort(cfg.Port), mail.WithTLSPolicy(policy))
 	if cfg.Username != "" {
 		opts = append(opts, mail.WithSMTPAuth(mail.SMTPAuthPlain))
 		opts = append(opts, mail.WithUsername(cfg.Username))
 		opts = append(opts, mail.WithPassword(cfg.Password))
 	}
-	if cfg.TLS {
-		opts = append(opts, mail.WithTLSPortPolicy(mail.TLSMandatory))
-	} else {
-		opts = append(opts, mail.WithTLSPortPolicy(mail.TLSOpportunistic))
-	}
-
-	c, err := mail.NewClient(cfg.Host, opts...)
-	if err != nil {
-		return nil, nil, fmt.Errorf("email send: create client: %w", err)
-	}
-	client, err := c.DialToSMTPClientWithContext(ctx)
-	if err != nil {
-		return nil, nil, fmt.Errorf("email send: dial failed: %w", err)
-	}
-	return client, l, nil
+	return mail.NewClient(cfg.Host, opts...)
 }
 
 // letter is a message ready to send, with its envelope.
@@ -258,7 +291,9 @@ type letter struct {
 //
 // The server says for each recipient whether it takes them (RFC 5321 section 3.3), and its
 // answer to the text then holds for all it took. When it refuses or defers the sender or the
-// text, or the connection ends before that answer, nobody has the message.
+// text, nobody has the message. When the connection or the time ends after the whole text and
+// before that answer, nobody can tell whether the server took it (RFC 1047): send counts it as
+// not taken, so that a message can arrive twice but is never lost.
 func (l *letter) send(ctx context.Context, client *smtp.Client, limits emailTimeLimits, outcome *EmailOutcome) {
 	failed := func(step string, err error) {
 		outcome.err = joinCauses(outcome.err, fmt.Errorf("%s: %w", step, err))
@@ -270,6 +305,7 @@ func (l *letter) send(ctx context.Context, client *smtp.Client, limits emailTime
 			client.Close() //nolint:errcheck,gosec // it has already failed
 		}
 	}
+	stopAsking := time.Now().Add(limits.askRecipients)
 	if err := allow(ctx, client, limits.envelope); err != nil {
 		failed("connection", err)
 		return
@@ -280,7 +316,6 @@ func (l *letter) send(ctx context.Context, client *smtp.Client, limits emailTime
 	}
 
 	var taken, waiting []string
-	stopAsking := time.Now().Add(limits.askRecipients)
 	all := outcome.Waiting
 	for i, address := range all {
 		if i > 0 && time.Now().After(stopAsking) {
@@ -342,9 +377,9 @@ func allow(ctx context.Context, client *smtp.Client, limit time.Duration) error 
 	return client.UpdateDeadline(limit)
 }
 
-// quit ends the session on client, waiting at most limit for the server's answer.
-func quit(client *smtp.Client, limit time.Duration) error {
-	if err := client.UpdateDeadline(limit); err != nil {
+// quit ends the session on client, waiting for the server's answer as allow says.
+func quit(ctx context.Context, client *smtp.Client, limit time.Duration) error {
+	if err := allow(ctx, client, limit); err != nil {
 		return err
 	}
 	return client.Quit()

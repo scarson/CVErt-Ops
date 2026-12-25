@@ -23,6 +23,10 @@ const NoAnswer = "no answer"
 // or NoAnswer. A nil function, an empty reply and a 2xx reply accept. The functions run on the connections'
 // goroutines, one call at a time.
 type SMTPScript struct {
+	// Greeting gives the reply to a client that connects.
+	Greeting func() string
+	// Hello gives the reply to EHLO and HELO.
+	Hello func() string
 	// Mail gives the reply to MAIL FROM.
 	Mail func() string
 	// Rcpt gives the reply to RCPT TO. asked counts how often this address was asked about,
@@ -136,7 +140,7 @@ func (s *ScriptedSMTP) serve(c *textproto.Conn) {
 		}
 		return c.PrintfLine("%s", text) == nil && !strings.HasPrefix(text, "421")
 	}
-	if !reply("", "220 scripted ESMTP") {
+	if !reply(s.call(s.script.Greeting), "220 scripted ESMTP") {
 		return
 	}
 	var recipients []string
@@ -155,6 +159,8 @@ func (s *ScriptedSMTP) serve(c *textproto.Conn) {
 		}
 		ok := true
 		switch strings.ToUpper(verb) {
+		case "EHLO", "HELO":
+			ok = reply(s.call(s.script.Hello), "250 scripted")
 		case "MAIL":
 			recipients = nil
 			ok = reply(s.call(s.script.Mail), "250 sender ok")
@@ -180,7 +186,7 @@ func (s *ScriptedSMTP) serve(c *textproto.Conn) {
 		case "QUIT":
 			reply("", "221 bye")
 			return
-		default: // EHLO, HELO, RSET, NOOP
+		default: // RSET, NOOP
 			ok = reply("", "250 scripted")
 		}
 		if !ok {

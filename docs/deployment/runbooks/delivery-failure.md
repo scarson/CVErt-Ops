@@ -38,6 +38,7 @@ Each failed delivery includes a `last_error` field. Common errors:
 | `the message has not reached N of M recipients: …` | The mail server deferred these addresses (a full mailbox, greylisting), or the connection to it failed. While the delivery is `pending`, it is tried again for them only | See the mail server's answers in `/admin/deliveries` |
 | `no mail server is configured on this instance (SMTP_HOST is not set)` | An email channel on an instance without a mail server | Set `SMTP_HOST` and the other SMTP settings, then retry |
 | `email send: …` | The mail server could not be reached, or refused the sign-in, the sender or the message | Check SMTP credentials and server connectivity |
+| `email send: message: … i/o timeout` or `… EOF` | The mail server had the whole message and did not answer within 30 seconds, or closed the connection. It may have delivered the message, and the next attempt sends it again | If recipients get an email more than once, see what makes the server slow to answer, such as a content filter |
 
 ### 3. Check SMTP Configuration
 

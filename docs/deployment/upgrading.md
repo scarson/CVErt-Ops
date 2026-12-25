@@ -35,6 +35,8 @@ docker compose -f docker/compose.yml -f docker/compose.prod.yml \
 
 **Check `SMTP_HOST`.** An unset or empty `SMTP_HOST` means that the instance has no mail server. The default used to be `localhost`. If your mail server runs on the same host and you relied on that default, set `SMTP_HOST=localhost` before you start the new version, or no email is sent. The `smtp_connectivity` check of the doctor connects to every mail server that is set, `localhost` included.
 
+**Check `SMTP_PORT` if it is 25.** Emails go to the port that is set. Earlier versions tried port 587 first when it was 25, and with `SMTP_TLS=true` tried only 587. If your mail server listens on 587, set that.
+
 **If the upgrade includes migration 74** (the database is at version 73 or lower), first stop every `serve` and `worker` process that uses the database, on every host. Migration 74 stores each alert's delivery payload on its alert event. A process of the earlier version that runs after the migration writes events without a payload, and an alert whose delivery was not queued is then never recovered. An alert that was already waiting for recovery before the upgrade is not recovered either. For the Compose install, stop the app and let it finish its work:
 
 ```bash

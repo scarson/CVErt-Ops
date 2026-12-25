@@ -84,3 +84,24 @@ func TestRefuseNullCharacter_KeepsReadErrors(t *testing.T) {
 		t.Errorf("errorReader's error = %v, want the one it holds", err)
 	}
 }
+
+// TestNullCharacterProblem_DeepLocation checks that saying where a text is costs a small multiple
+// of the body, however deep the text is and however long the names above it are.
+func TestNullCharacterProblem_DeepLocation(t *testing.T) { // not parallel: it counts allocated bytes
+	name := strings.Repeat("n", 100)
+	for shape, tc := range map[string]struct{ body, location string }{
+		"arrays":  {strings.Repeat("[", 9000) + `"\u0000"` + strings.Repeat("]", 9000), "body" + strings.Repeat("[0]", 9000)},
+		"objects": {strings.Repeat(`{"`+name+`":`, 9000) + `"\u0000"` + strings.Repeat("}", 9000), "body" + strings.Repeat("."+name, 9000)},
+	} {
+		result := testing.Benchmark(func(b *testing.B) {
+			for b.Loop() {
+				if problem := nullCharacterProblem([]byte(tc.body)); problem == nil || problem.Location != tc.location {
+					b.Fatal("the text is not located")
+				}
+			}
+		})
+		if got, most := result.AllocedBytesPerOp(), int64(40*len(tc.body)); got > most {
+			t.Errorf("%s: the check of a body of %d bytes allocates %d bytes, want at most %d", shape, len(tc.body), got, most)
+		}
+	}
+}

@@ -63,24 +63,30 @@ func nullCharacterProblem(body []byte, except ...string) *huma.ErrorDetail {
 
 // textLocation returns where the string that dec has just read is in a request body, as in
 // body.items[1].name, and the last part of it, as in name. For an object's member name, which
-// isName reports, it is where the object is.
+// isName reports, it is where the object is. It appends each part once, since a body can nest
+// 10,000 levels.
 func textLocation(dec *jsontext.Decoder) (location, last string, isName bool) {
-	location, last = "body", "body"
+	var b strings.Builder
+	b.WriteString("body")
+	lastStart := 0
 	depth := dec.StackDepth()
 	level := 0
 	for token := range dec.StackPointer().Tokens() {
 		level++
 		kind, length := dec.StackIndex(level)
 		if level == depth && kind == '{' && length%2 == 1 { // a name without its value
-			return location, last, true
+			isName = true
+			break
 		}
 		if kind == '[' {
-			location, last = location+"["+token+"]", last+"["+token+"]"
+			b.WriteString("[" + token + "]")
 		} else {
-			location, last = location+"."+token, token
+			b.WriteByte('.')
+			lastStart = b.Len()
+			b.WriteString(token)
 		}
 	}
-	return location, last, false
+	return b.String(), b.String()[lastStart:], isName
 }
 
 // refuseNullCharacter is huma middleware that answers 422 when the request's JSON body holds a

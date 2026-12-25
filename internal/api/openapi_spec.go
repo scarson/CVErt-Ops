@@ -1083,7 +1083,7 @@ func registerAlertRulesSpecOps(api huma.API) {
 			"A saved rule that cannot be evaluated as it is stored answers 422 with errors at rule.conditions[i], " +
 			"with the condition's field or the key at fault appended, or at rule.conditions. " +
 			"Create and update refuse such a rule, so only one stored before a check existed, or written in the database, can be one.",
-		Tags:        []string{"Alert Rules"},
+		Tags: []string{"Alert Rules"},
 	}, noopHandler[specDryRunAlertRuleInput, specDryRunAlertRuleOutput]())
 
 	huma.Register(api, huma.Operation{
@@ -1601,7 +1601,7 @@ func registerSavedSearchesSpecOps(api huma.API) {
 		Summary:     "Execute a saved search",
 		Description: "A search whose stored query is not valid answers 422 with errors located in it: at query_json.conditions[i], " +
 			"with the condition's field or the key at fault appended, at query_json.logic or query_json.conditions, or at query_json.",
-		Tags:        []string{"Saved Searches"},
+		Tags: []string{"Saved Searches"},
 	}, noopHandler[specExecuteSavedSearchInput, specExecuteSavedSearchOutput]())
 }
 

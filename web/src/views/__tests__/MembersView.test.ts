@@ -348,6 +348,23 @@ describe('MembersView', () => {
       expect(bodyText()).toContain('lose access')
     })
 
+    it('moves keyboard focus to the heading, since the button is gone', async () => {
+      setupAuthStore('admin')
+      mockMembersSuccess()
+      mockInvitationsSuccess([])
+      wrapper = mount(MembersView, { attachTo: document.body })
+      await flushPromises()
+      findTestId('remove-member-btn')!.focus()
+      await clickTestId('remove-member-btn')
+      await flushPromises()
+      mockDeleteSuccess()
+      await clickTestId('confirm-remove-btn')
+      await vi.waitFor(() => expect(document.activeElement).toBe(wrapper.get('h1').element))
+      // The dialog gives focus back in a timer, which must leave it there.
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(document.activeElement).toBe(wrapper.get('h1').element)
+    })
+
     it('calls DELETE on confirmation and removes from list', async () => {
       setupAuthStore('admin')
       mockMembersSuccess([
@@ -471,6 +488,59 @@ describe('MembersView', () => {
           body: { role: 'viewer' },
         }),
       )
+    })
+
+    describe("of the user's own", () => {
+      async function mountAsAdmin() {
+        const auth = setupAuthStore('admin')
+        mockMembersSuccess([makeMember({ user_id: TEST_USER_ID, role: 'admin' }), makeMember({ user_id: 'u1' })])
+        mockInvitationsSuccess()
+        wrapper = mount(MembersView, { attachTo: document.body })
+        await flushPromises()
+        return auth
+      }
+      const ADMIN_CONTROLS = ['invite-member-btn', 'role-select-trigger', 'remove-member-btn', 'cancel-invitation-btn']
+      const shown = () => ADMIN_CONTROLS.filter((id) => findTestId(id) !== null)
+
+      it('takes the controls away that a lower role does not have', async () => {
+        const auth = await mountAsAdmin()
+        expect(shown()).toEqual(ADMIN_CONTROLS)
+        findTestId('role-select-trigger')!.focus()
+        mockPatchSuccess(TEST_USER_ID, 'member')
+        await (wrapper.vm as any).changeRole(TEST_USER_ID, 'member')
+        await flushPromises()
+
+        expect(shown()).toEqual([])
+        expect(wrapper.text()).not.toContain('Pending Invitations')
+        expect(auth.user!.orgs!.map((org) => org.role)).toEqual(['member', 'admin'])
+        expect(document.activeElement).toBe(wrapper.get('h1').element)
+      })
+
+      it('is changed also when another organization is on screen by then', async () => {
+        const auth = await mountAsAdmin()
+        let answer!: (result: unknown) => void
+        mockPATCH.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+        const change = (wrapper.vm as any).changeRole(TEST_USER_ID, 'viewer')
+        mockMembersSuccess()
+        mockInvitationsSuccess([])
+        auth.activeOrgId = ORG_B_ID
+        await flushPromises()
+        answer(ok({ user_id: TEST_USER_ID, role: 'viewer', active: true, scim_exempt: false }))
+        await change
+
+        expect(auth.user!.orgs!.map((org) => org.role)).toEqual(['viewer', 'admin'])
+        expect(findTestId('invite-member-btn')).not.toBeNull()
+      })
+
+      it('stays when the change is of another member, or is refused', async () => {
+        await mountAsAdmin()
+        mockPatchSuccess('u1', 'viewer')
+        await (wrapper.vm as any).changeRole('u1', 'viewer')
+        mockPATCH.mockResolvedValueOnce(problem(403, undefined, 'forbidden'))
+        await (wrapper.vm as any).changeRole(TEST_USER_ID, 'member')
+        await flushPromises()
+        expect(shown()).toEqual(ADMIN_CONTROLS)
+      })
     })
 
     it('shows plain text role badge for non-admin users', async () => {

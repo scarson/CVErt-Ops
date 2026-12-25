@@ -2,12 +2,14 @@
 <!-- ABOUTME: Admin+ can change roles, invite members, and remove members; RBAC-gated UI elements. -->
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, nextTick, useTemplateRef } from 'vue'
 import client from '@/lib/api/client'
 import { useOrgRequests, type OrgRequest } from '@/composables/useOrgRequests'
 import { useOrgRole } from '@/composables/useOrgRole'
+import { useReturnFocus } from '@/composables/useReturnFocus'
 import { problemMessage } from '@/lib/api/problems'
 import { rolesAssignableBy } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth'
 import PageState from '@/components/PageState.vue'
 import InviteMemberDialog from '@/components/settings/InviteMemberDialog.vue'
 import type { InvitationEntry } from '@/components/settings/InviteMemberDialog.vue'
@@ -62,6 +64,10 @@ const roleChangeError = ref('')
 const cancelError = ref('')
 const cancellingIds = ref<string[]>([])
 
+const heading = useTemplateRef<HTMLHeadingElement>('heading')
+const returnFocus = useReturnFocus(() => removeDialogOpen.value, heading)
+
+const auth = useAuthStore()
 const { role, atLeast } = useOrgRole()
 const userRole = computed(() => role.value ?? 'viewer')
 const isAdmin = computed(() => atLeast('admin'))
@@ -161,12 +167,16 @@ async function changeRole(userId: string, newRole: string) {
       params: { path: { org_id: orgId, user_id: userId } },
       body: { role: newRole },
     })
+    if (!fetchError && userId === auth.user?.user_id) auth.setOrgRole(orgId, data.role)
     if (!isCurrent()) return
 
     if (!fetchError) {
       members.value = members.value.map((m) =>
         m.user_id === userId ? { ...m, role: data.role } : m,
       )
+      await nextTick()
+      // A user who is no longer an admin has lost the control they used.
+      if (!isAdmin.value && document.activeElement === document.body) heading.value?.focus()
     } else {
       roleChangeError.value = 'Failed to change role. Please try again.'
       // Force re-render to snap Select back to actual role value.
@@ -268,7 +278,7 @@ defineExpose({ changeRole, rolesAssignableBy })
     <!-- Header -->
     <div class="flex items-center justify-between">
       <div>
-        <h1 class="text-2xl font-semibold tracking-tight">Members</h1>
+        <h1 ref="heading" tabindex="-1" class="text-2xl font-semibold tracking-tight">Members</h1>
         <p class="text-sm text-muted-foreground">
           Manage team members and roles
         </p>
@@ -365,7 +375,7 @@ defineExpose({ changeRole, rolesAssignableBy })
       </Table>
 
       <!-- Pending Invitations -->
-      <div v-if="invitations.length > 0 || invitationsStatus !== 'ready'" class="space-y-4">
+      <div v-if="isAdmin && (invitations.length > 0 || invitationsStatus !== 'ready')" class="space-y-4">
         <h2 class="text-lg font-semibold tracking-tight">Pending Invitations</h2>
         <p v-if="cancelError" class="text-sm text-destructive" role="alert">{{ cancelError }}</p>
         <PageState
@@ -428,7 +438,7 @@ defineExpose({ changeRole, rolesAssignableBy })
 
     <!-- Remove confirmation dialog -->
     <AlertDialog :open="removeDialogOpen" @update:open="removeDialogOpen = removing || $event">
-      <AlertDialogContent>
+      <AlertDialogContent @close-auto-focus="returnFocus">
         <AlertDialogHeader>
           <AlertDialogTitle>Remove member</AlertDialogTitle>
           <AlertDialogDescription>

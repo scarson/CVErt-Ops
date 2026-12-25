@@ -69,6 +69,15 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  // Records the user's role in an org after they changed it themselves, so the pages show the
+  // controls that the server still accepts from them.
+  function setOrgRole(orgId: string, role: string) {
+    const org = user.value?.orgs?.find((o) => o.org_id === orgId)
+    if (org) {
+      org.role = role
+    }
+  }
+
   // Records an org the user created, for when their memberships could not be loaded after it.
   // The server makes the creator its owner.
   function addCreatedOrg({ org_id, name }: Pick<UserOrg, 'org_id' | 'name'>) {
@@ -338,6 +347,7 @@ export const useAuthStore = defineStore('auth', () => {
     signInNotice,
     setActiveOrg,
     setOrgSuspended,
+    setOrgRole,
     addCreatedOrg,
     loadPersistedOrg,
     fetchMe,

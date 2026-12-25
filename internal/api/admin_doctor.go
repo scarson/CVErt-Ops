@@ -34,7 +34,6 @@ func (srv *Server) doctorHandler(w http.ResponseWriter, r *http.Request) {
 		JWTSecretPrevious:        string(jwtPrevious),
 		SMTPHost:                 smtpCfg.Host,
 		SMTPPort:                 smtpCfg.Port,
-		SMTPUsername:             smtpCfg.Username,
 		CORSAllowedOrigins:       srv.cfg.CORSAllowedOrigins,
 		CookieAuth:               true,
 		ServerAddr:               "http://" + srv.cfg.ListenAddr,

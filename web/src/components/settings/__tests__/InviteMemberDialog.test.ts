@@ -8,7 +8,7 @@ import { answerUnsavedChanges, isAskingAboutChanges } from '@/composables/useUns
 import { useAuthStore } from '@/stores/auth'
 import InviteMemberDialog from '@/components/settings/InviteMemberDialog.vue'
 import { clickTestId, findTestId, getInput, pressEscape, setInputValue } from '@/__tests__/dom'
-import { makeInvitation, ok, problem } from '@/__tests__/fixtures'
+import { makeInvitation, makeMailedInvitation, ok, problem } from '@/__tests__/fixtures'
 import { holdOrgRequests } from '@/__tests__/requests'
 
 vi.mock('vue-router', async () => ({
@@ -148,6 +148,30 @@ describe('InviteMemberDialog', () => {
     const successMsg = findTestId('invite-success')
     expect(successMsg).not.toBeNull()
     expect(successMsg!.textContent).toContain('Invitation sent')
+  })
+
+  it('says that no email went out, why, and what to do', async () => {
+    const entry = makeMailedInvitation({ email: 'newuser@example.com', email_error: 'no mail server is configured' })
+    mockInviteSuccess(entry)
+    await mountDialog()
+    await setInputValue('invite-email-input', 'newuser@example.com')
+    await clickTestId('send-invite-btn')
+    await flushPromises()
+
+    expect(findTestId('invite-success')).toBeNull()
+    const notice = findTestId('invite-no-email')!
+    expect(notice.getAttribute('role')).toBe('alert')
+    expect(notice.textContent).toContain(
+      'The invitation for newuser@example.com is stored, but no email went out: no mail server is configured.',
+    )
+    expect(notice.textContent).toContain('send the email again under Pending Invitations')
+    expect(wrapper.emitted('invited')).toEqual([[entry]])
+    expect(findTestId('send-invite-btn')).toBeNull()
+
+    await wrapper.setProps({ open: false })
+    await wrapper.setProps({ open: true })
+    await flushPromises()
+    expect(findTestId('invite-no-email')).toBeNull()
   })
 
   it('emits invited event on success', async () => {

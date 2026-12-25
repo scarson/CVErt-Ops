@@ -478,13 +478,39 @@ type createInvitationBody struct {
 	Role  string `json:"role"`
 }
 
-// invitationEntry is one row in invitation list/create responses.
-type invitationEntry struct {
+// InvitationEntry is one invitation in the list and in the answers to a create and a resend.
+type InvitationEntry struct {
 	ID        string `json:"id"`
 	Email     string `json:"email"`
 	Role      string `json:"role"`
 	ExpiresAt string `json:"expires_at"`
 	CreatedAt string `json:"created_at"`
+}
+
+// mailedInvitation is the answer to a request that creates an invitation or mails it again.
+type mailedInvitation struct {
+	InvitationEntry
+	EmailError string `json:"email_error,omitempty" doc:"Why no email went out, with the recipient's address if the mail server refused it. Absent if the mail server has taken the email. The invitation stands either way, and can be mailed again."`
+}
+
+// newMailedInvitation returns the answer for an invitation whose email ended with emailErr.
+func newMailedInvitation(inv *generated.OrgInvitation, emailErr error) mailedInvitation {
+	answer := mailedInvitation{InvitationEntry: newInvitationEntry(inv), EmailError: ""}
+	if orgErr := notify.ErrorForOrg(emailErr); orgErr != nil {
+		answer.EmailError = orgErr.Error()
+	}
+	return answer
+}
+
+// newInvitationEntry returns the row for an invitation.
+func newInvitationEntry(inv *generated.OrgInvitation) InvitationEntry {
+	return InvitationEntry{
+		ID:        inv.ID.String(),
+		Email:     inv.Email,
+		Role:      inv.Role,
+		ExpiresAt: inv.ExpiresAt.Format(time.RFC3339),
+		CreatedAt: inv.CreatedAt.Format(time.RFC3339),
+	}
 }
 
 // isBareEmail reports whether s is one email address and nothing else, as the email format of
@@ -582,7 +608,7 @@ func (srv *Server) createInvitationHandler(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Send invitation email (best-effort — don't fail the request if SMTP is down).
-	srv.sendInvitationEmail(r.Context(), smtpCfg, orgID, callerID, inv)
+	emailErr := srv.sendInvitationEmail(r.Context(), smtpCfg, orgID, callerID, inv)
 
 	srv.auditLog(r, audit.Entry{
 		OrgID:      orgID,
@@ -593,13 +619,7 @@ func (srv *Server) createInvitationHandler(w http.ResponseWriter, r *http.Reques
 		NewState:   map[string]any{"email": inv.Email, "role": inv.Role},
 	})
 	writeLocation(w, r, inv.ID.String())
-	writeJSON(w, http.StatusAccepted, invitationEntry{
-		ID:        inv.ID.String(),
-		Email:     inv.Email,
-		Role:      inv.Role,
-		ExpiresAt: inv.ExpiresAt.Format(time.RFC3339),
-		CreatedAt: inv.CreatedAt.Format(time.RFC3339),
-	})
+	writeJSON(w, http.StatusAccepted, newMailedInvitation(inv, emailErr))
 }
 
 // listInvitationsHandler handles GET /api/v1/orgs/{org_id}/invitations.
@@ -618,15 +638,9 @@ func (srv *Server) listInvitationsHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	entries := make([]invitationEntry, 0, len(rows))
-	for _, inv := range rows {
-		entries = append(entries, invitationEntry{
-			ID:        inv.ID.String(),
-			Email:     inv.Email,
-			Role:      inv.Role,
-			ExpiresAt: inv.ExpiresAt.Format(time.RFC3339),
-			CreatedAt: inv.CreatedAt.Format(time.RFC3339),
-		})
+	entries := make([]InvitationEntry, 0, len(rows))
+	for i := range rows {
+		entries = append(entries, newInvitationEntry(&rows[i]))
 	}
 	writeList(w, entries, "")
 }
@@ -713,7 +727,7 @@ func (srv *Server) resendInvitationHandler(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Send invitation email (best-effort).
-	srv.sendInvitationEmail(r.Context(), smtpCfg, orgID, callerID, inv)
+	emailErr := srv.sendInvitationEmail(r.Context(), smtpCfg, orgID, callerID, inv)
 
 	srv.auditLog(r, audit.Entry{
 		OrgID:      orgID,
@@ -723,13 +737,7 @@ func (srv *Server) resendInvitationHandler(w http.ResponseWriter, r *http.Reques
 		Success:    true,
 		Metadata:   map[string]any{"action_detail": "resend"},
 	})
-	writeJSON(w, http.StatusOK, invitationEntry{
-		ID:        inv.ID.String(),
-		Email:     inv.Email,
-		Role:      inv.Role,
-		ExpiresAt: inv.ExpiresAt.Format(time.RFC3339),
-		CreatedAt: inv.CreatedAt.Format(time.RFC3339),
-	})
+	writeJSON(w, http.StatusOK, newMailedInvitation(inv, emailErr))
 }
 
 // invitationMailLimits returns the limits on the invitation mail that sendInvitationEmail
@@ -752,29 +760,29 @@ func writeInvitationMailLimited(w http.ResponseWriter, limit *store.MailLimitErr
 }
 
 // sendInvitationEmail sends the invitation email via SMTP. Best-effort — logs
-// warnings on failure but never returns an error to the caller. The mail counts toward the
-// hourly limits (invitationMailLimits) whether or not it is delivered.
-func (srv *Server) sendInvitationEmail(ctx context.Context, smtpCfg notify.SmtpConfig, orgID, callerID uuid.UUID, inv *generated.OrgInvitation) {
+// warnings on failure and returns the error, which the answer tells the caller in the words
+// of notify.ErrorForOrg. The mail counts toward the hourly limits (invitationMailLimits) whether or not it is delivered.
+func (srv *Server) sendInvitationEmail(ctx context.Context, smtpCfg notify.SmtpConfig, orgID, callerID uuid.UUID, inv *generated.OrgInvitation) error {
 	if smtpCfg.Host == "" {
-		return
+		return notify.ErrNoMailServer
 	}
 	org, err := srv.store.GetOrgByID(ctx, orgID)
 	if err != nil {
 		slog.ErrorContext(ctx, "invitation email: get org", "error", err)
-		return
+		return err
 	}
 	inviter, err := srv.store.GetUserByID(ctx, callerID)
 	if err != nil {
 		slog.ErrorContext(ctx, "invitation email: get inviter", "error", err)
-		return
+		return err
 	}
 	if org == nil {
 		slog.WarnContext(ctx, "invitation email: org not found", "org_id", orgID)
-		return
+		return errors.New("org not found")
 	}
 	if inviter == nil {
 		slog.WarnContext(ctx, "invitation email: inviter not found", "user_id", callerID)
-		return
+		return errors.New("inviter not found")
 	}
 	inviteURL := srv.cfg.ExternalURL + "/invitations/" + inv.Token
 	subject, htmlBody, textBody, renderErr := notify.RenderInvitation(notify.InvitationData{
@@ -786,9 +794,11 @@ func (srv *Server) sendInvitationEmail(ctx context.Context, smtpCfg notify.SmtpC
 	})
 	if renderErr != nil {
 		slog.ErrorContext(ctx, "invitation email: render", "error", renderErr)
-		return
+		return renderErr
 	}
 	if emailErr := notify.EmailSend(ctx, smtpCfg, []string{inv.Email}, subject, htmlBody, textBody); emailErr != nil {
 		slog.WarnContext(ctx, "invitation email failed", "email", inv.Email, "error", emailErr)
+		return emailErr
 	}
+	return nil
 }

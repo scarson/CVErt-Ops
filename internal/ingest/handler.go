@@ -33,8 +33,8 @@ const pageReserve = 3 * time.Minute
 type Payload struct {
 	FeedName string `json:"feed_name"`
 	// RunPaused makes the job run although the feed is paused. It is set for a run an
-	// admin asked for while the feed was paused; any other job of a paused feed, a
-	// retry included, ends without a fetch.
+	// admin asked for while the feed was paused; any other job of a paused feed ends
+	// without a fetch.
 	RunPaused bool `json:"run_paused,omitempty"`
 }
 
@@ -325,7 +325,7 @@ func handlerWithStore(syncSt HandlerStore, mergeSt merge.Store, client *http.Cli
 			// all unreadable is not empty, and the limit of those ends such a loop. Nor does
 			// a page end the run that passed over a part of the source without records and
 			// moved the cursor: the source ends, and so does the job time.
-			if len(result.Patches) == 0 && result.Unreadable.Count == 0 && !(result.PassedEmpty && cursorMoved) {
+			if len(result.Patches) == 0 && result.Unreadable.Count == 0 && (!result.PassedEmpty || !cursorMoved) {
 				break
 			}
 

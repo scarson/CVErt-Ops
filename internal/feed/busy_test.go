@@ -149,8 +149,12 @@ func TestDo_StopsWaitingWhenTheContextEnds(t *testing.T) {
 			t.Fatal(err)
 		}
 		started := time.Now()
-		if resp, err := Do(&http.Client{Transport: source}, req); !errors.Is(err, context.Canceled) {
-			t.Errorf("Do = %v, %v; want the context's error", resp, err)
+		resp, err := Do(&http.Client{Transport: source}, req)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("Do error = %v, want the context's", err)
 		}
 		if waited := time.Since(started); waited != 3*time.Second || len(source.at) != 1 {
 			t.Errorf("ended after %v and %d requests, want 3s and 1", waited, len(source.at))

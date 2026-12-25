@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +18,7 @@ import (
 
 // changedBucket lists n changed advisories, Go/GO-2026-1 and up, and has those in present.
 func changedBucket(n int, present ...int) *testBucket {
-	key := func(i int) string { return "Go/GO-2026-" + string(rune('0'+i)) }
+	key := func(i int) string { return "Go/GO-2026-" + strconv.Itoa(i) }
 	var lines []string
 	for i := 1; i <= n; i++ {
 		lines = append(lines, csvLine(changeBase, key(i)))

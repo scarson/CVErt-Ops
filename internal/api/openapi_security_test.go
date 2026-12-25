@@ -112,6 +112,19 @@ func newSecurityFixtureOn(t *testing.T, db *testutil.TestDB) *securityFixture {
 	return &securityFixture{server: ts, api: srv, db: db, orgID: org.ID, keys: keys, session: session, siteAdmin: siteAdmin}
 }
 
+// makeOwnerSiteAdmin gives the site admin flag, which one user holds, to the org's owner.
+func (f *securityFixture) makeOwnerSiteAdmin(t *testing.T, ownerID uuid.UUID) {
+	t.Helper()
+	for _, query := range []string{
+		`UPDATE users SET is_site_admin = false WHERE id <> $1`,
+		`UPDATE users SET is_site_admin = true WHERE id = $1`,
+	} {
+		if _, err := f.db.DB().ExecContext(t.Context(), query, ownerID); err != nil {
+			t.Fatalf("move the site admin flag: %v", err)
+		}
+	}
+}
+
 // fillPath substitutes path parameters. IDs are random, so a request that passes
 // its authorization checks ends in a 404 or validation error rather than changing
 // the fixture's org.

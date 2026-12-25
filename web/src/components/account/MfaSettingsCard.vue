@@ -3,7 +3,6 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
 import client from '@/lib/api/client'
 import type { components } from '@/lib/api/schema'
 import { PROBLEM_INVALID_PASSWORD, problemDetail, problemType } from '@/lib/api/problems'
@@ -13,6 +12,7 @@ import { Button } from '@/components/ui/button'
 import MfaEnrollment from '@/components/mfa/MfaEnrollment.vue'
 import RecoveryCodesDisplay from '@/components/mfa/RecoveryCodesDisplay.vue'
 import PasswordConfirmDialog from './PasswordConfirmDialog.vue'
+import SignInAgain from './SignInAgain.vue'
 
 type MfaStatus = components['schemas']['MfaMethodsOutputBody']
 type RequiredReason = components['schemas']['MFARequiredReason']
@@ -26,15 +26,11 @@ const METHOD_LABELS: Record<string, string> = {
 const LOW_RECOVERY_CODES = 2
 
 const auth = useAuthStore()
-const route = useRoute()
-const router = useRouter()
 
 const status = ref<MfaStatus | null>(null)
 const loadError = ref('')
 const adding = ref(false)
 const signInTooOld = ref(false)
-const signingOut = ref(false)
-const signOutError = ref('')
 const shownCodes = ref<string[] | null>(null)
 const action = ref<PasswordAction | null>(null)
 const actionBusy = ref(false)
@@ -97,20 +93,6 @@ function onEnrolled(codes: string[]) {
 function onRecentSignInRequired() {
   adding.value = false
   signInTooOld.value = true
-}
-
-// Signs out and brings the user back to this page after the next sign-in.
-async function signInAgain() {
-  signingOut.value = true
-  signOutError.value = ''
-  const result = await auth.logout()
-  signingOut.value = false
-  if (!result.success) {
-    signOutError.value = result.error ?? 'Could not sign out'
-    return
-  }
-  auth.signInNotice = 'Sign in again to add a two-factor method.'
-  router.push({ name: 'login', query: { redirect: route.fullPath } })
 }
 
 function onCodesSaved() {
@@ -235,10 +217,7 @@ async function runAction(password: string) {
             class="max-w-md space-y-3 rounded-md border p-4 text-sm outline-none"
           >
             <p id="sign-in-too-old">You signed in more than 10 minutes ago. Sign in again to add a method.</p>
-            <p v-if="signOutError" class="text-destructive" role="alert">{{ signOutError }}</p>
-            <Button variant="outline" data-testid="sign-in-again" :disabled="signingOut" @click="signInAgain">
-              Sign out and sign in again
-            </Button>
+            <SignInAgain notice="Sign in again to add a two-factor method." />
           </div>
           <template v-else-if="canAddMethod">
             <p v-if="!hasPassword" class="text-sm text-muted-foreground">

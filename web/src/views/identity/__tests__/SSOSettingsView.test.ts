@@ -171,6 +171,8 @@ describe('SSOSettingsView', () => {
       expect(mockGET.mock.lastCall![1]).toMatchObject({ params: { path: { org_id: 'org-2' } } })
       expect(getInput('sso-display-name').value).toBe('Globex')
       expect(getInput('sso-client-secret').value).toBe('')
+      expect(getInput('sso-redirect-sign-in').value).toContain('/auth/oidc/org-2/callback')
+      expect(getInput('sso-redirect-link').value).toContain('/auth/oidc/org-2/link-callback')
     })
 
     it('drops the answer to a save that arrives after a switch', async () => {
@@ -206,8 +208,8 @@ describe('SSOSettingsView', () => {
 
     it('shows the redirect URIs to register', () => {
       const origin = window.location.origin
-      expect(getInput('sso-redirect-sign-in').value).toBe(`${origin}/api/v1/auth/oidc/callback`)
-      expect(getInput('sso-redirect-link').value).toBe(`${origin}/api/v1/auth/oidc/link-callback`)
+      expect(getInput('sso-redirect-sign-in').value).toBe(`${origin}/api/v1/auth/oidc/org-1/callback`)
+      expect(getInput('sso-redirect-link').value).toBe(`${origin}/api/v1/auth/oidc/org-1/link-callback`)
       expect(wrapper.text()).toContain('EXTERNAL_URL')
     })
 

@@ -1391,6 +1391,14 @@ func TestAudit_SSOOperations(t *testing.T) {
 	})
 
 	t.Run("Delete", func(t *testing.T) {
+		conn, err := db.GetSSOConnection(ctx, orgID)
+		if err != nil || conn == nil {
+			t.Fatalf("GetSSOConnection = %v (%v)", conn, err)
+		}
+		owner := mustParseUUID(t, reg.UserID)
+		if err := db.LinkSSOIdentity(ctx, conn.ID, conn.IssuerUrl, owner, "subject", "audit@example.com"); err != nil {
+			t.Fatalf("LinkSSOIdentity: %v", err)
+		}
 		resp := doDeleteSSO(t, ctx, ts, token, reg.OrgID)
 		defer resp.Body.Close() //nolint:errcheck,gosec // G104
 		if resp.StatusCode != http.StatusNoContent {
@@ -1402,6 +1410,9 @@ func TestAudit_SSOOperations(t *testing.T) {
 		entry := findAuditEntry(t, db, orgID, "sso_connection", "delete")
 		if entry == nil {
 			t.Fatal("no audit entry for SSO delete")
+		}
+		if got := string(entry.NewState); !strings.Contains(strings.ReplaceAll(got, " ", ""), `"identity_links_removed":1`) {
+			t.Errorf("new state = %s, want one link removed", got)
 		}
 		if !entry.Success {
 			t.Error("expected success=true")

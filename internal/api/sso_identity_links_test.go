@@ -173,18 +173,19 @@ func TestOIDCCallbacks_IssuerChangedMeanwhile(t *testing.T) {
 		var db *testutil.TestDB
 		var mock *testutil.MockOIDC
 		var linkSubject func(connID string)
-		db, ts, mock, _, connID := newCallback(t, func(ts *httptest.Server, orgID, connID string) {
+		db, ts, mock, orgID, connID := newCallback(t, func(ts *httptest.Server, orgID, connID string) {
 			changeIssuer(t, ts, orgID)
 			linkSubject(connID)
 		})
 		// The subject belongs to a user under the issuer the connection changes to.
 		user := db.MustCreateUser(t, ctx, "linked@example.com", "Linked", "", 0)
+		db.MustCreateOrgMember(t, ctx, mustParseUUID(t, orgID), user.ID, "member")
 		linkSubject = func(connID string) {
 			if err := db.UpsertUserIdentity(ctx, user.ID, "oidc:"+connID, mock.Sub, user.Email); err != nil {
 				t.Errorf("UpsertUserIdentity: %v", err)
 			}
 		}
-		status, header := runOIDCCallbackAnswer(t, ts, mock, connID)
+		status, header := runOIDCCallbackAnswer(t, ts, mock, orgID, connID)
 		if status != http.StatusForbidden {
 			t.Errorf("callback = %d, want 403", status)
 		}
@@ -204,7 +205,7 @@ func TestOIDCCallbacks_IssuerChangedMeanwhile(t *testing.T) {
 		token := cookieValue(login, "access_token")
 		flow := doLinkInit(t, ctx, ts, orgID, token)
 		mock.SetNonce(flow.nonce)
-		resp := doLinkCallback(t, ctx, ts, flow.state, flow.cookie, requestCookie("access_token", token))
+		resp := doLinkCallback(t, ctx, ts, orgID, flow.state, flow.cookie, requestCookie("access_token", token))
 		requireLinkOutcome(t, resp, orgID, "changed")
 		if links := identityLinks(t, ctx, db, "oidc:"+connID); len(links) != 0 {
 			t.Errorf("links of the connection = %v, want none", links)

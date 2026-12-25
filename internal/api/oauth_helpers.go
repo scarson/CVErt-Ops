@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/scarson/cvert-ops/internal/secure"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
@@ -93,73 +94,83 @@ func generateOAuthState() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// setStateCookie sets the oauth_state HttpOnly cookie with a 5-minute expiry.
-// SameSite=Lax is REQUIRED (not Strict) — the callback is a cross-site redirect.
-func (srv *Server) setStateCookie(w http.ResponseWriter, state string) {
-	http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124: HttpOnly and SameSite=Lax are set; Secure follows COOKIE_SECURE, which validateConfig requires for HTTPS deployments
-		Name:     "oauth_state",
-		Value:    state,
+// Purposes of a sign-in state for the providers that the server's configuration names. An SSO
+// connection's is ssoStatePurpose. None is the end of another.
+const (
+	gitHubStatePurpose = "github"
+	googleStatePurpose = "google"
+)
+
+// newSignInState returns the state of a sign-in that is starting: a random value and the purpose,
+// which takeSignInState compares, so that a state finishes only the kind of sign-in it was made for.
+func newSignInState(purpose string) (string, error) {
+	random, err := generateOAuthState()
+	if err != nil {
+		return "", err
+	}
+	return random + "_" + purpose, nil
+}
+
+// signInFlowCookie returns a cookie that carries a started sign-in to the provider's callback. It
+// is sent to that callback only, so sign-ins with several providers can run side by side in one
+// browser; with one provider, the last one started counts. SameSite=Lax is REQUIRED (not
+// Strict): the callback is a cross-site redirect.
+func (srv *Server) signInFlowCookie(name, value, callbackPath string, maxAge int) *http.Cookie {
+	return &http.Cookie{ //nolint:gosec,exhaustruct // G124: HttpOnly and SameSite=Lax are set; Secure follows COOKIE_SECURE, which validateConfig requires for HTTPS deployments
+		Name:     name,
+		Value:    value,
 		HttpOnly: true,
 		Secure:   srv.cfg.CookieSecure,
 		SameSite: http.SameSiteLaxMode, // NOT Strict — cross-site callback
-		MaxAge:   300,                  // 5 minutes
-		Path:     "/",
-	})
+		MaxAge:   maxAge,
+		Path:     callbackPath,
+	}
 }
 
-// validateStateCookie reads and deletes the oauth_state cookie, returning an error
-// if the cookie is missing or its value doesn't match the stateParam from the query string.
-func (srv *Server) validateStateCookie(r *http.Request, w http.ResponseWriter, stateParam string) error {
+// signInFlowMaxAge is how many seconds the person has at the provider.
+const signInFlowMaxAge = 300
+
+// setStateCookie sets the oauth_state HttpOnly cookie with a 5-minute expiry.
+func (srv *Server) setStateCookie(w http.ResponseWriter, state, callbackPath string) {
+	http.SetCookie(w, srv.signInFlowCookie("oauth_state", state, callbackPath, signInFlowMaxAge))
+}
+
+// errStateOfAnotherSignIn reports a state that does not name the sign-in the callback finishes.
+var errStateOfAnotherSignIn = errors.New("it was made for another sign-in")
+
+// takeSignInState checks that the callback's state parameter is the one in the oauth_state cookie
+// and was made for purpose, and deletes the cookie (one-time use). A state that is not the
+// cookie's leaves it: the cookie belongs to a sign-in started later, which can still finish.
+func (srv *Server) takeSignInState(w http.ResponseWriter, r *http.Request, callbackPath, purpose string) error {
 	cookie, err := r.Cookie("oauth_state")
 	if err != nil {
 		return errors.New("missing oauth_state cookie")
 	}
-	// Delete the cookie immediately (one-time use).
-	http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124: HttpOnly and SameSite=Lax are set; Secure follows COOKIE_SECURE, which validateConfig requires for HTTPS deployments
-		Name:     "oauth_state",
-		Value:    "",
-		HttpOnly: true,
-		Secure:   srv.cfg.CookieSecure,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   -1,
-		Path:     "/",
-	})
-	if subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(stateParam)) != 1 {
+	state := r.URL.Query().Get("state")
+	if subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(state)) != 1 {
 		return errors.New("oauth_state mismatch")
+	}
+	http.SetCookie(w, srv.signInFlowCookie("oauth_state", "", callbackPath, -1))
+	// The random part is hex, so the first underscore ends it.
+	if _, madeFor, _ := strings.Cut(state, "_"); madeFor != purpose {
+		return errStateOfAnotherSignIn
 	}
 	return nil
 }
 
-// setNonceCookie sets the oidc_nonce HttpOnly cookie for Google OIDC nonce verification.
-// SameSite=Lax required — same cross-site redirect reasoning as state.
-func (srv *Server) setNonceCookie(w http.ResponseWriter, nonce string) {
-	http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124: HttpOnly and SameSite=Lax are set; Secure follows COOKIE_SECURE, which validateConfig requires for HTTPS deployments
-		Name:     "oidc_nonce",
-		Value:    nonce,
-		HttpOnly: true,
-		Secure:   srv.cfg.CookieSecure,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   300, // 5 minutes
-		Path:     "/",
-	})
+// setNonceCookie sets the oidc_nonce HttpOnly cookie, whose value the ID token must carry.
+func (srv *Server) setNonceCookie(w http.ResponseWriter, nonce, callbackPath string) {
+	http.SetCookie(w, srv.signInFlowCookie("oidc_nonce", nonce, callbackPath, signInFlowMaxAge))
 }
 
 // validateNonceCookie reads and deletes the oidc_nonce cookie, returning its value.
 // Returns an error if the cookie is missing.
-func (srv *Server) validateNonceCookie(r *http.Request, w http.ResponseWriter) (string, error) {
+func (srv *Server) validateNonceCookie(r *http.Request, w http.ResponseWriter, callbackPath string) (string, error) {
 	cookie, err := r.Cookie("oidc_nonce")
 	if err != nil {
 		return "", errors.New("missing oidc_nonce cookie")
 	}
 	// Delete the cookie immediately (one-time use).
-	http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124: HttpOnly and SameSite=Lax are set; Secure follows COOKIE_SECURE, which validateConfig requires for HTTPS deployments
-		Name:     "oidc_nonce",
-		Value:    "",
-		HttpOnly: true,
-		Secure:   srv.cfg.CookieSecure,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   -1,
-		Path:     "/",
-	})
+	http.SetCookie(w, srv.signInFlowCookie("oidc_nonce", "", callbackPath, -1))
 	return cookie.Value, nil
 }

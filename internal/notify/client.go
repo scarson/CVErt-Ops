@@ -3,7 +3,6 @@
 package notify
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -98,6 +97,30 @@ func (d PrivateDestinations) Allows(host string) bool {
 	return ok
 }
 
+// blockedNetworks are the IPv4 networks that safeurl's default policy blocks. safeurl does
+// not export its list, and CheckDestination needs one to read. The client's policy names
+// them too, so an address the check refuses is one the client refuses, whatever safeurl
+// blocks. IPv6 needs no list: the policy allows no IPv6 address.
+var blockedNetworks = []string{
+	"0.0.0.0/8",
+	"10.0.0.0/8",
+	"100.64.0.0/10",
+	"127.0.0.0/8",
+	"168.63.129.16/32",
+	"169.254.0.0/16",
+	"172.16.0.0/12",
+	"192.0.0.0/24",
+	"192.0.2.0/24",
+	"192.88.99.0/24",
+	"192.168.0.0/16",
+	"198.18.0.0/15",
+	"198.51.100.0/24",
+	"203.0.113.0/24",
+	"224.0.0.0/4",
+	"240.0.0.0/4",
+	"255.255.255.255/32",
+}
+
 // safeurlConfig returns the policy a BuildSafeClient client applies to requests for hosts
 // that are listed private destinations, or to all others. For a listed host the IP
 // allowlist is exactly the listed networks, and the listed ports are added to 80 and 443.
@@ -110,14 +133,17 @@ func (d PrivateDestinations) safeurlConfig(listed bool) *safeurl.Config {
 		// SetAllowedPorts replaces safeurl's default of 80 and 443, so restate them.
 		policy.SetAllowedIPsCIDR(d.cidrs...).
 			SetAllowedPorts(append([]int{80, 443}, d.ports...)...)
+	} else {
+		policy.SetBlockedIPsCIDR(blockedNetworks...)
 	}
 	return policy.Build()
 }
 
 // CheckDestination returns why a client from BuildSafeClient(d) refuses every request to
-// u, an http or https URL with a host, or nil. It applies the client's own policy to the
-// port and to a host that is an IP address. It looks no name up: the client judges each
-// address of a host name when it sends, so a nil result allows nothing by itself.
+// u, an http or https URL with a host, or nil. It reads the client's own policy for the
+// port and for a host that is an IP address, and uses no network. It looks no name up: the
+// client judges each address of a host name when it sends, so a nil result allows nothing
+// by itself.
 func (d PrivateDestinations) CheckDestination(u *url.URL) error {
 	host := u.Hostname()
 	policy := d.safeurlConfig(d.Allows(host))
@@ -141,26 +167,20 @@ func (d PrivateDestinations) CheckDestination(u *url.URL) error {
 	if addr.Is6() && !policy.IsIPv6Enabled {
 		return errors.New("IPv6 addresses are not supported")
 	}
-	if refusesAddress(policy, net.JoinHostPort(addr.String(), port)) {
+	if refusesAddress(policy, addr.AsSlice()) {
 		return fmt.Errorf("the address %s is not one this server sends to", host)
 	}
 	return nil
 }
 
-// refusesAddress reports whether the policy refuses to connect to address, an IP address
-// and port. The addresses safeurl blocks are not exported, so this asks its guard, which
-// runs before a socket is connected. The socket is UDP, and connecting one sends nothing.
-func refusesAddress(policy *safeurl.Config, address string) bool {
-	transport, ok := safeurl.Client(policy).Client.Transport.(*http.Transport)
-	if !ok {
-		return false
+// refusesAddress reports whether the policy refuses to connect to ip: one outside the
+// allowed networks if the policy has any, otherwise one in a blocked network.
+func refusesAddress(policy *safeurl.Config, ip net.IP) bool {
+	containsIP := func(network net.IPNet) bool { return network.Contains(ip) }
+	if policy.AllowedIPsCIDR != nil {
+		return !slices.ContainsFunc(policy.AllowedIPsCIDR, containsIP)
 	}
-	conn, err := transport.DialContext(context.Background(), "udp", address)
-	if err != nil {
-		return errors.As(err, new(*safeurl.AllowedIPError))
-	}
-	_ = conn.Close()
-	return false
+	return slices.ContainsFunc(policy.BlockedIPsCIDR, containsIP)
 }
 
 // canonicalHost lowercases a host name and rewrites an IP literal in its

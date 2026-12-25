@@ -3105,7 +3105,7 @@ A rate limiter was built (`ipRateLimiter` with per-IP token buckets) but never w
 
 ### ARCH-36: Atomic First-User Bootstrap
 
-The first-user org bootstrap did `CountUsers()` -> `CreateUser()` -> `if priorCount == 0 { CreateOrgWithOwner() }`. Two concurrent registrations on a fresh instance could both see `priorCount == 0`, creating two default orgs. `store.SignUpUser` is a single store method: under `pg_advisory_xact_lock`, one statement creates the user and decides whether it is the first, and the same transaction gives the first user the org and, with a password, the site admin role. A failure leaves none of them, so the next attempt is again the first. Any "check then act" pattern on shared mutable state needs atomicity.
+The first-user org bootstrap did `CountUsers()` -> `CreateUser()` -> `if priorCount == 0 { CreateOrgWithOwner() }`. Two concurrent registrations on a fresh instance could both see `priorCount == 0`, creating two default orgs. `store.SignUpUser` is a single store method: under `pg_advisory_xact_lock`, one statement creates the user and decides whether it is the first, and the same transaction gives the first user the org and, with a password, the site admin role. A failure leaves none of them, so the next attempt is again the first. In `invite-only` mode the same statement creates nothing if a user exists (`SignUp.FirstUserOnly`): a mutex in the process cannot decide this, because another server process does not see it. Any "check then act" pattern on shared mutable state needs atomicity.
 
 ---
 

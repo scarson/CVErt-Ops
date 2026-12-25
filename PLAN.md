@@ -1006,7 +1006,7 @@ Watchlists, watchlist items, alert rules and scheduled reports are shared org re
 - Integration tests cover each role × each endpoint = expected allow/deny.
 - The `owner` role cannot be assigned through the role-assignment endpoint or an invitation.
 
-**Self-hosted first user:** the first user is assigned `owner` of a default org, and becomes site admin if they registered with a password (a first user who signs in through GitHub or Google does not). Registration never makes a later user site admin, whoever holds the role: a user is the first only if no user exists before it, however created and whether or not disabled. The user, the role and the org are created in one transaction (`SignUpUser`), and sign-ups run one at a time, so exactly one of several concurrent ones is first. This avoids requiring org setup ceremony for simple deployments. Any signed-in user can create further orgs (`POST /api/v1/orgs`).
+**Self-hosted first user:** the first user is assigned `owner` of a default org, and becomes site admin if they registered with a password (a first user who signs in through GitHub or Google does not). Registration never makes a later user site admin, whoever holds the role: a user is the first only if no user exists before it, however created and whether or not disabled. The user, the role and the org are created in one transaction (`SignUpUser`), and sign-ups run one at a time under a database lock, so exactly one of several concurrent ones is first, also with several server processes. In `invite-only` mode the same transaction refuses a registration if a user exists. This avoids requiring org setup ceremony for simple deployments. Any signed-in user can create further orgs (`POST /api/v1/orgs`).
 
 ### 7.4 Multi-Factor Authentication
 

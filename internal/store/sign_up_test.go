@@ -4,16 +4,33 @@ package store_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/scarson/cvert-ops/internal/store"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
 const signUpHash = "$argon2id$stub"
+
+// signUp describes a sign-up with the password hash, or one without a password if hash is "".
+func signUp(email, displayName, hash string) store.SignUp {
+	version := 0
+	if hash != "" {
+		version = 1
+	}
+	return store.SignUp{Email: email, DisplayName: displayName, PasswordHash: hash, PasswordHashVersion: version}
+}
+
+// forFirstUserOnly returns s as invite-only mode signs a person up.
+func forFirstUserOnly(s store.SignUp) store.SignUp {
+	s.FirstUserOnly = true
+	return s
+}
 
 // requireSiteAdmin requires want to be the only site admin, or nobody to be one if want
 // is uuid.Nil.
@@ -57,17 +74,21 @@ func TestSignUpUser_FirstUser(t *testing.T) {
 	for _, tc := range []struct {
 		name, hash    string
 		hashVersion   int
+		firstUserOnly bool
 		wantSiteAdmin bool
 	}{
-		{"with a password", signUpHash, 1, true},
-		{"through a provider", "", 0, false},
+		{"with a password", signUpHash, 1, false, true},
+		{"with a password, for the first user only", signUpHash, 1, true, true},
+		{"through a provider", "", 0, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := testutil.NewTestDB(t)
 			ctx := t.Context()
 
-			first, org, err := s.AppStore.SignUpUser(ctx, " Alice@example.com ", "Alice", tc.hash, tc.hashVersion)
+			params := signUp(" Alice@example.com ", "Alice", tc.hash)
+			params.FirstUserOnly = tc.firstUserOnly
+			first, org, err := s.AppStore.SignUpUser(ctx, params)
 			if err != nil {
 				t.Fatalf("SignUpUser(first): %v", err)
 			}
@@ -86,7 +107,7 @@ func TestSignUpUser_FirstUser(t *testing.T) {
 			}
 			requireSiteAdmin(t, ctx, s, wantAdmin)
 
-			second, org, err := s.AppStore.SignUpUser(ctx, "bob@example.com", "Bob", signUpHash, 1)
+			second, org, err := s.AppStore.SignUpUser(ctx, signUp("bob@example.com", "Bob", signUpHash))
 			if err != nil {
 				t.Fatalf("SignUpUser(second): %v", err)
 			}
@@ -100,12 +121,12 @@ func TestSignUpUser_FirstUser(t *testing.T) {
 
 // TestSignUpUser_EarlierUserInAnyState covers what makes a sign-up not the first: any
 // earlier user, however created and whatever has happened to it since, also when nobody
-// holds the site admin role.
+// holds the site admin role. A sign-up for the first user only is refused in all of them.
 func TestSignUpUser_EarlierUserInAnyState(t *testing.T) {
 	t.Parallel()
 	signUpFirst := func(t *testing.T, s *testutil.TestDB) *generated.User {
 		t.Helper()
-		first, _, err := s.SignUpUser(t.Context(), "first@example.com", "First", signUpHash, 1)
+		first, _, err := s.SignUpUser(t.Context(), signUp("first@example.com", "First", signUpHash))
 		if err != nil {
 			t.Fatalf("SignUpUser(first): %v", err)
 		}
@@ -161,8 +182,20 @@ func TestSignUpUser_EarlierUserInAnyState(t *testing.T) {
 			ctx := t.Context()
 			siteAdmin := tc.arrange(t, s)
 			requireSiteAdmin(t, ctx, s, siteAdmin)
+			before, err := s.CountUsers(ctx)
+			if err != nil {
+				t.Fatalf("CountUsers: %v", err)
+			}
 
-			later, org, err := s.SignUpUser(ctx, "later@example.com", "Later", signUpHash, 1)
+			user, org, err := s.SignUpUser(ctx, forFirstUserOnly(signUp("refused@example.com", "Refused", signUpHash)))
+			if !errors.Is(err, store.ErrUserExists) || user != nil || org != nil {
+				t.Errorf("SignUpUser(first user only) = %+v, %+v, %v; want ErrUserExists alone", user, org, err)
+			}
+			if n, err := s.CountUsers(ctx); err != nil || n != before {
+				t.Errorf("CountUsers after the refusal = %d, %v; want %d", n, err, before)
+			}
+
+			later, org, err := s.SignUpUser(ctx, signUp("later@example.com", "Later", signUpHash))
 			if err != nil {
 				t.Fatalf("SignUpUser(later): %v", err)
 			}
@@ -177,18 +210,21 @@ func TestSignUpUser_EarlierUserInAnyState(t *testing.T) {
 // TestSignUpUser_ConcurrentFirst starts two sign-ups on an empty installation while the
 // test holds the sign-up lock, so both are under way before either creates its user.
 // Postgres grants the lock in the order the two asked for it: the earlier one is the
-// first user and gets what a first user gets, and the other succeeds as a later user.
+// first user and gets what a first user gets. The other succeeds as a later user, or is
+// refused if both are for the first user only.
 func TestSignUpUser_ConcurrentFirst(t *testing.T) {
 	t.Parallel()
 	const provider = ""
 	for _, tc := range []struct {
 		name          string
 		hashes        [2]string
+		firstUserOnly bool
 		wantSiteAdmin bool
 	}{
-		{"two passwords", [2]string{signUpHash, signUpHash}, true},
-		{"password then provider", [2]string{signUpHash, provider}, true},
-		{"provider then password", [2]string{provider, signUpHash}, false},
+		{"two passwords", [2]string{signUpHash, signUpHash}, false, true},
+		{"password then provider", [2]string{signUpHash, provider}, false, true},
+		{"provider then password", [2]string{provider, signUpHash}, false, false},
+		{"for the first user only", [2]string{signUpHash, signUpHash}, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -212,10 +248,12 @@ func TestSignUpUser_ConcurrentFirst(t *testing.T) {
 			)
 			names := [2]string{"Early", "Late"}
 			for i, hash := range tc.hashes {
+				params := signUp(strings.ToLower(names[i])+"@example.com", names[i], hash)
+				params.FirstUserOnly = tc.firstUserOnly
 				finished[i] = make(chan struct{})
 				go func() {
 					defer close(finished[i])
-					users[i], orgs[i], errs[i] = s.SignUpUser(ctx, strings.ToLower(names[i])+"@example.com", names[i], hash, 1)
+					users[i], orgs[i], errs[i] = s.SignUpUser(ctx, params)
 				}()
 				s.WaitForLockWaiters(t, ctx, "name: LockSignUp", i+1, finished[i])
 			}
@@ -224,9 +262,20 @@ func TestSignUpUser_ConcurrentFirst(t *testing.T) {
 			}
 			for i := range finished {
 				<-finished[i]
-				if errs[i] != nil {
-					t.Fatalf("SignUpUser(%s): %v", names[i], errs[i])
-				}
+			}
+			if errs[0] != nil {
+				t.Fatalf("SignUpUser(Early): %v", errs[0])
+			}
+			var wantLate error
+			wantUsers := int64(2)
+			if tc.firstUserOnly {
+				wantLate, wantUsers = store.ErrUserExists, 1
+			}
+			if !errors.Is(errs[1], wantLate) {
+				t.Fatalf("SignUpUser(Late) error = %v, want %v", errs[1], wantLate)
+			}
+			if n, err := s.CountUsers(ctx); err != nil || n != wantUsers {
+				t.Errorf("CountUsers = %d, %v; want %d", n, err, wantUsers)
 			}
 
 			requireFirstUserOrg(t, ctx, s, orgs[0], "Early's Organization", users[0].ID)
@@ -254,7 +303,7 @@ func TestSignUpUser_FailureLeavesNothing(t *testing.T) {
 		t.Fatalf("add refusing constraint: %v", err)
 	}
 
-	user, org, err := s.SignUpUser(ctx, "first@example.com", "First", signUpHash, 1)
+	user, org, err := s.SignUpUser(ctx, signUp("first@example.com", "First", signUpHash))
 	if err == nil || !strings.Contains(err.Error(), "test_refuse_owner") {
 		t.Fatalf("SignUpUser error = %v, want one naming test_refuse_owner", err)
 	}
@@ -273,10 +322,39 @@ func TestSignUpUser_FailureLeavesNothing(t *testing.T) {
 	if _, err := s.Pool().Exec(ctx, "ALTER TABLE org_members DROP CONSTRAINT test_refuse_owner"); err != nil {
 		t.Fatalf("drop refusing constraint: %v", err)
 	}
-	user, org, err = s.SignUpUser(ctx, "first@example.com", "First", signUpHash, 1)
+	user, org, err = s.SignUpUser(ctx, signUp("first@example.com", "First", signUpHash))
 	if err != nil {
 		t.Fatalf("SignUpUser(again): %v", err)
 	}
 	requireFirstUserOrg(t, ctx, s, org, "First's Organization", user.ID)
 	requireSiteAdmin(t, ctx, s, user.ID)
+}
+
+// TestSignUpUser_AddressTaken signs up with an address that another account has in another
+// letter case. The error is the unique violation of the address, which callers answer as a
+// conflict, and nothing is written. A sign-up for the first user only is refused because a
+// user exists, so its error does not depend on the address.
+func TestSignUpUser_AddressTaken(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := t.Context()
+	first, _, err := s.SignUpUser(ctx, signUp("first@example.com", "First", signUpHash))
+	if err != nil {
+		t.Fatalf("SignUpUser(first): %v", err)
+	}
+
+	for _, tc := range []struct{ name, hash string }{{"with a password", signUpHash}, {"through a provider", ""}} {
+		taken := signUp(" FIRST@Example.com", "Second", tc.hash)
+		user, org, err := s.SignUpUser(ctx, taken)
+		if err == nil || !strings.Contains(err.Error(), "users_email_lower_uq") || user != nil || org != nil {
+			t.Errorf("%s: SignUpUser = %+v, %+v, %v; want only the violation of users_email_lower_uq", tc.name, user, org, err)
+		}
+		if _, _, err := s.SignUpUser(ctx, forFirstUserOnly(taken)); !errors.Is(err, store.ErrUserExists) {
+			t.Errorf("%s: SignUpUser(first user only) error = %v, want ErrUserExists", tc.name, err)
+		}
+	}
+	if n, err := s.CountUsers(ctx); err != nil || n != 1 {
+		t.Errorf("CountUsers = %d, %v; want 1", n, err)
+	}
+	requireSiteAdmin(t, ctx, s, first.ID)
 }

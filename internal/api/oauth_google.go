@@ -9,6 +9,8 @@ import (
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
+
+	"github.com/scarson/cvert-ops/internal/store"
 )
 
 // googleClaims holds the subset of Google ID token claims we use.
@@ -133,7 +135,7 @@ func (srv *Server) googleCallbackHandler(w http.ResponseWriter, r *http.Request)
 		if displayName == "" {
 			displayName = claims.Email
 		}
-		user, _, err = srv.store.SignUpUser(ctx, claims.Email, displayName, "", 0)
+		user, _, err = srv.store.SignUpUser(ctx, store.SignUp{Email: claims.Email, DisplayName: displayName})
 		if err != nil {
 			if pgErrCode(err) == "23505" {
 				http.Error(w, "email already registered via another method", http.StatusConflict)

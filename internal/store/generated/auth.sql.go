@@ -528,6 +528,7 @@ INSERT INTO users (email, display_name, password_hash, password_hash_version, is
 SELECT $1::text, $2::text, $3::text, $4::int,
        installation.is_empty AND $3::text IS NOT NULL
 FROM installation
+WHERE installation.is_empty OR NOT $5::boolean
 RETURNING users.id, users.email, users.display_name, users.password_hash, users.password_hash_version, users.token_version, users.created_at, users.last_login_at, users.is_site_admin, users.email_verified, users.disabled_at, users.locked_at, users.failed_login_count, users.force_password_reset, (SELECT is_empty FROM installation)::boolean AS is_first
 `
 
@@ -536,6 +537,7 @@ type SignUpUserParams struct {
 	DisplayName         string
 	PasswordHash        sql.NullString
 	PasswordHashVersion int32
+	FirstUserOnly       bool
 }
 
 type SignUpUserRow struct {
@@ -545,14 +547,17 @@ type SignUpUserRow struct {
 
 // Creates a user and decides in the same statement whether it is the installation's first:
 // no users row exists before it, whatever that user's state or origin. Only the first user can
-// become site admin, and only with a password. Run LockSignUp earlier in the transaction, so
-// that two sign-ups cannot both be first.
+// become site admin, and only with a password. With first_user_only, creates nothing and
+// returns no row unless the user is the first. Run LockSignUp earlier in the transaction, so
+// that two sign-ups cannot both be first: this relies on READ COMMITTED, where a statement
+// sees what was committed before it started, so also what the lock's last holder wrote.
 func (q *Queries) SignUpUser(ctx context.Context, arg SignUpUserParams) (SignUpUserRow, error) {
 	row := q.db.QueryRowContext(ctx, signUpUser,
 		arg.Email,
 		arg.DisplayName,
 		arg.PasswordHash,
 		arg.PasswordHashVersion,
+		arg.FirstUserOnly,
 	)
 	var i SignUpUserRow
 	err := row.Scan(

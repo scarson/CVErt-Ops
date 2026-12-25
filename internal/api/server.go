@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -91,7 +90,6 @@ type Server struct {
 	lockout               *lockoutManager            // brute-force login protection
 	configHolder          *config.Holder             // hot-reloadable config for admin reload endpoint
 	applyReload           func()                     // passes reloaded settings on after a successful config reload
-	bootstrapMu           sync.Mutex                 // serializes first-user bootstrap in invite-only mode
 	configuredFeeds       []ingest.FeedScheduleEntry // schedule of the generic feeds and presets, for the doctor
 	expectedSchemaVersion int                        // migration version for /readyz check
 	versionInfo           VersionInfo                // build metadata for /admin/version

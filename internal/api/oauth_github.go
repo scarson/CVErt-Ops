@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+
+	"github.com/scarson/cvert-ops/internal/store"
 )
 
 // githubUser is the subset of fields returned by GET https://api.github.com/user.
@@ -144,7 +146,7 @@ func (srv *Server) githubCallbackHandler(w http.ResponseWriter, r *http.Request)
 		if displayName == "" {
 			displayName = ghUser.Login
 		}
-		user, _, err = srv.store.SignUpUser(ctx, primaryEmail, displayName, "", 0)
+		user, _, err = srv.store.SignUpUser(ctx, store.SignUp{Email: primaryEmail, DisplayName: displayName})
 		if err != nil {
 			if pgErrCode(err) == "23505" {
 				http.Error(w, "email already registered via another method", http.StatusConflict)

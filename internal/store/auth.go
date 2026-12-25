@@ -45,14 +45,29 @@ func (s *Store) CreateUser(ctx context.Context, email, displayName, passwordHash
 	return &row, nil
 }
 
-// SignUpUser creates the account of a person who signs up: with a password, or through GitHub
-// or Google with an empty passwordHash. If no user existed before, in any state and however
-// created, the account is the installation's first: it becomes owner of a new org named
-// "<displayName>'s Organization", and site admin if it has a password. The org is nil for every
-// later user. The user, the role and the org are written in one transaction, so a failure leaves
-// none of them, and sign-ups run one at a time, so exactly one of several concurrent ones is first.
+// SignUp describes the account of a person who signs up: with a password, or through GitHub or
+// Google.
+type SignUp struct {
+	Email               string
+	DisplayName         string
+	PasswordHash        string // empty for an account without a password
+	PasswordHashVersion int
+	// FirstUserOnly refuses the sign-up with ErrUserExists unless it is the installation's first.
+	FirstUserOnly bool
+}
+
+// ErrUserExists reports that the installation has a user already, so a sign-up that only its
+// first user may make is refused.
+var ErrUserExists = errors.New("the installation has a user already")
+
+// SignUpUser creates the account that signUp describes. If no user existed before, in any state
+// and however created, the account is the installation's first: it becomes owner of a new org
+// named "<DisplayName>'s Organization", and site admin if it has a password. The org is nil for
+// every later user. The user, the role and the org are written in one transaction, so a failure
+// leaves none of them, and sign-ups run one at a time, so exactly one of several concurrent ones
+// is first, whichever server process runs them.
 // Uses withBypassTx — runs during registration before org context is established.
-func (s *Store) SignUpUser(ctx context.Context, email, displayName, passwordHash string, hashVersion int) (*generated.User, *generated.Organization, error) {
+func (s *Store) SignUpUser(ctx context.Context, signUp SignUp) (*generated.User, *generated.Organization, error) {
 	var user generated.User
 	var org *generated.Organization
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
@@ -60,11 +75,15 @@ func (s *Store) SignUpUser(ctx context.Context, email, displayName, passwordHash
 			return fmt.Errorf("lock sign-up: %w", err)
 		}
 		row, err := q.SignUpUser(ctx, generated.SignUpUserParams{
-			Email:               TrimEmail(email),
-			DisplayName:         displayName,
-			PasswordHash:        dbutil.NullString(passwordHash),
-			PasswordHashVersion: int32(hashVersion), //nolint:gosec // hashVersion is a small constant (1-255)
+			Email:               TrimEmail(signUp.Email),
+			DisplayName:         signUp.DisplayName,
+			PasswordHash:        dbutil.NullString(signUp.PasswordHash),
+			PasswordHashVersion: int32(signUp.PasswordHashVersion), //nolint:gosec // the version is a small constant (1-255)
+			FirstUserOnly:       signUp.FirstUserOnly,
 		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrUserExists
+		}
 		if err != nil {
 			return fmt.Errorf("create user: %w", err)
 		}
@@ -72,7 +91,7 @@ func (s *Store) SignUpUser(ctx context.Context, email, displayName, passwordHash
 		if !row.IsFirst {
 			return nil
 		}
-		created, err := createOrgWithOwner(ctx, q, displayName+"'s Organization", user.ID)
+		created, err := createOrgWithOwner(ctx, q, signUp.DisplayName+"'s Organization", user.ID)
 		if err != nil {
 			return err
 		}
@@ -116,7 +135,7 @@ func (s *Store) GetUserByEmail(ctx context.Context, email string) (*generated.Us
 }
 
 // CountUsers returns the total number of user rows (including soft-deleted ones).
-// Used to let the first user register in invite-only mode.
+// Used to refuse a registration in invite-only mode early, before its password is hashed.
 // Uses withBypassTx — runs during registration before org context is established.
 func (s *Store) CountUsers(ctx context.Context) (int64, error) {
 	var n int64

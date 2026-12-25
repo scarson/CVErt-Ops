@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/scarson/cvert-ops/internal/auth"
 	"github.com/scarson/cvert-ops/internal/config"
+	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -77,7 +78,9 @@ type testCaller struct {
 // HTTP API instead.
 func (s *testServer) firstUser(t *testing.T, email string) testCaller {
 	t.Helper()
-	u, org, err := s.db.SignUpUser(context.Background(), email, registrationDisplayName(email), "fakehash", 1)
+	u, org, err := s.db.SignUpUser(context.Background(), store.SignUp{
+		Email: email, DisplayName: registrationDisplayName(email), PasswordHash: "fakehash", PasswordHashVersion: 1,
+	})
 	if err != nil {
 		t.Fatalf("sign up %s: %v", email, err)
 	}

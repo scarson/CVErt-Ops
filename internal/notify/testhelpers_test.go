@@ -112,7 +112,7 @@ func mustRecordFire(t *testing.T, s *testutil.TestDB, ctx context.Context, orgID
 	payload := mustSnapshotPayload(t, s, ctx, cveID)
 	id, suppressed, err := s.RecordAlertEvent(ctx, orgID, ruleID, cveID, mustCurrentHash(t, s, ctx, cveID), payload, nil)
 	if err != nil || id == uuid.Nil || suppressed {
-		t.Fatalf("RecordAlertEvent(%s, nil) = %v, suppressed %v, %v; want a fire with delivery enabled", cveID, id, suppressed, err)
+		t.Fatalf("RecordAlertEvent(%s) = %v, suppressed %v, %v; want a fire with delivery enabled", cveID, id, suppressed, err)
 	}
 	return id, payload
 }

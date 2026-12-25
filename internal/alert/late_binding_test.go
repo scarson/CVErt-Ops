@@ -965,7 +965,7 @@ func (f *renameFixture) recordOwedControl(t *testing.T, ctx context.Context, cha
 	payload := json.RawMessage(dispatcherSnapshotJSON(t, ctx, f.tdb, cveID))
 	id, suppressed, err := f.tdb.RecordAlertEvent(ctx, f.orgID, rule.ID, cveID, cveMaterialHash(t, ctx, f.tdb, cveID), payload, nil)
 	if err != nil || id == uuid.Nil || suppressed {
-		t.Fatalf("RecordAlertEvent(control, nil) = %v, %v, %v, want an event with delivery enabled", id, suppressed, err)
+		t.Fatalf("RecordAlertEvent(control) = %v, %v, %v, want an event with delivery enabled", id, suppressed, err)
 	}
 	return owedControl{ruleID: rule.ID, eventID: id, cveID: cveID, payload: payload}
 }

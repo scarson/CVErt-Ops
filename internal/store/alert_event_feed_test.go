@@ -306,7 +306,7 @@ func TestListAlertEvents_AscendingPagesInFeedOrder(t *testing.T) {
 			t.Fatalf("RecordAlertEvent: %v", err)
 		}
 		if _, _, err := s.RecordAlertEvent(ctx, other.ID, otherRule.ID, cve, "h", testutil.FirePayload(cve), nil); err != nil {
-			t.Fatalf("RecordAlertEvent(other, nil): %v", err)
+			t.Fatalf("RecordAlertEvent(other): %v", err)
 		}
 	}
 	// One transaction, three events: a page boundary falls inside it.

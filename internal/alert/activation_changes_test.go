@@ -298,11 +298,11 @@ func (s *pagesStore) RecordActivationAlertEvents(ctx context.Context, orgID, rul
 	return s.AlertRuleStore.RecordActivationAlertEvents(ctx, orgID, ruleID, matches)
 }
 
-func (s *pagesStore) GetUnresolvedAlertEventCVEs(ctx context.Context, ruleID, orgID uuid.UUID) ([]string, error) {
+func (s *pagesStore) GetOpenAlertEvents(ctx context.Context, ruleID, orgID uuid.UUID, cveIDs []string) ([]store.AlertEventMatch, error) {
 	if s.resolveErr != nil {
 		return nil, s.resolveErr
 	}
-	return s.AlertRuleStore.GetUnresolvedAlertEventCVEs(ctx, ruleID, orgID)
+	return s.AlertRuleStore.GetOpenAlertEvents(ctx, ruleID, orgID, cveIDs)
 }
 
 // scanClock is a clock that a test moves.

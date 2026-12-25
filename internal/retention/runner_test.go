@@ -188,8 +188,8 @@ func TestRunner_AllTables(t *testing.T) {
 		t.Fatalf("create rule: %v", err)
 	}
 	if _, err := db.Pool().Exec(ctx,
-		`INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, first_fired_at, last_fired_at, feed_seq)
-		 VALUES ($1, $2, 'CVE-2024-ALL', 'hash', $3, $3, nextval('alert_event_feed_seq'))`, org.ID, ruleID, old,
+		`INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, first_fired_at, last_fired_at, last_match_state, resolved_at, feed_seq)
+		 VALUES ($1, $2, 'CVE-2024-ALL', 'hash', $3, $3, false, $3, nextval('alert_event_feed_seq'))`, org.ID, ruleID, old,
 	); err != nil {
 		t.Fatalf("seed alert event: %v", err)
 	}
@@ -437,14 +437,14 @@ func TestRunner_PerOrgGroup(t *testing.T) {
 
 	// Seed alert events at boundary timestamp for both orgs.
 	if _, err := db.Pool().Exec(ctx,
-		`INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, first_fired_at, last_fired_at, feed_seq)
-		 VALUES ($1, $2, 'CVE-2024-ORG1', 'hash', $3, $3, nextval('alert_event_feed_seq'))`, orgFree.ID, ruleIDFree, boundary,
+		`INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, first_fired_at, last_fired_at, last_match_state, resolved_at, feed_seq)
+		 VALUES ($1, $2, 'CVE-2024-ORG1', 'hash', $3, $3, false, $3, nextval('alert_event_feed_seq'))`, orgFree.ID, ruleIDFree, boundary,
 	); err != nil {
 		t.Fatalf("seed free event: %v", err)
 	}
 	if _, err := db.Pool().Exec(ctx,
-		`INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, first_fired_at, last_fired_at, feed_seq)
-		 VALUES ($1, $2, 'CVE-2024-ORG2', 'hash', $3, $3, nextval('alert_event_feed_seq'))`, orgEnt.ID, ruleIDEnt, boundary,
+		`INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, first_fired_at, last_fired_at, last_match_state, resolved_at, feed_seq)
+		 VALUES ($1, $2, 'CVE-2024-ORG2', 'hash', $3, $3, false, $3, nextval('alert_event_feed_seq'))`, orgEnt.ID, ruleIDEnt, boundary,
 	); err != nil {
 		t.Fatalf("seed ent event: %v", err)
 	}
@@ -623,8 +623,8 @@ func TestRunner_UnlimitedRetentionSkipsOrg(t *testing.T) {
 		t.Fatalf("create rule: %v", err)
 	}
 	if _, err := db.Pool().Exec(ctx,
-		`INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, first_fired_at, last_fired_at, feed_seq)
-		 VALUES ($1, $2, 'CVE-2024-UNLIM', 'hash', $3, $3, nextval('alert_event_feed_seq'))`, org.ID, ruleID, old,
+		`INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, first_fired_at, last_fired_at, last_match_state, resolved_at, feed_seq)
+		 VALUES ($1, $2, 'CVE-2024-UNLIM', 'hash', $3, $3, false, $3, nextval('alert_event_feed_seq'))`, org.ID, ruleID, old,
 	); err != nil {
 		t.Fatalf("seed alert event: %v", err)
 	}
@@ -873,8 +873,8 @@ var configuredWindows = []struct {
 	{
 		"alert_events",
 		execSeed(`, r AS (INSERT INTO alert_rules (org_id, name, logic, conditions, status) SELECT org_id, 'r', 'and', '[]', 'active' FROM arg RETURNING id, org_id)
-		          INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, first_fired_at, last_fired_at, feed_seq)
-		          SELECT r.org_id, r.id, 'CVE-2024-1', 'h', arg.old, arg.old, nextval('alert_event_feed_seq') FROM r, arg`),
+		          INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, first_fired_at, last_fired_at, last_match_state, resolved_at, feed_seq)
+		          SELECT r.org_id, r.id, 'CVE-2024-1', 'h', arg.old, arg.old, false, arg.old, nextval('alert_event_feed_seq') FROM r, arg`),
 		func(cfg *retention.Config, window int) { cfg.AlertEventsDays = window },
 	},
 	{

@@ -40,14 +40,14 @@ func TestEventWriter_StoresEveryAction(t *testing.T) {
 	checkWriterLog(t, logs)
 }
 
-// TestEventWriter_ActionBesideBusySlots: an action's event does not need a slot of the
-// background writes, for lack of which another event is dropped.
-func TestEventWriter_ActionBesideBusySlots(t *testing.T) {
+// TestEventWriter_ActionBesideFullQueue: an action's event does not need a place in the queue
+// of the background writes, for lack of which another event is dropped.
+func TestEventWriter_ActionBesideFullQueue(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	logs := captureWriterLog(t, atCapacityMsg)
 	w := secure.NewEventWriter(db.Store)
 	defer w.Stop()
-	defer w.OccupySlots()()
+	defer w.FillQueue(0)()
 
 	w.Write(t.Context(), secure.Event{Type: secure.EventAuthLoginFailed, Severity: secure.SeverityInfo, ActorIP: "10.0.0.1"})
 	w.Write(t.Context(), secure.Event{Type: secure.EventAdminUserDisabled, Severity: secure.SeverityWarning, ActorIP: "10.0.0.1"})
@@ -55,7 +55,7 @@ func TestEventWriter_ActionBesideBusySlots(t *testing.T) {
 		t.Errorf("dropped events = %v, want the failed sign-in", dropped)
 	}
 	if got := countSecurityEvents(t, t.Context(), db); got != 1 {
-		t.Errorf("%d events stored while the slots are busy, want the action's", got)
+		t.Errorf("%d events stored while the queue is full, want the action's", got)
 	}
 }
 

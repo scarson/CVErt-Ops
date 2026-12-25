@@ -254,7 +254,7 @@ func TestEventWriter_BoundedConcurrency(t *testing.T) {
 	// Hold an exclusive table lock on security_events from a connection of the
 	// pool. The EventWriter's INSERT calls use withBypassTx, which takes other
 	// connections from the same pool, so the writer goroutines block on the lock
-	// and fill the semaphore.
+	// and fill the queue.
 	lockConn, err := db.Store.Pool().Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire lock conn: %v", err)
@@ -289,10 +289,11 @@ func TestEventWriter_BoundedConcurrency(t *testing.T) {
 	}()
 
 	// Fire 100 writes, each with a unique IP so the rate limiter passes all.
-	// The semaphore capacity is 50 (writerConcurrency). With the table locked
-	// the first 50 goroutines will block on INSERT, filling the semaphore.
-	// Subsequent writes are dropped by the select-default path.
-	const totalWrites = 100
+	// The queue has 50 free places. With the table locked the first 50 goroutines
+	// block on INSERT or wait for a connection, filling the queue. Subsequent
+	// writes are dropped by the select-default path.
+	const totalWrites, freePlaces = 100, 50
+	defer w.FillQueue(freePlaces)()
 	var wg sync.WaitGroup
 	wg.Add(totalWrites)
 	for i := range totalWrites {
@@ -305,12 +306,12 @@ func TestEventWriter_BoundedConcurrency(t *testing.T) {
 			})
 		}(i)
 	}
-	// Wait for all Write calls to return (they either got a slot or were dropped).
+	// Wait for all Write calls to return (they either got a place or were dropped).
 	wg.Wait()
 
 	// baseGoroutines counts the writer goroutines blocked on the lock. The count from
 	// before the writes cannot be taken here, because the Write calls have returned;
-	// the semaphore bound is checked below through the stored rows and the drops.
+	// the bound of the queue is checked below through the stored rows and the drops.
 	baseGoroutines := runtime.NumGoroutine()
 	// Release the lock so blocked goroutines can complete.
 	if err := unlock(); err != nil {
@@ -330,37 +331,30 @@ func TestEventWriter_BoundedConcurrency(t *testing.T) {
 		t.Errorf("goroutine leak after Stop: before=%d, after=%d", baseGoroutines, afterStop)
 	}
 
-	// Verify the concurrency bound: with 100 writes and a semaphore of 50, at most
-	// 50 events should have been written (the other 50 were dropped while blocked).
 	count := countSecurityEvents(t, ctx, db)
-	if count > 50 {
-		t.Errorf("expected <= 50 events (semaphore bound), got %d", count)
+	if count != freePlaces {
+		t.Errorf("%d events stored, want %d, one for each free place", count, freePlaces)
 	}
-	if count == 0 {
-		t.Error("expected at least some events to be written")
-	}
-	// Every write either got a slot and was stored, or was dropped with a warning
+	// Every write either got a place and was stored, or was dropped with a warning
 	// naming its type. Unique addresses keep the rate limiter out of it.
 	dropped := warnings(t, logs, atCapacityMsg)
 	if len(dropped)+count != totalWrites {
 		t.Errorf("%d dropped at capacity + %d stored = %d, want %d writes", len(dropped), count, len(dropped)+count, totalWrites)
-	}
-	if len(dropped) == 0 {
-		t.Error("no write was dropped at capacity")
 	}
 	for _, r := range dropped {
 		if r["event_type"] != secure.EventAuthLoginFailed {
 			t.Errorf("at-capacity record = %v, want event_type %s", r, secure.EventAuthLoginFailed)
 		}
 	}
-	t.Logf("events written: %d / %d attempted (semaphore capped at 50)", count, totalWrites)
 }
 
-// countSecurityEvents returns the total number of rows in security_events.
+// countSecurityEvents returns the number of rows in security_events, without the summaries of
+// events that were left out.
 func countSecurityEvents(t *testing.T, ctx context.Context, db *testutil.TestDB) int {
 	t.Helper()
 	var count int
-	err := db.Store.Pool().QueryRow(ctx, "SELECT count(*) FROM security_events").Scan(&count)
+	err := db.Store.Pool().QueryRow(ctx, "SELECT count(*) FROM security_events WHERE event_type <> $1",
+		secure.EventSecurityEventsLeftOut).Scan(&count)
 	if err != nil && err != pgx.ErrNoRows {
 		t.Fatalf("count security events: %v", err)
 	}

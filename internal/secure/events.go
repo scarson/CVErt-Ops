@@ -70,6 +70,10 @@ const (
 	EventSCIMSoleOwnerProtected = "scim.sole_owner_protected"
 	EventSCIMExemptSuppressed   = "scim.exempt_suppressed"
 	EventSCIMRateLimited        = "scim.rate_limited"
+
+	// EventSecurityEventsLeftOut says how many events of one type were not stored, because of
+	// their limit, a full queue or the database. Details "event_type", "count" and "since".
+	EventSecurityEventsLeftOut = "security.events_left_out"
 )
 
 // Severity levels for security events.
@@ -136,11 +140,13 @@ var eventSeverity = map[string]string{
 	EventSCIMSoleOwnerProtected:           SeverityWarning,
 	EventSCIMExemptSuppressed:             SeverityWarning,
 	EventSCIMRateLimited:                  SeverityWarning,
+	EventSecurityEventsLeftOut:            SeverityWarning,
 }
 
 // actions holds the event types that record what a signed-in person did, a completed sign-in
 // included. EventWriter never drops them. Every other type can be caused by somebody who is
-// not signed in, or records an attempt that changed nothing or an identity provider's request.
+// not signed in, or records an attempt that changed nothing or an identity provider's request,
+// except EventSecurityEventsLeftOut, which only the EventWriter itself stores.
 var actions = map[string]bool{
 	EventAuthLoginSuccess:                 true,
 	EventAuthAccountUnlocked:              true,

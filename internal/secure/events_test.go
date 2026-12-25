@@ -67,6 +67,7 @@ func TestEventSeverityMapIsExhaustive(t *testing.T) {
 		EventSCIMSoleOwnerProtected,
 		EventSCIMExemptSuppressed,
 		EventSCIMRateLimited,
+		EventSecurityEventsLeftOut,
 	}
 	for _, e := range allEvents {
 		if _, ok := Severity(e); !ok {
@@ -129,6 +130,9 @@ func TestIsAction(t *testing.T) {
 		limited[eventType] = true
 	}
 	for eventType := range eventSeverity {
+		if eventType == EventSecurityEventsLeftOut {
+			continue // not given to Write: the writer stores it itself
+		}
 		if IsAction(eventType) == limited[eventType] {
 			t.Errorf("%s: IsAction = %v and in limitedEvents = %v, want exactly one", eventType, IsAction(eventType), limited[eventType])
 		}

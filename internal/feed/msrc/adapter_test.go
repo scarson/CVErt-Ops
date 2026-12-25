@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -19,6 +21,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/testutil/reroute"
 
 	"github.com/scarson/cvert-ops/internal/feed"
+	"github.com/scarson/cvert-ops/internal/testutil/defaultlog"
 	"golang.org/x/time/rate"
 )
 
@@ -966,5 +969,43 @@ func TestFetch_RateLimitRefusedBeforeDocumentRequest(t *testing.T) {
 	}
 	if requests != 2 {
 		t.Errorf("server received %d requests, want 2 (changes.csv and the first document)", requests)
+	}
+}
+
+// A vulnerability is read under a CVE ID, or under MSRC's own ID in an advisory about no
+// CVE. A document that lists none is counted too: its members may have other names.
+func TestFetch_CountsUnreadableVulnerabilities(t *testing.T) {
+	defaultlog.Replace(t, slog.DiscardHandler)
+	for _, tt := range []struct {
+		name, body     string
+		want           []string
+		wantUnreadable int
+	}{
+		{"a CVE", `{"vulnerabilities":[{"cve":"CVE-2026-0001"}]}`, []string{"CVE-2026-0001"}, 0},
+		{"an MSRC advisory", `{"vulnerabilities":[{"cve":"ADV260001"}]}`, []string{"ADV260001"}, 0},
+		{"another ID", `{"vulnerabilities":[{"cve":"CVE-2026-0001"},{"cve":"KB1"},{"cve":""},{}]}`, []string{"CVE-2026-0001"}, 3},
+		{"no vulnerabilities", `{"vulnerabilities":[]}`, nil, 1},
+		{"another key", `{"flaws":[{"cve":"CVE-2026-0001"}]}`, nil, 1},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "changes.csv") {
+				_, _ = io.WriteString(w, "\"2026/a.json\",\"2026-01-01T00:00:00Z\"\n")
+				return
+			}
+			_, _ = io.WriteString(w, tt.body)
+		}))
+		t.Cleanup(srv.Close)
+		result, err := NewUnlimited(&http.Client{Transport: reroute.To(srv.URL)}).Fetch(t.Context(), nil)
+		if err != nil {
+			t.Errorf("%s: %v", tt.name, err)
+			continue
+		}
+		var ids []string
+		for _, p := range result.Patches {
+			ids = append(ids, p.CVEID)
+		}
+		if !slices.Equal(ids, tt.want) || result.Unreadable.Count != tt.wantUnreadable {
+			t.Errorf("%s: patches %v, %d unreadable; want %v and %d", tt.name, ids, result.Unreadable.Count, tt.want, tt.wantUnreadable)
+		}
 	}
 }

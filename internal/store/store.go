@@ -6,9 +6,11 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
@@ -30,6 +32,24 @@ func ParseQueryExecMode(name string) (pgx.QueryExecMode, error) {
 		return pgx.QueryExecModeCacheStatement, nil
 	default:
 		return 0, fmt.Errorf("DB_QUERY_EXEC_MODE %q: must be cache_describe or extended_protocol", name)
+	}
+}
+
+// ScanTimestampsInUTC makes every connection of a pool built from cfg return timestamptz
+// values in UTC. pgx otherwise returns them in the process's time zone, and the API, whose
+// timestamps are all UTC, would answer with that zone's offset. The instant is the same
+// either way. It covers single values, read through the pool or through a database/sql
+// handle on it. A timestamptz inside an array or a range keeps the process's zone. It sets
+// cfg.AfterConnect.
+func ScanTimestampsInUTC(cfg *pgxpool.Config) {
+	timestamptz := &pgtype.Type{
+		Name:  "timestamptz",
+		OID:   pgtype.TimestamptzOID,
+		Codec: &pgtype.TimestamptzCodec{ScanLocation: time.UTC},
+	}
+	cfg.AfterConnect = func(_ context.Context, conn *pgx.Conn) error {
+		conn.TypeMap().RegisterType(timestamptz)
+		return nil
 	}
 }
 

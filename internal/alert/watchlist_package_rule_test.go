@@ -476,8 +476,19 @@ func TestWatchlistPackage_LongEcosystemIsTakenApartOnlySoFar(t *testing.T) {
 		matching: {Ecosystem: "npm" + strings.Repeat(":", 2000), PackageName: "widget"},
 		longPart: {Ecosystem: strings.Repeat("e", 2000), PackageName: "widget"},
 	} {
-		pkg.Introduced = "0"
+		// The merge leaves out an ecosystem this long, so the row gets it after the merge. A
+		// row stored before the merge had that bound keeps its ecosystem until its CVE is
+		// next merged.
+		long := pkg.Ecosystem
+		pkg.Ecosystem, pkg.Introduced = "npm", "0"
 		tdb.MustIngest(t, ctx, feed.CanonicalPatch{CVEID: id, SourceID: id, Status: "Analyzed", AffectedPackages: []feed.AffectedPackage{pkg}}, "osv")
+		res, err := tdb.DB().ExecContext(ctx, `UPDATE cve_affected_packages SET ecosystem = $2 WHERE cve_id = $1`, id, long)
+		if err != nil {
+			t.Fatalf("set the ecosystem of %s: %v", id, err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			t.Fatalf("set the ecosystem of %d rows of %s (error %v), want 1", n, id, err)
+		}
 	}
 	list := watchlistOf(t, ctx, tdb, orgID, packageItem("npm", "widget"), packageItem(longest, "widget"))
 	compiled := compileWatchlistRule(t, orgID, list)

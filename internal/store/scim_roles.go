@@ -18,7 +18,8 @@ import (
 // (LinkSSOIdentity), so no two of them wait on each other in a cycle:
 //
 //  1. scim_groups rows, in ID order when there are several;
-//  2. org_members rows, in user ID order when there are several;
+//  2. org_members rows, in user ID order when there are several (a removal or
+//     deactivation locks those of the org's active owners too, org_owner.go);
 //  3. scim_group_members and group_members rows;
 //  4. the org's sso_connections row, then user_identities rows.
 //

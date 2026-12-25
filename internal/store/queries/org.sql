@@ -58,9 +58,6 @@ JOIN organizations o ON o.id = om.org_id
 WHERE om.user_id = $1 AND o.deleted_at IS NULL AND om.deactivated_at IS NULL
 ORDER BY o.name;
 
--- name: GetOrgOwnerCount :one
-SELECT COUNT(*) FROM org_members WHERE org_id = $1 AND role = 'owner';
-
 -- name: CreateOrgInvitation :one
 INSERT INTO org_invitations (org_id, email, role, token, created_by, expires_at)
 VALUES ($1, $2, $3, $4, $5, $6)
@@ -155,8 +152,9 @@ SELECT COUNT(*)::int FROM org_members
 WHERE org_id = $1 AND deactivated_at IS NULL;
 
 -- name: CountActiveOrgOwners :one
-SELECT COUNT(*)::int FROM org_members
-WHERE org_id = $1 AND role = 'owner' AND deactivated_at IS NULL;
+SELECT COUNT(*)::int FROM org_members om
+JOIN users u ON u.id = om.user_id
+WHERE om.org_id = $1 AND om.role = 'owner' AND om.deactivated_at IS NULL AND u.disabled_at IS NULL;
 
 -- name: UpdateOrgMemberSCIMExempt :exec
 UPDATE org_members SET scim_exempt = $3, updated_at = now()

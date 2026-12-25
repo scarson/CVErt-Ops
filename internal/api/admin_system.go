@@ -81,13 +81,17 @@ func (srv *Server) adminConfigHandler(w http.ResponseWriter, _ *http.Request) {
 		// Data retention.
 		"retention_cleanup_enabled":       cfg.RetentionCleanupEnabled,
 		"retention_cleanup_batch_size":    cfg.RetentionCleanupBatchSize,
+		"retention_max_runtime_seconds":   cfg.RetentionMaxRuntimeSeconds,
 		"retention_raw_payload_days":      cfg.RetentionRawPayloadDays,
 		"retention_feed_fetch_log_days":   cfg.RetentionFeedFetchLogDays,
 		"retention_alert_rule_runs_days":  cfg.RetentionAlertRuleRunsDays,
 		"retention_alert_events_days":     cfg.RetentionAlertEventsDays,
 		"retention_notif_deliveries_days": cfg.RetentionNotifDeliveriesDays,
 		"retention_audit_log_days":        cfg.RetentionAuditLogDays,
+		"retention_security_events_days":  cfg.RetentionSecurityEventsDays,
 		"retention_job_queue_hours":       cfg.RetentionJobQueueHours,
+		"retention_watchlist_items_days":  cfg.RetentionWatchlistItemsDays,
+		"ai_log_retention_days":           cfg.AILogRetentionDays,
 
 		// AI.
 		"ai_quota_enabled": cfg.AIQuotaEnabled,

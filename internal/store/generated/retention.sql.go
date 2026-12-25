@@ -122,7 +122,7 @@ const cleanupAlertRuleRuns = `-- name: CleanupAlertRuleRuns :execrows
 WITH doomed AS (
     SELECT id FROM alert_rule_runs
     WHERE started_at < $1::timestamptz
-    ORDER BY started_at LIMIT $2::int
+    ORDER BY started_at LIMIT (SELECT $2::int)
 )
 DELETE FROM alert_rule_runs r USING doomed WHERE r.id = doomed.id
 `
@@ -136,6 +136,11 @@ type CleanupAlertRuleRunsParams struct {
 // a run still marked running after a day belongs to a process that stopped, or its outcome
 // could not be written. started_at never changes, so no concurrent write can make an expired
 // run young again between the read and the delete.
+// The SELECT around the batch size hides its value from the planner. The planner expects
+// the table's row-level security policy to let 1 in 200 rows through, so with the value it
+// can take all expired runs for less than a batch, and reads and sorts every one of them
+// for each batch. Without the value it plans to return a tenth of the runs, and reads them
+// in index order up to the limit.
 func (q *Queries) CleanupAlertRuleRuns(ctx context.Context, arg CleanupAlertRuleRunsParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, cleanupAlertRuleRuns, arg.Cutoff, arg.BatchSize)
 	if err != nil {

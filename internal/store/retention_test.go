@@ -1447,10 +1447,11 @@ func (e *explainedExec) ExecContext(ctx context.Context, query string, args ...a
 	return driver.RowsAffected(0), e.QueryRowContext(ctx, "EXPLAIN (ANALYZE, FORMAT JSON) "+query, args...).Scan(&e.plan)
 }
 
-// TestCleanupAlertRuleRuns_ReadsOnlyExpiredRuns explains the cleanup as the app role over a
-// month of runs, one day of which has expired. It must find the expired runs through the
-// index on started_at and read no other run.
-func TestCleanupAlertRuleRuns_ReadsOnlyExpiredRuns(t *testing.T) {
+// TestCleanupAlertRuleRuns_ReadsOnlyTheRunsItDeletes explains the cleanup as the app role
+// over a month of runs, one day of which has expired. It must find the runs through the
+// index on started_at and read no more than a batch of them, however many have expired. The
+// runs lie scattered over the table, as they do once vacuumed space is used again.
+func TestCleanupAlertRuleRuns_ReadsOnlyTheRunsItDeletes(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -1463,27 +1464,12 @@ func TestCleanupAlertRuleRuns_ReadsOnlyExpiredRuns(t *testing.T) {
 	if _, err := db.DB().ExecContext(ctx, `
 		INSERT INTO alert_rule_runs (rule_id, org_id, path, status, started_at, finished_at)
 		SELECT $1, $2, 'batch', 'complete', s, s
-		FROM (SELECT $3::timestamptz + n * interval '1 day' / $4::int AS s FROM generate_series(0, $5::int - 1) n) runs`,
+		FROM (SELECT $3::timestamptz + n * interval '1 day' / $4::int AS s FROM generate_series(0, $5::int - 1) n ORDER BY md5(n::text)) runs`,
 		rule.ID, org.ID, start, perDay, days*perDay); err != nil {
 		t.Fatalf("seed rule runs: %v", err)
 	}
 	if _, err := db.DB().ExecContext(ctx, "ANALYZE alert_rule_runs"); err != nil {
 		t.Fatalf("analyze: %v", err)
-	}
-
-	tx, err := db.AppStore.DB().BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, "SET LOCAL app.bypass_rls = 'on'"); err != nil {
-		t.Fatalf("set bypass_rls: %v", err)
-	}
-	explained := &explainedExec{Tx: tx}
-	if _, err := generated.New(explained).CleanupAlertRuleRuns(ctx, generated.CleanupAlertRuleRunsParams{
-		Cutoff: start.AddDate(0, 0, 1), BatchSize: 10000,
-	}); err != nil {
-		t.Fatalf("explain: %v", err)
 	}
 
 	type node struct {
@@ -1495,28 +1481,53 @@ func TestCleanupAlertRuleRuns_ReadsOnlyExpiredRuns(t *testing.T) {
 		Loops    float64 `json:"Actual Loops"`
 		Plans    []node  `json:"Plans"`
 	}
-	var plans []struct{ Plan node }
-	if err := json.Unmarshal(explained.plan, &plans); err != nil || len(plans) != 1 {
-		t.Fatalf("parse plan: %v\n%s", err, explained.plan)
-	}
-	found := 0.0 // runs that a condition on started_at found in its index
-	var check func(n node)
-	check = func(n node) {
-		if n.Type == "Seq Scan" && n.Relation == "alert_rule_runs" {
-			t.Error("the cleanup reads the whole table")
-		}
-		if n.Index == "alert_rule_runs_started_at_idx" && strings.Contains(n.Cond, "started_at <") {
-			found += n.Rows * n.Loops
-		}
-		for _, child := range n.Plans {
-			check(child)
-		}
-	}
-	check(plans[0].Plan)
-	if found != perDay {
-		t.Errorf("the index on started_at gave %v runs, want the %d expired ones", found, perDay)
-	}
-	if t.Failed() {
-		t.Logf("plan: %s", explained.plan)
+	for _, tc := range []struct {
+		name      string
+		batchSize int32
+		want      float64
+	}{
+		{"more expired than a batch", 100, 100},
+		{"fewer expired than a batch", 10000, perDay},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := db.AppStore.DB().BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer func() { _ = tx.Rollback() }()
+			if _, err := tx.ExecContext(ctx, "SET LOCAL app.bypass_rls = 'on'"); err != nil {
+				t.Fatalf("set bypass_rls: %v", err)
+			}
+			explained := &explainedExec{Tx: tx}
+			if _, err := generated.New(explained).CleanupAlertRuleRuns(ctx, generated.CleanupAlertRuleRunsParams{
+				Cutoff: start.AddDate(0, 0, 1), BatchSize: tc.batchSize,
+			}); err != nil {
+				t.Fatalf("explain: %v", err)
+			}
+			var plans []struct{ Plan node }
+			if err := json.Unmarshal(explained.plan, &plans); err != nil || len(plans) != 1 {
+				t.Fatalf("parse plan: %v\n%s", err, explained.plan)
+			}
+			found := 0.0 // runs that a condition on started_at found in its index
+			var check func(n node)
+			check = func(n node) {
+				if n.Type == "Seq Scan" && n.Relation == "alert_rule_runs" {
+					t.Error("the cleanup reads the whole table")
+				}
+				if n.Index == "alert_rule_runs_started_at_idx" && strings.Contains(n.Cond, "started_at <") {
+					found += n.Rows * n.Loops
+				}
+				for _, child := range n.Plans {
+					check(child)
+				}
+			}
+			check(plans[0].Plan)
+			if found != tc.want {
+				t.Errorf("the index on started_at gave %v runs, want the %v to delete", found, tc.want)
+			}
+			if t.Failed() {
+				t.Logf("plan: %s", explained.plan)
+			}
+		})
 	}
 }

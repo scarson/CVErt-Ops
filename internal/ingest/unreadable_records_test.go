@@ -6,6 +6,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -230,6 +231,9 @@ func recordSources() []recordSource {
 			unreadable: map[string]string{
 				"a list entry without an ID": "",
 				"a malformed ID":             `{"name":"CVE-2026-` + strings.Repeat("X", 100) + upstreamText + `"}`,
+				"another type":               `["` + upstreamText + `"]`,
+				"a bad field":                `{"details":"` + upstreamText + `","name":"CVE-2026-1"}`,
+				"a bad number":               `{"threat_severity":` + longNumber + `,"name":"CVE-2026-1"}`,
 			},
 			serve: func(p published) http.HandlerFunc {
 				return func(w http.ResponseWriter, r *http.Request) {
@@ -471,6 +475,72 @@ func TestFeedHandler_PageWithMalformedJSONFailsTheRun(t *testing.T) {
 			}
 			if _, _, cves := lastRun(t, db); cves != 3 {
 				t.Errorf("%d CVEs stored, want all 3", cves)
+			}
+		})
+	}
+}
+
+// paddedBody puts white space, which JSON allows, before the JSON answers for one path.
+type paddedBody struct {
+	next    http.RoundTripper
+	path    string // the end of the path
+	padding int64
+}
+
+type spaces struct{}
+
+func (spaces) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = ' '
+	}
+	return len(p), nil
+}
+
+func (p paddedBody) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := p.next.RoundTrip(r)
+	if err == nil && strings.HasSuffix(r.URL.Path, p.path) {
+		resp.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(io.LimitReader(spaces{}, p.padding), resp.Body), resp.Body}
+	}
+	return resp, err
+}
+
+// A response over an adapter's size limit fails with an error that says so. Cut off at the
+// limit, it would look like one that broke off on the way, and each run would end at the
+// same place without telling the operator why.
+func TestAdapters_ResponseOverTheSizeLimitSaysSo(t *testing.T) {
+	const overEveryLimit = 51 << 20
+	sources := make(map[string]recordSource)
+	for _, src := range recordSources() {
+		sources[src.name] = src
+	}
+	for _, tt := range []struct{ source, path string }{
+		{"nvd", ""},
+		{"kev", ""},
+		{"ghsa", ""},
+		{"generic", ""},
+		{"msrc", "msrc_doc.json"},
+		{"redhat", "/cve.json"},
+		{"redhat", recordID(0) + ".json"},
+	} {
+		t.Run(tt.source+tt.path, func(t *testing.T) {
+			src := sources[tt.source]
+			serving := published{day: 1}
+			serving.records = []string{src.good(recordID(0), serving.time())}
+			srv := httptest.NewServer(src.serve(serving))
+			t.Cleanup(srv.Close)
+			fetch := func(padding int64) error {
+				client := &http.Client{Transport: paddedBody{next: reroute.To(srv.URL), path: tt.path, padding: padding}}
+				_, err := src.adapter(client).Fetch(t.Context(), json.RawMessage(src.start))
+				return err
+			}
+			if err := fetch(1000); err != nil {
+				t.Errorf("a response within the limit: %v", err)
+			}
+			if err := fetch(overEveryLimit); !errors.Is(err, feed.ErrBodyTooLarge) {
+				t.Errorf("a response over the limit: error %v, want %v", err, feed.ErrBodyTooLarge)
 			}
 		})
 	}

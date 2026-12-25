@@ -112,6 +112,7 @@ type redHatServer struct {
 	notHeld   map[string]bool   // answered with 404
 	failing   map[string]bool   // answered with 500
 	names     map[string]string // the name in the detail, when it is not the CVE asked for
+	bodies    map[string]string // the whole answer for a detail, when it is another one
 	details   []string
 	downloads int
 }
@@ -141,6 +142,10 @@ func (s *redHatServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case s.failing[id]:
 			w.WriteHeader(http.StatusInternalServerError)
 		default:
+			if body, ok := s.bodies[id]; ok {
+				_, _ = io.WriteString(w, body)
+				return
+			}
 			name := id
 			if other, ok := s.names[id]; ok {
 				name = other
@@ -575,6 +580,56 @@ func TestFetch_StopsAtTooManyUnreadableDetails(t *testing.T) {
 		result, _ := mustFetch(t, a, cur)
 		if result.Unreadable.Count != feed.MaxLeftOutRecords+1 || len(s.details) != feed.MaxLeftOutRecords+1 {
 			t.Errorf("%s: %d unreadable of %d details asked for, want 11 of 11", name, result.Unreadable.Count, len(s.details))
+		}
+	}
+}
+
+// One detail of another form costs the feed that CVE. Failing on it would keep the walk, or a
+// pass, at its page for as long as Red Hat serves it so.
+func TestFetch_DetailOfAnotherFormIsUnreadable(t *testing.T) {
+	t.Parallel()
+	ids, csv := numbered(3, noon)
+	for what, body := range map[string]string{
+		"a list":       `["CVE-2026-0002"]`,
+		"a bad field":  `{"threat_severity": {"text": "Low"}, "name": "` + ids[1] + `"}`,
+		"a bad number": `{"name": 1e999}`,
+	} {
+		for name, cur := range map[string]Cursor{"walk": {}, "pass": {ChangedAt: noon.Add(-time.Hour)}} {
+			a := adapterFor(t, &redHatServer{csv: csv, listed: ids, bodies: map[string]string{ids[1]: body}})
+			a.pageSize = 100
+			result, _ := mustFetch(t, a, cur)
+			if result.Unreadable.Count != 1 || len(result.Patches) != 2 {
+				t.Errorf("%s, %s: %d unreadable, %d patches; want 1 and the other 2", name, what, result.Unreadable.Count, len(result.Patches))
+			}
+		}
+	}
+}
+
+// Red Hat's edge cache can hold a detail as one JSON string with the record's JSON in it
+// (CVE-2026-157637 on 2026-12-25). It is the same record.
+func TestFetch_ReadsADetailServedAsAString(t *testing.T) {
+	t.Parallel()
+	const record = `{"name": "CVE-2026-0001", "details": ["a \"quoted\" text"]}`
+	quoted, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &redHatServer{listed: []string{"CVE-2026-0001"}, bodies: map[string]string{"CVE-2026-0001": string(quoted)}}
+	result, _ := mustFetch(t, adapterFor(t, s), Cursor{Page: 1, NextPass: noon})
+	wantCVEs(t, "page", patchIDs(result), "CVE-2026-0001")
+	if len(result.Patches) == 1 && string(result.Patches[0].RawPayload) != record {
+		t.Errorf("raw payload = %s, want the record's own JSON", result.Patches[0].RawPayload)
+	}
+}
+
+// A detail that is no JSON at all, or a text in place of the record, can be the answer of a
+// server in trouble, so the page is read again.
+func TestFetch_FailsOnADetailThatIsNotJSON(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{`{"name": "CVE-2026-0001"`, `<html>`, `"try later"`, `""`, ``} {
+		s := &redHatServer{listed: []string{"CVE-2026-0001"}, bodies: map[string]string{"CVE-2026-0001": body}}
+		if result, err := adapterFor(t, s).Fetch(context.Background(), walkCursor(1)); err == nil {
+			t.Errorf("detail %q: Fetch = %+v, want an error", body, result)
 		}
 	}
 }

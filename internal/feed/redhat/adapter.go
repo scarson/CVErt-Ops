@@ -223,9 +223,20 @@ func readFixState(sent string) string {
 func parseListResponse(r io.Reader) ([]listEntry, error) {
 	var entries []listEntry
 	if err := json.NewDecoder(r).Decode(&entries); err != nil {
-		return nil, fmt.Errorf("redhat: parse list: %w", err)
+		return nil, fmt.Errorf("redhat: parse list: %w", feed.WithoutValues(err))
 	}
 	return entries, nil
+}
+
+// recordJSON returns the detail record in a response body. Red Hat's edge cache can hold a
+// detail as one JSON string that has the record's JSON as its text, for as long as the entry
+// lives. Any other body is returned as it is.
+func recordJSON(body []byte) []byte {
+	var text string
+	if !bytes.HasPrefix(bytes.TrimSpace(body), []byte{'"'}) || json.Unmarshal(body, &text) != nil {
+		return body
+	}
+	return []byte(text)
 }
 
 // parseDetailResponse decodes a Red Hat CVE detail JSON response.
@@ -615,15 +626,28 @@ func (p *detailPage) empty() bool {
 	return len(p.patches) == 0 && p.unreadable.Count == 0
 }
 
+const unreadableDetail = "redhat: skipping unreadable detail"
+
+// isAnotherForm reports whether err, from fetchDetail, says that the API answered with JSON
+// of another form than a detail record. The API holds the CVE, and only this record is lost.
+func isAnotherForm(err error) bool {
+	_, ok := errors.AsType[*json.UnmarshalTypeError](err)
+	return ok
+}
+
 // addDetail fetches a CVE's detail record and adds it to the page. held is false when the
 // API does not hold the CVE.
 func (a *Adapter) addDetail(ctx context.Context, page *detailPage, cveID string) (held bool, err error) {
 	patch, err := a.fetchDetail(ctx, cveID)
+	if isAnotherForm(err) {
+		page.unreadable.Add(a.log, unreadableDetail, err, "cve_id", cveID)
+		return true, nil
+	}
 	if err != nil || patch == nil {
 		return false, err
 	}
 	if err := feed.CheckCVEID(patch.CVEID); err != nil {
-		page.unreadable.Add(a.log, "redhat: skipping unreadable detail", err, "cve_id", cveID, "name", feed.CutForLog(patch.CVEID))
+		page.unreadable.Add(a.log, unreadableDetail, err, "cve_id", cveID, "name", feed.CutForLog(patch.CVEID))
 		return true, nil
 	}
 	page.patches = append(page.patches, *patch)
@@ -644,11 +668,11 @@ func (a *Adapter) checkServesRecords(ctx context.Context) error {
 		}
 		asked++
 		detail, err := a.fetchDetail(ctx, e.CVE)
+		if detail != nil || isAnotherForm(err) {
+			return nil
+		}
 		if err != nil {
 			return err
-		}
-		if detail != nil {
-			return nil
 		}
 	}
 	return fmt.Errorf("redhat: the API answered 404 for all %d CVEs on list page 1", asked)
@@ -699,7 +723,7 @@ func (a *Adapter) fetchList(ctx context.Context, page int) ([]listEntry, error) 
 		io.Copy(io.Discard, resp.Body) //nolint:errcheck,gosec // drain for connection reuse
 		return nil, fmt.Errorf("redhat: list HTTP %d", resp.StatusCode)
 	}
-	return parseListResponse(io.LimitReader(resp.Body, maxListSize))
+	return parseListResponse(feed.LimitBody(resp.Body, maxListSize))
 }
 
 // fetchDetail fetches one CVE's detail record and converts it to a patch. It
@@ -730,12 +754,13 @@ func (a *Adapter) fetchDetail(ctx context.Context, cveID string) (*feed.Canonica
 		return nil, fmt.Errorf("redhat: detail %s HTTP %d", cveID, resp.StatusCode)
 	}
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxDetailSize))
+	raw, err := io.ReadAll(feed.LimitBody(resp.Body, maxDetailSize))
 	io.Copy(io.Discard, resp.Body) //nolint:errcheck,gosec // drain remainder for connection reuse
 	if err != nil {
 		return nil, fmt.Errorf("redhat: read detail %s: %w", cveID, err)
 	}
 
+	raw = recordJSON(raw)
 	detail, err := parseDetailResponse(bytes.NewReader(raw))
 	if err != nil {
 		return nil, fmt.Errorf("redhat: parse detail %s: %w", cveID, err)

@@ -629,3 +629,41 @@ func TestFeedHandler_IncompletePageIsReadAgain(t *testing.T) {
 		t.Errorf("counter grew by %v, want 1", got)
 	}
 }
+
+// A page that is not read to its end can also bring the run over its limit. The cursor then
+// returns to the first record left out, on an earlier page, and none of them is reported as
+// passed over. While the page stays as it is, each run ends in the same place, and once it is
+// whole a run goes through to the end.
+func TestFeedHandler_IncompletePageOverTheLimit(t *testing.T) {
+	testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	db := testutil.NewTestDB(t)
+	served := func() recordPages { return newRecordPages("+", strings.Repeat("+", 15), "+++", "+") }
+	pages := served()
+	addUnreadable(pages[1], 5)
+	addUnreadable(pages[2], 6)
+	pages[2].Incomplete = errors.New("the page breaks off")
+	counted := leftOutCount("unreadable")
+	for range 2 {
+		err := leftOutHandler(db, pages, merge.Ingest)(t.Context(), testFeedJob)
+		if err == nil || !strings.HasPrefix(err.Error(), "11 records cannot be read") {
+			t.Fatalf("run error %v, want one about 11 records", err)
+		}
+		state, _ := feedStateAndLatestLog(t, db)
+		if cursorPage(t, state.CursorJSON) != 2 || state.LastSuccessAt != nil {
+			t.Errorf("cursor %s, last success %v; want page 2 and none", state.CursorJSON, state.LastSuccessAt)
+		}
+	}
+	if n := storedCVEs(t, db); n != 19 {
+		t.Errorf("%d CVEs stored, want the 19 that can be read", n)
+	}
+	if got := leftOutCount("unreadable") - counted; got != 0 {
+		t.Errorf("counter grew by %v, want 0", got)
+	}
+
+	if err := leftOutHandler(db, served(), merge.Ingest)(t.Context(), testFeedJob); err != nil {
+		t.Fatalf("run after the repair: %v", err)
+	}
+	if state, log := feedStateAndLatestLog(t, db); state.LastSuccessAt == nil || log.ErrorSummary != "" || storedCVEs(t, db) != 20 {
+		t.Errorf("last success %v, summary %q, %d CVEs; want a success with all 20", state.LastSuccessAt, log.ErrorSummary, storedCVEs(t, db))
+	}
+}

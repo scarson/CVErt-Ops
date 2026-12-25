@@ -111,7 +111,7 @@ The product ships as:
 ## 3. Data Sources & Ingestion
 
 ### 3.1 Feeds
-The default schedule is in `internal/ingest/scheduler.go`; each feed runs on its own interval, and the scheduler enqueues every due feed on a 1-minute tick.
+The default schedule is in `internal/ingest/scheduler.go`; each feed runs on its own interval, and the scheduler enqueues every due feed on a 1-minute tick. `FEED_SCHEDULER_ENABLED=false` takes the feeds, built-in and generic, off the schedule; a site admin can still run one by hand. The scheduler also runs the alert evaluation jobs (§10.3), and does so whatever the setting: CVEs pushed to the ingest endpoint need batch and EPSS evaluation too.
 
 | Source | Package | Format and transport | Interval | Notes |
 |---|---|---|---|---|
@@ -232,7 +232,7 @@ Without this migration, the database ends up with two separate rows (`GHSA-1234`
 ### 3.3 Ingestion Scheduling, Cursoring, and Idempotency
 
 **State tables**
-- `feed_sync_state(feed_name PK, cursor_json, last_success_at, last_attempt_at, consecutive_failures, last_error, backoff_until, paused_at)`. The alert evaluators keep their cursors here too, under `alert:batch` and `alert:epss` (§10.3).
+- `feed_sync_state(feed_name PK, cursor_json, last_success_at, last_attempt_at, consecutive_failures, last_error, backoff_until, paused_at)`. The alert evaluators keep their cursors here too, under `alert:batch` and `alert:epss` (§10.3), and the activation sweep records its last run under `alert:zombie_sweep`.
 - `feed_fetch_log(id, feed_name, started_at, ended_at, status, items_fetched, items_upserted, cursor_before, cursor_after, error_summary)`
 
 **Cursor policy**
@@ -1244,7 +1244,7 @@ A nil dereference panics the worker goroutine, drops the entire pending alert ba
 - Rules compile to SQL queries over canonical tables (no "scan in Go"), with the exception of regex post-filtering described in 10.2.
 - **Query builder:** Dynamic DSL queries use `squirrel` (safe query builder with parameterized output). All static CRUD queries use `sqlc`. This split exists because `sqlc` requires all queries written upfront in `.sql` files, but DSL rules produce dynamic WHERE clauses at runtime. `squirrel` generates parameterized SQL (never string concatenation).
 - **Set conditions (MATCH-2):** a product condition, a package condition with its correlated ecosystem conditions (§10.1), and an `eq`/`in` ecosystem condition in a rule with no package condition each compile to membership in a set of CVE IDs (`cves.cve_id IN (...)`), with the caller's candidate IDs inside each branch of the set. Under `and`, each such condition is its own set. Under `or`, all of a rule's set conditions form one CVE set, with its scalar conditions OR-ed beside it, and all its `affected.package` `eq`/`in` conditions form one branch. When the evaluator has candidate IDs (realtime, batch, EPSS, activation), a product set matches its CPE prefixes and CNA names against bound arrays, so planning does not grow with the number of products; with none (dry-run, saved searches) it uses OR-ed range predicates that `cve_cpe_matches_check_idx` and `cve_cna_affected_check_idx` serve. The evaluator's candidate statements run with JIT and parallel query off (`SET LOCAL jit = off`, `SET LOCAL max_parallel_workers_per_gather = 0`); saved searches keep the server defaults. The built shape and its reasons: `dev/plans/2026-11-13-product-match-rules-design.md` section 17 (query shape after the implementation measurements, which amends its section 5); results on a full ingest: `dev/plans/2026-11-13-product-match-rules-measurements.md`.
-- Alerts run:
+- Alerts run (the batched and EPSS jobs and the activation sweep are on the schedule of every `serve` and `worker` process, §3.1; the lock key `feed:<name>` and the recorded last run make each job run once per interval across processes):
   - **Realtime**: on CVE upsert that results in changed `material_hash`, or changed `match_inputs_hash` (the re-check signal for match inputs outside `material_hash`, §5.3). The ingest handler reads both before and after the merge.
   - **Batched**: periodic job evaluates "changed CVEs since last run": CVEs whose `date_modified_canonical` **or** `date_match_inputs_changed` is after the cursor. The two conditions are a `UNION` of two keyset scans, one per column, so each uses its own index; the second catches a CVE whose match inputs changed and whose realtime evaluation failed. Evaluates all rules EXCEPT those whose only conditions reference `epss_score`.
   - **EPSS-specific**: dedicated daily job uses `date_epss_updated > last_cursor` to find CVEs with new EPSS data. Evaluates only rules that contain an `epss_score` condition. Fires on first match; `alert_events` material_hash dedup suppresses repeat fires while the event stays open and non-EPSS fields stay unchanged.
@@ -1987,7 +1987,7 @@ Go's goroutine model makes the task queue decision fundamentally different from 
 
 The CVErt Ops binary uses cobra for CLI subcommands:
 - `cvert-ops serve` — runs HTTP server + worker pool + delivery worker in one process, and applies pending migrations at startup under a PostgreSQL advisory lock unless `--skip-auto-migrate` is given. Suitable for self-hosted single-instance deployments.
-- `cvert-ops worker` — runs everything except the HTTP API: the worker pool, the delivery worker (with its digest and retention tickers) and the feed scheduler. For SaaS scaling where API and workers run separately. Does not migrate.
+- `cvert-ops worker` — runs everything except the HTTP API: the worker pool, the delivery worker (with its digest and retention tickers) and the scheduler of feeds and alert evaluation jobs. For SaaS scaling where API and workers run separately. Does not migrate.
 - `cvert-ops migrate` — runs pending database migrations and exits.
 - `cvert-ops import-bulk` — stub; not built (section 17.1).
 - `cvert-ops quota` (`set`, `get`, `list`, `delete`) — per-org AI quota overrides (§13.4).
@@ -2300,7 +2300,7 @@ Context propagation: HTTP middleware stores log attributes in the request contex
 
 **Metrics:** `prometheus/client_golang` on the metrics listener (`METRICS_PORT`, §17), names prefixed `cvertops_`. They cover Go runtime, HTTP requests, feed ingestion, the worker pool and job queue, notification delivery, AI calls, alert evaluation (including the candidate cap), security events, DBSC requests (`cvertops_dbsc_requests_total`, §7.1) and the database pool. Dashboards and alert rules: `deploy/grafana/`.
 
-**Feed health.** `cvertops_feed_last_success_timestamp`, `cvertops_feed_consecutive_failures`, `cvertops_feed_interval_seconds` and `cvertops_feed_paused` (1 or 0) carry one label, `feed`, whose values are the built-in feeds and the configured generic feeds. The feed scheduler sets them from `feed_sync_state` at start and every minute, so they are right after a restart and in every process that runs the scheduler, whichever process ran the feed. A paused feed and a feed with no schedule have no interval series. Only a site admin pauses a feed, so a paused feed alerts nobody: `FeedConsecutiveFailures` fires after more than 5 failures in a row, for 5 minutes, unless the feed is paused. After failures the software only waits longer between runs (`backoff_until`, or an open circuit breaker), which is no pause, so the rule keeps firing. Paused feeds stay visible, with their failures, on the feed health dashboard, the admin feed page and in the doctor's message. `FeedStale` fires when the last success is older than two intervals plus one hour, for 15 minutes; `FeedNeverSucceeded` when a feed was scheduled for 90% of the last two days and has no success. It counts recorded points instead of using `for`, so that restarts, which interrupt the series and can change its `instance` label, do not start the two days again. With `FEED_SCHEDULER_ENABLED=false` nothing is scheduled and neither fires.
+**Feed health.** `cvertops_feed_last_success_timestamp`, `cvertops_feed_consecutive_failures`, `cvertops_feed_interval_seconds` and `cvertops_feed_paused` (1 or 0) carry one label, `feed`, whose values are the built-in feeds and the configured generic feeds. The feed scheduler sets them from `feed_sync_state` at start and every minute, so they are right after a restart and in every process that runs the scheduler, whichever process ran the feed. A paused feed and a feed with no schedule have no interval series. Only a site admin pauses a feed, so a paused feed alerts nobody: `FeedConsecutiveFailures` fires after more than 5 failures in a row, for 5 minutes, unless the feed is paused. After failures the software only waits longer between runs (`backoff_until`, or an open circuit breaker), which is no pause, so the rule keeps firing. Paused feeds stay visible, with their failures, on the feed health dashboard, the admin feed page and in the doctor's message. `FeedStale` fires when the last success is older than two intervals plus one hour, for 15 minutes; `FeedNeverSucceeded` when a feed was scheduled for 90% of the last two days and has no success. It counts recorded points instead of using `for`, so that restarts, which interrupt the series and can change its `instance` label, do not start the two days again. With `FEED_SCHEDULER_ENABLED=false` no feed is scheduled and neither fires.
 
 **Tracing:** not built. Structured logs provide basic correlation.
 
@@ -2647,7 +2647,7 @@ WHERE deleted_at IS NULL;
 This enforces uniqueness only among live rows. Apply to all soft-deletable entities with user-facing names: `watchlists`, `notification_channels`, `saved_searches`, `alert_rules`, `groups`.
 
 ### `feed_sync_state` / `feed_fetch_log`
-See section 3.3. `feed_sync_state` also holds the alert evaluator cursors (`alert:batch`, `alert:epss`).
+See section 3.3. `feed_sync_state` also holds the alert evaluator cursors (`alert:batch`, `alert:epss`) and the last run of the activation sweep (`alert:zombie_sweep`).
 
 ### `cwe_dictionary`
 `(cwe_id text PK, name, description)`. Exists, not populated (§8.2).

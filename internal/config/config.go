@@ -183,6 +183,8 @@ type Config struct {
 	SSOEncryptionKeyPrevious string `env:"SSO_ENCRYPTION_KEY_PREVIOUS"` // previous key for rotation
 
 	// ── Feed scheduler ──────────────────────────────────────────────────────────
+	// False stops the automatic feed runs, built-in and generic. The alert evaluation
+	// jobs, retention cleanup and digests run either way.
 	FeedSchedulerEnabled bool `env:"FEED_SCHEDULER_ENABLED" envDefault:"true"`
 
 	// ── Data retention ───────────────────────────────────────────────────────────

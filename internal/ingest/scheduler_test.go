@@ -14,7 +14,11 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/scarson/cvert-ops/internal/store"
+	dbtestutil "github.com/scarson/cvert-ops/internal/testutil"
 )
+
+// fullSchedule holds the entries of a scheduler that runs every built-in feed.
+var fullSchedule = slices.Concat(builtInFeedSchedule, alertSchedule)
 
 // mockSchedulerStore implements SchedulerStore for testing.
 type mockSchedulerStore struct {
@@ -83,19 +87,19 @@ func TestScheduler_EnqueuesNeverSyncedFeeds(t *testing.T) {
 	t.Parallel()
 	ms := newMockSchedulerStore()
 	// No sync states set — all feeds are "never synced"
-	s := NewScheduler(ms)
+	s := NewScheduler(ms, BuiltInFeedSchedule())
 
 	s.tick(context.Background())
 
 	enqueued := ms.Enqueued()
-	if len(enqueued) != len(defaultSchedule) {
-		t.Fatalf("enqueued %d jobs, want %d (all feeds never synced)", len(enqueued), len(defaultSchedule))
+	if len(enqueued) != len(fullSchedule) {
+		t.Fatalf("enqueued %d jobs, want %d (all feeds never synced)", len(enqueued), len(fullSchedule))
 	}
 
-	// Build expected queue map from defaultSchedule so the test stays in
+	// Build expected queue map from fullSchedule so the test stays in
 	// sync as new entries are added.
-	expectedQueue := make(map[string]string, len(defaultSchedule))
-	for _, entry := range defaultSchedule {
+	expectedQueue := make(map[string]string, len(fullSchedule))
+	for _, entry := range fullSchedule {
 		expectedQueue[entry.FeedName] = entry.Queue
 	}
 
@@ -124,7 +128,7 @@ func TestScheduler_SkipsNotYetDueFeeds(t *testing.T) {
 	}
 	// NVD interval is 2h, so 30 min ago is not due yet.
 
-	s := NewScheduler(ms)
+	s := NewScheduler(ms, BuiltInFeedSchedule())
 	s.tick(context.Background())
 
 	enqueued := ms.Enqueued()
@@ -136,8 +140,8 @@ func TestScheduler_SkipsNotYetDueFeeds(t *testing.T) {
 		}
 	}
 	// All others should be enqueued (never synced).
-	if len(enqueued) != len(defaultSchedule)-1 {
-		t.Errorf("enqueued %d jobs, want %d", len(enqueued), len(defaultSchedule)-1)
+	if len(enqueued) != len(fullSchedule)-1 {
+		t.Errorf("enqueued %d jobs, want %d", len(enqueued), len(fullSchedule)-1)
 	}
 }
 
@@ -151,7 +155,7 @@ func TestScheduler_EnqueuesDueFeeds(t *testing.T) {
 	}
 	// NVD interval is 2h, 3h ago is overdue.
 
-	s := NewScheduler(ms)
+	s := NewScheduler(ms, BuiltInFeedSchedule())
 	s.tick(context.Background())
 
 	enqueued := ms.Enqueued()
@@ -175,7 +179,7 @@ func TestScheduler_SkipsAlreadyPendingFeeds(t *testing.T) {
 	// But mark NVD as already having a pending job.
 	ms.pending["feed:nvd"] = true
 
-	s := NewScheduler(ms)
+	s := NewScheduler(ms, BuiltInFeedSchedule())
 	s.tick(context.Background())
 
 	enqueued := ms.Enqueued()
@@ -186,8 +190,8 @@ func TestScheduler_SkipsAlreadyPendingFeeds(t *testing.T) {
 			t.Error("nvd should not be enqueued — already has a pending job")
 		}
 	}
-	if len(enqueued) != len(defaultSchedule)-1 {
-		t.Errorf("enqueued %d jobs, want %d", len(enqueued), len(defaultSchedule)-1)
+	if len(enqueued) != len(fullSchedule)-1 {
+		t.Errorf("enqueued %d jobs, want %d", len(enqueued), len(fullSchedule)-1)
 	}
 }
 
@@ -195,12 +199,12 @@ func TestScheduler_MetricsEnqueued(t *testing.T) {
 	t.Parallel()
 	reg := prometheus.NewRegistry()
 	ms := newMockSchedulerStore()
-	s := NewSchedulerWithRegistry(ms, reg)
+	s := NewSchedulerWithRegistry(ms, reg, BuiltInFeedSchedule())
 
 	s.tick(context.Background())
 
 	// All feeds should be enqueued (never synced).
-	for _, entry := range defaultSchedule {
+	for _, entry := range fullSchedule {
 		val := testutil.ToFloat64(s.jobsEnqueued.WithLabelValues(entry.FeedName))
 		if val != 1 {
 			t.Errorf("jobsEnqueued{feed=%q} = %v, want 1", entry.FeedName, val)
@@ -226,7 +230,7 @@ func TestScheduler_MetricsSkipped(t *testing.T) {
 	}
 	ms.pending["feed:ghsa"] = true
 
-	s := NewSchedulerWithRegistry(ms, reg)
+	s := NewSchedulerWithRegistry(ms, reg, BuiltInFeedSchedule())
 	s.tick(context.Background())
 
 	// NVD skipped: not_due.
@@ -255,7 +259,7 @@ func TestScheduler_SkipsPausedFeed(t *testing.T) {
 	}
 
 	reg := prometheus.NewRegistry()
-	s := NewSchedulerWithRegistry(ms, reg)
+	s := NewSchedulerWithRegistry(ms, reg, BuiltInFeedSchedule())
 	s.tick(context.Background())
 
 	enqueued := ms.Enqueued()
@@ -267,8 +271,8 @@ func TestScheduler_SkipsPausedFeed(t *testing.T) {
 		}
 	}
 	// All others should be enqueued (never synced).
-	if len(enqueued) != len(defaultSchedule)-1 {
-		t.Errorf("enqueued %d jobs, want %d", len(enqueued), len(defaultSchedule)-1)
+	if len(enqueued) != len(fullSchedule)-1 {
+		t.Errorf("enqueued %d jobs, want %d", len(enqueued), len(fullSchedule)-1)
 	}
 
 	// Verify the "paused" skip metric was incremented.
@@ -287,7 +291,7 @@ func TestScheduler_RunsResumedFeed(t *testing.T) {
 		PausedAt:      nil, // explicitly not paused
 	}
 
-	s := NewScheduler(ms)
+	s := NewScheduler(ms, BuiltInFeedSchedule())
 	s.tick(context.Background())
 
 	enqueued := ms.Enqueued()
@@ -318,7 +322,7 @@ func TestScheduler_SkipsPausedFeedEvenWithBackoff(t *testing.T) {
 	}
 
 	reg := prometheus.NewRegistry()
-	s := NewSchedulerWithRegistry(ms, reg)
+	s := NewSchedulerWithRegistry(ms, reg, BuiltInFeedSchedule())
 	s.tick(context.Background())
 
 	enqueued := ms.Enqueued()
@@ -347,7 +351,7 @@ func TestScheduler_SkipsFeedsInBackoff(t *testing.T) {
 		BackoffUntil:  &backoff,
 	}
 
-	s := NewScheduler(ms)
+	s := NewScheduler(ms, BuiltInFeedSchedule())
 	s.tick(context.Background())
 
 	enqueued := ms.Enqueued()
@@ -358,7 +362,80 @@ func TestScheduler_SkipsFeedsInBackoff(t *testing.T) {
 			t.Error("nvd should not be enqueued — currently in backoff")
 		}
 	}
-	if len(enqueued) != len(defaultSchedule)-1 {
-		t.Errorf("enqueued %d jobs, want %d", len(enqueued), len(defaultSchedule)-1)
+	if len(enqueued) != len(fullSchedule)-1 {
+		t.Errorf("enqueued %d jobs, want %d", len(enqueued), len(fullSchedule)-1)
 	}
+}
+
+// TestScheduler_WithoutFeedsSchedulesAlertJobsOnly covers a scheduler that was given no
+// feeds: the alert jobs run, and no gauge says that a feed is scheduled.
+func TestScheduler_WithoutFeedsSchedulesAlertJobsOnly(t *testing.T) {
+	t.Parallel()
+	ms := newMockSchedulerStore()
+	reg := prometheus.NewRegistry()
+	NewSchedulerWithRegistry(ms, reg, nil).tick(context.Background())
+
+	var queues []string
+	for _, job := range ms.Enqueued() {
+		queues = append(queues, job.Queue)
+	}
+	slices.Sort(queues)
+	if want := []string{"alert_batch", "alert_epss", "alert_zombie_sweep"}; !slices.Equal(queues, want) {
+		t.Errorf("queues with a job = %v, want %v", queues, want)
+	}
+	for _, name := range []string{
+		"cvertops_feed_interval_seconds", "cvertops_feed_paused",
+		"cvertops_feed_consecutive_failures", "cvertops_feed_last_success_timestamp",
+	} {
+		if got := feedGauges(t, reg, name); len(got) != 0 {
+			t.Errorf("%s = %v, want no series", name, got)
+		}
+	}
+}
+
+// TestScheduler_TwoProcessesRunEachJobOnce ticks the schedulers of a serve and a worker
+// process on one database: neither enqueues a job that the other has pending or running, or
+// that was done within its interval.
+func TestScheduler_TwoProcessesRunEachJobOnce(t *testing.T) {
+	t.Parallel()
+	db := dbtestutil.NewTestDB(t)
+	ctx := context.Background()
+	serve := NewSchedulerWithRegistry(db.AppStore, prometheus.NewRegistry(), BuiltInFeedSchedule())
+	worker := NewSchedulerWithRegistry(db.AppStore, prometheus.NewRegistry(), nil)
+	tickBoth := func(state string) {
+		t.Helper()
+		serve.tick(ctx)
+		worker.tick(ctx)
+		for _, entry := range fullSchedule {
+			var jobs int
+			if err := db.Pool().QueryRow(ctx,
+				"SELECT count(*) FROM job_queue WHERE payload->>'feed_name' = $1", entry.FeedName).Scan(&jobs); err != nil {
+				t.Fatalf("count jobs: %v", err)
+			}
+			if jobs != 1 {
+				t.Errorf("%s: %s has %d jobs, want 1", state, entry.FeedName, jobs)
+			}
+		}
+	}
+
+	tickBoth("pending")
+	claimed := make([]*store.Job, len(fullSchedule))
+	for i, entry := range fullSchedule {
+		job, err := db.AppStore.ClaimJob(ctx, entry.Queue, "serve")
+		if err != nil || job == nil {
+			t.Fatalf("claim a %s job: %v, %v", entry.Queue, job, err)
+		}
+		claimed[i] = job
+	}
+	tickBoth("running")
+	for i, entry := range fullSchedule {
+		now := time.Now()
+		if err := db.AppStore.UpsertFeedSyncState(ctx, store.FeedSyncState{FeedName: entry.FeedName, LastSuccessAt: &now}); err != nil {
+			t.Fatalf("record %s run: %v", entry.FeedName, err)
+		}
+		if err := db.AppStore.CompleteJob(ctx, claimed[i]); err != nil {
+			t.Fatalf("complete %s job: %v", entry.FeedName, err)
+		}
+	}
+	tickBoth("done")
 }

@@ -247,10 +247,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		close(deliveryDone)
 	}()
 
-	workerPool.Register("alert_activation", activationHandler(alertEval))
-	workerPool.Register("alert_batch", alertBatchHandler(alertEval))
-	workerPool.Register("alert_epss", alertEPSSHandler(alertEval))
-	workerPool.Register("alert_zombie_sweep", alertZombieSweepHandler(alertEval))
+	registerAlertJobs(workerPool, st, alertEval)
 	registerMaintenanceJobs(workerPool, st, cfg)
 	workerPool.RegisterPeriodic(worker.PeriodicTask{
 		Name:     "mfa-challenge-cleanup",
@@ -266,13 +263,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 			return nil
 		},
 	})
-	if cfg.FeedSchedulerEnabled {
-		feedScheduler := ingest.NewScheduler(st)
-		if len(genericConfigs) > 0 {
-			feedScheduler.AddEntries(generic.ScheduleEntries(genericConfigs))
-		}
-		go feedScheduler.Start(ctx) //nolint:contextcheck // ctx is the process-lifetime context
-	}
+	go ingest.NewScheduler(st, scheduledFeeds(cfg, genericConfigs)).Start(ctx) //nolint:contextcheck // ctx is the process-lifetime context
 	poolDone := make(chan struct{})
 	go func() {
 		workerPool.Start(ctx) //nolint:contextcheck // ctx is the process-lifetime context
@@ -415,10 +406,7 @@ func runWorker(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("build EPSS feed client: %w", err)
 	}
 	workerPool.Register("epss_ingest", ingest.EPSSHandler(st, epss.New(epssClient).Apply))
-	workerPool.Register("alert_activation", activationHandler(alertEval))
-	workerPool.Register("alert_batch", alertBatchHandler(alertEval))
-	workerPool.Register("alert_epss", alertEPSSHandler(alertEval))
-	workerPool.Register("alert_zombie_sweep", alertZombieSweepHandler(alertEval))
+	registerAlertJobs(workerPool, st, alertEval)
 
 	// Start notification delivery worker alongside the job queue worker pool.
 	privateDests, err := notify.ParsePrivateDestinations(cfg.WebhookPrivateHosts, cfg.WebhookPrivateCIDRs, cfg.WebhookPrivatePorts)
@@ -462,13 +450,7 @@ func runWorker(cmd *cobra.Command, _ []string) error {
 			return nil
 		},
 	})
-	if cfg.FeedSchedulerEnabled {
-		feedScheduler := ingest.NewScheduler(st)
-		if len(genericConfigs) > 0 {
-			feedScheduler.AddEntries(generic.ScheduleEntries(genericConfigs))
-		}
-		go feedScheduler.Start(ctx) //nolint:contextcheck // ctx is the process-lifetime context
-	}
+	go ingest.NewScheduler(st, scheduledFeeds(cfg, genericConfigs)).Start(ctx) //nolint:contextcheck // ctx is the process-lifetime context
 
 	// Metrics endpoint so Prometheus can scrape the standalone worker.
 	metricsMux := http.NewServeMux()
@@ -583,11 +565,31 @@ func alertEPSSHandler(eval *alert.Evaluator) worker.Handler {
 }
 
 // alertZombieSweepHandler returns a worker.Handler that moves rules stuck in
-// 'activating' with no pending or running activation job to 'error'.
-func alertZombieSweepHandler(eval *alert.Evaluator) worker.Handler {
+// 'activating' with no pending or running activation job to 'error'. It records the run, so
+// that the scheduler of any process enqueues the next one an interval later.
+func alertZombieSweepHandler(eval *alert.Evaluator, st *store.Store) worker.Handler {
 	return func(ctx context.Context, _ json.RawMessage) error {
-		return eval.SweepZombieActivations(ctx)
+		if err := eval.SweepZombieActivations(ctx); err != nil {
+			return err
+		}
+		now := time.Now()
+		if err := st.UpsertFeedSyncState(ctx, store.FeedSyncState{
+			FeedName:      ingest.AlertZombieSweepName,
+			LastSuccessAt: &now,
+			LastAttemptAt: &now,
+		}); err != nil {
+			return fmt.Errorf("record activation sweep: %w", err)
+		}
+		return nil
 	}
+}
+
+// registerAlertJobs registers the alert evaluation queues on p. Both serve and worker call it.
+func registerAlertJobs(p *worker.Pool, st *store.Store, eval *alert.Evaluator) {
+	p.Register("alert_activation", activationHandler(eval))
+	p.Register("alert_batch", alertBatchHandler(eval))
+	p.Register("alert_epss", alertEPSSHandler(eval))
+	p.Register("alert_zombie_sweep", alertZombieSweepHandler(eval, st))
 }
 
 // registerMaintenanceJobs registers the system maintenance queues (retention

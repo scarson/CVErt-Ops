@@ -223,9 +223,9 @@ func (srv *Server) writeSCIMUserError(w http.ResponseWriter, r *http.Request, or
 		writeSCIMError(w, http.StatusConflict, "uniqueness",
 			"an account with this userName or externalId exists but is not a member of this organization: it must first join through an invitation")
 	case errors.Is(err, store.ErrSCIMUserNameTaken):
-		writeSCIMError(w, http.StatusConflict, "uniqueness", "userName already belongs to another user")
+		writeSCIMError(w, http.StatusConflict, "uniqueness", "userName already belongs to another user, or to this member under another externalId")
 	case errors.Is(err, store.ErrSCIMExternalIDTaken):
-		writeSCIMError(w, http.StatusConflict, "uniqueness", "externalId already linked to another user")
+		writeSCIMError(w, http.StatusConflict, "uniqueness", "externalId already linked to another user, or to this member under another userName")
 	case errors.Is(err, store.ErrSCIMAccountNotManaged):
 		writeSCIMError(w, http.StatusBadRequest, "mutability",
 			"userName and displayName cannot be changed: the account is not wholly managed by this SCIM configuration "+

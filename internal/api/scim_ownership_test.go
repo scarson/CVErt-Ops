@@ -151,7 +151,7 @@ func TestSCIMCreateUser_RecycledExternalId(t *testing.T) {
 
 	resp := env.postSCIMUser(t, "jsmith", "jane.smith@example.com", "Jane Smith")
 	defer resp.Body.Close() //nolint:errcheck
-	requireSCIMError(t, resp, http.StatusConflict, "uniqueness", "externalId")
+	requireSCIMError(t, resp, http.StatusConflict, "uniqueness", "another userName")
 
 	member, err := env.db.GetOrgMemberFull(ctx, env.orgID, holder)
 	require.NoError(t, err)
@@ -169,7 +169,7 @@ func TestSCIMCreateUser_RecycledEmail(t *testing.T) {
 
 	resp := env.postSCIMUser(t, "emp-2", "sales@example.com", "Second")
 	defer resp.Body.Close() //nolint:errcheck
-	requireSCIMError(t, resp, http.StatusConflict, "uniqueness", "userName")
+	requireSCIMError(t, resp, http.StatusConflict, "uniqueness", "another externalId")
 
 	member, err := env.db.GetOrgMemberFull(ctx, env.orgID, holder)
 	require.NoError(t, err)

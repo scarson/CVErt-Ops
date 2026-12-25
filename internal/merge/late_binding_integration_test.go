@@ -4,6 +4,7 @@ package merge_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -450,6 +451,52 @@ func TestIngest_RenameWaitsForResolve(t *testing.T) {
 	}
 	if sent != native {
 		t.Errorf("resolution entries for %q, want one for %s", sent, native)
+	}
+}
+
+// TestIngest_RenameTakesAnEventBeingRecorded renames a CVE while an alert event under its old
+// ID is recorded and not committed, by an organization that has no other event for the CVE.
+// The record holds the CVE's row. The rename waits for it and then moves the event too: left
+// under an ID that is not in cves, the event could never resolve.
+func TestIngest_RenameTakesAnEventBeingRecorded(t *testing.T) {
+	t.Parallel()
+	for _, otherOrgHasEvent := range []bool{false, true} {
+		t.Run(fmt.Sprintf("otherOrgHasEvent=%v", otherOrgHasEvent), func(t *testing.T) {
+			t.Parallel()
+			s := testutil.NewTestDB(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			const native, cveID = "GHSA-rename-record", "CVE-2026-30051"
+			mustIngest(t, s, withPackage(native, native, "rename-record"), "osv")
+			if otherOrgHasEvent {
+				org := s.MustCreateOrg(t, ctx, "RenameRecordOther").ID
+				rule := s.MustCreateAlertRule(t, ctx, org, "RenameRecordOther").ID
+				if _, _, err := s.RecordAlertEvent(ctx, org, rule, native, "h", testutil.FirePayload(native), nil); err != nil {
+					t.Fatalf("RecordAlertEvent: %v", err)
+				}
+			}
+			org := s.MustCreateOrg(t, ctx, "RenameRecordOrg").ID
+			rule := s.MustCreateAlertRule(t, ctx, org, "RenameRecordRule")
+
+			renamed, renameDone := make(chan error, 1), make(chan struct{})
+			recheck := &store.AlertRecheck{Rule: rule, Match: func(context.Context, *sql.Tx, []string) ([]store.AlertEventMatch, error) {
+				go func() {
+					defer close(renameDone)
+					renamed <- merge.Ingest(ctx, s.Store, withPackage(cveID, native, "rename-record"), "osv")
+				}()
+				s.WaitForLockWait(t, ctx, "cves", renameDone)
+				return []store.AlertEventMatch{{CVEID: native, MaterialHash: "h", Payload: testutil.FirePayload(native)}}, nil
+			}}
+			if id, _, err := s.RecordAlertEvent(ctx, org, rule.ID, native, "h", nil, recheck); err != nil || id == uuid.Nil {
+				t.Fatalf("RecordAlertEvent = %v, %v; want an event", id, err)
+			}
+			if err := <-renamed; err != nil {
+				t.Fatalf("rename: %v", err)
+			}
+			if got, want := alertEventCVEs(t, ctx, s, rule.ID), []string{cveID}; !slices.Equal(got, want) {
+				t.Errorf("events after the rename are for %v, want %v", got, want)
+			}
+		})
 	}
 }
 

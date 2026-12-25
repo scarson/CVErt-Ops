@@ -102,7 +102,8 @@ func (s *Store) upsertOpenBatch(ctx context.Context, query string, orgID, ruleID
 // only ResolveAlertEvent goes on to batch rows, the open resolution batches, also in
 // channel-ID order. A suspend or unsuspend takes only the org row. An edit of a rule takes
 // the rule's row and none of the others. A merge takes the feed locks of the orgs whose
-// events it moves, if any, before the first CVE row, and an EPSS update takes only CVE rows.
+// events it moves, if any, before the first CVE row; to start over with more orgs it first
+// releases both. An EPSS update takes only CVE rows.
 // The delivery worker takes batch rows with SKIP LOCKED and never takes event rows. Every
 // path that takes two of these locks takes them in the order feed lock, org row, rule row,
 // CVE row, event row, batch rows, so no wait cycle is possible.

@@ -93,7 +93,18 @@ func TestRefusedQueries_EveryRoute(t *testing.T) {
 	}
 	before := count()
 
-	for _, q := range loadRefusedQueries(t) {
+	queries := loadRefusedQueries(t)
+	// The web editor has words of its own for logic, so the list leaves it out.
+	var logic []refusedQuery
+	if err := json.Unmarshal([]byte(`[
+		{"name":"another logic","query":{"logic":"xor","conditions":[{"field":"severity","operator":"eq","value":"high"}]},
+		 "errors":[{"index":-1,"field":"logic","message":"logic must be \"and\" or \"or\", not \"xor\""}]},
+		{"name":"an empty logic","query":{"logic":"","conditions":[{"field":"severity","operator":"eq","value":"high"}]},
+		 "errors":[{"index":-1,"field":"logic","message":"logic is missing; it must be \"and\" or \"or\""}]}
+	]`), &logic); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range append(queries, logic...) {
 		t.Run(q.Name, func(t *testing.T) {
 			rule := fmt.Sprintf(`"logic":%s,"conditions":%s`, q.Query.Logic, q.Query.Conditions)
 			for _, r := range []struct{ method, path, body, base string }{

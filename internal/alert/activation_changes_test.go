@@ -108,6 +108,13 @@ func TestEvaluateActivation_CVEChangesAfterItsPageWasRead(t *testing.T) {
 			ingestAnalyzed(t, ctx, f.tdb, cveID, "changed during the scan", cvssV3)
 		}
 	}
+	// stamped makes the low-scoring CVE match, in a change dated by a clock that differs.
+	stamped := func(difference time.Duration) func(*testing.T, context.Context, *midScanFixture, uuid.UUID) {
+		return func(t *testing.T, ctx context.Context, f *midScanFixture, wl uuid.UUID) {
+			score(lowScoreCVE, 8.0)(t, ctx, f, wl)
+			setChangeDates(t, ctx, f.tdb.DB(), lowScoreCVE, time.Now().Add(difference))
+		}
+	}
 	epss := func(cveID string, value float64) func(*testing.T, context.Context, *midScanFixture, uuid.UUID) {
 		return func(t *testing.T, ctx context.Context, f *midScanFixture, _ uuid.UUID) {
 			f.tdb.ApplyEPSSScores(t, ctx, time.Now(), map[string]float64{cveID: value})
@@ -132,6 +139,10 @@ func TestEvaluateActivation_CVEChangesAfterItsPageWasRead(t *testing.T) {
 					t.Errorf("date the change: %v", err)
 				}
 			},
+			want: []string{highScoreCVE, lowScoreCVE}},
+		{name: "stamped by a clock behind the one that dated the rule", conditions: matchesHigh, change: stamped(-90 * time.Second),
+			want: []string{highScoreCVE, lowScoreCVE}},
+		{name: "stamped by a clock ahead of the evaluator's", conditions: matchesHigh, change: stamped(90 * time.Second),
 			want: []string{highScoreCVE, lowScoreCVE}},
 		{name: "EPSS score starts to match", conditions: matchesHighEPSS,
 			epss: map[string]float64{highScoreCVE: 0.9, lowScoreCVE: 0.1}, change: epss(lowScoreCVE, 0.8),
@@ -272,6 +283,8 @@ func TestEvaluateActivation_RepeatsLongPassOverChanges(t *testing.T) {
 					ingestAnalyzed(t, ctx, f.tdb, lowScoreCVE, "changed during the scan", 8.0)
 				case 2: // the first pass over the changed CVEs
 					ingestAnalyzed(t, ctx, f.tdb, highScoreCVE, "changed during the pass", 2.0)
+					// Stamped before the pass began, by a writer that committed during it.
+					setChangeDates(t, ctx, f.tdb.DB(), highScoreCVE, clock.at.Add(-30*time.Second))
 					clock.at = clock.at.Add(tt.passTime)
 				}
 			}

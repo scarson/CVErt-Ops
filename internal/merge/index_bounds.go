@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 
 	"github.com/scarson/cvert-ops/internal/feed"
 )
@@ -61,8 +62,8 @@ func checkIDLengths(cveID, sourceID string) error {
 }
 
 // StoresPackage reports whether the merge stores an affected package entry in
-// cve_affected_packages. cve_sources keeps every entry as the source sent it, so a
-// reader of that JSON uses this to show the same packages as the stored rows.
+// cve_affected_packages as the source sent it. cve_sources keeps every entry, so a reader
+// of that JSON uses this to pass over the entries that the stored rows do not show.
 func StoresPackage(p feed.AffectedPackage) bool {
 	return len(p.Ecosystem) <= maxIndexedLabelBytes && len(p.PackageName) <= maxIndexedPackageNameBytes
 }
@@ -84,7 +85,8 @@ func (v leftOutValue) log(ctx context.Context, cveID string) {
 // and returns them. The merge does this before it resolves any field, so that another
 // source's severity is used in place of a dropped one, and so that the change hashes and
 // the search document cover the same values as the stored rows. A package entry is
-// dropped whole, because a range without its ecosystem or name says nothing.
+// dropped whole, because a range without its ecosystem or name says nothing, unless
+// coveringEntry gives one to store in its place.
 func dropUnindexable(row sourceRow) (feed.CanonicalPatch, []leftOutValue) {
 	p := row.patch
 	var dropped []leftOutValue
@@ -102,18 +104,57 @@ func dropUnindexable(row sourceRow) (feed.CanonicalPatch, []leftOutValue) {
 		drop("CWE ID", id)
 		return true
 	})
-	p.AffectedPackages = slices.DeleteFunc(p.AffectedPackages, func(pkg feed.AffectedPackage) bool {
-		if StoresPackage(pkg) {
-			return false
-		}
-		if len(pkg.Ecosystem) > maxIndexedLabelBytes {
-			drop("ecosystem", pkg.Ecosystem)
-		} else {
+	packages := make([]feed.AffectedPackage, 0, len(p.AffectedPackages))
+	for _, pkg := range p.AffectedPackages {
+		if len(pkg.PackageName) > maxIndexedPackageNameBytes {
 			drop("package name", pkg.PackageName)
+			continue
 		}
-		return true
-	})
+		if len(pkg.Ecosystem) <= maxIndexedLabelBytes {
+			packages = append(packages, pkg)
+			continue
+		}
+		covering, ok := coveringEntry(pkg)
+		if !ok {
+			drop("ecosystem", pkg.Ecosystem)
+			continue
+		}
+		drop("end of an ecosystem and its version range", pkg.Ecosystem)
+		packages = append(packages, covering)
+	}
+	p.AffectedPackages = packages
 	return p, dropped
+}
+
+// coveringEntry returns the entry to store for one whose ecosystem is too long: its
+// package in the longest ecosystem within the bound that covers the sent one, which is a
+// start of it up to a colon, such as Debian:12 for Debian:12:<long text>. ok is false when
+// there is none.
+//
+// Watchlist items name such covering ecosystems, so the CVE still matches them. The entry
+// has no version range, because the sent one is about part of the covering ecosystem only,
+// so a version check answers "cannot evaluate" for the package, not "not affected".
+func coveringEntry(pkg feed.AffectedPackage) (covering feed.AffectedPackage, ok bool) {
+	end := strings.LastIndexByte(pkg.Ecosystem[:maxIndexedLabelBytes+1], ':')
+	if end <= 0 {
+		return feed.AffectedPackage{}, false
+	}
+	return feed.AffectedPackage{
+		Ecosystem: pkg.Ecosystem[:end], PackageName: pkg.PackageName, Namespace: pkg.Namespace, RangeType: pkg.RangeType,
+	}, true
+}
+
+// withStorableEvents returns packages with the events of a range left out when they hold a
+// number jsonb cannot store. The range keeps its bounds, which are what readers use. The
+// slice given is not changed.
+func withStorableEvents(packages []feed.AffectedPackage) []feed.AffectedPackage {
+	out := slices.Clone(packages)
+	for i := range out {
+		if out[i].Events != nil && feed.StorableJSON(out[i].Events) == nil {
+			out[i].Events = nil
+		}
+	}
+	return out
 }
 
 // indexableVendorValue returns a vendor enrichment value, or nil with a warning when it

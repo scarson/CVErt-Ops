@@ -226,7 +226,7 @@ func TestAssemble(t *testing.T) {
 			},
 		},
 		{
-			name: "an entry the merge does not store gives no entry",
+			name: "an entry the merge does not store as sent gives no entry and names its source",
 			input: func(t *testing.T) Input {
 				in := baseInput()
 				in.OSVSources = []SourceRow{osvRow(t, "DEBIAN-CVE-2026-1234", "2026-10-01T00:00:00Z",
@@ -239,6 +239,8 @@ func TestAssemble(t *testing.T) {
 				release("Debian:12", StatusFixed, false, nil,
 					osvFixed("openssl", "3.0.15-1~deb12u1", nil, DateSourceUnknown, "DEBIAN-CVE-2026-1234")),
 			},
+			unavailable: []string{"osv"},
+			unparsed:    []string{"DEBIAN-CVE-2026-1234"},
 		},
 		{
 			name: "release status is the worst of its packages",

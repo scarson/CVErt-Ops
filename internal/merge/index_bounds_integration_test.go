@@ -5,7 +5,9 @@ package merge_test
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -30,10 +32,12 @@ func leftOutFields(t *testing.T, logs *testutil.CapturedLog, cveID string) []str
 	return msgs
 }
 
-// An ecosystem over the index limit names no real registry or distribution. Its
-// entry is left out with a warning and the rest of the CVE is stored. The test
-// replaces the default logger, so it does not run in parallel.
-func TestIngest_LongEcosystemIsLeftOut(t *testing.T) {
+// An ecosystem over the index limit names no real registry or distribution. An entry
+// whose ecosystem starts with a shorter one, up to a colon, is stored under that one
+// without a version range, and any other is left out. Both are logged as warnings, and
+// the rest of the CVE is stored. The test replaces the default logger, so it does not run
+// in parallel.
+func TestIngest_LongEcosystem(t *testing.T) {
 	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
 	s := testutil.NewTestDB(t)
 	ctx := logpkg.Enrich(context.Background(), "request_id", t.Name())
@@ -43,7 +47,8 @@ func TestIngest_LongEcosystemIsLeftOut(t *testing.T) {
 		CVEID: cveID, SourceID: "OSV-LONG-ECOSYSTEM",
 		AffectedPackages: []feed.AffectedPackage{
 			{Ecosystem: testutil.RandomText(t, 4096, 'a', 26), PackageName: "pkg", Fixed: "1.0"},
-			{Ecosystem: "Debian:" + testutil.RandomText(t, 4096, 'a', 26), PackageName: "openssl", Fixed: "3.0"},
+			{Ecosystem: "Debian:12:" + testutil.RandomText(t, 4096, 'a', 26), PackageName: "openssl",
+				RangeType: "ECOSYSTEM", Introduced: "0", Fixed: "3.0", Events: json.RawMessage(`[{"introduced":"0"},{"fixed":"3.0"}]`)},
 			{Ecosystem: "npm", PackageName: "lodash", Fixed: "4.17.21"},
 		},
 	}, "osv"); err != nil {
@@ -54,13 +59,25 @@ func TestIngest_LongEcosystemIsLeftOut(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetCVEAffectedPackages: %v", err)
 	}
-	if len(pkgs) != 1 || pkgs[0].Ecosystem != "npm" || pkgs[0].PackageName != "lodash" {
-		t.Errorf("stored %d packages, want only npm lodash", len(pkgs))
+	var stored []string
+	for _, p := range pkgs {
+		stored = append(stored, fmt.Sprintf("%.40s %s introduced=%q fixed=%q events=%v",
+			p.Ecosystem, p.PackageName, p.Introduced.String, p.Fixed.String, p.Events.Valid))
+	}
+	slices.Sort(stored)
+	if want := []string{
+		`Debian:12 openssl introduced="" fixed="" events=false`,
+		`npm lodash introduced="" fixed="4.17.21" events=false`,
+	}; !slices.Equal(stored, want) {
+		t.Errorf("stored packages\n got %q\nwant %q", stored, want)
 	}
 	if fixes := fixFirstSeenRows(t, s, cveID); len(fixes) != 0 {
-		t.Errorf("recorded %d fix first-seen rows, want none for a left-out range", len(fixes))
+		t.Errorf("recorded %d fix first-seen rows, want none for a range without its ecosystem", len(fixes))
 	}
-	want := []string{"merge: ecosystem too long to index, left out", "merge: ecosystem too long to index, left out"}
+	want := []string{
+		"merge: ecosystem too long to index, left out",
+		"merge: end of an ecosystem and its version range too long to index, left out",
+	}
 	if got := leftOutFields(t, logs, cveID); !slices.Equal(got, want) {
 		t.Errorf("warnings = %q, want %q", got, want)
 	}
@@ -226,5 +243,27 @@ func TestIngest_LongIDIsRefused(t *testing.T) {
 	var n int
 	if err := s.DB().QueryRowContext(context.Background(), "SELECT count(*) FROM cve_sources").Scan(&n); err != nil || n != 0 {
 		t.Errorf("stored %d source rows, %v; want none", n, err)
+	}
+}
+
+// A range whose events hold a number jsonb refuses keeps its bounds and loses the events,
+// which no reader uses. No retry could store them, so they must not fail the merge.
+func TestIngest_EventsWithUnstorableNumberAreLeftOut(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	const cveID = "CVE-2026-30205"
+	events := json.RawMessage(`[{"introduced":"0"},{"fixed":"1.0"},{"fixed":1e200000}]`)
+	pkgs := []feed.AffectedPackage{{Ecosystem: "npm", PackageName: "lodash", Introduced: "0", Fixed: "1.0", Events: events}}
+	mustIngest(t, s, feed.CanonicalPatch{CVEID: cveID, SourceID: "OSV-NUMBER", AffectedPackages: pkgs}, "osv")
+
+	rows, err := generated.New(s.DB()).GetCVEAffectedPackages(context.Background(), cveID)
+	if err != nil {
+		t.Fatalf("GetCVEAffectedPackages: %v", err)
+	}
+	if len(rows) != 1 || rows[0].Fixed.String != "1.0" || rows[0].Events.Valid {
+		t.Errorf("stored %+v, want the range fixed in 1.0 without its events", rows)
+	}
+	if string(pkgs[0].Events) != string(events) {
+		t.Errorf("Ingest changed the caller's events to %s", pkgs[0].Events)
 	}
 }

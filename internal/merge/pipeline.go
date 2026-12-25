@@ -40,8 +40,8 @@ import (
 //  9. Apply staged EPSS — drain epss_staging for this CVE (always delete)
 //  10. Upsert FTS index — update cve_search_index (IS DISTINCT FROM guard)
 //
-// A value too long for its index is left out with a warning and the rest is stored. A
-// record whose CVE ID or source ID is too long is refused with ErrIDTooLong.
+// A value too long for its index is left out with a warning and the rest is stored
+// (dropUnindexable). A record whose CVE ID or source ID is too long is refused with ErrIDTooLong.
 func Ingest(
 	ctx context.Context,
 	s Store,
@@ -56,6 +56,8 @@ func Ingest(
 	if err := checkIDLengths(patch.CVEID, sourceID); err != nil {
 		return err
 	}
+
+	patch.AffectedPackages = withStorableEvents(patch.AffectedPackages)
 
 	// Serialize and sanitize normalized patch for cve_sources.normalized_json.
 	normalizedJSON, err := json.Marshal(patch)

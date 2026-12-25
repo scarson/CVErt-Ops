@@ -25,19 +25,9 @@ import (
 const (
 	batchFeedName   = "alert:batch"
 	epssFeedName    = "alert:epss"
-	activationQueue = "alert_activation"
 	activationBatch = 1000
 	candidateCap    = 5000
-
-	// activationLockKeyPrefix starts the lock_key of a rule's activation job; the
-	// rule ID follows it. The lock key allows one pending or running job per rule.
-	activationLockKeyPrefix = "activation:"
 )
-
-// ActivationLockKey returns the job_queue lock_key of the activation job for ruleID.
-func ActivationLockKey(ruleID uuid.UUID) string {
-	return activationLockKeyPrefix + ruleID.String()
-}
 
 // cveSummary is a lightweight CVE record produced by the candidate query.
 type cveSummary struct {
@@ -482,8 +472,8 @@ func (e *Evaluator) evaluateChangedCVEs(ctx context.Context, rule *store.AlertRu
 
 // SweepZombieActivations moves to 'error' every rule left in 'activating' with no
 // activation job that could still finish it: no pending or running alert_activation
-// job holds the rule's lock key. A rule updated within the last 15 minutes is skipped,
-// which covers the gap between saving the rule and enqueueing its job. The sweep does
+// job holds the rule's lock key. The store saves an activating rule and its job in one
+// transaction, so such a rule's job has ended. The sweep does
 // not change job rows: the worker pool's stale recovery re-queues a job whose worker
 // stopped responding until its attempts are used up, then marks it 'dead', and the
 // next sweep finds the rule. Users retry by PATCHing the rule, which enqueues a new job.
@@ -511,7 +501,7 @@ func (e *Evaluator) SweepZombieActivations(ctx context.Context) error {
 			        AND jq.status   IN ('pending', 'running')
 			  )
 			RETURNING r.id, r.org_id
-		`, pq.Array(ruleIDs), activationQueue, activationLockKeyPrefix)
+		`, pq.Array(ruleIDs), store.ActivationQueue, store.ActivationLockKeyPrefix)
 		if err != nil {
 			return fmt.Errorf("set zombie rules to error: %w", err)
 		}
@@ -536,14 +526,12 @@ func (e *Evaluator) SweepZombieActivations(ctx context.Context) error {
 	return nil
 }
 
-// lockActivatingRules locks every activating rule last updated over 15 minutes ago until tx
-// ends, and returns their IDs. The lock does not hold up events recorded for the rules.
+// lockActivatingRules locks every activating rule until tx ends, and returns their IDs. The lock does not hold up events recorded for the rules.
 func lockActivatingRules(ctx context.Context, tx *sql.Tx) ([]uuid.UUID, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT id FROM alert_rules
 		WHERE status     = 'activating'
 		  AND deleted_at IS NULL
-		  AND updated_at < now() - interval '15 minutes'
 		ORDER BY id
 		FOR NO KEY UPDATE`)
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -2275,5 +2276,120 @@ func TestSetAlertRuleStatusIfUnchanged(t *testing.T) {
 			t.Fatalf("SoftDeleteAlertRule: %v", err)
 		}
 		finish(t, rule, false)
+	})
+}
+
+// activationJobs returns the payloads of the pending activation jobs of the rule.
+func activationJobs(t *testing.T, ctx context.Context, db *testutil.TestDB, ruleID uuid.UUID) []string {
+	t.Helper()
+	rows, err := db.DB().QueryContext(ctx,
+		`SELECT payload FROM job_queue WHERE queue = $1 AND lock_key = $2 AND status = 'pending'`,
+		store.ActivationQueue, store.ActivationLockKey(ruleID))
+	if err != nil {
+		t.Fatalf("read jobs: %v", err)
+	}
+	defer rows.Close() //nolint:errcheck
+	var payloads []string
+	for rows.Next() {
+		var payload string
+		if err := rows.Scan(&payload); err != nil {
+			t.Fatalf("scan job: %v", err)
+		}
+		payloads = append(payloads, payload)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate jobs: %v", err)
+	}
+	return payloads
+}
+
+// TestAlertRule_SavedAsActivatingWithItsJob checks that a rule saved as activating, by a
+// create or an edit, is saved together with its activation job: both are stored, or neither
+// is when the job cannot be enqueued. A rule saved in another status gets no job.
+func TestAlertRule_SavedAsActivatingWithItsJob(t *testing.T) {
+	t.Parallel()
+	params := func(status string) store.CreateAlertRuleParams {
+		return store.CreateAlertRuleParams{
+			Name: "saved with its job", Logic: "and", Status: status,
+			Conditions: json.RawMessage(`[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`),
+		}
+	}
+	activate := func(rule *store.AlertRuleRow) error {
+		rule.Status = "activating"
+		return nil
+	}
+	assertJob := func(t *testing.T, ctx context.Context, db *testutil.TestDB, rule *store.AlertRuleRow) {
+		t.Helper()
+		got := activationJobs(t, ctx, db, rule.ID)
+		if len(got) != 1 {
+			t.Fatalf("activation jobs = %q, want one", got)
+		}
+		var payload map[string]string
+		if err := json.Unmarshal([]byte(got[0]), &payload); err != nil {
+			t.Fatalf("payload %q: %v", got[0], err)
+		}
+		if payload["rule_id"] != rule.ID.String() || payload["org_id"] != rule.OrgID.String() || len(payload) != 2 {
+			t.Errorf("payload = %v, want the rule's ID and its org's", payload)
+		}
+	}
+
+	t.Run("create", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		db := testutil.NewTestDB(t)
+		orgID := db.MustCreateOrg(t, ctx, "saved with its job").ID
+		rule, err := db.AppStore.CreateAlertRule(ctx, orgID, params("activating"))
+		if err != nil {
+			t.Fatalf("CreateAlertRule: %v", err)
+		}
+		assertJob(t, ctx, db, rule)
+	})
+
+	t.Run("edit", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		db := testutil.NewTestDB(t)
+		orgID := db.MustCreateOrg(t, ctx, "saved with its job").ID
+		rule, err := db.AppStore.CreateAlertRule(ctx, orgID, params("draft"))
+		if err != nil {
+			t.Fatalf("CreateAlertRule: %v", err)
+		}
+		if jobs := activationJobs(t, ctx, db, rule.ID); len(jobs) != 0 {
+			t.Errorf("activation jobs of a draft = %q, want none", jobs)
+		}
+		if _, _, err := db.AppStore.UpdateAlertRule(ctx, orgID, rule.ID, activate); err != nil {
+			t.Fatalf("UpdateAlertRule: %v", err)
+		}
+		assertJob(t, ctx, db, rule)
+	})
+
+	t.Run("job cannot be enqueued", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		db := testutil.NewTestDB(t)
+		orgID := db.MustCreateOrg(t, ctx, "saved with its job").ID
+		draft, err := db.AppStore.CreateAlertRule(ctx, orgID, params("draft"))
+		if err != nil {
+			t.Fatalf("CreateAlertRule: %v", err)
+		}
+		if _, err := db.DB().ExecContext(ctx, `ALTER TABLE job_queue ADD CONSTRAINT refuse_jobs CHECK (false) NOT VALID`); err != nil {
+			t.Fatalf("refuse jobs: %v", err)
+		}
+
+		refused := params("activating")
+		refused.Name = "refused"
+		if rule, err := db.AppStore.CreateAlertRule(ctx, orgID, refused); err == nil || !strings.Contains(err.Error(), "refuse_jobs") {
+			t.Errorf("CreateAlertRule = %+v, %v; want the job's error", rule, err)
+		}
+		if _, after, err := db.AppStore.UpdateAlertRule(ctx, orgID, draft.ID, activate); err == nil || !strings.Contains(err.Error(), "refuse_jobs") {
+			t.Errorf("UpdateAlertRule = %+v, %v; want the job's error", after, err)
+		}
+		rules, err := db.AppStore.ListAlertRules(ctx, orgID, nil, nil, nil, 10)
+		if err != nil {
+			t.Fatalf("ListAlertRules: %v", err)
+		}
+		if len(rules) != 1 || rules[0].ID != draft.ID || rules[0].Status != "draft" {
+			t.Errorf("rules = %+v, want the draft alone, unchanged", rules)
+		}
 	})
 }

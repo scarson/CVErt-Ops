@@ -259,9 +259,6 @@ func TestAlertRule_ActivationSweepWaitsForSecondRun(t *testing.T) {
 	if err := f.db.AppStore.CompleteJob(ctx, job); err != nil {
 		t.Fatalf("CompleteJob: %v", err)
 	}
-	if _, err := f.db.DB().ExecContext(ctx, `UPDATE alert_rules SET updated_at = now() - interval '20 minutes' WHERE id = $1`, f.ruleID); err != nil {
-		t.Fatalf("age the rule: %v", err)
-	}
 	if err := ev.SweepZombieActivations(ctx); err != nil {
 		t.Fatalf("SweepZombieActivations: %v", err)
 	}
@@ -312,9 +309,6 @@ func TestAlertRule_FailedActivationIsRetried(t *testing.T) {
 		f.assertRule(t, ctx, "activating", maxAttempts, false)
 		if n := f.runJobs(t, ctx, nil, nil); n != 0 {
 			t.Fatalf("%d jobs ran after the last attempt, want 0", n)
-		}
-		if _, err := f.db.DB().ExecContext(ctx, `UPDATE alert_rules SET updated_at = now() - interval '20 minutes' WHERE id = $1`, f.ruleID); err != nil {
-			t.Fatalf("age the rule: %v", err)
 		}
 		log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
 		if err := alert.New(f.db.AppStore.DB(), f.db.AppStore, alert.NewRuleCache(), log, 0).SweepZombieActivations(ctx); err != nil {

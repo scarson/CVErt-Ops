@@ -20,9 +20,6 @@ func TestSweepZombieActivations_RuleEnabledAgainDuringSweep(t *testing.T) {
 	tdb := testutil.NewTestDB(t)
 	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 	ruleID := newActivatingRule(t, ctx, tdb.AppStore, orgID, matchesHigh)
-	if _, err := tdb.DB().ExecContext(ctx, `UPDATE alert_rules SET updated_at = now() - interval '20 minutes' WHERE id = $1`, ruleID); err != nil {
-		t.Fatalf("age the rule: %v", err)
-	}
 
 	tx, err := tdb.DB().BeginTx(ctx, nil)
 	if err != nil {
@@ -32,7 +29,7 @@ func TestSweepZombieActivations_RuleEnabledAgainDuringSweep(t *testing.T) {
 	if _, err := tx.ExecContext(ctx, `UPDATE alert_rules SET status = 'activating', updated_at = now() WHERE id = $1`, ruleID); err != nil {
 		t.Fatalf("save the rule: %v", err)
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO job_queue (queue, lock_key, payload) VALUES ('alert_activation', $1, '{}')`, alert.ActivationLockKey(ruleID)); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO job_queue (queue, lock_key, payload) VALUES ('alert_activation', $1, '{}')`, store.ActivationLockKey(ruleID)); err != nil {
 		t.Fatalf("enqueue its activation: %v", err)
 	}
 

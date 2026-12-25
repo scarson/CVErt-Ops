@@ -28,6 +28,22 @@ type AlertRuleRow = generated.AlertRule
 // is compiled without being saved, such as an unsaved rule's dry-run, uses it too.
 const AlertRuleDSLVersion = 1
 
+const (
+	// ActivationQueue is the job queue of the activation scans of alert rules.
+	ActivationQueue = "alert_activation"
+	// ActivationLockKeyPrefix starts the lock_key of a rule's activation job; the rule ID
+	// follows it. The lock key allows one pending or running job per rule.
+	ActivationLockKeyPrefix = "activation:"
+
+	activationJobPriority = 10
+	activationMaxAttempts = 3
+)
+
+// ActivationLockKey returns the job_queue lock_key of the activation job for ruleID.
+func ActivationLockKey(ruleID uuid.UUID) string {
+	return ActivationLockKeyPrefix + ruleID.String()
+}
+
 // CreateAlertRuleParams holds the fields for creating an alert rule.
 type CreateAlertRuleParams struct {
 	Name             string
@@ -143,7 +159,8 @@ func (s *Store) CreateAlertRule(ctx context.Context, orgID uuid.UUID, p CreateAl
 
 // CreateAlertRuleWithinLimit is CreateAlertRule for an org whose tier allows limit rules; a
 // negative limit does not apply. It returns ErrTierLimit, and creates nothing, if the org
-// has that many, also when several rules are created at once.
+// has that many, also when several rules are created at once. A rule created as activating
+// is stored together with its activation job.
 func (s *Store) CreateAlertRuleWithinLimit(ctx context.Context, orgID uuid.UUID, limit int, p CreateAlertRuleParams) (*AlertRuleRow, error) {
 	ids := p.WatchlistIds
 	if ids == nil {
@@ -166,12 +183,44 @@ func (s *Store) CreateAlertRuleWithinLimit(ctx context.Context, orgID uuid.UUID,
 			IsEpssOnly:       p.IsEpssOnly,
 			Status:           p.Status,
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		return enqueueActivation(ctx, q, &row)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create alert rule: %w", err)
 	}
 	return &row, nil
+}
+
+// enqueueActivation enqueues the activation job of a rule that the transaction of q saved as
+// activating, and does nothing for a rule in another status. The rule and the job are
+// committed together, so an activating rule without a pending or running job is one whose
+// job has ended. If the rule's job is running, it runs once more: the running scan may have
+// read the rule before this change.
+//
+// The transaction locks the rule's row, then the job's. Nothing locks them the other way
+// round: a claim and the end of a job lock the job's row alone, and a scan sets the rule's
+// status in a transaction of its own.
+func enqueueActivation(ctx context.Context, q *generated.Queries, rule *AlertRuleRow) error {
+	if rule.Status != "activating" {
+		return nil
+	}
+	payload, err := json.Marshal(map[string]uuid.UUID{"rule_id": rule.ID, "org_id": rule.OrgID})
+	if err != nil {
+		return fmt.Errorf("marshal activation payload: %w", err)
+	}
+	if err := q.EnqueueJobOrRerun(ctx, generated.EnqueueJobOrRerunParams{
+		Queue:       ActivationQueue,
+		Priority:    activationJobPriority,
+		Payload:     payload,
+		LockKey:     ActivationLockKey(rule.ID),
+		MaxAttempts: activationMaxAttempts,
+	}); err != nil {
+		return fmt.Errorf("enqueue activation: %w", err)
+	}
+	return nil
 }
 
 // GetAlertRule returns the alert rule with the given id within orgID, or (nil, nil) if not
@@ -195,7 +244,8 @@ func (s *Store) GetAlertRule(ctx context.Context, orgID, id uuid.UUID) (*AlertRu
 // UpdateAlertRule applies edit to an alert rule and returns the rule as it was before and
 // after, or (nil, nil, nil) if it is not found or soft-deleted. edit may change the name,
 // the condition fields (logic, conditions, watchlists and the two EPSS flags computed from
-// them) and the status, which are stored together. See editRow.
+// them) and the status, which are stored together, and with the rule's activation job if the
+// rule is activating after the edit, whatever the edit changed. See editRow.
 func (s *Store) UpdateAlertRule(ctx context.Context, orgID, id uuid.UUID, edit func(rule *AlertRuleRow) error) (before, after *AlertRuleRow, err error) {
 	return editRow(ctx, s, orgID, "alert rule",
 		func(q *generated.Queries) (AlertRuleRow, error) {
@@ -207,7 +257,7 @@ func (s *Store) UpdateAlertRule(ctx context.Context, orgID, id uuid.UUID, edit f
 			if ids == nil {
 				ids = []uuid.UUID{}
 			}
-			return q.UpdateAlertRule(ctx, generated.UpdateAlertRuleParams{
+			updated, err := q.UpdateAlertRule(ctx, generated.UpdateAlertRuleParams{
 				ID:               id,
 				OrgID:            orgID,
 				Name:             rule.Name,
@@ -218,6 +268,10 @@ func (s *Store) UpdateAlertRule(ctx context.Context, orgID, id uuid.UUID, edit f
 				IsEpssOnly:       rule.IsEpssOnly,
 				Status:           rule.Status,
 			})
+			if err != nil {
+				return updated, err
+			}
+			return updated, enqueueActivation(ctx, q, &updated)
 		})
 }
 
@@ -228,7 +282,8 @@ func (s *Store) SoftDeleteAlertRule(ctx context.Context, orgID, id uuid.UUID) er
 	})
 }
 
-// SetAlertRuleStatus updates the status field of an alert rule.
+// SetAlertRuleStatus updates the status field of an alert rule. It enqueues no activation
+// job.
 func (s *Store) SetAlertRuleStatus(ctx context.Context, orgID, id uuid.UUID, status string) error {
 	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
 		return q.SetAlertRuleStatus(ctx, generated.SetAlertRuleStatusParams{ID: id, OrgID: orgID, Status: status})

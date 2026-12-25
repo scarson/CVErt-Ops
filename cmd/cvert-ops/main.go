@@ -247,7 +247,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		close(deliveryDone)
 	}()
 
-	workerPool.Register("alert_activation", activationHandler(alertEval))
+	workerPool.Register(store.ActivationQueue, activationHandler(alertEval))
 	workerPool.Register("alert_batch", alertBatchHandler(alertEval))
 	workerPool.Register("alert_epss", alertEPSSHandler(alertEval))
 	workerPool.Register("alert_zombie_sweep", alertZombieSweepHandler(alertEval))
@@ -415,7 +415,7 @@ func runWorker(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("build EPSS feed client: %w", err)
 	}
 	workerPool.Register("epss_ingest", ingest.EPSSHandler(st, epss.New(epssClient).Apply))
-	workerPool.Register("alert_activation", activationHandler(alertEval))
+	workerPool.Register(store.ActivationQueue, activationHandler(alertEval))
 	workerPool.Register("alert_batch", alertBatchHandler(alertEval))
 	workerPool.Register("alert_epss", alertEPSSHandler(alertEval))
 	workerPool.Register("alert_zombie_sweep", alertZombieSweepHandler(alertEval))

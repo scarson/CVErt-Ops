@@ -279,7 +279,7 @@ function switchView(next: string | number) {
       <div aria-live="polite">
         <p
           v-if="refusal"
-          class="rounded-md border p-3 text-sm break-words"
+          class="rounded-md border p-3 text-sm wrap-anywhere"
           data-testid="builder-refusal"
         >
           {{ refusal }}
@@ -297,7 +297,7 @@ function switchView(next: string | number) {
           <p
             v-for="({ severity, message }, index) in queryMessages"
             :key="index"
-            class="break-words"
+            class="wrap-anywhere"
             :class="severity === 'error' && 'text-destructive'"
             :role="urgent && severity === 'error' ? 'alert' : undefined"
           >
@@ -330,7 +330,7 @@ function switchView(next: string | number) {
           :id="jsonErrorId"
           aria-live="polite"
           :role="urgent && jsonError ? 'alert' : undefined"
-          class="text-sm break-words text-destructive"
+          class="text-sm wrap-anywhere text-destructive"
           data-testid="json-error"
         >
           {{ jsonError }}

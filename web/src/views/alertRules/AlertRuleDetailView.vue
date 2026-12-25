@@ -184,7 +184,7 @@ function onDeleted() {
         </Button>
       </div>
     </div>
-    <p v-if="actionError" class="text-sm break-words text-destructive" role="alert" data-testid="action-error">
+    <p v-if="actionError" class="text-sm wrap-anywhere text-destructive" role="alert" data-testid="action-error">
       {{ actionError }}
     </p>
 

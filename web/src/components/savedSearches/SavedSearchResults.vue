@@ -82,7 +82,7 @@ function turn(page: () => void) {
 </script>
 
 <template>
-  <p v-if="invalidQuery" ref="notice" tabindex="-1" class="text-sm break-words" role="alert" data-testid="invalid-query">
+  <p v-if="invalidQuery" ref="notice" tabindex="-1" class="text-sm wrap-anywhere" role="alert" data-testid="invalid-query">
     This search cannot be run, because its query is not valid.{{ queryFaults && ` ${queryFaults}.` }}
     <RouterLink v-if="canEdit" :to="`/saved-searches/${searchId}/edit`" class="underline underline-offset-4">
       Edit the search

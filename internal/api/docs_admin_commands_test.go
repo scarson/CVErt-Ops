@@ -36,7 +36,9 @@ func docsAdminCommands(t *testing.T) map[string]string {
 		if err != nil {
 			return err
 		}
-		for line := range strings.Lines(strings.ReplaceAll(string(text), "\\\n", " ")) {
+		// A Windows checkout can end lines with CRLF; the join below looks for a backslash and LF.
+		lines := strings.ReplaceAll(string(text), "\r\n", "\n")
+		for line := range strings.Lines(strings.ReplaceAll(lines, "\\\n", " ")) {
 			if command := strings.TrimSpace(line); strings.HasPrefix(command, "curl ") && strings.Contains(command, "/admin/") {
 				commands[path+": "+command] = command
 			}

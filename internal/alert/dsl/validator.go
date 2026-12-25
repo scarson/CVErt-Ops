@@ -673,13 +673,26 @@ func affectedValueValid(field string, spec fieldSpec, v string) bool {
 // this, "cvss_v3_score gt null" would read as "gt 0" and "description_primary
 // contains null" would match every CVE. Validate and Compile both decode
 // single values through it, so a stored rule with a null value fails closed.
-// Its error says what the value must be, in the words of JSON.
+// It also refuses a string with a NUL character, which PostgreSQL takes neither as
+// text nor in a jsonb column. Its error says what the value must be, in the words of
+// JSON.
 func decodeScalar(raw json.RawMessage, v any) error {
 	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		return valueError(raw, &jsonv2.SemanticError{JSONKind: 'n', GoType: reflect.TypeOf(v)})
 	}
-	return valueError(raw, jsonv2.Unmarshal(raw, v))
+	if err := jsonv2.Unmarshal(raw, v); err != nil {
+		return valueError(raw, err)
+	}
+	if s, ok := v.(*string); ok && holdsNUL(*s) {
+		return errors.New("value" + holdsNULProblem)
+	}
+	return nil
 }
+
+// holdsNULProblem follows the name of a value that holdsNUL.
+const holdsNULProblem = " must not hold a NUL character"
+
+func holdsNUL(s string) bool { return strings.ContainsRune(s, 0) }
 
 // takesList reports whether op compares with a list of values.
 func takesList(op string) bool {
@@ -689,9 +702,10 @@ func takesList(op string) bool {
 // decodeStrings reads a condition's list of strings. It refuses a list that says
 // nothing about the CVEs: JSON null, a list without an item, and an item that is
 // null, which the decoder would read as "". "in" and "contains_any" match nothing
-// with an empty list, and "not_in" and "contains_all" match every CVE. Validate and
-// Compile both read lists through it, so a stored rule with such a list fails
-// closed. An error is worded as decodeScalar's, and names the position of an item.
+// with an empty list, and "not_in" and "contains_all" match every CVE. It refuses an
+// item with a NUL character as decodeScalar does. Validate and Compile both read lists
+// through it, so a stored rule with such a list fails closed. An error is worded as
+// decodeScalar's, and names the position of an item.
 func decodeStrings(raw json.RawMessage) ([]string, error) {
 	const wrongType = "value must be an array of strings, not "
 	var items []*string
@@ -712,6 +726,9 @@ func decodeStrings(raw json.RawMessage) ([]string, error) {
 		if item == nil {
 			return nil, fmt.Errorf("value[%d] must be a string, not null", i)
 		}
+		if holdsNUL(*item) {
+			return nil, fmt.Errorf("value[%d]%s", i, holdsNULProblem)
+		}
 		vals[i] = *item
 	}
 	return vals, nil
@@ -719,9 +736,6 @@ func decodeStrings(raw json.RawMessage) ([]string, error) {
 
 // valueError words err, from decoding the condition value raw, for the author of the rule.
 func valueError(raw json.RawMessage, err error) error {
-	if err == nil {
-		return nil
-	}
 	if len(raw) == 0 {
 		return errors.New("value is missing")
 	}

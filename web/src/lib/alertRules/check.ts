@@ -33,11 +33,20 @@ function kindOf(value: unknown): string {
   }
 }
 
+const HOLDS_NUL = 'must not hold a NUL character'
+
+function holdsNul(value: unknown): boolean {
+  return typeof value === 'string' && value.includes('\0')
+}
+
 function listProblem(value: unknown): string | null {
   if (!Array.isArray(value)) return `value must be an array of strings, not ${kindOf(value)}`
   if (value.length === 0) return 'value must list at least one item'
-  const at = value.findIndex((item) => typeof item !== 'string')
-  return at === -1 ? null : `value[${at}] must be a string, not ${kindOf(value[at])}`
+  const at = value.findIndex((item) => typeof item !== 'string' || holdsNul(item))
+  if (at === -1) return null
+  return holdsNul(value[at])
+    ? `value[${at}] ${HOLDS_NUL}`
+    : `value[${at}] must be a string, not ${kindOf(value[at])}`
 }
 
 function valueProblem(condition: Record<string, unknown>, type: ValueType, operator: Operator): string | null {
@@ -47,7 +56,9 @@ function valueProblem(condition: Record<string, unknown>, type: ValueType, opera
   if (isListOperator(operator)) return listProblem(value)
   const wanted = type === 'number' ? 'a number' : type === 'boolean' ? 'true or false' : 'a string'
   const kind = kindOf(value)
-  return kind === wanted ? null : `${name} must be ${wanted}, not ${kind}`
+  if (kind !== wanted) return `${name} must be ${wanted}, not ${kind}`
+  if (holdsNul(value)) return `${name} ${HOLDS_NUL}`
+  return null
 }
 
 function conditionProblem(condition: unknown): string | null {

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -528,5 +529,103 @@ func TestEPSSHandler_ReportsRowsLeftOut(t *testing.T) {
 	}
 	if got := promtestutil.ToFloat64(count) - counted; got != 3 {
 		t.Errorf("counter grew by %v, want 3", got)
+	}
+}
+
+// addUnreadable adds n records that the page's adapter could not read.
+func addUnreadable(page *feed.FetchResult, n int) {
+	for range n {
+		page.Unreadable.Add(slog.New(slog.DiscardHandler), "skipped", errors.New("no such field"))
+	}
+}
+
+// Unreadable and refused records share one limit, and the cursor returns to the first page
+// that has either.
+func TestFeedHandler_UnreadableRecordsCountWithRefusedOnes(t *testing.T) {
+	testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	good := strings.Repeat("+", 15)
+	for _, tc := range []struct {
+		name        string
+		pages       []string
+		unreadable  []int // on each page
+		wantFail    string
+		wantSummary string
+		wantCursor  float64
+		wantStored  int
+	}{
+		{
+			name: "at the limit", pages: []string{good, good + "-----", "+"}, unreadable: []int{0, 5, 0},
+			wantSummary: "10 records left out: data that cannot be stored (5), data that cannot be read (5)", wantCursor: 3, wantStored: 31,
+		},
+		{
+			name: "over the limit, the unreadable ones first", pages: []string{good, "++", "+-----+", "+"}, unreadable: []int{0, 6, 0, 0},
+			wantFail: "11 records cannot be read or stored and 18 were stored", wantCursor: 2, wantStored: 18,
+		},
+		{
+			name: "over the limit, the refused ones first", pages: []string{good, "+-----+", "++", "+"}, unreadable: []int{0, 0, 6, 0},
+			wantFail: "11 records cannot be read or stored and 19 were stored", wantCursor: 2, wantStored: 19,
+		},
+		{
+			name: "all unreadable, over the limit on a page with good ones", pages: []string{good, good, "+"}, unreadable: []int{0, 11, 0},
+			wantFail: "11 records cannot be read and 30 were stored", wantCursor: 2, wantStored: 30,
+		},
+		{
+			name: "one unreadable record alone", pages: []string{""}, unreadable: []int{1},
+			wantSummary: "1 record left out: its data cannot be read", wantCursor: 1,
+		},
+		{
+			name: "more than stored in a small run", pages: []string{"+"}, unreadable: []int{2},
+			wantFail: "2 records cannot be read and 1 were stored", wantStored: 1,
+		},
+		{
+			name: "a page of unreadable records only", pages: []string{"+", "", "++"}, unreadable: []int{0, 2, 0},
+			wantSummary: "2 records left out: their data cannot be read", wantCursor: 3, wantStored: 3,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := testutil.NewTestDB(t)
+			pages := newRecordPages(tc.pages...)
+			for i, n := range tc.unreadable {
+				addUnreadable(pages[i], n)
+			}
+			err := leftOutHandler(db, pages, merge.Ingest)(t.Context(), testFeedJob)
+			state, log := feedStateAndLatestLog(t, db)
+			if tc.wantFail == "" && (err != nil || log.Status != "success" || log.ErrorSummary != tc.wantSummary) {
+				t.Errorf("run error %v, fetch log %q with summary %q; want a success with %q", err, log.Status, log.ErrorSummary, tc.wantSummary)
+			}
+			if tc.wantFail != "" && (err == nil || !strings.HasPrefix(err.Error(), tc.wantFail) || log.Status != "error") {
+				t.Errorf("run error %v, fetch log %q; want a failure with %q", err, log.Status, tc.wantFail)
+			}
+			cursor := 0.0
+			if state.CursorJSON != nil {
+				cursor = cursorPage(t, state.CursorJSON)
+			}
+			if n := storedCVEs(t, db); cursor != tc.wantCursor || n != tc.wantStored {
+				t.Errorf("cursor at page %v, %d CVEs stored; want page %v and %d", cursor, n, tc.wantCursor, tc.wantStored)
+			}
+		})
+	}
+}
+
+// A page that was not read to its end keeps the cursor that reads it, after a page that was,
+// and its records left out are not reported: the next run reads them again.
+func TestFeedHandler_IncompletePageIsReadAgain(t *testing.T) {
+	testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	db := testutil.NewTestDB(t)
+	pages := newRecordPages("++", "+", "+")
+	addUnreadable(pages[0], 1)
+	addUnreadable(pages[1], 1)
+	pages[1].Incomplete = errors.New("the page breaks off")
+	counted := leftOutCount("unreadable")
+	err := leftOutHandler(db, pages, merge.Ingest)(t.Context(), testFeedJob)
+	state, log := feedStateAndLatestLog(t, db)
+	if !errors.Is(err, pages[1].Incomplete) || log.Status != "error" || cursorPage(t, state.CursorJSON) != 2 || state.LastSuccessAt != nil {
+		t.Errorf("run error %v, fetch log %q, cursor %s; want a failure at page 2", err, log.Status, state.CursorJSON)
+	}
+	if !strings.HasSuffix(log.ErrorSummary, "; 1 record left out: its data cannot be read") || storedCVEs(t, db) != 3 {
+		t.Errorf("summary %q, %d CVEs; want the record left out on page 1, and 3 CVEs", log.ErrorSummary, storedCVEs(t, db))
+	}
+	if got := leftOutCount("unreadable") - counted; got != 1 {
+		t.Errorf("counter grew by %v, want 1", got)
 	}
 }

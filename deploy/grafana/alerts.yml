@@ -49,16 +49,16 @@ groups:
           summary: "Feed {{ $labels.feed }} has {{ $value }} consecutive failures"
           description: "The feed {{ $labels.feed }} has failed {{ $value }} times in a row. Check upstream connectivity and rate limits."
 
-      # A run goes on past a few records that cannot be stored, so such a run succeeds and
-      # no other rule reports it. The rule fires for a day after each run that left one out:
-      # as long as the records are missing, for a feed that sends all its records every time.
+      # A run goes on past a few records that cannot be read or stored, so such a run
+      # succeeds and no other rule reports it. The rule fires for a day after each run that
+      # left one out: as long as the records are missing, for a feed that sends all its records every time.
       - alert: FeedRecordsLeftOut
-        expr: sum by (job, feed) (increase(cvertops_feed_records_left_out_total{reason="refused"}[1d])) > 0
+        expr: sum by (job, feed) (increase(cvertops_feed_records_left_out_total{reason=~"refused|unreadable"}[1d])) > 0
         labels:
           severity: warning
         annotations:
-          summary: "Feed {{ $labels.feed }} has records that cannot be stored"
-          description: "Runs of the feed {{ $labels.feed }} left out records in the last day because their data cannot be stored. The other records were stored. The feed's fetch logs give the number for each run, and the server log names each record (\"feed record left out\")."
+          summary: "Feed {{ $labels.feed }} has records that cannot be read or stored"
+          description: "Runs of the feed {{ $labels.feed }} left out records in the last day because their data cannot be read or stored. The other records were stored. The feed's fetch logs give the number for each run, and the server log has a warning for each record (\"feed record left out\", \"skipping unreadable\" or \"skipping malformed record\")."
 
       - alert: HighErrorRate
         expr: >

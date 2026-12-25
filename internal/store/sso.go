@@ -121,10 +121,13 @@ var ErrSSOIdentityTaken = errors.New("the SSO identity is linked to another user
 
 // LinkSSOIdentity links subject, an identity that issuerURL vouched for, to the user, or
 // updates the email of the link the user has. It returns ErrSSOIssuerChanged when issuerURL
-// is not the connection's issuer at the write, and ErrSSOIdentityTaken when the identity is
-// linked to another user; both change nothing. Uses withBypassTx: the link callback has no
-// org context.
+// is not the connection's issuer at the write, ErrSSOIdentityTaken when the identity is
+// linked to another user, and ErrProviderUserIDInvalid for a subject that CheckProviderUserID
+// refuses; all three change nothing. Uses withBypassTx: the link callback has no org context.
 func (s *Store) LinkSSOIdentity(ctx context.Context, connectionID uuid.UUID, issuerURL string, userID uuid.UUID, subject, email string) error {
+	if err := CheckProviderUserID(SSOIdentityProvider(connectionID), subject); err != nil {
+		return fmt.Errorf("link sso identity: %w", err)
+	}
 	return s.withBypassTx(ctx, func(q *generated.Queries) error {
 		_, err := q.LockSSOConnectionForIssuer(ctx, generated.LockSSOConnectionForIssuerParams{ID: connectionID, IssuerUrl: issuerURL})
 		if errors.Is(err, sql.ErrNoRows) {
@@ -151,8 +154,12 @@ func (s *Store) LinkSSOIdentity(ctx context.Context, connectionID uuid.UUID, iss
 
 // GetUserBySSOIdentity returns the user linked to subject, an identity that issuerURL
 // vouched for, or (nil, nil) if there is none or issuerURL is not the connection's issuer.
+// It returns ErrProviderUserIDInvalid for a subject that CheckProviderUserID refuses.
 // Uses withBypassTx: the sign-in callback has no org context.
 func (s *Store) GetUserBySSOIdentity(ctx context.Context, connectionID uuid.UUID, issuerURL, subject string) (*generated.User, error) {
+	if err := CheckProviderUserID(SSOIdentityProvider(connectionID), subject); err != nil {
+		return nil, fmt.Errorf("get user by sso identity: %w", err)
+	}
 	var result *generated.User
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
 		row, err := q.GetUserBySSOIdentity(ctx, generated.GetUserBySSOIdentityParams{

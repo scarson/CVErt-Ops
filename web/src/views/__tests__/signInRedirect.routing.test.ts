@@ -69,6 +69,18 @@ async function followLink(view: VueWrapper, label: string) {
   await flushPromises()
 }
 
+async function register(page: string, orgs: ReturnType<typeof makeOrg>[]) {
+  const view = await openApp(page)
+  respondTo('POST /auth/register', () => json({ user_id: 'u1' }, 201))
+  respondTo('POST /auth/login', () => json({}))
+  respondTo('GET /auth/me', () => json(makeUser({ orgs })))
+  await view.get('#email').setValue('new@example.com')
+  await view.get('#password').setValue('a-long-password-1')
+  await view.get('#confirm-password').setValue('a-long-password-1')
+  await view.get('form').trigger('submit')
+  await flushPromises()
+}
+
 const currentPath = () => router.currentRoute.value.fullPath
 
 describe('the page asked for before signing in', () => {
@@ -189,16 +201,17 @@ describe('the page asked for before signing in', () => {
   })
 
   it('opens after registering', async () => {
-    const view = await openApp('/register?redirect=/invitations/token-1')
-    respondTo('POST /auth/register', () => json({ user_id: 'u1' }, 201))
-    respondTo('POST /auth/login', () => json({}))
-    signedIn()
-    await view.get('#email').setValue('new@example.com')
-    await view.get('#password').setValue('a-long-password-1')
-    await view.get('#confirm-password').setValue('a-long-password-1')
-    await view.get('form').trigger('submit')
-    await flushPromises()
+    await register('/register?redirect=/invitations/token-1', [])
     expect(currentPath()).toBe('/invitations/token-1')
+  })
+
+  // The server gives an organization to the first user of an installation.
+  it.each([
+    ['the app', 'with', [makeOrg()], 'cve-search'],
+    ['the creation of an organization', 'without', [], 'create-org'],
+  ])('is %s for a new user %s an organization who asked for none', async (_page, _with, orgs, name) => {
+    await register('/register', orgs)
+    expect(router.currentRoute.value.name).toBe(name)
   })
 
   // The router resolves every target as a path of the app, whatever it looks like.

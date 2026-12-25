@@ -1423,7 +1423,7 @@ Required delivery worker pattern:
 2. Execute outbound HTTP webhook call (no DB connection held); on error: log, continue — do NOT propagate to parent job
 3. `BEGIN` → update `status = 'succeeded'` | `'failed'`, set `last_error` → `COMMIT`
 
-**DLQ replay rate limit and attempt_count reset (required):** The `notification_deliveries` table must include an `attempt_count INT NOT NULL DEFAULT 0` column. The `POST .../deliveries/{delivery_id}/replay` endpoint must: (a) reset `attempt_count` to 0 before re-enqueueing, (b) enforce a rate limit (max 10 replays per org per hour) to prevent users or automation scripts from flooding the worker pool with permanently-failing deliveries for a misconfigured webhook. Replay endpoint is owner/admin only (per §7.3 permission matrix).
+**DLQ replay rate limit and attempt_count reset (required):** The `notification_deliveries` table must include an `attempt_count INT NOT NULL DEFAULT 0` column. It counts failed attempts only, so a delivery that succeeds at the first attempt keeps 0. The `POST .../deliveries/{delivery_id}/replay` endpoint must: (a) reset `attempt_count` to 0 before re-enqueueing, (b) enforce a rate limit (max 10 replays per org per hour) to prevent users or automation scripts from flooding the worker pool with permanently-failing deliveries for a misconfigured webhook. Replay endpoint is owner/admin only (per §7.3 permission matrix).
 
 **Alert delivery grouping / debounce window (required for burst scenarios):** When a single batch evaluation run matches 200 CVEs for the same rule and channel, the naïve implementation creates 200 separate `notification_deliveries` rows, fans out 200 separate Slack messages, and hits Slack's rate limit (1 message/second per webhook URL) — resulting in 197 rate-limited failures and a noisy retry storm. The notification system MUST support a configurable debounce window (default: 2 minutes, `NOTIFY_DEBOUNCE_SECONDS`) per `(rule_id, channel_id)` pair: within the window, new matching CVEs are appended to a pending delivery batch rather than spawning separate jobs. After the window closes, one delivery job sends a single grouped message containing all CVEs that matched during that window. Implementation: the evaluation pipeline checks for an existing `notification_deliveries` row with `status = 'pending'` AND `send_after > now()` for the same `(rule_id, channel_id)`. If found, it appends the CVE to the row's `payload` JSONB array and updates `send_after = now() + debounce_interval`. If not found, it creates a new row with `send_after = now() + debounce_interval`. The delivery worker only claims rows where `send_after <= now()`.
 
@@ -2493,7 +2493,7 @@ The frontend was deferred until the API stabilized; these were the open decision
 
 ### 20.2 Pages
 Built (routes in `web/src/router/index.ts` and, for the organization pages from alert rules on, `web/src/router/areas/`; the design of those pages is `dev/plans/2026-12-22-spa-admin-pages-design.md`):
-- **Public:** login (with MFA steps), register, invitation, forgot and reset password, verify email
+- **Public:** login (with MFA steps), register, invitation, forgot and reset password, verify email (which also sends a signed-in user another verification email)
 - **Signed in:** create org, CVE search, CVE detail (scores, affected packages and ranges, fix status by distribution (§9.4), source comparison), watchlists and watchlist detail, members, groups, account (password, MFA enrolment and methods)
 - **Alert rules:** list with a status filter; detail with the conditions, the bound channels, the matches (alert events), and activate or disable; an editor with a condition builder, a JSON view and a preview (the dry run with look-back, §10.6)
 - **Saved searches:** list with a visibility filter, detail with the results, editor with the same condition builder
@@ -2504,7 +2504,7 @@ Built (routes in `web/src/router/index.ts` and, for the organization pages from 
 
 The organization pages show a control only to the roles the server lets use it (§7.3). A page that a role may not open says which role it needs, and the sidebar leaves it out: SSO is for owners, SCIM for admins and owners.
 
-Not built: SSO sign-in on the login page (members use the sign-in address that the SSO page shows), AI natural-language search and summaries, API keys, the org audit log, billing. The report form does not offer AI summaries, which digests do not have (§12). The API can also change the org's name and MFA policy, act on a member's MFA and password (§7.4), send an invitation or a verification email again and check versions (§16), and for the site admin (§17) read an org's usage and the security event log, rebuild the search index and reload the configuration; no page does.
+Not built: SSO sign-in on the login page (members use the sign-in address that the SSO page shows), AI natural-language search and summaries, API keys, the org audit log, billing. The report form does not offer AI summaries, which digests do not have (§12). The API can also change the org's name and MFA policy, act on a member's MFA and password (§7.4), send an invitation again and check versions (§16), and for the site admin (§17) read an org's usage and the security event log, rebuild the search index and reload the configuration; no page does.
 
 ### 20.3 API Design Implications
 

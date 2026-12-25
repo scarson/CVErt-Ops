@@ -76,8 +76,8 @@ onMounted(async () => {
           {{ error }}
         </p>
         <template v-if="auth.isAuthenticated">
-          <p class="text-sm text-muted-foreground">
-            A verification link works once and expires. We can send you another one.
+          <p class="text-sm wrap-anywhere text-muted-foreground">
+            A verification link works once and expires. We can send another one to {{ auth.user?.email }}.
           </p>
           <Button class="mt-4" :disabled="saving" @click="sendAgain">
             {{ saving ? 'Sending...' : 'Send another verification email' }}

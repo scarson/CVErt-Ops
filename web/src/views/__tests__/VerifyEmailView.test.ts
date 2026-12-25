@@ -165,6 +165,8 @@ describe('VerifyEmailView', () => {
       POST.mockResolvedValue(ok({ message }))
       const wrapper = await mountFailed({ signedIn: true, token: 'expired' })
       expect(wrapper.get('[role="alert"]').text()).toBe('invalid or expired verification token')
+      // The link can be another account's, and the email goes to the one signed in.
+      expect(wrapper.text()).toContain(`We can send another one to ${makeUser().email}.`)
 
       await wrapper.get('button').trigger('click')
       await flushPromises()

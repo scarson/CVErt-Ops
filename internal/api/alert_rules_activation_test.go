@@ -271,7 +271,8 @@ func TestAlertRule_ActivationSweepWaitsForSecondRun(t *testing.T) {
 
 // TestAlertRule_FailedActivationIsRetried runs an activation job whose scans fail. The rule
 // stays activating while the job has attempts left, so a later attempt can activate it, and
-// becomes 'error' in the sweep once the job is dead.
+// becomes 'error' in the sweep once the job is dead. Saving the rule before the sweep, even
+// to rename it, gives it another job.
 func TestAlertRule_FailedActivationIsRetried(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -300,6 +301,19 @@ func TestAlertRule_FailedActivationIsRetried(t *testing.T) {
 		f.assertRule(t, ctx, "active", maxAttempts, false)
 	})
 
+	t.Run("renamed after the last attempt", func(t *testing.T) {
+		t.Parallel()
+		f := newActivationFixture(t, ctx)
+		for range maxAttempts {
+			failedScan(t, f)
+		}
+		f.patch(`{"name": "Saved with another job"}`)
+		if n := f.runJobs(t, ctx, nil, nil); n != 1 {
+			t.Fatalf("%d jobs ran, want 1", n)
+		}
+		f.assertRule(t, ctx, "active", maxAttempts+1, false)
+	})
+
 	t.Run("every attempt fails", func(t *testing.T) {
 		t.Parallel()
 		f := newActivationFixture(t, ctx)
@@ -316,4 +330,59 @@ func TestAlertRule_FailedActivationIsRetried(t *testing.T) {
 		}
 		f.assertRule(t, ctx, "error", maxAttempts, false)
 	})
+}
+
+// TestAlertRule_ActivationNotEnqueued has the database refuse activation jobs. A create and
+// a PATCH that would activate a rule answer 500, store nothing and write no audit entry.
+func TestAlertRule_ActivationNotEnqueued(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := testutil.NewTestDB(t)
+	_, ts, auditWriter := newAuditServer(t, db)
+	reg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	token := cookieValue(loginResp, "access_token")
+	const conditions = `"logic": "and", "conditions": [{"field": "cvss_v3_score", "operator": "gte", "value": 7.0}], "watchlist_ids": []`
+
+	create := func(body string, wantStatus int) (ruleID string) {
+		t.Helper()
+		resp := doCreateAlertRule(t, ctx, ts, token, reg.OrgID, body)
+		defer resp.Body.Close() //nolint:errcheck,gosec // G104
+		if resp.StatusCode != wantStatus {
+			t.Fatalf("create %s: got %d, want %d", body, resp.StatusCode, wantStatus)
+		}
+		var created struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		return created.ID
+	}
+	draftID := create(`{"name": "draft", "enabled": false, `+conditions+`}`, http.StatusCreated)
+	if _, err := db.DB().ExecContext(ctx, `ALTER TABLE job_queue ADD CONSTRAINT refuse_jobs CHECK (false) NOT VALID`); err != nil {
+		t.Fatalf("refuse jobs: %v", err)
+	}
+
+	create(`{"name": "refused", "enabled": true, `+conditions+`}`, http.StatusInternalServerError)
+	patchResp := doPatchAlertRule(t, ctx, ts, token, reg.OrgID, draftID, `{"name": "renamed", "enabled": true}`)
+	defer patchResp.Body.Close() //nolint:errcheck,gosec // G104
+	if patchResp.StatusCode != http.StatusInternalServerError {
+		t.Errorf("PATCH: got %d, want 500", patchResp.StatusCode)
+	}
+
+	auditWriter.Flush()
+	var rules, auditActions string
+	if err := db.DB().QueryRowContext(ctx, `
+		SELECT (SELECT string_agg(name || ' ' || status, ', ') FROM alert_rules),
+		       (SELECT string_agg(action, ', ') FROM audit_log WHERE entity_type = 'alert_rule')`).Scan(&rules, &auditActions); err != nil {
+		t.Fatalf("read rules and audit entries: %v", err)
+	}
+	if rules != "draft draft" {
+		t.Errorf("rules = %q, want the draft alone, unchanged", rules)
+	}
+	if auditActions != "create" {
+		t.Errorf("audited actions = %q, want the draft's create alone", auditActions)
+	}
 }

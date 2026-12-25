@@ -476,8 +476,8 @@ func TestClose_RemovesArchiveMidWalk(t *testing.T) {
 	}
 }
 
-// The ingest handler does not close adapters; the job context ending must
-// remove the archive of a walk the job did not finish.
+// The job context ending must remove the archive of a walk the job did not finish,
+// even if nothing calls Close.
 func TestFetch_RemovesArchiveWhenJobContextEnds(t *testing.T) {
 	t.Parallel()
 	a := twoPageArchive(t).adapter(1)

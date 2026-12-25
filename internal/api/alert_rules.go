@@ -33,7 +33,7 @@ import (
 // ── Request / response types ──────────────────────────────────────────────────
 
 type createAlertRuleBody struct {
-	Name         string          `json:"name"`
+	Name         string          `json:"name" maxLength:"255"`
 	Logic        string          `json:"logic"`
 	Conditions   json.RawMessage `json:"conditions"`
 	WatchlistIDs []string        `json:"watchlist_ids"`
@@ -44,7 +44,7 @@ type createAlertRuleBody struct {
 // json.RawMessage is nil if the key was absent from the PATCH payload.
 // Enabled maps to the status state machine: true → activating, false → disabled.
 type patchAlertRuleBody struct {
-	Name         *string         `json:"name,omitempty"`
+	Name         *string         `json:"name,omitempty" maxLength:"255"`
 	Logic        *string         `json:"logic,omitempty"`
 	Conditions   json.RawMessage `json:"conditions,omitempty"` // nil = not provided
 	WatchlistIDs *[]string       `json:"watchlist_ids,omitempty"`

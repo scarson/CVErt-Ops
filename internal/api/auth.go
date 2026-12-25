@@ -74,7 +74,7 @@ type registerInput struct {
 	Body struct {
 		Email       string `json:"email"        format:"email" maxLength:"254"  doc:"User email address"`
 		Password    string `json:"password"     minLength:"16" maxLength:"1024" doc:"Password (min 16 characters)"`
-		DisplayName string `json:"display_name,omitempty"       doc:"Display name (optional)"`
+		DisplayName string `json:"display_name,omitempty" maxLength:"255" doc:"Display name (optional)"`
 	}
 }
 

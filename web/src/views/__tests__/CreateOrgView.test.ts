@@ -51,6 +51,11 @@ describe('CreateOrgView', () => {
       expect(nameInput.exists()).toBe(true)
     })
 
+    it('takes a name of at most 255 characters', async () => {
+      const wrapper = await mountCreateOrg()
+      expect(wrapper.find('#org-name').attributes('maxlength')).toBe('255')
+    })
+
     it('renders create button', async () => {
       const wrapper = await mountCreateOrg()
       const button = wrapper.find('button[type="submit"]')

@@ -80,6 +80,7 @@ async function onSubmit() {
           <Input
             id="org-name"
             v-model="orgName"
+            maxlength="255"
             type="text"
             data-testid="org-name"
             placeholder="My Organization"

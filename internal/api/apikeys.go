@@ -20,7 +20,7 @@ import (
 
 // createAPIKeyBody is the JSON request body for POST /api/v1/orgs/{org_id}/api-keys.
 type createAPIKeyBody struct {
-	Name      string  `json:"name"`
+	Name      string  `json:"name" maxLength:"255"`
 	Role      string  `json:"role"`
 	Scope     *string `json:"scope,omitempty" enum:"full,watch" doc:"What the key may call. full: every route its role allows. watch: only watchlist upkeep and read routes; a watch key must have role member, and other routes answer 403 with problem type urn:cvert:error:key_scope. Omitted means full."`
 	ExpiresAt string  `json:"expires_at,omitempty"` // RFC3339; omit for never-expiring key
@@ -110,6 +110,10 @@ func (srv *Server) createAPIKeyHandler(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.Name) == "" {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 			&huma.ErrorDetail{Message: "name is required", Location: "body.name"})
+		return
+	}
+	if detail := nameTooLong(req.Name); detail != nil {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 		return
 	}
 	// Only an omitted or null scope defaults to full. An empty string is an unknown scope.

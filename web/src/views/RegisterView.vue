@@ -111,6 +111,7 @@ async function onSubmit() {
           <Input
             id="display-name"
             v-model="displayName"
+            maxlength="255"
             type="text"
             placeholder="Optional"
             autocomplete="name"

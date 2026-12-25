@@ -1065,7 +1065,10 @@ func registerAlertRulesSpecOps(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        "/orgs/{org_id}/alert-rules/validate",
 		Summary:     "Validate alert rule DSL",
-		Tags:        []string{"Alert Rules"},
+		Description: "Checks a rule as create and update check it, and stores nothing. valid is false when errors holds an entry; index -1 is an error of the rule as a whole. " +
+			"A rule may hold at most 10 text search conditions: fts_query, and contains, starts_with and ends_with on description_primary and affected.package. " +
+			"The same limit holds for a saved search.",
+		Tags: []string{"Alert Rules"},
 	}, noopHandler[specValidateAlertRuleInput, specValidateAlertRuleOutput]())
 
 	huma.Register(api, huma.Operation{

@@ -11287,6 +11287,7 @@
     },
     "/orgs/{org_id}/alert-rules/validate": {
       "post": {
+        "description": "Checks a rule as create and update check it, and stores nothing. valid is false when errors holds an entry; index -1 is an error of the rule as a whole. A rule may hold at most 10 text search conditions: fts_query, and contains, starts_with and ends_with on description_primary and affected.package. The same limit holds for a saved search.",
         "operationId": "validate-alert-rule",
         "parameters": [
           {

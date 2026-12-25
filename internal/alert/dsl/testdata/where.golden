@@ -348,7 +348,7 @@ arg 23: ["PyPI"]
                     AND wi.item_type    = 'package'
                     AND wi.deleted_at IS NULL) AND EXISTS (
         SELECT 1 FROM cve_affected_packages cap
-        CROSS JOIN LATERAL unnest(string_to_array(':' || lower(cap.ecosystem), ':')) WITH ORDINALITY AS covering(part, position)
+        CROSS JOIN LATERAL unnest(string_to_array(':' || left(lower(cap.ecosystem), 256), ':')) WITH ORDINALITY AS covering(part, position)
         WHERE cap.cve_id = cves.cve_id
           AND (CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(cap.package_name), '[-_.]+', '-', 'g') ELSE lower(cap.package_name) END IN (
               SELECT CASE WHEN item.separators_collapsed THEN regexp_replace(lower(item.package_name), '[-_.]+', '-', 'g') ELSE lower(item.package_name) END
@@ -360,10 +360,11 @@ arg 23: ["PyPI"]
                     AND wi.org_id       = ?
                     AND wi.item_type    = 'package'
                     AND wi.deleted_at IS NULL
+                        AND (wi.package_name IS NOT NULL)::int = 1
                   ) item
           ))::int = 1
           AND covering.position > 1
-          AND ((array_to_string((string_to_array(':' || lower(cap.ecosystem), ':'))[2:covering.position], ':'), cap.ecosystem = 'PyPI', CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(cap.package_name), '[-_.]+', '-', 'g') ELSE lower(cap.package_name) END) IN (
+          AND ((array_to_string((string_to_array(':' || left(lower(cap.ecosystem), 256), ':'))[2:covering.position], ':'), cap.ecosystem = 'PyPI', CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(cap.package_name), '[-_.]+', '-', 'g') ELSE lower(cap.package_name) END) IN (
               SELECT item.ecosystem, item.separators_collapsed, CASE WHEN item.separators_collapsed THEN regexp_replace(lower(item.package_name), '[-_.]+', '-', 'g') ELSE lower(item.package_name) END
                   FROM (
                       SELECT lower(wi.ecosystem) AS ecosystem, wi.package_name,
@@ -373,6 +374,7 @@ arg 23: ["PyPI"]
                     AND wi.org_id       = ?
                     AND wi.item_type    = 'package'
                     AND wi.deleted_at IS NULL
+                        AND (wi.package_name IS NOT NULL)::int = 1
                   ) item
           )) IS TRUE
     ))
@@ -459,10 +461,10 @@ arg 21: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22
                     AND wi.item_type    = 'package'
                     AND wi.deleted_at IS NULL) AND EXISTS (
         SELECT 1 FROM cve_affected_packages cap
-        CROSS JOIN LATERAL unnest(string_to_array(':' || lower(cap.ecosystem), ':')) WITH ORDINALITY AS covering(part, position)
+        CROSS JOIN LATERAL unnest(string_to_array(':' || left(lower(cap.ecosystem), 256), ':')) WITH ORDINALITY AS covering(part, position)
         WHERE cap.cve_id = cves.cve_id
           AND covering.position > 1
-          AND ((array_to_string((string_to_array(':' || lower(cap.ecosystem), ':'))[2:covering.position], ':'), cap.ecosystem = 'PyPI', CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(cap.package_name), '[-_.]+', '-', 'g') ELSE lower(cap.package_name) END) IN (
+          AND ((array_to_string((string_to_array(':' || left(lower(cap.ecosystem), 256), ':'))[2:covering.position], ':'), cap.ecosystem = 'PyPI', CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(cap.package_name), '[-_.]+', '-', 'g') ELSE lower(cap.package_name) END) IN (
               SELECT item.ecosystem, item.separators_collapsed, CASE WHEN item.separators_collapsed THEN regexp_replace(lower(item.package_name), '[-_.]+', '-', 'g') ELSE lower(item.package_name) END
                   FROM (
                       SELECT lower(wi.ecosystem) AS ecosystem, wi.package_name,
@@ -472,6 +474,7 @@ arg 21: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22
                     AND wi.org_id       = ?
                     AND wi.item_type    = 'package'
                     AND wi.deleted_at IS NULL
+                        AND (wi.package_name IS NOT NULL)::int = 1
                   ) item
           )) IS TRUE
         OFFSET 0
@@ -633,7 +636,7 @@ arg 12: bool true
                     AND wi.item_type    = 'package'
                     AND wi.deleted_at IS NULL) AND EXISTS (
         SELECT 1 FROM cve_affected_packages cap
-        CROSS JOIN LATERAL unnest(string_to_array(':' || lower(cap.ecosystem), ':')) WITH ORDINALITY AS covering(part, position)
+        CROSS JOIN LATERAL unnest(string_to_array(':' || left(lower(cap.ecosystem), 256), ':')) WITH ORDINALITY AS covering(part, position)
         WHERE cap.cve_id = cves.cve_id
           AND (CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(cap.package_name), '[-_.]+', '-', 'g') ELSE lower(cap.package_name) END IN (
               SELECT CASE WHEN item.separators_collapsed THEN regexp_replace(lower(item.package_name), '[-_.]+', '-', 'g') ELSE lower(item.package_name) END
@@ -645,10 +648,11 @@ arg 12: bool true
                     AND wi.org_id       = ?
                     AND wi.item_type    = 'package'
                     AND wi.deleted_at IS NULL
+                        AND (wi.package_name IS NOT NULL)::int = 1
                   ) item
           ))::int = 1
           AND covering.position > 1
-          AND ((array_to_string((string_to_array(':' || lower(cap.ecosystem), ':'))[2:covering.position], ':'), cap.ecosystem = 'PyPI', CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(cap.package_name), '[-_.]+', '-', 'g') ELSE lower(cap.package_name) END) IN (
+          AND ((array_to_string((string_to_array(':' || left(lower(cap.ecosystem), 256), ':'))[2:covering.position], ':'), cap.ecosystem = 'PyPI', CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(cap.package_name), '[-_.]+', '-', 'g') ELSE lower(cap.package_name) END) IN (
               SELECT item.ecosystem, item.separators_collapsed, CASE WHEN item.separators_collapsed THEN regexp_replace(lower(item.package_name), '[-_.]+', '-', 'g') ELSE lower(item.package_name) END
                   FROM (
                       SELECT lower(wi.ecosystem) AS ecosystem, wi.package_name,
@@ -658,6 +662,7 @@ arg 12: bool true
                     AND wi.org_id       = ?
                     AND wi.item_type    = 'package'
                     AND wi.deleted_at IS NULL
+                        AND (wi.package_name IS NOT NULL)::int = 1
                   ) item
           )) IS TRUE
     ))
@@ -750,10 +755,10 @@ arg 23: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22
                     AND wi.item_type    = 'package'
                     AND wi.deleted_at IS NULL) AND EXISTS (
         SELECT 1 FROM cve_affected_packages cap
-        CROSS JOIN LATERAL unnest(string_to_array(':' || lower(cap.ecosystem), ':')) WITH ORDINALITY AS covering(part, position)
+        CROSS JOIN LATERAL unnest(string_to_array(':' || left(lower(cap.ecosystem), 256), ':')) WITH ORDINALITY AS covering(part, position)
         WHERE cap.cve_id = cves.cve_id
           AND covering.position > 1
-          AND ((array_to_string((string_to_array(':' || lower(cap.ecosystem), ':'))[2:covering.position], ':'), cap.ecosystem = 'PyPI', CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(cap.package_name), '[-_.]+', '-', 'g') ELSE lower(cap.package_name) END) IN (
+          AND ((array_to_string((string_to_array(':' || left(lower(cap.ecosystem), 256), ':'))[2:covering.position], ':'), cap.ecosystem = 'PyPI', CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(cap.package_name), '[-_.]+', '-', 'g') ELSE lower(cap.package_name) END) IN (
               SELECT item.ecosystem, item.separators_collapsed, CASE WHEN item.separators_collapsed THEN regexp_replace(lower(item.package_name), '[-_.]+', '-', 'g') ELSE lower(item.package_name) END
                   FROM (
                       SELECT lower(wi.ecosystem) AS ecosystem, wi.package_name,
@@ -763,6 +768,7 @@ arg 23: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22
                     AND wi.org_id       = ?
                     AND wi.item_type    = 'package'
                     AND wi.deleted_at IS NULL
+                        AND (wi.package_name IS NOT NULL)::int = 1
                   ) item
           )) IS TRUE
         OFFSET 0

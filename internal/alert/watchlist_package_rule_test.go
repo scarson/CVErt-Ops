@@ -4,6 +4,7 @@ package alert_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"math/rand"
@@ -11,9 +12,11 @@ import (
 	"strings"
 	"testing"
 
+	sq "github.com/Masterminds/squirrel"
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 
+	"github.com/scarson/cvert-ops/internal/alert/dsl"
 	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
@@ -127,6 +130,47 @@ func TestWatchlistPackage_MatchesPairwiseComparison(t *testing.T) {
 	}
 	if matched < 200 || partly < 25 {
 		t.Errorf("the comparison matched %d CVEs, and some but not all CVEs for %d sets, want at least 200 and 25", matched, partly)
+	}
+}
+
+// TestWatchlistPackage_CoversPyPIInAnyLetterCase checks that an item whose ecosystem is PyPI in
+// other letter case matches a package stored as PyPI by its name with separators collapsed,
+// and one stored in the item's own spelling by its letters alone.
+func TestWatchlistPackage_CoversPyPIInAnyLetterCase(t *testing.T) {
+	t.Parallel()
+	tdb := testutil.NewTestDB(t)
+	ctx := context.Background()
+	orgID := tdb.MustCreateOrg(t, ctx, "PackageRuleOrg").ID
+
+	const pypi, pypiLower, npm = "CVE-2026-36001", "CVE-2026-36002", "CVE-2026-36003"
+	for id, eco := range map[string]string{pypi: "PyPI", pypiLower: "pypi", npm: "npm"} {
+		tdb.MustIngest(t, ctx, feed.CanonicalPatch{CVEID: id, SourceID: id, Status: "Analyzed", AffectedPackages: []feed.AffectedPackage{
+			{Ecosystem: eco, PackageName: "Foo_Bar", Introduced: "0"},
+		}}, "osv")
+	}
+	for _, tc := range []struct {
+		eco, name string
+		want      []string
+	}{
+		{"pypi", "foo-.bar", []string{pypi}},
+		{"PYPI", "foo_bar", []string{pypi, pypiLower}},
+	} {
+		t.Run(tc.eco+" "+tc.name, func(t *testing.T) {
+			set := []uuid.UUID{watchlistOf(t, ctx, tdb, orgID, packageItem(tc.eco, tc.name))}
+			if got := queryCVEIDs(t, ctx, tdb.DB(), watchlistMatchesSQL, pq.Array(set), orgID); !slices.Equal(got, tc.want) {
+				t.Errorf("pairwise comparison matched %v, want %v", got, tc.want)
+			}
+			compiled := compileWatchlistRule(t, orgID, set...)
+			for _, candidates := range [][]string{nil, {pypi, pypiLower, npm}} {
+				if got := ruleMatches(t, ctx, tdb, compiled, candidates); !slices.Equal(got, tc.want) {
+					t.Errorf("candidates %v: rule matched %v, want %v", candidates, got, tc.want)
+				}
+			}
+			query, args := watchlistSetQuery(t, orgID, set, nil)
+			if got := queryCVEIDs(t, ctx, tdb.DB(), query, args...); !slices.Equal(got, tc.want) {
+				t.Errorf("the CVE set holds %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -330,5 +374,127 @@ func TestWatchlistPackage_ListWithoutPackageItemsReadsNoPackages(t *testing.T) {
 		if work := parsePackageRuleWork(t, plan); work.packageRows != 0 {
 			t.Errorf("candidates %v: read %v stored packages, want none; plan:\n%s", candidates, work.packageRows, plan)
 		}
+	}
+}
+
+// rowsReturned is the number of rows that node and its children returned. A subquery that is
+// kept in memory and read again for every outer row returns its rows each time.
+func (n planNode) rowsReturned() float64 {
+	rows := n.Rows * n.Loops
+	for _, child := range n.Plans {
+		rows += child.rowsReturned()
+	}
+	return rows
+}
+
+// TestWatchlistPackage_LooksUpItemsWhateverTheirEstimate checks that the items are looked up
+// by hash when the planner expects many of them. It hashes a subquery only when it expects
+// the rows to fit in memory, and otherwise reads every item for every package. The app
+// role's policy lowers its estimate, so the statements run as a superuser, with little
+// memory (implementation-pitfalls.md DB-30).
+func TestWatchlistPackage_LooksUpItemsWhateverTheirEstimate(t *testing.T) {
+	t.Parallel()
+	tdb := testutil.NewCorpusDB(t)
+	ctx := context.Background()
+	orgID := tdb.MustCreateOrg(t, ctx, "PackageRuleOrg").ID
+
+	const items = 1000
+	params := make([]store.CreateWatchlistItemParams, items)
+	for i := range params {
+		params[i] = packageItem("npm", fmt.Sprintf("absent-%d", i))
+	}
+	list := watchlistOf(t, ctx, tdb, orgID, params...)
+	if _, err := tdb.DB().ExecContext(ctx, `ANALYZE watchlist_items, cves, cve_affected_packages`); err != nil {
+		t.Fatalf("analyze: %v", err)
+	}
+	compiled := compileWatchlistRule(t, orgID, list)
+	corpusRule, corpusRuleArgs, err := sq.Select("cve_id").From("cves").Where(compiled.Where(nil)).PlaceholderFormat(sq.Dollar).ToSql()
+	if err != nil {
+		t.Fatalf("build rule query: %v", err)
+	}
+	all := queryCVEIDs(t, ctx, tdb.DB(), `SELECT cve_id FROM cves`)
+	candidateRule, candidateRuleArgs, err := sq.Select("cve_id").From("cves").Where(compiled.Where(all)).PlaceholderFormat(sq.Dollar).ToSql()
+	if err != nil {
+		t.Fatalf("build rule query with candidates: %v", err)
+	}
+	set, setArgs := watchlistSetQuery(t, orgID, []uuid.UUID{list}, nil)
+	var stored float64 // the CVEs and their packages
+	if err := tdb.DB().QueryRowContext(ctx, `SELECT (SELECT count(*) FROM cves) + (SELECT count(*) FROM cve_affected_packages)`).Scan(&stored); err != nil {
+		t.Fatalf("count CVEs and packages: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name, query string
+		args        []any
+	}{
+		{"rule with no candidate IDs", corpusRule, corpusRuleArgs},
+		{"rule with candidates", candidateRule, candidateRuleArgs},
+		{"digest set", set, setArgs},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := tdb.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer func() { _ = tx.Rollback() }()
+			if err := dsl.PrepareRuleQueryTx(ctx, tx); err != nil {
+				t.Fatalf("PrepareRuleQueryTx: %v", err)
+			}
+			if _, err := tx.ExecContext(ctx, `SET LOCAL work_mem = '64kB'`); err != nil {
+				t.Fatalf("set work_mem: %v", err)
+			}
+			var plan []byte
+			if err := tx.QueryRowContext(ctx, "EXPLAIN (ANALYZE, FORMAT JSON) "+tc.query, tc.args...).Scan(&plan); err != nil {
+				t.Fatalf("explain: %v", err)
+			}
+			var plans []struct{ Plan planNode }
+			if err := json.Unmarshal(plan, &plans); err != nil || len(plans) != 1 {
+				t.Fatalf("parse plan: %v\n%s", err, plan)
+			}
+			if got, most := plans[0].Plan.rowsReturned(), 10*(items+stored); got < items || got > most {
+				t.Errorf("the plan's nodes returned %v rows, want from %d to %v; plan:\n%s", got, items, most, plan)
+			}
+		})
+	}
+}
+
+// TestWatchlistPackage_LongEcosystemIsTakenApartOnlySoFar checks that a stored ecosystem with
+// thousands of colons still matches an item of its first part, and that no more of its parts
+// are tried than an item's ecosystem can have. Each part costs as much as the text before it.
+func TestWatchlistPackage_LongEcosystemIsTakenApartOnlySoFar(t *testing.T) {
+	t.Parallel()
+	tdb := testutil.NewTestDB(t)
+	ctx := context.Background()
+	orgID := tdb.MustCreateOrg(t, ctx, "PackageRuleOrg").ID
+
+	// The second ecosystem has no colon near its start, so its first part is longer than
+	// any item's ecosystem and starts as an item's does.
+	const colons, matching, longPart = "CVE-2026-35001", "CVE-2026-35002", "CVE-2026-35003"
+	longest := strings.Repeat("e", 64)
+	for id, pkg := range map[string]feed.AffectedPackage{
+		colons:   {Ecosystem: "npm" + strings.Repeat(":", 2000), PackageName: "other"},
+		matching: {Ecosystem: "npm" + strings.Repeat(":", 2000), PackageName: "widget"},
+		longPart: {Ecosystem: strings.Repeat("e", 2000), PackageName: "widget"},
+	} {
+		pkg.Introduced = "0"
+		tdb.MustIngest(t, ctx, feed.CanonicalPatch{CVEID: id, SourceID: id, Status: "Analyzed", AffectedPackages: []feed.AffectedPackage{pkg}}, "osv")
+	}
+	list := watchlistOf(t, ctx, tdb, orgID, packageItem("npm", "widget"), packageItem(longest, "widget"))
+	compiled := compileWatchlistRule(t, orgID, list)
+
+	all := []string{colons, matching, longPart}
+	for _, candidates := range [][]string{nil, all} {
+		if got := ruleMatches(t, ctx, tdb, compiled, candidates); !slices.Equal(got, []string{matching}) {
+			t.Errorf("candidates %v: rule matched %v, want %s alone", candidates, got, matching)
+		}
+	}
+	query, args := watchlistSetQuery(t, orgID, []uuid.UUID{list}, nil)
+	if got := queryCVEIDs(t, ctx, tdb.DB(), query, args...); !slices.Equal(got, []string{matching}) {
+		t.Errorf("the CVE set holds %v, want %s alone", got, matching)
+	}
+
+	_, _, plan := watchlistRuleWork(t, ctx, tdb, compiled, []string{colons})
+	if work := parsePackageRuleWork(t, plan); work.refused < 2 || work.refused > 300 {
+		t.Errorf("refused %v parts of an ecosystem with 2,000 colons, want from 2 to 300; plan:\n%s", work.refused, plan)
 	}
 }

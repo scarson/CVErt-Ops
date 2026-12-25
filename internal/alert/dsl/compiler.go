@@ -272,10 +272,21 @@ func WatchlistPackageMatchSQL(pkg, item string) string {
 // Debian:12. It holds a row more, the first, which watchlistsPackageMatchSQL leaves out: with
 // a colon put before the ecosystem, even an empty one has a part to count.
 //
+// splitEcosystemSQL bounds how many rows that is.
+//
 // It counts with unnest, of which the planner expects 10 rows. It expects 1,000 of
 // generate_series.
 func coveringEcosystemsSQL(pkg string) string {
-	return `unnest(string_to_array(':' || lower(` + pkg + `.ecosystem), ':')) WITH ORDINALITY AS covering(part, position)`
+	return `unnest(` + splitEcosystemSQL(pkg+".ecosystem") + `) WITH ORDINALITY AS covering(part, position)`
+}
+
+// splitEcosystemSQL splits a stored ecosystem, in lower case and with a colon put before it,
+// at its colons. It reads the first 256 characters: an item's ecosystem holds at most 64
+// (watchlist_items.ecosystem), so what is cut off could only make a start that no item has.
+// The length of a stored ecosystem has no limit, and trying each start of one with thousands
+// of colons would take seconds for each rule.
+func splitEcosystemSQL(stored string) string {
+	return `string_to_array(':' || left(lower(` + stored + `), 256), ':')`
 }
 
 // watchlistsPackageMatchSQL is the condition under which the cve_affected_packages row
@@ -297,7 +308,7 @@ func coveringEcosystemsSQL(pkg string) string {
 func watchlistsPackageMatchSQL(pkg string) string {
 	eco := pkg + ".ecosystem"
 	return `covering.position > 1
-          AND ((array_to_string((string_to_array(':' || lower(` + eco + `), ':'))[2:covering.position], ':'), ` +
+          AND ((array_to_string((` + splitEcosystemSQL(eco) + `)[2:covering.position], ':'), ` +
 		ecosystem.CollapsesSeparatorsSQL(eco) + `, ` + ecosystem.FoldedNameSQL(eco, pkg+".package_name") + `) IN (
               ` + foldedPackageItemsSQL("item.ecosystem, item.separators_collapsed, ") + `
           )) IS TRUE`
@@ -323,7 +334,10 @@ func watchlistsPackageNameSQL(pkg string) string {
 // Its placeholders are liveItemsSQL's.
 //
 // The rows for the rules come from unnest in the select list, because a join with them adds
-// about 0.1 ms of planning to every evaluation of a rule.
+// about 0.1 ms of planning to every evaluation of a rule. The planner expects 10 rows of it
+// for each item. The test for a name, which every package item has, makes it expect one item
+// in 200: PostgreSQL hashes the rows only when it expects them to fit in memory, and reads
+// them all for every package otherwise.
 func foldedPackageItemsSQL(columns string) string {
 	return `SELECT ` + columns + `CASE WHEN item.separators_collapsed THEN ` + ecosystem.FoldedValueSQL("PyPI", "item.package_name") +
 		` ELSE ` + ecosystem.FoldedValueSQL("", "item.package_name") + ` END
@@ -331,6 +345,7 @@ func foldedPackageItemsSQL(columns string) string {
                       SELECT lower(wi.ecosystem) AS ecosystem, wi.package_name,
                              unnest(CASE WHEN lower(wi.ecosystem) = lower('PyPI') THEN '{true,false}'::boolean[] ELSE '{false}'::boolean[] END) AS separators_collapsed
                       ` + liveItemsSQL("package") + `
+                        AND (wi.package_name IS NOT NULL)::int = 1
                   ) item`
 }
 

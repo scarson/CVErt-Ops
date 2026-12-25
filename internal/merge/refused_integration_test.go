@@ -127,16 +127,6 @@ func TestIngest_RecordRefusedForItsOwnData(t *testing.T) {
 			wantText: `for index "refuses_long_urls"`,
 		},
 		{
-			name: "value a check constraint refuses",
-			patch: feed.CanonicalPatch{
-				CVEID:            "CVE-2026-30304",
-				VendorEnrichment: &feed.VendorEnrichment{VendorSeverity: &recordText, Data: json.RawMessage(`{}`)},
-			},
-			source:   "nvd",
-			wantCode: "23514",
-			wantText: `violates check constraint "cve_vendor_enrichment_source_name_check"`,
-		},
-		{
 			name:     "advisory that moves to another CVE",
 			patch:    feed.CanonicalPatch{CVEID: "CVE-2026-30305", SourceID: "GHSA-stored", References: longURL},
 			source:   "ghsa",
@@ -211,6 +201,19 @@ func TestIngest_RecordRefusedForItsOwnData(t *testing.T) {
 	var cveID string
 	if err := tdb.DB().QueryRowContext(ctx, "SELECT cve_id FROM cve_sources WHERE source_id = 'GHSA-stored'").Scan(&cveID); err != nil || cveID != "CVE-2026-30300" {
 		t.Errorf("GHSA-stored is under %q, %v; want CVE-2026-30300", cveID, err)
+	}
+}
+
+// How deep JSON may nest depends on the server's stack.
+func TestIngest_JSONNestedTooDeep(t *testing.T) {
+	t.Parallel()
+	s := newOneConnection(t, testutil.NewTestDB(t), map[string]string{"max_stack_depth": "100kB"})
+	err := merge.Ingest(t.Context(), s, feed.CanonicalPatch{
+		CVEID: "CVE-2026-30311", RawPayload: json.RawMessage(strings.Repeat("[", 5000) + strings.Repeat("]", 5000)),
+	}, "nvd")
+	refused := new(merge.RefusedError)
+	if !errors.As(err, &refused) || sqlstate(err) != "54001" {
+		t.Errorf("Ingest = %v, want a refusal with SQLSTATE 54001", err)
 	}
 }
 
@@ -290,6 +293,10 @@ func TestIngest_FailureThatIsNotTheRecords(t *testing.T) {
 		{"missing table", "DROP TABLE cve_affected_cpes", "42P01"},
 		{"missing column", "ALTER TABLE cves DROP COLUMN kev_due_date", "42703"},
 		{"unique key over other rows", "CREATE UNIQUE INDEX one_row_per_source ON cve_sources (source_name)", "23505"},
+		// No constraint judges a value that a feed sends, so these mean that the schema and
+		// the code do not belong together.
+		{"column the merge does not fill", "ALTER TABLE cves ADD COLUMN added text; ALTER TABLE cves ADD CONSTRAINT added_set CHECK (added IS NOT NULL) NOT VALID", "23514"},
+		{"required column the merge does not fill", "ALTER TABLE cve_search_index ADD COLUMN added text; UPDATE cve_search_index SET added = ''; ALTER TABLE cve_search_index ALTER COLUMN added SET NOT NULL", "23502"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -308,10 +315,13 @@ func TestIngest_FailureThatIsNotTheRecords(t *testing.T) {
 		tdb := testutil.NewTestDB(t)
 		s := newOneConnection(t, tdb, nil)
 		for _, code := range []string{
+			"22004", "22012", "22023", "22P03", // a null argument, division by zero, an invalid parameter, binary data of the wrong type
 			"23503",          // foreign key, which depends on another row
+			"25P02",          // a statement after one that failed
 			"40001", "40P01", // serialization failure, deadlock
 			"42501",                   // permission denied
 			"53100", "53200", "53300", // disk full, out of memory, too many connections
+			"54011", "54023", // too many columns, too many arguments
 			"57P03",                   // still starting
 			"58030", "XX000", "XX001", // I/O error, internal error, corrupted data
 		} {

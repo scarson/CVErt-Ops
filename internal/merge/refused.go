@@ -5,6 +5,7 @@ package merge
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -35,24 +36,32 @@ func (e *RefusedError) Error() string {
 
 func (e *RefusedError) Unwrap() error { return e.cause }
 
-// refusedByDatabase reports whether err is PostgreSQL refusing the values it was sent:
-//   - class 22, data exception: text that is not UTF-8, a number or date out of range;
-//   - class 54, program limit exceeded: a value too long for its index or for a tsvector,
-//     JSON nested too deep;
-//   - 23502 and 23514, a not-null or check constraint, which judges the row alone. The
-//     other constraints of class 23 depend on other rows, so a retry can succeed.
+// refusalCodes are the SQLSTATEs with which PostgreSQL refuses a value that a feed sent:
+// the errors that the merge's statements can give for some record's text, JSON or dates.
+var refusalCodes = []string{
+	"22001",          // text too long for its column
+	"22003",          // number out of range, in jsonb too
+	"22007", "22008", // date or time that is malformed or out of range
+	"22021", "22P05", // text that is not UTF-8 or holds a null character, also as a JSON escape
+	"22P02", // text that is not of its column's type, such as malformed JSON
+	"54000", // value too long for its index, a tsvector or a jsonb string
+	"54001", // JSON nested too deep
+}
+
+// refusedByDatabase reports whether err is PostgreSQL refusing the values it was sent.
 //
-// Every other failure is about the server, the connection, the schema or the job, such as
-// a full disk (class 53), a deadlock (class 40), a missing column (class 42) or a timeout
-// (57014).
+// Every other failure is about the server, the connection, the job or the schema, such as
+// a full disk (class 53), a deadlock (class 40), a timeout (57014) or a missing column
+// (class 42). The rest of classes 22, 23 and 54 is too, and not only the constraints that
+// depend on other rows: binary data of the wrong type (22P03), a null or an unknown value
+// in a column that the merge fills itself (23502, 23514) or too many arguments (54023) mean
+// that the code and the schema do not belong together. The run then stops where it is,
+// because a feed with few records at a time would lose each of them.
 func refusedByDatabase(err error) bool {
 	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) {
+	if !errors.As(err, &pgErr) || !slices.Contains(refusalCodes, pgErr.Code) {
 		return false
 	}
-	switch pgErr.Code {
-	case "23502", "23514":
-		return true
-	}
-	return strings.HasPrefix(pgErr.Code, "22") || strings.HasPrefix(pgErr.Code, "54")
+	// PostgreSQL also reports 54000 when it has no transaction or multixact IDs left.
+	return pgErr.File != "varsup.c" && pgErr.File != "multixact.c"
 }

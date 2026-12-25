@@ -165,7 +165,7 @@ lockout bypass via email case variation (A2)."
 
 **Fixes:** A3 (TOCTOU on concurrent token use), A4 (incorrect safety comment), A5 (500 errors leak user existence)
 
-**Accepted risk — A10 (concurrent forgot-password rate limit bypass):** The count-then-insert TOCTOU allows a burst of concurrent requests to exceed the per-user token limit. This is bounded by the IP rate limiter (10/min) and all tokens go to the same legitimate email. The fix would require `INSERT ... SELECT ... HAVING count < max` which adds complexity. Accept the race — document it with a code comment.
+**A10 (per-user token limit under concurrent forgot-password requests):** The limit holds: `CreatePasswordResetToken` counts and inserts in one transaction under the lock on the user's row (`requireBelowMailLimit`, `internal/store/mail_limit.go`). Task 2 of this plan accepted the race instead.
 
 **Why tests missed it:** No concurrent test for token use. No test distinguishing 500 vs 200 on post-lookup DB errors. Sequential tests can't observe TOCTOU.
 

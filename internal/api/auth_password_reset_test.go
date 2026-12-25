@@ -28,6 +28,14 @@ import (
 // its own mailbox (newMailbox).
 func newPasswordResetServer(t *testing.T) (*testutil.TestDB, *httptest.Server) {
 	t.Helper()
+	db, _, ts := newPasswordResetServerWithBackground(t)
+	return db, ts
+}
+
+// newPasswordResetServerWithBackground is newPasswordResetServer for a test that waits, with
+// finishBackground, for the work a request leaves running.
+func newPasswordResetServerWithBackground(t *testing.T) (*testutil.TestDB, *Server, *httptest.Server) {
+	t.Helper()
 	db := testutil.NewTestDB(t)
 	smtp := testutil.SharedSMTP(t)
 	cfg := &config.Config{ //nolint:exhaustruct // test: only relevant fields set
@@ -48,7 +56,16 @@ func newPasswordResetServer(t *testing.T) (*testutil.TestDB, *httptest.Server) {
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	t.Cleanup(srv.Close)
-	return db, ts
+	return db, srv, ts
+}
+
+// finishBackground waits for the work that requests left running. The server refuses such
+// work from then on.
+func finishBackground(t *testing.T, srv *Server) {
+	t.Helper()
+	if !srv.background.stop(30 * time.Second) {
+		t.Fatal("background work did not finish")
+	}
 }
 
 func TestForgotPassword_ExistingUser(t *testing.T) {
@@ -76,6 +93,9 @@ func TestForgotPassword_ExistingUser(t *testing.T) {
 		t.Fatalf("got %d, want 200", resp.StatusCode)
 	}
 
+	// The token is stored and the reset email sent in the background; wait for them.
+	resetID := requireNewID(t, registered, wantMail(t, mbx, verifySubject, resetSubject))
+
 	// Verify token was created in DB.
 	user, err := db.GetUserByEmail(ctx, mbx.Address)
 	if err != nil || user == nil {
@@ -88,8 +108,6 @@ func TestForgotPassword_ExistingUser(t *testing.T) {
 	if count != 1 {
 		t.Errorf("token count = %d, want 1", count)
 	}
-	// The reset email is sent in the background; wait for it.
-	resetID := requireNewID(t, registered, wantMail(t, mbx, verifySubject, resetSubject))
 
 	// Follow the emailed link as the user does: the reset page posts its token.
 	token := mailedToken(t, mbx, resetID, "http://localhost:8080/reset-password?token=")
@@ -179,7 +197,7 @@ func TestForgotPassword_NonexistentUser(t *testing.T) {
 
 func TestForgotPassword_RateLimit(t *testing.T) {
 	t.Parallel()
-	db, ts := newPasswordResetServer(t)
+	db, srv, ts := newPasswordResetServerWithBackground(t)
 	ctx := context.Background()
 
 	mbx := newMailbox(t)
@@ -221,6 +239,8 @@ func TestForgotPassword_RateLimit(t *testing.T) {
 		t.Fatalf("4th request: got %d, want 200 (silent rate limit)", resp.StatusCode)
 	}
 
+	finishBackground(t, srv)
+
 	// Verify: only 3 tokens created, not 4.
 	count, err := db.CountRecentPasswordResetTokens(ctx, user.ID, time.Now().Add(-1*time.Minute))
 	if err != nil {
@@ -237,7 +257,7 @@ func TestForgotPassword_RateLimit(t *testing.T) {
 // an address that gets a mail, one over the hourly limit, a disabled account's and an unknown
 // one. The limit is no failure, so it leaves no error in the log.
 func TestForgotPassword_AnswersEveryAddressAlike(t *testing.T) { // not parallel: it replaces the default logger
-	db, ts := newPasswordResetServer(t)
+	db, srv, ts := newPasswordResetServerWithBackground(t)
 	ctx := t.Context()
 	mbx := newMailbox(t)
 	user := db.MustCreateUser(t, ctx, mbx.Address, "Reset", "fakehash", 1)
@@ -283,6 +303,7 @@ func TestForgotPassword_AnswersEveryAddressAlike(t *testing.T) { // not parallel
 		t.Errorf("disabled account: answer = %s, want %s", got, unknown)
 	}
 
+	finishBackground(t, srv)
 	wantMail(t, mbx, resetSubject, resetSubject, resetSubject)
 	if count, err := db.CountRecentPasswordResetTokens(ctx, user.ID, time.Now().Add(-time.Minute)); err != nil || count != 3 {
 		t.Errorf("reset tokens = %d (%v), want 3", count, err)
@@ -290,6 +311,40 @@ func TestForgotPassword_AnswersEveryAddressAlike(t *testing.T) { // not parallel
 	if records := logs.JSONRecords(t, "level", "ERROR"); len(records) != 0 {
 		t.Errorf("errors logged: %s", logs)
 	}
+}
+
+// TestForgotPassword_AnswersBeforeTheTokenIsStored holds the lock on the user's row, which
+// storing a token waits for. The answer does not wait, so its time does not tell an address
+// with an account from an unknown one.
+func TestForgotPassword_AnswersBeforeTheTokenIsStored(t *testing.T) {
+	t.Parallel()
+	db, srv, _ := newPasswordResetServerWithBackground(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	mbx := newMailbox(t)
+	user := db.MustCreateUser(t, ctx, mbx.Address, "Reset", "fakehash", 1)
+
+	tx, err := db.DB().BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op once committed
+	if _, err := tx.ExecContext(ctx, `SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE`, user.ID); err != nil {
+		t.Fatalf("lock user: %v", err)
+	}
+	input := &forgotPasswordInput{} //nolint:exhaustruct // test
+	input.Body.Email = mbx.Address
+	if _, err := srv.forgotPasswordHandler(ctx, input); err != nil {
+		t.Fatalf("forgot password: %v", err)
+	}
+	if err := ctx.Err(); err != nil {
+		t.Fatalf("the answer waited for the lock on the user's row: %v", err)
+	}
+	db.WaitForLockWait(t, t.Context(), "name: LockUserForCredentialChange", nil)
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	wantMail(t, mbx, resetSubject)
 }
 
 func TestResetPassword_ValidToken(t *testing.T) {

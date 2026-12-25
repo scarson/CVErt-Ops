@@ -30,7 +30,7 @@ func TestEdit_DoesNotBlockWritersThatReferToTheRow(t *testing.T) {
 	channelID, _ := mustCreateNotificationChannel(t, db, ctx, org.ID, "edited channel")
 
 	recordEvent := func(ctx context.Context) error {
-		_, _, err := db.AppStore.RecordAlertEvent(ctx, org.ID, rule.ID, "CVE-2026-0001", "hash", nil)
+		_, _, err := db.AppStore.RecordAlertEvent(ctx, org.ID, rule.ID, "CVE-2026-0001", "hash", testutil.FirePayload("CVE-2026-0001"))
 		return err
 	}
 	bindChannel := func(ctx context.Context) error {

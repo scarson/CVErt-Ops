@@ -1,9 +1,10 @@
-// ABOUTME: The labels and schedule text of scheduled reports, and the values their form edits.
+// ABOUTME: The labels, schedule text and failure text of scheduled reports, and the values their form edits.
 // ABOUTME: Turns those values into the body of a create request, or of a change that holds only what changed.
 
 import type { components } from '@/lib/api/schema'
 import { formatDateTime } from '@/lib/dates'
 import { browserTimeZone } from '@/lib/timeZones'
+import { sameWatchlists } from '@/lib/watchlists'
 
 export type Report = components['schemas']['ReportEntry']
 type CreateBody = components['schemas']['CreateReportBody']
@@ -42,6 +43,12 @@ export const STATUS_LABELS: Record<Report['status'], string> = {
   paused: 'Paused',
 }
 
+export const FAILURE_LABELS: Record<NonNullable<Report['last_failure']>['cause'], string> = {
+  timeout: 'The run took longer than its time limit.',
+  schedule: "No next run can be computed from the report's time, day and time zone.",
+  internal: 'An internal error ended the run.',
+}
+
 // The API gives HH:MM:SS. The form shows seconds only when there are any.
 function shortTime(time: string): string {
   return time.replace(/^(\d\d:\d\d):00$/, '$1')
@@ -69,9 +76,29 @@ export function scheduleText(report: Report): string {
   return `${FREQUENCY_LABELS[report.frequency]}${day} at ${time}, ${report.timezone}`
 }
 
+// A failed run leaves the report due. A new schedule, or resuming, plans another run in its place.
+function isRetried(report: Report, now: Date): boolean {
+  return report.last_failure !== undefined && report.status === 'active' && new Date(report.next_run_at) <= now
+}
+
 /** The next run in the report's time zone. A paused report keeps the time of one that will not happen. */
-export function nextRunText(report: Report): string {
-  return report.status === 'paused' ? 'None while paused' : formatDateTime(report.next_run_at, report.timezone)
+export function nextRunText(report: Report, now = new Date()): string {
+  if (report.status === 'paused') return 'None while paused'
+  return isRetried(report, now) ? 'Overdue, tried again until it succeeds' : formatDateTime(report.next_run_at, report.timezone)
+}
+
+/** When the time that the next digest covers starts, to follow "since". */
+export function coveredSince(report: Report): string {
+  return report.last_run_at ? 'the last run' : 'the report was created'
+}
+
+/** Says what follows the failed run of a report, and what becomes of the CVEs it did not send. */
+export function failureText(report: Report, now = new Date()): string {
+  if (report.status === 'paused') return 'It is not tried again while the report is paused.'
+  const covered = `The digest covers the time since ${coveredSince(report)}.`
+  return isRetried(report, now)
+    ? `It is tried again automatically, at most about an hour after the last try, or shortly after the report is changed. ${covered}`
+    : `It is not tried again before the next run. ${covered}`
 }
 
 /** What the form edits. */
@@ -85,6 +112,8 @@ export interface ReportDraft {
   /** The lowest severity, or '' for all. */
   severity: Severity | ''
   sendOnEmpty: boolean
+  /** The watchlists that limit the digests, in any order. None: all CVEs. */
+  watchlistIds: string[]
 }
 
 /** The values of a stored report, or those a new one starts with. */
@@ -98,6 +127,7 @@ export function reportDraft(report?: Report): ReportDraft {
       timezone: browserTimeZone(),
       severity: '',
       sendOnEmpty: true,
+      watchlistIds: [],
     }
   }
   return {
@@ -108,7 +138,15 @@ export function reportDraft(report?: Report): ReportDraft {
     timezone: report.timezone,
     severity: report.severity_threshold ?? '',
     sendOnEmpty: report.send_on_empty,
+    watchlistIds: report.watchlist_ids,
   }
+}
+
+/** The fields in which two drafts differ. */
+export function changedFields(a: ReportDraft, b: ReportDraft): (keyof ReportDraft)[] {
+  return (Object.keys(a) as (keyof ReportDraft)[]).filter((key) =>
+    key === 'watchlistIds' ? !sameWatchlists(a.watchlistIds, b.watchlistIds) : a[key] !== b[key],
+  )
 }
 
 export function createBody(draft: ReportDraft): CreateBody {
@@ -120,14 +158,15 @@ export function createBody(draft: ReportDraft): CreateBody {
     timezone: draft.timezone,
     severity_threshold: draft.severity || null,
     send_on_empty: draft.sendOnEmpty,
-    watchlist_ids: [],
+    watchlist_ids: draft.watchlistIds,
     ai_summary: false,
   }
 }
 
 /**
  * The fields of `after` that differ from `before`. The API plans the next run again for any
- * schedule field it is sent, even with the value it has, and a run that is due is then skipped.
+ * schedule field it is sent, even with the value it has, and a run that is due is then skipped. It
+ * refuses watchlists that it is sent when one of them was deleted, though the report has them.
  */
 export function patchBody(before: ReportDraft, after: ReportDraft): PatchBody {
   const frequencyChanged = after.frequency !== before.frequency
@@ -140,5 +179,6 @@ export function patchBody(before: ReportDraft, after: ReportDraft): PatchBody {
     ...(after.timezone !== before.timezone && { timezone: after.timezone }),
     ...(after.severity !== before.severity && { severity_threshold: after.severity }),
     ...(after.sendOnEmpty !== before.sendOnEmpty && { send_on_empty: after.sendOnEmpty }),
+    ...(!sameWatchlists(after.watchlistIds, before.watchlistIds) && { watchlist_ids: after.watchlistIds }),
   }
 }

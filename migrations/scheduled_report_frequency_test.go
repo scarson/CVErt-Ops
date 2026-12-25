@@ -100,6 +100,10 @@ func TestScheduledReportFrequencyMigrationRoundTrip(t *testing.T) {
 	if got := readReportFrequencyConstraints(t, ctx, tdb.DB()); !maps.Equal(got, wantConstraints) {
 		t.Errorf("after up: constraints = %v, want %v", got, wantConstraints)
 	}
+	// The store reads the columns of the latest schema.
+	if err := m.Up(); err != nil {
+		t.Fatalf("migrate up to the latest version: %v", err)
+	}
 	reports, err := tdb.ListScheduledReports(ctx, org.ID)
 	if err != nil {
 		t.Fatalf("ListScheduledReports: %v", err)

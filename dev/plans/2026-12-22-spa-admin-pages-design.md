@@ -169,13 +169,18 @@ The format choices and their labels live in one list, `CHANNEL_FORMATS`, so that
 
 ### 7.3 Scheduled reports
 
-**List** (`list-reports`, not paged): name (link), schedule ("Daily at 08:00, Europe/Berlin"), next run, status (Active, Paused). "New report" for member and above.
+**List** (`list-reports`, not paged): name (link), schedule ("Daily at 08:00, Europe/Berlin"), next run, status (Active, Paused). While `last_failure` is set, "Run failed" stands with the name, which stays in view when a narrow window scrolls the table. "New report" for member and above.
 
-**Create and edit** (dialog): name; time (`<input type="time">`, minutes); time zone, a select over `Intl.supportedValuesOf('timeZone')` plus `UTC` and the stored value if the browser lacks it, starting at the browser's zone; minimum severity, "All severities" being null on create and `""` on edit; "Send even when there is nothing to report". Edit sends only changed fields.
+**Create and edit** (dialog): name; frequency, daily or weekly, with the weekday; time (`<input type="time">`, minutes); time zone, a select over `Intl.supportedValuesOf('timeZone')` plus `UTC` and the stored value if the browser lacks it, starting at the browser's zone; minimum severity, "All severities" being null on create and `""` on edit; watchlists; "Send even when there is nothing to report". Edit sends only changed fields.
 
-Reports are daily. The form does not offer two settings that the API stores: `watchlist_ids`, which limits the digest and needs a picker, and `ai_summary`, which generates nothing. If a stored report has watchlists, the detail page says "Digests of this report list only CVEs that match its watchlists". The work that adds watchlist-scoped and weekly digests adds these fields with it.
+The watchlist picker is that of the alert rule form (`components/watchlist/WatchlistPicker`), with texts of its own: no selection covers all CVEs, and adding an item to a watchlist does not list CVEs that did not change since the last run. A selected watchlist that was deleted stays listed as deleted until it is cleared. `watchlist_ids` is sent only when the selection changed, because the API refuses a list with a deleted watchlist in it, and an edit of another field must not fail for that. Before such a change the form reads the report again: if its watchlists were changed elsewhere, it says so once instead of replacing them. It then goes on from the report as it is by now: what the user did not edit follows it, and the next save is compared with it. When the last watchlist is cleared, the form says that digests will cover all CVEs.
 
-**Detail** (`get-report`): the settings, next and last run in the report's time zone, Pause or Resume (`status`), Edit, Delete, and `ChannelBindings` with the same warning when empty.
+The form does not offer `ai_summary`, which the API stores and which generates nothing.
+
+**Detail** (`get-report`): the settings, next and last run in the report's time zone, Pause or Resume (`status`), Edit, Delete, and `ChannelBindings` with the same warning when empty. Two parts more:
+
+- The report's watchlists by name, each a link, and a deleted one marked as deleted, or "Digests of this report cover all CVEs". When every one was deleted, the page says that no CVE can match, and whether digests say so or, with `send_on_empty` off, nothing is sent.
+- While `last_failure` is set: its time, its cause in words, and whether the run is tried again. It is while the report is active and due, and the next run then shows as overdue. A paused report, or one with a next run ahead, is not tried again before that.
 
 ### 7.4 Saved searches
 
@@ -351,7 +356,7 @@ Found while mapping the pages to the operations. "Foundation" and "channels" say
 | G13 | An alert rule in `error` gives no reason | `AlertRuleEntry` | The page can only say "retry" | Not fixed. Needs a stored reason |
 | G14 | No operation tests an SSO connection | `sso.go` | Section 7.5 uses linking | Not fixed. Section 12, question 2 |
 | G15 | The SPA cannot read `EXTERNAL_URL` | — | Redirect URIs and the SCIM base URL come from the browser's origin | Not fixed: they are the same origin in every supported deployment, and the page says what must match |
-| G16 | Reports store `watchlist_ids` (without checking that the org owns them) and `ai_summary`, and the digest uses neither | `reports.go`, `internal/notify/digest.go` | Section 7.3 leaves them out | Belongs to the digest work |
+| G16 | Reports store `watchlist_ids` (without checking that the org owns them) and `ai_summary`, and the digest uses neither | `reports.go`, `internal/notify/digest.go` | Section 7.3 leaves `ai_summary` out | Digests use `watchlist_ids`, and the API checks them (PLAN.md §12.1). Nothing uses `ai_summary` |
 | G17 | The link callback ends on raw JSON, and its errors on plain text | `oauth_oidc.go`, `oidcLinkCallbackHandler` | Opened in a new tab, with an explanation | Not fixed. Belongs with question 1 |
 | G18 | A name of more than 255 characters for an alert rule, channel or report breaks a check constraint and answers 500. Saved searches check it, but count bytes | the create and patch handlers | As G3 | Foundation: 422 at `body.name`, counting characters as the constraint does. The name inputs stop at 255 too |
 
@@ -379,8 +384,11 @@ Choices made here. Say so if you want one changed:
 | Typed phrase only for deleting a live rule, the SSO connection and the SCIM configuration | on every delete |
 | Forbidden pages explain themselves; navigation hides their entries | a redirect |
 | Native selects and checkboxes on these pages | reka-ui selects |
-| Watchlists and AI summary left out of reports until the digest uses them | offering stored settings that do nothing |
+| AI summary left out of reports until the digest uses it | offering a stored setting that does nothing |
 | One question, "Discard your changes?", before a form with unsaved changes is left: rules, saved searches, channels, reports, the SSO connection and its domains (`useUnsavedChanges`). It is asked on a link, Back, Cancel, closing a dialog and choosing another organization; closing or reloading the tab gets the browser's own question. Signing out and the end of a session are never held up | no warning. Losing a long query to a stray click costs more than one question |
 | Dates in rules edited in UTC | local time, converted |
+| The same question in the other forms: SCIM settings and mappings, watchlists and their items, groups, invitations and a new organization. A form that creates a watchlist, item, group, invitation or organization has changes once text was typed into it, a form for a stored record when anything differs from it | asking about a chosen role or ecosystem alone, which is one click to choose again |
+| A request that gets no answer says that it may have worked and what to do. The list on the page, or the watchlist whose name was edited, is loaded again. The text follows what a repeat does: the server refuses a second watchlist, group, invitation or watchlist item, and a repeated edit does no harm, so SCIM settings and mappings keep the general text. It would make a second organization, so that page looks for the organization itself, opens it when it is there, and looks again before another try | "Please try again", which for an organization makes a second one |
+| A 404 on a delete means that the record is gone, so its row goes away | "Failed to delete" after an earlier try whose answer was lost |
 | A generated vocabulary file with a drift test | a vocabulary endpoint |
 | The API asks for the SSO client secret again when the issuer moves to another host (G10), as it does for channels | keeping the stored secret |

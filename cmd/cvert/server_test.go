@@ -323,7 +323,7 @@ func TestCommandsAgainstARealServer(t *testing.T) {
 			return entries, page.NextCursor, page.Items
 		}
 		record := func() {
-			if _, _, err := f.db.RecordAlertEvent(ctx, key.orgID, rule.ID, drupalCVE, "hash-1", nil); err != nil {
+			if _, _, err := f.db.RecordAlertEvent(ctx, key.orgID, rule.ID, drupalCVE, "hash-1", testutil.FirePayload(drupalCVE)); err != nil {
 				t.Fatalf("record: %v", err)
 			}
 		}

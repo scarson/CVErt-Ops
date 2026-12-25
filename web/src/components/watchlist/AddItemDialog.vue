@@ -3,9 +3,10 @@
 
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
+import { useFormSave } from '@/composables/useFormSave'
+import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
-import { problemMessage } from '@/lib/api/problems'
 import {
   Dialog,
   DialogContent,
@@ -71,6 +72,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:open': [value: boolean]
   added: [item: WatchlistItemEntry]
+  /** No answer came back, so the item may be there. */
+  unconfirmed: []
 }>()
 
 const auth = useAuthStore()
@@ -79,8 +82,21 @@ const itemType = ref<'package' | 'cpe'>('package')
 const ecosystem = ref<Ecosystem | ''>('')
 const packageName = ref('')
 const cpeNormalized = ref('')
-const submitting = ref(false)
-const error = ref('')
+
+const { saving, summary: error, show, save } = useFormSave({
+  locations: {},
+  fallback: 'Failed to add item',
+  // The items are listed by ID, a page at a time, so the item can be there and not be on screen.
+  unconfirmed: () => {
+    emit('unconfirmed')
+    return 'No answer came back, so the item may have been added all the same. You can add it again: the watchlist does not take the same item twice.'
+  },
+})
+
+// What was typed for the other type is kept too.
+const { mayClose } = useUnsavedChanges(
+  () => props.open && [packageName.value, cpeNormalized.value].some((text) => text.trim() !== ''),
+)
 
 const packageNamePlaceholder = computed(() =>
   ecosystem.value ? `e.g. ${EXAMPLE_PACKAGES[ecosystem.value]}` : 'Full package name',
@@ -93,7 +109,7 @@ const packageNameHint = computed(() =>
 )
 
 const canSubmit = computed(() => {
-  if (submitting.value) return false
+  if (saving.value) return false
   if (itemType.value === 'package') {
     return ecosystem.value !== '' && packageName.value.trim() !== ''
   }
@@ -105,8 +121,7 @@ function resetForm() {
   ecosystem.value = ''
   packageName.value = ''
   cpeNormalized.value = ''
-  error.value = ''
-  submitting.value = false
+  show({})
 }
 
 watch(
@@ -121,9 +136,6 @@ watch(
 async function handleAdd() {
   if (!canSubmit.value) return
 
-  submitting.value = true
-  error.value = ''
-
   const body =
     itemType.value === 'package'
       ? {
@@ -136,25 +148,19 @@ async function handleAdd() {
           cpe_normalized: cpeNormalized.value.trim(),
         }
 
-  try {
-    const { data, error: fetchError } = await client.POST('/orgs/{org_id}/watchlists/{id}/items', {
+  const item = await save(() =>
+    client.POST('/orgs/{org_id}/watchlists/{id}/items', {
       params: { path: { org_id: auth.activeOrgId!, id: props.watchlistId } },
       body,
-    })
+    }),
+  )
+  if (!item) return
+  emit('added', item)
+  emit('update:open', false)
+}
 
-    if (fetchError) {
-      error.value = problemMessage(fetchError, 'Failed to add item')
-      submitting.value = false
-      return
-    }
-
-    emit('added', data as WatchlistItemEntry)
-    emit('update:open', false)
-  } catch {
-    error.value = 'Network error. Please try again.'
-  } finally {
-    submitting.value = false
-  }
+async function onUpdateOpen(open: boolean) {
+  if (!saving.value && (open || (await mayClose()))) emit('update:open', open)
 }
 
 function selectEcosystem(value: string | number | bigint | Record<string, unknown> | null) {
@@ -170,7 +176,7 @@ defineExpose({ selectEcosystem })
   <Dialog
     :open="props.open"
     data-testid="add-item-dialog"
-    @update:open="submitting || emit('update:open', $event)"
+    @update:open="onUpdateOpen"
   >
     <DialogContent :show-close-button="true">
       <DialogHeader>
@@ -239,7 +245,7 @@ defineExpose({ selectEcosystem })
               v-model="packageName"
               data-testid="package-name-input"
               :placeholder="packageNamePlaceholder"
-              :disabled="submitting"
+              :disabled="saving"
               :aria-invalid="!!error || undefined"
               :aria-describedby="
                 error ? 'add-item-package-name-hint add-item-error' : 'add-item-package-name-hint'
@@ -260,7 +266,7 @@ defineExpose({ selectEcosystem })
               v-model="cpeNormalized"
               data-testid="cpe-input"
               placeholder="cpe:2.3:a:apache:http_server:"
-              :disabled="submitting"
+              :disabled="saving"
               :aria-invalid="!!error || undefined"
               :aria-describedby="error ? 'add-item-cpe-hint add-item-error' : 'add-item-cpe-hint'"
             />
@@ -279,8 +285,9 @@ defineExpose({ selectEcosystem })
       <DialogFooter>
         <Button
           variant="outline"
-          :disabled="submitting"
-          @click="emit('update:open', false)"
+          data-testid="cancel-add-item"
+          :disabled="saving"
+          @click="onUpdateOpen(false)"
         >
           Cancel
         </Button>
@@ -289,7 +296,7 @@ defineExpose({ selectEcosystem })
           :disabled="!canSubmit"
           @click="handleAdd"
         >
-          {{ submitting ? 'Adding...' : 'Add' }}
+          {{ saving ? 'Adding...' : 'Add' }}
         </Button>
       </DialogFooter>
     </DialogContent>

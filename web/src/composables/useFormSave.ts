@@ -3,7 +3,7 @@
 
 import { nextTick, ref, shallowRef, type ShallowRef } from 'vue'
 import type { ApiResult } from '@/composables/useOrgResource'
-import { splitFieldErrors } from '@/lib/api/problems'
+import { isUnconfirmed, splitFieldErrors } from '@/lib/api/problems'
 import { rememberFocus } from '@/lib/focus'
 
 export type FieldErrors<K extends string> = Partial<Record<K, string>>
@@ -12,16 +12,19 @@ export type FieldErrors<K extends string> = Partial<Record<K, string>>
  * `locations` maps a location prefix of the request body to a field name, as in
  * splitFieldErrors. A 409 is shown at the `conflict` field, if there is one. `outdated` runs in
  * place of a message for a 404, and for a 409 without that field: what the form edits is gone, or
- * was created already, so the page must load again.
+ * was created already, so the page must load again. `unconfirmed` gives the text for a request that
+ * no answer came back to, when trying again is not simply the next step. `form` is what focusError
+ * looks in.
  */
 export function useFormSave<K extends string>(options: {
-  form: Readonly<ShallowRef<HTMLElement | null>>
+  form?: Readonly<ShallowRef<HTMLElement | null>>
   locations: Record<string, K>
   fallback: string
   conflict?: K
   outdated?: () => void
+  unconfirmed?: () => string
 }) {
-  const { form, locations, fallback, conflict, outdated } = options
+  const { form, locations, fallback, conflict, outdated, unconfirmed } = options
 
   const saving = ref(false)
   const errors: ShallowRef<FieldErrors<K>> = shallowRef({})
@@ -52,6 +55,10 @@ export function useFormSave<K extends string>(options: {
         outdated()
         return null
       }
+      if (unconfirmed && isUnconfirmed(response)) {
+        show({}, unconfirmed())
+        return null
+      }
       const { fields, rest } = splitFieldErrors(error, locations, fallback)
       if (response.status === 409 && conflict) {
         show({ [conflict]: rest.join('; ') } as FieldErrors<K>)
@@ -71,7 +78,7 @@ export function useFormSave<K extends string>(options: {
   /** Focuses the first input with an error, which it finds by aria-invalid. */
   async function focusError() {
     await nextTick()
-    form.value?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
+    form?.value?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
   }
 
   /** Every message of the last refusal in one text, for a dialog that covers the form. */

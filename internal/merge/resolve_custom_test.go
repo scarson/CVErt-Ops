@@ -14,8 +14,8 @@ func TestResolve_CustomSourceCVSSLosesToNVD(t *testing.T) {
 	t.Parallel()
 
 	sources := []generated.CveSource{
-		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-2025-9001", CVSSv3Score: f64Ptr(7.5)}),
-		makeSource("internal-scanner", feed.CanonicalPatch{CVEID: "CVE-2025-9001", CVSSv3Score: f64Ptr(8.0)}),
+		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-2025-9001", CVSSv3Score: new(7.5)}),
+		makeSource("internal-scanner", feed.CanonicalPatch{CVEID: "CVE-2025-9001", CVSSv3Score: new(8.0)}),
 	}
 	r, err := resolve(sources)
 	if err != nil {
@@ -38,7 +38,7 @@ func TestResolve_CustomSourceOnlySource(t *testing.T) {
 			CVEID:              "CVE-2025-9002",
 			Status:             "Confirmed",
 			DescriptionPrimary: &desc,
-			CVSSv3Score:        f64Ptr(6.5),
+			CVSSv3Score:        new(6.5),
 		}),
 	}
 	r, err := resolve(sources)

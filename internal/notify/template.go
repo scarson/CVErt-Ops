@@ -51,6 +51,7 @@ type DigestTemplateData struct {
 	CVEs        []CVESummary
 	TotalCount  int
 	Truncated   bool
+	DeletedText string // says how many of the report's watchlists were deleted, unless empty
 	EmptyText   string // shown when CVEs is empty
 	EmptyNote   string // shown below EmptyText, unless empty
 	ViewAllURL  string

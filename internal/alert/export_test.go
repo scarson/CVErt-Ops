@@ -1,8 +1,13 @@
 // ABOUTME: Test-only setters on Evaluator, compiled into this package's test binary alone.
-// ABOUTME: Tests fix the dry-run clock, shorten the dry-run statement timeout and shrink the batch chunk size through them.
+// ABOUTME: Tests fix the dry-run clock, shorten the dry-run statement timeout and shrink the chunk size and candidate cap through them.
 package alert
 
-import "time"
+import (
+	"fmt"
+	"time"
+
+	"github.com/scarson/cvert-ops/internal/alert/dsl"
+)
 
 // SetChunkSize replaces the number of candidates evaluateRuleInChunks gives each
 // evaluateRule call, so a test can split a few candidates into several chunks.
@@ -18,4 +23,22 @@ func (e *Evaluator) SetClock(now func() time.Time) {
 // SetDryRunTimeoutMS replaces the statement timeout of the dry-run transaction.
 func (e *Evaluator) SetDryRunTimeoutMS(ms int) {
 	e.dryRunTimeoutMS = ms
+}
+
+// SetCandidateCap replaces the candidate cap and, with it, the chunk size, so a test can
+// cross the cap with a few CVEs. It panics if n is not positive. A test that runs an
+// activation scan must not use it: the scan does not act on a partial page, so a cap below
+// its page size would drop candidates without failing.
+func (e *Evaluator) SetCandidateCap(n int) {
+	if n <= 0 {
+		panic(fmt.Sprintf("SetCandidateCap(%d): the cap must be positive", n))
+	}
+	e.maxCandidates = n
+	e.chunkSize = n
+}
+
+// candidateQuery builds the statement queryCandidates runs for an evaluator with the cap
+// New sets. The keptingest measurements build their statements with it.
+func candidateQuery(compiled *dsl.CompiledRule, candidateIDs []string) (string, []any, error) {
+	return candidateSelect(compiled, candidateIDs, candidateColumns, candidateCap)
 }

@@ -43,7 +43,7 @@ type cveListFixture struct {
 func newCVEListFixture(t *testing.T, ctx context.Context, tdb *testutil.TestDB, conditions string) *cveListFixture {
 	t.Helper()
 	db := tdb.DB()
-	orgID := createTestOrg(t, db)
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 	wl, err := tdb.CreateWatchlist(ctx, orgID, uuid.NullUUID{}, "scanner findings", sql.NullString{})
 	if err != nil {
 		t.Fatalf("CreateWatchlist: %v", err)
@@ -218,18 +218,15 @@ func TestWatchlistCVE_AlertsWhenListedCVEEntersKEV(t *testing.T) {
 // TestWatchlistCVE_AlreadyInKEVAlertsAfterAdded covers a CVE that entered KEV long before it
 // was listed. Nothing modifies the CVE, so the modified-date cursor alone never reaches it.
 func TestWatchlistCVE_AlreadyInKEVAlertsAfterAdded(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
-	testutil.SeedCorpus(t, tdb)
-
-	var kevCVE, otherCVE string
-	if err := tdb.DB().QueryRowContext(ctx,
-		`SELECT cve_id FROM cves WHERE in_cisa_kev ORDER BY cve_id LIMIT 1`).Scan(&kevCVE); err != nil {
-		t.Fatalf("find KEV CVE in corpus: %v", err)
+	const kevCVE, otherCVE, unlistedKEVCVE = "CVE-2026-10011", "CVE-2026-10012", "CVE-2026-10013"
+	for _, id := range []string{kevCVE, otherCVE, unlistedKEVCVE} {
+		ingestPublished(t, ctx, tdb, id, "a flaw")
 	}
-	if err := tdb.DB().QueryRowContext(ctx,
-		`SELECT cve_id FROM cves WHERE NOT in_cisa_kev ORDER BY cve_id LIMIT 1`).Scan(&otherCVE); err != nil {
-		t.Fatalf("find non-KEV CVE in corpus: %v", err)
+	for _, id := range []string{kevCVE, unlistedKEVCVE} {
+		ingestKEVListing(t, ctx, tdb, id)
 	}
 
 	ageCorpus(t, ctx, tdb.DB())
@@ -251,6 +248,9 @@ func TestWatchlistCVE_AlreadyInKEVAlertsAfterAdded(t *testing.T) {
 	}
 	if n := countAlertEvents(t, f.db, f.rule.ID, otherCVE); n != 0 {
 		t.Errorf("%d events for %s (not in KEV), want 0", n, otherCVE)
+	}
+	if n := countAlertEvents(t, f.db, f.rule.ID, unlistedKEVCVE); n != 0 {
+		t.Errorf("%d events for %s (in KEV, not listed), want 0", n, unlistedKEVCVE)
 	}
 
 	// The add stays inside the re-scan window for the next run, and the push repeats.

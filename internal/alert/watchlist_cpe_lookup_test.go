@@ -68,8 +68,8 @@ func TestWatchlistCPE_SelectsPrefixMatches(t *testing.T) {
 	t.Parallel()
 	tdb := testutil.NewCorpusDB(t)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
-	otherOrgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
+	otherOrgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	const (
 		cveEscaped    = "CVE-2026-32001"
@@ -265,7 +265,7 @@ func TestWatchlistCPE_WorkDoesNotGrowWithItems(t *testing.T) {
 	t.Parallel()
 	tdb := testutil.NewCorpusDB(t)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	const items, lengths = 1000, 2
 	cpes := make([]string, items)
@@ -320,7 +320,7 @@ func TestWatchlistCPE_CorpusWorkDoesNotGrowWithItemLengths(t *testing.T) {
 	t.Parallel()
 	tdb := testutil.NewCorpusDB(t)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	const lengths = 40
 	cpes := make([]string, lengths)
@@ -354,7 +354,7 @@ func TestWatchlistCPE_ListWithoutCPEItemsReadsNoCPEs(t *testing.T) {
 	t.Parallel()
 	tdb := testutil.NewCorpusDB(t)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 	wl, err := tdb.CreateWatchlist(ctx, orgID, uuid.NullUUID{}, "CVE items", sql.NullString{})
 	if err != nil {
 		t.Fatalf("CreateWatchlist: %v", err)

@@ -17,10 +17,12 @@ import (
 
 const advanceReport = `-- name: AdvanceReport :exec
 UPDATE scheduled_reports
-SET last_run_at      = $2,
-    next_run_at      = $3,
-    rescan_sent_cves = $4,
-    updated_at       = now()
+SET last_run_at        = $2,
+    next_run_at        = $3,
+    rescan_sent_cves   = $4,
+    last_failure_at    = NULL,
+    last_failure_cause = NULL,
+    updated_at         = now()
 WHERE id = $1
 `
 
@@ -32,7 +34,7 @@ type AdvanceReportParams struct {
 }
 
 // After a digest run: update last_run_at, next_run_at, and the sent CVE
-// versions the next run's re-scan window must leave out.
+// versions the next run's re-scan window must leave out, and clear the last failure.
 func (q *Queries) AdvanceReport(ctx context.Context, arg AdvanceReportParams) error {
 	_, err := q.db.ExecContext(ctx, advanceReport,
 		arg.ID,
@@ -44,7 +46,7 @@ func (q *Queries) AdvanceReport(ctx context.Context, arg AdvanceReportParams) er
 }
 
 const claimDueReport = `-- name: ClaimDueReport :one
-SELECT id, org_id, name, scheduled_time, timezone, next_run_at, last_run_at, severity_threshold, watchlist_ids, send_on_empty, ai_summary, status, deleted_at, created_at, updated_at, rescan_sent_cves, frequency, weekday FROM scheduled_reports
+SELECT id, org_id, name, scheduled_time, timezone, next_run_at, last_run_at, severity_threshold, watchlist_ids, send_on_empty, ai_summary, status, deleted_at, created_at, updated_at, rescan_sent_cves, frequency, weekday, last_failure_at, last_failure_cause FROM scheduled_reports
 WHERE id = $1
   AND status = 'active'
   AND next_run_at <= now()
@@ -76,6 +78,8 @@ func (q *Queries) ClaimDueReport(ctx context.Context, id uuid.UUID) (ScheduledRe
 		&i.RescanSentCves,
 		&i.Frequency,
 		&i.Weekday,
+		&i.LastFailureAt,
+		&i.LastFailureCause,
 	)
 	return i, err
 }
@@ -92,7 +96,7 @@ VALUES (
     $6, $7, $8, $9, $10,
     COALESCE($11::text, 'daily'), $12
 )
-RETURNING id, org_id, name, scheduled_time, timezone, next_run_at, last_run_at, severity_threshold, watchlist_ids, send_on_empty, ai_summary, status, deleted_at, created_at, updated_at, rescan_sent_cves, frequency, weekday
+RETURNING id, org_id, name, scheduled_time, timezone, next_run_at, last_run_at, severity_threshold, watchlist_ids, send_on_empty, ai_summary, status, deleted_at, created_at, updated_at, rescan_sent_cves, frequency, weekday, last_failure_at, last_failure_cause
 `
 
 type CreateScheduledReportParams struct {
@@ -148,6 +152,8 @@ func (q *Queries) CreateScheduledReport(ctx context.Context, arg CreateScheduled
 		&i.RescanSentCves,
 		&i.Frequency,
 		&i.Weekday,
+		&i.LastFailureAt,
+		&i.LastFailureCause,
 	)
 	return i, err
 }
@@ -165,7 +171,7 @@ func (q *Queries) GetAlertRuleName(ctx context.Context, id uuid.UUID) (string, e
 }
 
 const getScheduledReport = `-- name: GetScheduledReport :one
-SELECT id, org_id, name, scheduled_time, timezone, next_run_at, last_run_at, severity_threshold, watchlist_ids, send_on_empty, ai_summary, status, deleted_at, created_at, updated_at, rescan_sent_cves, frequency, weekday FROM scheduled_reports
+SELECT id, org_id, name, scheduled_time, timezone, next_run_at, last_run_at, severity_threshold, watchlist_ids, send_on_empty, ai_summary, status, deleted_at, created_at, updated_at, rescan_sent_cves, frequency, weekday, last_failure_at, last_failure_cause FROM scheduled_reports
 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
 LIMIT 1
 `
@@ -197,12 +203,14 @@ func (q *Queries) GetScheduledReport(ctx context.Context, arg GetScheduledReport
 		&i.RescanSentCves,
 		&i.Frequency,
 		&i.Weekday,
+		&i.LastFailureAt,
+		&i.LastFailureCause,
 	)
 	return i, err
 }
 
 const getScheduledReportForUpdate = `-- name: GetScheduledReportForUpdate :one
-SELECT id, org_id, name, scheduled_time, timezone, next_run_at, last_run_at, severity_threshold, watchlist_ids, send_on_empty, ai_summary, status, deleted_at, created_at, updated_at, rescan_sent_cves, frequency, weekday FROM scheduled_reports
+SELECT id, org_id, name, scheduled_time, timezone, next_run_at, last_run_at, severity_threshold, watchlist_ids, send_on_empty, ai_summary, status, deleted_at, created_at, updated_at, rescan_sent_cves, frequency, weekday, last_failure_at, last_failure_cause FROM scheduled_reports
 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
 FOR NO KEY UPDATE
 `
@@ -237,6 +245,8 @@ func (q *Queries) GetScheduledReportForUpdate(ctx context.Context, arg GetSchedu
 		&i.RescanSentCves,
 		&i.Frequency,
 		&i.Weekday,
+		&i.LastFailureAt,
+		&i.LastFailureCause,
 	)
 	return i, err
 }
@@ -254,7 +264,7 @@ func (q *Queries) GetScheduledReportName(ctx context.Context, id uuid.UUID) (str
 }
 
 const listScheduledReports = `-- name: ListScheduledReports :many
-SELECT id, org_id, name, scheduled_time, timezone, next_run_at, last_run_at, severity_threshold, watchlist_ids, send_on_empty, ai_summary, status, deleted_at, created_at, updated_at, rescan_sent_cves, frequency, weekday FROM scheduled_reports
+SELECT id, org_id, name, scheduled_time, timezone, next_run_at, last_run_at, severity_threshold, watchlist_ids, send_on_empty, ai_summary, status, deleted_at, created_at, updated_at, rescan_sent_cves, frequency, weekday, last_failure_at, last_failure_cause FROM scheduled_reports
 WHERE org_id = $1 AND deleted_at IS NULL
 ORDER BY created_at DESC, id DESC
 `
@@ -287,6 +297,8 @@ func (q *Queries) ListScheduledReports(ctx context.Context, orgID uuid.UUID) ([]
 			&i.RescanSentCves,
 			&i.Frequency,
 			&i.Weekday,
+			&i.LastFailureAt,
+			&i.LastFailureCause,
 		); err != nil {
 			return nil, err
 		}
@@ -302,18 +314,29 @@ func (q *Queries) ListScheduledReports(ctx context.Context, orgID uuid.UUID) ([]
 }
 
 const nextDueReport = `-- name: NextDueReport :one
-SELECT id, org_id, name, scheduled_time, timezone, next_run_at, last_run_at, severity_threshold, watchlist_ids, send_on_empty, ai_summary, status, deleted_at, created_at, updated_at, rescan_sent_cves, frequency, weekday FROM scheduled_reports
+SELECT id, org_id, name, scheduled_time, timezone, next_run_at, last_run_at, severity_threshold, watchlist_ids, send_on_empty, ai_summary, status, deleted_at, created_at, updated_at, rescan_sent_cves, frequency, weekday, last_failure_at, last_failure_cause FROM scheduled_reports
 WHERE status = 'active'
   AND next_run_at <= now()
   AND deleted_at IS NULL
   AND id <> ALL($1::uuid[])
-ORDER BY next_run_at
+  AND updated_at IS DISTINCT FROM
+      ($2::timestamptz[])[array_position($3::uuid[], id)]
+ORDER BY id = ANY($3::uuid[]), next_run_at
 LIMIT 1
 `
 
-// Digest runner: the earliest due report that is not in skip_ids. It takes no lock.
-func (q *Queries) NextDueReport(ctx context.Context, skipIds []uuid.UUID) (ScheduledReport, error) {
-	row := q.db.QueryRowContext(ctx, nextDueReport, pq.Array(skipIds))
+type NextDueReportParams struct {
+	SkipIds          []uuid.UUID
+	WaitingUpdatedAt []time.Time
+	WaitingIds       []uuid.UUID
+}
+
+// Digest runner: the earliest due report that is not in skip_ids. It takes no lock. A report
+// in waiting_ids is passed over only while its updated_at is the one at the same position of
+// waiting_updated_at. One changed since comes after every other due report, so that changing
+// failing reports again and again holds up no other report.
+func (q *Queries) NextDueReport(ctx context.Context, arg NextDueReportParams) (ScheduledReport, error) {
+	row := q.db.QueryRowContext(ctx, nextDueReport, pq.Array(arg.SkipIds), pq.Array(arg.WaitingUpdatedAt), pq.Array(arg.WaitingIds))
 	var i ScheduledReport
 	err := row.Scan(
 		&i.ID,
@@ -334,8 +357,36 @@ func (q *Queries) NextDueReport(ctx context.Context, skipIds []uuid.UUID) (Sched
 		&i.RescanSentCves,
 		&i.Frequency,
 		&i.Weekday,
+		&i.LastFailureAt,
+		&i.LastFailureCause,
 	)
 	return i, err
+}
+
+const recordDigestFailure = `-- name: RecordDigestFailure :exec
+UPDATE scheduled_reports
+SET last_failure_at    = now(),
+    last_failure_cause = $1::text
+WHERE id = $2 AND org_id = $3 AND updated_at = $4
+`
+
+type RecordDigestFailureParams struct {
+	Cause     string
+	ID        uuid.UUID
+	OrgID     uuid.UUID
+	UpdatedAt time.Time
+}
+
+// After a failed digest run. It records nothing when the report was changed, deleted or run
+// by another worker since the failed run read it, and leaves updated_at, which tells that.
+func (q *Queries) RecordDigestFailure(ctx context.Context, arg RecordDigestFailureParams) error {
+	_, err := q.db.ExecContext(ctx, recordDigestFailure,
+		arg.Cause,
+		arg.ID,
+		arg.OrgID,
+		arg.UpdatedAt,
+	)
+	return err
 }
 
 const softDeleteScheduledReport = `-- name: SoftDeleteScheduledReport :exec
@@ -382,7 +433,7 @@ SET name               = $1,
     status             = $11,
     updated_at         = now()
 WHERE id = $12 AND org_id = $13 AND deleted_at IS NULL
-RETURNING id, org_id, name, scheduled_time, timezone, next_run_at, last_run_at, severity_threshold, watchlist_ids, send_on_empty, ai_summary, status, deleted_at, created_at, updated_at, rescan_sent_cves, frequency, weekday
+RETURNING id, org_id, name, scheduled_time, timezone, next_run_at, last_run_at, severity_threshold, watchlist_ids, send_on_empty, ai_summary, status, deleted_at, created_at, updated_at, rescan_sent_cves, frequency, weekday, last_failure_at, last_failure_cause
 `
 
 type UpdateScheduledReportParams struct {
@@ -437,6 +488,8 @@ func (q *Queries) UpdateScheduledReport(ctx context.Context, arg UpdateScheduled
 		&i.RescanSentCves,
 		&i.Frequency,
 		&i.Weekday,
+		&i.LastFailureAt,
+		&i.LastFailureCause,
 	)
 	return i, err
 }

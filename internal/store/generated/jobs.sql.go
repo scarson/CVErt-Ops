@@ -65,8 +65,9 @@ func (q *Queries) ClaimJob(ctx context.Context, arg ClaimJobParams) (JobQueue, e
 const completeJob = `-- name: CompleteJob :execrows
 UPDATE job_queue
 SET
-    status      = 'succeeded',
-    finished_at = now(),
+    status      = CASE WHEN run_after > locked_at THEN 'pending' ELSE 'succeeded' END,
+    attempts    = CASE WHEN run_after > locked_at THEN 0 ELSE attempts END,
+    finished_at = CASE WHEN run_after > locked_at THEN NULL ELSE now() END,
     locked_by   = NULL,
     locked_at   = NULL
 WHERE id = $1
@@ -83,9 +84,11 @@ type CompleteJobParams struct {
 	LockedAt sql.NullTime
 }
 
+// A job that EnqueueJobOrRerun asked to run again while it ran (run_after > locked_at)
+// returns to 'pending' with all its attempts instead of succeeding.
 // Affects no row unless the caller's claim still holds the job: stale recovery may have
 // released it, and another claim may have taken it since. locked_at tells two claims of
-// one worker apart when ContinueJob has set attempts back between them.
+// one worker apart when attempts was set back between them.
 func (q *Queries) CompleteJob(ctx context.Context, arg CompleteJobParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, completeJob,
 		arg.ID,
@@ -174,6 +177,41 @@ func (q *Queries) EnqueueJob(ctx context.Context, arg EnqueueJobParams) (uuid.UU
 	return id, err
 }
 
+const enqueueJobOrRerun = `-- name: EnqueueJobOrRerun :exec
+INSERT INTO job_queue (queue, priority, payload, lock_key, max_attempts)
+VALUES ($1, $2, $3, $4::text, $5)
+ON CONFLICT (lock_key) WHERE status IN ('pending', 'running') DO UPDATE
+SET run_after  = GREATEST(now(), job_queue.locked_at + interval '1 microsecond'),
+    created_at = now()
+WHERE job_queue.status = 'running'
+`
+
+type EnqueueJobOrRerunParams struct {
+	Queue       string
+	Priority    int32
+	Payload     json.RawMessage
+	LockKey     string
+	MaxAttempts int32
+}
+
+// Enqueues a job, or has the one with the lock key run once more: a pending job is left as
+// it is, since its run is still to come, and a running job gets a run_after later than its
+// locked_at, which CompleteJob and FailJob read as "run again". A claim sets locked_at no
+// earlier than run_after, so a running job has run_after > locked_at only after this
+// statement. GREATEST keeps that true if the clock was set back since the claim. created_at
+// becomes the time of the request, so the next run waits behind the jobs already enqueued:
+// ClaimJob takes the oldest job of a priority first.
+func (q *Queries) EnqueueJobOrRerun(ctx context.Context, arg EnqueueJobOrRerunParams) error {
+	_, err := q.db.ExecContext(ctx, enqueueJobOrRerun,
+		arg.Queue,
+		arg.Priority,
+		arg.Payload,
+		arg.LockKey,
+		arg.MaxAttempts,
+	)
+	return err
+}
+
 const failJob = `-- name: FailJob :execrows
 UPDATE job_queue
 SET
@@ -181,14 +219,18 @@ SET
     locked_by   = NULL,
     locked_at   = NULL,
     status      = CASE
+                      WHEN run_after > locked_at THEN 'pending'
                       WHEN attempts >= max_attempts THEN 'dead'
                       ELSE 'pending'
                   END,
+    attempts    = CASE WHEN run_after > locked_at THEN 0 ELSE attempts END,
     run_after   = CASE
+                      WHEN run_after > locked_at THEN run_after
                       WHEN attempts >= max_attempts THEN run_after
                       ELSE now() + (power(2, attempts) * interval '1 second')
                   END,
     finished_at = CASE
+                      WHEN run_after > locked_at THEN NULL
                       WHEN attempts >= max_attempts THEN now()
                       ELSE NULL
                   END
@@ -208,6 +250,8 @@ type FailJobParams struct {
 }
 
 // Moves job to 'pending' with exponential backoff, or 'dead' if attempts exhausted.
+// A job that EnqueueJobOrRerun asked to run again while it ran (run_after > locked_at)
+// returns to 'pending' with all its attempts and no backoff.
 // Note: attempts was already incremented by ClaimJob.
 // Affects no row unless the caller's claim still holds the job (see CompleteJob).
 func (q *Queries) FailJob(ctx context.Context, arg FailJobParams) (int64, error) {

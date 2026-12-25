@@ -64,14 +64,10 @@ func TestExecuteDSLQuery_StatusFilter(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
-	for cveID, status := range map[string]any{"CVE-2024-NOSTATUS": nil, "CVE-2024-REJECTED": "Rejected"} {
-		_, err := s.DB().ExecContext(ctx, `
-			INSERT INTO cves (cve_id, status, severity, material_hash) VALUES ($1, $2, 'critical', $3)`,
-			cveID, status, uuid.New().String())
-		if err != nil {
-			t.Fatalf("insert %s: %v", cveID, err)
-		}
-	}
+	// CISA KEV sends no status, so the CVE's status is NULL.
+	const noStatus, rejected = "CVE-2024-1001", "CVE-2024-1002"
+	s.IngestCVEs(t, ctx, "kev", []testutil.CVESpec{{ID: noStatus, Severity: "critical"}})
+	s.IngestCVEs(t, ctx, "nvd", []testutil.CVESpec{{ID: rejected, Status: "Rejected", Severity: "critical"}})
 
 	rule := dsl.Rule{
 		Logic: dsl.LogicAnd,
@@ -88,21 +84,21 @@ func TestExecuteDSLQuery_StatusFilter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExecuteDSLQuery: %v", err)
 	}
-	if len(results) != 1 || results[0].CveID != "CVE-2024-NOSTATUS" {
-		t.Fatalf("results = %+v, want only CVE-2024-NOSTATUS", results)
+	if len(results) != 1 || results[0].CveID != noStatus {
+		t.Fatalf("results = %+v, want only %s, which has no status", results, noStatus)
 	}
 }
 
 // TestExecuteDSLQuery_SeverityMatchesStoredCase verifies a rule, which only accepts
-// lowercase severities, matches values as feeds store them: NVD and MITRE uppercase,
-// GHSA lowercase.
+// lowercase severities, matches values as feeds store them: NVD and MITRE uppercase, and
+// a custom feed in whatever case its source sends.
 func TestExecuteDSLQuery_SeverityMatchesStoredCase(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
 	s.SeedTestCVE(t, "CVE-2024-NVD", "CRITICAL", nil)
-	s.SeedTestCVE(t, "CVE-2024-GHSA", "critical", nil)
+	s.SeedTestCVE(t, "CVE-2024-CUSTOM", "critical", nil)
 	s.SeedTestCVE(t, "CVE-2024-LOW", "LOW", nil)
 
 	rule := dsl.Rule{
@@ -124,8 +120,8 @@ func TestExecuteDSLQuery_SeverityMatchesStoredCase(t *testing.T) {
 	for _, r := range results {
 		got[r.CveID] = true
 	}
-	if len(got) != 2 || !got["CVE-2024-NVD"] || !got["CVE-2024-GHSA"] {
-		t.Fatalf("matched %v, want CVE-2024-NVD and CVE-2024-GHSA", got)
+	if len(got) != 2 || !got["CVE-2024-NVD"] || !got["CVE-2024-CUSTOM"] {
+		t.Fatalf("matched %v, want CVE-2024-NVD and CVE-2024-CUSTOM", got)
 	}
 }
 

@@ -45,6 +45,37 @@ func testNow() time.Time {
 	return time.Now().UTC().Truncate(time.Microsecond)
 }
 
+// databaseClock reads the database's clock, which can differ from the test process's.
+func databaseClock(t *testing.T, ctx context.Context, db *testutil.TestDB) time.Time {
+	t.Helper()
+	var now time.Time
+	if err := db.DB().QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+		t.Fatalf("read the database clock: %v", err)
+	}
+	return now.UTC()
+}
+
+// requireStartedAt checks the created_at of a session created with the server's time
+// serverNow, between the database clock readings before and after. The insert stores the
+// earlier of serverNow and its transaction's start, which lies between the two readings, so
+// created_at lies between the earlier of serverNow and before and the earlier of serverNow
+// and after. When serverNow is not after before, only serverNow itself is accepted. It
+// assumes that the database's clock does not step backwards between the readings.
+func requireStartedAt(t *testing.T, createdAt, serverNow, before, after time.Time) {
+	t.Helper()
+	earliest, latest := serverNow, serverNow
+	if before.Before(earliest) {
+		earliest = before
+	}
+	if after.Before(latest) {
+		latest = after
+	}
+	if createdAt.Before(earliest) || createdAt.After(latest) {
+		t.Errorf("session created_at = %v, want from %v to %v (server's time %v, database's time from %v to %v)",
+			createdAt, earliest, latest, serverNow, before, after)
+	}
+}
+
 // createSessionWithToken creates a session of userID and its first refresh token
 // at now, at the user's current token_version, through CreateBrowserSession.
 func createSessionWithToken(t *testing.T, ctx context.Context, db *testutil.TestDB, userID uuid.UUID, now time.Time) (sessionID, jti uuid.UUID) {
@@ -304,15 +335,18 @@ func TestCreateBrowserSession_StoresSessionAndToken(t *testing.T) {
 	}
 	now := testNow()
 
+	before := databaseClock(t, ctx, s)
 	sessionID, jti := createSessionWithToken(t, ctx, s, user.ID, now)
+	after := databaseClock(t, ctx, s)
 
 	sess := loadSession(t, ctx, s, sessionID)
 	if sess.UserID != user.ID || sess.TokenVersion != 2 {
 		t.Errorf("session user, token_version = %v, %d; want %v, 2", sess.UserID, sess.TokenVersion, user.ID)
 	}
-	if !sess.CreatedAt.Equal(now) || !sess.LastRenewedAt.Equal(now) || !sess.IdleExpiresAt.Equal(now.Add(testIdleTTL)) {
-		t.Errorf("session created_at, last_renewed_at, idle_expires_at = %v, %v, %v; want %v, %v, %v",
-			sess.CreatedAt, sess.LastRenewedAt, sess.IdleExpiresAt, now, now, now.Add(testIdleTTL))
+	requireStartedAt(t, sess.CreatedAt, now, before, after)
+	if !sess.LastRenewedAt.Equal(now) || !sess.IdleExpiresAt.Equal(now.Add(testIdleTTL)) {
+		t.Errorf("session last_renewed_at, idle_expires_at = %v, %v; want %v, %v",
+			sess.LastRenewedAt, sess.IdleExpiresAt, now, now.Add(testIdleTTL))
 	}
 	if sess.EndedAt.Valid || sess.EndReason.Valid || sess.DbscPublicKey.Valid || sess.DbscAlg.Valid ||
 		sess.DbscRegisteredAt.Valid || sess.DbscConfirmedAt.Valid {
@@ -335,12 +369,13 @@ func TestCreateBrowserSession_StartIsNotAheadOfTheDatabase(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	user := s.MustCreateUser(t, ctx, "session-ahead@example.com", "SessionAhead", "", 0)
-	ahead := testNow().Add(time.Hour)
+	before := databaseClock(t, ctx, s)
+	ahead := before.Add(time.Hour)
 	sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, ahead)
-	if n := countRows(t, ctx, s, `SELECT count(*) FROM browser_sessions WHERE id = $1 AND created_at <= now()`, sessionID); n != 1 {
-		t.Errorf("created_at = %v, want at most the database's time", loadSession(t, ctx, s, sessionID).CreatedAt)
-	}
-	if sess := loadSession(t, ctx, s, sessionID); !sess.LastRenewedAt.Equal(ahead) {
+	after := databaseClock(t, ctx, s)
+	sess := loadSession(t, ctx, s, sessionID)
+	requireStartedAt(t, sess.CreatedAt, ahead, before, after)
+	if !sess.LastRenewedAt.Equal(ahead) {
 		t.Errorf("last_renewed_at = %v, want the server's time %v", sess.LastRenewedAt, ahead)
 	}
 }
@@ -354,7 +389,7 @@ func TestGetSignInState(t *testing.T) {
 	const window = 10 * time.Minute
 	user := s.MustCreateUser(t, ctx, "sign-in-state@example.com", "SignInState", "", 0)
 	other := s.MustCreateUser(t, ctx, "sign-in-state-other@example.com", "Other", "a-hash", 1)
-	now := testNow()
+	now := databaseClock(t, ctx, s) // the clock the window is measured by
 	require := func(what string, userID, sessionID uuid.UUID, want store.SignInState) {
 		t.Helper()
 		if got, err := s.AppStore.GetSignInState(ctx, userID, sessionID, window); err != nil || got != want {
@@ -2075,6 +2110,7 @@ func TestRegisterDBSCKey_RefreshToken(t *testing.T) {
 		requireTokenUnused(t, ctx, s, replacementJTI)
 	})
 
+	const anotherSessionsToken = "another session's token"
 	refused := []struct {
 		name  string
 		setup func(t *testing.T) (sessionID, presented uuid.UUID, now time.Time)
@@ -2095,7 +2131,7 @@ func TestRegisterDBSCKey_RefreshToken(t *testing.T) {
 			}
 			return sessionID, jti, t0.Add(time.Second)
 		}},
-		{"another session's token", func(t *testing.T) (uuid.UUID, uuid.UUID, time.Time) {
+		{anotherSessionsToken, func(t *testing.T) (uuid.UUID, uuid.UUID, time.Time) {
 			sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
 			_, otherJTI := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
 			return sessionID, otherJTI, t0
@@ -2114,8 +2150,12 @@ func TestRegisterDBSCKey_RefreshToken(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GetRefreshToken: %v", err)
 			}
+			otherSession := token != nil && token.SessionID != sessionID
+			if want := c.name == anotherSessionsToken; otherSession != want {
+				t.Fatalf("presented token = %+v, belongs to another session = %v, want %v", token, otherSession, want)
+			}
 			var otherBefore *sessionState
-			if token != nil && token.SessionID != sessionID {
+			if otherSession {
 				st := snapshotSession(t, ctx, s, token.SessionID)
 				otherBefore = &st
 			}
@@ -2539,6 +2579,9 @@ func TestRenewDBSCSession_NewerSession(t *testing.T) {
 		}
 		if st.Session.DbscConfirmedAt.Valid || !st.Session.LastRenewedAt.Equal(now.Add(-time.Hour)) {
 			t.Errorf("session = %+v, want unconfirmed and not renewed", st.Session)
+		}
+		if len(st.Tokens) != 1 {
+			t.Fatalf("session has %d refresh tokens, want 1", len(st.Tokens))
 		}
 		for _, rt := range st.Tokens {
 			if !rt.UsedAt.Valid || !rt.UsedAt.Time.Equal(now) || rt.ReplacedByJti.UUID != rt.Jti {

@@ -8,8 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -38,7 +38,7 @@ import (
 //  8. Delete + re-insert child tables — references, packages, CPEs, CPE matches, CNA affected
 //     8.5. Upsert vendor enrichment — optional, only vendor-specific adapters
 //  9. Apply staged EPSS — drain epss_staging for this CVE (always delete)
-//  10. Upsert FTS index — update cve_search_index (IS DISTINCT FROM guard)
+//  10. Upsert FTS index — update cve_search_index (IS DISTINCT FROM guard) from bounded text (searchTextOf)
 //
 // A value too long for its index is left out with a warning and the rest is stored
 // (dropUnindexable). A record whose CVE ID or source ID is too long is refused with ErrIDTooLong.
@@ -353,12 +353,16 @@ func canonicalize(ctx context.Context, q *generated.Queries, cveID string) error
 
 	// Step 10: update FTS index. IS DISTINCT FROM guard in SQL prevents writing
 	// when tsvector content hasn't changed (e.g., only timestamps/scores changed).
-	pkgNames := collectPackageNames(resolved.AffectedPackages)
+	text := searchTextOf(derefString(resolved.DescriptionPrimary), resolved.CWEIDs, collectPackageNames(resolved.AffectedPackages))
+	if text.cut {
+		slog.WarnContext(ctx, "merge: text too long for the search index, a search does not find the end of it",
+			"cve_id", cveID, "limit_bytes", maxSearchTextBytes)
+	}
 	if err := q.UpsertCVESearchIndex(ctx, generated.UpsertCVESearchIndexParams{
 		CveID:        cveID,
-		Description:  derefString(resolved.DescriptionPrimary),
-		CweNames:     strings.Join(resolved.CWEIDs, " "),
-		PackageNames: strings.Join(pkgNames, " "),
+		Description:  text.description,
+		CweNames:     text.cweNames,
+		PackageNames: text.packageNames,
 	}); err != nil {
 		return fmt.Errorf("merge: upsert search index: %w", err)
 	}
@@ -507,7 +511,7 @@ func collectPackageNames(pkgs []feed.AffectedPackage) []string {
 }
 
 // ftsPackageNames returns names de-duplicated and sorted bytewise. Merge and
-// the search index rebuild both order package names with it, so the same
+// the search index rebuild both order package names with it (searchTextOf), so the same
 // packages always produce the same tsvector regardless of database collation.
 func ftsPackageNames(names []string) []string {
 	sorted := slices.Clone(names)

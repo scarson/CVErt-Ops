@@ -1,14 +1,23 @@
 // ABOUTME: SMTP email delivery using go-mail. Dial-per-send for sporadic alert traffic.
-// ABOUTME: One message per send: a single recipient is in To, several are in Bcc. Retry = retry all recipients.
+// ABOUTME: One message per send, to every recipient the mail server takes it for; the outcome names the others.
 package notify
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	netmail "net/mail"
+	"net/textproto"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/wneessen/go-mail"
+	"github.com/wneessen/go-mail/smtp"
+
+	"github.com/scarson/cvert-ops/internal/textclean"
 )
 
 // SmtpConfig holds SMTP connection parameters sourced from global env vars.
@@ -30,13 +39,150 @@ func FixedSMTP(cfg SmtpConfig) SMTPSource {
 	return func() SmtpConfig { return cfg }
 }
 
-// EmailSend sends one HTML+plaintext multipart email to all recipients. A single recipient
-// is named in To. Several are in Bcc, so that none sees the others, and To is the empty
-// group undisclosed-recipients (RFC 5322 section 3.4).
-// Uses DialAndSend (dial-per-send) — no persistent SMTP connection.
+// ErrNoMailServer reports that the instance has no mail server to send through.
+var ErrNoMailServer = errors.New("no mail server is configured on this instance (SMTP_HOST is not set)")
+
+// emailTimeLimits bounds the steps of one email. A step that takes longer ends the
+// connection.
+type emailTimeLimits struct {
+	dial     time.Duration // connect, greeting, STARTTLS and sign-in together
+	envelope time.Duration // the sender and the recipients together
+	message  time.Duration // the text, and the server's answer to it
+	quit     time.Duration
+	// askRecipients is how long the server is asked about recipients before the message
+	// goes to those it accepted. The others wait for the next attempt, so a server that
+	// answers slowly does not keep a long list from ever being sent. At least one recipient
+	// is asked about.
+	askRecipients time.Duration
+}
+
+func (l emailTimeLimits) total() time.Duration {
+	return l.dial + l.envelope + l.message + l.quit
+}
+
+var defaultEmailTimeLimits = emailTimeLimits{
+	dial:          15 * time.Second,
+	envelope:      25 * time.Second,
+	message:       30 * time.Second,
+	quit:          5 * time.Second,
+	askRecipients: 15 * time.Second,
+}
+
+// EmailOutcome is what became of one email for each of its recipients. The lists hold
+// addresses without display names, in the order the recipients were given in.
+type EmailOutcome struct {
+	Accepted []string // the mail server took the message for them
+	Refused  []string // the mail server refused them for good
+	Waiting  []string // the message did not reach them, and a later attempt can
+
+	err       error // why this attempt did not reach everyone; nil when it reached all it tried
+	permanent bool  // no later attempt can succeed, not even for Waiting
+	deferred  bool  // the mail server refused somebody in Waiting for the time being
+}
+
+// Err returns nil when every recipient's message was accepted, otherwise an error that
+// says who did not get it.
+func (o EmailOutcome) Err() error {
+	if len(o.Refused)+len(o.Waiting) == 0 {
+		return nil
+	}
+	return &recipientsError{EmailOutcome: o}
+}
+
+// recipientsError is the failure of an email that did not reach everyone.
+type recipientsError struct {
+	EmailOutcome
+}
+
+func (e *recipientsError) Error() string {
+	if !e.concernsRecipients() {
+		return e.err.Error()
+	}
+	if e.err == nil { // an earlier attempt met the refusals
+		return e.summary()
+	}
+	return e.summary() + ": " + e.err.Error()
+}
+
+func (e *recipientsError) Unwrap() error { return e.err }
+
+// concernsRecipients reports whether the outcome differs between recipients or the mail
+// server answered about one of them. Otherwise the whole send failed for one reason.
+func (e *recipientsError) concernsRecipients() bool {
+	return len(e.Accepted)+len(e.Refused) > 0 || e.deferred
+}
+
+// summary says how many recipients did not get the message and which ones. It names only
+// what the org entered itself: nothing the mail server said.
+func (e *recipientsError) summary() string {
+	total := len(e.Accepted) + len(e.Refused) + len(e.Waiting)
+	var parts []string
+	if n := len(e.Refused); n > 0 {
+		parts = append(parts, fmt.Sprintf("the mail server refused %d of %d recipients: %s", n, total, addressList(e.Refused)))
+	}
+	if n := len(e.Waiting); n > 0 {
+		parts = append(parts, fmt.Sprintf("the message has not reached %d of %d recipients: %s", n, total, addressList(e.Waiting)))
+	}
+	switch n := len(e.Accepted); n {
+	case 0:
+	case 1:
+		parts = append(parts, "the other recipient has the message")
+	default:
+		parts = append(parts, fmt.Sprintf("the other %d have the message", n))
+	}
+	return strings.Join(parts, "; ")
+}
+
+func addressList(addresses []string) string {
+	shown := make([]string, len(addresses))
+	for i, a := range addresses {
+		shown[i] = textclean.OneLine(a)
+	}
+	return strings.Join(shown, ", ")
+}
+
+// EmailSend sends one HTML+plaintext multipart email to all recipients. It returns nil
+// only if the mail server took the message for each of them.
 func EmailSend(ctx context.Context, cfg SmtpConfig, recipients []string, subject, htmlBody, textBody string) error {
 	if len(recipients) == 0 {
 		return errors.New("email send: no recipients")
+	}
+	return EmailSendToEach(ctx, cfg, recipients, subject, htmlBody, textBody).Err()
+}
+
+// EmailSendToEach sends one HTML+plaintext multipart email to every recipient that the
+// mail server takes it for, and says which ones it reached: a refused recipient does not
+// keep the others from the message. A single recipient is named in To. Several are in Bcc,
+// so that none sees the others, and To is the empty group undisclosed-recipients (RFC 5322
+// section 3.4).
+// It dials for each send — no persistent SMTP connection.
+func EmailSendToEach(ctx context.Context, cfg SmtpConfig, recipients []string, subject, htmlBody, textBody string) EmailOutcome {
+	return emailSendToEach(ctx, cfg, defaultEmailTimeLimits, recipients, subject, htmlBody, textBody)
+}
+
+func emailSendToEach(ctx context.Context, cfg SmtpConfig, limits emailTimeLimits, recipients []string, subject, htmlBody, textBody string) EmailOutcome {
+	outcome := EmailOutcome{Waiting: emailAddresses(recipients)}
+	client, letter, err := connectAndCompose(ctx, cfg, limits, recipients, subject, htmlBody, textBody)
+	if err != nil {
+		outcome.err = err
+		outcome.permanent = isPermanentDeliveryError(err, "email")
+		return outcome
+	}
+	defer client.Close() //nolint:errcheck // a QUIT closes it too, unless the QUIT failed
+	letter.send(ctx, client, limits, &outcome)
+	if err := quit(client, limits.quit); err != nil && len(outcome.Accepted) > 0 {
+		// The server has the message, so this is no failure of the send.
+		slog.WarnContext(ctx, "the mail server's connection failed after it accepted a message", "error", err)
+	}
+	return outcome
+}
+
+// connectAndCompose returns a signed-in connection to cfg's mail server and the message to
+// send on it. The message is written before the connection is opened, so nothing but the
+// connection can fail while the server reads it.
+func connectAndCompose(ctx context.Context, cfg SmtpConfig, limits emailTimeLimits, recipients []string, subject, htmlBody, textBody string) (*smtp.Client, *letter, error) {
+	if cfg.Host == "" {
+		return nil, nil, ErrNoMailServer
 	}
 
 	// Strip CR/LF from subject to prevent header injection.
@@ -44,15 +190,15 @@ func EmailSend(ctx context.Context, cfg SmtpConfig, recipients []string, subject
 
 	m := mail.NewMsg()
 	if err := m.FromFormat("CVErt Ops", cfg.From); err != nil {
-		return fmt.Errorf("email send: set from: %w", err)
+		return nil, nil, fmt.Errorf("email send: set from: %w", err)
 	}
 	if len(recipients) == 1 {
 		if err := m.To(recipients[0]); err != nil {
-			return fmt.Errorf("email send: set to: %w", err)
+			return nil, nil, fmt.Errorf("email send: set to: %w", err)
 		}
 	} else {
 		if err := m.Bcc(recipients...); err != nil {
-			return fmt.Errorf("email send: set bcc: %w", err)
+			return nil, nil, fmt.Errorf("email send: set bcc: %w", err)
 		}
 		// go-mail's address headers cannot hold an empty group.
 		m.SetGenHeader(mail.Header("To"), "undisclosed-recipients:;")
@@ -61,8 +207,21 @@ func EmailSend(ctx context.Context, cfg SmtpConfig, recipients []string, subject
 	m.SetBodyString(mail.TypeTextPlain, textBody)
 	m.AddAlternativeString(mail.TypeTextHTML, htmlBody)
 
+	l := &letter{}
+	var err error
+	if l.sender, err = m.GetSender(false); err != nil {
+		return nil, nil, fmt.Errorf("email send: sender: %w", err)
+	}
+	if l.envelope, err = m.GetRecipients(); err != nil {
+		return nil, nil, fmt.Errorf("email send: recipients: %w", err)
+	}
+	if _, err := m.WriteTo(&l.text); err != nil {
+		return nil, nil, fmt.Errorf("email send: write message: %w", err)
+	}
+
 	opts := []mail.Option{
 		mail.WithPort(cfg.Port),
+		mail.WithTimeout(limits.dial),
 	}
 	if cfg.Username != "" {
 		opts = append(opts, mail.WithSMTPAuth(mail.SMTPAuthPlain))
@@ -77,10 +236,170 @@ func EmailSend(ctx context.Context, cfg SmtpConfig, recipients []string, subject
 
 	c, err := mail.NewClient(cfg.Host, opts...)
 	if err != nil {
-		return fmt.Errorf("email send: create client: %w", err)
+		return nil, nil, fmt.Errorf("email send: create client: %w", err)
 	}
-	if err := c.DialAndSendWithContext(ctx, m); err != nil {
+	client, err := c.DialToSMTPClientWithContext(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("email send: dial failed: %w", err)
+	}
+	return client, l, nil
+}
+
+// letter is a message ready to send, with its envelope.
+type letter struct {
+	sender   string
+	envelope []string // the recipients, each in angle brackets
+	text     bytes.Buffer
+}
+
+// send sends l on client in one SMTP transaction and moves each recipient the server
+// answers for out of outcome.Waiting, which holds the addresses of l.envelope. go-mail's own
+// send gives up the whole message when the server refuses one recipient.
+//
+// The server says for each recipient whether it takes them (RFC 5321 section 3.3), and its
+// answer to the text then holds for all it took. When it refuses or defers the sender or the
+// text, or the connection ends before that answer, nobody has the message.
+func (l *letter) send(ctx context.Context, client *smtp.Client, limits emailTimeLimits, outcome *EmailOutcome) {
+	failed := func(step string, err error) {
+		outcome.err = joinCauses(outcome.err, fmt.Errorf("%s: %w", step, err))
+		code := smtpCode(err)
+		outcome.permanent = code >= 500
+		if code == 0 {
+			// The connection failed or timed out: nothing more goes out on it, so that a
+			// half-written message is never ended.
+			client.Close() //nolint:errcheck,gosec // it has already failed
+		}
+	}
+	if err := allow(ctx, client, limits.envelope); err != nil {
+		failed("connection", err)
+		return
+	}
+	if err := client.Mail(l.sender); err != nil {
+		failed("sender", err)
+		return
+	}
+
+	var taken, waiting []string
+	stopAsking := time.Now().Add(limits.askRecipients)
+	all := outcome.Waiting
+	for i, address := range all {
+		if i > 0 && time.Now().After(stopAsking) {
+			outcome.err = joinCauses(outcome.err, fmt.Errorf("%d recipients not asked about within %v", len(all)-i, limits.askRecipients))
+			waiting = append(waiting, all[i:]...)
+			break
+		}
+		err := client.Rcpt(l.envelope[i])
+		if err == nil {
+			taken = append(taken, address)
+			continue
+		}
+		code := smtpCode(err)
+		if code == 0 || code == 421 { // the connection has ended, or ends with this answer
+			outcome.Waiting = without(all, outcome.Refused)
+			failed("recipient "+textclean.OneLine(address), err)
+			return
+		}
+		outcome.err = joinCauses(outcome.err, fmt.Errorf("recipient %s: %w", textclean.OneLine(address), err))
+		// A server out of room for recipients answers 452, and some answer 552, which is to
+		// be read as 452 (RFC 5321 section 4.5.3.1.10).
+		if code >= 500 && code != 552 {
+			outcome.Refused = append(outcome.Refused, address)
+		} else {
+			outcome.deferred = true
+			waiting = append(waiting, address)
+		}
+	}
+	outcome.Waiting = without(all, outcome.Refused)
+	if len(taken) == 0 {
+		return
+	}
+
+	if err := allow(ctx, client, limits.message); err != nil {
+		failed("connection", err)
+		return
+	}
+	w, err := client.Data()
+	if err != nil {
+		failed("message", err)
+		return
+	}
+	if _, err := w.Write(l.text.Bytes()); err != nil {
+		failed("message", err)
+		return
+	}
+	if err := w.Close(); err != nil {
+		failed("message", err)
+		return
+	}
+	outcome.Accepted, outcome.Waiting = taken, waiting
+}
+
+// allow gives the next exchanges on client limit from now, or less if ctx ends sooner.
+func allow(ctx context.Context, client *smtp.Client, limit time.Duration) error {
+	if end, ok := ctx.Deadline(); ok {
+		limit = min(limit, time.Until(end))
+	}
+	return client.UpdateDeadline(limit)
+}
+
+// quit ends the session on client, waiting at most limit for the server's answer.
+func quit(client *smtp.Client, limit time.Duration) error {
+	if err := client.UpdateDeadline(limit); err != nil {
+		return err
+	}
+	return client.Quit()
+}
+
+// smtpCode returns the reply code of an error that is an SMTP server's answer, or 0.
+func smtpCode(err error) int {
+	if reply, ok := errors.AsType[*textproto.Error](err); ok {
+		return reply.Code
+	}
+	return 0
+}
+
+// joinCauses adds err to the causes of a send that did not reach everyone, on one line.
+func joinCauses(causes, err error) error {
+	if causes == nil {
 		return fmt.Errorf("email send: %w", err)
 	}
-	return nil
+	return fmt.Errorf("%w; %w", causes, err)
+}
+
+// emailAddress returns a recipient's address without its display name.
+func emailAddress(recipient string) string {
+	parsed, err := netmail.ParseAddress(recipient)
+	if err != nil {
+		return recipient // refused before anything is sent
+	}
+	return parsed.Address
+}
+
+func emailAddresses(recipients []string) []string {
+	addresses := make([]string, len(recipients))
+	for i, r := range recipients {
+		addresses[i] = emailAddress(r)
+	}
+	return addresses
+}
+
+// without returns the addresses that are not in excluded, ignoring letter case, which is
+// how CheckEmailRecipients tells recipients apart.
+func without(addresses, excluded []string) []string {
+	return slices.DeleteFunc(slices.Clone(addresses), func(address string) bool {
+		return containsAddress(excluded, address)
+	})
+}
+
+func containsAddress(addresses []string, address string) bool {
+	address = strings.ToLower(address)
+	return slices.ContainsFunc(addresses, func(a string) bool { return strings.ToLower(a) == address })
+}
+
+// counted returns n with noun, which takes an s unless n is 1.
+func counted(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
 }

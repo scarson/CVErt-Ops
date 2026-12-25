@@ -37,12 +37,13 @@ func TestDeliveryEmailRecipientsMigration(t *testing.T) {
 	assertRecipientColumns(t, ctx, db, 0)
 
 	org := tdb.MustCreateOrg(t, ctx, "Recipients")
+	rule := tdb.MustCreateAlertRule(t, ctx, org.ID, "Recipients")
 	if _, err := db.ExecContext(ctx, `
 		WITH channel AS (
 			INSERT INTO notification_channels (org_id, name, type, config)
 			VALUES ($1, 'Mail', 'email', '{"recipients":["a@example.com"]}') RETURNING id)
-		INSERT INTO notification_deliveries (org_id, channel_id, kind, status, payload, last_error, last_error_for_org)
-		SELECT $1, id, 'digest', 'failed', '{}', 'refused', 'refused' FROM channel`, org.ID); err != nil {
+		INSERT INTO notification_deliveries (org_id, rule_id, channel_id, kind, status, payload, last_error, last_error_for_org)
+		SELECT $1, $2, id, 'alert', 'failed', '{}', 'refused', 'refused' FROM channel`, org.ID, rule.ID); err != nil {
 		t.Fatalf("insert delivery: %v", err)
 	}
 

@@ -350,20 +350,6 @@ func TestResolutionNotification_ActivationBaselineStaysQuiet(t *testing.T) {
 	}
 }
 
-// failingResolutionDispatcher delivers alerts and fails every resolution fan-out.
-type failingResolutionDispatcher struct {
-	calls atomic.Int32
-}
-
-func (d *failingResolutionDispatcher) Fanout(context.Context, uuid.UUID, uuid.UUID) error {
-	return nil
-}
-
-func (d *failingResolutionDispatcher) FanoutResolution(context.Context, uuid.UUID, uuid.UUID, string) error {
-	d.calls.Add(1)
-	return fmt.Errorf("simulated resolution fan-out failure")
-}
-
 // resolveFailingStore uses the real store but fails ResolveAlertEvent while
 // failuresLeft > 0, as a database failure during the resolve would. When cveID is set,
 // only resolves of that CVE fail. It returns the unresolved CVEs in ascending order, so a
@@ -380,11 +366,11 @@ func (s *resolveFailingStore) GetUnresolvedAlertEventCVEs(ctx context.Context, r
 	return cveIDs, err
 }
 
-func (s *resolveFailingStore) ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, cveID string) (bool, error) {
+func (s *resolveFailingStore) ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, cveID string, delivery *store.ResolutionDelivery) (bool, error) {
 	if (s.cveID == "" || s.cveID == cveID) && s.failuresLeft.Add(-1) >= 0 {
 		return false, errors.New("simulated resolve failure")
 	}
-	return s.AlertRuleStore.ResolveAlertEvent(ctx, ruleID, orgID, cveID)
+	return s.AlertRuleStore.ResolveAlertEvent(ctx, ruleID, orgID, cveID, delivery)
 }
 
 // TestResolutionNotification_ResolveErrorDoesNotStopTheRule fails the resolve of one CVE
@@ -550,8 +536,8 @@ type reopenAfterResolveStore struct {
 	resolves atomic.Int32
 }
 
-func (s *reopenAfterResolveStore) ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, cveID string) (bool, error) {
-	notify, err := s.AlertRuleStore.ResolveAlertEvent(ctx, ruleID, orgID, cveID)
+func (s *reopenAfterResolveStore) ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, cveID string, delivery *store.ResolutionDelivery) (bool, error) {
+	notify, err := s.AlertRuleStore.ResolveAlertEvent(ctx, ruleID, orgID, cveID, delivery)
 	s.resolves.Add(1)
 	s.once.Do(s.reopen)
 	return notify, err
@@ -690,31 +676,173 @@ func TestResolutionNotification_ResolveErrorHoldsCursor(t *testing.T) {
 	}
 }
 
-func TestResolutionNotification_FanoutErrorLeavesEventResolved(t *testing.T) {
+// unreadableCVEDispatcher is the real dispatcher, except that ResolutionDelivery fails
+// while failuresLeft > 0, as a failed read of the CVE would.
+type unreadableCVEDispatcher struct {
+	*notify.Dispatcher
+	failuresLeft atomic.Int32
+}
+
+func (d *unreadableCVEDispatcher) ResolutionDelivery(ctx context.Context, cveID string) (*store.ResolutionDelivery, error) {
+	if d.failuresLeft.Add(-1) >= 0 {
+		return nil, errors.New("simulated CVE read failure")
+	}
+	return d.Dispatcher.ResolutionDelivery(ctx, cveID)
+}
+
+// TestResolutionNotification_UnreadableCVEKeepsEventOpen fails the read of the CVE a
+// resolution describes. The event stays open, the run records the error, and nothing is
+// sent. The next batch run sends the resolution with the CVE's own reason.
+func TestResolutionNotification_UnreadableCVEKeepsEventOpen(t *testing.T) {
 	t.Parallel()
 	f := newResolutionFixture(t)
 	ctx := context.Background()
-	disp := &failingResolutionDispatcher{}
+	db := f.tdb.DB()
 	ev, logBuf := newLoggedEvaluator(f.tdb, f.tdb.Store)
+	disp := &unreadableCVEDispatcher{Dispatcher: notify.NewDispatcher(f.tdb.Store, 300)}
+	disp.failuresLeft.Store(1)
 	ev.SetDispatcher(disp)
 
-	const cveID = "CVE-2098-7001"
-	f.ingestScore(t, ctx, cveID, 9.8)
-	rule := f.activeBoundRule(t, ctx, highScoreCondition)
-	if err := ev.EvaluateRealtime(ctx, cveID); err != nil {
-		t.Fatalf("EvaluateRealtime: %v", err)
+	const cveID = "CVE-2098-7003"
+	ingestCritical(t, ctx, f.tdb, cveID)
+	rule := f.activeBoundRule(t, ctx, criticalSeverityCondition)
+	f.runRealtime(t, ctx, cveID)
+	assertEventOpen(t, db, rule.ID, cveID)
+
+	ingestRetraction(t, ctx, f.tdb, cveID, "Rejected")
+	if err := ev.EvaluateBatch(ctx); err != nil {
+		t.Fatalf("EvaluateBatch with the failed read: %v", err)
+	}
+	assertOneErrorLine(t, logBuf, "evaluate rule batch", rule.ID, "resolve alert event "+cveID, "simulated CVE read failure")
+	if s := getLatestRunStatus(t, db, rule.ID); s != "error" {
+		t.Errorf("run status after the failed read = %q, want error", s)
+	}
+	if !getMatchState(t, db, rule.ID, cveID) {
+		t.Error("event resolved although its resolution could not be built")
+	}
+	if got := f.resolutionsForRule(t, ctx, rule.ID); len(got) != 0 {
+		t.Errorf("resolutions after the failed read = %+v, want none", got)
 	}
 
-	f.ingestScore(t, ctx, cveID, 4.3)
-	if err := ev.EvaluateRealtime(ctx, cveID); err != nil {
-		t.Fatalf("EvaluateRealtime after the downgrade: %v", err)
+	if err := ev.EvaluateBatch(ctx); err != nil {
+		t.Fatalf("EvaluateBatch after the failed read: %v", err)
 	}
+	if getMatchState(t, db, rule.ID, cveID) {
+		t.Error("event still open after the run that followed the failed read")
+	}
+	f.assertOneResolution(t, ctx, rule.ID, cveID, "CVE was rejected by its source")
+}
 
-	if n := disp.calls.Load(); n != 1 {
-		t.Errorf("FanoutResolution calls = %d, want 1", n)
+// refuseSecondResolutionDelivery makes the database refuse a resolution delivery of a rule
+// that already has one, so a resolution to two channels fails after its first delivery was
+// written. It returns the function that lifts the refusal; the test's cleanup lifts it too.
+func refuseSecondResolutionDelivery(t *testing.T, ctx context.Context, db *sql.DB) (lift func()) {
+	t.Helper()
+	for _, ddl := range []string{
+		`CREATE FUNCTION test_refuse_resolution() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF EXISTS (SELECT 1 FROM notification_deliveries
+			           WHERE rule_id = NEW.rule_id AND kind = 'resolution') THEN
+				RAISE EXCEPTION 'test refuses the resolution delivery';
+			END IF;
+			RETURN NEW;
+		END
+		$$`,
+		`CREATE TRIGGER test_refuse_resolution BEFORE INSERT ON notification_deliveries
+		FOR EACH ROW WHEN (NEW.kind = 'resolution') EXECUTE FUNCTION test_refuse_resolution()`,
+	} {
+		if _, err := db.ExecContext(ctx, ddl); err != nil {
+			t.Fatalf("create refusal trigger: %v", err)
+		}
 	}
-	if getMatchState(t, f.tdb.DB(), rule.ID, cveID) {
-		t.Error("last_match_state after a failed fan-out = true, want false")
+	lift = sync.OnceFunc(func() {
+		if _, err := db.ExecContext(context.Background(), `DROP FUNCTION test_refuse_resolution() CASCADE`); err != nil {
+			t.Errorf("drop refusal trigger: %v", err)
+		}
+	})
+	t.Cleanup(lift)
+	return lift
+}
+
+// TestResolutionNotification_FailedDeliveryKeepsEventOpen makes the second of a rule's two
+// resolution deliveries fail in the database. The event stays open and neither channel has
+// a delivery, so the resolution is still to be sent. Once the database accepts it, a batch
+// run resolves the event and each channel gets the resolution once: on the batch path the
+// failed run held its cursor, and a CVE whose realtime evaluation failed is a candidate of
+// the next batch run.
+func TestResolutionNotification_FailedDeliveryKeepsEventOpen(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		name  string
+		cveID string
+		log   string
+		run   func(t *testing.T, ev *alert.Evaluator, cveID string)
+	}{
+		{"Batch", "CVE-2098-7001", "evaluate rule batch", func(t *testing.T, ev *alert.Evaluator, _ string) {
+			if err := ev.EvaluateBatch(ctx); err != nil {
+				t.Fatalf("EvaluateBatch with the refused delivery: %v", err)
+			}
+		}},
+		{"Realtime", "CVE-2098-7002", "evaluate rule realtime", func(t *testing.T, ev *alert.Evaluator, cveID string) {
+			if err := ev.EvaluateRealtime(ctx, cveID); err != nil {
+				t.Fatalf("EvaluateRealtime with the refused delivery: %v", err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newResolutionFixture(t)
+			db := f.tdb.DB()
+			f.ingestScore(t, ctx, tc.cveID, 9.8)
+			rule := f.activeBoundRule(t, ctx, highScoreCondition)
+			second := createWebhookChannel(t, ctx, f.tdb, f.orgID, "resolution-channel-2")
+			if _, err := f.tdb.BindChannelToRule(ctx, rule.ID, second, f.orgID); err != nil {
+				t.Fatalf("BindChannelToRule: %v", err)
+			}
+			f.runBatch(t, ctx)
+			assertEventOpen(t, db, rule.ID, tc.cveID)
+
+			f.ingestScore(t, ctx, tc.cveID, 4.3)
+			ev, logBuf := f.evaluatorOver(f.tdb.Store)
+			lift := refuseSecondResolutionDelivery(t, ctx, db)
+			tc.run(t, ev, tc.cveID)
+
+			if s := getLatestRunStatus(t, db, rule.ID); s != "error" {
+				t.Errorf("run status after the refused delivery = %q, want error", s)
+			}
+			if !getMatchState(t, db, rule.ID, tc.cveID) {
+				t.Error("event resolved although its resolution was not enqueued")
+			}
+			if got := f.resolutionsForRule(t, ctx, rule.ID); len(got) != 0 {
+				t.Errorf("resolutions after the refused delivery = %+v, want none on either channel", got)
+			}
+
+			assertOneErrorLine(t, logBuf, tc.log, rule.ID, "resolve alert event "+tc.cveID, "test refuses the resolution delivery")
+
+			lift()
+			logBuf.Reset()
+			for range 2 {
+				if err := ev.EvaluateBatch(ctx); err != nil {
+					t.Fatalf("EvaluateBatch after the refusal: %v", err)
+				}
+			}
+			assertNoErrorLog(t, logBuf)
+			if getMatchState(t, db, rule.ID, tc.cveID) {
+				t.Error("event still open after the batch run that followed the refusal")
+			}
+			for _, ch := range []uuid.UUID{f.channelID, second} {
+				var entries int
+				if err := db.QueryRowContext(ctx, `
+					SELECT COALESCE(sum(jsonb_array_length(payload)), 0) FROM notification_deliveries
+					WHERE rule_id = $1 AND channel_id = $2 AND kind = 'resolution'`, rule.ID, ch).Scan(&entries); err != nil {
+					t.Fatalf("count resolution entries: %v", err)
+				}
+				if entries != 1 {
+					t.Errorf("channel %s has %d resolution entries, want 1", ch, entries)
+				}
+			}
+		})
 	}
-	assertOneErrorLine(t, logBuf, "fanout resolution notification", rule.ID, "cve_id="+cveID, "simulated resolution fan-out failure")
 }

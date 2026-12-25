@@ -55,7 +55,7 @@ func TestAlertEvent_SuspendedOrgSuppressesFireAndResolution(t *testing.T) {
 		t.Errorf("fire while the org is suspended = %+v, want delivery suppressed", e)
 	}
 
-	notify, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, deliveredCVE)
+	notify, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, deliveredCVE, nil)
 	if err != nil {
 		t.Fatalf("ResolveAlertEvent: %v", err)
 	}
@@ -174,7 +174,7 @@ func TestEventWriters_WaitForUncommittedSuspensionChange(t *testing.T) {
 				mustRecordMatch(t, ctx, s, org.ID, ruleID, cveID, "h", false)
 			},
 			write: func(ctx context.Context, ruleID uuid.UUID, cveID string) (bool, error) {
-				notify, err := s.ResolveAlertEvent(ctx, ruleID, org.ID, cveID)
+				notify, err := s.ResolveAlertEvent(ctx, ruleID, org.ID, cveID, nil)
 				return !notify, err
 			},
 			check: func(t *testing.T, ruleID uuid.UUID, cveID string, _ bool) {

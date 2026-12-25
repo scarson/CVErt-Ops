@@ -121,7 +121,7 @@ type AlertRuleStore interface {
 	RecordActivationAlertEvents(ctx context.Context, orgID, ruleID uuid.UUID, matches []AlertEventMatch) (int64, error)
 	RecordSuspendedOrgAlertEvents(ctx context.Context, orgID, ruleID uuid.UUID, matches []AlertEventMatch) (int64, bool, error)
 	GetUnresolvedAlertEventCVEs(ctx context.Context, ruleID, orgID uuid.UUID) ([]string, error)
-	ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, cveID string) (bool, error)
+	ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, cveID string, delivery *ResolutionDelivery) (bool, error)
 	ListAlertEvents(ctx context.Context, orgID uuid.UUID, p ListAlertEventsParams) ([]AlertEventListRow, error)
 	ListActiveRulesForEvaluation(ctx context.Context) ([]ActiveRuleRow, error)
 	ListActiveRulesForEPSS(ctx context.Context) ([]ActiveRuleRow, error)
@@ -532,37 +532,58 @@ func (s *Store) GetUnresolvedAlertEventCVEs(ctx context.Context, ruleID, orgID u
 	return cveIDs, err
 }
 
+// ResolutionDelivery is what a resolve enqueues for each of the rule's channels.
+type ResolutionDelivery struct {
+	Payload         json.RawMessage // the resolution message's entry for the CVE
+	DebounceSeconds int             // the debounce window of the channels' batches
+}
+
 // ResolveAlertEvent marks every still-matching alert event for the CVE as no longer
-// matching. It reports whether the rule's channels should be told: true only when the org
-// is not suspended at the resolve and at least one row this call changed has
-// suppress_delivery = false. Of any number of concurrent callers, only the first changes
-// rows, so a CVE resolves with one notification. Activation-scan events are recorded with
-// suppress_delivery = true, so resolving only those reports false. The suspension is read in this transaction with a share lock
-// on the org row, as in RecordAlertEvent, so it cannot change before the resolve commits.
+// matching and, in the same transaction, adds delivery to each recipient's open resolution
+// batch (see enqueueForRecipients). It reports whether the rule's channels should be told:
+// true only when the org is not suspended at the resolve and at least one row this call
+// changed has suppress_delivery = false. Otherwise nothing is enqueued. Activation-scan
+// events are recorded with suppress_delivery = true, so resolving only those tells nobody.
+// A nil delivery resolves without enqueueing, for an evaluator with delivery disabled.
+//
+// If any delivery write fails, the transaction rolls back: the events stay open, no
+// channel has the resolution, and a later call can send it. Of any number of concurrent
+// callers, only the first to commit changes rows, so each time a CVE stops matching,
+// each channel gets at most one entry for it.
+//
+// The suspension is read in this transaction with a share lock on the org row, as in
+// RecordAlertEvent, so it cannot change before the resolve commits. Locks: the feed lock,
+// the org row (shared), the event rows, then the channels' open resolution batch rows in
+// channel-ID order (FanOutAlertEvent states the order all paths follow).
 // Worker path: uses bypass_rls since this is called from the alert evaluator.
-func (s *Store) ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, cveID string) (bool, error) {
-	var suppressed []bool
-	var orgSuspended bool
-	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		// The feed lock, then the org row, then the event rows, as in RecordAlertEvent.
+func (s *Store) ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, cveID string, delivery *ResolutionDelivery) (notify bool, err error) {
+	err = s.withBypassRawTx(ctx, func(tx *sql.Tx) error {
+		q := generated.New(tx)
 		if err := q.LockAlertEventFeed(ctx, orgID); err != nil {
 			return fmt.Errorf("lock alert event feed: %w", err)
 		}
-		var err error
-		if orgSuspended, err = q.GetOrgSuspendedForShare(ctx, orgID); err != nil {
+		orgSuspended, err := q.GetOrgSuspendedForShare(ctx, orgID)
+		if err != nil {
 			return fmt.Errorf("check org suspended: %w", err)
 		}
-		suppressed, err = q.ResolveAlertEvent(ctx, generated.ResolveAlertEventParams{
+		suppressed, err := q.ResolveAlertEvent(ctx, generated.ResolveAlertEventParams{
 			RuleID: ruleID,
 			OrgID:  orgID,
 			CveID:  cveID,
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		notify = !orgSuspended && slices.Contains(suppressed, false)
+		if !notify || delivery == nil {
+			return nil
+		}
+		return enqueueForRecipients(ctx, tx, upsertResolutionDeliverySQL, orgID, ruleID, delivery.Payload, delivery.DebounceSeconds)
 	})
 	if err != nil {
 		return false, err
 	}
-	return !orgSuspended && slices.Contains(suppressed, false), nil
+	return notify, nil
 }
 
 // alertEventWatchlistMatchesSQL aggregates the live items of rule r's watchlists that

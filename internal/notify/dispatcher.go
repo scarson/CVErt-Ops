@@ -1,5 +1,5 @@
 // ABOUTME: Dispatcher fans out alert events to notification delivery rows via debounced upsert.
-// ABOUTME: Alert fan-out sends the event's stored payload; only resolution builds a CVE snapshot.
+// ABOUTME: Alert fan-out sends the event's stored payload; a resolution's payload is built from the CVE's current row.
 package notify
 
 import (
@@ -74,77 +74,27 @@ func (d *Dispatcher) RecoverFanout(ctx context.Context, orgID, eventID uuid.UUID
 	return err
 }
 
-// FanoutResolution creates or appends to pending resolution deliveries for all channels
-// bound to ruleID, each saying why the CVE stopped matching. Its payload is built from
-// the CVE's current row. Each channel's upsert runs in its own transaction: a failure is
-// logged and does not stop the other channels, and FanoutResolution still returns nil.
-// It returns an error only if listing the channels or marshaling the payload fails.
-func (d *Dispatcher) FanoutResolution(ctx context.Context, orgID, ruleID uuid.UUID, cveID string) error {
-	return d.fanout(ctx, orgID, ruleID, cveID, d.st.UpsertResolutionDelivery, func(snap cveSnapshot, status string) any {
-		return resolutionSnapshot{cveSnapshot: snap, Reason: resolutionReason(status)}
-	})
-}
-
-// upsertDeliveryFunc writes one channel's delivery row for a CVE.
-type upsertDeliveryFunc func(ctx context.Context, orgID, ruleID, channelID uuid.UUID, payload []byte, debounceSeconds int) error
-
-// fanout upserts the payload built from the CVE's snapshot and status for each channel
-// bound to ruleID.
-func (d *Dispatcher) fanout(
-	ctx context.Context,
-	orgID, ruleID uuid.UUID,
-	cveID string,
-	upsert upsertDeliveryFunc,
-	buildPayload func(snap cveSnapshot, status string) any,
-) error {
-	channels, err := d.st.ListActiveChannelsForFanout(ctx, ruleID, orgID)
-	if err != nil {
-		return fmt.Errorf("fanout: list channels: %w", err)
-	}
-	if len(channels) == 0 {
-		return nil
-	}
-
-	payload, err := json.Marshal(buildPayload(d.buildSnapshot(ctx, cveID)))
-	if err != nil {
-		return fmt.Errorf("fanout: marshal snapshot: %w", err)
-	}
-
-	for _, ch := range channels {
-		if err := upsert(ctx, orgID, ruleID, ch.ID, payload, d.debounceSeconds); err != nil {
-			slog.ErrorContext(ctx, "fanout: upsert delivery failed",
-				"org_id", orgID,
-				"rule_id", ruleID,
-				"channel_id", ch.ID,
-				"cve_id", cveID,
-				"error", err,
-			)
-		}
-	}
-
-	return nil
-}
-
-// buildSnapshot fetches a CVE snapshot and status from the database. If the CVE does not
-// exist, it logs a warning and returns a minimal snapshot containing only the cve_id.
-func (d *Dispatcher) buildSnapshot(ctx context.Context, cveID string) (cveSnapshot, string) {
+// ResolutionDelivery returns the delivery that tells a rule's channels that cveID stopped
+// matching: the CVE's current row and the reason. store.ResolveAlertEvent enqueues it in
+// the transaction that resolves the event. A CVE with no row gets a payload of its ID and
+// the general reason. If the row cannot be read, it returns an error and no delivery: the
+// payload would lack the CVE's data and might state the wrong reason.
+func (d *Dispatcher) ResolutionDelivery(ctx context.Context, cveID string) (*store.ResolutionDelivery, error) {
 	row, err := d.st.GetCVESnapshot(ctx, cveID)
 	if err != nil {
-		slog.WarnContext(ctx, "fanout: get cve snapshot failed, using minimal snapshot",
-			"cve_id", cveID,
-			"error", err,
-		)
-		return cveSnapshot{CVEID: cveID}, ""
+		return nil, fmt.Errorf("resolution delivery: %w", err)
 	}
+	snap := resolutionSnapshot{cveSnapshot: cveSnapshot{CVEID: cveID}, Reason: resolutionReason("")}
 	if row == nil {
-		slog.WarnContext(ctx, "fanout: cve not found, using minimal snapshot",
-			"cve_id", cveID,
-		)
-		return cveSnapshot{CVEID: cveID}, ""
+		slog.WarnContext(ctx, "resolution delivery: cve not found, using minimal snapshot", "cve_id", cveID)
+	} else {
+		snap.cveSnapshot = store.NewCVESnapshot(row.CveID, row.Severity, row.CvssV3Score, row.CvssV4Score, row.EpssScore,
+			row.DescriptionPrimary.String, row.ExploitAvailable, row.InCisaKev)
+		snap.Reason = resolutionReason(row.Status.String)
 	}
-
-	snap := store.NewCVESnapshot(row.CveID, row.Severity, row.CvssV3Score, row.CvssV4Score, row.EpssScore,
-		row.DescriptionPrimary.String, row.ExploitAvailable, row.InCisaKev)
-
-	return snap, row.Status.String
+	payload, err := json.Marshal(snap)
+	if err != nil {
+		return nil, fmt.Errorf("resolution delivery: marshal snapshot: %w", err)
+	}
+	return &store.ResolutionDelivery{Payload: payload, DebounceSeconds: d.debounceSeconds}, nil
 }

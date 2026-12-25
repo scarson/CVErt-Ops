@@ -285,7 +285,7 @@ func TestLoad_Defaults(t *testing.T) {
 		{"SMTPFrom", cfg.SMTPFrom, "cvert-ops@localhost"},
 		{"SMTPTLS", cfg.SMTPTLS, false},
 		// AI
-		{"GeminiModel", cfg.GeminiModel, "gemini-2.0-flash"},
+		{"GeminiModel", cfg.GeminiModel, "gemini-3.5-flash-lite"},
 		{"GeminiTimeout", cfg.GeminiTimeout, 30 * time.Second},
 		{"AIQuotaEnabled", cfg.AIQuotaEnabled, true},
 		{"AINLSearchLimitFree", cfg.AINLSearchLimitFree, 10},

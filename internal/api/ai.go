@@ -380,7 +380,11 @@ func (srv *Server) answerAIRequest(w http.ResponseWriter, r *http.Request, req a
 	}
 	if err != nil {
 		slog.ErrorContext(ctx, "ai: llm call", "feature", req.feature, "error", err)
-		writeProblem(w, http.StatusServiceUnavailable, "AI service unavailable")
+		detail := "AI service unavailable"
+		if errors.Is(err, ai.ErrModelNotFound) {
+			detail = "the AI model set on this server is not available; its operator has to set another one"
+		}
+		writeProblem(w, http.StatusServiceUnavailable, detail)
 		return aiAnswer{}, false
 	}
 	return answer, true

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"sync"
 	"time"
@@ -18,6 +19,10 @@ import (
 // conditions, and a few sentences of summary. A model that thinks spends tokens of the same
 // limit on it, so each request adds thinkingTokens. An answer that reaches its limit is
 // ErrAnswerCut.
+//
+// The requests set no thinking level, because the models differ in the levels they take, and
+// no sampling parameter: Gemini 3.5 and later ignore those, and Google announces that models
+// to come refuse them.
 const (
 	queryAnswerTokens   = 2048
 	summaryAnswerTokens = 512
@@ -86,13 +91,14 @@ func (g *GeminiClient) GenerateStructuredQuery(ctx context.Context, prompt strin
 		SystemInstruction: &genai.Content{
 			Parts: []*genai.Part{{Text: BuildSchemaDescription()}},
 		},
-		Temperature:     genai.Ptr[float32](0),
 		MaxOutputTokens: queryAnswerTokens + thinkingTokens,
+		// One call is one request, so the limit above holds for the call.
+		AutomaticContinuation: genai.Ptr(false),
 	}
 
 	result, err := client.Models.GenerateContent(ctx, g.model, genai.Text(prompt), config)
 	if err != nil {
-		return GenerateResult{}, fmt.Errorf("gemini GenerateContent: %w", callFailure(err))
+		return GenerateResult{}, fmt.Errorf("gemini GenerateContent: %w", g.callFailure(err))
 	}
 
 	inputTokens, outputTokens := tokenCounts(result)
@@ -129,8 +135,9 @@ func (g *GeminiClient) Summarize(ctx context.Context, input CVESummaryInput) (Su
 		SystemInstruction: &genai.Content{
 			Parts: []*genai.Part{{Text: summarizeSystemPrompt}},
 		},
-		Temperature:     genai.Ptr[float32](0.2),
 		MaxOutputTokens: summaryAnswerTokens + thinkingTokens,
+		// One call is one request, so the limit above holds for the call.
+		AutomaticContinuation: genai.Ptr(false),
 		// PLAN.md §13.4: zero tool access for summarization to prevent prompt
 		// injection via attacker-controlled CVE descriptions.
 		ToolConfig: &genai.ToolConfig{
@@ -142,7 +149,7 @@ func (g *GeminiClient) Summarize(ctx context.Context, input CVESummaryInput) (Su
 
 	result, err := client.Models.GenerateContent(ctx, g.model, genai.Text(string(inputJSON)), config)
 	if err != nil {
-		return SummarizeResult{}, fmt.Errorf("gemini summarize: %w", callFailure(err))
+		return SummarizeResult{}, fmt.Errorf("gemini summarize: %w", g.callFailure(err))
 	}
 
 	inputTokens, outputTokens := tokenCounts(result)
@@ -155,9 +162,14 @@ func (g *GeminiClient) Summarize(ctx context.Context, input CVESummaryInput) (Su
 }
 
 // callFailure returns why a call to the API failed, without what the SDK's error may quote:
-// an API error holds the API's message, and an unreadable response its whole body.
-func callFailure(err error) error {
+// an API error holds the API's message, and an unreadable response its whole body. A 404 is
+// about the model: a request's path names nothing else.
+func (g *GeminiClient) callFailure(err error) error {
 	if apiErr, ok := errors.AsType[genai.APIError](err); ok {
+		if apiErr.Code == http.StatusNotFound {
+			return fmt.Errorf("the API answered %d %s for the model %q: %w; set GEMINI_MODEL to a current model",
+				apiErr.Code, apiErr.Status, g.model, ErrModelNotFound)
+		}
 		return fmt.Errorf("the API answered %d %s", apiErr.Code, apiErr.Status)
 	}
 	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
@@ -187,7 +199,7 @@ func finishedText(r *genai.GenerateContentResponse) (string, error) {
 	switch reason := r.Candidates[0].FinishReason; reason {
 	case genai.FinishReasonStop:
 		return r.Text(), nil
-	case genai.FinishReasonMaxTokens:
+	case genai.FinishReasonMaxTokens, genai.FinishReasonContinuation:
 		return "", fmt.Errorf("gemini finish reason %q: %w", reason, ErrAnswerCut)
 	default:
 		return "", fmt.Errorf("gemini did not finish the answer: finish reason %q", reason)
@@ -231,7 +243,13 @@ func buildDSLResponseSchema() *genai.Schema {
 					Properties: map[string]*genai.Schema{
 						"field":    {Type: genai.TypeString},
 						"operator": {Type: genai.TypeString},
-						"value":    {}, // Polymorphic: string, number, bool, or array.
+						// The type depends on the field and the operator.
+						"value": {AnyOf: []*genai.Schema{
+							{Type: genai.TypeString},
+							{Type: genai.TypeNumber},
+							{Type: genai.TypeBoolean},
+							{Type: genai.TypeArray, Items: &genai.Schema{Type: genai.TypeString}},
+						}},
 					},
 					Required: []string{"field", "operator", "value"},
 				},

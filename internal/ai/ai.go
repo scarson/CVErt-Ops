@@ -12,6 +12,10 @@ import (
 // model had finished it.
 var ErrAnswerCut = errors.New("the answer was cut off at its token limit")
 
+// ErrModelNotFound is wrapped by the error for a call to a model that the vendor does not have,
+// or no longer has.
+var ErrModelNotFound = errors.New("the model does not exist or was shut down")
+
 // LLMClient abstracts the LLM vendor for structured query generation and
 // CVE summarization. An answer that the model did not finish (blocked, or cut off
 // at its token limit, which is ErrAnswerCut) is an error. Its text must not be in the error, and the

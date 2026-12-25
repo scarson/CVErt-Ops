@@ -14,6 +14,7 @@
 | Signals during migration | `cmd/cvert-ops/main.go` | `serve` and `migrate` finish the running migration, apply no other and exit with an error. |
 | End of a SCIM exemption | `internal/store/scim_roles.go`, `internal/api/orgs.go` | The member gets the highest role their SCIM groups map, in the same transaction. |
 | Gemini output limits | `internal/ai/gemini.go`, `internal/api/ai.go` | Each call names its most output tokens; an answer cut off there is a 502. |
+| Gemini default model | `internal/config/config.go`, `internal/ai/gemini.go` | `gemini-3.5-flash-lite`, with requests that fit the Gemini 3 models. A model that the API does not have is named in the log and in the answer. |
 
 ## Key implementation decisions
 
@@ -24,6 +25,8 @@
 - **A member whose groups map no role keeps their role** when the exemption ends: the default role would demote a member whom no SCIM group manages.
 - **A refund needs a call without output:** timeouts and calls whose client left stay charged, because their token counts are unknown.
 - **6,144 tokens for thinking:** the vendor counts thinking against the output limit, and a limit fit for the answer alone would cut off every answer of a model that thinks.
+- **No temperature and no thinking level in the requests:** Gemini 3.5 and later ignore the first. The models differ in the levels they take, and the default model already uses the lowest, `minimal`.
+- **A condition's `value` has an `anyOf` of its four types in the response schema:** Google documents that form, and a schema without a type is not documented.
 
 ## Gotchas discovered
 
@@ -35,4 +38,4 @@
 - **go build ./..., go vet ./internal/... ./cmd/...:** clean
 - **golangci-lint:** 0 issues in `cmd`, `internal/api`, `internal/store`, `internal/secure`, `internal/ai`
 - **Tests:** `cmd/cvert-ops`, `internal/secure`, `internal/ai`, `internal/mcpserver` and `internal/apiclient/gen` whole, and the matching tests of `internal/api` and `internal/store`, pass after the merge of dev. The whole suite runs in CI.
-- **Deliberate breaks:** 33 changes to the code, each caught by a test
+- **Deliberate breaks:** 38 changes to the code, each caught by a test

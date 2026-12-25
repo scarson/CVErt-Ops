@@ -294,6 +294,25 @@ func TestAIUsage_FailedCallKeepsItsTokenCounts(t *testing.T) {
 	})
 }
 
+// TestAIUsage_MissingModelIsNamedAsSuch covers a configured model that the vendor does not
+// have: the caller learns that the server's setting is wrong, not that the service is down.
+func TestAIUsage_MissingModelIsNamedAsSuch(t *testing.T) {
+	t.Parallel()
+	forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
+		e.llm.noOutput = true
+		e.llm.answer = func(context.Context) (string, error) {
+			return "", fmt.Errorf("gemini: %w", ai.ErrModelNotFound)
+		}
+		rec := e.send(context.Background(), 0)
+		wantStatus(t, rec, http.StatusServiceUnavailable)
+		if _, detail := problemDetail(t, rec.Body.Bytes()); detail != "the AI model set on this server is not available; its operator has to set another one" {
+			t.Errorf("detail = %q, want it to name the model setting", detail)
+		}
+		e.wantUsage(t, 0, scriptedInputTokens, 0)
+		e.wantCacheEntries(t, 0)
+	})
+}
+
 // TestAIUsage_CutAnswerIsRefusedAndCharged covers an answer that reached its token limit: the
 // caller is told so, and pays for it, so that questions whose answers never end cannot go past
 // the daily limit.

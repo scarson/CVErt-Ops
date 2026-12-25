@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -138,6 +139,95 @@ func TestGemini_LimitsTheOutput(t *testing.T) {
 			}
 			if got := request.GenerationConfig.MaxOutputTokens; got != want {
 				t.Errorf("maxOutputTokens = %d, want %d", got, want)
+			}
+		})
+	}
+}
+
+// TestGemini_DoesNotContinueAnAnswer checks that one call is one request to the API: the SDK can
+// continue an answer that reached the API's limit with further requests, each billed.
+func TestGemini_DoesNotContinueAnAnswer(t *testing.T) {
+	t.Parallel()
+	for method, call := range geminiMethods {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			var requests atomic.Int32
+			g := geminiServedBy(t, func(w http.ResponseWriter, _ *http.Request) {
+				finish := `"finishReason":"CONTINUATION","continuationToken":"dG9rZW4="`
+				if requests.Add(1) > 1 {
+					finish = `"finishReason":"STOP"`
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"{}"}]},` + finish + `}],` + geminiUsage + `}`))
+			})
+			_, in, out, err := call(g)
+			if !errors.Is(err, ErrAnswerCut) {
+				t.Errorf("error = %v, want ErrAnswerCut", err)
+			}
+			if n := requests.Load(); n != 1 {
+				t.Errorf("the API got %d requests, want 1", n)
+			}
+			if in != 11 || out != 5 {
+				t.Errorf("tokens = %d in, %d out; want 11 and 5", in, out)
+			}
+		})
+	}
+}
+
+// TestGemini_LeavesModelTuningAlone checks that no request sets a sampling parameter, which
+// current models ignore and coming ones refuse, or a thinking level, which not every model has.
+func TestGemini_LeavesModelTuningAlone(t *testing.T) {
+	t.Parallel()
+	for method, call := range geminiMethods {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			var request struct {
+				GenerationConfig map[string]json.RawMessage `json:"generationConfig"`
+			}
+			g := geminiServedBy(t, func(w http.ResponseWriter, r *http.Request) {
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Errorf("read the request: %v", err)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"{}"}]},"finishReason":"STOP"}]}`))
+			})
+			if _, _, _, err := call(g); err != nil {
+				t.Fatalf("%s: %v", method, err)
+			}
+			if len(request.GenerationConfig) == 0 {
+				t.Fatal("the request has no generationConfig")
+			}
+			for _, field := range []string{"temperature", "topP", "topK", "candidateCount", "thinkingConfig"} {
+				if value, ok := request.GenerationConfig[field]; ok {
+					t.Errorf("the request sets %s to %s", field, value)
+				}
+			}
+		})
+	}
+}
+
+// TestGemini_NamesAMissingModel checks that the error for a model that does not exist, or was
+// shut down, tells the operator which model and which setting it is about.
+func TestGemini_NamesAMissingModel(t *testing.T) {
+	t.Parallel()
+	const body = `{"error":{"code":404,"message":"models/test-model is not found: ` + contentMarker + `","status":"NOT_FOUND"}}`
+	for method, call := range geminiMethods {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			_, _, _, err := call(geminiAnsweringStatus(t, http.StatusNotFound, body))
+			if !errors.Is(err, ErrModelNotFound) {
+				t.Fatalf("error = %v, want ErrModelNotFound", err)
+			}
+			for _, want := range []string{`"test-model"`, "GEMINI_MODEL", "404 NOT_FOUND"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not name %s", err, want)
+				}
+			}
+			if strings.Contains(err.Error(), contentMarker) {
+				t.Errorf("error %q quotes content", err)
+			}
+			if _, _, _, err := call(geminiAnsweringStatus(t, http.StatusTooManyRequests, `{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}`)); err == nil || errors.Is(err, ErrModelNotFound) {
+				t.Errorf("error of a 429 = %v, want one that is not ErrModelNotFound", err)
 			}
 		})
 	}

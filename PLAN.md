@@ -1656,7 +1656,7 @@ Central service enforces:
 - A request is counted only while the day's count is under the limit, by one statement that checks and counts (`IncrementAIUsage`), so concurrent requests cannot pass the limit together. A refused request (429, `Retry-After` until 00:00 UTC) changes no counter.
 - A limit of 0 refuses every request that needs the LLM. A negative tier limit is unlimited; its requests are still counted. An override is 0 or more.
 - A cached answer is free: the cache is read before the quota.
-- **Output limit:** every call names the most output tokens it may use (`internal/ai/gemini.go`): 8,192 for a search query and 6,656 for a summary. That is what the longest useful answer needs (2,048 and 512) and 6,144 for a model that thinks, because the vendor counts thinking against the same limit and bills it. Where a daily limit applies, it and these limits together bound what an org's requests can cost in a day.
+- **Output limit:** every call names the most output tokens it may use (`internal/ai/gemini.go`): 8,192 for a search query and 6,656 for a summary. That is what the longest useful answer needs (2,048 and 512) and 6,144 for a model that thinks, because the vendor counts thinking against the same limit and bills it. A call is one request: the SDK's automatic continuation of a long answer is off. Where a daily limit applies, it and these limits together bound what an org's requests can cost in a day.
 - A call that gives no answer is refunded only when the model wrote nothing: the API refused it or could not be reached, or its token counts have no output. The refund goes to the day the request was counted on and never below zero. A call for which the model wrote tokens stays charged, whatever became of the answer. So does a call that was stopped, by `GEMINI_TIMEOUT` or because its client left: it has no token counts, and the vendor may bill it. The tokens of every call stay counted.
 
 **A call without a usable answer (required)** gets 503, is refunded under the rule above, is logged in `ai_request_log` as `llm_failure` and is not cached. The server log gives the reason (for an API error its status), never the prompt or the vendor's message, which can quote it. This covers an API error, a timeout, a blocked prompt, an answer with any finish reason but the model's own stop or the token limit, and an answer with no text. An empty response found in the cache is not served.
@@ -1693,6 +1693,8 @@ Gemini was chosen for:
 - Official first-party Go SDK with structured output support
 - Competitive pricing
 - JSON-mode reliability for NL → structured query JSON
+
+`GEMINI_MODEL` defaults to `gemini-3.5-flash-lite`, the cheapest current model without a shutdown date (2026-12-25); both uses are small, and it thinks at its `minimal` level by default. It names one model, never a `-latest` alias, whose model Google changes. The requests set no temperature, `topP` or `topK`, which Gemini 3.5 and later ignore, and no thinking level, because the models differ in the levels they take. A model that the API does not have (404) gives 503 with a detail that says the model setting is wrong, and the log line names the model and `GEMINI_MODEL`.
 
 The `LLMClient` interface ensures the vendor choice is not permanent; switching to OpenAI or another provider requires only implementing the interface.
 

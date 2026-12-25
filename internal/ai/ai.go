@@ -16,10 +16,15 @@ var ErrAnswerCut = errors.New("the answer was cut off at its token limit")
 // or no longer has.
 var ErrModelNotFound = errors.New("the model does not exist or was shut down")
 
+// ErrAnswerUnread is wrapped by the error for a call that the vendor answered with something
+// that cannot be read. Its token counts are unknown, and the vendor may bill it.
+var ErrAnswerUnread = errors.New("the response cannot be read")
+
 // LLMClient abstracts the LLM vendor for structured query generation and
 // CVE summarization. An answer that the model did not finish (blocked, or cut off
-// at its token limit, which is ErrAnswerCut) is an error. Its text must not be in the error, and the
-// result beside the error still carries the token counts, which the vendor bills.
+// at its token limit, which is ErrAnswerCut) is an error. Its text must not be in the
+// error, and the result beside the error still carries the token counts, which the
+// vendor bills.
 type LLMClient interface {
 	// GenerateStructuredQuery sends a natural language query with a schema
 	// description and returns structured DSL JSON.

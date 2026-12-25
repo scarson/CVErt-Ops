@@ -182,7 +182,7 @@ func (g *GeminiClient) callFailure(err error) error {
 	if urlErr, ok := errors.AsType[*url.Error](err); ok {
 		return urlErr
 	}
-	return errors.New("the response cannot be read")
+	return ErrAnswerUnread
 }
 
 // finishedText returns the text of an answer that the model finished. STOP is the only finish

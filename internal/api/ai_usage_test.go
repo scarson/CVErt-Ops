@@ -294,6 +294,21 @@ func TestAIUsage_FailedCallKeepsItsTokenCounts(t *testing.T) {
 	})
 }
 
+// TestAIUsage_UnreadAnswerIsCharged covers a call whose response the server could not read: it
+// has no token counts, and the vendor may bill it.
+func TestAIUsage_UnreadAnswerIsCharged(t *testing.T) {
+	t.Parallel()
+	forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
+		e.llm.noOutput = true
+		e.llm.answer = func(context.Context) (string, error) {
+			return "", fmt.Errorf("gemini: %w", ai.ErrAnswerUnread)
+		}
+		wantStatus(t, e.send(context.Background(), 0), http.StatusServiceUnavailable)
+		e.wantUsage(t, 1, scriptedInputTokens, 0)
+		e.wantCacheEntries(t, 0)
+	})
+}
+
 // TestAIUsage_MissingModelIsNamedAsSuch covers a configured model that the vendor does not
 // have: the caller learns that the server's setting is wrong, not that the service is down.
 func TestAIUsage_MissingModelIsNamedAsSuch(t *testing.T) {

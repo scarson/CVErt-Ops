@@ -304,6 +304,9 @@ func TestGemini_ErrorsDoNotQuoteContent(t *testing.T) {
 				if strings.Contains(err.Error(), contentMarker) {
 					t.Errorf("error %q quotes content", err)
 				}
+				if got, want := errors.Is(err, ErrAnswerUnread), tc.wantReason == "cannot be read"; got != want {
+					t.Errorf("error %q is ErrAnswerUnread = %v, want %v", err, got, want)
+				}
 			})
 		}
 	}

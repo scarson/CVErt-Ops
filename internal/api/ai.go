@@ -334,8 +334,9 @@ var errNoAnswer = errors.New("the answer is empty")
 var errCallPanicked = errors.New("the call panicked")
 
 // invalidAnswerError is the failure of a request whose answer is there but breaks the rules
-// for it, or was cut off at its token limit. The LLM did its work, so the request stays charged. It leaves out the rule's own
-// error, which quotes the answer: a generated query can repeat the user's words.
+// for it, or was cut off at its token limit. The LLM did its work, so the request stays
+// charged. It leaves out the rule's own error, which quotes the answer: a generated query can
+// repeat the user's words.
 type invalidAnswerError struct {
 	errorType string // for the logs
 	detail    string // for the problem response
@@ -440,10 +441,11 @@ func (srv *Server) callLLM(ctx context.Context, req aiRequest, chargedOn *time.T
 
 // refundable reports whether a call without an answer gives the request back: only when the
 // model wrote nothing that the vendor bills. A call that was stopped, by its time limit or
-// because its client left, has no token counts and may have been billed, so it stays charged,
-// and the daily limit bounds the cost of answers that never end.
+// because its client left, and one whose response could not be read have no token counts and
+// may have been billed, so they stay charged, and the daily limit bounds the cost of answers
+// that never end.
 func refundable(answer aiAnswer, failure error) bool {
-	return answer.outputTokens == 0 &&
+	return answer.outputTokens == 0 && !errors.Is(failure, ai.ErrAnswerUnread) &&
 		!errors.Is(failure, context.DeadlineExceeded) && !errors.Is(failure, context.Canceled)
 }
 

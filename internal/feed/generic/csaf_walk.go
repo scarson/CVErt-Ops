@@ -153,6 +153,7 @@ func (a *Adapter) fetchCSAFIndex(ctx context.Context, cursorJSON json.RawMessage
 	fetchedAt := time.Now().UTC()
 	started := time.Now()
 	var patches []feed.CanonicalPatch
+	malformed := 0
 	visited := 0
 	for _, d := range candidates {
 		if len(patches) >= patchLimit || (visited >= docLimit && len(patches) > 0) {
@@ -174,6 +175,10 @@ func (a *Adapter) fetchCSAFIndex(ctx context.Context, cursorJSON json.RawMessage
 			start := 0
 			if resuming && cur.DocHash == visit.doc.hash {
 				start = min(cur.Offset, len(visit.doc.patches))
+			}
+			if start == 0 {
+				visit.doc.malformed.log(a.cfg.Name)
+				malformed += visit.doc.malformed.count
 			}
 			rest := visit.doc.patches[start:]
 			if room := patchLimit - len(patches); len(rest) > room {
@@ -204,15 +209,17 @@ func (a *Adapter) fetchCSAFIndex(ctx context.Context, cursorJSON json.RawMessage
 		return nil, fmt.Errorf("generic %s: marshal cursor: %w", a.cfg.Name, err)
 	}
 	return &feed.FetchResult{
-		Patches:    patches,
-		SourceMeta: feed.SourceMeta{SourceName: a.cfg.Name, FetchedAt: fetchedAt},
-		NextCursor: nextCursor,
-		LastPage:   lastPage,
+		Patches:      patches,
+		MalformedIDs: malformed,
+		SourceMeta:   feed.SourceMeta{SourceName: a.cfg.Name, FetchedAt: fetchedAt},
+		NextCursor:   nextCursor,
+		LastPage:     lastPage,
 	}, nil
 }
 
 // listDocuments fetches and parses the index and returns its entries whose
-// document URL is allowed, one per URL (the latest time when a URL repeats).
+// document URL is allowed, one per URL (the latest time when a URL repeats). An index
+// none of whose entries can be used is an error: its format or its URLs have changed.
 func (a *Adapter) listDocuments(ctx context.Context, index string) ([]listedDoc, error) {
 	resp, err := a.get(ctx, a.cfg.URL, nil)
 	if err != nil {
@@ -222,7 +229,7 @@ func (a *Adapter) listDocuments(ctx context.Context, index string) ([]listedDoc,
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("generic %s: index HTTP %d from %s", a.cfg.Name, resp.StatusCode, a.cfg.URL)
 	}
-	body := &cappedReader{r: resp.Body, remaining: a.maxBody}
+	body := feed.LimitBody(resp.Body, a.maxBody)
 
 	var entries []indexEntry
 	var skipped int
@@ -259,6 +266,10 @@ func (a *Adapter) listDocuments(ctx context.Context, index string) ([]listedDoc,
 	if skipped > 0 || refused > 0 {
 		slog.Warn("generic feed: index entries not read", //nolint:gosec // G706: values from admin config
 			"feed", a.cfg.Name, "unreadable", skipped, "url_not_allowed", refused)
+	}
+	if unused := skipped + refused; unused > 0 && len(byURL) == 0 {
+		return nil, fmt.Errorf("generic %s: none of the %d index entries can be used: %d unreadable, %d with a URL that is not allowed",
+			a.cfg.Name, unused, skipped, refused)
 	}
 	listed := make([]listedDoc, 0, len(byURL))
 	for u, t := range byURL {
@@ -345,7 +356,7 @@ func (a *Adapter) visitDocument(ctx context.Context, docURL string, prev ledgerE
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("generic %s: document HTTP %d from %s", a.cfg.Name, resp.StatusCode, docURL)
 	}
-	body, err := io.ReadAll(&cappedReader{r: resp.Body, remaining: a.maxBody})
+	body, err := io.ReadAll(feed.LimitBody(resp.Body, a.maxBody))
 	if err != nil {
 		return nil, fmt.Errorf("generic %s: read %s: %w", a.cfg.Name, docURL, err)
 	}
@@ -370,32 +381,6 @@ func (a *Adapter) get(ctx context.Context, rawURL string, header http.Header) (*
 	}
 	a.applyAuth(req)
 	return a.client.Do(req) //nolint:gosec // G704: index URL from admin config; document URLs checked by documentURL
-}
-
-// errBodyTooLarge reports a response body longer than the feed's cap.
-var errBodyTooLarge = errors.New("response body exceeds the size cap")
-
-// cappedReader reads at most remaining bytes and fails, rather than ending
-// early, when the body is longer: a truncated changes.csv would otherwise
-// parse as a shorter index.
-type cappedReader struct {
-	r         io.Reader
-	remaining int64
-}
-
-func (c *cappedReader) Read(p []byte) (int, error) {
-	if c.remaining < 0 {
-		return 0, errBodyTooLarge
-	}
-	if int64(len(p)) > c.remaining+1 {
-		p = p[:c.remaining+1]
-	}
-	n, err := c.r.Read(p)
-	c.remaining -= int64(n)
-	if c.remaining < 0 {
-		return n + int(c.remaining), errBodyTooLarge
-	}
-	return n, err
 }
 
 // documentRequestKey marks the context of a request for a document listed by

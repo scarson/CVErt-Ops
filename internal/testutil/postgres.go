@@ -258,10 +258,14 @@ func startCluster(ctx context.Context, opts ...testcontainers.ContainerCustomize
 			owner,
 			// Every parallel test in the binary connects to this one server.
 			// The module already sets fsync=off; durability is irrelevant for tests.
+			// Autovacuum runs by the clock, and a vacuum while the corpus is seeded changes
+			// where the later rows lie. Without it every binary seeds the same pages, and a
+			// test that reads a query plan gets the same plan each time.
 			testcontainers.WithCmdArgs(
 				"-c", "max_connections=1000",
 				"-c", "synchronous_commit=off",
 				"-c", "full_page_writes=off",
+				"-c", "autovacuum=off",
 			),
 		}, opts...)...,
 	)

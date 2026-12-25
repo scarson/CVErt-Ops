@@ -192,11 +192,12 @@ func handlerWithStore(syncSt HandlerStore, mergeSt merge.Store, client *http.Cli
 			}
 
 			itemsFetched += int32(len(result.Patches)) //nolint:gosec // G115: page sizes are always small
-			leftOut.run.malformedIDs += result.MalformedIDs
+			leftOut.addPage(result, cursor)
 
 			slog.Info("feed page fetched",
 				"feed", p.FeedName,
 				"page_items", len(result.Patches),
+				"page_unreadable", result.Unreadable.Count,
 				"total_fetched", itemsFetched,
 				"last_page", result.LastPage,
 			)
@@ -225,19 +226,18 @@ func handlerWithStore(syncSt HandlerStore, mergeSt merge.Store, client *http.Cli
 					// No retry can store this record, and stopping here would keep every
 					// record after it out of the corpus.
 					leftOut.refuse(p.FeedName, patch, cursor, refused)
-					if leftOut.run.refused <= feed.MaxLeftOutRecords {
-						continue
+					if leftOut.overLimit() {
+						break
 					}
-					_, fetchErr = leftOut.tooMany(itemsUpserted)
-					break
+					continue
 				}
 				if mergeErr != nil {
 					slog.Error("feed merge failed",
 						"feed", p.FeedName,
-						"cve_id", patch.CVEID,
+						"cve_id", feed.CutForLog(patch.CVEID),
 						"error", mergeErr,
 					)
-					fetchErr = fmt.Errorf("merge %s: %w", patch.CVEID, mergeErr)
+					fetchErr = fmt.Errorf("merge %s: %w", feed.CutForLog(patch.CVEID), mergeErr)
 					break
 				}
 				itemsUpserted++
@@ -264,6 +264,12 @@ func handlerWithStore(syncSt HandlerStore, mergeSt merge.Store, client *http.Cli
 					}
 				}
 			}
+			if fetchErr == nil && leftOut.overLimit() {
+				_, fetchErr = leftOut.tooMany(itemsUpserted)
+			}
+			if fetchErr == nil {
+				fetchErr = result.Incomplete
+			}
 			if fetchErr != nil {
 				break
 			}
@@ -276,7 +282,7 @@ func handlerWithStore(syncSt HandlerStore, mergeSt merge.Store, client *http.Cli
 			leftOut.completePage()
 
 			// Persist cursor progress after each page for crash recovery, but not past
-			// refused records that would fail the run if it ended here.
+			// records left out that would fail the run if it ended here.
 			savedCursor := lastSuccessfulCursor
 			if returnTo, tooMany := leftOut.tooMany(itemsUpserted); tooMany != nil {
 				savedCursor = returnTo
@@ -306,8 +312,9 @@ func handlerWithStore(syncSt HandlerStore, mergeSt merge.Store, client *http.Cli
 			if result.NextCursor == nil {
 				break
 			}
-			// 3. Empty patches — safety net against infinite loops
-			if len(result.Patches) == 0 {
+			// 3. Empty page — safety net against infinite loops. A page whose records were
+			// all unreadable is not empty, and the limit of those ends such a loop.
+			if len(result.Patches) == 0 && result.Unreadable.Count == 0 {
 				break
 			}
 

@@ -24,11 +24,11 @@ This document serves three audiences. Start here, then go directly to the sectio
 
 | § | Section | You're working on... | Entries | Checklist |
 |---|---------|---------------------|---------|-----------|
-| 1 | [Feed Adapters & Data Ingestion](#1-feed-adapters--data-ingestion) | Feed adapters, streaming, ZIP, cursors, aliases | FEED-1 – FEED-29 | §1.C |
+| 1 | [Feed Adapters & Data Ingestion](#1-feed-adapters--data-ingestion) | Feed adapters, streaming, ZIP, cursors, aliases | FEED-1 – FEED-30 | §1.C |
 | 2 | [Database & Query Patterns](#2-database--query-patterns) | Store methods, migrations, SQL, RLS, transaction helpers | DB-1 – DB-30 | §2.C |
 | 3 | [Authentication & Security](#3-authentication--security) | Auth, OAuth, JWT, API keys, MFA, lockout, secrets, DBSC | AUTH-1 – AUTH-38 | §3.C |
 | 4 | [API Design & HTTP](#4-api-design--http) | HTTP handlers, middleware, pagination, validation | API-1 – API-19 | §4.C |
-| 5 | [Notification & Alert Evaluation](#5-notification--alert-evaluation) | Alerts, delivery, webhooks, fan-out, debounce | NOTIFY-1 – NOTIFY-30 | §5.C |
+| 5 | [Notification & Alert Evaluation](#5-notification--alert-evaluation) | Alerts, delivery, webhooks, fan-out, debounce | NOTIFY-1 – NOTIFY-33 | §5.C |
 | 6 | [Architecture & Operations](#6-architecture--operations) | Startup, config, deployment, scheduling, cross-cutting | ARCH-1 – ARCH-49 | §6.C |
 | A | [Historical Changelog](#appendix-a-historical-changelog) | Provenance, validation dates, review process meta-observations | — | — |
 | B | [Unified Summary Table](#appendix-b-unified-summary-table) | All pitfalls at a glance, with severity and status | — | — |
@@ -460,6 +460,24 @@ CSAF 2.0 names a note's kind in `notes[].category` (`description`, `summary`, `d
 
 ---
 
+### FEED-30: A Record Passed Over With a Log Line Hides a Changed Format
+
+**The Flaw:** An adapter meets a record that it cannot decode, or one without an ID, and goes on to the next with a warning, or with nothing. The run succeeds and the cursor moves on.
+
+**Why It Matters:** One bad record looks the same as a renamed field. When the upstream changes its format, every record is passed over, and the feed stays "healthy" with no new data. In review, the OSV archive pager dropped unreadable entries without a log line, a Red Hat list with another key for the CVE would have finished its first walk with no data, and an NVD page with malformed JSON in its first record lost up to 1,999 others while the cursor passed the page.
+
+**The Fix:**
+- Decode each element with `feed.DecodeRecord`, and check its ID (`feed.CheckCVEID`, or that a native ID is there). Count a failure with `UnreadableRecords.Add`, which also logs it, and return the count in `FetchResult.Unreadable`. The handler applies the limit, returns the cursor and reports it.
+- When the JSON is malformed in the middle of a page, return the records before it with `FetchResult.Incomplete`, or an error. NEVER return them as a whole page.
+- When the place of the records is missing (the array, the archive's entries, every document of a listing), return an error. A feed is empty only when that place is there and holds nothing. A custom feed's source is the exception: some leave the array out when they have no records, so its first page fails only when it names a CVE elsewhere.
+- Read a response through `feed.LimitBody`, NEVER `io.LimitReader`: a response cut off at the limit looks like malformed JSON, on every run.
+- A record that the source means to be passed over (no CVE assigned, a draft) is not counted. Say in the code why.
+- NEVER log a JSON type error as it is: it quotes a number in full, however long. Use `feed.WithoutValues`.
+
+**The Lesson:** "Skip and warn" is right for one record and wrong for all of them, and the adapter cannot tell which it is. Count what you leave out, and let one place decide.
+
+---
+
 ### Review Checklist
 
 When building or reviewing a feed adapter, verify each of the following:
@@ -488,6 +506,7 @@ When building or reviewing a feed adapter, verify each of the following:
 - [ ] **Source ID unique per CVE** — no `SourceID` is shared by two CVEs; an advisory naming several CVEs combines its ID with the CVE ID (FEED-26)
 - [ ] **CSAF notes read by `category`** — note kinds come from `notes[].category`, falling back to `type`; every input of a patch, including a document-level note used as a description, is in the content hash; and the parser is tested on captured vendor documents (FEED-27)
 - [ ] **Cursor passes only records read** — a list that changes while it is paged is re-read in part and within a bound; a truncated body or a missing records array fails the page (FEED-28)
+- [ ] **Nothing passed over in silence** — every record the adapter leaves out is counted in `FetchResult.Unreadable`, or is one the source means to be left out and the code says so; a missing array, an archive without records or malformed JSON fails the run (FEED-30)
 - [ ] **Date filter checked** — the date an incremental filter compares is the time of change, not of publication, as seen on a live record changed long after it was published (FEED-29)
 
 ### See Also
@@ -993,7 +1012,7 @@ On the candidate paths the `OR`-ed range and name terms cost planning time inste
 1. **Eligibility only in the candidate CTE: a committed reopen is deleted.** `CleanupAlertEvents` picked expired events in a CTE and ran `DELETE FROM alert_events ae USING doomed WHERE ae.id = doomed.id`. The age test was only in the CTE. Under READ COMMITTED, when the `DELETE` reaches a row that another transaction updated and committed after the statement's snapshot, PostgreSQL re-checks the `DELETE`'s own conditions on the new row version; it does not re-run the CTE. The only condition left was the ID join, so a resolved event reopened in that interval, with a `last_fired_at` after the cutoff, was deleted. That reopen had already committed: its caller had received the event's ID and may already have fanned out, so the event a notification was sent for disappears from the alert history.
 2. **Insert-or-update split into two statements: the fire is lost entirely.** The evaluator recorded a match as `INSERT ... ON CONFLICT DO NOTHING` and then, when the event already existed, an `UPDATE ... WHERE last_match_state = false` that reopened it. `DO NOTHING` takes no lock on the existing row, so retention could delete it between the two statements, and the `UPDATE` then matched nothing: no event was recorded and no caller received an ID, so nothing was notified. Running both statements in one transaction does not help: nothing holds the row between them.
 
-**Status: FIXED — `CleanupAlertEvents` locks its candidates in the CTE with `FOR UPDATE SKIP LOCKED` (`internal/store/queries/retention.sql`). `RecordAlertEvent` (one match) and `RecordActivationAlertEvents` (a page) record matches with one `INSERT ... ON CONFLICT ... DO UPDATE ... WHERE alert_events.last_match_state = false` statement each (`internal/store/queries/alert_rules.sql`).**
+**Status: FIXED — the queries of `CleanupAlertEvents` lock their candidates in the CTE with `FOR UPDATE SKIP LOCKED` (`internal/store/queries/retention.sql`). `RecordAlertEvent` (one match) and `RecordActivationAlertEvents` (a page) record matches with one `INSERT ... ON CONFLICT ... DO UPDATE ... WHERE alert_events.last_match_state = false` statement each (`internal/store/queries/alert_rules.sql`).**
 
 **Why It Matters:** Neither failure raises an error. With the split upsert, the fire is not recorded or notified until the CVE is evaluated again, which for a rule whose only conditions are on EPSS can be a long time. With the stale cleanup, the fire was recorded and possibly notified, and then its event is deleted. Both races need a delete and a writer to meet on one row within milliseconds, so tests that do not force the interleaving never see them. The tests force each interleaving:
 - The retention held-row test (`TestCleanupAlertEvents_SkipsEventHeldByWriter`, `internal/store/retention_test.go`) holds one expired event in an open reopen transaction and requires cleanup to finish while the writer still holds the row (`SKIP LOCKED`), deleting only the other expired event.
@@ -2562,6 +2581,42 @@ The same lock waits moved fire times. A new event took `now()` for `first_fired_
 
 ---
 
+### NOTIFY-31: An Event Written From an Earlier Reading of the CVE
+
+**The Flaw:** `evaluateRule` read the candidates, then the rule's open events, then recorded the matches and resolved the CVEs that did not match, each in a transaction of its own. A batch run can spend minutes between the read and a write. `ResolveAlertEvent` closed every open event of the rule and CVE, whatever its hash or age, on the strength of the first read.
+
+**Why It Matters:** A CVE that stopped matching and then matched again fired in realtime, and the batch run that had read it in between closed that event and sent "resolved" for a CVE that matches. In the other order, a run that had read a match recorded it after a newer evaluation had resolved it: an alert for a match that was over, and an open event. The same happened with an edited, disabled or deleted rule, a changed watchlist and an EPSS score. Comparing `material_hash` cannot find these: the score and the watchlist are not in it, and a CVE can return to the same hash.
+
+**The Fix:** The store takes an `AlertRecheck` (`internal/store/alert_rule.go`) and calls it in the transaction that writes. Under the org's feed lock it locks the rule's row if the rule is unchanged, then the CVE's row, and runs the rule's query for the CVE again; what that finds is written. The share locks make a merge, a rename, an EPSS update or an edit wait until the event is committed, so the evaluation of that change finds the event. A rename moves events before it changes the CVE's row, so it locks that row first and then looks for events (`moveAlertEvents`, `internal/merge/pipeline.go`). A page for a suspended org is judged again without locks on its CVEs, because a page can hold thousands; the next batch run evaluates a CVE that changes in that instant. Tests: `internal/alert/stale_judgement_test.go`, which places a change between the read and the writes on every path, and `internal/store/alert_event_recheck_test.go`, which forces the lock waits.
+
+**The Lesson:** A decision to close or open something is only as good as the state it was read from. When the read and the write are separate, read again under a lock that the state change waits for, or prove that no one else can have written meanwhile. A version number helps only if every input of the decision moves it.
+
+---
+
+### NOTIFY-32: A Run That Reaches Its Time Limit Cannot Write That It Did
+
+**The Flaw:** `evaluateBatchPath` wrote the alert cursor, the count of runs that had held it and each rule's run row with the job's context. When a run reached the worker pool's 10-minute limit, that context had ended, so all of these writes failed too. The next run started at the same cursor, with the same rules in the same order and at least as many CVEs.
+
+**Why It Matters:** The limit on held runs exists so that one failure cannot stop alerting for ever, and it never applied to the failure that repeats most reliably. Every rule after the slow part went without evaluation from then on, and the only trace was a failed job.
+
+**The Fix:** Two parts. What a job writes about its own end goes on `worker.OutcomeContext`, a short context that the job's limit does not end. And a pass over the changed CVEs is cut into runs of 30 seconds that save the rule and the CVE they reached (`evalPass`, `internal/alert/evaluator.go`), so a pass that is longer than one job still ends, and every rule gets its turn. A rule whose statement uses up the job's time counts as failed for the pass; a shutdown is no failure and saves the position. Tests: `internal/alert/batch_pass_test.go`.
+
+**The Lesson:** For each limit on a job, ask what the job writes after it hits the limit, with which context, and whether the next run gets further than this one did. Writing the failure down is not enough if the retry does the same work in the same order.
+
+---
+
+### NOTIFY-33: Retention Deletes a Row That Still Holds State
+
+**The Flaw:** Retention deleted `alert_events` rows 365 days after their last fire, open or not. An event is a log entry, but an open one is also what tells the evaluator that the rule has already fired for the CVE.
+
+**Why It Matters:** A CVE that still matched fired again at its next change, a year after the first alert, and one that stopped matching sent no resolution, because there was no open event to resolve.
+
+**The Fix:** `resolved_at` holds when an event closed, and the age of a resolved event counts from there. An open event stays unless no evaluation can resolve it: its rule has been deleted or not evaluated for the whole window, its CVE is not in `cves`, or a newer open event of the rule and CVE stands for it, which a suppressed event cannot do for a delivered one, because closing suppressed events alone sends no resolution (`CleanupUnresolvableAlertEvents`, `internal/store/queries/retention.sql`). Tests: `internal/store/alert_event_retention_test.go`.
+
+**The Lesson:** Before a table gets an age limit, list who reads its rows to decide something. Rows in use are kept until the state they hold has ended, and then age from that end. Then list the ways the end can fail to come, or the kept rows grow without limit.
+
+---
+
 ### Review Checklist
 
 - [ ] Activation scan runs in silent mode (writes `alert_events` but does NOT enqueue notification deliveries)?
@@ -2588,6 +2643,9 @@ The same lock waits moved fire times. A new event took `now()` for `first_fired_
 - [ ] A row-limited digest or report query carries the match count before the limit, and renderers report that count rather than the number of rows (NOTIFY-23)?
 - [ ] A `FOR UPDATE SKIP LOCKED` claim either marks the row as taken before it commits or runs the work inside the claiming transaction; and slow reads come before the row lock, with a check under the lock that their inputs have not changed (NOTIFY-24)?
 - [ ] State that decides each event of a long run (such as org suspension) is read in the transaction that writes the event, under a lock the state change waits for, not taken from the value read when the run loaded its rules; and a timestamp that orders writes is taken after those locks (`statement_timestamp()`, not `now()`) (NOTIFY-26)?
+- [ ] A write that opens or closes an alert event judges the match again in its own transaction, under locks that a change of the CVE and an edit of the rule wait for (`AlertRecheck`), and does not rely on what the run read earlier (NOTIFY-31)?
+- [ ] A job writes its cursor, its failure count and its run rows on `worker.OutcomeContext`, and a run that always reaches the job's time limit still gets further each time (NOTIFY-32)?
+- [ ] Retention keeps a row while another component reads it as state, and ages it from the end of that state; rows whose state cannot end are deleted too (NOTIFY-33)?
 - [ ] Whether an alert event's fan-out is still owed is read from the event (`fanout_payload` not null on an open event), and the claim that clears it commits with the deliveries; nothing infers a fan-out from delivery rows or their timestamps; a resolution's deliveries commit with the resolve (NOTIFY-27)?
 - [ ] Every occurrence of a recurring schedule is built from the stored time of day and a calendar date, never from the previous occurrence, and is tested at a time a clock change skips (NOTIFY-28)?
 - [ ] A long job writes its result only if the input it read is unchanged, compared in the writing statement and not by status alone, and a request that arrives while the job runs causes another run (`EnqueueJobOrRerun`) (NOTIFY-29)?
@@ -3438,6 +3496,10 @@ These findings were predictive. Many proved accurate when implementation began; 
 | 2026-12-25 | Resolution enqueued with the resolve | Notification (NOTIFY-27 updated) | Empirical — a delivery insert refused by the database after the resolve committed lost the resolution, on the batch and realtime paths |
 | 2026-12-25 | Rule edited during its activation scan | Notification (NOTIFY-29) | Empirical — a rule disabled, changed and enabled during its scan became active with no scan of its conditions, and the second activation job was dropped |
 | 2026-12-25 | Gaps before, during and after an activation scan | Notification (NOTIFY-30) | Empirical — review of the activation scan; each gap was reproduced by a failing test |
+| 2026-12-25 | Alert events written from an earlier reading | Notification (NOTIFY-31) | Empirical — with a change placed between an evaluation's read and its writes, a newer fire was closed with a false resolution and an ended match fired, on the realtime, batch and EPSS paths |
+| 2026-12-25 | Batch run at the job's time limit | Notification (NOTIFY-32) | Empirical — with a job limit shorter than one rule's evaluation, the cursor, the held-run count and the run rows were never written, and the next run did the same work again |
+| 2026-12-25 | Retention of open alert events | Notification (NOTIFY-33) | Empirical — after a cleanup, the same match fired a second time and the end of the match sent nothing |
+| 2026-12-25 | Review of what feed adapters pass over | Feeds (FEED-30) | Source trace and tests — in every adapter, a record that could not be read, or that had no ID, was passed over with a log line at most while the run succeeded |
 
 ## A.3 Meta-Observations on the Review Process
 
@@ -3477,14 +3539,14 @@ All pitfalls by domain, with entry count and key themes. For detailed status per
 
 | Section | Entries | Key Themes |
 |---------|---------|------------|
-| §1 Feed Adapters | FEED-1 – FEED-29 | Streaming JSON (Token/More), ZIP temp-file bridging, timestamp parsing, null bytes, alias PK resolution, NVD rate limits/cursors, one-page-per-Fetch, response body drain, range dedupe and withdrawal semantics, upstream JSON kept on v1 `encoding/json`, non-finite scores dropped, one source ID per CVE, CSAF note `category`, cursors that never pass unread records, date filters that compare the publication date |
+| §1 Feed Adapters | FEED-1 – FEED-30 | Streaming JSON (Token/More), ZIP temp-file bridging, timestamp parsing, null bytes, alias PK resolution, NVD rate limits/cursors, one-page-per-Fetch, response body drain, range dedupe and withdrawal semantics, upstream JSON kept on v1 `encoding/json`, non-finite scores dropped, one source ID per CVE, CSAF note `category`, cursors that never pass unread records, date filters that compare the publication date |
 | §2 Database & Query | DB-1 – DB-30 | EPSS two-statement pattern + advisory locks, FTS isolation, RLS dual-layer (org_id + SET LOCAL), transaction helper selection, IS DISTINCT FROM guards, CREATE INDEX CONCURRENTLY, soft-delete partial indexes, ANY() arrays, nullable zero-value, bounded btree keys over feed text, cleanup deletes and upserts safe against a concurrent writer, literal prefixes without LIKE |
 | §3 Auth & Security | AUTH-1 – AUTH-38 | JWT WithValidMethods, argon2 semaphore (non-blocking), refresh JTI + theft detection, OAuth state/nonce, API keys (opaque + sha256), webhook HMAC + redirect SSRF, identity by provider_user_id, atomic token consumption, security code dedup, enumeration-safe error paths, in-memory state eviction/normalization, DBSC status codes and single-use challenges, registration bound by challenge and refresh cookie, no session end from unauthenticated refusals, 503 for server faults, earlier session ended on hand-over to another identity, org-configured identity provider URLs fetched only through the SSRF-safe client, credential-bearing request IDs replaced before adoption |
 | §4 API & HTTP | API-1 – API-19 | WithoutCancel for background goroutines, PATCH pointer types, RequestSize + Slowloris timeouts, keyset pagination composite cursor, pgx SimpleProtocol, unique constraint → 409, PATCH/POST validation parity, API contract consistency, admin dynamic resource discovery, commit-order polling cursor, fresh context for in-process dispatch, one decoder for a value validated and used in different places, validator and decoder agreeing on member names (security: API-15), `UnmarshalJSONFrom` for v2 strictness, `omitzero` + `nullable:"false"`, own wording for json/v2 errors |
-| §5 Notification & Alert | NOTIFY-1 – NOTIFY-30 | Activation scan (silent + async + paginated + zombie sweep), EPSS separate evaluator, dry-run isolation, rejected CVE filter, webhook delivery (3-phase + timeout + MaxConnsPerHost + body drain), fan-out (WaitGroup + per-channel continue), debounce, soft-delete channels, retry jitter, evaluator cursor re-scan window, digest re-scan window with sent-version list, digest total count beyond the row limit, digest claim held for the whole run, alert debounce index over open batches only, per-event state read in the writing transaction, fan-out obligation recorded on the event and claimed with its deliveries, recurring runs built from their calendar date, long job result tied to the input it read |
+| §5 Notification & Alert | NOTIFY-1 – NOTIFY-33 | Activation scan (silent + async + paginated + zombie sweep), EPSS separate evaluator, dry-run isolation, rejected CVE filter, webhook delivery (3-phase + timeout + MaxConnsPerHost + body drain), fan-out (WaitGroup + per-channel continue), debounce, soft-delete channels, retry jitter, evaluator cursor re-scan window, digest re-scan window with sent-version list, digest total count beyond the row limit, digest claim held for the whole run, alert debounce index over open batches only, per-event state read in the writing transaction, fan-out obligation recorded on the event and claimed with its deliveries, recurring runs built from their calendar date, long job result tied to the input it read, job outcome written after the time limit, retention of rows that hold state |
 | §6 Architecture & Ops | ARCH-1 – ARCH-49 | RLS deployment config, timezone/automemlimit/SimpleProtocol imports, migration locks, DST-safe scheduling, connection pool sizing, statement timeout, rate limiter eviction, feature flag enforcement points, infrastructure-consumer connection, silent error suppression, config constant invariants, goroutine lifecycle (WithoutCancel + join + semaphore + timeout), stable bytes for hash inputs (v1 marshal, RFC 8785, v2 map order), hash inputs reduced to what is material |
 
-**Total: 195 pitfall IDs across 6 domains (FEED 29, DB 30, AUTH 38, API 19, NOTIFY 30, ARCH 49); DB-23 and ARCH-27 point to other entries.**
+**Total: 199 pitfall IDs across 6 domains (FEED 30, DB 30, AUTH 38, API 19, NOTIFY 33, ARCH 49); DB-23 and ARCH-27 point to other entries.**
 
 ---
 

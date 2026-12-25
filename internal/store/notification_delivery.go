@@ -97,12 +97,16 @@ func (s *Store) upsertOpenBatch(ctx context.Context, query string, orgID, ruleID
 //
 // Locks: the org row (shared), then the event row, then the channels' open alert batch
 // rows in channel-ID order, so two fan-outs on one rule take them in the same order. Event
-// writers take the org's feed lock, the org row (shared) and then event rows; of them only
-// ResolveAlertEvent goes on to batch rows, the open resolution batches, also in channel-ID
-// order. A suspend or unsuspend takes only the org row. The delivery worker takes batch
-// rows with SKIP LOCKED and never takes event rows. Every path that takes two of these
-// locks takes them in the order feed lock, org row, event row, batch rows, so no wait
-// cycle is possible.
+// writers take the org's feed lock, the org row (shared), for a match that is judged again
+// the rule's row and one CVE's row (shared, see AlertRecheck), and then event rows; of them
+// only ResolveAlertEvent goes on to batch rows, the open resolution batches, also in
+// channel-ID order. A suspend or unsuspend takes only the org row. An edit of a rule takes
+// the rule's row and none of the others. A merge takes the feed locks of the orgs whose
+// events it moves, if any, before the first CVE row; to start over with more orgs it first
+// releases both. An EPSS update takes only CVE rows.
+// The delivery worker takes batch rows with SKIP LOCKED and never takes event rows. Every
+// path that takes two of these locks takes them in the order feed lock, org row, rule row,
+// CVE row, event row, batch rows, so no wait cycle is possible.
 // Worker path: uses bypass_rls since this is called from the dispatcher.
 func (s *Store) FanOutAlertEvent(ctx context.Context, orgID, eventID uuid.UUID, onlyIfOpen bool, debounceSeconds int) (claimed bool, err error) {
 	err = s.withBypassRawTx(ctx, func(tx *sql.Tx) error {

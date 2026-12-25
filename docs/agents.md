@@ -224,7 +224,7 @@ Rules:
 - Filters apply to each event's current state. A poller that filters on `last_match_state=true` does not see resolves. To see resolves, do not filter on state.
 - `since` compares `last_fired_at`, which a resolve does not change. So `since` can hide a recent resolve of an event that last fired before it.
 - When a CVE is renamed, its events move to the new CVE ID, each at a new feed position. An event that would collide with an existing event of the same rule and material hash under the new ID is not moved, and stays under the old CVE ID. If it is open, it is closed (`last_match_state` false) at a new feed position. If it is already resolved, it keeps its existing feed position, so no feed entry reports the rename for it.
-- Retention deletes events, open or resolved, whose last fire is older than the org's alert-event retention period. A deletion has no feed entry. A poller that keeps open events must reconcile from time to time: read the events again without `after`, and match them by `id`.
+- Retention deletes an event once it has been resolved for longer than the org's alert-event retention period, and an open event only if it last fired longer ago than that and can no longer resolve: its rule was deleted or switched off that long ago, its CVE ID no longer exists, or a later open event of the same rule and CVE took its place. A deletion has no feed entry. A poller that keeps open events must reconcile from time to time: read the events again without `after`, and match them by `id`.
 - Resuming from an older cursor after a crash can return some events again. The upsert by `id` absorbs them.
 - `limit` is from 1 to 1000, default 100. With `expand=rule`, `limit` is at most 100.
 - An `after` value the server cannot decode is refused with 400 and problem type `urn:cvert:error:invalid_cursor`. The stored position is unusable: start again without `after`, and reconcile by `id`.
@@ -271,6 +271,7 @@ A package is unique on a watchlist by ecosystem and package name. Its identity a
 
 What a change does to alerts:
 
+- Change items only while every rule bound to the watchlist has the `status` `active` (`GET /orgs/{org_id}/alert-rules/{id}`). A rule that was just created or enabled, or whose conditions or watchlists changed, is `activating` until its first scan ends. That scan records the CVEs that already match and sends no alert for them, and this includes CVEs added to the watchlist during the scan. To be alerted about CVEs that already match, create the rule, wait until it is `active`, and then push the list.
 - CVE items: rules bound to the watchlist stay active and are not re-activated. They consider added CVE items at their next evaluation run, under the ordinary event rules: a CVE that already has an open event for a rule at the same material hash does not fire again. A removed CVE item is evaluated again at the next run too, which can resolve its event.
 - Package and CPE items: adding or removing one starts no scan of the CVEs already in the corpus, and resolves no event at once. An existing CVE is evaluated against the changed list only when some other path selects it: the CVE changes, or it falls inside the two-minute window that the batch and EPSS scans re-read behind their cursors.
 

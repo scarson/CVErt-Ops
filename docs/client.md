@@ -108,7 +108,7 @@ To keep a copy of the events in step:
 1. Poll without `--after`. Upsert each entry into your copy by event `id`, processing entries in the printed order, so that the last occurrence of an ID decides its state: an event that changes while `--all` walks the pages can appear twice, and every occurrence is printed.
 2. Commit the effects of the page, then store its `next_cursor`. Store it only after the commit, so that a crash does not skip a page.
 3. Poll again with `--after` set to the stored cursor, with the same filters as the poll that produced it.
-4. Read the events again without `--after` from time to time, matching them by `id`: retention deletes events, open or resolved, and a deletion has no feed entry.
+4. Read the events again without `--after` from time to time, matching them by `id`: retention deletes events that resolved long ago and old open events that can no longer resolve, and a deletion has no feed entry.
 
 Rules:
 
@@ -125,6 +125,8 @@ Rules:
 `watchlists list` lists the org's watchlists, and `watchlists items list <watchlist-id>` one watchlist's items, with `--cursor`, `--all` and `--limit` (1 to 20 for watchlists, 1 to 50 for items); `--type package|cpe|cve` lists items of one type. A watchlist ID that is not a UUID, a `--limit` outside the route's bounds, `--limit` with `--all`, and an empty or unknown `--type` exit 2 before any request. A cursor the server cannot use exits 8: list again without `--cursor`.
 
 ### Changing a watchlist's items
+
+Wait until every rule bound to the watchlist is `active` (`rules list` shows the status) before adding CVEs that should alert. While a rule is `activating`, its first scan records the CVEs that match, those added meanwhile included, and sends no alert for them.
 
 These commands need a key whose role is member or above (a watch-scoped key may use them), and print JSON whatever `--output` says. Every item, ID and input is checked before the first request (a UUID must be the whole argument, and every item value valid UTF-8), and nothing is sent when any is refused (exit 2).
 

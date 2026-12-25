@@ -479,8 +479,8 @@ type fallbackStore struct {
 	fired []string
 }
 
-func (s *fallbackStore) RecordSuspendedOrgAlertEvents(ctx context.Context, orgID, ruleID uuid.UUID, matches []store.AlertEventMatch) (int64, bool, error) {
-	written, suspended, err := s.AlertRuleStore.RecordSuspendedOrgAlertEvents(ctx, orgID, ruleID, matches)
+func (s *fallbackStore) RecordSuspendedOrgAlertEvents(ctx context.Context, orgID, ruleID uuid.UUID, matches []store.AlertEventMatch, recheck *store.AlertRecheck) (int64, bool, error) {
+	written, suspended, err := s.AlertRuleStore.RecordSuspendedOrgAlertEvents(ctx, orgID, ruleID, matches, recheck)
 	if err == nil {
 		s.mu.Lock()
 		s.pages = append(s.pages, pageCall{ruleID: ruleID, written: written, orgSuspended: suspended})
@@ -489,8 +489,8 @@ func (s *fallbackStore) RecordSuspendedOrgAlertEvents(ctx context.Context, orgID
 	return written, suspended, err
 }
 
-func (s *fallbackStore) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, payload json.RawMessage) (uuid.UUID, bool, error) {
-	id, suppressed, err := s.AlertRuleStore.RecordAlertEvent(ctx, orgID, ruleID, cveID, materialHash, payload)
+func (s *fallbackStore) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, payload json.RawMessage, recheck *store.AlertRecheck) (uuid.UUID, bool, error) {
+	id, suppressed, err := s.AlertRuleStore.RecordAlertEvent(ctx, orgID, ruleID, cveID, materialHash, payload, recheck)
 	if err != nil || id == uuid.Nil {
 		return id, suppressed, err
 	}
@@ -538,7 +538,7 @@ func TestStaleSuspensionHint_FallbackRecordsEachMatch(t *testing.T) {
 	}
 	f.ingestScore(t, ctx, lowCVE, 2.0)
 	f.runBatch(t, ctx)
-	if _, err := f.tdb.ResolveAlertEvent(ctx, rule.ID, f.orgID, resolvedCVE, nil); err != nil {
+	if _, err := f.tdb.ResolveAlertEvent(ctx, rule.ID, f.orgID, resolvedCVE, nil, nil); err != nil {
 		t.Fatalf("ResolveAlertEvent: %v", err)
 	}
 	f.ingestScore(t, ctx, newCVE, 9.0)

@@ -29,12 +29,17 @@ type FeedAdapter interface {
 }
 
 type FetchResult struct {
-    Patches    []CanonicalPatch
-    RawPayload json.RawMessage
-    SourceMeta SourceMeta
-    NextCursor json.RawMessage // nil if no more pages
+    Patches      []CanonicalPatch  // each carries its own RawPayload
+    MalformedIDs int               // custom feeds only: records left out for their CVE ID
+    Unreadable   UnreadableRecords // records the adapter could not read; add with Unreadable.Add
+    Incomplete   error             // why the records after Patches could not be read, or nil
+    SourceMeta   SourceMeta
+    NextCursor   json.RawMessage   // never nil: on the last page, the position the next run starts from
+    LastPage     bool              // true on the last page of a run
 }
 ```
+
+Never pass over a record with only a log line: count it in `Unreadable`, and the handler applies the limit, the cursor and the report (PLAN.md §3.3 "Records that cannot be read", pitfall FEED-30). An answer without the place where the records are is an error. An answer that has the place and no records in it is an empty feed, and succeeds.
 
 ---
 
@@ -124,9 +129,11 @@ Configure the limiter based on upstream API constraints. Rate limiters are per-a
 
 **Never** `json.Unmarshal(body, &bigSlice)` — buffers entire response.
 
+Read each response through `feed.LimitBody(resp.Body, max)`, never `io.LimitReader`: a response over the limit must fail with an error that says so.
+
 For feeds with a top-level JSON **object** wrapping an array (NVD, KEV):
 ```go
-dec := json.NewDecoder(resp.Body)
+dec := json.NewDecoder(feed.LimitBody(resp.Body, maxPageSize))
 // Navigate to the target array key
 for {
     t, err := dec.Token()
@@ -136,7 +143,13 @@ for {
 if _, err := dec.Token(); err != nil { return err } // consume opening '['
 for dec.More() {
     var record FeedRecord
-    if err := dec.Decode(&record); err != nil { return err }
+    unreadable, err := feed.DecodeRecord(dec, &record)
+    if err != nil { return err } // or return the records before it with Incomplete set
+    if unreadable == nil { unreadable = feed.CheckCVEID(record.ID) }
+    if unreadable != nil {
+        page.unreadable.Add(log, "skipping unreadable record", unreadable, "feed", SourceName, "cve_id", feed.CutForLog(record.ID))
+        continue
+    }
     // process one record
 }
 if _, err := dec.Token(); err != nil { return err } // consume closing ']'
@@ -216,5 +229,7 @@ Include tests for:
 - Withdrawn/rejected record handling (scores nulled out)
 - Streaming parse (verify only one record in memory at a time — mock small fixture)
 - Rate limiter is configured and non-nil
+- A record of another JSON type, or without a usable ID, between two good ones: counted in `Unreadable`, and both good ones returned
+- Malformed JSON in the middle of a page, an answer without the records' place, and an answer with no records
 
 Use recorded HTTP response fixtures, not live API calls.

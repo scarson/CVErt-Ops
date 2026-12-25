@@ -1,4 +1,4 @@
-// ABOUTME: Tracks the records that one feed run leaves out because they cannot be stored.
+// ABOUTME: Tracks the records that one feed run leaves out because they cannot be read or stored.
 // ABOUTME: Decides when they are too many for the run to succeed, and reports them to the operator.
 package ingest
 
@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/scarson/cvert-ops/internal/feed"
@@ -17,7 +18,14 @@ import (
 // leftOutCounts counts records that were left out.
 type leftOutCounts struct {
 	refused      int // records whose own data cannot be stored
-	malformedIDs int // records the adapter left out for their CVE ID
+	unreadable   int // records that the adapter could not read
+	malformedIDs int // records of a custom feed whose CVE ID is malformed
+}
+
+// limited is how many of the records count towards the limit of a run. A malformed CVE ID
+// does not: a custom feed can hold any number of them.
+func (c leftOutCounts) limited() int {
+	return c.refused + c.unreadable
 }
 
 // leftOutRecords is what one feed run left out. The records are not remembered between
@@ -26,8 +34,8 @@ type leftOutRecords struct {
 	run    leftOutCounts // on every page read
 	passed leftOutCounts // on the completed pages, which no later run reads again
 
-	lastRefusal  error           // the reason of the last refused record
-	firstPage    json.RawMessage // the cursor that reads the page of the first refused record
+	lastReason   error           // why the last refused or unreadable record was left out
+	firstPage    json.RawMessage // the cursor that reads the page of the first such record
 	runStart     json.RawMessage // the cursor the run started with
 	continuesRun bool            // the run started where one that did not finish left off
 }
@@ -60,11 +68,30 @@ func (l *leftOutRecords) refuse(feedName string, patch feed.CanonicalPatch, page
 		"source_id", feed.CutForLog(patch.SourceID),
 		"error", reason,
 	)
-	if l.run.refused == 0 {
+	if l.run.limited() == 0 {
 		l.firstPage = pageCursor
 	}
 	l.run.refused++
-	l.lastRefusal = reason
+	l.lastReason = reason
+}
+
+// addPage counts the records that the adapter left out of a page, read with pageCursor. The
+// adapter has logged them.
+func (l *leftOutRecords) addPage(page *feed.FetchResult, pageCursor json.RawMessage) {
+	l.run.malformedIDs += page.MalformedIDs
+	if page.Unreadable.Count == 0 {
+		return
+	}
+	if l.run.limited() == 0 {
+		l.firstPage = pageCursor
+	}
+	l.run.unreadable += page.Unreadable.Count
+	l.lastReason = page.Unreadable.Last
+}
+
+// overLimit reports whether the run left out more records than any run may.
+func (l *leftOutRecords) overLimit() bool {
+	return l.run.limited() > feed.MaxLeftOutRecords
 }
 
 // completePage records that the run finished a page, so its cursor moves past it.
@@ -72,9 +99,9 @@ func (l *leftOutRecords) completePage() {
 	l.passed = l.run
 }
 
-// tooMany returns an error when the refused records point at a defect rather than at the
-// records themselves, and the cursor from which a later run reads them all again. stored
-// is how many records the run stored, unchanged ones included.
+// tooMany returns an error when the refused and unreadable records point at a defect rather
+// than at the records themselves, and the cursor from which a later run reads them all
+// again. stored is how many records the run stored, unchanged ones included.
 //
 // They are too many above feed.MaxLeftOutRecords. In a run too small to get there they are
 // too many when they are more than half of the records it tried. That does not hold for
@@ -82,36 +109,57 @@ func (l *leftOutRecords) completePage() {
 // does it hold for a run that continues an earlier one: it reads only what was left of the
 // feed, and two bad records on the last page would keep it from ever finishing.
 func (l *leftOutRecords) tooMany(stored int32) (returnTo json.RawMessage, err error) {
+	leftOut := l.run.limited()
 	switch {
-	case l.run.refused > feed.MaxLeftOutRecords:
+	case l.overLimit():
 		returnTo = l.firstPage
-	case l.run.refused >= 2 && l.run.refused > int(stored) && !l.continuesRun:
+	case leftOut >= 2 && leftOut > int(stored) && !l.continuesRun:
 		// Not to the page: a run from there would count as one that continues.
 		returnTo = l.runStart
 	default:
 		return nil, nil
 	}
-	return returnTo, fmt.Errorf("%d records cannot be stored and %d were stored, which points at a defect and not at the records; the last one: %w",
-		l.run.refused, stored, l.lastRefusal)
+	cannotBe := "read or stored"
+	switch {
+	case l.run.unreadable == 0:
+		cannotBe = "stored"
+	case l.run.refused == 0:
+		cannotBe = "read"
+	}
+	return returnTo, fmt.Errorf("%d records cannot be %s and %d were stored, which points at a defect and not at the records; the last one: %w",
+		leftOut, cannotBe, stored, l.lastReason)
 }
 
 // summary describes the records left out for the feed's fetch log, or returns "" when
 // there are none.
 func (c leftOutCounts) summary() string {
+	reasons := []struct {
+		count             int
+		one, many, listed string
+	}{
+		{c.refused, "its data cannot be stored", "their data cannot be stored", "data that cannot be stored"},
+		{c.unreadable, "its data cannot be read", "their data cannot be read", "data that cannot be read"},
+		{c.malformedIDs, "malformed CVE ID", "malformed CVE ID", "malformed CVE ID"},
+	}
+	total := 0
+	var one, many string
+	var listed []string
+	for _, r := range reasons {
+		if r.count > 0 {
+			total += r.count
+			one, many = r.one, r.many
+			listed = append(listed, fmt.Sprintf("%s (%d)", r.listed, r.count))
+		}
+	}
 	switch {
-	case c.malformedIDs == 0 && c.refused == 0:
+	case total == 0:
 		return ""
-	case c.malformedIDs == 0 && c.refused == 1:
-		return "1 record left out: its data cannot be stored"
-	case c.malformedIDs == 1 && c.refused == 0:
-		return "1 record left out: malformed CVE ID"
-	case c.malformedIDs == 0:
-		return fmt.Sprintf("%d records left out: their data cannot be stored", c.refused)
-	case c.refused == 0:
-		return fmt.Sprintf("%d records left out: malformed CVE ID", c.malformedIDs)
+	case total == 1:
+		return "1 record left out: " + one
+	case len(listed) == 1:
+		return fmt.Sprintf("%d records left out: %s", total, many)
 	default:
-		return fmt.Sprintf("%d records left out: data that cannot be stored (%d), malformed CVE ID (%d)",
-			c.refused+c.malformedIDs, c.refused, c.malformedIDs)
+		return fmt.Sprintf("%d records left out: %s", total, strings.Join(listed, ", "))
 	}
 }
 
@@ -126,5 +174,6 @@ func (c leftOutCounts) appendTo(failure string) string {
 // count adds the records to the feed's metrics.
 func (c leftOutCounts) count(feedName string) {
 	metrics.FeedRecordsLeftOutTotal.WithLabelValues(feedName, metrics.LeftOutRefused).Add(float64(c.refused))
+	metrics.FeedRecordsLeftOutTotal.WithLabelValues(feedName, metrics.LeftOutUnreadable).Add(float64(c.unreadable))
 	metrics.FeedRecordsLeftOutTotal.WithLabelValues(feedName, metrics.LeftOutMalformedID).Add(float64(c.malformedIDs))
 }

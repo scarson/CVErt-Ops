@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,13 +21,6 @@ import (
 	"github.com/scarson/cvert-ops/internal/feed"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
-
-// maxIndexedPackageNameBytes keeps a stored package name under the btree row limit
-// of cve_affected_packages_check_idx, which indexes the folded name. Folding can make
-// a name longer (lower-casing Ⱥ turns 2 bytes into 3), so the limit leaves room for
-// that. No registry allows a name near this length, and a watchlist item, matched by
-// its exact folded name of at most 255 characters, cannot match a longer one.
-const maxIndexedPackageNameBytes = 1024
 
 // Ingest merges a single source patch into the canonical CVE corpus.
 // It executes all steps within a single database/sql transaction protected by
@@ -46,13 +38,27 @@ const maxIndexedPackageNameBytes = 1024
 //  8. Delete + re-insert child tables — references, packages, CPEs, CPE matches, CNA affected
 //     8.5. Upsert vendor enrichment — optional, only vendor-specific adapters
 //  9. Apply staged EPSS — drain epss_staging for this CVE (always delete)
-//  10. Upsert FTS index — update cve_search_index (IS DISTINCT FROM guard)
+//  10. Upsert FTS index — update cve_search_index (IS DISTINCT FROM guard) from bounded text (searchTextOf)
+//
+// A value too long for its index is left out with a warning and the rest is stored
+// (dropUnindexable). A record whose CVE ID or source ID is too long is refused with ErrIDTooLong.
 func Ingest(
 	ctx context.Context,
 	s Store,
 	patch feed.CanonicalPatch,
 	sourceName string,
 ) error {
+	// A feed with no native advisory ID identifies its row by the CVE.
+	sourceID := patch.SourceID
+	if sourceID == "" {
+		sourceID = patch.CVEID
+	}
+	if err := checkIDLengths(patch.CVEID, sourceID); err != nil {
+		return err
+	}
+
+	patch.AffectedPackages = withStorableEvents(patch.AffectedPackages)
+
 	// Serialize and sanitize normalized patch for cve_sources.normalized_json.
 	normalizedJSON, err := json.Marshal(patch)
 	if err != nil {
@@ -67,12 +73,6 @@ func Ingest(
 		return fmt.Errorf("merge: patch for %s holds a number Postgres cannot store", patch.CVEID)
 	}
 	normalizedJSON = storable
-
-	// A feed with no native advisory ID identifies its row by the CVE.
-	sourceID := patch.SourceID
-	if sourceID == "" {
-		sourceID = patch.CVEID
-	}
 
 	tx, err := s.DB().BeginTx(ctx, nil)
 	if err != nil {
@@ -155,11 +155,13 @@ func Ingest(
 				return fmt.Errorf("merge: vendor enrichment for %s is not storable JSON", patch.CVEID)
 			}
 		}
+		severity := indexableVendorValue(ctx, patch.CVEID, sourceName, "vendor severity", patch.VendorEnrichment.VendorSeverity)
+		fixState := indexableVendorValue(ctx, patch.CVEID, sourceName, "vendor fix state", patch.VendorEnrichment.VendorFixState)
 		if err := q.UpsertVendorEnrichment(ctx, generated.UpsertVendorEnrichmentParams{
 			CveID:          patch.CVEID,
 			SourceName:     sourceName,
-			VendorSeverity: dbutil.NullString(feed.StripNullBytes(derefString(patch.VendorEnrichment.VendorSeverity))),
-			VendorFixState: dbutil.NullString(feed.StripNullBytes(derefString(patch.VendorEnrichment.VendorFixState))),
+			VendorSeverity: dbutil.NullString(feed.StripNullBytes(derefString(severity))),
+			VendorFixState: dbutil.NullString(feed.StripNullBytes(derefString(fixState))),
 			Enrichment:     enrichmentJSON,
 		}); err != nil {
 			return fmt.Errorf("merge: upsert vendor enrichment: %w", err)
@@ -180,6 +182,9 @@ func canonicalize(ctx context.Context, q *generated.Queries, cveID string) error
 	resolved, err := resolve(sources)
 	if err != nil {
 		return fmt.Errorf("merge: resolve sources: %w", err)
+	}
+	for _, v := range resolved.leftOut {
+		v.log(ctx, cveID)
 	}
 
 	// Step 5: compute material_hash.
@@ -278,14 +283,7 @@ func canonicalize(ctx context.Context, q *generated.Queries, cveID string) error
 	if err := q.DeleteCVEAffectedPackages(ctx, cveID); err != nil {
 		return fmt.Errorf("merge: delete affected packages: %w", err)
 	}
-	stored := make([]feed.AffectedPackage, 0, len(resolved.AffectedPackages))
 	for _, pkg := range resolved.AffectedPackages {
-		if len(pkg.PackageName) > maxIndexedPackageNameBytes {
-			slog.WarnContext(ctx, "merge: package name too long to index, entry left out",
-				"cve_id", cveID, "ecosystem", pkg.Ecosystem, "name_bytes", len(pkg.PackageName))
-			continue
-		}
-		stored = append(stored, pkg)
 		if err := q.InsertAffectedPackage(ctx, generated.InsertAffectedPackageParams{
 			CveID:        cveID,
 			Ecosystem:    pkg.Ecosystem,
@@ -304,7 +302,7 @@ func canonicalize(ctx context.Context, q *generated.Queries, cveID string) error
 	// Record the first sighting of each distribution fix. This insert never changes
 	// an existing row, so a fix keeps the date of the first merge that showed it,
 	// even after its sources stop listing it.
-	if fixes := fixFirstSeenParams(cveID, stored); len(fixes.FixedVersions) > 0 {
+	if fixes := fixFirstSeenParams(cveID, resolved.AffectedPackages); len(fixes.FixedVersions) > 0 {
 		if err := q.InsertCVEFixFirstSeen(ctx, fixes); err != nil {
 			return fmt.Errorf("merge: record fix first seen: %w", err)
 		}
@@ -355,12 +353,16 @@ func canonicalize(ctx context.Context, q *generated.Queries, cveID string) error
 
 	// Step 10: update FTS index. IS DISTINCT FROM guard in SQL prevents writing
 	// when tsvector content hasn't changed (e.g., only timestamps/scores changed).
-	pkgNames := collectPackageNames(resolved.AffectedPackages)
+	text := searchTextOf(derefString(resolved.DescriptionPrimary), resolved.CWEIDs, collectPackageNames(resolved.AffectedPackages))
+	if text.cut {
+		slog.WarnContext(ctx, "merge: text too long for the search index, a search does not find the end of it",
+			"cve_id", cveID, "limit_bytes", maxSearchTextBytes)
+	}
 	if err := q.UpsertCVESearchIndex(ctx, generated.UpsertCVESearchIndexParams{
 		CveID:        cveID,
-		Description:  derefString(resolved.DescriptionPrimary),
-		CweNames:     strings.Join(resolved.CWEIDs, " "),
-		PackageNames: strings.Join(pkgNames, " "),
+		Description:  text.description,
+		CweNames:     text.cweNames,
+		PackageNames: text.packageNames,
 	}); err != nil {
 		return fmt.Errorf("merge: upsert search index: %w", err)
 	}
@@ -509,7 +511,7 @@ func collectPackageNames(pkgs []feed.AffectedPackage) []string {
 }
 
 // ftsPackageNames returns names de-duplicated and sorted bytewise. Merge and
-// the search index rebuild both order package names with it, so the same
+// the search index rebuild both order package names with it (searchTextOf), so the same
 // packages always produce the same tsvector regardless of database collation.
 func ftsPackageNames(names []string) []string {
 	sorted := slices.Clone(names)

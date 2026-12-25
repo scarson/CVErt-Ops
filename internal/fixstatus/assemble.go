@@ -14,6 +14,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/check"
 	"github.com/scarson/cvert-ops/internal/ecosystem"
 	"github.com/scarson/cvert-ops/internal/feed"
+	"github.com/scarson/cvert-ops/internal/merge"
 )
 
 // Source is the feed a package entry comes from. It is also the name reported
@@ -105,8 +106,8 @@ type Response struct {
 	Releases           []Release  `json:"releases"`
 	SourcesUnavailable []string   `json:"sources_unavailable"`
 	// UnparsedSourceIDs are the source_ids of the OSV and Red Hat cve_sources
-	// rows whose JSON could not be parsed, sorted and without duplicates, for the
-	// endpoint to log. It is not part of the response body. A Red Hat enrichment
+	// rows whose JSON could not be parsed, or that hold an entry too long for the
+	// merge to store, sorted and without duplicates, for the endpoint to log. It is not part of the response body. A Red Hat enrichment
 	// that cannot be parsed is not listed here: the CVE has one such row, and
 	// sources_unavailable names it.
 	UnparsedSourceIDs []string `json:"-"`
@@ -310,7 +311,9 @@ func Assemble(in Input, now time.Time) Response {
 // A GIT range gives no entry: its bounds are source commits, not shipped package
 // versions. A range with only an introduced version gives no entry in an
 // ecosystem whose feed lists only fixes (ecosystem.ListsFixesOnly): such a feed
-// does not state that a package has no fix.
+// does not state that a package has no fix. An entry that is too long for the merge to
+// store as sent (merge.StoresPackage) gives no entry either, and its row is returned with
+// the unparsed ones, so that the answer says some of the source's data is not shown.
 //
 // A row's published date dates a fix only when the row is a distribution fix
 // advisory (check.IsFixAdvisory). A per-CVE tracker record or a CVE record
@@ -330,6 +333,10 @@ func addOSV(es entries, rows []SourceRow) []string {
 		for _, ap := range patch.AffectedPackages {
 			// A GIT range holds source commits, not shipped package versions.
 			if !ecosystem.IsDistro(ap.Ecosystem) || ap.RangeType == "GIT" {
+				continue
+			}
+			if !merge.StoresPackage(ap) {
+				unparsed = append(unparsed, row.SourceID)
 				continue
 			}
 			status := FromRange(ap.Introduced, ap.Fixed, ap.LastAffected)

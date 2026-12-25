@@ -75,6 +75,27 @@ func TestParseTimeInvalidReturnsZero(t *testing.T) {
 	}
 }
 
+// JSON holds a year from 0 to 9999 only, so a time that UTC moves outside that range
+// could not be stored with its record.
+func TestParseTimeOutsideTheYearsJSONHoldsReturnsZero(t *testing.T) {
+	t.Parallel()
+
+	for _, s := range []string{"9999-12-31T23:59:59-05:00", "0000-01-01T00:00:00+01:00"} {
+		if got := ParseTime(s); !got.IsZero() {
+			t.Errorf("ParseTime(%q) = %v, want zero", s, got)
+		}
+	}
+	for _, s := range []string{"9999-12-31T23:59:59Z", "0000-01-01T00:00:00Z"} {
+		got := ParseTime(s)
+		if got.IsZero() {
+			t.Errorf("ParseTime(%q) = zero, want the time", s)
+		}
+		if _, err := json.Marshal(got); err != nil {
+			t.Errorf("ParseTime(%q) does not marshal: %v", s, err)
+		}
+	}
+}
+
 func TestParseTimeEmptyReturnsZero(t *testing.T) {
 	t.Parallel()
 
@@ -279,6 +300,8 @@ func TestIsCVEID(t *testing.T) {
 		{"cve-2024-1234", false},
 		{"CVE-24-1234", false},
 		{"CVE-2024-", false},
+		{"CVE-2024-" + strings.Repeat("9", 19), true},
+		{"CVE-2024-" + strings.Repeat("9", 20), false},
 		{"CVE-2024-1234\n", false},
 		{"CVE-2024-\xff", false},
 		{"GHSA-1234-5678-9012", false},
@@ -310,6 +333,20 @@ func TestResolveCanonicalIDNoAlias(t *testing.T) {
 	got := ResolveCanonicalID("GHSA-1234-5678-9012", []string{"PYSEC-2024-123"})
 	if got != "GHSA-1234-5678-9012" {
 		t.Errorf("ResolveCanonicalID = %q, want %q", got, "GHSA-1234-5678-9012")
+	}
+}
+
+// An alias with more digits than a CVE ID can have is not one. Taking it would lose the
+// record, whose other IDs are good.
+func TestResolveCanonicalIDPassesOverLongAlias(t *testing.T) {
+	t.Parallel()
+
+	long := "CVE-2024-" + strings.Repeat("0", 4096)
+	if got := ResolveCanonicalID("GHSA-1234-5678-9012", []string{long, "CVE-2024-12345"}); got != "CVE-2024-12345" {
+		t.Errorf("ResolveCanonicalID with a good alias too = %.40q, want CVE-2024-12345", got)
+	}
+	if got := ResolveCanonicalID("GHSA-1234-5678-9012", []string{long}); got != "GHSA-1234-5678-9012" {
+		t.Errorf("ResolveCanonicalID with the long alias alone = %.40q, want the native ID", got)
 	}
 }
 

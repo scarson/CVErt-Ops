@@ -655,6 +655,32 @@ func TestCheckAPI_ReturnsResults(t *testing.T) {
 	}
 }
 
+// TestCheckAPI_LongEcosystemIsNotReadAsNotAffected: an entry whose ecosystem is too long
+// to store may cover the version asked about, so beside a range that excludes the version
+// the answer is "cannot evaluate", not "not affected". It replaces the default logger,
+// so it does not run in parallel.
+func TestCheckAPI_LongEcosystemIsNotReadAsNotAffected(t *testing.T) {
+	testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	f := newSecurityFixture(t)
+	fixedIn := func(ecosystem, fixed string) feed.AffectedPackage {
+		return feed.AffectedPackage{Ecosystem: ecosystem, PackageName: "openssl", RangeType: "ECOSYSTEM", Introduced: "0", Fixed: fixed}
+	}
+	if err := merge.Ingest(t.Context(), f.db.Store, feed.CanonicalPatch{
+		CVEID: "CVE-2026-90011", SourceID: "DSA-90011-1", Status: "published",
+		AffectedPackages: []feed.AffectedPackage{
+			fixedIn("Debian:12", "3.0.1-1"),
+			fixedIn("Debian:12:"+testutil.RandomText(t, 4096, 'a', 26), "9.0-1"),
+		},
+	}, "osv"); err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+
+	results := mustCheck(t, f, `{"items":[{"ecosystem":"Debian:12","name":"openssl","version":"3.0.2-1"}]}`)
+	if got := results.Results[0]; got.Status != check.StatusCannotEvaluate || got.Counts.CannotEvaluate != 1 {
+		t.Errorf("status %q, counts %+v; want cannot_evaluate by one advisory", got.Status, got.Counts)
+	}
+}
+
 // TestCheckAPI_DoesNotLogItems: the items describe what an org runs, so no log
 // line may hold them, whatever the request's outcome. It replaces the default
 // logger, so it does not run in parallel.

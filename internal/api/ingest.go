@@ -4,6 +4,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -92,6 +93,11 @@ func (srv *Server) ingestHandler(w http.ResponseWriter, r *http.Request) {
 			&huma.ErrorDetail{Message: "source_name must not contain a null character", Location: "body.source_name"})
 		return
 	}
+	if len(req.SourceName) > merge.MaxSourceNameBytes {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
+			&huma.ErrorDetail{Message: fmt.Sprintf("source_name must be at most %d bytes", merge.MaxSourceNameBytes), Location: "body.source_name"})
+		return
+	}
 	if ingest.IsReservedSourceName(req.SourceName) {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 			&huma.ErrorDetail{Message: fmt.Sprintf("source_name %q is reserved", req.SourceName), Location: "body.source_name", Value: req.SourceName})
@@ -153,7 +159,17 @@ func (srv *Server) ingestHandler(w http.ResponseWriter, r *http.Request) {
 		patch := toCanonicalPatch(p)
 
 		// Call merge.Ingest for each valid patch.
-		if err := merge.Ingest(r.Context(), srv.store, patch, req.SourceName); err != nil {
+		err := merge.Ingest(r.Context(), srv.store, patch, req.SourceName)
+		if errors.Is(err, merge.ErrIDTooLong) {
+			resp.Rejected++
+			resp.Errors = append(resp.Errors, ingestError{
+				Index: i,
+				CVEID: p.CVEID,
+				Error: "cve_id is too long",
+			})
+			continue
+		}
+		if err != nil {
 			slog.ErrorContext(r.Context(), "ingest: merge failed",
 				"cve_id", p.CVEID, "source", req.SourceName, "error", err)
 			resp.Rejected++

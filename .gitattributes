@@ -10,5 +10,8 @@ internal/apiclient/gen/client.gen.go text eol=lf
 # The rule language reference is compared byte for byte with its generator's output (LF) by TestRuleCatalogCurrent.
 internal/mcpserver/rulelanguage.txt text eol=lf
 
+# The email templates are embedded as they are checked out, so every build sends the same bytes; TestRenderDigest_Title checks a line's end.
+internal/notify/templates/*.tmpl text eol=lf
+
 # The SPA's rule vocabulary is compared byte for byte with its generator's output (LF) by TestUIVocabularyCurrent.
 web/src/lib/alertRules/vocabulary.gen.ts text eol=lf

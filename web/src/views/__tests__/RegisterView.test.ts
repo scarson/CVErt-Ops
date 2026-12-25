@@ -22,6 +22,7 @@ vi.mock('@/lib/api/client', () => ({
 }))
 
 import client from '@/lib/api/client'
+import { ok } from '@/__tests__/fixtures'
 import { useAuthStore } from '@/stores/auth'
 import RegisterView from '@/views/RegisterView.vue'
 
@@ -276,6 +277,24 @@ describe('RegisterView', () => {
       await flushPromises()
 
       expect(wrapper.text()).toContain('Invalid credentials')
+      expect(mockPush).not.toHaveBeenCalled()
+    })
+
+    it('says that the login failed when the user cannot be loaded, as on a body that is not JSON', async () => {
+      mockClient.POST.mockImplementation((async (path: string) =>
+        ok(path === '/auth/login' ? { user_id: 'u1', pending: [] } : { user_id: 'u1' })) as any)
+      const wrapper = await mountRegister()
+      await flushPromises()
+      mockClient.GET.mockRejectedValue(new SyntaxError('Unexpected token <'))
+
+      await wrapper.find('input[type="email"]').setValue('user@example.com')
+      await wrapper.find('#password').setValue('abcdefghijklmnop')
+      await wrapper.find('#confirm-password').setValue('abcdefghijklmnop')
+      await wrapper.find('form').trigger('submit')
+      await flushPromises()
+
+      expect(mockClient.GET).toHaveBeenLastCalledWith('/auth/me')
+      expect(wrapper.get('[role="alert"]').text()).toBe('Login failed after registration')
       expect(mockPush).not.toHaveBeenCalled()
     })
 

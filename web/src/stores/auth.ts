@@ -152,7 +152,8 @@ export const useAuthStore = defineStore('auth', () => {
       setPendingSignIn(pending, data?.methods, email)
       return { success: false }
     }
-    const fetched = await fetchMe()
+    // The request rejects on a body that is not JSON, for example.
+    const fetched = await fetchMe().catch(() => false)
     return { success: fetched }
   }
 

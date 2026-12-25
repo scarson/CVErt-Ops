@@ -300,7 +300,7 @@ A deployment that enables the MCP endpoint offers a full-scope key three read-on
 - `validate_rule` validates a rule without saving it. Validation checks the rule's structure and DSL. A list value must hold at least one string and no null. Supplying watchlist IDs can satisfy the regex narrowing requirement. Validation does not establish that those IDs are valid UUIDs or identify live watchlists in this organization. Use `dry_run_rule` with the unsaved rule to check the watchlists and evaluate the rule without saving it. `valid: false` is an ordinary result, not a tool error.
 - `dry_run_rule` evaluates a saved rule (`rule_id`) or an unsaved one (`rule`), with an optional `lookback_days` from 1 to 365, and writes no event. A saved rule that cannot be evaluated as it is stored is a tool error with status 422 that lists what to correct. The candidate cap is 5,000 before regex post-filtering: when the whole-corpus answer is `partial`, its zero matches establish nothing; narrow the rule or restrict it to watchlists. Read both partial flags: a partial whole-corpus answer can come with a complete look-back, and a partial look-back has `days`, `since`, `basis` and `partial` and no counts. The look-back counts current matches published in the window, excluding CVEs with a missing or future publication date; it does not replay past evaluations, predict notifications or count existing events. The server runs two dry-runs at a time across all orgs (`dry_run_busy`, which the tool waits for) and limits each evaluation statement to ten seconds (`dry_run_time_limit`: narrow the rule or the look-back).
 
-Each request these tools send that the org's rate limiter admits spends one token, a smaller page or a busy retry included; a request the limiter refuses spends none.
+Each request these tools send that the org's rate limiter admits spends one token, a smaller page or a busy retry included; a request the limiter refuses spends none. A tool call that sends no request, because the tool is unknown or its arguments are refused, spends one token too.
 
 ### The same tools over stdio
 
@@ -309,6 +309,7 @@ Each request these tools send that the org's rate limiter admits spends one toke
 - `MCP_ENABLED` and `MCP_WRITE_TOOLS` have no effect on it. A write tool is offered when the person who configures the host names it with `--enable-write-tool`.
 - The offered tools are fixed when the process first establishes the key's identity. The list does not follow a later change of the key's rights: a call the server no longer allows is refused, and a tool the key has gained is missing until the process restarts.
 - A process that could not reach the server at startup has no tools until a later request for the tool list, or a tool call, succeeds in asking `whoami`. That extra `whoami` spends one token.
+- A tool call that sends no request spends nothing.
 - Its calls send one request at a time.
 - A write whose call the host cancels, or that is running when the process ends, can take effect without an answer. List the items before writing again, as above.
 

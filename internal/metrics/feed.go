@@ -25,6 +25,23 @@ var FeedItemsMergedTotal = promauto.NewCounterVec(
 	[]string{"feed"},
 )
 
+// Reasons a feed run left out a record, the reason label of FeedRecordsLeftOutTotal.
+const (
+	// LeftOutRefused is a record whose data cannot be stored.
+	LeftOutRefused = "refused"
+	// LeftOutMalformedID is a custom feed's record whose CVE ID is malformed.
+	LeftOutMalformedID = "malformed_id"
+)
+
+// FeedRecordsLeftOutTotal counts the records that feed runs left out and went on after.
+var FeedRecordsLeftOutTotal = promauto.NewCounterVec(
+	prometheus.CounterOpts{
+		Name: "cvertops_feed_records_left_out_total",
+		Help: "Total feed records left out of completed runs, by reason: refused (its data cannot be stored) or malformed_id.",
+	},
+	[]string{"feed", "reason"},
+)
+
 // FeedFetchDuration observes feed fetch operation latency.
 var FeedFetchDuration = promauto.NewHistogramVec(
 	prometheus.HistogramOpts{

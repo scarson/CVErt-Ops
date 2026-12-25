@@ -173,6 +173,7 @@ func handlerWithStore(syncSt HandlerStore, mergeSt merge.Store, client *http.Cli
 		lastSuccessfulCursor := cursor
 		var itemsFetched int32
 		var itemsUpserted int32
+		var leftOut leftOutRecords
 		var pageCompleted bool
 		var stoppedAtTimeLimit bool
 
@@ -187,6 +188,7 @@ func handlerWithStore(syncSt HandlerStore, mergeSt merge.Store, client *http.Cli
 			}
 
 			itemsFetched += int32(len(result.Patches)) //nolint:gosec // G115: page sizes are always small
+			leftOut.malformedIDs += result.MalformedIDs
 
 			slog.Info("feed page fetched",
 				"feed", p.FeedName,
@@ -206,7 +208,7 @@ func handlerWithStore(syncSt HandlerStore, mergeSt merge.Store, client *http.Cli
 					if hashErr != nil {
 						slog.Error("pre-merge hash read failed",
 							"feed", p.FeedName,
-							"cve_id", patch.CVEID,
+							"cve_id", feed.IDForLog(patch.CVEID),
 							"error", hashErr,
 						)
 					} else {
@@ -215,15 +217,15 @@ func handlerWithStore(syncSt HandlerStore, mergeSt merge.Store, client *http.Cli
 				}
 
 				mergeErr := mergeFn(ctx, mergeSt, patch, result.SourceMeta.SourceName)
-				if errors.Is(mergeErr, merge.ErrIDTooLong) {
+				if refused, ok := errors.AsType[*merge.RefusedError](mergeErr); ok {
 					// No retry can store this record, and stopping here would keep every
 					// record after it out of the corpus.
-					slog.Warn("feed record left out",
-						"feed", p.FeedName,
-						"cve_id_start", patch.CVEID[:min(len(patch.CVEID), 64)],
-						"error", mergeErr,
-					)
-					continue
+					leftOut.refuse(p.FeedName, patch, cursor, refused)
+					if leftOut.refused <= feed.MaxLeftOutRecords {
+						continue
+					}
+					fetchErr = leftOut.tooMany(itemsUpserted)
+					break
 				}
 				if mergeErr != nil {
 					slog.Error("feed merge failed",
@@ -244,14 +246,14 @@ func handlerWithStore(syncSt HandlerStore, mergeSt merge.Store, client *http.Cli
 					if hashErr != nil {
 						slog.Error("post-merge hash read failed",
 							"feed", p.FeedName,
-							"cve_id", patch.CVEID,
+							"cve_id", feed.IDForLog(patch.CVEID),
 							"error", hashErr,
 						)
 					} else if hashReadOK && hashAfter != hashBefore {
 						if evalErr := eval.EvaluateRealtime(ctx, patch.CVEID); evalErr != nil {
 							slog.Error("realtime alert evaluation failed",
 								"feed", p.FeedName,
-								"cve_id", patch.CVEID,
+								"cve_id", feed.IDForLog(patch.CVEID),
 								"error", evalErr,
 							)
 						}
@@ -317,6 +319,15 @@ func handlerWithStore(syncSt HandlerStore, mergeSt merge.Store, client *http.Cli
 				"feed", p.FeedName, "error", fetchErr)
 			fetchErr = nil
 			stoppedAtTimeLimit = true
+		}
+
+		// A run that left out too many records fails, and the cursor returns to the page of
+		// the first of them, so that they are read again once the defect is repaired.
+		if tooMany := leftOut.tooMany(itemsUpserted); tooMany != nil {
+			lastSuccessfulCursor = leftOut.cursor
+			if fetchErr == nil {
+				fetchErr = tooMany
+			}
 		}
 
 		// Report fetch outcome to circuit breaker so it can track consecutive failures.
@@ -404,6 +415,7 @@ func handlerWithStore(syncSt HandlerStore, mergeSt merge.Store, client *http.Cli
 			ItemsUpserted: itemsUpserted,
 			CursorBefore:  cursorBefore,
 			CursorAfter:   lastSuccessfulCursor,
+			ErrorSummary:  leftOut.summary(),
 		}); logErr != nil {
 			slog.Error("feed fetch log write failed",
 				"feed", p.FeedName, "error", logErr)
@@ -412,6 +424,7 @@ func handlerWithStore(syncSt HandlerStore, mergeSt merge.Store, client *http.Cli
 		// Record metrics AFTER DB writes (tp§9.6).
 		metrics.FeedItemsFetchedTotal.WithLabelValues(p.FeedName).Add(float64(itemsFetched))
 		metrics.FeedItemsMergedTotal.WithLabelValues(p.FeedName).Add(float64(itemsUpserted))
+		leftOut.count(p.FeedName)
 		metrics.FeedFetchDuration.WithLabelValues(p.FeedName).Observe(time.Since(start).Seconds())
 		metrics.FeedState.ConsecutiveFailures.WithLabelValues(p.FeedName).Set(0)
 

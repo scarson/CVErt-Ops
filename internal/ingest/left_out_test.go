@@ -1,0 +1,334 @@
+// ABOUTME: Tests feed runs with records that cannot be stored, through the real merge and a real database.
+// ABOUTME: Covers which runs go on, the limit above which a run fails, and what an operator sees.
+package ingest
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
+
+	"github.com/scarson/cvert-ops/internal/feed"
+	"github.com/scarson/cvert-ops/internal/merge"
+	"github.com/scarson/cvert-ops/internal/metrics"
+	"github.com/scarson/cvert-ops/internal/testutil"
+	"github.com/scarson/cvert-ops/internal/worker"
+)
+
+// recordPages serves pages of records, the first for an empty cursor and page n for
+// {"page":n}, as a feed does that continues from the cursor it is given.
+type recordPages []*feed.FetchResult
+
+func (p recordPages) Fetch(_ context.Context, cursor json.RawMessage) (*feed.FetchResult, error) {
+	cur := struct {
+		Page int `json:"page"`
+	}{Page: 1}
+	if len(cursor) > 0 {
+		if err := json.Unmarshal(cursor, &cur); err != nil {
+			return nil, err
+		}
+	}
+	return p[cur.Page-1], nil
+}
+
+// newRecordPages builds the pages. In a page, '+' is a record the database stores and '-'
+// one it refuses: its source ID holds a null character.
+func newRecordPages(pages ...string) recordPages {
+	out := make(recordPages, len(pages))
+	for i, records := range pages {
+		result := deadlineTestPage(fmt.Sprintf(`{"page":%d}`, min(i+2, len(pages))), i == len(pages)-1)
+		for j, r := range records {
+			id := fmt.Sprintf("CVE-2026-%d%03d", i+1, j)
+			patch := feed.CanonicalPatch{CVEID: id, SourceID: "ADV-" + id}
+			if r == '-' {
+				patch.SourceID += "\x00" + strings.Repeat("text of the record ", 20)
+			}
+			result.Patches = append(result.Patches, patch)
+		}
+		out[i] = result
+	}
+	return out
+}
+
+func leftOutHandler(db *testutil.TestDB, adapter feed.Adapter, mergeFn MergeFunc) worker.Handler {
+	return handlerWithStore(db.Store, db.Store, nil, mergeFn, mockFactory(adapter), nil, nil)
+}
+
+var testFeedJob = json.RawMessage(`{"feed_name":"test-feed"}`)
+
+// leftOutCount reads a counter that the whole process shares, so its tests do not run in
+// parallel.
+func leftOutCount(reason string) float64 {
+	return promtestutil.ToFloat64(metrics.FeedRecordsLeftOutTotal.WithLabelValues("test-feed", reason))
+}
+
+func storedCVEs(t *testing.T, db *testutil.TestDB) int {
+	t.Helper()
+	var n int
+	if err := db.DB().QueryRowContext(context.Background(), "SELECT count(*) FROM cves").Scan(&n); err != nil {
+		t.Fatalf("count cves: %v", err)
+	}
+	return n
+}
+
+// A refused record costs the feed that record: the ones after it are stored, on its page
+// and the next, and the run succeeds. A feed that sends the record again has it refused
+// again, without any effect of the earlier runs, and stored once its data is good.
+func TestFeedHandler_RefusedRecordIsLeftOut(t *testing.T) {
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	db := testutil.NewTestDB(t)
+	pages := newRecordPages("+-+", "+")
+	handler := leftOutHandler(db, pages, merge.Ingest)
+
+	for run := 1; run <= 2; run++ {
+		if _, err := db.DB().ExecContext(t.Context(), "UPDATE feed_sync_state SET cursor_json = NULL"); err != nil {
+			t.Fatalf("clear cursor: %v", err)
+		}
+		logs.Reset()
+		counted := leftOutCount("refused")
+		if err := handler(t.Context(), testFeedJob); err != nil {
+			t.Fatalf("run %d: %v", run, err)
+		}
+		state, log := feedStateAndLatestLog(t, db)
+		if state.LastSuccessAt == nil || state.ConsecutiveFailures != 0 || cursorPage(t, state.CursorJSON) != 2 {
+			t.Errorf("run %d: last success %v, %d failures, cursor %s; want a success at page 2",
+				run, state.LastSuccessAt, state.ConsecutiveFailures, state.CursorJSON)
+		}
+		if log.Status != "success" || log.ItemsFetched != 4 || log.ItemsUpserted != 3 ||
+			log.ErrorSummary != "1 record left out: its data cannot be stored" {
+			t.Errorf("run %d: fetch log %q, fetched %d, upserted %d, summary %q", run, log.Status, log.ItemsFetched, log.ItemsUpserted, log.ErrorSummary)
+		}
+		if n := storedCVEs(t, db); n != 3 {
+			t.Errorf("run %d: %d CVEs stored, want 3", run, n)
+		}
+		if got := leftOutCount("refused") - counted; got != 1 {
+			t.Errorf("run %d: counter grew by %v, want 1", run, got)
+		}
+
+		warnings := logs.JSONRecords(t, "msg", "feed record left out")
+		if len(warnings) != 1 {
+			t.Fatalf("run %d: %d warnings, want 1: %s", run, len(warnings), logs)
+		}
+		w := warnings[0]
+		if w["level"] != "WARN" || w["feed"] != "test-feed" || w["cve_id"] != "CVE-2026-1001" ||
+			!strings.Contains(fmt.Sprint(w["error"]), "SQLSTATE 22021") {
+			t.Errorf("run %d: warning %v", run, w)
+		}
+		if id := fmt.Sprint(w["source_id"]); !strings.HasPrefix(id, "ADV-CVE-2026-1001") || len(id) > 70 {
+			t.Errorf("run %d: source_id %q, want the start of it", run, id)
+		}
+		if n := len(logs.JSONRecords(t, "level", "ERROR")); n != 0 {
+			t.Errorf("run %d: %d errors logged, want none: %s", run, n, logs)
+		}
+	}
+
+	pages[0].Patches[1].SourceID = "ADV-REPAIRED"
+	if _, err := db.DB().ExecContext(t.Context(), "UPDATE feed_sync_state SET cursor_json = NULL"); err != nil {
+		t.Fatalf("clear cursor: %v", err)
+	}
+	if err := handler(t.Context(), testFeedJob); err != nil {
+		t.Fatalf("run with the repaired record: %v", err)
+	}
+	if _, log := feedStateAndLatestLog(t, db); log.ErrorSummary != "" || storedCVEs(t, db) != 4 {
+		t.Errorf("after the repair: summary %q, %d CVEs; want none left out and 4", log.ErrorSummary, storedCVEs(t, db))
+	}
+}
+
+// A run that leaves out many records, or most of the ones it read, points at a defect: it
+// fails, and the cursor returns to the page of the first of them, so that a later run
+// reads them all again.
+func TestFeedHandler_LimitOfRecordsLeftOut(t *testing.T) {
+	good := strings.Repeat("+", 30)
+	ten := strings.Repeat("-", feed.MaxLeftOutRecords)
+	for _, tc := range []struct {
+		name       string
+		pages      []string
+		wantFail   bool
+		wantCursor float64 // the page the next run reads, 0 for a feed's start
+		wantStored int
+	}{
+		{name: "one record, refused", pages: []string{"-"}, wantCursor: 1},
+		{name: "two records, both refused", pages: []string{"--"}, wantFail: true},
+		{name: "half refused", pages: []string{"+-+-"}, wantCursor: 1, wantStored: 2},
+		{name: "more than half refused", pages: []string{"-+--+"}, wantFail: true, wantStored: 2},
+		{name: "at the limit", pages: []string{good, ten, "+"}, wantCursor: 3, wantStored: 31},
+		{name: "over the limit on one page", pages: []string{good, ten + "-+", "+"}, wantFail: true, wantCursor: 2, wantStored: 30},
+		{name: "over the limit after several pages", pages: []string{good, "+-", "+" + ten, "+"}, wantFail: true, wantCursor: 2, wantStored: 32},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+			db := testutil.NewTestDB(t)
+			handler := leftOutHandler(db, newRecordPages(tc.pages...), merge.Ingest)
+			counted := leftOutCount("refused")
+
+			err := handler(t.Context(), testFeedJob)
+
+			state, log := feedStateAndLatestLog(t, db)
+			cursor := 0.0
+			if state.CursorJSON != nil {
+				cursor = cursorPage(t, state.CursorJSON)
+			}
+			if cursor != tc.wantCursor {
+				t.Errorf("cursor %s, want page %v", state.CursorJSON, tc.wantCursor)
+			}
+			if n := storedCVEs(t, db); n != tc.wantStored {
+				t.Errorf("%d CVEs stored, want %d", n, tc.wantStored)
+			}
+			counted = leftOutCount("refused") - counted
+			if !tc.wantFail {
+				if err != nil || log.Status != "success" || state.LastSuccessAt == nil || !strings.Contains(log.ErrorSummary, "left out") || counted == 0 {
+					t.Errorf("run error %v, fetch log %q with summary %q, last success %v, counter +%v; want a success that names the records left out",
+						err, log.Status, log.ErrorSummary, state.LastSuccessAt, counted)
+				}
+				return
+			}
+			refused := new(merge.RefusedError)
+			if !errors.As(err, &refused) || log.Status != "error" || log.ErrorSummary != err.Error() || state.LastError != err.Error() ||
+				state.ConsecutiveFailures != 1 || state.LastSuccessAt != nil || state.BackoffUntil == nil {
+				t.Errorf("run error %v, fetch log %q with summary %q, state %+v; want a failed run", err, log.Status, log.ErrorSummary, state)
+			}
+			if len(log.ErrorSummary) > 400 || strings.Contains(logs.String(), strings.Repeat("text of the record ", 3)) {
+				t.Errorf("the failure or the log quotes the record: %q", log.ErrorSummary)
+			}
+			if counted != 0 {
+				t.Errorf("counter grew by %v, want 0: the next run reads the records again", counted)
+			}
+		})
+	}
+}
+
+// With the defect repaired, the run after a failed one stores every record that the failed
+// one refused.
+func TestFeedHandler_RunAfterTheLimitStoresWhatWasRefused(t *testing.T) {
+	testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	db := testutil.NewTestDB(t)
+	pages := newRecordPages("+++", "+++---+++", "+++------+++", "++----++", "+")
+	if err := leftOutHandler(db, pages, merge.Ingest)(t.Context(), testFeedJob); err == nil {
+		t.Fatal("the run with 13 refused records succeeded")
+	}
+	repaired := newRecordPages("+++", "+++++++++", "++++++++++++", "++++++++", "+")
+	if err := leftOutHandler(db, repaired, merge.Ingest)(t.Context(), testFeedJob); err != nil {
+		t.Fatalf("run after the repair: %v", err)
+	}
+	if n := storedCVEs(t, db); n != 33 {
+		t.Errorf("%d CVEs stored, want all 33", n)
+	}
+}
+
+// A failure that is not the record's own ends the run at that record, as a full disk would.
+func TestFeedHandler_DatabaseFailureEndsTheRun(t *testing.T) {
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	db := testutil.NewTestDB(t)
+	if _, err := db.DB().ExecContext(t.Context(), `
+		CREATE FUNCTION disk_full() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'no space left on device' USING ERRCODE = '53100'; END $$;
+		CREATE TRIGGER disk_full BEFORE INSERT ON cves FOR EACH ROW WHEN (NEW.cve_id = 'CVE-2026-1001') EXECUTE FUNCTION disk_full()`); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+	err := leftOutHandler(db, newRecordPages("+++"), merge.Ingest)(t.Context(), testFeedJob)
+	state, log := feedStateAndLatestLog(t, db)
+	if err == nil || !strings.Contains(err.Error(), "53100") || log.Status != "error" || state.CursorJSON != nil {
+		t.Errorf("run error %v, fetch log %q, cursor %s; want a failure that keeps the cursor", err, log.Status, state.CursorJSON)
+	}
+	if n := storedCVEs(t, db); n != 1 {
+		t.Errorf("%d CVEs stored, want the one before the failure", n)
+	}
+	if n := len(logs.JSONRecords(t, "msg", "feed record left out")); n != 0 {
+		t.Errorf("%d records left out, want none", n)
+	}
+}
+
+// The job deadline turns an interrupted run into a partial one, but not a run over the
+// limit: its records must be read again.
+func TestFeedHandler_LimitHoldsAtTheDeadline(t *testing.T) {
+	testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	db := testutil.NewTestDB(t)
+	ctx, expire := newExpiringJobContext(t)
+	refused := 0
+	mergeFn := func(_ context.Context, s merge.Store, patch feed.CanonicalPatch, source string) error {
+		err := merge.Ingest(context.Background(), s, patch, source)
+		if err != nil {
+			if refused++; refused > feed.MaxLeftOutRecords {
+				expire()
+			}
+		}
+		return err
+	}
+	pages := newRecordPages(strings.Repeat("+", 20), strings.Repeat("-", 11), "+")
+	if err := leftOutHandler(db, pages, mergeFn)(ctx, testFeedJob); err == nil {
+		t.Error("the run succeeded, want a failure")
+	}
+	if state, log := feedStateAndLatestLog(t, db); log.Status != "error" || cursorPage(t, state.CursorJSON) != 2 {
+		t.Errorf("fetch log %q, cursor %s; want an error at page 2", log.Status, state.CursorJSON)
+	}
+}
+
+// When another failure ends a run whose refused records already point at a defect, that
+// failure is reported, and the cursor still returns to those records.
+func TestFeedHandler_OtherFailureAfterManyRefusedRecords(t *testing.T) {
+	testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	db := testutil.NewTestDB(t)
+	pages := newRecordPages("+", "--", "+")
+	upstreamDown := errors.New("upstream down")
+	adapter := &mockAdapter{fetchFunc: func(ctx context.Context, cursor json.RawMessage) (*feed.FetchResult, error) {
+		if string(cursor) == `{"page":3}` {
+			return nil, upstreamDown
+		}
+		return pages.Fetch(ctx, cursor)
+	}}
+	if err := leftOutHandler(db, adapter, merge.Ingest)(t.Context(), testFeedJob); !errors.Is(err, upstreamDown) {
+		t.Errorf("run error %v, want %v", err, upstreamDown)
+	}
+	if state, _ := feedStateAndLatestLog(t, db); cursorPage(t, state.CursorJSON) != 2 {
+		t.Errorf("cursor %s, want page 2", state.CursorJSON)
+	}
+}
+
+// Records an adapter left out for a malformed CVE ID are reported beside the refused ones,
+// and any number of them lets the run succeed: what a custom feed calls a CVE is up to it.
+func TestFeedHandler_ReportsMalformedIDs(t *testing.T) {
+	testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	for _, tc := range []struct{ page, want string }{
+		{"++", "40 records left out: malformed CVE ID"},
+		{"++-", "41 records left out: data that cannot be stored (1), malformed CVE ID (40)"},
+	} {
+		db := testutil.NewTestDB(t)
+		pages := newRecordPages(tc.page)
+		pages[0].MalformedIDs = 40
+		counted := leftOutCount("malformed_id")
+		if err := leftOutHandler(db, pages, merge.Ingest)(t.Context(), testFeedJob); err != nil {
+			t.Fatalf("page %q: %v", tc.page, err)
+		}
+		if _, log := feedStateAndLatestLog(t, db); log.Status != "success" || log.ErrorSummary != tc.want {
+			t.Errorf("page %q: fetch log %q with summary %q, want success with %q", tc.page, log.Status, log.ErrorSummary, tc.want)
+		}
+		if got := leftOutCount("malformed_id") - counted; got != 40 {
+			t.Errorf("page %q: counter grew by %v, want 40", tc.page, got)
+		}
+	}
+}
+
+// A run that stops at the job time limit reports what it left out, and the next one starts
+// its own count.
+func TestFeedHandler_PartialRunReportsRecordsLeftOut(t *testing.T) {
+	testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	db := testutil.NewTestDB(t)
+	ctx, cancel := context.WithTimeout(t.Context(), pageReserve-time.Second)
+	defer cancel()
+	page := strings.Repeat("-", 8) + strings.Repeat("+", 9)
+	handler := leftOutHandler(db, newRecordPages(page, page, "+"), merge.Ingest)
+	for run := 2; run <= 3; run++ {
+		if err := handler(ctx, testFeedJob); err != nil {
+			t.Fatalf("handler: %v", err)
+		}
+		state, log := feedStateAndLatestLog(t, db)
+		if log.Status != "partial" || log.ErrorSummary != "8 records left out: their data cannot be stored" || cursorPage(t, state.CursorJSON) != float64(run) {
+			t.Errorf("fetch log %q with summary %q, cursor %s; want a partial run up to page %d", log.Status, log.ErrorSummary, state.CursorJSON, run)
+		}
+	}
+}

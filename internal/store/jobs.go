@@ -177,8 +177,10 @@ func (s *Store) EnqueueJob(
 
 // EnqueueJobOrRerun enqueues a job so that a run of it starts after this call, whatever the
 // job with the same lock key is doing: a pending job is left to run, and a running one runs
-// once more after its present run ends, however many calls were made during that run. Use it
-// for a job that reads its input when it starts and must see input saved before this call.
+// once more after its present run ends, however many calls were made during that run. That
+// run waits behind the jobs of its queue enqueued before the last call. A job that exists
+// keeps its own payload. Use it for a job that reads its input when it starts and must see
+// input saved before this call.
 // Jobs with one lock key never run side by side. The one request that is dropped is for a
 // job whose worker stops responding on its last attempt: stale recovery marks it 'dead'.
 func (s *Store) EnqueueJobOrRerun(ctx context.Context, queue string, priority int32, payload json.RawMessage, lockKey string, maxAttempts int32) error {

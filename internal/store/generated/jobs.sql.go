@@ -181,7 +181,8 @@ const enqueueJobOrRerun = `-- name: EnqueueJobOrRerun :exec
 INSERT INTO job_queue (queue, priority, payload, lock_key, max_attempts)
 VALUES ($1, $2, $3, $4::text, $5)
 ON CONFLICT (lock_key) WHERE status IN ('pending', 'running') DO UPDATE
-SET run_after = GREATEST(now(), job_queue.locked_at + interval '1 microsecond')
+SET run_after  = GREATEST(now(), job_queue.locked_at + interval '1 microsecond'),
+    created_at = now()
 WHERE job_queue.status = 'running'
 `
 
@@ -197,7 +198,9 @@ type EnqueueJobOrRerunParams struct {
 // it is, since its run is still to come, and a running job gets a run_after later than its
 // locked_at, which CompleteJob and FailJob read as "run again". A claim sets locked_at no
 // earlier than run_after, so a running job has run_after > locked_at only after this
-// statement. GREATEST keeps that true if the clock was set back since the claim.
+// statement. GREATEST keeps that true if the clock was set back since the claim. created_at
+// becomes the time of the request, so the next run waits behind the jobs already enqueued:
+// ClaimJob takes the oldest job of a priority first.
 func (q *Queries) EnqueueJobOrRerun(ctx context.Context, arg EnqueueJobOrRerunParams) error {
 	_, err := q.db.ExecContext(ctx, enqueueJobOrRerun,
 		arg.Queue,

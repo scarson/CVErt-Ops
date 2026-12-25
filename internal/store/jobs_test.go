@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/scarson/cvert-ops/internal/store"
+	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -229,6 +230,26 @@ func TestEnqueueJobOrRerun(t *testing.T) {
 		}
 	})
 
+	t.Run("waits behind jobs enqueued before the request", func(t *testing.T) {
+		t.Parallel()
+		db := testutil.NewTestDB(t)
+		enqueue(t, db)
+		running := claim(t, db)
+		otherKey := "rerun:2"
+		otherID, err := db.AppStore.EnqueueJob(t.Context(), queue, 10, json.RawMessage(`{}`), &otherKey, maxAttempts, nil)
+		if err != nil {
+			t.Fatalf("EnqueueJob: %v", err)
+		}
+		enqueue(t, db)
+		complete(t, db, running)
+		if next := claim(t, db); next.ID != otherID {
+			t.Errorf("claimed job %s after the run, want %s, which was enqueued before the rerun was", next.ID, otherID)
+		}
+		if last := claim(t, db); last.ID != running.ID {
+			t.Errorf("claimed job %s last, want the rerun of %s", last.ID, running.ID)
+		}
+	})
+
 	t.Run("clock set back since the claim", func(t *testing.T) {
 		t.Parallel()
 		db := testutil.NewTestDB(t)
@@ -244,6 +265,146 @@ func TestEnqueueJobOrRerun(t *testing.T) {
 			t.Errorf("job status = %q, want pending", got.Status)
 		}
 	})
+}
+
+// TestEnqueueJobOrRerun_AtTheSameTimeAsTheOutcome checks that a run follows the request when
+// the request and the end of the running job wait for each other, whichever is first.
+func TestEnqueueJobOrRerun_AtTheSameTimeAsTheOutcome(t *testing.T) {
+	t.Parallel()
+	const queue, lockKey, worker = "rerunnable", "rerun:1", "worker-1"
+	request := func(ctx context.Context, q *generated.Queries) error {
+		return q.EnqueueJobOrRerun(ctx, generated.EnqueueJobOrRerunParams{Queue: queue, Payload: json.RawMessage(`{}`), LockKey: lockKey, MaxAttempts: 3})
+	}
+	for _, tt := range []struct {
+		name     string
+		first    func(ctx context.Context, q *generated.Queries, job *store.Job) error
+		second   func(ctx context.Context, s *store.Store, job *store.Job) error
+		waiting  string // the second one's query
+		wantJobs int
+	}{
+		{
+			"request first",
+			func(ctx context.Context, q *generated.Queries, _ *store.Job) error { return request(ctx, q) },
+			func(ctx context.Context, s *store.Store, job *store.Job) error { return s.CompleteJob(ctx, job) },
+			"name: CompleteJob", 1,
+		},
+		{
+			"outcome first",
+			func(ctx context.Context, q *generated.Queries, job *store.Job) error {
+				_, err := q.CompleteJob(ctx, generated.CompleteJobParams{
+					ID: job.ID, Attempts: job.Attempts,
+					LockedBy: sql.NullString{String: job.LockedBy, Valid: true},
+					LockedAt: sql.NullTime{Time: job.LockedAt, Valid: true},
+				})
+				return err
+			},
+			func(ctx context.Context, s *store.Store, _ *store.Job) error {
+				return s.EnqueueJobOrRerun(ctx, queue, 0, json.RawMessage(`{}`), lockKey, 3)
+			},
+			"name: EnqueueJobOrRerun", 2,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			db := testutil.NewTestDB(t)
+			if err := db.AppStore.EnqueueJobOrRerun(ctx, queue, 0, json.RawMessage(`{}`), lockKey, 3); err != nil {
+				t.Fatalf("EnqueueJobOrRerun: %v", err)
+			}
+			job, err := db.AppStore.ClaimJob(ctx, queue, worker)
+			if err != nil || job == nil {
+				t.Fatalf("ClaimJob = %+v, %v; want a job", job, err)
+			}
+
+			tx, err := db.AppStore.DB().BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer tx.Rollback() //nolint:errcheck // no-op after Commit
+			if err := tt.first(ctx, generated.New(tx), job); err != nil {
+				t.Fatalf("first statement: %v", err)
+			}
+			var secondErr error
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				secondErr = tt.second(ctx, db.AppStore, job)
+			}()
+			db.WaitForLockWait(t, ctx, tt.waiting, done)
+			if err := tx.Commit(); err != nil {
+				t.Fatalf("commit: %v", err)
+			}
+			<-done
+			if secondErr != nil {
+				t.Fatalf("second statement: %v", secondErr)
+			}
+
+			next, err := db.AppStore.ClaimJob(ctx, queue, worker)
+			if err != nil || next == nil {
+				t.Fatalf("claim after the request = %+v, %v; want a job", next, err)
+			}
+			if got, want := readJobRunState(t, db, next.ID), (jobRunState{Status: "running", Attempts: 1, Jobs: tt.wantJobs}); got != want {
+				t.Errorf("job = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+// TestEnqueueJobOrRerun_WorkerStopsResponding checks a job enqueued again during a run that
+// stale recovery ends: with an attempt left it runs once more, and on its last attempt it is
+// dead and the request is dropped.
+func TestEnqueueJobOrRerun_WorkerStopsResponding(t *testing.T) {
+	t.Parallel()
+	const queue, lockKey = "rerunnable", "rerun:1"
+	for _, tt := range []struct {
+		name        string
+		maxAttempts int32
+		want        jobRunState
+	}{
+		{"attempt left", 2, jobRunState{Status: "pending", Attempts: 1, Jobs: 1}},
+		{"last attempt", 1, jobRunState{Status: "dead", Attempts: 1, Finished: true, Jobs: 1}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			db := testutil.NewTestDB(t)
+			enqueue := func() {
+				t.Helper()
+				if err := db.AppStore.EnqueueJobOrRerun(ctx, queue, 0, json.RawMessage(`{}`), lockKey, tt.maxAttempts); err != nil {
+					t.Fatalf("EnqueueJobOrRerun: %v", err)
+				}
+			}
+			claim := func() *store.Job {
+				t.Helper()
+				job, err := db.AppStore.ClaimJob(ctx, queue, "worker-1")
+				if err != nil || job == nil {
+					t.Fatalf("ClaimJob = %+v, %v; want a job", job, err)
+				}
+				return job
+			}
+			enqueue()
+			job := claim()
+			enqueue()
+			if _, err := db.Pool().Exec(ctx, "UPDATE job_queue SET locked_at = locked_at - interval '1 hour'"); err != nil {
+				t.Fatalf("backdate locked_at: %v", err)
+			}
+			if n, err := db.AppStore.RecoverStaleJobs(ctx, 5*time.Minute); err != nil || n != 1 {
+				t.Fatalf("RecoverStaleJobs = %d, %v; want 1 job", n, err)
+			}
+			if got := readJobRunState(t, db, job.ID); got != tt.want {
+				t.Fatalf("job after recovery = %+v, want %+v", got, tt.want)
+			}
+			if tt.want.Status != "pending" {
+				return
+			}
+			if err := db.AppStore.CompleteJob(ctx, claim()); err != nil {
+				t.Fatalf("CompleteJob: %v", err)
+			}
+			if got, want := readJobRunState(t, db, job.ID), (jobRunState{Status: "succeeded", Attempts: 2, Finished: true, Jobs: 1}); got != want {
+				t.Errorf("job after its next run = %+v, want %+v", got, want)
+			}
+		})
+	}
 }
 
 // ── ClaimJob tests ────────────────────────────────────────────────────────────

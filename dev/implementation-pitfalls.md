@@ -3453,7 +3453,7 @@ All pitfalls by domain, with entry count and key themes. For detailed status per
 | §5 Notification & Alert | NOTIFY-1 – NOTIFY-29 | Activation scan (silent + async + paginated + zombie sweep), EPSS separate evaluator, dry-run isolation, rejected CVE filter, webhook delivery (3-phase + timeout + MaxConnsPerHost + body drain), fan-out (WaitGroup + per-channel continue), debounce, soft-delete channels, retry jitter, evaluator cursor re-scan window, digest re-scan window with sent-version list, digest total count beyond the row limit, digest claim held for the whole run, alert debounce index over open batches only, per-event state read in the writing transaction, fan-out obligation recorded on the event and claimed with its deliveries, recurring runs built from their calendar date, long job result tied to the input it read |
 | §6 Architecture & Ops | ARCH-1 – ARCH-49 | RLS deployment config, timezone/automemlimit/SimpleProtocol imports, migration locks, DST-safe scheduling, connection pool sizing, statement timeout, rate limiter eviction, feature flag enforcement points, infrastructure-consumer connection, silent error suppression, config constant invariants, goroutine lifecycle (WithoutCancel + join + semaphore + timeout), stable bytes for hash inputs (v1 marshal, RFC 8785, v2 map order), hash inputs reduced to what is material |
 
-**Total: 192 pitfall IDs across 6 domains (FEED 29, DB 30, AUTH 38, API 18, NOTIFY 28, ARCH 49); DB-23 and ARCH-27 point to other entries.**
+**Total: 194 pitfall IDs across 6 domains (FEED 29, DB 30, AUTH 38, API 19, NOTIFY 29, ARCH 49); DB-23 and ARCH-27 point to other entries.**
 
 ---
 

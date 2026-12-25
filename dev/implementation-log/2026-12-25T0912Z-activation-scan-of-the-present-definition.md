@@ -17,6 +17,7 @@
 - **The definition is compared, not `updated_at`,** so a rename during the scan does not cost a second scan. The comparison needs no column and no second read.
 - **The running job runs again; the scan does not loop and does not return `worker.ContinueWith`.** `EnqueueJob` dropped the second activation while the first job ran. With a continuation, a request made between the scan's last look at the rule and the job's completion is still dropped. Here the request is on the job row, and the statement that ends the run reads it. Each request causes at most one more run, so there is no endless loop, and runs of one rule stay one after the other under the lock key.
 - **The request is `run_after > locked_at` on a running job,** which a claim never produces, so no migration is needed. Only `EnqueueJobOrRerun` writes it, so the other queues behave as they did.
+- **The second run takes its place in the queue from the request, not from the first run.** `ClaimJob` takes the oldest `created_at` first and activations run one at a time per worker process, so a rule edited during every run would otherwise hold back the activations of every other rule. `EnqueueJobOrRerun` sets `created_at` with the request.
 - **Events of the former definition stay open** until their CVEs are evaluated again. A change of an active rule's conditions treats its open events the same way: the scan that follows does not resolve events.
 - **`SetAlertRuleStatusIf` is unchanged.** The zombie sweep and the marking of an active rule that does not compile still use it.
 

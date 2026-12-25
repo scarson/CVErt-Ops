@@ -15,7 +15,9 @@ import (
 // Handler is the function executed for each claimed job.
 // A non-nil return value triggers retry logic (exponential backoff up to
 // max_attempts, then dead status). A nil return marks the job succeeded, and the
-// value of ContinueWith or ContinueAfter has the job run again.
+// value of ContinueWith or ContinueAfter has the job run again. After either of the first
+// two, a job that store.EnqueueJobOrRerun asked for during the run goes back to its queue
+// to run once more.
 type Handler func(ctx context.Context, payload json.RawMessage) error
 
 // continuation is the error value a handler returns to have its job run again.

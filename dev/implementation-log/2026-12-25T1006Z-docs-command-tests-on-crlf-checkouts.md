@@ -10,7 +10,7 @@ Both tests join a command that a backslash continues on the next line by
 replacing backslash and LF with a space. The ten Markdown files under
 `docs/deployment` are LF in git and CRLF in a checkout with
 `core.autocrlf=true`, so the text holds backslash, CR, LF and nothing was
-joined. The Compose test then read only the first line of each command and
+joined. The Compose test then read only the first line of each continued command and
 reported `--env-file .env` missing. The admin test found 5 commands instead of
 at least 10.
 

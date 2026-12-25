@@ -141,9 +141,9 @@ services:
       context: ..
       dockerfile: docker/Dockerfile
     command: ["serve"]
-    # The app takes up to SHUTDOWN_TIMEOUT_SECONDS plus 13 seconds to stop, and Docker
+    # The app takes up to SHUTDOWN_TIMEOUT_SECONDS plus 26 seconds to stop, and Docker
     # kills it after this period (10 seconds by default). Raise both together.
-    stop_grace_period: 75s
+    stop_grace_period: 90s
     ports:
       - "${APP_PORT:-8080}:8080"
     networks:

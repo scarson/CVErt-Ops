@@ -740,15 +740,44 @@ func migrateDatabase(ctx context.Context, migrateURL string) error {
 		return fmt.Errorf("ping: %w", err)
 	}
 
-	// Acquire advisory lock — blocks until available, released on disconnect.
+	// Acquire advisory lock — waits until available, released on disconnect.
 	// There is no explicit unlock: the migration driver holds the pool's only
 	// connection until it closes, and closing it ends the session.
-	// hashtext('cvertops-migrate') returns a stable int32.
-	if _, err := db.ExecContext(ctx, "SELECT pg_advisory_lock(hashtext('cvertops-migrate'))"); err != nil {
+	if err := lockMigrations(ctx, db); err != nil {
 		return fmt.Errorf("acquire migration lock: %w", err)
 	}
 
 	return migrateUp(ctx, db)
+}
+
+// migrationLockPoll is how often a process that waits for the migration lock asks for it.
+const migrationLockPoll = 500 * time.Millisecond
+
+// lockMigrations takes the migration lock for db's session once no other process has it. It
+// asks again and again: a session that waits inside pg_advisory_lock keeps a snapshot open,
+// and CREATE INDEX CONCURRENTLY in the process that has the lock waits for every open
+// snapshot, so the two would wait for each other until Postgres ends one of them.
+func lockMigrations(ctx context.Context, db *sql.DB) error {
+	ticker := time.NewTicker(migrationLockPoll)
+	defer ticker.Stop()
+	for waiting := false; ; waiting = true {
+		var locked bool
+		// hashtext('cvertops-migrate') returns a stable int32.
+		if err := db.QueryRowContext(ctx, "SELECT pg_try_advisory_lock(hashtext('cvertops-migrate'))").Scan(&locked); err != nil {
+			return err
+		}
+		if locked {
+			return nil
+		}
+		if !waiting {
+			slog.Info("waiting for another process to finish its migrations")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }
 
 // openMigrateDB opens a database/sql connection for running migrations.

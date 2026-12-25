@@ -92,6 +92,43 @@ func TestMigration_FinishesBeforeTheProcessStops(t *testing.T) {
 	}
 }
 
+// TestMigration_TwoProcessesAtOnce: a process that waits for the migrations of another one
+// must not hold up the index that the other builds, which waits for every open snapshot.
+func TestMigration_TwoProcessesAtOnce(t *testing.T) {
+	t.Parallel()
+	first := startWithBlockedMigration(t, "migrate")
+	second := startProcess(t, first.db, "migrate", "DATABASE_URL_MIGRATE=")
+	second.waitOutput(t, "waiting for another process to finish its migrations")
+	first.unblock()
+	for name, p := range map[string]*workerProcess{"first": first, "second": second} {
+		p.waitExit(t)
+		if code := p.cmd.ProcessState.ExitCode(); code != 0 {
+			t.Errorf("the %s process ended with exit code %d, want 0", name, code)
+		}
+	}
+	if version, dirty := schemaVersion(t, first.db); version != latestVersion(t) || dirty {
+		t.Errorf("schema version %d, dirty %v, want %d and clean", version, dirty, latestVersion(t))
+	}
+}
+
+// TestMigration_WaitingProcessStops: a signal ends the wait for another process's migrations.
+func TestMigration_WaitingProcessStops(t *testing.T) {
+	t.Parallel()
+	first := startWithBlockedMigration(t, "migrate")
+	second := startProcess(t, first.db, "serve", "DATABASE_URL_MIGRATE=")
+	second.waitOutput(t, "waiting for another process to finish its migrations")
+	second.terminate(t)
+	second.waitExit(t)
+	if output := second.output.String(); second.cmd.ProcessState.ExitCode() != 1 || !strings.Contains(output, "acquire migration lock") {
+		t.Errorf("the waiting process ended with %v, want exit code 1 and the lock it waited for", second.cmd.ProcessState)
+	}
+	first.unblock()
+	first.waitExit(t)
+	if version, dirty := schemaVersion(t, first.db); version != latestVersion(t) || dirty {
+		t.Errorf("schema version %d, dirty %v, want %d and clean", version, dirty, latestVersion(t))
+	}
+}
+
 // TestMigration_ReloadSignal covers SIGHUP, which a closed terminal sends too: serve reloads
 // its settings beside the migration, and the migrate command stops as for the other signals.
 func TestMigration_ReloadSignal(t *testing.T) {

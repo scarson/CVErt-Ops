@@ -67,6 +67,7 @@ func TestEvaluateActivation_WritesEachPageOnce(t *testing.T) {
 	// Two full pages and part of a third, all matching.
 	const total = 2*1000 + 5
 	ingestScoredCVEs(t, ctx, tdb, 2025, total, lookbackNow)
+	ageCorpus(t, ctx, tdb.DB()) // a CVE that changed lately is written again as the scan ends
 	const cvssCond = `[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`
 	ruleID := newActivatingRule(t, ctx, tdb.Store, orgID, cvssCond)
 

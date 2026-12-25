@@ -82,7 +82,7 @@ type Evaluator struct {
 	log                    *slog.Logger
 	dispatcher             Dispatcher       // nil = delivery disabled
 	longStatementTimeoutMS int              // overrides connection-level statement_timeout for activation scans
-	now                    func() time.Time // the clock a dry-run's look-back window ends at
+	now                    func() time.Time // the clock of a dry-run's look-back window and of an activation's passes over changed CVEs
 	dryRunTimeoutMS        int              // statement timeout of the dry-run transaction
 	chunkSize              int              // candidates per evaluateRule call on the batch and EPSS paths
 	maxCandidates          int              // the candidate cap: a query matching more rows than this fails closed
@@ -217,6 +217,22 @@ const (
 	epssMaxHeldRuns  = 3
 )
 
+// An activation scan ends with passes over the CVEs that changed since its rule was saved
+// (see evaluateChangedCVEs). A pass that took at most activationPassLimit is the last. The
+// next batch and EPSS runs start cursorRescanWindow behind a cursor that can be as recent
+// as the end of the activation, so they select a change that the last pass did not see if
+// it was stamped less than cursorRescanWindow before that end. The pass takes half of that
+// at most, which leaves the other half for clock skew and for the gap between a writer's
+// timestamp and its commit.
+//
+// A pass reads the changes of the pass before it and of the window, so passes get shorter
+// unless CVEs change about as fast as they are evaluated. After activationMaxPasses the
+// scan fails, and the job's next attempt starts again.
+const (
+	activationPassLimit = cursorRescanWindow / 2
+	activationMaxPasses = 5
+)
+
 // batchConfig parameterizes the shared batch/EPSS evaluation loop.
 type batchConfig struct {
 	feedName      string
@@ -323,7 +339,8 @@ func (e *Evaluator) evaluateBatchPath(ctx context.Context, cfg batchConfig) erro
 
 // EvaluateActivation runs the activation scan of an activating rule. Iterates the full
 // CVE corpus in 1,000-row keyset pages, writes each page's events with
-// suppress_delivery=true in one statement, then
+// suppress_delivery=true in one statement, evaluates the CVEs that changed since the rule
+// was saved (evaluateChangedCVEs), then
 // transitions the rule to 'active'. Called by the worker processing 'alert_activation' jobs.
 //
 // A rule in any other status is not scanned: another run activated it, or the user disabled
@@ -392,6 +409,12 @@ func (e *Evaluator) EvaluateActivation(ctx context.Context, ruleID, orgID uuid.U
 		lastID = batch[len(batch)-1]
 	}
 
+	// The run row counts the corpus scan alone: the changed CVEs were counted there, unless
+	// they are new to the corpus.
+	if runErr == nil {
+		runErr = e.evaluateChangedCVEs(ctx, rule, compiled)
+	}
+
 	// The job's context may have expired: a scan can run to the job's time limit.
 	outcomeCtx, cancelOutcome := worker.OutcomeContext(ctx)
 	defer cancelOutcome()
@@ -408,6 +431,53 @@ func (e *Evaluator) EvaluateActivation(ctx context.Context, ruleID, orgID uuid.U
 		e.log.Info("activation scan complete but the rule's status or definition changed during it", "rule_id", ruleID)
 	}
 	return nil
+}
+
+// evaluateChangedCVEs brings the baseline of an activating rule up to date after the scan of
+// the corpus. Until the rule is active, the realtime, batch and EPSS paths do not evaluate
+// it, and the batch and EPSS cursors pass the changes made meanwhile. So a CVE that changed
+// after the scan read its page would keep an event it no longer matches, or have none, until
+// its next change. The changes are those the paths that evaluate the rule select (changeScan,
+// getWatchlistCVEChangesSince), from cursorRescanWindow before the rule was saved: that
+// includes the changes made while the job waited or between its attempts.
+//
+// The matches are recorded as the scan records them, with delivery suppressed: whether a CVE
+// changed before or after the scan reached it is chance, and only changes after the rule is
+// active send alerts (PLAN §10.3).
+func (e *Evaluator) evaluateChangedCVEs(ctx context.Context, rule *store.AlertRuleRow, compiled *dsl.CompiledRule) error {
+	var scans []changeScan
+	if !rule.IsEpssOnly {
+		scans = append(scans, modifiedScan, matchInputsScan)
+	}
+	if rule.HasEpssCondition {
+		scans = append(scans, epssScan, retractedScan)
+	}
+
+	since := rule.UpdatedAt.Add(-cursorRescanWindow)
+	for range activationMaxPasses {
+		start := e.now()
+		changed, err := e.changedCVEs(ctx, since, start.Add(cursorRescanWindow), candidatePageSize, scans...)
+		if err != nil {
+			return fmt.Errorf("get changed CVEs: %w", err)
+		}
+		if len(rule.WatchlistIds) > 0 {
+			listChanges, err := e.getWatchlistCVEChangesSince(ctx, since)
+			if err != nil {
+				return fmt.Errorf("get watchlist changes: %w", err)
+			}
+			changed = candidatesForRule(changed, rule.WatchlistIds, listChanges)
+		}
+		for page := range slices.Chunk(changed, activationBatch) {
+			if _, _, _, err := e.evaluateRule(ctx, compiled, page, rule.OrgID, recordActivationChanges, e.longStatementTimeoutMS); err != nil {
+				return fmt.Errorf("evaluate changed CVEs: %w", err)
+			}
+		}
+		if e.now().Sub(start) <= activationPassLimit {
+			return nil
+		}
+		since = start.Add(-cursorRescanWindow)
+	}
+	return fmt.Errorf("changed CVEs: %d passes over them each took longer than %s", activationMaxPasses, activationPassLimit)
 }
 
 // SweepZombieActivations moves to 'error' every rule left in 'activating' with no
@@ -565,6 +635,10 @@ const (
 	// recordActivation writes the matches as one page of the activation baseline, with
 	// delivery suppressed whatever the org's suspension. Resolutions are not detected.
 	recordActivation
+	// recordActivationChanges is recordActivation for the CVEs that changed since the rule
+	// was saved. Resolutions are detected: an event the scan recorded is closed if its CVE
+	// no longer matches.
+	recordActivationChanges
 )
 
 // recordingFor returns the recording of a live path's rule, given whether its org was
@@ -680,7 +754,7 @@ func (e *resolveError) Unwrap() error { return e.err }
 // which stores it unless the fire is suppressed; a page fire stores none.
 func (e *Evaluator) recordMatches(ctx context.Context, ruleID, orgID uuid.UUID, matched []matchedCVE, recording eventRecording) error {
 	switch recording {
-	case recordActivation:
+	case recordActivation, recordActivationChanges:
 		// The activation baseline is never fanned out, so the page is written in one statement.
 		if _, err := e.rules.RecordActivationAlertEvents(ctx, orgID, ruleID, alertEventMatches(matched)); err != nil {
 			return fmt.Errorf("record alert events: %w", err)

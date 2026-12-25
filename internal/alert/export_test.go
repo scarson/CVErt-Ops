@@ -1,5 +1,5 @@
 // ABOUTME: Test-only setters on Evaluator, compiled into this package's test binary alone.
-// ABOUTME: Tests fix the dry-run clock, shorten the dry-run statement timeout and shrink the chunk size and candidate cap through them.
+// ABOUTME: Tests set the evaluator's clock, shorten the dry-run statement timeout and shrink the chunk size and candidate cap through them.
 package alert
 
 import (
@@ -15,7 +15,8 @@ func (e *Evaluator) SetChunkSize(n int) {
 	e.chunkSize = n
 }
 
-// SetClock replaces the clock a dry-run reads once per call to end its look-back window.
+// SetClock replaces the clock a dry-run reads once per call to end its look-back window, and
+// an activation scan reads at the start and end of each pass over the changed CVEs.
 func (e *Evaluator) SetClock(now func() time.Time) {
 	e.now = now
 }

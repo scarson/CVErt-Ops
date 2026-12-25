@@ -47,6 +47,6 @@
 - **Tests:** `internal/notify` in full; the delivery, channel and SMTP tests of `internal/store` and `internal/api` by name; the migration's test; the generated API files' guards; the web unit tests. The whole suites ran in CI
 - **49 deliberate changes** to the code each fail a test
 - **By hand:** a message to three recipients through Mailpit 1.35.1, one of them refused: the other two got it once, and none is named in `To`
-- **Review, 27 more deliberate changes:** those that no test noticed have a test, or make no difference
+- **Review, 27 more deliberate changes:** each fails a test, except one that makes no difference (a `QUIT` on a connection that already failed)
 - **By hand against Postfix 3.11.8:** refused and deferred recipients, STARTTLS offered, demanded and missing, an untrusted certificate, a recipient limit, a size limit and 50 recipients
 - **In a browser:** the delivery log, the channel test, the members page and the admin deliveries page at 375 and 1280 pixels

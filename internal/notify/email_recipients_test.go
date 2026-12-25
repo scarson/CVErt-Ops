@@ -620,6 +620,32 @@ func TestWorker_EmailNotSentWithoutTheClaim(t *testing.T) {
 	assertLogged(t, logs, slog.LevelWarn, "delivery no longer processing under this claim; result not recorded", "result=\"sending stopped\"")
 }
 
+// Another claim owns the delivery by the time the server takes the message: the worker
+// leaves the record to that claim.
+func TestWorker_EmailClaimLostWhileSending(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	var chanID uuid.UUID
+	smtp := testutil.NewScriptedSMTP(t, testutil.SMTPScript{Message: func([]string) string {
+		if _, err := s.DB().ExecContext(ctx,
+			`UPDATE notification_deliveries SET last_attempted_at = last_attempted_at + interval '1 minute' WHERE channel_id = $1`, chanID); err != nil {
+			t.Errorf("take the claim: %v", err)
+		}
+		return ""
+	}})
+	chanID = queueEmail(t, s, ctx, "EmailClaimLostSending", "ana@example.com")
+	w, logs := newEmailWorker(t, s, smtp, 3)
+
+	runClaimUntilAttempted(t, s, ctx, w)
+
+	assertReceived(t, smtp, map[string]int{"ana@example.com": 1})
+	if d := readEmailDelivery(t, s, ctx, chanID); d.status != "processing" || d.delivered || d.lastError.Valid {
+		t.Errorf("delivery = %+v, want processing under the other claim", d)
+	}
+	assertLogged(t, logs, slog.LevelWarn, "delivery no longer processing under this claim; result not recorded", "result=\"sending stopped\"")
+}
+
 // The largest channel takes one connection and one message.
 func TestWorker_EmailFiftyRecipients(t *testing.T) {
 	t.Parallel()

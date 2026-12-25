@@ -2138,7 +2138,7 @@ func TestAlertRule_ActivatingEnqueuesJob(t *testing.T) {
 	var count int
 	err = db.DB().QueryRowContext(ctx,
 		`SELECT count(*) FROM job_queue WHERE queue = 'alert_activation' AND status = 'pending' AND lock_key = $1`,
-		alert.ActivationLockKey(ruleID),
+		store.ActivationLockKey(ruleID),
 	).Scan(&count)
 	if err != nil {
 		t.Fatalf("query job_queue: %v", err)

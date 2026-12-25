@@ -28,7 +28,7 @@ This document serves three audiences. Start here, then go directly to the sectio
 | 2 | [Database & Query Patterns](#2-database--query-patterns) | Store methods, migrations, SQL, RLS, transaction helpers | DB-1 – DB-30 | §2.C |
 | 3 | [Authentication & Security](#3-authentication--security) | Auth, OAuth, JWT, API keys, MFA, lockout, secrets, DBSC | AUTH-1 – AUTH-38 | §3.C |
 | 4 | [API Design & HTTP](#4-api-design--http) | HTTP handlers, middleware, pagination, validation | API-1 – API-19 | §4.C |
-| 5 | [Notification & Alert Evaluation](#5-notification--alert-evaluation) | Alerts, delivery, webhooks, fan-out, debounce | NOTIFY-1 – NOTIFY-29 | §5.C |
+| 5 | [Notification & Alert Evaluation](#5-notification--alert-evaluation) | Alerts, delivery, webhooks, fan-out, debounce | NOTIFY-1 – NOTIFY-30 | §5.C |
 | 6 | [Architecture & Operations](#6-architecture--operations) | Startup, config, deployment, scheduling, cross-cutting | ARCH-1 – ARCH-49 | §6.C |
 | A | [Historical Changelog](#appendix-a-historical-changelog) | Provenance, validation dates, review process meta-observations | — | — |
 | B | [Unified Summary Table](#appendix-b-unified-summary-table) | All pitfalls at a glance, with severity and status | — | — |
@@ -940,14 +940,20 @@ Alternatively, if the helper takes a plain `int32`, document that `0` is a valid
 
 **The Flaw:** `cve_references` had btree indexes on `(cve_id, url_canonical)` and on `url_canonical`. A btree row holds at most 2,704 bytes (after PostgreSQL compresses the key), and a reference URL has no length bound. Red Hat sends a reference over 3,000 bytes for CVE-2006-4339.
 
-**Status: FIXED — migration 000060 enforces reference uniqueness on `text_key_digest(url_canonical)`, a SHA-256 digest, and drops the index on `url_canonical` alone, which no query used. Migration 000061 does the same for `cve_affected_cpes`, keys `cve_cpe_matches_check_idx` on `left(cpe_normalized, 512)`, and drops two indexes no query could use. The merge leaves out package names over 1,024 bytes (`maxIndexedPackageNameBytes`).**
+**Status: FIXED — migration 000060 enforces reference uniqueness on `text_key_digest(url_canonical)`, a SHA-256 digest, and drops the index on `url_canonical` alone, which no query used. Migration 000061 does the same for `cve_affected_cpes`, keys `cve_cpe_matches_check_idx` on `left(cpe_normalized, 512)`, and drops two indexes no query could use. The merge leaves out package names over 1,024 bytes (`maxIndexedPackageNameBytes`), and ecosystems (unless a shorter one covers the entry), severities, CWE IDs, vendor severities and vendor fix states over 256 (`maxIndexedLabelBytes`). It refuses a record whose CVE ID or source ID is over 512 bytes with `ErrIDTooLong`, which the feed handler skips.**
 
 **Why It Matters:** The insert fails with `index row size N exceeds btree version 4 maximum 2704` (SQLSTATE 54000). That rolls back the merge of the CVE, and the feed job stops at the same record on every run. Red Hat failed this way on every run of a full ingest and never recorded a success. Nothing in the data looks wrong until a feed sends one long value.
 
 **The Fix:** Index a bounded form of any feed-supplied text that has no length limit:
 - for uniqueness, an IMMUTABLE digest of the value (`text_key_digest` in migration 000060), and name the same expression in the `ON CONFLICT` target
 - for prefix or equality lookups that tolerate truncation, `left(value, N)` with the query's bounds cut the same way and a recheck of the whole value (`cve_cna_affected_check_idx` in migration 000059, `cve_cpe_matches_check_idx` in migration 000061)
-- or refuse the value where it is parsed or merged, when no value that long can be real (`maxPackageKeyBytes` in `internal/ecosystem/purl.go`, `maxIndexedPackageNameBytes` in `internal/merge/pipeline.go`). Allow for folding: `lower()` can make text longer in bytes.
+- or refuse the value where it is parsed or merged, when no value that long can be real (`maxPackageKeyBytes` in `internal/ecosystem/purl.go`, the bounds in `internal/merge/index_bounds.go`). Allow for folding: `lower()` can make text longer in bytes. The row limit applies to all of an index's columns together, so bound every one of them, with bounds that add up to less than the limit. Drop the value before the merge resolves fields and computes hashes (`dropUnindexable`), not at the insert: a value that is hashed but not stored makes a change to it fire alert rules for a CVE that shows no change.
+
+A GIN index has a limit too, 2,712 bytes for one key, so an array of feed text such as `cves.cwe_ids` needs the same bound.
+
+A `tsvector` holds at most 1,048,575 bytes of words and positions, and `to_tsvector` fails above that with `string is too long for tsvector` (also SQLSTATE 54000). The document can be longer than its text: hyphenated words are stored whole and in parts, and 3.1 times was measured. So bound the text, not the document (`searchTextOf` in `internal/merge/search_text.go`), in the one place that every writer of the document uses.
+
+Leaving a value out must not make a CVE read as "not affected". Where a shorter value covers it, store that one without what depended on the rest (`coveringEntry`), and where a reader shows less than the source sent, let it say so (`sources_unavailable` in the fix-status view).
 
 An index that no query can use still fails the insert, so drop it rather than bound it.
 
@@ -2221,7 +2227,7 @@ The worker runs the scan asynchronously using `workerTx`, writes to `alert_event
 
 **Why It Matters:** In containerized environments, workers are subject to OOM-kills, crashes, and routine deployment restarts. If the worker dies while processing an activation scan, the rule remains permanently in `status = 'activating'` — it never fires alerts, users cannot tell if it's broken or still running, and there's no recovery path without direct DB intervention.
 
-**The Fix:** The worker pool's stale lock recovery re-enqueues a job whose worker stopped responding until the job's attempts are used up, then marks it `dead`. A periodic sweeper (runs every 5 minutes) finds rules in `status = 'activating'` with `updated_at` more than 15 minutes ago and no `pending` or `running` `alert_activation` job under the rule's lock key, and transitions each to `status = 'error'`. The sweeper reads `alert_rules` across orgs, so it runs in an RLS bypass transaction. Users can retry by PATCHing the rule. Without the attempt limit, a scan that OOM-kills its worker is re-queued forever and the rule never leaves `activating`.
+**The Fix:** The worker pool's stale lock recovery re-enqueues a job whose worker stopped responding until the job's attempts are used up, then marks it `dead`. A periodic sweeper (runs every 5 minutes) finds rules in `status = 'activating'` with no `pending` or `running` `alert_activation` job under the rule's lock key, and transitions each to `status = 'error'`. The store saves an activating rule and its job in one transaction, so a rule found without one is not still waiting for its job. The sweeper reads `alert_rules` across orgs, so it runs in an RLS bypass transaction. Users can retry by PATCHing the rule. Without the attempt limit, a scan that OOM-kills its worker is re-queued forever and the rule never leaves `activating`.
 
 **The Lesson:** Any background state machine needs a recovery path for crash-in-progress scenarios. `status = 'activating'` is a transient state that must have a reachable next state even if the worker responsible never completes. Design state machines with explicit timeout/recovery transitions, not just happy-path transitions.
 
@@ -2536,9 +2542,21 @@ The same lock waits moved fire times. A new event took `now()` for `first_fired_
 
 **Why It Matters:** The rule was active although no scan had read its conditions. CVEs that already matched had no event, so evaluating one again at the same `material_hash` sent an alert for a historical match. The dropped request also lost activations with no edit during the scan: a request made after the job had set the rule's status and before the job was recorded as finished left the rule in `activating` until the sweeper marked it `error`.
 
-**The Fix:** `FinishAlertRuleActivation` (`internal/store/queries/alert_rules.sql`) compares the status and every column the rule is compiled from with the values the scan read, in the `UPDATE` that sets the status. `EnqueueJobOrRerun` (`internal/store/queries/jobs.sql`) has a running job run once more, and `CompleteJob` and `FailJob` honour that in the statement that ends the run, so no request falls between them. Runs with one lock key stay one after the other. A run that finds nothing to do returns at once. Tests: `internal/alert/activation_definition_test.go`, `internal/api/alert_rules_activation_test.go` and `TestEnqueueJobOrRerun`.
+**The Fix:** `SetAlertRuleStatusIfUnchanged` (`internal/store/queries/alert_rules.sql`) compares the status and every column the rule is compiled from with the values the scan read, in the `UPDATE` that sets the status. `EnqueueJobOrRerun` (`internal/store/queries/jobs.sql`) has a running job run once more, and `CompleteJob` and `FailJob` honour that in the statement that ends the run, so no request falls between them. Runs with one lock key stay one after the other. A run that finds nothing to do returns at once. Tests: `internal/alert/activation_definition_test.go`, `internal/api/alert_rules_activation_test.go` and `TestEnqueueJobOrRerun`.
 
 **The Lesson:** A status that can leave a value and come back does not prove that nothing changed. When a long job writes its result, compare the input it read, in the statement that writes. When a job reads its input at its start, a request that arrives during the run is a request for another run: NEVER drop it because the lock key is taken. `EnqueueJob` is right only where a running job will do the requested work anyway or the next scheduled run will.
+
+---
+
+### NOTIFY-30: An Activation Scan's Gaps Before, During and After the Scan
+
+**The Flaw:** The scan itself was correct, but the steps around it were not. The API enqueued the scan's job after the rule's transaction had committed, on the request's context. A failed scan set the rule to `error` although its job had attempts left. The writes that end a scan ran on the job's context, which has expired when a scan reaches the job's time limit, and their errors were discarded. The sweep listed activating rules without a job and set them to `error` by status alone, later. And nothing looked again at a CVE that changed after the scan had read its page: the realtime, batch and EPSS paths evaluate only `active` rules, while the batch and EPSS cursors move on.
+
+**Why It Matters:** A client that disconnected left a rule with no job. One short database fault put a rule in `error` for good, since the job's next attempts found a rule that was not `activating` and ended. A scan stopped by the time limit left its run row in `running`. A rule enabled again during the sweep went to `error`. A CVE that began to match during the scan had no event, and one that stopped matching kept an open one, until its next change; no log line showed either.
+
+**The Fix:** The store enqueues the job in the transaction that saves the rule as `activating` (`enqueueActivation`, `internal/store/alert_rule.go`). `EvaluateActivation` (`internal/alert/evaluator.go`) returns a scan's error and leaves the status alone; the sweep sets `error` once the job is `dead`. The writes that end a scan use `worker.OutcomeContext` and log a failure. The sweep locks the rules in one statement and reads the job queue in the next: a single `UPDATE ... WHERE NOT EXISTS (...)` that waits for the rule's row reads the queue as it was before the wait. `evaluateChangedCVEs` evaluates the CVEs changed since the rule was saved before the rule becomes `active`, and repeats a pass that took more than half of `cursorRescanWindow`, at most five times. Tests: `internal/alert/activation_changes_test.go`, `activation_outcome_test.go` and `rule_error_status_test.go`, `TestAlertRule_FailedActivationIsRetried` and `TestAlertRule_SavedAsActivatingWithItsJob`.
+
+**The Lesson:** When a long job hands a record over to the regular paths, ask what happens to a change made while it ran, and whose cursor covers it. When a status is set because of something that is absent, such as a job, the check must see everything committed before the write takes effect. A row lock taken in the same statement is too late for the tables that statement also reads.
 
 ---
 
@@ -2547,7 +2565,9 @@ The same lock waits moved fire times. A new event took `now()` for `first_fired_
 - [ ] Activation scan runs in silent mode (writes `alert_events` but does NOT enqueue notification deliveries)?
 - [ ] Activation scan is async (`status = 'activating'`, background job, handler returns 202)?
 - [ ] Activation scan paginates in 1,000-row batches (keyset pagination, not full-corpus load)?
-- [ ] Zombie rule sweeper runs periodically (detects `activating` + stale `locked_at`, transitions to `error`)?
+- [ ] Zombie rule sweeper runs periodically (detects `activating` with no pending or running activation job, transitions to `error`)?
+- [ ] A failed activation scan leaves the rule `activating` while its job has attempts left, and records its outcome on `worker.OutcomeContext` (NOTIFY-30, activation gaps around a scan)?
+- [ ] A rule saved as `activating` and its job are written in one transaction (NOTIFY-30, activation gaps around a scan)?
 - [ ] All evaluation passes and digests filter `COALESCE(lower(cves.status), '') NOT IN ('rejected', 'withdrawn')`, so that mixed-case statuses are excluded and CVEs with no status still match?
 - [ ] Outbound delivery attempts run as independent per-channel jobs, with independent error recording (`sync.WaitGroup`, not `errgroup`), while the enqueue of one alert event's deliveries is one transaction over its channels in channel-ID order (`FanOutAlertEvent`)?
 - [ ] Delivery loop uses `continue` on per-channel HTTP failures (never `return err`)?
@@ -2996,7 +3016,7 @@ It must hold the model too (`aiCacheHash` in `internal/api/ai.go`): without it, 
 
 ### ARCH-30: Deployment Configuration Must Match Code-Level Protections
 
-**The Flaw:** Pitfalls ARCH-1, DB-4, DB-9, DB-13, DB-14, and DB-17 meticulously document RLS code patterns — `SET LOCAL app.org_id`, `FORCE ROW LEVEL SECURITY`, `NOBYPASSRLS`, transaction helper selection. Every store method follows these patterns correctly. But the Docker Compose configuration connects the application service as the database superuser (`${POSTGRES_USER:-cvert_ops}`), which inherently bypasses all RLS policies. The restricted `cvert_ops_app` role existed in `init.sql` but was never wired into the deployment.
+**The Flaw:** Pitfalls ARCH-1, DB-4, DB-9, DB-13, DB-14, and DB-17 meticulously document RLS code patterns — `SET LOCAL app.org_id`, `FORCE ROW LEVEL SECURITY`, `NOBYPASSRLS`, transaction helper selection. Every store method follows these patterns correctly. But the Docker Compose configuration connected the application service as the database superuser (`${POSTGRES_USER:-cvert_ops}`), which inherently bypasses all RLS policies. The restricted `cvert_ops_app` role existed in `init.sql` but was never wired into the deployment.
 
 **Why It Matters:** The entire RLS architecture — every `SET LOCAL` call, every `NOBYPASSRLS` assertion, every transaction helper — is a no-op when the database connection uses a superuser role. A SQL injection or application-layer tenant isolation bug has no database-level safety net. All the careful code-level work provides zero defense-in-depth because the deployment config doesn't match. This failure is invisible: the application behaves identically whether RLS is active or bypassed. Only a deliberate cross-tenant attack or a security audit reveals the gap.
 
@@ -3015,7 +3035,7 @@ grep -n 'POSTGRES_USER\|DB_USER\|cvert_ops_app' docker/compose.yml .env.example
 
 **The Lesson:** Code-level security protections are only as strong as their deployment configuration. A perfectly implemented RLS layer connected via a superuser role is equivalent to having no RLS at all. Security features MUST be verified at both the code level and the deployment level. When this document prescribes a code-level pattern, the implicit requirement is that the deployment activates it — make that explicit.
 
-**Verification (2026-03-18):** STILL AN ACTIVE GAP. Docker Compose connects as superuser (`${POSTGRES_USER:-cvert_ops}`). The restricted `cvert_ops_app` role exists in `docker/init.sql` but is not wired into the application. All RLS protections are dormant in default deployment.
+**Status: FIXED — `docker/init-app-role.sh` creates the restricted `cvert_ops_app` role, and the `app` service in `docker/compose.yml`, which the production overlay keeps, connects as it. Only the one-shot `migrate` service connects as the owner of the schema. `DATABASE_URL` in `.env.example`, for running the binary outside Compose, names the same role, and `docker/compose_test.go` checks it.**
 
 ---
 
@@ -3415,6 +3435,7 @@ These findings were predictive. Many proved accurate when implementation began; 
 | 2026-12-22 | Review of the operations and rule values change | API (API-19) | Empirical — a test that required the text of a json/v2 decode error passed in one process and failed in the next |
 | 2026-12-25 | Resolution enqueued with the resolve | Notification (NOTIFY-27 updated) | Empirical — a delivery insert refused by the database after the resolve committed lost the resolution, on the batch and realtime paths |
 | 2026-12-25 | Rule edited during its activation scan | Notification (NOTIFY-29) | Empirical — a rule disabled, changed and enabled during its scan became active with no scan of its conditions, and the second activation job was dropped |
+| 2026-12-25 | Gaps before, during and after an activation scan | Notification (NOTIFY-30) | Empirical — review of the activation scan; each gap was reproduced by a failing test |
 
 ## A.3 Meta-Observations on the Review Process
 
@@ -3438,7 +3459,7 @@ These findings were predictive. Many proved accurate when implementation began; 
 |--------|-------|-------|
 | VALIDATED | 106 | Code matches prescription |
 | DIVERGED (better) | 2 | 5.8 (chi RealIP vs custom TRUSTED_PROXIES), 6.2 (strings.Clone in 8/9 adapters) |
-| DIVERGED (gap) | 2 | 10.3s (toNullInt32 maps 0→NULL; fixed since, see DB-25), 13.1 (Docker Compose superuser) |
+| DIVERGED (gap) | 2 | 10.3s (toNullInt32 maps 0→NULL; fixed since, see DB-25), 13.1 (Docker Compose superuser; fixed since, see ARCH-30) |
 | PARTIALLY IMPLEMENTED | 2 | 8.8 (query string rejection), 9.1 (23505→409 coverage) |
 | UNIMPLEMENTED (expected) | 3 | 5.2 (bulk import Phase 2), 9.5 (Slack), 5.17 (child sort) |
 | SUPERSEDED | 1 | 5.12 (semver — not implemented yet) |
@@ -3458,10 +3479,10 @@ All pitfalls by domain, with entry count and key themes. For detailed status per
 | §2 Database & Query | DB-1 – DB-30 | EPSS two-statement pattern + advisory locks, FTS isolation, RLS dual-layer (org_id + SET LOCAL), transaction helper selection, IS DISTINCT FROM guards, CREATE INDEX CONCURRENTLY, soft-delete partial indexes, ANY() arrays, nullable zero-value, bounded btree keys over feed text, cleanup deletes and upserts safe against a concurrent writer, literal prefixes without LIKE |
 | §3 Auth & Security | AUTH-1 – AUTH-38 | JWT WithValidMethods, argon2 semaphore (non-blocking), refresh JTI + theft detection, OAuth state/nonce, API keys (opaque + sha256), webhook HMAC + redirect SSRF, identity by provider_user_id, atomic token consumption, security code dedup, enumeration-safe error paths, in-memory state eviction/normalization, DBSC status codes and single-use challenges, registration bound by challenge and refresh cookie, no session end from unauthenticated refusals, 503 for server faults, earlier session ended on hand-over to another identity, org-configured identity provider URLs fetched only through the SSRF-safe client, credential-bearing request IDs replaced before adoption |
 | §4 API & HTTP | API-1 – API-19 | WithoutCancel for background goroutines, PATCH pointer types, RequestSize + Slowloris timeouts, keyset pagination composite cursor, pgx SimpleProtocol, unique constraint → 409, PATCH/POST validation parity, API contract consistency, admin dynamic resource discovery, commit-order polling cursor, fresh context for in-process dispatch, one decoder for a value validated and used in different places, validator and decoder agreeing on member names (security: API-15), `UnmarshalJSONFrom` for v2 strictness, `omitzero` + `nullable:"false"`, own wording for json/v2 errors |
-| §5 Notification & Alert | NOTIFY-1 – NOTIFY-29 | Activation scan (silent + async + paginated + zombie sweep), EPSS separate evaluator, dry-run isolation, rejected CVE filter, webhook delivery (3-phase + timeout + MaxConnsPerHost + body drain), fan-out (WaitGroup + per-channel continue), debounce, soft-delete channels, retry jitter, evaluator cursor re-scan window, digest re-scan window with sent-version list, digest total count beyond the row limit, digest claim held for the whole run, alert debounce index over open batches only, per-event state read in the writing transaction, fan-out obligation recorded on the event and claimed with its deliveries, recurring runs built from their calendar date, long job result tied to the input it read |
+| §5 Notification & Alert | NOTIFY-1 – NOTIFY-30 | Activation scan (silent + async + paginated + zombie sweep), EPSS separate evaluator, dry-run isolation, rejected CVE filter, webhook delivery (3-phase + timeout + MaxConnsPerHost + body drain), fan-out (WaitGroup + per-channel continue), debounce, soft-delete channels, retry jitter, evaluator cursor re-scan window, digest re-scan window with sent-version list, digest total count beyond the row limit, digest claim held for the whole run, alert debounce index over open batches only, per-event state read in the writing transaction, fan-out obligation recorded on the event and claimed with its deliveries, recurring runs built from their calendar date, long job result tied to the input it read |
 | §6 Architecture & Ops | ARCH-1 – ARCH-49 | RLS deployment config, timezone/automemlimit/SimpleProtocol imports, migration locks, DST-safe scheduling, connection pool sizing, statement timeout, rate limiter eviction, feature flag enforcement points, infrastructure-consumer connection, silent error suppression, config constant invariants, goroutine lifecycle (WithoutCancel + join + semaphore + timeout), stable bytes for hash inputs (v1 marshal, RFC 8785, v2 map order), hash inputs reduced to what is material |
 
-**Total: 194 pitfall IDs across 6 domains (FEED 29, DB 30, AUTH 38, API 19, NOTIFY 29, ARCH 49); DB-23 and ARCH-27 point to other entries.**
+**Total: 195 pitfall IDs across 6 domains (FEED 29, DB 30, AUTH 38, API 19, NOTIFY 30, ARCH 49); DB-23 and ARCH-27 point to other entries.**
 
 ---
 

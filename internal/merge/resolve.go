@@ -84,6 +84,10 @@ type ResolvedCVE struct {
 	AffectedCPEs     []feed.AffectedCPE
 	CPEMatches       []feed.CPEMatch    // not a material_hash input
 	CNAAffected      []feed.CNAAffected // not a material_hash input
+
+	// leftOut lists the sources' values that no field above covers because they are too
+	// long to index.
+	leftOut []leftOutValue
 }
 
 // resolve builds a ResolvedCVE from the given cve_sources rows by applying
@@ -92,6 +96,7 @@ type ResolvedCVE struct {
 // but never win scalar precedence over the named sources.
 func resolve(sources []generated.CveSource) (ResolvedCVE, error) {
 	rows := make([]sourceRow, 0, len(sources))
+	var leftOut []leftOutValue
 	var latestModified *time.Time
 
 	for _, src := range sources {
@@ -101,7 +106,11 @@ func resolve(sources []generated.CveSource) (ResolvedCVE, error) {
 			// with remaining well-formed sources rather than failing the whole CVE.
 			continue
 		}
-		rows = append(rows, sourceRow{name: src.SourceName, id: src.SourceID, patch: p})
+		row := sourceRow{name: src.SourceName, id: src.SourceID, patch: p}
+		var dropped []leftOutValue
+		row.patch, dropped = dropUnindexable(row)
+		leftOut = append(leftOut, dropped...)
+		rows = append(rows, row)
 		if src.SourceDateModified.Valid {
 			t := src.SourceDateModified.Time
 			if latestModified == nil || t.After(*latestModified) {
@@ -113,7 +122,7 @@ func resolve(sources []generated.CveSource) (ResolvedCVE, error) {
 
 	patches, allWithdrawn := collapseSources(rows)
 
-	var r ResolvedCVE
+	r := ResolvedCVE{leftOut: leftOut}
 	r.DateModifiedSourceMax = latestModified
 
 	// --- Status (MITRE > NVD > OSV > GHSA, then unknown sources) ---

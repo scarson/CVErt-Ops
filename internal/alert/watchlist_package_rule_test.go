@@ -476,8 +476,19 @@ func TestWatchlistPackage_LongEcosystemIsTakenApartOnlySoFar(t *testing.T) {
 		matching: {Ecosystem: "npm" + strings.Repeat(":", 2000), PackageName: "widget"},
 		longPart: {Ecosystem: strings.Repeat("e", 2000), PackageName: "widget"},
 	} {
-		pkg.Introduced = "0"
+		// The merge does not store an ecosystem this long, so the row gets it after the
+		// merge. A row stored before the merge had that bound keeps its ecosystem until its
+		// CVE is next merged.
+		long := pkg.Ecosystem
+		pkg.Ecosystem, pkg.Introduced = "npm", "0"
 		tdb.MustIngest(t, ctx, feed.CanonicalPatch{CVEID: id, SourceID: id, Status: "Analyzed", AffectedPackages: []feed.AffectedPackage{pkg}}, "osv")
+		res, err := tdb.DB().ExecContext(ctx, `UPDATE cve_affected_packages SET ecosystem = $2 WHERE cve_id = $1`, id, long)
+		if err != nil {
+			t.Fatalf("set the ecosystem of %s: %v", id, err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			t.Fatalf("set the ecosystem of %d rows of %s (error %v), want 1", n, id, err)
+		}
 	}
 	list := watchlistOf(t, ctx, tdb, orgID, packageItem("npm", "widget"), packageItem(longest, "widget"))
 	compiled := compileWatchlistRule(t, orgID, list)
@@ -496,5 +507,27 @@ func TestWatchlistPackage_LongEcosystemIsTakenApartOnlySoFar(t *testing.T) {
 	_, _, plan := watchlistRuleWork(t, ctx, tdb, compiled, []string{colons})
 	if work := parsePackageRuleWork(t, plan); work.refused < 2 || work.refused > 300 {
 		t.Errorf("refused %v parts of an ecosystem with 2,000 colons, want from 2 to 300; plan:\n%s", work.refused, plan)
+	}
+}
+
+// TestWatchlistPackage_CoversAnEcosystemTooLongToStore checks that an entry whose ecosystem
+// the merge cannot store still matches the items that cover it. It replaces the default
+// logger, so it does not run in parallel.
+func TestWatchlistPackage_CoversAnEcosystemTooLongToStore(t *testing.T) {
+	testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	tdb := testutil.NewTestDB(t)
+	ctx := context.Background()
+	orgID := tdb.MustCreateOrg(t, ctx, "PackageRuleOrg").ID
+
+	const cveID = "CVE-2026-35004"
+	tdb.MustIngest(t, ctx, feed.CanonicalPatch{CVEID: cveID, SourceID: cveID, Status: "Analyzed", AffectedPackages: []feed.AffectedPackage{
+		{Ecosystem: "Debian:12:" + testutil.RandomText(t, 4096, 'a', 26), PackageName: "openssl", Introduced: "0"},
+	}}, "osv")
+
+	for item, want := range map[string][]string{"Debian": {cveID}, "Debian:12": {cveID}, "Debian:13": nil} {
+		list := watchlistOf(t, ctx, tdb, orgID, packageItem(item, "openssl"))
+		if got := ruleMatches(t, ctx, tdb, compileWatchlistRule(t, orgID, list), nil); !slices.Equal(got, want) {
+			t.Errorf("an item for %s matched %v, want %v", item, got, want)
+		}
 	}
 }

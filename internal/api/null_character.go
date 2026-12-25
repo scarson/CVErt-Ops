@@ -32,6 +32,7 @@ func nullCharacterProblem(body []byte, except ...string) *huma.ErrorDetail {
 	}
 	dec := jsontext.NewDecoder(bytes.NewReader(body), jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
 	var found *huma.ErrorDetail
+	var member string // the member of the body that the token read last is in
 	for {
 		token, err := dec.ReadToken()
 		switch {
@@ -39,11 +40,16 @@ func nullCharacterProblem(body []byte, except ...string) *huma.ErrorDetail {
 			return found
 		case err != nil:
 			return nil
-		case found != nil || token.Kind() != '"' || strings.IndexByte(token.String(), 0) < 0:
+		case found != nil || token.Kind() != '"':
 			continue
 		}
-		member, _, _ := strings.Cut(strings.TrimPrefix(string(dec.StackPointer()), "/"), "/")
-		if slices.Contains(passwordMembers, member) || slices.Contains(except, member) {
+		text := token.String()
+		if dec.StackDepth() == 1 {
+			if kind, length := dec.StackIndex(1); kind == '{' && length%2 == 1 {
+				member = text
+			}
+		}
+		if strings.IndexByte(text, 0) < 0 || slices.Contains(passwordMembers, member) || slices.Contains(except, member) {
 			continue
 		}
 		location, last, isName := textLocation(dec)

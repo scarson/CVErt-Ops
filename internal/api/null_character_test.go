@@ -46,6 +46,23 @@ func TestNullCharacterProblem(t *testing.T) {
 	}
 }
 
+// TestNullCharacterProblem_ReadsTheBodyOnce checks that the texts that are passed over cost the
+// check no more the deeper in the body they are.
+func TestNullCharacterProblem_ReadsTheBodyOnce(t *testing.T) { // not parallel: it counts allocated bytes
+	const depth, texts = 5000, 20000
+	body := []byte(`{"password":` + strings.Repeat("[", depth) + strings.Repeat(`"\u0000",`, texts) + `0` + strings.Repeat("]", depth) + `}`)
+	result := testing.Benchmark(func(b *testing.B) {
+		for b.Loop() {
+			if problem := nullCharacterProblem(body); problem != nil {
+				b.Fatalf("problem = %v, want none", problem)
+			}
+		}
+	})
+	if got, most := result.AllocedBytesPerOp(), int64(20*len(body)); got > most {
+		t.Errorf("the check of a body of %d bytes allocates %d bytes, want at most %d", len(body), got, most)
+	}
+}
+
 // TestRefuseNullCharacter_KeepsReadErrors checks that huma still answers a body over the size
 // limit and one that breaks off as it does for any body, however the bytes before that read.
 func TestRefuseNullCharacter_KeepsReadErrors(t *testing.T) {

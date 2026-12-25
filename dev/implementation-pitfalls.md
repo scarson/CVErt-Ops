@@ -3105,13 +3105,13 @@ A rate limiter was built (`ipRateLimiter` with per-IP token buckets) but never w
 
 ### ARCH-36: Atomic First-User Bootstrap
 
-The first-user org bootstrap did `CountUsers()` -> `CreateUser()` -> `if priorCount == 0 { CreateOrgWithOwner() }`. Two concurrent registrations on a fresh instance could both see `priorCount == 0`, creating two default orgs. Fixed with `BootstrapFirstUserOrg()` — a single store method using `pg_advisory_xact_lock` + `SELECT COUNT(*)` + conditional org creation inside one transaction. Any "check then act" pattern on shared mutable state needs atomicity.
+The first-user org bootstrap did `CountUsers()` -> `CreateUser()` -> `if priorCount == 0 { CreateOrgWithOwner() }`. Two concurrent registrations on a fresh instance could both see `priorCount == 0`, creating two default orgs. `store.SignUpUser` is a single store method: under `pg_advisory_xact_lock`, one statement creates the user and decides whether it is the first, and the same transaction gives the first user the org and, with a password, the site admin role. A failure leaves none of them, so the next attempt is again the first. Any "check then act" pattern on shared mutable state needs atomicity.
 
 ---
 
 ### ARCH-37: OAuth Flow Parity with Native Auth
 
-GitHub OAuth and Google OIDC callback handlers created new users but did not call `BootstrapFirstUserOrg`. If the first user on a fresh instance registered via OAuth, they got no default org. When implementing a behavior in one auth flow, check all auth flows. Native register, GitHub OAuth, Google OIDC, and future providers must produce the same post-registration state. Maintain a checklist of "things that happen on first registration" and verify each flow against it.
+GitHub OAuth and Google OIDC callback handlers created new users but did not create the first user's org. If the first user on a fresh instance registered via OAuth, they got no default org. All three flows create the user through `store.SignUpUser`, which holds the first-user rules. When implementing a behavior in one auth flow, check all auth flows. Native register, GitHub OAuth, Google OIDC, and future providers must produce the same post-registration state. Maintain a checklist of "things that happen on first registration" and verify each flow against it.
 
 ---
 

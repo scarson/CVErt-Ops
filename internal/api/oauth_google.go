@@ -133,21 +133,15 @@ func (srv *Server) googleCallbackHandler(w http.ResponseWriter, r *http.Request)
 		if displayName == "" {
 			displayName = claims.Email
 		}
-		user, err = srv.store.CreateUser(ctx, claims.Email, displayName, "", 0)
+		user, _, err = srv.store.SignUpUser(ctx, claims.Email, displayName, "", 0)
 		if err != nil {
 			if pgErrCode(err) == "23505" {
 				http.Error(w, "email already registered via another method", http.StatusConflict)
 				return
 			}
-			slog.ErrorContext(ctx, "google oidc: create user", "error", err)
+			slog.ErrorContext(ctx, "google oidc: sign up user", "error", err)
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
-		}
-
-		// Bootstrap a default org for the first user (mirrors native register flow).
-		if _, err := srv.store.BootstrapFirstUserOrg(ctx, user.ID, displayName+"'s Organization"); err != nil {
-			slog.ErrorContext(ctx, "google oidc: bootstrap org", "error", err)
-			// Non-fatal: user was created, proceed with login.
 		}
 	}
 

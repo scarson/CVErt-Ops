@@ -88,7 +88,8 @@ type registerOutput struct {
 }
 
 // registerHandler handles POST /api/v1/auth/register.
-// In "open" mode the first registered user gets a default org (owner role).
+// The installation's first user becomes site admin and owner of a default org, in every
+// registration mode (store.SignUpUser).
 func (srv *Server) registerHandler(ctx context.Context, input *registerInput) (*registerOutput, error) {
 	if err := srv.checkAuthRateLimit(ctx); err != nil {
 		return nil, err
@@ -108,7 +109,7 @@ func (srv *Server) registerHandler(ctx context.Context, input *registerInput) (*
 			srv.bootstrapMu.Unlock()
 			return nil, huma.Error403Forbidden("registration is disabled — use an invitation link")
 		}
-		// Hold mutex through user creation + bootstrap. Released by defer.
+		// Hold mutex through user creation. Released by defer.
 		defer srv.bootstrapMu.Unlock()
 	}
 
@@ -145,32 +146,18 @@ func (srv *Server) registerHandler(ctx context.Context, input *registerInput) (*
 		}
 	}
 
-	user, err := srv.store.CreateUser(ctx, input.Body.Email, displayName, hash, 1)
+	user, org, err := srv.store.SignUpUser(ctx, input.Body.Email, displayName, hash, 1)
 	if err != nil {
 		if pgErrCode(err) == "23505" { // unique_violation — race on concurrent register
 			return nil, huma.Error409Conflict("email already registered")
 		}
-		slog.ErrorContext(ctx, "register: create user", "error", err)
+		slog.ErrorContext(ctx, "register: sign up user", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
-	}
-
-	// Promote first user to site admin (atomic — no-op if one already exists).
-	if err := srv.store.SetFirstSiteAdmin(ctx, user.ID); err != nil {
-		slog.ErrorContext(ctx, "register: set first site admin", "error", err)
-		// Non-fatal — user is created, they just won't be admin.
 	}
 
 	out := &registerOutput{}
 	out.Status = http.StatusCreated
 	out.Body.UserID = user.ID.String()
-
-	// Atomically bootstrap a default org for the first user.
-	orgName := displayName + "'s Organization"
-	org, err := srv.store.BootstrapFirstUserOrg(ctx, user.ID, orgName)
-	if err != nil {
-		// Non-fatal: user is created and can log in. Org can be created manually.
-		slog.ErrorContext(ctx, "register: bootstrap org", "error", err)
-	}
 	if org != nil {
 		out.Body.OrgID = org.ID.String()
 	}

@@ -968,7 +968,7 @@ cfg.ExternalURL + "/api/v1/auth/oauth/" + provider + "/callback"
 | `admin` | org | Manage members, invitations, groups, channels, org settings, member MFA and password resets, and the org audit log (Enterprise). |
 | `member` | org | Create and edit watchlists, alert rules, reports and saved searches. Create API keys. |
 | `viewer` | org | Read-only access to CVE data, watchlists, alerts and reports within the org; version checks, rule validation and dry-run, AI features. |
-| site admin | instance | `users.is_site_admin`, at most one per instance: the first user to register with a password. Manages feeds, all orgs and users, deliveries, reindexing, config reload and the security event log under `/api/v1/admin` (Appendix B). There is no endpoint to grant or move it. |
+| site admin | instance | `users.is_site_admin`, at most one per instance: the instance's first user, if that user registered with a password. Manages feeds, all orgs and users, deliveries, reindexing, config reload and the security event log under `/api/v1/admin` (Appendix B). There is no endpoint to grant or move it. |
 
 Roles are stored on `org_members(org_id, user_id, role)`. A user's effective role in an org is determined solely by their `org_members` row; group membership does not escalate role, except through a SCIM group mapping, which sets the `org_members` role (§7.5). A deactivated membership (`org_members.deactivated_at`, set by SCIM) gets 403.
 
@@ -1006,7 +1006,7 @@ Watchlists, watchlist items, alert rules and scheduled reports are shared org re
 - Integration tests cover each role × each endpoint = expected allow/deny.
 - The `owner` role cannot be assigned through the role-assignment endpoint or an invitation.
 
-**Self-hosted first user:** the first user is assigned `owner` of a default org, and becomes site admin if they registered with a password (a first user who signs in through GitHub or Google does not). This avoids requiring org setup ceremony for simple deployments. Any signed-in user can create further orgs (`POST /api/v1/orgs`).
+**Self-hosted first user:** the first user is assigned `owner` of a default org, and becomes site admin if they registered with a password (a first user who signs in through GitHub or Google does not). Registration never makes a later user site admin, whoever holds the role: a user is the first only if no user exists before it, however created and whether or not disabled. The user, the role and the org are created in one transaction (`SignUpUser`), and sign-ups run one at a time, so exactly one of several concurrent ones is first. This avoids requiring org setup ceremony for simple deployments. Any signed-in user can create further orgs (`POST /api/v1/orgs`).
 
 ### 7.4 Multi-Factor Authentication
 

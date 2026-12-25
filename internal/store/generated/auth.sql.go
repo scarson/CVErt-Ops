@@ -412,6 +412,16 @@ func (q *Queries) ListIdentitiesByProviderAndUsers(ctx context.Context, arg List
 	return items, nil
 }
 
+const lockSignUp = `-- name: LockSignUp :exec
+SELECT pg_advisory_xact_lock(18953743868325748)
+`
+
+// Serializes sign-ups until the end of the transaction. The key is "CVTboot" in ASCII.
+func (q *Queries) LockSignUp(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, lockSignUp)
+	return err
+}
+
 const lockUserForCredentialChange = `-- name: LockUserForCredentialChange :one
 SELECT token_version, disabled_at FROM users WHERE id = $1 FOR NO KEY UPDATE
 `
@@ -510,16 +520,59 @@ func (q *Queries) RevokeTokenVersion(ctx context.Context, arg RevokeTokenVersion
 	return result.RowsAffected()
 }
 
-const setFirstSiteAdmin = `-- name: SetFirstSiteAdmin :exec
-UPDATE users SET is_site_admin = true
-WHERE users.id = $1
-  AND NOT EXISTS (SELECT 1 FROM users u2 WHERE u2.is_site_admin = true)
+const signUpUser = `-- name: SignUpUser :one
+WITH installation AS (
+    SELECT NOT EXISTS (SELECT 1 FROM users) AS is_empty
+)
+INSERT INTO users (email, display_name, password_hash, password_hash_version, is_site_admin)
+SELECT $1::text, $2::text, $3::text, $4::int,
+       installation.is_empty AND $3::text IS NOT NULL
+FROM installation
+RETURNING users.id, users.email, users.display_name, users.password_hash, users.password_hash_version, users.token_version, users.created_at, users.last_login_at, users.is_site_admin, users.email_verified, users.disabled_at, users.locked_at, users.failed_login_count, users.force_password_reset, (SELECT is_empty FROM installation)::boolean AS is_first
 `
 
-// Atomically promotes a user to site admin only if no admin exists yet.
-func (q *Queries) SetFirstSiteAdmin(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.ExecContext(ctx, setFirstSiteAdmin, id)
-	return err
+type SignUpUserParams struct {
+	Email               string
+	DisplayName         string
+	PasswordHash        sql.NullString
+	PasswordHashVersion int32
+}
+
+type SignUpUserRow struct {
+	User    User
+	IsFirst bool
+}
+
+// Creates a user and decides in the same statement whether it is the installation's first:
+// no users row exists before it, whatever that user's state or origin. Only the first user can
+// become site admin, and only with a password. Run LockSignUp earlier in the transaction, so
+// that two sign-ups cannot both be first.
+func (q *Queries) SignUpUser(ctx context.Context, arg SignUpUserParams) (SignUpUserRow, error) {
+	row := q.db.QueryRowContext(ctx, signUpUser,
+		arg.Email,
+		arg.DisplayName,
+		arg.PasswordHash,
+		arg.PasswordHashVersion,
+	)
+	var i SignUpUserRow
+	err := row.Scan(
+		&i.User.ID,
+		&i.User.Email,
+		&i.User.DisplayName,
+		&i.User.PasswordHash,
+		&i.User.PasswordHashVersion,
+		&i.User.TokenVersion,
+		&i.User.CreatedAt,
+		&i.User.LastLoginAt,
+		&i.User.IsSiteAdmin,
+		&i.User.EmailVerified,
+		&i.User.DisabledAt,
+		&i.User.LockedAt,
+		&i.User.FailedLoginCount,
+		&i.User.ForcePasswordReset,
+		&i.IsFirst,
+	)
+	return i, err
 }
 
 const updateLastLogin = `-- name: UpdateLastLogin :exec

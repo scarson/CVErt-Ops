@@ -16,7 +16,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/scarson/cvert-ops/internal/auth"
 	"github.com/scarson/cvert-ops/internal/config"
-	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -70,48 +69,40 @@ type testCaller struct {
 	Token  string
 }
 
-// firstUser creates the server's first user as registration does: the user, its
-// promotion to site admin, and its bootstrap org named "<local part>'s
-// Organization" with the user as owner. It fails the test if another user exists,
-// because then registration would give the user no org. The token is signed as
-// login signs one, without running Argon2. The password hash never verifies, so a
-// test that must log in with a password registers through the HTTP API instead.
+// firstUser creates the server's first user as registration does: the user, site
+// admin and owner of an org named "<local part>'s Organization". It fails the test
+// if another user exists, because then registration would give the user no org. The
+// token is signed as login signs one, without running Argon2. The password hash
+// never verifies, so a test that must log in with a password registers through the
+// HTTP API instead.
 func (s *testServer) firstUser(t *testing.T, email string) testCaller {
 	t.Helper()
-	ctx := context.Background()
-	u := s.createUser(t, email)
-	if err := s.db.SetFirstSiteAdmin(ctx, u.ID); err != nil {
-		t.Fatalf("set first site admin %s: %v", email, err)
-	}
-	org, err := s.db.BootstrapFirstUserOrg(ctx, u.ID, u.DisplayName+"'s Organization")
+	u, org, err := s.db.SignUpUser(context.Background(), email, registrationDisplayName(email), "fakehash", 1)
 	if err != nil {
-		t.Fatalf("bootstrap org for %s: %v", email, err)
+		t.Fatalf("sign up %s: %v", email, err)
 	}
 	if org == nil {
-		t.Fatalf("bootstrap org for %s: no org, so %s is not the first user", email, email)
+		t.Fatalf("sign up %s: no org, so %s is not the first user", email, email)
 	}
 	return testCaller{UserID: u.ID.String(), Email: email, OrgID: org.ID.String(), Token: s.signIn(t, u.ID)}
 }
 
 // user creates a later user as registration does once a first user exists: the
-// user alone, with no org and no site-admin role. Registration's site-admin
-// promotion and org bootstrap are both no-ops at that point, so user calls
-// neither; it assumes firstUser already ran.
+// user alone, with no org and no site-admin role. It creates the user with
+// CreateUser, which gives neither even to a server's first user.
 func (s *testServer) user(t *testing.T, email string) testCaller {
 	t.Helper()
-	u := s.createUser(t, email)
+	u := s.db.MustCreateUser(t, context.Background(), email, registrationDisplayName(email), "fakehash", 1)
 	return testCaller{UserID: u.ID.String(), Email: email, Token: s.signIn(t, u.ID)}
 }
 
-// createUser creates a user with the display name registration derives from the
-// email's local part and a password hash that never verifies.
-func (s *testServer) createUser(t *testing.T, email string) *generated.User {
-	t.Helper()
-	displayName := email
+// registrationDisplayName returns the display name registration derives from the
+// email's local part.
+func registrationDisplayName(email string) string {
 	if at := strings.Index(email, "@"); at > 0 {
-		displayName = email[:at]
+		return email[:at]
 	}
-	return s.db.MustCreateUser(t, context.Background(), email, displayName, "fakehash", 1)
+	return email
 }
 
 // signIn returns an access token for the user, signed with the server's secret,

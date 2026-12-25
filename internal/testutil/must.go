@@ -36,6 +36,20 @@ func (tdb *TestDB) MustCreateUser(t *testing.T, ctx context.Context, email, disp
 	return user
 }
 
+// SetFirstSiteAdmin gives the user the site admin role with SQL, as an operator does
+// (docs/deployment/getting-started.md §5), whether or not the user is the installation's first.
+// It returns an error if another user holds the role.
+func (tdb *TestDB) SetFirstSiteAdmin(ctx context.Context, userID uuid.UUID) error {
+	tag, err := tdb.Pool().Exec(ctx, "UPDATE users SET is_site_admin = true WHERE id = $1", userID)
+	if err != nil {
+		return fmt.Errorf("set site admin: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("set site admin: no user %s", userID)
+	}
+	return nil
+}
+
 // MustCreateGroup creates a group or fatals the test.
 func (tdb *TestDB) MustCreateGroup(t *testing.T, ctx context.Context, orgID uuid.UUID, name, description string) *generated.Group {
 	t.Helper()

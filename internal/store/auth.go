@@ -23,9 +23,10 @@ func TrimEmail(email string) string {
 	return strings.TrimSpace(email)
 }
 
-// CreateUser inserts a new user row. Returns the created user.
-// Pass an empty passwordHash for OAuth-only accounts.
-// Uses withBypassTx — runs during registration before org context is established.
+// CreateUser inserts a new user row. Returns the created user, who is not site admin. A person
+// who signs up is created by SignUpUser instead.
+// Pass an empty passwordHash for accounts without a password.
+// Uses withBypassTx — SCIM provisioning creates the user before its org membership.
 func (s *Store) CreateUser(ctx context.Context, email, displayName, passwordHash string, hashVersion int) (*generated.User, error) {
 	var row generated.User
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
@@ -42,6 +43,46 @@ func (s *Store) CreateUser(ctx context.Context, email, displayName, passwordHash
 		return nil, fmt.Errorf("create user: %w", err)
 	}
 	return &row, nil
+}
+
+// SignUpUser creates the account of a person who signs up: with a password, or through GitHub
+// or Google with an empty passwordHash. If no user existed before, in any state and however
+// created, the account is the installation's first: it becomes owner of a new org named
+// "<displayName>'s Organization", and site admin if it has a password. The org is nil for every
+// later user. The user, the role and the org are written in one transaction, so a failure leaves
+// none of them, and sign-ups run one at a time, so exactly one of several concurrent ones is first.
+// Uses withBypassTx — runs during registration before org context is established.
+func (s *Store) SignUpUser(ctx context.Context, email, displayName, passwordHash string, hashVersion int) (*generated.User, *generated.Organization, error) {
+	var user generated.User
+	var org *generated.Organization
+	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
+		if err := q.LockSignUp(ctx); err != nil {
+			return fmt.Errorf("lock sign-up: %w", err)
+		}
+		row, err := q.SignUpUser(ctx, generated.SignUpUserParams{
+			Email:               TrimEmail(email),
+			DisplayName:         displayName,
+			PasswordHash:        dbutil.NullString(passwordHash),
+			PasswordHashVersion: int32(hashVersion), //nolint:gosec // hashVersion is a small constant (1-255)
+		})
+		if err != nil {
+			return fmt.Errorf("create user: %w", err)
+		}
+		user = row.User
+		if !row.IsFirst {
+			return nil
+		}
+		created, err := createOrgWithOwner(ctx, q, displayName+"'s Organization", user.ID)
+		if err != nil {
+			return err
+		}
+		org = &created
+		return nil
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("sign up user: %w", err)
+	}
+	return &user, org, nil
 }
 
 // GetUserByID returns the user with the given ID, or (nil, nil) if not found.
@@ -75,7 +116,7 @@ func (s *Store) GetUserByEmail(ctx context.Context, email string) (*generated.Us
 }
 
 // CountUsers returns the total number of user rows (including soft-deleted ones).
-// Used for first-user org bootstrap detection during registration.
+// Used to let the first user register in invite-only mode.
 // Uses withBypassTx — runs during registration before org context is established.
 func (s *Store) CountUsers(ctx context.Context) (int64, error) {
 	var n int64
@@ -268,14 +309,6 @@ func (s *Store) IsUserEnabled(ctx context.Context, userID uuid.UUID) (bool, erro
 		return false, fmt.Errorf("is user enabled: %w", err)
 	}
 	return enabled, nil
-}
-
-// SetFirstSiteAdmin atomically promotes a user to site admin only if no admin exists yet.
-// Uses withBypassTx since it runs during registration before org context.
-func (s *Store) SetFirstSiteAdmin(ctx context.Context, userID uuid.UUID) error {
-	return s.withBypassTx(ctx, func(q *generated.Queries) error {
-		return q.SetFirstSiteAdmin(ctx, userID)
-	})
 }
 
 // UserAuthStatus holds the auth-relevant flags for a user.

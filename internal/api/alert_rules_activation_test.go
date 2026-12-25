@@ -195,7 +195,9 @@ func TestAlertRule_RenamedDuringActivationIsScannedOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newActivationFixture(t, ctx)
-	f.runJobs(t, ctx, func() error { f.patch(`{"name": "Renamed while activating"}`); return nil }, nil)
+	if n := f.runJobs(t, ctx, func() error { f.patch(`{"name": "Renamed while activating"}`); return nil }, nil); n != 2 {
+		t.Errorf("%d job runs, want 2: the scan and the one the rename asked for", n)
+	}
 	f.assertRule(t, ctx, "active", 1, false)
 }
 

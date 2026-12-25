@@ -2244,6 +2244,15 @@ func TestFinishAlertRuleActivation(t *testing.T) {
 		})
 	}
 
+	t.Run("other org without row-level security", func(t *testing.T) {
+		scanned := activating(t, "other org without row-level security")
+		scanned.OrgID = otherOrgID
+		// s runs as a superuser, so only the org_id comparison keeps the orgs apart.
+		if changed, err := s.FinishAlertRuleActivation(ctx, scanned, "active"); err != nil || changed {
+			t.Errorf("FinishAlertRuleActivation = %v, %v; want false", changed, err)
+		}
+	})
+
 	t.Run("null watchlists", func(t *testing.T) {
 		rule := activating(t, "null watchlists")
 		if _, err := s.DB().ExecContext(ctx, `UPDATE alert_rules SET watchlist_ids = NULL WHERE id = $1`, rule.ID); err != nil {

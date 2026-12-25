@@ -67,11 +67,11 @@ type DeliveryEntry struct {
 	Kind            string  `json:"kind" enum:"alert,digest,resolution"`
 	ReportID        *string `json:"report_id,omitzero" nullable:"false" doc:"The report of a digest delivery. Absent on other deliveries."`
 	Status          string  `json:"status" enum:"pending,processing,succeeded,failed,cancelled"`
-	AttemptCount    int32   `json:"attempt_count" doc:"How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded."`
+	AttemptCount    int32   `json:"attempt_count" doc:"How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded. A try of an email that did not reach every recipient counts as failed."`
 	SendAfter       string  `json:"send_after"`
 	LastAttemptedAt *string `json:"last_attempted_at,omitzero" nullable:"false"`
 	DeliveredAt     *string `json:"delivered_at,omitzero" nullable:"false"`
-	LastError       *string `json:"last_error,omitzero" nullable:"false"`
+	LastError       *string `json:"last_error,omitzero" nullable:"false" doc:"Why the last failed try failed. On an email with status succeeded: which recipients did not get it."`
 	CreatedAt       string  `json:"created_at"`
 	UpdatedAt       string  `json:"updated_at"`
 }

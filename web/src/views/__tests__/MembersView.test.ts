@@ -17,7 +17,7 @@ import {
   setInputValue,
   stubPointerCapture,
 } from '@/__tests__/dom'
-import { makeInvitation, makeMember, makeOrg, makeUser, ok, problem } from '@/__tests__/fixtures'
+import { makeInvitation, makeMailedInvitation, makeMember, makeOrg, makeUser, ok, problem } from '@/__tests__/fixtures'
 import { holdOrgRequests } from '@/__tests__/requests'
 
 const mockPush = vi.fn<(...args: unknown[]) => unknown>()
@@ -830,6 +830,59 @@ describe('MembersView', () => {
       loseFocus()
       await deletes.answer('/orgs/{org_id}/invitations/{id}', TEST_ORG_ID, answer)
       expect(document.activeElement).toBe(target())
+    })
+
+    describe('sent again', () => {
+      const RESEND_PATH = '/orgs/{org_id}/invitations/{id}/resend'
+
+      async function resend(answer: unknown) {
+        setupAuthStore('admin')
+        const posts = holdOrgRequests(mockPOST)
+        mockMembersSuccess()
+        mockInvitationsSuccess([makeInvitation({ id: 'inv-1', email: 'guest@example.com' })])
+        await mountView()
+        await flushPromises()
+        await clickTestId('resend-invitation-btn')
+        await clickTestId('resend-invitation-btn')
+        expect(mockPOST).toHaveBeenCalledExactlyOnceWith(RESEND_PATH, {
+          params: { path: { org_id: TEST_ORG_ID, id: 'inv-1' } },
+        })
+        await posts.answer(RESEND_PATH, TEST_ORG_ID, answer)
+        expect((findTestId('resend-invitation-btn') as HTMLButtonElement).disabled).toBe(false)
+      }
+
+      it('says that the email went out', async () => {
+        await resend(ok(makeMailedInvitation({ email: 'guest@example.com' })))
+
+        expect(wrapper.get('[data-testid="invitation-sent"]').text()).toBe(
+          'The invitation email to guest@example.com was sent again.',
+        )
+        expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      })
+
+      it('says that no email went out, why, and what to do', async () => {
+        await resend(ok(makeMailedInvitation({ email: 'guest@example.com', email_error: 'the mail server refused it' })))
+
+        const notice = wrapper.get('[role="alert"]').text()
+        expect(notice).toContain('no email went out: the mail server refused it.')
+        expect(notice).toContain('Check the address')
+        expect(wrapper.find('[data-testid="invitation-sent"]').exists()).toBe(false)
+      })
+
+      it('shows a refusal, such as that of the hourly limit', async () => {
+        await resend(problem(429, undefined, 'hourly limit reached'))
+
+        expect(wrapper.get('[role="alert"]').text()).toBe('hourly limit reached')
+        expect(wrapper.find('[data-testid="invitation-sent"]').exists()).toBe(false)
+      })
+
+      it('says that the email may have gone out when no answer came', async () => {
+        await resend(problem(504, undefined, 'timeout'))
+
+        expect(wrapper.get('[role="alert"]').text()).toBe(
+          'No answer came back, so the email may have been sent all the same.',
+        )
+      })
     })
 
     // The answer to an earlier try can be lost after the server deleted the invitation.

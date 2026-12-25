@@ -17,7 +17,7 @@ Microsoft's own steps: [Create webhooks using Workflows](https://learn.microsoft
 
 ## 2. Create the channel in CVErt Ops
 
-In the web UI, as an admin or owner: open **Channels**, select **New channel**, keep the type **Webhook**, enter the workflow's webhook URL and choose the format **Microsoft Teams**.
+In the web UI, as an admin or owner: open **Channels**, select **New channel**, enter a name, keep the type **Webhook**, enter the workflow's webhook URL and choose the format **Microsoft Teams**.
 
 Through the API, `POST /api/v1/orgs/{org_id}/channels`:
 

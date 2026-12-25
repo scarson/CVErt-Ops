@@ -9,12 +9,14 @@
 | Document | Change |
 |---|---|
 | `PLAN.md` §18, §20, §20.2 | The status table and "Planned and not built"; the pages that exist and what has no page, taken from the router, the areas under `web/src/router/areas/` and the views |
-| `dev/deferred-features.md` | §1.4 (the preview runs on a button), §1.5 (the delivery log exists, the navigation indicator does not), §1.7 (which actions ask for a phrase), §3.2 and F-11 (what a wrong SSO configuration breaks), two references to a PLAN.md section with another number |
+| `dev/deferred-features.md` | §1.4 (the preview runs on a button), §1.5 (the delivery log exists, the navigation indicator does not), §1.7 (which actions ask for a phrase), §3.2 and F-11 (what a wrong SSO configuration breaks), §3.4 (the feed status page exists), two references to a PLAN.md section with another number |
 | The design and plan of the pages | Status lines, and the design's sentence that the SPA has no such pages |
-| `README.md` | Failed deliveries can also be replayed in the web UI; the number of frontend test files |
+| `PLAN.md` §19.3 | CI runs on pull requests to `dev`, and a push to `dev` runs none; every feed adapter has a golden test. Counts of the test corpus removed there and in the bulk-load paragraph |
+| `README.md` | Failed deliveries can also be replayed in the web UI; how SSO is linked and used; which site admin functions have no page; counts of tests and records removed, because they go stale |
 | `docs/microsoft-teams.md` | How to create and test the channel in the web UI, beside the API calls |
+| `docs/deployment/getting-started.md` §5 | The first user who registers with a password is the site admin; SQL is only for a first user from GitHub or Google and for moving the role |
 
-`CLAUDE.md`, `AGENTS.md`, `docs/client.md`, `docs/agents.md` and `docs/deployment/` say nothing that the pages made wrong.
+`CLAUDE.md`, `AGENTS.md`, `docs/client.md`, `docs/agents.md` and the rest of `docs/deployment/` say nothing that the pages made wrong.
 
 ## The whole flow
 
@@ -26,5 +28,6 @@ The binary with the embedded SPA, its own PostgreSQL 18, 71 CVEs from `testutil.
 
 ## Gotchas discovered
 
+- **An instance has at most one site admin:** the unique index `users_single_site_admin` (migration 000030) refuses a second. To move the role, clear it first, in the same `psql -c`, which runs its statements in one transaction. Checked on PostgreSQL 18 with that index: a plain promotion fails while another user holds the role; the two statements move it, and work when nobody holds it.
 - **The batch and EPSS evaluations need the feed scheduler:** `alert:batch` and `alert:epss` are entries of it (`internal/ingest/scheduler.go`). With `FEED_SCHEDULER_ENABLED=false`, rules are evaluated only for the CVEs of a feed run, not for one that arrives through the ingest endpoint. To test alerts without reaching the feeds, leave the scheduler on and give the server a proxy that refuses connections.
 - **The browser logs a console error for every 4xx answer.** The SSO and SCIM pages read a configuration that may not exist, so a 404 there is expected.

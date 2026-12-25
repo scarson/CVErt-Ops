@@ -51,7 +51,7 @@ Nothing in this document is required for MVP. When a section is promoted to acti
 
 **Status:** built as the "Preview" panel of the rule editor (`web/src/components/alertRules/DryRunPanel.vue`), beside the form on wide screens and below it on others. It shows the number of matching CVEs published in the last 7, 30, 90 or another number of days (1–365), by severity and by week, how many are in CISA KEV, and the newest of them.
 
-**It runs on a button, not while the user types:** the server runs at most 2 dry runs at once for all organizations, and one may take 10 seconds, so a request after each pause in typing would take the slots from others. After a change to the rule, the panel says that the rule has changed since the preview.
+**It runs on a button, not while the user types:** a server process runs at most 2 dry runs at once, for all organizations together, and one may take 10 seconds, so a request after each pause in typing would take the slots from others. After a change to the rule, the panel says that the rule has changed since the preview.
 
 **API:** PLAN.md §10.6 (Rule Validation & Dry-Run Endpoints) is the specification. `POST /api/v1/orgs/{org_id}/alert-rules/dry-run` runs an unsaved rule (`logic`, `conditions`, `watchlist_ids`) and is the endpoint the panel calls, for a stored rule too; `POST /api/v1/orgs/{org_id}/alert-rules/{id}/dry-run` runs a saved rule. Both take an optional `lookback_days` (1–365) and then return a `lookback` block with a total, weekly counts, severity buckets, a CISA KEV count and up to 10 sample CVE IDs for CVEs published in the window.
 
@@ -66,7 +66,7 @@ Nothing in this document is required for MVP. When a section is promoted to acti
 
 **Design:** A "System Health" persistent indicator in the global navigation. If any background delivery has failed, a non-intrusive alert icon appears. Clicking opens a dead-letter view showing: exact failed payload, error from the destination server, and a one-click Retry button.
 
-**Status:** the view is built, the indicator is not. The delivery log (`/settings/deliveries`) and a channel's page list the deliveries with a status filter; each shows its payload and last error, and an admin or owner can send a failed one again. They use `GET /api/v1/orgs/{org_id}/deliveries` and `POST .../deliveries/{id}/replay`.
+**Status:** the view is built, the indicator is not. The delivery log (`/settings/deliveries`) and a channel's page list the deliveries with a status filter; each shows its payload and last error, and an admin or owner can send a failed one again. They use `GET /api/v1/orgs/{org_id}/deliveries`, `GET .../deliveries/{id}` for the payload, and `POST .../deliveries/{id}/replay`.
 
 **Pitfall:** The global navigation icon requires a lightweight "health summary" API endpoint (e.g., `GET /api/v1/orgs/{org_id}/health`) returning the count of dead-letter deliveries. Polling the full delivery list is too expensive for a nav badge.
 
@@ -87,7 +87,7 @@ Nothing in this document is required for MVP. When a section is promoted to acti
 - deleting the SSO connection: its display name
 - deleting the SCIM configuration: the organization's name
 
-Every other confirmation, removing a member included, is a dialog without a phrase. The SPA has no page for API keys.
+Removing an MFA method asks for the current password. The other confirmations, removing a member included, are dialogs without a phrase, and some actions, such as removing a watchlist item, have none. The SPA has no page for API keys.
 
 ---
 
@@ -220,7 +220,7 @@ A single statically-linked Go binary for SBOM ingestion from CI/CD pipelines.
 
 **Status:** not built. The SSO page (`web/src/views/identity/SSOSettingsView.vue`) saves without a test, and the API has no test operation. An owner checks a saved and enabled connection by linking their own account through it ("Link my account"), which takes the real path to the identity provider.
 
-**When it matters:** a wrong configuration breaks only sign-in through the connection, because password sign-in stays available. Build the test before any setting that makes SSO the only way to sign in.
+**When it matters:** a wrong configuration breaks only sign-in through the connection. The other methods (password, GitHub, Google) stay available, and a member needs one of them to link an account in the first place. Build the test before any setting that makes SSO the only way to sign in.
 
 ### 3.3 Global Admin: Background Worker Observatory
 
@@ -233,7 +233,7 @@ A single statically-linked Go binary for SBOM ingestion from CI/CD pipelines.
 
 **Design:** Status board for each upstream feed: name, last-sync timestamp, last-sync status, and a traffic-light indicator (🟢 healthy / 🟡 delayed / 🔴 failing). "Delayed" triggers when the last successful sync was >2× the expected cadence. "Failing" triggers when `consecutive_failures > 0` in `feed_sync_state`.
 
-This is largely already plannable from `feed_sync_state.last_success_at`, `consecutive_failures`, and `last_error` — the API endpoint is simple; the UI just needs to surface it.
+**Status:** built, without "delayed", as the feed status page of the site admin (`/admin/feeds`). It shows each feed as Healthy, Failing, Paused or Never Synced, with its last success, failures in a row, last error and recent fetch logs, and it runs, pauses and resumes a feed.
 
 ### 3.5 Audit Log: Timeline View with Diff
 

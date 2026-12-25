@@ -279,7 +279,7 @@ A new instance populates itself from the feeds' normal sync: the first run of ea
 | Red Hat | Paged walk of the Security Data API's CVE list, about 73,000 CVEs at two requests a second | The CVEs `changes.csv` lists as changed since the cursor, with a 48-hour overlap |
 | EPSS | The current daily CSV | The next day's CSV |
 
-A bulk-file loader (`cvert-ops import-bulk`) was planned for airgapped installs and development seeding. It is a stub that logs "not yet implemented" (§17.1). Development and test databases are seeded with `testutil.SeedCorpus`, which runs 65 real CVEs from eight feeds' golden fixtures through the real merge pipeline.
+A bulk-file loader (`cvert-ops import-bulk`) was planned for airgapped installs and development seeding. It is a stub that logs "not yet implemented" (§17.1). Development and test databases are seeded with `testutil.SeedCorpus`, which runs real CVEs from eight feeds' golden fixtures through the real merge pipeline.
 
 - **Streaming parse (required):** Bulk files and large API responses must be parsed as streams using `json.Decoder`. Never buffer the full body in memory. The OSV `all.zip` and cvelistV5 archives are hundreds of MB, and NVD API pages are large. **Critical Go implementation notes:**
   - `json.NewDecoder(r).Decode(&bigSlice)` still reads the entire stream into memory before returning, even though it uses a Decoder — there is no streaming benefit when decoding into a slice. **`Decode(&slice)` is forbidden for large feeds.**
@@ -2355,12 +2355,12 @@ Connections idle for more than 5 minutes are proactively closed and returned to 
 ## 19.3 Testing Strategy
 
 - **Unit tests:** Table-driven tests for pure logic (merge rules, DSL compiler, validation, version comparison, check verdicts).
-- **Golden tests:** every feed adapter except the generic and CSAF helpers replays captured real responses (`internal/feed/<adapter>/golden_test.go`) to catch upstream schema drift.
+- **Golden tests:** every feed adapter replays captured real responses (`internal/feed/<adapter>/golden_test.go`; the generic adapter's cover the vendor presets and, through them, the CSAF parser) to catch upstream schema drift.
 - **Integration tests:** `testcontainers-go` with one PostgreSQL 18 container per test binary (`internal/testutil`). Realistic database testing without a shared dev instance; the app role, RLS and production settings are exercised.
-- **Seeded corpus:** `testutil.SeedCorpus` runs 65 real CVEs from eight feeds' golden fixtures through the real merge pipeline, for tests that need a realistic corpus (alert evaluation, search, digests, checks). Raw SQL inserts of CVE data are not used, because they bypass `material_hash`, child tables and the FTS index (`dev/testing-pitfalls.md`).
+- **Seeded corpus:** `testutil.SeedCorpus` runs real CVEs from eight feeds' golden fixtures through the real merge pipeline, for tests that need a realistic corpus (alert evaluation, search, digests, checks). Raw SQL inserts of CVE data are not used, because they bypass `material_hash`, child tables and the FTS index (`dev/testing-pitfalls.md`).
 - **Email testing:** Mailpit in docker-compose as a local SMTP trap for dev/test. Real SMTP configured via env vars for production.
 - **Frontend:** Vitest unit tests under `web/`; type checking with `vue-tsc`; lint with oxlint and eslint. No browser end-to-end suite.
-- **CI pipeline** (`.github/workflows/ci.yml`, on pushes and pull requests to `main`): golangci-lint; API and store tests, each sharded in two; other Go tests; `govulncheck`; web type check, lint, unit tests and a check that the generated API types match `openapi.json`; Go binary build; a smoke test that starts the production compose stack; web build. Pull requests to `dev` run no CI, so a merge to `dev` must follow a local test run.
+- **CI pipeline** (`.github/workflows/ci.yml`, on pull requests to `dev` and `main` and on pushes to `main`): golangci-lint; API and store tests, each sharded in two; other Go tests; `govulncheck`; web type check, lint, unit tests and a check that the generated API types match `openapi.json`; Go binary build; a smoke test that starts the production compose stack; web build. A pull request's run tests its merge with the base branch as that branch was when the run started. A push to `dev`, which the merge of a pull request is too, starts no run.
 - **RBAC test matrix:** Integration tests cover each role × each endpoint from the permission matrix (section 7.3).
 - **RLS isolation tests:** Org A creates data → Org B queries → 0 results, run as the non-bypass app role.
 
@@ -2483,7 +2483,7 @@ Built (routes in `web/src/router/index.ts` and, for the organization pages from 
 
 The organization pages show a control only to the roles the server lets use it (§7.3). A page that a role may not open says which role it needs, and the sidebar leaves it out: SSO is for owners, SCIM for admins and owners.
 
-Not built: SSO sign-in on the login page (members use the sign-in address that the SSO page shows), AI natural-language search and summaries, API keys, the org audit log, billing. The report form does not offer AI summaries, which digests do not have (§12). The API can also change the org's name and MFA policy, act on a member's MFA and password (§7.4), resend an invitation and check versions (§16); no page does.
+Not built: SSO sign-in on the login page (members use the sign-in address that the SSO page shows), AI natural-language search and summaries, API keys, the org audit log, billing. The report form does not offer AI summaries, which digests do not have (§12). The API can also change the org's name and MFA policy, act on a member's MFA and password (§7.4), send an invitation or a verification email again and check versions (§16), and for the site admin (§17) read an org's usage and the security event log, rebuild the search index and reload the configuration; no page does.
 
 ### 20.3 API Design Implications
 

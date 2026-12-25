@@ -150,6 +150,8 @@ func TestCreateInvitation_InvalidEmail(t *testing.T) {
 		"quoted local part": `"guest"@example.com`,
 		"two addresses":     "guest@example.com, other@example.com",
 		"no address":        "guest",
+		"IPv4 address":      "guest@[192.0.2.1]",
+		"IPv6 address":      "guest@[IPv6:2001:db8::1]",
 		"255 characters":    strings.Repeat("a", 243) + "@example.com",
 	} {
 		answer := invite(t, s, alice, alice.OrgID, email)

@@ -476,11 +476,12 @@ type invitationEntry struct {
 }
 
 // isBareEmail reports whether s is one email address and nothing else, as the email format of
-// the account endpoints requires. "Name <address>" and a quoted local part reach the same
-// mailbox as the bare address, and would count as another one toward the limit on its mails.
+// the account endpoints requires, at a domain name. "Name <address>", a quoted local part and
+// an IP address in brackets can reach the same mailbox as another spelling, and would count as
+// another address toward the limit on its mails.
 func isBareEmail(s string) bool {
 	addr, err := mail.ParseAddress(s)
-	return err == nil && addr.Address == s && len(s) <= 254
+	return err == nil && addr.Address == s && len(s) <= 254 && !strings.HasSuffix(s, "]")
 }
 
 // createInvitationHandler handles POST /api/v1/orgs/{org_id}/invitations.

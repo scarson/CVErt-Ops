@@ -7,9 +7,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/net/idna"
 
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
@@ -18,6 +20,17 @@ import (
 type InvitationMailLimits struct {
 	PerAddress int // to one address, by all orgs together
 	PerOrg     int // by one org, to all addresses together
+}
+
+// invitationMailAddress returns the form of an address that its mails are counted by, the same
+// for every spelling of one domain: a mail server may accept letters beyond ASCII in a domain
+// and looks up the ASCII form of it. The queries fold the letter case.
+func invitationMailAddress(email string) string {
+	email = TrimEmail(email)
+	at := strings.LastIndexByte(email, '@')
+	// The error reports a name that no host may have. The spellings are folded all the same.
+	domain, _ := idna.Lookup.ToASCII(email[at+1:])
+	return email[:at+1] + strings.TrimSuffix(domain, ".")
 }
 
 // countInvitationMail records that the org is about to send an invitation mail to email. If
@@ -29,7 +42,7 @@ type InvitationMailLimits struct {
 // counted one after the other. Lock order: that lock, then the lock on the address taken
 // here. A transaction takes one of each, so two of them never wait for each other.
 func countInvitationMail(ctx context.Context, tx *sql.Tx, q *generated.Queries, orgID uuid.UUID, email string, limits InvitationMailLimits) error {
-	email = TrimEmail(email)
+	email = invitationMailAddress(email)
 	if err := q.LockInvitationMailAddress(ctx, email); err != nil {
 		return fmt.Errorf("lock invitation mail address: %w", err)
 	}

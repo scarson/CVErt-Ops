@@ -123,6 +123,35 @@ func TestInvitationMailLimit_OneAddressOverAllOrgs(t *testing.T) {
 	requireMailLimit(t, m.resend(ctx, second.ID, pending, limits), 19*time.Minute)
 }
 
+// A domain name with letters beyond ASCII has several spellings, and a mail server delivers to
+// one mailbox for all of them.
+func TestInvitationMailLimit_SpellingsOfADomain(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	m := newInvitationMailer(t, ctx)
+	org, other := m.db.MustCreateOrg(t, ctx, "Org"), m.db.MustCreateOrg(t, ctx, "Other")
+
+	for name, spellings := range map[string][]string{
+		"ASCII form":            {"a@m\u00fcnchen.example", "a@xn--mnchen-3ya.example", "a@M\u00dcNCHEN.example", "a@XN--MNCHEN-3YA.Example"},
+		"compatibility letters": {"b@guest.example", "b@\uff47uest.example", "b@\U0001d420uest.example"},
+		"full stops":            {"c@guest.example", "c@guest\u3002example", "c@guest\uff0eexample", "c@guest.example\u3002"},
+		"ignored characters":    {"d@guest.example", "d@gu\u00adest.example", "d@gu\u200best.example"},
+		"not a host name":       {"e@my_guest.example", "e@my_\uff47uest.example"},
+	} {
+		m.mustInvite(t, ctx, org.ID, spellings[0], &highInvitationMailLimits)
+		for _, email := range spellings[1:] {
+			_, err := m.invite(ctx, other.ID, email, &store.InvitationMailLimits{PerAddress: 1, PerOrg: 100})
+			if limit, ok := errors.AsType[*store.MailLimitError](err); !ok || limit == nil {
+				t.Errorf("%s: invite %+q after %+q = %v, want a MailLimitError", name, email, spellings[0], err)
+			}
+		}
+	}
+	id := m.mustInvite(t, ctx, org.ID, "f@\uff47uest.example", &highInvitationMailLimits)
+	if inv, err := m.store.ResendOrgInvitation(ctx, org.ID, id, nil); err != nil || inv == nil || inv.Email != "f@\uff47uest.example" {
+		t.Errorf("invitation = %+v, %v, want the address as it was typed", inv, err)
+	}
+}
+
 // The limit for an org counts its mails to every address, and none of another org,
 // with row-level security and, by the query alone, without it.
 func TestInvitationMailLimit_OneOrg(t *testing.T) {
@@ -360,5 +389,66 @@ func TestInvitationMailLimit_OrgReadsItsOwnMailsOnly(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("count mail: %v", err)
+	}
+}
+
+// A read across orgs never leaves the org filter off: not for the rest of its transaction
+// after a read that failed, and not for the next user of the connection, however it ended.
+func TestReadAcrossOrgs_PutsTheOrgFilterBack(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	m := newInvitationMailer(t, ctx)
+	org, other := m.db.MustCreateOrg(t, ctx, "Org"), m.db.MustCreateOrg(t, ctx, "Other")
+	m.mustInvite(t, ctx, other.ID, "guest@example.com", &highInvitationMailLimits)
+
+	db := m.db.AppStore.DB()
+	db.SetMaxOpenConns(1)
+	mails := func(ctx context.Context, q interface {
+		QueryRowContext(context.Context, string, ...any) *sql.Row
+	}) (n int, err error) {
+		err = q.QueryRowContext(ctx, `SELECT count(*) FROM invitation_mails`).Scan(&n)
+		return n, err
+	}
+	errRead := errors.New("the read failed")
+
+	for name, tc := range map[string]struct {
+		// read runs without the org filter. cancel cancels the transaction's context.
+		read      func(ctx context.Context, tx *sql.Tx, cancel func()) error
+		wantErr   error
+		wantPanic bool
+	}{
+		"success": {read: func(context.Context, *sql.Tx, func()) error { return nil }},
+		"failure": {read: func(context.Context, *sql.Tx, func()) error { return errRead }, wantErr: errRead},
+		"canceled": {read: func(ctx context.Context, _ *sql.Tx, cancel func()) error {
+			cancel()
+			return ctx.Err()
+		}, wantErr: context.Canceled},
+		"panic": {read: func(context.Context, *sql.Tx, func()) error { panic(errRead) }, wantPanic: true},
+	} {
+		func() {
+			ctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			defer func() {
+				if p := recover(); (p != nil) != tc.wantPanic {
+					t.Errorf("%s: panic = %v, want one %v", name, p, tc.wantPanic)
+				}
+			}()
+			err := m.db.AppStore.ReadAcrossOrgsThen(ctx, org.ID, func(tx *sql.Tx) error {
+				if n, err := mails(ctx, tx); err != nil || n != 1 {
+					t.Errorf("%s: mails in the read = %d, %v, want 1", name, n, err)
+				}
+				return tc.read(ctx, tx, cancel)
+			}, func(tx *sql.Tx) {
+				if n, err := mails(ctx, tx); ctx.Err() == nil && (err != nil || n != 0) {
+					t.Errorf("%s: another org's mails after the read = %d, %v, want 0", name, n, err)
+				}
+			})
+			if !errors.Is(err, tc.wantErr) {
+				t.Errorf("%s: err = %v, want %v", name, err, tc.wantErr)
+			}
+		}()
+		if n, err := mails(ctx, db); err != nil || n != 0 {
+			t.Errorf("%s: mails the next user of the connection reads = %d, %v, want 0", name, n, err)
+		}
 	}
 }

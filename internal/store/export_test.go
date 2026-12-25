@@ -43,6 +43,16 @@ func (s *Store) CountInvitationMailThen(ctx context.Context, orgID uuid.UUID, em
 	})
 }
 
+// ReadAcrossOrgsThen runs read with readAcrossOrgs in a transaction of the org and then after,
+// whether or not read failed, for the test of what the transaction can read after it.
+func (s *Store) ReadAcrossOrgsThen(ctx context.Context, orgID uuid.UUID, read func(*sql.Tx) error, after func(*sql.Tx)) error {
+	return s.withOrgRawTx(ctx, orgID, func(tx *sql.Tx) error {
+		err := readAcrossOrgs(ctx, tx, func() error { return read(tx) })
+		after(tx)
+		return err
+	})
+}
+
 // FixStatusSourceOSV and FixStatusSourceRedHat are the source_name values
 // FixStatusInput reads, for the test that checks them against the merge's names.
 const (

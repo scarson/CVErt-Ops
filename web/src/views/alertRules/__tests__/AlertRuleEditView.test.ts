@@ -538,6 +538,17 @@ describe('AlertRuleEditView', () => {
       expect(saves()).toEqual([{ logic: 'and', conditions: [LOW] }])
     })
 
+    it('keeps a name that was edited here', async () => {
+      await openEdit({ name: 'Before' })
+      await get('rule-name').setValue('Mine')
+      await get('condition-value').setValue('low')
+      stored({ conditions: [VENDOR], name: 'Theirs' })
+      await submit()
+      expect(get('rule-name').element.value).toBe('Mine')
+      await submit()
+      expect(saves()).toEqual([{ name: 'Mine', logic: 'and', conditions: [LOW] }])
+    })
+
     it('asks no second time about watchlists that it shows', async () => {
       await openEdit({ watchlist_ids: ['wl-1'] })
       await get('condition-value').setValue('low')

@@ -482,6 +482,16 @@ describe('SavedSearchEditView', () => {
         expect(saves()).toEqual([{ query_json: all({ ...HIGH, value: 'low' }), is_shared: false }])
       })
 
+      it('does not take sharing that was changed elsewhere for the user\'s', async () => {
+        await openEdit({ is_shared: false })
+        await get('condition-value').setValue('low')
+        answers[SEARCH] = ok(makeSavedSearch({ query_json: all(NONE), is_shared: true }))
+        await submit()
+        expect(get('search-shared').element.checked).toBe(true)
+        await submit()
+        expect(saves()).toEqual([{ query_json: all({ ...HIGH, value: 'low' }) }])
+      })
+
       it('saves when they were changed to the same', async () => {
         await openEdit()
         await get('condition-value').setValue('low')

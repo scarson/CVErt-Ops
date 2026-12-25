@@ -10,14 +10,10 @@ import { watch, type ShallowRef } from 'vue'
  */
 export function useReturnFocus(isOpen: () => boolean, heading: Readonly<ShallowRef<HTMLElement | null>>) {
   let opener: Element | null = null
-  // At once, before the dialog takes focus.
-  watch(
-    isOpen,
-    (open) => {
-      if (open) opener = document.activeElement
-    },
-    { flush: 'sync' },
-  )
+  // Runs before the dialog is rendered, so before it takes focus.
+  watch(isOpen, (open) => {
+    if (open) opener = document.activeElement
+  })
 
   return (event: Event) => {
     if (opener?.isConnected) return

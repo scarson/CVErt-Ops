@@ -79,6 +79,13 @@ describe('GroupDialog', () => {
       expect(descInput.value).toBe('')
     })
 
+    it('takes a description of at most 1000 characters', async () => {
+      await mountDialog()
+      await flushPromises()
+
+      expect(getInput('group-description-input').maxLength).toBe(1000)
+    })
+
     it('takes a name of at most 255 characters', async () => {
       await mountDialog()
       await flushPromises()

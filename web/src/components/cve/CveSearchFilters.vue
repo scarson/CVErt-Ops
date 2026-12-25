@@ -6,6 +6,7 @@ import { ref, watch } from 'vue'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { Search } from 'lucide-vue-next'
+import { MAX_SEARCH } from '@/lib/textLimits'
 
 const props = defineProps<{
   query: string
@@ -47,6 +48,7 @@ function onSubmit() {
         <Input
           id="cve-search"
           v-model="localQuery"
+          :maxlength="MAX_SEARCH"
           type="search"
           placeholder="Search CVEs (e.g. log4j, apache, CWE-79)..."
           class="pl-9"

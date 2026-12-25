@@ -1,6 +1,8 @@
 // ABOUTME: Turns a notification channel's config into the fields of its form, and back into a request.
 // ABOUTME: Follows the server's rules for masked values: they stand for the stored ones while the scheme and host stay the same.
 
+import { MAX_URL, isTooLong, tooLongMessage } from '@/lib/textLimits'
+
 export interface HeaderDraft {
   /** Tells rows apart in a list, where names can repeat or be empty. */
   key: number
@@ -123,7 +125,7 @@ function urlError(draft: WebhookDraft): string | undefined {
   if (url.endsWith('/***')) return 'This address is masked. Enter the whole URL.'
   const scheme = destination(url)?.scheme
   if (scheme !== 'https' && scheme !== 'http') return 'Enter a whole URL, starting with https://.'
-  return undefined
+  return isTooLong(url, MAX_URL) ? tooLongMessage(MAX_URL) : undefined
 }
 
 function formatError(draft: WebhookDraft): string | undefined {

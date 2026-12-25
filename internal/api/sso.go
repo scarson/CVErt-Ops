@@ -548,7 +548,8 @@ func (srv *Server) deleteSSOHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := srv.store.DeleteSSOConnection(r.Context(), orgID); err != nil {
+	linksRemoved, err := srv.store.DeleteSSOConnection(r.Context(), orgID)
+	if err != nil {
 		slog.ErrorContext(r.Context(), "sso delete: store", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
@@ -562,6 +563,7 @@ func (srv *Server) deleteSSOHandler(w http.ResponseWriter, r *http.Request) {
 		EntityID:   current.ID.String(),
 		EntityName: current.DisplayName,
 		Success:    true,
+		NewState:   map[string]any{"identity_links_removed": linksRemoved},
 	})
 
 	w.WriteHeader(http.StatusNoContent)

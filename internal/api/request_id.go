@@ -36,13 +36,12 @@ var credentialCookieNames = []string{
 // dbscProofHeader is the header in which the browser sends its signed DBSC proof.
 const dbscProofHeader = "Secure-Session-Response"
 
-// signInCallbackPaths are the provider sign-in callbacks, whose code and state query values are
-// credentials: the authorization code has no matching cookie.
-var signInCallbackPaths = []string{
-	"/api/v1/auth/oauth/github/callback",
-	"/api/v1/auth/oauth/google/callback",
-	"/api/v1/auth/oidc/callback",
-	"/api/v1/auth/oidc/link-callback",
+// isProviderCallback reports whether path is a provider's callback, whose code and state query
+// values are credentials: the authorization code has no matching cookie. The callbacks of an org's
+// SSO connection are the ones oidcCallbackPath and ssoLinkCallbackPath return.
+func isProviderCallback(path string) bool {
+	return path == gitHubCallbackPath || path == googleCallbackPath ||
+		strings.HasPrefix(path, oidcPathPrefix) && (strings.HasSuffix(path, "/callback") || strings.HasSuffix(path, "/link-callback"))
 }
 
 // invitationPathPrefix starts the two invitation routes, GET /auth/invitations/{token} and
@@ -117,7 +116,7 @@ func requestIDHoldsCredential(r *http.Request, id string) bool {
 			return true
 		}
 	}
-	if slices.Contains(signInCallbackPaths, r.URL.Path) {
+	if isProviderCallback(r.URL.Path) {
 		query := r.URL.Query()
 		for _, v := range slices.Concat(query["code"], query["state"]) {
 			if !add(v) {

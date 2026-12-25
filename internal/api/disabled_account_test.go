@@ -442,7 +442,7 @@ func TestIdentityLinking_RefusesDisabledAccount(t *testing.T) {
 		t.Fatalf("GetUserByID: %v", err)
 	}
 
-	cbResp := doLinkCallback(t, ctx, ts, flow.state, flow.cookie, requestCookie("access_token", currentAccessToken(t, srv, disabled)))
+	cbResp := doLinkCallback(t, ctx, ts, orgID, flow.state, flow.cookie, requestCookie("access_token", currentAccessToken(t, srv, disabled)))
 	requireLinkOutcome(t, cbResp, orgID, "session")
 	linked, err := db.GetUserByProviderID(ctx, "oidc:"+connID, mock.Sub)
 	if err != nil {

@@ -200,16 +200,17 @@ func (s *Store) UpdateOrgMemberRole(ctx context.Context, orgID, userID uuid.UUID
 }
 
 // RemoveOrgMember removes userID from orgID, together with their notification
-// group and SCIM group memberships in orgID, so that a user who rejoins the org
-// starts with no groups. It follows the lock order in scim_roles.go: the user's
+// group and SCIM group memberships in orgID and the identities they linked
+// through its SSO connection, so that a user who rejoins the org starts with no
+// groups and no links. It follows the lock order in scim_roles.go: the user's
 // SCIM groups first (FOR KEY SHARE, so a mapping change or delete of one of them
-// finishes first), then the membership row, then the group rows. A group or SCIM
-// group add running concurrently locks the membership row, so it either commits
-// before the group rows are deleted here, or waits for this transaction and then
-// finds no membership. The removal deletes only the membership it found first:
+// finishes first), then the membership row, then the group rows and the SSO
+// connection. A group add, a SCIM group add or a link running concurrently locks
+// the membership row, so it either commits before its rows are deleted here, or
+// waits for this transaction and then finds no membership. The removal deletes only the membership it found first:
 // while it waits for a SCIM group lock, another removal can commit and the user
 // can rejoin, and the new membership is not the one being removed. When no
-// membership row is deleted, the group rows are left alone for the same reason.
+// membership row is deleted, the other rows are left alone for the same reason.
 func (s *Store) RemoveOrgMember(ctx context.Context, orgID, userID uuid.UUID) error {
 	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
 		memberSince, err := q.GetOrgMemberCreatedAt(ctx, generated.GetOrgMemberCreatedAtParams{
@@ -250,6 +251,19 @@ func (s *Store) RemoveOrgMember(ctx context.Context, orgID, userID uuid.UUID) er
 			UserID: userID,
 		}); err != nil {
 			return fmt.Errorf("remove org member: delete SCIM group memberships: %w", err)
+		}
+		connectionID, err := q.LockSSOConnectionOfOrg(ctx, orgID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("remove org member: lock SSO connection: %w", err)
+		}
+		if err := q.DeleteUserIdentitiesOfProvider(ctx, generated.DeleteUserIdentitiesOfProviderParams{
+			UserID:   userID,
+			Provider: SSOIdentityProvider(connectionID),
+		}); err != nil {
+			return fmt.Errorf("remove org member: delete SSO identity links: %w", err)
 		}
 		return nil
 	})

@@ -111,7 +111,7 @@ func TestProviderUserID_ComparedExactly(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := t.Context()
 	const issuer = "https://idp.example.com"
-	_, connID, _ := newLinkTarget(t, ctx, db, issuer)
+	orgID, connID, _ := newLinkTarget(t, ctx, db, issuer)
 	// The last two are the same letter, composed and decomposed.
 	ids := []string{"abc7", "ABC7", " abc7", "abc7 ", "abc7\n", "abc07", "+7", "7", "07", "\u00e9", "e\u0301"}
 	users := make(map[string]uuid.UUID)
@@ -121,6 +121,7 @@ func TestProviderUserID_ComparedExactly(t *testing.T) {
 			t.Fatalf("SignUpUser(%q): %v", id, err)
 		}
 		users[id] = user.ID
+		db.MustCreateOrgMember(t, ctx, orgID, user.ID, "member")
 		if err := db.AppStore.UpsertUserIdentity(ctx, user.ID, "scim:x", id, "user@example.com"); err != nil {
 			t.Fatalf("UpsertUserIdentity(%q): %v", id, err)
 		}

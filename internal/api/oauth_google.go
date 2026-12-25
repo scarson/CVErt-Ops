@@ -23,6 +23,9 @@ type googleClaims struct {
 	Nonce         string `json:"nonce"`
 }
 
+// googleCallbackPath is where Google sends the person back.
+const googleCallbackPath = "/api/v1/auth/oauth/google/callback"
+
 // googleInitHandler handles GET /api/v1/auth/oauth/google.
 // Ends the browser session the access cookie names, generates state + nonce, sets
 // cookies, and redirects to Google's authorize URL.
@@ -31,7 +34,7 @@ func (srv *Server) googleInitHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Google OIDC not configured", http.StatusNotImplemented)
 		return
 	}
-	state, err := generateOAuthState()
+	state, err := newSignInState(googleStatePurpose)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "google oidc init: generate state", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
@@ -46,8 +49,8 @@ func (srv *Server) googleInitHandler(w http.ResponseWriter, r *http.Request) {
 	if !srv.endSessionBeforeProviderSignIn(w, r) {
 		return
 	}
-	srv.setStateCookie(w, state)
-	srv.setNonceCookie(w, nonce)
+	srv.setStateCookie(w, state, googleCallbackPath)
+	srv.setNonceCookie(w, nonce, googleCallbackPath)
 	authURL := srv.googleOAuth.AuthCodeURL(state, oauth2.SetAuthURLParam("nonce", nonce))
 	http.Redirect(w, r, authURL, http.StatusFound)
 }
@@ -63,8 +66,7 @@ func (srv *Server) googleCallbackHandler(w http.ResponseWriter, r *http.Request)
 	}
 
 	// 1. Validate CSRF state.
-	state := r.URL.Query().Get("state")
-	if err := srv.validateStateCookie(r, w, state); err != nil {
+	if err := srv.takeSignInState(w, r, googleCallbackPath, googleStatePurpose); err != nil {
 		http.Error(w, "invalid state: "+err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -115,7 +117,7 @@ func (srv *Server) googleCallbackHandler(w http.ResponseWriter, r *http.Request)
 	}
 
 	// 5. Validate nonce (required per PLAN.md §7.2).
-	storedNonce, err := srv.validateNonceCookie(r, w)
+	storedNonce, err := srv.validateNonceCookie(r, w, googleCallbackPath)
 	if err != nil {
 		http.Error(w, "invalid nonce: "+err.Error(), http.StatusBadRequest)
 		return

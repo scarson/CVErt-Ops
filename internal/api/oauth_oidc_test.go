@@ -64,6 +64,10 @@ func newOIDCTestServer(t *testing.T, db *testutil.TestDB, mock *testutil.MockOID
 	return srv, ts
 }
 
+// signInCallbackPath and linkCallbackPath are the addresses an org registers at its provider.
+func signInCallbackPath(orgID string) string { return "/api/v1/auth/oidc/" + orgID + "/callback" }
+func linkCallbackPath(orgID string) string   { return "/api/v1/auth/oidc/" + orgID + "/link-callback" }
+
 // setupOIDCConnection creates an org with enterprise tier, an SSO connection pointing
 // at the mock IdP, and sets email domains. Returns orgID and connectionID.
 func setupOIDCConnection(t *testing.T, db *testutil.TestDB, srv *Server, ts *httptest.Server,
@@ -136,13 +140,14 @@ func TestOIDCFlow_Success(t *testing.T) {
 	mock := testutil.NewMockOIDC(t, testutil.WithSharedKey())
 	srv, ts := newOIDCTestServer(t, db, mock)
 
-	_, connID := setupOIDCConnection(t, db, srv, ts, mock, "oidc-owner@example.com", []string{"corp.com"}, true)
+	orgID, connID := setupOIDCConnection(t, db, srv, ts, mock, "oidc-owner@example.com", []string{"corp.com"}, true)
 
 	// Pre-create a user with linked SSO identity.
 	user, err := db.CreateUser(ctx, "alice@corp.com", "Alice", "", 0)
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
+	db.MustCreateOrgMember(t, ctx, mustParseUUID(t, orgID), user.ID, "member")
 	providerKey := "oidc:" + connID
 	if err := db.UpsertUserIdentity(ctx, user.ID, providerKey, mock.Sub, "alice@corp.com"); err != nil {
 		t.Fatalf("UpsertUserIdentity: %v", err)
@@ -196,7 +201,7 @@ func TestOIDCFlow_Success(t *testing.T) {
 
 	// Step 3: Call callback with code + state + cookies.
 	// State encodes connection_id — extract it from the redirect state param.
-	callbackURL := ts.URL + "/api/v1/auth/oidc/callback?code=mock-code&state=" + stateCookie.Value
+	callbackURL := ts.URL + signInCallbackPath(orgID) + "?code=mock-code&state=" + stateCookie.Value
 	cbReq, err := http.NewRequestWithContext(ctx, http.MethodGet, callbackURL, nil)
 	if err != nil {
 		t.Fatalf("new request: %v", err)
@@ -237,7 +242,7 @@ func TestOIDCFlow_NoIdentity(t *testing.T) {
 	mock := testutil.NewMockOIDC(t, testutil.WithSharedKey())
 	srv, ts := newOIDCTestServer(t, db, mock)
 
-	_, connID := setupOIDCConnection(t, db, srv, ts, mock, "oidc-nolink@example.com", []string{"nolink.com"}, true)
+	orgID, connID := setupOIDCConnection(t, db, srv, ts, mock, "oidc-nolink@example.com", []string{"nolink.com"}, true)
 
 	// No user identity linked — callback should fail.
 	client := ts.Client()
@@ -273,7 +278,7 @@ func TestOIDCFlow_NoIdentity(t *testing.T) {
 	}
 	mock.SetNonce(nonceCookie.Value)
 
-	callbackURL := ts.URL + "/api/v1/auth/oidc/callback?code=mock-code&state=" + stateCookie.Value
+	callbackURL := ts.URL + signInCallbackPath(orgID) + "?code=mock-code&state=" + stateCookie.Value
 	cbReq, err := http.NewRequestWithContext(ctx, http.MethodGet, callbackURL, nil)
 	if err != nil {
 		t.Fatalf("new request: %v", err)
@@ -299,13 +304,13 @@ func TestOIDCFlow_CSRFMismatch(t *testing.T) {
 	mock := testutil.NewMockOIDC(t, testutil.WithSharedKey())
 	srv, ts := newOIDCTestServer(t, db, mock)
 
-	_, connID := setupOIDCConnection(t, db, srv, ts, mock, "oidc-csrf@example.com", nil, true)
+	orgID, connID := setupOIDCConnection(t, db, srv, ts, mock, "oidc-csrf@example.com", nil, true)
 
 	client := ts.Client()
 	client.CheckRedirect = noRedirect
 
 	// Call callback with a tampered state (no matching cookie).
-	callbackURL := ts.URL + "/api/v1/auth/oidc/callback?code=mock-code&state=tampered_" + connID
+	callbackURL := ts.URL + signInCallbackPath(orgID) + "?code=mock-code&state=tampered_" + connID
 	cbReq, err := http.NewRequestWithContext(ctx, http.MethodGet, callbackURL, nil)
 	if err != nil {
 		t.Fatalf("new request: %v", err)
@@ -354,13 +359,16 @@ func TestOIDCFlow_CrossOrgIsolation(t *testing.T) {
 	srv, ts := newOIDCTestServer(t, db, mock)
 
 	// Create two orgs with SSO connections pointing at the same mock IdP.
-	_, connID1 := setupOIDCConnection(t, db, srv, ts, mock, "cross-org1@example.com", nil, true)
-	_, connID2 := setupOIDCConnection(t, db, srv, ts, mock, "cross-org2@example.com", nil, true)
+	orgID1, connID1 := setupOIDCConnection(t, db, srv, ts, mock, "cross-org1@example.com", nil, true)
+	orgID2, connID2 := setupOIDCConnection(t, db, srv, ts, mock, "cross-org2@example.com", nil, true)
 
 	// Link identity to connection 1 only (same sub, same IdP).
 	user, err := db.CreateUser(ctx, "cross-user@corp.com", "CrossUser", "", 0)
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
+	}
+	for _, orgID := range []string{orgID1, orgID2} {
+		db.MustCreateOrgMember(t, ctx, mustParseUUID(t, orgID), user.ID, "member")
 	}
 	providerKey := "oidc:" + connID1
 	if err := db.UpsertUserIdentity(ctx, user.ID, providerKey, mock.Sub, "cross-user@corp.com"); err != nil {
@@ -400,7 +408,7 @@ func TestOIDCFlow_CrossOrgIsolation(t *testing.T) {
 	}
 	mock.SetNonce(nonceCookie.Value)
 
-	callbackURL := ts.URL + "/api/v1/auth/oidc/callback?code=mock-code&state=" + stateCookie.Value
+	callbackURL := ts.URL + signInCallbackPath(orgID2) + "?code=mock-code&state=" + stateCookie.Value
 	cbReq, err := http.NewRequestWithContext(ctx, http.MethodGet, callbackURL, nil)
 	if err != nil {
 		t.Fatalf("new request: %v", err)
@@ -505,11 +513,12 @@ func doLinkInit(t *testing.T, ctx context.Context, ts *httptest.Server, orgID, a
 	return linkFlowOf(t, postLinkStart(t, ctx, ts, orgID, fmt.Sprintf(`{"issuer_url":%q,"current_password":"test-password-1234"}`, shown.IssuerURL), session))
 }
 
-// doLinkCallback has the identity provider send the browser back with state and a code.
-func doLinkCallback(t *testing.T, ctx context.Context, ts *httptest.Server, state string, cookies ...*http.Cookie) linkAnswer {
+// doLinkCallback has the identity provider send the browser back to the org's link callback with
+// state and a code.
+func doLinkCallback(t *testing.T, ctx context.Context, ts *httptest.Server, orgID, state string, cookies ...*http.Cookie) linkAnswer {
 	t.Helper()
 	ts.Client().CheckRedirect = noRedirect
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/auth/oidc/link-callback?code=mock-code&state="+url.QueryEscape(state), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+linkCallbackPath(orgID)+"?code=mock-code&state="+url.QueryEscape(state), nil)
 	if err != nil {
 		t.Fatalf("new request: %v", err)
 	}
@@ -554,7 +563,7 @@ func TestIdentityLinking_Success(t *testing.T) {
 	mock.SetNonce(flow.nonce)
 
 	// Step 2: Call link callback with code + state + nonce + access_token cookies.
-	cbResp := doLinkCallback(t, ctx, ts, flow.state, flow.cookie, requestCookie("access_token", accessToken))
+	cbResp := doLinkCallback(t, ctx, ts, orgID, flow.state, flow.cookie, requestCookie("access_token", accessToken))
 	requireLinkOutcome(t, cbResp, orgID, "linked")
 
 	// Verify identity was created.
@@ -596,7 +605,7 @@ func TestIdentityLinking_AlreadyLinked(t *testing.T) {
 	mock.SetNonce(flow.nonce)
 
 	// Call link callback — identity already linked to different user → refused.
-	cbResp := doLinkCallback(t, ctx, ts, flow.state, flow.cookie, requestCookie("access_token", accessToken))
+	cbResp := doLinkCallback(t, ctx, ts, orgID, flow.state, flow.cookie, requestCookie("access_token", accessToken))
 
 	// The identity stays with the user it is linked to.
 	requireLinkOutcome(t, cbResp, orgID, "taken")
@@ -622,7 +631,7 @@ func TestIdentityLinking_NoAuthCookie(t *testing.T) {
 	mock.SetNonce(flow.nonce)
 
 	// Call link callback WITHOUT access_token cookie → must not link.
-	cbResp := doLinkCallback(t, ctx, ts, flow.state, flow.cookie)
+	cbResp := doLinkCallback(t, ctx, ts, orgID, flow.state, flow.cookie)
 	requireLinkOutcome(t, cbResp, orgID, "session")
 	if links := identityLinks(t, ctx, db, "oidc:"+connID); len(links) != 0 {
 		t.Errorf("links = %v, want none", links)
@@ -646,7 +655,7 @@ func TestIdentityLinking_InvalidJWT(t *testing.T) {
 	mock.SetNonce(flow.nonce)
 
 	// Call link callback with invalid JWT → must not link.
-	cbResp := doLinkCallback(t, ctx, ts, flow.state, flow.cookie, requestCookie("access_token", "not-a-valid-jwt"))
+	cbResp := doLinkCallback(t, ctx, ts, orgID, flow.state, flow.cookie, requestCookie("access_token", "not-a-valid-jwt"))
 	requireLinkOutcome(t, cbResp, orgID, "session")
 	if links := identityLinks(t, ctx, db, "oidc:"+connID); len(links) != 0 {
 		t.Errorf("links = %v, want none", links)
@@ -715,7 +724,7 @@ func TestIdentityLinking_Idempotent(t *testing.T) {
 	for range 2 {
 		flow := doLinkInit(t, ctx, ts, orgID, accessToken)
 		mock.SetNonce(flow.nonce)
-		cbResp := doLinkCallback(t, ctx, ts, flow.state, flow.cookie, authCookie)
+		cbResp := doLinkCallback(t, ctx, ts, orgID, flow.state, flow.cookie, authCookie)
 		requireLinkOutcome(t, cbResp, orgID, "linked")
 	}
 
@@ -759,7 +768,7 @@ func TestAudit_IdentityLinking(t *testing.T) {
 	mock.SetNonce(flow.nonce)
 
 	// Call link callback.
-	cbResp := doLinkCallback(t, ctx, ts, flow.state, flow.cookie, requestCookie("access_token", accessToken))
+	cbResp := doLinkCallback(t, ctx, ts, orgID, flow.state, flow.cookie, requestCookie("access_token", accessToken))
 	requireLinkOutcome(t, cbResp, orgID, "linked")
 
 	aw.Flush()

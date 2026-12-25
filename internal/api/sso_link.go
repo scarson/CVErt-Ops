@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"golang.org/x/oauth2"
 
@@ -23,8 +24,6 @@ import (
 )
 
 const (
-	// ssoLinkCallbackPath is where the identity provider sends the member back.
-	ssoLinkCallbackPath = "/api/v1/auth/oidc/link-callback"
 	// ssoLinkCookieName is the cookie that carries a started link to the callback.
 	ssoLinkCookieName = "sso_link_flow"
 	// ssoLinkTTL is how long the member has at the provider.
@@ -40,6 +39,9 @@ const (
 	ssoLinkOutcomeTaken   = "taken"   // the identity is linked to another user
 	ssoLinkOutcomeChanged = "changed" // the connection no longer has the issuer the member agreed to
 )
+
+// membershipForbidsLink answers a callback for a user who may not link through the org.
+const membershipForbidsLink = "your membership in this organization no longer lets you link an identity"
 
 // ssoLinkPageResponse is what a member is shown before linking.
 type ssoLinkPageResponse struct {
@@ -169,14 +171,14 @@ func (srv *Server) startSSOLinkHandler(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusInternalServerError, "SSO configuration error")
 		return
 	}
-	http.SetCookie(w, srv.ssoLinkCookie(flow, int(ssoLinkTTL.Seconds())))
+	http.SetCookie(w, srv.ssoLinkCookie(conn.OrgID, flow, int(ssoLinkTTL.Seconds())))
 	writeJSON(w, http.StatusOK, startSSOLinkResponse{AuthorizationURL: authURL})
 }
 
 // beginSSOLink returns the provider address that asks for an identity to link to the user,
 // and the token that carries the link to the callback.
 func (srv *Server) beginSSOLink(ctx context.Context, conn *store.SSOConnectionRow, userID, sessionID uuid.UUID) (authURL, flow string, err error) {
-	oauthCfg, _, err := srv.oidcBuildOAuthConfig(ctx, conn, srv.cfg.ExternalURL+ssoLinkCallbackPath)
+	oauthCfg, _, err := srv.oidcBuildOAuthConfig(ctx, conn, srv.cfg.ExternalURL+ssoLinkCallbackPath(conn.OrgID))
 	if err != nil {
 		return "", "", err
 	}
@@ -204,9 +206,9 @@ func (srv *Server) beginSSOLink(ctx context.Context, conn *store.SSOConnectionRo
 	return authURL, flow, err
 }
 
-// ssoLinkCookie returns the cookie that carries a started link. SameSite=Lax is required:
-// the provider's redirect to the callback is cross-site.
-func (srv *Server) ssoLinkCookie(value string, maxAge int) *http.Cookie {
+// ssoLinkCookie returns the cookie that carries a started link to the org's callback. SameSite=Lax
+// is required: the provider's redirect to the callback is cross-site.
+func (srv *Server) ssoLinkCookie(orgID uuid.UUID, value string, maxAge int) *http.Cookie {
 	return &http.Cookie{ //nolint:gosec,exhaustruct // G124: HttpOnly and SameSite=Lax are set; Secure follows COOKIE_SECURE, which validateConfig requires for HTTPS deployments
 		Name:     ssoLinkCookieName,
 		Value:    value,
@@ -214,19 +216,19 @@ func (srv *Server) ssoLinkCookie(value string, maxAge int) *http.Cookie {
 		Secure:   srv.cfg.CookieSecure,
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   maxAge,
-		Path:     ssoLinkCallbackPath,
+		Path:     ssoLinkCallbackPath(orgID),
 	}
 }
 
 // takeSSOLinkFlow reads the started link that the browser carries and takes it away, so that
 // it finishes at most once. It returns nil when there is none, when it ran out, or when the
 // callback's state is not its own.
-func (srv *Server) takeSSOLinkFlow(w http.ResponseWriter, r *http.Request) *auth.SSOLinkClaims {
+func (srv *Server) takeSSOLinkFlow(w http.ResponseWriter, r *http.Request, orgID uuid.UUID) *auth.SSOLinkClaims {
 	cookie, err := r.Cookie(ssoLinkCookieName)
 	if err != nil {
 		return nil
 	}
-	http.SetCookie(w, srv.ssoLinkCookie("", -1))
+	http.SetCookie(w, srv.ssoLinkCookie(orgID, "", -1))
 	active, previous := srv.jwtVerifySecrets()
 	flow, err := auth.ParseSSOLinkToken(cookie.Value, active, previous)
 	if err != nil || subtle.ConstantTimeCompare([]byte(flow.State), []byte(r.URL.Query().Get("state"))) != 1 {
@@ -237,7 +239,7 @@ func (srv *Server) takeSSOLinkFlow(w http.ResponseWriter, r *http.Request) *auth
 
 // mayLinkSSO reports whether the user may link an identity through the org's SSO connection, by
 // the rules of the route that starts a link: an active member+ of an org that is not suspended.
-// The callback has no org in its path, so RequireOrgRole does not check it there.
+// The callback answers in pages and not behind RequireOrgRole, so nothing else checks it there.
 func (srv *Server) mayLinkSSO(ctx context.Context, orgID, userID uuid.UUID) (bool, error) {
 	member, err := srv.store.GetOrgMemberRoleAndStatus(ctx, orgID, userID)
 	if err != nil || member == nil {
@@ -246,21 +248,30 @@ func (srv *Server) mayLinkSSO(ctx context.Context, orgID, userID uuid.UUID) (boo
 	return !member.DeactivatedAt.Valid && !member.OrgSuspended && parseRole(member.Role) >= RoleMember, nil
 }
 
-// oidcLinkCallbackHandler handles GET /api/v1/auth/oidc/link-callback.
-// It finishes only a link that startSSOLinkHandler began in the same browser session: it
-// links the identity the provider vouches for to the user who started the link, if their
+// oidcLinkCallbackHandler handles GET /api/v1/auth/oidc/{org_id}/link-callback.
+// It finishes only a link that startSSOLinkHandler began in the same browser session, through the
+// connection that the org in the address has: it links the identity the provider vouches for to the user who started the link, if their
 // membership still allows it, and sends the browser back to the link page with the outcome. What
 // fails before the link is identified, at the provider, or because the member could not open the
 // link page either, is answered in plain text, which ssoLinkErrorPage makes a page.
 func (srv *Server) oidcLinkCallbackHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	flow := srv.takeSSOLinkFlow(w, r)
+	orgID, err := uuid.Parse(chi.URLParam(r, "org_id"))
+	if err != nil {
+		http.Error(w, "invalid org_id", http.StatusBadRequest)
+		return
+	}
+	flow := srv.takeSSOLinkFlow(w, r, orgID)
 	if flow == nil {
 		http.Error(w, "no link was started in this browser, or it ran out: open the link page and start again", http.StatusBadRequest)
 		return
 	}
-	conn, ok := srv.enabledOIDCConnection(w, r, flow.ConnectionID)
+	conn, ok := srv.oidcCallbackConnection(w, r)
 	if !ok {
+		return
+	}
+	if conn.ID != flow.ConnectionID {
+		http.Error(w, "SSO connection not found", http.StatusNotFound)
 		return
 	}
 	finish := func(outcome string) {
@@ -280,7 +291,7 @@ func (srv *Server) oidcLinkCallbackHandler(w http.ResponseWriter, r *http.Reques
 		finish(ssoLinkOutcomeChanged)
 		return
 	}
-	claims, ok := srv.oidcExchangeCode(w, r, conn, srv.cfg.ExternalURL+ssoLinkCallbackPath, flow.Nonce)
+	claims, ok := srv.oidcExchangeCode(w, r, conn, srv.cfg.ExternalURL+ssoLinkCallbackPath(conn.OrgID), flow.Nonce)
 	if !ok {
 		return
 	}
@@ -292,7 +303,7 @@ func (srv *Server) oidcLinkCallbackHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if !allowed {
-		http.Error(w, "your membership in this organization no longer lets you link an identity", http.StatusForbidden)
+		http.Error(w, membershipForbidsLink, http.StatusForbidden)
 		return
 	}
 
@@ -303,6 +314,9 @@ func (srv *Server) oidcLinkCallbackHandler(w http.ResponseWriter, r *http.Reques
 		return
 	case errors.Is(err, store.ErrSSOIssuerChanged):
 		finish(ssoLinkOutcomeChanged)
+		return
+	case errors.Is(err, store.ErrSSONotActiveMember):
+		http.Error(w, membershipForbidsLink, http.StatusForbidden)
 		return
 	case err != nil:
 		slog.ErrorContext(ctx, "oidc link: link identity", "error", err)

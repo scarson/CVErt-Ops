@@ -29,6 +29,8 @@ type providerSignIn struct {
 	ts  *httptest.Server
 	db  *testutil.TestDB
 
+	// orgID is the org of the OIDC connection, "" for GitHub and Google.
+	orgID string
 	// initPath starts the provider flow; callbackPath is the provider's callback.
 	initPath, callbackPath string
 	// providerKey and providerUserID identify the account the simulated
@@ -99,11 +101,11 @@ func newOIDCSignIn(t *testing.T) *providerSignIn {
 	db := testutil.NewTestDB(t)
 	mock := testutil.NewMockOIDC(t, testutil.WithSharedKey())
 	srv, ts := newOIDCTestServer(t, db, mock)
-	_, connID := setupOIDCConnection(t, db, srv, ts, mock, "sso-owner@example.com", nil, true)
+	orgID, connID := setupOIDCConnection(t, db, srv, ts, mock, "sso-owner@example.com", nil, true)
 	return &providerSignIn{
-		srv: srv, ts: ts, db: db,
+		srv: srv, ts: ts, db: db, orgID: orgID,
 		initPath:         "/api/v1/auth/oidc/" + connID + "/login",
-		callbackPath:     "/api/v1/auth/oidc/callback",
+		callbackPath:     signInCallbackPath(orgID),
 		providerKey:      "oidc:" + connID,
 		providerUserID:   mock.Sub,
 		setNonce:         mock.SetNonce,
@@ -115,7 +117,8 @@ func newOIDCSignIn(t *testing.T) *providerSignIn {
 }
 
 // newLinkedUser creates a user whose identity at the provider is the account
-// the simulated provider signs in as. passwordHash may be "".
+// the simulated provider signs in as, a member of the OIDC connection's org.
+// passwordHash may be "".
 func (p *providerSignIn) newLinkedUser(t *testing.T, email, passwordHash string) *generated.User {
 	t.Helper()
 	ctx := context.Background()
@@ -126,6 +129,9 @@ func (p *providerSignIn) newLinkedUser(t *testing.T, email, passwordHash string)
 	user, err := p.db.CreateUser(ctx, email, "Provider User", passwordHash, hashVersion)
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
+	}
+	if p.orgID != "" {
+		p.db.MustCreateOrgMember(t, ctx, mustParseUUID(t, p.orgID), user.ID, "member")
 	}
 	if err := p.db.UpsertUserIdentity(ctx, user.ID, p.providerKey, p.providerUserID, email); err != nil {
 		t.Fatalf("UpsertUserIdentity: %v", err)

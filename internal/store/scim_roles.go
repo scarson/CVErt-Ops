@@ -14,11 +14,13 @@ import (
 )
 
 // Every transaction that changes SCIM groups, their members or org membership
-// takes its locks in this order, so no two of them wait on each other in a cycle:
+// takes its locks in this order, and so does a link of an SSO identity
+// (LinkSSOIdentity), so no two of them wait on each other in a cycle:
 //
 //  1. scim_groups rows, in ID order when there are several;
 //  2. org_members rows, in user ID order when there are several;
-//  3. scim_group_members and group_members rows.
+//  3. scim_group_members and group_members rows;
+//  4. the org's sso_connections row, then user_identities rows.
 //
 // A SCIM group member add or removal holds its group FOR SHARE; a mapping change
 // or a group delete holds it FOR UPDATE; an org member removal holds the user's

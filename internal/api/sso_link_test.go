@@ -191,7 +191,7 @@ func TestSSOLink_PageData(t *testing.T) {
 	}
 
 	flow := f.start(t)
-	resp := doLinkCallback(t, ctx, f.ts, flow.state, flow.cookie, f.member)
+	resp := doLinkCallback(t, ctx, f.ts, f.orgID, flow.state, flow.cookie, f.member)
 	requireLinkOutcome(t, resp, f.orgID, "linked")
 	if links := identityLinks(t, ctx, f.db, "oidc:"+f.connID); links[f.mock.Sub] != f.memberID {
 		t.Errorf("links = %v, want %s for the member", links, f.mock.Sub)
@@ -229,7 +229,7 @@ func TestSSOLink_StartAsksForThePassword(t *testing.T) {
 	resp := start(f.startBody(linkTestPassword))
 	linkFlowOf(t, resp)
 	for _, c := range resp.cookies() {
-		if c.Name == "sso_link_flow" && (!c.HttpOnly || c.SameSite != http.SameSiteLaxMode || c.MaxAge != 300 || c.Path != "/api/v1/auth/oidc/link-callback") {
+		if c.Name == "sso_link_flow" && (!c.HttpOnly || c.SameSite != http.SameSiteLaxMode || c.MaxAge != 300 || c.Path != linkCallbackPath(f.orgID)) {
 			t.Errorf("flow cookie = %+v, want HttpOnly, SameSite=Lax, 5 minutes, sent to the callback only", c)
 		}
 	}
@@ -253,7 +253,7 @@ func TestSSOLink_StartWithoutPasswordNeedsRecentSignIn(t *testing.T) {
 	resp := postLinkStart(t, ctx, f.ts, f.orgID, f.startBody(""), cookies...)
 	flow := linkFlowOf(t, resp)
 	f.mock.SetNonce(flow.nonce)
-	done := doLinkCallback(t, ctx, f.ts, flow.state, append(cookies, flow.cookie)...)
+	done := doLinkCallback(t, ctx, f.ts, f.orgID, flow.state, append(cookies, flow.cookie)...)
 	requireLinkOutcome(t, done, f.orgID, "linked")
 }
 
@@ -349,7 +349,7 @@ func TestSSOLink_CallbackNeedsAFlowOfThisSession(t *testing.T) {
 
 	t.Run("no flow", func(t *testing.T) {
 		flow := f.start(t)
-		resp := doLinkCallback(t, ctx, f.ts, flow.state, f.member)
+		resp := doLinkCallback(t, ctx, f.ts, f.orgID, flow.state, f.member)
 		requireBrowserErrorPage(t, f.srv, resp.status, resp.header, string(resp.body), http.StatusBadRequest,
 			"no link was started in this browser, or it ran out: open the link page and start again", "/settings/account")
 	})
@@ -369,21 +369,21 @@ func TestSSOLink_CallbackNeedsAFlowOfThisSession(t *testing.T) {
 			t.Fatalf("sign-in start = %d without state and nonce", started.StatusCode)
 		}
 		f.mock.SetNonce(nonce)
-		resp := doLinkCallback(t, ctx, f.ts, state, requestCookie("oauth_state", state), requestCookie("oidc_nonce", nonce), f.member)
+		resp := doLinkCallback(t, ctx, f.ts, f.orgID, state, requestCookie("oauth_state", state), requestCookie("oidc_nonce", nonce), f.member)
 		if resp.status != http.StatusBadRequest {
 			t.Errorf("callback = %d, want 400", resp.status)
 		}
 	})
 	t.Run("another flow's state", func(t *testing.T) {
 		first, second := f.start(t), f.start(t)
-		resp := doLinkCallback(t, ctx, f.ts, first.state, second.cookie, f.member)
+		resp := doLinkCallback(t, ctx, f.ts, f.orgID, first.state, second.cookie, f.member)
 		if resp.status != http.StatusBadRequest {
 			t.Errorf("callback = %d, want 400", resp.status)
 		}
 	})
 	t.Run("no state", func(t *testing.T) {
 		flow := f.start(t)
-		resp := doLinkCallback(t, ctx, f.ts, "", flow.cookie, f.member)
+		resp := doLinkCallback(t, ctx, f.ts, f.orgID, "", flow.cookie, f.member)
 		if resp.status != http.StatusBadRequest {
 			t.Errorf("callback = %d, want 400", resp.status)
 		}
@@ -391,14 +391,14 @@ func TestSSOLink_CallbackNeedsAFlowOfThisSession(t *testing.T) {
 	t.Run("another flow's nonce", func(t *testing.T) {
 		flow := f.start(t)
 		f.mock.SetNonce("another-nonce")
-		resp := doLinkCallback(t, ctx, f.ts, flow.state, flow.cookie, f.member)
+		resp := doLinkCallback(t, ctx, f.ts, f.orgID, flow.state, flow.cookie, f.member)
 		if resp.status != http.StatusBadRequest {
 			t.Errorf("callback = %d, want 400", resp.status)
 		}
 	})
 	t.Run("another user", func(t *testing.T) {
 		flow := f.start(t)
-		resp := doLinkCallback(t, ctx, f.ts, flow.state, flow.cookie, owner)
+		resp := doLinkCallback(t, ctx, f.ts, f.orgID, flow.state, flow.cookie, owner)
 		requireLinkOutcome(t, resp, f.orgID, "session")
 	})
 	t.Run("another user, with tokens that name no session", func(t *testing.T) {
@@ -415,12 +415,12 @@ func TestSSOLink_CallbackNeedsAFlowOfThisSession(t *testing.T) {
 		}
 		flow := doLinkInit(t, ctx, f.ts, f.orgID, tokenOf(f.memberID))
 		f.mock.SetNonce(flow.nonce)
-		resp := doLinkCallback(t, ctx, f.ts, flow.state, flow.cookie, requestCookie("access_token", tokenOf(orgOwner.ID)))
+		resp := doLinkCallback(t, ctx, f.ts, f.orgID, flow.state, flow.cookie, requestCookie("access_token", tokenOf(orgOwner.ID)))
 		requireLinkOutcome(t, resp, f.orgID, "session")
 	})
 	t.Run("another session of the user", func(t *testing.T) {
 		flow := f.start(t)
-		resp := doLinkCallback(t, ctx, f.ts, flow.state, flow.cookie, otherSession)
+		resp := doLinkCallback(t, ctx, f.ts, f.orgID, flow.state, flow.cookie, otherSession)
 		requireLinkOutcome(t, resp, f.orgID, "session")
 	})
 	t.Run("a flow that ran out", func(t *testing.T) {
@@ -442,20 +442,20 @@ func TestSSOLink_CallbackNeedsAFlowOfThisSession(t *testing.T) {
 			}
 			return requestCookie("sso_link_flow", token)
 		}
-		resp := doLinkCallback(t, ctx, f.ts, flow.state, signed(-2*time.Second), f.member)
+		resp := doLinkCallback(t, ctx, f.ts, f.orgID, flow.state, signed(-2*time.Second), f.member)
 		if resp.status != http.StatusBadRequest {
 			t.Errorf("callback = %d, want 400", resp.status)
 		}
 	})
 	t.Run("an access token as the flow", func(t *testing.T) {
-		resp := doLinkCallback(t, ctx, f.ts, "", requestCookie("sso_link_flow", f.member.Value), f.member)
+		resp := doLinkCallback(t, ctx, f.ts, f.orgID, "", requestCookie("sso_link_flow", f.member.Value), f.member)
 		if resp.status != http.StatusBadRequest {
 			t.Errorf("callback = %d, want 400", resp.status)
 		}
 	})
 	t.Run("the sign-in callback", func(t *testing.T) {
 		flow := f.start(t)
-		req := authedRequest(t, ctx, http.MethodGet, f.ts.URL+"/api/v1/auth/oidc/callback?code=mock-code&state="+url.QueryEscape(flow.state), "",
+		req := authedRequest(t, ctx, http.MethodGet, f.ts.URL+signInCallbackPath(f.orgID)+"?code=mock-code&state="+url.QueryEscape(flow.state), "",
 			[]*http.Cookie{flow.cookie, f.member})
 		resp, err := f.ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
 		if err != nil {
@@ -471,7 +471,7 @@ func TestSSOLink_CallbackNeedsAFlowOfThisSession(t *testing.T) {
 		if _, err := f.db.DB().ExecContext(ctx, `UPDATE users SET token_version = token_version + 1 WHERE id = $1`, f.memberID); err != nil {
 			t.Fatalf("raise the token version: %v", err)
 		}
-		resp := doLinkCallback(t, ctx, f.ts, flow.state, flow.cookie, f.member)
+		resp := doLinkCallback(t, ctx, f.ts, f.orgID, flow.state, flow.cookie, f.member)
 		requireLinkOutcome(t, resp, f.orgID, "session")
 	})
 	f.requireNoLink(t)
@@ -506,7 +506,7 @@ func TestSSOLink_CallbackEndsTheFlow(t *testing.T) {
 			}
 			flow := linkFlowOf(t, send(http.MethodPost, "/api/v1/orgs/"+f.orgID+"/sso/link", f.startBody(linkTestPassword)))
 			f.mock.SetNonce(flow.nonce)
-			callback := "/api/v1/auth/oidc/link-callback?code=mock-code&state=" + url.QueryEscape(flow.state)
+			callback := linkCallbackPath(f.orgID) + "?code=mock-code&state=" + url.QueryEscape(flow.state)
 			if outcome == "linked" {
 				requireLinkOutcome(t, send(http.MethodGet, callback, ""), f.orgID, "linked")
 			} else if resp := send(http.MethodGet, callback+"0", ""); resp.status != http.StatusBadRequest {
@@ -542,13 +542,13 @@ func TestOIDCCallbacks_NoCode(t *testing.T) {
 	}
 
 	flow := f.start(t)
-	link := callback("/api/v1/auth/oidc/link-callback?error=access_denied&state="+url.QueryEscape(flow.state), flow.cookie, f.member)
+	link := callback(linkCallbackPath(f.orgID)+"?error=access_denied&state="+url.QueryEscape(flow.state), flow.cookie, f.member)
 	requireBrowserErrorPage(t, f.srv, link.status, link.header, string(link.body), http.StatusBadRequest, message, "/settings/account")
 
 	started := callback("/api/v1/auth/oidc/" + f.connID + "/login")
 	state := started.cookie("oauth_state")
 	f.mock.SetNonce(started.cookie("oidc_nonce"))
-	signIn := callback("/api/v1/auth/oidc/callback?error=access_denied&state="+url.QueryEscape(state),
+	signIn := callback(signInCallbackPath(f.orgID)+"?error=access_denied&state="+url.QueryEscape(state),
 		requestCookie("oauth_state", state), requestCookie("oidc_nonce", started.cookie("oidc_nonce")))
 	requireBrowserErrorPage(t, f.srv, signIn.status, signIn.header, string(signIn.body), http.StatusBadRequest, message, "/login")
 
@@ -573,7 +573,7 @@ func TestSSOLink_ConnectionChangedSinceTheStart(t *testing.T) {
 
 	flow := f.start(t)
 	patch(`{"enabled":false}`)
-	disabled := doLinkCallback(t, ctx, f.ts, flow.state, flow.cookie, f.member)
+	disabled := doLinkCallback(t, ctx, f.ts, f.orgID, flow.state, flow.cookie, f.member)
 	if disabled.status != http.StatusForbidden {
 		t.Errorf("callback of a disabled connection = %d, want 403", disabled.status)
 	}
@@ -586,7 +586,7 @@ func TestSSOLink_ConnectionChangedSinceTheStart(t *testing.T) {
 	if _, err := f.db.DB().ExecContext(ctx, `UPDATE sso_connections SET issuer_url = $1`, elsewhere.URL); err != nil {
 		t.Fatalf("change the issuer: %v", err)
 	}
-	changed := doLinkCallback(t, ctx, f.ts, flow.state, flow.cookie, f.member)
+	changed := doLinkCallback(t, ctx, f.ts, f.orgID, flow.state, flow.cookie, f.member)
 	requireLinkOutcome(t, changed, f.orgID, "changed")
 	if len(asked) != 0 {
 		t.Errorf("the other issuer was asked for %s", <-asked)
@@ -619,7 +619,7 @@ func TestSSOLink_MembershipChangedSinceTheStart(t *testing.T) {
 	} {
 		flow := f.start(t)
 		exec(tc.change, orgID, f.memberID)
-		resp := doLinkCallback(t, ctx, f.ts, flow.state, flow.cookie, f.member)
+		resp := doLinkCallback(t, ctx, f.ts, f.orgID, flow.state, flow.cookie, f.member)
 		requireBrowserErrorPage(t, f.srv, resp.status, resp.header, string(resp.body), http.StatusForbidden,
 			"your membership in this organization no longer lets you link an identity", "/settings/account")
 		f.requireNoLink(t)
@@ -627,7 +627,7 @@ func TestSSOLink_MembershipChangedSinceTheStart(t *testing.T) {
 	}
 
 	flow := f.start(t)
-	requireLinkOutcome(t, doLinkCallback(t, ctx, f.ts, flow.state, flow.cookie, f.member), f.orgID, "linked")
+	requireLinkOutcome(t, doLinkCallback(t, ctx, f.ts, f.orgID, flow.state, flow.cookie, f.member), f.orgID, "linked")
 }
 
 // TestSSOLink_ConnectionMadeAgain deletes the connection while the member is at the provider and
@@ -642,14 +642,14 @@ func TestSSOLink_ConnectionMadeAgain(t *testing.T) {
 	if err != nil || conn == nil {
 		t.Fatalf("GetSSOConnection = %v (%v)", conn, err)
 	}
-	if err := f.db.DeleteSSOConnection(ctx, orgID); err != nil {
+	if _, err := f.db.DeleteSSOConnection(ctx, orgID); err != nil {
 		t.Fatalf("DeleteSSOConnection: %v", err)
 	}
 	again, err := f.db.CreateSSOConnection(ctx, orgID, conn.DisplayName, conn.IssuerUrl, conn.ClientID, conn.ClientSecretEnc, conn.Scopes, true)
 	if err != nil {
 		t.Fatalf("CreateSSOConnection: %v", err)
 	}
-	if resp := doLinkCallback(t, ctx, f.ts, flow.state, flow.cookie, f.member); resp.status != http.StatusNotFound {
+	if resp := doLinkCallback(t, ctx, f.ts, f.orgID, flow.state, flow.cookie, f.member); resp.status != http.StatusNotFound {
 		t.Errorf("callback = %d %s, want 404", resp.status, resp.body)
 	}
 	f.requireNoLink(t)

@@ -8,7 +8,7 @@ import { useFormSave } from '@/composables/useFormSave'
 import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
-import { isUnconfirmed, MAYBE_SAVED } from '@/lib/api/problems'
+import { isUnconfirmed, MAYBE_SAVED, problemMessage } from '@/lib/api/problems'
 import { rememberFocus } from '@/lib/focus'
 import { hasRole } from '@/lib/roles'
 import type { WatchlistEntry } from '@/components/watchlist/CreateWatchlistDialog.vue'
@@ -89,6 +89,7 @@ function watchlistId() {
 }
 
 async function fetchWatchlist() {
+  const fallback = 'Failed to load watchlist. Please try again.'
   error.value = ''
 
   try {
@@ -100,7 +101,7 @@ async function fetchWatchlist() {
       if (fetchError.status === 404) {
         notFound.value = true
       } else {
-        error.value = 'Failed to load watchlist. Please try again.'
+        error.value = problemMessage(fetchError, fallback)
       }
       loading.value = false
       return
@@ -108,7 +109,7 @@ async function fetchWatchlist() {
 
     watchlist.value = data as WatchlistEntry
   } catch {
-    error.value = 'Failed to load watchlist. Please try again.'
+    error.value = fallback
     loading.value = false
   }
 }
@@ -134,7 +135,7 @@ const removedIds = new Set<string>()
 async function fetchItems(cursor?: string) {
   const load = ++itemLoads
   const failure = cursor ? loadMoreError : itemsError
-  const failureText = `Failed to load ${cursor ? 'more ' : ''}items. Please try again.`
+  const fallback = `Failed to load ${cursor ? 'more ' : ''}items. Please try again.`
   loadingMore.value = !!cursor
   itemsError.value = ''
   loadMoreError.value = ''
@@ -152,10 +153,10 @@ async function fetchItems(cursor?: string) {
       items.value = cursor ? [...items.value, ...added] : added
       itemsNextCursor.value = data.next_cursor
     } else {
-      failure.value = failureText
+      failure.value = problemMessage(fetchError, fallback)
     }
   } catch {
-    if (load === itemLoads) failure.value = failureText
+    if (load === itemLoads) failure.value = fallback
   } finally {
     if (load === itemLoads) {
       loading.value = false
@@ -202,6 +203,7 @@ async function saveName() {
 }
 
 async function deleteItem(itemId: string) {
+  const fallback = 'Failed to delete item. Please try again.'
   const returnFocus = rememberFocus(itemsHeading)
   deleteError.value = ''
   deletingItemIds.value = [...deletingItemIds.value, itemId]
@@ -220,10 +222,10 @@ async function deleteItem(itemId: string) {
         fetchItems(itemsNextCursor.value)
       }
     } else {
-      deleteError.value = 'Failed to delete item. Please try again.'
+      deleteError.value = problemMessage(fetchError, fallback)
     }
   } catch {
-    deleteError.value = 'Failed to delete item. Please try again.'
+    deleteError.value = fallback
   } finally {
     deletingItemIds.value = deletingItemIds.value.filter((id) => id !== itemId)
     await returnFocus()
@@ -430,7 +432,9 @@ watch(
       </div>
 
       <!-- Items error -->
-      <p v-if="itemsError" class="text-sm text-destructive" role="alert">{{ itemsError }}</p>
+      <p v-if="itemsError" class="text-sm text-destructive" role="alert">
+        {{ itemsError }}{{ items.length > 0 ? ' The list below may be incomplete or out of date.' : '' }}
+      </p>
       <p v-if="deleteError" class="text-sm text-destructive" role="alert">{{ deleteError }}</p>
 
       <!-- Empty items state -->

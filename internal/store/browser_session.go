@@ -164,9 +164,9 @@ type RefreshParams struct {
 // it changes a column of a unique index on plain columns, which on users is id
 // alone (users_email_lower_uq is on an expression, so an email change takes FOR NO
 // KEY UPDATE like any other), and no query issues a DELETE. An email change
-// (UpdateUserEmail, UpdateUserProfile) can wait on that index's uniqueness check
-// while RevokeTokenVersion waits for its users row, but it runs alone in its
-// transaction and takes no session or token lock, so it cannot close a cycle.
+// (setUserEmail) can wait on that index's uniqueness check while RevokeTokenVersion
+// waits for its users row, but it takes no session or refresh token lock. Like
+// ResetUserMFA, it can also wait for the row of an emailed code (see AcceptMFACode).
 //
 // The token is re-read after the
 // session lock, which relies on READ COMMITTED (withBypassTx's default): each

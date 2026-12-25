@@ -47,26 +47,13 @@ func (srv *Server) verifyEmailHandler(ctx context.Context, input *verifyEmailInp
 	}
 	tokenHash := sha256.Sum256(tokenBytes)
 
-	// Look up the token (filters expired and used tokens).
-	tok, err := srv.store.GetEmailVerificationTokenByHash(ctx, tokenHash[:])
+	verified, err := srv.store.VerifyEmail(ctx, tokenHash[:])
 	if err != nil {
-		slog.ErrorContext(ctx, "verify-email: lookup token", "error", err)
+		slog.ErrorContext(ctx, "verify-email: use token", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
-	if tok == nil {
+	if !verified {
 		return nil, huma.Error400BadRequest("invalid or expired verification token")
-	}
-
-	// Mark email as verified.
-	if err := srv.store.SetEmailVerified(ctx, tok.UserID); err != nil {
-		slog.ErrorContext(ctx, "verify-email: set verified", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
-	}
-
-	// Mark token as used.
-	if err := srv.store.MarkEmailVerificationTokenUsed(ctx, tok.ID); err != nil {
-		slog.ErrorContext(ctx, "verify-email: mark token used", "error", err)
-		// Non-fatal — email is already verified.
 	}
 
 	return &verifyEmailOutput{Body: struct {
@@ -89,7 +76,8 @@ type resendVerificationOutput struct {
 }
 
 // resendVerificationHandler handles POST /api/v1/auth/resend-verification.
-// Requires authentication. Sends a verification email to the current user.
+// Requires authentication. Sends a verification email to the current user, or answers 503
+// when no mail server is configured.
 func (srv *Server) resendVerificationHandler(ctx context.Context, input *resendVerificationInput) (*resendVerificationOutput, error) {
 	if err := srv.checkAuthRateLimit(ctx); err != nil {
 		return nil, err
@@ -118,10 +106,14 @@ func (srv *Server) resendVerificationHandler(ctx context.Context, input *resendV
 		}{Message: "Email already verified."}}, nil
 	}
 
+	if err := srv.requireMailServer(); err != nil {
+		return nil, err
+	}
+
 	// Generate and send a verification email. Excess requests get 429.
 	// Return the error to the caller — this endpoint is authenticated, so neither distinct
 	// status codes nor timing reveal which addresses have an account.
-	err = srv.sendVerificationEmail(ctx, user.ID, user.Email, srv.cfg.EmailVerificationMaxPerHour)
+	err = srv.sendVerificationEmail(ctx, user.ID, srv.cfg.EmailVerificationMaxPerHour)
 	var limit *store.MailLimitError
 	if errors.As(err, &limit) {
 		return nil, tooManyRequestsError("too many verification requests, please try again later", limit.RetryAfter)
@@ -136,11 +128,25 @@ func (srv *Server) resendVerificationHandler(ctx context.Context, input *resendV
 	}{Message: "Verification email sent."}}, nil
 }
 
+// addressToMail returns the user's address. A link or code is stored before the address it is
+// mailed to is read: a change of the address ends the ones stored before it, so one that still
+// works is mailed to the address the account has.
+func (srv *Server) addressToMail(ctx context.Context, userID uuid.UUID) (string, error) {
+	user, err := srv.store.GetUserByID(ctx, userID)
+	if err != nil {
+		return "", err
+	}
+	if user == nil {
+		return "", errors.New("user not found")
+	}
+	return user.Email, nil
+}
+
 // sendVerificationEmail generates a token, stores it, and sends a verification email.
 // Used by both registration and the resend endpoint.
 // If SMTP is not configured (SMTPHost is empty), the token is still created but no email is sent.
 // If the user was sent maxPerHour or more in the last hour, it returns a store.MailLimitError.
-func (srv *Server) sendVerificationEmail(ctx context.Context, userID uuid.UUID, email string, maxPerHour int) error {
+func (srv *Server) sendVerificationEmail(ctx context.Context, userID uuid.UUID, maxPerHour int) error {
 	tokenBytes := make([]byte, 32)
 	if _, err := rand.Read(tokenBytes); err != nil {
 		return err
@@ -150,6 +156,10 @@ func (srv *Server) sendVerificationEmail(ctx context.Context, userID uuid.UUID, 
 	expiresAt := time.Now().Add(srv.cfg.EmailVerificationTokenTTL)
 
 	if err := srv.store.CreateEmailVerificationToken(ctx, userID, tokenHash[:], expiresAt, maxPerHour); err != nil {
+		return err
+	}
+	email, err := srv.addressToMail(ctx, userID)
+	if err != nil {
 		return err
 	}
 

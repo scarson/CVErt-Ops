@@ -45,7 +45,7 @@ function mockListSuccess(items = [makeWatchlist()], nextCursor?: string) {
 function mockListError() {
   mockGET.mockResolvedValueOnce({
     data: undefined,
-    error: { status: 500, detail: 'Internal Server Error' },
+    error: { status: 500, detail: 'internal error' },
   })
 }
 
@@ -293,7 +293,7 @@ describe('WatchlistListView', () => {
         const gets = holdOrgRequests(mockGET)
         await mountView()
         if (state === 'failed to load') {
-          await gets.answer(LIST_PATH, TEST_ORG_ID, problem(500, undefined, 'boom'))
+          await gets.answer(LIST_PATH, TEST_ORG_ID, problem(500, undefined, 'internal error'))
         }
         const created = makeWatchlist({ id: 'wl-new', name: 'Newest' })
 
@@ -545,7 +545,7 @@ describe('WatchlistListView', () => {
       await deletes.answer(
         '/orgs/{org_id}/watchlists/{id}',
         TEST_ORG_ID,
-        problem(500, undefined, 'boom'),
+        problem(500, undefined, 'internal error'),
       )
       expect(bodyText()).toContain('Failed to delete watchlist')
 
@@ -575,7 +575,7 @@ describe('WatchlistListView', () => {
       await flushPromises()
 
       mockDELETE.mockReset()
-      mockDELETE.mockResolvedValueOnce(problem(500, undefined, 'Server error'))
+      mockDELETE.mockResolvedValueOnce(problem(500, undefined, 'internal error'))
 
       await wrapper.find('[data-testid="delete-watchlist-btn"]').trigger('click')
       await flushPromises()
@@ -651,7 +651,7 @@ describe('WatchlistListView', () => {
         if (outcome === 'a thrown request') {
           await gets.fail(LIST_PATH, TEST_ORG_ID)
         } else {
-          await gets.answer(LIST_PATH, TEST_ORG_ID, problem(500, undefined, 'boom'))
+          await gets.answer(LIST_PATH, TEST_ORG_ID, problem(500, undefined, 'internal error'))
         }
 
         expect(wrapper.text()).toContain('Org B List')
@@ -725,7 +725,7 @@ describe('WatchlistListView', () => {
       await deletes.answer(
         '/orgs/{org_id}/watchlists/{id}',
         TEST_ORG_ID,
-        problem(500, undefined, 'boom'),
+        problem(500, undefined, 'internal error'),
       )
 
       expect(bodyText()).not.toContain('Failed to delete watchlist')

@@ -5,6 +5,7 @@
 import { ref, onMounted, watch } from 'vue'
 import { useRoute, useRouter, type LocationQuery } from 'vue-router'
 import client from '@/lib/api/client'
+import { problemMessage } from '@/lib/api/problems'
 import type { components } from '@/lib/api/schema'
 import PagerButtons from '@/components/PagerButtons.vue'
 import CveSearchFilters from '@/components/cve/CveSearchFilters.vue'
@@ -74,7 +75,7 @@ async function fetchCves() {
     if (currentFetchId !== fetchId) return
 
     if (apiError || !data) {
-      showSearchFailure()
+      showSearchFailure(apiError)
       return
     }
 
@@ -88,8 +89,8 @@ async function fetchCves() {
   }
 }
 
-function showSearchFailure() {
-  error.value = 'Failed to load CVEs. Please try again.'
+function showSearchFailure(problem?: unknown) {
+  error.value = problemMessage(problem, 'Failed to load CVEs. Please try again.')
   items.value = []
   setNextCursor(undefined)
 }

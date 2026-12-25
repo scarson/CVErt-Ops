@@ -4448,6 +4448,10 @@
           "email": {
             "type": "string"
           },
+          "email_verified": {
+            "description": "True when the user has shown that the email address is theirs: by the link of a verification email, by accepting an invitation sent to it, or by signing up through GitHub or Google, which had verified it",
+            "type": "boolean"
+          },
           "force_password_reset": {
             "type": "boolean"
           },
@@ -4475,6 +4479,7 @@
           "is_site_admin",
           "force_password_reset",
           "has_password",
+          "email_verified",
           "orgs"
         ],
         "type": "object"

@@ -4,6 +4,7 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import client from '@/lib/api/client'
+import { problemMessage } from '@/lib/api/problems'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
@@ -52,9 +53,9 @@ async function fetchAuditLog(cursor?: string) {
   if (!cursor) nextCursor.value = undefined
   error.value = ''
   loadMoreError.value = ''
-  const failed = () => {
-    if (cursor) loadMoreError.value = 'Failed to load more audit log entries.'
-    else error.value = 'Failed to load audit log.'
+  const failed = (problem?: unknown) => {
+    if (cursor) loadMoreError.value = problemMessage(problem, 'Failed to load more audit log entries.')
+    else error.value = problemMessage(problem, 'Failed to load audit log.')
   }
 
   try {
@@ -63,7 +64,7 @@ async function fetchAuditLog(cursor?: string) {
     })
     if (id !== fetchId) return
     if (fetchError) {
-      failed()
+      failed(fetchError)
       return
     }
 

@@ -3742,6 +3742,8 @@ export interface components {
             readonly $schema?: string;
             display_name: string;
             email: string;
+            /** @description True when the user has shown that the email address is theirs: by the link of a verification email, by accepting an invitation sent to it, or by signing up through GitHub or Google, which had verified it */
+            email_verified: boolean;
             force_password_reset: boolean;
             /** @description False for accounts that sign in only through an external identity provider */
             has_password: boolean;

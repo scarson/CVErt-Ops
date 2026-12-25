@@ -19,6 +19,7 @@ export function makeUser(
     is_site_admin: false,
     force_password_reset: false,
     has_password: true,
+    email_verified: true,
     orgs: [],
     ...overrides,
   }

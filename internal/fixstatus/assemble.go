@@ -14,6 +14,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/check"
 	"github.com/scarson/cvert-ops/internal/ecosystem"
 	"github.com/scarson/cvert-ops/internal/feed"
+	"github.com/scarson/cvert-ops/internal/merge"
 )
 
 // Source is the feed a package entry comes from. It is also the name reported
@@ -310,7 +311,8 @@ func Assemble(in Input, now time.Time) Response {
 // A GIT range gives no entry: its bounds are source commits, not shipped package
 // versions. A range with only an introduced version gives no entry in an
 // ecosystem whose feed lists only fixes (ecosystem.ListsFixesOnly): such a feed
-// does not state that a package has no fix.
+// does not state that a package has no fix. An entry that the merge leaves out of the
+// stored packages (merge.StoresPackage) is left out here too.
 //
 // A row's published date dates a fix only when the row is a distribution fix
 // advisory (check.IsFixAdvisory). A per-CVE tracker record or a CVE record
@@ -330,6 +332,9 @@ func addOSV(es entries, rows []SourceRow) []string {
 		for _, ap := range patch.AffectedPackages {
 			// A GIT range holds source commits, not shipped package versions.
 			if !ecosystem.IsDistro(ap.Ecosystem) || ap.RangeType == "GIT" {
+				continue
+			}
+			if !merge.StoresPackage(ap) {
 				continue
 			}
 			status := FromRange(ap.Introduced, ap.Fixed, ap.LastAffected)

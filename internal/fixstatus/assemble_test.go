@@ -5,6 +5,7 @@ package fixstatus
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -222,6 +223,21 @@ func TestAssemble(t *testing.T) {
 				release("Alpine:v3.20", StatusFixedVersionUnknown, true, nil, osvUnfixed("openssl", StatusFixedVersionUnknown, "UBUNTU-CVE-2026-1234")),
 				release("Debian:12", StatusFixedVersionUnknown, false, nil, osvUnfixed("openssl", StatusFixedVersionUnknown, "UBUNTU-CVE-2026-1234")),
 				release("Ubuntu:24.04:LTS", StatusFixedVersionUnknown, false, nil, osvUnfixed("openssl", StatusFixedVersionUnknown, "UBUNTU-CVE-2026-1234")),
+			},
+		},
+		{
+			name: "an entry the merge does not store gives no entry",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.OSVSources = []SourceRow{osvRow(t, "DEBIAN-CVE-2026-1234", "2026-10-01T00:00:00Z",
+					fixedRange("Debian:"+strings.Repeat("1", 5000), "openssl", "3.0.15-1"),
+					fixedRange("Debian:12", strings.Repeat("a", 5000), "3.0.15-1"),
+					fixedRange("Debian:12", "openssl", "3.0.15-1~deb12u1"))}
+				return in
+			},
+			releases: []Release{
+				release("Debian:12", StatusFixed, false, nil,
+					osvFixed("openssl", "3.0.15-1~deb12u1", nil, DateSourceUnknown, "DEBIAN-CVE-2026-1234")),
 			},
 		},
 		{

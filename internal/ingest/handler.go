@@ -214,7 +214,18 @@ func handlerWithStore(syncSt HandlerStore, mergeSt merge.Store, client *http.Cli
 					}
 				}
 
-				if mergeErr := mergeFn(ctx, mergeSt, patch, result.SourceMeta.SourceName); mergeErr != nil {
+				mergeErr := mergeFn(ctx, mergeSt, patch, result.SourceMeta.SourceName)
+				if errors.Is(mergeErr, merge.ErrIDTooLong) {
+					// No retry can store this record, and stopping here would keep every
+					// record after it out of the corpus.
+					slog.Warn("feed record left out",
+						"feed", p.FeedName,
+						"cve_id_start", patch.CVEID[:min(len(patch.CVEID), 64)],
+						"error", mergeErr,
+					)
+					continue
+				}
+				if mergeErr != nil {
 					slog.Error("feed merge failed",
 						"feed", p.FeedName,
 						"cve_id", patch.CVEID,

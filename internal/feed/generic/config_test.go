@@ -164,6 +164,18 @@ func TestValidateConfig_ReservedName(t *testing.T) {
 	}
 }
 
+func TestValidateConfig_NameLength(t *testing.T) {
+	t.Parallel()
+	cfg := &Config{URL: "http://example.com", Format: "json", Mapping: MappingConfig{
+		Root:   "items",
+		Fields: map[string]string{"cve_id": "id"},
+	}}
+	cfg.Name = strings.Repeat("a", 256)
+	assert.NoError(t, cfg.Validate())
+	cfg.Name += "a"
+	assert.ErrorContains(t, cfg.Validate(), "name must be at most 256 bytes")
+}
+
 func TestValidateConfig_InvalidCronSchedule(t *testing.T) {
 	t.Parallel()
 	cfg := &Config{

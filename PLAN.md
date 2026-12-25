@@ -2472,7 +2472,7 @@ The frontend was deferred until the API stabilized; these were the open decision
 
 ### 20.2 Pages
 Built (routes in `web/src/router/index.ts` and, for the organization pages from alert rules on, `web/src/router/areas/`; the design of those pages is `dev/plans/2026-12-22-spa-admin-pages-design.md`):
-- **Public:** login (with MFA steps), register, invitation, forgot and reset password, verify email
+- **Public:** login (with MFA steps), register, invitation, forgot and reset password, verify email (which also sends a signed-in user another verification email)
 - **Signed in:** create org, CVE search, CVE detail (scores, affected packages and ranges, fix status by distribution (§9.4), source comparison), watchlists and watchlist detail, members, groups, account (password, MFA enrolment and methods)
 - **Alert rules:** list with a status filter; detail with the conditions, the bound channels, the matches (alert events), and activate or disable; an editor with a condition builder, a JSON view and a preview (the dry run with look-back, §10.6)
 - **Saved searches:** list with a visibility filter, detail with the results, editor with the same condition builder
@@ -2483,7 +2483,7 @@ Built (routes in `web/src/router/index.ts` and, for the organization pages from 
 
 The organization pages show a control only to the roles the server lets use it (§7.3). A page that a role may not open says which role it needs, and the sidebar leaves it out: SSO is for owners, SCIM for admins and owners.
 
-Not built: SSO sign-in on the login page (members use the sign-in address that the SSO page shows), AI natural-language search and summaries, API keys, the org audit log, billing. The report form does not offer AI summaries, which digests do not have (§12). The API can also change the org's name and MFA policy, act on a member's MFA and password (§7.4), send an invitation or a verification email again and check versions (§16), and for the site admin (§17) read an org's usage and the security event log, rebuild the search index and reload the configuration; no page does.
+Not built: SSO sign-in on the login page (members use the sign-in address that the SSO page shows), AI natural-language search and summaries, API keys, the org audit log, billing. The report form does not offer AI summaries, which digests do not have (§12). The API can also change the org's name and MFA policy, act on a member's MFA and password (§7.4), send an invitation again and check versions (§16), and for the site admin (§17) read an org's usage and the security event log, rebuild the search index and reload the configuration; no page does.
 
 ### 20.3 API Design Implications
 

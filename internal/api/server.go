@@ -85,6 +85,7 @@ type Server struct {
 	llm                   ai.LLMClient               // nil when AI features are not configured
 	auditWriter           *audit.Writer              // nil when audit logging is not configured
 	privateDests          notify.PrivateDestinations // webhook hosts allowed on private networks
+	providerClient        *http.Client               // client for every request to GitHub and Google
 	trustedProxies        []string                   // TRUSTED_PROXIES CIDRs whose X-Forwarded-For is honoured
 	eventWriter           *secure.EventWriter        // async security event recording
 	lockout               *lockoutManager            // brute-force login protection
@@ -193,6 +194,7 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 		privateDests:          privateDests,
 		ssoPrivateDests:       ssoPrivateDests,
 		ssoClient:             ssoClient,
+		providerClient:        newProviderClient(),
 		trustedProxies:        trustedProxies,
 		configHolder:          deps.ConfigHolder,
 		applyReload:           deps.ApplyReload,
@@ -219,7 +221,8 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 
 	// ── Google OIDC (optional) ────────────────────────────────────────────────
 	if cfg.GoogleClientID != "" {
-		ctx := context.Background()
+		// The provider keeps the client of this context for its key fetches.
+		ctx := srv.providerContext(context.Background())
 		var (
 			googleProvider *oidc.Provider
 			googleErr      error

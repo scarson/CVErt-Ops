@@ -57,6 +57,10 @@ func (srv *Server) googleInitHandler(w http.ResponseWriter, r *http.Request) {
 // and ends the sign-in through finishProviderSignIn.
 func (srv *Server) googleCallbackHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	if srv.googleOIDC == nil {
+		http.Error(w, "Google OIDC not configured", http.StatusNotImplemented)
+		return
+	}
 
 	// 1. Validate CSRF state.
 	state := r.URL.Query().Get("state")
@@ -66,10 +70,11 @@ func (srv *Server) googleCallbackHandler(w http.ResponseWriter, r *http.Request)
 	}
 
 	// 2. Exchange authorization code for tokens.
+	ctx = srv.providerContext(ctx)
 	code := r.URL.Query().Get("code")
 	token, err := srv.googleOAuth.Exchange(ctx, code)
 	if err != nil {
-		slog.ErrorContext(ctx, "google oidc: exchange code", "error", err)
+		slog.ErrorContext(ctx, "google oidc: exchange code", "error", codeExchangeError(err))
 		http.Error(w, "authentication failed", http.StatusBadRequest)
 		return
 	}
@@ -96,12 +101,16 @@ func (srv *Server) googleCallbackHandler(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "authentication failed", http.StatusInternalServerError)
 		return
 	}
-	if claims.Sub == "" {
-		http.Error(w, "missing sub in ID token", http.StatusBadRequest)
+	if store.CheckProviderUserID("google", claims.Sub) != nil {
+		http.Error(w, "missing or invalid sub in ID token", http.StatusBadRequest)
 		return
 	}
 	if !claims.EmailVerified {
 		http.Error(w, "email not verified on Google account", http.StatusBadRequest)
+		return
+	}
+	if claims.Email = store.TrimEmail(claims.Email); claims.Email == "" {
+		http.Error(w, "no email address on Google account", http.StatusBadRequest)
 		return
 	}
 
@@ -132,13 +141,9 @@ func (srv *Server) googleCallbackHandler(w http.ResponseWriter, r *http.Request)
 		}
 
 		// New user — create account (no password; Google-only auth).
-		displayName := claims.Name
-		if displayName == "" {
-			displayName = claims.Email
-		}
 		user, _, err = srv.store.SignUpUser(ctx, store.SignUp{
 			Email:          claims.Email,
-			DisplayName:    displayName,
+			DisplayName:    providerDisplayName(claims.Name, claims.Email),
 			Provider:       "google",
 			ProviderUserID: claims.Sub,
 		})

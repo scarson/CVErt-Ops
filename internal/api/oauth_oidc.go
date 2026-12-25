@@ -228,7 +228,7 @@ func (srv *Server) oidcVerifyCallback(w http.ResponseWriter, r *http.Request, re
 	code := r.URL.Query().Get("code")
 	token, err := oauthCfg.Exchange(ssoCtx, code)
 	if err != nil {
-		slog.ErrorContext(ctx, "oidc callback: exchange code", "error", err)
+		slog.ErrorContext(ctx, "oidc callback: exchange code", "error", codeExchangeError(err))
 		http.Error(w, "authentication failed", http.StatusBadRequest)
 		return nil, nil, false
 	}
@@ -255,8 +255,8 @@ func (srv *Server) oidcVerifyCallback(w http.ResponseWriter, r *http.Request, re
 		http.Error(w, "authentication failed", http.StatusInternalServerError)
 		return nil, nil, false
 	}
-	if c.Sub == "" {
-		http.Error(w, "missing sub in ID token", http.StatusBadRequest)
+	if store.CheckProviderUserID(store.SSOIdentityProvider(conn.ID), c.Sub) != nil {
+		http.Error(w, "missing or invalid sub in ID token", http.StatusBadRequest)
 		return nil, nil, false
 	}
 

@@ -27,7 +27,7 @@ import (
 
 // createOrgBody is the JSON request body for POST /api/v1/orgs.
 type createOrgBody struct {
-	Name string `json:"name"`
+	Name string `json:"name" maxLength:"255"`
 }
 
 // createOrgResponseBody is the JSON response body for POST /api/v1/orgs.
@@ -45,7 +45,7 @@ type orgResponseBody struct {
 
 // updateOrgBody is the JSON request body for PATCH /api/v1/orgs/{org_id}.
 type updateOrgBody struct {
-	Name *string `json:"name,omitempty"`
+	Name *string `json:"name,omitempty" maxLength:"255"`
 }
 
 // createOrgHandler handles POST /api/v1/orgs.
@@ -64,6 +64,11 @@ func (srv *Server) createOrgHandler(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.Name) == "" {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 			&huma.ErrorDetail{Message: "name is required", Location: "body.name"})
+		return
+	}
+
+	if detail := nameTooLong(req.Name); detail != nil {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 		return
 	}
 
@@ -130,6 +135,13 @@ func (srv *Server) updateOrgHandler(w http.ResponseWriter, r *http.Request) {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 			&huma.ErrorDetail{Message: "name is required", Location: "body.name"})
 		return
+	}
+
+	if req.Name != nil {
+		if detail := nameTooLong(*req.Name); detail != nil {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
+			return
+		}
 	}
 
 	before, org, err := srv.store.UpdateOrg(r.Context(), orgID, func(org *generated.Organization) error {

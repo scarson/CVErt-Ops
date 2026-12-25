@@ -114,7 +114,7 @@ func (srv *Server) getOIDCProvider(ctx context.Context, issuerURL string) (*oidc
 func (srv *Server) oidcBuildOAuthConfig(ctx context.Context, conn *store.SSOConnectionRow, redirectURL string) (*oauth2.Config, *oidc.Provider, error) {
 	provider, err := srv.getOIDCProvider(ctx, conn.IssuerUrl)
 	if err != nil {
-		return nil, nil, fmt.Errorf("oidc provider: %w", err)
+		return nil, nil, fmt.Errorf("oidc provider: %w", oidcError(err))
 	}
 	key, err := srv.ssoEncryptionKey()
 	if err != nil {
@@ -228,7 +228,7 @@ func (srv *Server) oidcVerifyCallback(w http.ResponseWriter, r *http.Request, re
 	code := r.URL.Query().Get("code")
 	token, err := oauthCfg.Exchange(ssoCtx, code)
 	if err != nil {
-		slog.ErrorContext(ctx, "oidc callback: exchange code", "error", err)
+		slog.ErrorContext(ctx, "oidc callback: exchange code", "error", codeExchangeError(err))
 		http.Error(w, "authentication failed", http.StatusBadRequest)
 		return nil, nil, false
 	}
@@ -243,22 +243,24 @@ func (srv *Server) oidcVerifyCallback(w http.ResponseWriter, r *http.Request, re
 	verifier := provider.Verifier(&oidc.Config{ClientID: conn.ClientID}) //nolint:exhaustruct // only ClientID needed
 	idToken, err := verifier.Verify(ssoCtx, rawIDToken)
 	if err != nil {
-		slog.ErrorContext(ctx, "oidc callback: verify id token", "error", err)
+		slog.ErrorContext(ctx, "oidc callback: verify id token", "error", oidcError(err))
 		http.Error(w, "authentication failed", http.StatusBadRequest)
 		return nil, nil, false
 	}
 
 	// 6. Extract claims.
 	var c oidcClaims
-	if err := idToken.Claims(&c); err != nil {
+	if err := idTokenClaims(idToken, &c); err != nil {
 		slog.ErrorContext(ctx, "oidc callback: extract claims", "error", err)
-		http.Error(w, "authentication failed", http.StatusInternalServerError)
+		http.Error(w, "authentication failed", http.StatusBadRequest)
 		return nil, nil, false
 	}
-	if c.Sub == "" {
-		http.Error(w, "missing sub in ID token", http.StatusBadRequest)
+	if store.CheckProviderUserID(store.SSOIdentityProvider(conn.ID), c.Sub) != nil {
+		http.Error(w, "missing or invalid sub in ID token", http.StatusBadRequest)
 		return nil, nil, false
 	}
+	// The address is only shown, so a link does without one that cannot be stored.
+	c.Email = providerEmail(c.Email)
 
 	// 7. Validate nonce.
 	storedNonce, err := srv.validateNonceCookie(r, w)

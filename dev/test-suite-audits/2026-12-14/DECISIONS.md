@@ -434,6 +434,22 @@ Sam can type into any child session, and the orchestrator does not see those mes
 
 **Assigned** to the `api` session at 22:16 UTC, with a break (a shortened statement timeout must turn the test red) and an Astra review that is asked whether any ordering lets the database-clock difference fall short of the statement's wait. If reading the database clock does not work in that test, the session stops and reports options.
 
+### D18. The campaign lands the work of draft PR #574 in a successor pull request (2026-12-25, decided by the orchestrator on Sam's "You decide")
+
+**The problem.** On 2026-12-22 the fan-out work merged (PR #540) and the held units were released. Ten minutes later a session the campaign cannot identify (no session in the desktop app's list has its branch, `claude/alert-and-notify-tests`) opened draft PR #574. It contains the candidate-cap change of D11 and most of the `alert-notify` session's held units, and it changes the files of the `store-data` session's second unit. Both children stopped before pushing duplicates. Their read-only review (`review-pr-574-alert-and-notify-tests.md` in this directory) found the code good and found that the pull request shows no case set by name, no break runs and no review. PR #574 has had no commit since 23:16 UTC on 2026-12-22. Sam was asked on 2026-12-22 which session owns it and whether the campaign stands down; his answer on 2026-12-25 was "You decide".
+
+**Options considered.**
+- Land the children's own versions and let #574 conflict. Rejected: #574 covers more findings, some of its tests are stronger, and two versions of one change waste one of them.
+- Wait for #574's owner. Rejected: nobody has worked on it for two and a half days, and every remaining campaign unit in three packages is held by it.
+- Push the missing evidence and fixes to #574's branch. Rejected: two writers on one branch, and the owner cannot be told.
+- A successor pull request from a campaign branch that starts at #574's head. Chosen.
+
+**Decision.** The `alert-notify` session creates `claude/test-audit-alert-notify-tests` from #574's head, merges `dev`, and adds what a campaign pull request needs: the case set before and after by name, break runs (the cap, each helper, each strengthened test), timings for the tests that now seed thousands of CVEs through the merge pipeline, race and lint results, one Astra review, and the two leftovers of the review (a stale cursor comment and the SMTP dial check without a trailing colon). It does not push to, edit or close #574. The orchestrator comments once on #574 with a link when the successor is open. The children's own duplicate branches stay local and unpushed (`claude/test-audit-alert-cap` at `66fb117c`, `claude/store-activation-bulk-ingest` at `5c37691a`). The `store-data` session's remaining units in those files follow after the successor merges.
+
+**A production change carried by #574, listed here for Sam's later review.** `RecordAlertEvent` (`internal/store/alert_rule.go`) returns `ErrFireWithoutPayload` and records nothing when an unsuspended org's match has no payload; before, it stored an event that could never be delivered. The orchestrator judges it an unambiguous, safe correctness fix under the brief, on the child's reading that the one production caller always passes a payload. It stays in the successor with its test and a break run. If the child finds any caller that can reach it without a payload, it comes out of the pull request and becomes a question for Sam.
+
+**If #574's owner resumes.** The child checks #574's head before opening the successor and stops if it moved.
+
 ### D7. Up to four campaign Codex turns at once, when the owning session waits idle (2026-12-14, withdrawn the same hour)
 
 **Withdrawn.** Astra disagreed with the reading of Sam's cap that this decision rests on, and found the slot check was not atomic. The limit is two turns again, reserved atomically. The disagreement is at the top of this file for Sam ("Codex turns at once"). The text below is kept as the record of what was decided and why.

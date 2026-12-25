@@ -223,7 +223,7 @@ In production only Caddy publishes host ports, so everything else goes through y
 |----------|---------|-------------|
 | `NVD_API_KEY` | (none) | NVD API key (recommended for higher rate limits) |
 | `GITHUB_GHSA_TOKEN` | (none) | GitHub token for the GHSA feed (recommended for higher rate limits) |
-| `FEED_SCHEDULER_ENABLED` | `true` | Enable automatic feed scheduling |
+| `FEED_SCHEDULER_ENABLED` | `true` | Fetch the feeds automatically, built-in and generic. With `false`, a site admin can still run a feed by hand; alert rules, digests and retention cleanup run either way |
 
 ## Next Steps
 

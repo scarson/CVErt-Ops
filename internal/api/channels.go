@@ -978,7 +978,9 @@ func channelConfigParseError(err error, fallback string) *huma.ErrorDetail {
 }
 
 // validateWebhookURL performs SSRF-safe static validation of a webhook URL at registration time.
-// Dynamic validation occurs again at delivery time via the safeurl-wrapped client.
+// It refuses internal hosts (isInternalHost) and any URL that the delivery client would always
+// refuse (PrivateDestinations.CheckDestination), without a name lookup. Dynamic validation
+// occurs again at delivery time via the safeurl-wrapped client.
 func validateWebhookURL(rawURL string, private notify.PrivateDestinations) error {
 	u, err := url.Parse(rawURL)
 	if err != nil {
@@ -993,11 +995,11 @@ func validateWebhookURL(rawURL string, private notify.PrivateDestinations) error
 	}
 	// Hosts the operator listed in WEBHOOK_PRIVATE_HOSTS may be private. The
 	// delivery client still confines them to WEBHOOK_PRIVATE_CIDRS.
-	if private.Allows(host) {
-		return nil
-	}
-	if isInternalHost(host) {
+	if !private.Allows(host) && isInternalHost(host) {
 		return errors.New("webhook url must not target private or internal addresses")
+	}
+	if err := private.CheckDestination(u); err != nil {
+		return fmt.Errorf("webhook url: %w", err)
 	}
 	return nil
 }

@@ -92,7 +92,7 @@ func TestDo_RepeatsWhileTheSourceIsBusy(t *testing.T) {
 		{name: "GitHub's rate limit", answers: []answer{{403, []string{"X-RateLimit-Remaining: 0", "X-RateLimit-Reset: 946686600"}}}, wantBusy: 403, wantRetryAfter: 30 * m},
 		{name: "GitHub's rate limit about to end", answers: []answer{{403, []string{"X-RateLimit-Remaining: 0", "X-RateLimit-Reset: 946684820"}}}, want: []time.Duration{20 * s}, wantStatus: 200},
 		{name: "GitHub's secondary limit", answers: []answer{{403, []string{"X-RateLimit-Remaining: 40", "X-RateLimit-Reset: 946686600", "Retry-After: 60"}}}, want: []time.Duration{m}, wantStatus: 200},
-		{name: "403", answers: busyTimes(1, answer{403, []string{"X-RateLimit-Remaining: 40"}}), wantStatus: 403},
+		{name: "403", answers: busyTimes(1, answer{403, []string{"X-RateLimit-Remaining: 40", "X-RateLimit-Reset: 946686600"}}), wantStatus: 403},
 		{name: "500", answers: busyTimes(1, answer{500, nil}), wantStatus: 500},
 		{name: "404", answers: busyTimes(1, answer{404, nil}), wantStatus: 404},
 		{name: "a job with time left", answers: busyTimes(1, answer{429, nil}), timeLeft: 71 * s, want: []time.Duration{10 * s}, wantStatus: 200},

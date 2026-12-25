@@ -7,8 +7,10 @@ import (
 	"embed"
 	"fmt"
 	htmltpl "html/template"
+	"regexp"
 	"strings"
 	texttpl "text/template"
+	"unicode"
 )
 
 //go:embed templates/*.tmpl
@@ -134,8 +136,40 @@ func RenderEmailVerification(data EmailVerificationData) (string, string, string
 }
 
 // RenderInvitation renders an invitation email. Returns subject, HTML body, and plaintext body.
+// The org's and the inviter's name are shown as invitationName gives them.
 func RenderInvitation(data InvitationData) (string, string, string, error) {
+	data.OrgName, data.InviterName = invitationName(data.OrgName), invitationName(data.InviterName)
 	return renderPair(inviteHTML, inviteText, data)
+}
+
+// maxInvitationNameLen is the most characters of a name that an invitation shows.
+const maxInvitationNameLen = 100
+
+// domainDot matches a full stop inside a domain name or IP address, in each of the forms that
+// browsers accept (RFC 3490 section 3.1), with the character after it.
+var domainDot = regexp.MustCompile(`([.\x{3002}\x{FF0E}\x{FF61}])([\pL\pN])`)
+
+// invitationName returns name as an invitation shows it: one line of at most
+// maxInvitationNameLen characters without control or format characters, with a space inside
+// every URL, domain name and email address, so that mail programs make no link of them. The
+// inviter chooses both names and the reader may not know them, so the invitation's own link
+// must be the only one.
+func invitationName(name string) string {
+	name = strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsSpace(r):
+			return ' '
+		case unicode.IsControl(r) || unicode.Is(unicode.Cf, r):
+			return -1
+		}
+		return r
+	}, name)
+	name = strings.Join(strings.Fields(name), " ")
+	if runes := []rune(name); len(runes) > maxInvitationNameLen {
+		name = string(runes[:maxInvitationNameLen-1]) + "…"
+	}
+	name = strings.ReplaceAll(name, ":/", ": /")
+	return domainDot.ReplaceAllString(name, "$1 $2")
 }
 
 // RenderMFAOTP renders an MFA verification code email. Returns subject, HTML body, and plaintext body.

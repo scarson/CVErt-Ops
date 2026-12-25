@@ -238,7 +238,7 @@ describe('SSOLinkView', () => {
 
   it.each([
     [problem(404, undefined, 'none'), 'This organization has no single sign-on connection.'],
-    [problem(403, undefined, 'forbidden'), 'forbidden'],
+    [problem(403, undefined, 'forbidden'), 'You do not have permission to do this.'],
     [
       problem(403, PROBLEM_ORG_SUSPENDED, 'This organization is suspended.'),
       'This organization is suspended.',

@@ -38,6 +38,6 @@
 ## Quality checks
 
 - **Go:** build, vet, golangci-lint of `internal/api` and `internal/store`; the tests of address changes, verification, MFA, provider sign-in, SCIM users, invitations and mail limits; the guards of the OpenAPI document, the key scopes and the generated client
-- **Web:** 2773 tests, lint, type-check and build pass
+- **Web:** 2801 tests, lint, type-check and build pass
 - **Deliberate breaks:** 50, each caught by a test
 - **Browser:** Chromium at 1280 and 375 px against a real server with and without a mail server, and with the session ended on 13 pages

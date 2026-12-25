@@ -161,7 +161,7 @@ describe('auth store', () => {
 
     it('keeps the org of this tab when another tab has chosen one since', async () => {
       const orgs = [makeOrg({ org_id: 'org-a', name: 'Org A' }), makeOrg({ org_id: 'org-b', name: 'Org B' })]
-      vi.mocked(client.GET).mockResolvedValue({ data: makeUser({ orgs }), error: undefined, response: {} as Response })
+      vi.mocked(client.GET).mockResolvedValue(ok(makeUser({ orgs })))
       const auth = useAuthStore()
       auth.setActiveOrg('org-a')
       localStorage.setItem('activeOrgId', 'org-b')

@@ -432,7 +432,8 @@ func (srv *Server) listAlertRulesHandler(w http.ResponseWriter, r *http.Request)
 //   - enabled=false → 200, disabled, whatever else changes; a draft stays a draft
 //   - active + DSL change → 200, re-activate (status=activating, evict cache)
 //   - active + metadata only → 200, keep active
-//   - error|draft|disabled + enabled=true → 200, re-activate (status=activating)
+//   - error|draft|disabled + enabled=true → 200, re-activate (status=activating); 422 if the
+//     evaluator cannot compile the rule as it is stored and the request does not change it
 //
 // A change the rule's current values rule out is refused with an editRefusal.
 func applyAlertRulePatch(rule *store.AlertRuleRow, req *patchAlertRuleBody, watchlistIDs []uuid.UUID) error {
@@ -471,6 +472,13 @@ func applyAlertRulePatch(rule *store.AlertRuleRow, req *patchAlertRuleBody, watc
 		rule.Status = "disabled"
 	case rule.Status == "active" && dslChange,
 		enable && (rule.Status == "error" || rule.Status == "draft" || rule.Status == "disabled"):
+		// A rule changed here is valid. One stored as it is may not be, and its scan would only
+		// set it to error.
+		if !dslChange {
+			if errs := storedRuleErrors(rule); len(errs) > 0 {
+				return &editRefusal{status: http.StatusUnprocessableEntity, detail: storedRuleInvalid, fields: errs}
+			}
+		}
 		rule.Status = "activating"
 	}
 	return nil
@@ -826,7 +834,7 @@ func (srv *Server) dryRunHandler(w http.ResponseWriter, r *http.Request) {
 		return srv.alertEvaluator.DryRun(r.Context(), id, orgID, opts)
 	})
 	if err != nil {
-		if errs := srv.storedRuleErrors(r.Context(), orgID, id, err); len(errs) > 0 {
+		if errs := srv.dryRunRefusal(r.Context(), orgID, id, err); len(errs) > 0 {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, storedRuleInvalid, errs...)
 			return
 		}
@@ -840,15 +848,13 @@ func (srv *Server) dryRunHandler(w http.ResponseWriter, r *http.Request) {
 	writeDryRunResult(w, r, result)
 }
 
-// storedRuleInvalid is the detail of the 422 for the dry-run of a saved rule that cannot be
-// evaluated as it is stored. The errors beside it say why.
+// storedRuleInvalid is the detail of the 422 for the dry-run and the activation of a saved rule
+// that cannot be evaluated as it is stored. The errors beside it say why.
 const storedRuleInvalid = "the saved rule is not valid, so it cannot be evaluated; correct its conditions"
 
-// storedRuleErrors returns what validation finds wrong in a saved rule whose dry-run failed
-// with cause, located in the rule. It returns none when the rule can be evaluated, because
-// cause then has nothing to do with it. The API stores only valid rules, so a rule that
-// cannot be was stored before a check existed, or written in the database.
-func (srv *Server) storedRuleErrors(ctx context.Context, orgID, id uuid.UUID, cause error) []*huma.ErrorDetail {
+// dryRunRefusal returns the errors of a saved rule whose dry-run failed with cause, or none when
+// cause has nothing to do with how the rule is stored.
+func (srv *Server) dryRunRefusal(ctx context.Context, orgID, id uuid.UUID, cause error) []*huma.ErrorDetail {
 	if ctx.Err() != nil || errors.Is(cause, errDryRunSlotsBusy) || errors.Is(cause, alert.ErrDryRunTimeLimit) {
 		return nil
 	}
@@ -856,10 +862,17 @@ func (srv *Server) storedRuleErrors(ctx context.Context, orgID, id uuid.UUID, ca
 	if err != nil || row == nil {
 		return nil // the dry-run's own error is reported
 	}
+	return storedRuleErrors(row)
+}
+
+// storedRuleErrors returns what keeps the evaluator from compiling a rule as it is stored,
+// located in the rule, or none when it can compile it. The API stores only valid rules, so a
+// rule that cannot be compiled was stored before a check existed, or written in the database.
+func storedRuleErrors(row *store.AlertRuleRow) []*huma.ErrorDetail {
 	rule, _, valErrs := parseDSL(row.Logic, row.Conditions, len(row.WatchlistIds))
 	if len(rule.Conditions) > 0 {
-		if _, err := dsl.Compile(rule, id, int(row.DslVersion), orgID, row.WatchlistIds); err == nil {
-			return nil // the rule can be evaluated, so something else failed
+		if _, err := dsl.Compile(rule, row.ID, int(row.DslVersion), row.OrgID, row.WatchlistIds); err == nil {
+			return nil
 		}
 	}
 	return dslErrorDetailsUnder("rule", valErrs)

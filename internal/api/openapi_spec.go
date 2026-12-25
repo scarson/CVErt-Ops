@@ -1038,7 +1038,9 @@ func registerAlertRulesSpecOps(api huma.API) {
 		Path:        "/orgs/{org_id}/alert-rules/{id}",
 		Summary:     "Update an alert rule",
 		Description: "Two problem types tell the 409s apart. " + problemTypeAlertRuleNameTaken + ": another rule of the organization has the name. " +
-			problemTypeAlertRuleActivating + ": the rule is activating, and logic, conditions and watchlist_ids can change only when its scan has finished.",
+			problemTypeAlertRuleActivating + ": the rule is activating, and logic, conditions and watchlist_ids can change only when its scan has finished.\n\n" +
+			"enabled true on a rule that is not running and cannot be evaluated as it is stored answers 422 with the errors that its dry-run gives, " +
+			"at rule.conditions[i] or rule.conditions; conditions sent in the same request replace the stored ones, and their errors are at body.conditions[i].",
 		Tags: []string{"Alert Rules"},
 	}, noopHandler[specUpdateAlertRuleInput, specUpdateAlertRuleOutput]())
 

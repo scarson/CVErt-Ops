@@ -1094,6 +1094,8 @@ export interface paths {
         /**
          * Update an alert rule
          * @description Two problem types tell the 409s apart. urn:cvert:error:alert_rule_name_taken: another rule of the organization has the name. urn:cvert:error:alert_rule_activating: the rule is activating, and logic, conditions and watchlist_ids can change only when its scan has finished.
+         *
+         *     enabled true on a rule that is not running and cannot be evaluated as it is stored answers 422 with the errors that its dry-run gives, at rule.conditions[i] or rule.conditions; conditions sent in the same request replace the stored ones, and their errors are at body.conditions[i].
          */
         patch: operations["update-alert-rule"];
         trace?: never;

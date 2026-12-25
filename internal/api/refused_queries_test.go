@@ -167,6 +167,81 @@ func TestRefusedQueries_StoredRuleDryRun(t *testing.T) {
 	f.mustPost(t, "/alert-rules/"+id+"/dry-run", "", http.StatusOK)
 }
 
+// TestRefusedQueries_StoredRuleActivate checks that a saved rule that cannot be evaluated is
+// not activated, whichever status it has, and that its errors are the dry-run's. The rule can
+// still be renamed and disabled, and activated once its conditions are corrected.
+func TestRefusedQueries_StoredRuleActivate(t *testing.T) {
+	t.Parallel()
+	f := newDryRunFixture(t)
+	const sound = `[{"field":"severity","operator":"eq","value":"high"}]`
+	id := f.createRule(t, `{"name":"Stored","enabled":false,"logic":"and","conditions":`+sound+`}`)
+	path := "/alert-rules/" + id
+	scans := func() (n int) {
+		t.Helper()
+		if err := f.db.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM job_queue WHERE queue = 'alert_activation'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	patch := func(body string) (int, string, []string, alertRuleEntry) {
+		t.Helper()
+		status, raw := f.send(t, http.MethodPatch, path, body)
+		if status == http.StatusOK {
+			var entry alertRuleEntry
+			if err := json.Unmarshal(raw, &entry); err != nil {
+				t.Fatal(err)
+			}
+			return status, "", nil, entry
+		}
+		detail, located := problemErrors(t, raw)
+		return status, detail, located, alertRuleEntry{}
+	}
+
+	for _, stored := range []struct{ status, conditions, want string }{
+		{"error", `[{"field":"severity","operator":"not_in","value":[]}]`, `rule.conditions[0].severity: value must list at least one item`},
+		{"disabled", `[{"field":"severity","operator":"eq","value":"high"},{"field":"cwe_ids","operator":"contains_any","value":["CWE-79",null]}]`, `rule.conditions[1].cwe_ids: value[1] must be a string, not null`},
+		{"draft", `[null]`, `rule.conditions[0]: a condition must be an object, not null`},
+	} {
+		f.storeRow(t, `UPDATE alert_rules SET conditions = $1, status = $2 WHERE id = $3`, stored.conditions, stored.status, id)
+		for _, body := range []string{`{"enabled":true}`, `{"enabled":true,"name":"Renamed"}`} {
+			status, detail, got, _ := patch(body)
+			if status != http.StatusUnprocessableEntity || detail != storedRuleInvalid || !slices.Equal(got, []string{stored.want}) {
+				t.Errorf("%s in %s: got %d %q %q, want 422 %q", body, stored.status, status, detail, got, stored.want)
+			}
+		}
+		if status, _, got, entry := patch(`{"name":"Still ` + stored.status + `"}`); status != http.StatusOK || entry.Status != stored.status {
+			t.Errorf("rename in %s: got %d %q, status %q", stored.status, status, got, entry.Status)
+		}
+	}
+	if n := scans(); n != 0 {
+		t.Errorf("%d activation scans are queued, want none", n)
+	}
+	if status, _, got, _ := patch(`{"enabled":false}`); status != http.StatusOK {
+		t.Errorf("disable: got %d %q, want 200", status, got)
+	}
+
+	// Corrected and activated in one request.
+	if status, _, got, entry := patch(`{"enabled":true,"conditions":` + sound + `}`); status != http.StatusOK || entry.Status != "activating" {
+		t.Errorf("correct and activate: got %d %q, status %q", status, got, entry.Status)
+	}
+	if n := scans(); n != 1 {
+		t.Errorf("%d activation scans are queued, want 1", n)
+	}
+}
+
+// TestRefusedQueries_ActivateReadsAsTheEvaluatorDoes activates a rule whose value validation
+// refuses and the evaluator reads: its scan would not fail.
+func TestRefusedQueries_ActivateReadsAsTheEvaluatorDoes(t *testing.T) {
+	t.Parallel()
+	f := newDryRunFixture(t)
+	id := f.createRule(t, `{"name":"Stored","enabled":false,"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"high"}]}`)
+	f.storeRow(t, `UPDATE alert_rules SET conditions = $1, status = 'disabled' WHERE id = $2`,
+		`[{"field":"cve_id","operator":"in","value":["CVE-2024-3094 "]}]`, id)
+	if status, raw := f.send(t, http.MethodPatch, "/alert-rules/"+id, `{"enabled":true}`); status != http.StatusOK {
+		t.Errorf("got %d %s, want 200", status, raw)
+	}
+}
+
 // TestRefusedQueries_StoredSearchExecute checks the same of a saved search.
 func TestRefusedQueries_StoredSearchExecute(t *testing.T) {
 	t.Parallel()

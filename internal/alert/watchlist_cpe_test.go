@@ -48,7 +48,7 @@ func TestEvaluatorRealtime_CPEWatchlistMatchesGoldenCVEs(t *testing.T) {
 			tdb := testutil.NewTestDB(t)
 			ev := newTestEvaluator(t, tdb)
 			ctx := context.Background()
-			orgID := createTestOrg(t, tdb.DB())
+			orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 			if err := merge.Ingest(ctx, tdb.Store, testutil.GoldenPatch(t, tc.feed, tc.cveID), tc.feed); err != nil {
 				t.Fatalf("Ingest: %v", err)
@@ -104,7 +104,7 @@ func TestWatchlistCPEMatch_LiteralPrefix(t *testing.T) {
 			tdb := testutil.NewTestDB(t)
 			ev := newTestEvaluator(t, tdb)
 			ctx := context.Background()
-			orgID := createTestOrg(t, tdb.DB())
+			orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 			score := 9.8
 			if err := merge.Ingest(ctx, tdb.Store, feed.CanonicalPatch{

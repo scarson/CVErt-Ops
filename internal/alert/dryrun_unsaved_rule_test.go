@@ -43,7 +43,7 @@ func TestDryRunRule_UnsavedRuleWritesNoAlertEvents(t *testing.T) {
 	ingestTargetedCVE(t, ctx, tdb, cveLow, "LOW", time.Date(2025, 12, 1, 0, 0, 0, 0, time.UTC))
 	ev := newTestEvaluator(t, tdb)
 	ev.SetClock(func() time.Time { return lookbackNow })
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	// A saved rule's activation writes events first, so the counts start above zero.
 	activated := activationMatches(t, ctx, tdb, ev, orgID, "and", criticalOrHigh)

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/scarson/cvert-ops/internal/store"
 )
 
@@ -55,15 +57,30 @@ func digestEmptyNote(scope string) string {
 	}
 }
 
+// digestDeletedText is the line a digest starts with when n of its report's watchlists were
+// deleted, or "" when none was.
+func digestDeletedText(n int) string {
+	switch n {
+	case 0:
+		return ""
+	case 1:
+		return "1 watchlist of this report was deleted, so its digests no longer cover it."
+	default:
+		return fmt.Sprintf("%d watchlists of this report were deleted, so its digests no longer cover them.", n)
+	}
+}
+
 // digestPayload is the payload of a digest delivery. Frequency is the report's, daily or
-// weekly. Scope is one of the digestScope constants. CVEs holds at most the
+// weekly. Scope is one of the digestScope constants. DeletedWatchlists is the number of the
+// report's watchlists that no longer exist. CVEs holds at most the
 // digest query's row limit, highest severity first. TotalCount is the number of
 // CVEs that matched, so a consumer can tell when CVEs holds only part of them.
 type digestPayload struct {
-	Frequency  string        `json:"frequency"`
-	Scope      string        `json:"scope"`
-	TotalCount int           `json:"total_count"`
-	CVEs       []cveSnapshot `json:"cves"`
+	Frequency         string        `json:"frequency"`
+	Scope             string        `json:"scope"`
+	DeletedWatchlists int           `json:"deleted_watchlists"`
+	TotalCount        int           `json:"total_count"`
+	CVEs              []cveSnapshot `json:"cves"`
 }
 
 // severityRank maps severity strings to numeric rank for threshold expansion.
@@ -129,7 +146,8 @@ func (w *Worker) startDigest(ctx context.Context) {
 // runDigest runs up to digestReportsPerTick due reports, each in its own
 // transaction. More than one notify worker can be live (serve and worker both
 // start one); a report another worker is running is skipped. A report whose run
-// fails is rolled back, stays due, and is left out until its wait in digestRetries ends.
+// fails is rolled back, stays due, and is left out until its wait in digestRetries ends or
+// it is changed. The failure is stored on the report, for its org to see.
 // One that changed during its run is left for the next tick, as is one that the end of ctx
 // cancels, which is no failure and ends the tick.
 func (w *Worker) runDigest(ctx context.Context) {
@@ -149,16 +167,35 @@ func (w *Worker) runDigest(ctx context.Context) {
 			}
 			return
 		}
-		skip = append(skip, report.ID)
+		skip = append(skip, store.DigestSkip{ReportID: report.ID})
 		if err != nil && !errors.Is(err, store.ErrDigestReportChanged) {
-			wait := w.digestRetries.failed(report.ID, time.Now())
+			wait := w.digestRetries.failed(report.ID, report.UpdatedAt, time.Now())
 			w.log.Error("execute digest report", "report_id", report.ID, "org_id", report.OrgID, "retry_in", wait, "err", err)
+			if err := w.store.RecordDigestFailure(ctx, report.OrgID, report.ID, report.UpdatedAt, digestFailureCause(err)); err != nil {
+				w.log.Error("record digest failure", "report_id", report.ID, "org_id", report.OrgID, "err", err)
+			}
 			continue
 		}
 		delete(w.digestRetries, report.ID)
 		if err != nil {
 			w.log.Info("digest run dropped: its report changed meanwhile", "report_id", report.ID, "org_id", report.OrgID)
 		}
+	}
+}
+
+// errDigestNoNextRun reports that a run cannot advance its report.
+var errDigestNoNextRun = errors.New("no next run can be computed from the report's schedule")
+
+// digestFailureCause returns the store.DigestFailure constant for err, the error of a run.
+func digestFailureCause(err error) string {
+	var pgErr *pgconn.PgError
+	switch {
+	case errors.Is(err, errDigestNoNextRun):
+		return store.DigestFailureSchedule
+	case errors.As(err, &pgErr) && pgErr.Code == store.SQLStateQueryCanceled:
+		return store.DigestFailureTimeout
+	default:
+		return store.DigestFailureInternal
 	}
 }
 
@@ -175,10 +212,11 @@ func (w *Worker) runDigestReport(ctx context.Context, run *store.DigestRun) (err
 
 // digestContent is what a run read for its digest before it claims its report.
 type digestContent struct {
-	scope  string // one of the digestScope constants
-	cves   []store.DigestCVEsRow
-	cursor time.Time             // the report's next last_run_at
-	sent   []store.DigestSentCVE // the versions the next run's scan leaves out
+	scope             string // one of the digestScope constants
+	deletedWatchlists int    // how many of the report's watchlists no longer exist
+	cves              []store.DigestCVEsRow
+	cursor            time.Time             // the report's next last_run_at
+	sent              []store.DigestSentCVE // the versions the next run's scan leaves out
 }
 
 // executeDigestReport processes a single digest report:
@@ -221,7 +259,12 @@ func (w *Worker) executeDigestReport(ctx context.Context, run *store.DigestRun) 
 		snaps[i] = store.NewCVESnapshot(row.CveID, row.Severity, row.CvssV3Score, row.CvssV4Score, row.EpssScore,
 			row.DescriptionPrimary.String, row.ExploitAvailable, row.InCisaKev)
 	}
-	digest := digestPayload{Frequency: report.Frequency, Scope: content.scope, CVEs: snaps}
+	digest := digestPayload{
+		Frequency:         report.Frequency,
+		Scope:             content.scope,
+		DeletedWatchlists: content.deletedWatchlists,
+		CVEs:              snaps,
+	}
 	if len(content.cves) > 0 {
 		digest.TotalCount = int(content.cves[0].TotalCount)
 	}
@@ -250,7 +293,8 @@ func (w *Worker) executeDigestReport(ctx context.Context, run *store.DigestRun) 
 // readDigest reads what run's digest holds:
 // 1. Compute since-time from COALESCE(last_run_at, created_at)
 // 2. Expand severity threshold
-// 3. Query matching CVEs from digestRescanWindow before since, minus versions already sent;
+// 3. Read what the report's watchlists cover, and how many were deleted
+// 4. Query matching CVEs from digestRescanWindow before since, minus versions already sent;
 // none if the report's watchlists hold no item
 func (w *Worker) readDigest(ctx context.Context, run *store.DigestRun) (digestContent, error) {
 	report := run.Report
@@ -282,6 +326,10 @@ func (w *Worker) readDigest(ctx context.Context, run *store.DigestRun) (digestCo
 	if err != nil {
 		return digestContent{}, err
 	}
+	deleted, err := run.DeletedWatchlists(ctx)
+	if err != nil {
+		return digestContent{}, err
+	}
 
 	// Query matching CVEs.
 	var cves []store.DigestCVEsRow
@@ -295,7 +343,13 @@ func (w *Worker) readDigest(ctx context.Context, run *store.DigestRun) (digestCo
 			return digestContent{}, fmt.Errorf("query digest CVEs: %w", err)
 		}
 	}
-	return digestContent{scope: scope, cves: cves, cursor: cursor, sent: sentInRescanWindow(sent, cves, cursor)}, nil
+	return digestContent{
+		scope:             scope,
+		deletedWatchlists: deleted,
+		cves:              cves,
+		cursor:            cursor,
+		sent:              sentInRescanWindow(sent, cves, cursor),
+	}, nil
 }
 
 // digestScope returns what run's digest covers. A report whose watchlists hold no item, or
@@ -338,6 +392,7 @@ func digestTemplateData(p digestPayload, reportName, orgName, externalURL string
 		CVEs:        summaries,
 		TotalCount:  p.TotalCount,
 		Truncated:   p.TotalCount > len(summaries),
+		DeletedText: digestDeletedText(p.DeletedWatchlists),
 		EmptyText:   digestEmptyText(p.Scope),
 		EmptyNote:   digestEmptyNote(p.Scope),
 		ViewAllURL:  externalURL,
@@ -386,7 +441,7 @@ func nextRunAfter(report store.ScheduledReportRow, now time.Time) (time.Time, er
 func (w *Worker) advanceReport(ctx context.Context, run *store.DigestRun, cursor time.Time, sent []store.DigestSentCVE) error {
 	nextRun, err := nextRunAfter(run.Report, time.Now())
 	if err != nil {
-		return fmt.Errorf("advance next_run_at: %w", err)
+		return fmt.Errorf("%w: %w", errDigestNoNextRun, err)
 	}
 	return run.Advance(ctx, cursor, nextRun, sent)
 }

@@ -5,6 +5,7 @@ package notify
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -210,17 +211,82 @@ func TestDigestPayload_JSON(t *testing.T) {
 	t.Parallel()
 	severity, score := "HIGH", 8.1
 	got, err := json.Marshal(digestPayload{
-		Frequency:  DigestWeekly,
-		Scope:      digestScopeWatchlists,
-		TotalCount: 2,
-		CVEs:       []cveSnapshot{{CVEID: "CVE-2026-0001", Severity: &severity, CVSSV3Score: &score, InCISAKEV: true}},
+		Frequency:         DigestWeekly,
+		Scope:             digestScopeWatchlists,
+		DeletedWatchlists: 1,
+		TotalCount:        2,
+		CVEs:              []cveSnapshot{{CVEID: "CVE-2026-0001", Severity: &severity, CVSSV3Score: &score, InCISAKEV: true}},
 	})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	const want = `{"frequency":"weekly","scope":"watchlists","total_count":2,"cves":[` +
+	const want = `{"frequency":"weekly","scope":"watchlists","deleted_watchlists":1,"total_count":2,"cves":[` +
 		`{"cve_id":"CVE-2026-0001","severity":"HIGH","cvss_v3_score":8.1,"exploit_available":false,"in_cisa_kev":true}]}`
 	if string(got) != want {
 		t.Errorf("payload = %s, want %s", got, want)
 	}
+}
+
+// TestDigest_DeletedWatchlistsLine renders one digest payload in every format. Its first
+// message says in one line how many of the report's watchlists were deleted, and no other
+// message does.
+func TestDigest_DeletedWatchlistsLine(t *testing.T) {
+	t.Parallel()
+	formats := map[string]func(t *testing.T, p digestPayload) []string{
+		"email HTML": func(t *testing.T, p digestPayload) []string {
+			_, html, _, err := RenderDigest(digestTemplateData(p, "Report", "Org", ""))
+			if err != nil {
+				t.Fatalf("RenderDigest: %v", err)
+			}
+			return []string{html}
+		},
+		"email text": func(t *testing.T, p digestPayload) []string {
+			_, _, text, err := RenderDigest(digestTemplateData(p, "Report", "Org", ""))
+			if err != nil {
+				t.Fatalf("RenderDigest: %v", err)
+			}
+			return []string{text}
+		},
+		"Slack": func(t *testing.T, p digestPayload) []string {
+			_, bodies := renderSlack(t, "digest", p, "Report", "")
+			return bodyTexts(bodies)
+		},
+		"Teams": func(t *testing.T, p digestPayload) []string {
+			return bodyTexts(renderTeams(t, "digest", p, "Report", ""))
+		},
+	}
+	for _, tc := range []struct {
+		name    string
+		payload digestPayload
+		want    string
+	}{
+		{"none", digestPayload{Scope: digestScopeWatchlists, TotalCount: 1, CVEs: numberedCVEs(1)}, ""},
+		{"one, split digest", digestPayload{Scope: digestScopeWatchlists, DeletedWatchlists: 1, TotalCount: 25, CVEs: numberedCVEs(25)},
+			"1 watchlist of this report was deleted, so its digests no longer cover it."},
+		{"several, empty digest", digestPayload{Scope: digestScopeWatchlistsEmpty, DeletedWatchlists: 3},
+			"3 watchlists of this report were deleted, so its digests no longer cover them."},
+	} {
+		for format, render := range formats {
+			t.Run(tc.name+", "+format, func(t *testing.T) {
+				t.Parallel()
+				for i, message := range render(t, tc.payload) {
+					deleted, line := strings.Count(message, "deleted"), strings.Count(message, tc.want)
+					switch {
+					case i == 0 && tc.want != "" && (deleted != 1 || line != 1):
+						t.Errorf("the first message has the line %d times, want once:\n%s", line, message)
+					case (i > 0 || tc.want == "") && deleted != 0:
+						t.Errorf("message %d mentions deleted watchlists:\n%s", i+1, message)
+					}
+				}
+			})
+		}
+	}
+}
+
+func bodyTexts(bodies [][]byte) []string {
+	texts := make([]string, len(bodies))
+	for i, body := range bodies {
+		texts[i] = string(body)
+	}
+	return texts
 }

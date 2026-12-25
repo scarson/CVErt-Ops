@@ -96,8 +96,8 @@ func TestWatchlistCVESetSQL_MatchesRuleCondition(t *testing.T) {
 	t.Parallel()
 	tdb := testutil.NewCorpusDB(t)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
-	otherOrgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "WatchlistSetOrg").ID
+	otherOrgID := tdb.MustCreateOrg(t, ctx, "WatchlistSetOtherOrg").ID
 
 	const (
 		cvePyPI       = "CVE-2026-33001"
@@ -305,7 +305,7 @@ func TestWatchlistCVESetSQL_WorkDoesNotGrowWithItems(t *testing.T) {
 	t.Parallel()
 	tdb := testutil.NewCorpusDB(t)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "WatchlistSetOrg").ID
 
 	const items, groups = 1000, 2 // groups: the ecosystems of the package items and the lengths of the CPE items
 	ecosystems := queryCVEIDs(t, ctx, tdb.DB(),
@@ -365,7 +365,7 @@ func TestWatchlistCVESetSQL_WorkDoesNotGrowWithItemLengths(t *testing.T) {
 	t.Parallel()
 	tdb := testutil.NewCorpusDB(t)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "WatchlistSetOrg").ID
 
 	items := make([]store.CreateWatchlistItemParams, 40)
 	for i := range items {

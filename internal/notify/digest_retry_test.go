@@ -19,21 +19,23 @@ func TestDigestRetries(t *testing.T) {
 	retries := digestRetries{}
 	report, other := uuid.New(), uuid.New()
 	now := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
+	updatedAt := now.Add(-time.Hour)
 
 	for i, minutes := range []int{1, 2, 4, 8, 16, 32, 60, 60} {
 		want := time.Duration(minutes) * time.Minute
-		if got := retries.failed(report, now); got != want {
+		updatedAt = updatedAt.Add(time.Minute) // a change does not restart the count
+		if got := retries.failed(report, updatedAt, now); got != want {
 			t.Fatalf("wait after failure %d = %v, want %v", i+1, got, want)
 		}
-		if got := retries.waiting(now.Add(want - time.Second)); !slices.Equal(got, []uuid.UUID{report}) {
-			t.Errorf("reports waiting a second before the end of wait %d = %v, want the report", i+1, got)
+		if got := retries.waiting(now.Add(want - time.Second)); !slices.Equal(got, []store.DigestSkip{{ReportID: report, UpdatedAt: updatedAt}}) {
+			t.Errorf("reports waiting a second before the end of wait %d = %v, want the report as changed at %v", i+1, got, updatedAt)
 		}
 		now = now.Add(want)
 		if got := retries.waiting(now); len(got) != 0 {
 			t.Errorf("reports waiting at the end of wait %d = %v, want none", i+1, got)
 		}
 	}
-	if got := retries.failed(other, now); got != time.Minute {
+	if got := retries.failed(other, updatedAt, now); got != time.Minute {
 		t.Errorf("another report's first wait = %v, want a minute", got)
 	}
 

@@ -56,13 +56,18 @@ SET deleted_at = now(), updated_at = now()
 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL;
 
 -- name: NextDueReport :one
--- Digest runner: the earliest due report that is not in skip_ids. It takes no lock.
+-- Digest runner: the earliest due report that is not in skip_ids. It takes no lock. A report
+-- in waiting_ids is passed over only while its updated_at is the one at the same position of
+-- waiting_updated_at. One changed since comes after every other due report, so that changing
+-- failing reports again and again holds up no other report.
 SELECT * FROM scheduled_reports
 WHERE status = 'active'
   AND next_run_at <= now()
   AND deleted_at IS NULL
   AND id <> ALL(@skip_ids::uuid[])
-ORDER BY next_run_at
+  AND updated_at IS DISTINCT FROM
+      (@waiting_updated_at::timestamptz[])[array_position(@waiting_ids::uuid[], id)]
+ORDER BY id = ANY(@waiting_ids::uuid[]), next_run_at
 LIMIT 1;
 
 -- name: TryLockDigestRun :one
@@ -82,13 +87,23 @@ FOR UPDATE;
 
 -- name: AdvanceReport :exec
 -- After a digest run: update last_run_at, next_run_at, and the sent CVE
--- versions the next run's re-scan window must leave out.
+-- versions the next run's re-scan window must leave out, and clear the last failure.
 UPDATE scheduled_reports
-SET last_run_at      = $2,
-    next_run_at      = $3,
-    rescan_sent_cves = $4,
-    updated_at       = now()
+SET last_run_at        = $2,
+    next_run_at        = $3,
+    rescan_sent_cves   = $4,
+    last_failure_at    = NULL,
+    last_failure_cause = NULL,
+    updated_at         = now()
 WHERE id = $1;
+
+-- name: RecordDigestFailure :exec
+-- After a failed digest run. It records nothing when the report was changed, deleted or run
+-- by another worker since the failed run read it, and leaves updated_at, which tells that.
+UPDATE scheduled_reports
+SET last_failure_at    = now(),
+    last_failure_cause = @cause::text
+WHERE id = @id AND org_id = @org_id AND updated_at = @updated_at;
 
 -- name: GetAlertRuleName :one
 -- Lightweight lookup for template rendering.

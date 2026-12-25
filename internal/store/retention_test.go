@@ -451,7 +451,8 @@ func TestCleanupAlertEvents_KeepsOwedOpenEvent(t *testing.T) {
 	const owedCVE, controlCVE = "CVE-2024-73101", "CVE-2024-73102"
 	p := fanoutPayloadFor(t, owedCVE, 0.41)
 	owed := f.fire(t, ctx, db, owedCVE, "h", p)
-	control := f.fire(t, ctx, db, controlCVE, "h", nil)
+	// A fire recorded while the org is suspended stores no payload.
+	control := mustRecordMatch(t, ctx, db, f.orgID, f.ruleID, controlCVE, "h", true)
 	assertOwed(t, db, owed, p, "precondition: the owed event")
 	assertOwed(t, db, control, nil, "precondition: the control event")
 	setAlertEventsFiredAt(t, db, retentionFiredAt, owed, control)
@@ -520,7 +521,8 @@ func TestCleanupAlertEvents_KeepsEventWhosePayloadBecomesOwedAfterSnapshot(t *te
 	f := newFanoutFixture(t, ctx, db, "RetentionOwedRace", 1)
 	const cveID = "CVE-2024-73121"
 	cutoff := time.Date(2200, 1, 1, 0, 0, 0, 0, time.UTC)
-	ev := f.fire(t, ctx, db, cveID, "h", nil)
+	// A fire recorded while the org is suspended stores no payload.
+	ev := mustRecordMatch(t, ctx, db, f.orgID, f.ruleID, cveID, "h", true)
 	f.resolve(t, ctx, db, cveID)
 	setAlertEventsFiredAt(t, db, retentionFiredAt, ev)
 	if e := readAlertEventState(t, db, ev); e.LastMatchState {

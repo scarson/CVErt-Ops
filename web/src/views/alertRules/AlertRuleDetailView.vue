@@ -10,8 +10,8 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import PageState from '@/components/PageState.vue'
 import RuleMatches from '@/components/alertRules/RuleMatches.vue'
 import RuleStatusBadge from '@/components/alertRules/RuleStatusBadge.vue'
-import RuleWatchlists from '@/components/alertRules/RuleWatchlists.vue'
 import { Button } from '@/components/ui/button'
+import WatchlistLinks from '@/components/watchlist/WatchlistLinks.vue'
 import { useActivationPolling } from '@/composables/useActivationPolling'
 import { useOrgResource } from '@/composables/useOrgResource'
 import { useOrgRole } from '@/composables/useOrgRole'
@@ -225,7 +225,11 @@ function onDeleted() {
         >
           <h2 id="rule-watchlists-heading" class="text-lg font-semibold">Watchlists</h2>
           <p class="text-sm">Only CVEs that affect an item of one of these watchlists:</p>
-          <RuleWatchlists :ids="rule.watchlist_ids" />
+          <WatchlistLinks :ids="rule.watchlist_ids">
+            <template #allDeleted>
+              No watchlist is left, so this rule matches no CVE until other watchlists are chosen for it, or none.
+            </template>
+          </WatchlistLinks>
         </section>
 
         <section aria-labelledby="rule-channels-heading" class="space-y-3">

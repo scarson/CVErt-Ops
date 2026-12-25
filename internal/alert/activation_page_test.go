@@ -59,18 +59,14 @@ func newActivatingRule(t *testing.T, ctx context.Context, st store.AlertRuleStor
 // of CVEs and checks that each page with matches is written by one call, with no
 // per-event records.
 func TestEvaluateActivation_WritesEachPageOnce(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	// Two full pages and part of a third, all matching.
 	const total = 2*1000 + 5
-	if _, err := tdb.DB().ExecContext(ctx, `
-		INSERT INTO cves (cve_id, status, cvss_v3_score, material_hash)
-		SELECT format('CVE-2099-%s', lpad(i::text, 6, '0')), 'Analyzed', 9.0, 'page-hash-' || i
-		FROM generate_series(1, $1) AS i`, total); err != nil {
-		t.Fatalf("insert CVEs: %v", err)
-	}
+	ingestScoredCVEs(t, ctx, tdb, 2025, total, lookbackNow)
 	const cvssCond = `[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`
 	ruleID := newActivatingRule(t, ctx, tdb.Store, orgID, cvssCond)
 
@@ -105,6 +101,7 @@ func TestEvaluateActivation_WritesEachPageOnce(t *testing.T) {
 // the page's candidate read and its write. No event may be recorded under the old ID,
 // which no longer exists and so could never resolve.
 func TestEvaluateActivation_SkipsCVERenamedAfterCandidateRead(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
 	const native, cve, other = "GHSA-late-activation", "CVE-2026-40101", "CVE-2026-40102"
@@ -113,7 +110,7 @@ func TestEvaluateActivation_SkipsCVERenamedAfterCandidateRead(t *testing.T) {
 			t.Fatalf("merge.Ingest %s: %v", id, err)
 		}
 	}
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 	ruleID := newActivatingRule(t, ctx, tdb.AppStore, orgID, kevCondition)
 
 	renamed := false
@@ -144,11 +141,11 @@ func TestEvaluateActivation_SkipsCVERenamedAfterCandidateRead(t *testing.T) {
 // TestEvaluateActivation_PageWriteFailureFailsActivation checks that a failed page
 // write puts the rule in 'error' rather than activating it with a partial baseline.
 func TestEvaluateActivation_PageWriteFailureFailsActivation(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
-	score := 9.0
-	insertCVE(t, tdb.DB(), "CVE-2099-7001", "Analyzed", "page failure", &score, "page-fail-hash")
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
+	ingestAnalyzed(t, ctx, tdb, "CVE-2099-7001", "page failure", 9.0)
 	const cvssCond = `[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`
 	ruleID := newActivatingRule(t, ctx, tdb.Store, orgID, cvssCond)
 

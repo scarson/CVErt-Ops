@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/scarson/cvert-ops/internal/store"
+	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
 type feedPage struct {
@@ -41,7 +42,7 @@ func TestAlertEvents_FeedPollsFromCursor(t *testing.T) {
 	ctx := context.Background()
 	want := []string{expandCVEID, "CVE-2024-72002", "CVE-2024-72003"}
 	for _, cve := range want[1:] {
-		if _, _, err := f.db.RecordAlertEvent(ctx, f.orgID, f.ruleID, cve, "hash-1", nil); err != nil {
+		if _, _, err := f.db.RecordAlertEvent(ctx, f.orgID, f.ruleID, cve, "hash-1", testutil.FirePayload(cve)); err != nil {
 			t.Fatalf("insert event: %v", err)
 		}
 	}
@@ -85,7 +86,7 @@ func TestAlertEvents_FeedPollsFromCursor(t *testing.T) {
 func TestAlertEvents_DescendingHonoursLimit(t *testing.T) {
 	t.Parallel()
 	f := newExpandAPIFixture(t)
-	if _, _, err := f.db.RecordAlertEvent(context.Background(), f.orgID, f.ruleID, "CVE-2024-72009", "hash-1", nil); err != nil {
+	if _, _, err := f.db.RecordAlertEvent(context.Background(), f.orgID, f.ruleID, "CVE-2024-72009", "hash-1", testutil.FirePayload("CVE-2024-72009")); err != nil {
 		t.Fatalf("insert event: %v", err)
 	}
 	first := f.feedPage(t, "?limit=1")
@@ -174,7 +175,7 @@ func TestAlertEvents_FeedWithRuleFilterAndExpand(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create rule: %v", err)
 	}
-	if _, _, err := f.db.RecordAlertEvent(ctx, f.orgID, other.ID, expandCVEID, "hash-1", nil); err != nil {
+	if _, _, err := f.db.RecordAlertEvent(ctx, f.orgID, other.ID, expandCVEID, "hash-1", testutil.FirePayload(expandCVEID)); err != nil {
 		t.Fatalf("insert event: %v", err)
 	}
 

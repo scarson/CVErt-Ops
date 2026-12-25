@@ -35,9 +35,9 @@ func createTeamsChannel(t *testing.T, s *testutil.TestDB, ctx context.Context, o
 
 // newTeamsTestWorker returns a worker whose Teams and Slack pacers read clocks that move
 // only when a test moves them, and the clock of the Teams pacer.
-func newTeamsTestWorker(t *testing.T, s *testutil.TestDB) (*notify.Worker, *notify.SteppingClock) {
+func newTeamsTestWorker(t *testing.T, s *testutil.TestDB, receiverURL string) (*notify.Worker, *notify.SteppingClock) {
 	t.Helper()
-	w := newSlackTestWorker(t, s, 3)
+	w := newSlackTestWorker(t, s, 3, receiverURL)
 	clock := notify.NewSteppingClock(pacerStart, 0)
 	notify.UseTeamsPacer(w, clock)
 	return w, clock
@@ -71,7 +71,7 @@ func TestWorker_TeamsSendsOneMessagePerAttempt(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "TeamsBudgetOrg")
 	id := queueAlertCVEs(t, s, ctx, org.ID, createTeamsChannel(t, s, ctx, org.ID, "TeamsBudgetChan", recv.URL), "TeamsBudgetRule", 25)
 
-	w, clock := newTeamsTestWorker(t, s)
+	w, clock := newTeamsTestWorker(t, s, recv.URL)
 	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
 	for sent := 1; sent < 3; sent++ {
@@ -130,7 +130,7 @@ func TestWorker_TeamsRetriesNon2xx(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "TeamsThrottledOrg")
 	id := queueAlertCVEs(t, s, ctx, org.ID, createTeamsChannel(t, s, ctx, org.ID, "TeamsThrottledChan", recv.URL), "TeamsThrottledRule", 11)
 
-	w, clock := newTeamsTestWorker(t, s)
+	w, clock := newTeamsTestWorker(t, s, recv.URL)
 	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
 	clock.Set(pacerStart.Add(teamsInterval))
@@ -179,7 +179,7 @@ func TestWorker_TeamsPacesPerDestination(t *testing.T) {
 	}
 	slackID := queueAlertCVEs(t, s, ctx, org.ID, createSlackChannel(t, s, ctx, org.ID, "TeamsPacingSlack", recv.URL), "TeamsPacingThird", 1)
 
-	w, clock := newTeamsTestWorker(t, s)
+	w, clock := newTeamsTestWorker(t, s, recv.URL)
 	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
 
@@ -242,7 +242,7 @@ func TestWorker_TeamsRenderErrorFailsPermanently(t *testing.T) {
 		t.Fatalf("replace payload: %v", err)
 	}
 
-	w, _ := newTeamsTestWorker(t, s)
+	w, _ := newTeamsTestWorker(t, s, recv.URL)
 	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
 

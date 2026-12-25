@@ -52,8 +52,9 @@ func newResolutionFixture(t *testing.T) *resolutionFixture {
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ev.SetDispatcher(notify.NewDispatcher(tdb.Store, 300))
-	orgID := createTestOrg(t, tdb.DB())
-	channelID := createWebhookChannel(t, context.Background(), tdb, orgID, "resolution-channel")
+	ctx := context.Background()
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
+	channelID := createWebhookChannel(t, ctx, tdb, orgID, "resolution-channel")
 	return &resolutionFixture{tdb: tdb, ev: ev, orgID: orgID, channelID: channelID}
 }
 
@@ -173,6 +174,7 @@ func assertCurrentScore(t *testing.T, got resolutionNotification, want float64) 
 }
 
 func TestResolutionNotification_ScoreDowngrade(t *testing.T) {
+	t.Parallel()
 	f := newResolutionFixture(t)
 	ctx := context.Background()
 
@@ -209,6 +211,7 @@ func TestResolutionNotification_ScoreDowngrade(t *testing.T) {
 }
 
 func TestResolutionNotification_RetractedCVE(t *testing.T) {
+	t.Parallel()
 	f := newResolutionFixture(t)
 	ctx := context.Background()
 
@@ -255,6 +258,7 @@ func TestResolutionNotification_RetractedCVE(t *testing.T) {
 // TestResolutionNotification_OncePerCVE covers a CVE with one alert_events row per
 // material_hash, and a CVE that the realtime and batch paths both evaluate.
 func TestResolutionNotification_OncePerCVE(t *testing.T) {
+	t.Parallel()
 	f := newResolutionFixture(t)
 	ctx := context.Background()
 
@@ -291,6 +295,7 @@ func TestResolutionNotification_OncePerCVE(t *testing.T) {
 // TestResolutionNotification_ReopenedEventResolvesAgain covers a score that drops, returns
 // and drops again: each drop is its own transition, so each one notifies.
 func TestResolutionNotification_ReopenedEventResolvesAgain(t *testing.T) {
+	t.Parallel()
 	f := newResolutionFixture(t)
 	ctx := context.Background()
 
@@ -317,6 +322,7 @@ func TestResolutionNotification_ReopenedEventResolvesAgain(t *testing.T) {
 // TestResolutionNotification_ActivationBaselineStaysQuiet covers a CVE recorded by the
 // activation scan: channels never heard about it, so they hear nothing when it resolves.
 func TestResolutionNotification_ActivationBaselineStaysQuiet(t *testing.T) {
+	t.Parallel()
 	f := newResolutionFixture(t)
 	ctx := context.Background()
 
@@ -388,6 +394,7 @@ func (s *resolveFailingStore) ResolveAlertEvent(ctx context.Context, ruleID, org
 // store double lists the unresolved CVEs in ascending order, so the failing resolve comes
 // before the other one.
 func TestResolutionNotification_ResolveErrorDoesNotStopTheRule(t *testing.T) {
+	t.Parallel()
 	f := newResolutionFixture(t)
 	ctx := context.Background()
 	db := f.tdb.DB()
@@ -555,6 +562,7 @@ func (s *reopenAfterResolveStore) ResolveAlertEvent(ctx context.Context, ruleID,
 // CVE once: when another evaluator reopens one of the events right after that resolve,
 // the reopened event stays open and one resolution is sent.
 func TestResolutionNotification_CVEWithTwoOpenEventsResolvesOnce(t *testing.T) {
+	t.Parallel()
 	f := newResolutionFixture(t)
 	ctx := context.Background()
 	db := f.tdb.DB()
@@ -575,7 +583,7 @@ func TestResolutionNotification_CVEWithTwoOpenEventsResolvesOnce(t *testing.T) {
 
 	f.ingestScore(t, ctx, cveID, 4.3)
 	st := &reopenAfterResolveStore{AlertRuleStore: f.tdb.Store, reopen: func() {
-		if id, _, err := f.tdb.RecordAlertEvent(ctx, f.orgID, rule.ID, cveID, reopenedHash, nil); err != nil || id == uuid.Nil {
+		if id, _, err := f.tdb.RecordAlertEvent(ctx, f.orgID, rule.ID, cveID, reopenedHash, testutil.FirePayload(cveID)); err != nil || id == uuid.Nil {
 			t.Errorf("reopen: id %v, err %v; want the event reopened", id, err)
 		}
 	}}
@@ -624,6 +632,7 @@ func setBatchCursor(t *testing.T, ctx context.Context, db *sql.DB, since time.Ti
 // event. The CVE changed after the cursor but outside the window each run re-scans
 // behind it, so a run that advanced the cursor would never select the CVE again.
 func TestResolutionNotification_ResolveErrorHoldsCursor(t *testing.T) {
+	t.Parallel()
 	f := newResolutionFixture(t)
 	ctx := context.Background()
 	db := f.tdb.DB()
@@ -682,6 +691,7 @@ func TestResolutionNotification_ResolveErrorHoldsCursor(t *testing.T) {
 }
 
 func TestResolutionNotification_FanoutErrorLeavesEventResolved(t *testing.T) {
+	t.Parallel()
 	f := newResolutionFixture(t)
 	ctx := context.Background()
 	disp := &failingResolutionDispatcher{}
@@ -706,5 +716,5 @@ func TestResolutionNotification_FanoutErrorLeavesEventResolved(t *testing.T) {
 	if getMatchState(t, f.tdb.DB(), rule.ID, cveID) {
 		t.Error("last_match_state after a failed fan-out = true, want false")
 	}
-	assertOneErrorLine(t, logBuf, "fanout resolution notification", rule.ID, cveID, "simulated resolution fan-out failure")
+	assertOneErrorLine(t, logBuf, "fanout resolution notification", rule.ID, "cve_id="+cveID, "simulated resolution fan-out failure")
 }

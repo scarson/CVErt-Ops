@@ -284,10 +284,11 @@ func ingestDetailedCVE(t *testing.T, ctx context.Context, tdb *testutil.TestDB, 
 // it and before the event is recorded. The stored payload is the version the candidate
 // query matched, not the CVE's row at recording time.
 func TestEvaluate_EventStoresCandidateSnapshot(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
 	const cveID = "CVE-2099-71001"
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 	ingestDetailedCVE(t, ctx, tdb, cveID, 9.8)
 	matched := dispatcherSnapshotJSON(t, ctx, tdb, cveID)
 	rule := mustRule(t, ctx, tdb.Store, orgID, "and", highScoreCondition, nil)
@@ -321,10 +322,11 @@ func TestEvaluate_EventStoresCandidateSnapshot(t *testing.T) {
 // TestEvaluate_NilDispatcherStillStoresPayload evaluates with no dispatcher: the fire's
 // payload is stored for recovery.
 func TestEvaluate_NilDispatcherStillStoresPayload(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
 	const cveID = "CVE-2099-71002"
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 	ingestDetailedCVE(t, ctx, tdb, cveID, 9.8)
 	rule := mustRule(t, ctx, tdb.Store, orgID, "and", highScoreCondition, nil)
 	activateRule(t, ctx, tdb.Store, orgID, rule.ID)
@@ -339,10 +341,11 @@ func TestEvaluate_NilDispatcherStillStoresPayload(t *testing.T) {
 // CVSS v3 score, no CVSS v4 or EPSS score and no description. The stored payload is the
 // JSON the dispatcher builds for the same CVE: absent keys for the nulls, 0 for the zero.
 func TestEvaluate_NullAndZeroScoresMatchDispatcherJSON(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
 	const cveID = "CVE-2099-71003"
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 	zero, inKEV := 0.0, true
 	if err := merge.Ingest(ctx, tdb.Store, feed.CanonicalPatch{
 		CVEID:       cveID,
@@ -384,6 +387,7 @@ func heldFanout(tdb *testutil.TestDB) (*pausingDispatcher, *holdPoint) {
 // releasing it. The delivery carries the payload the event stored at the fire, with the
 // fire-time score, and the fan-out claims it.
 func TestEvaluate_FanoutSendsStoredSnapshot(t *testing.T) {
+	t.Parallel()
 	f := newResolutionFixture(t)
 	ctx := context.Background()
 	db := f.tdb.DB()
@@ -434,6 +438,7 @@ func TestEvaluate_FanoutSendsStoredSnapshot(t *testing.T) {
 // again, still matching, at a new score. B's fan-out then enqueues B's alert with the
 // payload B fired with, and claims it.
 func TestEvaluate_StaleResolveDoesNotLoseFire(t *testing.T) {
+	t.Parallel()
 	f := newResolutionFixture(t)
 	ctx := context.Background()
 	db := f.tdb.DB()

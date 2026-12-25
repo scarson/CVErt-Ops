@@ -129,6 +129,9 @@ func teamsMessages(kind string, payload []byte, title, baseURL string) ([][]byte
 	bodies := make([][]byte, 0, n)
 	for k := range n {
 		elements := []teamsElement{heading}
+		if k == 0 && content.introText != "" {
+			elements = append(elements, teamsText(teamsTextRun{Text: content.introText}))
+		}
 		start := k * teamsCVEsPerMessage
 		for _, item := range cves[start:min(start+teamsCVEsPerMessage, len(cves))] {
 			elements = append(elements, teamsCVE(item, linkBase))

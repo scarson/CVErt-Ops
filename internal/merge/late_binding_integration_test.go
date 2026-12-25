@@ -289,7 +289,7 @@ func TestIngest_RenamesWithLateOrgDoNotDeadlock(t *testing.T) {
 	secondRule := s.MustCreateAlertRule(t, ctx, second, "LateOrgSecond").ID
 	record := func(orgID, ruleID uuid.UUID, cveID string) {
 		t.Helper()
-		if _, _, err := s.RecordAlertEvent(ctx, orgID, ruleID, cveID, "h", nil); err != nil {
+		if _, _, err := s.RecordAlertEvent(ctx, orgID, ruleID, cveID, "h", testutil.FirePayload(cveID)); err != nil {
 			t.Fatalf("RecordAlertEvent %s: %v", cveID, err)
 		}
 	}

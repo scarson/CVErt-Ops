@@ -21,6 +21,7 @@ import (
 	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/scarson/cvert-ops/internal/alert"
+	"github.com/scarson/cvert-ops/internal/alert/dsl"
 	"github.com/scarson/cvert-ops/internal/metrics"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
@@ -31,6 +32,7 @@ import (
 // ──────────────────────────────────────────────────────────────────────────────
 
 func TestRuleCache_GetSetEvict(t *testing.T) {
+	t.Parallel()
 	cache := alert.NewRuleCache()
 	ruleID := uuid.New()
 
@@ -40,9 +42,10 @@ func TestRuleCache_GetSetEvict(t *testing.T) {
 	}
 
 	// Set then Get → hit
-	cache.Set(ruleID, 1, time.Time{}, nil) // nil compiled rule is fine for cache tests
-	if _, ok := cache.Get(ruleID, 1, time.Time{}); !ok {
-		t.Fatal("expected hit after Set")
+	rule := &dsl.CompiledRule{RuleID: ruleID, DSLVersion: 1}
+	cache.Set(ruleID, 1, time.Time{}, rule)
+	if got, ok := cache.Get(ruleID, 1, time.Time{}); !ok || got != rule {
+		t.Fatalf("Get after Set = %p, %v; want the rule that was set, %p", got, ok, rule)
 	}
 
 	// Get wrong version → miss
@@ -71,50 +74,6 @@ func newTestEvaluator(t *testing.T, tdb *testutil.TestDB) *alert.Evaluator {
 	cache := alert.NewRuleCache()
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
 	return alert.New(tdb.DB(), tdb.Store, cache, log, 0)
-}
-
-// createTestOrg inserts an organization row and returns its ID.
-// Required because alert_rules.org_id has a FK to organizations(id).
-func createTestOrg(t *testing.T, db *sql.DB) uuid.UUID {
-	t.Helper()
-	id := uuid.New()
-	_, err := db.ExecContext(context.Background(),
-		`INSERT INTO organizations (id, name) VALUES ($1, $2)`,
-		id, "Test Org "+id.String()[:8],
-	)
-	if err != nil {
-		t.Fatalf("createTestOrg: %v", err)
-	}
-	return id
-}
-
-// insertCVE inserts a minimal CVE row. status="" means NULL.
-func insertCVE(t *testing.T, db *sql.DB, cveID, status, description string, cvssV3 *float64, materialHash string) {
-	t.Helper()
-	ctx := context.Background()
-	var statusVal, descVal, hashVal interface{}
-	if status != "" {
-		statusVal = status
-	}
-	if description != "" {
-		descVal = description
-	}
-	if materialHash != "" {
-		hashVal = materialHash
-	}
-	_, err := db.ExecContext(ctx, `
-		INSERT INTO cves (cve_id, status, description_primary, cvss_v3_score, material_hash)
-		VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT (cve_id) DO UPDATE SET
-			status               = EXCLUDED.status,
-			description_primary  = EXCLUDED.description_primary,
-			cvss_v3_score        = EXCLUDED.cvss_v3_score,
-			material_hash        = EXCLUDED.material_hash,
-			date_modified_canonical = now()
-	`, cveID, statusVal, descVal, cvssV3, hashVal)
-	if err != nil {
-		t.Fatalf("insertCVE %s: %v", cveID, err)
-	}
 }
 
 // mustRule creates an active alert rule and registers a cleanup to soft-delete it.
@@ -215,37 +174,6 @@ func countRuns(t *testing.T, db *sql.DB, ruleID uuid.UUID) int {
 	return n
 }
 
-// insertCVEWithEPSS inserts a CVE row with EPSS score and date_epss_updated columns set.
-func insertCVEWithEPSS(t *testing.T, db *sql.DB, cveID, status, description string, cvssV3, epssScore *float64, materialHash string) {
-	t.Helper()
-	ctx := context.Background()
-	var statusVal, descVal, hashVal interface{}
-	if status != "" {
-		statusVal = status
-	}
-	if description != "" {
-		descVal = description
-	}
-	if materialHash != "" {
-		hashVal = materialHash
-	}
-	_, err := db.ExecContext(ctx, `
-		INSERT INTO cves (cve_id, status, description_primary, cvss_v3_score, epss_score, date_epss_updated, material_hash)
-		VALUES ($1, $2, $3, $4, $5, now(), $6)
-		ON CONFLICT (cve_id) DO UPDATE SET
-			status               = EXCLUDED.status,
-			description_primary  = EXCLUDED.description_primary,
-			cvss_v3_score        = EXCLUDED.cvss_v3_score,
-			epss_score           = EXCLUDED.epss_score,
-			date_epss_updated    = now(),
-			material_hash        = EXCLUDED.material_hash,
-			date_modified_canonical = now()
-	`, cveID, statusVal, descVal, cvssV3, epssScore, hashVal)
-	if err != nil {
-		t.Fatalf("insertCVEWithEPSS %s: %v", cveID, err)
-	}
-}
-
 // mustEPSSRule creates an active alert rule with has_epss_condition/is_epss_only flags set.
 func mustEPSSRule(t *testing.T, ctx context.Context, st store.AlertRuleStore, orgID uuid.UUID, logic, conditions string, isEPSSOnly bool) *store.AlertRuleRow {
 	t.Helper()
@@ -340,55 +268,23 @@ func getCursorSince(t *testing.T, db *sql.DB, feedName string) time.Time {
 	return cur.Since
 }
 
-// bulkInsertCVEs inserts count CVEs with sequential IDs using a batch INSERT for speed.
-// All CVEs get status="Analyzed", the given cvssV3 score, and unique material hashes.
-func bulkInsertCVEs(t *testing.T, db *sql.DB, prefix string, count int, cvssV3 float64) {
-	t.Helper()
-	ctx := context.Background()
-	const batchSize = 500
-	for start := 0; start < count; start += batchSize {
-		end := start + batchSize
-		if end > count {
-			end = count
-		}
-		tx, err := db.BeginTx(ctx, nil)
-		if err != nil {
-			t.Fatalf("bulkInsertCVEs begin tx: %v", err)
-		}
-		for i := start; i < end; i++ {
-			cveID := fmt.Sprintf("%s-%06d", prefix, i)
-			_, err := tx.ExecContext(ctx, `
-				INSERT INTO cves (cve_id, status, description_primary, cvss_v3_score, material_hash)
-				VALUES ($1, 'Analyzed', 'bulk test', $2, $3)
-				ON CONFLICT (cve_id) DO NOTHING
-			`, cveID, cvssV3, fmt.Sprintf("bulkhash-%s-%d", prefix, i))
-			if err != nil {
-				_ = tx.Rollback()
-				t.Fatalf("bulkInsertCVEs insert %s: %v", cveID, err)
-			}
-		}
-		if err := tx.Commit(); err != nil {
-			t.Fatalf("bulkInsertCVEs commit: %v", err)
-		}
-	}
-}
-
 // ──────────────────────────────────────────────────────────────────────────────
 // Integration tests — shared single container per test function
 // ──────────────────────────────────────────────────────────────────────────────
 
 func TestEvaluatorRealtime(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	const cvssCondition = `[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`
 
 	t.Run("Match", func(t *testing.T) {
-		cveID := "CVE-RT-MATCH-001"
+		cveID := "CVE-2026-50001"
 		score := 8.5
-		insertCVE(t, tdb.DB(), cveID, "Analyzed", "critical vuln", &score, "hash001")
+		ingestAnalyzed(t, ctx, tdb, cveID, "critical vuln", score)
 
 		rule := mustRule(t, ctx, tdb.Store, orgID, "and", cvssCondition, nil)
 		activateRule(t, ctx, tdb.Store, orgID, rule.ID)
@@ -403,9 +299,9 @@ func TestEvaluatorRealtime(t *testing.T) {
 	})
 
 	t.Run("NoMatch", func(t *testing.T) {
-		cveID := "CVE-RT-NOMATCH-001"
+		cveID := "CVE-2026-50002"
 		score := 5.0 // below 7.0 threshold
-		insertCVE(t, tdb.DB(), cveID, "Analyzed", "low severity vuln", &score, "hash002")
+		ingestAnalyzed(t, ctx, tdb, cveID, "low severity vuln", score)
 
 		rule := mustRule(t, ctx, tdb.Store, orgID, "and", cvssCondition, nil)
 		activateRule(t, ctx, tdb.Store, orgID, rule.ID)
@@ -420,9 +316,9 @@ func TestEvaluatorRealtime(t *testing.T) {
 	})
 
 	t.Run("Dedup", func(t *testing.T) {
-		cveID := "CVE-RT-DEDUP-001"
+		cveID := "CVE-2026-50003"
 		score := 9.0
-		insertCVE(t, tdb.DB(), cveID, "Analyzed", "dedup test", &score, "hashdedup")
+		ingestAnalyzed(t, ctx, tdb, cveID, "dedup test", score)
 
 		rule := mustRule(t, ctx, tdb.Store, orgID, "and", cvssCondition, nil)
 		activateRule(t, ctx, tdb.Store, orgID, rule.ID)
@@ -440,9 +336,9 @@ func TestEvaluatorRealtime(t *testing.T) {
 	})
 
 	t.Run("RegexMatch", func(t *testing.T) {
-		cveID := "CVE-RT-REGEX-001"
+		cveID := "CVE-2026-50004"
 		score := 8.0
-		insertCVE(t, tdb.DB(), cveID, "Analyzed", "Apache HTTP server vulnerability", &score, "hashregex1")
+		ingestAnalyzed(t, ctx, tdb, cveID, "Apache HTTP server vulnerability", score)
 
 		// Rule requires cvss>=7.0 AND description matches "apache"
 		const regexConds = `[
@@ -462,9 +358,9 @@ func TestEvaluatorRealtime(t *testing.T) {
 	})
 
 	t.Run("RegexNoMatch", func(t *testing.T) {
-		cveID := "CVE-RT-REGEX-002"
+		cveID := "CVE-2026-50005"
 		score := 8.0
-		insertCVE(t, tdb.DB(), cveID, "Analyzed", "Windows kernel vulnerability", &score, "hashregex2")
+		ingestAnalyzed(t, ctx, tdb, cveID, "Windows kernel vulnerability", score)
 
 		const regexConds = `[
 			{"field":"cvss_v3_score","operator":"gte","value":7.0},
@@ -485,9 +381,9 @@ func TestEvaluatorRealtime(t *testing.T) {
 	// A regex matches regardless of case (PLAN.md §10.2), so a pattern written
 	// with an upper-case literal matches a description in any case.
 	t.Run("RegexUpperCaseLiteral", func(t *testing.T) {
-		cveID := "CVE-RT-REGEX-003"
+		cveID := "CVE-2026-50006"
 		score := 8.0
-		insertCVE(t, tdb.DB(), cveID, "Analyzed", "apache http server vulnerability", &score, "hashregex3")
+		ingestAnalyzed(t, ctx, tdb, cveID, "apache http server vulnerability", score)
 
 		const regexConds = `[
 			{"field":"cvss_v3_score","operator":"gte","value":7.0},
@@ -507,9 +403,9 @@ func TestEvaluatorRealtime(t *testing.T) {
 	// A pattern that turns case-insensitivity off matches the description as
 	// stored, so the description must not be lower-cased before matching.
 	t.Run("RegexPatternFlagsCaseSensitive", func(t *testing.T) {
-		cveID := "CVE-RT-REGEX-004"
+		cveID := "CVE-2026-50007"
 		score := 8.0
-		insertCVE(t, tdb.DB(), cveID, "Analyzed", "Apache HTTP server vulnerability", &score, "hashregex4")
+		ingestAnalyzed(t, ctx, tdb, cveID, "Apache HTTP server vulnerability", score)
 
 		const regexConds = `[
 			{"field":"cvss_v3_score","operator":"gte","value":7.0},
@@ -527,11 +423,12 @@ func TestEvaluatorRealtime(t *testing.T) {
 	})
 
 	t.Run("RejectedCVE", func(t *testing.T) {
-		cveID := "CVE-RT-REJECTED-001"
-		score := 9.5
-		insertCVE(t, tdb.DB(), cveID, "Rejected", "rejected vuln", &score, "hashrejected")
+		// A rejection clears the CVE's scores but keeps its severity, so the rule is on
+		// severity: only the evaluator's status filter keeps the CVE from matching.
+		cveID := "CVE-2026-50008"
+		ingestRetraction(t, ctx, tdb, cveID, "Rejected")
 
-		rule := mustRule(t, ctx, tdb.Store, orgID, "and", cvssCondition, nil)
+		rule := mustRule(t, ctx, tdb.Store, orgID, "and", criticalSeverityCondition, nil)
 		activateRule(t, ctx, tdb.Store, orgID, rule.ID)
 
 		if err := ev.EvaluateRealtime(ctx, cveID); err != nil {
@@ -545,10 +442,10 @@ func TestEvaluatorRealtime(t *testing.T) {
 	})
 
 	t.Run("ResolutionDetection", func(t *testing.T) {
-		cveID := "CVE-RT-RESOLVE-001"
+		cveID := "CVE-2026-50009"
 		// First evaluation: score 9.0 → matches
 		score := 9.0
-		insertCVE(t, tdb.DB(), cveID, "Analyzed", "critical", &score, "hashresolve1")
+		ingestAnalyzed(t, ctx, tdb, cveID, "critical", score)
 
 		rule := mustRule(t, ctx, tdb.Store, orgID, "and", cvssCondition, nil)
 		activateRule(t, ctx, tdb.Store, orgID, rule.ID)
@@ -562,12 +459,12 @@ func TestEvaluatorRealtime(t *testing.T) {
 
 		// Second evaluation: score drops below threshold → should resolve
 		lowScore := 4.0
-		insertCVE(t, tdb.DB(), cveID, "Analyzed", "patched", &lowScore, "hashresolve2")
+		ingestAnalyzed(t, ctx, tdb, cveID, "patched", lowScore)
 
 		// NOTE: RecordAlertEvent records only matches, so no event is recorded at the new
 		// hash. Resolution detection looks at previously matched events that no longer
-		// match the DSL for this CVE: the first event has hash "hashresolve1", the CVE now
-		// has hash "hashresolve2". The evaluator evaluates cveID against the rule, finds
+		// match the DSL for this CVE: the score change gave the CVE another material_hash
+		// than the first event has. The evaluator evaluates cveID against the rule, finds
 		// no match (score too low), and marks the existing event as resolved.
 		if err := ev.EvaluateRealtime(ctx, cveID); err != nil {
 			t.Fatalf("second evaluation: %v", err)
@@ -581,21 +478,18 @@ func TestEvaluatorRealtime(t *testing.T) {
 }
 
 func TestEvaluatorActivation(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	// Insert some CVEs that match the rule (cvss >= 7.0)
 	const cvssCondition = `[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`
-	for i := 1; i <= 5; i++ {
-		cveID := fmt.Sprintf("CVE-ACT-%04d", i)
-		score := 8.0
-		insertCVE(t, tdb.DB(), cveID, "Analyzed", "activation test", &score, fmt.Sprintf("acthash%d", i))
-	}
+	matching := ingestScoredCVEs(t, ctx, tdb, 2025, 5, lookbackNow)
 	// Insert one that does NOT match
 	lowScore := 3.0
-	insertCVE(t, tdb.DB(), "CVE-ACT-NOMATCH", "Analyzed", "low severity", &lowScore, "acthash-low")
+	ingestAnalyzed(t, ctx, tdb, "CVE-2026-50010", "low severity", lowScore)
 
 	// Create rule with status='activating'
 	conds := json.RawMessage(cvssCondition)
@@ -622,8 +516,7 @@ func TestEvaluatorActivation(t *testing.T) {
 	}
 
 	// 5 matching CVEs → 5 events with suppress_delivery=true
-	for i := 1; i <= 5; i++ {
-		cveID := fmt.Sprintf("CVE-ACT-%04d", i)
+	for _, cveID := range matching {
 		if n := countAlertEvents(t, tdb.DB(), row.ID, cveID); n != 1 {
 			t.Fatalf("CVE %s: want 1 alert_event, got %d", cveID, n)
 		}
@@ -633,7 +526,7 @@ func TestEvaluatorActivation(t *testing.T) {
 	}
 
 	// Non-matching CVE → no event
-	if n := countAlertEvents(t, tdb.DB(), row.ID, "CVE-ACT-NOMATCH"); n != 0 {
+	if n := countAlertEvents(t, tdb.DB(), row.ID, "CVE-2026-50010"); n != 0 {
 		t.Fatalf("non-matching CVE: want 0 events, got %d", n)
 	}
 
@@ -647,9 +540,17 @@ func TestEvaluatorActivation(t *testing.T) {
 // sources supply no status, such as one known only from CISA KEV. NULL NOT IN (...)
 // is NULL, so a status filter that does not handle NULL drops these CVEs silently.
 func TestEvaluator_CVEWithoutStatus(t *testing.T) {
-	const cveID = "CVE-NOSTATUS-001"
+	t.Parallel()
+	const cveID = "CVE-2026-50011"
 	const cvssCondition = `[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`
-	score := 9.0
+	ingestWithoutStatus := func(t *testing.T, ctx context.Context, tdb *testutil.TestDB) {
+		t.Helper()
+		score := 9.0
+		tdb.IngestCVEs(t, ctx, "nvd", []testutil.CVESpec{{ID: cveID, Description: "no status", CVSSv3: &score}})
+		if status := tdb.MustGetCVE(t, ctx, cveID).Status; status.Valid {
+			t.Fatalf("fixture CVE has status %q, want NULL", status.String)
+		}
+	}
 
 	paths := []struct {
 		name string
@@ -667,11 +568,12 @@ func TestEvaluator_CVEWithoutStatus(t *testing.T) {
 	}
 	for _, path := range paths {
 		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
 			tdb := testutil.NewTestDB(t)
 			ev := newTestEvaluator(t, tdb)
 			ctx := context.Background()
-			orgID := createTestOrg(t, tdb.DB())
-			insertCVE(t, tdb.DB(), cveID, "", "no status", &score, "nostatushash")
+			orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
+			ingestWithoutStatus(t, ctx, tdb)
 			rule := mustRule(t, ctx, tdb.Store, orgID, "and", cvssCondition, nil)
 			activateRule(t, ctx, tdb.Store, orgID, rule.ID)
 
@@ -685,12 +587,13 @@ func TestEvaluator_CVEWithoutStatus(t *testing.T) {
 	}
 
 	t.Run("EPSS", func(t *testing.T) {
+		t.Parallel()
 		tdb := testutil.NewTestDB(t)
 		ev := newTestEvaluator(t, tdb)
 		ctx := context.Background()
-		orgID := createTestOrg(t, tdb.DB())
-		epss := 0.95
-		insertCVEWithEPSS(t, tdb.DB(), cveID, "", "no status", &score, &epss, "nostatushash")
+		orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
+		ingestWithoutStatus(t, ctx, tdb)
+		tdb.ApplyEPSSScores(t, ctx, time.Now(), map[string]float64{cveID: 0.95})
 		rule := mustEPSSRule(t, ctx, tdb.Store, orgID, "and", `[{"field":"epss_score","operator":"gte","value":0.9}]`, true)
 		activateRule(t, ctx, tdb.Store, orgID, rule.ID)
 
@@ -703,11 +606,12 @@ func TestEvaluator_CVEWithoutStatus(t *testing.T) {
 	})
 
 	t.Run("DryRun", func(t *testing.T) {
+		t.Parallel()
 		tdb := testutil.NewTestDB(t)
 		ev := newTestEvaluator(t, tdb)
 		ctx := context.Background()
-		orgID := createTestOrg(t, tdb.DB())
-		insertCVE(t, tdb.DB(), cveID, "", "no status", &score, "nostatushash")
+		orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
+		ingestWithoutStatus(t, ctx, tdb)
 		rule := mustRule(t, ctx, tdb.Store, orgID, "and", cvssCondition, nil)
 		activateRule(t, ctx, tdb.Store, orgID, rule.ID)
 
@@ -749,10 +653,11 @@ func insertActivationJob(t *testing.T, db *sql.DB, orgID, ruleID uuid.UUID, stat
 // 'activating' to 'error' only when the rule was last updated over 15 minutes ago and
 // has no pending or running activation job, and that it leaves job rows as they are.
 func TestEvaluatorSweepZombieActivations(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
-	otherOrgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
+	otherOrgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 	// The app role is NOBYPASSRLS, so rules of every org are visible to the sweep only
 	// through its RLS bypass transaction.
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
@@ -845,17 +750,18 @@ func TestEvaluatorSweepZombieActivations(t *testing.T) {
 }
 
 func TestEvaluatorBatch(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	const cvssCondition = `[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`
 
 	// Insert a CVE that matches
-	cveID := "CVE-BATCH-001"
+	cveID := "CVE-2026-50012"
 	score := 9.0
-	insertCVE(t, tdb.DB(), cveID, "Analyzed", "batch test", &score, "batchhash1")
+	ingestAnalyzed(t, ctx, tdb, cveID, "batch test", score)
 
 	rule := mustRule(t, ctx, tdb.Store, orgID, "and", cvssCondition, nil)
 	activateRule(t, ctx, tdb.Store, orgID, rule.ID)
@@ -952,18 +858,19 @@ func (m *mockDispatcher) FanoutResolution(_ context.Context, _, _ uuid.UUID, _ s
 }
 
 func TestEvaluateRealtime_FanoutCalledForNewEvent(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	disp := newMockDispatcher(t, tdb)
 	ev.SetDispatcher(disp)
 
 	const cvssCondition = `[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`
-	cveID := "CVE-FANOUT-NEW-001"
+	cveID := "CVE-2026-50013"
 	score := 8.5
-	insertCVE(t, tdb.DB(), cveID, "Analyzed", "fanout test", &score, "hashfanout1")
+	ingestAnalyzed(t, ctx, tdb, cveID, "fanout test", score)
 
 	rule := mustRule(t, ctx, tdb.Store, orgID, "and", cvssCondition, nil)
 	activateRule(t, ctx, tdb.Store, orgID, rule.ID)
@@ -995,18 +902,15 @@ func TestEvaluateRealtime_FanoutCalledForNewEvent(t *testing.T) {
 }
 
 func TestEvaluateRealtime_FanoutNotCalledForSuppressedEvent(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	const cvssCondition = `[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`
 
 	// Create 2 CVEs that match so activation scan has something to write
-	for i := 1; i <= 2; i++ {
-		cveID := fmt.Sprintf("CVE-FANOUT-SUPP-%04d", i)
-		score := 9.0
-		insertCVE(t, tdb.DB(), cveID, "Analyzed", "suppressed fanout test", &score, fmt.Sprintf("hashsupp%d", i))
-	}
+	ingestScoredCVEs(t, ctx, tdb, 2025, 2, lookbackNow)
 
 	// Create rule in 'activating' state (the activation scan records its pages with delivery suppressed)
 	conds := json.RawMessage(cvssCondition)
@@ -1042,18 +946,19 @@ func TestEvaluateRealtime_FanoutNotCalledForSuppressedEvent(t *testing.T) {
 }
 
 func TestEvaluateRealtime_FanoutNotCalledForDuplicateEvent(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	disp := newMockDispatcher(t, tdb)
 	ev.SetDispatcher(disp)
 
 	const cvssCondition = `[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`
-	cveID := "CVE-FANOUT-DEDUP-001"
+	cveID := "CVE-2026-50014"
 	score := 8.5
-	insertCVE(t, tdb.DB(), cveID, "Analyzed", "fanout dedup test", &score, "hashfanoutdedup")
+	ingestAnalyzed(t, ctx, tdb, cveID, "fanout dedup test", score)
 
 	rule := mustRule(t, ctx, tdb.Store, orgID, "and", cvssCondition, nil)
 	activateRule(t, ctx, tdb.Store, orgID, rule.ID)
@@ -1079,17 +984,19 @@ func TestEvaluateRealtime_FanoutNotCalledForDuplicateEvent(t *testing.T) {
 // ──────────────────────────────────────────────────────────────────────────────
 
 func TestEvaluatorEPSS(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	t.Run("HappyPath", func(t *testing.T) {
 		// Insert a CVE with high EPSS score
-		cveID := "CVE-EPSS-001"
+		cveID := "CVE-2026-50021"
 		score := 6.0
 		epss := 0.95
-		insertCVEWithEPSS(t, tdb.DB(), cveID, "Analyzed", "epss test vuln", &score, &epss, "epss-hash-001")
+		ingestAnalyzed(t, ctx, tdb, cveID, "epss test vuln", score)
+		tdb.ApplyEPSSScores(t, ctx, time.Now(), map[string]float64{cveID: epss})
 
 		// Create an EPSS-only rule: epss_score >= 0.9
 		const epssCond = `[{"field":"epss_score","operator":"gte","value":0.9}]`
@@ -1115,10 +1022,11 @@ func TestEvaluatorEPSS(t *testing.T) {
 	})
 
 	t.Run("NoMatchBelowThreshold", func(t *testing.T) {
-		cveID := "CVE-EPSS-002"
+		cveID := "CVE-2026-50022"
 		score := 6.0
 		epss := 0.1 // below 0.9 threshold
-		insertCVEWithEPSS(t, tdb.DB(), cveID, "Analyzed", "low epss", &score, &epss, "epss-hash-002")
+		ingestAnalyzed(t, ctx, tdb, cveID, "low epss", score)
+		tdb.ApplyEPSSScores(t, ctx, time.Now(), map[string]float64{cveID: epss})
 
 		const epssCond = `[{"field":"epss_score","operator":"gte","value":0.9}]`
 		rule := mustEPSSRule(t, ctx, tdb.Store, orgID, "and", epssCond, true)
@@ -1135,10 +1043,11 @@ func TestEvaluatorEPSS(t *testing.T) {
 
 	t.Run("OnlyEPSSRulesEvaluated", func(t *testing.T) {
 		// Insert a CVE with high EPSS and high CVSS
-		cveID := "CVE-EPSS-003"
+		cveID := "CVE-2026-50023"
 		score := 9.0
 		epss := 0.99
-		insertCVEWithEPSS(t, tdb.DB(), cveID, "Analyzed", "epss-only check", &score, &epss, "epss-hash-003")
+		ingestAnalyzed(t, ctx, tdb, cveID, "epss-only check", score)
+		tdb.ApplyEPSSScores(t, ctx, time.Now(), map[string]float64{cveID: epss})
 
 		// Create a non-EPSS rule (cvss only) — should NOT be picked up by EvaluateEPSS
 		const cvssOnlyCond = `[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`
@@ -1175,10 +1084,11 @@ func TestEvaluatorEPSS(t *testing.T) {
 
 	t.Run("CursorAdvancement", func(t *testing.T) {
 		// Insert a matching CVE
-		cveID := "CVE-EPSS-CURSOR-001"
+		cveID := "CVE-2026-50024"
 		score := 6.0
 		epss := 0.95
-		insertCVEWithEPSS(t, tdb.DB(), cveID, "Analyzed", "cursor test", &score, &epss, "epss-hash-cursor1")
+		ingestAnalyzed(t, ctx, tdb, cveID, "cursor test", score)
+		tdb.ApplyEPSSScores(t, ctx, time.Now(), map[string]float64{cveID: epss})
 
 		const epssCond = `[{"field":"epss_score","operator":"gte","value":0.9}]`
 		rule := mustEPSSRule(t, ctx, tdb.Store, orgID, "and", epssCond, true)
@@ -1209,10 +1119,11 @@ func TestEvaluatorEPSS(t *testing.T) {
 	t.Run("MixedEPSSAndCVSSRule", func(t *testing.T) {
 		// A rule with both EPSS and CVSS conditions (has_epss_condition=true, is_epss_only=false)
 		// should still be picked up by EvaluateEPSS
-		cveID := "CVE-EPSS-MIXED-001"
+		cveID := "CVE-2026-50025"
 		score := 8.0
 		epss := 0.95
-		insertCVEWithEPSS(t, tdb.DB(), cveID, "Analyzed", "mixed condition", &score, &epss, "epss-hash-mixed1")
+		ingestAnalyzed(t, ctx, tdb, cveID, "mixed condition", score)
+		tdb.ApplyEPSSScores(t, ctx, time.Now(), map[string]float64{cveID: epss})
 
 		const mixedConds = `[
 			{"field":"epss_score","operator":"gte","value":0.9},
@@ -1236,22 +1147,19 @@ func TestEvaluatorEPSS(t *testing.T) {
 // ──────────────────────────────────────────────────────────────────────────────
 
 func TestEvaluatorDryRun(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	const cvssCondition = `[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`
 
 	t.Run("MatchingCVEs", func(t *testing.T) {
 		// Insert CVEs: 3 match, 1 does not
-		for i := 1; i <= 3; i++ {
-			cveID := fmt.Sprintf("CVE-DRY-MATCH-%04d", i)
-			score := 8.0
-			insertCVE(t, tdb.DB(), cveID, "Analyzed", "dry run test", &score, fmt.Sprintf("dryhash-match%d", i))
-		}
+		ingestScoredCVEs(t, ctx, tdb, 2025, 3, lookbackNow)
 		lowScore := 4.0
-		insertCVE(t, tdb.DB(), "CVE-DRY-NOMATCH-001", "Analyzed", "low score", &lowScore, "dryhash-nomatch1")
+		ingestAnalyzed(t, ctx, tdb, "CVE-2026-50031", "low score", lowScore)
 
 		rule := mustRule(t, ctx, tdb.Store, orgID, "and", cvssCondition, nil)
 		activateRule(t, ctx, tdb.Store, orgID, rule.ID)
@@ -1263,8 +1171,8 @@ func TestEvaluatorDryRun(t *testing.T) {
 		if result == nil {
 			t.Fatal("DryRun returned nil result")
 		}
-		if result.MatchCount < 3 {
-			t.Fatalf("want at least 3 matches, got %d", result.MatchCount)
+		if result.MatchCount != 3 {
+			t.Fatalf("want the 3 CVEs above the threshold matched, got %d: %v", result.MatchCount, result.SampleCVEs)
 		}
 		if result.Partial {
 			t.Fatal("DryRun should not be partial for small corpus")
@@ -1291,11 +1199,7 @@ func TestEvaluatorDryRun(t *testing.T) {
 
 	t.Run("SampleCVEsCapped", func(t *testing.T) {
 		// Insert 15 matching CVEs so we exceed the 10-sample cap
-		for i := 1; i <= 15; i++ {
-			cveID := fmt.Sprintf("CVE-DRY-SAMPLE-%04d", i)
-			score := 9.0
-			insertCVE(t, tdb.DB(), cveID, "Analyzed", "sample test", &score, fmt.Sprintf("dryhash-sample%d", i))
-		}
+		ingestScoredCVEs(t, ctx, tdb, 2024, 15, lookbackNow)
 
 		rule := mustRule(t, ctx, tdb.Store, orgID, "and", cvssCondition, nil)
 		activateRule(t, ctx, tdb.Store, orgID, rule.ID)
@@ -1304,16 +1208,16 @@ func TestEvaluatorDryRun(t *testing.T) {
 		if err != nil {
 			t.Fatalf("DryRun: %v", err)
 		}
-		if len(result.SampleCVEs) > 10 {
-			t.Fatalf("SampleCVEs should be capped at 10, got %d", len(result.SampleCVEs))
+		if result.MatchCount < 15 || len(result.SampleCVEs) != 10 {
+			t.Fatalf("want a sample of 10 out of at least 15 matches, got %d of %d", len(result.SampleCVEs), result.MatchCount)
 		}
 	})
 
 	t.Run("WithRegexPostFilter", func(t *testing.T) {
 		// Insert CVEs: one with "apache" in description, one without
 		score := 8.0
-		insertCVE(t, tdb.DB(), "CVE-DRY-REGEX-001", "Analyzed", "Apache HTTP server flaw", &score, "dryhash-regex1")
-		insertCVE(t, tdb.DB(), "CVE-DRY-REGEX-002", "Analyzed", "Windows kernel flaw", &score, "dryhash-regex2")
+		ingestAnalyzed(t, ctx, tdb, "CVE-2026-50032", "Apache HTTP server flaw", score)
+		ingestAnalyzed(t, ctx, tdb, "CVE-2026-50033", "Windows kernel flaw", score)
 
 		const regexConds = `[
 			{"field":"cvss_v3_score","operator":"gte","value":7.0},
@@ -1328,10 +1232,8 @@ func TestEvaluatorDryRun(t *testing.T) {
 		}
 
 		// Only the Apache CVE should match the regex post-filter; Windows CVE must not.
-		for _, id := range result.SampleCVEs {
-			if id == "CVE-DRY-REGEX-002" {
-				t.Fatal("CVE-DRY-REGEX-002 should not match apache regex")
-			}
+		if want := []string{"CVE-2026-50032"}; !slices.Equal(result.SampleCVEs, want) || result.MatchCount != 1 {
+			t.Fatalf("DryRun matched %d CVEs, sample %v; want exactly %v", result.MatchCount, result.SampleCVEs, want)
 		}
 
 		// Confirm no events were written
@@ -1341,10 +1243,11 @@ func TestEvaluatorDryRun(t *testing.T) {
 	})
 
 	t.Run("ExcludesRejectedCVEs", func(t *testing.T) {
-		score := 9.5
-		insertCVE(t, tdb.DB(), "CVE-DRY-REJECTED-001", "Rejected", "rejected vuln", &score, "dryhash-rejected1")
+		// The rule is on severity, which a rejection keeps: it clears the scores.
+		ingestCritical(t, ctx, tdb, "CVE-2026-50035")
+		ingestRetraction(t, ctx, tdb, "CVE-2026-50034", "Rejected")
 
-		rule := mustRule(t, ctx, tdb.Store, orgID, "and", cvssCondition, nil)
+		rule := mustRule(t, ctx, tdb.Store, orgID, "and", criticalSeverityCondition, nil)
 		activateRule(t, ctx, tdb.Store, orgID, rule.ID)
 
 		result, err := ev.DryRun(ctx, rule.ID, orgID, alert.DryRunOptions{})
@@ -1352,10 +1255,9 @@ func TestEvaluatorDryRun(t *testing.T) {
 			t.Fatalf("DryRun: %v", err)
 		}
 
-		for _, id := range result.SampleCVEs {
-			if id == "CVE-DRY-REJECTED-001" {
-				t.Fatal("rejected CVE should not appear in DryRun results")
-			}
+		if want := []string{"CVE-2026-50035"}; !slices.Equal(result.SampleCVEs, want) || result.MatchCount != 1 {
+			t.Fatalf("DryRun matched %d CVEs, sample %v; want exactly %v (a rejected CVE must not match)",
+				result.MatchCount, result.SampleCVEs, want)
 		}
 	})
 }
@@ -1364,66 +1266,86 @@ func TestEvaluatorDryRun(t *testing.T) {
 // CandidateCap fail-closed (security-critical)
 // ──────────────────────────────────────────────────────────────────────────────
 
-// TestDryRun_CandidateCapFailClosed verifies that when the candidate count exceeds
-// the 5000 candidateCap, the evaluator returns partial=true and zero matches.
+// TestDryRun_CandidateCapFailClosed verifies that a dry-run whose candidates fit the
+// candidate cap exactly reports them all, and that one candidate more returns
+// partial=true and zero matches, and counts in the operator-facing metric.
 // This is the fail-closed security behavior: regex rules must not match-all on overflow.
+// Not parallel: the metric is process-wide.
 func TestDryRun_CandidateCapFailClosed(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping candidateCap test in short mode (inserts 5100 rows)")
-	}
 	tdb := testutil.NewTestDB(t)
-	ev := newTestEvaluator(t, tdb)
+	log, logBuf := newWarnLog()
+	ev := alert.New(tdb.DB(), tdb.Store, alert.NewRuleCache(), log, 0)
+	ev.SetCandidateCap(3)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
-	// Insert 5100 CVEs that all match cvss >= 1.0 (intentionally broad rule)
-	bulkInsertCVEs(t, tdb.DB(), "CVE-CAP", 5100, 8.0)
-
-	// A broad rule that matches everything with cvss >= 1.0
+	// A broad rule that matches every ingested CVE.
 	const broadCondition = `[{"field":"cvss_v3_score","operator":"gte","value":1.0}]`
 	rule := mustRule(t, ctx, tdb.Store, orgID, "and", broadCondition, nil)
 	activateRule(t, ctx, tdb.Store, orgID, rule.ID)
 
+	dryRun := func() *alert.DryRunResult {
+		t.Helper()
+		result, err := ev.DryRun(ctx, rule.ID, orgID, alert.DryRunOptions{})
+		if err != nil {
+			t.Fatalf("DryRun: %v", err)
+		}
+		if result == nil {
+			t.Fatal("DryRun returned nil result")
+		}
+		return result
+	}
+
+	ingestScoredCVEs(t, ctx, tdb, 2025, 3, lookbackNow)
 	capHitsBefore := promtestutil.ToFloat64(metrics.AlertCandidateCapExceededTotal)
-	result, err := ev.DryRun(ctx, rule.ID, orgID, alert.DryRunOptions{})
-	if err != nil {
-		t.Fatalf("DryRun: %v", err)
+	atCap := dryRun()
+	if atCap.Partial || atCap.MatchCount != 3 || atCap.CandidatesEvaluated != 3 {
+		t.Fatalf("3 candidates under a cap of 3: %+v, want all 3 matched and not partial", *atCap)
 	}
-	if result == nil {
-		t.Fatal("DryRun returned nil result")
+	if got := promtestutil.ToFloat64(metrics.AlertCandidateCapExceededTotal) - capHitsBefore; got != 0 {
+		t.Errorf("candidate cap metric rose by %v at the cap, want 0", got)
 	}
+	if logBuf.Len() != 0 {
+		t.Errorf("at the cap the evaluator logged %q, want nothing", logBuf.String())
+	}
+
+	ingestScoredCVEs(t, ctx, tdb, 2024, 1, lookbackNow)
+	result := dryRun()
 	// PLAN.md §10.2: exceeding the cap emits an operator-facing metric.
 	if got := promtestutil.ToFloat64(metrics.AlertCandidateCapExceededTotal) - capHitsBefore; got != 1 {
 		t.Errorf("candidate cap metric rose by %v, want 1", got)
 	}
 	if !result.Partial {
-		t.Fatalf("want Partial=true when candidates exceed 5000, got false (MatchCount=%d, CandidatesEvaluated=%d)",
+		t.Fatalf("want Partial=true when candidates exceed the cap, got false (MatchCount=%d, CandidatesEvaluated=%d)",
 			result.MatchCount, result.CandidatesEvaluated)
 	}
 	// When partial=true, MatchCount should be 0 (fail-closed: no matches reported)
 	if result.MatchCount != 0 {
 		t.Fatalf("want MatchCount=0 on partial (fail-closed), got %d", result.MatchCount)
 	}
-	// CandidatesEvaluated should be candidateCap+1 (5001) to signal overflow
-	if result.CandidatesEvaluated != 5001 {
-		t.Fatalf("want CandidatesEvaluated=5001 on partial, got %d", result.CandidatesEvaluated)
+	// CandidatesEvaluated is one past the cap, to signal overflow.
+	if result.CandidatesEvaluated != 4 {
+		t.Fatalf("want CandidatesEvaluated=4 on partial, got %d", result.CandidatesEvaluated)
+	}
+	if got := logBuf.String(); strings.Count(got, "exceeded the candidate cap") != 1 || !strings.Contains(got, "cap=3") {
+		t.Errorf("log = %q, want one candidate cap warning naming cap=3", got)
 	}
 }
 
 // TestEvaluateBatch_RuleMatchingMoreThanCandidateCap verifies that a batch run evaluates
-// every changed CVE for a rule whose prefilter matches more than candidateCap of them.
-// The run advances the cursor past these CVEs, so any that are not evaluated in this run
-// are never evaluated by the batch path.
+// every changed CVE for a rule whose prefilter matches more than the candidate cap: one
+// full chunk of cap CVEs and a remainder. The run reports success and advances the cursor
+// past these CVEs, so one that it missed would never be evaluated by the batch path. Its
+// changed CVEs fit one candidate page; TestEvaluateBatch_PaginatesMultiplePages crosses it.
 func TestEvaluateBatch_RuleMatchingMoreThanCandidateCap(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping candidateCap test in short mode (inserts 5100 rows)")
-	}
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
+	ev.SetCandidateCap(3)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
-	bulkInsertCVEs(t, tdb.DB(), "CVE-BATCHCAP", 5100, 8.0)
+	ids := ingestScoredCVEs(t, ctx, tdb, 2025, 5, lookbackNow)
 
 	const cvssCondition = `[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`
 	rule := mustRule(t, ctx, tdb.Store, orgID, "and", cvssCondition, nil)
@@ -1432,34 +1354,27 @@ func TestEvaluateBatch_RuleMatchingMoreThanCandidateCap(t *testing.T) {
 	if err := ev.EvaluateBatch(ctx); err != nil {
 		t.Fatalf("EvaluateBatch: %v", err)
 	}
-
-	if n := countAllAlertEventsForRule(t, tdb.DB(), rule.ID); n != 5100 {
-		t.Fatalf("want 5100 alert_events (one per matching changed CVE), got %d", n)
-	}
-	if s := getLatestRunStatus(t, tdb.DB(), rule.ID); s != "complete" {
-		t.Fatalf("want run status complete, got %q", s)
-	}
+	assertOneCompleteRunFiredOnceFor(t, ctx, tdb.DB(), rule.ID, ids)
 }
 
 // TestEvaluateEPSS_RuleMatchingMoreThanCandidateCap verifies that an EPSS run evaluates
-// every CVE with a new EPSS score for a rule whose prefilter matches more than
-// candidateCap of them. EPSS score changes do not trigger realtime evaluation, so the
+// every CVE with a new EPSS score for a rule whose prefilter matches more than the
+// candidate cap of them. EPSS score changes do not trigger realtime evaluation, so the
 // EPSS run is the only path that can alert on them.
 func TestEvaluateEPSS_RuleMatchingMoreThanCandidateCap(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping candidateCap test in short mode (inserts 5100 rows)")
-	}
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
+	ev.SetCandidateCap(3)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
-	bulkInsertCVEs(t, tdb.DB(), "CVE-EPSSCAP", 5100, 8.0)
-	if _, err := tdb.DB().ExecContext(ctx,
-		`UPDATE cves SET epss_score = 0.9, date_epss_updated = now() WHERE cve_id LIKE 'CVE-EPSSCAP-%'`,
-	); err != nil {
-		t.Fatalf("set EPSS scores: %v", err)
+	ids := ingestScoredCVEs(t, ctx, tdb, 2025, 5, lookbackNow)
+	scores := make(map[string]float64, len(ids))
+	for _, id := range ids {
+		scores[id] = 0.9
 	}
+	tdb.ApplyEPSSScores(t, ctx, time.Now(), scores)
 
 	const epssCondition = `[{"field":"epss_score","operator":"gte","value":0.5}]`
 	rule := mustEPSSRule(t, ctx, tdb.Store, orgID, "and", epssCondition, true)
@@ -1468,13 +1383,48 @@ func TestEvaluateEPSS_RuleMatchingMoreThanCandidateCap(t *testing.T) {
 	if err := ev.EvaluateEPSS(ctx); err != nil {
 		t.Fatalf("EvaluateEPSS: %v", err)
 	}
+	assertOneCompleteRunFiredOnceFor(t, ctx, tdb.DB(), rule.ID, ids)
+}
 
-	if n := countAllAlertEventsForRule(t, tdb.DB(), rule.ID); n != 5100 {
-		t.Fatalf("want 5100 alert_events (one per CVE with a new matching EPSS score), got %d", n)
+// assertOneCompleteRunFiredOnceFor checks that the rule has one run, complete, that
+// evaluated and matched each of ids, and exactly one alert event per ID.
+func assertOneCompleteRunFiredOnceFor(t *testing.T, ctx context.Context, db *sql.DB, ruleID uuid.UUID, ids []string) {
+	t.Helper()
+	rows, err := db.QueryContext(ctx, `SELECT cve_id FROM alert_events WHERE rule_id = $1 ORDER BY cve_id`, ruleID)
+	if err != nil {
+		t.Fatalf("read alert events: %v", err)
 	}
-	if s := getLatestRunStatus(t, tdb.DB(), rule.ID); s != "complete" {
-		t.Fatalf("want run status complete, got %q", s)
+	defer rows.Close() //nolint:errcheck
+	var fired []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatalf("scan alert event: %v", err)
+		}
+		fired = append(fired, id)
 	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate alert events: %v", err)
+	}
+	if want := slices.Sorted(slices.Values(ids)); !slices.Equal(fired, want) {
+		t.Errorf("alert events for %v, want one for each of %v", fired, want)
+	}
+	if n := countRuns(t, db, ruleID); n != 1 {
+		t.Errorf("%d rule runs, want 1", n)
+	}
+	if s := getLatestRunStatus(t, db, ruleID); s != "complete" {
+		t.Errorf("want run status complete, got %q", s)
+	}
+	if candidates, matches := latestRunCounts(t, db, ruleID); candidates != len(ids) || matches != len(ids) {
+		t.Errorf("run evaluated %d candidates and matched %d, want %d and %d", candidates, matches, len(ids), len(ids))
+	}
+}
+
+// newWarnLog returns a logger that writes warnings and errors to the returned buffer, for
+// a test that expects them.
+func newWarnLog() (*slog.Logger, *bytes.Buffer) {
+	var buf bytes.Buffer
+	return slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})), &buf
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -1482,14 +1432,15 @@ func TestEvaluateEPSS_RuleMatchingMoreThanCandidateCap(t *testing.T) {
 // ──────────────────────────────────────────────────────────────────────────────
 
 func TestEvaluatorBatch_CursorAdvancement(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	const cvssCondition = `[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`
 	score := 9.0
-	insertCVE(t, tdb.DB(), "CVE-BATCHCUR-001", "Analyzed", "cursor test", &score, "batchcur1")
+	ingestAnalyzed(t, ctx, tdb, "CVE-2026-50041", "cursor test", score)
 
 	rule := mustRule(t, ctx, tdb.Store, orgID, "and", cvssCondition, nil)
 	activateRule(t, ctx, tdb.Store, orgID, rule.ID)
@@ -1504,9 +1455,9 @@ func TestEvaluatorBatch_CursorAdvancement(t *testing.T) {
 		t.Fatal("batch cursor should be non-zero after first run")
 	}
 
-	// Insert a new CVE after the cursor
-	time.Sleep(10 * time.Millisecond) // ensure date_modified_canonical > cursor
-	insertCVE(t, tdb.DB(), "CVE-BATCHCUR-002", "Analyzed", "after cursor", &score, "batchcur2")
+	// Ingest a new CVE, changed after the cursor
+	ingestAnalyzed(t, ctx, tdb, "CVE-2026-50042", "after cursor", score)
+	setChangeDates(t, ctx, tdb.DB(), "CVE-2026-50042", cursor1.Add(time.Second))
 
 	// Second batch
 	if err := ev.EvaluateBatch(ctx); err != nil {
@@ -1514,7 +1465,7 @@ func TestEvaluatorBatch_CursorAdvancement(t *testing.T) {
 	}
 
 	// New CVE should be matched
-	if n := countAlertEvents(t, tdb.DB(), rule.ID, "CVE-BATCHCUR-002"); n != 1 {
+	if n := countAlertEvents(t, tdb.DB(), rule.ID, "CVE-2026-50042"); n != 1 {
 		t.Fatalf("want 1 alert_event for new CVE after cursor, got %d", n)
 	}
 
@@ -1530,10 +1481,11 @@ func TestEvaluatorBatch_CursorAdvancement(t *testing.T) {
 // it (the merge worker's, or the database's now()) runs ahead, by less than
 // cursorRescanWindow.
 func TestEvaluatorBatch_ChangeStampedAheadOfEvaluatorClock(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	const cvssCondition = `[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`
 	score := 9.0
@@ -1543,31 +1495,30 @@ func TestEvaluatorBatch_ChangeStampedAheadOfEvaluatorClock(t *testing.T) {
 		t.Fatalf("first EvaluateBatch: %v", err)
 	}
 
-	insertCVE(t, tdb.DB(), "CVE-BATCHSKEW-001", "Analyzed", "stamped ahead", &score, "batchskew1")
+	ingestAnalyzed(t, ctx, tdb, "CVE-2026-50043", "stamped ahead", score)
 	ahead := time.Now().UTC().Add(time.Minute) // half of cursorRescanWindow
-	if _, err := tdb.DB().ExecContext(ctx,
-		`UPDATE cves SET date_modified_canonical = $2 WHERE cve_id = $1`, "CVE-BATCHSKEW-001", ahead); err != nil {
-		t.Fatalf("stamp ahead: %v", err)
-	}
+	setChangeDates(t, ctx, tdb.DB(), "CVE-2026-50043", ahead)
 
 	if err := ev.EvaluateBatch(ctx); err != nil {
 		t.Fatalf("second EvaluateBatch: %v", err)
 	}
-	if n := countAlertEvents(t, tdb.DB(), rule.ID, "CVE-BATCHSKEW-001"); n != 1 {
+	if n := countAlertEvents(t, tdb.DB(), rule.ID, "CVE-2026-50043"); n != 1 {
 		t.Fatalf("want 1 alert_event for a CVE stamped a minute ahead of the evaluator, got %d", n)
 	}
 }
 
 func TestEvaluatorBatch_SkipsEPSSOnlyRules(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	// Insert a CVE with high EPSS that matches EPSS condition
 	epss := 0.95
 	score := 9.0
-	insertCVEWithEPSS(t, tdb.DB(), "CVE-BATCHEPSS-001", "Analyzed", "epss only test", &score, &epss, "batchepss1")
+	ingestAnalyzed(t, ctx, tdb, "CVE-2026-50044", "epss only test", score)
+	tdb.ApplyEPSSScores(t, ctx, time.Now(), map[string]float64{"CVE-2026-50044": epss})
 
 	// Create an EPSS-only rule (is_epss_only=true)
 	const epssCond = `[{"field":"epss_score","operator":"gte","value":0.9}]`
@@ -1615,21 +1566,18 @@ func TestEvaluatorBatch_SkipsEPSSOnlyRules(t *testing.T) {
 // ──────────────────────────────────────────────────────────────────────────────
 
 func TestEvaluatorActivation_KeysetPagination(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	// Insert more CVEs than activationBatch (1000) to exercise keyset pagination.
 	// We use a smaller number that still proves pagination works: we just need > 1 page.
 	// The evaluator pages in batches of 1000 (activationBatch), so we insert 1005 CVEs.
 	const total = 1005
 	const cvssCondition = `[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`
-	score := 8.0
-	for i := 1; i <= total; i++ {
-		cveID := fmt.Sprintf("CVE-ACTPAGE-%05d", i)
-		insertCVE(t, tdb.DB(), cveID, "Analyzed", "pagination test", &score, fmt.Sprintf("actpagehash%d", i))
-	}
+	ingestScoredCVEs(t, ctx, tdb, 2025, total, lookbackNow)
 
 	conds := json.RawMessage(cvssCondition)
 	row, err := tdb.CreateAlertRule(ctx, orgID, store.CreateAlertRuleParams{
@@ -1662,10 +1610,11 @@ func TestEvaluatorActivation_KeysetPagination(t *testing.T) {
 }
 
 func TestEvaluatorActivation_RuleNotFound(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	err := ev.EvaluateActivation(ctx, uuid.New(), orgID)
 	if err == nil {
@@ -1674,10 +1623,11 @@ func TestEvaluatorActivation_RuleNotFound(t *testing.T) {
 }
 
 func TestEvaluatorActivation_StatusTransitionToActive(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	const cvssCondition = `[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`
 	conds := json.RawMessage(cvssCondition)
@@ -1737,18 +1687,19 @@ func (f *failingDispatcher) FanoutResolution(_ context.Context, _, _ uuid.UUID, 
 }
 
 func TestEvaluateRealtime_FanoutErrorContinuesProcessing(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev, logBuf := newLoggedEvaluator(tdb, tdb.Store)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	disp := &failingDispatcher{}
 	ev.SetDispatcher(disp)
 
 	const cvssCondition = `[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`
-	cveID := "CVE-FANOUT-ERR-001"
+	cveID := "CVE-2026-50051"
 	score := 9.0
-	insertCVE(t, tdb.DB(), cveID, "Analyzed", "fanout error test", &score, "hashfanouterr1")
+	ingestAnalyzed(t, ctx, tdb, cveID, "fanout error test", score)
 
 	rule := mustRule(t, ctx, tdb.Store, orgID, "and", cvssCondition, nil)
 	activateRule(t, ctx, tdb.Store, orgID, rule.ID)
@@ -1769,7 +1720,7 @@ func TestEvaluateRealtime_FanoutErrorContinuesProcessing(t *testing.T) {
 	if disp.calls != 1 {
 		t.Errorf("Fanout should have been called once, got %d", disp.calls)
 	}
-	assertOneErrorLine(t, logBuf, "fanout notification", rule.ID, cveID, "simulated fanout failure")
+	assertOneErrorLine(t, logBuf, "fanout notification", rule.ID, "cve_id="+cveID, "simulated fanout failure")
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -1777,6 +1728,7 @@ func TestEvaluateRealtime_FanoutErrorContinuesProcessing(t *testing.T) {
 // ──────────────────────────────────────────────────────────────────────────────
 
 func TestSweepZombieActivations_NoZombies(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
@@ -1798,34 +1750,45 @@ func TestRuleCache_ConcurrentAccess(t *testing.T) {
 
 	// Run concurrent Set and Get operations to verify thread-safety
 	var wg sync.WaitGroup
-	const goroutines = 50
+	const versions = 25
+	rules := versionedRules(ruleID, versions)
 
-	// Half the goroutines write, half read
-	for i := 0; i < goroutines; i++ {
-		wg.Add(1)
-		if i%2 == 0 {
-			go func(version int) {
-				defer wg.Done()
-				cache.Set(ruleID, version, time.Time{}, nil)
-			}(i)
-		} else {
-			go func(version int) {
-				defer wg.Done()
-				cache.Get(ruleID, version, time.Time{})
-			}(i)
-		}
+	// One goroutine writes each version while another reads it. A read finds nothing or
+	// the rule of its own version.
+	for v, rule := range rules {
+		wg.Go(func() { cache.Set(ruleID, v, time.Time{}, rule) })
+		wg.Go(func() {
+			if got, ok := cache.Get(ruleID, v, time.Time{}); ok && got != rule {
+				t.Errorf("version %d read during writes: got %p, want %p", v, got, rule)
+			}
+		})
 	}
 	wg.Wait()
-	// No race condition or panic = pass
+	for v, rule := range rules {
+		if got, ok := cache.Get(ruleID, v, time.Time{}); !ok || got != rule {
+			t.Errorf("version %d after the writes: got %p, %v; want %p", v, got, ok, rule)
+		}
+	}
+}
+
+// versionedRules returns n distinct compiled rules of ruleID, keyed by version from 1.
+func versionedRules(ruleID uuid.UUID, n int) map[int]*dsl.CompiledRule {
+	rules := make(map[int]*dsl.CompiledRule, n)
+	for v := 1; v <= n; v++ {
+		rules[v] = &dsl.CompiledRule{RuleID: ruleID, DSLVersion: v}
+	}
+	return rules
 }
 
 func TestRuleCache_ConcurrentEvict(t *testing.T) {
+	t.Parallel()
 	cache := alert.NewRuleCache()
 	ruleID := uuid.New()
 
 	// Pre-populate multiple versions
-	for v := 1; v <= 10; v++ {
-		cache.Set(ruleID, v, time.Time{}, nil)
+	rules := versionedRules(ruleID, 10)
+	for v, rule := range rules {
+		cache.Set(ruleID, v, time.Time{}, rule)
 	}
 
 	// Evict while reading concurrently
@@ -1837,8 +1800,10 @@ func TestRuleCache_ConcurrentEvict(t *testing.T) {
 	}()
 	go func() {
 		defer wg.Done()
-		for v := 1; v <= 10; v++ {
-			cache.Get(ruleID, v, time.Time{})
+		for v, rule := range rules {
+			if got, ok := cache.Get(ruleID, v, time.Time{}); ok && got != rule {
+				t.Errorf("version %d read during eviction: got %p, want %p", v, got, rule)
+			}
 		}
 	}()
 	wg.Wait()
@@ -1852,12 +1817,14 @@ func TestRuleCache_ConcurrentEvict(t *testing.T) {
 }
 
 func TestRuleCache_EvictOnlyTargetRule(t *testing.T) {
+	t.Parallel()
 	cache := alert.NewRuleCache()
 	ruleA := uuid.New()
 	ruleB := uuid.New()
 
-	cache.Set(ruleA, 1, time.Time{}, nil)
-	cache.Set(ruleB, 1, time.Time{}, nil)
+	cache.Set(ruleA, 1, time.Time{}, &dsl.CompiledRule{RuleID: ruleA, DSLVersion: 1})
+	compiledB := &dsl.CompiledRule{RuleID: ruleB, DSLVersion: 1}
+	cache.Set(ruleB, 1, time.Time{}, compiledB)
 
 	cache.Evict(ruleA)
 
@@ -1866,24 +1833,26 @@ func TestRuleCache_EvictOnlyTargetRule(t *testing.T) {
 		t.Fatal("ruleA should be evicted")
 	}
 	// ruleB should still be cached
-	if _, ok := cache.Get(ruleB, 1, time.Time{}); !ok {
-		t.Fatal("ruleB should still be cached")
+	if got, ok := cache.Get(ruleB, 1, time.Time{}); !ok || got != compiledB {
+		t.Fatalf("ruleB after evicting ruleA = %p, %v; want its own rule %p still cached", got, ok, compiledB)
 	}
 }
 
 func TestRuleCache_EvictMultipleVersions(t *testing.T) {
+	t.Parallel()
 	cache := alert.NewRuleCache()
 	ruleID := uuid.New()
 
 	// Set multiple versions
-	cache.Set(ruleID, 1, time.Time{}, nil)
-	cache.Set(ruleID, 2, time.Time{}, nil)
-	cache.Set(ruleID, 3, time.Time{}, nil)
+	rules := versionedRules(ruleID, 3)
+	for v, rule := range rules {
+		cache.Set(ruleID, v, time.Time{}, rule)
+	}
 
-	// Verify all cached
-	for v := 1; v <= 3; v++ {
-		if _, ok := cache.Get(ruleID, v, time.Time{}); !ok {
-			t.Fatalf("expected hit for version %d before evict", v)
+	// Verify each version is cached as its own rule
+	for v, rule := range rules {
+		if got, ok := cache.Get(ruleID, v, time.Time{}); !ok || got != rule {
+			t.Fatalf("version %d before evict = %p, %v; want its own rule %p", v, got, ok, rule)
 		}
 	}
 
@@ -1903,14 +1872,15 @@ func TestRuleCache_EvictMultipleVersions(t *testing.T) {
 // A process that has compiled a rule evaluates the conditions stored later by another
 // process, whose edit cannot reach this process's cache.
 func TestEvaluateRealtime_RuleEditedByAnotherProcess(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
-	score := 8.0
+	orgID := tdb.MustCreateOrg(t, ctx, "RuleEditedElsewhereOrg").ID
+	const score = 8.0
 	const before, after = "CVE-2026-1001", "CVE-2026-1002"
-	insertCVE(t, tdb.DB(), before, "Analyzed", "before the edit", &score, "hash-before")
-	insertCVE(t, tdb.DB(), after, "Analyzed", "after the edit", &score, "hash-after")
+	ingestAnalyzed(t, ctx, tdb, before, "before the edit", score)
+	ingestAnalyzed(t, ctx, tdb, after, "after the edit", score)
 	rule, err := tdb.CreateAlertRule(ctx, orgID, store.CreateAlertRuleParams{
 		Name:       "edited elsewhere",
 		Logic:      "and",
@@ -1947,14 +1917,15 @@ func TestEvaluateRealtime_RuleEditedByAnotherProcess(t *testing.T) {
 }
 
 func TestEvaluateActivation_DoesNotOverrideDisabledStatus(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	// Insert a CVE that will match the rule
 	score := 8.0
-	insertCVE(t, tdb.DB(), "CVE-DISABLE-001", "Analyzed", "disable test", &score, "disablehash1")
+	ingestAnalyzed(t, ctx, tdb, "CVE-2026-50052", "disable test", score)
 
 	// Create rule in 'activating' status
 	conds := json.RawMessage(`[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`)
@@ -1991,30 +1962,31 @@ func TestEvaluateActivation_DoesNotOverrideDisabledStatus(t *testing.T) {
 // conditions matches a CVE that any of them matches. Such a rule needs a
 // watchlist to select its candidates (PLAN.md §10.2).
 func TestApplyPostFilters_UsesORLogicForORRules(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	// Insert CVEs: one matches "apache", other matches "windows", neither matches both
 	score := 8.0
-	insertCVE(t, tdb.DB(), "CVE-ORPF-001", "Analyzed", "Apache HTTP server exploit", &score, "orpf-hash1")
-	insertCVE(t, tdb.DB(), "CVE-ORPF-002", "Analyzed", "Windows kernel overflow", &score, "orpf-hash2")
-	insertCVE(t, tdb.DB(), "CVE-ORPF-003", "Analyzed", "Linux privilege escalation", &score, "orpf-hash3")
+	ingestAnalyzed(t, ctx, tdb, "CVE-2026-50053", "Apache HTTP server exploit", score)
+	ingestAnalyzed(t, ctx, tdb, "CVE-2026-50054", "Windows kernel overflow", score)
+	ingestAnalyzed(t, ctx, tdb, "CVE-2026-50055", "Linux privilege escalation", score)
 
 	wl, err := tdb.CreateWatchlist(ctx, orgID, uuid.NullUUID{}, "or regex", sql.NullString{})
 	if err != nil {
 		t.Fatalf("CreateWatchlist: %v", err)
 	}
 	var items []store.CreateWatchlistItemParams
-	for _, id := range []string{"CVE-ORPF-001", "CVE-ORPF-002", "CVE-ORPF-003"} {
+	for _, id := range []string{"CVE-2026-50053", "CVE-2026-50054", "CVE-2026-50055"} {
 		items = append(items, store.CreateWatchlistItemParams{ItemType: "cve", CveID: &id})
 	}
 	if _, err := tdb.ReplaceWatchlistItems(ctx, orgID, wl.ID, items); err != nil {
 		t.Fatalf("ReplaceWatchlistItems: %v", err)
 	}
 
-	// "apache" OR "windows": CVE-ORPF-001 and CVE-ORPF-002 match, CVE-ORPF-003 does not.
+	// "apache" OR "windows": CVE-2026-50053 and CVE-2026-50054 match, CVE-2026-50055 does not.
 	const orRegexConds = `[
 		{"field":"description_primary","operator":"regex","value":"apache"},
 		{"field":"description_primary","operator":"regex","value":"windows"}
@@ -2033,30 +2005,31 @@ func TestApplyPostFilters_UsesORLogicForORRules(t *testing.T) {
 	for _, id := range result.SampleCVEs {
 		matched[id] = true
 	}
-	if !matched["CVE-ORPF-001"] {
-		t.Error("CVE-ORPF-001 (apache) should match OR rule")
+	if !matched["CVE-2026-50053"] {
+		t.Error("CVE-2026-50053 (apache) should match OR rule")
 	}
-	if !matched["CVE-ORPF-002"] {
-		t.Error("CVE-ORPF-002 (windows) should match OR rule")
+	if !matched["CVE-2026-50054"] {
+		t.Error("CVE-2026-50054 (windows) should match OR rule")
 	}
-	if matched["CVE-ORPF-003"] {
-		t.Error("CVE-ORPF-003 (linux) should NOT match OR rule")
+	if matched["CVE-2026-50055"] {
+		t.Error("CVE-2026-50055 (linux) should NOT match OR rule")
 	}
 }
 
 // TestEvaluator_StoredOrRuleMixingRegexFailsClosed checks a stored "or" rule
 // with a regex beside a SQL condition, which Validate refuses, does not
-// evaluate as "and" (CVE-ORMIX-002 would match cvss >= 7 alone): its compile
+// evaluate as "and" (CVE-2026-50057 would match cvss >= 7 alone): its compile
 // fails, dry-run returns the error, and evaluation sets it to status=error.
 func TestEvaluator_StoredOrRuleMixingRegexFailsClosed(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
-	ev := newTestEvaluator(t, tdb)
+	ev, logBuf := newLoggedEvaluator(tdb, tdb.Store)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	score := 8.0
-	insertCVE(t, tdb.DB(), "CVE-ORMIX-001", "Analyzed", "Apache HTTP server exploit", &score, "ormix-hash1")
-	insertCVE(t, tdb.DB(), "CVE-ORMIX-002", "Analyzed", "Linux privilege escalation", &score, "ormix-hash2")
+	ingestAnalyzed(t, ctx, tdb, "CVE-2026-50056", "Apache HTTP server exploit", score)
+	ingestAnalyzed(t, ctx, tdb, "CVE-2026-50057", "Linux privilege escalation", score)
 
 	const orMixedConds = `[
 		{"field":"cvss_v3_score","operator":"gte","value":7.0},
@@ -2068,10 +2041,12 @@ func TestEvaluator_StoredOrRuleMixingRegexFailsClosed(t *testing.T) {
 	if _, err := ev.DryRun(ctx, rule.ID, orgID, alert.DryRunOptions{}); err == nil {
 		t.Fatal("DryRun: want a compile error for an or rule mixing regex with a SQL condition")
 	}
-	if err := ev.EvaluateRealtime(ctx, "CVE-ORMIX-002"); err != nil {
+	if err := ev.EvaluateRealtime(ctx, "CVE-2026-50057"); err != nil {
 		t.Fatalf("EvaluateRealtime: %v", err)
 	}
-	for _, id := range []string{"CVE-ORMIX-001", "CVE-ORMIX-002"} {
+	assertOneErrorLine(t, logBuf, "compile rule for realtime", rule.ID,
+		"cannot combine regex conditions with other conditions")
+	for _, id := range []string{"CVE-2026-50056", "CVE-2026-50057"} {
 		if n := countAlertEvents(t, tdb.DB(), rule.ID, id); n != 0 {
 			t.Errorf("%s: want 0 alert_events from a rule that fails to compile, got %d", id, n)
 		}
@@ -2090,6 +2065,7 @@ func TestEvaluator_StoredOrRuleMixingRegexFailsClosed(t *testing.T) {
 // ──────────────────────────────────────────────────────────────────────────────
 
 func TestEvaluatorBatch_NoCandidates(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
@@ -2111,6 +2087,7 @@ func TestEvaluatorBatch_NoCandidates(t *testing.T) {
 // ──────────────────────────────────────────────────────────────────────────────
 
 func TestEvaluatorEPSS_NoCandidates(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
@@ -2139,10 +2116,11 @@ const cursorLag = time.Second
 // after an evaluation run, but whose timestamp is earlier than the cursor that run stored,
 // is still evaluated by the next run.
 func TestEvaluatorCursor_RowStampedBeforeCursor(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	t.Run("EPSS", func(t *testing.T) {
 		const epssCond = `[{"field":"epss_score","operator":"gte","value":0.9}]`
@@ -2154,10 +2132,11 @@ func TestEvaluatorCursor_RowStampedBeforeCursor(t *testing.T) {
 		}
 		cursor := getCursorSince(t, tdb.DB(), "alert:epss")
 
-		const cveID = "CVE-EPSS-LAG-001"
+		const cveID = "CVE-2026-50061"
 		score := 6.0
 		epss := 0.95
-		insertCVEWithEPSS(t, tdb.DB(), cveID, "Analyzed", "stamped before cursor", &score, &epss, "epss-lag-hash-001")
+		ingestAnalyzed(t, ctx, tdb, cveID, "stamped before cursor", score)
+		tdb.ApplyEPSSScores(t, ctx, time.Now(), map[string]float64{cveID: epss})
 		if _, err := tdb.DB().ExecContext(ctx,
 			`UPDATE cves SET date_epss_updated = $1 WHERE cve_id = $2`,
 			cursor.Add(-cursorLag), cveID,
@@ -2183,15 +2162,10 @@ func TestEvaluatorCursor_RowStampedBeforeCursor(t *testing.T) {
 		}
 		cursor := getCursorSince(t, tdb.DB(), "alert:batch")
 
-		const cveID = "CVE-BATCH-LAG-001"
+		const cveID = "CVE-2026-50062"
 		score := 9.0
-		insertCVE(t, tdb.DB(), cveID, "Analyzed", "stamped before cursor", &score, "batch-lag-hash-001")
-		if _, err := tdb.DB().ExecContext(ctx,
-			`UPDATE cves SET date_modified_canonical = $1 WHERE cve_id = $2`,
-			cursor.Add(-cursorLag), cveID,
-		); err != nil {
-			t.Fatalf("backdate date_modified_canonical: %v", err)
-		}
+		ingestAnalyzed(t, ctx, tdb, cveID, "stamped before cursor", score)
+		setChangeDates(t, ctx, tdb.DB(), cveID, cursor.Add(-cursorLag))
 
 		if err := ev.EvaluateBatch(ctx); err != nil {
 			t.Fatalf("second EvaluateBatch: %v", err)
@@ -2205,18 +2179,19 @@ func TestEvaluatorCursor_RowStampedBeforeCursor(t *testing.T) {
 // TestEvaluatorCursor_RescanDoesNotRedispatch checks that a CVE evaluated again because
 // it falls inside the window re-scanned behind the cursor is not notified a second time.
 func TestEvaluatorCursor_RescanDoesNotRedispatch(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	disp := newMockDispatcher(t, tdb)
 	ev.SetDispatcher(disp)
 
 	const cvssCond = `[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`
-	const cveID = "CVE-RESCAN-001"
+	const cveID = "CVE-2026-50063"
 	score := 9.0
-	insertCVE(t, tdb.DB(), cveID, "Analyzed", "rescan test", &score, "rescan-hash-001")
+	ingestAnalyzed(t, ctx, tdb, cveID, "rescan test", score)
 
 	rule := mustRule(t, ctx, tdb.Store, orgID, "and", cvssCond, nil)
 	activateRule(t, ctx, tdb.Store, orgID, rule.ID)
@@ -2269,19 +2244,15 @@ func TestEvaluatorCursor_RescanDoesNotRedispatch(t *testing.T) {
 // ──────────────────────────────────────────────────────────────────────────────
 
 func TestEvaluateBatch_PaginatesMultiplePages(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	// candidatePageSize is 1000 — seed more than one page of CVEs.
 	const totalCVEs = 1050
-	score := 9.0
-	for i := range totalCVEs {
-		cveID := fmt.Sprintf("CVE-PAGE-%04d", i)
-		hash := fmt.Sprintf("pagehash-%04d", i)
-		insertCVE(t, tdb.DB(), cveID, "Analyzed", "pagination test", &score, hash)
-	}
+	ingestScoredCVEs(t, ctx, tdb, 2025, totalCVEs, lookbackNow)
 
 	// Create a rule with cvss_v3_score >= 7.0 — matches all seeded CVEs.
 	const cvssCondition = `[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`
@@ -2360,22 +2331,32 @@ func newLoggedEvaluator(tdb *testutil.TestDB, st store.AlertRuleStore) (*alert.E
 }
 
 // assertOneErrorLine checks that the evaluator's error log holds exactly one line, and that
-// it has message msg, the rule and CVE IDs, and errText.
-func assertOneErrorLine(t *testing.T, logBuf *bytes.Buffer, msg string, ruleID uuid.UUID, cveID, errText string) {
+// it has message msg, the rule ID and each of wants.
+func assertOneErrorLine(t *testing.T, logBuf *bytes.Buffer, msg string, ruleID uuid.UUID, wants ...string) {
 	t.Helper()
 	lines := strings.Split(strings.TrimSpace(logBuf.String()), "\n")
 	if len(lines) != 1 || lines[0] == "" {
 		t.Fatalf("error log has %d lines, want exactly 1: %q", len(lines), logBuf.String())
 	}
-	for _, want := range []string{
-		fmt.Sprintf("msg=%q", msg),
-		"rule_id=" + ruleID.String(),
-		"cve_id=" + cveID,
-		errText,
-	} {
+	for _, want := range append([]string{fmt.Sprintf("msg=%q", msg), "rule_id=" + ruleID.String()}, wants...) {
 		if !strings.Contains(lines[0], want) {
 			t.Errorf("error log line %q does not contain %q", lines[0], want)
 		}
+	}
+}
+
+// setChangeDates sets both dates the batch scan selects on, date_modified_canonical and
+// date_match_inputs_changed, to at. A merge stamps both, so a test that moved only one
+// would leave the CVE selected by the other.
+func setChangeDates(t *testing.T, ctx context.Context, db *sql.DB, cveID string, at time.Time) {
+	t.Helper()
+	res, err := db.ExecContext(ctx,
+		`UPDATE cves SET date_modified_canonical = $2, date_match_inputs_changed = $2 WHERE cve_id = $1`, cveID, at)
+	if err != nil {
+		t.Fatalf("set change dates of %s: %v", cveID, err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		t.Fatalf("set change dates of %s: %d rows updated, %v; want 1", cveID, n, err)
 	}
 }
 
@@ -2396,13 +2377,14 @@ func backdateModified(t *testing.T, db *sql.DB, cveID string, age time.Duration)
 // TestEvaluateBatch_RuleErrorDoesNotSkipCVEs checks that a CVE in a run where a rule's
 // evaluation failed is evaluated for that rule by a later run.
 func TestEvaluateBatch_RuleErrorDoesNotSkipCVEs(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
-	const cveID = "CVE-RULEERR-001"
+	const cveID = "CVE-2026-50064"
 	score := 9.0
-	insertCVE(t, tdb.DB(), cveID, "Analyzed", "rule error test", &score, "ruleerr-hash-001")
+	ingestAnalyzed(t, ctx, tdb, cveID, "rule error test", score)
 	backdateModified(t, tdb.DB(), cveID, time.Hour)
 
 	const cvssCond = `[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`
@@ -2433,13 +2415,14 @@ func TestEvaluateBatch_RuleErrorDoesNotSkipCVEs(t *testing.T) {
 // TestEvaluator_UncompilableRuleSetToError checks that a rule whose stored conditions no
 // longer compile is marked status=error, so it fails closed visibly (PLAN §10.5).
 func TestEvaluator_UncompilableRuleSetToError(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
-	const cveID = "CVE-RULECOMPILE-001"
+	const cveID = "CVE-2026-50065"
 	score := 9.0
-	insertCVE(t, tdb.DB(), cveID, "Analyzed", "compile error test", &score, "rulecompile-hash-001")
+	ingestAnalyzed(t, ctx, tdb, cveID, "compile error test", score)
 
 	uncompilableRule := func(t *testing.T) *store.AlertRuleRow {
 		t.Helper()
@@ -2502,13 +2485,14 @@ func getCursorHeldRuns(t *testing.T, db *sql.DB, feedName string) int {
 // every run holds the batch cursor for a bounded number of runs, that other rules keep
 // evaluating meanwhile, and that the cursor then advances with an error logged.
 func TestEvaluateBatch_PersistentRuleErrorAdvancesCursorAfterCap(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
-	const cveID = "CVE-RULECAP-001"
+	const cveID = "CVE-2026-50066"
 	score := 9.0
-	insertCVE(t, tdb.DB(), cveID, "Analyzed", "held cursor cap test", &score, "rulecap-hash-001")
+	ingestAnalyzed(t, ctx, tdb, cveID, "held cursor cap test", score)
 
 	const cvssCond = `[{"field":"cvss_v3_score","operator":"gte","value":7.0}]`
 	failing := mustRule(t, ctx, tdb.Store, orgID, "and", cvssCond, nil)

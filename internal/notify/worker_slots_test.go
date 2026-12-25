@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"sync"
 	"testing"
@@ -56,13 +55,10 @@ func TestWorker_FinishedDeliveryFreesSlotBeforeRunOnceReturns(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	t.Cleanup(srv.Close)
+	recv := newWebhookReceiver(t, nil)
 
 	org := s.MustCreateOrg(t, ctx, "SlotsReuseOrg")
-	cfg, _ := json.Marshal(map[string]string{"url": srv.URL})
+	cfg, _ := json.Marshal(map[string]string{"url": recv.URL})
 	ch, _, err := notify.CreateChannel(s, ctx, org.ID, "SlotsReuseChan", "webhook", json.RawMessage(cfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
@@ -85,7 +81,7 @@ func TestWorker_FinishedDeliveryFreesSlotBeforeRunOnceReturns(t *testing.T) {
 		}
 	}
 
-	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	w := newTestWorker(s, receiverClient(t, recv.URL), notify.WorkerConfig{
 		ClaimBatchSize:      1,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -120,26 +116,20 @@ func TestWorker_OrgWithoutFreeSlotDoesNotHoldClaimTick(t *testing.T) {
 	// The busy org's receiver holds each request until release is closed.
 	busyArrived := make(chan struct{}, 2)
 	release := make(chan struct{})
-	busySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	busyRecv := newWebhookReceiver(t, func(int, http.ResponseWriter) {
 		busyArrived <- struct{}{}
 		<-release
-		w.WriteHeader(http.StatusOK)
-	}))
-	t.Cleanup(busySrv.Close)
+	})
 	// Cleanups run last first, so the held request is released before the server closes.
 	var releaseOnce sync.Once
 	releaseBusy := func() { releaseOnce.Do(func() { close(release) }) }
 	t.Cleanup(releaseBusy)
 
 	otherArrived := make(chan struct{}, 1)
-	otherSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		otherArrived <- struct{}{}
-		w.WriteHeader(http.StatusOK)
-	}))
-	t.Cleanup(otherSrv.Close)
+	otherRecv := newWebhookReceiver(t, func(int, http.ResponseWriter) { otherArrived <- struct{}{} })
 
 	busyOrg := s.MustCreateOrg(t, ctx, "SlotsBusyOrg")
-	cfg, _ := json.Marshal(map[string]string{"url": busySrv.URL})
+	cfg, _ := json.Marshal(map[string]string{"url": busyRecv.URL})
 	busyChan, _, err := notify.CreateChannel(s, ctx, busyOrg.ID, "SlotsBusyChan", "webhook", json.RawMessage(cfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
@@ -155,7 +145,7 @@ func TestWorker_OrgWithoutFreeSlotDoesNotHoldClaimTick(t *testing.T) {
 		}
 		busy[i] = deliveryForRule(t, s, ctx, rule.ID)
 	}
-	otherChan := queueDeliveryForStoredConfig(t, s, ctx, "SlotsOther", "webhook", `{"url":"`+otherSrv.URL+`"}`)
+	otherChan := queueDeliveryForStoredConfig(t, s, ctx, "SlotsOther", "webhook", `{"url":"`+otherRecv.URL+`"}`)
 
 	// One claim takes all three, in this order: both busy deliveries, then the other
 	// org's. Each is due well before the claim's now(), whatever the clock does.
@@ -174,7 +164,9 @@ func TestWorker_OrgWithoutFreeSlotDoesNotHoldClaimTick(t *testing.T) {
 
 	// The client's timeout is longer than any wait below, so the held request ends only
 	// when the test releases it.
-	w := newTestWorker(s, &http.Client{Timeout: 2 * slotTestTimeout, Transport: testutil.NewOwnTransport(t)}, notify.WorkerConfig{
+	client := receiverClient(t, busyRecv.URL, otherRecv.URL)
+	client.Timeout = 2 * slotTestTimeout
+	w := newTestWorker(s, client, notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,

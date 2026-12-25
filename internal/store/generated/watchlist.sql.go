@@ -13,6 +13,28 @@ import (
 	"github.com/lib/pq"
 )
 
+const countDeletedWatchlists = `-- name: CountDeletedWatchlists :one
+SELECT count(*) FROM unnest($1::uuid[]) AS wanted(id)
+WHERE NOT EXISTS (
+    SELECT 1 FROM watchlists w
+    WHERE w.id = wanted.id AND w.org_id = $2 AND w.deleted_at IS NULL
+)
+`
+
+type CountDeletedWatchlistsParams struct {
+	WatchlistIds []uuid.UUID
+	OrgID        uuid.UUID
+}
+
+// Counts the watchlists that are not live in the org. Digest runs bypass RLS, so the org
+// condition is what keeps another org's lists from counting as this org's.
+func (q *Queries) CountDeletedWatchlists(ctx context.Context, arg CountDeletedWatchlistsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countDeletedWatchlists, pq.Array(arg.WatchlistIds), arg.OrgID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countOwnedWatchlistsByIDs = `-- name: CountOwnedWatchlistsByIDs :one
 SELECT COUNT(*) FROM watchlists
 WHERE id = ANY($1::uuid[]) AND org_id = $2 AND deleted_at IS NULL

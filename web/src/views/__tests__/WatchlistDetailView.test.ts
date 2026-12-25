@@ -359,6 +359,7 @@ describe('WatchlistDetailView', () => {
       const input = findTestId('edit-name-input') as HTMLInputElement
       expect(input).not.toBeNull()
       expect(input.value).toBe('Production Deps')
+      expect(input.maxLength).toBe(255)
     })
 
     it('provides accessible labels for inline edit inputs', async () => {

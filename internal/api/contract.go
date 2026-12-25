@@ -22,6 +22,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/validation"
 
 	"github.com/scarson/cvert-ops/internal/jsontype"
+	"github.com/scarson/cvert-ops/internal/store"
 )
 
 // responseJSONOptions encode API responses: nil slices and maps as [] and {},
@@ -90,17 +91,22 @@ func writeProblemTypedWithErrors(w http.ResponseWriter, status int, problemType,
 	})
 }
 
-// maxNameLength is the most characters the name of an alert rule, notification channel,
-// report, saved search or watchlist can have: each table's CHECK (char_length(name) <= 255).
-const maxNameLength = 255
+// maxNameLength is the most characters the name of a user, an organization, a group or any
+// other named resource can have. The request structs state it as maxLength:"255".
+const maxNameLength = store.MaxNameLength
 
 // nameTooLong returns the error detail for a body's name longer than maxNameLength
 // characters, or nil. Like char_length, it counts code points, not bytes.
 func nameTooLong(name string) *huma.ErrorDetail {
+	return nameMemberTooLong("name", name)
+}
+
+// nameMemberTooLong is nameTooLong for a name that the body holds in another member.
+func nameMemberTooLong(member, name string) *huma.ErrorDetail {
 	if utf8.RuneCountInString(name) <= maxNameLength {
 		return nil
 	}
-	return &huma.ErrorDetail{Message: fmt.Sprintf("name must not exceed %d characters", maxNameLength), Location: "body.name"}
+	return &huma.ErrorDetail{Message: fmt.Sprintf("%s must not exceed %d characters", member, maxNameLength), Location: "body." + member}
 }
 
 // writeProblemTyped writes an RFC 9457 response with a custom problem type URI.

@@ -22,7 +22,7 @@ import (
 // ── Request / response types ──────────────────────────────────────────────────
 
 type createReportBody struct {
-	Name              string   `json:"name"`
+	Name              string   `json:"name" maxLength:"255"`
 	ScheduledTime     string   `json:"scheduled_time" doc:"Time of day in the report's timezone, HH:MM or HH:MM:SS, without a fraction of a second."`
 	Timezone          string   `json:"timezone,omitempty" doc:"IANA time zone name, such as America/New_York. Omitted or blank means UTC. Local is refused."`
 	SeverityThreshold *string  `json:"severity_threshold"` // nil = all severities
@@ -34,7 +34,7 @@ type createReportBody struct {
 }
 
 type patchReportBody struct {
-	Name              *string   `json:"name,omitempty"`
+	Name              *string   `json:"name,omitempty" maxLength:"255"`
 	ScheduledTime     *string   `json:"scheduled_time,omitempty" doc:"Time of day in the report's timezone, HH:MM or HH:MM:SS, without a fraction of a second."`
 	Timezone          *string   `json:"timezone,omitempty" doc:"IANA time zone name, such as America/New_York. Blank and Local are refused."`
 	Frequency         *string   `json:"frequency,omitempty" enum:"daily,weekly" doc:"How often the report runs. Changing it to weekly needs weekday. Changing it to daily clears the weekday."`

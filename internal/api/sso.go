@@ -26,7 +26,7 @@ import (
 // ── Request / response types ────────────────────────────────────────────────
 
 type createSSOBody struct {
-	DisplayName  string   `json:"display_name"`
+	DisplayName  string   `json:"display_name" maxLength:"255"`
 	IssuerURL    string   `json:"issuer_url"`
 	ClientID     string   `json:"client_id"`
 	ClientSecret string   `json:"client_secret"`
@@ -35,7 +35,7 @@ type createSSOBody struct {
 }
 
 type patchSSOBody struct {
-	DisplayName  *string  `json:"display_name,omitempty"`
+	DisplayName  *string  `json:"display_name,omitempty" maxLength:"255"`
 	IssuerURL    *string  `json:"issuer_url,omitempty" doc:"The provider's issuer, exactly as its metadata and ID tokens give it. A different value, even by a trailing slash, removes every member's link to an account at the provider: members must link again before they can sign in through SSO. Changing the scheme or host needs client_secret in the same request."`
 	ClientID     *string  `json:"client_id,omitempty"`
 	ClientSecret *string  `json:"client_secret,omitempty"`
@@ -200,6 +200,10 @@ func (srv *Server) createSSOHandler(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.DisplayName) == "" {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 			&huma.ErrorDetail{Message: "display_name is required", Location: "body.display_name"})
+		return
+	}
+	if detail := nameMemberTooLong("display_name", strings.TrimSpace(req.DisplayName)); detail != nil {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 		return
 	}
 	if strings.TrimSpace(req.IssuerURL) == "" {
@@ -373,6 +377,12 @@ func (srv *Server) patchSSOHandler(w http.ResponseWriter, r *http.Request) {
 		if *field.value = strings.TrimSpace(*field.value); *field.value == "" {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 				&huma.ErrorDetail{Message: field.name + " cannot be empty", Location: "body." + field.name})
+			return
+		}
+	}
+	if req.DisplayName != nil {
+		if detail := nameMemberTooLong("display_name", *req.DisplayName); detail != nil {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 			return
 		}
 	}

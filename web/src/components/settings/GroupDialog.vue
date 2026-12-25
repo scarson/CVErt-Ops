@@ -140,6 +140,7 @@ async function onUpdateOpen(open: boolean) {
           <Input
             id="group-name"
             v-model="name"
+            maxlength="255"
             data-testid="group-name-input"
             placeholder="Group name"
             :disabled="saving"

@@ -50,7 +50,7 @@ const (
 // ── Request / response types ──────────────────────────────────────────────────
 
 type createWatchlistBody struct {
-	Name        string  `json:"name"`
+	Name        string  `json:"name" maxLength:"255"`
 	Description *string `json:"description"`
 	GroupID     *string `json:"group_id"`
 }
@@ -58,7 +58,7 @@ type createWatchlistBody struct {
 // patchWatchlistBody fields are optional: an omitted field keeps its current
 // value, and group_id null removes the watchlist from its group.
 type patchWatchlistBody struct {
-	Name        *string                `json:"name,omitempty"`
+	Name        *string                `json:"name,omitempty" maxLength:"255"`
 	Description *string                `json:"description,omitempty"`
 	GroupID     clearableField[string] `json:"group_id,omitempty"`
 }

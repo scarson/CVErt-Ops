@@ -51,6 +51,8 @@ Migrations run automatically on startup. The app acquires an advisory lock to pr
 
 ### 4. Verify the Upgrade
 
+**If the installation has users but no site admin**, nobody can open the admin pages or the admin endpoints below. An upgrade does not choose one: give the role to an account with the command in [Create First Admin User](getting-started.md#5-create-first-admin-user).
+
 `ACCESS_TOKEN` is the session of a site admin; see [Admin Endpoints from the Command Line](production.md#admin-endpoints-from-the-command-line).
 
 ```bash

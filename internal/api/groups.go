@@ -28,14 +28,14 @@ type groupEntry struct {
 
 // createGroupBody is the request body for POST /groups.
 type createGroupBody struct {
-	Name        string `json:"name"`
+	Name        string `json:"name" maxLength:"255"`
 	Description string `json:"description"`
 }
 
 // updateGroupBody is the request body for PATCH /groups/{id}.
 // Pointer fields allow distinguishing "omitted" from "set to zero value".
 type updateGroupBody struct {
-	Name        *string `json:"name,omitempty"`
+	Name        *string `json:"name,omitempty" maxLength:"255"`
 	Description *string `json:"description,omitempty"`
 }
 
@@ -71,7 +71,13 @@ func (srv *Server) createGroupHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	group, err := srv.store.CreateGroup(r.Context(), orgID, strings.TrimSpace(req.Name), req.Description)
+	req.Name = strings.TrimSpace(req.Name)
+	if detail := nameTooLong(req.Name); detail != nil {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
+		return
+	}
+
+	group, err := srv.store.CreateGroup(r.Context(), orgID, req.Name, req.Description)
 	if isUniqueViolation(err) {
 		writeProblem(w, http.StatusConflict, groupNameInUse)
 		return
@@ -187,6 +193,13 @@ func (srv *Server) updateGroupHandler(w http.ResponseWriter, r *http.Request) {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 			&huma.ErrorDetail{Message: "name must not be empty", Location: "body.name"})
 		return
+	}
+
+	if req.Name != nil {
+		if detail := nameTooLong(strings.TrimSpace(*req.Name)); detail != nil {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
+			return
+		}
 	}
 
 	existing, group, err := srv.store.UpdateGroup(r.Context(), orgID, groupID, func(group *generated.Group) error {

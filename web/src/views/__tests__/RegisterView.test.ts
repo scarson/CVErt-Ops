@@ -72,6 +72,11 @@ describe('RegisterView', () => {
       expect(displayNameInput.exists()).toBe(true)
     })
 
+    it('takes a display name of at most 255 characters', async () => {
+      const wrapper = await mountRegister()
+      expect(wrapper.find('#display-name').attributes('maxlength')).toBe('255')
+    })
+
     it('renders register button', async () => {
       const wrapper = await mountRegister()
       const button = wrapper.find('button[type="submit"]')

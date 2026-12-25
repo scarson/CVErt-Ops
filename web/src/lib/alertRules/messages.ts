@@ -1,7 +1,7 @@
 // ABOUTME: Messages about a query's conditions, and their place in the draft being edited.
 // ABOUTME: The server names a condition by its index, which changes as others are added and removed.
 
-import type { FieldError } from '@/lib/api/problems'
+import { errorsUnder, type FieldError } from '@/lib/api/problems'
 import { editorKind, incompleteConditions, type EditorKind, type QueryDraft, type RuleQuery } from './draft'
 
 /** A message about the condition at `index`, or about the query as a whole at -1. */
@@ -19,6 +19,21 @@ export interface ConditionMessage {
 export function messageAt({ location, message }: FieldError): QueryMessage {
   const index = /^conditions\[(\d+)\]/.exec(location)?.[1]
   return { index: index === undefined ? -1 : Number(index), message }
+}
+
+/** The message with its condition's number, for where it does not stand beside the condition. */
+export function numbered({ index, message }: QueryMessage): string {
+  return index < 0 ? message : `Condition ${index + 1}: ${message}`
+}
+
+/**
+ * What a refused request says is wrong with the stored query it is about, which the server
+ * locates under `base`. Empty when it says nothing of the kind.
+ */
+export function storedQueryFaults(error: unknown, base: string): string {
+  return errorsUnder(error, base, ['logic', 'conditions'])
+    .map((fault) => numbered(messageAt(fault)))
+    .join('; ')
 }
 
 /**

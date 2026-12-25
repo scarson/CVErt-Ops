@@ -308,6 +308,24 @@ describe('AlertRuleDetailView', () => {
       expect(get('toggle-rule').attributes('disabled')).toBeUndefined()
     })
 
+    it('says which condition keeps a rule that cannot be evaluated from running', async () => {
+      setRule({ status: 'error' })
+      await openPage()
+      api.PATCH.mockResolvedValue(
+        problem(422, undefined, 'the saved rule is not valid', {
+          errors: [
+            { location: 'rule.conditions[1].severity', message: 'value must list at least one item' },
+            { location: 'rule.conditions[2]', message: 'a condition must be an object, not null' },
+          ],
+        }),
+      )
+      await press('toggle-rule')
+      expect(get('action-error').text()).toBe(
+        'This rule cannot run as it is saved. Condition 2: value must list at least one item; ' +
+          'Condition 3: a condition must be an object, not null. Edit the rule to correct it.',
+      )
+    })
+
     it('shows the result when the rule cannot be loaded again', async () => {
       setRule({ status: 'draft' })
       await openPage()

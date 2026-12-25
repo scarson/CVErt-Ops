@@ -23,6 +23,7 @@ import {
   messageAt,
   messageKey,
   missingValues,
+  numbered,
   type ConditionMessage,
   type QueryMessage,
 } from '@/lib/alertRules/messages'
@@ -175,10 +176,7 @@ const conditionMessages = computed(() => {
 
 const queryMessages = computed<ConditionMessage[]>(() => {
   if (view.value === 'json') {
-    return shown.value.map(({ index, severity, message }) => ({
-      severity,
-      message: index < 0 ? message : `Condition ${index + 1}: ${message}`,
-    }))
+    return shown.value.map((message) => ({ severity: message.severity, message: numbered(message) }))
   }
   const missing = attemptedEmpty.value && draft.value.conditions.length === 0
   return [

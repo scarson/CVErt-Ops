@@ -83,7 +83,7 @@ func TestStoredListWithoutValuesFailsClosed(t *testing.T) {
 				}
 			}
 
-			// A sound rule beside them still fires.
+			// A sound rule still fires.
 			sound := store("and", `[{"field":"severity","operator":"in","value":["critical"]}]`)
 			ev, _ := newLoggedEvaluator(tdb, tdb.Store)
 			if err := evaluate(ctx, ev, orgID, sound); err != nil {
@@ -94,4 +94,74 @@ func TestStoredListWithoutValuesFailsClosed(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestStoredRulesWithoutValuesDoNotDisturbOthers evaluates one change while many rules of two
+// orgs cannot be evaluated. The sound rules among them fire in the same run, each broken rule
+// is logged once, also when the CVE changes again, and rules that do not run are left alone.
+func TestStoredRulesWithoutValuesDoNotDisturbOthers(t *testing.T) {
+	t.Parallel()
+	tdb := testutil.NewTestDB(t)
+	ctx := context.Background()
+	const cveID = "CVE-2025-90032"
+	ingestTargetedCVE(t, ctx, tdb, cveID, "CRITICAL", time.Date(2025, 6, 1, 0, 0, 0, 0, time.UTC))
+
+	const (
+		noItem = `[{"field":"severity","operator":"not_in","value":[]}]`
+		sound  = `[{"field":"severity","operator":"in","value":["critical"]}]`
+	)
+	store := func(orgID uuid.UUID, conditions, status string) uuid.UUID {
+		id := mustRule(t, ctx, tdb.Store, orgID, "and", conditions, nil).ID
+		if err := tdb.SetAlertRuleStatus(ctx, orgID, id, status); err != nil {
+			t.Fatalf("set status: %v", err)
+		}
+		return id
+	}
+	broken := map[string][]uuid.UUID{} // by status
+	var fires []uuid.UUID
+	for _, name := range []string{"first org", "second org"} {
+		orgID := tdb.MustCreateOrg(t, ctx, name).ID
+		for range 10 {
+			broken["active"] = append(broken["active"], store(orgID, noItem, "active"))
+			fires = append(fires, store(orgID, sound, "active"))
+		}
+		for _, status := range []string{"activating", "disabled", "draft", "error"} {
+			broken[status] = append(broken[status], store(orgID, noItem, status))
+		}
+	}
+
+	ev, logBuf := newLoggedEvaluator(tdb, tdb.Store)
+	for range 2 {
+		if err := ev.EvaluateRealtime(ctx, cveID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range fires {
+		if s, n := getRuleStatus(t, tdb.DB(), id), countRuleEvents(t, ctx, tdb, id); s != "active" || n != 1 {
+			t.Errorf("sound rule: status %q with %d alert events, want active with 1", s, n)
+		}
+	}
+	for status, ids := range broken {
+		want, wantLines := status, 0
+		if status == "active" {
+			want, wantLines = "error", 1
+		}
+		for _, id := range ids {
+			if s, n := getRuleStatus(t, tdb.DB(), id), countRuleEvents(t, ctx, tdb, id); s != want || n != 0 {
+				t.Errorf("rule without values, %s before: status %q with %d alert events, want %q with none", status, s, n, want)
+			}
+			if n := linesWith(logBuf.String(), id.String()); n != wantLines {
+				t.Errorf("rule without values, %s before: %d log lines, want %d", status, n, wantLines)
+			}
+		}
+	}
+}
+
+func linesWith(text, part string) (n int) {
+	for line := range strings.Lines(text) {
+		if strings.Contains(line, part) {
+			n++
+		}
+	}
+	return n
 }

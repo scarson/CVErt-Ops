@@ -366,12 +366,15 @@ func updateSCIMProfile(ctx context.Context, q *generated.Queries, orgID uuid.UUI
 			return ErrSCIMUserNameTaken
 		}
 	}
-	err = q.UpdateUserProfile(ctx, generated.UpdateUserProfileParams{ID: userID, Email: email, DisplayName: displayName})
+	err = setUserEmail(ctx, q, userID, email)
 	if IsUniqueViolation(err) {
 		return ErrSCIMUserNameTaken
 	}
 	if err != nil {
-		return fmt.Errorf("update account: %w", err)
+		return err
+	}
+	if err := q.UpdateUserDisplayName(ctx, generated.UpdateUserDisplayNameParams{ID: userID, DisplayName: displayName}); err != nil {
+		return fmt.Errorf("update display name: %w", err)
 	}
 	return nil
 }

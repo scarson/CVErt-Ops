@@ -202,18 +202,10 @@ func TestOIDCCallbacks_IssuerChangedMeanwhile(t *testing.T) {
 		login := doLogin(t, ctx, ts, "issuer-owner@example.com", "test-password-1234")
 		defer login.Body.Close() //nolint:errcheck,gosec // G104
 		token := cookieValue(login, "access_token")
-		state, nonce := doLinkInit(t, ctx, ts, orgID, token)
-		mock.SetNonce(nonce.Value)
-		req := authedRequest(t, ctx, http.MethodGet, ts.URL+"/api/v1/auth/oidc/link-callback?code=mock-code&state="+url.QueryEscape(state.Value), "",
-			[]*http.Cookie{state, nonce, requestCookie("access_token", token)})
-		resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
-		if err != nil {
-			t.Fatalf("link callback: %v", err)
-		}
-		defer resp.Body.Close() //nolint:errcheck,gosec // G104
-		if resp.StatusCode != http.StatusConflict {
-			t.Errorf("link callback = %d, want 409", resp.StatusCode)
-		}
+		flow := doLinkInit(t, ctx, ts, orgID, token)
+		mock.SetNonce(flow.nonce)
+		resp := doLinkCallback(t, ctx, ts, flow.state, flow.cookie, requestCookie("access_token", token))
+		requireLinkOutcome(t, resp, orgID, "changed")
 		if links := identityLinks(t, ctx, db, "oidc:"+connID); len(links) != 0 {
 			t.Errorf("links of the connection = %v, want none", links)
 		}

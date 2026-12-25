@@ -165,10 +165,11 @@ type RefreshParams struct {
 // expression, so an email change takes FOR NO KEY UPDATE like any other), and no
 // query issues a DELETE. The one query that takes FOR UPDATE on users is
 // LockAccountForSCIMUser (UpdateSCIMUser). Its transaction, like every one that
-// changes an email (UpdateUserEmail, UpdateUserProfile), can hold the users row
-// while it waits for another lock, for example on that index's uniqueness check,
-// and a session-locked writer can wait for that users row. None of them takes a
-// session or token lock, so they delay the writer but cannot close a cycle with it.
+// changes an email (setUserEmail), can hold the users row while it waits for another
+// lock, for example on that index's uniqueness check or, as in ResetUserMFA, for the
+// row of an emailed code (see AcceptMFACode), and a session-locked writer can wait for
+// that users row. None of them takes a session or refresh token lock, so they delay
+// the writer but cannot close a cycle with it.
 //
 // The token is re-read after the
 // session lock, which relies on READ COMMITTED (withBypassTx's default): each

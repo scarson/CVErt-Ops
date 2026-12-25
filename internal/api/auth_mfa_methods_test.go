@@ -172,6 +172,7 @@ func TestMFA_UserWithBothMethodsCanUseEither(t *testing.T) {
 	signIn := func(t *testing.T, email string) (*Server, *httptest.Server, uuid.UUID, string, *http.Cookie) {
 		t.Helper()
 		srv, ts := newMFAServer(t, db)
+		useSharedSMTP(t, srv)
 		reg := doRegister(t, ctx, ts, email, "test-password-1234")
 		userID := uuid.MustParse(reg.UserID)
 		secret := enrollTOTP(t, ctx, srv, userID)

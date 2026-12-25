@@ -115,14 +115,21 @@ export function errorsUnder(error: unknown, base: string, members: string[]): Fi
     .map(({ location, message }) => ({ location: location.slice(base.length + 1), message }))
 }
 
-// What the server says of any failure of its own. The fallback says more.
-const INTERNAL_ERROR = 'internal error'
+// What the server says of any failure of its own, and of something missing that it does not name.
+// The fallback says more.
+const UNSPECIFIC = ['internal error', 'not found']
+
+// What the server says when the user's role in the organization, or in the installation, is too low.
+const FORBIDDEN = ['forbidden', 'forbidden: site admin required']
+/** What problemDetail returns for a refusal by role. */
+export const NO_PERMISSION = 'You do not have permission to do this.'
 
 /** Returns the problem detail, or the fallback when the error carries none that helps the user. */
 export function problemDetail(error: unknown, fallback: string): string {
   if (typeof error !== 'object' || error === null) return fallback
   const detail = (error as { detail?: unknown }).detail
-  return typeof detail === 'string' && detail !== '' && detail !== INTERNAL_ERROR ? detail : fallback
+  if (typeof detail !== 'string' || detail === '' || UNSPECIFIC.includes(detail)) return fallback
+  return FORBIDDEN.includes(detail) ? NO_PERMISSION : detail
 }
 
 /**

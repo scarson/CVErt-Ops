@@ -220,6 +220,17 @@ describe('MfaEnrollment', () => {
       expect(mockPOST).toHaveBeenLastCalledWith('/auth/mfa/email-otp/confirm', { body: { code: '654321' } })
       expect(wrapper.emitted('enrolled')).toEqual([[[]]])
     })
+
+    it('says why no code was sent, and asks for none', async () => {
+      const refusal = 'This server cannot send email because no mail server is configured.'
+      const wrapper = mountEnrollment()
+      mockPOST.mockResolvedValueOnce(problem(503, undefined, refusal))
+      await wrapper.find('[data-testid="enroll-email_otp"]').trigger('click')
+      await flushPromises()
+
+      expect(wrapper.get('[role="alert"]').text()).toBe(refusal)
+      expect(wrapper.find('input#enroll-code').exists()).toBe(false)
+    })
   })
 
   describe('for a signed-in user, who must give the current password', () => {

@@ -43,12 +43,8 @@ func limitedMails() []limitedMail {
 			return s.CreateEmailVerificationToken(ctx, userID, resetTokenHash(secret), time.Now().Add(time.Hour), maxPerHour)
 		}, func(t *testing.T, ctx context.Context, s *testutil.TestDB, _ uuid.UUID, secret string) {
 			t.Helper()
-			tok, err := s.GetEmailVerificationTokenByHash(ctx, resetTokenHash(secret))
-			if err != nil || tok == nil {
-				t.Fatalf("GetEmailVerificationTokenByHash = %v, %v, want a token", tok, err)
-			}
-			if err := s.MarkEmailVerificationTokenUsed(ctx, tok.ID); err != nil {
-				t.Fatalf("MarkEmailVerificationTokenUsed: %v", err)
+			if ok, err := s.VerifyEmail(ctx, resetTokenHash(secret)); err != nil || !ok {
+				t.Fatalf("VerifyEmail = %v, %v, want a used token", ok, err)
 			}
 		}},
 	}

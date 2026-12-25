@@ -56,6 +56,8 @@ export default defineConfig(({ command, isPreview }) => {
       environment: 'jsdom',
       include: ['src/**/*.{test,spec}.{ts,tsx}'],
       exclude: ['node_modules', 'dist'],
+      // For src/__tests__/toasts.test.ts.
+      css: { include: [/vue-sonner/] },
     },
   }
 })

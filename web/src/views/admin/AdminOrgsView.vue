@@ -4,6 +4,7 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import client, { noteOrgSuspensionChanged } from '@/lib/api/client'
+import { problemMessage } from '@/lib/api/problems'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import {
@@ -53,6 +54,7 @@ const nextCursor = ref<string | undefined>()
 const TIERS = ['free', 'pro', 'enterprise'] as const
 
 async function fetchOrgs(cursor?: string) {
+  const fallback = 'Failed to load organizations.'
   if (cursor) {
     loadingMore.value = true
   } else {
@@ -65,7 +67,7 @@ async function fetchOrgs(cursor?: string) {
       params: { query: { limit: 50, cursor } },
     })
     if (fetchError) {
-      error.value = 'Failed to load organizations.'
+      error.value = problemMessage(fetchError, fallback)
       return
     }
 
@@ -76,7 +78,7 @@ async function fetchOrgs(cursor?: string) {
     }
     nextCursor.value = data.next_cursor
   } catch {
-    error.value = 'Failed to load organizations.'
+    error.value = fallback
   } finally {
     loading.value = false
     loadingMore.value = false
@@ -84,6 +86,7 @@ async function fetchOrgs(cursor?: string) {
 }
 
 async function changeTier(orgId: string, tier: string) {
+  const fallback = 'Failed to update tier'
   try {
     const { data, error: fetchError } = await client.PATCH('/admin/orgs/{org_id}', {
       params: { path: { org_id: orgId } },
@@ -93,11 +96,11 @@ async function changeTier(orgId: string, tier: string) {
       orgs.value = orgs.value.map((o) => (o.id === orgId ? { ...o, tier: data.tier } : o))
       toast.success('Tier updated')
     } else {
-      toast.error('Failed to update tier')
+      toast.error(problemMessage(fetchError, fallback))
       orgs.value = [...orgs.value]
     }
   } catch {
-    toast.error('Failed to update tier')
+    toast.error(fallback)
     orgs.value = [...orgs.value]
   }
 }
@@ -127,6 +130,7 @@ async function confirmSuspend() {
 }
 
 async function setSuspended(org: OrgEntry, suspend: boolean) {
+  const fallback = 'Failed to update organization'
   try {
     const { data, error: fetchError } = await client.PATCH('/admin/orgs/{org_id}', {
       params: { path: { org_id: org.id } },
@@ -140,10 +144,10 @@ async function setSuspended(org: OrgEntry, suspend: boolean) {
       auth.setOrgSuspended(org.id, !!data.suspended_at)
       toast.success(suspend ? 'Organization suspended' : 'Organization unsuspended')
     } else {
-      toast.error('Failed to update organization')
+      toast.error(problemMessage(fetchError, fallback))
     }
   } catch {
-    toast.error('Failed to update organization')
+    toast.error(fallback)
   }
 }
 

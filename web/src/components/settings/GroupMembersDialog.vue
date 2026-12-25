@@ -5,7 +5,7 @@
 import { ref, computed, watch } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
-import { isUnconfirmed } from '@/lib/api/problems'
+import { isUnconfirmed, problemMessage } from '@/lib/api/problems'
 import {
   Dialog,
   DialogContent,
@@ -68,6 +68,7 @@ async function fetchData() {
   const load = ++loads
   loading.value = true
   fetchError.value = ''
+  const fallback = 'Failed to load group members. Please try again.'
 
   try {
     const [groupResult, orgResult] = await Promise.all([
@@ -81,13 +82,13 @@ async function fetchData() {
     if (load !== loads) return
 
     if (groupResult.error || orgResult.error) {
-      fetchError.value = 'Failed to load group members. Please try again.'
+      fetchError.value = problemMessage(groupResult.error ?? orgResult.error, fallback)
     } else {
       groupMembers.value = groupResult.data.items
       orgMembers.value = orgResult.data.items
     }
   } catch {
-    if (load === loads) fetchError.value = 'Failed to load group members. Please try again.'
+    if (load === loads) fetchError.value = fallback
   } finally {
     if (load === loads) loading.value = false
   }
@@ -105,6 +106,7 @@ function reportUnconfirmed(change: string) {
 }
 
 async function addMember(userId: string) {
+  const fallback = 'Failed to add member. Please try again.'
   if (!userId) return
 
   actionError.value = ''
@@ -134,14 +136,15 @@ async function addMember(userId: string) {
     } else if (isUnconfirmed(response)) {
       await reportUnconfirmed('added')
     } else {
-      actionError.value = 'Failed to add member. Please try again.'
+      actionError.value = problemMessage(fetchErr, fallback)
     }
   } catch {
-    actionError.value = 'Failed to add member. Please try again.'
+    actionError.value = fallback
   }
 }
 
 async function removeMember(userId: string) {
+  const fallback = 'Failed to remove member. Please try again.'
   actionError.value = ''
 
   try {
@@ -155,10 +158,10 @@ async function removeMember(userId: string) {
     } else if (isUnconfirmed(response)) {
       await reportUnconfirmed('removed')
     } else {
-      actionError.value = 'Failed to remove member. Please try again.'
+      actionError.value = problemMessage(fetchErr, fallback)
     }
   } catch {
-    actionError.value = 'Failed to remove member. Please try again.'
+    actionError.value = fallback
   }
 }
 

@@ -90,6 +90,7 @@ type meSnapshot struct {
 	IsSiteAdmin        bool
 	ForcePasswordReset bool
 	HasPassword        bool
+	EmailVerified      bool
 	Orgs               []meOrgSnapshot
 }
 
@@ -392,6 +393,7 @@ func fetchMe(t *testing.T, ctx context.Context, s callerSetup, token string, use
 		IsSiteAdmin        *bool   `json:"is_site_admin"`
 		ForcePasswordReset *bool   `json:"force_password_reset"`
 		HasPassword        *bool   `json:"has_password"`
+		EmailVerified      *bool   `json:"email_verified"`
 		Orgs               *[]struct {
 			OrgID     *string `json:"org_id"`
 			Name      *string `json:"name"`
@@ -403,7 +405,7 @@ func fetchMe(t *testing.T, ctx context.Context, s callerSetup, token string, use
 		t.Fatalf("%s: /auth/me for %s: decode: %v", s.side, userID, err)
 	}
 	if body.UserID == nil || body.Email == nil || body.DisplayName == nil || body.IsSiteAdmin == nil ||
-		body.ForcePasswordReset == nil || body.HasPassword == nil || body.Orgs == nil {
+		body.ForcePasswordReset == nil || body.HasPassword == nil || body.EmailVerified == nil || body.Orgs == nil {
 		t.Fatalf("%s: /auth/me for %s: a field is missing or null: %+v", s.side, userID, body)
 	}
 	if *body.UserID != userID.String() {
@@ -415,6 +417,7 @@ func fetchMe(t *testing.T, ctx context.Context, s callerSetup, token string, use
 		IsSiteAdmin:        *body.IsSiteAdmin,
 		ForcePasswordReset: *body.ForcePasswordReset,
 		HasPassword:        *body.HasPassword,
+		EmailVerified:      *body.EmailVerified,
 		Orgs:               make([]meOrgSnapshot, 0, len(*body.Orgs)),
 	}
 	for i, o := range *body.Orgs {

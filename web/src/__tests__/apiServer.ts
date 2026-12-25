@@ -50,8 +50,11 @@ export function json(body: unknown, status = 200): Response {
   })
 }
 
-/** An RFC 9457 problem with no type of its own, as the server sends most refusals. */
-export function problemResponse(status: number, detail = 'refused'): Response {
+/**
+ * An RFC 9457 problem with no type of its own, as the server sends most refusals. A 500 has the
+ * one text the server gives for any failure of its own.
+ */
+export function problemResponse(status: number, detail = status === 500 ? 'internal error' : 'refused'): Response {
   return new Response(JSON.stringify({ type: 'about:blank', status, detail }), {
     status,
     headers: { 'Content-Type': 'application/problem+json' },

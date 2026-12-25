@@ -4,6 +4,7 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import client from '@/lib/api/client'
+import { problemMessage } from '@/lib/api/problems'
 import { feedHealth, type FeedHealth } from '@/lib/feedHealth'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Loader2, Building2, Users, Activity, AlertTriangle } from 'lucide-vue-next'
@@ -29,6 +30,7 @@ const loading = ref(true)
 const error = ref('')
 
 async function fetchDashboard() {
+  const fallback = 'Failed to load dashboard data.'
   loading.value = true
   error.value = ''
 
@@ -42,7 +44,8 @@ async function fetchDashboard() {
     ])
 
     if (orgsResult.error || usersResult.error || feedsResult.error || deliveriesResult.error) {
-      error.value = 'Failed to load dashboard data.'
+      const problem = orgsResult.error ?? usersResult.error ?? feedsResult.error ?? deliveriesResult.error
+      error.value = problemMessage(problem, fallback)
       loading.value = false
       return
     }
@@ -65,7 +68,7 @@ async function fetchDashboard() {
       failedDeliveryHasMore: !!deliveriesResult.data.next_cursor,
     }
   } catch {
-    error.value = 'Failed to load dashboard data.'
+    error.value = fallback
   } finally {
     loading.value = false
   }

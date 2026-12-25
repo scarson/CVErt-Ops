@@ -127,7 +127,7 @@ describe('GroupMembersDialog', () => {
     it('shows error when group members API returns error', async () => {
       mockGET.mockResolvedValueOnce({
         data: undefined,
-        error: { status: 500, detail: 'Server error' },
+        error: { status: 500, detail: 'internal error' },
       })
       mockOrgMembersSuccess([])
       await mountDialog()
@@ -379,7 +379,7 @@ describe('GroupMembersDialog', () => {
       findAllTestId('remove-group-member-btn')[0]!.click()
       await flushPromises()
 
-      expect(document.querySelector('[role="alert"]')!.textContent).toBe('Failed to remove member. Please try again.')
+      expect(document.querySelector('[role="alert"]')!.textContent).toBe('insufficient role')
       expect(mockGET).not.toHaveBeenCalled()
     })
   })

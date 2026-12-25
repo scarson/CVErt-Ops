@@ -48,7 +48,8 @@ interface Failure {
 
 const SUSPENDED = 'This organization is suspended.'
 
-function classify(result: ApiResult<unknown>, fallback: string): Failure {
+/** Says what a page shows for a refused or failed load. */
+export function classifyFailure(result: ApiResult<unknown>, fallback: string): Failure {
   const { error, response } = result
   if (response.status === 404) {
     return {
@@ -144,7 +145,7 @@ export function useOrgResource<T>(
         show('ready', '', result.data as T)
         return
       }
-      failure = classify(result, fallback)
+      failure = classifyFailure(result, fallback)
     } catch {
       if (current !== controller) return
       if (overtaken()) return refresh()

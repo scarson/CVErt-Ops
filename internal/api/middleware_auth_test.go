@@ -736,26 +736,17 @@ func TestTryAPIKeyAuth_DisabledUser_401(t *testing.T) {
 }
 
 // TestRequireAuthenticated_DisabledUser_JWT_401 verifies that a JWT for a
-// disabled user returns 401.
+// disabled user returns 401, also one at the user's current token_version.
 func TestRequireAuthenticated_DisabledUser_JWT_401(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 
-	user, err := db.CreateUser(ctx, "disabled-jwt@example.com", "DisabledJWT", "fakehash", 1)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-
+	user := createDisabledUser(t, ctx, db, "disabled-jwt@example.com")
 	secret := []byte("testsecret")
-	token, err := auth.IssueAccessToken(secret, user.ID, 1, uuid.Nil, 15*time.Minute)
+	token, err := auth.IssueAccessToken(secret, user.ID, int(user.TokenVersion), uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
-	}
-
-	// Disable the user after token was issued.
-	if _, err := db.AdminDisableUser(ctx, user.ID); err != nil {
-		t.Fatalf("disable user: %v", err)
 	}
 
 	srv := newAuthTestServer(t, "testsecret", db)

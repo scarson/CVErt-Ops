@@ -1,5 +1,5 @@
 // ABOUTME: Tests for the account settings page.
-// ABOUTME: Verifies the password and two-factor sections.
+// ABOUTME: Verifies the email, password and two-factor sections.
 
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
@@ -16,6 +16,7 @@ vi.mock('@/lib/api/client', () => ({
 }))
 
 const stubs = {
+  EmailCard: { template: '<div data-testid="email-card" />' },
   ChangePasswordCard: { template: '<div data-testid="password-card" />' },
   MfaSettingsCard: { template: '<div data-testid="mfa-card" />' },
 }
@@ -33,11 +34,12 @@ describe('AccountView', () => {
     setActivePinia(createPinia())
   })
 
-  it('shows the password and two-factor sections', () => {
+  it('shows the email, password and two-factor sections', () => {
     signIn()
     const wrapper = mountView()
 
     expect(wrapper.find('h1').text()).toBe('Account')
+    expect(wrapper.find('[data-testid="email-card"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="password-card"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="mfa-card"]').exists()).toBe(true)
   })

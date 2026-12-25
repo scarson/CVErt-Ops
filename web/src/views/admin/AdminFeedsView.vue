@@ -4,6 +4,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted } from 'vue'
 import client from '@/lib/api/client'
+import { problemMessage } from '@/lib/api/problems'
 import { feedHealth, type FeedHealth } from '@/lib/feedHealth'
 import { feedLogBadgeVariant } from '@/lib/feedLogStatus'
 import { Button } from '@/components/ui/button'
@@ -55,7 +56,9 @@ let shownRequest = 0
 // replace the rows without unmounting the table, which would lose focus and scroll.
 async function fetchFeeds() {
   const request = ++requestCount
-  const { data } = await client.GET('/admin/feeds').catch(() => ({ data: undefined }))
+  const { data, error: fetchError } = await client
+    .GET('/admin/feeds')
+    .catch(() => ({ data: undefined, error: undefined }))
   if (request < shownRequest) return
   shownRequest = request
   if (data) {
@@ -63,13 +66,14 @@ async function fetchFeeds() {
     error.value = ''
   } else {
     error.value = feeds.value
-      ? 'Failed to refresh feed status. Showing the last answer received.'
-      : 'Failed to load feed status.'
+      ? `${problemMessage(fetchError, 'Failed to refresh feed status.')} Showing the last answer received.`
+      : problemMessage(fetchError, 'Failed to load feed status.')
   }
   loading.value = false
 }
 
 async function triggerFeed(feedName: string) {
+  const fallback = 'Failed to trigger ' + feedName
   if (actionInProgress.value) return
   actionInProgress.value = feedName
 
@@ -83,16 +87,17 @@ async function triggerFeed(feedName: string) {
       toast.success('Job enqueued for ' + feedName)
       await fetchFeeds()
     } else {
-      toast.error('Failed to trigger ' + feedName)
+      toast.error(problemMessage(fetchError, fallback))
     }
   } catch {
-    toast.error('Failed to trigger ' + feedName)
+    toast.error(fallback)
   } finally {
     actionInProgress.value = null
   }
 }
 
 async function pauseFeed(feedName: string) {
+  const fallback = 'Failed to pause ' + feedName
   if (actionInProgress.value) return
   actionInProgress.value = feedName
 
@@ -104,16 +109,17 @@ async function pauseFeed(feedName: string) {
       toast.success(feedName + ' paused')
       await fetchFeeds()
     } else {
-      toast.error('Failed to pause ' + feedName)
+      toast.error(problemMessage(fetchError, fallback))
     }
   } catch {
-    toast.error('Failed to pause ' + feedName)
+    toast.error(fallback)
   } finally {
     actionInProgress.value = null
   }
 }
 
 async function resumeFeed(feedName: string) {
+  const fallback = 'Failed to resume ' + feedName
   if (actionInProgress.value) return
   actionInProgress.value = feedName
 
@@ -125,10 +131,10 @@ async function resumeFeed(feedName: string) {
       toast.success(feedName + ' resumed')
       await fetchFeeds()
     } else {
-      toast.error('Failed to resume ' + feedName)
+      toast.error(problemMessage(fetchError, fallback))
     }
   } catch {
-    toast.error('Failed to resume ' + feedName)
+    toast.error(fallback)
   } finally {
     actionInProgress.value = null
   }

@@ -937,6 +937,15 @@ func TestAcceptInvitation_Success(t *testing.T) {
 	if role == nil || *role != "member" {
 		t.Errorf("role = %v, want member", role)
 	}
+
+	// The invitation reached Bob at his address, which verifies it.
+	bob, err := db.GetUserByID(ctx, bobUserID)
+	if err != nil || bob == nil {
+		t.Fatalf("GetUserByID: %v, %v", bob, err)
+	}
+	if !bob.EmailVerified {
+		t.Error("EmailVerified = false after accepting the invitation, want true")
+	}
 }
 
 // TestAcceptInvitation_Idempotent verifies that accepting an already-joined invitation is a no-op.

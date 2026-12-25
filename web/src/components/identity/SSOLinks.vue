@@ -3,12 +3,12 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ExternalLink } from 'lucide-vue-next'
+import { RouterLink } from 'vue-router'
 import CopyField from '@/components/CopyField.vue'
 import SettingsSection from '@/components/identity/SettingsSection.vue'
 import { Button } from '@/components/ui/button'
 import type { components } from '@/lib/api/schema'
-import { ssoLinkUrl, ssoSignInUrl } from '@/lib/identityUrls'
+import { ssoLinkPath, ssoLinkUrl, ssoSignInUrl } from '@/lib/identityUrls'
 
 const props = defineProps<{ orgId: string; connection: components['schemas']['SsoResponse'] }>()
 
@@ -29,23 +29,20 @@ const signInAddress = computed(() => ssoSignInUrl(origin, props.connection.id))
       <CopyField label="Address for linking an account" :value="linkAddress" testid="sso-link-address" />
       <CopyField label="Address for signing in" :value="signInAddress" testid="sso-sign-in-address" />
       <p class="text-xs text-muted-foreground">
-        Give both to your members: the login page does not offer single sign-on. Opening the sign-in
-        address ends the session in that browser, so try it in a private window.
+        Give both to your members: the login page does not offer single sign-on. The first one leads to a
+        page that tells them what linking gives and asks them to confirm it. Opening the sign-in address ends the session in that browser, so try it in a private window.
       </p>
 
       <div class="space-y-3 border-t pt-4">
         <h3 class="text-sm font-medium">Check the connection</h3>
         <p class="text-sm text-muted-foreground">
-          Link your own account to see whether the connection works. It ends on a page that shows
-          <code class="break-words">{"status":"linked"}</code>. Any other text is the reason it failed. If
-          that is "unauthorized", reload CVErt Ops and open the link again.
+          Link your own account to see whether the connection works. You come back to the page you start
+          from when it does. Any other page or text gives the reason it failed.
         </p>
         <Button as-child variant="outline">
-          <a :href="linkAddress" target="_blank" rel="noopener" data-testid="sso-link-account">
+          <RouterLink :to="ssoLinkPath(orgId)" data-testid="sso-link-account">
             Link my account
-            <ExternalLink class="size-4" aria-hidden="true" />
-            <span class="sr-only">(opens in a new tab)</span>
-          </a>
+          </RouterLink>
         </Button>
       </div>
     </template>

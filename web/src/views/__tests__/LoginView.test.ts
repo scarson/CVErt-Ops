@@ -184,6 +184,25 @@ describe('LoginView', () => {
       expect(wrapper.text()).toContain('Invalid email or password')
     })
 
+    it('shows an error when the user cannot be loaded, as on a body that is not JSON', async () => {
+      mockClient.POST.mockResolvedValue({
+        data: { user_id: 'u1', pending: [] },
+        response: { status: 200, ok: true } as Response,
+      } as any)
+      const wrapper = await mountLogin()
+      await flushPromises()
+      mockClient.GET.mockRejectedValue(new SyntaxError('Unexpected token <'))
+
+      await wrapper.find('input[type="email"]').setValue('user@example.com')
+      await wrapper.find('input[type="password"]').setValue('secret123')
+      await wrapper.find('form').trigger('submit')
+      await flushPromises()
+
+      expect(mockClient.GET).toHaveBeenLastCalledWith('/auth/me')
+      expect(wrapper.get('[role="alert"]').text()).toBe('Login failed')
+      expect(mockPush).not.toHaveBeenCalled()
+    })
+
     it('navigates to /cves after successful login (no redirect param)', async () => {
       const auth = useAuthStore()
       vi.spyOn(auth, 'login').mockResolvedValue({ success: true })

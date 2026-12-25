@@ -168,7 +168,7 @@ func TestUpdateSCIMUser_OwnershipChangeWaits(t *testing.T) {
 				_, err := s.AppStore.UpdateSCIMUser(ctx, org.ID, testSCIMProvider, userID, store.SCIMUserUpdate{UserName: &renamed})
 				updated <- err
 			}()
-			s.WaitForLockWait(t, ctx, "UpdateUserProfile", updateDone)
+			s.WaitForLockWait(t, ctx, "UpdateUserEmail", updateDone)
 			go func() {
 				defer close(changeDone)
 				changed <- tc.change(userID)
@@ -219,7 +219,7 @@ func TestUpdateSCIMUser_DeactivationWithEmailTakenMeanwhile(t *testing.T) {
 			store.SCIMUserUpdate{UserName: &taken, ExternalID: &externalID, Active: &inactive})
 		done <- outcome{result, err}
 	}()
-	s.WaitForLockWait(t, ctx, "UpdateUserProfile", finished)
+	s.WaitForLockWait(t, ctx, "UpdateUserEmail", finished)
 	mustCommit(t, holder)
 	got := <-done
 	if got.err != nil || got.result == nil {

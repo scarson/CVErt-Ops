@@ -182,18 +182,8 @@ func TestSSOLink_ClaimsWithoutIdentity(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			p, orgID := newSSOSignInWith(t, func(mock *testutil.MockOIDC) { mock.Sub = sub })
-			p.initPath = "/api/v1/orgs/" + orgID + "/sso/link"
-			p.callbackPath = "/api/v1/auth/oidc/link-callback"
-			client := newSignInClient(t)
-			resp := sendJSON(t, client, p.ts.URL+"/api/v1/auth/login", `{"email":"sso-owner@example.com","password":"test-password-1234"}`)
-			if resp != http.StatusOK {
-				t.Fatalf("login = %d, want 200", resp)
-			}
-			link := p.runFlow(t, client)
-			body := strings.TrimSpace(string(readAll(t, link)))
-			if link.StatusCode != http.StatusBadRequest || body != invalidSubMessage {
-				t.Errorf("link callback = %d %q, want 400 %q", link.StatusCode, body, invalidSubMessage)
-			}
+			link := p.linkOwner(t, orgID)
+			requireBrowserErrorPage(t, p.srv, link.status, link.header, string(link.body), http.StatusBadRequest, invalidSubMessage, "/settings/account")
 			if n := p.rows(t).identities; n != 0 {
 				t.Errorf("identities = %d, want 0", n)
 			}
@@ -209,16 +199,7 @@ func TestSSOLink_AddressNotStorable(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			p, orgID := newSSOSignInWith(t, func(mock *testutil.MockOIDC) { mock.Email = email })
-			p.initPath = "/api/v1/orgs/" + orgID + "/sso/link"
-			p.callbackPath = "/api/v1/auth/oidc/link-callback"
-			client := newSignInClient(t)
-			if status := sendJSON(t, client, p.ts.URL+"/api/v1/auth/login", `{"email":"sso-owner@example.com","password":"test-password-1234"}`); status != http.StatusOK {
-				t.Fatalf("login = %d, want 200", status)
-			}
-			link := p.runFlow(t, client)
-			if body := readAll(t, link); link.StatusCode != http.StatusOK {
-				t.Fatalf("link callback = %d %s, want 200", link.StatusCode, body)
-			}
+			requireLinkOutcome(t, p.linkOwner(t, orgID), orgID, "linked")
 			var stored string
 			if err := p.db.Pool().QueryRow(t.Context(), "SELECT email FROM user_identities WHERE provider = $1", p.providerKey).Scan(&stored); err != nil {
 				t.Fatalf("read identity: %v", err)
@@ -230,21 +211,19 @@ func TestSSOLink_AddressNotStorable(t *testing.T) {
 	}
 }
 
-// sendJSON posts body with client and returns the status.
-func sendJSON(t *testing.T, client *http.Client, url, body string) int {
+// linkOwner signs the owner of newSSOSignInWith's org in, has them link their account through the
+// org's connection, and returns the callback's answer.
+func (p *providerSignIn) linkOwner(t *testing.T, orgID string) linkAnswer {
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url, strings.NewReader(body))
-	if err != nil {
-		t.Fatalf("build request: %v", err)
+	login := doLogin(t, t.Context(), p.ts, "sso-owner@example.com", "test-password-1234")
+	defer login.Body.Close() //nolint:errcheck,gosec // G104
+	access := cookieValue(login, "access_token")
+	if access == "" {
+		t.Fatalf("login = %d without an access token", login.StatusCode)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Requested-By", "CVErt-Ops")
-	resp, err := client.Do(req) //nolint:gosec // G704 false positive: url is an httptest.Server's
-	if err != nil {
-		t.Fatalf("POST %s: %v", url, err)
-	}
-	resp.Body.Close() //nolint:errcheck,gosec // G104
-	return resp.StatusCode
+	flow := doLinkInit(t, t.Context(), p.ts, orgID, access)
+	p.setNonce(flow.nonce)
+	return doLinkCallback(t, t.Context(), p.ts, flow.state, flow.cookie, requestCookie("access_token", access))
 }
 
 // TestIDTokenCallbacks_LongestSub signs in through Google and SSO with a sub of 255 characters,

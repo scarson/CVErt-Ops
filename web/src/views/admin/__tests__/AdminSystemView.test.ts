@@ -100,14 +100,14 @@ describe('AdminSystemView doctor response handling', () => {
   })
 
   it.each([
-    ['401 with no session to refresh', () => problemResponse(401)],
-    ['403', () => problemResponse(403)],
-    ['500', () => problemResponse(500)],
-    ['502 with no body', () => new Response(null, { status: 502, headers: { 'Content-Length': '0' } })],
-    ['503 from a proxy, not from the checks', () => new Response('<h1>Unavailable</h1>', { status: 503 })],
-    ['200 that is not a check result', () => json({})],
-    ['no answer', () => Promise.reject(new TypeError('Failed to fetch'))],
-  ])('replaces an earlier healthy result with an error on %s', async (_, answer) => {
+    ['401 with no session to refresh', () => problemResponse(401), 'Your session has ended or could not be renewed.'],
+    ['403', () => problemResponse(403), 'refused'],
+    ['500', () => problemResponse(500), CHECKS_FAILED],
+    ['502 with no body', () => new Response(null, { status: 502, headers: { 'Content-Length': '0' } }), CHECKS_FAILED],
+    ['503 from a proxy, not from the checks', () => new Response('<h1>Unavailable</h1>', { status: 503 }), CHECKS_FAILED],
+    ['200 that is not a check result', () => json({}), CHECKS_FAILED],
+    ['no answer', () => Promise.reject(new TypeError('Failed to fetch')), 'Could not reach the server. Check your connection and try again.'],
+  ])('replaces an earlier healthy result with an error on %s', async (_, answer, text) => {
     respondTo('POST /auth/refresh', () => problemResponse(401))
     respondTo(DOCTOR, () => json(healthyDoctor))
     const view = await mountView()
@@ -117,13 +117,14 @@ describe('AdminSystemView doctor response handling', () => {
     await runChecks(view)
     expect(view.text()).not.toContain('healthy')
     expect(view.text()).not.toContain('connected')
-    expect(view.text()).toContain(CHECKS_FAILED)
+    // Only the health checks run again.
+    expect(view.findAll('[role="alert"]').at(-2)!.text()).toContain(text)
 
     // The checks can be run again from the error.
     respondTo(DOCTOR, () => json(healthyDoctor))
     await runChecks(view)
     expect(view.text()).toContain('healthy')
-    expect(view.text()).not.toContain(CHECKS_FAILED)
+    expect(view.text()).not.toContain(text)
   })
 })
 

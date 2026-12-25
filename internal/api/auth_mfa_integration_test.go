@@ -149,6 +149,7 @@ func TestFullEmailOTPLoginFlow(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	srv, ts := newMFAServer(t, db)
+	useSharedSMTP(t, srv)
 
 	email, password := "full-emailotp@example.com", "test-password-1234" //nolint:gosec // G101: test credentials
 

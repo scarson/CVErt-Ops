@@ -4,6 +4,7 @@
 <script setup lang="ts">
 import { ref, computed, useTemplateRef } from 'vue'
 import client from '@/lib/api/client'
+import { problemMessage } from '@/lib/api/problems'
 import { useOrgRequests } from '@/composables/useOrgRequests'
 import { useOrgRole } from '@/composables/useOrgRole'
 import { useReturnFocus } from '@/composables/useReturnFocus'
@@ -68,6 +69,7 @@ const { shownOrgId, startAction, startLoad } = useOrgRequests({
 })
 
 async function fetchGroups() {
+  const fallback = 'Failed to load groups. Please try again.'
   const { orgId, isCurrent } = startLoad()
   loading.value = true
   error.value = ''
@@ -79,14 +81,14 @@ async function fetchGroups() {
     if (!isCurrent()) return
 
     if (fetchError) {
-      error.value = 'Failed to load groups. Please try again.'
+      error.value = problemMessage(fetchError, fallback)
       return
     }
 
     groups.value = data.items as GroupEntry[]
   } catch {
     if (!isCurrent()) return
-    error.value = 'Failed to load groups. Please try again.'
+    error.value = fallback
   } finally {
     if (isCurrent()) loading.value = false
   }
@@ -124,6 +126,7 @@ function promptDelete(group: GroupEntry) {
 }
 
 async function confirmDelete() {
+  const fallback = 'Failed to delete group. Please try again.'
   if (!deleteTarget.value || deleting.value) return
   const { orgId, isCurrent } = startAction()
   deleting.value = true
@@ -145,11 +148,11 @@ async function confirmDelete() {
       // The list on its way may still hold the group.
       if (loading.value) fetchGroups()
     } else {
-      deleteError.value = 'Failed to delete group. Please try again.'
+      deleteError.value = problemMessage(fetchError, fallback)
     }
   } catch {
     if (!isCurrent()) return
-    deleteError.value = 'Failed to delete group. Please try again.'
+    deleteError.value = fallback
   } finally {
     if (isCurrent()) deleting.value = false
   }

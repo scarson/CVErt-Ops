@@ -4,6 +4,7 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import client from '@/lib/api/client'
+import { problemMessage } from '@/lib/api/problems'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -30,6 +31,10 @@ interface DoctorResult {
 const version = ref<VersionInfo | null>(null)
 const doctor = ref<DoctorResult | null>(null)
 const config = ref<Record<string, unknown> | null>(null)
+// Why a part that is null could not be loaded.
+const versionError = ref('')
+const doctorError = ref('')
+const configError = ref('')
 const loading = ref(true)
 const runningDoctor = ref(false)
 
@@ -40,13 +45,15 @@ async function fetchAll() {
 }
 
 async function fetchVersion() {
-  const { data } = await client.GET('/admin/version').catch(() => ({ data: undefined }))
+  const { data, error } = await client.GET('/admin/version').catch(() => ({ data: undefined, error: undefined }))
   version.value = data ?? null
+  versionError.value = problemMessage(error, 'The version could not be loaded.')
 }
 
 async function fetchConfig() {
-  const { data } = await client.GET('/admin/config').catch(() => ({ data: undefined }))
+  const { data, error } = await client.GET('/admin/config').catch(() => ({ data: undefined, error: undefined }))
   config.value = data ?? null
+  configError.value = problemMessage(error, 'The configuration could not be loaded.')
 }
 
 function isDoctorResult(body: unknown): body is DoctorResult {
@@ -57,12 +64,15 @@ function isDoctorResult(body: unknown): body is DoctorResult {
 // reports the body of a 503 as an error. The client also reports a request that
 // got no answer as a 503, and a proxy can send its own, so the body decides.
 async function fetchDoctor() {
+  const fallback = 'The health checks could not be run.'
   try {
     const { data, error, response } = await client.GET('/admin/doctor')
     const body: unknown = response.status === 503 ? error : data
     doctor.value = isDoctorResult(body) ? body : null
+    doctorError.value = problemMessage(error, fallback)
   } catch {
     doctor.value = null
+    doctorError.value = fallback
   }
 }
 
@@ -119,7 +129,7 @@ onMounted(fetchAll)
                 <dd>{{ version.go_version || 'unknown' }}</dd>
               </div>
             </dl>
-            <p v-else class="text-sm text-destructive" role="alert">The version could not be loaded.</p>
+            <p v-else class="text-sm text-destructive" role="alert">{{ versionError }}</p>
           </CardContent>
         </Card>
 
@@ -160,7 +170,7 @@ onMounted(fetchAll)
                 </div>
               </div>
             </template>
-            <p v-else class="text-sm text-destructive" role="alert">The health checks could not be run.</p>
+            <p v-else class="text-sm text-destructive" role="alert">{{ doctorError }}</p>
           </CardContent>
         </Card>
 
@@ -173,7 +183,7 @@ onMounted(fetchAll)
             <div v-if="config" class="max-h-96 overflow-auto rounded-md bg-muted p-4">
               <pre class="text-xs">{{ JSON.stringify(config, null, 2) }}</pre>
             </div>
-            <p v-else class="text-sm text-destructive" role="alert">The configuration could not be loaded.</p>
+            <p v-else class="text-sm text-destructive" role="alert">{{ configError }}</p>
           </CardContent>
         </Card>
       </div>

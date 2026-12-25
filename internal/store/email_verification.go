@@ -71,17 +71,49 @@ func (s *Store) GetEmailVerificationTokenByHash(ctx context.Context, tokenHash [
 	return tok, nil
 }
 
-// MarkEmailVerificationTokenUsed marks a verification token as used.
-func (s *Store) MarkEmailVerificationTokenUsed(ctx context.Context, tokenID uuid.UUID) error {
-	return s.withBypassTx(ctx, func(q *generated.Queries) error {
-		return q.MarkEmailVerificationTokenUsed(ctx, tokenID)
+// VerifyEmail uses the verification token and marks its user's address verified, in one
+// transaction. It returns false, and changes nothing, when the token does not exist, or is
+// expired or used, as setUserEmail leaves every token mailed to another address than the user has.
+func (s *Store) VerifyEmail(ctx context.Context, tokenHash []byte) (bool, error) {
+	verified := false
+	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
+		verified = false
+		presented, err := q.GetEmailVerificationTokenByHash(ctx, tokenHash)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		// The user's row comes first, as in setUserEmail.
+		if _, err := q.LockUserForCredentialChange(ctx, presented.UserID); err != nil {
+			return err
+		}
+		// An address change may have ended the token while this transaction waited for the lock.
+		user, err := q.ConsumeEmailVerificationToken(ctx, tokenHash)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := q.SetEmailVerified(ctx, generated.SetEmailVerifiedParams(user)); err != nil {
+			return err
+		}
+		verified = true
+		return nil
 	})
+	if err != nil {
+		return false, fmt.Errorf("verify email: %w", err)
+	}
+	return verified, nil
 }
 
-// SetEmailVerified sets email_verified = true for the given user.
-func (s *Store) SetEmailVerified(ctx context.Context, userID uuid.UUID) error {
+// SetEmailVerified records that the user has shown email to be theirs. It changes nothing when
+// the user has another address by now.
+func (s *Store) SetEmailVerified(ctx context.Context, userID uuid.UUID, email string) error {
 	return s.withBypassTx(ctx, func(q *generated.Queries) error {
-		return q.SetEmailVerified(ctx, userID)
+		return q.SetEmailVerified(ctx, generated.SetEmailVerifiedParams{ID: userID, Email: TrimEmail(email)})
 	})
 }
 

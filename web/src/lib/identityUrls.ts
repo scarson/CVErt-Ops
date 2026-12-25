@@ -16,9 +16,19 @@ export function ssoSignInUrl(origin: string, connectionId: string): string {
   return `${origin}${API_BASE}/auth/oidc/${connectionId}/login`
 }
 
-/** Where a signed-in member links their account to their identity at the provider. */
+/** The app's page where a signed-in member links their account to their identity at the provider. */
+export function ssoLinkPath(orgId: string): string {
+  return `/orgs/${orgId}/sso/link`
+}
+
+/** The address of that page, to give to members. */
 export function ssoLinkUrl(origin: string, orgId: string): string {
-  return `${origin}${API_BASE}/orgs/${orgId}/sso/link`
+  return `${origin}${ssoLinkPath(orgId)}`
+}
+
+/** Reports whether the browser can be sent to the address: it is a page, not a script or a path. */
+export function isWebAddress(address: string): boolean {
+  return URL.canParse(address) && ['https:', 'http:'].includes(new URL(address).protocol)
 }
 
 /** The base URL an identity provider sends its SCIM requests to. */

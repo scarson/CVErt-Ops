@@ -117,18 +117,24 @@ func (p *providerSignIn) requireRefused(t *testing.T, status int, message string
 // message and links to the sign-in page.
 func (p *providerSignIn) requireSignInErrorPage(t *testing.T, resp *http.Response, status int, message string) {
 	t.Helper()
-	body := string(readAll(t, resp))
-	if resp.StatusCode != status || !strings.Contains(body, "<p>"+html.EscapeString(message)+"</p>") {
-		t.Errorf("answer = %d %q, want %d and a page that says %q", resp.StatusCode, body, status, message)
+	requireBrowserErrorPage(t, p.srv, resp.StatusCode, resp.Header, string(readAll(t, resp)), status, message, "/login")
+}
+
+// requireBrowserErrorPage fails the test unless an answer has wantStatus and is an HTML page that
+// says message and links to the page of the web app at path.
+func requireBrowserErrorPage(t *testing.T, srv *Server, status int, header http.Header, body string, wantStatus int, message, path string) {
+	t.Helper()
+	if status != wantStatus || !strings.Contains(body, "<p>"+html.EscapeString(message)+"</p>") {
+		t.Errorf("answer = %d %q, want %d and a page that says %q", status, body, wantStatus, message)
 	}
-	if got := resp.Header.Get("Content-Type"); got != "text/html; charset=utf-8" {
+	if got := header.Get("Content-Type"); got != "text/html; charset=utf-8" {
 		t.Errorf("Content-Type = %q, want text/html; charset=utf-8", got)
 	}
-	if link := `<a href="` + p.srv.frontendURL(t.Context(), "/login", nil) + `">`; !strings.Contains(body, link) {
+	if link := `<a href="` + srv.frontendURL(t.Context(), path, nil) + `">`; !strings.Contains(body, link) {
 		t.Errorf("the page %q has no link %s", body, link)
 	}
 	// The page's own address holds the authorization code.
-	if got := resp.Header.Get("Referrer-Policy"); got != "no-referrer" {
+	if got := header.Get("Referrer-Policy"); got != "no-referrer" {
 		t.Errorf("Referrer-Policy = %q, want no-referrer", got)
 	}
 }

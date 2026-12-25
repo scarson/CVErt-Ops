@@ -14,8 +14,8 @@ import (
 	"github.com/scarson/cvert-ops/internal/auth"
 )
 
-// issuedJWTHeader is the encoded JOSE header of every JWT the server issues: the four issuers in
-// internal/auth/jwt.go use jwt.NewWithClaims with HS256, which encodes {"alg":"HS256","typ":"JWT"}.
+// issuedJWTHeader is the encoded JOSE header of every JWT the server issues: the issuers in
+// internal/auth use jwt.NewWithClaims with HS256, which encodes {"alg":"HS256","typ":"JWT"}.
 const issuedJWTHeader = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"
 
 // issuedCredentialPattern matches, anywhere in a value, a credential the server issues: an API
@@ -27,10 +27,10 @@ var issuedCredentialPattern = regexp.MustCompile(
 		`|` + issuedJWTHeader + `\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`)
 
 // credentialCookieNames are the cookies that carry a session, sign-in or remember-device
-// credential (internal/api/auth.go, auth_mfa.go, oauth_helpers.go).
+// credential, or a started SSO link (internal/api/auth.go, auth_mfa.go, oauth_helpers.go, sso_link.go).
 var credentialCookieNames = []string{
 	"access_token", "refresh_token", "mfa_pending_token", "mfa_enroll_token", "mfa_device_token",
-	"oauth_state", "oidc_nonce",
+	"oauth_state", "oidc_nonce", ssoLinkCookieName,
 }
 
 // dbscProofHeader is the header in which the browser sends its signed DBSC proof.

@@ -427,8 +427,8 @@ func TestIdentityLinking_RefusesDisabledAccount(t *testing.T) {
 
 	loginResp := doLogin(t, ctx, ts, "link-disabled@example.com", "test-password-1234")
 	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
-	stateCookie, nonceCookie := doLinkInit(t, ctx, ts, orgID, cookieValue(loginResp, "access_token"))
-	mock.SetNonce(nonceCookie.Value)
+	flow := doLinkInit(t, ctx, ts, orgID, cookieValue(loginResp, "access_token"))
+	mock.SetNonce(flow.nonce)
 
 	user, err := db.GetUserByEmail(ctx, "link-disabled@example.com")
 	if err != nil || user == nil {
@@ -442,25 +442,8 @@ func TestIdentityLinking_RefusesDisabledAccount(t *testing.T) {
 		t.Fatalf("GetUserByID: %v", err)
 	}
 
-	client := ts.Client()
-	client.CheckRedirect = noRedirect
-	callbackURL := ts.URL + "/api/v1/auth/oidc/link-callback?code=mock-code&state=" + stateCookie.Value
-	cbReq, err := http.NewRequestWithContext(ctx, http.MethodGet, callbackURL, nil)
-	if err != nil {
-		t.Fatalf("new request: %v", err)
-	}
-	cbReq.AddCookie(stateCookie)
-	cbReq.AddCookie(nonceCookie)
-	cbReq.AddCookie(requestCookie("access_token", currentAccessToken(t, srv, disabled)))
-	cbResp, err := client.Do(cbReq) //nolint:gosec // G704 false positive: httptest URL
-	if err != nil {
-		t.Fatalf("callback: %v", err)
-	}
-	defer cbResp.Body.Close() //nolint:errcheck,gosec // G104
-
-	if cbResp.StatusCode != http.StatusUnauthorized {
-		t.Errorf("status = %d, want 401", cbResp.StatusCode)
-	}
+	cbResp := doLinkCallback(t, ctx, ts, flow.state, flow.cookie, requestCookie("access_token", currentAccessToken(t, srv, disabled)))
+	requireLinkOutcome(t, cbResp, orgID, "session")
 	linked, err := db.GetUserByProviderID(ctx, "oidc:"+connID, mock.Sub)
 	if err != nil {
 		t.Fatalf("GetUserByProviderID: %v", err)

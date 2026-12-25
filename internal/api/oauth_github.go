@@ -139,6 +139,7 @@ func (srv *Server) githubCallbackHandler(w http.ResponseWriter, r *http.Request)
 			DisplayName:    providerDisplayName(ghUser.Name, ghUser.Login),
 			Provider:       "github",
 			ProviderUserID: providerUserID,
+			EmailVerified:  true, // primaryEmail is one of the addresses GitHub calls verified
 		})
 		if err != nil {
 			if errors.Is(err, store.ErrProviderIdentityTaken) { // race with another sign-up through this account

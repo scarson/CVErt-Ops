@@ -1,5 +1,5 @@
-// ABOUTME: The page a browser shows when a sign-in through GitHub, Google or SSO fails.
-// ABOUTME: Middleware turns a handler's plain-text error into it, with a link back to the sign-in page.
+// ABOUTME: The page a browser shows when a sign-in through GitHub, Google or SSO, or an SSO link, fails.
+// ABOUTME: Middleware turns a handler's plain-text error into it, with a link back into the web app.
 package api
 
 import (
@@ -10,29 +10,41 @@ import (
 	"strings"
 )
 
-var signInErrorTemplate = template.Must(template.New("sign-in error").Parse(`<!DOCTYPE html>
+var browserErrorTemplate = template.Must(template.New("browser error").Parse(`<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign-in failed - CVErt Ops</title>
+<title>{{.Title}} - CVErt Ops</title>
 <style>:root { color-scheme: light dark } body { font: 1rem/1.5 system-ui, sans-serif; max-width: 32rem; margin: 15vh auto; padding: 0 1rem }</style>
 </head>
 <body>
 <main>
-<h1>Sign-in failed</h1>
+<h1>{{.Title}}</h1>
 <p>{{.Message}}</p>
-<p><a href="{{.LoginURL}}">Back to the sign-in page</a></p>
+<p><a href="{{.BackURL}}">{{.BackText}}</a></p>
 </main>
 </body>
 </html>
 `))
 
-// signInErrorPage answers an error that next writes in plain text (http.Error) as an HTML page
-// with the same status and message and a link to the sign-in page. The person's browser is at
-// the address of next then, outside the SPA, so without the link they are stuck there. Every
-// other answer passes unchanged.
+// signInErrorPage gives the errors of a sign-in through a provider a page that leads back to the
+// sign-in page (browserErrorPage).
 func (srv *Server) signInErrorPage(next http.Handler) http.Handler {
+	return srv.browserErrorPage(next, "Sign-in failed", "/login", "Back to the sign-in page")
+}
+
+// ssoLinkErrorPage gives the errors of the SSO link callback a page that leads to the account
+// page (browserErrorPage).
+func (srv *Server) ssoLinkErrorPage(next http.Handler) http.Handler {
+	return srv.browserErrorPage(next, "Linking failed", "/settings/account", "Go to your account")
+}
+
+// browserErrorPage answers an error that next writes in plain text (http.Error) as an HTML page
+// with the title, the same status and message, and a link with backText to the web app's page at
+// backPath. The person's browser is at the address of next then, outside the SPA, so without the
+// link they are stuck there. Every other answer passes unchanged.
+func (srv *Server) browserErrorPage(next http.Handler, title, backPath, backText string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		held := &plainErrorHolder{ResponseWriter: w}
 		next.ServeHTTP(held, r)
@@ -40,11 +52,13 @@ func (srv *Server) signInErrorPage(next http.Handler) http.Handler {
 			return
 		}
 		var page bytes.Buffer
-		if err := signInErrorTemplate.Execute(&page, struct{ Message, LoginURL string }{
+		if err := browserErrorTemplate.Execute(&page, struct{ Title, Message, BackURL, BackText string }{
+			Title:    title,
 			Message:  strings.TrimSpace(held.message.String()),
-			LoginURL: srv.frontendURL(r.Context(), "/login", nil),
+			BackURL:  srv.frontendURL(r.Context(), backPath, nil),
+			BackText: backText,
 		}); err != nil {
-			slog.ErrorContext(r.Context(), "sign-in error page", "error", err)
+			slog.ErrorContext(r.Context(), "browser error page", "error", err)
 			page.Reset()
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")

@@ -26,9 +26,10 @@ func signUp(email, displayName, hash string) store.SignUp {
 	return store.SignUp{Email: email, DisplayName: displayName, PasswordHash: hash, PasswordHashVersion: version}
 }
 
-// throughProvider returns s with the GitHub account providerUserID as its identity.
+// throughProvider returns s with the GitHub account providerUserID as its identity. GitHub has
+// verified the address.
 func throughProvider(s store.SignUp, providerUserID string) store.SignUp {
-	s.Provider, s.ProviderUserID = "github", providerUserID
+	s.Provider, s.ProviderUserID, s.EmailVerified = "github", providerUserID, true
 	return s
 }
 
@@ -119,6 +120,10 @@ func TestSignUpUser_FirstUser(t *testing.T) {
 				first.PasswordHash.String != tc.hash || first.PasswordHash.Valid != (tc.hash != "") ||
 				int(first.PasswordHashVersion) != tc.hashVersion {
 				t.Errorf("first user = %+v, want the fields it signed up with", first)
+			}
+			// Only a provider says whether it verified the address.
+			if wantVerified := tc.hash == ""; first.EmailVerified != wantVerified {
+				t.Errorf("first user EmailVerified = %v, want %v", first.EmailVerified, wantVerified)
 			}
 			if first.IsSiteAdmin != tc.wantSiteAdmin {
 				t.Errorf("first user IsSiteAdmin = %v, want %v", first.IsSiteAdmin, tc.wantSiteAdmin)

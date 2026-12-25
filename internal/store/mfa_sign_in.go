@@ -43,9 +43,12 @@ type SignInSession struct {
 //
 // The code's row is locked first, then the earlier session and its tokens in the order
 // RefreshBrowserSession gives. This cannot deadlock: no transaction waits for a code's row
-// while it holds a session or token row. RemoveMFAMethod, ResetUserMFA and
+// while it holds a session or token row. RemoveMFAMethod, ResetUserMFA, setUserEmail and
 // CreateEmailOTPChallenge wait for one while they hold the users row, but FOR NO KEY UPDATE,
-// which does not block the FOR KEY SHARE that the inserts here take on it.
+// which does not block the FOR KEY SHARE that the inserts here take on it. UpdateSCIMUser alone
+// takes FOR UPDATE on it before setUserEmail, and only for an account without a password or
+// another sign-in identity, so without a sign-in in progress. If the identity went while its
+// user was entering a code, PostgreSQL may abort one of the two, and a retry succeeds.
 // Uses withBypassTx since it runs from sign-in before org context.
 func (s *Store) AcceptMFACode(ctx context.Context, userID uuid.UUID, code MFACode, session *SignInSession) (MFACodeResult, error) {
 	var res MFACodeResult

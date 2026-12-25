@@ -54,7 +54,7 @@ function mockGroupsSuccess(groups = [makeGroup()]) {
 function mockGroupsError() {
   mockGET.mockResolvedValueOnce({
     data: undefined,
-    error: { status: 500, detail: 'Internal Server Error' },
+    error: { status: 500, detail: 'internal error' },
   })
 }
 
@@ -383,7 +383,7 @@ describe('GroupsView', () => {
         const gets = holdOrgRequests(mockGET)
         await mountView()
         if (state === 'failed to load') {
-          await gets.answer(GROUPS_PATH, TEST_ORG_ID, problem(500, undefined, 'boom'))
+          await gets.answer(GROUPS_PATH, TEST_ORG_ID, problem(500, undefined, 'internal error'))
         }
         const created = makeGroup({ name: 'New Team' })
 
@@ -547,7 +547,7 @@ describe('GroupsView', () => {
       await deletes.answer(
         '/orgs/{org_id}/groups/{group_id}',
         TEST_ORG_ID,
-        problem(500, undefined, 'boom'),
+        problem(500, undefined, 'internal error'),
       )
 
       expect(bodyText()).toContain('Failed to delete group')
@@ -576,7 +576,7 @@ describe('GroupsView', () => {
       await flushPromises()
 
       mockDELETE.mockReset()
-      mockDELETE.mockResolvedValueOnce(problem(500, undefined, 'Server error'))
+      mockDELETE.mockResolvedValueOnce(problem(500, undefined, 'internal error'))
 
       await wrapper.find('[data-testid="delete-group-btn"]').trigger('click')
       await flushPromises()
@@ -639,7 +639,7 @@ describe('GroupsView', () => {
 
       answers[1]!(ok({ items: [makeMember({ email: 'later@example.com' })] }))
       await flushPromises()
-      answers[0]!(problem(500, undefined, 'boom'))
+      answers[0]!(problem(500, undefined, 'internal error'))
       await flushPromises()
 
       expect(bodyText()).toContain('later@example.com')
@@ -721,7 +721,7 @@ describe('GroupsView', () => {
         if (outcome === 'a thrown request') {
           await gets.fail(GROUPS_PATH, TEST_ORG_ID)
         } else {
-          await gets.answer(GROUPS_PATH, TEST_ORG_ID, problem(500, undefined, 'boom'))
+          await gets.answer(GROUPS_PATH, TEST_ORG_ID, problem(500, undefined, 'internal error'))
         }
 
         expect(wrapper.text()).toContain('Org B Group')

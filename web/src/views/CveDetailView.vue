@@ -6,6 +6,7 @@ import { ref, onMounted, computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { RouterLink } from 'vue-router'
 import client from '@/lib/api/client'
+import { problemMessage } from '@/lib/api/problems'
 import type { components } from '@/lib/api/schema'
 import { safeHref } from '@/lib/utils'
 import { formatCalendarDate } from '@/lib/dates'
@@ -71,6 +72,7 @@ const hasReferences = computed(() => {
 })
 
 async function fetchCve() {
+  const fallback = 'Failed to load CVE details. Please try again.'
   const currentFetchId = ++fetchId
   loading.value = true
   error.value = ''
@@ -86,14 +88,14 @@ async function fetchCve() {
       if (apiError && 'status' in apiError && apiError.status === 404) {
         notFound.value = true
       } else {
-        error.value = 'Failed to load CVE details. Please try again.'
+        error.value = problemMessage(apiError, fallback)
       }
       return
     }
     cve.value = data
   } catch {
     if (currentFetchId !== fetchId) return
-    error.value = 'Failed to load CVE details. Please try again.'
+    error.value = fallback
   } finally {
     if (currentFetchId === fetchId) loading.value = false
   }

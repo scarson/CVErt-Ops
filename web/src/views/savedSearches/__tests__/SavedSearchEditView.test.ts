@@ -460,6 +460,56 @@ describe('SavedSearchEditView', () => {
         expect(saves()).toEqual([{ query_json: all({ ...HIGH, value: 'low' }) }])
       })
 
+      it('puts the earlier ones back when they are chosen again after that', async () => {
+        await openEdit()
+        await get('condition-value').setValue('low')
+        changeElsewhere(all(NONE))
+        await submit()
+        await get('condition-value').setValue('high')
+        await submit()
+        expect(saves()).toEqual([{ query_json: all(HIGH) }])
+      })
+
+      it('shows the other changes after that, and puts back what the user chose', async () => {
+        await openEdit({ name: 'Before', is_shared: false })
+        await get('condition-value').setValue('low')
+        await get('search-shared').setValue(true)
+        answers[SEARCH] = ok(makeSavedSearch({ query_json: all(NONE), name: 'Theirs', is_shared: true }))
+        await submit()
+        expect(get('search-name').element.value).toBe('Theirs')
+        await get('search-shared').setValue(false)
+        await submit()
+        expect(saves()).toEqual([{ query_json: all({ ...HIGH, value: 'low' }), is_shared: false }])
+      })
+
+      it('says so before it replaces the name too', async () => {
+        await openEdit({ name: 'Before' })
+        await get('search-name').setValue('Mine')
+        await get('condition-value').setValue('low')
+        answers[SEARCH] = ok(makeSavedSearch({ query_json: all(NONE), name: 'Theirs' }))
+        await submit()
+        expect(saves()).toEqual([])
+        expect(get('form-error').text()).toContain('The name and conditions of this search were changed elsewhere')
+      })
+
+      it('says at the top that the search was shared meanwhile', async () => {
+        await openEdit({ is_shared: false })
+        await get('condition-value').setValue('low')
+        answers[SEARCH] = ok(makeSavedSearch({ query_json: all(NONE), is_shared: true }))
+        await submit()
+        expect(get('shared-notice').text()).toContain('This search is shared')
+      })
+
+      it('does not take sharing that was changed elsewhere for the user\'s', async () => {
+        await openEdit({ is_shared: false })
+        await get('condition-value').setValue('low')
+        answers[SEARCH] = ok(makeSavedSearch({ query_json: all(NONE), is_shared: true }))
+        await submit()
+        expect(get('search-shared').element.checked).toBe(true)
+        await submit()
+        expect(saves()).toEqual([{ query_json: all({ ...HIGH, value: 'low' }) }])
+      })
+
       it('saves when they were changed to the same', async () => {
         await openEdit()
         await get('condition-value').setValue('low')
@@ -503,6 +553,56 @@ describe('SavedSearchEditView', () => {
         expect(saves()).toEqual([])
         expect(get('form-error').text()).toBe('This search cannot be saved any more. It was deleted, or it is no longer shared.')
         expect(get('condition-value').element.value).toBe('low')
+      })
+    })
+
+    describe('whose answer was lost', () => {
+      const MAYBE = 'No answer came back, so the changes may have been saved all the same. You can save them again.'
+      const lost = problem(503, undefined, 'Could not reach the server. Check your connection and try again.')
+      const LOW = all({ ...HIGH, value: 'low' })
+
+      async function loseAnswer(after: unknown) {
+        await openEdit({ name: 'Before', is_shared: false })
+        await get('condition-value').setValue('low')
+        await get('search-shared').setValue(true)
+        api.PATCH.mockImplementationOnce(() => {
+          answers[SEARCH] = after
+          return Promise.resolve(lost)
+        })
+        await submit()
+        api.PATCH.mockClear()
+      }
+
+      it('shows the search when it turns out to be saved', async () => {
+        await loseAnswer(ok(makeSavedSearch({ name: 'Before', query_json: LOW, is_shared: true })))
+        await vi.waitFor(() => expect(path()).toBe('/saved-searches/search-001'))
+      })
+
+      it('says so when it is not saved, and saves again', async () => {
+        await loseAnswer(ok(makeSavedSearch({ name: 'Before', query_json: all(HIGH), is_shared: false })))
+        expect(get('form-error').text()).toBe(MAYBE)
+        await submit()
+        expect(saves()).toEqual([{ query_json: LOW, is_shared: true }])
+      })
+
+      it('sends only the part again that it sent before', async () => {
+        await openEdit({ name: 'Before' })
+        await get('search-name').setValue('Mine')
+        answers[SEARCH] = lost
+        api.PATCH.mockResolvedValue(lost)
+        await submit()
+        await submit()
+        expect(saves()).toEqual([{ name: 'Mine' }, { name: 'Mine' }])
+      })
+
+      it('sends the earlier values while it cannot tell what is saved', async () => {
+        await loseAnswer(lost)
+        expect(get('form-error').text()).toBe(MAYBE)
+        await get('condition-value').setValue('high')
+        await get('search-shared').setValue(false)
+        answers[SEARCH] = ok(makeSavedSearch({ name: 'Before', query_json: all(HIGH), is_shared: false }))
+        await submit()
+        expect(saves()).toEqual([{ query_json: all(HIGH), is_shared: false }])
       })
     })
 

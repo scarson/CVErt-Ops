@@ -4,6 +4,7 @@ package merge_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/merge"
+	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -350,6 +352,104 @@ func TestIngest_RenamesWithLateOrgDoNotDeadlock(t *testing.T) {
 		if got, want := alertEventCVEs(t, ctx, s, rule), []string{cve1, cve2}; !slices.Equal(got, want) {
 			t.Errorf("rule %s has events for %v, want %v", rule, got, want)
 		}
+	}
+}
+
+// TestIngest_RenameWaitsForResolve renames a CVE while a resolve of its alert event has
+// written the resolution delivery and not committed. The rename waits for the
+// organization's feed lock, which both take before any event row, so they do not deadlock.
+// The event is resolved and moves to the new ID, and its channel has one resolution, for
+// the ID the CVE had at the resolve.
+func TestIngest_RenameWaitsForResolve(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	const native, cveID = "GHSA-rename-resolve", "CVE-2026-30041"
+	mustIngest(t, s, withPackage(native, native, "rename-resolve"), "osv")
+	org := s.MustCreateOrg(t, ctx, "RenameResolveOrg").ID
+	rule := s.MustCreateAlertRule(t, ctx, org, "RenameResolveRule").ID
+	if err := s.SetAlertRuleStatus(ctx, org, rule, "active"); err != nil {
+		t.Fatalf("activate rule: %v", err)
+	}
+	channel, err := s.CreateNotificationChannel(ctx, org, uuid.New(), "RenameResolveChan", "webhook",
+		json.RawMessage(`{"url":"https://example.com/hook"}`), []byte("unused: nothing is sent"))
+	if err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+	if _, err := s.BindChannelToRule(ctx, rule, channel.ID, org); err != nil {
+		t.Fatalf("bind channel: %v", err)
+	}
+	if _, _, err := s.RecordAlertEvent(ctx, org, rule, native, "h", testutil.FirePayload(native)); err != nil {
+		t.Fatalf("RecordAlertEvent: %v", err)
+	}
+
+	const gateKey = 7340062
+	for _, ddl := range []string{
+		fmt.Sprintf(`CREATE FUNCTION test_resolution_gate() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			PERFORM pg_advisory_xact_lock_shared(%d);
+			RETURN NULL;
+		END
+		$$`, gateKey),
+		`CREATE TRIGGER test_resolution_gate AFTER INSERT ON notification_deliveries
+		FOR EACH ROW EXECUTE FUNCTION test_resolution_gate()`,
+	} {
+		if _, err := s.DB().ExecContext(ctx, ddl); err != nil {
+			t.Fatalf("create gate: %v", err)
+		}
+	}
+	gate, err := s.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin gate: %v", err)
+	}
+	defer func() { _ = gate.Rollback() }()
+	if _, err := gate.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1)", gateKey); err != nil {
+		t.Fatalf("hold gate: %v", err)
+	}
+
+	start := func(call func() error) (<-chan error, <-chan struct{}) {
+		res, done := make(chan error, 1), make(chan struct{})
+		go func() {
+			defer close(done)
+			res <- call()
+		}()
+		return res, done
+	}
+	resolved, resolveDone := start(func() error {
+		_, err := s.ResolveAlertEvent(ctx, rule, org, native,
+			&store.ResolutionDelivery{Payload: testutil.FirePayload(native), DebounceSeconds: 300})
+		return err
+	})
+	s.WaitForLockWait(t, ctx, "INSERT INTO notification_deliveries", resolveDone)
+	renamed, renameDone := start(func() error {
+		return merge.Ingest(ctx, s.Store, withPackage(cveID, native, "rename-resolve"), "osv")
+	})
+	s.WaitForLockWait(t, ctx, "LockAlertEventFeed", renameDone)
+	if err := gate.Commit(); err != nil {
+		t.Fatalf("release gate: %v", err)
+	}
+
+	if err := <-resolved; err != nil {
+		t.Errorf("ResolveAlertEvent: %v", err)
+	}
+	if err := <-renamed; err != nil {
+		t.Errorf("rename: %v", err)
+	}
+	if got, want := alertEventCVEs(t, ctx, s, rule), []string{cveID}; !slices.Equal(got, want) {
+		t.Errorf("events after the rename are for %v, want %v", got, want)
+	}
+	if open, err := s.GetUnresolvedAlertEventCVEs(ctx, rule, org); err != nil || len(open) != 0 {
+		t.Errorf("open events after the rename: %v, err %v; want none", open, err)
+	}
+	var sent string
+	if err := s.DB().QueryRowContext(ctx, `
+		SELECT string_agg(e->>'cve_id', ',') FROM notification_deliveries, jsonb_array_elements(payload) e
+		WHERE rule_id = $1 AND channel_id = $2 AND kind = 'resolution'`, rule, channel.ID).Scan(&sent); err != nil {
+		t.Fatalf("read resolution entries: %v", err)
+	}
+	if sent != native {
+		t.Errorf("resolution entries for %q, want one for %s", sent, native)
 	}
 }
 

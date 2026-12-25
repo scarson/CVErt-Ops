@@ -2,11 +2,12 @@
 <!-- ABOUTME: Fetches via typed API client; supports empty, loading, and error states. -->
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, useTemplateRef } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
 import { useOrgRequests } from '@/composables/useOrgRequests'
+import { useReturnFocus } from '@/composables/useReturnFocus'
 import { formatRelativeTime } from '@/lib/dates'
 import { hasRole } from '@/lib/roles'
 import CreateWatchlistDialog from '@/components/watchlist/CreateWatchlistDialog.vue'
@@ -45,6 +46,10 @@ const deleteTarget = ref<WatchlistEntry | null>(null)
 const deleteDialogOpen = ref(false)
 const deleting = ref(false)
 const deleteError = ref('')
+const returnFocus = useReturnFocus(
+  () => deleteDialogOpen.value,
+  useTemplateRef<HTMLHeadingElement>('heading'),
+)
 
 const canEdit = computed(() => hasRole(auth.activeOrg?.role, 'member'))
 
@@ -157,7 +162,7 @@ function truncate(text: string | undefined, max: number): string {
     <!-- Header -->
     <div class="flex items-center justify-between">
       <div>
-        <h1 class="text-2xl font-semibold tracking-tight">Watchlists</h1>
+        <h1 ref="heading" tabindex="-1" class="text-2xl font-semibold tracking-tight">Watchlists</h1>
         <p class="text-sm text-muted-foreground">
           Track packages and products for vulnerability monitoring
         </p>
@@ -270,7 +275,7 @@ function truncate(text: string | undefined, max: number): string {
 
     <!-- Delete confirmation dialog -->
     <AlertDialog :open="deleteDialogOpen" @update:open="deleteDialogOpen = deleting || $event">
-      <AlertDialogContent>
+      <AlertDialogContent @close-auto-focus="returnFocus">
         <AlertDialogHeader>
           <AlertDialogTitle>Are you sure?</AlertDialogTitle>
           <AlertDialogDescription>

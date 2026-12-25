@@ -336,7 +336,7 @@ func TestCommandsAgainstARealServer(t *testing.T) {
 		t.Logf("one event entry, expanded, is %d bytes", len(raw[0]))
 		eventID := got[0].ID
 
-		if _, err := f.db.ResolveAlertEvent(ctx, rule.ID, key.orgID, drupalCVE); err != nil {
+		if _, err := f.db.ResolveAlertEvent(ctx, rule.ID, key.orgID, drupalCVE, nil); err != nil {
 			t.Fatalf("resolve: %v", err)
 		}
 		got, c2, _ := poll(t, *c1)

@@ -353,13 +353,14 @@ func (s *Store) IsUserEnabled(ctx context.Context, userID uuid.UUID) (bool, erro
 	return enabled, nil
 }
 
-// UserAuthStatus holds the auth-relevant flags for a user.
+// UserAuthStatus holds what decides whether an access token of the user is accepted.
 type UserAuthStatus struct {
 	Enabled            bool
 	ForcePasswordReset bool
+	TokenVersion       int // a token issued at another version has been revoked
 }
 
-// GetUserAuthStatus returns the enabled and force_password_reset status for a user.
+// GetUserAuthStatus returns the user's UserAuthStatus, read in one statement.
 // Uses withBypassTx since it runs from auth middleware before org context.
 func (s *Store) GetUserAuthStatus(ctx context.Context, userID uuid.UUID) (*UserAuthStatus, error) {
 	var status UserAuthStatus
@@ -370,6 +371,7 @@ func (s *Store) GetUserAuthStatus(ctx context.Context, userID uuid.UUID) (*UserA
 		}
 		status.Enabled = row.Enabled
 		status.ForcePasswordReset = row.ForcePasswordReset
+		status.TokenVersion = int(row.TokenVersion)
 		return nil
 	})
 	if err != nil {

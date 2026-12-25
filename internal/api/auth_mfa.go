@@ -1531,28 +1531,16 @@ func (srv *Server) resolveEnrollmentUserID(ctx context.Context, accessToken, pen
 	return ctx, uuid.Nil, nil, huma.Error401Unauthorized("authentication required")
 }
 
-// accessTokenAccountActive reports whether the account an access token was
-// issued to is enabled and still at the token's token_version. Handlers that
-// read the access token cookie themselves, outside RequireAuthenticated, call
-// it so that disabling an account or invalidating its sessions takes effect
-// there too. A store error counts as inactive.
-func (srv *Server) accessTokenAccountActive(ctx context.Context, claims *auth.AccessClaims) bool {
-	user, err := srv.store.GetUserByID(ctx, claims.UserID)
-	if err != nil {
-		slog.ErrorContext(ctx, "access token: get user", "user_id", claims.UserID, "error", err)
-		return false
-	}
-	return user != nil && !user.DisabledAt.Valid && int(user.TokenVersion) == claims.TokenVersion
-}
-
-// activeAccessToken parses an access token and reports whether it is valid and its
-// account active (accessTokenAccountActive). For such a token it also returns ctx
-// with the token's user as the log user_id, as RequireAuthenticated does, so the
-// handler's later records name the caller. Otherwise it returns ctx unchanged.
+// activeAccessToken parses an access token and reports whether it is valid, its
+// account enabled and the account still at the token's token_version. Handlers that
+// read the access token cookie themselves, outside RequireAuthenticated, call it, so
+// that disabling an account or invalidating its sessions takes effect there too. For
+// such a token it also returns ctx with the token's user as the log user_id, as
+// RequireAuthenticated does, so the handler's later records name the caller.
+// Otherwise it returns ctx unchanged.
 func (srv *Server) activeAccessToken(ctx context.Context, token string) (context.Context, *auth.AccessClaims, bool) {
-	active, previous := srv.jwtVerifySecrets()
-	claims, err := auth.ParseAccessToken(token, active, previous)
-	if err != nil || !srv.accessTokenAccountActive(ctx, claims) {
+	claims, status, ok := srv.accessTokenOfEnabledUser(ctx, token)
+	if !ok || status.TokenVersion != claims.TokenVersion {
 		return ctx, nil, false
 	}
 	return logpkg.Enrich(ctx, "user_id", claims.UserID), claims, true

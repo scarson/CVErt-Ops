@@ -4,11 +4,12 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import { answerUnsavedChanges, isAskingAboutChanges } from '@/composables/useUnsavedChanges'
 import { useAuthStore } from '@/stores/auth'
 import type { GroupEntry } from '@/components/settings/GroupDialog.vue'
 import GroupDialog from '@/components/settings/GroupDialog.vue'
 import { clickTestId, findTestId, getInput, pressEscape, setInputValue } from '@/__tests__/dom'
-import { makeGroup, problem } from '@/__tests__/fixtures'
+import { makeGroup, ok, problem } from '@/__tests__/fixtures'
 import { holdOrgRequests } from '@/__tests__/requests'
 
 vi.mock('vue-router', async () => ({
@@ -32,17 +33,11 @@ vi.mock('@/lib/api/client', () => ({
 const TEST_ORG_ID = '00000000-0000-0000-0000-000000000001'
 
 function mockCreateSuccess(entry = makeGroup()) {
-  mockPOST.mockResolvedValueOnce({
-    data: entry,
-    error: undefined,
-  })
+  mockPOST.mockResolvedValueOnce(ok(entry))
 }
 
 function mockPatchSuccess(entry = makeGroup()) {
-  mockPATCH.mockResolvedValueOnce({
-    data: entry,
-    error: undefined,
-  })
+  mockPATCH.mockResolvedValueOnce(ok(entry))
 }
 
 let wrapper: VueWrapper
@@ -248,7 +243,50 @@ describe('GroupDialog', () => {
     expect(wrapper.emitted('update:open')).toBeUndefined()
 
     await requests.answer('/orgs/{org_id}/groups', TEST_ORG_ID, problem(500, undefined, 'boom'))
+    // What was typed is still there, so the app asks before it is lost.
     await pressEscape()
+    await flushPromises()
+    expect(wrapper.emitted('update:open')).toBeUndefined()
+    expect(isAskingAboutChanges.value).toBe(true)
+    answerUnsavedChanges(true)
+    await flushPromises()
+    expect(wrapper.emitted('update:open')).toEqual([[false]])
+  })
+
+  it('says that a group without an answer may have been created, and has the list loaded again', async () => {
+    await mountDialog()
+    await setInputValue('group-name-input', 'Security')
+    mockPOST.mockResolvedValueOnce(problem(504, undefined, 'Please try again.'))
+    await flushPromises()
+    await clickTestId('group-submit-btn')
+    await flushPromises()
+
+    expect(findTestId('group-error')?.textContent?.trim()).toBe(
+      'No answer came back, so the group may have been created all the same. Look for it in the list before you try again.',
+    )
+    expect(wrapper.emitted('unconfirmed')).toHaveLength(1)
+    expect(getInput('group-name-input').value).toBe('Security')
+  })
+
+  it('says that an edit without an answer may have been saved, and that it can be repeated', async () => {
+    await mountDialog({ group: makeGroup() })
+    await setInputValue('group-name-input', 'Security')
+    mockPATCH.mockResolvedValueOnce(problem(504, undefined, 'Please try again.'))
+    await flushPromises()
+    await clickTestId('group-submit-btn')
+    await flushPromises()
+
+    expect(findTestId('group-error')?.textContent?.trim()).toBe(
+      'No answer came back, so the changes may have been saved all the same. You can save them again.',
+    )
+    expect(wrapper.emitted('unconfirmed')).toHaveLength(1)
+  })
+
+  it('closes without a question when stored text only differs in the spaces around it', async () => {
+    await mountDialog({ group: makeGroup({ description: ' Dev team ' }) })
+    await pressEscape()
+    await flushPromises()
+    expect(isAskingAboutChanges.value).toBe(false)
     expect(wrapper.emitted('update:open')).toEqual([[false]])
   })
 })

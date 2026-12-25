@@ -69,6 +69,14 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  // Records an org the user created, for when their memberships could not be loaded after it.
+  // The server makes the creator its owner.
+  function addCreatedOrg({ org_id, name }: Pick<UserOrg, 'org_id' | 'name'>) {
+    if (!user.value) return
+    const org: UserOrg = { org_id, name, role: 'owner', suspended: false }
+    user.value = { ...user.value, orgs: [...(user.value.orgs ?? []), org] }
+  }
+
   function loadPersistedOrg() {
     const stored = localStorage.getItem(ACTIVE_ORG_KEY)
     if (stored) {
@@ -330,6 +338,7 @@ export const useAuthStore = defineStore('auth', () => {
     signInNotice,
     setActiveOrg,
     setOrgSuspended,
+    addCreatedOrg,
     loadPersistedOrg,
     fetchMe,
     login,

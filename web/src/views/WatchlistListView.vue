@@ -120,12 +120,13 @@ async function confirmDelete() {
   const id = deleteTarget.value.id
 
   try {
-    const { error: fetchError } = await client.DELETE('/orgs/{org_id}/watchlists/{id}', {
+    const { error: fetchError, response } = await client.DELETE('/orgs/{org_id}/watchlists/{id}', {
       params: { path: { org_id: orgId, id } },
     })
     if (!isCurrent()) return
 
-    if (!fetchError) {
+    // A 404 means that the watchlist is gone, for example by an earlier try whose answer was lost.
+    if (!fetchError || response.status === 404) {
       watchlists.value = watchlists.value.filter((w) => w.id !== id)
       deleteDialogOpen.value = false
       deleteTarget.value = null
@@ -264,6 +265,7 @@ function truncate(text: string | undefined, max: number): string {
       data-testid="create-watchlist-dialog"
       @update:open="createDialogOpen = $event"
       @created="onWatchlistCreated"
+      @unconfirmed="fetchWatchlists()"
     />
 
     <!-- Delete confirmation dialog -->

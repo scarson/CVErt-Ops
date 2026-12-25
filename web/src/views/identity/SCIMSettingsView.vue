@@ -16,7 +16,7 @@ import { useOrgResource } from '@/composables/useOrgResource'
 import { useOrgRole } from '@/composables/useOrgRole'
 import { usePageNotice } from '@/composables/usePageNotice'
 import client from '@/lib/api/client'
-import { problemMessage } from '@/lib/api/problems'
+import { isUnconfirmed, problemMessage } from '@/lib/api/problems'
 import { rememberFocus } from '@/lib/focus'
 import { scimBaseUrl } from '@/lib/identityUrls'
 import { useAuthStore } from '@/stores/auth'
@@ -37,7 +37,7 @@ const needsSSO = ref(false)
 const rotating = ref(false)
 const deleting = ref(false)
 
-const { data, status, message, reload } = useOrgResource(
+const { data, status, message, reload, refresh } = useOrgResource(
   (org_id, signal) =>
     client.GET('/orgs/{org_id}/sso/scim', { params: { path: { org_id } }, signal }),
   {
@@ -92,6 +92,13 @@ async function create() {
       )
       return
     }
+    if (isUnconfirmed(result.response)) {
+      void announceAfter(
+        reload,
+        'No answer came back, so SCIM provisioning may have been set up all the same. This page shows what is saved. If it was set up, rotate the token to see one.',
+      )
+      return
+    }
     needsSSO.value = result.response.status === 400
     createError.value = problemMessage(result.error, fallback)
   } catch {
@@ -110,6 +117,11 @@ async function rotate(): Promise<string | null> {
   if (result.response.status === 404) {
     if (rotatedFor === orgId.value) void onOutdated()
     return null
+  }
+  if (isUnconfirmed(result.response)) {
+    // Shows the prefix of the token that is stored.
+    if (rotatedFor === orgId.value) void refresh()
+    return 'No answer came back. The token may have been replaced all the same, and the replacement cannot be shown any more. Rotate again to see a token.'
   }
   if (!result.data) {
     return problemMessage(result.error, 'Could not rotate the token. Please try again.')

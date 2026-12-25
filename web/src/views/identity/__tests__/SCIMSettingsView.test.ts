@@ -324,6 +324,23 @@ describe('SCIMSettingsView', () => {
       expect(document.activeElement).toBe(wrapper.get('h1').element)
     })
 
+    it.each([
+      ['is there', () => ok(makeSCIMConfig()), 'scim-form'],
+      ['is not there', notConfigured, 'scim-create'],
+    ])('loads the page again after a set-up without an answer, when the configuration %s', async (_what, stored, shown) => {
+      answers[PATH] = notConfigured()
+      await mountPage()
+      answers[PATH] = stored()
+      mockPOST.mockResolvedValue(problem(504, undefined, 'Please try again.'))
+      await click('scim-create')
+
+      expect(findTestId(shown)).not.toBeNull()
+      expect(text('page-notice')).toBe(
+        'No answer came back, so SCIM provisioning may have been set up all the same. This page shows what is saved. If it was set up, rotate the token to see one.',
+      )
+      expect(document.activeElement).toBe(wrapper.get('h1').element)
+    })
+
     it.each(['save', 'rotation'])('shows that a configuration is gone after a %s', async (what) => {
       await mountPage()
       answers[PATH] = notConfigured()
@@ -426,11 +443,26 @@ describe('SCIMSettingsView', () => {
     it('keeps the dialog open when the rotation fails', async () => {
       await mountPage()
       await click('scim-rotate')
+      mockPOST.mockResolvedValue(problem(403, undefined, 'insufficient role'))
+      await click('confirm-action')
+
+      expect(text('confirm-error')).toBe('insufficient role')
+      expect(findTestId('one-time-secret')).toBeNull()
+    })
+
+    // The token that no answer brought cannot be read again, and another rotation makes one that can.
+    it('says that a rotation without an answer may have worked, and shows the prefix that is stored', async () => {
+      await mountPage()
+      await click('scim-rotate')
+      answers[PATH] = ok(makeSCIMConfig({ token_prefix: 'OTHERPREFIX' }))
       mockPOST.mockResolvedValue(problem(503, undefined, 'Could not reach the server.'))
       await click('confirm-action')
 
-      expect(text('confirm-error')).toBe('Could not reach the server.')
+      expect(text('confirm-error')).toBe(
+        'No answer came back. The token may have been replaced all the same, and the replacement cannot be shown any more. Rotate again to see a token.',
+      )
       expect(findTestId('one-time-secret')).toBeNull()
+      expect(text('scim-token-prefix')).toContain('OTHERPREFIX')
     })
 
     it('deletes after the organization name is typed', async () => {

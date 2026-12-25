@@ -277,6 +277,16 @@ describe('WatchlistListView', () => {
       expect(listedNames()).toEqual(['Newest', 'Older'])
     })
 
+    it('loads the list again after a create without an answer', async () => {
+      mockListSuccess([])
+      await mountView()
+      await flushPromises()
+      mockListSuccess([makeWatchlist({ id: 'wl-new', name: 'Newest' })])
+      wrapper.findComponent({ name: 'CreateWatchlistDialog' }).vm.$emit('unconfirmed')
+      await flushPromises()
+      expect(listedNames()).toEqual(['Newest'])
+    })
+
     it.each(['are still loading', 'failed to load'])(
       'loads the list again after a create when the rows %s',
       async (state) => {
@@ -529,16 +539,28 @@ describe('WatchlistListView', () => {
       expect(findTestId('confirm-delete-btn')).toBeNull()
     })
 
+    // The answer to an earlier try can be lost after the server deleted the watchlist.
+    it('removes a watchlist that the server no longer has', async () => {
+      mockListSuccess([makeWatchlist({ name: 'Survivor' })])
+      await mountView()
+      await flushPromises()
+      mockDELETE.mockResolvedValueOnce(problem(404, undefined, 'not found'))
+      await clickTestId('delete-watchlist-btn')
+      await flushPromises()
+      await clickTestId('confirm-delete-btn')
+      await flushPromises()
+
+      expect(findTestId('confirm-delete-btn')).toBeNull()
+      expect(wrapper.text()).not.toContain('Survivor')
+    })
+
     it('keeps watchlist in list and shows error when DELETE fails', async () => {
       mockListSuccess([makeWatchlist({ id: 'wl-1', name: 'Survivor' })])
       await mountView()
       await flushPromises()
 
       mockDELETE.mockReset()
-      mockDELETE.mockResolvedValueOnce({
-        data: undefined,
-        error: { status: 500, detail: 'Server error' },
-      })
+      mockDELETE.mockResolvedValueOnce(problem(500, undefined, 'Server error'))
 
       await wrapper.find('[data-testid="delete-watchlist-btn"]').trigger('click')
       await flushPromises()

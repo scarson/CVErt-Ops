@@ -250,7 +250,7 @@ func TestAdapter_NullByteSanitized(t *testing.T) {
 
 // TestAdapter_SkipsRecordsWithoutACVEID verifies that a record whose mapped
 // cve_id, with surrounding whitespace trimmed, is not a CVE ID is skipped. A CVE ID holding invalid UTF-8 would fail
-// the merge's lookups (SQLSTATE 22021) and stop the feed at that page.
+// the merge's lookups (SQLSTATE 22021) and cost the feed the record.
 func TestAdapter_SkipsRecordsWithoutACVEID(t *testing.T) {
 	t.Parallel()
 

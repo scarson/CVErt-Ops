@@ -475,8 +475,8 @@ func (a *Adapter) nextOffsetPage(cur *cursor, recordCount int) (lastPage bool, n
 // is unmapped or absent, and drops a non-finite score with a warning: gjson's
 // Float parses a string value with strconv.ParseFloat, which accepts NaN and
 // infinity spellings, and turns a number too large for float64 into +Inf. A
-// non-finite score cannot be marshaled to JSON, so it would fail merge.Ingest
-// and stop the feed run.
+// non-finite score cannot be marshaled to JSON, so merge.Ingest would
+// refuse the whole record.
 func (a *Adapter) mapScore(raw, field, cveID string) *float64 {
 	path, ok := a.cfg.Mapping.Fields[field]
 	if !ok {

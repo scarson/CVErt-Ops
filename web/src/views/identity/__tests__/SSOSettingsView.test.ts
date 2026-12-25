@@ -775,13 +775,9 @@ describe('SSOSettingsView', () => {
       await mountWith(makeSSO())
       const origin = window.location.origin
 
-      expect(getInput('sso-link-address').value).toBe(`${origin}/api/v1/orgs/org-1/sso/link`)
+      expect(getInput('sso-link-address').value).toBe(`${origin}/orgs/org-1/sso/link`)
       expect(getInput('sso-sign-in-address').value).toBe(`${origin}/api/v1/auth/oidc/sso-001/login`)
-      const link = findTestId('sso-link-account') as HTMLAnchorElement
-      expect(link.getAttribute('href')).toBe(`${origin}/api/v1/orgs/org-1/sso/link`)
-      expect(link.target).toBe('_blank')
-      expect(link.rel).toBe('noopener')
-      expect(wrapper.text()).toContain('{"status":"linked"}')
+      expect(findTestId('sso-link-account')?.getAttribute('href')).toBe('/orgs/org-1/sso/link')
     })
 
     it('gives none while the saved connection is disabled', async () => {

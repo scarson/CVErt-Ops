@@ -114,10 +114,11 @@ SELECT is_site_admin FROM users WHERE id = $1;
 SELECT CAST(disabled_at IS NULL AS boolean) AS enabled FROM users WHERE id = $1;
 
 -- name: GetUserAuthStatus :one
--- Returns enabled status and force_password_reset flag. Used by auth middleware.
+-- Returns what decides whether the user's access token is accepted. Used by auth middleware.
 SELECT
   CAST(disabled_at IS NULL AS boolean) AS enabled,
-  force_password_reset
+  force_password_reset,
+  token_version
 FROM users WHERE id = $1;
 
 -- name: RecordLoginFailure :one

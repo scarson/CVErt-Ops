@@ -202,20 +202,22 @@ func (q *Queries) GetRefreshToken(ctx context.Context, jti uuid.UUID) (RefreshTo
 const getUserAuthStatus = `-- name: GetUserAuthStatus :one
 SELECT
   CAST(disabled_at IS NULL AS boolean) AS enabled,
-  force_password_reset
+  force_password_reset,
+  token_version
 FROM users WHERE id = $1
 `
 
 type GetUserAuthStatusRow struct {
 	Enabled            bool
 	ForcePasswordReset bool
+	TokenVersion       int32
 }
 
-// Returns enabled status and force_password_reset flag. Used by auth middleware.
+// Returns what decides whether the user's access token is accepted. Used by auth middleware.
 func (q *Queries) GetUserAuthStatus(ctx context.Context, id uuid.UUID) (GetUserAuthStatusRow, error) {
 	row := q.db.QueryRowContext(ctx, getUserAuthStatus, id)
 	var i GetUserAuthStatusRow
-	err := row.Scan(&i.Enabled, &i.ForcePasswordReset)
+	err := row.Scan(&i.Enabled, &i.ForcePasswordReset, &i.TokenVersion)
 	return i, err
 }
 

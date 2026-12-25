@@ -42,6 +42,9 @@ type accessRule struct {
 func publicOp() accessRule        { return accessRule{kind: accessPublic} }
 func ownCredentialOp() accessRule { return accessRule{kind: accessOwnCredential} }
 func sessionOp() accessRule       { return accessRule{kind: accessSession} }
+func sessionRoleOp(role string) accessRule {
+	return accessRule{kind: accessSession, minRole: role}
+}
 func siteAdminOp() accessRule {
 	return accessRule{kind: accessSession, minRole: roleSiteAdmin}
 }
@@ -155,7 +158,8 @@ var operationAccess = map[string]accessRule{
 	"PATCH /orgs/{org_id}/sso":                          roleOp("owner"),
 	"DELETE /orgs/{org_id}/sso":                         roleOp("owner"),
 	"PUT /orgs/{org_id}/sso/domains":                    roleOp("owner"),
-	"GET /orgs/{org_id}/sso/link":                       roleOp("member"),
+	"GET /orgs/{org_id}/sso/link":                       sessionRoleOp("member"),
+	"POST /orgs/{org_id}/sso/link":                      sessionRoleOp("member"),
 	"POST /orgs/{org_id}/sso/scim":                      roleOp("owner"),
 	"GET /orgs/{org_id}/sso/scim":                       roleOp("admin"),
 	"PATCH /orgs/{org_id}/sso/scim":                     roleOp("owner"),

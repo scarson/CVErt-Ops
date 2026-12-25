@@ -141,6 +141,25 @@ func typedProblem(status int, problemType, detail string) error {
 	}
 }
 
+// writeStatusError writes, from a chi handler, the error a huma handler would return: its
+// headers and its problem. An error that is no problem is written as a 500 without its text.
+func writeStatusError(w http.ResponseWriter, err error) {
+	if withHeaders, ok := errors.AsType[huma.HeadersError](err); ok {
+		for name, values := range withHeaders.GetHeaders() {
+			for _, v := range values {
+				w.Header().Add(name, v)
+			}
+		}
+	}
+	problem, ok := errors.AsType[*huma.ErrorModel](err)
+	if !ok {
+		slog.Error("error without a problem response", "error", err)
+		writeProblem(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	writeEncoded(w, problem.Status, "application/problem+json", problem)
+}
+
 // decodeJSON decodes the request body into dst and reports whether it succeeded.
 // On failure it has already written the problem response: 413 for a body over
 // the request size limit, 422 for an object member that dst does not define,

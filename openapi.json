@@ -6515,6 +6515,70 @@
         ],
         "type": "object"
       },
+      "SsoLinkEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "email": {
+            "description": "The email address the provider gave with the identity; empty if it gave none that can be stored.",
+            "type": "string"
+          },
+          "linked_at": {
+            "description": "When the identity was linked.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "linked_at"
+        ],
+        "type": "object"
+      },
+      "SsoLinkPageResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/SsoLinkPageResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "display_name": {
+            "description": "Name the org's owner gave the SSO connection.",
+            "type": "string"
+          },
+          "enabled": {
+            "description": "False when the connection is disabled: it takes no link and no sign-in.",
+            "type": "boolean"
+          },
+          "issuer_url": {
+            "description": "The identity provider. Whoever runs it can sign in as the user of any identity linked to it.",
+            "type": "string"
+          },
+          "links": {
+            "description": "The caller's own identities linked through the connection.",
+            "items": {
+              "$ref": "#/components/schemas/SsoLinkEntry"
+            },
+            "type": "array"
+          },
+          "org_name": {
+            "description": "Name of the organization.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "org_name",
+          "display_name",
+          "issuer_url",
+          "enabled",
+          "links"
+        ],
+        "type": "object"
+      },
       "SsoResponse": {
         "additionalProperties": false,
         "properties": {
@@ -6579,6 +6643,56 @@
           "domains",
           "created_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "StartSSOLinkBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/StartSSOLinkBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "current_password": {
+            "description": "Current password. Required for an account that has one",
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          },
+          "issuer_url": {
+            "description": "The issuer_url the user was shown and agreed to. If the connection has another one by now, the answer is 409.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "issuer_url"
+        ],
+        "type": "object"
+      },
+      "StartSSOLinkResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/StartSSOLinkResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "authorization_url": {
+            "description": "The identity provider's address to open in the same browser within 5 minutes.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "authorization_url"
         ],
         "type": "object"
       },
@@ -15807,8 +15921,8 @@
     },
     "/orgs/{org_id}/sso/link": {
       "get": {
-        "description": "Redirects the browser to the identity provider. The provider returns to /auth/oidc/link-callback.",
-        "operationId": "link-sso-identity",
+        "description": "What the web app shows a member before they link: the org, the connection, its issuer and the member's own linked identities. It starts nothing.",
+        "operationId": "get-sso-link",
         "parameters": [
           {
             "description": "Organization ID",
@@ -15823,19 +15937,79 @@
           }
         ],
         "responses": {
-          "302": {
+          "200": {
             "content": {
-              "text/html": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/SsoLinkPageResponse"
                 }
               }
             },
-            "description": "Found",
-            "headers": {
-              "Location": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
                 "schema": {
-                  "description": "Identity provider authorization URL",
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Describe the org's SSO connection to a member who may link to it",
+        "tags": [
+          "SSO"
+        ],
+        "x-api-key-scopes": [],
+        "x-min-role": "member"
+      },
+      "post": {
+        "description": "A user whose account has a password sends current_password. One whose account has none must have signed in at most 10 minutes ago; otherwise the answer is 403 with problem type urn:cvert:error:recent-sign-in-required: sign out, sign in again and repeat the request. The answer sets a cookie that lets this browser session finish this link once, within 5 minutes. The provider returns the browser to /auth/oidc/link-callback, which sends it on to the web app's link page.",
+        "operationId": "start-sso-link",
+        "parameters": [
+          {
+            "description": "Organization ID",
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "description": "Organization ID",
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartSSOLinkBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartSSOLinkResponse"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "description": "The started link, sent to the callback only.",
                   "type": "string"
                 }
               }
@@ -15854,19 +16028,14 @@
         },
         "security": [
           {
-            "bearerAuth": []
-          },
-          {
             "cookieAuth": []
           }
         ],
-        "summary": "Start linking the caller's account to the org's SSO identity",
+        "summary": "Start linking the caller's account to an identity at the org's SSO provider",
         "tags": [
           "SSO"
         ],
-        "x-api-key-scopes": [
-          "full"
-        ],
+        "x-api-key-scopes": [],
         "x-min-role": "member"
       }
     },

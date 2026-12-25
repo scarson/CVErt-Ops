@@ -16,6 +16,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/auth"
 	logpkg "github.com/scarson/cvert-ops/internal/log"
 	"github.com/scarson/cvert-ops/internal/secure"
+	"github.com/scarson/cvert-ops/internal/store"
 )
 
 // jwtSecret returns the active JWT signing secret.
@@ -49,10 +50,29 @@ func (srv *Server) jwtVerifySecrets() (active, previous []byte) {
 	return []byte(srv.cfg.JWTSecret), previous
 }
 
+// accessTokenOfEnabledUser parses an access token and reads its user's auth status. It
+// returns false for a token that is invalid or whose user is disabled or cannot be read.
+// The caller compares status.TokenVersion with the token's: a token at another version
+// has been revoked, by a password change for example, and authenticates nobody.
+func (srv *Server) accessTokenOfEnabledUser(ctx context.Context, token string) (*auth.AccessClaims, *store.UserAuthStatus, bool) {
+	active, previous := srv.jwtVerifySecrets()
+	claims, err := auth.ParseAccessToken(token, active, previous)
+	if err != nil {
+		return nil, nil, false
+	}
+	status, err := srv.store.GetUserAuthStatus(ctx, claims.UserID)
+	if err != nil {
+		slog.ErrorContext(ctx, "auth: check user status", "user_id", claims.UserID, "error", err)
+		return nil, nil, false
+	}
+	return claims, status, status.Enabled
+}
+
 // RequireAuthenticated returns a middleware that requires a valid JWT access-token
-// cookie or an API key Bearer token. On success it injects ctxUserID, and for API
-// keys also ctxAPIKeyRole, ctxAPIKeyOrgID, ctxAPIKeyID and ctxAPIKeyScope, into the
-// request context. An API key whose scope does not allow the matched route gets a
+// cookie, issued at its user's current token_version, or an API key Bearer token. On
+// success it injects ctxUserID into the request context, for a cookie also
+// ctxSessionID, and for API keys also ctxAPIKeyRole, ctxAPIKeyOrgID, ctxAPIKeyID and
+// ctxAPIKeyScope. An API key whose scope does not allow the matched route gets a
 // 403 key-scope problem (see tryAPIKeyAuth).
 func (srv *Server) RequireAuthenticated() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
@@ -72,23 +92,13 @@ func (srv *Server) RequireAuthenticated() func(http.Handler) http.Handler {
 				writeProblem(w, http.StatusUnauthorized, "unauthorized")
 				return
 			}
-			active, previous := srv.jwtVerifySecrets()
-			claims, err := auth.ParseAccessToken(cookie.Value, active, previous)
-			if err != nil {
+			claims, authStatus, ok := srv.accessTokenOfEnabledUser(r.Context(), cookie.Value)
+			if !ok {
 				writeProblem(w, http.StatusUnauthorized, "unauthorized")
 				return
 			}
-			// Reject disabled users and enforce force_password_reset.
-			authStatus, err := srv.store.GetUserAuthStatus(r.Context(), claims.UserID)
-			if err != nil {
-				slog.ErrorContext(r.Context(), "auth: check user status", "user_id", claims.UserID, "error", err)
-				writeProblem(w, http.StatusUnauthorized, "unauthorized")
-				return
-			}
-			if !authStatus.Enabled {
-				writeProblem(w, http.StatusUnauthorized, "unauthorized")
-				return
-			}
+			// Before the version check: a forced reset also revokes the user's tokens, and
+			// this refusal is what tells the web app to have the user sign in and set one.
 			if authStatus.ForcePasswordReset {
 				path := r.URL.Path
 				allowed := strings.HasSuffix(path, "/auth/change-password") ||
@@ -100,7 +110,12 @@ func (srv *Server) RequireAuthenticated() func(http.Handler) http.Handler {
 					return
 				}
 			}
+			if authStatus.TokenVersion != claims.TokenVersion {
+				writeProblem(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
 			ctx := context.WithValue(r.Context(), ctxUserID, claims.UserID)
+			ctx = context.WithValue(ctx, ctxSessionID, claims.SessionID)
 			ctx = logpkg.Enrich(ctx, "user_id", claims.UserID)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})

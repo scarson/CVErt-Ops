@@ -28,7 +28,7 @@ This document serves three audiences. Start here, then go directly to the sectio
 | 2 | [Database & Query Patterns](#2-database--query-patterns) | Store methods, migrations, SQL, RLS, transaction helpers | DB-1 – DB-30 | §2.C |
 | 3 | [Authentication & Security](#3-authentication--security) | Auth, OAuth, JWT, API keys, MFA, lockout, secrets, DBSC | AUTH-1 – AUTH-38 | §3.C |
 | 4 | [API Design & HTTP](#4-api-design--http) | HTTP handlers, middleware, pagination, validation | API-1 – API-19 | §4.C |
-| 5 | [Notification & Alert Evaluation](#5-notification--alert-evaluation) | Alerts, delivery, webhooks, fan-out, debounce | NOTIFY-1 – NOTIFY-28 | §5.C |
+| 5 | [Notification & Alert Evaluation](#5-notification--alert-evaluation) | Alerts, delivery, webhooks, fan-out, debounce | NOTIFY-1 – NOTIFY-29 | §5.C |
 | 6 | [Architecture & Operations](#6-architecture--operations) | Startup, config, deployment, scheduling, cross-cutting | ARCH-1 – ARCH-49 | §6.C |
 | A | [Historical Changelog](#appendix-a-historical-changelog) | Provenance, validation dates, review process meta-observations | — | — |
 | B | [Unified Summary Table](#appendix-b-unified-summary-table) | All pitfalls at a glance, with severity and status | — | — |
@@ -2524,6 +2524,18 @@ The same lock waits moved fire times. A new event took `now()` for `first_fired_
 
 ---
 
+### NOTIFY-29: A Long Job Finished by Status Alone, and Its Second Request Dropped
+
+**The Flaw:** An activation scan read a rule, scanned the CVE corpus with it, and then ran `UPDATE ... SET status = 'active' WHERE status = 'activating'`. While it ran, a user could disable the rule, change its conditions and enable it again, which put the rule back in `activating`. The status was the expected one, so the scan of the former conditions activated the rule, or marked it `error` if it failed. Enabling the rule enqueued an activation, but `EnqueueJob` inserts nothing while a job with the same `lock_key` is running, and returns no error.
+
+**Why It Matters:** The rule was active although no scan had read its conditions. CVEs that already matched had no event, so evaluating one again at the same `material_hash` sent an alert for a historical match. The dropped request also lost activations with no edit during the scan: a request made after the job had set the rule's status and before the job was recorded as finished left the rule in `activating` until the sweeper marked it `error`.
+
+**The Fix:** `FinishAlertRuleActivation` (`internal/store/queries/alert_rules.sql`) compares the status and every column the rule is compiled from with the values the scan read, in the `UPDATE` that sets the status. `EnqueueJobOrRerun` (`internal/store/queries/jobs.sql`) has a running job run once more, and `CompleteJob` and `FailJob` honour that in the statement that ends the run, so no request falls between them. Runs with one lock key stay one after the other. A run that finds nothing to do returns at once. Tests: `internal/alert/activation_definition_test.go`, `internal/api/alert_rules_activation_test.go` and `TestEnqueueJobOrRerun`.
+
+**The Lesson:** A status that can leave a value and come back does not prove that nothing changed. When a long job writes its result, compare the input it read, in the statement that writes. When a job reads its input at its start, a request that arrives during the run is a request for another run: NEVER drop it because the lock key is taken. `EnqueueJob` is right only where a running job will do the requested work anyway or the next scheduled run will.
+
+---
+
 ### Review Checklist
 
 - [ ] Activation scan runs in silent mode (writes `alert_events` but does NOT enqueue notification deliveries)?
@@ -2550,6 +2562,7 @@ The same lock waits moved fire times. A new event took `now()` for `first_fired_
 - [ ] State that decides each event of a long run (such as org suspension) is read in the transaction that writes the event, under a lock the state change waits for, not taken from the value read when the run loaded its rules; and a timestamp that orders writes is taken after those locks (`statement_timestamp()`, not `now()`) (NOTIFY-26)?
 - [ ] Whether an alert event's fan-out is still owed is read from the event (`fanout_payload` not null on an open event), and the claim that clears it commits with the deliveries; nothing infers a fan-out from delivery rows or their timestamps (NOTIFY-27)?
 - [ ] Every occurrence of a recurring schedule is built from the stored time of day and a calendar date, never from the previous occurrence, and is tested at a time a clock change skips (NOTIFY-28)?
+- [ ] A long job writes its result only if the input it read is unchanged, compared in the writing statement and not by status alone, and a request that arrives while the job runs causes another run (`EnqueueJobOrRerun`) (NOTIFY-29)?
 
 ### See Also
 - Webhook SSRF and redirect bypass: see AUTH-17
@@ -3393,6 +3406,7 @@ These findings were predictive. Many proved accurate when implementation began; 
 | 2026-12-22 | CPE watchlists with many items | Database (DB-30) | Empirical — a rule with 200 CPE items took 85 s of CPU time for 5,000 candidate CVEs, because the planner expected about one item; measured on 200,000 CVEs and 1,000,000 CPEs |
 | 2026-12-22 | Review of the organisation API | API (API-18) | Empirical — with both requests held at the lock, one of two PATCHes of a resource was lost and two creates passed a limit with room for one |
 | 2026-12-22 | Review of the operations and rule values change | API (API-19) | Empirical — a test that required the text of a json/v2 decode error passed in one process and failed in the next |
+| 2026-12-25 | Rule edited during its activation scan | Notification (NOTIFY-29) | Empirical — a rule disabled, changed and enabled during its scan became active with no scan of its conditions, and the second activation job was dropped |
 
 ## A.3 Meta-Observations on the Review Process
 
@@ -3436,10 +3450,10 @@ All pitfalls by domain, with entry count and key themes. For detailed status per
 | §2 Database & Query | DB-1 – DB-30 | EPSS two-statement pattern + advisory locks, FTS isolation, RLS dual-layer (org_id + SET LOCAL), transaction helper selection, IS DISTINCT FROM guards, CREATE INDEX CONCURRENTLY, soft-delete partial indexes, ANY() arrays, nullable zero-value, bounded btree keys over feed text, cleanup deletes and upserts safe against a concurrent writer, literal prefixes without LIKE |
 | §3 Auth & Security | AUTH-1 – AUTH-38 | JWT WithValidMethods, argon2 semaphore (non-blocking), refresh JTI + theft detection, OAuth state/nonce, API keys (opaque + sha256), webhook HMAC + redirect SSRF, identity by provider_user_id, atomic token consumption, security code dedup, enumeration-safe error paths, in-memory state eviction/normalization, DBSC status codes and single-use challenges, registration bound by challenge and refresh cookie, no session end from unauthenticated refusals, 503 for server faults, earlier session ended on hand-over to another identity, org-configured identity provider URLs fetched only through the SSRF-safe client, credential-bearing request IDs replaced before adoption |
 | §4 API & HTTP | API-1 – API-19 | WithoutCancel for background goroutines, PATCH pointer types, RequestSize + Slowloris timeouts, keyset pagination composite cursor, pgx SimpleProtocol, unique constraint → 409, PATCH/POST validation parity, API contract consistency, admin dynamic resource discovery, commit-order polling cursor, fresh context for in-process dispatch, one decoder for a value validated and used in different places, validator and decoder agreeing on member names (security: API-15), `UnmarshalJSONFrom` for v2 strictness, `omitzero` + `nullable:"false"`, own wording for json/v2 errors |
-| §5 Notification & Alert | NOTIFY-1 – NOTIFY-28 | Activation scan (silent + async + paginated + zombie sweep), EPSS separate evaluator, dry-run isolation, rejected CVE filter, webhook delivery (3-phase + timeout + MaxConnsPerHost + body drain), fan-out (WaitGroup + per-channel continue), debounce, soft-delete channels, retry jitter, evaluator cursor re-scan window, digest re-scan window with sent-version list, digest total count beyond the row limit, digest claim held for the whole run, alert debounce index over open batches only, per-event state read in the writing transaction, fan-out obligation recorded on the event and claimed with its deliveries, recurring runs built from their calendar date |
+| §5 Notification & Alert | NOTIFY-1 – NOTIFY-29 | Activation scan (silent + async + paginated + zombie sweep), EPSS separate evaluator, dry-run isolation, rejected CVE filter, webhook delivery (3-phase + timeout + MaxConnsPerHost + body drain), fan-out (WaitGroup + per-channel continue), debounce, soft-delete channels, retry jitter, evaluator cursor re-scan window, digest re-scan window with sent-version list, digest total count beyond the row limit, digest claim held for the whole run, alert debounce index over open batches only, per-event state read in the writing transaction, fan-out obligation recorded on the event and claimed with its deliveries, recurring runs built from their calendar date, long job result tied to the input it read |
 | §6 Architecture & Ops | ARCH-1 – ARCH-49 | RLS deployment config, timezone/automemlimit/SimpleProtocol imports, migration locks, DST-safe scheduling, connection pool sizing, statement timeout, rate limiter eviction, feature flag enforcement points, infrastructure-consumer connection, silent error suppression, config constant invariants, goroutine lifecycle (WithoutCancel + join + semaphore + timeout), stable bytes for hash inputs (v1 marshal, RFC 8785, v2 map order), hash inputs reduced to what is material |
 
-**Total: 192 pitfall IDs across 6 domains (FEED 29, DB 30, AUTH 38, API 18, NOTIFY 28, ARCH 49); DB-23 and ARCH-27 point to other entries.**
+**Total: 194 pitfall IDs across 6 domains (FEED 29, DB 30, AUTH 38, API 19, NOTIFY 29, ARCH 49); DB-23 and ARCH-27 point to other entries.**
 
 ---
 

@@ -100,11 +100,11 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-25 — 1 round (Astra turn 031, plan and diff together): two should-fixes (two more gaps, in shapes the search cannot see) and one nit on the log, all applied
-**Overall:** 1/1 phases shipped.
+**Overall:** 1/1 phases shipped; PR #592 merged at `13fa6020` on 2026-12-25.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — count checks before the loops | ✅ Shipped | `723e0272`, `498f9e66` | PR to follow |
+| 1 — count checks before the loops | ✅ Shipped | `723e0272`, `498f9e66` | PR #592 merged at `13fa6020` |
 
 ### Deviations
 - Phase 1: two tests were added after Astra turn 031. Their checks were skipped, or passed, when a lookup found nothing. See the second table in Phase 1.
@@ -124,7 +124,7 @@ Most hits range over fixtures or goroutine results, or sit beside a check that f
 
 ## Phase 1 — count checks before the loops
 
-**Execution Status:** ✅ SHIPPED at `723e0272` and `498f9e66` on 2026-12-25 (PR to dev to follow; merge SHA recorded after merge)
+**Execution Status:** ✅ SHIPPED at `723e0272` and `498f9e66` on 2026-12-25 (PR #592 merged at `13fa6020`)
 
 No open PR changed these files at 2026-12-25T09:11Z (`gh pr list`); PR #539 holds `org_test.go`, `org_invitation_accept_test.go` and `scim_users_test.go`, where the search found no instance.
 

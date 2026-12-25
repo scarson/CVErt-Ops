@@ -554,15 +554,17 @@ func TestEvaluator_CVEWithoutStatus(t *testing.T) {
 
 	paths := []struct {
 		name string
-		run  func(ctx context.Context, ev *alert.Evaluator, ruleID, orgID uuid.UUID) error
+		// status is the rule's status when run is called.
+		status string
+		run    func(ctx context.Context, ev *alert.Evaluator, ruleID, orgID uuid.UUID) error
 	}{
-		{"Realtime", func(ctx context.Context, ev *alert.Evaluator, _, _ uuid.UUID) error {
+		{"Realtime", "active", func(ctx context.Context, ev *alert.Evaluator, _, _ uuid.UUID) error {
 			return ev.EvaluateRealtime(ctx, cveID)
 		}},
-		{"Batch", func(ctx context.Context, ev *alert.Evaluator, _, _ uuid.UUID) error {
+		{"Batch", "active", func(ctx context.Context, ev *alert.Evaluator, _, _ uuid.UUID) error {
 			return ev.EvaluateBatch(ctx)
 		}},
-		{"Activation", func(ctx context.Context, ev *alert.Evaluator, ruleID, orgID uuid.UUID) error {
+		{"Activation", "activating", func(ctx context.Context, ev *alert.Evaluator, ruleID, orgID uuid.UUID) error {
 			return ev.EvaluateActivation(ctx, ruleID, orgID)
 		}},
 	}
@@ -575,7 +577,9 @@ func TestEvaluator_CVEWithoutStatus(t *testing.T) {
 			orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 			ingestWithoutStatus(t, ctx, tdb)
 			rule := mustRule(t, ctx, tdb.Store, orgID, "and", cvssCondition, nil)
-			activateRule(t, ctx, tdb.Store, orgID, rule.ID)
+			if err := tdb.SetAlertRuleStatus(ctx, orgID, rule.ID, path.status); err != nil {
+				t.Fatalf("set rule %s: %v", path.status, err)
+			}
 
 			if err := path.run(ctx, ev, rule.ID, orgID); err != nil {
 				t.Fatalf("evaluate: %v", err)

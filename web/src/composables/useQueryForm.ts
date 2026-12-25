@@ -51,15 +51,18 @@ export function useQueryForm(options: {
   const { stored, form, editor, back, queryAt, locations, fallback, otherChanges } = options
   const router = useRouter()
 
+  // The record as the server is known to have it, which decides what a save sends.
+  const known = shallowRef(stored)
   const name = ref(stored?.name ?? '')
+  const nameChanged = computed(() => name.value !== (known.value?.name ?? ''))
   /** The query as the editor gives it: null while it is unfinished. */
   const edited = shallowRef<EditedQuery>({ query: null, blocked: true, touched: false })
   const queryChanged = computed(() => {
     const { query } = edited.value
-    return !stored || !query || !sameQuery(query, stored.query)
+    return !known.value || !query || !sameQuery(query, known.value.query)
   })
   const { release } = useUnsavedChanges(
-    () => name.value !== (stored?.name ?? '') || otherChanges() || (edited.value.touched && queryChanged.value),
+    () => nameChanged.value || otherChanges() || (edited.value.touched && queryChanged.value),
   )
   /** The errors of a refused save that belong to the query, for the editor. */
   const queryErrors = shallowRef<FieldError[]>([])
@@ -95,18 +98,33 @@ export function useQueryForm(options: {
     queryChanged.value && replacesQuery !== null && replacesQuery(latest, edited.value.query!)
 
   /**
+   * Goes on from the record as it was just read, so that choosing an earlier value again is a change
+   * too. A name that was not edited follows the server. The editor keeps showing the query it was
+   * opened with, so one that was not edited is still compared with that, and not sent.
+   */
+  function follow(latest: { name: string; query: RuleQuery }) {
+    const query = queryChanged.value ? latest.query : known.value!.query
+    if (!nameChanged.value) name.value = latest.name
+    known.value = { name: latest.name, query }
+  }
+
+  /**
    * Reads the stored record before a save that replaces a part of it, which the API does without
-   * a word about changes made meanwhile. Resolves to what stops the save, or to null.
+   * a word about changes made meanwhile. Resolves to what stops the save, or to null. The form goes
+   * on from the record when `obstacle` stops the save, with `followRecord`.
    */
   async function readAgain<T>(
     read: () => Promise<ApiResult<T>>,
     obstacle: (current: T) => string,
+    followRecord: (current: T) => void,
   ): Promise<ApiResult<never> | null> {
     const { data, error, response } = await read()
     if (left) return refusedWith('')
     if (!data) return { error, response }
     const text = obstacle(data)
-    return text === '' ? null : refusedWith(text)
+    if (text === '') return null
+    followRecord(data)
+    return refusedWith(text)
   }
 
   /** Sends the request unless something is missing or nothing changed, then opens the page of the result. */
@@ -120,7 +138,7 @@ export function useQueryForm(options: {
     if (nameMissing) await focusError()
     if (nameMissing || queryBlocked) return
 
-    if (stored && name.value === stored.name && !queryChanged.value && !otherChanges()) {
+    if (stored && !nameChanged.value && !queryChanged.value && !otherChanges()) {
       void router.push(back)
       return
     }
@@ -147,5 +165,18 @@ export function useQueryForm(options: {
     else if (queryErrors.value.length > 0) await editor.value?.focusFirstError()
   }
 
-  return { name, edited, queryChanged, queryErrors, losesQuery, errors, formError, busy, readAgain, save }
+  return {
+    name,
+    nameChanged,
+    edited,
+    queryChanged,
+    queryErrors,
+    losesQuery,
+    errors,
+    formError,
+    busy,
+    follow,
+    readAgain,
+    save,
+  }
 }

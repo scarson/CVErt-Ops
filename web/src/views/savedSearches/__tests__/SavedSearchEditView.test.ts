@@ -460,6 +460,28 @@ describe('SavedSearchEditView', () => {
         expect(saves()).toEqual([{ query_json: all({ ...HIGH, value: 'low' }) }])
       })
 
+      it('puts the earlier ones back when they are chosen again after that', async () => {
+        await openEdit()
+        await get('condition-value').setValue('low')
+        changeElsewhere(all(NONE))
+        await submit()
+        await get('condition-value').setValue('high')
+        await submit()
+        expect(saves()).toEqual([{ query_json: all(HIGH) }])
+      })
+
+      it('shows the other changes after that, and puts back what the user chose', async () => {
+        await openEdit({ name: 'Before', is_shared: false })
+        await get('condition-value').setValue('low')
+        await get('search-shared').setValue(true)
+        answers[SEARCH] = ok(makeSavedSearch({ query_json: all(NONE), name: 'Theirs', is_shared: true }))
+        await submit()
+        expect(get('search-name').element.value).toBe('Theirs')
+        await get('search-shared').setValue(false)
+        await submit()
+        expect(saves()).toEqual([{ query_json: all({ ...HIGH, value: 'low' }), is_shared: false }])
+      })
+
       it('saves when they were changed to the same', async () => {
         await openEdit()
         await get('condition-value').setValue('low')

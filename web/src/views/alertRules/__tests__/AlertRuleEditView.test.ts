@@ -503,6 +503,60 @@ describe('AlertRuleEditView', () => {
       expect(saves()).toEqual([{ watchlist_ids: [] }])
     })
 
+    it('puts the earlier conditions back when they are chosen again after that', async () => {
+      await openEdit()
+      await get('condition-value').setValue('low')
+      stored({ conditions: [HIGH, VENDOR] })
+      await submit()
+      await get('condition-value').setValue('high')
+      expect(wrapper.text()).toContain('will be scanned again')
+      await submit()
+      expect(saves()).toEqual([{ logic: 'and', conditions: [HIGH] }])
+    })
+
+    it('puts the earlier watchlists and name back when they are chosen again after that', async () => {
+      await openEdit({ watchlist_ids: ['wl-1'], name: 'Mine' })
+      await get('rule-name').setValue('Edited')
+      await get('watchlist-wl-1').setValue(false)
+      stored({ watchlist_ids: ['wl-1', 'wl-2'], name: 'Theirs' })
+      await submit()
+      expect(get('form-error').text()).toContain('The watchlists of this rule were changed elsewhere')
+      await get('rule-name').setValue('Mine')
+      await get('watchlist-wl-1').setValue(true)
+      await submit()
+      expect(saves()).toEqual([{ name: 'Mine', watchlist_ids: ['wl-1'] }])
+    })
+
+    it('shows the other changes after that, and does not take them for the user\'s', async () => {
+      await openEdit({ watchlist_ids: ['wl-1'], name: 'Before' })
+      await get('condition-value').setValue('low')
+      stored({ conditions: [VENDOR], watchlist_ids: ['wl-2'], name: 'Theirs' })
+      await submit()
+      expect(get('rule-name').element.value).toBe('Theirs')
+      expect([get('watchlist-wl-1').element.checked, get('watchlist-wl-2').element.checked]).toEqual([false, true])
+      await submit()
+      expect(saves()).toEqual([{ logic: 'and', conditions: [LOW] }])
+    })
+
+    it('asks no second time about watchlists that it shows', async () => {
+      await openEdit({ watchlist_ids: ['wl-1'] })
+      await get('condition-value').setValue('low')
+      stored({ conditions: [VENDOR], watchlist_ids: ['wl-2'] })
+      await submit()
+      await get('watchlist-wl-2').setValue(false)
+      await submit()
+      expect(saves()).toEqual([{ logic: 'and', conditions: [LOW], watchlist_ids: [] }])
+    })
+
+    it('leaves conditions alone that were changed elsewhere and not here', async () => {
+      await openEdit({ watchlist_ids: ['wl-1'] })
+      await get('watchlist-wl-1').setValue(false)
+      stored({ conditions: [VENDOR], watchlist_ids: ['wl-2'] })
+      await submit()
+      await submit()
+      expect(saves()).toEqual([{ watchlist_ids: [] }])
+    })
+
     it.each([
       ['another part', { watchlist_ids: ['wl-2'], name: 'Other' }],
       ['the same part in the same way', { conditions: [LOW] }],

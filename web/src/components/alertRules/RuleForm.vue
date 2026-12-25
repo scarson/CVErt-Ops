@@ -2,7 +2,7 @@
 <!-- ABOUTME: An edit sends only what changed, because the API scans again for any query or watchlists it is sent. -->
 
 <script setup lang="ts">
-import { computed, nextTick, ref, useTemplateRef } from 'vue'
+import { computed, nextTick, ref, shallowRef, useTemplateRef } from 'vue'
 import { RouterLink } from 'vue-router'
 import DryRunPanel from './DryRunPanel.vue'
 import QueryEditor from './QueryEditor.vue'
@@ -49,11 +49,26 @@ const stored = props.rule && {
 }
 const back = stored ? `${LIST}/${stored.id}` : LIST
 
-const watchlistIds = ref<string[]>([...(stored?.watchlistIds ?? [])])
-const watchlistsChanged = computed(() => !sameWatchlists(watchlistIds.value, stored?.watchlistIds ?? []))
+// As the server is known to have them, which decides whether a save sends them.
+const knownWatchlistIds = shallowRef(stored?.watchlistIds ?? [])
+const watchlistIds = ref<string[]>([...knownWatchlistIds.value])
+const watchlistsChanged = computed(() => !sameWatchlists(watchlistIds.value, knownWatchlistIds.value))
 
 const editor = useTemplateRef('editor')
-const { name, edited, queryChanged, queryErrors, losesQuery, errors, formError, busy, readAgain, save } = useQueryForm({
+const {
+  name,
+  nameChanged,
+  edited,
+  queryChanged,
+  queryErrors,
+  losesQuery,
+  errors,
+  formError,
+  busy,
+  follow,
+  readAgain,
+  save,
+} = useQueryForm({
   stored,
   form: useTemplateRef('form'),
   editor,
@@ -93,16 +108,26 @@ function obstacle(current: AlertRule): string {
   return lost.length === 0 ? '' : changedElsewhere(lost, 'rule')
 }
 
+function followRule(current: AlertRule) {
+  follow({ name: current.name, query: storedQuery(current) })
+  if (!watchlistsChanged.value) {
+    watchlistIds.value = [...current.watchlist_ids]
+    // Watchlists that the form shows are no change the user has yet to hear of.
+    replacesWatchlists(current.watchlist_ids, watchlistIds.value)
+  }
+  knownWatchlistIds.value = current.watchlist_ids
+}
+
 async function change(org_id: string, id: string): Promise<ApiResult<AlertRule>> {
   const params = { path: { org_id, id } }
   if (queryChanged.value || watchlistsChanged.value) {
-    const stop = await readAgain(() => client.GET('/orgs/{org_id}/alert-rules/{id}', { params }), obstacle)
+    const stop = await readAgain(() => client.GET('/orgs/{org_id}/alert-rules/{id}', { params }), obstacle, followRule)
     if (stop) return stop
   }
   const result = await client.PATCH('/orgs/{org_id}/alert-rules/{id}', {
     params,
     body: {
-      ...(name.value !== stored!.name && { name: name.value }),
+      ...(nameChanged.value && { name: name.value }),
       ...(queryChanged.value && edited.value.query),
       ...(watchlistsChanged.value && { watchlist_ids: watchlistIds.value }),
     },

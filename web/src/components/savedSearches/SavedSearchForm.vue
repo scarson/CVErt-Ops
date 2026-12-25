@@ -37,18 +37,33 @@ const stored = props.search && {
 }
 const back = stored ? `${LIST}/${stored.id}` : LIST
 
-const isShared = ref(stored?.isShared ?? false)
+// As the server is known to have it, which decides whether a save sends it.
+const knownShared = ref(stored?.isShared ?? false)
+const isShared = ref(knownShared.value)
 // An admin may stop sharing another member's search, which hides it from the admin too.
 const hidesFromCaller = computed(() => stored?.isCreator === false && !isShared.value)
 
-const { name, edited, queryChanged, queryErrors, losesQuery, errors, formError, busy, readAgain, save } = useQueryForm({
+const {
+  name,
+  nameChanged,
+  edited,
+  queryChanged,
+  queryErrors,
+  losesQuery,
+  errors,
+  formError,
+  busy,
+  follow,
+  readAgain,
+  save,
+} = useQueryForm({
   stored,
   form: useTemplateRef('form'),
   editor: useTemplateRef('editor'),
   back,
   queryAt: 'body.query_json',
   fallback: FAILED,
-  otherChanges: () => isShared.value !== (stored?.isShared ?? false),
+  otherChanges: () => isShared.value !== knownShared.value,
 })
 
 async function create(org_id: string): Promise<ApiResult<SavedSearch>> {
@@ -61,6 +76,12 @@ async function create(org_id: string): Promise<ApiResult<SavedSearch>> {
   return response.status === 403 && problemDetail(error, '') === 'forbidden' ? refusedWith(CANNOT_CREATE) : result
 }
 
+function followSearch(current: SavedSearch) {
+  follow({ name: current.name, query: storedQuery(current) })
+  if (isShared.value === knownShared.value) isShared.value = current.is_shared
+  knownShared.value = current.is_shared
+}
+
 async function change(org_id: string, id: string): Promise<ApiResult<SavedSearch>> {
   const params = { path: { org_id, id } }
   let result: ApiResult<SavedSearch> | null = null
@@ -68,14 +89,15 @@ async function change(org_id: string, id: string): Promise<ApiResult<SavedSearch
     result = await readAgain(
       () => client.GET('/orgs/{org_id}/saved-searches/{id}', { params }),
       (current) => (losesQuery(storedQuery(current)) ? changedElsewhere(['conditions'], 'search') : ''),
+      followSearch,
     )
   }
   result ??= await client.PATCH('/orgs/{org_id}/saved-searches/{id}', {
     params,
     body: {
-      ...(name.value !== stored!.name && { name: name.value }),
+      ...(nameChanged.value && { name: name.value }),
       ...(queryChanged.value && { query_json: edited.value.query }),
-      ...(isShared.value !== stored!.isShared && { is_shared: isShared.value }),
+      ...(isShared.value !== knownShared.value && { is_shared: isShared.value }),
     },
   })
   const { error, response } = result

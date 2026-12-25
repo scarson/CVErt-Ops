@@ -321,6 +321,11 @@ describe('RegisterView', () => {
       await flushPromises()
 
       expect(wrapper.text()).toContain('Email already registered')
+
+      // The next try has a problem of its own, and only that one is shown.
+      await wrapper.find('#confirm-password').setValue('different-password')
+      await wrapper.find('form').trigger('submit')
+      expect(wrapper.findAll('[role="alert"]').map((e) => e.text())).toEqual(['Passwords do not match'])
     })
 
     it('shows error on 403 (invite-only mode)', async () => {

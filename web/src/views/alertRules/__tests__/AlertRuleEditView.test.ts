@@ -224,6 +224,16 @@ describe('AlertRuleEditView', () => {
       expect(saves()).toEqual([])
     })
 
+    it('sends nothing without a name, although the rest is complete', async () => {
+      await fill()
+      await get('rule-name').setValue('')
+      await checked()
+      await submit()
+      expect(saves()).toEqual([])
+      expect(get('rule-name-error').text()).toBe('Enter a name.')
+      expect(document.activeElement).toBe(get('rule-name').element)
+    })
+
     it('does not send a query that the server found errors in', async () => {
       posts[VALIDATE] = ok({
         valid: false,

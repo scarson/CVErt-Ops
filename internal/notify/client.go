@@ -3,11 +3,15 @@
 package notify
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -94,6 +98,71 @@ func (d PrivateDestinations) Allows(host string) bool {
 	return ok
 }
 
+// safeurlConfig returns the policy a BuildSafeClient client applies to requests for hosts
+// that are listed private destinations, or to all others. For a listed host the IP
+// allowlist is exactly the listed networks, and the listed ports are added to 80 and 443.
+// The policy for the others blocks private addresses and allows only ports 80 and 443.
+func (d PrivateDestinations) safeurlConfig(listed bool) *safeurl.Config {
+	policy := safeurl.GetConfigBuilder().
+		SetTimeout(outboundClientTimeout).
+		SetCheckRedirect(rejectRedirect)
+	if listed {
+		// SetAllowedPorts replaces safeurl's default of 80 and 443, so restate them.
+		policy.SetAllowedIPsCIDR(d.cidrs...).
+			SetAllowedPorts(append([]int{80, 443}, d.ports...)...)
+	}
+	return policy.Build()
+}
+
+// CheckDestination returns why a client from BuildSafeClient(d) refuses every request to
+// u, an http or https URL with a host, or nil. It applies the client's own policy to the
+// port and to a host that is an IP address. It looks no name up: the client judges each
+// address of a host name when it sends, so a nil result allows nothing by itself.
+func (d PrivateDestinations) CheckDestination(u *url.URL) error {
+	host := u.Hostname()
+	policy := d.safeurlConfig(d.Allows(host))
+
+	port := u.Port()
+	if port == "" {
+		port = "443"
+		if u.Scheme == "http" {
+			port = "80"
+		}
+	}
+	if n, err := strconv.Atoi(port); err != nil || !slices.Contains(policy.AllowedPorts, n) {
+		return fmt.Errorf("port %s is not allowed for this host; ports 80 and 443 are", port)
+	}
+
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return nil //nolint:nilerr // the host is a name
+	}
+	addr = addr.Unmap() // an IPv4-mapped IPv6 address is dialed as IPv4
+	if addr.Is6() && !policy.IsIPv6Enabled {
+		return errors.New("IPv6 addresses are not supported")
+	}
+	if refusesAddress(policy, net.JoinHostPort(addr.String(), port)) {
+		return fmt.Errorf("the address %s is not one this server sends to", host)
+	}
+	return nil
+}
+
+// refusesAddress reports whether the policy refuses to connect to address, an IP address
+// and port. The addresses safeurl blocks are not exported, so this asks its guard, which
+// runs before a socket is connected. The socket is UDP, and connecting one sends nothing.
+func refusesAddress(policy *safeurl.Config, address string) bool {
+	transport, ok := safeurl.Client(policy).Client.Transport.(*http.Transport)
+	if !ok {
+		return false
+	}
+	conn, err := transport.DialContext(context.Background(), "udp", address)
+	if err != nil {
+		return errors.As(err, new(*safeurl.AllowedIPError))
+	}
+	_ = conn.Close()
+	return false
+}
+
 // canonicalHost lowercases a host name and rewrites an IP literal in its
 // canonical form, so "0:0:0:0:0:0:0:1" and "::1" compare equal.
 func canonicalHost(h string) string {
@@ -126,28 +195,17 @@ const outboundClientTimeout = 10 * time.Second
 // MaxConnsPerHost is capped at 50 to prevent ephemeral port exhaustion under alert load.
 //
 // Requests to a listed private destination dial through a second safeurl client
-// whose IP allowlist is exactly the listed networks (and whose ports add the
-// listed ports), so a listed host that resolves anywhere else is refused. All
-// other requests use the default policy, which blocks private addresses and
-// allows only ports 80 and 443. Redirects are disabled, so the host a request
-// is routed by cannot change mid-request.
+// with the policy safeurlConfig gives listed hosts, so a listed host that resolves
+// outside the listed networks is refused. Redirects are disabled, so the host a
+// request is routed by cannot change mid-request. CheckDestination applies the same
+// policies to a URL before it is stored.
 func BuildSafeClient(private PrivateDestinations) (*http.Client, error) {
-	public := buildSafeurlClient(safeurl.GetConfigBuilder().
-		SetTimeout(outboundClientTimeout).
-		SetCheckRedirect(rejectRedirect).
-		Build())
+	public := buildSafeurlClient(private.safeurlConfig(false))
 	if len(private.hosts) == 0 {
 		return public, nil
 	}
 
-	// SetAllowedPorts replaces safeurl's default of 80 and 443, so restate them.
-	privateClient := buildSafeurlClient(safeurl.GetConfigBuilder().
-		SetTimeout(outboundClientTimeout).
-		SetCheckRedirect(rejectRedirect).
-		SetAllowedIPsCIDR(private.cidrs...).
-		SetAllowedPorts(append([]int{80, 443}, private.ports...)...).
-		Build())
-
+	privateClient := buildSafeurlClient(private.safeurlConfig(true))
 	return &http.Client{
 		Timeout:       public.Timeout,
 		CheckRedirect: public.CheckRedirect,

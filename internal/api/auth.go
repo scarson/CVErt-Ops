@@ -781,6 +781,7 @@ type meOutput struct {
 		IsSiteAdmin        bool       `json:"is_site_admin"`
 		ForcePasswordReset bool       `json:"force_password_reset"`
 		HasPassword        bool       `json:"has_password" doc:"False for accounts that sign in only through an external identity provider"`
+		EmailVerified      bool       `json:"email_verified" doc:"True when the user has shown that the email address is theirs: by the link of a verification email, by accepting an invitation sent to it, or by signing up through GitHub or Google, which had verified it"`
 		Orgs               []orgEntry `json:"orgs"`
 	}
 }
@@ -822,6 +823,7 @@ func (srv *Server) meHandler(ctx context.Context, input *meInput) (*meOutput, er
 	out.Body.IsSiteAdmin = isSiteAdmin
 	out.Body.ForcePasswordReset = user.ForcePasswordReset
 	out.Body.HasPassword = user.PasswordHash.Valid
+	out.Body.EmailVerified = user.EmailVerified
 	out.Body.Orgs = make([]orgEntry, 0, len(orgRows))
 	for _, row := range orgRows {
 		out.Body.Orgs = append(out.Body.Orgs, orgEntry{

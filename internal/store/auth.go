@@ -56,6 +56,8 @@ type SignUp struct {
 	// with, linked to the account under Email. Both are empty for a sign-up with a password.
 	Provider       string
 	ProviderUserID string
+	// EmailVerified tells that the provider has verified that Email is the person's.
+	EmailVerified bool
 	// FirstUserOnly refuses the sign-up with ErrUserExists unless it is the installation's first.
 	FirstUserOnly bool
 }
@@ -88,6 +90,7 @@ func (s *Store) SignUpUser(ctx context.Context, signUp SignUp) (*generated.User,
 			DisplayName:         signUp.DisplayName,
 			PasswordHash:        dbutil.NullString(signUp.PasswordHash),
 			PasswordHashVersion: int32(signUp.PasswordHashVersion), //nolint:gosec // the version is a small constant (1-255)
+			EmailVerified:       signUp.EmailVerified,
 			FirstUserOnly:       signUp.FirstUserOnly,
 		})
 		if errors.Is(err, sql.ErrNoRows) {
@@ -450,18 +453,35 @@ func (s *Store) GetLoginLockoutState(ctx context.Context, email string) (*LoginL
 	return &state, nil
 }
 
-// UpdateUserEmail updates a user's email address.
+// UpdateUserEmail updates a user's email address. Another address than before, letter case
+// aside, is unverified, and the verification links mailed to the one before stop working.
 // Uses withBypassTx — users is a global table with no RLS.
 func (s *Store) UpdateUserEmail(ctx context.Context, id uuid.UUID, email string) error {
+	email = TrimEmail(email)
 	return s.withBypassTx(ctx, func(q *generated.Queries) error {
+		if err := invalidateVerificationLinks(ctx, q, id, email); err != nil {
+			return err
+		}
 		if err := q.UpdateUserEmail(ctx, generated.UpdateUserEmailParams{
 			ID:    id,
-			Email: TrimEmail(email),
+			Email: email,
 		}); err != nil {
 			return fmt.Errorf("update user email: %w", err)
 		}
 		return nil
 	})
+}
+
+// invalidateVerificationLinks makes the links that verify the user's address useless when email,
+// the address the caller is about to store, is another one.
+func invalidateVerificationLinks(ctx context.Context, q *generated.Queries, id uuid.UUID, email string) error {
+	if err := q.InvalidateEmailVerificationTokensOfOtherAddress(ctx, generated.InvalidateEmailVerificationTokensOfOtherAddressParams{
+		UserID: id,
+		Email:  email,
+	}); err != nil {
+		return fmt.Errorf("invalidate email verification tokens: %w", err)
+	}
+	return nil
 }
 
 // UpdateUserDisplayName updates a user's display name.
@@ -478,13 +498,18 @@ func (s *Store) UpdateUserDisplayName(ctx context.Context, id uuid.UUID, display
 	})
 }
 
-// UpdateUserProfile updates a user's email and display name in one statement.
+// UpdateUserProfile updates a user's email and display name in one statement. A change of the
+// address has the consequences it has in UpdateUserEmail.
 // Uses withBypassTx — users is a global table with no RLS.
 func (s *Store) UpdateUserProfile(ctx context.Context, id uuid.UUID, email, displayName string) error {
+	email = TrimEmail(email)
 	return s.withBypassTx(ctx, func(q *generated.Queries) error {
+		if err := invalidateVerificationLinks(ctx, q, id, email); err != nil {
+			return err
+		}
 		if err := q.UpdateUserProfile(ctx, generated.UpdateUserProfileParams{
 			ID:          id,
-			Email:       TrimEmail(email),
+			Email:       email,
 			DisplayName: displayName,
 		}); err != nil {
 			return fmt.Errorf("update user profile: %w", err)

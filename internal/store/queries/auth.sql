@@ -20,9 +20,9 @@ SELECT pg_advisory_xact_lock(18953743868325748);
 WITH installation AS (
     SELECT NOT EXISTS (SELECT 1 FROM users) AS is_empty
 )
-INSERT INTO users (email, display_name, password_hash, password_hash_version, is_site_admin)
+INSERT INTO users (email, display_name, password_hash, password_hash_version, is_site_admin, email_verified)
 SELECT @email::text, @display_name::text, sqlc.narg(password_hash)::text, @password_hash_version::int,
-       installation.is_empty AND sqlc.narg(password_hash)::text IS NOT NULL
+       installation.is_empty AND sqlc.narg(password_hash)::text IS NOT NULL, @email_verified::boolean
 FROM installation
 WHERE installation.is_empty OR NOT @first_user_only::boolean
 RETURNING sqlc.embed(users), (SELECT is_empty FROM installation)::boolean AS is_first;
@@ -146,16 +146,23 @@ WHERE lower(email) = lower(@email) AND locked_at = @locked_at::timestamptz;
 SELECT failed_login_count, locked_at FROM users WHERE lower(email) = lower(@email);
 
 -- name: UpdateUserEmail :exec
--- Updates a user's email. Used by SCIM user provisioning.
-UPDATE users SET email = $2 WHERE id = $1;
+-- Updates a user's email. Used by SCIM user provisioning. Nobody has verified another address
+-- yet. A change of letter case alone leaves the address verified.
+UPDATE users
+SET email = @email::text, email_verified = email_verified AND lower(email) = lower(@email::text)
+WHERE id = @id;
 
 -- name: UpdateUserDisplayName :exec
 -- Updates a user's display name. Used by SCIM user provisioning.
 UPDATE users SET display_name = $2 WHERE id = $1;
 
 -- name: UpdateUserProfile :exec
--- Updates a user's email and display name. Used by SCIM PUT (full replacement).
-UPDATE users SET email = $2, display_name = $3 WHERE id = $1;
+-- Updates a user's email and display name. Used by SCIM PUT (full replacement). Another address
+-- is unverified, as in UpdateUserEmail.
+UPDATE users
+SET email = @email::text, display_name = @display_name,
+    email_verified = email_verified AND lower(email) = lower(@email::text)
+WHERE id = @id;
 
 -- name: GetIdentityByProviderAndUser :one
 -- Returns the identity row for a given provider and user, or no rows.

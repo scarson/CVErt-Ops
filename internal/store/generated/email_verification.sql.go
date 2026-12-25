@@ -59,6 +59,25 @@ func (q *Queries) GetEmailVerificationTokenByHash(ctx context.Context, tokenHash
 	return i, err
 }
 
+const invalidateEmailVerificationTokensOfOtherAddress = `-- name: InvalidateEmailVerificationTokensOfOtherAddress :exec
+UPDATE email_verification_tokens SET used_at = now()
+FROM users
+WHERE users.id = $1 AND lower(users.email) <> lower($2::text)
+  AND email_verification_tokens.user_id = users.id AND email_verification_tokens.used_at IS NULL
+`
+
+type InvalidateEmailVerificationTokensOfOtherAddressParams struct {
+	UserID uuid.UUID
+	Email  string
+}
+
+// Invalidates the user's tokens if the user's address is not @email in any letter case: they were
+// mailed to the address the user has. Run it before the change to @email, in one transaction.
+func (q *Queries) InvalidateEmailVerificationTokensOfOtherAddress(ctx context.Context, arg InvalidateEmailVerificationTokensOfOtherAddressParams) error {
+	_, err := q.db.ExecContext(ctx, invalidateEmailVerificationTokensOfOtherAddress, arg.UserID, arg.Email)
+	return err
+}
+
 const listRecentEmailVerificationTokenTimes = `-- name: ListRecentEmailVerificationTokenTimes :many
 SELECT created_at FROM email_verification_tokens
 WHERE user_id = $1 AND created_at > $2

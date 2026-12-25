@@ -220,6 +220,15 @@ func TestSCIMCreateUser_NewUser(t *testing.T) {
 	if user.Meta.ResourceType != "User" {
 		t.Errorf("meta.resourceType = %q, want %q", user.Meta.ResourceType, "User")
 	}
+
+	// The organization names the address, and nobody has shown that it is the user's.
+	stored, err := env.db.GetUserByEmail(t.Context(), "newuser@example.com")
+	if err != nil || stored == nil {
+		t.Fatalf("GetUserByEmail: %v, %v", stored, err)
+	}
+	if stored.EmailVerified {
+		t.Error("EmailVerified = true for a provisioned user, want false")
+	}
 }
 
 func TestSCIMCreateUser_ExistingByExternalId_Active(t *testing.T) {
@@ -678,6 +687,10 @@ func TestSCIMReplaceUser_Success(t *testing.T) {
 		t.Fatalf("CreateOrgMember: %v", err)
 	}
 
+	if err := env.db.SetEmailVerified(ctx, user.ID); err != nil {
+		t.Fatalf("SetEmailVerified: %v", err)
+	}
+
 	active := true
 	reqBody := scimUserRequest{
 		Schemas:     []string{"urn:ietf:params:scim:schemas:core:2.0:User"},
@@ -714,6 +727,9 @@ func TestSCIMReplaceUser_Success(t *testing.T) {
 	}
 	if updated.DisplayName != "Replaced Name" {
 		t.Errorf("DB displayName = %q, want %q", updated.DisplayName, "Replaced Name")
+	}
+	if updated.EmailVerified {
+		t.Error("EmailVerified = true for an address that replaced a verified one, want false")
 	}
 }
 

@@ -13,6 +13,14 @@ WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now();
 -- name: MarkEmailVerificationTokenUsed :exec
 UPDATE email_verification_tokens SET used_at = now() WHERE id = $1;
 
+-- name: InvalidateEmailVerificationTokensOfOtherAddress :exec
+-- Invalidates the user's tokens if the user's address is not @email in any letter case: they were
+-- mailed to the address the user has. Run it before the change to @email, in one transaction.
+UPDATE email_verification_tokens SET used_at = now()
+FROM users
+WHERE users.id = @user_id AND lower(users.email) <> lower(@email::text)
+  AND email_verification_tokens.user_id = users.id AND email_verification_tokens.used_at IS NULL;
+
 -- name: SetEmailVerified :exec
 UPDATE users SET email_verified = true WHERE id = $1;
 

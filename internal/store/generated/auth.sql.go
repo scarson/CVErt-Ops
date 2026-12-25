@@ -524,11 +524,11 @@ const signUpUser = `-- name: SignUpUser :one
 WITH installation AS (
     SELECT NOT EXISTS (SELECT 1 FROM users) AS is_empty
 )
-INSERT INTO users (email, display_name, password_hash, password_hash_version, is_site_admin)
+INSERT INTO users (email, display_name, password_hash, password_hash_version, is_site_admin, email_verified)
 SELECT $1::text, $2::text, $3::text, $4::int,
-       installation.is_empty AND $3::text IS NOT NULL
+       installation.is_empty AND $3::text IS NOT NULL, $5::boolean
 FROM installation
-WHERE installation.is_empty OR NOT $5::boolean
+WHERE installation.is_empty OR NOT $6::boolean
 RETURNING users.id, users.email, users.display_name, users.password_hash, users.password_hash_version, users.token_version, users.created_at, users.last_login_at, users.is_site_admin, users.email_verified, users.disabled_at, users.locked_at, users.failed_login_count, users.force_password_reset, (SELECT is_empty FROM installation)::boolean AS is_first
 `
 
@@ -537,6 +537,7 @@ type SignUpUserParams struct {
 	DisplayName         string
 	PasswordHash        sql.NullString
 	PasswordHashVersion int32
+	EmailVerified       bool
 	FirstUserOnly       bool
 }
 
@@ -557,6 +558,7 @@ func (q *Queries) SignUpUser(ctx context.Context, arg SignUpUserParams) (SignUpU
 		arg.DisplayName,
 		arg.PasswordHash,
 		arg.PasswordHashVersion,
+		arg.EmailVerified,
 		arg.FirstUserOnly,
 	)
 	var i SignUpUserRow
@@ -635,33 +637,40 @@ func (q *Queries) UpdateUserDisplayName(ctx context.Context, arg UpdateUserDispl
 }
 
 const updateUserEmail = `-- name: UpdateUserEmail :exec
-UPDATE users SET email = $2 WHERE id = $1
+UPDATE users
+SET email = $1::text, email_verified = email_verified AND lower(email) = lower($1::text)
+WHERE id = $2
 `
 
 type UpdateUserEmailParams struct {
-	ID    uuid.UUID
 	Email string
+	ID    uuid.UUID
 }
 
-// Updates a user's email. Used by SCIM user provisioning.
+// Updates a user's email. Used by SCIM user provisioning. Nobody has verified another address
+// yet. A change of letter case alone leaves the address verified.
 func (q *Queries) UpdateUserEmail(ctx context.Context, arg UpdateUserEmailParams) error {
-	_, err := q.db.ExecContext(ctx, updateUserEmail, arg.ID, arg.Email)
+	_, err := q.db.ExecContext(ctx, updateUserEmail, arg.Email, arg.ID)
 	return err
 }
 
 const updateUserProfile = `-- name: UpdateUserProfile :exec
-UPDATE users SET email = $2, display_name = $3 WHERE id = $1
+UPDATE users
+SET email = $1::text, display_name = $2,
+    email_verified = email_verified AND lower(email) = lower($1::text)
+WHERE id = $3
 `
 
 type UpdateUserProfileParams struct {
-	ID          uuid.UUID
 	Email       string
 	DisplayName string
+	ID          uuid.UUID
 }
 
-// Updates a user's email and display name. Used by SCIM PUT (full replacement).
+// Updates a user's email and display name. Used by SCIM PUT (full replacement). Another address
+// is unverified, as in UpdateUserEmail.
 func (q *Queries) UpdateUserProfile(ctx context.Context, arg UpdateUserProfileParams) error {
-	_, err := q.db.ExecContext(ctx, updateUserProfile, arg.ID, arg.Email, arg.DisplayName)
+	_, err := q.db.ExecContext(ctx, updateUserProfile, arg.Email, arg.DisplayName, arg.ID)
 	return err
 }
 

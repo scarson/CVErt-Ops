@@ -151,6 +151,43 @@ func (s *Store) EnqueueJob(
 	maxAttempts int32,
 	runAfter *time.Time,
 ) (uuid.UUID, error) {
+	return enqueueJob(ctx, s.q, queue, priority, payload, lockKey, maxAttempts, runAfter)
+}
+
+// AdminJob is a job that a site admin starts, to run at once.
+type AdminJob struct {
+	Queue       string
+	Payload     json.RawMessage
+	LockKey     string
+	MaxAttempts int32
+	// ReplacePending gives a job that is already waiting with the same lock key this payload.
+	ReplacePending bool
+}
+
+// AdminEnqueueJob enqueues job and returns its ID, or that of the waiting job whose payload it
+// replaced. The events returned for that ID are stored in the same transaction. It returns
+// uuid.Nil if a job with the same lock key prevents the run.
+func (s *Store) AdminEnqueueJob(ctx context.Context, job AdminJob, events func(jobID uuid.UUID) []InsertSecurityEventParams) (uuid.UUID, error) {
+	var id uuid.UUID
+	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
+		var err error
+		id, err = enqueueJob(ctx, q, job.Queue, 0, job.Payload, &job.LockKey, job.MaxAttempts, nil)
+		if err == nil && id == uuid.Nil && job.ReplacePending {
+			id, err = setPendingJobPayload(ctx, q, job.LockKey, job.Payload)
+		}
+		if err != nil || id == uuid.Nil {
+			return err
+		}
+		return insertSecurityEvents(ctx, q, events(id)...)
+	})
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return id, nil
+}
+
+// enqueueJob is EnqueueJob with q's connection.
+func enqueueJob(ctx context.Context, q *generated.Queries, queue string, priority int32, payload json.RawMessage, lockKey *string, maxAttempts int32, runAfter *time.Time) (uuid.UUID, error) {
 	lk := dbutil.NullStringPtr(lockKey)
 
 	var ra interface{}
@@ -158,7 +195,7 @@ func (s *Store) EnqueueJob(
 		ra = *runAfter
 	}
 
-	id, err := s.q.EnqueueJob(ctx, generated.EnqueueJobParams{
+	id, err := q.EnqueueJob(ctx, generated.EnqueueJobParams{
 		Queue:       queue,
 		Priority:    priority,
 		Payload:     payload,
@@ -214,7 +251,12 @@ func (s *Store) HasPendingOrRunningJob(ctx context.Context, lockKey string) (boo
 // the job's ID, or uuid.Nil when there is no such job, it is running, or it has this
 // payload already.
 func (s *Store) SetPendingJobPayload(ctx context.Context, lockKey string, payload json.RawMessage) (uuid.UUID, error) {
-	id, err := s.q.SetPendingJobPayload(ctx, generated.SetPendingJobPayloadParams{LockKey: lockKey, Payload: payload})
+	return setPendingJobPayload(ctx, s.q, lockKey, payload)
+}
+
+// setPendingJobPayload is SetPendingJobPayload with q's connection.
+func setPendingJobPayload(ctx context.Context, q *generated.Queries, lockKey string, payload json.RawMessage) (uuid.UUID, error) {
+	id, err := q.SetPendingJobPayload(ctx, generated.SetPendingJobPayloadParams{LockKey: lockKey, Payload: payload})
 	if errors.Is(err, sql.ErrNoRows) {
 		return uuid.Nil, nil
 	}

@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/ingest"
+	"github.com/scarson/cvert-ops/internal/secure"
 	"github.com/scarson/cvert-ops/internal/store"
 )
 
@@ -101,12 +102,19 @@ func (srv *Server) triggerFeedHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	paused := state != nil && state.PausedAt != nil
 	payload, _ := json.Marshal(ingest.Payload{FeedName: feedName, RunPaused: paused})
-	jobID, err := srv.store.EnqueueJob(ctx, queue, 0, payload, &lockKey, 3, nil)
-	if err == nil && jobID == uuid.Nil && paused {
-		// The job already waiting was queued before the pause and would end without a
-		// fetch: make it the run asked for.
-		jobID, err = srv.store.SetPendingJobPayload(ctx, lockKey, payload)
-	}
+	var event secure.Event
+	jobID, err := srv.store.AdminEnqueueJob(ctx, store.AdminJob{
+		Queue:       queue,
+		Payload:     payload,
+		LockKey:     lockKey,
+		MaxAttempts: 3,
+		// A job already waiting was queued before the pause and would end without a fetch:
+		// make it the run asked for.
+		ReplacePending: paused,
+	}, func(jobID uuid.UUID) []store.InsertSecurityEventParams {
+		event = actionEvent(r, secure.EventAdminFeedRunStarted, nil, map[string]any{"feed": feedName, "job_id": jobID.String()})
+		return []store.InsertSecurityEventParams{event.StoreParams()}
+	})
 	if err != nil {
 		slog.ErrorContext(ctx, "enqueue feed job", "feed", feedName, "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
@@ -116,6 +124,7 @@ func (srv *Server) triggerFeedHandler(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusConflict, "feed job already pending")
 		return
 	}
+	srv.eventWriter.Stored(event)
 
 	writeJSON(w, http.StatusAccepted, map[string]string{"job_id": jobID.String()})
 }
@@ -128,10 +137,15 @@ func (srv *Server) pauseFeedHandler(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusBadRequest, fmt.Sprintf("unknown feed: %q", feedName))
 		return
 	}
-	if err := srv.store.PauseFeed(r.Context(), feedName); err != nil {
+	event := actionEvent(r, secure.EventAdminFeedPaused, nil, map[string]any{"feed": feedName})
+	changed, err := srv.store.PauseFeed(r.Context(), feedName, event.StoreParams())
+	if err != nil {
 		slog.ErrorContext(r.Context(), "pause feed", "feed", feedName, "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
+	}
+	if changed {
+		srv.eventWriter.Stored(event)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "paused", "feed": feedName})
 }
@@ -142,10 +156,15 @@ func (srv *Server) resumeFeedHandler(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusBadRequest, fmt.Sprintf("unknown feed: %q", feedName))
 		return
 	}
-	if err := srv.store.ResumeFeed(r.Context(), feedName); err != nil {
+	event := actionEvent(r, secure.EventAdminFeedResumed, nil, map[string]any{"feed": feedName})
+	changed, err := srv.store.ResumeFeed(r.Context(), feedName, event.StoreParams())
+	if err != nil {
 		slog.ErrorContext(r.Context(), "resume feed", "feed", feedName, "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
+	}
+	if changed {
+		srv.eventWriter.Stored(event)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "resumed", "feed": feedName})
 }

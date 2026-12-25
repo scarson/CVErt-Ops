@@ -1990,7 +1990,7 @@ func TestSendAgain_AsksAboutRefusedRecipients(t *testing.T) {
 			return err
 		},
 		"bulk": func(s *testutil.TestDB, _ store.ClaimedDelivery) error {
-			_, err := s.AdminBulkRetryFailed(ctx, 10)
+			_, err := s.AdminBulkRetryFailed(ctx, 10, nil)
 			return err
 		},
 	} {

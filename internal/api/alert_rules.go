@@ -227,7 +227,7 @@ func (srv *Server) createAlertRuleHandler(w http.ResponseWriter, r *http.Request
 	}
 
 	var req createAlertRuleBody
-	if !decodeJSON(w, r, &req) {
+	if !decodeJSON(w, r, &req, "conditions") {
 		return
 	}
 	if strings.TrimSpace(req.Name) == "" {
@@ -498,7 +498,7 @@ func (srv *Server) updateAlertRuleHandler(w http.ResponseWriter, r *http.Request
 	}
 
 	var req patchAlertRuleBody
-	if !decodeJSON(w, r, &req) {
+	if !decodeJSON(w, r, &req, "conditions") {
 		return
 	}
 	if req.Name != nil {
@@ -608,7 +608,7 @@ func (srv *Server) validateAlertRuleHandler(w http.ResponseWriter, r *http.Reque
 	}
 
 	var req validateRuleBody
-	if !decodeJSON(w, r, &req) {
+	if !decodeJSON(w, r, &req, "conditions") {
 		return
 	}
 
@@ -851,7 +851,8 @@ func (srv *Server) dryRunHandler(w http.ResponseWriter, r *http.Request) {
 const storedRuleInvalid = "the saved rule is not valid, so it cannot be evaluated; correct its conditions"
 
 // dryRunRefusal returns the errors of a saved rule whose dry-run failed with cause, or none when
-// cause has nothing to do with how the rule is stored.
+// cause has nothing to do with how the rule is stored. When the database refused the rule's
+// query, they are what a rule sent to the API would be refused for.
 func (srv *Server) dryRunRefusal(ctx context.Context, orgID, id uuid.UUID, cause error) []*huma.ErrorDetail {
 	if ctx.Err() != nil || errors.Is(cause, errDryRunSlotsBusy) || errors.Is(cause, alert.ErrDryRunTimeLimit) {
 		return nil
@@ -859,6 +860,10 @@ func (srv *Server) dryRunRefusal(ctx context.Context, orgID, id uuid.UUID, cause
 	row, err := srv.store.GetAlertRule(ctx, orgID, id)
 	if err != nil || row == nil {
 		return nil // the dry-run's own error is reported
+	}
+	if errors.Is(cause, alert.ErrQueryRefused) {
+		_, _, valErrs := parseDSL(row.Logic, row.Conditions, len(row.WatchlistIds))
+		return dslErrorDetailsUnder("rule", valErrs)
 	}
 	return storedRuleErrors(row)
 }
@@ -904,7 +909,7 @@ func (srv *Server) dryRunUnsavedRuleHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var req dryRunRuleBody
-	if !decodeJSON(w, r, &req) {
+	if !decodeJSON(w, r, &req, "conditions") {
 		return
 	}
 	opts, ok := dryRunOptions(w, req.LookbackDays)

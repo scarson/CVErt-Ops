@@ -1185,7 +1185,7 @@ type mfaRemoveMethodInput struct {
 	AccessToken string `cookie:"access_token"`
 	Method      string `path:"method" enum:"totp,email_otp" doc:"MFA method to remove"`
 	Body        struct {
-		CurrentPassword string `json:"current_password" minLength:"1" doc:"Current password for re-authentication"`
+		CurrentPassword string `json:"current_password" minLength:"1" maxLength:"1024" doc:"Current password for re-authentication"`
 	}
 }
 
@@ -1265,7 +1265,7 @@ func (srv *Server) mfaRemoveMethodHandler(ctx context.Context, input *mfaRemoveM
 type mfaRegenerateCodesInput struct {
 	AccessToken string `cookie:"access_token"`
 	Body        struct {
-		CurrentPassword string `json:"current_password" minLength:"1" doc:"Current password for re-authentication"`
+		CurrentPassword string `json:"current_password" minLength:"1" maxLength:"1024" doc:"Current password for re-authentication"`
 	}
 }
 

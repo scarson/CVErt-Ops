@@ -8,6 +8,7 @@ import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
 import { maybeCreated } from '@/lib/api/problems'
+import { noInvitationEmail } from '@/lib/invitationEmail'
 import { rolesAssignableBy } from '@/lib/roles'
 import {
   Dialog,
@@ -53,6 +54,7 @@ const auth = useAuthStore()
 const email = ref('')
 const role = ref('member')
 const success = ref(false)
+const noEmail = ref('')
 
 const { saving, summary: error, show, save } = useFormSave({
   locations: {},
@@ -72,6 +74,7 @@ function resetForm() {
   role.value = 'member'
   show({})
   success.value = false
+  noEmail.value = ''
 }
 
 watch(
@@ -94,6 +97,7 @@ async function handleSend() {
   )
   if (!entry) return
   success.value = true
+  noEmail.value = noInvitationEmail(entry)
   emit('invited', entry)
 }
 
@@ -116,7 +120,10 @@ async function onUpdateOpen(open: boolean) {
       </DialogHeader>
 
       <div class="space-y-4 py-2">
-        <div v-if="success" data-testid="invite-success" class="rounded-md bg-green-50 p-3 text-sm text-green-800 dark:bg-green-950 dark:text-green-200">
+        <p v-if="noEmail" class="text-sm text-destructive [overflow-wrap:anywhere]" role="alert" data-testid="invite-no-email">
+          {{ noEmail }}
+        </p>
+        <div v-else-if="success" data-testid="invite-success" class="rounded-md bg-green-50 p-3 text-sm text-green-800 dark:bg-green-950 dark:text-green-200">
           <div class="flex items-center gap-2">
             <UserPlus class="size-4" aria-hidden="true" />
             Invitation sent successfully

@@ -199,6 +199,7 @@ Filters:
 - The stored severity can come from the CVSS v3 rating even when the CVE has a v4 score: the NVD and MITRE adapters take the v3 rating first. So a severity filter and a score filter can disagree for one CVE.
 - `epss_min` and `epss_max` take a probability from 0 to 1 (0.05 means 5 percent). A CVE with no EPSS score does not match.
 - `date_from` and `date_to` filter on `date_modified`, which moves on a material change: severity, scores, CWEs, KEV or exploit state, affected products, or a rejection or its reversal. A change to only the description, the source's status wording, the references or the EPSS score does not move it. Each accepts two forms: a date (`2026-12-01`), or an RFC 3339 timestamp with a UTC offset (`2026-12-01T12:00:00Z`). A `date_to` date covers that whole UTC day. An empty value (`date_from=`) means no filter. Any other form is refused with 422 at `query.date_from` or `query.date_to`.
+- `q` can have at most 1,000 characters; a longer one is refused with 422 at `query.q`.
 - `package_name` needs `ecosystem`. `package_name` without `ecosystem` is refused with 422.
 
 A filter value that does not parse is refused with 422 at its location.
@@ -255,7 +256,7 @@ Fields by item type:
 | `cpe` | `cpe_normalized` | none | starts with `cpe:2.3:`, at most 512 characters; stored in lower case |
 | `cve` | `cve_id` | none | a CVE identifier such as `CVE-2024-3094`, at most 32 characters; stored in upper case |
 
-A field of another item type is refused with 422 at that field (for example `body.package_name` on a `cve` item, or `body.items[2].package_name` in a replace). A field sent as JSON null counts as absent. No text field may hold a NUL character, or start or end with white space.
+A field of another item type is refused with 422 at that field (for example `body.package_name` on a `cve` item, or `body.items[2].package_name` in a replace). A field sent as JSON null counts as absent. No text field may start or end with white space.
 
 Give `package_name` as the full name the ecosystem writes, with any scope or group in it: `@types/node` on npm, `org.apache.logging.log4j:log4j-core` on Maven, `github.com/gin-gonic/gin` on Go. A package item matches an advisory by its ecosystem and `package_name` alone. `namespace` is stored but not used for matching, so do not send it: an item with `package_name` `node` and `namespace` `@types` matches advisories for the package `node`, and never those for `@types/node`.
 
@@ -350,13 +351,13 @@ Errors with no problem type:
 
 | Status | Meaning | What to do |
 |---|---|---|
-| 400 | A malformed query string (a semicolon separator, a bad percent escape), a null byte in the path or the query, a credential in the URL, a path ID that is not a UUID, a body that is not valid JSON, an invalid filter, order, expand or limit value on the alert-event list, an invalid status filter on the alert-rule list, an invalid `item_type` on the item list. | Fix the request. |
+| 400 | A malformed query string (a semicolon separator, a bad percent escape), a null byte or invalid UTF-8 in the path or the query, a credential in the URL, a path ID that is not a UUID, a body that is not valid JSON or holds invalid UTF-8 or an unpaired surrogate escape, an invalid filter, order, expand or limit value on the alert-event list, an invalid status filter on the alert-rule list, an invalid `item_type` on the item list. | Fix the request. |
 | 401 | No credential, or one the server does not accept: an unknown, revoked or expired key, or a disabled creator. | Do not retry with the same key. Tell the operator. |
 | 403 | The effective role is below the operation's `x-min-role`, the key belongs to another org, or the creator is not an active member of the org. | Do not retry unchanged. Call `whoami` to read the current role. |
 | 404 | The resource does not exist in the org, or has been deleted. | Do not retry. |
 | 409 | A conflict other than `watchlist_item_exists` (section 6). | Read section 6. |
 | 413 | The request body is larger than 1 MiB. | Send a smaller body. For the check, split the items. |
-| 422 | Validation failed. `errors[].location`, when present, names a defect; it can be absent or name only the first. | Fix what it names, and expect another pass. |
+| 422 | Validation failed, such as a text over its `maxLength` or one that holds a NUL character. `errors[].location`, when present, names a defect; it can be absent or name only the first. | Fix what it names, and expect another pass. |
 | 503 | On a dry-run: this server cannot run dry-runs, because alert evaluation is not configured. | Do not retry. |
 
 A 503 is not one thing. Only `check_busy` and `dry_run_busy` are worth sending again unchanged, after `Retry-After`. Do not retry every 503.
@@ -405,6 +406,7 @@ Two other 429s can reach an agent. Neither has a problem type:
 | Dry-runs running at once on a server | 2 | requests | both alert-rule dry-runs | `maxConcurrentDryRuns` |
 | CVE search page size, default | 25 | CVEs | `GET /cves` | `ListCVEsInput.Limit default` |
 | CVE search page size, maximum | 100 | CVEs | `GET /cves` | `ListCVEsInput.Limit maximum` |
+| CVE search text (`q`) length | 1,000 | characters | `GET /cves` | `ListCVEsInput.Q maxLength` |
 | Alert event page size, default | 100 | events | `GET /orgs/{org_id}/alert-events` | `defaultAlertEventLimit` |
 | Alert event page size, maximum | 1,000 | events | `GET /orgs/{org_id}/alert-events` | `maxAlertEventLimit` |
 | Alert event page size with `expand=rule`, maximum | 100 | events | `GET /orgs/{org_id}/alert-events` | `maxExpandedRuleLimit` |

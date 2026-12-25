@@ -308,8 +308,10 @@ var ErrCauseWithheld = errors.New("delivery failed; the cause is recorded for th
 
 // ErrorForOrg returns the error org members may read for a failed delivery.
 // Only errors known to describe the org's own channel pass through: a
-// receiver's answer (*StatusError) and a problem with the channel's stored
-// configuration (permanentDeliveryError). Every other error, including dial
+// receiver's answer (*StatusError), a problem with the channel's stored
+// configuration (permanentDeliveryError) and an instance with no mail server. Of an email
+// that did not reach everyone (*recipientsError) the result names the recipients, which
+// the org entered itself, and nothing the mail server answered. Every other error, including dial
 // and DNS failures that name resolved addresses, becomes ErrCauseWithheld; when
 // it is the failure of one chunk of a chunked delivery, the result still names
 // the chunk.
@@ -317,9 +319,15 @@ func ErrorForOrg(err error) error {
 	if err == nil {
 		return nil
 	}
+	if recipientsErr, ok := errors.AsType[*recipientsError](err); ok {
+		if recipientsErr.concernsRecipients() {
+			return errors.New(recipientsErr.summary())
+		}
+		return ErrorForOrg(recipientsErr.err)
+	}
 	var statusErr *StatusError
 	var configErr *permanentDeliveryError
-	if errors.As(err, &statusErr) || errors.As(err, &configErr) {
+	if errors.As(err, &statusErr) || errors.As(err, &configErr) || errors.Is(err, ErrNoMailServer) {
 		return err
 	}
 	var chunkErr *chunkError

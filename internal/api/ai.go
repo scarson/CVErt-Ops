@@ -33,7 +33,7 @@ import (
 // ── Request / response types ────────────────────────────────────────────────────
 
 type nlSearchRequest struct {
-	Query string `json:"query"`
+	Query string `json:"query" maxLength:"1000"`
 }
 
 type nlSearchResult struct {
@@ -144,10 +144,9 @@ func (srv *Server) nlSearchHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if execErr != nil {
-		slog.ErrorContext(r.Context(), "ai: execute dsl query", "error", execErr)
 		srv.forgetAIAnswer(r.Context(), req, answer)
 		srv.recordAIFailure(r.Context(), req, answer, "query_exec")
-		writeProblem(w, http.StatusInternalServerError, "internal error")
+		writeSearchFailure(w, r, execErr)
 		return
 	}
 

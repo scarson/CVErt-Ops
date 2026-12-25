@@ -108,6 +108,7 @@ const { shownOrgId, startAction, startLoad } = useOrgRequests({
 })
 
 async function fetchMembers() {
+  const fallback = 'Failed to load members. Please try again.'
   const request = startLoad()
   const { orgId, isCurrent } = request
   loading.value = true
@@ -122,7 +123,7 @@ async function fetchMembers() {
     if (!isCurrent()) return
 
     if (fetchError) {
-      error.value = 'Failed to load members. Please try again.'
+      error.value = problemMessage(fetchError, fallback)
       return
     }
 
@@ -136,7 +137,7 @@ async function fetchMembers() {
     }
   } catch {
     if (!isCurrent()) return
-    error.value = 'Failed to load members. Please try again.'
+    error.value = fallback
   } finally {
     if (isCurrent()) loading.value = false
   }
@@ -166,6 +167,7 @@ async function fetchInvitations({ orgId, isCurrent }: OrgRequest) {
 }
 
 async function changeRole(userId: string, newRole: string) {
+  const fallback = 'Failed to change role. Please try again.'
   const { orgId, isCurrent } = startAction()
   const returnFocus = rememberFocus(heading)
   roleChangeError.value = ''
@@ -189,13 +191,13 @@ async function changeRole(userId: string, newRole: string) {
       const stored = members.value.find((m) => m.user_id === userId)?.role
       if (stored !== newRole) roleChangeError.value = MAYBE_SAVED
     } else {
-      roleChangeError.value = 'Failed to change role. Please try again.'
+      roleChangeError.value = problemMessage(fetchError, fallback)
       // Force re-render to snap Select back to actual role value.
       members.value = [...members.value]
     }
   } catch {
     if (!isCurrent()) return
-    roleChangeError.value = 'Failed to change role. Please try again.'
+    roleChangeError.value = fallback
     members.value = [...members.value]
   }
   // Users who are no longer an admin have lost the control they used.
@@ -209,6 +211,7 @@ function promptRemove(member: MemberEntry) {
 }
 
 async function confirmRemove() {
+  const fallback = 'Failed to remove member. Please try again.'
   if (!removeTarget.value || removing.value) return
   const { orgId, isCurrent } = startAction()
   removing.value = true
@@ -235,17 +238,18 @@ async function confirmRemove() {
       removeDialogOpen.value = false
       removeTarget.value = null
     } else {
-      removeError.value = 'Failed to remove member. Please try again.'
+      removeError.value = problemMessage(fetchError, fallback)
     }
   } catch {
     if (!isCurrent()) return
-    removeError.value = 'Failed to remove member. Please try again.'
+    removeError.value = fallback
   } finally {
     if (isCurrent()) removing.value = false
   }
 }
 
 async function cancelInvitation(invitationId: string) {
+  const fallback = 'Failed to cancel invitation. Please try again.'
   const { orgId, isCurrent } = startAction()
   const returnFocus = rememberFocus(heading)
   cancelError.value = ''
@@ -261,11 +265,11 @@ async function cancelInvitation(invitationId: string) {
     if (!fetchError || response.status === 404) {
       invitations.value = invitations.value.filter((i) => i.id !== invitationId)
     } else {
-      cancelError.value = 'Failed to cancel invitation. Please try again.'
+      cancelError.value = problemMessage(fetchError, fallback)
     }
   } catch {
     if (!isCurrent()) return
-    cancelError.value = 'Failed to cancel invitation. Please try again.'
+    cancelError.value = fallback
   } finally {
     cancellingIds.value = cancellingIds.value.filter((id) => id !== invitationId)
     if (isCurrent()) await returnFocus()

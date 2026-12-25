@@ -148,6 +148,7 @@ func (srv *Server) googleCallbackHandler(w http.ResponseWriter, r *http.Request)
 			DisplayName:    providerDisplayName(claims.Name, claims.Email),
 			Provider:       "google",
 			ProviderUserID: claims.Sub,
+			EmailVerified:  claims.EmailVerified,
 		})
 		if err != nil {
 			if errors.Is(err, store.ErrProviderIdentityTaken) { // race with another sign-up through this account

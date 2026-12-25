@@ -440,6 +440,25 @@ func TestProviderSignIn_NoStepsIssuesFullSession(t *testing.T) {
 	}
 }
 
+// TestProviderSignIn_SignUpVerifiesEmail: GitHub and Google name only an address they have
+// verified, so an account created through them needs no verification email. Single sign-on
+// creates no account.
+func TestProviderSignIn_SignUpVerifiesEmail(t *testing.T) {
+	t.Parallel()
+	for name, setup := range map[string]func(t *testing.T) *providerSignIn{"github": newGitHubSignIn, "google": newGoogleSignIn} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := setup(t)
+			resp := p.signIn(t, newSignInClient(t))
+			defer resp.Body.Close() //nolint:errcheck,gosec // G104
+			session := []*http.Cookie{requestCookie("access_token", liveCookieValue(resp, "access_token"))}
+			if !readEmailVerified(t, context.Background(), p.ts, session) {
+				t.Error("email_verified = false after the sign-up, want true")
+			}
+		})
+	}
+}
+
 func TestProviderSignIn_MFAMandateRequiresEnrollment(t *testing.T) {
 	t.Parallel()
 	for _, fx := range providerSignInFixtures {

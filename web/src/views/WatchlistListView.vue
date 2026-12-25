@@ -6,6 +6,7 @@ import { ref, computed, useTemplateRef } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
+import { problemMessage } from '@/lib/api/problems'
 import { useOrgRequests } from '@/composables/useOrgRequests'
 import { useReturnFocus } from '@/composables/useReturnFocus'
 import { formatRelativeTime } from '@/lib/dates'
@@ -70,7 +71,7 @@ const { shownOrgId, startAction, startLoad } = useOrgRequests({
 async function fetchWatchlists(cursor?: string) {
   const { orgId, isCurrent } = startLoad()
   const failure = cursor ? loadMoreError : error
-  const failureText = `Failed to load ${cursor ? 'more ' : ''}watchlists. Please try again.`
+  const fallback = `Failed to load ${cursor ? 'more ' : ''}watchlists. Please try again.`
   loading.value = !cursor
   loadingMore.value = !!cursor
   error.value = ''
@@ -83,7 +84,7 @@ async function fetchWatchlists(cursor?: string) {
     if (!isCurrent()) return
 
     if (fetchError) {
-      failure.value = failureText
+      failure.value = problemMessage(fetchError, fallback)
       return
     }
 
@@ -91,7 +92,7 @@ async function fetchWatchlists(cursor?: string) {
     nextCursor.value = data.next_cursor
   } catch {
     if (!isCurrent()) return
-    failure.value = failureText
+    failure.value = fallback
   } finally {
     if (isCurrent()) {
       loading.value = false
@@ -117,6 +118,7 @@ function promptDelete(wl: WatchlistEntry) {
 }
 
 async function confirmDelete() {
+  const fallback = 'Failed to delete watchlist. Please try again.'
   if (!deleteTarget.value || deleting.value) return
 
   const { orgId, isCurrent } = startAction()
@@ -139,11 +141,11 @@ async function confirmDelete() {
         fetchWatchlists(nextCursor.value)
       }
     } else {
-      deleteError.value = 'Failed to delete watchlist. Please try again.'
+      deleteError.value = problemMessage(fetchError, fallback)
     }
   } catch {
     if (!isCurrent()) return
-    deleteError.value = 'Failed to delete watchlist. Please try again.'
+    deleteError.value = fallback
   } finally {
     if (isCurrent()) deleting.value = false
   }

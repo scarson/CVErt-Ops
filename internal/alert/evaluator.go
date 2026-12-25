@@ -75,7 +75,7 @@ type Evaluator struct {
 	longStatementTimeoutMS int              // overrides connection-level statement_timeout for activation scans
 	now                    func() time.Time // the clock of a dry-run's look-back window and of an activation's passes over changed CVEs
 	dryRunTimeoutMS        int              // statement timeout of the dry-run transaction
-	chunkSize              int              // candidates per evaluateRule call on the batch and EPSS paths
+	chunkSize              int              // candidates per evaluateRule call on the batch and EPSS paths and for the changes of an activation
 	maxCandidates          int              // the candidate cap: a query matching more rows than this fails closed
 }
 
@@ -331,8 +331,8 @@ func (e *Evaluator) evaluateBatchPath(ctx context.Context, cfg batchConfig) erro
 // EvaluateActivation runs the activation scan of an activating rule. Iterates the full
 // CVE corpus in 1,000-row keyset pages, writes each page's events with
 // suppress_delivery=true in one statement, evaluates the CVEs that changed since the rule
-// was saved (evaluateChangedCVEs), then
-// transitions the rule to 'active'. Called by the worker processing 'alert_activation' jobs.
+// was saved (evaluateChangedCVEs), then transitions the rule to 'active'. Called by the
+// worker processing 'alert_activation' jobs.
 //
 // A rule in any other status is not scanned: another run activated it, or the user disabled
 // it. The user can disable the rule, change its definition and enable it again during the
@@ -434,7 +434,12 @@ func (e *Evaluator) EvaluateActivation(ctx context.Context, ruleID, orgID uuid.U
 //
 // The matches are recorded as the scan records them, with delivery suppressed: whether a CVE
 // changed before or after the scan reached it is chance, and only changes after the rule is
-// active send alerts (PLAN §10.3).
+// active send alerts (PLAN §10.3). For the same reason the end of such a match is not sent
+// (store.ResolveAlertEvent). The end of an alert that was sent, before the rule was edited
+// or disabled, is.
+//
+// Each evaluateRule call reads all the rule's open events, so the CVEs are evaluated in the
+// largest chunks that cannot exceed the candidate cap (see evaluateRuleInChunks).
 func (e *Evaluator) evaluateChangedCVEs(ctx context.Context, rule *store.AlertRuleRow, compiled *dsl.CompiledRule) error {
 	var scans []changeScan
 	if !rule.IsEpssOnly {
@@ -458,8 +463,8 @@ func (e *Evaluator) evaluateChangedCVEs(ctx context.Context, rule *store.AlertRu
 			}
 			changed = candidatesForRule(changed, rule.WatchlistIds, listChanges)
 		}
-		for page := range slices.Chunk(changed, activationBatch) {
-			if _, _, _, err := e.evaluateRule(ctx, compiled, page, rule.OrgID, recordActivationChanges, e.longStatementTimeoutMS); err != nil {
+		for chunk := range slices.Chunk(changed, e.chunkSize) {
+			if _, _, _, err := e.evaluateRule(ctx, compiled, chunk, rule.OrgID, recordActivationChanges, e.longStatementTimeoutMS); err != nil {
 				return fmt.Errorf("evaluate changed CVEs: %w", err)
 			}
 		}
@@ -474,10 +479,10 @@ func (e *Evaluator) evaluateChangedCVEs(ctx context.Context, rule *store.AlertRu
 // SweepZombieActivations moves to 'error' every rule left in 'activating' with no
 // activation job that could still finish it: no pending or running alert_activation
 // job holds the rule's lock key. The store saves an activating rule and its job in one
-// transaction, so such a rule's job has ended. The sweep does
-// not change job rows: the worker pool's stale recovery re-queues a job whose worker
-// stopped responding until its attempts are used up, then marks it 'dead', and the
-// next sweep finds the rule. Users retry by PATCHing the rule, which enqueues a new job.
+// transaction, so such a rule's job has ended. The sweep does not change job rows: the
+// worker pool's stale recovery re-queues a job whose worker stopped responding until its
+// attempts are used up, then marks it 'dead', and the next sweep finds the rule. Users
+// retry by PATCHing the rule, which enqueues a new job.
 func (e *Evaluator) SweepZombieActivations(ctx context.Context) error {
 	type zombie struct {
 		ruleID uuid.UUID
@@ -527,7 +532,8 @@ func (e *Evaluator) SweepZombieActivations(ctx context.Context) error {
 	return nil
 }
 
-// lockActivatingRules locks every activating rule until tx ends, and returns their IDs. The lock does not hold up events recorded for the rules.
+// lockActivatingRules locks every activating rule until tx ends, and returns their IDs. The
+// lock does not hold up events recorded for the rules.
 func lockActivatingRules(ctx context.Context, tx *sql.Tx) ([]uuid.UUID, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT id FROM alert_rules
@@ -1058,7 +1064,8 @@ func candidateSelect(compiled *dsl.CompiledRule, candidateIDs []string, columns 
 
 // failUncompilableRule logs a rule whose stored conditions do not compile and marks it
 // status=error, so it fails closed visibly instead of being skipped on every run
-// (PLAN §10.5). A rule repaired or disabled since it was listed keeps its status. Re-enabling the rule runs a new activation scan.
+// (PLAN §10.5). A rule repaired or disabled since it was listed keeps its status.
+// Re-enabling the rule runs a new activation scan.
 func (e *Evaluator) failUncompilableRule(ctx context.Context, rule *store.AlertRuleRow, path string, compErr error) {
 	e.log.Error("compile rule for "+path, "rule_id", rule.ID, "err", compErr)
 	if _, err := e.rules.SetAlertRuleStatusIfUnchanged(ctx, rule, "error"); err != nil {

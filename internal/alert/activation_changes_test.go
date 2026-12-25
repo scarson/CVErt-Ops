@@ -7,6 +7,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +16,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/scarson/cvert-ops/internal/alert"
+	"github.com/scarson/cvert-ops/internal/notify"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -158,6 +162,9 @@ func TestEvaluateActivation_CVEChangesAfterItsPageWasRead(t *testing.T) {
 			epss: map[string]float64{highScoreCVE: 0.9}, change: score(highScoreCVE, 2.0)},
 		{name: "added to the watchlist", conditions: matchesAnyFixtureCVSS, listed: []string{highScoreCVE},
 			change: list(highScoreCVE, lowScoreCVE), want: []string{highScoreCVE, lowScoreCVE}},
+		{name: "added to the watchlist of an EPSS rule", conditions: matchesHighEPSS, listed: []string{highScoreCVE},
+			epss: map[string]float64{highScoreCVE: 0.9, lowScoreCVE: 0.9}, change: list(highScoreCVE, lowScoreCVE),
+			want: []string{highScoreCVE, lowScoreCVE}},
 		{name: "removed from the watchlist", conditions: matchesAnyFixtureCVSS, listed: []string{highScoreCVE, lowScoreCVE},
 			change: list(lowScoreCVE), want: []string{lowScoreCVE}},
 	} {
@@ -195,6 +202,74 @@ func TestEvaluateActivation_CVEChangesAfterItsPageWasRead(t *testing.T) {
 			f.assertBaseline(t, ctx, tt.want...)
 			if n := len(f.disp.calls); n != 0 {
 				t.Errorf("%d fires fanned out, want 0", n)
+			}
+		})
+	}
+}
+
+// TestEvaluateActivation_ResolutionOfChangedCVE lowers a CVE's score below the rule's
+// condition once the scan has read the CVE's page, with the real dispatcher and a bound
+// channel. The rule's event is resolved in both cases. The channel is told only if the alert
+// was sent, which it was when the rule fired while it was active, before the edit that had it
+// scanned again. An event recorded by the scan was never sent, so its end is not either.
+func TestEvaluateActivation_ResolutionOfChangedCVE(t *testing.T) {
+	t.Parallel()
+	const cveID = "CVE-2098-7201"
+	for _, tt := range []struct {
+		name      string
+		alertSent bool
+	}{
+		{"recorded by the scan", false},
+		{"sent before the rule was edited", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			f := newResolutionFixture(t)
+			f.ingestScore(t, ctx, cveID, 9.8)
+			rule := f.activeBoundRule(t, ctx, highScoreCondition)
+			if tt.alertSent {
+				f.runBatch(t, ctx)
+				assertEventOpen(t, f.tdb.DB(), rule.ID, cveID)
+			}
+			ageCorpus(t, ctx, f.tdb.DB())
+			if _, _, err := f.tdb.AppStore.UpdateAlertRule(ctx, f.orgID, rule.ID, func(r *store.AlertRuleRow) error {
+				r.Status = "activating"
+				return nil
+			}); err != nil {
+				t.Fatalf("UpdateAlertRule: %v", err)
+			}
+
+			st := &pagesStore{AlertRuleStore: f.tdb.AppStore, afterRead: func(page int) {
+				if page == 1 {
+					f.ingestScore(t, ctx, cveID, 4.3)
+				}
+			}}
+			log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+			ev := alert.New(f.tdb.AppStore.DB(), st, alert.NewRuleCache(), log, 0)
+			ev.SetDispatcher(notify.NewDispatcher(f.tdb.AppStore, 300))
+			if err := ev.EvaluateActivation(ctx, rule.ID, f.orgID); err != nil {
+				t.Fatalf("EvaluateActivation: %v", err)
+			}
+			if s := getRuleStatus(t, f.tdb.DB(), rule.ID); s != "active" {
+				t.Errorf("rule status = %q, want active", s)
+			}
+
+			// The batch run looks back over the change, and adds nothing.
+			f.runBatch(t, ctx)
+			var events, open int
+			if err := f.tdb.DB().QueryRowContext(ctx, `
+				SELECT count(*), count(*) FILTER (WHERE last_match_state)
+				FROM alert_events WHERE rule_id = $1 AND cve_id = $2`, rule.ID, cveID).Scan(&events, &open); err != nil {
+				t.Fatalf("read events: %v", err)
+			}
+			if events != 1 || open != 0 {
+				t.Errorf("%d events, %d of them open; want one resolved event", events, open)
+			}
+			if tt.alertSent {
+				f.assertOneResolution(t, ctx, rule.ID, cveID, noMatchReason)
+			} else if got := f.resolutionsForRule(t, ctx, rule.ID); len(got) != 0 {
+				t.Errorf("resolutions = %+v, want none for an alert that was not sent", got)
 			}
 		})
 	}
@@ -254,6 +329,47 @@ func TestEvaluateActivation_ReadsUnchangedCVEsOnce(t *testing.T) {
 	}
 }
 
+// TestEvaluateActivation_ReadsChangesInChunks checks that a pass over the changed CVEs
+// evaluates all of them, a chunk of the evaluator's size at a time. Each chunk reads all the
+// rule's open events, so the chunks are as large as the candidate cap allows.
+func TestEvaluateActivation_ReadsChangesInChunks(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name      string
+		chunkSize int // 0 for the evaluator's own
+		wantPages int // the corpus scan's and one of each chunk
+	}{
+		{"one chunk", 0, 2},
+		{"a chunk per CVE", 1, 3},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			f := newMidScanFixture(t, ctx)
+			ageCorpus(t, ctx, f.tdb.DB())
+			st := &pagesStore{AlertRuleStore: f.tdb.AppStore}
+			st.afterRead = func(page int) {
+				if page == 1 {
+					ingestAnalyzed(t, ctx, f.tdb, highScoreCVE, "changed during the scan", 2.0)
+					ingestAnalyzed(t, ctx, f.tdb, lowScoreCVE, "changed during the scan", 8.0)
+				}
+			}
+			ev := f.evaluator(st)
+			if tt.chunkSize > 0 {
+				ev.SetChunkSize(tt.chunkSize)
+			}
+			if err := ev.EvaluateActivation(ctx, f.ruleID, f.orgID); err != nil {
+				t.Fatalf("EvaluateActivation: %v", err)
+			}
+			if len(st.pages) != tt.wantPages {
+				t.Errorf("%d pages of matches %v, want %d", len(st.pages), st.pages, tt.wantPages)
+			}
+			f.assertStatus(t, "active")
+			f.assertBaseline(t, ctx, lowScoreCVE)
+		})
+	}
+}
+
 // TestEvaluateActivation_RepeatsLongPassOverChanges changes a CVE after a pass over the
 // changed CVEs has read it. The evaluation runs that follow the activation select a change
 // made in a pass that ends soon after it, so the scan ends. They can miss one made in a
@@ -268,6 +384,7 @@ func TestEvaluateActivation_RepeatsLongPassOverChanges(t *testing.T) {
 	}{
 		{"short pass", time.Minute, 2, []string{highScoreCVE, lowScoreCVE}},
 		{"long pass", time.Minute + time.Second, 3, []string{lowScoreCVE}},
+		{"pass longer than the window", 10 * time.Minute, 3, []string{lowScoreCVE}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -300,6 +417,34 @@ func TestEvaluateActivation_RepeatsLongPassOverChanges(t *testing.T) {
 			f.assertBaseline(t, ctx, tt.want...)
 		})
 	}
+}
+
+// TestEvaluateActivation_FailedResolveIsRetried fails the resolve of an event whose CVE
+// stopped matching during the scan. The rule stays activating instead of becoming active
+// with the event open, and the job's next attempt resolves it.
+func TestEvaluateActivation_FailedResolveIsRetried(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newMidScanFixture(t, ctx)
+	ageCorpus(t, ctx, f.tdb.DB())
+	st := &resolveFailingStore{AlertRuleStore: &pagesStore{AlertRuleStore: f.tdb.AppStore, afterRead: func(page int) {
+		if page == 1 {
+			ingestAnalyzed(t, ctx, f.tdb, highScoreCVE, "changed during the scan", 2.0)
+		}
+	}}}
+	st.failuresLeft.Store(1)
+	ev := f.evaluator(st)
+	if err := ev.EvaluateActivation(ctx, f.ruleID, f.orgID); err == nil || !strings.Contains(err.Error(), "simulated resolve failure") {
+		t.Fatalf("first attempt = %v, want the resolve's error", err)
+	}
+	f.assertStatus(t, "activating")
+	f.assertBaseline(t, ctx, highScoreCVE)
+
+	if err := ev.EvaluateActivation(ctx, f.ruleID, f.orgID); err != nil {
+		t.Fatalf("second attempt: %v", err)
+	}
+	f.assertStatus(t, "active")
+	f.assertBaseline(t, ctx)
 }
 
 // TestEvaluateActivation_StopsWhenChangesOutrunIt checks that a scan whose passes over the

@@ -9,8 +9,9 @@ import (
 	"github.com/scarson/cvert-ops/internal/alert/dsl"
 )
 
-// SetChunkSize replaces the number of candidates evaluateRuleInChunks gives each
-// evaluateRule call, so a test can split a few candidates into several chunks.
+// SetChunkSize replaces the number of candidates that evaluateRuleInChunks and
+// evaluateChangedCVEs give each evaluateRule call, so a test can split a few candidates into
+// several chunks.
 func (e *Evaluator) SetChunkSize(n int) {
 	e.chunkSize = n
 }

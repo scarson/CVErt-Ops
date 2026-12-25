@@ -1,5 +1,5 @@
 // ABOUTME: Test-only setters on Evaluator, compiled into this package's test binary alone.
-// ABOUTME: Tests fix the dry-run clock, shorten the dry-run statement timeout and shrink the chunk size and candidate cap through them.
+// ABOUTME: Tests set the evaluator's clock, shorten the dry-run statement timeout and shrink the chunk size and candidate cap through them.
 package alert
 
 import (
@@ -9,13 +9,15 @@ import (
 	"github.com/scarson/cvert-ops/internal/alert/dsl"
 )
 
-// SetChunkSize replaces the number of candidates evaluateRuleInChunks gives each
-// evaluateRule call, so a test can split a few candidates into several chunks.
+// SetChunkSize replaces the number of candidates that evaluateRuleInChunks and
+// evaluateChangedCVEs give each evaluateRule call, so a test can split a few candidates into
+// several chunks.
 func (e *Evaluator) SetChunkSize(n int) {
 	e.chunkSize = n
 }
 
-// SetClock replaces the clock a dry-run reads once per call to end its look-back window.
+// SetClock replaces the clock a dry-run reads once per call to end its look-back window, and
+// an activation scan reads at the start and end of each pass over the changed CVEs.
 func (e *Evaluator) SetClock(now func() time.Time) {
 	e.now = now
 }

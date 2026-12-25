@@ -28,7 +28,7 @@
 
 ## Gotchas
 
-- golang-migrate applies only versions above the database's. A database at 80 never gets 78 or 79. Those two belong to other branches, so they must be merged first, or development databases made again.
+- golang-migrate applies only versions above the database's, so a migration 000079 that is merged after 000080 never reaches a database that is at 80. The next migration is 000081.
 - `TestEvaluate_StaleResolveDoesNotLoseFire` expected a stale resolve to close a newer fire. It is `TestEvaluate_ResolvesBeforeFanoutDoNotLoseFire` and reaches the same state through a CVE that stops matching. `TestEvaluate_EventStoresCandidateSnapshot` is `TestEvaluate_EventStoresJudgedSnapshot`: the payload is of the version that was judged last.
 - The failure of `TestWatchlistPackage_WorkDoesNotGrowWithItems` comes back exactly with a `VACUUM cve_affected_packages` after the 120th seeded advisory.
 

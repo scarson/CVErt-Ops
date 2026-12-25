@@ -2998,7 +2998,7 @@ It must hold the model too (`aiCacheHash` in `internal/api/ai.go`): without it, 
 
 ### ARCH-30: Deployment Configuration Must Match Code-Level Protections
 
-**The Flaw:** Pitfalls ARCH-1, DB-4, DB-9, DB-13, DB-14, and DB-17 meticulously document RLS code patterns — `SET LOCAL app.org_id`, `FORCE ROW LEVEL SECURITY`, `NOBYPASSRLS`, transaction helper selection. Every store method follows these patterns correctly. But the Docker Compose configuration connects the application service as the database superuser (`${POSTGRES_USER:-cvert_ops}`), which inherently bypasses all RLS policies. The restricted `cvert_ops_app` role existed in `init.sql` but was never wired into the deployment.
+**The Flaw:** Pitfalls ARCH-1, DB-4, DB-9, DB-13, DB-14, and DB-17 meticulously document RLS code patterns — `SET LOCAL app.org_id`, `FORCE ROW LEVEL SECURITY`, `NOBYPASSRLS`, transaction helper selection. Every store method follows these patterns correctly. But the Docker Compose configuration connected the application service as the database superuser (`${POSTGRES_USER:-cvert_ops}`), which inherently bypasses all RLS policies. The restricted `cvert_ops_app` role existed in `init.sql` but was never wired into the deployment.
 
 **Why It Matters:** The entire RLS architecture — every `SET LOCAL` call, every `NOBYPASSRLS` assertion, every transaction helper — is a no-op when the database connection uses a superuser role. A SQL injection or application-layer tenant isolation bug has no database-level safety net. All the careful code-level work provides zero defense-in-depth because the deployment config doesn't match. This failure is invisible: the application behaves identically whether RLS is active or bypassed. Only a deliberate cross-tenant attack or a security audit reveals the gap.
 
@@ -3017,7 +3017,7 @@ grep -n 'POSTGRES_USER\|DB_USER\|cvert_ops_app' docker/compose.yml .env.example
 
 **The Lesson:** Code-level security protections are only as strong as their deployment configuration. A perfectly implemented RLS layer connected via a superuser role is equivalent to having no RLS at all. Security features MUST be verified at both the code level and the deployment level. When this document prescribes a code-level pattern, the implicit requirement is that the deployment activates it — make that explicit.
 
-**Verification (2026-03-18):** STILL AN ACTIVE GAP. Docker Compose connects as superuser (`${POSTGRES_USER:-cvert_ops}`). The restricted `cvert_ops_app` role exists in `docker/init.sql` but is not wired into the application. All RLS protections are dormant in default deployment.
+**Status: FIXED — `docker/init-app-role.sh` creates the restricted `cvert_ops_app` role, and the `app` service in `docker/compose.yml`, which the production overlay keeps, connects as it. Only the one-shot `migrate` service connects as the owner of the schema. `DATABASE_URL` in `.env.example`, for running the binary outside Compose, names the same role, and `docker/compose_test.go` checks it.**
 
 ---
 
@@ -3440,7 +3440,7 @@ These findings were predictive. Many proved accurate when implementation began; 
 |--------|-------|-------|
 | VALIDATED | 106 | Code matches prescription |
 | DIVERGED (better) | 2 | 5.8 (chi RealIP vs custom TRUSTED_PROXIES), 6.2 (strings.Clone in 8/9 adapters) |
-| DIVERGED (gap) | 2 | 10.3s (toNullInt32 maps 0→NULL; fixed since, see DB-25), 13.1 (Docker Compose superuser) |
+| DIVERGED (gap) | 2 | 10.3s (toNullInt32 maps 0→NULL; fixed since, see DB-25), 13.1 (Docker Compose superuser; fixed since, see ARCH-30) |
 | PARTIALLY IMPLEMENTED | 2 | 8.8 (query string rejection), 9.1 (23505→409 coverage) |
 | UNIMPLEMENTED (expected) | 3 | 5.2 (bulk import Phase 2), 9.5 (Slack), 5.17 (child sort) |
 | SUPERSEDED | 1 | 5.12 (semver — not implemented yet) |

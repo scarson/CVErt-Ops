@@ -158,7 +158,7 @@ For production PostgreSQL:
 - Mount certificates into the Postgres container or use a managed database service
 
 ```bash
-DATABASE_URL=postgres://cvert:password@db:5432/cvert_ops?sslmode=verify-full&sslrootcert=/certs/ca.crt
+DATABASE_URL=postgres://cvert_ops_app:password@db:5432/cvert_ops?sslmode=verify-full&sslrootcert=/certs/ca.crt
 ```
 
 ## Verifying TLS

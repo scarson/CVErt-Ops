@@ -235,7 +235,7 @@ docker compose -f docker/compose.yml --env-file .env up -d   # start dev Postgre
 go run ./cmd/cvert-ops serve         # run server (HTTP + worker)
 go run ./cmd/cvert-ops worker        # run standalone worker
 go run ./cmd/cvert-ops migrate       # run migrations programmatically
-go run ./cmd/cvert-ops import-bulk   # bulk-import CVE data from file
+go run ./cmd/cvert-ops import-bulk   # not implemented yet: only logs a message (bulk import of CVE data from a file)
 go run ./cmd/cvert-ops doctor        # run system health checks
 go run ./cmd/cvert-ops quota         # manage AI quota
 go run ./cmd/cvert-ops validate-feeds         # validate feed configurations
@@ -283,7 +283,7 @@ Mailpit UI: http://localhost:8025
 | AI | Google Gemini via `google.golang.org/genai` behind `LLMClient` interface |
 | Logging | slog (stdlib) |
 | Config | caarlos0/env/v11 |
-| CLI | cobra (subcommands: serve, worker, migrate, import-bulk, doctor, quota, validate, rotate) |
+| CLI | cobra (subcommands: serve, worker, migrate, import-bulk (not implemented yet), doctor, quota, validate-feeds, rotate-encryption-key) |
 | SSRF | doyensec/safeurl for all outbound webhooks |
 | Metrics | prometheus/client_golang at /metrics |
 | Version comparison | `internal/version`, wrapping google/osv-scalibr/semantic: ecosystem-native ordering, "cannot evaluate" over "not affected" (PLAN.md §9.2) |
@@ -296,7 +296,7 @@ Mailpit UI: http://localhost:8025
 ## Architecture (Key Points)
 
 **Data model**
-- Single binary: HTTP server + worker pool via cobra subcommands (`serve`, `worker`, `migrate`, `import-bulk`, `doctor`, `quota`, `validate-feeds`, `rotate-encryption-key`); no external queue
+- Single binary: HTTP server + worker pool via cobra subcommands (`serve`, `worker`, `migrate`, `import-bulk` (not implemented yet), `doctor`, `quota`, `validate-feeds`, `rotate-encryption-key`); no external queue
 - CVE corpus is global/shared; all tenant data is org-scoped — every org-scoped store method MUST take `orgID` as a parameter
 - `cve_search_index(cve_id, fts_document tsvector)` is a separate 1:1 table — never put FTS on `cves`; GIN rewrites on every timestamp/score update cause severe write amplification
 - `material_hash = sha256(jcs(material_fields))`; EPSS score explicitly excluded (§5.3). Before hashing: reduce `status` to retracted (`check.IsRetracted`: rejected or withdrawn, any case) or active, and lower-case `severity` (stored values keep the source's text); drop each CVSS vector's `:X` (Not Defined) metrics and sort the rest after the version prefix (hash input only; stored vectors keep the source's text); sort all string arrays (URLs, CWE IDs, CPEs) lexicographically

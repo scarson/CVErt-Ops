@@ -246,6 +246,21 @@ describe('SSOSettingsView', () => {
       expect(mockPOST).not.toHaveBeenCalled()
     })
 
+    it('drops each message once its field is valid', async () => {
+      await saveConnection()
+      await setInputValue('sso-display-name', 'Acme SSO')
+      await setInputValue('sso-issuer-url', 'idp.example.com')
+      await flushPromises()
+      expect(findTestId('sso-display-name-error')).toBeNull()
+      expect(text('sso-issuer-url-error')).toContain('full address')
+      expect(text('sso-client-id-error')).toBe('Enter the client ID.')
+
+      await fillSetUp()
+      await flushPromises()
+      expect(bodyText()).not.toContain('Enter ')
+      expect(wrapper.find('[aria-invalid="true"]').exists()).toBe(false)
+    })
+
     it('refuses scopes without openid', async () => {
       await fillSetUp()
       await setInputValue('sso-scopes', 'profile email')

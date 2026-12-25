@@ -43,7 +43,7 @@ func TestCreateAndGetPasswordResetToken(t *testing.T) {
 	tokenHash := sha256.Sum256([]byte("test-token-123"))
 	expiresAt := time.Now().Add(1 * time.Hour)
 
-	if err := s.CreatePasswordResetToken(ctx, user.ID, tokenHash[:], expiresAt); err != nil {
+	if err := s.CreatePasswordResetToken(ctx, user.ID, tokenHash[:], expiresAt, 5); err != nil {
 		t.Fatalf("CreatePasswordResetToken: %v", err)
 	}
 
@@ -72,7 +72,7 @@ func TestGetPasswordResetToken_Expired(t *testing.T) {
 	tokenHash := sha256.Sum256([]byte("expired-token"))
 	expiresAt := time.Now().Add(-1 * time.Hour) // already expired
 
-	if err := s.CreatePasswordResetToken(ctx, user.ID, tokenHash[:], expiresAt); err != nil {
+	if err := s.CreatePasswordResetToken(ctx, user.ID, tokenHash[:], expiresAt, 5); err != nil {
 		t.Fatalf("CreatePasswordResetToken: %v", err)
 	}
 
@@ -98,7 +98,7 @@ func TestGetPasswordResetToken_Used(t *testing.T) {
 	tokenHash := sha256.Sum256([]byte("used-token"))
 	expiresAt := time.Now().Add(1 * time.Hour)
 
-	if err := s.CreatePasswordResetToken(ctx, user.ID, tokenHash[:], expiresAt); err != nil {
+	if err := s.CreatePasswordResetToken(ctx, user.ID, tokenHash[:], expiresAt, 5); err != nil {
 		t.Fatalf("CreatePasswordResetToken: %v", err)
 	}
 
@@ -138,7 +138,7 @@ func TestMarkPasswordResetTokenUsed(t *testing.T) {
 	tokenHash := sha256.Sum256([]byte("mark-token"))
 	expiresAt := time.Now().Add(1 * time.Hour)
 
-	if err := s.CreatePasswordResetToken(ctx, user.ID, tokenHash[:], expiresAt); err != nil {
+	if err := s.CreatePasswordResetToken(ctx, user.ID, tokenHash[:], expiresAt, 5); err != nil {
 		t.Fatalf("CreatePasswordResetToken: %v", err)
 	}
 
@@ -176,7 +176,7 @@ func TestCountRecentPasswordResetTokens(t *testing.T) {
 	// Create 3 tokens.
 	for i := range 3 {
 		h := sha256.Sum256([]byte("count-token-" + string(rune('a'+i))))
-		if err := s.CreatePasswordResetToken(ctx, user.ID, h[:], time.Now().Add(1*time.Hour)); err != nil {
+		if err := s.CreatePasswordResetToken(ctx, user.ID, h[:], time.Now().Add(1*time.Hour), 5); err != nil {
 			t.Fatalf("CreatePasswordResetToken[%d]: %v", i, err)
 		}
 	}
@@ -202,13 +202,13 @@ func TestCleanupPasswordResetTokens(t *testing.T) {
 
 	// Create an expired token.
 	expiredHash := sha256.Sum256([]byte("delete-expired"))
-	if err := s.CreatePasswordResetToken(ctx, user.ID, expiredHash[:], time.Now().Add(-1*time.Hour)); err != nil {
+	if err := s.CreatePasswordResetToken(ctx, user.ID, expiredHash[:], time.Now().Add(-1*time.Hour), 5); err != nil {
 		t.Fatalf("CreatePasswordResetToken (expired): %v", err)
 	}
 
 	// Create a valid token.
 	validHash := sha256.Sum256([]byte("delete-valid"))
-	if err := s.CreatePasswordResetToken(ctx, user.ID, validHash[:], time.Now().Add(1*time.Hour)); err != nil {
+	if err := s.CreatePasswordResetToken(ctx, user.ID, validHash[:], time.Now().Add(1*time.Hour), 5); err != nil {
 		t.Fatalf("CreatePasswordResetToken (valid): %v", err)
 	}
 
@@ -245,7 +245,7 @@ func TestResetPassword_SetsPasswordAndConsumesToken(t *testing.T) {
 	ctx := context.Background()
 	user := s.MustCreateUser(t, ctx, "reset-ok@example.com", "Reset OK", "$argon2id$old", 1)
 	for _, token := range []string{"presented", "other"} {
-		if err := s.CreatePasswordResetToken(ctx, user.ID, resetTokenHash(token), time.Now().Add(time.Hour)); err != nil {
+		if err := s.CreatePasswordResetToken(ctx, user.ID, resetTokenHash(token), time.Now().Add(time.Hour), 5); err != nil {
 			t.Fatalf("CreatePasswordResetToken: %v", err)
 		}
 	}
@@ -293,12 +293,12 @@ func TestResetPassword_Refused(t *testing.T) {
 	}{
 		{"unknown token", func(*testing.T, uuid.UUID, string) {}},
 		{"expired token", func(t *testing.T, userID uuid.UUID, token string) {
-			if err := s.CreatePasswordResetToken(ctx, userID, resetTokenHash(token), time.Now().Add(-time.Minute)); err != nil {
+			if err := s.CreatePasswordResetToken(ctx, userID, resetTokenHash(token), time.Now().Add(-time.Minute), 5); err != nil {
 				t.Fatalf("CreatePasswordResetToken: %v", err)
 			}
 		}},
 		{"used token", func(t *testing.T, userID uuid.UUID, token string) {
-			if err := s.CreatePasswordResetToken(ctx, userID, resetTokenHash(token), time.Now().Add(time.Hour)); err != nil {
+			if err := s.CreatePasswordResetToken(ctx, userID, resetTokenHash(token), time.Now().Add(time.Hour), 5); err != nil {
 				t.Fatalf("CreatePasswordResetToken: %v", err)
 			}
 			tok, err := s.GetPasswordResetTokenByHash(ctx, resetTokenHash(token))
@@ -310,7 +310,7 @@ func TestResetPassword_Refused(t *testing.T) {
 			}
 		}},
 		{"disabled user, whose token is consumed", func(t *testing.T, userID uuid.UUID, token string) {
-			if err := s.CreatePasswordResetToken(ctx, userID, resetTokenHash(token), time.Now().Add(time.Hour)); err != nil {
+			if err := s.CreatePasswordResetToken(ctx, userID, resetTokenHash(token), time.Now().Add(time.Hour), 5); err != nil {
 				t.Fatalf("CreatePasswordResetToken: %v", err)
 			}
 			setUserDisabled(t, ctx, s, userID, time.Now())
@@ -342,7 +342,7 @@ func TestResetPassword_UpdateFailsKeepsToken(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	user := s.MustCreateUser(t, ctx, "reset-fails@example.com", "Reset Fails", "$argon2id$old", 1)
-	if err := s.CreatePasswordResetToken(ctx, user.ID, resetTokenHash("link"), time.Now().Add(time.Hour)); err != nil {
+	if err := s.CreatePasswordResetToken(ctx, user.ID, resetTokenHash("link"), time.Now().Add(time.Hour), 5); err != nil {
 		t.Fatalf("CreatePasswordResetToken: %v", err)
 	}
 	if _, err := s.DB().ExecContext(ctx,
@@ -367,7 +367,7 @@ func TestResetPassword_ConcurrentDifferentTokens(t *testing.T) {
 	defer cancel()
 	user := s.MustCreateUser(t, ctx, "reset-two-links@example.com", "Reset Two Links", "$argon2id$old", 1)
 	for _, token := range []string{"first", "second"} {
-		if err := s.CreatePasswordResetToken(ctx, user.ID, resetTokenHash(token), time.Now().Add(time.Hour)); err != nil {
+		if err := s.CreatePasswordResetToken(ctx, user.ID, resetTokenHash(token), time.Now().Add(time.Hour), 5); err != nil {
 			t.Fatalf("CreatePasswordResetToken: %v", err)
 		}
 	}
@@ -422,7 +422,7 @@ func TestForcePasswordReset(t *testing.T) {
 	if err := s.CreateRememberDeviceToken(ctx, user.ID, user.TokenVersion, hashCode("device"), time.Now().Add(time.Hour)); err != nil {
 		t.Fatalf("CreateRememberDeviceToken: %v", err)
 	}
-	if err := s.CreatePasswordResetToken(ctx, user.ID, resetTokenHash("link"), time.Now().Add(time.Hour)); err != nil {
+	if err := s.CreatePasswordResetToken(ctx, user.ID, resetTokenHash("link"), time.Now().Add(time.Hour), 5); err != nil {
 		t.Fatalf("CreatePasswordResetToken: %v", err)
 	}
 	requireState := func(when string, forced bool, version int32) {

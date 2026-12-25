@@ -16,6 +16,8 @@ UPDATE email_verification_tokens SET used_at = now() WHERE id = $1;
 -- name: SetEmailVerified :exec
 UPDATE users SET email_verified = true WHERE id = $1;
 
--- name: CountRecentEmailVerificationTokens :one
-SELECT COUNT(*) FROM email_verification_tokens
-WHERE user_id = $1 AND created_at > $2;
+-- name: ListRecentEmailVerificationTokenTimes :many
+-- When each token of the user was created after @since, used and expired ones included.
+SELECT created_at FROM email_verification_tokens
+WHERE user_id = @user_id AND created_at > @since
+ORDER BY created_at DESC;

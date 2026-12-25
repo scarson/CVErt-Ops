@@ -82,9 +82,21 @@ func ExpectDelim(dec *json.Decoder, want json.Delim) error {
 		return err
 	}
 	if d, ok := tok.(json.Delim); !ok || d != want {
-		return fmt.Errorf("expected %q, got %v", want, tok)
+		return fmt.Errorf("expected %q, got %s", want, tokenKind(tok))
 	}
 	return nil
+}
+
+// tokenKind says what a JSON token is without its text, which can be of any length.
+func tokenKind(tok json.Token) string {
+	switch t := tok.(type) {
+	case nil:
+		return "null"
+	case json.Delim:
+		return fmt.Sprintf("%q", t)
+	default:
+		return fmt.Sprintf("a %T", t)
+	}
 }
 
 // StripNullBytes removes null bytes (\x00) from a string. Postgres TEXT and

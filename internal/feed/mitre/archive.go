@@ -7,9 +7,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"log/slog"
 	"path"
 	"slices"
 	"strings"
@@ -42,7 +40,8 @@ type cveEntry struct {
 	file  *zip.File
 }
 
-// openArchive reads the central directory of a downloaded archive.
+// openArchive reads the central directory of a downloaded archive, which must list a CVE
+// record.
 func openArchive(f *feed.TempFile) (*archive, error) {
 	info, err := f.Stat()
 	if err != nil {
@@ -51,6 +50,9 @@ func openArchive(f *feed.TempFile) (*archive, error) {
 	zr, err := zip.NewReader(f, info.Size())
 	if err != nil {
 		return nil, fmt.Errorf("open zip: %w", err)
+	}
+	if !slices.ContainsFunc(zr.File, func(f *zip.File) bool { return isCVEEntry(f.Name) }) {
+		return nil, feed.ErrNoRecords
 	}
 	return &archive{file: f, zr: zr}, nil
 }
@@ -71,9 +73,10 @@ func (ar *archive) covers(cur Cursor) bool {
 
 // selectRecords reads the dateUpdated of every record whose CVE ID sorts after
 // after, and keeps those updated after since. A record without a readable
-// dateUpdated is kept, since nothing shows it unchanged. Only cveMetadata is
+// dateUpdated is kept, since nothing shows it unchanged, and the page that reaches
+// it counts it if the rest is unreadable too. Only cveMetadata is
 // decoded, so a record that lists it before its containers is not read in full.
-func (ar *archive) selectRecords(ctx context.Context, log *slog.Logger, since time.Time, after string) error {
+func (ar *archive) selectRecords(ctx context.Context, since time.Time, after string) error {
 	var selected []cveEntry
 	var latest time.Time
 	for _, f := range ar.zr.File {
@@ -87,11 +90,7 @@ func (ar *archive) selectRecords(ctx context.Context, log *slog.Logger, since ti
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		updated, err := readDateUpdated(f)
-		if err != nil {
-			log.WarnContext(ctx, "skipping unreadable CVE record", "feed", SourceName, "entry", f.Name, "error", err)
-			continue
-		}
+		updated := readDateUpdated(f)
 		if updated.After(latest) {
 			latest = updated
 		}
@@ -121,39 +120,37 @@ func (ar *archive) firstAfter(id string) int {
 }
 
 // readDateUpdated returns a record's cveMetadata.dateUpdated, or the zero time
-// when the record has none or it does not parse. It stops reading the entry
+// when the record has none or cannot be read up to it. It stops reading the entry
 // once cveMetadata is decoded.
-func readDateUpdated(f *zip.File) (time.Time, error) {
+func readDateUpdated(f *zip.File) time.Time {
 	rc, err := f.Open()
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}
 	}
 	defer rc.Close() //nolint:errcheck // read-only entry
 
 	dec := json.NewDecoder(bufio.NewReaderSize(rc, 4096))
-	if tok, err := dec.Token(); err != nil {
-		return time.Time{}, err
-	} else if tok != json.Delim('{') {
-		return time.Time{}, errors.New("record is not a JSON object")
+	if feed.ExpectDelim(dec, '{') != nil {
+		return time.Time{}
 	}
 	for dec.More() {
 		key, err := dec.Token()
 		if err != nil {
-			return time.Time{}, err
+			return time.Time{}
 		}
 		if key == "cveMetadata" {
 			var meta struct {
 				DateUpdated string `json:"dateUpdated"`
 			}
-			if err := dec.Decode(&meta); err != nil {
-				return time.Time{}, err
+			if dec.Decode(&meta) != nil {
+				return time.Time{}
 			}
-			return feed.ParseTime(meta.DateUpdated), nil
+			return feed.ParseTime(meta.DateUpdated)
 		}
 		var skip json.RawMessage
-		if err := dec.Decode(&skip); err != nil {
-			return time.Time{}, err
+		if dec.Decode(&skip) != nil {
+			return time.Time{}
 		}
 	}
-	return time.Time{}, nil
+	return time.Time{}
 }

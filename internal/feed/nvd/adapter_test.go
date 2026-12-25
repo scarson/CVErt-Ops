@@ -1855,3 +1855,12 @@ func TestFetch_DateResponseHeader(t *testing.T) {
 		t.Errorf("Patches[0].CVEID = %q, want CVE-2025-3001", result.Patches[0].CVEID)
 	}
 }
+
+// parseNVDResponse reads a response and returns its patches, result count and timestamp.
+func parseNVDResponse(body io.Reader) ([]feed.CanonicalPatch, int, time.Time, error) {
+	page, err := parsePage(body)
+	if err != nil {
+		return nil, 0, time.Time{}, err
+	}
+	return page.patches, page.totalResults, page.timestamp, nil
+}

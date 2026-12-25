@@ -163,8 +163,8 @@ func TestExportFeedState_CreatesTheLeftOutCounters(t *testing.T) {
 	paused := time.Now()
 	exportFeedState(metrics.NewFeedStateGauges(prometheus.NewRegistry()), FeedScheduleEntry{FeedName: "kev", Interval: time.Hour},
 		&store.FeedSyncState{FeedName: "kev", PausedAt: &paused})
-	if n := metrics.FeedRecordsLeftOutTotal.DeletePartialMatch(prometheus.Labels{"feed": "kev"}); n != 2 {
-		t.Errorf("%d counters for the feed, want one for each of the 2 reasons", n)
+	if n := metrics.FeedRecordsLeftOutTotal.DeletePartialMatch(prometheus.Labels{"feed": "kev"}); n != 3 {
+		t.Errorf("%d counters for the feed, want one for each of the 3 reasons", n)
 	}
 }
 
@@ -198,7 +198,7 @@ func TestFeedRules_UseExportedMetrics(t *testing.T) {
 		"max by (job, feed) (cvertops_feed_interval_seconds) " +
 			"unless on (job, feed) cvertops_feed_last_success_timestamp " +
 			"and on (job, feed) count_over_time(max by (job, feed) (cvertops_feed_interval_seconds)[2d:5m]) > 518",
-		"sum by (job, feed) (increase(cvertops_feed_records_left_out_total{reason=\"" + metrics.LeftOutRefused + "\"}[1d])) > 0",
+		"sum by (job, feed) (increase(cvertops_feed_records_left_out_total{reason=~\"" + metrics.LeftOutRefused + "|" + metrics.LeftOutUnreadable + "\"}[1d])) > 0",
 	} {
 		if !slices.Contains(expressions, want) {
 			t.Errorf("alerts.yml has no rule with the expression %q", want)

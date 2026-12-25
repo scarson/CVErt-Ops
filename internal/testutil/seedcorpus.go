@@ -3,6 +3,7 @@
 package testutil
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -367,6 +368,9 @@ func fetchAllPatches(adapter feed.Adapter, initialCursor json.RawMessage) (all [
 		result, fetchErr := adapter.Fetch(context.Background(), cursor)
 		if fetchErr != nil {
 			return nil, fmt.Errorf("fetch: %w", fetchErr)
+		}
+		if result.Unreadable.Count > 0 || result.Incomplete != nil {
+			return nil, fmt.Errorf("fetch: %d unreadable records, the last: %w", result.Unreadable.Count, cmp.Or(result.Incomplete, result.Unreadable.Last))
 		}
 		all = append(all, result.Patches...)
 		if result.LastPage {

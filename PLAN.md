@@ -1264,6 +1264,8 @@ A nil dereference panics the worker goroutine, drops the entire pending alert ba
 
   The activation scan is subject to the same candidate cap as regular evaluation. The scan job uses `lock_key = 'activation:<rule_id>'` on the `alert_activation` queue in `job_queue` to prevent duplicate activation jobs if the rule is saved twice rapidly.
 
+  **Rule edited during its scan (required):** The API refuses a change of the logic, conditions or watchlists of an activating rule, but a user can disable the rule, change them and enable it again while the scan runs. A scan ends with one `UPDATE` that moves the rule to `active`, or to `error` if the scan failed, only if the rule is still `activating` with the logic, conditions, watchlists and DSL version the scan read (`FinishAlertRuleActivation`); a rename does not matter. Saving a rule as `activating` while its job runs has that job run once more after the present run (`EnqueueJobOrRerun`, §18.1), and a run that finds the rule in any other status ends without a scan. So a rule becomes `active` only after a scan of the definition it has. Events that a scan recorded for a former definition stay open until their CVEs are evaluated again, as after a change of an active rule's conditions.
+
   **Activation scan keyset pagination (required):** The activation scan must NOT execute `SELECT * FROM cves` or collect results into a slice. At 250,000+ CVEs this OOM-kills the worker container. Use keyset pagination in 1,000-row batches:
   ```go
   var lastCVEID string
@@ -2010,6 +2012,8 @@ The worker pool processes jobs from a **Postgres-backed job queue** using `SELEC
 - concurrency control via optional `lock_key` + partial unique index (e.g., `lock_key='feed:nvd'`) to enforce max-1-concurrent jobs per key
 
 **Continuation:** a handler whose work takes longer than one job may run returns `worker.ContinueWith(payload)`. The same row goes back to `pending` with that payload and all its attempts, so it keeps its ID and its `lock_key`; a run that fails or is cut off is repeated from the payload it was given. `system_reindex` uses it. `worker.ContinueAfter(delay, payload)` does the same with a pause before the next run; `retention_cleanup` uses it (§21.3).
+
+**Rerun:** `EnqueueJob` drops a job whose `lock_key` a pending or running job holds. A job that must see data saved just before it was enqueued uses `EnqueueJobOrRerun`: a pending job is left to run, and a running job goes back to `pending` when its run completes or fails, with all its attempts, and runs once more, after the jobs enqueued before the request. The request is kept in `run_after`, which is later than `locked_at` only on a running job that was enqueued again. It is dropped if the worker stops responding on the job's last attempt, when stale recovery marks the job `dead`. `alert_activation` uses it (§10.3).
 
 **Queues as built:** `feed_ingest`, `epss_ingest`, `alert_activation`, `alert_batch`, `alert_epss`, `alert_zombie_sweep`, `retention_cleanup`, `system_reindex`. Notification and digest delivery do not use `job_queue`; they poll `notification_deliveries` (§11.1).
 

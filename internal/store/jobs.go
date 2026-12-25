@@ -61,7 +61,8 @@ func (s *Store) ClaimJob(ctx context.Context, queue, workerID string) (*Job, err
 	}, nil
 }
 
-// CompleteJob marks a claimed job as succeeded. It returns ErrJobNotOwned, and writes
+// CompleteJob marks a claimed job as succeeded, or returns it to 'pending' if
+// EnqueueJobOrRerun asked for another run while it ran. It returns ErrJobNotOwned, and writes
 // nothing, when the claim no longer holds the job.
 func (s *Store) CompleteJob(ctx context.Context, job *Job) error {
 	n, err := s.q.CompleteJob(ctx, generated.CompleteJobParams{
@@ -74,8 +75,9 @@ func (s *Store) CompleteJob(ctx context.Context, job *Job) error {
 }
 
 // FailJob marks a claimed job as failed, applying exponential backoff for retry or
-// moving it to 'dead' status if max_attempts is exhausted. It returns ErrJobNotOwned,
-// and writes nothing, when the claim no longer holds the job.
+// moving it to 'dead' status if max_attempts is exhausted. If EnqueueJobOrRerun asked for
+// another run while it ran, the job returns to 'pending' at once with all its attempts. It
+// returns ErrJobNotOwned, and writes nothing, when the claim no longer holds the job.
 func (s *Store) FailJob(ctx context.Context, job *Job, errMsg string) error {
 	n, err := s.q.FailJob(ctx, generated.FailJobParams{
 		ID:        job.ID,
@@ -171,6 +173,27 @@ func (s *Store) EnqueueJob(
 		return uuid.Nil, fmt.Errorf("enqueue job: %w", err)
 	}
 	return id, nil
+}
+
+// EnqueueJobOrRerun enqueues a job so that a run of it starts after this call, whatever the
+// job with the same lock key is doing: a pending job is left to run, and a running one runs
+// once more after its present run ends, however many calls were made during that run. That
+// run waits behind the jobs of its queue enqueued before the last call. A job that exists
+// keeps its own payload. Use it for a job that reads its input when it starts and must see
+// input saved before this call.
+// Jobs with one lock key never run side by side. The one request that is dropped is for a
+// job whose worker stops responding on its last attempt: stale recovery marks it 'dead'.
+func (s *Store) EnqueueJobOrRerun(ctx context.Context, queue string, priority int32, payload json.RawMessage, lockKey string, maxAttempts int32) error {
+	if err := s.q.EnqueueJobOrRerun(ctx, generated.EnqueueJobOrRerunParams{
+		Queue:       queue,
+		Priority:    priority,
+		Payload:     payload,
+		LockKey:     lockKey,
+		MaxAttempts: maxAttempts,
+	}); err != nil {
+		return fmt.Errorf("enqueue job or rerun: %w", err)
+	}
+	return nil
 }
 
 // HasPendingOrRunningJob checks if a job with the given lock_key exists in pending or running state.

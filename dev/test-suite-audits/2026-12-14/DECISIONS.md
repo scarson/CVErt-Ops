@@ -81,6 +81,18 @@ PR #574 ("Alert and notification tests", from a cloud session its body names "To
 
 The campaign is reproducing the case comparison by name for the three packages and three break runs on `dev` (assigned to the `alert-notify` session at 08:48 UTC on 2026-12-25); the result goes in `review-pr-574-alert-and-notify-tests.md` in this directory.
 
+### Store, merge and feeds area finished: five items wait on Sam (2026-12-25, open, needs Sam)
+
+The `store-data` session closed its last findings with PR #595 and checked this list against dev `13fa6020`; Astra fact-checked it. The full text, with the 33 method names of item 3, is in `dev/implementation-log/2026-12-25T0935Z-store-merge-last-findings.md`. Nothing else waits on these.
+
+1. **Three EPSS tests that always skip** (`internal/feed/epss/apply_integration_test.go`). Two of the cases they stand for have no real test: the error for a file that is not valid gzip, and the warning when the model version changes. Write those two and delete the stubs (recommended), or only delete the stubs.
+2. **Five public store methods that nothing calls:** `AdminUpdateOrgTier`, `AdminSuspendOrg`, `AdminUnsuspendOrg`, `GetSCIMGroupByDisplayName`, `ListCVEs`. Delete (recommended) or keep.
+3. **33 public store methods that only tests or test helpers call** (new on 2026-12-25). Production reaches most of the same SQL another way, for example `CreateWatchlistWithinLimit` and never `CreateWatchlist`, so their tests cover the shared SQL and not the transaction production runs it in. For each: point its tests at the method production uses and delete it, or keep it as a test entry point. No recommendation without reading each one.
+4. **24 public store methods with no direct test in `internal/store`**, 19 of them with no direct test anywhere, against `dev/testing-pitfalls.md` section 7. Write the tests (recommended, starting with methods whose SQL enforces a rule, such as `SetAlertRuleStatusIf`), or relax the rule.
+5. **`testutil.SeedTestCVE`** inserts CVEs with raw SQL and is called 125 times under `internal`. This is the entry "A documented rule and 175 call sites disagree" below, with today's count. Allow it for tests that need only a minimal row (recommended; tests that read the search index would still have to move), or migrate every caller.
+
+Items 2 and 3 come from a compiler check: in a scratch copy of dev every public `*Store` method was renamed and only those needed to build `cmd/cvert-ops` and `cmd/cvert` were restored. A use through reflection would not show.
+
 ### Part of the campaign cannot finish until the fan-out change merges (2026-12-14, for Sam's information)
 
 **What holds what.** The fan-out-per-event implementation (session "Implement alert fan-out recorded on the event", branch `claude/alert-fanout-impl-7f13e9`, plan `dev/plans/2026-12-14-alert-fanout-recorded-on-event-plan.md`) started at about 07:52 UTC. Its session said its PR is "many hours away, not tonight", and that you decide when it merges. Its file list (`CAMPAIGN.md` section 3) covers the large test files of `internal/alert` and `internal/notify`, nine test files in `internal/store`, and `internal/alert/evaluator.go`.
@@ -462,6 +474,18 @@ Sam can type into any child session, and the orchestrator does not see those mes
 **If #574's owner resumes.** The child checks #574's head before opening the successor and stops if it moved.
 
 **Outcome: overtaken, nothing was done.** PR #574 merged at 08:45:00 UTC on 2026-12-25 as `d17006cb`, four minutes after the read this decision was based on and about a minute before the child got its brief. The child found the merge before creating a branch; no successor exists. By its reading of `dev`, the merged pull request fixed both leftovers of the review and its body now carries case counts, break groups, timings, lint and race results, none of which the campaign has reproduced. What the campaign does instead is in "From PR #574" in the top section.
+
+### D19. One exception to the file rule: PR #592 merged while draft PR #591 changed the same file (2026-12-25, decided by the orchestrator, for Sam's review)
+
+**The problem.** `CAMPAIGN.md` section 3 says a file changed by another session's open pull request belongs to that session until it merges. The `store-data` session opened PR #592 with three added lines in `internal/store/alert_rule_test.go` (inside `TestListAlertRules_StatusFilter`). Draft PR #591 (branch `claude/rule-activation-version`, another session's) had opened between the child's two file checks and appends a new test at the end of the same file. The child had chained its push to the second check, so the pull request opened before it read the result; it reported this itself.
+
+**Options considered.** Take the three lines out and add them after #591 merges; or keep #592 as it is.
+
+**Decision.** Keep it. The rule exists to stop two writers colliding or one overwriting the other. The two changes are in different places, the child's test merge of the two heads (`977cd5ac` and `427351b7`) was clean at 09:23 UTC and again just before its ready line, and the child's work was committed before #591 existed. The pull request's body names the overlap and both commits.
+
+**Outcome.** PR #592 merged at 09:31 UTC on 2026-12-25 as `13fa6020`. #591 was still a draft then.
+
+**Rule kept from this.** A session reads the result of its open-pull-request check before it pushes; a push is never chained to the check it depends on.
 
 ### D7. Up to four campaign Codex turns at once, when the owning session waits idle (2026-12-14, withdrawn the same hour)
 

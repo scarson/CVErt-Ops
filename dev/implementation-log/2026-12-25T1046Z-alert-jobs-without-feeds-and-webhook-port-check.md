@@ -24,7 +24,6 @@
 - **The scheduler spaces runs by `last_success_at`, so a job that records nothing is due on every tick.** The sweep was declared with a 5-minute interval but ran every minute in every process.
 - **Retention cleanup and digests do not depend on the feed scheduler.** The delivery worker's own tickers start them, and the database keeps two processes from starting the same one twice.
 - **A listed IP address outside the listed networks cannot be saved,** so the API test of a refused send uses the listed name `localhost`.
-
 - **The ingest endpoint does no realtime evaluation.** Pushed CVEs reach the rules through the batch job alone. Its first run has no cursor and reads the whole corpus, so an installation that ran without the job gets the alerts it missed at once; matches with an open event are not sent again.
 
 ## Quality checks

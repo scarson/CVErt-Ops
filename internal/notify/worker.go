@@ -71,6 +71,9 @@ type Worker struct {
 	lastClaimAt  atomic.Value      // stores time.Time; zero value means never started
 	pacer        *destinationPacer // paces Slack messages per URL; slackPacer, shared by every Worker
 	teamsPacer   *destinationPacer // paces Teams messages per URL; teamsPacer, shared by every Worker
+	// lookUpChannel reads a delivery's channel, nil if it was deleted; it is the
+	// store's GetNotificationChannelForDelivery, replaced only by tests.
+	lookUpChannel func(ctx context.Context, id uuid.UUID) (*store.NotificationChannelForDeliveryRow, error)
 	// recordChunkSent records a chunk of a delivery as sent; it is the store's
 	// RecordChunkSent, replaced only by tests.
 	recordChunkSent func(ctx context.Context, claim store.ClaimedDelivery, destination string, sent int) (owned bool, err error)
@@ -155,6 +158,7 @@ func NewWorker(st *store.Store, client *http.Client, cfg WorkerConfig, smtp SMTP
 		semsLastUsed:     make(map[uuid.UUID]time.Time),
 		pacer:            slackPacer,
 		teamsPacer:       teamsPacer,
+		lookUpChannel:    st.GetNotificationChannelForDelivery,
 		recordChunkSent:  st.RecordChunkSent,
 		renewClaim:       st.RenewDeliveryClaim,
 		chunkTimeout:     outboundClientTimeout,
@@ -290,21 +294,23 @@ func (w *Worker) runClaim(ctx context.Context) {
 	}
 }
 
+// unknownChannelType is the channel_type of the delivery metrics for a delivery whose
+// channel was not read.
+const unknownChannelType = "unknown"
+
 func (w *Worker) deliver(ctx context.Context, row store.ClaimedDelivery) {
 	start := time.Now()
-	ch, err := w.store.GetNotificationChannelForDelivery(ctx, row.ChannelID)
-	if err != nil || ch == nil {
-		failure := store.DeliveryFailure{Detail: "channel lookup failed", ForOrg: "channel lookup failed"}
-		if err != nil {
-			failure.Detail = fmt.Sprintf("channel lookup failed: %v", err)
-			w.log.Error("get channel for delivery", "channel_id", row.ChannelID, "err", err)
-		} else {
-			// The lookup leaves out a deleted channel, whose queued deliveries stay queued.
-			w.log.Info("delivery failed: its channel was deleted", "id", row.ID, "channel_id", row.ChannelID)
-		}
-		w.exhaust(ctx, row, failure)
-		metrics.NotificationDeliveriesTotal.WithLabelValues("unknown", "failure").Inc()
-		metrics.NotificationDeliveryDuration.WithLabelValues("unknown").Observe(time.Since(start).Seconds())
+	ch, err := w.lookUpChannel(ctx, row.ChannelID)
+	if err != nil {
+		w.recordFailure(ctx, row, unknownChannelType, &lookupError{what: "channel", err: err}, start)
+		return
+	}
+	if ch == nil {
+		// The lookup leaves out a deleted channel, whose queued deliveries stay queued.
+		w.log.Info("delivery failed: its channel was deleted", "id", row.ID, "channel_id", row.ChannelID)
+		w.exhaust(ctx, row, store.DeliveryFailure{Detail: "channel lookup failed", ForOrg: "channel lookup failed"})
+		metrics.NotificationDeliveriesTotal.WithLabelValues(unknownChannelType, "failure").Inc()
+		metrics.NotificationDeliveryDuration.WithLabelValues(unknownChannelType).Observe(time.Since(start).Seconds())
 		return
 	}
 
@@ -351,23 +357,30 @@ func (w *Worker) deliver(ctx context.Context, row store.ClaimedDelivery) {
 		return
 	}
 
+	w.recordFailure(ctx, row, ch.Type, sendErr, start)
+}
+
+// recordFailure records the failure sendErr of an attempt at row, begun at start, to a
+// channel of channelType. The delivery ends as failed when sendErr is permanent or this was
+// its last attempt; otherwise it goes back to pending, due after its backoff.
+func (w *Worker) recordFailure(ctx context.Context, row store.ClaimedDelivery, channelType string, sendErr error, start time.Time) {
 	failure := store.DeliveryFailure{Detail: sendErr.Error(), ForOrg: ErrorForOrg(sendErr).Error()}
 
 	// Permanent errors should exhaust immediately — retrying will never help.
-	if isPermanentDeliveryError(sendErr, ch.Type) {
-		w.log.Warn("permanent delivery failure", "id", row.ID, "type", ch.Type, "err", sendErr)
+	if isPermanentDeliveryError(sendErr, channelType) {
+		w.log.Warn("permanent delivery failure", "id", row.ID, "type", channelType, "err", sendErr)
 		w.exhaust(ctx, row, failure)
-		metrics.NotificationDeliveriesTotal.WithLabelValues(ch.Type, "exhausted").Inc()
-		metrics.NotificationDeliveryDuration.WithLabelValues(ch.Type).Observe(time.Since(start).Seconds())
+		metrics.NotificationDeliveriesTotal.WithLabelValues(channelType, "exhausted").Inc()
+		metrics.NotificationDeliveryDuration.WithLabelValues(channelType).Observe(time.Since(start).Seconds())
 		return
 	}
 
 	nextAttempt := int(row.AttemptCount) + 1
-	w.log.Warn("delivery failed", "id", row.ID, "type", ch.Type, "err", sendErr, "attempt", nextAttempt)
+	w.log.Warn("delivery failed", "id", row.ID, "type", channelType, "err", sendErr, "attempt", nextAttempt)
 	if nextAttempt >= w.cfg.MaxAttempts {
 		w.exhaust(ctx, row, failure)
-		metrics.NotificationDeliveriesTotal.WithLabelValues(ch.Type, "exhausted").Inc()
-		metrics.NotificationDeliveryDuration.WithLabelValues(ch.Type).Observe(time.Since(start).Seconds())
+		metrics.NotificationDeliveriesTotal.WithLabelValues(channelType, "exhausted").Inc()
+		metrics.NotificationDeliveryDuration.WithLabelValues(channelType).Observe(time.Since(start).Seconds())
 		return
 	}
 
@@ -380,8 +393,8 @@ func (w *Worker) deliver(ctx context.Context, row store.ClaimedDelivery) {
 	}
 
 	// Record metrics AFTER DB writes (tp§9.6).
-	metrics.NotificationDeliveriesTotal.WithLabelValues(ch.Type, "failure").Inc()
-	metrics.NotificationDeliveryDuration.WithLabelValues(ch.Type).Observe(time.Since(start).Seconds())
+	metrics.NotificationDeliveriesTotal.WithLabelValues(channelType, "failure").Inc()
+	metrics.NotificationDeliveryDuration.WithLabelValues(channelType).Observe(time.Since(start).Seconds())
 }
 
 func (w *Worker) deliverWebhook(ctx context.Context, row store.ClaimedDelivery, ch *store.NotificationChannelForDeliveryRow) error {
@@ -416,27 +429,37 @@ func webhookBody(row store.ClaimedDelivery) ([]byte, error) {
 	}{EventType: kindResolution, CVEs: row.Payload})
 }
 
-// ruleIdentity returns the name and ID that an email, Slack or Teams message about a rule's delivery shows.
-func (w *Worker) ruleIdentity(ctx context.Context, row store.ClaimedDelivery) (name, id string) {
+// ruleIdentity returns the name and ID that an email, Slack or Teams message about a rule's
+// delivery shows. The name is a general one only when the rule does not exist: a failed read
+// is a *lookupError, so that no message goes out without the rule's name.
+func (w *Worker) ruleIdentity(ctx context.Context, row store.ClaimedDelivery) (name, id string, err error) {
 	name = "Alert Rule"
 	if !row.RuleID.Valid {
-		return name, ""
+		return name, "", nil
 	}
-	if ruleName, err := w.store.GetAlertRuleName(ctx, row.RuleID.UUID); err == nil && ruleName != "" {
+	ruleName, err := w.store.GetAlertRuleName(ctx, row.RuleID.UUID)
+	if err != nil {
+		return "", "", &lookupError{what: "rule name", err: err}
+	}
+	if ruleName != "" {
 		name = ruleName
 	}
-	return name, row.RuleID.UUID.String()
+	return name, row.RuleID.UUID.String(), nil
 }
 
-// reportName returns the report name that a digest delivery's email, Slack or Teams messages show.
-func (w *Worker) reportName(ctx context.Context, row store.ClaimedDelivery) string {
-	name := "Digest Report"
+// reportName returns the report name that a digest delivery's email, Slack or Teams messages
+// show. As in ruleIdentity, a failed read is a *lookupError.
+func (w *Worker) reportName(ctx context.Context, row store.ClaimedDelivery) (string, error) {
 	if row.ReportID.Valid {
-		if reportName, err := w.store.GetScheduledReportName(ctx, row.ReportID.UUID); err == nil && reportName != "" {
-			name = reportName
+		name, err := w.store.GetScheduledReportName(ctx, row.ReportID.UUID)
+		if err != nil {
+			return "", &lookupError{what: "report name", err: err}
+		}
+		if name != "" {
+			return name, nil
 		}
 	}
-	return name
+	return "Digest Report", nil
 }
 
 func (w *Worker) deliverEmail(ctx context.Context, row store.ClaimedDelivery, ch *store.NotificationChannelForDeliveryRow) error {
@@ -461,7 +484,10 @@ func (w *Worker) deliverEmail(ctx context.Context, row store.ClaimedDelivery, ch
 			return fmt.Errorf("unmarshal delivery payload: %w", err)
 		}
 		summaries := snapshotsToCVESummaries(snaps, w.externalURL)
-		ruleName, ruleID := w.ruleIdentity(ctx, row)
+		ruleName, ruleID, err := w.ruleIdentity(ctx, row)
+		if err != nil {
+			return err
+		}
 		subject, htmlBody, textBody, renderErr = RenderAlert(AlertTemplateData{
 			RuleName:    ruleName,
 			RuleID:      ruleID,
@@ -473,7 +499,10 @@ func (w *Worker) deliverEmail(ctx context.Context, row store.ClaimedDelivery, ch
 		if err := json.Unmarshal(row.Payload, &items); err != nil {
 			return fmt.Errorf("unmarshal delivery payload: %w", err)
 		}
-		ruleName, ruleID := w.ruleIdentity(ctx, row)
+		ruleName, ruleID, err := w.ruleIdentity(ctx, row)
+		if err != nil {
+			return err
+		}
 		subject, htmlBody, textBody, renderErr = RenderResolution(ResolutionTemplateData{
 			RuleName:    ruleName,
 			RuleID:      ruleID,
@@ -485,9 +514,16 @@ func (w *Worker) deliverEmail(ctx context.Context, row store.ClaimedDelivery, ch
 		if err := json.Unmarshal(row.Payload, &digest); err != nil {
 			return fmt.Errorf("unmarshal delivery payload: %w", err)
 		}
-		reportName := w.reportName(ctx, row)
+		reportName, err := w.reportName(ctx, row)
+		if err != nil {
+			return err
+		}
+		org, err := w.store.GetOrgByID(ctx, row.OrgID)
+		if err != nil {
+			return &lookupError{what: "organization", err: err}
+		}
 		orgName := "Organization"
-		if org, err := w.store.GetOrgByID(ctx, row.OrgID); err == nil && org != nil {
+		if org != nil {
 			orgName = org.Name
 		}
 		subject, htmlBody, textBody, renderErr = RenderDigest(digestTemplateData(digest, reportName, orgName, w.externalURL))
@@ -510,6 +546,17 @@ type permanentDeliveryError struct {
 func (e *permanentDeliveryError) Error() string { return e.err.Error() }
 func (e *permanentDeliveryError) Unwrap() error { return e.err }
 
+// lookupError is a failed database read of something that a delivery needs before it can
+// send: its channel, or a name its messages show. It says nothing about the channel or the
+// receiver, so it is never permanent.
+type lookupError struct {
+	what string
+	err  error
+}
+
+func (e *lookupError) Error() string { return fmt.Sprintf("%s lookup failed: %v", e.what, e.err) }
+func (e *lookupError) Unwrap() error { return e.err }
+
 // isPermanentDeliveryError returns true if the error is known to be permanent
 // and retrying will never succeed, or that the delivery must not wait for a
 // retry. Covers Go-level config errors (wrapped with permanentDeliveryError), a
@@ -517,7 +564,8 @@ func (e *permanentDeliveryError) Unwrap() error { return e.err }
 // to a channel of channelType "email" only, go-mail typed SendError with SMTP 5xx
 // status and fallback string matching for non-go-mail SMTP errors. The string
 // match is not applied to other channels: a webhook error's text can hold the
-// same digits ("chunk 550 of 600: ... unexpected status 429").
+// same digits ("chunk 550 of 600: ... unexpected status 429"). Nor is it applied to
+// a lookupError, whose text is the database's.
 func isPermanentDeliveryError(err error, channelType string) bool {
 	if err == nil {
 		return false
@@ -530,7 +578,8 @@ func isPermanentDeliveryError(err error, channelType string) bool {
 	if errors.As(err, &statusErr) && statusErr.retryAfterBeyondLimit() {
 		return true
 	}
-	if channelType != "email" {
+	var lookupErr *lookupError
+	if channelType != "email" || errors.As(err, &lookupErr) {
 		return false
 	}
 	// go-mail exposes a typed SendError with IsTemp() and ErrorCode().

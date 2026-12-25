@@ -100,21 +100,21 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-25 — 1 round (Astra turn 030, plan and diff together): no blockers or should-fixes, one wording nit on the log applied
-**Overall:** 1/1 phases shipped.
+**Overall:** 1/1 phases shipped; PR #589 merged at `fec972e8` on 2026-12-25.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — move the calls, delete the helpers | ✅ Shipped | `f0212cde` | PR to follow |
+| 1 — move the calls, delete the helpers | ✅ Shipped | `f0212cde` | PR #589 merged at `fec972e8` |
 
 ### Deviations
 - _None yet._
 
 ### Discoveries
-- `TestListAlertRules_StatusFilter` (`internal/store/alert_rule_test.go`) checks the rules returned for `status=active` only inside a loop, so a filter that returns nothing passes. It was there before this unit and is not fixed here.
+- `TestListAlertRules_StatusFilter` (`internal/store/alert_rule_test.go`) checks the rules returned for `status=active` only inside a loop, so a filter that returns nothing passes. It was there before this unit and is not fixed here. Fixed in the next unit, `dev/plans/2026-12-25-store-loop-only-assertions-plan.md`.
 
 ## Phase 1 — move the calls, delete the helpers
 
-**Execution Status:** ✅ SHIPPED at `f0212cde` on 2026-12-25 (PR to dev to follow; merge SHA recorded after merge)
+**Execution Status:** ✅ SHIPPED at `f0212cde` on 2026-12-25 (PR #589 merged at `fec972e8`)
 
 Files, none in an open PR at 2026-12-25T09:01Z:
 

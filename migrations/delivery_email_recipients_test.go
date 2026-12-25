@@ -1,0 +1,48 @@
+// ABOUTME: Applies migration 000081 on real Postgres, down then up then up again then down.
+// ABOUTME: Checks the two recipient columns on notification_deliveries and what an existing row gets.
+package migrations_test
+
+import (
+	"context"
+	"database/sql"
+	"testing"
+
+	"github.com/scarson/cvert-ops/internal/testutil"
+)
+
+// assertRecipientColumns checks that notification_deliveries has want recipient columns, each
+// an array of text that is never NULL and empty by default.
+func assertRecipientColumns(t *testing.T, ctx context.Context, db *sql.DB, want int) {
+	t.Helper()
+	var all, fit int
+	if err := db.QueryRowContext(ctx, `
+		SELECT count(*), count(*) FILTER (WHERE udt_name = '_text' AND is_nullable = 'NO' AND column_default = '''{}''::text[]')
+		FROM information_schema.columns
+		WHERE table_schema = current_schema() AND table_name = 'notification_deliveries'
+		  AND column_name IN ('recipients_accepted', 'recipients_refused')`).Scan(&all, &fit); err != nil {
+		t.Fatalf("read columns: %v", err)
+	}
+	if all != want || fit != want {
+		t.Errorf("%d recipient columns, %d of the wanted type and default, want %d and %d", all, fit, want, want)
+	}
+}
+
+func TestDeliveryEmailRecipientsMigration(t *testing.T) {
+	t.Parallel()
+	tdb := testutil.NewTestDB(t)
+	ctx := context.Background()
+	db := tdb.DB()
+
+	runMigrationFile(t, ctx, db, "000081_delivery_email_recipients.down.sql")
+	assertRecipientColumns(t, ctx, db, 0)
+
+	runMigrationFile(t, ctx, db, "000081_delivery_email_recipients.up.sql")
+	assertRecipientColumns(t, ctx, db, 2)
+
+	// The up file is safe to run again, as a retried deploy would.
+	runMigrationFile(t, ctx, db, "000081_delivery_email_recipients.up.sql")
+	assertRecipientColumns(t, ctx, db, 2)
+
+	runMigrationFile(t, ctx, db, "000081_delivery_email_recipients.down.sql")
+	assertRecipientColumns(t, ctx, db, 0)
+}

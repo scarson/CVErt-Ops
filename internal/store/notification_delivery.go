@@ -20,10 +20,11 @@ import (
 // ClaimedDelivery is the row returned by ClaimPendingDeliveries. ClaimedAt is the
 // last_attempted_at this claim stored. The worker's writes under the claim
 // (CompleteDelivery, RetryDelivery, ExhaustDelivery, ReleaseDelivery,
-// BeginChunkedDelivery, RecordChunkSent and RenewDeliveryClaim) take the ClaimedDelivery and update the row only while it is
-// still processing under that claim. When they report owned = false, stuck-delivery
-// recovery has returned the row to pending and another claim may own it: the worker
-// must stop sending and must not record a result.
+// BeginChunkedDelivery, RecordChunkSent, RecordEmailRecipients and RenewDeliveryClaim)
+// take the ClaimedDelivery and update the row only while it is still processing under that
+// claim. When they report owned = false, stuck-delivery recovery has returned the row to
+// pending and another claim may own it: the worker must stop sending and must not record a
+// result.
 type ClaimedDelivery = generated.ClaimPendingDeliveriesRow
 
 // upsertDeliverySQL is the debounce INSERT: creates an open batch or appends the CVE
@@ -188,7 +189,8 @@ func (s *Store) ClaimPendingDeliveries(ctx context.Context, limit int) ([]Claime
 	return result, nil
 }
 
-// CompleteDelivery marks a delivery as succeeded. owned is false, and the row
+// CompleteDelivery marks a delivery as succeeded. For an email that reached a recipient
+// it also clears the failure an earlier attempt recorded. owned is false, and the row
 // unchanged, when the delivery is no longer processing under claim.
 func (s *Store) CompleteDelivery(ctx context.Context, claim ClaimedDelivery) (owned bool, err error) {
 	var n int64
@@ -218,7 +220,8 @@ type DeliveryFailure struct {
 
 // RetryDelivery moves a delivery back to pending with incremented attempt_count and a
 // backoff delay of backoffSeconds. failure records the most recent failure. Chunk
-// progress is kept, so the retry resumes at the first unsent chunk. owned is false,
+// progress and an email's recipient answers are kept, so the retry resumes at the first
+// unsent chunk, or goes only to the recipients without an answer. owned is false,
 // and the row unchanged, when the delivery is no longer processing under claim.
 func (s *Store) RetryDelivery(ctx context.Context, claim ClaimedDelivery, backoffSeconds int, failure DeliveryFailure) (owned bool, err error) {
 	var n int64
@@ -239,8 +242,9 @@ func (s *Store) RetryDelivery(ctx context.Context, claim ClaimedDelivery, backof
 	return n == 1, nil
 }
 
-// ExhaustDelivery marks a delivery as permanently failed (max attempts reached).
-// owned is false, and the row unchanged, when the delivery is no longer processing
+// ExhaustDelivery ends a delivery that no further attempt will be made for: as failed, or
+// as succeeded when it is an email that reached at least one recipient. failure then says
+// who did not get it. owned is false, and the row unchanged, when the delivery is no longer processing
 // under claim.
 func (s *Store) ExhaustDelivery(ctx context.Context, claim ClaimedDelivery, failure DeliveryFailure) (owned bool, err error) {
 	var n int64
@@ -343,9 +347,32 @@ func (s *Store) RecordChunkSent(ctx context.Context, claim ClaimedDelivery, dest
 	return n == 1, nil
 }
 
+// RecordEmailRecipients records what the mail server answered in one attempt at the email
+// delivery under claim: it took the message for the accepted addresses and refused the
+// refused ones for good. A later claim reads both, with those of earlier attempts, from
+// RecipientsAccepted and RecipientsRefused. owned is false, and the row unchanged, when the
+// delivery is no longer processing under claim.
+func (s *Store) RecordEmailRecipients(ctx context.Context, claim ClaimedDelivery, accepted, refused []string) (owned bool, err error) {
+	var n int64
+	err = s.withBypassTx(ctx, func(q *generated.Queries) error {
+		var err error
+		n, err = q.RecordEmailRecipients(ctx, generated.RecordEmailRecipientsParams{
+			ID:        claim.ID,
+			ClaimedAt: claim.ClaimedAt,
+			Accepted:  accepted,
+			Refused:   refused,
+		})
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("record email recipients: %w", err)
+	}
+	return n == 1, nil
+}
+
 // RenewDeliveryClaim confirms that the delivery is still processing under claim and
-// refreshes its updated_at. The worker calls it right before it sends each chunk of a
-// chunked delivery, so a worker that stalled after its pacing wait learns that it lost
+// refreshes its updated_at. The worker calls it right before it sends an email or a chunk of
+// a chunked delivery, so a worker that stalled after its pacing wait learns that it lost
 // the claim before it sends, and stuck-delivery recovery measures from the send. owned
 // is false, and the row unchanged, when the delivery is no longer processing under
 // claim.
@@ -463,7 +490,8 @@ func (s *Store) GetDelivery(ctx context.Context, id, orgID uuid.UUID) (*generate
 }
 
 // ReplayDelivery resets a failed or cancelled delivery back to pending with attempt_count=0
-// and no chunk progress, so every chunk is sent again. It reports false, and changes
+// and no chunk progress, so every chunk is sent again, and an email goes to every recipient
+// that did not get it. It reports false, and changes
 // nothing, if the delivery is not in a replayable state.
 func (s *Store) ReplayDelivery(ctx context.Context, id, orgID uuid.UUID) (bool, error) {
 	var changed int64

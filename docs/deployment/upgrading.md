@@ -110,6 +110,29 @@ A CVE stored by an earlier version stays as it is until its source next changes 
 
 The Red Hat feed reads two records a second and the Microsoft feed one, so a full read takes hours, over several runs. Each CVE whose list of CPEs changes gets a new material hash: every alert rule that matches it, on whatever condition, can fire once more. That is most of Red Hat's CVEs and, with `'msrc'`, nearly all of Microsoft's.
 
+## Alert Rules and Saved Searches Without a Value
+
+Earlier versions stored an alert rule or a saved search with a list that names nothing: `[]`, `null` or a list with a `null` in it. `not_in` and `contains_all` with an empty list matched every CVE, `in` and `contains_any` matched none, and a `null` item was read as an empty text. The API refuses such values, and those that are already stored are not evaluated:
+
+- An alert rule that is running goes to status `error` the next time it is evaluated. It sends no more alerts, and nobody is notified of that. The server logs one line with the rule's ID and the reason. Other rules are not affected.
+- An alert rule that is not running keeps its status, and activating it answers 422 with the reason.
+- Running a saved search answers 422 with the reason.
+
+Migrations change none of them, because only their owner knows what the list was meant to hold. To find them before or after the upgrade:
+
+1. Connect to the database as the user that runs migrations and list them:
+   ```sql
+   SELECT 'alert rule' AS kind, org_id, id, name, status FROM alert_rules
+   WHERE deleted_at IS NULL AND (jsonb_path_exists(conditions, '$[*].value[*] ? (@ == null)')
+      OR jsonb_path_exists(conditions, 'strict $[*].value ? (@.type() == "array" && @.size() == 0)', silent => true))
+   UNION ALL
+   SELECT 'saved search', org_id, id, name, NULL FROM saved_searches
+   WHERE deleted_at IS NULL AND (jsonb_path_exists(query_json, '$.conditions[*].value[*] ? (@ == null)')
+      OR jsonb_path_exists(query_json, 'strict $.conditions[*].value ? (@.type() == "array" && @.size() == 0)', silent => true));
+   ```
+2. Have a member of each organization open the rule or the search in the web application, choose **Edit**, and give the list its items or remove the condition. The page names the condition at fault. With the API, send the corrected `conditions` or `query_json` with `PATCH`.
+3. A rule in status `error` stays there when it is corrected. Choose **Activate** on its page, or send `"enabled": true` with the correction.
+
 ## Rollback Procedure
 
 If the upgrade fails:

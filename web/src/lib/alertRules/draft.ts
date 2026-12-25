@@ -50,8 +50,13 @@ export interface QueryDraft {
 
 const LIST_OPERATORS: readonly Operator[] = ['in', 'not_in', 'contains_any', 'contains_all']
 
+/** Whether the operator compares with a list of values. */
+export function isListOperator(operator: Operator): boolean {
+  return LIST_OPERATORS.includes(operator)
+}
+
 export function editorKind(field: FieldName, operator: Operator): EditorKind {
-  const isList = LIST_OPERATORS.includes(operator)
+  const isList = isListOperator(operator)
   const { type } = fieldSpec(field)
   switch (type) {
     case 'number':
@@ -174,7 +179,7 @@ export function queryFromDraft(draft: QueryDraft): RuleQuery {
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 

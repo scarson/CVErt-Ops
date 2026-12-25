@@ -443,7 +443,8 @@ describe('QueryEditor', () => {
       expect(JSON.parse(jsonText())).toEqual(stored)
       expect(get('builder-refusal').text()).toContain('condition 2')
       expect(get('builder-refusal').text()).toContain('"vendor"')
-      expect(state()).toEqual({ query: stored, blocked: false })
+      expect(get('query-messages').text()).toBe('Condition 2: unknown field "vendor"')
+      expect(state()).toEqual({ query: stored, blocked: true })
     })
 
     it('stays when the builder cannot show the text, and keeps the text', async () => {
@@ -500,6 +501,57 @@ describe('QueryEditor', () => {
       await open('builder')
       expect(get('tab-json').attributes('aria-selected')).toBe('true')
       expect(jsonText()).toBe(text)
+    })
+
+    it('refuses a value that names nothing before it sends the query, at its condition', async () => {
+      await mountEditor(all(severity('high')))
+      await settle()
+      await open('json')
+      mockPOST.mockClear()
+      const list = (value: unknown) => ({ field: 'cve_id', operator: 'not_in', value })
+      const query = all(severity('high'), list([]), list(['CVE-1', null]))
+      await get('query-json').setValue(JSON.stringify(query))
+      expect(state()).toEqual({ query, blocked: true })
+      expect(get('query-json').attributes('aria-invalid')).toBe('true')
+      expect(get('query-messages').text()).toBe('')
+
+      await settle()
+      const messages = () => get('query-messages').findAll('p').map((p) => p.text())
+      expect(messages()).toEqual([
+        'Condition 2: value must list at least one item',
+        'Condition 3: value[1] must be a string, not null',
+      ])
+      expect(mockPOST).not.toHaveBeenCalled()
+
+      await get('query-json').setValue(JSON.stringify(all(severity('high'), list(['CVE-1']))))
+      expect(messages()).toEqual([])
+      expect(state().blocked).toBe(false)
+      expect(get('query-json').attributes('aria-invalid')).toBeUndefined()
+      await settle()
+      expect(mockPOST).toHaveBeenCalledTimes(1)
+    })
+
+    it('says at once what an attempt to save would be refused for', async () => {
+      await mountEditor(all(severity('high')))
+      await open('json')
+      await get('query-json').setValue(JSON.stringify(all({ field: 'severity', operator: 'in', value: null })))
+      expect(get('query-messages').text()).toBe('')
+      await wrapper.vm.focusFirstError()
+      expect(get('query-messages').get('[role="alert"]').text()).toBe(
+        'Condition 1: value must be an array of strings, not null',
+      )
+      expect(document.activeElement).toBe(get('query-json').element)
+    })
+
+    it('replaces the last check\'s messages by its own', async () => {
+      mockPOST.mockResolvedValue(verdict([{ index: 0, message: 'from the server' }]))
+      await mountEditor(all(severity('high')))
+      await open('json')
+      await settle()
+      expect(get('query-messages').text()).toBe('Condition 1: from the server')
+      await get('query-json').setValue(JSON.stringify(all(5)))
+      await settle()
+      expect(get('query-messages').text()).toBe('Condition 1: a condition must be an object, not a number')
     })
 
     it('names the condition of each message', async () => {

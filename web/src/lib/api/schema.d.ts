@@ -1050,7 +1050,7 @@ export interface paths {
          *
          *     Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit: narrow the rule or the look-back. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with problem type urn:cvert:error:dry_run_busy and Retry-After: 1: retry after that many seconds.
          *
-         *     The rule is validated as create validates it, compiled for this org, and evaluated; nothing is stored. The first check that fails answers 422 with errors at: body.lookback_days (outside 1-365); body.watchlist_ids[i] for each watchlist ID that is not a UUID, the first 10 by index at most; body.logic (not "and" or "or"); body.conditions[i], with .<field> appended when the error names a field, or body.conditions, for DSL errors (warnings do not block); body.watchlist_ids when a watchlist is not in this org. An API key with the watch scope is refused (403, urn:cvert:error:key_scope).
+         *     The rule is validated as create validates it, compiled for this org, and evaluated; nothing is stored. The first check that fails answers 422 with errors at: body.lookback_days (outside 1-365); body.watchlist_ids[i] for each watchlist ID that is not a UUID, the first 10 by index at most; body.logic (not "and" or "or"); body.conditions[i], with the condition's field or the key at fault appended (.<field> or .<key>), or body.conditions, for DSL errors (warnings do not block); body.watchlist_ids when a watchlist is not in this org. An API key with the watch scope is refused (403, urn:cvert:error:key_scope).
          */
         post: operations["dry-run-unsaved-alert-rule"];
         delete?: never;
@@ -1094,6 +1094,8 @@ export interface paths {
         /**
          * Update an alert rule
          * @description Two problem types tell the 409s apart. urn:cvert:error:alert_rule_name_taken: another rule of the organization has the name. urn:cvert:error:alert_rule_activating: the rule is activating, and logic, conditions and watchlist_ids can change only when its scan has finished.
+         *
+         *     enabled true on a rule that is not running and cannot be evaluated as it is stored answers 422 with the errors that its dry-run gives, at rule.conditions[i] or rule.conditions; conditions sent in the same request replace the stored ones, and their errors are at body.conditions[i].
          */
         patch: operations["update-alert-rule"];
         trace?: never;
@@ -1151,6 +1153,8 @@ export interface paths {
          *     Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit: narrow the rule or the look-back. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with problem type urn:cvert:error:dry_run_busy and Retry-After: 1: retry after that many seconds.
          *
          *     The request body is optional; with none, the response has no lookback block.
+         *
+         *     A saved rule that cannot be evaluated as it is stored answers 422 with errors at rule.conditions[i], with the condition's field or the key at fault appended, or at rule.conditions. Create and update refuse such a rule, so only one stored before a check existed, or written in the database, can be one.
          */
         post: operations["dry-run-alert-rule"];
         delete?: never;
@@ -1739,7 +1743,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Execute a saved search */
+        /**
+         * Execute a saved search
+         * @description A search whose stored query is not valid answers 422 with errors located in it: at query_json.conditions[i], with the condition's field or the key at fault appended, at query_json.logic or query_json.conditions, or at query_json.
+         */
         post: operations["execute-saved-search"];
         delete?: never;
         options?: never;

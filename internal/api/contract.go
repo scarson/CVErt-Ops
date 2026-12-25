@@ -230,12 +230,13 @@ func writeBodyDecodeFailure(w http.ResponseWriter, err error) {
 }
 
 // decodeErrorText says why a request body did not decode. A value of the wrong JSON type
-// is described in the API's own words, for the decoder's name Go types and vary.
+// is described in the API's own words, for the decoder's name Go types and vary. Text that is
+// not JSON is described in the decoder's words, without the name of its package.
 func decodeErrorText(err error) string {
 	semErr, ok := errors.AsType[*jsonv2.SemanticError](err)
 	switch {
 	case !ok:
-		return err.Error()
+		return strings.TrimPrefix(err.Error(), "jsontext: ")
 	case semErr.JSONPointer == "":
 		return "the body " + jsontype.Mismatch(semErr)
 	}

@@ -30,6 +30,6 @@ async function send() {
       {{ saving ? 'Sending...' : 'Send verification email' }}
     </Button>
     <p v-if="summary" class="mt-4 text-sm text-destructive" role="alert">{{ summary }}</p>
-    <p class="mt-4 text-sm text-muted-foreground" role="status">{{ answer }}</p>
+    <p class="text-sm text-muted-foreground" :class="{ 'mt-4': answer }" role="status">{{ answer }}</p>
   </div>
 </template>

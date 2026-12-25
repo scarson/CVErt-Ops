@@ -4,7 +4,19 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import type { Router } from 'vue-router'
-import { makeAlertRule, makeChannel, makeReport, makeSavedSearch, makeSSO, ok, problem } from './fixtures'
+import {
+  makeAlertRule,
+  makeChannel,
+  makeGroup,
+  makeReport,
+  makeSavedSearch,
+  makeSCIMConfig,
+  makeSCIMGroup,
+  makeSSO,
+  makeWatchlist,
+  ok,
+  problem,
+} from './fixtures'
 import { bodyText, cleanupPortals, clickTestId, findTestId, pressEscape } from './dom'
 import { mountAt, signIn } from './page'
 import { useAuthStore } from '@/stores/auth'
@@ -27,6 +39,12 @@ import '@/views/identity/SSOSettingsView.vue'
 import '@/views/reports/ReportDetailView.vue'
 import '@/views/reports/ReportListView.vue'
 import '@/views/AccountView.vue'
+import '@/views/CreateOrgView.vue'
+import '@/views/GroupsView.vue'
+import '@/views/MembersView.vue'
+import '@/views/WatchlistDetailView.vue'
+import '@/views/WatchlistListView.vue'
+import '@/views/identity/SCIMSettingsView.vue'
 import ReportForm from '@/components/reports/ReportForm.vue'
 
 const HIGH = { field: 'severity', operator: 'eq', value: 'high' }
@@ -95,6 +113,50 @@ const FORMS: Record<string, Form> = {
   'a report': { url: '/reports/report-001', open: () => click('edit-report'), field: 'report-time', value: '10:00' },
   'the SSO connection': { url: '/settings/sso', field: 'sso-client-secret', value: 'typed' },
   'the SSO domains': { url: '/settings/sso', field: 'sso-domains', value: 'example.org' },
+  'the SCIM settings': { url: '/settings/scim', field: 'scim-default-role', value: 'member' },
+  'a SCIM mapping': {
+    url: '/settings/scim',
+    open: () => click('edit-mapping-scim-group-001'),
+    field: 'mapping-role',
+    value: 'viewer',
+  },
+  'a new watchlist': {
+    url: '/watchlists',
+    open: () => click('new-watchlist-btn'),
+    field: 'watchlist-description-input',
+    value: 'Servers',
+  },
+  'a watchlist': {
+    url: '/watchlists/wl-001',
+    open: () => click('edit-name-btn'),
+    field: 'edit-description-input',
+    value: 'Servers',
+  },
+  'a new watchlist item': {
+    url: '/watchlists/wl-001',
+    open: () => click('add-item-btn-trigger'),
+    field: 'package-name-input',
+    value: 'lodash',
+  },
+  'a new group': {
+    url: '/settings/groups',
+    open: () => click('new-group-btn'),
+    field: 'group-name-input',
+    value: 'Security',
+  },
+  'a group': {
+    url: '/settings/groups',
+    open: () => click('edit-group-btn'),
+    field: 'group-description-input',
+    value: 'Security team',
+  },
+  'an invitation': {
+    url: '/settings/members',
+    open: () => click('invite-member-btn'),
+    field: 'invite-email-input',
+    value: 'bob@example.com',
+  },
+  'a new organization': { url: '/create-org', field: 'org-name', value: 'Acme' },
 }
 
 async function openForm({ url, open: openIt }: Form) {
@@ -113,6 +175,10 @@ describe('unsaved changes', () => {
       [`${org}/channels/{id}`]: ok(makeChannel()),
       [`${org}/reports/{id}`]: ok(makeReport()),
       [`${org}/sso`]: ok(makeSSO()),
+      [`${org}/sso/scim`]: ok(makeSCIMConfig()),
+      [`${org}/sso/scim/groups`]: ok({ items: [makeSCIMGroup()] }),
+      [`${org}/watchlists/{id}`]: ok(makeWatchlist()),
+      [`${org}/groups`]: ok({ items: [makeGroup()] }),
     }
     api.GET.mockImplementation((p) => Promise.resolve(answers[p] ?? ok({ items: [] })))
     const valid = ok({ valid: true, errors: [], warnings: [], is_epss_only: false, has_epss_condition: false })
@@ -182,6 +248,13 @@ describe('unsaved changes', () => {
     ['a channel', 'cancel-channel'],
     ['a new report', 'cancel-report'],
     ['a report', 'cancel-report'],
+    ['a SCIM mapping', 'mapping-cancel'],
+    ['a new watchlist', 'cancel-watchlist'],
+    ['a watchlist', 'cancel-name-btn'],
+    ['a new watchlist item', 'cancel-add-item'],
+    ['a new group', 'cancel-group'],
+    ['a group', 'cancel-group'],
+    ['an invitation', 'cancel-invite'],
   ])('of %s are asked about on Cancel', async (what, cancel) => {
     const form = FORMS[what]!
     await openForm(form)
@@ -201,9 +274,25 @@ describe('unsaved changes', () => {
     expect(path()).toBe(form.url)
   })
 
-  it.each(['a new channel', 'a new report', 'a report'])('of %s are asked about on Escape', async (what) => {
+  it.each([
+    'a new channel',
+    'a new report',
+    'a report',
+    'a SCIM mapping',
+    'a new watchlist',
+    'a new watchlist item',
+    'a new group',
+    'a group',
+    'an invitation',
+  ])('of %s are asked about on Escape', async (what) => {
     const form = FORMS[what]!
     await openForm(form)
+    await pressEscape()
+    await flushPromises()
+    expect(asks()).toBe(false)
+    expect(findTestId(form.field)).toBeNull()
+
+    await form.open!()
     await type(form.field, form.value)
     await pressEscape()
     await flushPromises()
@@ -213,6 +302,52 @@ describe('unsaved changes', () => {
     expect(findTestId(form.field)).toBeNull()
   })
 
+  // The page behind a dialog can hold a form of its own, which closing the dialog leaves as it is.
+  it('of the page are not asked about when a dialog over it closes, and stay when its own are given up', async () => {
+    await open('/settings/scim')
+    await type('scim-default-role', 'member')
+    await click('edit-mapping-scim-group-001')
+    await pressEscape()
+    await flushPromises()
+    expect(asks()).toBe(false)
+    expect(findTestId('mapping-role')).toBeNull()
+
+    await click('edit-mapping-scim-group-001')
+    await type('mapping-role', 'viewer')
+    await pressEscape()
+    await flushPromises()
+    expect(asks()).toBe(true)
+    await click('confirm-action')
+    expect(findTestId('mapping-role')).toBeNull()
+    expect((findTestId('scim-default-role') as HTMLSelectElement).value).toBe('member')
+    expect(closesTab()).toBe(false)
+  })
+
+  it('are asked about each time a dialog is opened, also after one that was saved', async () => {
+    await openForm(FORMS['a new watchlist']!)
+    await type('watchlist-name-input', 'First')
+    api.POST.mockResolvedValue(ok(makeWatchlist({ id: 'wl-002', name: 'First' })))
+    await click('create-watchlist-btn')
+    expect(findTestId('watchlist-name-input')).toBeNull()
+    expect(closesTab()).toBe(true)
+
+    await click('new-watchlist-btn')
+    await type('watchlist-name-input', 'Second')
+    expect(closesTab()).toBe(false)
+    await pressEscape()
+    await flushPromises()
+    expect(asks()).toBe(true)
+  })
+
+  it('are none in an organization that was created', async () => {
+    await open('/create-org')
+    await type('org-name', 'Acme')
+    api.POST.mockResolvedValue(ok({ org_id: 'org-3', name: 'Acme' }))
+    await wrapper.get('form').trigger('submit')
+    await vi.waitFor(() => expect(path()).toBe('/cves'))
+    expect(asks()).toBe(false)
+  })
+
   it('are not asked about for a filter in the address, which leaves the form open', async () => {
     const form = FORMS['a channel']!
     await openForm(form)
@@ -220,6 +355,20 @@ describe('unsaved changes', () => {
     await leave(`${form.url}?status=failed`)
     expect(asks()).toBe(false)
     expect((findTestId(form.field) as HTMLInputElement).value).toBe(form.value)
+  })
+
+  // The browser's history can lead from one watchlist to another.
+  it('go away with the watchlist they belong to when another one is opened', async () => {
+    const form = FORMS['a watchlist']!
+    await openForm(form)
+    await type(form.field, form.value)
+    answers['/orgs/{org_id}/watchlists/{id}'] = ok(makeWatchlist({ id: 'wl-002', name: 'Laptops' }))
+    await leave('/watchlists/wl-002')
+    expect(asks()).toBe(true)
+    await click('confirm-action')
+    await vi.waitFor(() => expect(wrapper.text()).toContain('Laptops'))
+    expect(findTestId(form.field)).toBeNull()
+    expect(closesTab()).toBe(true)
   })
 
   it('are not asked about once the record they belong to was deleted', async () => {
@@ -274,6 +423,20 @@ describe('unsaved changes', () => {
     await flushPromises()
     expect(wrapper.emitted('saved')).toHaveLength(1)
     expect(closesTab()).toBe(true)
+  })
+
+  it('leave no question on screen when a dialog that stays on the page has saved behind it', async () => {
+    await openForm(FORMS['a new watchlist']!)
+    await type('watchlist-name-input', 'First')
+    let answer!: (result: unknown) => void
+    api.POST.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    await click('create-watchlist-btn')
+    await leave()
+    expect(asks()).toBe(true)
+    answer(ok(makeWatchlist({ id: 'wl-002', name: 'First' })))
+    await flushPromises()
+    await vi.waitFor(() => expect(asks()).toBe(false))
+    await vi.waitFor(() => expect(path()).toBe(AWAY))
   })
 
   it('leave no question on screen when a save goes on to the next page behind it', async () => {

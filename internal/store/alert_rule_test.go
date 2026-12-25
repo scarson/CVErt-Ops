@@ -962,6 +962,9 @@ func TestListAlertRules_StatusFilter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListAlertRules(active): %v", err)
 	}
+	if len(active) != 1 || active[0].ID != r2.ID {
+		t.Fatalf("active rules = %+v, want only %v", active, r2.ID)
+	}
 	for _, rule := range active {
 		if rule.Status != "active" {
 			t.Errorf("rule %v has status %q, want active", rule.ID, rule.Status)

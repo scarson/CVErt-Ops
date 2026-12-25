@@ -5,6 +5,7 @@
 import { ref, computed, watch } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
+import { isUnconfirmed } from '@/lib/api/problems'
 import {
   Dialog,
   DialogContent,
@@ -60,7 +61,11 @@ const availableMembers = computed(() => {
   return orgMembers.value.filter((m) => !memberIds.has(m.user_id))
 })
 
+// Counts the loads of members. A later one supersedes those before it.
+let loads = 0
+
 async function fetchData() {
+  const load = ++loads
   loading.value = true
   fetchError.value = ''
 
@@ -73,6 +78,7 @@ async function fetchData() {
         params: { path: { org_id: auth.activeOrgId! } },
       }),
     ])
+    if (load !== loads) return
 
     if (groupResult.error || orgResult.error) {
       fetchError.value = 'Failed to load group members. Please try again.'
@@ -81,10 +87,21 @@ async function fetchData() {
       orgMembers.value = orgResult.data.items
     }
   } catch {
-    fetchError.value = 'Failed to load group members. Please try again.'
+    if (load === loads) fetchError.value = 'Failed to load group members. Please try again.'
   } finally {
-    loading.value = false
+    if (load === loads) loading.value = false
   }
+}
+
+// For a change made while the members load: the answer on its way may be from before it.
+async function loadAgainIfLoading() {
+  if (loading.value) await fetchData()
+}
+
+// Loads the members again, since the change may have been made.
+function reportUnconfirmed(change: string) {
+  actionError.value = `No answer came back, so the member may have been ${change} all the same. The list below was loaded again.`
+  return fetchData()
 }
 
 async function addMember(userId: string) {
@@ -93,7 +110,7 @@ async function addMember(userId: string) {
   actionError.value = ''
 
   try {
-    const { error: fetchErr } = await client.POST('/orgs/{org_id}/groups/{group_id}/members', {
+    const { error: fetchErr, response } = await client.POST('/orgs/{org_id}/groups/{group_id}/members', {
       params: { path: { org_id: auth.activeOrgId!, group_id: props.groupId } },
       body: { user_id: userId },
     })
@@ -101,7 +118,7 @@ async function addMember(userId: string) {
     if (!fetchErr) {
       // Move the user from available to group members
       const orgMember = orgMembers.value.find((m) => m.user_id === userId)
-      if (orgMember) {
+      if (orgMember && !groupMembers.value.some((m) => m.user_id === userId)) {
         groupMembers.value = [
           ...groupMembers.value,
           {
@@ -113,6 +130,9 @@ async function addMember(userId: string) {
         ]
       }
       selectedUserId.value = ''
+      await loadAgainIfLoading()
+    } else if (isUnconfirmed(response)) {
+      await reportUnconfirmed('added')
     } else {
       actionError.value = 'Failed to add member. Please try again.'
     }
@@ -125,12 +145,15 @@ async function removeMember(userId: string) {
   actionError.value = ''
 
   try {
-    const { error: fetchErr } = await client.DELETE('/orgs/{org_id}/groups/{group_id}/members/{user_id}', {
+    const { error: fetchErr, response } = await client.DELETE('/orgs/{org_id}/groups/{group_id}/members/{user_id}', {
       params: { path: { org_id: auth.activeOrgId!, group_id: props.groupId, user_id: userId } },
     })
 
     if (!fetchErr) {
       groupMembers.value = groupMembers.value.filter((m) => m.user_id !== userId)
+      await loadAgainIfLoading()
+    } else if (isUnconfirmed(response)) {
+      await reportUnconfirmed('removed')
     } else {
       actionError.value = 'Failed to remove member. Please try again.'
     }

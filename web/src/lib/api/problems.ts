@@ -134,7 +134,14 @@ export function isUnconfirmed(response: Response): boolean {
   return response.status >= 502 && response.status <= 504
 }
 
-/** The text for a creation that is unconfirmed. Trying again could make a second one, or find the name in use. */
-export function maybeCreated(what: string): string {
-  return `No answer came back, so the ${what} may have been created all the same. Look for it in the list before you try again.`
+/**
+ * The text for a creation that is unconfirmed. Trying again could make a second one, or find the
+ * name in use. `where` tells where on the page it would be.
+ */
+export function maybeCreated(what: string, where = 'in the list'): string {
+  return `No answer came back, so the ${what} may have been created all the same. Look for it ${where} before you try again.`
 }
+
+/** The text for an edit that is unconfirmed, where saving again does no harm. */
+export const MAYBE_SAVED =
+  'No answer came back, so the changes may have been saved all the same. You can save them again.'

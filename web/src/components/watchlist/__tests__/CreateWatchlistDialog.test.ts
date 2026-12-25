@@ -4,10 +4,11 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import { answerUnsavedChanges, isAskingAboutChanges } from '@/composables/useUnsavedChanges'
 import { useAuthStore } from '@/stores/auth'
 import CreateWatchlistDialog from '@/components/watchlist/CreateWatchlistDialog.vue'
 import { clickTestId, findTestId, getInput, pressEscape, setInputValue } from '@/__tests__/dom'
-import { makeWatchlist, problem } from '@/__tests__/fixtures'
+import { makeWatchlist, ok, problem } from '@/__tests__/fixtures'
 import { holdOrgRequests } from '@/__tests__/requests'
 
 vi.mock('vue-router', async () => ({
@@ -40,28 +41,17 @@ function makeWatchlistEntry(overrides: Parameters<typeof makeWatchlist>[0] = {})
 }
 
 function mockCreateSuccess(entry = makeWatchlistEntry()) {
-  mockPOST.mockResolvedValueOnce({
-    data: entry,
-    error: undefined,
-  })
+  mockPOST.mockResolvedValueOnce(ok(entry))
 }
 
 function mockCreateConflict() {
-  mockPOST.mockResolvedValueOnce({
-    data: undefined,
-    error: { status: 409, detail: 'watchlist name already exists' },
-  })
+  mockPOST.mockResolvedValueOnce(problem(409, undefined, 'watchlist name already exists'))
 }
 
 function mockCreateForbidden() {
-  mockPOST.mockResolvedValueOnce({
-    data: undefined,
-    error: {
-      type: 'urn:cvert:error:tier-limit',
-      status: 403,
-      detail: 'watchlist limit reached for current tier',
-    },
-  })
+  mockPOST.mockResolvedValueOnce(
+    problem(403, 'urn:cvert:error:tier-limit', 'watchlist limit reached for current tier'),
+  )
 }
 
 // Dialog content renders inside a portal (teleported to body).
@@ -197,15 +187,11 @@ describe('CreateWatchlistDialog', () => {
 
   it('shows the validation message on 422', async () => {
     // The server names each problem in errors[]; detail only says that validation failed.
-    mockPOST.mockResolvedValueOnce({
-      data: undefined,
-      error: {
-        title: 'Unprocessable Entity',
-        status: 422,
-        detail: 'validation failed',
+    mockPOST.mockResolvedValueOnce(
+      problem(422, undefined, 'validation failed', {
         errors: [{ message: 'name is required', location: 'body.name' }],
-      },
-    })
+      }),
+    )
 
     await mountDialog()
     await flushPromises()
@@ -232,7 +218,7 @@ describe('CreateWatchlistDialog', () => {
       error: { status: 422, detail: 'validation failed', errors: [] },
     },
   ])('shows the detail when $name', async ({ error }) => {
-    mockPOST.mockResolvedValueOnce({ data: undefined, error })
+    mockPOST.mockResolvedValueOnce(problem(error.status, undefined, error.detail, { errors: error.errors }))
 
     await mountDialog()
     await flushPromises()
@@ -317,7 +303,38 @@ describe('CreateWatchlistDialog', () => {
     expect(wrapper.emitted('update:open')).toBeUndefined()
 
     await requests.answer('/orgs/{org_id}/watchlists', TEST_ORG_ID, problem(500, undefined, 'boom'))
+    // What was typed is still there, so the app asks before it is lost.
     await pressEscape()
+    await flushPromises()
+    expect(wrapper.emitted('update:open')).toBeUndefined()
+    expect(isAskingAboutChanges.value).toBe(true)
+    answerUnsavedChanges(true)
+    await flushPromises()
+    expect(wrapper.emitted('update:open')).toEqual([[false]])
+  })
+
+  it('says that a watchlist without an answer may have been created, and has the list loaded again', async () => {
+    mockPOST.mockResolvedValueOnce(problem(504, undefined, 'Please try again.'))
+    await mountDialog()
+    await setInputValue('watchlist-name-input', 'My Watchlist')
+    await flushPromises()
+    await clickTestId('create-watchlist-btn')
+    await flushPromises()
+
+    expect(findTestId('create-error')?.textContent?.trim()).toBe(
+      'No answer came back, so the watchlist may have been created all the same. Look for it in the list before you try again.',
+    )
+    expect(wrapper.emitted('unconfirmed')).toHaveLength(1)
+    expect(getInput('watchlist-name-input').value).toBe('My Watchlist')
+  })
+
+  it('closes without a question when only spaces were typed', async () => {
+    await mountDialog()
+    await setInputValue('watchlist-name-input', '  ')
+    await flushPromises()
+    await pressEscape()
+    await flushPromises()
+    expect(isAskingAboutChanges.value).toBe(false)
     expect(wrapper.emitted('update:open')).toEqual([[false]])
   })
 })

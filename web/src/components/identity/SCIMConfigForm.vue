@@ -2,11 +2,12 @@
 <!-- ABOUTME: Sends only the values that differ from the saved configuration. -->
 
 <script setup lang="ts">
-import { reactive, useTemplateRef } from 'vue'
+import { reactive } from 'vue'
 import FormFooter from '@/components/identity/FormFooter.vue'
 import SettingsField from '@/components/identity/SettingsField.vue'
 import { NativeSelect } from '@/components/ui/native-select'
 import { useFormSave } from '@/composables/useFormSave'
+import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import client from '@/lib/api/client'
 import type { components } from '@/lib/api/schema'
 
@@ -21,7 +22,6 @@ const emit = defineEmits<{
 }>()
 
 const { saving, summary, outcome, show, save } = useFormSave({
-  form: useTemplateRef<HTMLFormElement>('form'),
   locations: {},
   fallback: 'Could not save the configuration. Please try again.',
   outdated: () => emit('outdated'),
@@ -29,12 +29,19 @@ const { saving, summary, outcome, show, save } = useFormSave({
 
 const draft = reactive({ enabled: props.config.enabled, default_role: props.config.default_role })
 
-async function submit() {
+/** What differs from the saved configuration. */
+function changes() {
   const { enabled, default_role } = draft
-  const body = {
+  return {
     ...(enabled !== props.config.enabled && { enabled }),
     ...(default_role !== props.config.default_role && { default_role }),
   }
+}
+
+useUnsavedChanges(() => Object.keys(changes()).length > 0)
+
+async function submit() {
+  const body = changes()
   if (Object.keys(body).length === 0) {
     show({}, '', 'No changes to save.')
     return
@@ -46,7 +53,7 @@ async function submit() {
 </script>
 
 <template>
-  <form ref="form" novalidate data-testid="scim-form" @submit.prevent="submit">
+  <form novalidate data-testid="scim-form" @submit.prevent="submit">
     <fieldset :disabled="saving" class="space-y-5">
       <div class="space-y-1">
         <label class="flex items-center gap-2 text-sm font-medium">

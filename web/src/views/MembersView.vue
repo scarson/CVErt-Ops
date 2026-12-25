@@ -194,12 +194,13 @@ async function confirmRemove() {
   const userId = removeTarget.value.user_id
 
   try {
-    const { error: fetchError } = await client.DELETE('/orgs/{org_id}/members/{user_id}', {
+    const { error: fetchError, response } = await client.DELETE('/orgs/{org_id}/members/{user_id}', {
       params: { path: { org_id: orgId, user_id: userId } },
     })
     if (!isCurrent()) return
 
-    if (!fetchError) {
+    // A 404 means that the member is gone, for example by an earlier try whose answer was lost.
+    if (!fetchError || response.status === 404) {
       members.value = members.value.filter((m) => m.user_id !== userId)
       removeDialogOpen.value = false
       removeTarget.value = null
@@ -220,12 +221,13 @@ async function cancelInvitation(invitationId: string) {
   cancellingIds.value = [...cancellingIds.value, invitationId]
 
   try {
-    const { error: fetchError } = await client.DELETE('/orgs/{org_id}/invitations/{id}', {
+    const { error: fetchError, response } = await client.DELETE('/orgs/{org_id}/invitations/{id}', {
       params: { path: { org_id: orgId, id: invitationId } },
     })
     if (!isCurrent()) return
 
-    if (!fetchError) {
+    // A 404 means that the invitation is gone, for example by an earlier try whose answer was lost.
+    if (!fetchError || response.status === 404) {
       invitations.value = invitations.value.filter((i) => i.id !== invitationId)
     } else {
       cancelError.value = 'Failed to cancel invitation. Please try again.'
@@ -421,6 +423,7 @@ defineExpose({ changeRole, rolesAssignableBy })
       :current-user-role="userRole"
       @update:open="inviteDialogOpen = $event"
       @invited="onInvited"
+      @unconfirmed="fetchMembers"
     />
 
     <!-- Remove confirmation dialog -->

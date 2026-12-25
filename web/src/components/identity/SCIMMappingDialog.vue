@@ -17,6 +17,7 @@ import {
 import { NativeSelect } from '@/components/ui/native-select'
 import { useFormSave } from '@/composables/useFormSave'
 import { useOrgRole } from '@/composables/useOrgRole'
+import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import client from '@/lib/api/client'
 import type { components } from '@/lib/api/schema'
 
@@ -48,6 +49,10 @@ const { saving, summary, save, refusal } = useFormSave({
 const saved = { role: props.group.mapped_role ?? '', groupId: props.group.mapped_group_id ?? '' }
 const draft = reactive({ ...saved })
 const confirming = ref(false)
+
+const { mayClose } = useUnsavedChanges(
+  () => props.open && (draft.role !== saved.role || draft.groupId !== saved.groupId),
+)
 
 // A mapping can name a group that was deleted since. It stays unless it is changed.
 const showsUnknownGroup = computed(
@@ -87,6 +92,10 @@ function close() {
   emit('update:open', false)
 }
 
+async function onUpdateOpen(open: boolean) {
+  if (!saving.value && (open || (await mayClose()))) emit('update:open', open)
+}
+
 async function submit() {
   if (saving.value) return
   if (draft.role !== saved.role) {
@@ -98,7 +107,7 @@ async function submit() {
 </script>
 
 <template>
-  <Dialog :open="open" @update:open="saving || emit('update:open', $event)">
+  <Dialog :open="open" @update:open="onUpdateOpen">
     <DialogContent>
       <DialogHeader>
         <DialogTitle>Edit mapping</DialogTitle>
@@ -145,7 +154,7 @@ async function submit() {
             {{ summary }}
           </p>
           <DialogFooter>
-            <Button type="button" variant="outline" data-testid="mapping-cancel" @click="close">
+            <Button type="button" variant="outline" data-testid="mapping-cancel" @click="onUpdateOpen(false)">
               Cancel
             </Button>
             <Button type="submit" data-testid="mapping-save">{{ saving ? 'Saving...' : 'Save' }}</Button>

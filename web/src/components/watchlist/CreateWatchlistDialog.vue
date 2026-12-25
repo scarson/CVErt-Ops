@@ -3,9 +3,11 @@
 
 <script setup lang="ts">
 import { ref, watch } from 'vue'
+import { useFormSave } from '@/composables/useFormSave'
+import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
-import { problemMessage } from '@/lib/api/problems'
+import { maybeCreated } from '@/lib/api/problems'
 import {
   Dialog,
   DialogContent,
@@ -35,19 +37,31 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:open': [value: boolean]
   created: [entry: WatchlistEntry]
+  /** No answer came back, so the watchlist may be there. */
+  unconfirmed: []
 }>()
 
 const auth = useAuthStore()
 const name = ref('')
 const description = ref('')
-const submitting = ref(false)
-const error = ref('')
+
+const { saving, summary: error, show, save } = useFormSave({
+  locations: {},
+  fallback: 'Failed to create watchlist',
+  unconfirmed: () => {
+    emit('unconfirmed')
+    return maybeCreated('watchlist')
+  },
+})
+
+const { mayClose } = useUnsavedChanges(
+  () => props.open && [name.value, description.value].some((text) => text.trim() !== ''),
+)
 
 function resetForm() {
   name.value = ''
   description.value = ''
-  error.value = ''
-  submitting.value = false
+  show({})
 }
 
 watch(
@@ -60,36 +74,25 @@ watch(
 )
 
 async function handleCreate() {
-  if (!name.value.trim() || submitting.value) return
+  if (!name.value.trim()) return
 
-  submitting.value = true
-  error.value = ''
-
-  const body = {
-    name: name.value.trim(),
-    description: description.value.trim() || null,
-    group_id: null,
-  }
-
-  try {
-    const { data, error: fetchError } = await client.POST('/orgs/{org_id}/watchlists', {
+  const entry = await save(() =>
+    client.POST('/orgs/{org_id}/watchlists', {
       params: { path: { org_id: auth.activeOrgId! } },
-      body,
-    })
+      body: {
+        name: name.value.trim(),
+        description: description.value.trim() || null,
+        group_id: null,
+      },
+    }),
+  )
+  if (!entry) return
+  emit('created', entry)
+  emit('update:open', false)
+}
 
-    if (fetchError) {
-      error.value = problemMessage(fetchError, 'Failed to create watchlist')
-      submitting.value = false
-      return
-    }
-
-    emit('created', data as WatchlistEntry)
-    emit('update:open', false)
-  } catch {
-    error.value = 'Network error. Please try again.'
-  } finally {
-    submitting.value = false
-  }
+async function onUpdateOpen(open: boolean) {
+  if (!saving.value && (open || (await mayClose()))) emit('update:open', open)
 }
 </script>
 
@@ -97,7 +100,7 @@ async function handleCreate() {
   <Dialog
     :open="props.open"
     data-testid="create-watchlist-dialog"
-    @update:open="submitting || emit('update:open', $event)"
+    @update:open="onUpdateOpen"
   >
     <DialogContent :show-close-button="true">
       <DialogHeader>
@@ -115,7 +118,7 @@ async function handleCreate() {
             v-model="name"
             data-testid="watchlist-name-input"
             placeholder="e.g. Production Dependencies"
-            :disabled="submitting"
+            :disabled="saving"
             :aria-invalid="!!error || undefined"
             :aria-describedby="error ? 'create-watchlist-error' : undefined"
           />
@@ -128,7 +131,7 @@ async function handleCreate() {
             v-model="description"
             data-testid="watchlist-description-input"
             placeholder="What does this watchlist track?"
-            :disabled="submitting"
+            :disabled="saving"
           />
         </div>
 
@@ -140,17 +143,18 @@ async function handleCreate() {
       <DialogFooter>
         <Button
           variant="outline"
-          :disabled="submitting"
-          @click="emit('update:open', false)"
+          data-testid="cancel-watchlist"
+          :disabled="saving"
+          @click="onUpdateOpen(false)"
         >
           Cancel
         </Button>
         <Button
           data-testid="create-watchlist-btn"
-          :disabled="!name.trim() || submitting"
+          :disabled="!name.trim() || saving"
           @click="handleCreate"
         >
-          {{ submitting ? 'Creating...' : 'Create' }}
+          {{ saving ? 'Creating...' : 'Create' }}
         </Button>
       </DialogFooter>
     </DialogContent>

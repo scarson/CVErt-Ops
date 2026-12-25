@@ -16,17 +16,17 @@ import (
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
-// workerProcess is a running `cvert-ops` serve or worker whose retention cleanup waits for
-// a lock.
+// workerProcess is a running `cvert-ops` serve or worker.
 type workerProcess struct {
 	cmd    *exec.Cmd
 	output *testutil.CapturedLog
 	exited chan struct{} // closed when the process has ended
 	db     *testutil.TestDB
-	// unblock releases the lock that the job waits for.
+	// unblock releases the lock that startWithBlockedJob has the retention cleanup wait for.
 	unblock func()
 }
 
+// startWithBlockedJob starts a process and returns once its retention cleanup waits for a lock.
 func startWithBlockedJob(t *testing.T, command, shutdownTimeoutSeconds string) *workerProcess {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -44,7 +44,21 @@ func startWithBlockedJob(t *testing.T, command, shutdownTimeoutSeconds string) *
 		t.Fatalf("lock table: %v", err)
 	}
 
-	p := &workerProcess{output: &testutil.CapturedLog{}, exited: make(chan struct{}), db: db, unblock: unblock}
+	p := startProcess(t, db, command,
+		"RETENTION_CLEANUP_ENABLED=true",
+		"DB_STATEMENT_TIMEOUT_MS=0", // the blocked statement must outlast the test
+		"SHUTDOWN_TIMEOUT_SECONDS="+shutdownTimeoutSeconds,
+	)
+	p.unblock = unblock
+	db.WaitForLockWait(t, ctx, "CleanupCveRawPayloads", p.exited)
+	return p
+}
+
+// startProcess runs `cvert-ops` serve or worker on db with the feed scheduler off and env
+// added to its environment, until the test ends.
+func startProcess(t *testing.T, db *testutil.TestDB, command string, env ...string) *workerProcess {
+	t.Helper()
+	p := &workerProcess{output: &testutil.CapturedLog{}, exited: make(chan struct{}), db: db}
 	p.cmd = exec.Command(os.Args[0]) //nolint:gosec,noctx // G204: this test binary; stopped by signals and the cleanup below
 	p.cmd.Env = append(os.Environ(),
 		processCommandEnv+"="+command,
@@ -54,11 +68,9 @@ func startWithBlockedJob(t *testing.T, command, shutdownTimeoutSeconds string) *
 		"SSO_ENCRYPTION_KEY=5ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7",
 		"APP_ENV=development",
 		"FEED_SCHEDULER_ENABLED=false",
-		"RETENTION_CLEANUP_ENABLED=true",
-		"DB_STATEMENT_TIMEOUT_MS=0", // the blocked statement must outlast the test
 		"METRICS_PORT=0",
-		"SHUTDOWN_TIMEOUT_SECONDS="+shutdownTimeoutSeconds,
 	)
+	p.cmd.Env = append(p.cmd.Env, env...)
 	p.cmd.Stdout, p.cmd.Stderr = p.output, p.output
 	if err := p.cmd.Start(); err != nil {
 		t.Fatalf("start %s: %v", command, err)
@@ -74,7 +86,6 @@ func startWithBlockedJob(t *testing.T, command, shutdownTimeoutSeconds string) *
 			t.Logf("%s output:\n%s", command, p.output.String())
 		}
 	})
-	db.WaitForLockWait(t, ctx, "CleanupCveRawPayloads", p.exited)
 	return p
 }
 

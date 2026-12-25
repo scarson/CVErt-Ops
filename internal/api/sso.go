@@ -119,7 +119,8 @@ func requireEnterpriseTier(w http.ResponseWriter, r *http.Request) bool {
 
 // validateIssuerURL checks an SSO connection's issuer URL before it is stored:
 // an absolute https URL with a host, no user information and no fragment, whose
-// host is not internal (isInternalHost). A host the operator listed in
+// host is not internal (isInternalHost) and that srv.ssoClient would not always refuse
+// (PrivateDestinations.CheckDestination). A host the operator listed in
 // SSO_PRIVATE_HOSTS may be internal and may use plain http. These are the static
 // checks; srv.ssoClient checks the resolved address of every SSO request again.
 func validateIssuerURL(rawURL string, private notify.PrivateDestinations) error {
@@ -146,6 +147,9 @@ func validateIssuerURL(rawURL string, private notify.PrivateDestinations) error 
 	}
 	if !listed && isInternalHost(host) {
 		return errors.New("issuer_url must not target private or internal addresses")
+	}
+	if err := private.CheckDestination(u); err != nil {
+		return fmt.Errorf("issuer_url cannot be used: %w", err)
 	}
 	return nil
 }

@@ -135,6 +135,9 @@ func (srv *Server) setStateCookie(w http.ResponseWriter, state, callbackPath str
 	http.SetCookie(w, srv.signInFlowCookie("oauth_state", state, callbackPath, signInFlowMaxAge))
 }
 
+// errStateOfAnotherSignIn reports a state that does not name the sign-in the callback finishes.
+var errStateOfAnotherSignIn = errors.New("it was made for another sign-in")
+
 // takeSignInState checks that the callback's state parameter is the one in the oauth_state cookie
 // and was made for purpose, and deletes the cookie (one-time use). A state that is not the
 // cookie's leaves it: the cookie belongs to a sign-in started later, which can still finish.
@@ -150,7 +153,7 @@ func (srv *Server) takeSignInState(w http.ResponseWriter, r *http.Request, callb
 	http.SetCookie(w, srv.signInFlowCookie("oauth_state", "", callbackPath, -1))
 	// The random part is hex, so the first underscore ends it.
 	if _, madeFor, _ := strings.Cut(state, "_"); madeFor != purpose {
-		return errors.New("it was made for another sign-in")
+		return errStateOfAnotherSignIn
 	}
 	return nil
 }

@@ -280,7 +280,7 @@ func TestOIDCCallbacks_OrgInTheAddress(t *testing.T) {
 	f := newCallbackFixture(t)
 	flow, link := f.signInAt(t, f.orgs[0]), f.linkAt(t, f.orgs[0])
 	for address, want := range map[string]int{
-		signInCallbackPath(uuid.NewString()): http.StatusNotFound,
+		signInCallbackPath(uuid.NewString()): http.StatusBadRequest,
 		signInCallbackPath("no-org"):         http.StatusBadRequest,
 		"/api/v1/auth/oidc/callback":         http.StatusNotFound,
 	} {
@@ -292,6 +292,68 @@ func TestOIDCCallbacks_OrgInTheAddress(t *testing.T) {
 		"/api/v1/auth/oidc/link-callback":  http.StatusNotFound,
 	} {
 		requireNotSignedIn(t, f.get(t, address+callbackQuery(link.state, nil), link.cookies...), want)
+	}
+}
+
+// TestOIDCCallback_SaysNothingAboutTheOrg opens the callbacks of orgs with a connection, a disabled
+// one, none, and of no org, without a sign-in that was started there. The answers are the same.
+func TestOIDCCallback_SaysNothingAboutTheOrg(t *testing.T) {
+	t.Parallel()
+	f := newCallbackFixture(t)
+	ctx := context.Background()
+	if _, err := f.db.DB().ExecContext(ctx, `UPDATE sso_connections SET enabled = false WHERE id = $1`, f.orgs[1].connID); err != nil {
+		t.Fatalf("disable the connection: %v", err)
+	}
+	orgs := map[string]string{
+		"with a connection":          f.orgs[0].id,
+		"with a disabled connection": f.orgs[1].id,
+		"without a connection":       f.db.MustCreateOrg(t, ctx, "No Connection").ID.String(),
+		"no org":                     uuid.NewString(),
+	}
+	for name, flow := range map[string]struct {
+		query  string
+		cookie string
+	}{
+		"nothing sent":              {"", ""},
+		"a state and no cookie":     {callbackQuery("state", nil), ""},
+		"a state without a purpose": {callbackQuery("state", nil), "state"},
+		"a state with an empty one": {callbackQuery("state_", nil), "state_"},
+		"a state of another kind":   {callbackQuery("state_github", nil), "state_github"},
+		"another connection's":      {callbackQuery("state_"+uuid.NewString(), nil), "state_" + uuid.NewString()},
+		"empty":                     {callbackQuery("", nil), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			answers := map[string]string{}
+			for org, id := range orgs {
+				cookies := []*http.Cookie{requestCookie("oidc_nonce", "nonce")}
+				if flow.cookie != "" {
+					cookies = append(cookies, requestCookie("oauth_state", flow.cookie))
+				}
+				answer := f.get(t, signInCallbackPath(id)+flow.query, cookies...)
+				requireNotSignedIn(t, answer, http.StatusBadRequest)
+				set := strings.Join(answer.header.Values("Set-Cookie"), "\n")
+				answers[org] = strings.ReplaceAll(fmt.Sprintf("%d %s\n%s", answer.status, set, answer.body), id, "ORG")
+			}
+			for org, answer := range answers {
+				if want := answers["no org"]; answer != want {
+					t.Errorf("%s: %s\nwant the answer for no org: %s", org, answer, want)
+				}
+			}
+		})
+	}
+
+	// The browser that started the sign-in is told that the connection is disabled since.
+	if _, err := f.db.DB().ExecContext(ctx, `UPDATE sso_connections SET enabled = true WHERE id = $1`, f.orgs[1].connID); err != nil {
+		t.Fatalf("enable the connection: %v", err)
+	}
+	started := f.signInAt(t, f.orgs[1])
+	if _, err := f.db.DB().ExecContext(ctx, `UPDATE sso_connections SET enabled = false WHERE id = $1`, f.orgs[1].connID); err != nil {
+		t.Fatalf("disable the connection: %v", err)
+	}
+	answer := f.get(t, signInCallbackPath(f.orgs[1].id)+callbackQuery(started.state, nil), started.cookies...)
+	requireNotSignedIn(t, answer, http.StatusForbidden)
+	if !strings.Contains(string(answer.body), "SSO connection is disabled") || f.orgs[1].tokenCalls.Load() != 0 {
+		t.Errorf("answer = %s after %d token requests, want that the connection is disabled and no request", answer.body, f.orgs[1].tokenCalls.Load())
 	}
 }
 
@@ -500,7 +562,7 @@ func TestOIDCSignIn_ConnectionMadeAgain(t *testing.T) {
 	if removed, err := f.db.DeleteSSOConnection(ctx, orgID); err != nil || removed != 1 {
 		t.Fatalf("DeleteSSOConnection = %d (%v), want 1 link removed", removed, err)
 	}
-	requireNotSignedIn(t, f.get(t, signInCallbackPath(org.id)+callbackQuery(before.state, nil), before.cookies...), http.StatusNotFound)
+	requireNotSignedIn(t, f.get(t, signInCallbackPath(org.id)+callbackQuery(before.state, nil), before.cookies...), http.StatusBadRequest)
 	again, err := f.db.CreateSSOConnection(ctx, orgID, conn.DisplayName, conn.IssuerUrl, conn.ClientID, conn.ClientSecretEnc, conn.Scopes, true)
 	if err != nil {
 		t.Fatalf("CreateSSOConnection: %v", err)

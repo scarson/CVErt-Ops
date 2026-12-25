@@ -284,15 +284,15 @@ func NewMockOIDC(t *testing.T, opts ...MockOIDCOption) *MockOIDC {
 // NewMockGoogle is a MockOIDC with the values of Google's provider the api
 // tests depend on: /auth and /jwks, key ID test-key-1, subject google-sub-12345,
 // email guser@example.com with email_verified true, client
-// test-google-client-id, and the shared key.
-func NewMockGoogle(t *testing.T) *MockOIDC {
+// test-google-client-id, and the shared key. opts apply after them.
+func NewMockGoogle(t *testing.T, opts ...MockOIDCOption) *MockOIDC {
 	t.Helper()
-	return NewMockOIDC(t,
+	return NewMockOIDC(t, append([]MockOIDCOption{
 		WithAuthorizationPath("/auth"),
 		WithKeySetPath("/jwks"),
 		WithKeyID("test-key-1"),
 		withIdentity("google-sub-12345", "guser@example.com", "test-google-client-id"),
 		WithClaims(map[string]any{"email_verified": true}),
 		WithSharedKey(),
-	)
+	}, opts...)...)
 }

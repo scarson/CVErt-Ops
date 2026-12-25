@@ -197,14 +197,28 @@ func (srv *Server) oidcInitRedirect(w http.ResponseWriter, r *http.Request, conn
 // oidcVerifyCallback loads the SSO connection of the org in the callback's address, checks that
 // the sign-in was started for that connection and its issuer, and has oidcExchangeCode verify the
 // answer. Returns the claims and the connection as it was loaded: its IssuerUrl is the issuer that
-// vouched for the claims. On failure writes an error response and returns ok=false.
+// vouched for the claims. On failure writes an error response and returns ok=false. A browser that
+// started no sign-in for the org's connection gets the same answers whether or not the org exists,
+// has a connection or has it disabled.
 func (srv *Server) oidcVerifyCallback(w http.ResponseWriter, r *http.Request) (conn *store.SSOConnectionRow, claims *oidcClaims, ok bool) {
-	conn, ok = srv.oidcCallbackConnection(w, r)
+	orgID, ok := callbackOrgID(w, r)
 	if !ok {
 		return nil, nil, false
 	}
-	callbackPath := oidcCallbackPath(conn.OrgID)
-	if err := srv.takeSignInState(w, r, callbackPath, ssoStatePurpose(conn)); err != nil {
+	conn, ok = srv.callbackConnection(w, r, orgID)
+	if !ok {
+		return nil, nil, false
+	}
+	callbackPath := oidcCallbackPath(orgID)
+	var purpose string
+	if conn != nil {
+		purpose = ssoStatePurpose(conn)
+	}
+	err := srv.takeSignInState(w, r, callbackPath, purpose)
+	if err == nil && conn == nil {
+		err = errStateOfAnotherSignIn
+	}
+	if err != nil {
 		http.Error(w, "invalid state: "+err.Error(), http.StatusBadRequest)
 		return nil, nil, false
 	}
@@ -213,32 +227,32 @@ func (srv *Server) oidcVerifyCallback(w http.ResponseWriter, r *http.Request) (c
 		http.Error(w, "invalid nonce: "+err.Error(), http.StatusBadRequest)
 		return nil, nil, false
 	}
+	if !conn.Enabled {
+		http.Error(w, "SSO connection is disabled", http.StatusForbidden)
+		return nil, nil, false
+	}
 	claims, ok = srv.oidcExchangeCode(w, r, conn, srv.cfg.ExternalURL+callbackPath, nonce)
 	return conn, claims, ok
 }
 
-// oidcCallbackConnection loads the SSO connection of the org in a callback's address. On failure,
-// or when the org has no connection or it is disabled, it writes an error response and returns
-// ok=false.
-func (srv *Server) oidcCallbackConnection(w http.ResponseWriter, r *http.Request) (conn *store.SSOConnectionRow, ok bool) {
-	ctx := r.Context()
+// callbackOrgID returns the org in a callback's address. On failure it writes an error response and
+// returns ok=false.
+func callbackOrgID(w http.ResponseWriter, r *http.Request) (orgID uuid.UUID, ok bool) {
 	orgID, err := uuid.Parse(chi.URLParam(r, "org_id"))
 	if err != nil {
 		http.Error(w, "invalid org_id", http.StatusBadRequest)
-		return nil, false
+		return uuid.Nil, false
 	}
-	conn, err = srv.store.GetSSOConnection(ctx, orgID)
+	return orgID, true
+}
+
+// callbackConnection returns the SSO connection of a callback's org, nil when it has none. On
+// failure it writes an error response and returns ok=false.
+func (srv *Server) callbackConnection(w http.ResponseWriter, r *http.Request, orgID uuid.UUID) (conn *store.SSOConnectionRow, ok bool) {
+	conn, err := srv.store.GetSSOConnection(r.Context(), orgID)
 	if err != nil {
-		slog.ErrorContext(ctx, "oidc callback: get connection", "error", err)
+		slog.ErrorContext(r.Context(), "oidc callback: get connection", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
-		return nil, false
-	}
-	if conn == nil {
-		http.Error(w, "SSO connection not found", http.StatusNotFound)
-		return nil, false
-	}
-	if !conn.Enabled {
-		http.Error(w, "SSO connection is disabled", http.StatusForbidden)
 		return nil, false
 	}
 	return conn, true
@@ -247,15 +261,37 @@ func (srv *Server) oidcCallbackConnection(w http.ResponseWriter, r *http.Request
 // answerFromAnotherIssuer answers a callback whose issuer is not the connection's.
 const answerFromAnotherIssuer = "the answer does not come from the organization's identity provider: start again"
 
-// checkAnswerIssuer checks the values of the iss parameter of a provider's answer (RFC 9207): each
-// must be exactly the issuer, character by character. named is false when there is none.
-func checkAnswerIssuer(values []string, issuer string) (named bool, err error) {
+// checkAnswerIssuer checks the values of the iss parameter of a provider's answer (RFC 9207), if
+// there are any: each must be exactly the issuer, character by character.
+func checkAnswerIssuer(values []string, issuer string) error {
 	for _, iss := range values {
 		if iss != issuer {
-			return false, fmt.Errorf("iss is %.200q, want %q", iss, issuer)
+			return fmt.Errorf("iss is %.200q, want %q", iss, issuer)
 		}
 	}
-	return len(values) > 0, nil
+	return nil
+}
+
+// answerMetadata is what a provider's discovery document says about the iss parameter of its answers.
+type answerMetadata struct {
+	Issuer      string `json:"issuer"`
+	NamesIssuer bool   `json:"authorization_response_iss_parameter_supported"`
+}
+
+// readAnswerMetadata reads the provider's answerMetadata. A member of another type is an error.
+func readAnswerMetadata(provider *oidc.Provider) (answerMetadata, error) {
+	var metadata answerMetadata
+	err := provider.Claims(&metadata)
+	return metadata, err
+}
+
+// checkIssuer checks the values of the iss parameter of the provider's answer as checkAnswerIssuer
+// does. A provider that says it names itself in its answers must have done so.
+func (m answerMetadata) checkIssuer(values []string) error {
+	if m.NamesIssuer && len(values) == 0 {
+		return fmt.Errorf("there is no iss, and the metadata of %q says there is", m.Issuer)
+	}
+	return checkAnswerIssuer(values, m.Issuer)
 }
 
 // oidcExchangeCode checks that a callback's answer comes from conn's issuer, as far as the
@@ -266,8 +302,8 @@ func (srv *Server) oidcExchangeCode(w http.ResponseWriter, r *http.Request, conn
 	ctx := r.Context()
 
 	// 1. The answer must not name another issuer, whatever else it says.
-	answerNamesIssuer, err := checkAnswerIssuer(r.URL.Query()["iss"], conn.IssuerUrl)
-	if err != nil {
+	answerIssuer := r.URL.Query()["iss"]
+	if err := checkAnswerIssuer(answerIssuer, conn.IssuerUrl); err != nil {
 		slog.WarnContext(ctx, "oidc callback: issuer of the answer", "error", err, "org_id", conn.OrgID)
 		http.Error(w, answerFromAnotherIssuer, http.StatusBadRequest)
 		return nil, false
@@ -289,16 +325,14 @@ func (srv *Server) oidcExchangeCode(w http.ResponseWriter, r *http.Request, conn
 	}
 
 	// 4. A provider that says it names itself in its answers must have done so.
-	var metadata struct {
-		NamesIssuer bool `json:"authorization_response_iss_parameter_supported"`
-	}
-	if err := provider.Claims(&metadata); err != nil {
+	metadata, err := readAnswerMetadata(provider)
+	if err != nil {
 		slog.ErrorContext(ctx, "oidc callback: read provider metadata", "error", err)
 		http.Error(w, "SSO configuration error", http.StatusInternalServerError)
 		return nil, false
 	}
-	if metadata.NamesIssuer && !answerNamesIssuer {
-		slog.WarnContext(ctx, "oidc callback: the answer names no issuer, and the provider's metadata says it does", "org_id", conn.OrgID)
+	if err := metadata.checkIssuer(answerIssuer); err != nil {
+		slog.WarnContext(ctx, "oidc callback: issuer of the answer", "error", err, "org_id", conn.OrgID)
 		http.Error(w, answerFromAnotherIssuer, http.StatusBadRequest)
 		return nil, false
 	}

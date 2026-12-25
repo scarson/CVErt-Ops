@@ -14,7 +14,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"golang.org/x/oauth2"
 
@@ -250,15 +249,15 @@ func (srv *Server) mayLinkSSO(ctx context.Context, orgID, userID uuid.UUID) (boo
 
 // oidcLinkCallbackHandler handles GET /api/v1/auth/oidc/{org_id}/link-callback.
 // It finishes only a link that startSSOLinkHandler began in the same browser session, through the
-// connection that the org in the address has: it links the identity the provider vouches for to the user who started the link, if their
-// membership still allows it, and sends the browser back to the link page with the outcome. What
-// fails before the link is identified, at the provider, or because the member could not open the
-// link page either, is answered in plain text, which ssoLinkErrorPage makes a page.
+// connection that the org in the address has: it links the identity the provider vouches for to the
+// user who started the link, if their membership still allows it, and sends the browser back to the
+// link page with the outcome. What fails before the link is identified, at the provider, or because
+// the member could not open the link page either, is answered in plain text, which ssoLinkErrorPage
+// makes a page.
 func (srv *Server) oidcLinkCallbackHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	orgID, err := uuid.Parse(chi.URLParam(r, "org_id"))
-	if err != nil {
-		http.Error(w, "invalid org_id", http.StatusBadRequest)
+	orgID, ok := callbackOrgID(w, r)
+	if !ok {
 		return
 	}
 	flow := srv.takeSSOLinkFlow(w, r, orgID)
@@ -266,12 +265,16 @@ func (srv *Server) oidcLinkCallbackHandler(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "no link was started in this browser, or it ran out: open the link page and start again", http.StatusBadRequest)
 		return
 	}
-	conn, ok := srv.oidcCallbackConnection(w, r)
+	conn, ok := srv.callbackConnection(w, r, orgID)
 	if !ok {
 		return
 	}
-	if conn.ID != flow.ConnectionID {
+	if conn == nil || conn.ID != flow.ConnectionID {
 		http.Error(w, "SSO connection not found", http.StatusNotFound)
+		return
+	}
+	if !conn.Enabled {
+		http.Error(w, "SSO connection is disabled", http.StatusForbidden)
 		return
 	}
 	finish := func(outcome string) {

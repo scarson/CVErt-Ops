@@ -56,7 +56,7 @@ func (srv *Server) googleInitHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // googleCallbackHandler handles GET /api/v1/auth/oauth/google/callback.
-// Validates state + nonce, verifies the ID token, upserts the identity,
+// Validates state, issuer and nonce, verifies the ID token, upserts the identity,
 // and ends the sign-in through finishProviderSignIn.
 func (srv *Server) googleCallbackHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -71,7 +71,20 @@ func (srv *Server) googleCallbackHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// 2. Exchange authorization code for tokens.
+	// 2. The answer must come from Google, which names itself in it (RFC 9207).
+	metadata, err := readAnswerMetadata(srv.googleOIDC)
+	if err != nil {
+		slog.ErrorContext(ctx, "google oidc: read provider metadata", "error", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	if err := metadata.checkIssuer(r.URL.Query()["iss"]); err != nil {
+		slog.WarnContext(ctx, "google oidc: issuer of the answer", "error", err)
+		http.Error(w, "the answer does not come from Google: sign in again", http.StatusBadRequest)
+		return
+	}
+
+	// 3. Exchange authorization code for tokens.
 	ctx = srv.providerContext(ctx)
 	code := r.URL.Query().Get("code")
 	token, err := srv.googleOAuth.Exchange(ctx, code)
@@ -81,7 +94,7 @@ func (srv *Server) googleCallbackHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// 3. Extract and verify the ID token.
+	// 4. Extract and verify the ID token.
 	rawIDToken, ok := token.Extra("id_token").(string)
 	if !ok || rawIDToken == "" {
 		slog.ErrorContext(ctx, "google oidc: missing id_token in token response")
@@ -96,7 +109,7 @@ func (srv *Server) googleCallbackHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// 4. Extract claims.
+	// 5. Extract claims.
 	var claims googleClaims
 	if err := idTokenClaims(idToken, &claims); err != nil {
 		slog.ErrorContext(ctx, "google oidc: extract claims", "error", err)
@@ -116,7 +129,7 @@ func (srv *Server) googleCallbackHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// 5. Validate nonce (required per PLAN.md §7.2).
+	// 6. Validate nonce (required per PLAN.md §7.2).
 	storedNonce, err := srv.validateNonceCookie(r, w, googleCallbackPath)
 	if err != nil {
 		http.Error(w, "invalid nonce: "+err.Error(), http.StatusBadRequest)
@@ -127,7 +140,7 @@ func (srv *Server) googleCallbackHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// 6. Look up user by Google sub — NEVER by email (PLAN.md §7.2).
+	// 7. Look up user by Google sub — NEVER by email (PLAN.md §7.2).
 	user, err := srv.store.GetUserByProviderID(ctx, "google", claims.Sub)
 	if err != nil {
 		slog.ErrorContext(ctx, "google oidc: get user by provider id", "error", err)
@@ -170,6 +183,6 @@ func (srv *Server) googleCallbackHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// 7. Apply the remaining sign-in steps, issue tokens and redirect to the SPA.
+	// 8. Apply the remaining sign-in steps, issue tokens and redirect to the SPA.
 	srv.finishProviderSignIn(w, r, user)
 }

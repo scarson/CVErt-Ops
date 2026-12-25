@@ -1,5 +1,5 @@
 // ABOUTME: Store methods for alert rule ↔ notification channel M:M bindings.
-// ABOUTME: Hard-delete join table; no soft-delete. Fanout uses bypass RLS (worker path).
+// ABOUTME: Hard-delete join table; no soft-delete.
 package store
 
 import (
@@ -16,7 +16,6 @@ type AlertRuleChannelStore interface {
 	BindChannelToRule(ctx context.Context, ruleID, channelID, orgID uuid.UUID) (bool, error)
 	UnbindChannelFromRule(ctx context.Context, ruleID, channelID, orgID uuid.UUID) (bool, error)
 	ListChannelsForRule(ctx context.Context, ruleID, orgID uuid.UUID) ([]generated.ListChannelsForRuleRow, error)
-	ListActiveChannelsForFanout(ctx context.Context, ruleID, orgID uuid.UUID) ([]generated.ListActiveChannelsForFanoutRow, error)
 	ChannelRuleBindingExists(ctx context.Context, ruleID, channelID, orgID uuid.UUID) (bool, error)
 }
 
@@ -72,27 +71,6 @@ func (s *Store) ListChannelsForRule(ctx context.Context, ruleID, orgID uuid.UUID
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list channels for rule: %w", err)
-	}
-	return result, nil
-}
-
-// ListActiveChannelsForFanout returns the ID, type and config, without signing secrets, of
-// all non-deleted channels of the rule's org bound to the rule. Resolution fan-out
-// (Dispatcher.FanoutResolution) uses it; alert fan-out lists its recipients inside
-// FanOutAlertEvent. Uses bypass RLS — must only be called from the evaluator worker,
-// never from API handlers.
-func (s *Store) ListActiveChannelsForFanout(ctx context.Context, ruleID, orgID uuid.UUID) ([]generated.ListActiveChannelsForFanoutRow, error) {
-	var result []generated.ListActiveChannelsForFanoutRow
-	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		var err error
-		result, err = q.ListActiveChannelsForFanout(ctx, generated.ListActiveChannelsForFanoutParams{
-			RuleID: ruleID,
-			OrgID:  orgID,
-		})
-		return err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("list active channels for fanout: %w", err)
 	}
 	return result, nil
 }

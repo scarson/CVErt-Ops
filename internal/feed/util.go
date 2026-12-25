@@ -103,7 +103,7 @@ func StripNullBytesJSON(b []byte) []byte {
 // Go's decoder accepts text jsonb rejects: U+0000 (pitfall DB-10), invalid
 // UTF-8, and unpaired UTF-16 surrogate escapes. A raw payload keeps the
 // upstream text as sent, so without this one such string in any field, modeled
-// or not, fails the merge and stops the feed at that page. Decoding turns
+// or not, costs the feed the whole record. Decoding turns
 // invalid UTF-8 and unpaired surrogates into U+FFFD, U+0000 is removed from
 // strings and keys, and numbers keep their text (UseNumber). An escaped
 // backslash followed by "u0000" is text and stays.

@@ -650,8 +650,9 @@ func TestRunner_UnlimitedRetentionSkipsOrg(t *testing.T) {
 }
 
 // TestRunner_ExpiredTokensAndInvitations covers account tokens, deleted 24 hours after
-// they expire, and invitations, deleted 30 days after they expire or are accepted. Two
-// rows past the cutoff in each table, with a batch size of 1, need more than one batch.
+// they expire, invitations, deleted 30 days after they expire or are accepted, and records
+// of invitation mails, deleted 24 hours after the mail. Two rows past the cutoff in each
+// table, with a batch size of 1, need more than one batch.
 func TestRunner_ExpiredTokensAndInvitations(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -698,6 +699,18 @@ func TestRunner_ExpiredTokensAndInvitations(t *testing.T) {
 		}
 	}
 
+	for name, age := range map[string]time.Duration{
+		"gone 1":     25 * time.Hour,
+		"gone 2":     48 * time.Hour,
+		"kept, late": 23 * time.Hour,
+		"kept, sent": 0,
+	} {
+		if _, err := db.Pool().Exec(ctx,
+			`INSERT INTO invitation_mails (org_id, email, created_at) VALUES ($1, $2, $3)`, org.ID, name, at(age)); err != nil {
+			t.Fatalf("seed invitation_mails: %v", err)
+		}
+	}
+
 	cfg := defaultConfig()
 	cfg.BatchSize = 1
 	runner, _ := newTestRunner(t, db, cfg)
@@ -706,6 +719,7 @@ func TestRunner_ExpiredTokensAndInvitations(t *testing.T) {
 	}
 
 	for table, query := range map[string]string{
+		"invitation_mails":          "SELECT email FROM invitation_mails",
 		"password_reset_tokens":     "SELECT convert_from(token_hash, 'UTF8') FROM password_reset_tokens",
 		"email_verification_tokens": "SELECT convert_from(token_hash, 'UTF8') FROM email_verification_tokens",
 		"org_invitations":           "SELECT token FROM org_invitations",
@@ -718,10 +732,7 @@ func TestRunner_ExpiredTokensAndInvitations(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", table, err)
 		}
-		want := 3
-		if table == "org_invitations" {
-			want = 4
-		}
+		want := map[string]int{"invitation_mails": 2, "org_invitations": 4, "password_reset_tokens": 3, "email_verification_tokens": 3}[table]
 		if len(left) != want {
 			t.Errorf("%s: %d rows left (%q), want %d", table, len(left), left, want)
 		}

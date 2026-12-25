@@ -546,3 +546,29 @@ func TestAdapters_ResponseOverTheSizeLimitSaysSo(t *testing.T) {
 		})
 	}
 }
+
+// A source that has nothing to send is healthy: a window in which nothing changed, the empty
+// page after the last advisory, a list without changes.
+func TestAdapters_AnswerWithoutRecordsIsAPage(t *testing.T) {
+	for _, src := range recordSources() {
+		switch src.name {
+		case "mitre", "osv, the first walk", "redhat", "msrc":
+			continue // an archive, a list of every CVE or a document without records is not normal
+		}
+		t.Run(src.name, func(t *testing.T) {
+			srv := httptest.NewServer(src.serve(published{day: 1}))
+			t.Cleanup(srv.Close)
+			var cursor json.RawMessage
+			if src.start != "" {
+				cursor = json.RawMessage(src.start)
+			}
+			page, err := src.adapter(&http.Client{Transport: reroute.To(srv.URL)}).Fetch(t.Context(), cursor)
+			if err != nil {
+				t.Fatalf("Fetch: %v", err)
+			}
+			if len(page.Patches) != 0 || page.Unreadable.Count != 0 || page.Incomplete != nil || !page.LastPage || page.NextCursor == nil {
+				t.Errorf("page = %+v, want the last one, without records and with a cursor", page)
+			}
+		})
+	}
+}

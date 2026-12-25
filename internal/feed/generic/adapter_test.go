@@ -250,7 +250,7 @@ func TestAdapter_NullByteSanitized(t *testing.T) {
 
 // TestAdapter_SkipsRecordsWithoutACVEID verifies that a record whose mapped
 // cve_id, with surrounding whitespace trimmed, is not a CVE ID is skipped. A CVE ID holding invalid UTF-8 would fail
-// the merge's lookups (SQLSTATE 22021) and stop the feed at that page.
+// the merge's lookups (SQLSTATE 22021) and cost the feed the record.
 func TestAdapter_SkipsRecordsWithoutACVEID(t *testing.T) {
 	t.Parallel()
 
@@ -1292,4 +1292,68 @@ func TestAdapter_FetchJSON_StreamingCursorBeforeArray(t *testing.T) {
 	require.Len(t, r2.Patches, 1)
 	assert.Equal(t, "CVE-2026-8007", r2.Patches[0].CVEID)
 	assert.True(t, r2.LastPage, "empty cursor → last page")
+}
+
+// A record whose CVE ID is malformed is left out with one warning a page, which names a
+// few of the IDs, and is counted for the feed handler. A record with no CVE ID is ordinary
+// in a feed that also lists other advisories and is not reported. Both ways of reading a
+// body do the same.
+func TestAdapter_ReportsMalformedCVEIDs(t *testing.T) {
+	longID := "CVE-2026-" + strings.Repeat("9", 5000)
+	records := `[{"cve": "CVE-2026-0001"}, {"cve": "CVE-2026-X1"}, {"cve": ""}, {"note": "no ID"}, {"cve": "` + longID + `"},
+		{"cve": {"id": "CVE-2026-X3"}}, {"cve": "X4"}, {"cve": "X5"}, {"cve": "X6"}, {"cve": "X7"}, {"cve": "CVE-2026-0002"}]`
+	for _, tc := range []struct{ name, root, body string }{
+		{"streamed", "items", `{"items": ` + records + `}`},
+		{"buffered", "data.items", `{"data": {"items": ` + records + `}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			defaultlog.Replace(t, slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, tc.body)
+			}))
+			defer srv.Close()
+
+			result, err := NewAdapter(&Config{
+				Name: "custom", URL: srv.URL, Format: "json", RateLimit: 100, Timeout: "5s",
+				Mapping: MappingConfig{Root: tc.root, Fields: map[string]string{"cve_id": "cve"}},
+			}, srv.Client()).Fetch(context.Background(), nil)
+			require.NoError(t, err)
+			require.Len(t, result.Patches, 2)
+			assert.Equal(t, 7, result.MalformedIDs)
+
+			var warning struct {
+				Msg     string   `json:"msg"`
+				Feed    string   `json:"feed"`
+				Records int      `json:"records"`
+				CVEIDs  []string `json:"cve_ids"`
+			}
+			require.NoError(t, json.Unmarshal(logs.Bytes(), &warning), "want one warning, got: %s", logs.String())
+			assert.Equal(t, "generic feed: records with a malformed CVE ID left out", warning.Msg)
+			assert.Equal(t, "custom", warning.Feed)
+			assert.Equal(t, 7, warning.Records)
+			assert.Equal(t, []string{"CVE-2026-X1", longID[:64] + "…", `{"id": "CVE-2026-X3"}`, "X4", "X5"}, warning.CVEIDs)
+		})
+	}
+}
+
+// A page without a malformed ID logs nothing.
+func TestAdapter_NoWarningWithoutMalformedCVEIDs(t *testing.T) {
+	var logs bytes.Buffer
+	defaultlog.Replace(t, slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"items": [{"cve": "CVE-2026-0001"}, {"cve": ""}, {"note": "no ID"}]}`)
+	}))
+	defer srv.Close()
+
+	result, err := NewAdapter(&Config{
+		Name: "custom", URL: srv.URL, Format: "json", RateLimit: 100, Timeout: "5s",
+		Mapping: MappingConfig{Root: "items", Fields: map[string]string{"cve_id": "cve"}},
+	}, srv.Client()).Fetch(context.Background(), nil)
+	require.NoError(t, err)
+	assert.Len(t, result.Patches, 1)
+	assert.Zero(t, result.MalformedIDs)
+	assert.Empty(t, logs.String())
 }

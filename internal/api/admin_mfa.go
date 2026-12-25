@@ -1,5 +1,5 @@
 // ABOUTME: Org-level admin handlers for MFA reset and force password reset.
-// ABOUTME: RBAC: owner targets members/admins; admin targets members; site admin targets anyone.
+// ABOUTME: RBAC: owner targets members/admins; admin targets members; a site admin's session targets anyone.
 package api
 
 import (
@@ -53,7 +53,7 @@ func (srv *Server) adminResetMFAHandler(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// RBAC: check caller can act on target.
-	if err := srv.checkAdminMFAPermission(w, r, orgID, callerID, callerRole, targetID); err != nil {
+	if err := srv.checkAdminMFAPermission(w, r, orgID, callerRole, targetID); err != nil {
 		return // response already written
 	}
 
@@ -104,7 +104,7 @@ func (srv *Server) adminForcePasswordResetHandler(w http.ResponseWriter, r *http
 		return
 	}
 
-	if err := srv.checkAdminMFAPermission(w, r, orgID, callerID, callerRole, targetID); err != nil {
+	if err := srv.checkAdminMFAPermission(w, r, orgID, callerRole, targetID); err != nil {
 		return // response already written
 	}
 
@@ -173,7 +173,7 @@ func (srv *Server) adminRequireMFAHandler(w http.ResponseWriter, r *http.Request
 	}
 
 	// RBAC: check caller can act on target.
-	if err := srv.checkAdminMFAPermission(w, r, orgID, callerID, callerRole, targetID); err != nil {
+	if err := srv.checkAdminMFAPermission(w, r, orgID, callerRole, targetID); err != nil {
 		return // response already written
 	}
 
@@ -231,7 +231,7 @@ func (srv *Server) adminUnrequireMFAHandler(w http.ResponseWriter, r *http.Reque
 	}
 
 	// RBAC: check caller can act on target.
-	if err := srv.checkAdminMFAPermission(w, r, orgID, callerID, callerRole, targetID); err != nil {
+	if err := srv.checkAdminMFAPermission(w, r, orgID, callerRole, targetID); err != nil {
 		return // response already written
 	}
 
@@ -357,9 +357,10 @@ func mfaSettingsState(org *generated.Organization) map[string]any {
 
 // checkAdminMFAPermission enforces the RBAC hierarchy for admin MFA/password actions.
 // Owner can target members/admins. Admin can target members only.
-// Site admin can target anyone including owners.
+// Site admin can target anyone including owners, but not with an API key: a request with a
+// key has the key's role and nothing of its creator's site admin rights.
 // Writes an error response and returns a non-nil error if permission is denied.
-func (srv *Server) checkAdminMFAPermission(w http.ResponseWriter, r *http.Request, orgID, callerID uuid.UUID, callerRole Role, targetID uuid.UUID) error {
+func (srv *Server) checkAdminMFAPermission(w http.ResponseWriter, r *http.Request, orgID uuid.UUID, callerRole Role, targetID uuid.UUID) error {
 	// Look up target's role in the org.
 	targetRoleStr, err := srv.store.GetOrgMemberRole(r.Context(), orgID, targetID)
 	if err != nil {
@@ -375,7 +376,7 @@ func (srv *Server) checkAdminMFAPermission(w http.ResponseWriter, r *http.Reques
 	targetRole := parseRole(*targetRoleStr)
 
 	// Site admin bypass — can target anyone.
-	isSiteAdmin, saErr := srv.store.IsSiteAdmin(r.Context(), callerID)
+	isSiteAdmin, saErr := srv.hasSiteAdminRights(r.Context())
 	if saErr != nil {
 		slog.ErrorContext(r.Context(), "admin mfa: check site admin", "error", saErr)
 		writeProblem(w, http.StatusInternalServerError, "internal error")

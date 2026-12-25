@@ -380,7 +380,7 @@ func (srv *Server) Handler() http.Handler {
 	// ── Generic OIDC SSO routes ─────────────────────────────────────────────
 	apiRouter.With(srv.authRateLimit(), srv.signInErrorPage).Get("/auth/oidc/{connection_id}/login", srv.oidcLoginHandler)
 	apiRouter.With(srv.authRateLimit(), srv.signInErrorPage).Get("/auth/oidc/callback", srv.oidcCallbackHandler)
-	apiRouter.With(srv.authRateLimit()).Get("/auth/oidc/link-callback", srv.oidcLinkCallbackHandler)
+	apiRouter.With(srv.authRateLimit(), srv.ssoLinkErrorPage).Get("/auth/oidc/link-callback", srv.oidcLinkCallbackHandler)
 
 	// ── DBSC (chi, not huma — Chrome acts on the status codes) ───────────────
 	// No authRateLimit wrapper: the handlers rate-limit after their
@@ -516,7 +516,8 @@ func (srv *Server) Handler() http.Handler {
 				r.With(srv.RequireOrgRole(RoleOwner)).Patch("/", srv.patchSSOHandler)
 				r.With(srv.RequireOrgRole(RoleOwner)).Delete("/", srv.deleteSSOHandler)
 				r.With(srv.RequireOrgRole(RoleOwner)).Put("/domains", srv.putSSODomainsHandler)
-				r.With(srv.RequireOrgRole(RoleMember)).Get("/link", srv.oidcLinkInitHandler)
+				r.With(srv.RequireOrgRole(RoleMember)).Get("/link", srv.getSSOLinkHandler)
+				r.With(srv.RequireOrgRole(RoleMember)).Post("/link", srv.startSSOLinkHandler)
 
 				// SCIM config admin endpoints (enterprise only)
 				r.Route("/scim", func(r chi.Router) {

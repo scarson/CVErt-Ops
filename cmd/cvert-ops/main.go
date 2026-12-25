@@ -623,10 +623,10 @@ func searchReindexHandler(st *store.Store, slice time.Duration) worker.Handler {
 			return err
 		}
 		if done {
-			slog.InfoContext(ctx, "search index rebuilt", "cves", next.Rebuilt)
+			slog.InfoContext(ctx, "search index rebuilt", "cves", next.Rebuilt, "left_out", next.LeftOut)
 			return nil
 		}
-		slog.InfoContext(ctx, "search index rebuild in progress", "cves", next.Rebuilt, "after", next.After)
+		slog.InfoContext(ctx, "search index rebuild in progress", "cves", next.Rebuilt, "left_out", next.LeftOut, "after", next.After)
 		nextPayload, err := json.Marshal(next)
 		if err != nil {
 			return fmt.Errorf("marshal search reindex progress: %w", err)

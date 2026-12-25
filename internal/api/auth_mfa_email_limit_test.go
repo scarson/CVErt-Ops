@@ -19,6 +19,7 @@ func TestEmailCodeLimit_CountsCodesNoLongerUsable(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	srv, ts, ew := newMFAServerWithEvents(t, db)
+	useSharedSMTP(t, srv)
 	srv.cfg.MFAEmailOTPMaxPerHour = 2
 	const password = "test-password-1234"
 

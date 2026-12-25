@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/scarson/cvert-ops/internal/feed"
+	"github.com/scarson/cvert-ops/internal/feed/epss"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -40,9 +41,9 @@ func TestHandlers_PausedFeed(t *testing.T) {
 			}
 
 			runs := 0
-			handler := EPSSHandler(db.Store, func(context.Context, *sql.DB, json.RawMessage) (json.RawMessage, error) {
+			handler := EPSSHandler(db.Store, func(context.Context, *sql.DB, json.RawMessage) (epss.Result, error) {
 				runs++
-				return json.RawMessage(`{}`), nil
+				return epss.Result{Cursor: json.RawMessage(`{}`)}, nil
 			})
 			if tt.feed != "epss" {
 				adapter := &mockAdapter{fetchFunc: func(context.Context, json.RawMessage) (*feed.FetchResult, error) {

@@ -4,11 +4,9 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { useRoute, RouterLink } from 'vue-router'
-import client from '@/lib/api/client'
 import { withRedirect } from '@/lib/signInRedirect'
 import { useAuthStore } from '@/stores/auth'
-import { useFormSave } from '@/composables/useFormSave'
-import { Button } from '@/components/ui/button'
+import SendVerificationEmail from '@/components/account/SendVerificationEmail.vue'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 
 const route = useRoute()
@@ -18,18 +16,6 @@ const token = computed(() => (route.query.token as string) || '')
 const loading = ref(true)
 const success = ref(false)
 const error = ref('')
-
-const { saving, summary, save } = useFormSave({
-  locations: {},
-  fallback: 'The email could not be sent. Please try again.',
-})
-const answer = ref('')
-
-async function sendAgain() {
-  answer.value = ''
-  const sent = await save(() => client.POST('/auth/resend-verification'))
-  if (sent) answer.value = sent.message
-}
 
 onMounted(async () => {
   if (!token.value) {
@@ -79,11 +65,7 @@ onMounted(async () => {
           <p class="text-sm wrap-anywhere text-muted-foreground">
             A verification link works once and expires. We can send another one to {{ auth.user?.email }}.
           </p>
-          <Button class="mt-4" :disabled="saving" @click="sendAgain">
-            {{ saving ? 'Sending...' : 'Send another verification email' }}
-          </Button>
-          <p v-if="summary" class="mt-4 text-sm text-destructive" role="alert">{{ summary }}</p>
-          <p class="mt-4 text-sm text-muted-foreground" role="status">{{ answer }}</p>
+          <SendVerificationEmail class="mt-4" />
         </template>
         <template v-else>
           <p class="text-sm text-muted-foreground">

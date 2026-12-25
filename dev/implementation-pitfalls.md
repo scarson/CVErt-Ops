@@ -940,14 +940,20 @@ Alternatively, if the helper takes a plain `int32`, document that `0` is a valid
 
 **The Flaw:** `cve_references` had btree indexes on `(cve_id, url_canonical)` and on `url_canonical`. A btree row holds at most 2,704 bytes (after PostgreSQL compresses the key), and a reference URL has no length bound. Red Hat sends a reference over 3,000 bytes for CVE-2006-4339.
 
-**Status: FIXED — migration 000060 enforces reference uniqueness on `text_key_digest(url_canonical)`, a SHA-256 digest, and drops the index on `url_canonical` alone, which no query used. Migration 000061 does the same for `cve_affected_cpes`, keys `cve_cpe_matches_check_idx` on `left(cpe_normalized, 512)`, and drops two indexes no query could use. The merge leaves out package names over 1,024 bytes (`maxIndexedPackageNameBytes`).**
+**Status: FIXED — migration 000060 enforces reference uniqueness on `text_key_digest(url_canonical)`, a SHA-256 digest, and drops the index on `url_canonical` alone, which no query used. Migration 000061 does the same for `cve_affected_cpes`, keys `cve_cpe_matches_check_idx` on `left(cpe_normalized, 512)`, and drops two indexes no query could use. The merge leaves out package names over 1,024 bytes (`maxIndexedPackageNameBytes`), and ecosystems (unless a shorter one covers the entry), severities, CWE IDs, vendor severities and vendor fix states over 256 (`maxIndexedLabelBytes`). It refuses a record whose CVE ID or source ID is over 512 bytes with `ErrIDTooLong`, which the feed handler skips.**
 
 **Why It Matters:** The insert fails with `index row size N exceeds btree version 4 maximum 2704` (SQLSTATE 54000). That rolls back the merge of the CVE, and the feed job stops at the same record on every run. Red Hat failed this way on every run of a full ingest and never recorded a success. Nothing in the data looks wrong until a feed sends one long value.
 
 **The Fix:** Index a bounded form of any feed-supplied text that has no length limit:
 - for uniqueness, an IMMUTABLE digest of the value (`text_key_digest` in migration 000060), and name the same expression in the `ON CONFLICT` target
 - for prefix or equality lookups that tolerate truncation, `left(value, N)` with the query's bounds cut the same way and a recheck of the whole value (`cve_cna_affected_check_idx` in migration 000059, `cve_cpe_matches_check_idx` in migration 000061)
-- or refuse the value where it is parsed or merged, when no value that long can be real (`maxPackageKeyBytes` in `internal/ecosystem/purl.go`, `maxIndexedPackageNameBytes` in `internal/merge/pipeline.go`). Allow for folding: `lower()` can make text longer in bytes.
+- or refuse the value where it is parsed or merged, when no value that long can be real (`maxPackageKeyBytes` in `internal/ecosystem/purl.go`, the bounds in `internal/merge/index_bounds.go`). Allow for folding: `lower()` can make text longer in bytes. The row limit applies to all of an index's columns together, so bound every one of them, with bounds that add up to less than the limit. Drop the value before the merge resolves fields and computes hashes (`dropUnindexable`), not at the insert: a value that is hashed but not stored makes a change to it fire alert rules for a CVE that shows no change.
+
+A GIN index has a limit too, 2,712 bytes for one key, so an array of feed text such as `cves.cwe_ids` needs the same bound.
+
+A `tsvector` holds at most 1,048,575 bytes of words and positions, and `to_tsvector` fails above that with `string is too long for tsvector` (also SQLSTATE 54000). The document can be longer than its text: hyphenated words are stored whole and in parts, and 3.1 times was measured. So bound the text, not the document (`searchTextOf` in `internal/merge/search_text.go`), in the one place that every writer of the document uses.
+
+Leaving a value out must not make a CVE read as "not affected". Where a shorter value covers it, store that one without what depended on the rest (`coveringEntry`), and where a reader shows less than the source sent, let it say so (`sources_unavailable` in the fix-status view).
 
 An index that no query can use still fails the insert, so drop it rather than bound it.
 
@@ -3010,7 +3016,7 @@ It must hold the model too (`aiCacheHash` in `internal/api/ai.go`): without it, 
 
 ### ARCH-30: Deployment Configuration Must Match Code-Level Protections
 
-**The Flaw:** Pitfalls ARCH-1, DB-4, DB-9, DB-13, DB-14, and DB-17 meticulously document RLS code patterns — `SET LOCAL app.org_id`, `FORCE ROW LEVEL SECURITY`, `NOBYPASSRLS`, transaction helper selection. Every store method follows these patterns correctly. But the Docker Compose configuration connects the application service as the database superuser (`${POSTGRES_USER:-cvert_ops}`), which inherently bypasses all RLS policies. The restricted `cvert_ops_app` role existed in `init.sql` but was never wired into the deployment.
+**The Flaw:** Pitfalls ARCH-1, DB-4, DB-9, DB-13, DB-14, and DB-17 meticulously document RLS code patterns — `SET LOCAL app.org_id`, `FORCE ROW LEVEL SECURITY`, `NOBYPASSRLS`, transaction helper selection. Every store method follows these patterns correctly. But the Docker Compose configuration connected the application service as the database superuser (`${POSTGRES_USER:-cvert_ops}`), which inherently bypasses all RLS policies. The restricted `cvert_ops_app` role existed in `init.sql` but was never wired into the deployment.
 
 **Why It Matters:** The entire RLS architecture — every `SET LOCAL` call, every `NOBYPASSRLS` assertion, every transaction helper — is a no-op when the database connection uses a superuser role. A SQL injection or application-layer tenant isolation bug has no database-level safety net. All the careful code-level work provides zero defense-in-depth because the deployment config doesn't match. This failure is invisible: the application behaves identically whether RLS is active or bypassed. Only a deliberate cross-tenant attack or a security audit reveals the gap.
 
@@ -3029,7 +3035,7 @@ grep -n 'POSTGRES_USER\|DB_USER\|cvert_ops_app' docker/compose.yml .env.example
 
 **The Lesson:** Code-level security protections are only as strong as their deployment configuration. A perfectly implemented RLS layer connected via a superuser role is equivalent to having no RLS at all. Security features MUST be verified at both the code level and the deployment level. When this document prescribes a code-level pattern, the implicit requirement is that the deployment activates it — make that explicit.
 
-**Verification (2026-03-18):** STILL AN ACTIVE GAP. Docker Compose connects as superuser (`${POSTGRES_USER:-cvert_ops}`). The restricted `cvert_ops_app` role exists in `docker/init.sql` but is not wired into the application. All RLS protections are dormant in default deployment.
+**Status: FIXED — `docker/init-app-role.sh` creates the restricted `cvert_ops_app` role, and the `app` service in `docker/compose.yml`, which the production overlay keeps, connects as it. Only the one-shot `migrate` service connects as the owner of the schema. `DATABASE_URL` in `.env.example`, for running the binary outside Compose, names the same role, and `docker/compose_test.go` checks it.**
 
 ---
 
@@ -3453,7 +3459,7 @@ These findings were predictive. Many proved accurate when implementation began; 
 |--------|-------|-------|
 | VALIDATED | 106 | Code matches prescription |
 | DIVERGED (better) | 2 | 5.8 (chi RealIP vs custom TRUSTED_PROXIES), 6.2 (strings.Clone in 8/9 adapters) |
-| DIVERGED (gap) | 2 | 10.3s (toNullInt32 maps 0→NULL; fixed since, see DB-25), 13.1 (Docker Compose superuser) |
+| DIVERGED (gap) | 2 | 10.3s (toNullInt32 maps 0→NULL; fixed since, see DB-25), 13.1 (Docker Compose superuser; fixed since, see ARCH-30) |
 | PARTIALLY IMPLEMENTED | 2 | 8.8 (query string rejection), 9.1 (23505→409 coverage) |
 | UNIMPLEMENTED (expected) | 3 | 5.2 (bulk import Phase 2), 9.5 (Slack), 5.17 (child sort) |
 | SUPERSEDED | 1 | 5.12 (semver — not implemented yet) |

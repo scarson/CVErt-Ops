@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -33,8 +32,8 @@ type RebuildProgress struct {
 }
 
 // RebuildSearchIndex recomputes cve_search_index rows from the canonical cves
-// row and its affected packages, using the same tsvector recipe as merge
-// step 10 (UpsertCVESearchIndex). It walks the corpus in cve_id order from
+// row and its affected packages, using the same text (searchTextOf) and tsvector
+// recipe as merge step 10 (UpsertCVESearchIndex). It walks the corpus in cve_id order from
 // progress, in batches of batchSize, until it reaches the end, which it reports
 // as done, or until it has worked for the time slice. It rebuilds at least one
 // batch, and returns the progress the next call continues from.
@@ -128,10 +127,11 @@ func rebuildSearchIndexBatch(ctx context.Context, s Store, ids []string) (int, e
 		PackageNames: make([]string, len(rows)),
 	}
 	for i, r := range rows {
+		text := searchTextOf(r.DescriptionPrimary.String, r.CweIds, r.PackageNames)
 		batch.CveIds[i] = r.CveID
-		batch.Descriptions[i] = r.DescriptionPrimary.String
-		batch.CweNames[i] = strings.Join(r.CweIds, " ")
-		batch.PackageNames[i] = strings.Join(ftsPackageNames(r.PackageNames), " ")
+		batch.Descriptions[i] = text.description
+		batch.CweNames[i] = text.cweNames
+		batch.PackageNames[i] = text.packageNames
 	}
 	if err := q.UpsertCVESearchIndexBatch(ctx, batch); err != nil {
 		return 0, fmt.Errorf("upsert search index: %w", err)

@@ -99,3 +99,67 @@ func TestHandler_Integration_DataReachesDB(t *testing.T) {
 		t.Errorf("consecutive_failures = %d, want 0", state.ConsecutiveFailures)
 	}
 }
+
+// pageAdapter serves one page of the osv feed.
+type pageAdapter struct {
+	patches []feed.CanonicalPatch
+}
+
+func (a *pageAdapter) Fetch(_ context.Context, _ json.RawMessage) (*feed.FetchResult, error) {
+	return &feed.FetchResult{
+		Patches:    a.patches,
+		SourceMeta: feed.SourceMeta{SourceName: "osv", FetchedAt: time.Now().UTC()},
+		NextCursor: json.RawMessage(`{"done":true}`),
+		LastPage:   true,
+	}, nil
+}
+
+// One record with a value no index can hold must not stop the feed: the records after
+// it are merged and the run succeeds. A long ecosystem costs its CVE that entry, and a
+// long ID costs the feed that record. The test replaces the default logger, so it does
+// not run in parallel.
+func TestHandler_Integration_TextTooLongToIndexDoesNotStopTheFeed(t *testing.T) {
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	tdb := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	adapter := &pageAdapter{patches: []feed.CanonicalPatch{
+		{CVEID: "CVE-2026-88811", SourceID: "OSV-1", AffectedPackages: []feed.AffectedPackage{
+			{Ecosystem: testutil.RandomText(t, 4096, 'a', 26), PackageName: "pkg"},
+		}},
+		{CVEID: "CVE-2026-" + testutil.RandomText(t, 4096, '0', 10), SourceID: "OSV-LONG-CVE-ID"},
+		{CVEID: "CVE-2026-88813", SourceID: testutil.RandomText(t, 4096, 'a', 26)},
+		{CVEID: "CVE-2026-88812", SourceID: "OSV-2"},
+	}}
+	handler := ingest.HandlerWithFactory(tdb.Store, nil, merge.Ingest,
+		func(string, *http.Client) (feed.Adapter, error) { return adapter, nil })
+
+	runErr := handler(ctx, json.RawMessage(`{"feed_name":"osv"}`))
+
+	state, err := tdb.GetFeedSyncState(ctx, "osv")
+	if err != nil || state == nil {
+		t.Fatalf("GetFeedSyncState: %v, %v", state, err)
+	}
+	if runErr != nil || state.LastSuccessAt == nil || state.CursorJSON == nil {
+		t.Errorf("run error %v, last success %v, cursor %s, consecutive failures %d, last error %q; want a successful run",
+			runErr, state.LastSuccessAt, state.CursorJSON, state.ConsecutiveFailures, state.LastError)
+	}
+	for _, id := range []string{"CVE-2026-88811", "CVE-2026-88812"} {
+		if cve, err := tdb.GetCVE(ctx, id); err != nil || cve == nil {
+			t.Errorf("GetCVE(%s) = %v, %v; want the CVE stored", id, cve, err)
+		}
+	}
+	fetchLogs, err := tdb.ListRecentFeedFetchLogs(ctx, "osv", 1)
+	if err != nil || len(fetchLogs) != 1 {
+		t.Fatalf("ListRecentFeedFetchLogs: %d logs, %v", len(fetchLogs), err)
+	}
+	if l := fetchLogs[0]; l.Status != "success" || l.ItemsFetched != 4 || l.ItemsUpserted != 2 {
+		t.Errorf("fetch log: status %q, fetched %d, upserted %d; want success, 4, 2", l.Status, l.ItemsFetched, l.ItemsUpserted)
+	}
+	if n := len(logs.JSONRecords(t, "msg", "feed record left out")); n != 2 {
+		t.Errorf("logged %d left-out records, want 2", n)
+	}
+	if n := len(logs.JSONRecords(t, "level", "ERROR")); n != 0 {
+		t.Errorf("logged %d errors, want none: %s", n, logs.String())
+	}
+}

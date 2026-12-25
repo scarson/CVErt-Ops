@@ -280,8 +280,9 @@ func coveringEcosystemsSQL(pkg string) string {
 // splitEcosystemSQL splits a stored ecosystem, in lower case and with a colon put before it,
 // at its colons. It reads the first 256 characters: an item's ecosystem holds at most 64
 // (watchlist_items.ecosystem), so what is cut off could only make a start that no item has.
-// The length of a stored ecosystem has no limit, and trying each start of one with thousands
-// of colons would take seconds for each rule.
+// The merge bounds an ecosystem's length and the column does not, so a row stored before that
+// bound can hold a longer one until its CVE is next merged. Trying each start of one with
+// thousands of colons would take seconds for each rule.
 func splitEcosystemSQL(stored string) string {
 	return `string_to_array(':' || left(lower(` + stored + `), 256), ':')`
 }

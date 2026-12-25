@@ -34,12 +34,17 @@ var timeLayouts = []string{
 
 // ParseTime parses a feed timestamp using a multi-layout fallback. Returns a
 // zero time.Time (not an error) on failure so callers can use nil-pointer
-// semantics with a simple zero check.
+// semantics with a simple zero check. A time that is outside the years 0 to 9999 once in
+// UTC, such as 9999-12-31T23:59:59-05:00, counts as a failure: JSON cannot hold it, so
+// its record could not be stored.
 func ParseTime(s string) time.Time {
 	s = strings.TrimSpace(s)
 	for _, layout := range timeLayouts {
 		if t, err := time.Parse(layout, s); err == nil {
-			return t.UTC()
+			if t = t.UTC(); t.Year() < 0 || t.Year() > 9999 {
+				return time.Time{}
+			}
+			return t
 		}
 	}
 	return time.Time{}
@@ -198,8 +203,9 @@ func numericStorable(n json.Number) bool {
 	return len(significant)-len(fraction)+exponent <= maxNumericIntegerDigits
 }
 
-// cveIDPattern matches CVE IDs in the canonical format CVE-YYYY-NNNNN+.
-var cveIDPattern = regexp.MustCompile(`^CVE-\d{4}-\d+$`)
+// cveIDPattern matches CVE IDs in the canonical format CVE-YYYY-NNNNN+. The CVE record
+// schema allows at most 19 digits after the year.
+var cveIDPattern = regexp.MustCompile(`^CVE-\d{4}-\d{1,19}$`)
 
 // IsCVEID reports whether s has the canonical CVE ID format.
 func IsCVEID(s string) bool {

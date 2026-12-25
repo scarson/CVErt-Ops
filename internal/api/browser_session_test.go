@@ -561,7 +561,7 @@ func TestEnrollmentCompletion_EndsSessionNamedByAccessCookie(t *testing.T) {
 			// The setup step only mails a code; the challenge is stored directly
 			// so the test knows the code.
 			code := "654321"
-			if err := e.srv.store.CreateEmailOTPChallenge(ctx, e.userID, sha256Hex(code), time.Now().Add(10*time.Minute)); err != nil {
+			if err := e.srv.store.CreateEmailOTPChallenge(ctx, e.userID, sha256Hex(code), time.Now().Add(10*time.Minute), 5); err != nil {
 				t.Fatalf("create email OTP challenge: %v", err)
 			}
 			return doSessionRequest(t, ctx, e.ts, http.MethodPost, "/api/v1/auth/mfa/email-otp/confirm", fmt.Sprintf(`{"code":%q}`, code),

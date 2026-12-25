@@ -67,7 +67,7 @@ func TestEmailCase_RegisterRefusesCaseVariant(t *testing.T) {
 // account holds, never to the address in the request.
 func TestEmailCase_ForgotPasswordMailsStoredAddress(t *testing.T) {
 	t.Parallel()
-	db, ts := newPasswordResetServer(t)
+	db, srv, ts := newPasswordResetServerWithBackground(t)
 	ctx := context.Background()
 	mbx := newMailbox(t)
 	reg := doRegister(t, ctx, ts, mbx.Address, "test-password-1234")
@@ -88,6 +88,7 @@ func TestEmailCase_ForgotPasswordMailsStoredAddress(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("forgot-password: got %d, want 200", resp.StatusCode)
 	}
+	finishBackground(t, srv)
 	count, err := db.CountRecentPasswordResetTokens(ctx, uuid.MustParse(reg.UserID), time.Now().Add(-time.Minute))
 	if err != nil {
 		t.Fatalf("CountRecentPasswordResetTokens: %v", err)

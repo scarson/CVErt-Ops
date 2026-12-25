@@ -209,7 +209,7 @@ describe('RegisterView', () => {
       expect(auth.login).toHaveBeenCalledWith('user@example.com', 'abcdefghijklmnop')
     })
 
-    it('navigates to /create-org after successful registration and auto-login', async () => {
+    it('opens the app after successful registration and auto-login', async () => {
       vi.mocked(mockClient.POST).mockResolvedValue({
         data: { user_id: 'u1' },
         error: undefined,
@@ -227,7 +227,7 @@ describe('RegisterView', () => {
       await wrapper.find('form').trigger('submit')
       await flushPromises()
 
-      expect(mockPush).toHaveBeenCalledWith('/create-org')
+      expect(mockPush).toHaveBeenCalledWith('/cves')
     })
 
     it('shows error when auto-login fails after registration', async () => {

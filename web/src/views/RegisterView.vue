@@ -76,7 +76,8 @@ async function onSubmit() {
     const result = await auth.login(email.value, password.value)
     if (result.success) {
       forgetRememberedRedirect()
-      router.push(redirect.value ?? '/create-org')
+      // The router sends a user without an organization on to creating one. The first user has one.
+      router.push(redirect.value ?? '/cves')
     } else {
       error.value = result.error ?? 'Login failed after registration'
     }

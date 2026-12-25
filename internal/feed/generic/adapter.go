@@ -5,6 +5,7 @@ package generic
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -43,7 +44,7 @@ type Adapter struct {
 	cfg         *Config
 	client      *http.Client
 	rateLimiter *rate.Limiter
-	// maxBody caps a CSAF index or document body; a longer body is an error.
+	// maxBody caps a response body; a longer body is an error.
 	maxBody int64
 	// pageBudget bounds how long a CSAF index page visits documents
 	// while it holds no patch.
@@ -132,6 +133,9 @@ func (a *Adapter) fetchJSON(ctx context.Context, cursorJSON json.RawMessage) (*f
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("generic %s: HTTP %d from %s", a.cfg.Name, resp.StatusCode, reqURL)
 	}
+	if resp.StatusCode == http.StatusNoContent {
+		return a.endOfFeed(), nil
+	}
 
 	// Reject non-JSON responses early to avoid silent parse failures.
 	ct := resp.Header.Get("Content-Type")
@@ -156,7 +160,7 @@ func (a *Adapter) fetchJSON(ctx context.Context, cursorJSON json.RawMessage) (*f
 // fetchJSONBuffered reads the entire response body and uses gjson to extract records.
 // Used for nested root paths (e.g. "data.items") that require full-body access.
 func (a *Adapter) fetchJSONBuffered(_ context.Context, resp *http.Response, cur *cursor) (*feed.FetchResult, error) {
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize))
+	body, err := io.ReadAll(feed.LimitBody(resp.Body, a.maxBody))
 	if err != nil {
 		return nil, fmt.Errorf("generic %s: read body: %w", a.cfg.Name, err)
 	}
@@ -168,40 +172,32 @@ func (a *Adapter) fetchJSONBuffered(_ context.Context, resp *http.Response, cur 
 
 	// Extract the array of records using the configured gjson root path.
 	rootResult := gjson.GetBytes(body, a.cfg.Mapping.Root)
-	if !rootResult.Exists() || !rootResult.IsArray() {
-		// Empty/missing array is not an error — just no results, and no pages after it.
-		nextCur, _ := json.Marshal(cursor{})
-		return &feed.FetchResult{
-			Patches:    nil,
-			SourceMeta: feed.SourceMeta{SourceName: a.cfg.Name, FetchedAt: time.Now().UTC()},
-			NextCursor: nextCur,
-			LastPage:   true,
-		}, nil
+	if rootResult.Exists() && rootResult.Type != gjson.Null && !rootResult.IsArray() {
+		return nil, a.errRootNotArray()
+	}
+	if !rootResult.Exists() {
+		return a.pageWithoutRoot(cur, cveMention.Match(body))
+	}
+	if !rootResult.IsArray() {
+		return a.endOfFeed(), nil // null
 	}
 
-	var patches []feed.CanonicalPatch
-	var malformed malformedIDs
-	var rawCount int
+	var records pageRecords
 	rootResult.ForEach(func(_, record gjson.Result) bool {
-		rawCount++
-		p := a.mapRecord(record)
-		if feed.IsCVEID(p.CVEID) {
-			patches = append(patches, p)
-		} else {
-			malformed.add(p.CVEID)
-		}
+		a.addRecord(&records, record)
 		return true
 	})
-	malformed.log(a.cfg.Name)
+	records.malformed.log(a.cfg.Name)
 
 	// Determine pagination state using raw record count (before CVE ID filtering)
 	// so that filtered-out records don't cause premature last-page detection.
-	lastPage, nextCur := a.nextPage(body, resp.Header, cur, rawCount)
+	lastPage, nextCur := a.nextPage(body, resp.Header, cur, records.count)
 
 	nextCurJSON, _ := json.Marshal(nextCur)
 	return &feed.FetchResult{
-		Patches:      patches,
-		MalformedIDs: malformed.count,
+		Patches:      records.patches,
+		MalformedIDs: records.malformed.count,
+		Unreadable:   records.unreadable,
 		SourceMeta:   feed.SourceMeta{SourceName: a.cfg.Name, FetchedAt: time.Now().UTC()},
 		NextCursor:   nextCurJSON,
 		LastPage:     lastPage,
@@ -212,15 +208,11 @@ func (a *Adapter) fetchJSONBuffered(_ context.Context, resp *http.Response, cur 
 // body. It streams through a top-level JSON object, processing the array at the
 // configured root key element-by-element.
 func (a *Adapter) fetchJSONStream(_ context.Context, resp *http.Response, cur *cursor) (*feed.FetchResult, error) {
-	dec := json.NewDecoder(io.LimitReader(resp.Body, maxResponseSize))
+	dec := json.NewDecoder(feed.LimitBody(resp.Body, a.maxBody))
 
 	// Expect opening '{' of top-level object.
-	tok, err := dec.Token()
-	if err != nil {
-		return nil, fmt.Errorf("generic %s: stream: read opening token: %w", a.cfg.Name, err)
-	}
-	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
-		return nil, fmt.Errorf("generic %s: stream: expected '{', got %v", a.cfg.Name, tok)
+	if err := feed.ExpectDelim(dec, '{'); err != nil {
+		return nil, fmt.Errorf("generic %s: stream: read object open: %w", a.cfg.Name, err)
 	}
 
 	// Determine if cursor path is a simple sibling key (no dots) that we can
@@ -230,11 +222,10 @@ func (a *Adapter) fetchJSONStream(_ context.Context, resp *http.Response, cur *c
 		cursorKey = a.cfg.Pagination.CursorPath
 	}
 
-	var patches []feed.CanonicalPatch
-	var malformed malformedIDs
-	var rawCount int
+	var records pageRecords
 	var nextCursorValue string
-	foundRoot := false
+	foundRoot, rootIsNull := false, false
+	mentionsCVE := false // outside the root array
 
 	// Iterate over top-level keys.
 	for dec.More() {
@@ -250,13 +241,16 @@ func (a *Adapter) fetchJSONStream(_ context.Context, resp *http.Response, cur *c
 		switch {
 		case key == a.cfg.Mapping.Root:
 			foundRoot = true
-			// Consume '[' opening the array.
+			// Consume '[' opening the array, or null in its place.
 			arrTok, err := dec.Token()
 			if err != nil {
 				return nil, fmt.Errorf("generic %s: stream: read array open: %w", a.cfg.Name, err)
 			}
-			if delim, ok := arrTok.(json.Delim); !ok || delim != '[' {
-				return nil, fmt.Errorf("generic %s: stream: expected '[' for root array, got %v", a.cfg.Name, arrTok)
+			if rootIsNull = arrTok == nil; rootIsNull {
+				continue
+			}
+			if arrTok != json.Delim('[') {
+				return nil, a.errRootNotArray()
 			}
 
 			for dec.More() {
@@ -264,14 +258,7 @@ func (a *Adapter) fetchJSONStream(_ context.Context, resp *http.Response, cur *c
 				if err := dec.Decode(&raw); err != nil {
 					return nil, fmt.Errorf("generic %s: stream: decode record: %w", a.cfg.Name, err)
 				}
-				rawCount++
-				record := gjson.ParseBytes(raw)
-				p := a.mapRecord(record)
-				if feed.IsCVEID(p.CVEID) {
-					patches = append(patches, p)
-				} else {
-					malformed.add(p.CVEID)
-				}
+				a.addRecord(&records, gjson.ParseBytes(raw))
 			}
 
 			// Consume ']' closing the array.
@@ -292,8 +279,9 @@ func (a *Adapter) fetchJSONStream(_ context.Context, resp *http.Response, cur *c
 			// Skip unknown keys.
 			var skip json.RawMessage
 			if err := dec.Decode(&skip); err != nil {
-				return nil, fmt.Errorf("generic %s: stream: skip key %q: %w", a.cfg.Name, key, err)
+				return nil, fmt.Errorf("generic %s: stream: skip key %q: %w", a.cfg.Name, feed.CutForLog(key), err)
 			}
+			mentionsCVE = mentionsCVE || cveMention.Match(skip)
 		}
 	}
 
@@ -303,29 +291,85 @@ func (a *Adapter) fetchJSONStream(_ context.Context, resp *http.Response, cur *c
 		return nil, fmt.Errorf("generic %s: stream: read object close: %w", a.cfg.Name, err)
 	}
 
-	malformed.log(a.cfg.Name)
+	records.malformed.log(a.cfg.Name)
 
 	if !foundRoot {
-		// Root key not found — return empty results. No pages follow it.
-		nextCurJSON, _ := json.Marshal(cursor{})
-		return &feed.FetchResult{
-			Patches:    nil,
-			SourceMeta: feed.SourceMeta{SourceName: a.cfg.Name, FetchedAt: time.Now().UTC()},
-			NextCursor: nextCurJSON,
-			LastPage:   true,
-		}, nil
+		return a.pageWithoutRoot(cur, mentionsCVE)
+	}
+	if rootIsNull {
+		return a.endOfFeed(), nil
 	}
 
-	lastPage, nextCur := a.nextPageFromStream(nextCursorValue, resp.Header, cur, rawCount)
+	lastPage, nextCur := a.nextPageFromStream(nextCursorValue, resp.Header, cur, records.count)
 
 	nextCurJSON, _ := json.Marshal(nextCur)
 	return &feed.FetchResult{
-		Patches:      patches,
-		MalformedIDs: malformed.count,
+		Patches:      records.patches,
+		MalformedIDs: records.malformed.count,
+		Unreadable:   records.unreadable,
 		SourceMeta:   feed.SourceMeta{SourceName: a.cfg.Name, FetchedAt: time.Now().UTC()},
 		NextCursor:   nextCurJSON,
 		LastPage:     lastPage,
 	}, nil
+}
+
+func (a *Adapter) errRootNotArray() error {
+	return fmt.Errorf("generic %s: the value at the root path %q is not an array", a.cfg.Name, a.cfg.Mapping.Root)
+}
+
+// cveMention finds a CVE ID anywhere in a text.
+var cveMention = regexp.MustCompile(`CVE-\d{4}-\d`)
+
+// pageWithoutRoot returns the result of a page that has nothing at the root path. Some
+// sources leave the array out when they have no records to list, or past the last page. A
+// first page that names a CVE somewhere else is a feed whose layout has changed: read as an
+// empty one, that would go unnoticed.
+func (a *Adapter) pageWithoutRoot(cur *cursor, mentionsCVE bool) (*feed.FetchResult, error) {
+	if *cur == (cursor{}) {
+		if mentionsCVE {
+			return nil, fmt.Errorf("generic %s: the first page names CVEs but has nothing at the root path %q", a.cfg.Name, a.cfg.Mapping.Root)
+		}
+		slog.Warn("generic feed: nothing at the root path, reading the feed as empty", //nolint:gosec // G706: values from admin config
+			"feed", a.cfg.Name, "root", a.cfg.Mapping.Root)
+	}
+	return a.endOfFeed(), nil
+}
+
+// endOfFeed returns the result of a page without records, after which there are no pages.
+func (a *Adapter) endOfFeed() *feed.FetchResult {
+	nextCursor, _ := json.Marshal(cursor{})
+	return &feed.FetchResult{
+		SourceMeta: feed.SourceMeta{SourceName: a.cfg.Name, FetchedAt: time.Now().UTC()},
+		NextCursor: nextCursor,
+		LastPage:   true,
+	}
+}
+
+// pageRecords collects the records of one page of a JSON feed.
+type pageRecords struct {
+	count      int // every element of the array
+	patches    []feed.CanonicalPatch
+	malformed  malformedIDs
+	unreadable feed.UnreadableRecords
+}
+
+var errNoFields = errors.New("the record is neither an object nor an array")
+
+// addRecord maps an element of the array and adds it to the page. An object without a CVE
+// ID is passed over, because a feed can list advisories that have no CVE. An element that
+// has no fields to map, and is not itself the CVE ID, is unreadable.
+func (a *Adapter) addRecord(page *pageRecords, record gjson.Result) {
+	page.count++
+	patch := a.mapRecord(record)
+	switch {
+	case feed.IsCVEID(patch.CVEID):
+		page.patches = append(page.patches, patch)
+	case patch.CVEID == "" && !record.IsObject() && !record.IsArray():
+		page.unreadable.Add(slog.Default(), "generic feed: skipping unreadable record", errNoFields,
+			"feed", a.cfg.Name, "position", page.count)
+	default:
+		page.malformed.add(patch.CVEID)
+	}
 }
 
 // maxLoggedMalformedIDs is how many malformed CVE IDs the warning about a page names.
@@ -489,7 +533,7 @@ func (a *Adapter) mapScore(raw, field, cveID string) *float64 {
 	f := v.Float()
 	if math.IsNaN(f) || math.IsInf(f, 0) {
 		slog.Warn("generic feed: dropping non-finite CVSS score",
-			"feed", a.cfg.Name, "cve_id", feed.CutForLog(cveID), "field", field, "score_raw", v.Raw)
+			"feed", a.cfg.Name, "cve_id", feed.CutForLog(cveID), "field", field, "score_raw", feed.CutForLog(v.Raw))
 		return nil
 	}
 	return &f
@@ -621,7 +665,7 @@ func (a *Adapter) fetchCSAF(ctx context.Context) (*feed.FetchResult, error) {
 		return nil, fmt.Errorf("generic %s: HTTP %d", a.cfg.Name, resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(&cappedReader{r: resp.Body, remaining: a.maxBody})
+	body, err := io.ReadAll(feed.LimitBody(resp.Body, a.maxBody))
 	if err != nil {
 		return nil, fmt.Errorf("generic %s: read CSAF: %w", a.cfg.Name, err)
 	}
@@ -630,13 +674,16 @@ func (a *Adapter) fetchCSAF(ctx context.Context) (*feed.FetchResult, error) {
 		return nil, fmt.Errorf("generic %s: parse CSAF: %w", a.cfg.Name, err)
 	}
 
+	doc.malformed.log(a.cfg.Name)
+
 	cursorJSON, _ := json.Marshal(cursor{})
 
 	return &feed.FetchResult{
-		Patches:    doc.patches,
-		SourceMeta: feed.SourceMeta{SourceName: a.cfg.Name, FetchedAt: time.Now().UTC()},
-		NextCursor: cursorJSON,
-		LastPage:   true, // CSAF is always single-document.
+		Patches:      doc.patches,
+		MalformedIDs: doc.malformed.count,
+		SourceMeta:   feed.SourceMeta{SourceName: a.cfg.Name, FetchedAt: time.Now().UTC()},
+		NextCursor:   cursorJSON,
+		LastPage:     true, // CSAF is always single-document.
 	}, nil
 }
 

@@ -24,7 +24,7 @@ This document serves three audiences. Start here, then go directly to the sectio
 
 | § | Section | You're working on... | Entries | Checklist |
 |---|---------|---------------------|---------|-----------|
-| 1 | [Feed Adapters & Data Ingestion](#1-feed-adapters--data-ingestion) | Feed adapters, streaming, ZIP, cursors, aliases | FEED-1 – FEED-29 | §1.C |
+| 1 | [Feed Adapters & Data Ingestion](#1-feed-adapters--data-ingestion) | Feed adapters, streaming, ZIP, cursors, aliases | FEED-1 – FEED-30 | §1.C |
 | 2 | [Database & Query Patterns](#2-database--query-patterns) | Store methods, migrations, SQL, RLS, transaction helpers | DB-1 – DB-30 | §2.C |
 | 3 | [Authentication & Security](#3-authentication--security) | Auth, OAuth, JWT, API keys, MFA, lockout, secrets, DBSC | AUTH-1 – AUTH-38 | §3.C |
 | 4 | [API Design & HTTP](#4-api-design--http) | HTTP handlers, middleware, pagination, validation | API-1 – API-19 | §4.C |
@@ -460,6 +460,24 @@ CSAF 2.0 names a note's kind in `notes[].category` (`description`, `summary`, `d
 
 ---
 
+### FEED-30: A Record Passed Over With a Log Line Hides a Changed Format
+
+**The Flaw:** An adapter meets a record that it cannot decode, or one without an ID, and goes on to the next with a warning, or with nothing. The run succeeds and the cursor moves on.
+
+**Why It Matters:** One bad record looks the same as a renamed field. When the upstream changes its format, every record is passed over, and the feed stays "healthy" with no new data. In review, the OSV archive pager dropped unreadable entries without a log line, a Red Hat list with another key for the CVE would have finished its first walk with no data, and an NVD page with malformed JSON in its first record lost up to 1,999 others while the cursor passed the page.
+
+**The Fix:**
+- Decode each element with `feed.DecodeRecord`, and check its ID (`feed.CheckCVEID`, or that a native ID is there). Count a failure with `UnreadableRecords.Add`, which also logs it, and return the count in `FetchResult.Unreadable`. The handler applies the limit, returns the cursor and reports it.
+- When the JSON is malformed in the middle of a page, return the records before it with `FetchResult.Incomplete`, or an error. NEVER return them as a whole page.
+- When the place of the records is missing (the array, the archive's entries, every document of a listing), return an error. A feed is empty only when that place is there and holds nothing. A custom feed's source is the exception: some leave the array out when they have no records, so its first page fails only when it names a CVE elsewhere.
+- Read a response through `feed.LimitBody`, NEVER `io.LimitReader`: a response cut off at the limit looks like malformed JSON, on every run.
+- A record that the source means to be passed over (no CVE assigned, a draft) is not counted. Say in the code why.
+- NEVER log a JSON type error as it is: it quotes a number in full, however long. Use `feed.WithoutValues`.
+
+**The Lesson:** "Skip and warn" is right for one record and wrong for all of them, and the adapter cannot tell which it is. Count what you leave out, and let one place decide.
+
+---
+
 ### Review Checklist
 
 When building or reviewing a feed adapter, verify each of the following:
@@ -488,6 +506,7 @@ When building or reviewing a feed adapter, verify each of the following:
 - [ ] **Source ID unique per CVE** — no `SourceID` is shared by two CVEs; an advisory naming several CVEs combines its ID with the CVE ID (FEED-26)
 - [ ] **CSAF notes read by `category`** — note kinds come from `notes[].category`, falling back to `type`; every input of a patch, including a document-level note used as a description, is in the content hash; and the parser is tested on captured vendor documents (FEED-27)
 - [ ] **Cursor passes only records read** — a list that changes while it is paged is re-read in part and within a bound; a truncated body or a missing records array fails the page (FEED-28)
+- [ ] **Nothing passed over in silence** — every record the adapter leaves out is counted in `FetchResult.Unreadable`, or is one the source means to be left out and the code says so; a missing array, an archive without records or malformed JSON fails the run (FEED-30)
 - [ ] **Date filter checked** — the date an incremental filter compares is the time of change, not of publication, as seen on a live record changed long after it was published (FEED-29)
 
 ### See Also
@@ -3440,6 +3459,7 @@ These findings were predictive. Many proved accurate when implementation began; 
 | 2026-12-25 | Resolution enqueued with the resolve | Notification (NOTIFY-27 updated) | Empirical — a delivery insert refused by the database after the resolve committed lost the resolution, on the batch and realtime paths |
 | 2026-12-25 | Rule edited during its activation scan | Notification (NOTIFY-29) | Empirical — a rule disabled, changed and enabled during its scan became active with no scan of its conditions, and the second activation job was dropped |
 | 2026-12-25 | Gaps before, during and after an activation scan | Notification (NOTIFY-30) | Empirical — review of the activation scan; each gap was reproduced by a failing test |
+| 2026-12-25 | Review of what feed adapters pass over | Feeds (FEED-30) | Source trace and tests — in every adapter, a record that could not be read, or that had no ID, was passed over with a log line at most while the run succeeded |
 
 ## A.3 Meta-Observations on the Review Process
 
@@ -3479,14 +3499,14 @@ All pitfalls by domain, with entry count and key themes. For detailed status per
 
 | Section | Entries | Key Themes |
 |---------|---------|------------|
-| §1 Feed Adapters | FEED-1 – FEED-29 | Streaming JSON (Token/More), ZIP temp-file bridging, timestamp parsing, null bytes, alias PK resolution, NVD rate limits/cursors, one-page-per-Fetch, response body drain, range dedupe and withdrawal semantics, upstream JSON kept on v1 `encoding/json`, non-finite scores dropped, one source ID per CVE, CSAF note `category`, cursors that never pass unread records, date filters that compare the publication date |
+| §1 Feed Adapters | FEED-1 – FEED-30 | Streaming JSON (Token/More), ZIP temp-file bridging, timestamp parsing, null bytes, alias PK resolution, NVD rate limits/cursors, one-page-per-Fetch, response body drain, range dedupe and withdrawal semantics, upstream JSON kept on v1 `encoding/json`, non-finite scores dropped, one source ID per CVE, CSAF note `category`, cursors that never pass unread records, date filters that compare the publication date |
 | §2 Database & Query | DB-1 – DB-30 | EPSS two-statement pattern + advisory locks, FTS isolation, RLS dual-layer (org_id + SET LOCAL), transaction helper selection, IS DISTINCT FROM guards, CREATE INDEX CONCURRENTLY, soft-delete partial indexes, ANY() arrays, nullable zero-value, bounded btree keys over feed text, cleanup deletes and upserts safe against a concurrent writer, literal prefixes without LIKE |
 | §3 Auth & Security | AUTH-1 – AUTH-38 | JWT WithValidMethods, argon2 semaphore (non-blocking), refresh JTI + theft detection, OAuth state/nonce, API keys (opaque + sha256), webhook HMAC + redirect SSRF, identity by provider_user_id, atomic token consumption, security code dedup, enumeration-safe error paths, in-memory state eviction/normalization, DBSC status codes and single-use challenges, registration bound by challenge and refresh cookie, no session end from unauthenticated refusals, 503 for server faults, earlier session ended on hand-over to another identity, org-configured identity provider URLs fetched only through the SSRF-safe client, credential-bearing request IDs replaced before adoption |
 | §4 API & HTTP | API-1 – API-19 | WithoutCancel for background goroutines, PATCH pointer types, RequestSize + Slowloris timeouts, keyset pagination composite cursor, pgx SimpleProtocol, unique constraint → 409, PATCH/POST validation parity, API contract consistency, admin dynamic resource discovery, commit-order polling cursor, fresh context for in-process dispatch, one decoder for a value validated and used in different places, validator and decoder agreeing on member names (security: API-15), `UnmarshalJSONFrom` for v2 strictness, `omitzero` + `nullable:"false"`, own wording for json/v2 errors |
 | §5 Notification & Alert | NOTIFY-1 – NOTIFY-30 | Activation scan (silent + async + paginated + zombie sweep), EPSS separate evaluator, dry-run isolation, rejected CVE filter, webhook delivery (3-phase + timeout + MaxConnsPerHost + body drain), fan-out (WaitGroup + per-channel continue), debounce, soft-delete channels, retry jitter, evaluator cursor re-scan window, digest re-scan window with sent-version list, digest total count beyond the row limit, digest claim held for the whole run, alert debounce index over open batches only, per-event state read in the writing transaction, fan-out obligation recorded on the event and claimed with its deliveries, recurring runs built from their calendar date, long job result tied to the input it read |
 | §6 Architecture & Ops | ARCH-1 – ARCH-49 | RLS deployment config, timezone/automemlimit/SimpleProtocol imports, migration locks, DST-safe scheduling, connection pool sizing, statement timeout, rate limiter eviction, feature flag enforcement points, infrastructure-consumer connection, silent error suppression, config constant invariants, goroutine lifecycle (WithoutCancel + join + semaphore + timeout), stable bytes for hash inputs (v1 marshal, RFC 8785, v2 map order), hash inputs reduced to what is material |
 
-**Total: 195 pitfall IDs across 6 domains (FEED 29, DB 30, AUTH 38, API 19, NOTIFY 30, ARCH 49); DB-23 and ARCH-27 point to other entries.**
+**Total: 196 pitfall IDs across 6 domains (FEED 30, DB 30, AUTH 38, API 19, NOTIFY 30, ARCH 49); DB-23 and ARCH-27 point to other entries.**
 
 ---
 

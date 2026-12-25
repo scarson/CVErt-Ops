@@ -25,6 +25,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -109,17 +110,11 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 			return nil, fmt.Errorf("osv: parse cursor: %w", err)
 		}
 	}
-	var (
-		patches []feed.CanonicalPatch
-		next    Cursor
-		done    bool
-		err     error
-	)
+	readPage := a.changesPage
 	if cur.LastModified.IsZero() {
-		patches, next, done, err = a.backfillPage(ctx, cur)
-	} else {
-		patches, next, done, err = a.changesPage(ctx, cur)
+		readPage = a.backfillPage
 	}
+	page, next, err := readPage(ctx, cur)
 	if err != nil {
 		return nil, err
 	}
@@ -128,10 +123,11 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 		return nil, fmt.Errorf("osv: marshal cursor: %w", err)
 	}
 	return &feed.FetchResult{
-		Patches:    patches,
+		Patches:    page.Patches,
+		Unreadable: page.Unreadable,
 		SourceMeta: feed.SourceMeta{SourceName: SourceName, FetchedAt: time.Now().UTC()},
 		NextCursor: nextJSON,
-		LastPage:   done,
+		LastPage:   page.Done,
 	}, nil
 }
 
@@ -161,12 +157,17 @@ func parseEntry(entry *zip.File) (*feed.CanonicalPatch, error) {
 	return parseRecord(raw)
 }
 
+var errNoID = errors.New("the advisory has no ID")
+
 // parseRecord decodes one advisory's JSON into a patch carrying the raw JSON.
-// A nil patch with a nil error means the advisory has no ID.
+// An advisory without an ID is an error.
 func parseRecord(raw []byte) (*feed.CanonicalPatch, error) {
 	patch, err := parseAdvisory(bytes.NewReader(raw))
-	if err != nil || patch == nil {
-		return patch, err
+	if err != nil {
+		return nil, err
+	}
+	if patch == nil {
+		return nil, errNoID
 	}
 	patch.RawPayload = raw
 	return patch, nil
@@ -234,7 +235,7 @@ func parseAdvisory(r io.Reader) (*feed.CanonicalPatch, error) {
 
 	nativeID := strings.Clone(feed.StripNullBytes(adv.ID))
 	if nativeID == "" {
-		return nil, nil // skip entries without an ID
+		return nil, nil // no advisory
 	}
 
 	// Alias resolution: if aliases contains a CVE ID, use it as the canonical
@@ -341,7 +342,7 @@ func extractPackageRanges(ecosystem, pkgName string, rng osvRange) []feed.Affect
 	// {"introduced": "1.0.0"}, {"fixed": "1.2.3"}, or {"last_affected": "1.2.2"}
 	var events []json.RawMessage
 	if err := json.Unmarshal(rng.Events, &events); err != nil {
-		slog.Warn("unreadable OSV version range", "ecosystem", ecosystem, "package", pkgName, "error", err)
+		slog.Warn("unreadable OSV version range", "ecosystem", feed.CutForLog(ecosystem), "package", feed.CutForLog(pkgName), "error", feed.WithoutValues(err))
 		return []feed.AffectedPackage{unreadableRange(ecosystem, pkgName, rangeType)}
 	}
 
@@ -353,7 +354,7 @@ func extractPackageRanges(ecosystem, pkgName string, rng osvRange) []feed.Affect
 	for _, ev := range events {
 		var obj map[string]string
 		if err := json.Unmarshal(ev, &obj); err != nil || !hasEventKind(obj) {
-			slog.Warn("unreadable OSV version range event", "ecosystem", ecosystem, "package", pkgName, "error", err)
+			slog.Warn("unreadable OSV version range event", "ecosystem", feed.CutForLog(ecosystem), "package", feed.CutForLog(pkgName), "error", feed.WithoutValues(err))
 			unreadable = true
 			continue
 		}

@@ -29,6 +29,8 @@ var FeedItemsMergedTotal = promauto.NewCounterVec(
 const (
 	// LeftOutRefused is a record whose data cannot be stored.
 	LeftOutRefused = "refused"
+	// LeftOutUnreadable is a record that its adapter could not read.
+	LeftOutUnreadable = "unreadable"
 	// LeftOutMalformedID is a custom feed's record whose CVE ID is malformed.
 	LeftOutMalformedID = "malformed_id"
 )
@@ -38,7 +40,7 @@ const (
 var FeedRecordsLeftOutTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
 		Name: "cvertops_feed_records_left_out_total",
-		Help: "Total feed records that runs left out and went on past, by reason: refused (its data cannot be stored) or malformed_id.",
+		Help: "Total feed records that runs left out and went on past, by reason: refused (its data cannot be stored), unreadable (its data cannot be read) or malformed_id.",
 	},
 	[]string{"feed", "reason"},
 )

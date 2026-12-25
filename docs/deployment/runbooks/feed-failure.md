@@ -7,6 +7,7 @@
 - The alert `FeedConsecutiveFailures` fires, or `cvert-ops doctor` reports "feeds with persistent failures": the feed failed more than 5 times in a row
 - CVE data not updating (stale `last_success_at`, alert `FeedStale` or `FeedNeverSucceeded`)
 - The `cvertops_feed_errors_total` metric grows
+- The alert `FeedRecordsLeftOut` fires: runs succeed but leave out records (see [Records Left Out](#records-left-out))
 
 After each failure the server waits longer before the next run, up to 8.5 hours. That is not a pause: the feed stays "Failing" and the alert keeps firing until a run succeeds.
 
@@ -43,6 +44,8 @@ docker compose -f docker/compose.yml -f docker/compose.prod.yml \
 | `connection refused` | Network/DNS issue | Check DNS resolution and outbound connectivity |
 | `403 Forbidden` | API key invalid or expired | Rotate API key in `.env` |
 | `JSON decode error` | Upstream response format changed | Check for application updates; report issue |
+| `N records cannot be stored and M were stored` | More records were refused than a run may leave out | See [Records Left Out](#records-left-out) |
+| `epss: N rows could not be used` | The EPSS file holds more than 10 unusable rows | The warnings that start with `epss:` name them; check for application updates; report issue |
 
 ### 4. Check Upstream Status
 
@@ -50,6 +53,21 @@ docker compose -f docker/compose.yml -f docker/compose.prod.yml \
 - **MITRE CVE:** https://www.cve.org/
 - **GitHub Advisories:** https://github.com/advisories
 - **EPSS:** https://www.first.org/epss/
+
+### Records Left Out
+
+A record whose own data cannot be stored does not stop its feed: the run leaves it out, stores the others and succeeds. The fetch log of such a run says how many it left out, for example "1 record left out: its data cannot be stored", in the admin UI and in `error_summary` of the API.
+
+Find the records in the server log. Each warning has the feed, the start of the CVE ID and source ID, and the reason:
+
+```bash
+docker compose -f docker/compose.yml -f docker/compose.prod.yml \
+  --profile app --env-file .env logs app --since 24h | grep "feed record left out"
+```
+
+- **A few records:** the source probably sent a bad value. Report it to the source. The record is missing here, or stays as it was last stored. A feed that sends all its records every time tries it again on each run, and the warning and the alert repeat until the source corrects it. Other feeds try it again when the source next changes the record.
+- **More than 10 in one run, or more refused than stored:** the run fails, because this points at a defect in CVErt Ops. No record is lost: the cursor stays at or before the first refused one, and each later run tries them again. Check for application updates and report the reason from the log. The run after the repair stores the records.
+- **"malformed CVE ID"** in the summary of a custom feed: the field mapped to `cve_id` held something else. The warning "records with a malformed CVE ID left out" shows up to five of the values for each page. This is normal for a source that lists other advisories in the same field, and it neither fails a run nor alerts. If every record is left out, check the mapping.
 
 ## Recovery
 
@@ -94,5 +112,5 @@ docker compose -f docker/compose.yml -f docker/compose.prod.yml \
 ## Prevention
 
 - Set `NVD_API_KEY` for higher NVD rate limits
-- Load `deploy/grafana/alerts.yml` into Prometheus: `FeedConsecutiveFailures` fires at more than 5 failures in a row (`cvertops_feed_consecutive_failures`)
+- Load `deploy/grafana/alerts.yml` into Prometheus: `FeedConsecutiveFailures` fires at more than 5 failures in a row (`cvertops_feed_consecutive_failures`), `FeedRecordsLeftOut` when a run left out records that cannot be stored
 - Check feed status after each application upgrade

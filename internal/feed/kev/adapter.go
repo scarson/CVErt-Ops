@@ -94,7 +94,7 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 	if err != nil {
 		return nil, fmt.Errorf("kev: build request: %w", err)
 	}
-	resp, err := a.client.Do(req) //nolint:gosec // G704: URL is a hardcoded constant
+	resp, err := feed.Do(a.client, req)
 	if err != nil {
 		return nil, fmt.Errorf("kev: fetch: %w", err)
 	}

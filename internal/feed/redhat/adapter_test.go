@@ -1449,7 +1449,7 @@ func TestNew_RateLimitIsOneRequestPer500ms(t *testing.T) {
 
 // fetchWithLimiter runs one Fetch against a fixture server that lists two CVEs,
 // with the adapter's limiter replaced by lim, and returns the number of requests
-// the server received and Fetch's error.
+// the server received and the error that ended Fetch or its page.
 func fetchWithLimiter(t *testing.T, ctx context.Context, lim *rate.Limiter) (int32, error) {
 	t.Helper()
 	var requests atomic.Int32
@@ -1473,7 +1473,10 @@ func fetchWithLimiter(t *testing.T, ctx context.Context, lim *rate.Limiter) (int
 
 	a := New(&http.Client{Transport: reroute.To(ts.URL)})
 	a.rateLimiter = lim
-	_, err := a.Fetch(ctx, walkCursor(1))
+	result, err := a.Fetch(ctx, walkCursor(1))
+	if err == nil {
+		err = result.Interrupted
+	}
 	return requests.Load(), err
 }
 

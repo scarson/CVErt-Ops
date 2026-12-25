@@ -121,7 +121,7 @@ func (a *Adapter) fetchChanges(ctx context.Context) (*changeList, error) {
 	}
 	req.Header.Set("Accept", "text/csv")
 
-	resp, err := a.client.Do(req) //nolint:gosec // G704: constant URL
+	resp, err := feed.Do(a.client, req)
 	if err != nil {
 		return nil, fmt.Errorf("redhat: fetch changes.csv: %w", err)
 	}

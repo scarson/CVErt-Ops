@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
@@ -27,19 +28,19 @@ import (
 
 type createSSOBody struct {
 	DisplayName  string   `json:"display_name" maxLength:"255"`
-	IssuerURL    string   `json:"issuer_url"`
-	ClientID     string   `json:"client_id"`
-	ClientSecret string   `json:"client_secret"`
-	Scopes       []string `json:"scopes,omitempty" doc:"OIDC scopes to request. Omit to request openid, profile and email."`
+	IssuerURL    string   `json:"issuer_url" maxLength:"2048"`
+	ClientID     string   `json:"client_id" maxLength:"255"`
+	ClientSecret string   `json:"client_secret" maxLength:"1024"`
+	Scopes       []string `json:"scopes,omitempty" maxItems:"50" maxLength:"255" doc:"OIDC scopes to request. Omit to request openid, profile and email."`
 	Enabled      *bool    `json:"enabled"`
 }
 
 type patchSSOBody struct {
 	DisplayName  *string  `json:"display_name,omitempty" maxLength:"255"`
-	IssuerURL    *string  `json:"issuer_url,omitempty" doc:"The provider's issuer, exactly as its metadata and ID tokens give it. A different value, even by a trailing slash, removes every member's link to an account at the provider: members must link again before they can sign in through SSO. Changing the scheme or host needs client_secret in the same request."`
-	ClientID     *string  `json:"client_id,omitempty"`
-	ClientSecret *string  `json:"client_secret,omitempty"`
-	Scopes       []string `json:"scopes,omitempty"`
+	IssuerURL    *string  `json:"issuer_url,omitempty" maxLength:"2048" doc:"The provider's issuer, exactly as its metadata and ID tokens give it. A different value, even by a trailing slash, removes every member's link to an account at the provider: members must link again before they can sign in through SSO. Changing the scheme or host needs client_secret in the same request."`
+	ClientID     *string  `json:"client_id,omitempty" maxLength:"255"`
+	ClientSecret *string  `json:"client_secret,omitempty" maxLength:"1024"`
+	Scopes       []string `json:"scopes,omitempty" maxItems:"50" maxLength:"255"`
 	Enabled      *bool    `json:"enabled,omitempty"`
 }
 
@@ -58,11 +59,11 @@ type ssoResponse struct {
 }
 
 type putSSODomainsBody struct {
-	Domains []string `json:"domains"`
+	Domains []string `json:"domains" maxLength:"253"`
 }
 
 type discoverBody struct {
-	Email string `json:"email"`
+	Email string `json:"email" maxLength:"254"`
 }
 
 type discoverResponse struct {
@@ -182,6 +183,46 @@ func portOf(u *url.URL) string {
 
 // ── Handlers ────────────────────────────────────────────────────────────────
 
+// scopesTooLong returns the error detail for a list of more than maxScopes scopes, or with one
+// longer than maxScopeLength characters, or nil.
+func scopesTooLong(scopes []string) *huma.ErrorDetail {
+	if len(scopes) > maxScopes {
+		return &huma.ErrorDetail{Message: fmt.Sprintf("scopes must list at most %d items", maxScopes), Location: "body.scopes"}
+	}
+	for _, scope := range scopes {
+		if utf8.RuneCountInString(scope) > maxScopeLength {
+			return &huma.ErrorDetail{Message: fmt.Sprintf("a scope must not exceed %d characters", maxScopeLength), Location: "body.scopes"}
+		}
+	}
+	return nil
+}
+
+// changedSSOTextTooLong returns the error detail for the first text of req that is over its
+// limit and is not what conn holds already, or nil.
+func changedSSOTextTooLong(req patchSSOBody, conn *store.SSOConnectionRow) *huma.ErrorDetail {
+	for _, field := range []struct {
+		member string
+		sent   *string
+		stored string
+		limit  int
+	}{
+		{"display_name", req.DisplayName, conn.DisplayName, maxNameLength},
+		{"issuer_url", req.IssuerURL, conn.IssuerUrl, maxURLLength},
+		{"client_id", req.ClientID, conn.ClientID, maxClientIDLength},
+	} {
+		if field.sent == nil || *field.sent == field.stored {
+			continue
+		}
+		if detail := textTooLong(field.member, *field.sent, field.limit); detail != nil {
+			return detail
+		}
+	}
+	if slices.Equal(req.Scopes, conn.Scopes) {
+		return nil
+	}
+	return scopesTooLong(req.Scopes)
+}
+
 // createSSOHandler handles POST /api/v1/orgs/{org_id}/sso.
 func (srv *Server) createSSOHandler(w http.ResponseWriter, r *http.Request) {
 	orgID, ok := r.Context().Value(ctxOrgID).(uuid.UUID)
@@ -202,9 +243,17 @@ func (srv *Server) createSSOHandler(w http.ResponseWriter, r *http.Request) {
 			&huma.ErrorDetail{Message: "display_name is required", Location: "body.display_name"})
 		return
 	}
-	if detail := nameMemberTooLong("display_name", strings.TrimSpace(req.DisplayName)); detail != nil {
-		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
-		return
+	for _, detail := range []*huma.ErrorDetail{
+		textTooLong("display_name", strings.TrimSpace(req.DisplayName), maxNameLength),
+		textTooLong("issuer_url", strings.TrimSpace(req.IssuerURL), maxURLLength),
+		textTooLong("client_id", strings.TrimSpace(req.ClientID), maxClientIDLength),
+		textTooLong("client_secret", req.ClientSecret, maxClientSecretLength),
+		scopesTooLong(req.Scopes),
+	} {
+		if detail != nil {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
+			return
+		}
 	}
 	if strings.TrimSpace(req.IssuerURL) == "" {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
@@ -380,8 +429,8 @@ func (srv *Server) patchSSOHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if req.DisplayName != nil {
-		if detail := nameMemberTooLong("display_name", *req.DisplayName); detail != nil {
+	if req.ClientSecret != nil {
+		if detail := textTooLong("client_secret", *req.ClientSecret, maxClientSecretLength); detail != nil {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 			return
 		}
@@ -415,6 +464,9 @@ func (srv *Server) patchSSOHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	current, updated, linksRemoved, err := srv.store.UpdateSSOConnection(r.Context(), orgID, func(conn *store.SSOConnectionRow) error {
+		if detail := changedSSOTextTooLong(req, conn); detail != nil {
+			return invalidEdit(detail)
+		}
 		// Sign-in sends the client secret to the issuer's token endpoint, so a stored secret
 		// stays with the scheme and host it was saved for.
 		if req.IssuerURL != nil && secretEnc == nil && !sameSchemeAndHost(*req.IssuerURL, conn.IssuerUrl) {
@@ -440,6 +492,10 @@ func (srv *Server) patchSSOHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
+	if refusal, ok := errors.AsType[*editRefusal](err); ok {
+		writeProblemWithErrors(w, refusal.status, refusal.detail, refusal.fields...)
+		return
+	}
 	if errors.Is(err, errIssuerNeedsSecret) {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 			&huma.ErrorDetail{Message: errIssuerNeedsSecret.Error(), Location: "body.client_secret"})
@@ -678,6 +734,11 @@ func (srv *Server) discoverHandler(w http.ResponseWriter, r *http.Request) {
 	if email == "" {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 			&huma.ErrorDetail{Message: "email is required", Location: "body.email"})
+		return
+	}
+
+	if detail := textTooLong("email", email, maxEmailLength); detail != nil {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 		return
 	}
 

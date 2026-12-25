@@ -367,10 +367,12 @@ DBSC (device-bound sessions in Chrome) never runs over http://localhost: to test
 - Fan-out: the enqueue of an alert event's deliveries is one transaction over its rule's channels in channel-ID order (`FanOutAlertEvent`, which claims the event's stored payload); a failed upsert rolls back every channel and leaves the payload for recovery. `ResolveAlertEvent` enqueues a resolution's deliveries the same way, in the transaction that resolves the event: a failure leaves the event open for the next evaluation (PLAN.md §11.2). Each channel's delivery attempts stay independent jobs: the delivery worker `continue`s on one channel's failure; never `errgroup` (cancels siblings on first error)
 - Delivery worker: `continue` on per-channel HTTP failures; only propagate errors on DB transaction failure
 - Webhook client: `doyensec/safeurl`, redirect following disabled, 10s timeout, `MaxConnsPerHost: 50`
+- Email: send with `notify.EmailSend` or `EmailSendToEach`, never go-mail's `Send`/`DialAndSend`: the mail server answers per recipient, and a message it accepted is delivered whatever the connection does afterwards (implementation-pitfalls.md NOTIFY-34)
 
 **API correctness**
 - PATCH request structs: every optional field must be a pointer type (`*bool`, `*string`, `*int`) — non-pointer `omitempty` silently discards zero-value updates
 - A PATCH reads and writes its row in one transaction under the row's lock (`editRow`, an edit callback); a tier limit counts and inserts in one transaction under a lock per org and resource (`requireBelowTierLimit`) (implementation-pitfalls.md API-18)
+- Text fields: a stored or searched text has a limit from `internal/api/text_limits.go`, checked in the handler (422 at the field, only for a changed value on PATCH) and stated as `maxLength`; NUL characters are refused where bodies are decoded (`decodeJSON`), never per handler
 - Keyset pagination: composite cursor `(sort_col, cve_id)` in both `ORDER BY` and `WHERE`; nullable sort columns use `COALESCE` with a sentinel value
 
 **HTTP server**

@@ -74,6 +74,41 @@ func FailChunkProgressOnce(w *Worker, chunk int, err error) {
 	}
 }
 
+// FailRecipientsRecord makes w's writes of an email's recipients fail with err, after the
+// email has been sent.
+func FailRecipientsRecord(w *Worker, err error) {
+	w.recordRecipients = func(context.Context, store.ClaimedDelivery, []string, []string) (bool, error) {
+		return false, err
+	}
+}
+
+// SetEmailTimeout sets how long after an email's rendering w's sending of it must end.
+func SetEmailTimeout(w *Worker, d time.Duration) { w.emailTimeout = d }
+
+// EmailSendToEachWithin is EmailSendToEach with these limits for asking about recipients
+// and for the exchanges of the envelope, the message and the QUIT.
+func EmailSendToEachWithin(ctx context.Context, cfg SmtpConfig, askRecipients, envelope, message, quit time.Duration, recipients []string) EmailOutcome {
+	limits := defaultEmailTimeLimits
+	limits.askRecipients, limits.envelope, limits.message, limits.quit = askRecipients, envelope, message, quit
+	return emailSendToEach(ctx, cfg, limits, recipients, "Subject", "<p>Text</p>", "Text")
+}
+
+// EmailSendSignedInWithin is EmailSend with this limit for connecting and signing in.
+func EmailSendSignedInWithin(ctx context.Context, cfg SmtpConfig, dial time.Duration, recipient string) error {
+	limits := defaultEmailTimeLimits
+	limits.dial = dial
+	return emailSendToEach(ctx, cfg, limits, []string{recipient}, "Subject", "<p>Text</p>", "Text").Err()
+}
+
+// MailServerAddress returns the host and port that an email under cfg goes to.
+func MailServerAddress(cfg SmtpConfig) (string, error) {
+	c, err := newMailClient(cfg)
+	if err != nil {
+		return "", err
+	}
+	return c.ServerAddr(), nil
+}
+
 // AfterSlackGrant makes w's Slack pacer call fn when it grants its grant-th slot,
 // counted from 1, before the message granted the slot goes on. fn runs under the
 // pacer's mutex, so it must not ask w's pacer for a slot.

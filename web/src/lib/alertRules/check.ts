@@ -2,9 +2,9 @@
 // ABOUTME: Its words are the server's, so a message reads the same before and after the query is sent.
 
 import { isListOperator, isRecord, type RuleQuery } from './draft'
-import { findField } from './labels'
+import { findField, type FieldSpec } from './labels'
 import type { QueryMessage } from './messages'
-import type { Operator, ValueType } from './vocabulary.gen'
+import type { Operator } from './vocabulary.gen'
 
 const MEMBERS = ['field', 'operator', 'value']
 
@@ -63,27 +63,44 @@ function holdsNul(value: unknown): boolean {
   return typeof value === 'string' && value.includes('\0')
 }
 
-function listProblem(value: unknown): string | null {
+// Counts characters as the server does.
+function tooLong(value: string, { maxLength }: FieldSpec): boolean {
+  // A string has at least as many code units as characters.
+  return maxLength !== undefined && value.length > maxLength && Array.from(value).length > maxLength
+}
+
+function listProblem(value: unknown, field: FieldSpec): string | null {
   if (!Array.isArray(value)) return `value must be an array of strings, not ${kindOf(value)}`
   if (value.length === 0) return 'value must list at least one item'
   // The server names an item of another type before one that is null.
   const other = value.findIndex((item) => item !== null && typeof item !== 'string')
   const at = other !== -1 ? other : value.findIndex((item) => item === null || holdsNul(item))
-  if (at === -1) return null
-  return holdsNul(value[at])
-    ? `value[${at}] ${HOLDS_NUL}`
-    : `value[${at}] must be a string, not ${kindOf(value[at])}`
+  if (at !== -1) {
+    return holdsNul(value[at])
+      ? `value[${at}] ${HOLDS_NUL}`
+      : `value[${at}] must be a string, not ${kindOf(value[at])}`
+  }
+  if (field.maxItems !== undefined && value.length > field.maxItems) {
+    return `value must list at most ${field.maxItems} items`
+  }
+  const long = value.findIndex((item) => tooLong(item, field))
+  return long === -1 ? null : `value[${long}] must not exceed ${field.maxLength} characters`
 }
 
-function valueProblem(condition: Record<string, unknown>, type: ValueType, operator: Operator): string | null {
+function valueProblem(condition: Record<string, unknown>, field: FieldSpec, operator: Operator): string | null {
+  const { type } = field
   const name = operator === 'regex' ? 'regex value' : 'value'
   if (!('value' in condition)) return `${name} is missing`
   const { value } = condition
-  if (isListOperator(operator)) return listProblem(value)
+  if (isListOperator(operator)) return listProblem(value, field)
   const wanted = type === 'number' ? 'a number' : type === 'boolean' ? 'true or false' : 'a string'
   const kind = kindOf(value)
   if (kind !== wanted) return `${name} must be ${wanted}, not ${kind}`
   if (holdsNul(value)) return `${name} ${HOLDS_NUL}`
+  // A regular expression has a limit of its own, in bytes, which the server checks.
+  if (operator !== 'regex' && typeof value === 'string' && tooLong(value, field)) {
+    return `${name} must not exceed ${field.maxLength} characters`
+  }
   // JSON.parse gives Infinity for a number that is too large.
   if (typeof value === 'number' && !Number.isFinite(value)) return `${name} must be a number in the allowed range`
   return null
@@ -106,12 +123,13 @@ function conditionProblem(condition: unknown): string | null {
   if (!operator) return 'operator is missing'
   const known = spec.operators.find((o) => o === operator)
   if (!known) return `operator ${echo(operator as string)} is not valid for field "${spec.name}"`
-  return valueProblem(condition, spec.type, known)
+  return valueProblem(condition, spec, known)
 }
 
 /**
  * Returns a message for each condition that the server refuses for its structure, or for a value
- * that has the wrong type, names nothing or holds null. What a value says is left to the server.
+ * that has the wrong type, names nothing, holds null or is too long. What a value says is left to the
+ * server.
  */
 export function checkQuery({ conditions }: RuleQuery): QueryMessage[] {
   if (conditions.length === 0) return [{ index: -1, message: 'conditions must list at least one condition' }]

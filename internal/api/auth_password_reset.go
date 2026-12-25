@@ -165,7 +165,7 @@ func (srv *Server) sendResetEmail(ctx context.Context, user *generated.User) {
 type resetPasswordInput struct {
 	AccessToken string `cookie:"access_token" doc:"Access token cookie of an earlier session, which a reset that leaves an MFA step pending ends (optional)"`
 	Body        struct {
-		Token       string `json:"token"        minLength:"1"  doc:"Password reset token (hex-encoded)"`
+		Token       string `json:"token"        minLength:"1"  maxLength:"128"  doc:"Password reset token (hex-encoded)"`
 		NewPassword string `json:"new_password" minLength:"16" maxLength:"1024" doc:"New password (min 16 characters)"`
 	}
 }

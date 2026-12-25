@@ -133,7 +133,7 @@ services:
       SSO_PRIVATE_PORTS:
       SCIM_RATE_LIMIT:
 
-      # Email
+      # Email (without SMTP_HOST the app has no mail server and sends none)
       SMTP_HOST:
       SMTP_PORT:
       SMTP_FROM:

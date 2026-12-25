@@ -38,6 +38,7 @@ import {
   ShieldAlert,
   Loader2,
 } from 'lucide-vue-next'
+import { MAX_DESCRIPTION } from '@/lib/textLimits'
 
 const route = useRoute()
 const router = useRouter()
@@ -394,6 +395,7 @@ watch(
           </div>
           <Input
             v-model="editDescription"
+            :maxlength="MAX_DESCRIPTION"
             data-testid="edit-description-input"
             aria-label="Watchlist description"
             placeholder="Description (optional)"

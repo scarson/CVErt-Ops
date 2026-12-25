@@ -14,6 +14,7 @@ import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import client from '@/lib/api/client'
 import type { components } from '@/lib/api/schema'
 import { sameOrigin, ssoRedirectUris } from '@/lib/identityUrls'
+import { MAX_CLIENT_ID, MAX_CLIENT_SECRET, MAX_URL, isTooLong, tooLongMessage } from '@/lib/textLimits'
 
 type Connection = components['schemas']['SsoResponse']
 type Changes = Omit<components['schemas']['PatchSSOBody'], '$schema'>
@@ -111,11 +112,23 @@ function secretError(): string | undefined {
   return draft.client_secret === '' ? undefined : 'The client secret cannot be blank.'
 }
 
+/** Messages for the values over a limit of the server, among those that would be sent. */
+function lengthErrors(): FieldErrors<Field> {
+  const sent = props.connection ? changesTo(props.connection) : { ...values(), client_secret: draft.client_secret }
+  const limits = { issuer_url: MAX_URL, client_id: MAX_CLIENT_ID, client_secret: MAX_CLIENT_SECRET }
+  const found: FieldErrors<Field> = {}
+  for (const [name, limit] of Object.entries(limits) as [keyof typeof limits, number][]) {
+    if (isTooLong(sent[name] ?? '', limit)) found[name] = tooLongMessage(limit)
+  }
+  return found
+}
+
 function findErrors(): FieldErrors<Field> {
   const { display_name, issuer_url, client_id, scopes, enabled } = values()
   const scopesChanged = scopes.join(' ') !== props.connection?.scopes.join(' ')
   const secret = secretError()
   return {
+    ...lengthErrors(),
     ...(!display_name && { display_name: 'Enter a display name.' }),
     ...(!URL.canParse(issuer_url) && {
       issuer_url: issuer_url

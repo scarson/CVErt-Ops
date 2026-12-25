@@ -421,6 +421,11 @@ type specRemoveMemberInput struct {
 	UserID string `path:"user_id" format:"uuid" doc:"User ID"`
 }
 
+// invitationEmailErrorDoc says how the answers of both operations that mail an invitation
+// report an email that did not go out.
+const invitationEmailErrorDoc = "The answer is a success also if no email went out; `email_error` then says why. " +
+	"No answer holds the invitation's link: accepting it proves that the address is the user's. "
+
 // invitationMailLimitDoc describes the refusal both operations that mail an invitation share.
 const invitationMailLimitDoc = "The number of invitation emails in an hour is limited; a request over a limit " +
 	"answers 429 with Retry-After, and nothing is stored or sent."
@@ -431,7 +436,7 @@ type specCreateInvitationInput struct {
 }
 type specCreateInvitationOutput struct {
 	Location string `header:"Location"`
-	Body     invitationEntry
+	Body     mailedInvitation
 }
 
 type specListInvitationsInput struct {
@@ -439,7 +444,7 @@ type specListInvitationsInput struct {
 }
 type specListInvitationsOutput struct {
 	Body struct {
-		Items []invitationEntry `json:"items"`
+		Items []InvitationEntry `json:"items"`
 	}
 }
 
@@ -453,7 +458,7 @@ type specResendInvitationInput struct {
 	ID    string `path:"id" format:"uuid" doc:"Invitation ID"`
 }
 type specResendInvitationOutput struct {
-	Body invitationEntry
+	Body mailedInvitation
 }
 
 func registerOrgsSpecOps(api huma.API) {
@@ -513,11 +518,12 @@ func registerOrgsSpecOps(api huma.API) {
 	}, noopHandler[specRemoveMemberInput, struct{}]())
 
 	huma.Register(api, huma.Operation{
-		OperationID:   "create-invitation",
-		Method:        http.MethodPost,
-		Path:          "/orgs/{org_id}/invitations",
-		Summary:       "Create an invitation",
-		Description:   "Stores an invitation to one email address and mails it. " + invitationMailLimitDoc,
+		OperationID: "create-invitation",
+		Method:      http.MethodPost,
+		Path:        "/orgs/{org_id}/invitations",
+		Summary:     "Create an invitation",
+		Description: "Stores an invitation to one email address and mails it. " + invitationEmailErrorDoc +
+			invitationMailLimitDoc,
 		Tags:          []string{"Invitations"},
 		DefaultStatus: http.StatusAccepted,
 	}, noopHandler[specCreateInvitationInput, specCreateInvitationOutput]())
@@ -543,8 +549,9 @@ func registerOrgsSpecOps(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        "/orgs/{org_id}/invitations/{id}/resend",
 		Summary:     "Resend an invitation email",
-		Description: "Mails a pending invitation again. " + invitationMailLimitDoc,
-		Tags:        []string{"Invitations"},
+		Description: "Mails a pending invitation again. " + invitationEmailErrorDoc +
+			invitationMailLimitDoc,
+		Tags: []string{"Invitations"},
 	}, noopHandler[specResendInvitationInput, specResendInvitationOutput]())
 }
 
@@ -1613,7 +1620,8 @@ func registerSavedSearchesSpecOps(api huma.API) {
 		Path:        "/orgs/{org_id}/saved-searches/{id}/execute",
 		Summary:     "Execute a saved search",
 		Description: "A search whose stored query is not valid answers 422 with errors located in it: at query_json.conditions[i], " +
-			"with the condition's field or the key at fault appended, at query_json.logic or query_json.conditions, or at query_json.",
+			"with the condition's field or the key at fault appended, at query_json.logic or query_json.conditions, or at query_json. " +
+			"A search whose query runs past the time limit answers 503 with problem type urn:cvert:error:search_time_limit: narrow its conditions.",
 		Tags: []string{"Saved Searches"},
 	}, noopHandler[specExecuteSavedSearchInput, specExecuteSavedSearchOutput]())
 }
@@ -1883,6 +1891,7 @@ func registerAISpecOps(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        "/orgs/{org_id}/ai/nl-search",
 		Summary:     "Natural language CVE search",
+		Description: "A search whose query runs past the time limit answers 503 with problem type urn:cvert:error:search_time_limit: ask for less.",
 		Tags:        []string{"AI"},
 	}, noopHandler[struct {
 		OrgID  string `path:"org_id" format:"uuid"`

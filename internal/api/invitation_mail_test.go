@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/config"
+	"github.com/scarson/cvert-ops/internal/notify"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -69,7 +70,7 @@ func (a invitationAnswer) requireStatus(t *testing.T, want int) {
 func (a invitationAnswer) invitationID(t *testing.T) string {
 	t.Helper()
 	a.requireStatus(t, http.StatusAccepted)
-	var inv invitationEntry
+	var inv InvitationEntry
 	if err := json.Unmarshal([]byte(a.body), &inv); err != nil {
 		t.Fatalf("decode invitation: %v", err)
 	}
@@ -133,6 +134,54 @@ func TestInvitationMailLimit_CreateAndResend(t *testing.T) {
 	}
 	if !strings.Contains(orgRefusal, `"hourly limit on invitation emails reached, try again later"`) {
 		t.Errorf("refusal = %s", orgRefusal)
+	}
+}
+
+// The answers to a create and a resend say when no email went out, and why, in words that name
+// nothing of the mail server.
+func TestInvitation_EmailError(t *testing.T) {
+	t.Parallel()
+	refuses := testutil.NewScriptedSMTP(t, testutil.SMTPScript{
+		Rcpt: func(string, int) string { return "550 5.1.1 no such user at mx.internal" },
+	})
+	accepts := testutil.NewScriptedSMTP(t, testutil.SMTPScript{})
+	for _, tc := range []struct {
+		name, host string
+		port       int
+		want       string
+	}{
+		{"no mail server", "", 0, notify.ErrNoMailServer.Error()},
+		{"unreachable", "unreachable.invalid", 25, notify.ErrCauseWithheld.Error()},
+		{"address refused", refuses.Host, refuses.Port, "the mail server refused 1 of 1 recipients: guest@example.com"},
+		{"sent", accepts.Host, accepts.Port, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t, testutil.NewTestDB(t), func(c *config.Config) {
+				c.SMTPHost, c.SMTPPort, c.SMTPFrom = tc.host, tc.port, "test@cvert-ops.test"
+				c.InvitationMaxPerAddressPerHour, c.InvitationMaxPerOrgPerHour = 5, 5
+			})
+			alice := s.firstUser(t, "alice@example.com")
+
+			created := invite(t, s, alice, alice.OrgID, "guest@example.com")
+			id := created.invitationID(t)
+			resent := sendInvitationRequest(t, s, alice, alice.OrgID, http.MethodPost, "/"+id+"/resend", "")
+			resent.requireStatus(t, http.StatusOK)
+
+			for name, answer := range map[string]invitationAnswer{"create": created, "resend": resent} {
+				var body map[string]any
+				if err := json.Unmarshal([]byte(answer.body), &body); err != nil {
+					t.Fatalf("decode %s: %v", name, err)
+				}
+				got, present := body["email_error"]
+				if present != (tc.want != "") || (present && got != tc.want) {
+					t.Errorf("%s: email_error = %v, want %q", name, got, tc.want)
+				}
+				if body["id"] != id || body["email"] != "guest@example.com" {
+					t.Errorf("%s = %s, want the invitation", name, answer.body)
+				}
+			}
+		})
 	}
 }
 

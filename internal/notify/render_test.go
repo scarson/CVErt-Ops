@@ -14,8 +14,9 @@ func ptr(v float64) *float64 { return &v }
 
 func TestRenderAlert_BasicOutput(t *testing.T) {
 	data := AlertTemplateData{
-		RuleName: "Critical Vulns",
-		RuleID:   "rule-123",
+		TotalCount: 2,
+		RuleName:   "Critical Vulns",
+		RuleID:     "rule-123",
 		CVEs: []CVESummary{
 			{
 				CVEID:        "CVE-2024-1234",
@@ -67,8 +68,9 @@ func TestRenderAlert_BasicOutput(t *testing.T) {
 
 func TestRenderResolution_BasicOutput(t *testing.T) {
 	data := ResolutionTemplateData{
-		RuleName: "Critical Vulns",
-		RuleID:   "rule-123",
+		TotalCount: 2,
+		RuleName:   "Critical Vulns",
+		RuleID:     "rule-123",
 		CVEs: []ResolutionSummary{
 			{
 				CVESummary: CVESummary{
@@ -113,7 +115,8 @@ func TestRenderResolution_BasicOutput(t *testing.T) {
 
 func TestRenderResolution_XSSEscaping(t *testing.T) {
 	data := ResolutionTemplateData{
-		RuleName: "<script>alert('rule')</script>",
+		TotalCount: 1,
+		RuleName:   "<script>alert('rule')</script>",
 		CVEs: []ResolutionSummary{{
 			CVESummary: CVESummary{CVEID: "CVE-2024-1", Description: "<img src=x onerror=alert(1)>"},
 			Reason:     "<b>reason</b>",
@@ -133,9 +136,10 @@ func TestRenderResolution_XSSEscaping(t *testing.T) {
 
 func TestRenderAlert_EmptyCVEs(t *testing.T) {
 	data := AlertTemplateData{
-		RuleName: "Empty Rule",
-		RuleID:   "rule-000",
-		CVEs:     nil,
+		TotalCount: 0,
+		RuleName:   "Empty Rule",
+		RuleID:     "rule-000",
+		CVEs:       nil,
 	}
 	subject, _, _, err := RenderAlert(data)
 	if err != nil {
@@ -292,8 +296,9 @@ func TestSanitizeSubject(t *testing.T) {
 func TestRenderAlert_XSSEscaping(t *testing.T) {
 	xssPayload := `<script>alert('xss')</script>`
 	data := AlertTemplateData{
-		RuleName: xssPayload,
-		RuleID:   "rule-xss",
+		TotalCount: 1,
+		RuleName:   xssPayload,
+		RuleID:     "rule-xss",
 		CVEs: []CVESummary{
 			{
 				CVEID:       "CVE-2024-XSS",

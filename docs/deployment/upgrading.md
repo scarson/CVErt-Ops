@@ -33,6 +33,10 @@ docker compose -f docker/compose.yml -f docker/compose.prod.yml \
 
 **Check the retention settings.** The server does not start when a retention window (`RETENTION_*_DAYS`, `RETENTION_JOB_QUEUE_HOURS`, `AI_LOG_RETENTION_DAYS`) is 0 or below -1. Set -1 to keep that data for ever, or how long to keep it. It also does not start when `RETENTION_MAX_RUNTIME_SECONDS` is outside 1 to 540. The first cleanup runs within seconds of the start and deletes everything past its window, so set the windows before you start the new version.
 
+**Check `SMTP_HOST`.** An unset or empty `SMTP_HOST` means that the instance has no mail server. The default used to be `localhost`. If your mail server runs on the same host and you relied on that default, set `SMTP_HOST=localhost` before you start the new version, or no email is sent. The `smtp_connectivity` check of the doctor connects to every mail server that is set, `localhost` included.
+
+**Check `SMTP_PORT` if it is 25.** Emails go to the port that is set. Earlier versions tried port 587 first when it was 25, and with `SMTP_TLS=true` tried only 587. If your mail server listens on 587, set that.
+
 **If the upgrade includes migration 74** (the database is at version 73 or lower), first stop every `serve` and `worker` process that uses the database, on every host. Migration 74 stores each alert's delivery payload on its alert event. A process of the earlier version that runs after the migration writes events without a payload, and an alert whose delivery was not queued is then never recovered. An alert that was already waiting for recovery before the upgrade is not recovered either. For the Compose install, stop the app and let it finish its work:
 
 ```bash
@@ -76,6 +80,10 @@ docker compose -f docker/compose.yml -f docker/compose.prod.yml \
 All doctor checks should return `pass`.
 
 Some releases change how a CVE's material hash is computed; the release notes say which. Stored CVEs then get a new hash when a feed next updates them, and an alert rule that already fired for such a CVE can fire for it once more.
+
+## Emails to Several Recipients
+
+An email delivery that reached some of its channel's recipients has status `succeeded`, and its `last_error` names the others. Earlier versions ended such a delivery as `failed`, and nobody got the message. If you watch deliveries by their status alone, look at `last_error` too.
 
 ## Accounts Whose Emails Differ Only in Case
 

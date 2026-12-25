@@ -5,6 +5,8 @@ package notify
 import (
 	"fmt"
 	"strings"
+
+	"github.com/scarson/cvert-ops/internal/textclean"
 )
 
 // teamsCVEsPerMessage is the most CVEs one Teams message lists. With the text limits
@@ -186,10 +188,10 @@ func teamsCVE(item resolutionSnapshot, linkBase string) teamsElement {
 	}
 	items := []teamsElement{teamsCVEID(item.CVEID, linkBase), teamsText(details...)}
 	if item.Reason != "" {
-		reason := teamsPlainText(replaceHiddenRunes(item.Reason), teamsReasonMaxLen)
+		reason := teamsPlainText(textclean.ReplaceHidden(item.Reason), teamsReasonMaxLen)
 		items = append(items, teamsText(teamsTextRun{Text: "Reason: " + reason}))
 	}
-	if desc := flattenText(item.Description); desc != "" {
+	if desc := textclean.OneLine(item.Description); desc != "" {
 		desc = teamsPlainText(desc, teamsDescriptionMaxLen)
 		items = append(items, teamsText(teamsTextRun{Text: "Description: " + desc}))
 	}
@@ -218,7 +220,7 @@ func teamsCVEID(id, linkBase string) teamsElement {
 			Wrap:   true,
 		}
 	}
-	label := strings.TrimSpace(replaceHiddenRunes(id))
+	label := strings.TrimSpace(textclean.ReplaceHidden(id))
 	if label == "" {
 		label = "(no ID)"
 	}
@@ -231,7 +233,7 @@ func teamsCVEID(id, linkBase string) teamsElement {
 func teamsSeverity(sev *string) teamsTextRun {
 	label := ""
 	if sev != nil {
-		label = strings.TrimSpace(replaceHiddenRunes(*sev))
+		label = strings.TrimSpace(textclean.ReplaceHidden(*sev))
 	}
 	run := teamsTextRun{Weight: "Bolder"}
 	switch strings.ToLower(label) {
@@ -253,7 +255,7 @@ func teamsSeverity(sev *string) teamsTextRun {
 
 // teamsRuneLen returns the UTF-16 code units r takes in a message's JSON text. '"' and
 // '\' are escaped with a backslash. The characters JSON escapes at greater length are
-// control characters and line separators, which replaceHiddenRunes removes.
+// control characters and line separators, which textclean.ReplaceHidden removes.
 func teamsRuneLen(r rune) int {
 	if r == '"' || r == '\\' {
 		return 2

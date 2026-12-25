@@ -4,14 +4,10 @@ package api
 
 import (
 	"fmt"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/scarson/cvert-ops/internal/store"
 )
-
-// maxEmailLength is the most characters an email address can have, as at registration.
-const maxEmailLength = 254
 
 // scimValueProblem returns why value cannot be the value of attribute (displayName, userName or
 // externalId, as SCIM spells them) of a user or group, or "".
@@ -22,9 +18,6 @@ func scimValueProblem(attribute, value string) string {
 	}
 	if utf8.RuneCountInString(value) > limit {
 		return fmt.Sprintf("%s must not exceed %d characters", attribute, limit)
-	}
-	if strings.ContainsRune(value, 0) { // Postgres text cannot hold it
-		return attribute + " must not contain a null character"
 	}
 	return ""
 }

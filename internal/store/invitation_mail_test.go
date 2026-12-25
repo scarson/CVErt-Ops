@@ -18,21 +18,22 @@ import (
 // highInvitationMailLimits never refuses a mail in these tests.
 var highInvitationMailLimits = store.InvitationMailLimits{PerAddress: 100, PerOrg: 100}
 
-// invitationMailer invites people to orgs as the app's database role, which row-level
-// security applies to.
+// invitationMailer invites people to orgs. Its store connects as the app's database role,
+// which row-level security applies to, unless a test sets another.
 type invitationMailer struct {
 	db      *testutil.TestDB
+	store   *store.Store
 	inviter uuid.UUID
 }
 
 func newInvitationMailer(t *testing.T, ctx context.Context) invitationMailer {
 	t.Helper()
 	db := testutil.NewTestDB(t)
-	return invitationMailer{db: db, inviter: db.MustCreateUser(t, ctx, "inviter@example.com", "Inviter", "", 0).ID}
+	return invitationMailer{db: db, store: db.AppStore, inviter: db.MustCreateUser(t, ctx, "inviter@example.com", "Inviter", "", 0).ID}
 }
 
 func (m invitationMailer) invite(ctx context.Context, orgID uuid.UUID, email string, limits *store.InvitationMailLimits) (uuid.UUID, error) {
-	inv, err := m.db.AppStore.InviteToOrg(ctx, orgID, -1, email, "member", uuid.NewString(), m.inviter, time.Now().Add(time.Hour), limits)
+	inv, err := m.store.InviteToOrg(ctx, orgID, -1, email, "member", uuid.NewString(), m.inviter, time.Now().Add(time.Hour), limits)
 	if err != nil {
 		return uuid.Nil, err
 	}
@@ -49,13 +50,13 @@ func (m invitationMailer) mustInvite(t *testing.T, ctx context.Context, orgID uu
 }
 
 func (m invitationMailer) resend(ctx context.Context, orgID, invitationID uuid.UUID, limits *store.InvitationMailLimits) error {
-	_, err := m.db.AppStore.ResendOrgInvitation(ctx, orgID, invitationID, limits)
+	_, err := m.store.ResendOrgInvitation(ctx, orgID, invitationID, limits)
 	return err
 }
 
 func (m invitationMailer) cancel(t *testing.T, ctx context.Context, orgID, invitationID uuid.UUID) {
 	t.Helper()
-	if ok, err := m.db.AppStore.CancelInvitation(ctx, orgID, invitationID); err != nil || !ok {
+	if ok, err := m.store.CancelInvitation(ctx, orgID, invitationID); err != nil || !ok {
 		t.Fatalf("cancel invitation = %v, %v", ok, err)
 	}
 }
@@ -122,27 +123,37 @@ func TestInvitationMailLimit_OneAddressOverAllOrgs(t *testing.T) {
 	requireMailLimit(t, m.resend(ctx, second.ID, pending, limits), 19*time.Minute)
 }
 
-// The limit for an org counts its mails to every address, and none of another org.
+// The limit for an org counts its mails to every address, and none of another org,
+// with row-level security and, by the query alone, without it.
 func TestInvitationMailLimit_OneOrg(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	m := newInvitationMailer(t, ctx)
-	org, other := m.db.MustCreateOrg(t, ctx, "Org"), m.db.MustCreateOrg(t, ctx, "Other")
-	limits := &store.InvitationMailLimits{PerAddress: 100, PerOrg: 2}
+	for name, storeOf := range map[string]func(*testutil.TestDB) *store.Store{
+		"app role":  func(db *testutil.TestDB) *store.Store { return db.AppStore },
+		"superuser": func(db *testutil.TestDB) *store.Store { return db.Store },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			m := newInvitationMailer(t, ctx)
+			m.store = storeOf(m.db)
+			org, other := m.db.MustCreateOrg(t, ctx, "Org"), m.db.MustCreateOrg(t, ctx, "Other")
+			limits := &store.InvitationMailLimits{PerAddress: 100, PerOrg: 2}
 
-	m.mustInvite(t, ctx, other.ID, "x@example.com", limits)
-	id := m.mustInvite(t, ctx, org.ID, "a@example.com", limits)
-	m.cancel(t, ctx, org.ID, id)
-	m.age(t, ctx, 15*time.Minute)
-	pending := m.mustInvite(t, ctx, org.ID, "b@example.com", limits)
+			m.mustInvite(t, ctx, other.ID, "x@example.com", limits)
+			id := m.mustInvite(t, ctx, org.ID, "a@example.com", limits)
+			m.cancel(t, ctx, org.ID, id)
+			m.age(t, ctx, 15*time.Minute)
+			pending := m.mustInvite(t, ctx, org.ID, "b@example.com", limits)
 
-	_, err := m.invite(ctx, org.ID, "c@example.com", limits)
-	requireMailLimit(t, err, 45*time.Minute)
-	requireMailLimit(t, m.resend(ctx, org.ID, pending, limits), 45*time.Minute)
-	if invitations, mails := m.counts(t, ctx, org.ID); invitations != 1 || mails != 2 {
-		t.Errorf("org has %d invitations and %d mails after a refusal, want 1 and 2", invitations, mails)
+			_, err := m.invite(ctx, org.ID, "c@example.com", limits)
+			requireMailLimit(t, err, 45*time.Minute)
+			requireMailLimit(t, m.resend(ctx, org.ID, pending, limits), 45*time.Minute)
+			if invitations, mails := m.counts(t, ctx, org.ID); invitations != 1 || mails != 2 {
+				t.Errorf("org has %d invitations and %d mails after a refusal, want 1 and 2", invitations, mails)
+			}
+			m.mustInvite(t, ctx, other.ID, "c@example.com", limits)
+		})
 	}
-	m.mustInvite(t, ctx, other.ID, "c@example.com", limits)
 }
 
 // With both limits reached, the wait is until neither refuses the mail.

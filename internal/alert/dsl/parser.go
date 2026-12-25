@@ -7,6 +7,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 
@@ -25,6 +26,13 @@ func (e *UnknownKeyError) Error() string {
 		return fmt.Sprintf("dsl: unknown key %q", e.Key)
 	}
 	return fmt.Sprintf("dsl: unknown key %q in conditions[%d]", e.Key, e.Index)
+}
+
+func (e *UnknownKeyError) problem() string {
+	if e.Index < 0 {
+		return echoValue(e.Key) + ` is not part of a query, which has only "logic" and "conditions"`
+	}
+	return echoValue(e.Key) + ` is not part of a condition, which has only "field", "operator" and "value"`
 }
 
 // ConditionDecodeError reports a condition whose JSON does not decode into the
@@ -46,47 +54,128 @@ func (e *ConditionDecodeError) Error() string {
 
 func (e *ConditionDecodeError) Unwrap() error { return e.Err }
 
+func (e *ConditionDecodeError) problem() string {
+	if e.Key == "" {
+		return "a condition " + jsontype.Mismatch(e.Err)
+	}
+	return e.Key + " " + jsontype.Mismatch(e.Err)
+}
+
+// QueryMemberError reports a fault outside the conditions: in logic, in the
+// conditions as a whole, or in the query that should hold both.
+type QueryMemberError struct {
+	Key     string // "logic" or "conditions"; "" for the query as a whole
+	Problem string // what is wrong, to follow the name of the member
+	Err     error  // the decoder's error; nil when the JSON decoded
+}
+
+func (e *QueryMemberError) Error() string { return "dsl: " + e.problem() }
+
+func (e *QueryMemberError) Unwrap() error { return e.Err }
+
+func (e *QueryMemberError) problem() string {
+	if e.Key == "" {
+		return "the query " + e.Problem
+	}
+	return e.Key + " " + e.Problem
+}
+
+// LocateParseError converts an error of Parse, ParseRule or ParseConditions into
+// a blocking validation error, worded for the author of the query. Field is the
+// key at fault: of the condition at Index or, when Index is -1, of the query. It
+// is empty for a condition, or a query, as a whole.
+func LocateParseError(err error) ValidationError {
+	located := ValidationError{Index: -1, Message: "the query is not valid", Severity: "error"}
+	if unknown, ok := errors.AsType[*UnknownKeyError](err); ok {
+		located.Index, located.Field, located.Message = unknown.Index, unknown.Key, unknown.problem()
+	} else if decodeErr, ok := errors.AsType[*ConditionDecodeError](err); ok {
+		located.Index, located.Field, located.Message = decodeErr.Index, decodeErr.Key, decodeErr.problem()
+	} else if member, ok := errors.AsType[*QueryMemberError](err); ok {
+		located.Field, located.Message = member.Key, member.problem()
+	}
+	return located
+}
+
 // Parse unmarshals a JSON DSL payload into a Rule. It checks only structural validity:
 // the rule and each condition hold only the keys the DSL defines (an
-// *UnknownKeyError otherwise, matched case-sensitively), each condition decodes
-// into the DSL's types (a *ConditionDecodeError otherwise), logic must be "and" or
-// "or", and conditions must be non-empty. A condition's value is kept as raw
-// JSON. Call Validate for semantic checks (field names, operators, value types).
+// *UnknownKeyError otherwise, matched case-sensitively), each condition is an
+// object that decodes into the DSL's types (a *ConditionDecodeError otherwise),
+// logic is "and" or "or", and conditions holds at least one (a *QueryMemberError
+// otherwise). A condition's value is kept as raw JSON. Call Validate for semantic
+// checks (field names, operators, value types), which also refuses a condition
+// without a field, an operator or a value.
 func Parse(data []byte) (Rule, error) {
-	var r Rule
+	// Pointer elements tell a null element, which v2 decodes into a struct as
+	// its zero value, apart from an object.
+	var r struct {
+		Logic      string       `json:"logic"`
+		Conditions []*Condition `json:"conditions"`
+	}
 	if err := jsonv2.Unmarshal(data, &r, decodeOptions); err != nil {
 		return Rule{}, decodeError(err, "conditions")
 	}
-	if r.Logic != LogicAnd && r.Logic != LogicOr {
-		return Rule{}, fmt.Errorf("dsl: logic must be %q or %q, got %q", LogicAnd, LogicOr, r.Logic)
+	if err := checkLogic(r.Logic); err != nil {
+		return Rule{}, err
 	}
-	if len(r.Conditions) == 0 {
-		return Rule{}, fmt.Errorf("dsl: conditions must be non-empty")
+	conditions, err := checkConditions(r.Conditions)
+	if err != nil {
+		return Rule{}, err
 	}
-	return r, nil
+	return Rule{Logic: Logic(r.Logic), Conditions: conditions}, nil
 }
 
-// ParseConditions decodes a stored conditions array with the key rules Parse
-// uses (an *UnknownKeyError for an undefined or case-variant key, a
-// *ConditionDecodeError for a condition of the wrong JSON type) and refuses
-// an empty or null array or an element that is not an object. Logic is stored
-// in its own column, which a CHECK constraint limits to "and" and "or". Like
-// Parse, it checks no field names, operators or values; Compile checks those
-// for a stored rule.
+// ParseRule is Parse for a rule whose logic and conditions come apart. It
+// checks logic first. No conditions JSON at all is a rule without conditions.
+func ParseRule(logic string, conditions []byte) (Rule, error) {
+	if err := checkLogic(logic); err != nil {
+		return Rule{}, err
+	}
+	if len(conditions) == 0 {
+		conditions = []byte("null")
+	}
+	parsed, err := ParseConditions(conditions)
+	if err != nil {
+		return Rule{}, err
+	}
+	return Rule{Logic: Logic(logic), Conditions: parsed}, nil
+}
+
+// ParseConditions decodes a stored conditions array with the rules Parse
+// uses. Logic is stored in its own column, which a CHECK constraint limits to
+// "and" and "or". Like Parse, it checks no field names, operators or values;
+// Compile checks those for a stored rule.
 func ParseConditions(data []byte) ([]Condition, error) {
-	// Pointer elements tell a null element, which v2 decodes into a struct as
-	// its zero value, apart from an object.
 	var elems []*Condition
 	if err := jsonv2.Unmarshal(data, &elems, decodeOptions); err != nil {
 		return nil, decodeError(err)
 	}
+	return checkConditions(elems)
+}
+
+func checkLogic(logic string) error {
+	const allowed = `must be "and" or "or"`
+	switch Logic(logic) {
+	case LogicAnd, LogicOr:
+		return nil
+	case "":
+		return &QueryMemberError{Key: "logic", Problem: "is missing; it " + allowed}
+	}
+	return &QueryMemberError{Key: "logic", Problem: allowed + ", not " + echoValue(logic)}
+}
+
+// checkConditions returns the conditions of a decoded array. A nil array is one
+// that was null or absent, and a nil element one that was null.
+func checkConditions(elems []*Condition) ([]Condition, error) {
+	if elems == nil {
+		return nil, &QueryMemberError{Key: "conditions", Problem: "are missing"}
+	}
 	if len(elems) == 0 {
-		return nil, fmt.Errorf("dsl: conditions must be non-empty")
+		return nil, &QueryMemberError{Key: "conditions", Problem: "must list at least one condition"}
 	}
 	conditions := make([]Condition, len(elems))
 	for i, c := range elems {
 		if c == nil {
-			return nil, fmt.Errorf("dsl: conditions[%d] is not an object", i)
+			return nil, &ConditionDecodeError{Index: i, Err: &jsonv2.SemanticError{JSONKind: 'n', GoType: reflect.TypeFor[Condition]()}}
 		}
 		conditions[i] = *c
 	}
@@ -100,8 +189,8 @@ var decodeOptions = jsonv2.RejectUnknownMembers(true)
 // decodeError converts an error from a decode with decodeOptions: an unknown
 // key becomes an *UnknownKeyError located under conditionsPath (see
 // unknownKeyError); any other semantic error inside a condition becomes a
-// *ConditionDecodeError; one outside the conditions names the part of the query; and any
-// other error is reported as invalid JSON.
+// *ConditionDecodeError; and any other becomes a *QueryMemberError, which for
+// JSON that is not sound is about the query as a whole.
 func decodeError(err error, conditionsPath ...string) error {
 	semErr, ok := errors.AsType[*jsonv2.SemanticError](err)
 	if ok && errors.Is(semErr.Err, jsonv2.ErrUnknownName) {
@@ -111,17 +200,13 @@ func decodeError(err error, conditionsPath ...string) error {
 		if index, key, inCondition := conditionMember(semErr.JSONPointer, conditionsPath); inCondition {
 			return &ConditionDecodeError{Index: index, Key: key, Err: semErr}
 		}
-		part := semErr.JSONPointer.LastToken()
-		switch {
-		case part != "":
-		case len(conditionsPath) == 0:
-			part = "conditions"
-		default:
-			part = "the query"
+		key := semErr.JSONPointer.LastToken()
+		if key == "" && len(conditionsPath) == 0 {
+			key = "conditions"
 		}
-		return fmt.Errorf("dsl: %s %s", part, jsontype.Mismatch(semErr))
+		return &QueryMemberError{Key: key, Problem: jsontype.Mismatch(semErr), Err: semErr}
 	}
-	return fmt.Errorf("dsl: invalid JSON: %w", err)
+	return &QueryMemberError{Problem: "is not valid JSON", Err: err}
 }
 
 // conditionMember locates ptr within the conditions array, whose pointer tokens

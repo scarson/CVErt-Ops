@@ -549,18 +549,6 @@ func TestCompile_WorstRuleStaysUnderTheParameterLimit(t *testing.T) {
 	}
 }
 
-func TestCompile_EcosystemNullListBindsEmptyArray(t *testing.T) {
-	t.Parallel()
-	for _, op := range []string{"in", "not_in"} {
-		c := compileRule(t, `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"`+op+`","value":null}]}`, nil)
-		_, args := whereOf(t, c, nil)
-		assertArrayArgs(t, args, []string{})
-		if got := args[0].(*pq.StringArray); *got == nil {
-			t.Errorf("%s: array arg is nil, which binds SQL NULL; want an empty array", op)
-		}
-	}
-}
-
 // ─── "or" rules: every set condition in one CVE set ─────────────────────────
 
 const (

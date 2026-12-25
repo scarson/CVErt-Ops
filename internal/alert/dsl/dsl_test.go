@@ -1162,26 +1162,6 @@ func TestCompile_SetListIsOneParameter(t *testing.T) {
 	}
 }
 
-// TestCompile_NullListBindsEmptyArray checks a JSON null list binds an empty array,
-// not SQL NULL: <> ALL(NULL) would make not_in match nothing.
-func TestCompile_NullListBindsEmptyArray(t *testing.T) {
-	t.Parallel()
-	for _, op := range []string{"in", "not_in"} {
-		c := compileRule(t, `{"logic":"and","conditions":[{"field":"severity","operator":"`+op+`","value":null}]}`, nil)
-		_, args := sqlOf(t, c)
-		if len(args) != 1 {
-			t.Fatalf("%s: expected 1 arg, got %d: %v", op, len(args), args)
-		}
-		got, ok := args[0].(*pq.StringArray)
-		if !ok {
-			t.Fatalf("%s: arg is %T, want *pq.StringArray", op, args[0])
-		}
-		if *got == nil {
-			t.Errorf("%s: array arg is nil, which binds SQL NULL; want an empty array", op)
-		}
-	}
-}
-
 func TestCompile_TimeValueIsParameterized(t *testing.T) {
 	t.Parallel()
 	c := compileRule(t, `{"logic":"and","conditions":[{"field":"date_published","operator":"lt","value":"2025-06-15T12:00:00Z"}]}`, nil)
@@ -1296,7 +1276,7 @@ func TestParse_MissingLogicField(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for missing logic field, got nil")
 	}
-	if !strings.Contains(err.Error(), "logic must be") {
+	if !strings.Contains(err.Error(), "logic is missing") {
 		t.Errorf("error should mention logic requirement, got %q", err.Error())
 	}
 }
@@ -1309,8 +1289,8 @@ func TestParse_NilConditionsField(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for nil conditions, got nil")
 	}
-	if !strings.Contains(err.Error(), "conditions must be non-empty") {
-		t.Errorf("error should mention empty conditions, got %q", err.Error())
+	if !strings.Contains(err.Error(), "conditions are missing") {
+		t.Errorf("error should say that the conditions are missing, got %q", err.Error())
 	}
 }
 
@@ -1846,6 +1826,7 @@ const (
 	msgTooManyConditions = "a rule may hold at most 100 conditions"
 	msgEmptyValue        = "value must not be empty"
 	msgEmptyList         = "value must list at least one item"
+	msgNullList          = "value must be an array of strings, not null"
 	msgNeverMatches      = `every ecosystem condition must hold on the same package row, and no ecosystem satisfies all of them, so this rule can never match; use one "in" condition if any of them is enough`
 	msgNoEcosystemFirst  = `without an ecosystem condition in an "and" rule, this match cannot narrow by ecosystem first and may be slow on PostgreSQL versions before 18`
 )
@@ -2037,7 +2018,7 @@ func TestValidate_PackageEmptyValues(t *testing.T) {
 		{"in holding an empty value", `{"field":"affected.package","operator":"in","value":["a",""]}`, msgEmptyValue},
 		{"in holding a whitespace value", `{"field":"affected.package","operator":"in","value":["a","\t "]}`, msgEmptyValue},
 		{"in with no values", `{"field":"affected.package","operator":"in","value":[]}`, msgEmptyList},
-		{"in null", `{"field":"affected.package","operator":"in","value":null}`, msgEmptyList},
+		{"in null", `{"field":"affected.package","operator":"in","value":null}`, msgNullList},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -2049,21 +2030,6 @@ func TestValidate_PackageEmptyValues(t *testing.T) {
 				t.Errorf("%s: errors = %+v, want one error %q at index 1", tt.name, errs, tt.msg)
 			}
 		})
-	}
-}
-
-// TestValidate_EmptyInOnOtherFieldsUnchanged checks the empty-list error is
-// limited to affected.package: existing fields keep accepting an empty in.
-func TestValidate_EmptyInOnOtherFieldsUnchanged(t *testing.T) {
-	t.Parallel()
-	for _, cond := range []string{
-		`{"field":"severity","operator":"in","value":[]}`,
-		`{"field":"affected.ecosystem","operator":"in","value":[]}`,
-	} {
-		r := mustParse(t, ruleJSON("and", cond))
-		if errs, _, _ := dsl.Validate(r, false); len(errs) != 0 {
-			t.Errorf("%s: unexpected errors %v", cond, errs)
-		}
 	}
 }
 
@@ -2083,7 +2049,7 @@ func TestValidate_NeverMatchingEcosystems(t *testing.T) {
 		{"two Debian releases", ruleJSON("and", eco("eq", `"Debian:13"`), eco("eq", `"Debian:12"`), pkgEq), true},
 		{"a base name is not a prefix of another base name", ruleJSON("and", eco("eq", `"Red Hat"`), eco("eq", `"Red Hat Lightwell"`), pkgEq), true},
 		{"a third condition shares no ecosystem", ruleJSON("and", eco("eq", `"Debian:13"`), eco("eq", `"Debian"`), eco("eq", `"Ubuntu"`), pkgEq), true},
-		{"an empty in list", ruleJSON("and", eco("in", `[]`), eco("eq", `"npm"`), pkgEq), true},
+		{"an empty in list has an error of its own", ruleJSON("and", eco("in", `[]`), eco("eq", `"npm"`), pkgEq), false},
 		{"in shares a value with eq", ruleJSON("and", eco("in", `["npm","PyPI"]`), eco("eq", `"npm"`), `{"field":"affected.package","operator":"eq","value":"x"}`), false},
 		{"base name covers its release", ruleJSON("and", eco("eq", `"Debian"`), eco("eq", `"Debian:13"`), pkgEq), false},
 		{"release covers a longer release", ruleJSON("and", eco("eq", `"Ubuntu:22.04"`), eco("in", `["Ubuntu:22.04:LTS","npm"]`), pkgEq), false},
@@ -2288,7 +2254,7 @@ func TestValidate_ProductValueErrors(t *testing.T) {
 		{"256 characters", "eq", `"a:` + strings.Repeat("b", 254) + `"`, msgProductTooLong},
 		{"in holding a bad value", "in", `["nodejs:node.js","nodejs"]`, msgProductNotPair},
 		{"in with no values", "in", `[]`, msgEmptyList},
-		{"in null", "in", `null`, msgEmptyList},
+		{"in null", "in", `null`, msgNullList},
 		{"eq with a number", "eq", `7`, "value must be a string, not a number"},
 		{"in with a string", "in", `"nodejs:node.js"`, "value must be an array of strings, not a string"},
 	}

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"regexp/syntax"
 	"slices"
 	"strconv"
 	"strings"
@@ -124,7 +125,7 @@ func Validate(r Rule, hasWatchlists bool) (errs []ValidationError, hasEPSS, isEP
 			errs = append(errs, ValidationError{
 				Index:    i,
 				Field:    c.Field,
-				Message:  fmt.Sprintf("unknown field %s", echoValue(c.Field)),
+				Message:  fieldRefusal(c.Field),
 				Severity: "error",
 			})
 			allEPSS = false
@@ -145,7 +146,7 @@ func Validate(r Rule, hasWatchlists bool) (errs []ValidationError, hasEPSS, isEP
 			errs = append(errs, ValidationError{
 				Index:    i,
 				Field:    c.Field,
-				Message:  fmt.Sprintf(msgInvalidOperator, echoValue(c.Op), c.Field),
+				Message:  operatorRefusal(c),
 				Severity: "error",
 			})
 			continue
@@ -211,6 +212,22 @@ func ValidateSearch(r Rule) []ValidationError {
 	return errs
 }
 
+// fieldRefusal says why no field has the name.
+func fieldRefusal(name string) string {
+	if name == "" {
+		return "field is missing"
+	}
+	return "unknown field " + echoValue(name)
+}
+
+// operatorRefusal says why c's field does not take its operator.
+func operatorRefusal(c Condition) string {
+	if c.Op == "" {
+		return "operator is missing"
+	}
+	return fmt.Sprintf(msgInvalidOperator, echoValue(c.Op), c.Field)
+}
+
 // validateValue checks that c.Value is parseable and, for enums, is in the valid set.
 func validateValue(idx int, c Condition, spec fieldSpec) []ValidationError {
 	var errs []ValidationError
@@ -253,35 +270,18 @@ func validateValue(idx int, c Condition, spec fieldSpec) []ValidationError {
 			add(err.Error())
 		}
 
-	case kindString, kindEnum:
-		if c.Op == "in" || c.Op == "not_in" {
-			var vals []string
-			if err := decodeStrings(c.Value, &vals); err != nil {
-				add(err.Error())
-				return errs
-			}
-			if spec.kind == kindEnum {
-				for _, msg := range invalidValueMessages(c.Field, spec.enumValues, vals, func(v string) bool {
-					return containsStr(spec.enumValues, v)
-				}) {
-					add(msg)
-				}
-			}
-		} else {
-			var v string
-			if err := decodeScalar(c.Value, &v); err != nil {
-				add(err.Error())
-				return errs
-			}
-			if spec.kind == kindEnum && !containsStr(spec.enumValues, v) {
-				add(fmt.Sprintf(msgInvalidValue, echoValue(v), c.Field, spec.enumValues))
-			}
-		}
-
-	case kindStrArray:
-		var vals []string
-		if err := decodeStrings(c.Value, &vals); err != nil {
+	case kindString, kindEnum, kindStrArray:
+		vals, err := conditionValues(c)
+		if err != nil {
 			add(err.Error())
+			return errs
+		}
+		if spec.kind == kindEnum {
+			for _, msg := range invalidValueMessages(c.Field, spec.enumValues, vals, func(v string) bool {
+				return containsStr(spec.enumValues, v)
+			}) {
+				add(msg)
+			}
 		}
 
 	case kindText:
@@ -301,61 +301,27 @@ func validateValue(idx int, c Condition, spec fieldSpec) []ValidationError {
 		}
 
 	case kindAffected:
-		if c.Op == "in" || c.Op == "not_in" {
-			var vals []string
-			if err := decodeStrings(c.Value, &vals); err != nil {
-				add(err.Error())
-				return errs
+		vals, err := conditionValues(c)
+		if err != nil {
+			add(err.Error())
+			return errs
+		}
+		if spec.enumValues != nil {
+			for _, msg := range invalidValueMessages(c.Field, spec.enumValues, vals, func(v string) bool {
+				return affectedValueValid(c.Field, spec, v)
+			}) {
+				add(msg)
 			}
-			if spec.enumValues != nil {
-				for _, msg := range invalidValueMessages(c.Field, spec.enumValues, vals, func(v string) bool {
-					return affectedValueValid(c.Field, spec, v)
-				}) {
-					add(msg)
-				}
-			}
-			// Existing fields keep accepting an empty in; a package list must name a package.
-			if c.Field == "affected.package" {
-				if len(vals) == 0 {
-					add(msgEmptyList)
-				} else if slices.ContainsFunc(vals, isBlank) {
-					add("value must not be empty")
-				}
-			}
-		} else {
-			var v string
-			if err := decodeScalar(c.Value, &v); err != nil {
-				add(err.Error())
-				return errs
-			}
-			if spec.enumValues != nil && !affectedValueValid(c.Field, spec, v) {
-				add(fmt.Sprintf(msgInvalidValue, echoValue(v), c.Field, spec.enumValues))
-			}
-			if c.Field == "affected.package" && c.Op == "eq" && isBlank(v) {
-				add("value must not be empty")
-			}
+		}
+		if isPackageName(c) && slices.ContainsFunc(vals, isBlank) {
+			add("value must not be empty")
 		}
 
 	case kindProduct:
-		if c.Op == "in" {
-			var vals []string
-			if err := decodeStrings(c.Value, &vals); err != nil {
-				add(err.Error())
-				return errs
-			}
-			if len(vals) == 0 {
-				add(msgEmptyList)
-				return errs
-			}
-		} else {
-			var v string
-			if err := decodeScalar(c.Value, &v); err != nil {
-				add(err.Error())
-				return errs
-			}
-		}
-		// The value's JSON parsed above, so productValues returns no error.
-		if _, refused, _ := productValues(c); refused != nil {
+		_, refused, err := productValues(c)
+		if err != nil {
+			add(err.Error())
+		} else if refused != nil {
 			add(refused.Error())
 		}
 	}
@@ -400,18 +366,15 @@ func TrimExactValues(r Rule) (Rule, bool) {
 // ends_with, regex) or a search text can mean its spaces, a time or product value is
 // refused by its own parser, and a blank package name by a message of its own.
 func valueWithSurroundingSpace(c Condition, spec fieldSpec) (string, bool) {
-	var vals []string
 	switch spec.kind {
-	case kindString, kindEnum, kindAffected:
-		if !slices.Contains(setOps, c.Op) {
+	case kindString, kindEnum, kindAffected, kindStrArray:
+		if !slices.Contains(setOps, c.Op) && !takesList(c.Op) {
 			return "", false
 		}
-		vals, _ = conditionValues(c) // validateValue reports a value of the wrong JSON type
-	case kindStrArray:
-		_ = json.Unmarshal(c.Value, &vals) // as above
 	default:
 		return "", false
 	}
+	vals, _ := conditionValues(c) // validateValue reports a value that cannot be read
 	for _, v := range vals {
 		if strings.TrimSpace(v) != v && (c.Field != "affected.package" || !isBlank(v)) {
 			return v, true
@@ -718,15 +681,40 @@ func decodeScalar(raw json.RawMessage, v any) error {
 	return valueError(raw, jsonv2.Unmarshal(raw, v))
 }
 
-// decodeStrings unmarshals a condition's list of strings into vals. JSON null
-// is an empty list. Its error is worded as decodeScalar's, and names the
-// position of an item that is not a string.
-func decodeStrings(raw json.RawMessage, vals *[]string) error {
-	err := jsonv2.Unmarshal(raw, vals)
+// takesList reports whether op compares with a list of values.
+func takesList(op string) bool {
+	return op == "in" || op == "not_in" || slices.Contains(arrayOps, op)
+}
+
+// decodeStrings reads a condition's list of strings. It refuses a list that says
+// nothing about the CVEs: JSON null, a list without an item, and an item that is
+// null, which the decoder would read as "". "in" and "contains_any" match nothing
+// with an empty list, and "not_in" and "contains_all" match every CVE. Validate and
+// Compile both read lists through it, so a stored rule with such a list fails
+// closed. An error is worded as decodeScalar's, and names the position of an item.
+func decodeStrings(raw json.RawMessage) ([]string, error) {
+	const wrongType = "value must be an array of strings, not "
+	var items []*string
+	err := jsonv2.Unmarshal(raw, &items)
 	if semErr, ok := errors.AsType[*jsonv2.SemanticError](err); ok && semErr.JSONPointer == "" {
-		return errors.New("value must be an array of strings, not " + jsontype.KindName(byte(semErr.JSONKind)))
+		return nil, errors.New(wrongType + jsontype.KindName(byte(semErr.JSONKind)))
 	}
-	return valueError(raw, err)
+	switch {
+	case err != nil:
+		return nil, valueError(raw, err)
+	case items == nil:
+		return nil, errors.New(wrongType + jsontype.KindName('n'))
+	case len(items) == 0:
+		return nil, errors.New(msgEmptyList)
+	}
+	vals := make([]string, len(items))
+	for i, item := range items {
+		if item == nil {
+			return nil, fmt.Errorf("value[%d] must be a string, not null", i)
+		}
+		vals[i] = *item
+	}
+	return vals, nil
 }
 
 // valueError words err, from decoding the condition value raw, for the author of the rule.
@@ -766,6 +754,9 @@ func compileRegex(raw json.RawMessage) (*regexp.Regexp, error) {
 		return nil, errors.New("regex pattern must not exceed 256 characters")
 	}
 	if _, err := regexp.Compile(pattern); err != nil {
+		if fault, ok := errors.AsType[*syntax.Error](err); ok {
+			return nil, fmt.Errorf("invalid regex: %s: %s", fault.Code, echoValue(fault.Expr))
+		}
 		return nil, fmt.Errorf("invalid regex: %w", err)
 	}
 	re, err := regexp.Compile("(?i)" + pattern)

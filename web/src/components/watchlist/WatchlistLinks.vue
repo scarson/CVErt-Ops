@@ -1,4 +1,4 @@
-<!-- ABOUTME: The names of the watchlists that narrow an alert rule, each a link to its page. -->
+<!-- ABOUTME: The names of the watchlists that narrow an alert rule or a report, each a link to its page. -->
 <!-- ABOUTME: One that is not among the organization's watchlists any more is named as deleted. -->
 
 <script setup lang="ts">
@@ -10,16 +10,21 @@ import { deletedWatchlistName, loadWatchlists, sameWatchlists } from '@/lib/watc
 
 const props = defineProps<{ ids: string[] }>()
 
+defineSlots<{
+  /** What it means that every one of the watchlists was deleted. */
+  allDeleted: () => unknown
+}>()
+
 const { data, status, message, reload } = useOrgResource(
   (orgId, signal) => loadWatchlists(orgId, signal, props.ids),
   {
     fallback: 'Failed to load the names of the watchlists. Please try again.',
-    // The rule belongs to the org that was active, and the page leaves with it.
+    // The record belongs to the org that was active, and the page leaves with it.
     onOrgChange: () => {},
   },
 )
 
-// Each refresh of the rule brings another array, mostly with the same IDs.
+// Each refresh of the record brings another array, mostly with the same IDs.
 watch(
   () => props.ids,
   (ids, before) => {
@@ -44,8 +49,6 @@ const allDeleted = computed(() => rows.value.every(({ name }) => name === undefi
         <template v-else>{{ deletedWatchlistName(id) }}</template>
       </li>
     </ul>
-    <p v-if="allDeleted" class="mt-2 text-sm font-medium">
-      No watchlist is left, so this rule matches no CVE until other watchlists are chosen for it, or none.
-    </p>
+    <p v-if="allDeleted" class="mt-2 text-sm font-medium"><slot name="allDeleted" /></p>
   </PageState>
 </template>

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 
@@ -341,5 +342,96 @@ func TestDisableOwnerAccount(t *testing.T) {
 	post("enable")
 	if got := o.activeOwners(t); len(got) != 1 || got[0] != owner.UserID {
 		t.Errorf("active owners = %v, want only %s", got, owner.UserID)
+	}
+}
+
+// scimDeactivations are the SCIM requests that deactivate a member.
+var scimDeactivations = []struct{ name, method, body string }{
+	{"delete", http.MethodDelete, ""},
+	{"replace", http.MethodPut, `{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"userName":"owner@example.com","active":false}`},
+	{"patch", http.MethodPatch, `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[{"op":"replace","path":"active","value":false}]}`},
+	{"patch without a path", http.MethodPatch, `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[{"op":"replace","value":{"active":false}}]}`},
+}
+
+// sendSCIM sends a request of the identity provider about the user and returns the status and body.
+func (o *orgOwners) sendSCIM(method, userID, body string) (int, string, error) {
+	req, err := http.NewRequestWithContext(context.Background(), method,
+		o.s.ts.URL+"/api/v1/orgs/"+o.orgID.String()+"/scim/v2/Users/"+userID, strings.NewReader(body))
+	if err != nil {
+		return 0, "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+o.scimToken)
+	req.Header.Set("Content-Type", "application/scim+json")
+	resp, err := o.s.ts.Client().Do(req) //nolint:gosec // G704: httptest URL
+	if err != nil {
+		return 0, "", err
+	}
+	answer, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(answer), errors.Join(err, resp.Body.Close())
+}
+
+// TestSCIMDeactivateOwner_DisabledAccount lets the identity provider deactivate an owner whose
+// account is disabled while another owner is active: the membership must not become usable again
+// when the account is enabled.
+func TestSCIMDeactivateOwner_DisabledAccount(t *testing.T) {
+	t.Parallel()
+	for _, tc := range scimDeactivations {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			o := newOrgOwners(t, 2)
+			target := o.owners[1]
+			if _, err := o.s.db.AdminDisableUser(ctx, uuid.MustParse(target.UserID)); err != nil {
+				t.Fatalf("AdminDisableUser: %v", err)
+			}
+			if status, body, err := o.sendSCIM(tc.method, target.UserID, tc.body); err != nil || status/100 != 2 {
+				t.Errorf("answer = %d %s (%v), want 2xx", status, body, err)
+			}
+			member, err := o.s.db.GetOrgMemberFull(ctx, o.orgID, uuid.MustParse(target.UserID))
+			if err != nil || member == nil || !member.DeactivatedAt.Valid {
+				t.Errorf("membership = %+v (%v), want deactivated", member, err)
+			}
+		})
+	}
+}
+
+// TestSCIMDeactivateOwner_OtherLeavesMeanwhile answers 400 when the other owner is taken away
+// while the identity provider's request waits.
+func TestSCIMDeactivateOwner_OtherLeavesMeanwhile(t *testing.T) {
+	t.Parallel()
+	for _, tc := range scimDeactivations {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			o := newOrgOwners(t, 2)
+			target := o.owners[0]
+			removal, err := o.s.db.DB().BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer removal.Rollback() //nolint:errcheck // a no-op after the commit
+			if _, err := removal.ExecContext(ctx, `DELETE FROM org_members WHERE org_id = $1 AND user_id = $2`, o.orgID, o.owners[1].UserID); err != nil {
+				t.Fatalf("remove the other owner: %v", err)
+			}
+			var status int
+			var body string
+			var sendErr error
+			finished := make(chan struct{})
+			go func() {
+				defer close(finished)
+				status, body, sendErr = o.sendSCIM(tc.method, target.UserID, tc.body)
+			}()
+			o.s.db.WaitForLockWait(t, ctx, "LockMemberAndActiveOwners", finished)
+			if err := removal.Commit(); err != nil {
+				t.Fatalf("commit: %v", err)
+			}
+			<-finished
+			if sendErr != nil || status != http.StatusBadRequest || !strings.Contains(body, "cannot deactivate the sole owner") {
+				t.Errorf("answer = %d %s (%v), want 400 for the sole owner", status, body, sendErr)
+			}
+			if got := o.activeOwners(t); len(got) != 1 || got[0] != target.UserID {
+				t.Errorf("active owners = %v, want only %s", got, target.UserID)
+			}
+		})
 	}
 }

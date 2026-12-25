@@ -82,6 +82,12 @@ func render() ([]byte, error) {
 			return nil, err
 		}
 		fmt.Fprintf(&b, "  { name: '%s', type: '%s', operators: %s, nullable: %t", f.Name, code, list(f.ValidOps), f.Nullable)
+		if f.MaxLength > 0 {
+			fmt.Fprintf(&b, ", maxLength: %d", f.MaxLength)
+		}
+		if f.MaxItems > 0 {
+			fmt.Fprintf(&b, ", maxItems: %d", f.MaxItems)
+		}
 		if len(f.EnumValues) > 0 {
 			fmt.Fprintf(&b, ", values: %s", list(f.EnumValues))
 		}

@@ -25,6 +25,9 @@ var onlyValidateRefuses = []*regexp.Regexp{
 	regexp.MustCompile(`^value must not be empty$`),
 	regexp.MustCompile(`^FTS query must not be empty$`),
 	regexp.MustCompile(`^a regex rule needs a condition that narrows `),
+	regexp.MustCompile(`^value(\[\d+\])? must not exceed \d+ characters$`),
+	regexp.MustCompile(`^value must list at most \d+ items$`),
+	regexp.MustCompile(`^a rule may name at most 1000 ecosystems in total$`),
 	regexp.MustCompile(`^every ecosystem condition must hold on the same package row, `),
 }
 
@@ -37,6 +40,7 @@ var generatedValues = []string{
 	`"npm"`, `["npm"]`, `["npm","PyPI"]`, `"Debian:13"`, `"npm:"`, `"lodash"`, `["lodash",""]`, `"nodejs:node.js"`, `["nodejs:node.js"]`, `"a:b:c"`,
 	`"2024-01-01T00:00:00Z"`, `"0000-01-01T00:00:00Z"`, `"9999-12-31T23:59:59-23:59"`, `"2024-01-01"`, `"%_\\"`,
 	`"heap.*"`, `"heap["`, `"x{1001}"`, `"` + strings.Repeat("a", 257) + `"`, `"` + strings.Repeat("(", 256) + `"`, `"CVE-2024-3094"`, `["CWE-79"]`,
+	`"` + strings.Repeat("a", 1001) + `"`, `["` + strings.Repeat("a", 256) + `"]`, `[` + strings.Repeat(`"npm",`, 600) + `"npm"]`, `[` + strings.Repeat(`"npm",`, 1000) + `"npm"]`,
 }
 
 // checkAgreement validates and compiles rule, with and without a watchlist.

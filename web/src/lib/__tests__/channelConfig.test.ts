@@ -118,6 +118,11 @@ describe('webhookErrors', () => {
     expect(webhookErrors(withUrl(url)).url).toBe(message)
   })
 
+  it('refuses an address over the longest length', () => {
+    expect(webhookErrors(withUrl(`https://a.example/${'a'.repeat(2031)}`)).url).toBe('Use at most 2048 characters.')
+    expect(webhookErrors(withUrl(`https://a.example/${'a'.repeat(2030)}`)).url).toBeUndefined()
+  })
+
   it('accepts the stored address, though it is masked', () => {
     expect(webhookErrors(webhookDraft(MASKED))).toEqual({})
   })

@@ -65,6 +65,7 @@ func TestAgentGuideRoute_ServesEmbeddedGuide(t *testing.T) {
 // constant it names, in the table's unit.
 func guideLimitSources() map[string]int {
 	cveLimit, _ := reflect.TypeFor[ListCVEsInput]().FieldByName("Limit")
+	cveQuery, _ := reflect.TypeFor[ListCVEsInput]().FieldByName("Q")
 	tagInt := func(f reflect.StructField, tag string) int {
 		n, _ := strconv.Atoi(f.Tag.Get(tag))
 		return n
@@ -80,6 +81,7 @@ func guideLimitSources() map[string]int {
 		"maxConcurrentDryRuns":               maxConcurrentDryRuns,
 		"ListCVEsInput.Limit default":        tagInt(cveLimit, "default"),
 		"ListCVEsInput.Limit maximum":        tagInt(cveLimit, "maximum"),
+		"ListCVEsInput.Q maxLength":          tagInt(cveQuery, "maxLength"),
 		"defaultAlertEventLimit":             defaultAlertEventLimit,
 		"maxAlertEventLimit":                 maxAlertEventLimit,
 		"maxExpandedRuleLimit":               maxExpandedRuleLimit,

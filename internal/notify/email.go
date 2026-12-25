@@ -294,7 +294,7 @@ func (l *letter) send(ctx context.Context, client *smtp.Client, limits emailTime
 			continue
 		}
 		code := smtpCode(err)
-		if code == 0 || code == 421 { // the connection has ended, or ends with this answer
+		if code == 0 { // the connection has ended
 			outcome.Waiting = without(all, outcome.Refused)
 			failed("recipient "+textclean.OneLine(address), err)
 			return

@@ -176,6 +176,55 @@ func TestWorker_EmailDeferredRecipientIsTriedAgainAlone(t *testing.T) {
 	}
 }
 
+// A server out of room for recipients in one message answers 452, or 552 where it follows
+// an older standard. The rest get the message with the next try.
+func TestWorker_EmailTooManyRecipients(t *testing.T) {
+	t.Parallel()
+	for _, reply := range []string{"452 4.5.3 too many recipients", "552 too many recipients"} {
+		t.Run(reply[:3], func(t *testing.T) {
+			t.Parallel()
+			s := testutil.NewTestDB(t)
+			ctx := context.Background()
+			smtp := testutil.NewScriptedSMTP(t, testutil.SMTPScript{
+				Rcpt: func(address string, asked int) string {
+					if address != "a@example.com" && asked == 1 {
+						return reply
+					}
+					return ""
+				},
+			})
+			chanID := queueEmail(t, s, ctx, "EmailTooMany", "a@example.com", "b@example.com", "c@example.com")
+			w, _ := newEmailWorker(t, s, smtp, 3)
+
+			runClaimUntilAttempted(t, s, ctx, w)
+			retryNow(t, s, ctx, w, readEmailDelivery(t, s, ctx, chanID).id)
+
+			assertReceived(t, smtp, map[string]int{"a@example.com": 1, "b@example.com": 1, "c@example.com": 1})
+			if d := readEmailDelivery(t, s, ctx, chanID); d.status != "succeeded" || d.lastError.Valid {
+				t.Errorf("delivery = %+v, want succeeded with no error", d)
+			}
+		})
+	}
+}
+
+// Trying again cannot help an instance that has no mail server.
+func TestWorker_EmailNoMailServer(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	chanID := queueEmail(t, s, ctx, "EmailNoServer", "ana@example.com")
+	w := newTestWorker(s, receiverClient(t), notify.WorkerConfig{ClaimBatchSize: 10, MaxAttempts: 3, BackoffBaseSeconds: 1, MaxConcurrentPerOrg: 4})
+	notify.CaptureLog(w)
+
+	runClaimUntilAttempted(t, s, ctx, w)
+
+	d := readEmailDelivery(t, s, ctx, chanID)
+	if d.status != "failed" || d.attemptCount != 1 {
+		t.Errorf("delivery = %+v, want failed at the first try", d)
+	}
+	assertForOrg(t, d, notify.ErrNoMailServer.Error())
+}
+
 // A recipient that the server defers at every try is named once no try is left.
 func TestWorker_EmailDeferredToTheLastAttempt(t *testing.T) {
 	t.Parallel()
@@ -375,17 +424,17 @@ func TestWorker_EmailRecipientsEditedBetweenTries(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	smtp := testutil.NewScriptedSMTP(t, testutil.SMTPScript{Rcpt: answerFor("full@example.com", "452 4.2.2 full")})
-	chanID := queueEmail(t, s, ctx, "EmailEdited", "ana@example.com", "full@example.com")
+	chanID := queueEmail(t, s, ctx, "EmailEdited", "ANA@example.com", "full@example.com")
 	w, _ := newEmailWorker(t, s, smtp, 3)
 	runClaimUntilAttempted(t, s, ctx, w)
 
 	if _, err := s.DB().ExecContext(ctx, `UPDATE notification_channels SET config = $2 WHERE id = $1`,
-		chanID, `{"recipients":["Ana <ANA@example.com>","cy@example.com"]}`); err != nil {
+		chanID, `{"recipients":["Ana <ana@Example.com>","cy@example.com"]}`); err != nil {
 		t.Fatalf("edit channel: %v", err)
 	}
 	retryNow(t, s, ctx, w, readEmailDelivery(t, s, ctx, chanID).id)
 
-	assertReceived(t, smtp, map[string]int{"ana@example.com": 1, "cy@example.com": 1})
+	assertReceived(t, smtp, map[string]int{"ANA@example.com": 1, "cy@example.com": 1})
 	if d := readEmailDelivery(t, s, ctx, chanID); d.status != "succeeded" || d.lastError.Valid {
 		t.Errorf("delivery = %+v, want succeeded with no error", d)
 	}
@@ -624,6 +673,20 @@ func TestEmailSendToEach_NoAnswer(t *testing.T) {
 				t.Errorf("outcome = %+v, want both waiting", outcome)
 			}
 		})
+	}
+}
+
+// A caller's deadline ends the exchange with a server that does not answer.
+func TestEmailSendToEach_CallersDeadline(t *testing.T) {
+	t.Parallel()
+	smtp := testutil.NewScriptedSMTP(t, testutil.SMTPScript{Message: func([]string) string { return testutil.NoAnswer }})
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	start := time.Now()
+	outcome := notify.EmailSendToEachWithin(ctx, scriptedConfig(smtp), time.Minute, time.Minute, time.Minute, time.Minute, []string{"a@example.com"})
+
+	if took := time.Since(start); took > 30*time.Second || !slices.Equal(outcome.Waiting, []string{"a@example.com"}) {
+		t.Errorf("outcome = %+v after %v, want a waiting after about 1s", outcome, took)
 	}
 }
 

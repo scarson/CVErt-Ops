@@ -114,6 +114,7 @@ type AlertRuleStore interface {
 	SoftDeleteAlertRule(ctx context.Context, orgID, id uuid.UUID) error
 	SetAlertRuleStatus(ctx context.Context, orgID, id uuid.UUID, status string) error
 	SetAlertRuleStatusIf(ctx context.Context, orgID, id uuid.UUID, newStatus, requiredCurrentStatus string) (bool, error)
+	FinishAlertRuleActivation(ctx context.Context, scanned *AlertRuleRow, status string) (bool, error)
 	ListAlertRules(ctx context.Context, orgID uuid.UUID, status *string, afterTime *time.Time, afterID *uuid.UUID, limit int) ([]AlertRuleRow, error)
 	InsertAlertRuleRun(ctx context.Context, ruleID, orgID uuid.UUID, path string) (*generated.AlertRuleRun, error)
 	UpdateAlertRuleRun(ctx context.Context, id uuid.UUID, status string, candidatesEvaluated, matchesFound int32, errorMsg *string) error
@@ -237,7 +238,8 @@ func (s *Store) SetAlertRuleStatus(ctx context.Context, orgID, id uuid.UUID, sta
 
 // SetAlertRuleStatusIf updates the status field only if the current status matches
 // requiredCurrentStatus. Returns true if the row was updated, false if the precondition
-// did not match (e.g. user disabled the rule during activation).
+// did not match (e.g. the user disabled the rule meanwhile). It does not look at the rule's
+// definition; an activation scan ends with FinishAlertRuleActivation.
 func (s *Store) SetAlertRuleStatusIf(ctx context.Context, orgID, id uuid.UUID, newStatus, requiredCurrentStatus string) (bool, error) {
 	var updated bool
 	err := s.withOrgRawTx(ctx, orgID, func(tx *sql.Tx) error {
@@ -256,6 +258,31 @@ func (s *Store) SetAlertRuleStatusIf(ctx context.Context, orgID, id uuid.UUID, n
 		return nil
 	})
 	return updated, err
+}
+
+// FinishAlertRuleActivation sets the status of an activating rule at the end of a scan of
+// scanned, the rule as the scan read it. It returns false, and changes nothing, if the rule
+// is no longer activating or no longer has scanned's logic, conditions, watchlists and DSL
+// version. The check and the change are one statement.
+func (s *Store) FinishAlertRuleActivation(ctx context.Context, scanned *AlertRuleRow, status string) (bool, error) {
+	var n int64
+	err := s.withOrgTx(ctx, scanned.OrgID, func(q *generated.Queries) error {
+		var err error
+		n, err = q.FinishAlertRuleActivation(ctx, generated.FinishAlertRuleActivationParams{
+			ID:           scanned.ID,
+			OrgID:        scanned.OrgID,
+			Status:       status,
+			Logic:        scanned.Logic,
+			Conditions:   scanned.Conditions,
+			WatchlistIds: scanned.WatchlistIds,
+			DslVersion:   scanned.DslVersion,
+		})
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("finish alert rule activation: %w", err)
+	}
+	return n > 0, nil
 }
 
 // ListAlertRules returns a page of non-deleted alert rules for an org, ordered by

@@ -2110,6 +2110,7 @@ func TestRegisterDBSCKey_RefreshToken(t *testing.T) {
 		requireTokenUnused(t, ctx, s, replacementJTI)
 	})
 
+	const anotherSessionsToken = "another session's token"
 	refused := []struct {
 		name  string
 		setup func(t *testing.T) (sessionID, presented uuid.UUID, now time.Time)
@@ -2130,7 +2131,7 @@ func TestRegisterDBSCKey_RefreshToken(t *testing.T) {
 			}
 			return sessionID, jti, t0.Add(time.Second)
 		}},
-		{"another session's token", func(t *testing.T) (uuid.UUID, uuid.UUID, time.Time) {
+		{anotherSessionsToken, func(t *testing.T) (uuid.UUID, uuid.UUID, time.Time) {
 			sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
 			_, otherJTI := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
 			return sessionID, otherJTI, t0
@@ -2149,8 +2150,12 @@ func TestRegisterDBSCKey_RefreshToken(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GetRefreshToken: %v", err)
 			}
+			otherSession := token != nil && token.SessionID != sessionID
+			if want := c.name == anotherSessionsToken; otherSession != want {
+				t.Fatalf("presented token = %+v, belongs to another session = %v, want %v", token, otherSession, want)
+			}
 			var otherBefore *sessionState
-			if token != nil && token.SessionID != sessionID {
+			if otherSession {
 				st := snapshotSession(t, ctx, s, token.SessionID)
 				otherBefore = &st
 			}
@@ -2574,6 +2579,9 @@ func TestRenewDBSCSession_NewerSession(t *testing.T) {
 		}
 		if st.Session.DbscConfirmedAt.Valid || !st.Session.LastRenewedAt.Equal(now.Add(-time.Hour)) {
 			t.Errorf("session = %+v, want unconfirmed and not renewed", st.Session)
+		}
+		if len(st.Tokens) != 1 {
+			t.Fatalf("session has %d refresh tokens, want 1", len(st.Tokens))
 		}
 		for _, rt := range st.Tokens {
 			if !rt.UsedAt.Valid || !rt.UsedAt.Time.Equal(now) || rt.ReplacedByJti.UUID != rt.Jti {

@@ -701,13 +701,14 @@ func TestEndSCIMExemption_NotificationGroups(t *testing.T) {
 			exec(`INSERT INTO group_members (org_id, group_id, user_id, scim_managed) VALUES ($1, $2, $3, $4)`,
 				org.ID, group, user, tc.before.scimManaged)
 		}
-		// Another member's row is not the exempt member's.
+		// Another member's memberships are not the exempt member's.
 		exec(`INSERT INTO group_members (org_id, group_id, user_id, scim_managed) VALUES ($1, $2, $3, true)`, org.ID, group, other)
 		for i, isMember := range tc.mappedBy {
 			scimGroup := mustCreateSCIMGroup(t, s, org.ID, fmt.Sprintf("%s %d", name, i))
 			if err := s.UpdateSCIMGroupMapping(ctx, org.ID, scimGroup, nil, &group); err != nil {
 				t.Fatalf("UpdateSCIMGroupMapping: %v", err)
 			}
+			mustAddSCIMGroupMember(t, s, org.ID, scimGroup, other)
 			if isMember {
 				mustAddSCIMGroupMember(t, s, org.ID, scimGroup, user)
 			}

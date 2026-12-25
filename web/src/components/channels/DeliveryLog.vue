@@ -328,7 +328,7 @@ async function sendAgain(delivery: DeliveryEntry) {
               <TableHead>Created</TableHead>
               <TableHead>Kind</TableHead>
               <TableHead>Status</TableHead>
-              <TableHead class="text-right">Attempts</TableHead>
+              <TableHead class="text-right">Failed tries</TableHead>
               <TableHead>Last error</TableHead>
               <TableHead v-if="!channelId">Channel</TableHead>
               <TableHead>Source</TableHead>

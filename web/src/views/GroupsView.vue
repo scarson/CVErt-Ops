@@ -175,7 +175,7 @@ function formatDate(dateStr: string): string {
 <template>
   <div class="space-y-6">
     <!-- Header -->
-    <div class="flex items-center justify-between">
+    <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
         <h1 ref="heading" tabindex="-1" class="text-2xl font-semibold tracking-tight">Groups</h1>
         <p class="text-sm text-muted-foreground">

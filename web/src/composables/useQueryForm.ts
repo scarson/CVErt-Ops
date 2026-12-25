@@ -80,7 +80,7 @@ export function useQueryForm(options: {
     saving,
     errors,
     summary: formError,
-    show,
+    passes,
     save: sendForm,
     focusError,
   } = useFormSave<string>({
@@ -161,16 +161,18 @@ export function useQueryForm(options: {
     return data && !changed() ? { data, response } : refusedWith(MAYBE_SAVED)
   }
 
+  const missingName = () => (name.value.trim() === '' ? { name: 'Enter a name.' } : {})
+
   /** Sends the request unless something is missing or nothing changed, then opens the page of the result. */
   async function save<T>(request: () => Promise<ApiResult<T>>, pageOf: (result: T) => string) {
     if (busy.value) return
-    const nameMissing = name.value.trim() === ''
-    show(nameMissing ? { name: 'Enter a name.' } : {})
+    const hasName = passes(missingName)
     // An unchanged query is not sent, so its errors do not stop a new name.
     const queryBlocked = queryChanged.value && edited.value.blocked
     if (queryBlocked) await editor.value?.focusFirstError()
-    if (nameMissing) await focusError()
-    if (nameMissing || queryBlocked) return
+    // The name comes first on the page, so it gets the focus of the two.
+    if (!hasName) await focusError()
+    if (!hasName || queryBlocked) return
 
     if (stored && !changed()) {
       void router.push(back)

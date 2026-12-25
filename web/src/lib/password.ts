@@ -6,7 +6,8 @@ export const MIN_PASSWORD_LENGTH = 16
 
 /** Returns an error message for an invalid new password, or '' when it is acceptable. */
 export function validateNewPassword(password: string, confirmation: string): string {
-  if (password.length < MIN_PASSWORD_LENGTH) {
+  // Counts code points, like the server.
+  if ([...password].length < MIN_PASSWORD_LENGTH) {
     return `Password must be at least ${MIN_PASSWORD_LENGTH} characters`
   }
   if (password !== confirmation) {

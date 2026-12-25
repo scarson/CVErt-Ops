@@ -36,7 +36,7 @@ const DEFAULT_SCOPES = ['openid', 'profile', 'email']
 const redirectUris = ssoRedirectUris(window.location.origin)
 
 const form = useTemplateRef<HTMLFormElement>('form')
-const { saving, errors, summary, outcome, show, save, focusError, refusal } = useFormSave<Field>({
+const { saving, errors, summary, outcome, show, passes, save, focusError, refusal } = useFormSave<Field>({
   form,
   locations: {
     'body.display_name': 'display_name',
@@ -203,11 +203,7 @@ async function create(): Promise<boolean> {
 
 async function submit() {
   if (saving.value) return
-  show(findErrors())
-  if (Object.keys(errors.value).length > 0) {
-    await focusError()
-    return
-  }
+  if (!passes(findErrors)) return
   if (props.connection) {
     const changes = changesTo(props.connection)
     if (Object.keys(changes).length === 0) {

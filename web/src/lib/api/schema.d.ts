@@ -1472,7 +1472,10 @@ export interface paths {
         /** List pending invitations */
         get: operations["list-invitations"];
         put?: never;
-        /** Create an invitation */
+        /**
+         * Create an invitation
+         * @description Stores an invitation to one email address and mails it. The number of invitation emails in an hour is limited; a request over a limit answers 429 with Retry-After, and nothing is stored or sent.
+         */
         post: operations["create-invitation"];
         delete?: never;
         options?: never;
@@ -1506,7 +1509,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Resend an invitation email */
+        /**
+         * Resend an invitation email
+         * @description Mails a pending invitation again. The number of invitation emails in an hour is limited; a request over a limit answers 429 with Retry-After, and nothing is stored or sent.
+         */
         post: operations["resend-invitation"];
         delete?: never;
         options?: never;
@@ -3072,6 +3078,7 @@ export interface components {
              * @example /api/v1/schemas/CreateInvitationBody.json
              */
             readonly $schema?: string;
+            /** Format: email */
             email: string;
             role: string;
         };

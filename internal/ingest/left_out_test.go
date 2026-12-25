@@ -271,7 +271,7 @@ func TestFeedHandler_LimitHoldsAtTheDeadline(t *testing.T) {
 }
 
 // When another failure ends a run whose refused records already point at a defect, that
-// failure is reported, and the cursor still returns to those records.
+// failure is reported, and the cursor still returns to before those records.
 func TestFeedHandler_OtherFailureAfterManyRefusedRecords(t *testing.T) {
 	testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
 	db := testutil.NewTestDB(t)
@@ -286,8 +286,159 @@ func TestFeedHandler_OtherFailureAfterManyRefusedRecords(t *testing.T) {
 	if err := leftOutHandler(db, adapter, merge.Ingest)(t.Context(), testFeedJob); !errors.Is(err, upstreamDown) {
 		t.Errorf("run error %v, want %v", err, upstreamDown)
 	}
-	if state, _ := feedStateAndLatestLog(t, db); cursorPage(t, state.CursorJSON) != 2 {
-		t.Errorf("cursor %s, want page 2", state.CursorJSON)
+	if state, _ := feedStateAndLatestLog(t, db); state.CursorJSON != nil {
+		t.Errorf("cursor %s, want the start of the run", state.CursorJSON)
+	}
+}
+
+// failingOnce fails the first fetch of the page that cursor names.
+func failingOnce(pages recordPages, cursor string) *mockAdapter {
+	failed := false
+	return &mockAdapter{fetchFunc: func(ctx context.Context, c json.RawMessage) (*feed.FetchResult, error) {
+		if !failed && strings.ReplaceAll(string(c), " ", "") == cursor {
+			failed = true
+			return nil, errors.New("upstream down")
+		}
+		return pages.Fetch(ctx, c)
+	}}
+}
+
+// A failed run keeps the pages it completed, so nothing reads their refused records again:
+// it reports them. Those of the page it did not complete are left to the next run.
+func TestFeedHandler_FailedRunReportsTheRecordsItPassed(t *testing.T) {
+	testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	db := testutil.NewTestDB(t)
+	pages := newRecordPages("+-+", "+-+")
+	pages[0].MalformedIDs = 3
+	pages[1].MalformedIDs = 5
+	diskFull := errors.New("no space left on device")
+	mergeFn := func(ctx context.Context, s merge.Store, patch feed.CanonicalPatch, source string) error {
+		if patch.CVEID == "CVE-2026-2002" && diskFull != nil {
+			return diskFull
+		}
+		return merge.Ingest(ctx, s, patch, source)
+	}
+	handler := leftOutHandler(db, pages, mergeFn)
+
+	refused, malformed := leftOutCount("refused"), leftOutCount("malformed_id")
+	if err := handler(t.Context(), testFeedJob); !errors.Is(err, diskFull) {
+		t.Fatalf("run error %v, want %v", err, diskFull)
+	}
+	state, log := feedStateAndLatestLog(t, db)
+	want := state.LastError + "; 4 records left out: data that cannot be stored (1), malformed CVE ID (3)"
+	if log.Status != "error" || log.ErrorSummary != want || cursorPage(t, state.CursorJSON) != 2 {
+		t.Errorf("fetch log %q with summary %q, cursor %s; want an error at page 2 with %q", log.Status, log.ErrorSummary, state.CursorJSON, want)
+	}
+	if r, m := leftOutCount("refused")-refused, leftOutCount("malformed_id")-malformed; r != 1 || m != 3 {
+		t.Errorf("counters grew by %v refused and %v malformed, want 1 and 3", r, m)
+	}
+
+	diskFull = nil
+	if err := handler(t.Context(), testFeedJob); err != nil {
+		t.Fatalf("second run: %v", err)
+	}
+	if r, m := leftOutCount("refused")-refused, leftOutCount("malformed_id")-malformed; r != 2 || m != 8 {
+		t.Errorf("counters grew by %v refused and %v malformed over both runs, want each record once: 2 and 8", r, m)
+	}
+}
+
+// A run that continues an earlier one reads only the rest of the feed, so its few records
+// say nothing about the feed. Were it held to the rule for small runs, a source that keeps
+// two bad records on its last page could stop the feed for good after one failed fetch.
+func TestFeedHandler_ContinuedRunIsNotASmallRun(t *testing.T) {
+	testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	db := testutil.NewTestDB(t)
+	handler := leftOutHandler(db, failingOnce(newRecordPages("++++", "+--"), `{"page":2}`), merge.Ingest)
+	if err := handler(t.Context(), testFeedJob); err == nil {
+		t.Fatal("the run with a failed fetch succeeded")
+	}
+	if err := handler(t.Context(), testFeedJob); err != nil {
+		t.Fatalf("run from page 2: %v", err)
+	}
+	if state, log := feedStateAndLatestLog(t, db); log.Status != "success" || log.ErrorSummary != "2 records left out: their data cannot be stored" || state.LastSuccessAt == nil {
+		t.Errorf("fetch log %q with summary %q, want a success with 2 records left out", log.Status, log.ErrorSummary)
+	}
+
+	// The next run starts where that success ended, so it stands for itself, and so does
+	// each run after its failure.
+	for run := 3; run <= 5; run++ {
+		if err := handler(t.Context(), testFeedJob); err == nil {
+			t.Fatalf("run %d of 3 records with 2 refused succeeded", run)
+		}
+		if state, _ := feedStateAndLatestLog(t, db); cursorPage(t, state.CursorJSON) != 2 || state.ConsecutiveFailures != int32(run-2) {
+			t.Errorf("run %d: cursor %s, %d failures; want page 2 and %d", run, state.CursorJSON, state.ConsecutiveFailures, run-2)
+		}
+	}
+}
+
+// A small run that fails returns to its own start and not to a page in the middle, or the
+// run after it would count as one that continues, and would pass over the records.
+func TestFeedHandler_SmallRunFailsUntilItsCauseIsRepaired(t *testing.T) {
+	testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	db := testutil.NewTestDB(t)
+	handler := leftOutHandler(db, newRecordPages("+", "--", "-"), merge.Ingest)
+	counted := leftOutCount("refused")
+	for run := 1; run <= 3; run++ {
+		if err := handler(t.Context(), testFeedJob); err == nil {
+			t.Fatalf("run %d succeeded", run)
+		}
+		if state, _ := feedStateAndLatestLog(t, db); state.CursorJSON != nil || state.LastSuccessAt != nil {
+			t.Errorf("run %d: cursor %s, last success %v; want the feed's start and none", run, state.CursorJSON, state.LastSuccessAt)
+		}
+	}
+	if got := leftOutCount("refused") - counted; got != 0 {
+		t.Errorf("counter grew by %v, want 0", got)
+	}
+	if err := leftOutHandler(db, newRecordPages("+", "++", "+"), merge.Ingest)(t.Context(), testFeedJob); err != nil {
+		t.Fatalf("run after the repair: %v", err)
+	}
+	if n := storedCVEs(t, db); n != 4 {
+		t.Errorf("%d CVEs stored, want all 4", n)
+	}
+}
+
+// The process can end at any point of a run. The cursor saved after a page is not past the
+// refused records while they are most of what the run read.
+func TestFeedHandler_SavedCursorOfAnInterruptedRun(t *testing.T) {
+	testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	db := testutil.NewTestDB(t)
+	saved := &recordingSyncStore{HandlerStore: db.Store}
+	handler := handlerWithStore(saved, db.Store, nil, merge.Ingest, mockFactory(newRecordPages("+-", "--", "+++", "+")), nil, nil)
+	if err := handler(t.Context(), testFeedJob); err != nil {
+		t.Fatalf("handler: %v", err)
+	}
+	var cursors []string
+	for _, state := range saved.States() {
+		cursors = append(cursors, string(state.CursorJSON))
+	}
+	if got, want := strings.Join(cursors, " "), `{"page":2}  {"page":4} {"page":4} {"page":4}`; got != want {
+		t.Errorf("saved cursors %q, want %q", got, want)
+	}
+}
+
+// A page that the job deadline interrupts is read again, so its refused records are not
+// reported twice.
+func TestFeedHandler_InterruptedPageIsNotReported(t *testing.T) {
+	testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	db := testutil.NewTestDB(t)
+	ctx, expire := newExpiringJobContext(t)
+	mergeFn := func(jobCtx context.Context, s merge.Store, patch feed.CanonicalPatch, source string) error {
+		if patch.CVEID == "CVE-2026-2002" {
+			expire()
+			return jobCtx.Err()
+		}
+		return merge.Ingest(context.Background(), s, patch, source)
+	}
+	counted := leftOutCount("refused")
+	if err := leftOutHandler(db, newRecordPages("+-+", "+-+", "+"), mergeFn)(ctx, testFeedJob); err != nil {
+		t.Fatalf("handler: %v", err)
+	}
+	state, log := feedStateAndLatestLog(t, db)
+	if log.Status != "partial" || log.ErrorSummary != "1 record left out: its data cannot be stored" || cursorPage(t, state.CursorJSON) != 2 {
+		t.Errorf("fetch log %q with summary %q, cursor %s; want a partial run up to page 2 with 1 record left out", log.Status, log.ErrorSummary, state.CursorJSON)
+	}
+	if got := leftOutCount("refused") - counted; got != 1 {
+		t.Errorf("counter grew by %v, want 1", got)
 	}
 }
 
@@ -295,13 +446,18 @@ func TestFeedHandler_OtherFailureAfterManyRefusedRecords(t *testing.T) {
 // and any number of them lets the run succeed: what a custom feed calls a CVE is up to it.
 func TestFeedHandler_ReportsMalformedIDs(t *testing.T) {
 	testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
-	for _, tc := range []struct{ page, want string }{
-		{"++", "40 records left out: malformed CVE ID"},
-		{"++-", "41 records left out: data that cannot be stored (1), malformed CVE ID (40)"},
+	for _, tc := range []struct {
+		page      string
+		malformed int
+		want      string
+	}{
+		{"++", 1, "1 record left out: malformed CVE ID"},
+		{"++", 40, "40 records left out: malformed CVE ID"},
+		{"++-", 40, "41 records left out: data that cannot be stored (1), malformed CVE ID (40)"},
 	} {
 		db := testutil.NewTestDB(t)
 		pages := newRecordPages(tc.page)
-		pages[0].MalformedIDs = 40
+		pages[0].MalformedIDs = tc.malformed
 		counted := leftOutCount("malformed_id")
 		if err := leftOutHandler(db, pages, merge.Ingest)(t.Context(), testFeedJob); err != nil {
 			t.Fatalf("page %q: %v", tc.page, err)
@@ -309,8 +465,8 @@ func TestFeedHandler_ReportsMalformedIDs(t *testing.T) {
 		if _, log := feedStateAndLatestLog(t, db); log.Status != "success" || log.ErrorSummary != tc.want {
 			t.Errorf("page %q: fetch log %q with summary %q, want success with %q", tc.page, log.Status, log.ErrorSummary, tc.want)
 		}
-		if got := leftOutCount("malformed_id") - counted; got != 40 {
-			t.Errorf("page %q: counter grew by %v, want 40", tc.page, got)
+		if got := leftOutCount("malformed_id") - counted; got != float64(tc.malformed) {
+			t.Errorf("page %q: counter grew by %v, want %d", tc.page, got, tc.malformed)
 		}
 	}
 }

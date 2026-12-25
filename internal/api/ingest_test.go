@@ -437,8 +437,8 @@ func TestCrossOrg_IngestAccess(t *testing.T) {
 }
 
 // TestIngestHandler_DataThatCannotBeStored verifies that a patch refused for its own data
-// is answered as such and logged as a warning, and that the others are stored. A trigger
-// refuses the first patch as PostgreSQL does a value over one of its limits.
+// is answered as such and logged as a warning, and that the ones before and after it are stored. A trigger
+// refuses the second patch as PostgreSQL does a value over one of its limits.
 // The test replaces the default logger, so it does not run in parallel.
 func TestIngestHandler_DataThatCannotBeStored(t *testing.T) {
 	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
@@ -452,6 +452,7 @@ func TestIngestHandler_DataThatCannotBeStored(t *testing.T) {
 	_, ts, token, orgID := newIngestTestServer(t, db)
 
 	body := `{"source_name":"scanner","patches":[
+		{"cve_id":"CVE-2026-1400"},
 		{"cve_id":"CVE-2026-1401"},
 		{"cve_id":"CVE-2026-1402"}]}`
 	resp := doIngest(t, t.Context(), ts, token, orgID, body)
@@ -460,11 +461,15 @@ func TestIngestHandler_DataThatCannotBeStored(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if resp.StatusCode != http.StatusAccepted || result.Accepted != 1 || len(result.Errors) != 1 {
-		t.Fatalf("status %d, accepted %d, errors %+v; want 202, 1 and one error", resp.StatusCode, result.Accepted, result.Errors)
+	if resp.StatusCode != http.StatusAccepted || result.Accepted != 2 || result.Rejected != 1 || len(result.Errors) != 1 {
+		t.Fatalf("status %d, accepted %d, errors %+v; want 202, 2 and one error", resp.StatusCode, result.Accepted, result.Errors)
 	}
-	if e := result.Errors[0]; e.Index != 0 || e.Error != "the patch holds data that cannot be stored" {
+	if e := result.Errors[0]; e.Index != 1 || e.Error != "the patch holds data that cannot be stored" {
 		t.Errorf("error for index %d: %q", e.Index, e.Error)
+	}
+	var stored string
+	if err := db.DB().QueryRowContext(t.Context(), "SELECT string_agg(cve_id, ' ' ORDER BY cve_id) FROM cves").Scan(&stored); err != nil || stored != "CVE-2026-1400 CVE-2026-1402" {
+		t.Errorf("stored %q, error %v; want the patches before and after the refused one", stored, err)
 	}
 	warnings := logs.JSONRecords(t, "msg", "ingest: patch refused for its data")
 	if len(warnings) != 1 || warnings[0]["level"] != "WARN" || warnings[0]["cve_id"] != "CVE-2026-1401" {

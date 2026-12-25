@@ -33,11 +33,12 @@ const (
 	LeftOutMalformedID = "malformed_id"
 )
 
-// FeedRecordsLeftOutTotal counts the records that feed runs left out and went on after.
+// FeedRecordsLeftOutTotal counts the records that feed runs left out and went on past. It
+// does not count those that a failed or interrupted run leaves to the next one.
 var FeedRecordsLeftOutTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
 		Name: "cvertops_feed_records_left_out_total",
-		Help: "Total feed records left out of completed runs, by reason: refused (its data cannot be stored) or malformed_id.",
+		Help: "Total feed records that runs left out and went on past, by reason: refused (its data cannot be stored) or malformed_id.",
 	},
 	[]string{"feed", "reason"},
 )

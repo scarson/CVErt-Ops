@@ -102,7 +102,7 @@ func epssHandlerWithStore(syncSt HandlerStore, mergeSt *store.Store, applyFn App
 			return applyErr
 		}
 
-		leftOut := leftOutRecords{refused: result.LeftOut}
+		leftOut := leftOutCounts{refused: result.LeftOut}
 
 		// Success: persist new cursor and reset failure counters.
 		if syncErr := syncSt.UpsertFeedSyncState(outcomeCtx, store.FeedSyncState{

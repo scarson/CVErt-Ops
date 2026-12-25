@@ -56,5 +56,6 @@ The times with refusals are calculated from the measured pace and the backoff. S
 
 - 42 deliberate breaks of the retry, the handler, the scheduler and the adapters, each caught by a test. One was first missed: a 403 with the rate headers while requests remain.
 - Tests with fake servers cover 429 with and without `Retry-After`, 502 in the middle of a page, a walk whose every run is refused, a restart, and the job's time limit. Waits run on `testing/synctest`'s clock.
-- `internal/ingest` and `internal/feed/...` pass in full. Golden tests are unchanged. `go vet`, `go build` and `golangci-lint` report nothing.
+- `internal/ingest` and `internal/feed/...` pass in full with `-race`. Golden tests are unchanged. `go vet`, `go build` and `golangci-lint` report nothing.
+- The EPSS test of a slow apply runs on `testing/synctest`'s clock: its timeout of 300 ms ran out on a loaded CI runner before the test server answered.
 - GHSA was not tried live.

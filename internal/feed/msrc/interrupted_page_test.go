@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"golang.org/x/time/rate"
@@ -29,14 +30,14 @@ func TestFetch_KeepsTheDocumentsBeforeOneThatFails(t *testing.T) {
 		for failing := range paths {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				broken := true
+				var repaired atomic.Bool
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					switch {
 					case strings.HasSuffix(r.URL.Path, "changes.csv"):
 						for _, path := range paths {
 							_, _ = w.Write([]byte(`"` + path + `","2026-01-01T00:00:00Z"` + "\n"))
 						}
-					case broken && strings.HasSuffix(r.URL.Path, paths[failing]):
+					case !repaired.Load() && strings.HasSuffix(r.URL.Path, paths[failing]):
 						fail(w)
 					default:
 						_, _ = w.Write([]byte(minimalCSAFDoc))
@@ -67,7 +68,7 @@ func TestFetch_KeepsTheDocumentsBeforeOneThatFails(t *testing.T) {
 					cursor = result.NextCursor
 				}
 
-				broken = false
+				repaired.Store(true)
 				result, err = a.Fetch(t.Context(), cursor)
 				if err != nil {
 					t.Fatal(err)

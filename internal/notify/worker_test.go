@@ -447,7 +447,8 @@ func TestWorker_ExhaustsIfChannelDeleted(t *testing.T) {
 }
 
 // TestWorker_ChannelLookupErrorIsLogged makes the channel lookup itself fail, by renaming
-// a column it selects, and checks that the worker logs the error with its cause.
+// a column it selects, and checks that the worker logs the error with its cause, as the
+// failed attempt that it is.
 func TestWorker_ChannelLookupErrorIsLogged(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -467,7 +468,8 @@ func TestWorker_ChannelLookupErrorIsLogged(t *testing.T) {
 	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
 
-	assertLogged(t, logs, slog.LevelError, "get channel for delivery", "channel_id="+chanID.String())
+	lastError, _ := scanDeliveryErrors(t, s, ctx, chanID)
+	assertLogged(t, logs, slog.LevelWarn, "delivery failed", "type=unknown", "err="+strconv.Quote(lastError), "attempt=1")
 	if !strings.Contains(logs.String(), "signing_secret_enc") {
 		t.Errorf("log does not give the lookup's cause:\n%s", logs)
 	}

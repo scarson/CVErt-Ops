@@ -1,5 +1,5 @@
 // ABOUTME: Test-only hooks into Worker internals for the notify_test package.
-// ABOUTME: They replace the Slack and Teams pacers, take, record or hook its slots, swap the logger, run one claim tick, fail a progress write or claim renewal, hook a renewal, shorten chunk requests and the claim and digest ticks, end the waits of failed digest reports, replace recovery's page size, bound and page source, and read recovery's traversal state.
+// ABOUTME: They replace the Slack and Teams pacers, take, record or hook its slots, swap the logger, run one claim tick, hook or fail a channel lookup, fail a progress write or claim renewal, hook a renewal, shorten chunk requests and the claim and digest ticks, end the waits of failed digest reports, replace recovery's page size, bound and page source, and read recovery's traversal state.
 package notify
 
 import (
@@ -45,6 +45,20 @@ func RecordSlackGrants(w *Worker) func() []PacerGrant {
 // interval for its slot.
 func TakeSlackSlot(w *Worker, url string) error {
 	return w.pacer.Wait(context.Background(), url, w.pacer.clock.Now())
+}
+
+// BeforeChannelLookup makes w call fn before each lookup of a delivery's channel, with the
+// lookup's context and its number, counted from 1. An error from fn is the lookup's error;
+// otherwise the lookup goes to the store.
+func BeforeChannelLookup(w *Worker, fn func(ctx context.Context, lookup int) error) {
+	lookUp := w.lookUpChannel
+	var calls atomic.Int64
+	w.lookUpChannel = func(ctx context.Context, id uuid.UUID) (*store.NotificationChannelForDeliveryRow, error) {
+		if err := fn(ctx, int(calls.Add(1))); err != nil {
+			return nil, err
+		}
+		return lookUp(ctx, id)
+	}
 }
 
 // FailChunkProgressOnce makes the first write of chunk number chunk's progress by w

@@ -226,6 +226,21 @@ describe('InviteMemberDialog', () => {
     expect(wrapper.emitted('update:open')).toEqual([[false]])
   })
 
+  it('shows a refusal for the limit on invitation emails with its wait, and keeps what was typed', async () => {
+    const refusal = 'Hourly limit on invitation emails reached. Try again in 12 minutes.'
+    mockPOST.mockResolvedValueOnce(problem(429, undefined, refusal, { headers: { 'Retry-After': '700' } }))
+    await mountDialog()
+    await setInputValue('invite-email-input', 'user@example.com')
+    await flushPromises()
+    await clickTestId('send-invite-btn')
+    await flushPromises()
+
+    expect(findTestId('invite-error')?.textContent?.trim()).toBe(refusal)
+    expect(wrapper.emitted('invited')).toBeUndefined()
+    expect(wrapper.emitted('unconfirmed')).toBeUndefined()
+    expect(getInput('invite-email-input').value).toBe('user@example.com')
+  })
+
   it('says that an invitation without an answer may have been created, and has the list loaded again', async () => {
     mockPOST.mockResolvedValueOnce(problem(504, undefined, 'Please try again.'))
     await mountDialog()

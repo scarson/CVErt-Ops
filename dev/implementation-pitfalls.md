@@ -840,6 +840,8 @@ Also update the column list in the `INSERT INTO` clause if the new index referen
 | `withCorpusSnapshotTx` | *(nothing; read-only REPEATABLE READ)* | Several reads of global CVE corpus tables that must all see one merge state. Never for an org-scoped table: with neither `app.org_id` nor `app.bypass_rls` set, its RLS policy returns zero rows, with no error. It differs from `store.OrgReadOnlyTx`, which is org-scoped | `FixStatusInput` |
 | `store.OrgReadOnlyTx` | `app.org_id = $orgID`, read-only, REPEATABLE READ, optional statement timeout | API handlers — read-only org-scoped queries run with a stdlib `*sql.DB` outside the Store | Alert rule dry-run, saved and unsaved (the evaluator's `dryRunTx`, 10 s timeout) |
 
+Inside a `withOrgRawTx` transaction, `readAcrossOrgs` (`internal/store/store.go`) runs one read over the rows of every org and then puts the org filter back. It is for a count that orgs share, such as the limit on invitation mails to one address. The query returns only what the org may learn: times, not rows, org IDs or names.
+
 **Critical rules:**
 - **Never** use `s.db.QueryContext()` or `s.Pool().Query()` directly in store methods — always go through a helper
 - **Never** call `WorkerTx` or `withBypassTx` from an HTTP handler's org-scoped code path

@@ -293,9 +293,13 @@ var ErrInvitationPending = errors.New("a pending invitation to this email exists
 // has that many, else ErrInvitationPending if the email has a pending invitation, and then
 // creates nothing, also when several people are invited at once. Accepting an invitation
 // keeps the number of slots in use, so it does not wait for this.
-func (s *Store) InviteToOrg(ctx context.Context, orgID uuid.UUID, limit int, email, role, token string, createdBy uuid.UUID, expiresAt time.Time) (*generated.OrgInvitation, error) {
+//
+// mail limits the invitation mail that the caller sends after this returns, and is nil if the
+// caller sends none. Over a limit it creates nothing and returns a MailLimitError.
+func (s *Store) InviteToOrg(ctx context.Context, orgID uuid.UUID, limit int, email, role, token string, createdBy uuid.UUID, expiresAt time.Time, mail *InvitationMailLimits) (*generated.OrgInvitation, error) {
 	var row generated.OrgInvitation
-	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+	err := s.withOrgRawTx(ctx, orgID, func(tx *sql.Tx) error {
+		q := s.q.WithTx(tx)
 		if err := requireBelowTierLimit(ctx, q, orgID, limitedMemberSlots, limit, q.CountMemberSlotsUsedByOrg); err != nil {
 			return err
 		}
@@ -315,7 +319,10 @@ func (s *Store) InviteToOrg(ctx context.Context, orgID uuid.UUID, limit int, ema
 			CreatedBy: createdBy,
 			ExpiresAt: expiresAt,
 		})
-		return err
+		if err != nil || mail == nil {
+			return err
+		}
+		return countInvitationMail(ctx, tx, q, orgID, row.Email, *mail)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("invite to org: %w", err)
@@ -344,22 +351,47 @@ func (s *Store) CreateOrgInvitation(ctx context.Context, orgID uuid.UUID, email,
 	return &row, nil
 }
 
-// GetOrgInvitationByID returns the invitation by ID within an org, or (nil, nil) if not found.
-func (s *Store) GetOrgInvitationByID(ctx context.Context, orgID, invID uuid.UUID) (*generated.OrgInvitation, error) {
+// ErrInvitationAccepted reports that the invitation was accepted, so its mail is not sent again
+// and no one else can accept it.
+var ErrInvitationAccepted = errors.New("the invitation was accepted")
+
+// ErrInvitationExpired reports that the invitation has expired, so its mail is not sent again
+// and it cannot be accepted.
+var ErrInvitationExpired = errors.New("the invitation has expired")
+
+// ResendOrgInvitation returns the org's invitation whose mail the caller is about to send
+// again, or (nil, nil) if the org has none by that ID. It returns ErrInvitationAccepted or
+// ErrInvitationExpired for one that is no longer pending. mail is as for InviteToOrg.
+func (s *Store) ResendOrgInvitation(ctx context.Context, orgID, invID uuid.UUID, mail *InvitationMailLimits) (*generated.OrgInvitation, error) {
 	var row generated.OrgInvitation
-	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+	err := s.withOrgRawTx(ctx, orgID, func(tx *sql.Tx) error {
+		q := s.q.WithTx(tx)
+		// InviteToOrg takes this lock too, so the org's mails are counted one after the other.
+		if err := q.LockTierLimit(ctx, generated.LockTierLimitParams{Resource: int32(limitedMemberSlots), OrgID: orgID}); err != nil {
+			return fmt.Errorf("lock member slots: %w", err)
+		}
 		var err error
 		row, err = q.GetOrgInvitationByID(ctx, generated.GetOrgInvitationByIDParams{
 			ID:    invID,
 			OrgID: orgID,
 		})
-		return err
+		switch {
+		case err != nil:
+			return err
+		case row.AcceptedAt.Valid:
+			return ErrInvitationAccepted
+		case row.ExpiresAt.Before(time.Now()):
+			return ErrInvitationExpired
+		case mail == nil:
+			return nil
+		}
+		return countInvitationMail(ctx, tx, q, orgID, row.Email, *mail)
 	})
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+		return nil, nil //nolint:nilnil // nil,nil = "not found" by convention
 	}
 	if err != nil {
-		return nil, fmt.Errorf("get org invitation by id: %w", err)
+		return nil, fmt.Errorf("resend org invitation: %w", err)
 	}
 	return &row, nil
 }
@@ -386,19 +418,15 @@ func (s *Store) GetInvitationByToken(ctx context.Context, token string) (*genera
 // ErrOrgSuspended is returned by an operation that a site admin's suspension of the org refuses.
 var ErrOrgSuspended = errors.New("organization is suspended")
 
-// Errors AcceptOrgInvitation returns for an invitation that can no longer be accepted.
-var (
-	ErrInvitationCancelled = errors.New("invitation is cancelled")
-	ErrInvitationExpired   = errors.New("invitation has expired")
-	ErrInvitationUsed      = errors.New("invitation has already been used")
-)
+// ErrInvitationCancelled reports that the invitation was cancelled, so it cannot be accepted.
+var ErrInvitationCancelled = errors.New("the invitation is cancelled")
 
 // AcceptOrgInvitation atomically creates an org_members row and marks the invitation accepted.
 // joined is whether it created the membership: a user who is already a member keeps
 // the one they have, with its role.
 // It returns ErrOrgSuspended, and changes nothing, when the org is suspended.
 // The invitation is re-read under a lock: it returns ErrInvitationCancelled,
-// ErrInvitationExpired or ErrInvitationUsed, and changes nothing, when the
+// ErrInvitationExpired or ErrInvitationAccepted, and changes nothing, when the
 // invitation was cancelled, expired or accepted since the caller read it. A used
 // invitation is not an error for a user who is a member, so two concurrent
 // accepts by one user both succeed.
@@ -422,7 +450,7 @@ func (s *Store) AcceptOrgInvitation(ctx context.Context, orgID, userID uuid.UUID
 		if invitation.AcceptedAt.Valid {
 			_, err := q.GetOrgMemberRole(ctx, generated.GetOrgMemberRoleParams{OrgID: orgID, UserID: userID})
 			if errors.Is(err, sql.ErrNoRows) {
-				return ErrInvitationUsed
+				return ErrInvitationAccepted
 			}
 			if err != nil {
 				return fmt.Errorf("check membership: %w", err)

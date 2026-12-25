@@ -241,6 +241,22 @@ func (s *Store) withOrgTx(ctx context.Context, orgID uuid.UUID, fn func(*generat
 	})
 }
 
+// readAcrossOrgs runs read, which uses tx, without the org filter of row-level security, and
+// then puts the filter back, also if read fails. tx is a transaction of withOrgRawTx, and the
+// setting ends with it. It is for one read inside an org's transaction that has to cover every
+// org, such as a count for a limit they share. read must take from the rows only what the org
+// may learn, and must not write.
+func readAcrossOrgs(ctx context.Context, tx *sql.Tx, read func() error) error {
+	if _, err := tx.ExecContext(ctx, "SET LOCAL app.bypass_rls = 'on'"); err != nil {
+		return fmt.Errorf("set bypass_rls: %w", err)
+	}
+	readErr := read()
+	if _, err := tx.ExecContext(ctx, "SET LOCAL app.bypass_rls = 'off'"); err != nil && readErr == nil {
+		return fmt.Errorf("reset bypass_rls: %w", err)
+	}
+	return readErr // after a failed statement the transaction refuses the reset and everything else
+}
+
 // OrgTx opens a pgx native transaction and sets app.org_id = orgID for the
 // duration of the transaction (PLAN.md §6.2). RLS policies on org-scoped tables
 // use this setting to filter rows to the specified org. Safe for connection

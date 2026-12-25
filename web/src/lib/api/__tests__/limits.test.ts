@@ -180,6 +180,10 @@ describe('the wait a refusal names', () => {
     ['too many email OTP requests — try again later', 'Too many email OTP requests. Try again in 15 minutes.'],
     ['too many verification requests, please try again later', 'Too many verification requests. Try again in 15 minutes.'],
     [
+      'hourly limit on invitation emails reached, try again later',
+      'Hourly limit on invitation emails reached. Try again in 15 minutes.',
+    ],
+    [
       'account temporarily locked due to too many failed login attempts',
       'Account temporarily locked due to too many failed login attempts. Try again in 15 minutes.',
     ],

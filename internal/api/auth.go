@@ -1135,7 +1135,7 @@ func (srv *Server) acceptInvitationHandler(ctx context.Context, input *acceptInv
 			return nil, huma.Error404NotFound("invitation not found")
 		case errors.Is(err, store.ErrInvitationExpired):
 			return nil, huma.NewError(http.StatusGone, "invitation has expired")
-		case errors.Is(err, store.ErrInvitationUsed):
+		case errors.Is(err, store.ErrInvitationAccepted):
 			return nil, huma.NewError(http.StatusGone, "invitation has already been used")
 		}
 		slog.ErrorContext(ctx, "accept invitation: accept", "error", err)

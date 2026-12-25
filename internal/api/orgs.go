@@ -9,6 +9,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/mail"
+	"strconv"
 	"strings"
 	"time"
 
@@ -472,7 +474,7 @@ func (srv *Server) removeMemberHandler(w http.ResponseWriter, r *http.Request) {
 
 // createInvitationBody is the request body for POST /invitations.
 type createInvitationBody struct {
-	Email string `json:"email"`
+	Email string `json:"email" format:"email" maxLength:"254"`
 	Role  string `json:"role"`
 }
 
@@ -483,6 +485,15 @@ type invitationEntry struct {
 	Role      string `json:"role"`
 	ExpiresAt string `json:"expires_at"`
 	CreatedAt string `json:"created_at"`
+}
+
+// isBareEmail reports whether s is one email address and nothing else, as the email format of
+// the account endpoints requires, at a domain name. "Name <address>", a quoted local part and
+// an IP address in brackets can reach the same mailbox as another spelling, and would count as
+// another address toward the limit on its mails.
+func isBareEmail(s string) bool {
+	addr, err := mail.ParseAddress(s)
+	return err == nil && addr.Address == s && len(s) <= 254 && !strings.HasSuffix(s, "]")
 }
 
 // createInvitationHandler handles POST /api/v1/orgs/{org_id}/invitations.
@@ -507,6 +518,11 @@ func (srv *Server) createInvitationHandler(w http.ResponseWriter, r *http.Reques
 	if strings.TrimSpace(req.Email) == "" {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 			&huma.ErrorDetail{Message: "email is required", Location: "body.email"})
+		return
+	}
+	if !isBareEmail(store.TrimEmail(req.Email)) {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
+			&huma.ErrorDetail{Message: "email must be one address of at most 254 characters", Location: "body.email"})
 		return
 	}
 	if req.Role == "" {
@@ -545,13 +561,18 @@ func (srv *Server) createInvitationHandler(w http.ResponseWriter, r *http.Reques
 	token := hex.EncodeToString(tokenBytes)
 	expiresAt := time.Now().UTC().Add(7 * 24 * time.Hour)
 
-	inv, err := srv.store.InviteToOrg(r.Context(), orgID, resolver.ResolveInt(tier.LimitMembers), req.Email, req.Role, token, callerID, expiresAt)
+	smtpCfg := srv.smtpConfig()
+	inv, err := srv.store.InviteToOrg(r.Context(), orgID, resolver.ResolveInt(tier.LimitMembers), req.Email, req.Role, token, callerID, expiresAt, srv.invitationMailLimits(smtpCfg))
 	if errors.Is(err, store.ErrTierLimit) {
 		writeProblemTyped(w, http.StatusForbidden, problemTypeTierLimit, "tier limit: max members reached")
 		return
 	}
 	if errors.Is(err, store.ErrInvitationPending) {
 		writeProblem(w, http.StatusConflict, "a pending invitation already exists for this email")
+		return
+	}
+	if limit, ok := errors.AsType[*store.MailLimitError](err); ok {
+		writeInvitationMailLimited(w, limit)
 		return
 	}
 	if err != nil {
@@ -561,7 +582,7 @@ func (srv *Server) createInvitationHandler(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Send invitation email (best-effort — don't fail the request if SMTP is down).
-	srv.sendInvitationEmail(r.Context(), orgID, callerID, inv)
+	srv.sendInvitationEmail(r.Context(), smtpCfg, orgID, callerID, inv)
 
 	srv.auditLog(r, audit.Entry{
 		OrgID:      orgID,
@@ -669,31 +690,30 @@ func (srv *Server) resendInvitationHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	inv, err := srv.store.GetOrgInvitationByID(r.Context(), orgID, invID)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "resend invitation: get", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
+	smtpCfg := srv.smtpConfig()
+	inv, err := srv.store.ResendOrgInvitation(r.Context(), orgID, invID, srv.invitationMailLimits(smtpCfg))
+	if limit, ok := errors.AsType[*store.MailLimitError](err); ok {
+		writeInvitationMailLimited(w, limit)
 		return
 	}
-	if inv == nil {
+	switch {
+	case errors.Is(err, store.ErrInvitationAccepted):
+		writeProblem(w, http.StatusConflict, "invitation already accepted")
+		return
+	case errors.Is(err, store.ErrInvitationExpired):
+		writeProblem(w, http.StatusConflict, "invitation expired")
+		return
+	case err != nil:
+		slog.ErrorContext(r.Context(), "resend invitation", "error", err)
+		writeProblem(w, http.StatusInternalServerError, "internal error")
+		return
+	case inv == nil:
 		writeProblem(w, http.StatusNotFound, "invitation not found")
 		return
 	}
 
-	// Reject if already accepted.
-	if inv.AcceptedAt.Valid {
-		writeProblem(w, http.StatusConflict, "invitation already accepted")
-		return
-	}
-
-	// Reject if expired.
-	if inv.ExpiresAt.Before(time.Now().UTC()) {
-		writeProblem(w, http.StatusConflict, "invitation expired")
-		return
-	}
-
 	// Send invitation email (best-effort).
-	srv.sendInvitationEmail(r.Context(), orgID, callerID, inv)
+	srv.sendInvitationEmail(r.Context(), smtpCfg, orgID, callerID, inv)
 
 	srv.auditLog(r, audit.Entry{
 		OrgID:      orgID,
@@ -712,10 +732,29 @@ func (srv *Server) resendInvitationHandler(w http.ResponseWriter, r *http.Reques
 	})
 }
 
+// invitationMailLimits returns the limits on the invitation mail that sendInvitationEmail
+// sends through smtpCfg, or nil if it sends none because no mail server is configured.
+func (srv *Server) invitationMailLimits(smtpCfg notify.SmtpConfig) *store.InvitationMailLimits {
+	if smtpCfg.Host == "" {
+		return nil
+	}
+	return &store.InvitationMailLimits{
+		PerAddress: srv.cfg.InvitationMaxPerAddressPerHour,
+		PerOrg:     srv.cfg.InvitationMaxPerOrgPerHour,
+	}
+}
+
+// writeInvitationMailLimited answers a request whose invitation mail would exceed an hourly
+// limit. The answer is the same for each limit: one of them counts the mails of other orgs.
+func writeInvitationMailLimited(w http.ResponseWriter, limit *store.MailLimitError) {
+	w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds(limit.RetryAfter)))
+	writeProblem(w, http.StatusTooManyRequests, "hourly limit on invitation emails reached, try again later")
+}
+
 // sendInvitationEmail sends the invitation email via SMTP. Best-effort — logs
-// warnings on failure but never returns an error to the caller.
-func (srv *Server) sendInvitationEmail(ctx context.Context, orgID, callerID uuid.UUID, inv *generated.OrgInvitation) {
-	smtpCfg := srv.smtpConfig()
+// warnings on failure but never returns an error to the caller. The mail counts toward the
+// hourly limits (invitationMailLimits) whether or not it is delivered.
+func (srv *Server) sendInvitationEmail(ctx context.Context, smtpCfg notify.SmtpConfig, orgID, callerID uuid.UUID, inv *generated.OrgInvitation) {
 	if smtpCfg.Host == "" {
 		return
 	}

@@ -403,7 +403,7 @@ func TestCreateSCIMUser_MemberLimit(t *testing.T) {
 		return err
 	}
 	invite := func(orgID uuid.UUID, limit int, name string) error {
-		_, err := s.AppStore.InviteToOrg(ctx, orgID, limit, name+"@example.com", "viewer", uuid.NewString(), inviter.ID, time.Now().Add(time.Hour))
+		_, err := s.AppStore.InviteToOrg(ctx, orgID, limit, name+"@example.com", "viewer", uuid.NewString(), inviter.ID, time.Now().Add(time.Hour), nil)
 		return err
 	}
 

@@ -421,6 +421,10 @@ type specRemoveMemberInput struct {
 	UserID string `path:"user_id" format:"uuid" doc:"User ID"`
 }
 
+// invitationMailLimitDoc describes the refusal both operations that mail an invitation share.
+const invitationMailLimitDoc = "The number of invitation emails in an hour is limited; a request over a limit " +
+	"answers 429 with Retry-After, and nothing is stored or sent."
+
 type specCreateInvitationInput struct {
 	OrgID string               `path:"org_id" format:"uuid" doc:"Organization ID"`
 	Body  createInvitationBody `json:"body"`
@@ -512,6 +516,7 @@ func registerOrgsSpecOps(api huma.API) {
 		Method:        http.MethodPost,
 		Path:          "/orgs/{org_id}/invitations",
 		Summary:       "Create an invitation",
+		Description:   "Stores an invitation to one email address and mails it. " + invitationMailLimitDoc,
 		Tags:          []string{"Invitations"},
 		DefaultStatus: http.StatusAccepted,
 	}, noopHandler[specCreateInvitationInput, specCreateInvitationOutput]())
@@ -537,6 +542,7 @@ func registerOrgsSpecOps(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        "/orgs/{org_id}/invitations/{id}/resend",
 		Summary:     "Resend an invitation email",
+		Description: "Mails a pending invitation again. " + invitationMailLimitDoc,
 		Tags:        []string{"Invitations"},
 	}, noopHandler[specResendInvitationInput, specResendInvitationOutput]())
 }

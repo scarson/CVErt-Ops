@@ -397,6 +397,13 @@ type GroupMember struct {
 	ScimManaged bool
 }
 
+type InvitationMail struct {
+	ID        uuid.UUID
+	OrgID     uuid.UUID
+	Email     string
+	CreatedAt time.Time
+}
+
 type JobQueue struct {
 	ID          uuid.UUID
 	Queue       string

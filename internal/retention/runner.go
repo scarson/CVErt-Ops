@@ -170,6 +170,8 @@ func (r *Runner) steps() []step {
 		fixed("password_reset_tokens", day, r.store.CleanupPasswordResetTokens),
 		fixed("email_verification_tokens", day, r.store.CleanupEmailVerificationTokens),
 		fixed("org_invitations", 30*day, r.store.CleanupOrgInvitations),
+		// A mail counts toward the hourly limits on invitation mails for an hour.
+		fixed("invitation_mails", day, r.store.CleanupInvitationMails),
 
 		// Tier-gated tables: orgs are grouped by retention window, one cleanup per group.
 		r.tierGated("alert_events", "retention_alert_events_days", r.cfg.AlertEventsDays, r.store.CleanupAlertEvents),

@@ -32,6 +32,27 @@ func (s *Store) WithOrgSnapshotTx(ctx context.Context, orgID uuid.UUID, fn func(
 	return s.withOrgSnapshotTx(ctx, orgID, fn)
 }
 
+// CountInvitationMailThen counts a mail to email with countInvitationMail and then runs fn in
+// the same transaction, for the test of what the transaction can read after the count.
+func (s *Store) CountInvitationMailThen(ctx context.Context, orgID uuid.UUID, email string, limits InvitationMailLimits, fn func(*sql.Tx) error) error {
+	return s.withOrgRawTx(ctx, orgID, func(tx *sql.Tx) error {
+		if err := countInvitationMail(ctx, tx, s.q.WithTx(tx), orgID, email, limits); err != nil {
+			return err
+		}
+		return fn(tx)
+	})
+}
+
+// ReadAcrossOrgsThen runs read with readAcrossOrgs in a transaction of the org and then after,
+// whether or not read failed, for the test of what the transaction can read after it.
+func (s *Store) ReadAcrossOrgsThen(ctx context.Context, orgID uuid.UUID, read func(*sql.Tx) error, after func(*sql.Tx)) error {
+	return s.withOrgRawTx(ctx, orgID, func(tx *sql.Tx) error {
+		err := readAcrossOrgs(ctx, tx, func() error { return read(tx) })
+		after(tx)
+		return err
+	})
+}
+
 // FixStatusSourceOSV and FixStatusSourceRedHat are the source_name values
 // FixStatusInput reads, for the test that checks them against the merge's names.
 const (

@@ -38,7 +38,7 @@ func TestCreateWithinLimit(t *testing.T) {
 		return r.ID, nil
 	}
 	invitation := func(orgID uuid.UUID, limit int, name string) (uuid.UUID, error) {
-		inv, err := db.AppStore.InviteToOrg(ctx, orgID, limit, name+"@example.com", "member", uuid.NewString(), inviter.ID, time.Now().Add(time.Hour))
+		inv, err := db.AppStore.InviteToOrg(ctx, orgID, limit, name+"@example.com", "member", uuid.NewString(), inviter.ID, time.Now().Add(time.Hour), nil)
 		if err != nil {
 			return uuid.Nil, err
 		}

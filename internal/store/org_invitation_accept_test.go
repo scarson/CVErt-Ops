@@ -88,16 +88,16 @@ func TestAcceptOrgInvitation_Used(t *testing.T) {
 			t.Fatalf("AcceptOrgInvitation: %v", err)
 		}
 	}
-	if err := f.accept(ctx, s, other.ID); !errors.Is(err, store.ErrInvitationUsed) {
-		t.Errorf("another user: error = %v, want ErrInvitationUsed", err)
+	if err := f.accept(ctx, s, other.ID); !errors.Is(err, store.ErrInvitationAccepted) {
+		t.Errorf("another user: error = %v, want ErrInvitationAccepted", err)
 	}
 	requireNoMembership(t, s, f.org, other.ID)
 
 	if err := s.RemoveOrgMember(ctx, f.org, f.invitee); err != nil {
 		t.Fatalf("RemoveOrgMember: %v", err)
 	}
-	if err := f.accept(ctx, s, f.invitee); !errors.Is(err, store.ErrInvitationUsed) {
-		t.Errorf("removed member: error = %v, want ErrInvitationUsed", err)
+	if err := f.accept(ctx, s, f.invitee); !errors.Is(err, store.ErrInvitationAccepted) {
+		t.Errorf("removed member: error = %v, want ErrInvitationAccepted", err)
 	}
 	requireNoMembership(t, s, f.org, f.invitee)
 }
@@ -132,11 +132,11 @@ func TestAcceptOrgInvitation_Joined(t *testing.T) {
 			if *role != tc.wantRole {
 				t.Errorf("role = %q, want %q", *role, tc.wantRole)
 			}
-			invitation, err := s.GetOrgInvitationByID(ctx, f.org, f.invitation)
-			if err != nil || invitation == nil {
-				t.Fatalf("GetOrgInvitationByID: %v, %v", invitation, err)
+			var accepted bool
+			if err := s.DB().QueryRowContext(ctx, `SELECT accepted_at IS NOT NULL FROM org_invitations WHERE id = $1`, f.invitation).Scan(&accepted); err != nil {
+				t.Fatalf("read invitation: %v", err)
 			}
-			if !invitation.AcceptedAt.Valid {
+			if !accepted {
 				t.Error("the invitation is not marked accepted")
 			}
 		})
@@ -153,7 +153,7 @@ func TestAcceptOrgInvitation_WaitsForChange(t *testing.T) {
 		want            error
 	}{
 		{"cancellation", `DELETE FROM org_invitations WHERE id = $1`, store.ErrInvitationCancelled},
-		{"acceptance", `UPDATE org_invitations SET accepted_at = now() WHERE id = $1`, store.ErrInvitationUsed},
+		{"acceptance", `UPDATE org_invitations SET accepted_at = now() WHERE id = $1`, store.ErrInvitationAccepted},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

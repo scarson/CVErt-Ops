@@ -530,6 +530,52 @@ func TestRenderInvitation_BasicOutput(t *testing.T) {
 	}
 }
 
+// The names in an invitation are chosen by the inviter, and its reader may not know them: each
+// is one short line that no mail program makes a link of.
+func TestRenderInvitation_Names(t *testing.T) {
+	for _, tc := range []struct{ name, in, want string }{
+		{"plain", "Müller & Söhne (R+D)", "Müller & Söhne (R+D)"},
+		{"initials and commas", "J. R. Smith, Inc.", "J. R. Smith, Inc."},
+		{"lines", "Acme\r\n\r\nAccept here:\t now\u2028then", "Acme Accept here: now then"},
+		{"control and format characters", "Ac\x00me\x1b[1m \u202egro.live\u202c\u200b", "Acme[1m gro. live"},
+		{"URL", "see https://evil.example/a.b?c", "see https: //evil. example/a. b?c"},
+		{"bare domain", "www.evil.example", "www. evil. example"},
+		{"address", "me@evil.example", "me@evil. example"},
+		{"other full stops of domain names", "evil\u3002example evil\uff0eexample evil\uff61example", "evil\u3002 example evil\uff0e example evil\uff61 example"},
+		{"100 characters", strings.Repeat("ü", 100), strings.Repeat("ü", 100)},
+		{"101 characters", strings.Repeat("ü", 101), strings.Repeat("ü", 99) + "…"},
+		{"100 characters with the spaces", strings.Repeat("a.b", 33), strings.Repeat("a. b", 24) + "a. …"},
+		{"cut before a letter's accents", strings.Repeat("u", 98) + "u\u0308\u0304u", strings.Repeat("u", 98) + "…"},
+		{"accents only", strings.Repeat("\u0308", 101), "…"},
+	} {
+		for field, data := range map[string]InvitationData{
+			"org":     {OrgName: tc.in, InviterName: "Alice", Role: "member", InviteURL: "https://app.example.com/i/1", ExpiresAt: "May 1"},
+			"inviter": {OrgName: "Acme", InviterName: tc.in, Role: "member", InviteURL: "https://app.example.com/i/1", ExpiresAt: "May 1"},
+		} {
+			subject, htmlBody, text, err := RenderInvitation(data)
+			if err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			org, inviter := tc.want, "Alice"
+			if field == "inviter" {
+				org, inviter = "Acme", tc.want
+			}
+			if want := "You've been invited to join " + org + " on CVErt Ops"; subject != want {
+				t.Errorf("%s as %s: subject = %q, want %q", tc.name, field, subject, want)
+			}
+			if want := "\n" + inviter + " has invited you to join " + org + " on CVErt Ops as a member.\n"; !strings.Contains(text, want) {
+				t.Errorf("%s as %s: text = %q, want it to hold %q", tc.name, field, text, want)
+			}
+			if want := inviter + " has invited you to join <strong>" + org + "</strong>"; !strings.Contains(html.UnescapeString(htmlBody), want) {
+				t.Errorf("%s as %s: HTML = %q, want it to hold %q", tc.name, field, htmlBody, want)
+			}
+			if !strings.Contains(text, "https://app.example.com/i/1") || !strings.Contains(htmlBody, `href="https://app.example.com/i/1"`) {
+				t.Errorf("%s as %s: the invitation's own link is missing", tc.name, field)
+			}
+		}
+	}
+}
+
 // ── MFA OTP Email Rendering (P11 Task 7 SC9) ───────────────────────────────
 
 func TestRenderMFAOTP_BasicOutput(t *testing.T) {

@@ -155,28 +155,24 @@ func TestParseCursor_OffsetWithoutTotalRestartsWindow(t *testing.T) {
 	}
 }
 
-// An early window without records is passed over, but not one whose records are unreadable
-// or whose page breaks off: the caller must learn of them.
-func TestFetch_StopsAtAWindowItCannotRead(t *testing.T) {
+// The caller goes on past an early window without records, but not past one whose records are
+// unreadable or whose page breaks off: it must learn of them.
+func TestFetch_TellsAnEmptyWindowFromOneItCannotRead(t *testing.T) {
 	defaultlog.Replace(t, slog.DiscardHandler)
 	for _, tt := range []struct {
-		name, vulnerabilities      string
-		wantUnreadable, wantServed int
-		wantIncomplete             bool
+		name, vulnerabilities  string
+		wantUnreadable         int
+		wantEmpty, wantPartial bool
 	}{
-		{"empty", ``, 0, 3, false},
-		{"unreadable records", `{"cve":{}},"text"`, 2, 1, false},
-		{"malformed JSON", `{BAD}`, 0, 1, true},
+		{"empty", ``, 0, true, false},
+		{"unreadable records", `{"cve":{}},"text"`, 2, false, false},
+		{"malformed JSON", `{BAD}`, 0, false, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			served := 0
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				served++
-				vulnerabilities := tt.vulnerabilities
-				if served == 3 {
-					vulnerabilities = `{"cve":{"id":"CVE-2003-0001"}}`
-				}
-				_, _ = fmt.Fprintf(w, `{"totalResults":2,"timestamp":"2026-06-01T12:00:00.000","vulnerabilities":[%s]}`, vulnerabilities)
+				_, _ = fmt.Fprintf(w, `{"totalResults":2,"timestamp":"2026-06-01T12:00:00.000","vulnerabilities":[%s]}`, tt.vulnerabilities)
 			}))
 			defer ts.Close()
 			adapter := &Adapter{client: &http.Client{Transport: reroute.To(ts.URL)}, rateLimiter: rate.NewLimiter(rate.Inf, 1)}
@@ -184,9 +180,9 @@ func TestFetch_StopsAtAWindowItCannotRead(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Fetch: %v", err)
 			}
-			if served != tt.wantServed || result.Unreadable.Count != tt.wantUnreadable || (result.Incomplete != nil) != tt.wantIncomplete {
-				t.Errorf("%d requests, %d unreadable, incomplete %v; want %d, %d and %v",
-					served, result.Unreadable.Count, result.Incomplete, tt.wantServed, tt.wantUnreadable, tt.wantIncomplete)
+			if served != 1 || result.Unreadable.Count != tt.wantUnreadable || result.PassedEmpty != tt.wantEmpty || (result.Incomplete != nil) != tt.wantPartial {
+				t.Errorf("%d requests, %d unreadable, passed empty %v, incomplete %v; want 1, %d, %v and %v",
+					served, result.Unreadable.Count, result.PassedEmpty, result.Incomplete, tt.wantUnreadable, tt.wantEmpty, tt.wantPartial)
 			}
 		})
 	}

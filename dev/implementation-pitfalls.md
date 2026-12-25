@@ -24,7 +24,7 @@ This document serves three audiences. Start here, then go directly to the sectio
 
 | § | Section | You're working on... | Entries | Checklist |
 |---|---------|---------------------|---------|-----------|
-| 1 | [Feed Adapters & Data Ingestion](#1-feed-adapters--data-ingestion) | Feed adapters, streaming, ZIP, cursors, aliases | FEED-1 – FEED-30 | §1.C |
+| 1 | [Feed Adapters & Data Ingestion](#1-feed-adapters--data-ingestion) | Feed adapters, streaming, ZIP, cursors, aliases | FEED-1 – FEED-31 | §1.C |
 | 2 | [Database & Query Patterns](#2-database--query-patterns) | Store methods, migrations, SQL, RLS, transaction helpers | DB-1 – DB-30 | §2.C |
 | 3 | [Authentication & Security](#3-authentication--security) | Auth, OAuth, JWT, API keys, MFA, lockout, secrets, DBSC | AUTH-1 – AUTH-38 | §3.C |
 | 4 | [API Design & HTTP](#4-api-design--http) | HTTP handlers, middleware, pagination, validation | API-1 – API-19 | §4.C |
@@ -241,7 +241,7 @@ Streaming decoders (`json.Decoder`), `gjson`, and `csv.Reader` with `ReuseRecord
 
 **The Flaw:** The initial plan used normal incremental API polling to populate a fresh instance.
 
-**Why It Matters:** NVD API rate limits (5 req/30s with API key, ~2000 results/page) make a from-scratch API sync of the full historical corpus (250k+ CVEs) take many hours under ideal conditions, and any network error or API downtime forces a retry from an earlier cursor. This makes a fresh instance unusable until polling catches up.
+**Why It Matters:** NVD API rate limits (5 req/30s without an API key, 50 with one, 2,000 results/page) make a from-scratch API sync of the full historical corpus (250k+ CVEs) take many hours under ideal conditions, and any network error or API downtime forces a retry from an earlier cursor. This makes a fresh instance unusable until polling catches up.
 
 **The Fix:** Feeds with bulk archive sources (OSV GCS bucket, MITRE cvelistV5 ZIP) download the archive themselves on their first run, stream it through the same merge pipeline as incremental polling, and continue from its cursor (PLAN.md §3.3). **NVD does not offer bulk download files** — their [developer documentation](https://nvd.nist.gov/developers/start-here) recommends iterative API calls with `startIndex` pagination. NVD initial population uses the adapter's normal paginated sync with chunked <=120-day windows (see FEED-10). This is slow but there is no alternative.
 
@@ -337,7 +337,7 @@ OSV advisories have a `withdrawn` timestamp field; GHSA advisories have `withdra
 
 ### FEED-18: GHSA Rate Limiting — 1 req/sec with Token Support
 
-GitHub's GraphQL API enforces rate limits per token (5,000 points/hour). The GHSA adapter MUST limit concurrency to 1 concurrent request with a minimum 1-second inter-request delay. On HTTP 429 responses, honor the `Retry-After` header. Without rate limiting, a full GHSA sync during initial backfill exhausts the hourly quota within minutes, and subsequent requests fail for the remainder of the hour.
+GitHub's GraphQL API enforces rate limits per token (5,000 points/hour). The GHSA adapter MUST limit concurrency to 1 concurrent request with a minimum 1-second inter-request delay. `feed.Do` honors `Retry-After`, and `X-RateLimit-Reset` when no requests remain (FEED-31); GitHub sends them with a 403 or a 429. Without rate limiting, a full GHSA sync during initial backfill exhausts the hourly quota within minutes, and subsequent requests fail for the remainder of the hour.
 
 ---
 
@@ -351,7 +351,7 @@ GitHub's GraphQL API enforces rate limits per token (5,000 points/hour). The GHS
 
 **The Lesson:** Internal pagination defeats the handler's crash recovery mechanism. When an adapter fetches all pages internally, the handler cannot persist intermediate progress. Always return one logical page per adapter call and let the handler own the persistence lifecycle.
 
-**The same flaw with a file list:** an index such as MSRC's `changes.csv` names one document per request, so downloading every listed document in one `Fetch()` is internal pagination too. MSRC's first sync lists every file it publishes (10,146 on 2026-11-11); at one request per second that is nearly three hours, and a job is capped at 10 minutes. The first sync could never finish: each job hit the time limit or an HTTP 429, saved nothing, and the next job asked for the same files again, which kept the upstream rate limit in force. Page the list in a fixed order, and when entries can share a sort key (1,179 MSRC files share one timestamp), put a tie-break, such as the path, in the cursor.
+**The same flaw with a file list:** an index such as MSRC's `changes.csv` names one document per request, so downloading every listed document in one `Fetch()` is internal pagination too. MSRC's first sync lists every file it publishes (10,146 on 2026-11-11); at one request per second that is nearly three hours, and a job is capped at 10 minutes. The first sync could never finish: each job hit the time limit or an HTTP 429, saved nothing, and the next job asked for the same files again, which kept the upstream rate limit in force. Page the list in a fixed order, and when entries can share a sort key (1,179 MSRC files share one timestamp), put a tie-break, such as the path, in the cursor. Keep the documents before one that fails, too (FEED-31).
 
 ---
 
@@ -478,6 +478,24 @@ CSAF 2.0 names a note's kind in `notes[].category` (`description`, `summary`, `d
 
 ---
 
+### FEED-31: A Failed Request Must Not Discard What Was Read Before It
+
+**The Flaw:** An adapter needs many requests for one page, or for the next record, and returns an error when one of them fails. What it read before, and how far it got, is lost.
+
+**Why It Matters:** A first import sends thousands of requests to sources that limit them, so refusals are part of its normal course. NVD's records all have recent modification dates: the first 66 of its 120-day windows were empty on 2026-12-25. The adapter walked over them inside one `Fetch()`, almost 7 minutes without an API key, and one 429 sent the next run back to 2002. MSRC, Red Hat, OSV and CSAF index feeds dropped up to 1,000 documents when the last of a page failed. Three more things made it worse: the job queue ran a failed job again after 2 and 4 seconds, against the limit that had just refused it; each of those runs doubled the feed's backoff; and a run that had stored pages counted like one that got nothing, so a walk of 58 short runs would have waited 8.5 hours between most of them.
+
+**The Fix:**
+- Send every request with `feed.Do`. It waits as long as the source asks and tries again, within a bound, and it gives a `feed.BusyError` that carries the wait to the feed's backoff.
+- When a page takes one request for each record and one fails, return the records before it, a cursor at the last of them, and the error in `FetchResult.Interrupted`. When there are none, return the error.
+- NEVER walk over an empty part of a source inside `Fetch()`. Return it as a page with `FetchResult.PassedEmpty`, so that its cursor is saved. Set it only in a walk that ends by itself, because the handler's rule that an empty page ends the run is what stops one that does not.
+- `Incomplete` is for another case: the page has records that could not be read, so the cursor MUST stay before it.
+- Where an adapter tells "the source holds nothing" from "the source holds none of these" by whether a pass has got a record, do not save a position before the first one.
+- A feed job has one attempt (`FeedScheduleEntry.Attempts`).
+
+**The Lesson:** Ask of each request in a loop what is lost if this one fails, and of each failure whether the next try starts further on. A retry policy that does not know the answer treats slow progress as an outage.
+
+---
+
 ### Review Checklist
 
 When building or reviewing a feed adapter, verify each of the following:
@@ -500,6 +518,7 @@ When building or reviewing a feed adapter, verify each of the following:
 - [ ] **NVD 120-day chunking** — time ranges exceeding 120 days split into sequential windows (FEED-10)
 - [ ] **Rate limiter dynamic** — rate configured based on API key presence (FEED-11)
 - [ ] **One page per Fetch()** — adapter returns one logical page; handler persists between pages (FEED-19)
+- [ ] **Failed request keeps the rest** — every request goes through `feed.Do`; a page of one request per record returns what it read with `Interrupted`; an empty part of the source is a page with `PassedEmpty` (FEED-31)
 - [ ] **Response body drained** — `io.Copy(io.Discard, resp.Body)` after `json.Decoder` use (FEED-20)
 - [ ] **Upstream JSON decoded with v1** — feed adapters import `encoding/json`, not `encoding/json/v2` (FEED-24)
 - [ ] **Text-parsed scores are finite** — every score from `strconv.ParseFloat` or gjson `Float()` is dropped with a warning when NaN or ±Inf (FEED-25)
@@ -3518,6 +3537,7 @@ These findings were predictive. Many proved accurate when implementation began; 
 | 2026-12-25 | Active owners of an organisation | API (API-18 updated) | Design — a rule that one row of several must stay needs the rows it relies on held, not only counted |
 | 2026-12-25 | Email deliveries to several recipients | Notification (NOTIFY-34; NOTIFY-16 updated) | Empirical — review of email delivery; each case was reproduced by a failing test |
 | 2026-12-25 | Review of what feed adapters pass over | Feeds (FEED-30) | Source trace and tests — in every adapter, a record that could not be read, or that had no ID, was passed over with a log line at most while the run succeeded |
+| 2026-12-25 | First imports that made no progress | Feeds (FEED-31) | Empirical — NVD's first 66 windows were empty and none was saved; tests with sources that refuse the fourth request of each run never finished a walk |
 
 ## A.3 Meta-Observations on the Review Process
 
@@ -3557,7 +3577,7 @@ All pitfalls by domain, with entry count and key themes. For detailed status per
 
 | Section | Entries | Key Themes |
 |---------|---------|------------|
-| §1 Feed Adapters | FEED-1 – FEED-30 | Streaming JSON (Token/More), ZIP temp-file bridging, timestamp parsing, null bytes, alias PK resolution, NVD rate limits/cursors, one-page-per-Fetch, response body drain, range dedupe and withdrawal semantics, upstream JSON kept on v1 `encoding/json`, non-finite scores dropped, one source ID per CVE, CSAF note `category`, cursors that never pass unread records, date filters that compare the publication date |
+| §1 Feed Adapters | FEED-1 – FEED-31 | Streaming JSON (Token/More), ZIP temp-file bridging, timestamp parsing, null bytes, alias PK resolution, NVD rate limits/cursors, one-page-per-Fetch, response body drain, range dedupe and withdrawal semantics, upstream JSON kept on v1 `encoding/json`, non-finite scores dropped, one source ID per CVE, CSAF note `category`, cursors that never pass unread records, shorter pages that keep what was read before a failed request, date filters that compare the publication date |
 | §2 Database & Query | DB-1 – DB-30 | EPSS two-statement pattern + advisory locks, FTS isolation, RLS dual-layer (org_id + SET LOCAL), transaction helper selection, IS DISTINCT FROM guards, CREATE INDEX CONCURRENTLY, soft-delete partial indexes, ANY() arrays, nullable zero-value, bounded btree keys over feed text, cleanup deletes and upserts safe against a concurrent writer, literal prefixes without LIKE |
 | §3 Auth & Security | AUTH-1 – AUTH-38 | JWT WithValidMethods, argon2 semaphore (non-blocking), refresh JTI + theft detection, OAuth state/nonce, API keys (opaque + sha256), webhook HMAC + redirect SSRF, identity by provider_user_id, atomic token consumption, security code dedup, enumeration-safe error paths, in-memory state eviction/normalization, DBSC status codes and single-use challenges, registration bound by challenge and refresh cookie, no session end from unauthenticated refusals, 503 for server faults, earlier session ended on hand-over to another identity, org-configured identity provider URLs fetched only through the SSRF-safe client, credential-bearing request IDs replaced before adoption |
 | §4 API & HTTP | API-1 – API-19 | WithoutCancel for background goroutines, PATCH pointer types, RequestSize + Slowloris timeouts, keyset pagination composite cursor, pgx SimpleProtocol, unique constraint → 409, PATCH/POST validation parity, API contract consistency, admin dynamic resource discovery, commit-order polling cursor, fresh context for in-process dispatch, one decoder for a value validated and used in different places, validator and decoder agreeing on member names (security: API-15), `UnmarshalJSONFrom` for v2 strictness, `omitzero` + `nullable:"false"`, own wording for json/v2 errors |

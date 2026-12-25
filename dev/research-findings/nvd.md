@@ -17,7 +17,7 @@
 
 - **Unauthenticated:** 5 req / 30-second rolling window → 6-second inter-request delay
 - **Authenticated:** 50 req / 30-second rolling window → 0.6-second inter-request delay
-- **Rate limit exceeded:** HTTP **403** (not 429). Response body has `"message"` JSON field. No `Retry-After` header documented — use exponential backoff.
+- **Rate limit exceeded:** documented as HTTP **403**, with a `"message"` JSON field in the body. HTTP **429** was seen on 2026-12-25 from an address without an API key, after 10 to 18 requests at the 6-second pace; in another session of the same day about 170 requests at that pace met no 429. No `Retry-After` header is documented.
 - **NVD sync guidance:** No more than one automated incremental sync per 2 hours.
 
 ## Response Structure
@@ -101,7 +101,7 @@ metrics: {
 1. **`apiKey` header case-sensitive** — `apikey`/`ApiKey` silently ignored → requests treated as unauthenticated → immediate 403 blocks at authenticated rate
 2. **`+` in timestamp params must be percent-encoded** — use `url.Values` not string concat
 3. **`baseSeverity` location differs by CVSS version** — V2: outside `cvssData`; V3+: inside
-4. **Rate limit returns HTTP 403, not 429** — check `message` header/body to distinguish from auth error
+4. **Rate limit returns HTTP 403 or 429** — check `message` header/body to distinguish from auth error
 5. **`vulnerabilities` array elements are wrapped** — `{"cve": {...}}`, not raw CVE objects
 6. **`Rejected` status requires tombstone** — exact string, title case, `IsWithdrawn = true`
 7. **NVD enrichment backlog** — recently published CVEs may have no CVSS for weeks/months

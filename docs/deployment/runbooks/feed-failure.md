@@ -9,7 +9,7 @@
 - The `cvertops_feed_errors_total` metric grows
 - The alert `FeedRecordsLeftOut` fires: runs succeed but leave out records (see [Records Left Out](#records-left-out))
 
-After each failure the server waits longer before the next run, up to 8.5 hours. That is not a pause: the feed stays "Failing" and the alert keeps firing until a run succeeds.
+After each failure the server waits longer before the next run, from 1 minute up to 8.5 hours, and at least as long as the source asks. That is not a pause: the feed stays "Failing" and the alert keeps firing until a run succeeds. A run that stored some records before it failed counts as the first failure, because the next run continues where it stopped. So a feed whose first import is interrupted again and again shows one failure and waits 1 minute each time.
 
 ## Diagnosis
 
@@ -39,7 +39,7 @@ docker compose -f docker/compose.yml -f docker/compose.prod.yml \
 
 | Error | Cause | Fix |
 |-------|-------|-----|
-| `429 Too Many Requests` | Upstream rate limit exceeded | Wait for backoff to expire; check `NVD_API_KEY` is set |
+| `the source is busy: HTTP 429`, also 502, 503 or 504 | The upstream rate limit is exceeded, or the source is overloaded. The run had already waited and tried again up to three times. What it read before is stored | Nothing: the next run continues there. For NVD, check that `NVD_API_KEY` is set. Another program that uses the source from the same address can count towards the same limit |
 | `timeout` | Upstream server slow/down | Check upstream status page; increase timeout if persistent |
 | `connection refused` | Network/DNS issue | Check DNS resolution and outbound connectivity |
 | `403 Forbidden` | API key invalid or expired | Rotate API key in `.env` |
@@ -97,7 +97,7 @@ curl -X POST -b "access_token=$ACCESS_TOKEN" -H "X-Requested-By: CVErt-Ops" \
 
 ### Trigger a Manual Fetch
 
-This also runs a paused feed once, and leaves it paused. A first load that needs more than one 10-minute job continues only when you trigger it again or resume the feed.
+This runs the feed at once, even while it waits after a failure, and does not repeat a run that fails. It also runs a paused feed once, and leaves it paused. A first load that needs more than one 10-minute job continues only when you trigger it again or resume the feed.
 
 ```bash
 curl -X POST -b "access_token=$ACCESS_TOKEN" -H "X-Requested-By: CVErt-Ops" \

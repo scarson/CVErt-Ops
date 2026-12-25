@@ -307,8 +307,7 @@ func TestFetch_PassPagesThroughChangesAndResumes(t *testing.T) {
 	wantCVEs(t, "next pass, page 1", patchIDs(result), "CVE-2026-0008", "CVE-2026-0005")
 }
 
-// A page of CVEs the API does not hold gives no patches, and the ingest handler
-// ends a run at a page with none, so the page after it is fetched as well.
+// Changes that the API does not hold are passed over within a page.
 func TestFetch_PassesOverPagesTheAPIDoesNotHold(t *testing.T) {
 	t.Parallel()
 	s := &redHatServer{notHeld: map[string]bool{"CVE-2026-0001": true, "CVE-2026-0002": true, "CVE-2026-0003": true, "CVE-2026-0005": true, "CVE-2026-0006": true}}
@@ -419,7 +418,7 @@ func TestFetch_PassMovesThroughALongRunTheAPIDoesNotHold(t *testing.T) {
 
 	a.pageSize = changesPageSize
 	result, cur = mustFetch(t, a, cur)
-	if len(result.Patches) != 0 || result.LastPage || cur.ChangedCVE != ids[maxNotHeldPerFetch] {
+	if len(result.Patches) != 0 || result.LastPage || !result.PassedEmpty || cur.ChangedCVE != ids[maxNotHeldPerFetch] {
 		t.Fatalf("within the run: %d patches, LastPage %v, cursor %+v, want none, more pages and a position at %s", len(result.Patches), result.LastPage, cur, ids[maxNotHeldPerFetch])
 	}
 	result, _ = mustFetch(t, adapterFor(t, s), cur)
@@ -497,17 +496,19 @@ func TestFetch_FailsOnADetailWithoutAName(t *testing.T) {
 	}
 }
 
-// Anything but a 404 on one CVE fails the page, so the cursor stays before it.
+// Anything but a 404 on one CVE ends the page, so the cursor stays before it.
 func TestFetch_PassFailsOnADetailError(t *testing.T) {
 	t.Parallel()
 	s := &redHatServer{
 		csv:     row("CVE-2026-0002", noon) + "\n" + row("CVE-2026-0001", noon.Add(-time.Minute)),
 		failing: map[string]bool{"CVE-2026-0002": true},
 	}
-	in, _ := json.Marshal(Cursor{ChangedAt: noon.Add(-time.Hour), CaughtUp: true})
-	result, err := adapterFor(t, s).Fetch(context.Background(), in)
-	if err == nil || !strings.Contains(err.Error(), "detail CVE-2026-0002 HTTP 500") {
-		t.Errorf("Fetch = %+v, %v, want an error naming CVE-2026-0002", result, err)
+	result, next := mustFetch(t, adapterFor(t, s), Cursor{ChangedAt: noon.Add(-time.Hour), CaughtUp: true})
+	if err := result.Interrupted; err == nil || !strings.Contains(err.Error(), "detail CVE-2026-0002 HTTP 500") {
+		t.Errorf("page interrupted by %v, want an error naming CVE-2026-0002", err)
+	}
+	if next.ChangedCVE != "CVE-2026-0001" {
+		t.Errorf("cursor = %+v, want one at CVE-2026-0001", next)
 	}
 }
 

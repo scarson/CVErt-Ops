@@ -9,12 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/scarson/cvert-ops/internal/testutil/defaultlog"
@@ -474,52 +476,75 @@ func TestApply_AppliesFinalShortBatch(t *testing.T) {
 	}
 }
 
+// timedBody is a response body that fails once its request's context has ended, as a
+// body read from a connection does. The client's timeout ends that context.
+type timedBody struct {
+	io.Reader
+	ctx context.Context //nolint:containedctx // the request's context, which bounds the body
+}
+
+func (b timedBody) Read(p []byte) (int, error) {
+	if err := b.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return b.Reader.Read(p)
+}
+
+func (timedBody) Close() error { return nil }
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 // The feed client's timeout covers reading the response body. Applying rows
 // must not count against it, or a slow apply fails the download partway
-// through the file.
+// through the file. The clock is the bubble's, so only the slow apply takes time.
 func TestApply_SlowApplyDoesNotHitClientTimeout(t *testing.T) {
 	t.Parallel()
 
 	// Enough distinct rows that the compressed body is far larger than the
-	// buffers between the socket and the CSV reader.
+	// buffers between the body and the CSV reader.
 	rows := make([]string, 20000)
 	for i := range rows {
 		rows[i] = fmt.Sprintf("CVE-2024-%d,0.%05d,0.5", 10000+i, (i*7919)%100000)
 	}
 	body := makeEPSSGzip(t, rows)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/gzip")
-		w.Write(body) //nolint:errcheck,gosec // test helper
-	}))
-	defer srv.Close()
+	synctest.Test(t, func(t *testing.T) {
+		const clientTimeout = 300 * time.Millisecond
+		applied := 0
+		slept := false
+		adapter := &Adapter{
+			client: feed.WrapClientWithUA(&http.Client{
+				Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": {"application/gzip"}},
+						Body:       timedBody{Reader: bytes.NewReader(body), ctx: r.Context()},
+						Request:    r,
+					}, nil
+				}),
+				Timeout: clientTimeout,
+			}),
+			rateLimiter: rate.NewLimiter(rate.Inf, 1),
+			batchSize:   100,
+			applyBatchFn: func(_ context.Context, _ *sql.DB, rows []scoreRow, _ time.Time) error {
+				if !slept {
+					slept = true
+					time.Sleep(2 * clientTimeout)
+				}
+				applied += len(rows)
+				return nil
+			},
+		}
 
-	const clientTimeout = 300 * time.Millisecond
-	applied := 0
-	slept := false
-	adapter := &Adapter{
-		client: feed.WrapClientWithUA(&http.Client{
-			Transport: reroute.To(srv.URL),
-			Timeout:   clientTimeout,
-		}),
-		rateLimiter: rate.NewLimiter(rate.Inf, 1),
-		batchSize:   100,
-		applyBatchFn: func(_ context.Context, _ *sql.DB, rows []scoreRow, _ time.Time) error {
-			if !slept {
-				slept = true
-				time.Sleep(2 * clientTimeout)
-			}
-			applied += len(rows)
-			return nil
-		},
-	}
-
-	if _, err := adapter.Apply(context.Background(), nil, nil); err != nil {
-		t.Fatalf("Apply: %v", err)
-	}
-	if applied != len(rows) {
-		t.Errorf("applied %d rows, want %d", applied, len(rows))
-	}
+		if _, err := adapter.Apply(t.Context(), nil, nil); err != nil {
+			t.Fatalf("Apply: %v", err)
+		}
+		if applied != len(rows) {
+			t.Errorf("applied %d rows, want %d", applied, len(rows))
+		}
+	})
 }
 
 // latestScores keeps one score per CVE ID, the last one in the batch, which is

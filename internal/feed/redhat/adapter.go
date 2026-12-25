@@ -63,6 +63,9 @@ const (
 type Cursor struct {
 	// Page is the next list page of the walk.
 	Page int `json:"page,omitempty"`
+	// PageRead is how many entries of that list page the walk has read. The list is newest
+	// first, so CVEs added since then move entries back, and some are read again.
+	PageRead int `json:"page_read,omitempty"`
 	// ChangedAt and ChangedCVE name the last change merged. Changes are merged
 	// in (time, CVE ID) order, and several can share a time. Between passes
 	// ChangedAt is where the next pass starts, and ChangedCVE is empty.
@@ -84,6 +87,7 @@ type Adapter struct {
 	rateLimiter *rate.Limiter
 	log         *slog.Logger
 	pageSize    int // changed CVEs per page
+	pageBudget  time.Duration
 
 	// changes is the changes.csv of the current pass, held so that a run of
 	// several pages downloads it once. The ingest handler makes an adapter per run.
@@ -100,6 +104,7 @@ func New(client *http.Client) *Adapter {
 		rateLimiter: rate.NewLimiter(rate.Every(500*time.Millisecond), 1),
 		log:         slog.Default(),
 		pageSize:    changesPageSize,
+		pageBudget:  feed.PageBudget,
 	}
 }
 
@@ -492,7 +497,9 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 	return a.fetchChangesPage(ctx, cur)
 }
 
-// fetchWalkPage fetches one page of /cve.json, then the detail of each CVE on it.
+// fetchWalkPage fetches one page of /cve.json, then the detail of each CVE on it. Once it
+// has a record it ends at pageBudget or before a detail that cannot be fetched, and the
+// next page continues with that entry.
 func (a *Adapter) fetchWalkPage(ctx context.Context, cur Cursor) (*feed.FetchResult, error) {
 	if cur.NextPass.IsZero() {
 		list, err := a.fetchChanges(ctx)
@@ -515,18 +522,25 @@ func (a *Adapter) fetchWalkPage(ctx context.Context, cur Cursor) (*feed.FetchRes
 
 	var page detailPage
 	notHeld := 0
-	for _, e := range entries {
-		if page.unreadable.TooMany() {
+	read := min(cur.PageRead, len(entries))
+	for _, e := range entries[read:] {
+		if page.unreadable.TooMany() || page.isDue(fetchedAt, a.pageBudget) {
 			break
 		}
 		if err := feed.CheckCVEID(e.CVE); err != nil {
 			page.unreadable.Add(a.log, "redhat: skipping unreadable list entry", err, "cve_id", feed.CutForLog(e.CVE))
+			read++
 			continue
 		}
 		held, err := a.addDetail(ctx, &page, e.CVE)
 		if err != nil {
-			return nil, err
+			if page.empty() {
+				return nil, err
+			}
+			page.interrupted = err
+			break
 		}
+		read++
 		if !held {
 			a.log.WarnContext(ctx, "redhat: detail 404, skipping CVE",
 				slog.String("cve_id", e.CVE))
@@ -537,21 +551,25 @@ func (a *Adapter) fetchWalkPage(ctx context.Context, cur Cursor) (*feed.FetchRes
 		return nil, fmt.Errorf("redhat: the API answered 404 for all %d CVEs on list page %d", notHeld, cur.Page)
 	}
 
-	lastPage := len(entries) < listPageSize
-	cur.Page++
-	if lastPage {
-		cur = Cursor{ChangedAt: cur.NextPass, CaughtUp: true}
+	lastPage := false
+	switch {
+	case read < len(entries):
+		cur.PageRead = read
+	case len(entries) < listPageSize:
+		cur, lastPage = Cursor{ChangedAt: cur.NextPass, CaughtUp: true}, true
+	default:
+		cur.Page, cur.PageRead = cur.Page+1, 0
 	}
 	return newResult(page, fetchedAt, cur, lastPage)
 }
 
 // fetchChangesPage fetches the details of the next CVEs changes.csv lists after
 // the cursor. About one VEX file in eight is for a CVE the API does not hold, and
-// they come in runs longer than a page. The ingest handler ends a run at a page
-// with no patches, so such a page is passed over for the one after it, up to
-// maxNotHeldPerFetch CVEs: a run of them longer than one job has time for would
-// otherwise hold the pass at the same position for good. A run that ends there
-// leaves the rest of the pass to the feed's next run.
+// they come in runs longer than a page. Such a page is passed over for the one after
+// it, up to maxNotHeldPerFetch CVEs: a run of them longer than one job has time for
+// would otherwise hold the pass at the same position for good. Once it has a record, a
+// page ends at pageBudget or before a detail that cannot be fetched, and the next page
+// continues with that change.
 //
 // A pass that asked for minNotHeldToFail CVEs and got no record fails and keeps
 // its position, so an API that answers 404 for everything is reported. Once a
@@ -578,21 +596,24 @@ func (a *Adapter) fetchChangesPage(ctx context.Context, cur Cursor) (*feed.Fetch
 	notHeld := 0
 	for page.empty() && len(pending) > 0 && notHeld < maxNotHeldPerFetch {
 		asked := pending[:min(len(pending), a.pageSize)]
-		pending = pending[len(asked):]
 		for _, c := range asked {
-			if page.unreadable.TooMany() {
+			if page.unreadable.TooMany() || page.isDue(fetchedAt, a.pageBudget) {
 				break
 			}
 			held, err := a.addDetail(ctx, &page, c.cveID)
 			if err != nil {
-				return nil, err
+				if page.empty() {
+					return nil, err
+				}
+				page.interrupted = err
+				break
 			}
 			if !held {
 				notHeld++
 			}
+			cur.ChangedAt, cur.ChangedCVE = c.at, c.cveID
+			pending = pending[1:]
 		}
-		last := asked[len(asked)-1]
-		cur.ChangedAt, cur.ChangedCVE = last.at, last.cveID
 	}
 	if page.empty() && notHeld >= minNotHeldToFail {
 		if !passHasRecord {
@@ -619,6 +640,13 @@ func (a *Adapter) fetchChangesPage(ctx context.Context, cur Cursor) (*feed.Fetch
 type detailPage struct {
 	patches    []feed.CanonicalPatch
 	unreadable feed.UnreadableRecords
+	// interrupted is why the page ends before a detail it was to read.
+	interrupted error
+}
+
+// isDue reports whether a page that began at start has a record and has taken its time.
+func (p *detailPage) isDue(start time.Time, budget time.Duration) bool {
+	return !p.empty() && time.Since(start) >= budget
 }
 
 // empty reports whether the API has served no detail record for the page.
@@ -686,8 +714,12 @@ func newResult(page detailPage, fetchedAt time.Time, next Cursor, lastPage bool)
 		return nil, fmt.Errorf("redhat: marshal cursor: %w", err)
 	}
 	return &feed.FetchResult{
-		Patches:    page.patches,
-		Unreadable: page.unreadable,
+		Patches:     page.patches,
+		Unreadable:  page.unreadable,
+		Interrupted: page.interrupted,
+		// Only CVEs that the API does not hold make a page empty. The list ends, and so
+		// does changes.csv.
+		PassedEmpty: page.empty() && !lastPage,
 		SourceMeta: feed.SourceMeta{
 			SourceName: SourceName,
 			FetchedAt:  fetchedAt,
@@ -713,7 +745,7 @@ func (a *Adapter) fetchList(ctx context.Context, page int) ([]listEntry, error) 
 	req.URL.RawQuery = q.Encode()
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := a.client.Do(req) //nolint:gosec // URL constructed from constant base
+	resp, err := feed.Do(a.client, req)
 	if err != nil {
 		return nil, fmt.Errorf("redhat: fetch list: %w", err)
 	}
@@ -740,7 +772,7 @@ func (a *Adapter) fetchDetail(ctx context.Context, cveID string) (*feed.Canonica
 	}
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := a.client.Do(req) //nolint:gosec // URL constructed from constant base + CVE ID
+	resp, err := feed.Do(a.client, req)
 	if err != nil {
 		return nil, fmt.Errorf("redhat: fetch detail %s: %w", cveID, err)
 	}

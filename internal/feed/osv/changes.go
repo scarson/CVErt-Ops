@@ -48,10 +48,17 @@ type Cursor struct {
 	After string `json:"after,omitempty"`
 }
 
+// recordPage is one page of all.zip, or of the advisories that changed.
+type recordPage struct {
+	feed.ArchivePage
+	// interrupted is why the page ends before an advisory it was to read.
+	interrupted error
+}
+
 // backfillPage returns the next page of all.zip. The first page reads the
 // newest time in modified_id.csv before downloading the archive; when the
 // archive is read, the next pass starts from that time less rescanWindow.
-func (a *Adapter) backfillPage(ctx context.Context, cur Cursor) (*feed.ArchivePage, Cursor, error) {
+func (a *Adapter) backfillPage(ctx context.Context, cur Cursor) (*recordPage, Cursor, error) {
 	snapshot := cur.Snapshot
 	if cur.After == "" {
 		newest, err := a.newestChange(ctx)
@@ -68,9 +75,9 @@ func (a *Adapter) backfillPage(ctx context.Context, cur Cursor) (*feed.ArchivePa
 		return nil, Cursor{}, err
 	}
 	if page.Done {
-		return page, Cursor{LastModified: snapshot.Add(-rescanWindow)}, nil
+		return &recordPage{ArchivePage: *page}, Cursor{LastModified: snapshot.Add(-rescanWindow)}, nil
 	}
-	return page, Cursor{Snapshot: snapshot, After: page.Last}, nil
+	return &recordPage{ArchivePage: *page}, Cursor{Snapshot: snapshot, After: page.Last}, nil
 }
 
 // changesPage returns the next page of advisories listed in modified_id.csv
@@ -82,7 +89,10 @@ func (a *Adapter) backfillPage(ctx context.Context, cur Cursor) (*feed.ArchivePa
 // for more than feed.MaxLeftOutRecords and none was there, it fails instead: a bucket whose
 // layout changed looks like that. A pass that has got a record goes on, because its end is
 // fixed: failed there, it would ask for the same missing advisories on every run.
-func (a *Adapter) changesPage(ctx context.Context, cur Cursor) (*feed.ArchivePage, Cursor, error) {
+//
+// Once the pass has a record, a page ends at pageBudget or before an advisory that cannot
+// be fetched, and the next page continues with that advisory.
+func (a *Adapter) changesPage(ctx context.Context, cur Cursor) (*recordPage, Cursor, error) {
 	changes, err := a.readChanges(ctx, cur.LastModified)
 	if err != nil {
 		return nil, Cursor{}, err
@@ -90,7 +100,7 @@ func (a *Adapter) changesPage(ctx context.Context, cur Cursor) (*feed.ArchivePag
 	snapshot := cur.Snapshot
 	if snapshot.IsZero() {
 		if len(changes) == 0 {
-			return &feed.ArchivePage{Done: true}, Cursor{LastModified: cur.LastModified}, nil
+			return &recordPage{ArchivePage: feed.ArchivePage{Done: true}}, Cursor{LastModified: cur.LastModified}, nil
 		}
 		snapshot = changes[0].modified
 	}
@@ -108,13 +118,26 @@ func (a *Adapter) changesPage(ctx context.Context, cur Cursor) (*feed.ArchivePag
 	if i < len(keys) && keys[i] == cur.After {
 		i++
 	}
-	page := new(feed.ArchivePage)
+	page := new(recordPage)
 	missing := 0
+	started, first := time.Now(), i
+	// Fetch returns a position within a pass only once the pass has got a record.
+	passHasRecord := cur.After != ""
 	for ; i < len(keys) && len(page.Patches) < a.pager.PageSize && !page.Unreadable.TooMany(); i++ {
+		canEnd := passHasRecord && i > first
+		if canEnd && time.Since(started) >= a.pageBudget {
+			break
+		}
 		patch, unreadable, err := a.fetchRecord(ctx, keys[i])
+		if err != nil {
+			if !canEnd {
+				return nil, Cursor{}, err
+			}
+			page.interrupted = err
+			break
+		}
+		passHasRecord = passHasRecord || patch != nil || unreadable != nil
 		switch {
-		case err != nil:
-			return nil, Cursor{}, err
 		case unreadable != nil:
 			page.Unreadable.Add(slog.Default(), "skipping unreadable OSV advisory", unreadable,
 				"feed", SourceName, "advisory", feed.CutForLog(keys[i]))
@@ -130,8 +153,6 @@ func (a *Adapter) changesPage(ctx context.Context, cur Cursor) (*feed.ArchivePag
 	if missing > feed.MaxLeftOutRecords+1 {
 		slog.WarnContext(ctx, "OSV advisories missing from the bucket", "feed", SourceName, "count", missing)
 	}
-	// Fetch returns a position within a pass only once the pass has got a record.
-	passHasRecord := cur.After != "" || len(page.Patches) > 0 || page.Unreadable.Count > 0
 	if missing > feed.MaxLeftOutRecords && !passHasRecord {
 		return nil, Cursor{}, fmt.Errorf("osv: the bucket has none of the %d changed advisories asked for", missing)
 	}
@@ -204,7 +225,7 @@ func (a *Adapter) readModifiedIDs(ctx context.Context, visit func(change) error)
 	if err != nil {
 		return fmt.Errorf("osv: read modified_id.csv: %w", err)
 	}
-	resp, err := a.client.Do(req) //nolint:gosec // G704: URL is a fixed bucket constant
+	resp, err := feed.Do(a.client, req)
 	if err != nil {
 		return fmt.Errorf("osv: read modified_id.csv: %w", err)
 	}
@@ -269,7 +290,7 @@ func (a *Adapter) fetchRecord(ctx context.Context, key string) (patch *feed.Cano
 	if err != nil {
 		return nil, nil, fmt.Errorf("osv: fetch %s: %w", key, err)
 	}
-	resp, err := a.client.Do(req) //nolint:gosec // G704: URL is the fixed bucket plus an escaped object name
+	resp, err := feed.Do(a.client, req)
 	if err != nil {
 		return nil, nil, fmt.Errorf("osv: fetch %s: %w", key, err)
 	}

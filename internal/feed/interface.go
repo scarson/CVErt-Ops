@@ -41,6 +41,16 @@ type FetchResult struct {
 	// JSON in the middle of a page. It is nil when the whole page was read. The handler
 	// merges Patches and then fails the run, which keeps the cursor that reads this page.
 	Incomplete error
+	// Interrupted says why the page ends before the adapter meant it to, such as a request
+	// for one more record that failed. Patches and NextCursor are a whole page all the same,
+	// a shorter one: the handler stores both and then fails the run, so the next run starts
+	// with the record that failed. An adapter that has read nothing returns an error instead.
+	Interrupted error
+	// PassedEmpty says that a page without records covers a part of the source that holds
+	// none, and that NextCursor is past it. The handler then goes on to the next page. It
+	// ends the run at any other page without records, so an adapter sets PassedEmpty only
+	// in a walk whose pages come to an end by themselves.
+	PassedEmpty bool
 	// SourceMeta contains metadata about the fetch operation.
 	SourceMeta SourceMeta
 	// NextCursor is the opaque cursor for the next Fetch call.

@@ -717,7 +717,7 @@ func TestMFAChallenge_CreateAndVerifyEmailOTP(t *testing.T) {
 	codeHash := hashCode(code)
 	expiresAt := time.Now().Add(10 * time.Minute)
 
-	err = s.CreateEmailOTPChallenge(ctx, user.ID, codeHash, expiresAt)
+	err = s.CreateEmailOTPChallenge(ctx, user.ID, codeHash, expiresAt, 5)
 	if err != nil {
 		t.Fatalf("CreateEmailOTPChallenge: %v", err)
 	}
@@ -745,13 +745,13 @@ func TestMFAChallenge_SingleActiveCode(t *testing.T) {
 	code2 := hashCode("222222")
 	expiresAt := time.Now().Add(10 * time.Minute)
 
-	err = s.CreateEmailOTPChallenge(ctx, user.ID, code1, expiresAt)
+	err = s.CreateEmailOTPChallenge(ctx, user.ID, code1, expiresAt, 5)
 	if err != nil {
 		t.Fatalf("CreateEmailOTPChallenge (first): %v", err)
 	}
 
-	// Creating a second challenge should delete the first.
-	err = s.CreateEmailOTPChallenge(ctx, user.ID, code2, expiresAt)
+	// Creating a second challenge makes the first unusable.
+	err = s.CreateEmailOTPChallenge(ctx, user.ID, code2, expiresAt, 5)
 	if err != nil {
 		t.Fatalf("CreateEmailOTPChallenge (second): %v", err)
 	}
@@ -789,7 +789,7 @@ func TestMFAChallenge_ExpiredCode(t *testing.T) {
 	// Already expired.
 	expiresAt := time.Now().Add(-1 * time.Minute)
 
-	err = s.CreateEmailOTPChallenge(ctx, user.ID, code, expiresAt)
+	err = s.CreateEmailOTPChallenge(ctx, user.ID, code, expiresAt, 5)
 	if err != nil {
 		t.Fatalf("CreateEmailOTPChallenge: %v", err)
 	}
@@ -817,7 +817,7 @@ func TestMFAChallenge_AttemptExhaustion(t *testing.T) {
 	wrongHash := hashCode("000000")
 	expiresAt := time.Now().Add(10 * time.Minute)
 
-	err = s.CreateEmailOTPChallenge(ctx, user.ID, correctHash, expiresAt)
+	err = s.CreateEmailOTPChallenge(ctx, user.ID, correctHash, expiresAt, 5)
 	if err != nil {
 		t.Fatalf("CreateEmailOTPChallenge: %v", err)
 	}
@@ -833,7 +833,7 @@ func TestMFAChallenge_AttemptExhaustion(t *testing.T) {
 		}
 	}
 
-	// Now even the correct code should fail — challenge deleted after max attempts.
+	// Now even the correct code should fail — the challenge is unusable after max attempts.
 	ok, _, err := s.VerifyEmailOTPChallenge(ctx, user.ID, correctHash, 3)
 	if err != nil {
 		t.Fatalf("VerifyEmailOTPChallenge (correct after exhaust): %v", err)
@@ -857,7 +857,7 @@ func TestStore_VerifyEmailOTP_ExhaustedReturnsBool(t *testing.T) {
 	wrongHash := hashCode("000000")
 	expiresAt := time.Now().Add(10 * time.Minute)
 
-	err = s.CreateEmailOTPChallenge(ctx, user.ID, correctHash, expiresAt)
+	err = s.CreateEmailOTPChallenge(ctx, user.ID, correctHash, expiresAt, 5)
 	if err != nil {
 		t.Fatalf("CreateEmailOTPChallenge: %v", err)
 	}
@@ -888,8 +888,8 @@ func TestStore_VerifyEmailOTP_ExhaustedReturnsBool(t *testing.T) {
 		t.Error("final wrong attempt should return exhausted=true")
 	}
 
-	// After exhaustion, correct code should fail (challenge deleted) and not be exhausted
-	// (no challenge to exhaust).
+	// After exhaustion, correct code should fail (challenge unusable) and not be exhausted
+	// (no usable challenge to exhaust).
 	matched, exhausted, err = s.VerifyEmailOTPChallenge(ctx, user.ID, correctHash, 3)
 	if err != nil {
 		t.Fatalf("VerifyEmailOTPChallenge (correct after exhaust): %v", err)
@@ -898,7 +898,7 @@ func TestStore_VerifyEmailOTP_ExhaustedReturnsBool(t *testing.T) {
 		t.Error("expected correct code to fail after attempt exhaustion")
 	}
 	if exhausted {
-		t.Error("expected exhausted=false when no challenge exists")
+		t.Error("expected exhausted=false when no challenge can be used")
 	}
 }
 
@@ -926,7 +926,7 @@ func TestMFAChallenge_RateLimiting(t *testing.T) {
 
 	// Create a few challenges.
 	for i := 0; i < 3; i++ {
-		err = s.CreateEmailOTPChallenge(ctx, user.ID, hashCode("code"+string(rune('0'+i))), expiresAt)
+		err = s.CreateEmailOTPChallenge(ctx, user.ID, hashCode("code"+string(rune('0'+i))), expiresAt, 5)
 		if err != nil {
 			t.Fatalf("CreateEmailOTPChallenge (%d): %v", i, err)
 		}
@@ -1192,20 +1192,21 @@ func TestMFAChallenge_DeleteExpired(t *testing.T) {
 		t.Fatalf("CreateUser: %v", err)
 	}
 
-	// Create an expired challenge.
+	// Create an expired challenge, sent more than a day ago.
 	expiredHash := hashCode("expired-code")
-	err = s.CreateEmailOTPChallenge(ctx, user.ID, expiredHash, time.Now().Add(-1*time.Minute))
+	err = s.CreateEmailOTPChallenge(ctx, user.ID, expiredHash, time.Now().Add(-1*time.Minute), 5)
 	if err != nil {
 		t.Fatalf("CreateEmailOTPChallenge (expired): %v", err)
 	}
+	backdateChallenges(t, ctx, s, user.ID, 25*time.Hour)
 
-	// Create a valid challenge (different user to avoid single-active-code deletion).
+	// Create a valid challenge (different user: a user has one usable code).
 	user2, err := s.CreateUser(ctx, "otp-cleanup2@example.com", "OTP Cleanup2", "$argon2id$stub", 2)
 	if err != nil {
 		t.Fatalf("CreateUser (2): %v", err)
 	}
 	validHash := hashCode("valid-code")
-	err = s.CreateEmailOTPChallenge(ctx, user2.ID, validHash, time.Now().Add(10*time.Minute))
+	err = s.CreateEmailOTPChallenge(ctx, user2.ID, validHash, time.Now().Add(10*time.Minute), 5)
 	if err != nil {
 		t.Fatalf("CreateEmailOTPChallenge (valid): %v", err)
 	}
@@ -1242,7 +1243,7 @@ func TestMFAChallenge_ConcurrentVerification(t *testing.T) {
 	codeHash := hashCode("123456")
 	expiresAt := time.Now().Add(10 * time.Minute)
 
-	err = s.CreateEmailOTPChallenge(ctx, user.ID, codeHash, expiresAt)
+	err = s.CreateEmailOTPChallenge(ctx, user.ID, codeHash, expiresAt, 5)
 	if err != nil {
 		t.Fatalf("CreateEmailOTPChallenge: %v", err)
 	}
@@ -1278,7 +1279,7 @@ func TestMFAChallenge_ConcurrentVerification(t *testing.T) {
 	}
 }
 
-func TestMFAChallenge_DeleteAllUserChallenges(t *testing.T) {
+func TestResetUserMFA_EndsCodesAndRememberedDevices(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -1289,7 +1290,7 @@ func TestMFAChallenge_DeleteAllUserChallenges(t *testing.T) {
 	}
 
 	// Create both an email OTP challenge and a remember-device token.
-	err = s.CreateEmailOTPChallenge(ctx, user.ID, hashCode("123456"), time.Now().Add(10*time.Minute))
+	err = s.CreateEmailOTPChallenge(ctx, user.ID, hashCode("123456"), time.Now().Add(10*time.Minute), 5)
 	if err != nil {
 		t.Fatalf("CreateEmailOTPChallenge: %v", err)
 	}
@@ -1298,19 +1299,17 @@ func TestMFAChallenge_DeleteAllUserChallenges(t *testing.T) {
 		t.Fatalf("CreateRememberDeviceToken: %v", err)
 	}
 
-	// Delete all challenges for the user.
-	err = s.DeleteAllUserChallenges(ctx, user.ID)
-	if err != nil {
-		t.Fatalf("DeleteAllUserChallenges: %v", err)
+	if _, err = s.ResetUserMFA(ctx, user.ID); err != nil {
+		t.Fatalf("ResetUserMFA: %v", err)
 	}
 
-	// Email OTP should fail (no challenge).
+	// Email OTP should fail (its challenge is unusable).
 	ok, _, err := s.VerifyEmailOTPChallenge(ctx, user.ID, hashCode("123456"), 3)
 	if err != nil {
 		t.Fatalf("VerifyEmailOTPChallenge: %v", err)
 	}
 	if ok {
-		t.Error("expected email OTP verification to fail after DeleteAllUserChallenges")
+		t.Error("expected email OTP verification to fail after ResetUserMFA")
 	}
 
 	// Remember-device token should fail.
@@ -1319,7 +1318,10 @@ func TestMFAChallenge_DeleteAllUserChallenges(t *testing.T) {
 		t.Fatalf("ValidateRememberDeviceToken: %v", err)
 	}
 	if ok {
-		t.Error("expected remember-device validation to fail after DeleteAllUserChallenges")
+		t.Error("expected remember-device validation to fail after ResetUserMFA")
+	}
+	if n := countRows(t, ctx, s, `SELECT count(*) FROM mfa_challenges WHERE user_id = $1 AND challenge_type = 'remember_device'`, user.ID); n != 0 {
+		t.Errorf("remembered devices stored after ResetUserMFA = %d, want 0", n)
 	}
 }
 
@@ -2083,7 +2085,7 @@ func TestStore_ResetUserMFA(t *testing.T) {
 
 	// Create an email OTP challenge.
 	codeHash := sha256.Sum256([]byte("123456"))
-	if err := s.CreateEmailOTPChallenge(ctx, user.ID, hex.EncodeToString(codeHash[:]), time.Now().Add(10*time.Minute)); err != nil {
+	if err := s.CreateEmailOTPChallenge(ctx, user.ID, hex.EncodeToString(codeHash[:]), time.Now().Add(10*time.Minute), 5); err != nil {
 		t.Fatalf("CreateEmailOTPChallenge: %v", err)
 	}
 
@@ -2138,7 +2140,7 @@ func TestStore_ResetUserMFA(t *testing.T) {
 		t.Errorf("expected 0 recovery codes after reset, got %d", unusedCodes)
 	}
 
-	// Assert: no challenges (email OTP + remember device both gone).
+	// Assert: the remembered device is gone.
 	valid, err := s.ValidateRememberDeviceToken(ctx, user.ID, hex.EncodeToString(tokenHash[:]))
 	if err != nil {
 		t.Fatalf("ValidateRememberDeviceToken after reset: %v", err)

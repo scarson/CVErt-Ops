@@ -131,43 +131,8 @@ func (srv *Server) mfaChallengeHandler(ctx context.Context, input *mfaChallengeI
 		return out, nil
 	}
 
-	// Email OTP: generate code, store hash, send email.
-	// Rate-limit: max N codes per hour per user.
-	since := time.Now().Add(-1 * time.Hour)
-	count, countErr := srv.store.CountRecentEmailOTPChallenges(ctx, claims.UserID, since)
-	if countErr != nil {
-		slog.ErrorContext(ctx, "mfa-challenge: count recent OTPs", "error", countErr)
-		return nil, huma.Error500InternalServerError("internal error")
-	}
-	if count >= int64(srv.cfg.MFAEmailOTPMaxPerHour) {
-		if srv.eventWriter != nil {
-			srv.eventWriter.Write(ctx, secure.Event{
-				Type:     secure.EventMFAEmailOTPRateLimited,
-				Severity: secure.SeverityWarning,
-				ActorIP:  clientIP(ctx),
-				UserID:   &claims.UserID,
-			})
-		}
-		return nil, hourlyMailLimitError("too many email OTP requests — try again later")
-	}
-
-	code, err := generateEmailOTPCode()
-	if err != nil {
-		slog.ErrorContext(ctx, "mfa-challenge: generate code", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
-	}
-
-	codeHash := sha256Hex(code)
-	expiresAt := time.Now().Add(srv.cfg.MFAEmailOTPTTL)
-	if err := srv.store.CreateEmailOTPChallenge(ctx, claims.UserID, codeHash, expiresAt); err != nil {
-		slog.ErrorContext(ctx, "mfa-challenge: create challenge", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
-	}
-
-	// Send email (non-blocking if SMTP not configured — code is still in DB for testing).
-	if err := srv.sendMFAOTPEmail(ctx, user.Email, code); err != nil {
-		slog.WarnContext(ctx, "mfa-challenge: send email", "error", err)
-		// Don't fail the request — the code is in the DB.
+	if err := srv.sendNewEmailCode(ctx, user, "mfa-challenge"); err != nil {
+		return nil, err
 	}
 
 	if srv.eventWriter != nil {
@@ -598,7 +563,7 @@ func (srv *Server) reportRecoveryCodeUse(ctx context.Context, userID uuid.UUID, 
 	}
 }
 
-// reportEmailCodeExhausted records the event of an emailed code deleted after too many
+// reportEmailCodeExhausted records the event of an emailed code made unusable by too many
 // wrong guesses.
 func (srv *Server) reportEmailCodeExhausted(ctx context.Context, userID uuid.UUID) {
 	if srv.eventWriter == nil {
@@ -610,6 +575,42 @@ func (srv *Server) reportEmailCodeExhausted(ctx context.Context, userID uuid.UUI
 		ActorIP:  clientIP(ctx),
 		UserID:   &userID,
 	})
+}
+
+// sendNewEmailCode emails the user a code in place of any earlier one, or returns the
+// response of a refusal: 429 when the user was sent MFA_EMAIL_OTP_MAX_PER_HOUR codes in the
+// last hour. A mail that cannot be sent is logged and is no error; its code counts too.
+// operation names the request in the log.
+func (srv *Server) sendNewEmailCode(ctx context.Context, user *generated.User, operation string) error {
+	code, err := generateEmailOTPCode()
+	if err != nil {
+		slog.ErrorContext(ctx, operation+": generate code", "error", err)
+		return huma.Error500InternalServerError("internal error")
+	}
+
+	expiresAt := time.Now().Add(srv.cfg.MFAEmailOTPTTL)
+	err = srv.store.CreateEmailOTPChallenge(ctx, user.ID, sha256Hex(code), expiresAt, srv.cfg.MFAEmailOTPMaxPerHour)
+	var limit *store.MailLimitError
+	if errors.As(err, &limit) {
+		if srv.eventWriter != nil {
+			srv.eventWriter.Write(ctx, secure.Event{
+				Type:     secure.EventMFAEmailOTPRateLimited,
+				Severity: secure.SeverityWarning,
+				ActorIP:  clientIP(ctx),
+				UserID:   &user.ID,
+			})
+		}
+		return tooManyRequestsError("too many email OTP requests — try again later", limit.RetryAfter)
+	}
+	if err != nil {
+		slog.ErrorContext(ctx, operation+": create challenge", "error", err)
+		return huma.Error500InternalServerError("internal error")
+	}
+
+	if err := srv.sendMFAOTPEmail(ctx, user.Email, code); err != nil {
+		slog.WarnContext(ctx, operation+": send email", "error", err)
+	}
+	return nil
 }
 
 // generateEmailOTPCode generates a cryptographically random 6-digit code.
@@ -1002,41 +1003,8 @@ func (srv *Server) mfaEmailOTPSetupHandler(ctx context.Context, input *mfaEmailO
 		return nil, huma.Error500InternalServerError("internal error")
 	}
 
-	// Rate-limit email OTP codes per hour.
-	since := time.Now().Add(-1 * time.Hour)
-	count, countErr := srv.store.CountRecentEmailOTPChallenges(ctx, userID, since)
-	if countErr != nil {
-		slog.ErrorContext(ctx, "email-otp-setup: count recent", "error", countErr)
-		return nil, huma.Error500InternalServerError("internal error")
-	}
-	if count >= int64(srv.cfg.MFAEmailOTPMaxPerHour) {
-		if srv.eventWriter != nil {
-			srv.eventWriter.Write(ctx, secure.Event{
-				Type:     secure.EventMFAEmailOTPRateLimited,
-				Severity: secure.SeverityWarning,
-				ActorIP:  clientIP(ctx),
-				UserID:   &userID,
-			})
-		}
-		return nil, hourlyMailLimitError("too many email OTP requests — try again later")
-	}
-
-	// Generate and store OTP code.
-	code, err := generateEmailOTPCode()
-	if err != nil {
-		slog.ErrorContext(ctx, "email-otp-setup: generate code", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
-	}
-	codeHash := sha256Hex(code)
-	expiresAt := time.Now().Add(srv.cfg.MFAEmailOTPTTL)
-	if err := srv.store.CreateEmailOTPChallenge(ctx, userID, codeHash, expiresAt); err != nil {
-		slog.ErrorContext(ctx, "email-otp-setup: create challenge", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
-	}
-
-	// Send the code.
-	if err := srv.sendMFAOTPEmail(ctx, user.Email, code); err != nil {
-		slog.WarnContext(ctx, "email-otp-setup: send email", "error", err)
+	if err := srv.sendNewEmailCode(ctx, user, "email-otp-setup"); err != nil {
+		return nil, err
 	}
 
 	out := &mfaEmailOTPSetupOutput{}

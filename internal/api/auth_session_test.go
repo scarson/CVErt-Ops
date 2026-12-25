@@ -554,7 +554,7 @@ func TestResetPassword_ClearsForcePasswordReset(t *testing.T) {
 		tokenBytes[i] = byte(i + 7)
 	}
 	tokenHash := sha256.Sum256(tokenBytes)
-	if err := db.CreatePasswordResetToken(ctx, userID, tokenHash[:], time.Now().Add(time.Hour)); err != nil {
+	if err := db.CreatePasswordResetToken(ctx, userID, tokenHash[:], time.Now().Add(time.Hour), 5); err != nil {
 		t.Fatalf("CreatePasswordResetToken: %v", err)
 	}
 

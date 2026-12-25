@@ -78,12 +78,11 @@ function follow(report?: Report) {
   const kept = Object.fromEntries(edited.map((key) => [key, draft[key]]))
   Object.assign(stored, latest)
   Object.assign(draft, latest, kept)
-  // Watchlists that the form shows are no change the user has yet to hear of.
-  if (sameWatchlists(stored.watchlistIds, draft.watchlistIds)) replacesWatchlists(stored.watchlistIds, draft.watchlistIds)
+  if (sameWatchlists(stored.watchlistIds, draft.watchlistIds)) storedWatchlists.expect(draft.watchlistIds)
 }
 watch(() => props.report, follow)
 
-const replacesWatchlists = trackStored(stored.watchlistIds, sameWatchlists)
+const storedWatchlists = trackStored(stored.watchlistIds, sameWatchlists)
 const widensToAll = computed(() => stored.watchlistIds.length > 0 && draft.watchlistIds.length === 0)
 
 const zones = computed(() => timeZoneOptions(stored.timezone))
@@ -108,7 +107,7 @@ async function sendChange(id: string, body: ReturnType<typeof patchBody>) {
     const current = await client.GET('/orgs/{org_id}/reports/{id}', { params })
     if (left) return refusedWith('')
     if (!current.data) return current
-    if (replacesWatchlists(current.data.watchlist_ids, body.watchlist_ids)) {
+    if (storedWatchlists.replaces(current.data.watchlist_ids, body.watchlist_ids)) {
       // The next save is a change of these, so that selecting the earlier ones again is one too.
       follow(current.data)
       return refusedWith(changedElsewhere(['watchlists'], 'report'))

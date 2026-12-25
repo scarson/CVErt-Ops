@@ -2,12 +2,16 @@
 <!-- ABOUTME: Admin+ can change roles, invite members, and remove members; RBAC-gated UI elements. -->
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, useTemplateRef } from 'vue'
+import { useRouter } from 'vue-router'
 import client from '@/lib/api/client'
 import { useOrgRequests, type OrgRequest } from '@/composables/useOrgRequests'
 import { useOrgRole } from '@/composables/useOrgRole'
-import { problemMessage } from '@/lib/api/problems'
+import { useReturnFocus } from '@/composables/useReturnFocus'
+import { isUnconfirmed, MAYBE_SAVED, problemMessage } from '@/lib/api/problems'
+import { rememberFocus } from '@/lib/focus'
 import { rolesAssignableBy } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth'
 import PageState from '@/components/PageState.vue'
 import InviteMemberDialog from '@/components/settings/InviteMemberDialog.vue'
 import type { InvitationEntry } from '@/components/settings/InviteMemberDialog.vue'
@@ -62,9 +66,16 @@ const roleChangeError = ref('')
 const cancelError = ref('')
 const cancellingIds = ref<string[]>([])
 
+const heading = useTemplateRef<HTMLHeadingElement>('heading')
+const returnFocus = useReturnFocus(() => removeDialogOpen.value, heading)
+
+const router = useRouter()
+const auth = useAuthStore()
 const { role, atLeast } = useOrgRole()
 const userRole = computed(() => role.value ?? 'viewer')
 const isAdmin = computed(() => atLeast('admin'))
+
+const isSelf = (userId?: string) => userId !== undefined && userId === auth.user?.user_id
 
 function canChangeRole(member: MemberEntry): boolean {
   return isAdmin.value && member.role !== 'owner'
@@ -116,6 +127,8 @@ async function fetchMembers() {
     }
 
     members.value = data.items as MemberEntry[]
+    const own = members.value.find((m) => isSelf(m.user_id))
+    if (own) auth.setOrgRole(orgId, own.role)
 
     // Fetch invitations in parallel for admin+ users
     if (isAdmin.value) {
@@ -154,19 +167,27 @@ async function fetchInvitations({ orgId, isCurrent }: OrgRequest) {
 
 async function changeRole(userId: string, newRole: string) {
   const { orgId, isCurrent } = startAction()
+  const returnFocus = rememberFocus(heading)
   roleChangeError.value = ''
 
   try {
-    const { data, error: fetchError } = await client.PATCH('/orgs/{org_id}/members/{user_id}', {
+    const { data, error: fetchError, response } = await client.PATCH('/orgs/{org_id}/members/{user_id}', {
       params: { path: { org_id: orgId, user_id: userId } },
       body: { role: newRole },
     })
+    if (!fetchError && isSelf(userId)) auth.setOrgRole(orgId, data.role)
     if (!isCurrent()) return
 
     if (!fetchError) {
       members.value = members.value.map((m) =>
         m.user_id === userId ? { ...m, role: data.role } : m,
       )
+    } else if (isUnconfirmed(response)) {
+      // The members tell whether the role is stored.
+      await fetchMembers()
+      if (!isCurrent()) return
+      const stored = members.value.find((m) => m.user_id === userId)?.role
+      if (stored !== newRole) roleChangeError.value = MAYBE_SAVED
     } else {
       roleChangeError.value = 'Failed to change role. Please try again.'
       // Force re-render to snap Select back to actual role value.
@@ -177,6 +198,8 @@ async function changeRole(userId: string, newRole: string) {
     roleChangeError.value = 'Failed to change role. Please try again.'
     members.value = [...members.value]
   }
+  // Users who are no longer an admin have lost the control they used.
+  await returnFocus()
 }
 
 function promptRemove(member: MemberEntry) {
@@ -197,10 +220,17 @@ async function confirmRemove() {
     const { error: fetchError, response } = await client.DELETE('/orgs/{org_id}/members/{user_id}', {
       params: { path: { org_id: orgId, user_id: userId } },
     })
-    if (!isCurrent()) return
-
     // A 404 means that the member is gone, for example by an earlier try whose answer was lost.
-    if (!fetchError || response.status === 404) {
+    const removed = !fetchError || response.status === 404
+    const onScreen = isCurrent()
+    if (removed && isSelf(userId)) {
+      auth.removeOrg(orgId)
+      if (onScreen) void router.push('/cves')
+      return
+    }
+    if (!onScreen) return
+
+    if (removed) {
       members.value = members.value.filter((m) => m.user_id !== userId)
       removeDialogOpen.value = false
       removeTarget.value = null
@@ -217,6 +247,7 @@ async function confirmRemove() {
 
 async function cancelInvitation(invitationId: string) {
   const { orgId, isCurrent } = startAction()
+  const returnFocus = rememberFocus(heading)
   cancelError.value = ''
   cancellingIds.value = [...cancellingIds.value, invitationId]
 
@@ -237,6 +268,7 @@ async function cancelInvitation(invitationId: string) {
     cancelError.value = 'Failed to cancel invitation. Please try again.'
   } finally {
     cancellingIds.value = cancellingIds.value.filter((id) => id !== invitationId)
+    if (isCurrent()) await returnFocus()
   }
 }
 
@@ -268,7 +300,7 @@ defineExpose({ changeRole, rolesAssignableBy })
     <!-- Header -->
     <div class="flex items-center justify-between">
       <div>
-        <h1 class="text-2xl font-semibold tracking-tight">Members</h1>
+        <h1 ref="heading" tabindex="-1" class="text-2xl font-semibold tracking-tight">Members</h1>
         <p class="text-sm text-muted-foreground">
           Manage team members and roles
         </p>
@@ -365,7 +397,7 @@ defineExpose({ changeRole, rolesAssignableBy })
       </Table>
 
       <!-- Pending Invitations -->
-      <div v-if="invitations.length > 0 || invitationsStatus !== 'ready'" class="space-y-4">
+      <div v-if="isAdmin && (invitations.length > 0 || invitationsStatus !== 'ready')" class="space-y-4">
         <h2 class="text-lg font-semibold tracking-tight">Pending Invitations</h2>
         <p v-if="cancelError" class="text-sm text-destructive" role="alert">{{ cancelError }}</p>
         <PageState
@@ -428,11 +460,11 @@ defineExpose({ changeRole, rolesAssignableBy })
 
     <!-- Remove confirmation dialog -->
     <AlertDialog :open="removeDialogOpen" @update:open="removeDialogOpen = removing || $event">
-      <AlertDialogContent>
+      <AlertDialogContent @close-auto-focus="returnFocus">
         <AlertDialogHeader>
           <AlertDialogTitle>Remove member</AlertDialogTitle>
           <AlertDialogDescription>
-            They will lose access to this organization. This action cannot be undone.
+            {{ isSelf(removeTarget?.user_id) ? 'You' : 'They' }} will lose access to this organization. This action cannot be undone.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <p v-if="removeError" class="text-sm text-destructive" role="alert">{{ removeError }}</p>

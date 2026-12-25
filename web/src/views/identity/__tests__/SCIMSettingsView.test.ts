@@ -22,7 +22,7 @@ import {
   ok,
   problem,
 } from '@/__tests__/fixtures'
-import { PROBLEM_ORG_SUSPENDED, PROBLEM_TIER_LIMIT } from '@/lib/api/problems'
+import { MAYBE_SAVED, PROBLEM_ORG_SUSPENDED, PROBLEM_TIER_LIMIT } from '@/lib/api/problems'
 
 const mockGET = vi.fn<(...args: unknown[]) => unknown>()
 const mockPOST = vi.fn<(...args: unknown[]) => unknown>()
@@ -50,6 +50,7 @@ const GROUPS_PATH = '/orgs/{org_id}/sso/scim/groups'
 const ORG_GROUPS_PATH = '/orgs/{org_id}/groups'
 const MAPPING_PATH = '/orgs/{org_id}/sso/scim/groups/{id}/mapping'
 const TOKEN = 'cvert_scim_0123456789abcdef'
+const noAnswer = () => problem(503, undefined, 'Could not reach the server.')
 const notConfigured = () => problem(404, undefined, 'no SCIM configuration')
 
 let wrapper: VueWrapper
@@ -421,6 +422,53 @@ describe('SCIMSettingsView', () => {
       expect(text('scim-form-error')).toBe('insufficient role')
     })
 
+    describe('without an answer to a save', () => {
+      const save = async () => {
+        await wrapper.get('[data-testid="scim-form"]').trigger('submit')
+        await flushPromises()
+      }
+
+      it('says that it may be saved, and can be saved again', async () => {
+        await mountPage()
+        await select('scim-default-role', 'member')
+        mockPATCH.mockResolvedValue(noAnswer())
+        await save()
+        expect(text('scim-form-error')).toBe(MAYBE_SAVED)
+        expect((findTestId('scim-default-role') as HTMLSelectElement).value).toBe('member')
+
+        mockPATCH.mockResolvedValue(ok(makeSCIMConfig({ default_role: 'member' })))
+        await save()
+        expect(mockPATCH.mock.lastCall![1]).toMatchObject({ body: { default_role: 'member' } })
+        expect(text('scim-form-outcome')).toBe('Saved.')
+      })
+
+      it('keeps an edit that is not stored', async () => {
+        await mountPage()
+        await click('scim-enabled')
+        const edited = getInput('scim-enabled').checked
+        answers[PATH] = ok(makeSCIMConfig())
+        mockPATCH.mockResolvedValue(noAnswer())
+        await save()
+        expect(getInput('scim-enabled').checked).toBe(edited)
+        await save()
+        expect(mockPATCH.mock.lastCall![1]).toMatchObject({ body: { enabled: edited } })
+      })
+
+      it('compares with what is stored by then', async () => {
+        await mountPage()
+        await select('scim-default-role', 'member')
+        answers[PATH] = ok(makeSCIMConfig({ default_role: 'member', enabled: false }))
+        mockPATCH.mockResolvedValue(noAnswer())
+        await save()
+        expect(getInput('scim-enabled').checked).toBe(false)
+
+        mockPATCH.mockClear()
+        await select('scim-default-role', 'viewer')
+        await save()
+        expect(mockPATCH.mock.calls.map((c) => (c[1] as { body: unknown }).body)).toEqual([{ default_role: 'viewer' }])
+      })
+    })
+
     it('rotates the token after a warning, and shows the replacement once', async () => {
       await mountPage()
       await click('scim-rotate')
@@ -708,6 +756,40 @@ describe('SCIMSettingsView', () => {
 
       expect(text('mapping-error')).toBe('notification group not found or deleted')
       expect(findTestId('mapping-save')).not.toBeNull()
+    })
+
+    describe('without an answer to a save', () => {
+      it('says that it may be saved, and compares with what is stored by then', async () => {
+        await openMapping({ mapped_group_id: 'grp-1' })
+        await select('mapping-group', 'grp-2')
+        answers[GROUPS_PATH] = ok({ items: [makeSCIMGroup({ mapped_group_id: 'grp-2', mapped_role: 'viewer' })] })
+        mockPATCH.mockResolvedValue(noAnswer())
+        await click('mapping-save')
+        expect(text('mapping-error')).toBe(MAYBE_SAVED)
+        expect((findTestId('mapping-role') as HTMLSelectElement).value).toBe('viewer')
+        expect(wrapper.get('[data-testid="scim-group-scim-group-001"]').text()).toContain('Security')
+
+        answerMapping('viewer', 'grp-1')
+        await select('mapping-group', 'grp-1')
+        await click('mapping-save')
+        expect(sentBody()).toEqual({ mapped_group_id: 'grp-1' })
+        expect(findTestId('mapping-save')).toBeNull()
+      })
+
+      it('says so in the confirmation of a role, and closes without a request when the role is stored', async () => {
+        await openMapping()
+        await select('mapping-role', 'member')
+        await click('mapping-save')
+        answers[GROUPS_PATH] = ok({ items: [makeSCIMGroup({ mapped_role: 'member' })] })
+        mockPATCH.mockResolvedValue(noAnswer())
+        await click('confirm-action')
+        expect(text('confirm-error')).toBe(MAYBE_SAVED)
+
+        await click('confirm-action')
+        expect(mockPATCH).toHaveBeenCalledTimes(1)
+        expect(findTestId('confirm-action')).toBeNull()
+        expect(findTestId('mapping-save')).toBeNull()
+      })
     })
 
     it('shows a refused role change in the confirmation', async () => {

@@ -91,20 +91,18 @@ func (s *Store) upsertOpenBatch(ctx context.Context, query string, orgID, ruleID
 // reads its result. A suspension committed after the call does not undo it; the delivery
 // worker holds the deliveries until unsuspend.
 //
-// The recipients are the rule's bound, not-deleted channels of the rule's org, read in
-// one statement with the rule's state. A deleted rule, a draft or disabled rule, or a
-// rule with no such channel has none: the claim commits with no delivery, and the
-// obligation is retired.
-// If any delivery write fails, the transaction rolls back, no channel gets a delivery,
-// and the payload stays on the event for recovery.
+// With no recipient (see enqueueForRecipients) the claim commits with no delivery, and
+// the obligation is retired. If any delivery write fails, the transaction rolls back, no
+// channel gets a delivery, and the payload stays on the event for recovery.
 //
-// Locks: the org row (shared), then the event row, then the channels' open batch rows in
-// channel-ID order, so two fan-outs on one rule take them in the same order. Event
-// writers take the org's feed lock, the org row (shared) and then event rows, and never
-// take batch rows. A suspend or unsuspend takes only the org row. The delivery worker
-// takes batch rows with SKIP LOCKED and never takes event rows. Every path that takes two
-// of these locks takes them in the order feed lock, org row, event row, batch rows, so no
-// wait cycle is possible.
+// Locks: the org row (shared), then the event row, then the channels' open alert batch
+// rows in channel-ID order, so two fan-outs on one rule take them in the same order. Event
+// writers take the org's feed lock, the org row (shared) and then event rows; of them only
+// ResolveAlertEvent goes on to batch rows, the open resolution batches, also in channel-ID
+// order. A suspend or unsuspend takes only the org row. The delivery worker takes batch
+// rows with SKIP LOCKED and never takes event rows. Every path that takes two of these
+// locks takes them in the order feed lock, org row, event row, batch rows, so no wait
+// cycle is possible.
 // Worker path: uses bypass_rls since this is called from the dispatcher.
 func (s *Store) FanOutAlertEvent(ctx context.Context, orgID, eventID uuid.UUID, onlyIfOpen bool, debounceSeconds int) (claimed bool, err error) {
 	err = s.withBypassRawTx(ctx, func(tx *sql.Tx) error {
@@ -127,18 +125,9 @@ func (s *Store) FanOutAlertEvent(ctx context.Context, orgID, eventID uuid.UUID, 
 		if err != nil {
 			return fmt.Errorf("claim alert event payload: %w", err)
 		}
-		channels, err := q.ListFanoutRecipients(ctx, generated.ListFanoutRecipientsParams{
-			RuleID: row.RuleID,
-			OrgID:  orgID,
-		})
-		if err != nil {
-			return fmt.Errorf("list fan-out recipients: %w", err)
-		}
-		for _, channelID := range channels {
-			if _, err := tx.ExecContext(ctx, upsertDeliverySQL, orgID, row.RuleID, channelID,
-				[]byte(row.FanoutPayload.RawMessage), debounceSeconds); err != nil {
-				return fmt.Errorf("upsert delivery for channel %s: %w", channelID, err)
-			}
+		if err := enqueueForRecipients(ctx, tx, upsertDeliverySQL, orgID, row.RuleID,
+			row.FanoutPayload.RawMessage, debounceSeconds); err != nil {
+			return err
 		}
 		claimed = true
 		return nil
@@ -147,6 +136,28 @@ func (s *Store) FanOutAlertEvent(ctx context.Context, orgID, eventID uuid.UUID, 
 		return false, fmt.Errorf("fan out alert event: %w", err)
 	}
 	return claimed, nil
+}
+
+// enqueueForRecipients adds payload to the open batch of each of the rule's recipients in
+// tx, with one of the debounce INSERTs. The recipients are the rule's bound, not-deleted
+// channels of the rule's org, read in one statement with the rule's state and written in
+// channel-ID order. A deleted rule, a draft or disabled rule, or a rule with no such
+// channel has none, and nothing is written. The caller's transaction bypasses RLS and must
+// roll back on an error, so that no channel keeps a delivery another one missed.
+func enqueueForRecipients(ctx context.Context, tx *sql.Tx, upsertSQL string, orgID, ruleID uuid.UUID, payload json.RawMessage, debounceSeconds int) error {
+	channels, err := generated.New(tx).ListFanoutRecipients(ctx, generated.ListFanoutRecipientsParams{
+		RuleID: ruleID,
+		OrgID:  orgID,
+	})
+	if err != nil {
+		return fmt.Errorf("list fan-out recipients: %w", err)
+	}
+	for _, channelID := range channels {
+		if _, err := tx.ExecContext(ctx, upsertSQL, orgID, ruleID, channelID, []byte(payload), debounceSeconds); err != nil {
+			return fmt.Errorf("upsert delivery for channel %s: %w", channelID, err)
+		}
+	}
+	return nil
 }
 
 // ClaimPendingDeliveries atomically claims up to limit pending delivery rows

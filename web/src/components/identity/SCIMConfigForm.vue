@@ -2,13 +2,14 @@
 <!-- ABOUTME: Sends only the values that differ from the saved configuration. -->
 
 <script setup lang="ts">
-import { reactive } from 'vue'
+import { reactive, watch } from 'vue'
 import FormFooter from '@/components/identity/FormFooter.vue'
 import SettingsField from '@/components/identity/SettingsField.vue'
 import { NativeSelect } from '@/components/ui/native-select'
 import { useFormSave } from '@/composables/useFormSave'
 import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import client from '@/lib/api/client'
+import { MAYBE_SAVED } from '@/lib/api/problems'
 import type { components } from '@/lib/api/schema'
 
 type Config = components['schemas']['ScimConfigResponse']
@@ -19,15 +20,30 @@ const emit = defineEmits<{
   saved: [config: Config]
   /** The configuration is gone. */
   outdated: []
+  /** No answer came back, so the configuration may have the changes. */
+  unconfirmed: []
 }>()
 
 const { saving, summary, outcome, show, save } = useFormSave({
   locations: {},
   fallback: 'Could not save the configuration. Please try again.',
   outdated: () => emit('outdated'),
+  unconfirmed: () => {
+    emit('unconfirmed')
+    return MAYBE_SAVED
+  },
 })
 
 const draft = reactive({ enabled: props.config.enabled, default_role: props.config.default_role })
+
+// What the user did not edit follows a configuration that is loaded again.
+watch(
+  () => props.config,
+  (config, before) => {
+    if (draft.enabled === before.enabled) draft.enabled = config.enabled
+    if (draft.default_role === before.default_role) draft.default_role = config.default_role
+  },
+)
 
 /** What differs from the saved configuration. */
 function changes() {

@@ -189,6 +189,7 @@ async function deleteConfig(): Promise<string | null> {
               :config="data"
               @saved="data = $event"
               @outdated="onOutdated"
+              @unconfirmed="refresh"
             />
             <dl v-else class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
               <dt class="text-muted-foreground">Enabled</dt>

@@ -5,11 +5,16 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 )
+
+// ErrAnswerCut is wrapped by the error for an answer that reached its token limit before the
+// model had finished it.
+var ErrAnswerCut = errors.New("the answer was cut off at its token limit")
 
 // LLMClient abstracts the LLM vendor for structured query generation and
 // CVE summarization. An answer that the model did not finish (blocked, or cut off
-// at the token limit) is an error. Its text must not be in the error, and the
+// at its token limit, which is ErrAnswerCut) is an error. Its text must not be in the error, and the
 // result beside the error still carries the token counts, which the vendor bills.
 type LLMClient interface {
 	// GenerateStructuredQuery sends a natural language query with a schema

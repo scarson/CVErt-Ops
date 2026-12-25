@@ -14,6 +14,16 @@ import (
 	"google.golang.org/genai"
 )
 
+// The most tokens of an answer of each kind, with room to spare: a query with dozens of
+// conditions, and a few sentences of summary. A model that thinks spends tokens of the same
+// limit on it, so each request adds thinkingTokens. An answer that reaches its limit is
+// ErrAnswerCut.
+const (
+	queryAnswerTokens   = 2048
+	summaryAnswerTokens = 512
+	thinkingTokens      = 6144
+)
+
 // GeminiClient implements LLMClient using the Google Gemini API.
 // The underlying genai.Client is created lazily on first use, so startup
 // does not depend on Gemini reachability. If init fails, subsequent
@@ -76,7 +86,8 @@ func (g *GeminiClient) GenerateStructuredQuery(ctx context.Context, prompt strin
 		SystemInstruction: &genai.Content{
 			Parts: []*genai.Part{{Text: BuildSchemaDescription()}},
 		},
-		Temperature: genai.Ptr[float32](0),
+		Temperature:     genai.Ptr[float32](0),
+		MaxOutputTokens: queryAnswerTokens + thinkingTokens,
 	}
 
 	result, err := client.Models.GenerateContent(ctx, g.model, genai.Text(prompt), config)
@@ -118,7 +129,8 @@ func (g *GeminiClient) Summarize(ctx context.Context, input CVESummaryInput) (Su
 		SystemInstruction: &genai.Content{
 			Parts: []*genai.Part{{Text: summarizeSystemPrompt}},
 		},
-		Temperature: genai.Ptr[float32](0.2),
+		Temperature:     genai.Ptr[float32](0.2),
+		MaxOutputTokens: summaryAnswerTokens + thinkingTokens,
 		// PLAN.md §13.4: zero tool access for summarization to prevent prompt
 		// injection via attacker-controlled CVE descriptions.
 		ToolConfig: &genai.ToolConfig{
@@ -172,10 +184,14 @@ func finishedText(r *genai.GenerateContentResponse) (string, error) {
 	if len(r.Candidates) == 0 {
 		return "", errors.New("gemini returned no candidates")
 	}
-	if reason := r.Candidates[0].FinishReason; reason != genai.FinishReasonStop {
+	switch reason := r.Candidates[0].FinishReason; reason {
+	case genai.FinishReasonStop:
+		return r.Text(), nil
+	case genai.FinishReasonMaxTokens:
+		return "", fmt.Errorf("gemini finish reason %q: %w", reason, ErrAnswerCut)
+	default:
 		return "", fmt.Errorf("gemini did not finish the answer: finish reason %q", reason)
 	}
-	return r.Text(), nil
 }
 
 // tokenCounts returns the input and output tokens of a call. The API counts the model's

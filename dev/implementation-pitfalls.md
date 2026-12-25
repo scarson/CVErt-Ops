@@ -2993,10 +2993,12 @@ if srv.cfg.AIQuotaEnabled {
     }
 }
 
-// 3. Call LLM and cache result. A call without an answer is refunded, on the day it was
-//    counted on. The writes after the call use a detached context with a timeout, because
-//    the client may have disconnected during it. Check the answer before caching it: a cached
-//    answer that the handler then refuses fails every retry until it expires.
+// 3. Call LLM and cache result. A call for which the model wrote nothing is refunded, on
+//    the day it was counted on; one that was stopped or cut off stays charged, so
+//    that the quota bounds the cost of answers that never end. The writes after the call use a
+//    detached context with a timeout, because the client may have disconnected during it.
+//    Check the answer before caching it: a cached answer that the handler then refuses fails
+//    every retry until it expires.
 result, err := srv.llm.Generate(ctx, prompt)
 if check(result) == nil {
     srv.store.SetAICache(detachedCtx, cacheKey, result, ttl)

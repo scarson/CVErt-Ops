@@ -4,6 +4,7 @@ package ai
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -26,11 +27,17 @@ func geminiAnswering(t *testing.T, body string) *GeminiClient {
 // geminiAnsweringStatus is geminiAnswering with an HTTP status other than 200.
 func geminiAnsweringStatus(t *testing.T, status int, body string) *GeminiClient {
 	t.Helper()
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	return geminiServedBy(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(body))
-	}))
+	})
+}
+
+// geminiServedBy returns a GeminiClient whose API is handler.
+func geminiServedBy(t *testing.T, handler http.HandlerFunc) *GeminiClient {
+	t.Helper()
+	ts := httptest.NewServer(handler)
 	t.Cleanup(ts.Close)
 	client, err := genai.NewClient(context.Background(), &genai.ClientConfig{
 		APIKey:      "test-key",
@@ -93,6 +100,9 @@ func TestGemini_RefusesUnfinishedAnswers(t *testing.T) {
 				if strings.Contains(err.Error(), contentMarker) {
 					t.Errorf("error %q quotes content", err)
 				}
+				if cut := strings.HasPrefix(tc.name, "cut off"); errors.Is(err, ErrAnswerCut) != cut {
+					t.Errorf("error %q is ErrAnswerCut: %v, want %v", err, !cut, cut)
+				}
 				if answer != "" {
 					t.Errorf("answer = %q beside the error, want none", answer)
 				}
@@ -101,6 +111,35 @@ func TestGemini_RefusesUnfinishedAnswers(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestGemini_LimitsTheOutput checks that every request names the most tokens its answer may
+// have, so that no question makes the model write until its own limit.
+func TestGemini_LimitsTheOutput(t *testing.T) {
+	t.Parallel()
+	for method, want := range map[string]int{"GenerateStructuredQuery": 8192, "Summarize": 6656} {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			var request struct {
+				GenerationConfig struct {
+					MaxOutputTokens int `json:"maxOutputTokens"`
+				} `json:"generationConfig"`
+			}
+			g := geminiServedBy(t, func(w http.ResponseWriter, r *http.Request) {
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Errorf("read the request: %v", err)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"{}"}]},"finishReason":"STOP"}]}`))
+			})
+			if _, _, _, err := geminiMethods[method](g); err != nil {
+				t.Fatalf("%s: %v", method, err)
+			}
+			if got := request.GenerationConfig.MaxOutputTokens; got != want {
+				t.Errorf("maxOutputTokens = %d, want %d", got, want)
+			}
+		})
 	}
 }
 
@@ -191,6 +230,16 @@ func TestGemini_FailedCallKeepsItsCause(t *testing.T) {
 			slow.timeout = time.Nanosecond
 			if _, _, _, err := call(slow); !errors.Is(err, context.DeadlineExceeded) {
 				t.Errorf("error of a call that timed out = %v, want context.DeadlineExceeded", err)
+			}
+			stalled := geminiServedBy(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"candidates":[`))
+				_ = http.NewResponseController(w).Flush()
+				<-r.Context().Done()
+			})
+			stalled.timeout = 200 * time.Millisecond
+			if _, _, _, err := call(stalled); !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("error of a call that timed out within the answer = %v, want context.DeadlineExceeded", err)
 			}
 		})
 	}

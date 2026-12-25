@@ -214,11 +214,24 @@ describe('AlertRuleEditView', () => {
       expect(wrapper.text()).toContain('Choose a value.')
       expect(document.activeElement).toBe(get('rule-name').element)
 
+      await get('rule-name').setValue(' ')
+      expect(get('rule-name-error').text()).toBe('Enter a name.')
       await get('rule-name').setValue('My rule')
       expect(wrapper.text()).not.toContain('Enter a name.')
+      expect(wrapper.text()).toContain('Choose a value.')
       await submit()
       expect(document.activeElement).toBe(get('condition-value').element)
       expect(saves()).toEqual([])
+    })
+
+    it('sends nothing without a name, although the rest is complete', async () => {
+      await fill()
+      await get('rule-name').setValue('')
+      await checked()
+      await submit()
+      expect(saves()).toEqual([])
+      expect(get('rule-name-error').text()).toBe('Enter a name.')
+      expect(document.activeElement).toBe(get('rule-name').element)
     })
 
     it('does not send a query that the server found errors in', async () => {
@@ -280,6 +293,9 @@ describe('AlertRuleEditView', () => {
         expect(has('form-error')).toBe(false)
         expect(document.activeElement).toBe(get('rule-name').element)
         expectDraftKept()
+
+        await get('rule-name').setValue('My rule 2')
+        expect(get('rule-name-error').text()).toBe('this name is in use')
       })
 
       it('puts each message at its field', async () => {

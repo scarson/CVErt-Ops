@@ -119,6 +119,14 @@ describe('DeliveryLogView', () => {
     ])
   })
 
+  it('gives the stored count, which leaves out the try that succeeded, as failed tries', async () => {
+    list = () => page([makeDelivery({ id: 'd-4', status: 'succeeded', attempt_count: 0 })])
+    await open()
+
+    const column = wrapper.findAll('th').findIndex((th) => th.text() === 'Failed tries')
+    expect(get('delivery-d-4').findAll('td')[column]!.text()).toBe('0')
+  })
+
   it('names a channel that is no longer there, without a link', async () => {
     list = () => page([makeDelivery({ id: 'd-3', channel_id: 'gone' })])
     await open()

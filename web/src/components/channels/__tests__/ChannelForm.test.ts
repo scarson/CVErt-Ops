@@ -207,6 +207,38 @@ describe('ChannelForm', () => {
       expect((byId('webhook-url').element as HTMLInputElement).value).toBe('https://10.0.0.1/a')
     })
 
+    it('says what is still wrong with a field while it is corrected, then nothing', async () => {
+      mountForm()
+      await click('add-header')
+      await setValue('header-name-0', 'X-Team')
+      await submit()
+      expect(isInvalid('channel-name')).toBe(true)
+      expect(wrapper.text()).toContain('Enter the URL.')
+      expect(wrapper.text()).toContain('Every header needs a name and a value.')
+
+      await setValue('channel-name', 'Ops')
+      expect(isInvalid('channel-name')).toBe(false)
+      expect(wrapper.text()).not.toContain('Enter a name.')
+
+      await setValue('webhook-url', 'hooks.example.com')
+      expect(wrapper.text()).toContain('Enter a whole URL, starting with https://.')
+      await setValue('webhook-url', 'https://hooks.example.com')
+      expect(isInvalid('webhook-url')).toBe(false)
+
+      await setValue('header-value-0', 'blue')
+      expect(wrapper.text()).not.toContain('Every header needs a name and a value.')
+    })
+
+    it('drops the message of a missing recipient once one is typed', async () => {
+      mountForm()
+      await setValue('type-email', true)
+      await submit()
+      expect(isInvalid('recipients')).toBe(true)
+
+      await setValue('recipients', 'sec@example.com')
+      expect(isInvalid('recipients')).toBe(false)
+    })
+
     it('puts a name conflict at the name', async () => {
       mockPOST.mockResolvedValue(problem(409, undefined, 'a channel with this name already exists'))
       mountForm()
@@ -215,6 +247,11 @@ describe('ChannelForm', () => {
       await submit()
 
       expect(isInvalid('channel-name')).toBe(true)
+      expect(wrapper.text()).toContain('a channel with this name already exists')
+
+      // Only the server can tell whether another name is free, so its answer stays until the next save.
+      await setValue('channel-name', '')
+      await setValue('channel-name', 'Ops 2')
       expect(wrapper.text()).toContain('a channel with this name already exists')
     })
 

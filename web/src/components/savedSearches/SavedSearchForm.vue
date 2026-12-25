@@ -135,7 +135,6 @@ function submit() {
           v-model="name"
           maxlength="255"
           autocomplete="off"
-          @update:model-value="errors = { ...errors, name: undefined }"
         />
       </SettingsField>
 

@@ -29,7 +29,7 @@ type refusedQuery struct {
 	raw json.RawMessage // the query as the file holds it
 }
 
-func loadRefusedQueries(t *testing.T) []refusedQuery {
+func loadRefusedQueries(t testing.TB) []refusedQuery {
 	t.Helper()
 	data, err := os.ReadFile("testdata/refused_queries.json")
 	if err != nil {

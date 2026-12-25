@@ -4,6 +4,7 @@ package api
 
 import (
 	"fmt"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -94,15 +95,14 @@ func (p *providerSignIn) rows(t *testing.T) signInRows {
 }
 
 // requireRefused runs the provider flow and fails the test unless the callback answers status
-// with exactly message, sets no session cookie, and creates no user, identity, org or session.
+// with a page that says message and leads back to the sign-in page, sets no session cookie, and
+// creates no user, identity, org or session.
 func (p *providerSignIn) requireRefused(t *testing.T, status int, message string) {
 	t.Helper()
 	before := p.rows(t)
 	resp := p.runFlow(t, newSignInClient(t))
-	body := strings.TrimSpace(string(readAll(t, resp)))
-	if resp.StatusCode != status || body != message {
-		t.Errorf("callback = %d %q, want %d %q", resp.StatusCode, body, status, message)
-	}
+	defer resp.Body.Close() //nolint:errcheck
+	p.requireSignInErrorPage(t, resp, status, message)
 	for _, name := range []string{"access_token", "refresh_token", "mfa_pending_token"} {
 		if liveCookieValue(resp, name) != "" {
 			t.Errorf("the callback set the %s cookie", name)
@@ -110,6 +110,26 @@ func (p *providerSignIn) requireRefused(t *testing.T, status int, message string
 	}
 	if after := p.rows(t); after != before {
 		t.Errorf("rows after the callback = %+v, want %+v as before it", after, before)
+	}
+}
+
+// requireSignInErrorPage fails the test unless resp has status and is an HTML page that says
+// message and links to the sign-in page.
+func (p *providerSignIn) requireSignInErrorPage(t *testing.T, resp *http.Response, status int, message string) {
+	t.Helper()
+	body := string(readAll(t, resp))
+	if resp.StatusCode != status || !strings.Contains(body, "<p>"+html.EscapeString(message)+"</p>") {
+		t.Errorf("answer = %d %q, want %d and a page that says %q", resp.StatusCode, body, status, message)
+	}
+	if got := resp.Header.Get("Content-Type"); got != "text/html; charset=utf-8" {
+		t.Errorf("Content-Type = %q, want text/html; charset=utf-8", got)
+	}
+	if link := `<a href="` + p.srv.frontendURL(t.Context(), "/login", nil) + `">`; !strings.Contains(body, link) {
+		t.Errorf("the page %q has no link %s", body, link)
+	}
+	// The page's own address holds the authorization code.
+	if got := resp.Header.Get("Referrer-Policy"); got != "no-referrer" {
+		t.Errorf("Referrer-Policy = %q, want no-referrer", got)
 	}
 }
 
@@ -172,6 +192,8 @@ func TestGitHubCallback_AnswerWithoutAddresses(t *testing.T) {
 		"null":                 {answer(http.StatusOK, "null"), http.StatusBadRequest, "no verified primary email on GitHub account"},
 		"primary not verified": {answer(http.StatusOK, `[{"email":"a@example.com","primary":true,"verified":false},{"email":"b@example.com","primary":false,"verified":true}]`), http.StatusBadRequest, "no verified primary email on GitHub account"},
 		"address of spaces":    {answer(http.StatusOK, `[{"email":"  ","primary":true,"verified":true}]`), http.StatusBadRequest, "no verified primary email on GitHub account"},
+		"address too long":     {answer(http.StatusOK, `[{"email":"`+tooLongEmail+`","primary":true,"verified":true}]`), http.StatusBadRequest, "no verified primary email on GitHub account"},
+		"address with NUL":     {answer(http.StatusOK, `[{"email":"a\u0000@example.com","primary":true,"verified":true}]`), http.StatusBadRequest, "no verified primary email on GitHub account"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -254,15 +276,54 @@ func TestGitHubCallback_RedirectNotFollowed(t *testing.T) {
 	}
 }
 
-// TestGitHubCallback_NoAnswer covers a GitHub that accepts the request and does not answer.
+// TestGitHubCallback_NoAnswer covers a GitHub that accepts the request and does not answer, or
+// stops within its answer.
 func TestGitHubCallback_NoAnswer(t *testing.T) {
 	t.Parallel()
-	p := gitHubAPI{user: func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }}.newSignIn(t)
-	if p.srv.providerClient.Timeout != providerTimeout {
-		t.Errorf("time limit = %s, want %s", p.srv.providerClient.Timeout, providerTimeout)
+	for name, user := range map[string]http.HandlerFunc{
+		"nothing": func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() },
+		"part of the body": func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(gitHubUserJSON[:10]))
+			_ = http.NewResponseController(w).Flush()
+			<-r.Context().Done()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := gitHubAPI{user: user}.newSignIn(t)
+			if p.srv.providerClient.Timeout != providerTimeout {
+				t.Errorf("time limit = %s, want %s", p.srv.providerClient.Timeout, providerTimeout)
+			}
+			p.srv.providerClient.Timeout = 200 * time.Millisecond
+			p.requireRefused(t, http.StatusBadGateway, gitHubAccountUnread)
+		})
 	}
-	p.srv.providerClient.Timeout = 200 * time.Millisecond
-	p.requireRefused(t, http.StatusBadGateway, gitHubAccountUnread)
+}
+
+// TestGitHubCallback_TokenAnswerTooLarge covers an answer of the code exchange over the size
+// limit, in the form encoding GitHub uses. The part within the limit would parse.
+func TestGitHubCallback_TokenAnswerTooLarge(t *testing.T) {
+	t.Parallel()
+	form := "access_token=" + gitHubAccessToken + "&token_type=bearer&scope=" + strings.Repeat("x", 1<<20)
+	gitHubAPI{token: answerAs(http.StatusOK, "application/x-www-form-urlencoded", form)}.newSignIn(t).
+		requireRefused(t, http.StatusBadRequest, "authentication failed")
+}
+
+// TestGitHubCallback_AddressChosen signs up with the first address that is both primary and
+// verified.
+func TestGitHubCallback_AddressChosen(t *testing.T) {
+	t.Parallel()
+	p := gitHubAPI{emails: answer(http.StatusOK, `[
+		{"email":"other@example.com","primary":false,"verified":true},
+		{"email":"unverified@example.com","primary":true,"verified":false},
+		{"email":" chosen@example.com ","primary":true,"verified":true},
+		{"email":"later@example.com","primary":true,"verified":true}]`)}.newSignIn(t)
+	p.signIn(t, newSignInClient(t)).Body.Close() //nolint:errcheck,gosec // G104
+	user, err := p.db.GetUserByProviderID(t.Context(), "github", "12345")
+	if err != nil || user == nil || user.Email != "chosen@example.com" {
+		t.Errorf("GetUserByProviderID = %+v, %v; want the user with chosen@example.com", user, err)
+	}
 }
 
 // TestGitHubCallback_FailureLog checks the log record of a refused answer: it says what GitHub

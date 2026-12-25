@@ -108,7 +108,7 @@ func (srv *Server) githubCallbackHandler(w http.ResponseWriter, r *http.Request)
 	var primaryEmail string
 	for _, e := range ghEmails {
 		if e.Primary && e.Verified {
-			primaryEmail = store.TrimEmail(e.Email)
+			primaryEmail = providerEmail(e.Email)
 			break
 		}
 	}

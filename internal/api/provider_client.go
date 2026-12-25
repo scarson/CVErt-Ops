@@ -1,9 +1,10 @@
-// ABOUTME: Requests to the sign-in providers GitHub and Google: the HTTP client and the reading of their answers.
-// ABOUTME: An answer counts only with status 200 and one whole JSON value; errors for the log hold no answer text.
+// ABOUTME: Requests to the sign-in providers: the client for GitHub and Google, and the reading of answers and ID tokens.
+// ABOUTME: An answer counts only with status 200 and one whole JSON value; errors for the log hold no whole answer.
 package api
 
 import (
 	"context"
+	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -11,7 +12,10 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
+	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
 
 	"github.com/scarson/cvert-ops/internal/notify"
@@ -22,8 +26,10 @@ import (
 // response body.
 const providerTimeout = 10 * time.Second
 
-// providerMaxResponseBytes caps the body of one answer from GitHub or Google.
-const providerMaxResponseBytes = 1 << 20
+// providerMaxResponseBytes caps the body of one answer from a sign-in provider. It is one byte
+// less than golang.org/x/oauth2 reads of a token response, so a longer one is an error there
+// too: oauth2's own limit cuts it, and what is left can still parse.
+const providerMaxResponseBytes = 1<<20 - 1
 
 // newProviderClient returns the client for every request to GitHub and Google: the code
 // exchange, GitHub's API, and Google's discovery document and keys. It follows no redirect,
@@ -70,6 +76,40 @@ func getProviderJSON(ctx context.Context, client *http.Client, url string, dst a
 	return nil
 }
 
+// idTokenClaims reads the claims of idToken, whose signature is verified, into dst. Unlike
+// idToken.Claims alone, it matches claim names case-sensitively and refuses a claim named twice
+// and text that is not valid Unicode, so no other claim can stand in for one that dst names.
+func idTokenClaims(idToken *oidc.IDToken, dst any) error {
+	var claims json.RawMessage
+	if err := idToken.Claims(&claims); err != nil {
+		return err
+	}
+	return jsonv2.Unmarshal(claims, dst)
+}
+
+// providerEmail returns the address a provider gives without the spaces around it, or "" if it
+// cannot be an account's address: over maxEmailLength characters, or with a control character.
+func providerEmail(email string) string {
+	email = store.TrimEmail(email)
+	if utf8.RuneCountInString(email) > maxEmailLength || strings.ContainsFunc(email, unicode.IsControl) {
+		return ""
+	}
+	return email
+}
+
+// maxLoggedProviderError is how many bytes of an error of go-oidc the log gets.
+const maxLoggedProviderError = 300
+
+// oidcError returns err, an error of go-oidc, for the log. The text of a failed fetch of a
+// discovery document or key set holds the whole answer, so a long text is cut.
+func oidcError(err error) error {
+	text := err.Error()
+	if len(text) <= maxLoggedProviderError {
+		return err
+	}
+	return errors.New(strings.ToValidUTF8(text[:maxLoggedProviderError], "") + "...")
+}
+
 // codeExchangeError returns err, the error of an oauth2 code exchange, for the log. The text of
 // an oauth2.RetrieveError holds what the token endpoint answered, which can be a token or an
 // echo of the request with its code and client secret, so only the status and the error code
@@ -83,8 +123,15 @@ func codeExchangeError(err error) error {
 }
 
 // providerDisplayName returns the display name for the account of a person who signs up through
-// a provider: name, or fallback if name is blank, cut to the length a name may have.
+// a provider: name without control characters, or fallback if that is blank, cut to the length a
+// name may have.
 func providerDisplayName(name, fallback string) string {
+	name = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, name)
 	if name = strings.TrimSpace(name); name == "" {
 		name = strings.TrimSpace(fallback)
 	}

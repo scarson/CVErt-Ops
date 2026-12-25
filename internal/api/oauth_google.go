@@ -89,16 +89,16 @@ func (srv *Server) googleCallbackHandler(w http.ResponseWriter, r *http.Request)
 	verifier := srv.googleOIDC.Verifier(&oidc.Config{ClientID: srv.googleOAuth.ClientID})
 	idToken, err := verifier.Verify(ctx, rawIDToken)
 	if err != nil {
-		slog.ErrorContext(ctx, "google oidc: verify id token", "error", err)
+		slog.ErrorContext(ctx, "google oidc: verify id token", "error", oidcError(err))
 		http.Error(w, "authentication failed", http.StatusBadRequest)
 		return
 	}
 
 	// 4. Extract claims.
 	var claims googleClaims
-	if err := idToken.Claims(&claims); err != nil {
+	if err := idTokenClaims(idToken, &claims); err != nil {
 		slog.ErrorContext(ctx, "google oidc: extract claims", "error", err)
-		http.Error(w, "authentication failed", http.StatusInternalServerError)
+		http.Error(w, "authentication failed", http.StatusBadRequest)
 		return
 	}
 	if store.CheckProviderUserID("google", claims.Sub) != nil {
@@ -109,7 +109,7 @@ func (srv *Server) googleCallbackHandler(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "email not verified on Google account", http.StatusBadRequest)
 		return
 	}
-	if claims.Email = store.TrimEmail(claims.Email); claims.Email == "" {
+	if claims.Email = providerEmail(claims.Email); claims.Email == "" {
 		http.Error(w, "no email address on Google account", http.StatusBadRequest)
 		return
 	}

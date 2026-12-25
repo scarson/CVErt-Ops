@@ -96,6 +96,28 @@ func TestNameLength_SSOConnection(t *testing.T) {
 	o.must(t, http.MethodPatch, "/sso", `{"display_name":`+jsonString(strings.Repeat("ü", 255))+`}`, http.StatusOK)
 }
 
+// TestNameLength_StoredLongerName changes another field of a group and an SSO connection whose
+// stored names are over the limit: the names stay, and only sending them again is refused.
+func TestNameLength_StoredLongerName(t *testing.T) {
+	t.Parallel()
+	o := newOrgAPI(t)
+	groupID := member(t, o.must(t, http.MethodPost, "/groups", `{"name":"g","description":""}`, http.StatusCreated), "id")
+	o.must(t, http.MethodPost, "/sso", `{"display_name":"s","issuer_url":"https://idp.example.com","client_id":"c","client_secret":"s"}`, http.StatusCreated)
+	for _, update := range []string{"UPDATE groups SET name = $1", "UPDATE sso_connections SET display_name = $1"} {
+		if _, err := o.db.Pool().Exec(t.Context(), update, tooLongName); err != nil {
+			t.Fatalf("%s: %v", update, err)
+		}
+	}
+	if got := member(t, o.must(t, http.MethodPatch, "/groups/"+groupID, `{"description":"changed"}`, http.StatusOK), "name"); got != tooLongName {
+		t.Errorf("group has a name of %d bytes, want the stored %d", len(got), len(tooLongName))
+	}
+	if got := member(t, o.must(t, http.MethodPatch, "/sso", `{"client_id":"changed"}`, http.StatusOK), "display_name"); got != tooLongName {
+		t.Errorf("connection has a name of %d bytes, want the stored %d", len(got), len(tooLongName))
+	}
+	status, body := o.call(t, o.owner, http.MethodPatch, "/groups/"+groupID, `{"name":`+jsonString(tooLongName)+`,"description":"x"}`)
+	requireNameRefused(t, status, body, "body.name")
+}
+
 // TestNameLength_Registration registers the installation's first user, whose organization is
 // named after the display name.
 func TestNameLength_Registration(t *testing.T) {
@@ -191,6 +213,8 @@ func TestSCIMUser_ValuesRefused(t *testing.T) {
 		{"externalId with NUL", "externalId", "ext\x001"},
 		{"externalId too long", "externalId", tooLongName},
 		{"displayName too long", "displayName", tooLongName},
+		{"displayName with NUL", "displayName", "a\x00b"},
+		{"userName with NUL", "userName", "a\x00@example.com"},
 		{"userName too long", "userName", strings.Repeat("a", 243) + "@example.com"},
 	} {
 		body := map[string]any{"userName": "other@example.com", "displayName": "Other", "externalId": "ext-other", "active": true}
@@ -238,7 +262,7 @@ func TestSCIMUser_LongestValues(t *testing.T) {
 	}
 }
 
-func TestSCIMGroup_ValuesTooLong(t *testing.T) {
+func TestSCIMGroup_ValuesRefused(t *testing.T) {
 	t.Parallel()
 	env := newSCIMGroupTestEnv(t)
 	created := env.scimRequest(t, http.MethodPost, "/Groups", map[string]any{"displayName": longestName, "externalId": longestName})
@@ -252,10 +276,14 @@ func TestSCIMGroup_ValuesTooLong(t *testing.T) {
 	created.Body.Close() //nolint:errcheck,gosec // G104
 
 	for _, attribute := range []string{"displayName", "externalId"} {
-		body := map[string]any{"displayName": "Other", "externalId": "ext-other"}
-		body[attribute] = tooLongName
-		requireSCIMRefused(t, env, http.MethodPost, "/Groups", body, attribute, attribute)
-		requireSCIMRefused(t, env, http.MethodPut, "/Groups/"+group.ID, body, attribute, attribute)
+		for label, value := range map[string]string{" too long": tooLongName, " with NUL": "a\x00b"} {
+			body := map[string]any{"displayName": "Other", "externalId": "ext-other"}
+			body[attribute] = value
+			requireSCIMRefused(t, env, http.MethodPost, "/Groups", body, attribute+label, attribute)
+			requireSCIMRefused(t, env, http.MethodPut, "/Groups/"+group.ID, body, attribute+label, attribute)
+			if attribute == "displayName" {
+				requireSCIMRefused(t, env, http.MethodPatch, "/Groups/"+group.ID, scimReplace(attribute, value), attribute+label, attribute)
+			}
+		}
 	}
-	requireSCIMRefused(t, env, http.MethodPatch, "/Groups/"+group.ID, scimReplace("displayName", tooLongName), "displayName too long", "displayName")
 }

@@ -105,9 +105,8 @@ type Server struct {
 }
 
 // ssoMaxResponseBytes caps one SSO response body (a discovery document, a key
-// set or a token response). It matches the 1 MiB that golang.org/x/oauth2
-// already reads at most from a token response.
-const ssoMaxResponseBytes = 1 << 20
+// set or a token response), as for GitHub and Google.
+const ssoMaxResponseBytes = providerMaxResponseBytes
 
 // NewServer creates a Server. Returns an error if Google OIDC initialization fails.
 // If cfg.GoogleClientID is empty, Google OIDC is skipped.
@@ -232,11 +231,11 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 			if googleErr == nil {
 				break
 			}
-			slog.Warn("google oidc: provider init failed, retrying", "attempt", attempt, "err", googleErr)
+			slog.Warn("google oidc: provider init failed, retrying", "attempt", attempt, "err", oidcError(googleErr))
 			time.Sleep(time.Duration(attempt) * time.Second)
 		}
 		if googleErr != nil {
-			return nil, fmt.Errorf("google oidc provider: %w", googleErr)
+			return nil, fmt.Errorf("google oidc provider: %w", oidcError(googleErr))
 		}
 		srv.googleOIDC = googleProvider
 		srv.googleOAuth = &oauth2.Config{
@@ -373,14 +372,14 @@ func (srv *Server) Handler() http.Handler {
 	apiRouter.With(srv.authRateLimit()).Post("/auth/discover", srv.discoverHandler)
 
 	// ── OAuth routes (chi, not huma — these are redirects, not JSON API calls) ─
-	apiRouter.With(srv.authRateLimit()).Get("/auth/oauth/github", srv.githubInitHandler)
-	apiRouter.With(srv.authRateLimit()).Get("/auth/oauth/github/callback", srv.githubCallbackHandler)
-	apiRouter.With(srv.authRateLimit()).Get("/auth/oauth/google", srv.googleInitHandler)
-	apiRouter.With(srv.authRateLimit()).Get("/auth/oauth/google/callback", srv.googleCallbackHandler)
+	apiRouter.With(srv.authRateLimit(), srv.signInErrorPage).Get("/auth/oauth/github", srv.githubInitHandler)
+	apiRouter.With(srv.authRateLimit(), srv.signInErrorPage).Get("/auth/oauth/github/callback", srv.githubCallbackHandler)
+	apiRouter.With(srv.authRateLimit(), srv.signInErrorPage).Get("/auth/oauth/google", srv.googleInitHandler)
+	apiRouter.With(srv.authRateLimit(), srv.signInErrorPage).Get("/auth/oauth/google/callback", srv.googleCallbackHandler)
 
 	// ── Generic OIDC SSO routes ─────────────────────────────────────────────
-	apiRouter.With(srv.authRateLimit()).Get("/auth/oidc/{connection_id}/login", srv.oidcLoginHandler)
-	apiRouter.With(srv.authRateLimit()).Get("/auth/oidc/callback", srv.oidcCallbackHandler)
+	apiRouter.With(srv.authRateLimit(), srv.signInErrorPage).Get("/auth/oidc/{connection_id}/login", srv.oidcLoginHandler)
+	apiRouter.With(srv.authRateLimit(), srv.signInErrorPage).Get("/auth/oidc/callback", srv.oidcCallbackHandler)
 	apiRouter.With(srv.authRateLimit()).Get("/auth/oidc/link-callback", srv.oidcLinkCallbackHandler)
 
 	// ── DBSC (chi, not huma — Chrome acts on the status codes) ───────────────

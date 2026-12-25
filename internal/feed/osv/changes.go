@@ -78,9 +78,10 @@ func (a *Adapter) backfillPage(ctx context.Context, cur Cursor) (*feed.ArchivePa
 // "<ecosystem>/<id>" order. An advisory that changes again after the pass
 // began moves past the Snapshot and is left to the next pass.
 //
-// An advisory that is listed but missing from the bucket is passed over. When more than
-// feed.MaxLeftOutRecords were asked for and none was there, the page fails instead: a
-// bucket whose layout changed looks like that.
+// An advisory that is listed but missing from the bucket is passed over. When a pass asked
+// for more than feed.MaxLeftOutRecords and none was there, it fails instead: a bucket whose
+// layout changed looks like that. A pass that has got a record goes on, because its end is
+// fixed: failed there, it would ask for the same missing advisories on every run.
 func (a *Adapter) changesPage(ctx context.Context, cur Cursor) (*feed.ArchivePage, Cursor, error) {
 	changes, err := a.readChanges(ctx, cur.LastModified)
 	if err != nil {
@@ -119,11 +120,19 @@ func (a *Adapter) changesPage(ctx context.Context, cur Cursor) (*feed.ArchivePag
 				"feed", SourceName, "advisory", feed.CutForLog(keys[i]))
 		case patch == nil:
 			missing++
+			if missing <= feed.MaxLeftOutRecords+1 {
+				slog.WarnContext(ctx, "skipping OSV advisory missing from the bucket", "feed", SourceName, "advisory", feed.CutForLog(keys[i]))
+			}
 		default:
 			page.Patches = append(page.Patches, *patch)
 		}
 	}
-	if missing > feed.MaxLeftOutRecords && len(page.Patches) == 0 && page.Unreadable.Count == 0 {
+	if missing > feed.MaxLeftOutRecords+1 {
+		slog.WarnContext(ctx, "OSV advisories missing from the bucket", "feed", SourceName, "count", missing)
+	}
+	// Fetch returns a position within a pass only once the pass has got a record.
+	passHasRecord := cur.After != "" || len(page.Patches) > 0 || page.Unreadable.Count > 0
+	if missing > feed.MaxLeftOutRecords && !passHasRecord {
 		return nil, Cursor{}, fmt.Errorf("osv: the bucket has none of the %d changed advisories asked for", missing)
 	}
 
@@ -267,7 +276,6 @@ func (a *Adapter) fetchRecord(ctx context.Context, key string) (patch *feed.Cano
 	defer resp.Body.Close() //nolint:errcheck
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
-		slog.WarnContext(ctx, "skipping OSV advisory missing from the bucket", "feed", SourceName, "advisory", feed.CutForLog(key))
 		return nil, nil, nil
 	case resp.StatusCode != http.StatusOK:
 		return nil, nil, fmt.Errorf("osv: fetch %s: HTTP %d", key, resp.StatusCode)

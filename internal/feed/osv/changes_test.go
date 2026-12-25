@@ -3,6 +3,7 @@
 package osv
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 
 	"golang.org/x/time/rate"
 
+	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/testutil/defaultlog"
 )
 
@@ -390,5 +392,37 @@ func TestFetch_Incremental_BucketWithoutTheListedAdvisories(t *testing.T) {
 				t.Errorf("%d patches, %d unreadable; want %d and 0", len(result.Patches), result.Unreadable.Count, tt.present)
 			}
 		})
+	}
+}
+
+// The rule holds for a pass that found nothing at all. After a page with records the bucket is
+// known to serve them, and a pass has a fixed end: failed there, it would ask for the same
+// missing advisories on every run, whatever else changes.
+func TestFetch_Incremental_PassEndsAtMissingAdvisories(t *testing.T) {
+	var logged bytes.Buffer
+	defaultlog.Replace(t, slog.NewTextHandler(&logged, nil))
+	b := newTestBucket(nil, "")
+	lines := []string{csvLine(changeBase, "Go/GO-2026-01"), csvLine(changeBase, "Go/GO-2026-02")}
+	b.addRecord("Go/GO-2026-01")
+	b.addRecord("Go/GO-2026-02")
+	for i := range 20 {
+		lines = append(lines, csvLine(changeBase, fmt.Sprintf("npm/MAL-2026-%02d", i)))
+	}
+	b.setCSV(csvLines(lines...))
+	cursor, _ := json.Marshal(Cursor{LastModified: changeBase.Add(-time.Hour)})
+	a := newBucketAdapter(t, b, 2)
+	first, err := a.Fetch(t.Context(), cursor)
+	if err != nil || len(first.Patches) != 2 || first.LastPage {
+		t.Fatalf("first page = %+v, %v; want 2 patches and another page", first, err)
+	}
+	second, err := a.Fetch(t.Context(), first.NextCursor)
+	if err != nil || len(second.Patches) != 0 || !second.LastPage {
+		t.Fatalf("second page = %+v, %v; want the end of the pass", second, err)
+	}
+	if next := decodeCursor(t, second.NextCursor); !next.Snapshot.IsZero() || next.After != "" {
+		t.Errorf("cursor = %+v, want one between passes", next)
+	}
+	if n := strings.Count(logged.String(), "\n"); n != feed.MaxLeftOutRecords+2 || !strings.Contains(logged.String(), "count=20") {
+		t.Errorf("log of %d lines, want 11 advisories and the count:\n%s", n, logged.String())
 	}
 }

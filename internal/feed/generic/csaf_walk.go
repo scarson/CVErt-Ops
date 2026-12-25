@@ -153,6 +153,7 @@ func (a *Adapter) fetchCSAFIndex(ctx context.Context, cursorJSON json.RawMessage
 	fetchedAt := time.Now().UTC()
 	started := time.Now()
 	var patches []feed.CanonicalPatch
+	malformed := 0
 	visited := 0
 	for _, d := range candidates {
 		if len(patches) >= patchLimit || (visited >= docLimit && len(patches) > 0) {
@@ -174,6 +175,10 @@ func (a *Adapter) fetchCSAFIndex(ctx context.Context, cursorJSON json.RawMessage
 			start := 0
 			if resuming && cur.DocHash == visit.doc.hash {
 				start = min(cur.Offset, len(visit.doc.patches))
+			}
+			if start == 0 {
+				visit.doc.malformed.log(a.cfg.Name)
+				malformed += visit.doc.malformed.count
 			}
 			rest := visit.doc.patches[start:]
 			if room := patchLimit - len(patches); len(rest) > room {
@@ -204,15 +209,17 @@ func (a *Adapter) fetchCSAFIndex(ctx context.Context, cursorJSON json.RawMessage
 		return nil, fmt.Errorf("generic %s: marshal cursor: %w", a.cfg.Name, err)
 	}
 	return &feed.FetchResult{
-		Patches:    patches,
-		SourceMeta: feed.SourceMeta{SourceName: a.cfg.Name, FetchedAt: fetchedAt},
-		NextCursor: nextCursor,
-		LastPage:   lastPage,
+		Patches:      patches,
+		MalformedIDs: malformed,
+		SourceMeta:   feed.SourceMeta{SourceName: a.cfg.Name, FetchedAt: fetchedAt},
+		NextCursor:   nextCursor,
+		LastPage:     lastPage,
 	}, nil
 }
 
 // listDocuments fetches and parses the index and returns its entries whose
-// document URL is allowed, one per URL (the latest time when a URL repeats).
+// document URL is allowed, one per URL (the latest time when a URL repeats). An index
+// none of whose entries can be used is an error: its format or its URLs have changed.
 func (a *Adapter) listDocuments(ctx context.Context, index string) ([]listedDoc, error) {
 	resp, err := a.get(ctx, a.cfg.URL, nil)
 	if err != nil {
@@ -259,6 +266,10 @@ func (a *Adapter) listDocuments(ctx context.Context, index string) ([]listedDoc,
 	if skipped > 0 || refused > 0 {
 		slog.Warn("generic feed: index entries not read", //nolint:gosec // G706: values from admin config
 			"feed", a.cfg.Name, "unreadable", skipped, "url_not_allowed", refused)
+	}
+	if unused := skipped + refused; unused > 0 && len(byURL) == 0 {
+		return nil, fmt.Errorf("generic %s: none of the %d index entries can be used: %d unreadable, %d with a URL that is not allowed",
+			a.cfg.Name, unused, skipped, refused)
 	}
 	listed := make([]listedDoc, 0, len(byURL))
 	for u, t := range byURL {

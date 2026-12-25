@@ -513,3 +513,65 @@ func mustExecDB(t *testing.T, s *testutil.TestDB, query string, args ...any) {
 		t.Fatalf("exec %q: %v", query, err)
 	}
 }
+
+// TestTakeAwayOwner_WithSCIMGroupChanges takes owners away while SCIM changes of a group they
+// are in lock the memberships of all its members, over many rounds: no change waits for another
+// in a cycle, and one owner stays.
+func TestTakeAwayOwner_WithSCIMGroupChanges(t *testing.T) {
+	t.Parallel()
+	const rounds = 40
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	for round := range rounds {
+		orgID, owners := ownerOrgOf(t, s, fmt.Sprintf("scim-%d", round), 3)
+		viewer := mustCreateOrgMemberUser(t, s, orgID, fmt.Sprintf("scim-viewer-%d@example.com", round), "viewer")
+		remapped := mustCreateSCIMGroup(t, s, orgID, "Remapped")
+		deleted := mustCreateSCIMGroup(t, s, orgID, "Deleted")
+		for _, user := range append(slices.Clone(owners), viewer) {
+			mustAddSCIMGroupMember(t, s, orgID, remapped, user)
+			mustAddSCIMGroupMember(t, s, orgID, deleted, user)
+		}
+		role := "member"
+		changes := []func() error{
+			func() error {
+				_, err := s.AppStore.UpdateSCIMGroupMappingAndSetRoles(ctx, orgID, remapped, store.SCIMMappingUpdate{RoleSet: true, Role: &role}, "viewer")
+				return err
+			},
+			func() error {
+				_, err := s.AppStore.DeleteSCIMGroupAndSetRoles(ctx, orgID, deleted, "viewer")
+				return err
+			},
+			func() error {
+				_, err := s.AppStore.AddSCIMGroupMemberAndSetRole(ctx, orgID, remapped, viewer, "viewer")
+				return err
+			},
+			func() error { return s.AppStore.RemoveOrgMember(ctx, orgID, viewer) },
+		}
+		for i, owner := range owners {
+			change := ownerTakeAways[(i+round)%len(ownerTakeAways)]
+			changes = append(changes, func() error {
+				if err := change.run(ctx, s.AppStore, orgID, owner); !errors.Is(err, store.ErrSoleOwner) {
+					return err
+				}
+				return nil
+			})
+		}
+		errs := make([]error, len(changes))
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for _, i := range rand.Perm(len(changes)) { //nolint:gosec // G404: varies which change starts first
+			wg.Go(func() {
+				<-start
+				errs[i] = changes[i]()
+			})
+		}
+		close(start)
+		wg.Wait()
+		if err := errors.Join(errs...); err != nil {
+			t.Fatalf("round %d: %v", round, err)
+		}
+		if got, err := s.CountActiveOrgOwners(ctx, orgID); err != nil || got != 1 {
+			t.Fatalf("round %d: active owners = (%d, %v), want 1", round, got, err)
+		}
+	}
+}

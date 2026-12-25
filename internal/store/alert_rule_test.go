@@ -2181,14 +2181,14 @@ func TestRecordAlertEvent_EqualFireTimesStillRetire(t *testing.T) {
 	assertFanoutPayload(t, s, b, pB, "fire at B")
 }
 
-// TestFinishAlertRuleActivation checks that an activating rule changes status only for a
-// scan that read the rule's present definition, whatever that scan's rule is called.
-func TestFinishAlertRuleActivation(t *testing.T) {
+// TestSetAlertRuleStatusIfUnchanged checks that a rule changes status only for a caller that
+// read its present status and definition, whatever the rule was called then.
+func TestSetAlertRuleStatusIfUnchanged(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
-	orgID := s.MustCreateOrg(t, ctx, "FinishActivation").ID
-	otherOrgID := s.MustCreateOrg(t, ctx, "FinishActivationOther").ID
+	orgID := s.MustCreateOrg(t, ctx, "StatusIfUnchanged").ID
+	otherOrgID := s.MustCreateOrg(t, ctx, "StatusIfUnchangedOther").ID
 	listIDs := []uuid.UUID{uuid.New(), uuid.New()}
 
 	activating := func(t *testing.T, name string) *store.AlertRuleRow {
@@ -2204,12 +2204,12 @@ func TestFinishAlertRuleActivation(t *testing.T) {
 	}
 	finish := func(t *testing.T, scanned *store.AlertRuleRow, want bool) {
 		t.Helper()
-		got, err := s.AppStore.FinishAlertRuleActivation(ctx, scanned, "active")
+		got, err := s.AppStore.SetAlertRuleStatusIfUnchanged(ctx, scanned, "active")
 		if err != nil {
-			t.Fatalf("FinishAlertRuleActivation: %v", err)
+			t.Fatalf("SetAlertRuleStatusIfUnchanged: %v", err)
 		}
 		if got != want {
-			t.Errorf("FinishAlertRuleActivation = %v, want %v", got, want)
+			t.Errorf("SetAlertRuleStatusIfUnchanged = %v, want %v", got, want)
 		}
 		wantStatus := "activating"
 		if want {
@@ -2237,6 +2237,7 @@ func TestFinishAlertRuleActivation(t *testing.T) {
 		}, false},
 		{"other watchlists", func(r *store.AlertRuleRow) { r.WatchlistIds = listIDs[:1] }, false},
 		{"no watchlists", func(r *store.AlertRuleRow) { r.WatchlistIds = nil }, false},
+		{"other status", func(r *store.AlertRuleRow) { r.Status = "active" }, false},
 		{"other DSL version", func(r *store.AlertRuleRow) { r.DslVersion++ }, false},
 		{"other org", func(r *store.AlertRuleRow) { r.OrgID = otherOrgID }, false},
 	} {
@@ -2251,8 +2252,8 @@ func TestFinishAlertRuleActivation(t *testing.T) {
 		scanned := activating(t, "other org without row-level security")
 		scanned.OrgID = otherOrgID
 		// s runs as a superuser, so only the org_id comparison keeps the orgs apart.
-		if changed, err := s.FinishAlertRuleActivation(ctx, scanned, "active"); err != nil || changed {
-			t.Errorf("FinishAlertRuleActivation = %v, %v; want false", changed, err)
+		if changed, err := s.SetAlertRuleStatusIfUnchanged(ctx, scanned, "active"); err != nil || changed {
+			t.Errorf("SetAlertRuleStatusIfUnchanged = %v, %v; want false", changed, err)
 		}
 	})
 

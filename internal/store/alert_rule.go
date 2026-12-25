@@ -113,8 +113,7 @@ type AlertRuleStore interface {
 	UpdateAlertRule(ctx context.Context, orgID, id uuid.UUID, edit func(rule *AlertRuleRow) error) (before, after *AlertRuleRow, err error)
 	SoftDeleteAlertRule(ctx context.Context, orgID, id uuid.UUID) error
 	SetAlertRuleStatus(ctx context.Context, orgID, id uuid.UUID, status string) error
-	SetAlertRuleStatusIf(ctx context.Context, orgID, id uuid.UUID, newStatus, requiredCurrentStatus string) (bool, error)
-	FinishAlertRuleActivation(ctx context.Context, scanned *AlertRuleRow, status string) (bool, error)
+	SetAlertRuleStatusIfUnchanged(ctx context.Context, read *AlertRuleRow, status string) (bool, error)
 	ListAlertRules(ctx context.Context, orgID uuid.UUID, status *string, afterTime *time.Time, afterID *uuid.UUID, limit int) ([]AlertRuleRow, error)
 	InsertAlertRuleRun(ctx context.Context, ruleID, orgID uuid.UUID, path string) (*generated.AlertRuleRun, error)
 	UpdateAlertRuleRun(ctx context.Context, id uuid.UUID, status string, candidatesEvaluated, matchesFound int32, errorMsg *string) error
@@ -236,51 +235,28 @@ func (s *Store) SetAlertRuleStatus(ctx context.Context, orgID, id uuid.UUID, sta
 	})
 }
 
-// SetAlertRuleStatusIf updates the status field only if the current status matches
-// requiredCurrentStatus. Returns true if the row was updated, false if the precondition
-// did not match (e.g. the user disabled the rule meanwhile). It does not look at the rule's
-// definition; an activation scan ends with FinishAlertRuleActivation.
-func (s *Store) SetAlertRuleStatusIf(ctx context.Context, orgID, id uuid.UUID, newStatus, requiredCurrentStatus string) (bool, error) {
-	var updated bool
-	err := s.withOrgRawTx(ctx, orgID, func(tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx,
-			`UPDATE alert_rules SET status = $1, updated_at = now()
-			 WHERE id = $2 AND org_id = $3 AND status = $4 AND deleted_at IS NULL`,
-			newStatus, id, orgID, requiredCurrentStatus)
-		if err != nil {
-			return err
-		}
-		n, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		updated = n > 0
-		return nil
-	})
-	return updated, err
-}
-
-// FinishAlertRuleActivation sets the status of an activating rule at the end of a scan of
-// scanned, the rule as the scan read it. It returns false, and changes nothing, if the rule
-// is no longer activating or no longer has scanned's logic, conditions, watchlists and DSL
-// version. The check and the change are one statement.
-func (s *Store) FinishAlertRuleActivation(ctx context.Context, scanned *AlertRuleRow, status string) (bool, error) {
+// SetAlertRuleStatusIfUnchanged sets the status of a rule from what the caller learned of
+// read, the rule as the caller read it. It returns false, and changes nothing, if the rule no
+// longer has read's status, logic, conditions, watchlists and DSL version. The check and the
+// change are one statement.
+func (s *Store) SetAlertRuleStatusIfUnchanged(ctx context.Context, read *AlertRuleRow, status string) (bool, error) {
 	var n int64
-	err := s.withOrgTx(ctx, scanned.OrgID, func(q *generated.Queries) error {
+	err := s.withOrgTx(ctx, read.OrgID, func(q *generated.Queries) error {
 		var err error
-		n, err = q.FinishAlertRuleActivation(ctx, generated.FinishAlertRuleActivationParams{
-			ID:           scanned.ID,
-			OrgID:        scanned.OrgID,
+		n, err = q.SetAlertRuleStatusIfUnchanged(ctx, generated.SetAlertRuleStatusIfUnchangedParams{
+			ID:           read.ID,
+			OrgID:        read.OrgID,
 			Status:       status,
-			Logic:        scanned.Logic,
-			Conditions:   scanned.Conditions,
-			WatchlistIds: scanned.WatchlistIds,
-			DslVersion:   scanned.DslVersion,
+			ReadStatus:   read.Status,
+			Logic:        read.Logic,
+			Conditions:   read.Conditions,
+			WatchlistIds: read.WatchlistIds,
+			DslVersion:   read.DslVersion,
 		})
 		return err
 	})
 	if err != nil {
-		return false, fmt.Errorf("finish alert rule activation: %w", err)
+		return false, fmt.Errorf("set status of unchanged alert rule: %w", err)
 	}
 	return n > 0, nil
 }

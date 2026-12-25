@@ -374,7 +374,7 @@ func (e *Evaluator) EvaluateActivation(ctx context.Context, ruleID, orgID uuid.U
 	if err != nil {
 		outcomeCtx, cancelOutcome := worker.OutcomeContext(ctx)
 		defer cancelOutcome()
-		if _, finishErr := e.rules.FinishAlertRuleActivation(outcomeCtx, rule, "error"); finishErr != nil {
+		if _, finishErr := e.rules.SetAlertRuleStatusIfUnchanged(outcomeCtx, rule, "error"); finishErr != nil {
 			e.log.Error("set uncompilable rule to error", "rule_id", ruleID, "err", finishErr)
 		}
 		return fmt.Errorf("compile rule %s: %w", ruleID, err)
@@ -423,7 +423,7 @@ func (e *Evaluator) EvaluateActivation(ctx context.Context, ruleID, orgID uuid.U
 	if runErr != nil {
 		return fmt.Errorf("activation scan for %s: %w", ruleID, runErr)
 	}
-	updated, err := e.rules.FinishAlertRuleActivation(outcomeCtx, rule, "active")
+	updated, err := e.rules.SetAlertRuleStatusIfUnchanged(outcomeCtx, rule, "active")
 	if err != nil {
 		return fmt.Errorf("set rule %s active: %w", ruleID, err)
 	}
@@ -489,32 +489,36 @@ func (e *Evaluator) evaluateChangedCVEs(ctx context.Context, rule *store.AlertRu
 // next sweep finds the rule. Users retry by PATCHing the rule, which enqueues a new job.
 func (e *Evaluator) SweepZombieActivations(ctx context.Context) error {
 	type zombie struct {
-		RuleID uuid.UUID
-		OrgID  uuid.UUID
+		ruleID uuid.UUID
+		orgID  uuid.UUID
 	}
-
 	var zombies []zombie
 	err := e.bypassTx(ctx, 0, func(tx *sql.Tx) error {
+		// The rules are locked first, in a statement of their own. A save of a rule that
+		// commits while the sweep waits for its lock may have enqueued its job, which only a
+		// statement started after that commit sees.
+		ruleIDs, err := lockActivatingRules(ctx, tx)
+		if err != nil {
+			return fmt.Errorf("lock activating rules: %w", err)
+		}
 		rows, err := tx.QueryContext(ctx, `
-			SELECT r.id, r.org_id
-			FROM alert_rules r
-			WHERE r.status     = 'activating'
-			  AND r.deleted_at IS NULL
-			  AND r.updated_at < now() - interval '15 minutes'
+			UPDATE alert_rules r SET status = 'error', updated_at = now()
+			WHERE r.id = ANY($1)
 			  AND NOT EXISTS (
 			      SELECT 1 FROM job_queue jq
-			      WHERE jq.lock_key = $2 || r.id::text
-			        AND jq.queue    = $1
+			      WHERE jq.lock_key = $3 || r.id::text
+			        AND jq.queue    = $2
 			        AND jq.status   IN ('pending', 'running')
 			  )
-		`, activationQueue, activationLockKeyPrefix)
+			RETURNING r.id, r.org_id
+		`, pq.Array(ruleIDs), activationQueue, activationLockKeyPrefix)
 		if err != nil {
-			return fmt.Errorf("query zombie rules: %w", err)
+			return fmt.Errorf("set zombie rules to error: %w", err)
 		}
 		defer rows.Close() //nolint:errcheck
 		for rows.Next() {
 			var z zombie
-			if err := rows.Scan(&z.RuleID, &z.OrgID); err != nil {
+			if err := rows.Scan(&z.ruleID, &z.orgID); err != nil {
 				return fmt.Errorf("scan zombie rule: %w", err)
 			}
 			zombies = append(zombies, z)
@@ -522,17 +526,39 @@ func (e *Evaluator) SweepZombieActivations(ctx context.Context) error {
 		return rows.Err()
 	})
 	if err != nil {
-		return fmt.Errorf("find zombie activating rules: %w", err)
+		return fmt.Errorf("sweep zombie activating rules: %w", err)
 	}
 
 	for _, z := range zombies {
-		e.log.Warn("rule stuck in activating with no pending or running activation job; setting status to error",
-			"rule_id", z.RuleID, "org_id", z.OrgID)
-		if _, err := e.rules.SetAlertRuleStatusIf(ctx, z.OrgID, z.RuleID, "error", "activating"); err != nil {
-			e.log.Error("set zombie rule to error", "rule_id", z.RuleID, "err", err)
-		}
+		e.log.Warn("rule stuck in activating with no pending or running activation job; status set to error",
+			"rule_id", z.ruleID, "org_id", z.orgID)
 	}
 	return nil
+}
+
+// lockActivatingRules locks every activating rule last updated over 15 minutes ago until tx
+// ends, and returns their IDs. The lock does not hold up events recorded for the rules.
+func lockActivatingRules(ctx context.Context, tx *sql.Tx) ([]uuid.UUID, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id FROM alert_rules
+		WHERE status     = 'activating'
+		  AND deleted_at IS NULL
+		  AND updated_at < now() - interval '15 minutes'
+		ORDER BY id
+		FOR NO KEY UPDATE`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close() //nolint:errcheck
+	var ids []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // DryRun evaluates a saved rule as DryRunRule does. Returns nil result (with no
@@ -1036,10 +1062,10 @@ func candidateSelect(compiled *dsl.CompiledRule, candidateIDs []string, columns 
 
 // failUncompilableRule logs a rule whose stored conditions do not compile and marks it
 // status=error, so it fails closed visibly instead of being skipped on every run
-// (PLAN §10.5). Re-enabling the rule runs a new activation scan.
+// (PLAN §10.5). A rule repaired or disabled since it was listed keeps its status. Re-enabling the rule runs a new activation scan.
 func (e *Evaluator) failUncompilableRule(ctx context.Context, rule *store.AlertRuleRow, path string, compErr error) {
 	e.log.Error("compile rule for "+path, "rule_id", rule.ID, "err", compErr)
-	if _, err := e.rules.SetAlertRuleStatusIf(ctx, rule.OrgID, rule.ID, "error", "active"); err != nil {
+	if _, err := e.rules.SetAlertRuleStatusIfUnchanged(ctx, rule, "error"); err != nil {
 		e.log.Error("set uncompilable rule to error", "rule_id", rule.ID, "err", err)
 	}
 }

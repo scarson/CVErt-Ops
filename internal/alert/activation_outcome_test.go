@@ -104,7 +104,7 @@ type finishFailingStore struct {
 	err error
 }
 
-func (s *finishFailingStore) FinishAlertRuleActivation(context.Context, *store.AlertRuleRow, string) (bool, error) {
+func (s *finishFailingStore) SetAlertRuleStatusIfUnchanged(context.Context, *store.AlertRuleRow, string) (bool, error) {
 	return false, s.err
 }
 

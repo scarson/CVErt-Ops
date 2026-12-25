@@ -487,6 +487,29 @@ Sam can type into any child session, and the orchestrator does not see those mes
 
 **Rule kept from this.** A session reads the result of its open-pull-request check before it pushes; a push is never chained to the check it depends on.
 
+### D20. API timestamps depend on the server's time zone: fix it in the connection pool (2026-12-25, decided by the orchestrator, for Sam's review)
+
+**The problem.** The final full-suite run on this host (process time zone US Central) failed twelve report schedule cases: the API answered `next_run_at` as `2026-12-25T03:59:01-06:00` where the tests expect `2026-12-25T09:59:01Z`. The `api` session read the code on dev `e5f571a6` and found the tests right and the API wrong, across the API and not only in reports. pgx returns every `timestamptz` in the process's local zone, and most handlers format it without `.UTC()`: `reports.go` on no timestamp, about 60 other `Format` calls in `internal/api`, and about 25 response fields typed `time.Time`. `cves.go`, `whoami.go`, `scim_users.go`, the page cursors and the MCP tools do convert. `scim_groups_handler.go` formats the local time with a literal `Z` in five lines, so outside UTC it names the wrong instant. `PLAN.md` says all timestamps are UTC ISO 8601. A server whose process zone is UTC answers correctly; the shipped image sets no zone and CI runs in UTC, which is why nothing showed it.
+
+**Options considered.**
+- `.UTC()` at the `reports.go` sites only. Rejected: it makes the failing tests pass and leaves the rest of the API wrong.
+- `.UTC()` at every site. Rejected: about 85 edits, five of them in a file another session's draft pull request holds, and the next handler can forget it.
+- One setting on the connection pool: the `timestamptz` codec scans into UTC, from one function used by the production pool and the test pool. Chosen.
+
+**Why the orchestrator decided it instead of holding it for Sam.** The brief says a defect on a public-API-contract path is flagged when its fix involves a real decision, and merged after the standard review when it is unambiguous and safe. The wanted behaviour is stated in `PLAN.md`. The pool setting changes nothing where the process zone is UTC, which is the shipped configuration. The choice among the three is about mechanism, and only one of them makes the whole API right.
+
+**Conditions given to the `api` session** (10:08 UTC): its own pull request under TDD; a test that requires a scanned `timestamptz` to be in UTC and fails on a UTC host too; a list of every place in production code that could depend on scanned times being local (schedules in an org's zone, retention cut-offs, calendar-day comparisons), with Astra asked the same and asked whether any query path bypasses the codec setting (if sqlc's generated code does, the session stops and reports); whole-package runs of six packages on this host; no existing `.UTC()` removed. It changes one line each in `cmd/cvert-ops/main.go` (draft PR #594 changes another line of that file; a test merge must be clean) and `internal/testutil/postgres.go`.
+
+**Outcome.** PR #604, merged at 10:35 UTC on 2026-12-25 as `8cc57416`. `store.ScanTimestampsInUTC` registers a `timestamptz` codec that scans into UTC on every connection of a pool; `newPool` and testutil's `openPool` call it. The stop condition did not trigger: sqlc's generated code reads through `database/sql` on the same pool and is covered, and a test checks that path. The SCIM defect was shown by a test: with the process at UTC+9, a group created at 10:14:01Z was reported as 19:14:01Z. The orchestrator read the whole diff and confirmed one production pool and no other connect hook. The full suite passed on dev `8cc57416` on this host at 10:39 UTC (`final-run.md`).
+
+**For Sam's review, what the change does and does not do.**
+- On a server whose process zone is UTC, API answers, emails and logs do not change. Scanned times inside the process now have the location `time.UTC` where they had `time.Local`.
+- On a server outside UTC: API timestamps end in `Z`; SCIM group `meta.created` and `meta.lastModified` name the right instant; the expiry date in invitation emails is the UTC date; scanned times in log records are written in UTC.
+- Not covered: a `timestamptz` inside an array or a range. No production code reads one.
+- `internal/api`'s `TestMain` sets the process zone to UTC+9, so CI runs that package outside UTC from now on. Every other package still runs only in the host's zone.
+- `ScanTimestampsInUTC` assigns the pool's `AfterConnect`. A later change that needs its own hook must combine the two; replacing it would fail `TestNewPool_ReturnsTimestampsInUTC`.
+- No existing `.UTC()` call was removed. The five SCIM lines that write a literal `Z` are unchanged and are now right because the time they format is in UTC.
+
 ### D7. Up to four campaign Codex turns at once, when the owning session waits idle (2026-12-14, withdrawn the same hour)
 
 **Withdrawn.** Astra disagreed with the reading of Sam's cap that this decision rests on, and found the slot check was not atomic. The limit is two turns again, reserved atomically. The disagreement is at the top of this file for Sam ("Codex turns at once"). The text below is kept as the record of what was decided and why.

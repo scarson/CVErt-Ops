@@ -18,6 +18,7 @@
 - "Wholly managed" fails closed. Deactivated memberships and memberships of deleted orgs count as another org, and an identity of an earlier SCIM configuration counts as another identity, so recreating the configuration makes its accounts unmanaged.
 - `UpdateSCIMUser` runs with RLS bypass. Under the org's own context the memberships of other orgs are invisible and every account would look managed.
 - The account lock is `FOR UPDATE`. `FOR NO KEY UPDATE` does not conflict with the `FOR KEY SHARE` that a foreign key check takes, so a join or an identity link would pass it.
+- A changed email is written by `setUserEmail`, like every other change of an address: the account is unverified again, and the links and codes mailed before stop working. It takes the account row `FOR NO KEY UPDATE`, which the `FOR UPDATE` of the ownership check already covers.
 - The ownership check is a statement after the lock, not part of it: under READ COMMITTED only a later statement sees the rows a waited-for transaction committed.
 - An account and its membership are created in one transaction. An account left without its membership would be refused as "not a member" on every retry.
 - A used invitation is not an error for a user who is already a member, so two concurrent accepts by one user both succeed.

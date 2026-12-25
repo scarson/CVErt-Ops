@@ -60,12 +60,12 @@ type jobEndingAtRuleStore struct {
 	endWith error
 }
 
-func (s *jobEndingAtRuleStore) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, payload json.RawMessage) (uuid.UUID, bool, error) {
+func (s *jobEndingAtRuleStore) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, payload json.RawMessage, recheck *store.AlertRecheck) (uuid.UUID, bool, error) {
 	if ruleID == s.rule && s.endWith != nil {
 		s.job.end(s.endWith)
 		<-ctx.Done()
 	}
-	return s.AlertRuleStore.RecordAlertEvent(ctx, orgID, ruleID, cveID, materialHash, payload)
+	return s.AlertRuleStore.RecordAlertEvent(ctx, orgID, ruleID, cveID, materialHash, payload, recheck)
 }
 
 // passFixture is a corpus of CVEs that all match n active rules, in the order the batch

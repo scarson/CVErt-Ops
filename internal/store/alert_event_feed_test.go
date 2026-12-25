@@ -149,14 +149,14 @@ func TestAlertEventFeed_WritersTakeFeedLock(t *testing.T) {
 		write func() (bool, error)
 	}{
 		{"insert", func() (bool, error) {
-			id, _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", testutil.FirePayload(cve))
+			id, _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", testutil.FirePayload(cve), nil)
 			return id != uuid.Nil, err
 		}},
 		{"resolve", func() (bool, error) {
-			return s.ResolveAlertEvent(ctx, rule.ID, org.ID, cve, nil)
+			return s.ResolveAlertEvent(ctx, rule.ID, org.ID, cve, nil, nil)
 		}},
 		{"reopen", func() (bool, error) {
-			id, _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", testutil.FirePayload(cve))
+			id, _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", testutil.FirePayload(cve), nil)
 			return id != uuid.Nil, err
 		}},
 	} {
@@ -194,17 +194,17 @@ func TestAlertEventFeed_AppRoleCanDrawPositions(t *testing.T) {
 
 	const cve = "CVE-2024-82101"
 
-	id, _, err := s.AppStore.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", testutil.FirePayload(cve))
+	id, _, err := s.AppStore.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", testutil.FirePayload(cve), nil)
 	if err != nil || id == uuid.Nil {
 		t.Fatalf("AppStore.RecordAlertEvent: id %v, err %v", id, err)
 	}
-	if _, err := s.AppStore.ResolveAlertEvent(ctx, rule.ID, org.ID, cve, nil); err != nil {
+	if _, err := s.AppStore.ResolveAlertEvent(ctx, rule.ID, org.ID, cve, nil, nil); err != nil {
 		t.Fatalf("AppStore.ResolveAlertEvent: %v", err)
 	}
 	if e := readAlertEventState(t, s, id); e.LastMatchState {
 		t.Fatalf("event after AppStore.ResolveAlertEvent = %+v, want it resolved", e)
 	}
-	if got, _, err := s.AppStore.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", testutil.FirePayload(cve)); err != nil || got != id {
+	if got, _, err := s.AppStore.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", testutil.FirePayload(cve), nil); err != nil || got != id {
 		t.Fatalf("AppStore.RecordAlertEvent (reopen): id %v, err %v; want %v, nil", got, err, id)
 	}
 	if e := readAlertEventState(t, s, id); !e.LastMatchState || e.TimesFired != 2 {
@@ -223,22 +223,22 @@ func TestAlertEventFeed_ConcurrentWritersDoNotDeadlock(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "FeedDeadlockOrg")
 	rule := s.MustCreateAlertRule(t, ctx, org.ID, "FeedDeadlockRule")
 	const cve = "CVE-2024-82201"
-	if _, _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", testutil.FirePayload(cve)); err != nil {
+	if _, _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", testutil.FirePayload(cve), nil); err != nil {
 		t.Fatalf("RecordAlertEvent: %v", err)
 	}
 
 	for i := range 200 {
 		errs := make(chan error, 3)
 		go func() {
-			_, _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", testutil.FirePayload(cve))
+			_, _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", testutil.FirePayload(cve), nil)
 			errs <- err
 		}()
 		go func() {
-			_, _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", testutil.FirePayload(cve))
+			_, _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", testutil.FirePayload(cve), nil)
 			errs <- err
 		}()
 		go func() {
-			_, err := s.ResolveAlertEvent(ctx, rule.ID, org.ID, cve, nil)
+			_, err := s.ResolveAlertEvent(ctx, rule.ID, org.ID, cve, nil, nil)
 			errs <- err
 		}()
 		for range 3 {
@@ -270,7 +270,7 @@ func TestListAlertEvents_AscendingConcurrentWriters(t *testing.T) {
 
 	late := make(chan error, 1)
 	go func() {
-		_, _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, "CVE-2024-80002", "h", testutil.FirePayload("CVE-2024-80002"))
+		_, _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, "CVE-2024-80002", "h", testutil.FirePayload("CVE-2024-80002"), nil)
 		late <- err
 	}()
 	waitForFeedLockWaiters(t, s, org.ID, 1)
@@ -302,11 +302,11 @@ func TestListAlertEvents_AscendingPagesInFeedOrder(t *testing.T) {
 	otherRule := s.MustCreateAlertRule(t, ctx, other.ID, "FeedPagesOtherRule")
 
 	for _, cve := range []string{"CVE-2024-81001", "CVE-2024-81002"} {
-		if _, _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", testutil.FirePayload(cve)); err != nil {
+		if _, _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", testutil.FirePayload(cve), nil); err != nil {
 			t.Fatalf("RecordAlertEvent: %v", err)
 		}
-		if _, _, err := s.RecordAlertEvent(ctx, other.ID, otherRule.ID, cve, "h", testutil.FirePayload(cve)); err != nil {
-			t.Fatalf("RecordAlertEvent(other): %v", err)
+		if _, _, err := s.RecordAlertEvent(ctx, other.ID, otherRule.ID, cve, "h", testutil.FirePayload(cve), nil); err != nil {
+			t.Fatalf("RecordAlertEvent(other, nil): %v", err)
 		}
 	}
 	// One transaction, three events: a page boundary falls inside it.
@@ -344,19 +344,19 @@ func TestListAlertEvents_AscendingChangesReenterFeed(t *testing.T) {
 	if rows := p.poll(); len(rows) != 0 || p.after != nil {
 		t.Fatalf("first poll of an empty feed: %d events, position %v; want none", len(rows), p.after)
 	}
-	if _, _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", testutil.FirePayload(cve)); err != nil {
+	if _, _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", testutil.FirePayload(cve), nil); err != nil {
 		t.Fatalf("RecordAlertEvent: %v", err)
 	}
 	if rows := p.poll(); len(rows) != 1 || !rows[0].LastMatchState {
 		t.Fatalf("after insert: %+v, want the open event", rows)
 	}
-	if _, err := s.ResolveAlertEvent(ctx, rule.ID, org.ID, cve, nil); err != nil {
+	if _, err := s.ResolveAlertEvent(ctx, rule.ID, org.ID, cve, nil, nil); err != nil {
 		t.Fatalf("ResolveAlertEvent: %v", err)
 	}
 	if rows := p.poll(); len(rows) != 1 || rows[0].LastMatchState {
 		t.Fatalf("after resolve: %+v, want the event, closed", rows)
 	}
-	if _, _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", testutil.FirePayload(cve)); err != nil {
+	if _, _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", testutil.FirePayload(cve), nil); err != nil {
 		t.Fatalf("RecordAlertEvent (reopen): %v", err)
 	}
 	rows := p.poll()
@@ -369,10 +369,10 @@ func TestListAlertEvents_AscendingChangesReenterFeed(t *testing.T) {
 	p.requireSeen(cve, cve, cve)
 
 	// A resolve that changes nothing does not move the event.
-	if _, err := s.ResolveAlertEvent(ctx, rule.ID, org.ID, cve, nil); err != nil {
+	if _, err := s.ResolveAlertEvent(ctx, rule.ID, org.ID, cve, nil, nil); err != nil {
 		t.Fatalf("ResolveAlertEvent: %v", err)
 	}
-	if _, err := s.ResolveAlertEvent(ctx, rule.ID, org.ID, cve, nil); err != nil {
+	if _, err := s.ResolveAlertEvent(ctx, rule.ID, org.ID, cve, nil, nil); err != nil {
 		t.Fatalf("ResolveAlertEvent (again): %v", err)
 	}
 	p.poll()
@@ -396,7 +396,7 @@ func TestListAlertEvents_AscendingResumesAfterDeletedPosition(t *testing.T) {
 		}
 	}
 	for _, cve := range []string{"CVE-2024-84003", "CVE-2024-84004"} {
-		if _, _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", testutil.FirePayload(cve)); err != nil {
+		if _, _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", testutil.FirePayload(cve), nil); err != nil {
 			t.Fatalf("RecordAlertEvent: %v", err)
 		}
 	}

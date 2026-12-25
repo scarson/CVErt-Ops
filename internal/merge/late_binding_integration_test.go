@@ -291,7 +291,7 @@ func TestIngest_RenamesWithLateOrgDoNotDeadlock(t *testing.T) {
 	secondRule := s.MustCreateAlertRule(t, ctx, second, "LateOrgSecond").ID
 	record := func(orgID, ruleID uuid.UUID, cveID string) {
 		t.Helper()
-		if _, _, err := s.RecordAlertEvent(ctx, orgID, ruleID, cveID, "h", testutil.FirePayload(cveID)); err != nil {
+		if _, _, err := s.RecordAlertEvent(ctx, orgID, ruleID, cveID, "h", testutil.FirePayload(cveID), nil); err != nil {
 			t.Fatalf("RecordAlertEvent %s: %v", cveID, err)
 		}
 	}
@@ -380,7 +380,7 @@ func TestIngest_RenameWaitsForResolve(t *testing.T) {
 	if _, err := s.BindChannelToRule(ctx, rule, channel.ID, org); err != nil {
 		t.Fatalf("bind channel: %v", err)
 	}
-	if _, _, err := s.RecordAlertEvent(ctx, org, rule, native, "h", testutil.FirePayload(native)); err != nil {
+	if _, _, err := s.RecordAlertEvent(ctx, org, rule, native, "h", testutil.FirePayload(native), nil); err != nil {
 		t.Fatalf("RecordAlertEvent: %v", err)
 	}
 
@@ -418,7 +418,7 @@ func TestIngest_RenameWaitsForResolve(t *testing.T) {
 	}
 	resolved, resolveDone := start(func() error {
 		_, err := s.ResolveAlertEvent(ctx, rule, org, native,
-			&store.ResolutionDelivery{Payload: testutil.FirePayload(native), DebounceSeconds: 300})
+			&store.ResolutionDelivery{Payload: testutil.FirePayload(native), DebounceSeconds: 300}, nil)
 		return err
 	})
 	s.WaitForLockWait(t, ctx, "INSERT INTO notification_deliveries", resolveDone)
@@ -439,7 +439,7 @@ func TestIngest_RenameWaitsForResolve(t *testing.T) {
 	if got, want := alertEventCVEs(t, ctx, s, rule), []string{cveID}; !slices.Equal(got, want) {
 		t.Errorf("events after the rename are for %v, want %v", got, want)
 	}
-	if open, err := s.GetUnresolvedAlertEventCVEs(ctx, rule, org); err != nil || len(open) != 0 {
+	if open, err := s.GetOpenAlertEvents(ctx, rule, org, []string{cveID}); err != nil || len(open) != 0 {
 		t.Errorf("open events after the rename: %v, err %v; want none", open, err)
 	}
 	var sent string

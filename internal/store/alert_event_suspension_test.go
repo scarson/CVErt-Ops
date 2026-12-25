@@ -55,7 +55,7 @@ func TestAlertEvent_SuspendedOrgSuppressesFireAndResolution(t *testing.T) {
 		t.Errorf("fire while the org is suspended = %+v, want delivery suppressed", e)
 	}
 
-	notify, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, deliveredCVE, nil)
+	notify, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, deliveredCVE, nil, nil)
 	if err != nil {
 		t.Fatalf("ResolveAlertEvent: %v", err)
 	}
@@ -174,7 +174,7 @@ func TestEventWriters_WaitForUncommittedSuspensionChange(t *testing.T) {
 				mustRecordMatch(t, ctx, s, org.ID, ruleID, cveID, "h", false)
 			},
 			write: func(ctx context.Context, ruleID uuid.UUID, cveID string) (bool, error) {
-				notify, err := s.ResolveAlertEvent(ctx, ruleID, org.ID, cveID, nil)
+				notify, err := s.ResolveAlertEvent(ctx, ruleID, org.ID, cveID, nil, nil)
 				return !notify, err
 			},
 			check: func(t *testing.T, ruleID uuid.UUID, cveID string, _ bool) {
@@ -188,7 +188,7 @@ func TestEventWriters_WaitForUncommittedSuspensionChange(t *testing.T) {
 			seed: func(t *testing.T, _ uuid.UUID, cveID string) { ingestCVEs(t, s, cveID) },
 			write: func(ctx context.Context, ruleID uuid.UUID, cveID string) (bool, error) {
 				written, suspended, err := s.RecordSuspendedOrgAlertEvents(ctx, org.ID, ruleID,
-					[]store.AlertEventMatch{{CVEID: cveID, MaterialHash: "h"}})
+					[]store.AlertEventMatch{{CVEID: cveID, MaterialHash: "h"}}, nil)
 				var want int64
 				if suspended {
 					want = 1

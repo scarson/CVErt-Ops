@@ -70,8 +70,8 @@ func resolveWithDelivery(t *testing.T, s *testutil.TestDB, ctx context.Context, 
 	if err != nil {
 		t.Fatalf("ResolutionDelivery(%s): %v", cveID, err)
 	}
-	if notified, err := s.ResolveAlertEvent(ctx, ruleID, orgID, cveID, delivery); err != nil || !notified {
-		t.Fatalf("ResolveAlertEvent(%s) = %v, %v; want a resolution to notify", cveID, notified, err)
+	if notified, err := s.ResolveAlertEvent(ctx, ruleID, orgID, cveID, delivery, nil); err != nil || !notified {
+		t.Fatalf("ResolveAlertEvent(%s, nil) = %v, %v; want a resolution to notify", cveID, notified, err)
 	}
 }
 

@@ -49,7 +49,7 @@ func (c cveSummary) PostFilterField(field string) string {
 
 // matchedCVE is a candidate of the evaluation path: a cveSummary and the delivery payload
 // of the CVE version the candidate query read, which RecordAlertEvent stores for the
-// fire's fan-out.
+// fire's fan-out when it judges the match again (see recheckOf).
 type matchedCVE struct {
 	cveSummary
 	Payload json.RawMessage
@@ -141,7 +141,11 @@ func (e *Evaluator) EvaluateRealtime(ctx context.Context, cveID string) error {
 			e.failUncompilableRule(ctx, &rule.AlertRuleRow, "realtime", compErr)
 			continue
 		}
-		matchCount, partial, candidatesEval, evalErr := e.evaluateRule(ctx, compiled, candidateIDs, rule.OrgID, recordingFor(rule.OrgSuspended), 0)
+		matchCount, partial, candidatesEval, evalErr := e.evaluateRule(ctx, &rule.AlertRuleRow, compiled, candidateIDs, recordingFor(rule.OrgSuspended), 0)
+		if errors.Is(evalErr, store.ErrAlertRuleChanged) {
+			e.logRuleChanged(&rule.AlertRuleRow)
+			evalErr = nil
+		}
 		if evalErr != nil {
 			e.log.Error("evaluate rule realtime", "rule_id", rule.ID, "cve_id", cveID, "err", evalErr)
 		}
@@ -376,7 +380,7 @@ func (e *Evaluator) evaluateBatchPath(ctx context.Context, cfg batchConfig) erro
 			continue
 		}
 		attempted = true
-		result, evalErr := e.evaluateRuleInChunks(ctx, compiled, ruleCandidateIDs, rule.OrgID, recordingFor(rule.OrgSuspended), sliceUsed)
+		result, evalErr := e.evaluateRuleInChunks(ctx, &rule.AlertRuleRow, compiled, ruleCandidateIDs, recordingFor(rule.OrgSuspended), sliceUsed)
 		if evalErr != nil {
 			e.log.Error("evaluate rule "+cfg.metricsLabel, "rule_id", rule.ID, "err", evalErr)
 		}
@@ -508,7 +512,7 @@ func (e *Evaluator) EvaluateActivation(ctx context.Context, ruleID, orgID uuid.U
 			break
 		}
 
-		matchCount, _, candidatesEval, evalErr := e.evaluateRule(ctx, compiled, batch, orgID, recordActivation, e.longStatementTimeoutMS)
+		matchCount, _, candidatesEval, evalErr := e.evaluateRule(ctx, rule, compiled, batch, recordActivation, e.longStatementTimeoutMS)
 		totalCandidates += candidatesEval
 		totalMatches += matchCount
 		if evalErr != nil {
@@ -556,8 +560,8 @@ func (e *Evaluator) EvaluateActivation(ctx context.Context, ruleID, orgID uuid.U
 // (store.ResolveAlertEvent). The end of an alert that was sent, before the rule was edited
 // or disabled, is.
 //
-// Each evaluateRule call reads all the rule's open events, so the CVEs are evaluated in the
-// largest chunks that cannot exceed the candidate cap (see evaluateRuleInChunks).
+// The CVEs are evaluated in the largest chunks that cannot exceed the candidate cap (see
+// evaluateRuleInChunks).
 func (e *Evaluator) evaluateChangedCVEs(ctx context.Context, rule *store.AlertRuleRow, compiled *dsl.CompiledRule) error {
 	var scans []changeScan
 	if !rule.IsEpssOnly {
@@ -582,7 +586,11 @@ func (e *Evaluator) evaluateChangedCVEs(ctx context.Context, rule *store.AlertRu
 			changed = candidatesForRule(changed, rule.WatchlistIds, listChanges)
 		}
 		for chunk := range slices.Chunk(changed, e.chunkSize) {
-			if _, _, _, err := e.evaluateRule(ctx, compiled, chunk, rule.OrgID, recordActivationChanges, e.longStatementTimeoutMS); err != nil {
+			_, _, _, err := e.evaluateRule(ctx, rule, compiled, chunk, recordActivationChanges, e.longStatementTimeoutMS)
+			if errors.Is(err, store.ErrAlertRuleChanged) {
+				return nil // The caller finds the rule changed when it sets its status.
+			}
+			if err != nil {
 				return fmt.Errorf("evaluate changed CVEs: %w", err)
 			}
 		}
@@ -651,7 +659,7 @@ func (e *Evaluator) SweepZombieActivations(ctx context.Context) error {
 }
 
 // lockActivatingRules locks every activating rule until tx ends, and returns their IDs. The
-// lock does not hold up events recorded for the rules.
+// lock holds up a resolve of the rules' events (store.AlertRecheck), but no page of matches.
 func lockActivatingRules(ctx context.Context, tx *sql.Tx) ([]uuid.UUID, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT id FROM alert_rules
@@ -791,8 +799,12 @@ func recordingFor(orgSuspended bool) eventRecording {
 
 // evaluateRule runs the DSL query against candidateIDs, applies PostFilters, records
 // alert_events as recording selects, and detects resolutions unless recording is
-// recordActivation. Whether a fire or a resolution is fanned out follows the org's
-// suspension when its event is written, which the store reads in the writing transaction.
+// recordActivation. A match whose event is already open is not written again. The store
+// judges each fire and each resolution again in the transaction that writes it (recheckOf),
+// so that an evaluation whose reading is out of date overwrites nothing; if the rule itself
+// changed, the evaluation ends with store.ErrAlertRuleChanged. Whether a fire or a
+// resolution is fanned out follows the org's suspension when its event is written, which the
+// store reads in the writing transaction.
 // A failed resolve, which leaves the event open and its resolution unsent, is returned as
 // an evaluation error (a resolveError) after the other resolves, so the batch and EPSS
 // paths hold their cursor and evaluate the CVE again. The realtime path has no cursor: the
@@ -802,17 +814,17 @@ func recordingFor(orgSuspended bool) eventRecording {
 // candidates, whichever events were written.
 func (e *Evaluator) evaluateRule(
 	ctx context.Context,
+	rule *store.AlertRuleRow,
 	compiled *dsl.CompiledRule,
 	candidateIDs []string,
-	orgID uuid.UUID,
 	recording eventRecording,
 	statementTimeoutMS int,
 ) (int, bool, int, error) {
-	var candidates []matchedCVE
+	var matched []matchedCVE
 	var partial bool
 	if err := e.bypassTx(ctx, statementTimeoutMS, func(tx *sql.Tx) error {
 		var err error
-		candidates, partial, err = e.queryEvaluationCandidates(ctx, tx, compiled, candidateIDs, orgID)
+		matched, partial, err = e.matchCandidates(ctx, tx, compiled, candidateIDs, rule.OrgID)
 		return err
 	}); err != nil {
 		return 0, false, len(candidateIDs), fmt.Errorf("query candidates: %w", err)
@@ -821,45 +833,55 @@ func (e *Evaluator) evaluateRule(
 		return 0, true, len(candidateIDs), nil
 	}
 
-	matched := dsl.ApplyPostFilters(candidates, compiled.PostFilters, compiled.Logic)
-
-	// Resolution detection: find previously matched CVEs that no longer match.
+	// The candidates' open events, read after the candidates, so that an event that a
+	// newer evaluation closed is not taken to be open.
 	detectResolutions := recording != recordActivation
-	var prevMatched []string
+	var open []store.AlertEventMatch
 	if detectResolutions {
-		var resErr error
-		prevMatched, resErr = e.rules.GetUnresolvedAlertEventCVEs(ctx, compiled.RuleID, orgID)
-		if resErr != nil {
-			return len(matched), false, len(candidateIDs), fmt.Errorf("get unresolved events: %w", resErr)
+		var openErr error
+		open, openErr = e.rules.GetOpenAlertEvents(ctx, rule.ID, rule.OrgID, candidateIDs)
+		if openErr != nil {
+			return len(matched), false, len(candidateIDs), fmt.Errorf("get open events: %w", openErr)
 		}
 	}
-
-	matchedIDs := make(map[string]bool, len(matched))
-	for _, m := range matched {
-		matchedIDs[m.CVEID] = true
+	type eventKey struct{ cveID, materialHash string }
+	isOpen := make(map[eventKey]bool, len(open))
+	for _, ev := range open {
+		isOpen[eventKey{ev.CVEID, ev.MaterialHash}] = true
 	}
 
 	// Record alert_events for matches that are new or have returned after resolving.
-	if err := e.recordMatches(ctx, compiled.RuleID, orgID, matched, recording); err != nil {
+	toRecord := make([]matchedCVE, 0, len(matched))
+	matchedIDs := make(map[string]bool, len(matched))
+	for _, m := range matched {
+		matchedIDs[m.CVEID] = true
+		if !isOpen[eventKey{m.CVEID, m.MaterialHash}] {
+			toRecord = append(toRecord, m)
+		}
+	}
+	recheck := e.recheckOf(rule, compiled)
+	if err := e.recordMatches(ctx, rule, toRecord, recording, recheck); err != nil {
 		return len(matched), false, len(candidateIDs), err
 	}
 
-	// Resolve CVEs that were previously matched but no longer match. prevMatched holds each
-	// CVE once, so a CVE is resolved at most once per evaluation: a second resolve could
-	// close an event that another evaluator reopened after the first. A failed resolve does
-	// not stop the others; the failures are returned together once all were attempted.
+	// Resolve CVEs that have an open event but do not match. A CVE is resolved at most once
+	// per evaluation, however many open events it has: one resolve closes them all, and a
+	// second could close an event that another evaluator reopened after the first. A failed
+	// resolve does not stop the others; the failures are returned together once all were
+	// attempted.
 	var resolveErrs []error
-	if detectResolutions && len(prevMatched) > 0 {
-		candidateSet := make(map[string]bool, len(candidateIDs))
-		for _, id := range candidateIDs {
-			candidateSet[id] = true
+	attempted := make(map[string]bool)
+	for _, ev := range open {
+		if matchedIDs[ev.CVEID] || attempted[ev.CVEID] {
+			continue
 		}
-		for _, prevID := range prevMatched {
-			if candidateSet[prevID] && !matchedIDs[prevID] {
-				if err := e.resolveMatch(ctx, compiled.RuleID, orgID, prevID); err != nil {
-					resolveErrs = append(resolveErrs, fmt.Errorf("resolve alert event %s: %w", prevID, err))
-				}
-			}
+		attempted[ev.CVEID] = true
+		err := e.resolveMatch(ctx, rule, ev.CVEID, recheck)
+		if errors.Is(err, store.ErrAlertRuleChanged) {
+			return len(matched), false, len(candidateIDs), err
+		}
+		if err != nil {
+			resolveErrs = append(resolveErrs, fmt.Errorf("resolve alert event %s: %w", ev.CVEID, err))
 		}
 	}
 	if len(resolveErrs) > 0 {
@@ -869,10 +891,39 @@ func (e *Evaluator) evaluateRule(
 	return len(matched), false, len(candidateIDs), nil
 }
 
+// matchCandidates returns the CVEs among candidateIDs that the rule matches in tx: its
+// candidate query and then its PostFilters. partial is as in queryCandidates.
+func (e *Evaluator) matchCandidates(ctx context.Context, tx *sql.Tx, compiled *dsl.CompiledRule, candidateIDs []string, orgID uuid.UUID) ([]matchedCVE, bool, error) {
+	candidates, partial, err := e.queryEvaluationCandidates(ctx, tx, compiled, candidateIDs, orgID)
+	if err != nil || partial {
+		return nil, partial, err
+	}
+	return dsl.ApplyPostFilters(candidates, compiled.PostFilters, compiled.Logic), false, nil
+}
+
+// recheckOf returns the recheck with which the store judges the rule's matches again in the
+// transaction that writes their events.
+func (e *Evaluator) recheckOf(rule *store.AlertRuleRow, compiled *dsl.CompiledRule) *store.AlertRecheck {
+	return &store.AlertRecheck{
+		Rule: rule,
+		Match: func(ctx context.Context, tx *sql.Tx, cveIDs []string) ([]store.AlertEventMatch, error) {
+			matched, partial, err := e.matchCandidates(ctx, tx, compiled, cveIDs, rule.OrgID)
+			if err != nil {
+				return nil, err
+			}
+			if partial {
+				return nil, fmt.Errorf("%d CVEs exceed the candidate cap", len(cveIDs))
+			}
+			return alertEventMatches(matched), nil
+		},
+	}
+}
+
 // resolveMatch resolves the rule's open events for a CVE that stopped matching, and
-// enqueues the resolution to the rule's channels with the resolve. On an error the events
-// stay open and nothing was enqueued.
-func (e *Evaluator) resolveMatch(ctx context.Context, ruleID, orgID uuid.UUID, cveID string) error {
+// enqueues the resolution to the rule's channels with the resolve. The events stay open if
+// recheck finds that the CVE matches. On an error the events stay open and nothing was
+// enqueued.
+func (e *Evaluator) resolveMatch(ctx context.Context, rule *store.AlertRuleRow, cveID string, recheck *store.AlertRecheck) error {
 	var delivery *store.ResolutionDelivery
 	if e.dispatcher != nil {
 		var err error
@@ -880,7 +931,7 @@ func (e *Evaluator) resolveMatch(ctx context.Context, ruleID, orgID uuid.UUID, c
 			return err
 		}
 	}
-	_, err := e.rules.ResolveAlertEvent(ctx, ruleID, orgID, cveID, delivery)
+	_, err := e.rules.ResolveAlertEvent(ctx, rule.ID, rule.OrgID, cveID, delivery, recheck)
 	return err
 }
 
@@ -894,15 +945,19 @@ type resolveError struct {
 func (e *resolveError) Error() string { return e.err.Error() }
 func (e *resolveError) Unwrap() error { return e.err }
 
-// recordMatches records a rule's matched candidates as recording selects. A page write
-// leaves out CVEs renamed since the candidate query, as cveExists does for the
-// per-match path. A per-match fire passes its candidate's payload to RecordAlertEvent,
-// which stores it unless the fire is suppressed; a page fire stores none.
-func (e *Evaluator) recordMatches(ctx context.Context, ruleID, orgID uuid.UUID, matched []matchedCVE, recording eventRecording) error {
+// recordMatches records a rule's matched candidates as recording selects. recheck judges
+// them again as they are written, which leaves out a CVE that changed or was renamed since
+// the candidate query and no longer matches. A per-match fire stores the payload of the
+// CVE version it was judged on, unless the fire is suppressed; a page fire stores none.
+//
+// The activation baseline is not judged again. The CVEs that change while the scan runs are
+// evaluated after it (evaluateChangedCVEs), and those that change after that by the live
+// paths once the rule is active, which resolve a baseline event without sending anything.
+func (e *Evaluator) recordMatches(ctx context.Context, rule *store.AlertRuleRow, matched []matchedCVE, recording eventRecording, recheck *store.AlertRecheck) error {
 	switch recording {
 	case recordActivation, recordActivationChanges:
 		// The activation baseline is never fanned out, so the page is written in one statement.
-		if _, err := e.rules.RecordActivationAlertEvents(ctx, orgID, ruleID, alertEventMatches(matched)); err != nil {
+		if _, err := e.rules.RecordActivationAlertEvents(ctx, rule.OrgID, rule.ID, alertEventMatches(matched)); err != nil {
 			return fmt.Errorf("record alert events: %w", err)
 		}
 		return nil
@@ -912,7 +967,7 @@ func (e *Evaluator) recordMatches(ctx context.Context, ruleID, orgID uuid.UUID, 
 		}
 		// While the org is still suspended no fire is fanned out, so the page is written
 		// in one statement.
-		_, stillSuspended, err := e.rules.RecordSuspendedOrgAlertEvents(ctx, orgID, ruleID, alertEventMatches(matched))
+		_, stillSuspended, err := e.rules.RecordSuspendedOrgAlertEvents(ctx, rule.OrgID, rule.ID, alertEventMatches(matched), recheck)
 		if err != nil {
 			return fmt.Errorf("record alert events: %w", err)
 		}
@@ -923,23 +978,16 @@ func (e *Evaluator) recordMatches(ctx context.Context, ruleID, orgID uuid.UUID, 
 		// recorded below as for an org that was active when the rules were loaded.
 	}
 	for _, m := range matched {
-		exists, err := e.cveExists(ctx, m.CVEID)
-		if err != nil {
-			return fmt.Errorf("check CVE %s: %w", m.CVEID, err)
-		}
-		if !exists {
-			continue
-		}
 		// Inserts a new event or reopens a resolved one; uuid.Nil means the event is
-		// already open, so the rule does not fire again. suppressed means the org was
-		// suspended when the fire was recorded, so it is not delivered.
-		eventID, suppressed, err := e.rules.RecordAlertEvent(ctx, orgID, ruleID, m.CVEID, m.MaterialHash, m.Payload)
+		// already open or the CVE no longer matches, so the rule does not fire. suppressed
+		// means the org was suspended when the fire was recorded, so it is not delivered.
+		eventID, suppressed, err := e.rules.RecordAlertEvent(ctx, rule.OrgID, rule.ID, m.CVEID, m.MaterialHash, m.Payload, recheck)
 		if err != nil {
 			return fmt.Errorf("record alert event %s: %w", m.CVEID, err)
 		}
 		if e.dispatcher != nil && eventID != uuid.Nil && !suppressed {
-			if fErr := e.dispatcher.Fanout(ctx, orgID, eventID); fErr != nil {
-				e.log.Error("fanout notification", "rule_id", ruleID, "cve_id", m.CVEID, "event_id", eventID, "err", fErr)
+			if fErr := e.dispatcher.Fanout(ctx, rule.OrgID, eventID); fErr != nil {
+				e.log.Error("fanout notification", "rule_id", rule.ID, "cve_id", m.CVEID, "event_id", eventID, "err", fErr)
 				// Do not return: alert_event is committed and keeps its payload for
 				// recovery; log and continue.
 			}
@@ -952,20 +1000,9 @@ func (e *Evaluator) recordMatches(ctx context.Context, ruleID, orgID uuid.UUID, 
 func alertEventMatches(matched []matchedCVE) []store.AlertEventMatch {
 	page := make([]store.AlertEventMatch, len(matched))
 	for i, m := range matched {
-		page[i] = store.AlertEventMatch{CVEID: m.CVEID, MaterialHash: m.MaterialHash}
+		page[i] = store.AlertEventMatch{CVEID: m.CVEID, MaterialHash: m.MaterialHash, Payload: m.Payload}
 	}
 	return page
-}
-
-// cveExists reports whether a CVE row still exists. A late-binding merge can rename a
-// CVE after the candidate query that returned it, and an event recorded under the old
-// ID could never resolve. A rename that commits between this check and the insert that
-// follows it still leaves one such event; that gap is accepted, because closing it would
-// mean holding the merge pipeline's CVE lock on every event insert.
-func (e *Evaluator) cveExists(ctx context.Context, cveID string) (bool, error) {
-	var exists bool
-	err := e.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM cves WHERE cve_id = $1)", cveID).Scan(&exists)
-	return exists, err
 }
 
 // evaluateRuleInChunks runs evaluateRule over candidateIDs in chunks of at most
@@ -982,11 +1019,14 @@ func (e *Evaluator) cveExists(ctx context.Context, cveID string) (bool, error) {
 // the rule. recording is passed to each chunk's evaluateRule.
 //
 // stop is asked after each chunk whether to leave the rest of the candidates to another run.
+//
+// If the rule changed since it was listed, the evaluation of its former definition ends
+// there, and that is no failure (see store.ErrAlertRuleChanged).
 func (e *Evaluator) evaluateRuleInChunks(
 	ctx context.Context,
+	rule *store.AlertRuleRow,
 	compiled *dsl.CompiledRule,
 	candidateIDs []string,
-	orgID uuid.UUID,
 	recording eventRecording,
 	stop func() bool,
 ) (chunksResult, error) {
@@ -994,9 +1034,13 @@ func (e *Evaluator) evaluateRuleInChunks(
 	var resolveErrs []error
 	for start := 0; start < len(candidateIDs); start += e.chunkSize {
 		end := min(start+e.chunkSize, len(candidateIDs))
-		matchCount, partial, candidatesEval, err := e.evaluateRule(ctx, compiled, candidateIDs[start:end], orgID, recording, 0)
+		matchCount, partial, candidatesEval, err := e.evaluateRule(ctx, rule, compiled, candidateIDs[start:end], recording, 0)
 		result.matches += matchCount
 		result.candidates += candidatesEval
+		if errors.Is(err, store.ErrAlertRuleChanged) {
+			e.logRuleChanged(rule)
+			break
+		}
 		var resErr *resolveError
 		if errors.As(err, &resErr) {
 			resolveErrs = append(resolveErrs, err)
@@ -1010,6 +1054,11 @@ func (e *Evaluator) evaluateRuleInChunks(
 		}
 	}
 	return result, errors.Join(resolveErrs...)
+}
+
+// logRuleChanged reports that an evaluation of a rule ended because the rule changed.
+func (e *Evaluator) logRuleChanged(rule *store.AlertRuleRow) {
+	e.log.Info("the rule's status or definition changed during its evaluation", "rule_id", rule.ID)
 }
 
 // chunksResult is what evaluateRuleInChunks did, summed over the evaluated chunks.

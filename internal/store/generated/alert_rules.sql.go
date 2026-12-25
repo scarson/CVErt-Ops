@@ -154,8 +154,9 @@ type GetAlertRuleForUpdateParams struct {
 	OrgID uuid.UUID
 }
 
-// Locks the rule for an edit computed from the values read. Unlike FOR UPDATE, this does
-// not hold up the alert events the evaluator records for the rule.
+// Locks the rule for an edit computed from the values read. A fire or a resolve of the rule
+// waits for the edit, and then finds the rule changed (LockAlertRuleIfUnchanged). Unlike FOR
+// UPDATE, this does not hold up the foreign-key checks of the rule's other child rows.
 func (q *Queries) GetAlertRuleForUpdate(ctx context.Context, arg GetAlertRuleForUpdateParams) (AlertRule, error) {
 	row := q.db.QueryRowContext(ctx, getAlertRuleForUpdate, arg.ID, arg.OrgID)
 	var i AlertRule
@@ -177,32 +178,38 @@ func (q *Queries) GetAlertRuleForUpdate(ctx context.Context, arg GetAlertRuleFor
 	return i, err
 }
 
-const getUnresolvedAlertEventCVEs = `-- name: GetUnresolvedAlertEventCVEs :many
-SELECT DISTINCT cve_id FROM alert_events
+const getOpenAlertEvents = `-- name: GetOpenAlertEvents :many
+SELECT cve_id, material_hash FROM alert_events
 WHERE rule_id = $1 AND org_id = $2 AND last_match_state = true
+  AND cve_id = ANY($3::text[])
 `
 
-type GetUnresolvedAlertEventCVEsParams struct {
+type GetOpenAlertEventsParams struct {
 	RuleID uuid.UUID
 	OrgID  uuid.UUID
+	CveIds []string
 }
 
-// Returns CVE IDs of events that last matched for this rule, used for resolution detection.
-// Each CVE appears once, however many material hashes it has open events at: one
-// ResolveAlertEvent closes them all, and the evaluator resolves each CVE at most once.
-func (q *Queries) GetUnresolvedAlertEventCVEs(ctx context.Context, arg GetUnresolvedAlertEventCVEsParams) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, getUnresolvedAlertEventCVEs, arg.RuleID, arg.OrgID)
+type GetOpenAlertEventsRow struct {
+	CveID        string
+	MaterialHash string
+}
+
+// Returns the rule's open events for the given CVEs. A CVE appears once for each material
+// hash it has an open event at.
+func (q *Queries) GetOpenAlertEvents(ctx context.Context, arg GetOpenAlertEventsParams) ([]GetOpenAlertEventsRow, error) {
+	rows, err := q.db.QueryContext(ctx, getOpenAlertEvents, arg.RuleID, arg.OrgID, pq.Array(arg.CveIds))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []GetOpenAlertEventsRow
 	for rows.Next() {
-		var cve_id string
-		if err := rows.Scan(&cve_id); err != nil {
+		var i GetOpenAlertEventsRow
+		if err := rows.Scan(&i.CveID, &i.MaterialHash); err != nil {
 			return nil, err
 		}
-		items = append(items, cve_id)
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -361,6 +368,58 @@ SELECT pg_advisory_xact_lock(1178944836, hashtext($1::uuid::text))
 // statement that draws a feed_seq, so positions become visible in position order.
 func (q *Queries) LockAlertEventFeed(ctx context.Context, orgID uuid.UUID) error {
 	_, err := q.db.ExecContext(ctx, lockAlertEventFeed, orgID)
+	return err
+}
+
+const lockAlertRuleIfUnchanged = `-- name: LockAlertRuleIfUnchanged :one
+SELECT id FROM alert_rules
+WHERE id = $1 AND org_id = $2 AND status = $3 AND deleted_at IS NULL
+  AND logic = $4
+  AND conditions = $5
+  AND COALESCE(watchlist_ids, '{}') = COALESCE($6::uuid[], '{}')
+  AND dsl_version = $7
+FOR SHARE
+`
+
+type LockAlertRuleIfUnchangedParams struct {
+	ID           uuid.UUID
+	OrgID        uuid.UUID
+	ReadStatus   string
+	Logic        string
+	Conditions   json.RawMessage
+	WatchlistIds []uuid.UUID
+	DslVersion   int32
+}
+
+// Locks a rule read earlier until the transaction ends, if it still has the status and the
+// definition that were read, compared as SetAlertRuleStatusIfUnchanged compares them;
+// otherwise it returns no row. FOR SHARE makes an edit wait for the transaction, and the
+// statement waits for an uncommitted edit and compares its result. Transactions that write
+// events of the rule do not wait for each other here.
+func (q *Queries) LockAlertRuleIfUnchanged(ctx context.Context, arg LockAlertRuleIfUnchangedParams) (uuid.UUID, error) {
+	row := q.db.QueryRowContext(ctx, lockAlertRuleIfUnchanged,
+		arg.ID,
+		arg.OrgID,
+		arg.ReadStatus,
+		arg.Logic,
+		arg.Conditions,
+		pq.Array(arg.WatchlistIds),
+		arg.DslVersion,
+	)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const lockCVEForShare = `-- name: LockCVEForShare :exec
+SELECT cve_id FROM cves WHERE cve_id = $1 FOR SHARE
+`
+
+// Locks the CVE's row until the transaction ends, so that a merge, a rename or an EPSS score
+// update of the CVE waits, and waits for one that is not committed. Changes nothing, and
+// locks nothing if the CVE does not exist.
+func (q *Queries) LockCVEForShare(ctx context.Context, cveID string) error {
+	_, err := q.db.ExecContext(ctx, lockCVEForShare, cveID)
 	return err
 }
 

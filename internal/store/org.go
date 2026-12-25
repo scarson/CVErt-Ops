@@ -207,10 +207,11 @@ func (s *Store) UpdateOrgMemberRole(ctx context.Context, orgID, userID uuid.UUID
 // finishes first), then the membership row, then the group rows and the SSO
 // connection. A group add, a SCIM group add or a link running concurrently locks
 // the membership row, so it either commits before its rows are deleted here, or
-// waits for this transaction and then finds no membership. The removal deletes only the membership it found first:
-// while it waits for a SCIM group lock, another removal can commit and the user
-// can rejoin, and the new membership is not the one being removed. When no
-// membership row is deleted, the other rows are left alone for the same reason.
+// waits for this transaction and then finds no membership. The removal deletes
+// only the membership it found first: while it waits for a SCIM group lock,
+// another removal can commit and the user can rejoin, and the new membership is
+// not the one being removed. When no membership row is deleted, the other rows
+// are left alone for the same reason.
 func (s *Store) RemoveOrgMember(ctx context.Context, orgID, userID uuid.UUID) error {
 	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
 		memberSince, err := q.GetOrgMemberCreatedAt(ctx, generated.GetOrgMemberCreatedAtParams{

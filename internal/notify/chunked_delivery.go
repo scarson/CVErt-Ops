@@ -124,10 +124,14 @@ func chunkDestination(cfg WebhookConfig, cvesPerMessage int) string {
 // the deadline.
 func (w *Worker) deliverChunks(ctx context.Context, row store.ClaimedDelivery, cfg WebhookConfig, f chunkedFormat) error {
 	var title string
+	var err error
 	if row.Kind == "digest" {
-		title = w.reportName(ctx, row)
+		title, err = w.reportName(ctx, row)
 	} else {
-		title, _ = w.ruleIdentity(ctx, row)
+		title, _, err = w.ruleIdentity(ctx, row)
+	}
+	if err != nil {
+		return err
 	}
 	messages, err := f.render(row.Kind, row.Payload, title, w.externalURL)
 	if err != nil {

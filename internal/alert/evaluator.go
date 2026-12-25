@@ -330,6 +330,15 @@ func (e *Evaluator) evaluateBatchPath(ctx context.Context, cfg batchConfig) erro
 // scan. The scan then leaves the status alone, whether it finished or failed: enabling the
 // rule had its job run again (store.EnqueueJobOrRerun), and that run scans the rule as it
 // is then.
+//
+// A scan that fails returns its error and leaves the rule 'activating': the job's next
+// attempt scans from the start, and recording a match again leaves its open event
+// unchanged. When the job is 'dead', SweepZombieActivations moves the rule to 'error'. A
+// failing scan does not do so on the last attempt itself: the handler is not told which
+// attempt it runs, and an attempt that is the last by number is followed by a full set of
+// attempts if the rule was enabled again during it, which only the statement that ends the
+// job decides (store.FailJob). A rule that does not compile becomes 'error' at once, since
+// another attempt would not change that.
 func (e *Evaluator) EvaluateActivation(ctx context.Context, ruleID, orgID uuid.UUID) error {
 	rule, err := e.rules.GetAlertRule(ctx, orgID, ruleID)
 	if err != nil {
@@ -382,7 +391,6 @@ func (e *Evaluator) EvaluateActivation(ctx context.Context, ruleID, orgID uuid.U
 	_ = e.rules.UpdateAlertRuleRun(ctx, run.ID, status, totalCandidates, totalMatches, errMsg)
 
 	if runErr != nil {
-		_, _ = e.rules.FinishAlertRuleActivation(ctx, rule, "error")
 		return fmt.Errorf("activation scan for %s: %w", ruleID, runErr)
 	}
 	updated, err := e.rules.FinishAlertRuleActivation(ctx, rule, "active")

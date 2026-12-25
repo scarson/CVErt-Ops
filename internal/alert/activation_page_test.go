@@ -138,9 +138,10 @@ func TestEvaluateActivation_SkipsCVERenamedAfterCandidateRead(t *testing.T) {
 	}
 }
 
-// TestEvaluateActivation_PageWriteFailureFailsActivation checks that a failed page
-// write puts the rule in 'error' rather than activating it with a partial baseline.
-func TestEvaluateActivation_PageWriteFailureFailsActivation(t *testing.T) {
+// TestEvaluateActivation_PageWriteFailureLeavesRuleActivating checks that a failed page
+// write fails the run and leaves the rule 'activating', neither active with a partial
+// baseline nor in 'error', and that the job's next attempt then activates it.
+func TestEvaluateActivation_PageWriteFailureLeavesRuleActivating(t *testing.T) {
 	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -159,8 +160,8 @@ func TestEvaluateActivation_PageWriteFailureFailsActivation(t *testing.T) {
 	if want := "simulated page failure"; !strings.Contains(err.Error(), want) {
 		t.Errorf("error %q does not mention %q", err, want)
 	}
-	if s := getRuleStatus(t, tdb.DB(), ruleID); s != "error" {
-		t.Errorf("rule status = %q, want error", s)
+	if s := getRuleStatus(t, tdb.DB(), ruleID); s != "activating" {
+		t.Errorf("rule status = %q, want activating", s)
 	}
 	// The run counts the failed page's candidates and matches.
 	if s := getLatestRunStatus(t, tdb.DB(), ruleID); s != "error" {
@@ -168,6 +169,16 @@ func TestEvaluateActivation_PageWriteFailureFailsActivation(t *testing.T) {
 	}
 	if candidates, matches := latestRunCounts(t, tdb.DB(), ruleID); candidates != 1 || matches != 1 {
 		t.Errorf("run candidates_evaluated %d, matches_found %d; want 1 and 1", candidates, matches)
+	}
+
+	if err := alert.New(tdb.DB(), tdb.Store, alert.NewRuleCache(), log, 0).EvaluateActivation(ctx, ruleID, orgID); err != nil {
+		t.Fatalf("next attempt: %v", err)
+	}
+	if s := getRuleStatus(t, tdb.DB(), ruleID); s != "active" {
+		t.Errorf("rule status after the next attempt = %q, want active", s)
+	}
+	if n := countAlertEvents(t, tdb.DB(), ruleID, "CVE-2099-7001"); n != 1 {
+		t.Errorf("%d events after the next attempt, want 1", n)
 	}
 }
 

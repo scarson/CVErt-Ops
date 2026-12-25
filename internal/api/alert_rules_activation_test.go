@@ -271,3 +271,55 @@ func TestAlertRule_ActivationSweepWaitsForSecondRun(t *testing.T) {
 	}
 	f.assertRule(t, ctx, "active", 2, true)
 }
+
+// TestAlertRule_FailedActivationIsRetried runs an activation job whose scans fail. The rule
+// stays activating while the job has attempts left, so a later attempt can activate it, and
+// becomes 'error' in the sweep once the job is dead.
+func TestAlertRule_FailedActivationIsRetried(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const maxAttempts = 3
+	failedScan := func(t *testing.T, f *activationFixture) {
+		t.Helper()
+		if n := f.runJobs(t, ctx, func() error { return errors.New("simulated page failure") }, nil); n != 1 {
+			t.Fatalf("%d jobs ran, want 1", n)
+		}
+		// End the job's backoff.
+		if _, err := f.db.DB().ExecContext(ctx, `UPDATE job_queue SET run_after = now() WHERE queue = 'alert_activation' AND status = 'pending'`); err != nil {
+			t.Fatalf("end the job's backoff: %v", err)
+		}
+	}
+
+	t.Run("last attempt succeeds", func(t *testing.T) {
+		t.Parallel()
+		f := newActivationFixture(t, ctx)
+		for n := 1; n < maxAttempts; n++ {
+			failedScan(t, f)
+			f.assertRule(t, ctx, "activating", n, false)
+		}
+		if n := f.runJobs(t, ctx, nil, nil); n != 1 {
+			t.Fatalf("%d jobs ran, want 1", n)
+		}
+		f.assertRule(t, ctx, "active", maxAttempts, false)
+	})
+
+	t.Run("every attempt fails", func(t *testing.T) {
+		t.Parallel()
+		f := newActivationFixture(t, ctx)
+		for range maxAttempts {
+			failedScan(t, f)
+		}
+		f.assertRule(t, ctx, "activating", maxAttempts, false)
+		if n := f.runJobs(t, ctx, nil, nil); n != 0 {
+			t.Fatalf("%d jobs ran after the last attempt, want 0", n)
+		}
+		if _, err := f.db.DB().ExecContext(ctx, `UPDATE alert_rules SET updated_at = now() - interval '20 minutes' WHERE id = $1`, f.ruleID); err != nil {
+			t.Fatalf("age the rule: %v", err)
+		}
+		log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+		if err := alert.New(f.db.AppStore.DB(), f.db.AppStore, alert.NewRuleCache(), log, 0).SweepZombieActivations(ctx); err != nil {
+			t.Fatalf("SweepZombieActivations: %v", err)
+		}
+		f.assertRule(t, ctx, "error", maxAttempts, false)
+	})
+}

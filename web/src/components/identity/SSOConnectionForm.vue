@@ -33,7 +33,7 @@ const emit = defineEmits<{
 
 const DEFAULT_SCOPES = ['openid', 'profile', 'email']
 
-const redirectUris = ssoRedirectUris(window.location.origin)
+const redirectUris = computed(() => ssoRedirectUris(window.location.origin, props.orgId))
 
 const form = useTemplateRef<HTMLFormElement>('form')
 const { saving, errors, summary, outcome, show, passes, save, focusError, refusal } = useFormSave<Field>({
@@ -227,8 +227,10 @@ async function submit() {
     <CopyField label="Redirect URI for sign-in" :value="redirectUris.signIn" testid="sso-redirect-sign-in" />
     <CopyField label="Redirect URI for linking accounts" :value="redirectUris.link" testid="sso-redirect-link" />
     <p class="text-xs text-muted-foreground">
-      These use the address of this page. It must be the same as the server's
-      <code>EXTERNAL_URL</code> setting, which the server sends to the identity provider.
+      Register both exactly as shown, without a wildcard. They belong to this organization and stay
+      the same if you delete the connection and set it up again. They use the address of this page,
+      which must be the same as the server's <code>EXTERNAL_URL</code> setting: the server sends
+      that to the identity provider.
     </p>
 
     <form ref="form" class="border-t pt-6" novalidate data-testid="sso-form" @submit.prevent="submit">

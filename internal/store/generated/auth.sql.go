@@ -570,7 +570,7 @@ type UpdateUserDisplayNameParams struct {
 	DisplayName string
 }
 
-// Updates a user's display name. Used by SCIM user provisioning.
+// Updates a user's display name.
 func (q *Queries) UpdateUserDisplayName(ctx context.Context, arg UpdateUserDisplayNameParams) error {
 	_, err := q.db.ExecContext(ctx, updateUserDisplayName, arg.ID, arg.DisplayName)
 	return err
@@ -585,7 +585,7 @@ type UpdateUserEmailParams struct {
 	Email string
 }
 
-// Updates a user's email. Used by SCIM user provisioning.
+// Updates a user's email.
 func (q *Queries) UpdateUserEmail(ctx context.Context, arg UpdateUserEmailParams) error {
 	_, err := q.db.ExecContext(ctx, updateUserEmail, arg.ID, arg.Email)
 	return err
@@ -601,7 +601,7 @@ type UpdateUserProfileParams struct {
 	DisplayName string
 }
 
-// Updates a user's email and display name. Used by SCIM PUT (full replacement).
+// Updates a user's email and display name. Used by SCIM PUT and PATCH (UpdateSCIMUser).
 func (q *Queries) UpdateUserProfile(ctx context.Context, arg UpdateUserProfileParams) error {
 	_, err := q.db.ExecContext(ctx, updateUserProfile, arg.ID, arg.Email, arg.DisplayName)
 	return err

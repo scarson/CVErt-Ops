@@ -127,27 +127,39 @@ func writeSCIMJSON(w http.ResponseWriter, status int, body any) {
 }
 
 // parseSCIMBool parses a JSON boolean or Entra ID string boolean ("True"/"False").
+// null is an error: it does not say which of the two is meant.
 func parseSCIMBool(v json.RawMessage) (bool, error) {
 	// Try native JSON boolean first.
-	var b bool
-	if err := json.Unmarshal(v, &b); err == nil {
-		return b, nil
+	var b *bool
+	if err := json.Unmarshal(v, &b); err == nil && b != nil {
+		return *b, nil
 	}
 
 	// Try string boolean (Entra ID sends "True"/"False").
-	var s string
-	if err := json.Unmarshal(v, &s); err == nil {
-		switch strings.ToLower(s) {
+	var s *string
+	if err := json.Unmarshal(v, &s); err == nil && s != nil {
+		switch strings.ToLower(*s) {
 		case "true":
 			return true, nil
 		case "false":
 			return false, nil
 		default:
-			return false, fmt.Errorf("invalid boolean string: %q", s)
+			return false, fmt.Errorf("invalid boolean string: %q", *s)
 		}
 	}
 
 	return false, fmt.Errorf("cannot parse %s as boolean", string(v))
+}
+
+// scimBool is a boolean attribute of a request body, in either form that
+// parseSCIMBool reads.
+type scimBool bool
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (b *scimBool) UnmarshalJSON(data []byte) error {
+	v, err := parseSCIMBool(data)
+	*b = scimBool(v)
+	return err
 }
 
 // parseSCIMFilter parses a minimal SCIM filter string (RFC 7644 §3.4.2.2).

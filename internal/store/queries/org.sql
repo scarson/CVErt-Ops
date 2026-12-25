@@ -16,7 +16,8 @@ RETURNING *;
 -- name: GetOrgByID :one
 SELECT * FROM organizations WHERE id = $1 AND deleted_at IS NULL LIMIT 1;
 
--- name: CreateOrgMember :exec
+-- name: CreateOrgMember :execrows
+-- Returns 0 rows, and changes nothing, if the user is already a member.
 INSERT INTO org_members (org_id, user_id, role) VALUES ($1, $2, $3)
 ON CONFLICT (org_id, user_id) DO NOTHING;
 
@@ -71,6 +72,14 @@ SELECT * FROM org_invitations WHERE id = $1 AND org_id = $2 LIMIT 1;
 
 -- name: GetInvitationByToken :one
 SELECT * FROM org_invitations WHERE token = $1 LIMIT 1;
+
+-- name: LockOrgInvitation :one
+-- Locks the invitation until it is accepted. FOR UPDATE waits for a cancellation
+-- (DELETE) or another acceptance in progress, and makes later ones wait. No row
+-- means the invitation was cancelled.
+SELECT expires_at, accepted_at FROM org_invitations
+WHERE id = $1 AND org_id = $2
+FOR UPDATE;
 
 -- name: AcceptInvitation :exec
 UPDATE org_invitations SET accepted_at = COALESCE(accepted_at, now()) WHERE id = $1;

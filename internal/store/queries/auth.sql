@@ -131,15 +131,15 @@ WHERE lower(email) = lower(@email) AND locked_at = @locked_at::timestamptz;
 SELECT failed_login_count, locked_at FROM users WHERE lower(email) = lower(@email);
 
 -- name: UpdateUserEmail :exec
--- Updates a user's email. Used by SCIM user provisioning.
+-- Updates a user's email.
 UPDATE users SET email = $2 WHERE id = $1;
 
 -- name: UpdateUserDisplayName :exec
--- Updates a user's display name. Used by SCIM user provisioning.
+-- Updates a user's display name.
 UPDATE users SET display_name = $2 WHERE id = $1;
 
 -- name: UpdateUserProfile :exec
--- Updates a user's email and display name. Used by SCIM PUT (full replacement).
+-- Updates a user's email and display name. Used by SCIM PUT and PATCH (UpdateSCIMUser).
 UPDATE users SET email = $2, display_name = $3 WHERE id = $1;
 
 -- name: GetIdentityByProviderAndUser :one

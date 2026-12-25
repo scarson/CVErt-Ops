@@ -653,7 +653,7 @@ func TestSCIMAudit_GroupDeletedDuringRename(t *testing.T) {
 		_ = resp.Body.Close()
 		status <- resp.StatusCode
 	}()
-	env.db.WaitForLockWait(t, ctx, "UpdateSCIMGroup", finished)
+	env.db.WaitForLockWait(t, ctx, "PatchSCIMGroup", finished)
 	if _, err := del.ExecContext(ctx, `DELETE FROM scim_groups WHERE id = $1`, group.ID); err != nil {
 		t.Fatalf("delete group: %v", err)
 	}

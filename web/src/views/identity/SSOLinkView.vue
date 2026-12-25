@@ -143,7 +143,7 @@ async function start(password?: string) {
 </script>
 
 <template>
-  <div class="mx-auto max-w-3xl space-y-6">
+  <div class="max-w-3xl space-y-6">
     <h1 class="text-2xl font-semibold">Link your account for single sign-on</h1>
 
     <PageState

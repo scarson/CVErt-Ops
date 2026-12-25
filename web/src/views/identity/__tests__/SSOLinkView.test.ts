@@ -15,6 +15,9 @@ import {
 } from '@/lib/api/problems'
 import { authGuard, routes } from '@/router'
 import { useAuthStore } from '@/stores/auth'
+// Loaded here, so that the routes' lazy imports resolve at once.
+import '@/views/LoginView.vue'
+import '@/views/identity/SSOLinkView.vue'
 
 enableAutoUnmount(afterEach)
 
@@ -166,9 +169,9 @@ describe('SSOLinkView', () => {
 
     mockPOST.mockResolvedValueOnce(ok(undefined))
     mockGET.mockResolvedValue(problem(401, undefined, 'unauthorized'))
+    const arrived = new Promise((resolve) => router.afterEach((to) => resolve(to.name)))
     await clickTestId('sign-in-again')
-    await flushPromises()
-    await vi.waitFor(() => expect(router.currentRoute.value.name).toBe('login'))
+    expect(await arrived).toBe('login')
     expect(router.currentRoute.value.query.redirect).toBe('/orgs/org-1/sso/link')
     expect(useAuthStore().signInNotice).toBe('Sign in again to link your account.')
   })

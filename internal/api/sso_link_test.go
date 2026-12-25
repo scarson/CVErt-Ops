@@ -362,6 +362,23 @@ func TestSSOLink_CallbackNeedsAFlowOfThisSession(t *testing.T) {
 		resp := doLinkCallback(t, ctx, f.ts, flow.state, flow.cookie, owner)
 		requireLinkOutcome(t, resp, f.orgID, "session")
 	})
+	t.Run("another user, with tokens that name no session", func(t *testing.T) {
+		tokenOf := func(id uuid.UUID) string {
+			user, err := f.db.GetUserByID(ctx, id)
+			if err != nil || user == nil {
+				t.Fatalf("GetUserByID: %v", err)
+			}
+			return currentAccessToken(t, f.srv, user)
+		}
+		orgOwner, err := f.db.GetUserByEmail(ctx, "link-owner@example.com")
+		if err != nil || orgOwner == nil {
+			t.Fatalf("GetUserByEmail: %v", err)
+		}
+		flow := doLinkInit(t, ctx, f.ts, f.orgID, tokenOf(f.memberID))
+		f.mock.SetNonce(flow.nonce)
+		resp := doLinkCallback(t, ctx, f.ts, flow.state, flow.cookie, requestCookie("access_token", tokenOf(orgOwner.ID)))
+		requireLinkOutcome(t, resp, f.orgID, "session")
+	})
 	t.Run("another session of the user", func(t *testing.T) {
 		flow := f.start(t)
 		resp := doLinkCallback(t, ctx, f.ts, flow.state, flow.cookie, otherSession)

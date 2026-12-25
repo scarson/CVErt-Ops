@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strconv"
 	"strings"
 	"testing"
@@ -306,5 +307,114 @@ func TestWorker_NameLookupErrorIsRetried(t *testing.T) {
 				t.Errorf("messages after the retry = %q, want one showing %q", got, tc.name+tc.wantText)
 			}
 		})
+	}
+}
+
+// TestWorker_NameLookupErrorKeepsChunkProgress fails the read of the rule name on the second
+// attempt of a delivery whose first message was sent. That attempt sends nothing and keeps
+// the progress, so the third sends only the other messages, under the same rule name.
+func TestWorker_NameLookupErrorKeepsChunkProgress(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	recv := newWebhookReceiver(t, failRequest(2, http.StatusInternalServerError))
+	_, _, id := queueSlackAlert(t, s, ctx, "LookupResume", recv.URL)
+	makeDue(t, s, ctx, id)
+	w := newSlackTestWorker(t, s, 4, recv.URL)
+	logs := notify.CaptureLog(w)
+	w.RunOnce(ctx)
+	assertChunks(t, recv.received(), 1, 2)
+	assertDeliveryFailedLogged(t, logs, id, "chunk 2 of 3: webhook POST: unexpected status 500")
+
+	_, err := s.DB().ExecContext(ctx, "ALTER TABLE alert_rules RENAME COLUMN name TO name_renamed")
+	require.NoError(t, err)
+	retryNow(t, s, ctx, w, id)
+	st := readChunkedDelivery(t, s, ctx, id)
+	if !strings.HasPrefix(st.lastError.String, "rule name lookup failed: ") {
+		t.Errorf("last_error = %q, want the failed rule name lookup", st.lastError.String)
+	}
+	assertReadFailureRecorded(t, s, ctx, id, "pending", 2, st.lastError.String)
+	assertLogged(t, logs, slog.LevelWarn, "delivery failed", "id="+id.String(), "err="+strconv.Quote(st.lastError.String), "attempt=2")
+	if st.chunksSent != 1 || st.destination.String != slackDestination(recv.URL) {
+		t.Errorf("chunks_sent = %d to %q, want 1 to %q", st.chunksSent, st.destination.String, slackDestination(recv.URL))
+	}
+
+	_, err = s.DB().ExecContext(ctx, "ALTER TABLE alert_rules RENAME COLUMN name_renamed TO name")
+	require.NoError(t, err)
+	retryNow(t, s, ctx, w, id)
+	bodies := recv.received()
+	assertChunks(t, bodies, 1, 2, 2, 3)
+	for i, body := range bodies {
+		if !strings.Contains(string(body), `"LookupResumeRule: 45 new CVE(s)"`) {
+			t.Errorf("request %d does not head with the rule name: %s", i+1, body)
+		}
+	}
+	if st := readChunkedDelivery(t, s, ctx, id); st.status != "succeeded" || st.chunksSent != 3 {
+		t.Errorf("after the last attempt: status = %q, chunks_sent = %d, want succeeded with 3", st.status, st.chunksSent)
+	}
+}
+
+// TestWorker_MissingRuleIsNotALookupError sends a delivery whose rule has no row: that is an
+// answer, not a failed read, so the message goes out at once under the general name.
+func TestWorker_MissingRuleIsNotALookupError(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	recv := newWebhookReceiver(t, nil)
+	_, _, id := queueSlackAlert(t, s, ctx, "RuleMissing", recv.URL)
+	_, err := s.DB().ExecContext(ctx, "UPDATE notification_deliveries SET rule_id = $2 WHERE id = $1", id, uuid.New())
+	require.NoError(t, err)
+	makeDue(t, s, ctx, id)
+
+	newSlackTestWorker(t, s, 4, recv.URL).RunOnce(ctx)
+	if st := readChunkedDelivery(t, s, ctx, id); st.status != "succeeded" || st.attemptCount != 0 {
+		t.Errorf("status = %q, attempt_count = %d, want succeeded with 0", st.status, st.attemptCount)
+	}
+	bodies := recv.received()
+	assertChunks(t, bodies, 1, 2, 3)
+	if !strings.Contains(string(bodies[0]), `"Alert Rule: 45 new CVE(s)"`) {
+		t.Errorf("message does not head with the general name: %s", bodies[0])
+	}
+}
+
+// TestWorker_LookupAndRetryWriteErrorsLeaveDeliveryToStuckReset fails both the channel lookup
+// and the write of its retry, as a database that is down does. The delivery stays claimed
+// with no attempt counted until stuck-delivery recovery returns it, and is then sent once.
+func TestWorker_LookupAndRetryWriteErrorsLeaveDeliveryToStuckReset(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	recv, id, w := newLookupTest(t, s, ctx, "LookupOutage", 4)
+	notify.BeforeChannelLookup(w, func(_ context.Context, lookup int) error {
+		if lookup > 1 {
+			return nil
+		}
+		if _, err := s.DB().ExecContext(ctx,
+			"ALTER TABLE notification_deliveries RENAME COLUMN last_error TO last_error_renamed"); err != nil {
+			t.Errorf("rename column: %v", err)
+		}
+		return errDroppedConnection
+	})
+	logs := notify.CaptureLog(w)
+
+	w.RunOnce(ctx)
+	_, err := s.DB().ExecContext(ctx, "ALTER TABLE notification_deliveries RENAME COLUMN last_error_renamed TO last_error")
+	require.NoError(t, err)
+	if st := readChunkedDelivery(t, s, ctx, id); st.status != "processing" || st.attemptCount != 0 || st.lastError.Valid {
+		t.Errorf("delivery with a failed retry write = %+v, want processing with no attempt and no error", st)
+	}
+	assertDeliveryFailedLogged(t, logs, id, lookupErrorText)
+	assertLogged(t, logs, slog.LevelError, "retry delivery", "id="+id.String())
+
+	_, err = s.DB().ExecContext(ctx,
+		"UPDATE notification_deliveries SET updated_at = now() - interval '1 hour' WHERE id = $1", id)
+	require.NoError(t, err)
+	w.RunStuckResetOnce(ctx)
+	retryNow(t, s, ctx, w, id)
+	if st := readChunkedDelivery(t, s, ctx, id); st.status != "succeeded" || st.attemptCount != 0 {
+		t.Errorf("after the reset: status = %q, attempt_count = %d, want succeeded with 0", st.status, st.attemptCount)
+	}
+	if n := len(recv.received()); n != 1 {
+		t.Errorf("receiver got %d requests, want 1", n)
 	}
 }

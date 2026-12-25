@@ -547,6 +547,12 @@ func TestTakeAwayOwner_WithSCIMGroupChanges(t *testing.T) {
 			},
 			func() error { return s.AppStore.RemoveOrgMember(ctx, orgID, viewer) },
 		}
+		for _, user := range []uuid.UUID{owners[round%len(owners)], viewer} {
+			changes = append(changes, func() error {
+				_, err := s.AppStore.EndSCIMExemption(ctx, orgID, user)
+				return err
+			})
+		}
 		for i, owner := range owners {
 			change := ownerTakeAways[(i+round)%len(ownerTakeAways)]
 			changes = append(changes, func() error {

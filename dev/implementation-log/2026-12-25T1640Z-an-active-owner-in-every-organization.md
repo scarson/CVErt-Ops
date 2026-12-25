@@ -29,7 +29,7 @@ PLAN.md §7.3 has the table of what may and may not take an owner away.
 - **Row level security hid a missing `org_id` condition from the tests.** With the condition taken out of the lock query, the tests on the app role still passed. `TestTakeAwayOwner_CountsOwnersOfTheOrg` runs without row level security.
 - **A removal waits in another statement.** Two overlapping removals of one member meet at `LockMemberAndActiveOwners`, before `DeleteOrgMember`, so `TestRemoveOrgMember_SkipsGroupsWhenNoMembershipDeleted` waits for that name.
 
-- **SCIM group changes lock several memberships as well.** `TestTakeAwayOwner_WithSCIMGroupChanges` runs a mapping change, a group delete and a member add together with removals and deactivations of the group's owners. With the lock query in the opposite order it fails with a deadlock.
+- **SCIM group changes lock several memberships as well.** `TestTakeAwayOwner_WithSCIMGroupChanges` runs a mapping change, a group delete, a member add and the end of SCIM exemptions together with removals and deactivations of the group's owners. With the lock query in the opposite order it fails with a deadlock.
 
 ## Quality checks
 

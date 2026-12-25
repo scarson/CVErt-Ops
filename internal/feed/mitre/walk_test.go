@@ -410,11 +410,12 @@ func TestNew_IsCloserWithArchivePageSize(t *testing.T) {
 }
 
 // archiveFileGone reports whether f is closed and has no directory entry, so that its
-// disk space is free.
+// disk space is free. It asks Seek, which reports ErrClosed on every system: Stat on a
+// closed file returns the system's invalid-handle error on Windows.
 func archiveFileGone(f *feed.TempFile) bool {
-	_, statErr := f.Stat()
+	_, seekErr := f.Seek(0, io.SeekCurrent)
 	_, pathErr := os.Stat(f.Name())
-	return errors.Is(statErr, fs.ErrClosed) && errors.Is(pathErr, fs.ErrNotExist)
+	return errors.Is(seekErr, fs.ErrClosed) && errors.Is(pathErr, fs.ErrNotExist)
 }
 
 // heldArchive returns the temp file the adapter holds between pages.

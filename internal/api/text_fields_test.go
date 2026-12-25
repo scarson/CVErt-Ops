@@ -105,6 +105,7 @@ func textRequests(t *testing.T, o *orgAPI) []textRequest {
 		{"create-saved-search", http.MethodPost, org + "/saved-searches", `{"name":"S",` + query + `}`},
 		{"update-saved-search", http.MethodPatch, org + "/saved-searches/" + searchID, `{"name":"S",` + query + `}`},
 		{"patch-sso", http.MethodPatch, org + "/sso", sso},
+		{"start-sso-link", http.MethodPost, org + "/sso/link", `{"issuer_url":"https://idp.example.com",` + current + `}`},
 		{"put-sso-domains", http.MethodPut, org + "/sso/domains", `{"domains":["example.com"]}`},
 		{"patch-scim-config", http.MethodPatch, org + "/sso/scim", `{"default_role":"viewer"}`},
 		{"patch-scim-group-mapping", http.MethodPatch, org + "/sso/scim/groups/" + scimGroup.ID.String() + "/mapping", `{"mapped_role":"viewer","mapped_group_id":"` + groupID + `"}`},
@@ -287,6 +288,7 @@ var textFieldsWithoutLimit = map[string]map[string]string{
 	"create-channel":           {"body.type": "webhook or email"},
 	"create-report":            {"body.scheduled_time": "parsed as a time of day", "body.severity_threshold": "one of the severities"},
 	"update-report":            {"body.scheduled_time": "parsed as a time of day", "body.severity_threshold": "one of the severities", "body.status": "active or paused"},
+	"start-sso-link":           {"body.issuer_url": "compared with the connection's"},
 	"patch-scim-config":        {"body.default_role": "viewer or member"},
 	"patch-scim-group-mapping": {"body.mapped_role": "one of the roles", "body.mapped_group_id": "parsed as a UUID"},
 	"check-components": {

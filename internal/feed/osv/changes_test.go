@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -15,6 +16,8 @@ import (
 	"time"
 
 	"golang.org/x/time/rate"
+
+	"github.com/scarson/cvert-ops/internal/testutil/defaultlog"
 )
 
 // testBucket stands in for the osv-vulnerabilities bucket: all.zip,
@@ -352,4 +355,40 @@ func TestFetch_Incremental_RecordFetchFailures(t *testing.T) {
 			t.Fatalf("Fetch error = %v, want one naming status 503", err)
 		}
 	})
+}
+
+// Listed advisories that are missing are passed over, but a bucket that has none of many is
+// another layout than the adapter reads.
+func TestFetch_Incremental_BucketWithoutTheListedAdvisories(t *testing.T) {
+	defaultlog.Replace(t, slog.DiscardHandler)
+	cursor, _ := json.Marshal(Cursor{LastModified: changeBase.Add(-time.Hour)})
+	for _, tt := range []struct {
+		name             string
+		missing, present int
+		wantError        bool
+	}{
+		{"ten missing", 10, 0, false},
+		{"eleven missing", 11, 0, true},
+		{"eleven missing and one there", 11, 1, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b := newTestBucket(nil, "")
+			var lines []string
+			for i := range tt.missing + tt.present {
+				key := fmt.Sprintf("Go/GO-2026-%02d", i)
+				lines = append(lines, csvLine(changeBase, key))
+				if i >= tt.missing {
+					b.addRecord(key)
+				}
+			}
+			b.setCSV(csvLines(lines...))
+			result, err := newBucketAdapter(t, b, 100).Fetch(t.Context(), cursor)
+			if (err != nil) != tt.wantError {
+				t.Fatalf("Fetch error = %v, want one: %v", err, tt.wantError)
+			}
+			if err == nil && (len(result.Patches) != tt.present || result.Unreadable.Count != 0) {
+				t.Errorf("%d patches, %d unreadable; want %d and 0", len(result.Patches), result.Unreadable.Count, tt.present)
+			}
+		})
+	}
 }

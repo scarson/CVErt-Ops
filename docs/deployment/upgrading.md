@@ -161,6 +161,43 @@ Migrations change none of them, because only their owner knows what the list was
 2. Have a member of each organization open the rule or the search in the web application, choose **Edit**, and give the list its items or remove the condition. The page names the condition at fault. With the API, send the corrected `conditions` or `query_json` with `PATCH`.
 3. A rule in status `error` stays there when it is corrected. Choose **Activate** on its page, or send `"enabled": true` with the correction.
 
+## Single Sign-On Redirect URIs
+
+Each organization has two addresses of its own for single sign-on: one address per organization for sign-in and one for linking accounts. **An organization with a connection must register them at its identity provider. Until it does, nobody can sign in or link an account through the connection**, because the provider refuses the address or sends the browser to one that answers 404. Other ways to sign in are not affected, and members keep their links.
+
+1. Before the upgrade, connect to the database as the user that runs migrations and list the organizations that have a connection. The first line lets a user that is not a superuser see every organization's rows; without it the list is empty.
+   ```sql
+   SET app.bypass_rls = 'on';
+   SELECT o.id, o.name, c.issuer_url FROM sso_connections c JOIN organizations o ON o.id = c.org_id;
+   ```
+2. At the identity provider of each one, add both redirect URIs to the application, with your `EXTERNAL_URL` and the ID from the first column:
+   - `https://your-domain.com/api/v1/auth/oidc/<organization ID>/callback`
+   - `https://your-domain.com/api/v1/auth/oidc/<organization ID>/link-callback`
+
+   Register them exactly, without a wildcard. After the upgrade, the organization's single sign-on settings show them with copy buttons. Where they go:
+
+   | Provider | Place |
+   |---|---|
+   | Okta | Admin Console, **Applications** > **Applications**, the application, **General** tab, **Edit**: **Sign-in redirect URIs** |
+   | Microsoft Entra ID | Entra admin center, **App registrations**, the application, **Authentication**: **Add Redirect URI**, platform **Web** |
+   | Keycloak | Admin Console, the realm, **Clients**, the client, **Settings** tab: **Valid redirect URIs** |
+   | Google Workspace | Google Cloud console, **Google Auth Platform** > **Clients**, the client: **Authorized redirect URIs**. Google says that a change can take from 5 minutes to a few hours. |
+
+3. After the upgrade, remove `/api/v1/auth/oidc/callback` and `/api/v1/auth/oidc/link-callback` from the application at the provider, and any wildcard that stood for them. The server does not answer there.
+4. After the upgrade, remove the links that belong to no membership. Removing a member removes their links, and deleting a connection removes all of its links, but the upgrade does not change links stored before it. Connect as in step 1. Where it can see no connection at all, the statement removes nothing.
+   ```sql
+   BEGIN;
+   SET LOCAL app.bypass_rls = 'on';
+   DELETE FROM user_identities i WHERE i.provider LIKE 'oidc:%'
+     AND EXISTS (SELECT 1 FROM sso_connections)
+     AND NOT EXISTS (
+       SELECT 1 FROM sso_connections c JOIN org_members m ON m.org_id = c.org_id
+       WHERE i.provider = 'oidc:' || c.id AND m.user_id = i.user_id);
+   COMMIT;
+   ```
+
+Only active members of the organization can sign in through its connection.
+
 ## Rollback Procedure
 
 If the upgrade fails:

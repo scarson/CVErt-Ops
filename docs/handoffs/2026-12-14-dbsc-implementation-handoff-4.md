@@ -188,7 +188,7 @@ Give the subagent this brief, the project CLAUDE.md, and the worktree path. It w
 
 ### Decisions for Sam
 
-1. **XSS persistence through the `/auth/me` offer.** Same-origin XSS can read the registration challenge, register an exportable WebCrypto key, and renew the session from another machine. The option is to offer registration only on navigation responses (`Sec-Fetch-Mode: navigate`), whose headers script cannot read. It changes Task 8's design. Not done.
+1. **XSS persistence through the `/auth/me` offer.** Same-origin XSS can read the registration challenge, register an exportable WebCrypto key, and renew the session from another machine. The option is to offer registration only on navigation responses (`Sec-Fetch-Mode: navigate`), whose headers script cannot read. It changes Task 8's design. Not done. Resolved on 2026-12-27 another way: the registration endpoint refuses a request whose `Sec-Fetch-Mode` is not `no-cors`, which script cannot send with a proof (PLAN.md §7.1, Registration).
 2. **Reversible changes from the plan**, made in review:
    - an invalid proof terminates the browser's session but does not end the server session;
    - the newer-session rule applies only after a valid proof consumes a challenge;

@@ -342,7 +342,7 @@ func DownloadToTemp(ctx context.Context, client *http.Client, url, tempPattern s
 		return nil, err
 	}
 
-	resp, err := client.Do(req) //nolint:gosec // G704: URL comes from hardcoded adapter constants
+	resp, err := Do(client, req)
 	if err != nil {
 		return nil, err
 	}

@@ -83,7 +83,7 @@ func NewAdapter(cfg *Config, client *http.Client) *Adapter {
 		client:      client,
 		rateLimiter: rate.NewLimiter(rate.Limit(rl), 1),
 		maxBody:     maxResponseSize,
-		pageBudget:  defaultPageBudget,
+		pageBudget:  feed.PageBudget,
 	}
 	if cfg.Format == "csaf" && cfg.csafIndex() != csafIndexDocument {
 		client.CheckRedirect = a.checkCSAFRedirect
@@ -124,7 +124,7 @@ func (a *Adapter) fetchJSON(ctx context.Context, cursorJSON json.RawMessage) (*f
 	}
 	a.applyAuth(req)
 
-	resp, err := a.client.Do(req) //nolint:gosec // G704: URL from admin-configured feed YAML, not user input
+	resp, err := feed.Do(a.client, req)
 	if err != nil {
 		return nil, fmt.Errorf("generic %s: fetch: %w", a.cfg.Name, err)
 	}

@@ -324,7 +324,13 @@ func (srv *Server) updateMemberRoleHandler(w http.ResponseWriter, r *http.Reques
 		}
 
 		if role != current.Role {
-			if err := srv.store.UpdateOrgMemberRole(r.Context(), orgID, targetID, role); err != nil {
+			err := srv.store.UpdateOrgMemberRole(r.Context(), orgID, targetID, role)
+			// The target can have become an owner since they were read above.
+			if errors.Is(err, store.ErrMemberIsOwner) {
+				writeProblem(w, http.StatusForbidden, "cannot change role of an org owner")
+				return
+			}
+			if err != nil {
 				slog.ErrorContext(r.Context(), "update member role", "error", err)
 				writeProblem(w, http.StatusInternalServerError, "internal error")
 				return
@@ -337,20 +343,19 @@ func (srv *Server) updateMemberRoleHandler(w http.ResponseWriter, r *http.Reques
 	active := !current.DeactivatedAt.Valid
 	if req.Active != nil && *req.Active != active {
 		if !*req.Active {
-			// Deactivation: protect sole owner.
-			if current.Role == "owner" {
-				count, err := srv.store.CountActiveOrgOwners(r.Context(), orgID)
-				if err != nil {
-					slog.ErrorContext(r.Context(), "count active owners", "error", err)
-					writeProblem(w, http.StatusInternalServerError, "internal error")
-					return
-				}
-				if count <= 1 {
-					writeProblem(w, http.StatusBadRequest, "Cannot deactivate the sole owner")
-					return
-				}
+			deactivate := srv.store.DeactivateOrgMember
+			if callerRole < RoleOwner {
+				deactivate = srv.store.DeactivateOrgMemberBelowOwner
 			}
-			if err := srv.store.DeactivateOrgMember(r.Context(), orgID, targetID); err != nil {
+			err := deactivate(r.Context(), orgID, targetID)
+			switch {
+			case errors.Is(err, store.ErrMemberIsOwner):
+				writeProblem(w, http.StatusForbidden, "only owners can change another owner's membership")
+				return
+			case errors.Is(err, store.ErrSoleOwner):
+				writeProblem(w, http.StatusBadRequest, "Cannot deactivate this owner: the organization must keep at least one active owner.")
+				return
+			case err != nil:
 				slog.ErrorContext(r.Context(), "deactivate member", "error", err)
 				writeProblem(w, http.StatusInternalServerError, "internal error")
 				return
@@ -424,11 +429,16 @@ func (srv *Server) updateMemberRoleHandler(w http.ResponseWriter, r *http.Reques
 }
 
 // removeMemberHandler handles DELETE /api/v1/orgs/{org_id}/members/{user_id}.
-// Requires admin+ (enforced by middleware). Cannot remove the sole owner.
+// Requires admin+ (enforced by middleware). Cannot remove the org's last active owner.
 func (srv *Server) removeMemberHandler(w http.ResponseWriter, r *http.Request) {
 	orgID, ok := r.Context().Value(ctxOrgID).(uuid.UUID)
 	if !ok {
 		writeProblem(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	callerRole, ok := r.Context().Value(ctxRole).(Role)
+	if !ok {
+		writeProblem(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -451,26 +461,20 @@ func (srv *Server) removeMemberHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Only owners can remove other owners; prevent removing the sole owner.
-	if *currentRole == "owner" {
-		callerRole, ok := r.Context().Value(ctxRole).(Role)
-		if !ok || callerRole < RoleOwner {
-			writeProblem(w, http.StatusForbidden, "only owners can remove other owners")
-			return
-		}
-		ownerCount, err := srv.store.GetOrgOwnerCount(r.Context(), orgID)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "get owner count", "error", err)
-			writeProblem(w, http.StatusInternalServerError, "internal error")
-			return
-		}
-		if ownerCount <= 1 {
-			writeProblem(w, http.StatusForbidden, "cannot remove the sole owner")
-			return
-		}
+	// Only owners can remove other owners.
+	remove := srv.store.RemoveOrgMember
+	if callerRole < RoleOwner {
+		remove = srv.store.RemoveOrgMemberBelowOwner
 	}
-
-	if err := srv.store.RemoveOrgMember(r.Context(), orgID, targetID); err != nil {
+	err = remove(r.Context(), orgID, targetID)
+	switch {
+	case errors.Is(err, store.ErrMemberIsOwner):
+		writeProblem(w, http.StatusForbidden, "only owners can remove other owners")
+		return
+	case errors.Is(err, store.ErrSoleOwner):
+		writeProblem(w, http.StatusForbidden, "Cannot remove this owner: the organization must keep at least one active owner.")
+		return
+	case err != nil:
 		slog.ErrorContext(r.Context(), "remove member", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return

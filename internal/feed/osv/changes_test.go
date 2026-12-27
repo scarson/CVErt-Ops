@@ -352,7 +352,10 @@ func TestFetch_Incremental_RecordFetchFailures(t *testing.T) {
 		b := newTestBucket(nil, csv)
 		b.addRecord("Go/GO-2026-2")
 		b.status["Go/GO-2026-1"] = http.StatusServiceUnavailable
-		_, err := newBucketAdapter(t, b, 10).Fetch(context.Background(), cursor)
+		// With so little of the job left, Fetch does not wait for the source.
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		_, err := newBucketAdapter(t, b, 10).Fetch(ctx, cursor)
 		if err == nil || !strings.Contains(err.Error(), fmt.Sprint(http.StatusServiceUnavailable)) {
 			t.Fatalf("Fetch error = %v, want one naming status 503", err)
 		}

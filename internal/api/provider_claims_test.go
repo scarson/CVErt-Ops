@@ -163,9 +163,9 @@ func newSSOSignInWith(t *testing.T, edit func(mock *testutil.MockOIDC), opts ...
 		edit(mock)
 	}
 	return &providerSignIn{
-		srv: srv, ts: ts, db: db,
+		srv: srv, ts: ts, db: db, orgID: orgID,
 		initPath:       "/api/v1/auth/oidc/" + connID + "/login",
-		callbackPath:   "/api/v1/auth/oidc/callback",
+		callbackPath:   signInCallbackPath(orgID),
 		providerKey:    "oidc:" + connID,
 		providerUserID: mock.Sub,
 		setNonce:       mock.SetNonce,
@@ -223,7 +223,7 @@ func (p *providerSignIn) linkOwner(t *testing.T, orgID string) linkAnswer {
 	}
 	flow := doLinkInit(t, t.Context(), p.ts, orgID, access)
 	p.setNonce(flow.nonce)
-	return doLinkCallback(t, t.Context(), p.ts, flow.state, flow.cookie, requestCookie("access_token", access))
+	return doLinkCallback(t, t.Context(), p.ts, orgID, flow.state, flow.cookie, requestCookie("access_token", access))
 }
 
 // TestIDTokenCallbacks_LongestSub signs in through Google and SSO with a sub of 255 characters,
@@ -273,11 +273,11 @@ func TestIDTokenCallbacks_ProviderFails(t *testing.T) {
 		mock := testutil.NewMockOIDC(t, testutil.WithSharedKey())
 		mock.SetTokenEndpoint(failing.URL)
 		srv, ts := newOIDCTestServer(t, db, mock, &testutil.MockOIDC{Server: failing})
-		_, connID := setupOIDCConnection(t, db, srv, ts, mock, "sso-owner@example.com", nil, true)
+		orgID, connID := setupOIDCConnection(t, db, srv, ts, mock, "sso-owner@example.com", nil, true)
 		p := &providerSignIn{
-			srv: srv, ts: ts, db: db,
+			srv: srv, ts: ts, db: db, orgID: orgID,
 			initPath:     "/api/v1/auth/oidc/" + connID + "/login",
-			callbackPath: "/api/v1/auth/oidc/callback",
+			callbackPath: signInCallbackPath(orgID),
 			setNonce:     mock.SetNonce,
 			authorizeURL: mock.Server.URL + "/authorize",
 		}
@@ -315,11 +315,11 @@ func TestProviderFailureLog_AnswerCut(t *testing.T) {
 		mock := testutil.NewMockOIDC(t, testutil.WithSharedKey())
 		edit(mock)
 		srv, ts := newOIDCTestServer(t, db, mock, &testutil.MockOIDC{Server: failing})
-		_, connID := setupOIDCConnection(t, db, srv, ts, mock, "sso-owner@example.com", nil, true)
+		orgID, connID := setupOIDCConnection(t, db, srv, ts, mock, "sso-owner@example.com", nil, true)
 		return &providerSignIn{
-			srv: srv, ts: ts, db: db,
+			srv: srv, ts: ts, db: db, orgID: orgID,
 			initPath:     "/api/v1/auth/oidc/" + connID + "/login",
-			callbackPath: "/api/v1/auth/oidc/callback",
+			callbackPath: signInCallbackPath(orgID),
 			setNonce:     mock.SetNonce,
 			authorizeURL: mock.Server.URL + "/authorize",
 		}

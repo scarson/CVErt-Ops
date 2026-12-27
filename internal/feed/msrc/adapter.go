@@ -39,8 +39,8 @@ const (
 
 	// csafFilesPerPage is how many CSAF files one Fetch downloads. changes.csv lists
 	// every file MSRC publishes (10,146 on 2026-11-11), far more than one job can
-	// download at one request per second. A page of 100 takes about 100 seconds,
-	// inside the ingest handler's per-page time reserve.
+	// download at one request per second. At that rate a page ends at pageBudget with
+	// a little fewer.
 	csafFilesPerPage = 100
 
 	// overlap is how far before the newest merged file each run starts. Most MSRC
@@ -81,6 +81,7 @@ type Adapter struct {
 	client      *http.Client
 	rateLimiter *rate.Limiter
 	pageSize    int
+	pageBudget  time.Duration
 }
 
 // New creates an MSRC adapter. Pass nil client to use http.DefaultClient.
@@ -92,6 +93,7 @@ func New(client *http.Client) *Adapter {
 		client:      feed.WrapClientWithUA(client),
 		rateLimiter: rate.NewLimiter(rate.Every(time.Second), 1),
 		pageSize:    csafFilesPerPage,
+		pageBudget:  feed.PageBudget,
 	}
 }
 
@@ -393,6 +395,9 @@ func buildVendorEnrichment(vuln csaf.Vulnerability, lookup map[string]string) *f
 // Fetch implements feed.Adapter. Two-phase:
 // 1. Download changes.csv to find the CSAF files after the start position, in (timestamp, path) order
 // 2. Download the first page of those files, parse, convert to patches
+//
+// A page ends early at pageBudget, or before a file that cannot be fetched once it has read
+// another. The cursor names the last file read, so the next page starts with that one.
 func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.FetchResult, error) {
 	var cur Cursor
 	if len(cursorJSON) > 0 {
@@ -413,7 +418,7 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 	}
 	req.Header.Set("Accept", "text/csv")
 
-	resp, err := a.client.Do(req) //nolint:gosec // URL is constructed from a constant base
+	resp, err := feed.Do(a.client, req)
 	if err != nil {
 		return nil, fmt.Errorf("msrc: fetch changes.csv: %w", err)
 	}
@@ -467,46 +472,26 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 	fetchedAt := time.Now().UTC()
 	var allPatches []feed.CanonicalPatch
 	var unreadable feed.UnreadableRecords
+	var interrupted error
 
-	for _, entry := range pending {
-		if err := a.rateLimiter.Wait(ctx); err != nil {
-			return nil, fmt.Errorf("msrc: rate limit: %w", err)
+	for i, entry := range pending {
+		if i > 0 && time.Since(fetchedAt) >= a.pageBudget {
+			pending, lastPage = pending[:i], false
+			break
 		}
-
-		fileURL := baseURL + entry.Path
-		fileReq, err := http.NewRequestWithContext(ctx, http.MethodGet, fileURL, nil)
+		doc, err := a.fetchDocument(ctx, entry.Path)
 		if err != nil {
-			return nil, fmt.Errorf("msrc: build csaf request for %s: %w", entry.Path, err)
+			if i == 0 {
+				return nil, err
+			}
+			pending, lastPage, interrupted = pending[:i], false, err
+			break
 		}
-		fileReq.Header.Set("Accept", "application/json")
-
-		fileResp, err := a.client.Do(fileReq) //nolint:gosec // URL constructed from constant base + CSV path
-		if err != nil {
-			return nil, fmt.Errorf("msrc: fetch csaf %s: %w", entry.Path, err)
-		}
-
-		if fileResp.StatusCode != http.StatusOK {
-			io.Copy(io.Discard, fileResp.Body) //nolint:errcheck,gosec // drain for connection reuse
-			fileResp.Body.Close()              //nolint:errcheck,gosec // read-only response body close
-			return nil, fmt.Errorf("msrc: csaf %s HTTP %d", entry.Path, fileResp.StatusCode)
-		}
-
-		body, err := io.ReadAll(feed.LimitBody(fileResp.Body, maxCSAFDocSize))
-		fileResp.Body.Close() //nolint:errcheck,gosec // read-only response body close
-		if err != nil {
-			return nil, fmt.Errorf("msrc: read csaf %s: %w", entry.Path, err)
-		}
-
-		doc, err := parseCSAFDocument(body)
-		if err != nil {
-			return nil, fmt.Errorf("msrc: parse csaf %s: %w", entry.Path, feed.WithoutValues(err))
-		}
-
 		countUnreadable(doc, entry.Path, &unreadable)
 		allPatches = append(allPatches, csafToPatches(doc)...)
 	}
 
-	// The cursor names the last file in this page. On the last page that is the
+	// The cursor names the last file read. On the last page that is the
 	// newest file listed.
 	last := pending[len(pending)-1]
 	nextCursor := Cursor{LastUpdated: last.Timestamp, LastPath: last.Path, CaughtUp: lastPage}
@@ -516,8 +501,9 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 	}
 
 	return &feed.FetchResult{
-		Patches:    allPatches,
-		Unreadable: unreadable,
+		Patches:     allPatches,
+		Unreadable:  unreadable,
+		Interrupted: interrupted,
 		SourceMeta: feed.SourceMeta{
 			SourceName: SourceName,
 			FetchedAt:  fetchedAt,
@@ -525,6 +511,40 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 		NextCursor: nextCursorJSON,
 		LastPage:   lastPage,
 	}, nil
+}
+
+// fetchDocument downloads and parses the CSAF document at path, relative to baseURL.
+func (a *Adapter) fetchDocument(ctx context.Context, path string) (*csaf.Document, error) {
+	if err := a.rateLimiter.Wait(ctx); err != nil {
+		return nil, fmt.Errorf("msrc: rate limit: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+path, nil)
+	if err != nil {
+		return nil, fmt.Errorf("msrc: build csaf request for %s: %w", path, err)
+	}
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := feed.Do(a.client, req)
+	if err != nil {
+		return nil, fmt.Errorf("msrc: fetch csaf %s: %w", path, err)
+	}
+	defer resp.Body.Close() //nolint:errcheck
+
+	if resp.StatusCode != http.StatusOK {
+		io.Copy(io.Discard, resp.Body) //nolint:errcheck,gosec // drain for connection reuse
+		return nil, fmt.Errorf("msrc: csaf %s HTTP %d", path, resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(feed.LimitBody(resp.Body, maxCSAFDocSize))
+	if err != nil {
+		return nil, fmt.Errorf("msrc: read csaf %s: %w", path, err)
+	}
+	doc, err := parseCSAFDocument(body)
+	if err != nil {
+		return nil, fmt.Errorf("msrc: parse csaf %s: %w", path, feed.WithoutValues(err))
+	}
+	return doc, nil
 }
 
 // compareEntry orders a changes.csv entry against the cursor by timestamp, then

@@ -22,7 +22,10 @@ import (
 //   - The two DBSC endpoints, dbscRegisterPath and dbscRefreshPath. Chrome's
 //     DBSC requests carry the access cookie and no X-Requested-By (DBSC
 //     prototype results, Q10); the endpoints refuse a Sec-Fetch-Site other than
-//     same-origin and verify a proof signed by the session's key instead.
+//     same-origin instead. A refresh must also carry
+//     Sec-Secure-Session-Id, and renews the cookie only for a proof signed by
+//     the session's key. A registration must carry a Sec-Fetch-Mode of no-cors,
+//     the session's refresh cookie and a proof signed by the key it registers.
 //
 // r.URL.Path holds the full request path inside the /api/v1 sub-router: chi
 // routes a mounted sub-router by its route context, not by rewriting the URL.

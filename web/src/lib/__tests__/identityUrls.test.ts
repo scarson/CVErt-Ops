@@ -14,10 +14,10 @@ import {
 const ORIGIN = 'https://cvert.example.com'
 
 describe('identity addresses', () => {
-  it('gives both redirect URIs', () => {
-    expect(ssoRedirectUris(ORIGIN)).toEqual({
-      signIn: 'https://cvert.example.com/api/v1/auth/oidc/callback',
-      link: 'https://cvert.example.com/api/v1/auth/oidc/link-callback',
+  it('gives both redirect URIs of an organization', () => {
+    expect(ssoRedirectUris(ORIGIN, 'org-1')).toEqual({
+      signIn: 'https://cvert.example.com/api/v1/auth/oidc/org-1/callback',
+      link: 'https://cvert.example.com/api/v1/auth/oidc/org-1/link-callback',
     })
   })
 

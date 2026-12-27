@@ -23,11 +23,6 @@ import (
 // maxIndexEntries caps the documents one index may list.
 const maxIndexEntries = 100_000
 
-// defaultPageBudget is how long one page keeps visiting documents. The
-// ingest handler starts a page only with three minutes of job time left
-// (ingest.pageReserve), and the page's patches must still be merged in it.
-const defaultPageBudget = 90 * time.Second
-
 // csafCursor is the sync state of a CSAF index feed.
 type csafCursor struct {
 	// Index names the index the ledger describes: "<kind> <URL>". A cursor for
@@ -142,17 +137,16 @@ func (a *Adapter) fetchCSAFIndex(ctx context.Context, cursorJSON json.RawMessage
 
 	// A page ends after docLimit visits once it holds a patch, at patchLimit
 	// patches, or when pageBudget is spent, whichever comes first, so a slow
-	// rate limit cannot make one page outlast the job. The ingest handler ends
-	// a run on an empty page, so a page that is not the last holds at least
-	// one patch: while the page is empty, visits continue past docLimit until
-	// the budget is spent. A page still empty then is returned as the last
-	// page of this run; the ledger keeps its visits, and the next run goes on
-	// from there.
+	// rate limit cannot make one page outlast the job. While the page is empty,
+	// visits continue past docLimit until the budget is spent. A page also ends
+	// before a document that cannot be fetched, once it has visited another. The
+	// ledger keeps the visits of every page, and the next one goes on from there.
 	docLimit := cmp.Or(a.cfg.CSAF.DocumentsPerPage, defaultCSAFDocumentsPerPage)
 	patchLimit := cmp.Or(a.cfg.CSAF.PatchesPerPage, defaultCSAFPatchesPerPage)
 	fetchedAt := time.Now().UTC()
 	started := time.Now()
 	var patches []feed.CanonicalPatch
+	var interrupted error
 	malformed := 0
 	visited := 0
 	for _, d := range candidates {
@@ -162,13 +156,17 @@ func (a *Adapter) fetchCSAFIndex(ctx context.Context, cursorJSON json.RawMessage
 		if visited > 0 && time.Since(started) >= a.pageBudget {
 			break
 		}
-		visited++
 		prev := cur.Docs[d.url]
 		resuming := d.url == cur.Doc
 		visit, err := a.visitDocument(ctx, d.url, prev, !resuming && prev.H != "")
 		if err != nil {
-			return nil, err
+			if visited == 0 {
+				return nil, err
+			}
+			interrupted = err
+			break
 		}
+		visited++
 		done := ledgerEntry{T: d.updated.Format(time.RFC3339Nano), E: visit.etag, M: visit.lastModified, H: prev.H, P: cur.PassID}
 
 		if visit.doc != nil && (resuming || visit.doc.hash != prev.H) {
@@ -203,7 +201,6 @@ func (a *Adapter) fetchCSAFIndex(ctx context.Context, cursorJSON json.RawMessage
 	if allVisited {
 		cur.PassID++ // the pass is complete
 	}
-	lastPage := allVisited || len(patches) == 0
 	nextCursor, err := json.Marshal(cur)
 	if err != nil {
 		return nil, fmt.Errorf("generic %s: marshal cursor: %w", a.cfg.Name, err)
@@ -213,7 +210,11 @@ func (a *Adapter) fetchCSAFIndex(ctx context.Context, cursorJSON json.RawMessage
 		MalformedIDs: malformed,
 		SourceMeta:   feed.SourceMeta{SourceName: a.cfg.Name, FetchedAt: fetchedAt},
 		NextCursor:   nextCursor,
-		LastPage:     lastPage,
+		Interrupted:  interrupted,
+		// A document whose content is unchanged gives no patches. The pass over the
+		// index ends, because a page visits at least one of the documents left in it.
+		PassedEmpty: len(patches) == 0 && !allVisited,
+		LastPage:    allVisited,
 	}, nil
 }
 
@@ -380,7 +381,7 @@ func (a *Adapter) get(ctx context.Context, rawURL string, header http.Header) (*
 		req.Header[k] = v
 	}
 	a.applyAuth(req)
-	return a.client.Do(req) //nolint:gosec // G704: index URL from admin config; document URLs checked by documentURL
+	return feed.Do(a.client, req)
 }
 
 // documentRequestKey marks the context of a request for a document listed by

@@ -120,43 +120,36 @@ func New(client *http.Client) *Adapter {
 // When all windows up to now are exhausted, NextCursor is a "caught up" cursor
 // and LastPage is true.
 //
-// The ingest handler ends a run on an empty page, and NVD has no modifications in
-// its earliest windows, so Fetch walks past empty windows to the next page with
-// data. Each request passes through the rate limiter, and the walk ends because
-// every window starts later than the one before it and paging inside one ends (see
-// computeNextCursor).
+// NVD changes its older records again and again, so the windows of the first dozen or
+// more years hold none. Each of them is a page of its own, marked as FetchResult.PassedEmpty, and
+// a run that ends among them continues after the last one it asked for. The walk ends
+// because every window starts later than the one before it and paging inside one ends
+// (see computeNextCursor).
 func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.FetchResult, error) {
 	cur, err := parseCursor(cursorJSON)
 	if err != nil {
 		return nil, fmt.Errorf("nvd: parse cursor: %w", err)
 	}
-
-	for {
-		page, nextCursor, lastPage, err := a.fetchPage(ctx, cur)
-		if err != nil {
-			return nil, err
-		}
-		if page.empty() && !lastPage {
-			cur = *nextCursor
-			continue
-		}
-
-		nextCursorJSON, err := json.Marshal(nextCursor)
-		if err != nil {
-			return nil, fmt.Errorf("nvd: marshal next cursor: %w", err)
-		}
-		return &feed.FetchResult{
-			Patches:    page.patches,
-			Unreadable: page.unreadable,
-			Incomplete: page.incomplete,
-			SourceMeta: feed.SourceMeta{
-				SourceName: SourceName,
-				FetchedAt:  time.Now().UTC(),
-			},
-			NextCursor: nextCursorJSON,
-			LastPage:   lastPage,
-		}, nil
+	page, nextCursor, lastPage, err := a.fetchPage(ctx, cur)
+	if err != nil {
+		return nil, err
 	}
+	nextCursorJSON, err := json.Marshal(nextCursor)
+	if err != nil {
+		return nil, fmt.Errorf("nvd: marshal next cursor: %w", err)
+	}
+	return &feed.FetchResult{
+		Patches:     page.patches,
+		Unreadable:  page.unreadable,
+		Incomplete:  page.incomplete,
+		PassedEmpty: page.empty() && !lastPage,
+		SourceMeta: feed.SourceMeta{
+			SourceName: SourceName,
+			FetchedAt:  time.Now().UTC(),
+		},
+		NextCursor: nextCursorJSON,
+		LastPage:   lastPage,
+	}, nil
 }
 
 // fetchPage requests the page cur points at and returns what it holds, the cursor
@@ -232,7 +225,7 @@ func (a *Adapter) doRequest(ctx context.Context, cur Cursor) (*http.Response, ti
 	}
 	req.URL.RawQuery = q.Encode()
 
-	resp, err := a.client.Do(req) //nolint:gosec // G704: URL is a hardcoded constant
+	resp, err := feed.Do(a.client, req)
 	if err != nil {
 		return nil, time.Time{}, fmt.Errorf("nvd: request: %w", err)
 	}

@@ -25,10 +25,11 @@ describe('CopyField', () => {
     vi.unstubAllGlobals()
   })
 
-  it('shows the value in a read-only input named by the label', () => {
+  it('shows the value in a read-only field named by the label', () => {
     mountField()
-    const input = wrapper.get<HTMLInputElement>('[data-testid="signing-secret"]')
+    const input = wrapper.get<HTMLTextAreaElement>('[data-testid="signing-secret"]')
 
+    expect(input.element.tagName).toBe('TEXTAREA') // an input shows one line and cuts a long address off
     expect(input.element.value).toBe('whsec_abc')
     expect(input.element.readOnly).toBe(true)
     expect(wrapper.get('label').attributes('for')).toBe(input.attributes('id'))
@@ -58,7 +59,7 @@ describe('CopyField', () => {
     await wrapper.get('[data-testid="signing-secret-copy"]').trigger('click')
     await flushPromises()
 
-    const input = wrapper.get<HTMLInputElement>('[data-testid="signing-secret"]').element
+    const input = wrapper.get<HTMLTextAreaElement>('[data-testid="signing-secret"]').element
     expect(document.activeElement).toBe(input)
     expect(input.value.slice(input.selectionStart!, input.selectionEnd!)).toBe('whsec_abc')
     expect(wrapper.get('[role="status"]').text()).toBe('Press Ctrl+C to copy')

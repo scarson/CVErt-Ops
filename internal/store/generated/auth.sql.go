@@ -136,6 +136,20 @@ func (q *Queries) DeleteIdentitiesOfProvider(ctx context.Context, provider strin
 	return result.RowsAffected()
 }
 
+const deleteUserIdentitiesOfProvider = `-- name: DeleteUserIdentitiesOfProvider :exec
+DELETE FROM user_identities WHERE user_id = $1 AND provider = $2
+`
+
+type DeleteUserIdentitiesOfProviderParams struct {
+	UserID   uuid.UUID
+	Provider string
+}
+
+func (q *Queries) DeleteUserIdentitiesOfProvider(ctx context.Context, arg DeleteUserIdentitiesOfProviderParams) error {
+	_, err := q.db.ExecContext(ctx, deleteUserIdentitiesOfProvider, arg.UserID, arg.Provider)
+	return err
+}
+
 const getIdentityByProviderAndUser = `-- name: GetIdentityByProviderAndUser :one
 SELECT id, user_id, provider, provider_user_id, email, created_at FROM user_identities
 WHERE provider = $1 AND user_id = $2

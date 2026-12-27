@@ -212,7 +212,7 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 		srv.ghOAuth = &oauth2.Config{
 			ClientID:     cfg.GitHubClientID,
 			ClientSecret: cfg.GitHubClientSecret,
-			RedirectURL:  cfg.ExternalURL + "/api/v1/auth/oauth/github/callback",
+			RedirectURL:  cfg.ExternalURL + gitHubCallbackPath,
 			Endpoint:     github.Endpoint,
 			Scopes:       []string{"user:email"}, // REQUIRED per PLAN.md §7.2
 		}
@@ -241,7 +241,7 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 		srv.googleOAuth = &oauth2.Config{
 			ClientID:     cfg.GoogleClientID,
 			ClientSecret: cfg.GoogleClientSecret,
-			RedirectURL:  cfg.ExternalURL + "/api/v1/auth/oauth/google/callback",
+			RedirectURL:  cfg.ExternalURL + googleCallbackPath,
 			Endpoint:     googleProvider.Endpoint(),
 			Scopes:       []string{oidc.ScopeOpenID, "email", "profile"},
 		}
@@ -380,8 +380,8 @@ func (srv *Server) Handler() http.Handler {
 
 	// ── Generic OIDC SSO routes ─────────────────────────────────────────────
 	apiRouter.With(srv.authRateLimit(), srv.signInErrorPage).Get("/auth/oidc/{connection_id}/login", srv.oidcLoginHandler)
-	apiRouter.With(srv.authRateLimit(), srv.signInErrorPage).Get("/auth/oidc/callback", srv.oidcCallbackHandler)
-	apiRouter.With(srv.authRateLimit(), srv.ssoLinkErrorPage).Get("/auth/oidc/link-callback", srv.oidcLinkCallbackHandler)
+	apiRouter.With(srv.authRateLimit(), srv.signInErrorPage).Get("/auth/oidc/{org_id}/callback", srv.oidcCallbackHandler)
+	apiRouter.With(srv.authRateLimit(), srv.ssoLinkErrorPage).Get("/auth/oidc/{org_id}/link-callback", srv.oidcLinkCallbackHandler)
 
 	// ── DBSC (chi, not huma — Chrome acts on the status codes) ───────────────
 	// No authRateLimit wrapper: the handlers rate-limit after their

@@ -136,7 +136,24 @@ The doctor checks:
 - Security header configuration
 - Encryption key sentinel: `serve` and `worker` write it at startup under `SSO_ENCRYPTION_KEY`; the check fails if it decrypts with neither configured key
 
-All checks should show `pass`, except that `feed_schedule` warns on a new installation until every feed has completed its first run (the first NVD and MITRE runs take the longest). The command exits with an error status on a warning as well as on a failure; the API answers `503` only on a failure. Any `warn` or `fail` status includes a message explaining the issue.
+All checks should show `pass`, except that `feed_schedule` warns on a new installation until every feed has completed its first run (see [First Import](#first-import)). The command exits with an error status on a warning as well as on a failure; the API answers `503` only on a failure. Any `warn` or `fail` status includes a message explaining the issue.
+
+### First Import
+
+The first run of each feed reads everything its source has. That takes many runs of about 8 minutes each. A run ends at its time limit and the next one, which starts within a minute, continues where it stopped, so you can stop and start the server at any time. If a feed was running when the server stopped, that feed can take up to 12 minutes to continue.
+
+| Feed | Size on 2026-12-25 | First import |
+|---|---|---|
+| NVD | about 454,000 CVEs | about 4 hours, on a server with 4 CPUs that was busy with other work. Storing the records sets the pace; without an API key, reading 21 years of windows without records adds about 6 minutes |
+| MSRC | about 11,500 documents, one a second | about 3.5 hours |
+| Red Hat | about 73,000 CVEs, two a second | at least 10 hours |
+| CISA KEV, EPSS | one file | minutes |
+
+These are times for one feed. The feeds of one process take turns, apart from EPSS, so the whole import takes the times together. A second process (`cvert-ops worker`) imports a second feed at the same time, and two processes never run the same feed. The imports of MITRE, OSV and GHSA were not timed.
+
+Get an NVD API key all the same: without one NVD allows 5 requests in 30 seconds instead of 50, and refusals are more likely. A source that refuses requests (`429`) or is overloaded (`502`, `503`) delays the import and does not start it again: the server waits as long as the source asks, keeps what it has read, and continues there. See the [feed failure runbook](runbooks/feed-failure.md).
+
+The site admin sees each run and its records at `/admin/feeds`.
 
 ## 7. Access the Application
 

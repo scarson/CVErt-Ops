@@ -187,7 +187,7 @@ func (a *Adapter) Apply(ctx context.Context, db *sql.DB, cursorJSON json.RawMess
 	if err != nil {
 		return Result{}, fmt.Errorf("epss: build request: %w", err)
 	}
-	resp, err := a.client.Do(req) //nolint:gosec // G704: URL is a hardcoded constant
+	resp, err := feed.Do(a.client, req)
 	if err != nil {
 		return Result{}, fmt.Errorf("epss: fetch: %w", err)
 	}

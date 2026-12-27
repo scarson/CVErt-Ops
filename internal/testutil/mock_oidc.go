@@ -90,6 +90,7 @@ type mockOIDCConfig struct {
 	clientID          string
 	claims            map[string]any // extra ID-token claims, owned by the config
 	sharedKey         bool
+	metadata          map[string]any // extra members of the discovery document, owned by the config
 }
 
 // reservedClaims are the ID-token claims the mock sets itself.
@@ -124,6 +125,13 @@ func WithClaims(claims map[string]any) MockOIDCOption {
 		}
 		maps.Copy(c.claims, copied)
 	}
+}
+
+// WithMetadata adds members to the discovery document, or replaces the ones the mock sets. The
+// map is copied at the top level.
+func WithMetadata(metadata map[string]any) MockOIDCOption {
+	copied := maps.Clone(metadata)
+	return func(c *mockOIDCConfig) { c.metadata = copied }
 }
 
 // WithSharedKey signs with one 2048-bit key generated once per test binary and
@@ -220,7 +228,7 @@ func NewMockOIDC(t *testing.T, opts ...MockOIDCOption) *MockOIDC {
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
 			tokenURL, jwksURL := mock.endpoints(baseURL)
-			_ = json.NewEncoder(w).Encode(map[string]any{ //nolint:gosec // G104: test mock
+			metadata := map[string]any{
 				"issuer":                                baseURL,
 				"authorization_endpoint":                baseURL + mock.cfg.authorizationPath,
 				"token_endpoint":                        tokenURL,
@@ -228,7 +236,9 @@ func NewMockOIDC(t *testing.T, opts ...MockOIDCOption) *MockOIDC {
 				"response_types_supported":              []string{"code"},
 				"subject_types_supported":               []string{"public"},
 				"id_token_signing_alg_values_supported": []string{"RS256"},
-			})
+			}
+			maps.Copy(metadata, mock.cfg.metadata)
+			_ = json.NewEncoder(w).Encode(metadata) //nolint:gosec // G104: test mock
 		case mock.cfg.keySetPath:
 			pub := &mock.privateKey.PublicKey
 			n := base64.RawURLEncoding.EncodeToString(pub.N.Bytes())
@@ -274,15 +284,15 @@ func NewMockOIDC(t *testing.T, opts ...MockOIDCOption) *MockOIDC {
 // NewMockGoogle is a MockOIDC with the values of Google's provider the api
 // tests depend on: /auth and /jwks, key ID test-key-1, subject google-sub-12345,
 // email guser@example.com with email_verified true, client
-// test-google-client-id, and the shared key.
-func NewMockGoogle(t *testing.T) *MockOIDC {
+// test-google-client-id, and the shared key. opts apply after them.
+func NewMockGoogle(t *testing.T, opts ...MockOIDCOption) *MockOIDC {
 	t.Helper()
-	return NewMockOIDC(t,
+	return NewMockOIDC(t, append([]MockOIDCOption{
 		WithAuthorizationPath("/auth"),
 		WithKeySetPath("/jwks"),
 		WithKeyID("test-key-1"),
 		withIdentity("google-sub-12345", "guser@example.com", "test-google-client-id"),
 		WithClaims(map[string]any{"email_verified": true}),
 		WithSharedKey(),
-	)
+	}, opts...)...)
 }

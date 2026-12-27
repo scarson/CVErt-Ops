@@ -56,13 +56,15 @@ func (q *Queries) CreateSSOConnection(ctx context.Context, arg CreateSSOConnecti
 	return i, err
 }
 
-const deleteSSOConnection = `-- name: DeleteSSOConnection :exec
-DELETE FROM sso_connections WHERE org_id = $1
+const deleteSSOConnection = `-- name: DeleteSSOConnection :one
+DELETE FROM sso_connections WHERE org_id = $1 RETURNING id
 `
 
-func (q *Queries) DeleteSSOConnection(ctx context.Context, orgID uuid.UUID) error {
-	_, err := q.db.ExecContext(ctx, deleteSSOConnection, orgID)
-	return err
+func (q *Queries) DeleteSSOConnection(ctx context.Context, orgID uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRowContext(ctx, deleteSSOConnection, orgID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const deleteSSOEmailDomains = `-- name: DeleteSSOEmailDomains :exec
@@ -146,6 +148,8 @@ const getUserBySSOIdentity = `-- name: GetUserBySSOIdentity :one
 SELECT u.id, u.email, u.display_name, u.password_hash, u.password_hash_version, u.token_version, u.created_at, u.last_login_at, u.is_site_admin, u.email_verified, u.disabled_at, u.locked_at, u.failed_login_count, u.force_password_reset FROM users u
 JOIN user_identities ui ON ui.user_id = u.id
 JOIN sso_connections c ON c.id = $1 AND c.issuer_url = $2
+JOIN org_members m ON m.org_id = c.org_id AND m.user_id = u.id AND m.deactivated_at IS NULL
+JOIN organizations o ON o.id = c.org_id AND o.deleted_at IS NULL
 WHERE ui.provider = $3 AND ui.provider_user_id = $4
 LIMIT 1
 `
@@ -158,8 +162,9 @@ type GetUserBySSOIdentityParams struct {
 }
 
 // Returns the user linked to a subject of issuer_url, if that is still the issuer of the
-// connection. One statement reads the connection and the link, so the link it returns was
-// made under that issuer.
+// connection and the user is an active member of the connection's org, which is not deleted.
+// One statement reads the connection and the link, so the link it returns was made under
+// that issuer.
 func (q *Queries) GetUserBySSOIdentity(ctx context.Context, arg GetUserBySSOIdentityParams) (User, error) {
 	row := q.db.QueryRowContext(ctx, getUserBySSOIdentity,
 		arg.ConnectionID,
@@ -231,6 +236,42 @@ func (q *Queries) LockSSOConnectionForIssuer(ctx context.Context, arg LockSSOCon
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const lockSSOConnectionOfOrg = `-- name: LockSSOConnectionOfOrg :one
+SELECT id FROM sso_connections WHERE org_id = $1 FOR SHARE
+`
+
+// Locks the org's connection while links made through it are removed, so that a change or a
+// delete of the connection, which removes links too, waits.
+func (q *Queries) LockSSOConnectionOfOrg(ctx context.Context, orgID uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRowContext(ctx, lockSSOConnectionOfOrg, orgID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const lockSSOLinkMembership = `-- name: LockSSOLinkMembership :one
+SELECT m.user_id FROM org_members m
+JOIN sso_connections c ON c.org_id = m.org_id
+JOIN organizations o ON o.id = m.org_id
+WHERE c.id = $1 AND m.user_id = $2
+  AND m.deactivated_at IS NULL AND o.deleted_at IS NULL
+FOR KEY SHARE OF m
+`
+
+type LockSSOLinkMembershipParams struct {
+	ConnectionID uuid.UUID
+	UserID       uuid.UUID
+}
+
+// Locks the user's active membership in the connection's org while an identity is linked, if the
+// org is not deleted. FOR KEY SHARE makes a removal of the membership wait, and nothing else.
+func (q *Queries) LockSSOLinkMembership(ctx context.Context, arg LockSSOLinkMembershipParams) (uuid.UUID, error) {
+	row := q.db.QueryRowContext(ctx, lockSSOLinkMembership, arg.ConnectionID, arg.UserID)
+	var user_id uuid.UUID
+	err := row.Scan(&user_id)
+	return user_id, err
 }
 
 const lookupSSOByDomain = `-- name: LookupSSOByDomain :one

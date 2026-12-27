@@ -1490,9 +1490,30 @@ func newScriptedAdapter(t *testing.T, respond func(n int) string) (*Adapter, fun
 	}
 }
 
-// The handler ends a run on an empty page, and NVD has no modifications in its
-// earliest windows, so Fetch walks past empty windows to the next page with data.
-func TestFetch_WalksPastEmptyWindows(t *testing.T) {
+// passEmptyWindows fetches as the ingest handler does until a page that is not an empty
+// window, and returns that page.
+func passEmptyWindows(t *testing.T, adapter *Adapter, cursor json.RawMessage) *feed.FetchResult {
+	t.Helper()
+	for range 100 {
+		result, err := adapter.Fetch(context.Background(), cursor)
+		if err != nil {
+			t.Fatalf("Fetch(%s): %v", cursor, err)
+		}
+		if !result.PassedEmpty {
+			return result
+		}
+		if len(result.Patches) != 0 || result.LastPage {
+			t.Fatalf("%d patches, LastPage %v on a page passed over as empty", len(result.Patches), result.LastPage)
+		}
+		cursor = result.NextCursor
+	}
+	t.Fatal("100 windows were passed over")
+	return nil
+}
+
+// NVD has no modifications in its earliest windows. Each is a page of its own, so that a
+// run that ends among them continues after the last one it asked for.
+func TestFetch_EachEmptyWindowIsAPage(t *testing.T) {
 	t.Parallel()
 
 	adapter, starts := newScriptedAdapter(t, func(n int) string {
@@ -1506,10 +1527,15 @@ func TestFetch_WalksPastEmptyWindows(t *testing.T) {
 		WindowEnd:   time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC),
 	})
 
-	result, err := adapter.Fetch(context.Background(), cursorJSON)
+	first, err := adapter.Fetch(context.Background(), cursorJSON)
 	if err != nil {
 		t.Fatalf("Fetch: %v", err)
 	}
+	if n := len(starts()); n != 1 || !first.PassedEmpty {
+		t.Fatalf("%d requests, passed empty %v; want one request for an empty window", n, first.PassedEmpty)
+	}
+
+	result := passEmptyWindows(t, adapter, first.NextCursor)
 	if len(result.Patches) != 2 {
 		t.Fatalf("len(Patches) = %d, want 2", len(result.Patches))
 	}
@@ -1575,10 +1601,7 @@ func TestFetch_FirstWalkEndsCaughtUp(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := adapter.Fetch(context.Background(), cursorJSON)
-	if err != nil {
-		t.Fatalf("Fetch: %v", err)
-	}
+	result := passEmptyWindows(t, adapter, cursorJSON)
 	if !result.LastPage {
 		t.Fatal("LastPage = false, want true")
 	}
@@ -1600,10 +1623,7 @@ func TestFetch_AllWindowsEmptyEndsOnLastPage(t *testing.T) {
 		WindowEnd:   time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC),
 	})
 
-	result, err := adapter.Fetch(context.Background(), cursorJSON)
-	if err != nil {
-		t.Fatalf("Fetch: %v", err)
-	}
+	result := passEmptyWindows(t, adapter, cursorJSON)
 	if !result.LastPage {
 		t.Error("LastPage = false, want true: every window up to now is empty")
 	}

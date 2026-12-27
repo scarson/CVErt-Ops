@@ -72,6 +72,7 @@ type Adapter struct {
 	listLimiter *rate.Limiter
 	// recordLimiter paces single-advisory fetches on an incremental run.
 	recordLimiter *rate.Limiter
+	pageBudget    time.Duration
 }
 
 // New creates an OSV adapter. Pass nil client to use http.DefaultClient.
@@ -97,6 +98,7 @@ func New(client *http.Client) *Adapter {
 		// 20 advisories a second fetches a 1,000-advisory page in 50 seconds,
 		// faster than the page merges, and is light load on a public bucket.
 		recordLimiter: rate.NewLimiter(rate.Every(50*time.Millisecond), 1),
+		pageBudget:    feed.PageBudget,
 	}
 }
 
@@ -123,11 +125,15 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 		return nil, fmt.Errorf("osv: marshal cursor: %w", err)
 	}
 	return &feed.FetchResult{
-		Patches:    page.Patches,
-		Unreadable: page.Unreadable,
-		SourceMeta: feed.SourceMeta{SourceName: SourceName, FetchedAt: time.Now().UTC()},
-		NextCursor: nextJSON,
-		LastPage:   page.Done,
+		Patches:     page.Patches,
+		Unreadable:  page.Unreadable,
+		Interrupted: page.interrupted,
+		// Only advisories missing from the bucket make a page empty, and the listed ones
+		// come to an end.
+		PassedEmpty: len(page.Patches) == 0 && page.Unreadable.Count == 0 && !page.Done,
+		SourceMeta:  feed.SourceMeta{SourceName: SourceName, FetchedAt: time.Now().UTC()},
+		NextCursor:  nextJSON,
+		LastPage:    page.Done,
 	}, nil
 }
 

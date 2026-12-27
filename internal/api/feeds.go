@@ -104,10 +104,11 @@ func (srv *Server) triggerFeedHandler(w http.ResponseWriter, r *http.Request) {
 	payload, _ := json.Marshal(ingest.Payload{FeedName: feedName, RunPaused: paused})
 	var event secure.Event
 	jobID, err := srv.store.AdminEnqueueJob(ctx, store.AdminJob{
-		Queue:       queue,
-		Payload:     payload,
-		LockKey:     lockKey,
-		MaxAttempts: 3,
+		Queue:   queue,
+		Payload: payload,
+		LockKey: lockKey,
+		// As the scheduler's feed jobs have: a failed run records when the next is due.
+		MaxAttempts: 1,
 		// A job already waiting was queued before the pause and would end without a fetch:
 		// make it the run asked for.
 		ReplacePending: paused,

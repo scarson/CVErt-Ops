@@ -33,6 +33,8 @@ type FetchResult struct {
     MalformedIDs int               // custom feeds only: records left out for their CVE ID
     Unreadable   UnreadableRecords // records the adapter could not read; add with Unreadable.Add
     Incomplete   error             // why the records after Patches could not be read, or nil
+    Interrupted  error             // why this whole page is shorter than meant, or nil
+    PassedEmpty  bool              // no records here, but NextCursor is past this part of the source
     SourceMeta   SourceMeta
     NextCursor   json.RawMessage   // never nil: on the last page, the position the next run starts from
     LastPage     bool              // true on the last page of a run
@@ -40,6 +42,8 @@ type FetchResult struct {
 ```
 
 Never pass over a record with only a log line: count it in `Unreadable`, and the handler applies the limit, the cursor and the report (PLAN.md §3.3 "Records that cannot be read", pitfall FEED-30). An answer without the place where the records are is an error. An answer that has the place and no records in it is an empty feed, and succeeds.
+
+Send every request with `feed.Do`, never `client.Do`. When a page takes one request for each record, a failed one ends the page with `Interrupted` and a cursor at the last record read (PLAN.md §3.3 "Every part read is kept", pitfall FEED-31).
 
 ---
 

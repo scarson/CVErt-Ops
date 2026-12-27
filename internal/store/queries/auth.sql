@@ -78,6 +78,9 @@ DO UPDATE SET email = EXCLUDED.email WHERE user_identities.user_id = EXCLUDED.us
 -- name: DeleteIdentitiesOfProvider :execrows
 DELETE FROM user_identities WHERE provider = $1;
 
+-- name: DeleteUserIdentitiesOfProvider :exec
+DELETE FROM user_identities WHERE user_id = $1 AND provider = $2;
+
 -- name: GetUserByProviderID :one
 SELECT u.* FROM users u
 JOIN user_identities ui ON ui.user_id = u.id

@@ -200,7 +200,7 @@ func (a *Adapter) fetchPage(ctx context.Context, since, after string) (*advisory
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", apiVersion)
 
-	resp, err := a.client.Do(req) //nolint:gosec // G107: URL is a constant
+	resp, err := feed.Do(a.client, req)
 	if err != nil {
 		return nil, fmt.Errorf("ghsa: do request: %w", err)
 	}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -16,6 +17,7 @@ import (
 
 	"golang.org/x/time/rate"
 
+	"github.com/scarson/cvert-ops/internal/testutil/defaultlog"
 	"github.com/scarson/cvert-ops/internal/testutil/reroute"
 )
 
@@ -150,5 +152,38 @@ func TestParseCursor_OffsetWithoutTotalRestartsWindow(t *testing.T) {
 	}
 	if want := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC); !cur.WindowStart.Equal(want) || !cur.CaughtUp {
 		t.Errorf("cursor = %+v, want the same window and caught_up", cur)
+	}
+}
+
+// The caller goes on past an early window without records, but not past one whose records are
+// unreadable or whose page breaks off: it must learn of them.
+func TestFetch_TellsAnEmptyWindowFromOneItCannotRead(t *testing.T) {
+	defaultlog.Replace(t, slog.DiscardHandler)
+	for _, tt := range []struct {
+		name, vulnerabilities  string
+		wantUnreadable         int
+		wantEmpty, wantPartial bool
+	}{
+		{"empty", ``, 0, true, false},
+		{"unreadable records", `{"cve":{}},"text"`, 2, false, false},
+		{"malformed JSON", `{BAD}`, 0, false, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			served := 0
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				served++
+				_, _ = fmt.Fprintf(w, `{"totalResults":2,"timestamp":"2026-06-01T12:00:00.000","vulnerabilities":[%s]}`, tt.vulnerabilities)
+			}))
+			defer ts.Close()
+			adapter := &Adapter{client: &http.Client{Transport: reroute.To(ts.URL)}, rateLimiter: rate.NewLimiter(rate.Inf, 1)}
+			result, err := adapter.Fetch(t.Context(), nil)
+			if err != nil {
+				t.Fatalf("Fetch: %v", err)
+			}
+			if served != 1 || result.Unreadable.Count != tt.wantUnreadable || result.PassedEmpty != tt.wantEmpty || (result.Incomplete != nil) != tt.wantPartial {
+				t.Errorf("%d requests, %d unreadable, passed empty %v, incomplete %v; want 1, %d, %v and %v",
+					served, result.Unreadable.Count, result.PassedEmpty, result.Incomplete, tt.wantUnreadable, tt.wantEmpty, tt.wantPartial)
+			}
+		})
 	}
 }

@@ -14,6 +14,7 @@ import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import client from '@/lib/api/client'
 import type { components } from '@/lib/api/schema'
 import { sameOrigin, ssoRedirectUris } from '@/lib/identityUrls'
+import { MAX_CLIENT_ID, MAX_CLIENT_SECRET, MAX_URL, isTooLong, tooLongMessage } from '@/lib/textLimits'
 
 type Connection = components['schemas']['SsoResponse']
 type Changes = Omit<components['schemas']['PatchSSOBody'], '$schema'>
@@ -33,7 +34,7 @@ const emit = defineEmits<{
 
 const DEFAULT_SCOPES = ['openid', 'profile', 'email']
 
-const redirectUris = ssoRedirectUris(window.location.origin)
+const redirectUris = computed(() => ssoRedirectUris(window.location.origin, props.orgId))
 
 const form = useTemplateRef<HTMLFormElement>('form')
 const { saving, errors, summary, outcome, show, passes, save, focusError, refusal } = useFormSave<Field>({
@@ -111,11 +112,23 @@ function secretError(): string | undefined {
   return draft.client_secret === '' ? undefined : 'The client secret cannot be blank.'
 }
 
+/** Messages for the values over a limit of the server, among those that would be sent. */
+function lengthErrors(): FieldErrors<Field> {
+  const sent = props.connection ? changesTo(props.connection) : { ...values(), client_secret: draft.client_secret }
+  const limits = { issuer_url: MAX_URL, client_id: MAX_CLIENT_ID, client_secret: MAX_CLIENT_SECRET }
+  const found: FieldErrors<Field> = {}
+  for (const [name, limit] of Object.entries(limits) as [keyof typeof limits, number][]) {
+    if (isTooLong(sent[name] ?? '', limit)) found[name] = tooLongMessage(limit)
+  }
+  return found
+}
+
 function findErrors(): FieldErrors<Field> {
   const { display_name, issuer_url, client_id, scopes, enabled } = values()
   const scopesChanged = scopes.join(' ') !== props.connection?.scopes.join(' ')
   const secret = secretError()
   return {
+    ...lengthErrors(),
     ...(!display_name && { display_name: 'Enter a display name.' }),
     ...(!URL.canParse(issuer_url) && {
       issuer_url: issuer_url
@@ -227,8 +240,10 @@ async function submit() {
     <CopyField label="Redirect URI for sign-in" :value="redirectUris.signIn" testid="sso-redirect-sign-in" />
     <CopyField label="Redirect URI for linking accounts" :value="redirectUris.link" testid="sso-redirect-link" />
     <p class="text-xs text-muted-foreground">
-      These use the address of this page. It must be the same as the server's
-      <code>EXTERNAL_URL</code> setting, which the server sends to the identity provider.
+      Register both exactly as shown, without a wildcard. They belong to this organization and stay
+      the same if you delete the connection and set it up again. They use the address of this page,
+      which must be the same as the server's <code>EXTERNAL_URL</code> setting: the server sends
+      that to the identity provider.
     </p>
 
     <form ref="form" class="border-t pt-6" novalidate data-testid="sso-form" @submit.prevent="submit">

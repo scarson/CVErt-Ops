@@ -32,7 +32,7 @@
 
 - **Documented limits:** Poorly documented. Error message "Too many follow-up requests: 21" is returned when exceeded.
 - **Recommended strategy:** 1 req/sec with exponential backoff on errors. Monthly cadence means low volume anyway.
-- **HTTP status on limit:** Unknown — likely 429 or 503 based on error message format.
+- **HTTP status on limit:** the CSAF files answer 429. It was seen on 2026-12-25 after about 200 requests at one a second, while 600 documents in a row at that pace were answered in another session of the same day, so the limit is not a fixed count.
 
 ## Response Structure — `/updates`
 

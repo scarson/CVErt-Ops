@@ -89,11 +89,12 @@ describe('CreateWatchlistDialog', () => {
     expect(findTestId('watchlist-description-input')).not.toBeNull()
   })
 
-  it('takes a name of at most 255 characters', async () => {
+  it('takes a name of at most 255 characters and a description of 1000', async () => {
     await mountDialog()
     await flushPromises()
 
     expect(getInput('watchlist-name-input').maxLength).toBe(255)
+    expect(getInput('watchlist-description-input').maxLength).toBe(1000)
   })
 
   it('has create button disabled when name is empty', async () => {

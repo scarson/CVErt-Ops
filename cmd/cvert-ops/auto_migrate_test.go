@@ -80,7 +80,9 @@ func TestRunMigrate_RunsWithoutEncryptionKey(t *testing.T) {
 	// runMigrate logs through the default logger; this test is serial, so it can take it.
 	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
 
-	if err := runMigrate(migrateCmd(), nil); err != nil {
+	cmd := migrateCmd()
+	cmd.SetContext(t.Context())
+	if err := runMigrate(cmd, nil); err != nil {
 		t.Fatalf("migrate without SSO_ENCRYPTION_KEY: %v", err)
 	}
 

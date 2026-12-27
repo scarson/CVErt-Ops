@@ -11,11 +11,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/validation"
@@ -33,7 +36,7 @@ import (
 type createChannelBody struct {
 	Name   string          `json:"name" maxLength:"255"`
 	Type   string          `json:"type"`
-	Config json.RawMessage `json:"config" doc:"A JSON object. Webhook channels take url (required, not blank), custom_headers (an object of header names to string values) and format (json for the CVErt Ops JSON body, slack for Slack Block Kit messages, teams for Adaptive Cards posted by a Microsoft Teams workflow; required when the url's host is a Power Automate host, one that ends in .logic.azure.com or .api.powerplatform.com; when omitted for any other host, the stored config is given slack if the host is hooks.slack.com and json otherwise). A Teams workflow must accept requests from Anyone, that is without a Microsoft sign-in, and a custom Authorization header makes such a workflow fail; email channels take recipients (an array of 1 to 50 RFC 5322 addresses, no address twice). Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary."`
+	Config json.RawMessage `json:"config" doc:"A JSON object. Webhook channels take url (required, not blank), custom_headers (an object of header names to string values) and format (json for the CVErt Ops JSON body, slack for Slack Block Kit messages, teams for Adaptive Cards posted by a Microsoft Teams workflow; required when the url's host is a Power Automate host, one that ends in .logic.azure.com or .api.powerplatform.com; when omitted for any other host, the stored config is given slack if the host is hooks.slack.com and json otherwise). A Teams workflow must accept requests from Anyone, that is without a Microsoft sign-in, and a custom Authorization header makes such a workflow fail; email channels take recipients (an array of 1 to 50 RFC 5322 addresses, no address twice). Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. The most characters are 2048 for url, 255 for a header name, 8192 for a header value and 254 for an address. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary."`
 }
 
 // patchChannelBody uses pointer fields so only supplied keys are updated.
@@ -130,6 +133,10 @@ func (srv *Server) createChannelHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	if detail := channelTextTooLong(req.Type, req.Config, nil); detail != nil {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
+		return
+	}
 	resolved, resolveErr := resolveMaskedChannelConfig(req.Config, nil)
 	if resolveErr != nil {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: resolveErr.Error(), Location: "body.config"})
@@ -280,6 +287,9 @@ func (srv *Server) patchChannelHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.Config == nil {
 			return nil
+		}
+		if detail := channelTextTooLong(ch.Type, *req.Config, ch.Config); detail != nil {
+			return invalidEdit(detail)
 		}
 		resolved, err := resolveMaskedChannelConfig(*req.Config, ch.Config)
 		if err != nil {
@@ -541,7 +551,7 @@ func (srv *Server) clearSecondarySecretHandler(w http.ResponseWriter, r *http.Re
 type testChannelResult struct {
 	Success bool   `json:"success"`
 	Error   string `json:"error,omitempty"`
-	Note    string `json:"note,omitempty" doc:"What a successful test does not prove. Set for a webhook channel with format teams: Microsoft accepts a request before the workflow posts the message, so check that the message appeared."`
+	Note    string `json:"note,omitempty" doc:"What a successful test does not prove. Set for a webhook channel with format teams: Microsoft accepts a request before the workflow posts the message, so check that the message appeared. Set for an email channel when the message reached only some of its recipients: names the others."`
 }
 
 // teamsTestNote is the note of a successful test of a Teams channel: the workflow
@@ -550,8 +560,8 @@ const teamsTestNote = "Microsoft accepted the test message. Check that it appear
 
 // testChannelHandler handles POST /api/v1/orgs/{org_id}/channels/{id}/test.
 // Sends a test notification through the channel and reports the outcome in a
-// testChannelResult body: 200 with success true, and for a Teams channel a note, when
-// the send succeeded, 502 with success false and the error when it failed. A webhook
+// testChannelResult body: 200 with success true, and for a Teams channel or an email that
+// did not reach every recipient a note, when the send succeeded, 502 with success false and the error when it failed. A webhook
 // channel whose signing secret is missing or cannot be decrypted is not tested: the
 // answer is a 409 problem whose detail is the reason, and nothing is sent.
 func (srv *Server) testChannelHandler(w http.ResponseWriter, r *http.Request) {
@@ -586,7 +596,7 @@ func (srv *Server) testChannelHandler(w http.ResponseWriter, r *http.Request) {
 	case "webhook":
 		note, testErr = srv.testWebhookChannel(r.Context(), orgID, id)
 	case "email":
-		testErr = srv.testEmailChannel(r.Context(), ch.Config)
+		note, testErr = srv.testEmailChannel(r.Context(), ch.Config)
 	default:
 		writeProblem(w, http.StatusUnprocessableEntity, "unsupported channel type")
 		return
@@ -666,10 +676,12 @@ func (srv *Server) testWebhookChannel(ctx context.Context, orgID, channelID uuid
 	return note, nil
 }
 
-func (srv *Server) testEmailChannel(ctx context.Context, config json.RawMessage) error {
+// testEmailChannel sends a test message to an email channel's recipients. note names those
+// that the message did not reach when it reached others, and is empty when it reached all.
+func (srv *Server) testEmailChannel(ctx context.Context, config json.RawMessage) (note string, err error) {
 	smtpCfg := srv.smtpConfig()
 	if smtpCfg.Host == "" {
-		return fmt.Errorf("SMTP not configured — set SMTP_HOST to enable email delivery")
+		return "", notify.ErrNoMailServer
 	}
 
 	// The error names the problem but not the stored recipient it concerns.
@@ -679,7 +691,7 @@ func (srv *Server) testEmailChannel(ctx context.Context, config json.RawMessage)
 		if recipientErr, ok := errors.AsType[*notify.RecipientError](err); ok {
 			reason = recipientErr.Problem
 		}
-		return errors.New("stored email config is invalid: " + reason)
+		return "", errors.New("stored email config is invalid: " + reason)
 	}
 
 	subject := "CVErt Ops — Test Notification"
@@ -688,11 +700,15 @@ func (srv *Server) testEmailChannel(ctx context.Context, config json.RawMessage)
 
 	// The full error names the operator's mail server and quotes its answers, so the
 	// caller gets only what org members may read, as for a webhook.
-	if err := notify.EmailSend(ctx, smtpCfg, recipients, subject, htmlBody, textBody); err != nil {
-		slog.WarnContext(ctx, "channel test email failed", "error", err)
-		return notify.ErrorForOrg(err)
+	outcome := notify.EmailSendToEach(ctx, smtpCfg, recipients, subject, htmlBody, textBody)
+	if err := outcome.Err(); err != nil {
+		slog.WarnContext(ctx, "channel test email did not reach every recipient", "error", err)
+		if len(outcome.Accepted) == 0 {
+			return "", notify.ErrorForOrg(err)
+		}
+		return fmt.Sprintf("The test message was sent, but %v.", notify.ErrorForOrg(err)), nil
 	}
-	return nil
+	return "", nil
 }
 
 // channelResponseConfig returns the config every API caller reads: secrets are
@@ -820,6 +836,41 @@ func channelAuditState(name, chType string, config json.RawMessage) map[string]a
 	state["name"] = name
 	state["type"] = chType
 	return state
+}
+
+// channelTextTooLong returns the error detail for the first text of the config sent for a
+// channel of type chType that is over its limit and is not in the stored config already, or
+// nil. A config that does not parse is validateChannelConfig's to report.
+func channelTextTooLong(chType string, sent, stored json.RawMessage) *huma.ErrorDetail {
+	if chType == "email" {
+		settings, _ := notify.ParseEmailSettings(sent)
+		current, _ := notify.ParseEmailSettings(stored)
+		for _, recipient := range settings.Recipients {
+			if utf8.RuneCountInString(recipient) > maxEmailLength && !slices.Contains(current.Recipients, recipient) {
+				return &huma.ErrorDetail{Message: fmt.Sprintf("a recipient must not exceed %d characters", maxEmailLength), Location: "body.config.recipients"}
+			}
+		}
+		return nil
+	}
+	settings, _ := notify.ParseWebhookSettings(sent)
+	current, _ := notify.ParseWebhookSettings(stored)
+	if settings.URL != current.URL {
+		if detail := textTooLong("config.url", settings.URL, maxURLLength); detail != nil {
+			return detail
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(settings.CustomHeaders)) {
+		value := settings.CustomHeaders[name]
+		held, holds := current.CustomHeaders[name]
+		if !holds && utf8.RuneCountInString(name) > maxHeaderNameLength {
+			return &huma.ErrorDetail{Message: fmt.Sprintf("a header name must not exceed %d characters", maxHeaderNameLength), Location: "body.config.custom_headers"}
+		}
+		if value != held && utf8.RuneCountInString(value) > maxHeaderValueLength {
+			return &huma.ErrorDetail{Message: fmt.Sprintf("a header value must not exceed %d characters", maxHeaderValueLength),
+				Location: jsonLocation("body.config", jsontext.Pointer("/custom_headers").AppendToken(name))}
+		}
+	}
+	return nil
 }
 
 // validateChannelConfig checks a channel's config with the parser delivery uses

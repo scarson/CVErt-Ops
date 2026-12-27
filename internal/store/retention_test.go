@@ -126,8 +126,8 @@ func TestCleanupAlertEvents_OrgFilter(t *testing.T) {
 		{org2.ID, ruleID2, "CVE-2024-0002"},
 	} {
 		if _, err := db.Pool().Exec(ctx,
-			`INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, first_fired_at, last_fired_at, feed_seq)
-			 VALUES ($1, $2, $3, $4, $5, $5, nextval('alert_event_feed_seq'))`,
+			`INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, first_fired_at, last_fired_at, last_match_state, resolved_at, feed_seq)
+			 VALUES ($1, $2, $3, $4, $5, $5, false, $5, nextval('alert_event_feed_seq'))`,
 			p.orgID, p.ruleID, p.cveID, "hash1", oldTime,
 		); err != nil {
 			t.Fatalf("seed alert_events: %v", err)
@@ -156,9 +156,9 @@ func TestCleanupAlertEvents_OrgFilter(t *testing.T) {
 	}
 }
 
-// TestCleanupAlertEvents_AgesFromLastFire keeps an event that first fired before the cutoff
-// but reopened after it, and deletes one whose most recent fire is before the cutoff.
-func TestCleanupAlertEvents_AgesFromLastFire(t *testing.T) {
+// TestCleanupAlertEvents_AgesFromResolution keeps an event that last fired before the cutoff
+// but resolved after it, and deletes one that also resolved before the cutoff.
+func TestCleanupAlertEvents_AgesFromResolution(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -177,16 +177,16 @@ func TestCleanupAlertEvents_AgesFromLastFire(t *testing.T) {
 	}
 
 	for _, e := range []struct {
-		cveID     string
-		lastFired time.Time
+		cveID    string
+		resolved time.Time
 	}{
 		{"CVE-2024-0003", now.Add(-time.Hour)},
 		{"CVE-2024-0004", oldTime},
 	} {
 		if _, err := db.Pool().Exec(ctx,
-			`INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, first_fired_at, last_fired_at, feed_seq)
-			 VALUES ($1, $2, $3, 'hash1', $4, $5, nextval('alert_event_feed_seq'))`,
-			org.ID, ruleID, e.cveID, oldTime, e.lastFired,
+			`INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, first_fired_at, last_fired_at, last_match_state, resolved_at, feed_seq)
+			 VALUES ($1, $2, $3, 'hash1', $4, $4, false, $5, nextval('alert_event_feed_seq'))`,
+			org.ID, ruleID, e.cveID, oldTime, e.resolved,
 		); err != nil {
 			t.Fatalf("seed alert_events: %v", err)
 		}
@@ -198,7 +198,7 @@ func TestCleanupAlertEvents_AgesFromLastFire(t *testing.T) {
 		t.Fatalf("CleanupAlertEvents: %v", err)
 	}
 	if n != 1 {
-		t.Errorf("deleted = %d, want 1 (only the event whose last fire is before the cutoff)", n)
+		t.Errorf("deleted = %d, want 1 (only the event that resolved before the cutoff)", n)
 	}
 
 	var remaining string
@@ -208,12 +208,12 @@ func TestCleanupAlertEvents_AgesFromLastFire(t *testing.T) {
 		t.Fatalf("read remaining event: %v", err)
 	}
 	if remaining != "CVE-2024-0003" {
-		t.Errorf("remaining event = %s, want CVE-2024-0003 (reopened after the cutoff)", remaining)
+		t.Errorf("remaining event = %s, want CVE-2024-0003 (resolved after the cutoff)", remaining)
 	}
 }
 
-// seedResolvedAlertEvent inserts a resolved event (last_match_state false) of org that first
-// and last fired at firedAt, under a rule of its own, and returns the event's ID.
+// seedResolvedAlertEvent inserts a resolved event (last_match_state false) of org that fired
+// and resolved at firedAt, under a rule of its own, and returns the event's ID.
 func seedResolvedAlertEvent(t *testing.T, db *testutil.TestDB, orgID uuid.UUID, cveID string, firedAt time.Time) uuid.UUID {
 	t.Helper()
 	ctx := context.Background()
@@ -227,8 +227,8 @@ func seedResolvedAlertEvent(t *testing.T, db *testutil.TestDB, orgID uuid.UUID, 
 	}
 	var id uuid.UUID
 	if err := db.Pool().QueryRow(ctx,
-		`INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, first_fired_at, last_fired_at, last_match_state, feed_seq)
-		 VALUES ($1, $2, $3, 'hash1', $4, $4, false, nextval('alert_event_feed_seq')) RETURNING id`,
+		`INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, first_fired_at, last_fired_at, last_match_state, resolved_at, feed_seq)
+		 VALUES ($1, $2, $3, 'hash1', $4, $4, false, $4, nextval('alert_event_feed_seq')) RETURNING id`,
 		orgID, ruleID, cveID, firedAt,
 	).Scan(&id); err != nil {
 		t.Fatalf("seed alert_events: %v", err)
@@ -236,9 +236,10 @@ func seedResolvedAlertEvent(t *testing.T, db *testutil.TestDB, orgID uuid.UUID, 
 	return id
 }
 
-// reopenAlertEventSQL reopens an event: it marks it open and moves its last fire to now,
-// the two columns of a reopen that retention's age test reads and these tests assert.
-const reopenAlertEventSQL = `UPDATE alert_events SET last_match_state = true, last_fired_at = now()
+// reopenAlertEventSQL reopens an event: it marks it open, clears the time it resolved and
+// moves its last fire to now, the columns of a reopen that retention reads and these tests
+// assert.
+const reopenAlertEventSQL = `UPDATE alert_events SET last_match_state = true, resolved_at = NULL, last_fired_at = now()
 	WHERE id = $1 RETURNING last_fired_at`
 
 // TestCleanupAlertEvents_SkipsEventHeldByWriter holds one expired event's row lock in an
@@ -411,11 +412,14 @@ var (
 	retentionCutoff  = time.Date(2021, 1, 1, 0, 0, 0, 0, time.UTC)
 )
 
-// setAlertEventsFiredAt sets the first and last fire times of the events to firedAt.
+// setAlertEventsFiredAt sets the first and last fire times of the events, and the time that
+// the resolved ones closed, to firedAt.
 func setAlertEventsFiredAt(t *testing.T, db *testutil.TestDB, firedAt time.Time, ids ...uuid.UUID) {
 	t.Helper()
 	if _, err := db.DB().ExecContext(context.Background(),
-		`UPDATE alert_events SET first_fired_at = $1, last_fired_at = $1 WHERE id = ANY($2::uuid[])`,
+		`UPDATE alert_events SET first_fired_at = $1, last_fired_at = $1,
+		        resolved_at = CASE WHEN last_match_state THEN NULL ELSE $1::timestamptz END
+		 WHERE id = ANY($2::uuid[])`,
 		firedAt, ids); err != nil {
 		t.Fatalf("set fire times of alert events: %v", err)
 	}
@@ -443,9 +447,10 @@ func mustCleanupAlertEvents(t *testing.T, ctx context.Context, db *testutil.Test
 	return n
 }
 
-// TestCleanupAlertEvents_KeepsOwedOpenEvent keeps an expired open event whose fan-out is
-// owed and deletes an expired open event with no payload. Once a fan-out claims the kept
-// event's payload, a cleanup with the same cutoff deletes it.
+// TestCleanupAlertEvents_KeepsOwedOpenEvent uses events of CVEs that are not in cves, which
+// nothing can resolve. It keeps an expired open event whose fan-out is owed and deletes an
+// expired open event with no payload. Once a fan-out claims the kept event's payload, a
+// cleanup with the same cutoff deletes it.
 func TestCleanupAlertEvents_KeepsOwedOpenEvent(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -515,8 +520,8 @@ func TestCleanupAlertEvents_DeletesResolvedEventWithLeftoverPayload(t *testing.T
 // expired resolved event through RecordAlertEvent, with a payload, and commits after the
 // cleanup statement has taken its snapshot: a statement-level BEFORE DELETE gate holds
 // the statement before it reads a row. The cutoff is later than any time the reopen can
-// record, so the reopened event is still expired by age and only its owed payload keeps
-// it. Once a fan-out claims that payload, a cleanup with the same cutoff deletes it.
+// record and the CVE is not in cves, so the reopened event is still expired and only its
+// owed payload keeps it. Once a fan-out claims that payload, a cleanup with the same cutoff deletes it.
 func TestCleanupAlertEvents_KeepsEventWhosePayloadBecomesOwedAfterSnapshot(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -538,7 +543,7 @@ func TestCleanupAlertEvents_KeepsEventWhosePayloadBecomesOwedAfterSnapshot(t *te
 	result, done := startHeldCall(t, ctx, func() { _ = gate.Rollback() }, func(ctx context.Context) (int64, error) {
 		return db.AppStore.CleanupAlertEvents(ctx, []uuid.UUID{f.orgID}, cutoff, 100)
 	})
-	db.WaitForLockWait(t, ctx, "CleanupAlertEvents", done)
+	db.WaitForLockWait(t, ctx, "CleanupResolvedAlertEvents", done)
 
 	p := fanoutPayloadFor(t, cveID, 0.43)
 	if reopened := f.fire(t, ctx, db, cveID, "h", p); reopened != ev {
@@ -1460,6 +1465,39 @@ func (e *explainedExec) ExecContext(ctx context.Context, query string, args ...a
 	return driver.RowsAffected(0), e.QueryRowContext(ctx, "EXPLAIN (ANALYZE, FORMAT JSON) "+query, args...).Scan(&e.plan)
 }
 
+// rowsFoundInIndex returns how many rows of a plan a condition that contains cond found in the
+// index. It fails the test if the plan reads the whole table.
+func rowsFoundInIndex(t *testing.T, plan []byte, table, index, cond string) (found float64) {
+	t.Helper()
+	type node struct {
+		Type     string  `json:"Node Type"`
+		Relation string  `json:"Relation Name"`
+		Index    string  `json:"Index Name"`
+		Cond     string  `json:"Index Cond"`
+		Rows     float64 `json:"Actual Rows"`
+		Loops    float64 `json:"Actual Loops"`
+		Plans    []node  `json:"Plans"`
+	}
+	var plans []struct{ Plan node }
+	if err := json.Unmarshal(plan, &plans); err != nil || len(plans) != 1 {
+		t.Fatalf("parse plan: %v\n%s", err, plan)
+	}
+	var check func(n node)
+	check = func(n node) {
+		if n.Type == "Seq Scan" && n.Relation == table {
+			t.Error("the cleanup reads the whole table")
+		}
+		if n.Index == index && strings.Contains(n.Cond, cond) {
+			found += n.Rows * n.Loops
+		}
+		for _, child := range n.Plans {
+			check(child)
+		}
+	}
+	check(plans[0].Plan)
+	return found
+}
+
 // TestCleanupAlertRuleRuns_ReadsOnlyTheRunsItDeletes explains the cleanup as the app role
 // over a month of runs, one day of which has expired. It must find the runs through the
 // index on started_at and read no more than a batch of them, however many have expired. The
@@ -1485,15 +1523,6 @@ func TestCleanupAlertRuleRuns_ReadsOnlyTheRunsItDeletes(t *testing.T) {
 		t.Fatalf("analyze: %v", err)
 	}
 
-	type node struct {
-		Type     string  `json:"Node Type"`
-		Relation string  `json:"Relation Name"`
-		Index    string  `json:"Index Name"`
-		Cond     string  `json:"Index Cond"`
-		Rows     float64 `json:"Actual Rows"`
-		Loops    float64 `json:"Actual Loops"`
-		Plans    []node  `json:"Plans"`
-	}
 	for _, tc := range []struct {
 		name      string
 		batchSize int32
@@ -1517,24 +1546,7 @@ func TestCleanupAlertRuleRuns_ReadsOnlyTheRunsItDeletes(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("explain: %v", err)
 			}
-			var plans []struct{ Plan node }
-			if err := json.Unmarshal(explained.plan, &plans); err != nil || len(plans) != 1 {
-				t.Fatalf("parse plan: %v\n%s", err, explained.plan)
-			}
-			found := 0.0 // runs that a condition on started_at found in its index
-			var check func(n node)
-			check = func(n node) {
-				if n.Type == "Seq Scan" && n.Relation == "alert_rule_runs" {
-					t.Error("the cleanup reads the whole table")
-				}
-				if n.Index == "alert_rule_runs_started_at_idx" && strings.Contains(n.Cond, "started_at <") {
-					found += n.Rows * n.Loops
-				}
-				for _, child := range n.Plans {
-					check(child)
-				}
-			}
-			check(plans[0].Plan)
+			found := rowsFoundInIndex(t, explained.plan, "alert_rule_runs", "alert_rule_runs_started_at_idx", "started_at <")
 			if found != tc.want {
 				t.Errorf("the index on started_at gave %v runs, want the %v to delete", found, tc.want)
 			}

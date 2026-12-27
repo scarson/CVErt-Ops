@@ -609,8 +609,11 @@ func moveAlertEvents(ctx context.Context, tx *sql.Tx, oldID, newID string) (bool
 		if err != nil {
 			return false, fmt.Errorf("lock alert event feeds (%s→%s): %w", oldID, newID, err)
 		}
-		if len(locked) == 0 {
-			return false, nil
+		// A match that is recorded on its own, which is one that can be delivered, holds the
+		// CVE's row until its event commits (store.AlertRecheck). This lock waits for it and
+		// keeps the next one out, so the check below sees the event of any org.
+		if _, err := tx.ExecContext(ctx, "SELECT FROM cves WHERE cve_id = $1 FOR UPDATE", oldID); err != nil {
+			return false, fmt.Errorf("lock CVE (%s→%s): %w", oldID, newID, err)
 		}
 		// The EXISTS reads the statement's snapshot, so events this statement moves do not
 		// count. jsonb_set of a null payload is null.
@@ -638,6 +641,7 @@ func moveAlertEvents(ctx context.Context, tx *sql.Tx, oldID, newID string) (bool
 			UPDATE alert_events
 			SET fanout_payload = NULL,
 			    last_match_state = false,
+			    resolved_at = COALESCE(resolved_at, statement_timestamp()),
 			    feed_seq = CASE WHEN last_match_state THEN nextval('alert_event_feed_seq') ELSE feed_seq END
 			WHERE cve_id = $1 AND org_id = ANY($2) AND (last_match_state OR fanout_payload IS NOT NULL)`, oldID, pq.Array(locked)); err != nil {
 			return false, fmt.Errorf("close alert events (%s→%s): %w", oldID, newID, err)
@@ -674,7 +678,7 @@ func lockAlertEventFeedsFor(ctx context.Context, tx *sql.Tx, cveID string) ([]uu
 	if err != nil {
 		return nil, err
 	}
-	var orgs []uuid.UUID
+	orgs := []uuid.UUID{} // not nil: <> ALL of a null array is null
 	for rows.Next() {
 		var org uuid.UUID
 		var key int32

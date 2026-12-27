@@ -120,46 +120,41 @@ func New(client *http.Client) *Adapter {
 // When all windows up to now are exhausted, NextCursor is a "caught up" cursor
 // and LastPage is true.
 //
-// The ingest handler ends a run on an empty page, and NVD has no modifications in
-// its earliest windows, so Fetch walks past empty windows to the next page with
-// data. Each request passes through the rate limiter, and the walk ends because
-// every window starts later than the one before it and paging inside one ends (see
-// computeNextCursor).
+// NVD changes its older records again and again, so the windows of the first dozen or
+// more years hold none. Each of them is a page of its own, marked as FetchResult.PassedEmpty, and
+// a run that ends among them continues after the last one it asked for. The walk ends
+// because every window starts later than the one before it and paging inside one ends
+// (see computeNextCursor).
 func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.FetchResult, error) {
 	cur, err := parseCursor(cursorJSON)
 	if err != nil {
 		return nil, fmt.Errorf("nvd: parse cursor: %w", err)
 	}
-
-	for {
-		patches, nextCursor, lastPage, err := a.fetchPage(ctx, cur)
-		if err != nil {
-			return nil, err
-		}
-		if len(patches) == 0 && !lastPage {
-			cur = *nextCursor
-			continue
-		}
-
-		nextCursorJSON, err := json.Marshal(nextCursor)
-		if err != nil {
-			return nil, fmt.Errorf("nvd: marshal next cursor: %w", err)
-		}
-		return &feed.FetchResult{
-			Patches: patches,
-			SourceMeta: feed.SourceMeta{
-				SourceName: SourceName,
-				FetchedAt:  time.Now().UTC(),
-			},
-			NextCursor: nextCursorJSON,
-			LastPage:   lastPage,
-		}, nil
+	page, nextCursor, lastPage, err := a.fetchPage(ctx, cur)
+	if err != nil {
+		return nil, err
 	}
+	nextCursorJSON, err := json.Marshal(nextCursor)
+	if err != nil {
+		return nil, fmt.Errorf("nvd: marshal next cursor: %w", err)
+	}
+	return &feed.FetchResult{
+		Patches:     page.patches,
+		Unreadable:  page.unreadable,
+		Incomplete:  page.incomplete,
+		PassedEmpty: page.empty() && !lastPage,
+		SourceMeta: feed.SourceMeta{
+			SourceName: SourceName,
+			FetchedAt:  time.Now().UTC(),
+		},
+		NextCursor: nextCursorJSON,
+		LastPage:   lastPage,
+	}, nil
 }
 
-// fetchPage requests the page cur points at and returns its patches, the cursor
+// fetchPage requests the page cur points at and returns what it holds, the cursor
 // after it, and whether it is the final page of this run.
-func (a *Adapter) fetchPage(ctx context.Context, cur Cursor) ([]feed.CanonicalPatch, *Cursor, bool, error) {
+func (a *Adapter) fetchPage(ctx context.Context, cur Cursor) (*nvdPage, *Cursor, bool, error) {
 	if err := a.rateLimiter.Wait(ctx); err != nil {
 		return nil, nil, false, fmt.Errorf("nvd: rate limit: %w", err)
 	}
@@ -181,14 +176,14 @@ func (a *Adapter) fetchPage(ctx context.Context, cur Cursor) ([]feed.CanonicalPa
 	}
 
 	const maxNVDResponseSize = 50 << 20 // 50 MB
-	patches, totalResults, responseTimestamp, err := parseNVDResponse(io.LimitReader(resp.Body, maxNVDResponseSize))
+	page, err := parsePage(feed.LimitBody(resp.Body, maxNVDResponseSize))
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("nvd: parse response: %w", err)
 	}
 
 	// Prefer response-body timestamp over HTTP Date header for clock-skew safety.
 	// Fall back to nvdTimestamp (from Date header) then time.Now().
-	effectiveNow := responseTimestamp
+	effectiveNow := page.timestamp
 	if effectiveNow.IsZero() {
 		effectiveNow = nvdTimestamp
 	}
@@ -196,8 +191,8 @@ func (a *Adapter) fetchPage(ctx context.Context, cur Cursor) ([]feed.CanonicalPa
 		effectiveNow = time.Now().UTC()
 	}
 
-	nextCursor, lastPage := computeNextCursor(cur, totalResults, effectiveNow)
-	return patches, nextCursor, lastPage, nil
+	nextCursor, lastPage := computeNextCursor(cur, page.totalResults, effectiveNow)
+	return page, nextCursor, lastPage, nil
 }
 
 // doRequest builds and executes the NVD API request for the given cursor.
@@ -230,7 +225,7 @@ func (a *Adapter) doRequest(ctx context.Context, cur Cursor) (*http.Response, ti
 	}
 	req.URL.RawQuery = q.Encode()
 
-	resp, err := a.client.Do(req) //nolint:gosec // G704: URL is a hardcoded constant
+	resp, err := feed.Do(a.client, req)
 	if err != nil {
 		return nil, time.Time{}, fmt.Errorf("nvd: request: %w", err)
 	}
@@ -429,21 +424,33 @@ type nvdReference struct {
 	Tags   []string `json:"tags"`
 }
 
-// parseNVDResponse streams the NVD API response, collecting patches and metadata.
+// nvdPage is what one response of the NVD API holds.
+type nvdPage struct {
+	patches    []feed.CanonicalPatch
+	unreadable feed.UnreadableRecords
+	// incomplete says why the records after patches could not be read, or is nil.
+	incomplete   error
+	totalResults int
+	timestamp    time.Time
+}
+
+// empty reports whether the response has no records, neither read nor unreadable.
+func (p *nvdPage) empty() bool {
+	return len(p.patches) == 0 && p.unreadable.Count == 0 && p.incomplete == nil
+}
+
+// parsePage streams the NVD API response, collecting patches and metadata.
 // It navigates the top-level JSON object via Token() and processes the
 // "vulnerabilities" array one record at a time (never buffering the full array).
 // A body that ends early, or has no result count or no vulnerabilities array, is an
-// error: read as an empty page, it would move the cursor past records not read.
-func parseNVDResponse(body interface{ Read([]byte) (int, error) }) (
-	patches []feed.CanonicalPatch,
-	totalResults int,
-	responseTimestamp time.Time,
-	err error,
-) {
+// error: read as an empty page, it would move the cursor past records not read. A page
+// that turns into malformed JSON is incomplete at that record.
+func parsePage(body io.Reader) (*nvdPage, error) {
+	page := new(nvdPage)
 	dec := json.NewDecoder(body)
 
 	if err := feed.ExpectDelim(dec, '{'); err != nil {
-		return nil, 0, time.Time{}, fmt.Errorf("opening brace: %w", err)
+		return nil, fmt.Errorf("opening brace: %w", err)
 	}
 
 	var total *int
@@ -451,13 +458,13 @@ func parseNVDResponse(body interface{ Read([]byte) (int, error) }) (
 	for dec.More() {
 		key, err := dec.Token()
 		if err != nil {
-			return nil, 0, time.Time{}, fmt.Errorf("read key: %w", err)
+			return nil, fmt.Errorf("read key: %w", err)
 		}
 		keyStr, ok := key.(string)
 		if !ok {
 			var discard json.RawMessage
 			if err := dec.Decode(&discard); err != nil {
-				return nil, 0, time.Time{}, fmt.Errorf("discard non-string key value: %w", err)
+				return nil, fmt.Errorf("discard non-string key value: %w", err)
 			}
 			continue
 		}
@@ -465,70 +472,73 @@ func parseNVDResponse(body interface{ Read([]byte) (int, error) }) (
 		switch keyStr {
 		case "totalResults":
 			if err := dec.Decode(&total); err != nil {
-				return nil, 0, time.Time{}, fmt.Errorf("decode totalResults: %w", err)
+				return nil, fmt.Errorf("decode totalResults: %w", feed.WithoutValues(err))
 			}
 
 		case "timestamp":
 			var ts string
 			if err := dec.Decode(&ts); err != nil {
-				return nil, 0, time.Time{}, fmt.Errorf("decode timestamp: %w", err)
+				return nil, fmt.Errorf("decode timestamp: %w", err)
 			}
-			responseTimestamp = feed.ParseTime(ts)
+			page.timestamp = feed.ParseTime(ts)
 
 		case "vulnerabilities":
 			if err := feed.ExpectDelim(dec, '['); err != nil {
-				return nil, 0, time.Time{}, fmt.Errorf("vulnerabilities '[': %w", err)
+				return nil, fmt.Errorf("vulnerabilities '[': %w", err)
 			}
 			for dec.More() {
 				var wrapper nvdVulnWrapper
-				if err := dec.Decode(&wrapper); err != nil {
+				unreadable, err := feed.DecodeRecord(dec, &wrapper)
+				if err != nil {
 					if feed.IsTruncatedJSON(err) {
-						return nil, 0, time.Time{}, fmt.Errorf("page ends early: %w", err)
+						return nil, fmt.Errorf("page ends early: %w", err)
 					}
 					var syntaxErr *json.SyntaxError
 					if errors.As(err, &syntaxErr) && total != nil {
 						slog.Warn("JSON syntax error in feed stream, stopping parse",
 							"feed", SourceName, "error", err)
-						return patches, *total, responseTimestamp, nil
+						page.incomplete = fmt.Errorf("nvd: the page cannot be read to its end: %w", err)
+						page.totalResults = *total
+						return page, nil
 					}
-					// Only a type error leaves the decoder past the record. Any other
-					// error is sticky: every later Decode returns it again, so the page
-					// fails and is fetched again.
-					var typeErr *json.UnmarshalTypeError
-					if !errors.As(err, &typeErr) {
-						return nil, 0, time.Time{}, fmt.Errorf("decode vulnerability: %w", err)
-					}
-					slog.Warn("skipping malformed record in feed stream",
-						"feed", SourceName, "error", err)
+					return nil, fmt.Errorf("decode vulnerability: %w", err)
+				}
+				cveID := feed.StripNullBytes(wrapper.CVE.ID)
+				if unreadable == nil {
+					unreadable = feed.CheckCVEID(cveID)
+				}
+				if unreadable != nil {
+					page.unreadable.Add(slog.Default(), "skipping malformed record in feed stream", unreadable,
+						"feed", SourceName, "cve_id", feed.CutForLog(cveID))
 					continue
 				}
-				if p := cveToCanonical(wrapper.CVE); p != nil {
-					if rawBytes, err := json.Marshal(wrapper); err == nil {
-						p.RawPayload = rawBytes
-					}
-					patches = append(patches, *p)
+				patch := cveToCanonical(wrapper.CVE)
+				if rawBytes, err := json.Marshal(wrapper); err == nil {
+					patch.RawPayload = rawBytes
 				}
+				page.patches = append(page.patches, *patch)
 			}
 			if err := feed.ExpectDelim(dec, ']'); err != nil {
-				return nil, 0, time.Time{}, fmt.Errorf("vulnerabilities ']': %w", err)
+				return nil, fmt.Errorf("vulnerabilities ']': %w", err)
 			}
 			arrayRead = true
 
 		default:
 			var discard json.RawMessage
 			if err := dec.Decode(&discard); err != nil {
-				return nil, 0, time.Time{}, fmt.Errorf("discard %q: %w", keyStr, err)
+				return nil, fmt.Errorf("discard %q: %w", feed.CutForLog(keyStr), err)
 			}
 		}
 	}
 
 	if err := feed.ExpectDelim(dec, '}'); err != nil {
-		return nil, 0, time.Time{}, fmt.Errorf("closing brace: %w", err)
+		return nil, fmt.Errorf("closing brace: %w", err)
 	}
 	if !arrayRead || total == nil {
-		return nil, 0, time.Time{}, errors.New("response has no vulnerabilities array or no totalResults")
+		return nil, errors.New("response has no vulnerabilities array or no totalResults")
 	}
-	return patches, *total, responseTimestamp, nil
+	page.totalResults = *total
+	return page, nil
 }
 
 // cveToCanonical converts an NVD CVE record to a CanonicalPatch.
@@ -636,7 +646,7 @@ func cnaAffected(cve nvdCVE) []feed.CNAAffected {
 	}
 	var relayed []nvdAffected
 	if err := json.Unmarshal(cve.Affected, &relayed); err != nil {
-		slog.Warn("skipping malformed affected array", "feed", SourceName, "cve_id", cve.ID, "error", err)
+		slog.Warn("skipping malformed affected array", "feed", SourceName, "cve_id", cve.ID, "error", feed.WithoutValues(err))
 		return nil
 	}
 	var entries []feed.CNAAffected

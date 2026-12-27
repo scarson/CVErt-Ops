@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -29,9 +30,10 @@ type mockSchedulerStore struct {
 }
 
 type enqueuedJob struct {
-	Queue   string
-	LockKey string
-	Payload json.RawMessage
+	Queue       string
+	LockKey     string
+	Payload     json.RawMessage
+	MaxAttempts int32
 }
 
 // TestBuiltInFeedSchedule_CoversEveryKnownFeed fails if a feed is added without a schedule.
@@ -62,7 +64,7 @@ func (m *mockSchedulerStore) GetFeedSyncState(_ context.Context, feedName string
 	return m.syncStates[feedName], nil
 }
 
-func (m *mockSchedulerStore) EnqueueJob(_ context.Context, queue string, _ int32, payload json.RawMessage, lockKey *string, _ int32, _ *time.Time) (uuid.UUID, error) {
+func (m *mockSchedulerStore) EnqueueJob(_ context.Context, queue string, _ int32, payload json.RawMessage, lockKey *string, maxAttempts int32, _ *time.Time) (uuid.UUID, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	lk := ""
@@ -73,7 +75,7 @@ func (m *mockSchedulerStore) EnqueueJob(_ context.Context, queue string, _ int32
 	if m.pending[lk] {
 		return uuid.Nil, nil
 	}
-	m.enqueued = append(m.enqueued, enqueuedJob{Queue: queue, LockKey: lk, Payload: payload})
+	m.enqueued = append(m.enqueued, enqueuedJob{Queue: queue, LockKey: lk, Payload: payload, MaxAttempts: maxAttempts})
 	return uuid.New(), nil
 }
 
@@ -81,6 +83,28 @@ func (m *mockSchedulerStore) Enqueued() []enqueuedJob {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append([]enqueuedJob(nil), m.enqueued...)
+}
+
+// A failed feed run is repeated after the wait it records, not after the few seconds of the
+// job queue. An alert job records no such wait.
+func TestScheduler_AttemptsOfAJob(t *testing.T) {
+	t.Parallel()
+	ms := newMockSchedulerStore()
+	custom := FeedScheduleEntry{FeedName: "custom", Queue: "feed_ingest", Interval: time.Hour}
+	NewScheduler(ms, append(BuiltInFeedSchedule(), custom)).tick(t.Context())
+	enqueued := ms.Enqueued()
+	if want := len(fullSchedule) + 1; len(enqueued) != want {
+		t.Fatalf("%d jobs, want %d", len(enqueued), want)
+	}
+	for _, job := range enqueued {
+		want := int32(1)
+		if strings.HasPrefix(job.LockKey, "feed:alert:") {
+			want = 3
+		}
+		if job.MaxAttempts != want {
+			t.Errorf("%s: %d attempts, want %d", job.LockKey, job.MaxAttempts, want)
+		}
+	}
 }
 
 func TestScheduler_EnqueuesNeverSyncedFeeds(t *testing.T) {

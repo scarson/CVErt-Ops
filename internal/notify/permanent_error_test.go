@@ -1,5 +1,5 @@
 // ABOUTME: Unit tests for isPermanentDeliveryError covering permanentDeliveryError wrapper,
-// ABOUTME: mail.SendError type assertion, and string-based 5xx fallback detection for email only.
+// ABOUTME: email outcomes, and 5xx codes in an error's text for email only.
 package notify
 
 import (
@@ -66,7 +66,7 @@ func TestIsPermanentDeliveryError_WebhookTextLikeSMTPCode(t *testing.T) {
 // email was prepared, whose text holds what looks like an SMTP 5xx code.
 func TestIsPermanentDeliveryError_LookupTextLikeSMTPCode(t *testing.T) {
 	t.Parallel()
-	err := &lookupError{what: "rule name", err: errors.New("ERROR: could not read block 550 in file (SQLSTATE XX001)")}
+	err := &storeError{op: "rule name lookup", err: errors.New("ERROR: could not read block 550 in file (SQLSTATE XX001)")}
 	if isPermanentDeliveryError(err, "email") {
 		t.Errorf("lookup error %q classified as permanent, want retryable", err)
 	}
@@ -115,21 +115,12 @@ func TestIsPermanentDeliveryError_StringFallback4xx(t *testing.T) {
 	}
 }
 
-// TestIsPermanentDeliveryError_TypedSendError exercises the *mail.SendError type
-// assertion path. Because mail.SendError has unexported fields (isTemp, errcode),
-// we cannot construct one from outside the go-mail package to set ErrorCode >= 500.
-// A zero-value SendError (errcode=0, isTemp=false) will satisfy !IsTemp() but fail
-// ErrorCode() >= 500, so this test verifies that path does not falsely classify a
-// zero-code SendError as permanent.
-//
-// The string-based fallback path and permanentDeliveryError wrapper path are
-// tested above and provide full coverage of the permanent detection logic.
-func TestIsPermanentDeliveryError_TypedSendError(t *testing.T) {
+// TestIsPermanentDeliveryError_EnhancedStatusCode covers the mail server's code followed by
+// an enhanced status code, as the mail library's errors quote it.
+func TestIsPermanentDeliveryError_EnhancedStatusCode(t *testing.T) {
 	t.Parallel()
 
-	// Simulate an SMTP 550 error using the string fallback — this is how a real
-	// permanent SMTP error propagates when go-mail wraps it with error text
-	// containing the status code.
+	// A 5xx reply is permanent.
 	err550 := fmt.Errorf("550 5.1.1 User unknown")
 	if !isPermanentDeliveryError(err550, "email") {
 		t.Error("error containing '550 ' should be permanent via string fallback")

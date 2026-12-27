@@ -132,7 +132,7 @@ The working copy of this list is `followups-for-report.md` in the session scratc
 1. **XSS persistence.** Same-origin script can read the registration challenge from the `/auth/me` fetch, create an exportable WebCrypto key, register it, and renew the session from another machine.
    - Fix option: offer registration only on navigation responses (`Sec-Fetch-Mode: navigate`, for example the SPA's `index.html`), whose headers script cannot read.
    - That changes Task 8's design, with a database write per navigation.
-   - Not done.
+   - Not done. Resolved on 2026-12-27 another way: the registration endpoint refuses a request whose `Sec-Fetch-Mode` is not `no-cors`, which script cannot send with a proof (PLAN.md §7.1, Registration).
 2. **Changed from the plan, and reversible:**
    - An invalid proof terminates the browser's session without ending the server session.
    - The newer-session rule runs only after a valid proof.

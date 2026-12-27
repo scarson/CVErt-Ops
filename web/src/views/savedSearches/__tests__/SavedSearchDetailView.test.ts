@@ -266,6 +266,7 @@ describe('SavedSearchDetailView', () => {
     it.each([
       ['by the network', () => Promise.reject(new Error('Network error')), 'Failed to run the search. Please try again.'],
       ['by the server', () => Promise.resolve(problem(500, undefined, 'internal error')), 'Failed to run the search. Please try again.'],
+      ['by the time limit', () => Promise.resolve(problem(503, 'urn:cvert:error:search_time_limit', 'the search exceeded its time limit; narrow its conditions')), 'the search exceeded its time limit; narrow its conditions'],
       ['by the request limit', () => Promise.resolve(problem(429, PROBLEM_RATE_LIMITED, 'rate limit exceeded')), 'rate limit exceeded'],
     ])('refused %s keep the search on screen, and the same page is asked for again', async (_by, answer, text) => {
       api.POST.mockResolvedValueOnce(results(['CVE-2024-0001'], 'c1')).mockImplementationOnce(answer)

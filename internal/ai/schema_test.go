@@ -114,6 +114,16 @@ func TestBuildSchemaDescription_KEVFieldNotes(t *testing.T) {
 	}
 }
 
+// TestBuildSchemaDescription_TextSearchLimit checks that the model is told how many text search
+// conditions a query may hold, which fields and operators count, and what to use instead.
+func TestBuildSchemaDescription_TextSearchLimit(t *testing.T) {
+	t.Parallel()
+	want := "- A query holds at most 10 text search conditions: \"fts_query\", and contains, starts_with and ends_with on \"description_primary\" and \"affected.package\". To search for more words, put them in one \"fts_query\" value, joined with \"or\" when any of them is enough; to name several packages, use \"affected.package\" with \"in\".\n"
+	if desc := ai.BuildSchemaDescription(); !strings.Contains(desc, want) {
+		t.Errorf("schema description missing %q", want)
+	}
+}
+
 func TestBuildSchemaDescription_FieldsSortedByName(t *testing.T) {
 	t.Parallel()
 	desc := ai.BuildSchemaDescription()

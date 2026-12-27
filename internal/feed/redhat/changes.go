@@ -77,7 +77,7 @@ func parseChanges(r io.Reader, maxSize int64) ([]change, error) {
 		if at.IsZero() {
 			// A read that failed ends in a partial row; report the read's error.
 			err := cmp.Or(sc.Err(), errMalformedRow)
-			return nil, fmt.Errorf("redhat: parse changes.csv: row %d: %w: %q", len(changes)+1, err, sc.Bytes())
+			return nil, fmt.Errorf("redhat: parse changes.csv: row %d: %w: %q", len(changes)+1, err, feed.CutForLog(sc.Text()))
 		}
 		changes = append(changes, change{at: at, cveID: "CVE-" + string(m[1])})
 	}
@@ -121,7 +121,7 @@ func (a *Adapter) fetchChanges(ctx context.Context) (*changeList, error) {
 	}
 	req.Header.Set("Accept", "text/csv")
 
-	resp, err := a.client.Do(req) //nolint:gosec // G704: constant URL
+	resp, err := feed.Do(a.client, req)
 	if err != nil {
 		return nil, fmt.Errorf("redhat: fetch changes.csv: %w", err)
 	}

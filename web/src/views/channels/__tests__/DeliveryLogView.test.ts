@@ -127,6 +127,17 @@ describe('DeliveryLogView', () => {
     expect(get('delivery-d-4').findAll('td')[column]!.text()).toBe('0')
   })
 
+  it('names the recipients that an email which reached the others did not reach', async () => {
+    const lastError = 'the mail server refused 1 of 3 recipients: left@example.com; the other 2 have the message'
+    list = () => page([makeDelivery({ id: 'd-3', status: 'succeeded', attempt_count: 1, last_error: lastError })])
+    await open()
+
+    const row = get('delivery-d-3').text()
+    expect(row).toContain('Delivered')
+    expect(row).toContain(lastError)
+    expect(byId('replay-d-3').exists()).toBe(false)
+  })
+
   it('names a channel that is no longer there, without a link', async () => {
     list = () => page([makeDelivery({ id: 'd-3', channel_id: 'gone' })])
     await open()

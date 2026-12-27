@@ -174,7 +174,7 @@ func (s *Store) SearchCVEs(ctx context.Context, p SearchParams) ([]generated.CVE
 			Where("si.fts_document @@ websearch_to_tsquery('english', ?)", p.Q)
 	}
 
-	// Severity filter — IN ($1, $2, ...) is safe since severity has 5 possible values.
+	// Severity filter — IN ($1, $2, ...) is safe since the API takes at most 50 severities.
 	// Compared in lower case: feeds store it in either case, and clients may send either.
 	if len(p.Severity) > 0 {
 		lowered := make([]string, len(p.Severity))

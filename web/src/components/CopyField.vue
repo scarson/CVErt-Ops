@@ -1,10 +1,10 @@
-<!-- ABOUTME: A labelled read-only value with a Copy button. -->
+<!-- ABOUTME: A labelled read-only value, shown whole over as many lines as it needs, with a Copy button. -->
 <!-- ABOUTME: Where the clipboard is unavailable, selects the value for the user to copy. -->
 
 <script setup lang="ts">
 import { computed, useId, watch } from 'vue'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
 import { useCopyText } from '@/composables/useCopyText'
 
 const props = defineProps<{ label: string; value: string; testid: string }>()
@@ -25,9 +25,9 @@ watch(
 async function copy() {
   await copyText(props.value)
   if (copyState.value !== 'failed') return
-  const input = document.getElementById(inputId) as HTMLInputElement | null
-  input?.focus()
-  input?.select()
+  const field = document.getElementById(inputId) as HTMLTextAreaElement | null
+  field?.focus()
+  field?.select()
 }
 </script>
 
@@ -35,11 +35,13 @@ async function copy() {
   <div class="space-y-1.5">
     <label :for="inputId" class="block text-sm font-medium">{{ label }}</label>
     <div class="flex gap-2">
-      <Input
+      <!-- rows is for a browser without field-sizing. -->
+      <Textarea
         :id="inputId"
         :model-value="value"
         readonly
-        class="font-mono"
+        rows="3"
+        class="field-sizing-content min-h-9 resize-none break-all font-mono"
         autocomplete="off"
         spellcheck="false"
         :data-testid="testid"

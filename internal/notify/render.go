@@ -11,6 +11,8 @@ import (
 	"strings"
 	texttpl "text/template"
 	"unicode"
+
+	"github.com/scarson/cvert-ops/internal/textclean"
 )
 
 //go:embed templates/*.tmpl
@@ -111,17 +113,23 @@ func init() {
 }
 
 // RenderAlert renders an alert notification email. Returns subject, HTML body, and plaintext body.
+// The rule's name is shown on one line.
 func RenderAlert(data AlertTemplateData) (string, string, string, error) {
+	data.RuleName = textclean.OneLine(data.RuleName)
 	return renderPair(alertHTML, alertText, data)
 }
 
 // RenderResolution renders a resolution email. Returns subject, HTML body, and plaintext body.
+// The rule's name is shown on one line.
 func RenderResolution(data ResolutionTemplateData) (string, string, string, error) {
+	data.RuleName = textclean.OneLine(data.RuleName)
 	return renderPair(resolutionHTML, resolutionText, data)
 }
 
 // RenderDigest renders a digest email. Returns subject, HTML body, and plaintext body.
+// The org's and the report's name are shown on one line.
 func RenderDigest(data DigestTemplateData) (string, string, string, error) {
+	data.OrgName, data.ReportName = textclean.OneLine(data.OrgName), textclean.OneLine(data.ReportName)
 	return renderPair(digestHTML, digestText, data)
 }
 

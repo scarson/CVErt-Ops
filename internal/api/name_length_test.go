@@ -194,6 +194,15 @@ func scimReplace(attribute string, value any) map[string]any {
 	}
 }
 
+// scimPatchAttribute returns what the refusal of scimReplace's body names: the attribute, or for
+// a NUL character, which is refused before the operation is read, the value's place in the body.
+func scimPatchAttribute(attribute, value string) string {
+	if strings.Contains(value, "\x00") {
+		return "Operations[0].value"
+	}
+	return attribute
+}
+
 // TestSCIMUser_ValuesRefused covers the values of a user's attributes that cannot be stored or
 // identify no one: every write refuses them and changes nothing.
 func TestSCIMUser_ValuesRefused(t *testing.T) {
@@ -223,7 +232,7 @@ func TestSCIMUser_ValuesRefused(t *testing.T) {
 		if c.value != "" { // PUT keeps the externalId when the body has none or an empty one
 			requireSCIMRefused(t, env, http.MethodPut, "/Users/"+id, body, c.label, c.attribute)
 		}
-		requireSCIMRefused(t, env, http.MethodPatch, "/Users/"+id, scimReplace(c.attribute, c.value), c.label, c.attribute)
+		requireSCIMRefused(t, env, http.MethodPatch, "/Users/"+id, scimReplace(c.attribute, c.value), c.label, scimPatchAttribute(c.attribute, c.value))
 	}
 	requireSCIMRefused(t, env, http.MethodPatch, "/Users/"+id, scimReplace("externalId", nil), "null externalId", "externalId")
 
@@ -281,9 +290,13 @@ func TestSCIMGroup_ValuesRefused(t *testing.T) {
 			body[attribute] = value
 			requireSCIMRefused(t, env, http.MethodPost, "/Groups", body, attribute+label, attribute)
 			requireSCIMRefused(t, env, http.MethodPut, "/Groups/"+group.ID, body, attribute+label, attribute)
-			requireSCIMRefused(t, env, http.MethodPatch, "/Groups/"+group.ID, scimReplace(attribute, value), attribute+label, attribute)
+			requireSCIMRefused(t, env, http.MethodPatch, "/Groups/"+group.ID, scimReplace(attribute, value), attribute+label, scimPatchAttribute(attribute, value))
 			withoutPath := map[string]any{"Operations": []map[string]any{{"op": "add", "value": map[string]any{attribute: value}}}}
-			requireSCIMRefused(t, env, http.MethodPatch, "/Groups/"+group.ID, withoutPath, attribute+label, attribute)
+			named := attribute
+			if strings.Contains(value, "\x00") {
+				named = "Operations[0].value." + attribute
+			}
+			requireSCIMRefused(t, env, http.MethodPatch, "/Groups/"+group.ID, withoutPath, attribute+label, named)
 		}
 	}
 }

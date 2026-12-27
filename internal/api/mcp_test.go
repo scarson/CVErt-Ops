@@ -303,6 +303,49 @@ func TestMCPProtocol(t *testing.T) {
 		}
 	})
 
+	const (
+		unknownToolCall      = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"no_such_tool"}}`
+		refusedArgumentsCall = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_advisory","arguments":{"id":7}}}`
+	)
+
+	t.Run("a call that sends no API request is refused when the bucket is empty", func(t *testing.T) {
+		t.Parallel()
+		f := newMCPProtocolFixture(t, true)
+		for range f.id.Org.RateLimit.Burst {
+			if w := f.identified(t, unknownToolCall, mcpLegacyProtocol); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "unknown tool") {
+				t.Fatalf("a call with tokens left: status %d, body %s", w.Code, w.Body.String())
+			}
+		}
+		for name, body := range map[string]string{
+			"unknown tool":      unknownToolCall,
+			"refused arguments": refusedArgumentsCall,
+			"not strict JSON":   `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"whoami","name":"whoami"}}`,
+		} {
+			w := f.identified(t, body, mcpLegacyProtocol)
+			if typ, _ := problemDetail(t, w.Body.Bytes()); w.Code != http.StatusTooManyRequests || typ != problemTypeRateLimited {
+				t.Errorf("%s: status %d, problem type %q, want 429 %s", name, w.Code, typ, problemTypeRateLimited)
+			}
+			if got := w.Header().Get("Retry-After"); got != "1" {
+				t.Errorf("%s: Retry-After %q, want 1", name, got)
+			}
+			if got := w.Header().Get("Content-Type"); got != "application/problem+json" {
+				t.Errorf("%s: Content-Type %q, want a problem", name, got)
+			}
+		}
+	})
+
+	t.Run("a call whose caller has left spends its token", func(t *testing.T) {
+		t.Parallel()
+		f := newMCPProtocolFixture(t, true)
+		// An SDK handler that returns without an answer, as the SDK does for a request that ended.
+		f.ep.sdk = http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+		before := f.tokens()
+		f.identified(t, unknownToolCall, mcpLegacyProtocol)
+		if spent := before - f.tokens(); spent != 1 {
+			t.Errorf("spent %v tokens, want 1", spent)
+		}
+	})
+
 	t.Run("cost and answer of each message", func(t *testing.T) {
 		t.Parallel()
 		const legacy = "2025-11-25"
@@ -311,7 +354,12 @@ func TestMCPProtocol(t *testing.T) {
 			cost       float64
 			status     int
 		}{
-			{"a tools/call request", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"no_such_tool"}}`, 0, http.StatusOK},
+			// A tools/call that sends no API request, whatever stopped it.
+			{"a call of an unknown tool", unknownToolCall, 1, http.StatusOK},
+			{"a call with refused arguments", refusedArgumentsCall, 1, http.StatusOK},
+			{"a call whose arguments hold the key", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_advisory","arguments":{"id":"` + mcpTestKey + `"}}}`, 1, http.StatusOK},
+			{"a call that is not strict JSON", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"whoami","name":"whoami"}}`, 1, http.StatusBadRequest},
+			{"a call with an Accept without text/event-stream", unknownToolCall, 1, http.StatusBadRequest},
 			{"tools/list", `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`, 1, http.StatusOK},
 			{"initialize", `{"jsonrpc":"2.0","id":3,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}`, 1, http.StatusOK},
 			{"ping", `{"jsonrpc":"2.0","id":4,"method":"ping"}`, 1, http.StatusOK},
@@ -334,7 +382,7 @@ func TestMCPProtocol(t *testing.T) {
 			switch tc.name {
 			case "a wrong Content-Type":
 				headers = []string{"Content-Type", "text/plain"}
-			case "an Accept without text/event-stream":
+			case "an Accept without text/event-stream", "a call with an Accept without text/event-stream":
 				headers = []string{"Accept", "application/json"}
 			case "an unsupported protocol version":
 				version = "2024-01-01"
@@ -368,10 +416,15 @@ func TestMCPProtocol(t *testing.T) {
 				t.Errorf("%s: status %d type %q Retry-After %q; want 429 rate_limited with Retry-After", body, w.Code, typ, w.Header().Get("Retry-After"))
 			}
 		}
-		// A tools/call request spends nothing at this level, so it reaches the SDK.
-		w := f.identified(t, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"no_such_tool"}}`, "2025-11-25")
-		if w.Code != http.StatusOK {
-			t.Errorf("tools/call with an empty bucket: status %d, want the SDK's 200 answer", w.Code)
+		// A tool call spends nothing before its API request, which has its own limit.
+		var inner atomic.Int32
+		f.ep.dispatch = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			inner.Add(1)
+			writeProblem(w, http.StatusNotFound, "not found")
+		})
+		w := f.identified(t, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_advisory","arguments":{"id":"CVE-2026-0001"}}}`, "2025-11-25")
+		if w.Code != http.StatusOK || inner.Load() != 1 {
+			t.Errorf("tools/call with an empty bucket: status %d after %d API requests, want the tool's 200 answer after 1", w.Code, inner.Load())
 		}
 	})
 

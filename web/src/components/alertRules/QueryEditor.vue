@@ -91,11 +91,8 @@ const query = computed<RuleQuery | null>(() => {
 
 // ── Messages ─────────────────────────────────────────────────────────────────
 
-// What the server is known to refuse in the text. The builder makes no such query. The server is
-// asked about the rest once these are gone.
-const refusedHere = computed<QueryMessage[]>(() =>
-  view.value === 'json' && query.value ? checkQuery(query.value) : [],
-)
+// What the server is known to refuse. It is asked about the rest once these are gone.
+const refusedHere = computed<QueryMessage[]>(() => (query.value ? checkQuery(query.value) : []))
 
 const NO_IDS: string[] = []
 const { errors, warnings, state, checkedQuery } = useQueryValidation(

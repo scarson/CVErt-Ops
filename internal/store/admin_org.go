@@ -88,6 +88,9 @@ func (s *Store) AdminListOrgs(ctx context.Context, afterTime *time.Time, afterID
 type AdminPatchOrgParams struct {
 	Tier    *string
 	Suspend *bool
+	// Events returns the security events for what the call changed. They are stored in the
+	// same transaction. Nil stores none.
+	Events func(patched *AdminPatchedOrg) []InsertSecurityEventParams
 }
 
 // AdminPatchedOrg is an org after AdminPatchOrg and what the call changed.
@@ -152,7 +155,10 @@ func (s *Store) AdminPatchOrg(ctx context.Context, orgID uuid.UUID, params Admin
 		}
 		result.SuspendedAt = fromNullTime(suspendedAt)
 		result.LastActivityAt = fromNullTime(lastActivityAt)
-		return nil
+		if params.Events == nil {
+			return nil
+		}
+		return insertSecurityEvents(ctx, s.q.WithTx(tx), params.Events(&result)...)
 	})
 	if err != nil {
 		return nil, err

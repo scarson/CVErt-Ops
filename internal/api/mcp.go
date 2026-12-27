@@ -13,10 +13,12 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -262,8 +264,8 @@ func invalidStoredIdentity(id *apiKeyIdentity) (name, role string) {
 type mcpMessageClass int
 
 const (
-	// mcpToolCall is a single tools/call request: it spends no token itself; its inner API
-	// requests are charged as on REST.
+	// mcpToolCall is a single tools/call request: its inner API requests are charged as on
+	// REST, and it spends one token itself only when it sent none (toolCallCharge).
 	mcpToolCall mcpMessageClass = iota
 	// mcpOtherMessage is any other single request or notification, dispatched to the SDK.
 	mcpOtherMessage
@@ -276,7 +278,7 @@ const (
 )
 
 // cost is the number of org rate limit tokens the class spends before it is dispatched or
-// refused.
+// refused. What a tool call spends is known only once it has run.
 func (c mcpMessageClass) cost() int {
 	if c == mcpToolCall {
 		return 0
@@ -328,7 +330,8 @@ func (ep *mcpEndpoint) serveIdentified(w http.ResponseWriter, r *http.Request, i
 		writeProblem(w, http.StatusBadRequest, "the request body could not be read")
 		return
 	}
-	client, err := apiclient.NewInProcess(newMCPTransport(ep.root, ep.dispatch, r, id.OrgID), rawKey, mcpUserAgent)
+	transport := newMCPTransport(ep.root, ep.dispatch, r, id.OrgID)
+	client, err := apiclient.NewInProcess(transport, rawKey, mcpUserAgent)
 	if err != nil {
 		slog.ErrorContext(ctx, "mcp: build the in-process API client", "key_id", id.KeyID, "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
@@ -336,7 +339,8 @@ func (ep *mcpEndpoint) serveIdentified(w http.ResponseWriter, r *http.Request, i
 	}
 
 	class, req := classifyMCPMessage(body)
-	if class.cost() > 0 && !ep.srv.allowOrgRequest(w, id.OrgID, orgRateLimitFromPerMinute(id.Org.RateLimit.RequestsPerMinute)) {
+	limit := orgRateLimitFromPerMinute(id.Org.RateLimit.RequestsPerMinute)
+	if class.cost() > 0 && !ep.srv.allowOrgRequest(w, id.OrgID, limit) {
 		return
 	}
 	switch class {
@@ -360,6 +364,9 @@ func (ep *mcpEndpoint) serveIdentified(w http.ResponseWriter, r *http.Request, i
 		// tool can see a repeated member name or a string that is not valid: which of two
 		// arguments, or two tool names, a decoder keeps is then the decoder's choice. The whole
 		// message is held to strict JSON here, for every tool. The answer repeats nothing of it.
+		charge := &toolCallCharge{ResponseWriter: w, srv: ep.srv, orgID: id.OrgID, limit: limit, dispatched: &transport.dispatched}
+		defer charge.settle()
+		w = charge
 		if !jsontext.Value(body).IsValid() {
 			writeProblem(w, http.StatusBadRequest, "a tools/call request must be strict JSON: no repeated member name, "+
 				"valid UTF-8 and valid escapes, an unpaired surrogate included")
@@ -380,6 +387,54 @@ func (ep *mcpEndpoint) serveIdentified(w http.ResponseWriter, r *http.Request, i
 	r.ContentLength = int64(len(body))
 	ep.sdk.ServeHTTP(w, r.WithContext(context.WithValue(ctx, mcpCallKey{}, call)))
 }
+
+// toolCallCharge is the ResponseWriter of one tools/call request. It spends one org token for
+// a call that sent no API request (an unknown tool, refused arguments, a refusal of the SDK),
+// so that no call is free. The charge comes with the answer, when it is known that no request
+// was sent, and an empty bucket replaces that answer with the 429 any other message gets.
+// In JSON response mode the SDK writes a call's whole answer at its end, from one goroutine at
+// a time, and writes nothing after ServeHTTP has returned.
+type toolCallCharge struct {
+	http.ResponseWriter
+	srv        *Server
+	orgID      uuid.UUID
+	limit      orgRateLimit
+	dispatched *atomic.Bool
+
+	settled bool
+	// refused is set when the 429 has been written: the call's own answer is discarded.
+	refused bool
+}
+
+// settle charges the call if it has not been charged and sent no API request. It is called
+// for a call that ends with no answer too, such as one whose caller has left.
+func (c *toolCallCharge) settle() {
+	if c.settled {
+		return
+	}
+	c.settled = true
+	if !c.dispatched.Load() {
+		c.refused = !c.srv.allowOrgRequest(c.ResponseWriter, c.orgID, c.limit)
+	}
+}
+
+func (c *toolCallCharge) WriteHeader(status int) {
+	c.settle()
+	if !c.refused {
+		c.ResponseWriter.WriteHeader(status)
+	}
+}
+
+func (c *toolCallCharge) Write(p []byte) (int, error) {
+	c.settle()
+	if c.refused {
+		return len(p), nil
+	}
+	return c.ResponseWriter.Write(p)
+}
+
+// Unwrap gives http.ResponseController the connection's writer.
+func (c *toolCallCharge) Unwrap() http.ResponseWriter { return c.ResponseWriter }
 
 // writeUnsupportedMCPMethod refuses req as the SDK refuses a method it does not know. The SDK
 // answers subscriptions/listen with an event stream even in JSON response mode, and this

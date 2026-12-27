@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -560,9 +561,91 @@ func TestTestEmailChannel_WithholdsSMTPError(t *testing.T) {
 	// had can belong to a parallel test's server.
 	srv := &Server{cfg: &config.Config{SMTPHost: "127.0.0.1", SMTPPort: 1, SMTPFrom: "cvert@example.com"}}
 
-	err := srv.testEmailChannel(t.Context(), json.RawMessage(`{"recipients":["ops@example.com"]}`))
+	_, err := srv.testEmailChannel(t.Context(), json.RawMessage(`{"recipients":["ops@example.com"]}`))
 	if !errors.Is(err, notify.ErrCauseWithheld) || err.Error() != notify.ErrCauseWithheld.Error() {
 		t.Errorf("testEmailChannel = %v, want %v", err, notify.ErrCauseWithheld)
+	}
+}
+
+// TestChannelTest_EmailRecipients checks what an org admin reads when the mail server does
+// not take the test message for every recipient: at once, and nothing the server said.
+func TestChannelTest_EmailRecipients(t *testing.T) {
+	t.Parallel()
+	const recipients = `["ana@example.com","Left <left@example.com>","full@example.com"]`
+	refuse := func(replies map[string]string) func(string, int) string {
+		return func(address string, _ int) string { return replies[address] }
+	}
+	for _, tc := range []struct {
+		name         string
+		script       testutil.SMTPScript
+		wantStatus   int
+		want         testChannelResult
+		wantReceived map[string]int
+	}{
+		{
+			name:         "everybody reached, then the connection fails",
+			script:       testutil.SMTPScript{AfterMessage: testutil.HangUp},
+			wantStatus:   http.StatusOK,
+			want:         testChannelResult{Success: true},
+			wantReceived: map[string]int{"ana@example.com": 1, "left@example.com": 1, "full@example.com": 1},
+		},
+		{
+			name: "somebody reached",
+			script: testutil.SMTPScript{Rcpt: refuse(map[string]string{
+				"left@example.com": "550 5.1.1 mx7.internal.example: no such user",
+				"full@example.com": "452 4.2.2 mx7.internal.example: mailbox full",
+			})},
+			wantStatus: http.StatusOK,
+			want: testChannelResult{Success: true, Note: "The test message was sent, but the mail server refused 1 of 3 recipients: left@example.com; " +
+				"the message has not reached 1 of 3 recipients: full@example.com; the other recipient has the message."},
+			wantReceived: map[string]int{"ana@example.com": 1},
+		},
+		{
+			name: "nobody reached",
+			script: testutil.SMTPScript{Rcpt: refuse(map[string]string{
+				"ana@example.com":  "550 5.1.1 mx7.internal.example: no such user",
+				"left@example.com": "550 5.1.1 mx7.internal.example: no such user",
+				"full@example.com": "550 5.1.1 mx7.internal.example: no such user",
+			})},
+			wantStatus:   http.StatusBadGateway,
+			want:         testChannelResult{Error: "the mail server refused 3 of 3 recipients: ana@example.com, left@example.com, full@example.com"},
+			wantReceived: map[string]int{},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			db := testutil.NewTestDB(t)
+			ctx := t.Context()
+			srv, ts := newRegisterServer(t, db, "open")
+			reg := doRegister(t, ctx, ts, "admin@example.com", "test-password-1234")
+			loginResp := doLogin(t, ctx, ts, "admin@example.com", "test-password-1234")
+			defer loginResp.Body.Close() //nolint:errcheck,gosec
+			token := cookieValue(loginResp, "access_token")
+			if _, err := db.DB().ExecContext(ctx, `UPDATE organizations SET tier_overrides = '{"channels_email": true}' WHERE id = $1`, reg.OrgID); err != nil {
+				t.Fatal(err)
+			}
+			created := doCreateChannel(t, ctx, ts, token, reg.OrgID, `{"name":"mail","type":"email","config":{"recipients":`+recipients+`}}`)
+			defer created.Body.Close() //nolint:errcheck,gosec
+			var ch struct{ ID string }
+			if err := json.NewDecoder(created.Body).Decode(&ch); err != nil || ch.ID == "" {
+				t.Fatalf("create channel: %d, %v", created.StatusCode, err)
+			}
+
+			smtp := testutil.NewScriptedSMTP(t, tc.script)
+			srv.cfg.SMTPHost, srv.cfg.SMTPPort, srv.cfg.SMTPFrom = smtp.Host, smtp.Port, "cvert@example.com"
+			resp := doTestChannel(t, ctx, ts, token, reg.OrgID, ch.ID)
+			defer resp.Body.Close() //nolint:errcheck,gosec
+			var got testChannelResult
+			if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+				t.Fatal(err)
+			}
+			if resp.StatusCode != tc.wantStatus || got != tc.want {
+				t.Errorf("test = %d %+v, want %d %+v", resp.StatusCode, got, tc.wantStatus, tc.want)
+			}
+			if received := smtp.Received(); !maps.Equal(received, tc.wantReceived) {
+				t.Errorf("messages received = %v, want %v", received, tc.wantReceived)
+			}
+		})
 	}
 }
 

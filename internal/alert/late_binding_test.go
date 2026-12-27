@@ -4,6 +4,7 @@ package alert_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -108,6 +109,7 @@ type renameFixture struct {
 	sourceEvent       uuid.UUID
 	sourcePayload     json.RawMessage // the source event's payload before the promotion
 	sourceFeedSeq     int64           // the source event's feed position before the promotion
+	sourceResolvedAt  sql.NullTime    // the source event's resolved_at before the promotion
 }
 
 // renameEvent is the stored state of one alert event.
@@ -229,6 +231,7 @@ func buildRenameFixture(t *testing.T, canonical canonicalState, source sourceSta
 		assert.JSONEq(t, dispatcherSnapshotJSON(t, ctx, tdb, f.native), string(src.payload), "source payload before the promotion")
 	}
 	f.sourcePayload, f.sourceFeedSeq = src.payload, src.feedSeq
+	f.sourceResolvedAt = f.resolvedAtOf(t, ctx, f.sourceEvent)
 	if canonical != canonicalNone {
 		c := f.eventRow(t, ctx, f.canonicalEvent)
 		suppressed := canonical == canonicalOpenOtherHashSuppressed
@@ -719,6 +722,15 @@ func (f *renameFixture) rewrittenSourcePayload(t *testing.T, ctx context.Context
 	return wantJSON
 }
 
+// resolvedAtOf returns when the event resolved, null for an open one.
+func (f *renameFixture) resolvedAtOf(t *testing.T, ctx context.Context, id uuid.UUID) (at sql.NullTime) {
+	t.Helper()
+	if err := f.tdb.DB().QueryRowContext(ctx, `SELECT resolved_at FROM alert_events WHERE id = $1`, id).Scan(&at); err != nil {
+		t.Fatalf("read resolved_at: %v", err)
+	}
+	return at
+}
+
 // TestLateBinding_SameHashCollisionRetiresPayload renames a source ID whose open event
 // collides with a canonical event at the same hash. The source event is not moved: it is
 // closed on the old ID at a new feed position (characterization), and its payload is
@@ -735,6 +747,15 @@ func TestLateBinding_SameHashCollisionRetiresPayload(t *testing.T) {
 			t.Errorf("closed event's feed position %d, want above %d", seq, f.sourceFeedSeq)
 		}
 		f.assertCanonicalUnchanged(t, ctx, true)
+	})
+
+	// Retention counts from resolved_at, which the rename must not move.
+	t.Run("resolved source event", func(t *testing.T) {
+		f := newRenameFixture(t, canonicalOpenSameHash, sourceResolvedLeftover)
+		f.assertSourceClosedOnNative(t, ctx)
+		if at := f.resolvedAtOf(t, ctx, f.sourceEvent); !at.Valid || at != f.sourceResolvedAt {
+			t.Errorf("resolved_at = %+v, want %+v as before the promotion", at, f.sourceResolvedAt)
+		}
 	})
 
 	t.Run("resolved canonical event", func(t *testing.T) {
@@ -942,7 +963,7 @@ func (f *renameFixture) recordOwedControl(t *testing.T, ctx context.Context, cha
 	}
 	activateRule(t, ctx, f.tdb.Store, f.orgID, rule.ID)
 	payload := json.RawMessage(dispatcherSnapshotJSON(t, ctx, f.tdb, cveID))
-	id, suppressed, err := f.tdb.RecordAlertEvent(ctx, f.orgID, rule.ID, cveID, cveMaterialHash(t, ctx, f.tdb, cveID), payload)
+	id, suppressed, err := f.tdb.RecordAlertEvent(ctx, f.orgID, rule.ID, cveID, cveMaterialHash(t, ctx, f.tdb, cveID), payload, nil)
 	if err != nil || id == uuid.Nil || suppressed {
 		t.Fatalf("RecordAlertEvent(control) = %v, %v, %v, want an event with delivery enabled", id, suppressed, err)
 	}

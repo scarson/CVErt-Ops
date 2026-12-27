@@ -463,26 +463,24 @@ func TestStandardChecks_DecodesEncryptionKeys(t *testing.T) {
 	}
 }
 
-func TestStandardChecks_SMTPLocalhostTreatedAsUnconfigured(t *testing.T) {
+// TestStandardChecks_SMTPHost checks that only an instance without a mail server skips the
+// SMTP check: a mail server on the same host is dialed like any other.
+func TestStandardChecks_SMTPHost(t *testing.T) {
 	t.Parallel()
-	checks := StandardChecks(StandardChecksConfig{
-		SMTPHost: "localhost",
-		// No SMTPUsername → treated as unconfigured.
-	})
-	// Find the SMTP check and verify it passes (skips).
-	for _, c := range checks {
-		if c.Name() == "smtp_connectivity" {
-			status, _, err := c.Run(context.Background())
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-			if status != StatusPass {
-				t.Errorf("SMTP check with localhost/no-user: status = %q, want %q", status, StatusPass)
-			}
-			return
+	for host, want := range map[string]string{
+		"":          "SMTP not configured — skipped",
+		"localhost": "SMTP dial localhost:1 failed",
+	} {
+		checks := StandardChecks(StandardChecksConfig{SMTPHost: host, SMTPPort: 1})
+		i := slices.IndexFunc(checks, func(c Check) bool { return c.Name() == "smtp_connectivity" })
+		if i < 0 {
+			t.Fatal("smtp_connectivity check not found in StandardChecks")
+		}
+		_, message, err := checks[i].Run(context.Background())
+		if err != nil || !strings.Contains(message, want) {
+			t.Errorf("SMTP check with host %q = %q, %v, want %q", host, message, err, want)
 		}
 	}
-	t.Fatal("smtp_connectivity check not found in StandardChecks")
 }
 
 // ── MigrationCheck dirty flag (integration) ─────────────────────────────────
@@ -748,7 +746,7 @@ func TestFeedCheck_JudgesEachFeedByItsSchedule(t *testing.T) {
 		}, StatusWarn, "osv"},
 		"month old and paused": {func(t *testing.T, db *testutil.TestDB) {
 			setFeedState(t, db, "ghsa", 30*24*time.Hour, 0)
-			if err := db.PauseFeed(t.Context(), "ghsa"); err != nil {
+			if _, err := db.PauseFeed(t.Context(), "ghsa"); err != nil {
 				t.Fatalf("pause: %v", err)
 			}
 		}, StatusPass, "ghsa"},
@@ -793,7 +791,7 @@ func TestFeedCheck_PausedFailingFeed(t *testing.T) {
 		setFeedState(t, db, f, time.Hour, 0)
 	}
 	setFeedState(t, db, "ghsa", time.Hour, 12)
-	if err := db.PauseFeed(t.Context(), "ghsa"); err != nil {
+	if _, err := db.PauseFeed(t.Context(), "ghsa"); err != nil {
 		t.Fatalf("pause: %v", err)
 	}
 	for _, schedulerOff := range []bool{false, true} {
@@ -818,7 +816,7 @@ func TestFeedCheck_FeedNoLongerConfigured(t *testing.T) {
 	}
 	setFeedState(t, db, "gone-failing", 30*24*time.Hour, 9)
 	setFeedState(t, db, "gone-paused", 30*24*time.Hour, 0)
-	if err := db.PauseFeed(t.Context(), "gone-paused"); err != nil {
+	if _, err := db.PauseFeed(t.Context(), "gone-paused"); err != nil {
 		t.Fatalf("pause: %v", err)
 	}
 	for _, schedulerOff := range []bool{false, true} {

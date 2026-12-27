@@ -33,6 +33,24 @@ type FetchResult struct {
 	// MalformedIDs counts the page's records that are absent from Patches because their
 	// CVE ID is malformed. The adapter has logged them.
 	MalformedIDs int
+	// Unreadable counts the page's records that are absent from Patches because the adapter
+	// could not read them. The adapter has logged them. They count towards the limit of
+	// records a run may leave out; those in MalformedIDs do not.
+	Unreadable UnreadableRecords
+	// Incomplete says why the records after Patches could not be read, such as malformed
+	// JSON in the middle of a page. It is nil when the whole page was read. The handler
+	// merges Patches and then fails the run, which keeps the cursor that reads this page.
+	Incomplete error
+	// Interrupted says why the page ends before the adapter meant it to, such as a request
+	// for one more record that failed. Patches and NextCursor are a whole page all the same,
+	// a shorter one: the handler stores both and then fails the run, so the next run starts
+	// with the record that failed. An adapter that has read nothing returns an error instead.
+	Interrupted error
+	// PassedEmpty says that a page without records covers a part of the source that holds
+	// none, and that NextCursor is past it. The handler then goes on to the next page. It
+	// ends the run at any other page without records, so an adapter sets PassedEmpty only
+	// in a walk whose pages come to an end by themselves.
+	PassedEmpty bool
 	// SourceMeta contains metadata about the fetch operation.
 	SourceMeta SourceMeta
 	// NextCursor is the opaque cursor for the next Fetch call.

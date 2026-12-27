@@ -269,7 +269,7 @@ func TestRecovery_SuspendResolveUnsuspend(t *testing.T) {
 	assertPayloadEqual(t, s, ctx, eventID, payload, "after the fan-out while suspended")
 
 	// 2. The event resolves while the org is suspended.
-	if notifyResolution, err := s.ResolveAlertEvent(ctx, rule.ID, org.ID, cveID, nil); err != nil || notifyResolution {
+	if notifyResolution, err := s.ResolveAlertEvent(ctx, rule.ID, org.ID, cveID, nil, nil); err != nil || notifyResolution {
 		t.Fatalf("ResolveAlertEvent while suspended = %v, %v; want no resolution to send", notifyResolution, err)
 	}
 	if open, _ := alertEventFlags(t, s, ctx, eventID); open {
@@ -301,7 +301,7 @@ func TestRecovery_SuspendResolveUnsuspend(t *testing.T) {
 	assertBatchEntries(t, s, ctx, controlRule.ID, controlChan, controlPayload)
 	assertNoErrorLogged(t, logs)
 
-	// 5. Retention with a cutoff after the fire deletes the resolved event, whatever its
+	// 5. Retention with a cutoff after the resolution deletes the resolved event, whatever its
 	// payload.
 	cutoff := agedFireTime.Add(time.Hour)
 	if n, err := s.CleanupAlertEvents(ctx, []uuid.UUID{org.ID}, cutoff, 100); err != nil || n != 1 {
@@ -358,7 +358,7 @@ func TestRecovery_SupersededWithInvertedTransactionOrder(t *testing.T) {
 	ingestCVE(t, s, ctx, cveID, "Analyzed", 5.0, false)
 	olderHash := mustCurrentHash(t, s, ctx, cveID)
 	idA, leftover := mustRecordFire(t, s, ctx, org.ID, rule.ID, cveID)
-	if _, err := s.ResolveAlertEvent(ctx, rule.ID, org.ID, cveID, nil); err != nil {
+	if _, err := s.ResolveAlertEvent(ctx, rule.ID, org.ID, cveID, nil, nil); err != nil {
 		t.Fatalf("ResolveAlertEvent (seed): %v", err)
 	}
 	applyEPSSScore(t, s, ctx, cveID, 0.4)
@@ -399,7 +399,7 @@ func TestRecovery_SupersededWithInvertedTransactionOrder(t *testing.T) {
 	}
 	record := func(hash string, payload json.RawMessage) func(context.Context) (fire, error) {
 		return func(ctx context.Context) (fire, error) {
-			id, suppressed, err := s.AppStore.RecordAlertEvent(ctx, org.ID, rule.ID, cveID, hash, payload)
+			id, suppressed, err := s.AppStore.RecordAlertEvent(ctx, org.ID, rule.ID, cveID, hash, payload, nil)
 			return fire{id, suppressed}, err
 		}
 	}
@@ -790,7 +790,7 @@ func TestRecovery_SupersededWhileSuspendedBehindCursor(t *testing.T) {
 	if currentHash == olderHash {
 		t.Fatalf("material_hash did not change with the CVSS score: %s", currentHash)
 	}
-	newID, suppressed, err := s.RecordAlertEvent(ctx, orgX.ID, r1, supersededCVE, currentHash, mustSnapshotPayload(t, s, ctx, supersededCVE))
+	newID, suppressed, err := s.RecordAlertEvent(ctx, orgX.ID, r1, supersededCVE, currentHash, mustSnapshotPayload(t, s, ctx, supersededCVE), nil)
 	if err != nil || newID == uuid.Nil || newID == superseded.id || !suppressed {
 		t.Fatalf("RecordAlertEvent at the current hash = %v, suppressed %v, %v; want a new suppressed event", newID, suppressed, err)
 	}

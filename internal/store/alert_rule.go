@@ -133,11 +133,11 @@ type AlertRuleStore interface {
 	ListAlertRules(ctx context.Context, orgID uuid.UUID, status *string, afterTime *time.Time, afterID *uuid.UUID, limit int) ([]AlertRuleRow, error)
 	InsertAlertRuleRun(ctx context.Context, ruleID, orgID uuid.UUID, path string) (*generated.AlertRuleRun, error)
 	UpdateAlertRuleRun(ctx context.Context, id uuid.UUID, status string, candidatesEvaluated, matchesFound int32, errorMsg *string) error
-	RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, payload json.RawMessage) (uuid.UUID, bool, error)
+	RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, payload json.RawMessage, recheck *AlertRecheck) (uuid.UUID, bool, error)
 	RecordActivationAlertEvents(ctx context.Context, orgID, ruleID uuid.UUID, matches []AlertEventMatch) (int64, error)
-	RecordSuspendedOrgAlertEvents(ctx context.Context, orgID, ruleID uuid.UUID, matches []AlertEventMatch) (int64, bool, error)
-	GetUnresolvedAlertEventCVEs(ctx context.Context, ruleID, orgID uuid.UUID) ([]string, error)
-	ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, cveID string, delivery *ResolutionDelivery) (bool, error)
+	RecordSuspendedOrgAlertEvents(ctx context.Context, orgID, ruleID uuid.UUID, matches []AlertEventMatch, recheck *AlertRecheck) (int64, bool, error)
+	GetOpenAlertEvents(ctx context.Context, ruleID, orgID uuid.UUID, cveIDs []string) ([]AlertEventMatch, error)
+	ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, cveID string, delivery *ResolutionDelivery, recheck *AlertRecheck) (bool, error)
 	ListAlertEvents(ctx context.Context, orgID uuid.UUID, p ListAlertEventsParams) ([]AlertEventListRow, error)
 	ListActiveRulesForEvaluation(ctx context.Context) ([]ActiveRuleRow, error)
 	ListActiveRulesForEPSS(ctx context.Context) ([]ActiveRuleRow, error)
@@ -402,6 +402,66 @@ func (s *Store) UpdateAlertRuleRun(ctx context.Context, id uuid.UUID, status str
 // payload while the org is not suspended.
 var ErrFireWithoutPayload = errors.New("a match with delivery enabled has no delivery payload")
 
+// ErrAlertRuleChanged is returned by a write that an AlertRecheck refused because the rule
+// is deleted or no longer has the status, logic, conditions, watchlists and DSL version that
+// the evaluation read. Nothing was written. No evaluation is lost: an edit of a rule that
+// stays enabled starts an activation scan, and a disabled rule has no events to record.
+var ErrAlertRuleChanged = errors.New("the alert rule changed since it was read for the evaluation")
+
+// AlertRecheck judges a match again in the transaction that writes its event. An evaluation
+// reads the CVEs before it writes, and meanwhile the CVE, a watchlist or the rule can change
+// and another evaluation can record the outcome of that change. A write that relied on what
+// was read would close the newer event, or open one for a match that has ended. The changed
+// CVE or watchlist is evaluated on its own account, so the write only leaves it alone.
+type AlertRecheck struct {
+	// Rule is the rule as the evaluation read it.
+	Rule *AlertRuleRow
+	// Match returns the matches of the rule among cveIDs, with their payloads, read in tx.
+	Match func(ctx context.Context, tx *sql.Tx, cveIDs []string) ([]AlertEventMatch, error)
+}
+
+// lockRule locks the rule against edits until the transaction of q ends. It returns
+// ErrAlertRuleChanged if the rule is not the one that the evaluation read.
+func (r *AlertRecheck) lockRule(ctx context.Context, q *generated.Queries) error {
+	_, err := q.LockAlertRuleIfUnchanged(ctx, generated.LockAlertRuleIfUnchangedParams{
+		ID:           r.Rule.ID,
+		OrgID:        r.Rule.OrgID,
+		ReadStatus:   r.Rule.Status,
+		Logic:        r.Rule.Logic,
+		Conditions:   r.Rule.Conditions,
+		WatchlistIds: r.Rule.WatchlistIds,
+		DslVersion:   r.Rule.DslVersion,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrAlertRuleChanged
+	}
+	if err != nil {
+		return fmt.Errorf("lock alert rule: %w", err)
+	}
+	return nil
+}
+
+// match returns the rule's match of cveID, or nil if the rule does not match it. It locks
+// the rule and then the CVE's row, so neither changes before the outcome is committed: the
+// evaluation of a later change starts after that commit and finds the event. The caller
+// holds the feed lock and the org row (FanOutAlertEvent states the order of all locks).
+func (r *AlertRecheck) match(ctx context.Context, tx *sql.Tx, q *generated.Queries, cveID string) (*AlertEventMatch, error) {
+	if err := r.lockRule(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := q.LockCVEForShare(ctx, cveID); err != nil {
+		return nil, fmt.Errorf("lock CVE: %w", err)
+	}
+	matches, err := r.Match(ctx, tx, []string{cveID})
+	if err != nil {
+		return nil, fmt.Errorf("match CVE again: %w", err)
+	}
+	if len(matches) == 0 {
+		return nil, nil
+	}
+	return &matches[0], nil
+}
+
 // RecordAlertEvent records that the rule matched the CVE at materialHash, in one statement.
 // Its result decides whether the caller may fan out:
 //   - No event at the key: inserts an open event and returns its ID.
@@ -446,18 +506,31 @@ var ErrFireWithoutPayload = errors.New("a match with delivery enabled has no del
 // commits, so recording the fire does not ensure its delivery: the evaluator logs a
 // fan-out failure and continues, and the stored payload stays for recovery, which sends it
 // only while the event is open.
+//
+// recheck, when not nil, judges the match again in this transaction. The match it finds, with
+// its material_hash and payload, is recorded in place of the one passed. If the rule no longer
+// matches the CVE, the call records nothing and returns uuid.Nil; if the rule itself changed,
+// it returns ErrAlertRuleChanged.
 // Worker path: uses bypass_rls since this is called from the alert evaluator.
-func (s *Store) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, payload json.RawMessage) (id uuid.UUID, suppressed bool, err error) {
-	err = s.withBypassTx(ctx, func(q *generated.Queries) error {
-		// Locks are taken in the order feed lock, org row, event row: every writer of feed
-		// positions takes them in this order, so none can hold a later one while waiting
-		// for an earlier one.
+func (s *Store) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, payload json.RawMessage, recheck *AlertRecheck) (id uuid.UUID, suppressed bool, err error) {
+	err = s.withBypassRawTx(ctx, func(tx *sql.Tx) error {
+		q := generated.New(tx)
+		// Locks are taken in the order feed lock, org row, rule and CVE rows (recheck), event
+		// row: every writer of feed positions takes them in this order, so none can hold a
+		// later one while waiting for an earlier one.
 		if err := q.LockAlertEventFeed(ctx, orgID); err != nil {
 			return fmt.Errorf("lock alert event feed: %w", err)
 		}
 		var err error
 		if suppressed, err = q.GetOrgSuspendedForShare(ctx, orgID); err != nil {
 			return fmt.Errorf("check org suspended: %w", err)
+		}
+		if recheck != nil {
+			match, err := recheck.match(ctx, tx, q, cveID)
+			if err != nil || match == nil {
+				return err
+			}
+			materialHash, payload = match.MaterialHash, match.Payload
 		}
 		var stored pqtype.NullRawMessage
 		if !suppressed {
@@ -487,10 +560,13 @@ func (s *Store) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, c
 	return id, suppressed, nil
 }
 
-// AlertEventMatch is a CVE that a rule matched and the material_hash it matched at.
+// AlertEventMatch is a CVE that a rule matched, the material_hash it matched at and the
+// delivery payload of that version of the CVE. The page writers, whose events are not
+// delivered, ignore the payload.
 type AlertEventMatch struct {
 	CVEID        string
 	MaterialHash string
+	Payload      json.RawMessage
 }
 
 // RecordActivationAlertEvents records a page of an activation scan with delivery
@@ -525,9 +601,16 @@ func (s *Store) RecordActivationAlertEvents(ctx context.Context, orgID, ruleID u
 // orgSuspended true. If the org is no longer suspended, it writes nothing and returns
 // orgSuspended false; the caller then records each match with RecordAlertEvent. An empty
 // page writes nothing and reports the suspension read.
+//
+// recheck, when not nil, judges the page again in this transaction, and what it finds is
+// recorded in place of matches. The rule is locked as in RecordAlertEvent, but the CVEs are
+// not, because that would hold up the merges of a whole page: a CVE that changes between the
+// second reading and the commit can keep an event it no longer matches until the evaluation
+// of that change, or the batch run after it, resolves the event.
 // Worker path: uses bypass_rls since this is called from the alert evaluator.
-func (s *Store) RecordSuspendedOrgAlertEvents(ctx context.Context, orgID, ruleID uuid.UUID, matches []AlertEventMatch) (written int64, orgSuspended bool, err error) {
-	err = s.withBypassTx(ctx, func(q *generated.Queries) error {
+func (s *Store) RecordSuspendedOrgAlertEvents(ctx context.Context, orgID, ruleID uuid.UUID, matches []AlertEventMatch, recheck *AlertRecheck) (written int64, orgSuspended bool, err error) {
+	err = s.withBypassRawTx(ctx, func(tx *sql.Tx) error {
+		q := generated.New(tx)
 		if err := q.LockAlertEventFeed(ctx, orgID); err != nil {
 			return fmt.Errorf("lock alert event feed: %w", err)
 		}
@@ -537,6 +620,21 @@ func (s *Store) RecordSuspendedOrgAlertEvents(ctx context.Context, orgID, ruleID
 		}
 		if !orgSuspended || len(matches) == 0 {
 			return nil
+		}
+		if recheck != nil {
+			if err := recheck.lockRule(ctx, q); err != nil {
+				return err
+			}
+			cveIDs := make([]string, len(matches))
+			for i, m := range matches {
+				cveIDs[i] = m.CVEID
+			}
+			if matches, err = recheck.Match(ctx, tx, cveIDs); err != nil {
+				return fmt.Errorf("match page again: %w", err)
+			}
+			if len(matches) == 0 {
+				return nil
+			}
 		}
 		written, err = writeSuppressedPage(ctx, q, orgID, ruleID, matches)
 		return err
@@ -574,20 +672,27 @@ func writeSuppressedPage(ctx context.Context, q *generated.Queries, orgID, ruleI
 	})
 }
 
-// GetUnresolvedAlertEventCVEs returns the CVE IDs of alert events for ruleID that are
-// currently in a matched state (last_match_state = true).
+// GetOpenAlertEvents returns the CVE and the material_hash of each open event
+// (last_match_state = true) that the rule has for one of cveIDs, in no fixed order.
 // Worker path: uses bypass_rls since this is called from the alert evaluator.
-func (s *Store) GetUnresolvedAlertEventCVEs(ctx context.Context, ruleID, orgID uuid.UUID) ([]string, error) {
-	var cveIDs []string
+func (s *Store) GetOpenAlertEvents(ctx context.Context, ruleID, orgID uuid.UUID, cveIDs []string) ([]AlertEventMatch, error) {
+	var open []AlertEventMatch
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		var err error
-		cveIDs, err = q.GetUnresolvedAlertEventCVEs(ctx, generated.GetUnresolvedAlertEventCVEsParams{
+		rows, err := q.GetOpenAlertEvents(ctx, generated.GetOpenAlertEventsParams{
 			RuleID: ruleID,
 			OrgID:  orgID,
+			CveIds: cveIDs,
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		open = make([]AlertEventMatch, len(rows))
+		for i, r := range rows {
+			open[i] = AlertEventMatch{CVEID: r.CveID, MaterialHash: r.MaterialHash}
+		}
+		return nil
 	})
-	return cveIDs, err
+	return open, err
 }
 
 // ResolutionDelivery is what a resolve enqueues for each of the rule's channels.
@@ -611,10 +716,16 @@ type ResolutionDelivery struct {
 //
 // The suspension is read in this transaction with a share lock on the org row, as in
 // RecordAlertEvent, so it cannot change before the resolve commits. Locks: the feed lock,
-// the org row (shared), the event rows, then the channels' open resolution batch rows in
-// channel-ID order (FanOutAlertEvent states the order all paths follow).
+// the org row (shared), the rule and CVE rows (shared, recheck), the event rows, then the
+// channels' open resolution batch rows in channel-ID order (FanOutAlertEvent states the
+// order all paths follow).
+//
+// recheck, when not nil, judges the CVE again in this transaction. If the rule matches it,
+// the call changes nothing and returns false: the CVE changed after the caller found that it
+// does not match, and its open events, whatever their age or hash, are not over. If the rule
+// itself changed, the call returns ErrAlertRuleChanged.
 // Worker path: uses bypass_rls since this is called from the alert evaluator.
-func (s *Store) ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, cveID string, delivery *ResolutionDelivery) (notify bool, err error) {
+func (s *Store) ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, cveID string, delivery *ResolutionDelivery, recheck *AlertRecheck) (notify bool, err error) {
 	err = s.withBypassRawTx(ctx, func(tx *sql.Tx) error {
 		q := generated.New(tx)
 		if err := q.LockAlertEventFeed(ctx, orgID); err != nil {
@@ -623,6 +734,12 @@ func (s *Store) ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, 
 		orgSuspended, err := q.GetOrgSuspendedForShare(ctx, orgID)
 		if err != nil {
 			return fmt.Errorf("check org suspended: %w", err)
+		}
+		if recheck != nil {
+			match, err := recheck.match(ctx, tx, q, cveID)
+			if err != nil || match != nil {
+				return err
+			}
 		}
 		suppressed, err := q.ResolveAlertEvent(ctx, generated.ResolveAlertEventParams{
 			RuleID: ruleID,

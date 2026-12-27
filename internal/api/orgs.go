@@ -248,7 +248,9 @@ func (srv *Server) listMembersHandler(w http.ResponseWriter, r *http.Request) {
 
 // updateMemberRoleHandler handles PATCH /api/v1/orgs/{org_id}/members/{user_id}.
 // Requires admin+ (enforced by middleware). Supports updating role, active status,
-// and scim_exempt flag. Cannot change an existing owner's role or assign the owner
+// and scim_exempt flag; clearing the flag applies the role and the groups that the
+// member's SCIM groups map.
+// Cannot change an existing owner's role or assign the owner
 // role (use a transfer-ownership endpoint for that).
 func (srv *Server) updateMemberRoleHandler(w http.ResponseWriter, r *http.Request) {
 	orgID, ok := r.Context().Value(ctxOrgID).(uuid.UUID)
@@ -322,7 +324,13 @@ func (srv *Server) updateMemberRoleHandler(w http.ResponseWriter, r *http.Reques
 		}
 
 		if role != current.Role {
-			if err := srv.store.UpdateOrgMemberRole(r.Context(), orgID, targetID, role); err != nil {
+			err := srv.store.UpdateOrgMemberRole(r.Context(), orgID, targetID, role)
+			// The target can have become an owner since they were read above.
+			if errors.Is(err, store.ErrMemberIsOwner) {
+				writeProblem(w, http.StatusForbidden, "cannot change role of an org owner")
+				return
+			}
+			if err != nil {
 				slog.ErrorContext(r.Context(), "update member role", "error", err)
 				writeProblem(w, http.StatusInternalServerError, "internal error")
 				return
@@ -335,20 +343,19 @@ func (srv *Server) updateMemberRoleHandler(w http.ResponseWriter, r *http.Reques
 	active := !current.DeactivatedAt.Valid
 	if req.Active != nil && *req.Active != active {
 		if !*req.Active {
-			// Deactivation: protect sole owner.
-			if current.Role == "owner" {
-				count, err := srv.store.CountActiveOrgOwners(r.Context(), orgID)
-				if err != nil {
-					slog.ErrorContext(r.Context(), "count active owners", "error", err)
-					writeProblem(w, http.StatusInternalServerError, "internal error")
-					return
-				}
-				if count <= 1 {
-					writeProblem(w, http.StatusBadRequest, "Cannot deactivate the sole owner")
-					return
-				}
+			deactivate := srv.store.DeactivateOrgMember
+			if callerRole < RoleOwner {
+				deactivate = srv.store.DeactivateOrgMemberBelowOwner
 			}
-			if err := srv.store.DeactivateOrgMember(r.Context(), orgID, targetID); err != nil {
+			err := deactivate(r.Context(), orgID, targetID)
+			switch {
+			case errors.Is(err, store.ErrMemberIsOwner):
+				writeProblem(w, http.StatusForbidden, "only owners can change another owner's membership")
+				return
+			case errors.Is(err, store.ErrSoleOwner):
+				writeProblem(w, http.StatusBadRequest, "Cannot deactivate this owner: the organization must keep at least one active owner.")
+				return
+			case err != nil:
 				slog.ErrorContext(r.Context(), "deactivate member", "error", err)
 				writeProblem(w, http.StatusInternalServerError, "internal error")
 				return
@@ -363,14 +370,29 @@ func (srv *Server) updateMemberRoleHandler(w http.ResponseWriter, r *http.Reques
 		oldState["active"], newState["active"] = active, *req.Active
 	}
 
-	// Handle scim_exempt flag.
+	// Handle scim_exempt flag. The end of an exemption gives the member the role their SCIM
+	// groups map, which replaces a role in the same request.
 	if req.SCIMExempt != nil && *req.SCIMExempt != current.ScimExempt {
-		if err := srv.store.UpdateOrgMemberSCIMExempt(r.Context(), orgID, targetID, *req.SCIMExempt); err != nil {
+		var roleChange *store.SCIMRoleChange
+		if *req.SCIMExempt {
+			err = srv.store.UpdateOrgMemberSCIMExempt(r.Context(), orgID, targetID, true)
+		} else {
+			roleChange, err = srv.store.EndSCIMExemption(r.Context(), orgID, targetID)
+		}
+		if err != nil {
 			slog.ErrorContext(r.Context(), "update scim exempt", "error", err)
 			writeProblem(w, http.StatusInternalServerError, "internal error")
 			return
 		}
 		oldState["scim_exempt"], newState["scim_exempt"] = current.ScimExempt, *req.SCIMExempt
+		if roleChange != nil {
+			if roleChange.NewRole != current.Role {
+				oldState["role"], newState["role"] = current.Role, roleChange.NewRole
+			} else {
+				delete(oldState, "role")
+				delete(newState, "role")
+			}
+		}
 	}
 
 	// Re-read to get current state for response.
@@ -407,11 +429,16 @@ func (srv *Server) updateMemberRoleHandler(w http.ResponseWriter, r *http.Reques
 }
 
 // removeMemberHandler handles DELETE /api/v1/orgs/{org_id}/members/{user_id}.
-// Requires admin+ (enforced by middleware). Cannot remove the sole owner.
+// Requires admin+ (enforced by middleware). Cannot remove the org's last active owner.
 func (srv *Server) removeMemberHandler(w http.ResponseWriter, r *http.Request) {
 	orgID, ok := r.Context().Value(ctxOrgID).(uuid.UUID)
 	if !ok {
 		writeProblem(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	callerRole, ok := r.Context().Value(ctxRole).(Role)
+	if !ok {
+		writeProblem(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -434,26 +461,20 @@ func (srv *Server) removeMemberHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Only owners can remove other owners; prevent removing the sole owner.
-	if *currentRole == "owner" {
-		callerRole, ok := r.Context().Value(ctxRole).(Role)
-		if !ok || callerRole < RoleOwner {
-			writeProblem(w, http.StatusForbidden, "only owners can remove other owners")
-			return
-		}
-		ownerCount, err := srv.store.GetOrgOwnerCount(r.Context(), orgID)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "get owner count", "error", err)
-			writeProblem(w, http.StatusInternalServerError, "internal error")
-			return
-		}
-		if ownerCount <= 1 {
-			writeProblem(w, http.StatusForbidden, "cannot remove the sole owner")
-			return
-		}
+	// Only owners can remove other owners.
+	remove := srv.store.RemoveOrgMember
+	if callerRole < RoleOwner {
+		remove = srv.store.RemoveOrgMemberBelowOwner
 	}
-
-	if err := srv.store.RemoveOrgMember(r.Context(), orgID, targetID); err != nil {
+	err = remove(r.Context(), orgID, targetID)
+	switch {
+	case errors.Is(err, store.ErrMemberIsOwner):
+		writeProblem(w, http.StatusForbidden, "only owners can remove other owners")
+		return
+	case errors.Is(err, store.ErrSoleOwner):
+		writeProblem(w, http.StatusForbidden, "Cannot remove this owner: the organization must keep at least one active owner.")
+		return
+	case err != nil:
 		slog.ErrorContext(r.Context(), "remove member", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
@@ -478,13 +499,39 @@ type createInvitationBody struct {
 	Role  string `json:"role"`
 }
 
-// invitationEntry is one row in invitation list/create responses.
-type invitationEntry struct {
+// InvitationEntry is one invitation in the list and in the answers to a create and a resend.
+type InvitationEntry struct {
 	ID        string `json:"id"`
 	Email     string `json:"email"`
 	Role      string `json:"role"`
 	ExpiresAt string `json:"expires_at"`
 	CreatedAt string `json:"created_at"`
+}
+
+// mailedInvitation is the answer to a request that creates an invitation or mails it again.
+type mailedInvitation struct {
+	InvitationEntry
+	EmailError string `json:"email_error,omitempty" doc:"Why no email went out, with the recipient's address if the mail server refused it. Absent if the mail server has taken the email. The invitation stands either way, and can be mailed again."`
+}
+
+// newMailedInvitation returns the answer for an invitation whose email ended with emailErr.
+func newMailedInvitation(inv *generated.OrgInvitation, emailErr error) mailedInvitation {
+	answer := mailedInvitation{InvitationEntry: newInvitationEntry(inv), EmailError: ""}
+	if orgErr := notify.ErrorForOrg(emailErr); orgErr != nil {
+		answer.EmailError = orgErr.Error()
+	}
+	return answer
+}
+
+// newInvitationEntry returns the row for an invitation.
+func newInvitationEntry(inv *generated.OrgInvitation) InvitationEntry {
+	return InvitationEntry{
+		ID:        inv.ID.String(),
+		Email:     inv.Email,
+		Role:      inv.Role,
+		ExpiresAt: inv.ExpiresAt.Format(time.RFC3339),
+		CreatedAt: inv.CreatedAt.Format(time.RFC3339),
+	}
 }
 
 // isBareEmail reports whether s is one email address and nothing else, as the email format of
@@ -582,7 +629,7 @@ func (srv *Server) createInvitationHandler(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Send invitation email (best-effort — don't fail the request if SMTP is down).
-	srv.sendInvitationEmail(r.Context(), smtpCfg, orgID, callerID, inv)
+	emailErr := srv.sendInvitationEmail(r.Context(), smtpCfg, orgID, callerID, inv)
 
 	srv.auditLog(r, audit.Entry{
 		OrgID:      orgID,
@@ -593,13 +640,7 @@ func (srv *Server) createInvitationHandler(w http.ResponseWriter, r *http.Reques
 		NewState:   map[string]any{"email": inv.Email, "role": inv.Role},
 	})
 	writeLocation(w, r, inv.ID.String())
-	writeJSON(w, http.StatusAccepted, invitationEntry{
-		ID:        inv.ID.String(),
-		Email:     inv.Email,
-		Role:      inv.Role,
-		ExpiresAt: inv.ExpiresAt.Format(time.RFC3339),
-		CreatedAt: inv.CreatedAt.Format(time.RFC3339),
-	})
+	writeJSON(w, http.StatusAccepted, newMailedInvitation(inv, emailErr))
 }
 
 // listInvitationsHandler handles GET /api/v1/orgs/{org_id}/invitations.
@@ -618,15 +659,9 @@ func (srv *Server) listInvitationsHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	entries := make([]invitationEntry, 0, len(rows))
-	for _, inv := range rows {
-		entries = append(entries, invitationEntry{
-			ID:        inv.ID.String(),
-			Email:     inv.Email,
-			Role:      inv.Role,
-			ExpiresAt: inv.ExpiresAt.Format(time.RFC3339),
-			CreatedAt: inv.CreatedAt.Format(time.RFC3339),
-		})
+	entries := make([]InvitationEntry, 0, len(rows))
+	for i := range rows {
+		entries = append(entries, newInvitationEntry(&rows[i]))
 	}
 	writeList(w, entries, "")
 }
@@ -713,7 +748,7 @@ func (srv *Server) resendInvitationHandler(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Send invitation email (best-effort).
-	srv.sendInvitationEmail(r.Context(), smtpCfg, orgID, callerID, inv)
+	emailErr := srv.sendInvitationEmail(r.Context(), smtpCfg, orgID, callerID, inv)
 
 	srv.auditLog(r, audit.Entry{
 		OrgID:      orgID,
@@ -723,13 +758,7 @@ func (srv *Server) resendInvitationHandler(w http.ResponseWriter, r *http.Reques
 		Success:    true,
 		Metadata:   map[string]any{"action_detail": "resend"},
 	})
-	writeJSON(w, http.StatusOK, invitationEntry{
-		ID:        inv.ID.String(),
-		Email:     inv.Email,
-		Role:      inv.Role,
-		ExpiresAt: inv.ExpiresAt.Format(time.RFC3339),
-		CreatedAt: inv.CreatedAt.Format(time.RFC3339),
-	})
+	writeJSON(w, http.StatusOK, newMailedInvitation(inv, emailErr))
 }
 
 // invitationMailLimits returns the limits on the invitation mail that sendInvitationEmail
@@ -752,29 +781,29 @@ func writeInvitationMailLimited(w http.ResponseWriter, limit *store.MailLimitErr
 }
 
 // sendInvitationEmail sends the invitation email via SMTP. Best-effort — logs
-// warnings on failure but never returns an error to the caller. The mail counts toward the
-// hourly limits (invitationMailLimits) whether or not it is delivered.
-func (srv *Server) sendInvitationEmail(ctx context.Context, smtpCfg notify.SmtpConfig, orgID, callerID uuid.UUID, inv *generated.OrgInvitation) {
+// warnings on failure and returns the error, which the answer tells the caller in the words
+// of notify.ErrorForOrg. The mail counts toward the hourly limits (invitationMailLimits) whether or not it is delivered.
+func (srv *Server) sendInvitationEmail(ctx context.Context, smtpCfg notify.SmtpConfig, orgID, callerID uuid.UUID, inv *generated.OrgInvitation) error {
 	if smtpCfg.Host == "" {
-		return
+		return notify.ErrNoMailServer
 	}
 	org, err := srv.store.GetOrgByID(ctx, orgID)
 	if err != nil {
 		slog.ErrorContext(ctx, "invitation email: get org", "error", err)
-		return
+		return err
 	}
 	inviter, err := srv.store.GetUserByID(ctx, callerID)
 	if err != nil {
 		slog.ErrorContext(ctx, "invitation email: get inviter", "error", err)
-		return
+		return err
 	}
 	if org == nil {
 		slog.WarnContext(ctx, "invitation email: org not found", "org_id", orgID)
-		return
+		return errors.New("org not found")
 	}
 	if inviter == nil {
 		slog.WarnContext(ctx, "invitation email: inviter not found", "user_id", callerID)
-		return
+		return errors.New("inviter not found")
 	}
 	inviteURL := srv.cfg.ExternalURL + "/invitations/" + inv.Token
 	subject, htmlBody, textBody, renderErr := notify.RenderInvitation(notify.InvitationData{
@@ -786,9 +815,11 @@ func (srv *Server) sendInvitationEmail(ctx context.Context, smtpCfg notify.SmtpC
 	})
 	if renderErr != nil {
 		slog.ErrorContext(ctx, "invitation email: render", "error", renderErr)
-		return
+		return renderErr
 	}
 	if emailErr := notify.EmailSend(ctx, smtpCfg, []string{inv.Email}, subject, htmlBody, textBody); emailErr != nil {
 		slog.WarnContext(ctx, "invitation email failed", "email", inv.Email, "error", emailErr)
+		return emailErr
 	}
+	return nil
 }

@@ -15,8 +15,9 @@ WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
 LIMIT 1;
 
 -- name: GetAlertRuleForUpdate :one
--- Locks the rule for an edit computed from the values read. Unlike FOR UPDATE, this does
--- not hold up the alert events the evaluator records for the rule.
+-- Locks the rule for an edit computed from the values read. A fire or a resolve of the rule
+-- waits for the edit, and then finds the rule changed (LockAlertRuleIfUnchanged). Unlike FOR
+-- UPDATE, this does not hold up the foreign-key checks of the rule's other child rows.
 SELECT * FROM alert_rules
 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
 FOR NO KEY UPDATE;
@@ -60,6 +61,26 @@ WHERE id = @id AND org_id = @org_id AND status = @read_status AND deleted_at IS 
   AND conditions = @conditions
   AND COALESCE(watchlist_ids, '{}') = COALESCE(@watchlist_ids::uuid[], '{}')
   AND dsl_version = @dsl_version;
+
+-- name: LockAlertRuleIfUnchanged :one
+-- Locks a rule read earlier until the transaction ends, if it still has the status and the
+-- definition that were read, compared as SetAlertRuleStatusIfUnchanged compares them;
+-- otherwise it returns no row. FOR SHARE makes an edit wait for the transaction, and the
+-- statement waits for an uncommitted edit and compares its result. Transactions that write
+-- events of the rule do not wait for each other here.
+SELECT id FROM alert_rules
+WHERE id = @id AND org_id = @org_id AND status = @read_status AND deleted_at IS NULL
+  AND logic = @logic
+  AND conditions = @conditions
+  AND COALESCE(watchlist_ids, '{}') = COALESCE(@watchlist_ids::uuid[], '{}')
+  AND dsl_version = @dsl_version
+FOR SHARE;
+
+-- name: LockCVEForShare :exec
+-- Locks the CVE's row until the transaction ends, so that a merge, a rename or an EPSS score
+-- update of the CVE waits, and waits for one that is not committed. Changes nothing, and
+-- locks nothing if the CVE does not exist.
+SELECT cve_id FROM cves WHERE cve_id = $1 FOR SHARE;
 
 -- name: ListActiveRulesForEvaluation :many
 -- Loads all active non-EPSS-only rules across all orgs for realtime and batch evaluation.
@@ -137,6 +158,7 @@ WITH fired AS (
             sqlc.narg(fanout_payload)::jsonb)
     ON CONFLICT (org_id, rule_id, cve_id, material_hash) DO UPDATE
     SET last_match_state  = true,
+        resolved_at       = NULL,
         suppress_delivery = EXCLUDED.suppress_delivery,
         last_fired_at     = statement_timestamp(),
         times_fired       = alert_events.times_fired + 1,
@@ -194,6 +216,7 @@ WITH fired AS (
     ORDER BY m.cve_id, m.material_hash
     ON CONFLICT (org_id, rule_id, cve_id, material_hash) DO UPDATE
     SET last_match_state  = true,
+        resolved_at       = NULL,
         suppress_delivery = true,
         last_fired_at     = statement_timestamp(),
         times_fired       = alert_events.times_fired + 1,
@@ -213,22 +236,24 @@ retired AS (
 )
 SELECT count(*) FROM fired;
 
--- name: GetUnresolvedAlertEventCVEs :many
--- Returns CVE IDs of events that last matched for this rule, used for resolution detection.
--- Each CVE appears once, however many material hashes it has open events at: one
--- ResolveAlertEvent closes them all, and the evaluator resolves each CVE at most once.
-SELECT DISTINCT cve_id FROM alert_events
-WHERE rule_id = $1 AND org_id = $2 AND last_match_state = true;
+-- name: GetOpenAlertEvents :many
+-- Returns the rule's open events for the given CVEs. A CVE appears once for each material
+-- hash it has an open event at.
+SELECT cve_id, material_hash FROM alert_events
+WHERE rule_id = @rule_id AND org_id = @org_id AND last_match_state = true
+  AND cve_id = ANY(@cve_ids::text[]);
 
 -- name: ResolveAlertEvent :many
 -- Marks the CVE's still-matching events as no longer matching and returns the
 -- suppress_delivery flag of each one it changed. A row already resolved is left out,
 -- and a concurrent resolver waits on the row lock and then finds nothing to change.
--- A resolved event moves to a new feed position, so a feed poller sees it close. The
+-- A resolved event moves to a new feed position, so a feed poller sees it close, and
+-- stores this statement's start in resolved_at, from which retention counts its age. The
 -- caller holds the org's feed lock (LockAlertEventFeed), taken before this statement
 -- locks the rows.
 UPDATE alert_events
 SET last_match_state = false,
+    resolved_at      = statement_timestamp(),
     feed_seq         = nextval('alert_event_feed_seq')
 WHERE rule_id = $1 AND org_id = $2 AND cve_id = $3 AND last_match_state = true
 RETURNING suppress_delivery;

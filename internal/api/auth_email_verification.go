@@ -23,7 +23,7 @@ import (
 // verifyEmailInput is the request body for POST /auth/verify-email.
 type verifyEmailInput struct {
 	Body struct {
-		Token string `json:"token" minLength:"1" doc:"Email verification token (hex-encoded)"`
+		Token string `json:"token" minLength:"1" maxLength:"128" doc:"Email verification token (hex-encoded)"`
 	}
 }
 

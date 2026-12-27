@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -496,5 +497,58 @@ func TestFetch_RemovesArchiveWhenJobContextEnds(t *testing.T) {
 			t.Fatalf("archive %s still held after the job context ended", held.Name())
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A record whose dateUpdated cannot be read has nothing that shows it unchanged, so a later
+// walk reads it too and counts it as unreadable.
+func TestFetch_LaterWalkCountsUnreadableRecords(t *testing.T) {
+	t.Parallel()
+	const old = "2024-01-01T00:00:00Z"
+	s := newArchiveServer(t, uniformArchive(t,
+		record{id: "CVE-2024-0001", updated: old},
+		record{id: "CVE-2024-0002", content: []byte("{not JSON")},
+		record{id: "CVE-2024-0003", content: []byte(`{"cveMetadata":{"cveId":"CVE-2024-0003","dateUpdated":7}}`)},
+		record{id: "CVE-2024-0004", content: []byte(`{"cveMetadata":{"dateUpdated":"` + old + `"}}`)},
+		record{id: "CVE-2024-0005", updated: "2026-06-01T00:00:00Z"},
+	))
+	a := s.adapter(10)
+	logs := captureWarnings(a)
+	result, err := a.Fetch(t.Context(), mustCursor(t, Cursor{LastModified: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)}))
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if ids := cveIDs(result.Patches); !slices.Equal(ids, []string{"CVE-2024-0005"}) || result.Unreadable.Count != 2 {
+		t.Errorf("patches %v, %d unreadable; want CVE-2024-0005 and 2", ids, result.Unreadable.Count)
+	}
+	if n := strings.Count(logs.String(), "level=WARN"); n != 2 {
+		t.Errorf("%d warnings, want one for each unreadable record: %s", n, logs)
+	}
+}
+
+// The walk ends its page at the eleventh unreadable record, because the run fails there.
+func TestFetch_StopsAtTooManyUnreadableRecords(t *testing.T) {
+	t.Parallel()
+	var records []record
+	for i := range 30 {
+		records = append(records, record{id: fmt.Sprintf("CVE-2024-%04d", i), content: []byte(`{}`)})
+	}
+	a := newArchiveServer(t, uniformArchive(t, records...)).adapter(100)
+	captureWarnings(a)
+	result, err := a.Fetch(t.Context(), nil)
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if result.Unreadable.Count != feed.MaxLeftOutRecords+1 || result.LastPage {
+		t.Errorf("%d unreadable, last page %v; want 11 and more to read", result.Unreadable.Count, result.LastPage)
+	}
+}
+
+// An archive without a CVE record has another layout than the adapter reads.
+func TestFetch_ArchiveWithoutRecordsFails(t *testing.T) {
+	t.Parallel()
+	a := newArchiveServer(t, uniformArchive(t)).adapter(10)
+	if _, err := a.Fetch(t.Context(), nil); !errors.Is(err, feed.ErrNoRecords) {
+		t.Errorf("Fetch error = %v, want ErrNoRecords", err)
 	}
 }

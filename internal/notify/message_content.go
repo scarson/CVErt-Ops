@@ -9,8 +9,9 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
-	"unicode"
 	"unicode/utf16"
+
+	"github.com/scarson/cvert-ops/internal/textclean"
 )
 
 // testNotificationText is the text of the message the channel test endpoint sends.
@@ -104,7 +105,7 @@ func withoutReasons(snaps []cveSnapshot) []resolutionSnapshot {
 // messageTitle returns the rule or report name as a heading shows it, on one line. A
 // blank name reads "CVErt Ops".
 func messageTitle(name string) string {
-	name = strings.TrimSpace(replaceHiddenRunes(name))
+	name = strings.TrimSpace(textclean.ReplaceHidden(name))
 	if name == "" {
 		return "CVErt Ops"
 	}
@@ -130,12 +131,6 @@ func cveDetails(s cveSnapshot, kevMarker string) []string {
 	return details
 }
 
-// flattenText returns s on one line, with hidden characters removed and every run of
-// white space collapsed to one space.
-func flattenText(s string) string {
-	return strings.Join(strings.Fields(replaceHiddenRunes(s)), " ")
-}
-
 // notShownText returns the line that says how many of total CVEs are not among the
 // listed ones, or "" when all are.
 func notShownText(total, listed int) string {
@@ -152,21 +147,6 @@ func notShownText(total, listed int) string {
 // messageNumberText returns the line that numbers message k of n, counted from 1.
 func messageNumberText(k, n int) string {
 	return fmt.Sprintf("Message %d of %d", k, n)
-}
-
-// replaceHiddenRunes returns s with a space in place of every control character
-// (line breaks included), format character (Unicode Cf: bidirectional overrides and
-// isolates, zero-width characters) and line or paragraph separator. Feed text is shown
-// on lines CVErt Ops starts: a line break in it would start a line that can pass for
-// one CVErt Ops writes, such as the KEV marker, and a bidirectional override would
-// reorder the text that follows it.
-func replaceHiddenRunes(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
-			return ' '
-		}
-		return r
-	}, s)
 }
 
 // utf16RuneLen returns the number of UTF-16 code units of r: 2 for a rune outside the

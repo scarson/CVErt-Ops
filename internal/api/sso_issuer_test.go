@@ -314,11 +314,11 @@ func TestOIDCCallback_TokenEndpointOnUnlistedHostIsRefused(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	mock := testutil.NewMockOIDC(t, testutil.WithSharedKey())
 	srv, ts := newOIDCTestServer(t, db, mock)
-	_, connID := setupOIDCConnection(t, db, srv, ts, mock, "token-endpoint-owner@example.com", nil, true)
+	orgID, connID := setupOIDCConnection(t, db, srv, ts, mock, "token-endpoint-owner@example.com", nil, true)
 	listener, hits := countingListener(t)
 	mock.SetTokenEndpoint("http://localhost:" + mustURLPort(t, listener.URL) + "/token")
 
-	status := runOIDCCallback(t, ts, mock, connID)
+	status := runOIDCCallback(t, ts, mock, orgID, connID)
 	if status != http.StatusBadRequest {
 		t.Errorf("callback with token endpoint on an unlisted host: got %d, want 400", status)
 	}
@@ -342,12 +342,12 @@ func TestOIDCCallback_KeysOnUnlistedPortAreRefused(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	mock := testutil.NewMockOIDC(t, testutil.WithSharedKey())
 	srv, ts := newOIDCTestServer(t, db, mock)
-	_, connID := setupOIDCConnection(t, db, srv, ts, mock, "jwks-owner@example.com", nil, true)
+	orgID, connID := setupOIDCConnection(t, db, srv, ts, mock, "jwks-owner@example.com", nil, true)
 	listener, hits := countingListener(t)
 	port := mustURLPort(t, listener.URL)
 	mock.SetJWKSURI("http://127.0.0.1:" + port + "/keys")
 
-	status := runOIDCCallback(t, ts, mock, connID)
+	status := runOIDCCallback(t, ts, mock, orgID, connID)
 	if status != http.StatusBadRequest {
 		t.Errorf("callback with keys on an unlisted port: got %d, want 400", status)
 	}
@@ -372,19 +372,20 @@ func TestOIDCCallback_TokenFromAnotherIssuerIsRefused(t *testing.T) {
 	// server with an enabled connection to the first that lists both. A user is
 	// linked to the account both providers sign in as, so the two cases differ
 	// only in which provider issues the token.
-	newTwoIssuers := func(t *testing.T, owner string) (issuer, other *testutil.MockOIDC, ts *httptest.Server, connID string) {
+	newTwoIssuers := func(t *testing.T, owner string) (issuer, other *testutil.MockOIDC, ts *httptest.Server, orgID, connID string) {
 		t.Helper()
 		ctx := context.Background()
 		db := testutil.NewTestDB(t)
 		issuer = testutil.NewMockOIDC(t, testutil.WithSharedKey())
 		other = testutil.NewMockOIDC(t, testutil.WithSharedKey())
 		srv, ts := newOIDCTestServer(t, db, issuer, other)
-		_, connID = setupOIDCConnection(t, db, srv, ts, issuer, owner, nil, true)
+		orgID, connID = setupOIDCConnection(t, db, srv, ts, issuer, owner, nil, true)
 		user := db.MustCreateUser(t, ctx, issuer.Email, "Linked User", "", 0)
+		db.MustCreateOrgMember(t, ctx, mustParseUUID(t, orgID), user.ID, "member")
 		if err := db.UpsertUserIdentity(ctx, user.ID, "oidc:"+connID, issuer.Sub, issuer.Email); err != nil {
 			t.Fatalf("UpsertUserIdentity: %v", err)
 		}
-		return issuer, other, ts, connID
+		return issuer, other, ts, orgID, connID
 	}
 
 	// The control: the same two-provider setup signs in when the connection's own
@@ -392,8 +393,8 @@ func TestOIDCCallback_TokenFromAnotherIssuerIsRefused(t *testing.T) {
 	// refuses the other provider's token below.
 	t.Run("own_issuer_signs_in", func(t *testing.T) {
 		logs.Reset()
-		issuer, _, ts, connID := newTwoIssuers(t, "own-issuer-owner@example.com")
-		status, header := runOIDCCallbackAnswer(t, ts, issuer, connID)
+		issuer, _, ts, orgID, connID := newTwoIssuers(t, "own-issuer-owner@example.com")
+		status, header := runOIDCCallbackAnswer(t, ts, issuer, orgID, connID)
 		if status != http.StatusFound {
 			t.Fatalf("callback with the connection's own token: got %d, want 302", status)
 		}
@@ -407,11 +408,11 @@ func TestOIDCCallback_TokenFromAnotherIssuerIsRefused(t *testing.T) {
 
 	t.Run("token_from_other_issuer_is_refused", func(t *testing.T) {
 		logs.Reset()
-		issuer, other, ts, connID := newTwoIssuers(t, "other-issuer-owner@example.com")
+		issuer, other, ts, orgID, connID := newTwoIssuers(t, "other-issuer-owner@example.com")
 		// The connection's discovery names the other provider's token endpoint, so the
 		// code exchange returns an ID token whose iss is the other provider.
 		issuer.SetTokenEndpoint(other.Server.URL + "/token")
-		status, header := runOIDCCallbackAnswer(t, ts, other, connID)
+		status, header := runOIDCCallbackAnswer(t, ts, other, orgID, connID)
 		if status != http.StatusBadRequest {
 			t.Errorf("callback with another issuer's token: got %d, want 400", status)
 		}
@@ -421,18 +422,18 @@ func TestOIDCCallback_TokenFromAnotherIssuerIsRefused(t *testing.T) {
 	})
 }
 
-// runOIDCCallback starts a sign-in through connID, then calls the callback with
+// runOIDCCallback starts a sign-in through connID, then calls the org's callback with
 // the start's state and nonce, and returns the callback's status.
-func runOIDCCallback(t *testing.T, ts *httptest.Server, mock *testutil.MockOIDC, connID string) int {
+func runOIDCCallback(t *testing.T, ts *httptest.Server, mock *testutil.MockOIDC, orgID, connID string) int {
 	t.Helper()
-	status, _ := runOIDCCallbackAnswer(t, ts, mock, connID)
+	status, _ := runOIDCCallbackAnswer(t, ts, mock, orgID, connID)
 	return status
 }
 
 // runOIDCCallbackAnswer starts a sign-in through connID, tells mock the start's
-// nonce, then calls the callback with the start's state and nonce, and returns
+// nonce, then calls the org's callback with the start's state and nonce, and returns
 // the callback's status and headers.
-func runOIDCCallbackAnswer(t *testing.T, ts *httptest.Server, mock *testutil.MockOIDC, connID string) (int, http.Header) {
+func runOIDCCallbackAnswer(t *testing.T, ts *httptest.Server, mock *testutil.MockOIDC, orgID, connID string) (int, http.Header) {
 	t.Helper()
 	ctx := context.Background()
 	client := &http.Client{CheckRedirect: noRedirect} // no jar: the callback carries the start's cookies explicitly
@@ -463,7 +464,7 @@ func runOIDCCallbackAnswer(t *testing.T, ts *httptest.Server, mock *testutil.Moc
 	mock.SetNonce(nonceCookie.Value)
 
 	cbReq, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		ts.URL+"/api/v1/auth/oidc/callback?code=mock-code&state="+url.QueryEscape(stateCookie.Value), nil)
+		ts.URL+signInCallbackPath(orgID)+"?code=mock-code&state="+url.QueryEscape(stateCookie.Value), nil)
 	if err != nil {
 		t.Fatalf("new callback request: %v", err)
 	}

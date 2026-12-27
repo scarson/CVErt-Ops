@@ -234,7 +234,7 @@ func (srv *Server) writeSCIMUserError(w http.ResponseWriter, r *http.Request, or
 		writeSCIMError(w, http.StatusBadRequest, "invalidValue", store.ErrSCIMProfileNotStorable.Error())
 	case errors.Is(err, store.ErrTierLimit):
 		writeSCIMError(w, http.StatusForbidden, "", "member limit reached for this organization's tier")
-	case errors.Is(err, store.ErrSCIMSoleOwner):
+	case errors.Is(err, store.ErrSoleOwner):
 		srv.fireSCIMEvent(r.Context(), secure.EventSCIMSoleOwnerProtected, &orgID)
 		writeSCIMError(w, http.StatusBadRequest, "", "cannot deactivate the sole owner")
 	default:
@@ -482,7 +482,8 @@ func (srv *Server) scimReplaceUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req scimUserRequest
-	if !decodeSCIMBody(w, r, &req, "") {
+	nulProblem, ok := decodeSCIMBodyAllowingNUL(w, r, &req, "")
+	if !ok {
 		return
 	}
 
@@ -496,7 +497,7 @@ func (srv *Server) scimReplaceUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	profileProblem, externalIDProblem := scimUserProblems(provider, &req)
-	if problem := cmp.Or(profileProblem, externalIDProblem); problem != "" {
+	if problem := cmp.Or(nulProblem, profileProblem, externalIDProblem); problem != "" {
 		if active {
 			writeSCIMError(w, http.StatusBadRequest, "invalidValue", problem)
 			return
@@ -546,7 +547,8 @@ func (srv *Server) scimPatchUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var patchOp SCIMPatchOp
-	if !decodeSCIMBody(w, r, &patchOp, "") {
+	nulProblem, ok := decodeSCIMBodyAllowingNUL(w, r, &patchOp, "")
+	if !ok {
 		return
 	}
 
@@ -559,6 +561,9 @@ func (srv *Server) scimPatchUser(w http.ResponseWriter, r *http.Request) {
 	// operation that does not decide active: a deactivation applies in spite of it.
 	var update store.SCIMUserUpdate
 	var invalid error
+	if nulProblem != "" {
+		invalid = errors.New(nulProblem)
+	}
 	for _, op := range patchOp.Operations {
 		opLower := strings.ToLower(op.Op)
 		if opLower != "replace" && opLower != "add" {

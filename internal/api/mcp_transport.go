@@ -74,6 +74,9 @@ type mcpTransport struct {
 	forwardedProt []string
 	tls           *tls.ConnectionState
 	requestID     string
+
+	// dispatched is set when a request is handed to the router, whose handlers charge for it.
+	dispatched atomic.Bool
 }
 
 // newMCPTransport returns the transport for one MCP request, outer, made with the key of
@@ -139,6 +142,7 @@ func (t *mcpTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
+	t.dispatched.Store(true)
 	aborted := serveRecoveringAbort(t.dispatch, w, inner)
 	switch {
 	case w.overLimit():

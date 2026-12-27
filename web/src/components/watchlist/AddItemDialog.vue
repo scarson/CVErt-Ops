@@ -26,6 +26,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Package, Cpu } from 'lucide-vue-next'
+import { MAX_CPE, MAX_PACKAGE_NAME } from '@/lib/textLimits'
 
 export interface WatchlistItemEntry {
   id: string
@@ -243,6 +244,7 @@ defineExpose({ selectEcosystem })
             <Input
               id="add-item-package-name"
               v-model="packageName"
+              :maxlength="MAX_PACKAGE_NAME"
               data-testid="package-name-input"
               :placeholder="packageNamePlaceholder"
               :disabled="saving"
@@ -264,6 +266,7 @@ defineExpose({ selectEcosystem })
             <Input
               id="add-item-cpe"
               v-model="cpeNormalized"
+              :maxlength="MAX_CPE"
               data-testid="cpe-input"
               placeholder="cpe:2.3:a:apache:http_server:"
               :disabled="saving"

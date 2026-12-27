@@ -90,18 +90,23 @@ func (srv *Server) requireSCIMAuth(next http.Handler) http.Handler {
 	})
 }
 
-// fireSCIMEvent fires a security event if the event writer is configured.
+// fireSCIMEvent fires a security event if the event writer is configured. Its actor is the
+// signed-in user; a request of an identity provider has none.
 func (srv *Server) fireSCIMEvent(ctx context.Context, eventType string, orgID *uuid.UUID) {
 	if srv.eventWriter != nil {
 		severity, ok := secure.Severity(eventType)
 		if !ok {
 			severity = secure.SeverityWarning
 		}
-		srv.eventWriter.Write(ctx, secure.Event{
+		event := secure.Event{
 			Type:     eventType,
 			Severity: severity,
 			ActorIP:  clientIP(ctx),
 			OrgID:    orgID,
-		})
+		}
+		if userID, ok := ctx.Value(ctxUserID).(uuid.UUID); ok {
+			event.UserID = &userID
+		}
+		srv.eventWriter.Write(ctx, event)
 	}
 }

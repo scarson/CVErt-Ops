@@ -21,23 +21,19 @@ import (
 	"github.com/scarson/cvert-ops/internal/store"
 )
 
-// maxNlQueryLength is the most characters, not bytes, a natural-language query can have, in a
-// search and in a saved search, whose table has CHECK (char_length(nl_query) <= 1000).
-const maxNlQueryLength = 1000
-
 // ── Request / response types ────────────────────────────────────────────────────
 
 type createSavedSearchRequest struct {
 	Name      string          `json:"name" maxLength:"255"`
 	QueryJSON json.RawMessage `json:"query_json"`
-	NlQuery   *string         `json:"nl_query,omitempty"`
+	NlQuery   *string         `json:"nl_query,omitempty" maxLength:"1000"`
 	IsShared  bool            `json:"is_shared"`
 }
 
 type patchSavedSearchRequest struct {
 	Name      *string          `json:"name,omitempty" maxLength:"255"`
 	QueryJSON *json.RawMessage `json:"query_json,omitempty"`
-	NlQuery   *string          `json:"nl_query,omitempty"`
+	NlQuery   *string          `json:"nl_query,omitempty" maxLength:"1000"`
 	IsShared  *bool            `json:"is_shared,omitempty"`
 }
 
@@ -113,7 +109,7 @@ func (srv *Server) createSavedSearchHandler(w http.ResponseWriter, r *http.Reque
 	userID, _ := r.Context().Value(ctxUserID).(uuid.UUID)
 
 	var req createSavedSearchRequest
-	if !decodeJSON(w, r, &req) {
+	if !decodeJSON(w, r, &req, "query_json") {
 		return
 	}
 
@@ -264,7 +260,7 @@ func (srv *Server) patchSavedSearchHandler(w http.ResponseWriter, r *http.Reques
 	}
 
 	var req patchSavedSearchRequest
-	if !decodeJSON(w, r, &req) {
+	if !decodeJSON(w, r, &req, "query_json") {
 		return
 	}
 	if req.Name != nil {
@@ -450,8 +446,7 @@ func (srv *Server) executeSavedSearchHandler(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if execErr != nil {
-		slog.ErrorContext(r.Context(), "saved search: execute dsl query", "error", execErr)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
+		writeSearchFailure(w, r, execErr)
 		return
 	}
 
@@ -464,6 +459,24 @@ func (srv *Server) executeSavedSearchHandler(w http.ResponseWriter, r *http.Requ
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────────────
+
+// writeSearchFailure answers a search whose query failed, as writeDryRunFailure does a dry-run:
+// 503 with problem type problemTypeSearchTimeLimit when it ran past the statement timeout, and
+// 500 otherwise. A request whose client went away is no fault of the server.
+func writeSearchFailure(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case r.Context().Err() != nil:
+		slog.InfoContext(r.Context(), "search ended: the request was cancelled", "error", err)
+	case pgErrCode(err) == store.SQLStateQueryCanceled:
+		slog.WarnContext(r.Context(), "search exceeded its time limit", "error", err)
+		writeProblemTyped(w, http.StatusServiceUnavailable, problemTypeSearchTimeLimit,
+			"the search exceeded its time limit; narrow its conditions")
+		return
+	default:
+		slog.ErrorContext(r.Context(), "execute search", "error", err)
+	}
+	writeProblem(w, http.StatusInternalServerError, "internal error")
+}
 
 // isSavedSearchCreator reports whether callerID created the search. A search whose creator
 // is gone has no user.

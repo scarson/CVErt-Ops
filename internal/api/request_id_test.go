@@ -135,6 +135,7 @@ func TestRequestIDCredentialDetection(t *testing.T) {
 		// Callback and invitation values, on their own routes only.
 		{name: "a decoded callback code", target: "/api/v1/auth/oauth/github/callback?code=auth%2Fcode-91&state=state-x9", id: "req-auth/code-91", want: true},
 		{name: "a callback code on an unrelated route", target: "/api/v1/cves?code=authcode-123&state=state-456", id: "authcode-123", want: false},
+		{name: "a code on the start of an SSO sign-in", target: "/api/v1/auth/oidc/" + uuid.NewString() + "/login?code=authcode-123", id: "authcode-123", want: false},
 		{name: "a callback state on an unrelated route", target: "/api/v1/cves?code=authcode-123&state=state-456", id: "req-state-456-1", want: false},
 		{name: "an invitation token on an unrelated route", target: "/api/v1/cves/" + ridHex64, id: ridHex64, want: false},
 		{name: "a bare 64-digit hex ID with nothing presented", id: ridHex64, want: false},
@@ -169,7 +170,7 @@ func TestRequestIDCredentialDetection(t *testing.T) {
 		{name: "an empty bearer", header: ridHeader("Authorization", "Bearer "), id: "req-empty-1", want: false},
 		{name: "an empty authentication cookie", header: ridHeader("Cookie", "access_token=; refresh_token="), id: "req-empty-1", want: false},
 		{name: "an empty proof", header: ridHeader("Secure-Session-Response", ""), id: "req-empty-1", want: false},
-		{name: "empty callback values", target: "/api/v1/auth/oidc/callback?code=&state=", id: "req-empty-1", want: false},
+		{name: "empty callback values", target: signInCallbackPath(uuid.NewString()) + "?code=&state=", id: "req-empty-1", want: false},
 	}
 	for form, token := range jwts {
 		cases = append(cases,
@@ -184,7 +185,7 @@ func TestRequestIDCredentialDetection(t *testing.T) {
 			detectionCase{name: "a " + name + " cookie embedded", header: ridHeader("Cookie", name+"="+value), id: "req-" + value + "-2", want: true},
 		)
 	}
-	for _, path := range []string{"/api/v1/auth/oauth/github/callback", "/api/v1/auth/oauth/google/callback", "/api/v1/auth/oidc/callback", "/api/v1/auth/oidc/link-callback"} {
+	for _, path := range []string{"/api/v1/auth/oauth/github/callback", "/api/v1/auth/oauth/google/callback", signInCallbackPath(uuid.NewString()), linkCallbackPath(uuid.NewString())} {
 		target := path + "?code=authcode-123&state=state-456"
 		cases = append(cases,
 			detectionCase{name: "the code on " + path, target: target, id: "authcode-123", want: true},

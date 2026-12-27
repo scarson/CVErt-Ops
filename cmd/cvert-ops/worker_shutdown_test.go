@@ -16,7 +16,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
-// workerProcess is a running `cvert-ops` serve or worker.
+// workerProcess is a running `cvert-ops`.
 type workerProcess struct {
 	cmd    *exec.Cmd
 	output *testutil.CapturedLog
@@ -54,7 +54,7 @@ func startWithBlockedJob(t *testing.T, command, shutdownTimeoutSeconds string) *
 	return p
 }
 
-// startProcess runs `cvert-ops` serve or worker on db with the feed scheduler off and env
+// startProcess runs a command of `cvert-ops` on db with the feed scheduler off and env
 // added to its environment, until the test ends.
 func startProcess(t *testing.T, db *testutil.TestDB, command string, env ...string) *workerProcess {
 	t.Helper()

@@ -1,5 +1,5 @@
-// ABOUTME: Tests that a fired alert event stores the delivery payload of the CVE version the candidate query matched, and its fan-out sends it.
-// ABOUTME: Covers a CVE changed after the candidate read or before the fan-out, a stale resolve, a nil dispatcher, and null and zero scores.
+// ABOUTME: Tests that a fired alert event stores the delivery payload of the CVE version it was judged on, and its fan-out sends it.
+// ABOUTME: Covers a CVE changed after the candidate read or before the fan-out, stale and real resolves, a nil dispatcher, and null and zero scores.
 package alert_test
 
 import (
@@ -192,16 +192,16 @@ func assertNoRuleDeliveries(t *testing.T, db *sql.DB, ruleID uuid.UUID, msg stri
 
 // candidateReadHookStore runs afterCandidateRead once, at the point evaluateRule has
 // finished its candidate query and has not yet recorded any event: the first
-// GetUnresolvedAlertEventCVEs call.
+// GetOpenAlertEvents call.
 type candidateReadHookStore struct {
 	store.AlertRuleStore
 	afterCandidateRead func()
 	once               sync.Once
 }
 
-func (s *candidateReadHookStore) GetUnresolvedAlertEventCVEs(ctx context.Context, ruleID, orgID uuid.UUID) ([]string, error) {
+func (s *candidateReadHookStore) GetOpenAlertEvents(ctx context.Context, ruleID, orgID uuid.UUID, cveIDs []string) ([]store.AlertEventMatch, error) {
 	s.once.Do(s.afterCandidateRead)
-	return s.AlertRuleStore.GetUnresolvedAlertEventCVEs(ctx, ruleID, orgID)
+	return s.AlertRuleStore.GetOpenAlertEvents(ctx, ruleID, orgID, cveIDs)
 }
 
 // dispatcherSnapshotJSON returns the delivery JSON the dispatcher builds for cveID from
@@ -280,10 +280,11 @@ func ingestDetailedCVE(t *testing.T, ctx context.Context, tdb *testutil.TestDB, 
 	}
 }
 
-// TestEvaluate_EventStoresCandidateSnapshot changes the CVE after the candidate query read
-// it and before the event is recorded. The stored payload is the version the candidate
-// query matched, not the CVE's row at recording time.
-func TestEvaluate_EventStoresCandidateSnapshot(t *testing.T) {
+// TestEvaluate_EventStoresJudgedSnapshot changes the CVE after the candidate query read it
+// and before the event is recorded, so that it still matches. The event is of the version
+// that the rule was matched against as the event was written: its material_hash and its
+// payload are both that version's.
+func TestEvaluate_EventStoresJudgedSnapshot(t *testing.T) {
 	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -313,7 +314,16 @@ func TestEvaluate_EventStoresCandidateSnapshot(t *testing.T) {
 	if changed == matched {
 		t.Fatalf("the CVE's snapshot did not change after the candidate read: %s", changed)
 	}
-	assertStoredPayload(t, ctx, tdb, rule.ID, cveID, matched)
+	assertStoredPayload(t, ctx, tdb, rule.ID, cveID, changed)
+	var hash, current string
+	if err := tdb.DB().QueryRowContext(ctx, `
+		SELECT ae.material_hash, c.material_hash FROM alert_events ae JOIN cves c ON c.cve_id = ae.cve_id
+		WHERE ae.rule_id = $1 AND ae.cve_id = $2`, rule.ID, cveID).Scan(&hash, &current); err != nil {
+		t.Fatalf("read the event's hash: %v", err)
+	}
+	if hash != current {
+		t.Errorf("event recorded at hash %s, want the CVE's current %s", hash, current)
+	}
 	if n := disp.fanoutsFor(rule.ID, cveID); n != 1 {
 		t.Errorf("fan-outs of %s = %d, want 1", cveID, n)
 	}
@@ -431,13 +441,14 @@ func TestEvaluate_FanoutSendsStoredSnapshot(t *testing.T) {
 	}
 }
 
-// TestEvaluate_StaleResolveDoesNotLoseFire is the stale resolve. Evaluator A reads the
-// candidates while the CVE does not match, and is held. The CVE changes to match, and
-// evaluator B records a fire with its payload and is held in its fan-out. A resumes and
-// resolves B's event on its stale observation, which leaves the payload. The CVE changes
-// again, still matching, at a new score. B's fan-out then enqueues B's alert with the
-// payload B fired with, and claims it.
-func TestEvaluate_StaleResolveDoesNotLoseFire(t *testing.T) {
+// TestEvaluate_ResolvesBeforeFanoutDoNotLoseFire has two evaluations of a CVE's end of match
+// reach an event between its fire and its fan-out. Evaluator A reads the candidates while the
+// CVE does not match, and is held. The CVE changes to match, and evaluator B records a fire
+// with its payload and is held in its fan-out. A resumes: its observation is out of date, so
+// it leaves B's event open. The CVE then does stop matching, and the event is resolved, which
+// leaves the payload. The CVE changes again, matching at a new score. B's fan-out then
+// enqueues B's alert with the payload B fired with, and claims it.
+func TestEvaluate_ResolvesBeforeFanoutDoNotLoseFire(t *testing.T) {
 	t.Parallel()
 	f := newResolutionFixture(t)
 	ctx := context.Background()
@@ -467,17 +478,25 @@ func TestEvaluate_StaleResolveDoesNotLoseFire(t *testing.T) {
 	}
 	assertStoredPayload(t, ctx, f.tdb, rule.ID, cveID, fired)
 
-	// A resumes and resolves B's event, which leaves its payload.
+	// A resumes and leaves B's event as it is.
 	aHeld.release()
 	if err := runA.wait(t); err != nil {
 		t.Fatalf("evaluator A's EvaluateRealtime: %v", err)
 	}
-	if open, _ := eventStates(t, db, rule.ID, cveID); open != 0 {
-		t.Fatalf("%d open events after evaluator A, want B's event resolved on A's stale read", open)
+	if open, _ := eventStates(t, db, rule.ID, cveID); open != 1 {
+		t.Fatalf("%d open events after evaluator A, want B's event open: the CVE matches", open)
 	}
 	assertStoredPayload(t, ctx, f.tdb, rule.ID, cveID, fired)
 
-	// Before B's fan-out runs, the CVE changes again: it still matches, at a new score.
+	// The CVE stops matching. The resolve leaves the payload.
+	f.ingestScore(t, ctx, cveID, 4.0)
+	f.runRealtime(t, ctx, cveID)
+	if open, _ := eventStates(t, db, rule.ID, cveID); open != 0 {
+		t.Fatalf("%d open events after the CVE stopped matching, want 0", open)
+	}
+	assertStoredPayload(t, ctx, f.tdb, rule.ID, cveID, fired)
+
+	// Before B's fan-out runs, the CVE changes again: it matches, at a new score.
 	f.ingestScore(t, ctx, cveID, 9.5)
 	if current := dispatcherSnapshotJSON(t, ctx, f.tdb, cveID); current == fired {
 		t.Fatalf("the CVE's snapshot did not change before B's fan-out: %s", current)

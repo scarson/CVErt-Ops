@@ -34,25 +34,59 @@ WITH doomed AS (
 )
 DELETE FROM alert_rule_runs r USING doomed WHERE r.id = doomed.id;
 
--- name: CleanupAlertEvents :execrows
--- An event's age counts from its most recent fire. last_fired_at is never earlier than
--- first_fired_at, so the bound on first_fired_at lets this scan use that column's index.
+-- name: CleanupResolvedAlertEvents :execrows
+-- A resolved event's age counts from its resolution, whatever payload is left on it. An
+-- open event has no resolved_at, so it is not deleted here, however long ago it fired.
 -- The CTE locks the rows it picks and skips rows another transaction holds, so retention
 -- waits on no writer's row lock. A row a writer holds is skipped by this batch rather
 -- than waited on: the retention runner repeats batches and runs, so a row that is still
 -- expired is deleted later. A row reopened and committed after this statement's snapshot
 -- is re-read when the CTE locks it, fails the age test on its new version, and is left
--- out of doomed. An open event whose fan-out is owed is kept, and FOR UPDATE re-checks
--- this on the newest version, so an event reopened with a payload after the snapshot is
--- kept too.
+-- out of doomed.
 WITH doomed AS (
     SELECT id FROM alert_events
-    WHERE org_id = ANY(@org_ids::uuid[])
-      AND first_fired_at < @cutoff::timestamptz
-      AND last_fired_at < @cutoff::timestamptz
-      AND (fanout_payload IS NULL OR NOT last_match_state)
-    ORDER BY first_fired_at LIMIT @batch_size::int
+    WHERE org_id = ANY(@org_ids::uuid[]) AND resolved_at < @cutoff::timestamptz
+    ORDER BY resolved_at LIMIT (SELECT @batch_size::int)
     FOR UPDATE SKIP LOCKED
+)
+DELETE FROM alert_events ae USING doomed WHERE ae.id = doomed.id;
+
+-- name: CleanupUnresolvableAlertEvents :execrows
+-- Deletes open events that no evaluation will resolve and that say nothing more about
+-- their rule and CVE, once both the last fire and the end of the evaluation are past the
+-- cutoff. There are three kinds:
+--   - The rule is deleted, or neither active nor activating. A rule that becomes active
+--     again scans the whole corpus first and records its matches without alerts, so it
+--     does not need the events.
+--   - The CVE is not in cves, so nothing evaluates its ID.
+--   - The rule has another open event for the CVE at the CVE's current material_hash. That
+--     one keeps the rule from firing again and brings the resolution. If that event is
+--     suppressed and this one was delivered, this one stays: ResolveAlertEvent sends a
+--     resolution only when it closes an event that is not suppressed.
+-- An event whose fan-out is owed is kept until it is fanned out. The CTE locks the event
+-- and its rule and skips a pair with a row that another transaction holds, so it never
+-- waits. The conditions on both rows are checked again on their newest versions, so an
+-- event reopened with a payload, or a rule activated, after the snapshot is left out. The
+-- share lock keeps the rule from being activated before the delete commits.
+WITH doomed AS (
+    SELECT ae.id FROM alert_events ae
+    JOIN alert_rules r ON r.id = ae.rule_id AND r.org_id = ae.org_id
+    WHERE ae.org_id = ANY(@org_ids::uuid[])
+      AND ae.last_match_state AND ae.last_fired_at < @cutoff::timestamptz
+      AND ae.fanout_payload IS NULL
+      AND (((r.deleted_at IS NOT NULL OR r.status NOT IN ('active', 'activating'))
+             AND COALESCE(r.deleted_at, r.updated_at) < @cutoff::timestamptz)
+           OR NOT EXISTS (SELECT 1 FROM cves c WHERE c.cve_id = ae.cve_id)
+           OR EXISTS (SELECT 1 FROM cves c
+                      JOIN alert_events current_event
+                        ON current_event.org_id = ae.org_id AND current_event.rule_id = ae.rule_id
+                       AND current_event.cve_id = c.cve_id AND current_event.material_hash = c.material_hash
+                       AND current_event.last_match_state
+                       AND (ae.suppress_delivery OR NOT current_event.suppress_delivery)
+                      WHERE c.cve_id = ae.cve_id AND c.material_hash <> ae.material_hash))
+    LIMIT (SELECT @batch_size::int)
+    FOR UPDATE OF ae SKIP LOCKED
+    FOR SHARE OF r SKIP LOCKED
 )
 DELETE FROM alert_events ae USING doomed WHERE ae.id = doomed.id;
 

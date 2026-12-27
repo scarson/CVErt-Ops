@@ -37,7 +37,7 @@ The overlay provides:
 - Production environment defaults (`APP_ENV=production`, `LOG_FORMAT=json`)
 - `COOKIE_SECURE=true` for HTTPS-only cookies
 - Every application setting read from `.env`, except `POSTGRES_PASSWORD` and `DATABASE_URL_MIGRATE`, which stay out of the app container
-- No Mailpit: set `SMTP_HOST` and `SMTP_PORT` to your mail relay. `.env.example` points them at a local trap, and an unset `SMTP_HOST` means `localhost` inside the app container, so email fails until you set it
+- No Mailpit: set `SMTP_HOST` and `SMTP_PORT` to your mail relay. `.env.example` points them at a local trap, which the app container cannot reach. An unset or empty `SMTP_HOST` means that the instance has no mail server: it sends no email, and an email channel fails with an error that says so
 - Host ports on Caddy only (see below)
 
 ### Host Ports
@@ -158,6 +158,8 @@ The cookie is valid for 15 minutes (10 when the browser uses device-bound sessio
 
 On the server itself, `cvert-ops doctor` needs no session.
 
+`POST /api/v1/admin/users/{user_id}/disable` ends an account's access at once, also when it is the only owner of an organization. The organization goes on working for its other members, but nobody can change its SSO, SCIM or MFA settings until the account is enabled again with `POST /api/v1/admin/users/{user_id}/enable`.
+
 ### Prometheus + Grafana
 
 CVErt Ops exposes Prometheus metrics at `/metrics` on a separate port (`METRICS_PORT`, default 9090), with no authentication. In the Compose stack that port has no host mapping, so attach Prometheus to the stack's `cvert-public-net` network and scrape:
@@ -176,7 +178,7 @@ Key metrics to monitor:
 - `cvertops_http_request_duration_seconds` — request latency
 - `cvertops_feed_fetch_duration_seconds` — feed ingestion timing
 - `cvertops_feed_last_success_timestamp` and `cvertops_feed_interval_seconds` — when each feed last succeeded and how often it runs
-- `cvertops_feed_records_left_out_total{feed, reason}` — records that runs left out and went on past: `refused` (the record's data cannot be stored) or `malformed_id` (a custom feed's record with a malformed CVE ID)
+- `cvertops_feed_records_left_out_total{feed, reason}` — records that runs left out and went on past: `refused` (the record's data cannot be stored), `unreadable` (the record's data cannot be read) or `malformed_id` (a custom feed's record with a malformed CVE ID)
 - `cvertops_feed_consecutive_failures` and `cvertops_feed_paused` — how often each feed failed in a row, and whether a site admin has paused it
 - `cvertops_notification_deliveries_total` — delivery success/failure counts
 
@@ -186,7 +188,7 @@ Key metrics to monitor:
 |-----------|-----------|--------|
 | `/readyz` returns non-200 | Any occurrence | Check database and migrations |
 | Feed consecutive failures | > 5, unless a site admin paused the feed | Rule `FeedConsecutiveFailures` in `deploy/grafana/alerts.yml`. Check feed adapter logs, see [Feed Failure Runbook](runbooks/feed-failure.md) |
-| Feed records left out | Any refused record in the last day | Rule `FeedRecordsLeftOut` in `deploy/grafana/alerts.yml`, see [Records Left Out](runbooks/feed-failure.md#records-left-out) |
+| Feed records left out | Any refused or unreadable record in the last day | Rule `FeedRecordsLeftOut` in `deploy/grafana/alerts.yml`, see [Records Left Out](runbooks/feed-failure.md#records-left-out) |
 | Feed last success | Older than two of its intervals plus an hour | Rule `FeedStale` in `deploy/grafana/alerts.yml`, see [Feed Failure Runbook](runbooks/feed-failure.md) |
 | Failed delivery count growing | > 10/hour | Check notification channels, see [Delivery Failure Runbook](runbooks/delivery-failure.md) |
 | Disk usage | > 80% | Run retention cleanup, check `pg_dump` backups |
@@ -202,7 +204,25 @@ CVErt Ops outputs structured JSON logs (`LOG_FORMAT=json`). Ship to your log agg
 
 ### SIEM Forwarding (syslog)
 
-Security events (sign-in failures, lockouts, token reuse, MFA and admin actions) are written to the database, at most 10 a minute for one event type and client address. `serve` also forwards the same events to a syslog collector when `SIEM_SYSLOG_ADDR` is set:
+Security events (sign-in failures, lockouts, token reuse, MFA and admin actions) are written to the database:
+
+- **What a signed-in person did** (every action of a site admin, completed sign-ins, changes to passwords, MFA, API keys and SCIM tokens) is stored before the request is answered, however many there are. If the database cannot store the event of a site admin's action, of an MFA reset or of a forced password reset, the action does not happen and the request gets 500. A configuration reload has already happened by then: its answer says that the event is missing. That event, or the event of any other action that could not be stored, is in the server log with all its details (`security event write failed`, level error), is still sent to syslog and is counted by `cvertops_security_events_write_failed_total`.
+- **Everything else** (events that people who are not signed in can cause, and requests of identity providers) is stored in the background, at most 10 a minute for one event type and client address. Critical events (`auth.account_locked`, `auth.token_reuse_detected`, `auth.api_key_used_after_revocation`) have that limit for each account they name, and a queue of their own, so events about one account never displace those about another. Background writes use at most a quarter of `DB_MAX_CONNS`.
+- **What was left out** is in the log too. Each minute in which events were not stored, because of a limit, a full queue or the database, ends with one event `security.events_left_out` per event type, whose details give the `event_type`, the `count` and the time `since` which it counts. `cvertops_security_events_dropped_total` counts the events left out by a limit or a full queue, `cvertops_security_events_write_failed_total` those the database did not store.
+
+If an account has to be disabled while the database cannot store security events, do in the database what `POST /api/v1/admin/users/{user_id}/disable` does. Connect as the user that runs migrations:
+
+```sql
+BEGIN;
+UPDATE users SET disabled_at = now(), token_version = token_version + 1 WHERE id = '<user id>' AND disabled_at IS NULL;
+DELETE FROM mfa_challenges WHERE user_id = '<user id>' AND challenge_type = 'remember_device';
+UPDATE password_reset_tokens SET used_at = now() WHERE user_id = '<user id>' AND used_at IS NULL;
+COMMIT;
+```
+
+The security event log then has no entry for it: note who did it, when and why.
+
+`serve` also forwards the same events to a syslog collector when `SIEM_SYSLOG_ADDR` is set:
 
 | Setting | Value |
 |---------|-------|
@@ -216,6 +236,19 @@ Security events (sign-in failures, lockouts, token reuse, MFA and admin actions)
 - **When the collector is down.** Up to 1,000 events wait in memory while the server reconnects (after 250 ms at first, then at growing intervals of up to 30 seconds), and are sent in order once the collector is back. Further events are not forwarded. At shutdown the server spends up to 3 seconds sending what is queued. Requests never wait for the collector.
 - **Lost events.** `cvertops_security_events_syslog_dropped_total` counts events that were not forwarded, and the server log records them; alert on any increase. Syslog over UDP or plain TCP has no acknowledgements, so events in flight when a collector dies can be lost without being counted. They are still in the database (`GET /api/v1/admin/security-events`).
 - **Changing it.** Both settings can be reloaded without a restart: set them in the secrets file (`CVERTOPS_SECRETS_FILE`) and reload, as the [secret rotation runbook](runbooks/secret-rotation.md) describes. The previous collector gets up to 3 seconds to take the events already queued for it; what it does not take is counted and logged as lost. Change the environment as well, because a restart reads only that.
+
+## Single Sign-On for an Organization
+
+An organization's owner sets up its connection on the **Single Sign-On** page of the web application. It shows two redirect URIs to register at the organization's identity provider, also before the connection exists:
+
+- Sign-in: `https://your-domain.com/api/v1/auth/oidc/<organization ID>/callback`
+- Linking accounts: `https://your-domain.com/api/v1/auth/oidc/<organization ID>/link-callback`
+
+Register both, exactly as shown and without a wildcard. They stay the same when the connection is deleted and created again. They are built from `EXTERNAL_URL`, so that setting must be the address people open.
+
+- If the provider names its issuer in its answer (the `iss` parameter), it must be exactly the connection's issuer URL, with the same letter case and the same or no trailing slash. Otherwise the sign-in ends with an error page, and the server logs `oidc callback: issuer of the answer` with both values.
+- Only active members of the organization can sign in through its connection. A member links their account first, on the page the settings show.
+- Removing a member removes their links to the connection, and deleting the connection removes everyone's. They link again after they join again or after a connection is created. A deactivated member's link stays and works again when they are reactivated.
 
 ## Security Checklist
 

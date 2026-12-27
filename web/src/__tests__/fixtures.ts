@@ -72,6 +72,13 @@ export function makeInvitation(
   }
 }
 
+/** The answer to an invitation's create or resend; an email_error says that no email went out. */
+export function makeMailedInvitation(
+  overrides: Partial<Schemas['MailedInvitation']> = {},
+): Schemas['MailedInvitation'] {
+  return { ...makeInvitation(), ...overrides }
+}
+
 export function makeGroup(
   overrides: Partial<Schemas['GroupEntry']> = {},
 ): Schemas['GroupEntry'] {

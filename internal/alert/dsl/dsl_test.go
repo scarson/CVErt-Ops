@@ -2144,6 +2144,7 @@ func TestValidate_NeverMatchingEcosystemsLargeLists(t *testing.T) {
 // check runs only on valid ecosystem values, which are short canonical names. A
 // 1 MiB value of colons is refused by its value error alone; checking it would
 // cost time quadratic in its length (seconds per request).
+// A shorter one, within the limit of a value, is quoted.
 func TestValidate_InvalidEcosystemSkipsNeverMatchingCheck(t *testing.T) {
 	t.Parallel()
 	colons := "Debian" + strings.Repeat(":", 1<<20)
@@ -2160,13 +2161,19 @@ func TestValidate_InvalidEcosystemSkipsNeverMatchingCheck(t *testing.T) {
 		}
 		blocking := blockingErrors(errs)
 		if len(blocking) != 1 || blocking[0].Index != 2 || blocking[0].Field != "affected.ecosystem" ||
-			!strings.HasPrefix(blocking[0].Message, `value "Debian:::`) {
+			!strings.HasSuffix(blocking[0].Message, " must not exceed 255 characters") {
 			t.Errorf("errors = %d entries, want one value error at index 2", len(blocking))
 		}
 	}
 
-	// A rule of valid values that no ecosystem satisfies together is still refused.
 	errs, _, _ := dsl.Validate(mustParse(t, ruleJSON("and", pkg, npm,
+		`{"field":"affected.ecosystem","operator":"eq","value":"Debian`+strings.Repeat(":", 200)+`"}`)), false)
+	if blocking := blockingErrors(errs); len(blocking) != 1 || !strings.HasPrefix(blocking[0].Message, `value "Debian:::`) {
+		t.Errorf("200 colons: errors = %+v, want the value error alone", blocking)
+	}
+
+	// A rule of valid values that no ecosystem satisfies together is still refused.
+	errs, _, _ = dsl.Validate(mustParse(t, ruleJSON("and", pkg, npm,
 		`{"field":"affected.ecosystem","operator":"in","value":["Debian:12","Ubuntu"]}`)), false)
 	if found := findError(errs, msgNeverMatches); len(found) != 1 || found[0].Index != -1 {
 		t.Errorf("valid never-matching rule: errors = %+v, want one rule-level %q", errs, msgNeverMatches)

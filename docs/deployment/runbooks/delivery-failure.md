@@ -34,7 +34,11 @@ Each failed delivery includes a `last_error` field. Common errors:
 | `channel lookup failed` with nothing after it | The channel was deleted while the delivery was queued | None: nothing is sent to a deleted channel |
 | `channel lookup failed: …`, `rule name lookup failed: …`, `report name lookup failed: …` or `organization lookup failed: …` | The worker's database read before the send failed on the last attempt; the rest of the text is the database's error | Fix the database error, then retry |
 | `max attempts exceeded` | Delivery exhausted all retries | Fix the underlying issue, then retry |
-| `SMTP error` | Email delivery failure | Check SMTP credentials and server connectivity |
+| `the mail server refused N of M recipients: …` | The mail server refused these addresses for good, for example because a mailbox does not exist. The others have the message, and the delivery is `succeeded`, unless the text says otherwise | Correct the channel's recipients. In `/admin/deliveries`, `last_error` also has the mail server's answers |
+| `the message has not reached N of M recipients: …` | The mail server deferred these addresses (a full mailbox, greylisting), or the connection to it failed. While the delivery is `pending`, it is tried again for them only | See the mail server's answers in `/admin/deliveries` |
+| `no mail server is configured on this instance (SMTP_HOST is not set)` | An email channel on an instance without a mail server | Set `SMTP_HOST` and the other SMTP settings, then retry |
+| `email send: …` | The mail server could not be reached, or refused the sign-in, the sender or the message | Check SMTP credentials and server connectivity |
+| `email send: message: … i/o timeout` or `… EOF` | The mail server had the whole message and did not answer within 30 seconds, or closed the connection. It may have delivered the message, and the next attempt sends it again | If recipients get an email more than once, see what makes the server slow to answer, such as a content filter |
 
 ### 3. Check SMTP Configuration
 
@@ -45,7 +49,7 @@ docker compose -f docker/compose.yml -f docker/compose.prod.yml \
   --profile app --env-file .env exec app /cvert-ops doctor
 ```
 
-The line `smtp_connectivity` says whether the app's container can open a connection to `SMTP_HOST` and `SMTP_PORT`, and the reason if it cannot. It does not sign in or send a message. "SMTP not configured — skipped" means that `SMTP_HOST` is unset, or is `localhost` with no `SMTP_USERNAME`; email then fails in a container.
+The line `smtp_connectivity` says whether the app's container can open a connection to `SMTP_HOST` and `SMTP_PORT`, and the reason if it cannot. It does not sign in or send a message. "SMTP not configured — skipped" means that `SMTP_HOST` is unset or empty: the instance sends no email.
 
 Verify `.env` settings:
 - `SMTP_HOST`, `SMTP_PORT` — correct server and port

@@ -171,6 +171,8 @@ describe('SSOSettingsView', () => {
       expect(mockGET.mock.lastCall![1]).toMatchObject({ params: { path: { org_id: 'org-2' } } })
       expect(getInput('sso-display-name').value).toBe('Globex')
       expect(getInput('sso-client-secret').value).toBe('')
+      expect(getInput('sso-redirect-sign-in').value).toContain('/auth/oidc/org-2/callback')
+      expect(getInput('sso-redirect-link').value).toContain('/auth/oidc/org-2/link-callback')
     })
 
     it('drops the answer to a save that arrives after a switch', async () => {
@@ -206,8 +208,8 @@ describe('SSOSettingsView', () => {
 
     it('shows the redirect URIs to register', () => {
       const origin = window.location.origin
-      expect(getInput('sso-redirect-sign-in').value).toBe(`${origin}/api/v1/auth/oidc/callback`)
-      expect(getInput('sso-redirect-link').value).toBe(`${origin}/api/v1/auth/oidc/link-callback`)
+      expect(getInput('sso-redirect-sign-in').value).toBe(`${origin}/api/v1/auth/oidc/org-1/callback`)
+      expect(getInput('sso-redirect-link').value).toBe(`${origin}/api/v1/auth/oidc/org-1/link-callback`)
       expect(wrapper.text()).toContain('EXTERNAL_URL')
     })
 
@@ -259,6 +261,26 @@ describe('SSOSettingsView', () => {
       await flushPromises()
       expect(bodyText()).not.toContain('Enter ')
       expect(wrapper.find('[aria-invalid="true"]').exists()).toBe(false)
+    })
+
+    it('refuses a value over the limit of the server, and does not cut it', async () => {
+      await fillSetUp()
+      await setInputValue('sso-issuer-url', `https://idp.example.com/${'a'.repeat(2025)}`)
+      await setInputValue('sso-client-id', 'a'.repeat(256))
+      await setInputValue('sso-client-secret', 'a'.repeat(1025))
+      await saveConnection()
+
+      expect(text('sso-issuer-url-error')).toBe('Use at most 2048 characters.')
+      expect(text('sso-client-id-error')).toBe('Use at most 255 characters.')
+      expect(text('sso-client-secret-error')).toBe('Use at most 1024 characters.')
+      expect(mockPOST).not.toHaveBeenCalled()
+
+      mockPOST.mockResolvedValueOnce(ok(makeSSO()))
+      await setInputValue('sso-issuer-url', `https://idp.example.com/${'a'.repeat(2024)}`)
+      await setInputValue('sso-client-id', 'a'.repeat(255))
+      await setInputValue('sso-client-secret', 'a'.repeat(1024))
+      await saveConnection()
+      expect(mockPOST).toHaveBeenCalledOnce()
     })
 
     it('refuses scopes without openid', async () => {
@@ -368,6 +390,17 @@ describe('SSOSettingsView', () => {
         body: { display_name: 'Acme Login' },
       })
       expect(text('sso-form-outcome')).toBe('Saved.')
+    })
+
+    it('does not refuse a stored value over the limit when another one changes', async () => {
+      const client_id = 'a'.repeat(300)
+      await mountWith(makeSSO({ client_id, enabled: false }))
+      mockPATCH.mockResolvedValueOnce(ok(makeSSO({ client_id, enabled: false, display_name: 'Other' })))
+      await setInputValue('sso-display-name', 'Other')
+      await saveConnection()
+
+      expect(mockPATCH.mock.lastCall![1]).toMatchObject({ body: { display_name: 'Other' } })
+      expect(findTestId('sso-client-id-error')).toBeNull()
     })
 
     it('sends nothing when nothing changed', async () => {

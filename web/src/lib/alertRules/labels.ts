@@ -8,6 +8,10 @@ export interface FieldSpec {
   name: FieldName
   type: ValueType
   operators: readonly Operator[]
+  /** The most characters of a value. */
+  maxLength?: number
+  /** The most values of a list. */
+  maxItems?: number
   /** The only values the field takes, where it has such a list. */
   values?: readonly string[]
   /** The values that a colon and a release may follow. */

@@ -61,3 +61,8 @@ The branch merged `origin/dev`, which had gained the provider-identity and name-
 - `CreateSCIMUser` now creates within the tier's member limit under the org's member-slot lock (`requireBelowTierLimit`, `limitedMemberSlots`), the same functions and lock `InviteToOrg` uses. The count includes deactivated members and pending invitations; reactivating a member or linking an existing one needs no free slot, as accepting an invitation does not. The handler's `checkSCIMMemberLimit`/`CountActiveOrgMembers` path is removed; the store is the one place the limit holds, so two concurrent creates cannot both pass.
 - Addresses are trimmed (`store.TrimEmail`) wherever a SCIM method stores or compares one.
 - `AcceptOrgInvitation` keeps the renamed sentinel `ErrInvitationAccepted` (was `ErrInvitationUsed`) to match dev's invitation-mail work.
+
+A later merge brought in the active owner of every organization and one rule for the NUL character:
+
+- A deactivation is refused through `lockMemberToTakeAway`, as a removal is, so an owner whose account is disabled does not count as active. The branch's own lock query and `ErrSCIMSoleOwner` are gone. `lockSCIMMembership` keeps the refusal with the membership, because a request about an exempt or already deactivated owner is answered without it.
+- A NUL character in a SCIM body gets 400 before the values are read, with its place in the body. A PUT or PATCH of a user that deactivates applies in spite of one, and the store leaves the attribute as it is (`decodeSCIMBodyAllowingNUL`).

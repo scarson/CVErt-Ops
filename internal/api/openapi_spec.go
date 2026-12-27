@@ -421,6 +421,11 @@ type specRemoveMemberInput struct {
 	UserID string `path:"user_id" format:"uuid" doc:"User ID"`
 }
 
+// invitationEmailErrorDoc says how the answers of both operations that mail an invitation
+// report an email that did not go out.
+const invitationEmailErrorDoc = "The answer is a success also if no email went out; `email_error` then says why. " +
+	"No answer holds the invitation's link: accepting it proves that the address is the user's. "
+
 // invitationMailLimitDoc describes the refusal both operations that mail an invitation share.
 const invitationMailLimitDoc = "The number of invitation emails in an hour is limited; a request over a limit " +
 	"answers 429 with Retry-After, and nothing is stored or sent."
@@ -431,7 +436,7 @@ type specCreateInvitationInput struct {
 }
 type specCreateInvitationOutput struct {
 	Location string `header:"Location"`
-	Body     invitationEntry
+	Body     mailedInvitation
 }
 
 type specListInvitationsInput struct {
@@ -439,7 +444,7 @@ type specListInvitationsInput struct {
 }
 type specListInvitationsOutput struct {
 	Body struct {
-		Items []invitationEntry `json:"items"`
+		Items []InvitationEntry `json:"items"`
 	}
 }
 
@@ -453,7 +458,7 @@ type specResendInvitationInput struct {
 	ID    string `path:"id" format:"uuid" doc:"Invitation ID"`
 }
 type specResendInvitationOutput struct {
-	Body invitationEntry
+	Body mailedInvitation
 }
 
 func registerOrgsSpecOps(api huma.API) {
@@ -508,15 +513,17 @@ func registerOrgsSpecOps(api huma.API) {
 		Method:      http.MethodDelete,
 		Path:        "/orgs/{org_id}/members/{user_id}",
 		Summary:     "Remove a member from the organization",
+		Description: "Also removes the member's group memberships in the organization and their links to its SSO connection.",
 		Tags:        []string{"Members"},
 	}, noopHandler[specRemoveMemberInput, struct{}]())
 
 	huma.Register(api, huma.Operation{
-		OperationID:   "create-invitation",
-		Method:        http.MethodPost,
-		Path:          "/orgs/{org_id}/invitations",
-		Summary:       "Create an invitation",
-		Description:   "Stores an invitation to one email address and mails it. " + invitationMailLimitDoc,
+		OperationID: "create-invitation",
+		Method:      http.MethodPost,
+		Path:        "/orgs/{org_id}/invitations",
+		Summary:     "Create an invitation",
+		Description: "Stores an invitation to one email address and mails it. " + invitationEmailErrorDoc +
+			invitationMailLimitDoc,
 		Tags:          []string{"Invitations"},
 		DefaultStatus: http.StatusAccepted,
 	}, noopHandler[specCreateInvitationInput, specCreateInvitationOutput]())
@@ -542,8 +549,9 @@ func registerOrgsSpecOps(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        "/orgs/{org_id}/invitations/{id}/resend",
 		Summary:     "Resend an invitation email",
-		Description: "Mails a pending invitation again. " + invitationMailLimitDoc,
-		Tags:        []string{"Invitations"},
+		Description: "Mails a pending invitation again. " + invitationEmailErrorDoc +
+			invitationMailLimitDoc,
+		Tags: []string{"Invitations"},
 	}, noopHandler[specResendInvitationInput, specResendInvitationOutput]())
 }
 
@@ -761,7 +769,9 @@ type specDeleteWatchlistItemInput struct {
 const watchlistCVEItemChangeText = "Rules bound to the watchlist stay active and " +
 	"are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event " +
 	"deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash " +
-	"does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open."
+	"does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. " +
+	"Add CVEs only once every bound rule has the status active: while a rule is activating, its first scan records the CVEs that " +
+	"match, those added meanwhile included, and sends no alert for them."
 
 // watchlistPackageItemChangeText says what a change of a watchlist's package or CPE items does to the rules bound to it.
 const watchlistPackageItemChangeText = "Adding or removing a package or CPE item starts no scan of the CVEs already in " +
@@ -1063,7 +1073,10 @@ func registerAlertRulesSpecOps(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        "/orgs/{org_id}/alert-rules/validate",
 		Summary:     "Validate alert rule DSL",
-		Tags:        []string{"Alert Rules"},
+		Description: "Checks a rule's logic and conditions as create and update check them, and stores nothing. It does not check that watchlist_ids name watchlists of the organization. valid is false when errors holds an entry; index -1 is an error of the rule as a whole. " +
+			"A rule may hold at most 10 text search conditions: fts_query, and contains, starts_with and ends_with on description_primary and affected.package. " +
+			"The same limit holds for a saved search.",
+		Tags: []string{"Alert Rules"},
 	}, noopHandler[specValidateAlertRuleInput, specValidateAlertRuleOutput]())
 
 	huma.Register(api, huma.Operation{
@@ -1163,8 +1176,10 @@ func registerAlertEventsSpecOps(api huma.API) {
 			"must see them does not filter on state. The filters are part of a polling subscription: do not change them between polls that " +
 			"use one stored cursor. since compares the last fire, which a resolve does not move, so since with after can hide a recent " +
 			"resolve of an older fire.\n\n" +
-			"Retention deletes events, open or resolved, whose last fire is older than the org's alert-event retention period, and a " +
-			"deletion has no feed entry, however short the poller's absence. A consumer that keeps a complete local copy reconciles " +
+			"Retention deletes an event once it has been resolved for longer than the org's alert-event retention period, and an open " +
+			"event only if it last fired longer ago than that and can no longer resolve: its rule was deleted or switched off that long " +
+			"ago, its CVE ID no longer exists, or a later open event of the same rule and CVE took its place. A deletion has no feed " +
+			"entry, however short the poller's absence. A consumer that keeps a complete local copy reconciles " +
 			"periodically (reads again without after, matching events by id) instead of trusting its cursor alone.\n\n" +
 			"expand fields describe the rule and the CVE as they are now, not as they were when the event fired. With expand=rule, " +
 			"limit is at most 100. A query string that does not parse (a semicolon separator, a bad percent escape) answers 400.",
@@ -1608,7 +1623,8 @@ func registerSavedSearchesSpecOps(api huma.API) {
 		Path:        "/orgs/{org_id}/saved-searches/{id}/execute",
 		Summary:     "Execute a saved search",
 		Description: "A search whose stored query is not valid answers 422 with errors located in it: at query_json.conditions[i], " +
-			"with the condition's field or the key at fault appended, at query_json.logic or query_json.conditions, or at query_json.",
+			"with the condition's field or the key at fault appended, at query_json.logic or query_json.conditions, or at query_json. " +
+			"A search whose query runs past the time limit answers 503 with problem type urn:cvert:error:search_time_limit: narrow its conditions.",
 		Tags: []string{"Saved Searches"},
 	}, noopHandler[specExecuteSavedSearchInput, specExecuteSavedSearchOutput]())
 }
@@ -1678,10 +1694,12 @@ type specStartSSOLinkOutput struct {
 
 func registerSSOSpecOps(api huma.API) {
 	huma.Register(api, huma.Operation{
-		OperationID:   "create-sso",
-		Method:        http.MethodPost,
-		Path:          "/orgs/{org_id}/sso",
-		Summary:       "Create an SSO connection",
+		OperationID: "create-sso",
+		Method:      http.MethodPost,
+		Path:        "/orgs/{org_id}/sso",
+		Summary:     "Create an SSO connection",
+		Description: "Register two redirect URIs at the identity provider first, exactly and without a wildcard: /api/v1/auth/oidc/{org_id}/callback for sign-in and /api/v1/auth/oidc/{org_id}/link-callback for linking accounts, " +
+			"both after the server's EXTERNAL_URL. They stay the same when the connection is deleted and created again.",
 		Tags:          []string{"SSO"},
 		DefaultStatus: http.StatusCreated,
 	}, noopHandler[specCreateSSOInput, specCreateSSOOutput]())
@@ -1707,6 +1725,7 @@ func registerSSOSpecOps(api huma.API) {
 		Method:      http.MethodDelete,
 		Path:        "/orgs/{org_id}/sso",
 		Summary:     "Delete SSO connection",
+		Description: "Also removes the links between members' accounts and identities at its provider.",
 		Tags:        []string{"SSO"},
 	}, noopHandler[specDeleteSSOInput, struct{}]())
 
@@ -1742,7 +1761,7 @@ func registerSSOSpecOps(api huma.API) {
 		Summary:     "Start linking the caller's account to an identity at the org's SSO provider",
 		Description: "A user whose account has a password sends current_password. One whose account has none must have signed in at most 10 minutes ago; otherwise the answer is 403 with problem type " +
 			problemTypeRecentSignInRequired + ": sign out, sign in again and repeat the request. " +
-			"The answer sets a cookie that lets this browser session finish this link once, within 5 minutes. The provider returns the browser to /auth/oidc/link-callback, which sends it on to the web app's link page.",
+			"The answer sets a cookie that lets this browser session finish this link once, within 5 minutes. The provider returns the browser to /api/v1/auth/oidc/{org_id}/link-callback, which sends it on to the web app's link page.",
 		Tags: []string{"SSO"},
 	}, noopHandler[specStartSSOLinkInput, specStartSSOLinkOutput]())
 }
@@ -1875,6 +1894,7 @@ func registerAISpecOps(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        "/orgs/{org_id}/ai/nl-search",
 		Summary:     "Natural language CVE search",
+		Description: "A search whose query runs past the time limit answers 503 with problem type urn:cvert:error:search_time_limit: ask for less.",
 		Tags:        []string{"AI"},
 	}, noopHandler[struct {
 		OrgID  string `path:"org_id" format:"uuid"`

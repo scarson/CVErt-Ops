@@ -451,11 +451,11 @@ func TestSCIMDeactivation_SoleOwnerUnderConcurrency(t *testing.T) {
 				defer close(finished)
 				done <- tc.deactivate(org.ID, second, email)
 			}()
-			s.WaitForLockWait(t, ctx, "LockSCIMDeactivation", finished)
+			s.WaitForLockWait(t, ctx, "LockMemberAndActiveOwners", finished)
 			mustCommit(t, other)
 			<-finished
-			if err := <-done; !errors.Is(err, store.ErrSCIMSoleOwner) {
-				t.Errorf("error = %v, want ErrSCIMSoleOwner", err)
+			if err := <-done; !errors.Is(err, store.ErrSoleOwner) {
+				t.Errorf("error = %v, want ErrSoleOwner", err)
 			}
 			owners, err := s.CountActiveOrgOwners(ctx, org.ID)
 			if err != nil {

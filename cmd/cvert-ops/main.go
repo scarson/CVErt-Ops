@@ -113,34 +113,15 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	logger := newLogger(cfg, os.Stderr)
 	slog.SetDefault(logger)
 
-	db, err := newPool(cmd.Context(), cfg)
+	ctx, stop := shutdownContext(cmd.Context())
+	defer stop()
+
+	db, err := newPool(ctx, cfg)
 	if err != nil {
 		return fmt.Errorf("database: %w", err)
 	}
 	defer closePool(db)
-
-	// Auto-migrate: run pending migrations before starting the server.
-	// Skippable for operators who run migrations via a separate init container.
-	skipMigrate, _ := cmd.Flags().GetBool("skip-auto-migrate")
-	if !skipMigrate {
-		slog.Info("auto-migrate: running pending migrations")
-		if err := autoMigrate(cmd.Context(), cfg); err != nil {
-			return fmt.Errorf("auto-migrate: %w", err)
-		}
-	} else {
-		slog.Info("auto-migrate: skipped (--skip-auto-migrate)")
-	}
-
 	st := store.New(db)
-	if err := ensureStartupEncryptionSentinel(cmd.Context(), st, cfg); err != nil {
-		return err
-	}
-
-	// Register DB pool metrics collector so Prometheus can scrape pool utilization.
-	prometheus.MustRegister(metrics.NewDBPoolCollector(poolStatter{db}))
-
-	ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
 
 	// Hot-reloadable config holder — seeded from startup config, updated by
 	// SIGHUP or admin API. Passed to components that need live secret rotation.
@@ -152,9 +133,29 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	applyReload := reloadApplier(configHolder, eventWriter)
 
 	// SIGHUP handler for config hot-reload (Unix only).
-	// This is a SEPARATE signal handler — do NOT add SIGHUP to the NotifyContext above.
+	// This is a SEPARATE signal handler — do NOT add SIGHUP to the shutdownContext above.
+	// Registered before the migration, which the signal would otherwise cut off.
 	stopSIGHUP := config.StartSIGHUPHandler(configHolder, cfg.SecretsFile, applyReload)
 	defer stopSIGHUP()
+
+	// Auto-migrate: run pending migrations before starting the server.
+	// Skippable for operators who run migrations via a separate init container.
+	skipMigrate, _ := cmd.Flags().GetBool("skip-auto-migrate")
+	if !skipMigrate {
+		slog.Info("auto-migrate: running pending migrations")
+		if err := autoMigrate(ctx, cfg); err != nil {
+			return fmt.Errorf("auto-migrate: %w", err)
+		}
+	} else {
+		slog.Info("auto-migrate: skipped (--skip-auto-migrate)")
+	}
+
+	if err := ensureStartupEncryptionSentinel(ctx, st, cfg); err != nil {
+		return err
+	}
+
+	// Register DB pool metrics collector so Prometheus can scrape pool utilization.
+	prometheus.MustRegister(metrics.NewDBPoolCollector(poolStatter{db}))
 
 	// Start embedded worker pool. Runs until ctx is cancelled, at which point
 	// in-flight jobs complete and the goroutines exit. The goroutine is
@@ -355,32 +356,32 @@ func runWorker(cmd *cobra.Command, _ []string) error {
 	if err := validateConfig(cfg); err != nil {
 		return err
 	}
-	// The standalone worker has no reload holder: it decrypts webhook signing
-	// secrets with the keys it started with.
-	signingKeys, err := startupSigningKeys(cfg)
-	if err != nil {
-		return fmt.Errorf("webhook signing secret keys: %w", err)
-	}
 
 	logger := newLogger(cfg, os.Stderr)
 	slog.SetDefault(logger)
 
-	db, err := newPool(cmd.Context(), cfg)
+	ctx, stop := shutdownContext(cmd.Context())
+	defer stop()
+
+	// Hot-reloadable config holder, as in serve: SIGHUP updates it, and the delivery worker
+	// reads the mail server and the signing secret keys from it.
+	configHolder := config.NewHolder(config.LoadFromConfig(cfg))
+	stopSIGHUP := config.StartSIGHUPHandler(configHolder, cfg.SecretsFile, func() { applyLogLevel(configHolder.Load()) })
+	defer stopSIGHUP()
+
+	db, err := newPool(ctx, cfg)
 	if err != nil {
 		return fmt.Errorf("database: %w", err)
 	}
 	defer closePool(db)
 
 	st := store.New(db)
-	if err := ensureStartupEncryptionSentinel(cmd.Context(), st, cfg); err != nil {
+	if err := ensureStartupEncryptionSentinel(ctx, st, cfg); err != nil {
 		return err
 	}
 
 	// Register DB pool metrics collector so Prometheus can scrape pool utilization.
 	prometheus.MustRegister(metrics.NewDBPoolCollector(poolStatter{db}))
-
-	ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
 
 	genericConfigs := loadGenericFeeds(cfg)
 
@@ -426,7 +427,7 @@ func runWorker(cmd *cobra.Command, _ []string) error {
 		RetentionEnabled:    cfg.RetentionCleanupEnabled,
 
 		DigestStatementTimeoutMS: cfg.DBLongStatementTimeoutMS,
-	}, notify.FixedSMTP(notify.SmtpConfig(cfg.SMTP())), cfg.ExternalURL, signingKeys)
+	}, reloadableSMTP(configHolder), cfg.ExternalURL, reloadableSigningKeys(configHolder))
 	alertEval.SetDispatcher(dispatcher)
 	deliveryWorker.SetDispatcher(dispatcher)
 	deliveryDone := make(chan struct{})
@@ -680,21 +681,27 @@ func migrateCmd() *cobra.Command {
 	}
 }
 
-func runMigrate(_ *cobra.Command, _ []string) error {
+// shutdownContext returns a context that ends when the process gets SIGTERM, SIGINT or one of
+// more. The signals then have their default effect again, so a second one ends the process at
+// once.
+func shutdownContext(parent context.Context, more ...os.Signal) (context.Context, context.CancelFunc) {
+	ctx, stop := signal.NotifyContext(parent, append(more, syscall.SIGTERM, syscall.SIGINT)...)
+	context.AfterFunc(ctx, stop)
+	return ctx, stop
+}
+
+func runMigrate(cmd *cobra.Command, _ []string) error {
 	cfg, err := config.LoadMigration()
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
 
+	// A closed terminal sends SIGHUP, and this command has nothing to reload.
+	ctx, stop := shutdownContext(cmd.Context(), syscall.SIGHUP)
+	defer stop()
+
 	slog.Info("running migrations")
-
-	db, err := openMigrateDB(cfg.URL())
-	if err != nil {
-		return err
-	}
-	defer db.Close() //nolint:errcheck
-
-	return migrateUp(db)
+	return migrateDatabase(ctx, cfg.URL())
 }
 
 // autoMigrate acquires a Postgres advisory lock and runs pending migrations.
@@ -710,6 +717,13 @@ func autoMigrate(ctx context.Context, cfg *config.Config) error {
 	if cfg.DatabaseURLMigrate != "" {
 		migrateURL = cfg.DatabaseURLMigrate
 	}
+	return migrateDatabase(ctx, migrateURL)
+}
+
+// migrateDatabase runs the pending migrations of the database at migrateURL under an advisory
+// lock, so that processes which start together migrate one after the other. When ctx ends it
+// finishes the migration that is running and stops with an error (migrateUp).
+func migrateDatabase(ctx context.Context, migrateURL string) error {
 	db, err := openMigrateDB(migrateURL)
 	if err != nil {
 		return err
@@ -726,15 +740,44 @@ func autoMigrate(ctx context.Context, cfg *config.Config) error {
 		return fmt.Errorf("ping: %w", err)
 	}
 
-	// Acquire advisory lock — blocks until available, released on disconnect.
+	// Acquire advisory lock — waits until available, released on disconnect.
 	// There is no explicit unlock: the migration driver holds the pool's only
 	// connection until it closes, and closing it ends the session.
-	// hashtext('cvertops-migrate') returns a stable int32.
-	if _, err := db.ExecContext(ctx, "SELECT pg_advisory_lock(hashtext('cvertops-migrate'))"); err != nil {
+	if err := lockMigrations(ctx, db); err != nil {
 		return fmt.Errorf("acquire migration lock: %w", err)
 	}
 
-	return migrateUp(db)
+	return migrateUp(ctx, db)
+}
+
+// migrationLockPoll is how often a process that waits for the migration lock asks for it.
+const migrationLockPoll = 500 * time.Millisecond
+
+// lockMigrations takes the migration lock for db's session once no other process has it. It
+// asks again and again: a session that waits inside pg_advisory_lock keeps a snapshot open,
+// and CREATE INDEX CONCURRENTLY in the process that has the lock waits for every open
+// snapshot, so the two would wait for each other until Postgres ends one of them.
+func lockMigrations(ctx context.Context, db *sql.DB) error {
+	ticker := time.NewTicker(migrationLockPoll)
+	defer ticker.Stop()
+	for waiting := false; ; waiting = true {
+		var locked bool
+		// hashtext('cvertops-migrate') returns a stable int32.
+		if err := db.QueryRowContext(ctx, "SELECT pg_try_advisory_lock(hashtext('cvertops-migrate'))").Scan(&locked); err != nil {
+			return err
+		}
+		if locked {
+			return nil
+		}
+		if !waiting {
+			slog.Info("waiting for another process to finish its migrations")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }
 
 // openMigrateDB opens a database/sql connection for running migrations.
@@ -752,21 +795,17 @@ func openMigrateDB(migrateURL string) (*sql.DB, error) {
 }
 
 // migrateUp applies all pending migrations on the given database connection,
-// then closes db.
-func migrateUp(db *sql.DB) error {
-	src, err := iofs.New(migrations.FS, ".")
+// then closes db. When ctx ends, the migration that is running goes on to its end, so that it
+// is not left half applied and the schema version not marked dirty; no other one starts, and
+// migrateUp returns an error if any is missing.
+func migrateUp(ctx context.Context, db *sql.DB) error {
+	latest, err := migrations.LatestVersion()
 	if err != nil {
-		return fmt.Errorf("migration source: %w", err)
+		return fmt.Errorf("embedded migrations: %w", err)
 	}
-
-	driver, err := migratepg.WithInstance(db, &migratepg.Config{MultiStatementEnabled: true})
+	m, err := newMigrator(db)
 	if err != nil {
-		return fmt.Errorf("migration driver: %w", err)
-	}
-
-	m, err := migrate.NewWithInstance("iofs", src, "postgres", driver)
-	if err != nil {
-		return fmt.Errorf("migrate init: %w", err)
+		return err
 	}
 	defer func() {
 		if srcErr, dbErr := m.Close(); srcErr != nil || dbErr != nil {
@@ -774,13 +813,46 @@ func migrateUp(db *sql.DB) error {
 		}
 	}()
 
-	if err := m.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
-		return fmt.Errorf("migrate up: %w", err)
+	defer context.AfterFunc(ctx, func() {
+		slog.Warn("stopping after the running migration; a second signal stops it at once and can leave the schema version dirty")
+	})()
+
+	// One migration at a time, so that the process can stop between two of them.
+	for {
+		version, dirty, err := m.Version()
+		if err != nil && !errors.Is(err, migrate.ErrNilVersion) {
+			return fmt.Errorf("read schema version: %w", err)
+		}
+		if err == nil && !dirty && version == uint(latest) { //nolint:gosec // G115: a version from a file name, never negative
+			slog.Info("migrations complete", "version", version)
+			return nil
+		}
+		if ctx.Err() != nil {
+			return fmt.Errorf("stopped by a signal at schema version %d of %d: run it again to apply the rest", version, latest)
+		}
+		if err := m.Steps(1); err != nil {
+			return fmt.Errorf("migrate up: %w", err)
+		}
+	}
+}
+
+// newMigrator returns a migrator from the embedded migrations to db.
+func newMigrator(db *sql.DB) (*migrate.Migrate, error) {
+	src, err := iofs.New(migrations.FS, ".")
+	if err != nil {
+		return nil, fmt.Errorf("migration source: %w", err)
 	}
 
-	ver, _, _ := m.Version() //nolint:errcheck
-	slog.Info("migrations complete", "version", ver)
-	return nil
+	driver, err := migratepg.WithInstance(db, &migratepg.Config{MultiStatementEnabled: true})
+	if err != nil {
+		return nil, fmt.Errorf("migration driver: %w", err)
+	}
+
+	m, err := migrate.NewWithInstance("iofs", src, "postgres", driver)
+	if err != nil {
+		return nil, fmt.Errorf("migrate init: %w", err)
+	}
+	return m, nil
 }
 
 // ── import-bulk ───────────────────────────────────────────────────────────────
@@ -788,10 +860,9 @@ func migrateUp(db *sql.DB) error {
 func importBulkCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "import-bulk",
-		Short: "Import a local bulk data file for a feed source (Phase 2)",
+		Short: "Import a local bulk data file for a feed source (not built: always fails)",
 		RunE: func(_ *cobra.Command, _ []string) error {
-			slog.Info("import-bulk not yet implemented — coming in Phase 2")
-			return nil
+			return errors.New("import-bulk is not built and imported nothing: the scheduled feeds load the CVE data from their sources")
 		},
 	}
 }

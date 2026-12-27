@@ -33,6 +33,10 @@ docker compose -f docker/compose.yml -f docker/compose.prod.yml \
 
 **Check the retention settings.** The server does not start when a retention window (`RETENTION_*_DAYS`, `RETENTION_JOB_QUEUE_HOURS`, `AI_LOG_RETENTION_DAYS`) is 0 or below -1. Set -1 to keep that data for ever, or how long to keep it. It also does not start when `RETENTION_MAX_RUNTIME_SECONDS` is outside 1 to 540. The first cleanup runs within seconds of the start and deletes everything past its window, so set the windows before you start the new version.
 
+**Check `SMTP_HOST`.** An unset or empty `SMTP_HOST` means that the instance has no mail server. The default used to be `localhost`. If your mail server runs on the same host and you relied on that default, set `SMTP_HOST=localhost` before you start the new version, or no email is sent. The `smtp_connectivity` check of the doctor connects to every mail server that is set, `localhost` included.
+
+**Check `SMTP_PORT` if it is 25.** Emails go to the port that is set. Earlier versions tried port 587 first when it was 25, and with `SMTP_TLS=true` tried only 587. If your mail server listens on 587, set that.
+
 **If the upgrade includes migration 74** (the database is at version 73 or lower), first stop every `serve` and `worker` process that uses the database, on every host. Migration 74 stores each alert's delivery payload on its alert event. A process of the earlier version that runs after the migration writes events without a payload, and an alert whose delivery was not queued is then never recovered. An alert that was already waiting for recovery before the upgrade is not recovered either. For the Compose install, stop the app and let it finish its work:
 
 ```bash
@@ -47,7 +51,9 @@ docker compose -f docker/compose.yml -f docker/compose.prod.yml \
   --profile app --env-file .env up -d
 ```
 
-Migrations run automatically on startup. The app acquires an advisory lock to prevent multiple instances from migrating concurrently.
+Migrations run automatically on startup. Of several processes that start together, one migrates and the others wait for it (`waiting for another process to finish its migrations`).
+
+If you stop the app while it migrates, it finishes the migration that is running and exits with `stopped by a signal at schema version …`; the next start applies the rest. `cvert-ops migrate` does the same. A process manager that kills the app before the migration has finished (after 90 seconds under the Compose files, and after 30 by default in Kubernetes) leaves it half done: see [A Migration That Did Not Finish](#a-migration-that-did-not-finish).
 
 ### 4. Verify the Upgrade
 
@@ -76,6 +82,28 @@ docker compose -f docker/compose.yml -f docker/compose.prod.yml \
 All doctor checks should return `pass`.
 
 Some releases change how a CVE's material hash is computed; the release notes say which. Stored CVEs then get a new hash when a feed next updates them, and an alert rule that already fired for such a CVE can fire for it once more.
+
+## A Migration That Did Not Finish
+
+A migration that fails, or whose process is killed, leaves the schema version marked dirty. Until the mark is cleared, `cvert-ops migrate` and every start of `serve` stop with `Dirty database version N. Fix and force version.`, and the doctor's migration check fails. The mark is there because the statements of a migration take effect one by one: some of migration N's can be in place and others not. Only the attempt that failed logs the reason.
+
+If the migration was meant to upgrade a database you have just backed up, restoring the backup and starting again is the simplest way out. Otherwise:
+
+1. Stop every `serve` and `worker` process, so that none starts a migration or uses a half-changed schema. Then check that the database is not still working on the migration, because it goes on with a statement such as `CREATE INDEX CONCURRENTLY` after the process that sent it was killed: `SELECT pid, state, query FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid();` must list none of the migration's statements. Wait for such a statement to end, or end it with `SELECT pg_cancel_backend(<pid>);`.
+2. Find the version and the reason. Connect to the database as the user that runs migrations: `SELECT version, dirty FROM schema_migrations;`. The reason is in the log of the first failed start, as `migrate up: …`.
+3. Remove the reason, such as a full disk, a lock another session holds, or data that a new constraint refuses. If this page or the migration's file names the case, follow that.
+4. Open `migrations/<N>_….up.sql` of the version you upgraded to and compare it with the database (`\d <table>` in `psql`) to see which statements took effect. Statements between `BEGIN` and `COMMIT` take effect together or not at all. A `CREATE INDEX CONCURRENTLY` that was cut off leaves an invalid index, which `SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;` lists: `DROP INDEX CONCURRENTLY` it.
+5. Set the version to what the database really is:
+   - **All statements took effect:** `UPDATE schema_migrations SET dirty = false;`
+   - **None did:** `UPDATE schema_migrations SET version = <N - 1>, dirty = false;` (if N is 1, delete the database and create it again instead)
+   - **Some did:** undo them by hand, with the matching statements of `migrations/<N>_….down.sql`, then set the version as if none did. A statement that can run twice, such as one with `IF NOT EXISTS`, need not be undone.
+6. Start the server, or run `cvert-ops migrate`, again.
+
+Clearing the mark without step 4 can leave out a part of the schema that no later migration adds.
+
+## Emails to Several Recipients
+
+An email delivery that reached some of its channel's recipients has status `succeeded`, and its `last_error` names the others. Earlier versions ended such a delivery as `failed`, and nobody got the message. If you watch deliveries by their status alone, look at `last_error` too.
 
 ## Accounts Whose Emails Differ Only in Case
 
@@ -132,6 +160,43 @@ Migrations change none of them, because only their owner knows what the list was
    ```
 2. Have a member of each organization open the rule or the search in the web application, choose **Edit**, and give the list its items or remove the condition. The page names the condition at fault. With the API, send the corrected `conditions` or `query_json` with `PATCH`.
 3. A rule in status `error` stays there when it is corrected. Choose **Activate** on its page, or send `"enabled": true` with the correction.
+
+## Single Sign-On Redirect URIs
+
+Each organization has two addresses of its own for single sign-on: one address per organization for sign-in and one for linking accounts. **An organization with a connection must register them at its identity provider. Until it does, nobody can sign in or link an account through the connection**, because the provider refuses the address or sends the browser to one that answers 404. Other ways to sign in are not affected, and members keep their links.
+
+1. Before the upgrade, connect to the database as the user that runs migrations and list the organizations that have a connection. The first line lets a user that is not a superuser see every organization's rows; without it the list is empty.
+   ```sql
+   SET app.bypass_rls = 'on';
+   SELECT o.id, o.name, c.issuer_url FROM sso_connections c JOIN organizations o ON o.id = c.org_id;
+   ```
+2. At the identity provider of each one, add both redirect URIs to the application, with your `EXTERNAL_URL` and the ID from the first column:
+   - `https://your-domain.com/api/v1/auth/oidc/<organization ID>/callback`
+   - `https://your-domain.com/api/v1/auth/oidc/<organization ID>/link-callback`
+
+   Register them exactly, without a wildcard. After the upgrade, the organization's single sign-on settings show them with copy buttons. Where they go:
+
+   | Provider | Place |
+   |---|---|
+   | Okta | Admin Console, **Applications** > **Applications**, the application, **General** tab, **Edit**: **Sign-in redirect URIs** |
+   | Microsoft Entra ID | Entra admin center, **App registrations**, the application, **Authentication**: **Add Redirect URI**, platform **Web** |
+   | Keycloak | Admin Console, the realm, **Clients**, the client, **Settings** tab: **Valid redirect URIs** |
+   | Google Workspace | Google Cloud console, **Google Auth Platform** > **Clients**, the client: **Authorized redirect URIs**. Google says that a change can take from 5 minutes to a few hours. |
+
+3. After the upgrade, remove `/api/v1/auth/oidc/callback` and `/api/v1/auth/oidc/link-callback` from the application at the provider, and any wildcard that stood for them. The server does not answer there.
+4. After the upgrade, remove the links that belong to no membership. Removing a member removes their links, and deleting a connection removes all of its links, but the upgrade does not change links stored before it. Connect as in step 1. Where it can see no connection at all, the statement removes nothing.
+   ```sql
+   BEGIN;
+   SET LOCAL app.bypass_rls = 'on';
+   DELETE FROM user_identities i WHERE i.provider LIKE 'oidc:%'
+     AND EXISTS (SELECT 1 FROM sso_connections)
+     AND NOT EXISTS (
+       SELECT 1 FROM sso_connections c JOIN org_members m ON m.org_id = c.org_id
+       WHERE i.provider = 'oidc:' || c.id AND m.user_id = i.user_id);
+   COMMIT;
+   ```
+
+Only active members of the organization can sign in through its connection.
 
 ## Rollback Procedure
 

@@ -276,7 +276,7 @@ func (srv *Server) checkComponentsHandler(w http.ResponseWriter, r *http.Request
 	r.Body = io.NopCloser(bytes.NewReader(body))
 
 	var req CheckRequest
-	if !decodeJSON(w, r, &req) {
+	if !decodeJSON(w, r, &req, "items") {
 		return
 	}
 	if len(req.Items) == 0 {

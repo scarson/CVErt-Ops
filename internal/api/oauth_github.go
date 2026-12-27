@@ -48,6 +48,9 @@ func (srv *Server) fetchGitHubAccount(ctx context.Context, client *http.Client) 
 	return &user, emails, nil
 }
 
+// gitHubCallbackPath is where GitHub sends the person back.
+const gitHubCallbackPath = "/api/v1/auth/oauth/github/callback"
+
 // githubInitHandler handles GET /api/v1/auth/oauth/github.
 // Ends the browser session the access cookie names, generates state, sets the
 // oauth_state cookie, and redirects to GitHub's authorize URL.
@@ -56,7 +59,7 @@ func (srv *Server) githubInitHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "GitHub OAuth not configured", http.StatusNotImplemented)
 		return
 	}
-	state, err := generateOAuthState()
+	state, err := newSignInState(gitHubStatePurpose)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "github oauth init: generate state", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
@@ -65,7 +68,7 @@ func (srv *Server) githubInitHandler(w http.ResponseWriter, r *http.Request) {
 	if !srv.endSessionBeforeProviderSignIn(w, r) {
 		return
 	}
-	srv.setStateCookie(w, state)
+	srv.setStateCookie(w, state, gitHubCallbackPath)
 	http.Redirect(w, r, srv.ghOAuth.AuthCodeURL(state), http.StatusFound)
 }
 
@@ -80,8 +83,7 @@ func (srv *Server) githubCallbackHandler(w http.ResponseWriter, r *http.Request)
 	}
 
 	// 1. Validate CSRF state.
-	state := r.URL.Query().Get("state")
-	if err := srv.validateStateCookie(r, w, state); err != nil {
+	if err := srv.takeSignInState(w, r, gitHubCallbackPath, gitHubStatePurpose); err != nil {
 		http.Error(w, "invalid state: "+err.Error(), http.StatusBadRequest)
 		return
 	}

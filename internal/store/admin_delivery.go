@@ -107,16 +107,19 @@ func (s *Store) AdminGetDeliveryByID(ctx context.Context, id uuid.UUID) (*genera
 	return &row, nil
 }
 
-// AdminRetryDelivery retries a single failed delivery. Returns the number of rows affected.
-func (s *Store) AdminRetryDelivery(ctx context.Context, id uuid.UUID) (int64, error) {
+// AdminRetryDelivery retries a single failed delivery. Returns the number of rows affected. If
+// that is not zero, the events are stored in the same transaction.
+func (s *Store) AdminRetryDelivery(ctx context.Context, id uuid.UUID, events ...InsertSecurityEventParams) (int64, error) {
 	var n int64
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
 		result, err := q.AdminRetryDelivery(ctx, id)
 		if err != nil {
 			return err
 		}
-		n, err = result.RowsAffected()
-		return err
+		if n, err = result.RowsAffected(); err != nil || n == 0 {
+			return err
+		}
+		return insertSecurityEvents(ctx, q, events...)
 	})
 	if err != nil {
 		return 0, fmt.Errorf("admin retry delivery: %w", err)
@@ -125,15 +128,18 @@ func (s *Store) AdminRetryDelivery(ctx context.Context, id uuid.UUID) (int64, er
 }
 
 // AdminBulkRetryFailed retries up to limit failed deliveries. Returns the number of rows affected.
-func (s *Store) AdminBulkRetryFailed(ctx context.Context, limit int) (int64, error) {
+// If events is not nil, the events it returns for that number are stored in the same transaction.
+func (s *Store) AdminBulkRetryFailed(ctx context.Context, limit int, events func(rowsAffected int64) []InsertSecurityEventParams) (int64, error) {
 	var n int64
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
 		result, err := q.AdminBulkRetryFailed(ctx, clampInt32(int32(limit), 1, 10000)) //nolint:gosec // limit bounded by parseLimitParam [1,1000]
 		if err != nil {
 			return err
 		}
-		n, err = result.RowsAffected()
-		return err
+		if n, err = result.RowsAffected(); err != nil || events == nil {
+			return err
+		}
+		return insertSecurityEvents(ctx, q, events(n)...)
 	})
 	if err != nil {
 		return 0, fmt.Errorf("admin bulk retry failed: %w", err)

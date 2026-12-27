@@ -12,6 +12,7 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/merge"
+	"github.com/scarson/cvert-ops/internal/secure"
 	"github.com/scarson/cvert-ops/internal/store"
 )
 
@@ -20,8 +21,16 @@ import (
 // rebuild keeps that job from its first run to its last, so a request made while one is
 // in progress gets 409.
 func (srv *Server) adminReindexHandler(w http.ResponseWriter, r *http.Request) {
-	lockKey := "system:reindex"
-	jobID, err := srv.store.EnqueueJob(r.Context(), merge.SearchReindexQueue, 0, json.RawMessage(`{}`), &lockKey, merge.SearchReindexMaxAttempts, nil)
+	var event secure.Event
+	jobID, err := srv.store.AdminEnqueueJob(r.Context(), store.AdminJob{
+		Queue:       merge.SearchReindexQueue,
+		Payload:     json.RawMessage(`{}`),
+		LockKey:     "system:reindex",
+		MaxAttempts: merge.SearchReindexMaxAttempts,
+	}, func(jobID uuid.UUID) []store.InsertSecurityEventParams {
+		event = actionEvent(r, secure.EventAdminReindexStarted, nil, map[string]any{"job_id": jobID.String()})
+		return []store.InsertSecurityEventParams{event.StoreParams()}
+	})
 	if err != nil {
 		slog.ErrorContext(r.Context(), "admin reindex: enqueue", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
@@ -31,6 +40,7 @@ func (srv *Server) adminReindexHandler(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusConflict, "reindex job already pending")
 		return
 	}
+	srv.eventWriter.Stored(event)
 	writeJSON(w, http.StatusAccepted, map[string]string{"job_id": jobID.String()})
 }
 

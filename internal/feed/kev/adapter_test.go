@@ -1390,3 +1390,44 @@ func TestFetch_InvalidCursor(t *testing.T) {
 		t.Errorf("error = %q, want it to contain 'parse cursor'", err.Error())
 	}
 }
+
+// parseKEV reads a catalogue and returns its patches and the cursor of the next run.
+func parseKEV(body io.Reader, stored Cursor) ([]feed.CanonicalPatch, Cursor, error) {
+	catalogue, err := parseCatalogue(body, stored)
+	if err != nil {
+		return nil, Cursor{}, err
+	}
+	return catalogue.patches, catalogue.next, nil
+}
+
+// A feed without a complete array of vulnerabilities is reported as incomplete, so that the
+// run fails: a catalogue that has moved to another key would go unnoticed otherwise.
+func TestParseCatalogue_Incomplete(t *testing.T) {
+	defaultlog.Replace(t, slog.DiscardHandler)
+	const good = `{"cveID":"CVE-2026-0001"}`
+	stored := Cursor{CatalogVersion: "1", PatchVersion: patchVersion}
+	for _, tt := range []struct {
+		name, body     string
+		wantPatches    int
+		wantIncomplete bool
+	}{
+		{"complete", `{"catalogVersion":"2","vulnerabilities":[` + good + `]}`, 1, false},
+		{"unchanged", `{"catalogVersion":"1","vulnerabilities":[` + good + `]}`, 0, false},
+		{"malformed JSON", `{"catalogVersion":"2","vulnerabilities":[` + good + `,{BAD}]}`, 1, true},
+		{"another key", `{"catalogVersion":"2","entries":[` + good + `]}`, 0, true},
+		{"null", `{"catalogVersion":"2","vulnerabilities":null}`, 0, true},
+		{"an object", `{"catalogVersion":"2","vulnerabilities":{"a":[` + good + `]}}`, 0, true},
+	} {
+		catalogue, err := parseCatalogue(strings.NewReader(tt.body), stored)
+		if err != nil {
+			t.Errorf("%s: %v", tt.name, err)
+			continue
+		}
+		if len(catalogue.patches) != tt.wantPatches || (catalogue.incomplete != nil) != tt.wantIncomplete {
+			t.Errorf("%s: %d patches, incomplete %v; want %d and %v", tt.name, len(catalogue.patches), catalogue.incomplete, tt.wantPatches, tt.wantIncomplete)
+		}
+		if tt.wantIncomplete && catalogue.next != stored {
+			t.Errorf("%s: next cursor %+v, want the stored one", tt.name, catalogue.next)
+		}
+	}
+}

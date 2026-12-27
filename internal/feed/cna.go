@@ -45,20 +45,20 @@ func ParseCNAAffected(raw json.RawMessage, cveID string) []CNAAffected {
 	}
 	var entries []json.RawMessage
 	if err := json.Unmarshal(raw, &entries); err != nil {
-		slog.Warn("skipping malformed CNA affected array", "cve_id", cveID, "error", err)
+		slog.Warn("skipping malformed CNA affected array", "cve_id", cveID, "error", WithoutValues(err))
 		return nil
 	}
 	var out []CNAAffected
 	for _, rawEntry := range entries {
 		var e cve5AffectedEntry
 		if err := json.Unmarshal(rawEntry, &e); err != nil {
-			slog.Warn("skipping malformed CNA affected entry", "cve_id", cveID, "error", err)
+			slog.Warn("skipping malformed CNA affected entry", "cve_id", cveID, "error", WithoutValues(err))
 			continue
 		}
 		versions, err := parseCNAVersions(e.Versions)
 		defaultStatus := cleanCNAString(e.DefaultStatus)
 		if err != nil {
-			slog.Warn("skipping malformed CNA versions", "cve_id", cveID, "error", err)
+			slog.Warn("skipping malformed CNA versions", "cve_id", cveID, "error", WithoutValues(err))
 			defaultStatus = ""
 		}
 		entry := CNAAffected{

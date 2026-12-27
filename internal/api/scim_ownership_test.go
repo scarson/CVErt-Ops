@@ -487,7 +487,11 @@ func TestSCIMUpdateUser_UnstorableValue(t *testing.T) {
 					attrs[tc.attr] = tc.value
 					resp := write.send(t, env, userID, email, attrs)
 					if active {
-						requireSCIMError(t, resp, http.StatusBadRequest, "invalidValue", tc.attr)
+						refused := tc.attr
+						if write.name == "PATCH with a path" && strings.Contains(tc.value, "\x00") {
+							refused = "].value " + holdsNullCharacter // refused by its place in the body
+						}
+						requireSCIMError(t, resp, http.StatusBadRequest, "invalidValue", refused)
 					} else {
 						assert.Equal(t, http.StatusOK, resp.StatusCode)
 					}

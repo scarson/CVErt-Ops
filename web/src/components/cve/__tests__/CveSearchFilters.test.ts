@@ -32,6 +32,12 @@ describe('CveSearchFilters', () => {
       expect(input.exists()).toBe(true)
     })
 
+    it('takes a search text of at most 1000 characters', async () => {
+      const wrapper = await mountFilters()
+
+      expect(wrapper.find('input[type="search"]').attributes('maxlength')).toBe('1000')
+    })
+
     it('renders with the provided query value', async () => {
       const wrapper = await mountFilters({ query: 'apache' })
 

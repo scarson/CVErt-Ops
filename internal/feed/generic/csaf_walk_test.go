@@ -251,22 +251,53 @@ func TestCSAFWalk_EmptyStretchPastBudgetEndsTheRunAndResumes(t *testing.T) {
 	a := site.adapter(csafIndexChangesCSV, nil)
 	_, cursor := fetchAll(t, a, nil)
 
-	// Both re-stamped without change, and no time left for an empty page: the
-	// run ends after one visit, and the next run goes on from there.
+	// Both re-stamped without change, and no time left for an empty page: it
+	// ends after one visit, and the next page goes on from there.
 	site.set("a.json,2026-12-08T00:00:00Z\nb.json,2026-12-08T00:00:01Z\n", nil)
 	a.pageBudget = 0
 	site.resetRequests()
 	res, err := a.Fetch(context.Background(), cursor)
 	require.NoError(t, err)
 	assert.Empty(t, res.Patches)
-	assert.True(t, res.LastPage, "an empty page must be the last page of a run")
+	assert.True(t, res.PassedEmpty)
+	assert.False(t, res.LastPage, "b is left")
 	assert.Equal(t, []string{"/csaf/a.json"}, site.docRequests())
 
 	site.resetRequests()
 	res, err = a.Fetch(context.Background(), res.NextCursor)
 	require.NoError(t, err)
 	assert.True(t, res.LastPage)
+	assert.False(t, res.PassedEmpty)
 	assert.Equal(t, []string{"/csaf/b.json"}, site.docRequests(), "the visit to a was kept")
+}
+
+func TestCSAFWalk_KeepsTheDocumentsBeforeOneThatFails(t *testing.T) {
+	t.Parallel()
+	site := newVendorSite(t)
+	site.set("a.json,2026-12-01T00:00:00Z\nb.json,2026-12-02T00:00:00Z\nc.json,2026-12-03T00:00:00Z\n", map[string]string{
+		"/csaf/a.json": csafDoc("A", "CVE-2026-0001"),
+		"/csaf/c.json": csafDoc("C", "CVE-2026-0003"),
+	})
+	a := site.adapter(csafIndexChangesCSV, nil)
+	res, err := a.Fetch(context.Background(), nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"CVE-2026-0001"}, cveIDs(res.Patches))
+	assert.ErrorContains(t, res.Interrupted, "/csaf/b.json")
+	assert.False(t, res.LastPage)
+
+	_, err = a.Fetch(context.Background(), res.NextCursor)
+	require.ErrorContains(t, err, "/csaf/b.json", "b is the first document left, and still fails")
+
+	site.set("a.json,2026-12-01T00:00:00Z\nb.json,2026-12-02T00:00:00Z\nc.json,2026-12-03T00:00:00Z\n", map[string]string{
+		"/csaf/b.json": csafDoc("B", "CVE-2026-0002"),
+	})
+	site.resetRequests()
+	res, err = a.Fetch(context.Background(), res.NextCursor)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"CVE-2026-0002", "CVE-2026-0003"}, cveIDs(res.Patches))
+	assert.NoError(t, res.Interrupted)
+	assert.True(t, res.LastPage)
+	assert.Equal(t, []string{"/csaf/b.json", "/csaf/c.json"}, site.docRequests())
 }
 
 func TestCSAFWalk_DraftPublishedLaterIsMerged(t *testing.T) {

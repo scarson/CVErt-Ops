@@ -19,6 +19,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { MAX_DESCRIPTION } from '@/lib/textLimits'
 
 export interface WatchlistEntry {
   id: string
@@ -130,6 +131,7 @@ async function onUpdateOpen(open: boolean) {
           <Input
             id="watchlist-description"
             v-model="description"
+            :maxlength="MAX_DESCRIPTION"
             data-testid="watchlist-description-input"
             placeholder="What does this watchlist track?"
             :disabled="saving"

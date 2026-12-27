@@ -1,7 +1,7 @@
-{{define "subject"}}[CVErt Ops] Alert: {{.RuleName}} — {{len .CVEs}} CVE(s){{end}}
+{{define "subject"}}[CVErt Ops] Alert: {{.RuleName}} — {{.TotalCount}} CVE(s){{end}}
 {{define "body"}}CVErt Ops Alert: {{.RuleName}}
 Rule ID: {{.RuleID}}
-Matched CVEs: {{len .CVEs}}
+Matched CVEs: {{.TotalCount}}
 ========================================
 {{range .CVEs}}
 CVE: {{.CVEID}}
@@ -11,6 +11,9 @@ Description: {{.Description}}
 {{- if .DetailURL}}
 Details: {{.DetailURL}}{{end}}
 ----------------------------------------
+{{end}}{{if .Truncated}}
+Showing {{len .CVEs}} of {{.TotalCount}} CVEs.
+{{- if .ViewAllURL}} View all: {{.ViewAllURL}}{{end}}
 {{end}}
 {{- if .CVErtOpsURL}}View in CVErt Ops: {{.CVErtOpsURL}}{{end}}
 {{end}}

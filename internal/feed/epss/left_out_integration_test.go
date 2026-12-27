@@ -17,6 +17,7 @@ func TestApply_LimitOfRowsLeftOut(t *testing.T) {
 	// Not parallel: CaptureWarnings replaces the default logger.
 	longScore := strings.Repeat("9.", 5000)
 	kinds := map[string]func(i int) string{
+		"no ID":            func(int) string { return ",0.5,0.9" },
 		"malformed ID":     func(i int) string { return fmt.Sprintf("CVE-2024-X%d,0.5,0.9", i) },
 		"unreadable score": func(i int) string { return fmt.Sprintf("CVE-2024-20%02d,%s,0.9", i, longScore) },
 		"score over 1":     func(i int) string { return fmt.Sprintf("CVE-2024-20%02d,1.5,0.9", i) },

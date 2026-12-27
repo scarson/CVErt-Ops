@@ -221,6 +221,15 @@ func TestAdminFeeds_TriggerFeed(t *testing.T) {
 	if triggerBody.JobID == "" {
 		t.Error("expected non-empty job_id")
 	}
+
+	// A second attempt would run within seconds, whatever wait the first one recorded.
+	var maxAttempts int
+	if err := db.DB().QueryRowContext(ctx, "SELECT max_attempts FROM job_queue WHERE id = $1", triggerBody.JobID).Scan(&maxAttempts); err != nil {
+		t.Fatalf("read job: %v", err)
+	}
+	if maxAttempts != 1 {
+		t.Errorf("job max_attempts = %d, want 1", maxAttempts)
+	}
 }
 
 func TestAdminFeeds_TriggerEPSS(t *testing.T) {

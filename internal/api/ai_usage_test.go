@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/ai"
+	"github.com/scarson/cvert-ops/internal/alert/dsl"
 	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/testutil"
@@ -40,20 +41,28 @@ const (
 type scriptedLLM struct {
 	calls        atomic.Int32
 	answer       func(ctx context.Context) (string, error)
+	noOutput     bool                               // the calls have no output tokens
 	summaryInput atomic.Pointer[ai.CVESummaryInput] // of the latest summary request
+}
+
+func (l *scriptedLLM) outputTokens() int {
+	if l.noOutput {
+		return 0
+	}
+	return scriptedOutputTokens
 }
 
 func (l *scriptedLLM) GenerateStructuredQuery(ctx context.Context, _ string) (ai.GenerateResult, error) {
 	l.calls.Add(1)
 	text, err := l.answer(ctx)
-	return ai.GenerateResult{QueryJSON: json.RawMessage(text), InputTokens: scriptedInputTokens, OutputTokens: scriptedOutputTokens}, err
+	return ai.GenerateResult{QueryJSON: json.RawMessage(text), InputTokens: scriptedInputTokens, OutputTokens: l.outputTokens()}, err
 }
 
 func (l *scriptedLLM) Summarize(ctx context.Context, input ai.CVESummaryInput) (ai.SummarizeResult, error) {
 	l.calls.Add(1)
 	l.summaryInput.Store(&input)
 	text, err := l.answer(ctx)
-	return ai.SummarizeResult{Summary: text, InputTokens: scriptedInputTokens, OutputTokens: scriptedOutputTokens}, err
+	return ai.SummarizeResult{Summary: text, InputTokens: scriptedInputTokens, OutputTokens: l.outputTokens()}, err
 }
 
 // aiFeatureCase is one AI feature as the shared tests drive it. request's n selects the
@@ -234,7 +243,9 @@ func wantStatus(t *testing.T, rec *httptest.ResponseRecorder, want int) {
 
 var llmFailureRow = aiLogRow{"error", "llm_failure", scriptedInputTokens, scriptedOutputTokens}
 
-func TestAIUsage_UnusableAnswerIsRefundedAndNotCached(t *testing.T) {
+// TestAIUsage_UnusableAnswerIsChargedAndNotCached covers answers without text for which the
+// model wrote tokens: its thinking, which the vendor bills.
+func TestAIUsage_UnusableAnswerIsChargedAndNotCached(t *testing.T) {
 	t.Parallel()
 	forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
 		ctx := context.Background()
@@ -249,7 +260,7 @@ func TestAIUsage_UnusableAnswerIsRefundedAndNotCached(t *testing.T) {
 			logged = append(logged, llmFailureRow)
 			e.wantLog(t, logged...)
 			e.wantCacheEntries(t, 0)
-			e.wantUsage(t, 0, (i+1)*scriptedInputTokens, (i+1)*scriptedOutputTokens)
+			e.wantUsage(t, i+1, (i+1)*scriptedInputTokens, (i+1)*scriptedOutputTokens)
 		}
 
 		// The same input reaches the LLM again, and a usable answer is served and cached.
@@ -261,19 +272,86 @@ func TestAIUsage_UnusableAnswerIsRefundedAndNotCached(t *testing.T) {
 	})
 }
 
+// TestAIUsage_FailedCallKeepsItsTokenCounts covers a failed call with and without output: one
+// for which the model wrote tokens stays charged, any other is refunded.
 func TestAIUsage_FailedCallKeepsItsTokenCounts(t *testing.T) {
 	t.Parallel()
 	forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
 		e.llm.answer = func(context.Context) (string, error) {
-			return "", errors.New("gemini: the answer stopped early (MAX_TOKENS)")
+			return "", errors.New("gemini: the answer stopped early (SAFETY)")
 		}
 		rec := e.send(context.Background(), 0)
 		wantStatus(t, rec, http.StatusServiceUnavailable)
-		if strings.Contains(rec.Body.String(), "MAX_TOKENS") {
+		if strings.Contains(rec.Body.String(), "SAFETY") {
 			t.Errorf("the response names the provider's reason: %s", rec.Body)
 		}
-		e.wantUsage(t, 0, scriptedInputTokens, scriptedOutputTokens)
-		e.wantLog(t, llmFailureRow)
+		e.wantUsage(t, 1, scriptedInputTokens, scriptedOutputTokens)
+
+		e.llm.noOutput = true
+		wantStatus(t, e.send(context.Background(), 0), http.StatusServiceUnavailable)
+		e.wantUsage(t, 1, 2*scriptedInputTokens, scriptedOutputTokens)
+		e.wantLog(t, llmFailureRow, aiLogRow{"error", "llm_failure", scriptedInputTokens, 0})
+		e.wantCacheEntries(t, 0)
+	})
+}
+
+// TestAIUsage_UnreadAnswerIsCharged covers a call whose response the server could not read: it
+// has no token counts, and the vendor may bill it.
+func TestAIUsage_UnreadAnswerIsCharged(t *testing.T) {
+	t.Parallel()
+	forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
+		e.llm.noOutput = true
+		e.llm.answer = func(context.Context) (string, error) {
+			return "", fmt.Errorf("gemini: %w", ai.ErrAnswerUnread)
+		}
+		wantStatus(t, e.send(context.Background(), 0), http.StatusServiceUnavailable)
+		e.wantUsage(t, 1, scriptedInputTokens, 0)
+		e.wantCacheEntries(t, 0)
+	})
+}
+
+// TestAIUsage_MissingModelIsNamedAsSuch covers a configured model that the vendor does not
+// have: the caller learns that the server's setting is wrong, not that the service is down.
+func TestAIUsage_MissingModelIsNamedAsSuch(t *testing.T) {
+	t.Parallel()
+	forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
+		e.llm.noOutput = true
+		e.llm.answer = func(context.Context) (string, error) {
+			return "", fmt.Errorf("gemini: %w", ai.ErrModelNotFound)
+		}
+		rec := e.send(context.Background(), 0)
+		wantStatus(t, rec, http.StatusServiceUnavailable)
+		if _, detail := problemDetail(t, rec.Body.Bytes()); detail != "the AI model set on this server is not available; its operator has to set another one" {
+			t.Errorf("detail = %q, want it to name the model setting", detail)
+		}
+		e.wantUsage(t, 0, scriptedInputTokens, 0)
+		e.wantCacheEntries(t, 0)
+	})
+}
+
+// TestAIUsage_CutAnswerIsRefusedAndCharged covers an answer that reached its token limit: the
+// caller is told so, and pays for it, so that questions whose answers never end cannot go past
+// the daily limit.
+func TestAIUsage_CutAnswerIsRefusedAndCharged(t *testing.T) {
+	t.Parallel()
+	forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
+		ctx := context.Background()
+		e.feature.setLimit(e.srv.cfg, 2)
+		e.llm.answer = func(context.Context) (string, error) {
+			return "", fmt.Errorf("gemini: %w", ai.ErrAnswerCut)
+		}
+		for range 2 {
+			rec := e.send(ctx, 0)
+			wantStatus(t, rec, http.StatusBadGateway)
+			if _, detail := problemDetail(t, rec.Body.Bytes()); !strings.Contains(detail, "too long and was cut off") {
+				t.Errorf("detail = %q, want it to say that the answer was cut off", detail)
+			}
+		}
+		wantStatus(t, e.send(ctx, 0), http.StatusTooManyRequests)
+		e.wantCalls(t, 2)
+		cut := aiLogRow{"error", "answer_cut", scriptedInputTokens, scriptedOutputTokens}
+		e.wantLog(t, cut, cut)
+		e.wantUsage(t, 2, 2*scriptedInputTokens, 2*scriptedOutputTokens)
 		e.wantCacheEntries(t, 0)
 	})
 }
@@ -322,21 +400,33 @@ var invalidQueryAnswers = []struct{ name, answer, errorType string }{
 	{"null for a list", `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"not_in","value":null}]}`, "dsl_validate"},
 	{"null for a condition", `{"logic":"and","conditions":[null]}`, "dsl_parse"},
 	{"unknown value", `{"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"` + aiPromptEcho + `"}]}`, "dsl_validate"},
+	{"too many text searches", textSearchAnswer(dsl.MaxTextSearches + 1), "dsl_validate"},
+}
+
+// textSearchAnswer is an nl_search answer with n text search conditions.
+func textSearchAnswer(n int) string {
+	condition := `{"field":"description_primary","operator":"contains","value":"` + aiPromptEcho + `"}`
+	return `{"logic":"or","conditions":[` + strings.Repeat(condition+",", n-1) + condition + `]}`
 }
 
 // aiPromptEcho is a word of the user's that a generated query repeats.
 const aiPromptEcho = "zz-acme-payroll-server"
 
+// liftLimits lets a test send more requests than the tier's daily AI quota and API rate allow.
+func (e *aiUsageEnv) liftLimits(t *testing.T) {
+	t.Helper()
+	e.feature.setLimit(e.srv.cfg, -1)
+	if _, err := e.db.DB().ExecContext(t.Context(),
+		`UPDATE organizations SET tier_overrides = '{"api_rate_limit": -1}' WHERE id = $1`, e.orgID); err != nil {
+		t.Fatalf("lift the API rate limit: %v", err)
+	}
+}
+
 func TestAIUsage_InvalidQueryIsChargedAndNotCached(t *testing.T) {
 	t.Parallel()
 	e := newAIUsageEnv(t, nlSearchCase)
 	ctx := context.Background()
-	// The test sends more requests than the tier's daily AI quota and API rate allow.
-	e.feature.setLimit(e.srv.cfg, -1)
-	if _, err := e.db.DB().ExecContext(ctx,
-		`UPDATE organizations SET tier_overrides = '{"api_rate_limit": -1}' WHERE id = $1`, e.orgID); err != nil {
-		t.Fatalf("lift the API rate limit: %v", err)
-	}
+	e.liftLimits(t)
 	var logged []aiLogRow
 	for i, tc := range invalidQueryAnswers {
 		e.llm.answer = func(context.Context) (string, error) { return tc.answer, nil }
@@ -359,12 +449,31 @@ func TestAIUsage_InvalidQueryIsChargedAndNotCached(t *testing.T) {
 	e.wantCacheEntries(t, 1)
 }
 
+// TestAIUsage_TextSearchLimit sends generated queries on both sides of the limit on text searches.
+// The answer above it tells the user what to change, since only the question can be reworded.
+func TestAIUsage_TextSearchLimit(t *testing.T) {
+	t.Parallel()
+	e := newAIUsageEnv(t, nlSearchCase)
+	ctx := context.Background()
+	e.llm.answer = func(context.Context) (string, error) { return textSearchAnswer(dsl.MaxTextSearches + 1), nil }
+	rec := e.send(ctx, 0)
+	wantStatus(t, rec, http.StatusBadGateway)
+	const want = `"detail":"the generated query has more than 10 text search conditions; ask for fewer words or package names at a time"`
+	if !strings.Contains(rec.Body.String(), want) {
+		t.Errorf("body = %s, want %s", rec.Body, want)
+	}
+	e.llm.answer = func(context.Context) (string, error) { return textSearchAnswer(dsl.MaxTextSearches), nil }
+	wantStatus(t, e.send(ctx, 0), http.StatusOK)
+	e.wantCalls(t, 2)
+}
+
 // TestAIUsage_LogsDoNotQuoteTheQuery checks what the server logs of a generated query that it
 // cannot run: the kind of failure and the query's length, and nothing that the query says. It
 // replaces the default logger, so it does not run in parallel.
 func TestAIUsage_LogsDoNotQuoteTheQuery(t *testing.T) {
 	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
 	e := newAIUsageEnv(t, nlSearchCase)
+	e.liftLimits(t)
 
 	for _, tc := range invalidQueryAnswers {
 		logs.Reset()
@@ -648,7 +757,7 @@ func TestAIUsage_ClientDisconnectsDuringTheCall(t *testing.T) {
 }
 
 // TestAIUsage_AbandonedCallHasATimeLimit checks that a call whose client has gone ends at
-// GEMINI_TIMEOUT, and is then refunded like any call that times out.
+// GEMINI_TIMEOUT, and stays charged like any call that times out.
 func TestAIUsage_AbandonedCallHasATimeLimit(t *testing.T) {
 	t.Parallel()
 	forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
@@ -664,14 +773,14 @@ func TestAIUsage_AbandonedCallHasATimeLimit(t *testing.T) {
 			return "", callCtx.Err()
 		}
 		e.send(ctx, 0)
-		e.wantUsage(t, 0, scriptedInputTokens, scriptedOutputTokens)
+		e.wantUsage(t, 1, scriptedInputTokens, scriptedOutputTokens)
 		e.wantLog(t, llmFailureRow)
 		e.wantCacheEntries(t, 0)
 	})
 }
 
 // TestAIUsage_AbandonedCallsAreBounded holds as many calls without a client as the server
-// allows. One more is cancelled and refunded when its client goes, a request whose client
+// allows. One more is cancelled when its client goes, and stays charged, a request whose client
 // stays is answered, and the calls that go on give their places back.
 func TestAIUsage_AbandonedCallsAreBounded(t *testing.T) {
 	t.Parallel()
@@ -718,8 +827,10 @@ func TestAIUsage_AbandonedCallsAreBounded(t *testing.T) {
 			t.Fatalf("%d calls go on without a client, want %d", len(e.srv.abandonedAICallSem), maxAbandonedAICalls)
 		}
 	}
+	e.llm.noOutput = true
 	abandon(maxAbandonedAICalls, http.StatusServiceUnavailable)
-	e.wantLog(t, llmFailureRow)
+	e.wantUsage(t, maxAbandonedAICalls+1, scriptedInputTokens, 0)
+	e.wantLog(t, aiLogRow{"error", "llm_failure", scriptedInputTokens, 0})
 	e.wantCacheEntries(t, 0)
 	wantStatus(t, e.send(context.Background(), maxAbandonedAICalls+1), http.StatusOK)
 	e.wantCacheEntries(t, 1)
@@ -762,9 +873,12 @@ func TestAIUsage_NoCallForAClientThatHasGone(t *testing.T) {
 	e.wantLog(t)
 }
 
+// TestAIUsage_CallTimesOut checks that a call which reaches its time limit stays charged,
+// although it has no token counts: the vendor may have billed what the model wrote.
 func TestAIUsage_CallTimesOut(t *testing.T) {
 	t.Parallel()
 	forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
+		e.llm.noOutput = true
 		e.llm.answer = func(ctx context.Context) (string, error) {
 			ctx, cancel := context.WithTimeout(ctx, time.Millisecond)
 			defer cancel()
@@ -772,8 +886,8 @@ func TestAIUsage_CallTimesOut(t *testing.T) {
 			return "", ctx.Err()
 		}
 		wantStatus(t, e.send(context.Background(), 0), http.StatusServiceUnavailable)
-		e.wantUsage(t, 0, scriptedInputTokens, scriptedOutputTokens)
-		e.wantLog(t, llmFailureRow)
+		e.wantUsage(t, 1, scriptedInputTokens, 0)
+		e.wantLog(t, aiLogRow{"error", "llm_failure", scriptedInputTokens, 0})
 	})
 }
 

@@ -138,7 +138,7 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 	}
 	ar := a.archive
 	if !ar.covers(cur) {
-		if err := ar.selectRecords(ctx, a.log, cur.LastModified, cur.After); err != nil {
+		if err := ar.selectRecords(ctx, cur.LastModified, cur.After); err != nil {
 			return nil, fmt.Errorf("mitre: select records: %w", err)
 		}
 	}
@@ -151,7 +151,8 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 	i := ar.firstAfter(cur.After)
 	last := cur.After
 	patches := make([]feed.CanonicalPatch, 0, min(a.pageSize, len(ar.selected)-i))
-	for ; i < len(ar.selected) && len(patches) < a.pageSize; i++ {
+	var unreadable feed.UnreadableRecords
+	for ; i < len(ar.selected) && len(patches) < a.pageSize && !unreadable.TooMany(); i++ {
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("mitre: read records: %w", err)
 		}
@@ -159,10 +160,7 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 		last = rec.cveID
 		patch, err := parseEntry(rec.file)
 		if err != nil {
-			a.log.WarnContext(ctx, "skipping unreadable CVE record", "feed", SourceName, "entry", rec.file.Name, "error", err)
-			continue
-		}
-		if patch == nil {
+			unreadable.Add(a.log, "skipping unreadable CVE record", err, "feed", SourceName, "entry", feed.CutForLog(rec.file.Name))
 			continue
 		}
 		patches = append(patches, *patch)
@@ -183,7 +181,8 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 	}
 
 	return &feed.FetchResult{
-		Patches: patches,
+		Patches:    patches,
+		Unreadable: unreadable,
 		SourceMeta: feed.SourceMeta{
 			SourceName: SourceName,
 			FetchedAt:  time.Now().UTC(),
@@ -234,7 +233,8 @@ func isCVEEntry(name string) bool {
 		strings.Contains(name, "CVE-")
 }
 
-// parseEntry opens a ZIP entry, decodes the CVE 5.0 JSON, and returns a patch.
+// parseEntry opens a ZIP entry, decodes the CVE 5.0 JSON, and returns a patch. A record
+// without a usable CVE ID is an error.
 // Uses explicit rc.Close() — never defer inside a loop body (FD exhaustion).
 func parseEntry(entry *zip.File) (*feed.CanonicalPatch, error) {
 	rc, err := entry.Open()
@@ -247,8 +247,15 @@ func parseEntry(entry *zip.File) (*feed.CanonicalPatch, error) {
 		return nil, err
 	}
 	patch, err := parseCVE5(bytes.NewReader(raw))
-	if err != nil || patch == nil {
-		return patch, err
+	if err != nil {
+		return nil, err
+	}
+	cveID := ""
+	if patch != nil {
+		cveID = patch.CVEID
+	}
+	if err := feed.CheckCVEID(cveID); err != nil {
+		return nil, err
 	}
 	patch.RawPayload = raw
 	return patch, nil
@@ -340,7 +347,7 @@ func parseCVE5(r io.Reader) (*feed.CanonicalPatch, error) {
 
 	meta := root.CVEMetadata
 	if meta.CVEID == "" {
-		return nil, nil // skip entries without a CVE ID (e.g., delta manifest files)
+		return nil, nil // no CVE record (e.g., delta manifest files)
 	}
 
 	patch := &feed.CanonicalPatch{
@@ -397,7 +404,7 @@ func parseCVE5(r io.Reader) (*feed.CanonicalPatch, error) {
 	var affectedCPEs []cve5AffectedCPEs
 	if len(cna.Affected) > 0 {
 		if err := json.Unmarshal(cna.Affected, &affectedCPEs); err != nil {
-			slog.Warn("skipping malformed CNA CPE list", "feed", SourceName, "cve_id", meta.CVEID, "error", err)
+			slog.Warn("skipping malformed CNA CPE list", "feed", SourceName, "cve_id", patch.CVEID, "error", feed.WithoutValues(err))
 		}
 	}
 	cpeSeen := make(map[string]struct{})
@@ -405,7 +412,7 @@ func parseCVE5(r io.Reader) (*feed.CanonicalPatch, error) {
 		for _, cpeStr := range aff.CPEs {
 			cpe, ok := feed.NewAffectedCPE(cpeStr)
 			if !ok {
-				slog.Warn("skipping malformed CNA CPE", "feed", SourceName, "cve_id", meta.CVEID, "cpe", cpeStr)
+				slog.Warn("skipping malformed CNA CPE", "feed", SourceName, "cve_id", patch.CVEID, "cpe", feed.CutForLog(cpeStr))
 				continue
 			}
 			if _, ok := cpeSeen[cpe.CPENormalized]; ok {

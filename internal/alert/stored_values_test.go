@@ -1,9 +1,13 @@
-// ABOUTME: Integration tests for stored alert rules whose lists name no value or hold null.
+// ABOUTME: Integration tests for stored alert rules that cannot be evaluated: lists without values, refused queries.
 // ABOUTME: On every evaluation path such a rule must go to status=error and record no alert event.
 package alert_test
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
+	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -154,6 +158,77 @@ func TestStoredRulesWithoutValuesDoNotDisturbOthers(t *testing.T) {
 				t.Errorf("rule without values, %s before: %d log lines, want %d", status, n, wantLines)
 			}
 		}
+	}
+}
+
+// TestStoredRuleRefusedByDatabase evaluates a stored rule that compiles and whose query the
+// database refuses, here through a limit set low. The rule goes to error on every path, its run
+// is recorded, and the shared cursor moves on: the rule would fail again at the next run.
+func TestStoredRuleRefusedByDatabase(t *testing.T) {
+	t.Parallel()
+	const cveID = "CVE-2025-90033"
+	for path, evaluate := range map[string]func(ctx context.Context, ev *alert.Evaluator, orgID, ruleID uuid.UUID) error{
+		"realtime": func(ctx context.Context, ev *alert.Evaluator, _, _ uuid.UUID) error {
+			return ev.EvaluateRealtime(ctx, cveID)
+		},
+		"batch": func(ctx context.Context, ev *alert.Evaluator, _, _ uuid.UUID) error {
+			return ev.EvaluateBatch(ctx)
+		},
+		"activation": func(ctx context.Context, ev *alert.Evaluator, orgID, ruleID uuid.UUID) error {
+			return ev.EvaluateActivation(ctx, ruleID, orgID)
+		},
+	} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			tdb := testutil.NewTestDB(t)
+			ctx := context.Background()
+			ingestTargetedCVE(t, ctx, tdb, cveID, "CRITICAL", time.Date(2025, 6, 1, 0, 0, 0, 0, time.UTC))
+			orgID := tdb.MustCreateOrg(t, ctx, "refused query").ID
+			status := "active"
+			if path == "activation" {
+				status = "activating"
+			}
+			store := func(conditions string) uuid.UUID {
+				id := mustRule(t, ctx, tdb.Store, orgID, "and", conditions, nil).ID
+				if err := tdb.SetAlertRuleStatus(ctx, orgID, id, status); err != nil {
+					t.Fatalf("set status: %v", err)
+				}
+				return id
+			}
+			refused := store(`[{"field":"fts_query","operator":"matches","value":"` + strings.Repeat("a1 ", 1000) + `"}]`)
+			sound := store(`[{"field":"severity","operator":"eq","value":"critical"}]`)
+
+			db, err := sql.Open("pgx", tdb.URL+"&max_stack_depth=100kB")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close() //nolint:errcheck // test cleanup
+			var logBuf bytes.Buffer
+			ev := alert.New(db, tdb.Store, alert.NewRuleCache(), slog.New(slog.NewTextHandler(&logBuf, nil)), 0)
+
+			err = evaluate(ctx, ev, orgID, refused)
+			if path == "activation" {
+				if !errors.Is(err, alert.ErrQueryRefused) {
+					t.Errorf("activation error = %v, want ErrQueryRefused", err)
+				}
+				err = evaluate(ctx, ev, orgID, sound)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s, run := getRuleStatus(t, tdb.DB(), refused), getLatestRunStatus(t, tdb.DB(), refused); s != "error" || run != "error" {
+				t.Errorf("refused rule: status %q, run %q, want error for both", s, run)
+			}
+			if s, n := getRuleStatus(t, tdb.DB(), sound), countRuleEvents(t, ctx, tdb, sound); s != "active" || n != 1 {
+				t.Errorf("sound rule: status %q with %d alert events, want active with 1", s, n)
+			}
+			if path == "batch" && getCursorSince(t, tdb.DB(), "alert:batch").IsZero() {
+				t.Error("the batch cursor is held by a rule that no later run can evaluate")
+			}
+			if path != "activation" && linesWith(logBuf.String(), refused.String()) != 1 {
+				t.Errorf("want the refused rule in one log line, got %q", logBuf.String())
+			}
+		})
 	}
 }
 

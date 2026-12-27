@@ -8,7 +8,7 @@
 -- left pending, and sent once the org is unsuspended. The org check is a subquery, not a
 -- join, so FOR UPDATE locks only the delivery rows.
 SELECT id, org_id, rule_id, channel_id, kind, report_id, attempt_count, payload,
-       now()::timestamptz AS claimed_at
+       recipients_accepted, recipients_refused, now()::timestamptz AS claimed_at
 FROM notification_deliveries
 WHERE status = 'pending' AND send_after <= now()
   AND NOT EXISTS (SELECT 1 FROM organizations o
@@ -26,18 +26,23 @@ WHERE id = ANY(sqlc.arg(ids)::uuid[]);
 
 -- name: CompleteDelivery :execrows
 -- Fenced on the worker's claim, as are RetryDelivery, ExhaustDelivery, ReleaseDelivery,
--- BeginChunkedDelivery, RecordChunkSent and RenewDeliveryClaim: the row is updated only while it is
--- processing under the claim that set last_attempted_at = claimed_at. No row updated
--- means another worker has claimed the delivery since.
+-- BeginChunkedDelivery, RecordChunkSent, RecordEmailRecipients and RenewDeliveryClaim: the
+-- row is updated only while it is processing under the claim that set
+-- last_attempted_at = claimed_at. No row updated means another worker has claimed the
+-- delivery since. A failure recorded by an earlier try of an email is cleared: on an email
+-- that succeeded, last_error says which recipients did not get it (ExhaustDelivery).
 UPDATE notification_deliveries
-SET status = 'succeeded', delivered_at = now(), updated_at = now()
+SET status = 'succeeded', delivered_at = now(), updated_at = now(),
+    last_error         = CASE WHEN cardinality(recipients_accepted) = 0 THEN last_error END,
+    last_error_for_org = CASE WHEN cardinality(recipients_accepted) = 0 THEN last_error_for_org END
 WHERE id = sqlc.arg(id)
   AND status = 'processing' AND last_attempted_at = sqlc.arg(claimed_at)::timestamptz;
 
 -- name: RetryDelivery :execrows
 -- Sets status back to pending with incremented attempt_count and backoff send_after.
 -- The row stays a closed batch: newly matched CVEs go to the open batch instead.
--- Chunk progress is kept, so the retry resumes at the first unsent chunk.
+-- Chunk progress is kept, so the retry resumes at the first unsent chunk, and so are an
+-- email's recipient answers, so the retry goes only to recipients without one.
 -- Fenced on the worker's claim (see CompleteDelivery).
 UPDATE notification_deliveries
 SET status        = 'pending',
@@ -51,10 +56,13 @@ WHERE id = sqlc.arg(id)
   AND status = 'processing' AND last_attempted_at = sqlc.arg(claimed_at)::timestamptz;
 
 -- name: ExhaustDelivery :execrows
--- Max attempts reached — move to permanent failure.
+-- No further attempt will be made. The delivery has failed, unless it is an email that
+-- reached at least one recipient: that one has succeeded, and the recorded failure says who
+-- did not get it. So a failed delivery, which a replay sends again, has reached nobody.
 -- Fenced on the worker's claim (see CompleteDelivery).
 UPDATE notification_deliveries
-SET status        = 'failed',
+SET status        = CASE WHEN cardinality(recipients_accepted) = 0 THEN 'failed' ELSE 'succeeded' END,
+    delivered_at  = CASE WHEN cardinality(recipients_accepted) = 0 THEN delivered_at ELSE now() END,
     attempt_count = attempt_count + 1,
     last_error    = sqlc.narg(last_error),
     last_error_for_org = sqlc.narg(last_error_for_org),
@@ -100,8 +108,19 @@ WHERE id = sqlc.arg(id)
   AND chunks_destination = sqlc.arg(destination)::text
   AND chunks_sent = sqlc.arg(sent)::integer - 1;
 
+-- name: RecordEmailRecipients :execrows
+-- Adds the recipients the mail server answered for in one attempt: those it took the
+-- message for and those it refused for good. Fenced on the worker's claim (see
+-- CompleteDelivery).
+UPDATE notification_deliveries
+SET recipients_accepted = recipients_accepted || sqlc.arg(accepted)::text[],
+    recipients_refused  = recipients_refused || sqlc.arg(refused)::text[],
+    updated_at = now()
+WHERE id = sqlc.arg(id)
+  AND status = 'processing' AND last_attempted_at = sqlc.arg(claimed_at)::timestamptz;
+
 -- name: RenewDeliveryClaim :execrows
--- Confirms the claim still owns the delivery right before a chunk is sent, and
+-- Confirms the claim still owns the delivery right before a chunk or an email is sent, and
 -- refreshes updated_at so stuck-delivery recovery measures from the send. Fenced on
 -- the worker's claim (see CompleteDelivery).
 UPDATE notification_deliveries
@@ -166,7 +185,7 @@ INSERT INTO notification_deliveries (org_id, report_id, channel_id, kind, payloa
 VALUES ($1, $2, $3, 'digest', $4, now());
 
 -- name: ReplayDelivery :execrows
--- A replay sends every chunk again.
+-- A replay sends every chunk again, and an email to every recipient that did not get it.
 UPDATE notification_deliveries
 SET status        = 'pending',
     batch_open    = false,
@@ -176,6 +195,7 @@ SET status        = 'pending',
     last_error_for_org = NULL,
     chunks_sent   = 0,
     chunks_destination = NULL,
+    recipients_refused = '{}',
     updated_at    = now()
 WHERE id = $1 AND org_id = $2
   AND status IN ('failed', 'cancelled');

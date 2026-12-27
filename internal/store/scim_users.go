@@ -40,8 +40,6 @@ var (
 	// ErrSCIMProfileNotStorable is returned for an email or display name that
 	// PostgreSQL cannot store (notStorable).
 	ErrSCIMProfileNotStorable = errors.New("userName or displayName cannot be stored")
-	// ErrSCIMSoleOwner is returned for a deactivation of the org's only active owner.
-	ErrSCIMSoleOwner = errors.New("member is the sole active owner")
 )
 
 // SCIMUserResult is a member's state after a SCIM user operation, with the
@@ -72,7 +70,7 @@ type SCIMUserUpdate struct {
 // account has the externalId or the email. It changes nothing when it returns an
 // error: ErrSCIMAccountNotMember, ErrSCIMExternalIDTaken if the account linked to
 // the externalId has another email, ErrSCIMUserNameTaken if the member is linked
-// under another externalId, ErrSCIMSoleOwner, or ErrProviderUserIDInvalid.
+// under another externalId, ErrSoleOwner, or ErrProviderUserIDInvalid.
 // Activating a member needs no check of the tier's member limit: a deactivated member
 // holds a slot already (CountMemberSlotsUsedByOrg).
 func (s *Store) LinkSCIMUser(ctx context.Context, orgID uuid.UUID, provider, externalID, userName string, active bool) (*SCIMUserResult, error) {
@@ -207,7 +205,7 @@ func (s *Store) CreateSCIMUser(ctx context.Context, orgID uuid.UUID, limit int, 
 // the user is not a member. A SCIM-exempt member is returned unchanged. It changes
 // nothing when it returns an error: ErrSCIMAccountNotManaged, ErrSCIMUserNameTaken,
 // ErrSCIMProfileNotStorable, ErrSCIMExternalIDTaken, ErrProviderUserIDInvalid or
-// ErrSCIMSoleOwner.
+// ErrSoleOwner.
 //
 // Only the last stops an update that deactivates the member, because the person
 // would keep their access to the org: after another, the email and display name, or
@@ -295,21 +293,30 @@ func notStorable(err error) bool {
 	return errors.As(err, &pgErr) && (pgErr.Code == "22021" || pgErr.Code == "54000")
 }
 
-// lockSCIMMembership locks and reads the membership a SCIM user request changes. A
-// deactivation also locks the org's active owners, so that of two that run at the
-// same time the later one sees the owners the earlier one leaves. The error wraps
-// sql.ErrNoRows if the user is not a member.
-func lockSCIMMembership(ctx context.Context, q *generated.Queries, orgID, userID uuid.UUID, deactivates bool) (generated.LockMembershipForSCIMUserRow, error) {
+// scimMembership is the membership a SCIM user request changes, read under its lock.
+type scimMembership struct {
+	generated.LockMembershipForSCIMUserRow
+	// takeAwayErr is why the request may not deactivate the membership (ErrSoleOwner), or
+	// nil. It is set only for a request that deactivates.
+	takeAwayErr error
+}
+
+// lockSCIMMembership locks and reads the membership a SCIM user request changes. For a
+// deactivation it also locks the memberships of the org's active owners
+// (lockMemberToTakeAway). The error wraps sql.ErrNoRows if the user is not a member.
+func lockSCIMMembership(ctx context.Context, q *generated.Queries, orgID, userID uuid.UUID, deactivates bool) (scimMembership, error) {
+	var takeAwayErr error
 	if deactivates {
-		if err := q.LockSCIMDeactivation(ctx, generated.LockSCIMDeactivationParams{OrgID: orgID, UserID: userID}); err != nil {
-			return generated.LockMembershipForSCIMUserRow{}, fmt.Errorf("lock active owners: %w", err)
+		_, takeAwayErr = lockMemberToTakeAway(ctx, q, orgID, userID, true)
+		if takeAwayErr != nil && !errors.Is(takeAwayErr, ErrSoleOwner) {
+			return scimMembership{}, takeAwayErr
 		}
 	}
 	member, err := q.LockMembershipForSCIMUser(ctx, generated.LockMembershipForSCIMUserParams{OrgID: orgID, UserID: userID})
 	if err != nil {
-		return member, fmt.Errorf("lock membership: %w", err)
+		return scimMembership{}, fmt.Errorf("lock membership: %w", err)
 	}
-	return member, nil
+	return scimMembership{LockMembershipForSCIMUserRow: member, takeAwayErr: takeAwayErr}, nil
 }
 
 // updateSCIMProfile sets the account's email and display name. Values equal to
@@ -409,7 +416,7 @@ func setSCIMExternalID(ctx context.Context, q *generated.Queries, provider strin
 // setSCIMActive activates or deactivates the membership, whose row the
 // transaction holds (lockSCIMMembership), and records the change. The org's sole
 // active owner is not deactivated.
-func setSCIMActive(ctx context.Context, q *generated.Queries, orgID, userID uuid.UUID, member generated.LockMembershipForSCIMUserRow, active bool, change *SCIMUserResult) error {
+func setSCIMActive(ctx context.Context, q *generated.Queries, orgID, userID uuid.UUID, member scimMembership, active bool, change *SCIMUserResult) error {
 	if active == !member.DeactivatedAt.Valid {
 		return nil
 	}
@@ -420,14 +427,8 @@ func setSCIMActive(ctx context.Context, q *generated.Queries, orgID, userID uuid
 		change.Reactivated = true
 		return nil
 	}
-	if member.Role == "owner" {
-		owners, err := q.CountActiveOrgOwners(ctx, orgID)
-		if err != nil {
-			return fmt.Errorf("count owners: %w", err)
-		}
-		if owners <= 1 {
-			return ErrSCIMSoleOwner
-		}
+	if member.takeAwayErr != nil {
+		return member.takeAwayErr
 	}
 	if err := q.DeactivateOrgMember(ctx, generated.DeactivateOrgMemberParams{OrgID: orgID, UserID: userID}); err != nil {
 		return fmt.Errorf("deactivate member: %w", err)

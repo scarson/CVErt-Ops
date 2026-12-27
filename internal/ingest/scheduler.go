@@ -41,6 +41,10 @@ type FeedScheduleEntry struct {
 	FeedName string
 	Queue    string
 	Interval time.Duration
+	// Attempts is how often the job queue tries a job of the entry, one when zero. A feed
+	// has one: a failed run records how long to wait before the next (see
+	// waitAfterFailure), and the queue would try again within seconds.
+	Attempts int32
 }
 
 // builtInFeedSchedule has one entry for each of KnownFeeds.
@@ -64,9 +68,9 @@ const AlertZombieSweepName = "alert:zombie_sweep"
 // runs in feed_sync_state under the entry's name, which spaces them by the interval across
 // all processes.
 var alertSchedule = []FeedScheduleEntry{
-	{FeedName: "alert:batch", Queue: "alert_batch", Interval: 2 * time.Minute},
-	{FeedName: "alert:epss", Queue: "alert_epss", Interval: 24 * time.Hour},
-	{FeedName: AlertZombieSweepName, Queue: "alert_zombie_sweep", Interval: 5 * time.Minute},
+	{FeedName: "alert:batch", Queue: "alert_batch", Interval: 2 * time.Minute, Attempts: 3},
+	{FeedName: "alert:epss", Queue: "alert_epss", Interval: 24 * time.Hour, Attempts: 3},
+	{FeedName: AlertZombieSweepName, Queue: "alert_zombie_sweep", Interval: 5 * time.Minute, Attempts: 3},
 }
 
 // BuiltInFeedSchedule returns the schedule entries of the built-in feeds, without the
@@ -174,7 +178,7 @@ func (s *Scheduler) maybeEnqueue(ctx context.Context, entry FeedScheduleEntry) {
 
 	lockKey := "feed:" + entry.FeedName
 	payload, _ := json.Marshal(Payload{FeedName: entry.FeedName})
-	id, err := s.store.EnqueueJob(ctx, entry.Queue, 0, payload, &lockKey, 3, nil)
+	id, err := s.store.EnqueueJob(ctx, entry.Queue, 0, payload, &lockKey, max(entry.Attempts, 1), nil)
 	if err != nil {
 		slog.Error("scheduler error", "feed", entry.FeedName, "error", err)
 		return

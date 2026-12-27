@@ -20,6 +20,8 @@ type csafDocument struct {
 	// patches holds one patch per CVE, in the order the document first names
 	// each CVE.
 	patches []feed.CanonicalPatch
+	// malformed holds the values in place of a CVE ID that are not one, each once.
+	malformed malformedIDs
 	// hash identifies the content the patches are built from: the first 16
 	// hex digits of the SHA-256 of its compacted vulnerabilities JSON and its
 	// document summary. Vendors regenerate documents with new release dates
@@ -33,7 +35,7 @@ type csafDocument struct {
 func documentPatches(body []byte, docURL string) (*csafDocument, error) {
 	doc, err := csaf.Parse(bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, feed.WithoutValues(err)
 	}
 	trackingID := strings.TrimSpace(feed.StripNullBytes(doc.DocumentMeta.Tracking.ID))
 	if trackingID == "" {
@@ -46,19 +48,19 @@ func documentPatches(body []byte, docURL string) (*csafDocument, error) {
 		Vulnerabilities json.RawMessage `json:"vulnerabilities"`
 	}
 	if err := json.Unmarshal(body, &published); err != nil {
-		return nil, fmt.Errorf("csaf: read vulnerabilities: %w", err)
+		return nil, fmt.Errorf("csaf: read vulnerabilities: %w", feed.WithoutValues(err))
 	}
 	var rawVulns []json.RawMessage
 	if len(published.Vulnerabilities) > 0 && string(published.Vulnerabilities) != "null" {
 		if err := json.Unmarshal(published.Vulnerabilities, &rawVulns); err != nil {
-			return nil, fmt.Errorf("csaf: read vulnerabilities: %w", err)
+			return nil, fmt.Errorf("csaf: read vulnerabilities: %w", feed.WithoutValues(err))
 		}
 	}
 	if len(rawVulns) != len(doc.Vulnerabilities) {
 		return nil, fmt.Errorf("csaf: %d vulnerabilities parsed, %d published", len(doc.Vulnerabilities), len(rawVulns))
 	}
 
-	patches, usedSummary := csafToPatches(doc, rawVulns, trackingID, docURL)
+	patches, malformed, usedSummary := csafToPatches(doc, rawVulns, trackingID, docURL)
 
 	// The hash covers the vulnerabilities, the document summary when a CVE
 	// takes it as its description, and whether the document is a draft, so a
@@ -80,8 +82,9 @@ func documentPatches(body []byte, docURL string) (*csafDocument, error) {
 	sum := sha256.Sum256(compact.Bytes())
 
 	return &csafDocument{
-		patches: patches,
-		hash:    hex.EncodeToString(sum[:8]),
+		patches:   patches,
+		malformed: malformed,
+		hash:      hex.EncodeToString(sum[:8]),
 	}, nil
 }
 
@@ -103,10 +106,13 @@ func documentPatches(body []byte, docURL string) (*csafDocument, error) {
 // entry title. A bulletin's summary describes all its flaws, CVE or
 // vendor-tracked, and as one CVE's description it would let a text rule about
 // another flaw match. usedSummary is the summary when the CVE took it. A document with tracking status "draft" yields nothing.
-func csafToPatches(doc *csaf.Document, rawVulns []json.RawMessage, trackingID, docURL string) (patches []feed.CanonicalPatch, usedSummary *string) {
+//
+// An entry whose cve is not a CVE ID gives no patch, but like one without a cve it is
+// another flaw that the summary describes.
+func csafToPatches(doc *csaf.Document, rawVulns []json.RawMessage, trackingID, docURL string) (patches []feed.CanonicalPatch, malformed malformedIDs, usedSummary *string) {
 	tracking := doc.DocumentMeta.Tracking
 	if isDraft(tracking) {
-		return nil, nil
+		return nil, malformed, nil
 	}
 	published := feed.ParseTimePtr(tracking.InitialReleaseDate)
 	modified := feed.ParseTimePtr(tracking.CurrentReleaseDate)
@@ -115,10 +121,15 @@ func csafToPatches(doc *csaf.Document, rawVulns []json.RawMessage, trackingID, d
 	var order []string
 	byCVE := make(map[string][]int)
 	entryWithoutCVE := false
+	malformedSeen := make(map[string]struct{})
 	for i, vuln := range doc.Vulnerabilities {
 		cveID := strings.TrimSpace(feed.StripNullBytes(vuln.CVE))
-		if cveID == "" {
+		if !feed.IsCVEID(cveID) {
 			entryWithoutCVE = true
+			if _, seen := malformedSeen[cveID]; !seen {
+				malformedSeen[cveID] = struct{}{}
+				malformed.add(cveID)
+			}
 			continue
 		}
 		if _, seen := byCVE[cveID]; !seen {
@@ -192,7 +203,7 @@ func csafToPatches(doc *csaf.Document, rawVulns []json.RawMessage, trackingID, d
 		}
 		patches = append(patches, p)
 	}
-	return patches, usedSummary
+	return patches, malformed, usedSummary
 }
 
 // isDraft reports whether a CSAF document's tracking status is draft.

@@ -1,5 +1,5 @@
 // ABOUTME: Prometheus metrics for the security event pipeline.
-// ABOUTME: Tracks event counts by type/severity and rate-limiter drops.
+// ABOUTME: Tracks event counts by type/severity and the events that were not stored or forwarded.
 package metrics
 
 import (
@@ -16,10 +16,10 @@ var SecurityEventsTotal = promauto.NewCounterVec(
 	[]string{"event_type", "severity"},
 )
 
-// SecurityEventsDropped counts security events dropped by the rate limiter.
+// SecurityEventsDropped counts security events left out by their rate limit or a full queue.
 var SecurityEventsDropped = promauto.NewCounter(prometheus.CounterOpts{
 	Name: "cvertops_security_events_dropped_total",
-	Help: "Security events dropped by rate limiter.",
+	Help: "Security events left out by their rate limit or a full queue.",
 })
 
 // SecurityEventsWriteFailed counts security events that failed to write to the database.

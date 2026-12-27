@@ -379,6 +379,7 @@ describe('WatchlistDetailView', () => {
       const descInput = findTestId('edit-description-input')
       expect(descInput).not.toBeNull()
       expect(descInput!.getAttribute('aria-label')).toBe('Watchlist description')
+      expect(descInput!.getAttribute('maxlength')).toBe('1000')
     })
 
     it('save calls PATCH and updates display', async () => {

@@ -67,7 +67,8 @@ func TestReloadedSMTP_EverySender(t *testing.T) {
 
 	for name, send := range map[string]func(ctx context.Context, email string, userID uuid.UUID) error{
 		"channel test": func(ctx context.Context, email string, _ uuid.UUID) error {
-			return srv.testEmailChannel(ctx, json.RawMessage(`{"recipients":["`+email+`"]}`))
+			_, err := srv.testEmailChannel(ctx, json.RawMessage(`{"recipients":["`+email+`"]}`))
+			return err
 		},
 		"invitation": func(ctx context.Context, email string, userID uuid.UUID) error {
 			org := db.MustCreateOrg(t, ctx, "Mail Org")
@@ -116,11 +117,7 @@ func TestAdminDoctor_ReloadedSMTPAndConfiguredFeeds(t *testing.T) {
 	srv := reloadedSMTPServer(t, db, ServerDeps{ //nolint:exhaustruct // the helper sets the holder
 		ConfiguredFeeds: []ingest.FeedScheduleEntry{{FeedName: "acme-psirt", Queue: "feed_ingest", Interval: time.Hour}},
 	})
-	// The doctor treats "localhost" without a username as SMTP not configured, and the
-	// sink listens there: name the same sink by its address.
-	rc := *srv.configHolder.Load()
-	rc.SMTPHost = "127.0.0.1"
-	srv.configHolder.Store(&rc)
+	rc := srv.configHolder.Load()
 
 	rec := httptest.NewRecorder()
 	srv.doctorHandler(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/admin/doctor", nil))
@@ -131,7 +128,7 @@ func TestAdminDoctor_ReloadedSMTPAndConfiguredFeeds(t *testing.T) {
 		t.Fatalf("decode %q: %v", rec.Body, err)
 	}
 	want := map[string]string{
-		"smtp_connectivity": fmt.Sprintf("SMTP reachable at 127.0.0.1:%d", rc.SMTPPort),
+		"smtp_connectivity": fmt.Sprintf("SMTP reachable at %s:%d", rc.SMTPHost, rc.SMTPPort),
 		"feed_schedule":     "acme-psirt",
 	}
 	for _, c := range body.Checks {

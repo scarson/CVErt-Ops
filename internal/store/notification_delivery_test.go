@@ -1731,17 +1731,25 @@ type deliveryState struct {
 	lastAttemptedAt time.Time
 	chunksSent      int
 	destination     sql.NullString
+	accepted        string // the recipients the mail server took the message for, as a Postgres array
+	refused         string // the recipients it refused
+	delivered       bool
+	lastError       string
+	lastErrorForOrg string
 }
 
-// readDeliveryState reads a delivery's status, attempt count, claim time and chunk progress.
+// readDeliveryState reads the part of a delivery that deliveryState holds.
 func readDeliveryState(t *testing.T, s *testutil.TestDB, ctx context.Context, id uuid.UUID) deliveryState {
 	t.Helper()
 	var st deliveryState
 	var lastAttempted sql.NullTime
 	if err := s.DB().QueryRowContext(ctx,
-		`SELECT status, attempt_count, last_attempted_at, chunks_sent, chunks_destination
+		`SELECT status, attempt_count, last_attempted_at, chunks_sent, chunks_destination,
+		        recipients_accepted::text, recipients_refused::text, delivered_at IS NOT NULL,
+		        COALESCE(last_error, ''), COALESCE(last_error_for_org, '')
 		 FROM notification_deliveries WHERE id = $1`, id).
-		Scan(&st.status, &st.attemptCount, &lastAttempted, &st.chunksSent, &st.destination); err != nil {
+		Scan(&st.status, &st.attemptCount, &lastAttempted, &st.chunksSent, &st.destination,
+			&st.accepted, &st.refused, &st.delivered, &st.lastError, &st.lastErrorForOrg); err != nil {
 		t.Fatalf("read delivery %v: %v", id, err)
 	}
 	st.lastAttemptedAt = lastAttempted.Time
@@ -1796,7 +1804,8 @@ func TestClaimPendingDeliveries_ClaimedAtIsStoredAttemptTime(t *testing.T) {
 }
 
 // fencedDeliveryWrites are the terminal writes the worker makes under its claim, the
-// return to pending, and the claim renewal before a chunk is sent.
+// return to pending, the record of an email's recipients, and the claim renewal before a
+// chunk or an email is sent.
 var fencedDeliveryWrites = []struct {
 	name  string
 	write func(ctx context.Context, s *testutil.TestDB, claim store.ClaimedDelivery) (bool, error)
@@ -1812,6 +1821,9 @@ var fencedDeliveryWrites = []struct {
 	}},
 	{"release", func(ctx context.Context, s *testutil.TestDB, claim store.ClaimedDelivery) (bool, error) {
 		return s.ReleaseDelivery(ctx, claim, 5)
+	}},
+	{"record recipients", func(ctx context.Context, s *testutil.TestDB, claim store.ClaimedDelivery) (bool, error) {
+		return s.RecordEmailRecipients(ctx, claim, []string{"a@example.com"}, []string{"b@example.com"})
 	}},
 	{"renew", func(ctx context.Context, s *testutil.TestDB, claim store.ClaimedDelivery) (bool, error) {
 		return s.RenewDeliveryClaim(ctx, claim)
@@ -1876,6 +1888,123 @@ func TestFencedDeliveryWrites_NotProcessing(t *testing.T) {
 			}
 			if after := readDeliveryState(t, s, ctx, claim.ID); after != before {
 				t.Errorf("write on a succeeded delivery changed the row: %+v, want %+v", after, before)
+			}
+		})
+	}
+}
+
+// mustRecordRecipients records an email's recipients under claim and fails the test unless
+// the write updated the row.
+func mustRecordRecipients(t *testing.T, s *testutil.TestDB, ctx context.Context, claim store.ClaimedDelivery, accepted, refused []string) {
+	t.Helper()
+	owned, err := s.RecordEmailRecipients(ctx, claim, accepted, refused)
+	if err != nil || !owned {
+		t.Fatalf("RecordEmailRecipients = (%v, %v), want (true, nil)", owned, err)
+	}
+}
+
+// TestRecordEmailRecipients_KeptForTheRetry checks that the answers of every attempt add up
+// and reach the claim of the next one, after a failure and after stuck-delivery recovery.
+func TestRecordEmailRecipients_KeptForTheRetry(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	first := claimOneDelivery(t, s, ctx, "RecipientsKept")
+	if len(first.RecipientsAccepted)+len(first.RecipientsRefused) != 0 {
+		t.Errorf("first claim = %v accepted, %v refused, want none", first.RecipientsAccepted, first.RecipientsRefused)
+	}
+	mustRecordRecipients(t, s, ctx, first, []string{"a@example.com"}, nil)
+	mustRetryDelivery(t, s, ctx, first, 0, store.DeliveryFailure{Detail: "d", ForOrg: "o"})
+
+	second := s.ClaimDeliveryWhenDue(t, ctx, first.ID)
+	mustRecordRecipients(t, s, ctx, second, []string{"c@example.com"}, []string{`"b, b"@example.com`})
+	third := reclaimStuckDelivery(t, s, ctx, first.ID)
+	if want := []string{"a@example.com", "c@example.com"}; !slices.Equal(third.RecipientsAccepted, want) {
+		t.Errorf("accepted = %v, want %v", third.RecipientsAccepted, want)
+	}
+	if want := []string{`"b, b"@example.com`}; !slices.Equal(third.RecipientsRefused, want) {
+		t.Errorf("refused = %v, want %v", third.RecipientsRefused, want)
+	}
+}
+
+// TestDeliveryEnd_EmailRecipients checks how a delivery ends depending on whether its
+// message reached anybody.
+func TestDeliveryEnd_EmailRecipients(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	last := store.DeliveryFailure{Detail: "refused by the server", ForOrg: "refused"}
+	reached := []string{"a@example.com"}
+
+	// The subtests run one after another: each claims every due delivery in the shared
+	// database.
+	for _, tc := range []struct {
+		name          string
+		accepted      []string
+		end           func(claim store.ClaimedDelivery) (bool, error)
+		wantStatus    string
+		wantDelivered bool
+		wantAttempts  int
+		wantError     string
+		wantForOrg    string
+	}{
+		{"no further attempt, somebody reached", reached, func(c store.ClaimedDelivery) (bool, error) { return s.ExhaustDelivery(ctx, c, last) },
+			"succeeded", true, 2, last.Detail, last.ForOrg},
+		{"no further attempt, nobody reached", nil, func(c store.ClaimedDelivery) (bool, error) { return s.ExhaustDelivery(ctx, c, last) },
+			"failed", false, 2, last.Detail, last.ForOrg},
+		{"everybody reached", reached, func(c store.ClaimedDelivery) (bool, error) { return s.CompleteDelivery(ctx, c) },
+			"succeeded", true, 1, "", ""},
+		{"webhook accepted", nil, func(c store.ClaimedDelivery) (bool, error) { return s.CompleteDelivery(ctx, c) },
+			"succeeded", true, 1, "first", "first for org"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claim := claimOneDelivery(t, s, ctx, "End"+tc.name)
+			mustRetryDelivery(t, s, ctx, claim, 0, store.DeliveryFailure{Detail: "first", ForOrg: "first for org"})
+			claim = s.ClaimDeliveryWhenDue(t, ctx, claim.ID)
+			mustRecordRecipients(t, s, ctx, claim, tc.accepted, []string{"b@example.com"})
+			if owned, err := tc.end(claim); err != nil || !owned {
+				t.Fatalf("end = (%v, %v), want (true, nil)", owned, err)
+			}
+			st := readDeliveryState(t, s, ctx, claim.ID)
+			if st.status != tc.wantStatus || st.delivered != tc.wantDelivered || st.attemptCount != tc.wantAttempts ||
+				st.lastError != tc.wantError || st.lastErrorForOrg != tc.wantForOrg {
+				t.Errorf("delivery = %+v, want %+v", st, tc)
+			}
+		})
+	}
+}
+
+// TestSendAgain_AsksAboutRefusedRecipients checks that every way to send a failed delivery
+// again forgets who was refused.
+func TestSendAgain_AsksAboutRefusedRecipients(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for name, again := range map[string]func(s *testutil.TestDB, claim store.ClaimedDelivery) error{
+		"replay": func(s *testutil.TestDB, c store.ClaimedDelivery) error {
+			_, err := s.ReplayDelivery(ctx, c.ID, c.OrgID)
+			return err
+		},
+		"admin": func(s *testutil.TestDB, c store.ClaimedDelivery) error {
+			_, err := s.AdminRetryDelivery(ctx, c.ID)
+			return err
+		},
+		"bulk": func(s *testutil.TestDB, _ store.ClaimedDelivery) error {
+			_, err := s.AdminBulkRetryFailed(ctx, 10, nil)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := testutil.NewTestDB(t)
+			claim := claimOneDelivery(t, s, ctx, "Again"+name)
+			mustRecordRecipients(t, s, ctx, claim, nil, []string{"b@example.com"})
+			mustExhaustDelivery(t, s, ctx, claim, store.DeliveryFailure{Detail: "refused", ForOrg: "refused"})
+			if err := again(s, claim); err != nil {
+				t.Fatal(err)
+			}
+			if st := readDeliveryState(t, s, ctx, claim.ID); st.status != "pending" || st.refused != "{}" {
+				t.Errorf("delivery = %+v, want pending with no refused recipient", st)
 			}
 		})
 	}

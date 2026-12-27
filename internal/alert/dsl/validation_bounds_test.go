@@ -53,11 +53,11 @@ func invalidValues(n int) []string {
 // error counting the rest, so the response does not grow with the list.
 func TestValidate_InvalidListValuesBounded(t *testing.T) {
 	t.Parallel()
-	for _, field := range []string{"severity", "affected.ecosystem"} {
+	for field, count := range map[string]int{"severity": 10_000, "affected.ecosystem": 1000} {
 		for _, op := range []string{"in", "not_in"} {
 			t.Run(field+" "+op, func(t *testing.T) {
 				t.Parallel()
-				vals := invalidValues(10_000)
+				vals := invalidValues(count)
 				errs, _, _ := dsl.Validate(listCondition(t, field, op, vals), false)
 				if len(errs) != invalidValueErrorCap+1 {
 					t.Fatalf("got %d errors, want %d: %v", len(errs), invalidValueErrorCap+1, errs)
@@ -113,6 +113,7 @@ func TestValidate_InvalidListValuesAtCap(t *testing.T) {
 func TestValidate_LongValueEchoedCut(t *testing.T) {
 	t.Parallel()
 	long := strings.Repeat("a", 100_000)
+	longestValue := long[:255]
 	cut := `"` + strings.Repeat("a", echoedValueLen) + `"...`
 	tooMuch := strings.Repeat("a", echoedValueLen+1)
 	raw, err := json.Marshal(long)
@@ -123,11 +124,11 @@ func TestValidate_LongValueEchoedCut(t *testing.T) {
 		name string
 		rule dsl.Rule
 	}{
-		{"enum eq", scalarCondition(t, "severity", "eq", long)},
-		{"enum in", listCondition(t, "severity", "in", []string{long})},
-		{"ecosystem eq", scalarCondition(t, "affected.ecosystem", "eq", long)},
-		{"ecosystem in", listCondition(t, "affected.ecosystem", "in", []string{long})},
-		{"time", scalarCondition(t, "date_published", "gt", long)},
+		{"enum eq", scalarCondition(t, "severity", "eq", longestValue)},
+		{"enum in", listCondition(t, "severity", "in", []string{longestValue})},
+		{"ecosystem eq", scalarCondition(t, "affected.ecosystem", "eq", longestValue)},
+		{"ecosystem in", listCondition(t, "affected.ecosystem", "in", []string{longestValue})},
+		{"time", scalarCondition(t, "date_published", "gt", longestValue)},
 		{"unknown field", dsl.Rule{Logic: dsl.LogicAnd, Conditions: []dsl.Condition{{Field: long, Op: "eq", Value: raw}}}},
 		{"invalid operator", dsl.Rule{Logic: dsl.LogicAnd, Conditions: []dsl.Condition{{Field: "severity", Op: long, Value: raw}}}},
 	} {

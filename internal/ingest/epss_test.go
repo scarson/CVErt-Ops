@@ -8,13 +8,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/feed/epss"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
+	"github.com/scarson/cvert-ops/internal/testutil/defaultlog"
 )
 
 func TestEPSSHandler_Success(t *testing.T) {
@@ -117,6 +121,24 @@ func TestEPSSHandler_Error(t *testing.T) {
 	}
 	if logs[0].Status != "error" {
 		t.Errorf("log status = %q, want error", logs[0].Status)
+	}
+}
+
+func TestEPSSHandler_WaitsAsLongAsTheSourceAsks(t *testing.T) {
+	defaultlog.Replace(t, slog.DiscardHandler)
+	db := testutil.NewTestDB(t)
+	handler := EPSSHandler(db.Store, func(context.Context, *sql.DB, json.RawMessage) (epss.Result, error) {
+		return epss.Result{}, fmt.Errorf("epss: %w", &feed.BusyError{StatusCode: http.StatusTooManyRequests, RetryAfter: time.Hour})
+	})
+	if err := handler(t.Context(), nil); err == nil {
+		t.Fatal("handler succeeded, want an error")
+	}
+	state, err := db.GetFeedSyncState(t.Context(), "epss")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := backoffOf(state); got != time.Hour {
+		t.Errorf("next run after %v, want 1h", got)
 	}
 }
 

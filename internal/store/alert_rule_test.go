@@ -161,7 +161,7 @@ func TestRecordAlertEvent_DeduplicatesOnConflict(t *testing.T) {
 	r := s.MustCreateAlertRule(t, ctx, org.ID, "DedupeRule")
 
 	// First record returns a new ID.
-	id1, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0001", "hash1", testutil.FirePayload("CVE-2024-0001"))
+	id1, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0001", "hash1", testutil.FirePayload("CVE-2024-0001"), nil)
 	if err != nil {
 		t.Fatalf("RecordAlertEvent (first): %v", err)
 	}
@@ -170,7 +170,7 @@ func TestRecordAlertEvent_DeduplicatesOnConflict(t *testing.T) {
 	}
 
 	// Second record with same (org, rule, cve, hash) finds the event open and returns zero UUID.
-	id2, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0001", "hash1", testutil.FirePayload("CVE-2024-0001"))
+	id2, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0001", "hash1", testutil.FirePayload("CVE-2024-0001"), nil)
 	if err != nil {
 		t.Fatalf("RecordAlertEvent (duplicate): %v", err)
 	}
@@ -202,7 +202,7 @@ func TestRecordAlertEvent_Reopen(t *testing.T) {
 		t.Errorf("open event changed: times_fired=%d suppress_delivery=%v", e.TimesFired, e.SuppressDelivery)
 	}
 
-	if _, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, cveID, nil); err != nil {
+	if _, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, cveID, nil, nil); err != nil {
 		t.Fatalf("ResolveAlertEvent: %v", err)
 	}
 	// Moves the fire times back, so the reopen's last_fired_at is compared with a time
@@ -255,7 +255,7 @@ type recordedFire struct {
 // path does. The caller is eligible to fan out when the result has an ID and is not
 // suppressed.
 func recordMatch(ctx context.Context, s *testutil.TestDB, orgID, ruleID uuid.UUID, cveID, hash string) (recordedFire, error) {
-	id, suppressed, err := s.RecordAlertEvent(ctx, orgID, ruleID, cveID, hash, testutil.FirePayload(cveID))
+	id, suppressed, err := s.RecordAlertEvent(ctx, orgID, ruleID, cveID, hash, testutil.FirePayload(cveID), nil)
 	return recordedFire{ID: id, Suppressed: suppressed}, err
 }
 
@@ -326,7 +326,7 @@ func mustSeedResolvedEvent(t *testing.T, ctx context.Context, s *testutil.TestDB
 	if id == uuid.Nil {
 		t.Fatalf("seed %s/%s: record returned uuid.Nil for a new key", cveID, hash)
 	}
-	if _, err := s.ResolveAlertEvent(ctx, ruleID, orgID, cveID, nil); err != nil {
+	if _, err := s.ResolveAlertEvent(ctx, ruleID, orgID, cveID, nil, nil); err != nil {
 		t.Fatalf("seed %s/%s: ResolveAlertEvent: %v", cveID, hash, err)
 	}
 	return id
@@ -432,7 +432,7 @@ func TestRecordAlertEvent_ResolvedEventReopens(t *testing.T) {
 
 	id := mustRecordMatch(t, ctx, s, org.ID, r.ID, cveID, "h", true)
 	for _, suppress := range []bool{false, true} {
-		if _, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, cveID, nil); err != nil {
+		if _, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, cveID, nil, nil); err != nil {
 			t.Fatalf("ResolveAlertEvent: %v", err)
 		}
 		backdateAlertEvent(t, s, id, time.Hour)
@@ -545,7 +545,7 @@ func TestRecordAlertEvent_RecordResolveRecord(t *testing.T) {
 	const cveID = "CVE-2024-8150"
 
 	first := mustRecordMatch(t, ctx, s, org.ID, r.ID, cveID, "h", false)
-	if _, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, cveID, nil); err != nil {
+	if _, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, cveID, nil, nil); err != nil {
 		t.Fatalf("ResolveAlertEvent: %v", err)
 	}
 	second := mustRecordMatch(t, ctx, s, org.ID, r.ID, cveID, "h", false)
@@ -723,29 +723,32 @@ func TestResolveAlertEvent(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "AROrg7")
 	r := s.MustCreateAlertRule(t, ctx, org.ID, "ResolveRule")
 
-	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0002", "hash2", testutil.FirePayload("CVE-2024-0002")); err != nil {
+	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0002", "hash2", testutil.FirePayload("CVE-2024-0002"), nil); err != nil {
 		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
 
-	// Before resolving: should appear in unresolved list.
-	unresolvedBefore, err := s.GetUnresolvedAlertEventCVEs(ctx, r.ID, org.ID)
+	// Before resolving: the event is open, and listed only when its CVE is asked for.
+	openBefore, err := s.GetOpenAlertEvents(ctx, r.ID, org.ID, []string{"CVE-2024-0001", "CVE-2024-0002"})
 	if err != nil {
-		t.Fatalf("GetUnresolvedAlertEventCVEs: %v", err)
+		t.Fatalf("GetOpenAlertEvents: %v", err)
 	}
-	if len(unresolvedBefore) != 1 || unresolvedBefore[0] != "CVE-2024-0002" {
-		t.Errorf("unresolved before = %v, want [CVE-2024-0002]", unresolvedBefore)
+	if len(openBefore) != 1 || openBefore[0].CVEID != "CVE-2024-0002" || openBefore[0].MaterialHash != "hash2" {
+		t.Errorf("open before = %+v, want CVE-2024-0002 at hash2", openBefore)
+	}
+	if other, err := s.GetOpenAlertEvents(ctx, r.ID, org.ID, []string{"CVE-2024-0001"}); err != nil || len(other) != 0 {
+		t.Errorf("open events of another CVE = %+v, err %v; want none", other, err)
 	}
 
-	if _, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, "CVE-2024-0002", nil); err != nil {
+	if _, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, "CVE-2024-0002", nil, nil); err != nil {
 		t.Fatalf("ResolveAlertEvent: %v", err)
 	}
 
-	unresolvedAfter, err := s.GetUnresolvedAlertEventCVEs(ctx, r.ID, org.ID)
+	openAfter, err := s.GetOpenAlertEvents(ctx, r.ID, org.ID, []string{"CVE-2024-0002"})
 	if err != nil {
-		t.Fatalf("GetUnresolvedAlertEventCVEs after resolve: %v", err)
+		t.Fatalf("GetOpenAlertEvents after resolve: %v", err)
 	}
-	if len(unresolvedAfter) != 0 {
-		t.Errorf("unresolved after = %v, want []", unresolvedAfter)
+	if len(openAfter) != 0 {
+		t.Errorf("open after = %+v, want none", openAfter)
 	}
 }
 
@@ -785,22 +788,22 @@ func TestResolveAlertEvent_ReportsNotifiableTransition(t *testing.T) {
 				}
 			}
 
-			notify, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, cveID, nil)
+			notify, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, cveID, nil, nil)
 			if err != nil {
 				t.Fatalf("ResolveAlertEvent: %v", err)
 			}
 			if notify != tc.wantNotify {
 				t.Errorf("first resolve notify = %v, want %v", notify, tc.wantNotify)
 			}
-			unresolved, err := s.GetUnresolvedAlertEventCVEs(ctx, r.ID, org.ID)
+			open, err := s.GetOpenAlertEvents(ctx, r.ID, org.ID, []string{cveID})
 			if err != nil {
-				t.Fatalf("GetUnresolvedAlertEventCVEs: %v", err)
+				t.Fatalf("GetOpenAlertEvents: %v", err)
 			}
-			if len(unresolved) != 0 {
-				t.Errorf("unresolved after resolve = %v, want []", unresolved)
+			if len(open) != 0 {
+				t.Errorf("open after resolve = %+v, want none", open)
 			}
 
-			notify, err = s.ResolveAlertEvent(ctx, r.ID, org.ID, cveID, nil)
+			notify, err = s.ResolveAlertEvent(ctx, r.ID, org.ID, cveID, nil, nil)
 			if err != nil {
 				t.Fatalf("second ResolveAlertEvent: %v", err)
 			}
@@ -821,7 +824,7 @@ func TestResolveAlertEvent_ConcurrentResolversNotifyOnce(t *testing.T) {
 	r := s.MustCreateAlertRule(t, ctx, org.ID, "ResolveRaceRule")
 
 	const cveID = "CVE-2024-7100"
-	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, cveID, "hash", testutil.FirePayload(cveID)); err != nil {
+	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, cveID, "hash", testutil.FirePayload(cveID), nil); err != nil {
 		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
 
@@ -832,7 +835,7 @@ func TestResolveAlertEvent_ConcurrentResolversNotifyOnce(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			notify, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, cveID, nil)
+			notify, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, cveID, nil, nil)
 			if err != nil {
 				t.Errorf("ResolveAlertEvent: %v", err)
 			}
@@ -1014,10 +1017,10 @@ func TestListAlertEvents_RLSIsolation(t *testing.T) {
 	r1 := s.MustCreateAlertRule(t, ctx, org1.ID, "RLSEventRule1")
 	r2 := s.MustCreateAlertRule(t, ctx, org2.ID, "RLSEventRule2")
 
-	if _, _, err := s.RecordAlertEvent(ctx, org1.ID, r1.ID, "CVE-2024-0100", "rls1", testutil.FirePayload("CVE-2024-0100")); err != nil {
+	if _, _, err := s.RecordAlertEvent(ctx, org1.ID, r1.ID, "CVE-2024-0100", "rls1", testutil.FirePayload("CVE-2024-0100"), nil); err != nil {
 		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
-	if _, _, err := s.RecordAlertEvent(ctx, org2.ID, r2.ID, "CVE-2024-0101", "rls2", testutil.FirePayload("CVE-2024-0101")); err != nil {
+	if _, _, err := s.RecordAlertEvent(ctx, org2.ID, r2.ID, "CVE-2024-0101", "rls2", testutil.FirePayload("CVE-2024-0101"), nil); err != nil {
 		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
 
@@ -1042,13 +1045,13 @@ func TestListAlertEvents_Filters(t *testing.T) {
 	r1 := s.MustCreateAlertRule(t, ctx, org.ID, "EventRule1")
 	r2 := s.MustCreateAlertRule(t, ctx, org.ID, "EventRule2")
 
-	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r1.ID, "CVE-2024-0010", "h10", testutil.FirePayload("CVE-2024-0010")); err != nil {
+	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r1.ID, "CVE-2024-0010", "h10", testutil.FirePayload("CVE-2024-0010"), nil); err != nil {
 		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
-	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r1.ID, "CVE-2024-0011", "h11", testutil.FirePayload("CVE-2024-0011")); err != nil {
+	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r1.ID, "CVE-2024-0011", "h11", testutil.FirePayload("CVE-2024-0011"), nil); err != nil {
 		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
-	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r2.ID, "CVE-2024-0012", "h12", testutil.FirePayload("CVE-2024-0012")); err != nil {
+	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r2.ID, "CVE-2024-0012", "h12", testutil.FirePayload("CVE-2024-0012"), nil); err != nil {
 		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
 
@@ -1204,7 +1207,7 @@ func TestRecordAlertEvent_DifferentMaterialHash(t *testing.T) {
 	r := s.MustCreateAlertRule(t, ctx, org.ID, "DiffHashRule")
 
 	// Same (org, rule, cve) but different material_hash should create separate events.
-	id1, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0020", "hashA", testutil.FirePayload("CVE-2024-0020"))
+	id1, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0020", "hashA", testutil.FirePayload("CVE-2024-0020"), nil)
 	if err != nil {
 		t.Fatalf("RecordAlertEvent (hashA): %v", err)
 	}
@@ -1212,7 +1215,7 @@ func TestRecordAlertEvent_DifferentMaterialHash(t *testing.T) {
 		t.Error("first record should return non-nil UUID")
 	}
 
-	id2, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0020", "hashB", testutil.FirePayload("CVE-2024-0020"))
+	id2, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0020", "hashB", testutil.FirePayload("CVE-2024-0020"), nil)
 	if err != nil {
 		t.Fatalf("RecordAlertEvent (hashB): %v", err)
 	}
@@ -1232,15 +1235,15 @@ func TestListAlertEvents_LastMatchStateFilter(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "AROrg16")
 	r := s.MustCreateAlertRule(t, ctx, org.ID, "MatchStateRule")
 
-	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0030", "h30", testutil.FirePayload("CVE-2024-0030")); err != nil {
+	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0030", "h30", testutil.FirePayload("CVE-2024-0030"), nil); err != nil {
 		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
-	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0031", "h31", testutil.FirePayload("CVE-2024-0031")); err != nil {
+	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0031", "h31", testutil.FirePayload("CVE-2024-0031"), nil); err != nil {
 		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
 
 	// Resolve one event.
-	if _, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, "CVE-2024-0030", nil); err != nil {
+	if _, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, "CVE-2024-0030", nil, nil); err != nil {
 		t.Fatalf("ResolveAlertEvent: %v", err)
 	}
 
@@ -1285,7 +1288,7 @@ func TestListAlertEvents_SinceFilter(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "AROrg17")
 	r := s.MustCreateAlertRule(t, ctx, org.ID, "SinceRule")
 
-	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0040", "h40", testutil.FirePayload("CVE-2024-0040")); err != nil {
+	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0040", "h40", testutil.FirePayload("CVE-2024-0040"), nil); err != nil {
 		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
 
@@ -1358,7 +1361,7 @@ func TestListAlertEvents_Pagination(t *testing.T) {
 	for i := range 5 {
 		cveID := "CVE-2024-005" + string(rune('0'+i))
 		hash := "ph" + string(rune('0'+i))
-		if _, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, cveID, hash, testutil.FirePayload(cveID)); err != nil {
+		if _, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, cveID, hash, testutil.FirePayload(cveID), nil); err != nil {
 			t.Fatalf("setup: RecordAlertEvent: %v", err)
 		}
 	}
@@ -1511,7 +1514,7 @@ func TestListAlertEvents_DefaultLimit(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "AROrg23")
 	r := s.MustCreateAlertRule(t, ctx, org.ID, "DefaultLimitRule")
-	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0070", "h70", testutil.FirePayload("CVE-2024-0070")); err != nil {
+	if _, _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0070", "h70", testutil.FirePayload("CVE-2024-0070"), nil); err != nil {
 		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
 
@@ -1571,7 +1574,7 @@ func assertFanoutPayload(t *testing.T, s *testutil.TestDB, id uuid.UUID, want js
 // on an error.
 func mustRecordFire(t *testing.T, ctx context.Context, s *testutil.TestDB, orgID, ruleID uuid.UUID, cveID, hash string, payload json.RawMessage) recordedFire {
 	t.Helper()
-	id, suppressed, err := s.RecordAlertEvent(ctx, orgID, ruleID, cveID, hash, payload)
+	id, suppressed, err := s.RecordAlertEvent(ctx, orgID, ruleID, cveID, hash, payload, nil)
 	if err != nil {
 		t.Fatalf("RecordAlertEvent %s/%s: %v", cveID, hash, err)
 	}
@@ -1613,7 +1616,7 @@ func TestRecordAlertEvent_StoresPayload(t *testing.T) {
 	}
 	assertFanoutPayload(t, s, fire.ID, p1, "open event recorded again")
 
-	if _, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, cveID, nil); err != nil {
+	if _, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, cveID, nil, nil); err != nil {
 		t.Fatalf("ResolveAlertEvent: %v", err)
 	}
 	if reopen := mustRecordFire(t, ctx, s, org.ID, r.ID, cveID, hash, p2); reopen.ID != fire.ID || reopen.Suppressed {
@@ -1638,7 +1641,7 @@ func TestRecordAlertEvent_RefusesDeliverableFireWithoutPayload(t *testing.T) {
 
 	for name, payload := range map[string]json.RawMessage{"nil": nil, "empty": {}} {
 		for _, cveID := range []string{newCVE, resolvedCVE} {
-			id, suppressed, err := s.RecordAlertEvent(ctx, org.ID, r.ID, cveID, hash, payload)
+			id, suppressed, err := s.RecordAlertEvent(ctx, org.ID, r.ID, cveID, hash, payload, nil)
 			if !errors.Is(err, store.ErrFireWithoutPayload) || id != uuid.Nil || suppressed {
 				t.Errorf("%s payload for %s = %v, suppressed %v, %v; want uuid.Nil, false, ErrFireWithoutPayload",
 					name, cveID, id, suppressed, err)
@@ -1679,7 +1682,7 @@ func TestRecordAlertEvent_SuspendedStoresNoPayload(t *testing.T) {
 	assertFanoutPayload(t, s, fire.ID, nil, "suppressed fire")
 
 	s.SetOrgSuspended(t, ctx, org.ID, false)
-	if _, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, cveID, nil); err != nil {
+	if _, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, cveID, nil, nil); err != nil {
 		t.Fatalf("ResolveAlertEvent: %v", err)
 	}
 	reopen := mustRecordFire(t, ctx, s, org.ID, r.ID, cveID, hash, p2)
@@ -1701,7 +1704,7 @@ func TestRecordAlertEvent_ReopenReplacesLeftoverPayload(t *testing.T) {
 	p1, p2 := fanoutPayloadFor(t, cveID, 0.1), fanoutPayloadFor(t, cveID, 0.2)
 
 	fire := mustRecordFire(t, ctx, s, org.ID, r.ID, cveID, hash, p1)
-	if _, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, cveID, nil); err != nil {
+	if _, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, cveID, nil, nil); err != nil {
 		t.Fatalf("ResolveAlertEvent: %v", err)
 	}
 	assertFanoutPayload(t, s, fire.ID, p1, "resolved event's leftover payload")
@@ -1724,7 +1727,7 @@ func TestResolveAlertEvent_LeavesPayload(t *testing.T) {
 	p := fanoutPayloadFor(t, cveID, 0.1)
 
 	fire := mustRecordFire(t, ctx, s, org.ID, r.ID, cveID, hash, p)
-	notify, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, cveID, nil)
+	notify, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, cveID, nil, nil)
 	if err != nil {
 		t.Fatalf("ResolveAlertEvent: %v", err)
 	}
@@ -1770,7 +1773,7 @@ func TestRecordSuspendedOrgAlertEvents_StoresNoPayload(t *testing.T) {
 
 	s.SetOrgSuspended(t, ctx, org.ID, true)
 	page := []store.AlertEventMatch{{CVEID: cves[0], MaterialHash: "h"}, {CVEID: cves[1], MaterialHash: "h"}}
-	n, suspended, err := s.RecordSuspendedOrgAlertEvents(ctx, org.ID, r.ID, page)
+	n, suspended, err := s.RecordSuspendedOrgAlertEvents(ctx, org.ID, r.ID, page, nil)
 	if err != nil || n != 2 || !suspended {
 		t.Fatalf("RecordSuspendedOrgAlertEvents: written %d, suspended %v, err %v; want 2, true, nil", n, suspended, err)
 	}
@@ -1800,7 +1803,7 @@ func TestPageWriters_ReopenClearsLeftoverPayload(t *testing.T) {
 		{"RecordSuspendedOrgAlertEvents", "CVE-2024-71062", func(t *testing.T, ruleID uuid.UUID, page []store.AlertEventMatch) (int64, error) {
 			s.SetOrgSuspended(t, ctx, org.ID, true)
 			defer s.SetOrgSuspended(t, ctx, org.ID, false)
-			n, suspended, err := s.RecordSuspendedOrgAlertEvents(ctx, org.ID, ruleID, page)
+			n, suspended, err := s.RecordSuspendedOrgAlertEvents(ctx, org.ID, ruleID, page, nil)
 			if err == nil && !suspended {
 				t.Errorf("RecordSuspendedOrgAlertEvents reported the org active while it was suspended")
 			}
@@ -1816,7 +1819,7 @@ func TestPageWriters_ReopenClearsLeftoverPayload(t *testing.T) {
 			if fire.ID == uuid.Nil || fire.Suppressed {
 				t.Fatalf("seed fire = %+v, want an event ID with delivery enabled", fire)
 			}
-			if _, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, tc.cveID, nil); err != nil {
+			if _, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, tc.cveID, nil, nil); err != nil {
 				t.Fatalf("ResolveAlertEvent: %v", err)
 			}
 			assertFanoutPayload(t, s, fire.ID, p, "resolved event's leftover payload")

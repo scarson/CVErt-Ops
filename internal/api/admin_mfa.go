@@ -58,22 +58,14 @@ func (srv *Server) adminResetMFAHandler(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// Atomically delete all MFA state and invalidate sessions.
-	if _, err := srv.store.ResetUserMFA(r.Context(), targetID); err != nil {
+	event := actionEvent(r, secure.EventMFAAdminReset, &orgID, map[string]any{"target_user_id": targetID.String()})
+	if _, err := srv.store.ResetUserMFA(r.Context(), targetID, event.StoreParams()); err != nil {
 		slog.ErrorContext(r.Context(), "admin reset-mfa: reset", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 
-	if srv.eventWriter != nil {
-		srv.eventWriter.Write(r.Context(), secure.Event{
-			Type:     secure.EventMFAAdminReset,
-			Severity: secure.SeverityCritical,
-			ActorIP:  clientIP(r.Context()),
-			UserID:   &callerID,
-			OrgID:    &orgID,
-			Details:  map[string]any{"target_user_id": targetID.String()},
-		})
-	}
+	srv.eventWriter.Stored(event)
 	srv.auditLog(r, audit.Entry{
 		OrgID:      orgID,
 		Action:     secure.EventMFAAdminReset,
@@ -132,22 +124,14 @@ func (srv *Server) adminForcePasswordResetHandler(w http.ResponseWriter, r *http
 		return
 	}
 
-	if err := srv.store.ForcePasswordReset(r.Context(), targetID); err != nil {
+	event := actionEvent(r, secure.EventAuthPasswordResetForced, &orgID, map[string]any{"target_user_id": targetID.String()})
+	if err := srv.store.ForcePasswordReset(r.Context(), targetID, event.StoreParams()); err != nil {
 		slog.ErrorContext(r.Context(), "admin force-password-reset", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 
-	if srv.eventWriter != nil {
-		srv.eventWriter.Write(r.Context(), secure.Event{
-			Type:     secure.EventAuthPasswordResetForced,
-			Severity: secure.SeverityCritical,
-			ActorIP:  clientIP(r.Context()),
-			UserID:   &callerID,
-			OrgID:    &orgID,
-			Details:  map[string]any{"target_user_id": targetID.String()},
-		})
-	}
+	srv.eventWriter.Stored(event)
 	srv.auditLog(r, audit.Entry{
 		OrgID:      orgID,
 		Action:     secure.EventAuthPasswordResetForced,

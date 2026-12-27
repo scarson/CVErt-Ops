@@ -200,3 +200,32 @@ func TestSanitize_Combined(t *testing.T) {
 		t.Errorf("Sanitize = %q, want %q", got, want)
 	}
 }
+
+func TestOneLine(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"":                              "",
+		" \t\r\n ":                      "",
+		"plain text":                    "plain text",
+		"a\r\nb\u2028c\u2029d\u0085e":   "a b c d e",
+		"a\u202eb\u2066c\u2069d\u200fe": "a b c d e", // bidirectional controls
+		"a\u200bb\ufeffc\x00d\x1b[1me":  "a b c d [1me",
+		"  много   слов — 漢字 ":          "много слов — 漢字",
+		// Zero-width joiners and non-joiners inside a word or an emoji are part of it.
+		"👩\u200d👩\u200d👧 family":               "👩\u200d👩\u200d👧 family",
+		"می\u200cخواهم 🏳\ufe0f\u200d🌈":         "می\u200cخواهم 🏳\ufe0f\u200d🌈",
+		"\u200da \u200cb\u200d\u200dc\n\u200d": "a b\u200dc",
+	} {
+		if got := textclean.OneLine(in); got != want {
+			t.Errorf("OneLine(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Slack and Teams messages use ReplaceHidden without OneLine.
+func TestReplaceHidden_LineSeparators(t *testing.T) {
+	t.Parallel()
+	if got := textclean.ReplaceHidden("a\u2028b\u2029c\nd"); got != "a b c d" {
+		t.Errorf("ReplaceHidden = %q, want %q", got, "a b c d")
+	}
+}

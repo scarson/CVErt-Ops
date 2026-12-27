@@ -329,8 +329,9 @@ func (s *Store) CountUnusedRecoveryCodes(ctx context.Context, userID uuid.UUID) 
 // ResetUserMFA atomically removes all MFA state for a user and increments
 // token_version to invalidate all sessions. All operations run in a single
 // transaction to prevent inconsistent intermediate states. The rows of emailed codes
-// stay, unusable, because the hourly limit counts them.
-func (s *Store) ResetUserMFA(ctx context.Context, userID uuid.UUID) (int32, error) {
+// stay, unusable, because the hourly limit counts them. The events are stored in the same
+// transaction.
+func (s *Store) ResetUserMFA(ctx context.Context, userID uuid.UUID, events ...InsertSecurityEventParams) (int32, error) {
 	var newVersion int32
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
 		// The user's row comes first, as in replacePassword: both lock it and the
@@ -349,7 +350,10 @@ func (s *Store) ResetUserMFA(ctx context.Context, userID uuid.UUID) (int32, erro
 		if _, err := q.DeleteRememberDeviceTokens(ctx, userID); err != nil {
 			return err
 		}
-		return q.RetireEmailOTPChallenges(ctx, userID)
+		if err := q.RetireEmailOTPChallenges(ctx, userID); err != nil {
+			return err
+		}
+		return insertSecurityEvents(ctx, q, events...)
 	})
 	if err != nil {
 		return 0, fmt.Errorf("reset user mfa: %w", err)

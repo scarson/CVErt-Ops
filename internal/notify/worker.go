@@ -11,13 +11,13 @@ import (
 	"math"
 	"math/rand/v2"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/wneessen/go-mail"
 
 	"github.com/scarson/cvert-ops/internal/metrics"
 	"github.com/scarson/cvert-ops/internal/retention"
@@ -45,14 +45,14 @@ type WorkerConfig struct {
 // defaultDigestStatementTimeoutMS is the default of DB_LONG_STATEMENT_TIMEOUT_MS.
 const defaultDigestStatementTimeoutMS = 120000
 
-// minStuckThreshold is the shortest WorkerConfig.StuckThreshold. A chunked delivery can
-// go this long without refreshing updated_at: its pacing waits end by the attempt's
-// time budget, of which Slack's is the longest of any format, and the chunk sent last
-// can then take the client timeout. With a
-// shorter threshold, stuck-delivery recovery could hand a delivery still sending to
-// another claim, and both would send a chunk. StuckThreshold has no environment
-// setting, so only a caller's bug can set it lower.
-const minStuckThreshold = slackAttemptBudget + outboundClientTimeout
+// minStuckThreshold is the shortest WorkerConfig.StuckThreshold: the longest that a
+// delivery can go without refreshing updated_at while it is sending. For a chunked delivery
+// that is its attempt's time budget, by which its pacing waits end and of which Slack's is
+// the longest of any format, and the client timeout of the chunk sent last; for an email it
+// is the sum of its time limits. With a shorter threshold, stuck-delivery recovery could
+// hand a delivery still sending to another claim, and both would send. StuckThreshold has
+// no environment setting, so only a caller's bug can set it lower.
+var minStuckThreshold = max(slackAttemptBudget+outboundClientTimeout, defaultEmailTimeLimits.total())
 
 // Worker polls notification_deliveries and executes outbound deliveries (webhook or email).
 type Worker struct {
@@ -77,13 +77,19 @@ type Worker struct {
 	// recordChunkSent records a chunk of a delivery as sent; it is the store's
 	// RecordChunkSent, replaced only by tests.
 	recordChunkSent func(ctx context.Context, claim store.ClaimedDelivery, destination string, sent int) (owned bool, err error)
+	// recordRecipients records the mail server's answers for an email's recipients; it is
+	// the store's RecordEmailRecipients, replaced only by tests.
+	recordRecipients func(ctx context.Context, claim store.ClaimedDelivery, accepted, refused []string) (owned bool, err error)
 	// renewClaim confirms the claim and refreshes the delivery's updated_at right
-	// before a chunk is sent; it is the store's RenewDeliveryClaim, replaced only by
+	// before a chunk or an email is sent; it is the store's RenewDeliveryClaim, replaced only by
 	// tests.
 	renewClaim func(ctx context.Context, claim store.ClaimedDelivery) (owned bool, err error)
 	// chunkTimeout bounds one chunk's request, counted from before its claim renewal;
 	// it is outboundClientTimeout, replaced only by tests.
 	chunkTimeout time.Duration
+	// emailTimeout is how long after an email's rendering its sending must end; it is the
+	// sum of defaultEmailTimeLimits, replaced only by tests.
+	emailTimeout time.Duration
 	// claimInterval and digestInterval are the times between Start's claims and between its
 	// digest runs; defaultClaimInterval and defaultDigestInterval, replaced only by tests.
 	claimInterval  time.Duration
@@ -160,8 +166,10 @@ func NewWorker(st *store.Store, client *http.Client, cfg WorkerConfig, smtp SMTP
 		teamsPacer:       teamsPacer,
 		lookUpChannel:    st.GetNotificationChannelForDelivery,
 		recordChunkSent:  st.RecordChunkSent,
+		recordRecipients: st.RecordEmailRecipients,
 		renewClaim:       st.RenewDeliveryClaim,
 		chunkTimeout:     outboundClientTimeout,
+		emailTimeout:     defaultEmailTimeLimits.total(),
 		claimInterval:    defaultClaimInterval,
 		digestInterval:   defaultDigestInterval,
 		digestRetries:    digestRetries{},
@@ -302,13 +310,14 @@ func (w *Worker) deliver(ctx context.Context, row store.ClaimedDelivery) {
 	start := time.Now()
 	ch, err := w.lookUpChannel(ctx, row.ChannelID)
 	if err != nil {
-		w.recordFailure(ctx, row, unknownChannelType, &lookupError{what: "channel", err: err}, start)
+		w.recordFailure(ctx, row, unknownChannelType, &storeError{op: "channel lookup", err: err}, start)
 		return
 	}
 	if ch == nil {
 		// The lookup leaves out a deleted channel, whose queued deliveries stay queued.
 		w.log.Info("delivery failed: its channel was deleted", "id", row.ID, "channel_id", row.ChannelID)
-		w.exhaust(ctx, row, store.DeliveryFailure{Detail: "channel lookup failed", ForOrg: "channel lookup failed"})
+		const reason = "channel lookup failed"
+		w.exhaust(ctx, row, store.DeliveryFailure{Detail: reason, ForOrg: withReached(len(row.RecipientsAccepted), reason)})
 		metrics.NotificationDeliveriesTotal.WithLabelValues(unknownChannelType, "failure").Inc()
 		metrics.NotificationDeliveryDuration.WithLabelValues(unknownChannelType).Observe(time.Since(start).Seconds())
 		return
@@ -361,25 +370,35 @@ func (w *Worker) deliver(ctx context.Context, row store.ClaimedDelivery) {
 }
 
 // recordFailure records the failure sendErr of an attempt at row, begun at start, to a
-// channel of channelType. The delivery ends as failed when sendErr is permanent or this was
-// its last attempt; otherwise it goes back to pending, due after its backoff.
+// channel of channelType. The delivery ends when sendErr is permanent or this was its last
+// attempt: as failed, or as succeeded when it is an email that reached somebody
+// (store.ExhaustDelivery). Otherwise it goes back to pending, due after its backoff.
 func (w *Worker) recordFailure(ctx context.Context, row store.ClaimedDelivery, channelType string, sendErr error, start time.Time) {
 	failure := store.DeliveryFailure{Detail: sendErr.Error(), ForOrg: ErrorForOrg(sendErr).Error()}
-
-	// Permanent errors should exhaust immediately — retrying will never help.
-	if isPermanentDeliveryError(sendErr, channelType) {
-		w.log.Warn("permanent delivery failure", "id", row.ID, "type", channelType, "err", sendErr)
-		w.exhaust(ctx, row, failure)
-		metrics.NotificationDeliveriesTotal.WithLabelValues(channelType, "exhausted").Inc()
-		metrics.NotificationDeliveryDuration.WithLabelValues(channelType).Observe(time.Since(start).Seconds())
-		return
+	recipientsErr, namesRecipients := errors.AsType[*recipientsError](sendErr)
+	reached := len(row.RecipientsAccepted)
+	if namesRecipients {
+		reached = len(recipientsErr.Accepted)
+	} else {
+		failure.ForOrg = withReached(reached, failure.ForOrg)
 	}
-
 	nextAttempt := int(row.AttemptCount) + 1
-	w.log.Warn("delivery failed", "id", row.ID, "type", channelType, "err", sendErr, "attempt", nextAttempt)
-	if nextAttempt >= w.cfg.MaxAttempts {
+	// Permanent errors should exhaust immediately — retrying will never help.
+	permanent := isPermanentDeliveryError(sendErr, channelType)
+	last := permanent || nextAttempt >= w.cfg.MaxAttempts
+	result := "exhausted"
+	switch {
+	case last && reached > 0:
+		w.log.Warn("email reached only some of its recipients", "id", row.ID, "err", sendErr, "attempt", nextAttempt)
+		result = "success"
+	case permanent:
+		w.log.Warn("permanent delivery failure", "id", row.ID, "type", channelType, "err", sendErr)
+	default:
+		w.log.Warn("delivery failed", "id", row.ID, "type", channelType, "err", sendErr, "attempt", nextAttempt)
+	}
+	if last {
 		w.exhaust(ctx, row, failure)
-		metrics.NotificationDeliveriesTotal.WithLabelValues(channelType, "exhausted").Inc()
+		metrics.NotificationDeliveriesTotal.WithLabelValues(channelType, result).Inc()
 		metrics.NotificationDeliveryDuration.WithLabelValues(channelType).Observe(time.Since(start).Seconds())
 		return
 	}
@@ -395,6 +414,15 @@ func (w *Worker) recordFailure(ctx context.Context, row store.ClaimedDelivery, c
 	// Record metrics AFTER DB writes (tp§9.6).
 	metrics.NotificationDeliveriesTotal.WithLabelValues(channelType, "failure").Inc()
 	metrics.NotificationDeliveryDuration.WithLabelValues(channelType).Observe(time.Since(start).Seconds())
+}
+
+// withReached returns reason, why a delivery ended without naming its recipients, with how
+// many of them earlier attempts reached.
+func withReached(reached int, reason string) string {
+	if reached == 0 {
+		return reason
+	}
+	return fmt.Sprintf("the message reached %s; for the others: %s", counted(reached, "recipient"), reason)
 }
 
 func (w *Worker) deliverWebhook(ctx context.Context, row store.ClaimedDelivery, ch *store.NotificationChannelForDeliveryRow) error {
@@ -431,7 +459,7 @@ func webhookBody(row store.ClaimedDelivery) ([]byte, error) {
 
 // ruleIdentity returns the name and ID that an email, Slack or Teams message about a rule's
 // delivery shows. The name is a general one only when the rule does not exist: a failed read
-// is a *lookupError, so that no message goes out without the rule's name.
+// is a *storeError, so that no message goes out without the rule's name.
 func (w *Worker) ruleIdentity(ctx context.Context, row store.ClaimedDelivery) (name, id string, err error) {
 	name = "Alert Rule"
 	if !row.RuleID.Valid {
@@ -439,7 +467,7 @@ func (w *Worker) ruleIdentity(ctx context.Context, row store.ClaimedDelivery) (n
 	}
 	ruleName, err := w.store.GetAlertRuleName(ctx, row.RuleID.UUID)
 	if err != nil {
-		return "", "", &lookupError{what: "rule name", err: err}
+		return "", "", &storeError{op: "rule name lookup", err: err}
 	}
 	if ruleName != "" {
 		name = ruleName
@@ -448,12 +476,12 @@ func (w *Worker) ruleIdentity(ctx context.Context, row store.ClaimedDelivery) (n
 }
 
 // reportName returns the report name that a digest delivery's email, Slack or Teams messages
-// show. As in ruleIdentity, a failed read is a *lookupError.
+// show. As in ruleIdentity, a failed read is a *storeError.
 func (w *Worker) reportName(ctx context.Context, row store.ClaimedDelivery) (string, error) {
 	if row.ReportID.Valid {
 		name, err := w.store.GetScheduledReportName(ctx, row.ReportID.UUID)
 		if err != nil {
-			return "", &lookupError{what: "report name", err: err}
+			return "", &storeError{op: "report name lookup", err: err}
 		}
 		if name != "" {
 			return name, nil
@@ -462,6 +490,12 @@ func (w *Worker) reportName(ctx context.Context, row store.ClaimedDelivery) (str
 	return "Digest Report", nil
 }
 
+// deliverEmail sends row's message to the channel's recipients that have no answer from the
+// mail server yet: neither one that took the message for them nor one that refused them for
+// good, on this or an earlier attempt. The answers are recorded under the worker's claim
+// before the attempt ends. The error says who has not got the message, over all attempts;
+// errClaimLost means that another claim owns the delivery. A message accepted but not
+// recorded is sent again on the retry.
 func (w *Worker) deliverEmail(ctx context.Context, row store.ClaimedDelivery, ch *store.NotificationChannelForDeliveryRow) error {
 	// Parse channel config for recipients. Config errors are permanent — the
 	// channel data won't change between retries.
@@ -472,55 +506,100 @@ func (w *Worker) deliverEmail(ctx context.Context, row store.ClaimedDelivery, ch
 	if err := CheckEmailRecipients(emailCfg.Recipients); err != nil {
 		return &permanentDeliveryError{err: fmt.Errorf("check email recipients: %w", err)}
 	}
+	recipients := slices.DeleteFunc(emailCfg.Recipients, func(recipient string) bool {
+		address := emailAddress(recipient)
+		return containsAddress(row.RecipientsAccepted, address) || containsAddress(row.RecipientsRefused, address)
+	})
 
-	var subject, htmlBody, textBody string
+	var outcome EmailOutcome
+	if len(recipients) > 0 {
+		outcome, err = w.sendEmail(ctx, row, recipients)
+		if err != nil {
+			return err
+		}
+	}
+	if len(outcome.Accepted)+len(outcome.Refused) > 0 {
+		owned, err := w.recordRecipients(ctx, row, outcome.Accepted, outcome.Refused)
+		if err != nil {
+			return &storeError{op: "recording the recipients", err: err}
+		}
+		if !owned {
+			return errClaimLost
+		}
+	}
+	outcome.Accepted = append(row.RecipientsAccepted, outcome.Accepted...)
+	outcome.Refused = append(row.RecipientsRefused, outcome.Refused...)
+	return outcome.Err()
+}
+
+// sendEmail sends row's message to recipients. A message that could not be prepared is an
+// outcome in which nobody was reached; the only error is errClaimLost.
+func (w *Worker) sendEmail(ctx context.Context, row store.ClaimedDelivery, recipients []string) (EmailOutcome, error) {
+	notSent := func(err error) EmailOutcome {
+		return EmailOutcome{
+			Waiting:   emailAddresses(recipients),
+			err:       err,
+			permanent: isPermanentDeliveryError(err, "email"),
+		}
+	}
+	subject, htmlBody, textBody, err := w.renderEmail(ctx, row)
+	if err != nil {
+		return notSent(err), nil
+	}
+	// The time limit runs from before the renewal, so a worker that stalls after it for
+	// that long sends nothing.
+	ctx, cancel := context.WithTimeout(ctx, w.emailTimeout)
+	defer cancel()
+	// A worker can stall in the reads above for longer than the stuck threshold; the
+	// renewal tells it whether it still owns the delivery before it sends, and restarts the
+	// stuck clock at the send.
+	owned, err := w.renewClaim(ctx, row)
+	if err != nil {
+		return notSent(&storeError{op: "claim renewal", err: err}), nil
+	}
+	if !owned {
+		return EmailOutcome{}, errClaimLost
+	}
+	return EmailSendToEach(ctx, w.smtp(), recipients, subject, htmlBody, textBody), nil
+}
+
+// renderEmail returns the subject and the two bodies of row's message.
+func (w *Worker) renderEmail(ctx context.Context, row store.ClaimedDelivery) (subject, htmlBody, textBody string, err error) {
 	var renderErr error
-
 	switch row.Kind {
 	case "alert":
 		// An alert payload is a JSON array of CVE snapshots.
 		var snaps []cveSnapshot
 		if err := json.Unmarshal(row.Payload, &snaps); err != nil {
-			return fmt.Errorf("unmarshal delivery payload: %w", err)
+			return "", "", "", fmt.Errorf("unmarshal delivery payload: %w", err)
 		}
-		summaries := snapshotsToCVESummaries(snaps, w.externalURL)
 		ruleName, ruleID, err := w.ruleIdentity(ctx, row)
 		if err != nil {
-			return err
+			return "", "", "", err
 		}
-		subject, htmlBody, textBody, renderErr = RenderAlert(AlertTemplateData{
-			RuleName:    ruleName,
-			RuleID:      ruleID,
-			CVEs:        summaries,
-			CVErtOpsURL: w.externalURL,
-		})
+		subject, htmlBody, textBody, renderErr = RenderAlert(alertTemplateData(snaps, ruleName, ruleID, w.externalURL))
 	case kindResolution:
 		var items []resolutionSnapshot
 		if err := json.Unmarshal(row.Payload, &items); err != nil {
-			return fmt.Errorf("unmarshal delivery payload: %w", err)
+			return "", "", "", fmt.Errorf("unmarshal delivery payload: %w", err)
 		}
 		ruleName, ruleID, err := w.ruleIdentity(ctx, row)
 		if err != nil {
-			return err
+			return "", "", "", err
 		}
-		subject, htmlBody, textBody, renderErr = RenderResolution(ResolutionTemplateData{
-			RuleName:    ruleName,
-			RuleID:      ruleID,
-			CVEs:        resolutionsToSummaries(items, w.externalURL),
-			CVErtOpsURL: w.externalURL,
-		})
+		subject, htmlBody, textBody, renderErr = RenderResolution(resolutionTemplateData(items, ruleName, ruleID, w.externalURL))
 	case "digest":
 		var digest digestPayload
 		if err := json.Unmarshal(row.Payload, &digest); err != nil {
-			return fmt.Errorf("unmarshal delivery payload: %w", err)
+			return "", "", "", fmt.Errorf("unmarshal delivery payload: %w", err)
 		}
 		reportName, err := w.reportName(ctx, row)
 		if err != nil {
-			return err
+			return "", "", "", err
 		}
 		org, err := w.store.GetOrgByID(ctx, row.OrgID)
 		if err != nil {
-			return &lookupError{what: "organization", err: err}
+			return "", "", "", &storeError{op: "organization lookup", err: err}
 		}
 		orgName := "Organization"
 		if org != nil {
@@ -528,17 +607,17 @@ func (w *Worker) deliverEmail(ctx context.Context, row store.ClaimedDelivery, ch
 		}
 		subject, htmlBody, textBody, renderErr = RenderDigest(digestTemplateData(digest, reportName, orgName, w.externalURL))
 	default:
-		return &permanentDeliveryError{err: fmt.Errorf("unsupported delivery kind for email: %s", row.Kind)}
+		return "", "", "", &permanentDeliveryError{err: fmt.Errorf("unsupported delivery kind for email: %s", row.Kind)}
 	}
 	if renderErr != nil {
-		return fmt.Errorf("render email template: %w", renderErr)
+		return "", "", "", fmt.Errorf("render email template: %w", renderErr)
 	}
 
-	return EmailSend(ctx, w.smtp(), emailCfg.Recipients, subject, htmlBody, textBody)
+	return subject, htmlBody, textBody, nil
 }
 
 // permanentDeliveryError wraps errors that should never be retried (config
-// parse failures, missing recipients, SMTP 5xx, etc.).
+// parse failures, missing recipients, etc.).
 type permanentDeliveryError struct {
 	err error
 }
@@ -546,52 +625,48 @@ type permanentDeliveryError struct {
 func (e *permanentDeliveryError) Error() string { return e.err.Error() }
 func (e *permanentDeliveryError) Unwrap() error { return e.err }
 
-// lookupError is a failed database read of something that a delivery needs before it can
-// send: its channel, or a name its messages show. It says nothing about the channel or the
-// receiver, so it is never permanent.
-type lookupError struct {
-	what string
-	err  error
+// storeError is a failed database operation of a delivery attempt: the lookup of its
+// channel or of a name its messages show, the renewal of its claim, or the record of an
+// email's recipients. It says nothing about the channel or the receiver, so it is never
+// permanent.
+type storeError struct {
+	op  string
+	err error
 }
 
-func (e *lookupError) Error() string { return fmt.Sprintf("%s lookup failed: %v", e.what, e.err) }
-func (e *lookupError) Unwrap() error { return e.err }
+func (e *storeError) Error() string { return fmt.Sprintf("%s failed: %v", e.op, e.err) }
+func (e *storeError) Unwrap() error { return e.err }
 
 // isPermanentDeliveryError returns true if the error is known to be permanent
 // and retrying will never succeed, or that the delivery must not wait for a
-// retry. Covers Go-level config errors (wrapped with permanentDeliveryError), a
-// webhook 429 asking for a wait longer than maxRetryAfter, and, for a delivery
-// to a channel of channelType "email" only, go-mail typed SendError with SMTP 5xx
-// status and fallback string matching for non-go-mail SMTP errors. The string
-// match is not applied to other channels: a webhook error's text can hold the
-// same digits ("chunk 550 of 600: ... unexpected status 429"). Nor is it applied to
-// a lookupError, whose text is the database's.
+// retry. Covers Go-level config errors (wrapped with permanentDeliveryError), an email
+// for which no recipient is left to try, or whose sender or text the mail server refused
+// for good, an instance with no mail server, a webhook 429 asking for a wait longer than
+// maxRetryAfter, and, for a delivery to a channel of channelType "email" only, an SMTP 5xx
+// code in the error's text. The string match is not applied to other channels: a webhook
+// error's text can hold the same digits ("chunk 550 of 600: ... unexpected status 429").
+// Nor is it applied to a storeError, whose text is the database's.
 func isPermanentDeliveryError(err error, channelType string) bool {
 	if err == nil {
 		return false
 	}
+	if recipientsErr, ok := errors.AsType[*recipientsError](err); ok {
+		return recipientsErr.permanent || len(recipientsErr.Waiting) == 0
+	}
 	var pe *permanentDeliveryError
-	if errors.As(err, &pe) {
+	if errors.As(err, &pe) || errors.Is(err, ErrNoMailServer) {
 		return true
 	}
 	var statusErr *StatusError
 	if errors.As(err, &statusErr) && statusErr.retryAfterBeyondLimit() {
 		return true
 	}
-	var lookupErr *lookupError
-	if channelType != "email" || errors.As(err, &lookupErr) {
+	var storeErr *storeError
+	if channelType != "email" || errors.As(err, &storeErr) {
 		return false
 	}
-	// go-mail exposes a typed SendError with IsTemp() and ErrorCode().
-	var se *mail.SendError
-	if errors.As(err, &se) {
-		// IsTemp() returns false for permanent SMTP errors (5xx).
-		// ErrorCode() returns the SMTP status code (e.g., 550).
-		if !se.IsTemp() && se.ErrorCode() >= 500 {
-			return true
-		}
-	}
-	// Fallback: string matching for SMTP 5xx codes from non-go-mail sources.
+	// A mail server can refuse the connection or the sign-in with a 5xx reply, which the
+	// mail library's error quotes.
 	msg := err.Error()
 	for _, code := range []string{"550 ", "551 ", "552 ", "553 ", "554 ", "555 "} {
 		if strings.Contains(msg, code) {

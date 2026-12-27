@@ -919,6 +919,7 @@ func TestValidateDSLCursor(t *testing.T) {
 		"unknown member": base64.URLEncoding.EncodeToString([]byte(`{"d":"` + d + `","c":"CVE-9999-9999","s":"` + d + `"}`)),
 		"case variant":   base64.URLEncoding.EncodeToString([]byte(`{"D":"` + d + `","c":"CVE-9999-9999"}`)),
 		"duplicate name": base64.URLEncoding.EncodeToString([]byte(`{"d":"` + d + `","c":"CVE-9999-9999","c":"CVE-0000-0000"}`)),
+		"NUL character":  base64.URLEncoding.EncodeToString([]byte(`{"d":"` + d + `","c":"CVE-9999-9999\u0000"}`)),
 	}
 	for name, cursor := range invalid {
 		t.Run(name, func(t *testing.T) {

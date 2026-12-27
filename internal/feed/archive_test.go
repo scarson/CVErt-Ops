@@ -336,3 +336,37 @@ func TestArchivePager_DownloadError(t *testing.T) {
 		t.Errorf("error = %q, want it to contain %q", err, want)
 	}
 }
+
+// An entry that cannot be read is counted, and a page stops once there are too many of them.
+func TestArchivePager_CountsUnreadableEntries(t *testing.T) {
+	t.Parallel()
+	var entries []testArchiveEntry
+	for i := range 40 {
+		e := entry(fmt.Sprintf("a/%02d.json", i))
+		if i%2 == 1 {
+			e.content = "{not JSON"
+		}
+		entries = append(entries, e)
+	}
+	srv := newArchiveServer(t, buildTestArchive(t, entries))
+
+	page := readPage(t, newTestPager(srv, 3), "")
+	if len(page.Patches) != 3 || page.Unreadable.Count != 2 || page.Last != "a/04.json" {
+		t.Errorf("first page: %d patches, %d unreadable, last %s; want 3, 2 and a/04.json", len(page.Patches), page.Unreadable.Count, page.Last)
+	}
+	page = readPage(t, newTestPager(srv, 100), "")
+	if page.Unreadable.Count != MaxLeftOutRecords+1 || page.Last != "a/21.json" || page.Done {
+		t.Errorf("large page: %d unreadable, last %s, done %v; want 11, a/21.json and more to read", page.Unreadable.Count, page.Last, page.Done)
+	}
+}
+
+// An archive whose layout has changed holds no record entries. That is no empty feed.
+func TestArchivePager_ArchiveWithoutRecordsFails(t *testing.T) {
+	t.Parallel()
+	for name, entries := range map[string][]testArchiveEntry{"empty": nil, "other files": {{name: "a/1.yaml", content: "id: 1"}}} {
+		p := newTestPager(newArchiveServer(t, buildTestArchive(t, entries)), 3)
+		if _, err := p.Page(t.Context(), ""); !errors.Is(err, ErrNoRecords) {
+			t.Errorf("%s: error %v, want ErrNoRecords", name, err)
+		}
+	}
+}

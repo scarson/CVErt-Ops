@@ -199,6 +199,7 @@ Filters:
 - The stored severity can come from the CVSS v3 rating even when the CVE has a v4 score: the NVD and MITRE adapters take the v3 rating first. So a severity filter and a score filter can disagree for one CVE.
 - `epss_min` and `epss_max` take a probability from 0 to 1 (0.05 means 5 percent). A CVE with no EPSS score does not match.
 - `date_from` and `date_to` filter on `date_modified`, which moves on a material change: severity, scores, CWEs, KEV or exploit state, affected products, or a rejection or its reversal. A change to only the description, the source's status wording, the references or the EPSS score does not move it. Each accepts two forms: a date (`2026-12-01`), or an RFC 3339 timestamp with a UTC offset (`2026-12-01T12:00:00Z`). A `date_to` date covers that whole UTC day. An empty value (`date_from=`) means no filter. Any other form is refused with 422 at `query.date_from` or `query.date_to`.
+- `q` can have at most 1,000 characters; a longer one is refused with 422 at `query.q`.
 - `package_name` needs `ecosystem`. `package_name` without `ecosystem` is refused with 422.
 
 A filter value that does not parse is refused with 422 at its location.
@@ -224,7 +225,7 @@ Rules:
 - Filters apply to each event's current state. A poller that filters on `last_match_state=true` does not see resolves. To see resolves, do not filter on state.
 - `since` compares `last_fired_at`, which a resolve does not change. So `since` can hide a recent resolve of an event that last fired before it.
 - When a CVE is renamed, its events move to the new CVE ID, each at a new feed position. An event that would collide with an existing event of the same rule and material hash under the new ID is not moved, and stays under the old CVE ID. If it is open, it is closed (`last_match_state` false) at a new feed position. If it is already resolved, it keeps its existing feed position, so no feed entry reports the rename for it.
-- Retention deletes events, open or resolved, whose last fire is older than the org's alert-event retention period. A deletion has no feed entry. A poller that keeps open events must reconcile from time to time: read the events again without `after`, and match them by `id`.
+- Retention deletes an event once it has been resolved for longer than the org's alert-event retention period, and an open event only if it last fired longer ago than that and can no longer resolve: its rule was deleted or switched off that long ago, its CVE ID no longer exists, or a later open event of the same rule and CVE took its place. A deletion has no feed entry. A poller that keeps open events must reconcile from time to time: read the events again without `after`, and match them by `id`.
 - Resuming from an older cursor after a crash can return some events again. The upsert by `id` absorbs them.
 - `limit` is from 1 to 1000, default 100. With `expand=rule`, `limit` is at most 100.
 - An `after` value the server cannot decode is refused with 400 and problem type `urn:cvert:error:invalid_cursor`. The stored position is unusable: start again without `after`, and reconcile by `id`.
@@ -255,7 +256,7 @@ Fields by item type:
 | `cpe` | `cpe_normalized` | none | starts with `cpe:2.3:`, at most 512 characters; stored in lower case |
 | `cve` | `cve_id` | none | a CVE identifier such as `CVE-2024-3094`, at most 32 characters; stored in upper case |
 
-A field of another item type is refused with 422 at that field (for example `body.package_name` on a `cve` item, or `body.items[2].package_name` in a replace). A field sent as JSON null counts as absent. No text field may hold a NUL character, or start or end with white space.
+A field of another item type is refused with 422 at that field (for example `body.package_name` on a `cve` item, or `body.items[2].package_name` in a replace). A field sent as JSON null counts as absent. No text field may start or end with white space.
 
 Give `package_name` as the full name the ecosystem writes, with any scope or group in it: `@types/node` on npm, `org.apache.logging.log4j:log4j-core` on Maven, `github.com/gin-gonic/gin` on Go. A package item matches an advisory by its ecosystem and `package_name` alone. `namespace` is stored but not used for matching, so do not send it: an item with `package_name` `node` and `namespace` `@types` matches advisories for the package `node`, and never those for `@types/node`.
 
@@ -271,6 +272,7 @@ A package is unique on a watchlist by ecosystem and package name. Its identity a
 
 What a change does to alerts:
 
+- Change items only while every rule bound to the watchlist has the `status` `active` (`GET /orgs/{org_id}/alert-rules/{id}`). A rule that was just created or enabled, or whose conditions or watchlists changed, is `activating` until its first scan ends. That scan records the CVEs that already match and sends no alert for them, and this includes CVEs added to the watchlist during the scan. To be alerted about CVEs that already match, create the rule, wait until it is `active`, and then push the list.
 - CVE items: rules bound to the watchlist stay active and are not re-activated. They consider added CVE items at their next evaluation run, under the ordinary event rules: a CVE that already has an open event for a rule at the same material hash does not fire again. A removed CVE item is evaluated again at the next run too, which can resolve its event.
 - Package and CPE items: adding or removing one starts no scan of the CVEs already in the corpus, and resolves no event at once. An existing CVE is evaluated against the changed list only when some other path selects it: the CVE changes, or it falls inside the two-minute window that the batch and EPSS scans re-read behind their cursors.
 
@@ -297,10 +299,10 @@ A tool error of kind `invalid_input` means the tool refused the input before sen
 A deployment that enables the MCP endpoint offers a full-scope key three read-only tools for alert rules; a watch-scoped key is offered none of them, as it cannot call the rule routes.
 
 - `list_rules` lists the org's rules (`GET /orgs/{org_id}/alert-rules`), with each rule's conditions exactly as stored. When a single rule is too large for the tool's result, it leaves out whole arrays, never parts of them: first `conditions` (with `conditions_omitted`), then, if that is not enough, `watchlist_ids` (with `watchlist_ids_omitted`), and sets `definition_complete` to false. A missing `watchlist_ids` is not a rule without a watchlist restriction. Read such a rule through `GET /orgs/{org_id}/alert-rules/{id}`.
-- `validate_rule` validates a rule without saving it. Validation checks the rule's structure and DSL. A list value must hold at least one string and no null. Supplying watchlist IDs can satisfy the regex narrowing requirement. Validation does not establish that those IDs are valid UUIDs or identify live watchlists in this organization. Use `dry_run_rule` with the unsaved rule to check the watchlists and evaluate the rule without saving it. `valid: false` is an ordinary result, not a tool error.
+- `validate_rule` validates a rule without saving it. Validation checks the rule's structure and DSL. A list value must hold at least one string and no null, and a rule holds at most 10 text search conditions (`fts_query`, and `contains`, `starts_with` and `ends_with` on `description_primary` and `affected.package`). Supplying watchlist IDs can satisfy the regex narrowing requirement. Validation does not establish that those IDs are valid UUIDs or identify live watchlists in this organization. Use `dry_run_rule` with the unsaved rule to check the watchlists and evaluate the rule without saving it. `valid: false` is an ordinary result, not a tool error.
 - `dry_run_rule` evaluates a saved rule (`rule_id`) or an unsaved one (`rule`), with an optional `lookback_days` from 1 to 365, and writes no event. A saved rule that cannot be evaluated as it is stored is a tool error with status 422 that lists what to correct. The candidate cap is 5,000 before regex post-filtering: when the whole-corpus answer is `partial`, its zero matches establish nothing; narrow the rule or restrict it to watchlists. Read both partial flags: a partial whole-corpus answer can come with a complete look-back, and a partial look-back has `days`, `since`, `basis` and `partial` and no counts. The look-back counts current matches published in the window, excluding CVEs with a missing or future publication date; it does not replay past evaluations, predict notifications or count existing events. The server runs two dry-runs at a time across all orgs (`dry_run_busy`, which the tool waits for) and limits each evaluation statement to ten seconds (`dry_run_time_limit`: narrow the rule or the look-back).
 
-Each request these tools send that the org's rate limiter admits spends one token, a smaller page or a busy retry included; a request the limiter refuses spends none.
+Each request these tools send that the org's rate limiter admits spends one token, a smaller page or a busy retry included; a request the limiter refuses spends none. A tool call that sends no request, because the tool is unknown or its arguments are refused, spends one token too.
 
 ### The same tools over stdio
 
@@ -309,6 +311,7 @@ Each request these tools send that the org's rate limiter admits spends one toke
 - `MCP_ENABLED` and `MCP_WRITE_TOOLS` have no effect on it. A write tool is offered when the person who configures the host names it with `--enable-write-tool`.
 - The offered tools are fixed when the process first establishes the key's identity. The list does not follow a later change of the key's rights: a call the server no longer allows is refused, and a tool the key has gained is missing until the process restarts.
 - A process that could not reach the server at startup has no tools until a later request for the tool list, or a tool call, succeeds in asking `whoami`. That extra `whoami` spends one token.
+- A tool call that sends no request spends nothing.
 - Its calls send one request at a time.
 - A write whose call the host cancels, or that is running when the process ends, can take effect without an answer. List the items before writing again, as above.
 
@@ -348,13 +351,13 @@ Errors with no problem type:
 
 | Status | Meaning | What to do |
 |---|---|---|
-| 400 | A malformed query string (a semicolon separator, a bad percent escape), a null byte in the path or the query, a credential in the URL, a path ID that is not a UUID, a body that is not valid JSON, an invalid filter, order, expand or limit value on the alert-event list, an invalid status filter on the alert-rule list, an invalid `item_type` on the item list. | Fix the request. |
+| 400 | A malformed query string (a semicolon separator, a bad percent escape), a null byte or invalid UTF-8 in the path or the query, a credential in the URL, a path ID that is not a UUID, a body that is not valid JSON or holds invalid UTF-8 or an unpaired surrogate escape, an invalid filter, order, expand or limit value on the alert-event list, an invalid status filter on the alert-rule list, an invalid `item_type` on the item list. | Fix the request. |
 | 401 | No credential, or one the server does not accept: an unknown, revoked or expired key, or a disabled creator. | Do not retry with the same key. Tell the operator. |
 | 403 | The effective role is below the operation's `x-min-role`, the key belongs to another org, or the creator is not an active member of the org. | Do not retry unchanged. Call `whoami` to read the current role. |
 | 404 | The resource does not exist in the org, or has been deleted. | Do not retry. |
 | 409 | A conflict other than `watchlist_item_exists` (section 6). | Read section 6. |
 | 413 | The request body is larger than 1 MiB. | Send a smaller body. For the check, split the items. |
-| 422 | Validation failed. `errors[].location`, when present, names a defect; it can be absent or name only the first. | Fix what it names, and expect another pass. |
+| 422 | Validation failed, such as a text over its `maxLength` or one that holds a NUL character. `errors[].location`, when present, names a defect; it can be absent or name only the first. | Fix what it names, and expect another pass. |
 | 503 | On a dry-run: this server cannot run dry-runs, because alert evaluation is not configured. | Do not retry. |
 
 A 503 is not one thing. Only `check_busy` and `dry_run_busy` are worth sending again unchanged, after `Retry-After`. Do not retry every 503.
@@ -403,10 +406,12 @@ Two other 429s can reach an agent. Neither has a problem type:
 | Dry-runs running at once on a server | 2 | requests | both alert-rule dry-runs | `maxConcurrentDryRuns` |
 | CVE search page size, default | 25 | CVEs | `GET /cves` | `ListCVEsInput.Limit default` |
 | CVE search page size, maximum | 100 | CVEs | `GET /cves` | `ListCVEsInput.Limit maximum` |
+| CVE search text (`q`) length | 1,000 | characters | `GET /cves` | `ListCVEsInput.Q maxLength` |
 | Alert event page size, default | 100 | events | `GET /orgs/{org_id}/alert-events` | `defaultAlertEventLimit` |
 | Alert event page size, maximum | 1,000 | events | `GET /orgs/{org_id}/alert-events` | `maxAlertEventLimit` |
 | Alert event page size with `expand=rule`, maximum | 100 | events | `GET /orgs/{org_id}/alert-events` | `maxExpandedRuleLimit` |
 | Alert rule page size, default and maximum | 20 | rules | `GET /orgs/{org_id}/alert-rules` | `maxAlertRulePage` |
+| Text search conditions per rule or saved search | 10 | conditions | alert rule create, update, validate and unsaved dry-run; saved searches | `dsl.MaxTextSearches` |
 | Watchlist page size, default and maximum | 20 | watchlists | `GET /orgs/{org_id}/watchlists` | `maxWatchlistPage` |
 | Watchlist item page size, default and maximum | 50 | items | `GET /orgs/{org_id}/watchlists/{id}/items` | `maxWatchlistItemPage` |
 | Items or CVE IDs per replace request | 10,000 | items | both watchlist replaces | `maxReplaceWatchlistItems` |

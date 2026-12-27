@@ -597,9 +597,8 @@ type StandardChecksConfig struct {
 	SSOEncryptionKeyPrevious string
 	JWTSecret                string
 	JWTSecretPrevious        string
-	SMTPHost                 string
+	SMTPHost                 string // empty when the instance has no mail server
 	SMTPPort                 int
-	SMTPUsername             string
 	CORSAllowedOrigins       string
 	CookieAuth               bool
 	ServerAddr               string // empty in CLI mode, "http://localhost:{port}" in API mode
@@ -626,13 +625,6 @@ func StandardChecks(c StandardChecksConfig) []Check {
 		encKeyPrev = [32]byte{}
 	}
 
-	smtpHost := c.SMTPHost
-	// Default SMTP host is "localhost" — treat as unconfigured unless explicitly
-	// set with a real hostname and non-default port or credentials.
-	if smtpHost == "localhost" && c.SMTPUsername == "" {
-		smtpHost = ""
-	}
-
 	return []Check{
 		&DBConnectivityCheck{DB: c.DB},
 		&MigrationCheck{DB: c.DB, ExpectedVersion: c.ExpectedSchemaVersion},
@@ -640,7 +632,7 @@ func StandardChecks(c StandardChecksConfig) []Check {
 		&RLSCheck{DB: c.DB},
 		&EncryptionSentinelCheck{DB: c.DB, Key: encKey, PreviousKey: encKeyPrev},
 		&JWTCheck{Secret: c.JWTSecret, PreviousSecret: c.JWTSecretPrevious},
-		&SMTPCheck{Host: smtpHost, Port: c.SMTPPort},
+		&SMTPCheck{Host: c.SMTPHost, Port: c.SMTPPort},
 		&DiskCheck{},
 		&FeedCheck{DB: c.DB, Schedule: append(ingest.BuiltInFeedSchedule(), c.ConfiguredFeeds...), SchedulerOff: c.FeedSchedulerOff},
 		&SecurityHeadersCheck{ServerAddr: c.ServerAddr},

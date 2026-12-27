@@ -544,6 +544,50 @@ func TestDBSCRegister_RefusesCrossSite(t *testing.T) {
 	}
 }
 
+// TestDBSCRegister_RefusesScriptRequest verifies that page script cannot register
+// a key it made. Script can read the offered challenge from /auth/me, and its
+// request carries the session's cookies, but fetch and XMLHttpRequest send
+// Secure-Session-Response only in a cors or same-origin request. A registration
+// whose Sec-Fetch-Mode is not no-cors, the mode Chrome's own request has, is
+// refused before anything is stored, with a warning that does not name the proof,
+// the challenge or a cookie, and the challenge then registers the browser's key.
+func TestDBSCRegister_RefusesScriptRequest(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newDBSCServer(t, db, dbscServerOptions{})
+	b := newDBSCBrowser(t, ts, "ES256")
+	_, sessionID := signedInDBSCBrowser(t, ctx, b, "dbsc-script@example.com")
+	challenge := b.offer(t, ctx)
+	proof := b.proof(t, challenge, true)
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+
+	for _, mode := range []string{"cors", "same-origin", "navigate", ""} {
+		t.Run("mode="+mode, func(t *testing.T) {
+			resp := b.dbscRequest(t, ctx, dbscRegisterPath, map[string]string{"Secure-Session-Response": proof, "Sec-Fetch-Mode": mode})
+			resp.Body.Close() //nolint:errcheck,gosec // G104
+			requireRegistrationRefused(t, resp)
+
+			records := dbscLogRecords(t, logs, "request_id", resp.Header.Get("X-Request-Id"), "dbsc register")
+			if len(records) != 1 || records[0]["level"] != "WARN" || records[0]["msg"] != "dbsc register: Sec-Fetch-Mode is not no-cors" {
+				t.Errorf("log records = %v, want one WARN \"dbsc register: Sec-Fetch-Mode is not no-cors\"", records)
+			}
+		})
+	}
+	for name, secret := range map[string]string{"proof": proof, "challenge": challenge, "access cookie": b.accessToken(t), "refresh cookie": b.refreshToken(t)} {
+		if strings.Contains(logs.String(), secret) {
+			t.Errorf("log output contains the %s", name)
+		}
+	}
+	requireNoDBSCKey(t, ctx, db, sessionID)
+	requireChallengeUnused(t, ctx, db, challenge)
+
+	resp := b.register(t, ctx, challenge, nil)
+	resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("register with the browser's own request: got %d, want 200", resp.StatusCode)
+	}
+}
+
 // TestDBSCRegister_ReusedChallenge verifies that a registration challenge works
 // once: a second registration with it, even with another key, is refused and the
 // first key stays. The first registration is moved back past the registration

@@ -127,12 +127,12 @@ func TestRecordActivationAlertEvents_MatchesPerEventPath(t *testing.T) {
 	setUp := func(name string) uuid.UUID {
 		rule := s.MustCreateAlertRule(t, ctx, org.ID, name)
 		for _, e := range []struct{ cve, hash string }{{openCVE, "h"}, {resolvedCVE, "h"}, {rehashedCVE, "h1"}} {
-			if _, _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, e.cve, e.hash, testutil.FirePayload(e.cve)); err != nil {
+			if _, _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, e.cve, e.hash, testutil.FirePayload(e.cve), nil); err != nil {
 				t.Fatalf("setup RecordAlertEvent %s: %v", e.cve, err)
 			}
 		}
 		for _, cve := range []string{resolvedCVE, rehashedCVE} {
-			if _, err := s.ResolveAlertEvent(ctx, rule.ID, org.ID, cve, nil); err != nil {
+			if _, err := s.ResolveAlertEvent(ctx, rule.ID, org.ID, cve, nil, nil); err != nil {
 				t.Fatalf("setup ResolveAlertEvent %s: %v", cve, err)
 			}
 		}
@@ -151,7 +151,7 @@ func TestRecordActivationAlertEvents_MatchesPerEventPath(t *testing.T) {
 		if !exists {
 			continue
 		}
-		if _, _, err := s.RecordAlertEvent(ctx, org.ID, perEventRule, m.CVEID, m.MaterialHash, testutil.FirePayload(m.CVEID)); err != nil {
+		if _, _, err := s.RecordAlertEvent(ctx, org.ID, perEventRule, m.CVEID, m.MaterialHash, testutil.FirePayload(m.CVEID), nil); err != nil {
 			t.Fatalf("RecordAlertEvent %s: %v", m.CVEID, err)
 		}
 	}
@@ -230,7 +230,7 @@ func TestRecordSuspendedOrgAlertEvents(t *testing.T) {
 	page := []store.AlertEventMatch{{CVEID: newCVE, MaterialHash: "h"}, {CVEID: resolvedCVE, MaterialHash: "h"}}
 
 	before := feedPositions(t, s, rule.ID)
-	written, suspended, err := s.RecordSuspendedOrgAlertEvents(ctx, org.ID, rule.ID, page)
+	written, suspended, err := s.RecordSuspendedOrgAlertEvents(ctx, org.ID, rule.ID, page, nil)
 	if err != nil {
 		t.Fatalf("RecordSuspendedOrgAlertEvents (active org): %v", err)
 	}
@@ -242,7 +242,7 @@ func TestRecordSuspendedOrgAlertEvents(t *testing.T) {
 	}
 
 	s.SetOrgSuspended(t, ctx, org.ID, true)
-	written, suspended, err = s.RecordSuspendedOrgAlertEvents(ctx, org.ID, rule.ID, page)
+	written, suspended, err = s.RecordSuspendedOrgAlertEvents(ctx, org.ID, rule.ID, page, nil)
 	if err != nil {
 		t.Fatalf("RecordSuspendedOrgAlertEvents (suspended org): %v", err)
 	}
@@ -274,7 +274,7 @@ func TestRecordSuspendedOrgAlertEvents_Supersession(t *testing.T) {
 	writePage := func(t *testing.T, orgID, ruleID uuid.UUID, page []store.AlertEventMatch) int64 {
 		t.Helper()
 		s.SetOrgSuspended(t, ctx, orgID, true)
-		n, suspended, err := s.RecordSuspendedOrgAlertEvents(ctx, orgID, ruleID, page)
+		n, suspended, err := s.RecordSuspendedOrgAlertEvents(ctx, orgID, ruleID, page, nil)
 		if err != nil {
 			t.Fatalf("RecordSuspendedOrgAlertEvents: %v", err)
 		}
@@ -474,7 +474,7 @@ func TestRecordActivationAlertEvents_AppRole(t *testing.T) {
 	if n, err := s.AppStore.RecordActivationAlertEvents(ctx, org.ID, rule.ID, page); err != nil || n != 1 {
 		t.Fatalf("AppStore.RecordActivationAlertEvents (insert): written %d, err %v", n, err)
 	}
-	if _, err := s.AppStore.ResolveAlertEvent(ctx, rule.ID, org.ID, cve, nil); err != nil {
+	if _, err := s.AppStore.ResolveAlertEvent(ctx, rule.ID, org.ID, cve, nil, nil); err != nil {
 		t.Fatalf("AppStore.ResolveAlertEvent: %v", err)
 	}
 	if n, err := s.AppStore.RecordActivationAlertEvents(ctx, org.ID, rule.ID, page); err != nil || n != 1 {

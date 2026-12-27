@@ -1501,8 +1501,8 @@ func TestTestChannel_EmailNoSMTP(t *testing.T) {
 	if result.Success {
 		t.Error("expected success=false when SMTP is not configured")
 	}
-	if !strings.Contains(strings.ToLower(result.Error), "smtp") {
-		t.Errorf("error should mention SMTP, got: %q", result.Error)
+	if result.Error != notify.ErrNoMailServer.Error() {
+		t.Errorf("error = %q, want %q", result.Error, notify.ErrNoMailServer)
 	}
 }
 
@@ -1869,7 +1869,7 @@ func TestChannelConfig_ParseErrors(t *testing.T) {
 		{"webhook header name not a token", "webhook", `{"url":"https://h.example/x","custom_headers":{"X A":"v"}}`, false, "body.config.custom_headers.X A", "custom_headers name is not a valid header name", 0, false},
 		{"webhook header name empty", "webhook", `{"url":"https://h.example/x","custom_headers":{"":"v"}}`, false, "body.config.custom_headers", "custom_headers name is not a valid header name", 0, false},
 		{"webhook header value with CRLF", "webhook", `{"url":"https://h.example/x","custom_headers":{"X-A":"a\r\nX-B: b"}}`, false, "body.config.custom_headers.X-A", "custom_headers value contains a control character", 0, false},
-		{"webhook header value with NUL", "webhook", `{"url":"https://h.example/x","custom_headers":{"X-A":"a\u0000b"}}`, false, "body.config.custom_headers.X-A", "custom_headers value contains a control character", 0, false},
+		{"webhook header value with NUL", "webhook", `{"url":"https://h.example/x","custom_headers":{"X-A":"a\u0000b"}}`, false, "body.config.custom_headers.X-A", "X-A must not hold a NUL character", 0, false},
 		{"webhook reserved header", "webhook", `{"url":"https://h.example/x","custom_headers":{"content-type":"text/plain"}}`, false, "body.config.custom_headers.content-type", "custom_headers cannot set Content-Type", 0, false},
 		{"webhook header names differ only in case", "webhook", `{"url":"https://h.example/x","custom_headers":{"X-A":"1","x-a":"2"}}`, false, "body.config.custom_headers.x-a", "custom_headers names must differ by more than letter case", 0, false},
 		{"email recipients empty", "email", `{"recipients":[]}`, false, "body.config.recipients", "email config must include at least one recipient", 0, false},
@@ -2020,7 +2020,7 @@ func TestTestEmailChannel_StoredConfigErrorNamesNoRecipient(t *testing.T) {
 		{`["secret-person@example.com"]`, "stored email config is invalid: email config must include a recipients array"},
 	}
 	for _, tc := range cases {
-		err := srv.testEmailChannel(context.Background(), json.RawMessage(tc.stored))
+		_, err := srv.testEmailChannel(context.Background(), json.RawMessage(tc.stored))
 		if err == nil || err.Error() != tc.wantErr {
 			t.Errorf("testEmailChannel(%s) = %v, want %q", tc.stored, err, tc.wantErr)
 		}

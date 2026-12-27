@@ -5,6 +5,8 @@ package notify
 import (
 	"fmt"
 	"strings"
+
+	"github.com/scarson/cvert-ops/internal/textclean"
 )
 
 // slackCVEsPerMessage is the most CVEs one Slack message lists (PLAN.md §11.3, Slack
@@ -156,9 +158,9 @@ func slackCVESection(s cveSnapshot, reason, baseURL string) string {
 	details := append([]string{slackSeverity(s.Severity)}, cveDetails(s, ":rotating_light: CISA KEV")...)
 	body := strings.Join(details, " | ")
 	if reason != "" {
-		body += "\nReason: " + slackEscape(truncateRunes(replaceHiddenRunes(reason), slackReasonMaxRunes, ellipsis))
+		body += "\nReason: " + slackEscape(truncateRunes(textclean.ReplaceHidden(reason), slackReasonMaxRunes, ellipsis))
 	}
-	if desc := flattenText(s.Description); desc != "" {
+	if desc := textclean.OneLine(s.Description); desc != "" {
 		body += "\nDescription: " + slackEscape(truncateRunes(desc, slackDescriptionMaxRunes, ellipsis))
 	}
 
@@ -179,7 +181,7 @@ func slackCVEID(id, baseURL string) string {
 	if baseURL != "" && linkableCVEID.MatchString(id) {
 		return "*<" + cveDetailURL(slackLinkTarget(baseURL), id) + "|" + id + ">*"
 	}
-	label := strings.TrimSpace(replaceHiddenRunes(id))
+	label := strings.TrimSpace(textclean.ReplaceHidden(id))
 	if label == "" {
 		return "*(no ID)*"
 	}
@@ -199,7 +201,7 @@ func slackSeverity(sev *string) string {
 	if sev == nil {
 		return ":white_circle: Unknown"
 	}
-	label := strings.TrimSpace(replaceHiddenRunes(*sev))
+	label := strings.TrimSpace(textclean.ReplaceHidden(*sev))
 	switch strings.ToLower(label) {
 	case "":
 		return ":white_circle: Unknown"

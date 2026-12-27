@@ -34,6 +34,19 @@ func TestBuildDSLResponseSchema_Structure(t *testing.T) {
 	if len(condItems.Required) != 3 {
 		t.Errorf("conditions item required count = %d, want 3", len(condItems.Required))
 	}
+	// A value is one of the types that the query language has. The API takes the alternatives
+	// only from a schema without a type of its own.
+	value := condItems.Properties["value"]
+	var types []string
+	for _, s := range value.AnyOf {
+		types = append(types, string(s.Type))
+		if s.Type == "ARRAY" && (s.Items == nil || s.Items.Type != "STRING") {
+			t.Errorf("array items = %+v, want strings", s.Items)
+		}
+	}
+	if got := strings.Join(types, " "); value.Type != "" || got != "STRING NUMBER BOOLEAN ARRAY" {
+		t.Errorf("value has type %q and alternatives %q, want the four alternatives alone", value.Type, got)
+	}
 }
 
 func TestBuildDSLResponseSchema_RequiredFields(t *testing.T) {

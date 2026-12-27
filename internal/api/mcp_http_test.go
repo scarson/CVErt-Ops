@@ -1056,7 +1056,7 @@ func TestMCPHTTP(t *testing.T) {
 		cves := []string{"CVE-2021-44228", "CVE-2025-14174", "CVE-2099-0001"}
 		event := map[string]string{}
 		for _, cve := range cves {
-			id, _, err := f.db.RecordAlertEvent(ctx, orgID, rule.ID, cve, "hash-1", testutil.FirePayload(cve))
+			id, _, err := f.db.RecordAlertEvent(ctx, orgID, rule.ID, cve, "hash-1", testutil.FirePayload(cve), nil)
 			if err != nil {
 				t.Fatalf("record event %s: %v", cve, err)
 			}
@@ -1129,10 +1129,10 @@ func TestMCPHTTP(t *testing.T) {
 		}
 
 		// Resolved and reopened between two polls: one entry, in its current state.
-		if _, err := f.db.ResolveAlertEvent(ctx, rule.ID, orgID, cves[0], nil); err != nil {
+		if _, err := f.db.ResolveAlertEvent(ctx, rule.ID, orgID, cves[0], nil, nil); err != nil {
 			t.Fatalf("resolve: %v", err)
 		}
-		if _, _, err := f.db.RecordAlertEvent(ctx, orgID, rule.ID, cves[0], "hash-1", testutil.FirePayload(cves[0])); err != nil {
+		if _, _, err := f.db.RecordAlertEvent(ctx, orgID, rule.ID, cves[0], "hash-1", testutil.FirePayload(cves[0]), nil); err != nil {
 			t.Fatalf("reopen: %v", err)
 		}
 		reopened, reopenedEntries := poll(t, map[string]any{"after": end})
@@ -1144,7 +1144,7 @@ func TestMCPHTTP(t *testing.T) {
 
 		// Filters apply to the current state: a resolve shows to state closed and to no filter,
 		// and not to state open.
-		if _, err := f.db.ResolveAlertEvent(ctx, rule.ID, orgID, cves[1], nil); err != nil {
+		if _, err := f.db.ResolveAlertEvent(ctx, rule.ID, orgID, cves[1], nil, nil); err != nil {
 			t.Fatalf("resolve: %v", err)
 		}
 		if _, closed := poll(t, map[string]any{"state": "closed"}); !slices.Equal(ids(closed), []string{event[cves[1]]}) || closed[0]["open"] != false {

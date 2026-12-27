@@ -16,6 +16,12 @@ func (e *Evaluator) SetChunkSize(n int) {
 	e.chunkSize = n
 }
 
+// SetRunSlice replaces how long a batch or EPSS run starts chunks. With 0, a run evaluates one
+// chunk.
+func (e *Evaluator) SetRunSlice(d time.Duration) {
+	e.runSlice = d
+}
+
 // SetClock replaces the clock a dry-run reads once per call to end its look-back window, and
 // an activation scan reads at the start and end of each pass over the changed CVEs.
 func (e *Evaluator) SetClock(now func() time.Time) {

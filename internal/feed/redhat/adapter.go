@@ -63,6 +63,9 @@ const (
 type Cursor struct {
 	// Page is the next list page of the walk.
 	Page int `json:"page,omitempty"`
+	// PageRead is how many entries of that list page the walk has read. The list is newest
+	// first, so CVEs added since then move entries back, and some are read again.
+	PageRead int `json:"page_read,omitempty"`
 	// ChangedAt and ChangedCVE name the last change merged. Changes are merged
 	// in (time, CVE ID) order, and several can share a time. Between passes
 	// ChangedAt is where the next pass starts, and ChangedCVE is empty.
@@ -84,6 +87,7 @@ type Adapter struct {
 	rateLimiter *rate.Limiter
 	log         *slog.Logger
 	pageSize    int // changed CVEs per page
+	pageBudget  time.Duration
 
 	// changes is the changes.csv of the current pass, held so that a run of
 	// several pages downloads it once. The ingest handler makes an adapter per run.
@@ -100,6 +104,7 @@ func New(client *http.Client) *Adapter {
 		rateLimiter: rate.NewLimiter(rate.Every(500*time.Millisecond), 1),
 		log:         slog.Default(),
 		pageSize:    changesPageSize,
+		pageBudget:  feed.PageBudget,
 	}
 }
 
@@ -223,9 +228,20 @@ func readFixState(sent string) string {
 func parseListResponse(r io.Reader) ([]listEntry, error) {
 	var entries []listEntry
 	if err := json.NewDecoder(r).Decode(&entries); err != nil {
-		return nil, fmt.Errorf("redhat: parse list: %w", err)
+		return nil, fmt.Errorf("redhat: parse list: %w", feed.WithoutValues(err))
 	}
 	return entries, nil
+}
+
+// recordJSON returns the detail record in a response body. Red Hat's edge cache can hold a
+// detail as one JSON string that has the record's JSON as its text, for as long as the entry
+// lives. Any other body is returned as it is.
+func recordJSON(body []byte) []byte {
+	var text string
+	if !bytes.HasPrefix(bytes.TrimSpace(body), []byte{'"'}) || json.Unmarshal(body, &text) != nil {
+		return body
+	}
+	return []byte(text)
 }
 
 // parseDetailResponse decodes a Red Hat CVE detail JSON response.
@@ -481,7 +497,9 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 	return a.fetchChangesPage(ctx, cur)
 }
 
-// fetchWalkPage fetches one page of /cve.json, then the detail of each CVE on it.
+// fetchWalkPage fetches one page of /cve.json, then the detail of each CVE on it. Once it
+// has a record it ends at pageBudget or before a detail that cannot be fetched, and the
+// next page continues with that entry.
 func (a *Adapter) fetchWalkPage(ctx context.Context, cur Cursor) (*feed.FetchResult, error) {
 	if cur.NextPass.IsZero() {
 		list, err := a.fetchChanges(ctx)
@@ -502,43 +520,56 @@ func (a *Adapter) fetchWalkPage(ctx context.Context, cur Cursor) (*feed.FetchRes
 		return nil, errors.New("redhat: list page 1 is empty")
 	}
 
-	var patches []feed.CanonicalPatch
+	var page detailPage
 	notHeld := 0
-	for _, e := range entries {
-		if e.CVE == "" {
+	read := min(cur.PageRead, len(entries))
+	for _, e := range entries[read:] {
+		if page.unreadable.TooMany() || page.isDue(fetchedAt, a.pageBudget) {
+			break
+		}
+		if err := feed.CheckCVEID(e.CVE); err != nil {
+			page.unreadable.Add(a.log, "redhat: skipping unreadable list entry", err, "cve_id", feed.CutForLog(e.CVE))
+			read++
 			continue
 		}
-		patch, err := a.fetchDetail(ctx, e.CVE)
+		held, err := a.addDetail(ctx, &page, e.CVE)
 		if err != nil {
-			return nil, err
+			if page.empty() {
+				return nil, err
+			}
+			page.interrupted = err
+			break
 		}
-		if patch == nil {
+		read++
+		if !held {
 			a.log.WarnContext(ctx, "redhat: detail 404, skipping CVE",
 				slog.String("cve_id", e.CVE))
 			notHeld++
-			continue
 		}
-		patches = append(patches, *patch)
 	}
-	if len(patches) == 0 && notHeld >= minNotHeldToFail {
+	if page.empty() && notHeld >= minNotHeldToFail {
 		return nil, fmt.Errorf("redhat: the API answered 404 for all %d CVEs on list page %d", notHeld, cur.Page)
 	}
 
-	lastPage := len(entries) < listPageSize
-	cur.Page++
-	if lastPage {
-		cur = Cursor{ChangedAt: cur.NextPass, CaughtUp: true}
+	lastPage := false
+	switch {
+	case read < len(entries):
+		cur.PageRead = read
+	case len(entries) < listPageSize:
+		cur, lastPage = Cursor{ChangedAt: cur.NextPass, CaughtUp: true}, true
+	default:
+		cur.Page, cur.PageRead = cur.Page+1, 0
 	}
-	return newResult(patches, fetchedAt, cur, lastPage)
+	return newResult(page, fetchedAt, cur, lastPage)
 }
 
 // fetchChangesPage fetches the details of the next CVEs changes.csv lists after
 // the cursor. About one VEX file in eight is for a CVE the API does not hold, and
-// they come in runs longer than a page. The ingest handler ends a run at a page
-// with no patches, so such a page is passed over for the one after it, up to
-// maxNotHeldPerFetch CVEs: a run of them longer than one job has time for would
-// otherwise hold the pass at the same position for good. A run that ends there
-// leaves the rest of the pass to the feed's next run.
+// they come in runs longer than a page. Such a page is passed over for the one after
+// it, up to maxNotHeldPerFetch CVEs: a run of them longer than one job has time for
+// would otherwise hold the pass at the same position for good. Once it has a record, a
+// page ends at pageBudget or before a detail that cannot be fetched, and the next page
+// continues with that change.
 //
 // A pass that asked for minNotHeldToFail CVEs and got no record fails and keeps
 // its position, so an API that answers 404 for everything is reported. Once a
@@ -561,26 +592,30 @@ func (a *Adapter) fetchChangesPage(ctx context.Context, cur Cursor) (*feed.Fetch
 
 	fetchedAt := time.Now().UTC()
 	pending := a.changes.after(change{at: cur.ChangedAt, cveID: cur.ChangedCVE})
-	var patches []feed.CanonicalPatch
+	var page detailPage
 	notHeld := 0
-	for len(patches) == 0 && len(pending) > 0 && notHeld < maxNotHeldPerFetch {
-		page := pending[:min(len(pending), a.pageSize)]
-		pending = pending[len(page):]
-		for _, c := range page {
-			patch, err := a.fetchDetail(ctx, c.cveID)
+	for page.empty() && len(pending) > 0 && notHeld < maxNotHeldPerFetch {
+		asked := pending[:min(len(pending), a.pageSize)]
+		for _, c := range asked {
+			if page.unreadable.TooMany() || page.isDue(fetchedAt, a.pageBudget) {
+				break
+			}
+			held, err := a.addDetail(ctx, &page, c.cveID)
 			if err != nil {
-				return nil, err
+				if page.empty() {
+					return nil, err
+				}
+				page.interrupted = err
+				break
 			}
-			if patch == nil {
+			if !held {
 				notHeld++
-				continue
 			}
-			patches = append(patches, *patch)
+			cur.ChangedAt, cur.ChangedCVE = c.at, c.cveID
+			pending = pending[1:]
 		}
-		last := page[len(page)-1]
-		cur.ChangedAt, cur.ChangedCVE = last.at, last.cveID
 	}
-	if len(patches) == 0 && notHeld >= minNotHeldToFail {
+	if page.empty() && notHeld >= minNotHeldToFail {
 		if !passHasRecord {
 			return nil, fmt.Errorf("redhat: the API answered 404 for all %d changed CVEs asked for", notHeld)
 		}
@@ -598,7 +633,53 @@ func (a *Adapter) fetchChangesPage(ctx context.Context, cur Cursor) (*feed.Fetch
 		cur = Cursor{ChangedAt: cur.NextPass, CaughtUp: cur.CaughtUp}
 		a.changes = nil
 	}
-	return newResult(patches, fetchedAt, cur, lastPage)
+	return newResult(page, fetchedAt, cur, lastPage)
+}
+
+// detailPage collects the detail records of one page.
+type detailPage struct {
+	patches    []feed.CanonicalPatch
+	unreadable feed.UnreadableRecords
+	// interrupted is why the page ends before a detail it was to read.
+	interrupted error
+}
+
+// isDue reports whether a page that began at start has a record and has taken its time.
+func (p *detailPage) isDue(start time.Time, budget time.Duration) bool {
+	return !p.empty() && time.Since(start) >= budget
+}
+
+// empty reports whether the API has served no detail record for the page.
+func (p *detailPage) empty() bool {
+	return len(p.patches) == 0 && p.unreadable.Count == 0
+}
+
+const unreadableDetail = "redhat: skipping unreadable detail"
+
+// isAnotherForm reports whether err, from fetchDetail, says that the API answered with JSON
+// of another form than a detail record. The API holds the CVE, and only this record is lost.
+func isAnotherForm(err error) bool {
+	_, ok := errors.AsType[*json.UnmarshalTypeError](err)
+	return ok
+}
+
+// addDetail fetches a CVE's detail record and adds it to the page. held is false when the
+// API does not hold the CVE.
+func (a *Adapter) addDetail(ctx context.Context, page *detailPage, cveID string) (held bool, err error) {
+	patch, err := a.fetchDetail(ctx, cveID)
+	if isAnotherForm(err) {
+		page.unreadable.Add(a.log, unreadableDetail, err, "cve_id", cveID)
+		return true, nil
+	}
+	if err != nil || patch == nil {
+		return false, err
+	}
+	if err := feed.CheckCVEID(patch.CVEID); err != nil {
+		page.unreadable.Add(a.log, unreadableDetail, err, "cve_id", cveID, "name", feed.CutForLog(patch.CVEID))
+		return true, nil
+	}
+	page.patches = append(page.patches, *patch)
+	return true, nil
 }
 
 // checkServesRecords fails when the API answers 404 for every CVE on the first
@@ -608,27 +689,37 @@ func (a *Adapter) checkServesRecords(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	asked := 0
 	for _, e := range entries {
-		patch, err := a.fetchDetail(ctx, e.CVE)
+		if feed.CheckCVEID(e.CVE) != nil {
+			continue
+		}
+		asked++
+		detail, err := a.fetchDetail(ctx, e.CVE)
+		if detail != nil || isAnotherForm(err) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
-		if patch != nil {
-			return nil
-		}
 	}
-	return fmt.Errorf("redhat: the API answered 404 for all %d CVEs on list page 1", len(entries))
+	return fmt.Errorf("redhat: the API answered 404 for all %d CVEs on list page 1", asked)
 }
 
 // newResult builds the result of one page. NextCursor is always set, so the
 // caller persists the position.
-func newResult(patches []feed.CanonicalPatch, fetchedAt time.Time, next Cursor, lastPage bool) (*feed.FetchResult, error) {
+func newResult(page detailPage, fetchedAt time.Time, next Cursor, lastPage bool) (*feed.FetchResult, error) {
 	nextCursor, err := json.Marshal(next)
 	if err != nil {
 		return nil, fmt.Errorf("redhat: marshal cursor: %w", err)
 	}
 	return &feed.FetchResult{
-		Patches: patches,
+		Patches:     page.patches,
+		Unreadable:  page.unreadable,
+		Interrupted: page.interrupted,
+		// Only CVEs that the API does not hold make a page empty. The list ends, and so
+		// does changes.csv.
+		PassedEmpty: page.empty() && !lastPage,
 		SourceMeta: feed.SourceMeta{
 			SourceName: SourceName,
 			FetchedAt:  fetchedAt,
@@ -654,7 +745,7 @@ func (a *Adapter) fetchList(ctx context.Context, page int) ([]listEntry, error) 
 	req.URL.RawQuery = q.Encode()
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := a.client.Do(req) //nolint:gosec // URL constructed from constant base
+	resp, err := feed.Do(a.client, req)
 	if err != nil {
 		return nil, fmt.Errorf("redhat: fetch list: %w", err)
 	}
@@ -664,7 +755,7 @@ func (a *Adapter) fetchList(ctx context.Context, page int) ([]listEntry, error) 
 		io.Copy(io.Discard, resp.Body) //nolint:errcheck,gosec // drain for connection reuse
 		return nil, fmt.Errorf("redhat: list HTTP %d", resp.StatusCode)
 	}
-	return parseListResponse(io.LimitReader(resp.Body, maxListSize))
+	return parseListResponse(feed.LimitBody(resp.Body, maxListSize))
 }
 
 // fetchDetail fetches one CVE's detail record and converts it to a patch. It
@@ -681,7 +772,7 @@ func (a *Adapter) fetchDetail(ctx context.Context, cveID string) (*feed.Canonica
 	}
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := a.client.Do(req) //nolint:gosec // URL constructed from constant base + CVE ID
+	resp, err := feed.Do(a.client, req)
 	if err != nil {
 		return nil, fmt.Errorf("redhat: fetch detail %s: %w", cveID, err)
 	}
@@ -695,12 +786,13 @@ func (a *Adapter) fetchDetail(ctx context.Context, cveID string) (*feed.Canonica
 		return nil, fmt.Errorf("redhat: detail %s HTTP %d", cveID, resp.StatusCode)
 	}
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxDetailSize))
+	raw, err := io.ReadAll(feed.LimitBody(resp.Body, maxDetailSize))
 	io.Copy(io.Discard, resp.Body) //nolint:errcheck,gosec // drain remainder for connection reuse
 	if err != nil {
 		return nil, fmt.Errorf("redhat: read detail %s: %w", cveID, err)
 	}
 
+	raw = recordJSON(raw)
 	detail, err := parseDetailResponse(bytes.NewReader(raw))
 	if err != nil {
 		return nil, fmt.Errorf("redhat: parse detail %s: %w", cveID, err)
@@ -714,19 +806,19 @@ func (a *Adapter) fetchDetail(ctx context.Context, cveID string) (*feed.Canonica
 	if detail.CVSS3 != nil && detail.CVSS3.BaseScore != "" && patch.CVSSv3Score == nil {
 		a.log.WarnContext(ctx, "redhat: dropping unusable CVSS v3 score",
 			slog.String("cve_id", cveID),
-			slog.String("score_raw", detail.CVSS3.BaseScore))
+			slog.String("score_raw", feed.CutForLog(detail.CVSS3.BaseScore)))
 	}
 	for _, cpe := range affectedProductCPEs(*detail) {
 		if _, ok := feed.NewAffectedCPE(cpe); !ok {
 			a.log.WarnContext(ctx, "redhat: dropping unusable CPE",
 				slog.String("cve_id", cveID),
-				slog.String("cpe_raw", cpe))
+				slog.String("cpe_raw", feed.CutForLog(cpe)))
 		}
 	}
 	for _, state := range unknownFixStates(detail.PackageState) {
 		a.log.WarnContext(ctx, "redhat: unknown fix state counts as affected",
 			slog.String("cve_id", cveID),
-			slog.String("fix_state", state))
+			slog.String("fix_state", feed.CutForLog(state)))
 	}
 	patch.RawPayload = raw
 	return &patch, nil

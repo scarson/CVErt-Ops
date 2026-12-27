@@ -30,7 +30,7 @@ var ingestCVEIDPattern = regexp.MustCompile(`^CVE-\d{4}-\d{4,}$`)
 
 // ingestRequest is the JSON body for POST /api/v1/orgs/{org_id}/ingest.
 type ingestRequest struct {
-	SourceName string        `json:"source_name"`
+	SourceName string        `json:"source_name" maxLength:"256" doc:"The name the records are stored under, at most 256 bytes of UTF-8."`
 	Patches    []ingestPatch `json:"patches"`
 }
 
@@ -77,7 +77,7 @@ func (srv *Server) ingestHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req ingestRequest
-	if !decodeJSON(w, r, &req) {
+	if !decodeJSON(w, r, &req, "patches") {
 		return
 	}
 
@@ -85,12 +85,6 @@ func (srv *Server) ingestHandler(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.SourceName) == "" {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 			&huma.ErrorDetail{Message: "source_name is required", Location: "body.source_name"})
-		return
-	}
-	// Postgres text rejects U+0000; every merge of the request would fail on it.
-	if strings.ContainsRune(req.SourceName, 0) {
-		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
-			&huma.ErrorDetail{Message: "source_name must not contain a null character", Location: "body.source_name"})
 		return
 	}
 	if len(req.SourceName) > merge.MaxSourceNameBytes {

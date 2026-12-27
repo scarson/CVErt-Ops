@@ -116,6 +116,8 @@ type AlertEvent struct {
 	FeedSeq int64
 	// Delivery snapshot of the latest fire with delivery enabled, set to null when a fan-out claims it or a newer fire retires it.
 	FanoutPayload pqtype.NullRawMessage
+	// When the event resolved, null while it is open (last_match_state). A reopen sets it to null.
+	ResolvedAt sql.NullTime
 }
 
 type AlertRule struct {
@@ -470,25 +472,27 @@ type NotificationChannel struct {
 }
 
 type NotificationDelivery struct {
-	ID                uuid.UUID
-	OrgID             uuid.UUID
-	RuleID            uuid.NullUUID
-	ChannelID         uuid.UUID
-	Status            string
-	AttemptCount      int32
-	Payload           json.RawMessage
-	SendAfter         time.Time
-	LastAttemptedAt   sql.NullTime
-	DeliveredAt       sql.NullTime
-	LastError         sql.NullString
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
-	Kind              string
-	ReportID          uuid.NullUUID
-	LastErrorForOrg   sql.NullString
-	BatchOpen         bool
-	ChunksSent        int32
-	ChunksDestination sql.NullString
+	ID                 uuid.UUID
+	OrgID              uuid.UUID
+	RuleID             uuid.NullUUID
+	ChannelID          uuid.UUID
+	Status             string
+	AttemptCount       int32
+	Payload            json.RawMessage
+	SendAfter          time.Time
+	LastAttemptedAt    sql.NullTime
+	DeliveredAt        sql.NullTime
+	LastError          sql.NullString
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	Kind               string
+	ReportID           uuid.NullUUID
+	LastErrorForOrg    sql.NullString
+	BatchOpen          bool
+	ChunksSent         int32
+	ChunksDestination  sql.NullString
+	RecipientsAccepted []string
+	RecipientsRefused  []string
 }
 
 type OrgInvitation struct {

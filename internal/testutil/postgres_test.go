@@ -66,6 +66,21 @@ func TestNewTestDB_IsolatedDatabasesShareOneCluster(t *testing.T) {
 	}
 }
 
+// TestNewTestDB_NoAutovacuum checks that nothing vacuums or analyzes a table unless a test does.
+// Tests that read a query plan depend on it: a vacuum in the middle of the corpus seeding frees
+// the space of deleted rows, so rows seeded after it lie in another order, and on such small
+// tables that alone can change how the planner reads them.
+func TestNewTestDB_NoAutovacuum(t *testing.T) {
+	t.Parallel()
+	var setting string
+	if err := NewTestDB(t).DB().QueryRowContext(context.Background(), "SHOW autovacuum").Scan(&setting); err != nil {
+		t.Fatalf("read autovacuum: %v", err)
+	}
+	if setting != "off" {
+		t.Errorf("autovacuum = %s, want off", setting)
+	}
+}
+
 func TestNewTestDB_DropsDatabaseAtCleanup(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

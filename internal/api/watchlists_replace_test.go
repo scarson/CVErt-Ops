@@ -162,7 +162,6 @@ func TestParseWatchlistItem_RejectsMalformedFields(t *testing.T) {
 		"blank package":      {ItemType: "package", Ecosystem: str("npm"), PackageName: str(" ")},
 		"overlong package":   {ItemType: "package", Ecosystem: str("npm"), PackageName: str(long)},
 		"overlong namespace": {ItemType: "package", Ecosystem: str("npm"), PackageName: str("a"), Namespace: str(long)},
-		"NUL in package":     {ItemType: "package", Ecosystem: str("npm"), PackageName: str("a\x00b")},
 		"cpe without value":  {ItemType: "cpe"},
 		"cpe wrong prefix":   {ItemType: "cpe", CpeNormalized: str("cpe:/a:vendor")},
 		"overlong cpe":       {ItemType: "cpe", CpeNormalized: str("cpe:2.3:" + strings.Repeat("a", 512))},

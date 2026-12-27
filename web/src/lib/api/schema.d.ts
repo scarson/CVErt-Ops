@@ -956,7 +956,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Natural language CVE search */
+        /**
+         * Natural language CVE search
+         * @description A search whose query runs past the time limit answers 503 with problem type urn:cvert:error:search_time_limit: ask for less.
+         */
         post: operations["nl-search"];
         delete?: never;
         options?: never;
@@ -996,7 +999,7 @@ export interface paths {
          *
          *     Filters apply to each event's current state. An entry whose current state a filter excludes is skipped when the cursor advances past it; an empty filtered page returns the cursor it was given. The same event id comes back if the event later changes to a state the filter admits. So a poller filtered on last_match_state=true does not see resolves, and a poller that must see them does not filter on state. The filters are part of a polling subscription: do not change them between polls that use one stored cursor. since compares the last fire, which a resolve does not move, so since with after can hide a recent resolve of an older fire.
          *
-         *     Retention deletes events, open or resolved, whose last fire is older than the org's alert-event retention period, and a deletion has no feed entry, however short the poller's absence. A consumer that keeps a complete local copy reconciles periodically (reads again without after, matching events by id) instead of trusting its cursor alone.
+         *     Retention deletes an event once it has been resolved for longer than the org's alert-event retention period, and an open event only if it last fired longer ago than that and can no longer resolve: its rule was deleted or switched off that long ago, its CVE ID no longer exists, or a later open event of the same rule and CVE took its place. A deletion has no feed entry, however short the poller's absence. A consumer that keeps a complete local copy reconciles periodically (reads again without after, matching events by id) instead of trusting its cursor alone.
          *
          *     expand fields describe the rule and the CVE as they are now, not as they were when the event fired. With expand=rule, limit is at most 100. A query string that does not parse (a semicolon separator, a bad percent escape) answers 400.
          */
@@ -1068,7 +1071,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Validate alert rule DSL */
+        /**
+         * Validate alert rule DSL
+         * @description Checks a rule's logic and conditions as create and update check them, and stores nothing. It does not check that watchlist_ids name watchlists of the organization. valid is false when errors holds an entry; index -1 is an error of the rule as a whole. A rule may hold at most 10 text search conditions: fts_query, and contains, starts_with and ends_with on description_primary and affected.package. The same limit holds for a saved search.
+         */
         post: operations["validate-alert-rule"];
         delete?: never;
         options?: never;
@@ -1478,7 +1484,7 @@ export interface paths {
         put?: never;
         /**
          * Create an invitation
-         * @description Stores an invitation to one email address and mails it. The number of invitation emails in an hour is limited; a request over a limit answers 429 with Retry-After, and nothing is stored or sent.
+         * @description Stores an invitation to one email address and mails it. The answer is a success also if no email went out; `email_error` then says why. No answer holds the invitation's link: accepting it proves that the address is the user's. The number of invitation emails in an hour is limited; a request over a limit answers 429 with Retry-After, and nothing is stored or sent.
          */
         post: operations["create-invitation"];
         delete?: never;
@@ -1515,7 +1521,7 @@ export interface paths {
         put?: never;
         /**
          * Resend an invitation email
-         * @description Mails a pending invitation again. The number of invitation emails in an hour is limited; a request over a limit answers 429 with Retry-After, and nothing is stored or sent.
+         * @description Mails a pending invitation again. The answer is a success also if no email went out; `email_error` then says why. No answer holds the invitation's link: accepting it proves that the address is the user's. The number of invitation emails in an hour is limited; a request over a limit answers 429 with Retry-After, and nothing is stored or sent.
          */
         post: operations["resend-invitation"];
         delete?: never;
@@ -1551,7 +1557,10 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Remove a member from the organization */
+        /**
+         * Remove a member from the organization
+         * @description Also removes the member's group memberships in the organization and their links to its SSO connection.
+         */
         delete: operations["remove-member"];
         options?: never;
         head?: never;
@@ -1751,7 +1760,7 @@ export interface paths {
         put?: never;
         /**
          * Execute a saved search
-         * @description A search whose stored query is not valid answers 422 with errors located in it: at query_json.conditions[i], with the condition's field or the key at fault appended, at query_json.logic or query_json.conditions, or at query_json.
+         * @description A search whose stored query is not valid answers 422 with errors located in it: at query_json.conditions[i], with the condition's field or the key at fault appended, at query_json.logic or query_json.conditions, or at query_json. A search whose query runs past the time limit answers 503 with problem type urn:cvert:error:search_time_limit: narrow its conditions.
          */
         post: operations["execute-saved-search"];
         delete?: never;
@@ -1770,9 +1779,15 @@ export interface paths {
         /** Get SSO connection */
         get: operations["get-sso"];
         put?: never;
-        /** Create an SSO connection */
+        /**
+         * Create an SSO connection
+         * @description Register two redirect URIs at the identity provider first, exactly and without a wildcard: /api/v1/auth/oidc/{org_id}/callback for sign-in and /api/v1/auth/oidc/{org_id}/link-callback for linking accounts, both after the server's EXTERNAL_URL. They stay the same when the connection is deleted and created again.
+         */
         post: operations["create-sso"];
-        /** Delete SSO connection */
+        /**
+         * Delete SSO connection
+         * @description Also removes the links between members' accounts and identities at its provider.
+         */
         delete: operations["delete-sso"];
         options?: never;
         head?: never;
@@ -1812,7 +1827,7 @@ export interface paths {
         put?: never;
         /**
          * Start linking the caller's account to an identity at the org's SSO provider
-         * @description A user whose account has a password sends current_password. One whose account has none must have signed in at most 10 minutes ago; otherwise the answer is 403 with problem type urn:cvert:error:recent-sign-in-required: sign out, sign in again and repeat the request. The answer sets a cookie that lets this browser session finish this link once, within 5 minutes. The provider returns the browser to /auth/oidc/link-callback, which sends it on to the web app's link page.
+         * @description A user whose account has a password sends current_password. One whose account has none must have signed in at most 10 minutes ago; otherwise the answer is 403 with problem type urn:cvert:error:recent-sign-in-required: sign out, sign in again and repeat the request. The answer sets a cookie that lets this browser session finish this link once, within 5 minutes. The provider returns the browser to /api/v1/auth/oidc/{org_id}/link-callback, which sends it on to the web app's link page.
          */
         post: operations["start-sso-link"];
         delete?: never;
@@ -1959,7 +1974,7 @@ export interface paths {
         get?: never;
         /**
          * Replace the CVE items in a watchlist
-         * @description Makes the watchlist's CVE items exactly the CVE IDs in the request, in one transaction, and returns how many CVE items were added, removed and left unchanged. It replaces every CVE item on the watchlist, including ones added by hand or by another writer. Package and CPE items are not changed. An empty cve_ids array removes every CVE item; a missing or null cve_ids is refused. IDs are validated as for a single cve item and stored in upper case; an ID that appears more than once counts once, and one invalid ID refuses the whole request. Repeating a request converges on the same list, and the counts describe only that request: a second run of the same request reports every item unchanged. Takes at most 10000 IDs within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
+         * @description Makes the watchlist's CVE items exactly the CVE IDs in the request, in one transaction, and returns how many CVE items were added, removed and left unchanged. It replaces every CVE item on the watchlist, including ones added by hand or by another writer. Package and CPE items are not changed. An empty cve_ids array removes every CVE item; a missing or null cve_ids is refused. IDs are validated as for a single cve item and stored in upper case; an ID that appears more than once counts once, and one invalid ID refuses the whole request. Repeating a request converges on the same list, and the counts describe only that request: a second run of the same request reports every item unchanged. Takes at most 10000 IDs within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Add CVEs only once every bound rule has the status active: while a rule is activating, its first scan records the CVEs that match, those added meanwhile included, and sends no alert for them. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
          */
         put: operations["replace-watchlist-cve-items"];
         post?: never;
@@ -1983,12 +1998,12 @@ export interface paths {
         get: operations["list-watchlist-items"];
         /**
          * Replace all items in a watchlist
-         * @description Makes the watchlist hold exactly the items in the request, in one transaction, and returns how many were added, removed and left unchanged. Repeating a request changes nothing. Each item is validated as a single add validates it, and one invalid item refuses the whole request: a field that applies to another item type is refused with 422 at that field of the item, such as body.items[2].package_name on a cve item; JSON null counts as absent, while any string, the empty string included, counts as sent. Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
+         * @description Makes the watchlist hold exactly the items in the request, in one transaction, and returns how many were added, removed and left unchanged. Repeating a request changes nothing. Each item is validated as a single add validates it, and one invalid item refuses the whole request: a field that applies to another item type is refused with 422 at that field of the item, such as body.items[2].package_name on a cve item; JSON null counts as absent, while any string, the empty string included, counts as sent. Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Add CVEs only once every bound rule has the status active: while a rule is activating, its first scan records the CVEs that match, those added meanwhile included, and sends no alert for them. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
          */
         put: operations["replace-watchlist-items"];
         /**
          * Add an item to a watchlist
-         * @description Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists when an identical item is already on the watchlist, so the caller can treat the item as present. A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item. A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent. Fields by item_type, refused with 422 when missing or invalid: package needs ecosystem (an OSV ecosystem name) and package_name (1 to 255 characters, not blank), and takes namespace (at most 255 characters; the empty string means none, and one of only whitespace is refused); cpe needs cpe_normalized (starting with cpe:2.3:, at most 512 characters, stored in lower case); cve needs cve_id (a CVE identifier such as CVE-2024-3094, at most 32 characters, stored in upper case). No text field may hold a NUL character. A package is unique on a watchlist by ecosystem and package_name, while an item's identity also includes the namespace: that is why the same package with another namespace is the 409 without a type. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
+         * @description Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists when an identical item is already on the watchlist, so the caller can treat the item as present. A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item. A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent. Fields by item_type, refused with 422 when missing or invalid: package needs ecosystem (an OSV ecosystem name) and package_name (1 to 255 characters, not blank), and takes namespace (at most 255 characters; the empty string means none, and one of only whitespace is refused); cpe needs cpe_normalized (starting with cpe:2.3:, at most 512 characters, stored in lower case); cve needs cve_id (a CVE identifier such as CVE-2024-3094, at most 32 characters, stored in upper case). No text field may hold a NUL character. A package is unique on a watchlist by ecosystem and package_name, while an item's identity also includes the namespace: that is why the same package with another namespace is the 409 without a type. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Add CVEs only once every bound rule has the status active: while a rule is activating, its first scan records the CVEs that match, those added meanwhile included, and sends no alert for them. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
          */
         post: operations["create-watchlist-item"];
         delete?: never;
@@ -3070,7 +3085,7 @@ export interface components {
              * @example /api/v1/schemas/CreateChannelBody.json
              */
             readonly $schema?: string;
-            /** @description A JSON object. Webhook channels take url (required, not blank), custom_headers (an object of header names to string values) and format (json for the CVErt Ops JSON body, slack for Slack Block Kit messages, teams for Adaptive Cards posted by a Microsoft Teams workflow; required when the url's host is a Power Automate host, one that ends in .logic.azure.com or .api.powerplatform.com; when omitted for any other host, the stored config is given slack if the host is hooks.slack.com and json otherwise). A Teams workflow must accept requests from Anyone, that is without a Microsoft sign-in, and a custom Authorization header makes such a workflow fail; email channels take recipients (an array of 1 to 50 RFC 5322 addresses, no address twice). Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary. */
+            /** @description A JSON object. Webhook channels take url (required, not blank), custom_headers (an object of header names to string values) and format (json for the CVErt Ops JSON body, slack for Slack Block Kit messages, teams for Adaptive Cards posted by a Microsoft Teams workflow; required when the url's host is a Power Automate host, one that ends in .logic.azure.com or .api.powerplatform.com; when omitted for any other host, the stored config is given slack if the host is hooks.slack.com and json otherwise). A Teams workflow must accept requests from Anyone, that is without a Microsoft sign-in, and a custom Authorization header makes such a workflow fail; email channels take recipients (an array of 1 to 50 RFC 5322 addresses, no address twice). Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. The most characters are 2048 for url, 255 for a header name, 8192 for a header value and 254 for an address. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary. */
             config: unknown;
             name: string;
             type: string;
@@ -3208,7 +3223,7 @@ export interface components {
             readonly $schema?: string;
             /**
              * Format: int32
-             * @description How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded.
+             * @description How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded. A try of an email that did not reach every recipient counts as failed.
              */
             attempt_count: number;
             channel_id: string;
@@ -3218,6 +3233,7 @@ export interface components {
             /** @enum {string} */
             kind: "alert" | "digest" | "resolution";
             last_attempted_at?: string;
+            /** @description Why the last failed try failed. On an email with status succeeded: which recipients did not get it. */
             last_error?: string;
             org_id: string;
             payload: unknown;
@@ -3233,7 +3249,7 @@ export interface components {
         DeliveryEntry: {
             /**
              * Format: int32
-             * @description How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded.
+             * @description How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded. A try of an email that did not reach every recipient counts as failed.
              */
             attempt_count: number;
             channel_id: string;
@@ -3243,6 +3259,7 @@ export interface components {
             /** @enum {string} */
             kind: "alert" | "digest" | "resolution";
             last_attempted_at?: string;
+            /** @description Why the last failed try failed. On an email with status succeeded: which recipients did not get it. */
             last_error?: string;
             org_id: string;
             /** @description The report of a digest delivery. Absent on other deliveries. */
@@ -3563,6 +3580,7 @@ export interface components {
              */
             readonly $schema?: string;
             patches: components["schemas"]["IngestPatch"][];
+            /** @description The name the records are stored under, at most 256 bytes of UTF-8. */
             source_name: string;
         };
         IngestResponse: {
@@ -3579,12 +3597,6 @@ export interface components {
             rejected: number;
         };
         InvitationEntry: {
-            /**
-             * Format: uri
-             * @description A URL to the JSON Schema for this object.
-             * @example /api/v1/schemas/InvitationEntry.json
-             */
-            readonly $schema?: string;
             created_at: string;
             email: string;
             expires_at: string;
@@ -3731,6 +3743,21 @@ export interface components {
             org_name?: string;
             /** @description Reason source (site_admin, org_owner, org_policy, per_member, db_error) */
             source: string;
+        };
+        MailedInvitation: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/MailedInvitation.json
+             */
+            readonly $schema?: string;
+            created_at: string;
+            email: string;
+            /** @description Why no email went out, with the recipient's address if the mail server refused it. Absent if the mail server has taken the email. The invitation stands either way, and can be mailed again. */
+            email_error?: string;
+            expires_at: string;
+            id: string;
+            role: string;
         };
         MeOutputBody: {
             /**
@@ -4603,7 +4630,7 @@ export interface components {
              */
             readonly $schema?: string;
             error?: string;
-            /** @description What a successful test does not prove. Set for a webhook channel with format teams: Microsoft accepts a request before the workflow posts the message, so check that the message appeared. */
+            /** @description What a successful test does not prove. Set for a webhook channel with format teams: Microsoft accepts a request before the workflow posts the message, so check that the message appeared. Set for an email channel when the message reached only some of its recipients: names the others. */
             note?: string;
             success: boolean;
         };
@@ -6357,9 +6384,9 @@ export interface operations {
     "list-cves": {
         parameters: {
             query?: {
-                /** @description Full-text search query (supports quoted phrases and negation) */
+                /** @description Full-text search query (supports quoted phrases and negation), at most 1000 characters */
                 q?: string;
-                /** @description Comma-separated severities to match, such as critical,high. Each value is compared, without regard to case, with the severity stored for the CVE. Feeds normally send a CVSS rating: critical, high, medium, low or none. Values are not checked against a list, so a value no CVE holds matches nothing. unknown is matched as a literal value too: it matches only a CVE whose stored severity is the text unknown. A CVE with no severity matches no value, so this filter cannot select CVEs without one. Empty = no filter. */
+                /** @description Comma-separated severities to match, such as critical,high, at most 50. Each value is compared, without regard to case, with the severity stored for the CVE. Feeds normally send a CVSS rating: critical, high, medium, low or none. Values are not checked against a list, so a value no CVE holds matches nothing. unknown is matched as a literal value too: it matches only a CVE whose stored severity is the text unknown. A CVE with no severity matches no value, so this filter cannot select CVEs without one. Empty = no filter. */
                 severity?: string[];
                 /** @description Keep CVEs whose date_modified is at or after this point. A date (YYYY-MM-DD) means 00:00:00 UTC on that day, so the whole day is included. An RFC 3339 timestamp with a UTC offset (2026-12-01T12:00:00Z or 2026-12-01T07:00:00-05:00, fractional seconds allowed) means that instant, included. A value that parses as neither a date nor an RFC 3339 timestamp is refused with 422 at query.date_from. Empty = no filter. */
                 date_from?: string;
@@ -6407,7 +6434,7 @@ export interface operations {
                     "application/json": components["schemas"]["ListCVEsBody"];
                 };
             };
-            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A cursor the server cannot decode answers with problem type urn:cvert:error:invalid_cursor: list again from the first page, without cursor. */
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A cursor the server cannot decode answers with problem type urn:cvert:error:invalid_cursor: list again from the first page, without cursor. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -6486,7 +6513,7 @@ export interface operations {
                     "application/json": components["schemas"]["CVEDetail"];
                 };
             };
-            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. */
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -6565,7 +6592,7 @@ export interface operations {
                     "application/json": components["schemas"]["CVEFixStatus"];
                 };
             };
-            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. */
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -6653,7 +6680,7 @@ export interface operations {
                     "application/json": components["schemas"]["GetCVESourcesBody"];
                 };
             };
-            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. */
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -6934,7 +6961,7 @@ export interface operations {
                     "application/json": components["schemas"]["SpecListAlertEventsOutputBody"];
                 };
             };
-            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. So is an invalid filter, order, expand or limit (at most 1000, and at most 100 with expand=rule), after with the default order, and cursor with order=asc. A cursor or after value the server cannot decode answers with problem type urn:cvert:error:invalid_cursor: a feed poller starts again without after and reconciles what it holds by event id; a list in the default order lists again without cursor. */
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. So is an invalid filter, order, expand or limit (at most 1000, and at most 100 with expand=rule), after with the default order, and cursor with order=asc. A cursor or after value the server cannot decode answers with problem type urn:cvert:error:invalid_cursor: a feed poller starts again without after and reconciles what it holds by event id; a list in the default order lists again without cursor. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -7011,7 +7038,7 @@ export interface operations {
                     "application/json": components["schemas"]["SpecListAlertRulesOutputBody"];
                 };
             };
-            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. So is an invalid status filter. A cursor the server cannot decode answers with problem type urn:cvert:error:invalid_cursor: list again from the first page, without cursor. */
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. So is an invalid status filter. A cursor the server cannot decode answers with problem type urn:cvert:error:invalid_cursor: list again from the first page, without cursor. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -7141,7 +7168,7 @@ export interface operations {
                     "application/json": components["schemas"]["DryRunResponse"];
                 };
             };
-            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way. */
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -7244,7 +7271,7 @@ export interface operations {
                     "application/json": components["schemas"]["ValidateRuleResponse"];
                 };
             };
-            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way. */
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -7544,7 +7571,7 @@ export interface operations {
                     "application/json": components["schemas"]["DryRunResponse"];
                 };
             };
-            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way. */
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -8085,7 +8112,7 @@ export interface operations {
                     "application/json": components["schemas"]["CheckResults"];
                 };
             };
-            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way. */
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -8639,7 +8666,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InvitationEntry"];
+                    "application/json": components["schemas"]["MailedInvitation"];
                 };
             };
             /** @description Error */
@@ -8705,7 +8732,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InvitationEntry"];
+                    "application/json": components["schemas"]["MailedInvitation"];
                 };
             };
             /** @description Error */
@@ -10012,7 +10039,7 @@ export interface operations {
                     "application/json": components["schemas"]["SpecListWatchlistsOutputBody"];
                 };
             };
-            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A cursor the server cannot decode answers with problem type urn:cvert:error:invalid_cursor: list again from the first page, without cursor. */
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A cursor the server cannot decode answers with problem type urn:cvert:error:invalid_cursor: list again from the first page, without cursor. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10130,7 +10157,7 @@ export interface operations {
                     "application/json": components["schemas"]["WatchlistEntry"];
                 };
             };
-            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. */
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10285,7 +10312,7 @@ export interface operations {
                     "application/json": components["schemas"]["WatchlistItemsReplaced"];
                 };
             };
-            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way. */
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10391,7 +10418,7 @@ export interface operations {
                     "application/json": components["schemas"]["SpecListWatchlistItemsOutputBody"];
                 };
             };
-            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. So is an empty, repeated or unknown item_type. A cursor the server cannot decode answers with problem type urn:cvert:error:invalid_cursor: list again from the first page, without cursor. */
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. So is an empty, repeated or unknown item_type. A cursor the server cannot decode answers with problem type urn:cvert:error:invalid_cursor: list again from the first page, without cursor. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10485,7 +10512,7 @@ export interface operations {
                     "application/json": components["schemas"]["WatchlistItemsReplaced"];
                 };
             };
-            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way. */
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10598,7 +10625,7 @@ export interface operations {
                     "application/json": components["schemas"]["WatchlistItemEntry"];
                 };
             };
-            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way. */
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10706,7 +10733,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. */
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10782,7 +10809,7 @@ export interface operations {
                     "application/json": components["schemas"]["CallerIdentity"];
                 };
             };
-            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. */
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. */
             400: {
                 headers: {
                     [name: string]: unknown;

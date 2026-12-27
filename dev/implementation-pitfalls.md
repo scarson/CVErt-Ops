@@ -1698,7 +1698,7 @@ The entries AUTH-27 to AUTH-36 come from DBSC (Device Bound Session Credentials,
 
 **The Fix:** Registration requires the session's refresh cookie as well (`RegisterDBSCKey`, `RefreshJTI`): a token of that session that `/auth/refresh` would still honour, unused or used within the 30-second grace window with an unused replacement in the same session. It is checked under the session lock before the challenge is consumed; a missing, unparseable or expired refresh cookie answers `400` before any store work. The refresh cookie's path, `/api/v1/auth`, covers the DBSC endpoints, so Chrome sends it (results Q10).
 
-The refresh cookie does not stop script injected into the page: its requests carry every cookie, so it could register a WebCrypto key it can export, and the session would then renew on another machine. Registration therefore also requires `Sec-Fetch-Mode: no-cors`, which Chrome's own request has. A browser sends a script's `Secure-Session-Response` header only in a `cors` or `same-origin` request and does not let script set `Sec-Fetch-Mode`.
+The refresh cookie does not stop script injected into the page: its requests carry every cookie, so it could register a WebCrypto key it can export, and the session would then renew on another machine. Registration therefore also requires `Sec-Fetch-Mode: no-cors`, which Chrome's own request has. A POST that script makes carries `Secure-Session-Response` only in mode `cors` or `same-origin`, and script cannot set `Sec-Fetch-Mode`.
 
 **The Lesson:** A challenge that a credential can read must not be redeemable with that credential alone. Binding a session to a key is a privilege escalation and needs the strongest credential the session has.
 

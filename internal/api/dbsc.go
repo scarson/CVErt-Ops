@@ -171,9 +171,9 @@ func (srv *Server) offerDBSCRegistration(ctx context.Context, sessionID uuid.UUI
 //
 // A request whose Sec-Fetch-Mode is not no-cors answers 400. Page script can read
 // the offered challenge from /auth/me and make a key of its own, one it can send
-// to another machine, and its requests carry the session's cookies. But fetch and
-// XMLHttpRequest send Secure-Session-Response only in a cors or same-origin
-// request: a no-cors request drops it, and script cannot set Sec-Fetch-Mode.
+// to another machine, and its requests carry the session's cookies. But a POST that
+// script makes with fetch or XMLHttpRequest carries Secure-Session-Response only in
+// mode cors or same-origin: a no-cors request drops it, and script cannot set Sec-Fetch-Mode.
 // Chrome's own request is always no-cors (results Q10). The refresh endpoint needs
 // no such check, because script cannot send Sec-Secure-Session-Id.
 //
@@ -494,8 +494,8 @@ func countDBSCRequests(endpoint string, next http.HandlerFunc) http.HandlerFunc 
 //     without the cookie.
 //   - refused: every other status, which the handlers send only as 400. A
 //     request that is not same-origin, a refresh without Sec-Secure-Session-Id,
-//     or a registration without a usable refresh cookie, or whose proof or
-//     challenge is refused. Chrome ends the registration attempt or the session.
+//     or a registration without a usable refresh cookie, whose Sec-Fetch-Mode is
+//     not no-cors, or whose proof or challenge is refused. Chrome ends the registration attempt or the session.
 func dbscOutcome(status int, header http.Header) string {
 	switch {
 	case status == http.StatusOK && len(header.Values("Set-Cookie")) > 0:

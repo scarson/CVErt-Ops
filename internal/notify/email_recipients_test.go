@@ -676,7 +676,9 @@ func TestWorker_EmailFiftyRecipients(t *testing.T) {
 func TestEmailSendToEach_StopsAsking(t *testing.T) {
 	t.Parallel()
 	smtp := testutil.NewScriptedSMTP(t, testutil.SMTPScript{})
-	outcome := notify.EmailSendToEachWithin(context.Background(), scriptedConfig(smtp), 0, time.Minute, time.Minute, time.Minute,
+	// The limit is negative so that it has passed at the first look at the clock: with a limit
+	// of 0, two readings of a coarse clock can be equal.
+	outcome := notify.EmailSendToEachWithin(context.Background(), scriptedConfig(smtp), -time.Second, time.Minute, time.Minute, time.Minute,
 		[]string{"a@example.com", "b@example.com", "c@example.com"})
 
 	if !slices.Equal(outcome.Accepted, []string{"a@example.com"}) || !slices.Equal(outcome.Waiting, []string{"b@example.com", "c@example.com"}) {

@@ -4,7 +4,7 @@
 import { isListOperator, isRecord, type RuleQuery } from './draft'
 import { findField, type FieldSpec } from './labels'
 import type { QueryMessage } from './messages'
-import type { Operator } from './vocabulary.gen'
+import { MAX_TEXT_SEARCHES, TEXT_SEARCH_OPERATORS, type Operator } from './vocabulary.gen'
 
 const MEMBERS = ['field', 'operator', 'value']
 
@@ -126,15 +126,31 @@ function conditionProblem(condition: unknown): string | null {
   return valueProblem(condition, spec, known)
 }
 
+const TOO_MANY_TEXT_SEARCHES = `a rule may hold at most ${MAX_TEXT_SEARCHES} text search conditions: fts_query, and contains, starts_with and ends_with on description_primary and affected.package`
+
+// Counts as the server does: a condition whose field does not take its operator is not a search.
+function isTextSearch(condition: unknown): boolean {
+  if (!isRecord(condition)) return false
+  const { field, operator } = condition
+  return (
+    TEXT_SEARCH_OPERATORS.some((search) => search === operator) &&
+    (findField(field)?.operators.some((known) => known === operator) ?? false)
+  )
+}
+
 /**
  * Returns a message for each condition that the server refuses for its structure, or for a value
- * that has the wrong type, names nothing, holds null or is too long. What a value says is left to the
- * server.
+ * that has the wrong type, names nothing, holds null or is too long, and one for a query with too
+ * many text searches. What a value says is left to the server.
  */
 export function checkQuery({ conditions }: RuleQuery): QueryMessage[] {
   if (conditions.length === 0) return [{ index: -1, message: 'conditions must list at least one condition' }]
-  return conditions.flatMap((condition, index) => {
+  const messages = conditions.flatMap((condition, index) => {
     const message = conditionProblem(condition)
     return message === null ? [] : [{ index, message }]
   })
+  if (conditions.filter(isTextSearch).length > MAX_TEXT_SEARCHES) {
+    messages.push({ index: -1, message: TOO_MANY_TEXT_SEARCHES })
+  }
+  return messages
 }

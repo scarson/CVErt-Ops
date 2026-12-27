@@ -28,6 +28,7 @@ var onlyValidateRefuses = []*regexp.Regexp{
 	regexp.MustCompile(`^value(\[\d+\])? must not exceed \d+ characters$`),
 	regexp.MustCompile(`^value must list at most \d+ items$`),
 	regexp.MustCompile(`^a rule may name at most 1000 ecosystems in total$`),
+	regexp.MustCompile(`^a rule may hold at most 10 text search conditions: `),
 	regexp.MustCompile(`^every ecosystem condition must hold on the same package row, `),
 }
 

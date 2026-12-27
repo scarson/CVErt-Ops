@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/ai"
+	"github.com/scarson/cvert-ops/internal/alert/dsl"
 	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/testutil"
@@ -399,21 +400,33 @@ var invalidQueryAnswers = []struct{ name, answer, errorType string }{
 	{"null for a list", `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"not_in","value":null}]}`, "dsl_validate"},
 	{"null for a condition", `{"logic":"and","conditions":[null]}`, "dsl_parse"},
 	{"unknown value", `{"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"` + aiPromptEcho + `"}]}`, "dsl_validate"},
+	{"too many text searches", textSearchAnswer(dsl.MaxTextSearches + 1), "dsl_validate"},
+}
+
+// textSearchAnswer is an nl_search answer with n text search conditions.
+func textSearchAnswer(n int) string {
+	condition := `{"field":"description_primary","operator":"contains","value":"` + aiPromptEcho + `"}`
+	return `{"logic":"or","conditions":[` + strings.Repeat(condition+",", n-1) + condition + `]}`
 }
 
 // aiPromptEcho is a word of the user's that a generated query repeats.
 const aiPromptEcho = "zz-acme-payroll-server"
 
+// liftLimits lets a test send more requests than the tier's daily AI quota and API rate allow.
+func (e *aiUsageEnv) liftLimits(t *testing.T) {
+	t.Helper()
+	e.feature.setLimit(e.srv.cfg, -1)
+	if _, err := e.db.DB().ExecContext(t.Context(),
+		`UPDATE organizations SET tier_overrides = '{"api_rate_limit": -1}' WHERE id = $1`, e.orgID); err != nil {
+		t.Fatalf("lift the API rate limit: %v", err)
+	}
+}
+
 func TestAIUsage_InvalidQueryIsChargedAndNotCached(t *testing.T) {
 	t.Parallel()
 	e := newAIUsageEnv(t, nlSearchCase)
 	ctx := context.Background()
-	// The test sends more requests than the tier's daily AI quota and API rate allow.
-	e.feature.setLimit(e.srv.cfg, -1)
-	if _, err := e.db.DB().ExecContext(ctx,
-		`UPDATE organizations SET tier_overrides = '{"api_rate_limit": -1}' WHERE id = $1`, e.orgID); err != nil {
-		t.Fatalf("lift the API rate limit: %v", err)
-	}
+	e.liftLimits(t)
 	var logged []aiLogRow
 	for i, tc := range invalidQueryAnswers {
 		e.llm.answer = func(context.Context) (string, error) { return tc.answer, nil }
@@ -436,12 +449,31 @@ func TestAIUsage_InvalidQueryIsChargedAndNotCached(t *testing.T) {
 	e.wantCacheEntries(t, 1)
 }
 
+// TestAIUsage_TextSearchLimit sends generated queries on both sides of the limit on text searches.
+// The answer above it tells the user what to change, since only the question can be reworded.
+func TestAIUsage_TextSearchLimit(t *testing.T) {
+	t.Parallel()
+	e := newAIUsageEnv(t, nlSearchCase)
+	ctx := context.Background()
+	e.llm.answer = func(context.Context) (string, error) { return textSearchAnswer(dsl.MaxTextSearches + 1), nil }
+	rec := e.send(ctx, 0)
+	wantStatus(t, rec, http.StatusBadGateway)
+	const want = `"detail":"the generated query has more than 10 text search conditions; ask for fewer words or package names at a time"`
+	if !strings.Contains(rec.Body.String(), want) {
+		t.Errorf("body = %s, want %s", rec.Body, want)
+	}
+	e.llm.answer = func(context.Context) (string, error) { return textSearchAnswer(dsl.MaxTextSearches), nil }
+	wantStatus(t, e.send(ctx, 0), http.StatusOK)
+	e.wantCalls(t, 2)
+}
+
 // TestAIUsage_LogsDoNotQuoteTheQuery checks what the server logs of a generated query that it
 // cannot run: the kind of failure and the query's length, and nothing that the query says. It
 // replaces the default logger, so it does not run in parallel.
 func TestAIUsage_LogsDoNotQuoteTheQuery(t *testing.T) {
 	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
 	e := newAIUsageEnv(t, nlSearchCase)
+	e.liftLimits(t)
 
 	for _, tc := range invalidQueryAnswers {
 		logs.Reset()

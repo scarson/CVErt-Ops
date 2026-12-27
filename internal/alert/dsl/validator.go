@@ -67,6 +67,10 @@ const maxProducts = 50
 // evaluates every organisation's rules on each changed CVE.
 const maxAndSets = 10
 
+// MaxTextSearches bounds a rule's text search conditions, those with an operator of
+// TextSearchOps. Compile does not apply this limit: a stored rule above it is evaluated.
+const MaxTextSearches = 10
+
 // maxInvalidValueErrors is the most errors Validate gives for the invalid values one
 // condition lists, one per value; any further invalid values are counted in one more
 // error. Without it a request could list tens of thousands of invalid values and get
@@ -83,6 +87,7 @@ const (
 	msgTooManyProducts     = "a rule may name at most 50 products in total"
 	msgTooManyEcosystems   = "a rule may name at most 1000 ecosystems in total"
 	msgTooManyAndSets      = `an "and" rule may hold at most 10 product, package and ecosystem conditions; list more values in one "in" condition, or use an "or" rule`
+	msgTooManyTextSearches = "a rule may hold at most 10 text search conditions: fts_query, and contains, starts_with and ends_with on description_primary and affected.package"
 	msgNeverMatches        = `every ecosystem condition must hold on the same package row, and no ecosystem satisfies all of them, so this rule can never match; use one "in" condition if any of them is enough`
 	msgNoEcosystemFirst    = `without an ecosystem condition in an "and" rule, this match cannot narrow by ecosystem first and may be slow on PostgreSQL versions before 18`
 	msgEmptyList           = "value must list at least one item"
@@ -189,6 +194,9 @@ func Validate(r Rule, hasWatchlists bool) (errs []ValidationError, hasEPSS, isEP
 	errs = append(errs, validateProducts(r)...)
 	if tooManyEcosystems(r) {
 		errs = append(errs, ValidationError{Index: -1, Field: "", Message: msgTooManyEcosystems, Severity: "error"})
+	}
+	if TooManyTextSearches(r) {
+		errs = append(errs, ValidationError{Index: -1, Field: "", Message: msgTooManyTextSearches, Severity: "error"})
 	}
 	if tooManyAndSets(r) {
 		errs = append(errs, ValidationError{Index: -1, Field: "", Message: msgTooManyAndSets, Severity: "error"})
@@ -377,6 +385,19 @@ func tooManyEcosystems(r Rule) bool {
 		}
 	}
 	return total > maxComparedItems
+}
+
+// TooManyTextSearches reports whether r holds more than MaxTextSearches conditions that search
+// a text. A condition whose field does not take its operator has an error of its own and does
+// not count.
+func TooManyTextSearches(r Rule) bool {
+	n := 0
+	for _, c := range r.Conditions {
+		if slices.Contains(TextSearchOps, c.Op) && slices.Contains(fields[c.Field].validOps, c.Op) {
+			n++
+		}
+	}
+	return n > MaxTextSearches
 }
 
 // TrimExactValues returns r without the white space around its exactly compared values, and

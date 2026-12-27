@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/scarson/cvert-ops/docs"
+	"github.com/scarson/cvert-ops/internal/alert/dsl"
 	"github.com/scarson/cvert-ops/internal/check"
 	"github.com/scarson/cvert-ops/internal/ecosystem"
 )
@@ -86,6 +87,7 @@ func guideLimitSources() map[string]int {
 		"maxAlertEventLimit":                 maxAlertEventLimit,
 		"maxExpandedRuleLimit":               maxExpandedRuleLimit,
 		"maxAlertRulePage":                   maxAlertRulePage,
+		"dsl.MaxTextSearches":                dsl.MaxTextSearches,
 		"maxWatchlistPage":                   maxWatchlistPage,
 		"maxWatchlistItemPage":               maxWatchlistItemPage,
 		"maxReplaceWatchlistItems":           maxReplaceWatchlistItems,

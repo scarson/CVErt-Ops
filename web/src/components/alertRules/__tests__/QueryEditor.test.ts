@@ -131,6 +131,42 @@ describe('QueryEditor', () => {
     })
   })
 
+  describe('a query with more text searches than a rule may hold', () => {
+    const search = (value: string) => ({ field: 'description_primary', operator: 'contains', value })
+    const searches = (n: number) => Array.from({ length: n }, (_, i) => search(`word ${i}`))
+    const TOO_MANY = 'a rule may hold at most 10 text search conditions'
+
+    it('is refused in both views, without asking the server', async () => {
+      await mountEditor(all(severity('high'), ...searches(11)))
+      expect(state().blocked).toBe(true)
+      await settle()
+      expect(get('query-messages').text()).toContain(TOO_MANY)
+      await open('json')
+      await settle()
+      expect(get('query-messages').text()).toContain(TOO_MANY)
+      expect(state().blocked).toBe(true)
+      expect(mockPOST).not.toHaveBeenCalled()
+    })
+
+    it('is taken once a search is removed or replaced', async () => {
+      await mountEditor(all(...searches(11)))
+      await settle()
+      await inRow(11, 'condition-field').setValue('severity')
+      await inRow(11, 'condition-value').setValue('high')
+      await settle()
+      expect(get('query-messages').text()).toBe('')
+      expect(state()).toEqual({ query: all(...searches(10), severity('high')), blocked: false })
+      expect(mockPOST).toHaveBeenCalledTimes(1)
+    })
+
+    it('gets the focus on its message when saving is attempted', async () => {
+      await mountEditor(all(...searches(11)))
+      await wrapper.vm.focusFirstError()
+      expect(document.activeElement).toBe(get('query-messages').element)
+      expect(get('query-messages').get('[role="alert"]').text()).toContain(TOO_MANY)
+    })
+  })
+
   describe('messages of a check', () => {
     it('are at their conditions, or above the list when they are about the whole', async () => {
       mockPOST.mockResolvedValue(

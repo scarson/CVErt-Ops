@@ -44,6 +44,11 @@ var textOps = []string{"contains", "starts_with", "ends_with", "regex"}
 var packageOps = []string{"contains", "starts_with", "ends_with", "eq", "in"}
 var ftsOps = []string{"matches"}
 
+// TextSearchOps are the operators that look for a text inside a text, on every field that takes
+// them. A rule holds at most MaxTextSearches conditions with one. A regex is not among them: it
+// is checked in this process, on the CVEs that the other conditions select.
+var TextSearchOps = []string{"contains", "starts_with", "ends_with", "matches"}
+
 // fields is the authoritative registry of all supported DSL fields.
 var fields = map[string]fieldSpec{
 	"cve_id": {kindString, "cves.cve_id", append(setOps, "regex"), false, nil},

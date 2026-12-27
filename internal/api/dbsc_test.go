@@ -544,6 +544,39 @@ func TestDBSCRegister_RefusesCrossSite(t *testing.T) {
 	}
 }
 
+// TestDBSCRegister_RefusesScriptRequest verifies that page script cannot register
+// a key it made. Script can read the offered challenge from /auth/me, and its
+// request carries the session's cookies, but fetch and XMLHttpRequest send
+// Secure-Session-Response only in a cors or same-origin request. A registration
+// whose Sec-Fetch-Mode is not no-cors, the mode Chrome's own request has, is
+// refused before anything is stored, and the challenge then registers the
+// browser's key.
+func TestDBSCRegister_RefusesScriptRequest(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newDBSCServer(t, db, dbscServerOptions{})
+	b := newDBSCBrowser(t, ts, "ES256")
+	_, sessionID := signedInDBSCBrowser(t, ctx, b, "dbsc-script@example.com")
+	challenge := b.offer(t, ctx)
+
+	for _, mode := range []string{"cors", "same-origin", "navigate", ""} {
+		t.Run("mode="+mode, func(t *testing.T) {
+			resp := b.register(t, ctx, challenge, map[string]string{"Sec-Fetch-Mode": mode})
+			resp.Body.Close() //nolint:errcheck,gosec // G104
+			requireRegistrationRefused(t, resp)
+		})
+	}
+	requireNoDBSCKey(t, ctx, db, sessionID)
+	requireChallengeUnused(t, ctx, db, challenge)
+
+	resp := b.register(t, ctx, challenge, nil)
+	resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("register with the browser's own request: got %d, want 200", resp.StatusCode)
+	}
+}
+
 // TestDBSCRegister_ReusedChallenge verifies that a registration challenge works
 // once: a second registration with it, even with another key, is refused and the
 // first key stays. The first registration is moved back past the registration

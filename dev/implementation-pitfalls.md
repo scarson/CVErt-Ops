@@ -1698,6 +1698,8 @@ The entries AUTH-27 to AUTH-36 come from DBSC (Device Bound Session Credentials,
 
 **The Fix:** Registration requires the session's refresh cookie as well (`RegisterDBSCKey`, `RefreshJTI`): a token of that session that `/auth/refresh` would still honour, unused or used within the 30-second grace window with an unused replacement in the same session. It is checked under the session lock before the challenge is consumed; a missing, unparseable or expired refresh cookie answers `400` before any store work. The refresh cookie's path, `/api/v1/auth`, covers the DBSC endpoints, so Chrome sends it (results Q10).
 
+The refresh cookie does not stop script injected into the page: its requests carry every cookie, so it could register a WebCrypto key it can export, and the session would then renew on another machine. Registration therefore also requires `Sec-Fetch-Mode: no-cors`, which Chrome's own request has. A browser sends a script's `Secure-Session-Response` header only in a `cors` or `same-origin` request and does not let script set `Sec-Fetch-Mode`.
+
 **The Lesson:** A challenge that a credential can read must not be redeemable with that credential alone. Binding a session to a key is a privilege escalation and needs the strongest credential the session has.
 
 ---
@@ -1791,7 +1793,7 @@ Use this checklist when implementing or reviewing authentication and security co
 - [ ] **Config defaults:** Code defaults match documentation; dangerous defaults validated at startup
 - [ ] **DBSC responses:** No refusal on a DBSC endpoint is an empty 200; every status is chosen for what Chrome does with it (AUTH-27, AUTH-29); server faults, the deadline and an `aud` mismatch answer 503 (AUTH-35)
 - [ ] **DBSC challenges:** Single-use, consumed under the session lock; a used or unknown challenge answers 403 with a fresh one (AUTH-28)
-- [ ] **DBSC registration:** Session found from the challenge, never the cookie (AUTH-31); the session's refresh cookie required (AUTH-33)
+- [ ] **DBSC registration:** Session found from the challenge, never the cookie (AUTH-31); the session's refresh cookie and `Sec-Fetch-Mode: no-cors` required (AUTH-33)
 - [ ] **DBSC ending:** Logout ends the server session before responding instead of relying on `Clear-Site-Data` (AUTH-30); a refusal an unauthenticated sender can trigger does not end the server session (AUTH-34); a flow that issues another user's pending token ends the session the access cookie names, and a handler that progresses a pending token's step (MFA enrollment) refuses a valid access token and a valid pending token that name different users (AUTH-36)
 - [ ] **DBSC activation:** Offers only when `COOKIE_SECURE` and `DBSC_ENABLED` are both true; DBSC tested over HTTPS (AUTH-32)
 

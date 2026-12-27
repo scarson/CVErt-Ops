@@ -169,6 +169,14 @@ func (srv *Server) offerDBSCRegistration(ctx context.Context, sessionID uuid.UUI
 // operation because Chrome acts on the status code: 400 ends the registration
 // attempt, 429 and 503 are temporary.
 //
+// A request whose Sec-Fetch-Mode is not no-cors answers 400. Page script can read
+// the offered challenge from /auth/me and make a key of its own, one it can send
+// to another machine, and its requests carry the session's cookies. But fetch and
+// XMLHttpRequest send Secure-Session-Response only in a cors or same-origin
+// request: a no-cors request drops it, and script cannot set Sec-Fetch-Mode.
+// Chrome's own request is always no-cors (results Q10). The refresh endpoint needs
+// no such check, because script cannot send Sec-Secure-Session-Id.
+//
 // The session comes from the challenge the proof signs, never from the access
 // cookie the request carries, which may be another session's (results Q9). The
 // request must also present that session's refresh cookie (its path,
@@ -204,6 +212,11 @@ func (srv *Server) dbscRegisterHandler(w http.ResponseWriter, r *http.Request) {
 	refresh, err := auth.ParseRefreshToken(refreshCookie.Value, active, previous)
 	if err != nil {
 		writeProblem(w, http.StatusBadRequest, "invalid or expired refresh token")
+		return
+	}
+	if r.Header.Get("Sec-Fetch-Mode") != "no-cors" {
+		slog.WarnContext(ctx, "dbsc register: Sec-Fetch-Mode is not no-cors")
+		writeProblem(w, http.StatusBadRequest, "registration requests must come from the browser, not from page script")
 		return
 	}
 	proof, err := auth.VerifyDBSCRegistration(r.Header.Get("Secure-Session-Response"), srv.dbscAudience(dbscRegisterPath))

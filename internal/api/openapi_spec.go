@@ -1073,7 +1073,7 @@ func registerAlertRulesSpecOps(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        "/orgs/{org_id}/alert-rules/validate",
 		Summary:     "Validate alert rule DSL",
-		Description: "Checks a rule as create and update check it, and stores nothing. valid is false when errors holds an entry; index -1 is an error of the rule as a whole. " +
+		Description: "Checks a rule's logic and conditions as create and update check them, and stores nothing. It does not check that watchlist_ids name watchlists of the organization. valid is false when errors holds an entry; index -1 is an error of the rule as a whole. " +
 			"A rule may hold at most 10 text search conditions: fts_query, and contains, starts_with and ends_with on description_primary and affected.package. " +
 			"The same limit holds for a saved search.",
 		Tags: []string{"Alert Rules"},

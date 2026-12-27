@@ -122,7 +122,23 @@ func (s *Store) ListSCIMGroups(ctx context.Context, orgID uuid.UUID) ([]generate
 	return rows, err
 }
 
-// UpdateSCIMGroup updates the display name and external ID of a SCIM group.
+// PatchSCIMGroup sets the display name and external ID of a SCIM group. An
+// attribute that is nil keeps its value.
+func (s *Store) PatchSCIMGroup(ctx context.Context, orgID uuid.UUID, id uuid.UUID, displayName, externalID *string) error {
+	params := generated.PatchSCIMGroupParams{ID: id, OrgID: orgID} //nolint:exhaustruct // set below
+	if displayName != nil {
+		params.DisplayName = sql.NullString{String: *displayName, Valid: true}
+	}
+	if externalID != nil {
+		params.ExternalID = sql.NullString{String: *externalID, Valid: true}
+	}
+	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		return q.PatchSCIMGroup(ctx, params)
+	})
+}
+
+// UpdateSCIMGroup updates the display name and external ID of a SCIM group. A nil
+// external ID clears it.
 func (s *Store) UpdateSCIMGroup(ctx context.Context, orgID uuid.UUID, id uuid.UUID, displayName string, externalID *string) error {
 	var extID sql.NullString
 	if externalID != nil {

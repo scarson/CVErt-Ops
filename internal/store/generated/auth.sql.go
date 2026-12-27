@@ -665,7 +665,7 @@ type UpdateUserDisplayNameParams struct {
 	DisplayName string
 }
 
-// Updates a user's display name. Used by SCIM user provisioning.
+// Updates a user's display name.
 func (q *Queries) UpdateUserDisplayName(ctx context.Context, arg UpdateUserDisplayNameParams) error {
 	_, err := q.db.ExecContext(ctx, updateUserDisplayName, arg.ID, arg.DisplayName)
 	return err

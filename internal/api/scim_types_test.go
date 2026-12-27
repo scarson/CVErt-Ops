@@ -138,6 +138,7 @@ func TestParseSCIMBool_Invalid(t *testing.T) {
 	cases := []json.RawMessage{
 		json.RawMessage(`"invalid"`),
 		json.RawMessage(`123`),
+		json.RawMessage(`null`),
 	}
 
 	for _, input := range cases {

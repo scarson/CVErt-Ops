@@ -23,18 +23,6 @@ func (q *Queries) AcceptInvitation(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
-const countActiveOrgMembers = `-- name: CountActiveOrgMembers :one
-SELECT COUNT(*)::int FROM org_members
-WHERE org_id = $1 AND deactivated_at IS NULL
-`
-
-func (q *Queries) CountActiveOrgMembers(ctx context.Context, orgID uuid.UUID) (int32, error) {
-	row := q.db.QueryRowContext(ctx, countActiveOrgMembers, orgID)
-	var column_1 int32
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const countActiveOrgOwners = `-- name: CountActiveOrgOwners :one
 SELECT COUNT(*)::int FROM org_members om
 JOIN users u ON u.id = om.user_id
@@ -159,7 +147,7 @@ func (q *Queries) CreateOrgInvitation(ctx context.Context, arg CreateOrgInvitati
 	return i, err
 }
 
-const createOrgMember = `-- name: CreateOrgMember :exec
+const createOrgMember = `-- name: CreateOrgMember :execrows
 INSERT INTO org_members (org_id, user_id, role) VALUES ($1, $2, $3)
 ON CONFLICT (org_id, user_id) DO NOTHING
 `
@@ -170,9 +158,13 @@ type CreateOrgMemberParams struct {
 	Role   string
 }
 
-func (q *Queries) CreateOrgMember(ctx context.Context, arg CreateOrgMemberParams) error {
-	_, err := q.db.ExecContext(ctx, createOrgMember, arg.OrgID, arg.UserID, arg.Role)
-	return err
+// Returns 0 rows, and changes nothing, if the user is already a member.
+func (q *Queries) CreateOrgMember(ctx context.Context, arg CreateOrgMemberParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, createOrgMember, arg.OrgID, arg.UserID, arg.Role)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const deactivateOrgMember = `-- name: DeactivateOrgMember :exec
@@ -649,6 +641,32 @@ func (q *Queries) ListUserOrgs(ctx context.Context, userID uuid.UUID) ([]ListUse
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockOrgInvitation = `-- name: LockOrgInvitation :one
+SELECT expires_at, accepted_at FROM org_invitations
+WHERE id = $1 AND org_id = $2
+FOR UPDATE
+`
+
+type LockOrgInvitationParams struct {
+	ID    uuid.UUID
+	OrgID uuid.UUID
+}
+
+type LockOrgInvitationRow struct {
+	ExpiresAt  time.Time
+	AcceptedAt sql.NullTime
+}
+
+// Locks the invitation until it is accepted. FOR UPDATE waits for a cancellation
+// (DELETE) or another acceptance in progress, and makes later ones wait. No row
+// means the invitation was cancelled.
+func (q *Queries) LockOrgInvitation(ctx context.Context, arg LockOrgInvitationParams) (LockOrgInvitationRow, error) {
+	row := q.db.QueryRowContext(ctx, lockOrgInvitation, arg.ID, arg.OrgID)
+	var i LockOrgInvitationRow
+	err := row.Scan(&i.ExpiresAt, &i.AcceptedAt)
+	return i, err
 }
 
 const reactivateOrgMember = `-- name: ReactivateOrgMember :exec

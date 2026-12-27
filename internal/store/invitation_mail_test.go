@@ -238,7 +238,7 @@ func TestResendOrgInvitation_OnlyPending(t *testing.T) {
 	limits := &highInvitationMailLimits
 
 	accepted := m.mustInvite(t, ctx, org.ID, guest.Email, nil)
-	if err := m.db.AcceptOrgInvitation(ctx, org.ID, guest.ID, "member", accepted); err != nil {
+	if _, err := m.db.AcceptOrgInvitation(ctx, org.ID, guest.ID, "member", accepted); err != nil {
 		t.Fatalf("accept: %v", err)
 	}
 	expired, err := m.db.CreateOrgInvitation(ctx, org.ID, "expired@example.com", "member", uuid.NewString(), m.inviter, time.Now().Add(-time.Minute))

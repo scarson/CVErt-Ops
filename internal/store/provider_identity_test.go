@@ -55,9 +55,10 @@ func TestProviderUserID_RefusedEverywhere(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := t.Context()
 	const issuer = "https://idp.example.com"
-	_, connID, userID := newLinkTarget(t, ctx, db, issuer)
+	orgID, connID, userID := newLinkTarget(t, ctx, db, issuer)
+	db.MustCreateOrgMember(t, ctx, orgID, userID, "member")
 	ssoProvider := store.SSOIdentityProvider(connID)
-	for _, row := range []struct{ provider, id string }{{"github", ""}, {"github", "0"}, {ssoProvider, ""}} {
+	for _, row := range []struct{ provider, id string }{{"github", ""}, {"github", "0"}, {ssoProvider, ""}, {testSCIMProvider, ""}} {
 		if _, err := db.Pool().Exec(ctx,
 			"INSERT INTO user_identities (user_id, provider, provider_user_id, email) VALUES ($1, $2, $3, 'kept@example.com')",
 			userID, row.provider, row.id); err != nil {
@@ -85,6 +86,12 @@ func TestProviderUserID_RefusedEverywhere(t *testing.T) {
 				return // an SSO subject may be 0
 			}
 			refused(t, "LinkSSOIdentity", db.AppStore.LinkSSOIdentity(ctx, connID, issuer, userID, id, "changed@example.com"))
+			_, err = db.AppStore.LinkSCIMUser(ctx, orgID, testSCIMProvider, id, "sso-link@example.com", true)
+			refused(t, "LinkSCIMUser", err)
+			_, err = db.AppStore.CreateSCIMUser(ctx, orgID, -1, testSCIMProvider, id, "created@example.com", "Created", "viewer", true)
+			refused(t, "CreateSCIMUser", err)
+			_, err = db.AppStore.UpdateSCIMUser(ctx, orgID, testSCIMProvider, userID, store.SCIMUserUpdate{ExternalID: &id})
+			refused(t, "UpdateSCIMUser", err)
 			user, err = db.AppStore.GetUserBySSOIdentity(ctx, connID, issuer, id)
 			refused(t, "GetUserBySSOIdentity", err)
 			if user != nil {
@@ -99,8 +106,8 @@ func TestProviderUserID_RefusedEverywhere(t *testing.T) {
 	).Scan(&identities, &kept, &users); err != nil {
 		t.Fatalf("count rows: %v", err)
 	}
-	if identities != 3 || kept != 3 || users != 1 {
-		t.Errorf("rows = %d identities, %d unchanged, %d users; want 3, 3, 1", identities, kept, users)
+	if identities != 4 || kept != 4 || users != 1 {
+		t.Errorf("rows = %d identities, %d unchanged, %d users; want 4, 4, 1", identities, kept, users)
 	}
 }
 

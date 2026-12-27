@@ -189,7 +189,7 @@ func TestSCIMPatchUser_AnotherUserNameEndsMailedLinks(t *testing.T) {
 	t.Parallel()
 	env := newSCIMUserTestEnv(t)
 	ctx := t.Context()
-	user := env.db.MustCreateUser(t, ctx, "patch-before@example.com", "Patch Name", "fakehash", 2)
+	user := env.db.MustCreateUser(t, ctx, "patch-before@example.com", "Patch Name", "", 0)
 	if err := env.db.CreateOrgMember(ctx, env.orgID, user.ID, "viewer"); err != nil {
 		t.Fatalf("CreateOrgMember: %v", err)
 	}

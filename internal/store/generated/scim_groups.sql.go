@@ -527,6 +527,32 @@ func (q *Queries) LockUserSCIMGroups(ctx context.Context, arg LockUserSCIMGroups
 	return err
 }
 
+const patchSCIMGroup = `-- name: PatchSCIMGroup :exec
+UPDATE scim_groups SET
+    display_name = COALESCE($1, display_name),
+    external_id = COALESCE($2, external_id),
+    updated_at = now()
+WHERE id = $3 AND org_id = $4
+`
+
+type PatchSCIMGroupParams struct {
+	DisplayName sql.NullString
+	ExternalID  sql.NullString
+	ID          uuid.UUID
+	OrgID       uuid.UUID
+}
+
+// Sets the attributes that are given and leaves the others as they are.
+func (q *Queries) PatchSCIMGroup(ctx context.Context, arg PatchSCIMGroupParams) error {
+	_, err := q.db.ExecContext(ctx, patchSCIMGroup,
+		arg.DisplayName,
+		arg.ExternalID,
+		arg.ID,
+		arg.OrgID,
+	)
+	return err
+}
+
 const removeSCIMGroupMember = `-- name: RemoveSCIMGroupMember :exec
 DELETE FROM scim_group_members WHERE scim_group_id = $1 AND user_id = $2 AND org_id = $3
 `

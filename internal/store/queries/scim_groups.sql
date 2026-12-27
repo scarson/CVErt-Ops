@@ -26,6 +26,14 @@ ORDER BY sg.display_name;
 UPDATE scim_groups SET display_name = $2, external_id = $3, updated_at = now()
 WHERE id = $1 AND org_id = $4;
 
+-- name: PatchSCIMGroup :exec
+-- Sets the attributes that are given and leaves the others as they are.
+UPDATE scim_groups SET
+    display_name = COALESCE(sqlc.narg('display_name'), display_name),
+    external_id = COALESCE(sqlc.narg('external_id'), external_id),
+    updated_at = now()
+WHERE id = @id AND org_id = @org_id;
+
 -- name: UpdateSCIMGroupMapping :exec
 UPDATE scim_groups SET mapped_role = $2, mapped_group_id = $3, updated_at = now()
 WHERE id = $1 AND org_id = $4;

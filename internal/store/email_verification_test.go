@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/scarson/cvert-ops/internal/store"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -209,6 +210,12 @@ func TestAddressChange(t *testing.T) {
 		"UpdateUserEmail": s.AppStore.UpdateUserEmail,
 		"UpdateUserProfile": func(ctx context.Context, id uuid.UUID, email string) error {
 			return s.AppStore.UpdateUserProfile(ctx, id, email, "Changed Name")
+		},
+		"UpdateSCIMUser": func(ctx context.Context, id uuid.UUID, email string) error {
+			org := s.MustCreateOrg(t, ctx, "SCIM address change of "+id.String())
+			s.MustCreateOrgMember(t, ctx, org.ID, id, "viewer")
+			_, err := s.AppStore.UpdateSCIMUser(ctx, org.ID, testSCIMProvider, id, store.SCIMUserUpdate{UserName: &email})
+			return err
 		},
 	} {
 		for _, tc := range []struct {

@@ -163,7 +163,7 @@ SET email = @email::text, email_verified = email_verified AND lower(email) = low
 WHERE id = @id;
 
 -- name: UpdateUserDisplayName :exec
--- Updates a user's display name. Used by SCIM user provisioning.
+-- Updates a user's display name.
 UPDATE users SET display_name = $2 WHERE id = $1;
 
 -- name: GetIdentityByProviderAndUser :one

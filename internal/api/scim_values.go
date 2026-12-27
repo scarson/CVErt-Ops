@@ -3,6 +3,7 @@
 package api
 
 import (
+	"cmp"
 	"fmt"
 	"unicode/utf8"
 
@@ -31,19 +32,15 @@ func scimExternalIDProblem(provider, externalID string) string {
 	return ""
 }
 
-// scimUserProblem returns why the attributes of a user cannot be stored, or "". An empty
-// externalId passes: whether a request needs one is for its handler to say.
-func scimUserProblem(provider string, req *scimUserRequest) string {
-	if problem := scimValueProblem("userName", req.UserName); problem != "" {
-		return problem
+// scimUserProblems returns why the userName or displayName of a user cannot be stored, and why
+// the externalId cannot, or "" for each. An empty externalId passes: whether a request needs one
+// is for its handler to say.
+func scimUserProblems(provider string, req *scimUserRequest) (profile, externalID string) {
+	profile = cmp.Or(scimValueProblem("userName", req.UserName), scimValueProblem("displayName", req.DisplayName))
+	if req.ExternalID != "" {
+		externalID = scimExternalIDProblem(provider, req.ExternalID)
 	}
-	if problem := scimValueProblem("displayName", req.DisplayName); problem != "" {
-		return problem
-	}
-	if req.ExternalID == "" {
-		return ""
-	}
-	return scimExternalIDProblem(provider, req.ExternalID)
+	return profile, externalID
 }
 
 // scimGroupProblem returns why the attributes of a group cannot be stored, or "".

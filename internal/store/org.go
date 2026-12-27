@@ -77,7 +77,7 @@ func createOrgWithOwner(ctx context.Context, q *generated.Queries, name string, 
 	if err != nil {
 		return generated.Organization{}, fmt.Errorf("create org: %w", err)
 	}
-	if err := q.CreateOrgMember(ctx, generated.CreateOrgMemberParams{
+	if _, err := q.CreateOrgMember(ctx, generated.CreateOrgMemberParams{
 		OrgID:  org.ID,
 		UserID: ownerID,
 		Role:   "owner",
@@ -111,7 +111,7 @@ func (s *Store) GetOrgByID(ctx context.Context, id uuid.UUID) (*generated.Organi
 // CreateOrgMember adds a user to an org with the given role.
 func (s *Store) CreateOrgMember(ctx context.Context, orgID, userID uuid.UUID, role string) error {
 	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		if err := q.CreateOrgMember(ctx, generated.CreateOrgMemberParams{
+		if _, err := q.CreateOrgMember(ctx, generated.CreateOrgMemberParams{
 			OrgID:  orgID,
 			UserID: userID,
 			Role:   role,
@@ -374,10 +374,12 @@ func (s *Store) CreateOrgInvitation(ctx context.Context, orgID uuid.UUID, email,
 	return &row, nil
 }
 
-// ErrInvitationAccepted reports that the invitation was accepted, so its mail is not sent again.
+// ErrInvitationAccepted reports that the invitation was accepted, so its mail is not sent again
+// and no one else can accept it.
 var ErrInvitationAccepted = errors.New("the invitation was accepted")
 
-// ErrInvitationExpired reports that the invitation has expired, so its mail is not sent again.
+// ErrInvitationExpired reports that the invitation has expired, so its mail is not sent again
+// and it cannot be accepted.
 var ErrInvitationExpired = errors.New("the invitation has expired")
 
 // ResendOrgInvitation returns the org's invitation whose mail the caller is about to send
@@ -439,11 +441,21 @@ func (s *Store) GetInvitationByToken(ctx context.Context, token string) (*genera
 // ErrOrgSuspended is returned by an operation that a site admin's suspension of the org refuses.
 var ErrOrgSuspended = errors.New("organization is suspended")
 
+// ErrInvitationCancelled reports that the invitation was cancelled, so it cannot be accepted.
+var ErrInvitationCancelled = errors.New("the invitation is cancelled")
+
 // AcceptOrgInvitation atomically creates an org_members row and marks the invitation accepted.
+// joined is whether it created the membership: a user who is already a member keeps
+// the one they have, with its role.
 // It returns ErrOrgSuspended, and changes nothing, when the org is suspended.
+// The invitation is re-read under a lock: it returns ErrInvitationCancelled,
+// ErrInvitationExpired or ErrInvitationAccepted, and changes nothing, when the
+// invitation was cancelled, expired or accepted since the caller read it. A used
+// invitation is not an error for a user who is a member, so two concurrent
+// accepts by one user both succeed.
 // Uses RLS bypass since the caller has no org context yet (they are joining the org).
-func (s *Store) AcceptOrgInvitation(ctx context.Context, orgID, userID uuid.UUID, role string, invitationID uuid.UUID) error {
-	return s.withBypassTx(ctx, func(q *generated.Queries) error {
+func (s *Store) AcceptOrgInvitation(ctx context.Context, orgID, userID uuid.UUID, role string, invitationID uuid.UUID) (joined bool, err error) {
+	err = s.withBypassTx(ctx, func(q *generated.Queries) error {
 		suspended, err := q.GetOrgSuspendedForShare(ctx, orgID)
 		if err != nil {
 			return fmt.Errorf("check org suspended: %w", err)
@@ -451,15 +463,41 @@ func (s *Store) AcceptOrgInvitation(ctx context.Context, orgID, userID uuid.UUID
 		if suspended {
 			return ErrOrgSuspended
 		}
-		if err := q.CreateOrgMember(ctx, generated.CreateOrgMemberParams{
+		invitation, err := q.LockOrgInvitation(ctx, generated.LockOrgInvitationParams{ID: invitationID, OrgID: orgID})
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrInvitationCancelled
+		}
+		if err != nil {
+			return fmt.Errorf("lock invitation: %w", err)
+		}
+		if invitation.AcceptedAt.Valid {
+			_, err := q.GetOrgMemberRole(ctx, generated.GetOrgMemberRoleParams{OrgID: orgID, UserID: userID})
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrInvitationAccepted
+			}
+			if err != nil {
+				return fmt.Errorf("check membership: %w", err)
+			}
+			return nil
+		}
+		if time.Now().After(invitation.ExpiresAt) {
+			return ErrInvitationExpired
+		}
+		created, err := q.CreateOrgMember(ctx, generated.CreateOrgMemberParams{
 			OrgID:  orgID,
 			UserID: userID,
 			Role:   role,
-		}); err != nil {
+		})
+		if err != nil {
 			return fmt.Errorf("create org member: %w", err)
 		}
+		joined = created > 0
 		return q.AcceptInvitation(ctx, invitationID)
 	})
+	if err != nil {
+		return false, err
+	}
+	return joined, nil
 }
 
 // ListOrgInvitations returns all pending, unexpired invitations for an org.
@@ -684,20 +722,6 @@ func (s *Store) GetOrgMemberFull(ctx context.Context, orgID, userID uuid.UUID) (
 		return nil, fmt.Errorf("get org member full: %w", err)
 	}
 	return result, nil
-}
-
-// CountActiveOrgMembers returns the count of non-deactivated members in the org.
-func (s *Store) CountActiveOrgMembers(ctx context.Context, orgID uuid.UUID) (int, error) {
-	var n int32
-	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		var err error
-		n, err = q.CountActiveOrgMembers(ctx, orgID)
-		if err != nil {
-			return fmt.Errorf("count active org members: %w", err)
-		}
-		return nil
-	})
-	return int(n), err
 }
 
 // CountActiveOrgOwners returns the count of non-deactivated owners in the org.

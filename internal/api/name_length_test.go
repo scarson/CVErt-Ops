@@ -290,9 +290,13 @@ func TestSCIMGroup_ValuesRefused(t *testing.T) {
 			body[attribute] = value
 			requireSCIMRefused(t, env, http.MethodPost, "/Groups", body, attribute+label, attribute)
 			requireSCIMRefused(t, env, http.MethodPut, "/Groups/"+group.ID, body, attribute+label, attribute)
-			if attribute == "displayName" {
-				requireSCIMRefused(t, env, http.MethodPatch, "/Groups/"+group.ID, scimReplace(attribute, value), attribute+label, scimPatchAttribute(attribute, value))
+			requireSCIMRefused(t, env, http.MethodPatch, "/Groups/"+group.ID, scimReplace(attribute, value), attribute+label, scimPatchAttribute(attribute, value))
+			withoutPath := map[string]any{"Operations": []map[string]any{{"op": "add", "value": map[string]any{attribute: value}}}}
+			named := attribute
+			if strings.Contains(value, "\x00") {
+				named = "Operations[0].value." + attribute
 			}
+			requireSCIMRefused(t, env, http.MethodPatch, "/Groups/"+group.ID, withoutPath, attribute+label, named)
 		}
 	}
 }

@@ -835,14 +835,38 @@ describe('SSOSettingsView', () => {
         expect(text('sso-domain-example.org')).toContain('Verified')
       })
 
-      it('loads the page again when the domain is gone', async () => {
+      it('drops a domain that is gone and keeps typed text', async () => {
         await mountWith(makeSSO({ domains: [pending] }))
+        await setInputValue('sso-display-name', 'Half typed')
+        await typeDomains('example.org\nhalf-typed')
         mockGET.mockResolvedValue(ok(makeSSO({ domains: [] })))
         mockPOST.mockResolvedValue(problem(404, undefined, 'the SSO connection does not have this domain'))
         await verify()
 
-        expect(text('page-notice')).toBe('This page was out of date. It shows the saved settings now.')
+        expect(text('page-notice')).toBe('That domain is no longer saved for this organization.')
         expect(findTestId('sso-domain-list')).toBeNull()
+        expect(getInput('sso-display-name').value).toBe('Half typed')
+        expect(field().value).toBe('example.org\nhalf-typed')
+      })
+
+      it('shows the set-up form when the connection is gone', async () => {
+        await mountWith(makeSSO({ domains: [pending] }))
+        mockGET.mockResolvedValue(notConfigured())
+        mockPOST.mockResolvedValue(notConfigured())
+        await verify()
+
+        expect(wrapper.text()).toContain('Single sign-on is not set up')
+      })
+
+      it('leaves focus where the user has moved it during the lookup', async () => {
+        await mountWith(makeSSO({ domains: [pending] }))
+        const answer = hold(mockPOST)
+        await verify()
+        field().focus()
+        await answer(ok(verified))
+
+        expect(text('sso-domain-example.org')).toMatch(/^example\.org\s*Verified$/)
+        expect(document.activeElement).toBe(field())
       })
 
       it('says when the server does not check ownership', async () => {

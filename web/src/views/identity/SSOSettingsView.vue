@@ -28,7 +28,7 @@ const { notice, announce, announceAfter } = usePageNotice(heading)
 const deleting = ref(false)
 const usedBySCIM = ref(false)
 
-const { data, status, message, reload } = useOrgResource(
+const { data, status, message, reload, refresh } = useOrgResource(
   (org_id, signal) => client.GET('/orgs/{org_id}/sso', { params: { path: { org_id } }, signal }),
   {
     fallback: 'Failed to load single sign-on settings. Please try again.',
@@ -42,6 +42,9 @@ const { data, status, message, reload } = useOrgResource(
 
 const onOutdated = () =>
   announceAfter(reload, 'This page was out of date. It shows the saved settings now.')
+
+// The connection is still there as a rule, so its forms keep what was typed.
+const onDomainGone = () => announceAfter(refresh, 'That domain is no longer saved for this organization.')
 
 function onCreated(connection: Connection) {
   data.value = connection
@@ -90,6 +93,7 @@ async function deleteConnection(): Promise<string | null> {
           :domains="data.domains"
           @saved="onDomainsSaved"
           @outdated="onOutdated"
+          @domain-gone="onDomainGone"
         />
         <SSOLinks :org-id="orgId" :connection="data" />
         <SettingsSection

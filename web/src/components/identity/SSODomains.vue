@@ -22,6 +22,8 @@ const emit = defineEmits<{
   saved: [domains: Domain[]]
   /** The connection is gone. */
   outdated: []
+  /** A listed domain is no longer saved; the connection may be gone too. */
+  domainGone: []
 }>()
 
 const form = useTemplateRef<HTMLFormElement>('form')
@@ -122,7 +124,7 @@ async function submit() {
         :org-id="orgId"
         :domain="domain"
         @verified="onVerified"
-        @outdated="emit('outdated')"
+        @gone="emit('domainGone')"
       />
     </ul>
 

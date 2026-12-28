@@ -16,8 +16,8 @@ const props = defineProps<{ orgId: string; domain: Domain }>()
 
 const emit = defineEmits<{
   verified: [domain: Domain]
-  /** The connection or the domain is gone. */
-  outdated: []
+  /** The connection no longer has the domain, or is gone itself. */
+  gone: []
 }>()
 
 const LABELS: Record<Domain['status'], string> = {
@@ -40,12 +40,12 @@ async function verify() {
       params: { path: { org_id: props.orgId, domain: props.domain.domain } },
     })
     if (response.status === 404) {
-      emit('outdated')
+      emit('gone')
     } else if (data) {
       emit('verified', data)
-      // The button is gone with the record.
+      // The button is gone with the record. The user may have moved on during the lookup.
       await nextTick()
-      row.value?.focus()
+      if (document.activeElement === document.body) row.value?.focus()
     } else {
       refusal.value = problemMessage(error, fallback)
     }

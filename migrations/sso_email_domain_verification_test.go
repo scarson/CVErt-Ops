@@ -48,10 +48,33 @@ func TestSSOEmailDomainVerificationMigrationRoundTrip(t *testing.T) {
 		t.Errorf("after down: %d domains, the shared one of connection %v; want 4 and the verified one's, %v", rows, kept, conns[1])
 	}
 
+	// A run that was interrupted while it built the index leaves the columns and an invalid index.
+	if _, err := tdb.DB().ExecContext(ctx, `ALTER TABLE sso_email_domains
+		ADD COLUMN verified_at timestamptz,
+		ADD COLUMN verification_token text NOT NULL DEFAULT replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '')`); err != nil {
+		t.Fatalf("add the columns: %v", err)
+	}
+	if _, err := tdb.DB().ExecContext(ctx,
+		`CREATE UNIQUE INDEX sso_email_domains_verified_uq ON sso_email_domains (domain) WHERE verified_at IS NOT NULL`); err != nil {
+		t.Fatalf("create the index: %v", err)
+	}
+	if _, err := tdb.DB().ExecContext(ctx,
+		`UPDATE pg_index SET indisvalid = false, indisready = false WHERE indexrelid = 'sso_email_domains_verified_uq'::regclass`); err != nil {
+		t.Fatalf("mark the index as unfinished: %v", err)
+	}
+
 	if err := m.Migrate(82); err != nil {
 		t.Fatalf("migrate up to 000082: %v", err)
 	}
 	requireSchemaVersion(t, ctx, tdb, 82)
+	var valid bool
+	if err := tdb.DB().QueryRowContext(ctx,
+		`SELECT indisvalid AND indisready FROM pg_index WHERE indexrelid = 'sso_email_domains_verified_uq'::regclass`).Scan(&valid); err != nil {
+		t.Fatalf("read the index after up: %v", err)
+	}
+	if !valid {
+		t.Error("after up: the index that allows one verified row per domain is not in force")
+	}
 	var verified, tokens int
 	if err := tdb.DB().QueryRowContext(ctx,
 		`SELECT count(verified_at), count(DISTINCT verification_token) FROM sso_email_domains WHERE length(verification_token) = 64`).Scan(&verified, &tokens); err != nil {

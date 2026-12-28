@@ -1,5 +1,5 @@
 // ABOUTME: End-to-end tests that an org's SCIM configuration cannot take over an account the org
-// ABOUTME: does not wholly own, through the create, rename, password-reset and sign-in path.
+// ABOUTME: does not wholly own, through the create, rename and password-reset path.
 package api
 
 import (
@@ -23,7 +23,7 @@ import (
 )
 
 // takeoverEnv is a full server (SCIM, auth and mail) with an org whose SCIM configuration is
-// enabled, used to drive the whole create, rename, reset and sign-in path.
+// enabled, used to drive the create, rename and reset path.
 type takeoverEnv struct {
 	db    *testutil.TestDB
 	srv   *Server
@@ -92,6 +92,8 @@ func (e *takeoverEnv) scim(t *testing.T, method, path string, body any) *http.Re
 	return resp
 }
 
+// forgotPassword asks for a reset of the account with the email and waits for the mail, if one is
+// sent. The server sends no mail for a later request.
 func (e *takeoverEnv) forgotPassword(t *testing.T, email string) {
 	t.Helper()
 	body := fmt.Sprintf(`{"email":%q}`, email)
@@ -101,6 +103,8 @@ func (e *takeoverEnv) forgotPassword(t *testing.T, email string) {
 	resp, err := e.ts.Client().Do(req) //nolint:gosec // G704: httptest URL
 	require.NoError(t, err)
 	resp.Body.Close() //nolint:errcheck,gosec // G104
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.True(t, e.srv.background.stop(30*time.Second), "the mail is not sent in time")
 }
 
 // TestSCIMCannotTakeOverForeignAccount verifies that an org's SCIM configuration cannot reach an

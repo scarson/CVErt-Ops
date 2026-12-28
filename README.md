@@ -1,6 +1,6 @@
 # CVErt Ops
 
-> **Status: Work in Progress** — CVErt Ops is under active development. Core functionality is implemented and working, but the project is not yet production-ready. APIs may change. Contributions and feedback are welcome.
+> **Status: Work in Progress** — CVErt Ops is under active development. Core functionality is implemented and working, but the project is not yet production-ready. APIs may change. `main` is the development branch; install a [release](https://github.com/scarson/cvert-ops/releases). Contributions and feedback are welcome.
 
 CVErt Ops is an open-source vulnerability intelligence and alerting platform. It continuously ingests data from major public CVE feeds, merges them into a single canonical corpus, and lets teams build watchlists and alert rules to stay on top of the vulnerabilities that matter to them. A single static Go binary runs the HTTP API and background workers — no external queue or message broker required.
 

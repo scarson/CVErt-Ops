@@ -107,8 +107,12 @@ func New(client *http.Client) *Adapter {
 		// 5 requests per 30 seconds = 1 per 6s
 		limiter = rate.NewLimiter(rate.Every(6*time.Second), 1)
 	}
+	client = feed.WrapClientWithUA(client)
+	if apiKey != "" {
+		client.CheckRedirect = feed.RedirectOnOrigin
+	}
 	return &Adapter{
-		client:      feed.WrapClientWithUA(client),
+		client:      client,
 		rateLimiter: limiter,
 		apiKey:      apiKey,
 	}

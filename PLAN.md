@@ -2088,6 +2088,7 @@ All numbered phases are complete. The record of each is in `dev/implementation-l
 - **Built, not yet checked against the real service:** Teams messages not yet checked in a real tenant (§11.1; the checks are listed in `dev/plans/2026-12-22-teams-channels-and-digests-plan.md`, Task 3.5).
 - **Built, measured only on synthetic data:** the CVE query of digests limited to watchlists (§12.1; what to measure on a kept full ingest is in the same plan, Task 5.5).
 - **Planned and not built:** AI digest summaries; CWE dictionary ingestion (§8.2); `import-bulk` (§17.1); CVE annotations and assignment, watchlist templates (§19.5); org deletion and ownership transfer; a session list and per-device sign-out; ecosystem-aware CVSS precedence (§5.1); CVSS and EPSS search filters (§8.1); SAML and WebAuthn; custom notification templates; tracing; exports and billing; the SPA pages that §20.2 lists as not built.
+- **Recorded, not scheduled:** recognizing patched builds from backport vendors in the version check, and an agent skill that judges whether a warning is reachable in the user's code (`dev/deferred-features.md` §18 and §19).
 
 ### 18.1 Worker Architecture (Decision)
 

@@ -416,3 +416,29 @@ Chrome decides when to refresh a DBSC-bound session, which requests it holds for
 - allow loopback only in tests.
 
 **Status:** fixed on the DBSC branch on 2026-12-14. SSO connection create and update refuse an issuer that is not an absolute `https` URL with a host, or that has user information or a fragment, or that names `localhost`, `*.local`, `*.internal` or a loopback, private, link-local or unspecified IP literal (`validateIssuerURL`, `internal/api/sso.go`). Discovery, the key fetch and the code exchange go through a `notify.BuildSafeClient` client (redirects off, 10-second timeout, private addresses blocked, ports 80 and 443 only) whose response bodies are capped at 1 MiB. Instead of a test-only loopback allowance, the operator settings `SSO_PRIVATE_HOSTS`, `SSO_PRIVATE_CIDRS` and `SSO_PRIVATE_PORTS` allow a listed identity provider on a private network, with the rules of the `WEBHOOK_PRIVATE_*` settings, and the tests list their mock provider through them. The provider cache holds at most 1,000 issuers. PLAN.md §7.2, "SSO outbound requests", and implementation-pitfalls.md AUTH-37 (tenant-configured identity provider URLs are SSRF targets) describe the result.
+
+## 18. Version Check: Recognize Patched Builds from Backport Vendors
+
+Some vendors sell old releases with security fixes added, and mark such a build in its version: `1.26.20+aikido.5` is a patched build of the PyPI release `1.26.20`. The version check reports it as affected by every vulnerability of `1.26.20`, because a PyPI local label is ignored against a bound that has none (PLAN.md §9.2). That is the safe answer, and wrong for the vulnerabilities the vendor fixed.
+
+When a build comes from a known backport vendor and that vendor's own records say a vulnerability is fixed in it, the check would report it as fixed by the vendor's patch and name the source.
+- The label alone clears nothing. An unknown label, or a vulnerability the vendor does not list, stays affected.
+- Not checked: which vendors publish records that a program can read, their terms, and how each marks its builds in ecosystems other than PyPI.
+- Done when a real patched build is cleared only for the vulnerabilities its vendor lists, and a made-up label clears nothing.
+
+Recorded on 2026-12-28. Low priority.
+
+*Pickable when:* a user runs patched builds from a vendor that publishes such records.
+
+## 19. Agent Skill: Does This Warning Matter?
+
+A skill for a future CVErt Ops agent plugin. For each version check result, and later each open alert, the user's agent reads the user's own code and answers reachable, not reachable or cannot tell, with the file and line. It asks CVErt Ops for the affected range and the fixed version, through the `check_components` MCP tool. The code stays with the user's agent; CVErt Ops never receives it. This differs from §2.4, which reads reachability statements someone else wrote into an SBOM.
+
+- "Not reachable" needs evidence, and a second agent that tries to disprove it. "Cannot tell" counts as reachable.
+- The skill never closes an alert.
+- **Needs:** nothing new to work from version check results. Working from alerts needs a version on watchlist items, which have none (PLAN.md §9.2). Saving an answer needs triage notes (PLAN.md §19.5, not built); until then the skill writes a local report.
+- Done when, on a project whose answers were reviewed independently, it marks nothing reachable as safe.
+
+Recorded on 2026-12-28.
+
+*Pickable when:* work on the agent plugin starts.

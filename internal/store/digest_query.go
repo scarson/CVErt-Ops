@@ -136,6 +136,14 @@ func digestVersionMatches(ctx context.Context, tx *sql.Tx, q DigestQuery) ([]str
 	if len(q.WatchlistIDs) == 0 {
 		return nil, nil
 	}
+	holds := false
+	if err := queryEach(ctx, tx, sq.Expr(`SELECT EXISTS (SELECT 1 `+dsl.VersionedItemsSQL()+`)`, pq.Array(q.WatchlistIDs), q.OrgID),
+		func(rows *sql.Rows) error { return rows.Scan(&holds) }); err != nil {
+		return nil, fmt.Errorf("read whether watchlists hold versions: %w", err)
+	}
+	if !holds {
+		return nil, nil
+	}
 	args, err := digestChangedArgs(q)
 	if err != nil {
 		return nil, err

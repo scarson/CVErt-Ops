@@ -427,9 +427,9 @@ arg 23: ["PyPI"]
                     AND wi.item_type    = 'package'
                     AND wi.deleted_at IS NULL
                     AND wi.version IS NOT NULL) AND cves.cve_id IN (
-    SELECT cap.cve_id FROM (SELECT item.ecosystem, CASE WHEN item.ecosystem = 'PyPI' THEN regexp_replace(lower(item.package_name), '[-_.]+', '-', 'g') ELSE lower(item.package_name) END AS name
+    SELECT cve_id FROM (SELECT item.ecosystem, CASE WHEN item.ecosystem = 'PyPI' THEN regexp_replace(lower(item.package_name), '[-_.]+', '-', 'g') ELSE lower(item.package_name) END AS name, item.watchlist_id
                   FROM (
-                      SELECT unnest(CASE WHEN wi.ecosystem = ANY(ARRAY['Packagist', 'Packagist:https://packages.drupal.org/8']) THEN ARRAY['Packagist', 'Packagist:https://packages.drupal.org/8'] ELSE ARRAY[wi.ecosystem] END) AS ecosystem, wi.package_name
+                      SELECT unnest(CASE WHEN wi.ecosystem = ANY(ARRAY['Packagist', 'Packagist:https://packages.drupal.org/8']) THEN ARRAY['Packagist', 'Packagist:https://packages.drupal.org/8'] ELSE ARRAY[wi.ecosystem] END) AS ecosystem, wi.package_name, wi.watchlist_id
                       FROM watchlist_items wi
                   WHERE wi.watchlist_id = ANY(?)
                     AND wi.org_id       = ?
@@ -441,7 +441,7 @@ arg 23: ["PyPI"]
     JOIN cve_affected_packages cap ON cap.ecosystem = wanted.ecosystem
      AND CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(cap.package_name), '[-_.]+', '-', 'g') ELSE lower(cap.package_name) END = wanted.name
     UNION ALL
-    SELECT cna.cve_id FROM (SELECT (CASE WHEN wi.ecosystem = 'Packagist:https://packages.drupal.org/8' THEN 'Packagist' ELSE wi.ecosystem END || '/' || CASE WHEN wi.ecosystem = 'PyPI' THEN regexp_replace(lower(wi.package_name), '[-_.]+', '-', 'g') ELSE lower(wi.package_name) END) AS package_key
+    SELECT cve_id FROM (SELECT (CASE WHEN wi.ecosystem = 'Packagist:https://packages.drupal.org/8' THEN 'Packagist' ELSE wi.ecosystem END || '/' || CASE WHEN wi.ecosystem = 'PyPI' THEN regexp_replace(lower(wi.package_name), '[-_.]+', '-', 'g') ELSE lower(wi.package_name) END) AS package_key, wi.watchlist_id
                   FROM watchlist_items wi
                   WHERE wi.watchlist_id = ANY(?)
                     AND wi.org_id       = ?
@@ -555,9 +555,9 @@ arg 27: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22
             SELECT 1 FROM cve_affected_packages cap
             WHERE cap.cve_id = cves.cve_id
               AND ((cap.ecosystem, CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(cap.package_name), '[-_.]+', '-', 'g') ELSE lower(cap.package_name) END) IN (
-              SELECT item.ecosystem, CASE WHEN item.ecosystem = 'PyPI' THEN regexp_replace(lower(item.package_name), '[-_.]+', '-', 'g') ELSE lower(item.package_name) END AS name
+              SELECT wanted.ecosystem, wanted.name FROM (SELECT item.ecosystem, CASE WHEN item.ecosystem = 'PyPI' THEN regexp_replace(lower(item.package_name), '[-_.]+', '-', 'g') ELSE lower(item.package_name) END AS name, item.watchlist_id
                   FROM (
-                      SELECT unnest(CASE WHEN wi.ecosystem = ANY(ARRAY['Packagist', 'Packagist:https://packages.drupal.org/8']) THEN ARRAY['Packagist', 'Packagist:https://packages.drupal.org/8'] ELSE ARRAY[wi.ecosystem] END) AS ecosystem, wi.package_name
+                      SELECT unnest(CASE WHEN wi.ecosystem = ANY(ARRAY['Packagist', 'Packagist:https://packages.drupal.org/8']) THEN ARRAY['Packagist', 'Packagist:https://packages.drupal.org/8'] ELSE ARRAY[wi.ecosystem] END) AS ecosystem, wi.package_name, wi.watchlist_id
                       FROM watchlist_items wi
                   WHERE wi.watchlist_id = ANY(?)
                     AND wi.org_id       = ?
@@ -565,7 +565,7 @@ arg 27: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22
                     AND wi.deleted_at IS NULL
                     AND wi.version IS NOT NULL
                         AND (wi.package_name IS NOT NULL)::int = 1
-                  ) item
+                  ) item) wanted
           )) IS TRUE
             OFFSET 0
         ) OR EXISTS (
@@ -573,14 +573,14 @@ arg 27: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22
             WHERE cna.cve_id = cves.cve_id
               AND cna.package_key IS NOT NULL
           AND (cna.package_key IN (
-              SELECT (CASE WHEN wi.ecosystem = 'Packagist:https://packages.drupal.org/8' THEN 'Packagist' ELSE wi.ecosystem END || '/' || CASE WHEN wi.ecosystem = 'PyPI' THEN regexp_replace(lower(wi.package_name), '[-_.]+', '-', 'g') ELSE lower(wi.package_name) END) AS package_key
+              SELECT wanted.package_key FROM (SELECT (CASE WHEN wi.ecosystem = 'Packagist:https://packages.drupal.org/8' THEN 'Packagist' ELSE wi.ecosystem END || '/' || CASE WHEN wi.ecosystem = 'PyPI' THEN regexp_replace(lower(wi.package_name), '[-_.]+', '-', 'g') ELSE lower(wi.package_name) END) AS package_key, wi.watchlist_id
                   FROM watchlist_items wi
                   WHERE wi.watchlist_id = ANY(?)
                     AND wi.org_id       = ?
                     AND wi.item_type    = 'package'
                     AND wi.deleted_at IS NULL
                     AND wi.version IS NOT NULL
-                    AND (wi.package_name IS NOT NULL)::int = 1
+                    AND (wi.package_name IS NOT NULL)::int = 1) wanted
           )) IS TRUE
             OFFSET 0
         )))))
@@ -799,9 +799,9 @@ arg 12: bool true
                     AND wi.item_type    = 'package'
                     AND wi.deleted_at IS NULL
                     AND wi.version IS NOT NULL) AND cves.cve_id IN (
-    SELECT cap.cve_id FROM (SELECT item.ecosystem, CASE WHEN item.ecosystem = 'PyPI' THEN regexp_replace(lower(item.package_name), '[-_.]+', '-', 'g') ELSE lower(item.package_name) END AS name
+    SELECT cve_id FROM (SELECT item.ecosystem, CASE WHEN item.ecosystem = 'PyPI' THEN regexp_replace(lower(item.package_name), '[-_.]+', '-', 'g') ELSE lower(item.package_name) END AS name, item.watchlist_id
                   FROM (
-                      SELECT unnest(CASE WHEN wi.ecosystem = ANY(ARRAY['Packagist', 'Packagist:https://packages.drupal.org/8']) THEN ARRAY['Packagist', 'Packagist:https://packages.drupal.org/8'] ELSE ARRAY[wi.ecosystem] END) AS ecosystem, wi.package_name
+                      SELECT unnest(CASE WHEN wi.ecosystem = ANY(ARRAY['Packagist', 'Packagist:https://packages.drupal.org/8']) THEN ARRAY['Packagist', 'Packagist:https://packages.drupal.org/8'] ELSE ARRAY[wi.ecosystem] END) AS ecosystem, wi.package_name, wi.watchlist_id
                       FROM watchlist_items wi
                   WHERE wi.watchlist_id = ANY(?)
                     AND wi.org_id       = ?
@@ -813,7 +813,7 @@ arg 12: bool true
     JOIN cve_affected_packages cap ON cap.ecosystem = wanted.ecosystem
      AND CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(cap.package_name), '[-_.]+', '-', 'g') ELSE lower(cap.package_name) END = wanted.name
     UNION ALL
-    SELECT cna.cve_id FROM (SELECT (CASE WHEN wi.ecosystem = 'Packagist:https://packages.drupal.org/8' THEN 'Packagist' ELSE wi.ecosystem END || '/' || CASE WHEN wi.ecosystem = 'PyPI' THEN regexp_replace(lower(wi.package_name), '[-_.]+', '-', 'g') ELSE lower(wi.package_name) END) AS package_key
+    SELECT cve_id FROM (SELECT (CASE WHEN wi.ecosystem = 'Packagist:https://packages.drupal.org/8' THEN 'Packagist' ELSE wi.ecosystem END || '/' || CASE WHEN wi.ecosystem = 'PyPI' THEN regexp_replace(lower(wi.package_name), '[-_.]+', '-', 'g') ELSE lower(wi.package_name) END) AS package_key, wi.watchlist_id
                   FROM watchlist_items wi
                   WHERE wi.watchlist_id = ANY(?)
                     AND wi.org_id       = ?
@@ -933,9 +933,9 @@ arg 29: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22
             SELECT 1 FROM cve_affected_packages cap
             WHERE cap.cve_id = cves.cve_id
               AND ((cap.ecosystem, CASE WHEN cap.ecosystem = 'PyPI' THEN regexp_replace(lower(cap.package_name), '[-_.]+', '-', 'g') ELSE lower(cap.package_name) END) IN (
-              SELECT item.ecosystem, CASE WHEN item.ecosystem = 'PyPI' THEN regexp_replace(lower(item.package_name), '[-_.]+', '-', 'g') ELSE lower(item.package_name) END AS name
+              SELECT wanted.ecosystem, wanted.name FROM (SELECT item.ecosystem, CASE WHEN item.ecosystem = 'PyPI' THEN regexp_replace(lower(item.package_name), '[-_.]+', '-', 'g') ELSE lower(item.package_name) END AS name, item.watchlist_id
                   FROM (
-                      SELECT unnest(CASE WHEN wi.ecosystem = ANY(ARRAY['Packagist', 'Packagist:https://packages.drupal.org/8']) THEN ARRAY['Packagist', 'Packagist:https://packages.drupal.org/8'] ELSE ARRAY[wi.ecosystem] END) AS ecosystem, wi.package_name
+                      SELECT unnest(CASE WHEN wi.ecosystem = ANY(ARRAY['Packagist', 'Packagist:https://packages.drupal.org/8']) THEN ARRAY['Packagist', 'Packagist:https://packages.drupal.org/8'] ELSE ARRAY[wi.ecosystem] END) AS ecosystem, wi.package_name, wi.watchlist_id
                       FROM watchlist_items wi
                   WHERE wi.watchlist_id = ANY(?)
                     AND wi.org_id       = ?
@@ -943,7 +943,7 @@ arg 29: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22
                     AND wi.deleted_at IS NULL
                     AND wi.version IS NOT NULL
                         AND (wi.package_name IS NOT NULL)::int = 1
-                  ) item
+                  ) item) wanted
           )) IS TRUE
             OFFSET 0
         ) OR EXISTS (
@@ -951,14 +951,14 @@ arg 29: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22
             WHERE cna.cve_id = cves.cve_id
               AND cna.package_key IS NOT NULL
           AND (cna.package_key IN (
-              SELECT (CASE WHEN wi.ecosystem = 'Packagist:https://packages.drupal.org/8' THEN 'Packagist' ELSE wi.ecosystem END || '/' || CASE WHEN wi.ecosystem = 'PyPI' THEN regexp_replace(lower(wi.package_name), '[-_.]+', '-', 'g') ELSE lower(wi.package_name) END) AS package_key
+              SELECT wanted.package_key FROM (SELECT (CASE WHEN wi.ecosystem = 'Packagist:https://packages.drupal.org/8' THEN 'Packagist' ELSE wi.ecosystem END || '/' || CASE WHEN wi.ecosystem = 'PyPI' THEN regexp_replace(lower(wi.package_name), '[-_.]+', '-', 'g') ELSE lower(wi.package_name) END) AS package_key, wi.watchlist_id
                   FROM watchlist_items wi
                   WHERE wi.watchlist_id = ANY(?)
                     AND wi.org_id       = ?
                     AND wi.item_type    = 'package'
                     AND wi.deleted_at IS NULL
                     AND wi.version IS NOT NULL
-                    AND (wi.package_name IS NOT NULL)::int = 1
+                    AND (wi.package_name IS NOT NULL)::int = 1) wanted
           )) IS TRUE
             OFFSET 0
         )))))

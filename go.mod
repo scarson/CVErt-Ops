@@ -41,7 +41,7 @@ require (
 	golang.org/x/net v0.65.0
 	golang.org/x/oauth2 v0.36.0
 	golang.org/x/time v0.16.0
-	google.golang.org/genai v1.77.0
+	google.golang.org/genai v1.85.0
 )
 
 require (

@@ -88,16 +88,19 @@ func archiveOf(records []string, name func(i int) string) []byte {
 	return buf.Bytes()
 }
 
-// serveOSV serves an OSV bucket: all.zip, modified_id.csv and each advisory.
+// serveOSV serves an OSV bucket with one ecosystem: ecosystems.txt, its all.zip,
+// modified_id.csv and each advisory.
 func serveOSV(p published) http.HandlerFunc {
-	name := func(i int) string { return "Go/" + recordID(i) + ".json" }
+	name := func(i int) string { return recordID(i) + ".json" }
 	return func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "modified_id.csv"):
 			for i := range p.records {
-				_, _ = fmt.Fprintf(w, "%s,%s\n", p.time(), strings.TrimSuffix(name(i), ".json"))
+				_, _ = fmt.Fprintf(w, "%s,%s\n", p.time(), "Go/"+recordID(i))
 			}
-		case strings.HasSuffix(r.URL.Path, "all.zip"):
+		case strings.HasSuffix(r.URL.Path, "ecosystems.txt"):
+			_, _ = io.WriteString(w, "Go\n")
+		case strings.HasSuffix(r.URL.Path, "Go/all.zip"):
 			_, _ = w.Write(archiveOf(p.records, name))
 		default:
 			for i, record := range p.records {

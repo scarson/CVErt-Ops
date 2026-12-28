@@ -119,7 +119,7 @@ The default schedule is in `internal/ingest/scheduler.go`; each feed runs on its
 | MITRE CVE | `internal/feed/mitre` | CVE 5 JSON, the cvelistV5 GitHub `main.zip` | 24 hours | Authoritative CVE IDs/status; CNA `affected[]` entries |
 | CISA KEV | `internal/feed/kev` | JSON | 24 hours | High-signal "known exploited"; also supplies `kev_ransomware_use` (true when `knownRansomwareCampaignUse` is `Known`) and `kev_date_added`, `kev_due_date` (`dateAdded`, `dueDate`; a malformed date is left absent) |
 | GitHub Security Advisories (GHSA) | `internal/feed/ghsa` | JSON, REST `GET /advisories` with Link-header paging | 6 hours | Packages, ecosystems and ranges |
-| OSV.dev | `internal/feed/osv` | JSON from the public GCS bucket over HTTPS: the first run pages `all.zip`, later runs read `modified_id.csv` and fetch the changed advisories | 24 hours | Package version range data, including distribution advisories (Debian, Ubuntu, Alpine and others) |
+| OSV.dev | `internal/feed/osv` | JSON from the public GCS bucket over HTTPS: the first run pages the archive of each ecosystem, later runs read `modified_id.csv` and fetch the changed advisories | 24 hours | Package version range data, including distribution advisories (Debian, Ubuntu, Alpine and others, but not Chainguard, MinimOS and Wolfi: see below) |
 | Microsoft MSRC | `internal/feed/msrc` | CSAF 2.0 documents listed in `changes.csv` | 24 hours | Vendor advisories; affected products by name and version, never by CPE (Appendix A.2, `cve_cna_affected`) |
 | Red Hat | `internal/feed/redhat` | Red Hat Security Data API (`access.redhat.com`); changed CVEs are found in the VEX directory's `changes.csv` (`security.access.redhat.com`) | 12 hours | Vendor advisories; affected product CPEs, from the releases with a fix and the unfixed package states (Appendix A.2, `cve_affected_cpes`) |
 | EPSS | `internal/feed/epss` | gzip CSV from `epss.empiricalsecurity.com` | 24 hours | Exploit prediction score; enriches `epss_score` |
@@ -299,7 +299,7 @@ A new instance populates itself from the feeds' normal sync: the first run of ea
 | Feed | First walk | Later runs |
 |---|---|---|
 | NVD | CVE API 2.0 date windows (≤120 days each) from the start of the corpus, paged by `startIndex`; `caught_up` marks the end of the first walk | 2-hourly incremental windows with the 15-minute overlap |
-| OSV | Pages the bucket's `all.zip` by entry name across jobs | `modified_id.csv` lists changed advisories; only those are fetched |
+| OSV | Pages each `<ecosystem>/all.zip` in the bucket, one ecosystem after the other, by entry name across jobs. A process keeps the archive it is reading between jobs, so each is downloaded once | `modified_id.csv` lists changed advisories; only those are fetched |
 | MITRE CVE | The cvelistV5 `main.zip`, walked in resumable pages | The same archive, selecting records by `cveMetadata.dateUpdated` (every entry in the archive has the same file time) |
 | CISA KEV | The single catalog file | The same file |
 | GHSA | REST paging over every advisory | Advisories updated from 15 minutes before the `Date` of the last response onward (GitHub's clock, not the host's) |
@@ -307,13 +307,15 @@ A new instance populates itself from the feeds' normal sync: the first run of ea
 | Red Hat | Paged walk of the Security Data API's CVE list, about 73,000 CVEs at two requests a second | The CVEs `changes.csv` lists as changed since the cursor, with a 48-hour overlap |
 | EPSS | The current daily CSV | The next day's CSV |
 
+OSV's Chainguard, MinimOS and Wolfi records are not imported (`ecosystem.Imported`). They were 2.2 million of the bucket's 3.2 million records on 2026-12-28, one per package and vulnerability. The API therefore refuses these names in version checks, alert rules, watchlists and `GET /cves?ecosystem=`: accepted, a check would find no advisory and could clear a vulnerable package.
+
 A bulk-file loader (`cvert-ops import-bulk`) was planned for airgapped installs and development seeding. It is not built: the command fails and says so (§17.1). Development and test databases are seeded with `testutil.SeedCorpus`, which runs real CVEs from eight feeds' golden fixtures through the real merge pipeline.
 
-- **Streaming parse (required):** Bulk files and large API responses must be parsed as streams using `json.Decoder`. Never buffer the full body in memory. The OSV `all.zip` and cvelistV5 archives are hundreds of MB, and NVD API pages are large. **Critical Go implementation notes:**
+- **Streaming parse (required):** Bulk files and large API responses must be parsed as streams using `json.Decoder`. Never buffer the full body in memory. The OSV and cvelistV5 archives are hundreds of MB, and NVD API pages are large. **Critical Go implementation notes:**
   - `json.NewDecoder(r).Decode(&bigSlice)` still reads the entire stream into memory before returning, even though it uses a Decoder — there is no streaming benefit when decoding into a slice. **`Decode(&slice)` is forbidden for large feeds.**
   - **Feed-specific wire format (required knowledge):** Real vulnerability feeds are rarely top-level JSON arrays. Each adapter must handle its feed's actual structure:
     - **NVD API 2.0** returns a top-level JSON object: `{"resultsPerPage":2000,"vulnerabilities":[{...}]}`. The adapter uses `Token()` to navigate the object and locate the `"vulnerabilities"` key, then enters the `More()` loop on the nested array.
-    - **MITRE (cvelistV5)** and **OSV (`all.zip`)** are ZIP archives containing one JSON file per CVE or advisory. **Critical Go constraint:** `archive/zip.NewReader` requires `io.ReaderAt` (seekable) plus the total byte count — an HTTP response body (`io.ReadCloser`) satisfies neither interface. **DO NOT** use `io.ReadAll()` to buffer a multi-GB archive into a `*bytes.Reader`; this is the OOM crash the streaming requirement exists to prevent. The required bridging pattern is to stream the HTTP body to a temporary disk file first:
+    - **MITRE (cvelistV5)** and **OSV (`<ecosystem>/all.zip`)** are ZIP archives containing one JSON file per CVE or advisory. **Critical Go constraint:** `archive/zip.NewReader` requires `io.ReaderAt` (seekable) plus the total byte count — an HTTP response body (`io.ReadCloser`) satisfies neither interface. **DO NOT** use `io.ReadAll()` to buffer a multi-GB archive into a `*bytes.Reader`; this is the OOM crash the streaming requirement exists to prevent. The required bridging pattern is to stream the HTTP body to a temporary disk file first:
       ```go
       f, err := os.CreateTemp("", "cvert-bulk-*.zip")
       if err != nil { return err }
@@ -333,7 +335,7 @@ A bulk-file loader (`cvert-ops import-bulk`) was planned for airgapped installs 
           // process record through merge pipeline
       }
       ```
-      **`defer` is FORBIDDEN inside the ZIP iteration loop (required):** `defer rc.Close()` is the natural Go idiom for resource cleanup, but `defer` statements are only executed when the **surrounding function returns** — not when the loop iteration ends. The OSV `all.zip` archive contains 100,000+ individual files. If the loop body uses `defer rc.Close()`, all 100,000 file descriptors remain open simultaneously. Within seconds the Go runtime hits the OS-level `ulimit -n` (typically 1024 or 65535 open files), crashing the worker process with `too many open files`. Use explicit `rc.Close()` calls at every exit path from the loop body (both error and success paths), as shown in the pattern above. Never use `defer` for resources that must be released per-iteration inside a long loop.
+      **`defer` is FORBIDDEN inside the ZIP iteration loop (required):** `defer rc.Close()` is the natural Go idiom for resource cleanup, but `defer` statements are only executed when the **surrounding function returns** — not when the loop iteration ends. An OSV archive can contain 200,000+ individual files. If the loop body uses `defer rc.Close()`, all of their file descriptors remain open simultaneously. Within seconds the Go runtime hits the OS-level `ulimit -n` (typically 1024 or 65535 open files), crashing the worker process with `too many open files`. Use explicit `rc.Close()` calls at every exit path from the loop body (both error and success paths), as shown in the pattern above. Never use `defer` for resources that must be released per-iteration inside a long loop.
 
       The ZIP entries' `FileHeader.Modified` times cannot select changed records: every entry in the cvelistV5 archive carries the same time. Incremental runs select changes from the data instead (MITRE's `cveMetadata.dateUpdated`, OSV's `modified_id.csv`). Long walks page through an archive by entry name across jobs (`internal/feed/archive.go`).
     - **CISA KEV** is a JSON object `{"vulnerabilities":[{...}]}` — same object-navigation pattern as NVD.

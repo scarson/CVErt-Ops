@@ -151,9 +151,12 @@ The first run of each feed reads everything its source has. That takes many runs
 | NVD | about 454,000 CVEs | about 4 hours, on a server with 4 CPUs that was busy with other work. Storing the records sets the pace; without an API key, reading 21 years of windows without records adds about 6 minutes |
 | MSRC | about 11,500 documents, one a second | about 3.5 hours |
 | Red Hat | about 73,000 CVEs, two a second | at least 10 hours |
+| OSV | about 990,000 advisories, 2.1 GB of archives | not timed |
 | CISA KEV, EPSS | one file | minutes |
 
 These are times for one feed. The feeds of one process take turns, apart from EPSS, so the whole import takes the times together. A second process (`cvert-ops worker`) imports a second feed at the same time, and two processes never run the same feed. The imports of MITRE, OSV and GHSA were not timed.
+
+The OSV import downloads one archive for each ecosystem and keeps the one it is reading on disk, in the directory for temporary files, until it has read it. The largest, Ubuntu's, is 1 GB. A server that stops loses the archive and downloads it again. OSV's records for Chainguard, MinimOS and Wolfi are not imported, and version checks, alert rules and watchlists refuse these ecosystems.
 
 Get an NVD API key all the same: without one NVD allows 5 requests in 30 seconds instead of 50, and refusals are more likely. A source that refuses requests (`429`) or is overloaded (`502`, `503`) delays the import and does not start it again: the server waits as long as the source asks, keeps what it has read, and continues there. See the [feed failure runbook](runbooks/feed-failure.md).
 

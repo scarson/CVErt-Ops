@@ -36,11 +36,12 @@ func AdapterFactory(configs []Config) ingest.AdapterFactory {
 	for i := range configs {
 		byName[configs[i].Name] = &configs[i]
 	}
+	builtIn := ingest.BuiltInAdapters()
 	return func(feedName string, client *http.Client) (feed.Adapter, error) {
 		if cfg, ok := byName[feedName]; ok {
 			return NewAdapter(cfg, client), nil
 		}
-		return ingest.NewAdapter(feedName, client)
+		return builtIn(feedName, client)
 	}
 }
 

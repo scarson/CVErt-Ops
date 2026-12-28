@@ -12,8 +12,8 @@ import (
 )
 
 // DefaultMaxBodyBytes is the default maximum response body size for feed downloads.
-// The bulk archives pass through it whole: OSV's all.zip was 2.9 GB and MITRE's
-// cvelistV5 archive 0.7 GB on 2026-11-10, so the cap leaves room for growth
+// The bulk archives pass through it whole: OSV's largest, Ubuntu's, was 1.0 GB on
+// 2026-12-28 and MITRE's cvelistV5 archive 0.7 GB on 2026-11-10, so the cap leaves room for growth
 // while still bounding a runaway response.
 const DefaultMaxBodyBytes int64 = 8 << 30 // 8 GiB
 

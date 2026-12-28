@@ -131,7 +131,7 @@ func runRedHatFeed(t *testing.T, db *testutil.TestDB, upstream *fakeRedHat) {
 	t.Helper()
 	srv := httptest.NewServer(upstream)
 	defer srv.Close()
-	handler := handlerWithStore(db.Store, db.Store, &http.Client{Transport: reroute.To(srv.URL)}, merge.Ingest, NewAdapter, nil, nil)
+	handler := handlerWithStore(db.Store, db.Store, &http.Client{Transport: reroute.To(srv.URL)}, merge.Ingest, BuiltInAdapters(), nil, nil)
 	payload, _ := json.Marshal(Payload{FeedName: "redhat"})
 	if err := handler(context.Background(), payload); err != nil {
 		t.Fatalf("Red Hat feed run: %v", err)

@@ -1,5 +1,5 @@
 // ABOUTME: Pages a downloaded ZIP archive in entry-name order, so reading it can span several worker jobs.
-// ABOUTME: Used by the OSV adapter for a first backfill; a later job resumes after the last entry name read.
+// ABOUTME: Used by the OSV adapter for a first backfill; a later process resumes after the last entry name read.
 package feed
 
 import (
@@ -20,15 +20,21 @@ import (
 // page reserve.
 const ArchivePageSize = 1000
 
+// ArchivePageBytes is the size of the records that ends an archive page. A page is
+// held in memory whole, as the records' JSON and what was parsed from it. OSV's
+// Ubuntu archive has runs of 1,000 advisories with 474 MB of JSON (2026-12-28),
+// against the 1 GB that the production container may use.
+const ArchivePageBytes = 64 << 20
+
 // ArchivePager downloads a ZIP archive and returns its record entries in pages,
-// in entry-name order. Within one job the downloaded archive is kept between
-// pages; a later job downloads the current archive and continues after the last
-// entry name read. Names, not positions, identify where to continue, because the
-// upstream archive may have changed between jobs.
+// in entry-name order. The downloaded archive is kept between pages. Another pager
+// downloads the current archive and continues after the last entry name read.
+// Names, not positions, identify where to continue, because the upstream archive
+// may have changed between the two downloads.
 //
 // The pager removes the downloaded archive when the last page is read; Close
-// removes it when a job ends part-way through. An ArchivePager is not safe for
-// concurrent use.
+// removes it before that, and must be called before URL is changed. An
+// ArchivePager is not safe for concurrent use.
 type ArchivePager struct {
 	Client      *http.Client
 	RateLimiter *rate.Limiter
@@ -38,6 +44,8 @@ type ArchivePager struct {
 	// SourceName prefixes errors.
 	SourceName string
 	PageSize   int
+	// PageBytes ends a page once its entries reach this size uncompressed.
+	PageBytes uint64
 	// IsEntry reports whether an archive entry holds a record.
 	IsEntry func(name string) bool
 	// Parse reads one entry. An entry that gives an error is left out of the page and
@@ -58,7 +66,7 @@ type ArchivePage struct {
 	Done bool
 }
 
-// downloadedArchive is an archive held between the pages of one job.
+// downloadedArchive is an archive held between pages.
 type downloadedArchive struct {
 	file    *TempFile
 	entries []*zip.File // record entries, sorted by name
@@ -68,8 +76,8 @@ type downloadedArchive struct {
 // resumeAfter. An empty resumeAfter starts a new read on a fresh download. A page with
 // too many unreadable entries ends at the last of them.
 func (p *ArchivePager) Page(ctx context.Context, resumeAfter string) (*ArchivePage, error) {
-	if p.PageSize < 1 {
-		return nil, fmt.Errorf("%s: archive page size %d is below 1", p.SourceName, p.PageSize)
+	if p.PageSize < 1 || p.PageBytes < 1 {
+		return nil, fmt.Errorf("%s: archive page size of %d records or %d bytes is below 1", p.SourceName, p.PageSize, p.PageBytes)
 	}
 	// A new read uses the current archive, never one held from an earlier read.
 	if resumeAfter == "" {
@@ -87,7 +95,9 @@ func (p *ArchivePager) Page(ctx context.Context, resumeAfter string) (*ArchivePa
 	i := sort.Search(len(entries), func(k int) bool { return entries[k].Name > resumeAfter })
 
 	page := &ArchivePage{Last: resumeAfter}
-	for ; i < len(entries) && len(page.Patches) < p.PageSize && !page.Unreadable.TooMany(); i++ {
+	var size uint64
+	for ; i < len(entries) && len(page.Patches) < p.PageSize && size < p.PageBytes && !page.Unreadable.TooMany(); i++ {
+		size += entries[i].UncompressedSize64
 		p.readEntry(page, entries[i])
 	}
 	// Keep entries with the same name on one page: the next page starts after the

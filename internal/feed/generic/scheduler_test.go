@@ -73,7 +73,7 @@ func TestAdapterFactory_GenericOverride(t *testing.T) {
 		t.Fatal("factory(my-scanner) returned nil adapter")
 	}
 
-	// Built-in feed → delegates to ingest.NewAdapter.
+	// Built-in feed → delegates to ingest.BuiltInAdapters.
 	adapter, err = factory("nvd", nil)
 	if err != nil {
 		t.Fatalf("factory(nvd): %v", err)
@@ -86,5 +86,23 @@ func TestAdapterFactory_GenericOverride(t *testing.T) {
 	_, err = factory("nonexistent", nil)
 	if err == nil {
 		t.Fatal("factory(nonexistent) expected error, got nil")
+	}
+}
+
+// The OSV adapter keeps the archive a backfill is reading from one job to the
+// next, so a server with generic feeds must hand every job the same adapter.
+func TestAdapterFactory_KeepsOSVAdapterBetweenJobs(t *testing.T) {
+	t.Parallel()
+	factory := AdapterFactory([]Config{{Name: "my-scanner"}})
+	first, err := factory("osv", nil)
+	if err != nil {
+		t.Fatalf("factory(osv): %v", err)
+	}
+	second, err := factory("osv", nil)
+	if err != nil {
+		t.Fatalf("factory(osv) again: %v", err)
+	}
+	if first != second {
+		t.Error("factory(osv) returned another adapter for the second job")
 	}
 }

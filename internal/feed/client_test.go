@@ -130,12 +130,12 @@ func TestDownloadToTemp_ReportsBodyOverTransportLimit(t *testing.T) {
 	require.ErrorIs(t, err, ErrBodyTooLarge)
 }
 
-// The bulk archives pass through the feed client whole: OSV's all.zip was
-// 2,934,025,989 bytes and MITRE's cvelistV5 archive 724,684,107 bytes on
-// 2026-11-10.
+// The bulk archives pass through the feed client whole: OSV's archive of Ubuntu,
+// its largest, was 1,003,480,822 bytes on 2026-12-28 and MITRE's cvelistV5
+// archive 724,684,107 bytes on 2026-11-10.
 func TestDefaultMaxBodyBytes_FitsBulkArchives(t *testing.T) {
 	t.Parallel()
-	const osvAllZip = 2_934_025_989
-	assert.GreaterOrEqual(t, DefaultMaxBodyBytes, int64(2*osvAllZip),
+	const osvUbuntuZip = 1_003_480_822
+	assert.GreaterOrEqual(t, DefaultMaxBodyBytes, int64(2*osvUbuntuZip),
 		"the default cap must leave room for the OSV archive to grow")
 }

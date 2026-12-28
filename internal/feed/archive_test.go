@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -100,8 +101,8 @@ func parseTestEntry(f *zip.File) (*CanonicalPatch, error) {
 	return &CanonicalPatch{CVEID: doc.ID, SourceID: doc.ID}, nil
 }
 
-// newTestPager returns a pager for one job: each worker job builds a new adapter,
-// so a new pager stands for a new job.
+// newTestPager returns a pager for one process: a process that starts holds no
+// archive, so a new pager stands for a new process.
 func newTestPager(s *archiveServer, pageSize int) *ArchivePager {
 	return &ArchivePager{
 		Client:      s.Client(),
@@ -110,6 +111,7 @@ func newTestPager(s *archiveServer, pageSize int) *ArchivePager {
 		TempPattern: "cvert-archive-test-*.zip",
 		SourceName:  "test-archive",
 		PageSize:    pageSize,
+		PageBytes:   ArchivePageBytes,
 		IsEntry:     func(name string) bool { return len(name) > 5 && name[len(name)-5:] == ".json" },
 		Parse:       parseTestEntry,
 	}
@@ -308,6 +310,33 @@ func TestArchivePager_NewPassDownloadsAgain(t *testing.T) {
 	}
 }
 
+// Records differ in size by a thousand times, and a page is held in memory whole, so a
+// page also ends once its records reach PageBytes. The record that reaches it is read,
+// so a record larger than the limit does not stop the pass.
+func TestArchivePager_PageEndsAtPageBytes(t *testing.T) {
+	t.Parallel()
+	padded := func(name string, size int) testArchiveEntry {
+		e := entry(name)
+		e.content += strings.Repeat(" ", size-len(e.content))
+		return e
+	}
+	srv := newArchiveServer(t, buildTestArchive(t, []testArchiveEntry{
+		padded("a/1.json", 60), padded("a/2.json", 60), padded("a/3.json", 500), padded("a/4.json", 60),
+	}))
+	pager := newTestPager(srv, 10)
+	pager.PageBytes = 100
+	t.Cleanup(func() { _ = pager.Close() })
+
+	resumeAfter := ""
+	for i, want := range [][]string{{"a/1.json", "a/2.json"}, {"a/3.json"}, {"a/4.json"}} {
+		page := readPage(t, pager, resumeAfter)
+		if got := pageIDs(page); !slices.Equal(got, want) || page.Done != (i == 2) {
+			t.Fatalf("page %d = %v (done %v), want %v", i+1, got, page.Done, want)
+		}
+		resumeAfter = page.Last
+	}
+}
+
 func TestArchivePager_RejectsPageSizeBelowOne(t *testing.T) {
 	t.Parallel()
 	srv := newArchiveServer(t, buildTestArchive(t, []testArchiveEntry{entry("a/1.json")}))
@@ -325,7 +354,7 @@ func TestArchivePager_DownloadError(t *testing.T) {
 	t.Cleanup(ts.Close)
 	pager := &ArchivePager{
 		Client: ts.Client(), RateLimiter: rate.NewLimiter(rate.Inf, 1), URL: ts.URL,
-		TempPattern: "cvert-archive-test-*.zip", SourceName: "test-archive", PageSize: 2,
+		TempPattern: "cvert-archive-test-*.zip", SourceName: "test-archive", PageSize: 2, PageBytes: ArchivePageBytes,
 		IsEntry: func(string) bool { return true }, Parse: parseTestEntry,
 	}
 	_, err := pager.Page(context.Background(), "")

@@ -91,31 +91,32 @@ For larger deployments, consider:
 
 ## Resource Sizing
 
-### Minimum (small team, <10 users)
+One machine runs everything: PostgreSQL, the app and Caddy.
 
-| Component | CPU | Memory |
-|-----------|-----|--------|
-| PostgreSQL | 1 core | 512 MB |
-| App server | 1 core | 256 MB |
-| Caddy | 0.5 core | 64 MB |
-| **Total** | ~2.5 cores | ~832 MB |
+| Team | CPU | Memory | Example (AWS EC2) |
+|------|-----|--------|-------------------|
+| Small, fewer than 10 users | 2 cores | 2 GB | t3.small |
+| About 50 users, active feed ingestion | 4 cores | 4 GB | c7i.xlarge |
 
-### Recommended (team of 50, active feed ingestion)
+Cloud machines with 4 cores usually come with 8 GB or more, and a c7i.xlarge has 8 GB. To make use of memory beyond 4 GB, raise PostgreSQL's memory limit first, together with the settings under [PostgreSQL Tuning](#postgresql-tuning).
 
-| Component | CPU | Memory |
-|-----------|-----|--------|
+An upgrade builds the image on this machine. Each build step takes about 500 MB of memory at its peak, beside the running containers. On the 2 GB machine, add 2 GB of swap: the containers' memory limits add up to 2.25 GB, and a build comes on top.
+
+The production overlay limits what each container may use. The limits are ceilings, not reservations, so they can add up to more than the machine has:
+
+| Component | CPU limit | Memory limit |
+|-----------|-----------|--------------|
 | PostgreSQL | 2 cores | 1 GB |
 | App server | 2 cores | 1 GB |
 | Caddy | 1 core | 256 MB |
-| **Total** | ~5 cores | ~2.25 GB |
 
 ### PostgreSQL Tuning
 
 For production workloads, tune these PostgreSQL parameters:
 
 ```
-shared_buffers = 256MB          # 25% of available RAM
-effective_cache_size = 768MB    # 75% of available RAM
+shared_buffers = 256MB          # 25% of the memory limit
+effective_cache_size = 768MB    # 75% of the memory limit
 work_mem = 16MB
 maintenance_work_mem = 128MB
 random_page_cost = 1.1          # SSD storage

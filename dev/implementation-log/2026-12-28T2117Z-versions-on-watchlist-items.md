@@ -48,4 +48,7 @@ Two costs are the same on `main` and were left alone. Listing 100 events with `e
 
 ## Quality checks
 
-QUALITY
+- `go test ./... -count=1 -timeout=600s`: all 52 packages with tests pass.
+- `golangci-lint run`: 0 issues. `go vet -tags keptingest` on `internal/alert`: clean. Migration numbers in order.
+- Frontend unit tests: 2,851 pass. The SPA itself did not change, only its generated API types.
+- Not run: the kept full ingest measurements, which need a database that this session did not have.

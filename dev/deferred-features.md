@@ -436,9 +436,34 @@ A skill for a future CVErt Ops agent plugin. For each version check result, and 
 
 - "Not reachable" needs evidence, and a second agent that tries to disprove it. "Cannot tell" counts as reachable.
 - The skill never closes an alert.
-- **Needs:** nothing new to work from version check results. Working from alerts needs a version on watchlist items, which have none (PLAN.md §9.2). Saving an answer needs triage notes (PLAN.md §19.5, not built); until then the skill writes a local report.
+- **Needs:** nothing new to work from version check results. Working from alerts needs versions on watchlist items (§20). Saving an answer needs triage notes (PLAN.md §19.5, not built); until then the skill writes a local report.
 - Done when, on a project whose answers were reviewed independently, it marks nothing reachable as safe.
 
 Recorded on 2026-12-28.
 
 *Pickable when:* work on the agent plugin starts.
+
+## 20. Versions on Watchlist Items
+
+A package item on a watchlist says "we use Django" and not which version (PLAN.md §9.1), so alerts fire for versions the org does not run. Tested on 2026-12-25 with the 1,920 components of Mastodon 4.0.2: 983 CVEs named a watched package and 461 affected the locked version. The test corpus had no NVD or GHSA data, so a full ingest will give other numbers.
+
+**First slice:** an optional version, or a package URL that holds one, on package items of language ecosystems such as npm and PyPI.
+- An item with no version behaves as it does now.
+- An item with a version matches only the CVEs that `POST /orgs/{org_id}/check` would call affected or cannot evaluate, by the rules of PLAN.md §9.2.
+- A version on a Linux distribution package or a CPE item is refused until it is supported. Accepting and ignoring it would mislead.
+- Done when the open alerts for Mastodon 4.0.2 equal what the check answers; upgrading a package past its fix closes its alerts, and putting the old version back reopens them.
+
+**Findings from reading the code (2026-12-28):**
+- **Two versions of one package:** `watchlist_items_pkg_uq` allows one item per watchlist, ecosystem and package name. A lockfile can hold two versions of one npm package, so the version joins the item's identity.
+- **Five places decide whether a list matches a CVE:** alert evaluation (`matchCandidates`), the dry run, its look-back, digests (`dsl.WatchlistCVESetSQL`) and the matched items on an alert event (`alertEventWatchlistMatchesSQL`). All must apply the version, or a digest contradicts the alerts. SQL cannot compare versions by ecosystem, so the SQL match selects candidates and `internal/version` decides.
+- **Re-check when a list changes:** only CVE items cause one today (PLAN.md §9.2). Items with a version need it too, or an upgrade closes no alert until the CVE next changes. The reason for leaving packages out, a flood of old CVEs, is weaker once versions filter them.
+
+**Possible later slices:** filling a list from a CycloneDX or Trivy file with `cvert`; Linux packages; CPE products such as nginx; a version column in the SPA, and the package, version and fix in the message.
+
+**Relation to earlier decisions.** This is not the inventory that the client design left out (`dev/plans/2026-11-13-api-client-cli-and-mcp-server-design.md` section 1): it stores no hosts and tracks no findings. Importing a whole software list comes closer to it, so check the reason for that decision before that slice. A list with versions is also smaller than the `software_assets` tables of §2.5, which build history, a dependency tree or VEX would need.
+
+**Open questions:** whether a version that cannot be evaluated alerts, marked as not confirmed; whether filling a list that a rule already uses alerts on vulnerabilities already there, as CVE items do.
+
+Recorded on 2026-12-28.
+
+*Pickable when:* any time for the first slice; it depends on nothing that is not built. The agent skill of §19 needs it to work from alerts.

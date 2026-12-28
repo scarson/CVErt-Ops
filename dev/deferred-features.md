@@ -416,3 +416,54 @@ Chrome decides when to refresh a DBSC-bound session, which requests it holds for
 - allow loopback only in tests.
 
 **Status:** fixed on the DBSC branch on 2026-12-14. SSO connection create and update refuse an issuer that is not an absolute `https` URL with a host, or that has user information or a fragment, or that names `localhost`, `*.local`, `*.internal` or a loopback, private, link-local or unspecified IP literal (`validateIssuerURL`, `internal/api/sso.go`). Discovery, the key fetch and the code exchange go through a `notify.BuildSafeClient` client (redirects off, 10-second timeout, private addresses blocked, ports 80 and 443 only) whose response bodies are capped at 1 MiB. Instead of a test-only loopback allowance, the operator settings `SSO_PRIVATE_HOSTS`, `SSO_PRIVATE_CIDRS` and `SSO_PRIVATE_PORTS` allow a listed identity provider on a private network, with the rules of the `WEBHOOK_PRIVATE_*` settings, and the tests list their mock provider through them. The provider cache holds at most 1,000 issuers. PLAN.md §7.2, "SSO outbound requests", and implementation-pitfalls.md AUTH-37 (tenant-configured identity provider URLs are SSRF targets) describe the result.
+
+## 18. Version Check: Recognize Patched Builds from Backport Vendors
+
+Some vendors sell old releases with security fixes added, and mark such a build in its version: `1.26.20+aikido.5` is a patched build of the PyPI release `1.26.20`. The version check reports it as affected by every vulnerability of `1.26.20`, because a PyPI local label is ignored against a bound that has none (PLAN.md §9.2). That is the safe answer, and wrong for the vulnerabilities the vendor fixed.
+
+When a build comes from a known backport vendor and that vendor's own records say a vulnerability is fixed in it, the check would report it as fixed by the vendor's patch and name the source.
+- The label alone clears nothing. An unknown label, or a vulnerability the vendor does not list, stays affected.
+- Not checked: which vendors publish records that a program can read, their terms, and how each marks its builds in ecosystems other than PyPI.
+- Done when a real patched build is cleared only for the vulnerabilities its vendor lists, and a made-up label clears nothing.
+
+Recorded on 2026-12-28. Low priority.
+
+*Pickable when:* a user runs patched builds from a vendor that publishes such records.
+
+## 19. Agent Skill: Does This Warning Matter?
+
+A skill for a future CVErt Ops agent plugin. For each version check result, and later each open alert, the user's agent reads the user's own code and answers reachable, not reachable or cannot tell, with the file and line. It asks CVErt Ops for the affected range and the fixed version, through the `check_components` MCP tool. The code stays with the user's agent; CVErt Ops never receives it. This differs from §2.4, which reads reachability statements someone else wrote into an SBOM.
+
+- "Not reachable" needs evidence, and a second agent that tries to disprove it. "Cannot tell" counts as reachable.
+- The skill never closes an alert.
+- **Needs:** nothing new to work from version check results. Working from alerts needs versions on watchlist items (§20). Saving an answer needs triage notes (PLAN.md §19.5, not built); until then the skill writes a local report.
+- Done when, on a project whose answers were reviewed independently, it marks nothing reachable as safe.
+
+Recorded on 2026-12-28.
+
+*Pickable when:* work on the agent plugin starts.
+
+## 20. Versions on Watchlist Items
+
+A package item on a watchlist says "we use Django" and not which version (PLAN.md §9.1), so alerts fire for versions the org does not run. Tested on 2026-12-25 with the 1,920 components of Mastodon 4.0.2: 983 CVEs named a watched package and 461 affected the locked version. The test corpus had no NVD or GHSA data, so a full ingest will give other numbers.
+
+**First slice:** an optional version, or a package URL that holds one, on package items of language ecosystems such as npm and PyPI.
+- An item with no version behaves as it does now.
+- An item with a version matches only the CVEs that `POST /orgs/{org_id}/check` would call affected or cannot evaluate, by the rules of PLAN.md §9.2.
+- A version on a Linux distribution package or a CPE item is refused until it is supported. Accepting and ignoring it would mislead.
+- Done when the open alerts for Mastodon 4.0.2 equal what the check answers; upgrading a package past its fix closes its alerts, and putting the old version back reopens them.
+
+**Findings from reading the code (2026-12-28):**
+- **Two versions of one package:** `watchlist_items_pkg_uq` allows one item per watchlist, ecosystem and package name. A lockfile can hold two versions of one npm package, so the version joins the item's identity.
+- **Five places decide whether a list matches a CVE:** alert evaluation (`matchCandidates`), the dry run, its look-back, digests (`dsl.WatchlistCVESetSQL`) and the matched items on an alert event (`alertEventWatchlistMatchesSQL`). All must apply the version, or a digest contradicts the alerts. SQL cannot compare versions by ecosystem, so the SQL match selects candidates and `internal/version` decides.
+- **Re-check when a list changes:** only CVE items cause one today (PLAN.md §9.2). Items with a version need it too, or an upgrade closes no alert until the CVE next changes. The reason for leaving packages out, a flood of old CVEs, is weaker once versions filter them.
+
+**Possible later slices:** filling a list from a CycloneDX or Trivy file with `cvert`; Linux packages; CPE products such as nginx; a version column in the SPA, and the package, version and fix in the message.
+
+**Relation to earlier decisions.** This is not the inventory that the client design left out (`dev/plans/2026-11-13-api-client-cli-and-mcp-server-design.md` section 1): it stores no hosts and tracks no findings. Importing a whole software list comes closer to it, so check the reason for that decision before that slice. A list with versions is also smaller than the `software_assets` tables of §2.5, which build history, a dependency tree or VEX would need.
+
+**Open questions:** whether a version that cannot be evaluated alerts, marked as not confirmed; whether filling a list that a rule already uses alerts on vulnerabilities already there, as CVE items do.
+
+Recorded on 2026-12-28.
+
+*Pickable when:* any time for the first slice; it depends on nothing that is not built. The agent skill of §19 needs it to work from alerts.

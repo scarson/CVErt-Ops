@@ -6500,30 +6500,6 @@
         ],
         "type": "object"
       },
-      "SpecPutSSODomainsOutputBody": {
-        "additionalProperties": false,
-        "properties": {
-          "$schema": {
-            "description": "A URL to the JSON Schema for this object.",
-            "examples": [
-              "/api/v1/schemas/SpecPutSSODomainsOutputBody.json"
-            ],
-            "format": "uri",
-            "readOnly": true,
-            "type": "string"
-          },
-          "domains": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "domains"
-        ],
-        "type": "object"
-      },
       "SpecUpdateOrgMFASettingsOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -6551,6 +6527,69 @@
           "mfa_required_all",
           "mfa_remember_device_allowed",
           "mfa_remember_device_days"
+        ],
+        "type": "object"
+      },
+      "SsoDomain": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/SsoDomain.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "domain": {
+            "type": "string"
+          },
+          "record_name": {
+            "description": "Name of the TXT record to publish. Only while pending.",
+            "type": "string"
+          },
+          "record_value": {
+            "description": "Value of the TXT record to publish. Only while pending.",
+            "type": "string"
+          },
+          "status": {
+            "description": "verified: the record was found. pending: discovery does not use the domain until it is verified. unchecked: this server does not check ownership (SSO_DOMAIN_VERIFICATION=false).",
+            "enum": [
+              "verified",
+              "pending",
+              "unchecked"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "domain",
+          "status"
+        ],
+        "type": "object"
+      },
+      "SsoDomainsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/SsoDomainsResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "domains": {
+            "items": {
+              "$ref": "#/components/schemas/SsoDomain"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "domains"
         ],
         "type": "object"
       },
@@ -6644,7 +6683,7 @@
           },
           "domains": {
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/SsoDomain"
             },
             "type": "array"
           },
@@ -15900,6 +15939,7 @@
     },
     "/orgs/{org_id}/sso/domains": {
       "put": {
+        "description": "Replaces the whole list. A domain already on it stays verified; one that is removed and added again has to be verified again.",
         "operationId": "put-sso-domains",
         "parameters": [
           {
@@ -15929,7 +15969,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SpecPutSSODomainsOutputBody"
+                  "$ref": "#/components/schemas/SsoDomainsResponse"
                 }
               }
             },
@@ -15955,6 +15995,74 @@
           }
         ],
         "summary": "Set SSO email domains",
+        "tags": [
+          "SSO"
+        ],
+        "x-api-key-scopes": [
+          "full"
+        ],
+        "x-min-role": "owner"
+      }
+    },
+    "/orgs/{org_id}/sso/domains/{domain}/verify": {
+      "post": {
+        "description": "Looks up the domain's TXT record and, if it holds the domain's record_value, marks the domain as verified. The value stays valid until the domain is removed. The record is checked once and can be deleted afterwards. A verified domain covers no subdomains. Answers 422 while the record is missing or has another value, 502 when the DNS lookup fails, and 409 when another organization has verified the domain or the server does not check ownership.",
+        "operationId": "verify-sso-domain",
+        "parameters": [
+          {
+            "description": "Organization ID",
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "description": "Organization ID",
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Email domain of the connection",
+            "in": "path",
+            "name": "domain",
+            "required": true,
+            "schema": {
+              "description": "Email domain of the connection",
+              "maxLength": 253,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SsoDomain"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Verify an SSO email domain",
         "tags": [
           "SSO"
         ],

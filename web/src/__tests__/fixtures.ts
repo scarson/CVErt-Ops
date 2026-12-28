@@ -245,6 +245,10 @@ export function makeSavedSearch(
   }
 }
 
+export function makeSSODomain(overrides: Partial<Schemas['SsoDomain']> = {}): Schemas['SsoDomain'] {
+  return { domain: 'example.com', status: 'verified', ...overrides }
+}
+
 export function makeSSO(overrides: Partial<Schemas['SsoResponse']> = {}): Schemas['SsoResponse'] {
   return {
     id: 'sso-001',
@@ -255,7 +259,7 @@ export function makeSSO(overrides: Partial<Schemas['SsoResponse']> = {}): Schema
     client_secret: '***',
     scopes: ['openid', 'profile', 'email'],
     enabled: true,
-    domains: ['example.com'],
+    domains: [makeSSODomain()],
     created_at: '2025-01-01T00:00:00Z',
     updated_at: '2025-01-15T10:30:00Z',
     ...overrides,

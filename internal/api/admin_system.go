@@ -66,6 +66,8 @@ func (srv *Server) adminConfigHandler(w http.ResponseWriter, _ *http.Request) {
 		"cookie_secure":     cfg.CookieSecure,
 		"dbsc_enabled":      cfg.DBSCEnabled,
 
+		"sso_domain_verification": cfg.SSODomainVerification,
+
 		// Auth.
 		"jwt_algorithm":         cfg.JWTAlgorithm,
 		"lockout_threshold":     cfg.LockoutThreshold,

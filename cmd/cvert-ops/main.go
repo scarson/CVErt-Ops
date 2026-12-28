@@ -112,6 +112,9 @@ func runServe(cmd *cobra.Command, _ []string) error {
 
 	logger := newLogger(cfg, os.Stderr)
 	slog.SetDefault(logger)
+	if !cfg.SSODomainVerification && !cfg.IsDevelopment() {
+		slog.Warn("SSO_DOMAIN_VERIFICATION is false: SSO discovery uses email domains whose ownership nobody proved; set it to true outside of tests")
+	}
 
 	ctx, stop := shutdownContext(cmd.Context())
 	defer stop()

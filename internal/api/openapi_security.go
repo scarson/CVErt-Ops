@@ -158,6 +158,7 @@ var operationAccess = map[string]accessRule{
 	"PATCH /orgs/{org_id}/sso":                          roleOp("owner"),
 	"DELETE /orgs/{org_id}/sso":                         roleOp("owner"),
 	"PUT /orgs/{org_id}/sso/domains":                    roleOp("owner"),
+	"POST /orgs/{org_id}/sso/domains/{domain}/verify":   roleOp("owner"),
 	"GET /orgs/{org_id}/sso/link":                       sessionRoleOp("member"),
 	"POST /orgs/{org_id}/sso/link":                      sessionRoleOp("member"),
 	"POST /orgs/{org_id}/sso/scim":                      roleOp("owner"),

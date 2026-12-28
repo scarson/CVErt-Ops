@@ -14,7 +14,7 @@ import {
   loseFocus,
   setInputValue,
 } from '@/__tests__/dom'
-import { makeOrg, makeSSO, makeUser, ok, problem } from '@/__tests__/fixtures'
+import { makeOrg, makeSSO, makeSSODomain, makeUser, ok, problem } from '@/__tests__/fixtures'
 import { PROBLEM_ORG_SUSPENDED, PROBLEM_TIER_LIMIT } from '@/lib/api/problems'
 
 const mockGET = vi.fn<(...args: unknown[]) => unknown>()
@@ -70,6 +70,7 @@ async function submit(form: string) {
   await flushPromises()
 }
 
+const listed = (...domains: string[]) => domains.map((domain) => makeSSODomain({ domain }))
 const saveConnection = () => submit('sso-form')
 const saveDomains = () => submit('sso-domains-form')
 
@@ -688,7 +689,7 @@ describe('SSOSettingsView', () => {
 
     it('sends the whole list, trimmed, in lower case and without repeats', async () => {
       await mountWith(makeSSO())
-      mockPUT.mockResolvedValue(ok({ domains: ['example.com', 'example.org'] }))
+      mockPUT.mockResolvedValue(ok({ domains: listed('example.com', 'example.org') }))
       await typeDomains(' Example.com \n\nexample.org\nEXAMPLE.org\n')
       await saveDomains()
 
@@ -714,13 +715,13 @@ describe('SSOSettingsView', () => {
       await mountWith(makeSSO())
 
       expect(wrapper.text()).toContain(
-        'The API finds this connection from an email address in one of these domains. The login page does not use them.',
+        'The API finds this connection from an email address in one of these domains, once you have verified that the domain is yours. The login page does not use them.',
       )
     })
 
     it('leaves unsaved edits of the connection alone', async () => {
       await mountWith(makeSSO())
-      mockPUT.mockResolvedValue(ok({ domains: ['example.com', 'example.org'] }))
+      mockPUT.mockResolvedValue(ok({ domains: listed('example.com', 'example.org') }))
       await setInputValue('sso-display-name', 'Half typed')
       await typeDomains('example.com\nexample.org')
       await saveDomains()
@@ -729,8 +730,8 @@ describe('SSOSettingsView', () => {
     })
 
     it('names the domains it removes and asks first', async () => {
-      await mountWith(makeSSO({ domains: ['example.com', 'example.net', 'example.org'] }))
-      mockPUT.mockResolvedValue(ok({ domains: ['example.com'] }))
+      await mountWith(makeSSO({ domains: listed('example.com', 'example.net', 'example.org') }))
+      mockPUT.mockResolvedValue(ok({ domains: listed('example.com') }))
       await typeDomains('example.com')
       await saveDomains()
 
@@ -752,7 +753,6 @@ describe('SSOSettingsView', () => {
     })
 
     it.each([
-      [problem(409, undefined, 'domain already claimed by another organization'), 'domain already claimed by another organization'],
       [
         problem(422, undefined, 'validation failed', {
           errors: [{ location: 'body.domains', message: 'invalid domain: nodot has no dot' }],
@@ -769,6 +769,112 @@ describe('SSOSettingsView', () => {
       expect(field().getAttribute('aria-invalid')).toBe('true')
       expect(document.activeElement).toBe(field())
       expect(field().value).toBe('example.com\nnodot')
+    })
+
+    describe('proof of ownership', () => {
+      const VERIFY = '/orgs/{org_id}/sso/domains/{domain}/verify'
+      const pending = makeSSODomain({
+        domain: 'example.org',
+        status: 'pending',
+        record_name: '_cvert-ops-challenge.example.org',
+        record_value: 'a1b2c3',
+      })
+      const verified = makeSSODomain({ domain: 'example.org' })
+      const verify = async () => {
+        await clickTestId('sso-domain-example.org-verify')
+        await flushPromises()
+      }
+
+      it('shows the record of a domain that is not verified, and none for a verified one', async () => {
+        await mountWith(makeSSO({ domains: [makeSSODomain(), pending] }))
+
+        expect(text('sso-domain-example.com')).toMatch(/^example\.com\s*Verified$/)
+        expect(text('sso-domain-example.org')).toContain('Not verified')
+        expect(getInput('sso-domain-example.org-name').value).toBe('_cvert-ops-challenge.example.org')
+        expect(getInput('sso-domain-example.org-value').value).toBe('a1b2c3')
+      })
+
+      it('verifies a domain and leaves the others and typed text alone', async () => {
+        await mountWith(makeSSO({ domains: [makeSSODomain(), pending] }))
+        await typeDomains('example.com\nexample.org\nhalf-typed')
+        mockPOST.mockResolvedValue(ok(verified))
+        await verify()
+
+        expect(mockPOST).toHaveBeenCalledExactlyOnceWith(VERIFY, {
+          params: { path: { org_id: 'org-1', domain: 'example.org' } },
+        })
+        expect(text('sso-domain-example.org')).toMatch(/^example\.org\s*Verified$/)
+        expect(text('sso-domain-example.com')).toMatch(/^example\.com\s*Verified$/)
+        expect(document.activeElement).toBe(findTestId('sso-domain-example.org'))
+        expect(field().value).toBe('example.com\nexample.org\nhalf-typed')
+      })
+
+      it('says why a domain could not be verified, and can try again', async () => {
+        await mountWith(makeSSO({ domains: [pending] }))
+        mockPOST.mockResolvedValueOnce(problem(422, undefined, 'no TXT record found'))
+        await verify()
+        expect(text('sso-domain-example.org-error')).toBe('no TXT record found')
+
+        mockPOST.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        await verify()
+        expect(text('sso-domain-example.org-error')).toBe('Could not verify the domain. Please try again.')
+
+        mockPOST.mockResolvedValueOnce(ok(verified))
+        await verify()
+        expect(findTestId('sso-domain-example.org-error')).toBeNull()
+      })
+
+      it('sends once while the lookup runs', async () => {
+        await mountWith(makeSSO({ domains: [pending] }))
+        const answer = hold(mockPOST)
+        await verify()
+        expect(text('sso-domain-example.org-verify')).toBe('Verifying...')
+        await verify()
+        expect(mockPOST).toHaveBeenCalledTimes(1)
+        await answer(ok(verified))
+        expect(text('sso-domain-example.org')).toContain('Verified')
+      })
+
+      it('drops a domain that is gone and keeps typed text', async () => {
+        await mountWith(makeSSO({ domains: [pending] }))
+        await setInputValue('sso-display-name', 'Half typed')
+        await typeDomains('example.org\nhalf-typed')
+        mockGET.mockResolvedValue(ok(makeSSO({ domains: [] })))
+        mockPOST.mockResolvedValue(problem(404, undefined, 'the SSO connection does not have this domain'))
+        await verify()
+
+        expect(text('page-notice')).toBe('That domain is no longer saved for this organization.')
+        expect(findTestId('sso-domain-list')).toBeNull()
+        expect(getInput('sso-display-name').value).toBe('Half typed')
+        expect(field().value).toBe('example.org\nhalf-typed')
+      })
+
+      it('shows the set-up form when the connection is gone', async () => {
+        await mountWith(makeSSO({ domains: [pending] }))
+        mockGET.mockResolvedValue(notConfigured())
+        mockPOST.mockResolvedValue(notConfigured())
+        await verify()
+
+        expect(wrapper.text()).toContain('Single sign-on is not set up')
+      })
+
+      it('leaves focus where the user has moved it during the lookup', async () => {
+        await mountWith(makeSSO({ domains: [pending] }))
+        const answer = hold(mockPOST)
+        await verify()
+        field().focus()
+        await answer(ok(verified))
+
+        expect(text('sso-domain-example.org')).toMatch(/^example\.org\s*Verified$/)
+        expect(document.activeElement).toBe(field())
+      })
+
+      it('says when the server does not check ownership', async () => {
+        await mountWith(makeSSO({ domains: [makeSSODomain({ status: 'unchecked' })] }))
+
+        expect(text('sso-domain-example.com')).toContain('This server does not check who owns email domains.')
+        expect(findTestId('sso-domain-example.com-verify')).toBeNull()
+      })
     })
   })
 

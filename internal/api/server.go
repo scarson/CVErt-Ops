@@ -3,9 +3,11 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"time"
 
@@ -54,6 +56,9 @@ type ServerDeps struct {
 	// MCPLogger receives the MCP endpoint's identity errors and its tools' access-log lines;
 	// nil means slog.Default(). A test passes one to capture what it provokes.
 	MCPLogger *slog.Logger
+	// DNSResolver looks up the TXT records that prove ownership of SSO email domains; nil means
+	// net.DefaultResolver. A test passes one that asks its own DNS server.
+	DNSResolver *net.Resolver
 }
 
 // Server holds the dependencies for the HTTP layer.
@@ -79,6 +84,7 @@ type Server struct {
 	tierCache             *tierCache                 // short-lived cache for org tier + overrides
 	oidcProviders         oidcProviderCache          // issuer URL → *oidc.Provider; lazy-loaded per SSO connection
 	ssoPrivateDests       notify.PrivateDestinations // SSO identity provider hosts allowed on private networks
+	dnsResolver           *net.Resolver              // looks up the TXT records of SSO email domains
 	ssoClient             *http.Client               // SSRF-safe client for every SSO request: discovery, keys, code exchange
 	alertCache            *alert.RuleCache           // nil when alert evaluation is not configured
 	alertEvaluator        *alert.Evaluator           // nil when alert evaluation is not configured
@@ -192,6 +198,7 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 		auditWriter:           deps.AuditWriter,
 		privateDests:          privateDests,
 		ssoPrivateDests:       ssoPrivateDests,
+		dnsResolver:           cmp.Or(deps.DNSResolver, net.DefaultResolver),
 		ssoClient:             ssoClient,
 		providerClient:        newProviderClient(),
 		trustedProxies:        trustedProxies,
@@ -517,6 +524,7 @@ func (srv *Server) Handler() http.Handler {
 				r.With(srv.RequireOrgRole(RoleOwner)).Patch("/", srv.patchSSOHandler)
 				r.With(srv.RequireOrgRole(RoleOwner)).Delete("/", srv.deleteSSOHandler)
 				r.With(srv.RequireOrgRole(RoleOwner)).Put("/domains", srv.putSSODomainsHandler)
+				r.With(srv.RequireOrgRole(RoleOwner)).Post("/domains/{domain}/verify", srv.verifySSODomainHandler)
 				r.With(srv.RequireOrgRole(RoleMember)).Get("/link", srv.getSSOLinkHandler)
 				r.With(srv.RequireOrgRole(RoleMember)).Post("/link", srv.startSSOLinkHandler)
 

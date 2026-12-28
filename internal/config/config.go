@@ -159,6 +159,11 @@ type Config struct {
 	WebhookPrivateCIDRs string `env:"WEBHOOK_PRIVATE_CIDRS"`
 	WebhookPrivatePorts string `env:"WEBHOOK_PRIVATE_PORTS"`
 
+	// SSODomainVerification makes an org prove, by a DNS record, that it controls an SSO email
+	// domain before SSO discovery uses it. False, for tests, uses a domain as soon as it is
+	// listed, and marks none as verified.
+	SSODomainVerification bool `env:"SSO_DOMAIN_VERIFICATION" envDefault:"true"`
+
 	// SSO identity providers allowed on private networks, for an IdP such as
 	// Keycloak on a LAN. Comma-separated. Empty (the default) keeps the SSRF
 	// policy for every SSO request (discovery, keys, code exchange): private
@@ -339,6 +344,7 @@ func (c *Config) LogValue() slog.Value {
 		slog.String("frontend_url", c.FrontendURL),
 		slog.Bool("cookie_secure", c.CookieSecure),
 		slog.Bool("dbsc_enabled", c.DBSCEnabled),
+		slog.Bool("sso_domain_verification", c.SSODomainVerification),
 		slog.String("registration_mode", c.RegistrationMode),
 		slog.String("jwt_secret", masked(c.JWTSecret)),
 		slog.String("jwt_secret_previous", masked(c.JWTSecretPrevious)),

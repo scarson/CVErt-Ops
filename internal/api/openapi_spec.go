@@ -1664,9 +1664,15 @@ type specPutSSODomainsInput struct {
 	Body  putSSODomainsBody `json:"body"`
 }
 type specPutSSODomainsOutput struct {
-	Body struct {
-		Domains []string `json:"domains"`
-	}
+	Body ssoDomainsResponse
+}
+
+type specVerifySSODomainInput struct {
+	OrgID  string `path:"org_id" format:"uuid" doc:"Organization ID"`
+	Domain string `path:"domain" maxLength:"253" doc:"Email domain of the connection"`
+}
+type specVerifySSODomainOutput struct {
+	Body ssoDomain
 }
 
 type specDiscoverInput struct {
@@ -1734,8 +1740,20 @@ func registerSSOSpecOps(api huma.API) {
 		Method:      http.MethodPut,
 		Path:        "/orgs/{org_id}/sso/domains",
 		Summary:     "Set SSO email domains",
+		Description: "Replaces the whole list. A domain already on it stays verified; one that is removed and added again has to be verified again.",
 		Tags:        []string{"SSO"},
 	}, noopHandler[specPutSSODomainsInput, specPutSSODomainsOutput]())
+
+	huma.Register(api, huma.Operation{
+		OperationID: "verify-sso-domain",
+		Method:      http.MethodPost,
+		Path:        "/orgs/{org_id}/sso/domains/{domain}/verify",
+		Summary:     "Verify an SSO email domain",
+		Description: "Looks up the domain's TXT record and, if it holds the domain's record_value, marks the domain as verified. The value stays valid until the domain is removed. " +
+			"The record is checked once and can be deleted afterwards. A verified domain covers no subdomains. " +
+			"Answers 422 while the record is missing or has another value, 502 when the DNS lookup fails, and 409 when another organization has verified the domain or the server does not check ownership.",
+		Tags: []string{"SSO"},
+	}, noopHandler[specVerifySSODomainInput, specVerifySSODomainOutput]())
 
 	huma.Register(api, huma.Operation{
 		OperationID: "discover-sso",

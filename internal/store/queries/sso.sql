@@ -1,5 +1,5 @@
 -- ABOUTME: sqlc queries for SSO connection and email domain management.
--- ABOUTME: SSO connections are org-scoped (UNIQUE on org_id), email domains are globally unique.
+-- ABOUTME: SSO connections are org-scoped (UNIQUE on org_id), a domain is verified for one of them.
 
 -- name: CreateSSOConnection :one
 INSERT INTO sso_connections (org_id, display_name, issuer_url, client_id, client_secret_enc, scopes, enabled)
@@ -22,21 +22,33 @@ RETURNING *;
 -- name: DeleteSSOConnection :one
 DELETE FROM sso_connections WHERE org_id = $1 RETURNING id;
 
--- name: UpsertSSOEmailDomain :exec
+-- name: AddSSOEmailDomain :exec
+-- A domain the connection has already keeps its token and its verification.
 INSERT INTO sso_email_domains (domain, sso_connection_id, org_id)
-VALUES ($1, $2, $3);
+VALUES ($1, $2, $3)
+ON CONFLICT (domain, sso_connection_id) DO NOTHING;
 
--- name: DeleteSSOEmailDomains :exec
-DELETE FROM sso_email_domains WHERE sso_connection_id = $1;
+-- name: DeleteSSOEmailDomainsExcept :exec
+DELETE FROM sso_email_domains WHERE sso_connection_id = @sso_connection_id AND domain <> ALL(@kept::text[]);
 
 -- name: ListSSOEmailDomains :many
-SELECT domain FROM sso_email_domains WHERE sso_connection_id = $1 ORDER BY domain;
+SELECT domain, verification_token, verified_at
+FROM sso_email_domains WHERE sso_connection_id = $1 ORDER BY domain;
+
+-- name: MarkSSOEmailDomainVerified :execrows
+-- The token shows that the domain was not removed and added again since it was looked up.
+UPDATE sso_email_domains SET verified_at = COALESCE(verified_at, now())
+WHERE sso_connection_id = @sso_connection_id AND domain = @domain AND verification_token = @verification_token;
 
 -- name: LookupSSOByDomain :one
+-- With include_unverified, several connections can have the domain: the verified one comes first.
 SELECT sc.id, sc.org_id, sc.display_name, sc.issuer_url, sc.client_id, sc.scopes, sc.enabled
 FROM sso_email_domains sed
 JOIN sso_connections sc ON sed.sso_connection_id = sc.id
-WHERE sed.domain = $1 AND sc.enabled = true;
+WHERE sed.domain = @domain AND sc.enabled = true
+  AND (sed.verified_at IS NOT NULL OR @include_unverified::boolean)
+ORDER BY sed.verified_at IS NULL, sc.created_at, sc.id
+LIMIT 1;
 
 -- name: GetSSOConnectionByID :one
 SELECT * FROM sso_connections WHERE id = $1;

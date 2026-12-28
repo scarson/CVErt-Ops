@@ -15,6 +15,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
+	"golang.org/x/net/publicsuffix"
 
 	"github.com/scarson/cvert-ops/internal/audit"
 	"github.com/scarson/cvert-ops/internal/config"
@@ -45,21 +46,34 @@ type patchSSOBody struct {
 }
 
 type ssoResponse struct {
-	ID           string   `json:"id"`
-	OrgID        string   `json:"org_id"`
-	DisplayName  string   `json:"display_name"`
-	IssuerURL    string   `json:"issuer_url"`
-	ClientID     string   `json:"client_id"`
-	ClientSecret string   `json:"client_secret"`
-	Scopes       []string `json:"scopes"`
-	Enabled      bool     `json:"enabled"`
-	Domains      []string `json:"domains"`
-	CreatedAt    string   `json:"created_at"`
-	UpdatedAt    string   `json:"updated_at"`
+	ID           string      `json:"id"`
+	OrgID        string      `json:"org_id"`
+	DisplayName  string      `json:"display_name"`
+	IssuerURL    string      `json:"issuer_url"`
+	ClientID     string      `json:"client_id"`
+	ClientSecret string      `json:"client_secret"`
+	Scopes       []string    `json:"scopes"`
+	Enabled      bool        `json:"enabled"`
+	Domains      []ssoDomain `json:"domains"`
+	CreatedAt    string      `json:"created_at"`
+	UpdatedAt    string      `json:"updated_at"`
 }
 
 type putSSODomainsBody struct {
 	Domains []string `json:"domains" maxLength:"253"`
+}
+
+// ssoDomain is an email domain of a connection, with the DNS record that proves its ownership
+// while that is to be done.
+type ssoDomain struct {
+	Domain      string `json:"domain"`
+	Status      string `json:"status" enum:"verified,pending,unchecked" doc:"verified: the record was found. pending: discovery does not use the domain until it is verified. unchecked: this server does not check ownership (SSO_DOMAIN_VERIFICATION=false)."`
+	RecordName  string `json:"record_name,omitempty" doc:"Name of the TXT record to publish. Only while pending."`
+	RecordValue string `json:"record_value,omitempty" doc:"Value of the TXT record to publish. Only while pending."`
+}
+
+type ssoDomainsResponse struct {
+	Domains []ssoDomain `json:"domains"`
 }
 
 type discoverBody struct {
@@ -319,7 +333,7 @@ func (srv *Server) createSSOHandler(w http.ResponseWriter, r *http.Request) {
 		ClientSecret: "***",
 		Scopes:       row.Scopes,
 		Enabled:      row.Enabled,
-		Domains:      []string{},
+		Domains:      []ssoDomain{},
 		CreatedAt:    row.CreatedAt.Format(time.RFC3339),
 		UpdatedAt:    row.UpdatedAt.Format(time.RFC3339),
 	}
@@ -374,9 +388,6 @@ func (srv *Server) getSSOHandler(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	if domains == nil {
-		domains = []string{}
-	}
 
 	resp := ssoResponse{
 		ID:           row.ID.String(),
@@ -387,7 +398,7 @@ func (srv *Server) getSSOHandler(w http.ResponseWriter, r *http.Request) {
 		ClientSecret: "***",
 		Scopes:       row.Scopes,
 		Enabled:      row.Enabled,
-		Domains:      domains,
+		Domains:      srv.ssoDomains(domains),
 		CreatedAt:    row.CreatedAt.Format(time.RFC3339),
 		UpdatedAt:    row.UpdatedAt.Format(time.RFC3339),
 	}
@@ -522,9 +533,6 @@ func (srv *Server) patchSSOHandler(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	if domains == nil {
-		domains = []string{}
-	}
 
 	resp := ssoResponse{
 		ID:           updated.ID.String(),
@@ -535,7 +543,7 @@ func (srv *Server) patchSSOHandler(w http.ResponseWriter, r *http.Request) {
 		ClientSecret: "***",
 		Scopes:       updated.Scopes,
 		Enabled:      updated.Enabled,
-		Domains:      domains,
+		Domains:      srv.ssoDomains(domains),
 		CreatedAt:    updated.CreatedAt.Format(time.RFC3339),
 		UpdatedAt:    updated.UpdatedAt.Format(time.RFC3339),
 	}
@@ -669,10 +677,6 @@ func (srv *Server) putSSODomainsHandler(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if err := srv.store.SetSSOEmailDomains(r.Context(), conn.ID, orgID, domains); err != nil {
-		if isUniqueViolation(err) {
-			writeProblem(w, http.StatusConflict, "domain already claimed by another organization")
-			return
-		}
 		slog.ErrorContext(r.Context(), "sso put domains: store", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
@@ -687,12 +691,19 @@ func (srv *Server) putSSODomainsHandler(w http.ResponseWriter, r *http.Request) 
 		Success:    true,
 	})
 
-	writeJSON(w, http.StatusOK, map[string]any{"domains": domains})
+	stored, err := srv.store.ListSSOEmailDomains(r.Context(), orgID, conn.ID)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "sso put domains: list domains", "error", err)
+		writeProblem(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	writeJSON(w, http.StatusOK, ssoDomainsResponse{Domains: srv.ssoDomains(stored)})
 }
 
 // validateDomain checks that a domain name conforms to RFC 1035 label rules:
 // each label 1–63 chars, alphanumeric + hyphens only, no leading/trailing hyphens,
-// total length ≤ 253, at least two labels, ASCII only.
+// total length ≤ 253, at least two labels, ASCII only. It refuses a public suffix, such as
+// co.uk, whose names belong to many owners.
 func validateDomain(d string) error {
 	if d == "" {
 		return fmt.Errorf("empty")
@@ -719,6 +730,9 @@ func validateDomain(d string) error {
 				return fmt.Errorf("%s contains invalid character %q", d, c)
 			}
 		}
+	}
+	if suffix, icann := publicsuffix.PublicSuffix(d); icann && suffix == d {
+		return fmt.Errorf("%s is a public suffix, under which anyone can register names", d)
 	}
 	return nil
 }
@@ -755,7 +769,7 @@ func (srv *Server) discoverHandler(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusServiceUnavailable, "service unavailable")
 		return
 	}
-	row, err := srv.store.LookupSSOByDomain(r.Context(), domain)
+	row, err := srv.store.LookupSSOByDomain(r.Context(), domain, !srv.cfg.SSODomainVerification)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "discover: lookup", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")

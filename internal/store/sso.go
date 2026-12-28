@@ -1,5 +1,5 @@
 // ABOUTME: Store methods for SSO connection and email domain CRUD.
-// ABOUTME: SSO connections are org-scoped (one per org); email domains are globally unique.
+// ABOUTME: SSO connections are org-scoped (one per org); an email domain is verified for one of them.
 package store
 
 import (
@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
@@ -219,14 +220,22 @@ func (s *Store) DeleteSSOConnection(ctx context.Context, orgID uuid.UUID) (links
 	return linksRemoved, nil
 }
 
-// SetSSOEmailDomains replaces all email domains for a connection (delete all, insert new).
+// SSOEmailDomain is an email domain of an SSO connection. VerifiedAt is null until
+// VerificationToken was found in the domain's DNS.
+type SSOEmailDomain = generated.ListSSOEmailDomainsRow
+
+// SetSSOEmailDomains replaces all email domains of a connection. A domain it had already keeps
+// its token and its verification; one that is removed and added again gets another token.
 func (s *Store) SetSSOEmailDomains(ctx context.Context, connectionID, orgID uuid.UUID, domains []string) error {
 	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		if err := q.DeleteSSOEmailDomains(ctx, connectionID); err != nil {
+		if err := q.DeleteSSOEmailDomainsExcept(ctx, generated.DeleteSSOEmailDomainsExceptParams{
+			SsoConnectionID: connectionID,
+			Kept:            append([]string{}, domains...), // never null, which would match no row
+		}); err != nil {
 			return fmt.Errorf("delete old domains: %w", err)
 		}
 		for _, domain := range domains {
-			if err := q.UpsertSSOEmailDomain(ctx, generated.UpsertSSOEmailDomainParams{
+			if err := q.AddSSOEmailDomain(ctx, generated.AddSSOEmailDomainParams{
 				Domain:          domain,
 				SsoConnectionID: connectionID,
 				OrgID:           orgID,
@@ -239,8 +248,8 @@ func (s *Store) SetSSOEmailDomains(ctx context.Context, connectionID, orgID uuid
 }
 
 // ListSSOEmailDomains returns all domains for a connection, sorted alphabetically.
-func (s *Store) ListSSOEmailDomains(ctx context.Context, orgID, connectionID uuid.UUID) ([]string, error) {
-	var result []string
+func (s *Store) ListSSOEmailDomains(ctx context.Context, orgID, connectionID uuid.UUID) ([]SSOEmailDomain, error) {
+	var result []SSOEmailDomain
 	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
 		var err error
 		result, err = q.ListSSOEmailDomains(ctx, connectionID)
@@ -252,12 +261,43 @@ func (s *Store) ListSSOEmailDomains(ctx context.Context, orgID, connectionID uui
 	return result, nil
 }
 
-// LookupSSOByDomain finds the enabled SSO connection for an email domain.
+// ErrSSODomainTaken reports that an email domain is verified for another SSO connection.
+var ErrSSODomainTaken = errors.New("the email domain is verified for another SSO connection")
+
+// MarkSSOEmailDomainVerified records that token was found in the DNS of a connection's domain.
+// It returns false if the connection no longer has the domain with that token, and
+// ErrSSODomainTaken if the domain is verified for another connection.
+func (s *Store) MarkSSOEmailDomainVerified(ctx context.Context, orgID, connectionID uuid.UUID, domain, token string) (bool, error) {
+	var rows int64
+	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		var err error
+		rows, err = q.MarkSSOEmailDomainVerified(ctx, generated.MarkSSOEmailDomainVerifiedParams{
+			SsoConnectionID:   connectionID,
+			Domain:            domain,
+			VerificationToken: token,
+		})
+		return err
+	})
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.ConstraintName == "sso_email_domains_verified_uq" {
+		return false, ErrSSODomainTaken
+	}
+	if err != nil {
+		return false, fmt.Errorf("mark sso email domain verified: %w", err)
+	}
+	return rows > 0, nil
+}
+
+// LookupSSOByDomain finds the enabled SSO connection an email domain is verified for. With
+// includeUnverified it also finds one that only lists the domain, if none has it verified.
 // Returns (nil, nil) if no match or connection is disabled.
-func (s *Store) LookupSSOByDomain(ctx context.Context, domain string) (*LookupSSOByDomainRow, error) {
+func (s *Store) LookupSSOByDomain(ctx context.Context, domain string, includeUnverified bool) (*LookupSSOByDomainRow, error) {
 	var result *LookupSSOByDomainRow
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		row, err := q.LookupSSOByDomain(ctx, domain)
+		row, err := q.LookupSSOByDomain(ctx, generated.LookupSSOByDomainParams{
+			Domain:            domain,
+			IncludeUnverified: includeUnverified,
+		})
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}

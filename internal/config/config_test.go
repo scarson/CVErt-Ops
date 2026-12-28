@@ -278,6 +278,7 @@ func TestLoad_Defaults(t *testing.T) {
 		{"JWTAlgorithm", cfg.JWTAlgorithm, "HS256"},
 		{"CookieSecure", cfg.CookieSecure, false},
 		{"DBSCEnabled", cfg.DBSCEnabled, true},
+		{"SSODomainVerification", cfg.SSODomainVerification, true},
 		{"Argon2MaxConcurrent", cfg.Argon2MaxConcurrent, 5},
 		// Email
 		{"SMTPHost", cfg.SMTPHost, ""},

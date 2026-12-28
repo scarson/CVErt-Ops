@@ -585,6 +585,17 @@ func setupSSOWithDomains(t *testing.T, db *testutil.TestDB, srv *Server, ts *htt
 	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
 	token = cookieValue(loginResp, "access_token")
 	orgID = reg.OrgID
+	if orgID == "" { // only the first user gets an org by registering
+		created := doCreateOrg(t, ctx, ts, token, "Org of "+email)
+		defer created.Body.Close() //nolint:errcheck,gosec // G104
+		var org struct {
+			OrgID string `json:"org_id"`
+		}
+		if err := json.NewDecoder(created.Body).Decode(&org); err != nil || created.StatusCode != http.StatusCreated {
+			t.Fatalf("create org: got %d (%v), want 201", created.StatusCode, err)
+		}
+		orgID = org.OrgID
+	}
 
 	oid := mustParseUUID(t, orgID)
 	if err := db.UpdateOrgTier(ctx, oid, "enterprise"); err != nil {
@@ -1008,11 +1019,10 @@ func TestSSODomains_AdditionalValidation(t *testing.T) {
 	// GET should return lowercase.
 	getResp := doGetSSO(t, ctx, ts, token, orgID)
 	defer getResp.Body.Close() //nolint:errcheck,gosec
-	var ssoData map[string]any
+	var ssoData ssoResponse
 	json.NewDecoder(getResp.Body).Decode(&ssoData) //nolint:errcheck,gosec
-	domains, _ := ssoData["domains"].([]any)
-	if len(domains) != 1 || domains[0] != "upper.com" {
-		t.Errorf("domain not normalized to lowercase: got %v", domains)
+	if len(ssoData.Domains) != 1 || ssoData.Domains[0].Domain != "upper.com" {
+		t.Errorf("domain not normalized to lowercase: got %v", ssoData.Domains)
 	}
 }
 
@@ -1576,14 +1586,17 @@ func TestSSODomains_SameDomainTwice(t *testing.T) {
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("PUT domains = %d (%v), want 200. Body: %s", resp.StatusCode, err, body)
 	}
-	var answer struct {
-		Domains []string `json:"domains"`
-	}
+	var answer ssoDomainsResponse
 	if err := json.Unmarshal(body, &answer); err != nil {
 		t.Fatalf("decode answer: %v", err)
 	}
-	if want := []string{"b.example.com", "a.example.com"}; !slices.Equal(answer.Domains, want) {
-		t.Errorf("domains in the answer = %v, want %v", answer.Domains, want)
+	want := []string{"a.example.com", "b.example.com"}
+	var answered []string
+	for _, d := range answer.Domains {
+		answered = append(answered, d.Domain)
+	}
+	if !slices.Equal(answered, want) {
+		t.Errorf("domains in the answer = %v, want %v", answered, want)
 	}
 	orgUUID := mustParseUUID(t, orgID)
 	conn, err := db.GetSSOConnection(ctx, orgUUID)
@@ -1594,7 +1607,11 @@ func TestSSODomains_SameDomainTwice(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListSSOEmailDomains: %v", err)
 	}
-	if want := []string{"a.example.com", "b.example.com"}; !slices.Equal(stored, want) {
-		t.Errorf("stored domains = %v, want %v", stored, want)
+	var names []string
+	for _, d := range stored {
+		names = append(names, d.Domain)
+	}
+	if !slices.Equal(names, want) {
+		t.Errorf("stored domains = %v, want %v", names, want)
 	}
 }

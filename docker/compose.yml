@@ -178,6 +178,8 @@ services:
       COOKIE_SECURE:             ${COOKIE_SECURE:-true}
       # Device-bound sessions (DBSC) in Chrome; they need HTTPS, which Caddy serves.
       DBSC_ENABLED:              ${DBSC_ENABLED:-true}
+      # Proof of ownership of SSO email domains by DNS; false is for testing.
+      SSO_DOMAIN_VERIFICATION:   ${SSO_DOMAIN_VERIFICATION:-true}
       REGISTRATION_MODE:         ${REGISTRATION_MODE:-open}
       SHUTDOWN_TIMEOUT_SECONDS:  ${SHUTDOWN_TIMEOUT_SECONDS:-60}
 

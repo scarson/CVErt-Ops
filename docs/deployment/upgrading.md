@@ -198,6 +198,14 @@ Each organization has two addresses of its own for single sign-on: one address p
 
 Only active members of the organization can sign in through its connection.
 
+## Single Sign-On Email Domains
+
+`POST /api/v1/auth/discover` finds an organization's connection by an email domain only after the organization has proven that it controls the domain. The upgrade marks no domain as verified. The app's own login page does not use discovery, so nobody is locked out; a script or portal of yours that calls it gets no connection until the domains are verified.
+
+An owner opens the organization's single sign-on settings, adds the TXT record shown for each domain at the DNS provider, and presses **Verify**. The record can be deleted afterwards. The server must be able to resolve public DNS names. For a test installation, `SSO_DOMAIN_VERIFICATION=false` turns the check off.
+
+A rollback below migration 82 keeps one organization per domain: the one that has it verified, or one of those that list it.
+
 ## Rollback Procedure
 
 If the upgrade fails:

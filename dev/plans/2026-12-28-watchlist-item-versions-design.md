@@ -1,6 +1,6 @@
 # Design and plan: versions on watchlist items, first slice
 
-Date: 2026-12-28. Status: proposed, not built. Scope: `dev/deferred-features.md` section 20 (versions on watchlist items). File references are to `main` at `d65f97ee`.
+Date: 2026-12-28. Status: approved by Sam on 2026-12-28, being built. Scope: `dev/deferred-features.md` section 20 (versions on watchlist items). File references are to `main` at `d65f97ee`.
 
 ## 1. Summary
 
@@ -13,7 +13,7 @@ Date: 2026-12-28. Status: proposed, not built. Scope: `dev/deferred-features.md`
 | List changes | Adding or removing an item with a version has the affected CVEs evaluated on the next batch or EPSS run |
 | Delivery | One pull request, whose last code commits make the API accept a version |
 
-Section 9 holds the decisions that are Sam's.
+Section 9 holds the decisions Sam made.
 
 ## 2. What was checked first
 
@@ -111,10 +111,12 @@ Each is written first and seen to fail.
 8. Agreement and cost measurements, PLAN.md 9.1, 9.2, 10.3, 12.1, 16 and Appendix A, section 20 of `dev/deferred-features.md`, log entry
 9. Full suite and lint, before the pull request leaves draft
 
-## 9. Decisions for Sam
+## 9. Decisions
 
-**A. Should a version that cannot be evaluated alert?** Recommended: yes, and the event's matched item says `cannot_evaluate` with the reason. PLAN.md 9.2 forbids treating it as not affected. Two costs: notification messages cannot say it in this slice, because message content is out of scope, and an alert known only from a CNA record stays open after an upgrade (section 2).
+Sam answered yes to all three on 2026-12-28.
 
-**B. Should filling a list that a rule already uses alert on vulnerabilities already there?** Recommended: yes, for items with a version, as CVE items do. For Mastodon that is about 460 alerts at once, which the channel's debounce window groups into fewer messages. Whoever wants a silent start fills the list first and creates the rule after it, which already works.
+**A. Should a version that cannot be evaluated alert?** Yes, and the event's matched item says `cannot_evaluate` with the reason. PLAN.md 9.2 forbids treating it as not affected. Two costs: notification messages cannot say it in this slice, because message content is out of scope, and an alert known only from a CNA record stays open after an upgrade (section 2).
 
-**C. Should an item with a version match CVEs known only from a CNA package URL?** Recommended: yes, since the result cannot equal the check otherwise. The consequence is odd: `fastify 5.0.0` then matches a CVE that plain `fastify` misses. Plain items stay as they are in this slice, and the gap is recorded as a separate defect to fix.
+**B. Should filling a list that a rule already uses alert on vulnerabilities already there?** Yes, for items with a version, as CVE items do. For Mastodon that is about 460 alerts at once, which the channel's debounce window groups into fewer messages. Whoever wants a silent start fills the list first and creates the rule after it, which already works.
+
+**C. Should an item with a version match CVEs known only from a CNA package URL?** Yes, since the result cannot equal the check otherwise. The consequence is odd: `fastify 5.0.0` then matches a CVE that plain `fastify` misses. Plain items stay as they are in this slice, and the gap is recorded as a separate defect to fix.

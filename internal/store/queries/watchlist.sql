@@ -45,8 +45,8 @@ JOIN watchlists w ON w.id = wi.watchlist_id AND w.deleted_at IS NULL
 WHERE wi.watchlist_id = $1 AND wi.deleted_at IS NULL;
 
 -- name: CreateWatchlistItem :one
-INSERT INTO watchlist_items (watchlist_id, org_id, item_type, ecosystem, package_name, namespace, cpe_normalized, cve_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+INSERT INTO watchlist_items (watchlist_id, org_id, item_type, ecosystem, package_name, namespace, cpe_normalized, cve_id, version)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 RETURNING *;
 
 -- name: LockWatchlist :one
@@ -71,18 +71,19 @@ WHERE id = ANY(sqlc.arg(ids)::uuid[]) AND org_id = sqlc.arg(org_id) AND deleted_
 -- Inserts many items in one statement. Each array holds one value per item, with an
 -- empty string for a column the item type does not use. A multi-row VALUES list would
 -- exceed the 65535 parameter limit at the replace cap.
-INSERT INTO watchlist_items (watchlist_id, org_id, item_type, ecosystem, package_name, namespace, cpe_normalized, cve_id)
+INSERT INTO watchlist_items (watchlist_id, org_id, item_type, ecosystem, package_name, namespace, cpe_normalized, cve_id, version)
 SELECT sqlc.arg(watchlist_id), sqlc.arg(org_id), u.item_type::watchlist_item_type,
        NULLIF(u.ecosystem, ''), NULLIF(u.package_name, ''), NULLIF(u.namespace, ''),
-       NULLIF(u.cpe_normalized, ''), NULLIF(u.cve_id, '')
+       NULLIF(u.cpe_normalized, ''), NULLIF(u.cve_id, ''), NULLIF(u.version, '')
 FROM ROWS FROM (
     unnest(sqlc.arg(item_types)::text[]),
     unnest(sqlc.arg(ecosystems)::text[]),
     unnest(sqlc.arg(package_names)::text[]),
     unnest(sqlc.arg(namespaces)::text[]),
     unnest(sqlc.arg(cpes)::text[]),
-    unnest(sqlc.arg(cve_ids)::text[])
-) AS u(item_type, ecosystem, package_name, namespace, cpe_normalized, cve_id);
+    unnest(sqlc.arg(cve_ids)::text[]),
+    unnest(sqlc.arg(versions)::text[])
+) AS u(item_type, ecosystem, package_name, namespace, cpe_normalized, cve_id, version);
 
 -- name: GetWatchlistItem :one
 SELECT wi.* FROM watchlist_items wi

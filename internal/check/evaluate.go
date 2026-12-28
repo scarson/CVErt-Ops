@@ -507,13 +507,11 @@ func dotNetSDKVersion(item Item) bool {
 	return len(strings.TrimLeft(digits, "0")) >= len(strconv.Itoa(sdkFeatureBand))
 }
 
-// evaluateAdvisory decides one advisory's verdict for an item and, unless it is
-// NotAffected, builds its listed form. It returns the outcome, whose failure
-// flags item status reads. The range limit is applied before any row is read,
-// so an oversized entry costs no comparisons, and its reason is kept over the
-// nearby-name rule's.
-func evaluateAdvisory(m *workMeter, item Item, id string, a *advisoryRows, enrichment map[string]CVEEnrichment,
-	limits Limits, epssThreshold float64) (Advisory, Outcome) {
+// decideAdvisory decides one advisory's verdict for an item. The range limit is
+// applied before any row is read, so an oversized entry costs no comparisons,
+// and its reason is kept over the nearby-name rule's. The caller discards the
+// outcome when m.Err is non-nil afterwards.
+func decideAdvisory(m *workMeter, item Item, id string, a *advisoryRows, limits Limits) Outcome {
 	var out Outcome
 	switch {
 	case len(a.packages)+len(a.cpes)+a.cpesBelow+CNARangeCount(a.cna) > limits.AdvisoryRanges:
@@ -532,7 +530,15 @@ func evaluateAdvisory(m *workMeter, item Item, id string, a *advisoryRows, enric
 		out.Verdict, out.Reason = CannotEvaluate, ReasonCNANameUncertain
 		out.Matched, out.Candidates = nil, nil
 	}
-	out = withFailureReason(slog.Default(), id, out)
+	return withFailureReason(slog.Default(), id, out)
+}
+
+// evaluateAdvisory decides one advisory's verdict for an item and, unless it is
+// NotAffected, builds its listed form. It returns the outcome, whose failure
+// flags item status reads.
+func evaluateAdvisory(m *workMeter, item Item, id string, a *advisoryRows, enrichment map[string]CVEEnrichment,
+	limits Limits, epssThreshold float64) (Advisory, Outcome) {
+	out := decideAdvisory(m, item, id, a, limits)
 	if out.Verdict == NotAffected {
 		return Advisory{}, out
 	}

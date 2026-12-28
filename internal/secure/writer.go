@@ -277,9 +277,9 @@ func countStored(event Event) {
 // logWriteFailure logs all of an event that could not be stored, and counts it.
 func logWriteFailure(ctx context.Context, event Event, err error) {
 	// As JSON, a value in the details cannot look like another detail in the text log format.
-	details := slog.Any("details", event.Details)
+	var details any = event.Details
 	if encoded, err := json.Marshal(event.Details); err == nil {
-		details = slog.Any("details", json.RawMessage(encoded))
+		details = json.RawMessage(encoded)
 	}
 	slog.ErrorContext(ctx, "security event write failed",
 		"event_type", event.Type,
@@ -288,7 +288,7 @@ func logWriteFailure(ctx context.Context, event Event, err error) {
 		"actor_email", event.ActorEmail,
 		"actor_user_id", event.UserID,
 		"event_org_id", event.OrgID,
-		details,
+		"details", details,
 		"error", err,
 	)
 	metrics.SecurityEventsWriteFailed.Inc()

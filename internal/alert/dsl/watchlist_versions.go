@@ -116,16 +116,19 @@ func ChangedVersionCandidatesSQL() string {
                     AND GREATEST(wi.created_at, wi.deleted_at) > ?`)
 }
 
-// MatchesWithoutVersion returns a condition on the cves row that holds when the rule's
-// watchlists need no version decision for the CVE: the rule has none, none of them holds an
-// item with a version, or an item without one matches. Where the condition is false, a CVE
-// that Where selects matches only if store.WatchlistVersionMatches says so.
-func (c *CompiledRule) MatchesWithoutVersion() sq.Sqlizer {
+// HoldsVersions returns a condition that holds when some watchlist of the rule holds an item
+// with a version. A CVE that Where selects is then only a candidate: store.VersionMismatches
+// says which of them do not match.
+func (c *CompiledRule) HoldsVersions() sq.Sqlizer {
 	if len(c.WatchlistIDs) == 0 {
-		return sq.Expr("TRUE")
+		return sq.Expr("FALSE")
 	}
-	ids := pq.Array(c.WatchlistIDs)
+	return sq.Expr(`EXISTS (SELECT 1 `+VersionedItemsSQL()+`)`, pq.Array(c.WatchlistIDs), c.OrgID)
+}
+
+// MatchesWithoutVersion returns the condition, on the cves row, that the CVE matches an item
+// without a version of the rule's watchlists, which must not be none.
+func (c *CompiledRule) MatchesWithoutVersion() sq.Sqlizer {
 	plain := plainWatchlistExpr(c.WatchlistIDs, c.OrgID, true)
-	return sq.Expr(`(NOT EXISTS (SELECT 1 `+VersionedItemsSQL()+`) OR `+plain.sql+`)`,
-		append([]any{ids, c.OrgID}, plain.args...)...)
+	return sq.Expr(plain.sql, plain.args...)
 }

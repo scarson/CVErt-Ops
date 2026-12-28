@@ -445,25 +445,28 @@ Recorded on 2026-12-28.
 
 ## 20. Versions on Watchlist Items
 
-A package item on a watchlist says "we use Django" and not which version (PLAN.md §9.1), so alerts fire for versions the org does not run. Tested on 2026-12-25 with the 1,920 components of Mastodon 4.0.2: 983 CVEs named a watched package and 461 affected the locked version. The test corpus had no NVD or GHSA data, so a full ingest will give other numbers.
+**The first slice is built** (2026-12-28): package items of language ecosystems take a version or a package URL, and match only what the version check lists for it. PLAN.md §9.2 ("Items with a version") has the rules, `dev/plans/2026-12-28-watchlist-item-versions-design.md` the design and Sam's decisions, and the implementation log the measurements.
 
-**First slice:** an optional version, or a package URL that holds one, on package items of language ecosystems such as npm and PyPI.
-- An item with no version behaves as it does now.
-- An item with a version matches only the CVEs that `POST /orgs/{org_id}/check` would call affected or cannot evaluate, by the rules of PLAN.md §9.2.
-- A version on a Linux distribution package or a CPE item is refused until it is supported. Accepting and ignoring it would mislead.
-- Done when the open alerts for Mastodon 4.0.2 equal what the check answers; upgrading a package past its fix closes its alerts, and putting the old version back reopens them.
-
-**Findings from reading the code (2026-12-28):**
-- **Two versions of one package:** `watchlist_items_pkg_uq` allows one item per watchlist, ecosystem and package name. A lockfile can hold two versions of one npm package, so the version joins the item's identity.
-- **Five places decide whether a list matches a CVE:** alert evaluation (`matchCandidates`), the dry run, its look-back, digests (`dsl.WatchlistCVESetSQL`) and the matched items on an alert event (`alertEventWatchlistMatchesSQL`). All must apply the version, or a digest contradicts the alerts. SQL cannot compare versions by ecosystem, so the SQL match selects candidates and `internal/version` decides.
-- **Re-check when a list changes:** only CVE items cause one today (PLAN.md §9.2). Items with a version need it too, or an upgrade closes no alert until the CVE next changes. The reason for leaving packages out, a flood of old CVEs, is weaker once versions filter them.
-
-**Possible later slices:** filling a list from a CycloneDX or Trivy file with `cvert`; Linux packages; CPE products such as nginx; a version column in the SPA, and the package, version and fix in the message.
+**Possible later slices:**
+- Filling a list from a CycloneDX or Trivy file with `cvert`.
+- Linux packages. An item can name a distribution without a release, and one version has a meaning only within a release.
+- CPE products such as nginx.
+- The version in the SPA, which shows two versions of a package as two equal rows, and the package, version and fix in messages, with a mark for a match that is not confirmed.
 
 **Relation to earlier decisions.** This is not the inventory that the client design left out (`dev/plans/2026-11-13-api-client-cli-and-mcp-server-design.md` section 1): it stores no hosts and tracks no findings. Importing a whole software list comes closer to it, so check the reason for that decision before that slice. A list with versions is also smaller than the `software_assets` tables of §2.5, which build history, a dependency tree or VEX would need.
 
-**Open questions:** whether a version that cannot be evaluated alerts, marked as not confirmed; whether filling a list that a rule already uses alerts on vulnerabilities already there, as CVE items do.
+Recorded on 2026-12-28.
+
+*Pickable when:* any time; each slice is independent of the others.
+
+## 21. Defect: Package Items Without a Version Miss CVEs Known Only From a CNA Package URL
+
+`POST /check` looks a package up in `cve_affected_packages` and by the CNA's package URL (`cve_cna_affected.package_key`). Rules, digests and event listings look up a watchlist item without a version in the first alone. So a CVE whose only link to a package is the package URL in its CVE record is listed by the check and by an item with a version, and never alerts for an item without one. In the test corpus, CVE-2026-107832 names `npm/fastify` this way.
+
+The usual cause is a CVE that no GHSA or OSV record covers yet, so the alert is missing or late rather than wrong. An alert rule condition on `affected.package` has the same gap.
+
+**Fix:** match items without a version by package key too, in `watchlistExpr`, `dsl.WatchlistCVESetSQL` and the matched items of an event. Such an item can name a distribution, whose packages have no key, and the ecosystem of an item covers its suffixed forms. Measure the statements again (implementation-pitfalls.md DB-27 and DB-30). Decide at the same time whether `affected.package` follows.
 
 Recorded on 2026-12-28.
 
-*Pickable when:* any time for the first slice; it depends on nothing that is not built. The agent skill of §19 needs it to work from alerts.
+*Pickable when:* any time.

@@ -1,6 +1,6 @@
 # Design and plan: versions on watchlist items, first slice
 
-Date: 2026-12-28. Status: approved by Sam on 2026-12-28, being built. Scope: `dev/deferred-features.md` section 20 (versions on watchlist items). File references are to `main` at `d65f97ee`.
+Date: 2026-12-28. Status: approved by Sam and built on 2026-12-28. Results: `dev/implementation-log/`, entry "Versions on watchlist items". Scope: `dev/deferred-features.md` section 20 (versions on watchlist items). File references are to `main` at `d65f97ee`.
 
 ## 1. Summary
 
@@ -66,14 +66,16 @@ The version joins `watchlistItemIdentity`, so a whole-list replace treats a chan
 
 **The shared reader.** One function takes a transaction, an org, watchlist IDs and CVE IDs. It returns, per CVE, the items with a version that match and each one's verdict. It reads only those CVEs' rows for listed names, never the whole-request read of the check. It runs in the caller's transaction, so the check of a match as its event is written (implementation-pitfalls.md NOTIFY-31, writes from an earlier reading) applies the version without further work.
 
-**The candidate query.** `watchlistExpr` keeps today's conditions for items without a version. For items with one it selects by name, and by CNA package key. A selected column says whether the CVE already matches through an item without a version, a CPE or a CVE ID. Only the other CVEs go to the shared reader. A list with no versions pays one existence test per statement.
+**The candidate query.** `watchlistExpr` keeps today's conditions for items without a version. For items with one it selects by name, and by CNA package key. A selected column says whether the rule's lists hold any version. If they do, a second statement finds the candidates that no other item matches, and those go to the shared reader. A list with no versions pays one existence test per statement.
 
 | Place | Change |
 |---|---|
 | Alert evaluation | `matchCandidates` drops the CVEs the reader does not confirm. The realtime, batch, EPSS and activation paths and the check at the write all go through it. |
 | Dry run and look-back | The same step after the candidate query |
 | Digest | The statement sorts, counts and stops at 500 rows, so the version must be decided before it. A first statement finds the changed CVEs that match only through items with a version. The reader decides, and the digest statement takes the confirmed IDs as a parameter. |
-| Matched items on an event | SQL lists the candidates with their versions. The reader then removes those that do not match, for the page's CVEs in one call. |
+| Matched items on an event | SQL lists the matching items without a version. The reader adds those with one, for the page's CVEs in one call. |
+
+**Where a CVE's rows are needed.** The reader takes the CVEs' package rows and CNA rows for listed names in two statements, then the items those name, and hands them to `check.Matches`, which shares `decideAdvisory` with the endpoint.
 
 **The dry run's cap.** The 5,000 cap goes on counting candidates before the version decision, and a result over it stays `partial` with no matches. Regex conditions behave this way already, and evaluation never reaches the cap, because it works in chunks. All of Mastodon has about 1,000 candidates. The field descriptions will say that the cap counts CVEs before versions are compared.
 

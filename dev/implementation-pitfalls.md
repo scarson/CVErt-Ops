@@ -2816,7 +2816,7 @@ status, err := version.Check("Ubuntu:26.04:LTS", "8.5.4-0ubuntu1.4",
 
 **The Lesson:** Version ordering belongs to the ecosystem, not to a format the versions happen to resemble. Never use `strings.Compare`, `<`, or `>` on version strings, and never apply one ecosystem's rules to another. When the answer gates a security decision, a parser's success is not evidence the input was a version: check what it does with garbage before trusting it, and make "I cannot tell" a result rather than letting it fall through to "not affected".
 
-**Status:** Implemented in `internal/version`. No caller yet: watchlists and the DSL have no version fields, and no check endpoint exists.
+**Status:** Implemented in `internal/version`. The version check endpoint and watchlist items with a version use it through `internal/check`; the DSL has no version field.
 
 ---
 

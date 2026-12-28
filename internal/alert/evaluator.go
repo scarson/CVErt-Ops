@@ -38,9 +38,9 @@ type cveSummary struct {
 	// Description is matched as stored: regex PostFilters ignore case unless
 	// their pattern turns that off (dsl.compileRegex).
 	Description string
-	// MatchesWithoutVersion is dsl.CompiledRule.MatchesWithoutVersion's answer. Where it is
-	// false, the CVE is a candidate that confirmVersions decides.
-	MatchesWithoutVersion bool
+	// HoldsVersions is dsl.CompiledRule.HoldsVersions's answer: the rule's watchlists hold an
+	// item with a version, so confirmVersions decides whether the CVE matches.
+	HoldsVersions bool
 }
 
 // summary returns c, for code that takes any candidate type a cveSummary is embedded in.
@@ -925,29 +925,21 @@ func (e *Evaluator) matchCandidates(ctx context.Context, tx *sql.Tx, compiled *d
 
 // confirmVersions returns the candidates that match the rule's watchlists. The candidate query
 // also selects each CVE that names the package of an item with a version, because SQL cannot
-// order versions. Those are kept only if store.WatchlistVersionMatches, reading in tx, finds an
-// item that matches.
+// order versions. store.VersionMismatches, reading in tx, tells those that do not match.
 func confirmVersions[T interface{ summary() cveSummary }](ctx context.Context, tx *sql.Tx, compiled *dsl.CompiledRule, candidates []T) ([]T, error) {
-	var undecided []string
-	for _, c := range candidates {
-		if s := c.summary(); !s.MatchesWithoutVersion {
-			undecided = append(undecided, s.CVEID)
-		}
-	}
-	if len(undecided) == 0 {
+	// Every row of one statement has the same answer.
+	if len(candidates) == 0 || !candidates[0].summary().HoldsVersions {
 		return candidates, nil
 	}
-	matches, err := store.WatchlistVersionMatches(ctx, tx, compiled.OrgID, compiled.WatchlistIDs, undecided)
+	ids := make([]string, len(candidates))
+	for i, c := range candidates {
+		ids[i] = c.summary().CVEID
+	}
+	mismatches, err := store.VersionMismatches(ctx, tx, compiled, ids)
 	if err != nil {
 		return nil, err
 	}
-	var confirmed []T
-	for _, c := range candidates {
-		if s := c.summary(); s.MatchesWithoutVersion || len(matches[s.CVEID]) > 0 {
-			confirmed = append(confirmed, c)
-		}
-	}
-	return confirmed, nil
+	return slices.DeleteFunc(candidates, func(c T) bool { return mismatches[c.summary().CVEID] }), nil
 }
 
 // recheckOf returns the recheck with which the store judges the rule's matches again in the
@@ -1139,7 +1131,7 @@ func (e *Evaluator) queryCandidates(
 	source := candidateQuerySource{ruleID: compiled.RuleID, orgID: orgID, path: path}
 	return runCandidateQuery(ctx, tx, e.log, source, e.maxCandidates, query, args, func(rows *sql.Rows) (cveSummary, error) {
 		var s cveSummary
-		err := rows.Scan(&s.CVEID, &s.MaterialHash, &s.Description, &s.MatchesWithoutVersion)
+		err := rows.Scan(&s.CVEID, &s.MaterialHash, &s.Description, &s.HoldsVersions)
 		return s, err
 	})
 }
@@ -1166,7 +1158,7 @@ func (e *Evaluator) queryEvaluationCandidates(
 		var cvssV3, cvssV4, epss sql.NullFloat64
 		var exploitAvailable, inCISAKEV bool
 		if err := rows.Scan(&m.CVEID, &m.MaterialHash, &m.Description,
-			&severity, &cvssV3, &cvssV4, &epss, &exploitAvailable, &inCISAKEV, &m.MatchesWithoutVersion); err != nil {
+			&severity, &cvssV3, &cvssV4, &epss, &exploitAvailable, &inCISAKEV, &m.HoldsVersions); err != nil {
 			return m, err
 		}
 		payload, err := json.Marshal(store.NewCVESnapshot(m.CVEID, severity, cvssV3, cvssV4, epss,
@@ -1276,7 +1268,7 @@ var evaluationColumns = slices.Concat(candidateColumns, []string{
 })
 
 // candidateSelect builds a candidate statement selecting columns and then
-// compiled.MatchesWithoutVersion: the rule's WHERE
+// compiled.HoldsVersions: the rule's WHERE
 // predicate for candidateIDs, the rejected/withdrawn filter, the outer filter on
 // candidateIDs when there are any, the predicates in narrowing, and a LIMIT one past
 // maxCandidates.
@@ -1293,7 +1285,7 @@ func candidateSelect(compiled *dsl.CompiledRule, candidateIDs []string, columns 
 	combined = append(combined, narrowing...)
 	sb := psql.
 		Select(columns...).
-		Column(compiled.MatchesWithoutVersion()).
+		Column(compiled.HoldsVersions()).
 		From("cves")
 	for _, j := range compiled.Joins {
 		sb = sb.Join(j)

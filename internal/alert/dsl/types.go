@@ -68,8 +68,8 @@ type predicate struct {
 
 // Where returns the rule's WHERE predicate (no FROM, no LIMIT): its conditions
 // combined by Logic, and the watchlist pre-filter ANDed on when the rule has one.
-// It returns nil for a rule with neither. A CVE it selects that MatchesWithoutVersion does
-// not hold for is only a candidate (store.WatchlistVersionMatches). A set condition repeats candidateIDs
+// It returns nil for a rule with neither. The CVEs it selects are
+// only candidates where HoldsVersions holds. A set condition repeats candidateIDs
 // inside each of its branches (pitfall DB-27); callers that have candidate IDs
 // also filter cves.cve_id on them themselves.
 //

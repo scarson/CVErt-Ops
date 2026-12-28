@@ -101,6 +101,38 @@ func WatchlistVersionMatches(ctx context.Context, tx *sql.Tx, orgID uuid.UUID, w
 	return byCVE, nil
 }
 
+// VersionMismatches returns those of cveIDs that match none of the rule's watchlists: they
+// match no item without a version, and WatchlistVersionMatches finds none with one. The rule
+// must have a watchlist, and cveIDs are CVEs that its query selected. It reads in tx, as
+// WatchlistVersionMatches does.
+func VersionMismatches(ctx context.Context, tx *sql.Tx, rule *dsl.CompiledRule, cveIDs []string) (map[string]bool, error) {
+	mismatches := make(map[string]bool)
+	var undecided []string
+	err := queryEach(ctx, tx, sq.Select("cves.cve_id").From("cves").
+		Where("cves.cve_id = ANY(?)", pq.Array(cveIDs)).
+		Where(sq.ConcatExpr("NOT ", rule.MatchesWithoutVersion())),
+		func(rows *sql.Rows) error {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			undecided = append(undecided, id)
+			mismatches[id] = true
+			return nil
+		})
+	if err != nil {
+		return nil, fmt.Errorf("read CVEs that need a version decision: %w", err)
+	}
+	matches, err := WatchlistVersionMatches(ctx, tx, rule.OrgID, rule.WatchlistIDs, undecided)
+	if err != nil {
+		return nil, err
+	}
+	for id := range matches {
+		delete(mismatches, id)
+	}
+	return mismatches, nil
+}
+
 // WatchlistVersionChange is what a change of a watchlist's items with a version means for the
 // CVEs of their packages.
 type WatchlistVersionChange struct {

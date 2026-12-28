@@ -351,11 +351,3 @@ ORDER BY vendor, product, package_name, collection_url, default_status, versions
 SELECT cve_id, severity, cvss_v3_score, cvss_v4_score, epss_score,
        description_primary, exploit_available, in_cisa_kev, status
 FROM cves WHERE cve_id = $1;
-
--- name: ListCVEs :many
--- Base list query — dynamic WHERE and ORDER BY built by squirrel in the
--- store layer. This static query handles the no-filter paginated case.
-SELECT c.*
-FROM cves c
-ORDER BY c.date_modified_canonical DESC, c.cve_id
-LIMIT $1 OFFSET $2;

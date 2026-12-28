@@ -180,51 +180,6 @@ func (s *Store) AdminGetOrgByID(ctx context.Context, orgID uuid.UUID) (*generate
 	return &org, nil
 }
 
-// AdminUpdateOrgTier updates the tier for an organization.
-func (s *Store) AdminUpdateOrgTier(ctx context.Context, orgID uuid.UUID, tier string) (*generated.Organization, error) {
-	var org generated.Organization
-	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		var err error
-		org, err = q.AdminUpdateOrgTier(ctx, generated.AdminUpdateOrgTierParams{
-			ID:   orgID,
-			Tier: tier,
-		})
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &org, nil
-}
-
-// AdminSuspendOrg sets suspended_at on an organization.
-func (s *Store) AdminSuspendOrg(ctx context.Context, orgID uuid.UUID) (*generated.Organization, error) {
-	var org generated.Organization
-	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		var err error
-		org, err = q.AdminSuspendOrg(ctx, orgID)
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &org, nil
-}
-
-// AdminUnsuspendOrg clears suspended_at on an organization.
-func (s *Store) AdminUnsuspendOrg(ctx context.Context, orgID uuid.UUID) (*generated.Organization, error) {
-	var org generated.Organization
-	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		var err error
-		org, err = q.AdminUnsuspendOrg(ctx, orgID)
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &org, nil
-}
-
 // AdminOrgUsage holds resource counts for a single organization.
 type AdminOrgUsage struct {
 	Rules      int64 `json:"rules"`

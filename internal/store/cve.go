@@ -1,5 +1,5 @@
 // ABOUTME: Store methods for CVE reads, search, and EPSS. Write path is in the merge pipeline.
-// ABOUTME: ListCVEs and SearchCVEs handle pagination; GetCVEDetail fetches child tables sequentially.
+// ABOUTME: SearchCVEs handles pagination; GetCVEDetail fetches child tables sequentially.
 package store
 
 import (
@@ -103,13 +103,6 @@ func (s *Store) GetCVEVersionRanges(ctx context.Context, cveID string) ([]genera
 		return nil, nil, fmt.Errorf("get CNA affected: %w", err)
 	}
 	return matches, cnaAffected, nil
-}
-
-// ListCVEs returns a page of CVE rows ordered by date_modified_canonical desc,
-// cve_id. This is the base query for the no-filter paginated case; the API
-// layer uses squirrel for dynamic filter queries.
-func (s *Store) ListCVEs(ctx context.Context, limit, offset int32) ([]generated.CVE, error) {
-	return s.q.ListCVEs(ctx, generated.ListCVEsParams{Limit: limit, Offset: offset})
 }
 
 // GetCVESources returns all source rows for the given CVE, ordered by

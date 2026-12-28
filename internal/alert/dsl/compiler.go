@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -148,6 +149,8 @@ func Compile(r Rule, ruleID uuid.UUID, dslVersion int, orgID uuid.UUID, watchlis
 		IsEPSSOnly:   isEPSSOnly,
 		HasEPSS:      hasEPSSCond,
 		HasWatchlist: len(watchlistIDs) > 0,
+		WatchlistIDs: watchlistIDs,
+		OrgID:        orgID,
 	}, nil
 }
 
@@ -190,8 +193,16 @@ func compileProducts(c Condition) ([]check.ProductRef, error) {
 	return refs, nil
 }
 
-// watchlistExpr builds the EXISTS subquery that restricts results to CVEs matching at least
-// one item in the given watchlists. orgID is embedded explicitly because worker transactions
+// watchlistExpr restricts results to CVEs that match at least one item without a version in
+// the given watchlists, or name the package of one with a version (versionCandidateExpr).
+func watchlistExpr(watchlistIDs []uuid.UUID, orgID uuid.UUID, hasCandidates bool) sq.Sqlizer {
+	plain := plainWatchlistExpr(watchlistIDs, orgID, hasCandidates)
+	versioned := versionCandidateExpr(watchlistIDs, orgID, hasCandidates)
+	return sq.Expr(`(`+plain.sql+` OR `+versioned.sql+`)`, slices.Concat(plain.args, versioned.args)...)
+}
+
+// plainWatchlistExpr builds the EXISTS subquery that restricts results to CVEs matching at least
+// one item without a version in the given watchlists. orgID is embedded explicitly because worker transactions
 // use bypass_rls and do not rely on app.org_id being set.
 //
 // Each item type has its own EXISTS so the planner can use that type's partial index. A
@@ -209,7 +220,7 @@ func compileProducts(c Condition) ([]check.ProductRef, error) {
 //
 // A package item's ecosystem matches a stored ecosystem that equals it or starts with it
 // followed by a colon, so "Debian" covers every Debian release.
-func watchlistExpr(watchlistIDs []uuid.UUID, orgID uuid.UUID, hasCandidates bool) sq.Sqlizer {
+func plainWatchlistExpr(watchlistIDs []uuid.UUID, orgID uuid.UUID, hasCandidates bool) sqlPart {
 	ids := pq.Array(watchlistIDs)
 	args := []any{ids, orgID, ids, orgID, ids, orgID, ids, orgID, ids, orgID, ids, orgID}
 	packageMatch := watchlistsPackageMatchSQL("cap")
@@ -226,7 +237,7 @@ func watchlistExpr(watchlistIDs []uuid.UUID, orgID uuid.UUID, hasCandidates bool
           AND ` + cpeMatch
 		args = append(args, ids, orgID, ids, orgID, ids, orgID, ids, orgID)
 	}
-	return sq.Expr(`(
+	return sqlPart{sql: `(
     EXISTS (
         SELECT 1 FROM watchlist_items wi
         WHERE wi.watchlist_id = ANY(?)
@@ -235,18 +246,18 @@ func watchlistExpr(watchlistIDs []uuid.UUID, orgID uuid.UUID, hasCandidates bool
           AND wi.deleted_at IS NULL
           AND wi.cve_id       = cves.cve_id
     )
-    OR (EXISTS (SELECT 1 `+liveItemsSQL("package")+`) AND EXISTS (
+    OR (EXISTS (SELECT 1 ` + plainPackageItemsSQL() + `) AND EXISTS (
         SELECT 1 FROM cve_affected_packages cap
-        CROSS JOIN LATERAL `+coveringEcosystemsSQL("cap")+`
+        CROSS JOIN LATERAL ` + coveringEcosystemsSQL("cap") + `
         WHERE cap.cve_id = cves.cve_id
-          AND `+packageMatch+`
+          AND ` + packageMatch + `
     ))
-    OR (EXISTS (SELECT 1 `+liveItemsSQL("cpe")+`) AND EXISTS (
+    OR (EXISTS (SELECT 1 ` + liveItemsSQL("cpe") + `) AND EXISTS (
         SELECT 1 FROM cve_affected_cpes cac
         WHERE cac.cve_id = cves.cve_id
-          AND `+cpeMatch+`
+          AND ` + cpeMatch + `
     ))
-)`, args...)
+)`, args: args}
 }
 
 // WatchlistPackageMatchSQL is the condition under which the cve_affected_packages row
@@ -289,7 +300,7 @@ func splitEcosystemSQL(stored string) string {
 
 // watchlistsPackageMatchSQL is the condition under which the cve_affected_packages row
 // aliased pkg, joined with its coveringEcosystemsSQL, matches at least one live package item
-// of a set of watchlists by WatchlistPackageMatchSQL's comparison. Its placeholders are
+// without a version of a set of watchlists by WatchlistPackageMatchSQL's comparison. Its placeholders are
 // liveItemsSQL's.
 //
 // Each covering ecosystem is looked up, with the package's name, in a hash table of the
@@ -314,7 +325,7 @@ func watchlistsPackageMatchSQL(pkg string) string {
 
 // watchlistsPackageNameSQL is a condition that every cve_affected_packages row matched by
 // watchlistsPackageMatchSQL satisfies: the row, aliased pkg, has the name of some live
-// package item of the set of watchlists, folded alike. Its placeholders are liveItemsSQL's.
+// package item without a version of the set of watchlists, folded alike. Its placeholders are liveItemsSQL's.
 //
 // Over the whole corpus it leaves few packages whose ecosystem has to be taken apart.
 func watchlistsPackageNameSQL(pkg string) string {
@@ -323,7 +334,7 @@ func watchlistsPackageNameSQL(pkg string) string {
           ))::int = 1`
 }
 
-// foldedPackageItemsSQL selects the names of the live package items of a set of watchlists,
+// foldedPackageItemsSQL selects the names of the live package items without a version of a set of watchlists,
 // folded as ecosystem.FoldedNameSQL folds the name of a stored package, after columns: other
 // columns of item, each followed by a comma. item.ecosystem is the item's ecosystem in lower
 // case. item.separators_collapsed says by which of the two rules the name is folded, which the
@@ -342,7 +353,7 @@ func foldedPackageItemsSQL(columns string) string {
                   FROM (
                       SELECT lower(wi.ecosystem) AS ecosystem, wi.package_name,
                              unnest(CASE WHEN lower(wi.ecosystem) = lower('PyPI') THEN '{true,false}'::boolean[] ELSE '{false}'::boolean[] END) AS separators_collapsed
-                      ` + liveItemsSQL("package") + `
+                      ` + plainPackageItemsSQL() + `
                         AND (wi.package_name IS NOT NULL)::int = 1
                   ) item`
 }
@@ -380,6 +391,13 @@ func liveItemsSQL(itemType string) string {
                     AND wi.org_id       = ?
                     AND wi.item_type    = '` + itemType + `'
                     AND wi.deleted_at IS NULL`
+}
+
+// plainPackageItemsSQL reads the live package items without a version, aliased wi, of a set of
+// watchlists. Its placeholders are liveItemsSQL's.
+func plainPackageItemsSQL() string {
+	return liveItemsSQL("package") + `
+                    AND wi.version IS NULL`
 }
 
 // watchlistsCPEMatchSQL is the condition under which the cve_affected_cpes row aliased cpe

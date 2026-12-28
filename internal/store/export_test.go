@@ -85,4 +85,4 @@ func EncodeDSLCursor(sortDate time.Time, cveID string) (string, error) {
 func (r *DigestRun) Tx() *sql.Tx { return r.tx }
 
 // DigestStatement returns the statement of q and its arguments, for tests that read its plan.
-func DigestStatement(q DigestQuery) (string, []any, error) { return digestStatement(q) }
+func DigestStatement(q DigestQuery) (string, []any, error) { return digestStatement(q, nil) }

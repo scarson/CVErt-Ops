@@ -77,8 +77,8 @@ type SeverityCounts struct {
 // at now, in tx. now is the dry-run's clock reading, taken by DryRunRule before its
 // first query. The candidate query adds the window, cves.date_published between since
 // and now, to the rule's predicate, so CVEs published after now (feeds send future
-// dates) do not count toward the candidate cap; the regex post-filters apply in Go, and
-// aggregateLookback checks the window again. Over the candidate cap it reports partial
+// dates) do not count toward the candidate cap; the regex post-filters and the
+// versions of watchlist items apply in Go, and aggregateLookback checks the window again. Over the candidate cap it reports partial
 // with no counts (fail closed). orgID attributes a candidate-cap warning.
 func (e *Evaluator) dryRunLookback(ctx context.Context, tx *sql.Tx, compiled *dsl.CompiledRule, orgID uuid.UUID, days int, now time.Time) (*LookbackResult, error) {
 	since := lookbackSince(now, days)
@@ -91,7 +91,7 @@ func (e *Evaluator) dryRunLookback(ctx context.Context, tx *sql.Tx, compiled *ds
 	candidates, partial, err := runCandidateQuery(ctx, tx, e.log, source, e.maxCandidates, query, args,
 		func(rows *sql.Rows) (dryRunCandidate, error) {
 			var c dryRunCandidate
-			err := rows.Scan(&c.CVEID, &c.MaterialHash, &c.Description, &c.DatePublished, &c.Severity, &c.InCISAKEV)
+			err := rows.Scan(&c.CVEID, &c.MaterialHash, &c.Description, &c.DatePublished, &c.Severity, &c.InCISAKEV, &c.MatchesWithoutVersion)
 			return c, err
 		})
 	if err != nil {
@@ -100,7 +100,10 @@ func (e *Evaluator) dryRunLookback(ctx context.Context, tx *sql.Tx, compiled *ds
 	if partial {
 		return &LookbackResult{Days: days, Since: since, Basis: LookbackBasis, Partial: true}, nil
 	}
-	matched := dsl.ApplyPostFilters(candidates, compiled.PostFilters, compiled.Logic)
+	matched, err := confirmVersions(ctx, tx, compiled, dsl.ApplyPostFilters(candidates, compiled.PostFilters, compiled.Logic))
+	if err != nil {
+		return nil, err
+	}
 	return aggregateLookback(matched, days, now), nil
 }
 

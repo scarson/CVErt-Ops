@@ -266,3 +266,10 @@ func ReleaseStreams(ecosystem string) []string {
 	}
 	return []string{ecosystem, "Ubuntu:Pro:" + m[1]}
 }
+
+// ReleaseStreamsSQL returns a SQL array of the ecosystems ReleaseStreams gives for the
+// ecosystem in a column that names no distribution release.
+func ReleaseStreamsSQL(ecosystemColumn string) string {
+	streams := `ARRAY['` + packagist + `', '` + DrupalPackages + `']`
+	return fmt.Sprintf(`CASE WHEN %s = ANY(%s) THEN %s ELSE ARRAY[%s] END`, ecosystemColumn, streams, streams, ecosystemColumn)
+}

@@ -3,6 +3,7 @@
 package ecosystem
 
 import (
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -247,4 +248,11 @@ func PackageKeyFor(ecosystem, name string) string {
 		ecosystem = packagist
 	}
 	return ecosystem + "/" + FoldPackageName(ecosystem, name)
+}
+
+// PackageKeyForSQL returns a SQL expression for PackageKeyFor of an ecosystem and a name
+// column.
+func PackageKeyForSQL(ecosystemColumn, nameColumn string) string {
+	return fmt.Sprintf(`(CASE WHEN %s = '%s' THEN '%s' ELSE %s END || '/' || %s)`,
+		ecosystemColumn, DrupalPackages, packagist, ecosystemColumn, FoldedNameSQL(ecosystemColumn, nameColumn))
 }

@@ -38,7 +38,13 @@ type cveSummary struct {
 	// Description is matched as stored: regex PostFilters ignore case unless
 	// their pattern turns that off (dsl.compileRegex).
 	Description string
+	// MatchesWithoutVersion is dsl.CompiledRule.MatchesWithoutVersion's answer. Where it is
+	// false, the CVE is a candidate that confirmVersions decides.
+	MatchesWithoutVersion bool
 }
+
+// summary returns c, for code that takes any candidate type a cveSummary is embedded in.
+func (c cveSummary) summary() cveSummary { return c }
 
 // PostFilterField implements dsl.PostFilterTarget for cveSummary.
 func (c cveSummary) PostFilterField(field string) string {
@@ -753,7 +759,10 @@ func (e *Evaluator) dryRunCorpus(ctx context.Context, tx *sql.Tx, compiled *dsl.
 		return &DryRunResult{Partial: true, CandidatesEvaluated: e.maxCandidates + 1}, nil
 	}
 
-	matched := dsl.ApplyPostFilters(candidates, compiled.PostFilters, compiled.Logic)
+	matched, err := confirmVersions(ctx, tx, compiled, dsl.ApplyPostFilters(candidates, compiled.PostFilters, compiled.Logic))
+	if err != nil {
+		return nil, err
+	}
 
 	sample := make([]string, 0, dryRunSampleLimit)
 	for _, m := range matched[:min(len(matched), dryRunSampleLimit)] {
@@ -899,13 +908,41 @@ func (e *Evaluator) evaluateRule(
 }
 
 // matchCandidates returns the CVEs among candidateIDs that the rule matches in tx: its
-// candidate query and then its PostFilters. partial is as in queryCandidates.
+// candidate query, then its PostFilters and the versions of its watchlist items. partial is as in queryCandidates.
 func (e *Evaluator) matchCandidates(ctx context.Context, tx *sql.Tx, compiled *dsl.CompiledRule, candidateIDs []string, orgID uuid.UUID) ([]matchedCVE, bool, error) {
 	candidates, partial, err := e.queryEvaluationCandidates(ctx, tx, compiled, candidateIDs, orgID)
 	if err != nil || partial {
 		return nil, partial, err
 	}
-	return dsl.ApplyPostFilters(candidates, compiled.PostFilters, compiled.Logic), false, nil
+	matched, err := confirmVersions(ctx, tx, compiled, dsl.ApplyPostFilters(candidates, compiled.PostFilters, compiled.Logic))
+	return matched, false, err
+}
+
+// confirmVersions returns the candidates that match the rule's watchlists. The candidate query
+// also selects each CVE that names the package of an item with a version, because SQL cannot
+// order versions. Those are kept only if store.WatchlistVersionMatches, reading in tx, finds an
+// item that matches.
+func confirmVersions[T interface{ summary() cveSummary }](ctx context.Context, tx *sql.Tx, compiled *dsl.CompiledRule, candidates []T) ([]T, error) {
+	var undecided []string
+	for _, c := range candidates {
+		if s := c.summary(); !s.MatchesWithoutVersion {
+			undecided = append(undecided, s.CVEID)
+		}
+	}
+	if len(undecided) == 0 {
+		return candidates, nil
+	}
+	matches, err := store.WatchlistVersionMatches(ctx, tx, compiled.OrgID, compiled.WatchlistIDs, undecided)
+	if err != nil {
+		return nil, err
+	}
+	var confirmed []T
+	for _, c := range candidates {
+		if s := c.summary(); s.MatchesWithoutVersion || len(matches[s.CVEID]) > 0 {
+			confirmed = append(confirmed, c)
+		}
+	}
+	return confirmed, nil
 }
 
 // recheckOf returns the recheck with which the store judges the rule's matches again in the
@@ -1097,7 +1134,7 @@ func (e *Evaluator) queryCandidates(
 	source := candidateQuerySource{ruleID: compiled.RuleID, orgID: orgID, path: path}
 	return runCandidateQuery(ctx, tx, e.log, source, e.maxCandidates, query, args, func(rows *sql.Rows) (cveSummary, error) {
 		var s cveSummary
-		err := rows.Scan(&s.CVEID, &s.MaterialHash, &s.Description)
+		err := rows.Scan(&s.CVEID, &s.MaterialHash, &s.Description, &s.MatchesWithoutVersion)
 		return s, err
 	})
 }
@@ -1124,7 +1161,7 @@ func (e *Evaluator) queryEvaluationCandidates(
 		var cvssV3, cvssV4, epss sql.NullFloat64
 		var exploitAvailable, inCISAKEV bool
 		if err := rows.Scan(&m.CVEID, &m.MaterialHash, &m.Description,
-			&severity, &cvssV3, &cvssV4, &epss, &exploitAvailable, &inCISAKEV); err != nil {
+			&severity, &cvssV3, &cvssV4, &epss, &exploitAvailable, &inCISAKEV, &m.MatchesWithoutVersion); err != nil {
 			return m, err
 		}
 		payload, err := json.Marshal(store.NewCVESnapshot(m.CVEID, severity, cvssV3, cvssV4, epss,
@@ -1233,7 +1270,8 @@ var evaluationColumns = slices.Concat(candidateColumns, []string{
 	"cves.in_cisa_kev",
 })
 
-// candidateSelect builds a candidate statement selecting columns: the rule's WHERE
+// candidateSelect builds a candidate statement selecting columns and then
+// compiled.MatchesWithoutVersion: the rule's WHERE
 // predicate for candidateIDs, the rejected/withdrawn filter, the outer filter on
 // candidateIDs when there are any, the predicates in narrowing, and a LIMIT one past
 // maxCandidates.
@@ -1250,6 +1288,7 @@ func candidateSelect(compiled *dsl.CompiledRule, candidateIDs []string, columns 
 	combined = append(combined, narrowing...)
 	sb := psql.
 		Select(columns...).
+		Column(compiled.MatchesWithoutVersion()).
 		From("cves")
 	for _, j := range compiled.Joins {
 		sb = sb.Join(j)

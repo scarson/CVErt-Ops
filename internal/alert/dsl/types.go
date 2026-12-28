@@ -50,6 +50,8 @@ type CompiledRule struct {
 	IsEPSSOnly   bool         // all conditions reference epss_score
 	HasEPSS      bool         // any condition references epss_score
 	HasWatchlist bool         // compiled SQL includes a watchlist subquery, which reads watchlist_items: it needs app.org_id set to the rule's org, or RLS bypass
+	WatchlistIDs []uuid.UUID  // the rule's watchlists
+	OrgID        uuid.UUID    // the org whose watchlists they must be
 }
 
 // predicate is one compiled condition: a scalar condition on the cves row, or a
@@ -66,7 +68,8 @@ type predicate struct {
 
 // Where returns the rule's WHERE predicate (no FROM, no LIMIT): its conditions
 // combined by Logic, and the watchlist pre-filter ANDed on when the rule has one.
-// It returns nil for a rule with neither. A set condition repeats candidateIDs
+// It returns nil for a rule with neither. A CVE it selects that MatchesWithoutVersion does
+// not hold for is only a candidate (store.WatchlistVersionMatches). A set condition repeats candidateIDs
 // inside each of its branches (pitfall DB-27); callers that have candidate IDs
 // also filter cves.cve_id on them themselves.
 //

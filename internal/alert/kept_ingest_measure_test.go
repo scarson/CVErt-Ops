@@ -488,8 +488,10 @@ type m8Result struct {
 }
 
 // m8Estimate walks the corpus as EvaluateActivation does (getCVEsBatch pages of
-// activationBatch, queryCandidates in a bypass transaction with the long statement
-// timeout, cveExists per match) and times the reads. Nothing is written.
+// activationBatch, matchCandidates in a bypass transaction with the long statement
+// timeout) and times the reads. The scan reads nothing more per match: it writes each
+// page's events in one statement. The estimate leaves out that write and the evaluation
+// of the CVEs that changed during the scan (evaluateChangedCVEs). Nothing is written.
 func m8Estimate(ctx context.Context, t *testing.T, db *sql.DB, compiled *dsl.CompiledRule) m8Result {
 	t.Helper()
 	e := New(db, nil, NewRuleCache(), slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})), 120000)
@@ -506,25 +508,16 @@ func m8Estimate(ctx context.Context, t *testing.T, db *sql.DB, compiled *dsl.Com
 			break
 		}
 		res.pages++
-		var candidates []cveSummary
+		var matched []matchedCVE
 		if err := e.bypassTx(ctx, e.longStatementTimeoutMS, func(tx *sql.Tx) error {
 			var qerr error
-			candidates, _, qerr = e.queryCandidates(ctx, tx, compiled, batch, uuid.Nil, candidatePathEvaluate)
+			matched, _, qerr = e.matchCandidates(ctx, tx, compiled, batch, uuid.Nil)
 			return qerr
 		}); err != nil {
 			res.err = err
 			break
 		}
-		for _, c := range candidates {
-			if _, err := e.cveExists(ctx, c.CVEID); err != nil {
-				res.err = err
-				break
-			}
-			res.matches++
-		}
-		if res.err != nil {
-			break
-		}
+		res.matches += len(matched)
 		lastID = batch[len(batch)-1]
 	}
 	res.elapsed = time.Since(start)

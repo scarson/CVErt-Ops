@@ -564,6 +564,7 @@ func (srv *Server) scimPatchUser(w http.ResponseWriter, r *http.Request) {
 	if nulProblem != "" {
 		invalid = errors.New(nulProblem)
 	}
+	ignored, firstIgnored := 0, "" // operations on unsupported paths, which one request can hold by the thousand
 	for _, op := range patchOp.Operations {
 		opLower := strings.ToLower(op.Op)
 		if opLower != "replace" && opLower != "add" {
@@ -580,8 +581,8 @@ func (srv *Server) scimPatchUser(w http.ResponseWriter, r *http.Request) {
 			invalid = cmp.Or(invalid, err)
 			if !known {
 				// Ignore unsupported paths — SCIM spec says unknown paths should not error.
-				slog.WarnContext(ctx, "scim patch: ignoring unsupported path",
-					slog.String("path", cutForLog(op.Path)))
+				ignored++
+				firstIgnored = cmp.Or(firstIgnored, op.Path)
 			}
 			continue
 		}
@@ -607,6 +608,10 @@ func (srv *Server) scimPatchUser(w http.ResponseWriter, r *http.Request) {
 			}
 			invalid = cmp.Or(invalid, err)
 		}
+	}
+	if ignored > 0 {
+		slog.WarnContext(ctx, "scim patch: ignoring unsupported path",
+			slog.String("path", cutForLog(firstIgnored)), slog.Int("operations", ignored))
 	}
 	if invalid != nil {
 		if update.Active == nil || *update.Active {

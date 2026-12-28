@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -164,6 +165,13 @@ func (srv *Server) scimListGroups(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeSCIMError(w, http.StatusBadRequest, "invalidFilter", err.Error())
 		return
+	}
+
+	// A filter on any other attribute matches no group.
+	if i := slices.IndexFunc(exprs, func(e SCIMFilterExpr) bool {
+		return !slices.Contains(scimGroupFilterAttributes, strings.ToLower(e.Attr))
+	}); i >= 0 {
+		slog.WarnContext(ctx, "scim list groups: unsupported filter attribute", slog.String("attribute", cutForLog(exprs[i].Attr)))
 	}
 
 	groups, err := srv.store.ListSCIMGroups(ctx, orgID)
@@ -766,6 +774,9 @@ func unrecognizedSCIMPath(path string) *scimRefusal {
 	return &scimRefusal{"invalidPath", fmt.Sprintf("unrecognized attribute path: %q", path)}
 }
 
+// scimGroupFilterAttributes are the attributes, in lower case, that matchesSCIMGroupFilter compares.
+var scimGroupFilterAttributes = []string{"displayname", "externalid", "id"}
+
 // matchesSCIMGroupFilter checks if a group matches the given SCIM filter expressions.
 func matchesSCIMGroupFilter(id, externalID, displayName string, exprs []SCIMFilterExpr) bool {
 	if len(exprs) == 0 {
@@ -787,8 +798,7 @@ func matchesSCIMGroupFilter(id, externalID, displayName string, exprs []SCIMFilt
 				return false
 			}
 		default:
-			slog.Warn("scim list groups: unsupported filter attribute", slog.String("attribute", expr.Attr)) //nolint:gosec // G706: slog structured field, not interpolated into log format string
-			return false
+			return false // an attribute not in scimGroupFilterAttributes
 		}
 	}
 	return true

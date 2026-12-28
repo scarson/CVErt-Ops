@@ -1083,3 +1083,23 @@ func TestSCIMPatchGroup_AddFailureReturnsError(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "viewer", member.Role)
 }
+
+// TestSCIMListGroups_UnsupportedFilterAttribute: the attribute is logged once, whatever the number
+// of groups, and only the start of a long one.
+func TestSCIMListGroups_UnsupportedFilterAttribute(t *testing.T) {
+	env := newSCIMGroupTestEnv(t)
+	for _, name := range []string{"one", "two", "three"} {
+		env.createSCIMGroupWithMembers(t, name)
+	}
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	resp := env.scimRequest(t, http.MethodGet, "/Groups?filter="+strings.Repeat("a", 100_000)+"+eq+x", nil)
+	defer resp.Body.Close() //nolint:errcheck
+	var list SCIMListResponse
+	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil || resp.StatusCode != http.StatusOK || list.TotalResults != 0 {
+		t.Fatalf("status %d, %d groups, error %v; want 200 and none", resp.StatusCode, list.TotalResults, err)
+	}
+	records := logs.JSONRecords(t, "msg", "scim list groups: unsupported filter attribute")
+	if len(records) != 1 || records[0]["attribute"] != strings.Repeat("a", maxLoggedText)+"..." {
+		t.Errorf("log records = %.900v, want one with the start of the attribute", records)
+	}
+}

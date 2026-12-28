@@ -453,7 +453,7 @@ func listCVEsHandler(s *store.Store) func(context.Context, *ListCVEsInput) (*Lis
 		}
 
 		if input.Ecosystem != "" && !ecosystem.Valid(input.Ecosystem) {
-			return nil, huma.Error422UnprocessableEntity("unknown ecosystem; valid names: " + strings.Join(ecosystem.Names(), ", "))
+			return nil, huma.Error422UnprocessableEntity(ecosystem.Refusal(input.Ecosystem))
 		}
 
 		// Build store search params.

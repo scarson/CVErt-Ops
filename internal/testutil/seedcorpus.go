@@ -248,10 +248,15 @@ func fetchOSVGolden(projectRoot string) ([]feed.CanonicalPatch, error) {
 		return nil, fmt.Errorf("OSV golden fixture missing: %w", err)
 	}
 
-	// A backfill reads the newest time in modified_id.csv, then all.zip.
+	// A backfill reads the newest time in modified_id.csv, then the archive of each
+	// ecosystem. The curated archive holds several ecosystems and is served as one.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/modified_id.csv" {
+		switch r.URL.Path {
+		case "/modified_id.csv":
 			_, _ = w.Write([]byte("2026-01-01T00:00:00Z,Alpine/ALPINE-CVE-2021-42771\n"))
+			return
+		case "/ecosystems.txt":
+			_, _ = w.Write([]byte("Alpine\n"))
 			return
 		}
 		w.Header().Set("Content-Type", "application/zip")

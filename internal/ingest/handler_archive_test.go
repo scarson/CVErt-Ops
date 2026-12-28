@@ -45,7 +45,8 @@ func buildOSVArchive(t *testing.T, count int) []byte {
 	return buf.Bytes()
 }
 
-// osvTestBucket serves all.zip, modified_id.csv and npm/<id>.json records, and
+// osvTestBucket serves ecosystems.txt with npm alone, npm/all.zip,
+// modified_id.csv and npm/<id>.json records, and
 // counts requests per path.
 type osvTestBucket struct {
 	mu       sync.Mutex
@@ -63,7 +64,9 @@ func (b *osvTestBucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	var i int
 	switch path {
-	case "all.zip":
+	case "ecosystems.txt":
+		_, _ = w.Write([]byte("npm\n"))
+	case "npm/all.zip":
 		_, _ = w.Write(b.archive)
 	case "modified_id.csv":
 		_, _ = w.Write([]byte(csv))
@@ -96,9 +99,9 @@ func readOSVCursor(t *testing.T, db *testutil.TestDB) (osv.Cursor, *time.Time) {
 }
 
 // A first OSV backfill with more entries than one page stops at the job time
-// limit after a page, and the next job resumes it and completes it, merging
-// every advisory once. The run after that is incremental: it fetches only the
-// advisory modified_id.csv lists as changed, and does not download all.zip.
+// limit after a page, and the next job resumes it and completes it from the same
+// download, merging every advisory once. The run after that is incremental: it fetches only the
+// advisory modified_id.csv lists as changed, and downloads no archive.
 func TestFeedHandler_OSVBackfillContinuesAcrossJobsThenRunsIncrementally(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	testutil.CaptureDefaultLog(t, testutil.TextLog, nil)
@@ -115,7 +118,7 @@ func TestFeedHandler_OSVBackfillContinuesAcrossJobsThenRunsIncrementally(t *test
 	client := &http.Client{Transport: reroute.To(srv.URL)}
 
 	mergeMock := &mockMerge{}
-	handler := handlerWithStore(db.Store, db.Store, client, mergeMock.fn, NewAdapter, nil, nil)
+	handler := handlerWithStore(db.Store, db.Store, client, mergeMock.fn, BuiltInAdapters(), nil, nil)
 	payload, _ := json.Marshal(Payload{FeedName: "osv"})
 
 	// First job: one page, then the time limit ends the run.
@@ -151,8 +154,8 @@ func TestFeedHandler_OSVBackfillContinuesAcrossJobsThenRunsIncrementally(t *test
 	if len(seen) != total || len(mergeMock.calls) != total {
 		t.Errorf("merged %d calls over %d distinct CVEs, want each of %d CVEs once", len(mergeMock.calls), len(seen), total)
 	}
-	if got := bucket.count("all.zip"); got != 2 {
-		t.Errorf("all.zip downloads = %d, want 2: one per job", got)
+	if got := bucket.count("npm/all.zip"); got != 1 {
+		t.Errorf("npm/all.zip downloads = %d, want 1 for both jobs", got)
 	}
 
 	// Third job: one advisory changed after the backfill.
@@ -166,8 +169,8 @@ func TestFeedHandler_OSVBackfillContinuesAcrossJobsThenRunsIncrementally(t *test
 	if got := len(mergeMock.calls); got != 2 {
 		t.Errorf("incremental run merged %d advisories, want 2: the change and the one re-read inside the rescan window", got)
 	}
-	if got := bucket.count("all.zip"); got != 2 {
-		t.Errorf("all.zip downloads = %d after the incremental run, want still 2", got)
+	if got := bucket.count("npm/all.zip"); got != 1 {
+		t.Errorf("npm/all.zip downloads = %d after the incremental run, want still 1", got)
 	}
 	if got := bucket.count("npm/GHSA-test-00007.json"); got != 1 {
 		t.Errorf("fetches of the changed advisory = %d, want 1", got)

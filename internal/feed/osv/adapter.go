@@ -1,18 +1,25 @@
-// ABOUTME: Feed adapter for the OSV (Open Source Vulnerabilities) bucket: all.zip backfill, modified_id.csv increments.
+// ABOUTME: Feed adapter for the OSV (Open Source Vulnerabilities) bucket: a backfill from archives, then modified_id.csv increments.
 // ABOUTME: Pages both kinds of run so they resume across worker jobs, and resolves CVE aliases.
 //
 // OSV publishes its data in the osv-vulnerabilities GCS bucket
-// (https://google.github.io/osv.dev/data/): all.zip with every advisory across
-// all ecosystems, one JSON object per advisory at <ecosystem>/<id>.json, and
-// modified_id.csv, which lists "<modified time>,<ecosystem>/<id>" for every
-// advisory, newest first. Each advisory conforms to the OSV schema v1:
+// (https://google.github.io/osv.dev/data/): ecosystems.txt with the name of each
+// ecosystem, <ecosystem>/all.zip with that ecosystem's advisories, one JSON object
+// per advisory at <ecosystem>/<id>.json, and modified_id.csv, which lists
+// "<modified time>,<ecosystem>/<id>" for every advisory, newest first. An advisory
+// that affects several ecosystems is filed under each. Each advisory conforms to
+// the OSV schema v1:
 // https://ossf.github.io/osv-schema/
 //
-// A first run (zero cursor) is a backfill: it reads all.zip in entry-name
-// order, one page per Fetch, downloading the archive once per job. all.zip
-// stamps every entry with the same zero MS-DOS time, so its entry times cannot
-// say what changed. Later runs therefore read modified_id.csv up to the cursor
-// and fetch only the advisories listed as changed. See Cursor for how both
+// A first run (zero cursor) is a backfill: it reads the archives one ecosystem
+// after the other, one page per Fetch, and downloads each once however many jobs
+// the reading takes. The bucket also has one all.zip for all ecosystems. It is not
+// used: 3.5 GB on 2026-12-28, it takes that much disk and 700 MB of memory for its
+// index, where the largest archive of one ecosystem takes 1 GB of disk.
+// ecosystem.Imported says which ecosystems are left out.
+//
+// The archives stamp every entry with the same zero MS-DOS time, so their entry
+// times cannot say what changed. Later runs therefore read modified_id.csv up to
+// the cursor and fetch only the advisories listed as changed. See Cursor for how both
 // kinds of run resume.
 //
 // Alias resolution: if aliases[] contains a CVE ID, it becomes the canonical
@@ -47,8 +54,11 @@ const (
 	// bucketURL is the base URL of the osv-vulnerabilities bucket.
 	bucketURL = "https://osv-vulnerabilities.storage.googleapis.com/"
 
-	// bulkZIPURL is the OSV GCS all-ecosystems bulk archive.
-	bulkZIPURL = bucketURL + "all.zip"
+	// ecosystemsURL lists the ecosystems, one per line. Each has an archive.
+	ecosystemsURL = bucketURL + "ecosystems.txt"
+
+	// entrySuffix ends the name of an advisory in an archive and in the bucket.
+	entrySuffix = ".json"
 
 	// modifiedIDsURL lists every advisory as "<modified time>,<ecosystem>/<id>",
 	// newest first.
@@ -62,13 +72,16 @@ const (
 	maxListedVersionRows = 1000
 )
 
-// Adapter implements feed.Adapter for the OSV bucket. One Adapter serves one
-// feed run: it keeps a downloaded archive between the pages of a backfill, and
-// Close removes it.
+// Adapter implements feed.Adapter for the OSV bucket. One Adapter serves every
+// OSV job of a process, one at a time: it keeps the archive that a backfill is
+// reading until the archive is read, so that a job does not download again what the
+// one before it did. It is not safe for concurrent use.
 type Adapter struct {
 	client *http.Client
 	pager  *feed.ArchivePager
-	// listLimiter paces reads of modified_id.csv, one per page.
+	// archiveSnapshot is the Snapshot of the backfill that pager.URL was set for.
+	archiveSnapshot time.Time
+	// listLimiter paces reads of ecosystems.txt and modified_id.csv, one per page.
 	listLimiter *rate.Limiter
 	// recordLimiter paces single-advisory fetches on an incremental run.
 	recordLimiter *rate.Limiter
@@ -85,12 +98,12 @@ func New(client *http.Client) *Adapter {
 		client: client,
 		pager: &feed.ArchivePager{
 			Client: client,
-			// One bulk archive download per job; 1 req/5s is a generous rate limit.
+			// Most archives are small and read in one page.
 			RateLimiter: rate.NewLimiter(rate.Every(5*time.Second), 1),
-			URL:         bulkZIPURL,
 			TempPattern: "cvert-osv-*.zip",
 			SourceName:  SourceName,
 			PageSize:    feed.ArchivePageSize,
+			PageBytes:   feed.ArchivePageBytes,
 			IsEntry:     isAdvisoryEntry,
 			Parse:       parseEntry,
 		},
@@ -115,6 +128,8 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 	readPage := a.changesPage
 	if cur.LastModified.IsZero() {
 		readPage = a.backfillPage
+	} else if err := a.pager.Close(); err != nil { // another process finished the backfill
+		return nil, err
 	}
 	page, next, err := readPage(ctx, cur)
 	if err != nil {
@@ -128,8 +143,8 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 		Patches:     page.Patches,
 		Unreadable:  page.Unreadable,
 		Interrupted: page.interrupted,
-		// Only advisories missing from the bucket make a page empty, and the listed ones
-		// come to an end.
+		// Only advisories missing from the bucket, or from an archive downloaded again,
+		// make a page empty, and the listed ones come to an end.
 		PassedEmpty: len(page.Patches) == 0 && page.Unreadable.Count == 0 && !page.Done,
 		SourceMeta:  feed.SourceMeta{SourceName: SourceName, FetchedAt: time.Now().UTC()},
 		NextCursor:  nextJSON,
@@ -137,15 +152,10 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 	}, nil
 }
 
-// Close removes the archive downloaded for this run, if a backfill is still open.
-func (a *Adapter) Close() error {
-	return a.pager.Close()
-}
-
 // isAdvisoryEntry returns true if the ZIP entry is an OSV advisory JSON file.
-// The all.zip structure is: ECOSYSTEM/ADVISORY_ID.json
+// An archive holds each of its ecosystem's advisories as ADVISORY_ID.json.
 func isAdvisoryEntry(name string) bool {
-	return strings.HasSuffix(name, ".json")
+	return strings.HasSuffix(name, entrySuffix)
 }
 
 // parseEntry opens a ZIP entry, decodes the OSV advisory JSON, and returns a

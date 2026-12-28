@@ -466,7 +466,11 @@ func invalidValueMessages(field string, enum, vals []string, valid func(string) 
 			continue
 		}
 		if len(msgs) < maxInvalidValueErrors {
-			msgs = append(msgs, fmt.Sprintf(msgInvalidValue, echoValue(v), field, enum))
+			if field == "affected.ecosystem" && !ecosystem.Imported(v) {
+				msgs = append(msgs, ecosystem.Refusal(v))
+			} else {
+				msgs = append(msgs, fmt.Sprintf(msgInvalidValue, echoValue(v), field, enum))
+			}
 		} else {
 			more++
 		}

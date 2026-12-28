@@ -224,6 +224,7 @@ func TestWatchlistWriteTools(t *testing.T) {
 		}{
 			{map[string]any{"cve_id": "CVE-24-1"}, "cve_id"},
 			{map[string]any{"ecosystem": "NPM", "package_name": "lodash"}, "ecosystem"},
+			{map[string]any{"ecosystem": "Wolfi", "package_name": "curl"}, "ecosystem"},
 			{map[string]any{"ecosystem": "npm", "package_name": "   "}, "package_name"},
 			{map[string]any{"ecosystem": "npm", "package_name": "a\x00b"}, "package_name"},
 			{map[string]any{"ecosystem": "npm", "package_name": "lodash "}, "package_name"},

@@ -74,7 +74,7 @@ type CVEHashReader interface {
 // Handler returns a worker.Handler that fetches from the named feed adapter,
 // merges each patch into the CVE corpus, and persists cursor/sync state.
 func Handler(st *store.Store, client *http.Client, mergeFn MergeFunc) worker.Handler {
-	return handlerWithStore(st, st, client, mergeFn, NewAdapter, nil, nil)
+	return handlerWithStore(st, st, client, mergeFn, BuiltInAdapters(), nil, nil)
 }
 
 // HandlerWithFactory returns a worker.Handler that uses the given adapter factory.
@@ -86,7 +86,7 @@ func HandlerWithFactory(st *store.Store, client *http.Client, mergeFn MergeFunc,
 // HandlerWithAlerts returns a worker.Handler like Handler but with realtime
 // alert evaluation triggered after merges that change material_hash or match_inputs_hash.
 func HandlerWithAlerts(st *store.Store, client *http.Client, mergeFn MergeFunc, eval RealtimeEvaluator) worker.Handler {
-	return handlerWithStore(st, st, client, mergeFn, NewAdapter, eval, st)
+	return handlerWithStore(st, st, client, mergeFn, BuiltInAdapters(), eval, st)
 }
 
 // HandlerWithFactoryAndAlerts returns a worker.Handler like HandlerWithFactory

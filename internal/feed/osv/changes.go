@@ -1,4 +1,4 @@
-// ABOUTME: OSV cursor and paging: a backfill over all.zip, and incremental runs that read modified_id.csv
+// ABOUTME: OSV cursor and paging: a backfill over the ecosystem archives, and incremental runs that read modified_id.csv
 // ABOUTME: and fetch only the advisories changed since the cursor, one by one and rate-limited.
 package osv
 
@@ -11,16 +11,18 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/scarson/cvert-ops/internal/ecosystem"
 	"github.com/scarson/cvert-ops/internal/feed"
 )
 
 // rescanWindow is how far before a pass's Snapshot the next pass starts.
 // modified_id.csv is exported separately from the advisories it lists and from
-// all.zip, so an advisory can appear in it after one with a later time. The
+// the archives, so an advisory can appear in it after one with a later time. The
 // window re-reads the last hour of changes instead of risking a miss, as the
 // MITRE adapter does for the same reason.
 const rescanWindow = time.Hour
@@ -29,10 +31,13 @@ const rescanWindow = time.Hour
 // few hundred kilobytes.
 const maxRecordSize = 16 << 20
 
+// maxEcosystemsSize bounds ecosystems.txt, which was 409 bytes on 2026-12-28.
+const maxEcosystemsSize = 1 << 20
+
 // Cursor is the JSON-serializable sync state for the OSV adapter.
 //
 // Between passes it holds only LastModified. A zero LastModified means no
-// backfill has completed, and the next run reads all.zip. During a pass the
+// backfill has completed, and the next run reads the archives. During a pass the
 // cursor also holds Snapshot and After, so a later job continues the pass.
 type Cursor struct {
 	// LastModified selects the advisories an incremental pass reads: those
@@ -42,22 +47,25 @@ type Cursor struct {
 	// began. A pass reads changes up to it, and the next pass starts from it
 	// less rescanWindow. Zero between passes.
 	Snapshot time.Time `json:"snapshot,omitzero"`
-	// After is where the current pass resumes: the last all.zip entry name read
-	// during a backfill, or the last "<ecosystem>/<id>" read during an
-	// incremental pass.
+	// After is where the current pass resumes: the last "<ecosystem>/<id>" read,
+	// or "<ecosystem>/" when a backfill is to start on that ecosystem's archive.
 	After string `json:"after,omitempty"`
 }
 
-// recordPage is one page of all.zip, or of the advisories that changed.
+// recordPage is one page of an ecosystem's archive, or of the advisories that changed.
 type recordPage struct {
 	feed.ArchivePage
 	// interrupted is why the page ends before an advisory it was to read.
 	interrupted error
 }
 
-// backfillPage returns the next page of all.zip. The first page reads the
-// newest time in modified_id.csv before downloading the archive; when the
-// archive is read, the next pass starts from that time less rescanWindow.
+// backfillPage returns the next page of the ecosystem archives, which are read
+// one after the other in name order. The first page reads the newest time in
+// modified_id.csv before downloading an archive; when the last archive is read,
+// the next pass starts from that time less rescanWindow. The bucket's exporter
+// rebuilds an archive after a change to its ecosystem, before or within minutes
+// of the change's line in modified_id.csv, so an archive downloaded after that
+// line was read holds the change, or the next pass fetches it.
 func (a *Adapter) backfillPage(ctx context.Context, cur Cursor) (*recordPage, Cursor, error) {
 	snapshot := cur.Snapshot
 	if cur.After == "" {
@@ -70,14 +78,97 @@ func (a *Adapter) backfillPage(ctx context.Context, cur Cursor) (*recordPage, Cu
 		return nil, Cursor{}, fmt.Errorf("osv: backfill cursor resumes after %q but has no snapshot", cur.After)
 	}
 
-	page, err := a.pager.Page(ctx, cur.After)
+	ecosystems, err := a.readEcosystems(ctx)
 	if err != nil {
 		return nil, Cursor{}, err
 	}
-	if page.Done {
-		return &recordPage{ArchivePage: *page}, Cursor{LastModified: snapshot.Add(-rescanWindow)}, nil
+	reading, id, hasEcosystem := strings.Cut(cur.After, "/")
+	if cur.After != "" && !hasEcosystem {
+		return nil, Cursor{}, fmt.Errorf("osv: backfill position %.80q is not <ecosystem>/<id>", cur.After)
 	}
-	return &recordPage{ArchivePage: *page}, Cursor{Snapshot: snapshot, After: page.Last}, nil
+	i, listed := slices.BinarySearch(ecosystems, reading)
+	if i == len(ecosystems) {
+		return a.endBackfill(new(recordPage), snapshot)
+	}
+	resumeAfter := ""
+	if listed && id != "" {
+		resumeAfter = id + entrySuffix
+	}
+
+	if err := a.selectArchive(ecosystems[i], snapshot); err != nil {
+		return nil, Cursor{}, err
+	}
+	archivePage, err := a.pager.Page(ctx, resumeAfter)
+	if err != nil {
+		return nil, Cursor{}, fmt.Errorf("osv: archive of %s: %w", ecosystems[i], err)
+	}
+	page := &recordPage{ArchivePage: *archivePage}
+	switch {
+	case !page.Done:
+		return page, Cursor{Snapshot: snapshot, After: ecosystems[i] + "/" + strings.TrimSuffix(page.Last, entrySuffix)}, nil
+	case i+1 < len(ecosystems):
+		page.Done = false
+		return page, Cursor{Snapshot: snapshot, After: ecosystems[i+1] + "/"}, nil
+	default:
+		return a.endBackfill(page, snapshot)
+	}
+}
+
+// endBackfill marks page as the last of a backfill that began at snapshot.
+func (a *Adapter) endBackfill(page *recordPage, snapshot time.Time) (*recordPage, Cursor, error) {
+	page.Done = true
+	return page, Cursor{LastModified: snapshot.Add(-rescanWindow)}, a.pager.Close()
+}
+
+// selectArchive points the pager at an ecosystem's archive. It releases an archive
+// that the pager holds from another ecosystem or another backfill: a change made
+// between two backfills is before the later one's snapshot, so an archive older than
+// the change would leave it out and no incremental pass would fetch it.
+func (a *Adapter) selectArchive(eco string, snapshot time.Time) error {
+	archiveURL := bucketURL + url.PathEscape(eco) + "/all.zip"
+	if a.pager.URL == archiveURL && a.archiveSnapshot.Equal(snapshot) {
+		return nil
+	}
+	if err := a.pager.Close(); err != nil {
+		return err
+	}
+	a.pager.URL, a.archiveSnapshot = archiveURL, snapshot
+	return nil
+}
+
+// readEcosystems returns the ecosystems a backfill imports, sorted bytewise.
+func (a *Adapter) readEcosystems(ctx context.Context) ([]string, error) {
+	if err := a.listLimiter.Wait(ctx); err != nil {
+		return nil, fmt.Errorf("osv: rate limit: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ecosystemsURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("osv: read ecosystems.txt: %w", err)
+	}
+	resp, err := feed.Do(a.client, req)
+	if err != nil {
+		return nil, fmt.Errorf("osv: read ecosystems.txt: %w", err)
+	}
+	defer resp.Body.Close() //nolint:errcheck
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("osv: read ecosystems.txt: HTTP %d", resp.StatusCode)
+	}
+	list, err := io.ReadAll(feed.LimitBody(resp.Body, maxEcosystemsSize))
+	if err != nil {
+		return nil, fmt.Errorf("osv: read ecosystems.txt: %w", err)
+	}
+
+	var ecosystems []string
+	for line := range strings.Lines(string(list)) {
+		if name := strings.TrimSpace(line); name != "" && ecosystem.Imported(name) {
+			ecosystems = append(ecosystems, name)
+		}
+	}
+	if len(ecosystems) == 0 {
+		return nil, errors.New("osv: ecosystems.txt lists no ecosystem to import")
+	}
+	slices.Sort(ecosystems)
+	return ecosystems, nil
 }
 
 // changesPage returns the next page of advisories listed in modified_id.csv
@@ -184,16 +275,18 @@ type change struct {
 // errStopReading ends a read of modified_id.csv early.
 var errStopReading = errors.New("stop reading modified_id.csv")
 
-// readChanges returns the modified_id.csv lines with a time after since,
-// newest first. The file is newest first, so reading stops at the first line at
-// or before since and the rest of the file is never downloaded.
+// readChanges returns the modified_id.csv lines of imported ecosystems with a
+// time after since, newest first. The file is newest first, so reading stops at
+// the first line at or before since and the rest of the file is never downloaded.
 func (a *Adapter) readChanges(ctx context.Context, since time.Time) ([]change, error) {
 	var changes []change
 	err := a.readModifiedIDs(ctx, func(c change) error {
 		if !c.modified.After(since) {
 			return errStopReading
 		}
-		changes = append(changes, c)
+		if eco, _, _ := strings.Cut(c.key, "/"); ecosystem.Imported(eco) {
+			changes = append(changes, c)
+		}
 		return nil
 	})
 	return changes, err
@@ -284,7 +377,7 @@ func (a *Adapter) fetchRecord(ctx context.Context, key string) (patch *feed.Cano
 	for i, s := range segments {
 		segments[i] = url.PathEscape(s)
 	}
-	recordURL := bucketURL + strings.Join(segments, "/") + ".json"
+	recordURL := bucketURL + strings.Join(segments, "/") + entrySuffix
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, recordURL, nil)
 	if err != nil {

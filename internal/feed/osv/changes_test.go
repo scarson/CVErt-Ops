@@ -1,4 +1,4 @@
-// ABOUTME: Tests for OSV runs: a first backfill paged over all.zip, and incremental runs driven by modified_id.csv.
+// ABOUTME: Tests for OSV runs: a first backfill over the ecosystem archives, and incremental runs driven by modified_id.csv.
 // ABOUTME: A fake bucket counts requests per path, so tests pin which downloads each kind of run makes.
 package osv
 
@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -22,34 +23,39 @@ import (
 	"github.com/scarson/cvert-ops/internal/testutil/defaultlog"
 )
 
-// testBucket stands in for the osv-vulnerabilities bucket: all.zip,
-// modified_id.csv, and one JSON object per record under <ecosystem>/<id>.json.
+// testBucket stands in for the osv-vulnerabilities bucket: ecosystems.txt, an
+// <ecosystem>/all.zip for each ecosystem in it, modified_id.csv, and one JSON
+// object per record under <ecosystem>/<id>.json.
 type testBucket struct {
 	mu       sync.Mutex
-	zip      []byte
+	archives map[string][]byte // ecosystem → its all.zip
 	csv      string
 	records  map[string][]byte // "<ecosystem>/<id>" → advisory JSON
 	status   map[string]int    // "<ecosystem>/<id>" → forced HTTP status
 	requests map[string]int    // request path without the leading "/" → count
 }
 
-func newTestBucket(zip []byte, csv string) *testBucket {
-	return &testBucket{zip: zip, csv: csv, records: map[string][]byte{}, status: map[string]int{}, requests: map[string]int{}}
+func newTestBucket(archives map[string][]byte, csv string) *testBucket {
+	return &testBucket{archives: archives, csv: csv, records: map[string][]byte{}, status: map[string]int{}, requests: map[string]int{}}
 }
 
 func (b *testBucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/")
 	b.mu.Lock()
 	b.requests[path]++
-	zip, csv := b.zip, b.csv
+	csv := b.csv
+	ecosystems := slices.Sorted(maps.Keys(b.archives))
+	archive := b.archives[strings.TrimSuffix(path, "/all.zip")]
 	key := strings.TrimSuffix(path, ".json")
 	rec, ok := b.records[key]
 	status := b.status[key]
 	b.mu.Unlock()
 
 	switch {
-	case path == "all.zip":
-		_, _ = w.Write(zip)
+	case path == "ecosystems.txt":
+		_, _ = w.Write([]byte(strings.Join(ecosystems, "\n") + "\n"))
+	case strings.HasSuffix(path, "/all.zip") && archive != nil:
+		_, _ = w.Write(archive)
 	case path == "modified_id.csv":
 		_, _ = w.Write([]byte(csv))
 	case status != 0:
@@ -59,6 +65,12 @@ func (b *testBucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
+}
+
+func (b *testBucket) setArchives(archives map[string][]byte) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.archives = archives
 }
 
 func (b *testBucket) setCSV(csv string) {
@@ -87,15 +99,15 @@ func (b *testBucket) recordFetches() int {
 	defer b.mu.Unlock()
 	n := 0
 	for p, c := range b.requests {
-		if p != "all.zip" && p != "modified_id.csv" {
+		if !strings.HasSuffix(p, "all.zip") && p != "modified_id.csv" && p != "ecosystems.txt" {
 			n += c
 		}
 	}
 	return n
 }
 
-// newBucketAdapter returns an adapter for one job against the bucket, with
-// rate limits lifted so tests do not wait.
+// newBucketAdapter returns an adapter for one process that reads the bucket,
+// with rate limits lifted so tests do not wait.
 func newBucketAdapter(t *testing.T, b *testBucket, pageSize int) *Adapter {
 	t.Helper()
 	ts := httptest.NewServer(b)
@@ -105,7 +117,7 @@ func newBucketAdapter(t *testing.T, b *testBucket, pageSize int) *Adapter {
 	a.listLimiter = rate.NewLimiter(rate.Inf, 1)
 	a.recordLimiter = rate.NewLimiter(rate.Inf, 1)
 	a.pager.PageSize = pageSize
-	t.Cleanup(func() { _ = a.Close() })
+	t.Cleanup(func() { _ = a.pager.Close() })
 	return a
 }
 
@@ -146,33 +158,36 @@ var changeBase = time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
 // which reads its first line.
 var backfillCSV = csvLines(csvLine(changeBase, "Go/GHSA-xxxx-xxxx-xxxx"))
 
-// A first backfill reads the newest time in modified_id.csv, then pages
-// all.zip. When the archive is read, the cursor becomes that time less
-// rescanWindow, so the next run fetches only what changed since.
+// A first backfill reads the newest time in modified_id.csv, then pages the
+// archive of each ecosystem in turn. When the last archive is read, the cursor
+// becomes that time less rescanWindow, so the next run fetches only what changed
+// since.
 func TestFetch_Backfill_EndsAtNewestChangeLessRescanWindow(t *testing.T) {
 	t.Parallel()
-	b := newTestBucket(buildOSVZip(t, []zipEntry{
-		{name: "GHSA-aaaa-0001.json", content: minimalOSVAdvisoryJSON("GHSA-aaaa-0001", nil)},
-		{name: "GHSA-aaaa-0002.json", content: minimalOSVAdvisoryJSON("GHSA-aaaa-0002", nil)},
-		{name: "GHSA-aaaa-0003.json", content: minimalOSVAdvisoryJSON("GHSA-aaaa-0003", nil)},
-	}), csvLines(csvLine(changeBase, "npm/GHSA-aaaa-0003"), csvLine(changeBase.Add(-time.Hour), "npm/GHSA-aaaa-0001")))
+	b := newTestBucket(ecosystemArchives(t, "Go/GO-2026-1", "npm/GHSA-aaaa-0001", "npm/GHSA-aaaa-0002", "npm/GHSA-aaaa-0003"),
+		csvLines(csvLine(changeBase, "npm/GHSA-aaaa-0003"), csvLine(changeBase.Add(-time.Hour), "npm/GHSA-aaaa-0001")))
+	a := newBucketAdapter(t, b, 2)
 
-	job1 := newBucketAdapter(t, b, 2)
-	ids, cursor, last := fetchIDs(t, job1, nil)
-	if want := []string{"GHSA-aaaa-0001", "GHSA-aaaa-0002"}; !slices.Equal(ids, want) || last {
-		t.Fatalf("page 1 = %v (last %v), want %v and more to come", ids, last, want)
+	var cursor json.RawMessage
+	for i, want := range []struct {
+		ids   []string
+		after string
+	}{
+		{[]string{"GO-2026-1"}, "npm/"},
+		{[]string{"GHSA-aaaa-0001", "GHSA-aaaa-0002"}, "npm/GHSA-aaaa-0002"},
+	} {
+		ids, next, last := fetchIDs(t, a, cursor)
+		if !slices.Equal(ids, want.ids) || last {
+			t.Fatalf("page %d = %v (last %v), want %v and more to come", i+1, ids, last, want.ids)
+		}
+		if mid := decodeCursor(t, next); !mid.LastModified.IsZero() || !mid.Snapshot.Equal(changeBase) || mid.After != want.after {
+			t.Errorf("cursor after page %d = %s, want zero last_modified, snapshot %v, after %q", i+1, next, changeBase, want.after)
+		}
+		cursor = next
 	}
-	mid := decodeCursor(t, cursor)
-	if !mid.LastModified.IsZero() || !mid.Snapshot.Equal(changeBase) || mid.After != "GHSA-aaaa-0002.json" {
-		t.Errorf("mid-backfill cursor = %s, want zero last_modified, snapshot %v, after GHSA-aaaa-0002.json", cursor, changeBase)
-	}
-	_ = job1.Close()
-
-	// A later job resumes the backfill without reading modified_id.csv again.
-	job2 := newBucketAdapter(t, b, 2)
-	ids, cursor, last = fetchIDs(t, job2, cursor)
+	ids, cursor, last := fetchIDs(t, a, cursor)
 	if want := []string{"GHSA-aaaa-0003"}; !slices.Equal(ids, want) || !last {
-		t.Fatalf("page 2 = %v (last %v), want %v on the last page", ids, last, want)
+		t.Fatalf("page 3 = %v (last %v), want %v on the last page", ids, last, want)
 	}
 	final := decodeCursor(t, cursor)
 	if want := changeBase.Add(-rescanWindow); !final.LastModified.Equal(want) || !final.Snapshot.IsZero() || final.After != "" {
@@ -181,11 +196,171 @@ func TestFetch_Backfill_EndsAtNewestChangeLessRescanWindow(t *testing.T) {
 	if got := b.count("modified_id.csv"); got != 1 {
 		t.Errorf("modified_id.csv requests = %d, want 1", got)
 	}
-	if got := b.count("all.zip"); got != 2 {
-		t.Errorf("all.zip requests = %d, want 2: once per job", got)
+	for _, archive := range []string{"Go/all.zip", "npm/all.zip"} {
+		if got := b.count(archive); got != 1 {
+			t.Errorf("%s requests = %d, want 1: an archive is kept until it is read", archive, got)
+		}
+	}
+	if got := b.count("all.zip"); got != 0 {
+		t.Errorf("all.zip requests = %d, want 0", got)
 	}
 	if got := b.recordFetches(); got != 0 {
 		t.Errorf("record fetches = %d, want 0 during a backfill", got)
+	}
+}
+
+// Another process, which holds no archive, downloads the one the cursor is in
+// and continues after the last advisory read, although the archive has changed.
+func TestFetch_Backfill_ResumesInAnotherProcess(t *testing.T) {
+	t.Parallel()
+	b := newTestBucket(ecosystemArchives(t, "Go/GO-2026-1", "npm/GHSA-aaaa-0001", "npm/GHSA-aaaa-0003"), backfillCSV)
+	first := newBucketAdapter(t, b, 1)
+	_, cursor, _ := fetchIDs(t, first, nil)
+	_, cursor, _ = fetchIDs(t, first, cursor)
+
+	b.setArchives(ecosystemArchives(t, "Go/GO-2026-1", "npm/GHSA-aaaa-0002", "npm/GHSA-aaaa-0003"))
+	ids, _, _ := fetchIDs(t, newBucketAdapter(t, b, 10), cursor)
+	if want := []string{"GHSA-aaaa-0002", "GHSA-aaaa-0003"}; !slices.Equal(ids, want) {
+		t.Errorf("resumed page = %v, want %v", ids, want)
+	}
+	if got := b.count("Go/all.zip"); got != 1 {
+		t.Errorf("Go/all.zip requests = %d, want 1: its advisories were read", got)
+	}
+}
+
+// The last advisories of an archive can be gone when another process resumes in
+// it. The page is then empty, and the backfill goes on with the next ecosystem.
+func TestFetch_Backfill_ResumesPastTheEndOfAnArchive(t *testing.T) {
+	t.Parallel()
+	b := newTestBucket(ecosystemArchives(t, "Go/GO-2026-1", "npm/GHSA-aaaa-0001"), backfillCSV)
+	cursor, _ := json.Marshal(Cursor{Snapshot: changeBase, After: "Go/GO-2026-7"})
+	a := newBucketAdapter(t, b, 10)
+	page, err := a.Fetch(t.Context(), cursor)
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if len(page.Patches) != 0 || page.LastPage || !page.PassedEmpty {
+		t.Errorf("page = %d patches, last %v, passed empty %v; want an empty page that the run goes on after",
+			len(page.Patches), page.LastPage, page.PassedEmpty)
+	}
+	if ids, _, last := fetchIDs(t, a, page.NextCursor); !slices.Equal(ids, []string{"GHSA-aaaa-0001"}) || !last {
+		t.Errorf("next page = %v (last %v), want npm's advisory on the last page", ids, last)
+	}
+}
+
+// The ecosystem a backfill stopped in can be gone from ecosystems.txt, too.
+func TestFetch_Backfill_EcosystemNoLongerListed(t *testing.T) {
+	t.Parallel()
+	b := newTestBucket(ecosystemArchives(t, "Go/GO-2026-1", "npm/GHSA-aaaa-0001"), backfillCSV)
+	for _, tt := range []struct {
+		after    string
+		want     []string
+		wantLast bool
+	}{
+		{"Hex/VULN-2026-9", []string{"GHSA-aaaa-0001"}, true},
+		{"opam/OSEC-2026-1", []string{}, true},
+	} {
+		cursor, _ := json.Marshal(Cursor{Snapshot: changeBase, After: tt.after})
+		ids, next, last := fetchIDs(t, newBucketAdapter(t, b, 10), cursor)
+		if !slices.Equal(ids, tt.want) || last != tt.wantLast {
+			t.Errorf("after %s: page = %v (last %v), want %v (last %v)", tt.after, ids, last, tt.want, tt.wantLast)
+		}
+		if got := decodeCursor(t, next); !got.LastModified.Equal(changeBase.Add(-rescanWindow)) {
+			t.Errorf("after %s: cursor = %s, want the end of the backfill", tt.after, next)
+		}
+	}
+}
+
+// An archive kept from one backfill is not read by another: advisories that
+// changed between them are at or before the later snapshot, so no incremental
+// run would fetch them.
+func TestFetch_Backfill_KeptArchiveBelongsToOneSnapshot(t *testing.T) {
+	t.Parallel()
+	b := newTestBucket(ecosystemArchives(t, "npm/GHSA-aaaa-0001", "npm/GHSA-aaaa-0002"), backfillCSV)
+	a := newBucketAdapter(t, b, 1)
+	fetchIDs(t, a, nil)
+
+	b.setArchives(ecosystemArchives(t, "npm/GHSA-aaaa-0001", "npm/GHSA-aaaa-0002", "npm/GHSA-aaaa-0003"))
+	a.pager.PageSize = 10
+	cursor, _ := json.Marshal(Cursor{Snapshot: changeBase.Add(time.Hour), After: "npm/GHSA-aaaa-0001"})
+	ids, _, _ := fetchIDs(t, a, cursor)
+	if want := []string{"GHSA-aaaa-0002", "GHSA-aaaa-0003"}; !slices.Equal(ids, want) {
+		t.Errorf("page = %v, want %v from the current archive", ids, want)
+	}
+}
+
+// Another process can finish a backfill. The archive kept here is then released.
+func TestFetch_Incremental_ReleasesKeptArchive(t *testing.T) {
+	t.Parallel()
+	b := newTestBucket(ecosystemArchives(t, "npm/GHSA-aaaa-0001", "npm/GHSA-aaaa-0002"), backfillCSV)
+	a := newBucketAdapter(t, b, 1)
+	fetchIDs(t, a, nil)
+	cursor, _ := json.Marshal(Cursor{LastModified: changeBase})
+	fetchIDs(t, a, cursor)
+
+	resumed, _ := json.Marshal(Cursor{Snapshot: changeBase, After: "npm/GHSA-aaaa-0001"})
+	fetchIDs(t, a, resumed)
+	if got := b.count("npm/all.zip"); got != 2 {
+		t.Errorf("npm/all.zip requests = %d, want 2: the first download was not released", got)
+	}
+}
+
+// A position that names no ecosystem cannot be placed among the archives. Read
+// as one, it would pass over every ecosystem that sorts before it.
+func TestFetch_Backfill_PositionWithoutEcosystem(t *testing.T) {
+	t.Parallel()
+	b := newTestBucket(ecosystemArchives(t, "Go/GO-2026-1"), backfillCSV)
+	cursor, _ := json.Marshal(Cursor{Snapshot: changeBase, After: "GHSA-aaaa-0002.json"})
+	if _, err := newBucketAdapter(t, b, 10).Fetch(t.Context(), cursor); err == nil || !strings.Contains(err.Error(), "GHSA-aaaa-0002.json") {
+		t.Fatalf("Fetch error = %v, want one naming the position", err)
+	}
+}
+
+// A bucket whose ecosystems.txt lists nothing to import is not an empty feed.
+func TestFetch_Backfill_NoEcosystems(t *testing.T) {
+	t.Parallel()
+	for _, archives := range []map[string][]byte{nil, ecosystemArchives(t, "Wolfi/CGA-2222-46jc-4hmg")} {
+		b := newTestBucket(archives, backfillCSV)
+		if _, err := newBucketAdapter(t, b, 10).Fetch(t.Context(), nil); err == nil || !strings.Contains(err.Error(), "ecosystems.txt") {
+			t.Errorf("%d archives: Fetch error = %v, want one naming ecosystems.txt", len(archives), err)
+		}
+	}
+}
+
+// Neither kind of run reads the advisories of ecosystems that are not imported.
+func TestFetch_EcosystemsNotImported(t *testing.T) {
+	t.Parallel()
+	b := newTestBucket(ecosystemArchives(t, "Chainguard/CGA-1", "Go/GO-2026-1", "MinimOS/MINI-1", "Wolfi/CGA-1", "[EMPTY]/OSV-2026-2"),
+		csvLines(
+			csvLine(changeBase, "Wolfi/CGA-1"),
+			csvLine(changeBase.Add(-time.Minute), "Chainguard/CGA-1"),
+			csvLine(changeBase.Add(-2*time.Minute), "MinimOS/MINI-1"),
+			csvLine(changeBase.Add(-3*time.Minute), "Go/GO-2026-1"),
+		))
+	for _, k := range []string{"Wolfi/CGA-1", "Chainguard/CGA-1", "MinimOS/MINI-1", "Go/GO-2026-1"} {
+		b.addRecord(k)
+	}
+	a := newBucketAdapter(t, b, 10)
+	var backfilled []string
+	var cursor json.RawMessage
+	for last := false; !last; {
+		var ids []string
+		ids, cursor, last = fetchIDs(t, a, cursor)
+		backfilled = append(backfilled, ids...)
+	}
+	if want := []string{"GO-2026-1", "OSV-2026-2"}; !slices.Equal(backfilled, want) {
+		t.Errorf("backfill read %v, want %v", backfilled, want)
+	}
+	if ids, _, _ := fetchIDs(t, a, cursor); !slices.Equal(ids, []string{"GO-2026-1"}) {
+		t.Errorf("incremental run read %v, want GO-2026-1", ids)
+	}
+	for _, skipped := range []string{"Chainguard", "MinimOS", "Wolfi"} {
+		if got := b.count(skipped + "/all.zip"); got != 0 {
+			t.Errorf("%s/all.zip requests = %d, want 0", skipped, got)
+		}
+	}
+	if got := b.recordFetches(); got != 1 {
+		t.Errorf("record fetches = %d, want 1", got)
 	}
 }
 

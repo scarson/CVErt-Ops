@@ -40,6 +40,8 @@ const (
 	ReasonMissingField Reason = "missing_field"
 	// ReasonInvalidEcosystem: the ecosystem is not an OSV ecosystem name.
 	ReasonInvalidEcosystem Reason = "invalid_ecosystem"
+	// ReasonEcosystemNotImported: the server has no data for the ecosystem.
+	ReasonEcosystemNotImported Reason = "ecosystem_not_imported"
 	// ReasonInvalidText: the text is not valid UTF-8, is blank, holds a NUL, or is too long.
 	ReasonInvalidText Reason = "invalid_text"
 	// ReasonSurroundingSpace: the text starts or ends with white space.
@@ -122,6 +124,9 @@ func Validate(item gen.CreateWatchlistItemBody) (gen.CreateWatchlistItemBody, *R
 		}
 		if item.PackageName == nil {
 			return refuse("package_name", ReasonMissingField)
+		}
+		if !ecosystem.Imported(*item.Ecosystem) {
+			return refuse("ecosystem", ReasonEcosystemNotImported)
 		}
 		if !utf8.ValidString(*item.Ecosystem) || !ecosystem.Valid(*item.Ecosystem) {
 			return refuse("ecosystem", ReasonInvalidEcosystem)

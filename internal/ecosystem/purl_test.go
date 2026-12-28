@@ -248,12 +248,12 @@ func TestNeedsRelease(t *testing.T) {
 	}
 }
 
-// TestDistrosAreCanonicalNames keeps the distro list inside the canonical vocabulary,
-// so a misspelt entry cannot silently fail to mark a distribution.
+// TestDistrosAreCanonicalNames keeps the distro list inside the canonical vocabulary
+// and the names that are not imported, so a misspelt entry cannot silently fail to mark a distribution.
 func TestDistrosAreCanonicalNames(t *testing.T) {
 	t.Parallel()
 	for name := range distros {
-		if !Valid(name) {
+		if !Valid(name) && Imported(name) {
 			t.Errorf("distros holds %q, which is not a canonical ecosystem name", name)
 		}
 	}

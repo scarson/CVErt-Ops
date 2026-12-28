@@ -1871,6 +1871,23 @@ func TestListCVEs_PackageNameRequiresEcosystem(t *testing.T) {
 	}
 }
 
+// TestListCVEs_EcosystemRefused checks that GET /cves refuses an ecosystem it has no data
+// for, and says whether the name is unknown or its data is not imported.
+func TestListCVEs_EcosystemRefused(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ts, token := newCVETestServer(t, db)
+	for ecosystem, want := range map[string]string{
+		"Wolfi": "CVErt Ops does not import Wolfi data",
+		"NPM":   "unknown ecosystem; valid names: ",
+	} {
+		status, raw := getCVEJSON(t, ts, token, "/api/v1/cves?ecosystem="+ecosystem)
+		if status != http.StatusUnprocessableEntity || !strings.Contains(string(raw), want) {
+			t.Errorf("ecosystem %s: status %d, want 422 with %q: %s", ecosystem, status, want, raw)
+		}
+	}
+}
+
 // TestListCVEs_ScoreFilters checks the CVSS and EPSS filters of GET /cves through
 // real requests: an explicit 0 bound is a filter, unlike an absent one; the CVSS
 // filters compare the v4 score where a CVE has one; a CVE without the score never

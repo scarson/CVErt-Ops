@@ -54,6 +54,8 @@ func itemRefusalMessage(item gen.CreateWatchlistItemBody, r *watchlistitem.Refus
 		}
 	case watchlistitem.ReasonInvalidEcosystem:
 		return fmt.Sprintf("%q is not an ecosystem name; valid names, compared exactly: %s", deref(item.Ecosystem), strings.Join(ecosystem.Names(), ", "))
+	case watchlistitem.ReasonEcosystemNotImported:
+		return ecosystem.Refusal(deref(item.Ecosystem))
 	case watchlistitem.ReasonCPEPrefix:
 		return "a CPE must start with " + watchlistitem.CPEPrefix
 	case watchlistitem.ReasonInvalidText:

@@ -17,6 +17,8 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/testutil/reroute"
 
+	"golang.org/x/time/rate"
+
 	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/version"
 )
@@ -863,6 +865,34 @@ func buildOSVZip(t *testing.T, entries []zipEntry) []byte {
 	return buf.Bytes()
 }
 
+// archivesOf sorts entries named "<ecosystem>/<id>.json" into one archive for
+// each ecosystem, as the bucket holds them.
+func archivesOf(t *testing.T, entries []zipEntry) map[string][]byte {
+	t.Helper()
+	byEcosystem := map[string][]zipEntry{}
+	for _, e := range entries {
+		eco, name, _ := strings.Cut(e.name, "/")
+		e.name = name
+		byEcosystem[eco] = append(byEcosystem[eco], e)
+	}
+	archives := make(map[string][]byte, len(byEcosystem))
+	for eco, in := range byEcosystem {
+		archives[eco] = buildOSVZip(t, in)
+	}
+	return archives
+}
+
+// ecosystemArchives builds archives with a minimal advisory for each
+// "<ecosystem>/<id>".
+func ecosystemArchives(t *testing.T, keys ...string) map[string][]byte {
+	t.Helper()
+	entries := make([]zipEntry, 0, len(keys))
+	for _, k := range keys {
+		entries = append(entries, zipEntry{name: k + ".json", content: minimalOSVAdvisoryJSON(k[strings.LastIndex(k, "/")+1:], nil)})
+	}
+	return archivesOf(t, entries)
+}
+
 type zipEntry struct {
 	name    string
 	content []byte
@@ -894,14 +924,14 @@ func newTestAdapter(ts *httptest.Server) *Adapter {
 func TestFetch_Success(t *testing.T) {
 	t.Parallel()
 
-	zipData := buildOSVZip(t, []zipEntry{
+	archives := archivesOf(t, []zipEntry{
 		{
 			name:    "Go/GHSA-xxxx-xxxx-xxxx.json",
 			content: minimalOSVAdvisoryJSON("GHSA-xxxx-xxxx-xxxx", nil),
 		},
 	})
 
-	ts := httptest.NewServer(newTestBucket(zipData, backfillCSV))
+	ts := httptest.NewServer(newTestBucket(archives, backfillCSV))
 	defer ts.Close()
 
 	adapter := newTestAdapter(ts)
@@ -958,14 +988,14 @@ func TestFetch_HTTPError(t *testing.T) {
 func TestFetch_AliasResolution(t *testing.T) {
 	t.Parallel()
 
-	zipData := buildOSVZip(t, []zipEntry{
+	archives := archivesOf(t, []zipEntry{
 		{
 			name:    "Go/GHSA-alias-test-0001.json",
 			content: minimalOSVAdvisoryJSON("GHSA-alias-test-0001", []string{"CVE-2024-99999"}),
 		},
 	})
 
-	ts := httptest.NewServer(newTestBucket(zipData, backfillCSV))
+	ts := httptest.NewServer(newTestBucket(archives, backfillCSV))
 	defer ts.Close()
 
 	adapter := newTestAdapter(ts)
@@ -989,7 +1019,7 @@ func TestFetch_AliasResolution(t *testing.T) {
 func TestFetch_NonJSONEntriesSkipped(t *testing.T) {
 	t.Parallel()
 
-	zipData := buildOSVZip(t, []zipEntry{
+	archives := archivesOf(t, []zipEntry{
 		{
 			name:    "Go/README.txt",
 			content: []byte("This is not an advisory"),
@@ -1000,7 +1030,7 @@ func TestFetch_NonJSONEntriesSkipped(t *testing.T) {
 		},
 	})
 
-	ts := httptest.NewServer(newTestBucket(zipData, backfillCSV))
+	ts := httptest.NewServer(newTestBucket(archives, backfillCSV))
 	defer ts.Close()
 
 	adapter := newTestAdapter(ts)
@@ -1022,12 +1052,14 @@ func TestFetch_NonJSONEntriesSkipped(t *testing.T) {
 func TestFetch_FirstBackfillIsPaged(t *testing.T) {
 	t.Parallel()
 
-	zipData := buildOSVZip(t, []zipEntry{
+	archives := archivesOf(t, []zipEntry{
 		{name: "PyPI/PYSEC-2024-3.json", content: minimalOSVAdvisoryJSON("PYSEC-2024-3", nil)},
 		{name: "Go/GO-2024-1.json", content: minimalOSVAdvisoryJSON("GO-2024-1", []string{"CVE-2024-1111"})},
+		{name: "Go/GO-2024-2.json", content: minimalOSVAdvisoryJSON("GO-2024-2", nil)},
+		{name: "Go/GO-2024-3.json", content: minimalOSVAdvisoryJSON("GO-2024-3", nil)},
 		{name: "npm/GHSA-aaaa-bbbb-cccc.json", content: minimalOSVAdvisoryJSON("GHSA-aaaa-bbbb-cccc", nil)},
 	})
-	ts := httptest.NewServer(newTestBucket(zipData, backfillCSV))
+	ts := httptest.NewServer(newTestBucket(archives, backfillCSV))
 	defer ts.Close()
 
 	adapter := newTestAdapter(ts)
@@ -1035,8 +1067,9 @@ func TestFetch_FirstBackfillIsPaged(t *testing.T) {
 		t.Errorf("PageSize = %d, want feed.ArchivePageSize (%d)", adapter.pager.PageSize, feed.ArchivePageSize)
 	}
 	adapter.pager.PageSize = 2
-	var closer io.Closer = adapter
-	defer closer.Close() //nolint:errcheck
+	adapter.pager.RateLimiter = rate.NewLimiter(rate.Inf, 1)
+	adapter.listLimiter = rate.NewLimiter(rate.Inf, 1)
+	defer adapter.pager.Close() //nolint:errcheck
 
 	page1, err := adapter.Fetch(context.Background(), nil)
 	if err != nil {
@@ -1046,15 +1079,26 @@ func TestFetch_FirstBackfillIsPaged(t *testing.T) {
 		t.Fatalf("page 1: LastPage=%v patches=%d; want 2 patches starting with Go/GO-2024-1 as CVE-2024-1111, not last",
 			page1.LastPage, len(page1.Patches))
 	}
-	page2, err := adapter.Fetch(context.Background(), page1.NextCursor)
+	// Byte order puts "PyPI" before "npm".
+	cursor := page1.NextCursor
+	for _, want := range []string{"GO-2024-3", "PYSEC-2024-3"} {
+		page, err := adapter.Fetch(context.Background(), cursor)
+		if err != nil {
+			t.Fatalf("Fetch the page of %s: %v", want, err)
+		}
+		if page.LastPage || len(page.Patches) != 1 || page.Patches[0].SourceID != want {
+			t.Fatalf("LastPage=%v patches=%d; want only %s and more to come", page.LastPage, len(page.Patches), want)
+		}
+		cursor = page.NextCursor
+	}
+	last, err := adapter.Fetch(context.Background(), cursor)
 	if err != nil {
-		t.Fatalf("Fetch page 2: %v", err)
+		t.Fatalf("Fetch the last page: %v", err)
 	}
-	// Byte order puts "PyPI/" before "npm/".
-	if !page2.LastPage || len(page2.Patches) != 1 || page2.Patches[0].SourceID != "GHSA-aaaa-bbbb-cccc" {
-		t.Fatalf("page 2: LastPage=%v patches=%d; want only GHSA-aaaa-bbbb-cccc on the last page", page2.LastPage, len(page2.Patches))
+	if !last.LastPage || len(last.Patches) != 1 || last.Patches[0].SourceID != "GHSA-aaaa-bbbb-cccc" {
+		t.Fatalf("LastPage=%v patches=%d; want only GHSA-aaaa-bbbb-cccc on the last page", last.LastPage, len(last.Patches))
 	}
-	if page2.SourceMeta.SourceName != SourceName {
-		t.Errorf("SourceName = %q, want %q", page2.SourceMeta.SourceName, SourceName)
+	if last.SourceMeta.SourceName != SourceName {
+		t.Errorf("SourceName = %q, want %q", last.SourceMeta.SourceName, SourceName)
 	}
 }

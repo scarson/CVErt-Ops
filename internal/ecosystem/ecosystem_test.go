@@ -36,6 +36,45 @@ func TestValid(t *testing.T) {
 	}
 }
 
+// A name whose records no feed imports must not be accepted: a rule or watchlist
+// item with it would never match, and nothing would say so.
+func TestImported(t *testing.T) {
+	t.Parallel()
+	for _, v := range []string{"Chainguard", "MinimOS", "Wolfi"} {
+		if Imported(v) {
+			t.Errorf("Imported(%q) = true, want false", v)
+		}
+		if Valid(v) {
+			t.Errorf("Valid(%q) = true, want false: no feed imports it", v)
+		}
+	}
+	// "[EMPTY]" and "GIT" hold advisories without a package ecosystem.
+	for _, v := range append(Names(), "[EMPTY]", "GIT", "An ecosystem OSV adds") {
+		if !Imported(v) {
+			t.Errorf("Imported(%q) = false, want true", v)
+		}
+	}
+}
+
+// The refusal of a name that OSV has but no feed imports says so. "Unknown", with a
+// list to choose from, would read as a spelling mistake.
+func TestRefusal(t *testing.T) {
+	t.Parallel()
+	for value, want := range map[string]string{
+		"Wolfi":       "CVErt Ops does not import Wolfi data",
+		"MinimOS:1.0": "CVErt Ops does not import MinimOS data",
+	} {
+		if got := Refusal(value); got != want {
+			t.Errorf("Refusal(%q) = %q, want %q", value, got, want)
+		}
+	}
+	for _, value := range []string{"NPM", "wolfi", "Debain:13", ""} {
+		if got := Refusal(value); !strings.HasPrefix(got, "unknown ecosystem; valid names: AlmaLinux, ") {
+			t.Errorf("Refusal(%q) = %q, want the valid names", value, got)
+		}
+	}
+}
+
 func TestNamesIsSortedCopy(t *testing.T) {
 	t.Parallel()
 	got := Names()

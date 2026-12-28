@@ -95,11 +95,15 @@ func TestFeedHandler_LimitWithEveryKindOfCursor(t *testing.T) {
 			name: "archive of a backfill", pageSize: feed.ArchivePageSize, base: "https://osv-vulnerabilities.storage.googleapis.com",
 			serve: func(ids []string) http.HandlerFunc {
 				body := zipOf(t, ids, func(id string) (string, string) {
-					return "Go/" + id + ".json", `{"id":"` + id + `","modified":"2026-01-01T00:00:00Z","summary":"s"}`
+					return id + ".json", `{"id":"` + id + `","modified":"2026-01-01T00:00:00Z","summary":"s"}`
 				})
 				return func(w http.ResponseWriter, r *http.Request) {
-					if strings.HasSuffix(r.URL.Path, "modified_id.csv") {
+					switch r.URL.Path {
+					case "/modified_id.csv":
 						_, _ = io.WriteString(w, "2026-01-01T00:00:00Z,Go/"+ids[0]+"\n")
+						return
+					case "/ecosystems.txt":
+						_, _ = io.WriteString(w, "Go\n")
 						return
 					}
 					_, _ = w.Write(body)

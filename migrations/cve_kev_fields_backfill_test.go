@@ -292,7 +292,7 @@ func TestCveKevFieldsMigration_BackfillThroughKEVIngest(t *testing.T) {
 					t.Fatalf("store the previous binary's KEV cursor: %v", err)
 				}
 			}
-			runKEVIngest(t, ctx, tdb, ingest.NewAdapter)
+			runKEVIngest(t, ctx, tdb, ingest.BuiltInAdapters())
 
 			if got := readCVEKEVState(t, ctx, tdb, cveID); got != backfilled {
 				t.Errorf("after a KEV run: KEV state = %+v, want %+v", got, backfilled)

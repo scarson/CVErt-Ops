@@ -178,6 +178,15 @@ func TestParseWatchlistItem_RejectsMalformedFields(t *testing.T) {
 	}
 }
 
+func TestParseWatchlistItem_EcosystemNotImported(t *testing.T) {
+	t.Parallel()
+	eco, name := "Wolfi", "curl"
+	_, detail := parseWatchlistItem(createWatchlistItemBody{ItemType: "package", Ecosystem: &eco, PackageName: &name}, "body")
+	if detail == nil || detail.Message != "CVErt Ops does not import Wolfi data" || detail.Location != "body.ecosystem" {
+		t.Errorf("detail = %+v, want a refusal at body.ecosystem that names Wolfi", detail)
+	}
+}
+
 func TestParseWatchlistItem_NormalizesFields(t *testing.T) {
 	t.Parallel()
 	str := func(s string) *string { return &s }

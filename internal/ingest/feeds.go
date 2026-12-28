@@ -90,9 +90,30 @@ func QueueForFeed(feedName string) string {
 // AdapterFactory creates a feed.Adapter for a given feed name and HTTP client.
 type AdapterFactory func(feedName string, client *http.Client) (feed.Adapter, error)
 
-// NewAdapter returns the right feed.Adapter for a given feed name.
-// Returns an error for unknown feeds or "epss" (which has a separate handler).
-func NewAdapter(feedName string, client *http.Client) (feed.Adapter, error) {
+// BuiltInAdapters returns an AdapterFactory for the built-in feeds. It returns an
+// error for unknown feeds or "epss" (which has a separate handler).
+//
+// The factory makes an adapter for each call, except for OSV. Every call for that
+// feed gets one adapter, which keeps the archive that a backfill is reading between
+// jobs; the feed_ingest queue runs one job at a time.
+func BuiltInAdapters() AdapterFactory {
+	var mu sync.Mutex
+	var osvAdapter *osv.Adapter
+	return func(feedName string, client *http.Client) (feed.Adapter, error) {
+		if feedName != osv.SourceName {
+			return newAdapter(feedName, client)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if osvAdapter == nil {
+			osvAdapter = osv.New(client)
+		}
+		return osvAdapter, nil
+	}
+}
+
+// newAdapter creates the adapter of a built-in feed that keeps nothing between jobs.
+func newAdapter(feedName string, client *http.Client) (feed.Adapter, error) {
 	switch feedName {
 	case "nvd":
 		return nvd.New(client), nil
@@ -102,8 +123,6 @@ func NewAdapter(feedName string, client *http.Client) (feed.Adapter, error) {
 		return kev.New(client), nil
 	case "ghsa":
 		return ghsa.New(client), nil
-	case "osv":
-		return osv.New(client), nil
 	case "msrc":
 		return msrc.New(client), nil
 	case "redhat":

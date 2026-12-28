@@ -4,12 +4,25 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main, dev]
+    branches: [main]
 
 permissions:
   contents: read
 
 jobs:
+  migrations:
+    name: Migration numbers
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The checked commit and its first parent, main without the change.
+          fetch-depth: 2
+
+      - name: check the numbers of added migrations
+        run: bash scripts/check-migration-numbers.sh
+
   lint:
     name: Lint
     runs-on: ubuntu-latest

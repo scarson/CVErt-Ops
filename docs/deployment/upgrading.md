@@ -13,11 +13,13 @@ docker compose -f docker/compose.yml -f docker/compose.prod.yml --env-file .env 
 
 ### 2. Build the New Image
 
-Compose builds the app's image from the checkout; no image is published. Note the commit you are on, which a rollback needs, then update the checkout and build. The app keeps running on the old image until you restart it:
+Compose builds the app's image from the checkout; no image is published. Note the commit you are on, which a rollback needs, then check out the release to upgrade to (`main` is the development branch) and build. The app keeps running on the old image until you restart it:
 
 ```bash
 git rev-parse HEAD   # the commit to go back to
-git pull origin main
+git fetch --tags origin
+git checkout <release>   # such as v0.1.0
+export CVERT_OPS_VERSION=$(git describe --tags)   # the version the app reports
 docker compose -f docker/compose.yml -f docker/compose.prod.yml \
   --profile app --env-file .env build
 ```
@@ -289,11 +291,11 @@ CVErt Ops migrations follow these safety conventions:
 
 ## Version Compatibility
 
-CVErt Ops follows semantic versioning. Check the release notes for:
+Releases are tags such as `v0.1.0`, listed on the [releases page](https://github.com/scarson/cvert-ops/releases). While the first number is 0, a release that raises the second number can change settings or the API in ways that need action; one that raises only the third holds fixes. The release notes list:
 
-- **Breaking changes** — schema changes that require data migration
-- **New environment variables** — required configuration for new features
-- **Deprecated features** — features scheduled for removal
+- **Breaking changes**: what to change before or after the upgrade
+- **Settings**: new or changed environment variables
+- **Migrations**: the schema version of the release
 
 ## See Also
 

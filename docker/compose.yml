@@ -121,6 +121,8 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile
+      args:
+        VERSION: ${CVERT_OPS_VERSION:-dev}
     command: ["migrate"]
     environment:
       DATABASE_URL: >-
@@ -140,6 +142,8 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile
+      args:
+        VERSION: ${CVERT_OPS_VERSION:-dev}
     command: ["serve"]
     # The app takes up to SHUTDOWN_TIMEOUT_SECONDS plus 26 seconds to stop, and Docker
     # kills it after this period (10 seconds by default). Raise both together.

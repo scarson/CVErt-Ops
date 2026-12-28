@@ -138,24 +138,28 @@ This is a security product — supply chain risk from unmaintained dependencies 
 - NEVER SKIP, EVADE OR DISABLE A PRE-COMMIT HOOK
 - NEVER use `git add -A` unless you've just done a `git status` - Don't add random test files to the repo.
 
+### Trunk-based development on `main`
+
+- All work goes to `main` through short-lived branches and pull requests. There is no other long-lived branch.
+- A pull request merges only when CI is green. CI runs again on `main` after each merge. If it fails there, fixing or reverting that comes before other merges.
+- A release is a tag on `main` (`docs/development/releasing.md`). `main` between tags is not a release.
+- **Migration numbers:** take the next free number above the highest on `origin/main`, and renumber yours if another one lands first. CI refuses other numbers (`scripts/check-migration-numbers.sh`). A migration that is on `main` is never renumbered, renamed or removed.
+
 ### Worktree base branch
 
-When creating git worktrees, ALWAYS branch from local `dev` (not `main`).
-The flow is: `worktree branch → dev → main`. Use:
+When creating git worktrees, ALWAYS branch from a freshly fetched `origin/main`:
 ```bash
-git worktree add "$path" -b "$BRANCH_NAME" dev
+git fetch origin main
+git worktree add "$path" -b "$BRANCH_NAME" origin/main
 ```
 Worktree directory: `.claude/worktrees/` (already gitignored).
 
 A new worktree has no `web/dist`, which `web/embed.go` embeds and git ignores, so `go build ./...` and `go test` of `cmd/cvert-ops`, `internal/api` and `web` stop with `pattern all:dist: no matching files found` ("[setup failed]"). Before building or testing, copy the SPA build from the main checkout: `cp -r ../../../web/dist web/dist` from the worktree root. If the main checkout has none, run `cd web && npm run build` first.
 
-### Worktree PR safety
+### Pull request safety
 
-When PRing from a worktree that was created from `main` and merged `dev`:
-- **ALWAYS** run `git diff origin/<target-branch> --stat` before creating the PR
-- Check for unexpected file deletions — files added on `dev` after the last main←dev merge can silently disappear during the worktree merge
-- If deletions are found, restore files with `git checkout origin/dev -- <path>` before pushing
-- When resolving merge conflicts between the worktree and `dev`, take dev's structural/API changes and apply the worktree's formatting/semantic fixes on top — neither side alone may be complete
+- **ALWAYS** run `git diff origin/main...HEAD --stat` before creating the PR, and check it for file deletions you did not intend
+- When resolving conflicts with `main`, keep main's structural and API changes and apply the branch's changes on top; neither side alone may be complete
 
 ## Testing
 
@@ -179,10 +183,10 @@ When PRing from a worktree that was created from `main` and merged `dev`:
 - **Tests MUST be executed, not just compiled.** `go build` and `go vet` verify syntax; only `go test` verifies behavior. Code that compiles but was never executed is unverified code.
 - **If Docker Desktop is unavailable** (testcontainers-go requires it for integration tests), this is a **HARD BLOCKER**. Do NOT proceed with "compilation-only verification." Stop and escalate to Sam.
 - **Leftover test containers:** a test binary killed by `-timeout` cannot terminate its containers (its shared Postgres container and any SMTP container), and with `TESTCONTAINERS_RYUK_DISABLED=true` nothing else does. `internal/testutil` labels each container with its owning process (`cvert-ops.test.owner-pid`, `cvert-ops.test.owner-start`), and the next test binary to start a container removes those whose owner has exited. Containers without these labels must be removed by hand. `org.testcontainers.sessionId` is shared by every package in one `go test` invocation, so it cannot attribute leftovers to a package. See `docs/testing/testcontainers-leftover-containers.md` (cause analysis and the sweep's safety rules).
-- **Before merging any branch to `dev`:** run `go test ./... -count=1 -timeout=600s` on the branch. If tests cannot run (Docker down, DB unavailable), do not merge.
+- **Before merging any branch to `main`:** run `go test ./... -count=1 -timeout=600s` on the branch. If tests cannot run (Docker down, DB unavailable), do not merge.
 - **Test databases and suite runtime:** each test binary starts one Postgres container on its first `testutil.NewTestDB` call, migrates a template database once, and gives each test its own clone (~100 ms). Every package that calls `NewTestDB` needs `func TestMain(m *testing.M) { os.Exit(testutil.Run(m)) }`, which terminates the container after the tests; `NewTestDB` fails without it. On this Windows host, with Docker shared by other sessions, the full suite took 189–384 s (2026-11-03) and no package took more than 220 s, inside `-timeout=600s`. For work in progress, narrow runs with `-run <TestName>`. A binary killed by the timeout leaves its one container for the next binary's sweep (see the bullet above).
 - **Worktree agents**: If you cannot run integration tests in your worktree, report this as a blocker in your progress log and STOP. Do not mark tasks as complete with "compiles, tests not run."
-- **Coordinator rule**: After merging each stage/worktree to `dev`, run the full test suite on `dev` before launching the next stage. Failures from the merge block the next stage.
+- **Coordinator rule**: After merging each stage/worktree to `main`, run the full test suite on `main` before launching the next stage. Failures from the merge block the next stage.
 
 
 ## Issue tracking

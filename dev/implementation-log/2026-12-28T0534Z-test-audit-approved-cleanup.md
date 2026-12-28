@@ -17,6 +17,8 @@ Each break of `internal/feed/epss/adapter.go` failed the test named, and was the
 | Break | Failing test |
 |---|---|
 | The gzip error returns the old cursor and no error | `TestApply_InvalidGzipFails` |
+| The gzip error is returned together with the old cursor | `TestApply_InvalidGzipFails` |
+| The warning is logged as an error | `TestApply_WarnsWhenModelVersionChanges/changed_version` |
 | The check for an empty previous version is removed | `TestApply_WarnsWhenModelVersionChanges/first_run` |
 | The warning is never logged | `TestApply_WarnsWhenModelVersionChanges/changed_version` |
 

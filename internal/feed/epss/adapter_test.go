@@ -916,7 +916,8 @@ func TestApply_InvalidGzipFails(t *testing.T) {
 		t.Errorf("applied %d rows of a file that is not gzip", len(rows))
 		return nil
 	}
-	result, err := adapter.Apply(context.Background(), nil, nil)
+	previous := json.RawMessage(`{"score_date":"2024-01-01T12:00:00Z","model_version":"v2025.03.14"}`)
+	result, err := adapter.Apply(context.Background(), nil, previous)
 	if !errors.Is(err, gzip.ErrHeader) {
 		t.Errorf("Apply error = %v, want %v", err, gzip.ErrHeader)
 	}
@@ -977,7 +978,7 @@ func TestApply_WarnsWhenModelVersionChanges(t *testing.T) {
 			if n := strings.Count(logged, "\n"); n != 1 {
 				t.Errorf("logged %d records, want 1: %s", n, logged)
 			}
-			for _, want := range []string{"model version changed", "prev_version=v2023.03.01", "new_version=" + fileVersion} {
+			for _, want := range []string{"level=WARN ", "model version changed", " prev_version=v2023.03.01 ", " new_version=" + fileVersion + "\n"} {
 				if !strings.Contains(logged, want) {
 					t.Errorf("log %q does not contain %q", logged, want)
 				}

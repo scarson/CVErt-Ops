@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/oauth2"
+
 	"github.com/scarson/cvert-ops/internal/store"
 )
 
@@ -99,7 +101,9 @@ func (srv *Server) githubCallbackHandler(w http.ResponseWriter, r *http.Request)
 	}
 
 	// 3. Fetch the GitHub account and its addresses (user:email scope required).
-	ghUser, ghEmails, err := srv.fetchGitHubAccount(ctx, srv.ghOAuth.Client(ctx, token))
+	// The token was just issued, so a client that would refresh it is not needed. The error of a
+	// refused refresh holds the token endpoint's whole answer, which can be a credential.
+	ghUser, ghEmails, err := srv.fetchGitHubAccount(ctx, oauth2.NewClient(ctx, oauth2.StaticTokenSource(token)))
 	if err != nil {
 		slog.ErrorContext(ctx, "github oauth: read account", "error", err)
 		http.Error(w, gitHubAccountUnread, http.StatusBadGateway)

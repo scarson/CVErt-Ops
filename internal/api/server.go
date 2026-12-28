@@ -331,8 +331,8 @@ func (srv *Server) Handler() http.Handler {
 	}
 
 	// ── Standard chi middleware ───────────────────────────────────────────────
-	// A supplied request ID that holds a credential is discarded before chi adopts it.
-	r.Use(discardCredentialRequestID)
+	// A supplied request ID that holds a credential or is unfit for the log is discarded before chi adopts it.
+	r.Use(filterRequestID)
 	r.Use(middleware.RequestID)
 	r.Use(echoRequestID)
 	r.Use(clientIPMiddleware(srv.trustedProxies))

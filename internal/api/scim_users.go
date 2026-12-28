@@ -581,7 +581,7 @@ func (srv *Server) scimPatchUser(w http.ResponseWriter, r *http.Request) {
 			if !known {
 				// Ignore unsupported paths — SCIM spec says unknown paths should not error.
 				slog.WarnContext(ctx, "scim patch: ignoring unsupported path",
-					slog.String("path", op.Path))
+					slog.String("path", cutForLog(op.Path)))
 			}
 			continue
 		}

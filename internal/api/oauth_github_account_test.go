@@ -347,6 +347,19 @@ func TestGitHubCallback_FailureLog(t *testing.T) {
 			gitHubAPI{user: answer(http.StatusForbidden, `{"message":"`+secretInBody+`"}`)},
 			http.StatusBadGateway, gitHubAccountUnread, "github oauth: read account", []string{"403", "/user"},
 		},
+		"token at its end": {
+			gitHubAPI{
+				token: func(w http.ResponseWriter, r *http.Request) {
+					if r.FormValue("grant_type") == "refresh_token" {
+						answer(http.StatusBadRequest, `{"refresh_token":"`+secretInBody+`"}`)(w, r)
+						return
+					}
+					answer(http.StatusOK, `{"access_token":"`+gitHubAccessToken+`","token_type":"bearer","expires_in":1,"refresh_token":"`+secretInBody+`"}`)(w, r)
+				},
+				user: answer(http.StatusUnauthorized, `{}`),
+			},
+			http.StatusBadGateway, gitHubAccountUnread, "github oauth: read account", []string{"401", "/user"},
+		},
 		"code exchange": {
 			gitHubAPI{token: answer(http.StatusInternalServerError, `{"access_token":"`+secretInBody+`"}`)},
 			http.StatusBadRequest, "authentication failed", "github oauth: exchange code", []string{"500"},

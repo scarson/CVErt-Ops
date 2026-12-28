@@ -1,5 +1,5 @@
-// ABOUTME: Middleware around the request ID: the filter that discards a caller-supplied X-Request-Id holding
-// ABOUTME: a credential before chi's RequestID adopts it, and the echo of the adopted ID in the response.
+// ABOUTME: Middleware around the request ID: the filter that discards a caller-supplied X-Request-Id that holds a
+// ABOUTME: credential or is unfit for a log before chi's RequestID adopts it, and the echo of the adopted ID in the response.
 package api
 
 import (
@@ -52,15 +52,24 @@ const invitationPathPrefix = "/api/v1/auth/invitations/"
 // with a request ID. A request that presents more gets a generated ID.
 const maxPresentedCredentials = 16
 
-// discardCredentialRequestID deletes a request's X-Request-Id header when its first value holds
-// a credential (requestIDHoldsCredential), so chi's RequestID middleware generates the ID, and
-// otherwise deletes every value after the first, so no other copy reaches the handlers. It
-// never refuses a request and never logs the value. It is registered immediately before
-// middleware.RequestID and runs again on each MCP inner request.
-func discardCredentialRequestID(next http.Handler) http.Handler {
+// maxRequestIDBytes is the longest request ID taken from a caller. Every log record of the request
+// carries the ID, and anyone can send one, so its length bounds how much log a request makes.
+const maxRequestIDBytes = 256
+
+// requestIDFitsLog reports whether id is at most maxRequestIDBytes of printable ASCII.
+func requestIDFitsLog(id string) bool {
+	return len(id) <= maxRequestIDBytes && !strings.ContainsFunc(id, func(r rune) bool { return r < ' ' || r > '~' })
+}
+
+// filterRequestID deletes a request's X-Request-Id header when its first value does not fit the
+// log (requestIDFitsLog) or holds a credential (requestIDHoldsCredential), so chi's RequestID
+// middleware generates the ID, and otherwise deletes every value after the first, so no other copy
+// reaches the handlers. It never refuses a request and never logs the value. It is registered
+// immediately before middleware.RequestID and runs again on each MCP inner request.
+func filterRequestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if values := r.Header.Values(middleware.RequestIDHeader); len(values) > 0 {
-			if requestIDHoldsCredential(r, values[0]) {
+			if !requestIDFitsLog(values[0]) || requestIDHoldsCredential(r, values[0]) {
 				r.Header.Del(middleware.RequestIDHeader)
 			} else if len(values) > 1 {
 				r.Header[middleware.RequestIDHeader] = values[:1]

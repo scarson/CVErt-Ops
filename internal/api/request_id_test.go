@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -319,7 +320,7 @@ func TestHoldsSubstring(t *testing.T) {
 // requestIDTestChain puts h behind the server's request ID middleware, in the order Handler
 // registers them: the filter, chi's RequestID, the response echo and the contextual logger.
 func requestIDTestChain(h http.Handler) http.Handler {
-	return discardCredentialRequestID(middleware.RequestID(echoRequestID(contextLoggerMiddleware(h))))
+	return filterRequestID(middleware.RequestID(echoRequestID(contextLoggerMiddleware(h))))
 }
 
 // assertReplacedRequestID checks that rec carries a request ID other than supplied, holding
@@ -362,7 +363,7 @@ func TestRequestIDCorrelation(t *testing.T) {
 			id     string
 		}
 		var got seen
-		chain := discardCredentialRequestID(middleware.RequestID(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		chain := filterRequestID(middleware.RequestID(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 			got = seen{values: slices.Clone(r.Header.Values(middleware.RequestIDHeader)), id: middleware.GetReqID(r.Context())}
 		})))
 		serve := func(values ...string) seen {
@@ -406,6 +407,36 @@ func TestRequestIDCorrelation(t *testing.T) {
 			t.Errorf("X-Request-Id = %q, want the whole %d-character ID", got, len(id))
 		}
 		assertOneServerErrorRecord(t, logs, id, http.StatusInternalServerError, probeErr.Error())
+	})
+
+	t.Run("an ID that is too long or holds other than printable ASCII is replaced", func(t *testing.T) {
+		chain := filterRequestID(middleware.RequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, middleware.GetReqID(r.Context()))
+		})))
+		longest := strings.Repeat("a", maxRequestIDBytes)
+		for name, tc := range map[string]struct {
+			id   string
+			kept bool
+		}{
+			"longest":         {longest, true},
+			"space and signs": {`req 1/a+b="c"~`, true},
+			"too long":        {longest + "a", false},
+			"a megabyte":      {strings.Repeat("a", 1<<20), false},
+			"C1 control":      {"req-\u009b31m", false},
+			"raw C1 byte":     {"req-\x9b31m", false},
+			"tab":             {"req-\t1", false},
+			"delete":          {"req-\x7f1", false},
+			"bidi control":    {"req-\u202e1", false},
+			"accented letter": {"req-é", false},
+		} {
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/healthz", nil)
+			r.Header[middleware.RequestIDHeader] = []string{tc.id}
+			rec := httptest.NewRecorder()
+			chain.ServeHTTP(rec, r)
+			if got := rec.Body.String(); got == "" || (got == tc.id) != tc.kept {
+				t.Errorf("%s: request ID %.80q, want the sent one kept: %v", name, got, tc.kept)
+			}
+		}
 	})
 
 	t.Run("a credential-bearing ID is replaced, differently for each request", func(t *testing.T) {

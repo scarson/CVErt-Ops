@@ -141,7 +141,7 @@ This is a security product — supply chain risk from unmaintained dependencies 
 - All work goes to `main` through short-lived branches and pull requests. There is no other long-lived branch.
 - A pull request merges only when CI is green. CI runs again on `main` after each merge. If it fails there, fixing or reverting that comes before other merges.
 - A release is a tag on `main` (`docs/development/releasing.md`). `main` between tags is not a release.
-- **Migration numbers:** take the next free number above the highest on `origin/main`, and renumber yours if another one lands first. CI refuses other numbers (`scripts/check-migration-numbers.sh`). A migration that is on `main` is never renumbered, renamed or removed.
+- **Migration numbers:** number a migration above the highest on `origin/main`, normally with the next number, and renumber yours if another one lands first. CI checks this (`scripts/check-migration-numbers.sh`). If two pull requests took one number and both merged, renumber the later one on `main` at once. A migration that is in a release is never edited, renumbered or removed.
 
 ## Testing
 

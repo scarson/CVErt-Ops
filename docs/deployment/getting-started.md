@@ -73,6 +73,7 @@ This starts PostgreSQL and Mailpit (dev mail catcher).
 **Production (with app + Caddy reverse proxy):**
 
 ```bash
+export CVERT_OPS_VERSION=$(git describe --tags)   # the version the app reports
 docker compose -f docker/compose.yml -f docker/compose.prod.yml \
   --profile app --env-file .env up -d
 ```

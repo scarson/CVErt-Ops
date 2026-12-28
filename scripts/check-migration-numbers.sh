@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
-# ABOUTME: Checks that the migrations a commit adds are numbered above every migration of its base.
+# ABOUTME: Checks that added migrations are numbered above every migration of their base, and that released ones never change.
 # ABOUTME: golang-migrate never applies a lower number to a database that is past it, and refuses two files with one number.
 #
 # Usage: scripts/check-migration-numbers.sh [base]
-# base is a commit; the default is the first parent of HEAD, which is the base branch both for the
-# merge commit CI tests of a pull request and for a merged pull request.
+# base is the commit before the change. The default is the first parent of HEAD, which is main in the
+# merge commit CI tests of a pull request. An all-zero base, which GitHub gives for the first push of
+# a branch, means the default too. The checkout needs the history and the tags.
+#
+# A migration that is on main and in no release yet may be renamed, which is how two pull requests
+# that took one number are put right.
 set -euo pipefail
 
-base=${1:-HEAD^1}
+base=${1:-}
+[[ $base =~ ^0*$ ]] && base='HEAD^1'
 
 # list prints the migration files of a commit, without their directory.
 list() {
@@ -28,9 +33,12 @@ fail() {
   failed=1
 }
 
-while read -r file; do
-  [ -n "$file" ] && fail "migrations/$file is in the base and is gone or renamed; databases have applied it"
-done < <(LC_ALL=C comm -23 <(echo "$before") <(echo "$after"))
+release=$(git describe --tags --abbrev=0 --match 'v*' "$base" 2>/dev/null || true)
+if [ -n "$release" ]; then
+  while read -r file; do
+    [[ $file == *.sql ]] && fail "$file is in release $release and was changed, renamed or removed; databases have applied it"
+  done < <(git diff --name-only --no-renames --diff-filter=MTD "$release" HEAD -- migrations/)
+fi
 
 while read -r file; do
   [ -n "$file" ] || continue

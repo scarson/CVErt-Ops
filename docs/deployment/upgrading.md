@@ -256,6 +256,7 @@ Check out the commit you noted before the upgrade and build it again:
 
 ```bash
 git checkout <previous commit>
+export CVERT_OPS_VERSION=$(git describe --tags --always)
 docker compose -f docker/compose.yml -f docker/compose.prod.yml \
   --profile app --env-file .env up -d --build
 ```

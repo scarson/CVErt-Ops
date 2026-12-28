@@ -49,7 +49,7 @@ docker run --rm --entrypoint /cvert \
   <image> whoami
 ```
 
-`cvert --version` prints the client's version: the `VERSION` build argument for the image, otherwise the version Go records in the build (a module version for `go install`, the commit for a build in a checkout), otherwise `dev`. Neither compose file passes `VERSION`, so an image they build reports `dev` for both binaries. `cvert whoami` shows the server's version in `server.version`; compare the two when a client and a server may come from different commits.
+`cvert --version` prints the client's version: the `VERSION` build argument for the image, otherwise the version Go records in the build (a module version for `go install`, the commit for a build in a checkout), otherwise `dev`. The Compose files pass `CVERT_OPS_VERSION` as `VERSION`, so an image they build reports that for both binaries, or `dev` when it is not set. `cvert whoami` shows the server's version in `server.version`; compare the two when a client and a server may come from different commits.
 
 ## Configuration
 

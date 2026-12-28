@@ -1,6 +1,6 @@
 # Releasing
 
-Development happens on `main`. A release is a tag on it, with release notes. There are no release branches and no published images: operators check out the tag and Compose builds it (`docs/deployment/upgrading.md`).
+Development happens on `main`. A release is a tag on it, with release notes. There are no published images, and a release branch exists only for an [urgent fix](#urgent-fixes) that `main` cannot carry: operators check out the tag and Compose builds it (`docs/deployment/upgrading.md`).
 
 ## Versions
 
@@ -29,6 +29,6 @@ A published tag is never moved. A mistake in a release is fixed by the next one.
 
 ## Urgent Fixes
 
-Fix it on `main` and tag a new release. If `main` cannot be released at that moment, branch from the last tag, cherry-pick the fix from `main`, and tag that branch.
+Fix it on `main` and tag a new release. If `main` cannot be released at that moment, create `release/vX.Y` from the last tag, cherry-pick the fix from `main`, push the branch, and tag it when its CI run is green. Delete the branch after the next release from `main`.
 
 Such a branch never gets a migration. `main` already has other migrations with the next numbers, and golang-migrate skips a number below the one a database has reached, so an installation that ran the branch's migration would miss one of main's.

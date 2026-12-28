@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # release/** is for an urgent fix of a release (docs/development/releasing.md).
+    branches: [main, "release/**"]
   pull_request:
     branches: [main]
 
@@ -17,11 +18,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The checked commit and its first parent, main without the change.
-          fetch-depth: 2
+          # The history back to the newest release, with the tags.
+          fetch-depth: 0
 
+      # A push can hold several commits, so it is compared with the branch before it.
       - name: check the numbers of added migrations
-        run: bash scripts/check-migration-numbers.sh
+        run: bash scripts/check-migration-numbers.sh "$BASE"
+        env:
+          BASE: ${{ github.event.before }}
 
   lint:
     name: Lint

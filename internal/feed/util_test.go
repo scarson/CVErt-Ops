@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -903,5 +904,34 @@ func TestCanonicalPatch_RawPayloadExcludedFromJSON(t *testing.T) {
 	}
 	if !strings.Contains(serialized, "CVE-2024-0001") {
 		t.Error("CVEID should still be present in serialized output")
+	}
+}
+
+func TestSameOrigin(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{"https://feed.example/a", "https://FEED.example:443/b?c=d", true},
+		{"http://feed.example:80", "http://feed.example", true},
+		{"https://[2001:db8::1]", "https://[2001:db8::1]:443", true},
+		{"https://feed.example:8443", "https://feed.example:8443/x", true},
+		{"https://feed.example", "https://user@feed.example", true},
+		{"https://feed.example", "http://feed.example", false},
+		{"https://feed.example", "https://feed.example:80", false},
+		{"https://feed.example", "https://feed.example:8443", false},
+		{"https://feed.example", "https://www.feed.example", false},
+		{"https://feed.example", "https://feed.example.elsewhere.example", false},
+		{"https://feed.example", "https://feed.example@elsewhere.example", false},
+	} {
+		a, errA := url.Parse(tc.a)
+		b, errB := url.Parse(tc.b)
+		if errA != nil || errB != nil {
+			t.Fatalf("parse %s, %s: %v, %v", tc.a, tc.b, errA, errB)
+		}
+		if got := SameOrigin(a, b); got != tc.want {
+			t.Errorf("SameOrigin(%s, %s) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
 	}
 }

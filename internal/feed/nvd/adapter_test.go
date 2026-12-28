@@ -1884,3 +1884,34 @@ func parseNVDResponse(body io.Reader) ([]feed.CanonicalPatch, int, time.Time, er
 	}
 	return page.patches, page.totalResults, page.timestamp, nil
 }
+
+// TestNew_APIKeyStaysOnOrigin: Go's client passes a header other than Authorization on to the host
+// a redirect names.
+func TestNew_APIKeyStaysOnOrigin(t *testing.T) {
+	for _, key := range []string{"test-api-key", ""} {
+		t.Setenv("NVD_API_KEY", key)
+		var elsewhere int
+		client := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			if r.URL.Host == "elsewhere.example" {
+				elsewhere++
+				rec.Header().Set("Content-Type", "application/json")
+				_, _ = rec.WriteString(validNVDResponse)
+			} else {
+				rec.Header().Set("Location", "https://elsewhere.example/")
+				rec.WriteHeader(http.StatusFound)
+			}
+			resp := rec.Result()
+			resp.Request = r
+			return resp, nil
+		})}
+		_, err := New(client).Fetch(t.Context(), nil)
+		if refused := err != nil && strings.Contains(err.Error(), "leaves the origin"); refused != (key != "") || (elsewhere == 0) != refused {
+			t.Errorf("with key %q: error %v, %d requests elsewhere", key, err, elsewhere)
+		}
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

@@ -19,6 +19,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scarson/cvert-ops/internal/feed"
 )
 
 // --- Task 4: Core JSON Mapping (Design doc test cases #1, #2, #3, #12, #13) ---
@@ -808,6 +810,116 @@ func TestAdapter_LinkHeaderPagination(t *testing.T) {
 	assert.Len(t, r2.Patches, 1)
 	assert.Equal(t, "CVE-2026-5002", r2.Patches[0].CVEID)
 	assert.True(t, r2.LastPage, "no Link rel=next means last page")
+}
+
+// TestAdapter_CredentialStaysOnOrigin has a feed lead to another origin by its next link or by a
+// redirect. Go's client drops the Authorization header on such a redirect, but not one that the
+// operator named.
+func TestAdapter_CredentialStaysOnOrigin(t *testing.T) {
+	t.Setenv("TEST_FEED_SECRET", "feed-secret")
+	bearer := AuthConfig{Type: "bearer", TokenEnv: "TEST_FEED_SECRET"}
+	header := AuthConfig{Type: "header", HeaderName: "X-Api-Key", HeaderValueEnv: "TEST_FEED_SECRET"}
+	basic := AuthConfig{Type: "basic", UsernameEnv: "TEST_FEED_SECRET", PasswordEnv: "TEST_FEED_SECRET"}
+
+	for name, tc := range map[string]struct {
+		auth     AuthConfig
+		redirect bool // the feed redirects, instead of linking to a next page
+		sameHost bool
+		refused  bool
+	}{
+		"next link, bearer":                  {auth: bearer, refused: true},
+		"next link, header":                  {auth: header, refused: true},
+		"next link, basic":                   {auth: basic, refused: true},
+		"next link, no credential":           {},
+		"next link on the origin, header":    {auth: header, sameHost: true},
+		"redirect, bearer":                   {auth: bearer, redirect: true, refused: true},
+		"redirect, header":                   {auth: header, redirect: true, refused: true},
+		"redirect, no credential":            {redirect: true},
+		"redirect within the origin, header": {auth: header, redirect: true, sameHost: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			page := func(w http.ResponseWriter) {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"items": [{"cve": "CVE-2026-5001"}]}`)
+			}
+			var elsewhere []http.Header
+			other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				elsewhere = append(elsewhere, r.Header.Clone())
+				page(w)
+			}))
+			defer other.Close()
+			var srv *httptest.Server
+			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				target := other.URL + "/page2"
+				if tc.sameHost {
+					target = srv.URL + "/page2"
+				}
+				switch {
+				case r.URL.Path == "/page2":
+				case tc.redirect:
+					http.Redirect(w, r, target, http.StatusFound)
+					return
+				default:
+					w.Header().Set("Link", `<`+target+`>; rel="next"`)
+				}
+				page(w)
+			}))
+			defer srv.Close()
+
+			adapter := NewAdapter(&Config{
+				Name: "origin-feed", URL: srv.URL + "/feed", Format: "json", RateLimit: 100, Timeout: "5s",
+				Auth: tc.auth, Pagination: PaginationConfig{Type: "link-header"},
+				Mapping: MappingConfig{Root: "items", Fields: map[string]string{"cve_id": "cve"}},
+			}, &http.Client{})
+			var err error
+			var res *feed.FetchResult
+			for cur := json.RawMessage(nil); ; cur = res.NextCursor {
+				if res, err = adapter.Fetch(t.Context(), cur); err != nil || res.LastPage {
+					break
+				}
+			}
+			if tc.refused {
+				require.ErrorContains(t, err, "leaves the origin")
+				assert.NotContains(t, err.Error(), "feed-secret")
+				assert.Empty(t, elsewhere, "requests to the other origin")
+				return
+			}
+			require.NoError(t, err)
+			if !tc.sameHost {
+				assert.Len(t, elsewhere, 1)
+			}
+		})
+	}
+}
+
+// TestAdapter_RelativeNextLink: RFC 8288 allows a relative reference, which is relative to the
+// page that holds it.
+func TestAdapter_RelativeNextLink(t *testing.T) {
+	t.Parallel()
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.RequestURI())
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.RequestURI() {
+		case "/v1/feed":
+			w.Header().Set("Link", `</v2/feed?page=2>; rel="next"`)
+		case "/v2/feed?page=2":
+			w.Header().Set("Link", `<feed?page=3>; rel="next"`)
+		}
+		fmt.Fprint(w, `{"items": [{"cve": "CVE-2026-5001"}]}`)
+	}))
+	defer srv.Close()
+	adapter := NewAdapter(&Config{
+		Name: "relative-feed", URL: srv.URL + "/v1/feed", Format: "json", RateLimit: 100, Timeout: "5s",
+		Pagination: PaginationConfig{Type: "link-header"},
+		Mapping:    MappingConfig{Root: "items", Fields: map[string]string{"cve_id": "cve"}},
+	}, srv.Client())
+	res, err := adapter.Fetch(t.Context(), nil)
+	for err == nil && !res.LastPage {
+		res, err = adapter.Fetch(t.Context(), res.NextCursor)
+	}
+	require.NoError(t, err)
+	assert.Equal(t, []string{"/v1/feed", "/v2/feed?page=2", "/v2/feed?page=3"}, paths)
 }
 
 // --- Task 6: Auth (Design doc test cases #7, #8) ---

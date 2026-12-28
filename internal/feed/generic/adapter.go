@@ -54,7 +54,8 @@ type Adapter struct {
 // NewAdapter creates a generic feed adapter from a parsed config.
 // Pass nil client to use a default client with the configured timeout.
 // Requests carry the project User-Agent. A CSAF feed with an index follows
-// only redirects that stay https on the same origin (checkCSAFRedirect).
+// only redirects that stay https on the same origin (checkCSAFRedirect), and any
+// other feed with a credential only those on the same origin (checkCredentialRedirect).
 func NewAdapter(cfg *Config, client *http.Client) *Adapter {
 	timeout := 30 * time.Second
 	if d, err := time.ParseDuration(cfg.Timeout); err == nil && d > 0 {
@@ -85,8 +86,11 @@ func NewAdapter(cfg *Config, client *http.Client) *Adapter {
 		maxBody:     maxResponseSize,
 		pageBudget:  feed.PageBudget,
 	}
-	if cfg.Format == "csaf" && cfg.csafIndex() != csafIndexDocument {
+	switch {
+	case cfg.Format == "csaf" && cfg.csafIndex() != csafIndexDocument:
 		client.CheckRedirect = a.checkCSAFRedirect
+	case a.sendsCredential():
+		client.CheckRedirect = checkCredentialRedirect
 	}
 	return a
 }
@@ -191,7 +195,10 @@ func (a *Adapter) fetchJSONBuffered(_ context.Context, resp *http.Response, cur 
 
 	// Determine pagination state using raw record count (before CVE ID filtering)
 	// so that filtered-out records don't cause premature last-page detection.
-	lastPage, nextCur := a.nextPage(body, resp.Header, cur, records.count)
+	lastPage, nextCur, err := a.nextPage(body, resp.Header, cur, records.count)
+	if err != nil {
+		return nil, err
+	}
 
 	nextCurJSON, _ := json.Marshal(nextCur)
 	return &feed.FetchResult{
@@ -300,7 +307,10 @@ func (a *Adapter) fetchJSONStream(_ context.Context, resp *http.Response, cur *c
 		return a.endOfFeed(), nil
 	}
 
-	lastPage, nextCur := a.nextPageFromStream(nextCursorValue, resp.Header, cur, records.count)
+	lastPage, nextCur, err := a.nextPageFromStream(nextCursorValue, resp.Header, cur, records.count)
+	if err != nil {
+		return nil, err
+	}
 
 	nextCurJSON, _ := json.Marshal(nextCur)
 	return &feed.FetchResult{
@@ -446,28 +456,25 @@ func (a *Adapter) buildURL(cur *cursor) string {
 }
 
 // nextPage computes whether this is the last page and the cursor for the next Fetch call.
-func (a *Adapter) nextPage(body []byte, headers http.Header, cur *cursor, patchCount int) (lastPage bool, next cursor) {
+func (a *Adapter) nextPage(body []byte, headers http.Header, cur *cursor, patchCount int) (lastPage bool, next cursor, err error) {
 	switch a.cfg.Pagination.Type {
 	case "offset":
-		return a.nextOffsetPage(cur, patchCount)
+		lastPage, next = a.nextOffsetPage(cur, patchCount)
+		return lastPage, next, nil
 
 	case "cursor":
 		nextVal := gjson.GetBytes(body, a.cfg.Pagination.CursorPath).String()
 		if nextVal == "" {
-			return true, cursor{}
+			return true, cursor{}, nil
 		}
-		return false, cursor{CursorValue: nextVal}
+		return false, cursor{CursorValue: nextVal}, nil
 
 	case "link-header":
-		link := headers.Get("Link")
-		if m := linkNextRe.FindStringSubmatch(link); len(m) > 1 {
-			return false, cursor{NextURL: m[1]}
-		}
-		return true, cursor{}
+		return a.linkedPage(headers, cur)
 
 	default:
 		// "none" or unset — single request.
-		return true, cursor{}
+		return true, cursor{}, nil
 	}
 }
 
@@ -476,31 +483,73 @@ func (a *Adapter) nextPage(body []byte, headers http.Header, cur *cursor, patchC
 // link-header pagination, delegates to the same logic as nextPage. For cursor
 // pagination with a nested CursorPath (dots), returns lastPage=true since the
 // streaming path cannot read nested cursor values.
-func (a *Adapter) nextPageFromStream(nextCursorValue string, headers http.Header, cur *cursor, patchCount int) (lastPage bool, next cursor) {
+func (a *Adapter) nextPageFromStream(nextCursorValue string, headers http.Header, cur *cursor, patchCount int) (lastPage bool, next cursor, err error) {
 	switch a.cfg.Pagination.Type {
 	case "offset":
-		return a.nextOffsetPage(cur, patchCount)
+		lastPage, next = a.nextOffsetPage(cur, patchCount)
+		return lastPage, next, nil
 
 	case "cursor":
 		if strings.Contains(a.cfg.Pagination.CursorPath, ".") {
 			// Nested cursor path — streaming couldn't extract it.
-			return true, cursor{}
+			return true, cursor{}, nil
 		}
 		if nextCursorValue == "" {
-			return true, cursor{}
+			return true, cursor{}, nil
 		}
-		return false, cursor{CursorValue: nextCursorValue}
+		return false, cursor{CursorValue: nextCursorValue}, nil
 
 	case "link-header":
-		link := headers.Get("Link")
-		if m := linkNextRe.FindStringSubmatch(link); len(m) > 1 {
-			return false, cursor{NextURL: m[1]}
-		}
-		return true, cursor{}
+		return a.linkedPage(headers, cur)
 
 	default:
-		return true, cursor{}
+		return true, cursor{}, nil
 	}
+}
+
+// linkedPage reads the next page's address from the Link header of the page at cur. A feed that
+// sends a credential cannot name a page on another origin, which would get the credential.
+func (a *Adapter) linkedPage(headers http.Header, cur *cursor) (lastPage bool, next cursor, err error) {
+	m := linkNextRe.FindStringSubmatch(headers.Get("Link"))
+	if m == nil {
+		return true, cursor{}, nil
+	}
+	page, err := url.Parse(a.buildURL(cur))
+	if err != nil {
+		return false, cursor{}, fmt.Errorf("generic %s: parse page URL: %w", a.cfg.Name, err)
+	}
+	link, err := page.Parse(m[1])
+	if err != nil {
+		return false, cursor{}, fmt.Errorf("generic %s: parse next link: %w", a.cfg.Name, err)
+	}
+	if a.sendsCredential() && !sameOrigin(link, page) {
+		return false, cursor{}, fmt.Errorf("generic %s: next link from %s to %s leaves the origin of a feed with a credential",
+			a.cfg.Name, page.Redacted(), link.Redacted())
+	}
+	return false, cursor{NextURL: link.String()}, nil
+}
+
+// sendsCredential reports whether the feed's requests carry a credential (applyAuth).
+func (a *Adapter) sendsCredential() bool {
+	return a.cfg.Auth.Type != "" && a.cfg.Auth.Type != "none"
+}
+
+// sameOrigin reports whether a and b have one scheme, host and port.
+func sameOrigin(a, b *url.URL) bool {
+	return a.Scheme == b.Scheme && strings.EqualFold(a.Host, b.Host)
+}
+
+// checkCredentialRedirect is the CheckRedirect policy of a feed that sends a credential: a
+// redirect must stay on the origin of the first request. Go's client passes a header the operator
+// named on to any host.
+func checkCredentialRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 {
+		return errors.New("stopped after 5 redirects")
+	}
+	if first := via[0].URL; !sameOrigin(req.URL, first) {
+		return fmt.Errorf("redirect from %s to %s leaves the origin of a feed with a credential", first.Redacted(), req.URL.Redacted())
+	}
+	return nil
 }
 
 // nextOffsetPage returns the cursor for the page after cur under offset

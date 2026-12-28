@@ -903,6 +903,89 @@ func TestApply_FileWithoutRowsFails(t *testing.T) {
 	}
 }
 
+// A download that is not a gzip file fails the run before any row is applied, and returns
+// no cursor, so the next run fetches the file again.
+func TestApply_InvalidGzipFails(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("<html>maintenance page</html>"))
+	}))
+	defer srv.Close()
+	adapter := New(&http.Client{Transport: reroute.To(srv.URL)})
+	adapter.applyBatchFn = func(_ context.Context, _ *sql.DB, rows []scoreRow, _ time.Time) error {
+		t.Errorf("applied %d rows of a file that is not gzip", len(rows))
+		return nil
+	}
+	result, err := adapter.Apply(context.Background(), nil, nil)
+	if !errors.Is(err, gzip.ErrHeader) {
+		t.Errorf("Apply error = %v, want %v", err, gzip.ErrHeader)
+	}
+	if result.Cursor != nil {
+		t.Errorf("Apply returned cursor %s, want none", result.Cursor)
+	}
+}
+
+// A file scored by another model version than the cursor's is applied, with one warning
+// that names both versions. A first run and an unchanged version log nothing.
+func TestApply_WarnsWhenModelVersionChanges(t *testing.T) {
+	// Not parallel: mutates slog.Default.
+	const fileVersion = "v2025.03.14" // the version makeEPSSGzip writes
+	body := makeEPSSGzip(t, []string{"CVE-2024-0001,0.5,0.9"})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) }))
+	defer srv.Close()
+
+	for _, tc := range []struct {
+		name        string
+		cursor      string
+		wantWarning bool
+	}{
+		{"changed version", `{"score_date":"2024-01-01T12:00:00Z","model_version":"v2023.03.01"}`, true},
+		{"same version", `{"score_date":"2024-01-01T12:00:00Z","model_version":"` + fileVersion + `"}`, false},
+		{"first run", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logBuf := captureWarnings(t)
+			applied := 0
+			adapter := New(&http.Client{Transport: reroute.To(srv.URL)})
+			adapter.applyBatchFn = func(_ context.Context, _ *sql.DB, rows []scoreRow, _ time.Time) error {
+				applied += len(rows)
+				return nil
+			}
+
+			result, err := adapter.Apply(context.Background(), nil, json.RawMessage(tc.cursor))
+			if err != nil {
+				t.Fatalf("Apply: %v", err)
+			}
+			if applied != 1 {
+				t.Errorf("applied %d rows, want 1", applied)
+			}
+			var next Cursor
+			if err := json.Unmarshal(result.Cursor, &next); err != nil {
+				t.Fatalf("decode cursor %s: %v", result.Cursor, err)
+			}
+			if next.ModelVersion != fileVersion {
+				t.Errorf("cursor model_version = %q, want %q", next.ModelVersion, fileVersion)
+			}
+
+			logged := logBuf.String()
+			if !tc.wantWarning {
+				if logged != "" {
+					t.Errorf("logged %q, want nothing", logged)
+				}
+				return
+			}
+			if n := strings.Count(logged, "\n"); n != 1 {
+				t.Errorf("logged %d records, want 1: %s", n, logged)
+			}
+			for _, want := range []string{"model version changed", "prev_version=v2023.03.01", "new_version=" + fileVersion} {
+				if !strings.Contains(logged, want) {
+					t.Errorf("log %q does not contain %q", logged, want)
+				}
+			}
+		})
+	}
+}
+
 // A file over the size limit fails with an error that says so, not as a broken gzip file.
 func TestApply_FileOverTheSizeLimitSaysSo(t *testing.T) {
 	t.Parallel()

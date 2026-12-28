@@ -142,6 +142,11 @@ jobs:
         # restricted vet checks there).
         run: go vet ./...
 
+      - name: vet the kept-ingest measurement tests
+        # Compiles the files with the keptingest build tag, which no other step
+        # does. Nothing runs: the tests need a database that CI does not have.
+        run: go vet -tags keptingest ./...
+
       - name: test
         # Exclude api and store (tested in dedicated jobs) to avoid
         # contending for CPU with those heavy packages.

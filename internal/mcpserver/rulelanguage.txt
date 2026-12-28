@@ -4,7 +4,7 @@ A rule is {"logic": "and" or "or", "conditions": [...], "watchlist_ids": [...]}.
 
 Fields (name, value type, operators; enum values where the field has a fixed set):
 - affected.cpe_product (CPE vendor:product): eq, in.
-- affected.ecosystem (affected product): eq, neq, in, not_in; values: AlmaLinux, Alpaquita, Alpine, Android, Azure Linux, BellSoft Hardened Containers, Bitnami, CRAN, Chainguard, CleanStart, Debian, Echo, GHC, GSD, GitHub Actions, Go, Hackage, Hex, Julia, Linux, Mageia, Maven, MinimOS, NuGet, OSS-Fuzz, Packagist, Pub, PyPI, Red Hat, Red Hat Lightwell, Rocky Linux, Root, RubyGems, SUSE, SwiftURL, TuxCare, UVI, Ubuntu, VSCode, Wolfi, crates.io, npm, opam, openEuler, openSUSE.
+- affected.ecosystem (affected product): eq, neq, in, not_in; values: AlmaLinux, Alpaquita, Alpine, Android, Azure Linux, BellSoft Hardened Containers, Bitnami, CRAN, CleanStart, Debian, Echo, GHC, GSD, GitHub Actions, Go, Hackage, Hex, Julia, Linux, Mageia, Maven, NuGet, OSS-Fuzz, Packagist, Pub, PyPI, Red Hat, Red Hat Lightwell, Rocky Linux, Root, RubyGems, SUSE, SwiftURL, TuxCare, UVI, Ubuntu, VSCode, crates.io, npm, opam, openEuler, openSUSE.
 - affected.package (affected product): contains, starts_with, ends_with, eq, in.
 - cve_id (string): eq, neq, in, not_in, regex.
 - cvss_v3_score (number, nullable): gt, gte, lt, lte, eq, neq.

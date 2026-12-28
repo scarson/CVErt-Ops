@@ -141,6 +141,7 @@ func TestParseItemRefuses(t *testing.T) {
 		// Ecosystem form.
 		{"misspelt ecosystem", RawItem{Ecosystem: "Debain:13", Name: "curl", Version: "1.0"}, "invalid_ecosystem"},
 		{"ecosystem in wrong case", RawItem{Ecosystem: "NPM", Name: "lodash", Version: "1.0"}, "invalid_ecosystem"},
+		{"ecosystem that is not imported", RawItem{Ecosystem: "Wolfi", Name: "curl", Version: "8.17.0-r0"}, "invalid_ecosystem"},
 		{"bare Debian", RawItem{Ecosystem: "Debian", Name: "curl", Version: "1.0"}, "ecosystem_release_required"},
 		{"bare Ubuntu", RawItem{Ecosystem: "Ubuntu", Name: "curl", Version: "1.0"}, "ecosystem_release_required"},
 		{"ecosystem form without version", RawItem{Ecosystem: "npm", Name: "lodash"}, "version_required"},

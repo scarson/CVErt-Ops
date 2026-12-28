@@ -36,6 +36,26 @@ func TestValid(t *testing.T) {
 	}
 }
 
+// A name whose records no feed imports must not be accepted: a rule or watchlist
+// item with it would never match, and a version check would find no advisory.
+func TestImported(t *testing.T) {
+	t.Parallel()
+	for _, v := range []string{"Chainguard", "MinimOS", "Wolfi"} {
+		if Imported(v) {
+			t.Errorf("Imported(%q) = true, want false", v)
+		}
+		if Valid(v) {
+			t.Errorf("Valid(%q) = true, want false: no feed imports it", v)
+		}
+	}
+	// "[EMPTY]" and "GIT" hold advisories without a package ecosystem.
+	for _, v := range append(Names(), "[EMPTY]", "GIT", "An ecosystem OSV adds") {
+		if !Imported(v) {
+			t.Errorf("Imported(%q) = false, want true", v)
+		}
+	}
+}
+
 func TestNamesIsSortedCopy(t *testing.T) {
 	t.Parallel()
 	got := Names()

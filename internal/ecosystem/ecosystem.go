@@ -18,14 +18,28 @@ import (
 const maxValueLen = 64
 
 // names holds OSV's ecosystems.txt as of 2026-11-08, without "[EMPTY]" and "GIT",
-// which are not values of package.ecosystem.
+// which are not values of package.ecosystem, and without those in notImported.
 var names = []string{
 	"AlmaLinux", "Alpaquita", "Alpine", "Android", "Azure Linux", "BellSoft Hardened Containers",
-	"Bitnami", "CRAN", "Chainguard", "CleanStart", "Debian", "Echo", "GHC", "GSD", "GitHub Actions",
-	"Go", "Hackage", "Hex", "Julia", "Linux", "Mageia", "Maven", "MinimOS", "NuGet", "OSS-Fuzz",
+	"Bitnami", "CRAN", "CleanStart", "Debian", "Echo", "GHC", "GSD", "GitHub Actions",
+	"Go", "Hackage", "Hex", "Julia", "Linux", "Mageia", "Maven", "NuGet", "OSS-Fuzz",
 	"Packagist", "Pub", "PyPI", "Red Hat", "Red Hat Lightwell", "Rocky Linux", "Root", "RubyGems",
-	"SUSE", "SwiftURL", "TuxCare", "UVI", "Ubuntu", "VSCode", "Wolfi", "crates.io", "npm", "opam",
+	"SUSE", "SwiftURL", "TuxCare", "UVI", "Ubuntu", "VSCode", "crates.io", "npm", "opam",
 	"openEuler", "openSUSE",
+}
+
+// notImported holds the ecosystems whose OSV records the OSV feed leaves out:
+// three container distributions that publish one record per package and
+// vulnerability. On 2026-12-28 they had 2.2 million of the 3.2 million records
+// in OSV's bucket, and none of those records was filed under an imported ecosystem.
+// Valid refuses these names, so that a version check, an alert rule or a watchlist
+// item cannot read the missing records as an absence of vulnerabilities.
+var notImported = []string{"Chainguard", "MinimOS", "Wolfi"}
+
+// Imported reports whether the OSV feed imports the records of an ecosystem in
+// OSV's ecosystems.txt.
+func Imported(base string) bool {
+	return !slices.Contains(notImported, base)
 }
 
 // takesSuffix holds the names OSV data uses with a suffix after the first colon,

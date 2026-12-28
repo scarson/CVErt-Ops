@@ -15,7 +15,7 @@ Each entry is its own file in `dev/implementation-log/`. Naming rules are in `de
 Collect the raw material for the entry. Run these in parallel:
 
 1. **Read the most recent entry**: `ls dev/implementation-log/2*.md | tail -1`. Read that entry to see the current format
-2. **Identify the commit range**: `git log --oneline dev` — find the first and last commits belonging to this phase (use branch name, PR title, or commit message prefixes to identify them)
+2. **Identify the commit range**: `git log --oneline main` — find the first and last commits belonging to this phase (use branch name, PR title, or commit message prefixes to identify them)
 3. **Find the plan file** (if one exists): `ls dev/plans/` — look for a plan matching the phase name
 4. **Identify files changed**: `git diff --stat <first-commit>^..<last-commit>` to see the scope of changes
 

@@ -154,7 +154,7 @@ Record in the decision log, before anything else, the user's answers to: how the
 - Check the tools and try each once: `test-targeted`, `test-timing-report`, `go-test-inventory`, `codex-collab` (toolsmith catalog). Set the Codex group limit with `codex-collab group set` once that command exists.
 - Create the state directory with `baseline/`, `runs/` and `codex/`.
 - Prepare the worktree: `web/dist` built or copied, `npm ci` in `web/`.
-- Copy `CAMPAIGN.md`, the `README.md` template and the `DECISIONS.md` layout from `dev/test-suite-audits/2026-12-14/`, edit them, and merge them to `dev`. This is the rules revision every owner reads.
+- Copy `CAMPAIGN.md`, the `README.md` template and the `DECISIONS.md` layout from `dev/test-suite-audits/2026-12-14/`, edit them, and merge them to `main`. This is the rules revision every owner reads.
 - List running sessions and open PRs. Get each active session's file list. Agree the Docker-restart and big-run announcements and wait for the replies.
 
 ### Step 3. Start the owners

@@ -307,7 +307,7 @@ A new instance populates itself from the feeds' normal sync: the first run of ea
 | Red Hat | Paged walk of the Security Data API's CVE list, about 73,000 CVEs at two requests a second | The CVEs `changes.csv` lists as changed since the cursor, with a 48-hour overlap |
 | EPSS | The current daily CSV | The next day's CSV |
 
-OSV's Chainguard, MinimOS and Wolfi records are not imported (`ecosystem.Imported`). They were 2.2 million of the bucket's 3.2 million records on 2026-12-28, one per package and vulnerability. The API therefore refuses these names in version checks, alert rules, watchlists and `GET /cves?ecosystem=`: accepted, a check would find no advisory and could clear a vulnerable package.
+OSV's Chainguard, MinimOS and Wolfi records are not imported (`ecosystem.Imported`). They were 2.2 million of the bucket's 3.2 million records on 2026-12-28, one per package and vulnerability. Most name their CVE only in OSV's `upstream` field, which the feed does not read, so each would be an entry of its own without the CVE's KEV and EPSS data. The API refuses these names in alert rules, watchlists, version checks and `GET /cves?ecosystem=`, and says that their data is not imported: an alert rule or a watchlist item with one would be stored and never match, with no sign of it. A version check would answer `cannot_evaluate`.
 
 A bulk-file loader (`cvert-ops import-bulk`) was planned for airgapped installs and development seeding. It is not built: the command fails and says so (§17.1). Development and test databases are seeded with `testutil.SeedCorpus`, which runs real CVEs from eight feeds' golden fixtures through the real merge pipeline.
 

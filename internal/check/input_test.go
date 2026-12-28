@@ -311,6 +311,12 @@ func TestItemErrorMessages(t *testing.T) {
 		}
 	}
 
+	for _, want := range []string{"Chainguard", "MinimOS", "Wolfi"} {
+		if got := itemErrorMessages["invalid_ecosystem"]; !strings.Contains(got, want) {
+			t.Errorf("the message of invalid_ecosystem is %q, want it to name %s, which is not imported", got, want)
+		}
+	}
+
 	raw := RawItem{ID: "secret-id", Ecosystem: "Debain:13", Name: "secret-name", Version: "9.9.9-secret"}
 	got := ParseItem(0, raw)
 	for _, s := range []string{raw.ID, raw.Ecosystem, raw.Name, raw.Version} {

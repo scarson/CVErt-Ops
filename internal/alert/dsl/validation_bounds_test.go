@@ -107,6 +107,22 @@ func TestValidate_InvalidListValuesAtCap(t *testing.T) {
 	})
 }
 
+// TestValidate_EcosystemNotImported checks that a rule on an ecosystem whose data is
+// not imported is refused with that reason, beside the usual message for a misspelt one.
+func TestValidate_EcosystemNotImported(t *testing.T) {
+	t.Parallel()
+	errs, _, _ := dsl.Validate(listCondition(t, "affected.ecosystem", "in", []string{"Wolfi", "npm", "NPM"}), false)
+	if len(errs) != 2 {
+		t.Fatalf("got %d errors, want 2: %v", len(errs), errs)
+	}
+	if want := "CVErt Ops does not import Wolfi data"; errs[0].Message != want || errs[0].Severity != "error" {
+		t.Errorf("errs[0] = %+v, want an error with message %q", errs[0], want)
+	}
+	if want := `value "NPM" is not valid for "affected.ecosystem"`; !strings.HasPrefix(errs[1].Message, want) {
+		t.Errorf("errs[1].Message = %q, want prefix %q", errs[1].Message, want)
+	}
+}
+
 // TestValidate_LongValueEchoedCut checks that every message quoting a value from
 // the request quotes at most maxEchoedValueLen characters of it, marking the cut
 // with "...".

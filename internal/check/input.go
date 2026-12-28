@@ -66,8 +66,9 @@ const (
 const cpeComponents = 13
 
 var itemErrorMessages = map[string]string{
-	"invalid_form":               "An item must hold exactly one of: purl alone, ecosystem with name, or cpe.",
-	"invalid_ecosystem":          "The ecosystem is not an OSV ecosystem name that CVErt Ops has data for.",
+	"invalid_form": "An item must hold exactly one of: purl alone, ecosystem with name, or cpe.",
+	"invalid_ecosystem": "The ecosystem is not a recognised OSV ecosystem name, or CVErt Ops does not import its data (" +
+		strings.Join(ecosystem.NotImported(), ", ") + ").",
 	"ecosystem_release_required": "This distribution ecosystem must name a release.",
 	"invalid_purl":               "The purl could not be parsed, or has a subpath.",
 	"unsupported_purl_type":      "This purl type is not supported; use the ecosystem form.",

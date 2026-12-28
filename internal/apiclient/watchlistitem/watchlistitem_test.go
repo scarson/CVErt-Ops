@@ -36,6 +36,7 @@ func TestValidate(t *testing.T) {
 		{"a CPE item without its CPE", gen.CreateWatchlistItemBody{ItemType: cpe}, "cpe_normalized", ReasonMissingField},
 		{"a CVE item without its ID", gen.CreateWatchlistItemBody{ItemType: cve}, "cve_id", ReasonMissingField},
 		{"an ecosystem in the wrong case", gen.CreateWatchlistItemBody{ItemType: pkg, Ecosystem: ptr("NPM"), PackageName: ptr("a")}, "ecosystem", ReasonInvalidEcosystem},
+		{"an ecosystem that is not imported", gen.CreateWatchlistItemBody{ItemType: pkg, Ecosystem: ptr("Wolfi"), PackageName: ptr("a")}, "ecosystem", ReasonEcosystemNotImported},
 		{"an ecosystem that is not valid UTF-8", gen.CreateWatchlistItemBody{ItemType: pkg, Ecosystem: ptr("npm\xff"), PackageName: ptr("a")}, "ecosystem", ReasonInvalidEcosystem},
 		{"a blank package name", gen.CreateWatchlistItemBody{ItemType: pkg, Ecosystem: ptr("npm"), PackageName: ptr("  ")}, "package_name", ReasonInvalidText},
 		{"a package name with a NUL", gen.CreateWatchlistItemBody{ItemType: pkg, Ecosystem: ptr("npm"), PackageName: ptr("a\x00b")}, "package_name", ReasonInvalidText},

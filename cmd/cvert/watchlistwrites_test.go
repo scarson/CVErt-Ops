@@ -288,13 +288,14 @@ func TestWatchlistWrites(t *testing.T) {
 		}
 	})
 
-	t.Run("white space around an item's text is refused with the value quoted", func(t *testing.T) {
+	t.Run("a refused item gets the reason", func(t *testing.T) {
 		srv := unusedServer(t)
 		for _, tc := range []struct {
 			args    []string
 			file    string
 			message string
 		}{
+			{[]string{"add", testWatchlistID, "--package", "Wolfi/curl"}, "", `CVErt Ops does not import Wolfi data`},
 			{[]string{"add", testWatchlistID, "--package", "npm/lodash "}, "", `package_name "lodash " must not start or end with white space`},
 			{[]string{"add", testWatchlistID, "--cpe", "cpe:2.3:a:acme:widget\t"}, "", `cpe_normalized "cpe:2.3:a:acme:widget\t" must not start or end with white space`},
 			{[]string{"replace", testWatchlistID, "--file", "-"}, `{"items":[{"item_type":"package","ecosystem":"npm","package_name":"lodash","namespace":" @corp"}]}`,

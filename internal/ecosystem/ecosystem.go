@@ -32,14 +32,34 @@ var names = []string{
 // three container distributions that publish one record per package and
 // vulnerability. On 2026-12-28 they had 2.2 million of the 3.2 million records
 // in OSV's bucket, and none of those records was filed under an imported ecosystem.
-// Valid refuses these names, so that a version check, an alert rule or a watchlist
-// item cannot read the missing records as an absence of vulnerabilities.
+// Most name their CVE only in OSV's upstream field, which the feed does not read, so
+// each would be an entry of its own without the CVE's KEV and EPSS data.
+//
+// Valid refuses these names: an alert rule or a watchlist item with one would be
+// stored, never match, and give no sign of it.
 var notImported = []string{"Chainguard", "MinimOS", "Wolfi"}
 
 // Imported reports whether the OSV feed imports the records of an ecosystem in
-// OSV's ecosystems.txt.
-func Imported(base string) bool {
+// OSV's ecosystems.txt. value may have a suffix after a colon.
+func Imported(value string) bool {
+	base, _, _ := strings.Cut(value, ":")
 	return !slices.Contains(notImported, base)
+}
+
+// NotImported returns the names in OSV's ecosystems.txt whose records are not
+// imported, sorted bytewise.
+func NotImported() []string {
+	return slices.Clone(notImported)
+}
+
+// Refusal says why Valid refuses value: its data is not imported, or it is not the
+// name of an ecosystem, in which case the valid names follow.
+func Refusal(value string) string {
+	if !Imported(value) {
+		base, _, _ := strings.Cut(value, ":")
+		return "CVErt Ops does not import " + base + " data"
+	}
+	return "unknown ecosystem; valid names: " + strings.Join(Names(), ", ")
 }
 
 // takesSuffix holds the names OSV data uses with a suffix after the first colon,

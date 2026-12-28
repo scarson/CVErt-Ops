@@ -190,14 +190,15 @@ var addFieldNames = map[string]string{"cve_id": "cve_id", "ecosystem": "ecosyste
 // addRefusalReasons are the fixed reasons of the item checks add_watchlist_item shares with
 // the CLI.
 var addRefusalReasons = map[watchlistitem.Reason]string{
-	watchlistitem.ReasonUnknownType:      "is not package, cpe or cve",
-	watchlistitem.ReasonForeignField:     "belongs to another kind of item: give exactly one of cve_id, ecosystem with package_name, or cpe",
-	watchlistitem.ReasonMissingField:     "is required",
-	watchlistitem.ReasonInvalidEcosystem: "is not an OSV ecosystem name, compared exactly, case included",
-	watchlistitem.ReasonInvalidText:      "must be valid UTF-8, not blank, without a NUL character, and within its length limit",
-	watchlistitem.ReasonSurroundingSpace: "must not start or end with white space",
-	watchlistitem.ReasonCPEPrefix:        "must start with cpe:2.3:",
-	watchlistitem.ReasonInvalidCVEID:     "is not a CVE ID such as CVE-2024-3094 of at most 32 characters",
+	watchlistitem.ReasonUnknownType:          "is not package, cpe or cve",
+	watchlistitem.ReasonForeignField:         "belongs to another kind of item: give exactly one of cve_id, ecosystem with package_name, or cpe",
+	watchlistitem.ReasonMissingField:         "is required",
+	watchlistitem.ReasonInvalidEcosystem:     "is not an OSV ecosystem name, compared exactly, case included",
+	watchlistitem.ReasonEcosystemNotImported: "is an OSV ecosystem whose data CVErt Ops does not import",
+	watchlistitem.ReasonInvalidText:          "must be valid UTF-8, not blank, without a NUL character, and within its length limit",
+	watchlistitem.ReasonSurroundingSpace:     "must not start or end with white space",
+	watchlistitem.ReasonCPEPrefix:            "must start with cpe:2.3:",
+	watchlistitem.ReasonInvalidCVEID:         "is not a CVE ID such as CVE-2024-3094 of at most 32 characters",
 }
 
 // addRequest returns the item in to send, or why it is refused. Every check happens before

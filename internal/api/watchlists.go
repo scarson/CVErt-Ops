@@ -230,7 +230,7 @@ func parseWatchlistItem(req createWatchlistItemBody, loc string) (store.CreateWa
 			return invalid("ecosystem and package_name are required for package items", "")
 		}
 		if !ecosystem.Valid(*req.Ecosystem) {
-			return invalid("unknown ecosystem; valid names: "+strings.Join(ecosystem.Names(), ", "), ".ecosystem")
+			return invalid(ecosystem.Refusal(*req.Ecosystem), ".ecosystem")
 		}
 		if !validWatchlistItemText(*req.PackageName, maxWatchlistPackageNameLen) {
 			return invalid(fmt.Sprintf("package_name must be 1 to %d characters", maxWatchlistPackageNameLen), ".package_name")

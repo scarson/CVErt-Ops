@@ -30,10 +30,12 @@ Step-by-step verification for CVErt Ops version upgrades.
 
 ## Upgrade
 
-- [ ] Note the commit you are on (for rollback), then get and build the new version:
+- [ ] Note the commit you are on (for rollback), then get and build the new release:
   ```bash
   git rev-parse HEAD
-  git pull origin main
+  git fetch --tags origin
+  git checkout <release>   # such as v0.1.0
+  export CVERT_OPS_VERSION=$(git describe --tags)
   docker compose -f docker/compose.yml -f docker/compose.prod.yml \
     --profile app --env-file .env build
   ```
@@ -115,6 +117,7 @@ If any verification step fails:
    ```
 5. Build and start the previous version:
    ```bash
+   export CVERT_OPS_VERSION=$(git describe --tags --always)
    docker compose -f docker/compose.yml -f docker/compose.prod.yml \
      --profile app --env-file .env up -d --build
    ```

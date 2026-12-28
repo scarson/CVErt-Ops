@@ -136,6 +136,13 @@ This is a security product — supply chain risk from unmaintained dependencies 
 - NEVER SKIP, EVADE OR DISABLE A PRE-COMMIT HOOK
 - NEVER use `git add -A` unless you've just done a `git status` - Don't add random test files to the repo.
 
+### Trunk-based development on `main`
+
+- All work goes to `main` through short-lived branches and pull requests. There is no other long-lived branch.
+- A pull request merges only when CI is green. CI runs again on `main` after each merge. If it fails there, fixing or reverting that comes before other merges.
+- A release is a tag on `main` (`docs/development/releasing.md`). `main` between tags is not a release.
+- **Migration numbers:** number a migration above the highest on `origin/main`, normally with the next number, and renumber yours if another one lands first. CI checks this (`scripts/check-migration-numbers.sh`). If two pull requests took one number and both merged, renumber the later one on `main` at once. A migration that is in a release is never edited, renumbered or removed.
+
 ## Testing
 
 - ALL TEST FAILURES ARE YOUR RESPONSIBILITY, even if they're not your fault. The Broken Windows theory is real.
@@ -157,9 +164,9 @@ This is a security product — supply chain risk from unmaintained dependencies 
 
 - **Tests MUST be executed, not just compiled.** `go build` and `go vet` verify syntax; only `go test` verifies behavior. Code that compiles but was never executed is unverified code.
 - **If Docker Desktop is unavailable** (testcontainers-go requires it for integration tests), this is a **HARD BLOCKER**. Do NOT proceed with "compilation-only verification." Stop and escalate to Sam.
-- **Before merging any branch to `dev`:** run `go test ./... -count=1 -timeout=600s` on the branch. If tests cannot run (Docker down, DB unavailable), do not merge.
+- **Before merging any branch to `main`:** run `go test ./... -count=1 -timeout=600s` on the branch. If tests cannot run (Docker down, DB unavailable), do not merge.
 - **Worktree agents**: If you cannot run integration tests in your worktree, report this as a blocker in your progress log and STOP. Do not mark tasks as complete with "compiles, tests not run."
-- **Coordinator rule**: After merging each stage/worktree to `dev`, run the full test suite on `dev` before launching the next stage. Failures from the merge block the next stage.
+- **Coordinator rule**: After merging each stage/worktree to `main`, run the full test suite on `main` before launching the next stage. Failures from the merge block the next stage.
 
 
 ## Issue tracking

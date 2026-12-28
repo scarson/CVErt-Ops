@@ -13,8 +13,11 @@ Quickstart guide for running CVErt Ops with Docker Compose.
 ```bash
 git clone https://github.com/scarson/cvert-ops.git
 cd cvert-ops
+git checkout "$(git tag --list 'v*' --sort=-version:refname | head -n 1)"   # the newest release
 cp .env.example .env
 ```
+
+`main` is the development branch and can hold unfinished work. Install a [release](https://github.com/scarson/cvert-ops/releases).
 
 Edit `.env` and set the required variables. Docker Compose builds the app's `DATABASE_URL` from these; `DATABASE_URL` and `DATABASE_URL_MIGRATE` in `.env` are only for running the binary outside Compose, and hold the same two passwords:
 
@@ -70,6 +73,7 @@ This starts PostgreSQL and Mailpit (dev mail catcher).
 **Production (with app + Caddy reverse proxy):**
 
 ```bash
+export CVERT_OPS_VERSION=$(git describe --tags)   # the version the app reports
 docker compose -f docker/compose.yml -f docker/compose.prod.yml \
   --profile app --env-file .env up -d
 ```

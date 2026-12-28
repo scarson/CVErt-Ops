@@ -330,7 +330,7 @@ func (e *Evaluator) evaluateBatchPath(ctx context.Context, cfg batchConfig) erro
 	// The database's collation can order the IDs otherwise than AfterCVE is compared.
 	slices.Sort(allCandidateIDs)
 
-	listChanges, err := e.getWatchlistCVEChangesSince(ctx, since)
+	listChanges, err := e.getWatchlistChangesSince(ctx, since)
 	if err != nil {
 		return fmt.Errorf("get watchlist changes for %s: %w", cfg.feedName, err)
 	}
@@ -366,7 +366,10 @@ func (e *Evaluator) evaluateBatchPath(ctx context.Context, cfg batchConfig) erro
 		if position == 0 {
 			afterCVE = pass.AfterCVE
 		}
-		ruleCandidateIDs := candidatesForRule(allCandidateIDs, rule.WatchlistIds, listChanges)
+		ruleCandidateIDs, err := e.candidatesForRule(ctx, &rule.AlertRuleRow, allCandidateIDs, listChanges)
+		if err != nil {
+			return err
+		}
 		ruleCandidateIDs = ruleCandidateIDs[candidatesUpTo(ruleCandidateIDs, afterCVE):]
 		if len(ruleCandidateIDs) == 0 {
 			evaluatedRules++
@@ -564,7 +567,7 @@ func (e *Evaluator) EvaluateActivation(ctx context.Context, ruleID, orgID uuid.U
 // it, and the batch and EPSS cursors pass the changes made meanwhile. So a CVE that changed
 // after the scan read its page would keep an event it no longer matches, or have none, until
 // its next change. The changes are those the paths that evaluate the rule select (changeScan,
-// getWatchlistCVEChangesSince), from cursorRescanWindow before the rule was saved: that
+// getWatchlistChangesSince), from cursorRescanWindow before the rule was saved: that
 // includes the changes made while the job waited or between its attempts.
 //
 // The matches are recorded as the scan records them, with delivery suppressed: whether a CVE
@@ -592,11 +595,13 @@ func (e *Evaluator) evaluateChangedCVEs(ctx context.Context, rule *store.AlertRu
 			return fmt.Errorf("get changed CVEs: %w", err)
 		}
 		if len(rule.WatchlistIds) > 0 {
-			listChanges, err := e.getWatchlistCVEChangesSince(ctx, since)
+			listChanges, err := e.getWatchlistChangesSince(ctx, since)
 			if err != nil {
 				return fmt.Errorf("get watchlist changes: %w", err)
 			}
-			changed = candidatesForRule(changed, rule.WatchlistIds, listChanges)
+			if changed, err = e.candidatesForRule(ctx, rule, changed, listChanges); err != nil {
+				return err
+			}
 		}
 		for chunk := range slices.Chunk(changed, e.chunkSize) {
 			_, _, _, err := e.evaluateRule(ctx, rule, compiled, chunk, recordActivationChanges, e.longStatementTimeoutMS)
@@ -1557,14 +1562,38 @@ func (e *Evaluator) getCVEsEPSSUpdatedSince(ctx context.Context, since, until ti
 	return e.changedCVEs(ctx, since, until, pageSize, epssScan, retractedScan)
 }
 
-// getWatchlistCVEChangesSince returns, per watchlist, the CVE IDs added to or removed from
-// it after since. A CVE already in the corpus when it is listed has no reason to appear in
-// the modified-date or EPSS scans, so a rule bound to the watchlist would not see it until
-// the CVE next changed. A removed CVE is included so the rule resolves its event.
-// Re-evaluating an unchanged CVE is idempotent (see cursorRescanWindow).
-func (e *Evaluator) getWatchlistCVEChangesSince(ctx context.Context, since time.Time) (map[uuid.UUID][]string, error) {
-	changes := make(map[uuid.UUID][]string)
+// watchlistChange is what adding and removing a watchlist's items gives the rules bound to it
+// to evaluate, though no CVE changed.
+type watchlistChange struct {
+	evaluate []string // CVEs to evaluate
+	ifOpen   []string // CVEs to evaluate for a rule that has an open event for them
+}
+
+// getWatchlistChangesSince returns, per watchlist, the CVEs that the items added to or removed
+// from it after since concern. A CVE already in the corpus when an item is added has no reason
+// to appear in the modified-date or EPSS scans, so a rule bound to the watchlist would not see
+// it until the CVE next changed. Re-evaluating an unchanged CVE is idempotent (see
+// cursorRescanWindow).
+//
+// A CVE item gives its CVE, a removed one included so the rule resolves its event. An added
+// item with a version gives the CVEs it matches. The other CVEs of its package, and those of a
+// removed item's, can only have stopped matching, so they are evaluated for open events alone:
+// if the list holds the package without a version too, its history must not alert (PLAN.md
+// section 9.2). An item without a version gives nothing.
+func (e *Evaluator) getWatchlistChangesSince(ctx context.Context, since time.Time) (map[uuid.UUID]watchlistChange, error) {
+	changes := make(map[uuid.UUID]watchlistChange)
 	err := e.bypassTx(ctx, 0, func(tx *sql.Tx) error {
+		if err := dsl.PrepareRuleQueryTx(ctx, tx); err != nil {
+			return err
+		}
+		versions, err := store.WatchlistVersionChanges(ctx, tx, since)
+		if err != nil {
+			return err
+		}
+		for watchlistID, v := range versions {
+			changes[watchlistID] = watchlistChange{evaluate: v.Matched, ifOpen: v.Named}
+		}
+
 		rows, err := tx.QueryContext(ctx, `
 			SELECT watchlist_id, cve_id FROM watchlist_items
 			WHERE item_type = 'cve' AND GREATEST(created_at, deleted_at) > $1`, since)
@@ -1578,7 +1607,9 @@ func (e *Evaluator) getWatchlistCVEChangesSince(ctx context.Context, since time.
 			if err := rows.Scan(&watchlistID, &cveID); err != nil {
 				return err
 			}
-			changes[watchlistID] = append(changes[watchlistID], cveID)
+			change := changes[watchlistID]
+			change.evaluate = append(change.evaluate, cveID)
+			changes[watchlistID] = change
 		}
 		return rows.Err()
 	})
@@ -1589,19 +1620,30 @@ func (e *Evaluator) getWatchlistCVEChangesSince(ctx context.Context, since time.
 }
 
 // candidatesForRule returns the CVE IDs a rule evaluates in one batch or EPSS run: the
-// run's change set plus the CVEs added to or removed from the watchlists the rule is bound
-// to. Each ID appears once, because evaluateRuleInChunks relies on disjoint chunks.
-func candidatesForRule(changeSet []string, watchlistIDs []uuid.UUID, listChanges map[uuid.UUID][]string) []string {
-	var listed []string
-	for _, id := range watchlistIDs {
-		listed = append(listed, listChanges[id]...)
+// run's change set plus the CVEs that changes of the watchlists the rule is bound to give it
+// (see watchlistChange). Each ID appears once, because evaluateRuleInChunks relies on disjoint
+// chunks.
+func (e *Evaluator) candidatesForRule(ctx context.Context, rule *store.AlertRuleRow, changeSet []string, listChanges map[uuid.UUID]watchlistChange) ([]string, error) {
+	var listed, ifOpen []string
+	for _, id := range rule.WatchlistIds {
+		listed = append(listed, listChanges[id].evaluate...)
+		ifOpen = append(ifOpen, listChanges[id].ifOpen...)
+	}
+	if len(ifOpen) > 0 {
+		open, err := e.rules.GetOpenAlertEvents(ctx, rule.ID, rule.OrgID, ifOpen)
+		if err != nil {
+			return nil, fmt.Errorf("get open events of changed watchlist versions: %w", err)
+		}
+		for _, ev := range open {
+			listed = append(listed, ev.CVEID)
+		}
 	}
 	if len(listed) == 0 {
-		return changeSet
+		return changeSet, nil
 	}
 	merged := slices.Concat(changeSet, listed)
 	slices.Sort(merged)
-	return slices.Compact(merged)
+	return slices.Compact(merged), nil
 }
 
 // getCVEsBatch fetches the next page of non-rejected CVE IDs ordered by cve_id ASC,

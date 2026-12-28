@@ -18,25 +18,26 @@ func VersionedItemsSQL() string {
 }
 
 // versionedPackagesSQL selects the ecosystem and folded name of each stored package that a
-// version check of the VersionedItemsSQL items reads: check.KeysFor's package keys. The items
-// name no distribution. Its placeholders are VersionedItemsSQL's.
+// version check of items reads, check.KeysFor's package keys, and the watchlist of the item.
+// items is a FROM and WHERE clause that reads watchlist_items as wi, such as
+// VersionedItemsSQL, whose placeholders it has. The items name no distribution.
 //
 // The test for a name, which every package item has, makes the planner expect one item in 200,
 // and so hash the rows (implementation-pitfalls.md DB-30).
-func versionedPackagesSQL() string {
-	return `SELECT item.ecosystem, ` + ecosystem.FoldedNameSQL("item.ecosystem", "item.package_name") + ` AS name
+func versionedPackagesSQL(items string) string {
+	return `SELECT item.ecosystem, ` + ecosystem.FoldedNameSQL("item.ecosystem", "item.package_name") + ` AS name, item.watchlist_id
                   FROM (
-                      SELECT unnest(` + ecosystem.ReleaseStreamsSQL("wi.ecosystem") + `) AS ecosystem, wi.package_name
-                      ` + VersionedItemsSQL() + `
+                      SELECT unnest(` + ecosystem.ReleaseStreamsSQL("wi.ecosystem") + `) AS ecosystem, wi.package_name, wi.watchlist_id
+                      ` + items + `
                         AND (wi.package_name IS NOT NULL)::int = 1
                   ) item`
 }
 
-// versionedPackageKeysSQL selects the CNA package key of each VersionedItemsSQL item:
-// check.KeysFor's CNA package keys. Its placeholders are VersionedItemsSQL's.
-func versionedPackageKeysSQL() string {
-	return `SELECT ` + ecosystem.PackageKeyForSQL("wi.ecosystem", "wi.package_name") + ` AS package_key
-                  ` + VersionedItemsSQL() + `
+// versionedPackageKeysSQL selects the CNA package key of each of items, check.KeysFor's CNA
+// package keys, and the watchlist of the item. items is as in versionedPackagesSQL.
+func versionedPackageKeysSQL(items string) string {
+	return `SELECT ` + ecosystem.PackageKeyForSQL("wi.ecosystem", "wi.package_name") + ` AS package_key, wi.watchlist_id
+                  ` + items + `
                     AND (wi.package_name IS NOT NULL)::int = 1`
 }
 
@@ -45,7 +46,7 @@ func versionedPackageKeysSQL() string {
 // are VersionedItemsSQL's.
 func VersionedPackageMatchSQL(pkg string) string {
 	return `((` + pkg + `.ecosystem, ` + ecosystem.FoldedNameSQL(pkg+".ecosystem", pkg+".package_name") + `) IN (
-              ` + versionedPackagesSQL() + `
+              SELECT wanted.ecosystem, wanted.name FROM (` + versionedPackagesSQL(VersionedItemsSQL()) + `) wanted
           )) IS TRUE`
 }
 
@@ -55,7 +56,7 @@ func VersionedPackageMatchSQL(pkg string) string {
 func VersionedPackageKeyMatchSQL(cna string) string {
 	return cna + `.package_key IS NOT NULL
           AND (` + cna + `.package_key IN (
-              ` + versionedPackageKeysSQL() + `
+              SELECT wanted.package_key FROM (` + versionedPackageKeysSQL(VersionedItemsSQL()) + `) wanted
           )) IS TRUE`
 }
 
@@ -89,14 +90,30 @@ func versionCandidateExpr(watchlistIDs []uuid.UUID, orgID uuid.UUID, hasCandidat
 // arguments, with ? placeholders. IDs can repeat. No watchlists give an empty set.
 func VersionCandidateSetSQL(watchlistIDs []uuid.UUID, orgID uuid.UUID) (string, []any) {
 	ids := pq.Array(watchlistIDs)
+	return versionCandidatesSQL("cve_id", VersionedItemsSQL()), []any{ids, orgID, ids, orgID}
+}
+
+// versionCandidatesSQL selects columns, of cve_id and watchlist_id, for each CVE that names the
+// package of one of items, with that item's watchlist. items is as in versionedPackagesSQL, and
+// its placeholders are needed twice.
+func versionCandidatesSQL(columns, items string) string {
 	return `
-    SELECT cap.cve_id FROM (` + versionedPackagesSQL() + `) wanted
+    SELECT ` + columns + ` FROM (` + versionedPackagesSQL(items) + `) wanted
     JOIN cve_affected_packages cap ON cap.ecosystem = wanted.ecosystem
      AND ` + ecosystem.FoldedNameSQL("cap.ecosystem", "cap.package_name") + ` = wanted.name
     UNION ALL
-    SELECT cna.cve_id FROM (` + versionedPackageKeysSQL() + `) wanted
+    SELECT ` + columns + ` FROM (` + versionedPackageKeysSQL(items) + `) wanted
     JOIN cve_cna_affected cna ON cna.package_key = wanted.package_key
-`, []any{ids, orgID, ids, orgID}
+`
+}
+
+// ChangedVersionCandidatesSQL selects the watchlist and the CVE, of every org, for each CVE that
+// names the package of an item with a version added to or removed from the watchlist after a
+// time, its one placeholder ?, which is needed twice. Pairs can repeat. It needs RLS bypassed.
+func ChangedVersionCandidatesSQL() string {
+	return versionCandidatesSQL("wanted.watchlist_id, cve_id", `FROM watchlist_items wi
+                  WHERE wi.version IS NOT NULL
+                    AND GREATEST(wi.created_at, wi.deleted_at) > ?`)
 }
 
 // MatchesWithoutVersion returns a condition on the cves row that holds when the rule's

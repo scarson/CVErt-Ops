@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"time"
 
 	sq "github.com/Masterminds/squirrel"
@@ -98,6 +99,53 @@ func WatchlistVersionMatches(ctx context.Context, tx *sql.Tx, orgID uuid.UUID, w
 		}
 	}
 	return byCVE, nil
+}
+
+// WatchlistVersionChange is what a change of a watchlist's items with a version means for the
+// CVEs of their packages.
+type WatchlistVersionChange struct {
+	Matched []string // CVEs that an added item matches
+	Named   []string // CVEs that name the package of an added or removed item
+}
+
+// WatchlistVersionChanges returns, per watchlist of any org, the CVEs that the items with a
+// version added to or removed from it after since concern. It reads in tx, which must have RLS
+// bypassed.
+func WatchlistVersionChanges(ctx context.Context, tx *sql.Tx, since time.Time) (map[uuid.UUID]WatchlistVersionChange, error) {
+	named := make(map[uuid.UUID][]string)
+	err := queryEach(ctx, tx, sq.Expr(`SELECT DISTINCT watchlist_id, cve_id FROM (`+dsl.ChangedVersionCandidatesSQL()+`) changed`, since, since),
+		func(rows *sql.Rows) error {
+			var watchlistID uuid.UUID
+			var cveID string
+			if err := rows.Scan(&watchlistID, &cveID); err != nil {
+				return err
+			}
+			named[watchlistID] = append(named[watchlistID], cveID)
+			return nil
+		})
+	if err != nil {
+		return nil, fmt.Errorf("read CVEs of changed watchlist versions: %w", err)
+	}
+
+	changes := make(map[uuid.UUID]WatchlistVersionChange, len(named))
+	for watchlistID, cveIDs := range named {
+		change := WatchlistVersionChange{Named: cveIDs}
+		var orgID uuid.UUID
+		if err := tx.QueryRowContext(ctx, `SELECT org_id FROM watchlists WHERE id = $1`, watchlistID).Scan(&orgID); err != nil {
+			return nil, fmt.Errorf("read org of watchlist %s: %w", watchlistID, err)
+		}
+		matches, err := WatchlistVersionMatches(ctx, tx, orgID, []uuid.UUID{watchlistID}, cveIDs)
+		if err != nil {
+			return nil, err
+		}
+		for cveID, items := range matches {
+			if slices.ContainsFunc(items, func(m WatchlistVersionMatch) bool { return m.Item.CreatedAt.After(since) }) {
+				change.Matched = append(change.Matched, cveID)
+			}
+		}
+		changes[watchlistID] = change
+	}
+	return changes, nil
 }
 
 // readVersionedPackageRows reads the package rows of cveIDs that a version check of the

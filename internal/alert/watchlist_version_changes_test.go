@@ -1,0 +1,243 @@
+// ABOUTME: Integration tests of a change to the versions on a watchlist that a rule already uses, with no change to any CVE.
+// ABOUTME: An upgrade closes the alerts it fixes, a downgrade reopens them, and a package's history never floods.
+package alert_test
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/scarson/cvert-ops/internal/store"
+	"github.com/scarson/cvert-ops/internal/testutil"
+)
+
+// versionListFixture is a cveListFixture over ingestVersionCVEs' CVEs, whose list's items a
+// test replaces. No CVE is inside an evaluator's change window.
+func newVersionListFixture(t *testing.T, ctx context.Context) *cveListFixture {
+	t.Helper()
+	tdb := testutil.NewTestDB(t)
+	ingestVersionCVEs(t, ctx, tdb)
+	ageCorpus(t, ctx, tdb.DB())
+	f := newCVEListFixture(t, ctx, tdb, everyCVECondition)
+	f.evaluateBatch(t, ctx)
+	return f
+}
+
+func (f *cveListFixture) replace(t *testing.T, ctx context.Context, items ...store.CreateWatchlistItemParams) {
+	t.Helper()
+	if result, err := f.tdb.AppStore.ReplaceWatchlistItems(ctx, f.orgID, f.watchlist, items); err != nil || result == nil {
+		t.Fatalf("ReplaceWatchlistItems = %v, %v; want the counts", result, err)
+	}
+}
+
+func (f *cveListFixture) assertOpen(t *testing.T, ctx context.Context, step string, want ...string) {
+	t.Helper()
+	open := queryCVEIDs(t, ctx, f.db, `SELECT cve_id FROM alert_events WHERE rule_id = $1 AND last_match_state ORDER BY cve_id`, f.rule.ID)
+	if !slices.Equal(open, want) {
+		t.Errorf("%s: open events for %v, want %v", step, open, want)
+	}
+}
+
+func verWidget(version string) store.CreateWatchlistItemParams {
+	return versionItem("npm", "ver-widget", version)
+}
+
+// TestWatchlistVersionChange_UpgradeAndDowngrade: filling the list of an active rule alerts on
+// the vulnerabilities already there, an upgrade resolves the ones it fixes, and the old version
+// reopens them. An advisory that cannot clear a version stays open throughout.
+func TestWatchlistVersionChange_UpgradeAndDowngrade(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newVersionListFixture(t, ctx)
+
+	f.replace(t, ctx, verWidget("1.0.0"))
+	assertRuleStillActive(t, ctx, f)
+	f.evaluateBatch(t, ctx)
+	f.assertOpen(t, ctx, "filled", cveVerBelow2, cveVerNoOrder, cveVerCNA)
+	if n := f.fanouts(cveVerBelow2); n != 1 {
+		t.Errorf("%d fan-outs after the list was filled, want 1", n)
+	}
+
+	f.replace(t, ctx, verWidget("2.1.0"))
+	f.evaluateBatch(t, ctx)
+	f.assertOpen(t, ctx, "upgraded", cveVerFrom2, cveVerNoOrder, cveVerCNA)
+
+	f.replace(t, ctx, verWidget("3.0.0"))
+	f.evaluateBatch(t, ctx)
+	f.assertOpen(t, ctx, "upgraded past every fix", cveVerNoOrder, cveVerCNA)
+
+	f.replace(t, ctx, verWidget("1.0.0"))
+	f.evaluateBatch(t, ctx)
+	f.assertOpen(t, ctx, "downgraded", cveVerBelow2, cveVerNoOrder, cveVerCNA)
+	f.evaluateBatch(t, ctx)
+	for id, want := range map[string]int{cveVerBelow2: 2, cveVerFrom2: 1, cveVerNoOrder: 1, cveVerCNA: 1} {
+		if n := f.fanouts(id); n != want {
+			t.Errorf("%s: %d fan-outs, want %d", id, n, want)
+		}
+	}
+
+	f.replace(t, ctx)
+	f.evaluateBatch(t, ctx)
+	f.assertOpen(t, ctx, "emptied")
+}
+
+func TestWatchlistVersionChange_OneOfTwoVersionsRemoved(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newVersionListFixture(t, ctx)
+	f.replace(t, ctx, verWidget("1.0.0"), verWidget("2.1.0"))
+	f.evaluateBatch(t, ctx)
+	f.assertOpen(t, ctx, "two versions", cveVerBelow2, cveVerFrom2, cveVerNoOrder, cveVerCNA)
+	f.replace(t, ctx, verWidget("2.1.0"))
+	f.evaluateBatch(t, ctx)
+	f.assertOpen(t, ctx, "one version", cveVerFrom2, cveVerNoOrder, cveVerCNA)
+}
+
+// TestWatchlistVersionChange_ItemWithoutVersion: an item without a version alerts on nothing
+// already in the corpus, also when it replaces one with a version or stands beside one. A
+// version put on such an item resolves the alerts that do not apply to it.
+func TestWatchlistVersionChange_ItemWithoutVersion(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newVersionListFixture(t, ctx)
+	plain := packageItem("npm", "ver-widget")
+
+	f.replace(t, ctx, plain)
+	f.evaluateBatch(t, ctx)
+	f.assertOpen(t, ctx, "no version")
+
+	f.replace(t, ctx, plain, verWidget("2.1.0"))
+	f.evaluateBatch(t, ctx)
+	f.assertOpen(t, ctx, "a version added beside none", cveVerFrom2, cveVerNoOrder, cveVerCNA)
+
+	f.replace(t, ctx, plain)
+	f.evaluateBatch(t, ctx)
+	f.assertOpen(t, ctx, "the version removed", cveVerFrom2, cveVerNoOrder) // the CNA's CVE needs a version to match
+
+	ingestSeverityChange(t, ctx, f.tdb, cveVerBelow2)
+	f.evaluateBatch(t, ctx)
+	f.assertOpen(t, ctx, "a CVE changed", cveVerBelow2, cveVerFrom2, cveVerNoOrder)
+	ageCorpus(t, ctx, f.db)
+
+	f.replace(t, ctx, verWidget("3.0.0"))
+	f.evaluateBatch(t, ctx)
+	f.assertOpen(t, ctx, "a version put on the item", cveVerNoOrder, cveVerCNA)
+}
+
+func TestWatchlistVersionChange_EPSSOnlyRule(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newVersionListFixture(t, ctx)
+	applyEPSSScore(t, ctx, f.tdb, cveVerBelow2, 0.9)
+	ageCorpus(t, ctx, f.db)
+	rule, err := f.tdb.CreateAlertRule(ctx, f.orgID, store.CreateAlertRuleParams{Name: "epss", Logic: "and", Conditions: []byte(matchesHighEPSS),
+		WatchlistIds: []uuid.UUID{f.watchlist}, HasEpssCondition: true, IsEpssOnly: true, Status: "active"})
+	if err != nil {
+		t.Fatalf("CreateAlertRule: %v", err)
+	}
+	f.rule = rule
+	evaluate := func() {
+		if err := f.evaluator.EvaluateEPSS(ctx); err != nil {
+			t.Fatalf("EvaluateEPSS: %v", err)
+		}
+	}
+	evaluate()
+	f.replace(t, ctx, verWidget("1.0.0"))
+	evaluate()
+	f.assertOpen(t, ctx, "filled", cveVerBelow2)
+	f.replace(t, ctx, verWidget("2.0.0"))
+	evaluate()
+	f.assertOpen(t, ctx, "upgraded")
+}
+
+// TestWatchlistVersionChange_OtherListsAreLeftAlone: a change of one org's list has no effect
+// on a rule of another org or of another list.
+func TestWatchlistVersionChange_OtherListsAreLeftAlone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newVersionListFixture(t, ctx)
+	other := newCVEListFixture(t, ctx, f.tdb, everyCVECondition)
+	sibling := mustRule(t, ctx, f.tdb.Store, f.orgID, "and", everyCVECondition, []uuid.UUID{watchlistOf(t, ctx, f.tdb, f.orgID, packageItem("npm", "ver-widget"))})
+	activateRule(t, ctx, f.tdb.Store, f.orgID, sibling.ID)
+
+	f.replace(t, ctx, verWidget("1.0.0"))
+	f.evaluateBatch(t, ctx)
+	f.assertOpen(t, ctx, "changed list", cveVerBelow2, cveVerNoOrder, cveVerCNA)
+	for name, id := range map[string]uuid.UUID{"another org's rule": other.rule.ID, "a rule of another list": sibling.ID} {
+		if n := countAllAlertEventsForRule(t, f.db, id); n != 0 {
+			t.Errorf("%s has %d events, want 0", name, n)
+		}
+	}
+}
+
+// TestStaleEvaluation_VersionChangesBeforeTheWrite upgrades and downgrades a package between
+// an evaluation's read of its candidates and its writes. The write judges the version again.
+func TestStaleEvaluation_VersionChangesBeforeTheWrite(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name          string
+		before, after string
+		openBefore    bool
+		want          int
+	}{
+		{"upgraded: no fire", "1.0.0", "3.0.0", false, 0},
+		{"downgraded: no resolution", "3.0.0", "1.0.0", true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newResolutionFixture(t)
+			ingestVersionCVEs(t, ctx, f.tdb)
+			list := watchlistOf(t, ctx, f.tdb, f.orgID, verWidget("1.0.0"))
+			rule := mustRule(t, ctx, f.tdb.Store, f.orgID, "and", `[{"field":"cve_id","operator":"eq","value":"`+cveVerBelow2+`"}]`, []uuid.UUID{list})
+			activateRule(t, ctx, f.tdb.Store, f.orgID, rule.ID)
+			setVersion := func(v string) {
+				if _, err := f.tdb.ReplaceWatchlistItems(ctx, f.orgID, list, []store.CreateWatchlistItemParams{verWidget(v)}); err != nil {
+					t.Errorf("ReplaceWatchlistItems: %v", err)
+				}
+			}
+			p := stalePaths()[0]
+			if tc.openBefore {
+				if err := p.evaluate(ctx, f.ev, cveVerBelow2); err != nil {
+					t.Fatalf("first evaluation: %v", err)
+				}
+			}
+			setVersion(tc.before)
+			f.evaluateWithChange(t, ctx, p, cveVerBelow2, func() { setVersion(tc.after) })
+			if open, _ := eventStates(t, f.tdb.DB(), rule.ID, cveVerBelow2); open != tc.want {
+				t.Errorf("%d open events, want %d", open, tc.want)
+			}
+		})
+	}
+}
+
+// TestEvaluateActivation_VersionChangesAfterItsPageWasRead changes a version once the scan
+// has read the CVE's page. The baseline follows, with delivery suppressed.
+func TestEvaluateActivation_VersionChangesAfterItsPageWasRead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, tc := range []struct{ from, to, want string }{
+		{"1.0.0", "2.1.0", cveVerFrom2 + " " + cveVerNoOrder + " " + cveVerCNA},
+		{"3.0.0", "1.0.0", cveVerBelow2 + " " + cveVerNoOrder + " " + cveVerCNA},
+	} {
+		t.Run(tc.from+" to "+tc.to, func(t *testing.T) {
+			t.Parallel()
+			f := newMidScanFixture(t, ctx)
+			ingestVersionCVEs(t, ctx, f.tdb)
+			list := watchlistOf(t, ctx, f.tdb, f.orgID, verWidget(tc.from))
+			ageCorpus(t, ctx, f.tdb.DB())
+			f.useRule(t, ctx, everyCVECondition, list)
+			if err := f.scan(t, ctx, func() error {
+				_, err := f.tdb.AppStore.ReplaceWatchlistItems(ctx, f.orgID, list, []store.CreateWatchlistItemParams{verWidget(tc.to)})
+				return err
+			}); err != nil {
+				t.Fatalf("scan: %v", err)
+			}
+			f.assertStatus(t, "active")
+			f.assertBaseline(t, ctx, strings.Fields(tc.want)...)
+		})
+	}
+}

@@ -2,21 +2,21 @@
 <!-- ABOUTME: Emits 'done' after the user confirms the codes are saved (or immediately if none were returned). -->
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { Button } from '@/components/ui/button'
+import { useCopyText } from '@/composables/useCopyText'
 
 const props = defineProps<{ codes: string[] }>()
 const emit = defineEmits<{ done: [] }>()
 
+const root = ref<HTMLElement | null>(null)
 const saved = ref(false)
-const copied = ref(false)
+const { copyState, copyText } = useCopyText()
 const hasCodes = computed(() => props.codes.length > 0)
 const codesText = computed(() => props.codes.join('\n'))
 
-async function copyCodes() {
-  await navigator.clipboard.writeText(codesText.value)
-  copied.value = true
-}
+// The codes replace the control that produced them, so focus moves to them.
+onMounted(() => root.value?.focus())
 
 function downloadCodes() {
   const text = `CVErt Ops recovery codes\nEach code can be used once.\n\n${codesText.value}\n`
@@ -30,7 +30,7 @@ function downloadCodes() {
 </script>
 
 <template>
-  <div class="space-y-4">
+  <div ref="root" tabindex="-1" role="group" aria-label="Recovery codes" class="space-y-4 outline-none">
     <template v-if="hasCodes">
       <p class="text-sm text-muted-foreground">
         Save these recovery codes somewhere safe. Each code signs you in once if you lose access to your
@@ -40,13 +40,16 @@ function downloadCodes() {
         <li v-for="code in props.codes" :key="code">{{ code }}</li>
       </ul>
       <div class="flex gap-2">
-        <Button type="button" variant="outline" data-testid="copy-recovery-codes" @click="copyCodes">
-          {{ copied ? 'Copied' : 'Copy all' }}
+        <Button type="button" variant="outline" data-testid="copy-recovery-codes" @click="copyText(codesText)">
+          {{ copyState === 'copied' ? 'Copied' : 'Copy all' }}
         </Button>
         <Button type="button" variant="outline" data-testid="download-recovery-codes" @click="downloadCodes">
           Download .txt
         </Button>
       </div>
+      <p v-if="copyState === 'failed'" class="text-sm text-destructive" role="alert" data-testid="copy-failed">
+        The codes could not be copied. Select them above and copy them yourself, or download them.
+      </p>
       <label class="flex items-start gap-2 text-sm">
         <input id="recovery-codes-saved" v-model="saved" type="checkbox" class="mt-0.5 size-4 accent-primary" />
         <span>I have saved these recovery codes</span>

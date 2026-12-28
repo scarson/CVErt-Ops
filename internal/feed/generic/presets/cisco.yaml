@@ -1,0 +1,13 @@
+# Cisco PSIRT security advisories (cisco-sa), listed in the CSAF directory's
+# changes.csv (2,900 on 2026-12-12) named by Cisco's provider metadata. The
+# vulnerabilities carry no description note; a one-CVE advisory's text is the
+# document summary, and a bulletin's CVEs take their own titles.
+# www.cisco.com serves the whole site, so documents are pinned to the directory.
+name: cisco
+title: Cisco Security Advisories
+url: https://www.cisco.com/.well-known/csaf/changes.csv
+schedule: "0 */2 * * *"
+format: csaf
+csaf:
+  index: changes_csv
+  document_prefix: https://www.cisco.com/.well-known/csaf/

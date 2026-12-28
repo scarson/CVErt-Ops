@@ -6,12 +6,12 @@ import "testing"
 
 func TestIntLimit(t *testing.T) {
 	tests := []struct {
-		name                      string
-		tier                      string
-		overrides                 map[string]any
-		limitName                 string
+		name                  string
+		tier                  string
+		overrides             map[string]any
+		limitName             string
 		free, pro, enterprise int
-		want                      int
+		want                  int
 	}{
 		{"free default", "free", nil, "max_alert_rules", 5, 50, -1, 5},
 		{"pro default", "pro", nil, "max_alert_rules", 5, 50, -1, 50},
@@ -36,12 +36,12 @@ func TestIntLimit(t *testing.T) {
 
 func TestBoolFlag(t *testing.T) {
 	tests := []struct {
-		name                      string
-		tier                      string
-		overrides                 map[string]any
-		flagName                  string
+		name                  string
+		tier                  string
+		overrides             map[string]any
+		flagName              string
 		free, pro, enterprise bool
-		want                      bool
+		want                  bool
 	}{
 		{"free no email", "free", nil, "channels_email", false, true, true, false},
 		{"pro has email", "pro", nil, "channels_email", false, true, true, true},
@@ -57,6 +57,32 @@ func TestBoolFlag(t *testing.T) {
 			got := r.BoolFlag(tt.flagName, tt.free, tt.pro, tt.enterprise)
 			if got != tt.want {
 				t.Errorf("BoolFlag() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestAPIRatePerMinute(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name      string
+		tier      string
+		overrides map[string]any
+		want      int
+	}{
+		{"free default", "free", nil, 60},
+		{"enterprise default", "enterprise", nil, 1000},
+		{"override", "free", map[string]any{"api_rate_limit": float64(120)}, 120},
+		{"override -1 is unlimited", "free", map[string]any{"api_rate_limit": float64(-1)}, Unlimited},
+		{"any negative override is unlimited", "pro", map[string]any{"api_rate_limit": float64(-20)}, Unlimited},
+		{"override 0 is the tier default", "pro", map[string]any{"api_rate_limit": float64(0)}, 300},
+		{"override below 1 is the tier default", "free", map[string]any{"api_rate_limit": 0.5}, 60},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := Resolver{Tier: tt.tier, Overrides: tt.overrides}
+			if got := r.APIRatePerMinute(); got != tt.want {
+				t.Errorf("APIRatePerMinute() = %d, want %d", got, tt.want)
 			}
 		})
 	}

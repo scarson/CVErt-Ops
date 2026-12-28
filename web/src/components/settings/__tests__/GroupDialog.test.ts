@@ -4,18 +4,18 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import { answerUnsavedChanges, isAskingAboutChanges } from '@/composables/useUnsavedChanges'
 import { useAuthStore } from '@/stores/auth'
 import type { GroupEntry } from '@/components/settings/GroupDialog.vue'
 import GroupDialog from '@/components/settings/GroupDialog.vue'
+import { clickTestId, findTestId, getInput, pressEscape, setInputValue } from '@/__tests__/dom'
+import { makeGroup, ok, problem } from '@/__tests__/fixtures'
+import { holdOrgRequests } from '@/__tests__/requests'
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => unknown>(() => ({ params: {} })),
   useRouter: vi.fn<() => unknown>(() => ({ push: vi.fn<(...args: unknown[]) => unknown>() })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 const mockPOST = vi.fn<(...args: unknown[]) => unknown>()
@@ -32,52 +32,12 @@ vi.mock('@/lib/api/client', () => ({
 
 const TEST_ORG_ID = '00000000-0000-0000-0000-000000000001'
 
-function makeGroup(overrides: Record<string, unknown> = {}) {
-  return {
-    id: 'grp-001',
-    name: 'Engineering',
-    description: 'Dev team',
-    created_at: '2025-01-01T00:00:00Z',
-    ...overrides,
-  }
-}
-
 function mockCreateSuccess(entry = makeGroup()) {
-  mockPOST.mockResolvedValueOnce({
-    data: entry,
-    error: undefined,
-  })
+  mockPOST.mockResolvedValueOnce(ok(entry))
 }
 
 function mockPatchSuccess(entry = makeGroup()) {
-  mockPATCH.mockResolvedValueOnce({
-    data: entry,
-    error: undefined,
-  })
-}
-
-// Dialog content renders inside a portal (teleported to body).
-function findTestId(id: string): HTMLElement | null {
-  return document.querySelector(`[data-testid="${id}"]`)
-}
-
-function getInput(testId: string): HTMLInputElement {
-  return findTestId(testId) as HTMLInputElement
-}
-
-async function setInputValue(testId: string, value: string) {
-  const input = getInput(testId)
-  const nativeInputValueSetter = Object.getOwnPropertyDescriptor(
-    HTMLInputElement.prototype,
-    'value',
-  )?.set
-  nativeInputValueSetter?.call(input, value)
-  input.dispatchEvent(new Event('input', { bubbles: true }))
-}
-
-async function clickTestId(testId: string) {
-  const el = findTestId(testId)
-  el?.click()
+  mockPATCH.mockResolvedValueOnce(ok(entry))
 }
 
 let wrapper: VueWrapper
@@ -117,6 +77,20 @@ describe('GroupDialog', () => {
       expect(descInput).not.toBeNull()
       expect(nameInput.value).toBe('')
       expect(descInput.value).toBe('')
+    })
+
+    it('takes a description of at most 1000 characters', async () => {
+      await mountDialog()
+      await flushPromises()
+
+      expect(getInput('group-description-input').maxLength).toBe(1000)
+    })
+
+    it('takes a name of at most 255 characters', async () => {
+      await mountDialog()
+      await flushPromises()
+
+      expect(getInput('group-name-input').maxLength).toBe(255)
     })
 
     it('shows "Create" button text', async () => {
@@ -270,5 +244,63 @@ describe('GroupDialog', () => {
       const nameInput = getInput('group-name-input')
       expect(nameInput.value).toBe('')
     })
+  })
+
+  it('stays open until the request ends, so its result is seen', async () => {
+    const requests = holdOrgRequests(mockPOST)
+    await mountDialog()
+    await setInputValue('group-name-input', 'Security')
+    await flushPromises()
+    await clickTestId('group-submit-btn')
+
+    await pressEscape()
+    expect(wrapper.emitted('update:open')).toBeUndefined()
+
+    await requests.answer('/orgs/{org_id}/groups', TEST_ORG_ID, problem(500, undefined, 'boom'))
+    // What was typed is still there, so the app asks before it is lost.
+    await pressEscape()
+    await flushPromises()
+    expect(wrapper.emitted('update:open')).toBeUndefined()
+    expect(isAskingAboutChanges.value).toBe(true)
+    answerUnsavedChanges(true)
+    await flushPromises()
+    expect(wrapper.emitted('update:open')).toEqual([[false]])
+  })
+
+  it('says that a group without an answer may have been created, and has the list loaded again', async () => {
+    await mountDialog()
+    await setInputValue('group-name-input', 'Security')
+    mockPOST.mockResolvedValueOnce(problem(504, undefined, 'Please try again.'))
+    await flushPromises()
+    await clickTestId('group-submit-btn')
+    await flushPromises()
+
+    expect(findTestId('group-error')?.textContent?.trim()).toBe(
+      'No answer came back, so the group may have been created all the same. Look for it in the list before you try again.',
+    )
+    expect(wrapper.emitted('unconfirmed')).toHaveLength(1)
+    expect(getInput('group-name-input').value).toBe('Security')
+  })
+
+  it('says that an edit without an answer may have been saved, and that it can be repeated', async () => {
+    await mountDialog({ group: makeGroup() })
+    await setInputValue('group-name-input', 'Security')
+    mockPATCH.mockResolvedValueOnce(problem(504, undefined, 'Please try again.'))
+    await flushPromises()
+    await clickTestId('group-submit-btn')
+    await flushPromises()
+
+    expect(findTestId('group-error')?.textContent?.trim()).toBe(
+      'No answer came back, so the changes may have been saved all the same. You can save them again.',
+    )
+    expect(wrapper.emitted('unconfirmed')).toHaveLength(1)
+  })
+
+  it('closes without a question when stored text only differs in the spaces around it', async () => {
+    await mountDialog({ group: makeGroup({ description: ' Dev team ' }) })
+    await pressEscape()
+    await flushPromises()
+    expect(isAskingAboutChanges.value).toBe(false)
+    expect(wrapper.emitted('update:open')).toEqual([[false]])
   })
 })

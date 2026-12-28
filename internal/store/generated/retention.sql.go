@@ -81,27 +81,31 @@ func (q *Queries) CleanupAIUsageCounters(ctx context.Context, arg CleanupAIUsage
 	return result.RowsAffected()
 }
 
-const cleanupAlertEvents = `-- name: CleanupAlertEvents :execrows
+const cleanupAlertRuleRuns = `-- name: CleanupAlertRuleRuns :execrows
 WITH doomed AS (
-    SELECT id FROM alert_events
-    WHERE org_id = ANY($1::uuid[])
-      AND first_fired_at < $2::timestamptz
-      AND last_fired_at < $2::timestamptz
-    ORDER BY first_fired_at LIMIT $3::int
+    SELECT id FROM alert_rule_runs
+    WHERE started_at < $1::timestamptz
+    ORDER BY started_at LIMIT (SELECT $2::int)
 )
-DELETE FROM alert_events ae USING doomed WHERE ae.id = doomed.id
+DELETE FROM alert_rule_runs r USING doomed WHERE r.id = doomed.id
 `
 
-type CleanupAlertEventsParams struct {
-	OrgIds    []uuid.UUID
+type CleanupAlertRuleRunsParams struct {
 	Cutoff    time.Time
 	BatchSize int32
 }
 
-// An event's age counts from its most recent fire. last_fired_at is never earlier than
-// first_fired_at, so the bound on first_fired_at lets this scan use that column's index.
-func (q *Queries) CleanupAlertEvents(ctx context.Context, arg CleanupAlertEventsParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, cleanupAlertEvents, pq.Array(arg.OrgIds), arg.Cutoff, arg.BatchSize)
+// A run's age counts from its start, whatever its status: a job may run for 10 minutes, so
+// a run still marked running after a day belongs to a process that stopped, or its outcome
+// could not be written. started_at never changes, so no concurrent write can make an expired
+// run young again between the read and the delete.
+// The SELECT around the batch size hides its value from the planner. The planner expects
+// the table's row-level security policy to let 1 in 200 rows through, so with the value it
+// can take all expired runs for less than a batch, and reads and sorts every one of them
+// for each batch. Without the value it plans to return a tenth of the runs, and reads them
+// in index order up to the limit.
+func (q *Queries) CleanupAlertRuleRuns(ctx context.Context, arg CleanupAlertRuleRunsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, cleanupAlertRuleRuns, arg.Cutoff, arg.BatchSize)
 	if err != nil {
 		return 0, err
 	}
@@ -125,6 +129,32 @@ type CleanupAuditLogParams struct {
 
 func (q *Queries) CleanupAuditLog(ctx context.Context, arg CleanupAuditLogParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, cleanupAuditLog, pq.Array(arg.OrgIds), arg.Cutoff, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const cleanupBrowserSessions = `-- name: CleanupBrowserSessions :execrows
+WITH doomed AS (
+    SELECT id FROM browser_sessions
+    WHERE COALESCE(ended_at, idle_expires_at) < $1::timestamptz
+      AND NOT EXISTS (SELECT 1 FROM refresh_tokens rt WHERE rt.session_id = browser_sessions.id AND rt.expires_at >= $1::timestamptz)
+    ORDER BY COALESCE(ended_at, idle_expires_at) LIMIT $2::int
+)
+DELETE FROM browser_sessions s USING doomed WHERE s.id = doomed.id
+`
+
+type CleanupBrowserSessionsParams struct {
+	Cutoff    time.Time
+	BatchSize int32
+}
+
+// A session counts from when it ended or, never ended, from when it went idle. A session
+// with a refresh token expiring at or after the cutoff is kept. Deleting a session
+// deletes its challenges and refresh tokens (ON DELETE CASCADE).
+func (q *Queries) CleanupBrowserSessions(ctx context.Context, arg CleanupBrowserSessionsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, cleanupBrowserSessions, arg.Cutoff, arg.BatchSize)
 	if err != nil {
 		return 0, err
 	}
@@ -156,6 +186,51 @@ func (q *Queries) CleanupCveRawPayloads(ctx context.Context, arg CleanupCveRawPa
 	return result.RowsAffected()
 }
 
+const cleanupDBSCChallenges = `-- name: CleanupDBSCChallenges :execrows
+WITH doomed AS (
+    SELECT challenge_hash FROM dbsc_challenges
+    WHERE expires_at < $1::timestamptz
+    ORDER BY expires_at LIMIT $2::int
+)
+DELETE FROM dbsc_challenges c USING doomed WHERE c.challenge_hash = doomed.challenge_hash
+`
+
+type CleanupDBSCChallengesParams struct {
+	Cutoff    time.Time
+	BatchSize int32
+}
+
+func (q *Queries) CleanupDBSCChallenges(ctx context.Context, arg CleanupDBSCChallengesParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, cleanupDBSCChallenges, arg.Cutoff, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const cleanupEmailVerificationTokens = `-- name: CleanupEmailVerificationTokens :execrows
+WITH doomed AS (
+    SELECT id FROM email_verification_tokens
+    WHERE expires_at < $1::timestamptz
+    ORDER BY expires_at LIMIT $2::int
+    FOR UPDATE SKIP LOCKED
+)
+DELETE FROM email_verification_tokens t USING doomed WHERE t.id = doomed.id
+`
+
+type CleanupEmailVerificationTokensParams struct {
+	Cutoff    time.Time
+	BatchSize int32
+}
+
+func (q *Queries) CleanupEmailVerificationTokens(ctx context.Context, arg CleanupEmailVerificationTokensParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, cleanupEmailVerificationTokens, arg.Cutoff, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const cleanupFeedFetchLog = `-- name: CleanupFeedFetchLog :execrows
 WITH doomed AS (
     SELECT id FROM feed_fetch_log
@@ -172,6 +247,29 @@ type CleanupFeedFetchLogParams struct {
 
 func (q *Queries) CleanupFeedFetchLog(ctx context.Context, arg CleanupFeedFetchLogParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, cleanupFeedFetchLog, arg.Cutoff, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const cleanupInvitationMails = `-- name: CleanupInvitationMails :execrows
+WITH doomed AS (
+    SELECT id FROM invitation_mails
+    WHERE created_at < $1::timestamptz
+    ORDER BY created_at LIMIT (SELECT $2::int)
+)
+DELETE FROM invitation_mails m USING doomed WHERE m.id = doomed.id
+`
+
+type CleanupInvitationMailsParams struct {
+	Cutoff    time.Time
+	BatchSize int32
+}
+
+// The SELECT around the batch size is explained at CleanupAlertRuleRuns.
+func (q *Queries) CleanupInvitationMails(ctx context.Context, arg CleanupInvitationMailsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, cleanupInvitationMails, arg.Cutoff, arg.BatchSize)
 	if err != nil {
 		return 0, err
 	}
@@ -204,9 +302,11 @@ const cleanupNotificationDeliveries = `-- name: CleanupNotificationDeliveries :e
 WITH doomed AS (
     SELECT id FROM notification_deliveries
     WHERE org_id = ANY($1::uuid[]) AND created_at < $2::timestamptz
+      AND status NOT IN ('pending', 'processing')
     ORDER BY created_at LIMIT $3::int
 )
-DELETE FROM notification_deliveries nd USING doomed WHERE nd.id = doomed.id
+DELETE FROM notification_deliveries nd USING doomed
+WHERE nd.id = doomed.id AND nd.status NOT IN ('pending', 'processing')
 `
 
 type CleanupNotificationDeliveriesParams struct {
@@ -215,8 +315,63 @@ type CleanupNotificationDeliveriesParams struct {
 	BatchSize int32
 }
 
+// Pending and processing deliveries are still to be sent (a suspended org's are held
+// pending until it is unsuspended), so only finished ones are deleted. The DELETE checks
+// the status again: a row retried to pending after the CTE read it is re-read once its
+// lock is released, and kept.
 func (q *Queries) CleanupNotificationDeliveries(ctx context.Context, arg CleanupNotificationDeliveriesParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, cleanupNotificationDeliveries, pq.Array(arg.OrgIds), arg.Cutoff, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const cleanupOrgInvitations = `-- name: CleanupOrgInvitations :execrows
+WITH doomed AS (
+    SELECT id FROM org_invitations
+    WHERE COALESCE(accepted_at, expires_at) < $1::timestamptz
+    ORDER BY COALESCE(accepted_at, expires_at) LIMIT $2::int
+    FOR UPDATE SKIP LOCKED
+)
+DELETE FROM org_invitations i USING doomed WHERE i.id = doomed.id
+`
+
+type CleanupOrgInvitationsParams struct {
+	Cutoff    time.Time
+	BatchSize int32
+}
+
+// An invitation's age counts from its acceptance or, never accepted, from its expiry. The
+// lock keeps an acceptance from changing the age between the read and the delete.
+func (q *Queries) CleanupOrgInvitations(ctx context.Context, arg CleanupOrgInvitationsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, cleanupOrgInvitations, arg.Cutoff, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const cleanupPasswordResetTokens = `-- name: CleanupPasswordResetTokens :execrows
+WITH doomed AS (
+    SELECT id FROM password_reset_tokens
+    WHERE expires_at < $1::timestamptz
+    ORDER BY expires_at LIMIT $2::int
+    FOR UPDATE SKIP LOCKED
+)
+DELETE FROM password_reset_tokens t USING doomed WHERE t.id = doomed.id
+`
+
+type CleanupPasswordResetTokensParams struct {
+	Cutoff    time.Time
+	BatchSize int32
+}
+
+// Rows another transaction has locked are left for a later batch: a password change marks
+// all of a user's unused tokens used, and two statements that each lock several rows can
+// deadlock.
+func (q *Queries) CleanupPasswordResetTokens(ctx context.Context, arg CleanupPasswordResetTokensParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, cleanupPasswordResetTokens, arg.Cutoff, arg.BatchSize)
 	if err != nil {
 		return 0, err
 	}
@@ -245,6 +400,38 @@ func (q *Queries) CleanupRefreshTokens(ctx context.Context, arg CleanupRefreshTo
 	return result.RowsAffected()
 }
 
+const cleanupResolvedAlertEvents = `-- name: CleanupResolvedAlertEvents :execrows
+WITH doomed AS (
+    SELECT id FROM alert_events
+    WHERE org_id = ANY($1::uuid[]) AND resolved_at < $2::timestamptz
+    ORDER BY resolved_at LIMIT (SELECT $3::int)
+    FOR UPDATE SKIP LOCKED
+)
+DELETE FROM alert_events ae USING doomed WHERE ae.id = doomed.id
+`
+
+type CleanupResolvedAlertEventsParams struct {
+	OrgIds    []uuid.UUID
+	Cutoff    time.Time
+	BatchSize int32
+}
+
+// A resolved event's age counts from its resolution, whatever payload is left on it. An
+// open event has no resolved_at, so it is not deleted here, however long ago it fired.
+// The CTE locks the rows it picks and skips rows another transaction holds, so retention
+// waits on no writer's row lock. A row a writer holds is skipped by this batch rather
+// than waited on: the retention runner repeats batches and runs, so a row that is still
+// expired is deleted later. A row reopened and committed after this statement's snapshot
+// is re-read when the CTE locks it, fails the age test on its new version, and is left
+// out of doomed.
+func (q *Queries) CleanupResolvedAlertEvents(ctx context.Context, arg CleanupResolvedAlertEventsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, cleanupResolvedAlertEvents, pq.Array(arg.OrgIds), arg.Cutoff, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const cleanupSecurityEvents = `-- name: CleanupSecurityEvents :execrows
 WITH doomed AS (
     SELECT id FROM security_events
@@ -261,6 +448,61 @@ type CleanupSecurityEventsParams struct {
 
 func (q *Queries) CleanupSecurityEvents(ctx context.Context, arg CleanupSecurityEventsParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, cleanupSecurityEvents, arg.Cutoff, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const cleanupUnresolvableAlertEvents = `-- name: CleanupUnresolvableAlertEvents :execrows
+WITH doomed AS (
+    SELECT ae.id FROM alert_events ae
+    JOIN alert_rules r ON r.id = ae.rule_id AND r.org_id = ae.org_id
+    WHERE ae.org_id = ANY($1::uuid[])
+      AND ae.last_match_state AND ae.last_fired_at < $2::timestamptz
+      AND ae.fanout_payload IS NULL
+      AND (((r.deleted_at IS NOT NULL OR r.status NOT IN ('active', 'activating'))
+             AND COALESCE(r.deleted_at, r.updated_at) < $2::timestamptz)
+           OR NOT EXISTS (SELECT 1 FROM cves c WHERE c.cve_id = ae.cve_id)
+           OR EXISTS (SELECT 1 FROM cves c
+                      JOIN alert_events current_event
+                        ON current_event.org_id = ae.org_id AND current_event.rule_id = ae.rule_id
+                       AND current_event.cve_id = c.cve_id AND current_event.material_hash = c.material_hash
+                       AND current_event.last_match_state
+                       AND (ae.suppress_delivery OR NOT current_event.suppress_delivery)
+                      WHERE c.cve_id = ae.cve_id AND c.material_hash <> ae.material_hash))
+    LIMIT (SELECT $3::int)
+    FOR UPDATE OF ae SKIP LOCKED
+    FOR SHARE OF r SKIP LOCKED
+)
+DELETE FROM alert_events ae USING doomed WHERE ae.id = doomed.id
+`
+
+type CleanupUnresolvableAlertEventsParams struct {
+	OrgIds    []uuid.UUID
+	Cutoff    time.Time
+	BatchSize int32
+}
+
+// Deletes open events that no evaluation will resolve and that say nothing more about
+// their rule and CVE, once both the last fire and the end of the evaluation are past the
+// cutoff. There are three kinds:
+//   - The rule is deleted, or neither active nor activating. A rule that becomes active
+//     again scans the whole corpus first and records its matches without alerts, so it
+//     does not need the events.
+//   - The CVE is not in cves, so nothing evaluates its ID.
+//   - The rule has another open event for the CVE at the CVE's current material_hash. That
+//     one keeps the rule from firing again and brings the resolution. If that event is
+//     suppressed and this one was delivered, this one stays: ResolveAlertEvent sends a
+//     resolution only when it closes an event that is not suppressed.
+//
+// An event whose fan-out is owed is kept until it is fanned out. The CTE locks the event
+// and its rule and skips a pair with a row that another transaction holds, so it never
+// waits. The conditions on both rows are checked again on their newest versions, so an
+// event reopened with a payload, or a rule activated, after the snapshot is left out. The
+// share lock keeps the rule from being activated before the delete commits.
+func (q *Queries) CleanupUnresolvableAlertEvents(ctx context.Context, arg CleanupUnresolvableAlertEventsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, cleanupUnresolvableAlertEvents, pq.Array(arg.OrgIds), arg.Cutoff, arg.BatchSize)
 	if err != nil {
 		return 0, err
 	}

@@ -28,6 +28,9 @@ go.work.sum
 # env file
 .env
 
+# Local development TLS certificate and key (scripts/dev-tls-cert.sh)
+.dev-tls/
+
 # Editor/IDE
 # .idea/
 # .vscode/

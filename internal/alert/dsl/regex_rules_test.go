@@ -109,6 +109,38 @@ func TestValidateCompile_OrRuleOfOnlyRegexWithWatchlist(t *testing.T) {
 
 const msgRegexNeedsNarrowing = `a regex rule needs a condition that narrows the CVEs it is checked on (severity eq or in; in_cisa_kev eq true; date_published or date_modified_source_max gt, gte or eq; affected.ecosystem or affected.cpe_product eq or in; any affected.package condition; fts_query), or watchlist IDs`
 
+// TestValidateSearch checks that a query without watchlists is refused as a rule without
+// them is, in words that name nothing a search cannot have.
+func TestValidateSearch(t *testing.T) {
+	t.Parallel()
+	const (
+		regex    = `{"field":"description_primary","operator":"regex","value":"apache"}`
+		severity = `{"field":"severity","operator":"eq","value":"critical"}`
+	)
+	for _, tt := range []struct {
+		name, query, want string
+	}{
+		{"narrowed regex", ruleJSON("and", severity, regex), ""},
+		{"regex alone", ruleJSON("and", regex), `a regex search needs a condition that narrows the CVEs it is checked on (severity eq or in; in_cisa_kev eq true; date_published or date_modified_source_max gt, gte or eq; affected.ecosystem or affected.cpe_product eq or in; any affected.package condition; fts_query)`},
+		{"regex under or", ruleJSON("or", severity, regex), `an "or" search cannot hold a regex condition, because a regex is checked only on CVEs the other conditions match; combine the conditions with "and"`},
+		{"wrong value", ruleJSON("and", `{"field":"cvss_v3_score","operator":"gte","value":"high"}`), "value must be a number, not a string"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			errs := dsl.ValidateSearch(mustParse(t, tt.query))
+			if tt.want == "" {
+				if len(errs) != 0 {
+					t.Errorf("errors = %+v, want none", errs)
+				}
+				return
+			}
+			if len(errs) != 1 || errs[0].Message != tt.want || errs[0].Severity != "error" {
+				t.Errorf("errors = %+v, want one: %s", errs, tt.want)
+			}
+		})
+	}
+}
+
 // TestValidate_RegexNeedsANarrowingCondition checks PLAN.md §10.2's guardrail:
 // a regex is a post-filter, so a rule without a watchlist needs a condition that
 // narrows the SQL candidates. A condition on a selective field that keeps nearly
@@ -137,28 +169,34 @@ func TestValidate_RegexNeedsANarrowingCondition(t *testing.T) {
 		{`{"field":"affected.cpe_product","operator":"eq","value":"nodejs:node.js"}`, true},
 		{`{"field":"fts_query","operator":"matches","value":"apache"}`, true},
 		{`{"field":"cvss_v3_score","operator":"gte","value":9}`, false},
+		{`{"field":"kev_ransomware_use","operator":"eq","value":true}`, false},
+		{`{"field":"kev_date_added","operator":"gte","value":"2026-01-01T00:00:00Z"}`, false},
+		{`{"field":"kev_due_date","operator":"gte","value":"2026-01-01T00:00:00Z"}`, false},
 	}
 	for _, tt := range tests {
-		r := mustParse(t, ruleJSON("and", tt.cond, regex))
-		errs, _, _ := dsl.Validate(r, false)
-		got := false
-		for _, e := range errs {
-			if e.Message == msgRegexNeedsNarrowing {
-				got = true
-				if e.Index != -1 || e.Severity != "error" {
-					t.Errorf("%s: error %+v, want rule-level error", tt.cond, e)
+		t.Run(tt.cond, func(t *testing.T) {
+			t.Parallel()
+			r := mustParse(t, ruleJSON("and", tt.cond, regex))
+			errs, _, _ := dsl.Validate(r, false)
+			got := false
+			for _, e := range errs {
+				if e.Message == msgRegexNeedsNarrowing {
+					got = true
+					if e.Index != -1 || e.Severity != "error" {
+						t.Errorf("%s: error %+v, want rule-level error", tt.cond, e)
+					}
 				}
 			}
-		}
-		if got == tt.narrow {
-			t.Errorf("%s: narrowing error = %v, want %v (errors %+v)", tt.cond, got, !tt.narrow, errs)
-		}
-		// A watchlist narrows the candidates whatever the conditions.
-		errs, _, _ = dsl.Validate(r, true)
-		for _, e := range errs {
-			if e.Message == msgRegexNeedsNarrowing {
-				t.Errorf("%s with a watchlist: unexpected narrowing error", tt.cond)
+			if got == tt.narrow {
+				t.Errorf("%s: narrowing error = %v, want %v (errors %+v)", tt.cond, got, !tt.narrow, errs)
 			}
-		}
+			// A watchlist narrows the candidates whatever the conditions.
+			errs, _, _ = dsl.Validate(r, true)
+			for _, e := range errs {
+				if e.Message == msgRegexNeedsNarrowing {
+					t.Errorf("%s with a watchlist: unexpected narrowing error", tt.cond)
+				}
+			}
+		})
 	}
 }

@@ -12,7 +12,7 @@ import (
 
 // StartSIGHUPHandler listens for SIGHUP and reloads configuration.
 // Returns a cancel function to stop the listener goroutine.
-func StartSIGHUPHandler(holder *Holder, secretsFile string, rescan func()) func() {
+func StartSIGHUPHandler(holder *Holder, secretsFile string, apply func()) func() {
 	sighupCh := make(chan os.Signal, 1)
 	signal.Notify(sighupCh, syscall.SIGHUP)
 	done := make(chan struct{})
@@ -21,7 +21,7 @@ func StartSIGHUPHandler(holder *Holder, secretsFile string, rescan func()) func(
 		for {
 			select {
 			case <-sighupCh:
-				ReloadConfig(holder, secretsFile, rescan)
+				ReloadConfig(holder, secretsFile, apply)
 			case <-done:
 				signal.Stop(sighupCh)
 				return

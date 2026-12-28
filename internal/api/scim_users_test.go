@@ -220,6 +220,15 @@ func TestSCIMCreateUser_NewUser(t *testing.T) {
 	if user.Meta.ResourceType != "User" {
 		t.Errorf("meta.resourceType = %q, want %q", user.Meta.ResourceType, "User")
 	}
+
+	// The organization names the address, and nobody has shown that it is the user's.
+	stored, err := env.db.GetUserByEmail(t.Context(), "newuser@example.com")
+	if err != nil || stored == nil {
+		t.Fatalf("GetUserByEmail: %v, %v", stored, err)
+	}
+	if stored.EmailVerified {
+		t.Error("EmailVerified = true for a provisioned user, want false")
+	}
 }
 
 func TestSCIMCreateUser_ExistingByExternalId_Active(t *testing.T) {
@@ -345,34 +354,31 @@ func TestSCIMCreateUser_ExistingByEmail_OrgMember(t *testing.T) {
 	}
 }
 
+// TestSCIMCreateUser_ExistingByEmail_NotMember verifies that a create does not add
+// an existing account to the org or link it: accounts are global, so the account's
+// holder joins by accepting an invitation.
 func TestSCIMCreateUser_ExistingByEmail_NotMember(t *testing.T) {
 	t.Parallel()
 	env := newSCIMUserTestEnv(t)
 	ctx := context.Background()
 
 	user := env.db.MustCreateUser(t, ctx, "email-nonmember@example.com", "Not Member", "", 0)
-	_ = user
 
-	reqBody := map[string]any{
-		"schemas":     []string{"urn:ietf:params:scim:schemas:core:2.0:User"},
-		"externalId":  "ext-nonmember-001",
-		"userName":    "email-nonmember@example.com",
-		"displayName": "Not Member",
-		"active":      true,
+	for _, userName := range []string{"email-nonmember@example.com", "Email-NonMember@Example.com"} {
+		resp := env.postSCIMUser(t, "ext-nonmember-001", userName, "Not Member")
+		requireSCIMError(t, resp, http.StatusConflict, "uniqueness", "invitation")
+		_ = resp.Body.Close()
 	}
 
-	resp := env.scimRequest(t, http.MethodPost, "/Users", reqBody)
-	defer resp.Body.Close() //nolint:errcheck
-
-	// Creates membership → 201.
-	if resp.StatusCode != http.StatusCreated {
-		body, _ := io.ReadAll(resp.Body) //nolint:errcheck
-		t.Fatalf("status = %d, want 201 (body: %s)", resp.StatusCode, string(body))
+	member, err := env.db.GetOrgMemberFull(ctx, env.orgID, user.ID)
+	if err != nil {
+		t.Fatalf("GetOrgMemberFull: %v", err)
 	}
-
-	scimUser := decodeSCIMUser(t, resp)
-	if scimUser.ID != user.ID.String() {
-		t.Errorf("id = %q, want %q", scimUser.ID, user.ID.String())
+	if member != nil {
+		t.Error("the account was added to the org")
+	}
+	if linked := env.externalIDs(t, user.ID); len(linked) != 0 {
+		t.Errorf("linked external IDs = %v, want none", linked)
 	}
 }
 
@@ -678,7 +684,11 @@ func TestSCIMReplaceUser_Success(t *testing.T) {
 		t.Fatalf("CreateOrgMember: %v", err)
 	}
 
-	active := true
+	if err := env.db.SetEmailVerified(ctx, user.ID, user.Email); err != nil {
+		t.Fatalf("SetEmailVerified: %v", err)
+	}
+
+	active := scimBool(true)
 	reqBody := scimUserRequest{
 		Schemas:     []string{"urn:ietf:params:scim:schemas:core:2.0:User"},
 		ExternalID:  "ext-replace-001",
@@ -714,6 +724,9 @@ func TestSCIMReplaceUser_Success(t *testing.T) {
 	}
 	if updated.DisplayName != "Replaced Name" {
 		t.Errorf("DB displayName = %q, want %q", updated.DisplayName, "Replaced Name")
+	}
+	if updated.EmailVerified {
+		t.Error("EmailVerified = true for an address that replaced a verified one, want false")
 	}
 }
 
@@ -1040,7 +1053,8 @@ func TestSCIMPatchUser_PathlessReplaceAttributeNamedTwice(t *testing.T) {
 			`{"active":false,"act` + dottedCapitalI + `ve":true}`,
 			http.StatusBadRequest, false,
 		},
-		{"case-variant duplicate of an ignored attribute refused", `{"displayName":"a","DISPLAYNAME":"b"}`, http.StatusBadRequest, false},
+		{"case-variant duplicate of displayName refused", `{"displayName":"a","DISPLAYNAME":"b"}`, http.StatusBadRequest, false},
+		{"case-variant duplicate of an ignored attribute refused", `{"title":"a","TITLE":"b"}`, http.StatusBadRequest, false},
 		{"case-variant name accepted", `{"Active":false}`, http.StatusOK, true},
 	}
 	for i, tc := range tests {

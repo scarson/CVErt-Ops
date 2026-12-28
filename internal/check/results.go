@@ -29,20 +29,28 @@ const (
 // has no CNA name.
 const warningCNAProductNotMapped = "cna_product_not_mapped"
 
-// Results is the response to one version check request.
+// Results is the response to one version check request. PriorityEPSSThreshold
+// is the EPSS score at or above which an affected advisory not in CISA KEV is epss_high.
+// ExploitData is how fresh the KEV and EPSS data behind the priority tiers is;
+// evaluation leaves it zero, and the caller sets it from ExploitDataStatus.
 type Results struct {
-	DataComplete bool         `json:"data_complete"`
-	Feeds        []FeedStatus `json:"feeds"`
-	Results      []ItemResult `json:"results"`
+	DataComplete          bool         `json:"data_complete"`
+	Feeds                 []FeedStatus `json:"feeds"`
+	PriorityEPSSThreshold float64      `json:"priority_epss_threshold"`
+	ExploitData           ExploitData  `json:"exploit_data"`
+	Results               []ItemResult `json:"results"`
 }
 
 // ItemResult is the answer for one request item. Reason is set only when an
-// item-level rule of design section 4.7 gave the status.
+// item-level rule of design section 4.7 gave the status. Priority is the
+// highest tier among all the item's affected advisories, listed or not, and
+// nil when it has none.
 type ItemResult struct {
 	Index               int        `json:"index"`
 	ID                  *string    `json:"id"`
 	Status              string     `json:"status"`
 	Reason              *Reason    `json:"reason"`
+	Priority            *string    `json:"priority"`
 	Component           *Component `json:"component"`
 	DataComplete        bool       `json:"data_complete"`
 	Counts              Counts     `json:"counts"`
@@ -50,6 +58,45 @@ type ItemResult struct {
 	AdvisoriesTruncated bool       `json:"advisories_truncated"`
 	Warnings            []string   `json:"warnings"`
 	Error               *ItemError `json:"error"`
+	// Target is set on every result when the request named a target, and on
+	// none otherwise.
+	Target *Target `json:"target,omitempty"`
+}
+
+// The target record dispositions: the outcome the evaluator computed for one
+// grouped advisory record.
+const (
+	DispositionAffected       = "affected"
+	DispositionNotAffected    = "not_affected"
+	DispositionCannotEvaluate = "cannot_evaluate"
+	DispositionRetracted      = "retracted"
+)
+
+// Target is what an item's candidate rows hold for the requested advisory or
+// CVE ID. Evaluated is true only when every candidate row of the item was read
+// and grouped; Records is then every grouped record whose advisory ID is the
+// target or names it as its CVE (CVEIDsFor), in advisory ID order, and is
+// empty otherwise. Records is never nil.
+type Target struct {
+	ID        string         `json:"id"`
+	Evaluated bool           `json:"evaluated"`
+	Records   []TargetRecord `json:"records"`
+}
+
+// TargetRecord is one grouped advisory record that matches the target, with
+// the outcome the evaluator computed for it. Reason and the fix and priority
+// members are those of the record's listed form (Advisory), whether or not the
+// listing holds it; a retracted or not-affected record has no listed form, so
+// they are nil.
+type TargetRecord struct {
+	AdvisoryID   string   `json:"advisory_id"`
+	CVEIDs       []string `json:"cve_ids"`
+	Disposition  string   `json:"disposition"`
+	Reason       *Reason  `json:"reason"`
+	FixedVersion *string  `json:"fixed_version"`
+	FixMajor     *string  `json:"fix_major"`
+	FixEcosystem *string  `json:"fix_ecosystem"`
+	Priority     *string  `json:"priority"`
 }
 
 // Component is what an item was checked as: a package (ecosystem and name) or a
@@ -76,7 +123,8 @@ type Counts struct {
 }
 
 // Advisory is one listed advisory: one that reports the component Affected or
-// cannot be evaluated.
+// cannot be evaluated. Priority is its exploitation tier, set only when it is
+// Affected.
 type Advisory struct {
 	AdvisoryID         string         `json:"advisory_id"`
 	CVEIDs             []string       `json:"cve_ids"`
@@ -91,6 +139,7 @@ type Advisory struct {
 	CVSSv3Score        *float64       `json:"cvss_v3_score"`
 	EPSSScore          *float64       `json:"epss_score"`
 	InCISAKEV          *bool          `json:"in_cisa_kev"`
+	Priority           *string        `json:"priority"`
 }
 
 // MatchedRange is one range that contains the version. CPE is set for NVD CPE

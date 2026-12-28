@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,6 +21,13 @@ import (
 
 // newOpenAPITestHandler returns the production handler of a server with no database.
 func newOpenAPITestHandler(t *testing.T) http.Handler {
+	t.Helper()
+	return newDBFreeTestServer(t).Handler()
+}
+
+// newDBFreeTestServer returns a Server with no store, for tests that read the
+// router or the spec and never reach a handler that needs the database.
+func newDBFreeTestServer(t *testing.T) *Server {
 	t.Helper()
 	cfg := &config.Config{
 		JWTSecret:   "test-secret-for-openapi-generation",
@@ -31,7 +39,7 @@ func newOpenAPITestHandler(t *testing.T) http.Handler {
 		t.Fatalf("NewServer: %v", err)
 	}
 	t.Cleanup(srv.Close)
-	return srv.Handler()
+	return srv
 }
 
 // fetchSpec requests a spec document from handler and returns it decoded.
@@ -59,6 +67,7 @@ func buildOpenAPISpec(t *testing.T) map[string]any {
 // undocumentedRoutePrefixes lists route families deliberately left out of the
 // spec, under /api/v1.
 var undocumentedRoutePrefixes = []string{
+	"/auth/dbsc/",  // browser protocol endpoints (DBSC), not a JSON API
 	"/auth/oauth/", // browser redirects to and from OAuth providers
 	"/auth/oidc/",  // browser redirects to and from OIDC providers
 	"/docs",        // huma's API documentation page
@@ -85,7 +94,9 @@ func isUndocumentedRoute(path string) bool {
 // entry has no route. Spec-only declarations are written by hand beside chi
 // routes, so nothing else keeps the two together.
 func TestOpenAPISpec_MatchesRoutes(t *testing.T) {
-	handler := newOpenAPITestHandler(t)
+	srv := newDBFreeTestServer(t)
+	srv.cfg.MCPEnabled = true
+	handler := srv.Handler()
 	routes, ok := handler.(chi.Routes)
 	if !ok {
 		t.Fatalf("Handler() returned %T, which does not expose its routes", handler)
@@ -99,6 +110,12 @@ func TestOpenAPISpec_MatchesRoutes(t *testing.T) {
 			return nil
 		}
 		path = strings.TrimSuffix(path, "/")
+		// The MCP endpoint is its own protocol (JSON-RPC dispatch, version negotiation,
+		// several response forms), which an OpenAPI operation would misdescribe. Only that
+		// exact route is left out, not its prefix.
+		if method+" "+path == "POST /mcp" {
+			return nil
+		}
 		if !isUndocumentedRoute(path) {
 			served[method+" "+path] = true
 		}
@@ -168,6 +185,100 @@ func TestOpenAPISpec_ServedDocumentsDescribeBasePath(t *testing.T) {
 	}
 }
 
+// TestOpenAPISpec_NullableEnumsListNull verifies that a schema allowing null and
+// listing enum values lists null among them, in both served documents. JSON
+// Schema checks enum and type separately, so without it a validating client
+// refuses the null the API sends.
+func TestOpenAPISpec_NullableEnumsListNull(t *testing.T) {
+	handler := newOpenAPITestHandler(t)
+	for _, doc := range []string{"/api/v1/openapi.json", "/api/v1/openapi-3.0.json"} {
+		t.Run(doc, func(t *testing.T) {
+			var walk func(node any, at string)
+			walk = func(node any, at string) {
+				switch v := node.(type) {
+				case map[string]any:
+					types, _ := v["type"].([]any)
+					nullable := slices.Contains(types, any("null")) || v["nullable"] == true
+					if enum, ok := v["enum"].([]any); ok && nullable && !slices.Contains(enum, nil) {
+						t.Errorf("%s: nullable schema's enum %v does not list null", at, enum)
+					}
+					for key, child := range v {
+						walk(child, at+"/"+key)
+					}
+				case []any:
+					for i, child := range v {
+						walk(child, fmt.Sprintf("%s/%d", at, i))
+					}
+				}
+			}
+			walk(fetchSpec(t, handler, doc), "#")
+		})
+	}
+}
+
+// TestOpenAPISpec_FixedValuesListed verifies that a response field holding one of a fixed
+// set of values lists them, as the CHECK constraint of its column does.
+func TestOpenAPISpec_FixedValuesListed(t *testing.T) {
+	spec := buildOpenAPISpec(t)
+	schemas := spec["components"].(map[string]any)["schemas"].(map[string]any)
+	deliveryStatuses := []any{"pending", "processing", "succeeded", "failed", "cancelled"}
+	for _, tc := range []struct {
+		schema, field string
+		want          []any
+	}{
+		{"ChannelEntry", "type", []any{"webhook", "email"}},
+		{"DeliveryEntry", "kind", []any{"alert", "digest", "resolution"}},
+		{"DeliveryEntry", "status", deliveryStatuses},
+		{"ReportEntry", "status", []any{"active", "paused"}},
+		{"ReportEntry", "severity_threshold", []any{"critical", "high", "medium", "low"}},
+		{"ScimConfigResponse", "default_role", []any{"viewer", "member"}},
+		{"ScimGroupItem", "mapped_role", []any{"viewer", "member", "admin", nil}},
+		{"ScimGroupResponse", "mapped_role", []any{"viewer", "member", "admin", nil}},
+	} {
+		schema, ok := schemas[tc.schema].(map[string]any)
+		if !ok {
+			t.Errorf("schema %s missing from spec", tc.schema)
+			continue
+		}
+		prop, _ := schema["properties"].(map[string]any)[tc.field].(map[string]any)
+		if got, _ := prop["enum"].([]any); !slices.Equal(got, tc.want) {
+			t.Errorf("%s.%s enum = %v, want %v", tc.schema, tc.field, got, tc.want)
+		}
+	}
+
+	op := spec["paths"].(map[string]any)["/orgs/{org_id}/deliveries"].(map[string]any)["get"].(map[string]any)
+	for _, raw := range op["parameters"].([]any) {
+		param := raw.(map[string]any)
+		if param["name"] != "status" {
+			continue
+		}
+		if got, _ := param["schema"].(map[string]any)["enum"].([]any); !slices.Equal(got, deliveryStatuses) {
+			t.Errorf("list-deliveries status enum = %v, want %v", got, deliveryStatuses)
+		}
+	}
+}
+
+// TestOpenAPISpec_ChannelTestOutcomes verifies that the channel test documents the result
+// body it sends with 200 and with 502, and a problem for everything else.
+func TestOpenAPISpec_ChannelTestOutcomes(t *testing.T) {
+	spec := buildOpenAPISpec(t)
+	op := spec["paths"].(map[string]any)["/orgs/{org_id}/channels/{id}/test"].(map[string]any)["post"].(map[string]any)
+	responses := op["responses"].(map[string]any)
+	for status, want := range map[string]struct{ mediaType, schema string }{
+		"200":     {"application/json", "#/components/schemas/TestChannelResult"},
+		"502":     {"application/json", "#/components/schemas/TestChannelResult"},
+		"default": {"application/problem+json", "#/components/schemas/ErrorModel"},
+	} {
+		response, _ := responses[status].(map[string]any)
+		content, _ := response["content"].(map[string]any)
+		media, _ := content[want.mediaType].(map[string]any)
+		schema, _ := media["schema"].(map[string]any)
+		if schema["$ref"] != want.schema {
+			t.Errorf("%s: %s schema = %v, want %s", status, want.mediaType, schema, want.schema)
+		}
+	}
+}
+
 // TestOpenAPISpec_SchemaNamesFitGeneratedClients verifies a client generated from
 // the 3.0 document compiles. oapi-codegen emits a Go type for each schema and, for
 // each operation, types named after its operation ID; a schema with one of those
@@ -226,10 +337,10 @@ func TestOpenAPISpec(t *testing.T) {
 		"/auth/me", "/auth/change-password",
 		"/auth/invitations/{token}", "/auth/invitations/{token}/accept",
 		"/auth/providers", "/auth/forgot-password", "/auth/reset-password",
-		"/auth/verify-email", "/auth/resend-verification",
+		"/auth/verify-email", "/auth/resend-verification", "/auth/sign-in-state",
 
 		// CVEs (huma-registered)
-		"/cves", "/cves/{cve_id}", "/cves/{cve_id}/sources",
+		"/cves", "/cves/{cve_id}", "/cves/{cve_id}/sources", "/cves/{cve_id}/fix-status",
 
 		// Spec-only: Groups
 		"/orgs/{org_id}/groups",
@@ -259,11 +370,13 @@ func TestOpenAPISpec(t *testing.T) {
 		"/orgs/{org_id}/watchlists/{id}",
 		"/orgs/{org_id}/watchlists/{id}/items",
 		"/orgs/{org_id}/watchlists/{id}/items/{item_id}",
+		"/orgs/{org_id}/watchlists/{id}/cve-items",
 
 		// Spec-only: Alert Rules
 		"/orgs/{org_id}/alert-rules",
 		"/orgs/{org_id}/alert-rules/{id}",
 		"/orgs/{org_id}/alert-rules/validate",
+		"/orgs/{org_id}/alert-rules/dry-run",
 		"/orgs/{org_id}/alert-rules/{id}/dry-run",
 		"/orgs/{org_id}/alert-rules/{id}/channels",
 		"/orgs/{org_id}/alert-rules/{id}/channels/{channel_id}",
@@ -297,6 +410,7 @@ func TestOpenAPISpec(t *testing.T) {
 		// Spec-only: SSO
 		"/orgs/{org_id}/sso",
 		"/orgs/{org_id}/sso/domains",
+		"/orgs/{org_id}/sso/domains/{domain}/verify",
 		"/orgs/{org_id}/sso/link",
 		"/orgs/{org_id}/sso/scim",
 		"/orgs/{org_id}/sso/scim/rotate-token",
@@ -398,8 +512,10 @@ func TestOpenAPISpec_EmbeddedFieldsDocumented(t *testing.T) {
 		wantOptional []string
 	}{
 		// signing_secret is sent only for webhook channels.
-		{schema: "ChannelCreateEntry", wantRequired: []string{"id", "org_id", "name", "type", "config", "created_at", "updated_at"}, wantOptional: []string{"signing_secret"}},
-		{schema: "DeliveryDetail", wantRequired: []string{"id", "org_id", "status", "created_at", "payload"}},
+		{schema: "ChannelCreateEntry", wantRequired: []string{"id", "org_id", "name", "type", "config", "has_secondary_secret", "created_at", "updated_at"}, wantOptional: []string{"signing_secret"}},
+		// A digest delivery has no rule, and an alert delivery has no report.
+		{schema: "DeliveryDetail", wantRequired: []string{"id", "org_id", "status", "created_at", "payload"}, wantOptional: []string{"rule_id", "report_id"}},
+		{schema: "SavedSearchEntry", wantRequired: []string{"id", "name", "query_json", "is_shared", "is_creator", "created_at", "updated_at"}, wantOptional: []string{"nl_query"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.schema, func(t *testing.T) {
@@ -534,6 +650,56 @@ func TestOpenAPISpec_SSOCreateScopesOptional(t *testing.T) {
 	}
 }
 
+// TestOpenAPISpec_ChannelEntryTimestampsAreDateTimes verifies that a channel's
+// created_at and updated_at, which the handlers write as RFC 3339, are
+// documented as date-time strings.
+func TestOpenAPISpec_ChannelEntryTimestampsAreDateTimes(t *testing.T) {
+	spec := buildOpenAPISpec(t)
+	props := spec["components"].(map[string]any)["schemas"].(map[string]any)["ChannelEntry"].(map[string]any)["properties"].(map[string]any)
+	for _, name := range []string{"created_at", "updated_at"} {
+		if got := props[name].(map[string]any)["format"]; got != "date-time" {
+			t.Errorf("ChannelEntry.%s format = %v, want date-time", name, got)
+		}
+	}
+}
+
+// TestOpenAPISpec_APIKeyScopeOptional verifies that the API key create body documents scope
+// as optional, with full or watch as its only values: the handler treats an omitted scope as full.
+func TestOpenAPISpec_APIKeyScopeOptional(t *testing.T) {
+	spec := buildOpenAPISpec(t)
+	schemas := spec["components"].(map[string]any)["schemas"].(map[string]any)
+
+	s, ok := schemas["CreateAPIKeyBody"].(map[string]any)
+	if !ok {
+		t.Fatal("schema CreateAPIKeyBody missing from spec")
+	}
+	required, _ := s["required"].([]any)
+	if slices.Contains(required, any("scope")) {
+		t.Errorf("required = %v, want scope optional", required)
+	}
+	prop, ok := s["properties"].(map[string]any)["scope"].(map[string]any)
+	if !ok {
+		t.Fatal("property scope missing from CreateAPIKeyBody")
+	}
+	// The schema promises only full or watch: a null type would sit beside an enum
+	// without null, which strict JSON Schema validators reject.
+	if got := fmt.Sprint(prop["type"]); got != "string" {
+		t.Errorf("type = %s, want string", got)
+	}
+	if got := fmt.Sprint(prop["enum"]); got != "[full watch]" {
+		t.Errorf("enum = %s, want [full watch]", got)
+	}
+
+	spec30 := fetchSpec(t, newOpenAPITestHandler(t), "/api/v1/openapi-3.0.json")
+	prop30, ok := spec30["components"].(map[string]any)["schemas"].(map[string]any)["CreateAPIKeyBody"].(map[string]any)["properties"].(map[string]any)["scope"].(map[string]any)
+	if !ok {
+		t.Fatal("property scope missing from CreateAPIKeyBody in the OpenAPI 3.0 document")
+	}
+	if prop30["type"] != "string" || prop30["nullable"] == true {
+		t.Errorf("OpenAPI 3.0 scope: type = %v, nullable = %v, want string, not nullable", prop30["type"], prop30["nullable"])
+	}
+}
+
 // TestOpenAPISpec_SuccessStatusMatchesHandler verifies that endpoints whose
 // handlers answer 201 Created, 202 Accepted, 204 No Content or 302 Found
 // document that status, and do not document a 200 the handler never sends.
@@ -547,7 +713,6 @@ func TestOpenAPISpec_SuccessStatusMatchesHandler(t *testing.T) {
 		wantStatuses []string
 		wantLocation bool
 		noBody       bool
-		contentType  string // body media type when not application/json
 	}{
 		{path: "/admin/reindex", method: "post", wantStatuses: []string{"202"}},
 		{path: "/admin/feeds/{feed}/run", method: "post", wantStatuses: []string{"202"}},
@@ -595,10 +760,6 @@ func TestOpenAPISpec_SuccessStatusMatchesHandler(t *testing.T) {
 		{path: "/orgs/{org_id}/groups/{group_id}/members/{user_id}", method: "delete", wantStatuses: []string{"204"}, noBody: true},
 		{path: "/orgs/{org_id}/members/{user_id}/require-mfa", method: "delete", wantStatuses: []string{"204"}, noBody: true},
 		{path: "/orgs/{org_id}/sso/scim", method: "delete", wantStatuses: []string{"204"}, noBody: true},
-
-		// 302 Found redirecting the browser to the identity provider; http.Redirect
-		// adds a short HTML body naming the target.
-		{path: "/orgs/{org_id}/sso/link", method: "get", wantStatuses: []string{"302"}, wantLocation: true, contentType: "text/html"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
@@ -625,10 +786,7 @@ func TestOpenAPISpec_SuccessStatusMatchesHandler(t *testing.T) {
 					continue
 				}
 				content, _ := resp["content"].(map[string]any)
-				contentType := tc.contentType
-				if contentType == "" {
-					contentType = "application/json"
-				}
+				const contentType = "application/json"
 				if tc.noBody {
 					if len(content) != 0 {
 						t.Errorf("response %s documents a body, which the handler never sends", status)

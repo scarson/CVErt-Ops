@@ -3,6 +3,7 @@
 package audit_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -254,29 +255,80 @@ func TestWriter_SystemAction(t *testing.T) {
 	}
 }
 
+// TestWriter_NonBlocking checks that Log returns while its insert cannot run, and
+// that an insert that then fails is logged, not propagated. Another transaction
+// holds an exclusive lock on audit_log while Log is called, and drops the table
+// before it commits, so the waiting insert fails.
 func TestWriter_NonBlocking(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
-
-	// Break the audit_log table so inserts fail.
 	ctx := context.Background()
-	_, err := db.DB().ExecContext(ctx, `DROP TABLE audit_log CASCADE`)
+
+	// The deadline ends the locking transaction even if the test stalls.
+	lockCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	lockTx, err := db.DB().BeginTx(lockCtx, nil)
 	if err != nil {
-		t.Fatalf("drop table: %v", err)
+		t.Fatalf("begin locking transaction: %v", err)
+	}
+	defer func() { _ = lockTx.Rollback() }()
+	if _, err := lockTx.ExecContext(lockCtx, `LOCK TABLE audit_log IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatalf("lock audit_log: %v", err)
 	}
 
-	w := audit.NewWriter(db.Store, slog.Default())
-	// This must not panic.
-	w.Log(ctx, audit.Entry{
-		OrgID:      uuid.New(),
-		Action:     "create",
-		EntityType: "test",
-		EntityID:   "test-id",
-		Success:    true,
-	})
+	logs := &testutil.CapturedLog{}
+	w := audit.NewWriter(db.Store, slog.New(slog.NewJSONHandler(logs, nil)))
+	returned := make(chan struct{}) // Log has returned
+	flushed := make(chan struct{})  // the insert Log started has finished
+	go func() {
+		w.Log(ctx, audit.Entry{
+			OrgID:      uuid.New(),
+			Action:     "create",
+			EntityType: "test",
+			EntityID:   "test-id",
+			Success:    true,
+		})
+		close(returned)
+		w.Flush()
+		close(flushed)
+	}()
+	// On every path from here, release the lock first, then wait for the insert to
+	// finish, so it cannot outlive the test and overlap the database's cleanup.
+	defer func() {
+		_ = lockTx.Rollback()
+		select {
+		case <-flushed:
+		case <-time.After(10 * time.Second):
+			t.Error("the writer's insert had not finished 10 s after the audit_log lock was released")
+		}
+	}()
+	select {
+	case <-returned:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Log did not return while its insert was blocked on the audit_log lock")
+	}
 
-	// Wait for async goroutine to complete (and fail gracefully).
-	w.Flush()
+	// The insert is waiting on the lock; dropping the table makes it fail.
+	db.WaitForLockWait(t, ctx, "audit_log", nil)
+	if _, err := lockTx.ExecContext(lockCtx, `DROP TABLE audit_log CASCADE`); err != nil {
+		t.Fatalf("drop audit_log: %v", err)
+	}
+	if err := lockTx.Commit(); err != nil {
+		t.Fatalf("commit locking transaction: %v", err)
+	}
+	select {
+	case <-flushed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the writer's insert had not finished 10 s after the locking transaction committed")
+	}
+
+	records := logs.JSONRecords(t, "msg", "audit log insert")
+	if len(records) != 1 || records[0]["level"] != "ERROR" || records[0]["entity_type"] != "test" || records[0]["action"] != "create" {
+		t.Errorf("insert failure records = %v, want one ERROR record for entity_type test, action create; log:\n%s", records, logs.String())
+	}
+	if n := len(bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n"))); n != 1 {
+		t.Errorf("writer logged %d records, want only the insert failure; log:\n%s", n, logs.String())
+	}
 }
 
 // --- test helpers ---

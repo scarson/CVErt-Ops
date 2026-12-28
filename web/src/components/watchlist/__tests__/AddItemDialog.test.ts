@@ -4,17 +4,17 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import { answerUnsavedChanges, isAskingAboutChanges } from '@/composables/useUnsavedChanges'
 import { useAuthStore } from '@/stores/auth'
 import AddItemDialog from '@/components/watchlist/AddItemDialog.vue'
+import { clickTestId, findTestId, getInput, pressEscape, setInputValue, stubPointerCapture } from '@/__tests__/dom'
+import { makeWatchlistItem, ok, problem } from '@/__tests__/fixtures'
+import { holdOrgRequests } from '@/__tests__/requests'
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => unknown>(() => ({ params: {} })),
   useRouter: vi.fn<() => unknown>(() => ({ push: vi.fn<(...args: unknown[]) => unknown>() })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 const mockPOST = vi.fn<(...args: unknown[]) => unknown>()
@@ -31,70 +31,41 @@ vi.mock('@/lib/api/client', () => ({
 const TEST_ORG_ID = '00000000-0000-0000-0000-000000000001'
 const TEST_WATCHLIST_ID = 'wl-123'
 
-function makePackageItem(overrides: Record<string, unknown> = {}) {
-  return {
-    id: 'item-001',
-    item_type: 'package',
-    ecosystem: 'npm',
-    package_name: 'lodash',
-    namespace: undefined,
-    cpe_normalized: undefined,
-    created_at: '2025-01-01T00:00:00Z',
-    ...overrides,
-  }
+function makePackageItem(overrides: Parameters<typeof makeWatchlistItem>[0] = {}) {
+  return makeWatchlistItem({ created_at: '2025-01-01T00:00:00Z', ...overrides })
 }
 
-function makeCpeItem(overrides: Record<string, unknown> = {}) {
-  return {
+function makeCpeItem(overrides: Parameters<typeof makeWatchlistItem>[0] = {}) {
+  return makePackageItem({
     id: 'item-002',
     item_type: 'cpe',
     ecosystem: undefined,
     package_name: undefined,
-    namespace: undefined,
-    cpe_normalized: 'cpe:2.3:a:vendor:product:*:*:*:*:*:*:*:*',
-    created_at: '2025-01-01T00:00:00Z',
+    cpe_normalized: 'cpe:2.3:a:vendor:product:',
     ...overrides,
-  }
+  })
 }
 
 function mockAddSuccess(item: Record<string, unknown> = makePackageItem()) {
-  mockPOST.mockResolvedValueOnce({
-    data: item,
-    error: undefined,
-  })
+  mockPOST.mockResolvedValueOnce(ok(item))
 }
 
 function mockAddConflict() {
-  mockPOST.mockResolvedValueOnce({
-    data: undefined,
-    error: { status: 409, detail: 'item already exists in watchlist' },
-  })
+  mockPOST.mockResolvedValueOnce(problem(409, undefined, 'item already exists in watchlist'))
 }
 
-function mockAddValidationError() {
-  mockPOST.mockResolvedValueOnce({
-    data: undefined,
-    error: { status: 422, detail: 'package_name is required for package items' },
-  })
+// The server names each problem in errors[]; detail only says that validation failed.
+function mockAddValidationError(...errors: { message: string; location: string }[]) {
+  mockPOST.mockResolvedValueOnce(problem(422, undefined, 'validation failed', { errors }))
 }
 
-// Dialog content renders inside a portal (teleported to body).
-function findTestId(id: string): HTMLElement | null {
-  return document.querySelector(`[data-testid="${id}"]`)
+const PACKAGE_NAME_ERROR = {
+  message: 'package_name must be 1 to 255 characters',
+  location: 'body.package_name',
 }
-
-function getInput(testId: string): HTMLInputElement {
-  return findTestId(testId) as HTMLInputElement
-}
-
-async function setInputValue(testId: string, value: string) {
-  const input = getInput(testId)
-  const nativeInputValueSetter = Object.getOwnPropertyDescriptor(
-    HTMLInputElement.prototype,
-    'value',
-  )?.set
-  nativeInputValueSetter?.call(input, value)
-  input.dispatchEvent(new Event('input', { bubbles: true }))
+const NAMESPACE_ERROR = {
+  message: 'namespace must be at most 255 characters',
+  location: 'body.namespace',
 }
 
 // reka-ui Select is hard to interact with in JSDOM, so we call the
@@ -111,8 +82,7 @@ async function selectEcosystem(value: string) {
 async function openEcosystemSelect() {
   const trigger = findTestId('ecosystem-select-trigger')
   if (!trigger) throw new Error('ecosystem-select-trigger not found')
-  trigger.hasPointerCapture = () => false
-  trigger.releasePointerCapture = () => {}
+  stubPointerCapture(trigger)
   trigger.dispatchEvent(
     new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerId: 1 }),
   )
@@ -130,11 +100,6 @@ async function clickOption(testId: string) {
     new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, pointerId: 1 }),
   )
   await flushPromises()
-}
-
-async function clickTestId(testId: string) {
-  const el = findTestId(testId)
-  el?.click()
 }
 
 let wrapper: VueWrapper
@@ -177,8 +142,58 @@ describe('AddItemDialog', () => {
     await flushPromises()
 
     expect(findTestId('ecosystem-select-trigger')).not.toBeNull()
-    expect(findTestId('package-name-input')).not.toBeNull()
-    expect(findTestId('namespace-input')).not.toBeNull()
+    expect((findTestId('package-name-input') as HTMLInputElement).maxLength).toBe(255)
+  })
+
+  // Matching compares the full package name and ignores a namespace.
+  it('asks for the full name with an example of the selected ecosystem', async () => {
+    await mountDialog()
+    await flushPromises()
+    const input = findTestId('package-name-input') as HTMLInputElement
+
+    expect(document.body.textContent).not.toContain('Namespace')
+    const hint = document.getElementById(input.getAttribute('aria-describedby')!)
+    expect(hint!.textContent).toContain('full name')
+
+    await selectEcosystem('npm')
+    expect(input.placeholder).toBe('e.g. @types/node')
+
+    await selectEcosystem('Maven')
+    expect(input.placeholder).toBe('e.g. org.apache.logging.log4j:log4j-core')
+  })
+
+  // These distributions' advisories name source packages, so a binary package's name never matches.
+  it.each(['Debian', 'Ubuntu', 'Alpine'])('asks for the source package on %s', async (ecosystem) => {
+    await mountDialog()
+    await flushPromises()
+    const input = findTestId('package-name-input') as HTMLInputElement
+    const hint = () => document.getElementById(input.getAttribute('aria-describedby')!)!.textContent
+
+    await selectEcosystem(ecosystem)
+    expect(hint()).toContain('source package')
+
+    await selectEcosystem('Red Hat')
+    expect(hint()).toContain('full name')
+    expect(hint()).not.toContain('source package')
+  })
+
+  it('posts a scoped npm package under its full name, without a namespace', async () => {
+    mockAddSuccess(makePackageItem({ package_name: '@types/node' }))
+    await mountDialog()
+    await flushPromises()
+
+    await selectEcosystem('npm')
+    await setInputValue('package-name-input', '@types/node')
+    await flushPromises()
+    await clickTestId('add-item-btn')
+    await flushPromises()
+
+    expect(mockPOST).toHaveBeenCalledExactlyOnceWith(
+      '/orgs/{org_id}/watchlists/{id}/items',
+      expect.objectContaining({
+        body: { item_type: 'package', ecosystem: 'npm', package_name: '@types/node' },
+      }),
+    )
   })
 
   it('shows CPE field when CPE type is selected', async () => {
@@ -188,7 +203,7 @@ describe('AddItemDialog', () => {
     await clickTestId('item-type-cpe')
     await flushPromises()
 
-    expect(findTestId('cpe-input')).not.toBeNull()
+    expect((findTestId('cpe-input') as HTMLInputElement).maxLength).toBe(512)
     // Package fields should be hidden
     expect(findTestId('package-name-input')).toBeNull()
   })
@@ -270,6 +285,22 @@ describe('AddItemDialog', () => {
     )
   })
 
+  // A CPE item is compared as a literal prefix, so the example must not end in the wildcards of a full CPE.
+  it('shows a CPE prefix as the example and says how it matches', async () => {
+    await mountDialog()
+    await flushPromises()
+    await clickTestId('item-type-cpe')
+    await flushPromises()
+
+    const input = findTestId('cpe-input') as HTMLInputElement
+    expect(input.placeholder).toBe('cpe:2.3:a:apache:http_server:')
+    const hint = document.getElementById(input.getAttribute('aria-describedby')!)!.textContent
+    expect(hint).toContain('every CPE that starts with this text')
+    expect(hint).toContain('* is not a wildcard')
+    expect(document.querySelector('label[for="add-item-cpe"]')!.textContent).toBe('CPE prefix')
+    expect(document.querySelector('[role="dialog"]')!.textContent).not.toContain('pattern')
+  })
+
   it('submits CPE item correctly', async () => {
     const item = makeCpeItem()
     mockAddSuccess(item)
@@ -282,7 +313,7 @@ describe('AddItemDialog', () => {
     await flushPromises()
 
     // Fill CPE
-    await setInputValue('cpe-input', 'cpe:2.3:a:vendor:product:*:*:*:*:*:*:*:*')
+    await setInputValue('cpe-input', 'cpe:2.3:a:vendor:product:')
     await flushPromises()
 
     await clickTestId('add-item-btn')
@@ -294,8 +325,28 @@ describe('AddItemDialog', () => {
         params: { path: { org_id: TEST_ORG_ID, id: TEST_WATCHLIST_ID } },
         body: expect.objectContaining({
           item_type: 'cpe',
-          cpe_normalized: 'cpe:2.3:a:vendor:product:*:*:*:*:*:*:*:*',
+          cpe_normalized: 'cpe:2.3:a:vendor:product:',
         }),
+      }),
+    )
+  })
+
+  it('accepts a CPE typed in upper case', async () => {
+    mockAddSuccess(makeCpeItem())
+
+    await mountDialog()
+    await flushPromises()
+    await clickTestId('item-type-cpe')
+    await flushPromises()
+    await setInputValue('cpe-input', 'CPE:2.3:A:Vendor:Product')
+    await flushPromises()
+    await clickTestId('add-item-btn')
+    await flushPromises()
+
+    expect(mockPOST).toHaveBeenCalledWith(
+      '/orgs/{org_id}/watchlists/{id}/items',
+      expect.objectContaining({
+        body: { item_type: 'cpe', cpe_normalized: 'CPE:2.3:A:Vendor:Product' },
       }),
     )
   })
@@ -321,7 +372,7 @@ describe('AddItemDialog', () => {
   })
 
   it('shows error on 422 validation', async () => {
-    mockAddValidationError()
+    mockAddValidationError(PACKAGE_NAME_ERROR)
 
     await mountDialog()
     await flushPromises()
@@ -336,8 +387,53 @@ describe('AddItemDialog', () => {
     await flushPromises()
 
     const errorEl = findTestId('add-item-error')
-    expect(errorEl).not.toBeNull()
-    expect(errorEl?.textContent).toContain('package_name is required')
+    expect(errorEl?.textContent?.trim()).toBe('package_name must be 1 to 255 characters')
+  })
+
+  // The handler reports one problem at a time; the problem format allows several.
+  it('shows every validation message the server returns', async () => {
+    mockAddValidationError(PACKAGE_NAME_ERROR, NAMESPACE_ERROR)
+
+    await mountDialog()
+    await flushPromises()
+    await selectEcosystem('npm')
+    await setInputValue('package-name-input', 'something')
+    await flushPromises()
+
+    await clickTestId('add-item-btn')
+    await flushPromises()
+
+    expect(findTestId('add-item-error')?.textContent?.trim()).toBe(
+      'package_name must be 1 to 255 characters; namespace must be at most 255 characters',
+    )
+  })
+
+  it.each([
+    {
+      name: 'a 400 carries a decoder message',
+      error: {
+        status: 400,
+        detail: 'invalid request body',
+        errors: [{ message: 'invalid JSON: jsontext: unexpected EOF', location: 'body' }],
+      },
+    },
+    {
+      name: 'a 422 carries no message',
+      error: { status: 422, detail: 'validation failed', errors: [] },
+    },
+  ])('shows the detail when $name', async ({ error }) => {
+    mockPOST.mockResolvedValueOnce(problem(error.status, undefined, error.detail, { errors: error.errors }))
+
+    await mountDialog()
+    await flushPromises()
+    await selectEcosystem('npm')
+    await setInputValue('package-name-input', 'something')
+    await flushPromises()
+
+    await clickTestId('add-item-btn')
+    await flushPromises()
+
+    expect(findTestId('add-item-error')?.textContent?.trim()).toBe(error.detail)
   })
 
   it('emits added event on success', async () => {
@@ -380,5 +476,66 @@ describe('AddItemDialog', () => {
     const openEvents = wrapper.emitted('update:open')!
     const lastEvent = openEvents[openEvents.length - 1]
     expect(lastEvent).toEqual([false])
+  })
+
+  it('stays open until the request ends, so its result is seen', async () => {
+    const requests = holdOrgRequests(mockPOST)
+    await mountDialog()
+    await selectEcosystem('npm')
+    await setInputValue('package-name-input', 'lodash')
+    await flushPromises()
+    await clickTestId('add-item-btn')
+
+    await pressEscape()
+    expect(wrapper.emitted('update:open')).toBeUndefined()
+
+    await requests.answer('/orgs/{org_id}/watchlists/{id}/items', TEST_ORG_ID, problem(500, undefined, 'boom'))
+    // What was typed is still there, so the app asks before it is lost.
+    await pressEscape()
+    await flushPromises()
+    expect(wrapper.emitted('update:open')).toBeUndefined()
+    expect(isAskingAboutChanges.value).toBe(true)
+    answerUnsavedChanges(true)
+    await flushPromises()
+    expect(wrapper.emitted('update:open')).toEqual([[false]])
+  })
+
+  // The list is in the order of IDs, so an item can be on a page that is not loaded.
+  it('says that an item without an answer may have been added, and that it can be sent again', async () => {
+    mockPOST.mockResolvedValueOnce(problem(504, undefined, 'Please try again.'))
+    await mountDialog()
+    await selectEcosystem('npm')
+    await setInputValue('package-name-input', 'lodash')
+    await flushPromises()
+    await clickTestId('add-item-btn')
+    await flushPromises()
+
+    expect(findTestId('add-item-error')?.textContent?.trim()).toBe(
+      'No answer came back, so the item may have been added all the same. You can add it again: the watchlist does not take the same item twice.',
+    )
+    expect(wrapper.emitted('unconfirmed')).toHaveLength(1)
+    expect(getInput('package-name-input').value).toBe('lodash')
+  })
+
+  it('closes without a question when only the ecosystem was chosen', async () => {
+    await mountDialog()
+    await selectEcosystem('npm')
+    await pressEscape()
+    await flushPromises()
+    expect(isAskingAboutChanges.value).toBe(false)
+    expect(wrapper.emitted('update:open')).toEqual([[false]])
+  })
+
+  it('asks about a package name also while the CPE field is on screen', async () => {
+    await mountDialog()
+    await setInputValue('package-name-input', 'lodash')
+    await clickTestId('item-type-cpe')
+    await flushPromises()
+    await pressEscape()
+    await flushPromises()
+    expect(isAskingAboutChanges.value).toBe(true)
+    answerUnsavedChanges(false)
+    await flushPromises()
+    expect(wrapper.emitted('update:open')).toBeUndefined()
   })
 })

@@ -3,18 +3,19 @@
 package api
 
 import (
-	"database/sql"
 	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/audit"
 	"github.com/scarson/cvert-ops/internal/auth"
 	"github.com/scarson/cvert-ops/internal/secure"
+	"github.com/scarson/cvert-ops/internal/store"
 )
 
 // ── Request / response types ────────────────────────────────────────────────
@@ -23,7 +24,7 @@ type scimConfigResponse struct {
 	ID          string `json:"id"`
 	OrgID       string `json:"org_id"`
 	Enabled     bool   `json:"enabled"`
-	DefaultRole string `json:"default_role"`
+	DefaultRole string `json:"default_role" enum:"viewer,member"`
 	TokenPrefix string `json:"token_prefix"`
 	Token       string `json:"token,omitempty"` // only set on create and rotate
 	CreatedAt   string `json:"created_at"`
@@ -45,10 +46,16 @@ type scimGroupItem struct {
 	ID            string  `json:"id"`
 	ExternalID    *string `json:"external_id"`
 	DisplayName   string  `json:"display_name"`
-	MappedRole    *string `json:"mapped_role"`
+	MappedRole    *string `json:"mapped_role" enum:"viewer,member,admin"`
 	MappedGroupID *string `json:"mapped_group_id"`
 	MemberCount   int     `json:"member_count"`
 	CreatedAt     string  `json:"created_at"`
+}
+
+// TransformSchema lists null among the enum values of scimGroupItem's nullable
+// fields (enumsAllowNull).
+func (scimGroupItem) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
+	return enumsAllowNull(s)
 }
 
 type listSCIMGroupsResponse struct {
@@ -67,10 +74,16 @@ type scimGroupResponse struct {
 	ID            string  `json:"id"`
 	ExternalID    *string `json:"external_id"`
 	DisplayName   string  `json:"display_name"`
-	MappedRole    *string `json:"mapped_role"`
+	MappedRole    *string `json:"mapped_role" enum:"viewer,member,admin"`
 	MappedGroupID *string `json:"mapped_group_id"`
 	CreatedAt     string  `json:"created_at"`
 	UpdatedAt     string  `json:"updated_at"`
+}
+
+// TransformSchema lists null among the enum values of scimGroupResponse's nullable
+// fields (enumsAllowNull).
+func (scimGroupResponse) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
+	return enumsAllowNull(s)
 }
 
 // ── Handlers ────────────────────────────────────────────────────────────────
@@ -186,65 +199,55 @@ func (srv *Server) patchSCIMConfigHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	current, err := srv.store.GetSCIMConfig(r.Context(), orgID)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "scim config patch: get", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if current == nil {
-		writeProblem(w, http.StatusNotFound, "no SCIM configuration")
-		return
-	}
-
 	var req patchSCIMConfigBody
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-
-	enabled := current.Enabled
-	if req.Enabled != nil {
-		enabled = *req.Enabled
-	}
-	defaultRole := current.DefaultRole
+	var defaultRole string
 	if req.DefaultRole != nil {
-		role := strings.TrimSpace(*req.DefaultRole)
-		if role != "viewer" && role != "member" {
+		defaultRole = strings.TrimSpace(*req.DefaultRole)
+		if defaultRole != "viewer" && defaultRole != "member" {
 			writeProblem(w, http.StatusBadRequest, "default_role must be 'viewer' or 'member'")
 			return
 		}
-		defaultRole = role
 	}
 
-	if err := srv.store.UpdateSCIMConfig(r.Context(), orgID, enabled, defaultRole); err != nil {
+	before, updated, err := srv.store.UpdateSCIMConfig(r.Context(), orgID, func(cfg *store.SCIMConfigRow) error {
+		if req.Enabled != nil {
+			cfg.Enabled = *req.Enabled
+		}
+		if req.DefaultRole != nil {
+			cfg.DefaultRole = defaultRole
+		}
+		return nil
+	})
+	if err != nil {
 		slog.ErrorContext(r.Context(), "scim config patch: update", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-
-	// Re-read to get updated timestamps.
-	updated, err := srv.store.GetSCIMConfig(r.Context(), orgID)
-	if err != nil || updated == nil {
-		slog.ErrorContext(r.Context(), "scim config patch: re-read", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
+	if updated == nil {
+		writeProblem(w, http.StatusNotFound, "no SCIM configuration")
 		return
 	}
 
-	srv.auditLog(r, audit.Entry{ //nolint:exhaustruct // optional fields
-		OrgID:      orgID,
-		Action:     "update",
-		EntityType: "scim_config",
-		EntityID:   updated.ID.String(),
-		Success:    true,
-		OldState: map[string]any{
-			"enabled":      current.Enabled,
-			"default_role": current.DefaultRole,
-		},
-		NewState: map[string]any{
-			"enabled":      updated.Enabled,
-			"default_role": updated.DefaultRole,
-		},
-	})
+	if before.Enabled != updated.Enabled || before.DefaultRole != updated.DefaultRole {
+		srv.auditLog(r, audit.Entry{ //nolint:exhaustruct // optional fields
+			OrgID:      orgID,
+			Action:     "update",
+			EntityType: "scim_config",
+			EntityID:   updated.ID.String(),
+			Success:    true,
+			OldState: map[string]any{
+				"enabled":      before.Enabled,
+				"default_role": before.DefaultRole,
+			},
+			NewState: map[string]any{
+				"enabled":      updated.Enabled,
+				"default_role": updated.DefaultRole,
+			},
+		})
+	}
 
 	writeJSON(w, http.StatusOK, scimConfigResponse{
 		ID:          updated.ID.String(),
@@ -456,32 +459,6 @@ func (srv *Server) patchSCIMGroupMappingHandler(w http.ResponseWriter, r *http.R
 		}
 	}
 
-	// Capture old mapping for comparison.
-	oldMappedRole := scimGroup.MappedRole
-	oldMappedGroupID := scimGroup.MappedGroupID
-
-	// Build the final values: use new value if sent, else keep current.
-	// req.MappedRole == nil after validation means "clear" if roleSent is true.
-	var mappedRolePtr *string
-	if roleSent {
-		mappedRolePtr = req.MappedRole // nil means clear, non-nil means set
-	} else if scimGroup.MappedRole.Valid {
-		mappedRolePtr = &scimGroup.MappedRole.String
-	}
-
-	var mappedGroupIDPtr *uuid.UUID
-	if groupIDSent {
-		mappedGroupIDPtr = req.MappedGroupID.Value // nil means clear, non-nil means set
-	} else if scimGroup.MappedGroupID.Valid {
-		mappedGroupIDPtr = &scimGroup.MappedGroupID.UUID
-	}
-
-	if err := srv.store.UpdateSCIMGroupMapping(r.Context(), orgID, groupID, mappedRolePtr, mappedGroupIDPtr); err != nil {
-		slog.ErrorContext(r.Context(), "scim group mapping patch: update", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-
 	// Get SCIM config for default role (needed for role recomputation).
 	scimCfg, err := srv.store.GetSCIMConfig(r.Context(), orgID)
 	if err != nil {
@@ -494,40 +471,42 @@ func (srv *Server) patchSCIMGroupMappingHandler(w http.ResponseWriter, r *http.R
 		defaultRole = scimCfg.DefaultRole
 	}
 
-	// Apply immediate effects to all current members.
-	members, err := srv.store.ListSCIMGroupMembers(r.Context(), orgID, groupID)
+	// Change the mapping and, if the role mapping changed, recompute every
+	// member's role, in one transaction with the group locked. A field that was
+	// not sent keeps its value as read under the lock, not as read above.
+	// req.MappedRole == nil after validation means "clear" if roleSent is true.
+	change, err := srv.store.UpdateSCIMGroupMappingAndSetRoles(r.Context(), orgID, groupID, store.SCIMMappingUpdate{
+		RoleSet:  roleSent,
+		Role:     req.MappedRole,
+		GroupSet: groupIDSent,
+		GroupID:  req.MappedGroupID.Value,
+	}, defaultRole)
 	if err != nil {
-		slog.ErrorContext(r.Context(), "scim group mapping patch: list members", "error", err)
+		slog.ErrorContext(r.Context(), "scim group mapping patch: update", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	if !change.GroupFound {
+		writeProblem(w, http.StatusNotFound, "SCIM group not found")
+		return
+	}
+	logSCIMRoleChanges(r.Context(), orgID, change.RoleChanges...)
 
-	roleChanged := roleSent && ptrStringDiffers(mappedRolePtr, oldMappedRole)
-	groupIDChanged := groupIDSent && ptrUUIDDiffers(mappedGroupIDPtr, oldMappedGroupID)
-
-	for _, userID := range members {
-		// Role recomputation (if mapped_role changed).
-		if roleChanged {
-			if err := srv.recomputeSCIMRole(r.Context(), orgID, userID, defaultRole); err != nil {
-				slog.ErrorContext(r.Context(), "scim group mapping: role recomputation failed",
-					"user_id", userID, "error", err)
-			}
-		}
-
-		// Notification group sync (if mapped_group_id changed).
-		if groupIDChanged {
+	// Notification group sync (if mapped_group_id changed).
+	if change.NewGroupID != change.OldGroupID {
+		for _, userID := range change.Members {
 			// Remove from old notification group if applicable.
-			if oldMappedGroupID.Valid {
-				if err := srv.syncNotifGroupRemove(r.Context(), orgID, userID, oldMappedGroupID.UUID, groupID); err != nil {
+			if change.OldGroupID.Valid {
+				if err := srv.syncNotifGroupRemove(r.Context(), orgID, userID, change.OldGroupID.UUID, groupID); err != nil {
 					slog.ErrorContext(r.Context(), "scim group mapping: notification group remove failed",
-						"user_id", userID, "error", err)
+						"target_user_id", userID, "error", err)
 				}
 			}
 			// Add to new notification group if applicable.
-			if mappedGroupIDPtr != nil {
-				if err := srv.syncNotifGroupAdd(r.Context(), orgID, userID, *mappedGroupIDPtr, groupID); err != nil {
+			if change.NewGroupID.Valid {
+				if err := srv.syncNotifGroupAdd(r.Context(), orgID, userID, change.NewGroupID.UUID, groupID); err != nil {
 					slog.ErrorContext(r.Context(), "scim group mapping: notification group add failed",
-						"user_id", userID, "error", err)
+						"target_user_id", userID, "error", err)
 				}
 			}
 		}
@@ -568,27 +547,4 @@ func (srv *Server) patchSCIMGroupMappingHandler(w http.ResponseWriter, r *http.R
 	}
 
 	writeJSON(w, http.StatusOK, resp)
-}
-
-// ptrStringDiffers returns true if a *string value differs from a sql.NullString.
-// nil means "no value" (cleared); NullString.Valid==false also means no value.
-func ptrStringDiffers(ptr *string, ns sql.NullString) bool {
-	if ptr == nil {
-		return ns.Valid // was set, now cleared
-	}
-	if !ns.Valid {
-		return true // was null, now set
-	}
-	return *ptr != ns.String
-}
-
-// ptrUUIDDiffers returns true if a *uuid.UUID value differs from a uuid.NullUUID.
-func ptrUUIDDiffers(ptr *uuid.UUID, nu uuid.NullUUID) bool {
-	if ptr == nil {
-		return nu.Valid
-	}
-	if !nu.Valid {
-		return true
-	}
-	return *ptr != nu.UUID
 }

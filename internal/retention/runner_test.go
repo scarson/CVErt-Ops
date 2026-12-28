@@ -3,15 +3,18 @@
 package retention_test
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
-	"log/slog"
+	"math"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/scarson/cvert-ops/internal/retention"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -26,11 +29,71 @@ func defaultConfig() retention.Config {
 		JobQueueHours:      24,
 		AILogDays:          90,
 		SecurityEventsDays: 90,
+		AlertRuleRunsDays:  30,
 		AlertEventsDays:    365,
 		NotifDelivDays:     90,
 		AuditLogDays:       365,
 		WatchlistItemsDays: 30,
 	}
+}
+
+// insertSessionWithToken inserts, with raw SQL, a browser session of userID and its
+// first refresh token jti, expiring at expiresAt. The session is created now and goes
+// idle seven days later. It returns the session ID.
+func insertSessionWithToken(t *testing.T, ctx context.Context, db *testutil.TestDB, userID, jti uuid.UUID, expiresAt time.Time) uuid.UUID {
+	t.Helper()
+	now := time.Now().UTC()
+	sessionID := uuid.New()
+	if _, err := db.Pool().Exec(ctx,
+		`INSERT INTO browser_sessions (id, user_id, token_version, created_at, last_renewed_at, idle_expires_at)
+		 VALUES ($1, $2, 1, $3, $3, $4)`, sessionID, userID, now, now.Add(7*24*time.Hour),
+	); err != nil {
+		t.Fatalf("seed browser session: %v", err)
+	}
+	if _, err := db.Pool().Exec(ctx,
+		`INSERT INTO refresh_tokens (jti, user_id, token_version, expires_at, session_id, created_at)
+		 VALUES ($1, $2, 1, $3, $4, $5)`, jti, userID, expiresAt, sessionID, now,
+	); err != nil {
+		t.Fatalf("seed refresh token: %v", err)
+	}
+	return sessionID
+}
+
+// setSessionTimes sets, with raw SQL, when the session ended (by logout) and when it
+// goes idle. A nil endedAt leaves the session not ended.
+func setSessionTimes(t *testing.T, ctx context.Context, db *testutil.TestDB, sessionID uuid.UUID, endedAt *time.Time, idleExpiresAt time.Time) {
+	t.Helper()
+	if _, err := db.Pool().Exec(ctx,
+		`UPDATE browser_sessions
+		 SET ended_at = $2, end_reason = CASE WHEN $2::timestamptz IS NULL THEN NULL ELSE 'logout' END, idle_expires_at = $3
+		 WHERE id = $1`, sessionID, endedAt, idleExpiresAt,
+	); err != nil {
+		t.Fatalf("set session times: %v", err)
+	}
+}
+
+// insertChallenge inserts, with raw SQL, a refresh challenge of the session expiring
+// at expiresAt. It returns the challenge hash.
+func insertChallenge(t *testing.T, ctx context.Context, db *testutil.TestDB, sessionID uuid.UUID, expiresAt time.Time) []byte {
+	t.Helper()
+	hash := []byte(uuid.NewString())
+	if _, err := db.Pool().Exec(ctx,
+		`INSERT INTO dbsc_challenges (challenge_hash, session_id, purpose, created_at, expires_at)
+		 VALUES ($1, $2, 'refresh', $3, $4)`, hash, sessionID, expiresAt.Add(-15*time.Minute), expiresAt,
+	); err != nil {
+		t.Fatalf("seed challenge: %v", err)
+	}
+	return hash
+}
+
+// rowExists reports whether the query, a SELECT EXISTS with one argument, finds a row.
+func rowExists(t *testing.T, ctx context.Context, db *testutil.TestDB, query string, arg any) bool {
+	t.Helper()
+	var exists bool
+	if err := db.Pool().QueryRow(ctx, query, arg).Scan(&exists); err != nil {
+		t.Fatalf("check row: %v", err)
+	}
+	return exists
 }
 
 func TestRunner_AllTables(t *testing.T) {
@@ -78,12 +141,7 @@ func TestRunner_AllTables(t *testing.T) {
 	).Scan(&userID); err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	if _, err := db.Pool().Exec(ctx,
-		`INSERT INTO refresh_tokens (jti, user_id, token_version, expires_at)
-		 VALUES ($1, $2, 1, $3)`, uuid.New(), userID, old,
-	); err != nil {
-		t.Fatalf("seed refresh token: %v", err)
-	}
+	insertSessionWithToken(t, ctx, db, userID, uuid.New(), old)
 
 	// Seed ai_request_log.
 	if _, err := db.Pool().Exec(ctx,
@@ -130,13 +188,18 @@ func TestRunner_AllTables(t *testing.T) {
 		t.Fatalf("create rule: %v", err)
 	}
 	if _, err := db.Pool().Exec(ctx,
-		`INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, first_fired_at, last_fired_at, feed_seq)
-		 VALUES ($1, $2, 'CVE-2024-ALL', 'hash', $3, $3, nextval('alert_event_feed_seq'))`, org.ID, ruleID, old,
+		`INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, first_fired_at, last_fired_at, last_match_state, resolved_at, feed_seq)
+		 VALUES ($1, $2, 'CVE-2024-ALL', 'hash', $3, $3, false, $3, nextval('alert_event_feed_seq'))`, org.ID, ruleID, old,
 	); err != nil {
 		t.Fatalf("seed alert event: %v", err)
 	}
 
-	// Seed notification_deliveries (old).
+	// Seed alert_rule_runs (old + recent).
+	for _, ts := range []time.Time{old, recent} {
+		db.MustRecordRuleRun(t, ctx, org.ID, ruleID, "complete", ts)
+	}
+
+	// Seed notification_deliveries (old, finished).
 	var chanID uuid.UUID
 	if err := db.Pool().QueryRow(ctx,
 		`INSERT INTO notification_channels (org_id, name, type, config)
@@ -145,8 +208,8 @@ func TestRunner_AllTables(t *testing.T) {
 		t.Fatalf("create channel: %v", err)
 	}
 	if _, err := db.Pool().Exec(ctx,
-		`INSERT INTO notification_deliveries (org_id, rule_id, channel_id, payload, created_at, kind)
-		 VALUES ($1, $2, $3, '[]', $4, 'alert')`, org.ID, ruleID, chanID, old,
+		`INSERT INTO notification_deliveries (org_id, rule_id, channel_id, payload, created_at, kind, status)
+		 VALUES ($1, $2, $3, '[]', $4, 'alert', 'succeeded')`, org.ID, ruleID, chanID, old,
 	); err != nil {
 		t.Fatalf("seed delivery: %v", err)
 	}
@@ -162,8 +225,8 @@ func TestRunner_AllTables(t *testing.T) {
 	cfg := defaultConfig()
 	cfg.AlertEventsDays = 90 // match other tables so 100-day-old data gets cleaned
 	cfg.AuditLogDays = 90    // match other tables so 100-day-old data gets cleaned
-	runner := retention.NewRunner(db.Store, cfg, slog.Default())
-	if err := runner.Run(ctx); err != nil {
+	runner, _ := newTestRunner(t, db, cfg)
+	if err := runOnce(ctx, runner); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
@@ -176,6 +239,7 @@ func TestRunner_AllTables(t *testing.T) {
 		"ai_cache":                0,
 		"ai_usage_counters":       0,
 		"security_events":         0,
+		"alert_rule_runs":         0,
 		"alert_events":            0,
 		"notification_deliveries": 0,
 		"audit_log":               0,
@@ -215,6 +279,10 @@ func TestRunner_AllTables(t *testing.T) {
 	// security_events: old deleted, recent kept → 1
 	if counts["security_events"] != 1 {
 		t.Errorf("security_events remaining = %d, want 1", counts["security_events"])
+	}
+	// alert_rule_runs: old deleted, recent kept → 1
+	if counts["alert_rule_runs"] != 1 {
+		t.Errorf("alert_rule_runs remaining = %d, want 1", counts["alert_rule_runs"])
 	}
 	// Org-scoped: all old → 0
 	if counts["alert_events"] != 0 {
@@ -259,25 +327,37 @@ func TestRunner_MaxRuntime(t *testing.T) {
 	}
 
 	cfg := defaultConfig()
-	cfg.MaxRuntimeSeconds = 0 // immediate deadline — should stop after first table
+	cfg.MaxRuntimeSeconds = 0 // the deadline is the run's start, reached before any table is cleaned
 	cfg.BatchSize = 5
 
-	runner := retention.NewRunner(db.Store, cfg, slog.Default())
-	if err := runner.Run(ctx); err != nil {
+	runner, logs := newTestRunner(t, db, cfg)
+	next, err := runner.Run(ctx, retention.Progress{First: "job_queue"})
+	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
+	if next.First != "job_queue" {
+		t.Errorf("next run starts with %q, want job_queue", next.First)
+	}
+	if got := loggedTables(t, logs, "INFO", "retention cleanup goes on in another run"); len(got) != 1 {
+		t.Errorf("logged %d times that the cleanup goes on, want once", len(got))
+	}
 
-	// Some rows may have been deleted, but the test is that the runner didn't panic
-	// and respected the deadline. It should have stopped early.
+	// The deadline is reached before the first batch of any table, so nothing is deleted.
 	var remaining int
 	if err := db.DB().QueryRowContext(ctx,
 		"SELECT COUNT(*) FROM cve_raw_payloads WHERE cve_id = 'CVE-2024-RUNTIME'",
 	).Scan(&remaining); err != nil {
 		t.Fatalf("count: %v", err)
 	}
-	// With MaxRuntimeSeconds=0, the first check should catch it after at most one batch.
-	if remaining < 1 {
-		t.Errorf("expected some rows remaining with immediate deadline, got %d", remaining)
+	if remaining != 50 {
+		t.Errorf("rows remaining with the deadline at the run's start = %d, want 50", remaining)
+	}
+	due, err := db.EnqueueJobIfDue(ctx, retention.JobQueue, retention.JobLockKey, retention.JobInterval)
+	if err != nil {
+		t.Fatalf("EnqueueJobIfDue: %v", err)
+	}
+	if !due {
+		t.Error("a run stopped at its max runtime counts as a completed cleanup")
 	}
 }
 
@@ -299,8 +379,8 @@ func TestRunner_Disabled(t *testing.T) {
 	cfg := defaultConfig()
 	cfg.Enabled = false
 
-	runner := retention.NewRunner(db.Store, cfg, slog.Default())
-	if err := runner.Run(ctx); err != nil {
+	runner, _ := newTestRunner(t, db, cfg)
+	if err := runOnce(ctx, runner); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
@@ -357,14 +437,14 @@ func TestRunner_PerOrgGroup(t *testing.T) {
 
 	// Seed alert events at boundary timestamp for both orgs.
 	if _, err := db.Pool().Exec(ctx,
-		`INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, first_fired_at, last_fired_at, feed_seq)
-		 VALUES ($1, $2, 'CVE-2024-ORG1', 'hash', $3, $3, nextval('alert_event_feed_seq'))`, orgFree.ID, ruleIDFree, boundary,
+		`INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, first_fired_at, last_fired_at, last_match_state, resolved_at, feed_seq)
+		 VALUES ($1, $2, 'CVE-2024-ORG1', 'hash', $3, $3, false, $3, nextval('alert_event_feed_seq'))`, orgFree.ID, ruleIDFree, boundary,
 	); err != nil {
 		t.Fatalf("seed free event: %v", err)
 	}
 	if _, err := db.Pool().Exec(ctx,
-		`INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, first_fired_at, last_fired_at, feed_seq)
-		 VALUES ($1, $2, 'CVE-2024-ORG2', 'hash', $3, $3, nextval('alert_event_feed_seq'))`, orgEnt.ID, ruleIDEnt, boundary,
+		`INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, first_fired_at, last_fired_at, last_match_state, resolved_at, feed_seq)
+		 VALUES ($1, $2, 'CVE-2024-ORG2', 'hash', $3, $3, false, $3, nextval('alert_event_feed_seq'))`, orgEnt.ID, ruleIDEnt, boundary,
 	); err != nil {
 		t.Fatalf("seed ent event: %v", err)
 	}
@@ -374,8 +454,8 @@ func TestRunner_PerOrgGroup(t *testing.T) {
 	// Enterprise: 365 days → boundary (200d old) should be retained.
 	cfg.AlertEventsDays = 90 // free default
 
-	runner := retention.NewRunner(db.Store, cfg, slog.Default())
-	if err := runner.Run(ctx); err != nil {
+	runner, _ := newTestRunner(t, db, cfg)
+	if err := runOnce(ctx, runner); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
@@ -446,8 +526,8 @@ func TestRunner_AuditLogRetention(t *testing.T) {
 	// Enterprise: 365 days override → boundary (200d old) should be retained.
 	cfg.AuditLogDays = 90
 
-	runner := retention.NewRunner(db.Store, cfg, slog.Default())
-	if err := runner.Run(ctx); err != nil {
+	runner, _ := newTestRunner(t, db, cfg)
+	if err := runOnce(ctx, runner); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
@@ -498,8 +578,8 @@ func TestRunner_AuditLogBatchSize(t *testing.T) {
 	cfg.AuditLogDays = 90
 	cfg.BatchSize = 5 // should loop: 5 + 5 + 5
 
-	runner := retention.NewRunner(db.Store, cfg, slog.Default())
-	if err := runner.Run(ctx); err != nil {
+	runner, _ := newTestRunner(t, db, cfg)
+	if err := runOnce(ctx, runner); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
@@ -543,8 +623,8 @@ func TestRunner_UnlimitedRetentionSkipsOrg(t *testing.T) {
 		t.Fatalf("create rule: %v", err)
 	}
 	if _, err := db.Pool().Exec(ctx,
-		`INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, first_fired_at, last_fired_at, feed_seq)
-		 VALUES ($1, $2, 'CVE-2024-UNLIM', 'hash', $3, $3, nextval('alert_event_feed_seq'))`, org.ID, ruleID, old,
+		`INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, first_fired_at, last_fired_at, last_match_state, resolved_at, feed_seq)
+		 VALUES ($1, $2, 'CVE-2024-UNLIM', 'hash', $3, $3, false, $3, nextval('alert_event_feed_seq'))`, org.ID, ruleID, old,
 	); err != nil {
 		t.Fatalf("seed alert event: %v", err)
 	}
@@ -552,8 +632,8 @@ func TestRunner_UnlimitedRetentionSkipsOrg(t *testing.T) {
 	cfg := defaultConfig()
 	cfg.AlertEventsDays = 90 // default would delete 500-day-old data
 
-	runner := retention.NewRunner(db.Store, cfg, slog.Default())
-	if err := runner.Run(ctx); err != nil {
+	runner, _ := newTestRunner(t, db, cfg)
+	if err := runOnce(ctx, runner); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
@@ -566,6 +646,368 @@ func TestRunner_UnlimitedRetentionSkipsOrg(t *testing.T) {
 	}
 	if remaining != 1 {
 		t.Errorf("remaining = %d, want 1 (unlimited retention should skip org)", remaining)
+	}
+}
+
+// TestRunner_ExpiredTokensAndInvitations covers account tokens, deleted 24 hours after
+// they expire, invitations, deleted 30 days after they expire or are accepted, and records
+// of invitation mails, deleted 24 hours after the mail. Two rows past the cutoff in each
+// table, with a batch size of 1, need more than one batch.
+func TestRunner_ExpiredTokensAndInvitations(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := db.MustCreateOrg(t, ctx, "ExpiredTokensOrg")
+	user := db.MustCreateUser(t, ctx, "tokens@example.com", "Tokens", "hash", 1)
+
+	now := time.Now()
+	at := func(age time.Duration) time.Time { return now.Add(-age) }
+	const day = 24 * time.Hour
+	for _, table := range []string{"password_reset_tokens", "email_verification_tokens"} {
+		for name, token := range map[string]struct {
+			expires time.Time
+			used    *time.Time
+		}{
+			"gone 1":             {at(25 * time.Hour), nil},
+			"gone 2, used":       {at(48 * time.Hour), new(at(49 * time.Hour))},
+			"kept, just expired": {at(23 * time.Hour), nil},
+			"kept, used":         {at(-time.Hour), new(at(0))},
+			"kept, usable":       {at(-time.Hour), nil},
+		} {
+			if _, err := db.Pool().Exec(ctx, //nolint:gosec // G202: table name is hardcoded
+				"INSERT INTO "+table+" (user_id, token_hash, expires_at, used_at) VALUES ($1, $2, $3, $4)",
+				user.ID, []byte(name), token.expires, token.used); err != nil {
+				t.Fatalf("seed %s: %v", table, err)
+			}
+		}
+	}
+	for name, invitation := range map[string]struct {
+		expires  time.Time
+		accepted *time.Time
+	}{
+		"gone 1, expired":       {at(31 * day), nil},
+		"gone 2, accepted":      {at(25 * day), new(at(31 * day))},
+		"kept, expired lately":  {at(29 * day), nil},
+		"kept, accepted lately": {at(28 * day), new(at(29 * day))},
+		"kept, open":            {at(-day), nil},
+		"kept, accepted early":  {at(-day), new(at(day))},
+	} {
+		if _, err := db.Pool().Exec(ctx,
+			`INSERT INTO org_invitations (org_id, email, token, created_by, expires_at, accepted_at) VALUES ($1, 'i@example.com', $2, $3, $4, $5)`,
+			org.ID, name, user.ID, invitation.expires, invitation.accepted); err != nil {
+			t.Fatalf("seed org_invitations: %v", err)
+		}
+	}
+
+	for name, age := range map[string]time.Duration{
+		"gone 1":     25 * time.Hour,
+		"gone 2":     48 * time.Hour,
+		"kept, late": 23 * time.Hour,
+		"kept, sent": 0,
+	} {
+		if _, err := db.Pool().Exec(ctx,
+			`INSERT INTO invitation_mails (org_id, email, created_at) VALUES ($1, $2, $3)`, org.ID, name, at(age)); err != nil {
+			t.Fatalf("seed invitation_mails: %v", err)
+		}
+	}
+
+	cfg := defaultConfig()
+	cfg.BatchSize = 1
+	runner, _ := newTestRunner(t, db, cfg)
+	if err := runOnce(ctx, runner); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	for table, query := range map[string]string{
+		"invitation_mails":          "SELECT email FROM invitation_mails",
+		"password_reset_tokens":     "SELECT convert_from(token_hash, 'UTF8') FROM password_reset_tokens",
+		"email_verification_tokens": "SELECT convert_from(token_hash, 'UTF8') FROM email_verification_tokens",
+		"org_invitations":           "SELECT token FROM org_invitations",
+	} {
+		rows, err := db.Pool().Query(ctx, query)
+		if err != nil {
+			t.Fatalf("read %s: %v", table, err)
+		}
+		left, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read %s: %v", table, err)
+		}
+		want := map[string]int{"invitation_mails": 2, "org_invitations": 4, "password_reset_tokens": 3, "email_verification_tokens": 3}[table]
+		if len(left) != want {
+			t.Errorf("%s: %d rows left (%q), want %d", table, len(left), left, want)
+		}
+		for _, name := range left {
+			if strings.HasPrefix(name, "gone") {
+				t.Errorf("%s: row %q was not deleted", table, name)
+			}
+		}
+	}
+}
+
+// TestRunner_RecordsCompletedRun requires a completed run to delay the next one by a day,
+// even though the run may delete its own finished row from job_queue, and a run that did
+// not complete not to.
+func TestRunner_RecordsCompletedRun(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	due := func() bool {
+		t.Helper()
+		enqueued, err := db.EnqueueJobIfDue(ctx, retention.JobQueue, retention.JobLockKey, retention.JobInterval)
+		if err != nil {
+			t.Fatalf("EnqueueJobIfDue: %v", err)
+		}
+		// Clear the queue, as a finished job's row is cleared in the end.
+		if _, err := db.Pool().Exec(ctx, "DELETE FROM job_queue"); err != nil {
+			t.Fatalf("clear job_queue: %v", err)
+		}
+		return enqueued
+	}
+
+	disabled := defaultConfig()
+	disabled.Enabled = false
+	runner, _ := newTestRunner(t, db, disabled)
+	if err := runOnce(ctx, runner); err != nil {
+		t.Fatalf("Run disabled: %v", err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	runner, _ = newTestRunner(t, db, defaultConfig())
+	if _, err := runner.Run(cancelled, retention.Progress{}); err == nil {
+		t.Fatal("Run with a cancelled context returned nil")
+	}
+	if !due() {
+		t.Error("no cleanup is due after a disabled and a cancelled run")
+	}
+
+	runner, _ = newTestRunner(t, db, defaultConfig())
+	if err := runOnce(ctx, runner); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if due() {
+		t.Error("a cleanup is due right after a completed run")
+	}
+	// Records of completed runs outlive every cleanup.
+	if _, err := db.Pool().Exec(ctx,
+		"UPDATE system_jobs_log SET started_at = now() - interval '10 years', ended_at = now() - interval '10 years'"); err != nil {
+		t.Fatalf("age run record: %v", err)
+	}
+	runner, _ = newTestRunner(t, db, defaultConfig())
+	if err := runOnce(ctx, runner); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !rowExists(t, ctx, db, "SELECT count(*) = 2 FROM system_jobs_log WHERE job_type = $1", retention.JobQueue) {
+		t.Error("the cleanup deleted a run record")
+	}
+}
+
+// seedAgedRow inserts one row, last changed at old, into a table with a configured
+// retention window. org has the alert rule, channel and watchlist the rows need.
+type seedAgedRow func(t *testing.T, db *testutil.TestDB, orgID uuid.UUID, old time.Time)
+
+func execSeed(query string) seedAgedRow {
+	return func(t *testing.T, db *testutil.TestDB, orgID uuid.UUID, old time.Time) {
+		t.Helper()
+		// The CTE gives the query names for its two arguments, whichever it uses.
+		if _, err := db.Pool().Exec(context.Background(),
+			"WITH arg AS (SELECT $1::uuid AS org_id, $2::timestamptz AS old) "+query, orgID, old); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+}
+
+// configuredWindows holds, for each table with a configured window, a row past the
+// default window and the setting that keeps it.
+var configuredWindows = []struct {
+	table string
+	seed  seedAgedRow
+	set   func(cfg *retention.Config, window int)
+}{
+	{
+		"cve_raw_payloads",
+		execSeed(`INSERT INTO cve_raw_payloads (cve_id, source_name, payload, ingested_at) SELECT 'CVE-2024-1', 'nvd', '{}', old FROM arg`),
+		func(cfg *retention.Config, window int) { cfg.RawPayloadDays = window },
+	},
+	{
+		"feed_fetch_log",
+		execSeed(`INSERT INTO feed_fetch_log (feed_name, started_at, status) SELECT 'nvd', old, 'success' FROM arg`),
+		func(cfg *retention.Config, window int) { cfg.FeedFetchLogDays = window },
+	},
+	{
+		"job_queue",
+		execSeed(`INSERT INTO job_queue (queue, payload, status, finished_at) SELECT 'test', '{}', 'succeeded', old FROM arg`),
+		func(cfg *retention.Config, window int) { cfg.JobQueueHours = window },
+	},
+	{
+		"ai_request_log",
+		execSeed(`INSERT INTO ai_request_log (org_id, user_id, feature, input_hash, prompt_version, model, cache_hit, latency_ms, status, created_at)
+		          SELECT org_id, org_id, 'nl_search', 'h', 'v1', 'mock', false, 1, 'success', old FROM arg`),
+		func(cfg *retention.Config, window int) { cfg.AILogDays = window },
+	},
+	{
+		"ai_usage_counters",
+		execSeed(`INSERT INTO ai_usage_counters (org_id, feature, date, count) SELECT org_id, 'nl_search', old::date, 1 FROM arg`),
+		func(cfg *retention.Config, window int) { cfg.AILogDays = window },
+	},
+	{
+		"security_events",
+		execSeed(`INSERT INTO security_events (event_type, severity, created_at) SELECT 'x', 'critical', old FROM arg`),
+		func(cfg *retention.Config, window int) { cfg.SecurityEventsDays = window },
+	},
+	{
+		"watchlist_items",
+		execSeed(`, w AS (INSERT INTO watchlists (org_id, name) SELECT org_id, 'w' FROM arg RETURNING id, org_id)
+		          INSERT INTO watchlist_items (watchlist_id, org_id, item_type, cve_id, deleted_at)
+		          SELECT w.id, w.org_id, 'cve', 'CVE-2024-1', arg.old FROM w, arg`),
+		func(cfg *retention.Config, window int) { cfg.WatchlistItemsDays = window },
+	},
+	{
+		"alert_rule_runs",
+		func(t *testing.T, db *testutil.TestDB, orgID uuid.UUID, old time.Time) {
+			t.Helper()
+			rule := db.MustCreateAlertRule(t, t.Context(), orgID, "rule with a run")
+			db.MustRecordRuleRun(t, t.Context(), orgID, rule.ID, "complete", old)
+		},
+		func(cfg *retention.Config, window int) { cfg.AlertRuleRunsDays = window },
+	},
+	{
+		"alert_events",
+		execSeed(`, r AS (INSERT INTO alert_rules (org_id, name, logic, conditions, status) SELECT org_id, 'r', 'and', '[]', 'active' FROM arg RETURNING id, org_id)
+		          INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, first_fired_at, last_fired_at, last_match_state, resolved_at, feed_seq)
+		          SELECT r.org_id, r.id, 'CVE-2024-1', 'h', arg.old, arg.old, false, arg.old, nextval('alert_event_feed_seq') FROM r, arg`),
+		func(cfg *retention.Config, window int) { cfg.AlertEventsDays = window },
+	},
+	{
+		"notification_deliveries",
+		execSeed(`, c AS (INSERT INTO notification_channels (org_id, name, type, config) SELECT org_id, 'c', 'webhook', '{"url":"https://example.com/hook"}' FROM arg RETURNING id, org_id)
+		          INSERT INTO notification_deliveries (org_id, rule_id, channel_id, status, payload, created_at)
+		          SELECT c.org_id, gen_random_uuid(), c.id, 'succeeded', '[]', arg.old FROM c, arg`),
+		func(cfg *retention.Config, window int) { cfg.NotifDelivDays = window },
+	},
+	{
+		"audit_log",
+		execSeed(`INSERT INTO audit_log (org_id, action, entity_type, entity_id, created_at) SELECT org_id, 'create', 'channel', gen_random_uuid(), old FROM arg`),
+		func(cfg *retention.Config, window int) { cfg.AuditLogDays = window },
+	},
+}
+
+// TestRunner_KeepForeverWindow gives each window in turn the value -1 and requires a row
+// far past every default window to stay, and the same row to go with the default window.
+func TestRunner_KeepForeverWindow(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := db.MustCreateOrg(t, ctx, "KeepForeverOrg")
+	old := time.Now().Add(-1000 * 24 * time.Hour)
+
+	count := func(table string) (n int) {
+		t.Helper()
+		if err := db.Pool().QueryRow(ctx, "SELECT count(*) FROM "+table).Scan(&n); err != nil {
+			t.Fatalf("count %s: %v", table, err)
+		}
+		return n
+	}
+	for _, w := range configuredWindows {
+		w.seed(t, db, org.ID, old)
+	}
+	kept := defaultConfig()
+	for _, w := range configuredWindows {
+		w.set(&kept, -1)
+	}
+	runner, _ := newTestRunner(t, db, kept)
+	if err := runOnce(ctx, runner); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	for _, w := range configuredWindows {
+		if got := count(w.table); got != 1 {
+			t.Errorf("%s with window -1: %d rows left, want 1", w.table, got)
+		}
+	}
+
+	runner, _ = newTestRunner(t, db, defaultConfig())
+	if err := runOnce(ctx, runner); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	for _, w := range configuredWindows {
+		if got := count(w.table); got != 0 {
+			t.Errorf("%s with the default window: %d rows left, want 0", w.table, got)
+		}
+	}
+}
+
+// TestRunner_VeryLongWindowKeepsRows covers windows meant as "for ever": counted back from
+// the run's start they leave the range of a timestamp or a time.Duration, and the cutoff
+// must not come out in the future.
+func TestRunner_VeryLongWindowKeepsRows(t *testing.T) {
+	t.Parallel()
+	for _, window := range []int{9_999_999, 99_999_999, 999_999_999, math.MaxInt32, math.MaxInt64} {
+		t.Run(strconv.Itoa(window), func(t *testing.T) {
+			t.Parallel()
+			db := testutil.NewTestDB(t)
+			ctx := context.Background()
+			org := db.MustCreateOrg(t, ctx, "LongWindowOrg")
+			cfg := defaultConfig()
+			for _, w := range configuredWindows {
+				w.seed(t, db, org.ID, time.Now().Add(-time.Hour))
+				w.set(&cfg, window)
+			}
+			// This org's own window for one table is as long as the instance's.
+			overridden := db.MustCreateOrg(t, ctx, "LongOverrideOrg")
+			if _, err := db.Pool().Exec(ctx,
+				`UPDATE organizations SET tier_overrides = jsonb_build_object('retention_audit_log_days', $2::bigint) WHERE id = $1`,
+				overridden.ID, window); err != nil {
+				t.Fatalf("set override: %v", err)
+			}
+			execSeed(`INSERT INTO audit_log (org_id, action, entity_type, entity_id, created_at) SELECT org_id, 'create', 'channel', gen_random_uuid(), old FROM arg`)(
+				t, db, overridden.ID, time.Now().Add(-time.Hour))
+
+			runner, _ := newTestRunner(t, db, cfg)
+			if err := runOnce(ctx, runner); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			for _, w := range configuredWindows {
+				want := 1
+				if w.table == "audit_log" {
+					want = 2
+				}
+				var got int
+				if err := db.Pool().QueryRow(ctx, "SELECT count(*) FROM "+w.table).Scan(&got); err != nil {
+					t.Fatalf("count %s: %v", w.table, err)
+				}
+				if got != want {
+					t.Errorf("%s: %d rows left, want %d", w.table, got, want)
+				}
+			}
+		})
+	}
+}
+
+// TestRunner_ZeroOverrideUsesInstanceWindow covers a per-org override of 0 days: it must
+// not delete the org's whole history.
+func TestRunner_ZeroOverrideUsesInstanceWindow(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := db.MustCreateOrg(t, ctx, "ZeroOverrideOrg")
+	if _, err := db.Pool().Exec(ctx,
+		`UPDATE organizations SET tier_overrides = '{"retention_audit_log_days": 0}' WHERE id = $1`, org.ID); err != nil {
+		t.Fatalf("set override: %v", err)
+	}
+	now := time.Now()
+	for _, age := range []time.Duration{24 * time.Hour, 400 * 24 * time.Hour} {
+		if _, err := db.Pool().Exec(ctx,
+			`INSERT INTO audit_log (org_id, action, entity_type, entity_id, created_at) VALUES ($1, 'create', 'channel', 'c', $2)`,
+			org.ID, now.Add(-age)); err != nil {
+			t.Fatalf("seed audit log: %v", err)
+		}
+	}
+
+	runner, _ := newTestRunner(t, db, defaultConfig(), "retention override of 0 days ignored, using the instance's window")
+	if err := runOnce(ctx, runner); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !rowExists(t, ctx, db, "SELECT count(*) = 1 AND min(created_at) > now() - interval '2 days' FROM audit_log WHERE org_id = $1", org.ID) {
+		t.Error("audit_log should keep the day-old row and lose the one past the instance's window")
 	}
 }
 
@@ -600,8 +1042,8 @@ func TestRunner_AICleanup(t *testing.T) {
 		t.Fatalf("seed ai usage: %v", err)
 	}
 
-	runner := retention.NewRunner(db.Store, defaultConfig(), slog.Default())
-	if err := runner.Run(ctx); err != nil {
+	runner, _ := newTestRunner(t, db, defaultConfig())
+	if err := runOnce(ctx, runner); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
@@ -640,8 +1082,8 @@ func TestRunner_BatchLoop(t *testing.T) {
 	cfg := defaultConfig()
 	cfg.BatchSize = 10 // should loop: 10 + 10 + 5
 
-	runner := retention.NewRunner(db.Store, cfg, slog.Default())
-	if err := runner.Run(ctx); err != nil {
+	runner, _ := newTestRunner(t, db, cfg)
+	if err := runOnce(ctx, runner); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
@@ -687,9 +1129,12 @@ func TestRunner_ErrorIsolation(t *testing.T) {
 	}
 
 	cfg := defaultConfig()
-	runner := retention.NewRunner(db.Store, cfg, slog.Default())
-	if err := runner.Run(ctx); err != nil {
+	runner, logs := newTestRunner(t, db, cfg, "retention cleanup error")
+	if err := runOnce(ctx, runner); err != nil {
 		t.Fatalf("Run returned error: %v (should be nil even with per-table errors)", err)
+	}
+	if got := loggedTables(t, logs, "ERROR", "retention cleanup error"); !slices.Equal(got, []string{"cve_raw_payloads"}) {
+		t.Errorf("cleanup errors logged for tables %v, want [cve_raw_payloads]", got)
 	}
 
 	// feed_fetch_log should be cleaned despite the cve_raw_payloads error.
@@ -750,7 +1195,8 @@ func TestRunner_WatchlistItems(t *testing.T) {
 
 	cfg := defaultConfig()
 	cfg.WatchlistItemsDays = 30
-	if err := retention.NewRunner(db.Store, cfg, slog.Default()).Run(ctx); err != nil {
+	runner, _ := newTestRunner(t, db, cfg)
+	if err := runOnce(ctx, runner); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
@@ -786,13 +1232,14 @@ func TestRunner_WatchlistItemsMinimumWindow(t *testing.T) {
 
 	cfg := defaultConfig()
 	cfg.WatchlistItemsDays = 1
-	var logs bytes.Buffer
-	logger := slog.New(slog.NewTextHandler(&logs, nil))
-	if err := retention.NewRunner(db.Store, cfg, logger).Run(ctx); err != nil {
+	const minimumWarning = "watchlist item retention window below minimum, using minimum"
+	runner, logs := newTestRunner(t, db, cfg, minimumWarning)
+	if err := runOnce(ctx, runner); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if !strings.Contains(logs.String(), "level=WARN msg=\"watchlist item retention window below minimum, using minimum\" configured_days=1 minimum_days=7") {
-		t.Errorf("missing minimum-window warning in logs: %s", logs.String())
+	if records := logs.JSONRecords(t, "msg", minimumWarning); len(records) != 1 || records[0]["level"] != "WARN" ||
+		records[0]["configured_days"] != float64(1) || records[0]["minimum_days"] != float64(7) {
+		t.Errorf("minimum-window warnings = %v, want one WARN with configured_days 1 and minimum_days 7; log:\n%s", records, logs.String())
 	}
 
 	if watchlistItemExists(t, db, tenDaysID) {
@@ -800,5 +1247,220 @@ func TestRunner_WatchlistItemsMinimumWindow(t *testing.T) {
 	}
 	if !watchlistItemExists(t, db, threeDaysID) {
 		t.Error("item removed 3 days ago was purged inside the 7-day minimum window")
+	}
+}
+
+// TestRunner_KeepsUnsentDeliveries checks that retention deletes old finished
+// deliveries but keeps old pending and processing ones, which are still to be sent
+// (a suspended org's deliveries are held pending until it is unsuspended).
+func TestRunner_KeepsUnsentDeliveries(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	old := time.Now().UTC().Add(-100 * 24 * time.Hour)
+	org := db.MustCreateOrg(t, ctx, "RetUnsentOrg")
+
+	var ruleID, chanID uuid.UUID
+	if err := db.Pool().QueryRow(ctx,
+		`INSERT INTO alert_rules (org_id, name, logic, conditions, status)
+		 VALUES ($1, 'retUnsentRule', 'and', '[]'::jsonb, 'active') RETURNING id`, org.ID,
+	).Scan(&ruleID); err != nil {
+		t.Fatalf("create rule: %v", err)
+	}
+	if err := db.Pool().QueryRow(ctx,
+		`INSERT INTO notification_channels (org_id, name, type, config)
+		 VALUES ($1, 'retUnsentChan', 'webhook', '{"url":"http://example.com"}') RETURNING id`, org.ID,
+	).Scan(&chanID); err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+	for _, status := range []string{"pending", "processing", "succeeded", "failed", "cancelled"} {
+		if _, err := db.Pool().Exec(ctx,
+			`INSERT INTO notification_deliveries (org_id, rule_id, channel_id, payload, created_at, kind, status, batch_open)
+			 VALUES ($1, $2, $3, '[]', $4, 'alert', $5, false)`, org.ID, ruleID, chanID, old, status,
+		); err != nil {
+			t.Fatalf("seed %s delivery: %v", status, err)
+		}
+	}
+
+	runner, _ := newTestRunner(t, db, defaultConfig())
+	if err := runOnce(ctx, runner); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	rows, err := db.DB().QueryContext(ctx,
+		`SELECT status FROM notification_deliveries WHERE org_id = $1 ORDER BY status`, org.ID)
+	if err != nil {
+		t.Fatalf("query deliveries: %v", err)
+	}
+	defer rows.Close() //nolint:errcheck
+	var kept []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		kept = append(kept, s)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate: %v", err)
+	}
+	if strings.Join(kept, ",") != "pending,processing" {
+		t.Errorf("deliveries kept = %v, want [pending processing]", kept)
+	}
+}
+
+// TestRunner_BrowserSessionsAndChallenges checks that a run deletes challenges that
+// expired more than a minute ago, and browser sessions that ended or went idle more than 24 hours ago
+// once none of their refresh tokens is still valid, and keeps the rest.
+func TestRunner_BrowserSessionsAndChallenges(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	twoDaysAgo := now.Add(-2 * 24 * time.Hour)
+	hourAgo := now.Add(-time.Hour)
+
+	var userID uuid.UUID
+	if err := db.Pool().QueryRow(ctx,
+		`INSERT INTO users (email, display_name, password_hash)
+		 VALUES ('retsessions@example.com', 'RetSessions', 'hash') RETURNING id`,
+	).Scan(&userID); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+
+	// Ended two days ago; its token expired an hour ago, so the refresh-token cleanup
+	// deletes it, and the session cleanup, which runs after it, then deletes the session.
+	endedTokenExpiredRecently := insertSessionWithToken(t, ctx, db, userID, uuid.New(), hourAgo)
+	setSessionTimes(t, ctx, db, endedTokenExpiredRecently, &twoDaysAgo, now.Add(5*24*time.Hour))
+	cascadedChallenge := insertChallenge(t, ctx, db, endedTokenExpiredRecently, now.Add(10*time.Minute))
+
+	// Never ended; went idle two days ago, when its token expired.
+	idleLongAgo := insertSessionWithToken(t, ctx, db, userID, uuid.New(), twoDaysAgo)
+	setSessionTimes(t, ctx, db, idleLongAgo, nil, twoDaysAgo)
+
+	// Ended two days ago, but its token is still valid.
+	endedWithLiveToken := insertSessionWithToken(t, ctx, db, userID, uuid.New(), now.Add(time.Hour))
+	setSessionTimes(t, ctx, db, endedWithLiveToken, &twoDaysAgo, now.Add(5*24*time.Hour))
+
+	// Ended an hour ago, inside the 24-hour window.
+	endedRecently := insertSessionWithToken(t, ctx, db, userID, uuid.New(), hourAgo)
+	setSessionTimes(t, ctx, db, endedRecently, &hourAgo, now.Add(5*24*time.Hour))
+
+	// Ended 25 and 23 hours ago, on either side of the 24-hour window; their tokens
+	// expired an hour ago.
+	endedJustOutsideWindow := insertSessionWithToken(t, ctx, db, userID, uuid.New(), hourAgo)
+	endedAt25h := now.Add(-25 * time.Hour)
+	setSessionTimes(t, ctx, db, endedJustOutsideWindow, &endedAt25h, now.Add(5*24*time.Hour))
+	endedJustInsideWindow := insertSessionWithToken(t, ctx, db, userID, uuid.New(), hourAgo)
+	endedAt23h := now.Add(-23 * time.Hour)
+	setSessionTimes(t, ctx, db, endedJustInsideWindow, &endedAt23h, now.Add(5*24*time.Hour))
+
+	// Live, with challenges that expired 2 minutes and 30 seconds ago, and an unexpired
+	// one. The run keeps a challenge for a minute past its expiry.
+	live := insertSessionWithToken(t, ctx, db, userID, uuid.New(), now.Add(7*24*time.Hour))
+	expiredChallenge := insertChallenge(t, ctx, db, live, now.Add(-2*time.Minute))
+	justExpiredChallenge := insertChallenge(t, ctx, db, live, now.Add(-30*time.Second))
+	unexpiredChallenge := insertChallenge(t, ctx, db, live, now.Add(10*time.Minute))
+
+	runner, _ := newTestRunner(t, db, defaultConfig())
+	if err := runOnce(ctx, runner); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	const sessionExists = `SELECT EXISTS (SELECT 1 FROM browser_sessions WHERE id = $1)`
+	for _, c := range []struct {
+		name string
+		id   uuid.UUID
+		want bool
+	}{
+		{"ended two days ago, token expired an hour ago", endedTokenExpiredRecently, false},
+		{"idle two days ago", idleLongAgo, false},
+		{"ended two days ago with a valid token", endedWithLiveToken, true},
+		{"ended an hour ago", endedRecently, true},
+		{"ended 25 hours ago, token expired an hour ago", endedJustOutsideWindow, false},
+		{"ended 23 hours ago, token expired an hour ago", endedJustInsideWindow, true},
+		{"live", live, true},
+	} {
+		if got := rowExists(t, ctx, db, sessionExists, c.id); got != c.want {
+			t.Errorf("%s: session exists = %v, want %v", c.name, got, c.want)
+		}
+	}
+
+	const challengeExists = `SELECT EXISTS (SELECT 1 FROM dbsc_challenges WHERE challenge_hash = $1)`
+	for _, c := range []struct {
+		name string
+		hash []byte
+		want bool
+	}{
+		{"unexpired challenge of a deleted session", cascadedChallenge, false},
+		{"challenge expired 2 minutes ago", expiredChallenge, false},
+		{"challenge expired 30 seconds ago", justExpiredChallenge, true},
+		{"unexpired challenge", unexpiredChallenge, true},
+	} {
+		if got := rowExists(t, ctx, db, challengeExists, c.hash); got != c.want {
+			t.Errorf("%s: challenge exists = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// TestRunner_AlertRuleRuns cleans the rule runs of all orgs, a deleted one included, in
+// batches smaller than their number, and logs how many it deleted. The instance's window
+// applies to every org: a tier override does not lengthen it. A run with no time left goes
+// on with this table.
+func TestRunner_AlertRuleRuns(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	now := time.Now()
+	expired, recent := now.Add(-(30*24+1)*time.Hour), now.Add(-(30*24-1)*time.Hour)
+	var kept []uuid.UUID
+	for _, name := range []string{"LiveOrg", "OverrideOrg", "DeletedOrg"} {
+		org := db.MustCreateOrg(t, ctx, name)
+		rule := db.MustCreateAlertRule(t, ctx, org.ID, "rule")
+		db.MustRecordRuleRun(t, ctx, org.ID, rule.ID, "complete", expired)
+		db.MustRecordRuleRun(t, ctx, org.ID, rule.ID, "running", expired)
+		kept = append(kept, db.MustRecordRuleRun(t, ctx, org.ID, rule.ID, "complete", recent))
+	}
+	if _, err := db.Pool().Exec(ctx, `UPDATE organizations SET
+		tier_overrides = CASE name WHEN 'OverrideOrg' THEN '{"retention_alert_rule_runs_days": 365}'::jsonb ELSE tier_overrides END,
+		deleted_at = CASE name WHEN 'DeletedOrg' THEN now() END`); err != nil {
+		t.Fatalf("set override and delete org: %v", err)
+	}
+
+	cfg := defaultConfig()
+	cfg.BatchSize = 4
+	cfg.MaxRuntimeSeconds = 0
+	runner, _ := newTestRunner(t, db, cfg)
+	next, err := runner.Run(ctx, retention.Progress{First: "alert_rule_runs"})
+	if err != nil {
+		t.Fatalf("Run with no time: %v", err)
+	}
+	if next.First != "alert_rule_runs" {
+		t.Errorf("a run stopped before the rule runs continues with %q", next.First)
+	}
+
+	cfg.MaxRuntimeSeconds = 60
+	runner, logs := newTestRunner(t, db, cfg)
+	next, err = runner.Run(ctx, next)
+	if err != nil || next.First != "" {
+		t.Fatalf("Run = %+v, %v, want a finished cleanup", next, err)
+	}
+	var left []uuid.UUID
+	if err := db.Pool().QueryRow(ctx, "SELECT array_agg(id ORDER BY id) FROM alert_rule_runs").Scan(&left); err != nil {
+		t.Fatalf("read rule runs: %v", err)
+	}
+	slices.SortFunc(kept, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
+	if !slices.Equal(left, kept) {
+		t.Errorf("runs left = %v, want the recent ones %v", left, kept)
+	}
+	var reported []any
+	for _, record := range logs.JSONRecords(t, "msg", "retention cleanup completed") {
+		if record["table"] == "alert_rule_runs" {
+			reported = append(reported, record["deleted"])
+		}
+	}
+	if !slices.Equal(reported, []any{6.0}) {
+		t.Errorf("deleted counts logged for alert_rule_runs = %v, want one of 6", reported)
 	}
 }

@@ -1,5 +1,5 @@
 // ABOUTME: End-to-end version check cases: one subtest per row of design section 12's test data table.
-// ABOUTME: Data comes from the golden corpus (SeedCorpus) or from targeted patches merged through merge.Ingest.
+// ABOUTME: Data comes from the golden corpus (a NewCorpusDB clone) or from targeted patches merged through merge.Ingest.
 package api
 
 import (
@@ -232,20 +232,20 @@ const (
 
 // TestCheckIntegration_GoldenCorpus covers the rows whose data is the golden
 // corpus, with every feed's walk finished. The two CVEs of the distro example
-// also get the KEV and EPSS data the requirement records for them. SeedCorpus
-// sets an environment variable, so the test itself cannot run in parallel. Its
-// subtests share one server, which runs at most maxConcurrentChecks checks at
-// once, so they run one after another.
+// also get the KEV and EPSS data the requirement records for them, and the Node
+// CVE an EPSS score for the priority tiers. Its subtests share one server,
+// which runs at most maxConcurrentChecks checks at once, so they run one after
+// another.
 func TestCheckIntegration_GoldenCorpus(t *testing.T) {
-	f := newCompleteCheckFixture(t)
-	testutil.SeedCorpus(t, f.db)
+	t.Parallel()
+	f := newSecurityFixtureOn(t, testutil.NewCorpusDB(t))
+	setCheckCursors(t, f, "ghsa", "osv", "nvd")
 	kev := true
 	for _, id := range []string{"CVE-2026-109618", "CVE-2026-109619"} {
 		ingestCheckPatch(t, f, "kev", feed.CanonicalPatch{CVEID: id, SourceID: id, InCISAKEV: &kev, ExploitAvailable: &kev})
 	}
-	applyEPSSScores(t, f, map[string]string{"CVE-2026-109618": "0.91", "CVE-2026-109619": "0.42"})
-
 	const nodeCVE = "CVE-2026-111497"
+	applyEPSSScores(t, f, map[string]string{"CVE-2026-109618": "0.91", "CVE-2026-109619": "0.42", nodeCVE: "0.3"})
 
 	t.Run("Node, affected", func(t *testing.T) {
 		res := checkItems(t, f, cpeItem("nodejs:node.js", "24.22.0")).Results[0]
@@ -387,14 +387,106 @@ func TestCheckIntegration_GoldenCorpus(t *testing.T) {
 			t.Errorf("%s in_cisa_kev %v, epss_score %v; want both null: it names no CVE", ubuntuPHPNotice, notice.InCISAKEV, notice.EPSSScore)
 		}
 	})
+
+	t.Run("Priority tiers", func(t *testing.T) {
+		// CVE-2018-7600 (drupal/core) is in the golden CISA KEV catalogue with
+		// known ransomware campaign use. The Node CVE is not in KEV, and its EPSS
+		// score is 0.3.
+		items := `[` + pkgItem("Packagist", "drupal/core", "8.4.2") + `,` + cpeItem("nodejs:node.js", "24.22.0") + `]`
+		for _, tc := range []struct {
+			threshold string
+			want      float64
+			node      string
+		}{
+			{"0.3", 0.3, check.PriorityEPSSHigh},
+			{"0.31", 0.31, check.PriorityOther},
+		} {
+			results := mustCheck(t, f, `{"items":`+items+`,"epss_threshold":`+tc.threshold+`}`)
+			if results.PriorityEPSSThreshold != tc.want {
+				t.Errorf("threshold %s: priority_epss_threshold = %v", tc.threshold, results.PriorityEPSSThreshold)
+			}
+			for _, want := range []struct {
+				res      CheckItemResult
+				advisory string
+				priority string
+			}{
+				{results.Results[0], "CVE-2018-7600", check.PriorityKEVRansomware},
+				{results.Results[1], nodeCVE, tc.node},
+			} {
+				a := findAdvisory(want.res, want.advisory)
+				if a == nil {
+					t.Fatalf("threshold %s: item %d: %s not listed: %s", tc.threshold, want.res.Index, want.advisory, describeAdvisories(want.res))
+				}
+				if strOrEmpty(a.Priority) != want.priority || strOrEmpty(want.res.Priority) != want.priority {
+					t.Errorf("threshold %s: item %d priority %q, %s priority %q; want both %q", tc.threshold, want.res.Index,
+						strOrEmpty(want.res.Priority), want.advisory, strOrEmpty(a.Priority), want.priority)
+				}
+			}
+		}
+	})
+
+	t.Run("Exploit data freshness", func(t *testing.T) {
+		now := time.Now().UTC().Truncate(time.Second)
+		kevSuccess, epssSuccess := now.Add(-time.Hour), now.Add(-2*time.Hour)
+		writeExploitFeeds := func(scoreTime time.Time) {
+			t.Helper()
+			cursor, err := json.Marshal(epss.Cursor{ScoreDate: scoreTime.Format(time.RFC3339), ModelVersion: "v2025.03.14"})
+			if err != nil {
+				t.Fatalf("marshal EPSS cursor: %v", err)
+			}
+			for _, state := range []store.FeedSyncState{
+				{FeedName: "kev", CursorJSON: json.RawMessage(`{"catalog_version":"2026.11.09"}`), LastSuccessAt: &kevSuccess},
+				{FeedName: epss.SourceName, CursorJSON: cursor, LastSuccessAt: &epssSuccess},
+			} {
+				if err := f.db.UpsertFeedSyncState(context.Background(), state); err != nil {
+					t.Fatalf("UpsertFeedSyncState %s: %v", state.FeedName, err)
+				}
+			}
+		}
+
+		for _, tc := range []struct {
+			name      string
+			scoreTime time.Time
+			stale     bool
+		}{
+			{"fresh", now.Add(-12 * time.Hour), false},
+			// A successful EPSS run that re-read an old score file.
+			{"scores from an old model run", now.Add(-4 * 24 * time.Hour), true},
+		} {
+			writeExploitFeeds(tc.scoreTime)
+			results := checkItems(t, f, pkgItem("Packagist", "drupal/core", "8.4.2"))
+			got := results.ExploitData
+			if !sameTime(got.KEVLastSuccessAt, kevSuccess) || !sameTime(got.EPSSLastSuccessAt, epssSuccess) ||
+				strOrEmpty(got.EPSSScoreDate) != tc.scoreTime.Format(time.DateOnly) || got.Stale != tc.stale {
+				t.Errorf("%s: exploit_data = kev %v, epss %v, score date %q, stale %v; want kev %v, epss %v, score date %s, stale %v",
+					tc.name, got.KEVLastSuccessAt, got.EPSSLastSuccessAt, strOrEmpty(got.EPSSScoreDate), got.Stale,
+					kevSuccess, epssSuccess, tc.scoreTime.Format(time.DateOnly), tc.stale)
+			}
+			// Exploit data freshness does not change feed completeness.
+			var names []string
+			for _, status := range results.Feeds {
+				names = append(names, status.Name)
+				if !status.Complete {
+					t.Errorf("%s: feed %s incomplete", tc.name, status.Name)
+				}
+			}
+			if !slices.Equal(names, []string{"ghsa", "nvd", "osv"}) || !results.DataComplete {
+				t.Errorf("%s: feeds %v, data_complete %v; want ghsa, nvd and osv, complete", tc.name, names, results.DataComplete)
+			}
+		}
+	})
+}
+
+// sameTime reports whether got is set and is the instant want.
+func sameTime(got *time.Time, want time.Time) bool {
+	return got != nil && got.Equal(want)
 }
 
 // TestCheckIntegration_GoldenCorpusNoCursors covers the row whose data is the
-// golden corpus with no feed cursors written. SeedCorpus sets an environment
-// variable, so the test cannot run in parallel.
+// golden corpus with no feed cursors written.
 func TestCheckIntegration_GoldenCorpusNoCursors(t *testing.T) {
-	f := newSecurityFixture(t)
-	testutil.SeedCorpus(t, f.db)
+	t.Parallel()
+	f := newSecurityFixtureOn(t, testutil.NewCorpusDB(t))
 
 	t.Run("Same, data incomplete", func(t *testing.T) {
 		results := checkItems(t, f, cpeItem("nodejs:node.js", "24.22.1"))
@@ -405,6 +497,112 @@ func TestCheckIntegration_GoldenCorpusNoCursors(t *testing.T) {
 		}
 		if len(results.Feeds) != 1 || results.Feeds[0].Name != "nvd" || results.Feeds[0].Complete {
 			t.Errorf("feeds = %+v, want nvd incomplete", results.Feeds)
+		}
+		// The corpus was consulted: its Node advisories were evaluated before
+		// the incomplete data made the answer cannot_evaluate.
+		if res.Counts.NotAffected == 0 {
+			t.Errorf("counts %+v, want the corpus's Node advisories counted as not affected", res.Counts)
+		}
+	})
+}
+
+// wantTargetRecords asserts that an item's target block is for target, is
+// evaluated as given, and holds the given records in order, and returns them.
+func wantTargetRecords(t *testing.T, res CheckItemResult, target string, evaluated bool, ids ...string) []CheckTargetRecord {
+	t.Helper()
+	if res.Target == nil {
+		t.Fatalf("item %d: no target block", res.Index)
+	}
+	got := make([]string, 0, len(res.Target.Records))
+	for _, rec := range res.Target.Records {
+		got = append(got, rec.AdvisoryID)
+	}
+	if res.Target.ID != target || res.Target.Evaluated != evaluated || res.Target.Records == nil || !slices.Equal(got, ids) {
+		t.Fatalf("item %d: target %s evaluated %v records %v; want %s, %v, %v", res.Index, res.Target.ID, res.Target.Evaluated, got,
+			target, evaluated, ids)
+	}
+	return res.Target.Records
+}
+
+// wantRecordAsListed asserts that a target record matches the listed advisory
+// with its ID in every member both carry.
+func wantRecordAsListed(t *testing.T, res CheckItemResult, rec CheckTargetRecord) {
+	t.Helper()
+	a := findAdvisory(res, rec.AdvisoryID)
+	if a == nil {
+		t.Fatalf("item %d: target record %s is not listed: %s", res.Index, rec.AdvisoryID, describeAdvisories(res))
+	}
+	listed := CheckTargetRecord{AdvisoryID: a.AdvisoryID, CVEIDs: a.CVEIDs, Disposition: a.Verdict, Reason: a.Reason,
+		FixedVersion: a.FixedVersion, FixMajor: a.FixMajor, FixEcosystem: a.FixEcosystem, Priority: a.Priority}
+	if !reflect.DeepEqual(rec, listed) {
+		t.Errorf("item %d: target record %+v differs from its listed advisory %+v", res.Index, rec, listed)
+	}
+}
+
+// TestCheckIntegration_Target checks the target block through the handler on
+// golden corpus records, with every feed's walk finished. Its subtests share one
+// database and one server, so they run one after another.
+func TestCheckIntegration_Target(t *testing.T) {
+	t.Parallel()
+	f := newSecurityFixtureOn(t, testutil.NewCorpusDB(t))
+	setCheckCursors(t, f, "ghsa", "osv", "nvd")
+	const distroCVE, nodeCVE = "CVE-2026-109618", "CVE-2026-111497"
+
+	t.Run("a CVE reached through its tracker record, no match, and an invalid item", func(t *testing.T) {
+		results := mustCheck(t, f, `{"target_id":"`+distroCVE+`","items":[`+strings.Join([]string{
+			pkgItem("Ubuntu:26.04:LTS", "php8.5", "8.5.4-0ubuntu1.4"),
+			pkgItem("Ubuntu:26.04:LTS", "php8.5", ubuntuPHPFix),
+			cpeItem("nodejs:node.js", "24.22.0"),
+			`{"version":"1.0.0"}`,
+		}, ",")+`]}`)
+		affected, fixed, node, invalid := results.Results[0], results.Results[1], results.Results[2], results.Results[3]
+
+		wantItem(t, affected, check.StatusAffected, "")
+		rec := wantTargetRecords(t, affected, distroCVE, true, ubuntuPHPAdvisory1)[0]
+		if rec.Disposition != check.DispositionAffected || !slices.Equal(rec.CVEIDs, []string{distroCVE}) ||
+			strOrEmpty(rec.FixedVersion) != ubuntuPHPFix || strOrEmpty(rec.FixEcosystem) != "Ubuntu:26.04:LTS" {
+			t.Errorf("affected record = %+v, want affected, naming %s, fixed in %s on Ubuntu:26.04:LTS", rec, distroCVE, ubuntuPHPFix)
+		}
+		wantRecordAsListed(t, affected, rec)
+		block, err := json.Marshal(affected.Target)
+		if err != nil {
+			t.Fatalf("marshal target: %v", err)
+		}
+		t.Logf("target block of one corpus record: %d bytes: %s", len(block), block)
+
+		wantItem(t, fixed, check.StatusNotAffected, "")
+		want := CheckTargetRecord{AdvisoryID: ubuntuPHPAdvisory1, CVEIDs: []string{distroCVE}, Disposition: check.DispositionNotAffected}
+		if rec := wantTargetRecords(t, fixed, distroCVE, true, ubuntuPHPAdvisory1)[0]; !reflect.DeepEqual(rec, want) {
+			t.Errorf("not-affected record = %+v, want %+v", rec, want)
+		}
+
+		if node.Counts.NotAffected+node.Counts.Affected == 0 {
+			t.Fatalf("Node item found no advisory record; the test needs records that do not match: %+v", node.Counts)
+		}
+		wantTargetRecords(t, node, distroCVE, true)
+		wantItem(t, invalid, check.StatusInvalid, "")
+		wantTargetRecords(t, invalid, distroCVE, false)
+	})
+
+	t.Run("a CVE record by its own ID", func(t *testing.T) {
+		results := mustCheck(t, f, `{"target_id":"`+nodeCVE+`","items":[`+
+			cpeItem("nodejs:node.js", "24.22.0")+","+cpeItem("nodejs:node.js", "24.22.1")+`]}`)
+		affected, fixed := results.Results[0], results.Results[1]
+		rec := wantTargetRecords(t, affected, nodeCVE, true, nodeCVE)[0]
+		if rec.Disposition != check.DispositionAffected || strOrEmpty(rec.FixedVersion) != "24.22.1" || strOrEmpty(rec.FixMajor) != "same" {
+			t.Errorf("affected record = %+v, want affected, fixed in 24.22.1 on the same major line", rec)
+		}
+		wantRecordAsListed(t, affected, rec)
+		want := CheckTargetRecord{AdvisoryID: nodeCVE, CVEIDs: []string{nodeCVE}, Disposition: check.DispositionNotAffected}
+		if rec := wantTargetRecords(t, fixed, nodeCVE, true, nodeCVE)[0]; !reflect.DeepEqual(rec, want) {
+			t.Errorf("not-affected record = %+v, want %+v", rec, want)
+		}
+	})
+
+	t.Run("a null target_id requests none", func(t *testing.T) {
+		status, _, body := doCheck(t, f, f.keys["viewer"], f.orgID, `{"target_id":null,"items":[`+cpeItem("nodejs:node.js", "24.22.0")+`]}`)
+		if status != http.StatusOK || bytes.Contains(body, []byte(`"target"`)) {
+			t.Errorf("got %d with body %s; want 200 with no target member", status, body)
 		}
 	})
 }
@@ -979,6 +1177,38 @@ func TestCheckIntegration_TargetedPatches(t *testing.T) {
 		}
 		// A sub-stream reads only its own rows, and has none here.
 		wantItem(t, results.Results[2], check.StatusCannotEvaluate, "distro_stream_incomplete")
+	})
+
+	t.Run("Drupal packages outside Packagist", func(t *testing.T) {
+		t.Parallel()
+		f := newCompleteCheckFixture(t)
+		const drupal = "Packagist:https://packages.drupal.org/8"
+		const contrib = "CVE-2026-90139"
+		ingestCheckPatch(t, f, "osv", feed.CanonicalPatch{CVEID: contrib, SourceID: "DRUPAL-CONTRIB-2026-001", AffectedPackages: []feed.AffectedPackage{
+			{Ecosystem: drupal, PackageName: "drupal/webform", RangeType: "ECOSYSTEM", Introduced: "0", Fixed: "6.2.9"}}})
+		ingestCheckPatch(t, f, "osv", feed.CanonicalPatch{CVEID: "CVE-2026-90140", SourceID: "GHSA-aaaa-bbbb-cccc", AffectedPackages: []feed.AffectedPackage{
+			{Ecosystem: "Packagist", PackageName: "drupal/core", RangeType: "ECOSYSTEM", Introduced: "0", Fixed: "10.3.0"}}})
+
+		const repository = "?repository_url=https:%2F%2Fpackages.drupal.org%2F8"
+		results := checkItems(t, f,
+			pkgItem("Packagist", "drupal/webform", "6.2.0"),
+			`{"purl":"pkg:composer/drupal/webform@6.2.0"}`,
+			`{"purl":"pkg:composer/drupal/webform@6.2.0`+repository+`"}`,
+			pkgItem("Packagist", "drupal/webform", "6.2.9"),
+			pkgItem("Packagist", "drupal/webform", "8.x-6.2"),
+			`{"purl":"pkg:composer/drupal/core@10.2.0`+repository+`"}`,
+		).Results
+		for _, res := range results[:3] {
+			wantItem(t, res, check.StatusAffected, "")
+			a := wantAdvisory(t, res, contrib, check.VerdictAffected, "", "6.2.9")
+			if a != nil && (a.FixEcosystem == nil || *a.FixEcosystem != drupal) {
+				t.Errorf("fix_ecosystem = %v, want %s", a.FixEcosystem, drupal)
+			}
+		}
+		wantItem(t, results[3], check.StatusNotAffected, "")
+		// Drupal's own numbering puts the core release first, so it is not compared.
+		wantItem(t, results[4], check.StatusCannotEvaluate, "invalid_version")
+		wantItem(t, results[5], check.StatusAffected, "")
 	})
 
 	t.Run("Distros whose feeds list fixes only", func(t *testing.T) {

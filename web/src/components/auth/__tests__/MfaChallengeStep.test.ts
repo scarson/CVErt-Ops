@@ -1,8 +1,8 @@
 // ABOUTME: Tests for the MFA challenge step shown during sign-in.
 // ABOUTME: Covers TOTP, email OTP send/resend, recovery codes, remember-device, errors, and cancel.
 
-import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import { PROBLEM_INVALID_CODE } from '@/lib/api/problems'
@@ -15,6 +15,15 @@ vi.mock('@/lib/api/client', () => ({
   },
 }))
 
+// Every step a test mounts, so each is unmounted after it.
+const mounted: VueWrapper[] = []
+
+afterEach(() => {
+  for (const wrapper of mounted.splice(0)) {
+    if (wrapper.exists()) wrapper.unmount()
+  }
+})
+
 async function mountStep(pending: string[], methods: string[]) {
   const auth = useAuthStore()
   auth.pendingSteps = pending
@@ -24,6 +33,7 @@ async function mountStep(pending: string[], methods: string[]) {
   const verifySpy = vi.spyOn(auth, 'verifyMfa').mockResolvedValue({ ok: true, complete: true })
   const cancelSpy = vi.spyOn(auth, 'cancelSignIn').mockResolvedValue()
   const wrapper = mount(MfaChallengeStep, { attachTo: document.body })
+  mounted.push(wrapper)
   await flushPromises()
   return { wrapper, auth, startSpy, verifySpy, cancelSpy }
 }

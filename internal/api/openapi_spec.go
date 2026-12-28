@@ -6,10 +6,13 @@ import (
 	"context"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"reflect"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
@@ -70,12 +73,55 @@ func problemWithoutValues(newError func(int, string, ...error) huma.StatusError)
 	}
 }
 
+// serverProblemWithoutErrorText is a huma response transformer. It returns a
+// 5xx problem without its errors[] entries and logs their text, once, with the
+// request's context, which carries its request ID. huma fills errors[] of a 5xx
+// with error text: a handler's plain error becomes an entry whose message is the
+// error's text (huma.go:1347), which can name tables, columns and constraints.
+// Every problem huma writes passes through its transformers with the request's
+// context (writeResponse, huma.go:771), including a StatusError the handler
+// built and returned itself, so this is where each one is seen exactly once.
+//
+// The model is copied, not changed: a handler may return the same StatusError
+// value again. An entry's value can hold request data, so it is not logged
+// (problemWithoutValues). huma keeps a nil slot for each nil error, so the
+// entries are removed even when there is no text to log.
+func serverProblemWithoutErrorText(ctx huma.Context, _ string, v any) (any, error) {
+	model, ok := v.(*huma.ErrorModel)
+	if !ok || model.Status < http.StatusInternalServerError || len(model.Errors) == 0 {
+		return v, nil
+	}
+	var texts []string
+	for _, detail := range model.Errors {
+		if detail == nil {
+			continue
+		}
+		text := detail.Message
+		if detail.Location != "" {
+			text += " (" + detail.Location + ")"
+		}
+		texts = append(texts, text)
+	}
+	if len(texts) > 0 {
+		slog.ErrorContext(ctx.Context(), "server error problem; the error text is left out of the response",
+			"status", model.Status, "detail", model.Detail, "error", strings.Join(texts, "; "))
+	}
+	withoutErrors := *model
+	withoutErrors.Errors = nil
+	return &withoutErrors, nil
+}
+
 // newHumaConfig returns the configuration shared by the production and spec-only
 // Huma APIs. Huma derives schema examples from it, so mergeSpecPaths would see
 // differing schemas if the two APIs were configured differently.
 func newHumaConfig() huma.Config {
 	cfg := huma.DefaultConfig("CVErt Ops API", "0.1.0")
-	cfg.Info.Description = "Vulnerability intelligence and alerting API"
+	// First, so it sees the problem model before the schema-link transformer,
+	// which DefaultConfig's create hook appends when the API is created.
+	cfg.Transformers = append([]huma.Transformer{serverProblemWithoutErrorText}, cfg.Transformers...)
+	cfg.Info.Description = "Vulnerability intelligence and alerting API. An AI agent that calls this API with an API key " +
+		"reads the agent guide at /api/v1/agents.md first: it says what each key can call, how to read check verdicts, " +
+		"poll alert events and keep a watchlist in step with a scanner, and how to recover from each error."
 	// Spec paths are relative to where the API router is mounted. Clients and the
 	// documentation page read the prefix from here.
 	cfg.Servers = []*huma.Server{{URL: "/api/v1"}}
@@ -100,7 +146,13 @@ func newHumaConfig() huma.Config {
 			_, err = w.Write(append(body, '\n'))
 			return err
 		},
-		Unmarshal: func(data []byte, v any) error { return jsonv2.Unmarshal(data, v) },
+		// huma answers with the error's text.
+		Unmarshal: func(data []byte, v any) error {
+			if err := jsonv2.Unmarshal(data, v); err != nil {
+				return errors.New(decodeErrorText(err))
+			}
+			return nil
+		},
 	}
 	cfg.Formats = map[string]huma.Format{"application/json": jsonFormat, "json": jsonFormat}
 	return cfg
@@ -134,6 +186,7 @@ func registerAllSpecOps(api huma.API) {
 	registerCheckSpecOps(api)
 	registerOrgTierSpecOps(api)
 	registerWhoamiSpecOps(api)
+	registerAgentGuideSpecOps(api)
 	registerAdminFeedsSpecOps(api)
 	registerAdminSystemSpecOps(api)
 	registerAdminReloadSpecOps(api)
@@ -368,13 +421,22 @@ type specRemoveMemberInput struct {
 	UserID string `path:"user_id" format:"uuid" doc:"User ID"`
 }
 
+// invitationEmailErrorDoc says how the answers of both operations that mail an invitation
+// report an email that did not go out.
+const invitationEmailErrorDoc = "The answer is a success also if no email went out; `email_error` then says why. " +
+	"No answer holds the invitation's link: accepting it proves that the address is the user's. "
+
+// invitationMailLimitDoc describes the refusal both operations that mail an invitation share.
+const invitationMailLimitDoc = "The number of invitation emails in an hour is limited; a request over a limit " +
+	"answers 429 with Retry-After, and nothing is stored or sent."
+
 type specCreateInvitationInput struct {
 	OrgID string               `path:"org_id" format:"uuid" doc:"Organization ID"`
 	Body  createInvitationBody `json:"body"`
 }
 type specCreateInvitationOutput struct {
 	Location string `header:"Location"`
-	Body     invitationEntry
+	Body     mailedInvitation
 }
 
 type specListInvitationsInput struct {
@@ -382,7 +444,7 @@ type specListInvitationsInput struct {
 }
 type specListInvitationsOutput struct {
 	Body struct {
-		Items []invitationEntry `json:"items"`
+		Items []InvitationEntry `json:"items"`
 	}
 }
 
@@ -396,15 +458,17 @@ type specResendInvitationInput struct {
 	ID    string `path:"id" format:"uuid" doc:"Invitation ID"`
 }
 type specResendInvitationOutput struct {
-	Body invitationEntry
+	Body mailedInvitation
 }
 
 func registerOrgsSpecOps(api huma.API) {
 	huma.Register(api, huma.Operation{
-		OperationID:   "create-org",
-		Method:        http.MethodPost,
-		Path:          "/orgs",
-		Summary:       "Create an organization",
+		OperationID: "create-org",
+		Method:      http.MethodPost,
+		Path:        "/orgs",
+		Summary:     "Create an organization",
+		Description: "The caller becomes the org's owner. Each user may create five orgs at once and then one every three " +
+			"minutes; a request over the limit answers 429 with problem type urn:cvert:error:rate_limited and Retry-After.",
 		Tags:          []string{"Organizations"},
 		DefaultStatus: http.StatusCreated,
 	}, noopHandler[specCreateOrgInput, specCreateOrgOutput]())
@@ -438,7 +502,10 @@ func registerOrgsSpecOps(api huma.API) {
 		Method:      http.MethodPatch,
 		Path:        "/orgs/{org_id}/members/{user_id}",
 		Summary:     "Update a member's role",
-		Tags:        []string{"Members"},
+		Description: "Changes the member's role, active state and SCIM exemption; a field left out stays as it is. Needs the " +
+			"admin role, and the owner role when the member is an owner. An owner's role cannot be changed, and the " +
+			"owner role cannot be assigned.",
+		Tags: []string{"Members"},
 	}, noopHandler[specUpdateMemberRoleInput, specUpdateMemberRoleOutput]())
 
 	huma.Register(api, huma.Operation{
@@ -446,14 +513,17 @@ func registerOrgsSpecOps(api huma.API) {
 		Method:      http.MethodDelete,
 		Path:        "/orgs/{org_id}/members/{user_id}",
 		Summary:     "Remove a member from the organization",
+		Description: "Also removes the member's group memberships in the organization and their links to its SSO connection.",
 		Tags:        []string{"Members"},
 	}, noopHandler[specRemoveMemberInput, struct{}]())
 
 	huma.Register(api, huma.Operation{
-		OperationID:   "create-invitation",
-		Method:        http.MethodPost,
-		Path:          "/orgs/{org_id}/invitations",
-		Summary:       "Create an invitation",
+		OperationID: "create-invitation",
+		Method:      http.MethodPost,
+		Path:        "/orgs/{org_id}/invitations",
+		Summary:     "Create an invitation",
+		Description: "Stores an invitation to one email address and mails it. " + invitationEmailErrorDoc +
+			invitationMailLimitDoc,
 		Tags:          []string{"Invitations"},
 		DefaultStatus: http.StatusAccepted,
 	}, noopHandler[specCreateInvitationInput, specCreateInvitationOutput]())
@@ -479,7 +549,9 @@ func registerOrgsSpecOps(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        "/orgs/{org_id}/invitations/{id}/resend",
 		Summary:     "Resend an invitation email",
-		Tags:        []string{"Invitations"},
+		Description: "Mails a pending invitation again. " + invitationEmailErrorDoc +
+			invitationMailLimitDoc,
+		Tags: []string{"Invitations"},
 	}, noopHandler[specResendInvitationInput, specResendInvitationOutput]())
 }
 
@@ -624,7 +696,8 @@ type specGetWatchlistOutput struct {
 
 type specListWatchlistsInput struct {
 	OrgID  string `path:"org_id" format:"uuid" doc:"Organization ID"`
-	Cursor string `query:"cursor" doc:"Pagination cursor"`
+	Cursor string `query:"cursor" doc:"Pagination cursor: the next_cursor of the previous page. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; list again from the first page."`
+	Limit  int    `query:"limit" minimum:"1" maximum:"20" default:"20" doc:"Watchlists per page, from 1 to 20. Absent, or given once with an empty value (?limit=), it is the largest size. A value outside that range, one that is not an integer, or a repeated limit answers 422 at query.limit. next_cursor is present only when another entry follows the page."`
 }
 type specListWatchlistsOutput struct {
 	Body struct {
@@ -660,8 +733,9 @@ type specCreateWatchlistItemOutput struct {
 type specListWatchlistItemsInput struct {
 	OrgID       string `path:"org_id" format:"uuid" doc:"Organization ID"`
 	WatchlistID string `path:"id" format:"uuid" doc:"Watchlist ID"`
-	ItemType    string `query:"item_type" doc:"Filter by item type"`
-	Cursor      string `query:"cursor" doc:"Pagination cursor"`
+	ItemType    string `query:"item_type" enum:"package,cpe,cve" doc:"List only items of this type. Give it at most once: an empty, repeated or unknown value is refused with 400."`
+	Cursor      string `query:"cursor" doc:"Pagination cursor: the next_cursor of the previous page. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; list again from the first page."`
+	Limit       int    `query:"limit" minimum:"1" maximum:"50" default:"50" doc:"Items per page, from 1 to 50. Absent, or given once with an empty value (?limit=), it is the largest size. A value outside that range, one that is not an integer, or a repeated limit answers 422 at query.limit. next_cursor is present only when another entry follows the page."`
 }
 type specListWatchlistItemsOutput struct {
 	Body struct {
@@ -679,11 +753,30 @@ type specReplaceWatchlistItemsOutput struct {
 	Body watchlistItemsReplaced
 }
 
+type specReplaceWatchlistCVEItemsInput struct {
+	OrgID       string                       `path:"org_id" format:"uuid" doc:"Organization ID"`
+	WatchlistID string                       `path:"id" format:"uuid" doc:"Watchlist ID"`
+	Body        replaceWatchlistCVEItemsBody `json:"body"`
+}
+
 type specDeleteWatchlistItemInput struct {
 	OrgID       string `path:"org_id" format:"uuid" doc:"Organization ID"`
 	WatchlistID string `path:"id" format:"uuid" doc:"Watchlist ID"`
 	ItemID      string `path:"item_id" format:"uuid" doc:"Watchlist Item ID"`
 }
+
+// watchlistCVEItemChangeText says what a change of a watchlist's CVE items does to the rules bound to it.
+const watchlistCVEItemChangeText = "Rules bound to the watchlist stay active and " +
+	"are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event " +
+	"deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash " +
+	"does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. " +
+	"Add CVEs only once every bound rule has the status active: while a rule is activating, its first scan records the CVEs that " +
+	"match, those added meanwhile included, and sends no alert for them."
+
+// watchlistPackageItemChangeText says what a change of a watchlist's package or CPE items does to the rules bound to it.
+const watchlistPackageItemChangeText = "Adding or removing a package or CPE item starts no scan of the CVEs already in " +
+	"the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other " +
+	"path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors)."
 
 func registerWatchlistsSpecOps(api huma.API) {
 	huma.Register(api, huma.Operation{
@@ -728,10 +821,23 @@ func registerWatchlistsSpecOps(api huma.API) {
 	}, noopHandler[specDeleteWatchlistInput, struct{}]())
 
 	huma.Register(api, huma.Operation{
-		OperationID:   "create-watchlist-item",
-		Method:        http.MethodPost,
-		Path:          "/orgs/{org_id}/watchlists/{id}/items",
-		Summary:       "Add an item to a watchlist",
+		OperationID: "create-watchlist-item",
+		Method:      http.MethodPost,
+		Path:        "/orgs/{org_id}/watchlists/{id}/items",
+		Summary:     "Add an item to a watchlist",
+		Description: "Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists " +
+			"when an identical item is already on the watchlist, so the caller can treat the item as present. " +
+			"A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. " +
+			"A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, " +
+			"cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item. " +
+			"A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent. " +
+			"Fields by item_type, refused with 422 when missing or invalid: package needs ecosystem (an OSV ecosystem name) and " +
+			"package_name (1 to 255 characters, not blank), and takes namespace (at most 255 characters; the empty string means none, and one of only whitespace is refused); " +
+			"cpe needs cpe_normalized (starting with cpe:2.3:, at most 512 characters, stored in lower case); cve needs cve_id (a CVE identifier " +
+			"such as CVE-2024-3094, at most 32 characters, stored in upper case). No text field may hold a NUL character. " +
+			"A package is unique on a watchlist by ecosystem and package_name, while an item's identity also includes the " +
+			"namespace: that is why the same package with another namespace is the 409 without a type. " +
+			watchlistCVEItemChangeText + " " + watchlistPackageItemChangeText,
 		Tags:          []string{"Watchlists"},
 		DefaultStatus: http.StatusCreated,
 	}, noopHandler[specCreateWatchlistItemInput, specCreateWatchlistItemOutput]())
@@ -741,7 +847,9 @@ func registerWatchlistsSpecOps(api huma.API) {
 		Method:      http.MethodGet,
 		Path:        "/orgs/{org_id}/watchlists/{id}/items",
 		Summary:     "List watchlist items",
-		Tags:        []string{"Watchlists"},
+		Description: "Lists the watchlist's items, limit to a page (default and at most 50), ordered by item ID ascending. Pass next_cursor as cursor for the next page. " +
+			"A watchlist that does not exist in the org, or has been deleted, answers 404.",
+		Tags: []string{"Watchlists"},
 	}, noopHandler[specListWatchlistItemsInput, specListWatchlistItemsOutput]())
 
 	huma.Register(api, huma.Operation{
@@ -751,10 +859,30 @@ func registerWatchlistsSpecOps(api huma.API) {
 		Summary:     "Replace all items in a watchlist",
 		Description: "Makes the watchlist hold exactly the items in the request, in one transaction, " +
 			"and returns how many were added, removed and left unchanged. Repeating a request changes nothing. " +
-			"Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and " +
-			"are not re-activated: their next evaluation run alerts on an added CVE item that already matches them.",
+			"Each item is validated as a single add validates it, and one invalid item refuses the whole request: " +
+			"a field that applies to another item type is refused with 422 at that field of the item, such as body.items[2].package_name on a cve item; " +
+			"JSON null counts as absent, while any string, the empty string included, counts as sent. " +
+			"Takes at most 10000 items within the 1 MiB request limit. " +
+			watchlistCVEItemChangeText + " " + watchlistPackageItemChangeText,
 		Tags: []string{"Watchlists"},
 	}, noopHandler[specReplaceWatchlistItemsInput, specReplaceWatchlistItemsOutput]())
+
+	huma.Register(api, huma.Operation{
+		OperationID: "replace-watchlist-cve-items",
+		Method:      http.MethodPut,
+		Path:        "/orgs/{org_id}/watchlists/{id}/cve-items",
+		Summary:     "Replace the CVE items in a watchlist",
+		Description: "Makes the watchlist's CVE items exactly the CVE IDs in the request, in one transaction, and returns " +
+			"how many CVE items were added, removed and left unchanged. It replaces every CVE item on the watchlist, " +
+			"including ones added by hand or by another writer. Package and CPE items are not changed. " +
+			"An empty cve_ids array removes every CVE item; a missing or null cve_ids is refused. " +
+			"IDs are validated as for a single cve item and stored in upper case; an ID that appears more than once counts once, " +
+			"and one invalid ID refuses the whole request. Repeating a request converges on the same list, and the counts " +
+			"describe only that request: a second run of the same request reports every item unchanged. " +
+			"Takes at most 10000 IDs within the 1 MiB request limit. " +
+			watchlistCVEItemChangeText + " " + watchlistPackageItemChangeText,
+		Tags: []string{"Watchlists"},
+	}, noopHandler[specReplaceWatchlistCVEItemsInput, specReplaceWatchlistItemsOutput]())
 
 	huma.Register(api, huma.Operation{
 		OperationID: "delete-watchlist-item",
@@ -778,8 +906,9 @@ type specCreateAlertRuleOutput struct {
 
 type specListAlertRulesInput struct {
 	OrgID  string `path:"org_id" format:"uuid" doc:"Organization ID"`
-	Status string `query:"status" doc:"Filter by status"`
-	Cursor string `query:"cursor" doc:"Pagination cursor"`
+	Status string `query:"status" enum:"draft,activating,active,error,disabled" doc:"Only rules with this status. Any other value, an empty one or a repeated parameter answers 400."`
+	Cursor string `query:"cursor" doc:"Pagination cursor: the next_cursor of the previous page. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; list again from the first page."`
+	Limit  int    `query:"limit" minimum:"1" maximum:"20" default:"20" doc:"Rules per page, from 1 to 20. Absent, or given once with an empty value (?limit=), it is the largest size. A value outside that range, one that is not an integer, or a repeated limit answers 422 at query.limit. next_cursor is present only when another entry follows the page."`
 }
 type specListAlertRulesOutput struct {
 	Body struct {
@@ -819,9 +948,33 @@ type specValidateAlertRuleOutput struct {
 }
 
 type specDryRunAlertRuleInput struct {
-	OrgID string `path:"org_id" format:"uuid" doc:"Organization ID"`
-	ID    string `path:"id" format:"uuid" doc:"Alert Rule ID"`
+	OrgID string             `path:"org_id" format:"uuid" doc:"Organization ID"`
+	ID    string             `path:"id" format:"uuid" doc:"Alert Rule ID"`
+	Body  *dryRunOptionsBody `json:"body"`
 }
+
+// dryRunDescription describes what both dry-run operations answer.
+const dryRunDescription = "Evaluates the rule against the current CVE corpus without writing alert events, " +
+	"and returns the number of matching CVEs and up to 10 of their IDs. The counts are matches, not notifications: " +
+	"delivery batches matches (debounce), so the number of notifications sent would differ.\n\n" +
+	"With lookback_days, the response adds a lookback block. It counts the CVEs that match the rule on current data " +
+	"and whose date_published is in [since, time of the request], where since is lookback_days times 24 hours " +
+	"before the request, in whole seconds. CVEs with no date_published are not counted, and their number is not reported. " +
+	"Its basis, current_data_published_in_window, marks it as an estimate from current data, not a replay: " +
+	"no history of past field values is kept, so a CVE counts by its current fields, and one that matched in the past " +
+	"but no longer does is not counted. per_week has one entry per ISO week (Monday, UTC) from the week containing since " +
+	"through the current week, weeks with no matches included. When the look-back query reads more than 5,000 candidate " +
+	"CVEs, the block has partial true and no counts.\n\n" +
+	"Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type " +
+	"urn:cvert:error:dry_run_time_limit: narrow the rule or the look-back. At most 2 dry-runs, of saved and unsaved rules " +
+	"together, run at once on a server; a dry-run that finds none free answers 503 with problem type " +
+	"urn:cvert:error:dry_run_busy and Retry-After: 1: retry after that many seconds."
+
+type specDryRunUnsavedAlertRuleInput struct {
+	OrgID string         `path:"org_id" format:"uuid" doc:"Organization ID"`
+	Body  dryRunRuleBody `json:"body"`
+}
+
 type specDryRunAlertRuleOutput struct {
 	Body dryRunResponse
 }
@@ -861,6 +1014,7 @@ func registerAlertRulesSpecOps(api huma.API) {
 		Method:        http.MethodPost,
 		Path:          "/orgs/{org_id}/alert-rules",
 		Summary:       "Create an alert rule",
+		Description:   "A name that another rule of the organization has answers 409 with problem type " + problemTypeAlertRuleNameTaken + ".",
 		Tags:          []string{"Alert Rules"},
 		DefaultStatus: http.StatusCreated,
 		Responses: map[string]*huma.Response{
@@ -881,7 +1035,9 @@ func registerAlertRulesSpecOps(api huma.API) {
 		Method:      http.MethodGet,
 		Path:        "/orgs/{org_id}/alert-rules",
 		Summary:     "List alert rules",
-		Tags:        []string{"Alert Rules"},
+		Description: "Newest first by creation, limit rules per page (default and at most 20); pass next_cursor as cursor for the next page. " +
+			"A query string that does not parse (a semicolon separator, a bad percent escape) answers 400.",
+		Tags: []string{"Alert Rules"},
 	}, noopHandler[specListAlertRulesInput, specListAlertRulesOutput]())
 
 	huma.Register(api, huma.Operation{
@@ -897,7 +1053,11 @@ func registerAlertRulesSpecOps(api huma.API) {
 		Method:      http.MethodPatch,
 		Path:        "/orgs/{org_id}/alert-rules/{id}",
 		Summary:     "Update an alert rule",
-		Tags:        []string{"Alert Rules"},
+		Description: "Two problem types tell the 409s apart. " + problemTypeAlertRuleNameTaken + ": another rule of the organization has the name. " +
+			problemTypeAlertRuleActivating + ": the rule is activating, and logic, conditions and watchlist_ids can change only when its scan has finished.\n\n" +
+			"enabled true on a rule that is not running and cannot be evaluated as it is stored answers 422 with the errors that its dry-run gives, " +
+			"at rule.conditions[i] or rule.conditions; conditions sent in the same request replace the stored ones, and their errors are at body.conditions[i].",
+		Tags: []string{"Alert Rules"},
 	}, noopHandler[specUpdateAlertRuleInput, specUpdateAlertRuleOutput]())
 
 	huma.Register(api, huma.Operation{
@@ -913,15 +1073,38 @@ func registerAlertRulesSpecOps(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        "/orgs/{org_id}/alert-rules/validate",
 		Summary:     "Validate alert rule DSL",
-		Tags:        []string{"Alert Rules"},
+		Description: "Checks a rule's logic and conditions as create and update check them, and stores nothing. It does not check that watchlist_ids name watchlists of the organization. valid is false when errors holds an entry; index -1 is an error of the rule as a whole. " +
+			"A rule may hold at most 10 text search conditions: fts_query, and contains, starts_with and ends_with on description_primary and affected.package. " +
+			"The same limit holds for a saved search.",
+		Tags: []string{"Alert Rules"},
 	}, noopHandler[specValidateAlertRuleInput, specValidateAlertRuleOutput]())
+
+	huma.Register(api, huma.Operation{
+		OperationID: "dry-run-unsaved-alert-rule",
+		Method:      http.MethodPost,
+		Path:        "/orgs/{org_id}/alert-rules/dry-run",
+		Summary:     "Dry-run an alert rule that is not saved",
+		Description: dryRunDescription + "\n\n" +
+			"The rule is validated as create validates it, compiled for this org, and evaluated; nothing is stored. " +
+			"The first check that fails answers 422 with errors at: body.lookback_days (outside 1-365); " +
+			"body.watchlist_ids[i] for each watchlist ID that is not a UUID, the first 10 by index at most; " +
+			"body.logic (not \"and\" or \"or\"); " +
+			"body.conditions[i], with the condition's field or the key at fault appended (.<field> or .<key>), or body.conditions, for DSL errors " +
+			"(warnings do not block); body.watchlist_ids when a watchlist is not in this org. " +
+			"An API key with the watch scope is refused (403, urn:cvert:error:key_scope).",
+		Tags: []string{"Alert Rules"},
+	}, noopHandler[specDryRunUnsavedAlertRuleInput, specDryRunAlertRuleOutput]())
 
 	huma.Register(api, huma.Operation{
 		OperationID: "dry-run-alert-rule",
 		Method:      http.MethodPost,
 		Path:        "/orgs/{org_id}/alert-rules/{id}/dry-run",
 		Summary:     "Dry-run an alert rule",
-		Tags:        []string{"Alert Rules"},
+		Description: dryRunDescription + "\n\nThe request body is optional; with none, the response has no lookback block.\n\n" +
+			"A saved rule that cannot be evaluated as it is stored answers 422 with errors at rule.conditions[i], " +
+			"with the condition's field or the key at fault appended, or at rule.conditions. " +
+			"Create and update refuse such a rule, so only one stored before a check existed, or written in the database, can be one.",
+		Tags: []string{"Alert Rules"},
 	}, noopHandler[specDryRunAlertRuleInput, specDryRunAlertRuleOutput]())
 
 	huma.Register(api, huma.Operation{
@@ -955,11 +1138,11 @@ type specListAlertEventsInput struct {
 	OrgID          string `path:"org_id" format:"uuid" doc:"Organization ID"`
 	RuleID         string `query:"rule_id" doc:"Filter by rule ID"`
 	CveID          string `query:"cve_id" doc:"Filter by CVE ID"`
-	LastMatchState string `query:"last_match_state" doc:"Filter by last match state"`
-	Since          string `query:"since" doc:"Filter events since timestamp (RFC3339)"`
-	Cursor         string `query:"cursor" doc:"Pagination cursor for the default, descending order: the next_cursor of the previous page."`
+	LastMatchState string `query:"last_match_state" enum:"true,false" doc:"true: only open events; false: only resolved ones. Any other value, an empty one or a repeated parameter answers 400. In the feed, a poller that must see resolves does not set it."`
+	Since          string `query:"since" format:"date-time" doc:"RFC3339 time: only events whose last fire (last_fired_at) is at or after it. A resolve does not change last_fired_at, so in the feed since can hide a recent resolve of an event that last fired before it."`
+	Cursor         string `query:"cursor" doc:"Pagination cursor for the default, descending order: the next_cursor of the previous page. An empty value is treated as absent. Only a non-empty value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor."`
 	Order          string `query:"order" enum:"desc,asc" default:"desc" doc:"desc (default): newest first by first fire, paged with cursor. asc: feed order, for polling, paged with after."`
-	After          string `query:"after" doc:"With order=asc: the next_cursor of the previous response. Omit to start from the oldest event."`
+	After          string `query:"after" doc:"With order=asc: the next_cursor of the previous response, kept with the same filters. Omit it, or send it empty, to start from the beginning of the feed. Only a non-empty value the server cannot decode, or one of another cursor format version, answers 400 with problem type urn:cvert:error:invalid_cursor: the stored position is unusable, so start again without after and reconcile by event id."`
 	Limit          int    `query:"limit" minimum:"1" maximum:"1000" default:"100" doc:"Events per page; at most 100 with expand=rule."`
 	Expand         string `query:"expand" doc:"Comma-separated context to embed in each event, read in the same query: cve (severity, CVSS, KEV, EPSS, status) and rule (name and the watchlist items that match the CVE). Example: cve,rule."`
 }
@@ -976,11 +1159,30 @@ func registerAlertEventsSpecOps(api huma.API) {
 		Method:      http.MethodGet,
 		Path:        "/orgs/{org_id}/alert-events",
 		Summary:     "List alert events",
-		Description: "With order=asc the list is a feed for pollers: store next_cursor, which is present once a position exists, and pass it as after on the next poll. " +
-			"Each change to an event (its first fire, a reopen, a resolve, or a move to a new CVE ID when an advisory is renamed) gives it a new position, " +
-			"and a poller sees each change exactly once, with no overlap between polls. Each entry shows the event's current state: last_match_state " +
-			"says whether it is open, times_fired counts fires, and changes not yet read collapse into one entry. Filters apply to that state. " +
-			"A page shorter than limit means the poller has caught up. With expand=rule, limit is at most 100.",
+		Description: "With order=asc the list is a feed that synchronises each event's current state; it is not a history of transitions. " +
+			"Each event has one entry. Each change to it (its first fire, a reopen, a resolve, or a move to a new CVE ID when an advisory is renamed) " +
+			"moves that entry to a new position, so the changes made between two polls arrive as one entry showing the state now: " +
+			"open, resolved and reopened again between polls arrives as one open entry. last_match_state says whether the event is open, " +
+			"times_fired counts its fires.\n\n" +
+			"To poll: pass the previous response's next_cursor as after. Upsert each entry by id, and commit the effects of a page before " +
+			"storing its next_cursor, so that a crash does not skip a page. Resuming from the older cursor runs a new query: some events " +
+			"can arrive again (the upsert by id absorbs them), and the page can differ from the one before the crash, because events " +
+			"changed and moved later in the feed, or were deleted by retention, in between. A page shorter than limit means the poller " +
+			"has caught up; keep the cursor for the next run. next_cursor is absent only when the request had no after (or an empty one) " +
+			"and the page is empty (no events yet, or none that match the filters); poll again without after.\n\n" +
+			"Filters apply to each event's current state. An entry whose current state a filter excludes is skipped when the cursor " +
+			"advances past it; an empty filtered page returns the cursor it was given. The same event id comes back if the event later " +
+			"changes to a state the filter admits. So a poller filtered on last_match_state=true does not see resolves, and a poller that " +
+			"must see them does not filter on state. The filters are part of a polling subscription: do not change them between polls that " +
+			"use one stored cursor. since compares the last fire, which a resolve does not move, so since with after can hide a recent " +
+			"resolve of an older fire.\n\n" +
+			"Retention deletes an event once it has been resolved for longer than the org's alert-event retention period, and an open " +
+			"event only if it last fired longer ago than that and can no longer resolve: its rule was deleted or switched off that long " +
+			"ago, its CVE ID no longer exists, or a later open event of the same rule and CVE took its place. A deletion has no feed " +
+			"entry, however short the poller's absence. A consumer that keeps a complete local copy reconciles " +
+			"periodically (reads again without after, matching events by id) instead of trusting its cursor alone.\n\n" +
+			"expand fields describe the rule and the CVE as they are now, not as they were when the event fired. With expand=rule, " +
+			"limit is at most 100. A query string that does not parse (a semicolon separator, a bad percent escape) answers 400.",
 		Tags: []string{"Alert Events"},
 	}, noopHandler[specListAlertEventsInput, specListAlertEventsOutput]())
 }
@@ -1106,12 +1308,27 @@ func registerChannelsSpecOps(api huma.API) {
 		Tags:        []string{"Channels"},
 	}, noopHandler[specClearSecondaryInput, struct{}]())
 
+	// Extra Responses entries disable huma's automatic "default" error response,
+	// so it is declared here too.
+	schemas := api.OpenAPI().Components.Schemas
+	resultSchema := schemas.Schema(reflect.TypeFor[testChannelResult](), true, "")
+	errSchema := schemas.Schema(reflect.TypeFor[huma.ErrorModel](), true, "")
 	huma.Register(api, huma.Operation{
 		OperationID: "test-channel",
 		Method:      http.MethodPost,
 		Path:        "/orgs/{org_id}/channels/{id}/test",
 		Summary:     "Test a notification channel",
 		Tags:        []string{"Channels"},
+		Responses: map[string]*huma.Response{
+			"502": {
+				Description: "The test notification was not delivered; error says why",
+				Content:     map[string]*huma.MediaType{"application/json": {Schema: resultSchema}},
+			},
+			"default": {
+				Description: "Error",
+				Content:     map[string]*huma.MediaType{"application/problem+json": {Schema: errSchema}},
+			},
+		},
 	}, noopHandler[specTestChannelInput, specTestChannelOutput]())
 }
 
@@ -1121,7 +1338,7 @@ type specListDeliveriesInput struct {
 	OrgID     string `path:"org_id" format:"uuid" doc:"Organization ID"`
 	RuleID    string `query:"rule_id" doc:"Filter by rule ID"`
 	ChannelID string `query:"channel_id" doc:"Filter by channel ID"`
-	Status    string `query:"status" doc:"Filter by status"`
+	Status    string `query:"status" enum:"pending,processing,succeeded,failed,cancelled" doc:"Filter by status"`
 	Cursor    string `query:"cursor" doc:"Pagination cursor"`
 	Limit     int    `query:"limit" doc:"Max items per page (1-200, default 50)"`
 }
@@ -1167,7 +1384,9 @@ func registerDeliveriesSpecOps(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        "/orgs/{org_id}/deliveries/{id}/replay",
 		Summary:     "Replay a delivery",
-		Tags:        []string{"Deliveries"},
+		Description: "Queues a failed or cancelled delivery again, from its first chunk; a delivery in another state is left as " +
+			"it is. An org may replay 10 deliveries an hour; a request over the limit answers 429 with Retry-After.",
+		Tags: []string{"Deliveries"},
 	}, noopHandler[specReplayDeliveryInput, struct{}]())
 }
 
@@ -1403,7 +1622,10 @@ func registerSavedSearchesSpecOps(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        "/orgs/{org_id}/saved-searches/{id}/execute",
 		Summary:     "Execute a saved search",
-		Tags:        []string{"Saved Searches"},
+		Description: "A search whose stored query is not valid answers 422 with errors located in it: at query_json.conditions[i], " +
+			"with the condition's field or the key at fault appended, at query_json.logic or query_json.conditions, or at query_json. " +
+			"A search whose query runs past the time limit answers 503 with problem type urn:cvert:error:search_time_limit: narrow its conditions.",
+		Tags: []string{"Saved Searches"},
 	}, noopHandler[specExecuteSavedSearchInput, specExecuteSavedSearchOutput]())
 }
 
@@ -1442,9 +1664,15 @@ type specPutSSODomainsInput struct {
 	Body  putSSODomainsBody `json:"body"`
 }
 type specPutSSODomainsOutput struct {
-	Body struct {
-		Domains []string `json:"domains"`
-	}
+	Body ssoDomainsResponse
+}
+
+type specVerifySSODomainInput struct {
+	OrgID  string `path:"org_id" format:"uuid" doc:"Organization ID"`
+	Domain string `path:"domain" maxLength:"253" doc:"Email domain of the connection"`
+}
+type specVerifySSODomainOutput struct {
+	Body ssoDomain
 }
 
 type specDiscoverInput struct {
@@ -1454,19 +1682,30 @@ type specDiscoverOutput struct {
 	Body discoverResponse
 }
 
-type specSSOLinkInput struct {
+type specGetSSOLinkInput struct {
 	OrgID string `path:"org_id" format:"uuid" doc:"Organization ID"`
 }
-type specSSOLinkOutput struct {
-	Location string `header:"Location" doc:"Identity provider authorization URL"`
+type specGetSSOLinkOutput struct {
+	Body ssoLinkPageResponse
+}
+
+type specStartSSOLinkInput struct {
+	OrgID string           `path:"org_id" format:"uuid" doc:"Organization ID"`
+	Body  startSSOLinkBody `json:"body"`
+}
+type specStartSSOLinkOutput struct {
+	SetCookie string `header:"Set-Cookie" doc:"The started link, sent to the callback only."`
+	Body      startSSOLinkResponse
 }
 
 func registerSSOSpecOps(api huma.API) {
 	huma.Register(api, huma.Operation{
-		OperationID:   "create-sso",
-		Method:        http.MethodPost,
-		Path:          "/orgs/{org_id}/sso",
-		Summary:       "Create an SSO connection",
+		OperationID: "create-sso",
+		Method:      http.MethodPost,
+		Path:        "/orgs/{org_id}/sso",
+		Summary:     "Create an SSO connection",
+		Description: "Register two redirect URIs at the identity provider first, exactly and without a wildcard: /api/v1/auth/oidc/{org_id}/callback for sign-in and /api/v1/auth/oidc/{org_id}/link-callback for linking accounts, " +
+			"both after the server's EXTERNAL_URL. They stay the same when the connection is deleted and created again.",
 		Tags:          []string{"SSO"},
 		DefaultStatus: http.StatusCreated,
 	}, noopHandler[specCreateSSOInput, specCreateSSOOutput]())
@@ -1492,6 +1731,7 @@ func registerSSOSpecOps(api huma.API) {
 		Method:      http.MethodDelete,
 		Path:        "/orgs/{org_id}/sso",
 		Summary:     "Delete SSO connection",
+		Description: "Also removes the links between members' accounts and identities at its provider.",
 		Tags:        []string{"SSO"},
 	}, noopHandler[specDeleteSSOInput, struct{}]())
 
@@ -1500,8 +1740,20 @@ func registerSSOSpecOps(api huma.API) {
 		Method:      http.MethodPut,
 		Path:        "/orgs/{org_id}/sso/domains",
 		Summary:     "Set SSO email domains",
+		Description: "Replaces the whole list. A domain already on it stays verified; one that is removed and added again has to be verified again.",
 		Tags:        []string{"SSO"},
 	}, noopHandler[specPutSSODomainsInput, specPutSSODomainsOutput]())
+
+	huma.Register(api, huma.Operation{
+		OperationID: "verify-sso-domain",
+		Method:      http.MethodPost,
+		Path:        "/orgs/{org_id}/sso/domains/{domain}/verify",
+		Summary:     "Verify an SSO email domain",
+		Description: "Looks up the domain's TXT record and, if it holds the domain's record_value, marks the domain as verified. The value stays valid until the domain is removed. " +
+			"The record is checked once and can be deleted afterwards. A verified domain covers no subdomains. " +
+			"Answers 422 while the record is missing or has another value, 502 when the DNS lookup fails, and 409 when another organization has verified the domain or the server does not check ownership.",
+		Tags: []string{"SSO"},
+	}, noopHandler[specVerifySSODomainInput, specVerifySSODomainOutput]())
 
 	huma.Register(api, huma.Operation{
 		OperationID: "discover-sso",
@@ -1512,23 +1764,24 @@ func registerSSOSpecOps(api huma.API) {
 	}, noopHandler[specDiscoverInput, specDiscoverOutput]())
 
 	huma.Register(api, huma.Operation{
-		OperationID:   "link-sso-identity",
-		Method:        http.MethodGet,
-		Path:          "/orgs/{org_id}/sso/link",
-		Summary:       "Start linking the caller's account to the org's SSO identity",
-		Description:   "Redirects the browser to the identity provider. The provider returns to /auth/oidc/link-callback.",
-		Tags:          []string{"SSO"},
-		DefaultStatus: http.StatusFound,
-		// http.Redirect writes a short HTML body linking to the target for GET requests.
-		Responses: map[string]*huma.Response{
-			"302": {
-				Description: "Found",
-				Content: map[string]*huma.MediaType{
-					"text/html": {Schema: &huma.Schema{Type: huma.TypeString}},
-				},
-			},
-		},
-	}, noopHandler[specSSOLinkInput, specSSOLinkOutput]())
+		OperationID: "get-sso-link",
+		Method:      http.MethodGet,
+		Path:        "/orgs/{org_id}/sso/link",
+		Summary:     "Describe the org's SSO connection to a member who may link to it",
+		Description: "What the web app shows a member before they link: the org, the connection, its issuer and the member's own linked identities. It starts nothing.",
+		Tags:        []string{"SSO"},
+	}, noopHandler[specGetSSOLinkInput, specGetSSOLinkOutput]())
+
+	huma.Register(api, huma.Operation{
+		OperationID: "start-sso-link",
+		Method:      http.MethodPost,
+		Path:        "/orgs/{org_id}/sso/link",
+		Summary:     "Start linking the caller's account to an identity at the org's SSO provider",
+		Description: "A user whose account has a password sends current_password. One whose account has none must have signed in at most 10 minutes ago; otherwise the answer is 403 with problem type " +
+			problemTypeRecentSignInRequired + ": sign out, sign in again and repeat the request. " +
+			"The answer sets a cookie that lets this browser session finish this link once, within 5 minutes. The provider returns the browser to /api/v1/auth/oidc/{org_id}/link-callback, which sends it on to the web app's link page.",
+		Tags: []string{"SSO"},
+	}, noopHandler[specStartSSOLinkInput, specStartSSOLinkOutput]())
 }
 
 // ── SCIM config spec-only declarations ───────────────────────────────────────
@@ -1659,6 +1912,7 @@ func registerAISpecOps(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        "/orgs/{org_id}/ai/nl-search",
 		Summary:     "Natural language CVE search",
+		Description: "A search whose query runs past the time limit answers 503 with problem type urn:cvert:error:search_time_limit: ask for less.",
 		Tags:        []string{"AI"},
 	}, noopHandler[struct {
 		OrgID  string `path:"org_id" format:"uuid"`
@@ -1703,6 +1957,25 @@ func registerIngestSpecOps(api huma.API) {
 
 // ── Version check spec-only declarations ──────────────────────────────────
 
+// checkRequestExamples show the three item forms of a version check request.
+var checkRequestExamples = map[string]*huma.Example{
+	"purl": {
+		Summary: "A purl, with the version in it",
+		Value:   map[string]any{"items": []any{map[string]any{"id": "web-1", "purl": "pkg:npm/lodash@4.17.20"}}},
+	},
+	"ecosystem": {
+		Summary: "An OSV ecosystem, a package name and a version",
+		Value:   map[string]any{"items": []any{map[string]any{"id": "api-1", "ecosystem": "PyPI", "name": "requests", "version": "2.19.0"}}},
+	},
+	"cpe": {
+		Summary: "A CPE with a separate version, and a CPE that holds its own version",
+		Value: map[string]any{"items": []any{
+			map[string]any{"id": "proxy-1", "cpe": "cpe:2.3:a:apache:http_server:*:*:*:*:*:*:*:*", "version": "2.4.49"},
+			map[string]any{"id": "proxy-2", "cpe": "cpe:2.3:a:apache:http_server:2.4.49:*:*:*:*:*:*:*"},
+		}},
+	},
+}
+
 func registerCheckSpecOps(api huma.API) {
 	huma.Register(api, huma.Operation{
 		OperationID:   "check-components",
@@ -1716,10 +1989,32 @@ func registerCheckSpecOps(api huma.API) {
 			"with status invalid, and the others are still answered. Only not_affected clears a version: it means the " +
 			"version is not in any analysed or CNA-named advisory held. unresolved means no advisory was established as " +
 			"affected and the data leaves some unresolved; cannot_evaluate means the check could not be completed for " +
-			"the item; no_advisory_found means no matching advisory was found, not that the component is safe. Answers 422 with problem type urn:cvert:error:candidate_limit_exceeded when the request " +
-			"reads more candidate rows than one request may (split the request), and 503 when no check slot is " +
-			"free (with Retry-After) or the check did not finish within 30 seconds. Item values are not stored or logged.",
+			"the item; no_advisory_found means no matching advisory was found, not that the component is safe. " +
+			"Each item has exactly one of three forms: purl alone (with the version in the purl); ecosystem, name and " +
+			"version; or cpe, with version, which may be omitted when the CPE's own version component holds it. " +
+			"A bad item is answered in one of three ways. A body that is not valid JSON, or a member of the wrong JSON type, " +
+			"refuses the whole request with 400. An unknown member, in the body or in an item, refuses the whole request " +
+			"with 422 at its location. An item that decodes but is not a valid component (no form, two forms, a value too " +
+			"long, an unknown ecosystem, a missing version) is answered in the 200 with that item's status invalid and an " +
+			"error code, and the other items are answered. " +
+			"A request that fails is answered with nothing partial. Of the failures the check itself answers, three carry " +
+			"a machine-readable problem type; its other validation and operational failures (such as 400, 413, a 422 for an " +
+			"empty or oversized items list, and 500) have no type. The middleware in front of every org route adds typed " +
+			"refusals of its own, such as 403 urn:cvert:error:org_suspended and 429 urn:cvert:error:rate_limited; the " +
+			"declared responses list them. The three check types are: " +
+			"422 urn:cvert:error:candidate_limit_exceeded when the request reads more candidate rows, or more bytes of " +
+			"row data, than one request may (split the items over several requests); 503 urn:cvert:error:check_busy " +
+			"when every check slot is in use, with a Retry-After header (retry after that many seconds); and 503 " +
+			"urn:cvert:error:check_time_limit when the check did not finish within its time limit, at most 30 seconds, or " +
+			"the request was cancelled (split the items over several requests: the same request sent again can run past the " +
+			"limit again). " +
+			"Item values are not stored or logged.",
 		Tags: []string{"Version Check"},
+		RequestBody: &huma.RequestBody{
+			Content: map[string]*huma.MediaType{
+				"application/json": {Examples: checkRequestExamples},
+			},
+		},
 	}, noopHandler[struct {
 		OrgID string `path:"org_id" format:"uuid"`
 		Body  CheckRequest
@@ -2048,7 +2343,7 @@ func registerAdminDeliveriesSpecOps(api huma.API) {
 	}, noopHandler[struct {
 		Cursor string `query:"cursor,omitempty"`
 		Limit  int    `query:"limit,omitempty"`
-		Status string `query:"status,omitempty"`
+		Status string `query:"status,omitempty" enum:"pending,processing,succeeded,failed,cancelled" doc:"Filter by delivery status"`
 	}, struct {
 		Body listResponse[store.AdminDeliveryRow]
 	}]())
@@ -2110,11 +2405,41 @@ func registerWhoamiSpecOps(api huma.API) {
 		Summary:       "Describe the calling credential",
 		DefaultStatus: http.StatusOK,
 		Description: "For an API key: the key's ID, name, role and expiry, and its org with the role the key acts with, " +
-			"the org's tier and its rate limit. A key's request counts against its org's rate limit. For a browser " +
-			"session: the user and each org where the membership is active. Answers 403 for a key whose creator is " +
-			"no longer an active member of the key's org.",
+			"the org's tier and its rate limit. A key's request counts against its org's rate limit, and one over it " +
+			"answers 429 with problem type urn:cvert:error:rate_limited and Retry-After. For a browser " +
+			"session: the user and each org where the membership is active, with whether a site admin has suspended " +
+			"it; the request counts against the user's limit for the /cves routes. For both, the server's build version, for diagnostics. Answers 403 for a key whose creator is no " +
+			"longer an active member of the key's org, and 403 with " +
+			"problem type urn:cvert:error:org_suspended for a key of a suspended org.",
 		Tags: []string{"Auth"},
 	}, noopHandler[struct{}, struct {
 		Body callerIdentity
+	}]())
+}
+
+// ── Agent guide spec-only declarations ────────────────────────────────────
+
+func registerAgentGuideSpecOps(api huma.API) {
+	huma.Register(api, huma.Operation{
+		OperationID:   "get-agent-guide",
+		Method:        http.MethodGet,
+		Path:          "/agents.md",
+		Summary:       "Get the guide for AI agents",
+		DefaultStatus: http.StatusOK,
+		Description: "The guide an AI agent, or the person who configures one, reads before calling this API with an API key: " +
+			"keys and whoami, what each key can call, checking components, searching advisories, polling alert events, " +
+			"keeping a watchlist in step with a scanner, errors and recovery, and limits. Markdown. Public: it needs no " +
+			"credential and ignores any that is sent.",
+		Tags: []string{"Agents"},
+		Responses: map[string]*huma.Response{
+			"200": {
+				Description: "The guide, as Markdown",
+				Content: map[string]*huma.MediaType{
+					"text/markdown": {Schema: &huma.Schema{Type: huma.TypeString}},
+				},
+			},
+		},
+	}, noopHandler[struct{}, struct {
+		Body []byte
 	}]())
 }

@@ -47,23 +47,6 @@ func (q *Queries) ConsumePasswordResetToken(ctx context.Context, tokenHash []byt
 	return i, err
 }
 
-const countRecentPasswordResetTokens = `-- name: CountRecentPasswordResetTokens :one
-SELECT COUNT(*) FROM password_reset_tokens
-WHERE user_id = $1 AND created_at > $2
-`
-
-type CountRecentPasswordResetTokensParams struct {
-	UserID    uuid.UUID
-	CreatedAt time.Time
-}
-
-func (q *Queries) CountRecentPasswordResetTokens(ctx context.Context, arg CountRecentPasswordResetTokensParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countRecentPasswordResetTokens, arg.UserID, arg.CreatedAt)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const createPasswordResetToken = `-- name: CreatePasswordResetToken :exec
 
 INSERT INTO password_reset_tokens (user_id, token_hash, expires_at)
@@ -80,15 +63,6 @@ type CreatePasswordResetTokenParams struct {
 // ABOUTME: Used by store/password_reset.go — global table, no RLS.
 func (q *Queries) CreatePasswordResetToken(ctx context.Context, arg CreatePasswordResetTokenParams) error {
 	_, err := q.db.ExecContext(ctx, createPasswordResetToken, arg.UserID, arg.TokenHash, arg.ExpiresAt)
-	return err
-}
-
-const deleteExpiredPasswordResetTokens = `-- name: DeleteExpiredPasswordResetTokens :exec
-DELETE FROM password_reset_tokens WHERE expires_at < now()
-`
-
-func (q *Queries) DeleteExpiredPasswordResetTokens(ctx context.Context) error {
-	_, err := q.db.ExecContext(ctx, deleteExpiredPasswordResetTokens)
 	return err
 }
 
@@ -117,6 +91,51 @@ func (q *Queries) GetPasswordResetTokenByHash(ctx context.Context, tokenHash []b
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const invalidatePasswordResetTokens = `-- name: InvalidatePasswordResetTokens :exec
+UPDATE password_reset_tokens SET used_at = now() WHERE user_id = $1 AND used_at IS NULL
+`
+
+// Marks every unused reset token of the user used, so no outstanding reset link works.
+func (q *Queries) InvalidatePasswordResetTokens(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.ExecContext(ctx, invalidatePasswordResetTokens, userID)
+	return err
+}
+
+const listRecentPasswordResetTokenTimes = `-- name: ListRecentPasswordResetTokenTimes :many
+SELECT created_at FROM password_reset_tokens
+WHERE user_id = $1 AND created_at > $2
+ORDER BY created_at DESC
+`
+
+type ListRecentPasswordResetTokenTimesParams struct {
+	UserID uuid.UUID
+	Since  time.Time
+}
+
+// When each token of the user was created after @since, used and expired ones included.
+func (q *Queries) ListRecentPasswordResetTokenTimes(ctx context.Context, arg ListRecentPasswordResetTokenTimesParams) ([]time.Time, error) {
+	rows, err := q.db.QueryContext(ctx, listRecentPasswordResetTokenTimes, arg.UserID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []time.Time
+	for rows.Next() {
+		var created_at time.Time
+		if err := rows.Scan(&created_at); err != nil {
+			return nil, err
+		}
+		items = append(items, created_at)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const markPasswordResetTokenUsed = `-- name: MarkPasswordResetTokenUsed :exec

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -68,6 +69,83 @@ func findFailedAuditEntry(t *testing.T, db *testutil.TestDB, orgID uuid.UUID, en
 		}
 	}
 	return nil
+}
+
+// ── Invitations ────────────────────────────────────────────────────────────────
+
+// TestAuditIntegration_InvitationAcceptedTwiceAtOnce verifies that two accepts of
+// one invitation by one user, which run at the same time and both succeed, leave
+// one audit entry: one of them created the membership. Both are held at the
+// invitation row, so each has already read that the user is not a member.
+func TestAuditIntegration_InvitationAcceptedTwiceAtOnce(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts, aw := newAuditServer(t, db)
+	alice := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
+	bob := doRegister(t, ctx, ts, "bob@example.com", "test-password-1234")
+	orgID := uuid.MustParse(alice.OrgID)
+	invitation, err := db.CreateOrgInvitation(ctx, orgID, "bob@example.com", "member", "accepted-twice",
+		uuid.MustParse(alice.UserID), time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatalf("CreateOrgInvitation: %v", err)
+	}
+	login := doLogin(t, ctx, ts, "bob@example.com", "test-password-1234")
+	defer login.Body.Close() //nolint:errcheck,gosec // G104
+	bobToken := cookieValue(login, "access_token")
+
+	hold, err := db.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer hold.Rollback() //nolint:errcheck // released below
+	if _, err := hold.ExecContext(ctx, `SELECT 1 FROM org_invitations WHERE id = $1 FOR UPDATE`, invitation.ID); err != nil {
+		t.Fatalf("hold invitation: %v", err)
+	}
+
+	type outcome struct {
+		status int
+		err    error
+	}
+	outcomes := make(chan outcome, 2)
+	for range 2 {
+		go func() {
+			resp, err := sendAuthed(ctx, ts, bobToken, http.MethodPost, "/api/v1/auth/invitations/accepted-twice/accept", "")
+			if err != nil {
+				outcomes <- outcome{err: err}
+				return
+			}
+			defer resp.Body.Close() //nolint:errcheck,gosec // G104
+			outcomes <- outcome{status: resp.StatusCode}
+		}()
+	}
+	db.WaitForLockWaiters(t, ctx, "LockOrgInvitation", 2)
+	if err := hold.Rollback(); err != nil {
+		t.Fatalf("release invitation: %v", err)
+	}
+	for range 2 {
+		if got := <-outcomes; got.err != nil || got.status != http.StatusOK {
+			t.Errorf("accept: status %d, error %v; want 200", got.status, got.err)
+		}
+	}
+
+	aw.Flush()
+	rows, err := db.ListAuditEntries(ctx, store.AuditListParams{
+		OrgID: orgID, EntityType: "member", Action: "create",
+		After: time.Now().Add(-time.Hour), Before: time.Now().Add(time.Hour), PageSize: 100,
+	})
+	if err != nil {
+		t.Fatalf("ListAuditEntries: %v", err)
+	}
+	entries := 0
+	for _, row := range rows {
+		if row.EntityID == bob.UserID {
+			entries++
+		}
+	}
+	if entries != 1 {
+		t.Errorf("audit entries for the membership = %d, want 1", entries)
+	}
 }
 
 // ── Alert Rules ────────────────────────────────────────────────────────────────
@@ -579,6 +657,10 @@ func TestAuditIntegration_SavedSearches(t *testing.T) {
 		if entry.NewState == nil {
 			t.Error("expected new_state to be populated")
 		}
+		// Whether the reader made the search depends on the reader, so the log leaves it out.
+		if slices.Contains(jsonMembers(t, entry.NewState), "is_creator") {
+			t.Errorf("new_state has is_creator: %s", entry.NewState)
+		}
 	})
 
 	t.Run("Patch", func(t *testing.T) {
@@ -721,6 +803,39 @@ func TestAuditIntegration_Groups(t *testing.T) {
 		}
 		if entry.EntityID != groupID {
 			t.Errorf("entity_id: got %s, want %s", entry.EntityID, groupID)
+		}
+	})
+
+	t.Run("AddMemberWithoutInsertNotAudited", func(t *testing.T) {
+		if groupID == "" {
+			t.Skip("depends on Create")
+		}
+		repeat := doAddGroupMember(t, ctx, ts, token, reg.OrgID, groupID, bobReg.UserID)
+		defer repeat.Body.Close() //nolint:errcheck,gosec
+		if repeat.StatusCode != http.StatusNoContent {
+			t.Fatalf("repeat add: got %d, want 204", repeat.StatusCode)
+		}
+		unknown := doAddGroupMember(t, ctx, ts, token, reg.OrgID, groupID, uuid.New().String())
+		defer unknown.Body.Close() //nolint:errcheck,gosec
+		if unknown.StatusCode != http.StatusNotFound {
+			t.Fatalf("add unknown user: got %d, want 404", unknown.StatusCode)
+		}
+
+		aw.Flush()
+
+		rows, err := db.ListAuditEntries(ctx, store.AuditListParams{
+			OrgID:      orgID,
+			EntityType: "group_member",
+			Action:     "add",
+			After:      time.Now().Add(-1 * time.Hour),
+			Before:     time.Now().Add(1 * time.Hour),
+			PageSize:   100,
+		})
+		if err != nil {
+			t.Fatalf("list audit entries: %v", err)
+		}
+		if len(rows) != 1 {
+			t.Errorf("group_member add entries = %d, want 1 (only the first add inserted a row)", len(rows))
 		}
 	})
 
@@ -916,6 +1031,9 @@ func TestAuditIntegration_APIKeys(t *testing.T) {
 		}
 		if state["role"] != "viewer" {
 			t.Errorf("role: got %v, want viewer", state["role"])
+		}
+		if state["scope"] != "full" {
+			t.Errorf("scope: got %v, want full", state["scope"])
 		}
 	})
 

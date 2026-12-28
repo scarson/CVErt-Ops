@@ -10,6 +10,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	sq "github.com/Masterminds/squirrel"
@@ -19,8 +20,9 @@ import (
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
 
-// cveColumns is the canonical column list for the cves table, matching the
-// physical column order in migration 000002. All dynamic CVE queries
+// cveColumns is the canonical column list for the cves table, in the table's
+// physical column order (migration 000002, then the KEV columns of 000066;
+// match_inputs_hash and date_match_inputs_changed are not read). All dynamic CVE queries
 // (SearchCVEs, ExecuteDSLQuery) MUST use this slice to stay synchronized
 // with scanCVERow.
 var cveColumns = []string{
@@ -45,6 +47,9 @@ var cveColumns = []string{
 	"cves.epss_score",
 	"cves.date_epss_updated",
 	"cves.material_hash",
+	"cves.kev_ransomware_use",
+	"cves.kev_date_added",
+	"cves.kev_due_date",
 }
 
 // scanCVERow scans a single row into a generated.CVE. The column order must
@@ -73,6 +78,9 @@ func scanCVERow(rows *sql.Rows) (generated.CVE, error) {
 		&c.EpssScore,
 		&c.DateEpssUpdated,
 		&c.MaterialHash,
+		&c.KevRansomwareUse,
+		&c.KevDateAdded,
+		&c.KevDueDate,
 	); err != nil {
 		return c, err
 	}
@@ -101,8 +109,8 @@ func encodeDSLCursor(c dslCursor) (string, error) {
 
 // decodeDSLCursor decodes a base64 JSON cursor. Returns zero-value cursor and
 // nil error for empty input. The caller sends the cursor back and can edit it,
-// so the JSON is decoded strictly: an unknown, case-variant or duplicate member
-// or trailing data makes the cursor invalid.
+// so the JSON is decoded strictly: an unknown, case-variant or duplicate member,
+// trailing data or a NUL character makes the cursor invalid.
 func decodeDSLCursor(s string) (dslCursor, error) {
 	if s == "" {
 		return dslCursor{}, nil
@@ -114,6 +122,9 @@ func decodeDSLCursor(s string) (dslCursor, error) {
 	var c dslCursor
 	if err := jsonv2.Unmarshal(b, &c, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return dslCursor{}, fmt.Errorf("%w: unmarshal cursor: %w", ErrInvalidCursor, err)
+	}
+	if strings.IndexByte(c.CVEID, 0) >= 0 {
+		return dslCursor{}, fmt.Errorf("%w: the CVE ID holds a NUL character", ErrInvalidCursor)
 	}
 	return c, nil
 }

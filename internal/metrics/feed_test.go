@@ -13,6 +13,6 @@ func TestFeedMetricsRegistered(_ *testing.T) {
 	metrics.FeedItemsMergedTotal.WithLabelValues("nvd").Inc()
 	metrics.FeedFetchDuration.WithLabelValues("nvd").Observe(5.0)
 	metrics.FeedErrorsTotal.WithLabelValues("nvd").Inc()
-	metrics.FeedLastSuccessTimestamp.WithLabelValues("nvd").SetToCurrentTime()
-	metrics.FeedConsecutiveFailures.WithLabelValues("nvd").Set(0)
+	metrics.FeedState.LastSuccess.WithLabelValues("nvd").SetToCurrentTime()
+	metrics.FeedState.ConsecutiveFailures.WithLabelValues("nvd").Set(0)
 }

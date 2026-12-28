@@ -14,10 +14,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/testcontainers/testcontainers-go"
@@ -114,8 +116,9 @@ type renderedService struct {
 	} `json:"ports"`
 	Networks map[string]any `json:"networks"`
 	// ShmSize and Deploy.Resources.Limits.Memory are rendered as byte counts in strings.
-	ShmSize string `json:"shm_size"`
-	Deploy  struct {
+	ShmSize         string `json:"shm_size"`
+	StopGracePeriod string `json:"stop_grace_period"`
+	Deploy          struct {
 		Resources struct {
 			Limits struct {
 				Memory string `json:"memory"`
@@ -184,8 +187,142 @@ func parseRender(t *testing.T, rendered string) renderedStack {
 	return stack
 }
 
+// testEncryptionKey has the form `openssl rand -hex 32` gives: 64 hex characters.
+const testEncryptionKey = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+
 const requiredWithoutAppPassword = "POSTGRES_PASSWORD=test-superuser-password\n" +
-	"JWT_SECRET=0123456789012345678901234567890123456789\n"
+	"JWT_SECRET=0123456789012345678901234567890123456789\n" +
+	"SSO_ENCRYPTION_KEY=" + testEncryptionKey + "\n"
+
+// TestComposeRefusesToRenderWithoutEncryptionKey matches serve and worker, which
+// refuse to start without SSO_ENCRYPTION_KEY: Compose stops before any container
+// starts and says how to make a key.
+func TestComposeRefusesToRenderWithoutEncryptionKey(t *testing.T) {
+	t.Parallel()
+	withoutKey := "POSTGRES_PASSWORD=test-superuser-password\n" +
+		"APP_DB_PASSWORD=test-app-password\n" +
+		"JWT_SECRET=0123456789012345678901234567890123456789\n"
+	for name, files := range map[string][]string{
+		"development": {baseFile},
+		"production":  {baseFile, productionFile},
+	} {
+		for variant, envContent := range map[string]string{
+			"unset": withoutKey,
+			"empty": withoutKey + "SSO_ENCRYPTION_KEY=\n",
+		} {
+			t.Run(name+" "+variant, func(t *testing.T) {
+				t.Parallel()
+				_, err := renderCompose(t, writeEnvFile(t, envContent), files...)
+				if err == nil {
+					t.Fatal("render succeeded without SSO_ENCRYPTION_KEY")
+				}
+				for _, want := range []string{"SSO_ENCRYPTION_KEY", "openssl rand -hex 32"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("error does not contain %q: %v", want, err)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestComposeCarriesBothEncryptionKeys checks that the current and previous
+// encryption keys both reach the app in the development and production stacks,
+// which the key change procedure of rotate-encryption-key needs.
+func TestComposeCarriesBothEncryptionKeys(t *testing.T) {
+	t.Parallel()
+	const previousKey = "1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100"
+	envContent := requiredWithoutAppPassword +
+		"APP_DB_PASSWORD=test-app-password\n" +
+		"SSO_ENCRYPTION_KEY_PREVIOUS=" + previousKey + "\n"
+	for name, files := range map[string][]string{
+		"development": {baseFile},
+		"production":  {baseFile, productionFile},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rendered, err := renderCompose(t, writeEnvFile(t, envContent), files...)
+			if err != nil {
+				t.Fatalf("render: %v", err)
+			}
+			app := parseRender(t, rendered).Services["app"]
+			for key, want := range map[string]string{
+				"SSO_ENCRYPTION_KEY":          testEncryptionKey,
+				"SSO_ENCRYPTION_KEY_PREVIOUS": previousKey,
+			} {
+				if got := app.Environment[key]; got == nil || *got != want {
+					t.Errorf("app %s = %v, want %q", key, got, want)
+				}
+			}
+		})
+	}
+}
+
+// TestComposeGivesAppTimeToShutDown checks that Docker waits longer for the app to stop
+// than serve takes at most: SHUTDOWN_TIMEOUT_SECONDS, 10 seconds for work requests left
+// running, 10 seconds for security events, 3 seconds for syslog and 3 seconds for database
+// connections. Docker's default is 10 seconds, after which it kills the container.
+func TestComposeGivesAppTimeToShutDown(t *testing.T) {
+	t.Parallel()
+	const afterShutdownTimeout = 26 * time.Second
+	envContent := requiredWithoutAppPassword + "APP_DB_PASSWORD=test-app-password\n"
+	for name, files := range map[string][]string{
+		"development": {baseFile},
+		"production":  {baseFile, productionFile},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rendered, err := renderCompose(t, writeEnvFile(t, envContent), files...)
+			if err != nil {
+				t.Fatalf("render: %v", err)
+			}
+			app := parseRender(t, rendered).Services["app"]
+			grace, err := time.ParseDuration(app.StopGracePeriod)
+			if err != nil {
+				t.Fatalf("app stop_grace_period %q: %v", app.StopGracePeriod, err)
+			}
+			setting := app.Environment["SHUTDOWN_TIMEOUT_SECONDS"]
+			if setting == nil {
+				t.Fatal("app has no SHUTDOWN_TIMEOUT_SECONDS")
+			}
+			timeout, err := time.ParseDuration(*setting + "s")
+			if err != nil {
+				t.Fatalf("SHUTDOWN_TIMEOUT_SECONDS %q: %v", *setting, err)
+			}
+			if least := timeout + afterShutdownTimeout; grace <= least {
+				t.Errorf("stop_grace_period = %v, want more than %v", grace, least)
+			}
+		})
+	}
+}
+
+// TestComposeCarriesSwitches checks that settings from .env that turn a feature off
+// reach the app in the development and production stacks, so an operator can turn
+// device-bound sessions and the check of SSO email domains off in either.
+func TestComposeCarriesSwitches(t *testing.T) {
+	t.Parallel()
+	envContent := requiredWithoutAppPassword +
+		"APP_DB_PASSWORD=test-app-password\n" +
+		"DBSC_ENABLED=false\n" +
+		"SSO_DOMAIN_VERIFICATION=false\n"
+	for name, files := range map[string][]string{
+		"development": {baseFile},
+		"production":  {baseFile, productionFile},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rendered, err := renderCompose(t, writeEnvFile(t, envContent), files...)
+			if err != nil {
+				t.Fatalf("render: %v", err)
+			}
+			for _, name := range []string{"DBSC_ENABLED", "SSO_DOMAIN_VERIFICATION"} {
+				if got := parseRender(t, rendered).Services["app"].Environment[name]; got == nil || *got != "false" {
+					t.Errorf("app %s = %v, want %q", name, got, "false")
+				}
+			}
+		})
+	}
+}
 
 func TestComposeRefusesToRenderWithoutAppPassword(t *testing.T) {
 	t.Parallel()
@@ -211,6 +348,7 @@ func TestProductionRenderCarriesOperatorSettings(t *testing.T) {
 	envFile := writeEnvFile(t, requiredWithoutAppPassword+
 		"APP_DB_PASSWORD=test-app-password\n"+
 		"WEBHOOK_PRIVATE_HOSTS=ntfy.example.test\n"+
+		"SSO_PRIVATE_HOSTS=idp.example.test\n"+
 		"TRUSTED_PROXIES=172.16.0.0/12\n"+
 		"SMTP_HOST=smtp.example.test\n"+
 		"SMTP_PORT=587\n"+
@@ -226,10 +364,12 @@ func TestProductionRenderCarriesOperatorSettings(t *testing.T) {
 	app := parseRender(t, rendered).Services["app"]
 	for key, want := range map[string]string{ //nolint:gosec // G101: placeholder values for this render only
 		"WEBHOOK_PRIVATE_HOSTS": "ntfy.example.test",
+		"SSO_PRIVATE_HOSTS":     "idp.example.test",
 		"TRUSTED_PROXIES":       "172.16.0.0/12",
 		"SMTP_HOST":             "smtp.example.test",
 		"SMTP_PORT":             "587",
 		"GITHUB_GHSA_TOKEN":     "test-github-token",
+		"SSO_ENCRYPTION_KEY":    testEncryptionKey,
 	} {
 		if got := app.Environment[key]; got == nil || *got != want {
 			t.Errorf("app %s = %v, want %q", key, got, want)
@@ -244,6 +384,38 @@ func TestProductionRenderCarriesOperatorSettings(t *testing.T) {
 	}
 	if _, ok := app.Environment["POSTGRES_PASSWORD"]; ok {
 		t.Error("the Postgres superuser password reached the app service")
+	}
+}
+
+// TestProductionCaddyReceivesHSTSMaxAge checks that HSTS_MAX_AGE reaches the
+// Caddy container, and that Caddy gets 0 when it is not set, so the Caddyfile
+// never builds Strict-Transport-Security with an empty max-age.
+func TestProductionCaddyReceivesHSTSMaxAge(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		setting string
+		want    string
+	}{
+		{"set", "HSTS_MAX_AGE=31536000\n", "31536000"},
+		{"omitted", "", "0"},
+		{"empty", "HSTS_MAX_AGE=\n", "0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			envFile := writeEnvFile(t, requiredWithoutAppPassword+"APP_DB_PASSWORD=test-app-password\n"+tc.setting)
+			rendered, err := renderCompose(t, envFile, baseFile, productionFile)
+			if err != nil {
+				t.Fatalf("render: %v", err)
+			}
+			got := parseRender(t, rendered).Services["caddy"].Environment["HSTS_MAX_AGE"]
+			switch {
+			case got == nil:
+				t.Errorf("caddy has no HSTS_MAX_AGE, want %q", tc.want)
+			case *got != tc.want:
+				t.Errorf("caddy HSTS_MAX_AGE = %q, want %q", *got, tc.want)
+			}
+		})
 	}
 }
 
@@ -319,14 +491,16 @@ func TestPostgresGetsSharedMemoryForParallelQueries(t *testing.T) {
 }
 
 // TestDevelopmentStackRendersFromEnvExample keeps the documented first run
-// working: copy .env.example, set JWT_SECRET, start.
+// working: copy .env.example, set JWT_SECRET and SSO_ENCRYPTION_KEY, start.
 func TestDevelopmentStackRendersFromEnvExample(t *testing.T) {
 	t.Parallel()
 	example, err := os.ReadFile("../.env.example")
 	if err != nil {
 		t.Fatalf("read .env.example: %v", err)
 	}
-	envFile := writeEnvFile(t, string(example)+"\nJWT_SECRET=0123456789012345678901234567890123456789\n")
+	envFile := writeEnvFile(t, string(example)+
+		"\nJWT_SECRET=0123456789012345678901234567890123456789\n"+
+		"SSO_ENCRYPTION_KEY="+testEncryptionKey+"\n")
 	rendered, err := renderCompose(t, envFile, baseFile)
 	if err != nil {
 		t.Fatalf("render: %v", err)
@@ -339,6 +513,41 @@ func TestDevelopmentStackRendersFromEnvExample(t *testing.T) {
 	}
 	if smtp := stack.Services["app"].Environment["SMTP_HOST"]; smtp == nil || *smtp != "mailpit" {
 		t.Errorf("development SMTP_HOST = %v, want mailpit", smtp)
+	}
+}
+
+// TestEnvExampleDatabaseURLsMatchTheDevelopmentDatabase keeps the binary run outside
+// Compose working from a copy of .env.example: the app connects as the restricted role
+// that init-app-role.sh creates, so RLS applies to it, and migrations as the role that
+// owns the schema. Each URL's password, database and port must be the ones the
+// development stack is started with.
+func TestEnvExampleDatabaseURLsMatchTheDevelopmentDatabase(t *testing.T) {
+	t.Parallel()
+	example, err := os.ReadFile("../.env.example")
+	if err != nil {
+		t.Fatalf("read .env.example: %v", err)
+	}
+	settings := make(map[string]string)
+	for line := range strings.Lines(string(example)) {
+		if name, value, ok := strings.Cut(strings.TrimSpace(line), "="); ok && !strings.HasPrefix(name, "#") {
+			settings[name] = value
+		}
+	}
+	for name, want := range map[string]struct{ user, password string }{
+		"DATABASE_URL":         {"cvert_ops_app", settings["APP_DB_PASSWORD"]},
+		"DATABASE_URL_MIGRATE": {settings["POSTGRES_USER"], settings["POSTGRES_PASSWORD"]},
+	} {
+		cfg, err := pgx.ParseConfig(settings[name])
+		if err != nil {
+			t.Errorf("parse %s: %v", name, err)
+			continue
+		}
+		if cfg.User != want.user || cfg.Password != want.password || want.password == "" {
+			t.Errorf("%s connects as %q with password %q, want %q with %q", name, cfg.User, cfg.Password, want.user, want.password)
+		}
+		if port := strconv.Itoa(int(cfg.Port)); cfg.Database != settings["POSTGRES_DB"] || port != settings["POSTGRES_PORT"] {
+			t.Errorf("%s names database %q on port %s, want %q on %s", name, cfg.Database, port, settings["POSTGRES_DB"], settings["POSTGRES_PORT"])
+		}
 	}
 }
 
@@ -487,5 +696,73 @@ func TestAppRoleScriptFailsInitializationWithoutPassword(t *testing.T) {
 	}
 	if !bytes.Contains(output, []byte("APP_DB_PASSWORD must be set")) {
 		t.Errorf("initialization did not stop on the script's check; container logs:\n%s", output)
+	}
+}
+
+var (
+	docsComposeCommand = regexp.MustCompile(`(docker compose|\$COMPOSE)( .*)`)
+	docsComposeExecApp = regexp.MustCompile(` exec( -T)? app (\S+)`)
+)
+
+// docsComposeCommands returns the Compose commands in the code blocks of docs/deployment,
+// each on one line, by the file and command.
+func docsComposeCommands(t *testing.T) map[string]string {
+	t.Helper()
+	docs := os.DirFS("../docs/deployment")
+	commands := map[string]string{}
+	err := fs.WalkDir(docs, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".md") {
+			return err
+		}
+		text, err := fs.ReadFile(docs, path)
+		if err != nil {
+			return err
+		}
+		inCode := false
+		// A Windows checkout can end lines with CRLF; the join below looks for a backslash and LF.
+		lines := strings.ReplaceAll(string(text), "\r\n", "\n")
+		for line := range strings.Lines(strings.ReplaceAll(lines, "\\\n", " ")) {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "```") {
+				inCode = !inCode
+				continue
+			}
+			if m := docsComposeCommand.FindString(line); inCode && m != "" && !strings.HasPrefix(line, "#") {
+				commands[path+": "+m] = m
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("read docs/deployment: %v", err)
+	}
+	return commands
+}
+
+// TestDocsComposeCommands holds the documented Compose commands to what this stack needs.
+// The Compose files are not in the repository root and refuse to load without the settings
+// in .env. A build or pull leaves out the app unless its profile is named. The app's image
+// has no shell and no tools, only the two binaries.
+func TestDocsComposeCommands(t *testing.T) {
+	t.Parallel()
+	commands := docsComposeCommands(t)
+	if len(commands) < 20 {
+		t.Fatalf("found %d Compose commands in docs/deployment, want at least 20", len(commands))
+	}
+	for name, command := range commands {
+		if strings.HasPrefix(command, "docker compose") {
+			for _, option := range []string{"-f docker/compose.yml", "--env-file .env"} {
+				if !strings.Contains(command, " "+option+" ") && !strings.Contains(command, " "+option+`"`) {
+					t.Errorf("%s: %s is missing", name, option)
+				}
+			}
+			words := strings.Fields(command)
+			if (slices.Contains(words, "build") || slices.Contains(words, "pull")) && !strings.Contains(command, " --profile app ") {
+				t.Errorf("%s: without --profile app this leaves out the app", name)
+			}
+		}
+		if m := docsComposeExecApp.FindStringSubmatch(command); m != nil && m[2] != "/cvert-ops" && m[2] != "/cvert" {
+			t.Errorf("%s: the app's image has no %s", name, m[2])
+		}
 	}
 }

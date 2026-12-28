@@ -9,10 +9,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/scarson/cvert-ops/internal/feed"
+	"github.com/scarson/cvert-ops/internal/testutil/reroute"
 
 	"golang.org/x/time/rate"
 )
@@ -250,12 +254,108 @@ func TestDetailToPatch(t *testing.T) {
 		t.Errorf("References[1].URL = %q, want example advisory URL", p.References[1].URL)
 	}
 
-	// Affected CPEs from affected_release[].cpe
-	if len(p.AffectedCPEs) != 1 {
-		t.Fatalf("len(AffectedCPEs) = %d, want 1", len(p.AffectedCPEs))
+	// Affected CPEs from affected_release[].cpe and the unfixed package_state[].cpe
+	var cpes []string
+	for _, cpe := range p.AffectedCPEs {
+		cpes = append(cpes, cpe.CPE)
 	}
-	if p.AffectedCPEs[0].CPE != "cpe:/a:redhat:enterprise_linux:9" {
-		t.Errorf("AffectedCPEs[0].CPE = %q", p.AffectedCPEs[0].CPE)
+	if want := []string{
+		"cpe:2.3:a:redhat:enterprise_linux:9:*:*:*:*:*:*:*",
+		"cpe:2.3:a:redhat:enterprise_linux:8:*:*:*:*:*:*:*",
+	}; !slices.Equal(cpes, want) {
+		t.Errorf("AffectedCPEs = %q, want %q", cpes, want)
+	}
+}
+
+// TestDetailToPatch_AffectedCPEs: Red Hat sends CPE 2.2 URIs. They are stored as the
+// formatted strings CPE watchlist items are prefixes of, once each, without those the
+// CPE specification does not allow. The enrichment keeps the CPE as Red Hat sent it.
+func TestDetailToPatch_AffectedCPEs(t *testing.T) {
+	t.Parallel()
+
+	sent := []string{
+		"cpe:/a:redhat:enterprise_linux:9::appstream",
+		"cpe:/o:redhat:enterprise_linux:9",
+		"cpe:/o:redhat:enterprise_linux:9:",         // the same name, with an empty update
+		"cpe:/o:RedHat:Enterprise_Linux:9",          // the same name, in another case
+		"",                                          // no CPE
+		"cpe:/a:redhat:open shift:4",                // a space, which no URI holds
+		"Red Hat Enterprise Linux 9",                // no CPE name
+		"cpe:2.3:a:redhat:Quay:3:*:*:*:*:*:*:*",     // a formatted string
+		"cpe:2.3:a:redhat:quay:3:*:*:*:*:*:*:*\x00", // the same one in lower case
+	}
+	detail := detailRecord{Name: "CVE-2025-0001"}
+	for _, cpe := range sent {
+		detail.AffectedRelease = append(detail.AffectedRelease, affectedRelease{ProductName: "Red Hat product", CPE: cpe})
+	}
+	p := detailToPatch(detail)
+
+	want := []feed.AffectedCPE{
+		{CPE: "cpe:2.3:a:redhat:enterprise_linux:9:*:appstream:*:*:*:*:*", CPENormalized: "cpe:2.3:a:redhat:enterprise_linux:9:*:appstream:*:*:*:*:*"},
+		{CPE: "cpe:2.3:o:redhat:enterprise_linux:9:*:*:*:*:*:*:*", CPENormalized: "cpe:2.3:o:redhat:enterprise_linux:9:*:*:*:*:*:*:*"},
+		{CPE: "cpe:2.3:a:redhat:Quay:3:*:*:*:*:*:*:*", CPENormalized: "cpe:2.3:a:redhat:quay:3:*:*:*:*:*:*:*"},
+	}
+	if !slices.Equal(p.AffectedCPEs, want) {
+		t.Errorf("AffectedCPEs =\n%+v\nwant\n%+v", p.AffectedCPEs, want)
+	}
+
+	var enrichment struct {
+		AffectedRelease []struct {
+			CPE string `json:"cpe"`
+		} `json:"affected_release"`
+	}
+	if err := json.Unmarshal(p.VendorEnrichment.Data, &enrichment); err != nil {
+		t.Fatalf("parse enrichment: %v", err)
+	}
+	for i, release := range enrichment.AffectedRelease {
+		if sentCPE := feed.StripNullBytes(sent[i]); release.CPE != sentCPE {
+			t.Errorf("enrichment CPE %d = %q, want %q as sent", i, release.CPE, sentCPE)
+		}
+	}
+}
+
+// TestDetailToPatch_AffectedCPEsFromPackageState: a release Red Hat lists only in
+// package_state is affected in every state but the two in which Red Hat does not say so.
+func TestDetailToPatch_AffectedCPEsFromPackageState(t *testing.T) {
+	t.Parallel()
+
+	const rhel9 = "cpe:/o:redhat:enterprise_linux:9"
+	stored := feed.AffectedCPE{
+		CPE:           "cpe:2.3:o:redhat:enterprise_linux:9:*:*:*:*:*:*:*",
+		CPENormalized: "cpe:2.3:o:redhat:enterprise_linux:9:*:*:*:*:*:*:*",
+	}
+	tests := []struct {
+		name    string
+		release []affectedRelease
+		states  []string
+		want    []feed.AffectedCPE
+	}{
+		{name: "affected", states: []string{"Affected"}, want: []feed.AffectedCPE{stored}},
+		{name: "will not fix", states: []string{"Will not fix"}, want: []feed.AffectedCPE{stored}},
+		{name: "fix deferred", states: []string{"Fix deferred"}, want: []feed.AffectedCPE{stored}},
+		{name: "out of support", states: []string{"Out of support scope"}, want: []feed.AffectedCPE{stored}},
+		{name: "a state Red Hat is not known to send", states: []string{"Pending review"}, want: []feed.AffectedCPE{stored}},
+		{name: "not affected", states: []string{"Not affected"}},
+		{name: "under investigation", states: []string{"Under investigation"}},
+		{name: "one affected package of several", states: []string{"Not affected", "Under investigation", "Fix deferred", "Affected"}, want: []feed.AffectedCPE{stored}},
+		{
+			name:    "a fixed package beside one not affected",
+			release: []affectedRelease{{CPE: rhel9}},
+			states:  []string{"Not affected"},
+			want:    []feed.AffectedCPE{stored},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			detail := detailRecord{Name: "CVE-2025-0001", AffectedRelease: tt.release}
+			for _, state := range tt.states {
+				detail.PackageState = append(detail.PackageState, packageState{FixState: state, CPE: rhel9, PackageName: "kernel"})
+			}
+			if got := detailToPatch(detail).AffectedCPEs; !slices.Equal(got, tt.want) {
+				t.Errorf("AffectedCPEs = %+v, want %+v", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -338,6 +438,56 @@ func TestDetailToPatch_VendorEnrichment(t *testing.T) {
 	}
 }
 
+// TestDetailToPatch_RedHatReleaseDate checks that each affected_release entry in
+// the enrichment JSON carries Red Hat's release_date string unchanged, and that an
+// entry Red Hat sent without a date has no release_date key.
+func TestDetailToPatch_RedHatReleaseDate(t *testing.T) {
+	t.Parallel()
+
+	body := `{
+		"name": "CVE-2025-0001",
+		"affected_release": [
+			{
+				"product_name": "Red Hat Enterprise Linux 9",
+				"release_date": "2025-01-20T00:00:00Z",
+				"advisory": "RHSA-2025:0001",
+				"cpe": "cpe:/a:redhat:enterprise_linux:9",
+				"package": "widget-1.2.3-4.el9"
+			},
+			{
+				"product_name": "Red Hat Enterprise Linux 8",
+				"advisory": "RHSA-2025:0002",
+				"cpe": "cpe:/a:redhat:enterprise_linux:8",
+				"package": "widget-1.2.3-4.el8"
+			}
+		]
+	}`
+	detail, err := parseDetailResponse(strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("parseDetailResponse: %v", err)
+	}
+
+	p := detailToPatch(*detail)
+	if p.VendorEnrichment == nil {
+		t.Fatal("VendorEnrichment should not be nil")
+	}
+	var data struct {
+		AffectedRelease []map[string]string `json:"affected_release"`
+	}
+	if err := json.Unmarshal(p.VendorEnrichment.Data, &data); err != nil {
+		t.Fatalf("unmarshal enrichment data: %v", err)
+	}
+	if len(data.AffectedRelease) != 2 {
+		t.Fatalf("len(affected_release) = %d, want 2", len(data.AffectedRelease))
+	}
+	if got := data.AffectedRelease[0]["release_date"]; got != "2025-01-20T00:00:00Z" {
+		t.Errorf("affected_release[0].release_date = %q, want %q", got, "2025-01-20T00:00:00Z")
+	}
+	if got, ok := data.AffectedRelease[1]["release_date"]; ok {
+		t.Errorf("affected_release[1].release_date = %q, want no key", got)
+	}
+}
+
 func TestDetailToPatch_WorstCaseFixState(t *testing.T) {
 	t.Parallel()
 
@@ -355,6 +505,21 @@ func TestDetailToPatch_WorstCaseFixState(t *testing.T) {
 			name:      "Will not fix wins over lower",
 			states:    []string{"Not affected", "Will not fix", "Fix deferred"},
 			wantWorst: "Will not fix",
+		},
+		{
+			name:      "Affected wins over Out of support scope",
+			states:    []string{"Out of support scope", "Affected"},
+			wantWorst: "Affected",
+		},
+		{
+			name:      "Will not fix wins over Out of support scope",
+			states:    []string{"Out of support scope", "Will not fix"},
+			wantWorst: "Will not fix",
+		},
+		{
+			name:      "Out of support scope wins over lower",
+			states:    []string{"Under investigation", "Fix deferred", "Out of support scope", "Not affected"},
+			wantWorst: "Out of support scope",
 		},
 		{
 			name:      "Fix deferred wins over lower",
@@ -599,20 +764,6 @@ func TestDetailToPatch_CWEChainTakesFirst(t *testing.T) {
 
 // --- Fetch integration tests ---
 
-// redirectTransport intercepts outbound requests and rewrites their scheme/host
-// to point at the httptest server.
-type redirectTransport struct {
-	targetURL string
-	inner     http.RoundTripper
-}
-
-func (rt *redirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	u, _ := url.Parse(rt.targetURL)
-	req.URL.Scheme = u.Scheme
-	req.URL.Host = u.Host
-	return rt.inner.RoundTrip(req)
-}
-
 func TestFetch_Success(t *testing.T) {
 	t.Parallel()
 
@@ -654,14 +805,11 @@ func TestFetch_Success(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := newTestAdapter(client)
 
-	result, err := adapter.Fetch(context.Background(), nil)
+	result, err := adapter.Fetch(context.Background(), walkCursor(1))
 	if err != nil {
 		t.Fatalf("Fetch: %v", err)
 	}
@@ -683,9 +831,9 @@ func TestFetch_Success(t *testing.T) {
 		t.Errorf("requestCount = %d, want 3", requestCount.Load())
 	}
 
-	// NextCursor should advance AfterDate even on partial page
+	// NextCursor should be set even on a partial page
 	if result.NextCursor == nil {
-		t.Fatal("NextCursor should not be nil — AfterDate must advance on last page")
+		t.Fatal("NextCursor should not be nil — the position must be saved on the last page")
 	}
 
 	// 2 entries < listPageSize, so this is the last page.
@@ -735,10 +883,7 @@ func TestFetch_DetailNotFound(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := newTestAdapter(client)
 
@@ -746,7 +891,7 @@ func TestFetch_DetailNotFound(t *testing.T) {
 	var logBuf bytes.Buffer
 	adapter.log = slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
 
-	result, err := adapter.Fetch(context.Background(), nil)
+	result, err := adapter.Fetch(context.Background(), walkCursor(1))
 	if err != nil {
 		t.Fatalf("Fetch should not error on 404 detail, got: %v", err)
 	}
@@ -793,17 +938,14 @@ func TestFetch_NonFiniteCVSSScoreDropped(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := newTestAdapter(client)
 
 	var logBuf bytes.Buffer
 	adapter.log = slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
 
-	result, err := adapter.Fetch(context.Background(), nil)
+	result, err := adapter.Fetch(context.Background(), walkCursor(1))
 	if err != nil {
 		t.Fatalf("Fetch: %v", err)
 	}
@@ -818,7 +960,7 @@ func TestFetch_NonFiniteCVSSScoreDropped(t *testing.T) {
 		t.Errorf("DescriptionPrimary = %v, want the record's description", p.DescriptionPrimary)
 	}
 	// merge.Ingest marshals the patch before anything else; a non-finite score
-	// would fail it and stop the feed run at this CVE.
+	// would make it refuse the whole record.
 	if _, err := json.Marshal(p); err != nil {
 		t.Errorf("json.Marshal(patch) = %v, want nil", err)
 	}
@@ -829,6 +971,133 @@ func TestFetch_NonFiniteCVSSScoreDropped(t *testing.T) {
 	}
 	if !strings.Contains(logOutput, "CVE-2025-0001") || !strings.Contains(logOutput, "NaN") {
 		t.Errorf("expected warning to name the CVE and the raw score, got %q", logOutput)
+	}
+}
+
+// TestFetch_UnusableCPELogged: a CPE that is left out is logged with its CVE, and the
+// rest of the record is kept.
+func TestFetch_UnusableCPELogged(t *testing.T) {
+	t.Parallel()
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/cve.json") {
+			_, _ = w.Write([]byte(`[{"CVE": "CVE-2025-0001"}]`))
+			return
+		}
+		_, _ = w.Write([]byte(`{
+			"name": "CVE-2025-0001",
+			"affected_release": [
+				{"product_name": "Product A", "cpe": "cpe:/a:redhat:a++"},
+				{"product_name": "Product B", "cpe": "cpe:/a:redhat:b:1"},
+				{"product_name": "Product C", "cpe": ""}
+			],
+			"package_state": [
+				{"product_name": "Product D", "fix_state": "Affected", "package_name": "d1", "cpe": "cpe:/a:redhat:d++"},
+				{"product_name": "Product D", "fix_state": "Affected", "package_name": "d2", "cpe": "cpe:/a:redhat:d++"},
+				{"product_name": "Product E", "fix_state": "Not affected", "package_name": "e", "cpe": "cpe:/a:redhat:e++"}
+			]
+		}`))
+	}))
+	defer ts.Close()
+	adapter := newTestAdapter(&http.Client{Transport: reroute.To(ts.URL)})
+	var logBuf bytes.Buffer
+	adapter.log = slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+	result, err := adapter.Fetch(context.Background(), walkCursor(1))
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if len(result.Patches) != 1 || len(result.Patches[0].AffectedCPEs) != 1 {
+		t.Fatalf("Patches = %+v, want one record with one CPE", result.Patches)
+	}
+	logged := logBuf.String()
+	if strings.Count(logged, "\n") != 2 || strings.Count(logged, "redhat: dropping unusable CPE") != 2 ||
+		strings.Count(logged, "cve_id=CVE-2025-0001") != 2 ||
+		!strings.Contains(logged, "cpe_raw=cpe:/a:redhat:a++") || !strings.Contains(logged, "cpe_raw=cpe:/a:redhat:d++") {
+		t.Errorf("log = %q, want one warning for each unusable CPE of an affected product", logged)
+	}
+}
+
+// TestParseDetailResponse_FixStateSpelling: a state Red Hat is known to send is read in
+// any letter case and spacing, so a different spelling of "Not affected" does not make
+// every product it covers affected. Any other value is kept as sent.
+func TestParseDetailResponse_FixStateSpelling(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct{ sent, want string }{
+		{"Not affected", "Not affected"},
+		{"NOT AFFECTED", "Not affected"},
+		{" not  affected\n", "Not affected"},
+		{"Under Investigation", "Under investigation"},
+		{"will not fix", "Will not fix"},
+		{"Pending review", "Pending review"},
+		{"", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.sent, func(t *testing.T) {
+			t.Parallel()
+			entry, err := json.Marshal(map[string]string{"fix_state": tt.sent, "package_name": "kernel", "cpe": "cpe:/o:redhat:enterprise_linux:9"})
+			if err != nil {
+				t.Fatalf("Marshal: %v", err)
+			}
+			for form, body := range map[string]string{"list": "[" + string(entry) + "]", "single": string(entry)} {
+				detail, err := parseDetailResponse(strings.NewReader(`{"name": "CVE-2025-0001", "package_state": ` + body + `}`))
+				if err != nil {
+					t.Fatalf("%s: parseDetailResponse: %v", form, err)
+				}
+				if got := detail.PackageState[0].FixState; got != tt.want {
+					t.Errorf("%s: FixState = %q, want %q", form, got, tt.want)
+				}
+			}
+		})
+	}
+}
+
+// TestFetch_UnknownFixStateLogged: a state Red Hat is not known to send counts as
+// affected and is logged once with its CVE, however many packages have it.
+func TestFetch_UnknownFixStateLogged(t *testing.T) {
+	t.Parallel()
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/cve.json") {
+			_, _ = w.Write([]byte(`[{"CVE": "CVE-2025-0001"}]`))
+			return
+		}
+		_, _ = w.Write([]byte(`{
+			"name": "CVE-2025-0001",
+			"package_state": [
+				{"fix_state": "Pending review", "package_name": "a", "cpe": "cpe:/a:redhat:a:1"},
+				{"fix_state": "Pending review", "package_name": "b", "cpe": "cpe:/a:redhat:a:1"},
+				{"fix_state": "not affected", "package_name": "c", "cpe": "cpe:/a:redhat:c:1"},
+				{"fix_state": "Out of support scope", "package_name": "d", "cpe": "cpe:/a:redhat:d:1"}
+			]
+		}`))
+	}))
+	defer ts.Close()
+	adapter := newTestAdapter(&http.Client{Transport: reroute.To(ts.URL)})
+	var logBuf bytes.Buffer
+	adapter.log = slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+	result, err := adapter.Fetch(context.Background(), walkCursor(1))
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if len(result.Patches) != 1 {
+		t.Fatalf("len(Patches) = %d, want 1", len(result.Patches))
+	}
+	var cpes []string
+	for _, cpe := range result.Patches[0].AffectedCPEs {
+		cpes = append(cpes, cpe.CPE)
+	}
+	if want := []string{"cpe:2.3:a:redhat:a:1:*:*:*:*:*:*:*", "cpe:2.3:a:redhat:d:1:*:*:*:*:*:*:*"}; !slices.Equal(cpes, want) {
+		t.Errorf("AffectedCPEs = %q, want %q", cpes, want)
+	}
+	logged := logBuf.String()
+	if strings.Count(logged, "\n") != 1 || !strings.Contains(logged, "redhat: unknown fix state counts as affected") ||
+		!strings.Contains(logged, "cve_id=CVE-2025-0001") || !strings.Contains(logged, `fix_state="Pending review"`) {
+		t.Errorf("log = %q, want one warning that names the CVE and the state", logged)
 	}
 }
 
@@ -870,15 +1139,12 @@ func TestFetch_Pagination(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := newTestAdapter(client)
 
 	// First fetch: should get 100 CVEs and return a NextCursor for page 2
-	result, err := adapter.Fetch(context.Background(), nil)
+	result, err := adapter.Fetch(context.Background(), walkCursor(1))
 	if err != nil {
 		t.Fatalf("Fetch page 1: %v", err)
 	}
@@ -903,6 +1169,9 @@ func TestFetch_Pagination(t *testing.T) {
 	if cur.CaughtUp {
 		t.Error("cursor.CaughtUp = true after a full first page; the walk has not finished")
 	}
+	if !cur.NextPass.Equal(walkNextPass) {
+		t.Errorf("cursor.NextPass = %v after page 1, want the walk's %v", cur.NextPass, walkNextPass)
+	}
 
 	// Second fetch: use returned cursor for page 2
 	result2, err := adapter.Fetch(context.Background(), result.NextCursor)
@@ -912,9 +1181,9 @@ func TestFetch_Pagination(t *testing.T) {
 	if len(result2.Patches) != 1 {
 		t.Fatalf("len(Patches) page 2 = %d, want 1", len(result2.Patches))
 	}
-	// Page 2 has fewer than 100, so NextCursor should advance AfterDate
+	// Page 2 has fewer than 100, so NextCursor should leave the walk
 	if result2.NextCursor == nil {
-		t.Fatal("NextCursor should not be nil — AfterDate must advance on last page")
+		t.Fatal("NextCursor should not be nil — the position must be saved on the last page")
 	}
 	var lastCur Cursor
 	if err := json.Unmarshal(result2.NextCursor, &lastCur); err != nil {
@@ -926,20 +1195,8 @@ func TestFetch_Pagination(t *testing.T) {
 	if !lastCur.CaughtUp {
 		t.Error("cursor.CaughtUp = false after the last page; the walk has finished")
 	}
-
-	// A later run that finds a full page of changes keeps the flag: the corpus was
-	// complete before those changes.
-	caughtUp, _ := json.Marshal(Cursor{AfterDate: "2025-01-01", CaughtUp: true})
-	result3, err := adapter.Fetch(context.Background(), caughtUp)
-	if err != nil {
-		t.Fatalf("Fetch after catching up: %v", err)
-	}
-	var keptCur Cursor
-	if err := json.Unmarshal(result3.NextCursor, &keptCur); err != nil {
-		t.Fatalf("unmarshal cursor after catching up: %v", err)
-	}
-	if keptCur.Page != 2 || !keptCur.CaughtUp {
-		t.Errorf("cursor after a full page of changes = %+v, want page 2 with CaughtUp", keptCur)
+	if !lastCur.ChangedAt.Equal(walkNextPass) || !lastCur.NextPass.IsZero() {
+		t.Errorf("cursor after the walk = %+v, want a pass over changes.csv from %v", lastCur, walkNextPass)
 	}
 }
 
@@ -969,33 +1226,28 @@ func itoa(n int) string {
 	return digits
 }
 
-func TestFetch_InvalidCursorDate(t *testing.T) {
+func TestFetch_InvalidCursorTime(t *testing.T) {
 	t.Parallel()
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		t.Error("should not make HTTP request with invalid cursor date")
+		t.Error("should not make HTTP request with invalid cursor time")
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := newTestAdapter(client)
 
-	cursorJSON, _ := json.Marshal(Cursor{
-		AfterDate: "'; DROP TABLE cves; --",
-	})
+	cursorJSON := json.RawMessage(`{"changed_at":"'; DROP TABLE cves; --","caught_up":true}`)
 
 	_, err := adapter.Fetch(context.Background(), cursorJSON)
 	if err == nil {
-		t.Fatal("expected error for invalid cursor date, got nil")
+		t.Fatal("expected error for invalid cursor time, got nil")
 	}
-	if !strings.Contains(err.Error(), "invalid cursor date format") {
-		t.Errorf("error = %q, want 'invalid cursor date format'", err.Error())
+	if !strings.Contains(err.Error(), "redhat: parse cursor") {
+		t.Errorf("error = %q, want 'redhat: parse cursor'", err.Error())
 	}
 }
 
@@ -1016,14 +1268,11 @@ func TestFetch_DetailHTTPError(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := newTestAdapter(client)
 
-	_, err := adapter.Fetch(context.Background(), nil)
+	_, err := adapter.Fetch(context.Background(), walkCursor(1))
 	if err == nil {
 		t.Fatal("expected error for HTTP 500 on detail, got nil")
 	}
@@ -1094,14 +1343,11 @@ func TestFetch_ListHTTPError(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := newTestAdapter(client)
 
-	_, err := adapter.Fetch(context.Background(), nil)
+	_, err := adapter.Fetch(context.Background(), walkCursor(1))
 	if err == nil {
 		t.Fatal("expected error for HTTP 500 on list, got nil")
 	}
@@ -1128,8 +1374,8 @@ func TestFetch_LastPageAdvancesCursor(t *testing.T) {
 	t.Parallel()
 
 	// A partial page (< 100 items) signals end of pagination.
-	// The adapter must still return a non-nil NextCursor with today's date
-	// so the next sync starts from where we left off.
+	// The adapter must still return a non-nil NextCursor, holding the position
+	// in changes.csv the walk began with, so the next run sees what changed since.
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
@@ -1144,27 +1390,26 @@ func TestFetch_LastPageAdvancesCursor(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{targetURL: ts.URL, inner: http.DefaultTransport},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := newTestAdapter(client)
 
-	cursorJSON, _ := json.Marshal(Cursor{AfterDate: "2025-01-01"})
-	result, err := adapter.Fetch(context.Background(), cursorJSON)
+	result, err := adapter.Fetch(context.Background(), walkCursor(7))
 	if err != nil {
 		t.Fatalf("Fetch: %v", err)
 	}
 	if result.NextCursor == nil {
-		t.Fatal("NextCursor must not be nil on last page — AfterDate must advance")
+		t.Fatal("NextCursor must not be nil on last page — the position must be saved")
 	}
 	var cur Cursor
 	if err := json.Unmarshal(result.NextCursor, &cur); err != nil {
 		t.Fatalf("unmarshal cursor: %v", err)
 	}
-	if cur.AfterDate == "2025-01-01" {
-		t.Error("AfterDate was not advanced from the original cursor value")
+	if !cur.ChangedAt.Equal(walkNextPass) {
+		t.Errorf("ChangedAt = %v, want the walk's NextPass %v", cur.ChangedAt, walkNextPass)
 	}
-	if cur.AfterDate == "" {
-		t.Error("AfterDate is empty — should be today's date")
+	if !cur.CaughtUp {
+		t.Error("CaughtUp = false after the last list page")
 	}
 	if cur.Page != 0 {
 		t.Errorf("Page should be 0 (reset) on last page, got %d", cur.Page)
@@ -1173,11 +1418,98 @@ func TestFetch_LastPageAdvancesCursor(t *testing.T) {
 
 // --- test helpers ---
 
+// walkNextPass is the changes.csv position in the cursors walkCursor returns.
+var walkNextPass = time.Date(2026, 12, 20, 14, 0, 0, 0, time.UTC)
+
+// walkCursor returns the cursor of a walk about to fetch the given list page.
+func walkCursor(page int) json.RawMessage {
+	cursor, _ := json.Marshal(Cursor{Page: page, NextPass: walkNextPass})
+	return cursor
+}
+
 // newTestAdapter creates an adapter with an unlimited rate limiter for fast tests.
 func newTestAdapter(client *http.Client) *Adapter {
 	a := New(client)
 	a.rateLimiter = rate.NewLimiter(rate.Inf, 1)
 	return a
+}
+
+// TestNew_RateLimitIsOneRequestPer500ms pins the limiter New configures. The other
+// tests, the golden tests included, replace it so they do not wait on it.
+func TestNew_RateLimitIsOneRequestPer500ms(t *testing.T) {
+	t.Parallel()
+	a := New(nil)
+	if got, want := a.rateLimiter.Limit(), rate.Every(500*time.Millisecond); got != want {
+		t.Errorf("rate limit = %v per second, want %v (one request per 500 ms)", got, want)
+	}
+	if got := a.rateLimiter.Burst(); got != 1 {
+		t.Errorf("burst = %d, want 1", got)
+	}
+}
+
+// fetchWithLimiter runs one Fetch against a fixture server that lists two CVEs,
+// with the adapter's limiter replaced by lim, and returns the number of requests
+// the server received and the error that ended Fetch or its page.
+func fetchWithLimiter(t *testing.T, ctx context.Context, lim *rate.Limiter) (int32, error) {
+	t.Helper()
+	var requests atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/cve.json"):
+			_, _ = w.Write([]byte(`[{"CVE": "CVE-2025-0001", "severity": "important", "public_date": "2025-01-15T00:00:00Z"},
+				{"CVE": "CVE-2025-0002", "severity": "moderate", "public_date": "2025-01-16T00:00:00Z"}]`))
+		case strings.HasSuffix(r.URL.Path, "/cve/CVE-2025-0001.json"):
+			_, _ = w.Write([]byte(`{"name": "CVE-2025-0001", "threat_severity": "Important", "public_date": "2025-01-15T00:00:00Z"}`))
+		case strings.HasSuffix(r.URL.Path, "/cve/CVE-2025-0002.json"):
+			_, _ = w.Write([]byte(`{"name": "CVE-2025-0002", "threat_severity": "Moderate", "public_date": "2025-01-16T00:00:00Z"}`))
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			http.Error(w, "unexpected request", http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+
+	a := New(&http.Client{Transport: reroute.To(ts.URL)})
+	a.rateLimiter = lim
+	result, err := a.Fetch(ctx, walkCursor(1))
+	if err == nil {
+		err = result.Interrupted
+	}
+	return requests.Load(), err
+}
+
+// TestFetch_RateLimitRefusedBeforeListRequest checks Fetch waits on the limiter
+// before it requests the list page: a limiter that refuses at once stops it
+// before any request.
+func TestFetch_RateLimitRefusedBeforeListRequest(t *testing.T) {
+	t.Parallel()
+	requests, err := fetchWithLimiter(t, context.Background(), rate.NewLimiter(0, 0))
+	if err == nil || !strings.Contains(err.Error(), "redhat: rate limit") {
+		t.Errorf("Fetch error = %v, want a redhat rate limit error", err)
+	}
+	if requests != 0 {
+		t.Errorf("server received %d requests, want 0", requests)
+	}
+}
+
+// TestFetch_RateLimitRefusedBeforeDetailRequest checks Fetch waits on the limiter
+// before each detail request: the limiter grants the list request and the first
+// detail request, and refuses the next wait at once, because the context has a
+// deadline and no token will come. With one wait for all details, both would be
+// fetched.
+func TestFetch_RateLimitRefusedBeforeDetailRequest(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	requests, err := fetchWithLimiter(t, ctx, rate.NewLimiter(0, 2))
+	if err == nil || !strings.Contains(err.Error(), "redhat: rate limit") {
+		t.Errorf("Fetch error = %v, want a redhat rate limit error", err)
+	}
+	if requests != 2 {
+		t.Errorf("server received %d requests, want 2 (the list page and the first detail)", requests)
+	}
 }
 
 func floatPtr(f float64) *float64 { return &f }

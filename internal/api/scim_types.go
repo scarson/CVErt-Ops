@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 )
@@ -110,13 +111,36 @@ var scimJSONOptions = jsonv2.JoinOptions(jsonv2.MatchCaseInsensitiveNames(true),
 // Two spellings of an attribute that dst defines count as a duplicate; inside a
 // value kept raw (a json.RawMessage field, such as a PATCH operation's value)
 // only exact duplicate names are refused, so the code that decodes such a value
-// checks the rest. scimType is the SCIM error type the caller reports.
+// checks the rest. scimType is the SCIM error type the caller reports. A NUL character in any
+// text of the body is refused too, as invalidValue, with its place in the detail.
 func decodeSCIMBody(w http.ResponseWriter, r *http.Request, dst any, scimType string) bool {
-	if err := jsonv2.UnmarshalRead(r.Body, dst, scimJSONOptions); err != nil {
-		writeSCIMError(w, http.StatusBadRequest, scimType, "invalid JSON body")
+	nulProblem, ok := decodeSCIMBodyAllowingNUL(w, r, dst, scimType)
+	if ok && nulProblem != "" {
+		writeSCIMError(w, http.StatusBadRequest, "invalidValue", nulProblem)
 		return false
 	}
-	return true
+	return ok
+}
+
+// decodeSCIMBodyAllowingNUL is decodeSCIMBody, but it returns why a NUL character is refused
+// instead of answering, or "" if the body has none. It is for a PUT or PATCH of a user: a request
+// that deactivates the user applies in spite of one, because refusing it would leave the person
+// with access. The store does not write the character.
+func decodeSCIMBodyAllowingNUL(w http.ResponseWriter, r *http.Request, dst any, scimType string) (nulProblem string, ok bool) {
+	body, err := io.ReadAll(r.Body)
+	if err == nil {
+		err = jsonv2.Unmarshal(body, dst, scimJSONOptions)
+	}
+	if err != nil {
+		writeSCIMError(w, http.StatusBadRequest, scimType, "invalid JSON body")
+		return "", false
+	}
+	if problem := nullCharacterProblem(body); problem != nil {
+		// A SCIM error has no member for the location.
+		where := strings.TrimPrefix(problem.Location, "body.")
+		return where + " " + holdsNullCharacter, true
+	}
+	return "", true
 }
 
 // writeSCIMJSON writes any value as JSON with Content-Type: application/scim+json.
@@ -127,27 +151,39 @@ func writeSCIMJSON(w http.ResponseWriter, status int, body any) {
 }
 
 // parseSCIMBool parses a JSON boolean or Entra ID string boolean ("True"/"False").
+// null is an error: it does not say which of the two is meant.
 func parseSCIMBool(v json.RawMessage) (bool, error) {
 	// Try native JSON boolean first.
-	var b bool
-	if err := json.Unmarshal(v, &b); err == nil {
-		return b, nil
+	var b *bool
+	if err := json.Unmarshal(v, &b); err == nil && b != nil {
+		return *b, nil
 	}
 
 	// Try string boolean (Entra ID sends "True"/"False").
-	var s string
-	if err := json.Unmarshal(v, &s); err == nil {
-		switch strings.ToLower(s) {
+	var s *string
+	if err := json.Unmarshal(v, &s); err == nil && s != nil {
+		switch strings.ToLower(*s) {
 		case "true":
 			return true, nil
 		case "false":
 			return false, nil
 		default:
-			return false, fmt.Errorf("invalid boolean string: %q", s)
+			return false, fmt.Errorf("invalid boolean string: %q", *s)
 		}
 	}
 
 	return false, fmt.Errorf("cannot parse %s as boolean", string(v))
+}
+
+// scimBool is a boolean attribute of a request body, in either form that
+// parseSCIMBool reads.
+type scimBool bool
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (b *scimBool) UnmarshalJSON(data []byte) error {
+	v, err := parseSCIMBool(data)
+	*b = scimBool(v)
+	return err
 }
 
 // parseSCIMFilter parses a minimal SCIM filter string (RFC 7644 §3.4.2.2).

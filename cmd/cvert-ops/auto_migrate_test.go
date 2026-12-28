@@ -1,9 +1,12 @@
-// ABOUTME: Tests for auto-migrate on startup — advisory lock, flag skip, error handling.
+// ABOUTME: Tests for the migrate command and auto-migrate on startup — advisory lock, flag skip, errors.
 // ABOUTME: Unit tests for flag parsing; integration tests require testcontainers (Docker).
 package main
 
 import (
+	"bytes"
 	"context"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,12 +17,17 @@ import (
 
 func TestAutoMigrate_InvalidURL_ReturnsError(t *testing.T) {
 	t.Parallel()
+	// Nothing listens on port 1, so the connection is refused at once. A port that a closed
+	// listener had can belong to a parallel test's server.
 	cfg := &config.Config{
-		DatabaseURL: "postgres://invalid:5432/nonexistent?connect_timeout=1",
+		DatabaseURL: "postgres://127.0.0.1:1/nonexistent?connect_timeout=1",
 	}
 	err := autoMigrate(context.Background(), cfg)
 	if err == nil {
-		t.Fatal("expected error for invalid database URL, got nil")
+		t.Fatal("expected error for unreachable database, got nil")
+	}
+	if !strings.Contains(err.Error(), "ping") {
+		t.Errorf("autoMigrate error = %q, want the failed ping", err)
 	}
 }
 
@@ -53,6 +61,45 @@ func TestAutoMigrate_ReturnsAndReleasesItsLock(t *testing.T) {
 	}
 	if !acquired {
 		t.Error("autoMigrate returned while still holding the migration lock")
+	}
+}
+
+// TestRunMigrate_RunsWithoutEncryptionKey keeps the migrate command independent
+// of SSO_ENCRYPTION_KEY, which only serve and worker require.
+func TestRunMigrate_RunsWithoutEncryptionKey(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	t.Setenv("DATABASE_URL", db.URL)
+	t.Setenv("DATABASE_URL_MIGRATE", "")
+	for _, name := range []string{"SSO_ENCRYPTION_KEY", "SSO_ENCRYPTION_KEY_PREVIOUS"} {
+		t.Setenv(name, "") // restores the caller's value after the test
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatalf("unset %s: %v", name, err)
+		}
+	}
+
+	// runMigrate logs through the default logger; this test is serial, so it can take it.
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+
+	cmd := migrateCmd()
+	cmd.SetContext(t.Context())
+	if err := runMigrate(cmd, nil); err != nil {
+		t.Fatalf("migrate without SSO_ENCRYPTION_KEY: %v", err)
+	}
+
+	// The command logs that it starts and that it finished, with the schema version,
+	// and nothing else.
+	if records := logs.JSONRecords(t, "msg", "running migrations"); len(records) != 1 || records[0]["level"] != "INFO" {
+		t.Errorf("start records = %v, want one INFO; log:\n%s", records, logs.String())
+	}
+	done := logs.JSONRecords(t, "msg", "migrations complete")
+	if len(done) != 1 || done[0]["level"] != "INFO" {
+		t.Fatalf("completion records = %v, want one INFO; log:\n%s", done, logs.String())
+	}
+	if version, _ := done[0]["version"].(float64); version < 1 {
+		t.Errorf("completion record version = %v, want a migrated schema version", done[0]["version"])
+	}
+	if n := len(bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n"))); n != 2 {
+		t.Errorf("logged %d records, want the two above; log:\n%s", n, logs.String())
 	}
 }
 

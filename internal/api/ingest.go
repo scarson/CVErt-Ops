@@ -4,6 +4,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -12,7 +13,6 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
-	"golang.org/x/time/rate"
 
 	"github.com/scarson/cvert-ops/internal/audit"
 	"github.com/scarson/cvert-ops/internal/feed"
@@ -30,7 +30,7 @@ var ingestCVEIDPattern = regexp.MustCompile(`^CVE-\d{4}-\d{4,}$`)
 
 // ingestRequest is the JSON body for POST /api/v1/orgs/{org_id}/ingest.
 type ingestRequest struct {
-	SourceName string        `json:"source_name"`
+	SourceName string        `json:"source_name" maxLength:"256" doc:"The name the records are stored under, at most 256 bytes of UTF-8."`
 	Patches    []ingestPatch `json:"patches"`
 }
 
@@ -77,7 +77,7 @@ func (srv *Server) ingestHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req ingestRequest
-	if !decodeJSON(w, r, &req) {
+	if !decodeJSON(w, r, &req, "patches") {
 		return
 	}
 
@@ -85,6 +85,11 @@ func (srv *Server) ingestHandler(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.SourceName) == "" {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 			&huma.ErrorDetail{Message: "source_name is required", Location: "body.source_name"})
+		return
+	}
+	if len(req.SourceName) > merge.MaxSourceNameBytes {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
+			&huma.ErrorDetail{Message: fmt.Sprintf("source_name must be at most %d bytes", merge.MaxSourceNameBytes), Location: "body.source_name"})
 		return
 	}
 	if ingest.IsReservedSourceName(req.SourceName) {
@@ -105,19 +110,27 @@ func (srv *Server) ingestHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Rate limit accounting: consume N-1 additional tokens (middleware already consumed 1).
-	if n := len(req.Patches); n > 1 {
-		ratePerMin := 60
-		if resolver, ok := r.Context().Value(ctxTierResolver).(*tier.Resolver); ok {
-			ratePerMin = resolver.ResolveInt(tier.LimitAPIRate)
+	// Rate limit accounting: each patch costs one token. The org rate limit middleware
+	// spent the first before the body was read, and refuses with its own one-token
+	// 429 when the bucket is empty, whatever the batch size; the rest are spent here.
+	// A batch the bucket can never hold is refused outright, since no wait would admit
+	// it. Otherwise a refusal's Retry-After is the wait until the bucket holds a token
+	// for every patch, the first included. The wait reserves nothing: it holds only if
+	// the org's rate is unchanged and nothing else spends from the org's bucket in the
+	// meantime, so two callers given the same wait may not both be admitted. An org whose
+	// rate is unlimited has no bucket to charge.
+	limit := orgRateLimitFromPerMinute(60)
+	if resolver, ok := r.Context().Value(ctxTierResolver).(*tier.Resolver); ok {
+		limit = orgRateLimitFor(resolver)
+	}
+	if n := len(req.Patches); n > 1 && !limit.unlimited() {
+		if n > limit.burst {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
+				&huma.ErrorDetail{Message: fmt.Sprintf("too many patches for this org's rate limit: a request may carry at most %d patches", limit.burst), Location: "body.patches"})
+			return
 		}
-		ratePerSec := rate.Limit(float64(ratePerMin) / 60.0)
-		burst := ratePerMin / 6
-		if burst < 1 {
-			burst = 1
-		}
-		if !srv.orgRL.AllowN(orgID, ratePerSec, burst, n-1) {
-			writeProblem(w, http.StatusTooManyRequests, "rate limit exceeded")
+		if allowed, wait := srv.orgRL.AllowN(orgID, limit.rate(), limit.burst, n-1, n); !allowed {
+			writeRateLimited(w, wait)
 			return
 		}
 	}
@@ -140,7 +153,28 @@ func (srv *Server) ingestHandler(w http.ResponseWriter, r *http.Request) {
 		patch := toCanonicalPatch(p)
 
 		// Call merge.Ingest for each valid patch.
-		if err := merge.Ingest(r.Context(), srv.store, patch, req.SourceName); err != nil {
+		err := merge.Ingest(r.Context(), srv.store, patch, req.SourceName)
+		if errors.Is(err, merge.ErrIDTooLong) {
+			resp.Rejected++
+			resp.Errors = append(resp.Errors, ingestError{
+				Index: i,
+				CVEID: p.CVEID,
+				Error: "cve_id is too long",
+			})
+			continue
+		}
+		if refused, ok := errors.AsType[*merge.RefusedError](err); ok {
+			slog.WarnContext(r.Context(), "ingest: patch refused for its data",
+				"cve_id", feed.CutForLog(p.CVEID), "source", req.SourceName, "error", refused)
+			resp.Rejected++
+			resp.Errors = append(resp.Errors, ingestError{
+				Index: i,
+				CVEID: p.CVEID,
+				Error: "the patch holds data that cannot be stored",
+			})
+			continue
+		}
+		if err != nil {
 			slog.ErrorContext(r.Context(), "ingest: merge failed",
 				"cve_id", p.CVEID, "source", req.SourceName, "error", err)
 			resp.Rejected++

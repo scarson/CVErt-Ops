@@ -1,10 +1,12 @@
 <!-- ABOUTME: Email verification page — auto-submits the token from the URL on mount. -->
-<!-- ABOUTME: Shows loading, success, or error state based on the verification result. -->
+<!-- ABOUTME: Shows loading, success, or error state, and sends a signed-in user another verification email. -->
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { useRoute, RouterLink } from 'vue-router'
+import { withRedirect } from '@/lib/signInRedirect'
 import { useAuthStore } from '@/stores/auth'
+import SendVerificationEmail from '@/components/account/SendVerificationEmail.vue'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 
 const route = useRoute()
@@ -18,7 +20,8 @@ const error = ref('')
 onMounted(async () => {
   if (!token.value) {
     loading.value = false
-    error.value = 'No verification token found in URL.'
+    // A signed-in user can come here only to ask for another email.
+    if (!auth.isAuthenticated) error.value = 'No verification token found in URL.'
     return
   }
 
@@ -55,17 +58,28 @@ onMounted(async () => {
       </template>
 
       <template v-else>
-        <p class="text-sm text-destructive" role="alert">
+        <p v-if="error" class="mb-4 text-sm text-destructive" role="alert">
           {{ error }}
         </p>
-        <p class="mt-4 text-sm text-muted-foreground">
-          The verification link may have expired. Try logging in and requesting a new verification email.
-        </p>
-        <p class="mt-4">
-          <RouterLink to="/login" class="font-medium text-foreground underline underline-offset-4 hover:text-primary">
-            Go to login
-          </RouterLink>
-        </p>
+        <template v-if="auth.isAuthenticated">
+          <p class="text-sm wrap-anywhere text-muted-foreground">
+            A verification link works once and expires. We can send another one to {{ auth.user?.email }}.
+          </p>
+          <SendVerificationEmail class="mt-4" />
+        </template>
+        <template v-else>
+          <p class="text-sm text-muted-foreground">
+            The verification link may have expired. Log in to get another verification email.
+          </p>
+          <p class="mt-4">
+            <RouterLink
+              :to="withRedirect('/login', '/verify-email')"
+              class="font-medium text-foreground underline underline-offset-4 hover:text-primary"
+            >
+              Go to login
+            </RouterLink>
+          </p>
+        </template>
       </template>
     </CardContent>
   </Card>

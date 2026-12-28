@@ -12,11 +12,22 @@ const (
 	EventAuthPasswordResetReq      = "auth.password_reset_requested"
 	EventAuthPasswordChanged       = "auth.password_changed"
 	EventAuthTokenReuseDetected    = "auth.token_reuse_detected"          //nolint:gosec // G101 false positive: event type label, not a credential
+	EventAuthClosedSessionRefresh  = "auth.closed_session_refresh"        // a refresh token of a DBSC-confirmed, ended or idle-expired browser session. Details "confirmed" is true only for a session that is confirmed and not ended: the ended check comes first, so a confirmed session that was later ended reports false
+	EventAuthDBSCProofInvalid      = "auth.dbsc_proof_invalid"            // a DBSC refresh proof that failed verification against the session's stored key; the refresh endpoint answers termination instructions and leaves the server session live. Details "session_id"
 	EventAuthAPIKeyCreated         = "auth.api_key_created"               //nolint:gosec // G101 false positive: event type label, not a credential
 	EventAuthAPIKeyUsedAfterRevoke = "auth.api_key_used_after_revocation" //nolint:gosec // G101 false positive: event type label, not a credential
 	EventAdminUserDisabled         = "admin.user_disabled"
+	EventAdminUserEnabled          = "admin.user_enabled"
+	EventAdminOrgTierChanged       = "admin.org_tier_changed" // Details "previous_tier" and "tier"
+	EventAdminOrgSuspended         = "admin.org_suspended"
+	EventAdminOrgUnsuspended       = "admin.org_unsuspended"
+	EventAdminDeliveryRetried      = "admin.delivery_retried" // one delivery; Details "delivery_id"
 	EventAdminConfigReloaded       = "admin.config_reloaded"
 	EventAdminBulkRetryTriggered   = "admin.bulk_retry_triggered"
+	EventAdminReindexStarted       = "admin.reindex_started"  // Details "job_id"
+	EventAdminFeedRunStarted       = "admin.feed_run_started" // Details "feed" and "job_id"
+	EventAdminFeedPaused           = "admin.feed_paused"      // Details "feed"
+	EventAdminFeedResumed          = "admin.feed_resumed"     // Details "feed"
 
 	// MFA authentication events
 	EventMFAChallengeRequested   = "mfa.challenge_requested"
@@ -59,6 +70,10 @@ const (
 	EventSCIMSoleOwnerProtected = "scim.sole_owner_protected"
 	EventSCIMExemptSuppressed   = "scim.exempt_suppressed"
 	EventSCIMRateLimited        = "scim.rate_limited"
+
+	// EventSecurityEventsLeftOut says how many events of one type were not stored, because of
+	// their limit, a full queue or the database. Details "event_type", "count" and "since".
+	EventSecurityEventsLeftOut = "security.events_left_out"
 )
 
 // Severity levels for security events.
@@ -77,11 +92,22 @@ var eventSeverity = map[string]string{
 	EventAuthPasswordResetReq:             SeverityInfo,
 	EventAuthPasswordChanged:              SeverityInfo,
 	EventAuthTokenReuseDetected:           SeverityCritical,
+	EventAuthClosedSessionRefresh:         SeverityWarning,
+	EventAuthDBSCProofInvalid:             SeverityWarning,
 	EventAuthAPIKeyCreated:                SeverityInfo,
 	EventAuthAPIKeyUsedAfterRevoke:        SeverityWarning,
 	EventAdminUserDisabled:                SeverityWarning,
+	EventAdminUserEnabled:                 SeverityInfo,
+	EventAdminOrgTierChanged:              SeverityInfo,
+	EventAdminOrgSuspended:                SeverityWarning,
+	EventAdminOrgUnsuspended:              SeverityInfo,
+	EventAdminDeliveryRetried:             SeverityInfo,
 	EventAdminConfigReloaded:              SeverityInfo,
 	EventAdminBulkRetryTriggered:          SeverityInfo,
+	EventAdminReindexStarted:              SeverityInfo,
+	EventAdminFeedRunStarted:              SeverityInfo,
+	EventAdminFeedPaused:                  SeverityWarning,
+	EventAdminFeedResumed:                 SeverityInfo,
 	EventMFAChallengeRequested:            SeverityInfo,
 	EventMFAVerifySuccess:                 SeverityInfo,
 	EventMFAVerifyFailed:                  SeverityWarning,
@@ -114,7 +140,51 @@ var eventSeverity = map[string]string{
 	EventSCIMSoleOwnerProtected:           SeverityWarning,
 	EventSCIMExemptSuppressed:             SeverityWarning,
 	EventSCIMRateLimited:                  SeverityWarning,
+	EventSecurityEventsLeftOut:            SeverityWarning,
 }
+
+// actions holds the event types that record what a signed-in person did, a completed sign-in
+// included. EventWriter never drops them. Every other type can be caused by somebody who is
+// not signed in, or records an attempt that changed nothing or an identity provider's request,
+// except EventSecurityEventsLeftOut, which only the EventWriter itself stores.
+var actions = map[string]bool{
+	EventAuthLoginSuccess:                 true,
+	EventAuthAccountUnlocked:              true,
+	EventAuthPasswordChanged:              true,
+	EventAuthPasswordResetForced:          true,
+	EventAuthPasswordResetForcedCompleted: true,
+	EventAuthAPIKeyCreated:                true,
+	EventAdminUserDisabled:                true,
+	EventAdminUserEnabled:                 true,
+	EventAdminOrgTierChanged:              true,
+	EventAdminOrgSuspended:                true,
+	EventAdminOrgUnsuspended:              true,
+	EventAdminDeliveryRetried:             true,
+	EventAdminConfigReloaded:              true,
+	EventAdminBulkRetryTriggered:          true,
+	EventAdminReindexStarted:              true,
+	EventAdminFeedRunStarted:              true,
+	EventAdminFeedPaused:                  true,
+	EventAdminFeedResumed:                 true,
+	EventMFAVerifySuccess:                 true,
+	EventMFARememberDeviceIssued:          true,
+	EventMFARememberDeviceUsed:            true,
+	EventMFARecoveryCodesGenerated:        true,
+	EventMFARecoveryCodeUsed:              true,
+	EventMFAMethodEnrolled:                true,
+	EventMFAMethodRemoved:                 true,
+	EventMFAAllMethodsRemoved:             true,
+	EventMFAAdminReset:                    true,
+	EventMFAAdminRequireMember:            true,
+	EventMFAAdminUnrequireMember:          true,
+	EventMFAOrgRequireAllEnabled:          true,
+	EventMFAOrgRequireAllDisabled:         true,
+	EventSCIMTokenCreated:                 true,
+	EventSCIMTokenRotated:                 true,
+}
+
+// IsAction reports whether events of the type record what a signed-in person did.
+func IsAction(eventType string) bool { return actions[eventType] }
 
 // Severity returns the default severity level for the given event type.
 func Severity(eventType string) (string, bool) {

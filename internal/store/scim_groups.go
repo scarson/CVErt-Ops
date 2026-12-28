@@ -122,7 +122,23 @@ func (s *Store) ListSCIMGroups(ctx context.Context, orgID uuid.UUID) ([]generate
 	return rows, err
 }
 
-// UpdateSCIMGroup updates the display name and external ID of a SCIM group.
+// PatchSCIMGroup sets the display name and external ID of a SCIM group. An
+// attribute that is nil keeps its value.
+func (s *Store) PatchSCIMGroup(ctx context.Context, orgID uuid.UUID, id uuid.UUID, displayName, externalID *string) error {
+	params := generated.PatchSCIMGroupParams{ID: id, OrgID: orgID} //nolint:exhaustruct // set below
+	if displayName != nil {
+		params.DisplayName = sql.NullString{String: *displayName, Valid: true}
+	}
+	if externalID != nil {
+		params.ExternalID = sql.NullString{String: *externalID, Valid: true}
+	}
+	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		return q.PatchSCIMGroup(ctx, params)
+	})
+}
+
+// UpdateSCIMGroup updates the display name and external ID of a SCIM group. A nil
+// external ID clears it.
 func (s *Store) UpdateSCIMGroup(ctx context.Context, orgID uuid.UUID, id uuid.UUID, displayName string, externalID *string) error {
 	var extID sql.NullString
 	if externalID != nil {
@@ -160,16 +176,6 @@ func (s *Store) UpdateSCIMGroupMapping(ctx context.Context, orgID uuid.UUID, id 
 	})
 }
 
-// DeleteSCIMGroup deletes a SCIM group by ID. Members are cascade-deleted.
-func (s *Store) DeleteSCIMGroup(ctx context.Context, orgID uuid.UUID, id uuid.UUID) error {
-	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		return q.DeleteSCIMGroup(ctx, generated.DeleteSCIMGroupParams{
-			ID:    id,
-			OrgID: orgID,
-		})
-	})
-}
-
 // AddSCIMGroupMember adds a user to a SCIM group. Idempotent — duplicate adds are ignored.
 func (s *Store) AddSCIMGroupMember(ctx context.Context, scimGroupID, userID, orgID uuid.UUID) error {
 	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
@@ -181,7 +187,8 @@ func (s *Store) AddSCIMGroupMember(ctx context.Context, scimGroupID, userID, org
 	})
 }
 
-// RemoveSCIMGroupMember removes a user from a SCIM group.
+// RemoveSCIMGroupMember removes a user from a SCIM group. It changes no role;
+// SCIM requests use RemoveSCIMGroupMemberAndSetRole.
 func (s *Store) RemoveSCIMGroupMember(ctx context.Context, orgID uuid.UUID, scimGroupID, userID uuid.UUID) error {
 	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
 		return q.RemoveSCIMGroupMember(ctx, generated.RemoveSCIMGroupMemberParams{

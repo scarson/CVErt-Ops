@@ -1,0 +1,9 @@
+# HPE Aruba Networking security advisories, listed in the CSAF directory's
+# changes.csv (119 on 2026-12-10). The host publishes no provider metadata.
+name: hpe-aruba
+title: HPE Aruba Networking Security Advisories
+url: https://csaf.arubanetworking.hpe.com/changes.csv
+schedule: "0 */2 * * *"
+format: csaf
+csaf:
+  index: changes_csv

@@ -42,10 +42,17 @@ type securityFixture struct {
 	siteAdmin string            // access token of a site admin who is in no org
 }
 
+// newSecurityFixture builds a securityFixture over a new, empty test database.
 func newSecurityFixture(t *testing.T) *securityFixture {
 	t.Helper()
+	return newSecurityFixtureOn(t, testutil.NewTestDB(t))
+}
+
+// newSecurityFixtureOn builds a securityFixture over db, which a test passes
+// when it needs data in the database first, such as a clone of the corpus.
+func newSecurityFixtureOn(t *testing.T, db *testutil.TestDB) *securityFixture {
+	t.Helper()
 	ctx := context.Background()
-	db := testutil.NewTestDB(t)
 	const secret = "test-jwt-secret-openapi-security"
 
 	org, err := db.CreateOrg(ctx, "Security Conformance")
@@ -73,12 +80,12 @@ func newSecurityFixture(t *testing.T) *securityFixture {
 		if err != nil {
 			t.Fatalf("generate key: %v", err)
 		}
-		if _, err := db.CreateAPIKey(ctx, org.ID, owner.ID, hash, role, role, sql.NullTime{}); err != nil {
+		if _, err := db.CreateAPIKey(ctx, org.ID, owner.ID, hash, role, role, "full", sql.NullTime{}); err != nil {
 			t.Fatalf("create %s key: %v", role, err)
 		}
 		keys[role] = raw
 	}
-	session, err := auth.IssueAccessToken([]byte(secret), owner.ID, 1, 15*time.Minute)
+	session, err := auth.IssueAccessToken([]byte(secret), owner.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue owner token: %v", err)
 	}
@@ -89,7 +96,7 @@ func newSecurityFixture(t *testing.T) *securityFixture {
 	if err := db.SetFirstSiteAdmin(ctx, admin.ID); err != nil {
 		t.Fatalf("set site admin: %v", err)
 	}
-	siteAdmin, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, 15*time.Minute)
+	siteAdmin, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue site admin token: %v", err)
 	}
@@ -98,9 +105,24 @@ func newSecurityFixture(t *testing.T) *securityFixture {
 	// The test config leaves these per-user limits at zero, which refuses every request.
 	srv.cfg.MFAEmailOTPMaxPerHour = 100
 	srv.cfg.EmailVerificationMaxPerHour = 100
+	// Creating a webhook channel encrypts its signing secret with this key.
+	srv.cfg.SSOEncryptionKey = channelEncryptionKeyHex
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return &securityFixture{server: ts, api: srv, db: db, orgID: org.ID, keys: keys, session: session, siteAdmin: siteAdmin}
+}
+
+// makeOwnerSiteAdmin gives the site admin flag, which one user holds, to the org's owner.
+func (f *securityFixture) makeOwnerSiteAdmin(t *testing.T, ownerID uuid.UUID) {
+	t.Helper()
+	for _, query := range []string{
+		`UPDATE users SET is_site_admin = false WHERE id <> $1`,
+		`UPDATE users SET is_site_admin = true WHERE id = $1`,
+	} {
+		if _, err := f.db.DB().ExecContext(t.Context(), query, ownerID); err != nil {
+			t.Fatalf("move the site admin flag: %v", err)
+		}
+	}
 }
 
 // fillPath substitutes path parameters. IDs are random, so a request that passes
@@ -164,6 +186,9 @@ type declaredOperation struct {
 	schemes  []string
 	minRole  string
 	ownToken bool
+	// apiKeyScopes is x-api-key-scopes; hasAPIKeyScopes is false when the extension is absent.
+	apiKeyScopes    []string
+	hasAPIKeyScopes bool
 }
 
 // declaredOperations reads every operation's security from the served spec.
@@ -183,6 +208,13 @@ func declaredOperations(t *testing.T, handler http.Handler) []declaredOperation 
 			}
 			declared.minRole, _ = op["x-min-role"].(string)
 			declared.ownToken, _ = op["x-own-credential"].(bool)
+			var scopes []any
+			scopes, declared.hasAPIKeyScopes = op["x-api-key-scopes"].([]any)
+			declared.apiKeyScopes = []string{}
+			for _, scope := range scopes {
+				s, _ := scope.(string)
+				declared.apiKeyScopes = append(declared.apiKeyScopes, s)
+			}
 			ops = append(ops, declared)
 		}
 	}
@@ -289,6 +321,51 @@ func TestOpenAPISecurity_TableCoversEveryOperation(t *testing.T) {
 	}
 }
 
+// TestOpenAPISecurity_APIKeyScopesMatchEnforcement checks x-api-key-scopes on every operation
+// against what the server enforces: an operation that accepts no API key (public, its own
+// credential, or a browser session only) publishes no scope; one that accepts API keys
+// publishes full, and watch as well when its route is on the watch allow-list. Every
+// allow-list entry must be published on some operation, so a route the spec names
+// differently from the router fails here.
+func TestOpenAPISecurity_APIKeyScopesMatchEnforcement(t *testing.T) {
+	t.Parallel()
+	watchPublished := map[string]bool{}
+	for _, op := range declaredOperations(t, newOpenAPITestHandler(t)) {
+		if !op.hasAPIKeyScopes {
+			t.Errorf("%s: no x-api-key-scopes", op.name)
+			continue
+		}
+		want := []string{}
+		access, ok := operationAccess[op.name]
+		if !ok {
+			t.Errorf("%s: no operationAccess entry", op.name)
+			continue
+		}
+		if access.kind == accessAny && slices.Contains(op.schemes, bearerAuthScheme) {
+			want = append(want, apiKeyScopeFull)
+			method, path, _ := strings.Cut(op.name, " ")
+			if _, watch := watchScopeRoutes[method+" /api/v1"+path]; watch {
+				want = append(want, apiKeyScopeWatch)
+				watchPublished[method+" /api/v1"+path] = true
+			}
+		}
+		if !slices.Equal(op.apiKeyScopes, want) {
+			t.Errorf("%s: x-api-key-scopes = %q, want %q", op.name, op.apiKeyScopes, want)
+		}
+	}
+	for route := range watchScopeRoutes {
+		// The MCP endpoint is on the watch allow-list but deliberately not in the OpenAPI
+		// document: it is its own protocol, not a REST operation. TestMCPHTTP proves its access
+		// rules. Only that exact route is excepted, so every REST route stays covered.
+		if route == "POST "+mcpRoutePattern {
+			continue
+		}
+		if !watchPublished[route] {
+			t.Errorf("watchScopeRoutes has %s, which no operation publishes with the watch scope", route)
+		}
+	}
+}
+
 // TestOpenAPISecurity_SchemesDeclared verifies both served documents declare the
 // schemes operations refer to, and no API key scheme in a query parameter.
 func TestOpenAPISecurity_SchemesDeclared(t *testing.T) {
@@ -303,6 +380,10 @@ func TestOpenAPISecurity_SchemesDeclared(t *testing.T) {
 			bearer := schemes["bearerAuth"].(map[string]any)
 			if bearer["type"] != "http" || bearer["scheme"] != "bearer" {
 				t.Errorf("bearerAuth = %v, want http bearer", bearer)
+			}
+			// A client reading the scheme learns how a watch-scoped key is refused.
+			if desc, _ := bearer["description"].(string); !strings.Contains(desc, "403") || !strings.Contains(desc, "urn:cvert:error:key_scope") {
+				t.Errorf("bearerAuth description = %q, want it to name the 403 with problem type urn:cvert:error:key_scope", desc)
 			}
 			cookie := schemes["cookieAuth"].(map[string]any)
 			if cookie["type"] != "apiKey" || cookie["in"] != "cookie" || cookie["name"] != "access_token" {

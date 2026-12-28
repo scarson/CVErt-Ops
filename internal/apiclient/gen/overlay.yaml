@@ -1,0 +1,9 @@
+# ABOUTME: OpenAPI overlay applied before client generation: removes null from the enum list of nullable enums.
+# ABOUTME: Without it the generator emits a "<nil>" constant that Valid() accepts; the Go fields stay pointers.
+overlay: 1.0.0
+info:
+  title: Drop null from nullable enum value lists
+  version: 1.0.0
+actions:
+  - target: $..[?@.enum && @.type && @.type[1] == 'null'].enum[?@ == null]
+    remove: true

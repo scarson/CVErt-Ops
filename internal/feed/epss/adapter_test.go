@@ -9,13 +9,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/scarson/cvert-ops/internal/testutil/defaultlog"
+
+	"github.com/scarson/cvert-ops/internal/testutil/reroute"
 
 	"golang.org/x/time/rate"
 
@@ -177,8 +183,8 @@ func TestApply_SameDayCursorSkips(t *testing.T) {
 	}
 
 	// The returned cursor should be identical to the input (no work done).
-	if string(result) != string(cursorJSON) {
-		t.Errorf("Apply returned cursor %s, want unchanged %s", string(result), string(cursorJSON))
+	if string(result.Cursor) != string(cursorJSON) {
+		t.Errorf("Apply returned cursor %s, want unchanged %s", string(result.Cursor), string(cursorJSON))
 	}
 }
 
@@ -206,9 +212,7 @@ func makeEPSSGzip(t *testing.T, rows []string) []byte {
 func captureWarnings(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	var buf bytes.Buffer
-	origHandler := slog.Default().Handler()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
-	t.Cleanup(func() { slog.SetDefault(slog.New(origHandler)) })
+	defaultlog.Replace(t, slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	return &buf
 }
 
@@ -234,7 +238,7 @@ func TestApply_SkipsPoisonRows(t *testing.T) {
 	// Route all requests to the test server (Apply uses a hardcoded feedURL constant).
 	// The batch holding the poison row fails, so its rows are applied one at a time.
 	adapter := &Adapter{
-		client:      feed.WrapClientWithUA(&http.Client{Transport: &redirectTransport{target: srv.URL}}),
+		client:      feed.WrapClientWithUA(&http.Client{Transport: reroute.To(srv.URL)}),
 		rateLimiter: rate.NewLimiter(rate.Inf, 1),
 		batchSize:   3,
 		applyBatchFn: func(_ context.Context, _ *sql.DB, _ []scoreRow, _ time.Time) error {
@@ -255,7 +259,7 @@ func TestApply_SkipsPoisonRows(t *testing.T) {
 	}
 
 	// Verify cursor was returned.
-	if len(result) == 0 {
+	if len(result.Cursor) == 0 {
 		t.Fatal("expected non-empty cursor")
 	}
 
@@ -295,7 +299,7 @@ func TestApply_ContextEndsDuringRows_ReturnsError(t *testing.T) {
 	defer cancel()
 
 	adapter := &Adapter{
-		client:      feed.WrapClientWithUA(&http.Client{Transport: &redirectTransport{target: srv.URL}}),
+		client:      feed.WrapClientWithUA(&http.Client{Transport: reroute.To(srv.URL)}),
 		rateLimiter: rate.NewLimiter(rate.Inf, 1),
 		batchSize:   1,
 		applyBatchFn: func(ctx context.Context, _ *sql.DB, rows []scoreRow, _ time.Time) error {
@@ -316,8 +320,8 @@ func TestApply_ContextEndsDuringRows_ReturnsError(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("Apply error = %v, want context.Canceled", err)
 	}
-	if result != nil {
-		t.Errorf("Apply returned cursor %s, want nil for an interrupted run", result)
+	if result.Cursor != nil {
+		t.Errorf("Apply returned cursor %s, want nil for an interrupted run", result.Cursor)
 	}
 	if len(attempted) != 2 {
 		t.Errorf("attempted rows = %v, want the run to stop at the interrupted row", attempted)
@@ -347,7 +351,7 @@ func TestApply_ContextEndsDuringRowFallback_ReturnsError(t *testing.T) {
 	defer cancel()
 
 	adapter := &Adapter{
-		client:      feed.WrapClientWithUA(&http.Client{Transport: &redirectTransport{target: srv.URL}}),
+		client:      feed.WrapClientWithUA(&http.Client{Transport: reroute.To(srv.URL)}),
 		rateLimiter: rate.NewLimiter(rate.Inf, 1),
 		batchSize:   3,
 		applyBatchFn: func(_ context.Context, _ *sql.DB, _ []scoreRow, _ time.Time) error {
@@ -367,8 +371,8 @@ func TestApply_ContextEndsDuringRowFallback_ReturnsError(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("Apply error = %v, want context.Canceled", err)
 	}
-	if result != nil {
-		t.Errorf("Apply returned cursor %s, want nil for an interrupted run", result)
+	if result.Cursor != nil {
+		t.Errorf("Apply returned cursor %s, want nil for an interrupted run", result.Cursor)
 	}
 	if len(attempted) != 2 {
 		t.Errorf("attempted rows = %v, want the run to stop at the interrupted row", attempted)
@@ -407,7 +411,7 @@ func TestApply_AppliesRowsInBatches(t *testing.T) {
 
 	var batches [][]scoreRow
 	adapter := &Adapter{
-		client:      feed.WrapClientWithUA(&http.Client{Transport: &redirectTransport{target: srv.URL}}),
+		client:      feed.WrapClientWithUA(&http.Client{Transport: reroute.To(srv.URL)}),
 		rateLimiter: rate.NewLimiter(rate.Inf, 1),
 		batchSize:   3,
 		applyBatchFn: func(_ context.Context, _ *sql.DB, rows []scoreRow, _ time.Time) error {
@@ -455,7 +459,7 @@ func TestApply_AppliesFinalShortBatch(t *testing.T) {
 
 	var sizes []int
 	adapter := &Adapter{
-		client:      feed.WrapClientWithUA(&http.Client{Transport: &redirectTransport{target: srv.URL}}),
+		client:      feed.WrapClientWithUA(&http.Client{Transport: reroute.To(srv.URL)}),
 		rateLimiter: rate.NewLimiter(rate.Inf, 1),
 		batchSize:   2,
 		applyBatchFn: func(_ context.Context, _ *sql.DB, rows []scoreRow, _ time.Time) error {
@@ -472,52 +476,75 @@ func TestApply_AppliesFinalShortBatch(t *testing.T) {
 	}
 }
 
+// timedBody is a response body that fails once its request's context has ended, as a
+// body read from a connection does. The client's timeout ends that context.
+type timedBody struct {
+	io.Reader
+	ctx context.Context //nolint:containedctx // the request's context, which bounds the body
+}
+
+func (b timedBody) Read(p []byte) (int, error) {
+	if err := b.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return b.Reader.Read(p)
+}
+
+func (timedBody) Close() error { return nil }
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 // The feed client's timeout covers reading the response body. Applying rows
 // must not count against it, or a slow apply fails the download partway
-// through the file.
+// through the file. The clock is the bubble's, so only the slow apply takes time.
 func TestApply_SlowApplyDoesNotHitClientTimeout(t *testing.T) {
 	t.Parallel()
 
 	// Enough distinct rows that the compressed body is far larger than the
-	// buffers between the socket and the CSV reader.
+	// buffers between the body and the CSV reader.
 	rows := make([]string, 20000)
 	for i := range rows {
 		rows[i] = fmt.Sprintf("CVE-2024-%d,0.%05d,0.5", 10000+i, (i*7919)%100000)
 	}
 	body := makeEPSSGzip(t, rows)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/gzip")
-		w.Write(body) //nolint:errcheck,gosec // test helper
-	}))
-	defer srv.Close()
+	synctest.Test(t, func(t *testing.T) {
+		const clientTimeout = 300 * time.Millisecond
+		applied := 0
+		slept := false
+		adapter := &Adapter{
+			client: feed.WrapClientWithUA(&http.Client{
+				Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": {"application/gzip"}},
+						Body:       timedBody{Reader: bytes.NewReader(body), ctx: r.Context()},
+						Request:    r,
+					}, nil
+				}),
+				Timeout: clientTimeout,
+			}),
+			rateLimiter: rate.NewLimiter(rate.Inf, 1),
+			batchSize:   100,
+			applyBatchFn: func(_ context.Context, _ *sql.DB, rows []scoreRow, _ time.Time) error {
+				if !slept {
+					slept = true
+					time.Sleep(2 * clientTimeout)
+				}
+				applied += len(rows)
+				return nil
+			},
+		}
 
-	const clientTimeout = 300 * time.Millisecond
-	applied := 0
-	slept := false
-	adapter := &Adapter{
-		client: feed.WrapClientWithUA(&http.Client{
-			Transport: &redirectTransport{target: srv.URL},
-			Timeout:   clientTimeout,
-		}),
-		rateLimiter: rate.NewLimiter(rate.Inf, 1),
-		batchSize:   100,
-		applyBatchFn: func(_ context.Context, _ *sql.DB, rows []scoreRow, _ time.Time) error {
-			if !slept {
-				slept = true
-				time.Sleep(2 * clientTimeout)
-			}
-			applied += len(rows)
-			return nil
-		},
-	}
-
-	if _, err := adapter.Apply(context.Background(), nil, nil); err != nil {
-		t.Fatalf("Apply: %v", err)
-	}
-	if applied != len(rows) {
-		t.Errorf("applied %d rows, want %d", applied, len(rows))
-	}
+		if _, err := adapter.Apply(t.Context(), nil, nil); err != nil {
+			t.Fatalf("Apply: %v", err)
+		}
+		if applied != len(rows) {
+			t.Errorf("applied %d rows, want %d", applied, len(rows))
+		}
+	})
 }
 
 // latestScores keeps one score per CVE ID, the last one in the batch, which is
@@ -546,18 +573,6 @@ func TestLatestScores_KeepsLastScorePerCVE(t *testing.T) {
 	if len(ids) != len(scores) {
 		t.Errorf("len(ids) = %d, len(scores) = %d, want equal", len(ids), len(scores))
 	}
-}
-
-// redirectTransport routes all requests to the given target URL.
-type redirectTransport struct {
-	target string
-}
-
-func (t *redirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	newReq := req.Clone(req.Context())
-	newReq.URL.Scheme = "http"
-	newReq.URL.Host = strings.TrimPrefix(t.target, "http://")
-	return http.DefaultTransport.RoundTrip(newReq) //nolint:gosec // G704: test URL
 }
 
 // elapseLimiterTime moves the limiter's clock forward by d, so a test can observe
@@ -606,7 +621,7 @@ func TestApply_FailedRunSucceedsOnLaterAttempt(t *testing.T) {
 
 			interruptNextApply := !tc.failDownload
 			var applied []string
-			adapter := New(&http.Client{Transport: &redirectTransport{target: srv.URL}})
+			adapter := New(&http.Client{Transport: reroute.To(srv.URL)})
 			adapter.applyBatchFn = func(_ context.Context, _ *sql.DB, rows []scoreRow, _ time.Time) error {
 				if interruptNextApply {
 					interruptNextApply = false
@@ -626,11 +641,11 @@ func TestApply_FailedRunSucceedsOnLaterAttempt(t *testing.T) {
 
 			elapseLimiterTime(adapter.rateLimiter, minDownloadInterval)
 
-			cursor, err := adapter.Apply(context.Background(), nil, nil)
+			result, err := adapter.Apply(context.Background(), nil, nil)
 			if err != nil {
 				t.Fatalf("second Apply: %v", err)
 			}
-			if len(cursor) == 0 {
+			if len(result.Cursor) == 0 {
 				t.Error("second Apply returned an empty cursor")
 			}
 			if len(applied) != 1 || applied[0] != "CVE-2024-0001" {
@@ -662,7 +677,7 @@ func TestApply_SkipsRowsWithMalformedCVEID(t *testing.T) {
 	defer srv.Close()
 
 	var applied []string
-	adapter := New(&http.Client{Transport: &redirectTransport{target: srv.URL}})
+	adapter := New(&http.Client{Transport: reroute.To(srv.URL)})
 	adapter.applyBatchFn = func(_ context.Context, _ *sql.DB, rows []scoreRow, _ time.Time) error {
 		for _, r := range rows {
 			applied = append(applied, r.cveID)
@@ -670,11 +685,11 @@ func TestApply_SkipsRowsWithMalformedCVEID(t *testing.T) {
 		return nil
 	}
 
-	cursor, err := adapter.Apply(context.Background(), nil, nil)
+	result, err := adapter.Apply(context.Background(), nil, nil)
 	if err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
-	if len(cursor) == 0 {
+	if len(result.Cursor) == 0 {
 		t.Error("Apply returned an empty cursor")
 	}
 	if fmt.Sprint(applied) != fmt.Sprint([]string{"CVE-2024-0001", "CVE-2024-0002"}) {
@@ -709,7 +724,7 @@ func TestApply_SkipsRowsWithScoreOutsideProbabilityRange(t *testing.T) {
 	defer srv.Close()
 
 	var applied []scoreRow
-	adapter := New(&http.Client{Transport: &redirectTransport{target: srv.URL}})
+	adapter := New(&http.Client{Transport: reroute.To(srv.URL)})
 	adapter.applyBatchFn = func(_ context.Context, _ *sql.DB, rows []scoreRow, _ time.Time) error {
 		applied = append(applied, rows...)
 		return nil
@@ -783,7 +798,7 @@ func TestApply_DatabaseOutage_FailsRunAndLaterAttemptSucceeds(t *testing.T) {
 	var attemptedDuringOutage []string
 	var applied []string
 
-	adapter := New(&http.Client{Transport: &redirectTransport{target: srv.URL}})
+	adapter := New(&http.Client{Transport: reroute.To(srv.URL)})
 	adapter.applyBatchFn = func(_ context.Context, _ *sql.DB, rows []scoreRow, _ time.Time) error {
 		if outage {
 			return errConnLost
@@ -798,12 +813,12 @@ func TestApply_DatabaseOutage_FailsRunAndLaterAttemptSucceeds(t *testing.T) {
 		return errConnLost
 	}
 
-	cursor, err := adapter.Apply(context.Background(), nil, nil)
+	result, err := adapter.Apply(context.Background(), nil, nil)
 	if !errors.Is(err, errConnLost) {
 		t.Fatalf("Apply during the outage: error = %v, want %v", err, errConnLost)
 	}
-	if cursor != nil {
-		t.Errorf("Apply during the outage returned cursor %s, want nil", cursor)
+	if result.Cursor != nil {
+		t.Errorf("Apply during the outage returned cursor %s, want nil", result.Cursor)
 	}
 	if len(attemptedDuringOutage) != 1 {
 		t.Errorf("rows attempted during the outage = %v, want the run to stop at the first", attemptedDuringOutage)
@@ -815,11 +830,11 @@ func TestApply_DatabaseOutage_FailsRunAndLaterAttemptSucceeds(t *testing.T) {
 	outage = false
 	elapseLimiterTime(adapter.rateLimiter, minDownloadInterval)
 
-	cursor, err = adapter.Apply(context.Background(), nil, nil)
+	result, err = adapter.Apply(context.Background(), nil, nil)
 	if err != nil {
 		t.Fatalf("Apply after the outage: %v", err)
 	}
-	if len(cursor) == 0 {
+	if len(result.Cursor) == 0 {
 		t.Error("Apply after the outage returned an empty cursor")
 	}
 	if len(applied) != 2 {
@@ -839,7 +854,7 @@ func TestApply_RetrySoonerThanDownloadInterval_DoesNotDownload(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	adapter := New(&http.Client{Transport: &redirectTransport{target: srv.URL}})
+	adapter := New(&http.Client{Transport: reroute.To(srv.URL)})
 
 	if _, err := adapter.Apply(context.Background(), nil, nil); err == nil {
 		t.Fatal("first Apply: expected the HTTP 500 to fail the run")
@@ -873,5 +888,28 @@ func TestNullByteStripping(t *testing.T) {
 	empty := feed.StripNullBytes("\x00\x00")
 	if empty != "" {
 		t.Errorf("StripNullBytes all-null = %q, want empty", empty)
+	}
+}
+
+// A file without a row of scores is not a day on which nothing changed.
+func TestApply_FileWithoutRowsFails(t *testing.T) {
+	t.Parallel()
+	body := makeEPSSGzip(t, nil)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) }))
+	defer srv.Close()
+	adapter := New(&http.Client{Transport: reroute.To(srv.URL)})
+	if result, err := adapter.Apply(context.Background(), nil, nil); err == nil || result.Cursor != nil {
+		t.Errorf("Apply = cursor %s, error %v; want a failure without a cursor", result.Cursor, err)
+	}
+}
+
+// A file over the size limit fails with an error that says so, not as a broken gzip file.
+func TestApply_FileOverTheSizeLimitSaysSo(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(make([]byte, 51<<20)) }))
+	defer srv.Close()
+	adapter := New(&http.Client{Transport: reroute.To(srv.URL)})
+	if _, err := adapter.Apply(context.Background(), nil, nil); !errors.Is(err, feed.ErrBodyTooLarge) {
+		t.Errorf("Apply error = %v, want %v", err, feed.ErrBodyTooLarge)
 	}
 }

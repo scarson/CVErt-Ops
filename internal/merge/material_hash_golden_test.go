@@ -47,6 +47,7 @@ func goldenCorpusHashes(t *testing.T) map[string]string {
 }
 
 func TestMaterialHash_GoldenCorpusMatchesPins(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile(goldenHashPinsPath)
 	if err != nil {
 		t.Fatalf("read pins: %v", err)
@@ -57,6 +58,14 @@ func TestMaterialHash_GoldenCorpusMatchesPins(t *testing.T) {
 	}
 
 	got := goldenCorpusHashes(t)
+
+	// CVE-2023-23752 is in KEV without known ransomware use, so
+	// kev_ransomware_use adds nothing to its hash input. Held here, outside the
+	// pins file, so rewriting the pins cannot move it unnoticed.
+	const kevWithoutRansomware = "02e9253b94effc9ff074f025be62c786eca3b86ac20acf27eaace580f0418734"
+	if h := got["CVE-2023-23752"]; h != kevWithoutRansomware {
+		t.Errorf("CVE-2023-23752: material_hash = %s, want %s", h, kevWithoutRansomware)
+	}
 
 	// UPDATE_GOLDEN_HASHES=1 rewrites the pins, for a change that means to move them.
 	if os.Getenv("UPDATE_GOLDEN_HASHES") == "1" {

@@ -28,6 +28,21 @@ func TestWithBypassTx_SetsSessionVar(t *testing.T) {
 	if err != nil {
 		t.Fatalf("HasPendingOrRunningJob via Store (bypass): %v", err)
 	}
+
+	// The superuser pool ignores RLS, so the call above passes whatever the
+	// bypass sets. The application role sees an org_members row with no org
+	// context only through the bypass: GetOrgMemberRoleAndStatus reads it in
+	// withBypassTx and returns nil when RLS hides the row.
+	org := s.MustCreateOrg(t, ctx, "BypassOrg")
+	user := s.MustCreateUser(t, ctx, "bypass-user@example.com", "Bypass User", "", 0)
+	s.MustCreateOrgMember(t, ctx, org.ID, user.ID, "admin")
+	member, err := s.AppStore.GetOrgMemberRoleAndStatus(ctx, org.ID, user.ID)
+	if err != nil {
+		t.Fatalf("AppStore.GetOrgMemberRoleAndStatus: %v", err)
+	}
+	if member == nil || member.Role != "admin" {
+		t.Errorf("app role through the bypass read member %+v, want role admin", member)
+	}
 }
 
 // ── withOrgRawTx / withOrgTx ──────────────────────────────────────────────────
@@ -56,14 +71,8 @@ func TestWithOrgTx_RLSEnforced(t *testing.T) {
 	if err != nil {
 		t.Fatalf("setup: CreateUser orgtx2: %v", err)
 	}
-	err = s.CreateOrgMember(ctx, org1.ID, u1.ID, "member")
-	if err != nil {
-		t.Fatalf("setup: CreateOrgMember org1/u1: %v", err)
-	}
-	err = s.CreateOrgMember(ctx, org2.ID, u2.ID, "member")
-	if err != nil {
-		t.Fatalf("setup: CreateOrgMember org2/u2: %v", err)
-	}
+	s.MustCreateOrgMember(t, ctx, org1.ID, u1.ID, "member")
+	s.MustCreateOrgMember(t, ctx, org2.ID, u2.ID, "member")
 
 	// ListOrgMembers uses withOrgTx internally (sqlc queries).
 	members, err := s.AppStore.ListOrgMembers(ctx, org1.ID)
@@ -178,14 +187,8 @@ func TestWorkerTx_BypassRLSEnabled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("setup: CreateUser wtx2: %v", err)
 	}
-	err = s.CreateOrgMember(ctx, org1.ID, u1.ID, "member")
-	if err != nil {
-		t.Fatalf("setup: CreateOrgMember org1/u1: %v", err)
-	}
-	err = s.CreateOrgMember(ctx, org2.ID, u2.ID, "member")
-	if err != nil {
-		t.Fatalf("setup: CreateOrgMember org2/u2: %v", err)
-	}
+	s.MustCreateOrgMember(t, ctx, org1.ID, u1.ID, "member")
+	s.MustCreateOrgMember(t, ctx, org2.ID, u2.ID, "member")
 
 	var count int
 	err = s.AppStore.WorkerTx(ctx, func(tx pgx.Tx) error {

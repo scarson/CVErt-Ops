@@ -16,6 +16,9 @@ import (
 // SCIMConfigRow is the SCIM config record returned by store methods.
 type SCIMConfigRow = generated.ScimConfig
 
+// SCIMTokenConfigRow is the SCIM config found by bearer token, with whether its org is suspended.
+type SCIMTokenConfigRow = generated.GetSCIMConfigByTokenHashRow
+
 // CreateSCIMConfig inserts a new SCIM config for an org.
 // Returns error if org already has a config (UNIQUE constraint on org_id).
 func (s *Store) CreateSCIMConfig(ctx context.Context, orgID, ssoConnID uuid.UUID, enabled bool, tokenHash, tokenPrefix, defaultRole string) (*SCIMConfigRow, error) {
@@ -61,8 +64,8 @@ func (s *Store) GetSCIMConfig(ctx context.Context, orgID uuid.UUID) (*SCIMConfig
 // LookupSCIMConfigByTokenHash finds a SCIM config by bearer token hash.
 // Uses bypass RLS — called from SCIM auth middleware before org context is established.
 // Returns (nil, nil) if not found.
-func (s *Store) LookupSCIMConfigByTokenHash(ctx context.Context, tokenHash string) (*SCIMConfigRow, error) {
-	var result *SCIMConfigRow
+func (s *Store) LookupSCIMConfigByTokenHash(ctx context.Context, tokenHash string) (*SCIMTokenConfigRow, error) {
+	var result *SCIMTokenConfigRow
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
 		row, err := q.GetSCIMConfigByTokenHash(ctx, tokenHash)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -102,15 +105,22 @@ func (s *Store) LookupSCIMConfigBySSOConnectionID(ctx context.Context, ssoConnID
 	return result, nil
 }
 
-// UpdateSCIMConfig updates the enabled flag and default role for an org's SCIM config.
-func (s *Store) UpdateSCIMConfig(ctx context.Context, orgID uuid.UUID, enabled bool, defaultRole string) error {
-	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		return q.UpdateSCIMConfig(ctx, generated.UpdateSCIMConfigParams{
-			OrgID:       orgID,
-			Enabled:     enabled,
-			DefaultRole: defaultRole,
+// UpdateSCIMConfig applies edit to the org's SCIM config and returns it as it was before and
+// after, or (nil, nil, nil) if the org has none (see editRow). edit changes Enabled and
+// DefaultRole in place.
+func (s *Store) UpdateSCIMConfig(ctx context.Context, orgID uuid.UUID, edit func(cfg *SCIMConfigRow) error) (before, after *SCIMConfigRow, err error) {
+	return editRow(ctx, s, orgID, "scim config",
+		func(q *generated.Queries) (SCIMConfigRow, error) {
+			return q.GetSCIMConfigForUpdate(ctx, orgID)
+		},
+		edit,
+		func(q *generated.Queries, cfg *SCIMConfigRow) (SCIMConfigRow, error) {
+			return q.UpdateSCIMConfig(ctx, generated.UpdateSCIMConfigParams{
+				OrgID:       orgID,
+				Enabled:     cfg.Enabled,
+				DefaultRole: cfg.DefaultRole,
+			})
 		})
-	})
 }
 
 // RotateSCIMToken replaces the token hash and prefix for an org's SCIM config.

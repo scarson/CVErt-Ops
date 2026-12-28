@@ -1,7 +1,7 @@
 // ABOUTME: Tests for the reset password page view.
 // ABOUTME: Covers form rendering, client-side validation, success/error states, and missing token.
 
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
@@ -9,14 +9,10 @@ import { nextTick } from 'vue'
 const mockPush = vi.fn<(...args: unknown[]) => unknown>()
 const mockRouteQuery = { token: undefined as string | undefined }
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => { query: typeof mockRouteQuery }>(() => ({ query: mockRouteQuery })),
   useRouter: vi.fn<() => { push: typeof mockPush }>(() => ({ push: mockPush })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 vi.mock('@/lib/api/client', () => ({
@@ -28,9 +24,6 @@ vi.mock('@/lib/api/client', () => ({
 
 import { useAuthStore } from '@/stores/auth'
 import ResetPasswordView from '@/views/ResetPasswordView.vue'
-
-const mockFetch = vi.fn<(...args: unknown[]) => unknown>()
-vi.stubGlobal('fetch', mockFetch)
 
 async function mountResetPassword() {
   return mount(ResetPasswordView)
@@ -102,6 +95,25 @@ describe('ResetPasswordView', () => {
       await flushPromises()
 
       expect(wrapper.text()).toContain('Passwords do not match')
+      expect(auth.resetPassword).not.toHaveBeenCalled()
+
+      await wrapper.find('#confirm-password').setValue('new-password-1234567')
+      expect(wrapper.text()).not.toContain('Passwords do not match')
+    })
+
+    // The browser's own check of minlength skips a value that a password manager filled in.
+    it('says the minimum length before it asks the server', async () => {
+      const auth = useAuthStore()
+      vi.spyOn(auth, 'resetPassword')
+      const wrapper = await mountResetPassword()
+      expect(wrapper.get('#password').attributes('minlength')).toBe('16')
+
+      await wrapper.find('#password').setValue('fifteen-chars-x')
+      await wrapper.find('#confirm-password').setValue('fifteen-chars-x')
+      await wrapper.find('form').trigger('submit')
+      await flushPromises()
+
+      expect(wrapper.get('[role="alert"]').text()).toBe('Password must be at least 16 characters')
       expect(auth.resetPassword).not.toHaveBeenCalled()
     })
   })

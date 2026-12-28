@@ -4,6 +4,8 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import client from '@/lib/api/client'
+import { problemMessage } from '@/lib/api/problems'
+import { feedHealth, type FeedHealth } from '@/lib/feedHealth'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Loader2, Building2, Users, Activity, AlertTriangle } from 'lucide-vue-next'
 import { RouterLink } from 'vue-router'
@@ -13,8 +15,12 @@ interface DashboardData {
   orgHasMore: boolean
   userCount: number
   userHasMore: boolean
+  feedCount: number
+  enabledFeeds: number
   healthyFeeds: number
   failingFeeds: number
+  neverSyncedFeeds: number
+  pausedFeeds: number
   failedDeliveryCount: number
   failedDeliveryHasMore: boolean
 }
@@ -24,6 +30,7 @@ const loading = ref(true)
 const error = ref('')
 
 async function fetchDashboard() {
+  const fallback = 'Failed to load dashboard data.'
   loading.value = true
   error.value = ''
 
@@ -37,27 +44,31 @@ async function fetchDashboard() {
     ])
 
     if (orgsResult.error || usersResult.error || feedsResult.error || deliveriesResult.error) {
-      error.value = 'Failed to load dashboard data.'
+      const problem = orgsResult.error ?? usersResult.error ?? feedsResult.error ?? deliveriesResult.error
+      error.value = problemMessage(problem, fallback)
       loading.value = false
       return
     }
 
-    const feeds = feedsResult.data.items
-    const healthy = feeds.filter((f) => f.consecutive_failures === 0).length
-    const failing = feeds.filter((f) => f.consecutive_failures > 0).length
+    const feeds = feedsResult.data.items.map(feedHealth)
+    const countOf = (health: FeedHealth) => feeds.filter((f) => f === health).length
 
     data.value = {
       orgCount: orgsResult.data.items.length,
       orgHasMore: !!orgsResult.data.next_cursor,
       userCount: usersResult.data.items.length,
       userHasMore: !!usersResult.data.next_cursor,
-      healthyFeeds: healthy,
-      failingFeeds: failing,
+      feedCount: feeds.length,
+      enabledFeeds: feeds.length - countOf('Paused'),
+      healthyFeeds: countOf('Healthy'),
+      failingFeeds: countOf('Failing'),
+      neverSyncedFeeds: countOf('Never Synced'),
+      pausedFeeds: countOf('Paused'),
       failedDeliveryCount: deliveriesResult.data.items.length,
       failedDeliveryHasMore: !!deliveriesResult.data.next_cursor,
     }
   } catch {
-    error.value = 'Failed to load dashboard data.'
+    error.value = fallback
   } finally {
     loading.value = false
   }
@@ -123,12 +134,24 @@ onMounted(fetchDashboard)
             </CardHeader>
             <CardContent>
               <div class="text-2xl font-bold">
-                {{ data.healthyFeeds }} / {{ data.healthyFeeds + data.failingFeeds }}
+                {{ data.healthyFeeds }} / {{ data.enabledFeeds }}
               </div>
+              <p v-if="data.feedCount === 0" class="text-xs text-muted-foreground">No feed data yet</p>
               <p v-if="data.failingFeeds > 0" class="text-xs text-destructive">
                 {{ data.failingFeeds }} failing
               </p>
-              <p v-else class="text-xs text-muted-foreground">All healthy</p>
+              <p v-if="data.neverSyncedFeeds > 0" class="text-xs text-muted-foreground">
+                {{ data.neverSyncedFeeds }} never synced
+              </p>
+              <p
+                v-if="data.enabledFeeds > 0 && data.healthyFeeds === data.enabledFeeds"
+                class="text-xs text-muted-foreground"
+              >
+                All healthy
+              </p>
+              <p v-if="data.pausedFeeds > 0" class="text-xs text-muted-foreground">
+                {{ data.pausedFeeds }} paused
+              </p>
             </CardContent>
           </Card>
         </RouterLink>

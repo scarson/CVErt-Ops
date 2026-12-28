@@ -1,6 +1,6 @@
 # Proposal: unfixed Red Hat package states for the version check
 
-**Status:** proposed 2026-11-13, for Sam's decision. Option A (section 2) was built on 2026-11-13 at Sam's decision. Option B is not built.
+**Status:** proposed 2026-11-13, for Sam's decision. Option A (section 2) was built on 2026-11-13 at Sam's decision. Option B is not built. Since 2026-12-11, Red Hat package states are displayed, without changing version check verdicts, in the fix status per distribution release view (`GET /api/v1/cves/{cve_id}/fix-status` and the CVE detail page; plan `dev/plans/2026-12-10-distribution-fix-status-plan.md`).
 
 **Context:** the version check endpoint (design: `dev/plans/2026-11-08-version-check-endpoint-design.md`; section 6, "Distros whose feeds list fixes only", records the gap this proposal addresses). For Red Hat, AlmaLinux, Rocky Linux, Alpine, SUSE and openSUSE, the stored package rows list issued fixes only, so the data cannot show a package that the distribution reports affected and has not fixed. For those distros, a clean result only means "no published fix is missing". This proposal asks whether Red Hat's own per-package states can fill the gap for RHEL, so that a RHEL item can earn `not_affected`.
 

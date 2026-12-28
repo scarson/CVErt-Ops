@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/scarson/cvert-ops/internal/secure"
 	"github.com/scarson/cvert-ops/internal/store"
 )
 
@@ -130,17 +131,52 @@ func (srv *Server) adminPatchOrgHandler(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
+	var events []secure.Event
 	updated, err := srv.store.AdminPatchOrg(r.Context(), orgID, store.AdminPatchOrgParams{
 		Tier:    body.Tier,
 		Suspend: body.Suspend,
+		Events: func(patched *store.AdminPatchedOrg) []store.InsertSecurityEventParams {
+			events = orgPatchEvents(r, patched)
+			params := make([]store.InsertSecurityEventParams, len(events))
+			for i, event := range events {
+				params[i] = event.StoreParams()
+			}
+			return params
+		},
 	})
+	if errors.Is(err, sql.ErrNoRows) {
+		writeProblem(w, http.StatusNotFound, "organization not found")
+		return
+	}
 	if err != nil {
 		slog.ErrorContext(r.Context(), "admin patch org", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	srv.eventWriter.Stored(events...)
+	// The next request in the org gets its tier's limits, not the cached ones.
+	srv.tierCache.Invalidate(orgID)
 
-	writeJSON(w, http.StatusOK, toAdminOrgResponse(updated))
+	writeJSON(w, http.StatusOK, toAdminOrgResponse(&updated.AdminOrgRow))
+}
+
+// orgPatchEvents returns the security events for what a site admin's patch changed in an org.
+func orgPatchEvents(r *http.Request, patched *store.AdminPatchedOrg) []secure.Event {
+	var events []secure.Event
+	if patched.PreviousTier != "" {
+		events = append(events, actionEvent(r, secure.EventAdminOrgTierChanged, &patched.ID, map[string]any{
+			"previous_tier": patched.PreviousTier,
+			"tier":          patched.Tier,
+		}))
+	}
+	if patched.SuspensionChanged {
+		eventType := secure.EventAdminOrgUnsuspended
+		if patched.SuspendedAt != nil {
+			eventType = secure.EventAdminOrgSuspended
+		}
+		events = append(events, actionEvent(r, eventType, &patched.ID, nil))
+	}
+	return events
 }
 
 // adminOrgUsageHandler handles GET /api/v1/admin/orgs/{org_id}/usage.

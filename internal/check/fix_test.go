@@ -4,6 +4,7 @@ package check
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -360,10 +361,13 @@ func TestFixMajor(t *testing.T) {
 		{"vx1", "1.0", "unknown"},
 		{"", "1.0", "unknown"},
 	}
-	for _, tc := range tests {
-		if got := fixMajorOf(tc.version, tc.fix); got != tc.want {
-			t.Errorf("fixMajorOf(%q, %q) = %q, want %q", tc.version, tc.fix, got, tc.want)
-		}
+	for i, tc := range tests {
+		t.Run(fmt.Sprintf("%02d", i), func(t *testing.T) {
+			t.Parallel()
+			if got := fixMajorOf(tc.version, tc.fix); got != tc.want {
+				t.Errorf("fixMajorOf(%q, %q) = %q, want %q", tc.version, tc.fix, got, tc.want)
+			}
+		})
 	}
 }
 

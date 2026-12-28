@@ -2,11 +2,15 @@
 <!-- ABOUTME: Handles invite-only mode errors and auto-logs in after successful registration. -->
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
-import { RouterLink, useRouter } from 'vue-router'
+import { computed, ref, onMounted } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { useCheckedMessage } from '@/composables/useCheckedMessage'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
+import { problemMessage } from '@/lib/api/problems'
 import type { components } from '@/lib/api/schema'
+import { MIN_PASSWORD_LENGTH, validateNewPassword } from '@/lib/password'
+import { forgetRememberedRedirect, redirectFrom, signInWithProvider, withRedirect } from '@/lib/signInRedirect'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -15,12 +19,17 @@ import { Separator } from '@/components/ui/separator'
 import { Github } from 'lucide-vue-next'
 
 const auth = useAuthStore()
+const route = useRoute()
 const router = useRouter()
+
+const redirect = computed(() => redirectFrom(route.query))
 
 const email = ref('')
 const password = ref('')
 const confirmPassword = ref('')
 const displayName = ref('')
+const passwordError = ref('')
+// Why the registration was refused.
 const error = ref('')
 const submitting = ref(false)
 const githubEnabled = ref(false)
@@ -36,13 +45,13 @@ onMounted(async () => {
   }
 })
 
+const checkPasswords = () => validateNewPassword(password.value, confirmPassword.value)
+useCheckedMessage(passwordError, checkPasswords)
+
 async function onSubmit() {
   error.value = ''
-
-  if (password.value !== confirmPassword.value) {
-    error.value = 'Passwords do not match'
-    return
-  }
+  passwordError.value = checkPasswords()
+  if (passwordError.value) return
 
   submitting.value = true
 
@@ -63,7 +72,7 @@ async function onSubmit() {
       } else if (response?.status === 403) {
         error.value = 'Registration is invite-only'
       } else {
-        error.value = 'Registration failed'
+        error.value = problemMessage(apiError, 'Registration failed')
       }
       return
     }
@@ -71,21 +80,15 @@ async function onSubmit() {
     // Auto-login after successful registration.
     const result = await auth.login(email.value, password.value)
     if (result.success) {
-      router.push('/create-org')
+      forgetRememberedRedirect()
+      // The router sends a user without an organization on to creating one. The first user has one.
+      router.push(redirect.value ?? '/cves')
     } else {
       error.value = result.error ?? 'Login failed after registration'
     }
   } finally {
     submitting.value = false
   }
-}
-
-function registerWithGitHub() {
-  window.location.href = '/api/v1/auth/oauth/github'
-}
-
-function registerWithGoogle() {
-  window.location.href = '/api/v1/auth/oauth/google'
 }
 </script>
 
@@ -114,6 +117,7 @@ function registerWithGoogle() {
           <Input
             id="display-name"
             v-model="displayName"
+            maxlength="255"
             type="text"
             placeholder="Optional"
             autocomplete="name"
@@ -127,11 +131,13 @@ function registerWithGoogle() {
             type="password"
             placeholder="Enter your password"
             required
+            :minlength="MIN_PASSWORD_LENGTH"
             autocomplete="new-password"
-            :aria-invalid="!!error || undefined"
-            :aria-describedby="error ? 'register-error' : undefined"
+            :aria-invalid="!!(passwordError || error) || undefined"
+            :aria-describedby="passwordError ? 'password-error password-hint' : error ? 'register-error password-hint' : 'password-hint'"
           />
-          <p class="text-xs text-muted-foreground">16+ characters</p>
+          <p v-if="passwordError" id="password-error" class="text-sm text-destructive" role="alert">{{ passwordError }}</p>
+          <p id="password-hint" class="text-xs text-muted-foreground">{{ MIN_PASSWORD_LENGTH }}+ characters</p>
         </div>
         <div class="space-y-2">
           <Label for="confirm-password">Confirm password</Label>
@@ -142,8 +148,8 @@ function registerWithGoogle() {
             placeholder="Confirm your password"
             required
             autocomplete="new-password"
-            :aria-invalid="!!error || undefined"
-            :aria-describedby="error ? 'register-error' : undefined"
+            :aria-invalid="!!(passwordError || error) || undefined"
+            :aria-describedby="passwordError ? 'password-error' : error ? 'register-error' : undefined"
           />
         </div>
 
@@ -162,11 +168,11 @@ function registerWithGoogle() {
         </div>
 
         <div class="flex gap-3" :class="githubEnabled && googleEnabled ? 'grid grid-cols-2' : ''">
-          <Button v-if="githubEnabled" variant="outline" type="button" class="flex-1" @click="registerWithGitHub">
+          <Button v-if="githubEnabled" variant="outline" type="button" class="flex-1" @click="signInWithProvider('github', redirect)">
             <Github class="mr-2 size-4" aria-hidden="true" />
             GitHub
           </Button>
-          <Button v-if="googleEnabled" variant="outline" type="button" class="flex-1" @click="registerWithGoogle">
+          <Button v-if="googleEnabled" variant="outline" type="button" class="flex-1" @click="signInWithProvider('google', redirect)">
             Google
           </Button>
         </div>
@@ -174,7 +180,7 @@ function registerWithGoogle() {
 
       <p class="mt-6 text-center text-sm text-muted-foreground">
         Already have an account?
-        <RouterLink to="/login" class="font-medium text-foreground underline underline-offset-4 hover:text-primary">
+        <RouterLink :to="withRedirect('/login', redirect)" class="font-medium text-foreground underline underline-offset-4 hover:text-primary">
           Log in
         </RouterLink>
       </p>

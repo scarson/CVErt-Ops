@@ -7,8 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
-	"os"
 	"sort"
 
 	"golang.org/x/time/rate"
@@ -40,7 +40,8 @@ type ArchivePager struct {
 	PageSize   int
 	// IsEntry reports whether an archive entry holds a record.
 	IsEntry func(name string) bool
-	// Parse reads one entry. An error or nil patch skips the entry.
+	// Parse reads one entry. An entry that gives an error is left out of the page and
+	// counted as unreadable.
 	Parse func(entry *zip.File) (*CanonicalPatch, error)
 
 	archive *downloadedArchive
@@ -48,7 +49,8 @@ type ArchivePager struct {
 
 // ArchivePage is one page of an archive.
 type ArchivePage struct {
-	Patches []CanonicalPatch
+	Patches    []CanonicalPatch
+	Unreadable UnreadableRecords
 	// Last is the name of the last entry this page read; the next page resumes
 	// after it.
 	Last string
@@ -58,12 +60,13 @@ type ArchivePage struct {
 
 // downloadedArchive is an archive held between the pages of one job.
 type downloadedArchive struct {
-	file    *os.File
+	file    *TempFile
 	entries []*zip.File // record entries, sorted by name
 }
 
 // Page returns the next page of record entries whose names sort after
-// resumeAfter. An empty resumeAfter starts a new read on a fresh download.
+// resumeAfter. An empty resumeAfter starts a new read on a fresh download. A page with
+// too many unreadable entries ends at the last of them.
 func (p *ArchivePager) Page(ctx context.Context, resumeAfter string) (*ArchivePage, error) {
 	if p.PageSize < 1 {
 		return nil, fmt.Errorf("%s: archive page size %d is below 1", p.SourceName, p.PageSize)
@@ -84,13 +87,13 @@ func (p *ArchivePager) Page(ctx context.Context, resumeAfter string) (*ArchivePa
 	i := sort.Search(len(entries), func(k int) bool { return entries[k].Name > resumeAfter })
 
 	page := &ArchivePage{Last: resumeAfter}
-	for ; i < len(entries) && len(page.Patches) < p.PageSize; i++ {
-		page.add(p.Parse(entries[i]))
+	for ; i < len(entries) && len(page.Patches) < p.PageSize && !page.Unreadable.TooMany(); i++ {
+		p.readEntry(page, entries[i])
 	}
 	// Keep entries with the same name on one page: the next page starts after the
 	// name, so a duplicate left behind would be skipped.
 	for ; i > 0 && i < len(entries) && entries[i].Name == entries[i-1].Name; i++ {
-		page.add(p.Parse(entries[i]))
+		p.readEntry(page, entries[i])
 	}
 	if i > 0 {
 		page.Last = entries[i-1].Name
@@ -105,14 +108,21 @@ func (p *ArchivePager) Page(ctx context.Context, resumeAfter string) (*ArchivePa
 	return page, nil
 }
 
-// add appends a parsed entry, skipping malformed or empty ones so one bad entry
+// readEntry parses an entry into the page. One that cannot be read is counted, so that it
 // does not abort the read.
-func (page *ArchivePage) add(patch *CanonicalPatch, err error) {
-	if err != nil || patch == nil {
+func (p *ArchivePager) readEntry(page *ArchivePage, entry *zip.File) {
+	patch, err := p.Parse(entry)
+	if err != nil {
+		page.Unreadable.Add(slog.Default(), "skipping unreadable archive entry", err,
+			"feed", p.SourceName, "entry", CutForLog(entry.Name))
 		return
 	}
 	page.Patches = append(page.Patches, *patch)
 }
+
+// ErrNoRecords says that an archive has no entry for a record. A layout that changed
+// upstream looks like that, and read as an empty feed it would go unnoticed.
+var ErrNoRecords = errors.New("the archive holds no records")
 
 // download fetches the archive to a temp file and indexes its record entries.
 func (p *ArchivePager) download(ctx context.Context) error {
@@ -128,14 +138,13 @@ func (p *ArchivePager) download(ctx context.Context) error {
 	entries, err := p.recordEntries(f)
 	if err != nil {
 		_ = f.Close()
-		_ = os.Remove(f.Name()) //nolint:gosec // G703: path from os.CreateTemp
 		return err
 	}
 	p.archive = &downloadedArchive{file: f, entries: entries}
 	return nil
 }
 
-func (p *ArchivePager) recordEntries(f *os.File) ([]*zip.File, error) {
+func (p *ArchivePager) recordEntries(f *TempFile) ([]*zip.File, error) {
 	info, err := f.Stat()
 	if err != nil {
 		return nil, fmt.Errorf("%s: stat temp file: %w", p.SourceName, err)
@@ -150,6 +159,9 @@ func (p *ArchivePager) recordEntries(f *os.File) ([]*zip.File, error) {
 			entries = append(entries, e)
 		}
 	}
+	if len(entries) == 0 {
+		return nil, fmt.Errorf("%s: %w", p.SourceName, ErrNoRecords)
+	}
 	sort.SliceStable(entries, func(a, b int) bool { return entries[a].Name < entries[b].Name })
 	return entries, nil
 }
@@ -162,18 +174,8 @@ func (p *ArchivePager) Close() error {
 	}
 	f := p.archive.file
 	p.archive = nil
-	closeErr := f.Close()
-	removeErr := os.Remove(f.Name()) //nolint:gosec // G703: path from os.CreateTemp
-	if err := errors.Join(closeErr, removeErr); err != nil {
+	if err := f.Close(); err != nil {
 		return fmt.Errorf("%s: remove downloaded archive: %w", p.SourceName, err)
 	}
 	return nil
-}
-
-// archivePath returns the path of the held archive, or "" when none is held.
-func (p *ArchivePager) archivePath() string {
-	if p.archive == nil {
-		return ""
-	}
-	return p.archive.file.Name()
 }

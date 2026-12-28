@@ -1,29 +1,38 @@
 <!-- ABOUTME: CVE detail page — full vulnerability information with sources. -->
-<!-- ABOUTME: Shows CVSS, EPSS, references, affected products, and source data. -->
+<!-- ABOUTME: Shows CVSS, EPSS, references, affected products, distribution fix status, and source data. -->
 
 <script setup lang="ts">
 import { ref, onMounted, computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { RouterLink } from 'vue-router'
 import client from '@/lib/api/client'
+import { problemMessage } from '@/lib/api/problems'
 import type { components } from '@/lib/api/schema'
 import { safeHref } from '@/lib/utils'
+import { formatCalendarDate } from '@/lib/dates'
+import { severityLevel } from '@/lib/severity'
+import CveAffectedProducts from '@/components/cve/CveAffectedProducts.vue'
 import CveScoreCard from '@/components/cve/CveScoreCard.vue'
 import CveSourceComparison from '@/components/cve/CveSourceComparison.vue'
+import CveFixStatus from '@/components/cve/CveFixStatus.vue'
 import { Badge } from '@/components/ui/badge'
 import { Loader2, ArrowLeft, ExternalLink } from 'lucide-vue-next'
 
 type CVEDetail = components['schemas']['CVEDetail']
 type CVESourceResponse = components['schemas']['CVESourceResponse']
-type SeverityLevel = 'critical' | 'high' | 'medium' | 'low'
+type CVEFixStatusResponse = components['schemas']['CVEFixStatus']
 
 const route = useRoute()
 const cveId = computed(() => route.params.cveId as string)
 
 const cve = ref<CVEDetail | null>(null)
 const sources = ref<CVESourceResponse[]>([])
+const fixStatus = ref<CVEFixStatusResponse | null>(null)
 const loading = ref(true)
 const sourcesLoading = ref(true)
+const sourcesFailed = ref(false)
+const fixStatusLoading = ref(true)
+const fixStatusFailed = ref(false)
 const notFound = ref(false)
 const error = ref('')
 let fetchId = 0
@@ -38,6 +47,10 @@ function formatDate(dateStr: string | undefined): string {
   })
 }
 
+function hasKevDetails(detail: CVEDetail): boolean {
+  return detail.kev_ransomware_use || !!detail.kev_date_added || !!detail.kev_due_date
+}
+
 function cvssDisplay(detail: CVEDetail): string | undefined {
   const score = detail.cvss_v3_score ?? detail.cvss_v4_score
   if (score == null) return undefined
@@ -49,26 +62,9 @@ function epssDisplay(detail: CVEDetail): string | undefined {
   return `${(detail.epss_score * 100).toFixed(1)}%`
 }
 
-function severityLevel(severity: string | undefined): SeverityLevel | undefined {
-  switch (severity?.toLowerCase()) {
-    case 'critical': return 'critical'
-    case 'high': return 'high'
-    case 'medium': return 'medium'
-    case 'low': return 'low'
-    default: return undefined
-  }
-}
-
 function cvssVector(detail: CVEDetail): string | undefined {
   return detail.cvss_v3_vector ?? detail.cvss_v4_vector
 }
-
-const hasAffectedProducts = computed(() => {
-  if (!cve.value) return false
-  const pkgs = cve.value.affected_packages
-  const cpes = cve.value.affected_cpes
-  return (pkgs && pkgs.length > 0) || (cpes && cpes.length > 0)
-})
 
 const hasReferences = computed(() => {
   if (!cve.value) return false
@@ -76,53 +72,89 @@ const hasReferences = computed(() => {
 })
 
 async function fetchCve() {
+  const fallback = 'Failed to load CVE details. Please try again.'
   const currentFetchId = ++fetchId
   loading.value = true
   error.value = ''
   notFound.value = false
 
-  const { data, error: apiError } = await client.GET('/cves/{cve_id}', {
-    params: { path: { cve_id: cveId.value } },
-  })
-
-  if (currentFetchId !== fetchId) return
-
-  if (apiError || !data) {
-    loading.value = false
-    if (apiError && 'status' in apiError && apiError.status === 404) {
-      notFound.value = true
-    } else {
-      error.value = 'Failed to load CVE details. Please try again.'
+  // A thrown request shows the error state, not endless loading.
+  try {
+    const { data, error: apiError } = await client.GET('/cves/{cve_id}', {
+      params: { path: { cve_id: cveId.value } },
+    })
+    if (currentFetchId !== fetchId) return
+    if (apiError || !data) {
+      if (apiError && 'status' in apiError && apiError.status === 404) {
+        notFound.value = true
+      } else {
+        error.value = problemMessage(apiError, fallback)
+      }
+      return
     }
-    return
+    cve.value = data
+  } catch {
+    if (currentFetchId !== fetchId) return
+    error.value = fallback
+  } finally {
+    if (currentFetchId === fetchId) loading.value = false
   }
-
-  cve.value = data
-  loading.value = false
 }
 
 async function fetchSources() {
   const currentFetchId = fetchId
   sourcesLoading.value = true
+  sourcesFailed.value = false
 
-  const { data } = await client.GET('/cves/{cve_id}/sources', {
-    params: { path: { cve_id: cveId.value } },
-  })
+  // A thrown request (such as a body that is not JSON) shows the section's quiet error, not endless loading.
+  try {
+    const { data } = await client.GET('/cves/{cve_id}/sources', {
+      params: { path: { cve_id: cveId.value } },
+    })
+    if (currentFetchId !== fetchId) return
+    sources.value = data?.sources ?? []
+    sourcesFailed.value = !data
+  } catch {
+    if (currentFetchId !== fetchId) return
+    sources.value = []
+    sourcesFailed.value = true
+  } finally {
+    if (currentFetchId === fetchId) sourcesLoading.value = false
+  }
+}
 
-  if (currentFetchId !== fetchId) return
+async function fetchFixStatus() {
+  const currentFetchId = fetchId
+  fixStatusLoading.value = true
+  fixStatusFailed.value = false
 
-  sources.value = data?.sources ?? []
-  sourcesLoading.value = false
+  // A thrown request shows the section's quiet error, not endless loading.
+  try {
+    const { data } = await client.GET('/cves/{cve_id}/fix-status', {
+      params: { path: { cve_id: cveId.value } },
+    })
+    if (currentFetchId !== fetchId) return
+    fixStatus.value = data ?? null
+    fixStatusFailed.value = !data
+  } catch {
+    if (currentFetchId !== fetchId) return
+    fixStatus.value = null
+    fixStatusFailed.value = true
+  } finally {
+    if (currentFetchId === fetchId) fixStatusLoading.value = false
+  }
 }
 
 onMounted(() => {
   fetchCve()
   fetchSources()
+  fetchFixStatus()
 })
 
 watch(cveId, () => {
   fetchCve()
   fetchSources()
+  fetchFixStatus()
 })
 
 defineExpose({ fetchCve })
@@ -140,7 +172,7 @@ defineExpose({ fetchCve })
       Back to search
     </RouterLink>
 
-    <div aria-live="polite">
+    <div aria-live="polite" class="space-y-6">
       <!-- Loading state -->
       <div v-if="loading" class="flex items-center justify-center py-16 text-muted-foreground">
         <Loader2 class="mr-2 size-5 animate-spin" aria-hidden="true" />
@@ -206,6 +238,19 @@ defineExpose({ fetchCve })
         />
       </div>
 
+      <!-- CISA KEV details -->
+      <div
+        v-if="hasKevDetails(cve)"
+        data-testid="kev-details"
+        class="flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground"
+      >
+        <span v-if="cve.kev_ransomware_use" class="font-medium text-red-600 dark:text-red-400">
+          Used in ransomware campaigns
+        </span>
+        <span v-if="cve.kev_date_added">Added to KEV: {{ formatCalendarDate(cve.kev_date_added) }}</span>
+        <span v-if="cve.kev_due_date">CISA due date: {{ formatCalendarDate(cve.kev_due_date) }}</span>
+      </div>
+
       <!-- CVSS vector -->
       <div v-if="cvssVector(cve)" class="text-xs font-mono text-muted-foreground">
         {{ cvssVector(cve) }}
@@ -240,39 +285,22 @@ defineExpose({ fetchCve })
       <!-- Affected products -->
       <section class="space-y-2">
         <h2 class="text-lg font-semibold">Affected Products</h2>
+        <CveAffectedProducts
+          :packages="cve.affected_packages"
+          :cpe-matches="cve.affected_cpe_matches"
+          :cna-affected="cve.cna_affected"
+          :cpes="cve.affected_cpes"
+        />
+      </section>
 
-        <div v-if="!hasAffectedProducts" class="text-sm text-muted-foreground italic">
-          No affected products listed
-        </div>
-
-        <!-- Packages -->
-        <div v-if="cve.affected_packages && cve.affected_packages.length > 0" class="space-y-2">
-          <div
-            v-for="(pkg, idx) in cve.affected_packages"
-            :key="idx"
-            class="rounded-md border px-4 py-3 text-sm"
-          >
-            <div class="font-mono font-medium">{{ pkg.package_name }}</div>
-            <div class="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-              <span>Ecosystem: {{ pkg.ecosystem }}</span>
-              <span v-if="pkg.introduced">Introduced: {{ pkg.introduced }}</span>
-              <span v-if="pkg.fixed">Fixed: {{ pkg.fixed }}</span>
-              <span v-if="pkg.namespace">Namespace: {{ pkg.namespace }}</span>
-            </div>
-          </div>
-        </div>
-
-        <!-- CPEs -->
-        <div v-if="cve.affected_cpes && cve.affected_cpes.length > 0" class="space-y-2">
-          <div
-            v-for="(cpeEntry, idx) in cve.affected_cpes"
-            :key="idx"
-            class="rounded-md border px-4 py-3 text-sm"
-          >
-            <div class="font-medium">{{ cpeEntry.cpe_normalized }}</div>
-            <div class="mt-1 font-mono text-xs text-muted-foreground">{{ cpeEntry.cpe }}</div>
-          </div>
-        </div>
+      <!-- Fix status per distribution release -->
+      <section class="space-y-2">
+        <h2 class="text-lg font-semibold">Fix status by distribution</h2>
+        <CveFixStatus
+          :fix-status="fixStatus"
+          :loading="fixStatusLoading"
+          :failed="fixStatusFailed"
+        />
       </section>
 
       <!-- References -->
@@ -317,7 +345,7 @@ defineExpose({ fetchCve })
       <!-- Source comparison -->
       <section class="space-y-2">
         <h2 class="text-lg font-semibold">Sources</h2>
-        <CveSourceComparison :sources="sources" :loading="sourcesLoading" />
+        <CveSourceComparison :sources="sources" :loading="sourcesLoading" :failed="sourcesFailed" />
       </section>
     </template>
     </div>

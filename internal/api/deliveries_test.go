@@ -6,13 +6,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/scarson/cvert-ops/internal/notify"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -75,11 +80,8 @@ func createTestDelivery(t *testing.T, ctx context.Context, db *testutil.TestDB, 
 	t.Helper()
 
 	// Create a channel.
-	chanRow, _, err := db.CreateNotificationChannel(ctx, orgID,
+	chanRow, _ := mustStoreChannel(t, db, ctx, orgID,
 		"Test Channel "+suffix, "webhook", json.RawMessage(`{"url":"https://example.com/hook"}`))
-	if err != nil {
-		t.Fatalf("create channel (%s): %v", suffix, err)
-	}
 	channelID = chanRow.ID
 
 	// Create an alert rule via the store directly.
@@ -94,7 +96,7 @@ func createTestDelivery(t *testing.T, ctx context.Context, db *testutil.TestDB, 
 	}
 
 	// Bind channel to rule.
-	if err := db.BindChannelToRule(ctx, ruleRow.ID, channelID, orgID); err != nil {
+	if _, err := db.BindChannelToRule(ctx, ruleRow.ID, channelID, orgID); err != nil {
 		t.Fatalf("bind channel to rule (%s): %v", suffix, err)
 	}
 
@@ -345,6 +347,9 @@ func TestReplayDelivery_ResetsStatus(t *testing.T) {
 	}
 }
 
+// replayLimitDetail tells the replay limit's 429 from the one of the org's request limit.
+const replayLimitDetail = "rate limit exceeded: max 10 replays per hour per org"
+
 // TestReplayDelivery_RateLimited verifies that > 10 replay calls in the same org return 429.
 func TestReplayDelivery_RateLimited(t *testing.T) {
 	// Note: replayBuckets is a package-level sync.Map so rate limit state persists
@@ -361,6 +366,11 @@ func TestReplayDelivery_RateLimited(t *testing.T) {
 	token := cookieValue(loginResp, "access_token")
 
 	orgID := mustParseUUID(t, aliceReg.OrgID)
+	// The free tier's request burst is smaller than the number of requests below, and its
+	// refusal is a 429 too.
+	if err := db.UpdateOrgTier(ctx, orgID, "enterprise"); err != nil {
+		t.Fatalf("UpdateOrgTier: %v", err)
+	}
 
 	// Create 11 distinct deliveries (one per channel so debounce won't merge them).
 	const total = 11
@@ -390,6 +400,9 @@ func TestReplayDelivery_RateLimited(t *testing.T) {
 	defer resp.Body.Close() //nolint:errcheck,gosec // G104
 	if resp.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("11th replay: got %d, want 429", resp.StatusCode)
+	}
+	if body, err := io.ReadAll(resp.Body); err != nil || !strings.Contains(string(body), replayLimitDetail) {
+		t.Errorf("11th replay = %s (%v), want the replay limit's detail", body, err)
 	}
 }
 
@@ -822,6 +835,11 @@ func TestReplayDelivery_429_ProblemJSON(t *testing.T) {
 	token := cookieValue(loginResp, "access_token")
 
 	orgID := mustParseUUID(t, aliceReg.OrgID)
+	// The free tier's request burst is smaller than the number of requests below, and its
+	// refusal is a 429 too.
+	if err := db.UpdateOrgTier(ctx, orgID, "enterprise"); err != nil {
+		t.Fatalf("UpdateOrgTier: %v", err)
+	}
 
 	// Create 11 distinct deliveries.
 	const total = 11
@@ -857,6 +875,10 @@ func TestReplayDelivery_429_ProblemJSON(t *testing.T) {
 	if ct != "application/problem+json" {
 		t.Errorf("Content-Type = %q, want application/problem+json", ct)
 	}
+	// The window of an hour started with the first replay.
+	if wait, err := strconv.Atoi(resp.Header.Get("Retry-After")); err != nil || wait < 3000 || wait > 3600 {
+		t.Errorf("Retry-After = %q, want the seconds left of the hour", resp.Header.Get("Retry-After"))
+	}
 
 	var problem struct {
 		Status int    `json:"status"`
@@ -867,5 +889,210 @@ func TestReplayDelivery_429_ProblemJSON(t *testing.T) {
 	}
 	if problem.Status != 429 {
 		t.Errorf("problem.status = %d, want 429", problem.Status)
+	}
+	if problem.Detail != replayLimitDetail {
+		t.Errorf("problem.detail = %q, want %q", problem.Detail, replayLimitDetail)
+	}
+}
+
+// runWorkerUntilAttempted runs the delivery worker's claim tick until delivery id is
+// no longer pending. A claim can miss a delivery whose send_after the database clock
+// has not reached yet, so the tick is repeated.
+func runWorkerUntilAttempted(t *testing.T, ctx context.Context, db *testutil.TestDB, w *notify.Worker, id uuid.UUID) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		w.RunOnce(ctx)
+		var status string
+		if err := db.DB().QueryRowContext(ctx,
+			"SELECT status FROM notification_deliveries WHERE id = $1", id).Scan(&status); err != nil {
+			t.Fatalf("read delivery status: %v", err)
+		}
+		if status != "pending" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("delivery %v still pending after 30s", id)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// newDeliveryTestClient returns the webhook client for a delivery worker in a test,
+// on a transport of the test's own (testutil.NewOwnTransport), so another test's server close
+// cannot break a send whose response has no body.
+func newDeliveryTestClient(t *testing.T) *http.Client {
+	t.Helper()
+	return &http.Client{Timeout: 5 * time.Second, Transport: testutil.NewOwnTransport(t)}
+}
+
+// TestRotateAndReplay_RecoversChannel follows the recovery of a webhook channel that
+// cannot sign: one the migration left with no secret, and one whose secret was
+// encrypted under a key that is lost. Its delivery fails permanently with the
+// reason and sends nothing; an admin rotates the secret and replays the delivery
+// through the API; the delivery then arrives signed with the new secret alone. For
+// the lost key, rotation moves the unreadable secret into the secondary slot, which
+// must not stop the channel signing.
+func TestRotateAndReplay_RecoversChannel(t *testing.T) {
+	t.Parallel()
+	lostKey := [32]byte{0x10, 0x57}
+	cases := []struct {
+		name      string
+		secretEnc func(t *testing.T, id uuid.UUID) []byte
+		want      error
+	}{
+		{
+			name:      "no secret",
+			secretEnc: func(*testing.T, uuid.UUID) []byte { return nil },
+			want:      notify.ErrSigningSecretMissing,
+		},
+		{
+			name: "secret under a lost key",
+			secretEnc: func(t *testing.T, id uuid.UUID) []byte {
+				_, enc, err := notify.NewSigningSecret(lostKey, id)
+				if err != nil {
+					t.Fatalf("NewSigningSecret: %v", err)
+				}
+				return enc
+			},
+			want: notify.ErrSigningSecretUndecryptable,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			receiver, requests := newSignedReceiver(t)
+			db := testutil.NewTestDB(t)
+			ctx := context.Background()
+			srv, ts := newRegisterServer(t, db, "open")
+			orgIDText, token := signInAdmin(t, ctx, ts)
+			orgID := uuid.MustParse(orgIDText)
+
+			channelID := uuid.New()
+			chanRow, err := db.CreateNotificationChannel(ctx, orgID, channelID, "Recovery Hook", "webhook",
+				json.RawMessage(`{"url":"`+receiver.URL+`/hook","format":"json"}`), tc.secretEnc(t, channelID))
+			if err != nil {
+				t.Fatalf("CreateNotificationChannel: %v", err)
+			}
+			rule, err := db.CreateAlertRule(ctx, orgID, store.CreateAlertRuleParams{
+				Name:       "Recovery Rule",
+				Logic:      "and",
+				Conditions: json.RawMessage(`[{"field":"in_cisa_kev","operator":"eq","value":true}]`),
+				Status:     "active",
+			})
+			if err != nil {
+				t.Fatalf("CreateAlertRule: %v", err)
+			}
+			if _, err := db.BindChannelToRule(ctx, rule.ID, chanRow.ID, orgID); err != nil {
+				t.Fatalf("BindChannelToRule: %v", err)
+			}
+			if err := db.UpsertDelivery(ctx, orgID, rule.ID, chanRow.ID, json.RawMessage(`[{"cve_id":"CVE-2024-00001"}]`), 0); err != nil {
+				t.Fatalf("UpsertDelivery: %v", err)
+			}
+			deliveryID := getDeliveryIDByChannel(t, ctx, db, orgID, chanRow.ID)
+
+			worker := notify.NewWorker(db.Store, newDeliveryTestClient(t), notify.WorkerConfig{
+				ClaimBatchSize: 10, MaxAttempts: 3, BackoffBaseSeconds: 1, MaxConcurrentPerOrg: 4,
+			}, notify.FixedSMTP(notify.SmtpConfig{}), "", srv.signingSecretKeys)
+
+			runWorkerUntilAttempted(t, ctx, db, worker, deliveryID)
+			var status, lastError string
+			if err := db.DB().QueryRowContext(ctx,
+				"SELECT status, last_error_for_org FROM notification_deliveries WHERE id = $1", deliveryID).
+				Scan(&status, &lastError); err != nil {
+				t.Fatalf("read delivery: %v", err)
+			}
+			if status != "failed" || lastError != tc.want.Error() {
+				t.Fatalf("delivery = %s with %q, want failed with %q", status, lastError, tc.want.Error())
+			}
+			if n := len(requests); n != 0 {
+				t.Fatalf("receiver got %d requests before rotation, want 0", n)
+			}
+
+			rotateResp := doRotateSecret(t, ctx, ts, token, orgIDText, chanRow.ID.String())
+			defer rotateResp.Body.Close() //nolint:errcheck,gosec // G104
+			if rotateResp.StatusCode != http.StatusOK {
+				t.Fatalf("rotate secret: got %d, want 200", rotateResp.StatusCode)
+			}
+			var rotated struct {
+				SigningSecret string `json:"signing_secret"`
+			}
+			if err := json.NewDecoder(rotateResp.Body).Decode(&rotated); err != nil {
+				t.Fatalf("decode rotate: %v", err)
+			}
+
+			replayResp := doReplayDelivery(t, ctx, ts, token, orgIDText, deliveryID.String())
+			defer replayResp.Body.Close() //nolint:errcheck,gosec // G104
+			if replayResp.StatusCode != http.StatusNoContent {
+				t.Fatalf("replay: got %d, want 204", replayResp.StatusCode)
+			}
+
+			runWorkerUntilAttempted(t, ctx, db, worker, deliveryID)
+			if err := db.DB().QueryRowContext(ctx,
+				"SELECT status FROM notification_deliveries WHERE id = $1", deliveryID).Scan(&status); err != nil {
+				t.Fatalf("read delivery: %v", err)
+			}
+			if status != "succeeded" {
+				t.Errorf("replayed delivery status = %q, want succeeded", status)
+			}
+			if n := len(requests); n != 1 {
+				t.Fatalf("receiver got %d requests after replay, want 1", n)
+			}
+			got := <-requests
+			assertSignatureVerifies(t, got, rotated.SigningSecret)
+			if sig := got.header.Get("X-CVErtOps-Signature-Secondary"); sig != "" {
+				t.Errorf("secondary signature = %q, want none: the channel had no readable secret to keep", sig)
+			}
+		})
+	}
+}
+
+// TestDeliveries_NameTheirSource verifies that a delivery carries the ID of the rule or the
+// report it came from and leaves the other out, in the list and in the detail.
+func TestDeliveries_NameTheirSource(t *testing.T) {
+	t.Parallel()
+	o := newOrgAPI(t)
+	ctx := context.Background()
+	orgID := mustParseUUID(t, o.orgID)
+
+	alertChannel := createTestDelivery(t, ctx, o.db, orgID, "A")
+	report := namedResources["report"]
+	reportID := decodeID(t, o.must(t, http.MethodPost, report.path, report.createBody("Digest"), http.StatusCreated))
+	digestChannel, _ := mustStoreChannel(t, o.db, ctx, orgID, "Digest channel", "webhook", json.RawMessage(`{"url":"https://example.com/hook"}`))
+	if err := o.db.InsertDigestDelivery(ctx, orgID, mustParseUUID(t, reportID), digestChannel.ID, json.RawMessage(`{}`)); err != nil {
+		t.Fatalf("insert digest delivery: %v", err)
+	}
+
+	for _, tc := range []struct {
+		kind            string
+		channel         uuid.UUID
+		present, absent string
+	}{
+		{"alert", alertChannel, "rule_id", "report_id"},
+		{"digest", digestChannel.ID, "report_id", "rule_id"},
+	} {
+		var list struct {
+			Items []map[string]any `json:"items"`
+		}
+		raw := o.must(t, http.MethodGet, "/deliveries?channel_id="+tc.channel.String(), "", http.StatusOK)
+		if err := json.Unmarshal(raw, &list); err != nil || len(list.Items) != 1 {
+			t.Fatalf("%s: list body %s, err %v", tc.kind, raw, err)
+		}
+		var detail map[string]any
+		raw = o.must(t, http.MethodGet, "/deliveries/"+list.Items[0]["id"].(string), "", http.StatusOK)
+		if err := json.Unmarshal(raw, &detail); err != nil {
+			t.Fatalf("%s: detail body %s, err %v", tc.kind, raw, err)
+		}
+		for where, entry := range map[string]map[string]any{"list": list.Items[0], "detail": detail} {
+			if entry["kind"] != tc.kind {
+				t.Errorf("%s %s: kind = %v", tc.kind, where, entry["kind"])
+			}
+			if id, ok := entry[tc.present].(string); !ok || id == uuid.Nil.String() {
+				t.Errorf("%s %s: %s = %v, want an ID", tc.kind, where, tc.present, entry[tc.present])
+			}
+			if v, ok := entry[tc.absent]; ok {
+				t.Errorf("%s %s: %s = %v, want it absent", tc.kind, where, tc.absent, v)
+			}
+		}
 	}
 }

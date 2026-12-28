@@ -8,10 +8,12 @@ import (
 	"github.com/google/uuid"
 )
 
-// syncNotifGroupAdd adds a user to a notification group as a SCIM-managed member.
-// If the notification group is soft-deleted, this is a no-op. If the user is already
-// a member (manually or via SCIM), the existing membership is preserved via ON CONFLICT DO NOTHING.
-func (srv *Server) syncNotifGroupAdd(ctx context.Context, orgID, userID, mappedGroupID, _ uuid.UUID) error {
+// syncNotifGroupAdd adds a user to a notification group as a SCIM-managed member,
+// on behalf of the SCIM group scimGroupID. If the notification group is
+// soft-deleted, or the user is no longer in the org or in scimGroupID, this is a
+// no-op. If the user is already a member (manually or via SCIM), the existing
+// membership is preserved via ON CONFLICT DO NOTHING.
+func (srv *Server) syncNotifGroupAdd(ctx context.Context, orgID, userID, mappedGroupID, scimGroupID uuid.UUID) error {
 	// Verify the target notification group exists and is not soft-deleted.
 	group, err := srv.store.GetGroupIfActive(ctx, orgID, mappedGroupID)
 	if err != nil {
@@ -21,7 +23,7 @@ func (srv *Server) syncNotifGroupAdd(ctx context.Context, orgID, userID, mappedG
 		return nil // soft-deleted or non-existent — no-op
 	}
 
-	return srv.store.AddGroupMemberSCIMManaged(ctx, mappedGroupID, userID, orgID)
+	return srv.store.AddGroupMemberSCIMManaged(ctx, mappedGroupID, scimGroupID, userID, orgID)
 }
 
 // syncNotifGroupRemove removes a user from a notification group, but only if:

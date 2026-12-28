@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/merge"
@@ -237,6 +240,31 @@ func TestResolveOptionalFilters(t *testing.T) {
 			wantErrs: 1,
 		},
 		{
+			name:     "cvss_min NaN — fails both range comparisons, so is refused explicitly",
+			params:   map[string]string{"cvss_min": "NaN"},
+			wantErrs: 1,
+		},
+		{
+			name:     "epss_max nan in lower case",
+			params:   map[string]string{"epss_max": "nan"},
+			wantErrs: 1,
+		},
+		{
+			name:     "cvss_max infinity",
+			params:   map[string]string{"cvss_max": "+Inf"},
+			wantErrs: 1,
+		},
+		{
+			name:     "epss_min negative infinity",
+			params:   map[string]string{"epss_min": "-Infinity"},
+			wantErrs: 1,
+		},
+		{
+			name:        "epss_min zero is valid",
+			params:      map[string]string{"epss_min": "0"},
+			wantEPSSMin: floatPtr(0),
+		},
+		{
 			name:    "in_cisa_kev true",
 			params:  map[string]string{"in_cisa_kev": "true"},
 			wantKEV: boolPtr(true),
@@ -309,13 +337,16 @@ func TestResolveOptionalFilters(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			input := &ListCVEsInput{}
 			// Simulate huma binding the string fields.
-			input.InCISAKEV = tc.params["in_cisa_kev"]
-			input.ExploitAvail = tc.params["exploit_available"]
-
-			queryFn := func(name string) string { return tc.params[name] }
-			errs := input.resolveOptionalFilters(queryFn)
+			input := &ListCVEsInput{
+				InCISAKEV:    tc.params["in_cisa_kev"],
+				ExploitAvail: tc.params["exploit_available"],
+				CVSSMin:      tc.params["cvss_min"],
+				CVSSMax:      tc.params["cvss_max"],
+				EPSSMin:      tc.params["epss_min"],
+				EPSSMax:      tc.params["epss_max"],
+			}
+			errs := input.resolveOptionalFilters()
 
 			if len(errs) != tc.wantErrs {
 				t.Errorf("resolveOptionalFilters errors: got %d, want %d — %v", len(errs), tc.wantErrs, errs)
@@ -324,12 +355,75 @@ func TestResolveOptionalFilters(t *testing.T) {
 				return
 			}
 
-			checkFloatPtr(t, "CVSSMin", input.CVSSMin, tc.wantCVSSMin)
-			checkFloatPtr(t, "CVSSMax", input.CVSSMax, tc.wantCVSSMax)
-			checkFloatPtr(t, "EPSSMin", input.EPSSMin, tc.wantEPSSMin)
-			checkFloatPtr(t, "EPSSMax", input.EPSSMax, tc.wantEPSSMax)
+			checkFloatPtr(t, "cvssMin", input.cvssMin, tc.wantCVSSMin)
+			checkFloatPtr(t, "cvssMax", input.cvssMax, tc.wantCVSSMax)
+			checkFloatPtr(t, "epssMin", input.epssMin, tc.wantEPSSMin)
+			checkFloatPtr(t, "epssMax", input.epssMax, tc.wantEPSSMax)
 			checkBoolPtr(t, "inCISAKEVBool", input.inCISAKEVBool, tc.wantKEV)
 			checkBoolPtr(t, "exploitAvailBool", input.exploitAvailBool, tc.wantExploit)
+		})
+	}
+}
+
+// TestResolveOptionalFilters_KEVFields checks kev_ransomware_use parses as
+// in_cisa_kev does, and kev_added_since accepts only a YYYY-MM-DD date, read as
+// 00:00 UTC on that date. An invalid value yields one error located at its param.
+func TestResolveOptionalFilters_KEVFields(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name           string
+		ransomware     string
+		addedSince     string
+		wantErrAt      string // location of the one expected error; empty for none
+		wantRansomware *bool
+		wantAddedSince *time.Time
+	}{
+		{name: "both empty — no filters"},
+		{name: "ransomware true", ransomware: "true", wantRansomware: boolPtr(true)},
+		{name: "ransomware FALSE", ransomware: "FALSE", wantRansomware: boolPtr(false)},
+		{name: "ransomware True", ransomware: "True", wantRansomware: boolPtr(true)},
+		{name: "ransomware yes", ransomware: "yes", wantErrAt: "query.kev_ransomware_use"},
+		{name: "ransomware 1", ransomware: "1", wantErrAt: "query.kev_ransomware_use"},
+		{
+			name:           "added since a date",
+			addedSince:     "2025-12-12",
+			wantAddedSince: new(time.Date(2025, 12, 12, 0, 0, 0, 0, time.UTC)),
+		},
+		{name: "added since a timestamp", addedSince: "2025-12-12T00:00:00Z", wantErrAt: "query.kev_added_since"},
+		{name: "added since a month 13", addedSince: "2025-13-01", wantErrAt: "query.kev_added_since"},
+		{name: "added since February 30", addedSince: "2025-02-30", wantErrAt: "query.kev_added_since"},
+		{name: "added since unpadded", addedSince: "2025-1-5", wantErrAt: "query.kev_added_since"},
+		{name: "added since text", addedSince: "yesterday", wantErrAt: "query.kev_added_since"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			input := &ListCVEsInput{KEVRansomwareUse: tc.ransomware, KEVAddedSince: tc.addedSince}
+			errs := input.resolveOptionalFilters()
+
+			if tc.wantErrAt != "" {
+				if len(errs) != 1 {
+					t.Fatalf("errors = %v, want one at %s", errs, tc.wantErrAt)
+				}
+				detail, ok := errs[0].(*huma.ErrorDetail)
+				if !ok || detail.Location != tc.wantErrAt {
+					t.Errorf("error = %#v, want a *huma.ErrorDetail at %s", errs[0], tc.wantErrAt)
+				}
+				return
+			}
+			if len(errs) != 0 {
+				t.Fatalf("errors = %v, want none", errs)
+			}
+			checkBoolPtr(t, "kevRansomwareUseBool", input.kevRansomwareUseBool, tc.wantRansomware)
+			switch {
+			case tc.wantAddedSince == nil && input.kevAddedSinceTime != nil:
+				t.Errorf("kevAddedSinceTime = %v, want nil", *input.kevAddedSinceTime)
+			case tc.wantAddedSince != nil && (input.kevAddedSinceTime == nil || !input.kevAddedSinceTime.Equal(*tc.wantAddedSince)):
+				t.Errorf("kevAddedSinceTime = %v, want %v", input.kevAddedSinceTime, *tc.wantAddedSince)
+			}
 		})
 	}
 }
@@ -371,6 +465,44 @@ func TestCVEToItemMinimal(t *testing.T) {
 	}
 	if item.EPSSScore != nil {
 		t.Errorf("EPSSScore = %v, want nil (null NullFloat64)", item.EPSSScore)
+	}
+	if item.KEVRansomwareUse {
+		t.Error("KEVRansomwareUse = true, want false")
+	}
+	if item.KEVDateAdded != nil {
+		t.Errorf("KEVDateAdded = %v, want nil (null NullTime)", *item.KEVDateAdded)
+	}
+	if item.KEVDueDate != nil {
+		t.Errorf("KEVDueDate = %v, want nil (null NullTime)", *item.KEVDueDate)
+	}
+}
+
+// TestCVEToItemKEVFields checks the KEV dates render as the UTC calendar date of
+// the stored value, also when the driver returns the instant in another zone.
+func TestCVEToItemKEVFields(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 2, 25, 12, 0, 0, 0, time.UTC)
+	eastOfUTC := time.FixedZone("UTC-5", -5*60*60)
+	row := generated.CVE{
+		CveID:                 "CVE-2021-44228",
+		DateModifiedCanonical: now,
+		DateFirstSeen:         now,
+		InCisaKev:             true,
+		KevRansomwareUse:      true,
+		KevDateAdded:          sql.NullTime{Time: time.Date(2021, 12, 10, 0, 0, 0, 0, time.UTC).In(eastOfUTC), Valid: true},
+		KevDueDate:            sql.NullTime{Time: time.Date(2021, 12, 24, 0, 0, 0, 0, time.UTC), Valid: true},
+	}
+	item := cveToItem(row)
+
+	if !item.KEVRansomwareUse {
+		t.Error("KEVRansomwareUse = false, want true")
+	}
+	if item.KEVDateAdded == nil || *item.KEVDateAdded != "2021-12-10" {
+		t.Errorf("KEVDateAdded = %v, want 2021-12-10", item.KEVDateAdded)
+	}
+	if item.KEVDueDate == nil || *item.KEVDueDate != "2021-12-24" {
+		t.Errorf("KEVDueDate = %v, want 2021-12-24", item.KEVDueDate)
 	}
 }
 
@@ -688,8 +820,6 @@ func TestListCVEs_SeverityFilter(t *testing.T) {
 	}
 }
 
-// TestListCVEs_SeverityFilterMatchesStoredCase verifies the filter accepts either
-// case and matches values as feeds store them: NVD and MITRE uppercase, GHSA lowercase.
 // TestListCVEs_EcosystemFilterValidatesName checks a name outside the canonical vocabulary
 // is rejected with the accepted names, and a canonical name is accepted.
 func TestListCVEs_EcosystemFilterValidatesName(t *testing.T) {
@@ -738,6 +868,9 @@ func TestListCVEs_EcosystemFilterValidatesName(t *testing.T) {
 	})
 }
 
+// TestListCVEs_SeverityFilterMatchesStoredCase verifies the filter accepts either
+// case and matches a stored severity in either case: the test seeds both upper- and
+// lower-case severities itself.
 func TestListCVEs_SeverityFilterMatchesStoredCase(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -927,6 +1060,7 @@ func strRef(s string) *string { return &s }
 
 // A CVE NVD has analysed returns its ranges, one per release branch, from real golden records.
 func TestGetCVE_ReturnsCPEMatchRanges(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ts, token := newCVETestServer(t, db)
 	ctx := context.Background()
@@ -965,6 +1099,7 @@ func TestGetCVE_ReturnsCPEMatchRanges(t *testing.T) {
 // affected_cpe_matches answers what is affected, so it skips a "running on"
 // platform. affected_cpes still names it, which is what CPE watchlist items match.
 func TestGetCVE_CPEMatchesSkipNotVulnerablePlatform(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ts, token := newCVETestServer(t, db)
 	ctx := context.Background()
@@ -990,6 +1125,7 @@ func TestGetCVE_CPEMatchesSkipNotVulnerablePlatform(t *testing.T) {
 
 // A CVE NVD has not analysed has no configurations, so the CNA's data is the answer.
 func TestGetCVE_ReturnsCNAAffectedBeforeNVDAnalysis(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ts, token := newCVETestServer(t, db)
 	ctx := context.Background()
@@ -1016,6 +1152,36 @@ func TestGetCVE_ReturnsCNAAffectedBeforeNVDAnalysis(t *testing.T) {
 	}}
 	if !reflect.DeepEqual(detail.CNAAffected, want) {
 		t.Errorf("cna_affected = %+v, want %+v", detail.CNAAffected, want)
+	}
+}
+
+// MSRC names the products it reports and sends no CPE for them. The record of this
+// CVE is Chrome's and does not name Microsoft Edge.
+func TestGetCVE_ShowsMSRCProductNames(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ts, token := newCVETestServer(t, db)
+	ctx := context.Background()
+
+	const cveID = "CVE-2025-14174"
+	for _, source := range []string{"mitre", "msrc"} {
+		if err := merge.Ingest(ctx, db.Store, testutil.GoldenPatch(t, source, cveID), source); err != nil {
+			t.Fatalf("Ingest %s: %v", source, err)
+		}
+	}
+
+	detail := getCVEVersionData(t, ts, token, cveID)
+
+	if len(detail.AffectedCPEs) != 0 {
+		t.Errorf("affected_cpes = %+v, want []", detail.AffectedCPEs)
+	}
+	want := CNAAffectedResponse{
+		Vendor:   strRef("Microsoft"),
+		Product:  strRef("Microsoft Edge (Chromium-based)"),
+		Versions: []CNAVersionResponse{{LessThan: "143.0.3650.80", Status: "affected"}},
+	}
+	if !slices.ContainsFunc(detail.CNAAffected, func(got CNAAffectedResponse) bool { return reflect.DeepEqual(got, want) }) {
+		t.Errorf("cna_affected = %+v, want one of them %+v", detail.CNAAffected, want)
 	}
 }
 
@@ -1089,6 +1255,45 @@ func TestGetCVE_ReturnsEveryRangeAndVersionField(t *testing.T) {
 	}}
 	if !reflect.DeepEqual(detail.CNAAffected, wantCNA) {
 		t.Errorf("cna_affected = %+v, want %+v", detail.CNAAffected, wantCNA)
+	}
+}
+
+// TestGetCVE_AffectedPackagesCarryLastAffected checks a package range's
+// inclusive upper bound reaches the detail response as last_affected, and that
+// the member is absent from a range that has none, as fixed and introduced are.
+func TestGetCVE_AffectedPackagesCarryLastAffected(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	ts, token := newCVETestServer(t, db)
+	ctx := context.Background()
+
+	const cveID = "CVE-2024-99961"
+	if err := merge.Ingest(ctx, db.Store, feed.CanonicalPatch{
+		CVEID:  cveID,
+		Status: "published",
+		AffectedPackages: []feed.AffectedPackage{
+			{Ecosystem: "npm", PackageName: "widget-a", RangeType: "SEMVER", Introduced: "1.0.0", Fixed: "1.4.0"},
+			{Ecosystem: "npm", PackageName: "widget-b", RangeType: "SEMVER", Introduced: "2.0.0", LastAffected: "2.3.1"},
+		},
+	}, "osv"); err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+
+	status, raw := getCVEJSON(t, ts, token, "/api/v1/cves/"+cveID)
+	if status != http.StatusOK {
+		t.Fatalf("GET /cves/%s: status %d, body %s", cveID, status, raw)
+	}
+	var detail struct {
+		AffectedPackages []map[string]any `json:"affected_packages"`
+	}
+	if err := json.Unmarshal(raw, &detail); err != nil {
+		t.Fatalf("decode detail body: %v", err)
+	}
+	want := []map[string]any{
+		{"ecosystem": "npm", "package_name": "widget-a", "range_type": "SEMVER", "introduced": "1.0.0", "fixed": "1.4.0"},
+		{"ecosystem": "npm", "package_name": "widget-b", "range_type": "SEMVER", "introduced": "2.0.0", "last_affected": "2.3.1"},
+	}
+	if !reflect.DeepEqual(detail.AffectedPackages, want) {
+		t.Errorf("affected_packages = %v, want %v", detail.AffectedPackages, want)
 	}
 }
 
@@ -1333,5 +1538,459 @@ func TestGetCVE_Unauthenticated(t *testing.T) {
 
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Errorf("unauthenticated: got status %d, want %d", resp.StatusCode, http.StatusUnauthorized)
+	}
+}
+
+// getCVEJSON sends an authenticated GET to path and returns the status and the
+// raw response body.
+func getCVEJSON(t *testing.T, ts *httptest.Server, token, path string) (int, []byte) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, ts.URL+path, nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Cookie", "access_token="+token)
+	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server, not user input
+	if err != nil {
+		t.Fatalf("GET %s: %v", path, err)
+	}
+	defer resp.Body.Close() //nolint:errcheck
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read body of GET %s: %v", path, err)
+	}
+	return resp.StatusCode, body
+}
+
+// listCVEItems fetches one page of GET /cves with query and decodes each item
+// into a map, keyed by CVE ID, so a test can check which members are present.
+func listCVEItems(t *testing.T, ts *httptest.Server, token, query string) map[string]map[string]any {
+	t.Helper()
+	status, raw := getCVEJSON(t, ts, token, "/api/v1/cves?limit=100&"+query)
+	if status != http.StatusOK {
+		t.Fatalf("GET /cves?%s: status %d, body %s", query, status, raw)
+	}
+	var body struct {
+		Items      []map[string]any `json:"items"`
+		NextCursor string           `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatalf("decode list body: %v", err)
+	}
+	if body.NextCursor != "" {
+		t.Fatalf("GET /cves?%s returned more than one page", query)
+	}
+	items := make(map[string]map[string]any, len(body.Items))
+	for _, item := range body.Items {
+		id, _ := item["cve_id"].(string)
+		items[id] = item
+	}
+	return items
+}
+
+// TestCVEs_KEVFieldsOnSeededCorpus checks the KEV fields of the CVE endpoints
+// against the KEV records of the seeded corpus: CVE-2021-44228 is in KEV with
+// known ransomware use, added 2021-12-10 and due 2021-12-24; CVE-2022-46169 is in
+// KEV without it; CVE-2026-111497 is not in KEV.
+func TestCVEs_KEVFieldsOnSeededCorpus(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewCorpusDB(t)
+	ts, token := newCVETestServer(t, db)
+
+	t.Run("list items carry the KEV fields", func(t *testing.T) {
+		items := listCVEItems(t, ts, token, "")
+		tests := []struct {
+			cveID          string
+			ransomware     bool
+			added, dueDate any // nil means the member is absent
+		}{
+			{"CVE-2021-44228", true, "2021-12-10", "2021-12-24"},
+			{"CVE-2022-46169", false, "2023-02-16", "2023-03-09"},
+			{"CVE-2026-111497", false, nil, nil},
+		}
+		for _, tt := range tests {
+			item, ok := items[tt.cveID]
+			if !ok {
+				t.Errorf("%s missing from the list", tt.cveID)
+				continue
+			}
+			if got, present := item["kev_ransomware_use"]; !present || got != tt.ransomware {
+				t.Errorf("%s kev_ransomware_use = %v (present %v), want %v", tt.cveID, got, present, tt.ransomware)
+			}
+			for _, m := range []struct {
+				name string
+				want any
+			}{{"kev_date_added", tt.added}, {"kev_due_date", tt.dueDate}} {
+				// A JSON null decodes to a present nil, so absence is checked
+				// with the two-value lookup.
+				got, present := item[m.name]
+				if m.want == nil {
+					if present {
+						t.Errorf("%s %s = %v, want the member absent", tt.cveID, m.name, got)
+					}
+				} else if got != m.want {
+					t.Errorf("%s %s = %v (present %v), want %v", tt.cveID, m.name, got, present, m.want)
+				}
+			}
+		}
+	})
+
+	t.Run("detail omits KEV dates for a CVE not in KEV", func(t *testing.T) {
+		const cveID = "CVE-2026-111497"
+		status, raw := getCVEJSON(t, ts, token, "/api/v1/cves/"+cveID)
+		if status != http.StatusOK {
+			t.Fatalf("GET /cves/%s: status %d, body %s", cveID, status, raw)
+		}
+		var detail map[string]any
+		if err := json.Unmarshal(raw, &detail); err != nil {
+			t.Fatalf("decode detail body: %v", err)
+		}
+		if got, present := detail["kev_ransomware_use"]; !present || got != false {
+			t.Errorf("kev_ransomware_use = %v (present %v), want false", got, present)
+		}
+		for _, name := range []string{"kev_date_added", "kev_due_date"} {
+			if got, present := detail[name]; present {
+				t.Errorf("%s = %v, want the member absent", name, got)
+			}
+		}
+	})
+
+	t.Run("detail carries the KEV fields", func(t *testing.T) {
+		detail := getCVEVersionData(t, ts, token, "CVE-2021-44228")
+		if !detail.KEVRansomwareUse {
+			t.Error("kev_ransomware_use = false, want true")
+		}
+		if detail.KEVDateAdded == nil || *detail.KEVDateAdded != "2021-12-10" {
+			t.Errorf("kev_date_added = %v, want 2021-12-10", detail.KEVDateAdded)
+		}
+		if detail.KEVDueDate == nil || *detail.KEVDueDate != "2021-12-24" {
+			t.Errorf("kev_due_date = %v, want 2021-12-24", detail.KEVDueDate)
+		}
+	})
+
+	ransomwareCVEs := []string{"CVE-2017-5638", "CVE-2018-7600", "CVE-2021-44228", "CVE-2024-23897", "CVE-2024-27198"}
+	sortedIDs := func(items map[string]map[string]any) []string {
+		ids := make([]string, 0, len(items))
+		for id := range items {
+			ids = append(ids, id)
+		}
+		slices.Sort(ids)
+		return ids
+	}
+
+	t.Run("kev_ransomware_use=true returns the ransomware CVEs", func(t *testing.T) {
+		if got := sortedIDs(listCVEItems(t, ts, token, "kev_ransomware_use=true")); !slices.Equal(got, ransomwareCVEs) {
+			t.Errorf("got %v, want %v", got, ransomwareCVEs)
+		}
+	})
+
+	t.Run("kev_ransomware_use=true applies on every cursor page", func(t *testing.T) {
+		var got []string
+		cursor := ""
+		for page := 0; ; page++ {
+			if page > len(ransomwareCVEs) {
+				t.Fatalf("more pages than ransomware CVEs; collected %v", got)
+			}
+			path := "/api/v1/cves?limit=2&kev_ransomware_use=true"
+			if cursor != "" {
+				path += "&cursor=" + url.QueryEscape(cursor)
+			}
+			status, raw := getCVEJSON(t, ts, token, path)
+			if status != http.StatusOK {
+				t.Fatalf("GET %s: status %d, body %s", path, status, raw)
+			}
+			var body struct {
+				Items      []map[string]any `json:"items"`
+				NextCursor string           `json:"next_cursor"`
+			}
+			if err := json.Unmarshal(raw, &body); err != nil {
+				t.Fatalf("decode list body: %v", err)
+			}
+			for _, item := range body.Items {
+				id, _ := item["cve_id"].(string)
+				got = append(got, id)
+			}
+			if body.NextCursor == "" {
+				break
+			}
+			cursor = body.NextCursor
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, ransomwareCVEs) {
+			t.Errorf("paged ids = %v, want each of %v exactly once", got, ransomwareCVEs)
+		}
+	})
+
+	t.Run("kev_ransomware_use=false returns every other CVE", func(t *testing.T) {
+		all := listCVEItems(t, ts, token, "")
+		got := listCVEItems(t, ts, token, "kev_ransomware_use=false")
+		for _, id := range ransomwareCVEs {
+			if _, ok := got[id]; ok {
+				t.Errorf("%s returned with kev_ransomware_use=false", id)
+			}
+		}
+		if len(got) != len(all)-len(ransomwareCVEs) {
+			t.Errorf("got %d CVEs, want %d (all %d minus the ransomware ones)", len(got), len(all)-len(ransomwareCVEs), len(all))
+		}
+	})
+
+	t.Run("kev_added_since includes the bound's date", func(t *testing.T) {
+		// CVE-2025-14174 was added on 2025-12-12; the two CVEs added later are from 2026.
+		tests := []struct {
+			since string
+			want  []string
+		}{
+			{"2025-12-12", []string{"CVE-2025-14174", "CVE-2026-21510", "CVE-2026-3909"}},
+			{"2025-12-13", []string{"CVE-2026-21510", "CVE-2026-3909"}},
+		}
+		for _, tt := range tests {
+			if got := sortedIDs(listCVEItems(t, ts, token, "kev_added_since="+tt.since)); !slices.Equal(got, tt.want) {
+				t.Errorf("kev_added_since=%s: got %v, want %v", tt.since, got, tt.want)
+			}
+		}
+	})
+
+	t.Run("invalid values are refused with 422", func(t *testing.T) {
+		tests := []struct{ query, location string }{
+			{"kev_ransomware_use=yes", "query.kev_ransomware_use"},
+			{"kev_added_since=2025-13-01", "query.kev_added_since"},
+			{"kev_added_since=" + url.QueryEscape("2025-12-12T00:00:00Z"), "query.kev_added_since"},
+		}
+		for _, tt := range tests {
+			status, raw := getCVEJSON(t, ts, token, "/api/v1/cves?"+tt.query)
+			if status != http.StatusUnprocessableEntity {
+				t.Errorf("GET /cves?%s: status %d, want 422", tt.query, status)
+				continue
+			}
+			var problem struct {
+				Errors []struct {
+					Location string `json:"location"`
+				} `json:"errors"`
+			}
+			if err := json.Unmarshal(raw, &problem); err != nil {
+				t.Fatalf("decode problem: %v", err)
+			}
+			if len(problem.Errors) != 1 || problem.Errors[0].Location != tt.location {
+				t.Errorf("GET /cves?%s: errors %s, want one at %s", tt.query, raw, tt.location)
+			}
+		}
+	})
+}
+
+// TestListCVEs_DateFilters checks what each form of date_from and date_to
+// selects: a YYYY-MM-DD date covers its whole UTC day in either parameter, and an
+// RFC 3339 timestamp is that instant, included. Values that parse as neither are
+// refused with 422 at the parameter.
+func TestListCVEs_DateFilters(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ts, token := newCVETestServer(t, db)
+
+	seeded := map[string]time.Time{
+		"CVE-2026-6001": time.Date(2026, 11, 30, 23, 59, 59, 0, time.UTC),
+		"CVE-2026-6002": time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+		"CVE-2026-6003": time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC),
+		"CVE-2026-6004": time.Date(2026, 12, 1, 23, 59, 59, 999999000, time.UTC),
+		"CVE-2026-6005": time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC),
+	}
+	for id, modified := range seeded {
+		db.SeedTestCVE(t, id, "HIGH", &testutil.SeedCVEOpts{DateModifiedCanonical: &modified})
+	}
+
+	tests := []struct {
+		query string
+		want  []string
+	}{
+		{"date_to=2026-12-01", []string{"CVE-2026-6001", "CVE-2026-6002", "CVE-2026-6003", "CVE-2026-6004"}},
+		{"date_to=" + url.QueryEscape("2026-12-01T12:00:00Z"), []string{"CVE-2026-6001", "CVE-2026-6002", "CVE-2026-6003"}},
+		{"date_to=" + url.QueryEscape("2026-12-01T07:00:00-05:00"), []string{"CVE-2026-6001", "CVE-2026-6002", "CVE-2026-6003"}},
+		{"date_to=" + url.QueryEscape("2026-12-01T11:59:59.5Z"), []string{"CVE-2026-6001", "CVE-2026-6002"}},
+		{"date_from=2026-12-01", []string{"CVE-2026-6002", "CVE-2026-6003", "CVE-2026-6004", "CVE-2026-6005"}},
+		{"date_from=" + url.QueryEscape("2026-12-01T12:00:00Z"), []string{"CVE-2026-6003", "CVE-2026-6004", "CVE-2026-6005"}},
+		{"date_from=2026-12-01&date_to=2026-12-01", []string{"CVE-2026-6002", "CVE-2026-6003", "CVE-2026-6004"}},
+	}
+	for _, tt := range tests {
+		items := listCVEItems(t, ts, token, tt.query)
+		got := make([]string, 0, len(items))
+		for id := range items {
+			got = append(got, id)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("GET /cves?%s: got %v, want %v", tt.query, got, tt.want)
+		}
+	}
+
+	for _, value := range []string{"2026-12-1", "20261201", "2026-12-01T12:00Z", "2026-12-01 12:00:00Z", "2026-12-01T12:00:00"} {
+		for _, param := range []string{"date_from", "date_to"} {
+			query := param + "=" + url.QueryEscape(value)
+			status, raw := getCVEJSON(t, ts, token, "/api/v1/cves?"+query)
+			var problem struct {
+				Errors []struct {
+					Location string `json:"location"`
+				} `json:"errors"`
+			}
+			_ = json.Unmarshal(raw, &problem)
+			if status != http.StatusUnprocessableEntity || len(problem.Errors) != 1 || problem.Errors[0].Location != "query."+param {
+				t.Errorf("GET /cves?%s: status %d, want 422 with one error at query.%s: %s", query, status, param, raw)
+			}
+		}
+	}
+}
+
+// TestListCVEs_PackageNameRequiresEcosystem checks that package_name without
+// ecosystem is refused with 422 at query.package_name, rather than answered
+// without a package filter, and that ecosystem alone or both together are accepted.
+func TestListCVEs_PackageNameRequiresEcosystem(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ts, token := newCVETestServer(t, db)
+
+	status, raw := getCVEJSON(t, ts, token, "/api/v1/cves?package_name=lodash")
+	if status != http.StatusUnprocessableEntity {
+		t.Fatalf("package_name alone: status %d, want 422: %s", status, raw)
+	}
+	var problem struct {
+		Errors []struct {
+			Message  string `json:"message"`
+			Location string `json:"location"`
+		} `json:"errors"`
+	}
+	if err := json.Unmarshal(raw, &problem); err != nil {
+		t.Fatalf("decode problem: %v", err)
+	}
+	if len(problem.Errors) != 1 || problem.Errors[0].Location != "query.package_name" ||
+		!strings.Contains(problem.Errors[0].Message, "ecosystem is required") {
+		t.Errorf("errors = %s, want one at query.package_name saying ecosystem is required", raw)
+	}
+
+	for _, query := range []string{"ecosystem=npm", "ecosystem=npm&package_name=lodash"} {
+		if status, raw := getCVEJSON(t, ts, token, "/api/v1/cves?"+query); status != http.StatusOK {
+			t.Errorf("GET /cves?%s: status %d, want 200: %s", query, status, raw)
+		}
+	}
+}
+
+// TestListCVEs_ScoreFilters checks the CVSS and EPSS filters of GET /cves through
+// real requests: an explicit 0 bound is a filter, unlike an absent one; the CVSS
+// filters compare the v4 score where a CVE has one; a CVE without the score never
+// matches a filter on it; and NaN and infinities are refused with 422.
+func TestListCVEs_ScoreFilters(t *testing.T) {
+	t.Parallel()
+	f := newSecurityFixture(t)
+	ctx := t.Context()
+
+	const (
+		zeroScores = "CVE-2026-7001" // CVSS v3 0.0, EPSS 0
+		v4Below    = "CVE-2026-7002" // CVSS v3 9.8 and v4 4.0, EPSS 0.9
+		v3Only     = "CVE-2026-7003" // CVSS v3 5.0, EPSS 0.5
+		noScores   = "CVE-2026-7004" // no CVSS score, no EPSS score
+	)
+	for _, c := range []struct {
+		id     string
+		v3, v4 *float64
+	}{
+		{zeroScores, floatPtr(0), nil},
+		{v4Below, floatPtr(9.8), floatPtr(4.0)},
+		{v3Only, floatPtr(5.0), nil},
+		{noScores, nil, nil},
+	} {
+		if err := merge.Ingest(ctx, f.db.Store, feed.CanonicalPatch{
+			CVEID: c.id, Status: "published", CVSSv3Score: c.v3, CVSSv4Score: c.v4,
+		}, "mitre"); err != nil {
+			t.Fatalf("Ingest %s: %v", c.id, err)
+		}
+	}
+	applyEPSSScores(t, f, map[string]string{zeroScores: "0.00000", v4Below: "0.9", v3Only: "0.5"})
+
+	all := []string{zeroScores, v4Below, v3Only, noScores}
+	tests := []struct {
+		query string
+		want  []string
+	}{
+		{"", all},
+		{"cvss_min=0", []string{zeroScores, v4Below, v3Only}},
+		{"cvss_max=0", []string{zeroScores}},
+		{"cvss_min=5", []string{v3Only}},
+		{"cvss_max=4.5", []string{zeroScores, v4Below}},
+		{"epss_min=0", []string{zeroScores, v4Below, v3Only}},
+		{"epss_max=0", []string{zeroScores}},
+		{"epss_min=0.6", []string{v4Below}},
+		{"epss_max=0.6", []string{zeroScores, v3Only}},
+	}
+	for _, tt := range tests {
+		t.Run("query "+tt.query, func(t *testing.T) {
+			items := listCVEItems(t, f.server, f.session, tt.query)
+			got := make([]string, 0, len(items))
+			for id := range items {
+				got = append(got, id)
+			}
+			slices.Sort(got)
+			want := slices.Sorted(slices.Values(tt.want))
+			if !slices.Equal(got, want) {
+				t.Errorf("GET /cves?%s: got %v, want %v", tt.query, got, want)
+			}
+		})
+	}
+
+	for _, tt := range []struct{ param, value string }{
+		{"cvss_min", "NaN"}, {"cvss_max", "Inf"}, {"epss_min", "nan"}, {"epss_max", "-Infinity"},
+	} {
+		t.Run("refuses "+tt.param+"="+tt.value, func(t *testing.T) {
+			status, raw := getCVEJSON(t, f.server, f.session, "/api/v1/cves?"+tt.param+"="+tt.value)
+			if status != http.StatusUnprocessableEntity {
+				t.Fatalf("status %d, want 422: %s", status, raw)
+			}
+			var problem struct {
+				Errors []struct {
+					Location string `json:"location"`
+				} `json:"errors"`
+			}
+			if err := json.Unmarshal(raw, &problem); err != nil {
+				t.Fatalf("decode problem: %v", err)
+			}
+			if len(problem.Errors) != 1 || problem.Errors[0].Location != "query."+tt.param {
+				t.Errorf("errors = %s, want one at query.%s", raw, tt.param)
+			}
+		})
+	}
+}
+
+// TestListCVEsSpec_ScoreFiltersDocumented checks the published spec lists the
+// CVSS and EPSS score filters of GET /cves as optional query parameters with
+// their ranges, so a generated client can send them.
+func TestListCVEsSpec_ScoreFiltersDocumented(t *testing.T) {
+	spec := buildOpenAPISpec(t)
+	op := spec["paths"].(map[string]any)["/cves"].(map[string]any)["get"].(map[string]any)
+	params := map[string]map[string]any{}
+	for _, raw := range op["parameters"].([]any) {
+		p := raw.(map[string]any)
+		params[p["name"].(string)] = p
+	}
+
+	for name, wantInDoc := range map[string][]string{
+		"cvss_min": {"0 to 10", "CVSS v4"},
+		"cvss_max": {"0 to 10", "CVSS v4"},
+		"epss_min": {"0 to 1", "probability"},
+		"epss_max": {"0 to 1", "probability"},
+	} {
+		p, ok := params[name]
+		if !ok {
+			t.Errorf("%s is not a parameter of GET /cves", name)
+			continue
+		}
+		if p["in"] != "query" || p["required"] == true {
+			t.Errorf("%s: in = %v, required = %v; want an optional query parameter", name, p["in"], p["required"])
+		}
+		// A string, so an absent parameter stays distinct from an explicit 0.
+		if schema, _ := p["schema"].(map[string]any); schema["type"] != "string" {
+			t.Errorf("%s: schema = %v, want type string", name, p["schema"])
+		}
+		doc, _ := p["description"].(string)
+		for _, want := range wantInDoc {
+			if !strings.Contains(doc, want) {
+				t.Errorf("%s description %q does not say %q", name, doc, want)
+			}
+		}
 	}
 }

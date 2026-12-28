@@ -6,11 +6,14 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+
+	"github.com/scarson/cvert-ops/internal/audit"
 )
 
 // ── Rate limiter ──────────────────────────────────────────────────────────────
@@ -29,8 +32,9 @@ var replayBuckets sync.Map
 const replayMaxPerHour = 10
 
 // checkReplayLimit returns true if the org is within the rate limit and increments the
-// counter. Returns false (caller should respond 429) if the limit is exceeded.
-func checkReplayLimit(orgID uuid.UUID) bool {
+// counter. If the limit is exceeded it returns false and the time until the window ends,
+// for the caller's 429 and its Retry-After.
+func checkReplayLimit(orgID uuid.UUID) (allowed bool, wait time.Duration) {
 	key := orgID.String()
 	val, _ := replayBuckets.LoadOrStore(key, &replayBucket{})
 	bucket := val.(*replayBucket) //nolint:forcetypeassert // type is always *replayBucket
@@ -45,10 +49,10 @@ func checkReplayLimit(orgID uuid.UUID) bool {
 		bucket.resetAt = now.Add(time.Hour)
 	}
 	if bucket.count >= replayMaxPerHour {
-		return false
+		return false, bucket.resetAt.Sub(now)
 	}
 	bucket.count++
-	return true
+	return true, 0
 }
 
 // ── Response types ────────────────────────────────────────────────────────────
@@ -58,16 +62,16 @@ func checkReplayLimit(orgID uuid.UUID) bool {
 type DeliveryEntry struct {
 	ID              string  `json:"id"`
 	OrgID           string  `json:"org_id"`
-	RuleID          string  `json:"rule_id"`
+	RuleID          *string `json:"rule_id,omitzero" nullable:"false" doc:"The alert rule of an alert or resolution delivery. Absent on a digest delivery."`
 	ChannelID       string  `json:"channel_id"`
-	Kind            string  `json:"kind"`
-	ReportID        *string `json:"report_id,omitzero" nullable:"false"`
-	Status          string  `json:"status"`
-	AttemptCount    int32   `json:"attempt_count"`
+	Kind            string  `json:"kind" enum:"alert,digest,resolution"`
+	ReportID        *string `json:"report_id,omitzero" nullable:"false" doc:"The report of a digest delivery. Absent on other deliveries."`
+	Status          string  `json:"status" enum:"pending,processing,succeeded,failed,cancelled"`
+	AttemptCount    int32   `json:"attempt_count" doc:"How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded. A try of an email that did not reach every recipient counts as failed."`
 	SendAfter       string  `json:"send_after"`
 	LastAttemptedAt *string `json:"last_attempted_at,omitzero" nullable:"false"`
 	DeliveredAt     *string `json:"delivered_at,omitzero" nullable:"false"`
-	LastError       *string `json:"last_error,omitzero" nullable:"false"`
+	LastError       *string `json:"last_error,omitzero" nullable:"false" doc:"Why the last failed try failed. On an email with status succeeded: which recipients did not get it."`
 	CreatedAt       string  `json:"created_at"`
 	UpdatedAt       string  `json:"updated_at"`
 }
@@ -172,7 +176,6 @@ func (srv *Server) listDeliveriesHandler(w http.ResponseWriter, r *http.Request)
 		entry := DeliveryEntry{
 			ID:           row.ID.String(),
 			OrgID:        row.OrgID.String(),
-			RuleID:       row.RuleID.UUID.String(),
 			ChannelID:    row.ChannelID.String(),
 			Kind:         row.Kind,
 			Status:       row.Status,
@@ -180,6 +183,10 @@ func (srv *Server) listDeliveriesHandler(w http.ResponseWriter, r *http.Request)
 			SendAfter:    row.SendAfter.Format(time.RFC3339),
 			CreatedAt:    row.CreatedAt.Format(time.RFC3339),
 			UpdatedAt:    row.UpdatedAt.Format(time.RFC3339),
+		}
+		if row.RuleID.Valid {
+			s := row.RuleID.UUID.String()
+			entry.RuleID = &s
 		}
 		if row.ReportID.Valid {
 			s := row.ReportID.UUID.String()
@@ -241,7 +248,6 @@ func (srv *Server) getDeliveryHandler(w http.ResponseWriter, r *http.Request) {
 	entry := DeliveryEntry{
 		ID:           row.ID.String(),
 		OrgID:        row.OrgID.String(),
-		RuleID:       row.RuleID.UUID.String(),
 		ChannelID:    row.ChannelID.String(),
 		Kind:         row.Kind,
 		Status:       row.Status,
@@ -249,6 +255,10 @@ func (srv *Server) getDeliveryHandler(w http.ResponseWriter, r *http.Request) {
 		SendAfter:    row.SendAfter.Format(time.RFC3339),
 		CreatedAt:    row.CreatedAt.Format(time.RFC3339),
 		UpdatedAt:    row.UpdatedAt.Format(time.RFC3339),
+	}
+	if row.RuleID.Valid {
+		s := row.RuleID.UUID.String()
+		entry.RuleID = &s
 	}
 	if row.ReportID.Valid {
 		s := row.ReportID.UUID.String()
@@ -300,15 +310,27 @@ func (srv *Server) replayDeliveryHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if !checkReplayLimit(orgID) {
+	if allowed, wait := checkReplayLimit(orgID); !allowed {
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds(wait)))
 		writeProblem(w, http.StatusTooManyRequests, "rate limit exceeded: max 10 replays per hour per org")
 		return
 	}
 
-	if err := srv.store.ReplayDelivery(r.Context(), id, orgID); err != nil {
+	replayed, err := srv.store.ReplayDelivery(r.Context(), id, orgID)
+	if err != nil {
 		slog.ErrorContext(r.Context(), "replay delivery", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
+	}
+	if replayed {
+		srv.auditLog(r, audit.Entry{
+			OrgID:      orgID,
+			Action:     "update",
+			EntityType: "delivery",
+			EntityID:   id.String(),
+			Success:    true,
+			NewState:   map[string]any{"replayed": true, "channel_id": delivery.ChannelID.String()},
+		})
 	}
 
 	w.WriteHeader(http.StatusNoContent)

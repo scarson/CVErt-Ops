@@ -2,9 +2,12 @@
 <!-- ABOUTME: Admin+ can create/edit/delete groups and manage membership. -->
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
-import { useAuthStore } from '@/stores/auth'
+import { ref, computed, useTemplateRef } from 'vue'
 import client from '@/lib/api/client'
+import { problemMessage } from '@/lib/api/problems'
+import { useOrgRequests } from '@/composables/useOrgRequests'
+import { useOrgRole } from '@/composables/useOrgRole'
+import { useReturnFocus } from '@/composables/useReturnFocus'
 import GroupDialog from '@/components/settings/GroupDialog.vue'
 import type { GroupEntry } from '@/components/settings/GroupDialog.vue'
 import GroupMembersDialog from '@/components/settings/GroupMembersDialog.vue'
@@ -29,15 +32,6 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Plus, Trash2, Pencil, Users, Loader2 } from 'lucide-vue-next'
 
-const ROLE_HIERARCHY: Record<string, number> = {
-  owner: 4,
-  admin: 3,
-  member: 2,
-  viewer: 1,
-}
-
-const auth = useAuthStore()
-
 const groups = ref<GroupEntry[]>([])
 const loading = ref(true)
 const error = ref('')
@@ -50,30 +44,53 @@ const deleting = ref(false)
 const deleteError = ref('')
 const membersDialogOpen = ref(false)
 const membersTarget = ref<GroupEntry | null>(null)
+const membersDialogKey = ref(0)
+const returnFocus = useReturnFocus(
+  () => groupDialogOpen.value || deleteDialogOpen.value,
+  useTemplateRef<HTMLHeadingElement>('heading'),
+)
 
-const userRole = computed(() => auth.activeOrg?.role ?? 'viewer')
-const isAdmin = computed(() => ROLE_HIERARCHY[userRole.value]! >= ROLE_HIERARCHY['admin']!)
+const { atLeast } = useOrgRole()
+const isAdmin = computed(() => atLeast('admin'))
+
+const { shownOrgId, startAction, startLoad } = useOrgRequests({
+  load: fetchGroups,
+  reset: () => {
+    groups.value = []
+    loading.value = true
+    groupDialogOpen.value = false
+    editTarget.value = null
+    deleteTarget.value = null
+    deleteDialogOpen.value = false
+    deleting.value = false
+    membersDialogOpen.value = false
+    membersTarget.value = null
+  },
+})
 
 async function fetchGroups() {
+  const fallback = 'Failed to load groups. Please try again.'
+  const { orgId, isCurrent } = startLoad()
   loading.value = true
   error.value = ''
 
   try {
     const { data, error: fetchError } = await client.GET('/orgs/{org_id}/groups', {
-      params: { path: { org_id: auth.activeOrgId! } },
+      params: { path: { org_id: orgId } },
     })
+    if (!isCurrent()) return
 
     if (fetchError) {
-      error.value = 'Failed to load groups. Please try again.'
-      loading.value = false
+      error.value = problemMessage(fetchError, fallback)
       return
     }
 
     groups.value = data.items as GroupEntry[]
   } catch {
-    error.value = 'Failed to load groups. Please try again.'
+    if (!isCurrent()) return
+    error.value = fallback
   } finally {
-    loading.value = false
+    if (isCurrent()) loading.value = false
   }
 }
 
@@ -88,6 +105,11 @@ function openEditDialog(group: GroupEntry) {
 }
 
 function onGroupSaved(entry: GroupEntry) {
+  // The list on its way may or may not hold the entry, and a failed one hides it.
+  if (loading.value || error.value) {
+    fetchGroups()
+    return
+  }
   if (editTarget.value) {
     groups.value = groups.value.map((g) =>
       g.id === entry.id ? entry : g,
@@ -104,33 +126,41 @@ function promptDelete(group: GroupEntry) {
 }
 
 async function confirmDelete() {
+  const fallback = 'Failed to delete group. Please try again.'
   if (!deleteTarget.value || deleting.value) return
+  const { orgId, isCurrent } = startAction()
   deleting.value = true
   deleteError.value = ''
 
   const id = deleteTarget.value.id
 
   try {
-    const { error: fetchError } = await client.DELETE('/orgs/{org_id}/groups/{group_id}', {
-      params: { path: { org_id: auth.activeOrgId!, group_id: id } },
+    const { error: fetchError, response } = await client.DELETE('/orgs/{org_id}/groups/{group_id}', {
+      params: { path: { org_id: orgId, group_id: id } },
     })
+    if (!isCurrent()) return
 
-    if (!fetchError) {
+    // A 404 means that the group is gone, for example by an earlier try whose answer was lost.
+    if (!fetchError || response.status === 404) {
       groups.value = groups.value.filter((g) => g.id !== id)
       deleteDialogOpen.value = false
       deleteTarget.value = null
+      // The list on its way may still hold the group.
+      if (loading.value) fetchGroups()
     } else {
-      deleteError.value = 'Failed to delete group. Please try again.'
+      deleteError.value = problemMessage(fetchError, fallback)
     }
   } catch {
-    deleteError.value = 'Failed to delete group. Please try again.'
+    if (!isCurrent()) return
+    deleteError.value = fallback
   } finally {
-    deleting.value = false
+    if (isCurrent()) deleting.value = false
   }
 }
 
 function openMembersDialog(group: GroupEntry) {
   membersTarget.value = group
+  membersDialogKey.value++
   membersDialogOpen.value = true
 }
 
@@ -143,24 +173,14 @@ function formatDate(dateStr: string): string {
   })
 }
 
-onMounted(() => {
-  fetchGroups()
-})
-
-watch(
-  () => auth.activeOrgId,
-  () => {
-    fetchGroups()
-  },
-)
 </script>
 
 <template>
   <div class="space-y-6">
     <!-- Header -->
-    <div class="flex items-center justify-between">
+    <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
-        <h1 class="text-2xl font-semibold tracking-tight">Groups</h1>
+        <h1 ref="heading" tabindex="-1" class="text-2xl font-semibold tracking-tight">Groups</h1>
         <p class="text-sm text-muted-foreground">
           Organize members into groups for watchlist sharing
         </p>
@@ -176,8 +196,8 @@ watch(
     </div>
 
     <div aria-live="polite">
-      <!-- Loading state -->
-      <div v-if="loading" class="flex items-center justify-center py-16 text-muted-foreground">
+      <!-- Loading state. Rows that load again stay, and with them the button that keyboard focus returns to. -->
+      <div v-if="loading && groups.length === 0" class="flex items-center justify-center py-16 text-muted-foreground">
         <Loader2 class="mr-2 size-5 animate-spin" aria-hidden="true" />
         Loading groups...
       </div>
@@ -193,7 +213,11 @@ watch(
           <Users class="mb-4 size-12 text-muted-foreground" aria-hidden="true" />
           <h2 class="text-lg font-semibold">No groups yet</h2>
           <p class="mt-1 text-sm text-muted-foreground">
-            Create your first group to organize members
+            {{
+              isAdmin
+                ? 'Create your first group to organize members'
+                : 'An admin of this organization can create one'
+            }}
           </p>
           <Button
             v-if="isAdmin"
@@ -262,17 +286,21 @@ watch(
     </Table>
     </div>
 
-    <!-- Create/Edit group dialog -->
+    <!-- Create/Edit group dialog; its key drops a save still in flight when the org changes -->
     <GroupDialog
+      :key="shownOrgId ?? ''"
       :open="groupDialogOpen"
       :group="editTarget"
       @update:open="groupDialogOpen = $event"
       @saved="onGroupSaved"
+      @closed="returnFocus"
+      @unconfirmed="fetchGroups"
     />
 
-    <!-- Members dialog -->
+    <!-- Members dialog; its key drops the responses to an earlier opening -->
     <GroupMembersDialog
       v-if="membersTarget"
+      :key="membersDialogKey"
       :open="membersDialogOpen"
       :group-id="membersTarget.id"
       :group-name="membersTarget.name"
@@ -280,8 +308,8 @@ watch(
     />
 
     <!-- Delete confirmation dialog -->
-    <AlertDialog :open="deleteDialogOpen" @update:open="deleteDialogOpen = $event">
-      <AlertDialogContent>
+    <AlertDialog :open="deleteDialogOpen" @update:open="deleteDialogOpen = deleting || $event">
+      <AlertDialogContent @close-auto-focus="returnFocus">
         <AlertDialogHeader>
           <AlertDialogTitle>Are you sure?</AlertDialogTitle>
           <AlertDialogDescription>

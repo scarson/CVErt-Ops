@@ -4,14 +4,19 @@ package feed
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // ── ParseTime ─────────────────────────────────────────────────────────────────
@@ -67,6 +72,27 @@ func TestParseTimeInvalidReturnsZero(t *testing.T) {
 	got := ParseTime("not-a-date")
 	if !got.IsZero() {
 		t.Errorf("ParseTime(invalid) = %v, want zero", got)
+	}
+}
+
+// JSON holds a year from 0 to 9999 only, so a time that UTC moves outside that range
+// could not be stored with its record.
+func TestParseTimeOutsideTheYearsJSONHoldsReturnsZero(t *testing.T) {
+	t.Parallel()
+
+	for _, s := range []string{"9999-12-31T23:59:59-05:00", "0000-01-01T00:00:00+01:00"} {
+		if got := ParseTime(s); !got.IsZero() {
+			t.Errorf("ParseTime(%q) = %v, want zero", s, got)
+		}
+	}
+	for _, s := range []string{"9999-12-31T23:59:59Z", "0000-01-01T00:00:00Z"} {
+		got := ParseTime(s)
+		if got.IsZero() {
+			t.Errorf("ParseTime(%q) = zero, want the time", s)
+		}
+		if _, err := json.Marshal(got); err != nil {
+			t.Errorf("ParseTime(%q) does not marshal: %v", s, err)
+		}
 	}
 }
 
@@ -152,6 +178,113 @@ func TestStripNullBytesJSONRemovesNulls(t *testing.T) {
 	}
 }
 
+func TestStorableJSON(t *testing.T) {
+	t.Parallel()
+	// Escapes are built from runes so this file holds no backslash literals.
+	bs := string(rune(0x5c))
+	esc := func(hex string) string { return bs + "u" + hex }
+	replaced := string(utf8.RuneError)
+
+	cases := []struct {
+		name, in, want string
+	}{
+		{
+			name: "escaped NUL removed from values, keys and nested arrays",
+			in:   `{"x_note":"bad` + esc("0000") + `value","x_nested":{"k` + esc("0000") + `ey":["a` + esc("0000") + `"]}}`,
+			want: `{"x_nested":{"key":["a"]},"x_note":"badvalue"}`,
+		},
+		{
+			name: "escaped backslash before u0000 is text and stays",
+			in:   `{"x":"keep ` + bs + bs + `u0000 as text"}`,
+			want: `{"x":"keep ` + bs + bs + `u0000 as text"}`,
+		},
+		{
+			name: "invalid UTF-8 becomes U+FFFD",
+			in:   `{"x":"a` + string([]byte{0xff, 0xfe}) + `b"}`,
+			want: `{"x":"a` + replaced + replaced + `b"}`,
+		},
+		{
+			name: "unpaired surrogate becomes U+FFFD",
+			in:   `{"x":"a` + esc("d800") + `b"}`,
+			want: `{"x":"a` + replaced + `b"}`,
+		},
+		{
+			name: "numbers keep their text",
+			in:   `{"n":1.50,"big":12345678901234567890}`,
+			want: `{"big":12345678901234567890,"n":1.50}`,
+		},
+		{
+			name: "HTML characters are not escaped",
+			in:   `{"u":"a<b>&c"}`,
+			want: `{"u":"a<b>&c"}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := StorableJSON(json.RawMessage(tc.in))
+			if string(got) != tc.want {
+				t.Errorf("StorableJSON(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStorableJSONKeyCollisionKeepsFirstKeyInSortedOrder(t *testing.T) {
+	t.Parallel()
+	esc := string(rune(0x5c)) + "u0000"
+	// "a" sorts before "a" + U+0000, so its value wins whatever the input order.
+	for _, in := range []string{
+		`{"a":1,"a` + esc + `":2}`,
+		`{"a` + esc + `":2,"a":1}`,
+	} {
+		for range 20 {
+			if got := string(StorableJSON(json.RawMessage(in))); got != `{"a":1}` {
+				t.Fatalf("StorableJSON(%q) = %q, want %q", in, got, `{"a":1}`)
+			}
+		}
+	}
+}
+
+func TestStorableJSONReturnsNilForUnstorableNumbers(t *testing.T) {
+	t.Parallel()
+	for _, n := range []string{
+		"1e131072",
+		"1" + strings.Repeat("0", 131072),
+		"1e-16384",
+		"1.0e-16383",
+		"1e99999999999999999999",
+		"1e-99999999999999999999",
+		"0.01e131074",
+		"0e-16384",
+		"0e1073741824",
+		"0e-1073741823",
+	} {
+		in := `{"a":[1,{"n":` + n + `}]}`
+		if got := StorableJSON(json.RawMessage(in)); got != nil {
+			t.Errorf("StorableJSON(%.40q...) = %.40q..., want nil", in, got)
+		}
+	}
+	for _, n := range []string{"1e131071", "9" + strings.Repeat("9", 131071), "1e-16383", "0", "-0.0e5", "-1.5E+3", "0.000e-16380", "0.01e131073", "0e131073", "0e1073741823"} {
+		in := `{"n":` + n + `}`
+		if got := StorableJSON(json.RawMessage(in)); string(got) != in {
+			t.Errorf("StorableJSON(%.40q...) = %.40q..., want it unchanged", in, got)
+		}
+	}
+}
+
+func TestStorableJSONReturnsNilForNonJSON(t *testing.T) {
+	t.Parallel()
+	for _, in := range []json.RawMessage{
+		nil, json.RawMessage(``), json.RawMessage(`{"x":`),
+		json.RawMessage(`{"x":1} trailing`), json.RawMessage(`{"x":1} {"y":2}`),
+	} {
+		if got := StorableJSON(in); got != nil {
+			t.Errorf("StorableJSON(%q) = %q, want nil", in, got)
+		}
+	}
+}
+
 // ── IsCVEID ───────────────────────────────────────────────────────────────────
 
 func TestIsCVEID(t *testing.T) {
@@ -167,6 +300,8 @@ func TestIsCVEID(t *testing.T) {
 		{"cve-2024-1234", false},
 		{"CVE-24-1234", false},
 		{"CVE-2024-", false},
+		{"CVE-2024-" + strings.Repeat("9", 19), true},
+		{"CVE-2024-" + strings.Repeat("9", 20), false},
 		{"CVE-2024-1234\n", false},
 		{"CVE-2024-\xff", false},
 		{"GHSA-1234-5678-9012", false},
@@ -198,6 +333,20 @@ func TestResolveCanonicalIDNoAlias(t *testing.T) {
 	got := ResolveCanonicalID("GHSA-1234-5678-9012", []string{"PYSEC-2024-123"})
 	if got != "GHSA-1234-5678-9012" {
 		t.Errorf("ResolveCanonicalID = %q, want %q", got, "GHSA-1234-5678-9012")
+	}
+}
+
+// An alias with more digits than a CVE ID can have is not one. Taking it would lose the
+// record, whose other IDs are good.
+func TestResolveCanonicalIDPassesOverLongAlias(t *testing.T) {
+	t.Parallel()
+
+	long := "CVE-2024-" + strings.Repeat("0", 4096)
+	if got := ResolveCanonicalID("GHSA-1234-5678-9012", []string{long, "CVE-2024-12345"}); got != "CVE-2024-12345" {
+		t.Errorf("ResolveCanonicalID with a good alias too = %.40q, want CVE-2024-12345", got)
+	}
+	if got := ResolveCanonicalID("GHSA-1234-5678-9012", []string{long}); got != "GHSA-1234-5678-9012" {
+		t.Errorf("ResolveCanonicalID with the long alias alone = %.40q, want the native ID", got)
 	}
 }
 
@@ -337,16 +486,57 @@ func TestDownloadToTemp_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DownloadToTemp error: %v", err)
 	}
-	defer os.Remove(f.Name()) //nolint:gosec // G703: path from os.CreateTemp
-	defer f.Close()           //nolint:errcheck
+	defer f.Close() //nolint:errcheck
 
 	// File should be seeked to start — read should give us the full payload.
-	got, err := os.ReadFile(f.Name()) //nolint:gosec // G304: path from os.CreateTemp
+	got, err := io.ReadAll(f)
 	if err != nil {
-		t.Fatalf("ReadFile error: %v", err)
+		t.Fatalf("read downloaded file: %v", err)
 	}
 	if string(got) != payload {
 		t.Errorf("file content = %q, want %q", got, payload)
+	}
+}
+
+// TestDownloadToTemp_LeavesNoFileBehind covers a process that is killed while it holds a
+// download: nothing runs after the kill, so the file must have no directory entry while
+// it is still in use.
+func TestDownloadToTemp_LeavesNoFileBehind(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not remove an open file")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, "payload")
+	}))
+	defer srv.Close()
+
+	f, err := DownloadToTemp(t.Context(), srv.Client(), srv.URL, "cvert-test-*.dat", MaxDownloadSize) //nolint:gosec // G704: test URL
+	if err != nil {
+		t.Fatalf("DownloadToTemp error: %v", err)
+	}
+	if _, err := os.Stat(f.Name()); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("open download has a directory entry: Stat error = %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Errorf("Close: %v", err)
+	}
+}
+
+// TestTempFile_CloseRemovesFileStillOnDisk covers a system that does not remove an open
+// file: Close must remove it.
+func TestTempFile_CloseRemovesFileStillOnDisk(t *testing.T) {
+	t.Parallel()
+	file, err := os.Create(filepath.Join(t.TempDir(), "download.zip")) //nolint:gosec // G304: test temp dir
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &TempFile{File: file, onDisk: true}
+	if err := f.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := os.Stat(f.Name()); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("file still on disk after Close: Stat error = %v", err)
 	}
 }
 
@@ -361,7 +551,6 @@ func TestDownloadToTemp_SizeLimit(t *testing.T) {
 	f, err := DownloadToTemp(t.Context(), srv.Client(), srv.URL, "cvert-test-*.dat", 1024) //nolint:gosec // G704: test URL
 	if err == nil {
 		_ = f.Close()
-		_ = os.Remove(f.Name()) //nolint:gosec // G703: path from os.CreateTemp, not user input
 		t.Fatal("expected error for oversized response")
 	}
 	if !strings.Contains(err.Error(), "exceeds") {
@@ -380,7 +569,6 @@ func TestDownloadToTemp_HTTPError(t *testing.T) {
 	f, err := DownloadToTemp(t.Context(), srv.Client(), srv.URL, "cvert-test-*.dat", MaxDownloadSize) //nolint:gosec // G704: test URL
 	if err == nil {
 		_ = f.Close()
-		_ = os.Remove(f.Name()) //nolint:gosec // G703: path from os.CreateTemp, not user input
 		t.Fatal("expected error for HTTP 500, got nil")
 	}
 	if f != nil {
@@ -401,7 +589,7 @@ func TestUserAgentTransport_SetsUA(t *testing.T) {
 
 	client := &http.Client{
 		Transport: &UserAgentTransport{
-			Base:      http.DefaultTransport,
+			Base:      srv.Client().Transport,
 			UserAgent: "TestAgent/1.0",
 		},
 	}
@@ -429,7 +617,7 @@ func TestUserAgentTransport_DoesNotOverride(t *testing.T) {
 
 	client := &http.Client{
 		Transport: &UserAgentTransport{
-			Base:      http.DefaultTransport,
+			Base:      srv.Client().Transport,
 			UserAgent: "TestAgent/1.0",
 		},
 	}
@@ -486,6 +674,21 @@ func TestWrapClientWithUA_SetsUA(t *testing.T) {
 	}
 }
 
+// The feed User-Agent names the project and a contact URL in the form
+// self-identifying crawlers use, because some vendor edges (www.cisco.com)
+// refuse agents without one. It carries no personal email address.
+func TestDefaultUserAgentIdentifiesProject(t *testing.T) {
+	t.Parallel()
+
+	const want = "CVErt-Ops/1.0 (+https://github.com/scarson/CVErt-Ops)"
+	if DefaultUserAgent != want {
+		t.Errorf("DefaultUserAgent = %q, want %q", DefaultUserAgent, want)
+	}
+	if strings.Contains(DefaultUserAgent, "@") {
+		t.Errorf("DefaultUserAgent %q contains an email address", DefaultUserAgent)
+	}
+}
+
 func TestWrapClientWithUA_Idempotent(t *testing.T) {
 	t.Parallel()
 
@@ -501,6 +704,86 @@ func TestWrapClientWithUA_Idempotent(t *testing.T) {
 	inner := wrapped2.Transport.(*UserAgentTransport).Base
 	if _, nested := inner.(*UserAgentTransport); nested {
 		t.Error("double-wrapping nested UserAgentTransport — should be idempotent")
+	}
+}
+
+// http.RoundTripper's contract forbids modifying the caller's request, so the
+// agent goes on a copy: the server sees it and the caller's headers stay empty.
+func TestUserAgentTransport_LeavesCallersRequestUnchanged(t *testing.T) {
+	t.Parallel()
+
+	var gotUA string
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		gotUA = r.Header.Get("User-Agent")
+	}))
+	defer srv.Close()
+
+	client := &http.Client{
+		Transport: &UserAgentTransport{
+			Base:      srv.Client().Transport,
+			UserAgent: "TestAgent/1.0",
+		},
+	}
+
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil) //nolint:gosec // G704: test URL
+	resp, err := client.Do(req)                                                     //nolint:gosec // G704: httptest URL
+	if err != nil {
+		t.Fatalf("request error: %v", err)
+	}
+	resp.Body.Close() //nolint:errcheck,gosec // G104: test cleanup
+
+	if gotUA != "TestAgent/1.0" {
+		t.Errorf("server saw User-Agent = %q, want %q", gotUA, "TestAgent/1.0")
+	}
+	if got := req.Header.Get("User-Agent"); got != "" {
+		t.Errorf("caller's request User-Agent = %q after Do, want it unchanged (empty)", got)
+	}
+	if len(req.Header) != 0 {
+		t.Errorf("caller's request headers = %v after Do, want none", req.Header)
+	}
+}
+
+// capturingTransport records the request it is given, closes its body as a
+// RoundTripper must, and answers 200 with no body.
+type capturingTransport struct{ got *http.Request }
+
+func (c *capturingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	c.got = r
+	if r.Body != nil {
+		r.Body.Close() //nolint:errcheck,gosec // G104: test transport
+	}
+	return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: r}, nil
+}
+
+// A caller may fill in declared trailer values while the body is being read,
+// so the request handed on must share the caller's Trailer map, not a copy.
+func TestUserAgentTransport_KeepsCallersTrailerMap(t *testing.T) {
+	t.Parallel()
+
+	base := &capturingTransport{}
+	ut := &UserAgentTransport{Base: base, UserAgent: "TestAgent/1.0"}
+
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://feed.invalid/upload", strings.NewReader("payload"))
+	req.Trailer = http.Header{"X-Checksum": nil}
+	req.ContentLength = -1 // a trailer needs a chunked body, whose length is unknown
+	resp, err := ut.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("RoundTrip error: %v", err)
+	}
+	resp.Body.Close() //nolint:errcheck,gosec // G104: test cleanup
+
+	if base.got == nil {
+		t.Fatal("base transport was not called")
+	}
+	if got := base.got.Header.Get("User-Agent"); got != "TestAgent/1.0" {
+		t.Errorf("forwarded User-Agent = %q, want %q", got, "TestAgent/1.0")
+	}
+	if got := req.Header.Get("User-Agent"); got != "" {
+		t.Errorf("caller's request User-Agent = %q, want it unchanged (empty)", got)
+	}
+	req.Trailer.Set("X-Checksum", "abc")
+	if got := base.got.Trailer.Get("X-Checksum"); got != "abc" {
+		t.Errorf("forwarded trailer X-Checksum = %q after the caller set it, want %q: the forwarded request must share the caller's Trailer map", got, "abc")
 	}
 }
 

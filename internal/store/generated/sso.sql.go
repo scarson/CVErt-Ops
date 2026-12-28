@@ -7,10 +7,29 @@ package store
 
 import (
 	"context"
+	"database/sql"
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 )
+
+const addSSOEmailDomain = `-- name: AddSSOEmailDomain :exec
+INSERT INTO sso_email_domains (domain, sso_connection_id, org_id)
+VALUES ($1, $2, $3)
+ON CONFLICT (domain, sso_connection_id) DO NOTHING
+`
+
+type AddSSOEmailDomainParams struct {
+	Domain          string
+	SsoConnectionID uuid.UUID
+	OrgID           uuid.UUID
+}
+
+// A domain the connection has already keeps its token and its verification.
+func (q *Queries) AddSSOEmailDomain(ctx context.Context, arg AddSSOEmailDomainParams) error {
+	_, err := q.db.ExecContext(ctx, addSSOEmailDomain, arg.Domain, arg.SsoConnectionID, arg.OrgID)
+	return err
+}
 
 const createSSOConnection = `-- name: CreateSSOConnection :one
 
@@ -29,7 +48,7 @@ type CreateSSOConnectionParams struct {
 }
 
 // ABOUTME: sqlc queries for SSO connection and email domain management.
-// ABOUTME: SSO connections are org-scoped (UNIQUE on org_id), email domains are globally unique.
+// ABOUTME: SSO connections are org-scoped (UNIQUE on org_id), a domain is verified for one of them.
 func (q *Queries) CreateSSOConnection(ctx context.Context, arg CreateSSOConnectionParams) (SsoConnection, error) {
 	row := q.db.QueryRowContext(ctx, createSSOConnection,
 		arg.OrgID,
@@ -56,21 +75,28 @@ func (q *Queries) CreateSSOConnection(ctx context.Context, arg CreateSSOConnecti
 	return i, err
 }
 
-const deleteSSOConnection = `-- name: DeleteSSOConnection :exec
-DELETE FROM sso_connections WHERE org_id = $1
+const deleteSSOConnection = `-- name: DeleteSSOConnection :one
+DELETE FROM sso_connections WHERE org_id = $1 RETURNING id
 `
 
-func (q *Queries) DeleteSSOConnection(ctx context.Context, orgID uuid.UUID) error {
-	_, err := q.db.ExecContext(ctx, deleteSSOConnection, orgID)
-	return err
+func (q *Queries) DeleteSSOConnection(ctx context.Context, orgID uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRowContext(ctx, deleteSSOConnection, orgID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
-const deleteSSOEmailDomains = `-- name: DeleteSSOEmailDomains :exec
-DELETE FROM sso_email_domains WHERE sso_connection_id = $1
+const deleteSSOEmailDomainsExcept = `-- name: DeleteSSOEmailDomainsExcept :exec
+DELETE FROM sso_email_domains WHERE sso_connection_id = $1 AND domain <> ALL($2::text[])
 `
 
-func (q *Queries) DeleteSSOEmailDomains(ctx context.Context, ssoConnectionID uuid.UUID) error {
-	_, err := q.db.ExecContext(ctx, deleteSSOEmailDomains, ssoConnectionID)
+type DeleteSSOEmailDomainsExceptParams struct {
+	SsoConnectionID uuid.UUID
+	Kept            []string
+}
+
+func (q *Queries) DeleteSSOEmailDomainsExcept(ctx context.Context, arg DeleteSSOEmailDomainsExceptParams) error {
+	_, err := q.db.ExecContext(ctx, deleteSSOEmailDomainsExcept, arg.SsoConnectionID, pq.Array(arg.Kept))
 	return err
 }
 
@@ -118,23 +144,102 @@ func (q *Queries) GetSSOConnectionByID(ctx context.Context, id uuid.UUID) (SsoCo
 	return i, err
 }
 
-const listSSOEmailDomains = `-- name: ListSSOEmailDomains :many
-SELECT domain FROM sso_email_domains WHERE sso_connection_id = $1 ORDER BY domain
+const getSSOConnectionForUpdate = `-- name: GetSSOConnectionForUpdate :one
+SELECT id, org_id, display_name, issuer_url, client_id, client_secret_enc, scopes, enabled, created_at, updated_at FROM sso_connections WHERE org_id = $1 FOR NO KEY UPDATE
 `
 
-func (q *Queries) ListSSOEmailDomains(ctx context.Context, ssoConnectionID uuid.UUID) ([]string, error) {
+// Locks the connection for an edit computed from the values read. Unlike FOR UPDATE, this
+// lock does not block the foreign-key checks of the tables that refer to the connection.
+func (q *Queries) GetSSOConnectionForUpdate(ctx context.Context, orgID uuid.UUID) (SsoConnection, error) {
+	row := q.db.QueryRowContext(ctx, getSSOConnectionForUpdate, orgID)
+	var i SsoConnection
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.DisplayName,
+		&i.IssuerUrl,
+		&i.ClientID,
+		&i.ClientSecretEnc,
+		pq.Array(&i.Scopes),
+		&i.Enabled,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getUserBySSOIdentity = `-- name: GetUserBySSOIdentity :one
+SELECT u.id, u.email, u.display_name, u.password_hash, u.password_hash_version, u.token_version, u.created_at, u.last_login_at, u.is_site_admin, u.email_verified, u.disabled_at, u.locked_at, u.failed_login_count, u.force_password_reset FROM users u
+JOIN user_identities ui ON ui.user_id = u.id
+JOIN sso_connections c ON c.id = $1 AND c.issuer_url = $2
+JOIN org_members m ON m.org_id = c.org_id AND m.user_id = u.id AND m.deactivated_at IS NULL
+JOIN organizations o ON o.id = c.org_id AND o.deleted_at IS NULL
+WHERE ui.provider = $3 AND ui.provider_user_id = $4
+LIMIT 1
+`
+
+type GetUserBySSOIdentityParams struct {
+	ConnectionID uuid.UUID
+	IssuerUrl    string
+	Provider     string
+	Subject      string
+}
+
+// Returns the user linked to a subject of issuer_url, if that is still the issuer of the
+// connection and the user is an active member of the connection's org, which is not deleted.
+// One statement reads the connection and the link, so the link it returns was made under
+// that issuer.
+func (q *Queries) GetUserBySSOIdentity(ctx context.Context, arg GetUserBySSOIdentityParams) (User, error) {
+	row := q.db.QueryRowContext(ctx, getUserBySSOIdentity,
+		arg.ConnectionID,
+		arg.IssuerUrl,
+		arg.Provider,
+		arg.Subject,
+	)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.DisplayName,
+		&i.PasswordHash,
+		&i.PasswordHashVersion,
+		&i.TokenVersion,
+		&i.CreatedAt,
+		&i.LastLoginAt,
+		&i.IsSiteAdmin,
+		&i.EmailVerified,
+		&i.DisabledAt,
+		&i.LockedAt,
+		&i.FailedLoginCount,
+		&i.ForcePasswordReset,
+	)
+	return i, err
+}
+
+const listSSOEmailDomains = `-- name: ListSSOEmailDomains :many
+SELECT domain, verification_token, verified_at
+FROM sso_email_domains WHERE sso_connection_id = $1 ORDER BY domain
+`
+
+type ListSSOEmailDomainsRow struct {
+	Domain            string
+	VerificationToken string
+	VerifiedAt        sql.NullTime
+}
+
+func (q *Queries) ListSSOEmailDomains(ctx context.Context, ssoConnectionID uuid.UUID) ([]ListSSOEmailDomainsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listSSOEmailDomains, ssoConnectionID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []ListSSOEmailDomainsRow
 	for rows.Next() {
-		var domain string
-		if err := rows.Scan(&domain); err != nil {
+		var i ListSSOEmailDomainsRow
+		if err := rows.Scan(&i.Domain, &i.VerificationToken, &i.VerifiedAt); err != nil {
 			return nil, err
 		}
-		items = append(items, domain)
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -145,12 +250,75 @@ func (q *Queries) ListSSOEmailDomains(ctx context.Context, ssoConnectionID uuid.
 	return items, nil
 }
 
+const lockSSOConnectionForIssuer = `-- name: LockSSOConnectionForIssuer :one
+SELECT id FROM sso_connections WHERE id = $1 AND issuer_url = $2 FOR SHARE
+`
+
+type LockSSOConnectionForIssuerParams struct {
+	ID        uuid.UUID
+	IssuerUrl string
+}
+
+// Locks the connection while an identity its issuer vouched for is linked, if issuer_url is
+// still its issuer. FOR SHARE lets several users link side by side, and makes a change of
+// the connection (FOR NO KEY UPDATE) wait for them and them for it.
+func (q *Queries) LockSSOConnectionForIssuer(ctx context.Context, arg LockSSOConnectionForIssuerParams) (uuid.UUID, error) {
+	row := q.db.QueryRowContext(ctx, lockSSOConnectionForIssuer, arg.ID, arg.IssuerUrl)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const lockSSOConnectionOfOrg = `-- name: LockSSOConnectionOfOrg :one
+SELECT id FROM sso_connections WHERE org_id = $1 FOR SHARE
+`
+
+// Locks the org's connection while links made through it are removed, so that a change or a
+// delete of the connection, which removes links too, waits.
+func (q *Queries) LockSSOConnectionOfOrg(ctx context.Context, orgID uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRowContext(ctx, lockSSOConnectionOfOrg, orgID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const lockSSOLinkMembership = `-- name: LockSSOLinkMembership :one
+SELECT m.user_id FROM org_members m
+JOIN sso_connections c ON c.org_id = m.org_id
+JOIN organizations o ON o.id = m.org_id
+WHERE c.id = $1 AND m.user_id = $2
+  AND m.deactivated_at IS NULL AND o.deleted_at IS NULL
+FOR KEY SHARE OF m
+`
+
+type LockSSOLinkMembershipParams struct {
+	ConnectionID uuid.UUID
+	UserID       uuid.UUID
+}
+
+// Locks the user's active membership in the connection's org while an identity is linked, if the
+// org is not deleted. FOR KEY SHARE makes a removal of the membership wait, and nothing else.
+func (q *Queries) LockSSOLinkMembership(ctx context.Context, arg LockSSOLinkMembershipParams) (uuid.UUID, error) {
+	row := q.db.QueryRowContext(ctx, lockSSOLinkMembership, arg.ConnectionID, arg.UserID)
+	var user_id uuid.UUID
+	err := row.Scan(&user_id)
+	return user_id, err
+}
+
 const lookupSSOByDomain = `-- name: LookupSSOByDomain :one
 SELECT sc.id, sc.org_id, sc.display_name, sc.issuer_url, sc.client_id, sc.scopes, sc.enabled
 FROM sso_email_domains sed
 JOIN sso_connections sc ON sed.sso_connection_id = sc.id
 WHERE sed.domain = $1 AND sc.enabled = true
+  AND (sed.verified_at IS NOT NULL OR $2::boolean)
+ORDER BY sed.verified_at IS NULL, sc.created_at, sc.id
+LIMIT 1
 `
+
+type LookupSSOByDomainParams struct {
+	Domain            string
+	IncludeUnverified bool
+}
 
 type LookupSSOByDomainRow struct {
 	ID          uuid.UUID
@@ -162,8 +330,9 @@ type LookupSSOByDomainRow struct {
 	Enabled     bool
 }
 
-func (q *Queries) LookupSSOByDomain(ctx context.Context, domain string) (LookupSSOByDomainRow, error) {
-	row := q.db.QueryRowContext(ctx, lookupSSOByDomain, domain)
+// With include_unverified, several connections can have the domain: the verified one comes first.
+func (q *Queries) LookupSSOByDomain(ctx context.Context, arg LookupSSOByDomainParams) (LookupSSOByDomainRow, error) {
+	row := q.db.QueryRowContext(ctx, lookupSSOByDomain, arg.Domain, arg.IncludeUnverified)
 	var i LookupSSOByDomainRow
 	err := row.Scan(
 		&i.ID,
@@ -177,10 +346,31 @@ func (q *Queries) LookupSSOByDomain(ctx context.Context, domain string) (LookupS
 	return i, err
 }
 
-const updateSSOConnection = `-- name: UpdateSSOConnection :exec
+const markSSOEmailDomainVerified = `-- name: MarkSSOEmailDomainVerified :execrows
+UPDATE sso_email_domains SET verified_at = COALESCE(verified_at, now())
+WHERE sso_connection_id = $1 AND domain = $2 AND verification_token = $3
+`
+
+type MarkSSOEmailDomainVerifiedParams struct {
+	SsoConnectionID   uuid.UUID
+	Domain            string
+	VerificationToken string
+}
+
+// The token shows that the domain was not removed and added again since it was looked up.
+func (q *Queries) MarkSSOEmailDomainVerified(ctx context.Context, arg MarkSSOEmailDomainVerifiedParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markSSOEmailDomainVerified, arg.SsoConnectionID, arg.Domain, arg.VerificationToken)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const updateSSOConnection = `-- name: UpdateSSOConnection :one
 UPDATE sso_connections SET display_name = $2, issuer_url = $3, client_id = $4,
     client_secret_enc = $5, scopes = $6, enabled = $7, updated_at = now()
 WHERE org_id = $1
+RETURNING id, org_id, display_name, issuer_url, client_id, client_secret_enc, scopes, enabled, created_at, updated_at
 `
 
 type UpdateSSOConnectionParams struct {
@@ -193,8 +383,8 @@ type UpdateSSOConnectionParams struct {
 	Enabled         bool
 }
 
-func (q *Queries) UpdateSSOConnection(ctx context.Context, arg UpdateSSOConnectionParams) error {
-	_, err := q.db.ExecContext(ctx, updateSSOConnection,
+func (q *Queries) UpdateSSOConnection(ctx context.Context, arg UpdateSSOConnectionParams) (SsoConnection, error) {
+	row := q.db.QueryRowContext(ctx, updateSSOConnection,
 		arg.OrgID,
 		arg.DisplayName,
 		arg.IssuerUrl,
@@ -203,21 +393,18 @@ func (q *Queries) UpdateSSOConnection(ctx context.Context, arg UpdateSSOConnecti
 		pq.Array(arg.Scopes),
 		arg.Enabled,
 	)
-	return err
-}
-
-const upsertSSOEmailDomain = `-- name: UpsertSSOEmailDomain :exec
-INSERT INTO sso_email_domains (domain, sso_connection_id, org_id)
-VALUES ($1, $2, $3)
-`
-
-type UpsertSSOEmailDomainParams struct {
-	Domain          string
-	SsoConnectionID uuid.UUID
-	OrgID           uuid.UUID
-}
-
-func (q *Queries) UpsertSSOEmailDomain(ctx context.Context, arg UpsertSSOEmailDomainParams) error {
-	_, err := q.db.ExecContext(ctx, upsertSSOEmailDomain, arg.Domain, arg.SsoConnectionID, arg.OrgID)
-	return err
+	var i SsoConnection
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.DisplayName,
+		&i.IssuerUrl,
+		&i.ClientID,
+		&i.ClientSecretEnc,
+		pq.Array(&i.Scopes),
+		&i.Enabled,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }

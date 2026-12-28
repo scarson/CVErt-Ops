@@ -69,19 +69,22 @@ func (s *Store) ListOrgGroups(ctx context.Context, orgID uuid.UUID) ([]generated
 	return rows, err
 }
 
-// UpdateGroup updates the name and description of a group within orgID.
-func (s *Store) UpdateGroup(ctx context.Context, orgID, id uuid.UUID, name, description string) error {
-	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		if err := q.UpdateGroup(ctx, generated.UpdateGroupParams{
-			ID:          id,
-			OrgID:       orgID,
-			Name:        name,
-			Description: description,
-		}); err != nil {
-			return fmt.Errorf("update group: %w", err)
-		}
-		return nil
-	})
+// UpdateGroup applies edit to the name and description of a group and returns the group as
+// it was before and after, or (nil, nil, nil) if it is not found or soft-deleted. See editRow.
+func (s *Store) UpdateGroup(ctx context.Context, orgID, id uuid.UUID, edit func(group *generated.Group) error) (before, after *generated.Group, err error) {
+	return editRow(ctx, s, orgID, "group",
+		func(q *generated.Queries) (generated.Group, error) {
+			return q.GetGroupForUpdate(ctx, generated.GetGroupForUpdateParams{ID: id, OrgID: orgID})
+		},
+		edit,
+		func(q *generated.Queries, group *generated.Group) (generated.Group, error) {
+			return q.UpdateGroup(ctx, generated.UpdateGroupParams{
+				ID:          id,
+				OrgID:       orgID,
+				Name:        group.Name,
+				Description: group.Description,
+			})
+		})
 }
 
 // SoftDeleteGroup marks the group as deleted. Members are preserved in the database.
@@ -97,32 +100,46 @@ func (s *Store) SoftDeleteGroup(ctx context.Context, orgID, id uuid.UUID) error 
 	})
 }
 
-// AddGroupMember adds userID to the group. Idempotent — duplicate adds are silently ignored.
-func (s *Store) AddGroupMember(ctx context.Context, orgID, groupID, userID uuid.UUID) error {
-	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		if err := q.AddGroupMember(ctx, generated.AddGroupMemberParams{
+// AddGroupMember adds userID to the group if the user is a member of orgID.
+// eligible reports whether the user is an org member, deactivated members
+// included; inserted reports whether a row was written. A repeat add of a
+// member is eligible and not inserted; a non-member is neither.
+func (s *Store) AddGroupMember(ctx context.Context, orgID, groupID, userID uuid.UUID) (eligible, inserted bool, err error) {
+	err = s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		row, qErr := q.AddGroupMember(ctx, generated.AddGroupMemberParams{
 			OrgID:   orgID,
 			GroupID: groupID,
 			UserID:  userID,
-		}); err != nil {
-			return fmt.Errorf("add group member: %w", err)
+		})
+		if qErr != nil {
+			return fmt.Errorf("add group member: %w", qErr)
 		}
+		eligible, inserted = row.Eligible, row.Inserted
 		return nil
 	})
+	if err != nil {
+		return false, false, err
+	}
+	return eligible, inserted, nil
 }
 
-// RemoveGroupMember removes userID from groupID within orgID.
-func (s *Store) RemoveGroupMember(ctx context.Context, orgID, groupID, userID uuid.UUID) error {
-	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		if err := q.RemoveGroupMember(ctx, generated.RemoveGroupMemberParams{
+// RemoveGroupMember removes userID from groupID within orgID. It reports false if the user
+// was not a member of the group.
+func (s *Store) RemoveGroupMember(ctx context.Context, orgID, groupID, userID uuid.UUID) (bool, error) {
+	var changed int64
+	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		var err error
+		changed, err = q.RemoveGroupMember(ctx, generated.RemoveGroupMemberParams{
 			GroupID: groupID,
 			UserID:  userID,
 			OrgID:   orgID,
-		}); err != nil {
-			return fmt.Errorf("remove group member: %w", err)
-		}
-		return nil
+		})
+		return err
 	})
+	if err != nil {
+		return false, fmt.Errorf("remove group member: %w", err)
+	}
+	return changed > 0, nil
 }
 
 // ListGroupMembers returns all members of groupID within orgID, ordered by display name.
@@ -166,14 +183,18 @@ func (s *Store) GetGroupIfActive(ctx context.Context, orgID uuid.UUID, id uuid.U
 	return result, nil
 }
 
-// AddGroupMemberSCIMManaged adds a user to the group with scim_managed=true.
-// Idempotent — ON CONFLICT DO NOTHING preserves existing memberships (including manual ones).
-func (s *Store) AddGroupMemberSCIMManaged(ctx context.Context, groupID, userID, orgID uuid.UUID) error {
+// AddGroupMemberSCIMManaged adds a user to the group with scim_managed=true, on
+// behalf of the SCIM group scimGroupID that is mapped to it. The user is added only
+// while they are a member of the org and of that SCIM group; otherwise the call
+// does nothing. Idempotent — ON CONFLICT DO NOTHING preserves existing memberships
+// (including manual ones).
+func (s *Store) AddGroupMemberSCIMManaged(ctx context.Context, groupID, scimGroupID, userID, orgID uuid.UUID) error {
 	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
 		if err := q.AddGroupMemberSCIMManaged(ctx, generated.AddGroupMemberSCIMManagedParams{
-			GroupID: groupID,
-			UserID:  userID,
-			OrgID:   orgID,
+			GroupID:     groupID,
+			UserID:      userID,
+			OrgID:       orgID,
+			ScimGroupID: scimGroupID,
 		}); err != nil {
 			return fmt.Errorf("add group member scim managed: %w", err)
 		}

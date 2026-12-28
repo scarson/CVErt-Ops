@@ -1,5 +1,5 @@
 // ABOUTME: Vue Router configuration with auth and org guards.
-// ABOUTME: Redirects unauthenticated users to login, org-less users to create-org.
+// ABOUTME: Redirects unauthenticated users to login, org-less users to create-org; ends sessions that must set a new password.
 
 import { nextTick } from 'vue'
 import {
@@ -8,7 +8,11 @@ import {
   type NavigationGuardWithThis,
   type NavigationHookAfter,
   type RouteRecordRaw,
+  type Router,
 } from 'vue-router'
+import { unsavedChangesGuard } from '@/composables/useUnsavedChanges'
+import { redirectFrom, takeRememberedRedirect } from '@/lib/signInRedirect'
+import { orgAreas } from '@/router/areas'
 import { useAuthStore } from '@/stores/auth'
 
 // Exported for test access.
@@ -80,6 +84,8 @@ export const routes: RouteRecordRaw[] = [
     path: '/watchlists/:id',
     name: 'watchlist-detail',
     component: () => import('@/views/WatchlistDetailView.vue'),
+    // Another watchlist gets a page of its own, with nothing left of the one before.
+    props: (route) => ({ key: route.params.id }),
     meta: { layout: 'authenticated', requiresAuth: true, requiresOrg: true, title: 'Watchlist' },
   },
   {
@@ -94,6 +100,7 @@ export const routes: RouteRecordRaw[] = [
     component: () => import('@/views/GroupsView.vue'),
     meta: { layout: 'authenticated', requiresAuth: true, requiresOrg: true, title: 'Groups' },
   },
+  ...orgAreas.flatMap((area) => area.routes),
   {
     path: '/settings/account',
     name: 'account',
@@ -145,9 +152,10 @@ export const routes: RouteRecordRaw[] = [
   },
 
   // ── Redirects ──────────────────────────────────────────────────
+  // A completed GitHub or Google sign-in arrives at the root.
   {
     path: '/',
-    redirect: '/cves',
+    redirect: () => takeRememberedRedirect() ?? '/cves',
   },
 
   // ── 404 ────────────────────────────────────────────────────────
@@ -168,6 +176,13 @@ export const authGuard: NavigationGuardWithThis<undefined> = async (to) => {
     await auth.fetchMe()
   }
 
+  // A full session of a user who must set a new password is always stale: the
+  // forced reset also invalidated it, and the server refuses its password
+  // change. End it; the checks below then send the user to the login page.
+  if (auth.isAuthenticated && auth.user?.force_password_reset) {
+    await auth.endSessionForPasswordReset()
+  }
+
   const requiresAuth = to.meta.requiresAuth !== false
   const requiresOrg = to.meta.requiresOrg === true
 
@@ -176,18 +191,14 @@ export const authGuard: NavigationGuardWithThis<undefined> = async (to) => {
     return { name: 'login', query: { redirect: to.fullPath } }
   }
 
-  // Redirect authenticated users away from public-only pages.
+  // Redirect authenticated users away from public-only pages, to the page asked
+  // for. The router resolves it as a path of the app, whatever it holds.
   if (
     !requiresAuth &&
     auth.isAuthenticated &&
     (to.name === 'login' || to.name === 'register')
   ) {
-    return { name: 'cve-search' }
-  }
-
-  // The server refuses everything but the password change until it happens.
-  if (auth.isAuthenticated && auth.user?.force_password_reset && to.name !== 'account') {
-    return { name: 'account' }
+    return redirectFrom(to.query) ?? { name: 'cve-search' }
   }
 
   // Redirect to create-org if user has no orgs.
@@ -212,14 +223,32 @@ export const authGuard: NavigationGuardWithThis<undefined> = async (to) => {
   }
 }
 
+// Responds to a request the server refused until the password is changed: an
+// administrator forced a reset after this session's user was loaded. Ends the
+// session and sends the user to sign in again. Exported for test access.
+export async function handlePasswordChangeRequired(target: Router) {
+  const auth = useAuthStore()
+  await auth.endSessionForPasswordReset()
+  const current = target.currentRoute.value
+  if (current.name !== 'login') {
+    await target.push({ name: 'login', query: { redirect: current.fullPath } })
+  }
+}
+
 // Exported for test access.
-export const titleGuard: NavigationHookAfter = (to) => {
+export const titleGuard: NavigationHookAfter = (to, from, failure) => {
+  // A navigation that did not happen, such as one the user took back to keep their changes.
+  if (failure) return
+
   const title = typeof to.meta.title === 'string'
     ? to.meta.title
     : typeof to.name === 'string'
       ? to.name.split('-').map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')
       : ''
   document.title = title ? `${title} | CVErt Ops` : 'CVErt Ops'
+
+  // A filter kept in the URL query changes the route but not the page, and keeps its focus.
+  if (to.path === from.path) return
 
   // Focus the page heading for screen reader announcement
   nextTick(() => {
@@ -237,6 +266,8 @@ const router = createRouter({
 })
 
 router.beforeEach(authGuard)
+// After the auth guard, which can end the session, and with it what the user could still save.
+router.beforeEach(unsavedChangesGuard)
 router.afterEach(titleGuard)
 
 export default router

@@ -4,6 +4,7 @@
 <script setup lang="ts">
 import { RouterLink } from 'vue-router'
 import type { components } from '@/lib/api/schema'
+import { severityBadgeClass, severityLevel } from '@/lib/severity'
 import {
   Table,
   TableBody,
@@ -44,18 +45,6 @@ function formatDate(dateStr: string): string {
   })
 }
 
-type SeverityColor = 'critical' | 'high' | 'medium' | 'low' | 'unknown'
-
-function severityColor(severity: string | undefined): SeverityColor {
-  switch (severity?.toLowerCase()) {
-    case 'critical': return 'critical'
-    case 'high': return 'high'
-    case 'medium': return 'medium'
-    case 'low': return 'low'
-    default: return 'unknown'
-  }
-}
-
 function cvssDisplay(item: CVEItem): string {
   const score = item.cvss_v3_score ?? item.cvss_v4_score
   if (score == null) return 'N/A'
@@ -92,32 +81,43 @@ function cvssDisplay(item: CVEItem): string {
         </TableRow>
 
         <TableRow v-for="item in items" v-else :key="item.cve_id">
-          <TableCell class="font-mono text-sm">
-            <RouterLink
-              :to="`/cves/${item.cve_id}`"
-              class="font-medium text-foreground underline-offset-4 hover:underline"
-            >
-              {{ item.cve_id }}
-            </RouterLink>
+          <TableCell class="font-mono text-sm whitespace-normal">
+            <!-- The markers wrap below the CVE ID when the column is too narrow for them. -->
+            <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <RouterLink
+                :to="`/cves/${item.cve_id}`"
+                class="font-medium whitespace-nowrap text-foreground underline-offset-4 hover:underline"
+              >
+                {{ item.cve_id }}
+              </RouterLink>
+              <Badge
+                v-if="item.in_cisa_kev"
+                data-testid="kev-marker"
+                title="In CISA Known Exploited Vulnerabilities catalog"
+                variant="outline"
+                class="border-amber-600 font-sans text-xs text-amber-700 dark:border-amber-400 dark:text-amber-400"
+              >KEV</Badge>
+              <Badge
+                v-if="item.kev_ransomware_use"
+                data-testid="ransomware-marker"
+                title="Known ransomware campaign use"
+                variant="outline"
+                class="border-red-600 font-sans text-xs text-red-600 dark:border-red-400 dark:text-red-400"
+              >Ransomware</Badge>
+            </div>
           </TableCell>
 
-          <TableCell class="max-w-md text-sm text-muted-foreground">
+          <TableCell
+            :title="item.description_primary"
+            class="max-w-md min-w-60 text-sm wrap-anywhere whitespace-normal text-muted-foreground"
+          >
             {{ truncate(item.description_primary, DESCRIPTION_MAX_LENGTH) }}
           </TableCell>
 
           <TableCell class="text-center">
             <Badge
               data-testid="cvss-badge"
-              :class="[
-                'text-xs font-semibold',
-                {
-                  'bg-red-600 text-white border-red-600': severityColor(item.severity) === 'critical',
-                  'bg-orange-500 text-white border-orange-500': severityColor(item.severity) === 'high',
-                  'bg-yellow-600 text-white border-yellow-600': severityColor(item.severity) === 'medium',
-                  'bg-green-600 text-white border-green-600': severityColor(item.severity) === 'low',
-                  'bg-muted text-muted-foreground border-muted': severityColor(item.severity) === 'unknown',
-                },
-              ]"
+              :class="['text-xs font-semibold', severityBadgeClass(severityLevel(item.severity))]"
             >
               {{ cvssDisplay(item) }}
             </Badge>

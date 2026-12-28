@@ -1,0 +1,10 @@
+# Schneider Electric security notifications (SEVD), listed in the CSAF directory's
+# changes.csv (299 on 2026-12-10).
+name: schneider
+title: Schneider Electric Security Notifications
+url: https://www.se.com/.well-known/csaf/changes.csv
+schedule: "0 */2 * * *"
+format: csaf
+csaf:
+  index: changes_csv
+  document_prefix: https://www.se.com/.well-known/csaf/

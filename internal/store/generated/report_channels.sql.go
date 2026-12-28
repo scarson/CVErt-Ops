@@ -14,7 +14,7 @@ import (
 	"github.com/google/uuid"
 )
 
-const bindChannelToReport = `-- name: BindChannelToReport :exec
+const bindChannelToReport = `-- name: BindChannelToReport :execrows
 
 INSERT INTO report_channels (report_id, channel_id, org_id)
 VALUES ($1, $2, $3)
@@ -29,40 +29,18 @@ type BindChannelToReportParams struct {
 
 // ABOUTME: sqlc queries for scheduled report ↔ notification channel M:M bindings.
 // ABOUTME: Hard-delete join table; mirrors alert_rule_channels pattern.
-func (q *Queries) BindChannelToReport(ctx context.Context, arg BindChannelToReportParams) error {
-	_, err := q.db.ExecContext(ctx, bindChannelToReport, arg.ReportID, arg.ChannelID, arg.OrgID)
-	return err
-}
-
-const channelHasActiveBoundReports = `-- name: ChannelHasActiveBoundReports :one
-SELECT EXISTS(
-    SELECT 1
-    FROM report_channels rc
-    JOIN scheduled_reports sr ON sr.id = rc.report_id
-    WHERE rc.channel_id = $1
-      AND sr.org_id = $2
-      AND sr.status = 'active'
-      AND sr.deleted_at IS NULL
-) AS has_active_reports
-`
-
-type ChannelHasActiveBoundReportsParams struct {
-	ChannelID uuid.UUID
-	OrgID     uuid.UUID
-}
-
-// Pre-flight check before channel soft-delete.
-func (q *Queries) ChannelHasActiveBoundReports(ctx context.Context, arg ChannelHasActiveBoundReportsParams) (bool, error) {
-	row := q.db.QueryRowContext(ctx, channelHasActiveBoundReports, arg.ChannelID, arg.OrgID)
-	var has_active_reports bool
-	err := row.Scan(&has_active_reports)
-	return has_active_reports, err
+func (q *Queries) BindChannelToReport(ctx context.Context, arg BindChannelToReportParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, bindChannelToReport, arg.ReportID, arg.ChannelID, arg.OrgID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const listActiveChannelsForDigest = `-- name: ListActiveChannelsForDigest :many
-SELECT nc.id, nc.type, nc.config, nc.signing_secret, nc.signing_secret_secondary
+SELECT nc.id, nc.type, nc.config
 FROM report_channels rc
-JOIN notification_channels nc ON nc.id = rc.channel_id
+JOIN notification_channels nc ON nc.id = rc.channel_id AND nc.org_id = rc.org_id
 WHERE rc.report_id = $1 AND rc.org_id = $2
   AND nc.deleted_at IS NULL
 `
@@ -73,14 +51,13 @@ type ListActiveChannelsForDigestParams struct {
 }
 
 type ListActiveChannelsForDigestRow struct {
-	ID                     uuid.UUID
-	Type                   string
-	Config                 json.RawMessage
-	SigningSecret          sql.NullString
-	SigningSecretSecondary sql.NullString
+	ID     uuid.UUID
+	Type   string
+	Config json.RawMessage
 }
 
-// Used by digest runner: fetches channel config + secrets for delivery creation.
+// Used by digest runner: fetches the channels of the report's org to create delivery
+// rows for. Signing secrets are not selected. The delivery worker reads them when it sends.
 func (q *Queries) ListActiveChannelsForDigest(ctx context.Context, arg ListActiveChannelsForDigestParams) ([]ListActiveChannelsForDigestRow, error) {
 	rows, err := q.db.QueryContext(ctx, listActiveChannelsForDigest, arg.ReportID, arg.OrgID)
 	if err != nil {
@@ -90,13 +67,7 @@ func (q *Queries) ListActiveChannelsForDigest(ctx context.Context, arg ListActiv
 	var items []ListActiveChannelsForDigestRow
 	for rows.Next() {
 		var i ListActiveChannelsForDigestRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Type,
-			&i.Config,
-			&i.SigningSecret,
-			&i.SigningSecretSecondary,
-		); err != nil {
+		if err := rows.Scan(&i.ID, &i.Type, &i.Config); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -111,9 +82,10 @@ func (q *Queries) ListActiveChannelsForDigest(ctx context.Context, arg ListActiv
 }
 
 const listChannelsForReport = `-- name: ListChannelsForReport :many
-SELECT nc.id, nc.org_id, nc.name, nc.type, nc.config, nc.created_at, nc.updated_at
+SELECT nc.id, nc.org_id, nc.name, nc.type, nc.config, nc.deleted_at, nc.created_at, nc.updated_at,
+    (nc.signing_secret_secondary_enc IS NOT NULL)::boolean AS has_secondary_secret
 FROM report_channels rc
-JOIN notification_channels nc ON nc.id = rc.channel_id
+JOIN notification_channels nc ON nc.id = rc.channel_id AND nc.org_id = rc.org_id
 WHERE rc.report_id = $1 AND rc.org_id = $2
   AND nc.deleted_at IS NULL
 ORDER BY rc.created_at
@@ -125,15 +97,21 @@ type ListChannelsForReportParams struct {
 }
 
 type ListChannelsForReportRow struct {
-	ID        uuid.UUID
-	OrgID     uuid.UUID
-	Name      string
-	Type      string
-	Config    json.RawMessage
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	ID                 uuid.UUID
+	OrgID              uuid.UUID
+	Name               string
+	Type               string
+	Config             json.RawMessage
+	DeletedAt          sql.NullTime
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	HasSecondarySecret bool
 }
 
+// Returns the report's bound, not-deleted channels, oldest binding first. The binding's
+// foreign key names the channel by ID alone, so the join also requires the channel to
+// belong to the binding's org, as the join of ListActiveChannelsForDigest does.
+// The columns are those of GetNotificationChannel, so the rows convert to its type.
 func (q *Queries) ListChannelsForReport(ctx context.Context, arg ListChannelsForReportParams) ([]ListChannelsForReportRow, error) {
 	rows, err := q.db.QueryContext(ctx, listChannelsForReport, arg.ReportID, arg.OrgID)
 	if err != nil {
@@ -149,8 +127,10 @@ func (q *Queries) ListChannelsForReport(ctx context.Context, arg ListChannelsFor
 			&i.Name,
 			&i.Type,
 			&i.Config,
+			&i.DeletedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.HasSecondarySecret,
 		); err != nil {
 			return nil, err
 		}
@@ -185,7 +165,7 @@ func (q *Queries) ReportChannelBindingExists(ctx context.Context, arg ReportChan
 	return binding_exists, err
 }
 
-const unbindChannelFromReport = `-- name: UnbindChannelFromReport :exec
+const unbindChannelFromReport = `-- name: UnbindChannelFromReport :execrows
 DELETE FROM report_channels
 WHERE report_id = $1 AND channel_id = $2 AND org_id = $3
 `
@@ -196,7 +176,10 @@ type UnbindChannelFromReportParams struct {
 	OrgID     uuid.UUID
 }
 
-func (q *Queries) UnbindChannelFromReport(ctx context.Context, arg UnbindChannelFromReportParams) error {
-	_, err := q.db.ExecContext(ctx, unbindChannelFromReport, arg.ReportID, arg.ChannelID, arg.OrgID)
-	return err
+func (q *Queries) UnbindChannelFromReport(ctx context.Context, arg UnbindChannelFromReportParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, unbindChannelFromReport, arg.ReportID, arg.ChannelID, arg.OrgID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }

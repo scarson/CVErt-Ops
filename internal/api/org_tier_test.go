@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -110,5 +111,61 @@ func TestGetOrgTier_FreeTier(t *testing.T) {
 	}
 	if cw.Allowed == nil || *cw.Allowed != true {
 		t.Errorf("channels_webhook.allowed = %v, want true", cw.Allowed)
+	}
+}
+
+// TestGetOrgTier_APIRateOverride checks that the reported API rate limit is the one enforced:
+// an override of -1 is unlimited, and one of 0 is the tier's default.
+func TestGetOrgTier_APIRateOverride(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ override, want int }{{-1, -1}, {0, 60}} {
+		t.Run(fmt.Sprint(tc.override), func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t, testutil.NewTestDB(t))
+			owner := s.firstUser(t, "rate-override@example.com")
+			if _, err := s.db.DB().ExecContext(t.Context(),
+				`UPDATE organizations SET tier_overrides = jsonb_build_object('api_rate_limit', $1::int) WHERE id = $2`, tc.override, owner.OrgID); err != nil {
+				t.Fatalf("set override: %v", err)
+			}
+			resp := doAuthed(t, t.Context(), s.ts, owner.Token, http.MethodGet, "/api/v1/orgs/"+owner.OrgID+"/tier", "")
+			defer resp.Body.Close() //nolint:errcheck // test
+			var got struct {
+				Limits map[string]struct {
+					Limit *int `json:"limit"`
+				} `json:"limits"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&got); err != nil || resp.StatusCode != http.StatusOK {
+				t.Fatalf("GET tier: status %d, decode error %v", resp.StatusCode, err)
+			}
+			if limit := got.Limits["api_rate_limit"].Limit; limit == nil || *limit != tc.want {
+				t.Errorf("api_rate_limit = %v, want %d", limit, tc.want)
+			}
+		})
+	}
+}
+
+// TestGetOrgTier_FollowsTierChange reads the tier, which caches it, and reads it again after
+// a site admin's PATCH: the same process answers with the changed tier at once.
+func TestGetOrgTier_FollowsTierChange(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+	orgID, token := signInAdmin(t, ctx, ts)
+	admin, err := db.GetUserByEmail(ctx, "admin@example.com")
+	if err != nil || admin == nil {
+		t.Fatalf("GetUserByEmail: %v", err)
+	}
+	if err := db.SetFirstSiteAdmin(ctx, admin.ID); err != nil {
+		t.Fatalf("SetFirstSiteAdmin: %v", err)
+	}
+	for _, tier := range []string{"free", "pro", "free"} {
+		if status, body := sendWithToken(t, ctx, ts, token, http.MethodPatch, "/api/v1/admin/orgs/"+orgID, `{"tier":"`+tier+`"}`); status != http.StatusOK {
+			t.Fatalf("PATCH tier %s = %d %s, want 200", tier, status, body)
+		}
+		status, body := sendWithToken(t, ctx, ts, token, http.MethodGet, "/api/v1/orgs/"+orgID+"/tier", "")
+		if status != http.StatusOK || !strings.Contains(body, `"tier":"`+tier+`"`) {
+			t.Errorf("tier after PATCH to %s = %d %s", tier, status, body)
+		}
 	}
 }

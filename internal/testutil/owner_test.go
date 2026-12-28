@@ -83,6 +83,63 @@ func createLabelled(t *testing.T, labels map[string]string) testcontainers.Conta
 	return ctr
 }
 
+// containerAbsent reports what a ContainerInspect error says about the
+// container: absent only for the daemon's not-found error. Any other error is
+// returned, so a transient daemon failure cannot pass for a removal.
+func containerAbsent(inspectErr error) (bool, error) {
+	switch {
+	case inspectErr == nil:
+		return false, nil
+	case cerrdefs.IsNotFound(inspectErr):
+		return true, nil
+	default:
+		return false, inspectErr
+	}
+}
+
+// TestContainerAbsent_OnlyNotFoundMeansGone verifies that only the daemon's
+// not-found error counts as the container being gone. A removal test that
+// read any inspection error as absence would pass on a transient daemon
+// failure without the container having been removed.
+func TestContainerAbsent_OnlyNotFoundMeansGone(t *testing.T) {
+	ctx := context.Background()
+	cli, err := testcontainers.NewDockerClientWithOpts(ctx)
+	if err != nil {
+		t.Fatalf("docker client: %v", err)
+	}
+	defer cli.Close() //nolint:errcheck
+	_, daemonNotFound := cli.ContainerInspect(ctx, "cvert-ops-test-no-such-container", client.ContainerInspectOptions{})
+	if daemonNotFound == nil {
+		t.Fatal("inspecting a nonexistent container succeeded; want a not-found error")
+	}
+
+	transient := errors.New("temporary daemon failure during inspect")
+	tests := []struct {
+		name       string
+		inspectErr error
+		wantAbsent bool
+		wantErr    error
+	}{
+		{"inspect succeeded", nil, false, nil},
+		{"daemon's not-found error", daemonNotFound, true, nil},
+		{"wrapped not-found", fmt.Errorf("inspect: %w", cerrdefs.ErrNotFound), true, nil},
+		{"transient daemon error", transient, false, transient},
+		{"deadline exceeded", context.DeadlineExceeded, false, context.DeadlineExceeded},
+		{"conflict", cerrdefs.ErrConflict, false, cerrdefs.ErrConflict},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			absent, err := containerAbsent(tt.inspectErr)
+			if absent != tt.wantAbsent {
+				t.Errorf("containerAbsent(%v) absent = %v, want %v", tt.inspectErr, absent, tt.wantAbsent)
+			}
+			if !errors.Is(err, tt.wantErr) {
+				t.Errorf("containerAbsent(%v) error = %v, want %v", tt.inspectErr, err, tt.wantErr)
+			}
+		})
+	}
+}
+
 func containerExists(t *testing.T, id string) bool {
 	t.Helper()
 	ctx := context.Background()
@@ -91,8 +148,12 @@ func containerExists(t *testing.T, id string) bool {
 		t.Fatalf("docker client: %v", err)
 	}
 	defer cli.Close() //nolint:errcheck
-	_, err = cli.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
-	return err == nil
+	_, inspectErr := cli.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
+	absent, err := containerAbsent(inspectErr)
+	if err != nil {
+		t.Fatalf("inspect container %s: %v", id, err)
+	}
+	return !absent
 }
 
 // TestAlreadyRemoved_RecognisesGoneAndInProgress verifies that removing a
@@ -125,6 +186,13 @@ func TestAlreadyRemoved_RecognisesGoneAndInProgress(t *testing.T) {
 	}
 }
 
+// TestRemoveOrphanedContainers runs serially, so that no other test in this
+// binary runs beside it. The first parallel caller of OwnerOption could run
+// this binary's own orphan sweep (OwnerOption's ownerOnce), which could remove the
+// dead-owner container before this test's sweep does, and the test would pass
+// without its own removeOrphanedContainers call having removed anything.
+// Another test binary's sweep can still do that; serial running cannot
+// prevent it.
 func TestRemoveOrphanedContainers(t *testing.T) {
 	ctx := context.Background()
 	live, err := ownerLabels()

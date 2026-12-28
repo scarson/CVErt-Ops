@@ -1,8 +1,10 @@
 <!-- ABOUTME: Dialog for adding package or CPE items to a watchlist. -->
-<!-- ABOUTME: Supports ecosystem selection for packages and CPE URI input for CPE items. -->
+<!-- ABOUTME: Supports ecosystem selection for packages and CPE prefix input for CPE items. -->
 
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
+import { useFormSave } from '@/composables/useFormSave'
+import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
 import {
@@ -24,6 +26,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Package, Cpu } from 'lucide-vue-next'
+import { MAX_CPE, MAX_PACKAGE_NAME } from '@/lib/textLimits'
 
 export interface WatchlistItemEntry {
   id: string
@@ -36,23 +39,31 @@ export interface WatchlistItemEntry {
   created_at: string
 }
 
-const ECOSYSTEMS = [
-  'npm',
-  'PyPI',
-  'Maven',
-  'Go',
-  'crates.io',
-  'RubyGems',
-  'NuGet',
-  'Hex',
-  'Pub',
-  'SwiftURL',
-  'Packagist',
-  'Debian',
-  'Ubuntu',
-  'Alpine',
-  'Red Hat',
-] as const
+// The ecosystems offered, each with a package named in full: matching compares the whole name,
+// including an npm scope or a Maven group ID.
+const EXAMPLE_PACKAGES = {
+  npm: '@types/node',
+  PyPI: 'requests',
+  Maven: 'org.apache.logging.log4j:log4j-core',
+  Go: 'golang.org/x/crypto',
+  'crates.io': 'tokio',
+  RubyGems: 'rails',
+  NuGet: 'Newtonsoft.Json',
+  Hex: 'phoenix',
+  Pub: 'http',
+  SwiftURL: 'github.com/apple/swift-nio',
+  Packagist: 'symfony/http-kernel',
+  Debian: 'openssl',
+  Ubuntu: 'openssl',
+  Alpine: 'openssl',
+  'Red Hat': 'openssl',
+} as const
+
+type Ecosystem = keyof typeof EXAMPLE_PACKAGES
+const ECOSYSTEMS = Object.keys(EXAMPLE_PACKAGES) as Ecosystem[]
+
+// The ecosystems offered whose advisories name source packages, as internal/ecosystem lists them.
+const SOURCE_PACKAGE_ECOSYSTEMS: ReadonlySet<string> = new Set<Ecosystem>(['Debian', 'Ubuntu', 'Alpine'])
 
 const props = defineProps<{
   open: boolean
@@ -62,34 +73,56 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:open': [value: boolean]
   added: [item: WatchlistItemEntry]
+  /** No answer came back, so the item may be there. */
+  unconfirmed: []
 }>()
 
 const auth = useAuthStore()
 
 const itemType = ref<'package' | 'cpe'>('package')
-const ecosystem = ref('')
+const ecosystem = ref<Ecosystem | ''>('')
 const packageName = ref('')
-const namespace = ref('')
 const cpeNormalized = ref('')
-const submitting = ref(false)
-const error = ref('')
+
+const { saving, summary: error, show, save } = useFormSave({
+  locations: {},
+  fallback: 'Failed to add item',
+  // The items are listed by ID, a page at a time, so the item can be there and not be on screen.
+  unconfirmed: () => {
+    emit('unconfirmed')
+    return 'No answer came back, so the item may have been added all the same. You can add it again: the watchlist does not take the same item twice.'
+  },
+})
+
+// What was typed for the other type is kept too.
+const { mayClose } = useUnsavedChanges(
+  () => props.open && [packageName.value, cpeNormalized.value].some((text) => text.trim() !== ''),
+)
+
+const packageNamePlaceholder = computed(() =>
+  ecosystem.value ? `e.g. ${EXAMPLE_PACKAGES[ecosystem.value]}` : 'Full package name',
+)
+
+const packageNameHint = computed(() =>
+  SOURCE_PACKAGE_ECOSYSTEMS.has(ecosystem.value)
+    ? 'Enter the source package, such as openssl, not the binary libssl3.'
+    : 'Enter the full name, with any npm scope or Maven group ID.',
+)
 
 const canSubmit = computed(() => {
-  if (submitting.value) return false
+  if (saving.value) return false
   if (itemType.value === 'package') {
     return ecosystem.value !== '' && packageName.value.trim() !== ''
   }
-  return cpeNormalized.value.trim().startsWith('cpe:2.3:')
+  return cpeNormalized.value.trim().toLowerCase().startsWith('cpe:2.3:')
 })
 
 function resetForm() {
   itemType.value = 'package'
   ecosystem.value = ''
   packageName.value = ''
-  namespace.value = ''
   cpeNormalized.value = ''
-  error.value = ''
-  submitting.value = false
+  show({})
 }
 
 watch(
@@ -104,46 +137,36 @@ watch(
 async function handleAdd() {
   if (!canSubmit.value) return
 
-  submitting.value = true
-  error.value = ''
-
   const body =
     itemType.value === 'package'
       ? {
           item_type: 'package' as const,
           ecosystem: ecosystem.value,
           package_name: packageName.value.trim(),
-          ...(namespace.value.trim() && { namespace: namespace.value.trim() }),
         }
       : {
           item_type: 'cpe' as const,
           cpe_normalized: cpeNormalized.value.trim(),
         }
 
-  try {
-    const { data, error: fetchError } = await client.POST('/orgs/{org_id}/watchlists/{id}/items', {
+  const item = await save(() =>
+    client.POST('/orgs/{org_id}/watchlists/{id}/items', {
       params: { path: { org_id: auth.activeOrgId!, id: props.watchlistId } },
       body,
-    })
+    }),
+  )
+  if (!item) return
+  emit('added', item)
+  emit('update:open', false)
+}
 
-    if (fetchError) {
-      error.value = fetchError.detail ?? 'Failed to add item'
-      submitting.value = false
-      return
-    }
-
-    emit('added', data as WatchlistItemEntry)
-    emit('update:open', false)
-  } catch {
-    error.value = 'Network error. Please try again.'
-  } finally {
-    submitting.value = false
-  }
+async function onUpdateOpen(open: boolean) {
+  if (!saving.value && (open || (await mayClose()))) emit('update:open', open)
 }
 
 function selectEcosystem(value: string | number | bigint | Record<string, unknown> | null) {
   if (typeof value === 'string') {
-    ecosystem.value = value
+    ecosystem.value = value as Ecosystem
   }
 }
 
@@ -154,13 +177,13 @@ defineExpose({ selectEcosystem })
   <Dialog
     :open="props.open"
     data-testid="add-item-dialog"
-    @update:open="emit('update:open', $event)"
+    @update:open="onUpdateOpen"
   >
     <DialogContent :show-close-button="true">
       <DialogHeader>
         <DialogTitle>Add Item</DialogTitle>
         <DialogDescription>
-          Add a package or CPE pattern to this watchlist.
+          Add a package or CPE prefix to this watchlist.
         </DialogDescription>
       </DialogHeader>
 
@@ -221,41 +244,38 @@ defineExpose({ selectEcosystem })
             <Input
               id="add-item-package-name"
               v-model="packageName"
+              :maxlength="MAX_PACKAGE_NAME"
               data-testid="package-name-input"
-              placeholder="e.g. lodash"
-              :disabled="submitting"
+              :placeholder="packageNamePlaceholder"
+              :disabled="saving"
               :aria-invalid="!!error || undefined"
-              :aria-describedby="error ? 'add-item-error' : undefined"
+              :aria-describedby="
+                error ? 'add-item-package-name-hint add-item-error' : 'add-item-package-name-hint'
+              "
             />
-          </div>
-
-          <div class="space-y-2">
-            <Label for="add-item-namespace">Namespace (optional)</Label>
-            <Input
-              id="add-item-namespace"
-              v-model="namespace"
-              data-testid="namespace-input"
-              placeholder="e.g. @types"
-              :disabled="submitting"
-            />
+            <p id="add-item-package-name-hint" class="text-muted-foreground text-xs">
+              {{ packageNameHint }}
+            </p>
           </div>
         </template>
 
         <!-- CPE field -->
         <template v-if="itemType === 'cpe'">
           <div class="space-y-2">
-            <Label for="add-item-cpe">CPE URI</Label>
+            <Label for="add-item-cpe">CPE prefix</Label>
             <Input
               id="add-item-cpe"
               v-model="cpeNormalized"
+              :maxlength="MAX_CPE"
               data-testid="cpe-input"
-              placeholder="cpe:2.3:a:vendor:product:*:*:*:*:*:*:*:*"
-              :disabled="submitting"
+              placeholder="cpe:2.3:a:apache:http_server:"
+              :disabled="saving"
               :aria-invalid="!!error || undefined"
-              :aria-describedby="error ? 'add-item-error' : undefined"
+              :aria-describedby="error ? 'add-item-cpe-hint add-item-error' : 'add-item-cpe-hint'"
             />
-            <p class="text-muted-foreground text-xs">
-              Must start with "cpe:2.3:"
+            <p id="add-item-cpe-hint" class="text-muted-foreground text-xs">
+              Must start with "cpe:2.3:". The item matches every CPE that starts with this text; * is not a
+              wildcard, so leave out the version to cover every version.
             </p>
           </div>
         </template>
@@ -268,8 +288,9 @@ defineExpose({ selectEcosystem })
       <DialogFooter>
         <Button
           variant="outline"
-          :disabled="submitting"
-          @click="emit('update:open', false)"
+          data-testid="cancel-add-item"
+          :disabled="saving"
+          @click="onUpdateOpen(false)"
         >
           Cancel
         </Button>
@@ -278,7 +299,7 @@ defineExpose({ selectEcosystem })
           :disabled="!canSubmit"
           @click="handleAdd"
         >
-          {{ submitting ? 'Adding...' : 'Add' }}
+          {{ saving ? 'Adding...' : 'Add' }}
         </Button>
       </DialogFooter>
     </DialogContent>

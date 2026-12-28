@@ -4,6 +4,7 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import client from '@/lib/api/client'
+import { problemMessage } from '@/lib/api/problems'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import {
@@ -41,6 +42,7 @@ const error = ref('')
 const nextCursor = ref<string | undefined>()
 
 async function fetchUsers(cursor?: string) {
+  const fallback = 'Failed to load users.'
   if (cursor) {
     loadingMore.value = true
   } else {
@@ -53,7 +55,7 @@ async function fetchUsers(cursor?: string) {
       params: { query: { limit: 50, cursor } },
     })
     if (fetchError) {
-      error.value = 'Failed to load users.'
+      error.value = problemMessage(fetchError, fallback)
       return
     }
 
@@ -64,7 +66,7 @@ async function fetchUsers(cursor?: string) {
     }
     nextCursor.value = data.next_cursor
   } catch {
-    error.value = 'Failed to load users.'
+    error.value = fallback
   } finally {
     loading.value = false
     loadingMore.value = false
@@ -73,6 +75,7 @@ async function fetchUsers(cursor?: string) {
 
 async function toggleDisable(user: UserEntry) {
   const action = user.disabled_at ? 'enable' : 'disable'
+  const fallback = `Failed to ${action} user`
   try {
     const result = user.disabled_at
       ? await client.POST('/admin/users/{user_id}/enable', { params: { path: { user_id: user.id } } })
@@ -81,14 +84,15 @@ async function toggleDisable(user: UserEntry) {
       toast.success(`User ${action}d`)
       await fetchUsers()
     } else {
-      toast.error(result.error?.detail || `Failed to ${action} user`)
+      toast.error(problemMessage(result.error, fallback))
     }
   } catch {
-    toast.error(`Failed to ${action} user`)
+    toast.error(fallback)
   }
 }
 
 async function unlockUser(userId: string) {
+  const fallback = 'Failed to unlock user'
   try {
     const { error: fetchError } = await client.POST('/admin/users/{user_id}/unlock', {
       params: { path: { user_id: userId } },
@@ -97,14 +101,15 @@ async function unlockUser(userId: string) {
       toast.success('User unlocked')
       await fetchUsers()
     } else {
-      toast.error('Failed to unlock user')
+      toast.error(problemMessage(fetchError, fallback))
     }
   } catch {
-    toast.error('Failed to unlock user')
+    toast.error(fallback)
   }
 }
 
 async function forcePasswordReset(userId: string) {
+  const fallback = 'Failed to force password reset'
   try {
     const { error: fetchError } = await client.POST('/admin/users/{user_id}/reset-password', {
       params: { path: { user_id: userId } },
@@ -113,10 +118,10 @@ async function forcePasswordReset(userId: string) {
       toast.success('Password reset required on next login')
       await fetchUsers()
     } else {
-      toast.error('Failed to force password reset')
+      toast.error(problemMessage(fetchError, fallback))
     }
   } catch {
-    toast.error('Failed to force password reset')
+    toast.error(fallback)
   }
 }
 

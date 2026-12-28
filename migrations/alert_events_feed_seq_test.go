@@ -18,9 +18,14 @@ import (
 	"github.com/scarson/cvert-ops/migrations"
 )
 
+// migrationExecer runs one SQL statement: a *sql.DB, or a *sql.Conn whose role was set.
+type migrationExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
 // runMigrationFile runs a migration file one statement at a time, split by
 // golang-migrate's parser, as the migrate command does.
-func runMigrationFile(t *testing.T, ctx context.Context, db *sql.DB, name string) {
+func runMigrationFile(t *testing.T, ctx context.Context, db migrationExecer, name string) {
 	t.Helper()
 	script, err := migrations.FS.ReadFile(name)
 	if err != nil {
@@ -73,8 +78,8 @@ func TestAlertEventsFeedSeqMigration(t *testing.T) {
 
 	runMigrationFile(t, ctx, db, "000062_alert_events_feed_seq.up.sql")
 
-	if _, err := tdb.InsertAlertEvent(ctx, org.ID, rule.ID, "CVE-2024-4", "h", false); err != nil {
-		t.Fatalf("insert event after migration: %v", err)
+	if _, _, err := tdb.RecordAlertEvent(ctx, org.ID, rule.ID, "CVE-2024-4", "h", testutil.FirePayload("CVE-2024-4"), nil); err != nil {
+		t.Fatalf("record event after migration: %v", err)
 	}
 
 	rows, err := db.QueryContext(ctx, `SELECT cve_id, feed_seq FROM alert_events WHERE org_id = $1 ORDER BY feed_seq`, org.ID)

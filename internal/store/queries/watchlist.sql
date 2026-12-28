@@ -11,6 +11,13 @@ SELECT * FROM watchlists
 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
 LIMIT 1;
 
+-- name: GetWatchlistForUpdate :one
+-- Locks the watchlist for an edit computed from the values read. Unlike LockWatchlist,
+-- this does not hold up an item insert.
+SELECT * FROM watchlists
+WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+FOR NO KEY UPDATE;
+
 -- name: UpdateWatchlist :one
 UPDATE watchlists
 SET name        = $3,
@@ -24,6 +31,13 @@ RETURNING *;
 UPDATE watchlists
 SET deleted_at = now()
 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL;
+
+-- name: SoftDeleteWatchlistItemsOfList :exec
+-- Soft-deletes the live items of a watchlist that is being deleted, so that rules and
+-- reports still bound to it match nothing.
+UPDATE watchlist_items
+SET deleted_at = now()
+WHERE watchlist_id = $1 AND org_id = $2 AND deleted_at IS NULL;
 
 -- name: CountWatchlistItems :one
 SELECT COUNT(*) FROM watchlist_items wi
@@ -43,8 +57,10 @@ WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
 FOR UPDATE;
 
 -- name: ListLiveWatchlistItems :many
+-- A null item_type lists every live item, otherwise only the live items of that type.
 SELECT * FROM watchlist_items
-WHERE watchlist_id = $1 AND org_id = $2 AND deleted_at IS NULL;
+WHERE watchlist_id = sqlc.arg(watchlist_id) AND org_id = sqlc.arg(org_id) AND deleted_at IS NULL
+  AND (sqlc.narg(item_type)::watchlist_item_type IS NULL OR item_type = sqlc.narg(item_type)::watchlist_item_type);
 
 -- name: SoftDeleteWatchlistItemsByID :exec
 UPDATE watchlist_items
@@ -74,13 +90,31 @@ JOIN watchlists w ON w.id = wi.watchlist_id AND w.deleted_at IS NULL
 WHERE wi.id = $1 AND wi.watchlist_id = $2 AND wi.org_id = $3 AND wi.deleted_at IS NULL
 LIMIT 1;
 
--- name: SoftDeleteWatchlistItem :execrows
+-- name: SoftDeleteWatchlistItem :one
 UPDATE watchlist_items
 SET deleted_at = now()
-WHERE id = $1 AND watchlist_id = $2 AND org_id = $3 AND deleted_at IS NULL;
+WHERE id = $1 AND watchlist_id = $2 AND org_id = $3 AND deleted_at IS NULL
+RETURNING *;
 
 -- name: CountOwnedWatchlistsByIDs :one
 -- Validates that all given watchlist IDs belong to the org and are not deleted.
 -- Returns the count of owned watchlists; caller checks count == len(ids).
 SELECT COUNT(*) FROM watchlists
 WHERE id = ANY($1::uuid[]) AND org_id = $2 AND deleted_at IS NULL;
+
+-- name: HasLiveWatchlistItems :one
+-- Reports whether any of the watchlists holds a live item in the org. Digest runs bypass
+-- RLS, so the org condition is what keeps another org's lists out.
+SELECT EXISTS (
+    SELECT 1 FROM watchlist_items
+    WHERE watchlist_id = ANY(@watchlist_ids::uuid[]) AND org_id = @org_id AND deleted_at IS NULL
+);
+
+-- name: CountDeletedWatchlists :one
+-- Counts the watchlists that are not live in the org. Digest runs bypass RLS, so the org
+-- condition is what keeps another org's lists from counting as this org's.
+SELECT count(*) FROM unnest(@watchlist_ids::uuid[]) AS wanted(id)
+WHERE NOT EXISTS (
+    SELECT 1 FROM watchlists w
+    WHERE w.id = wanted.id AND w.org_id = @org_id AND w.deleted_at IS NULL
+);

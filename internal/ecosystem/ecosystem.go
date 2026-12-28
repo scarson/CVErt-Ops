@@ -63,6 +63,24 @@ func ListsFixesOnly(ecosystem string) bool {
 	return distros[base] && !listsUnfixed[base]
 }
 
+// namesSourcePackages holds the distros whose OSV records name source packages.
+// The evidence is the OSV golden archive (internal/feed/osv/testdata/golden/all.zip,
+// captured from OSV's all.zip): every affected entry of Alpaquita (3 entries),
+// Alpine (8), Debian (34) and Ubuntu (293, Pro and sub-streams included) has a
+// purl with arch=source. The archive holds no OSV record of any other distro, so
+// for those the kind is not known.
+var namesSourcePackages = map[string]bool{
+	"Alpaquita": true, "Alpine": true, "Debian": true, "Ubuntu": true,
+}
+
+// NamesSourcePackages reports whether ecosystem is a distribution whose OSV
+// records are known to name source packages. False means the kind is not known,
+// not that the records name binary packages.
+func NamesSourcePackages(ecosystem string) bool {
+	base, _, _ := strings.Cut(ecosystem, ":")
+	return namesSourcePackages[base]
+}
+
 // fromGHSA maps the REST API's package.ecosystem values to canonical names.
 var fromGHSA = map[string]string{
 	"actions": "GitHub Actions", "composer": "Packagist", "erlang": "Hex", "go": "Go",
@@ -82,7 +100,8 @@ func Names() []string {
 }
 
 // Valid reports whether value is a canonical base name, or one that takes a suffix
-// followed by a colon and a suffix. Matching is exact, including case.
+// followed by a colon and a suffix, with no white space around the suffix. Matching is
+// exact, including case.
 func Valid(value string) bool {
 	if value == "" || utf8.RuneCountInString(value) > maxValueLen || strings.ContainsFunc(value, unicode.IsControl) {
 		return false
@@ -91,7 +110,7 @@ func Valid(value string) bool {
 	if !slices.Contains(names, base) {
 		return false
 	}
-	return !hasSuffix || (takesSuffix[base] && suffix != "")
+	return !hasSuffix || (takesSuffix[base] && suffix != "" && strings.TrimSpace(suffix) == suffix)
 }
 
 // FromGHSA returns the canonical name for a GHSA ecosystem. A name it does not
@@ -118,8 +137,15 @@ func FoldPackageName(ecosystem, name string) string {
 // name column, for queries that compare package names in the database. Indexes are
 // built on its exact text.
 func FoldedNameSQL(ecosystemColumn, nameColumn string) string {
-	return fmt.Sprintf(`CASE WHEN %s = 'PyPI' THEN %s ELSE %s END`,
-		ecosystemColumn, FoldedValueSQL("PyPI", nameColumn), FoldedValueSQL("", nameColumn))
+	return fmt.Sprintf(`CASE WHEN %s THEN %s ELSE %s END`,
+		CollapsesSeparatorsSQL(ecosystemColumn), FoldedValueSQL("PyPI", nameColumn), FoldedValueSQL("", nameColumn))
+}
+
+// CollapsesSeparatorsSQL returns the SQL condition under which FoldedNameSQL folds a name
+// as FoldedValueSQL folds one of PyPI. Otherwise it folds the name as FoldedValueSQL folds
+// one of any other ecosystem.
+func CollapsesSeparatorsSQL(ecosystemColumn string) string {
+	return ecosystemColumn + ` = 'PyPI'`
 }
 
 // FoldedValueSQL returns a SQL expression that folds expr as FoldedNameSQL folds a
@@ -172,6 +198,13 @@ func IsSubStream(ecosystem string) bool {
 	return strings.HasPrefix(ecosystem, "Ubuntu:") && !ubuntuPlainStream.MatchString(ecosystem)
 }
 
+const packagist = "Packagist"
+
+// DrupalPackages is the ecosystem of Composer packages in Drupal's own repository,
+// which holds Drupal's contributed modules and themes. OSV files their advisories
+// here, with the names ("drupal/webform") that a Composer project installs.
+const DrupalPackages = "Packagist:https://packages.drupal.org/8"
+
 // ReleaseStreams returns the ecosystems whose package rows apply to a package in
 // ecosystem: ecosystem itself first, and for an Ubuntu release's standard or plain
 // Pro stream, the other of the two. Ubuntu publishes most fixes in one stream only:
@@ -179,7 +212,17 @@ func IsSubStream(ecosystem string) bool {
 // fix is not repeated under Pro, so either stream alone misses advisories that
 // apply to a machine in the other. Pro sub-streams (FIPS, Realtime) have their own
 // builds and are returned alone.
+//
+// For Packagist and Drupal's own Composer repository it also returns the other of
+// the two: a Composer project installs packages from both under names that do not say
+// which, and OSV files a Drupal package's advisories under either.
 func ReleaseStreams(ecosystem string) []string {
+	switch ecosystem {
+	case packagist:
+		return []string{ecosystem, DrupalPackages}
+	case DrupalPackages:
+		return []string{ecosystem, packagist}
+	}
 	m := ubuntuPlainStream.FindStringSubmatch(ecosystem)
 	if m == nil {
 		return []string{ecosystem}

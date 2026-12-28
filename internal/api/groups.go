@@ -12,7 +12,11 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/scarson/cvert-ops/internal/audit"
+	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
+
+// groupNameInUse is the 409 detail when another group of the org has the name.
+const groupNameInUse = "a group with this name already exists"
 
 // groupEntry is the JSON representation of a group in responses.
 type groupEntry struct {
@@ -24,15 +28,15 @@ type groupEntry struct {
 
 // createGroupBody is the request body for POST /groups.
 type createGroupBody struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
+	Name        string `json:"name" maxLength:"255"`
+	Description string `json:"description" maxLength:"1000"`
 }
 
 // updateGroupBody is the request body for PATCH /groups/{id}.
 // Pointer fields allow distinguishing "omitted" from "set to zero value".
 type updateGroupBody struct {
-	Name        *string `json:"name,omitempty"`
-	Description *string `json:"description,omitempty"`
+	Name        *string `json:"name,omitempty" maxLength:"255"`
+	Description *string `json:"description,omitempty" maxLength:"1000"`
 }
 
 // addGroupMemberBody is the request body for POST /groups/{id}/members.
@@ -67,7 +71,19 @@ func (srv *Server) createGroupHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	group, err := srv.store.CreateGroup(r.Context(), orgID, strings.TrimSpace(req.Name), req.Description)
+	req.Name = strings.TrimSpace(req.Name)
+	for _, detail := range []*huma.ErrorDetail{nameTooLong(req.Name), textTooLong("description", req.Description, maxDescriptionLength)} {
+		if detail != nil {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
+			return
+		}
+	}
+
+	group, err := srv.store.CreateGroup(r.Context(), orgID, req.Name, req.Description)
+	if isUniqueViolation(err) {
+		writeProblem(w, http.StatusConflict, groupNameInUse)
+		return
+	}
 	if err != nil {
 		slog.ErrorContext(r.Context(), "create group", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
@@ -181,38 +197,27 @@ func (srv *Server) updateGroupHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Read existing group to merge non-nil fields.
-	existing, err := srv.store.GetGroup(r.Context(), orgID, groupID)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "get group for update", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if existing == nil {
-		writeProblem(w, http.StatusNotFound, "group not found")
-		return
-	}
-
-	name := existing.Name
 	if req.Name != nil {
-		name = strings.TrimSpace(*req.Name)
-	}
-	description := existing.Description
-	if req.Description != nil {
-		description = *req.Description
-	}
-
-	if err := srv.store.UpdateGroup(r.Context(), orgID, groupID, name, description); err != nil {
-		slog.ErrorContext(r.Context(), "update group", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
+		if detail := nameTooLong(strings.TrimSpace(*req.Name)); detail != nil {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
+			return
+		}
 	}
 
-	// Re-read the group to return the updated state.
-	group, err := srv.store.GetGroup(r.Context(), orgID, groupID)
+	existing, group, err := srv.store.UpdateGroup(r.Context(), orgID, groupID, func(group *generated.Group) error {
+		if req.Name != nil {
+			group.Name = strings.TrimSpace(*req.Name)
+		}
+		if req.Description != nil && *req.Description != group.Description {
+			if detail := textTooLong("description", *req.Description, maxDescriptionLength); detail != nil {
+				return invalidEdit(detail)
+			}
+			group.Description = *req.Description
+		}
+		return nil
+	})
 	if err != nil {
-		slog.ErrorContext(r.Context(), "get group after update", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
+		writeEditError(w, r, err, "update group", "", groupNameInUse)
 		return
 	}
 	if group == nil {
@@ -282,6 +287,22 @@ func (srv *Server) deleteGroupHandler(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// requireGroup returns the group a sub-resource belongs to. If the org has no such group,
+// or it is deleted, it writes 404 and returns false.
+func (srv *Server) requireGroup(w http.ResponseWriter, r *http.Request, orgID, groupID uuid.UUID) (*generated.Group, bool) {
+	group, err := srv.store.GetGroup(r.Context(), orgID, groupID)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "get group", "error", err)
+		writeProblem(w, http.StatusInternalServerError, "internal error")
+		return nil, false
+	}
+	if group == nil {
+		writeProblem(w, http.StatusNotFound, "group not found")
+		return nil, false
+	}
+	return group, true
+}
+
 // listGroupMembersHandler handles GET /api/v1/orgs/{org_id}/groups/{group_id}/members.
 // Requires viewer+.
 func (srv *Server) listGroupMembersHandler(w http.ResponseWriter, r *http.Request) {
@@ -294,6 +315,10 @@ func (srv *Server) listGroupMembersHandler(w http.ResponseWriter, r *http.Reques
 	groupID, err := uuid.Parse(chi.URLParam(r, "group_id"))
 	if err != nil {
 		writeProblem(w, http.StatusBadRequest, "invalid group_id")
+		return
+	}
+
+	if _, ok := srv.requireGroup(w, r, orgID, groupID); !ok {
 		return
 	}
 
@@ -331,15 +356,8 @@ func (srv *Server) addGroupMemberHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// Verify group exists.
-	group, err := srv.store.GetGroup(r.Context(), orgID, groupID)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "get group", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if group == nil {
-		writeProblem(w, http.StatusNotFound, "group not found")
+	group, ok := srv.requireGroup(w, r, orgID, groupID)
+	if !ok {
 		return
 	}
 
@@ -354,9 +372,19 @@ func (srv *Server) addGroupMemberHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if err := srv.store.AddGroupMember(r.Context(), orgID, groupID, userID); err != nil {
+	eligible, inserted, err := srv.store.AddGroupMember(r.Context(), orgID, groupID, userID)
+	if err != nil {
 		slog.ErrorContext(r.Context(), "add group member", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if !eligible {
+		writeProblem(w, http.StatusNotFound, "user not found in org")
+		return
+	}
+	if !inserted {
+		// Already a member of the group: nothing changed, so nothing to audit.
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	srv.auditLog(r, audit.Entry{
@@ -386,15 +414,8 @@ func (srv *Server) removeGroupMemberHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Verify group exists.
-	group, err := srv.store.GetGroup(r.Context(), orgID, groupID)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "get group", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if group == nil {
-		writeProblem(w, http.StatusNotFound, "group not found")
+	group, ok := srv.requireGroup(w, r, orgID, groupID)
+	if !ok {
 		return
 	}
 
@@ -404,9 +425,15 @@ func (srv *Server) removeGroupMemberHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if err := srv.store.RemoveGroupMember(r.Context(), orgID, groupID, userID); err != nil {
+	removed, err := srv.store.RemoveGroupMember(r.Context(), orgID, groupID, userID)
+	if err != nil {
 		slog.ErrorContext(r.Context(), "remove group member", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if !removed {
+		// Not a member of the group: nothing changed, so nothing to audit.
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	srv.auditLog(r, audit.Entry{

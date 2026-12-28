@@ -272,7 +272,7 @@ func TestWatchlistItems_PackageAndCPE(t *testing.T) {
 	}
 
 	// Add CPE item
-	cpeBody := `{"item_type":"cpe","cpe_normalized":"cpe:2.3:a:apache:log4j:*:*:*:*:*:*:*:*"}`
+	cpeBody := `{"item_type":"cpe","cpe_normalized":"cpe:2.3:a:apache:log4j:"}`
 	cpeResp := doCreateWatchlistItem(t, ctx, ts, token, aliceReg.OrgID, wl.ID, cpeBody)
 	defer cpeResp.Body.Close() //nolint:errcheck,gosec // G104
 	if cpeResp.StatusCode != http.StatusCreated {
@@ -824,8 +824,7 @@ func TestWatchlist_DuplicateName(t *testing.T) {
 }
 
 // TestWatchlist_SoftDeleteBehavior verifies that soft-deleting a watchlist hides it from
-// GET but does not cascade-delete items (items remain via ListWatchlistItems since the
-// query filters on watchlist_items.deleted_at, not the parent watchlist's deleted_at).
+// GET and from the item list, which answers 404 for it as for a watchlist that does not exist.
 func TestWatchlist_SoftDeleteBehavior(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -884,20 +883,19 @@ func TestWatchlist_SoftDeleteBehavior(t *testing.T) {
 		t.Errorf("GET soft-deleted watchlist: got %d, want 404", getResp.StatusCode)
 	}
 
-	// Items listing returns empty after parent watchlist is soft-deleted.
+	// Listing the items of the soft-deleted watchlist answers 404, as GET does, rather
+	// than an empty list that would read as a live watchlist with no items.
 	listAfter := doListWatchlistItems(t, ctx, ts, token, aliceReg.OrgID, wl.ID)
 	defer listAfter.Body.Close() //nolint:errcheck,gosec // G104
-	if listAfter.StatusCode != http.StatusOK {
-		t.Fatalf("list items after delete: got %d, want 200", listAfter.StatusCode)
+	if listAfter.StatusCode != http.StatusNotFound {
+		t.Errorf("list items after delete: got %d, want 404", listAfter.StatusCode)
 	}
-	var afterItems struct {
-		Items []map[string]any `json:"items"`
-	}
-	if err := json.NewDecoder(listAfter.Body).Decode(&afterItems); err != nil {
-		t.Fatalf("decode after: %v", err)
-	}
-	if len(afterItems.Items) != 0 {
-		t.Errorf("items after soft-delete: got %d, want 0 (soft-delete cascades to items)", len(afterItems.Items))
+
+	// So does listing the items of a watchlist that never existed.
+	listUnknown := doListWatchlistItems(t, ctx, ts, token, aliceReg.OrgID, uuid.NewString())
+	defer listUnknown.Body.Close() //nolint:errcheck,gosec // G104
+	if listUnknown.StatusCode != http.StatusNotFound {
+		t.Errorf("list items of an unknown watchlist: got %d, want 404", listUnknown.StatusCode)
 	}
 }
 
@@ -1384,7 +1382,7 @@ func TestWatchlistItemCursorOpaque(t *testing.T) {
 
 	// Insert 51 items directly via the store (limit is 50) to trigger pagination.
 	for i := 0; i < 51; i++ {
-		cpe := fmt.Sprintf("cpe:2.3:a:vendor:product%d:*:*:*:*:*:*:*:*", i)
+		cpe := fmt.Sprintf("cpe:2.3:a:vendor:product%d:", i)
 		_, err := db.CreateWatchlistItem(ctx, orgID, wl.ID, store.CreateWatchlistItemParams{
 			ItemType:      store.WatchlistItemType("cpe"),
 			CpeNormalized: &cpe,

@@ -8,14 +8,10 @@ import { nextTick } from 'vue'
 
 const mockPush = vi.fn<(...args: unknown[]) => unknown>()
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => { query: Record<string, unknown> }>(() => ({ query: {} })),
   useRouter: vi.fn<() => { push: typeof mockPush }>(() => ({ push: mockPush })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 vi.mock('@/lib/api/client', () => ({
@@ -26,6 +22,7 @@ vi.mock('@/lib/api/client', () => ({
 }))
 
 import client from '@/lib/api/client'
+import { ok } from '@/__tests__/fixtures'
 import { useAuthStore } from '@/stores/auth'
 import RegisterView from '@/views/RegisterView.vue'
 
@@ -46,7 +43,7 @@ describe('RegisterView', () => {
     setActivePinia(createPinia())
     localStorage.clear()
     vi.clearAllMocks()
-    mockClient.GET.mockResolvedValue({ data: { github: false, google: false } } as any)
+    mockClient.GET.mockResolvedValue({ data: { github: false, google: false, registration_mode: 'open' } } as any)
   })
 
   describe('rendering', () => {
@@ -74,6 +71,11 @@ describe('RegisterView', () => {
       const wrapper = await mountRegister()
       const displayNameInput = wrapper.find('#display-name')
       expect(displayNameInput.exists()).toBe(true)
+    })
+
+    it('takes a display name of at most 255 characters', async () => {
+      const wrapper = await mountRegister()
+      expect(wrapper.find('#display-name').attributes('maxlength')).toBe('255')
     })
 
     it('renders register button', async () => {
@@ -131,6 +133,36 @@ describe('RegisterView', () => {
       expect(wrapper.text()).toContain('Passwords do not match')
       // Should not call the API
       expect(mockClient.POST).not.toHaveBeenCalled()
+
+      await wrapper.find('#confirm-password').setValue('abcdefghijklmnop')
+      expect(wrapper.text()).not.toContain('Passwords do not match')
+    })
+
+    it('says the minimum length at the password, and drops it once the password is long enough', async () => {
+      const wrapper = await mountRegister()
+      const password = wrapper.get('#password')
+      const isInvalid = (id: string) => wrapper.get(id).attributes('aria-invalid') === 'true'
+      expect(password.attributes('minlength')).toBe('16')
+      expect(wrapper.get(`#${password.attributes('aria-describedby')}`).text()).toContain('16+ characters')
+
+      await wrapper.get('#email').setValue('user@example.com')
+      await password.setValue('fifteen-chars-x')
+      await wrapper.get('#confirm-password').setValue('fifteen-chars-x')
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+
+      const message = wrapper.get('[role="alert"]')
+      expect(message.text()).toBe('Password must be at least 16 characters')
+      expect(password.attributes('aria-describedby')!.split(' ')).toContain(message.attributes('id'))
+      expect([isInvalid('#password'), isInvalid('#email')]).toEqual([true, false])
+      expect(mockClient.POST).not.toHaveBeenCalled()
+
+      await password.setValue('sixteen-chars-xy')
+      expect(wrapper.get('[role="alert"]').text()).toBe('Passwords do not match')
+      await wrapper.get('#confirm-password').setValue('sixteen-chars-xy')
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      expect(isInvalid('#password')).toBe(false)
     })
   })
 
@@ -210,7 +242,7 @@ describe('RegisterView', () => {
       expect(auth.login).toHaveBeenCalledWith('user@example.com', 'abcdefghijklmnop')
     })
 
-    it('navigates to /create-org after successful registration and auto-login', async () => {
+    it('opens the app after successful registration and auto-login', async () => {
       vi.mocked(mockClient.POST).mockResolvedValue({
         data: { user_id: 'u1' },
         error: undefined,
@@ -228,7 +260,7 @@ describe('RegisterView', () => {
       await wrapper.find('form').trigger('submit')
       await flushPromises()
 
-      expect(mockPush).toHaveBeenCalledWith('/create-org')
+      expect(mockPush).toHaveBeenCalledWith('/cves')
     })
 
     it('shows error when auto-login fails after registration', async () => {
@@ -250,6 +282,24 @@ describe('RegisterView', () => {
       await flushPromises()
 
       expect(wrapper.text()).toContain('Invalid credentials')
+      expect(mockPush).not.toHaveBeenCalled()
+    })
+
+    it('says that the login failed when the user cannot be loaded, as on a body that is not JSON', async () => {
+      mockClient.POST.mockImplementation((async (path: string) =>
+        ok(path === '/auth/login' ? { user_id: 'u1', pending: [] } : { user_id: 'u1' })) as any)
+      const wrapper = await mountRegister()
+      await flushPromises()
+      mockClient.GET.mockRejectedValue(new SyntaxError('Unexpected token <'))
+
+      await wrapper.find('input[type="email"]').setValue('user@example.com')
+      await wrapper.find('#password').setValue('abcdefghijklmnop')
+      await wrapper.find('#confirm-password').setValue('abcdefghijklmnop')
+      await wrapper.find('form').trigger('submit')
+      await flushPromises()
+
+      expect(mockClient.GET).toHaveBeenLastCalledWith('/auth/me')
+      expect(wrapper.get('[role="alert"]').text()).toBe('Login failed after registration')
       expect(mockPush).not.toHaveBeenCalled()
     })
 
@@ -295,6 +345,11 @@ describe('RegisterView', () => {
       await flushPromises()
 
       expect(wrapper.text()).toContain('Email already registered')
+
+      // The next try has a problem of its own, and only that one is shown.
+      await wrapper.find('#confirm-password').setValue('different-password')
+      await wrapper.find('form').trigger('submit')
+      expect(wrapper.findAll('[role="alert"]').map((e) => e.text())).toEqual(['Passwords do not match'])
     })
 
     it('shows error on 403 (invite-only mode)', async () => {
@@ -318,7 +373,7 @@ describe('RegisterView', () => {
     it('shows generic error for other failures', async () => {
       vi.mocked(mockClient.POST).mockResolvedValue({
         data: undefined,
-        error: { status: 500, detail: 'Internal server error' },
+        error: { status: 500, detail: 'internal error' },
         response: { status: 500 },
       } as any)
 
@@ -331,6 +386,30 @@ describe('RegisterView', () => {
       await flushPromises()
 
       expect(wrapper.text()).toContain('Registration failed')
+    })
+
+    it.each([
+      [429, { status: 429, detail: 'Rate limit exceeded. Try again in 1 minute.' }, 'Try again in 1 minute.'],
+      [
+        422,
+        {
+          status: 422,
+          detail: 'validation failed',
+          errors: [{ message: 'expected string to be RFC 5322 email', location: 'body.email' }],
+        },
+        'expected string to be RFC 5322 email',
+      ],
+    ])('says why the server refused with a %i', async (status, error, reason) => {
+      vi.mocked(mockClient.POST).mockResolvedValue({ data: undefined, error, response: { status } } as any)
+
+      const wrapper = await mountRegister()
+      await wrapper.find('input[type="email"]').setValue('user@example.com')
+      await wrapper.find('#password').setValue('abcdefghijklmnop')
+      await wrapper.find('#confirm-password').setValue('abcdefghijklmnop')
+      await wrapper.find('form').trigger('submit')
+      await flushPromises()
+
+      expect(wrapper.get('[role="alert"]').text()).toContain(reason)
     })
   })
 })

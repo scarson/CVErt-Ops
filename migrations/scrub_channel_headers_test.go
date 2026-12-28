@@ -3,40 +3,33 @@
 package migrations_test
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
-	"io"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/golang-migrate/migrate/v4/database/multistmt"
 	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/testutil"
-	"github.com/scarson/cvert-ops/migrations"
 )
 
 const scrubMigrationFile = "000056_scrub_channel_headers_from_audit_log.up.sql"
 
-// applyScrubAsTableOwner runs the migration the way the migrate command does:
-// one statement at a time on one connection, split by golang-migrate's parser.
-func applyScrubAsTableOwner(t *testing.T, ctx context.Context, db *sql.DB) {
+// runMigrationFileAsTableOwner gives table to a new role that is neither a
+// superuser nor exempt from row level security, then runs the migration file as
+// that role the way the migrate command does: one statement at a time on one
+// connection, split by golang-migrate's parser. With FORCE ROW LEVEL SECURITY,
+// such an owner sees only the rows the table's policies allow.
+func runMigrationFileAsTableOwner(t *testing.T, ctx context.Context, db *sql.DB, name, table string) {
 	t.Helper()
-	script, err := migrations.FS.ReadFile(scrubMigrationFile)
-	if err != nil {
-		t.Fatalf("read migration: %v", err)
-	}
-
 	// Roles are cluster-wide and test databases share a cluster.
-	owner := "scrub_owner_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	owner := "migration_owner_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	for _, stmt := range []string{
 		`CREATE ROLE ` + owner + ` NOSUPERUSER NOBYPASSRLS`,
-		`ALTER TABLE audit_log OWNER TO ` + owner,
+		`ALTER TABLE ` + table + ` OWNER TO ` + owner,
 	} {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
@@ -54,23 +47,7 @@ func applyScrubAsTableOwner(t *testing.T, ctx context.Context, db *sql.DB) {
 	// The connection returns to a shared pool, and the assertions read as the
 	// test superuser.
 	defer conn.ExecContext(ctx, `RESET ROLE`) //nolint:errcheck // test cleanup
-	var execErr error
-	parseErr := multistmt.Parse(bytes.NewReader(script), []byte(";"), 1<<20, func(stmt []byte) bool {
-		if len(bytes.TrimSpace(stmt)) == 0 {
-			return true
-		}
-		if _, execErr = conn.ExecContext(ctx, string(stmt)); execErr != nil {
-			t.Errorf("statement %q: %v", stmt, execErr)
-			return false
-		}
-		return true
-	})
-	if parseErr != nil && !errors.Is(parseErr, io.EOF) {
-		t.Fatalf("parse migration: %v", parseErr)
-	}
-	if execErr != nil {
-		t.FailNow()
-	}
+	runMigrationFile(t, ctx, conn, name)
 }
 
 func TestMain(m *testing.M) {
@@ -207,7 +184,7 @@ func TestScrubChannelHeadersFromAuditLog(t *testing.T) {
 		}
 	}
 
-	applyScrubAsTableOwner(t, ctx, db)
+	runMigrationFileAsTableOwner(t, ctx, db, scrubMigrationFile, "audit_log")
 
 	for i, tc := range cases {
 		var gotOld, gotNew *string

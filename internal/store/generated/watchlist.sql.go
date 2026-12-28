@@ -13,6 +13,28 @@ import (
 	"github.com/lib/pq"
 )
 
+const countDeletedWatchlists = `-- name: CountDeletedWatchlists :one
+SELECT count(*) FROM unnest($1::uuid[]) AS wanted(id)
+WHERE NOT EXISTS (
+    SELECT 1 FROM watchlists w
+    WHERE w.id = wanted.id AND w.org_id = $2 AND w.deleted_at IS NULL
+)
+`
+
+type CountDeletedWatchlistsParams struct {
+	WatchlistIds []uuid.UUID
+	OrgID        uuid.UUID
+}
+
+// Counts the watchlists that are not live in the org. Digest runs bypass RLS, so the org
+// condition is what keeps another org's lists from counting as this org's.
+func (q *Queries) CountDeletedWatchlists(ctx context.Context, arg CountDeletedWatchlistsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countDeletedWatchlists, pq.Array(arg.WatchlistIds), arg.OrgID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countOwnedWatchlistsByIDs = `-- name: CountOwnedWatchlistsByIDs :one
 SELECT COUNT(*) FROM watchlists
 WHERE id = ANY($1::uuid[]) AND org_id = $2 AND deleted_at IS NULL
@@ -154,6 +176,35 @@ func (q *Queries) GetWatchlist(ctx context.Context, arg GetWatchlistParams) (Wat
 	return i, err
 }
 
+const getWatchlistForUpdate = `-- name: GetWatchlistForUpdate :one
+SELECT id, org_id, group_id, name, description, created_at, updated_at, deleted_at FROM watchlists
+WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+FOR NO KEY UPDATE
+`
+
+type GetWatchlistForUpdateParams struct {
+	ID    uuid.UUID
+	OrgID uuid.UUID
+}
+
+// Locks the watchlist for an edit computed from the values read. Unlike LockWatchlist,
+// this does not hold up an item insert.
+func (q *Queries) GetWatchlistForUpdate(ctx context.Context, arg GetWatchlistForUpdateParams) (Watchlist, error) {
+	row := q.db.QueryRowContext(ctx, getWatchlistForUpdate, arg.ID, arg.OrgID)
+	var i Watchlist
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.GroupID,
+		&i.Name,
+		&i.Description,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+	)
+	return i, err
+}
+
 const getWatchlistItem = `-- name: GetWatchlistItem :one
 SELECT wi.id, wi.watchlist_id, wi.org_id, wi.item_type, wi.ecosystem, wi.package_name, wi.namespace, wi.cpe_normalized, wi.created_at, wi.deleted_at, wi.cve_id FROM watchlist_items wi
 JOIN watchlists w ON w.id = wi.watchlist_id AND w.deleted_at IS NULL
@@ -184,6 +235,27 @@ func (q *Queries) GetWatchlistItem(ctx context.Context, arg GetWatchlistItemPara
 		&i.CveID,
 	)
 	return i, err
+}
+
+const hasLiveWatchlistItems = `-- name: HasLiveWatchlistItems :one
+SELECT EXISTS (
+    SELECT 1 FROM watchlist_items
+    WHERE watchlist_id = ANY($1::uuid[]) AND org_id = $2 AND deleted_at IS NULL
+)
+`
+
+type HasLiveWatchlistItemsParams struct {
+	WatchlistIds []uuid.UUID
+	OrgID        uuid.UUID
+}
+
+// Reports whether any of the watchlists holds a live item in the org. Digest runs bypass
+// RLS, so the org condition is what keeps another org's lists out.
+func (q *Queries) HasLiveWatchlistItems(ctx context.Context, arg HasLiveWatchlistItemsParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, hasLiveWatchlistItems, pq.Array(arg.WatchlistIds), arg.OrgID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const insertWatchlistItems = `-- name: InsertWatchlistItems :exec
@@ -232,15 +304,18 @@ func (q *Queries) InsertWatchlistItems(ctx context.Context, arg InsertWatchlistI
 const listLiveWatchlistItems = `-- name: ListLiveWatchlistItems :many
 SELECT id, watchlist_id, org_id, item_type, ecosystem, package_name, namespace, cpe_normalized, created_at, deleted_at, cve_id FROM watchlist_items
 WHERE watchlist_id = $1 AND org_id = $2 AND deleted_at IS NULL
+  AND ($3::watchlist_item_type IS NULL OR item_type = $3::watchlist_item_type)
 `
 
 type ListLiveWatchlistItemsParams struct {
 	WatchlistID uuid.UUID
 	OrgID       uuid.UUID
+	ItemType    NullWatchlistItemType
 }
 
+// A null item_type lists every live item, otherwise only the live items of that type.
 func (q *Queries) ListLiveWatchlistItems(ctx context.Context, arg ListLiveWatchlistItemsParams) ([]WatchlistItem, error) {
-	rows, err := q.db.QueryContext(ctx, listLiveWatchlistItems, arg.WatchlistID, arg.OrgID)
+	rows, err := q.db.QueryContext(ctx, listLiveWatchlistItems, arg.WatchlistID, arg.OrgID, arg.ItemType)
 	if err != nil {
 		return nil, err
 	}
@@ -310,10 +385,11 @@ func (q *Queries) SoftDeleteWatchlist(ctx context.Context, arg SoftDeleteWatchli
 	return err
 }
 
-const softDeleteWatchlistItem = `-- name: SoftDeleteWatchlistItem :execrows
+const softDeleteWatchlistItem = `-- name: SoftDeleteWatchlistItem :one
 UPDATE watchlist_items
 SET deleted_at = now()
 WHERE id = $1 AND watchlist_id = $2 AND org_id = $3 AND deleted_at IS NULL
+RETURNING id, watchlist_id, org_id, item_type, ecosystem, package_name, namespace, cpe_normalized, created_at, deleted_at, cve_id
 `
 
 type SoftDeleteWatchlistItemParams struct {
@@ -322,12 +398,23 @@ type SoftDeleteWatchlistItemParams struct {
 	OrgID       uuid.UUID
 }
 
-func (q *Queries) SoftDeleteWatchlistItem(ctx context.Context, arg SoftDeleteWatchlistItemParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, softDeleteWatchlistItem, arg.ID, arg.WatchlistID, arg.OrgID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
+func (q *Queries) SoftDeleteWatchlistItem(ctx context.Context, arg SoftDeleteWatchlistItemParams) (WatchlistItem, error) {
+	row := q.db.QueryRowContext(ctx, softDeleteWatchlistItem, arg.ID, arg.WatchlistID, arg.OrgID)
+	var i WatchlistItem
+	err := row.Scan(
+		&i.ID,
+		&i.WatchlistID,
+		&i.OrgID,
+		&i.ItemType,
+		&i.Ecosystem,
+		&i.PackageName,
+		&i.Namespace,
+		&i.CpeNormalized,
+		&i.CreatedAt,
+		&i.DeletedAt,
+		&i.CveID,
+	)
+	return i, err
 }
 
 const softDeleteWatchlistItemsByID = `-- name: SoftDeleteWatchlistItemsByID :exec
@@ -343,6 +430,24 @@ type SoftDeleteWatchlistItemsByIDParams struct {
 
 func (q *Queries) SoftDeleteWatchlistItemsByID(ctx context.Context, arg SoftDeleteWatchlistItemsByIDParams) error {
 	_, err := q.db.ExecContext(ctx, softDeleteWatchlistItemsByID, pq.Array(arg.Ids), arg.OrgID)
+	return err
+}
+
+const softDeleteWatchlistItemsOfList = `-- name: SoftDeleteWatchlistItemsOfList :exec
+UPDATE watchlist_items
+SET deleted_at = now()
+WHERE watchlist_id = $1 AND org_id = $2 AND deleted_at IS NULL
+`
+
+type SoftDeleteWatchlistItemsOfListParams struct {
+	WatchlistID uuid.UUID
+	OrgID       uuid.UUID
+}
+
+// Soft-deletes the live items of a watchlist that is being deleted, so that rules and
+// reports still bound to it match nothing.
+func (q *Queries) SoftDeleteWatchlistItemsOfList(ctx context.Context, arg SoftDeleteWatchlistItemsOfListParams) error {
+	_, err := q.db.ExecContext(ctx, softDeleteWatchlistItemsOfList, arg.WatchlistID, arg.OrgID)
 	return err
 }
 

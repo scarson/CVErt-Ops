@@ -8,23 +8,57 @@
 groups:
   - name: cvertops
     rules:
+      # A feed is stale once its last success is older than two of its scheduled intervals
+      # plus an hour: a whole run has been missed. A paused feed and a feed with no
+      # schedule export no interval, so neither rule below fires for them.
       - alert: FeedStale
-        expr: time() - cvertops_feed_last_success_timestamp > 7200
+        expr: time() - cvertops_feed_last_success_timestamp > 2 * cvertops_feed_interval_seconds + 3600
         for: 15m
         labels:
           severity: warning
         annotations:
-          summary: "Feed {{ $labels.feed }} has not succeeded in over 2 hours"
-          description: "The feed {{ $labels.feed }} last succeeded {{ $value | humanizeDuration }} ago."
+          summary: "Feed {{ $labels.feed }} has missed a scheduled run"
+          description: "The feed {{ $labels.feed }} last succeeded {{ $value | humanizeDuration }} ago, more than two of its scheduled intervals. If it has not failed since, check that the feed scheduler and the job queue are running."
 
+      # The first load of the largest feeds takes many jobs, so a feed gets two days. The
+      # days are counted from the recorded series, one point every 5 minutes, and not with
+      # "for", which starts again at every restart: the series then has a gap, and in some
+      # setups another instance label. The feed was scheduled at more than 518 of the 576
+      # points, so restarts of up to 4.8 hours in all, or a pause as long, do not matter.
+      - alert: FeedNeverSucceeded
+        expr: >-
+          max by (job, feed) (cvertops_feed_interval_seconds)
+          unless on (job, feed) cvertops_feed_last_success_timestamp
+          and on (job, feed) count_over_time(max by (job, feed) (cvertops_feed_interval_seconds)[2d:5m]) > 518
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Feed {{ $labels.feed }} has never completed a run"
+          description: "The feed {{ $labels.feed }} is scheduled every {{ $value | humanizeDuration }} and has not completed a run in two days. Its fetch logs show whether runs fail or its first load is still in progress."
+
+      # Only a site admin pauses a feed, so a paused one alerts nobody. A feed that waits
+      # longer and longer after failures is not paused, and this rule keeps firing for it.
+      # The match leaves out the instance: a pause holds for every process of an installation.
       - alert: FeedConsecutiveFailures
-        expr: cvertops_feed_consecutive_failures > 5
+        expr: cvertops_feed_consecutive_failures > 5 unless on (job, feed) cvertops_feed_paused == 1
         for: 5m
         labels:
           severity: critical
         annotations:
           summary: "Feed {{ $labels.feed }} has {{ $value }} consecutive failures"
           description: "The feed {{ $labels.feed }} has failed {{ $value }} times in a row. Check upstream connectivity and rate limits."
+
+      # A run goes on past a few records that cannot be read or stored, so such a run
+      # succeeds and no other rule reports it. The rule fires for a day after each run that
+      # left one out: as long as the records are missing, for a feed that sends all its records every time.
+      - alert: FeedRecordsLeftOut
+        expr: sum by (job, feed) (increase(cvertops_feed_records_left_out_total{reason=~"refused|unreadable"}[1d])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Feed {{ $labels.feed }} has records that cannot be read or stored"
+          description: "Runs of the feed {{ $labels.feed }} left out records in the last day because their data cannot be read or stored. The other records were stored. The feed's fetch logs give the number for each run, and the server log has a warning for each record (\"feed record left out\", \"skipping unreadable\" or \"skipping malformed record\")."
 
       - alert: HighErrorRate
         expr: >
@@ -76,6 +110,21 @@ groups:
         annotations:
           summary: "DB connection pool utilization exceeds 90%"
           description: "{{ $value | humanizePercentage }} of database connections are acquired. Consider increasing max_conns or investigating slow queries."
+
+      - alert: DBSCRefreshTemporaryFailures
+        expr: >
+          sum(rate(cvertops_dbsc_requests_total{endpoint="refresh",outcome="temporary"}[5m]))
+          /
+          sum(rate(cvertops_dbsc_requests_total{endpoint="refresh"}[5m]))
+          > 0.5
+          and
+          sum(rate(cvertops_dbsc_requests_total{endpoint="refresh"}[5m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "More than half of DBSC refresh requests fail temporarily"
+          description: "{{ $value | humanizePercentage }} of device-bound session refresh requests answered 429 or 5xx over the last 5 minutes. Chrome keeps each session but sends its requests without the bound cookie, so a persistent fault signs out every bound session as its cookie expires. Check the database and the refresh endpoint's logs."
 
       - alert: SecurityCriticalEvent
         expr: rate(cvertops_security_events_total{severity="critical"}[5m]) > 0

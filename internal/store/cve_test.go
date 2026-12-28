@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/merge"
 	"github.com/scarson/cvert-ops/internal/store"
+	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -143,6 +145,27 @@ func TestSearchCVEs_CVSSMinFilter(t *testing.T) {
 	for _, r := range results {
 		if !r.CvssV3Score.Valid || r.CvssV3Score.Float64 < 5.0 {
 			t.Errorf("CVE %s has cvss_v3_score %v, expected >= 5.0", r.CveID, r.CvssV3Score)
+		}
+	}
+}
+
+// The golden corpus holds CVEs with a CVSS v3 score and no v4 score, for which
+// GitHub sends a v4 entry with a zero score and no vector.
+func TestSearchCVEs_CVSSMinFindsV3ScoresInCorpus(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewCorpusDB(t)
+
+	results, err := db.SearchCVEs(context.Background(), store.SearchParams{CVSSMin: new(7.0), Limit: 100}) //nolint:exhaustruct // test
+	if err != nil {
+		t.Fatalf("SearchCVEs: %v", err)
+	}
+	found := make(map[string]bool, len(results))
+	for _, cve := range results {
+		found[cve.CveID] = true
+	}
+	for _, id := range []string{"CVE-2021-44228", "CVE-2018-7600", "CVE-2017-5638"} {
+		if !found[id] {
+			t.Errorf("%s is missing from a search for CVSS 7.0 and above", id)
 		}
 	}
 }
@@ -337,6 +360,7 @@ func TestSearchCVEs_EcosystemMatchesReleasesAndFoldsPackageName(t *testing.T) {
 		npmExpress = "CVE-2026-8104"
 		pypiFooBar = "CVE-2026-8105"
 		npmFooBar  = "CVE-2026-8106"
+		webform    = "CVE-2026-8107"
 	)
 	seeds := []struct{ cveID, ecosystem, packageName string }{
 		{debian13, "Debian:13", "openssl"},
@@ -345,6 +369,7 @@ func TestSearchCVEs_EcosystemMatchesReleasesAndFoldsPackageName(t *testing.T) {
 		{npmExpress, "npm", "express"},
 		{pypiFooBar, "PyPI", "foo_bar"},
 		{npmFooBar, "npm", "foo-bar"},
+		{webform, "Packagist:https://packages.drupal.org/8", "drupal/webform"},
 	}
 	for _, s := range seeds {
 		patch := feed.CanonicalPatch{ //nolint:exhaustruct // test: only the fields the filter reads
@@ -372,6 +397,7 @@ func TestSearchCVEs_EcosystemMatchesReleasesAndFoldsPackageName(t *testing.T) {
 		{name: "package name differing in case", ecosystem: "npm", packageName: ptrString("Express"), want: []string{npmExpress}},
 		{name: "PyPI package name differing in separator", ecosystem: "PyPI", packageName: ptrString("foo-bar"), want: []string{pypiFooBar}},
 		{name: "separators are significant outside PyPI", ecosystem: "npm", packageName: ptrString("foo_bar"), want: []string{}},
+		{name: "Packagist covers Drupal's repository", ecosystem: "Packagist", packageName: ptrString("drupal/webform"), want: []string{webform}},
 		{name: "package name across releases", ecosystem: "Debian", packageName: ptrString("OpenSSL"), want: []string{debian13, debian12}},
 	}
 	for _, tt := range tests {
@@ -413,6 +439,64 @@ func TestSearchCVEs_InCISAKEVFilter(t *testing.T) {
 	}
 	if results[0].CveID != "CVE-2024-8071" {
 		t.Errorf("expected CVE-2024-8071, got %s", results[0].CveID)
+	}
+}
+
+func TestSearchCVEs_KEVRansomwareUseFilter(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	db.SeedTestCVE(t, "CVE-2024-8091", "high", &testutil.SeedCVEOpts{InCisaKev: true, KevRansomwareUse: true})
+	db.SeedTestCVE(t, "CVE-2024-8092", "high", &testutil.SeedCVEOpts{InCisaKev: true})
+	db.SeedTestCVE(t, "CVE-2024-8093", "medium", nil) // not in KEV
+
+	for _, tt := range []struct {
+		value bool
+		want  []string
+	}{
+		{true, []string{"CVE-2024-8091"}},
+		{false, []string{"CVE-2024-8092", "CVE-2024-8093"}},
+	} {
+		results, err := db.SearchCVEs(ctx, store.SearchParams{KEVRansomwareUse: ptrBool(tt.value), Limit: 10}) //nolint:exhaustruct // test
+		if err != nil {
+			t.Fatalf("SearchCVEs KEVRansomwareUse=%v: %v", tt.value, err)
+		}
+		got := make([]string, 0, len(results))
+		for _, r := range results {
+			got = append(got, r.CveID)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("KEVRansomwareUse=%v: got %v, want %v", tt.value, got, tt.want)
+		}
+	}
+}
+
+// TestSearchCVEs_KEVAddedSinceFilter checks the bound is inclusive: a CVE added
+// on the bound's date matches, one added the day before does not, and a CVE with
+// no KEV date added never matches.
+func TestSearchCVEs_KEVAddedSinceFilter(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	dayBefore := time.Date(2025, 12, 11, 0, 0, 0, 0, time.UTC)
+	onBound := time.Date(2025, 12, 12, 0, 0, 0, 0, time.UTC)
+	db.SeedTestCVE(t, "CVE-2024-8101", "high", &testutil.SeedCVEOpts{InCisaKev: true, KevDateAdded: &dayBefore})
+	db.SeedTestCVE(t, "CVE-2024-8102", "high", &testutil.SeedCVEOpts{InCisaKev: true, KevDateAdded: &onBound})
+	db.SeedTestCVE(t, "CVE-2024-8103", "medium", nil) // no KEV date added
+
+	results, err := db.SearchCVEs(ctx, store.SearchParams{KEVAddedSince: ptrTime(onBound), Limit: 10}) //nolint:exhaustruct // test
+	if err != nil {
+		t.Fatalf("SearchCVEs KEVAddedSince: %v", err)
+	}
+	if len(results) != 1 || results[0].CveID != "CVE-2024-8102" {
+		got := make([]string, 0, len(results))
+		for _, r := range results {
+			got = append(got, r.CveID)
+		}
+		t.Errorf("KEVAddedSince 2025-12-12: got %v, want [CVE-2024-8102]", got)
 	}
 }
 
@@ -791,6 +875,39 @@ func TestGetCVEDetail_NoChildRows(t *testing.T) {
 	}
 	if len(cpes) != 0 {
 		t.Errorf("CPEs should be nil or empty, got %d", len(cpes))
+	}
+}
+
+// ── GetCVEAffectedPackageNames tests ──────────────────────────────────────────
+
+func TestGetCVEAffectedPackageNames(t *testing.T) {
+	t.Parallel()
+	tdb := testutil.NewTestDB(t)
+	ctx := context.Background()
+	pkg := func(ecosystem, name, fixed string) feed.AffectedPackage {
+		return feed.AffectedPackage{Ecosystem: ecosystem, PackageName: name, RangeType: "ECOSYSTEM", Introduced: "0", Fixed: fixed} //nolint:exhaustruct // test
+	}
+	tdb.MustIngest(t, ctx, feed.CanonicalPatch{CVEID: "CVE-2026-90101", AffectedPackages: []feed.AffectedPackage{ //nolint:exhaustruct // test
+		pkg("npm", "zeta", "1.0.0"), pkg("npm", "alpha", "1.0.0"), pkg("npm", "alpha", "2.0.0"), pkg("PyPI", "alpha", "3.0.0"),
+	}}, "osv")
+	tdb.MustIngest(t, ctx, feed.CanonicalPatch{CVEID: "CVE-2026-90102", AffectedPackages: []feed.AffectedPackage{pkg("npm", "other", "1.0.0")}}, "osv") //nolint:exhaustruct // test
+
+	got, err := tdb.AppStore.GetCVEAffectedPackageNames(ctx, "CVE-2026-90101")
+	if err != nil {
+		t.Fatalf("GetCVEAffectedPackageNames: %v", err)
+	}
+	slices.SortFunc(got, func(a, b generated.GetCVEAffectedPackageNamesRow) int {
+		return strings.Compare(a.Ecosystem+"/"+a.PackageName, b.Ecosystem+"/"+b.PackageName)
+	})
+	want := []generated.GetCVEAffectedPackageNamesRow{
+		{Ecosystem: "PyPI", PackageName: "alpha"}, {Ecosystem: "npm", PackageName: "alpha"}, {Ecosystem: "npm", PackageName: "zeta"},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("package names = %+v, want %+v", got, want)
+	}
+
+	if got, err := tdb.AppStore.GetCVEAffectedPackageNames(ctx, "CVE-2026-90199"); err != nil || len(got) != 0 {
+		t.Errorf("names of an unknown CVE = %+v, %v; want none", got, err)
 	}
 }
 

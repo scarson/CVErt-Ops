@@ -3,6 +3,7 @@
 package version
 
 import (
+	"cmp"
 	"errors"
 	"strings"
 	"testing"
@@ -46,6 +47,45 @@ func TestCompare(t *testing.T) {
 	}
 }
 
+// TestCompare_ComposerOrder holds versions in the order Composer sorts them. Every
+// pair is compared, because an ordering that reads one version differently beside
+// another can be right for neighbours and still contradict itself.
+func TestCompare_ComposerOrder(t *testing.T) {
+	t.Parallel()
+	ascending := [][]string{
+		{"8.2.9"},
+		{"8.3-dev", "8.3.0-dev", "8.3.0.0-DEV"},
+		{"8.3.0-alpha1", "8.3-a1", "v8.3.0-ALPHA.1"},
+		{"8.3.0-beta"},
+		{"8.3.0-beta1-dev"},
+		{"8.3.0-beta1", "8.3b1", "8.3.0.0-Beta-1", "8.3.0_beta1", "8.3.0-beta1+exp"},
+		{"8.3.0-beta1.2"},
+		{"8.3.0-beta1.10"},
+		{"8.3.0-beta2"},
+		{"8.3.0-RC1", "8.3-rc1"},
+		{"8.3.0-rc10"},
+		{"8.3", "8.3.0", "8.3.0.0", "v8.3", "8.3.0-stable", "8.3.0+build5"},
+		{"8.3.0-p1", "8.3-patch1", "8.3.0-PL1"},
+		{"8.3.0.1-beta1"},
+		{"8.3.0.1"},
+		{"8.3.1"},
+		{"8.10"},
+		{"20230101"},
+	}
+	for i, lower := range ascending {
+		for j, higher := range ascending {
+			for _, a := range lower {
+				for _, b := range higher {
+					got, err := Compare("Packagist", a, b)
+					if err != nil || cmp.Compare(got, 0) != cmp.Compare(i, j) {
+						t.Errorf("Compare(%q, %q) = (%d, %v), want sign %d", a, b, got, err, cmp.Compare(i, j))
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestSupported(t *testing.T) {
 	t.Parallel()
 	if !Supported("Ubuntu:26.04:LTS") || !Supported("PyPI") || Supported("Bitnami") || Supported("pip") {
@@ -56,7 +96,7 @@ func TestSupported(t *testing.T) {
 // allEcosystems holds one stored spelling of every supported ecosystem.
 var allEcosystems = []string{
 	"npm", "Go", "crates.io", "Hex", "Pub", "NuGet", "PyPI", "Maven", "RubyGems",
-	"Packagist", "Debian:13", "Ubuntu:26.04:LTS", "Alpine:v3.20", "Red Hat:rhel_aus:8.4::appstream",
+	"Packagist", "Packagist:https://packages.drupal.org/8", "Debian:13", "Ubuntu:26.04:LTS", "Alpine:v3.20", "Red Hat:rhel_aus:8.4::appstream",
 }
 
 func TestCheck_NativeOrdering(t *testing.T) {
@@ -114,6 +154,34 @@ func TestCheck_NativeOrdering(t *testing.T) {
 		{"nuget fourth component is above three", "NuGet", "1.0.0.1", Range{Introduced: "0", Fixed: "1.0.0"}, NotAffected},
 		{"rubygems letter segment is a pre-release", "RubyGems", "1.0.0.pre", Range{Introduced: "0", Fixed: "1.0.0"}, Affected},
 		{"packagist beta is below release", "Packagist", "1.0.0-beta1", Range{Introduced: "0", Fixed: "1.0.0"}, Affected},
+		// To Composer 2.5 and 2.5.0 are one version, and build metadata does not count.
+		{"packagist implicit zeros equal the last affected", "Packagist", "2.5.0", Range{Introduced: "0", LastAffected: "2.5"}, Affected},
+		{"packagist implicit zeros equal introduced", "Packagist", "v6.2", Range{Introduced: "6.2.0", Fixed: "6.2.1"}, Affected},
+		{"packagist pre-release with implicit zeros", "Packagist", "1.0-beta1", Range{Introduced: "1.0.0-beta1", Fixed: "1.0.0-beta2"}, Affected},
+		// A bound written short covers its pre-releases: OSV lists 8.0.0-beta10 as inside
+		// a range introduced at 8.0 (GHSA-7fh9-933g-885p).
+		{"packagist pre-release is inside a range from its short release", "Packagist", "8.0.0-beta10", Range{Introduced: "8.0", Fixed: "8.3.9"}, Affected},
+		{"packagist pre-release is below its full release", "Packagist", "8.0.0-beta10", Range{Introduced: "8.0.0", Fixed: "8.3.9"}, NotAffected},
+		{"packagist short release bound covers the short pre-release", "Packagist", "8.0-beta10", Range{Introduced: "8.0", Fixed: "8.3.9"}, Affected},
+		// An upper bound written short is still a release, above its own pre-releases.
+		{"packagist pre-release is below a short fix", "Packagist", "8.3.0-beta1", Range{Introduced: "0", Fixed: "8.3"}, Affected},
+		{"packagist pre-release is below a one-number fix", "Packagist", "8.0.0-RC1", Range{Introduced: "7.0", Fixed: "8"}, Affected},
+		{"packagist pre-release is below a short last affected", "Packagist", "8.3.0-beta1", Range{Introduced: "8.0", LastAffected: "8.3"}, Affected},
+		{"packagist range from a pre-release to its short release", "Packagist", "8.3.0-beta2", Range{Introduced: "8.3.0-beta1", Fixed: "8.3"}, Affected},
+		{"packagist release reaches a short fix", "Packagist", "8.3.0", Range{Introduced: "0", Fixed: "8.3"}, NotAffected},
+		{"packagist patch is above a short fix", "Packagist", "8.3.0-p1", Range{Introduced: "0", Fixed: "8.3"}, NotAffected},
+		// Composer ignores the case of a stability, and "stable" is the release itself.
+		{"packagist upper-case beta is above alpha", "Packagist", "1.0.0-BETA2", Range{Introduced: "1.0.0-alpha1", Fixed: "1.0.0"}, Affected},
+		{"packagist upper-case patch is above release", "Packagist", "2.4.6-P1", Range{Introduced: "2.4.6", Fixed: "2.4.7"}, Affected},
+		{"packagist stable suffix equals the release", "Packagist", "1.0.0-stable", Range{Introduced: "1.0.0", Fixed: "1.0.1"}, Affected},
+		{"packagist accepts an upper-case V", "Packagist", "V1.0.0", Range{Introduced: "0", Fixed: "1.0.1"}, Affected},
+		{"packagist fourth number is above three", "Packagist", "1.0.0.1", Range{Introduced: "0", Fixed: "1.0.0"}, NotAffected},
+		{"packagist patch is above release", "Packagist", "2.4.6-p1", Range{Introduced: "0", Fixed: "2.4.6"}, NotAffected},
+		{"packagist build metadata is ignored", "Packagist", "1.0.0+build5", Range{Introduced: "1.0.0", Fixed: "1.0.1"}, Affected},
+		{"drupal contrib below fix", "Packagist:https://packages.drupal.org/8", "6.2.0", Range{Introduced: "0", Fixed: "6.2.9"}, Affected},
+		{"drupal contrib reaches fix", "Packagist:https://packages.drupal.org/8", "6.2.10", Range{Introduced: "0", Fixed: "6.2.9"}, NotAffected},
+		{"drupal contrib rc is above beta", "Packagist:https://packages.drupal.org/8", "1.3.0-rc3", Range{Introduced: "0", Fixed: "1.3.0-beta1"}, NotAffected},
+		{"drupal contrib alpha is below beta", "Packagist:https://packages.drupal.org/8", "1.3.0-alpha9", Range{Introduced: "0", Fixed: "1.3.0-beta1"}, Affected},
 		{"packagist accepts leading v", "Packagist", "v1.0.0", Range{Introduced: "0", Fixed: "1.0.0"}, NotAffected},
 		{"alpine package revision below fix", "Alpine:v3.20", "1.0.0-r1", Range{Introduced: "0", Fixed: "1.0.0-r2"}, Affected},
 		{"alpine suffix is below release", "Alpine:v3.20", "1.0_alpha1-r0", Range{Introduced: "0", Fixed: "1.0-r0"}, Affected},
@@ -187,6 +255,7 @@ func TestCheck_UnknownEcosystemCannotEvaluate(t *testing.T) {
 	names := []string{
 		"", "pip", "PIP", "pypi", "go", "maven", "nuget", "rubygems", "rust", "composer", "erlang", "pub",
 		"actions", "Debain", "debian", "ubuntu", "red hat", "npm:foo", "PyPI:3.11", "Debian:", ":13", "cpe",
+		"Packagist:https://packages.example.com", "Packagist:https://packages.drupal.org/7", "Packagist:",
 	}
 
 	for _, name := range names {
@@ -260,6 +329,21 @@ func TestCheck_MalformedForEcosystem(t *testing.T) {
 		{"nuget has four numeric components", "NuGet", "1.2.3.4.5"},
 		{"maven starts with a digit", "Maven", "v1.0"},
 		{"packagist branch alias", "Packagist", "dev-master"},
+		// A wildcard names a branch, or in Drupal's own numbering (8.x-5.25) the core
+		// release, and would sort as if the number before it were the major version.
+		{"packagist development branch", "Packagist", "1.x-dev"},
+		{"packagist minor development branch", "Packagist", "1.0.x-dev"},
+		{"packagist drupal core prefix", "Packagist", "8.x-5.25"},
+		// Composer refuses these suffixes, so nothing states where they sort.
+		{"packagist unknown stability", "Packagist", "1.0.0-preview1"},
+		{"packagist short unknown stability", "Packagist", "1.0.0-pre1"},
+		{"packagist letter suffix", "Packagist", "1.5.7c"},
+		{"packagist numeric suffix", "Packagist", "1.0.0-1"},
+		{"packagist five numbers", "Packagist", "1.2.3.4.5"},
+		{"drupal contrib core prefix", "Packagist:https://packages.drupal.org/8", "8.x-5.25"},
+		{"drupal contrib core prefix in upper case", "Packagist:https://packages.drupal.org/8", "7.X-1.0-beta2"},
+		{"drupal contrib development branch", "Packagist:https://packages.drupal.org/8", "6.2.x-dev"},
+		{"drupal contrib branch alias", "Packagist:https://packages.drupal.org/8", "dev-6.x"},
 		{"rubygems has no leading v", "RubyGems", "v1.0"},
 		{"dpkg empty revision", "Debian:13", "1.0-"},
 		{"dpkg empty upstream", "Debian:13", "1:"},

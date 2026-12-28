@@ -5,6 +5,7 @@ package merge
 import (
 	"cmp"
 	"slices"
+	"time"
 
 	"github.com/scarson/cvert-ops/internal/ecosystem"
 	"github.com/scarson/cvert-ops/internal/feed"
@@ -73,9 +74,10 @@ func mergeRows(rows []feed.CanonicalPatch) feed.CanonicalPatch {
 		out.CVSSv4Score, out.CVSSv4Vector = firstScore(out.CVSSv4Score, out.CVSSv4Vector, p.CVSSv4Score, p.CVSSv4Vector)
 		out.ExploitAvailable = anyTrue(out.ExploitAvailable, p.ExploitAvailable)
 		out.InCISAKEV = anyTrue(out.InCISAKEV, p.InCISAKEV)
-		if p.DatePublished != nil && (out.DatePublished == nil || p.DatePublished.Before(*out.DatePublished)) {
-			out.DatePublished = p.DatePublished
-		}
+		out.KEVRansomwareUse = anyTrue(out.KEVRansomwareUse, p.KEVRansomwareUse)
+		out.KEVDateAdded = earliest(out.KEVDateAdded, p.KEVDateAdded)
+		out.KEVDueDate = latest(out.KEVDueDate, p.KEVDueDate)
+		out.DatePublished = earliest(out.DatePublished, p.DatePublished)
 		out.CWEIDs = append(out.CWEIDs, p.CWEIDs...)
 		out.References = append(out.References, p.References...)
 		out.AffectedPackages = append(out.AffectedPackages, p.AffectedPackages...)
@@ -113,6 +115,22 @@ func anyTrue(a, b *bool) *bool {
 		return a
 	}
 	if b != nil {
+		return b
+	}
+	return a
+}
+
+// earliest returns the earlier of two times, ignoring a nil one.
+func earliest(a, b *time.Time) *time.Time {
+	if a == nil || (b != nil && b.Before(*a)) {
+		return b
+	}
+	return a
+}
+
+// latest returns the later of two times, ignoring a nil one.
+func latest(a, b *time.Time) *time.Time {
+	if a == nil || (b != nil && b.After(*a)) {
 		return b
 	}
 	return a

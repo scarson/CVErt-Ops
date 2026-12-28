@@ -1,0 +1,13 @@
+# Fortinet PSIRT advisories. Fortinet publishes no CSAF provider metadata; its RSS
+# feed carries each advisory's CSAF document in <csaf:link>. The feed holds the 50
+# most recent advisories only, so there is no backfill of older ones.
+name: fortinet
+title: Fortinet PSIRT Advisories
+url: https://filestore.fortinet.com/fortiguard/rss/ir.xml
+schedule: "0 */6 * * *"
+format: csaf
+csaf:
+  index: rss
+  link_element: link
+  link_namespace: https://fortiguard.fortinet.com/rss/ns/csaf
+  document_prefix: https://filestore.fortinet.com/fortiguard/psirt/

@@ -170,7 +170,7 @@ func TestProductMatch_RuleConditions(t *testing.T) {
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 	ingestProductMatchCorpus(t, ctx, tdb)
 
 	corpus := make([]string, 0, len(productMatchCorpus))
@@ -329,12 +329,11 @@ func activationMatches(t *testing.T, ctx context.Context, tdb *testutil.TestDB, 
 }
 
 func TestProductMatch_SeededCorpus(t *testing.T) {
-	// Not parallel: the NVD golden fixtures set an environment variable.
-	tdb := testutil.NewTestDB(t)
-	testutil.SeedCorpus(t, tdb)
+	t.Parallel()
+	tdb := testutil.NewCorpusDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	const (
 		cveFastify = "CVE-2026-107832" // awaiting analysis: CNA fastify / fastify only
@@ -381,12 +380,11 @@ func TestProductMatch_SeededCorpus(t *testing.T) {
 // candidate pages, and DryRun counts the same number. An "or" rule's search also
 // returns exactly the CVEs its conditions return alone.
 func TestProductMatch_SameAnswerOnEveryPath(t *testing.T) {
-	// Not parallel: the NVD golden fixtures set an environment variable.
-	tdb := testutil.NewTestDB(t)
-	testutil.SeedCorpus(t, tdb)
+	t.Parallel()
+	tdb := testutil.NewCorpusDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 	// PyPI and npm rows named foo-bar, and npm and PyPI lodash rows, for the
 	// package names rule.
 	ingestPackageMatchCorpus(t, ctx, tdb)
@@ -471,7 +469,7 @@ func TestProductMatch_SameAnswerOnEveryPath(t *testing.T) {
 			}
 
 			draft := mustRule(t, ctx, tdb.Store, orgID, r.logic, r.conditions, nil)
-			dry, err := ev.DryRun(ctx, draft.ID, orgID)
+			dry, err := ev.DryRun(ctx, draft.ID, orgID, alert.DryRunOptions{})
 			if err != nil || dry == nil {
 				t.Fatalf("DryRun: %v, %v", dry, err)
 			}
@@ -505,11 +503,11 @@ func TestProductMatch_SameAnswerOnEveryPath(t *testing.T) {
 // NVD analysis, fires the rule; NVD's analysis then adds nodejs:node.js, the
 // material hash changes, and the rule fires a second time.
 func TestProductMatch_AcceptanceCNAThenNVD(t *testing.T) {
-	// Not parallel: the NVD golden fixtures set an environment variable.
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 	const cveID = "CVE-2026-31201"
 
 	p := testutil.GoldenPatch(t, "nvd", "CVE-2026-56847")

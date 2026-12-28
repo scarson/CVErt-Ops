@@ -12,6 +12,7 @@ import (
 )
 
 func TestSetStatementTimeout_CancelsSlowQuery(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
 

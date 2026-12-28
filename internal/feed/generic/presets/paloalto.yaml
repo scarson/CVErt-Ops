@@ -1,0 +1,9 @@
+# Palo Alto Networks product security advisories: per-CVE CSAF VEX documents and
+# PAN-SA bulletins, listed in the CSAF directory's changes.csv (570 on 2026-12-10).
+name: paloalto
+title: Palo Alto Networks Security Advisories
+url: https://security.paloaltonetworks.com/.well-known/csaf/changes.csv
+schedule: "0 */2 * * *"
+format: csaf
+csaf:
+  index: changes_csv

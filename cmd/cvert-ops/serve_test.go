@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/scarson/cvert-ops/internal/api"
 	"github.com/scarson/cvert-ops/internal/auth"
 	"github.com/scarson/cvert-ops/internal/config"
@@ -25,8 +27,12 @@ func TestNewAPIServer_AuditsMutations(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 
-	secret := "serve-test-jwt-secret-at-least-32-bytes"                                                  //nolint:gosec // G101: test credentials
-	srv, auditWriter, err := newAPIServer(db.Store, &config.Config{JWTSecret: secret}, api.ServerDeps{}) //nolint:exhaustruct // test: only JWT secret needed
+	secret := "serve-test-jwt-secret-at-least-32-bytes" //nolint:gosec // G101: test credentials
+	cfg := &config.Config{                              //nolint:exhaustruct // test: only the JWT secret and the key webhook signing secrets are encrypted with are needed
+		JWTSecret:        secret,
+		SSOEncryptionKey: "5ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7",
+	}
+	srv, auditWriter, err := newAPIServer(db.Store, cfg, api.ServerDeps{})
 	if err != nil {
 		t.Fatalf("newAPIServer: %v", err)
 	}
@@ -46,7 +52,7 @@ func TestNewAPIServer_AuditsMutations(t *testing.T) {
 	if err := db.CreateOrgMember(ctx, org.ID, user.ID, "owner"); err != nil {
 		t.Fatalf("create org member: %v", err)
 	}
-	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}

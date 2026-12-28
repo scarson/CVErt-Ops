@@ -6,16 +6,15 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/auth"
+	logpkg "github.com/scarson/cvert-ops/internal/log"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -31,7 +30,7 @@ func TestRequireSiteAdmin_NonAdmin_403(t *testing.T) {
 	}
 
 	secret := "testsecret"
-	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -71,7 +70,7 @@ func TestRequireSiteAdmin_Admin_200(t *testing.T) {
 	}
 
 	secret := "testsecret"
-	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -118,7 +117,7 @@ func createSiteAdminAPIKey(t *testing.T, db *testutil.TestDB, role string) (uuid
 	if err != nil {
 		t.Fatalf("generate api key: %v", err)
 	}
-	if _, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "site-admin-key", role, sql.NullTime{}); err != nil {
+	if _, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "site-admin-key", role, "full", sql.NullTime{}); err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
 	return user.ID, rawKey, org.ID
@@ -207,7 +206,7 @@ func TestAdminRoutes_APIKey_403(t *testing.T) {
 	}
 
 	// Positive control: the same site admin's session cookie reaches the handler.
-	token, err := auth.IssueAccessToken([]byte(secret), userID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), userID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -244,15 +243,13 @@ func TestRequireSiteAdmin_NoAuth_401(t *testing.T) {
 	}
 }
 
+// TestRequireSiteAdmin_UnknownUser_500 replaces the default logger, so it does not
+// run in parallel.
 func TestRequireSiteAdmin_UnknownUser_500(t *testing.T) {
-	t.Parallel()
-	db := testutil.NewTestDB(t)
+	// Capture the expected error log, as JSON so the test can select its own record.
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
 
-	// Capture expected error log to keep test output pristine.
-	var buf bytes.Buffer
-	origHandler := slog.Default().Handler()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	t.Cleanup(func() { slog.SetDefault(slog.New(origHandler)) })
+	db := testutil.NewTestDB(t)
 
 	fakeUserID := uuid.New()
 
@@ -260,6 +257,9 @@ func TestRequireSiteAdmin_UnknownUser_500(t *testing.T) {
 	// Manually inject ctxUserID with a non-existent user, then RequireSiteAdmin.
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := context.WithValue(r.Context(), ctxUserID, fakeUserID)
+		// The request ID marks this request's records, so a record another test's
+		// leftover goroutine writes cannot satisfy the assertions below.
+		ctx = logpkg.Enrich(ctx, "request_id", t.Name())
 		srv.RequireSiteAdmin()(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusOK)
 		})).ServeHTTP(w, r.WithContext(ctx))
@@ -277,7 +277,18 @@ func TestRequireSiteAdmin_UnknownUser_500(t *testing.T) {
 	if resp.StatusCode != http.StatusInternalServerError {
 		t.Errorf("unknown user: got %d, want 500", resp.StatusCode)
 	}
-	if !strings.Contains(buf.String(), "check site admin") {
-		t.Errorf("expected 'check site admin' in log output, got: %s", buf.String())
+	records := logs.JSONRecords(t, "request_id", t.Name())
+	if len(records) != 1 {
+		t.Fatalf("log records for this request = %v, want exactly one", records)
+	}
+	record := records[0]
+	if record["level"] != "ERROR" {
+		t.Errorf("record level = %v, want ERROR", record["level"])
+	}
+	if record["msg"] != "check site admin" {
+		t.Errorf("record msg = %v, want %q", record["msg"], "check site admin")
+	}
+	if record["user_id"] != fakeUserID.String() {
+		t.Errorf("record user_id = %v, want %s", record["user_id"], fakeUserID)
 	}
 }

@@ -6,6 +6,7 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import type { components } from '@/lib/api/schema'
 import CveSearchView from '@/views/CveSearchView.vue'
+import { makeCVEItem as makeCVE } from '@/__tests__/fixtures'
 
 type CVEItem = components['schemas']['CVEItem']
 
@@ -13,7 +14,7 @@ const mockPush = vi.fn<(...args: unknown[]) => unknown>()
 const mockReplace = vi.fn<(...args: unknown[]) => unknown>()
 let mockRouteQuery: Record<string, string | undefined> = {}
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => { query: Record<string, string | undefined> }>(() => ({
     query: mockRouteQuery,
   })),
@@ -21,11 +22,7 @@ vi.mock('vue-router', () => ({
     push: mockPush,
     replace: mockReplace,
   })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 const mockGET = vi.fn<(...args: unknown[]) => unknown>()
@@ -36,24 +33,6 @@ vi.mock('@/lib/api/client', () => ({
     POST: vi.fn<(...args: unknown[]) => unknown>(),
   },
 }))
-
-function makeCVE(overrides: Partial<CVEItem> = {}): CVEItem {
-  return {
-    cve_id: 'CVE-2024-12345',
-    description_primary: 'Test vulnerability description',
-    cvss_v3_score: 9.8,
-    epss_score: 0.975,
-    severity: 'critical',
-    date_modified: '2024-12-15T10:30:00Z',
-    date_published: '2024-12-01T00:00:00Z',
-    date_first_seen: '2024-12-01T00:00:00Z',
-    cwe_ids: ['CWE-502'],
-    exploit_available: false,
-    in_cisa_kev: false,
-    cvss_score_diverges: false,
-    ...overrides,
-  }
-}
 
 function mockSuccessResponse(items: CVEItem[], nextCursor?: string) {
   mockGET.mockResolvedValue({
@@ -227,6 +206,112 @@ describe('CveSearchView', () => {
     })
   })
 
+  describe('KEV filters', () => {
+    function lastQuery(): Record<string, unknown> {
+      const calls = mockGET.mock.calls
+      const args = calls[calls.length - 1]![1] as { params: { query: Record<string, unknown> } }
+      return args.params.query
+    }
+
+    it('sends no KEV params by default', async () => {
+      await mountView()
+      await flushPromises()
+
+      expect(lastQuery()).not.toHaveProperty('in_cisa_kev')
+      expect(lastQuery()).not.toHaveProperty('kev_ransomware_use')
+    })
+
+    it('sends in_cisa_kev=true when KEV only is checked', async () => {
+      const wrapper = await mountView()
+      await flushPromises()
+
+      await wrapper.find('#kev-only-filter').setValue(true)
+      await wrapper.find('form').trigger('submit')
+      await flushPromises()
+
+      expect(lastQuery()).toHaveProperty('in_cisa_kev', 'true')
+      expect(lastQuery()).not.toHaveProperty('kev_ransomware_use')
+    })
+
+    it('sends kev_ransomware_use=true when ransomware-linked only is checked', async () => {
+      const wrapper = await mountView()
+      await flushPromises()
+
+      await wrapper.find('#ransomware-only-filter').setValue(true)
+      await wrapper.find('form').trigger('submit')
+      await flushPromises()
+
+      expect(lastQuery()).toHaveProperty('kev_ransomware_use', 'true')
+      expect(lastQuery()).not.toHaveProperty('in_cisa_kev')
+    })
+
+    it('drops the KEV params after the checkboxes are unchecked', async () => {
+      const wrapper = await mountView()
+      await flushPromises()
+
+      await wrapper.find('#kev-only-filter').setValue(true)
+      await wrapper.find('#ransomware-only-filter').setValue(true)
+      await wrapper.find('form').trigger('submit')
+      await flushPromises()
+      expect(lastQuery()).toHaveProperty('in_cisa_kev', 'true')
+      expect(lastQuery()).toHaveProperty('kev_ransomware_use', 'true')
+
+      await wrapper.find('#kev-only-filter').setValue(false)
+      await wrapper.find('#ransomware-only-filter').setValue(false)
+      await wrapper.find('form').trigger('submit')
+      await flushPromises()
+
+      expect(lastQuery()).not.toHaveProperty('in_cisa_kev')
+      expect(lastQuery()).not.toHaveProperty('kev_ransomware_use')
+    })
+
+    it('writes checked KEV filters to the URL and omits unchecked ones', async () => {
+      const wrapper = await mountView()
+      await flushPromises()
+
+      await wrapper.find('#ransomware-only-filter').setValue(true)
+      await wrapper.find('form').trigger('submit')
+      await flushPromises()
+
+      expect(mockReplace).toHaveBeenLastCalledWith({ query: { kev_ransomware_use: 'true' } })
+
+      await wrapper.find('#ransomware-only-filter').setValue(false)
+      await wrapper.find('#kev-only-filter').setValue(true)
+      await wrapper.find('form').trigger('submit')
+      await flushPromises()
+
+      expect(mockReplace).toHaveBeenLastCalledWith({ query: { in_cisa_kev: 'true' } })
+    })
+
+    it('ignores KEV URL values other than true and removes them from the URL', async () => {
+      mockRouteQuery = { q: 'tomcat', in_cisa_kev: 'false', kev_ransomware_use: 'yes' }
+      const wrapper = await mountView()
+      await flushPromises()
+
+      expect((wrapper.find('#kev-only-filter').element as HTMLInputElement).checked).toBe(false)
+      expect((wrapper.find('#ransomware-only-filter').element as HTMLInputElement).checked).toBe(
+        false,
+      )
+      expect(lastQuery()).not.toHaveProperty('in_cisa_kev')
+      expect(lastQuery()).not.toHaveProperty('kev_ransomware_use')
+      expect(mockReplace).toHaveBeenLastCalledWith({ query: { q: 'tomcat' } })
+      expect(mockPush).not.toHaveBeenCalled()
+    })
+
+    it('initializes the KEV filters from URL query params', async () => {
+      mockRouteQuery = { in_cisa_kev: 'true', kev_ransomware_use: 'true' }
+      const wrapper = await mountView()
+      await flushPromises()
+
+      expect(lastQuery()).toHaveProperty('in_cisa_kev', 'true')
+      expect(lastQuery()).toHaveProperty('kev_ransomware_use', 'true')
+      expect((wrapper.find('#kev-only-filter').element as HTMLInputElement).checked).toBe(true)
+      expect((wrapper.find('#ransomware-only-filter').element as HTMLInputElement).checked).toBe(
+        true,
+      )
+    })
+  })
+
   describe('pagination', () => {
     it('shows Next button when next_cursor is present', async () => {
       mockSuccessResponse([makeCVE()], 'cursor-page2')
@@ -314,6 +399,36 @@ describe('CveSearchView', () => {
       await flushPromises()
 
       expect(wrapper.text()).toContain('Failed to load CVEs')
+      expect(wrapper.text()).not.toContain('No CVEs found')
+    })
+
+    it('stops loading and shows the error when the request throws', async () => {
+      mockGET.mockRejectedValue(new Error('response body is not JSON'))
+      const wrapper = await mountView()
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('Failed to load CVEs')
+      expect(wrapper.text()).not.toContain('Loading')
+      expect(wrapper.text()).not.toContain('No CVEs found')
+    })
+
+    it('ignores a superseded search that throws after the current one succeeded', async () => {
+      let rejectFirst!: (reason: Error) => void
+      mockGET.mockReturnValueOnce(
+        new Promise((_, reject) => {
+          rejectFirst = reject
+        }),
+      )
+      const wrapper = await mountView()
+      mockSuccessResponse([makeCVE({ cve_id: 'CVE-2024-0007' })])
+      await wrapper.find('form').trigger('submit')
+      await flushPromises()
+
+      rejectFirst(new Error('response body is not JSON'))
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('CVE-2024-0007')
+      expect(wrapper.text()).not.toContain('Failed to load CVEs')
     })
 
     it('displays error message on network failure', async () => {
@@ -321,7 +436,7 @@ describe('CveSearchView', () => {
       const wrapper = await mountView()
       await flushPromises()
 
-      expect(wrapper.text()).toContain('Failed to load CVEs')
+      expect(wrapper.text()).toContain('Could not reach the server. Check your connection and try again.')
     })
   })
 

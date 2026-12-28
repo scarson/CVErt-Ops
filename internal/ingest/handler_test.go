@@ -3,11 +3,9 @@
 package ingest
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -76,6 +74,7 @@ func mockFactory(adapter feed.Adapter) AdapterFactory {
 }
 
 func TestFeedHandler_Success(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 
@@ -154,6 +153,7 @@ func TestFeedHandler_Success(t *testing.T) {
 }
 
 func TestFeedHandler_LastPageStopsFetching(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 
@@ -185,6 +185,7 @@ func TestFeedHandler_LastPageStopsFetching(t *testing.T) {
 }
 
 func TestFeedHandler_FetchError(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 
@@ -235,6 +236,7 @@ func TestFeedHandler_FetchError(t *testing.T) {
 }
 
 func TestFeedHandler_FailurePreservesLastSuccess(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 
@@ -292,6 +294,7 @@ func TestFeedHandler_FailurePreservesLastSuccess(t *testing.T) {
 }
 
 func TestFeedHandler_MidPaginationError(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 
@@ -369,21 +372,27 @@ func (f *failSyncStateStore) UpsertFeedSyncState(_ context.Context, _ store.Feed
 	return fmt.Errorf("simulated sync state failure")
 }
 
-// captureLogs redirects slog to a buffer for pristine test output, restoring on cleanup.
-// Callers must NOT use t.Parallel() — this mutates global slog state.
-func captureLogs(t *testing.T) *bytes.Buffer {
+// logLine returns the one captured text record that contains msg, so a test can
+// check that the record carries its error detail. It fails the test when no record
+// or more than one record contains msg.
+func logLine(t *testing.T, logs *testutil.CapturedLog, msg string) string {
 	t.Helper()
-	var buf bytes.Buffer
-	origHandler := slog.Default().Handler()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	t.Cleanup(func() { slog.SetDefault(slog.New(origHandler)) })
-	return &buf
+	var found []string
+	for line := range strings.Lines(logs.String()) {
+		if strings.Contains(line, msg) {
+			found = append(found, line)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("want one log record containing %q, got %d; logs:\n%s", msg, len(found), logs.String())
+	}
+	return found[0]
 }
 
 func TestFeedHandler_SyncStateFailOnSuccess_ReturnsError(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	logBuf := captureLogs(t)
+	logBuf := testutil.CaptureDefaultLog(t, testutil.TextLog, nil)
 
 	adapter := &mockAdapter{
 		fetchFunc: func(_ context.Context, _ json.RawMessage) (*feed.FetchResult, error) {
@@ -417,7 +426,7 @@ func TestFeedHandler_SyncStateFailOnSuccess_ReturnsError(t *testing.T) {
 func TestFeedHandler_SyncStateFailOnError_LogsButReturnsOriginal(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	logBuf := captureLogs(t)
+	logBuf := testutil.CaptureDefaultLog(t, testutil.TextLog, nil)
 
 	adapter := &mockAdapter{
 		fetchFunc: func(_ context.Context, _ json.RawMessage) (*feed.FetchResult, error) {
@@ -465,6 +474,7 @@ func (r *recordingSyncStore) States() []store.FeedSyncState {
 }
 
 func TestFeedHandler_MidPageCursorPersist(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 
@@ -539,6 +549,7 @@ func TestFeedHandler_MidPageCursorPersist(t *testing.T) {
 }
 
 func TestFeedHandler_MidPageCursorPersist_PreservesFailureTracking(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 
@@ -609,6 +620,7 @@ func TestFeedHandler_MidPageCursorPersist_PreservesFailureTracking(t *testing.T)
 }
 
 func TestFeedHandler_UnknownFeed(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 
@@ -621,35 +633,39 @@ func TestFeedHandler_UnknownFeed(t *testing.T) {
 	}
 }
 
-func TestBackoffDuration_NegativeInput(t *testing.T) {
-	// Should not panic on negative input (e.g., from DB corruption).
-	d := backoffDuration(-1)
-	if d < 0 {
-		t.Errorf("backoffDuration(-1) = %v, want non-negative", d)
-	}
-}
-
-func TestBackoffDuration_Zero(t *testing.T) {
-	d := backoffDuration(0)
-	if d != 30*time.Second {
-		t.Errorf("backoffDuration(0) = %v, want 30s", d)
-	}
-}
-
-func TestBackoffDuration_One(t *testing.T) {
-	d := backoffDuration(1)
-	if d != 60*time.Second {
-		t.Errorf("backoffDuration(1) = %v, want 1m0s", d)
-	}
-}
-
-func TestBackoffDuration_Capped(t *testing.T) {
-	// At failures=10, should be 30s * 1024 = 30720s. Beyond 10 should not increase.
-	d10 := backoffDuration(10)
-	d20 := backoffDuration(20)
-	if d10 != d20 {
-		t.Errorf("backoffDuration(20) = %v, want same as backoffDuration(10) = %v", d20, d10)
-	}
+func TestBackoffDuration(t *testing.T) {
+	t.Parallel()
+	t.Run("negative_input", func(t *testing.T) {
+		t.Parallel()
+		// Should not panic on negative input (e.g., from DB corruption).
+		d := backoffDuration(-1)
+		if d < 0 {
+			t.Errorf("backoffDuration(-1) = %v, want non-negative", d)
+		}
+	})
+	t.Run("zero", func(t *testing.T) {
+		t.Parallel()
+		d := backoffDuration(0)
+		if d != 30*time.Second {
+			t.Errorf("backoffDuration(0) = %v, want 30s", d)
+		}
+	})
+	t.Run("one", func(t *testing.T) {
+		t.Parallel()
+		d := backoffDuration(1)
+		if d != 60*time.Second {
+			t.Errorf("backoffDuration(1) = %v, want 1m0s", d)
+		}
+	})
+	t.Run("capped", func(t *testing.T) {
+		t.Parallel()
+		// At failures=10, should be 30s * 1024 = 30720s. Beyond 10 should not increase.
+		d10 := backoffDuration(10)
+		d20 := backoffDuration(20)
+		if d10 != d20 {
+			t.Errorf("backoffDuration(20) = %v, want same as backoffDuration(10) = %v", d20, d10)
+		}
+	})
 }
 
 // mockHashReader implements CVEHashReader for testing hash change detection.
@@ -725,6 +741,7 @@ func (m *mockEvaluator) Calls() []string {
 }
 
 func TestFeedHandler_RealtimeEval_CalledOnHashChange(t *testing.T) {
+	t.Parallel()
 	hashReader := &mockHashReader{hashes: map[string]store.CVEChangeHashes{}}
 	eval := &mockEvaluator{}
 
@@ -746,6 +763,7 @@ func TestFeedHandler_RealtimeEval_CalledOnHashChange(t *testing.T) {
 }
 
 func TestFeedHandler_RealtimeEval_CalledWhenOnlyMatchInputsChange(t *testing.T) {
+	t.Parallel()
 	hashReader := &mockHashReader{hashes: map[string]store.CVEChangeHashes{}}
 	eval := &mockEvaluator{}
 
@@ -767,6 +785,7 @@ func TestFeedHandler_RealtimeEval_CalledWhenOnlyMatchInputsChange(t *testing.T) 
 }
 
 func TestFeedHandler_RealtimeEval_NotCalledWhenHashUnchanged(t *testing.T) {
+	t.Parallel()
 	hashReader := &mockHashReader{hashes: map[string]store.CVEChangeHashes{}}
 	eval := &mockEvaluator{}
 
@@ -783,7 +802,7 @@ func TestFeedHandler_RealtimeEval_NotCalledWhenHashUnchanged(t *testing.T) {
 }
 
 func TestFeedHandler_RealtimeEval_SkippedWhenPreMergeReadFails(t *testing.T) {
-	logBuf := captureLogs(t)
+	logBuf := testutil.CaptureDefaultLog(t, testutil.TextLog, nil)
 	hashReader := &mockHashReader{
 		hashes:   map[string]store.CVEChangeHashes{},
 		readErrs: []error{fmt.Errorf("connection reset")},
@@ -804,18 +823,18 @@ func TestFeedHandler_RealtimeEval_SkippedWhenPreMergeReadFails(t *testing.T) {
 	if hashReader.reads != 2 {
 		t.Errorf("hash reads = %d, want 2 (before and after the merge)", hashReader.reads)
 	}
-	if !strings.Contains(logBuf.String(), "pre-merge hash read failed") || !strings.Contains(logBuf.String(), "connection reset") {
-		t.Errorf("expected the pre-merge read failure and its error in the log, got: %s", logBuf.String())
+	if line := logLine(t, logBuf, "pre-merge hash read failed"); !strings.Contains(line, "connection reset") {
+		t.Errorf("pre-merge read failure logged without its error: %s", line)
 	}
 }
 
 func TestFeedHandler_RealtimeEval_ErrorDoesNotFailIngest(t *testing.T) {
-	logBuf := captureLogs(t)
+	logBuf := testutil.CaptureDefaultLog(t, testutil.TextLog, nil)
 
 	hashReader := &mockHashReader{hashes: map[string]store.CVEChangeHashes{}}
 	eval := &mockEvaluator{
 		errFunc: func(_ string) error {
-			return fmt.Errorf("evaluation failed")
+			return fmt.Errorf("evaluator unavailable")
 		},
 	}
 
@@ -830,11 +849,8 @@ func TestFeedHandler_RealtimeEval_ErrorDoesNotFailIngest(t *testing.T) {
 	}
 
 	// Evaluation error must be logged (testing-pitfalls §3.2).
-	if !strings.Contains(logBuf.String(), "realtime alert evaluation failed") {
-		t.Errorf("expected log message about evaluation failure, got: %s", logBuf.String())
-	}
-	if !strings.Contains(logBuf.String(), "evaluation failed") {
-		t.Errorf("expected error detail in log, got: %s", logBuf.String())
+	if line := logLine(t, logBuf, "realtime alert evaluation failed"); !strings.Contains(line, "evaluator unavailable") {
+		t.Errorf("evaluation failure logged without its error detail: %s", line)
 	}
 }
 
@@ -896,7 +912,7 @@ func TestFeedHandler_ClosesAdapterWhenRunEnds(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			db := testutil.NewTestDB(t)
-			captureLogs(t)
+			testutil.CaptureDefaultLog(t, testutil.TextLog, nil)
 			adapter := &closingAdapter{mockAdapter: &mockAdapter{fetchFunc: tc.fetch}}
 			handler := handlerWithStore(db.Store, db.Store, nil, (&mockMerge{}).fn, mockFactory(adapter), nil, nil)
 
@@ -916,7 +932,7 @@ func TestFeedHandler_ClosesAdapterWhenRunEnds(t *testing.T) {
 // the run's outcome, which is already recorded.
 func TestFeedHandler_AdapterCloseError_LoggedNotReturned(t *testing.T) {
 	db := testutil.NewTestDB(t)
-	logBuf := captureLogs(t)
+	logBuf := testutil.CaptureDefaultLog(t, testutil.TextLog, nil)
 	adapter := &closingAdapter{
 		mockAdapter: &mockAdapter{fetchFunc: func(context.Context, json.RawMessage) (*feed.FetchResult, error) {
 			return deadlineTestPage(`{"page":2}`, true, "CVE-2025-0001"), nil
@@ -929,8 +945,8 @@ func TestFeedHandler_AdapterCloseError_LoggedNotReturned(t *testing.T) {
 	if err := handler(context.Background(), payload); err != nil {
 		t.Fatalf("handler error = %v, want nil", err)
 	}
-	if !strings.Contains(logBuf.String(), "feed adapter close failed") || !strings.Contains(logBuf.String(), "access denied") {
-		t.Errorf("close error not logged; logs:\n%s", logBuf.String())
+	if line := logLine(t, logBuf, "feed adapter close failed"); !strings.Contains(line, "access denied") {
+		t.Errorf("adapter close failure logged without its error: %s", line)
 	}
 	state, log := feedStateAndLatestLog(t, db)
 	if state.LastSuccessAt == nil || log.Status != "success" {

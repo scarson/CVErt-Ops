@@ -3,16 +3,20 @@
 package notify
 
 import (
+	"fmt"
+	"html"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func ptr(v float64) *float64 { return &v }
 
 func TestRenderAlert_BasicOutput(t *testing.T) {
 	data := AlertTemplateData{
-		RuleName: "Critical Vulns",
-		RuleID:   "rule-123",
+		TotalCount: 2,
+		RuleName:   "Critical Vulns",
+		RuleID:     "rule-123",
 		CVEs: []CVESummary{
 			{
 				CVEID:        "CVE-2024-1234",
@@ -64,8 +68,9 @@ func TestRenderAlert_BasicOutput(t *testing.T) {
 
 func TestRenderResolution_BasicOutput(t *testing.T) {
 	data := ResolutionTemplateData{
-		RuleName: "Critical Vulns",
-		RuleID:   "rule-123",
+		TotalCount: 2,
+		RuleName:   "Critical Vulns",
+		RuleID:     "rule-123",
 		CVEs: []ResolutionSummary{
 			{
 				CVESummary: CVESummary{
@@ -110,7 +115,8 @@ func TestRenderResolution_BasicOutput(t *testing.T) {
 
 func TestRenderResolution_XSSEscaping(t *testing.T) {
 	data := ResolutionTemplateData{
-		RuleName: "<script>alert('rule')</script>",
+		TotalCount: 1,
+		RuleName:   "<script>alert('rule')</script>",
 		CVEs: []ResolutionSummary{{
 			CVESummary: CVESummary{CVEID: "CVE-2024-1", Description: "<img src=x onerror=alert(1)>"},
 			Reason:     "<b>reason</b>",
@@ -130,9 +136,10 @@ func TestRenderResolution_XSSEscaping(t *testing.T) {
 
 func TestRenderAlert_EmptyCVEs(t *testing.T) {
 	data := AlertTemplateData{
-		RuleName: "Empty Rule",
-		RuleID:   "rule-000",
-		CVEs:     nil,
+		TotalCount: 0,
+		RuleName:   "Empty Rule",
+		RuleID:     "rule-000",
+		CVEs:       nil,
 	}
 	subject, _, _, err := RenderAlert(data)
 	if err != nil {
@@ -170,25 +177,74 @@ func TestRenderDigest_TruncationFooter(t *testing.T) {
 	}
 }
 
+// TestRenderDigest_Title checks that the email names the report's period in its subject
+// and in the heading of both bodies.
+func TestRenderDigest_Title(t *testing.T) {
+	for _, tc := range []struct{ frequency, want, other string }{
+		{DigestDaily, "Daily Digest", "Weekly"},
+		{DigestWeekly, "Weekly Digest", "Daily"},
+	} {
+		t.Run(tc.frequency, func(t *testing.T) {
+			data := digestTemplateData(digestPayload{Frequency: tc.frequency, TotalCount: 3}, "Exposure", "Acme Corp", "")
+			subject, html, text, err := RenderDigest(data)
+			if err != nil {
+				t.Fatalf("RenderDigest: %v", err)
+			}
+			if want := "[CVErt Ops] " + tc.want + " — " + data.Date + " — 3 CVE(s)"; subject != want {
+				t.Errorf("subject = %q, want %q", subject, want)
+			}
+			if !strings.Contains(html, ">CVErt Ops "+tc.want+"<") {
+				t.Errorf("HTML heading does not read %q", "CVErt Ops "+tc.want)
+			}
+			if !strings.HasPrefix(text, "CVErt Ops "+tc.want+"\n") {
+				t.Errorf("text heading does not read %q:\n%s", "CVErt Ops "+tc.want, text)
+			}
+			for part, body := range map[string]string{"HTML": html, "text": text} {
+				if strings.Contains(body, tc.other) {
+					t.Errorf("%s names the other period, %q", part, tc.other)
+				}
+			}
+		})
+	}
+}
+
+// TestRenderDigest_Heartbeat checks what an empty digest says for each scope. A run after
+// an outage covers more than one period, so the text names none.
 func TestRenderDigest_Heartbeat(t *testing.T) {
-	data := DigestTemplateData{
-		OrgName:    "Acme Corp",
-		ReportName: "Daily Digest",
-		Date:       "2026-02-28",
-		CVEs:       nil,
-		TotalCount: 0,
-	}
-
-	_, html, text, err := RenderDigest(data)
-	if err != nil {
-		t.Fatalf("RenderDigest (heartbeat): %v", err)
-	}
-
-	if !strings.Contains(html, "No new CVEs") {
-		t.Error("HTML missing heartbeat message")
-	}
-	if !strings.Contains(text, "No new CVEs") {
-		t.Error("text missing heartbeat message")
+	const (
+		noMatch    = "No new or changed CVEs matched this report since its last run."
+		running    = "CVErt Ops is running and will report changes when they appear."
+		monitored  = "Your watchlists are being monitored."
+		emptyLists = "This report's watchlists have no items, so no CVE can match."
+	)
+	for _, tc := range []struct {
+		scope    string
+		want     []string
+		unwanted []string
+	}{
+		{digestScopeAll, []string{noMatch, running}, []string{"today", "watchlist"}},
+		{digestScopeWatchlists, []string{noMatch, monitored}, []string{"today", running, emptyLists}},
+		{digestScopeWatchlistsEmpty, []string{emptyLists}, []string{"today", noMatch, running, monitored}},
+	} {
+		t.Run(tc.scope, func(t *testing.T) {
+			data := digestTemplateData(digestPayload{Frequency: DigestWeekly, Scope: tc.scope}, "Exposure", "Acme Corp", "")
+			_, htmlBody, text, err := RenderDigest(data)
+			if err != nil {
+				t.Fatalf("RenderDigest (heartbeat): %v", err)
+			}
+			for part, body := range map[string]string{"HTML": html.UnescapeString(htmlBody), "text": text} {
+				for _, want := range tc.want {
+					if !strings.Contains(body, want) {
+						t.Errorf("%s missing %q", part, want)
+					}
+				}
+				for _, unwanted := range tc.unwanted {
+					if strings.Contains(body, unwanted) {
+						t.Errorf("%s contains %q", part, unwanted)
+					}
+				}
+			}
+		})
 	}
 }
 
@@ -226,10 +282,12 @@ func TestSanitizeSubject(t *testing.T) {
 		{"\nLeading newline", "Leading newline"},
 	}
 	for _, tc := range cases {
-		got := sanitizeSubject(tc.input)
-		if got != tc.want {
-			t.Errorf("sanitizeSubject(%q) = %q, want %q", tc.input, got, tc.want)
-		}
+		t.Run(fmt.Sprintf("%q", tc.input), func(t *testing.T) {
+			got := sanitizeSubject(tc.input)
+			if got != tc.want {
+				t.Errorf("sanitizeSubject(%q) = %q, want %q", tc.input, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -238,8 +296,9 @@ func TestSanitizeSubject(t *testing.T) {
 func TestRenderAlert_XSSEscaping(t *testing.T) {
 	xssPayload := `<script>alert('xss')</script>`
 	data := AlertTemplateData{
-		RuleName: xssPayload,
-		RuleID:   "rule-xss",
+		TotalCount: 1,
+		RuleName:   xssPayload,
+		RuleID:     "rule-xss",
 		CVEs: []CVESummary{
 			{
 				CVEID:       "CVE-2024-XSS",
@@ -352,6 +411,27 @@ func TestSnapshotsToCVESummaries_EdgeCases(t *testing.T) {
 		}
 	})
 
+	t.Run("multibyte description cut by runes", func(t *testing.T) {
+		desc := strings.Repeat("漢", 300)
+		snaps := []cveSnapshot{{CVEID: "CVE-2024-MB", Description: desc}}
+		out := snapshotsToCVESummaries(snaps, "")
+		got := out[0].Description
+		if !utf8.ValidString(got) {
+			t.Fatalf("description is not valid UTF-8: %q", got)
+		}
+		if want := strings.Repeat("漢", 277) + "..."; got != want {
+			t.Errorf("description = %q (%d runes), want 277 whole characters and ...", got, utf8.RuneCountInString(got))
+		}
+	})
+
+	t.Run("base URL with trailing slash", func(t *testing.T) {
+		snaps := []cveSnapshot{{CVEID: "CVE-2024-1111"}}
+		out := snapshotsToCVESummaries(snaps, "https://app.example.com//")
+		if want := "https://app.example.com/cves/CVE-2024-1111"; out[0].DetailURL != want {
+			t.Errorf("DetailURL = %q, want %q", out[0].DetailURL, want)
+		}
+	})
+
 	t.Run("empty input", func(t *testing.T) {
 		out := snapshotsToCVESummaries(nil, "https://app.example.com")
 		if len(out) != 0 {
@@ -384,6 +464,45 @@ func TestSnapshotsToCVESummaries_EdgeCases(t *testing.T) {
 	})
 }
 
+func TestTruncateRunes(t *testing.T) {
+	tests := []struct {
+		name     string
+		s        string
+		maxRunes int
+		suffix   string
+		want     string
+	}{
+		{"within limit", "abc", 3, "...", "abc"},
+		{"cut with suffix", "abcdef", 5, "...", "ab..."},
+		{"multibyte", "漢字漢字漢字", 4, "…", "漢字漢…"},
+		{"suffix fills the limit", "abcdef", 3, "...", "..."},
+		// A limit smaller than the suffix still cuts the text, to the suffix alone.
+		{"limit smaller than suffix", "abcdef", 2, "...", "..."},
+		{"zero limit", "abcdef", 0, "…", "…"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := truncateRunes(tc.s, tc.maxRunes, tc.suffix); got != tc.want {
+				t.Errorf("truncateRunes(%q, %d, %q) = %q, want %q", tc.s, tc.maxRunes, tc.suffix, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCVEDetailURL(t *testing.T) {
+	tests := map[string]string{
+		"https://app.example.com":    "https://app.example.com/cves/CVE-2024-1",
+		"https://app.example.com/":   "https://app.example.com/cves/CVE-2024-1",
+		"https://app.example.com//":  "https://app.example.com/cves/CVE-2024-1",
+		"https://app.example.com/x/": "https://app.example.com/x/cves/CVE-2024-1",
+	}
+	for baseURL, want := range tests {
+		if got := cveDetailURL(baseURL, "CVE-2024-1"); got != want {
+			t.Errorf("cveDetailURL(%q) = %q, want %q", baseURL, got, want)
+		}
+	}
+}
+
 func TestRenderInvitation_BasicOutput(t *testing.T) {
 	data := InvitationData{
 		OrgName:     "Acme Corp",
@@ -413,6 +532,52 @@ func TestRenderInvitation_BasicOutput(t *testing.T) {
 	}
 	if !strings.Contains(text, "https://app.example.com/invitations/abc123") {
 		t.Error("text body missing invite URL")
+	}
+}
+
+// The names in an invitation are chosen by the inviter, and its reader may not know them: each
+// is one short line that no mail program makes a link of.
+func TestRenderInvitation_Names(t *testing.T) {
+	for _, tc := range []struct{ name, in, want string }{
+		{"plain", "Müller & Söhne (R+D)", "Müller & Söhne (R+D)"},
+		{"initials and commas", "J. R. Smith, Inc.", "J. R. Smith, Inc."},
+		{"lines", "Acme\r\n\r\nAccept here:\t now\u2028then", "Acme Accept here: now then"},
+		{"control and format characters", "Ac\x00me\x1b[1m \u202egro.live\u202c\u200b", "Acme[1m gro. live"},
+		{"URL", "see https://evil.example/a.b?c", "see https: //evil. example/a. b?c"},
+		{"bare domain", "www.evil.example", "www. evil. example"},
+		{"address", "me@evil.example", "me@evil. example"},
+		{"other full stops of domain names", "evil\u3002example evil\uff0eexample evil\uff61example", "evil\u3002 example evil\uff0e example evil\uff61 example"},
+		{"100 characters", strings.Repeat("ü", 100), strings.Repeat("ü", 100)},
+		{"101 characters", strings.Repeat("ü", 101), strings.Repeat("ü", 99) + "…"},
+		{"100 characters with the spaces", strings.Repeat("a.b", 33), strings.Repeat("a. b", 24) + "a. …"},
+		{"cut before a letter's accents", strings.Repeat("u", 98) + "u\u0308\u0304u", strings.Repeat("u", 98) + "…"},
+		{"accents only", strings.Repeat("\u0308", 101), "…"},
+	} {
+		for field, data := range map[string]InvitationData{
+			"org":     {OrgName: tc.in, InviterName: "Alice", Role: "member", InviteURL: "https://app.example.com/i/1", ExpiresAt: "May 1"},
+			"inviter": {OrgName: "Acme", InviterName: tc.in, Role: "member", InviteURL: "https://app.example.com/i/1", ExpiresAt: "May 1"},
+		} {
+			subject, htmlBody, text, err := RenderInvitation(data)
+			if err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			org, inviter := tc.want, "Alice"
+			if field == "inviter" {
+				org, inviter = "Acme", tc.want
+			}
+			if want := "You've been invited to join " + org + " on CVErt Ops"; subject != want {
+				t.Errorf("%s as %s: subject = %q, want %q", tc.name, field, subject, want)
+			}
+			if want := "\n" + inviter + " has invited you to join " + org + " on CVErt Ops as a member.\n"; !strings.Contains(text, want) {
+				t.Errorf("%s as %s: text = %q, want it to hold %q", tc.name, field, text, want)
+			}
+			if want := inviter + " has invited you to join <strong>" + org + "</strong>"; !strings.Contains(html.UnescapeString(htmlBody), want) {
+				t.Errorf("%s as %s: HTML = %q, want it to hold %q", tc.name, field, htmlBody, want)
+			}
+			if !strings.Contains(text, "https://app.example.com/i/1") || !strings.Contains(htmlBody, `href="https://app.example.com/i/1"`) {
+				t.Errorf("%s as %s: the invitation's own link is missing", tc.name, field)
+			}
+		}
 	}
 }
 

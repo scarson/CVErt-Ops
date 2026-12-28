@@ -9,6 +9,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -54,11 +57,17 @@ func assertRFC9457Response(t *testing.T, resp *http.Response, wantStatus int) {
 func newAuthTestServer(t *testing.T, jwtSecret string, db *testutil.TestDB) *Server {
 	t.Helper()
 	cfg := &config.Config{JWTSecret: jwtSecret} //nolint:exhaustruct // test: only JWT secret needed
-	var srv *Server
+	var (
+		srv *Server
+		err error
+	)
 	if db != nil {
-		srv, _ = NewServer(db.Store, cfg, ServerDeps{})
+		srv, err = NewServer(db.Store, cfg, ServerDeps{})
 	} else {
-		srv, _ = NewServer(nil, cfg, ServerDeps{})
+		srv, err = NewServer(nil, cfg, ServerDeps{})
+	}
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
 	}
 	t.Cleanup(srv.Close)
 	return srv
@@ -96,7 +105,7 @@ func TestRequireAuthenticated_JWT_Valid(t *testing.T) {
 	}
 
 	secret := []byte("testsecret")
-	token, err := auth.IssueAccessToken(secret, user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken(secret, user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -130,7 +139,7 @@ func TestRequireAuthenticated_JWT_Expired_401(t *testing.T) {
 	secret := []byte("testsecret")
 	userID := uuid.New()
 	// Issue token with TTL in the past — already expired when parsed.
-	token, _ := auth.IssueAccessToken(secret, userID, 1, -1*time.Minute)
+	token, _ := auth.IssueAccessToken(secret, userID, 1, uuid.Nil, -1*time.Minute)
 
 	srv := newAuthTestServer(t, "testsecret", nil)
 	handler := srv.RequireAuthenticated()(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -171,8 +180,30 @@ func TestRequireAuthenticated_APIKey_Valid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generate api key: %v", err)
 	}
-	if _, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "test-key", "member", sql.NullTime{}); err != nil {
+	key, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "test-key", "member", "full", sql.NullTime{})
+	if err != nil {
 		t.Fatalf("create api key: %v", err)
+	}
+	// readLastUsed reads the key's last_used_at under readCtx, failing at once on an
+	// error or a missing row; a read that readCtx ends fails with ended.
+	readLastUsed := func(readCtx context.Context, ended string) sql.NullTime {
+		t.Helper()
+		got, err := db.GetOrgAPIKey(readCtx, org.ID, key.ID)
+		if err != nil {
+			if readCtx.Err() != nil {
+				t.Fatalf("%s (%v)", ended, err)
+			}
+			t.Fatalf("get api key: %v", err)
+		}
+		if got == nil {
+			t.Fatalf("api key %s not found", key.ID)
+		}
+		return got.LastUsedAt
+	}
+	preCtx, cancelPre := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelPre()
+	if lastUsed := readLastUsed(preCtx, "reading the key before the request took over 5s"); lastUsed.Valid {
+		t.Fatalf("last_used_at = %v before any request, want NULL", lastUsed.Time)
 	}
 
 	srv := newAuthTestServer(t, "testsecret", db)
@@ -202,6 +233,17 @@ func TestRequireAuthenticated_APIKey_Valid(t *testing.T) {
 	if gotAPIKeyRole != "member" {
 		t.Errorf("ctxAPIKeyRole = %q, want %q", gotAPIKeyRole, "member")
 	}
+
+	// RequireAuthenticated records last_used_at in the background. The change from NULL
+	// shows this request caused the update.
+	if !srv.background.stop(30 * time.Second) {
+		t.Fatal("the last-used update did not finish within 30s")
+	}
+	postCtx, cancelPost := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelPost()
+	if !readLastUsed(postCtx, "reading the key after the request took over 5s").Valid {
+		t.Error("last_used_at is NULL after an authenticated request")
+	}
 }
 
 func TestRequireAuthenticated_APIKey_Invalid_401(t *testing.T) {
@@ -229,26 +271,74 @@ func TestRequireAuthenticated_APIKey_Invalid_401(t *testing.T) {
 
 // TestRequireAuthenticated_AuthHeaderNoBearerPrefix verifies that an
 // Authorization header without the "Bearer " prefix falls through to the
-// cookie path and returns 401 when no cookie is present.
+// cookie path: it returns 401 when no cookie is present, and authenticates
+// the cookie's user when a valid access_token cookie is present.
 func TestRequireAuthenticated_AuthHeaderNoBearerPrefix(t *testing.T) {
 	t.Parallel()
-	srv := newAuthTestServer(t, "testsecret", nil)
-	handler := srv.RequireAuthenticated()(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	ts := httptest.NewServer(handler)
-	t.Cleanup(ts.Close)
 
-	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, ts.URL, nil)
-	req.Header.Set("Authorization", "Basic dXNlcjpwYXNz")
-	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server, not user input
-	if err != nil {
-		t.Fatalf("request: %v", err)
-	}
-	defer resp.Body.Close() //nolint:errcheck
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Errorf("non-Bearer auth header without cookie: got %d, want 401", resp.StatusCode)
-	}
+	t.Run("no_cookie", func(t *testing.T) {
+		srv := newAuthTestServer(t, "testsecret", nil)
+		handler := srv.RequireAuthenticated()(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		ts := httptest.NewServer(handler)
+		t.Cleanup(ts.Close)
+
+		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, ts.URL, nil)
+		req.Header.Set("Authorization", "Basic dXNlcjpwYXNz")
+		resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server, not user input
+		if err != nil {
+			t.Fatalf("request: %v", err)
+		}
+		defer resp.Body.Close() //nolint:errcheck
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("non-Bearer auth header without cookie: got %d, want 401", resp.StatusCode)
+		}
+	})
+
+	// An immediate refusal of any non-Bearer header would also answer the no_cookie
+	// case with 401; only a valid cookie behind the same header shows the fallthrough.
+	t.Run("valid_cookie", func(t *testing.T) {
+		db := testutil.NewTestDB(t)
+		ctx := context.Background()
+		user, err := db.CreateUser(ctx, "nobearer@example.com", "NoBearer", "fakehash", 1)
+		if err != nil {
+			t.Fatalf("create user: %v", err)
+		}
+		token, err := auth.IssueAccessToken([]byte("testsecret"), user.ID, 1, uuid.Nil, 15*time.Minute)
+		if err != nil {
+			t.Fatalf("issue token: %v", err)
+		}
+
+		srv := newAuthTestServer(t, "testsecret", db)
+		var (
+			handlerRan bool
+			gotUserID  uuid.UUID
+		)
+		handler := srv.RequireAuthenticated()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handlerRan = true
+			gotUserID, _ = r.Context().Value(ctxUserID).(uuid.UUID)
+			w.WriteHeader(http.StatusOK)
+		}))
+
+		// Served synchronously, so the handler's variables are read on the goroutine
+		// that wrote them.
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+		req.Header.Set("Authorization", "Basic dXNlcjpwYXNz")
+		req.AddCookie(requestCookie("access_token", token))
+		handler.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Errorf("non-Bearer auth header with a valid cookie: got %d, want 200 (body %s)", rec.Code, rec.Body.String())
+		}
+		if !handlerRan {
+			t.Error("the wrapped handler did not run")
+		}
+		if gotUserID != user.ID {
+			t.Errorf("ctxUserID = %v, want %v", gotUserID, user.ID)
+		}
+	})
 }
 
 // TestRequireAuthenticated_MalformedJWT_401 verifies that a malformed JWT
@@ -280,7 +370,7 @@ func TestRequireAuthenticated_JWT_WrongSecret_401(t *testing.T) {
 	t.Parallel()
 	userID := uuid.New()
 	// Sign with a different secret than the server uses.
-	token, err := auth.IssueAccessToken([]byte("wrong-secret"), userID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte("wrong-secret"), userID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -326,7 +416,7 @@ func TestRequireAuthenticated_APIKey_ContextValues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generate api key: %v", err)
 	}
-	if _, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "ctx-key", "admin", sql.NullTime{}); err != nil {
+	if _, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "ctx-key", "admin", "full", sql.NullTime{}); err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
 
@@ -380,7 +470,7 @@ func TestRequireAuthenticated_ForcePasswordReset_BlocksNonAuthEndpoints(t *testi
 	}
 
 	secret := []byte("testsecret")
-	token, err := auth.IssueAccessToken(secret, user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken(secret, user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -436,7 +526,7 @@ func TestRequireAuthenticated_ForcePasswordReset_AllowsChangePassword(t *testing
 	}
 
 	secret := []byte("testsecret")
-	token, err := auth.IssueAccessToken(secret, user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken(secret, user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -477,7 +567,7 @@ func TestRequireAuthenticated_ForcePasswordReset_AllowsMe(t *testing.T) {
 	}
 
 	secret := []byte("testsecret")
-	token, err := auth.IssueAccessToken(secret, user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken(secret, user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -518,7 +608,7 @@ func TestRequireAuthenticated_ForcePasswordReset_AllowsMFARoutes(t *testing.T) {
 	}
 
 	secret := []byte("testsecret")
-	token, err := auth.IssueAccessToken(secret, user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken(secret, user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -564,7 +654,7 @@ func TestTryAPIKeyAuth_RevokedKey_401(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generate api key: %v", err)
 	}
-	apiKey, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "revoke-me", "member", sql.NullTime{})
+	apiKey, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "revoke-me", "member", "full", sql.NullTime{})
 	if err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
@@ -616,7 +706,7 @@ func TestTryAPIKeyAuth_DisabledUser_401(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generate api key: %v", err)
 	}
-	if _, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "disabled-user-key", "member", sql.NullTime{}); err != nil {
+	if _, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "disabled-user-key", "member", "full", sql.NullTime{}); err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
 
@@ -646,26 +736,17 @@ func TestTryAPIKeyAuth_DisabledUser_401(t *testing.T) {
 }
 
 // TestRequireAuthenticated_DisabledUser_JWT_401 verifies that a JWT for a
-// disabled user returns 401.
+// disabled user returns 401, also one at the user's current token_version.
 func TestRequireAuthenticated_DisabledUser_JWT_401(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 
-	user, err := db.CreateUser(ctx, "disabled-jwt@example.com", "DisabledJWT", "fakehash", 1)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-
+	user := createDisabledUser(t, ctx, db, "disabled-jwt@example.com")
 	secret := []byte("testsecret")
-	token, err := auth.IssueAccessToken(secret, user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken(secret, user.ID, int(user.TokenVersion), uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
-	}
-
-	// Disable the user after token was issued.
-	if _, err := db.AdminDisableUser(ctx, user.ID); err != nil {
-		t.Fatalf("disable user: %v", err)
 	}
 
 	srv := newAuthTestServer(t, "testsecret", db)
@@ -765,7 +846,7 @@ func TestRequireAuthenticated_ReadsFromConfigHolder(t *testing.T) {
 	}))
 
 	// Issue a token with the NEW secret (not yet known to the server).
-	token, err := auth.IssueAccessToken([]byte(newSecret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(newSecret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -791,5 +872,91 @@ func TestRequireAuthenticated_ReadsFromConfigHolder(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Errorf("after reload: got %d, want 200", rec.Code)
+	}
+}
+
+// TestRequireAuthenticated_RejectsRemovedPreviousSecret ends a JWT secret rotation as the
+// secret rotation runbook does: it removes JWT_SECRET_PREVIOUS from the secrets file and
+// reloads. A token signed with the removed secret stops working, whether that secret came
+// from the file or from the environment the process started with.
+func TestRequireAuthenticated_RejectsRemovedPreviousSecret(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	user := db.MustCreateUser(t, t.Context(), "rotation@example.com", "Rotation", "fakehash", 1)
+
+	const (
+		previousSecret = "previous-secret-of-at-least-32-bytes"
+		currentSecret  = "current-secret-of-at-least-32-bytes!"
+	)
+	cfg := &config.Config{JWTSecret: currentSecret, JWTSecretPrevious: previousSecret} //nolint:exhaustruct // test: only the JWT secrets
+	holder := config.NewHolder(config.LoadFromConfig(cfg))
+	srv, err := NewServer(db.Store, cfg, ServerDeps{ConfigHolder: holder}) //nolint:exhaustruct // test: only the holder
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	t.Cleanup(srv.Close)
+	handler := srv.RequireAuthenticated()(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	token, err := auth.IssueAccessToken([]byte(previousSecret), user.ID, 1, uuid.Nil, 15*time.Minute)
+	if err != nil {
+		t.Fatalf("issue token: %v", err)
+	}
+	statusAfterReload := func(secretsFile string) int {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "secrets.env")
+		if err := os.WriteFile(path, []byte(secretsFile), 0o600); err != nil {
+			t.Fatalf("write secrets file: %v", err)
+		}
+		config.ReloadConfig(holder, path, nil)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/test", nil)
+		req.AddCookie(requestCookie("access_token", token))
+		handler.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	if got := statusAfterReload("JWT_SECRET=" + currentSecret + "\nJWT_SECRET_PREVIOUS=" + previousSecret); got != http.StatusOK {
+		t.Fatalf("previous secret in the file: status = %d, want 200", got)
+	}
+	if got := statusAfterReload("JWT_SECRET=" + currentSecret); got != http.StatusUnauthorized {
+		t.Errorf("previous secret removed from the file: status = %d, want 401", got)
+	}
+}
+
+// TestParsePendingToken_ValidThroughoutReload parses a token while reloads swap its secret
+// between current and previous, as a rotation and its rollback do. The token is valid
+// under every one of those configs, so no parse may mix two of them and refuse it.
+func TestParsePendingToken_ValidThroughoutReload(t *testing.T) {
+	t.Parallel()
+	secret, other := []byte("a-secret-of-at-least-32-bytes-first"), []byte("another-secret-of-at-least-32-bytes")
+	rotated := &config.ReloadableConfig{JWTSecret: other, JWTSecretPrevious: secret} //nolint:exhaustruct // test: only the JWT secrets
+	rolledBack := &config.ReloadableConfig{JWTSecret: secret}                        //nolint:exhaustruct // test: only the JWT secrets
+	srv := &Server{cfg: &config.Config{}, configHolder: config.NewHolder(rotated)}   //nolint:exhaustruct // test: only what the parse reads
+	token, err := auth.IssuePendingToken(secret, uuid.New(), 1, []string{"mfa_challenge"}, nil, nil, time.Hour)
+	if err != nil {
+		t.Fatalf("issue token: %v", err)
+	}
+
+	done := make(chan struct{})
+	var reloads sync.WaitGroup
+	reloads.Go(func() {
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				srv.configHolder.Store(rolledBack)
+				srv.configHolder.Store(rotated)
+			}
+		}
+	})
+	defer reloads.Wait()
+	defer close(done)
+	for i := range 20_000 {
+		if _, err := srv.parsePendingToken(token); err != nil {
+			t.Fatalf("parse %d: %v", i, err)
+		}
 	}
 }

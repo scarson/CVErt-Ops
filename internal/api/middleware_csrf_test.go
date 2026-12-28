@@ -7,8 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/scarson/cvert-ops/internal/testutil"
@@ -301,4 +303,41 @@ func TestCSRF_NoCookieBypassesCheck(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestCSRF_DBSCEndpointsExempt verifies, through the production router, that the
+// two DBSC endpoints accept a POST carrying the access cookie and no
+// X-Requested-By, as Chrome sends it (results Q10), and that the exemption covers
+// nothing else: logout under the same conditions still gets the CSRF 403 and
+// leaves the session live.
+func TestCSRF_DBSCEndpointsExempt(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newDBSCServer(t, db, dbscServerOptions{})
+	b := newDBSCBrowser(t, ts, "ES256")
+	userID, sessionID := signedInDBSCBrowser(t, ctx, b, "csrf-dbsc@example.com")
+	if b.accessToken(t) == "" {
+		t.Fatal("no access_token after login")
+	}
+
+	logout := b.dbscRequest(t, ctx, "/api/v1/auth/logout", nil)
+	logoutBody, err := io.ReadAll(logout.Body)
+	logout.Body.Close() //nolint:errcheck,gosec // G104
+	if err != nil {
+		t.Fatalf("read logout response: %v", err)
+	}
+	if logout.StatusCode != http.StatusForbidden || !strings.Contains(string(logoutBody), "CSRF check failed") {
+		t.Errorf("logout without X-Requested-By: got %d (%s), want the CSRF 403", logout.StatusCode, logoutBody)
+	}
+	requireSessionLive(t, ctx, db, sessionID)
+
+	register := b.register(t, ctx, b.offer(t, ctx), nil)
+	register.Body.Close() //nolint:errcheck,gosec // G104
+	if register.StatusCode != http.StatusOK {
+		t.Fatalf("register without X-Requested-By: got %d, want 200 from the registration endpoint", register.StatusCode)
+	}
+
+	requireRefreshChallenge(t, b.refresh(t, ctx, "", nil), sessionID)
+	requireRenewal(t, ctx, db, b.signedRefresh(t, ctx), userID, sessionID)
 }

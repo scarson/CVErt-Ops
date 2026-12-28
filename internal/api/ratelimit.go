@@ -1,5 +1,5 @@
-// ABOUTME: Per-IP in-memory rate limiter for auth endpoints, and client IP resolution
-// ABOUTME: that honours forwarded headers only from TRUSTED_PROXIES.
+// ABOUTME: In-memory rate limiter keyed by client IP (or a DBSC session identifier and client IP) for auth and DBSC
+// ABOUTME: endpoints, and client IP resolution that honours forwarded headers only from TRUSTED_PROXIES.
 package api
 
 import (
@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -185,7 +186,15 @@ func clientIP(ctx context.Context) string {
 func (srv *Server) checkAuthRateLimit(ctx context.Context) error {
 	ip := clientIP(ctx)
 	if !srv.rateLimiter.Allow(ip) {
-		return huma.Error429TooManyRequests("rate limit exceeded; retry after 60 seconds")
+		return tooManyRequestsError("rate limit exceeded; retry after 60 seconds", time.Minute)
 	}
 	return nil
+}
+
+// tooManyRequestsError builds a huma 429 response with retryAfter in Retry-After.
+func tooManyRequestsError(detail string, retryAfter time.Duration) error {
+	return huma.ErrorWithHeaders(
+		huma.Error429TooManyRequests(detail),
+		http.Header{"Retry-After": {strconv.Itoa(retryAfterSeconds(retryAfter))}},
+	)
 }

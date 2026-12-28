@@ -6,14 +6,14 @@ CVErt Ops is an open-source vulnerability intelligence and alerting platform. It
 
 ## Main Goal: Easy for AI Agents to Use
 
-CVErt Ops is built to be used by AI agents and scripts as easily as by people. Every capability is reachable through the HTTP API, and a command-line client and an MCP server are planned on top of it, so an agent that patches software can look up CVEs, check component versions against affected ranges, poll alert events, and maintain watchlists without a browser session. This shapes the design throughout:
+CVErt Ops is built to be used by AI agents and scripts as easily as by people. Every capability is reachable through the HTTP API, and a command-line client and an MCP server work on top of it, so an agent that patches software can look up CVEs, check component versions against affected ranges, poll alert events, and maintain watchlists without a browser session. This shapes the design throughout:
 
 - **API first.** The web UI is a client of the same HTTP API. The API publishes a code-first OpenAPI 3.1 document, returns errors as RFC 9457 Problem Details, and uses cursor pagination, so a client can be generated from the spec and can tell failures apart by status code without parsing messages.
-- **API keys for machines.** Org-scoped API keys with role caps let an agent act with no interactive login; a viewer-role key gives an agent read-only access.
-- **CLI.** A `cvert` command-line client for scripts: JSON output by default, purl or Trivy JSON input for version checks, and exit codes that distinguish no results, authentication failure, rate limiting, and server errors. Designed, not yet built.
-- **MCP.** An MCP server with narrow tool input schemas and compact results, served over streamable HTTP by `cvert-ops serve` at `/api/v1/mcp` with the caller's API key, and over stdio by `cvert mcp`. Designed, not yet built.
+- **API keys for machines.** Org-scoped API keys with role caps let an agent act with no interactive login. A viewer-role key is read-only for the operations an agent uses (search, version checks, alert events, watchlist reads); it can still revoke its creator's API keys and create a new org. A watch-scoped key is limited to those reads and watchlist upkeep. The agent guide, `docs/agents.md` (also served at `/api/v1/agents.md`), says what each key can call, how to read check verdicts, how to poll alert events and how to recover from each error.
+- **CLI.** A `cvert` command-line client for scripts: JSON output by default, purl or Trivy JSON input for version checks, and exit codes that distinguish no results, authentication failure, rate limiting, and server errors. `whoami`, the `cves`, `events`, `watchlists` and `rules` commands and `check` with purl or JSON input are built (`docs/client.md`); Trivy input is still to come.
+- **MCP.** An MCP server with narrow tool input schemas and compact results, served over streamable HTTP by `cvert-ops serve` at `/api/v1/mcp` with the caller's API key (off by default: `MCP_ENABLED`), and over stdio by `cvert mcp` (`docs/client.md`).
 
-The CLI and MCP design is in `dev/plans/2026-11-13-api-client-cli-and-mcp-server-design.md` (binary layout, commands, exit codes, MCP tool set, and the decisions still open).
+The CLI and MCP design is in `dev/plans/2026-11-13-api-client-cli-and-mcp-server-design.md` (binary layout, commands, exit codes, MCP tool set). Its decisions and the order of delivery are in `dev/plans/2026-12-14-agent-access-decisions-and-delivery-plan.md`.
 
 ## Key Features
 
@@ -31,6 +31,9 @@ CVErt Ops pulls from 10 vulnerability data sources and merges them into a unifie
 - **Red Hat** — Red Hat Security Advisories
 - **CSAF** — Common Security Advisory Framework documents
 - **Generic** — Configurable adapter for custom or internal feeds
+- **Vendor presets** — Built-in CSAF feeds you turn on by name (`CVERTOPS_FEED_PRESETS`): Oracle, Palo Alto Networks, Cisco, Fortinet, Siemens, Schneider Electric, HPE Aruba Networking and CISA ICS advisories
+
+**Vendor presets.** Each preset is a ready-made configuration for the generic adapter that points at a vendor's published CSAF feed (a `changes.csv` directory, a ROLIE feed or an RSS feed of CSAF documents). No vendor-specific code is involved. To turn presets on, list them by name, for example `CVERTOPS_FEED_PRESETS=oracle,paloalto,siemens`. To change one preset's settings, such as its schedule, add a feed file to `CVERTOPS_FEEDS_DIR` that contains `preset: <name>` and only the fields to change. `cvert-ops validate-feeds --list-presets` prints the catalog. Microsoft and Azure advisories come from the MSRC adapter, and Azure Linux comes from OSV. Vendors that do not publish CSAF are not presets: AWS, Google Cloud, F5, Juniper, Check Point and others.
 
 Each source is ingested independently through a shared HTTP client with per-feed circuit breakers (sony/gobreaker v2), SSRF-hardened transport, and response-body size limits. A merge pipeline recomputes the canonical CVE record from all available sources on every update. A material hash (SHA-256 over normalized fields) tracks meaningful changes and drives alert evaluation — cosmetic updates don't trigger false alerts.
 
@@ -59,15 +62,15 @@ Rules compile to an internal bytecode representation and evaluate across three p
 
 Alert events fan out to configurable notification channels:
 
-- **Webhook** — Outbound HTTP POST with HMAC signing, SSRF protection, and automatic retry
+- **Webhook** — Outbound HTTP POST with HMAC signing, SSRF protection, and automatic retry. The channel's `format` sets the body: CVErt Ops JSON (`json`), Slack messages (`slack`) or Microsoft Teams cards (`teams`; setup in [docs/microsoft-teams.md](docs/microsoft-teams.md))
 - **Email** — SMTP delivery with templated messages
 - **Digest** — Scheduled summary reports with severity threshold filtering
 
-Delivery is transactionally safe — the worker claims a job, commits the transaction, makes the outbound call, then records the result. No open database transactions during HTTP calls. Failed deliveries can be inspected and replayed through the API.
+Delivery is transactionally safe — the worker claims a job, commits the transaction, makes the outbound call, then records the result. No open database transactions during HTTP calls. Failed deliveries can be inspected and replayed through the API and the web UI.
 
 ### Scheduled Reports
 
-Configure recurring digest reports scoped to an org. Reports query for CVEs matching a severity threshold over a time window and deliver results to bound notification channels. Timezone-aware scheduling ensures reports arrive when expected.
+Configure daily or weekly digest reports scoped to an org. Each digest lists the new and changed CVEs since the report's last run that match its severity threshold and, if it names any, at least one of its watchlists, and goes to the bound notification channels. Timezone-aware scheduling ensures reports arrive when expected.
 
 ### AI-Powered Features
 
@@ -93,7 +96,7 @@ MFA can be required per-org or per-user, with TOTP (authenticator apps) and emai
 
 ### Enterprise SSO
 
-Organizations can configure OIDC-based single sign-on with domain-based auto-discovery. Supports GitHub OAuth, Google OIDC, and generic OIDC providers. Users can link SSO identities to existing accounts.
+Organizations on the Enterprise tier can connect their own OIDC identity provider. Members link their identity to their existing account while signed in, and then sign in at the connection's own address; the API also finds the connection for an email domain. GitHub and Google sign-in are set up for the whole instance.
 
 ### SCIM Provisioning
 
@@ -106,16 +109,17 @@ Site admins get a dedicated set of endpoints and UI views for:
 - Feed management (trigger, pause, resume, view logs)
 - Org and user management (disable/enable accounts, reset passwords, unlock lockouts)
 - Delivery inspection and bulk retry
-- Full-text reindexing, system config, and audit log access
+- System config and audit log access
+- Full-text reindexing, config reload and the security event log (endpoints only)
 - System health checks (`doctor` command and endpoint)
 
 ### Testing
 
-CVErt Ops has extensive test coverage — over 2,200 Go test functions across 200+ test files, plus 32 frontend test suites. Aggregate statement coverage is diluted by generated code (sqlc output), test infrastructure, and CLI boilerplate — all at 0% by design. Business logic packages where coverage matters most — alert DSL, feed adapters, auth, merge, retention, worker — sit consistently in the 80–100% range.
+The Go code and the frontend both have extensive test suites, which CI runs on pull requests. Aggregate statement coverage is diluted by generated code (sqlc output), test infrastructure, and CLI boilerplate; the packages where coverage matters most are the business logic: alert DSL, feed adapters, auth, merge, retention, worker.
 
-**Integration tests hit real infrastructure.** Over 100 test files run against a real PostgreSQL instance (via testcontainers) with full RLS enforcement, real migrations, and seeded data. API tests stand up real HTTP servers and exercise the full middleware stack — auth, RBAC, MFA, SCIM, CSRF, tier enforcement, rate limiting. No mocking away the hard parts.
+**Integration tests hit real infrastructure.** Tests that touch the database run against a real PostgreSQL instance (via testcontainers) with full RLS enforcement, real migrations, and seeded data. API tests stand up real HTTP servers and exercise the full middleware stack — auth, RBAC, MFA, SCIM, CSRF, tier enforcement, rate limiting. No mocking away the hard parts.
 
-**Shared test infrastructure** in `internal/testutil/` provides reusable helpers: a managed test database with automatic migration, seed data utilities, a mock OIDC provider for SSO testing, and a local SMTP server for email delivery tests. `testutil.SeedCorpus` seeds a test database with 71 real advisory records across 8 feeds (NVD, MITRE, GHSA, OSV, KEV, MSRC, Red Hat, EPSS) by running captured upstream responses through the real merge pipeline — giving downstream tests (alert evaluation, search, reports) a realistic corpus without hand-crafted fixtures.
+**Shared test infrastructure** in `internal/testutil/` provides reusable helpers: a managed test database with automatic migration, seed data utilities, a mock OIDC provider for SSO testing, and a local SMTP server for email delivery tests. `testutil.SeedCorpus` seeds a test database with real advisory records from 8 feeds (NVD, MITRE, GHSA, OSV, KEV, MSRC, Red Hat, EPSS) by running captured upstream responses through the real merge pipeline — giving downstream tests (alert evaluation, search, reports) a realistic corpus without hand-crafted fixtures.
 
 **Feed adapter tests** use captured HTTP responses served via `httptest` to verify parsing, streaming, error handling, and rate limit compliance without hitting upstream APIs. Each adapter has a golden-file test that runs real captured responses end-to-end, catching upstream schema drift that unit tests with hand-crafted fixtures cannot detect. Alert DSL tests cover the compiler, evaluator, and all three evaluation paths (realtime, batch, EPSS). Notification delivery tests verify the transactional safety guarantees — claim, commit, deliver, record — with real database state.
 
@@ -148,12 +152,13 @@ CVErt Ops is a single Go binary (`cvert-ops`) with cobra subcommands covering ev
 | `cvert-ops serve` | HTTP API server + embedded background worker pool |
 | `cvert-ops worker` | Standalone worker pool (no HTTP) |
 | `cvert-ops migrate` | Database migrations |
-| `cvert-ops import-bulk` | Bulk-import CVE data from a file (dev seed / airgapped loader) |
+| `cvert-ops import-bulk` | Not implemented yet: fails with a message. Planned to bulk-import CVE data from a file |
 | `cvert-ops doctor` | System health checks (DB, feeds, config, migrations) |
-| `cvert-ops validate-feeds` | Validate feed configuration without running a sync |
+| `cvert-ops validate-feeds` | Validate feed configuration without running a sync; `--list-presets` prints the vendor presets |
 | `cvert-ops quota` | Manage per-org AI quota (`set`/`get`/`list`/`delete`) |
 | `cvert-ops rotate-encryption-key` | Rotate the at-rest encryption key with re-encrypt pass |
 | `healthcheck` | Minimal container liveness/readiness probe |
+| `cvert` | Command-line client of the REST API, a separate binary with no server code (`docs/client.md`) |
 
 The background worker handles feed ingestion, alert evaluation, notification delivery, retention cleanup, and report generation — all via an internal job queue in PostgreSQL. No Redis, no RabbitMQ, no external dependencies beyond Postgres.
 
@@ -177,7 +182,7 @@ The background worker handles feed ingestion, alert evaluation, notification del
 cmd/cvert-ops/       CLI entry points (cobra subcommands)
 cmd/healthcheck/     Container liveness/readiness probe binary
 internal/
-  ai/                LLM client, quota, sanitization
+  ai/                LLM client, quota
   alert/             Alert DSL compiler and evaluator
   api/               HTTP handlers and middleware (REST + SCIM 2.0)
   audit/             Audit logging
@@ -193,8 +198,9 @@ internal/
   report/            Scheduled report generation
   retention/         Data retention policies
   search/            Full-text search and facets
-  secure/            Async security event pipeline
+  secure/            Security event log and its syslog forwarding
   store/             Repository layer (sqlc + squirrel) + SCIM store methods
+  textclean/         Strips markdown links, HTML tags and control characters from untrusted text
   tier/              Subscription tier logic
   worker/            Job queue and worker pool
 migrations/          SQL migration files (embedded)
@@ -213,11 +219,23 @@ web/                 Vue 3 SPA
 ### Development Setup
 
 ```bash
+# Create .env from the example, then set its two required secrets:
+#   JWT_SECRET          — openssl rand -base64 32
+#   SSO_ENCRYPTION_KEY  — openssl rand -hex 32
+cp .env.example .env
+
 # Generate TLS cert for dev Postgres (idempotent)
 bash docker/postgres-tls/generate-cert.sh
 
 # Start Postgres + Mailpit
 docker compose -f docker/compose.yml --env-file .env up -d
+
+# Load .env into this shell: the binary reads only its process environment.
+# Repeat in each new terminal that runs the binary. tr drops the carriage
+# returns a Windows checkout gives .env, which would end up in every value.
+set -a; . <(tr -d '\r' < .env); set +a
+# PowerShell:
+#   Get-Content .env | ForEach-Object { if ($_ -match '^([^#]\S+?)=(.*)') { [System.Environment]::SetEnvironmentVariable($matches[1], $matches[2], 'Process') } }
 
 # Run migrations
 go run ./cmd/cvert-ops migrate
@@ -251,8 +269,10 @@ cd web && npm run type-check         # TypeScript type checking
 
 CVErt Ops is configured via environment variables. Copy `.env.example` to `.env` and adjust for your environment. Key variables include:
 
-- `DATABASE_URL` — PostgreSQL connection string
+- `DATABASE_URL` — PostgreSQL connection string of the app, which connects as the restricted `cvert_ops_app` role so that row-level security applies to it
+- `DATABASE_URL_MIGRATE` — PostgreSQL connection string for migrations (`cvert-ops migrate`, and `serve` at startup), which connect as the role that owns the schema
 - `JWT_SECRET` — Secret for signing JWTs
+- `SSO_ENCRYPTION_KEY` — 32-byte hex key (`openssl rand -hex 32`) that encrypts SSO client secrets, TOTP secrets and webhook signing secrets; `serve` and `worker` refuse to start without it
 - `REGISTRATION_MODE` — `open` or `invite-only` (default: `invite-only`)
 - `SMTP_*` — SMTP server settings for email notifications
 - `GEMINI_API_KEY` — Google Gemini API key (optional, for AI features)

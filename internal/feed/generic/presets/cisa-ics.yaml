@@ -1,0 +1,12 @@
+# CISA ICS advisories (ICSA): industrial control system vendors such as Siemens,
+# Schneider Electric, Rockwell and Mitsubishi Electric. Listed in the ROLIE feed named
+# by CISA's provider metadata (4,029 on 2026-12-10) and served from GitHub, so
+# documents are pinned to CISA's repository path on that shared host.
+name: cisa-ics
+title: CISA ICS Advisories
+url: https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/cisa-csaf-ot-feed-tlp-white.json
+schedule: "0 */2 * * *"
+format: csaf
+csaf:
+  index: rolie
+  document_prefix: https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/

@@ -608,6 +608,10 @@ func TestAdminForcePasswordReset_AdminTargetsAdmin(t *testing.T) {
 	}
 }
 
+// A forced reset is refused on an account with no password, so
+// force_password_reset is set only on accounts that have one. signInSteps
+// relies on this: it adds the password_reset step whenever the flag is set,
+// with no special case for accounts that sign in only through a provider.
 func TestAdminForcePasswordReset_OAuthOnlyAccount(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -630,6 +634,23 @@ func TestAdminForcePasswordReset_OAuthOnlyAccount(t *testing.T) {
 	defer resp.Body.Close() //nolint:errcheck,gosec
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("OAuth-only account: got %d, want 400", resp.StatusCode)
+	}
+	var problem struct {
+		Detail string `json:"detail"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&problem); err != nil {
+		t.Fatalf("decode problem: %v", err)
+	}
+	if problem.Detail != noNativeIdentityProblem {
+		t.Errorf("detail = %q, want %q", problem.Detail, noNativeIdentityProblem)
+	}
+
+	user, err := srv.store.GetUserByID(ctx, actors.memberID)
+	if err != nil {
+		t.Fatalf("GetUserByID: %v", err)
+	}
+	if user.ForcePasswordReset {
+		t.Error("force_password_reset should stay false on an OAuth-only account")
 	}
 }
 
@@ -655,7 +676,7 @@ func TestAdminMFAReset_SiteAdmin_CanTargetAdmin(t *testing.T) {
 	enrollTOTP(t, ctx, srv, adminID)
 
 	// Register site admin and add to org as member.
-	// The first registered user (owner) is auto-promoted to site admin by BootstrapFirstUserOrg.
+	// The first registered user (owner) is made site admin by SignUpUser.
 	// Clear that before promoting the intended site admin — unique constraint allows only one.
 	ownerID := uuid.MustParse(ownerResult.UserID)
 	_, err := db.Pool().Exec(ctx, "UPDATE users SET is_site_admin = false WHERE id = $1", ownerID)
@@ -816,9 +837,12 @@ func TestAdminForcePasswordReset_AllSideEffects(t *testing.T) {
 	// Create a remember-device token for member.
 	tokenBytes := sha256.Sum256([]byte("test-device-token"))
 	tokenHash := hex.EncodeToString(tokenBytes[:])
-	if err := srv.store.CreateRememberDeviceToken(ctx, actors.memberID, tokenHash, time.Now().Add(24*time.Hour)); err != nil {
+	if err := srv.store.CreateRememberDeviceToken(ctx, actors.memberID, 1, tokenHash, time.Now().Add(24*time.Hour)); err != nil {
 		t.Fatalf("CreateRememberDeviceToken: %v", err)
 	}
+
+	// Create an outstanding password reset link for member.
+	link := createResetToken(t, ctx, db, actors.memberID)
 
 	// Record token_version.
 	userBefore, err := srv.store.GetUserByID(ctx, actors.memberID)
@@ -863,6 +887,13 @@ func TestAdminForcePasswordReset_AllSideEffects(t *testing.T) {
 	}
 	if valid {
 		t.Error("expected remember-device token to be deleted after force password reset")
+	}
+
+	// Assert: the reset link mailed before no longer works.
+	linkResp := doResetPassword(t, ctx, ts, link, "password-from-the-old-link")
+	linkResp.Body.Close() //nolint:errcheck,gosec // G104
+	if linkResp.StatusCode != http.StatusBadRequest {
+		t.Errorf("reset with a link from before the forced reset: got %d, want 400", linkResp.StatusCode)
 	}
 
 	// Assert: EventAuthPasswordResetForced event.

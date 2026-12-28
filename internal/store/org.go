@@ -24,51 +24,36 @@ func (s *Store) CreateOrg(ctx context.Context, name string) (*generated.Organiza
 	return &row, nil
 }
 
-// UpdateOrg updates the org name. Returns (nil, nil) if the org is not found or soft-deleted.
-// Uses withBypassTx — organizations table has no RLS; caller updates the org itself.
-func (s *Store) UpdateOrg(ctx context.Context, id uuid.UUID, name string) (*generated.Organization, error) {
-	var result *generated.Organization
-	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		row, err := q.UpdateOrg(ctx, generated.UpdateOrgParams{ID: id, Name: name})
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		result = &row
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("update org: %w", err)
-	}
-	return result, nil
+// UpdateOrg applies edit to the org and returns it as it was before and after, or
+// (nil, nil, nil) if it does not exist or is deleted (see editRow). edit changes Name in place.
+func (s *Store) UpdateOrg(ctx context.Context, id uuid.UUID, edit func(org *generated.Organization) error) (before, after *generated.Organization, err error) {
+	return editRow(ctx, s, id, "org",
+		func(q *generated.Queries) (generated.Organization, error) {
+			return q.GetOrgForUpdate(ctx, id)
+		},
+		edit,
+		func(q *generated.Queries, org *generated.Organization) (generated.Organization, error) {
+			return q.UpdateOrg(ctx, generated.UpdateOrgParams{ID: id, Name: org.Name})
+		})
 }
 
-// UpdateOrgMFASettings updates the MFA-related columns on the org.
-// Uses withBypassTx — organizations table has no RLS; caller updates the org itself.
-func (s *Store) UpdateOrgMFASettings(ctx context.Context, id uuid.UUID, requiredAll, rememberDeviceAllowed bool, rememberDeviceDays int32) (*generated.Organization, error) {
-	var result *generated.Organization
-	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		row, err := q.UpdateOrgMFASettings(ctx, generated.UpdateOrgMFASettingsParams{
-			ID:                       id,
-			MfaRequiredAll:           requiredAll,
-			MfaRememberDeviceAllowed: rememberDeviceAllowed,
-			MfaRememberDeviceDays:    rememberDeviceDays,
+// UpdateOrgMFASettings applies edit to the org and returns it as it was before and after, or
+// (nil, nil, nil) if it does not exist or is deleted (see editRow). edit changes
+// MfaRequiredAll, MfaRememberDeviceAllowed and MfaRememberDeviceDays in place.
+func (s *Store) UpdateOrgMFASettings(ctx context.Context, id uuid.UUID, edit func(org *generated.Organization) error) (before, after *generated.Organization, err error) {
+	return editRow(ctx, s, id, "org mfa settings",
+		func(q *generated.Queries) (generated.Organization, error) {
+			return q.GetOrgForUpdate(ctx, id)
+		},
+		edit,
+		func(q *generated.Queries, org *generated.Organization) (generated.Organization, error) {
+			return q.UpdateOrgMFASettings(ctx, generated.UpdateOrgMFASettingsParams{
+				ID:                       id,
+				MfaRequiredAll:           org.MfaRequiredAll,
+				MfaRememberDeviceAllowed: org.MfaRememberDeviceAllowed,
+				MfaRememberDeviceDays:    org.MfaRememberDeviceDays,
+			})
 		})
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		result = &row
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("update org mfa settings: %w", err)
-	}
-	return result, nil
 }
 
 // CreateOrgWithOwner atomically creates a new org and adds ownerID as owner.
@@ -76,16 +61,9 @@ func (s *Store) UpdateOrgMFASettings(ctx context.Context, id uuid.UUID, required
 func (s *Store) CreateOrgWithOwner(ctx context.Context, name string, ownerID uuid.UUID) (*generated.Organization, error) {
 	var org generated.Organization
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		created, err := q.CreateOrg(ctx, name)
-		if err != nil {
-			return fmt.Errorf("create org: %w", err)
-		}
-		org = created
-		return q.CreateOrgMember(ctx, generated.CreateOrgMemberParams{
-			OrgID:  org.ID,
-			UserID: ownerID,
-			Role:   "owner",
-		})
+		var err error
+		org, err = createOrgWithOwner(ctx, q, name, ownerID)
+		return err
 	})
 	if err != nil {
 		return nil, err
@@ -93,47 +71,18 @@ func (s *Store) CreateOrgWithOwner(ctx context.Context, name string, ownerID uui
 	return &org, nil
 }
 
-// BootstrapFirstUserOrg atomically checks whether ownerID is the only user in
-// the system. If so, it creates a default org and adds ownerID as owner.
-// Returns (nil, nil) if there is more than one user — no org is created.
-// Uses an advisory lock to prevent TOCTOU races when two users register
-// concurrently on a fresh instance.
-func (s *Store) BootstrapFirstUserOrg(ctx context.Context, ownerID uuid.UUID, orgName string) (*generated.Organization, error) {
-	var org *generated.Organization
-	err := s.withBypassRawTx(ctx, func(tx *sql.Tx) error {
-		// Advisory lock serializes concurrent first-user bootstrap attempts.
-		// Key 0x435654_626F6F74 = "CVTboot" — unique domain to avoid collisions.
-		const bootstrapLockKey = 0x435654626F6F74
-		if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1)", bootstrapLockKey); err != nil {
-			return fmt.Errorf("bootstrap advisory lock: %w", err)
-		}
-
-		var count int64
-		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM users").Scan(&count); err != nil {
-			return fmt.Errorf("count users: %w", err)
-		}
-		if count != 1 {
-			return nil // not the first user — no org to create
-		}
-
-		q := s.q.WithTx(tx)
-		created, err := q.CreateOrg(ctx, orgName)
-		if err != nil {
-			return fmt.Errorf("create bootstrap org: %w", err)
-		}
-		if err := q.CreateOrgMember(ctx, generated.CreateOrgMemberParams{
-			OrgID:  created.ID,
-			UserID: ownerID,
-			Role:   "owner",
-		}); err != nil {
-			return fmt.Errorf("create bootstrap owner: %w", err)
-		}
-
-		org = &created
-		return nil
-	})
+// createOrgWithOwner creates an org and its owner's membership in the transaction of q.
+func createOrgWithOwner(ctx context.Context, q *generated.Queries, name string, ownerID uuid.UUID) (generated.Organization, error) {
+	org, err := q.CreateOrg(ctx, name)
 	if err != nil {
-		return nil, err
+		return generated.Organization{}, fmt.Errorf("create org: %w", err)
+	}
+	if _, err := q.CreateOrgMember(ctx, generated.CreateOrgMemberParams{
+		OrgID:  org.ID,
+		UserID: ownerID,
+		Role:   "owner",
+	}); err != nil {
+		return generated.Organization{}, fmt.Errorf("create owner membership: %w", err)
 	}
 	return org, nil
 }
@@ -162,7 +111,7 @@ func (s *Store) GetOrgByID(ctx context.Context, id uuid.UUID) (*generated.Organi
 // CreateOrgMember adds a user to an org with the given role.
 func (s *Store) CreateOrgMember(ctx context.Context, orgID, userID uuid.UUID, role string) error {
 	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		if err := q.CreateOrgMember(ctx, generated.CreateOrgMemberParams{
+		if _, err := q.CreateOrgMember(ctx, generated.CreateOrgMemberParams{
 			OrgID:  orgID,
 			UserID: userID,
 			Role:   role,
@@ -236,9 +185,17 @@ func (s *Store) ListOrgMembers(ctx context.Context, orgID uuid.UUID) ([]generate
 	return rows, err
 }
 
-// UpdateOrgMemberRole changes the role of userID in orgID.
+// UpdateOrgMemberRole changes the role of userID in orgID. It returns ErrMemberIsOwner, and
+// changes nothing, if the member is an owner when the change is made.
 func (s *Store) UpdateOrgMemberRole(ctx context.Context, orgID, userID uuid.UUID, role string) error {
 	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		member, isMember, err := lockMemberForSCIMRole(ctx, q, orgID, userID)
+		if err != nil || !isMember {
+			return err
+		}
+		if member.Role == "owner" {
+			return ErrMemberIsOwner
+		}
 		if err := q.UpdateOrgMemberRole(ctx, generated.UpdateOrgMemberRoleParams{
 			OrgID:  orgID,
 			UserID: userID,
@@ -250,14 +207,87 @@ func (s *Store) UpdateOrgMemberRole(ctx context.Context, orgID, userID uuid.UUID
 	})
 }
 
-// RemoveOrgMember removes userID from orgID.
+// RemoveOrgMember removes userID from orgID, together with their notification
+// group and SCIM group memberships in orgID and the identities they linked
+// through its SSO connection, so that a user who rejoins the org starts with no
+// groups and no links. It follows the lock order in scim_roles.go: the user's
+// SCIM groups first (FOR KEY SHARE, so a mapping change or delete of one of them
+// finishes first), then the membership row, then the group rows and the SSO
+// connection. A group add, a SCIM group add or a link running concurrently locks
+// the membership row, so it either commits before its rows are deleted here, or
+// waits for this transaction and then finds no membership. The removal deletes
+// only the membership it found first: while it waits for a SCIM group lock,
+// another removal can commit and the user can rejoin, and the new membership is
+// not the one being removed. When no membership row is deleted, the other rows
+// are left alone for the same reason.
+// It returns ErrSoleOwner, and changes nothing, if the user is an owner and no other
+// owner of the org is active (org_owner.go).
 func (s *Store) RemoveOrgMember(ctx context.Context, orgID, userID uuid.UUID) error {
+	return s.removeOrgMember(ctx, orgID, userID, true)
+}
+
+// RemoveOrgMemberBelowOwner is RemoveOrgMember for a caller who may not remove an owner: it
+// returns ErrMemberIsOwner, and changes nothing, if the user is one when the change is made.
+func (s *Store) RemoveOrgMemberBelowOwner(ctx context.Context, orgID, userID uuid.UUID) error {
+	return s.removeOrgMember(ctx, orgID, userID, false)
+}
+
+func (s *Store) removeOrgMember(ctx context.Context, orgID, userID uuid.UUID, mayBeOwner bool) error {
 	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		if err := q.DeleteOrgMember(ctx, generated.DeleteOrgMemberParams{
+		memberSince, err := q.GetOrgMemberCreatedAt(ctx, generated.GetOrgMemberCreatedAtParams{
+			OrgID:  orgID,
+			UserID: userID,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("remove org member: read membership: %w", err)
+		}
+		if err := q.LockUserSCIMGroups(ctx, generated.LockUserSCIMGroupsParams{
 			OrgID:  orgID,
 			UserID: userID,
 		}); err != nil {
+			return fmt.Errorf("remove org member: lock SCIM groups: %w", err)
+		}
+		if _, err := lockMemberToTakeAway(ctx, q, orgID, userID, mayBeOwner); err != nil {
 			return fmt.Errorf("remove org member: %w", err)
+		}
+		deleted, err := q.DeleteOrgMember(ctx, generated.DeleteOrgMemberParams{
+			OrgID:     orgID,
+			UserID:    userID,
+			CreatedAt: memberSince,
+		})
+		if err != nil {
+			return fmt.Errorf("remove org member: %w", err)
+		}
+		if deleted == 0 {
+			return nil
+		}
+		if err := q.DeleteUserGroupMemberships(ctx, generated.DeleteUserGroupMembershipsParams{
+			OrgID:  orgID,
+			UserID: userID,
+		}); err != nil {
+			return fmt.Errorf("remove org member: delete group memberships: %w", err)
+		}
+		if err := q.DeleteUserSCIMGroupMemberships(ctx, generated.DeleteUserSCIMGroupMembershipsParams{
+			OrgID:  orgID,
+			UserID: userID,
+		}); err != nil {
+			return fmt.Errorf("remove org member: delete SCIM group memberships: %w", err)
+		}
+		connectionID, err := q.LockSSOConnectionOfOrg(ctx, orgID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("remove org member: lock SSO connection: %w", err)
+		}
+		if err := q.DeleteUserIdentitiesOfProvider(ctx, generated.DeleteUserIdentitiesOfProviderParams{
+			UserID:   userID,
+			Provider: SSOIdentityProvider(connectionID),
+		}); err != nil {
+			return fmt.Errorf("remove org member: delete SSO identity links: %w", err)
 		}
 		return nil
 	})
@@ -278,19 +308,49 @@ func (s *Store) ListUserOrgs(ctx context.Context, userID uuid.UUID) ([]generated
 	return rows, err
 }
 
-// GetOrgOwnerCount returns the number of owners in the given org.
-// Used to prevent removing the last owner.
-func (s *Store) GetOrgOwnerCount(ctx context.Context, orgID uuid.UUID) (int64, error) {
-	var n int64
-	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		var err error
-		n, err = q.GetOrgOwnerCount(ctx, orgID)
-		if err != nil {
-			return fmt.Errorf("get org owner count: %w", err)
+// ErrInvitationPending reports that an unexpired, unaccepted invitation to the email exists.
+var ErrInvitationPending = errors.New("a pending invitation to this email exists")
+
+// InviteToOrg creates an invitation to an org whose tier allows limit members, pending
+// invitations included; a negative limit does not apply. It returns ErrTierLimit if the org
+// has that many, else ErrInvitationPending if the email has a pending invitation, and then
+// creates nothing, also when several people are invited at once. Accepting an invitation
+// keeps the number of slots in use, so it does not wait for this.
+//
+// mail limits the invitation mail that the caller sends after this returns, and is nil if the
+// caller sends none. Over a limit it creates nothing and returns a MailLimitError.
+func (s *Store) InviteToOrg(ctx context.Context, orgID uuid.UUID, limit int, email, role, token string, createdBy uuid.UUID, expiresAt time.Time, mail *InvitationMailLimits) (*generated.OrgInvitation, error) {
+	var row generated.OrgInvitation
+	err := s.withOrgRawTx(ctx, orgID, func(tx *sql.Tx) error {
+		q := s.q.WithTx(tx)
+		if err := requireBelowTierLimit(ctx, q, orgID, limitedMemberSlots, limit, q.CountMemberSlotsUsedByOrg); err != nil {
+			return err
 		}
-		return nil
+		// The lock covers this check too.
+		_, err := q.GetPendingInvitationByEmail(ctx, generated.GetPendingInvitationByEmailParams{OrgID: orgID, Email: TrimEmail(email)})
+		if err == nil {
+			return ErrInvitationPending
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("check pending invitation: %w", err)
+		}
+		row, err = q.CreateOrgInvitation(ctx, generated.CreateOrgInvitationParams{
+			OrgID:     orgID,
+			Email:     TrimEmail(email),
+			Role:      role,
+			Token:     token,
+			CreatedBy: createdBy,
+			ExpiresAt: expiresAt,
+		})
+		if err != nil || mail == nil {
+			return err
+		}
+		return countInvitationMail(ctx, tx, q, orgID, row.Email, *mail)
 	})
-	return n, err
+	if err != nil {
+		return nil, fmt.Errorf("invite to org: %w", err)
+	}
+	return &row, nil
 }
 
 // CreateOrgInvitation inserts an invitation record and returns it.
@@ -300,7 +360,7 @@ func (s *Store) CreateOrgInvitation(ctx context.Context, orgID uuid.UUID, email,
 		var err error
 		row, err = q.CreateOrgInvitation(ctx, generated.CreateOrgInvitationParams{
 			OrgID:     orgID,
-			Email:     email,
+			Email:     TrimEmail(email),
 			Role:      role,
 			Token:     token,
 			CreatedBy: createdBy,
@@ -314,22 +374,47 @@ func (s *Store) CreateOrgInvitation(ctx context.Context, orgID uuid.UUID, email,
 	return &row, nil
 }
 
-// GetOrgInvitationByID returns the invitation by ID within an org, or (nil, nil) if not found.
-func (s *Store) GetOrgInvitationByID(ctx context.Context, orgID, invID uuid.UUID) (*generated.OrgInvitation, error) {
+// ErrInvitationAccepted reports that the invitation was accepted, so its mail is not sent again
+// and no one else can accept it.
+var ErrInvitationAccepted = errors.New("the invitation was accepted")
+
+// ErrInvitationExpired reports that the invitation has expired, so its mail is not sent again
+// and it cannot be accepted.
+var ErrInvitationExpired = errors.New("the invitation has expired")
+
+// ResendOrgInvitation returns the org's invitation whose mail the caller is about to send
+// again, or (nil, nil) if the org has none by that ID. It returns ErrInvitationAccepted or
+// ErrInvitationExpired for one that is no longer pending. mail is as for InviteToOrg.
+func (s *Store) ResendOrgInvitation(ctx context.Context, orgID, invID uuid.UUID, mail *InvitationMailLimits) (*generated.OrgInvitation, error) {
 	var row generated.OrgInvitation
-	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+	err := s.withOrgRawTx(ctx, orgID, func(tx *sql.Tx) error {
+		q := s.q.WithTx(tx)
+		// InviteToOrg takes this lock too, so the org's mails are counted one after the other.
+		if err := q.LockTierLimit(ctx, generated.LockTierLimitParams{Resource: int32(limitedMemberSlots), OrgID: orgID}); err != nil {
+			return fmt.Errorf("lock member slots: %w", err)
+		}
 		var err error
 		row, err = q.GetOrgInvitationByID(ctx, generated.GetOrgInvitationByIDParams{
 			ID:    invID,
 			OrgID: orgID,
 		})
-		return err
+		switch {
+		case err != nil:
+			return err
+		case row.AcceptedAt.Valid:
+			return ErrInvitationAccepted
+		case row.ExpiresAt.Before(time.Now()):
+			return ErrInvitationExpired
+		case mail == nil:
+			return nil
+		}
+		return countInvitationMail(ctx, tx, q, orgID, row.Email, *mail)
 	})
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+		return nil, nil //nolint:nilnil // nil,nil = "not found" by convention
 	}
 	if err != nil {
-		return nil, fmt.Errorf("get org invitation by id: %w", err)
+		return nil, fmt.Errorf("resend org invitation: %w", err)
 	}
 	return &row, nil
 }
@@ -353,19 +438,66 @@ func (s *Store) GetInvitationByToken(ctx context.Context, token string) (*genera
 	return &row, nil
 }
 
+// ErrOrgSuspended is returned by an operation that a site admin's suspension of the org refuses.
+var ErrOrgSuspended = errors.New("organization is suspended")
+
+// ErrInvitationCancelled reports that the invitation was cancelled, so it cannot be accepted.
+var ErrInvitationCancelled = errors.New("the invitation is cancelled")
+
 // AcceptOrgInvitation atomically creates an org_members row and marks the invitation accepted.
+// joined is whether it created the membership: a user who is already a member keeps
+// the one they have, with its role.
+// It returns ErrOrgSuspended, and changes nothing, when the org is suspended.
+// The invitation is re-read under a lock: it returns ErrInvitationCancelled,
+// ErrInvitationExpired or ErrInvitationAccepted, and changes nothing, when the
+// invitation was cancelled, expired or accepted since the caller read it. A used
+// invitation is not an error for a user who is a member, so two concurrent
+// accepts by one user both succeed.
 // Uses RLS bypass since the caller has no org context yet (they are joining the org).
-func (s *Store) AcceptOrgInvitation(ctx context.Context, orgID, userID uuid.UUID, role string, invitationID uuid.UUID) error {
-	return s.withBypassTx(ctx, func(q *generated.Queries) error {
-		if err := q.CreateOrgMember(ctx, generated.CreateOrgMemberParams{
+func (s *Store) AcceptOrgInvitation(ctx context.Context, orgID, userID uuid.UUID, role string, invitationID uuid.UUID) (joined bool, err error) {
+	err = s.withBypassTx(ctx, func(q *generated.Queries) error {
+		suspended, err := q.GetOrgSuspendedForShare(ctx, orgID)
+		if err != nil {
+			return fmt.Errorf("check org suspended: %w", err)
+		}
+		if suspended {
+			return ErrOrgSuspended
+		}
+		invitation, err := q.LockOrgInvitation(ctx, generated.LockOrgInvitationParams{ID: invitationID, OrgID: orgID})
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrInvitationCancelled
+		}
+		if err != nil {
+			return fmt.Errorf("lock invitation: %w", err)
+		}
+		if invitation.AcceptedAt.Valid {
+			_, err := q.GetOrgMemberRole(ctx, generated.GetOrgMemberRoleParams{OrgID: orgID, UserID: userID})
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrInvitationAccepted
+			}
+			if err != nil {
+				return fmt.Errorf("check membership: %w", err)
+			}
+			return nil
+		}
+		if time.Now().After(invitation.ExpiresAt) {
+			return ErrInvitationExpired
+		}
+		created, err := q.CreateOrgMember(ctx, generated.CreateOrgMemberParams{
 			OrgID:  orgID,
 			UserID: userID,
 			Role:   role,
-		}); err != nil {
+		})
+		if err != nil {
 			return fmt.Errorf("create org member: %w", err)
 		}
+		joined = created > 0
 		return q.AcceptInvitation(ctx, invitationID)
 	})
+	if err != nil {
+		return false, err
+	}
+	return joined, nil
 }
 
 // ListOrgInvitations returns all pending, unexpired invitations for an org.
@@ -402,30 +534,6 @@ func (s *Store) CancelInvitation(ctx context.Context, orgID, id uuid.UUID) (bool
 		return nil
 	})
 	return deleted, err
-}
-
-// HasPendingInvitation checks whether a pending (unexpired, unaccepted) invitation
-// exists for the given email in the org.
-func (s *Store) HasPendingInvitation(ctx context.Context, orgID uuid.UUID, email string) (bool, error) {
-	var exists bool
-	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		_, err := q.GetPendingInvitationByEmail(ctx, generated.GetPendingInvitationByEmailParams{
-			OrgID: orgID,
-			Email: email,
-		})
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		exists = true
-		return nil
-	})
-	if err != nil {
-		return false, fmt.Errorf("has pending invitation: %w", err)
-	}
-	return exists, nil
 }
 
 // OrgTierRow holds org identification and tier info for cross-org tier queries.
@@ -551,9 +659,24 @@ func (s *Store) CountMemberSlotsUsedByOrg(ctx context.Context, orgID uuid.UUID) 
 	return n, err
 }
 
-// DeactivateOrgMember sets deactivated_at on the org member row.
+// DeactivateOrgMember sets deactivated_at on the org member row. It returns ErrSoleOwner, and
+// changes nothing, if the user is an owner and no other owner of the org is active (org_owner.go).
 func (s *Store) DeactivateOrgMember(ctx context.Context, orgID, userID uuid.UUID) error {
+	return s.deactivateOrgMember(ctx, orgID, userID, true)
+}
+
+// DeactivateOrgMemberBelowOwner is DeactivateOrgMember for a caller who may not deactivate an
+// owner: it returns ErrMemberIsOwner, and changes nothing, if the user is one when the change
+// is made.
+func (s *Store) DeactivateOrgMemberBelowOwner(ctx context.Context, orgID, userID uuid.UUID) error {
+	return s.deactivateOrgMember(ctx, orgID, userID, false)
+}
+
+func (s *Store) deactivateOrgMember(ctx context.Context, orgID, userID uuid.UUID, mayBeOwner bool) error {
 	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		if member, err := lockMemberToTakeAway(ctx, q, orgID, userID, mayBeOwner); err != nil || member == nil {
+			return err
+		}
 		if err := q.DeactivateOrgMember(ctx, generated.DeactivateOrgMemberParams{
 			OrgID:  orgID,
 			UserID: userID,
@@ -601,21 +724,8 @@ func (s *Store) GetOrgMemberFull(ctx context.Context, orgID, userID uuid.UUID) (
 	return result, nil
 }
 
-// CountActiveOrgMembers returns the count of non-deactivated members in the org.
-func (s *Store) CountActiveOrgMembers(ctx context.Context, orgID uuid.UUID) (int, error) {
-	var n int32
-	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		var err error
-		n, err = q.CountActiveOrgMembers(ctx, orgID)
-		if err != nil {
-			return fmt.Errorf("count active org members: %w", err)
-		}
-		return nil
-	})
-	return int(n), err
-}
-
 // CountActiveOrgOwners returns the count of non-deactivated owners in the org.
+// An owner whose account is disabled does not count.
 func (s *Store) CountActiveOrgOwners(ctx context.Context, orgID uuid.UUID) (int, error) {
 	var n int32
 	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
@@ -629,7 +739,9 @@ func (s *Store) CountActiveOrgOwners(ctx context.Context, orgID uuid.UUID) (int,
 	return int(n), err
 }
 
-// UpdateOrgMemberSCIMExempt sets the scim_exempt flag on the org member row.
+// UpdateOrgMemberSCIMExempt sets the scim_exempt flag on the org member row, and nothing
+// else: EndSCIMExemption clears it and applies the role and the groups that the
+// member's SCIM groups map.
 func (s *Store) UpdateOrgMemberSCIMExempt(ctx context.Context, orgID, userID uuid.UUID, exempt bool) error {
 	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
 		if err := q.UpdateOrgMemberSCIMExempt(ctx, generated.UpdateOrgMemberSCIMExemptParams{

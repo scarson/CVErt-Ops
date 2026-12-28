@@ -4,6 +4,7 @@ package testutil
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 	"testing"
 	"time"
@@ -65,6 +66,21 @@ func TestNewTestDB_IsolatedDatabasesShareOneCluster(t *testing.T) {
 	}
 }
 
+// TestNewTestDB_NoAutovacuum checks that nothing vacuums or analyzes a table unless a test does.
+// Tests that read a query plan depend on it: a vacuum in the middle of the corpus seeding frees
+// the space of deleted rows, so rows seeded after it lie in another order, and on such small
+// tables that alone can change how the planner reads them.
+func TestNewTestDB_NoAutovacuum(t *testing.T) {
+	t.Parallel()
+	var setting string
+	if err := NewTestDB(t).DB().QueryRowContext(context.Background(), "SHOW autovacuum").Scan(&setting); err != nil {
+		t.Fatalf("read autovacuum: %v", err)
+	}
+	if setting != "off" {
+		t.Errorf("autovacuum = %s, want off", setting)
+	}
+}
+
 func TestNewTestDB_DropsDatabaseAtCleanup(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -86,6 +102,39 @@ func TestNewTestDB_DropsDatabaseAtCleanup(t *testing.T) {
 	}
 	if exists {
 		t.Errorf("database %q still exists after its test finished; want it dropped", name)
+	}
+}
+
+// TestNewTestDB_ClosesStoreHandlesAtCleanup verifies both stores' *sql.DB
+// handles are closed when their test ends. Closing the pools alone does not
+// close them, and each keeps a connection-opener goroutine until it is closed.
+func TestNewTestDB_ClosesStoreHandlesAtCleanup(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	var handles = map[string]*sql.DB{}
+	started := false
+	ran := t.Run("owner", func(t *testing.T) {
+		started = true
+		db := NewTestDB(t)
+		handles["superuser"], handles["app-role"] = db.DB(), db.AppStore.DB()
+		for role, h := range handles {
+			if err := h.PingContext(ctx); err != nil {
+				t.Fatalf("ping %s handle during the test: %v", role, err)
+			}
+		}
+	})
+	if !started {
+		return // a -run filter excluded the owner subtest; there is nothing to check
+	}
+	if !ran || handles["superuser"] == nil || handles["app-role"] == nil {
+		t.Fatal("the owner subtest did not run to the end; nothing to check")
+	}
+
+	for _, role := range []string{"superuser", "app-role"} {
+		if err := handles[role].PingContext(ctx); err == nil || err.Error() != "sql: database is closed" {
+			t.Errorf("ping %s handle after its test = %v, want sql: database is closed", role, err)
+		}
 	}
 }
 

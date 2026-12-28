@@ -1,5 +1,5 @@
-// ABOUTME: Middleware that injects a request-scoped slog logger into the context.
-// ABOUTME: Enriches the logger with request_id from chi's RequestID middleware.
+// ABOUTME: Middleware that adds the request's ID to the log attributes its context carries.
+// ABOUTME: The ID comes from chi's RequestID middleware; every record logged with the context carries it.
 package api
 
 import (
@@ -10,8 +10,8 @@ import (
 	logpkg "github.com/scarson/cvert-ops/internal/log"
 )
 
-// contextLoggerMiddleware creates an enriched slog logger with request_id
-// and stores it in the request context via log.WithLogger.
+// contextLoggerMiddleware adds request_id to the log attributes of the request's
+// context (logpkg.Enrich), so every record logged with that context carries it.
 func contextLoggerMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()

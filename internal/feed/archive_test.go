@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -253,19 +254,29 @@ func TestArchivePager_RemovesDownloadedArchive(t *testing.T) {
 		entry("a/1.json"), entry("a/2.json"), entry("a/3.json"),
 	}))
 
+	requireGone := func(t *testing.T, f *TempFile) {
+		t.Helper()
+		// Seek reports ErrClosed on every system. Stat on a closed file does not on
+		// Windows, where it returns the system's invalid-handle error.
+		if _, err := f.Seek(0, io.SeekCurrent); !errors.Is(err, os.ErrClosed) {
+			t.Errorf("archive file still open: Seek error = %v", err)
+		}
+		if _, err := os.Stat(f.Name()); !os.IsNotExist(err) {
+			t.Errorf("archive still in the temp directory: %v", err)
+		}
+	}
+
 	t.Run("closed part-way", func(t *testing.T) {
 		pager := newTestPager(srv, 2)
 		readPage(t, pager, "")
-		path := pager.archivePath()
-		if _, err := os.Stat(path); err != nil {
-			t.Fatalf("archive missing while the pass is in progress: %v", err)
+		held := pager.archive.file
+		if _, err := held.Stat(); err != nil {
+			t.Fatalf("archive closed while the pass is in progress: %v", err)
 		}
 		if err := pager.Close(); err != nil {
 			t.Fatalf("Close: %v", err)
 		}
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Errorf("archive still present after Close: %v", err)
-		}
+		requireGone(t, held)
 		if err := pager.Close(); err != nil {
 			t.Errorf("second Close: %v", err)
 		}
@@ -274,11 +285,9 @@ func TestArchivePager_RemovesDownloadedArchive(t *testing.T) {
 	t.Run("pass ends", func(t *testing.T) {
 		pager := newTestPager(srv, 2)
 		page1 := readPage(t, pager, "")
-		path := pager.archivePath()
+		held := pager.archive.file
 		readPage(t, pager, page1.Last)
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Errorf("archive still present after the last page: %v", err)
-		}
+		requireGone(t, held)
 	})
 }
 
@@ -325,5 +334,39 @@ func TestArchivePager_DownloadError(t *testing.T) {
 	}
 	if want := "test-archive: download zip"; !bytes.Contains([]byte(err.Error()), []byte(want)) {
 		t.Errorf("error = %q, want it to contain %q", err, want)
+	}
+}
+
+// An entry that cannot be read is counted, and a page stops once there are too many of them.
+func TestArchivePager_CountsUnreadableEntries(t *testing.T) {
+	t.Parallel()
+	var entries []testArchiveEntry
+	for i := range 40 {
+		e := entry(fmt.Sprintf("a/%02d.json", i))
+		if i%2 == 1 {
+			e.content = "{not JSON"
+		}
+		entries = append(entries, e)
+	}
+	srv := newArchiveServer(t, buildTestArchive(t, entries))
+
+	page := readPage(t, newTestPager(srv, 3), "")
+	if len(page.Patches) != 3 || page.Unreadable.Count != 2 || page.Last != "a/04.json" {
+		t.Errorf("first page: %d patches, %d unreadable, last %s; want 3, 2 and a/04.json", len(page.Patches), page.Unreadable.Count, page.Last)
+	}
+	page = readPage(t, newTestPager(srv, 100), "")
+	if page.Unreadable.Count != MaxLeftOutRecords+1 || page.Last != "a/21.json" || page.Done {
+		t.Errorf("large page: %d unreadable, last %s, done %v; want 11, a/21.json and more to read", page.Unreadable.Count, page.Last, page.Done)
+	}
+}
+
+// An archive whose layout has changed holds no record entries. That is no empty feed.
+func TestArchivePager_ArchiveWithoutRecordsFails(t *testing.T) {
+	t.Parallel()
+	for name, entries := range map[string][]testArchiveEntry{"empty": nil, "other files": {{name: "a/1.yaml", content: "id: 1"}}} {
+		p := newTestPager(newArchiveServer(t, buildTestArchive(t, entries)), 3)
+		if _, err := p.Page(t.Context(), ""); !errors.Is(err, ErrNoRecords) {
+			t.Errorf("%s: error %v, want ErrNoRecords", name, err)
+		}
 	}
 }

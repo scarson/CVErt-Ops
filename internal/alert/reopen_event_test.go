@@ -45,11 +45,12 @@ func assertEventReopened(t *testing.T, db *sql.DB, disp *mockDispatcher, ruleID 
 // CVE return: a reversed rejection on the realtime and batch paths, and an EPSS score that
 // drops below a rule's threshold and comes back, which leaves material_hash unchanged.
 func TestResolvedEventReopensWhenCVEMatchesAgain(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
-	disp := &mockDispatcher{}
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
+	disp := newMockDispatcher(t, tdb)
 	ev.SetDispatcher(disp)
 
 	t.Run("Realtime", func(t *testing.T) {
@@ -161,11 +162,12 @@ func resolveThenReturn(t *testing.T, ctx context.Context, tdb *testutil.TestDB, 
 // TestReopenFiresOnceAcrossConcurrentEvaluators runs evaluators that all see the CVE
 // matching again while its event is still resolved. Only one of them may notify.
 func TestReopenFiresOnceAcrossConcurrentEvaluators(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
-	disp := &mockDispatcher{}
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
+	disp := newMockDispatcher(t, tdb)
 	ev.SetDispatcher(disp)
 
 	cveID := "CVE-2099-5100"
@@ -195,11 +197,12 @@ func TestReopenFiresOnceAcrossConcurrentEvaluators(t *testing.T) {
 // TestActivationScanReopensResolvedEventSilently re-activates a rule whose resolved event
 // matches again. The scan records a baseline, so the event reopens without a notification.
 func TestActivationScanReopensResolvedEventSilently(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
-	disp := &mockDispatcher{}
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
+	disp := newMockDispatcher(t, tdb)
 	ev.SetDispatcher(disp)
 
 	cveID := "CVE-2099-5200"

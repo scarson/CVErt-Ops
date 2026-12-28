@@ -1,0 +1,77 @@
+{
+ "feed": {
+  "id": "cisa-csaf-ot-feed-tlp-white",
+  "title": "CISA CSAF OT feed (TLP:WHITE)",
+  "link": [
+   {
+    "rel": "self",
+    "href": "https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/cisa-csaf-ot-feed-tlp-white.json"
+   }
+  ],
+  "category": [
+   {
+    "scheme": "urn:ietf:params:rolie:category:information-type",
+    "term": "csaf"
+   }
+  ],
+  "updated": "2026-12-08T17:17:34.374230Z",
+  "entry": [
+   {
+    "id": "ICSA-26-342-09",
+    "title": "Siemens Mendix Runtime",
+    "link": [
+     {
+      "href": "https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/2026/icsa-26-342-09.json",
+      "rel": "self"
+     },
+     {
+      "href": "https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/2026/icsa-26-342-09.json.asc",
+      "rel": "signature"
+     },
+     {
+      "href": "https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/2026/icsa-26-342-09.json.sha512",
+      "rel": "hash"
+     }
+    ],
+    "published": "2026-11-27T00:00:00.000000Z",
+    "updated": "2026-12-08T07:00:00.000000Z",
+    "content": {
+     "src": "https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/2026/icsa-26-342-09.json",
+     "type": "application/json"
+    },
+    "format": {
+     "schema": "https://docs.oasis-open.org/csaf/csaf/v2.0/csaf_json_schema.json",
+     "version": "2.0"
+    }
+   },
+   {
+    "id": "ICSA-26-342-08",
+    "title": "Siemens Mendix OIDC Provider",
+    "link": [
+     {
+      "href": "https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/2026/icsa-26-342-08.json",
+      "rel": "self"
+     },
+     {
+      "href": "https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/2026/icsa-26-342-08.json.asc",
+      "rel": "signature"
+     },
+     {
+      "href": "https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/2026/icsa-26-342-08.json.sha512",
+      "rel": "hash"
+     }
+    ],
+    "published": "2026-11-27T00:00:00.000000Z",
+    "updated": "2026-12-08T07:00:00.000000Z",
+    "content": {
+     "src": "https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/2026/icsa-26-342-08.json",
+     "type": "application/json"
+    },
+    "format": {
+     "schema": "https://docs.oasis-open.org/csaf/csaf/v2.0/csaf_json_schema.json",
+     "version": "2.0"
+    }
+   }
+  ]
+ }
+}

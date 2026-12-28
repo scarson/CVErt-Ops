@@ -22,6 +22,8 @@ const (
 	cveLightw   = "CVE-2026-20005"
 	cvePyPI     = "CVE-2026-20006"
 	cveNpm      = "CVE-2026-20007"
+	cveDrupal   = "CVE-2026-20008"
+	cveComposer = "CVE-2026-20009"
 )
 
 var ecosystemMatchCorpus = []struct{ cveID, ecosystem, packageName string }{
@@ -32,6 +34,8 @@ var ecosystemMatchCorpus = []struct{ cveID, ecosystem, packageName string }{
 	{cveLightw, "Red Hat Lightwell:1", "openssl"},
 	{cvePyPI, "PyPI", "foo_bar"},
 	{cveNpm, "npm", "foo_bar"},
+	{cveDrupal, "Packagist:https://packages.drupal.org/8", "drupal/webform"},
+	{cveComposer, "Packagist", "drupal/core"},
 }
 
 func ingestEcosystemMatchCorpus(t *testing.T, ctx context.Context, tdb *testutil.TestDB) {
@@ -90,6 +94,8 @@ func TestEcosystemMatch_WatchlistPackageItems(t *testing.T) {
 		{"release matches only itself", "Debian:13", "openssl", []string{cveDebian13}},
 		{"base name stops at the colon", "Red Hat", "openssl", []string{cveRedHat}},
 		{"PyPI names compare with separators folded", "PyPI", "foo-bar", []string{cvePyPI}},
+		{"Packagist covers Drupal's repository", "Packagist", "drupal/webform", []string{cveDrupal}},
+		{"Drupal's repository matches only itself", "Packagist:https://packages.drupal.org/8", "drupal/core", nil},
 		{"other ecosystems keep separators distinct", "npm", "foo-bar", nil},
 	}
 	for _, tt := range tests {
@@ -115,8 +121,10 @@ func TestEcosystemMatch_RuleConditions(t *testing.T) {
 		{"eq base name", "eq", `"Debian"`, []string{cveDebian13, cveDebian12}},
 		{"eq release", "eq", `"Debian:13"`, []string{cveDebian13}},
 		{"in release and base name", "in", `["Debian:13","Ubuntu"]`, []string{cveDebian13, cveUbuntu}},
-		{"neq base name", "neq", `"Debian"`, []string{cveUbuntu, cveRedHat, cveLightw}},
-		{"not_in base names", "not_in", `["Debian","Red Hat"]`, []string{cveUbuntu, cveLightw}},
+		{"neq base name", "neq", `"Debian"`, []string{cveUbuntu, cveRedHat, cveLightw, cveDrupal, cveComposer}},
+		{"not_in base names", "not_in", `["Debian","Red Hat"]`, []string{cveUbuntu, cveLightw, cveDrupal, cveComposer}},
+		{"eq Packagist covers Drupal's repository", "eq", `"Packagist"`, []string{cveDrupal, cveComposer}},
+		{"eq Drupal's repository", "eq", `"Packagist:https://packages.drupal.org/8"`, []string{cveDrupal}},
 		{"eq stops at the colon", "eq", `"Red Hat"`, []string{cveRedHat}},
 	}
 	for _, tt := range tests {
@@ -126,9 +134,48 @@ func TestEcosystemMatch_RuleConditions(t *testing.T) {
 			f := newCVEListFixture(t, ctx, tdb, conditions)
 			f.setPackageItems(t, ctx,
 				[2]string{"Debian", "openssl"}, [2]string{"Ubuntu", "openssl"},
-				[2]string{"Red Hat", "openssl"}, [2]string{"Red Hat Lightwell", "openssl"})
+				[2]string{"Red Hat", "openssl"}, [2]string{"Red Hat Lightwell", "openssl"},
+				[2]string{"Packagist", "drupal/webform"}, [2]string{"Packagist", "drupal/core"})
 			f.evaluateBatch(t, ctx)
 			f.assertEventsOnly(t, tt.want...)
+		})
+	}
+}
+
+// TestEcosystemMatch_WatchlistItemNamespaceIsNotCompared shows why package_name must hold
+// the full name: an item's namespace neither narrows nor completes the name it is stored with.
+func TestEcosystemMatch_WatchlistItemNamespaceIsNotCompared(t *testing.T) {
+	t.Parallel()
+	tdb := testutil.NewTestDB(t)
+	ctx := context.Background()
+	const cveUnscoped, cveScoped = "CVE-2026-20011", "CVE-2026-20012"
+	inKEV := true
+	for cveID, name := range map[string]string{cveUnscoped: "node", cveScoped: "@types/node"} {
+		patch := feed.CanonicalPatch{CVEID: cveID, InCISAKEV: &inKEV,
+			AffectedPackages: []feed.AffectedPackage{{Ecosystem: "npm", PackageName: name}}}
+		if err := merge.Ingest(ctx, tdb.Store, patch, "nvd"); err != nil {
+			t.Fatalf("merge.Ingest(%s): %v", cveID, err)
+		}
+	}
+
+	for _, tt := range []struct{ name, pkgName, namespace, want, other string }{
+		{"name with the scope in namespace", "node", "@types", cveUnscoped, cveScoped},
+		{"full name with a namespace", "@types/node", "@types", cveScoped, cveUnscoped},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newCVEListFixture(t, ctx, tdb, kevCondition)
+			eco := "npm"
+			item := store.CreateWatchlistItemParams{ItemType: "package", Ecosystem: &eco, PackageName: &tt.pkgName, Namespace: &tt.namespace}
+			if _, err := f.tdb.AppStore.ReplaceWatchlistItems(ctx, f.orgID, f.watchlist, []store.CreateWatchlistItemParams{item}); err != nil {
+				t.Fatalf("ReplaceWatchlistItems: %v", err)
+			}
+			f.evaluateBatch(t, ctx)
+			if n := countAlertEvents(t, f.db, f.rule.ID, tt.want); n != 1 {
+				t.Errorf("%d events on %s, want 1", n, tt.want)
+			}
+			if n := countAlertEvents(t, f.db, f.rule.ID, tt.other); n != 0 {
+				t.Errorf("%d events on %s, want 0", n, tt.other)
+			}
 		})
 	}
 }

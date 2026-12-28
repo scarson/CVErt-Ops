@@ -1,7 +1,7 @@
 // ABOUTME: Tests for the CVE detail view page.
-// ABOUTME: Covers API integration, score cards, references, affected products, 404 handling, and loading states.
+// ABOUTME: Covers API integration, score cards, KEV details, references, affected products, fix status, 404 handling, and loading states.
 
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import type { components } from '@/lib/api/schema'
@@ -9,10 +9,11 @@ import CveDetailView from '@/views/CveDetailView.vue'
 
 type CVEDetail = components['schemas']['CVEDetail']
 type CVESourceResponse = components['schemas']['CVESourceResponse']
+type CVEFixStatus = components['schemas']['CVEFixStatus']
 
 let mockRouteParams: Record<string, string> = {}
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => { params: Record<string, string>; query: Record<string, unknown> }>(() => ({
     params: mockRouteParams,
     query: {},
@@ -23,11 +24,7 @@ vi.mock('vue-router', () => ({
     push: vi.fn<(...args: unknown[]) => unknown>(),
     back: vi.fn<(...args: unknown[]) => unknown>(),
   })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 const mockGET = vi.fn<(path: string, ...args: unknown[]) => unknown>()
@@ -58,6 +55,7 @@ function makeCVEDetail(overrides: Partial<CVEDetail> = {}): CVEDetail {
     cwe_ids: ['CWE-502', 'CWE-917'],
     exploit_available: true,
     in_cisa_kev: true,
+    kev_ransomware_use: false,
     cvss_score_diverges: false,
     affected_cpes: [
       { cpe: 'cpe:2.3:a:apache:log4j:2.14.1:*:*:*:*:*:*:*', cpe_normalized: 'apache log4j 2.14.1' },
@@ -115,8 +113,42 @@ function mockCveResponse(detail: CVEDetail) {
         error: undefined,
       })
     }
+    if (path === '/cves/{cve_id}/fix-status') {
+      return Promise.resolve({ data: makeFixStatus(), error: undefined })
+    }
     return Promise.resolve({ data: undefined, error: { status: 404 } })
   })
+}
+
+function makeFixStatus(): CVEFixStatus {
+  return {
+    cve_id: 'CVE-2024-12345',
+    cve_status: 'Published',
+    published: '2024-12-01T00:00:00Z',
+    releases: [
+      {
+        distribution: 'Debian',
+        release: '12',
+        ecosystem: 'Debian:12',
+        status: 'fixed',
+        lists_fixes_only: false,
+        packages: [
+          {
+            name: 'apache-log4j2',
+            package_kind: 'source',
+            source: 'osv',
+            status: 'fixed',
+            fixed_version: '2.17.1-1~deb12u1',
+            fixed_at: '2024-12-20T00:00:00Z',
+            fixed_at_source: 'distribution_advisory',
+            advisory_ids: ['DSA-9999-1'],
+          },
+        ],
+        days_unfixed: null,
+      },
+    ],
+    sources_unavailable: [],
+  }
 }
 
 function mock404Response() {
@@ -152,6 +184,15 @@ async function mountView() {
   return mount(CveDetailView)
 }
 
+// The value shown by the score card with the given label.
+function scoreValue(wrapper: Awaited<ReturnType<typeof mountView>>, label: string) {
+  return wrapper
+    .findAll('[data-testid="score-card"]')
+    .find((card) => card.find('span').text() === label)
+    ?.find('[data-testid="score-value"]')
+    .text()
+}
+
 describe('CveDetailView', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
@@ -161,26 +202,35 @@ describe('CveDetailView', () => {
   })
 
   describe('header', () => {
+    const originalTZ = process.env.TZ
+
+    afterEach(() => {
+      if (originalTZ === undefined) delete process.env.TZ
+      else process.env.TZ = originalTZ
+    })
+
     it('displays the CVE ID as page title', async () => {
       const wrapper = await mountView()
       await flushPromises()
 
-      expect(wrapper.text()).toContain('CVE-2024-12345')
+      expect(wrapper.find('h1').text()).toBe('CVE-2024-12345')
     })
 
     it('displays the status badge', async () => {
       const wrapper = await mountView()
       await flushPromises()
 
-      expect(wrapper.text()).toContain('Published')
+      const header = wrapper.find('h1').element.parentElement!
+      expect(header.querySelector('[data-slot="badge"]')?.textContent?.trim()).toBe('Published')
     })
 
     it('displays published and modified dates', async () => {
+      process.env.TZ = 'UTC'
       const wrapper = await mountView()
       await flushPromises()
 
-      // Should contain formatted dates (year check)
-      expect(wrapper.text()).toContain('2024')
+      expect(wrapper.text()).toContain('Published: Dec 1, 2024')
+      expect(wrapper.text()).toContain('Modified: Dec 15, 2024')
     })
   })
 
@@ -189,7 +239,7 @@ describe('CveDetailView', () => {
       const wrapper = await mountView()
       await flushPromises()
 
-      expect(wrapper.text()).toContain('9.8')
+      expect(scoreValue(wrapper, 'CVSS')).toBe('9.8')
     })
 
     it('displays EPSS score as percentage', async () => {
@@ -204,9 +254,7 @@ describe('CveDetailView', () => {
       await flushPromises()
 
       // CVE is in KEV, should show "Yes"
-      const text = wrapper.text()
-      expect(text).toContain('KEV')
-      expect(text).toContain('Yes')
+      expect(scoreValue(wrapper, 'KEV')).toBe('Yes')
     })
 
     it('shows N/A for missing CVSS score', async () => {
@@ -233,7 +281,85 @@ describe('CveDetailView', () => {
       const wrapper = await mountView()
       await flushPromises()
 
-      expect(wrapper.text()).toContain('Exploit')
+      expect(scoreValue(wrapper, 'Exploit')).toBe('Yes')
+    })
+  })
+
+  describe('KEV details', () => {
+    const originalTZ = process.env.TZ
+
+    afterEach(() => {
+      if (originalTZ === undefined) delete process.env.TZ
+      else process.env.TZ = originalTZ
+    })
+
+    it('shows ransomware use and both KEV dates when set', async () => {
+      mockCveResponse(
+        makeCVEDetail({
+          kev_ransomware_use: true,
+          kev_date_added: '2021-12-10',
+          kev_due_date: '2021-12-24',
+        }),
+      )
+      const wrapper = await mountView()
+      await flushPromises()
+
+      const details = wrapper.find('[data-testid="kev-details"]')
+      expect(details.exists()).toBe(true)
+      expect(details.text()).toContain('Used in ransomware campaigns')
+      expect(details.text()).toContain('Added to KEV: Dec 10, 2021')
+      expect(details.text()).toContain('CISA due date: Dec 24, 2021')
+    })
+
+    it('shows the KEV dates without the ransomware line when no ransomware use is known', async () => {
+      mockCveResponse(
+        makeCVEDetail({
+          kev_ransomware_use: false,
+          kev_date_added: '2021-12-10',
+          kev_due_date: '2021-12-24',
+        }),
+      )
+      const wrapper = await mountView()
+      await flushPromises()
+
+      const details = wrapper.find('[data-testid="kev-details"]')
+      expect(details.text()).not.toContain('ransomware')
+      expect(details.text()).toContain('Added to KEV: Dec 10, 2021')
+      expect(details.text()).toContain('CISA due date: Dec 24, 2021')
+    })
+
+    it('hides KEV details when the CVE is not in KEV', async () => {
+      mockCveResponse(makeCVEDetail({ in_cisa_kev: false, kev_ransomware_use: false }))
+      const wrapper = await mountView()
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="kev-details"]').exists()).toBe(false)
+      const text = wrapper.text()
+      expect(text).not.toContain('Used in ransomware campaigns')
+      expect(text).not.toContain('Added to KEV')
+      expect(text).not.toContain('CISA due date')
+    })
+
+    it('shows the stored KEV calendar dates in a time zone west of UTC', async () => {
+      process.env.TZ = 'America/Los_Angeles'
+      // Precondition: local-time formatting of a UTC-midnight date shows the previous day here.
+      expect(
+        new Date('2021-12-10').toLocaleDateString('en-US', {
+          year: 'numeric',
+          month: 'short',
+          day: 'numeric',
+        }),
+      ).toBe('Dec 9, 2021')
+
+      mockCveResponse(
+        makeCVEDetail({ kev_date_added: '2021-12-10', kev_due_date: '2021-12-24' }),
+      )
+      const wrapper = await mountView()
+      await flushPromises()
+
+      const details = wrapper.find('[data-testid="kev-details"]')
+      expect(details.text()).toContain('Added to KEV: Dec 10, 2021')
+      expect(details.text()).toContain('CISA due date: Dec 24, 2021')
     })
   })
 
@@ -273,11 +399,35 @@ describe('CveDetailView', () => {
       expect(wrapper.text()).toContain('Maven')
     })
 
-    it('displays affected CPEs', async () => {
+    it('displays NVD CPE matches and the products the CNA lists', async () => {
+      mockCveResponse(
+        makeCVEDetail({
+          affected_packages: [],
+          affected_cpe_matches: [
+            {
+              cpe: 'cpe:2.3:a:apache:log4j:*:*:*:*:*:*:*:*',
+              cpe_normalized: 'cpe:2.3:a:apache:log4j',
+              version_end_excluding: '2.15.0',
+            },
+          ],
+          cna_affected: [{ vendor: 'Apache', product: 'Log4j2', versions: [] }],
+        }),
+      )
       const wrapper = await mountView()
       await flushPromises()
 
-      expect(wrapper.text()).toContain('apache log4j 2.14.1')
+      expect(wrapper.find('[data-testid="cpe-match"]').text()).toContain('2.15.0')
+      expect(wrapper.find('[data-testid="cna-affected"]').text()).toContain('Apache Log4j2')
+      expect(wrapper.text()).not.toContain('No affected products listed')
+    })
+
+    it('does not present every CPE the sources name as affected', async () => {
+      const wrapper = await mountView()
+      await flushPromises()
+
+      const cpe = 'cpe:2.3:a:apache:log4j:2.14.1:*:*:*:*:*:*:*'
+      expect(wrapper.find('[data-testid="named-cpes"]').text()).toContain(cpe)
+      expect(wrapper.find('[data-testid="cpe-match"]').exists()).toBe(false)
     })
 
     it('shows empty state when no affected products', async () => {
@@ -339,6 +489,71 @@ describe('CveDetailView', () => {
     })
   })
 
+  describe('fix status by distribution', () => {
+    it('fetches the fix status from the API', async () => {
+      await mountView()
+      await flushPromises()
+
+      expect(mockGET).toHaveBeenCalledWith(
+        '/cves/{cve_id}/fix-status',
+        expect.objectContaining({
+          params: { path: { cve_id: 'CVE-2024-12345' } },
+        }),
+      )
+    })
+
+    it('renders the fix status section', async () => {
+      const wrapper = await mountView()
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('Fix status by distribution')
+      const release = wrapper.find('[data-testid="fix-status-release"]')
+      expect(release.exists()).toBe(true)
+      expect(release.text()).toContain('apache-log4j2')
+      expect(release.text()).toContain('2.17.1-1~deb12u1')
+    })
+
+    it('shows a quiet error and keeps the rest of the page when the fix status fails', async () => {
+      mockGET.mockImplementation((path: string) => {
+        if (path === '/cves/{cve_id}') {
+          return Promise.resolve({ data: makeCVEDetail(), error: undefined })
+        }
+        if (path === '/cves/{cve_id}/sources') {
+          return Promise.resolve({ data: { sources: makeSources() }, error: undefined })
+        }
+        return Promise.resolve({
+          data: undefined,
+          error: { type: 'about:blank', title: 'Internal Server Error', status: 500 },
+        })
+      })
+      const wrapper = await mountView()
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('Fix status could not be loaded.')
+      expect(wrapper.text()).not.toContain('Loading fix status')
+      expect(wrapper.text()).toContain('A critical vulnerability in Apache Log4j')
+      expect(wrapper.text()).toContain('NVD')
+    })
+
+    it('shows a quiet error when the fix-status request throws', async () => {
+      mockGET.mockImplementation((path: string) => {
+        if (path === '/cves/{cve_id}') {
+          return Promise.resolve({ data: makeCVEDetail(), error: undefined })
+        }
+        if (path === '/cves/{cve_id}/sources') {
+          return Promise.resolve({ data: { sources: makeSources() }, error: undefined })
+        }
+        return Promise.reject(new Error('response body is not JSON'))
+      })
+      const wrapper = await mountView()
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('Fix status could not be loaded.')
+      expect(wrapper.text()).not.toContain('Loading fix status')
+      expect(wrapper.text()).toContain('A critical vulnerability in Apache Log4j')
+    })
+  })
+
   describe('loading state', () => {
     it('shows loading indicator while fetching', async () => {
       // Don't resolve the promises immediately
@@ -375,7 +590,21 @@ describe('CveDetailView', () => {
       const wrapper = await mountView()
       await flushPromises()
 
-      expect(wrapper.text()).toContain('Failed to load CVE')
+      expect(wrapper.text()).toContain('Could not reach the server. Check your connection and try again.')
+    })
+
+    it('shows the error message when the CVE request throws', async () => {
+      mockGET.mockImplementation((path: string) => {
+        if (path === '/cves/{cve_id}') {
+          return Promise.reject(new Error('response body is not JSON'))
+        }
+        return Promise.resolve({ data: undefined, error: { status: 404 } })
+      })
+      const wrapper = await mountView()
+      await flushPromises()
+
+      expect(wrapper.text()).not.toContain('Loading CVE details')
+      expect(wrapper.text()).toContain('Failed to load CVE details. Please try again.')
     })
 
     it('stops loading sources on network failure', async () => {
@@ -389,7 +618,25 @@ describe('CveDetailView', () => {
       await flushPromises()
 
       expect(wrapper.text()).not.toContain('Loading sources')
-      expect(wrapper.text()).toContain('No source data available')
+      expect(wrapper.text()).toContain('Source data could not be loaded.')
+    })
+
+    it('stops loading sources when the sources request throws', async () => {
+      mockGET.mockImplementation((path: string) => {
+        if (path === '/cves/{cve_id}') {
+          return Promise.resolve({ data: makeCVEDetail(), error: undefined })
+        }
+        if (path === '/cves/{cve_id}/sources') {
+          return Promise.reject(new Error('response body is not JSON'))
+        }
+        return Promise.resolve({ data: makeFixStatus(), error: undefined })
+      })
+      const wrapper = await mountView()
+      await flushPromises()
+
+      expect(wrapper.text()).not.toContain('Loading sources')
+      expect(wrapper.text()).toContain('Source data could not be loaded.')
+      expect(wrapper.text()).toContain('A critical vulnerability in Apache Log4j')
     })
   })
 

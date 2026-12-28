@@ -3,14 +3,13 @@
 package merge
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,16 +19,8 @@ import (
 	"github.com/scarson/cvert-ops/internal/dbutil"
 	"github.com/scarson/cvert-ops/internal/ecosystem"
 	"github.com/scarson/cvert-ops/internal/feed"
-	logpkg "github.com/scarson/cvert-ops/internal/log"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
-
-// maxIndexedPackageNameBytes keeps a stored package name under the btree row limit
-// of cve_affected_packages_check_idx, which indexes the folded name. Folding can make
-// a name longer (lower-casing Ⱥ turns 2 bytes into 3), so the limit leaves room for
-// that. No registry allows a name near this length, and a watchlist item, matched by
-// its exact folded name of at most 255 characters, cannot match a longer one.
-const maxIndexedPackageNameBytes = 1024
 
 // Ingest merges a single source patch into the canonical CVE corpus.
 // It executes all steps within a single database/sql transaction protected by
@@ -47,26 +38,53 @@ const maxIndexedPackageNameBytes = 1024
 //  8. Delete + re-insert child tables — references, packages, CPEs, CPE matches, CNA affected
 //     8.5. Upsert vendor enrichment — optional, only vendor-specific adapters
 //  9. Apply staged EPSS — drain epss_staging for this CVE (always delete)
-//  10. Upsert FTS index — update cve_search_index (IS DISTINCT FROM guard)
+//  10. Upsert FTS index — update cve_search_index (IS DISTINCT FROM guard) from bounded text (searchTextOf)
+//
+// A value too long for its index is left out with a warning and the rest is stored
+// (dropUnindexable). A record that its own data keeps from being stored gives a RefusedError,
+// which wraps ErrIDTooLong when its CVE ID or source ID is too long. A failed merge leaves
+// nothing stored and no lock held.
 func Ingest(
 	ctx context.Context,
 	s Store,
 	patch feed.CanonicalPatch,
 	sourceName string,
 ) error {
-	// Serialize and sanitize normalized patch for cve_sources.normalized_json.
-	normalizedJSON, err := json.Marshal(patch)
-	if err != nil {
-		return fmt.Errorf("merge: marshal patch: %w", err)
+	err := ingest(ctx, s, patch, sourceName)
+	if refusedByDatabase(err) {
+		return &RefusedError{cause: err}
 	}
-	// Strip null bytes — Postgres TEXT/JSONB rejects \x00 (pitfall §2.10).
-	normalizedJSON = bytes.ReplaceAll(normalizedJSON, []byte{0}, []byte{})
+	return err
+}
 
+// ingest does the work of Ingest. It returns a RefusedError only for a refusal of its own
+// code, and the database's as they are.
+func ingest(ctx context.Context, s Store, patch feed.CanonicalPatch, sourceName string) error {
 	// A feed with no native advisory ID identifies its row by the CVE.
 	sourceID := patch.SourceID
 	if sourceID == "" {
 		sourceID = patch.CVEID
 	}
+	if err := checkIDLengths(patch.CVEID, sourceID); err != nil {
+		return &RefusedError{cause: err}
+	}
+
+	patch.AffectedPackages = withStorableEvents(patch.AffectedPackages)
+
+	// Serialize and sanitize normalized patch for cve_sources.normalized_json.
+	normalizedJSON, err := json.Marshal(patch)
+	if err != nil {
+		return &RefusedError{cause: fmt.Errorf("merge: marshal patch: %w", err)}
+	}
+	// Text jsonb rejects (pitfall DB-10) can reach the patch through embedded
+	// raw JSON, such as OSV affected-range events, and through strings an
+	// adapter did not clean. The JSON encoder writes U+0000 as an escape, so a
+	// byte-level strip would not see it.
+	storable := feed.StorableJSON(normalizedJSON)
+	if storable == nil {
+		return &RefusedError{cause: fmt.Errorf("merge: patch for %s holds a number Postgres cannot store", patch.CVEID)}
+	}
+	normalizedJSON = storable
 
 	tx, err := s.DB().BeginTx(ctx, nil)
 	if err != nil {
@@ -108,8 +126,9 @@ func Ingest(
 	}
 
 	// Step 3: insert raw payload for audit / debugging (best-effort; skip if nil).
-	if patch.RawPayload != nil {
-		rawPayload := bytes.ReplaceAll(patch.RawPayload, []byte{0}, []byte{})
+	// Adapters pass upstream bytes through, which can hold text jsonb rejects;
+	// a payload that is not JSON at all is skipped rather than failing the merge.
+	if rawPayload := feed.StorableJSON(patch.RawPayload); rawPayload != nil {
 		if err := q.InsertCVERawPayload(ctx, generated.InsertCVERawPayloadParams{
 			CveID:      patch.CVEID,
 			SourceName: sourceName,
@@ -125,16 +144,36 @@ func Ingest(
 	}
 
 	// Step 8.5: upsert vendor enrichment (optional — only vendor-specific adapters populate this).
-	if patch.VendorEnrichment != nil {
-		enrichmentJSON := patch.VendorEnrichment.Data
-		if enrichmentJSON == nil {
-			enrichmentJSON = json.RawMessage(`{}`)
+	// The row is keyed by (cve_id, source_name), and every feed that sends
+	// enrichment (KEV, MSRC, Red Hat) has one cve_sources row per CVE, so the
+	// latest patch states the source's enrichment. A live patch without
+	// enrichment removes the row, or a fix the vendor no longer lists would
+	// still be read. A withdrawn patch without enrichment leaves it: readers
+	// that act on it, such as the fix-status view, drop the enrichment of a
+	// source whose rows are all withdrawn.
+	if patch.VendorEnrichment == nil && !patch.IsWithdrawn {
+		if err := q.DeleteVendorEnrichment(ctx, generated.DeleteVendorEnrichmentParams{
+			CveID:      patch.CVEID,
+			SourceName: sourceName,
+		}); err != nil {
+			return fmt.Errorf("merge: delete vendor enrichment: %w", err)
 		}
+	}
+	if patch.VendorEnrichment != nil {
+		enrichmentJSON := json.RawMessage(`{}`)
+		if patch.VendorEnrichment.Data != nil {
+			enrichmentJSON = feed.StorableJSON(patch.VendorEnrichment.Data)
+			if enrichmentJSON == nil {
+				return &RefusedError{cause: fmt.Errorf("merge: vendor enrichment for %s is not storable JSON", patch.CVEID)}
+			}
+		}
+		severity := indexableVendorValue(ctx, patch.CVEID, sourceName, "vendor severity", patch.VendorEnrichment.VendorSeverity)
+		fixState := indexableVendorValue(ctx, patch.CVEID, sourceName, "vendor fix state", patch.VendorEnrichment.VendorFixState)
 		if err := q.UpsertVendorEnrichment(ctx, generated.UpsertVendorEnrichmentParams{
 			CveID:          patch.CVEID,
 			SourceName:     sourceName,
-			VendorSeverity: dbutil.NullString(derefString(patch.VendorEnrichment.VendorSeverity)),
-			VendorFixState: dbutil.NullString(derefString(patch.VendorEnrichment.VendorFixState)),
+			VendorSeverity: dbutil.NullString(feed.StripNullBytes(derefString(severity))),
+			VendorFixState: dbutil.NullString(feed.StripNullBytes(derefString(fixState))),
 			Enrichment:     enrichmentJSON,
 		}); err != nil {
 			return fmt.Errorf("merge: upsert vendor enrichment: %w", err)
@@ -156,26 +195,38 @@ func canonicalize(ctx context.Context, q *generated.Queries, cveID string) error
 	if err != nil {
 		return fmt.Errorf("merge: resolve sources: %w", err)
 	}
+	for _, v := range resolved.leftOut {
+		v.log(ctx, cveID)
+	}
 
 	// Step 5: compute material_hash.
 	materialHash := ComputeMaterialHash(MaterialFields{
-		Status:       resolved.Status,
-		Severity:     resolved.Severity,
-		CVSSv3Score:  resolved.CVSSv3Score,
-		CVSSv3Vector: resolved.CVSSv3Vector,
-		CVSSv4Score:  resolved.CVSSv4Score,
-		CVSSv4Vector: resolved.CVSSv4Vector,
-		CWEIDs:       resolved.CWEIDs,
-		ExploitAvail: resolved.ExploitAvailable,
-		InCISAKEV:    resolved.InCISAKEV,
-		AffectedPkgs: buildAffectedPkgKeys(resolved.AffectedPackages),
-		AffectedCPEs: buildCPEStrings(resolved.AffectedCPEs),
+		Status:           resolved.Status,
+		Severity:         resolved.Severity,
+		CVSSv3Score:      resolved.CVSSv3Score,
+		CVSSv3Vector:     resolved.CVSSv3Vector,
+		CVSSv4Score:      resolved.CVSSv4Score,
+		CVSSv4Vector:     resolved.CVSSv4Vector,
+		CWEIDs:           resolved.CWEIDs,
+		ExploitAvail:     resolved.ExploitAvailable,
+		InCISAKEV:        resolved.InCISAKEV,
+		KEVRansomwareUse: resolved.KEVRansomwareUse,
+		AffectedPkgs:     buildAffectedPkgKeys(resolved.AffectedPackages),
+		AffectedCPEs:     buildCPEStrings(resolved.AffectedCPEs),
 	})
 
 	// Step 5.5: compute match_inputs_hash over the alert rule match inputs that
 	// material_hash leaves out, so a change to them re-checks the CVE without
 	// firing rules whose match did not change.
-	matchInputsHash := ComputeMatchInputsHash(resolved.CNAAffected, resolved.CPEMatches)
+	matchInputsHash := ComputeMatchInputsHash(MatchInputFields{
+		CNAAffected:   resolved.CNAAffected,
+		CPEMatches:    resolved.CPEMatches,
+		KEVDateAdded:  resolved.KEVDateAdded,
+		KEVDueDate:    resolved.KEVDueDate,
+		Description:   resolved.DescriptionPrimary,
+		DatePublished: resolved.DatePublished,
+		PackageNames:  collectPackageNames(resolved.AffectedPackages),
+	})
 
 	// Ensure slices are non-nil so pq.Array sends "[]" not "null".
 	cweIDs := resolved.CWEIDs
@@ -206,6 +257,9 @@ func canonicalize(ctx context.Context, q *generated.Queries, cveID string) error
 		InCisaKev:             resolved.InCISAKEV,
 		MaterialHash:          dbutil.NullString(materialHash),
 		MatchInputsHash:       dbutil.NullString(matchInputsHash),
+		KevRansomwareUse:      resolved.KEVRansomwareUse,
+		KevDateAdded:          toNullTimePtr(resolved.KEVDateAdded),
+		KevDueDate:            toNullTimePtr(resolved.KEVDueDate),
 	}); err != nil {
 		return fmt.Errorf("merge: upsert cves: %w", err)
 	}
@@ -242,11 +296,6 @@ func canonicalize(ctx context.Context, q *generated.Queries, cveID string) error
 		return fmt.Errorf("merge: delete affected packages: %w", err)
 	}
 	for _, pkg := range resolved.AffectedPackages {
-		if len(pkg.PackageName) > maxIndexedPackageNameBytes {
-			logpkg.FromContext(ctx).WarnContext(ctx, "merge: package name too long to index, entry left out",
-				"cve_id", cveID, "ecosystem", pkg.Ecosystem, "name_bytes", len(pkg.PackageName))
-			continue
-		}
 		if err := q.InsertAffectedPackage(ctx, generated.InsertAffectedPackageParams{
 			CveID:        cveID,
 			Ecosystem:    pkg.Ecosystem,
@@ -259,6 +308,15 @@ func canonicalize(ctx context.Context, q *generated.Queries, cveID string) error
 			Events:       toNullRawMessage(pkg.Events),
 		}); err != nil {
 			return fmt.Errorf("merge: insert affected package: %w", err)
+		}
+	}
+
+	// Record the first sighting of each distribution fix. This insert never changes
+	// an existing row, so a fix keeps the date of the first merge that showed it,
+	// even after its sources stop listing it.
+	if fixes := fixFirstSeenParams(cveID, resolved.AffectedPackages); len(fixes.FixedVersions) > 0 {
+		if err := q.InsertCVEFixFirstSeen(ctx, fixes); err != nil {
+			return fmt.Errorf("merge: record fix first seen: %w", err)
 		}
 	}
 
@@ -307,12 +365,16 @@ func canonicalize(ctx context.Context, q *generated.Queries, cveID string) error
 
 	// Step 10: update FTS index. IS DISTINCT FROM guard in SQL prevents writing
 	// when tsvector content hasn't changed (e.g., only timestamps/scores changed).
-	pkgNames := collectPackageNames(resolved.AffectedPackages)
+	text := searchTextOf(derefString(resolved.DescriptionPrimary), resolved.CWEIDs, collectPackageNames(resolved.AffectedPackages))
+	if text.cut {
+		slog.WarnContext(ctx, "merge: text too long for the search index, a search does not find the end of it",
+			"cve_id", cveID, "limit_bytes", maxSearchTextBytes)
+	}
 	if err := q.UpsertCVESearchIndex(ctx, generated.UpsertCVESearchIndexParams{
 		CveID:        cveID,
-		Description:  derefString(resolved.DescriptionPrimary),
-		CweNames:     strings.Join(resolved.CWEIDs, " "),
-		PackageNames: strings.Join(pkgNames, " "),
+		Description:  text.description,
+		CweNames:     text.cweNames,
+		PackageNames: text.packageNames,
 	}); err != nil {
 		return fmt.Errorf("merge: upsert search index: %w", err)
 	}
@@ -427,6 +489,29 @@ func buildCPEStrings(cpes []feed.AffectedCPE) []string {
 	return out
 }
 
+// fixFirstSeenParams lists a CVE's distribution fixes for InsertCVEFixFirstSeen:
+// one entry per range whose ecosystem is a distribution release, that has a
+// fixed version and that is not a GIT range. The query reads the three arrays in parallel, so they are built
+// here together and always have equal lengths.
+func fixFirstSeenParams(cveID string, pkgs []feed.AffectedPackage) generated.InsertCVEFixFirstSeenParams {
+	params := generated.InsertCVEFixFirstSeenParams{
+		CveID:         cveID,
+		Ecosystems:    []string{},
+		PackageNames:  []string{},
+		FixedVersions: []string{},
+	}
+	for _, p := range pkgs {
+		// A GIT range's fixed value is a source commit, not a shipped version.
+		if p.Fixed == "" || !ecosystem.IsDistro(p.Ecosystem) || p.RangeType == "GIT" {
+			continue
+		}
+		params.Ecosystems = append(params.Ecosystems, p.Ecosystem)
+		params.PackageNames = append(params.PackageNames, p.PackageName)
+		params.FixedVersions = append(params.FixedVersions, p.Fixed)
+	}
+	return params
+}
+
 // collectPackageNames extracts unique package names for FTS indexing, sorted
 // lexicographically so feed reordering does not change the tsvector (§5.3).
 func collectPackageNames(pkgs []feed.AffectedPackage) []string {
@@ -438,7 +523,7 @@ func collectPackageNames(pkgs []feed.AffectedPackage) []string {
 }
 
 // ftsPackageNames returns names de-duplicated and sorted bytewise. Merge and
-// the search index rebuild both order package names with it, so the same
+// the search index rebuild both order package names with it (searchTextOf), so the same
 // packages always produce the same tsvector regardless of database collation.
 func ftsPackageNames(names []string) []string {
 	sorted := slices.Clone(names)
@@ -481,6 +566,10 @@ func bindAdvisoryToCVE(ctx context.Context, tx *sql.Tx, q *generated.Queries, pa
 		return nil
 	}
 
+	// Only the advisory's row moves. Its distribution fixes that the new ID does not
+	// hold yet are recorded there with this merge's time, because cve_fix_first_seen
+	// rows carry no source and cannot be attributed to the moved advisory. The old ID
+	// keeps its rows.
 	if err := q.DeleteCVESource(ctx, generated.DeleteCVESourceParams{
 		CveID: oldCVEID, SourceName: sourceName, SourceID: sourceID,
 	}); err != nil {
@@ -490,30 +579,53 @@ func bindAdvisoryToCVE(ctx context.Context, tx *sql.Tx, q *generated.Queries, pa
 }
 
 // moveAlertEvents carries a CVE's alert events to its new ID and reports whether any
-// moved. alert_events is org-scoped, and this worker path acts across orgs. An event
-// that would collide with one already under the new ID is closed instead, so it
-// cannot stay open against a CVE that no longer exists. Moved and closed events take
-// new feed positions, so a feed poller sees them change.
+// moved. alert_events is org-scoped, and this worker path acts across orgs. Each event's
+// outcome depends on what the new ID already holds for the same org and rule:
+//   - an event at the same hash, open or resolved: the event would collide with it. It
+//     stays on the old ID and is closed, because it cannot stay open against a CVE that
+//     no longer exists. Its fan-out payload is retired, and only an event that changes
+//     from open to resolved takes a new feed position;
+//   - an open event at another hash: the event moves and its payload is retired, because
+//     that CVE's alert is already sent, owed or suppressed;
+//   - only resolved events at other hashes, or none: the event moves and its payload's
+//     cve_id is rewritten to the new ID, so the alert it owes is still delivered.
+//
+// Moved events take new feed positions, so a feed poller sees them change.
 func moveAlertEvents(ctx context.Context, tx *sql.Tx, oldID, newID string) (bool, error) {
 	if _, err := tx.ExecContext(ctx, "SET LOCAL app.bypass_rls = 'on'"); err != nil {
 		return false, fmt.Errorf("enable rls bypass (%s→%s): %w", oldID, newID, err)
 	}
-	// Positions may be drawn only under each org's feed lock, taken before the rows.
-	// Events of an org that was not locked yet (one inserted since the last look)
-	// are left for the next round, so the loop ends when no event remains to move.
-	locked := []uuid.UUID{} // not nil: pq.Array sends a nil slice as NULL, and <> ALL(NULL) matches nothing
-	moved := false
+	// Positions may be drawn only under each org's feed lock, taken before the rows. The
+	// first event of another org can commit under oldID while this transaction waits for
+	// the locks or moves the rows. Locking that org's feed as well would break the lock-key
+	// order of lockAlertEventFeedsFor and could deadlock with another rename. Rolling back
+	// to the savepoint releases the locks and undoes the moves, so each attempt locks
+	// every org's feed in order. The loop ends when no other org has an event under oldID.
+	if _, err := tx.ExecContext(ctx, "SAVEPOINT move_alert_events"); err != nil {
+		return false, fmt.Errorf("set savepoint (%s→%s): %w", oldID, newID, err)
+	}
 	for {
-		orgs, err := lockAlertEventFeedsFor(ctx, tx, oldID, locked)
+		locked, err := lockAlertEventFeedsFor(ctx, tx, oldID)
 		if err != nil {
 			return false, fmt.Errorf("lock alert event feeds (%s→%s): %w", oldID, newID, err)
 		}
-		if len(orgs) == 0 {
-			return moved, nil
+		// A match that is recorded on its own, which is one that can be delivered, holds the
+		// CVE's row until its event commits (store.AlertRecheck). This lock waits for it and
+		// keeps the next one out, so the check below sees the event of any org.
+		if _, err := tx.ExecContext(ctx, "SELECT FROM cves WHERE cve_id = $1 FOR UPDATE", oldID); err != nil {
+			return false, fmt.Errorf("lock CVE (%s→%s): %w", oldID, newID, err)
 		}
-		locked = append(locked, orgs...)
+		// The EXISTS reads the statement's snapshot, so events this statement moves do not
+		// count. jsonb_set of a null payload is null.
 		res, err := tx.ExecContext(ctx, `
-			UPDATE alert_events a SET cve_id = $2, feed_seq = nextval('alert_event_feed_seq')
+			UPDATE alert_events a SET cve_id = $2, feed_seq = nextval('alert_event_feed_seq'),
+			    fanout_payload = CASE
+			        WHEN EXISTS (SELECT 1 FROM alert_events o
+			                     WHERE o.org_id = a.org_id AND o.rule_id = a.rule_id
+			                       AND o.cve_id = $2 AND o.last_match_state)
+			        THEN NULL
+			        ELSE jsonb_set(a.fanout_payload, '{cve_id}', to_jsonb($2::text))
+			    END
 			WHERE a.cve_id = $1 AND a.org_id = ANY($3)
 			  AND NOT EXISTS (
 			      SELECT 1 FROM alert_events t
@@ -523,33 +635,50 @@ func moveAlertEvents(ctx context.Context, tx *sql.Tx, oldID, newID string) (bool
 		if err != nil {
 			return false, fmt.Errorf("move alert events (%s→%s): %w", oldID, newID, err)
 		}
+		// CASE evaluates nextval only in the branch taken, so only an event that changes
+		// from open to resolved draws a new feed position.
 		if _, err := tx.ExecContext(ctx, `
-			UPDATE alert_events SET last_match_state = false, feed_seq = nextval('alert_event_feed_seq')
-			WHERE cve_id = $1 AND org_id = ANY($2) AND last_match_state`, oldID, pq.Array(locked)); err != nil {
+			UPDATE alert_events
+			SET fanout_payload = NULL,
+			    last_match_state = false,
+			    resolved_at = COALESCE(resolved_at, statement_timestamp()),
+			    feed_seq = CASE WHEN last_match_state THEN nextval('alert_event_feed_seq') ELSE feed_seq END
+			WHERE cve_id = $1 AND org_id = ANY($2) AND (last_match_state OR fanout_payload IS NOT NULL)`, oldID, pq.Array(locked)); err != nil {
 			return false, fmt.Errorf("close alert events (%s→%s): %w", oldID, newID, err)
 		}
 		count, err := res.RowsAffected()
 		if err != nil {
 			return false, fmt.Errorf("count moved alert events (%s→%s): %w", oldID, newID, err)
 		}
-		moved = moved || count > 0
+		var otherOrgs bool
+		if err := tx.QueryRowContext(ctx,
+			"SELECT EXISTS(SELECT 1 FROM alert_events WHERE cve_id = $1 AND org_id <> ALL($2))",
+			oldID, pq.Array(locked)).Scan(&otherOrgs); err != nil {
+			return false, fmt.Errorf("check for events left to move (%s→%s): %w", oldID, newID, err)
+		}
+		if !otherOrgs {
+			return count > 0, nil
+		}
+		if _, err := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT move_alert_events"); err != nil {
+			return false, fmt.Errorf("roll back to savepoint (%s→%s): %w", oldID, newID, err)
+		}
 	}
 }
 
 // lockAlertEventFeedsFor takes the feed lock (LockAlertEventFeed) of each org that has
-// an event under cveID and is not in held, and returns those orgs.
+// an event under cveID, and returns those orgs. The caller holds no other feed lock.
 // Locks are taken in lock-key order, so two transactions locking overlapping sets of
 // orgs cannot each wait for a lock the other holds.
-func lockAlertEventFeedsFor(ctx context.Context, tx *sql.Tx, cveID string, held []uuid.UUID) ([]uuid.UUID, error) {
+func lockAlertEventFeedsFor(ctx context.Context, tx *sql.Tx, cveID string) ([]uuid.UUID, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT DISTINCT org_id, hashtext(org_id::text) AS lock_key
 		FROM alert_events
-		WHERE cve_id = $1 AND org_id <> ALL($2)
-		ORDER BY lock_key, org_id`, cveID, pq.Array(held))
+		WHERE cve_id = $1
+		ORDER BY lock_key, org_id`, cveID)
 	if err != nil {
 		return nil, err
 	}
-	var orgs []uuid.UUID
+	orgs := []uuid.UUID{} // not nil: <> ALL of a null array is null
 	for rows.Next() {
 		var org uuid.UUID
 		var key int32
@@ -589,6 +718,12 @@ func migrateCVEPK(ctx context.Context, tx *sql.Tx, oldID, newID string) error {
 	if err != nil {
 		return err
 	}
+	// Both cases below take oldID out of cves: the rename changes the key, which the
+	// foreign key refuses while rows still name oldID, and the collision deletes the
+	// row, which would cascade to them. So the fix sightings move first.
+	if err := moveFixFirstSeen(ctx, tx, oldID, newID); err != nil {
+		return err
+	}
 
 	// Check whether the target CVE already exists.
 	var targetExists bool
@@ -622,16 +757,44 @@ func migrateCVEPK(ctx context.Context, tx *sql.Tx, oldID, newID string) error {
 
 	// A moved alert may not match its new CVE, and must resolve when it does not.
 	// The re-check stamp above brings the CVE to the batch evaluator, which selects
-	// on either date; a CVE whose alerts moved is also marked modified here.
+	// on either date; a CVE whose alerts moved is also marked modified here. The EPSS
+	// evaluator, which alone runs EPSS-only rules, selects on the date of the score, so
+	// that date is stamped too, even when newID has no score.
 	if _, err := tx.ExecContext(ctx,
-		"UPDATE cves SET date_modified_canonical = now() WHERE cve_id = $1", newID); err != nil {
+		"UPDATE cves SET date_modified_canonical = now(), date_epss_updated = now() WHERE cve_id = $1", newID); err != nil {
 		return fmt.Errorf("mark moved alert target (%s→%s): %w", oldID, newID, err)
 	}
 	return nil
 }
 
+// moveFixFirstSeen moves a CVE's cve_fix_first_seen rows to its new ID. When the
+// new ID already holds the same fix, the earlier sighting is kept, with its package
+// name spelling, and a NULL date counts as earliest: it means the fix was stored
+// before tracking began. The insert names the target CVE before its cves row may
+// exist, which the deferred foreign key allows.
+func moveFixFirstSeen(ctx context.Context, tx *sql.Tx, oldID, newID string) error {
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO cve_fix_first_seen (cve_id, ecosystem, package_name, fixed_version, first_seen_at)
+		SELECT $2, ecosystem, package_name, fixed_version, first_seen_at
+		FROM cve_fix_first_seen
+		WHERE cve_id = $1
+		ON CONFLICT (cve_id, fix_key) DO UPDATE
+		SET package_name = EXCLUDED.package_name, first_seen_at = EXCLUDED.first_seen_at
+		WHERE cve_fix_first_seen.first_seen_at IS NOT NULL
+		  AND (EXCLUDED.first_seen_at IS NULL OR EXCLUDED.first_seen_at < cve_fix_first_seen.first_seen_at)`,
+		oldID, newID); err != nil {
+		return fmt.Errorf("move fix first seen (%s→%s): %w", oldID, newID, err)
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM cve_fix_first_seen WHERE cve_id = $1", oldID); err != nil {
+		return fmt.Errorf("delete old fix first seen (%s→%s): %w", oldID, newID, err)
+	}
+	return nil
+}
+
 // migrateCVEPKRename handles the simple case: newID doesn't exist yet, so all
-// rows are renamed from oldID to newID.
+// rows are renamed from oldID to newID. An EPSS score belongs to its CVE ID, so the
+// record drops oldID's, and a score staged for either ID stays under that ID: Ingest
+// step 9 applies newID's.
 func migrateCVEPKRename(ctx context.Context, tx *sql.Tx, oldID, newID string) error {
 	// Delete search index first — FK to cves without ON UPDATE CASCADE.
 	if _, err := tx.ExecContext(ctx,
@@ -651,8 +814,7 @@ func migrateCVEPKRename(ctx context.Context, tx *sql.Tx, oldID, newID string) er
 		{"update CNA affected", "UPDATE cve_cna_affected SET cve_id = $2 WHERE cve_id = $1"},
 		{"update vendor enrichment", "UPDATE cve_vendor_enrichment SET cve_id = $2 WHERE cve_id = $1"},
 		{"update raw payloads", "UPDATE cve_raw_payloads SET cve_id = $2 WHERE cve_id = $1"},
-		{"update EPSS staging", "UPDATE epss_staging SET cve_id = $2 WHERE cve_id = $1"},
-		{"update cves PK", "UPDATE cves SET cve_id = $2 WHERE cve_id = $1"},
+		{"update cves PK", "UPDATE cves SET cve_id = $2, epss_score = NULL, date_epss_updated = NULL WHERE cve_id = $1"},
 	}
 	for _, step := range updates {
 		if _, err := tx.ExecContext(ctx, step.q, oldID, newID); err != nil {

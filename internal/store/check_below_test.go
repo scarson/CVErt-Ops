@@ -248,7 +248,8 @@ func TestReadCheckCandidates_CPERowsBelowChangeNoAnswer(t *testing.T) {
 			limits := check.Limits{ItemRows: 1 << 30, AdvisoryRanges: ranges}
 			evaluate := func(keys check.Keys) check.Results {
 				cands, enrichment, feeds := readCheck(t, tdb, orgID, keys, store.DefaultCheckLimits, nil)
-				res, err := check.EvaluateWithLimits(context.Background(), items, cands, check.FeedStatuses(feeds, time.Now()), enrichment, limits)
+				res, err := check.EvaluateWithLimits(context.Background(), items, cands, check.FeedStatuses(feeds, time.Now()), enrichment, limits,
+					check.DefaultEPSSThreshold)
 				if err != nil {
 					t.Fatalf("EvaluateWithLimits: %v", err)
 				}
@@ -378,6 +379,9 @@ func TestReadCheckCandidates_CPERowsBelowKeyLimit(t *testing.T) {
 	rc := res.Results[1]
 	if want := (check.Counts{CannotEvaluate: 6, Retracted: 1}); rc.Status != check.StatusCannotEvaluate || !reflect.DeepEqual(countsOf(rc.Counts), want) {
 		t.Errorf("6.12.0-rc1: status %s, counts %+v; want cannot_evaluate, %+v", rc.Status, rc.Counts, want)
+	}
+	if len(rc.Advisories) != 6 {
+		t.Fatalf("6.12.0-rc1: %d advisories listed, want the 6 that cannot be evaluated", len(rc.Advisories))
 	}
 	for _, a := range rc.Advisories {
 		if a.Reason == nil || *a.Reason != check.ReasonInvalidVersion {

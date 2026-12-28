@@ -249,6 +249,7 @@ func savedSearchQuery(t *testing.T, compiled *dsl.CompiledRule) (string, []any) 
 		"cves.cvss_v4_score", "cves.cvss_v4_vector", "cves.cvss_v4_source", "cves.cvss_score_diverges",
 		"cves.cwe_ids", "cves.exploit_available", "cves.in_cisa_kev", "cves.epss_score",
 		"cves.date_epss_updated", "cves.material_hash",
+		"cves.kev_ransomware_use", "cves.kev_date_added", "cves.kev_due_date",
 	}
 	sb := sq.StatementBuilder.PlaceholderFormat(sq.Dollar).Select(cols...).From("cves")
 	for _, j := range compiled.Joins {
@@ -508,7 +509,7 @@ func m8Estimate(ctx context.Context, t *testing.T, db *sql.DB, compiled *dsl.Com
 		var candidates []cveSummary
 		if err := e.bypassTx(ctx, e.longStatementTimeoutMS, func(tx *sql.Tx) error {
 			var qerr error
-			candidates, _, qerr = e.queryCandidates(ctx, tx, compiled, batch)
+			candidates, _, qerr = e.queryCandidates(ctx, tx, compiled, batch, uuid.Nil, candidatePathEvaluate)
 			return qerr
 		}); err != nil {
 			res.err = err

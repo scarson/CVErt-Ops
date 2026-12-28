@@ -10,9 +10,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/scarson/cvert-ops/internal/testutil/defaultlog"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -157,9 +160,7 @@ func TestAdapter_CVSS00Preserved(t *testing.T) {
 func TestAdapter_NonFiniteCVSSScoresDropped(t *testing.T) {
 	// No t.Parallel() — replaces the global slog logger to capture the warnings.
 	var logBuf bytes.Buffer
-	oldLogger := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
-	t.Cleanup(func() { slog.SetDefault(oldLogger) })
+	defaultlog.Replace(t, slog.NewTextHandler(&logBuf, nil))
 
 	// gjson's Float() parses a string value with strconv.ParseFloat, which
 	// accepts NaN and infinity spellings, and turns a number too large for
@@ -245,6 +246,31 @@ func TestAdapter_NullByteSanitized(t *testing.T) {
 	assert.NotContains(t, *result.Patches[0].DescriptionPrimary, "\x00",
 		"null bytes must be stripped")
 	assert.Equal(t, "hasnull", *result.Patches[0].DescriptionPrimary)
+}
+
+// TestAdapter_SkipsRecordsWithoutACVEID verifies that a record whose mapped
+// cve_id, with surrounding whitespace trimmed, is not a CVE ID is skipped. A CVE ID holding invalid UTF-8 would fail
+// the merge's lookups (SQLSTATE 22021) and cost the feed the record.
+func TestAdapter_SkipsRecordsWithoutACVEID(t *testing.T) {
+	t.Parallel()
+
+	invalidUTF8 := string([]byte{0xff})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"items": [{"cve": "CVE-2026-0001"}, {"cve": "CVE-2026-0002`+invalidUTF8+`"}, {"cve": "not-a-cve"}, {"cve": " CVE-2026-0003"}]}`)
+	}))
+	defer srv.Close()
+
+	cfg := &Config{
+		Name: "cve-id-feed", URL: srv.URL, Format: "json",
+		RateLimit: 100, Timeout: "5s",
+		Mapping: MappingConfig{Root: "items", Fields: map[string]string{"cve_id": "cve"}},
+	}
+	result, err := NewAdapter(cfg, srv.Client()).Fetch(context.Background(), nil)
+	require.NoError(t, err)
+	require.Len(t, result.Patches, 2)
+	assert.Equal(t, "CVE-2026-0001", result.Patches[0].CVEID)
+	assert.Equal(t, "CVE-2026-0003", result.Patches[1].CVEID, "surrounding whitespace is trimmed")
 }
 
 func TestAdapter_DateFields(t *testing.T) {
@@ -476,7 +502,9 @@ func TestAdapter_OffsetPagination(t *testing.T) {
 				items = append(items, map[string]any{"cve": fmt.Sprintf("CVE-2026-3%03d", i)})
 			}
 		default:
-			t.Fatalf("unexpected page: %s", page)
+			t.Errorf("unexpected page: %s", page)
+			http.Error(w, "unexpected page", http.StatusInternalServerError)
+			return
 		}
 
 		w.Header().Set("Content-Type", "application/json")
@@ -522,6 +550,114 @@ func TestAdapter_OffsetPagination(t *testing.T) {
 	assert.Equal(t, 3, callCount)
 }
 
+func TestAdapter_OffsetPaginationWithoutPageSize_EmptyPageIsLast(t *testing.T) {
+	t.Parallel()
+
+	// With no page_size the adapter cannot tell a short page; an empty page
+	// past the end must end the walk, or the ingest handler keeps paging.
+	for _, root := range []string{"items", "data.items"} { // streaming and buffered paths
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			items := `[]`
+			if r.URL.Query().Get("page") == "1" {
+				items = `[{"cve": "CVE-2026-0001"}]`
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if root == "items" {
+				fmt.Fprintf(w, `{"items": %s}`, items)
+			} else {
+				fmt.Fprintf(w, `{"data": {"items": %s}}`, items)
+			}
+		}))
+
+		cfg := &Config{
+			Name: "offset-feed", URL: srv.URL, Format: "json", RateLimit: 100, Timeout: "5s",
+			Pagination: PaginationConfig{Type: "offset", PageParam: "page"},
+			Mapping:    MappingConfig{Root: root, Fields: map[string]string{"cve_id": "cve"}},
+		}
+		adapter := NewAdapter(cfg, srv.Client())
+		r1, err := adapter.Fetch(context.Background(), nil)
+		require.NoError(t, err, root)
+		assert.Len(t, r1.Patches, 1, root)
+		assert.False(t, r1.LastPage, root)
+
+		r2, err := adapter.Fetch(context.Background(), r1.NextCursor)
+		require.NoError(t, err, root)
+		assert.Empty(t, r2.Patches, root)
+		assert.True(t, r2.LastPage, root)
+		srv.Close()
+	}
+}
+
+// Every run reads the whole feed from its first page: the last page of one run
+// leaves no position for the next, whichever way the feed marks its end.
+func TestAdapter_PaginationRestartsAfterTheLastPage(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		pagination PaginationConfig
+		// pastEnd is the body of a page after the last record.
+		pastEnd string
+	}{
+		{"short page", PaginationConfig{Type: "offset", PageParam: "page", PageSize: 2}, `{"items": [], "data": {"items": []}}`},
+		{"empty page", PaginationConfig{Type: "offset", PageParam: "page"}, `{"items": [], "data": {"items": []}}`},
+		{"page without the root array", PaginationConfig{Type: "offset", PageParam: "page"}, `{"message": "no such page"}`},
+		{"cursor to a page without the root array", PaginationConfig{Type: "cursor", CursorParam: "page", CursorPath: "next"}, `{"message": "no such page"}`},
+	}
+	pages := map[string]string{
+		"1": `{"cve": "CVE-2026-0001"}, {"cve": "CVE-2026-0002"}`,
+		"2": `{"cve": "CVE-2026-0003"}`,
+	}
+	for _, tt := range tests {
+		for _, root := range []string{"items", "data.items"} { // streaming and buffered paths
+			t.Run(tt.name+" "+root, func(t *testing.T) {
+				t.Parallel()
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					page := r.URL.Query().Get("page")
+					if page == "" {
+						page = "1"
+					}
+					items, ok := pages[page]
+					if !ok {
+						fmt.Fprint(w, tt.pastEnd)
+						return
+					}
+					n, err := strconv.Atoi(page)
+					if err != nil {
+						t.Errorf("page = %q", page)
+					}
+					fmt.Fprintf(w, `{"next": "%d", "items": [%s], "data": {"items": [%s]}}`, n+1, items, items)
+				}))
+				defer srv.Close()
+				adapter := NewAdapter(&Config{
+					Name: "restart-feed", URL: srv.URL, Format: "json", RateLimit: 1000, Timeout: "5s",
+					Pagination: tt.pagination,
+					Mapping:    MappingConfig{Root: root, Fields: map[string]string{"cve_id": "cve"}},
+				}, srv.Client())
+
+				var cursor json.RawMessage
+				for run := 1; run <= 2; run++ {
+					var got []string
+					for page := 1; ; page++ {
+						require.LessOrEqual(t, page, 3, "run %d does not end", run)
+						result, err := adapter.Fetch(context.Background(), cursor)
+						require.NoError(t, err)
+						for _, p := range result.Patches {
+							got = append(got, p.CVEID)
+						}
+						cursor = result.NextCursor
+						if result.LastPage {
+							break
+						}
+					}
+					assert.Equal(t, []string{"CVE-2026-0001", "CVE-2026-0002", "CVE-2026-0003"}, got, "run %d", run)
+				}
+			})
+		}
+	}
+}
+
 func TestAdapter_OffsetPagination_FilteredRecordsDontAffectLastPage(t *testing.T) {
 	t.Parallel()
 
@@ -547,7 +683,9 @@ func TestAdapter_OffsetPagination_FilteredRecordsDontAffectLastPage(t *testing.T
 				{"cve": "CVE-2026-0004"}
 			]}`)
 		default:
-			t.Fatalf("unexpected call %d", callCount)
+			t.Errorf("unexpected call %d", callCount)
+			http.Error(w, "unexpected call", http.StatusInternalServerError)
+			return
 		}
 	}))
 	defer srv.Close()
@@ -594,7 +732,9 @@ func TestAdapter_CursorPagination(t *testing.T) {
 		case "cursor-abc":
 			fmt.Fprint(w, `{"items": [{"cve": "CVE-2026-4002"}], "meta": {"next": ""}}`)
 		default:
-			t.Fatalf("unexpected cursor: %s", after)
+			t.Errorf("unexpected cursor: %s", after)
+			http.Error(w, "unexpected cursor", http.StatusInternalServerError)
+			return
 		}
 	}))
 	defer srv.Close()
@@ -759,9 +899,7 @@ func TestAdapter_AuthEnvVarUnset(t *testing.T) {
 
 	// Capture slog output so the expected WARN doesn't leak to test output.
 	var logBuf bytes.Buffer
-	oldLogger := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
-	t.Cleanup(func() { slog.SetDefault(oldLogger) })
+	defaultlog.Replace(t, slog.NewTextHandler(&logBuf, nil))
 
 	var gotAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1043,7 +1181,9 @@ func TestAdapter_FetchJSON_StreamingWithCursorPagination(t *testing.T) {
 		case "abc123":
 			fmt.Fprint(w, `{"next_cursor": "", "results": [{"cve": "CVE-2026-8005"}]}`)
 		default:
-			t.Fatalf("unexpected cursor: %s", after)
+			t.Errorf("unexpected cursor: %s", after)
+			http.Error(w, "unexpected cursor", http.StatusInternalServerError)
+			return
 		}
 	}))
 	defer srv.Close()
@@ -1118,7 +1258,9 @@ func TestAdapter_FetchJSON_StreamingCursorBeforeArray(t *testing.T) {
 		case "page2tok":
 			fmt.Fprint(w, `{"next_cursor": "", "results": [{"cve": "CVE-2026-8007"}]}`)
 		default:
-			t.Fatalf("unexpected cursor: %s", after)
+			t.Errorf("unexpected cursor: %s", after)
+			http.Error(w, "unexpected cursor", http.StatusInternalServerError)
+			return
 		}
 	}))
 	defer srv.Close()
@@ -1150,4 +1292,68 @@ func TestAdapter_FetchJSON_StreamingCursorBeforeArray(t *testing.T) {
 	require.Len(t, r2.Patches, 1)
 	assert.Equal(t, "CVE-2026-8007", r2.Patches[0].CVEID)
 	assert.True(t, r2.LastPage, "empty cursor → last page")
+}
+
+// A record whose CVE ID is malformed is left out with one warning a page, which names a
+// few of the IDs, and is counted for the feed handler. A record with no CVE ID is ordinary
+// in a feed that also lists other advisories and is not reported. Both ways of reading a
+// body do the same.
+func TestAdapter_ReportsMalformedCVEIDs(t *testing.T) {
+	longID := "CVE-2026-" + strings.Repeat("9", 5000)
+	records := `[{"cve": "CVE-2026-0001"}, {"cve": "CVE-2026-X1"}, {"cve": ""}, {"note": "no ID"}, {"cve": "` + longID + `"},
+		{"cve": {"id": "CVE-2026-X3"}}, {"cve": "X4"}, {"cve": "X5"}, {"cve": "X6"}, {"cve": "X7"}, {"cve": "CVE-2026-0002"}]`
+	for _, tc := range []struct{ name, root, body string }{
+		{"streamed", "items", `{"items": ` + records + `}`},
+		{"buffered", "data.items", `{"data": {"items": ` + records + `}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			defaultlog.Replace(t, slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, tc.body)
+			}))
+			defer srv.Close()
+
+			result, err := NewAdapter(&Config{
+				Name: "custom", URL: srv.URL, Format: "json", RateLimit: 100, Timeout: "5s",
+				Mapping: MappingConfig{Root: tc.root, Fields: map[string]string{"cve_id": "cve"}},
+			}, srv.Client()).Fetch(context.Background(), nil)
+			require.NoError(t, err)
+			require.Len(t, result.Patches, 2)
+			assert.Equal(t, 7, result.MalformedIDs)
+
+			var warning struct {
+				Msg     string   `json:"msg"`
+				Feed    string   `json:"feed"`
+				Records int      `json:"records"`
+				CVEIDs  []string `json:"cve_ids"`
+			}
+			require.NoError(t, json.Unmarshal(logs.Bytes(), &warning), "want one warning, got: %s", logs.String())
+			assert.Equal(t, "generic feed: records with a malformed CVE ID left out", warning.Msg)
+			assert.Equal(t, "custom", warning.Feed)
+			assert.Equal(t, 7, warning.Records)
+			assert.Equal(t, []string{"CVE-2026-X1", longID[:64] + "…", `{"id": "CVE-2026-X3"}`, "X4", "X5"}, warning.CVEIDs)
+		})
+	}
+}
+
+// A page without a malformed ID logs nothing.
+func TestAdapter_NoWarningWithoutMalformedCVEIDs(t *testing.T) {
+	var logs bytes.Buffer
+	defaultlog.Replace(t, slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"items": [{"cve": "CVE-2026-0001"}, {"cve": ""}, {"note": "no ID"}]}`)
+	}))
+	defer srv.Close()
+
+	result, err := NewAdapter(&Config{
+		Name: "custom", URL: srv.URL, Format: "json", RateLimit: 100, Timeout: "5s",
+		Mapping: MappingConfig{Root: "items", Fields: map[string]string{"cve_id": "cve"}},
+	}, srv.Client()).Fetch(context.Background(), nil)
+	require.NoError(t, err)
+	assert.Len(t, result.Patches, 1)
+	assert.Zero(t, result.MalformedIDs)
+	assert.Empty(t, logs.String())
 }

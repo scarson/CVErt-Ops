@@ -53,7 +53,7 @@ func newExpandAPIFixture(t *testing.T) *expandAPIFixture {
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
-	if _, err := db.CreateAPIKey(ctx, org.ID, owner.ID, hash, "poller", "viewer", sql.NullTime{}); err != nil {
+	if _, err := db.CreateAPIKey(ctx, org.ID, owner.ID, hash, "poller", "viewer", "full", sql.NullTime{}); err != nil {
 		t.Fatalf("create key: %v", err)
 	}
 
@@ -79,6 +79,9 @@ func newExpandAPIFixture(t *testing.T) *expandAPIFixture {
 	if err != nil {
 		t.Fatalf("create item: %v", err)
 	}
+	if item == nil {
+		t.Fatal("create item: no item added: the watchlist is not live")
+	}
 	rule, err := db.CreateAlertRule(ctx, org.ID, store.CreateAlertRuleParams{
 		Name:         "Python deps",
 		Logic:        "and",
@@ -89,7 +92,7 @@ func newExpandAPIFixture(t *testing.T) *expandAPIFixture {
 	if err != nil {
 		t.Fatalf("create rule: %v", err)
 	}
-	if _, err := db.InsertAlertEvent(ctx, org.ID, rule.ID, expandCVEID, "hash-1", false); err != nil {
+	if _, _, err := db.RecordAlertEvent(ctx, org.ID, rule.ID, expandCVEID, "hash-1", testutil.FirePayload(expandCVEID), nil); err != nil {
 		t.Fatalf("insert event: %v", err)
 	}
 

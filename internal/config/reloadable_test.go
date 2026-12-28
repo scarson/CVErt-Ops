@@ -3,7 +3,9 @@
 package config
 
 import (
+	"bytes"
 	"encoding/hex"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +14,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scarson/cvert-ops/internal/testutil/defaultlog"
 )
 
 func TestLoadFromSecretsFile_ValidFile(t *testing.T) {
@@ -113,6 +117,37 @@ func TestLoadFromSecretsFile_InvalidSSOKey(t *testing.T) {
 	}
 }
 
+// TestLoadFromSecretsFile_RefusesZeroSSOKeys covers the all-zero key, which the
+// code reads as "no key": a reload must not install it as either key.
+func TestLoadFromSecretsFile_RefusesZeroSSOKeys(t *testing.T) {
+	zero := strings.Repeat("0", 64)
+	for _, name := range []string{"SSO_ENCRYPTION_KEY", "SSO_ENCRYPTION_KEY_PREVIOUS"} {
+		path := writeTemp(t, name+"="+zero)
+		_, err := LoadFromSecretsFile(path, nil)
+		if err == nil || !strings.Contains(err.Error(), name+" is all zeros") {
+			t.Errorf("%s all zeros: err = %v, want the all-zeros refusal", name, err)
+		}
+	}
+}
+
+// TestLoadFromConfig_IgnoresZeroSSOKeys covers the startup values: an
+// all-zero key is logged and not installed, as an invalid key is.
+func TestLoadFromConfig_IgnoresZeroSSOKeys(t *testing.T) {
+	zero := strings.Repeat("0", 64)
+	var logs bytes.Buffer
+	defaultlog.Replace(t, slog.NewTextHandler(&logs, nil))
+
+	rc := LoadFromConfig(&Config{SSOEncryptionKey: zero, SSOEncryptionKeyPrevious: zero}) //nolint:exhaustruct // test: only the keys
+	if rc.SSOEncryptionKey != ([32]byte{}) || rc.SSOEncryptionKeyPrev != ([32]byte{}) {
+		t.Errorf("keys = (%x, %x), want zero", rc.SSOEncryptionKey, rc.SSOEncryptionKeyPrev)
+	}
+	for _, name := range []string{"SSO_ENCRYPTION_KEY is all zeros", "SSO_ENCRYPTION_KEY_PREVIOUS is all zeros"} {
+		if !strings.Contains(logs.String(), name) {
+			t.Errorf("logs do not report %q:\n%s", name, logs.String())
+		}
+	}
+}
+
 func TestLoadFromSecretsFile_SSOKeyWrongLength(t *testing.T) {
 	// Valid hex but only 16 bytes (32 hex chars), not 32 bytes.
 	content := "SSO_ENCRYPTION_KEY=" + strings.Repeat("ab", 16)
@@ -157,6 +192,23 @@ func TestLoadFromSecretsFile_InvalidSIEMFormat(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "SIEM_SYSLOG_FORMAT") {
 		t.Errorf("error should mention SIEM_SYSLOG_FORMAT: %v", err)
+	}
+}
+
+func TestLoadFromSecretsFile_InvalidSyslogAddr(t *testing.T) {
+	for _, addr := range []string{"splunk:514", "http://splunk:514", "tcp://splunk"} {
+		_, err := LoadFromSecretsFile(writeTemp(t, "SIEM_SYSLOG_ADDR="+addr), nil)
+		if err == nil || !strings.Contains(err.Error(), "SIEM_SYSLOG_ADDR") {
+			t.Errorf("SIEM_SYSLOG_ADDR=%s: err = %v, want one naming SIEM_SYSLOG_ADDR", addr, err)
+		}
+	}
+	// An empty value turns forwarding off.
+	rc, err := LoadFromSecretsFile(writeTemp(t, "SIEM_SYSLOG_ADDR="), &ReloadableConfig{SIEMSyslogAddr: "udp://splunk:514"})
+	if err != nil {
+		t.Fatalf("empty SIEM_SYSLOG_ADDR: %v", err)
+	}
+	if rc.SIEMSyslogAddr != "" {
+		t.Errorf("SIEMSyslogAddr = %q, want empty", rc.SIEMSyslogAddr)
 	}
 }
 
@@ -362,4 +414,38 @@ func writeTemp(t *testing.T, content string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// TestLoadFromSecretsFile_RefusesUnreadableLines covers a file cut off in the middle of a
+// line and a line with the wrong separator. Skipping such a line would make a reload treat
+// the setting as removed, which for JWT_SECRET_PREVIOUS signs users out. The error must not
+// repeat the line, which may hold a secret.
+func TestLoadFromSecretsFile_RefusesUnreadableLines(t *testing.T) {
+	const current = "JWT_SECRET=current-secret-that-is-at-least-32-bytes\n"
+	for _, line := range []string{"JWT_SECRET_PREV", "JWT_SECRET_PREVIOUS: previous-secret-that-is-at-least-32-bytes", "=value"} {
+		_, err := LoadFromSecretsFile(writeTemp(t, "# secrets\n"+current+line), nil)
+		if err == nil || !strings.Contains(err.Error(), "line 3") {
+			t.Errorf("%q: err = %v, want one naming line 3", line, err)
+			continue
+		}
+		if strings.Contains(err.Error(), "previous-secret") {
+			t.Errorf("error %q repeats the line", err)
+		}
+	}
+}
+
+func TestLoadFromSecretsFile_PortsOutOfRange(t *testing.T) {
+	for _, line := range []string{"SMTP_PORT=0", "SMTP_PORT=-25", "SMTP_PORT=65536", "SIEM_SYSLOG_ADDR=tcp://splunk:65536", "SIEM_SYSLOG_ADDR=udp://splunk:0"} {
+		name, _, _ := strings.Cut(line, "=")
+		if _, err := LoadFromSecretsFile(writeTemp(t, line), nil); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s: err = %v, want one naming %s", line, err, name)
+		}
+	}
+}
+
+func TestParseSyslogAddr_IPv6(t *testing.T) {
+	network, hostPort, err := ParseSyslogAddr("tcp://[2001:db8::1]:6514")
+	if err != nil || network != "tcp" || hostPort != "[2001:db8::1]:6514" {
+		t.Errorf("got %q, %q, %v", network, hostPort, err)
+	}
 }

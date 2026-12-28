@@ -5,6 +5,11 @@ package store_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"math"
+	"reflect"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,21 +26,171 @@ func TestIncrementAIUsage_CreatesAndIncrements(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "AIUsageOrg1")
 
 	// First call creates the row with count=1.
-	count, err := s.IncrementAIUsage(ctx, org.ID, "nl_search")
-	if err != nil {
-		t.Fatalf("IncrementAIUsage (first): %v", err)
-	}
-	if count != 1 {
-		t.Errorf("count after first increment = %d, want 1", count)
+	day := mustCountAIUsage(t, s.Store, org.ID, "nl_search", 2)
+	if got := aiUsageCount(t, s, org.ID, "nl_search", day); got != 1 {
+		t.Errorf("count after first increment = %d, want 1", got)
 	}
 
 	// Second call increments to 2.
-	count, err = s.IncrementAIUsage(ctx, org.ID, "nl_search")
-	if err != nil {
-		t.Fatalf("IncrementAIUsage (second): %v", err)
+	mustCountAIUsage(t, s.Store, org.ID, "nl_search", 2)
+	if got := aiUsageCount(t, s, org.ID, "nl_search", day); got != 2 {
+		t.Errorf("count after second increment = %d, want 2", got)
 	}
-	if count != 2 {
-		t.Errorf("count after second increment = %d, want 2", count)
+}
+
+func TestIncrementAIUsage_StopsAtTheLimit(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "AIUsageLimitOrg")
+
+	// The steps run in order on one counter: the limit can change between requests.
+	steps := []struct {
+		limit       int
+		wantCounted bool
+		wantCount   int
+	}{
+		{0, false, 0},          // no row yet, and none is made
+		{1, true, 1},           // first request of the day
+		{1, false, 1},          // at the limit
+		{2, true, 2},           // raised
+		{1, false, 2},          // lowered below the count
+		{0, false, 2},          // switched off
+		{-1, true, 3},          // unlimited
+		{-7, true, 4},          // every negative limit is unlimited
+		{4, false, 4},          // limited again
+		{math.MaxInt, true, 5}, // wider than the count's column
+	}
+	for i, step := range steps {
+		_, counted, err := s.AppStore.IncrementAIUsage(ctx, org.ID, "summarize", step.limit)
+		if err != nil {
+			t.Fatalf("step %d: IncrementAIUsage(limit %d): %v", i, step.limit, err)
+		}
+		if counted != step.wantCounted {
+			t.Errorf("step %d: limit %d counted = %v, want %v", i, step.limit, counted, step.wantCounted)
+		}
+		var rows, count int
+		if err := s.DB().QueryRowContext(ctx,
+			"SELECT count(*), COALESCE(SUM(count), 0) FROM ai_usage_counters WHERE org_id = $1", org.ID).Scan(&rows, &count); err != nil {
+			t.Fatalf("read usage: %v", err)
+		}
+		if count != step.wantCount || (step.wantCount == 0) != (rows == 0) {
+			t.Errorf("step %d: %d rows with count %d, want count %d", i, rows, count, step.wantCount)
+		}
+	}
+}
+
+func TestIncrementAIUsage_ConcurrentRequestsStopAtTheLimit(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "AIUsageConcurrentOrg")
+
+	const limit, requests = 5, 20
+	var countedTotal atomic.Int32
+	var wg sync.WaitGroup
+	for range requests {
+		wg.Go(func() {
+			_, counted, err := s.IncrementAIUsage(ctx, org.ID, "nl_search", limit)
+			if err != nil {
+				t.Errorf("IncrementAIUsage: %v", err)
+			}
+			if counted {
+				countedTotal.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if got := countedTotal.Load(); got != limit {
+		t.Errorf("%d of %d requests counted, want %d", got, requests, limit)
+	}
+}
+
+// TestIncrementAIUsage_CountsOnTheUTCDay sets the database's time zone to one whose date
+// differs from the UTC date at the time of the test.
+func TestIncrementAIUsage_CountsOnTheUTCDay(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "AIUsageUTCOrg")
+
+	zone := "Etc/GMT+12" // 12 hours behind UTC
+	if time.Now().UTC().Hour() >= 12 {
+		zone = "Etc/GMT-14" // 14 hours ahead of UTC
+	}
+	if _, err := s.DB().ExecContext(ctx, fmt.Sprintf(`DO $$ BEGIN
+		EXECUTE format('ALTER DATABASE %%I SET timezone = %%L', current_database(), '%s'); END $$`, zone)); err != nil {
+		t.Fatalf("set the database time zone: %v", err)
+	}
+	s.Pool().Reset() // connections opened from here on use the zone
+
+	var local, utcBefore string
+	if err := s.DB().QueryRowContext(ctx,
+		"SELECT CURRENT_DATE::text, (now() AT TIME ZONE 'UTC')::date::text").Scan(&local, &utcBefore); err != nil {
+		t.Fatalf("read the dates: %v", err)
+	}
+	if local == utcBefore {
+		t.Fatalf("the date is %s in %s and in UTC, so the test shows nothing", local, zone)
+	}
+	day := mustCountAIUsage(t, s.Store, org.ID, "nl_search", 1)
+	// A test that runs across midnight UTC may see the day after utcBefore.
+	if got, utcAfter := day.Format(time.DateOnly), time.Now().UTC().Format(time.DateOnly); got != utcBefore && got != utcAfter {
+		t.Errorf("counted on %s, want the UTC date %s", got, utcBefore)
+	}
+
+	// The returned day finds the row again.
+	if err := s.UpdateAIUsageTokens(ctx, org.ID, "nl_search", day, 4, 2); err != nil {
+		t.Fatalf("UpdateAIUsageTokens: %v", err)
+	}
+	if in, out := aiTokenTotals(t, s, org.ID, "nl_search"); in != 4 || out != 2 {
+		t.Errorf("tokens = %d in, %d out; want 4 and 2", in, out)
+	}
+	if err := s.DecrementAIUsage(ctx, org.ID, "nl_search", day); err != nil {
+		t.Fatalf("DecrementAIUsage: %v", err)
+	}
+	if got := aiUsageCount(t, s, org.ID, "nl_search", day); got != 0 {
+		t.Errorf("count after the decrement = %d, want 0", got)
+	}
+}
+
+// TestAIUsage_ADayDoesNotTouchAnother covers a request counted before midnight and recorded
+// after it, and a limit reached yesterday.
+func TestAIUsage_ADayDoesNotTouchAnother(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "AIUsageDaysOrg")
+
+	today := mustCountAIUsage(t, s.Store, org.ID, "nl_search", 2)
+	yesterday := today.AddDate(0, 0, -1)
+	if _, err := s.DB().ExecContext(ctx,
+		"INSERT INTO ai_usage_counters (org_id, feature, date, count) VALUES ($1, 'nl_search', $2, 2)", org.ID, yesterday); err != nil {
+		t.Fatalf("seed yesterday's usage: %v", err)
+	}
+
+	if err := s.AppStore.DecrementAIUsage(ctx, org.ID, "nl_search", yesterday); err != nil {
+		t.Fatalf("DecrementAIUsage: %v", err)
+	}
+	if err := s.AppStore.UpdateAIUsageTokens(ctx, org.ID, "nl_search", yesterday, 9, 8); err != nil {
+		t.Fatalf("UpdateAIUsageTokens: %v", err)
+	}
+	mustCountAIUsage(t, s.AppStore, org.ID, "nl_search", 2)
+
+	for _, want := range []struct {
+		day           time.Time
+		count, tokens int
+	}{{yesterday, 1, 17}, {today, 2, 0}} {
+		if got := aiUsageCount(t, s, org.ID, "nl_search", want.day); got != want.count {
+			t.Errorf("count on %s = %d, want %d", want.day.Format(time.DateOnly), got, want.count)
+		}
+		var tokens int
+		if err := s.DB().QueryRowContext(ctx,
+			"SELECT input_tokens + output_tokens FROM ai_usage_counters WHERE org_id = $1 AND date = $2", org.ID, want.day).Scan(&tokens); err != nil {
+			t.Fatalf("read tokens: %v", err)
+		}
+		if tokens != want.tokens {
+			t.Errorf("tokens on %s = %d, want %d", want.day.Format(time.DateOnly), tokens, want.tokens)
+		}
 	}
 }
 
@@ -47,22 +202,16 @@ func TestIncrementAIUsage_SeparateFeatures(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "AIUsageOrg2")
 
 	// Increment nl_search twice.
-	s.IncrementAIUsage(ctx, org.ID, "nl_search") //nolint:gosec,errcheck // G104: first increment is a setup step
-	count, err := s.IncrementAIUsage(ctx, org.ID, "nl_search")
-	if err != nil {
-		t.Fatalf("IncrementAIUsage nl_search: %v", err)
-	}
-	if count != 2 {
-		t.Errorf("nl_search count = %d, want 2", count)
+	mustCountAIUsage(t, s.Store, org.ID, "nl_search", 2)
+	day := mustCountAIUsage(t, s.Store, org.ID, "nl_search", 2)
+	if got := aiUsageCount(t, s, org.ID, "nl_search", day); got != 2 {
+		t.Errorf("nl_search count = %d, want 2", got)
 	}
 
 	// Increment summarize once — independent counter.
-	count, err = s.IncrementAIUsage(ctx, org.ID, "summarize")
-	if err != nil {
-		t.Fatalf("IncrementAIUsage summarize: %v", err)
-	}
-	if count != 1 {
-		t.Errorf("summarize count = %d, want 1", count)
+	day = mustCountAIUsage(t, s.Store, org.ID, "summarize", 1)
+	if got := aiUsageCount(t, s, org.ID, "summarize", day); got != 1 {
+		t.Errorf("summarize count = %d, want 1", got)
 	}
 }
 
@@ -74,28 +223,16 @@ func TestDecrementAIUsage_FloorsAtZero(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "AIUsageOrg3")
 
 	// Create a row with count=1.
-	_, err := s.IncrementAIUsage(ctx, org.ID, "nl_search")
-	if err != nil {
-		t.Fatalf("IncrementAIUsage: %v", err)
-	}
+	day := mustCountAIUsage(t, s.Store, org.ID, "nl_search", 1)
 
-	// Decrement to 0.
-	if err := s.DecrementAIUsage(ctx, org.ID, "nl_search"); err != nil {
-		t.Fatalf("DecrementAIUsage (to 0): %v", err)
-	}
-
-	// Decrement again — should stay at 0 (GREATEST floor).
-	if err := s.DecrementAIUsage(ctx, org.ID, "nl_search"); err != nil {
-		t.Fatalf("DecrementAIUsage (below 0): %v", err)
-	}
-
-	// Increment to verify count is 1, proving it was at 0.
-	count, err := s.IncrementAIUsage(ctx, org.ID, "nl_search")
-	if err != nil {
-		t.Fatalf("IncrementAIUsage (after decrement): %v", err)
-	}
-	if count != 1 {
-		t.Errorf("count after decrement+increment = %d, want 1", count)
+	// Decrement to 0, then again — should stay at 0 (GREATEST floor).
+	for range 2 {
+		if err := s.DecrementAIUsage(ctx, org.ID, "nl_search", day); err != nil {
+			t.Fatalf("DecrementAIUsage: %v", err)
+		}
+		if got := aiUsageCount(t, s, org.ID, "nl_search", day); got != 0 {
+			t.Errorf("count after a decrement = %d, want 0", got)
+		}
 	}
 }
 
@@ -103,27 +240,96 @@ func TestUpdateAIUsageTokens(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
-
 	org := s.MustCreateOrg(t, ctx, "AIUsageOrg4")
 
 	// IncrementAIUsage creates the row (count=1, tokens=0).
-	_, err := s.IncrementAIUsage(ctx, org.ID, "summarize")
-	if err != nil {
-		t.Fatalf("IncrementAIUsage: %v", err)
-	}
+	day := mustCountAIUsage(t, s.Store, org.ID, "summarize", 1)
 
 	// Add token counts.
-	if err := s.UpdateAIUsageTokens(ctx, org.ID, "summarize", 100, 50); err != nil {
+	if err := s.UpdateAIUsageTokens(ctx, org.ID, "summarize", day, 100, 50); err != nil {
 		t.Fatalf("UpdateAIUsageTokens: %v", err)
 	}
 
 	// Add more tokens — should accumulate.
-	if err := s.UpdateAIUsageTokens(ctx, org.ID, "summarize", 200, 150); err != nil {
+	if err := s.UpdateAIUsageTokens(ctx, org.ID, "summarize", day, 200, 150); err != nil {
 		t.Fatalf("UpdateAIUsageTokens (second): %v", err)
 	}
 
-	// No direct way to read tokens from store methods, but if no error, the update succeeded.
-	// The DB constraint validates non-negative values.
+	// No store method reads tokens back, so read the counter row directly.
+	if in, out := aiTokenTotals(t, s, org.ID, "summarize"); in != 300 || out != 200 {
+		t.Errorf("tokens = %d in, %d out; want 300 and 200", in, out)
+	}
+}
+
+// mustCountAIUsage counts one request that limit must allow, and returns its day.
+func mustCountAIUsage(t *testing.T, s *store.Store, orgID uuid.UUID, feature string, limit int) time.Time {
+	t.Helper()
+	day, counted, err := s.IncrementAIUsage(context.Background(), orgID, feature, limit)
+	if err != nil {
+		t.Fatalf("IncrementAIUsage: %v", err)
+	}
+	if !counted {
+		t.Fatalf("IncrementAIUsage(limit %d) refused the request", limit)
+	}
+	return day
+}
+
+// aiUsageCount reads an org's request count for a feature and day through the superuser
+// connection.
+func aiUsageCount(t *testing.T, s *testutil.TestDB, orgID uuid.UUID, feature string, day time.Time) int {
+	t.Helper()
+	var count int
+	if err := s.DB().QueryRowContext(context.Background(),
+		"SELECT count FROM ai_usage_counters WHERE org_id = $1 AND feature = $2 AND date = $3",
+		orgID, feature, day).Scan(&count); err != nil {
+		t.Fatalf("read usage count: %v", err)
+	}
+	return count
+}
+
+// aiTokenTotals reads the token totals of an org's usage counter row for a feature
+// through the superuser connection.
+func aiTokenTotals(t *testing.T, s *testutil.TestDB, orgID uuid.UUID, feature string) (input, output int) {
+	t.Helper()
+	if err := s.DB().QueryRowContext(context.Background(),
+		"SELECT input_tokens, output_tokens FROM ai_usage_counters WHERE org_id = $1 AND feature = $2",
+		orgID, feature).Scan(&input, &output); err != nil {
+		t.Fatalf("read token totals: %v", err)
+	}
+	return input, output
+}
+
+// aiRequestLogRow is the stored part of an AI request log entry that the tests check.
+type aiRequestLogRow struct {
+	Feature, InputHash, Status, ErrorType string
+	CacheHit                              bool
+	InputTokens, OutputTokens             int
+}
+
+// aiRequestLogRows reads an org's AI request log rows, ordered by input hash,
+// through the superuser connection. A token count that is NULL reads as -1.
+func aiRequestLogRows(t *testing.T, s *testutil.TestDB, orgID uuid.UUID) []aiRequestLogRow {
+	t.Helper()
+	rows, err := s.DB().QueryContext(context.Background(), `
+		SELECT feature, input_hash, status, coalesce(error_type, ''), cache_hit,
+		       coalesce(input_tokens, -1), coalesce(output_tokens, -1)
+		FROM ai_request_log WHERE org_id = $1 ORDER BY input_hash`, orgID)
+	if err != nil {
+		t.Fatalf("read AI request log: %v", err)
+	}
+	defer rows.Close() //nolint:errcheck // read-only query in a test
+	var out []aiRequestLogRow
+	for rows.Next() {
+		var r aiRequestLogRow
+		if err := rows.Scan(&r.Feature, &r.InputHash, &r.Status, &r.ErrorType, &r.CacheHit, &r.InputTokens, &r.OutputTokens); err != nil {
+			t.Fatalf("scan AI request log: %v", err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read AI request log: %v", err)
+	}
+	return out
 }
 
 func TestGetAIQuotaOverride_NotFound(t *testing.T) {
@@ -364,6 +570,37 @@ func TestPutAICache_Upsert(t *testing.T) {
 	}
 }
 
+// DeleteAICache removes the answer it is given, whatever its formatting, and no other: not
+// one that has replaced it, nor another org's.
+func TestDeleteAICache_RemovesOnlyTheGivenAnswer(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org, other := s.MustCreateOrg(t, ctx, "AICacheDelete"), s.MustCreateOrg(t, ctx, "AICacheDeleteOther")
+	for _, id := range []uuid.UUID{org.ID, other.ID} {
+		if err := s.PutAICache(ctx, id, "nl_search", "v1", "hash", json.RawMessage(`{"a":1,"b":2}`), time.Hour); err != nil {
+			t.Fatalf("PutAICache: %v", err)
+		}
+	}
+	for _, step := range []struct {
+		response string
+		cached   bool // whether the org's answer is there afterwards
+	}{
+		{`{"a":1,"b":3}`, true},
+		{`{ "b": 2, "a": 1 }`, false},
+	} {
+		if err := s.AppStore.DeleteAICache(ctx, org.ID, "nl_search", "v1", "hash", json.RawMessage(step.response)); err != nil {
+			t.Fatalf("DeleteAICache: %v", err)
+		}
+		if _, found, err := s.GetAICache(ctx, org.ID, "nl_search", "v1", "hash"); err != nil || found != step.cached {
+			t.Errorf("after deleting %s: found = %t, err = %v, want found %t", step.response, found, err, step.cached)
+		}
+	}
+	if _, found, err := s.GetAICache(ctx, other.ID, "nl_search", "v1", "hash"); err != nil || !found {
+		t.Errorf("the other org's answer: found = %t, err = %v, want it kept", found, err)
+	}
+}
+
 func TestGetAICache_DifferentPromptVersion(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -446,6 +683,15 @@ func TestInsertAIRequestLog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InsertAIRequestLog (cache hit): %v", err)
 	}
+
+	want := []aiRequestLogRow{
+		{Feature: "nl_search", InputHash: "abc123", Status: "success", InputTokens: 100, OutputTokens: 50},
+		{Feature: "summarize", InputHash: "def456", Status: "error", ErrorType: "rate_limited"},
+		{Feature: "nl_search", InputHash: "ghi789", Status: "success", CacheHit: true},
+	}
+	if got := aiRequestLogRows(t, s, org.ID); !reflect.DeepEqual(got, want) {
+		t.Errorf("request log = %+v, want %+v", got, want)
+	}
 }
 
 func TestAIUsage_OrgIsolation(t *testing.T) {
@@ -456,22 +702,38 @@ func TestAIUsage_OrgIsolation(t *testing.T) {
 	org1 := s.MustCreateOrg(t, ctx, "AIIsoOrg1")
 	org2 := s.MustCreateOrg(t, ctx, "AIIsoOrg2")
 
-	// Increment org1's counter.
-	count, err := s.IncrementAIUsage(ctx, org1.ID, "nl_search")
-	if err != nil {
-		t.Fatalf("IncrementAIUsage org1: %v", err)
-	}
-	if count != 1 {
-		t.Errorf("org1 count = %d, want 1", count)
-	}
+	// Reach the limit with org1's counter.
+	day := mustCountAIUsage(t, s.Store, org1.ID, "nl_search", 1)
 
 	// Org2's counter is independent.
-	count, err = s.IncrementAIUsage(ctx, org2.ID, "nl_search")
-	if err != nil {
-		t.Fatalf("IncrementAIUsage org2: %v", err)
+	mustCountAIUsage(t, s.Store, org2.ID, "nl_search", 1)
+	for name, org := range map[string]uuid.UUID{"org1": org1.ID, "org2": org2.ID} {
+		if got := aiUsageCount(t, s, org, "nl_search", day); got != 1 {
+			t.Errorf("%s count = %d, want 1", name, got)
+		}
 	}
-	if count != 1 {
-		t.Errorf("org2 count = %d, want 1 (independent from org1)", count)
+
+	// A refund and token counts of org1 change neither org2's counter nor org1's other feature.
+	mustCountAIUsage(t, s.Store, org1.ID, "summarize", 1)
+	if err := s.DecrementAIUsage(ctx, org1.ID, "nl_search", day); err != nil {
+		t.Fatalf("DecrementAIUsage: %v", err)
+	}
+	if err := s.UpdateAIUsageTokens(ctx, org1.ID, "nl_search", day, 9, 8); err != nil {
+		t.Fatalf("UpdateAIUsageTokens: %v", err)
+	}
+	for _, want := range []struct {
+		name    string
+		org     uuid.UUID
+		feature string
+		count   int
+		in, out int
+	}{{"org1", org1.ID, "nl_search", 0, 9, 8}, {"org1", org1.ID, "summarize", 1, 0, 0}, {"org2", org2.ID, "nl_search", 1, 0, 0}} {
+		if got := aiUsageCount(t, s, want.org, want.feature, day); got != want.count {
+			t.Errorf("%s %s count after org1's refund = %d, want %d", want.name, want.feature, got, want.count)
+		}
+		if in, out := aiTokenTotals(t, s, want.org, want.feature); in != want.in || out != want.out {
+			t.Errorf("%s %s tokens = %d in, %d out; want %d and %d", want.name, want.feature, in, out, want.in, want.out)
+		}
 	}
 }
 
@@ -511,29 +773,16 @@ func TestIncrementAIUsage_AppStoreRLS(t *testing.T) {
 	org2 := s.MustCreateOrg(t, ctx, "AIUsageRLS2")
 
 	// Increment via AppStore for both orgs.
-	count1, err := s.AppStore.IncrementAIUsage(ctx, org1.ID, "nl_search")
-	if err != nil {
-		t.Fatalf("AppStore.IncrementAIUsage org1: %v", err)
-	}
-	if count1 != 1 {
-		t.Errorf("org1 count = %d, want 1", count1)
-	}
-
-	count2, err := s.AppStore.IncrementAIUsage(ctx, org2.ID, "nl_search")
-	if err != nil {
-		t.Fatalf("AppStore.IncrementAIUsage org2: %v", err)
-	}
-	if count2 != 1 {
-		t.Errorf("org2 count = %d, want 1 (independent from org1)", count2)
-	}
+	day := mustCountAIUsage(t, s.AppStore, org1.ID, "nl_search", 2)
+	mustCountAIUsage(t, s.AppStore, org2.ID, "nl_search", 2)
 
 	// Increment org1 again — should be 2, not 3 (no cross-org contamination).
-	count1, err = s.AppStore.IncrementAIUsage(ctx, org1.ID, "nl_search")
-	if err != nil {
-		t.Fatalf("AppStore.IncrementAIUsage org1 (2nd): %v", err)
+	mustCountAIUsage(t, s.AppStore, org1.ID, "nl_search", 2)
+	if got := aiUsageCount(t, s, org1.ID, "nl_search", day); got != 2 {
+		t.Errorf("org1 count after 2nd increment = %d, want 2", got)
 	}
-	if count1 != 2 {
-		t.Errorf("org1 count after 2nd increment = %d, want 2", count1)
+	if got := aiUsageCount(t, s, org2.ID, "nl_search", day); got != 1 {
+		t.Errorf("org2 count = %d, want 1 (independent from org1)", got)
 	}
 }
 
@@ -545,21 +794,13 @@ func TestDecrementAIUsage_AppStoreRLS(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "AIDecrRLS")
 
 	// Create a row via superuser store, decrement via AppStore.
-	if _, err := s.IncrementAIUsage(ctx, org.ID, "nl_search"); err != nil {
-		t.Fatalf("seed IncrementAIUsage: %v", err)
-	}
+	day := mustCountAIUsage(t, s.Store, org.ID, "nl_search", 1)
 
-	if err := s.AppStore.DecrementAIUsage(ctx, org.ID, "nl_search"); err != nil {
+	if err := s.AppStore.DecrementAIUsage(ctx, org.ID, "nl_search", day); err != nil {
 		t.Fatalf("AppStore.DecrementAIUsage: %v", err)
 	}
-
-	// Verify count is 0 by incrementing back to 1.
-	count, err := s.AppStore.IncrementAIUsage(ctx, org.ID, "nl_search")
-	if err != nil {
-		t.Fatalf("AppStore.IncrementAIUsage after decrement: %v", err)
-	}
-	if count != 1 {
-		t.Errorf("count after decrement+increment = %d, want 1", count)
+	if got := aiUsageCount(t, s, org.ID, "nl_search", day); got != 0 {
+		t.Errorf("count after decrement = %d, want 0", got)
 	}
 }
 
@@ -571,13 +812,16 @@ func TestUpdateAIUsageTokens_AppStoreRLS(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "AITokenRLS")
 
 	// Create usage row first.
-	if _, err := s.IncrementAIUsage(ctx, org.ID, "summarize"); err != nil {
-		t.Fatalf("seed IncrementAIUsage: %v", err)
-	}
+	day := mustCountAIUsage(t, s.Store, org.ID, "summarize", 1)
 
 	// Update tokens via AppStore.
-	if err := s.AppStore.UpdateAIUsageTokens(ctx, org.ID, "summarize", 100, 50); err != nil {
+	if err := s.AppStore.UpdateAIUsageTokens(ctx, org.ID, "summarize", day, 100, 50); err != nil {
 		t.Fatalf("AppStore.UpdateAIUsageTokens: %v", err)
+	}
+
+	// Under RLS an update that matches no row is not an error, so read the row back.
+	if in, out := aiTokenTotals(t, s, org.ID, "summarize"); in != 100 || out != 50 {
+		t.Errorf("tokens = %d in, %d out; want 100 and 50", in, out)
 	}
 }
 
@@ -691,5 +935,10 @@ func TestInsertAIRequestLog_AppStoreRLS(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("AppStore.InsertAIRequestLog: %v", err)
+	}
+
+	want := []aiRequestLogRow{{Feature: "nl_search", InputHash: "rlshash1", Status: "success", InputTokens: 50, OutputTokens: 25}}
+	if got := aiRequestLogRows(t, s, org.ID); !reflect.DeepEqual(got, want) {
+		t.Errorf("request log = %+v, want %+v", got, want)
 	}
 }

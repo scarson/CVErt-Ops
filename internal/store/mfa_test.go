@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"regexp"
 	"strings"
 	"sync"
@@ -400,9 +401,9 @@ func TestRecoveryCode_VerifyValid(t *testing.T) {
 		t.Fatalf("GenerateRecoveryCodes: %v", err)
 	}
 
-	ok, remaining, err := s.VerifyRecoveryCode(ctx, user.ID, codes[0])
+	ok, remaining, err := useRecoveryCode(ctx, s, user.ID, codes[0])
 	if err != nil {
-		t.Fatalf("VerifyRecoveryCode: %v", err)
+		t.Fatalf("useRecoveryCode: %v", err)
 	}
 	if !ok {
 		t.Error("expected verification to succeed")
@@ -428,18 +429,18 @@ func TestRecoveryCode_VerifyUsedCode(t *testing.T) {
 	}
 
 	// Use the code once.
-	ok, _, err := s.VerifyRecoveryCode(ctx, user.ID, codes[0])
+	ok, _, err := useRecoveryCode(ctx, s, user.ID, codes[0])
 	if err != nil {
-		t.Fatalf("VerifyRecoveryCode (first): %v", err)
+		t.Fatalf("useRecoveryCode (first): %v", err)
 	}
 	if !ok {
 		t.Fatal("first verification should succeed")
 	}
 
 	// Second attempt with the same code should fail.
-	ok, remaining, err := s.VerifyRecoveryCode(ctx, user.ID, codes[0])
+	ok, remaining, err := useRecoveryCode(ctx, s, user.ID, codes[0])
 	if err != nil {
-		t.Fatalf("VerifyRecoveryCode (second): %v", err)
+		t.Fatalf("useRecoveryCode (second): %v", err)
 	}
 	if ok {
 		t.Error("expected used code verification to fail")
@@ -464,9 +465,9 @@ func TestRecoveryCode_VerifyWrongCode(t *testing.T) {
 		t.Fatalf("GenerateRecoveryCodes: %v", err)
 	}
 
-	ok, remaining, err := s.VerifyRecoveryCode(ctx, user.ID, "zzzzz-zzzzz")
+	ok, remaining, err := useRecoveryCode(ctx, s, user.ID, "zzzzz-zzzzz")
 	if err != nil {
-		t.Fatalf("VerifyRecoveryCode: %v", err)
+		t.Fatalf("useRecoveryCode: %v", err)
 	}
 	if ok {
 		t.Error("expected wrong code verification to fail")
@@ -495,9 +496,9 @@ func TestRecoveryCode_VerifyCaseDashVariation(t *testing.T) {
 	code := codes[0]
 	uppercaseNoDash := strings.ToUpper(strings.ReplaceAll(code, "-", ""))
 
-	ok, remaining, err := s.VerifyRecoveryCode(ctx, user.ID, uppercaseNoDash)
+	ok, remaining, err := useRecoveryCode(ctx, s, user.ID, uppercaseNoDash)
 	if err != nil {
-		t.Fatalf("VerifyRecoveryCode: %v", err)
+		t.Fatalf("useRecoveryCode: %v", err)
 	}
 	if !ok {
 		t.Errorf("expected uppercase/no-dash %q to match code %q", uppercaseNoDash, code)
@@ -526,18 +527,26 @@ func TestRecoveryCode_ConcurrentConsumption(t *testing.T) {
 	barrier := make(chan struct{})
 	var wg sync.WaitGroup
 	results := make([]bool, 2)
+	errs := make([]error, 2)
 
 	for i := 0; i < 2; i++ {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
 			<-barrier
-			ok, _, _ := s.VerifyRecoveryCode(ctx, user.ID, code)
-			results[idx] = ok
+			ok, _, err := useRecoveryCode(ctx, s, user.ID, code)
+			results[idx], errs[idx] = ok, err
 		}(i)
 	}
 	close(barrier)
 	wg.Wait()
+
+	// The losing call finds no unused code and returns false without an error.
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("concurrent consumption: call %d error: %v", i, err)
+		}
+	}
 
 	// Exactly one should succeed.
 	if results[0] == results[1] {
@@ -570,9 +579,9 @@ func TestRecoveryCode_Regenerate(t *testing.T) {
 	}
 
 	// Use one old code.
-	ok, _, err := s.VerifyRecoveryCode(ctx, user.ID, oldCodes[0])
+	ok, _, err := useRecoveryCode(ctx, s, user.ID, oldCodes[0])
 	if err != nil {
-		t.Fatalf("VerifyRecoveryCode: %v", err)
+		t.Fatalf("useRecoveryCode: %v", err)
 	}
 	if !ok {
 		t.Fatal("expected old code to work before regeneration")
@@ -588,18 +597,18 @@ func TestRecoveryCode_Regenerate(t *testing.T) {
 	}
 
 	// Old codes (unused ones) should no longer work.
-	ok, _, err = s.VerifyRecoveryCode(ctx, user.ID, oldCodes[1])
+	ok, _, err = useRecoveryCode(ctx, s, user.ID, oldCodes[1])
 	if err != nil {
-		t.Fatalf("VerifyRecoveryCode (old): %v", err)
+		t.Fatalf("useRecoveryCode (old): %v", err)
 	}
 	if ok {
 		t.Error("expected old code to fail after regeneration")
 	}
 
 	// New codes should work.
-	ok, remaining, err := s.VerifyRecoveryCode(ctx, user.ID, newCodes[0])
+	ok, remaining, err := useRecoveryCode(ctx, s, user.ID, newCodes[0])
 	if err != nil {
-		t.Fatalf("VerifyRecoveryCode (new): %v", err)
+		t.Fatalf("useRecoveryCode (new): %v", err)
 	}
 	if !ok {
 		t.Error("expected new code to work after regeneration")
@@ -708,7 +717,7 @@ func TestMFAChallenge_CreateAndVerifyEmailOTP(t *testing.T) {
 	codeHash := hashCode(code)
 	expiresAt := time.Now().Add(10 * time.Minute)
 
-	err = s.CreateEmailOTPChallenge(ctx, user.ID, codeHash, expiresAt)
+	err = s.CreateEmailOTPChallenge(ctx, user.ID, codeHash, expiresAt, 5)
 	if err != nil {
 		t.Fatalf("CreateEmailOTPChallenge: %v", err)
 	}
@@ -736,13 +745,13 @@ func TestMFAChallenge_SingleActiveCode(t *testing.T) {
 	code2 := hashCode("222222")
 	expiresAt := time.Now().Add(10 * time.Minute)
 
-	err = s.CreateEmailOTPChallenge(ctx, user.ID, code1, expiresAt)
+	err = s.CreateEmailOTPChallenge(ctx, user.ID, code1, expiresAt, 5)
 	if err != nil {
 		t.Fatalf("CreateEmailOTPChallenge (first): %v", err)
 	}
 
-	// Creating a second challenge should delete the first.
-	err = s.CreateEmailOTPChallenge(ctx, user.ID, code2, expiresAt)
+	// Creating a second challenge makes the first unusable.
+	err = s.CreateEmailOTPChallenge(ctx, user.ID, code2, expiresAt, 5)
 	if err != nil {
 		t.Fatalf("CreateEmailOTPChallenge (second): %v", err)
 	}
@@ -780,7 +789,7 @@ func TestMFAChallenge_ExpiredCode(t *testing.T) {
 	// Already expired.
 	expiresAt := time.Now().Add(-1 * time.Minute)
 
-	err = s.CreateEmailOTPChallenge(ctx, user.ID, code, expiresAt)
+	err = s.CreateEmailOTPChallenge(ctx, user.ID, code, expiresAt, 5)
 	if err != nil {
 		t.Fatalf("CreateEmailOTPChallenge: %v", err)
 	}
@@ -808,7 +817,7 @@ func TestMFAChallenge_AttemptExhaustion(t *testing.T) {
 	wrongHash := hashCode("000000")
 	expiresAt := time.Now().Add(10 * time.Minute)
 
-	err = s.CreateEmailOTPChallenge(ctx, user.ID, correctHash, expiresAt)
+	err = s.CreateEmailOTPChallenge(ctx, user.ID, correctHash, expiresAt, 5)
 	if err != nil {
 		t.Fatalf("CreateEmailOTPChallenge: %v", err)
 	}
@@ -824,7 +833,7 @@ func TestMFAChallenge_AttemptExhaustion(t *testing.T) {
 		}
 	}
 
-	// Now even the correct code should fail — challenge deleted after max attempts.
+	// Now even the correct code should fail — the challenge is unusable after max attempts.
 	ok, _, err := s.VerifyEmailOTPChallenge(ctx, user.ID, correctHash, 3)
 	if err != nil {
 		t.Fatalf("VerifyEmailOTPChallenge (correct after exhaust): %v", err)
@@ -848,7 +857,7 @@ func TestStore_VerifyEmailOTP_ExhaustedReturnsBool(t *testing.T) {
 	wrongHash := hashCode("000000")
 	expiresAt := time.Now().Add(10 * time.Minute)
 
-	err = s.CreateEmailOTPChallenge(ctx, user.ID, correctHash, expiresAt)
+	err = s.CreateEmailOTPChallenge(ctx, user.ID, correctHash, expiresAt, 5)
 	if err != nil {
 		t.Fatalf("CreateEmailOTPChallenge: %v", err)
 	}
@@ -879,8 +888,8 @@ func TestStore_VerifyEmailOTP_ExhaustedReturnsBool(t *testing.T) {
 		t.Error("final wrong attempt should return exhausted=true")
 	}
 
-	// After exhaustion, correct code should fail (challenge deleted) and not be exhausted
-	// (no challenge to exhaust).
+	// After exhaustion, correct code should fail (challenge unusable) and not be exhausted
+	// (no usable challenge to exhaust).
 	matched, exhausted, err = s.VerifyEmailOTPChallenge(ctx, user.ID, correctHash, 3)
 	if err != nil {
 		t.Fatalf("VerifyEmailOTPChallenge (correct after exhaust): %v", err)
@@ -889,7 +898,7 @@ func TestStore_VerifyEmailOTP_ExhaustedReturnsBool(t *testing.T) {
 		t.Error("expected correct code to fail after attempt exhaustion")
 	}
 	if exhausted {
-		t.Error("expected exhausted=false when no challenge exists")
+		t.Error("expected exhausted=false when no challenge can be used")
 	}
 }
 
@@ -917,7 +926,7 @@ func TestMFAChallenge_RateLimiting(t *testing.T) {
 
 	// Create a few challenges.
 	for i := 0; i < 3; i++ {
-		err = s.CreateEmailOTPChallenge(ctx, user.ID, hashCode("code"+string(rune('0'+i))), expiresAt)
+		err = s.CreateEmailOTPChallenge(ctx, user.ID, hashCode("code"+string(rune('0'+i))), expiresAt, 5)
 		if err != nil {
 			t.Fatalf("CreateEmailOTPChallenge (%d): %v", i, err)
 		}
@@ -955,7 +964,7 @@ func TestMFAChallenge_RememberDeviceToken(t *testing.T) {
 	tokenHash := hashCode("random-device-token")
 	expiresAt := time.Now().Add(30 * 24 * time.Hour)
 
-	err = s.CreateRememberDeviceToken(ctx, user.ID, tokenHash, expiresAt)
+	err = s.CreateRememberDeviceToken(ctx, user.ID, user.TokenVersion, tokenHash, expiresAt)
 	if err != nil {
 		t.Fatalf("CreateRememberDeviceToken: %v", err)
 	}
@@ -984,6 +993,168 @@ func TestMFAChallenge_RememberDeviceToken(t *testing.T) {
 	}
 }
 
+// Removing the last MFA method and the recovery codes and remembered devices that go
+// with it happens together or not at all.
+func TestRemoveMFAMethod(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "remove-method@example.com", "Remove Method", "$argon2id$old", 1)
+	for method, secret := range map[string][]byte{"totp": []byte("secret"), "email_otp": nil} {
+		if _, err := s.CreateMFACredential(ctx, user.ID, method, secret); err != nil {
+			t.Fatalf("CreateMFACredential %s: %v", method, err)
+		}
+	}
+	if _, err := s.GenerateRecoveryCodes(ctx, user.ID); err != nil {
+		t.Fatalf("GenerateRecoveryCodes: %v", err)
+	}
+	if err := s.CreateRememberDeviceToken(ctx, user.ID, user.TokenVersion, hashCode("device"), time.Now().Add(24*time.Hour)); err != nil {
+		t.Fatalf("CreateRememberDeviceToken: %v", err)
+	}
+	requireState := func(when string, wantMethods, wantCodes int64, wantDevice bool) {
+		t.Helper()
+		methods, err := s.CountMFACredentialsByUser(ctx, user.ID)
+		if err != nil {
+			t.Fatalf("CountMFACredentialsByUser: %v", err)
+		}
+		codes, err := s.CountUnusedRecoveryCodes(ctx, user.ID)
+		if err != nil {
+			t.Fatalf("CountUnusedRecoveryCodes: %v", err)
+		}
+		device, err := s.ValidateRememberDeviceToken(ctx, user.ID, hashCode("device"))
+		if err != nil {
+			t.Fatalf("ValidateRememberDeviceToken: %v", err)
+		}
+		if methods != wantMethods || codes != wantCodes || device != wantDevice {
+			t.Errorf("%s: methods=%d recovery codes=%d device=%t, want %d, %d, %t", when, methods, codes, device, wantMethods, wantCodes, wantDevice)
+		}
+	}
+
+	if last, err := s.RemoveMFAMethod(ctx, user.ID, "totp", true); err != nil || last {
+		t.Fatalf("remove one of two while required: last=%t err=%v, want false, nil", last, err)
+	}
+	requireState("one of two removed", 1, 10, true)
+	if _, err := s.RemoveMFAMethod(ctx, user.ID, "totp", false); !errors.Is(err, store.ErrMFAMethodNotEnrolled) {
+		t.Errorf("remove a method the user does not have: %v, want ErrMFAMethodNotEnrolled", err)
+	}
+	if _, err := s.RemoveMFAMethod(ctx, user.ID, "email_otp", true); !errors.Is(err, store.ErrMFARequired) {
+		t.Errorf("remove the last method while required: %v, want ErrMFARequired", err)
+	}
+	requireState("last removal refused", 1, 10, true)
+
+	if _, err := s.DB().ExecContext(ctx, "ALTER TABLE mfa_recovery_codes RENAME TO test_hidden_codes"); err != nil {
+		t.Fatalf("hide recovery codes: %v", err)
+	}
+	if _, err := s.RemoveMFAMethod(ctx, user.ID, "email_otp", false); err == nil {
+		t.Error("remove the last method with unreachable recovery codes: no error")
+	}
+	if _, err := s.DB().ExecContext(ctx, "ALTER TABLE test_hidden_codes RENAME TO mfa_recovery_codes"); err != nil {
+		t.Fatalf("restore recovery codes: %v", err)
+	}
+	requireState("last removal failed", 1, 10, true)
+
+	if last, err := s.RemoveMFAMethod(ctx, user.ID, "email_otp", false); err != nil || !last {
+		t.Fatalf("remove the last method: last=%t err=%v, want true, nil", last, err)
+	}
+	requireState("last method removed", 0, 0, false)
+}
+
+// A device is not remembered for a sign-in accepted at an earlier token_version, also
+// when the revocation commits while the store waits for it.
+func TestCreateRememberDeviceToken_AtAnotherTokenVersion(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	user := s.MustCreateUser(t, ctx, "remember-stale@example.com", "Remember Stale", "$argon2id$old", 1)
+
+	tx, err := s.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op once committed
+	if _, err := tx.ExecContext(ctx, "UPDATE users SET token_version = token_version + 1 WHERE id = $1", user.ID); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	expiresAt := time.Now().Add(24 * time.Hour)
+	created := make(chan error, 1)
+	go func() {
+		created <- s.CreateRememberDeviceToken(ctx, user.ID, user.TokenVersion, hashCode("device"), expiresAt)
+	}()
+	s.WaitForLockWait(t, ctx, "name: LockUserForCredentialChange", nil)
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	if err := <-created; !errors.Is(err, store.ErrTokenVersionChanged) {
+		t.Errorf("CreateRememberDeviceToken: %v, want ErrTokenVersionChanged", err)
+	}
+	if valid, err := s.ValidateRememberDeviceToken(ctx, user.ID, hashCode("device")); err != nil || valid {
+		t.Errorf("remembered device valid = %t err=%v, want none stored", valid, err)
+	}
+}
+
+// The orgs' remember-device policy applies when a token is used as it does when one
+// is issued: a token issued under a looser policy, or before the user joined a
+// stricter org, does not outlive the policy in force.
+func TestValidateRememberDeviceToken_AppliesOrgPolicyAtUse(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	type orgPolicy struct {
+		allowed bool
+		days    int32
+	}
+	const day = 24 * time.Hour
+	for _, tc := range []struct {
+		name string
+		orgs []orgPolicy
+		age  time.Duration
+		want bool
+	}{
+		{"no org, inside the default 30 days", nil, 30*day - time.Hour, true},
+		{"no org, past the default 30 days", nil, 30*day + time.Hour, false},
+		{"allowed, inside the org's days", []orgPolicy{{true, 7}}, 7*day - time.Hour, true},
+		{"allowed, past the org's days", []orgPolicy{{true, 7}}, 7*day + time.Hour, false},
+		{"not allowed", []orgPolicy{{false, 90}}, time.Hour, false},
+		{"one org of two not allowed", []orgPolicy{{true, 90}, {false, 90}}, time.Hour, false},
+		{"past the smaller of two orgs' days", []orgPolicy{{true, 90}, {true, 14}}, 15 * day, false},
+		{"inside the smaller of two orgs' days", []orgPolicy{{true, 90}, {true, 14}}, 13 * day, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			user := s.MustCreateUser(t, ctx, uuid.NewString()+"@example.com", "Remember Policy", "", 0)
+			for _, policy := range tc.orgs {
+				org, err := s.CreateOrg(ctx, "Remember Policy Org")
+				if err != nil {
+					t.Fatalf("CreateOrg: %v", err)
+				}
+				s.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
+				if _, _, err := s.UpdateOrgMFASettings(ctx, org.ID, testutil.SetMFASettings(false, policy.allowed, policy.days)); err != nil {
+					t.Fatalf("UpdateOrgMFASettings: %v", err)
+				}
+			}
+			tokenHash := hashCode(user.ID.String())
+			if err := s.CreateRememberDeviceToken(ctx, user.ID, user.TokenVersion, tokenHash, time.Now().Add(day)); err != nil {
+				t.Fatalf("CreateRememberDeviceToken: %v", err)
+			}
+			if _, err := s.DB().ExecContext(ctx,
+				"UPDATE mfa_challenges SET created_at = $2 WHERE user_id = $1", user.ID, time.Now().Add(-tc.age)); err != nil {
+				t.Fatalf("backdate token: %v", err)
+			}
+
+			valid, err := s.ValidateRememberDeviceToken(ctx, user.ID, tokenHash)
+			if err != nil {
+				t.Fatalf("ValidateRememberDeviceToken: %v", err)
+			}
+			if valid != tc.want {
+				t.Errorf("valid = %t, want %t", valid, tc.want)
+			}
+		})
+	}
+}
+
 func TestMFAChallenge_ExpiredRememberDevice(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -997,7 +1168,7 @@ func TestMFAChallenge_ExpiredRememberDevice(t *testing.T) {
 	tokenHash := hashCode("expired-device-token")
 	expiresAt := time.Now().Add(-1 * time.Minute) // Already expired.
 
-	err = s.CreateRememberDeviceToken(ctx, user.ID, tokenHash, expiresAt)
+	err = s.CreateRememberDeviceToken(ctx, user.ID, user.TokenVersion, tokenHash, expiresAt)
 	if err != nil {
 		t.Fatalf("CreateRememberDeviceToken: %v", err)
 	}
@@ -1021,20 +1192,21 @@ func TestMFAChallenge_DeleteExpired(t *testing.T) {
 		t.Fatalf("CreateUser: %v", err)
 	}
 
-	// Create an expired challenge.
+	// Create an expired challenge, sent more than a day ago.
 	expiredHash := hashCode("expired-code")
-	err = s.CreateEmailOTPChallenge(ctx, user.ID, expiredHash, time.Now().Add(-1*time.Minute))
+	err = s.CreateEmailOTPChallenge(ctx, user.ID, expiredHash, time.Now().Add(-1*time.Minute), 5)
 	if err != nil {
 		t.Fatalf("CreateEmailOTPChallenge (expired): %v", err)
 	}
+	backdateChallenges(t, ctx, s, user.ID, 25*time.Hour)
 
-	// Create a valid challenge (different user to avoid single-active-code deletion).
+	// Create a valid challenge (different user: a user has one usable code).
 	user2, err := s.CreateUser(ctx, "otp-cleanup2@example.com", "OTP Cleanup2", "$argon2id$stub", 2)
 	if err != nil {
 		t.Fatalf("CreateUser (2): %v", err)
 	}
 	validHash := hashCode("valid-code")
-	err = s.CreateEmailOTPChallenge(ctx, user2.ID, validHash, time.Now().Add(10*time.Minute))
+	err = s.CreateEmailOTPChallenge(ctx, user2.ID, validHash, time.Now().Add(10*time.Minute), 5)
 	if err != nil {
 		t.Fatalf("CreateEmailOTPChallenge (valid): %v", err)
 	}
@@ -1071,7 +1243,7 @@ func TestMFAChallenge_ConcurrentVerification(t *testing.T) {
 	codeHash := hashCode("123456")
 	expiresAt := time.Now().Add(10 * time.Minute)
 
-	err = s.CreateEmailOTPChallenge(ctx, user.ID, codeHash, expiresAt)
+	err = s.CreateEmailOTPChallenge(ctx, user.ID, codeHash, expiresAt, 5)
 	if err != nil {
 		t.Fatalf("CreateEmailOTPChallenge: %v", err)
 	}
@@ -1107,7 +1279,7 @@ func TestMFAChallenge_ConcurrentVerification(t *testing.T) {
 	}
 }
 
-func TestMFAChallenge_DeleteAllUserChallenges(t *testing.T) {
+func TestResetUserMFA_EndsCodesAndRememberedDevices(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -1118,28 +1290,26 @@ func TestMFAChallenge_DeleteAllUserChallenges(t *testing.T) {
 	}
 
 	// Create both an email OTP challenge and a remember-device token.
-	err = s.CreateEmailOTPChallenge(ctx, user.ID, hashCode("123456"), time.Now().Add(10*time.Minute))
+	err = s.CreateEmailOTPChallenge(ctx, user.ID, hashCode("123456"), time.Now().Add(10*time.Minute), 5)
 	if err != nil {
 		t.Fatalf("CreateEmailOTPChallenge: %v", err)
 	}
-	err = s.CreateRememberDeviceToken(ctx, user.ID, hashCode("device-token"), time.Now().Add(30*24*time.Hour))
+	err = s.CreateRememberDeviceToken(ctx, user.ID, user.TokenVersion, hashCode("device-token"), time.Now().Add(30*24*time.Hour))
 	if err != nil {
 		t.Fatalf("CreateRememberDeviceToken: %v", err)
 	}
 
-	// Delete all challenges for the user.
-	err = s.DeleteAllUserChallenges(ctx, user.ID)
-	if err != nil {
-		t.Fatalf("DeleteAllUserChallenges: %v", err)
+	if _, err = s.ResetUserMFA(ctx, user.ID); err != nil {
+		t.Fatalf("ResetUserMFA: %v", err)
 	}
 
-	// Email OTP should fail (no challenge).
+	// Email OTP should fail (its challenge is unusable).
 	ok, _, err := s.VerifyEmailOTPChallenge(ctx, user.ID, hashCode("123456"), 3)
 	if err != nil {
 		t.Fatalf("VerifyEmailOTPChallenge: %v", err)
 	}
 	if ok {
-		t.Error("expected email OTP verification to fail after DeleteAllUserChallenges")
+		t.Error("expected email OTP verification to fail after ResetUserMFA")
 	}
 
 	// Remember-device token should fail.
@@ -1148,7 +1318,10 @@ func TestMFAChallenge_DeleteAllUserChallenges(t *testing.T) {
 		t.Fatalf("ValidateRememberDeviceToken: %v", err)
 	}
 	if ok {
-		t.Error("expected remember-device validation to fail after DeleteAllUserChallenges")
+		t.Error("expected remember-device validation to fail after ResetUserMFA")
+	}
+	if n := countRows(t, ctx, s, `SELECT count(*) FROM mfa_challenges WHERE user_id = $1 AND challenge_type = 'remember_device'`, user.ID); n != 0 {
+		t.Errorf("remembered devices stored after ResetUserMFA = %d, want 0", n)
 	}
 }
 
@@ -1163,7 +1336,7 @@ func TestMFAChallenge_DeleteExpiredRememberDevice(t *testing.T) {
 	}
 
 	// Create an expired remember-device token.
-	err = s.CreateRememberDeviceToken(ctx, user.ID, hashCode("expired-rd"), time.Now().Add(-1*time.Minute))
+	err = s.CreateRememberDeviceToken(ctx, user.ID, user.TokenVersion, hashCode("expired-rd"), time.Now().Add(-1*time.Minute))
 	if err != nil {
 		t.Fatalf("CreateRememberDeviceToken (expired): %v", err)
 	}
@@ -1173,7 +1346,7 @@ func TestMFAChallenge_DeleteExpiredRememberDevice(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser (2): %v", err)
 	}
-	err = s.CreateRememberDeviceToken(ctx, user2.ID, hashCode("valid-rd"), time.Now().Add(30*24*time.Hour))
+	err = s.CreateRememberDeviceToken(ctx, user2.ID, user2.TokenVersion, hashCode("valid-rd"), time.Now().Add(30*24*time.Hour))
 	if err != nil {
 		t.Fatalf("CreateRememberDeviceToken (valid): %v", err)
 	}
@@ -1212,7 +1385,7 @@ func TestMFAChallenge_RememberDeviceCrossUserIsolation(t *testing.T) {
 	}
 
 	tokenHash := hashCode("shared-device-token")
-	err = s.CreateRememberDeviceToken(ctx, userA.ID, tokenHash, time.Now().Add(30*24*time.Hour))
+	err = s.CreateRememberDeviceToken(ctx, userA.ID, userA.TokenVersion, tokenHash, time.Now().Add(30*24*time.Hour))
 	if err != nil {
 		t.Fatalf("CreateRememberDeviceToken for A: %v", err)
 	}
@@ -1252,9 +1425,7 @@ func TestMFARequirement_CreateAndRetrieve(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 	admin, err := tdb.CreateUser(ctx, "mfa-req-admin@example.com", "MFA Req Admin", "$argon2id$stub", 2)
 	if err != nil {
 		t.Fatalf("CreateUser (admin): %v", err)
@@ -1301,9 +1472,7 @@ func TestMFARequirement_IdempotentCreate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 	admin, err := tdb.CreateUser(ctx, "mfa-req-idem-admin@example.com", "MFA Req Idem Admin", "$argon2id$stub", 2)
 	if err != nil {
 		t.Fatalf("CreateUser (admin): %v", err)
@@ -1344,9 +1513,7 @@ func TestMFARequirement_Delete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 	admin, err := tdb.CreateUser(ctx, "mfa-req-del-admin@example.com", "MFA Req Del Admin", "$argon2id$stub", 2)
 	if err != nil {
 		t.Fatalf("CreateUser (admin): %v", err)
@@ -1386,9 +1553,7 @@ func TestMFARequirement_CascadeOnMembershipRemoval(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 	admin, err := tdb.CreateUser(ctx, "mfa-req-cascade-admin@example.com", "MFA Req Cascade Admin", "$argon2id$stub", 2)
 	if err != nil {
 		t.Fatalf("CreateUser (admin): %v", err)
@@ -1436,12 +1601,8 @@ func TestMFARequirement_RLSCrossTenantIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser B: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, orgA.ID, userA.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember A: %v", err)
-	}
-	if err := tdb.CreateOrgMember(ctx, orgB.ID, userB.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember B: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, orgA.ID, userA.ID, "member")
+	tdb.MustCreateOrgMember(t, ctx, orgB.ID, userB.ID, "member")
 
 	admin, err := tdb.CreateUser(ctx, "mfa-req-rls-admin@example.com", "MFA RLS Admin", "$argon2id$stub", 2)
 	if err != nil {
@@ -1494,9 +1655,7 @@ func TestMFARequirement_UserHasMFARequirementBypass(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 	admin, err := tdb.CreateUser(ctx, "mfa-req-bypass-admin@example.com", "MFA Req Bypass Admin", "$argon2id$stub", 2)
 	if err != nil {
 		t.Fatalf("CreateUser (admin): %v", err)
@@ -1540,9 +1699,7 @@ func TestMFARequirement_UserInMFARequiredOrgBypass(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 
 	// mfa_required_all defaults to false.
 	inReq, err := tdb.UserInMFARequiredOrg(ctx, user.ID)
@@ -1581,9 +1738,7 @@ func TestMFARequirement_NoRequirementAfterOrgLeave(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 	admin, err := tdb.CreateUser(ctx, "mfa-req-leave-admin@example.com", "MFA Req Leave Admin", "$argon2id$stub", 2)
 	if err != nil {
 		t.Fatalf("CreateUser (admin): %v", err)
@@ -1653,9 +1808,7 @@ func TestUserMFARequired_OrgOwnerRequired(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "owner"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "owner")
 
 	cfg := store.MFAConfig{RequiredSiteAdmins: false, RequiredOrgOwners: true}
 	required, err := tdb.UserMFARequired(ctx, user.ID, false, cfg)
@@ -1680,9 +1833,7 @@ func TestUserMFARequired_OrgWideMFARequired(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 
 	// Set mfa_required_all=true.
 	_, err = tdb.Pool().Exec(ctx, "UPDATE organizations SET mfa_required_all = true WHERE id = $1", org.ID)
@@ -1713,9 +1864,7 @@ func TestUserMFARequired_PerMemberRequirement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 	admin, err := tdb.CreateUser(ctx, "mfa-mandate-permember-admin@example.com", "MFA Mandate PerMember Admin", "$argon2id$stub", 2)
 	if err != nil {
 		t.Fatalf("CreateUser (admin): %v", err)
@@ -1750,9 +1899,7 @@ func TestUserMFARequired_NoneRequired(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 
 	cfg := store.MFAConfig{RequiredSiteAdmins: false, RequiredOrgOwners: false}
 	required, err := tdb.UserMFARequired(ctx, user.ID, false, cfg)
@@ -1777,9 +1924,7 @@ func TestUserMFARequired_SiteAdminFlagFalse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 	admin, err := tdb.CreateUser(ctx, "mfa-mandate-adminfalse-admin@example.com", "MFA Mandate AdminFalse Admin", "$argon2id$stub", 2)
 	if err != nil {
 		t.Fatalf("CreateUser (admin): %v", err)
@@ -1814,9 +1959,7 @@ func TestUserMFARequired_SiteAdminNotRequiredWhenConfigOff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 
 	// isSiteAdmin=true but RequiredSiteAdmins=false, NO other layers active.
 	cfg := store.MFAConfig{RequiredSiteAdmins: false, RequiredOrgOwners: false}
@@ -1846,12 +1989,8 @@ func TestUserMFARequired_MultipleOrgsOneMFARequired(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, orgA.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember A: %v", err)
-	}
-	if err := tdb.CreateOrgMember(ctx, orgB.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember B: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, orgA.ID, user.ID, "member")
+	tdb.MustCreateOrgMember(t, ctx, orgB.ID, user.ID, "member")
 
 	// Only orgB requires MFA.
 	_, err = tdb.Pool().Exec(ctx, "UPDATE organizations SET mfa_required_all = true WHERE id = $1", orgB.ID)
@@ -1888,7 +2027,7 @@ func TestUpdateOrgMFASettings(t *testing.T) {
 	}
 
 	t.Run("update all settings", func(t *testing.T) {
-		updated, err := s.UpdateOrgMFASettings(ctx, org.ID, true, true, 14)
+		_, updated, err := s.UpdateOrgMFASettings(ctx, org.ID, testutil.SetMFASettings(true, true, 14))
 		if err != nil {
 			t.Fatalf("UpdateOrgMFASettings: %v", err)
 		}
@@ -1907,7 +2046,7 @@ func TestUpdateOrgMFASettings(t *testing.T) {
 	})
 
 	t.Run("non-existent org returns nil", func(t *testing.T) {
-		result, err := s.UpdateOrgMFASettings(ctx, uuid.New(), true, true, 7)
+		_, result, err := s.UpdateOrgMFASettings(ctx, uuid.New(), testutil.SetMFASettings(true, true, 7))
 		if err != nil {
 			t.Fatalf("UpdateOrgMFASettings(not found): %v", err)
 		}
@@ -1946,13 +2085,13 @@ func TestStore_ResetUserMFA(t *testing.T) {
 
 	// Create an email OTP challenge.
 	codeHash := sha256.Sum256([]byte("123456"))
-	if err := s.CreateEmailOTPChallenge(ctx, user.ID, hex.EncodeToString(codeHash[:]), time.Now().Add(10*time.Minute)); err != nil {
+	if err := s.CreateEmailOTPChallenge(ctx, user.ID, hex.EncodeToString(codeHash[:]), time.Now().Add(10*time.Minute), 5); err != nil {
 		t.Fatalf("CreateEmailOTPChallenge: %v", err)
 	}
 
 	// Create a remember-device token.
 	tokenHash := sha256.Sum256([]byte("device-token"))
-	if err := s.CreateRememberDeviceToken(ctx, user.ID, hex.EncodeToString(tokenHash[:]), time.Now().Add(24*time.Hour)); err != nil {
+	if err := s.CreateRememberDeviceToken(ctx, user.ID, user.TokenVersion, hex.EncodeToString(tokenHash[:]), time.Now().Add(24*time.Hour)); err != nil {
 		t.Fatalf("CreateRememberDeviceToken: %v", err)
 	}
 
@@ -2001,7 +2140,7 @@ func TestStore_ResetUserMFA(t *testing.T) {
 		t.Errorf("expected 0 recovery codes after reset, got %d", unusedCodes)
 	}
 
-	// Assert: no challenges (email OTP + remember device both gone).
+	// Assert: the remembered device is gone.
 	valid, err := s.ValidateRememberDeviceToken(ctx, user.ID, hex.EncodeToString(tokenHash[:]))
 	if err != nil {
 		t.Fatalf("ValidateRememberDeviceToken after reset: %v", err)
@@ -2013,7 +2152,7 @@ func TestStore_ResetUserMFA(t *testing.T) {
 
 // ── Direct store method tests (P11 Task 3) ──────────────────────────────────
 
-func TestStore_VerifyAndUpdateTOTPStep_Direct(t *testing.T) {
+func TestStore_AcceptMFACode_TOTPSteps(t *testing.T) {
 	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -2028,36 +2167,36 @@ func TestStore_VerifyAndUpdateTOTPStep_Direct(t *testing.T) {
 	}
 
 	// Fresh step — should succeed.
-	ok, err := tdb.VerifyAndUpdateTOTPStep(ctx, user.ID, 100)
+	ok, err := useTOTPStep(ctx, tdb, user.ID, 100)
 	if err != nil {
-		t.Fatalf("VerifyAndUpdateTOTPStep(100): %v", err)
+		t.Fatalf("useTOTPStep(100): %v", err)
 	}
 	if !ok {
 		t.Fatal("expected fresh step 100 to return true")
 	}
 
 	// Same step — replay, should fail.
-	ok, err = tdb.VerifyAndUpdateTOTPStep(ctx, user.ID, 100)
+	ok, err = useTOTPStep(ctx, tdb, user.ID, 100)
 	if err != nil {
-		t.Fatalf("VerifyAndUpdateTOTPStep(100 replay): %v", err)
+		t.Fatalf("useTOTPStep(100 replay): %v", err)
 	}
 	if ok {
 		t.Fatal("expected replay step 100 to return false")
 	}
 
 	// Lower step — replay, should fail.
-	ok, err = tdb.VerifyAndUpdateTOTPStep(ctx, user.ID, 50)
+	ok, err = useTOTPStep(ctx, tdb, user.ID, 50)
 	if err != nil {
-		t.Fatalf("VerifyAndUpdateTOTPStep(50 lower): %v", err)
+		t.Fatalf("useTOTPStep(50 lower): %v", err)
 	}
 	if ok {
 		t.Fatal("expected lower step 50 to return false")
 	}
 
 	// Higher step — should succeed.
-	ok, err = tdb.VerifyAndUpdateTOTPStep(ctx, user.ID, 101)
+	ok, err = useTOTPStep(ctx, tdb, user.ID, 101)
 	if err != nil {
-		t.Fatalf("VerifyAndUpdateTOTPStep(101): %v", err)
+		t.Fatalf("useTOTPStep(101): %v", err)
 	}
 	if !ok {
 		t.Fatal("expected higher step 101 to return true")
@@ -2088,17 +2227,17 @@ func TestStore_CreateTOTPCredential_SpendsConfirmedStep(t *testing.T) {
 		t.Errorf("LastUsedStep = %v, want 100", cred.LastUsedStep)
 	}
 
-	ok, err := tdb.VerifyAndUpdateTOTPStep(ctx, user.ID, 100)
+	ok, err := useTOTPStep(ctx, tdb, user.ID, 100)
 	if err != nil {
-		t.Fatalf("VerifyAndUpdateTOTPStep(100): %v", err)
+		t.Fatalf("useTOTPStep(100): %v", err)
 	}
 	if ok {
 		t.Error("expected the confirmed step to be rejected as a replay")
 	}
 
-	ok, err = tdb.VerifyAndUpdateTOTPStep(ctx, user.ID, 101)
+	ok, err = useTOTPStep(ctx, tdb, user.ID, 101)
 	if err != nil {
-		t.Fatalf("VerifyAndUpdateTOTPStep(101): %v", err)
+		t.Fatalf("useTOTPStep(101): %v", err)
 	}
 	if !ok {
 		t.Error("expected the step after the confirmed step to be accepted")
@@ -2146,12 +2285,10 @@ func TestStore_UserMFARequiredOrgNames_Direct(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateOrg: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 
 	// Set mfa_required_all=true via UpdateOrgMFASettings.
-	_, err = tdb.UpdateOrgMFASettings(ctx, org.ID, true, true, 30)
+	_, _, err = tdb.UpdateOrgMFASettings(ctx, org.ID, testutil.SetMFASettings(true, true, 30))
 	if err != nil {
 		t.Fatalf("UpdateOrgMFASettings: %v", err)
 	}
@@ -2169,9 +2306,7 @@ func TestStore_UserMFARequiredOrgNames_Direct(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateOrg (2): %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org2.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember (2): %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org2.ID, user.ID, "member")
 
 	names, err = tdb.UserMFARequiredOrgNames(ctx, user.ID)
 	if err != nil {
@@ -2199,12 +2334,8 @@ func TestStore_UserMFARequirementOrgNames_Direct(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateOrg: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, owner.ID, "owner"); err != nil {
-		t.Fatalf("CreateOrgMember (owner): %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
+	tdb.MustCreateOrgMember(t, ctx, org.ID, owner.ID, "owner")
 
 	// Create per-member requirement.
 	if err := tdb.CreateMFARequirement(ctx, org.ID, user.ID, owner.ID); err != nil {
@@ -2224,9 +2355,7 @@ func TestStore_UserMFARequirementOrgNames_Direct(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateOrg (2): %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org2.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember (2): %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org2.ID, user.ID, "member")
 
 	names, err = tdb.UserMFARequirementOrgNames(ctx, user.ID)
 	if err != nil {
@@ -2250,9 +2379,7 @@ func TestStore_AllUserOrgsAllowRememberDevice_Direct(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateOrg A: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, orgA.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember A: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, orgA.ID, user.ID, "member")
 
 	// Default org: remember_device_allowed defaults to true.
 	allowed, err := tdb.AllUserOrgsAllowRememberDevice(ctx, user.ID)
@@ -2268,10 +2395,8 @@ func TestStore_AllUserOrgsAllowRememberDevice_Direct(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateOrg B: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, orgB.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember B: %v", err)
-	}
-	_, err = tdb.UpdateOrgMFASettings(ctx, orgB.ID, false, false, 30)
+	tdb.MustCreateOrgMember(t, ctx, orgB.ID, user.ID, "member")
+	_, _, err = tdb.UpdateOrgMFASettings(ctx, orgB.ID, testutil.SetMFASettings(false, false, 30))
 	if err != nil {
 		t.Fatalf("UpdateOrgMFASettings B: %v", err)
 	}
@@ -2299,11 +2424,9 @@ func TestStore_MinRememberDeviceDays_Direct(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateOrg A: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, orgA.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember A: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, orgA.ID, user.ID, "member")
 	// Set orgA to 30 days.
-	_, err = tdb.UpdateOrgMFASettings(ctx, orgA.ID, false, true, 30)
+	_, _, err = tdb.UpdateOrgMFASettings(ctx, orgA.ID, testutil.SetMFASettings(false, true, 30))
 	if err != nil {
 		t.Fatalf("UpdateOrgMFASettings A: %v", err)
 	}
@@ -2321,10 +2444,8 @@ func TestStore_MinRememberDeviceDays_Direct(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateOrg B: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, orgB.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember B: %v", err)
-	}
-	_, err = tdb.UpdateOrgMFASettings(ctx, orgB.ID, false, true, 14)
+	tdb.MustCreateOrgMember(t, ctx, orgB.ID, user.ID, "member")
+	_, _, err = tdb.UpdateOrgMFASettings(ctx, orgB.ID, testutil.SetMFASettings(false, true, 14))
 	if err != nil {
 		t.Fatalf("UpdateOrgMFASettings B: %v", err)
 	}
@@ -2355,19 +2476,15 @@ func TestStore_RememberDevice_MultiOrg_MostRestrictive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateOrg B: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, orgA.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember A: %v", err)
-	}
-	if err := tdb.CreateOrgMember(ctx, orgB.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember B: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, orgA.ID, user.ID, "member")
+	tdb.MustCreateOrgMember(t, ctx, orgB.ID, user.ID, "member")
 
 	// Org A: allowed=true, days=30. Org B: allowed=true, days=14.
-	_, err = tdb.UpdateOrgMFASettings(ctx, orgA.ID, false, true, 30)
+	_, _, err = tdb.UpdateOrgMFASettings(ctx, orgA.ID, testutil.SetMFASettings(false, true, 30))
 	if err != nil {
 		t.Fatalf("UpdateOrgMFASettings A: %v", err)
 	}
-	_, err = tdb.UpdateOrgMFASettings(ctx, orgB.ID, false, true, 14)
+	_, _, err = tdb.UpdateOrgMFASettings(ctx, orgB.ID, testutil.SetMFASettings(false, true, 14))
 	if err != nil {
 		t.Fatalf("UpdateOrgMFASettings B: %v", err)
 	}
@@ -2388,7 +2505,7 @@ func TestStore_RememberDevice_MultiOrg_MostRestrictive(t *testing.T) {
 	}
 
 	// Update Org B to disallow remember device.
-	_, err = tdb.UpdateOrgMFASettings(ctx, orgB.ID, false, false, 14)
+	_, _, err = tdb.UpdateOrgMFASettings(ctx, orgB.ID, testutil.SetMFASettings(false, false, 14))
 	if err != nil {
 		t.Fatalf("UpdateOrgMFASettings B (disable): %v", err)
 	}
@@ -2423,9 +2540,7 @@ func TestStore_UserMFARequired_RequiredOrgOwners_NonOwner(t *testing.T) {
 		t.Fatalf("CreateUser: %v", err)
 	}
 	// Add user as member, NOT owner.
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 
 	// RequiredOrgOwners=true but user is not an owner — should return false.
 	cfg := store.MFAConfig{RequiredSiteAdmins: false, RequiredOrgOwners: true}
@@ -2457,9 +2572,9 @@ func TestStore_RecoveryCode_GenerateAndVerify_RoundTrip(t *testing.T) {
 	}
 
 	// Verify first code.
-	ok, remaining, err := tdb.VerifyRecoveryCode(ctx, user.ID, codes[0])
+	ok, remaining, err := useRecoveryCode(ctx, tdb, user.ID, codes[0])
 	if err != nil {
-		t.Fatalf("VerifyRecoveryCode (first): %v", err)
+		t.Fatalf("useRecoveryCode (first): %v", err)
 	}
 	if !ok {
 		t.Fatal("expected first code verification to succeed")
@@ -2469,9 +2584,9 @@ func TestStore_RecoveryCode_GenerateAndVerify_RoundTrip(t *testing.T) {
 	}
 
 	// Verify second code.
-	ok, remaining, err = tdb.VerifyRecoveryCode(ctx, user.ID, codes[1])
+	ok, remaining, err = useRecoveryCode(ctx, tdb, user.ID, codes[1])
 	if err != nil {
-		t.Fatalf("VerifyRecoveryCode (second): %v", err)
+		t.Fatalf("useRecoveryCode (second): %v", err)
 	}
 	if !ok {
 		t.Fatal("expected second code verification to succeed")
@@ -2481,9 +2596,9 @@ func TestStore_RecoveryCode_GenerateAndVerify_RoundTrip(t *testing.T) {
 	}
 
 	// Verify invalid code.
-	ok, remaining, err = tdb.VerifyRecoveryCode(ctx, user.ID, "xxxxx-xxxxx")
+	ok, remaining, err = useRecoveryCode(ctx, tdb, user.ID, "xxxxx-xxxxx")
 	if err != nil {
-		t.Fatalf("VerifyRecoveryCode (invalid): %v", err)
+		t.Fatalf("useRecoveryCode (invalid): %v", err)
 	}
 	if ok {
 		t.Fatal("expected invalid code verification to fail")
@@ -2499,7 +2614,7 @@ func TestStore_UpdateOrgMFASettings_OrgNotFound(t *testing.T) {
 	ctx := context.Background()
 
 	// Non-existent org — should return (nil, nil).
-	result, err := tdb.UpdateOrgMFASettings(ctx, uuid.New(), true, true, 30)
+	_, result, err := tdb.UpdateOrgMFASettings(ctx, uuid.New(), testutil.SetMFASettings(true, true, 30))
 	if err != nil {
 		t.Fatalf("UpdateOrgMFASettings: unexpected error %v", err)
 	}

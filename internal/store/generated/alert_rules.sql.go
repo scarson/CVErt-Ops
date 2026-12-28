@@ -12,7 +12,49 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
+	"github.com/sqlc-dev/pqtype"
 )
+
+const claimAlertEventPayload = `-- name: ClaimAlertEventPayload :one
+WITH claimed AS (
+    SELECT id, rule_id, fanout_payload FROM alert_events
+    WHERE alert_events.id = $1 AND alert_events.org_id = $2
+      AND fanout_payload IS NOT NULL
+      AND (NOT $3::boolean OR last_match_state)
+    FOR UPDATE
+)
+UPDATE alert_events ae SET fanout_payload = NULL
+FROM claimed WHERE ae.id = claimed.id
+RETURNING claimed.rule_id, claimed.fanout_payload
+`
+
+type ClaimAlertEventPayloadParams struct {
+	ID         uuid.UUID
+	OrgID      uuid.UUID
+	OnlyIfOpen bool
+}
+
+type ClaimAlertEventPayloadRow struct {
+	RuleID        uuid.UUID
+	FanoutPayload pqtype.NullRawMessage
+}
+
+// Claims the event's stored fan-out payload: locks the event row and sets fanout_payload
+// to null, returning the payload as it was before the claim and the event's rule_id. It
+// claims only a payload that is not null and, with only_if_open (recovery), only of an
+// open event; otherwise it returns no row and changes nothing. FOR UPDATE under READ
+// COMMITTED re-checks those conditions on the row's newest version after a wait: a claim
+// that waited on a committed claim finds a null payload and returns no row, and one that
+// waited on a claim that rolled back finds the payload and claims it. A claim that waited
+// on a reopen takes the reopening fire's payload. The caller has read, in this
+// transaction, that the org is not suspended (GetOrgSuspendedForShare): its share lock on
+// the org row keeps a suspension from committing while this statement waits.
+func (q *Queries) ClaimAlertEventPayload(ctx context.Context, arg ClaimAlertEventPayloadParams) (ClaimAlertEventPayloadRow, error) {
+	row := q.db.QueryRowContext(ctx, claimAlertEventPayload, arg.ID, arg.OrgID, arg.OnlyIfOpen)
+	var i ClaimAlertEventPayloadRow
+	err := row.Scan(&i.RuleID, &i.FanoutPayload)
+	return i, err
+}
 
 const createAlertRule = `-- name: CreateAlertRule :one
 
@@ -101,30 +143,73 @@ func (q *Queries) GetAlertRule(ctx context.Context, arg GetAlertRuleParams) (Ale
 	return i, err
 }
 
-const getUnresolvedAlertEventCVEs = `-- name: GetUnresolvedAlertEventCVEs :many
-SELECT cve_id FROM alert_events
-WHERE rule_id = $1 AND org_id = $2 AND last_match_state = true
+const getAlertRuleForUpdate = `-- name: GetAlertRuleForUpdate :one
+SELECT id, org_id, name, logic, conditions, watchlist_ids, dsl_version, has_epss_condition, is_epss_only, status, created_at, updated_at, deleted_at FROM alert_rules
+WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+FOR NO KEY UPDATE
 `
 
-type GetUnresolvedAlertEventCVEsParams struct {
-	RuleID uuid.UUID
-	OrgID  uuid.UUID
+type GetAlertRuleForUpdateParams struct {
+	ID    uuid.UUID
+	OrgID uuid.UUID
 }
 
-// Returns CVE IDs of events that last matched for this rule, used for resolution detection.
-func (q *Queries) GetUnresolvedAlertEventCVEs(ctx context.Context, arg GetUnresolvedAlertEventCVEsParams) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, getUnresolvedAlertEventCVEs, arg.RuleID, arg.OrgID)
+// Locks the rule for an edit computed from the values read. A fire or a resolve of the rule
+// waits for the edit, and then finds the rule changed (LockAlertRuleIfUnchanged). Unlike FOR
+// UPDATE, this does not hold up the foreign-key checks of the rule's other child rows.
+func (q *Queries) GetAlertRuleForUpdate(ctx context.Context, arg GetAlertRuleForUpdateParams) (AlertRule, error) {
+	row := q.db.QueryRowContext(ctx, getAlertRuleForUpdate, arg.ID, arg.OrgID)
+	var i AlertRule
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.Name,
+		&i.Logic,
+		&i.Conditions,
+		pq.Array(&i.WatchlistIds),
+		&i.DslVersion,
+		&i.HasEpssCondition,
+		&i.IsEpssOnly,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+	)
+	return i, err
+}
+
+const getOpenAlertEvents = `-- name: GetOpenAlertEvents :many
+SELECT cve_id, material_hash FROM alert_events
+WHERE rule_id = $1 AND org_id = $2 AND last_match_state = true
+  AND cve_id = ANY($3::text[])
+`
+
+type GetOpenAlertEventsParams struct {
+	RuleID uuid.UUID
+	OrgID  uuid.UUID
+	CveIds []string
+}
+
+type GetOpenAlertEventsRow struct {
+	CveID        string
+	MaterialHash string
+}
+
+// Returns the rule's open events for the given CVEs. A CVE appears once for each material
+// hash it has an open event at.
+func (q *Queries) GetOpenAlertEvents(ctx context.Context, arg GetOpenAlertEventsParams) ([]GetOpenAlertEventsRow, error) {
+	rows, err := q.db.QueryContext(ctx, getOpenAlertEvents, arg.RuleID, arg.OrgID, pq.Array(arg.CveIds))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []GetOpenAlertEventsRow
 	for rows.Next() {
-		var cve_id string
-		if err := rows.Scan(&cve_id); err != nil {
+		var i GetOpenAlertEventsRow
+		if err := rows.Scan(&i.CveID, &i.MaterialHash); err != nil {
 			return nil, err
 		}
-		items = append(items, cve_id)
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -133,75 +218,6 @@ func (q *Queries) GetUnresolvedAlertEventCVEs(ctx context.Context, arg GetUnreso
 		return nil, err
 	}
 	return items, nil
-}
-
-const insertActivationAlertEvents = `-- name: InsertActivationAlertEvents :execrows
-INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, last_match_state, suppress_delivery, feed_seq)
-SELECT $1::uuid, $2::uuid, m.cve_id, m.material_hash, true, true,
-       nextval('alert_event_feed_seq')
-FROM (
-    SELECT unnest($3::text[])         AS cve_id,
-           unnest($4::text[]) AS material_hash
-) m
-WHERE EXISTS (SELECT 1 FROM cves c WHERE c.cve_id = m.cve_id)
-ON CONFLICT (org_id, rule_id, cve_id, material_hash) DO NOTHING
-`
-
-type InsertActivationAlertEventsParams struct {
-	OrgID          uuid.UUID
-	RuleID         uuid.UUID
-	CveIds         []string
-	MaterialHashes []string
-}
-
-// Inserts an activation-scan page of matches as events with suppress_delivery = true,
-// pairing cve_ids and material_hashes by position. A pair whose event exists is skipped
-// (ON CONFLICT DO NOTHING), and so is a pair repeated in the page after its first row.
-// A CVE no longer in cves is skipped: a late-binding merge can rename a CVE after the
-// candidate query returned it, and an event under the old ID could never resolve.
-// The caller holds the org's feed lock (LockAlertEventFeed).
-func (q *Queries) InsertActivationAlertEvents(ctx context.Context, arg InsertActivationAlertEventsParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertActivationAlertEvents,
-		arg.OrgID,
-		arg.RuleID,
-		pq.Array(arg.CveIds),
-		pq.Array(arg.MaterialHashes),
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const insertAlertEvent = `-- name: InsertAlertEvent :one
-INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, last_match_state, suppress_delivery, feed_seq)
-VALUES ($1, $2, $3, $4, true, $5, nextval('alert_event_feed_seq'))
-ON CONFLICT (org_id, rule_id, cve_id, material_hash) DO NOTHING
-RETURNING id
-`
-
-type InsertAlertEventParams struct {
-	OrgID            uuid.UUID
-	RuleID           uuid.UUID
-	CveID            string
-	MaterialHash     string
-	SuppressDelivery bool
-}
-
-// Exactly-once insert: fan-out only when a new row is created.
-// Returns the new row id; empty result means the event already existed (DO NOTHING).
-// The caller holds the org's feed lock (LockAlertEventFeed).
-func (q *Queries) InsertAlertEvent(ctx context.Context, arg InsertAlertEventParams) (uuid.UUID, error) {
-	row := q.db.QueryRowContext(ctx, insertAlertEvent,
-		arg.OrgID,
-		arg.RuleID,
-		arg.CveID,
-		arg.MaterialHash,
-		arg.SuppressDelivery,
-	)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
 }
 
 const insertAlertRuleRun = `-- name: InsertAlertRuleRun :one
@@ -235,36 +251,46 @@ func (q *Queries) InsertAlertRuleRun(ctx context.Context, arg InsertAlertRuleRun
 }
 
 const listActiveRulesForEPSS = `-- name: ListActiveRulesForEPSS :many
-SELECT id, org_id, name, logic, conditions, watchlist_ids, dsl_version, has_epss_condition, is_epss_only, status, created_at, updated_at, deleted_at FROM alert_rules
-WHERE status = 'active' AND has_epss_condition = true AND deleted_at IS NULL
-ORDER BY id
+SELECT alert_rules.id, alert_rules.org_id, alert_rules.name, alert_rules.logic, alert_rules.conditions, alert_rules.watchlist_ids, alert_rules.dsl_version, alert_rules.has_epss_condition, alert_rules.is_epss_only, alert_rules.status, alert_rules.created_at, alert_rules.updated_at, alert_rules.deleted_at, (o.suspended_at IS NOT NULL)::boolean AS org_suspended
+FROM alert_rules
+JOIN organizations o ON o.id = alert_rules.org_id
+WHERE alert_rules.status = 'active' AND alert_rules.has_epss_condition = true AND alert_rules.deleted_at IS NULL
+ORDER BY alert_rules.id
 `
 
+type ListActiveRulesForEPSSRow struct {
+	AlertRule    AlertRule
+	OrgSuspended bool
+}
+
 // Loads all active rules with EPSS conditions across all orgs for EPSS evaluation.
-// Called from worker (bypass_rls); no org_id filter.
-func (q *Queries) ListActiveRulesForEPSS(ctx context.Context) ([]AlertRule, error) {
+// Called from worker (bypass_rls); no org_id filter. org_suspended chooses how the
+// evaluator first tries to record a rule's matches (a suspended org's as one page); the
+// transaction that writes each event reads the suspension again and decides suppression.
+func (q *Queries) ListActiveRulesForEPSS(ctx context.Context) ([]ListActiveRulesForEPSSRow, error) {
 	rows, err := q.db.QueryContext(ctx, listActiveRulesForEPSS)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []AlertRule
+	var items []ListActiveRulesForEPSSRow
 	for rows.Next() {
-		var i AlertRule
+		var i ListActiveRulesForEPSSRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.OrgID,
-			&i.Name,
-			&i.Logic,
-			&i.Conditions,
-			pq.Array(&i.WatchlistIds),
-			&i.DslVersion,
-			&i.HasEpssCondition,
-			&i.IsEpssOnly,
-			&i.Status,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.DeletedAt,
+			&i.AlertRule.ID,
+			&i.AlertRule.OrgID,
+			&i.AlertRule.Name,
+			&i.AlertRule.Logic,
+			&i.AlertRule.Conditions,
+			pq.Array(&i.AlertRule.WatchlistIds),
+			&i.AlertRule.DslVersion,
+			&i.AlertRule.HasEpssCondition,
+			&i.AlertRule.IsEpssOnly,
+			&i.AlertRule.Status,
+			&i.AlertRule.CreatedAt,
+			&i.AlertRule.UpdatedAt,
+			&i.AlertRule.DeletedAt,
+			&i.OrgSuspended,
 		); err != nil {
 			return nil, err
 		}
@@ -280,36 +306,46 @@ func (q *Queries) ListActiveRulesForEPSS(ctx context.Context) ([]AlertRule, erro
 }
 
 const listActiveRulesForEvaluation = `-- name: ListActiveRulesForEvaluation :many
-SELECT id, org_id, name, logic, conditions, watchlist_ids, dsl_version, has_epss_condition, is_epss_only, status, created_at, updated_at, deleted_at FROM alert_rules
-WHERE status = 'active' AND is_epss_only = false AND deleted_at IS NULL
-ORDER BY id
+SELECT alert_rules.id, alert_rules.org_id, alert_rules.name, alert_rules.logic, alert_rules.conditions, alert_rules.watchlist_ids, alert_rules.dsl_version, alert_rules.has_epss_condition, alert_rules.is_epss_only, alert_rules.status, alert_rules.created_at, alert_rules.updated_at, alert_rules.deleted_at, (o.suspended_at IS NOT NULL)::boolean AS org_suspended
+FROM alert_rules
+JOIN organizations o ON o.id = alert_rules.org_id
+WHERE alert_rules.status = 'active' AND alert_rules.is_epss_only = false AND alert_rules.deleted_at IS NULL
+ORDER BY alert_rules.id
 `
 
+type ListActiveRulesForEvaluationRow struct {
+	AlertRule    AlertRule
+	OrgSuspended bool
+}
+
 // Loads all active non-EPSS-only rules across all orgs for realtime and batch evaluation.
-// Called from worker (bypass_rls); no org_id filter.
-func (q *Queries) ListActiveRulesForEvaluation(ctx context.Context) ([]AlertRule, error) {
+// Called from worker (bypass_rls); no org_id filter. org_suspended chooses how the
+// evaluator first tries to record a rule's matches (a suspended org's as one page); the
+// transaction that writes each event reads the suspension again and decides suppression.
+func (q *Queries) ListActiveRulesForEvaluation(ctx context.Context) ([]ListActiveRulesForEvaluationRow, error) {
 	rows, err := q.db.QueryContext(ctx, listActiveRulesForEvaluation)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []AlertRule
+	var items []ListActiveRulesForEvaluationRow
 	for rows.Next() {
-		var i AlertRule
+		var i ListActiveRulesForEvaluationRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.OrgID,
-			&i.Name,
-			&i.Logic,
-			&i.Conditions,
-			pq.Array(&i.WatchlistIds),
-			&i.DslVersion,
-			&i.HasEpssCondition,
-			&i.IsEpssOnly,
-			&i.Status,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.DeletedAt,
+			&i.AlertRule.ID,
+			&i.AlertRule.OrgID,
+			&i.AlertRule.Name,
+			&i.AlertRule.Logic,
+			&i.AlertRule.Conditions,
+			pq.Array(&i.AlertRule.WatchlistIds),
+			&i.AlertRule.DslVersion,
+			&i.AlertRule.HasEpssCondition,
+			&i.AlertRule.IsEpssOnly,
+			&i.AlertRule.Status,
+			&i.AlertRule.CreatedAt,
+			&i.AlertRule.UpdatedAt,
+			&i.AlertRule.DeletedAt,
+			&i.OrgSuspended,
 		); err != nil {
 			return nil, err
 		}
@@ -335,86 +371,209 @@ func (q *Queries) LockAlertEventFeed(ctx context.Context, orgID uuid.UUID) error
 	return err
 }
 
-const reopenActivationAlertEvents = `-- name: ReopenActivationAlertEvents :execrows
-UPDATE alert_events ae
-SET last_match_state  = true,
-    suppress_delivery = true,
-    last_fired_at     = now(),
-    times_fired       = ae.times_fired + 1,
-    feed_seq          = nextval('alert_event_feed_seq')
-FROM (
-    SELECT unnest($3::text[])         AS cve_id,
-           unnest($4::text[]) AS material_hash
-) m
-WHERE ae.org_id = $1::uuid
-  AND ae.rule_id = $2::uuid
-  AND ae.cve_id = m.cve_id
-  AND ae.material_hash = m.material_hash
-  AND ae.last_match_state = false
-  AND EXISTS (SELECT 1 FROM cves c WHERE c.cve_id = m.cve_id)
+const lockAlertRuleIfUnchanged = `-- name: LockAlertRuleIfUnchanged :one
+SELECT id FROM alert_rules
+WHERE id = $1 AND org_id = $2 AND status = $3 AND deleted_at IS NULL
+  AND logic = $4
+  AND conditions = $5
+  AND COALESCE(watchlist_ids, '{}') = COALESCE($6::uuid[], '{}')
+  AND dsl_version = $7
+FOR SHARE
 `
 
-type ReopenActivationAlertEventsParams struct {
+type LockAlertRuleIfUnchangedParams struct {
+	ID           uuid.UUID
+	OrgID        uuid.UUID
+	ReadStatus   string
+	Logic        string
+	Conditions   json.RawMessage
+	WatchlistIds []uuid.UUID
+	DslVersion   int32
+}
+
+// Locks a rule read earlier until the transaction ends, if it still has the status and the
+// definition that were read, compared as SetAlertRuleStatusIfUnchanged compares them;
+// otherwise it returns no row. FOR SHARE makes an edit wait for the transaction, and the
+// statement waits for an uncommitted edit and compares its result. Transactions that write
+// events of the rule do not wait for each other here.
+func (q *Queries) LockAlertRuleIfUnchanged(ctx context.Context, arg LockAlertRuleIfUnchangedParams) (uuid.UUID, error) {
+	row := q.db.QueryRowContext(ctx, lockAlertRuleIfUnchanged,
+		arg.ID,
+		arg.OrgID,
+		arg.ReadStatus,
+		arg.Logic,
+		arg.Conditions,
+		pq.Array(arg.WatchlistIds),
+		arg.DslVersion,
+	)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const lockCVEForShare = `-- name: LockCVEForShare :exec
+SELECT cve_id FROM cves WHERE cve_id = $1 FOR SHARE
+`
+
+// Locks the CVE's row until the transaction ends, so that a merge, a rename or an EPSS score
+// update of the CVE waits, and waits for one that is not committed. Changes nothing, and
+// locks nothing if the CVE does not exist.
+func (q *Queries) LockCVEForShare(ctx context.Context, cveID string) error {
+	_, err := q.db.ExecContext(ctx, lockCVEForShare, cveID)
+	return err
+}
+
+const recordActivationAlertEvents = `-- name: RecordActivationAlertEvents :one
+WITH fired AS (
+    INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, last_match_state, suppress_delivery, feed_seq,
+                              first_fired_at, last_fired_at)
+    SELECT $1::uuid, $2::uuid, m.cve_id, m.material_hash, true, true,
+           nextval('alert_event_feed_seq'), statement_timestamp(), statement_timestamp()
+    FROM (
+        SELECT DISTINCT
+               unnest($3::text[])         AS cve_id,
+               unnest($4::text[]) AS material_hash
+    ) m
+    WHERE EXISTS (SELECT 1 FROM cves c WHERE c.cve_id = m.cve_id)
+    ORDER BY m.cve_id, m.material_hash
+    ON CONFLICT (org_id, rule_id, cve_id, material_hash) DO UPDATE
+    SET last_match_state  = true,
+        resolved_at       = NULL,
+        suppress_delivery = true,
+        last_fired_at     = statement_timestamp(),
+        times_fired       = alert_events.times_fired + 1,
+        feed_seq          = EXCLUDED.feed_seq,
+        fanout_payload    = NULL
+    WHERE alert_events.last_match_state = false
+    RETURNING id, org_id, rule_id, cve_id, material_hash
+),
+retired AS (
+    UPDATE alert_events ae SET fanout_payload = NULL
+    FROM cves c
+    WHERE ae.fanout_payload IS NOT NULL
+      AND c.cve_id = ae.cve_id AND ae.material_hash <> COALESCE(c.material_hash, '')
+      AND EXISTS (SELECT 1 FROM fired f WHERE f.org_id = ae.org_id AND f.rule_id = ae.rule_id AND f.cve_id = ae.cve_id
+                  AND f.material_hash = COALESCE(c.material_hash, ''))
+      AND NOT EXISTS (SELECT 1 FROM fired f WHERE f.id = ae.id)
+)
+SELECT count(*) FROM fired
+`
+
+type RecordActivationAlertEventsParams struct {
 	OrgID          uuid.UUID
 	RuleID         uuid.UUID
 	CveIds         []string
 	MaterialHashes []string
 }
 
-// Reopens the resolved events of an activation-scan page, the set-based form of
-// ReopenAlertEvent with suppress_delivery = true. Pairs are matched by position as in
-// InsertActivationAlertEvents, with the same skip of CVEs no longer in cves. A pair
-// repeated in the page updates its event once. The caller holds the org's feed lock
-// (LockAlertEventFeed), taken before this statement locks the rows.
-func (q *Queries) ReopenActivationAlertEvents(ctx context.Context, arg ReopenActivationAlertEventsParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, reopenActivationAlertEvents,
+// Records a page of matches with suppress_delivery = true, pairing cve_ids and
+// material_hashes by position: two unnest calls in one select list advance together.
+// Each pair gets the outcome RecordAlertEvent gives one match: a new key inserts an open
+// event, a resolved event reopens with last_fired_at set to this statement's start, and
+// an open event is left unchanged. The result is the number of events inserted or
+// reopened. DISTINCT writes a pair repeated in the page once, since DO UPDATE cannot
+// affect one row twice in a statement. DO UPDATE locks a conflicting row: if another
+// transaction deletes it, the statement waits and then inserts. ORDER BY takes the row
+// locks in a fixed order. A CVE no longer in cves is skipped: a late-binding merge can
+// rename a CVE after the candidate query returned it, and an event under the old ID could
+// never resolve. A new event's first_fired_at and last_fired_at are this statement's
+// start, as in RecordAlertEvent. A page fire is suppressed, so it stores no fan-out
+// payload: a new event's fanout_payload is null, and a reopen replaces any payload left
+// over on the resolved event with null. Each pair inserted or reopened at its CVE's
+// current material_hash supersedes the rule's events for that CVE at other hashes, as in
+// RecordAlertEvent: retired sets their stored payloads, owed or left over on a resolved
+// event, to null. Retirement is driven only by the rows fired returns, so an already-open
+// pair and a skipped CVE retire nothing. Inserted rows are not visible to retired's scan,
+// and reopened rows, visible in their versions before this statement, are excluded by
+// ID, so no row is updated twice. retired locks only rows of the same org that store a
+// payload, after the rows fired locked, under the feed lock.
+// The caller holds the org's feed lock (LockAlertEventFeed), taken before this statement
+// locks rows.
+func (q *Queries) RecordActivationAlertEvents(ctx context.Context, arg RecordActivationAlertEventsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, recordActivationAlertEvents,
 		arg.OrgID,
 		arg.RuleID,
 		pq.Array(arg.CveIds),
 		pq.Array(arg.MaterialHashes),
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
-const reopenAlertEvent = `-- name: ReopenAlertEvent :one
-UPDATE alert_events
-SET last_match_state  = true,
-    suppress_delivery = $5,
-    last_fired_at     = now(),
-    times_fired       = times_fired + 1,
-    feed_seq          = nextval('alert_event_feed_seq')
-WHERE org_id = $1
-  AND rule_id = $2
-  AND cve_id = $3
-  AND material_hash = $4
-  AND last_match_state = false
-RETURNING id
+const recordAlertEvent = `-- name: RecordAlertEvent :one
+WITH fired AS (
+    INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, last_match_state, suppress_delivery, feed_seq,
+                              first_fired_at, last_fired_at, fanout_payload)
+    VALUES ($1, $2, $3, $4, true, $5, nextval('alert_event_feed_seq'), statement_timestamp(), statement_timestamp(),
+            $6::jsonb)
+    ON CONFLICT (org_id, rule_id, cve_id, material_hash) DO UPDATE
+    SET last_match_state  = true,
+        resolved_at       = NULL,
+        suppress_delivery = EXCLUDED.suppress_delivery,
+        last_fired_at     = statement_timestamp(),
+        times_fired       = alert_events.times_fired + 1,
+        feed_seq          = EXCLUDED.feed_seq,
+        fanout_payload    = EXCLUDED.fanout_payload
+    WHERE alert_events.last_match_state = false
+    RETURNING id, org_id, rule_id, cve_id, material_hash
+),
+retired AS (
+    UPDATE alert_events ae SET fanout_payload = NULL
+    FROM cves c
+    WHERE ae.fanout_payload IS NOT NULL
+      AND c.cve_id = ae.cve_id AND ae.material_hash <> COALESCE(c.material_hash, '')
+      AND EXISTS (SELECT 1 FROM fired f WHERE f.org_id = ae.org_id AND f.rule_id = ae.rule_id AND f.cve_id = ae.cve_id
+                  AND f.material_hash = COALESCE(c.material_hash, ''))
+      AND NOT EXISTS (SELECT 1 FROM fired f WHERE f.id = ae.id)
+)
+SELECT id FROM fired
 `
 
-type ReopenAlertEventParams struct {
+type RecordAlertEventParams struct {
 	OrgID            uuid.UUID
 	RuleID           uuid.UUID
 	CveID            string
 	MaterialHash     string
 	SuppressDelivery bool
+	FanoutPayload    pqtype.NullRawMessage
 }
 
-// Reopens a resolved event when its CVE matches the rule again at the same material_hash.
-// Returns the id only when this statement changed the state, so fan-out stays exactly-once.
-// An empty result means the event is already open or does not exist.
-// The reopened event moves to a new feed position, so a feed poller sees the fire.
-// The caller holds the org's feed lock (LockAlertEventFeed), taken before this
-// statement locks the row.
-func (q *Queries) ReopenAlertEvent(ctx context.Context, arg ReopenAlertEventParams) (uuid.UUID, error) {
-	row := q.db.QueryRowContext(ctx, reopenAlertEvent,
+// Records that the rule matched the CVE at material_hash. A new key inserts an open event;
+// a resolved event at the key reopens, keeping first_fired_at, with last_fired_at set to
+// this statement's start; an open event is left unchanged and no row is returned. The id
+// is returned only when this statement inserted or reopened the event, so of concurrent
+// callers exactly one receives it for each insert or reopen; that caller fans out if the
+// fire was recorded with suppress_delivery = false ($5, the org's suspension).
+// DO UPDATE locks the conflicting row: if another transaction deletes it,
+// the statement waits and then inserts. A position is drawn on every call, and an
+// inserted or reopened event takes it, so a feed poller sees the fire. A new event's
+// first_fired_at and last_fired_at are this statement's start, as a reopen's
+// last_fired_at is: the statement runs after its transaction holds the feed lock, so
+// lock waits cannot give a fire written after another an earlier time. An inserted or
+// reopened event stores fanout_payload, the fire's delivery payload for its fan-out, or
+// null for a suppressed fire. A reopen replaces any earlier payload, including one left
+// over on the resolved event. A fire at the CVE's current material_hash (cves, read in
+// this statement, with the empty string for a CVE row whose material_hash is null)
+// supersedes the rule's events for the CVE at other hashes: retired sets their stored
+// payloads, owed or left over on a resolved event, to null, delivered or suppressed fire
+// alike. A stale fire, at a hash no longer current, retires nothing, and no payload at
+// the current hash is retired. A fire for a CVE missing from cves retires nothing
+// either: the inner join with cves leaves that CVE's events out. Retirement is driven
+// only by the row fired returns, so a record of an open event retires nothing. The
+// inserted row is not visible to retired's scan, and a reopened row, visible in its
+// version before this statement, is excluded by ID, so no row is updated twice. retired
+// locks only rows of the same org that store a payload, after the row fired locked,
+// under the feed lock. The caller holds the org's feed lock (LockAlertEventFeed), taken
+// before this statement locks the row.
+func (q *Queries) RecordAlertEvent(ctx context.Context, arg RecordAlertEventParams) (uuid.UUID, error) {
+	row := q.db.QueryRowContext(ctx, recordAlertEvent,
 		arg.OrgID,
 		arg.RuleID,
 		arg.CveID,
 		arg.MaterialHash,
 		arg.SuppressDelivery,
+		arg.FanoutPayload,
 	)
 	var id uuid.UUID
 	err := row.Scan(&id)
@@ -424,6 +583,7 @@ func (q *Queries) ReopenAlertEvent(ctx context.Context, arg ReopenAlertEventPara
 const resolveAlertEvent = `-- name: ResolveAlertEvent :many
 UPDATE alert_events
 SET last_match_state = false,
+    resolved_at      = statement_timestamp(),
     feed_seq         = nextval('alert_event_feed_seq')
 WHERE rule_id = $1 AND org_id = $2 AND cve_id = $3 AND last_match_state = true
 RETURNING suppress_delivery
@@ -438,7 +598,8 @@ type ResolveAlertEventParams struct {
 // Marks the CVE's still-matching events as no longer matching and returns the
 // suppress_delivery flag of each one it changed. A row already resolved is left out,
 // and a concurrent resolver waits on the row lock and then finds nothing to change.
-// A resolved event moves to a new feed position, so a feed poller sees it close. The
+// A resolved event moves to a new feed position, so a feed poller sees it close, and
+// stores this statement's start in resolved_at, from which retention counts its age. The
 // caller holds the org's feed lock (LockAlertEventFeed), taken before this statement
 // locks the rows.
 func (q *Queries) ResolveAlertEvent(ctx context.Context, arg ResolveAlertEventParams) ([]bool, error) {
@@ -480,6 +641,48 @@ type SetAlertRuleStatusParams struct {
 func (q *Queries) SetAlertRuleStatus(ctx context.Context, arg SetAlertRuleStatusParams) error {
 	_, err := q.db.ExecContext(ctx, setAlertRuleStatus, arg.ID, arg.OrgID, arg.Status)
 	return err
+}
+
+const setAlertRuleStatusIfUnchanged = `-- name: SetAlertRuleStatusIfUnchanged :execrows
+UPDATE alert_rules
+SET status     = $1,
+    updated_at = now()
+WHERE id = $2 AND org_id = $3 AND status = $4 AND deleted_at IS NULL
+  AND logic = $5
+  AND conditions = $6
+  AND COALESCE(watchlist_ids, '{}') = COALESCE($7::uuid[], '{}')
+  AND dsl_version = $8
+`
+
+type SetAlertRuleStatusIfUnchangedParams struct {
+	Status       string
+	ID           uuid.UUID
+	OrgID        uuid.UUID
+	ReadStatus   string
+	Logic        string
+	Conditions   json.RawMessage
+	WatchlistIds []uuid.UUID
+	DslVersion   int32
+}
+
+// Changes the status of a rule read earlier, only if it still has the status and the
+// definition that were read: every column its matches are compiled from. The columns are
+// compared rather than updated_at, so a rename since the read does not void the change.
+func (q *Queries) SetAlertRuleStatusIfUnchanged(ctx context.Context, arg SetAlertRuleStatusIfUnchangedParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setAlertRuleStatusIfUnchanged,
+		arg.Status,
+		arg.ID,
+		arg.OrgID,
+		arg.ReadStatus,
+		arg.Logic,
+		arg.Conditions,
+		pq.Array(arg.WatchlistIds),
+		arg.DslVersion,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const softDeleteAlertRule = `-- name: SoftDeleteAlertRule :exec

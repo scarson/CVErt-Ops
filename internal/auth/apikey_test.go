@@ -49,5 +49,3 @@ func TestGenerateAPIKeyUnique(t *testing.T) {
 		t.Error("two generated keys should differ")
 	}
 }
-
-

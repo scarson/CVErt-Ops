@@ -55,6 +55,14 @@ func (b *limitedBody) Read(p []byte) (int, error) {
 
 func (b *limitedBody) Close() error { return b.body.Close() }
 
+// LimitBody returns a reader of a response body that fails with ErrBodyTooLarge when the
+// body has more than limit bytes. An adapter reads each response through it: cut off
+// without an error, a response over the limit would look like one that broke off on the way,
+// on every run.
+func LimitBody(body io.ReadCloser, limit int64) io.Reader {
+	return &limitedBody{body: body, remaining: limit}
+}
+
 func (t *maxBodyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := t.inner.RoundTrip(req)
 	if err != nil {

@@ -27,6 +27,11 @@ func TestFromPurl(t *testing.T) {
 		{"pkg:pub/http@1.0.0", "Pub", "http", "1.0.0"},
 		{"pkg:hex/phoenix@1.7.0", "Hex", "phoenix", "1.7.0"},
 		{"pkg:composer/symfony/http@6.0", "Packagist", "symfony/http", "6.0"},
+		{"pkg:composer/drupal/webform@6.2.0", "Packagist", "drupal/webform", "6.2.0"},
+		{"pkg:composer/drupal/webform@6.2.0?repository_url=https:%2F%2Fpackages.drupal.org%2F8", DrupalPackages, "drupal/webform", "6.2.0"},
+		{"pkg:composer/drupal/webform@6.2.0?repository_url=https://packages.drupal.org/8/", DrupalPackages, "drupal/webform", "6.2.0"},
+		{"pkg:composer/drupal/webform@6.2.0?repository_url=https://Packages.Drupal.org", DrupalPackages, "drupal/webform", "6.2.0"},
+		{"pkg:composer/drupal/webform@6.2.0?repository_url=packages.drupal.org/8", DrupalPackages, "drupal/webform", "6.2.0"},
 		{"pkg:deb/ubuntu/php8.5@8.5.4-0ubuntu1.4?distro=ubuntu-26.04", "Ubuntu:26.04:LTS", "php8.5", "8.5.4-0ubuntu1.4"},
 		{"pkg:apk/alpine/musl@1.2.4-r0?distro=3.20.3", "Alpine:v3.20", "musl", "1.2.4-r0"},
 		// Distro qualifiers (design section 3.2, second table).
@@ -88,6 +93,12 @@ func TestFromPurlRefusals(t *testing.T) {
 		{"pkg:npm/foo@1?repository_url=https://r.example", "unsupported_repository"},
 		{"pkg:deb/debian/curl@8.0?distro=debian-13&repository_url=https://apt.example", "unsupported_repository"},
 		{"pkg:apk/alpine/musl@1?distro=3.20&repository_url=https://apk.example", "unsupported_repository"},
+		// Only Drupal's Composer repository for Drupal 8 and later is known.
+		{"pkg:composer/drupal/webform@6.2.0?repository_url=https://packages.drupal.org/7", "unsupported_repository"},
+		{"pkg:composer/drupal/webform@6.2.0?repository_url=https://packages.drupal.org.example/8", "unsupported_repository"},
+		{"pkg:composer/drupal/webform@6.2.0?repository_url=https://example.com/packages.drupal.org/8", "unsupported_repository"},
+		{"pkg:npm/foo@1?repository_url=https://packages.drupal.org/8", "unsupported_repository"},
+		{"pkg:composer/webform@6.2.0?repository_url=https://packages.drupal.org/8", "invalid_purl"},
 		{"pkg:npm/foo@1#sub", "invalid_purl"},
 		{"pkg:rpm/redhat/foo@1", "unsupported_purl_type"},
 		{"pkg:generic/foo@1", "unsupported_purl_type"},
@@ -164,6 +175,8 @@ func TestPackageKey(t *testing.T) {
 		{"pkg:pypi/friendly--bard", "PyPI/friendly-bard"},
 		{"pkg:pypi/Friendly_Bard", "PyPI/friendly-bard"},
 		{"pkg:npm/foo?repository_url=https://r.example", ""},
+		{"pkg:composer/drupal/webform", "Packagist/drupal/webform"},
+		{"pkg:composer/drupal/webform?repository_url=https://packages.drupal.org/8", "Packagist/drupal/webform"},
 		{"pkg:hex/acme/foo", ""},
 		{"pkg:deb/debian/curl?distro=debian-13", ""},
 		{"pkg:apk/alpine/musl?distro=3.20", ""},
@@ -197,6 +210,8 @@ func TestPackageKeyFor(t *testing.T) {
 		{"PyPI", "friendly.bard", "PyPI/friendly-bard"},
 		{"npm", "Fastify", "npm/fastify"},
 		{"Maven", "org.Apache:Log4j", "Maven/org.apache:log4j"},
+		{"Packagist", "drupal/webform", "Packagist/drupal/webform"},
+		{DrupalPackages, "drupal/webform", "Packagist/drupal/webform"},
 	}
 	for _, tt := range tests {
 		if got := PackageKeyFor(tt.eco, tt.name); got != tt.want {

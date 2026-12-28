@@ -13,21 +13,25 @@ import (
 	"github.com/google/uuid"
 )
 
-const countRecentEmailVerificationTokens = `-- name: CountRecentEmailVerificationTokens :one
-SELECT COUNT(*) FROM email_verification_tokens
-WHERE user_id = $1 AND created_at > $2
+const consumeEmailVerificationToken = `-- name: ConsumeEmailVerificationToken :one
+UPDATE email_verification_tokens SET used_at = now()
+FROM users
+WHERE email_verification_tokens.token_hash = $1 AND email_verification_tokens.used_at IS NULL
+  AND email_verification_tokens.expires_at > now() AND users.id = email_verification_tokens.user_id
+RETURNING users.id, users.email
 `
 
-type CountRecentEmailVerificationTokensParams struct {
-	UserID    uuid.UUID
-	CreatedAt time.Time
+type ConsumeEmailVerificationTokenRow struct {
+	ID    uuid.UUID
+	Email string
 }
 
-func (q *Queries) CountRecentEmailVerificationTokens(ctx context.Context, arg CountRecentEmailVerificationTokensParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countRecentEmailVerificationTokens, arg.UserID, arg.CreatedAt)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
+// Marks the token used, unless it is used or expired, and returns its user and the user's address.
+func (q *Queries) ConsumeEmailVerificationToken(ctx context.Context, tokenHash []byte) (ConsumeEmailVerificationTokenRow, error) {
+	row := q.db.QueryRowContext(ctx, consumeEmailVerificationToken, tokenHash)
+	var i ConsumeEmailVerificationTokenRow
+	err := row.Scan(&i.ID, &i.Email)
+	return i, err
 }
 
 const createEmailVerificationToken = `-- name: CreateEmailVerificationToken :exec
@@ -46,15 +50,6 @@ type CreateEmailVerificationTokenParams struct {
 // ABOUTME: Used by store/email_verification.go — global table, no RLS.
 func (q *Queries) CreateEmailVerificationToken(ctx context.Context, arg CreateEmailVerificationTokenParams) error {
 	_, err := q.db.ExecContext(ctx, createEmailVerificationToken, arg.UserID, arg.TokenHash, arg.ExpiresAt)
-	return err
-}
-
-const deleteExpiredEmailVerificationTokens = `-- name: DeleteExpiredEmailVerificationTokens :exec
-DELETE FROM email_verification_tokens WHERE expires_at < now()
-`
-
-func (q *Queries) DeleteExpiredEmailVerificationTokens(ctx context.Context) error {
-	_, err := q.db.ExecContext(ctx, deleteExpiredEmailVerificationTokens)
 	return err
 }
 
@@ -85,20 +80,62 @@ func (q *Queries) GetEmailVerificationTokenByHash(ctx context.Context, tokenHash
 	return i, err
 }
 
-const markEmailVerificationTokenUsed = `-- name: MarkEmailVerificationTokenUsed :exec
-UPDATE email_verification_tokens SET used_at = now() WHERE id = $1
+const invalidateEmailVerificationTokens = `-- name: InvalidateEmailVerificationTokens :exec
+UPDATE email_verification_tokens SET used_at = now() WHERE user_id = $1 AND used_at IS NULL
 `
 
-func (q *Queries) MarkEmailVerificationTokenUsed(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.ExecContext(ctx, markEmailVerificationTokenUsed, id)
+// Marks every unused verification token of the user used, so no outstanding verification link works.
+func (q *Queries) InvalidateEmailVerificationTokens(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.ExecContext(ctx, invalidateEmailVerificationTokens, userID)
 	return err
 }
 
-const setEmailVerified = `-- name: SetEmailVerified :exec
-UPDATE users SET email_verified = true WHERE id = $1
+const listRecentEmailVerificationTokenTimes = `-- name: ListRecentEmailVerificationTokenTimes :many
+SELECT created_at FROM email_verification_tokens
+WHERE user_id = $1 AND created_at > $2
+ORDER BY created_at DESC
 `
 
-func (q *Queries) SetEmailVerified(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.ExecContext(ctx, setEmailVerified, id)
+type ListRecentEmailVerificationTokenTimesParams struct {
+	UserID uuid.UUID
+	Since  time.Time
+}
+
+// When each token of the user was created after @since, used and expired ones included.
+func (q *Queries) ListRecentEmailVerificationTokenTimes(ctx context.Context, arg ListRecentEmailVerificationTokenTimesParams) ([]time.Time, error) {
+	rows, err := q.db.QueryContext(ctx, listRecentEmailVerificationTokenTimes, arg.UserID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []time.Time
+	for rows.Next() {
+		var created_at time.Time
+		if err := rows.Scan(&created_at); err != nil {
+			return nil, err
+		}
+		items = append(items, created_at)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const setEmailVerified = `-- name: SetEmailVerified :exec
+UPDATE users SET email_verified = true WHERE id = $1 AND lower(email) = lower($2)
+`
+
+type SetEmailVerifiedParams struct {
+	ID    uuid.UUID
+	Email string
+}
+
+// Marks the user's address verified if it is @email in any letter case.
+func (q *Queries) SetEmailVerified(ctx context.Context, arg SetEmailVerifiedParams) error {
+	_, err := q.db.ExecContext(ctx, setEmailVerified, arg.ID, arg.Email)
 	return err
 }

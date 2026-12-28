@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -21,11 +22,6 @@ import (
 	// time.LoadLocation works inside distroless containers that have no
 	// /usr/share/zoneinfo (PLAN.md §18.3).
 	_ "time/tzdata"
-
-	// Automatically sets GOMEMLIMIT from the cgroup memory limit so that
-	// the Go GC triggers before the OOM killer fires in containers
-	// (PLAN.md §18.3).
-	_ "github.com/KimMachineGun/automemlimit"
 
 	"github.com/golang-migrate/migrate/v4"
 	migratepg "github.com/golang-migrate/migrate/v4/database/postgres"
@@ -47,6 +43,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/feed/epss"
 	"github.com/scarson/cvert-ops/internal/feed/generic"
 	"github.com/scarson/cvert-ops/internal/ingest"
+	logpkg "github.com/scarson/cvert-ops/internal/log"
 	"github.com/scarson/cvert-ops/internal/merge"
 	"github.com/scarson/cvert-ops/internal/metrics"
 	"github.com/scarson/cvert-ops/internal/notify"
@@ -113,61 +110,61 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
-	logger := newLogger(cfg)
+	logger := newLogger(cfg, os.Stderr)
 	slog.SetDefault(logger)
+	if !cfg.SSODomainVerification && !cfg.IsDevelopment() {
+		slog.Warn("SSO_DOMAIN_VERIFICATION is false: SSO discovery uses email domains whose ownership nobody proved; set it to true outside of tests")
+	}
 
-	db, err := newPool(cmd.Context(), cfg)
+	ctx, stop := shutdownContext(cmd.Context())
+	defer stop()
+
+	db, err := newPool(ctx, cfg)
 	if err != nil {
 		return fmt.Errorf("database: %w", err)
 	}
-	defer db.Close()
+	defer closePool(db)
+	st := store.New(db)
 
-	// Register DB pool metrics collector so Prometheus can scrape pool utilization.
-	prometheus.MustRegister(metrics.NewDBPoolCollector(poolStatter{db}))
+	// Hot-reloadable config holder — seeded from startup config, updated by
+	// SIGHUP or admin API. Passed to components that need live secret rotation.
+	configHolder := config.NewHolder(config.LoadFromConfig(cfg))
+
+	eventWriter := secure.NewEventWriter(st)
+	defer eventWriter.Stop()
+	configureSyslog(eventWriter, configHolder.Load())
+	applyReload := reloadApplier(configHolder, eventWriter)
+
+	// SIGHUP handler for config hot-reload (Unix only).
+	// This is a SEPARATE signal handler — do NOT add SIGHUP to the shutdownContext above.
+	// Registered before the migration, which the signal would otherwise cut off.
+	stopSIGHUP := config.StartSIGHUPHandler(configHolder, cfg.SecretsFile, applyReload)
+	defer stopSIGHUP()
 
 	// Auto-migrate: run pending migrations before starting the server.
 	// Skippable for operators who run migrations via a separate init container.
 	skipMigrate, _ := cmd.Flags().GetBool("skip-auto-migrate")
 	if !skipMigrate {
 		slog.Info("auto-migrate: running pending migrations")
-		if err := autoMigrate(cmd.Context(), cfg); err != nil {
+		if err := autoMigrate(ctx, cfg); err != nil {
 			return fmt.Errorf("auto-migrate: %w", err)
 		}
 	} else {
 		slog.Info("auto-migrate: skipped (--skip-auto-migrate)")
 	}
 
-	ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
+	if err := ensureStartupEncryptionSentinel(ctx, st, cfg); err != nil {
+		return err
+	}
 
-	// Hot-reloadable config holder — seeded from startup config, updated by
-	// SIGHUP or admin API. Passed to components that need live secret rotation.
-	configHolder := config.NewHolder(config.LoadFromConfig(cfg))
-
-	// SIGHUP handler for config hot-reload (Unix only).
-	// This is a SEPARATE signal handler — do NOT add SIGHUP to the NotifyContext above.
-	stopSIGHUP := config.StartSIGHUPHandler(configHolder, cfg.SecretsFile, logLevelReloadCallback(configHolder))
-	defer stopSIGHUP()
-
-	st := store.New(db)
+	// Register DB pool metrics collector so Prometheus can scrape pool utilization.
+	prometheus.MustRegister(metrics.NewDBPoolCollector(poolStatter{db}))
 
 	// Start embedded worker pool. Runs until ctx is cancelled, at which point
 	// in-flight jobs complete and the goroutines exit. The goroutine is
 	// intentionally fire-and-forget here; the pool drains on ctx cancellation
 	// which happens before or alongside HTTP server shutdown.
-	// Load generic feed configs from CVERTOPS_FEEDS_DIR (if set).
-	var genericConfigs []generic.Config
-	if cfg.FeedsDir != "" {
-		configs, errs := generic.LoadDir(cfg.FeedsDir)
-		for _, e := range errs {
-			slog.Warn("invalid feed config", "error", e)
-		}
-		genericConfigs = configs
-		for _, gc := range genericConfigs {
-			ingest.RegisterFeed(gc.Name)
-		}
-		slog.Info("loaded generic feed configs", "count", len(genericConfigs), "dir", cfg.FeedsDir)
-	}
+	genericConfigs := loadGenericFeeds(cfg)
 
 	// Wire alert evaluation dependencies. The cache and evaluator are used by
 	// the dry-run endpoint, realtime feed evaluation, and batch/EPSS/activation workers.
@@ -208,28 +205,14 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		slog.Info("using Gemini LLM client", "model", cfg.GeminiModel)
 	}
 
-	eventWriter := secure.NewEventWriter(st)
-	defer eventWriter.Stop()
-
-	// Wire SIEM syslog forwarding if configured.
-	if cfg.SIEMSyslogAddr != "" {
-		sw, sErr := secure.NewSyslogWriter(cfg.SIEMSyslogAddr, cfg.SIEMSyslogFormat)
-		if sErr != nil {
-			slog.Error("SIEM syslog initialization failed — events will only go to database", "error", sErr)
-		} else if sw != nil {
-			eventWriter.SetSyslog(sw)
-			// Do NOT defer sw.Close() here — EventWriter.Stop() already closes it.
-			slog.Info("SIEM syslog forwarding enabled", "addr", cfg.SIEMSyslogAddr, "format", cfg.SIEMSyslogFormat)
-		}
-	}
-
 	apiSrv, auditWriter, err := newAPIServer(st, cfg, api.ServerDeps{
-		AlertCache:     alertCache,
-		AlertEvaluator: alertEval,
-		LLM:            llm,
-		EventWriter:    eventWriter,
-		ConfigHolder:   configHolder,
-		RescanFunc:     nil, // Feed rescan wiring is future work.
+		AlertCache:      alertCache,
+		AlertEvaluator:  alertEval,
+		LLM:             llm,
+		EventWriter:     eventWriter,
+		ConfigHolder:    configHolder,
+		ApplyReload:     applyReload,
+		ConfiguredFeeds: generic.ScheduleEntries(genericConfigs),
 	})
 	if err != nil {
 		return err
@@ -251,21 +234,15 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	}
 	dispatcher := notify.NewDispatcher(st, cfg.NotifyDebounceSeconds)
 	alertEval.SetDispatcher(dispatcher)
-	smtpCfg := notify.SmtpConfig{
-		Host:     cfg.SMTPHost,
-		Port:     cfg.SMTPPort,
-		From:     cfg.SMTPFrom,
-		Username: cfg.SMTPUsername,
-		Password: cfg.SMTPPassword,
-		TLS:      cfg.SMTPTLS,
-	}
 	deliveryWorker := notify.NewWorker(st, deliveryClient, notify.WorkerConfig{
 		ClaimBatchSize:      cfg.NotifyClaimBatchSize,
 		MaxAttempts:         cfg.NotifyMaxAttempts,
 		BackoffBaseSeconds:  cfg.NotifyBackoffBaseSeconds,
 		MaxConcurrentPerOrg: cfg.NotifyMaxConcurrentPerOrg,
 		RetentionEnabled:    cfg.RetentionCleanupEnabled,
-	}, smtpCfg, cfg.ExternalURL)
+
+		DigestStatementTimeoutMS: cfg.DBLongStatementTimeoutMS,
+	}, reloadableSMTP(configHolder), cfg.ExternalURL, reloadableSigningKeys(configHolder))
 	deliveryWorker.SetDispatcher(dispatcher)
 	apiSrv.AddHealthCheck(deliveryWorker.Healthy)
 	deliveryDone := make(chan struct{})
@@ -274,10 +251,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		close(deliveryDone)
 	}()
 
-	workerPool.Register("alert_activation", activationHandler(alertEval))
-	workerPool.Register("alert_batch", alertBatchHandler(alertEval))
-	workerPool.Register("alert_epss", alertEPSSHandler(alertEval))
-	workerPool.Register("alert_zombie_sweep", alertZombieSweepHandler(alertEval))
+	registerAlertJobs(workerPool, st, alertEval)
 	registerMaintenanceJobs(workerPool, st, cfg)
 	workerPool.RegisterPeriodic(worker.PeriodicTask{
 		Name:     "mfa-challenge-cleanup",
@@ -293,20 +267,18 @@ func runServe(cmd *cobra.Command, _ []string) error {
 			return nil
 		},
 	})
-	if cfg.FeedSchedulerEnabled {
-		feedScheduler := ingest.NewScheduler(st)
-		if len(genericConfigs) > 0 {
-			feedScheduler.AddEntries(generic.ScheduleEntries(genericConfigs))
-		}
-		go feedScheduler.Start(ctx) //nolint:contextcheck // ctx is the process-lifetime context
-	}
-	go workerPool.Start(ctx) //nolint:contextcheck // ctx is the process-lifetime context
+	go ingest.NewScheduler(st, scheduledFeeds(cfg, genericConfigs)).Start(ctx) //nolint:contextcheck // ctx is the process-lifetime context
+	poolDone := make(chan struct{})
+	go func() {
+		workerPool.Start(ctx) //nolint:contextcheck // ctx is the process-lifetime context
+		close(poolDone)
+	}()
 
 	handler := apiSrv.Handler()
 
 	// PLAN.md §18.3: explicit timeouts required to prevent Slowloris attacks.
-	// WriteTimeout intentionally omitted — applied per-handler via http.TimeoutHandler
-	// for non-streaming endpoints; streaming endpoints need unbounded write time.
+	// WriteTimeout intentionally omitted — it would count the handler's own time. The API's
+	// writeDeadline middleware bounds the time from a response's first byte instead.
 	srv := &http.Server{ //nolint:exhaustruct // WriteTimeout intentionally omitted per PLAN.md §18.3
 		Addr:              cfg.ListenAddr,
 		Handler:           handler,
@@ -361,13 +333,9 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("graceful shutdown: %w", err)
 	}
 
-	// Wait for delivery worker to drain in-flight deliveries before DB close.
-	select {
-	case <-deliveryDone:
-		slog.Info("delivery worker stopped")
-	case <-shutdownCtx.Done():
-		slog.Warn("delivery worker did not stop within shutdown timeout")
-	}
+	// Deliveries and jobs in progress may finish before the database closes.
+	waitStopped(shutdownCtx, "delivery worker", deliveryDone)
+	waitStopped(shutdownCtx, "worker pool", poolDone)
 
 	slog.Info("server stopped")
 	return nil
@@ -392,36 +360,33 @@ func runWorker(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
-	logger := newLogger(cfg)
+	logger := newLogger(cfg, os.Stderr)
 	slog.SetDefault(logger)
 
-	db, err := newPool(cmd.Context(), cfg)
+	ctx, stop := shutdownContext(cmd.Context())
+	defer stop()
+
+	// Hot-reloadable config holder, as in serve: SIGHUP updates it, and the delivery worker
+	// reads the mail server and the signing secret keys from it.
+	configHolder := config.NewHolder(config.LoadFromConfig(cfg))
+	stopSIGHUP := config.StartSIGHUPHandler(configHolder, cfg.SecretsFile, func() { applyLogLevel(configHolder.Load()) })
+	defer stopSIGHUP()
+
+	db, err := newPool(ctx, cfg)
 	if err != nil {
 		return fmt.Errorf("database: %w", err)
 	}
-	defer db.Close()
+	defer closePool(db)
+
+	st := store.New(db)
+	if err := ensureStartupEncryptionSentinel(ctx, st, cfg); err != nil {
+		return err
+	}
 
 	// Register DB pool metrics collector so Prometheus can scrape pool utilization.
 	prometheus.MustRegister(metrics.NewDBPoolCollector(poolStatter{db}))
 
-	ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
-
-	st := store.New(db)
-
-	// Load generic feed configs from CVERTOPS_FEEDS_DIR (if set).
-	var genericConfigs []generic.Config
-	if cfg.FeedsDir != "" {
-		configs, errs := generic.LoadDir(cfg.FeedsDir)
-		for _, e := range errs {
-			slog.Warn("invalid feed config", "error", e)
-		}
-		genericConfigs = configs
-		for _, gc := range genericConfigs {
-			ingest.RegisterFeed(gc.Name)
-		}
-		slog.Info("loaded generic feed configs", "count", len(genericConfigs), "dir", cfg.FeedsDir)
-	}
+	genericConfigs := loadGenericFeeds(cfg)
 
 	alertCache := alert.NewRuleCache()
 	alertDB := stdlib.OpenDBFromPool(db)
@@ -445,10 +410,7 @@ func runWorker(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("build EPSS feed client: %w", err)
 	}
 	workerPool.Register("epss_ingest", ingest.EPSSHandler(st, epss.New(epssClient).Apply))
-	workerPool.Register("alert_activation", activationHandler(alertEval))
-	workerPool.Register("alert_batch", alertBatchHandler(alertEval))
-	workerPool.Register("alert_epss", alertEPSSHandler(alertEval))
-	workerPool.Register("alert_zombie_sweep", alertZombieSweepHandler(alertEval))
+	registerAlertJobs(workerPool, st, alertEval)
 
 	// Start notification delivery worker alongside the job queue worker pool.
 	privateDests, err := notify.ParsePrivateDestinations(cfg.WebhookPrivateHosts, cfg.WebhookPrivateCIDRs, cfg.WebhookPrivatePorts)
@@ -460,21 +422,15 @@ func runWorker(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("build delivery HTTP client: %w", err)
 	}
 	dispatcher := notify.NewDispatcher(st, cfg.NotifyDebounceSeconds)
-	smtpCfg := notify.SmtpConfig{
-		Host:     cfg.SMTPHost,
-		Port:     cfg.SMTPPort,
-		From:     cfg.SMTPFrom,
-		Username: cfg.SMTPUsername,
-		Password: cfg.SMTPPassword,
-		TLS:      cfg.SMTPTLS,
-	}
 	deliveryWorker := notify.NewWorker(st, deliveryClient, notify.WorkerConfig{
 		ClaimBatchSize:      cfg.NotifyClaimBatchSize,
 		MaxAttempts:         cfg.NotifyMaxAttempts,
 		BackoffBaseSeconds:  cfg.NotifyBackoffBaseSeconds,
 		MaxConcurrentPerOrg: cfg.NotifyMaxConcurrentPerOrg,
 		RetentionEnabled:    cfg.RetentionCleanupEnabled,
-	}, smtpCfg, cfg.ExternalURL)
+
+		DigestStatementTimeoutMS: cfg.DBLongStatementTimeoutMS,
+	}, reloadableSMTP(configHolder), cfg.ExternalURL, reloadableSigningKeys(configHolder))
 	alertEval.SetDispatcher(dispatcher)
 	deliveryWorker.SetDispatcher(dispatcher)
 	deliveryDone := make(chan struct{})
@@ -498,13 +454,7 @@ func runWorker(cmd *cobra.Command, _ []string) error {
 			return nil
 		},
 	})
-	if cfg.FeedSchedulerEnabled {
-		feedScheduler := ingest.NewScheduler(st)
-		if len(genericConfigs) > 0 {
-			feedScheduler.AddEntries(generic.ScheduleEntries(genericConfigs))
-		}
-		go feedScheduler.Start(ctx) //nolint:contextcheck // ctx is the process-lifetime context
-	}
+	go ingest.NewScheduler(st, scheduledFeeds(cfg, genericConfigs)).Start(ctx) //nolint:contextcheck // ctx is the process-lifetime context
 
 	// Metrics endpoint so Prometheus can scrape the standalone worker.
 	metricsMux := http.NewServeMux()
@@ -522,23 +472,63 @@ func runWorker(cmd *cobra.Command, _ []string) error {
 	}()
 
 	slog.Info("worker started")
-	workerPool.Start(ctx) // blocks until ctx cancelled, then drains in-flight jobs
+	poolDone := make(chan struct{})
+	go func() {
+		workerPool.Start(ctx) //nolint:contextcheck // ctx is the process-lifetime context
+		close(poolDone)
+	}()
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	<-ctx.Done()
+	stop() // release signal notification, so that a second signal ends the process at once
+	slog.Info("shutting down", "timeout_seconds", cfg.ShutdownTimeoutSeconds)
+	shutdownCtx, cancel := context.WithTimeout(
+		context.Background(),
+		time.Duration(cfg.ShutdownTimeoutSeconds)*time.Second,
+	)
 	defer cancel()
 
-	// Wait for delivery worker to drain in-flight deliveries before DB close.
-	select {
-	case <-deliveryDone:
-		slog.Info("delivery worker stopped")
-	case <-shutdownCtx.Done():
-		slog.Warn("delivery worker did not stop within shutdown timeout")
-	}
+	// Jobs and deliveries in progress may finish before the database closes.
+	waitStopped(shutdownCtx, "worker pool", poolDone)
+	waitStopped(shutdownCtx, "delivery worker", deliveryDone)
 
 	if err := metricsSrv.Shutdown(shutdownCtx); err != nil {
 		slog.Error("metrics server shutdown error", "error", err)
 	}
 	return nil
+}
+
+// waitStopped waits until the named component closes done or ctx ends, and logs which.
+func waitStopped(ctx context.Context, component string, done <-chan struct{}) {
+	select {
+	case <-done:
+	case <-ctx.Done():
+		select {
+		case <-done: // stopped too, while ctx was used up on another component
+		default:
+			slog.Warn(component + " did not stop within shutdown timeout")
+			return
+		}
+	}
+	slog.Info(component + " stopped")
+}
+
+// closePoolTimeout bounds the wait for database connections at exit.
+const closePoolTimeout = 3 * time.Second
+
+// closePool closes the pool at exit. pgxpool's Close waits until every connection is
+// returned, and a job that outlasted the shutdown timeout may hold one for up to its
+// 10 minute limit; the process exits without it, and stale lock detection releases its job.
+func closePool(db *pgxpool.Pool) {
+	closed := make(chan struct{})
+	go func() {
+		db.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(closePoolTimeout):
+		slog.Warn("database connections still in use at exit")
+	}
 }
 
 // activationHandler returns a worker.Handler that runs the activation scan for
@@ -579,18 +569,38 @@ func alertEPSSHandler(eval *alert.Evaluator) worker.Handler {
 }
 
 // alertZombieSweepHandler returns a worker.Handler that moves rules stuck in
-// 'activating' with no pending or running activation job to 'error'.
-func alertZombieSweepHandler(eval *alert.Evaluator) worker.Handler {
+// 'activating' with no pending or running activation job to 'error'. It records the run, so
+// that the scheduler of any process enqueues the next one an interval later.
+func alertZombieSweepHandler(eval *alert.Evaluator, st *store.Store) worker.Handler {
 	return func(ctx context.Context, _ json.RawMessage) error {
-		return eval.SweepZombieActivations(ctx)
+		if err := eval.SweepZombieActivations(ctx); err != nil {
+			return err
+		}
+		now := time.Now()
+		if err := st.UpsertFeedSyncState(ctx, store.FeedSyncState{
+			FeedName:      ingest.AlertZombieSweepName,
+			LastSuccessAt: &now,
+			LastAttemptAt: &now,
+		}); err != nil {
+			return fmt.Errorf("record activation sweep: %w", err)
+		}
+		return nil
 	}
+}
+
+// registerAlertJobs registers the alert evaluation queues on p. Both serve and worker call it.
+func registerAlertJobs(p *worker.Pool, st *store.Store, eval *alert.Evaluator) {
+	p.Register(store.ActivationQueue, activationHandler(eval))
+	p.Register("alert_batch", alertBatchHandler(eval))
+	p.Register("alert_epss", alertEPSSHandler(eval))
+	p.Register("alert_zombie_sweep", alertZombieSweepHandler(eval, st))
 }
 
 // registerMaintenanceJobs registers the system maintenance queues (retention
 // cleanup and search index rebuild) on p. Both serve and worker call it.
 func registerMaintenanceJobs(p *worker.Pool, st *store.Store, cfg *config.Config) {
-	p.Register("retention_cleanup", retentionHandler(st, cfg))
-	p.Register(merge.SearchReindexQueue, searchReindexHandler(st))
+	p.Register(retention.JobQueue, retentionHandler(st, cfg))
+	p.Register(merge.SearchReindexQueue, searchReindexHandler(st, searchReindexSlice))
 }
 
 // searchReindexBatchSize is how many CVEs each search index rebuild transaction
@@ -598,22 +608,45 @@ func registerMaintenanceJobs(p *worker.Pool, st *store.Store, cfg *config.Config
 // so this stays well below the shared lock table size.
 const searchReindexBatchSize = 200
 
+// searchReindexSlice is how long one run of a search index rebuild works before it saves
+// its progress and lets the job continue in another run. It is well below the shutdown
+// timeout, so a process that stops loses no work, and one that is killed loses this much.
+const searchReindexSlice = 30 * time.Second
+
 // searchReindexHandler returns a worker.Handler that rebuilds cve_search_index
-// for the whole corpus. The job payload carries no parameters.
-func searchReindexHandler(st *store.Store) worker.Handler {
-	return func(ctx context.Context, _ json.RawMessage) error {
-		n, err := merge.RebuildSearchIndex(ctx, st, searchReindexBatchSize)
+// for the whole corpus, one slice per run. The job payload holds the progress.
+func searchReindexHandler(st *store.Store, slice time.Duration) worker.Handler {
+	return func(ctx context.Context, payload json.RawMessage) error {
+		var progress merge.RebuildProgress
+		if err := json.Unmarshal(payload, &progress); err != nil {
+			return fmt.Errorf("unmarshal search reindex payload: %w", err)
+		}
+		next, done, err := merge.RebuildSearchIndex(ctx, st, searchReindexBatchSize, progress, slice)
 		if err != nil {
 			return err
 		}
-		slog.InfoContext(ctx, "search index rebuilt", "cves", n)
-		return nil
+		if done {
+			slog.InfoContext(ctx, "search index rebuilt", "cves", next.Rebuilt, "left_out", next.LeftOut)
+			return nil
+		}
+		slog.InfoContext(ctx, "search index rebuild in progress", "cves", next.Rebuilt, "left_out", next.LeftOut, "after", next.After)
+		nextPayload, err := json.Marshal(next)
+		if err != nil {
+			return fmt.Errorf("marshal search reindex progress: %w", err)
+		}
+		return worker.ContinueWith(nextPayload)
 	}
 }
 
-// retentionHandler returns a worker.Handler that runs the retention cleanup runner.
+// retentionHandler returns a worker.Handler that runs the retention cleanup runner. The job
+// payload holds where the run starts. A run that did not get through every table within the
+// max runtime has the job run again after retention.RunPause.
 func retentionHandler(st *store.Store, cfg *config.Config) worker.Handler {
-	return func(ctx context.Context, _ json.RawMessage) error {
+	return func(ctx context.Context, payload json.RawMessage) error {
+		var progress retention.Progress
+		if err := json.Unmarshal(payload, &progress); err != nil {
+			return fmt.Errorf("unmarshal retention payload: %w", err)
+		}
 		r := retention.NewRunner(st, retention.Config{
 			Enabled:            cfg.RetentionCleanupEnabled,
 			BatchSize:          cfg.RetentionCleanupBatchSize,
@@ -624,11 +657,20 @@ func retentionHandler(st *store.Store, cfg *config.Config) worker.Handler {
 			AILogDays:          cfg.AILogRetentionDays,
 			SecurityEventsDays: cfg.RetentionSecurityEventsDays,
 			WatchlistItemsDays: cfg.RetentionWatchlistItemsDays,
+			AlertRuleRunsDays:  cfg.RetentionAlertRuleRunsDays,
 			AlertEventsDays:    cfg.RetentionAlertEventsDays,
 			NotifDelivDays:     cfg.RetentionNotifDeliveriesDays,
 			AuditLogDays:       cfg.RetentionAuditLogDays,
 		}, slog.Default())
-		return r.Run(ctx)
+		next, err := r.Run(ctx, progress)
+		if err != nil || next.First == "" {
+			return err
+		}
+		nextPayload, err := json.Marshal(next)
+		if err != nil {
+			return fmt.Errorf("marshal retention progress: %w", err)
+		}
+		return worker.ContinueAfter(retention.RunPause, nextPayload)
 	}
 }
 
@@ -642,21 +684,27 @@ func migrateCmd() *cobra.Command {
 	}
 }
 
-func runMigrate(_ *cobra.Command, _ []string) error {
+// shutdownContext returns a context that ends when the process gets SIGTERM, SIGINT or one of
+// more. The signals then have their default effect again, so a second one ends the process at
+// once.
+func shutdownContext(parent context.Context, more ...os.Signal) (context.Context, context.CancelFunc) {
+	ctx, stop := signal.NotifyContext(parent, append(more, syscall.SIGTERM, syscall.SIGINT)...)
+	context.AfterFunc(ctx, stop)
+	return ctx, stop
+}
+
+func runMigrate(cmd *cobra.Command, _ []string) error {
 	cfg, err := config.LoadMigration()
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
 
+	// A closed terminal sends SIGHUP, and this command has nothing to reload.
+	ctx, stop := shutdownContext(cmd.Context(), syscall.SIGHUP)
+	defer stop()
+
 	slog.Info("running migrations")
-
-	db, err := openMigrateDB(cfg.URL())
-	if err != nil {
-		return err
-	}
-	defer db.Close() //nolint:errcheck
-
-	return migrateUp(db)
+	return migrateDatabase(ctx, cfg.URL())
 }
 
 // autoMigrate acquires a Postgres advisory lock and runs pending migrations.
@@ -672,6 +720,13 @@ func autoMigrate(ctx context.Context, cfg *config.Config) error {
 	if cfg.DatabaseURLMigrate != "" {
 		migrateURL = cfg.DatabaseURLMigrate
 	}
+	return migrateDatabase(ctx, migrateURL)
+}
+
+// migrateDatabase runs the pending migrations of the database at migrateURL under an advisory
+// lock, so that processes which start together migrate one after the other. When ctx ends it
+// finishes the migration that is running and stops with an error (migrateUp).
+func migrateDatabase(ctx context.Context, migrateURL string) error {
 	db, err := openMigrateDB(migrateURL)
 	if err != nil {
 		return err
@@ -688,15 +743,44 @@ func autoMigrate(ctx context.Context, cfg *config.Config) error {
 		return fmt.Errorf("ping: %w", err)
 	}
 
-	// Acquire advisory lock — blocks until available, released on disconnect.
+	// Acquire advisory lock — waits until available, released on disconnect.
 	// There is no explicit unlock: the migration driver holds the pool's only
 	// connection until it closes, and closing it ends the session.
-	// hashtext('cvertops-migrate') returns a stable int32.
-	if _, err := db.ExecContext(ctx, "SELECT pg_advisory_lock(hashtext('cvertops-migrate'))"); err != nil {
+	if err := lockMigrations(ctx, db); err != nil {
 		return fmt.Errorf("acquire migration lock: %w", err)
 	}
 
-	return migrateUp(db)
+	return migrateUp(ctx, db)
+}
+
+// migrationLockPoll is how often a process that waits for the migration lock asks for it.
+const migrationLockPoll = 500 * time.Millisecond
+
+// lockMigrations takes the migration lock for db's session once no other process has it. It
+// asks again and again: a session that waits inside pg_advisory_lock keeps a snapshot open,
+// and CREATE INDEX CONCURRENTLY in the process that has the lock waits for every open
+// snapshot, so the two would wait for each other until Postgres ends one of them.
+func lockMigrations(ctx context.Context, db *sql.DB) error {
+	ticker := time.NewTicker(migrationLockPoll)
+	defer ticker.Stop()
+	for waiting := false; ; waiting = true {
+		var locked bool
+		// hashtext('cvertops-migrate') returns a stable int32.
+		if err := db.QueryRowContext(ctx, "SELECT pg_try_advisory_lock(hashtext('cvertops-migrate'))").Scan(&locked); err != nil {
+			return err
+		}
+		if locked {
+			return nil
+		}
+		if !waiting {
+			slog.Info("waiting for another process to finish its migrations")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }
 
 // openMigrateDB opens a database/sql connection for running migrations.
@@ -714,21 +798,17 @@ func openMigrateDB(migrateURL string) (*sql.DB, error) {
 }
 
 // migrateUp applies all pending migrations on the given database connection,
-// then closes db.
-func migrateUp(db *sql.DB) error {
-	src, err := iofs.New(migrations.FS, ".")
+// then closes db. When ctx ends, the migration that is running goes on to its end, so that it
+// is not left half applied and the schema version not marked dirty; no other one starts, and
+// migrateUp returns an error if any is missing.
+func migrateUp(ctx context.Context, db *sql.DB) error {
+	latest, err := migrations.LatestVersion()
 	if err != nil {
-		return fmt.Errorf("migration source: %w", err)
+		return fmt.Errorf("embedded migrations: %w", err)
 	}
-
-	driver, err := migratepg.WithInstance(db, &migratepg.Config{MultiStatementEnabled: true})
+	m, err := newMigrator(db)
 	if err != nil {
-		return fmt.Errorf("migration driver: %w", err)
-	}
-
-	m, err := migrate.NewWithInstance("iofs", src, "postgres", driver)
-	if err != nil {
-		return fmt.Errorf("migrate init: %w", err)
+		return err
 	}
 	defer func() {
 		if srcErr, dbErr := m.Close(); srcErr != nil || dbErr != nil {
@@ -736,13 +816,46 @@ func migrateUp(db *sql.DB) error {
 		}
 	}()
 
-	if err := m.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
-		return fmt.Errorf("migrate up: %w", err)
+	defer context.AfterFunc(ctx, func() {
+		slog.Warn("stopping after the running migration; a second signal stops it at once and can leave the schema version dirty")
+	})()
+
+	// One migration at a time, so that the process can stop between two of them.
+	for {
+		version, dirty, err := m.Version()
+		if err != nil && !errors.Is(err, migrate.ErrNilVersion) {
+			return fmt.Errorf("read schema version: %w", err)
+		}
+		if err == nil && !dirty && version == uint(latest) { //nolint:gosec // G115: a version from a file name, never negative
+			slog.Info("migrations complete", "version", version)
+			return nil
+		}
+		if ctx.Err() != nil {
+			return fmt.Errorf("stopped by a signal at schema version %d of %d: run it again to apply the rest", version, latest)
+		}
+		if err := m.Steps(1); err != nil {
+			return fmt.Errorf("migrate up: %w", err)
+		}
+	}
+}
+
+// newMigrator returns a migrator from the embedded migrations to db.
+func newMigrator(db *sql.DB) (*migrate.Migrate, error) {
+	src, err := iofs.New(migrations.FS, ".")
+	if err != nil {
+		return nil, fmt.Errorf("migration source: %w", err)
 	}
 
-	ver, _, _ := m.Version() //nolint:errcheck
-	slog.Info("migrations complete", "version", ver)
-	return nil
+	driver, err := migratepg.WithInstance(db, &migratepg.Config{MultiStatementEnabled: true})
+	if err != nil {
+		return nil, fmt.Errorf("migration driver: %w", err)
+	}
+
+	m, err := migrate.NewWithInstance("iofs", src, "postgres", driver)
+	if err != nil {
+		return nil, fmt.Errorf("migrate init: %w", err)
+	}
+	return m, nil
 }
 
 // ── import-bulk ───────────────────────────────────────────────────────────────
@@ -750,10 +863,9 @@ func migrateUp(db *sql.DB) error {
 func importBulkCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "import-bulk",
-		Short: "Import a local bulk data file for a feed source (Phase 2)",
+		Short: "Import a local bulk data file for a feed source (not built: always fails)",
 		RunE: func(_ *cobra.Command, _ []string) error {
-			slog.Info("import-bulk not yet implemented — coming in Phase 2")
-			return nil
+			return errors.New("import-bulk is not built and imported nothing: the scheduled feeds load the CVE data from their sources")
 		},
 	}
 }
@@ -778,6 +890,7 @@ func newPool(ctx context.Context, cfg *config.Config) (*pgxpool.Pool, error) {
 		return nil, err
 	}
 	poolCfg.ConnConfig.DefaultQueryExecMode = execMode
+	store.ScanTimestampsInUTC(poolCfg)
 
 	// Global per-query statement timeout prevents runaway queries from holding
 	// connections indefinitely (PLAN.md §19.2).
@@ -881,11 +994,24 @@ func newAPIServer(st *store.Store, cfg *config.Config, deps api.ServerDeps) (*ap
 	return srv, auditWriter, nil
 }
 
-// validateConfig enforces startup invariants that environment parsing cannot express:
-// JWT_SECRET minimum length and HTTPS requirement for EXTERNAL_URL outside development.
+// validateConfig enforces startup invariants of serve and worker that environment
+// parsing cannot express: JWT_SECRET minimum length, a valid SSO_ENCRYPTION_KEY
+// (and SSO_ENCRYPTION_KEY_PREVIOUS when set), a known LOG_LEVEL, and HTTPS for
+// EXTERNAL_URL outside development. Commands that call config.Load but do not need the key to start
+// (doctor, quota, validate-feeds) start without it; migrate reads only
+// config.LoadMigration.
 func validateConfig(cfg *config.Config) error {
 	if len(cfg.JWTSecret) < 32 {
 		return fmt.Errorf("JWT_SECRET must be at least 32 bytes (got %d)", len(cfg.JWTSecret))
+	}
+	// The key encrypts SSO client secrets, TOTP secrets and webhook signing secrets.
+	// The hint does not say to generate a key: a bad previous key must be
+	// corrected to the key in use before the change, not replaced.
+	if _, _, err := cfg.EncryptionKeys(); err != nil {
+		return fmt.Errorf("%w (keys are made with: openssl rand -hex 32)", err)
+	}
+	if _, err := config.ParseLogLevel(cfg.LogLevel); err != nil {
+		return err
 	}
 	if !cfg.IsDevelopment() && !strings.HasPrefix(cfg.ExternalURL, "https://") {
 		return fmt.Errorf("EXTERNAL_URL must use https:// in non-development environments (got %q)", cfg.ExternalURL)
@@ -901,40 +1027,18 @@ func validateConfig(cfg *config.Config) error {
 // Updated at startup and on config reload via SIGHUP.
 var logLevel slog.LevelVar
 
-func newLogger(cfg *config.Config) *slog.Logger {
-	logLevel.Set(parseLogLevel(cfg.LogLevel))
+// The logger writes to out, and every record logged with a context carries the
+// attributes that context holds (request_id, user_id, org_id; logpkg.NewHandler).
+func newLogger(cfg *config.Config, out io.Writer) *slog.Logger {
+	// validateConfig has refused a name that is no level.
+	level, _ := config.ParseLogLevel(cfg.LogLevel)
+	logLevel.Set(level)
 
 	opts := &slog.HandlerOptions{Level: &logLevel}
 	if cfg.LogFormat == "text" || cfg.IsDevelopment() {
-		return slog.New(slog.NewTextHandler(os.Stderr, opts))
+		return slog.New(logpkg.NewHandler(slog.NewTextHandler(out, opts)))
 	}
-	return slog.New(slog.NewJSONHandler(os.Stderr, opts))
-}
-
-// parseLogLevel converts a string level name to an slog.Level.
-func parseLogLevel(s string) slog.Level {
-	switch s {
-	case "debug":
-		return slog.LevelDebug
-	case "warn":
-		return slog.LevelWarn
-	case "error":
-		return slog.LevelError
-	default:
-		return slog.LevelInfo
-	}
-}
-
-// logLevelReloadCallback returns a function suitable for the rescan parameter
-// of StartSIGHUPHandler. It reads the log level from the config holder and
-// updates the global log level.
-func logLevelReloadCallback(holder *config.Holder) func() {
-	return func() {
-		if rc := holder.Load(); rc != nil && rc.LogLevel != "" {
-			logLevel.Set(parseLogLevel(rc.LogLevel))
-			slog.Info("log level updated", "level", rc.LogLevel)
-		}
-	}
+	return slog.New(logpkg.NewHandler(slog.NewJSONHandler(out, opts)))
 }
 
 // poolStatter adapts *pgxpool.Pool to the metrics.PoolStatter interface.

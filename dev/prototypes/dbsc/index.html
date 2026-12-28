@@ -1,0 +1,65 @@
+<!doctype html>
+<!-- ABOUTME: Test page for the DBSC prototype: signs in, calls authenticated endpoints and polls so Chrome refreshes. -->
+<!-- ABOUTME: Query ?auto=signin signs in on load; ?poll=N calls /api/data every N seconds; results go to /client-log. -->
+<html>
+<head><meta charset="utf-8"><title>DBSC prototype</title>
+<style>body{font-family:system-ui;margin:1rem} button{margin:.2rem} pre{background:#f4f4f4;padding:.5rem;max-height:70vh;overflow:auto}</style>
+</head>
+<body>
+<h1>DBSC prototype</h1>
+<p>Not CVErt Ops. A throwaway site for observing Chrome's Device Bound Session Credentials.</p>
+<div>
+  <button id="signin">Sign in (fetch)</button>
+  <a href="/auth/signin-redirect">Sign in (302)</a>
+  <button id="me">GET /api/me</button>
+  <button id="data">GET /api/data</button>
+  <button id="write">POST /api/write</button>
+  <button id="refresh">POST /auth/refresh</button>
+  <button id="logout">POST /auth/logout</button>
+  <button id="poll">Start polling /api/data</button>
+</div>
+<pre id="out"></pre>
+<script>
+const out = document.getElementById('out');
+function log(line) {
+  const text = new Date().toISOString() + ' ' + line;
+  out.textContent = text + '\n' + out.textContent;
+  fetch('/client-log', {method: 'POST', body: text}).catch(() => {});
+}
+async function call(method, path) {
+  const t0 = performance.now();
+  try {
+    const r = await fetch(path, {method, credentials: 'same-origin', headers: {'X-Requested-By': 'CVErt-Ops'}});
+    const body = await r.text();
+    log(`${method} ${path} -> ${r.status} in ${Math.round(performance.now() - t0)}ms ${body.slice(0, 400)}`);
+    return r;
+  } catch (e) {
+    log(`${method} ${path} -> error ${e} after ${Math.round(performance.now() - t0)}ms`);
+  }
+}
+let timer = null;
+function startPolling(seconds) {
+  if (timer) return;
+  log(`polling /api/data every ${seconds}s`);
+  timer = setInterval(() => call('GET', '/api/data'), seconds * 1000);
+}
+document.getElementById('signin').onclick = () => call('POST', '/auth/signin');
+document.getElementById('me').onclick = () => call('GET', '/api/me');
+document.getElementById('data').onclick = () => call('GET', '/api/data');
+document.getElementById('write').onclick = () => call('POST', '/api/write');
+document.getElementById('refresh').onclick = () => call('POST', '/auth/refresh');
+document.getElementById('logout').onclick = () => call('POST', '/auth/logout');
+document.getElementById('poll').onclick = () => startPolling(10);
+
+const params = new URLSearchParams(location.search);
+(async () => {
+  log(`loaded ${location.search}`);
+  if (params.get('auto') === 'signin') {
+    await call('POST', '/auth/signin');
+    await call('GET', '/api/me');
+  }
+  if (params.get('poll')) startPolling(Number(params.get('poll')));
+})();
+</script>
+</body>
+</html>

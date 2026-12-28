@@ -1,4 +1,4 @@
-// ABOUTME: Test helper that repeats a delivery claim until the due deliveries have been attempted.
+// ABOUTME: Test helpers that repeat a delivery claim until the due deliveries, or one delivery, are claimed.
 // ABOUTME: Keeps delivery tests independent of the order of database clock readings.
 package testutil
 
@@ -6,6 +6,9 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/scarson/cvert-ops/internal/store"
 )
 
 const (
@@ -43,6 +46,30 @@ func (tdb *TestDB) ClaimUntilDeliveriesAttempted(t *testing.T, ctx context.Conte
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("%d deliveries still unattempted after %v", unattempted, deliveryClaimDeadline)
+		}
+		time.Sleep(deliveryClaimRetryInterval)
+	}
+}
+
+// ClaimDeliveryWhenDue claims the pending delivery with id, repeating the claim until
+// it is due: as for ClaimUntilDeliveriesAttempted, one claim can find a delivery
+// written to be sent now not yet due. Other due deliveries the claims take are left
+// processing.
+func (tdb *TestDB) ClaimDeliveryWhenDue(t *testing.T, ctx context.Context, id uuid.UUID) store.ClaimedDelivery {
+	t.Helper()
+	deadline := time.Now().Add(deliveryClaimDeadline)
+	for {
+		batch, err := tdb.ClaimPendingDeliveries(ctx, 10)
+		if err != nil {
+			t.Fatalf("ClaimPendingDeliveries: %v", err)
+		}
+		for _, claim := range batch {
+			if claim.ID == id {
+				return claim
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("delivery %v not claimed within %v", id, deliveryClaimDeadline)
 		}
 		time.Sleep(deliveryClaimRetryInterval)
 	}

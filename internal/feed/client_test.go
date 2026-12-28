@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -127,7 +126,6 @@ func TestDownloadToTemp_ReportsBodyOverTransportLimit(t *testing.T) {
 	f, err := DownloadToTemp(context.Background(), limitedClient(srv, 256), srv.URL, "cvert-test-*.zip", MaxDownloadSize)
 	if f != nil {
 		_ = f.Close()
-		_ = os.Remove(f.Name()) //nolint:gosec // G703: path from os.CreateTemp
 	}
 	require.ErrorIs(t, err, ErrBodyTooLarge)
 }

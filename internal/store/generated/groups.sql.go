@@ -12,36 +12,103 @@ import (
 	"github.com/google/uuid"
 )
 
-const addGroupMember = `-- name: AddGroupMember :exec
-INSERT INTO group_members (org_id, group_id, user_id) VALUES ($1, $2, $3)
-ON CONFLICT (group_id, user_id) DO NOTHING
+const addGroupMember = `-- name: AddGroupMember :one
+WITH eligible AS (
+    SELECT 1 FROM org_members m
+    WHERE m.org_id = $1 AND m.user_id = $2
+    FOR KEY SHARE
+), inserted AS (
+    INSERT INTO group_members (org_id, group_id, user_id)
+    SELECT $1, $3, $2
+    WHERE EXISTS (SELECT 1 FROM eligible)
+    ON CONFLICT (group_id, user_id) DO NOTHING
+    RETURNING 1
+)
+SELECT EXISTS (SELECT 1 FROM eligible) AS eligible,
+       EXISTS (SELECT 1 FROM inserted) AS inserted
 `
 
 type AddGroupMemberParams struct {
 	OrgID   uuid.UUID
-	GroupID uuid.UUID
 	UserID  uuid.UUID
+	GroupID uuid.UUID
 }
 
-func (q *Queries) AddGroupMember(ctx context.Context, arg AddGroupMemberParams) error {
-	_, err := q.db.ExecContext(ctx, addGroupMember, arg.OrgID, arg.GroupID, arg.UserID)
-	return err
+type AddGroupMemberRow struct {
+	Eligible bool
+	Inserted bool
+}
+
+// Only a member of the org may join one of its groups. eligible and inserted are
+// reported separately: a repeat add of a member inserts no row (ON CONFLICT DO
+// NOTHING) but is still eligible. FOR KEY SHARE makes an add that runs while
+// RemoveOrgMember deletes the membership wait for that removal and then add
+// nothing, so its group row cannot outlive the membership.
+func (q *Queries) AddGroupMember(ctx context.Context, arg AddGroupMemberParams) (AddGroupMemberRow, error) {
+	row := q.db.QueryRowContext(ctx, addGroupMember, arg.OrgID, arg.UserID, arg.GroupID)
+	var i AddGroupMemberRow
+	err := row.Scan(&i.Eligible, &i.Inserted)
+	return i, err
 }
 
 const addGroupMemberSCIMManaged = `-- name: AddGroupMemberSCIMManaged :exec
 INSERT INTO group_members (group_id, user_id, org_id, scim_managed)
-VALUES ($1, $2, $3, true)
+SELECT $1, $2, $3, true
+WHERE EXISTS (
+    SELECT 1 FROM org_members m
+    WHERE m.org_id = $3 AND m.user_id = $2
+    FOR KEY SHARE
+)
+AND EXISTS (
+    SELECT 1 FROM scim_group_members sgm
+    WHERE sgm.scim_group_id = $4
+      AND sgm.user_id = $2 AND sgm.org_id = $3
+)
 ON CONFLICT (group_id, user_id) DO NOTHING
 `
 
 type AddGroupMemberSCIMManagedParams struct {
-	GroupID uuid.UUID
-	UserID  uuid.UUID
-	OrgID   uuid.UUID
+	GroupID     uuid.UUID
+	UserID      uuid.UUID
+	OrgID       uuid.UUID
+	ScimGroupID uuid.UUID
 }
 
+// Adds the user on behalf of the SCIM group scim_group_id, only if they are a
+// member of the org and of that SCIM group when the insert runs. Any other user
+// is skipped. Removal from the org deletes the SCIM group row, so a SCIM request
+// still running from before a removal adds a rejoined user only if they are in
+// the SCIM group again. FOR KEY SHARE waits out a concurrent RemoveOrgMember, as
+// in AddGroupMember.
 func (q *Queries) AddGroupMemberSCIMManaged(ctx context.Context, arg AddGroupMemberSCIMManagedParams) error {
-	_, err := q.db.ExecContext(ctx, addGroupMemberSCIMManaged, arg.GroupID, arg.UserID, arg.OrgID)
+	_, err := q.db.ExecContext(ctx, addGroupMemberSCIMManaged,
+		arg.GroupID,
+		arg.UserID,
+		arg.OrgID,
+		arg.ScimGroupID,
+	)
+	return err
+}
+
+const addUserToSCIMMappedGroups = `-- name: AddUserToSCIMMappedGroups :exec
+INSERT INTO group_members (group_id, user_id, org_id, scim_managed)
+SELECT DISTINCT g.id, sgm.user_id, sgm.org_id, true
+FROM scim_group_members sgm
+JOIN scim_groups sg ON sg.id = sgm.scim_group_id AND sg.org_id = sgm.org_id
+JOIN groups g ON g.id = sg.mapped_group_id AND g.org_id = sg.org_id AND g.deleted_at IS NULL
+WHERE sgm.org_id = $1 AND sgm.user_id = $2
+ON CONFLICT (group_id, user_id) DO NOTHING
+`
+
+type AddUserToSCIMMappedGroupsParams struct {
+	OrgID  uuid.UUID
+	UserID uuid.UUID
+}
+
+// Adds the user, as a SCIM-managed member, to each group that one of their SCIM groups maps.
+// A deleted group and a membership that is there already are left as they are.
+func (q *Queries) AddUserToSCIMMappedGroups(ctx context.Context, arg AddUserToSCIMMappedGroupsParams) error {
+	_, err := q.db.ExecContext(ctx, addUserToSCIMMappedGroups, arg.OrgID, arg.UserID)
 	return err
 }
 
@@ -72,6 +139,21 @@ func (q *Queries) CreateGroup(ctx context.Context, arg CreateGroupParams) (Group
 	return i, err
 }
 
+const deleteUserGroupMemberships = `-- name: DeleteUserGroupMemberships :exec
+DELETE FROM group_members WHERE org_id = $1 AND user_id = $2
+`
+
+type DeleteUserGroupMembershipsParams struct {
+	OrgID  uuid.UUID
+	UserID uuid.UUID
+}
+
+// Removes the user from every group of the org. Called when the user leaves the org.
+func (q *Queries) DeleteUserGroupMemberships(ctx context.Context, arg DeleteUserGroupMembershipsParams) error {
+	_, err := q.db.ExecContext(ctx, deleteUserGroupMemberships, arg.OrgID, arg.UserID)
+	return err
+}
+
 const getGroup = `-- name: GetGroup :one
 SELECT id, org_id, name, description, created_at, deleted_at FROM groups WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL LIMIT 1
 `
@@ -83,6 +165,31 @@ type GetGroupParams struct {
 
 func (q *Queries) GetGroup(ctx context.Context, arg GetGroupParams) (Group, error) {
 	row := q.db.QueryRowContext(ctx, getGroup, arg.ID, arg.OrgID)
+	var i Group
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.Name,
+		&i.Description,
+		&i.CreatedAt,
+		&i.DeletedAt,
+	)
+	return i, err
+}
+
+const getGroupForUpdate = `-- name: GetGroupForUpdate :one
+SELECT id, org_id, name, description, created_at, deleted_at FROM groups WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL FOR NO KEY UPDATE
+`
+
+type GetGroupForUpdateParams struct {
+	ID    uuid.UUID
+	OrgID uuid.UUID
+}
+
+// Locks the group for an edit computed from the values read. Unlike FOR UPDATE, this
+// does not hold up a membership insert.
+func (q *Queries) GetGroupForUpdate(ctx context.Context, arg GetGroupForUpdateParams) (Group, error) {
+	row := q.db.QueryRowContext(ctx, getGroupForUpdate, arg.ID, arg.OrgID)
 	var i Group
 	err := row.Scan(
 		&i.ID,
@@ -136,7 +243,9 @@ func (q *Queries) IsGroupMemberSCIMManaged(ctx context.Context, arg IsGroupMembe
 
 const listGroupMembers = `-- name: ListGroupMembers :many
 SELECT gm.id, gm.org_id, gm.group_id, gm.user_id, gm.created_at, gm.scim_managed, u.email, u.display_name
-FROM group_members gm JOIN users u ON u.id = gm.user_id
+FROM group_members gm
+JOIN users u ON u.id = gm.user_id
+JOIN org_members om ON om.org_id = gm.org_id AND om.user_id = gm.user_id
 WHERE gm.group_id = $1 AND gm.org_id = $2
 ORDER BY u.display_name
 `
@@ -157,6 +266,8 @@ type ListGroupMembersRow struct {
 	DisplayName string
 }
 
+// Lists only users who are members of the org, deactivated members included:
+// a group row whose user has left the org is not shown.
 func (q *Queries) ListGroupMembers(ctx context.Context, arg ListGroupMembersParams) ([]ListGroupMembersRow, error) {
 	rows, err := q.db.QueryContext(ctx, listGroupMembers, arg.GroupID, arg.OrgID)
 	if err != nil {
@@ -223,7 +334,7 @@ func (q *Queries) ListOrgGroups(ctx context.Context, orgID uuid.UUID) ([]Group, 
 	return items, nil
 }
 
-const removeGroupMember = `-- name: RemoveGroupMember :exec
+const removeGroupMember = `-- name: RemoveGroupMember :execrows
 DELETE FROM group_members WHERE group_id = $1 AND user_id = $2 AND org_id = $3
 `
 
@@ -233,9 +344,12 @@ type RemoveGroupMemberParams struct {
 	OrgID   uuid.UUID
 }
 
-func (q *Queries) RemoveGroupMember(ctx context.Context, arg RemoveGroupMemberParams) error {
-	_, err := q.db.ExecContext(ctx, removeGroupMember, arg.GroupID, arg.UserID, arg.OrgID)
-	return err
+func (q *Queries) RemoveGroupMember(ctx context.Context, arg RemoveGroupMemberParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, removeGroupMember, arg.GroupID, arg.UserID, arg.OrgID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const removeSCIMManagedGroupMember = `-- name: RemoveSCIMManagedGroupMember :exec
@@ -254,6 +368,33 @@ func (q *Queries) RemoveSCIMManagedGroupMember(ctx context.Context, arg RemoveSC
 	return err
 }
 
+const removeUserFromOtherSCIMMappedGroups = `-- name: RemoveUserFromOtherSCIMMappedGroups :exec
+DELETE FROM group_members gm
+WHERE gm.org_id = $1 AND gm.user_id = $2 AND gm.scim_managed
+  AND EXISTS (
+      SELECT 1 FROM scim_groups sg
+      WHERE sg.org_id = gm.org_id AND sg.mapped_group_id = gm.group_id
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM scim_groups sg
+      JOIN scim_group_members sgm ON sgm.scim_group_id = sg.id AND sgm.org_id = sg.org_id
+      WHERE sg.org_id = gm.org_id AND sg.mapped_group_id = gm.group_id AND sgm.user_id = gm.user_id
+  )
+`
+
+type RemoveUserFromOtherSCIMMappedGroupsParams struct {
+	OrgID  uuid.UUID
+	UserID uuid.UUID
+}
+
+// Removes the user's SCIM-managed membership of each group that SCIM groups map, but none of
+// the user's. A group that no SCIM group maps keeps the user: deleting a SCIM group takes
+// nobody out of the group it mapped.
+func (q *Queries) RemoveUserFromOtherSCIMMappedGroups(ctx context.Context, arg RemoveUserFromOtherSCIMMappedGroupsParams) error {
+	_, err := q.db.ExecContext(ctx, removeUserFromOtherSCIMMappedGroups, arg.OrgID, arg.UserID)
+	return err
+}
+
 const softDeleteGroup = `-- name: SoftDeleteGroup :exec
 UPDATE groups SET deleted_at = now() WHERE id = $1 AND org_id = $2
 `
@@ -268,8 +409,10 @@ func (q *Queries) SoftDeleteGroup(ctx context.Context, arg SoftDeleteGroupParams
 	return err
 }
 
-const updateGroup = `-- name: UpdateGroup :exec
-UPDATE groups SET name = $3, description = $4 WHERE id = $1 AND org_id = $2
+const updateGroup = `-- name: UpdateGroup :one
+UPDATE groups SET name = $3, description = $4
+WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+RETURNING id, org_id, name, description, created_at, deleted_at
 `
 
 type UpdateGroupParams struct {
@@ -279,12 +422,21 @@ type UpdateGroupParams struct {
 	Description string
 }
 
-func (q *Queries) UpdateGroup(ctx context.Context, arg UpdateGroupParams) error {
-	_, err := q.db.ExecContext(ctx, updateGroup,
+func (q *Queries) UpdateGroup(ctx context.Context, arg UpdateGroupParams) (Group, error) {
+	row := q.db.QueryRowContext(ctx, updateGroup,
 		arg.ID,
 		arg.OrgID,
 		arg.Name,
 		arg.Description,
 	)
-	return err
+	var i Group
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.Name,
+		&i.Description,
+		&i.CreatedAt,
+		&i.DeletedAt,
+	)
+	return i, err
 }

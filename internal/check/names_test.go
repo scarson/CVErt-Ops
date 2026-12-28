@@ -3,6 +3,7 @@
 package check
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -338,10 +339,13 @@ func TestIsOtherProduct(t *testing.T) {
 		{"OpenAPI.NET", true},
 		{".NET 9.0 runtime", false},
 	}
-	for _, tt := range tests {
-		if got := IsOtherProduct(dotNetOtherProducts, "Microsoft", tt.product); got != tt.want {
-			t.Errorf("IsOtherProduct(.NET's, Microsoft, %q) = %v, want %v", tt.product, got, tt.want)
-		}
+	for i, tt := range tests {
+		t.Run(fmt.Sprintf("%02d", i), func(t *testing.T) {
+			t.Parallel()
+			if got := IsOtherProduct(dotNetOtherProducts, "Microsoft", tt.product); got != tt.want {
+				t.Errorf("IsOtherProduct(.NET's, Microsoft, %q) = %v, want %v", tt.product, got, tt.want)
+			}
+		})
 	}
 }
 

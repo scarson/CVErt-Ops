@@ -5,7 +5,8 @@ INSERT INTO cves (
     severity, cvss_v3_score, cvss_v3_vector, cvss_v3_source,
     cvss_v4_score, cvss_v4_vector, cvss_v4_source, cvss_score_diverges,
     cwe_ids, exploit_available, in_cisa_kev, material_hash,
-    match_inputs_hash, date_match_inputs_changed
+    match_inputs_hash, date_match_inputs_changed,
+    kev_ransomware_use, kev_date_added, kev_due_date
 )
 VALUES (
     $1, $2, $3, $4,
@@ -13,7 +14,8 @@ VALUES (
     $7, $8, $9, $10,
     $11, $12, $13, $14,
     $15, $16, $17, $18,
-    $19, $5
+    $19, $5,
+    $20, $21, $22
 )
 ON CONFLICT (cve_id) DO UPDATE
     SET status                   = EXCLUDED.status,
@@ -37,6 +39,9 @@ ON CONFLICT (cve_id) DO UPDATE
         cwe_ids                  = EXCLUDED.cwe_ids,
         exploit_available        = EXCLUDED.exploit_available,
         in_cisa_kev              = EXCLUDED.in_cisa_kev,
+        kev_ransomware_use       = EXCLUDED.kev_ransomware_use,
+        kev_date_added           = EXCLUDED.kev_date_added,
+        kev_due_date             = EXCLUDED.kev_due_date,
         material_hash            = EXCLUDED.material_hash,
         -- Stamp a change to the rule match inputs outside material_hash (re-checks
         -- the CVE without firing unrelated rules). A stored NULL counts as changed.
@@ -62,7 +67,10 @@ SET
     cvss_v4_source  = NULL,
     epss_score      = NULL,
     exploit_available = false,
-    in_cisa_kev     = false
+    in_cisa_kev     = false,
+    kev_ransomware_use = false,
+    kev_date_added  = NULL,
+    kev_due_date    = NULL
 WHERE cve_id = $1;
 
 -- name: UpsertCVESource :exec
@@ -127,6 +135,48 @@ INSERT INTO cve_affected_packages (
 )
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9);
 
+-- name: InsertCVEFixFirstSeen :exec
+-- Records the first sighting of each distribution fix of one CVE, dated now().
+-- ecosystems[i], package_names[i] and fixed_versions[i] describe one fix, so the
+-- arrays must have equal lengths. A fix already recorded keeps its first_seen_at,
+-- NULL included, a fix listed twice is recorded once, and an empty fixed version
+-- is skipped.
+INSERT INTO cve_fix_first_seen (cve_id, ecosystem, package_name, fixed_version)
+SELECT @cve_id::text, f.ecosystem, f.package_name, f.fixed_version
+FROM (
+    SELECT unnest(@ecosystems::text[])     AS ecosystem,
+           unnest(@package_names::text[])  AS package_name,
+           unnest(@fixed_versions::text[]) AS fixed_version
+) AS f
+WHERE f.fixed_version <> ''
+ON CONFLICT (cve_id, fix_key) DO NOTHING;
+
+-- name: GetCVEFixFirstSeen :many
+-- first_seen_at is NULL for a fix that was stored before tracking began.
+SELECT ecosystem, package_name, fixed_version, first_seen_at
+FROM cve_fix_first_seen
+WHERE cve_id = $1
+ORDER BY ecosystem, package_name, fixed_version;
+
+-- name: ListFixStatusFirstSeen :many
+-- The first-seen rows of several CVE IDs: a CVE and its per-CVE tracker records,
+-- for the fix-status view. first_seen_at is NULL for a fix stored before
+-- tracking began.
+SELECT cve_id, ecosystem, package_name, fixed_version, first_seen_at
+FROM cve_fix_first_seen
+WHERE cve_id = ANY(@cve_ids::text[])
+ORDER BY cve_id, ecosystem, package_name, fixed_version;
+
+-- name: ListFixStatusSources :many
+-- The osv and redhat cve_sources rows of several CVE IDs: a CVE and its per-CVE
+-- tracker records, for the fix-status view. Withdrawn rows are included, and
+-- the reader leaves them out.
+SELECT cve_id, source_name, source_id, normalized_json
+FROM cve_sources
+WHERE cve_id = ANY(@cve_ids::text[])
+  AND source_name IN ('osv', 'redhat')
+ORDER BY cve_id, source_name, source_id;
+
 -- name: InsertAffectedCPE :exec
 INSERT INTO cve_affected_cpes (cve_id, cpe, cpe_normalized)
 VALUES ($1, $2, $3)
@@ -157,6 +207,24 @@ VALUES (
     setweight(to_tsvector('english', coalesce(@package_names::text, '')), 'C') ||
     setweight(to_tsvector(@cve_id::text), 'D')
 )
+ON CONFLICT (cve_id) DO UPDATE
+    SET fts_document = EXCLUDED.fts_document
+    WHERE cve_search_index.fts_document IS DISTINCT FROM EXCLUDED.fts_document;
+
+-- name: UpsertCVESearchIndexBatch :exec
+-- UpsertCVESearchIndex for many CVEs: element i of each array belongs to CVE i.
+INSERT INTO cve_search_index (cve_id, fts_document)
+SELECT i.cve_id,
+       setweight(to_tsvector('english', i.description), 'A') ||
+       setweight(to_tsvector('english', i.cwe_names), 'B') ||
+       setweight(to_tsvector('english', i.package_names), 'C') ||
+       setweight(to_tsvector(i.cve_id), 'D')
+FROM (
+    SELECT unnest(sqlc.arg(cve_ids)::text[])       AS cve_id,
+           unnest(sqlc.arg(descriptions)::text[])  AS description,
+           unnest(sqlc.arg(cwe_names)::text[])     AS cwe_names,
+           unnest(sqlc.arg(package_names)::text[]) AS package_names
+) AS i
 ON CONFLICT (cve_id) DO UPDATE
     SET fts_document = EXCLUDED.fts_document
     WHERE cve_search_index.fts_document IS DISTINCT FROM EXCLUDED.fts_document;
@@ -215,20 +283,24 @@ DELETE FROM epss_staging WHERE cve_id = $1;
 
 -- name: UpdateCVEEPSS :exec
 -- Two-statement EPSS pattern step 1: update live CVE row if score changed.
+-- A rejected or withdrawn CVE has no scores (TombstoneCVE), so it gets none here.
 UPDATE cves
 SET epss_score = $2, date_epss_updated = now()
-WHERE cve_id = $1 AND epss_score IS DISTINCT FROM $2;
+WHERE cve_id = $1 AND epss_score IS DISTINCT FROM $2
+  AND COALESCE(lower(status), '') NOT IN ('rejected', 'withdrawn');
 
 -- name: UpdateCVEEPSSBatch :exec
 -- Two-statement EPSS pattern step 1 for a batch: update each live CVE row whose
 -- score changed. cve_ids[i] pairs with epss_scores[i]; cve_ids must not repeat.
+-- Leaves out rejected and withdrawn CVEs, as UpdateCVEEPSS does.
 UPDATE cves AS c
 SET epss_score = s.epss_score, date_epss_updated = now()
 FROM (
     SELECT unnest(@cve_ids::text[]) AS cve_id,
            unnest(@epss_scores::double precision[]) AS epss_score
 ) AS s
-WHERE c.cve_id = s.cve_id AND c.epss_score IS DISTINCT FROM s.epss_score;
+WHERE c.cve_id = s.cve_id AND c.epss_score IS DISTINCT FROM s.epss_score
+  AND COALESCE(lower(c.status), '') NOT IN ('rejected', 'withdrawn');
 
 -- name: UpsertEPSSStagingBatch :exec
 -- Two-statement EPSS pattern step 2 for a batch: stage each score whose CVE does
@@ -253,6 +325,12 @@ SELECT * FROM cve_references WHERE cve_id = $1 ORDER BY url_canonical;
 -- name: GetCVEAffectedPackages :many
 SELECT * FROM cve_affected_packages WHERE cve_id = $1 ORDER BY ecosystem, package_name;
 
+-- name: GetCVEAffectedPackageNames :many
+-- Each affected package once, whatever its number of version ranges.
+SELECT DISTINCT ecosystem, package_name FROM cve_affected_packages
+WHERE cve_id = $1
+ORDER BY ecosystem, package_name;
+
 -- name: GetCVEAffectedCPEs :many
 SELECT * FROM cve_affected_cpes WHERE cve_id = $1 ORDER BY cpe_normalized;
 
@@ -273,39 +351,6 @@ ORDER BY vendor, product, package_name, collection_url, default_status, versions
 SELECT cve_id, severity, cvss_v3_score, cvss_v4_score, epss_score,
        description_primary, exploit_available, in_cisa_kev, status
 FROM cves WHERE cve_id = $1;
-
--- name: DigestCVEs :many
--- Fetch CVEs modified since $1, optionally filtered by severity, leaving out the
--- CVE versions in $3: a JSON array of {"cve_id", "date_modified_canonical"}
--- objects a previous digest of the report already sent.
--- Sort: severity desc (critical > high > medium > low), CVSS v3 tiebreaker.
--- total_count is the number of matching CVEs before LIMIT, so callers can tell
--- when the limit cut the result short. A window function keeps that count on the
--- same predicate and snapshot as the rows, at the cost of buffering every
--- matching row before the sort.
-SELECT cve_id, severity, cvss_v3_score, cvss_v4_score, epss_score,
-       description_primary, exploit_available, in_cisa_kev, date_modified_canonical,
-       count(*) OVER () AS total_count
-FROM cves
-WHERE date_modified_canonical > $1
-  AND COALESCE(lower(status), '') NOT IN ('rejected', 'withdrawn')
-  AND ($2::text[] IS NULL OR lower(severity) = ANY($2::text[]))
-  AND NOT EXISTS (
-      SELECT 1
-      FROM jsonb_to_recordset($3::jsonb) AS sent(cve_id text, date_modified_canonical timestamptz)
-      WHERE sent.cve_id = cves.cve_id
-        AND sent.date_modified_canonical = cves.date_modified_canonical
-  )
-ORDER BY
-    CASE lower(severity)
-        WHEN 'critical' THEN 1
-        WHEN 'high'     THEN 2
-        WHEN 'medium'   THEN 3
-        WHEN 'low'      THEN 4
-        ELSE 5
-    END,
-    cvss_v3_score DESC NULLS LAST
-LIMIT 500;
 
 -- name: ListCVEs :many
 -- Base list query — dynamic WHERE and ORDER BY built by squirrel in the

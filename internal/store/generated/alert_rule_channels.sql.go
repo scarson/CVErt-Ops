@@ -14,7 +14,7 @@ import (
 	"github.com/google/uuid"
 )
 
-const bindChannelToRule = `-- name: BindChannelToRule :exec
+const bindChannelToRule = `-- name: BindChannelToRule :execrows
 
 INSERT INTO alert_rule_channels (rule_id, channel_id, org_id)
 VALUES ($1, $2, $3)
@@ -29,9 +29,12 @@ type BindChannelToRuleParams struct {
 
 // ABOUTME: sqlc queries for alert rule ↔ notification channel M:M bindings.
 // ABOUTME: Hard-delete join table; no soft-delete.
-func (q *Queries) BindChannelToRule(ctx context.Context, arg BindChannelToRuleParams) error {
-	_, err := q.db.ExecContext(ctx, bindChannelToRule, arg.RuleID, arg.ChannelID, arg.OrgID)
-	return err
+func (q *Queries) BindChannelToRule(ctx context.Context, arg BindChannelToRuleParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, bindChannelToRule, arg.RuleID, arg.ChannelID, arg.OrgID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const channelRuleBindingExists = `-- name: ChannelRuleBindingExists :one
@@ -54,61 +57,11 @@ func (q *Queries) ChannelRuleBindingExists(ctx context.Context, arg ChannelRuleB
 	return exists, err
 }
 
-const listActiveChannelsForFanout = `-- name: ListActiveChannelsForFanout :many
-SELECT nc.id, nc.type, nc.config, nc.signing_secret, nc.signing_secret_secondary
-FROM alert_rule_channels arc
-JOIN notification_channels nc ON nc.id = arc.channel_id
-WHERE arc.rule_id = $1 AND arc.org_id = $2
-  AND nc.deleted_at IS NULL
-`
-
-type ListActiveChannelsForFanoutParams struct {
-	RuleID uuid.UUID
-	OrgID  uuid.UUID
-}
-
-type ListActiveChannelsForFanoutRow struct {
-	ID                     uuid.UUID
-	Type                   string
-	Config                 json.RawMessage
-	SigningSecret          sql.NullString
-	SigningSecretSecondary sql.NullString
-}
-
-// Used by Dispatcher.Fanout: fetches channel config + secrets for delivery row creation.
-func (q *Queries) ListActiveChannelsForFanout(ctx context.Context, arg ListActiveChannelsForFanoutParams) ([]ListActiveChannelsForFanoutRow, error) {
-	rows, err := q.db.QueryContext(ctx, listActiveChannelsForFanout, arg.RuleID, arg.OrgID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListActiveChannelsForFanoutRow
-	for rows.Next() {
-		var i ListActiveChannelsForFanoutRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Type,
-			&i.Config,
-			&i.SigningSecret,
-			&i.SigningSecretSecondary,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listChannelsForRule = `-- name: ListChannelsForRule :many
-SELECT nc.id, nc.org_id, nc.name, nc.type, nc.config, nc.created_at, nc.updated_at
+SELECT nc.id, nc.org_id, nc.name, nc.type, nc.config, nc.deleted_at, nc.created_at, nc.updated_at,
+    (nc.signing_secret_secondary_enc IS NOT NULL)::boolean AS has_secondary_secret
 FROM alert_rule_channels arc
-JOIN notification_channels nc ON nc.id = arc.channel_id
+JOIN notification_channels nc ON nc.id = arc.channel_id AND nc.org_id = arc.org_id
 WHERE arc.rule_id = $1 AND arc.org_id = $2
   AND nc.deleted_at IS NULL
 ORDER BY arc.created_at
@@ -120,15 +73,21 @@ type ListChannelsForRuleParams struct {
 }
 
 type ListChannelsForRuleRow struct {
-	ID        uuid.UUID
-	OrgID     uuid.UUID
-	Name      string
-	Type      string
-	Config    json.RawMessage
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	ID                 uuid.UUID
+	OrgID              uuid.UUID
+	Name               string
+	Type               string
+	Config             json.RawMessage
+	DeletedAt          sql.NullTime
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	HasSecondarySecret bool
 }
 
+// Returns the rule's bound, not-deleted channels, oldest binding first. The binding's
+// foreign key names the channel by ID alone, so the join also requires the channel to
+// belong to the binding's org, as the joins of the two queries below do.
+// The columns are those of GetNotificationChannel, so the rows convert to its type.
 func (q *Queries) ListChannelsForRule(ctx context.Context, arg ListChannelsForRuleParams) ([]ListChannelsForRuleRow, error) {
 	rows, err := q.db.QueryContext(ctx, listChannelsForRule, arg.RuleID, arg.OrgID)
 	if err != nil {
@@ -144,8 +103,10 @@ func (q *Queries) ListChannelsForRule(ctx context.Context, arg ListChannelsForRu
 			&i.Name,
 			&i.Type,
 			&i.Config,
+			&i.DeletedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.HasSecondarySecret,
 		); err != nil {
 			return nil, err
 		}
@@ -160,7 +121,51 @@ func (q *Queries) ListChannelsForRule(ctx context.Context, arg ListChannelsForRu
 	return items, nil
 }
 
-const unbindChannelFromRule = `-- name: UnbindChannelFromRule :exec
+const listFanoutRecipients = `-- name: ListFanoutRecipients :many
+SELECT nc.id FROM alert_rules r
+JOIN alert_rule_channels arc ON arc.rule_id = r.id AND arc.org_id = r.org_id
+JOIN notification_channels nc ON nc.id = arc.channel_id AND nc.org_id = arc.org_id
+WHERE r.id = $1 AND r.org_id = $2
+  AND r.deleted_at IS NULL AND r.status NOT IN ('draft', 'disabled')
+  AND nc.deleted_at IS NULL
+ORDER BY nc.id
+`
+
+type ListFanoutRecipientsParams struct {
+	RuleID uuid.UUID
+	OrgID  uuid.UUID
+}
+
+// Returns the IDs of the channels an alert fan-out or a resolve writes deliveries to: the
+// rule's bound, not-deleted channels of the rule's org, ordered by channel ID, the order in
+// which the writer takes their batch rows. Joined to the rule, it returns nothing for a deleted
+// rule or one whose status is draft or disabled, the statuses the channel-delete
+// pre-flight treats as inactive (ListActiveChannelBindings). One statement reads the
+// rule's state and its bindings from one snapshot, without locks.
+func (q *Queries) ListFanoutRecipients(ctx context.Context, arg ListFanoutRecipientsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.QueryContext(ctx, listFanoutRecipients, arg.RuleID, arg.OrgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const unbindChannelFromRule = `-- name: UnbindChannelFromRule :execrows
 DELETE FROM alert_rule_channels
 WHERE rule_id = $1 AND channel_id = $2 AND org_id = $3
 `
@@ -171,7 +176,10 @@ type UnbindChannelFromRuleParams struct {
 	OrgID     uuid.UUID
 }
 
-func (q *Queries) UnbindChannelFromRule(ctx context.Context, arg UnbindChannelFromRuleParams) error {
-	_, err := q.db.ExecContext(ctx, unbindChannelFromRule, arg.RuleID, arg.ChannelID, arg.OrgID)
-	return err
+func (q *Queries) UnbindChannelFromRule(ctx context.Context, arg UnbindChannelFromRuleParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, unbindChannelFromRule, arg.RuleID, arg.ChannelID, arg.OrgID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }

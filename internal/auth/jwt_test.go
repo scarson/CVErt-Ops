@@ -4,6 +4,7 @@ package auth_test
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +20,7 @@ func TestJWTRoundTrip(t *testing.T) {
 	secret := []byte("test-secret-32-bytes-minimum-aaaa")
 	userID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
 
-	tokenStr, err := auth.IssueAccessToken(secret, userID, 1, 15*time.Minute)
+	tokenStr, err := auth.IssueAccessToken(secret, userID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("IssueAccessToken: %v", err)
 	}
@@ -37,12 +38,104 @@ func TestJWTRoundTrip(t *testing.T) {
 	}
 }
 
+func TestJWTSessionIDRoundTrip(t *testing.T) {
+	t.Parallel()
+	secret := []byte("test-secret-32-bytes-minimum-aaaa")
+	userID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
+	sessionID := uuid.MustParse("22222222-2222-2222-2222-222222222222")
+
+	tokenStr, err := auth.IssueAccessToken(secret, userID, 1, sessionID, 15*time.Minute)
+	if err != nil {
+		t.Fatalf("IssueAccessToken: %v", err)
+	}
+
+	claims, err := auth.ParseAccessToken(tokenStr, secret, nil)
+	if err != nil {
+		t.Fatalf("ParseAccessToken: %v", err)
+	}
+	if claims.SessionID != sessionID {
+		t.Errorf("SessionID = %v, want %v", claims.SessionID, sessionID)
+	}
+	if got := jwtPayload(t, tokenStr)["sid"]; got != sessionID.String() {
+		t.Errorf("payload sid = %v, want %q", got, sessionID.String())
+	}
+}
+
+func TestJWTNilSessionIDOmitsSid(t *testing.T) {
+	t.Parallel()
+	secret := []byte("test-secret-32-bytes-minimum-aaaa")
+	userID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
+
+	tokenStr, err := auth.IssueAccessToken(secret, userID, 1, uuid.Nil, 15*time.Minute)
+	if err != nil {
+		t.Fatalf("IssueAccessToken: %v", err)
+	}
+
+	payload := jwtPayload(t, tokenStr)
+	if sid, ok := payload["sid"]; ok {
+		t.Errorf("payload has sid = %v, want no sid key", sid)
+	}
+	// The other access claims are present, so the absence above is not a decoding failure.
+	if payload["sub"] != userID.String() {
+		t.Errorf("payload sub = %v, want %q", payload["sub"], userID.String())
+	}
+}
+
+func TestJWTWithoutSidParsesAsNilSession(t *testing.T) {
+	t.Parallel()
+	secret := []byte("test-secret-32-bytes-minimum-aaaa")
+	userID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
+
+	// A token signed from a claim map with no sid key, as a token issued
+	// outside a browser session carries.
+	now := time.Now()
+	tokenStr, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"sub":        userID.String(),
+		"tv":         1,
+		"token_type": auth.TokenTypeAccess,
+		"iat":        now.Unix(),
+		"exp":        now.Add(15 * time.Minute).Unix(),
+	}).SignedString(secret)
+	if err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+
+	claims, err := auth.ParseAccessToken(tokenStr, secret, nil)
+	if err != nil {
+		t.Fatalf("ParseAccessToken: %v", err)
+	}
+	if claims.SessionID != uuid.Nil {
+		t.Errorf("SessionID = %v, want uuid.Nil", claims.SessionID)
+	}
+	if claims.UserID != userID {
+		t.Errorf("UserID = %v, want %v", claims.UserID, userID)
+	}
+}
+
+// jwtPayload decodes the payload segment of a compact JWT into a map.
+func jwtPayload(t *testing.T, tokenStr string) map[string]any {
+	t.Helper()
+	parts := strings.Split(tokenStr, ".")
+	if len(parts) != 3 {
+		t.Fatalf("token has %d segments, want 3", len(parts))
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatalf("decode payload: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("unmarshal payload: %v", err)
+	}
+	return payload
+}
+
 func TestJWTRejectsExpired(t *testing.T) {
 	t.Parallel()
 	secret := []byte("test-secret-32-bytes-minimum-aaaa")
 	userID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
 
-	tokenStr, err := auth.IssueAccessToken(secret, userID, 1, -1*time.Second)
+	tokenStr, err := auth.IssueAccessToken(secret, userID, 1, uuid.Nil, -1*time.Second)
 	if err != nil {
 		t.Fatalf("issue: %v", err)
 	}
@@ -58,7 +151,7 @@ func TestJWTRejectsWrongAlgorithm(t *testing.T) {
 	secret := []byte("test-secret-32-bytes-minimum-aaaa")
 	userID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
 
-	tokenStr, err := auth.IssueAccessToken(secret, userID, 1, 15*time.Minute)
+	tokenStr, err := auth.IssueAccessToken(secret, userID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue: %v", err)
 	}
@@ -79,7 +172,7 @@ func TestJWTRejectsAlgNone(t *testing.T) {
 	secret := []byte("test-secret-32-bytes-minimum-aaaa")
 	userID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
 
-	tokenStr, err := auth.IssueAccessToken(secret, userID, 1, 15*time.Minute)
+	tokenStr, err := auth.IssueAccessToken(secret, userID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue: %v", err)
 	}
@@ -101,7 +194,7 @@ func TestJWTRejectsWrongSecret(t *testing.T) {
 	wrongSecret := []byte("wrong-secret-32-bytes-minimum-bb")
 	userID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
 
-	tokenStr, err := auth.IssueAccessToken(secret, userID, 1, 15*time.Minute)
+	tokenStr, err := auth.IssueAccessToken(secret, userID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue: %v", err)
 	}
@@ -136,6 +229,33 @@ func TestRefreshTokenRoundTrip(t *testing.T) {
 	}
 	if claims.TokenVersion != 1 {
 		t.Errorf("TokenVersion = %d, want 1", claims.TokenVersion)
+	}
+}
+
+func TestIssueRefreshTokenUntil(t *testing.T) {
+	t.Parallel()
+	secret := []byte("test-secret-32-bytes-minimum-aaaa")
+	userID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
+	jti := uuid.MustParse("22222222-2222-2222-2222-222222222222")
+	expiresAt := time.Now().Add(3*24*time.Hour + 1234*time.Millisecond)
+
+	tokenStr, err := auth.IssueRefreshTokenUntil(secret, userID, 4, jti, expiresAt)
+	if err != nil {
+		t.Fatalf("IssueRefreshTokenUntil: %v", err)
+	}
+	claims, err := auth.ParseRefreshToken(tokenStr, secret, nil)
+	if err != nil {
+		t.Fatalf("ParseRefreshToken: %v", err)
+	}
+	if claims.ExpiresAt == nil || !claims.ExpiresAt.Equal(expiresAt.Truncate(time.Second)) {
+		t.Errorf("exp = %v, want %v (expiresAt to the second)", claims.ExpiresAt, expiresAt.Truncate(time.Second))
+	}
+	if claims.JTI != jti || claims.ID != jti.String() {
+		t.Errorf("JTI = %v, ID = %q, want %v", claims.JTI, claims.ID, jti)
+	}
+	if claims.UserID != userID || claims.TokenVersion != 4 || claims.TokenType != auth.TokenTypeRefresh {
+		t.Errorf("UserID = %v, TokenVersion = %d, TokenType = %q, want %v, 4, %q",
+			claims.UserID, claims.TokenVersion, claims.TokenType, userID, auth.TokenTypeRefresh)
 	}
 }
 
@@ -224,7 +344,7 @@ func TestParseAccessToken_ActiveKeyValidates(t *testing.T) {
 	previousKey := []byte("previous-key-32-bytes-minimum-bb")
 	userID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
 
-	tokenStr, err := auth.IssueAccessToken(activeKey, userID, 1, 15*time.Minute)
+	tokenStr, err := auth.IssueAccessToken(activeKey, userID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue: %v", err)
 	}
@@ -245,7 +365,7 @@ func TestParseAccessToken_PreviousKeyValidates(t *testing.T) {
 	userID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
 
 	// Issue with the previous key (simulates pre-rotation token).
-	tokenStr, err := auth.IssueAccessToken(previousKey, userID, 1, 15*time.Minute)
+	tokenStr, err := auth.IssueAccessToken(previousKey, userID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue: %v", err)
 	}
@@ -267,7 +387,7 @@ func TestParseAccessToken_UnknownKeyRejects(t *testing.T) {
 	previousKey := []byte("previous-key-32-bytes-minimum-bb")
 	userID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
 
-	tokenStr, err := auth.IssueAccessToken(unknownKey, userID, 1, 15*time.Minute)
+	tokenStr, err := auth.IssueAccessToken(unknownKey, userID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue: %v", err)
 	}
@@ -285,7 +405,7 @@ func TestParseAccessToken_ExpiredWithPreviousKeyRejects(t *testing.T) {
 	userID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
 
 	// Issue an already-expired token with the previous key.
-	tokenStr, err := auth.IssueAccessToken(previousKey, userID, 1, -1*time.Second)
+	tokenStr, err := auth.IssueAccessToken(previousKey, userID, 1, uuid.Nil, -1*time.Second)
 	if err != nil {
 		t.Fatalf("issue: %v", err)
 	}
@@ -310,7 +430,7 @@ func TestParseAccessToken_NoPreviousKeyConfigured(t *testing.T) {
 	activeKey := []byte("active-key-32-bytes-minimum-aaaa")
 	userID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
 
-	tokenStr, err := auth.IssueAccessToken(activeKey, userID, 1, 15*time.Minute)
+	tokenStr, err := auth.IssueAccessToken(activeKey, userID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue: %v", err)
 	}
@@ -331,7 +451,7 @@ func TestParseAccessToken_NoPreviousKeyRejectsWrongActive(t *testing.T) {
 	wrongActive := []byte("wrong-active-32-bytes-minimum-bb")
 	userID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
 
-	tokenStr, err := auth.IssueAccessToken(signingKey, userID, 1, 15*time.Minute)
+	tokenStr, err := auth.IssueAccessToken(signingKey, userID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue: %v", err)
 	}
@@ -343,12 +463,25 @@ func TestParseAccessToken_NoPreviousKeyRejectsWrongActive(t *testing.T) {
 	}
 }
 
+// TestParseAccessToken_EmptyPreviousKeyIsNoKey covers an unset previous secret passed as
+// an empty slice: anyone can sign with the empty key, so it must not verify a token.
+func TestParseAccessToken_EmptyPreviousKeyIsNoKey(t *testing.T) {
+	t.Parallel()
+	forged, err := auth.IssueAccessToken([]byte{}, uuid.New(), 1, uuid.Nil, time.Minute)
+	if err != nil {
+		t.Fatalf("issue token: %v", err)
+	}
+	if _, err := auth.ParseAccessToken(forged, []byte("active-secret-that-is-at-least-32-bytes"), []byte{}); err == nil {
+		t.Error("a token signed with the empty key was accepted")
+	}
+}
+
 func TestParseAccessToken_BothKeysSameValue(t *testing.T) {
 	t.Parallel()
 	key := []byte("same-key-32-bytes-minimum-aaaaaa")
 	userID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
 
-	tokenStr, err := auth.IssueAccessToken(key, userID, 1, 15*time.Minute)
+	tokenStr, err := auth.IssueAccessToken(key, userID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue: %v", err)
 	}
@@ -370,7 +503,7 @@ func TestParseAccessToken_SignatureErrorTriesPrevious_NotExpiry(t *testing.T) {
 	userID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
 
 	// Issue an expired token with the active key (not the previous key).
-	tokenStr, err := auth.IssueAccessToken(activeKey, userID, 1, -1*time.Second)
+	tokenStr, err := auth.IssueAccessToken(activeKey, userID, 1, uuid.Nil, -1*time.Second)
 	if err != nil {
 		t.Fatalf("issue: %v", err)
 	}
@@ -550,7 +683,7 @@ func TestRefreshTokenFlowAcrossRotation(t *testing.T) {
 
 	// 3. Issue new tokens with the new key (post-rotation re-issue).
 	newJTI := uuid.MustParse("33333333-3333-3333-3333-333333333333")
-	newAccessStr, err := auth.IssueAccessToken(newKey, userID, 1, 15*time.Minute)
+	newAccessStr, err := auth.IssueAccessToken(newKey, userID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue new access token: %v", err)
 	}
@@ -591,7 +724,7 @@ func TestParseAccessToken_AlgorithmErrorDoesNotFallback(t *testing.T) {
 	previousKey := []byte("previous-key-32-bytes-minimum-bb")
 	userID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
 
-	tokenStr, err := auth.IssueAccessToken(activeKey, userID, 1, 15*time.Minute)
+	tokenStr, err := auth.IssueAccessToken(activeKey, userID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue: %v", err)
 	}
@@ -623,7 +756,7 @@ func TestSignatureErrorDiscrimination(t *testing.T) {
 	userID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
 
 	// Test 1: wrong key produces ErrTokenSignatureInvalid.
-	tokenStr, err := auth.IssueAccessToken(activeKey, userID, 1, 15*time.Minute)
+	tokenStr, err := auth.IssueAccessToken(activeKey, userID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue: %v", err)
 	}
@@ -639,7 +772,7 @@ func TestSignatureErrorDiscrimination(t *testing.T) {
 	}
 
 	// Test 2: expired token produces error that does NOT match ErrTokenSignatureInvalid.
-	expiredStr, err := auth.IssueAccessToken(activeKey, userID, 1, -1*time.Second)
+	expiredStr, err := auth.IssueAccessToken(activeKey, userID, 1, uuid.Nil, -1*time.Second)
 	if err != nil {
 		t.Fatalf("issue expired: %v", err)
 	}

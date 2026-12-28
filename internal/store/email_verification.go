@@ -23,9 +23,19 @@ type EmailVerificationToken struct {
 	CreatedAt time.Time
 }
 
-// CreateEmailVerificationToken inserts a hashed email verification token for the given user.
-func (s *Store) CreateEmailVerificationToken(ctx context.Context, userID uuid.UUID, tokenHash []byte, expiresAt time.Time) error {
+// CreateEmailVerificationToken inserts a hashed email verification token for the given user. If
+// maxPerHour or more tokens were stored for the user in the last hour, used or not, it stores
+// nothing and returns a MailLimitError.
+func (s *Store) CreateEmailVerificationToken(ctx context.Context, userID uuid.UUID, tokenHash []byte, expiresAt time.Time, maxPerHour int) error {
 	return s.withBypassTx(ctx, func(q *generated.Queries) error {
+		if _, err := q.LockUserForCredentialChange(ctx, userID); err != nil {
+			return err
+		}
+		if err := requireBelowMailLimit(maxPerHour, func(since time.Time) ([]time.Time, error) {
+			return q.ListRecentEmailVerificationTokenTimes(ctx, generated.ListRecentEmailVerificationTokenTimesParams{UserID: userID, Since: since})
+		}); err != nil {
+			return err
+		}
 		return q.CreateEmailVerificationToken(ctx, generated.CreateEmailVerificationTokenParams{
 			UserID:    userID,
 			TokenHash: tokenHash,
@@ -61,17 +71,49 @@ func (s *Store) GetEmailVerificationTokenByHash(ctx context.Context, tokenHash [
 	return tok, nil
 }
 
-// MarkEmailVerificationTokenUsed marks a verification token as used.
-func (s *Store) MarkEmailVerificationTokenUsed(ctx context.Context, tokenID uuid.UUID) error {
-	return s.withBypassTx(ctx, func(q *generated.Queries) error {
-		return q.MarkEmailVerificationTokenUsed(ctx, tokenID)
+// VerifyEmail uses the verification token and marks its user's address verified, in one
+// transaction. It returns false, and changes nothing, when the token does not exist, or is
+// expired or used, as setUserEmail leaves every token mailed to another address than the user has.
+func (s *Store) VerifyEmail(ctx context.Context, tokenHash []byte) (bool, error) {
+	verified := false
+	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
+		verified = false
+		presented, err := q.GetEmailVerificationTokenByHash(ctx, tokenHash)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		// The user's row comes first, as in setUserEmail.
+		if _, err := q.LockUserForCredentialChange(ctx, presented.UserID); err != nil {
+			return err
+		}
+		// An address change may have ended the token while this transaction waited for the lock.
+		user, err := q.ConsumeEmailVerificationToken(ctx, tokenHash)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := q.SetEmailVerified(ctx, generated.SetEmailVerifiedParams(user)); err != nil {
+			return err
+		}
+		verified = true
+		return nil
 	})
+	if err != nil {
+		return false, fmt.Errorf("verify email: %w", err)
+	}
+	return verified, nil
 }
 
-// SetEmailVerified sets email_verified = true for the given user.
-func (s *Store) SetEmailVerified(ctx context.Context, userID uuid.UUID) error {
+// SetEmailVerified records that the user has shown email to be theirs. It changes nothing when
+// the user has another address by now.
+func (s *Store) SetEmailVerified(ctx context.Context, userID uuid.UUID, email string) error {
 	return s.withBypassTx(ctx, func(q *generated.Queries) error {
-		return q.SetEmailVerified(ctx, userID)
+		return q.SetEmailVerified(ctx, generated.SetEmailVerifiedParams{ID: userID, Email: TrimEmail(email)})
 	})
 }
 
@@ -80,22 +122,12 @@ func (s *Store) SetEmailVerified(ctx context.Context, userID uuid.UUID) error {
 func (s *Store) CountRecentEmailVerificationTokens(ctx context.Context, userID uuid.UUID, since time.Time) (int64, error) {
 	var count int64
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		var err error
-		count, err = q.CountRecentEmailVerificationTokens(ctx, generated.CountRecentEmailVerificationTokensParams{
-			UserID:    userID,
-			CreatedAt: since,
-		})
+		times, err := q.ListRecentEmailVerificationTokenTimes(ctx, generated.ListRecentEmailVerificationTokenTimesParams{UserID: userID, Since: since})
+		count = int64(len(times))
 		return err
 	})
 	if err != nil {
 		return 0, fmt.Errorf("count recent email verification tokens: %w", err)
 	}
 	return count, nil
-}
-
-// DeleteExpiredEmailVerificationTokens removes all expired verification tokens.
-func (s *Store) DeleteExpiredEmailVerificationTokens(ctx context.Context) error {
-	return s.withBypassTx(ctx, func(q *generated.Queries) error {
-		return q.DeleteExpiredEmailVerificationTokens(ctx)
-	})
 }

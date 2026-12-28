@@ -14,9 +14,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/coreos/go-oidc/v3/oidc"
 
 	"github.com/scarson/cvert-ops/internal/audit"
 	"github.com/scarson/cvert-ops/internal/config"
+	"github.com/scarson/cvert-ops/internal/crypto"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -359,6 +363,183 @@ func TestSSOConnection_SecretEncrypted(t *testing.T) {
 	}
 }
 
+// TestPatchSSO_MetadataEditKeepsSecretWrittenMeanwhile covers a metadata-only
+// PATCH that arrives while another writer is changing the secret (key rotation, for
+// example). A test transaction locks the row, the PATCH blocks on the lock, the
+// transaction replaces client_secret_enc and commits. The stored secret is the
+// replacement, not the ciphertext the row held when the PATCH arrived.
+func TestPatchSSO_MetadataEditKeepsSecretWrittenMeanwhile(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts := newSSOServer(t, db)
+
+	reg := doRegister(t, ctx, ts, "sso-patch-lock@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "sso-patch-lock@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	token := cookieValue(loginResp, "access_token")
+
+	orgID := mustParseUUID(t, reg.OrgID)
+	if err := db.UpdateOrgTier(ctx, orgID, "enterprise"); err != nil {
+		t.Fatalf("update tier: %v", err)
+	}
+	srv.tierCache.Invalidate(orgID)
+
+	resp := doCreateSSO(t, ctx, ts, token, reg.OrgID,
+		`{"display_name":"LockTest","issuer_url":"https://idp.lock.com","client_id":"lock-client","client_secret":"first-secret"}`)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusCreated {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("create: got %d. Body: %s", resp.StatusCode, body)
+	}
+
+	key, err := srv.ssoEncryptionKey()
+	if err != nil {
+		t.Fatalf("ssoEncryptionKey: %v", err)
+	}
+	replacement, err := crypto.Encrypt(key, []byte("rotated-secret"), orgID[:])
+	if err != nil {
+		t.Fatalf("encrypt replacement: %v", err)
+	}
+
+	tx, err := db.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after commit
+	if _, err := tx.ExecContext(ctx, "SELECT 1 FROM sso_connections WHERE org_id = $1 FOR UPDATE", orgID); err != nil {
+		t.Fatalf("lock connection: %v", err)
+	}
+
+	type patchResult struct {
+		status int
+		body   string
+		err    error
+	}
+	patched := make(chan patchResult, 1)
+	patchFinished := make(chan struct{})
+	go func() {
+		defer close(patchFinished)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPatch, ts.URL+"/api/v1/orgs/"+reg.OrgID+"/sso",
+			bytes.NewBufferString(`{"display_name":"Renamed"}`))
+		if err != nil {
+			patched <- patchResult{err: err}
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Cookie", "access_token="+token)
+		req.Header.Set("X-Requested-By", "CVErt-Ops")
+		resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
+		if err != nil {
+			patched <- patchResult{err: err}
+			return
+		}
+		defer resp.Body.Close() //nolint:errcheck,gosec // G104
+		body, _ := io.ReadAll(resp.Body)
+		patched <- patchResult{status: resp.StatusCode, body: string(body)}
+	}()
+
+	db.WaitForLockWait(t, ctx, "GetSSOConnectionForUpdate", patchFinished)
+	if _, err := tx.ExecContext(ctx, "UPDATE sso_connections SET client_secret_enc = $1 WHERE org_id = $2", replacement, orgID); err != nil {
+		t.Fatalf("replace secret: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	select {
+	case r := <-patched:
+		if r.err != nil || r.status != http.StatusOK {
+			t.Fatalf("metadata patch = (%d, %v). Body: %s", r.status, r.err, r.body)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("PATCH did not return after the locking transaction committed")
+	}
+
+	got, err := db.GetSSOConnection(ctx, orgID)
+	if err != nil || got == nil {
+		t.Fatalf("GetSSOConnection = (%v, %v)", got, err)
+	}
+	if !bytes.Equal(got.ClientSecretEnc, replacement) {
+		t.Error("client_secret_enc is not the replacement written while the PATCH waited")
+	}
+	if got.DisplayName != "Renamed" {
+		t.Errorf("display_name = %q, want Renamed", got.DisplayName)
+	}
+}
+
+// TestPatchSSO_ClientSecret covers both secret branches of PATCH: a body without
+// client_secret leaves the stored ciphertext unchanged, and a body with one stores
+// it encrypted under the current key, bound to the org.
+func TestPatchSSO_ClientSecret(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts := newSSOServer(t, db)
+
+	reg := doRegister(t, ctx, ts, "sso-patch-secret@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "sso-patch-secret@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	token := cookieValue(loginResp, "access_token")
+
+	orgID := mustParseUUID(t, reg.OrgID)
+	if err := db.UpdateOrgTier(ctx, orgID, "enterprise"); err != nil {
+		t.Fatalf("update tier: %v", err)
+	}
+	srv.tierCache.Invalidate(orgID)
+
+	resp := doCreateSSO(t, ctx, ts, token, reg.OrgID,
+		`{"display_name":"PatchSecret","issuer_url":"https://idp.patch.com","client_id":"patch-client","client_secret":"first-secret"}`)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusCreated {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("create: got %d. Body: %s", resp.StatusCode, body)
+	}
+	before, err := db.GetSSOConnection(ctx, orgID)
+	if err != nil {
+		t.Fatalf("GetSSOConnection: %v", err)
+	}
+
+	resp2 := doPatchSSO(t, ctx, ts, token, reg.OrgID, `{"display_name":"Renamed"}`)
+	defer resp2.Body.Close() //nolint:errcheck,gosec // G104
+	if resp2.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp2.Body)
+		t.Fatalf("metadata patch: got %d. Body: %s", resp2.StatusCode, body)
+	}
+	afterMetadata, err := db.GetSSOConnection(ctx, orgID)
+	if err != nil {
+		t.Fatalf("GetSSOConnection: %v", err)
+	}
+	if !bytes.Equal(afterMetadata.ClientSecretEnc, before.ClientSecretEnc) {
+		t.Error("metadata-only patch changed client_secret_enc")
+	}
+	if afterMetadata.DisplayName != "Renamed" {
+		t.Errorf("display_name = %q, want Renamed", afterMetadata.DisplayName)
+	}
+
+	resp3 := doPatchSSO(t, ctx, ts, token, reg.OrgID, `{"client_secret":"second-secret"}`)
+	defer resp3.Body.Close() //nolint:errcheck,gosec // G104
+	if resp3.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp3.Body)
+		t.Fatalf("secret patch: got %d. Body: %s", resp3.StatusCode, body)
+	}
+	afterSecret, err := db.GetSSOConnection(ctx, orgID)
+	if err != nil {
+		t.Fatalf("GetSSOConnection: %v", err)
+	}
+	key, err := srv.ssoEncryptionKey()
+	if err != nil {
+		t.Fatalf("ssoEncryptionKey: %v", err)
+	}
+	plain, err := crypto.Decrypt(key, afterSecret.ClientSecretEnc, orgID[:])
+	if err != nil {
+		t.Fatalf("decrypt stored secret: %v", err)
+	}
+	if string(plain) != "second-secret" {
+		t.Errorf("stored secret = %q, want second-secret", plain)
+	}
+}
+
 func TestSSOConnection_UniquePerOrg(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -404,6 +585,17 @@ func setupSSOWithDomains(t *testing.T, db *testutil.TestDB, srv *Server, ts *htt
 	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
 	token = cookieValue(loginResp, "access_token")
 	orgID = reg.OrgID
+	if orgID == "" { // only the first user gets an org by registering
+		created := doCreateOrg(t, ctx, ts, token, "Org of "+email)
+		defer created.Body.Close() //nolint:errcheck,gosec // G104
+		var org struct {
+			OrgID string `json:"org_id"`
+		}
+		if err := json.NewDecoder(created.Body).Decode(&org); err != nil || created.StatusCode != http.StatusCreated {
+			t.Fatalf("create org: got %d (%v), want 201", created.StatusCode, err)
+		}
+		orgID = org.OrgID
+	}
 
 	oid := mustParseUUID(t, orgID)
 	if err := db.UpdateOrgTier(ctx, oid, "enterprise"); err != nil {
@@ -456,7 +648,7 @@ func TestDiscover_MatchingDomain(t *testing.T) {
 
 	setupSSOWithDomains(t, db, srv, ts, "disc-owner@example.com", []string{"acme.com"}, true)
 
-	resp := doDiscover(t, ctx, ts, "user@acme.com")
+	resp := doDiscover(t, ctx, ts, " user@acme.com ")
 	defer resp.Body.Close() //nolint:errcheck,gosec // G104
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
@@ -827,11 +1019,10 @@ func TestSSODomains_AdditionalValidation(t *testing.T) {
 	// GET should return lowercase.
 	getResp := doGetSSO(t, ctx, ts, token, orgID)
 	defer getResp.Body.Close() //nolint:errcheck,gosec
-	var ssoData map[string]any
+	var ssoData ssoResponse
 	json.NewDecoder(getResp.Body).Decode(&ssoData) //nolint:errcheck,gosec
-	domains, _ := ssoData["domains"].([]any)
-	if len(domains) != 1 || domains[0] != "upper.com" {
-		t.Errorf("domain not normalized to lowercase: got %v", domains)
+	if len(ssoData.Domains) != 1 || ssoData.Domains[0].Domain != "upper.com" {
+		t.Errorf("domain not normalized to lowercase: got %v", ssoData.Domains)
 	}
 }
 
@@ -862,10 +1053,10 @@ func TestPatchSSO_EvictsOIDCProviderCache(t *testing.T) {
 	}
 
 	// Simulate a cached OIDC provider for issuer A.
-	srv.oidcProviders.Store("https://idp-a.example.com", "cached-provider-a")
+	srv.oidcProviders.add("https://idp-a.example.com", &oidc.Provider{})
 
 	// PATCH to change issuer URL to B.
-	patchBody := `{"issuer_url":"https://idp-b.example.com"}`
+	patchBody := `{"issuer_url":"https://idp-b.example.com","client_secret":"secret-b"}`
 	patchResp := doPatchSSO(t, ctx, ts, token, reg.OrgID, patchBody)
 	defer patchResp.Body.Close() //nolint:errcheck,gosec
 	if patchResp.StatusCode != http.StatusOK {
@@ -873,7 +1064,7 @@ func TestPatchSSO_EvictsOIDCProviderCache(t *testing.T) {
 	}
 
 	// Old issuer should be evicted from cache.
-	if _, loaded := srv.oidcProviders.Load("https://idp-a.example.com"); loaded {
+	if _, cached := srv.oidcProviders.get("https://idp-a.example.com"); cached {
 		t.Error("old issuer URL still in OIDC provider cache after PATCH — should be evicted")
 	}
 }
@@ -903,7 +1094,7 @@ func TestDeleteSSO_EvictsOIDCProviderCache(t *testing.T) {
 	}
 
 	// Simulate a cached OIDC provider.
-	srv.oidcProviders.Store("https://idp-del.example.com", "cached-provider")
+	srv.oidcProviders.add("https://idp-del.example.com", &oidc.Provider{})
 
 	// Delete the connection.
 	delResp := doDeleteSSO(t, ctx, ts, token, reg.OrgID)
@@ -913,7 +1104,7 @@ func TestDeleteSSO_EvictsOIDCProviderCache(t *testing.T) {
 	}
 
 	// Issuer should be evicted from cache.
-	if _, loaded := srv.oidcProviders.Load("https://idp-del.example.com"); loaded {
+	if _, cached := srv.oidcProviders.get("https://idp-del.example.com"); cached {
 		t.Error("issuer URL still in OIDC provider cache after DELETE — should be evicted")
 	}
 }
@@ -1046,6 +1237,32 @@ func TestSSOEncryptionKey_FallsBackToStartupConfig(t *testing.T) {
 	}
 	if got != startupKey {
 		t.Errorf("ssoEncryptionKey should fall back to startup config when no holder")
+	}
+}
+
+// TestSSOEncryptionKey_StartupKeyRefusals covers the startup fallback, which
+// decodes with config.DecodeEncryptionKey: an invalid key and the all-zero key,
+// which the code reads as "no key", are errors, and the error is the decoder's,
+// which holds no character of the key (tested in internal/config).
+func TestSSOEncryptionKey_StartupKeyRefusals(t *testing.T) {
+	t.Parallel()
+	for key, want := range map[string]string{
+		"~" + strings.Repeat("a", 63): "SSO_ENCRYPTION_KEY: the character at index 0 (counting from 0) is not a hex digit",
+		strings.Repeat("0", 64):       "SSO_ENCRYPTION_KEY is all zeros, which means no key",
+	} {
+		cfg := &config.Config{ //nolint:exhaustruct // test: only SSO key needed
+			SSOEncryptionKey: key,
+		}
+		srv, _ := NewServer(nil, cfg, ServerDeps{})
+		t.Cleanup(srv.Close)
+
+		got, err := srv.ssoEncryptionKey()
+		if err == nil || err.Error() != want {
+			t.Errorf("ssoEncryptionKey error = %v, want %q", err, want)
+		}
+		if got != ([32]byte{}) {
+			t.Errorf("ssoEncryptionKey = %x with an error, want zero", got)
+		}
 	}
 }
 
@@ -1184,6 +1401,14 @@ func TestAudit_SSOOperations(t *testing.T) {
 	})
 
 	t.Run("Delete", func(t *testing.T) {
+		conn, err := db.GetSSOConnection(ctx, orgID)
+		if err != nil || conn == nil {
+			t.Fatalf("GetSSOConnection = %v (%v)", conn, err)
+		}
+		owner := mustParseUUID(t, reg.UserID)
+		if err := db.LinkSSOIdentity(ctx, conn.ID, conn.IssuerUrl, owner, "subject", "audit@example.com"); err != nil {
+			t.Fatalf("LinkSSOIdentity: %v", err)
+		}
 		resp := doDeleteSSO(t, ctx, ts, token, reg.OrgID)
 		defer resp.Body.Close() //nolint:errcheck,gosec // G104
 		if resp.StatusCode != http.StatusNoContent {
@@ -1195,6 +1420,9 @@ func TestAudit_SSOOperations(t *testing.T) {
 		entry := findAuditEntry(t, db, orgID, "sso_connection", "delete")
 		if entry == nil {
 			t.Fatal("no audit entry for SSO delete")
+		}
+		if got := string(entry.NewState); !strings.Contains(strings.ReplaceAll(got, " ", ""), `"identity_links_removed":1`) {
+			t.Errorf("new state = %s, want one link removed", got)
 		}
 		if !entry.Success {
 			t.Error("expected success=true")
@@ -1290,5 +1518,100 @@ func TestSSODelete_NoSCIM_StillWorks(t *testing.T) {
 	if resp2.StatusCode != http.StatusNoContent {
 		body, _ := io.ReadAll(resp2.Body)
 		t.Fatalf("delete SSO without SCIM: got %d, want 204. Body: %s", resp2.StatusCode, body)
+	}
+}
+
+// TestPatchSSO_StoredSecretStaysWithItsIssuer verifies that the stored client secret is
+// sent to no host but the one it was saved for: an issuer at another scheme, host or port
+// needs a client_secret in the same request. A blank client_secret is refused, not stored.
+func TestPatchSSO_StoredSecretStaysWithItsIssuer(t *testing.T) {
+	t.Parallel()
+	o := newOrgAPI(t)
+	ctx := context.Background()
+	orgID := mustParseUUID(t, o.orgID)
+	o.must(t, http.MethodPost, "/sso",
+		`{"display_name":"IdP","issuer_url":"https://idp.example.com/a","client_id":"c","client_secret":"first-secret"}`, http.StatusCreated)
+
+	for _, tc := range []struct {
+		label, body string
+		wantStatus  int
+	}{
+		{"empty secret", `{"client_secret":""}`, http.StatusUnprocessableEntity},
+		{"blank secret", `{"client_secret":"  "}`, http.StatusUnprocessableEntity},
+		{"another host", `{"issuer_url":"https://idp.example.net/a"}`, http.StatusUnprocessableEntity},
+		{"another host with a blank secret", `{"issuer_url":"https://idp.example.net/a","client_secret":" "}`, http.StatusUnprocessableEntity},
+		{"the same host in capitals", `{"issuer_url":"https://IDP.example.com/a"}`, http.StatusOK},
+		{"another path", `{"issuer_url":"https://idp.example.com/b"}`, http.StatusOK},
+		{"the default port written out", `{"issuer_url":"https://idp.example.com:443/b"}`, http.StatusOK},
+		{"the port of the other scheme", `{"issuer_url":"https://idp.example.com:80/b"}`, http.StatusUnprocessableEntity},
+		{"the default port left out", `{"issuer_url":"https://idp.example.com/b"}`, http.StatusOK},
+		{"another host with a secret", `{"issuer_url":"https://idp.example.net/a","client_secret":"second-secret"}`, http.StatusOK},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			before, err := o.db.GetSSOConnection(ctx, orgID)
+			if err != nil {
+				t.Fatalf("GetSSOConnection: %v", err)
+			}
+			raw := o.must(t, http.MethodPatch, "/sso", tc.body, tc.wantStatus)
+			after, err := o.db.GetSSOConnection(ctx, orgID)
+			if err != nil {
+				t.Fatalf("GetSSOConnection: %v", err)
+			}
+			if tc.wantStatus == http.StatusOK {
+				return
+			}
+			if got := problemLocations(t, raw); !slices.Equal(got, []string{"body.client_secret"}) {
+				t.Errorf("error locations = %v, want [body.client_secret]", got)
+			}
+			if after.IssuerUrl != before.IssuerUrl || !bytes.Equal(after.ClientSecretEnc, before.ClientSecretEnc) {
+				t.Errorf("a refused patch changed the connection: issuer %q to %q", before.IssuerUrl, after.IssuerUrl)
+			}
+		})
+	}
+}
+
+// TestSSODomains_SameDomainTwice verifies that entries that name one domain, differing only
+// in letter case or surrounding spaces, are one domain: it is stored and answered once, in
+// the place of its first entry.
+func TestSSODomains_SameDomainTwice(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts := newSSOServer(t, db)
+	token, orgID := setupSSOWithDomains(t, db, srv, ts, "sso-twice@example.com", nil, false)
+
+	resp := doPutSSODomains(t, ctx, ts, token, orgID, `{"domains":["b.example.com","a.example.com"," B.Example.com ","a.example.com"]}`)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT domains = %d (%v), want 200. Body: %s", resp.StatusCode, err, body)
+	}
+	var answer ssoDomainsResponse
+	if err := json.Unmarshal(body, &answer); err != nil {
+		t.Fatalf("decode answer: %v", err)
+	}
+	want := []string{"a.example.com", "b.example.com"}
+	var answered []string
+	for _, d := range answer.Domains {
+		answered = append(answered, d.Domain)
+	}
+	if !slices.Equal(answered, want) {
+		t.Errorf("domains in the answer = %v, want %v", answered, want)
+	}
+	orgUUID := mustParseUUID(t, orgID)
+	conn, err := db.GetSSOConnection(ctx, orgUUID)
+	if err != nil || conn == nil {
+		t.Fatalf("GetSSOConnection = (%v, %v)", conn, err)
+	}
+	stored, err := db.ListSSOEmailDomains(ctx, orgUUID, conn.ID)
+	if err != nil {
+		t.Fatalf("ListSSOEmailDomains: %v", err)
+	}
+	var names []string
+	for _, d := range stored {
+		names = append(names, d.Domain)
+	}
+	if !slices.Equal(names, want) {
+		t.Errorf("stored domains = %v, want %v", names, want)
 	}
 }

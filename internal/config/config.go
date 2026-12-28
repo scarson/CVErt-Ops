@@ -3,7 +3,10 @@
 package config
 
 import (
+	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/caarlos0/env/v11"
@@ -33,6 +36,14 @@ type Config struct {
 	FrontendURL            string `env:"FRONTEND_URL"             envDefault:"/"`
 	ShutdownTimeoutSeconds int    `env:"SHUTDOWN_TIMEOUT_SECONDS" envDefault:"60"`
 	RegistrationMode       string `env:"REGISTRATION_MODE"        envDefault:"invite-only"`
+	// MCPEnabled registers the MCP endpoint, POST /api/v1/mcp. Off by default until the
+	// endpoint has been checked against the agent hosts it serves.
+	MCPEnabled bool `env:"MCP_ENABLED" envDefault:"false"`
+	// MCPWriteTools names the MCP write tools the endpoint offers, comma-separated:
+	// add_watchlist_item, remove_watchlist_item. Empty offers none. Load trims and
+	// deduplicates the names and refuses an empty one; the server refuses at startup a
+	// name that is not a write tool, whether or not MCP_ENABLED is true.
+	MCPWriteTools []string `env:"MCP_WRITE_TOOLS" envSeparator:","`
 
 	// ── Auth — JWT ───────────────────────────────────────────────────────────────
 	JWTSecret         string `env:"JWT_SECRET,required"`
@@ -42,6 +53,10 @@ type Config struct {
 	// ── Auth — Cookies ───────────────────────────────────────────────────────────
 	// Must be false for http://localhost; must be true in production with TLS.
 	CookieSecure bool `env:"COOKIE_SECURE" envDefault:"false"`
+	// DBSC (device-bound sessions in Chrome and Edge) is active when this and
+	// CookieSecure are true. False stops new registrations; sessions already
+	// bound keep renewing through the DBSC refresh endpoint.
+	DBSCEnabled bool `env:"DBSC_ENABLED" envDefault:"true"`
 
 	// ── Auth — Argon2id ──────────────────────────────────────────────────────────
 	// Max simultaneous hash operations; each allocates ~19.5 MB.
@@ -54,6 +69,10 @@ type Config struct {
 	// ── Auth — Email Verification ────────────────────────────────────────────
 	EmailVerificationTokenTTL   time.Duration `env:"EMAIL_VERIFICATION_TOKEN_TTL"       envDefault:"24h"`
 	EmailVerificationMaxPerHour int           `env:"EMAIL_VERIFICATION_MAX_PER_HOUR" envDefault:"3"`
+
+	// ── Invitation Mails ─────────────────────────────────────────────────────
+	InvitationMaxPerAddressPerHour int `env:"INVITATION_MAX_PER_ADDRESS_PER_HOUR" envDefault:"3"`
+	InvitationMaxPerOrgPerHour     int `env:"INVITATION_MAX_PER_ORG_PER_HOUR"     envDefault:"50"`
 
 	// ── Auth — Account Lockout ───────────────────────────────────────────────
 	LockoutThreshold int           `env:"LOCKOUT_THRESHOLD" envDefault:"5"`
@@ -81,7 +100,8 @@ type Config struct {
 	GoogleClientSecret string `env:"GOOGLE_CLIENT_SECRET"`
 
 	// ── Email — SMTP ─────────────────────────────────────────────────────────────
-	SMTPHost     string `env:"SMTP_HOST" envDefault:"localhost"`
+	// SMTPHost is the mail server. Empty means that the instance has none and sends no email.
+	SMTPHost     string `env:"SMTP_HOST"`
 	SMTPPort     int    `env:"SMTP_PORT" envDefault:"1025"`
 	SMTPFrom     string `env:"SMTP_FROM" envDefault:"cvert-ops@localhost"`
 	SMTPUsername string `env:"SMTP_USERNAME"`
@@ -90,7 +110,7 @@ type Config struct {
 
 	// ── AI — Google Gemini ───────────────────────────────────────────────────────
 	GeminiAPIKey string `env:"GEMINI_API_KEY"`
-	GeminiModel  string `env:"GEMINI_MODEL" envDefault:"gemini-2.0-flash"`
+	GeminiModel  string `env:"GEMINI_MODEL" envDefault:"gemini-3.5-flash-lite"`
 
 	// ── AI — Quotas & Behavior ───────────────────────────────────────────────────
 	GeminiTimeout              time.Duration `env:"GEMINI_TIMEOUT"                  envDefault:"30s"`
@@ -116,6 +136,9 @@ type Config struct {
 	// ── Feed adapters ────────────────────────────────────────────────────────────
 	NVDAPIKey string `env:"NVD_API_KEY"`
 	FeedsDir  string `env:"CVERTOPS_FEEDS_DIR"`
+	// FeedPresets names embedded vendor feed presets to run, comma-separated
+	// (cvert-ops validate-feeds --list-presets lists them).
+	FeedPresets []string `env:"CVERTOPS_FEED_PRESETS" envSeparator:","`
 
 	// ── Notifications ────────────────────────────────────────────────────────────
 	NotifyMaxConcurrentPerOrg int `env:"NOTIFY_MAX_CONCURRENT_PER_ORG" envDefault:"5"`
@@ -136,6 +159,24 @@ type Config struct {
 	WebhookPrivateCIDRs string `env:"WEBHOOK_PRIVATE_CIDRS"`
 	WebhookPrivatePorts string `env:"WEBHOOK_PRIVATE_PORTS"`
 
+	// SSODomainVerification makes an org prove, by a DNS record, that it controls an SSO email
+	// domain before SSO discovery uses it. False, for tests, uses a domain as soon as it is
+	// listed, and marks none as verified.
+	SSODomainVerification bool `env:"SSO_DOMAIN_VERIFICATION" envDefault:"true"`
+
+	// SSO identity providers allowed on private networks, for an IdP such as
+	// Keycloak on a LAN. Comma-separated. Empty (the default) keeps the SSRF
+	// policy for every SSO request (discovery, keys, code exchange): private
+	// addresses blocked, ports 80 and 443 only, and issuer URLs must use https.
+	// A listed host may be an issuer over plain http, may resolve only into
+	// SSO_PRIVATE_CIDRS, and may also use SSO_PRIVATE_PORTS. Parsed and
+	// validated by notify.ParseSSOPrivateDestinations. Every org's SSO
+	// connection may name a listed host, so on a multi-tenant deployment list
+	// only hosts every tenant may reach.
+	SSOPrivateHosts string `env:"SSO_PRIVATE_HOSTS"`
+	SSOPrivateCIDRs string `env:"SSO_PRIVATE_CIDRS"`
+	SSOPrivatePorts string `env:"SSO_PRIVATE_PORTS"`
+
 	// ── Rate limiting ────────────────────────────────────────────────────────────
 	// Comma-separated CIDRs of trusted reverse proxies; empty = no proxy.
 	TrustedProxies    string        `env:"TRUSTED_PROXIES"`
@@ -145,24 +186,31 @@ type Config struct {
 	SCIMRateLimit float64 `env:"SCIM_RATE_LIMIT" envDefault:"50"` // requests per second per org
 
 	// ── SSO ─────────────────────────────────────────────────────────────────────
-	SSOEncryptionKey         string `env:"SSO_ENCRYPTION_KEY"`          // 32-byte hex key; required if SSO is used
+	// SSOEncryptionKey is a 32-byte hex key that encrypts SSO client secrets, TOTP
+	// secrets and webhook signing secrets. serve and worker refuse to start without
+	// a valid one; Load leaves it optional for commands that do not need it to start.
+	SSOEncryptionKey         string `env:"SSO_ENCRYPTION_KEY"`
 	SSOEncryptionKeyPrevious string `env:"SSO_ENCRYPTION_KEY_PREVIOUS"` // previous key for rotation
 
 	// ── Feed scheduler ──────────────────────────────────────────────────────────
+	// False stops the automatic feed runs, built-in and generic. The alert evaluation
+	// jobs, retention cleanup and digests run either way.
 	FeedSchedulerEnabled bool `env:"FEED_SCHEDULER_ENABLED" envDefault:"true"`
 
 	// ── Data retention ───────────────────────────────────────────────────────────
 	RetentionCleanupEnabled   bool `env:"RETENTION_CLEANUP_ENABLED"    envDefault:"true"`
 	RetentionCleanupBatchSize int  `env:"RETENTION_CLEANUP_BATCH_SIZE" envDefault:"10000"`
-	// Per-table retention windows.
+	// Per-table retention windows, checked by validateRetention: -1 keeps the data for
+	// ever, any other value below 1 is refused. AI_LOG_RETENTION_DAYS above is one too.
 	RetentionRawPayloadDays      int `env:"RETENTION_RAW_PAYLOAD_DAYS"              envDefault:"90"`
 	RetentionFeedFetchLogDays    int `env:"RETENTION_FEED_FETCH_LOG_DAYS"           envDefault:"90"`
+	RetentionAlertRuleRunsDays   int `env:"RETENTION_ALERT_RULE_RUNS_DAYS"          envDefault:"30"`
 	RetentionAlertEventsDays     int `env:"RETENTION_ALERT_EVENTS_DAYS"             envDefault:"365"`
 	RetentionNotifDeliveriesDays int `env:"RETENTION_NOTIFICATION_DELIVERIES_DAYS"  envDefault:"90"`
 	RetentionAuditLogDays        int `env:"RETENTION_AUDIT_LOG_DAYS"                envDefault:"365"`
 	RetentionJobQueueHours       int `env:"RETENTION_JOB_QUEUE_HOURS"               envDefault:"24"`
 	RetentionSecurityEventsDays  int `env:"RETENTION_SECURITY_EVENTS_DAYS"          envDefault:"90"`
-	// Days a soft-deleted watchlist item is kept before it is purged; values below 7
+	// Days a soft-deleted watchlist item is kept before it is purged; values of 1 to 6
 	// are raised to 7 so the alert evaluators can still resolve removed CVEs.
 	RetentionWatchlistItemsDays int `env:"RETENTION_WATCHLIST_ITEMS_DAYS"          envDefault:"30"`
 	RetentionMaxRuntimeSeconds  int `env:"RETENTION_MAX_RUNTIME_SECONDS"           envDefault:"300"`
@@ -173,13 +221,86 @@ type Config struct {
 }
 
 // Load parses and returns Config from environment variables.
-// Returns an error if any required field is missing.
+// Returns an error if any required field is missing or a setting is out of range.
 func Load() (*Config, error) {
 	cfg := &Config{}
 	if err := env.Parse(cfg); err != nil {
 		return nil, err
 	}
+	// Every use appends a path that starts with a slash.
+	cfg.ExternalURL = strings.TrimRight(cfg.ExternalURL, "/")
+	// With no delivery slot per org, every claimed delivery would be returned to
+	// pending for ever while the worker reports itself healthy.
+	if cfg.NotifyMaxConcurrentPerOrg < 1 {
+		return nil, fmt.Errorf("NOTIFY_MAX_CONCURRENT_PER_ORG must be at least 1, got %d", cfg.NotifyMaxConcurrentPerOrg)
+	}
+	if err := cfg.validateRetention(); err != nil {
+		return nil, err
+	}
+	tools, err := nameList("MCP_WRITE_TOOLS", cfg.MCPWriteTools)
+	if err != nil {
+		return nil, err
+	}
+	cfg.MCPWriteTools = tools
 	return cfg, nil
+}
+
+// maxRetentionRuntimeSeconds is a minute below the 10 minutes that the worker pool gives
+// a job, which leaves time for the last batch.
+const maxRetentionRuntimeSeconds = 540
+
+// validateRetention refuses retention settings that would delete data nobody meant to
+// delete. A window of 0 expires every row at once, and a negative window other than the
+// documented -1 is more likely a typing error than a wish to keep the data for ever. A
+// batch size or a run time below 1 deletes nothing, and a run that could outlast its job
+// would be cut off before it is recorded as completed, so it would start again every hour.
+func (c *Config) validateRetention() error {
+	for _, window := range []struct {
+		setting string
+		value   int
+	}{
+		{"RETENTION_RAW_PAYLOAD_DAYS", c.RetentionRawPayloadDays},
+		{"RETENTION_FEED_FETCH_LOG_DAYS", c.RetentionFeedFetchLogDays},
+		{"RETENTION_ALERT_RULE_RUNS_DAYS", c.RetentionAlertRuleRunsDays},
+		{"RETENTION_ALERT_EVENTS_DAYS", c.RetentionAlertEventsDays},
+		{"RETENTION_NOTIFICATION_DELIVERIES_DAYS", c.RetentionNotifDeliveriesDays},
+		{"RETENTION_AUDIT_LOG_DAYS", c.RetentionAuditLogDays},
+		{"RETENTION_JOB_QUEUE_HOURS", c.RetentionJobQueueHours},
+		{"RETENTION_SECURITY_EVENTS_DAYS", c.RetentionSecurityEventsDays},
+		{"RETENTION_WATCHLIST_ITEMS_DAYS", c.RetentionWatchlistItemsDays},
+		{"AI_LOG_RETENTION_DAYS", c.AILogRetentionDays},
+	} {
+		if window.value < 1 && window.value != -1 {
+			return fmt.Errorf("%s must be at least 1, or -1 to keep the data for ever, got %d", window.setting, window.value)
+		}
+	}
+	if c.RetentionCleanupBatchSize < 1 {
+		return fmt.Errorf("RETENTION_CLEANUP_BATCH_SIZE must be at least 1, got %d", c.RetentionCleanupBatchSize)
+	}
+	if c.RetentionMaxRuntimeSeconds < 1 || c.RetentionMaxRuntimeSeconds > maxRetentionRuntimeSeconds {
+		return fmt.Errorf("RETENTION_MAX_RUNTIME_SECONDS must be from 1 to %d, got %d", maxRetentionRuntimeSeconds, c.RetentionMaxRuntimeSeconds)
+	}
+	return nil
+}
+
+// nameList returns the names of a comma-separated setting, each trimmed, the first of
+// each repeated name kept, in the order given. A setting that is empty or blank as a whole
+// names none; an empty name inside a list is refused.
+func nameList(setting string, raw []string) ([]string, error) {
+	if len(raw) == 1 && strings.TrimSpace(raw[0]) == "" {
+		return nil, nil
+	}
+	var names []string
+	for _, name := range raw {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return nil, fmt.Errorf("%s holds an empty name: separate names with single commas", setting)
+		}
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	return names, nil
 }
 
 // Migration holds the settings `cvert-ops migrate` reads. The migrate command
@@ -222,6 +343,8 @@ func (c *Config) LogValue() slog.Value {
 		slog.String("external_url", c.ExternalURL),
 		slog.String("frontend_url", c.FrontendURL),
 		slog.Bool("cookie_secure", c.CookieSecure),
+		slog.Bool("dbsc_enabled", c.DBSCEnabled),
+		slog.Bool("sso_domain_verification", c.SSODomainVerification),
 		slog.String("registration_mode", c.RegistrationMode),
 		slog.String("jwt_secret", masked(c.JWTSecret)),
 		slog.String("jwt_secret_previous", masked(c.JWTSecretPrevious)),

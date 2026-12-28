@@ -30,6 +30,27 @@ type Adapter interface {
 type FetchResult struct {
 	// Patches is the canonical CVE data for this page.
 	Patches []CanonicalPatch
+	// MalformedIDs counts the page's records that are absent from Patches because their
+	// CVE ID is malformed. The adapter has logged them.
+	MalformedIDs int
+	// Unreadable counts the page's records that are absent from Patches because the adapter
+	// could not read them. The adapter has logged them. They count towards the limit of
+	// records a run may leave out; those in MalformedIDs do not.
+	Unreadable UnreadableRecords
+	// Incomplete says why the records after Patches could not be read, such as malformed
+	// JSON in the middle of a page. It is nil when the whole page was read. The handler
+	// merges Patches and then fails the run, which keeps the cursor that reads this page.
+	Incomplete error
+	// Interrupted says why the page ends before the adapter meant it to, such as a request
+	// for one more record that failed. Patches and NextCursor are a whole page all the same,
+	// a shorter one: the handler stores both and then fails the run, so the next run starts
+	// with the record that failed. An adapter that has read nothing returns an error instead.
+	Interrupted error
+	// PassedEmpty says that a page without records covers a part of the source that holds
+	// none, and that NextCursor is past it. The handler then goes on to the next page. It
+	// ends the run at any other page without records, so an adapter sets PassedEmpty only
+	// in a walk whose pages come to an end by themselves.
+	PassedEmpty bool
 	// SourceMeta contains metadata about the fetch operation.
 	SourceMeta SourceMeta
 	// NextCursor is the opaque cursor for the next Fetch call.
@@ -61,6 +82,12 @@ type SourceMeta struct {
 //
 // Pointer fields allow missing data (nil) to be distinguished from an
 // intentional zero value during per-field source precedence resolution.
+//
+// KEVRansomwareUse, KEVDateAdded and KEVDueDate are set only by the CISA KEV
+// adapter. KEVRansomwareUse is true when KEV lists the CVE's
+// knownRansomwareCampaignUse as "Known" and false otherwise. KEVDateAdded and
+// KEVDueDate are calendar dates, stored as 00:00 UTC on that date; nil when
+// KEV's value is absent or malformed.
 type CanonicalPatch struct {
 	CVEID              string            `json:"cve_id"`
 	SourceID           string            `json:"source_id,omitempty"`
@@ -76,6 +103,9 @@ type CanonicalPatch struct {
 	CWEIDs             []string          `json:"cwe_ids,omitempty"`
 	ExploitAvailable   *bool             `json:"exploit_available,omitempty"`
 	InCISAKEV          *bool             `json:"in_cisa_kev,omitempty"`
+	KEVRansomwareUse   *bool             `json:"kev_ransomware_use,omitempty"`
+	KEVDateAdded       *time.Time        `json:"kev_date_added,omitempty"`
+	KEVDueDate         *time.Time        `json:"kev_due_date,omitempty"`
 	References         []ReferenceEntry  `json:"references,omitempty"`
 	AffectedPackages   []AffectedPackage `json:"affected_packages,omitempty"`
 	AffectedCPEs       []AffectedCPE     `json:"affected_cpes,omitempty"`
@@ -148,6 +178,10 @@ type CPEMatch struct {
 // ecosystem.PackageKey of the CNA's packageURL: the identity a package lookup
 // uses, empty when the entry has no packageURL or the mapping refuses it.
 // CNAAffected is not a material_hash input.
+//
+// The MSRC adapter also gives its affected products in this form: MSRC names them and
+// sends no CPE. An entry of its own has the vendor Microsoft, the product name, and
+// versions with an upper bound and no Version.
 type CNAAffected struct {
 	Vendor        string       `json:"vendor,omitempty"`
 	Product       string       `json:"product,omitempty"`

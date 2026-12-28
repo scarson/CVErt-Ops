@@ -81,6 +81,16 @@ func (s *Store) GetCVEDetail(ctx context.Context, cveID string) (
 	return cve, refs, pkgs, cpes, nil
 }
 
+// GetCVEAffectedPackageNames returns the ecosystem and name of each package that a CVE
+// affects, once each, ordered by ecosystem and name.
+func (s *Store) GetCVEAffectedPackageNames(ctx context.Context, cveID string) ([]generated.GetCVEAffectedPackageNamesRow, error) {
+	names, err := s.q.GetCVEAffectedPackageNames(ctx, cveID)
+	if err != nil {
+		return nil, fmt.Errorf("get affected package names: %w", err)
+	}
+	return names, nil
+}
+
 // GetCVEVersionRanges returns what a CVE affects by version: its vulnerable NVD
 // CPE matches, which skip "running on" platforms, and its CNA affected entries.
 func (s *Store) GetCVEVersionRanges(ctx context.Context, cveID string) ([]generated.CveCpeMatch, []generated.CveCnaAffected, error) {
@@ -111,12 +121,15 @@ func (s *Store) GetCVESources(ctx context.Context, cveID string) ([]generated.Cv
 // SearchParams holds the parsed filter and pagination parameters for
 // SearchCVEs. Cursor fields are pre-parsed from the opaque base64 cursor.
 type SearchParams struct {
-	Q            string
-	Severity     []string
-	CVSSMin      *float64
-	CVSSMax      *float64
-	DateFrom     *time.Time
-	DateTo       *time.Time
+	Q        string
+	Severity []string
+	CVSSMin  *float64
+	CVSSMax  *float64
+	DateFrom *time.Time
+	DateTo   *time.Time
+	// DateBefore keeps CVEs whose date_modified_canonical is strictly before this
+	// instant: the exclusive form of DateTo, for a bound that ends a whole day.
+	DateBefore   *time.Time
 	CWEID        *string
 	Ecosystem    *string
 	PackageName  *string
@@ -124,6 +137,12 @@ type SearchParams struct {
 	ExploitAvail *bool
 	EPSSMin      *float64
 	EPSSMax      *float64
+
+	// KEVRansomwareUse filters on cves.kev_ransomware_use; false includes CVEs not in KEV.
+	KEVRansomwareUse *bool
+	// KEVAddedSince keeps CVEs whose kev_date_added is at or after this instant.
+	// CVEs with no kev_date_added never match.
+	KEVAddedSince *time.Time
 
 	// Parsed from cursor: position of last item on previous page.
 	// When non-nil, results start after this item.
@@ -155,7 +174,7 @@ func (s *Store) SearchCVEs(ctx context.Context, p SearchParams) ([]generated.CVE
 			Where("si.fts_document @@ websearch_to_tsquery('english', ?)", p.Q)
 	}
 
-	// Severity filter — IN ($1, $2, ...) is safe since severity has 5 possible values.
+	// Severity filter — IN ($1, $2, ...) is safe since the API takes at most 50 severities.
 	// Compared in lower case: feeds store it in either case, and clients may send either.
 	if len(p.Severity) > 0 {
 		lowered := make([]string, len(p.Severity))
@@ -167,7 +186,8 @@ func (s *Store) SearchCVEs(ctx context.Context, p SearchParams) ([]generated.CVE
 
 	// CVSS score range.
 	if p.CVSSMin != nil {
-		// Prefer v4 score, fall back to v3. COALESCE so NULLs don't silently drop rows.
+		// Prefer v4 score, fall back to v3. A CVE with neither score compares NULL and
+		// is left out, as the parameter's documentation says.
 		sb = sb.Where("COALESCE(cves.cvss_v4_score, cves.cvss_v3_score) >= ?", *p.CVSSMin)
 	}
 	if p.CVSSMax != nil {
@@ -180,6 +200,9 @@ func (s *Store) SearchCVEs(ctx context.Context, p SearchParams) ([]generated.CVE
 	}
 	if p.DateTo != nil {
 		sb = sb.Where("cves.date_modified_canonical <= ?", *p.DateTo)
+	}
+	if p.DateBefore != nil {
+		sb = sb.Where("cves.date_modified_canonical < ?", *p.DateBefore)
 	}
 
 	// CWE ID — array containment: $1 = ANY(cves.cwe_ids).
@@ -212,6 +235,15 @@ func (s *Store) SearchCVEs(ctx context.Context, p SearchParams) ([]generated.CVE
 	}
 	if p.ExploitAvail != nil {
 		sb = sb.Where(sq.Eq{"cves.exploit_available": *p.ExploitAvail})
+	}
+	if p.KEVRansomwareUse != nil {
+		sb = sb.Where(sq.Eq{"cves.kev_ransomware_use": *p.KEVRansomwareUse})
+	}
+
+	// KEV date added lower bound. A NULL kev_date_added fails the comparison, so
+	// CVEs not in KEV drop out.
+	if p.KEVAddedSince != nil {
+		sb = sb.Where("cves.kev_date_added >= ?", *p.KEVAddedSince)
 	}
 
 	// EPSS score range. COALESCE guards against NULL rows being dropped (pitfall §pagination).

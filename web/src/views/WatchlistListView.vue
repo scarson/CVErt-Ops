@@ -2,10 +2,15 @@
 <!-- ABOUTME: Fetches via typed API client; supports empty, loading, and error states. -->
 
 <script setup lang="ts">
-import { ref, onMounted, watch } from 'vue'
+import { ref, computed, useTemplateRef } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
+import { problemMessage } from '@/lib/api/problems'
+import { useOrgRequests } from '@/composables/useOrgRequests'
+import { useReturnFocus } from '@/composables/useReturnFocus'
+import { formatRelativeTime } from '@/lib/dates'
+import { hasRole } from '@/lib/roles'
 import CreateWatchlistDialog from '@/components/watchlist/CreateWatchlistDialog.vue'
 import type { WatchlistEntry } from '@/components/watchlist/CreateWatchlistDialog.vue'
 import { Button } from '@/components/ui/button'
@@ -33,38 +38,77 @@ const auth = useAuthStore()
 
 const watchlists = ref<WatchlistEntry[]>([])
 const loading = ref(true)
+const loadingMore = ref(false)
+const loadMoreError = ref('')
+const nextCursor = ref<string | undefined>()
 const error = ref('')
 const createDialogOpen = ref(false)
 const deleteTarget = ref<WatchlistEntry | null>(null)
 const deleteDialogOpen = ref(false)
 const deleting = ref(false)
 const deleteError = ref('')
+const returnFocus = useReturnFocus(
+  () => deleteDialogOpen.value,
+  useTemplateRef<HTMLHeadingElement>('heading'),
+)
 
-async function fetchWatchlists() {
-  loading.value = true
+const canEdit = computed(() => hasRole(auth.activeOrg?.role, 'member'))
+
+const { shownOrgId, startAction, startLoad } = useOrgRequests({
+  load: () => fetchWatchlists(),
+  reset: () => {
+    watchlists.value = []
+    nextCursor.value = undefined
+    loading.value = true
+    createDialogOpen.value = false
+    deleteTarget.value = null
+    deleteDialogOpen.value = false
+    deleting.value = false
+  },
+})
+
+// Loads the first page, or with a cursor appends the page after the rows on screen.
+async function fetchWatchlists(cursor?: string) {
+  const { orgId, isCurrent } = startLoad()
+  const failure = cursor ? loadMoreError : error
+  const fallback = `Failed to load ${cursor ? 'more ' : ''}watchlists. Please try again.`
+  loading.value = !cursor
+  loadingMore.value = !!cursor
   error.value = ''
+  loadMoreError.value = ''
 
   try {
     const { data, error: fetchError } = await client.GET('/orgs/{org_id}/watchlists', {
-      params: { path: { org_id: auth.activeOrgId! } },
+      params: { path: { org_id: orgId }, query: { cursor } },
     })
+    if (!isCurrent()) return
 
     if (fetchError) {
-      error.value = 'Failed to load watchlists. Please try again.'
-      loading.value = false
+      failure.value = problemMessage(fetchError, fallback)
       return
     }
 
-    watchlists.value = data.items
+    watchlists.value = cursor ? [...watchlists.value, ...data.items] : data.items
+    nextCursor.value = data.next_cursor
   } catch {
-    error.value = 'Failed to load watchlists. Please try again.'
+    if (!isCurrent()) return
+    failure.value = fallback
   } finally {
-    loading.value = false
+    if (isCurrent()) {
+      loading.value = false
+      loadingMore.value = false
+    }
   }
 }
 
+// The server lists the most recently created watchlist first.
 function onWatchlistCreated(entry: WatchlistEntry) {
-  watchlists.value = [...watchlists.value, entry]
+  // The list on its way may or may not hold the entry, and a failed one hides it.
+  if (loading.value || error.value) {
+    fetchWatchlists()
+    return
+  }
+  watchlists.value = [entry, ...watchlists.value]
 }
 
 function promptDelete(wl: WatchlistEntry) {
@@ -74,49 +118,37 @@ function promptDelete(wl: WatchlistEntry) {
 }
 
 async function confirmDelete() {
+  const fallback = 'Failed to delete watchlist. Please try again.'
   if (!deleteTarget.value || deleting.value) return
 
+  const { orgId, isCurrent } = startAction()
   deleting.value = true
   deleteError.value = ''
   const id = deleteTarget.value.id
 
   try {
-    const { error: fetchError } = await client.DELETE('/orgs/{org_id}/watchlists/{id}', {
-      params: { path: { org_id: auth.activeOrgId!, id } },
+    const { error: fetchError, response } = await client.DELETE('/orgs/{org_id}/watchlists/{id}', {
+      params: { path: { org_id: orgId, id } },
     })
+    if (!isCurrent()) return
 
-    if (!fetchError) {
+    // A 404 means that the watchlist is gone, for example by an earlier try whose answer was lost.
+    if (!fetchError || response.status === 404) {
       watchlists.value = watchlists.value.filter((w) => w.id !== id)
       deleteDialogOpen.value = false
       deleteTarget.value = null
+      if (watchlists.value.length === 0 && nextCursor.value && !loadingMore.value) {
+        fetchWatchlists(nextCursor.value)
+      }
     } else {
-      deleteError.value = 'Failed to delete watchlist. Please try again.'
+      deleteError.value = problemMessage(fetchError, fallback)
     }
   } catch {
-    deleteError.value = 'Failed to delete watchlist. Please try again.'
+    if (!isCurrent()) return
+    deleteError.value = fallback
   } finally {
-    deleting.value = false
+    if (isCurrent()) deleting.value = false
   }
-}
-
-function formatRelativeTime(dateStr: string): string {
-  const date = new Date(dateStr)
-  const now = new Date()
-  const diffMs = now.getTime() - date.getTime()
-  const diffMins = Math.floor(diffMs / 60_000)
-  const diffHours = Math.floor(diffMs / 3_600_000)
-  const diffDays = Math.floor(diffMs / 86_400_000)
-
-  if (diffMins < 1) return 'just now'
-  if (diffMins < 60) return `${diffMins} minute${diffMins === 1 ? '' : 's'} ago`
-  if (diffHours < 24) return `${diffHours} hour${diffHours === 1 ? '' : 's'} ago`
-  if (diffDays < 30) return `${diffDays} day${diffDays === 1 ? '' : 's'} ago`
-
-  return date.toLocaleDateString('en-US', {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-  })
 }
 
 function truncate(text: string | undefined, max: number): string {
@@ -125,29 +157,20 @@ function truncate(text: string | undefined, max: number): string {
   return text.slice(0, max) + '...'
 }
 
-onMounted(() => {
-  fetchWatchlists()
-})
-
-watch(
-  () => auth.activeOrgId,
-  () => {
-    fetchWatchlists()
-  },
-)
 </script>
 
 <template>
   <div class="space-y-6">
     <!-- Header -->
-    <div class="flex items-center justify-between">
+    <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
-        <h1 class="text-2xl font-semibold tracking-tight">Watchlists</h1>
+        <h1 ref="heading" tabindex="-1" class="text-2xl font-semibold tracking-tight">Watchlists</h1>
         <p class="text-sm text-muted-foreground">
           Track packages and products for vulnerability monitoring
         </p>
       </div>
       <Button
+        v-if="canEdit"
         data-testid="new-watchlist-btn"
         @click="createDialogOpen = true"
       >
@@ -169,12 +192,16 @@ watch(
       </div>
 
       <!-- Empty state -->
-      <Card v-else-if="watchlists.length === 0" class="py-16">
+      <Card v-else-if="watchlists.length === 0 && !nextCursor" class="py-16">
         <CardContent class="flex flex-col items-center text-center">
           <FileText class="mb-4 size-12 text-muted-foreground" aria-hidden="true" />
           <h2 class="text-lg font-semibold">No watchlists yet</h2>
           <p class="mt-1 text-sm text-muted-foreground">
-            Create your first watchlist to start tracking vulnerabilities
+            {{
+              canEdit
+                ? 'Create your first watchlist to start tracking vulnerabilities'
+                : 'A member of this organization can create one'
+            }}
           </p>
         </CardContent>
       </Card>
@@ -187,7 +214,7 @@ watch(
           <TableHead>Description</TableHead>
           <TableHead class="w-24 text-right">Items</TableHead>
           <TableHead class="w-40">Last Updated</TableHead>
-          <TableHead class="w-16">
+          <TableHead v-if="canEdit" class="w-16">
             <span class="sr-only">Actions</span>
           </TableHead>
         </TableRow>
@@ -209,7 +236,7 @@ watch(
           <TableCell class="text-muted-foreground">
             {{ formatRelativeTime(wl.updated_at) }}
           </TableCell>
-          <TableCell>
+          <TableCell v-if="canEdit">
             <Button
               variant="ghost"
               size="sm"
@@ -223,19 +250,34 @@ watch(
         </TableRow>
       </TableBody>
     </Table>
+
+      <div v-if="nextCursor && !loading" class="flex flex-col items-center gap-2 pt-4">
+        <p v-if="loadMoreError" class="text-sm text-destructive" role="alert">{{ loadMoreError }}</p>
+        <Button
+          variant="outline"
+          data-testid="load-more-btn"
+          :disabled="loadingMore"
+          @click="fetchWatchlists(nextCursor)"
+        >
+          <Loader2 v-if="loadingMore" class="mr-2 size-4 animate-spin" aria-hidden="true" />
+          Load More
+        </Button>
+      </div>
     </div>
 
-    <!-- Create dialog -->
+    <!-- Create dialog; its key drops a create still in flight when the org changes -->
     <CreateWatchlistDialog
+      :key="shownOrgId ?? ''"
       :open="createDialogOpen"
       data-testid="create-watchlist-dialog"
       @update:open="createDialogOpen = $event"
       @created="onWatchlistCreated"
+      @unconfirmed="fetchWatchlists()"
     />
 
     <!-- Delete confirmation dialog -->
-    <AlertDialog :open="deleteDialogOpen" @update:open="deleteDialogOpen = $event">
-      <AlertDialogContent>
+    <AlertDialog :open="deleteDialogOpen" @update:open="deleteDialogOpen = deleting || $event">
+      <AlertDialogContent @close-auto-focus="returnFocus">
         <AlertDialogHeader>
           <AlertDialogTitle>Are you sure?</AlertDialogTitle>
           <AlertDialogDescription>

@@ -2,10 +2,15 @@
 <!-- ABOUTME: Supports adding/removing items and editing watchlist name/description inline. -->
 
 <script setup lang="ts">
-import { ref, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter, RouterLink } from 'vue-router'
+import { useFormSave } from '@/composables/useFormSave'
+import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
+import { isUnconfirmed, MAYBE_SAVED, problemMessage } from '@/lib/api/problems'
+import { rememberFocus } from '@/lib/focus'
+import { hasRole } from '@/lib/roles'
 import type { WatchlistEntry } from '@/components/watchlist/CreateWatchlistDialog.vue'
 import AddItemDialog from '@/components/watchlist/AddItemDialog.vue'
 import type { WatchlistItemEntry } from '@/components/watchlist/AddItemDialog.vue'
@@ -33,44 +38,70 @@ import {
   ShieldAlert,
   Loader2,
 } from 'lucide-vue-next'
+import { MAX_DESCRIPTION } from '@/lib/textLimits'
 
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+// A switch to another org leaves this page, so every request is for the org it opened in.
+const orgId = auth.activeOrgId!
+const canEdit = computed(() => hasRole(auth.activeOrg?.role, 'member'))
 
 const watchlist = ref<WatchlistEntry | null>(null)
 const items = ref<WatchlistItemEntry[]>([])
-const itemsHasMore = ref(false)
+const itemsNextCursor = ref<string | undefined>()
+const loadingMore = ref(false)
+const reloading = ref(false)
+const loadMoreError = ref('')
 const loading = ref(true)
 const notFound = ref(false)
 const error = ref('')
 const itemsError = ref('')
+const deleteError = ref('')
+const deletingItemIds = ref<string[]>([])
 const addDialogOpen = ref(false)
+const itemsHeading = useTemplateRef<HTMLHeadingElement>('itemsHeading')
 
 // Inline edit state
 const editingName = ref(false)
 const editName = ref('')
 const editDescription = ref('')
-const saving = ref(false)
-const saveError = ref('')
+const { saving, summary: saveError, show, save } = useFormSave({
+  locations: {},
+  fallback: 'Failed to save. Please try again.',
+  unconfirmed: () => MAYBE_SAVED,
+})
+
+/** The edited fields that differ. The server keeps the current value of an omitted field. */
+function changes() {
+  const name = editName.value.trim()
+  const description = editDescription.value.trim()
+  return {
+    ...(name !== watchlist.value?.name.trim() && { name }),
+    ...(description !== (watchlist.value?.description ?? '').trim() && { description }),
+  }
+}
+
+const { mayClose } = useUnsavedChanges(() => editingName.value && Object.keys(changes()).length > 0)
 
 function watchlistId() {
   return route.params.id as string
 }
 
 async function fetchWatchlist() {
+  const fallback = 'Failed to load watchlist. Please try again.'
   error.value = ''
 
   try {
     const { data, error: fetchError } = await client.GET('/orgs/{org_id}/watchlists/{id}', {
-      params: { path: { org_id: auth.activeOrgId!, id: watchlistId() } },
+      params: { path: { org_id: orgId, id: watchlistId() } },
     })
 
     if (fetchError) {
       if (fetchError.status === 404) {
         notFound.value = true
       } else {
-        error.value = 'Failed to load watchlist. Please try again.'
+        error.value = problemMessage(fetchError, fallback)
       }
       loading.value = false
       return
@@ -78,29 +109,59 @@ async function fetchWatchlist() {
 
     watchlist.value = data as WatchlistEntry
   } catch {
-    error.value = 'Failed to load watchlist. Please try again.'
+    error.value = fallback
     loading.value = false
   }
 }
 
-async function fetchItems() {
+/** Reads the watchlist beside what is on screen, which stays as it is when that fails. */
+async function readWatchlist(): Promise<WatchlistEntry | undefined> {
+  try {
+    const { data } = await client.GET('/orgs/{org_id}/watchlists/{id}', {
+      params: { path: { org_id: orgId, id: watchlistId() } },
+    })
+    return data
+  } catch {
+    return undefined
+  }
+}
+
+// Counts the loads of items. A later one supersedes those before it.
+let itemLoads = 0
+// The items removed here. An answer from before the removal can still list one.
+const removedIds = new Set<string>()
+
+// Loads the first page, or with a cursor appends the page after the rows on screen.
+async function fetchItems(cursor?: string) {
+  const load = ++itemLoads
+  const failure = cursor ? loadMoreError : itemsError
+  const fallback = `Failed to load ${cursor ? 'more ' : ''}items. Please try again.`
+  loadingMore.value = !!cursor
   itemsError.value = ''
+  loadMoreError.value = ''
 
   try {
     const { data, error: fetchError } = await client.GET('/orgs/{org_id}/watchlists/{id}/items', {
-      params: { path: { org_id: auth.activeOrgId!, id: watchlistId() } },
+      params: { path: { org_id: orgId, id: watchlistId() }, query: { cursor } },
     })
+    if (load !== itemLoads) return
 
     if (!fetchError) {
-      items.value = data.items as WatchlistItemEntry[]
-      itemsHasMore.value = !!data.next_cursor
+      // Items are listed in ID order, so one added here can also be on a later page.
+      const listed = new Set(cursor ? items.value.map((i) => i.id) : [])
+      const added = data.items.filter((i) => !listed.has(i.id) && !removedIds.has(i.id))
+      items.value = cursor ? [...items.value, ...added] : added
+      itemsNextCursor.value = data.next_cursor
     } else {
-      itemsError.value = 'Failed to load items. Please try again.'
+      failure.value = problemMessage(fetchError, fallback)
     }
   } catch {
-    itemsError.value = 'Failed to load items. Please try again.'
+    if (load === itemLoads) failure.value = fallback
   } finally {
-    loading.value = false
+    if (load === itemLoads) {
+      loading.value = false
+      loadingMore.value = false
+    }
   }
 }
 
@@ -109,74 +170,106 @@ function startEditName() {
   editingName.value = true
   editName.value = watchlist.value.name
   editDescription.value = watchlist.value.description ?? ''
-  saveError.value = ''
+  show({})
 }
 
-function cancelEditName() {
+async function cancelEditName() {
+  if (!(await mayClose())) return
   editingName.value = false
+  show({})
 }
 
 async function saveName() {
-  if (!watchlist.value || saving.value) return
+  if (!watchlist.value) return
 
-  saving.value = true
-  saveError.value = ''
-
-  const nameChanged = editName.value.trim() !== watchlist.value.name
-  const descChanged = editDescription.value.trim() !== (watchlist.value.description ?? '')
-
-  // Nothing changed
-  if (!nameChanged && !descChanged) {
-    editingName.value = false
-    saving.value = false
-    return
-  }
-
-  // Send only the changed fields: the server keeps the current value of an omitted field.
-  const body = {
-    ...(nameChanged && { name: editName.value.trim() }),
-    ...(descChanged && { description: editDescription.value.trim() }),
-  }
-
-  try {
-    const { data, error: fetchError } = await client.PATCH('/orgs/{org_id}/watchlists/{id}', {
-      params: { path: { org_id: auth.activeOrgId!, id: watchlistId() } },
-      body,
+  const body = changes()
+  if (Object.keys(body).length > 0) {
+    const saved = await save(async () => {
+      const result = await client.PATCH('/orgs/{org_id}/watchlists/{id}', {
+        params: { path: { org_id: orgId, id: watchlistId() } },
+        body,
+      })
+      if (isUnconfirmed(result.response)) {
+        watchlist.value = (await readWatchlist()) ?? watchlist.value
+      }
+      return result
     })
-
-    if (!fetchError) {
-      watchlist.value = data as WatchlistEntry
-      editingName.value = false
-    } else {
-      saveError.value = 'Failed to save. Please try again.'
-      editingName.value = false
-    }
-  } catch {
-    saveError.value = 'Failed to save. Please try again.'
-    editingName.value = false
-  } finally {
-    saving.value = false
+    if (saved) watchlist.value = saved
+    // Without an answer, the watchlist that was read again tells whether the changes are stored.
+    else if (Object.keys(changes()).length > 0) return
   }
+  editingName.value = false
+  show({})
 }
 
 async function deleteItem(itemId: string) {
+  const fallback = 'Failed to delete item. Please try again.'
+  const returnFocus = rememberFocus(itemsHeading)
+  deleteError.value = ''
+  deletingItemIds.value = [...deletingItemIds.value, itemId]
+
   try {
-    const { error: fetchError } = await client.DELETE('/orgs/{org_id}/watchlists/{id}/items/{item_id}', {
-      params: { path: { org_id: auth.activeOrgId!, id: watchlistId(), item_id: itemId } },
+    const { error: fetchError, response } = await client.DELETE('/orgs/{org_id}/watchlists/{id}/items/{item_id}', {
+      params: { path: { org_id: orgId, id: watchlistId(), item_id: itemId } },
     })
 
-    if (!fetchError) {
+    // A 404 means that the item is gone, for example by an earlier try whose answer was lost.
+    if (!fetchError || response.status === 404) {
+      removedIds.add(itemId)
       items.value = items.value.filter((i) => i.id !== itemId)
+      changeItemCount(-1)
+      if (items.value.length === 0 && itemsNextCursor.value && !loadingMore.value && !reloading.value) {
+        fetchItems(itemsNextCursor.value)
+      }
     } else {
-      itemsError.value = 'Failed to delete item. Please try again.'
+      deleteError.value = problemMessage(fetchError, fallback)
     }
   } catch {
-    itemsError.value = 'Failed to delete item. Please try again.'
+    deleteError.value = fallback
+  } finally {
+    deletingItemIds.value = deletingItemIds.value.filter((id) => id !== itemId)
+    await returnFocus()
   }
 }
 
 function onItemAdded(item: WatchlistItemEntry) {
-  items.value = [...items.value, item]
+  // The items on their way may or may not hold this one.
+  if (reloading.value) {
+    void reloadItems()
+    return
+  }
+  if (!items.value.some((i) => i.id === item.id)) items.value = [...items.value, item]
+  changeItemCount(1)
+}
+
+// Loads the first items and the number of items again, for an item that may have been added.
+async function reloadItems() {
+  reloading.value = true
+  const loaded = fetchItems()
+  const load = itemLoads
+  void loadItemCount()
+  await loaded
+  if (load === itemLoads) reloading.value = false
+}
+
+// Counts the loads of the number of items. A later one supersedes those before it.
+let countLoads = 0
+
+async function loadItemCount() {
+  const load = ++countLoads
+  const stored = await readWatchlist()
+  if (load !== countLoads || !stored) return
+  setItemCount(stored.item_count)
+}
+
+function changeItemCount(by: number) {
+  setItemCount((watchlist.value?.item_count ?? 0) + by)
+  // A number that was loaded beside the change may include it already.
+  if (countLoads > 0) void loadItemCount()
+}
+
+function setItemCount(item_count: number) {
+  if (watchlist.value) watchlist.value = { ...watchlist.value, item_count }
 }
 
 function formatIdentifier(item: WatchlistItemEntry): string {
@@ -207,6 +300,7 @@ onMounted(async () => {
 watch(
   () => auth.activeOrgId,
   () => {
+    addDialogOpen.value = false
     router.push('/watchlists')
   },
 )
@@ -214,7 +308,7 @@ watch(
 
 <template>
   <div class="space-y-6">
-    <div aria-live="polite">
+    <div aria-live="polite" class="space-y-6">
       <!-- Loading state -->
       <div v-if="loading" class="flex items-center justify-center py-16 text-muted-foreground">
         <Loader2 class="mr-2 size-5 animate-spin" aria-hidden="true" />
@@ -252,10 +346,11 @@ watch(
       <div class="space-y-2">
         <!-- Name display / edit -->
         <div v-if="!editingName" class="flex items-center gap-2">
-          <h1 class="text-2xl font-semibold tracking-tight" data-testid="watchlist-name">
+          <h1 class="min-w-0 text-2xl font-semibold tracking-tight wrap-anywhere" data-testid="watchlist-name">
             {{ watchlist.name }}
           </h1>
           <Button
+            v-if="canEdit"
             variant="ghost"
             size="sm"
             aria-label="Edit watchlist name"
@@ -271,6 +366,7 @@ watch(
           <div class="flex items-center gap-2">
             <Input
               v-model="editName"
+              maxlength="255"
               data-testid="edit-name-input"
               aria-label="Watchlist name"
               class="max-w-sm text-lg font-semibold"
@@ -299,6 +395,7 @@ watch(
           </div>
           <Input
             v-model="editDescription"
+            :maxlength="MAX_DESCRIPTION"
             data-testid="edit-description-input"
             aria-label="Watchlist description"
             placeholder="Description (optional)"
@@ -313,7 +410,7 @@ watch(
         <!-- Description display -->
         <p
           v-if="!editingName && watchlist.description"
-          class="text-muted-foreground text-sm"
+          class="text-muted-foreground text-sm wrap-anywhere"
           data-testid="watchlist-description"
         >
           {{ watchlist.description }}
@@ -322,8 +419,9 @@ watch(
 
       <!-- Items section -->
       <div class="flex items-center justify-between">
-        <h2 class="text-lg font-medium">Items</h2>
+        <h2 ref="itemsHeading" tabindex="-1" class="text-lg font-medium">Items</h2>
         <Button
+          v-if="canEdit"
           data-testid="add-item-btn-trigger"
           size="sm"
           @click="addDialogOpen = true"
@@ -334,14 +432,17 @@ watch(
       </div>
 
       <!-- Items error -->
-      <p v-if="itemsError" class="text-sm text-destructive" role="alert">{{ itemsError }}</p>
+      <p v-if="itemsError" class="text-sm text-destructive" role="alert">
+        {{ itemsError }}{{ items.length > 0 ? ' The list below may be incomplete or out of date.' : '' }}
+      </p>
+      <p v-if="deleteError" class="text-sm text-destructive" role="alert">{{ deleteError }}</p>
 
       <!-- Empty items state -->
-      <Card v-if="!itemsError && items.length === 0" class="py-12">
+      <Card v-if="!itemsError && items.length === 0 && !itemsNextCursor" class="py-12">
         <CardContent class="flex flex-col items-center text-center">
           <Package class="text-muted-foreground mb-4 size-10" aria-hidden="true" />
           <p class="font-medium">No items in this watchlist</p>
-          <p class="text-muted-foreground mt-1 text-sm">
+          <p v-if="canEdit" class="text-muted-foreground mt-1 text-sm">
             Add packages or CPE patterns to monitor
           </p>
         </CardContent>
@@ -354,7 +455,7 @@ watch(
             <TableHead class="w-24">Type</TableHead>
             <TableHead>Identifier</TableHead>
             <TableHead class="w-36">Added</TableHead>
-            <TableHead class="w-16">
+            <TableHead v-if="canEdit" class="w-16">
               <span class="sr-only">Actions</span>
             </TableHead>
           </TableRow>
@@ -372,18 +473,26 @@ watch(
                 {{ item.item_type }}
               </Badge>
             </TableCell>
-            <TableCell class="font-mono text-sm" data-testid="item-identifier">
-              {{ formatIdentifier(item) }}
+            <TableCell class="font-mono text-sm">
+              <span data-testid="item-identifier">{{ formatIdentifier(item) }}</span>
+              <p
+                v-if="item.namespace"
+                class="text-muted-foreground font-sans text-xs whitespace-normal"
+                data-testid="item-namespace-note"
+              >
+                Namespace {{ item.namespace }} is not used for matching.
+              </p>
             </TableCell>
             <TableCell class="text-muted-foreground text-sm">
               {{ formatDate(item.created_at) }}
             </TableCell>
-            <TableCell>
+            <TableCell v-if="canEdit">
               <Button
                 variant="ghost"
                 size="sm"
                 aria-label="Remove item"
                 data-testid="delete-item-btn"
+                :disabled="deletingItemIds.includes(item.id)"
                 @click="deleteItem(item.id)"
               >
                 <Trash2 class="size-4 text-destructive" />
@@ -393,14 +502,21 @@ watch(
         </TableBody>
       </Table>
 
-      <!-- This page shows the first page of items only -->
-      <p
-        v-if="itemsHasMore"
-        class="text-muted-foreground text-sm"
-        data-testid="items-partial-note"
-      >
-        Showing the first {{ items.length }} of {{ watchlist.item_count }} items.
-      </p>
+      <div v-if="itemsNextCursor" class="flex flex-col items-center gap-2 pt-4">
+        <p class="text-muted-foreground text-sm" data-testid="items-partial-note">
+          Showing {{ items.length }} of {{ watchlist.item_count }} items.
+        </p>
+        <p v-if="loadMoreError" class="text-sm text-destructive" role="alert">{{ loadMoreError }}</p>
+        <Button
+          variant="outline"
+          data-testid="load-more-btn"
+          :disabled="loadingMore || reloading"
+          @click="fetchItems(itemsNextCursor)"
+        >
+          <Loader2 v-if="loadingMore" class="mr-2 size-4 animate-spin" aria-hidden="true" />
+          Load More
+        </Button>
+      </div>
     </template>
     </div>
 
@@ -410,6 +526,7 @@ watch(
       :watchlist-id="(route.params.id as string)"
       @update:open="addDialogOpen = $event"
       @added="onItemAdded"
+      @unconfirmed="reloadItems"
     />
   </div>
 </template>

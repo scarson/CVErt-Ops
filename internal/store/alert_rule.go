@@ -14,6 +14,7 @@ import (
 	sq "github.com/Masterminds/squirrel"
 	"github.com/google/uuid"
 	"github.com/lib/pq"
+	"github.com/sqlc-dev/pqtype"
 
 	"github.com/scarson/cvert-ops/internal/alert/dsl"
 	"github.com/scarson/cvert-ops/internal/dbutil"
@@ -23,20 +24,28 @@ import (
 // AlertRuleRow is the alert rule record returned by store methods.
 type AlertRuleRow = generated.AlertRule
 
-// CreateAlertRuleParams holds the fields for creating an alert rule.
-type CreateAlertRuleParams struct {
-	Name             string
-	Logic            string
-	Conditions       json.RawMessage
-	WatchlistIds     []uuid.UUID
-	HasEpssCondition bool
-	IsEpssOnly       bool
-	Status           string
+// AlertRuleDSLVersion is the DSL version CreateAlertRule stores on a rule. A rule that
+// is compiled without being saved, such as an unsaved rule's dry-run, uses it too.
+const AlertRuleDSLVersion = 1
+
+const (
+	// ActivationQueue is the job queue of the activation scans of alert rules.
+	ActivationQueue = "alert_activation"
+	// ActivationLockKeyPrefix starts the lock_key of a rule's activation job; the rule ID
+	// follows it. The lock key allows one pending or running job per rule.
+	ActivationLockKeyPrefix = "activation:"
+
+	activationJobPriority = 10
+	activationMaxAttempts = 3
+)
+
+// ActivationLockKey returns the job_queue lock_key of the activation job for ruleID.
+func ActivationLockKey(ruleID uuid.UUID) string {
+	return ActivationLockKeyPrefix + ruleID.String()
 }
 
-// UpdateAlertRuleParams holds the mutable fields for updating an alert rule.
-// Status is included so the content update and status transition are atomic.
-type UpdateAlertRuleParams struct {
+// CreateAlertRuleParams holds the fields for creating an alert rule.
+type CreateAlertRuleParams struct {
 	Name             string
 	Logic            string
 	Conditions       json.RawMessage
@@ -61,7 +70,9 @@ type ListAlertEventsParams struct {
 	ExpandRule bool
 	// Ascending lists in feed order, feed_seq ascending, starting after AfterSeq when it
 	// is set. Positions become visible in position order (see LockAlertEventFeed), so a
-	// poller that resumes from the last row's FeedSeq sees each fire exactly once.
+	// poller that resumes from the last row's FeedSeq misses no event. Each event has one
+	// row, which every change moves to a new position: the poller reads each event's
+	// current state, and changes made between two polls arrive as one row.
 	// AfterTime and AfterID are ignored.
 	Ascending bool
 	AfterSeq  *int64
@@ -79,7 +90,7 @@ type AlertEventListRow struct {
 // AlertEventCVE is the CVE context of an alert event, read when the list is.
 type AlertEventCVE struct {
 	Status      *string
-	Severity    *string // as the feed sent it
+	Severity    *string // the severity stored for the CVE
 	CVSSv3Score *float64
 	CVSSv4Score *float64
 	InCISAKEV   bool
@@ -113,32 +124,53 @@ type AlertEventWatchlistMatch struct {
 // AlertRuleStore defines the DB operations for alert rule, run, and event management.
 type AlertRuleStore interface {
 	CreateAlertRule(ctx context.Context, orgID uuid.UUID, p CreateAlertRuleParams) (*AlertRuleRow, error)
+	CreateAlertRuleWithinLimit(ctx context.Context, orgID uuid.UUID, limit int, p CreateAlertRuleParams) (*AlertRuleRow, error)
 	GetAlertRule(ctx context.Context, orgID, id uuid.UUID) (*AlertRuleRow, error)
-	UpdateAlertRule(ctx context.Context, orgID, id uuid.UUID, p UpdateAlertRuleParams) (*AlertRuleRow, error)
+	UpdateAlertRule(ctx context.Context, orgID, id uuid.UUID, edit func(rule *AlertRuleRow) error) (before, after *AlertRuleRow, err error)
 	SoftDeleteAlertRule(ctx context.Context, orgID, id uuid.UUID) error
 	SetAlertRuleStatus(ctx context.Context, orgID, id uuid.UUID, status string) error
-	SetAlertRuleStatusIf(ctx context.Context, orgID, id uuid.UUID, newStatus, requiredCurrentStatus string) (bool, error)
+	SetAlertRuleStatusIfUnchanged(ctx context.Context, read *AlertRuleRow, status string) (bool, error)
 	ListAlertRules(ctx context.Context, orgID uuid.UUID, status *string, afterTime *time.Time, afterID *uuid.UUID, limit int) ([]AlertRuleRow, error)
 	InsertAlertRuleRun(ctx context.Context, ruleID, orgID uuid.UUID, path string) (*generated.AlertRuleRun, error)
 	UpdateAlertRuleRun(ctx context.Context, id uuid.UUID, status string, candidatesEvaluated, matchesFound int32, errorMsg *string) error
-	InsertAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, suppressDelivery bool) (uuid.UUID, error)
-	ReopenAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, suppressDelivery bool) (uuid.UUID, error)
+	RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, payload json.RawMessage, recheck *AlertRecheck) (uuid.UUID, bool, error)
 	RecordActivationAlertEvents(ctx context.Context, orgID, ruleID uuid.UUID, matches []AlertEventMatch) (int64, error)
-	GetUnresolvedAlertEventCVEs(ctx context.Context, ruleID, orgID uuid.UUID) ([]string, error)
-	ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, cveID string) (bool, error)
+	RecordSuspendedOrgAlertEvents(ctx context.Context, orgID, ruleID uuid.UUID, matches []AlertEventMatch, recheck *AlertRecheck) (int64, bool, error)
+	GetOpenAlertEvents(ctx context.Context, ruleID, orgID uuid.UUID, cveIDs []string) ([]AlertEventMatch, error)
+	ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, cveID string, delivery *ResolutionDelivery, recheck *AlertRecheck) (bool, error)
 	ListAlertEvents(ctx context.Context, orgID uuid.UUID, p ListAlertEventsParams) ([]AlertEventListRow, error)
-	ListActiveRulesForEvaluation(ctx context.Context) ([]AlertRuleRow, error)
-	ListActiveRulesForEPSS(ctx context.Context) ([]AlertRuleRow, error)
+	ListActiveRulesForEvaluation(ctx context.Context) ([]ActiveRuleRow, error)
+	ListActiveRulesForEPSS(ctx context.Context) ([]ActiveRuleRow, error)
+}
+
+// ActiveRuleRow is an active rule listed for evaluation, with whether a site admin had
+// suspended its org when the rules were listed. The evaluator uses OrgSuspended only to
+// choose how to record the rule's matches; the transaction that writes each event reads
+// the org's suspension again and decides the event's suppress_delivery.
+type ActiveRuleRow struct {
+	AlertRuleRow
+	OrgSuspended bool
 }
 
 // CreateAlertRule inserts a new alert rule for the given org.
 func (s *Store) CreateAlertRule(ctx context.Context, orgID uuid.UUID, p CreateAlertRuleParams) (*AlertRuleRow, error) {
+	return s.CreateAlertRuleWithinLimit(ctx, orgID, noTierLimit, p)
+}
+
+// CreateAlertRuleWithinLimit is CreateAlertRule for an org whose tier allows limit rules; a
+// negative limit does not apply. It returns ErrTierLimit, and creates nothing, if the org
+// has that many, also when several rules are created at once. A rule created as activating
+// is stored together with its activation job.
+func (s *Store) CreateAlertRuleWithinLimit(ctx context.Context, orgID uuid.UUID, limit int, p CreateAlertRuleParams) (*AlertRuleRow, error) {
 	ids := p.WatchlistIds
 	if ids == nil {
 		ids = []uuid.UUID{}
 	}
 	var row generated.AlertRule
 	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		if err := requireBelowTierLimit(ctx, q, orgID, limitedAlertRules, limit, q.CountAlertRulesByOrg); err != nil {
+			return err
+		}
 		var err error
 		row, err = q.CreateAlertRule(ctx, generated.CreateAlertRuleParams{
 			OrgID:            orgID,
@@ -146,17 +178,49 @@ func (s *Store) CreateAlertRule(ctx context.Context, orgID uuid.UUID, p CreateAl
 			Logic:            p.Logic,
 			Conditions:       p.Conditions,
 			WatchlistIds:     ids,
-			DslVersion:       1,
+			DslVersion:       AlertRuleDSLVersion,
 			HasEpssCondition: p.HasEpssCondition,
 			IsEpssOnly:       p.IsEpssOnly,
 			Status:           p.Status,
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		return enqueueActivation(ctx, q, &row)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create alert rule: %w", err)
 	}
 	return &row, nil
+}
+
+// enqueueActivation enqueues the activation job of a rule that the transaction of q saved as
+// activating, and does nothing for a rule in another status. The rule and the job are
+// committed together, so an activating rule without a pending or running job is one whose
+// job has ended. If the rule's job is running, it runs once more: the running scan may have
+// read the rule before this change.
+//
+// The transaction locks the rule's row, then the job's. Nothing locks them the other way
+// round: a claim and the end of a job lock the job's row alone, and a scan sets the rule's
+// status in a transaction of its own.
+func enqueueActivation(ctx context.Context, q *generated.Queries, rule *AlertRuleRow) error {
+	if rule.Status != "activating" {
+		return nil
+	}
+	payload, err := json.Marshal(map[string]uuid.UUID{"rule_id": rule.ID, "org_id": rule.OrgID})
+	if err != nil {
+		return fmt.Errorf("marshal activation payload: %w", err)
+	}
+	if err := q.EnqueueJobOrRerun(ctx, generated.EnqueueJobOrRerunParams{
+		Queue:       ActivationQueue,
+		Priority:    activationJobPriority,
+		Payload:     payload,
+		LockKey:     ActivationLockKey(rule.ID),
+		MaxAttempts: activationMaxAttempts,
+	}); err != nil {
+		return fmt.Errorf("enqueue activation: %w", err)
+	}
+	return nil
 }
 
 // GetAlertRule returns the alert rule with the given id within orgID, or (nil, nil) if not
@@ -177,36 +241,38 @@ func (s *Store) GetAlertRule(ctx context.Context, orgID, id uuid.UUID) (*AlertRu
 	return result, err
 }
 
-// UpdateAlertRule updates the mutable fields of an alert rule. Returns (nil, nil) if the
-// rule is not found or has been soft-deleted.
-func (s *Store) UpdateAlertRule(ctx context.Context, orgID, id uuid.UUID, p UpdateAlertRuleParams) (*AlertRuleRow, error) {
-	ids := p.WatchlistIds
-	if ids == nil {
-		ids = []uuid.UUID{}
-	}
-	var result *AlertRuleRow
-	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		row, err := q.UpdateAlertRule(ctx, generated.UpdateAlertRuleParams{
-			ID:               id,
-			OrgID:            orgID,
-			Name:             p.Name,
-			Logic:            p.Logic,
-			Conditions:       p.Conditions,
-			WatchlistIds:     ids,
-			HasEpssCondition: p.HasEpssCondition,
-			IsEpssOnly:       p.IsEpssOnly,
-			Status:           p.Status,
+// UpdateAlertRule applies edit to an alert rule and returns the rule as it was before and
+// after, or (nil, nil, nil) if it is not found or soft-deleted. edit may change the name,
+// the condition fields (logic, conditions, watchlists and the two EPSS flags computed from
+// them) and the status, which are stored together, and with the rule's activation job if the
+// rule is activating after the edit, whatever the edit changed. See editRow.
+func (s *Store) UpdateAlertRule(ctx context.Context, orgID, id uuid.UUID, edit func(rule *AlertRuleRow) error) (before, after *AlertRuleRow, err error) {
+	return editRow(ctx, s, orgID, "alert rule",
+		func(q *generated.Queries) (AlertRuleRow, error) {
+			return q.GetAlertRuleForUpdate(ctx, generated.GetAlertRuleForUpdateParams{ID: id, OrgID: orgID})
+		},
+		edit,
+		func(q *generated.Queries, rule *AlertRuleRow) (AlertRuleRow, error) {
+			ids := rule.WatchlistIds
+			if ids == nil {
+				ids = []uuid.UUID{}
+			}
+			updated, err := q.UpdateAlertRule(ctx, generated.UpdateAlertRuleParams{
+				ID:               id,
+				OrgID:            orgID,
+				Name:             rule.Name,
+				Logic:            rule.Logic,
+				Conditions:       rule.Conditions,
+				WatchlistIds:     ids,
+				HasEpssCondition: rule.HasEpssCondition,
+				IsEpssOnly:       rule.IsEpssOnly,
+				Status:           rule.Status,
+			})
+			if err != nil {
+				return updated, err
+			}
+			return updated, enqueueActivation(ctx, q, &updated)
 		})
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("update alert rule: %w", err)
-		}
-		result = &row
-		return nil
-	})
-	return result, err
 }
 
 // SoftDeleteAlertRule soft-deletes an alert rule by setting deleted_at.
@@ -216,34 +282,38 @@ func (s *Store) SoftDeleteAlertRule(ctx context.Context, orgID, id uuid.UUID) er
 	})
 }
 
-// SetAlertRuleStatus updates the status field of an alert rule.
+// SetAlertRuleStatus updates the status field of an alert rule. It enqueues no activation
+// job.
 func (s *Store) SetAlertRuleStatus(ctx context.Context, orgID, id uuid.UUID, status string) error {
 	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
 		return q.SetAlertRuleStatus(ctx, generated.SetAlertRuleStatusParams{ID: id, OrgID: orgID, Status: status})
 	})
 }
 
-// SetAlertRuleStatusIf updates the status field only if the current status matches
-// requiredCurrentStatus. Returns true if the row was updated, false if the precondition
-// did not match (e.g. user disabled the rule during activation).
-func (s *Store) SetAlertRuleStatusIf(ctx context.Context, orgID, id uuid.UUID, newStatus, requiredCurrentStatus string) (bool, error) {
-	var updated bool
-	err := s.withOrgRawTx(ctx, orgID, func(tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx,
-			`UPDATE alert_rules SET status = $1, updated_at = now()
-			 WHERE id = $2 AND org_id = $3 AND status = $4 AND deleted_at IS NULL`,
-			newStatus, id, orgID, requiredCurrentStatus)
-		if err != nil {
-			return err
-		}
-		n, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		updated = n > 0
-		return nil
+// SetAlertRuleStatusIfUnchanged sets the status of a rule from what the caller learned of
+// read, the rule as the caller read it. It returns false, and changes nothing, if the rule no
+// longer has read's status, logic, conditions, watchlists and DSL version. The check and the
+// change are one statement.
+func (s *Store) SetAlertRuleStatusIfUnchanged(ctx context.Context, read *AlertRuleRow, status string) (bool, error) {
+	var n int64
+	err := s.withOrgTx(ctx, read.OrgID, func(q *generated.Queries) error {
+		var err error
+		n, err = q.SetAlertRuleStatusIfUnchanged(ctx, generated.SetAlertRuleStatusIfUnchangedParams{
+			ID:           read.ID,
+			OrgID:        read.OrgID,
+			Status:       status,
+			ReadStatus:   read.Status,
+			Logic:        read.Logic,
+			Conditions:   read.Conditions,
+			WatchlistIds: read.WatchlistIds,
+			DslVersion:   read.DslVersion,
+		})
+		return err
 	})
-	return updated, err
+	if err != nil {
+		return false, fmt.Errorf("set status of unchanged alert rule: %w", err)
+	}
+	return n > 0, nil
 }
 
 // ListAlertRules returns a page of non-deleted alert rules for an org, ordered by
@@ -328,121 +398,194 @@ func (s *Store) UpdateAlertRuleRun(ctx context.Context, id uuid.UUID, status str
 	})
 }
 
-// InsertAlertEvent inserts a new alert event using exactly-once ON CONFLICT DO NOTHING semantics.
-// Returns the new event ID, or uuid.Nil if the event already existed (duplicate suppressed).
+// ErrFireWithoutPayload is returned by RecordAlertEvent for a match with no delivery
+// payload while the org is not suspended.
+var ErrFireWithoutPayload = errors.New("a match with delivery enabled has no delivery payload")
+
+// ErrAlertRuleChanged is returned by a write that an AlertRecheck refused because the rule
+// is deleted or no longer has the status, logic, conditions, watchlists and DSL version that
+// the evaluation read. Nothing was written. No evaluation is lost: an edit of a rule that
+// stays enabled starts an activation scan, and a disabled rule has no events to record.
+var ErrAlertRuleChanged = errors.New("the alert rule changed since it was read for the evaluation")
+
+// AlertRecheck judges a match again in the transaction that writes its event. An evaluation
+// reads the CVEs before it writes, and meanwhile the CVE, a watchlist or the rule can change
+// and another evaluation can record the outcome of that change. A write that relied on what
+// was read would close the newer event, or open one for a match that has ended. The changed
+// CVE or watchlist is evaluated on its own account, so the write only leaves it alone.
+type AlertRecheck struct {
+	// Rule is the rule as the evaluation read it.
+	Rule *AlertRuleRow
+	// Match returns the matches of the rule among cveIDs, with their payloads, read in tx.
+	Match func(ctx context.Context, tx *sql.Tx, cveIDs []string) ([]AlertEventMatch, error)
+}
+
+// lockRule locks the rule against edits until the transaction of q ends. It returns
+// ErrAlertRuleChanged if the rule is not the one that the evaluation read.
+func (r *AlertRecheck) lockRule(ctx context.Context, q *generated.Queries) error {
+	_, err := q.LockAlertRuleIfUnchanged(ctx, generated.LockAlertRuleIfUnchangedParams{
+		ID:           r.Rule.ID,
+		OrgID:        r.Rule.OrgID,
+		ReadStatus:   r.Rule.Status,
+		Logic:        r.Rule.Logic,
+		Conditions:   r.Rule.Conditions,
+		WatchlistIds: r.Rule.WatchlistIds,
+		DslVersion:   r.Rule.DslVersion,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrAlertRuleChanged
+	}
+	if err != nil {
+		return fmt.Errorf("lock alert rule: %w", err)
+	}
+	return nil
+}
+
+// match returns the rule's match of cveID, or nil if the rule does not match it. It locks
+// the rule and then the CVE's row, so neither changes before the outcome is committed: the
+// evaluation of a later change starts after that commit and finds the event. The caller
+// holds the feed lock and the org row (FanOutAlertEvent states the order of all locks).
+func (r *AlertRecheck) match(ctx context.Context, tx *sql.Tx, q *generated.Queries, cveID string) (*AlertEventMatch, error) {
+	if err := r.lockRule(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := q.LockCVEForShare(ctx, cveID); err != nil {
+		return nil, fmt.Errorf("lock CVE: %w", err)
+	}
+	matches, err := r.Match(ctx, tx, []string{cveID})
+	if err != nil {
+		return nil, fmt.Errorf("match CVE again: %w", err)
+	}
+	if len(matches) == 0 {
+		return nil, nil
+	}
+	return &matches[0], nil
+}
+
+// RecordAlertEvent records that the rule matched the CVE at materialHash, in one statement.
+// Its result decides whether the caller may fan out:
+//   - No event at the key: inserts an open event and returns its ID.
+//   - A resolved event at the key: reopens it and returns its ID. first_fired_at is kept;
+//     last_fired_at becomes the start of the recording statement, times_fired goes up by
+//     one, and the event moves to a new feed position.
+//   - An open event at the key: changes nothing and returns uuid.Nil.
+//
+// suppressed is the org's suspension as this call read it. It matters only when the ID
+// is not uuid.Nil: an inserted or reopened event stores it as suppress_delivery,
+// replacing the stored value on a reopen, since the latest fire decides whether to
+// notify; a suppressed fire stores no payload, so delivery recovery, which reads the
+// payload, does not send it. The caller fans out only an ID returned with suppressed
+// false.
+//
+// payload is the fire's delivery payload. An inserted or reopened event with delivery
+// enabled stores it in fanout_payload for its fan-out to claim; a reopen replaces any
+// earlier payload. A suppressed fire stores null, whatever payload was passed: the
+// table's CHECK refuses a payload on a suppressed event.
+//
+// Without a payload the call records nothing and returns ErrFireWithoutPayload, unless the
+// org is suspended: fan-out and recovery both send the stored payload, so an event with
+// delivery enabled and none stored would never be delivered.
+//
+// An inserted or reopened event at the CVE's current material_hash supersedes the rule's
+// events for the CVE at other hashes, in the same statement: their stored payloads, owed
+// or left over on a resolved event, are set to null, whether this fire is delivered or
+// suppressed. A fire at a hash that is no longer current, and a record of an open event,
+// retire nothing.
+//
+// The suspension is read in this transaction, after the feed lock, with a share lock on
+// the org row. A suspend or unsuspend updates that row, so it waits for this transaction
+// to commit, and this transaction waits for an uncommitted one and reads its result: the
+// suspension that decides the fire cannot change before the fire is recorded.
+//
+// The statement locks a conflicting event before it updates it. If another transaction,
+// such as retention, deletes that event meanwhile, the statement waits for it and then
+// inserts a new event, so the fire is not lost. Of concurrent callers for one key, exactly
+// one gets the ID for each insert or resolved-to-open transition; the others get uuid.Nil.
+// A fire is eligible for fan-out only when the ID is not uuid.Nil and suppressed is
+// false, so at most that one caller fans it out. Fan-out runs after this transaction
+// commits, so recording the fire does not ensure its delivery: the evaluator logs a
+// fan-out failure and continues, and the stored payload stays for recovery, which sends it
+// only while the event is open.
+//
+// recheck, when not nil, judges the match again in this transaction. The match it finds, with
+// its material_hash and payload, is recorded in place of the one passed. If the rule no longer
+// matches the CVE, the call records nothing and returns uuid.Nil; if the rule itself changed,
+// it returns ErrAlertRuleChanged.
 // Worker path: uses bypass_rls since this is called from the alert evaluator.
-func (s *Store) InsertAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, suppressDelivery bool) (uuid.UUID, error) {
-	var id uuid.UUID
-	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
+func (s *Store) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, payload json.RawMessage, recheck *AlertRecheck) (id uuid.UUID, suppressed bool, err error) {
+	err = s.withBypassRawTx(ctx, func(tx *sql.Tx) error {
+		q := generated.New(tx)
+		// Locks are taken in the order feed lock, org row, rule and CVE rows (recheck), event
+		// row: every writer of feed positions takes them in this order, so none can hold a
+		// later one while waiting for an earlier one.
 		if err := q.LockAlertEventFeed(ctx, orgID); err != nil {
 			return fmt.Errorf("lock alert event feed: %w", err)
 		}
 		var err error
-		id, err = q.InsertAlertEvent(ctx, generated.InsertAlertEventParams{
+		if suppressed, err = q.GetOrgSuspendedForShare(ctx, orgID); err != nil {
+			return fmt.Errorf("check org suspended: %w", err)
+		}
+		if recheck != nil {
+			match, err := recheck.match(ctx, tx, q, cveID)
+			if err != nil || match == nil {
+				return err
+			}
+			materialHash, payload = match.MaterialHash, match.Payload
+		}
+		var stored pqtype.NullRawMessage
+		if !suppressed {
+			if len(payload) == 0 {
+				return ErrFireWithoutPayload
+			}
+			stored = pqtype.NullRawMessage{RawMessage: payload, Valid: true}
+		}
+		id, err = q.RecordAlertEvent(ctx, generated.RecordAlertEventParams{
 			OrgID:            orgID,
 			RuleID:           ruleID,
 			CveID:            cveID,
 			MaterialHash:     materialHash,
-			SuppressDelivery: suppressDelivery,
+			SuppressDelivery: suppressed,
+			FanoutPayload:    stored,
 		})
 		if errors.Is(err, sql.ErrNoRows) {
-			// ON CONFLICT DO NOTHING: event already exists for this (org, rule, cve, hash).
+			// The event is open: the conflict's WHERE excluded it from the update.
 			id = uuid.Nil
 			return nil
 		}
 		return err
 	})
 	if err != nil {
-		return uuid.Nil, fmt.Errorf("insert alert event: %w", err)
+		return uuid.Nil, false, fmt.Errorf("record alert event: %w", err)
 	}
-	return id, nil
+	return id, suppressed, nil
 }
 
-// ReopenAlertEvent marks a resolved alert event open again when its CVE matches the rule
-// at a material_hash the rule already fired on. It returns the event's ID only to the
-// caller whose update changed the state, and uuid.Nil if the event is already open or does
-// not exist. Postgres re-checks the state after waiting on the row lock, so concurrent
-// evaluators cannot both receive an ID. suppressDelivery replaces the stored value: delivery
-// recovery reads it, and the reopen, not the original fire, decides whether to notify.
-// Worker path: uses bypass_rls since this is called from the alert evaluator.
-func (s *Store) ReopenAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, suppressDelivery bool) (uuid.UUID, error) {
-	var id uuid.UUID
-	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		// The feed lock comes before the row lock: an insert of the same event holds
-		// the feed lock and can wait on this row, so the reverse order could deadlock.
-		if err := q.LockAlertEventFeed(ctx, orgID); err != nil {
-			return fmt.Errorf("lock alert event feed: %w", err)
-		}
-		var err error
-		id, err = q.ReopenAlertEvent(ctx, generated.ReopenAlertEventParams{
-			OrgID:            orgID,
-			RuleID:           ruleID,
-			CveID:            cveID,
-			MaterialHash:     materialHash,
-			SuppressDelivery: suppressDelivery,
-		})
-		if errors.Is(err, sql.ErrNoRows) {
-			id = uuid.Nil
-			return nil
-		}
-		return err
-	})
-	if err != nil {
-		return uuid.Nil, fmt.Errorf("reopen alert event: %w", err)
-	}
-	return id, nil
-}
-
-// AlertEventMatch is a CVE that a rule matched and the material_hash it matched at.
+// AlertEventMatch is a CVE that a rule matched, the material_hash it matched at and the
+// delivery payload of that version of the CVE. The page writers, whose events are not
+// delivered, ignore the payload.
 type AlertEventMatch struct {
 	CVEID        string
 	MaterialHash string
+	Payload      json.RawMessage
 }
 
-// RecordActivationAlertEvents records one page of an activation scan's matches in one
-// transaction, with the same results as InsertAlertEvent followed, when the event exists,
-// by ReopenAlertEvent, each with suppressDelivery set, for every match whose CVE still
-// exists. New events are inserted with ON CONFLICT DO NOTHING; resolved events at a
-// matched hash reopen; open events are left as they are. It takes the org's feed lock
-// once, before any position is drawn or row locked, and returns the number of events
-// inserted or reopened.
+// RecordActivationAlertEvents records a page of an activation scan with delivery
+// suppressed, whatever the org's suspension, in one statement (see writeSuppressedPage).
+// It takes the org's feed lock once, before any position is drawn or row locked, and
+// returns the number of events inserted or reopened. An empty page writes nothing.
 // Worker path: uses bypass_rls since this is called from the alert evaluator.
 func (s *Store) RecordActivationAlertEvents(ctx context.Context, orgID, ruleID uuid.UUID, matches []AlertEventMatch) (int64, error) {
 	if len(matches) == 0 {
 		return 0, nil
-	}
-	cveIDs := make([]string, len(matches))
-	hashes := make([]string, len(matches))
-	for i, m := range matches {
-		cveIDs[i] = m.CVEID
-		hashes[i] = m.MaterialHash
 	}
 	var written int64
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
 		if err := q.LockAlertEventFeed(ctx, orgID); err != nil {
 			return fmt.Errorf("lock alert event feed: %w", err)
 		}
-		inserted, err := q.InsertActivationAlertEvents(ctx, generated.InsertActivationAlertEventsParams{
-			OrgID:          orgID,
-			RuleID:         ruleID,
-			CveIds:         cveIDs,
-			MaterialHashes: hashes,
-		})
-		if err != nil {
-			return fmt.Errorf("insert events: %w", err)
-		}
-		// Runs after the insert, so the events it just created are open and not touched.
-		reopened, err := q.ReopenActivationAlertEvents(ctx, generated.ReopenActivationAlertEventsParams{
-			OrgID:          orgID,
-			RuleID:         ruleID,
-			CveIds:         cveIDs,
-			MaterialHashes: hashes,
-		})
-		if err != nil {
-			return fmt.Errorf("reopen events: %w", err)
-		}
-		written = inserted + reopened
-		return nil
+		var err error
+		written, err = writeSuppressedPage(ctx, q, orgID, ruleID, matches)
+		return err
 	})
 	if err != nil {
 		return 0, fmt.Errorf("record activation alert events: %w", err)
@@ -450,47 +593,172 @@ func (s *Store) RecordActivationAlertEvents(ctx context.Context, orgID, ruleID u
 	return written, nil
 }
 
-// GetUnresolvedAlertEventCVEs returns the CVE IDs of alert events for ruleID that are
-// currently in a matched state (last_match_state = true).
+// RecordSuspendedOrgAlertEvents records a page of matches of an org that was suspended
+// when the evaluator loaded its rules. It takes the org's feed lock, then reads the org's
+// suspension with a share lock on the org row, as RecordAlertEvent does. If the org is
+// still suspended, it records the page with delivery suppressed in one statement (see
+// writeSuppressedPage) and returns the number of events inserted or reopened, with
+// orgSuspended true. If the org is no longer suspended, it writes nothing and returns
+// orgSuspended false; the caller then records each match with RecordAlertEvent. An empty
+// page writes nothing and reports the suspension read.
+//
+// recheck, when not nil, judges the page again in this transaction, and what it finds is
+// recorded in place of matches. The rule is locked as in RecordAlertEvent, but the CVEs are
+// not, because that would hold up the merges of a whole page: a CVE that changes between the
+// second reading and the commit can keep an event it no longer matches until the evaluation
+// of that change, or the batch run after it, resolves the event.
 // Worker path: uses bypass_rls since this is called from the alert evaluator.
-func (s *Store) GetUnresolvedAlertEventCVEs(ctx context.Context, ruleID, orgID uuid.UUID) ([]string, error) {
-	var cveIDs []string
-	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		var err error
-		cveIDs, err = q.GetUnresolvedAlertEventCVEs(ctx, generated.GetUnresolvedAlertEventCVEsParams{
-			RuleID: ruleID,
-			OrgID:  orgID,
-		})
-		return err
-	})
-	return cveIDs, err
-}
-
-// ResolveAlertEvent marks every still-matching alert event for the CVE as no longer
-// matching. It reports whether the rule's channels should be told: true only when this
-// call changed a row and at least one changed row was delivered. Of any number of
-// concurrent callers, only the first changes rows, so a CVE resolves with one notification.
-// Activation-scan events are not delivered, so resolving only those reports false.
-// Worker path: uses bypass_rls since this is called from the alert evaluator.
-func (s *Store) ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, cveID string) (bool, error) {
-	var suppressed []bool
-	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		// The feed lock comes before the row locks, as in ReopenAlertEvent.
+func (s *Store) RecordSuspendedOrgAlertEvents(ctx context.Context, orgID, ruleID uuid.UUID, matches []AlertEventMatch, recheck *AlertRecheck) (written int64, orgSuspended bool, err error) {
+	err = s.withBypassRawTx(ctx, func(tx *sql.Tx) error {
+		q := generated.New(tx)
 		if err := q.LockAlertEventFeed(ctx, orgID); err != nil {
 			return fmt.Errorf("lock alert event feed: %w", err)
 		}
 		var err error
-		suppressed, err = q.ResolveAlertEvent(ctx, generated.ResolveAlertEventParams{
+		if orgSuspended, err = q.GetOrgSuspendedForShare(ctx, orgID); err != nil {
+			return fmt.Errorf("check org suspended: %w", err)
+		}
+		if !orgSuspended || len(matches) == 0 {
+			return nil
+		}
+		if recheck != nil {
+			if err := recheck.lockRule(ctx, q); err != nil {
+				return err
+			}
+			cveIDs := make([]string, len(matches))
+			for i, m := range matches {
+				cveIDs[i] = m.CVEID
+			}
+			if matches, err = recheck.Match(ctx, tx, cveIDs); err != nil {
+				return fmt.Errorf("match page again: %w", err)
+			}
+			if len(matches) == 0 {
+				return nil
+			}
+		}
+		written, err = writeSuppressedPage(ctx, q, orgID, ruleID, matches)
+		return err
+	})
+	if err != nil {
+		return 0, false, fmt.Errorf("record suspended org alert events: %w", err)
+	}
+	return written, orgSuspended, nil
+}
+
+// writeSuppressedPage records a page of matches with delivery suppressed, in one
+// statement, and returns the number of events inserted or reopened. Each match whose CVE
+// still exists gets the outcome RecordAlertEvent gives it while the org is suspended: a
+// new key inserts an open event, a resolved event reopens with last_fired_at set to the
+// statement's start, and an open event is left as it is. A match repeated in the page is
+// recorded once. Each event inserted or reopened at its CVE's current material_hash
+// retires the stored payloads (owed, or left over on a resolved event) of the rule's
+// events for that CVE at other hashes, as in RecordAlertEvent; the count does not include
+// those retirements. The statement locks a conflicting event before it updates it. If
+// another transaction, such as retention, deletes that event meanwhile, the statement
+// waits for it and then inserts a new event, so the fire is not lost. The caller's
+// transaction must hold the org's feed lock.
+func writeSuppressedPage(ctx context.Context, q *generated.Queries, orgID, ruleID uuid.UUID, matches []AlertEventMatch) (int64, error) {
+	cveIDs := make([]string, len(matches))
+	hashes := make([]string, len(matches))
+	for i, m := range matches {
+		cveIDs[i] = m.CVEID
+		hashes[i] = m.MaterialHash
+	}
+	return q.RecordActivationAlertEvents(ctx, generated.RecordActivationAlertEventsParams{
+		OrgID:          orgID,
+		RuleID:         ruleID,
+		CveIds:         cveIDs,
+		MaterialHashes: hashes,
+	})
+}
+
+// GetOpenAlertEvents returns the CVE and the material_hash of each open event
+// (last_match_state = true) that the rule has for one of cveIDs, in no fixed order.
+// Worker path: uses bypass_rls since this is called from the alert evaluator.
+func (s *Store) GetOpenAlertEvents(ctx context.Context, ruleID, orgID uuid.UUID, cveIDs []string) ([]AlertEventMatch, error) {
+	var open []AlertEventMatch
+	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
+		rows, err := q.GetOpenAlertEvents(ctx, generated.GetOpenAlertEventsParams{
+			RuleID: ruleID,
+			OrgID:  orgID,
+			CveIds: cveIDs,
+		})
+		if err != nil {
+			return err
+		}
+		open = make([]AlertEventMatch, len(rows))
+		for i, r := range rows {
+			open[i] = AlertEventMatch{CVEID: r.CveID, MaterialHash: r.MaterialHash}
+		}
+		return nil
+	})
+	return open, err
+}
+
+// ResolutionDelivery is what a resolve enqueues for each of the rule's channels.
+type ResolutionDelivery struct {
+	Payload         json.RawMessage // the resolution message's entry for the CVE
+	DebounceSeconds int             // the debounce window of the channels' batches
+}
+
+// ResolveAlertEvent marks every still-matching alert event for the CVE as no longer
+// matching and, in the same transaction, adds delivery to each recipient's open resolution
+// batch (see enqueueForRecipients). It reports whether the rule's channels should be told:
+// true only when the org is not suspended at the resolve and at least one row this call
+// changed has suppress_delivery = false. Otherwise nothing is enqueued. Activation-scan
+// events are recorded with suppress_delivery = true, so resolving only those tells nobody.
+// A nil delivery resolves without enqueueing, for an evaluator with delivery disabled.
+//
+// If any delivery write fails, the transaction rolls back: the events stay open, no
+// channel has the resolution, and a later call can send it. Of any number of concurrent
+// callers, only the first to commit changes rows, so each time a CVE stops matching,
+// each channel gets at most one entry for it.
+//
+// The suspension is read in this transaction with a share lock on the org row, as in
+// RecordAlertEvent, so it cannot change before the resolve commits. Locks: the feed lock,
+// the org row (shared), the rule and CVE rows (shared, recheck), the event rows, then the
+// channels' open resolution batch rows in channel-ID order (FanOutAlertEvent states the
+// order all paths follow).
+//
+// recheck, when not nil, judges the CVE again in this transaction. If the rule matches it,
+// the call changes nothing and returns false: the CVE changed after the caller found that it
+// does not match, and its open events, whatever their age or hash, are not over. If the rule
+// itself changed, the call returns ErrAlertRuleChanged.
+// Worker path: uses bypass_rls since this is called from the alert evaluator.
+func (s *Store) ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, cveID string, delivery *ResolutionDelivery, recheck *AlertRecheck) (notify bool, err error) {
+	err = s.withBypassRawTx(ctx, func(tx *sql.Tx) error {
+		q := generated.New(tx)
+		if err := q.LockAlertEventFeed(ctx, orgID); err != nil {
+			return fmt.Errorf("lock alert event feed: %w", err)
+		}
+		orgSuspended, err := q.GetOrgSuspendedForShare(ctx, orgID)
+		if err != nil {
+			return fmt.Errorf("check org suspended: %w", err)
+		}
+		if recheck != nil {
+			match, err := recheck.match(ctx, tx, q, cveID)
+			if err != nil || match != nil {
+				return err
+			}
+		}
+		suppressed, err := q.ResolveAlertEvent(ctx, generated.ResolveAlertEventParams{
 			RuleID: ruleID,
 			OrgID:  orgID,
 			CveID:  cveID,
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		notify = !orgSuspended && slices.Contains(suppressed, false)
+		if !notify || delivery == nil {
+			return nil
+		}
+		return enqueueForRecipients(ctx, tx, upsertResolutionDeliverySQL, orgID, ruleID, delivery.Payload, delivery.DebounceSeconds)
 	})
 	if err != nil {
 		return false, err
 	}
-	return slices.Contains(suppressed, false), nil
+	return notify, nil
 }
 
 // alertEventWatchlistMatchesSQL aggregates the live items of rule r's watchlists that
@@ -513,7 +781,7 @@ var alertEventWatchlistMatchesSQL = `LEFT JOIN LATERAL (
             WHERE cap.cve_id = ae.cve_id AND ` + dsl.WatchlistPackageMatchSQL("cap", "wi") + `))
         OR (wi.item_type = 'cpe' AND EXISTS (
             SELECT 1 FROM cve_affected_cpes cac
-            WHERE cac.cve_id = ae.cve_id AND ` + dsl.WatchlistCPEMatchSQL("cac", "wi") + `))
+            WHERE cac.cve_id = ae.cve_id AND ` + dsl.WatchlistCPEMatchSQL("cac", dsl.WatchlistCPEPrefixSQL("wi")) + `))
       )
 ) m ON true`
 
@@ -618,26 +886,40 @@ func (s *Store) ListAlertEvents(ctx context.Context, orgID uuid.UUID, p ListAler
 	return result, err
 }
 
-// ListActiveRulesForEvaluation returns all active non-EPSS-only rules across all orgs.
+// ListActiveRulesForEvaluation returns all active non-EPSS-only rules across all orgs,
+// each with whether its org is suspended.
 // Worker path only: uses bypass_rls; do not call from HTTP handlers.
-func (s *Store) ListActiveRulesForEvaluation(ctx context.Context) ([]AlertRuleRow, error) {
-	var rules []generated.AlertRule
+func (s *Store) ListActiveRulesForEvaluation(ctx context.Context) ([]ActiveRuleRow, error) {
+	var rules []ActiveRuleRow
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		var err error
-		rules, err = q.ListActiveRulesForEvaluation(ctx)
-		return err
+		rows, err := q.ListActiveRulesForEvaluation(ctx)
+		if err != nil {
+			return err
+		}
+		rules = make([]ActiveRuleRow, len(rows))
+		for i, r := range rows {
+			rules[i] = ActiveRuleRow{AlertRuleRow: r.AlertRule, OrgSuspended: r.OrgSuspended}
+		}
+		return nil
 	})
 	return rules, err
 }
 
-// ListActiveRulesForEPSS returns all active rules with EPSS conditions across all orgs.
+// ListActiveRulesForEPSS returns all active rules with EPSS conditions across all orgs,
+// each with whether its org is suspended.
 // Worker path only: uses bypass_rls; do not call from HTTP handlers.
-func (s *Store) ListActiveRulesForEPSS(ctx context.Context) ([]AlertRuleRow, error) {
-	var rules []generated.AlertRule
+func (s *Store) ListActiveRulesForEPSS(ctx context.Context) ([]ActiveRuleRow, error) {
+	var rules []ActiveRuleRow
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		var err error
-		rules, err = q.ListActiveRulesForEPSS(ctx)
-		return err
+		rows, err := q.ListActiveRulesForEPSS(ctx)
+		if err != nil {
+			return err
+		}
+		rules = make([]ActiveRuleRow, len(rows))
+		for i, r := range rows {
+			rules[i] = ActiveRuleRow{AlertRuleRow: r.AlertRule, OrgSuspended: r.OrgSuspended}
+		}
+		return nil
 	})
 	return rules, err
 }

@@ -3,6 +3,7 @@
 package check
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -269,14 +270,17 @@ func TestNextPrefix(t *testing.T) {
 		{"a" + string(rune(0xD7FF)), "a" + string(rune(0xE000))}, // skips the surrogate range
 		{"a" + string(rune(utf8.MaxRune)), "b"},
 	}
-	for _, tt := range tests {
-		got := nextPrefix(tt.in)
-		if got != tt.want {
-			t.Errorf("nextPrefix(%q) = %q, want %q", tt.in, got, tt.want)
-		}
-		if got <= tt.in {
-			t.Errorf("nextPrefix(%q) = %q is not above it", tt.in, got)
-		}
+	for i, tt := range tests {
+		t.Run(fmt.Sprintf("%02d", i), func(t *testing.T) {
+			t.Parallel()
+			got := nextPrefix(tt.in)
+			if got != tt.want {
+				t.Errorf("nextPrefix(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+			if got <= tt.in {
+				t.Errorf("nextPrefix(%q) = %q is not above it", tt.in, got)
+			}
+		})
 	}
 }
 

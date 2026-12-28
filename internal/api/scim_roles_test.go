@@ -68,13 +68,11 @@ func TestRoleRecompute_SingleGroup(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	srv := newSCIMTestServer(t, db)
-
 	orgID, userID := scimRoleSetup(t, db, ctx, "viewer")
 	adminRole := "admin"
 	setupSCIMGroupWithMapping(t, db, ctx, orgID, userID, "Admins", &adminRole)
 
-	if err := srv.recomputeSCIMRole(ctx, orgID, userID, "viewer"); err != nil {
+	if _, err := db.RecomputeSCIMRole(ctx, orgID, userID, "viewer"); err != nil {
 		t.Fatalf("recomputeSCIMRole: %v", err)
 	}
 
@@ -91,8 +89,6 @@ func TestRoleRecompute_MultipleGroups_HighestWins(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	srv := newSCIMTestServer(t, db)
-
 	orgID, userID := scimRoleSetup(t, db, ctx, "viewer")
 
 	memberRole := "member"
@@ -100,7 +96,7 @@ func TestRoleRecompute_MultipleGroups_HighestWins(t *testing.T) {
 	setupSCIMGroupWithMapping(t, db, ctx, orgID, userID, "Members", &memberRole)
 	setupSCIMGroupWithMapping(t, db, ctx, orgID, userID, "Admins", &adminRole)
 
-	if err := srv.recomputeSCIMRole(ctx, orgID, userID, "viewer"); err != nil {
+	if _, err := db.RecomputeSCIMRole(ctx, orgID, userID, "viewer"); err != nil {
 		t.Fatalf("recomputeSCIMRole: %v", err)
 	}
 
@@ -117,14 +113,12 @@ func TestRoleRecompute_NoMappedGroups(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	srv := newSCIMTestServer(t, db)
-
 	orgID, userID := scimRoleSetup(t, db, ctx, "admin")
 
 	// Group with no mapped_role (NULL).
 	setupSCIMGroupWithMapping(t, db, ctx, orgID, userID, "NoMapping", nil)
 
-	if err := srv.recomputeSCIMRole(ctx, orgID, userID, "viewer"); err != nil {
+	if _, err := db.RecomputeSCIMRole(ctx, orgID, userID, "viewer"); err != nil {
 		t.Fatalf("recomputeSCIMRole: %v", err)
 	}
 
@@ -141,8 +135,6 @@ func TestRoleRecompute_NeverSetsOwner(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	srv := newSCIMTestServer(t, db)
-
 	orgID, userID := scimRoleSetup(t, db, ctx, "viewer")
 
 	// Even if someone mapped a group to admin (highest SCIM-assignable role),
@@ -150,7 +142,7 @@ func TestRoleRecompute_NeverSetsOwner(t *testing.T) {
 	adminRole := "admin"
 	setupSCIMGroupWithMapping(t, db, ctx, orgID, userID, "Admins", &adminRole)
 
-	if err := srv.recomputeSCIMRole(ctx, orgID, userID, "viewer"); err != nil {
+	if _, err := db.RecomputeSCIMRole(ctx, orgID, userID, "viewer"); err != nil {
 		t.Fatalf("recomputeSCIMRole: %v", err)
 	}
 
@@ -167,8 +159,6 @@ func TestRoleRecompute_SCIMExempt_Skipped(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	srv := newSCIMTestServer(t, db)
-
 	orgID, userID := scimRoleSetup(t, db, ctx, "viewer")
 
 	// Mark user as SCIM-exempt.
@@ -179,7 +169,7 @@ func TestRoleRecompute_SCIMExempt_Skipped(t *testing.T) {
 	adminRole := "admin"
 	setupSCIMGroupWithMapping(t, db, ctx, orgID, userID, "Admins", &adminRole)
 
-	if err := srv.recomputeSCIMRole(ctx, orgID, userID, "viewer"); err != nil {
+	if _, err := db.RecomputeSCIMRole(ctx, orgID, userID, "viewer"); err != nil {
 		t.Fatalf("recomputeSCIMRole: %v", err)
 	}
 
@@ -196,14 +186,12 @@ func TestRoleRecompute_OwnerNotDowngraded(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	srv := newSCIMTestServer(t, db)
-
 	orgID, userID := scimRoleSetup(t, db, ctx, "owner")
 
 	viewerRole := "viewer"
 	setupSCIMGroupWithMapping(t, db, ctx, orgID, userID, "Viewers", &viewerRole)
 
-	if err := srv.recomputeSCIMRole(ctx, orgID, userID, "viewer"); err != nil {
+	if _, err := db.RecomputeSCIMRole(ctx, orgID, userID, "viewer"); err != nil {
 		t.Fatalf("recomputeSCIMRole: %v", err)
 	}
 
@@ -220,8 +208,6 @@ func TestRoleRecompute_RemovedFromAllGroups(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	srv := newSCIMTestServer(t, db)
-
 	orgID, userID := scimRoleSetup(t, db, ctx, "admin")
 
 	// Add to a group with mapped role, then remove.
@@ -231,7 +217,7 @@ func TestRoleRecompute_RemovedFromAllGroups(t *testing.T) {
 		t.Fatalf("RemoveSCIMGroupMember: %v", err)
 	}
 
-	if err := srv.recomputeSCIMRole(ctx, orgID, userID, "viewer"); err != nil {
+	if _, err := db.RecomputeSCIMRole(ctx, orgID, userID, "viewer"); err != nil {
 		t.Fatalf("recomputeSCIMRole: %v", err)
 	}
 

@@ -22,24 +22,24 @@ func (srv *Server) doctorHandler(w http.ResponseWriter, r *http.Request) {
 		ssoPrevHex = hex.EncodeToString(ssoPrev[:])
 	}
 
-	var jwtPrevStr string
-	if prev := srv.jwtPreviousSecretBytes(); prev != nil {
-		jwtPrevStr = string(prev)
-	}
+	jwtSecret, jwtPrevious := srv.jwtVerifySecrets()
 
+	smtpCfg := srv.smtpConfig()
 	checks := doctor.StandardChecks(doctor.StandardChecksConfig{
 		DB:                       srv.store.Pool(),
 		ExpectedSchemaVersion:    srv.expectedSchemaVersion,
 		SSOEncryptionKey:         ssoKeyHex,
 		SSOEncryptionKeyPrevious: ssoPrevHex,
-		JWTSecret:                string(srv.jwtSecret()),
-		JWTSecretPrevious:        jwtPrevStr,
-		SMTPHost:                 srv.cfg.SMTPHost,
-		SMTPPort:                 srv.cfg.SMTPPort,
-		SMTPUsername:             srv.cfg.SMTPUsername,
+		JWTSecret:                string(jwtSecret),
+		JWTSecretPrevious:        string(jwtPrevious),
+		SMTPHost:                 smtpCfg.Host,
+		SMTPPort:                 smtpCfg.Port,
 		CORSAllowedOrigins:       srv.cfg.CORSAllowedOrigins,
 		CookieAuth:               true,
 		ServerAddr:               "http://" + srv.cfg.ListenAddr,
+		ConfiguredFeeds:          srv.configuredFeeds,
+		FeedSchedulerOff:         !srv.cfg.FeedSchedulerEnabled,
+		PrivateDestinations:      srv.privateDests,
 	})
 
 	results := doctor.Run(r.Context(), checks)

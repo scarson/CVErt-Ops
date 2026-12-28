@@ -23,7 +23,6 @@ import (
 	"github.com/scarson/cvert-ops/internal/check"
 	"github.com/scarson/cvert-ops/internal/ecosystem"
 	"github.com/scarson/cvert-ops/internal/feed"
-	"github.com/scarson/cvert-ops/internal/merge"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -31,9 +30,7 @@ import (
 // ingestPatch merges patch as source through the real merge pipeline.
 func ingestPatch(t *testing.T, tdb *testutil.TestDB, source string, patch feed.CanonicalPatch) {
 	t.Helper()
-	if err := merge.Ingest(context.Background(), tdb.Store, patch, source); err != nil {
-		t.Fatalf("merge.Ingest(%s, %s): %v", source, patch.CVEID, err)
-	}
+	tdb.MustIngest(t, context.Background(), patch, source)
 }
 
 // checkOrg creates the org a version check runs in.
@@ -364,9 +361,17 @@ func TestReadCheckCandidates_StatusEnrichmentAndFeeds(t *testing.T) {
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
 	high, medium, score, kev := "HIGH", "MEDIUM", 7.5, true
-	ingestPatch(t, tdb, "nvd", feed.CanonicalPatch{CVEID: "CVE-2026-90051", Status: "REJECTED",
+	ingestPatch(t, tdb, "nvd", feed.CanonicalPatch{CVEID: "CVE-2026-90051", Status: "Analyzed",
 		Severity: &high, CVSSv3Score: &score, InCISAKEV: &kev,
 		AffectedPackages: []feed.AffectedPackage{{Ecosystem: "npm", PackageName: "left-pad", RangeType: "SEMVER", Introduced: "0"}},
+	})
+	// Rejected by NVD while an OSV advisory still lists the package. The merge clears a
+	// rejected CVE's score and KEV listing, and keeps its severity.
+	ingestPatch(t, tdb, "nvd", feed.CanonicalPatch{CVEID: "CVE-2026-90054", Status: "REJECTED", IsWithdrawn: true,
+		Severity: &high, CVSSv3Score: &score, InCISAKEV: &kev,
+	})
+	ingestPatch(t, tdb, "osv", feed.CanonicalPatch{CVEID: "CVE-2026-90054", SourceID: "GHSA-live-advisory",
+		AffectedPackages: []feed.AffectedPackage{{Ecosystem: "npm", PackageName: "right-pad", RangeType: "SEMVER", Introduced: "0"}},
 	})
 	ingestPatch(t, tdb, "osv", feed.CanonicalPatch{CVEID: "UBUNTU-CVE-2026-90052",
 		AffectedPackages: []feed.AffectedPackage{{Ecosystem: "Ubuntu:24.04:LTS", PackageName: "left-pad", RangeType: "ECOSYSTEM", Introduced: "0"}},
@@ -379,6 +384,8 @@ func TestReadCheckCandidates_StatusEnrichmentAndFeeds(t *testing.T) {
 		{FeedName: "ghsa", CursorJSON: json.RawMessage(`{"since":"2026-11-09T00:00:00Z"}`), LastSuccessAt: &succeeded},
 		{FeedName: "nvd", CursorJSON: json.RawMessage(`{"caught_up":true}`), LastSuccessAt: &succeeded},
 		{FeedName: "osv"},
+		{FeedName: "kev", CursorJSON: json.RawMessage(`{"catalog_version":"2026.11.09"}`), LastSuccessAt: &succeeded},
+		{FeedName: "epss", CursorJSON: json.RawMessage(`{"score_date":"2026-11-09T12:55:00Z"}`), LastSuccessAt: &succeeded},
 		{FeedName: "mitre", LastSuccessAt: &succeeded},
 	} {
 		if err := tdb.UpsertFeedSyncState(ctx, state); err != nil {
@@ -386,11 +393,14 @@ func TestReadCheckCandidates_StatusEnrichmentAndFeeds(t *testing.T) {
 		}
 	}
 
-	keys := check.Keys{Packages: []check.PackageKey{{Ecosystem: "npm", Name: "left-pad"}, {Ecosystem: "Ubuntu:24.04:LTS", Name: "left-pad"}}}
+	keys := check.Keys{Packages: []check.PackageKey{{Ecosystem: "npm", Name: "left-pad"}, {Ecosystem: "Ubuntu:24.04:LTS", Name: "left-pad"}, {Ecosystem: "npm", Name: "right-pad"}}}
 	cands, enrichment, feeds := readCheck(t, tdb, checkOrg(t, tdb), keys, store.DefaultCheckLimits, nil)
 
-	if rows := cands.Packages[0].Rows; len(rows) != 1 || rows[0].Status != "REJECTED" {
-		t.Errorf("npm/left-pad rows = %+v, want one row with status REJECTED as stored", rows)
+	if rows := cands.Packages[0].Rows; len(rows) != 1 || rows[0].Status != "Analyzed" {
+		t.Errorf("npm/left-pad rows = %+v, want one row with status Analyzed as stored", rows)
+	}
+	if rows := cands.Packages[2].Rows; len(rows) != 1 || rows[0].CVEID != "CVE-2026-90054" || rows[0].Status != "REJECTED" {
+		t.Errorf("npm/right-pad rows = %+v, want CVE-2026-90054 with status REJECTED as stored", rows)
 	}
 	if rows := cands.Packages[1].Rows; len(rows) != 1 || rows[0].CVEID != "UBUNTU-CVE-2026-90052" || rows[0].Status != "" {
 		t.Errorf("Ubuntu left-pad rows = %+v, want UBUNTU-CVE-2026-90052 with no status", rows)
@@ -400,14 +410,15 @@ func TestReadCheckCandidates_StatusEnrichmentAndFeeds(t *testing.T) {
 		"CVE-2026-90051":        {Severity: &high, CVSSv3Score: &score, InCISAKEV: true},
 		"UBUNTU-CVE-2026-90052": {},
 		"CVE-2026-90052":        {Severity: &medium},
+		"CVE-2026-90054":        {Severity: &high},
 	}
 	if !reflect.DeepEqual(enrichment, wantEnrichment) {
 		t.Errorf("enrichment = %s, want %s (advisories read and the CVEs they name, nothing else)",
 			describeEnrichment(enrichment), describeEnrichment(wantEnrichment))
 	}
 
-	if names := feedNames(feeds); !reflect.DeepEqual(names, []string{"ghsa", "nvd", "osv"}) {
-		t.Fatalf("feeds = %v, want ghsa, nvd and osv", names)
+	if names := feedNames(feeds); !reflect.DeepEqual(names, []string{"epss", "ghsa", "kev", "nvd", "osv"}) {
+		t.Fatalf("feeds = %v, want epss, ghsa, kev, nvd and osv", names)
 	}
 	for _, f := range feeds {
 		switch f.Name {
@@ -415,6 +426,10 @@ func TestReadCheckCandidates_StatusEnrichmentAndFeeds(t *testing.T) {
 			assertCursor(t, f, map[string]any{"since": "2026-11-09T00:00:00Z"})
 		case "nvd":
 			assertCursor(t, f, map[string]any{"caught_up": true})
+		case "kev":
+			assertCursor(t, f, map[string]any{"catalog_version": "2026.11.09"})
+		case "epss":
+			assertCursor(t, f, map[string]any{"score_date": "2026-11-09T12:55:00Z"})
 		case "osv":
 			if f.CursorJSON != nil || f.LastSuccessAt != nil {
 				t.Errorf("osv = %+v, want no cursor and no success", f)
@@ -428,11 +443,10 @@ func TestReadCheckCandidates_StatusEnrichmentAndFeeds(t *testing.T) {
 }
 
 // TestReadCheckCandidates_EnrichmentFromCorpus reads exploit data for a real
-// seeded CVE with an EPSS score, which merge does not write. Not parallel:
-// SeedCorpus sets environment variables.
+// seeded CVE with an EPSS score, which merge does not write.
 func TestReadCheckCandidates_EnrichmentFromCorpus(t *testing.T) {
-	tdb := testutil.NewTestDB(t)
-	testutil.SeedCorpus(t, tdb)
+	t.Parallel()
+	tdb := testutil.NewCorpusDB(t)
 
 	var (
 		cveID, eco, name string
@@ -441,10 +455,12 @@ func TestReadCheckCandidates_EnrichmentFromCorpus(t *testing.T) {
 		cvss, epss       *float64
 	)
 	err := tdb.DB().QueryRowContext(context.Background(), `
-		SELECT c.cve_id, p.ecosystem, p.package_name, c.severity, c.cvss_v3_score, c.in_cisa_kev, c.epss_score
+		SELECT c.cve_id, p.ecosystem, p.package_name, c.severity, c.cvss_v3_score, c.in_cisa_kev, c.kev_ransomware_use,
+		       c.epss_score
 		FROM cves c JOIN cve_affected_packages p ON p.cve_id = c.cve_id
 		WHERE c.epss_score IS NOT NULL
-		ORDER BY c.cve_id LIMIT 1`).Scan(&cveID, &eco, &name, &severity, &cvss, &want.InCISAKEV, &epss)
+		ORDER BY c.cve_id LIMIT 1`).Scan(&cveID, &eco, &name, &severity, &cvss, &want.InCISAKEV, &want.KEVRansomwareUse,
+		&epss)
 	if err != nil {
 		t.Fatalf("find a seeded CVE with an EPSS score and a package row: %v", err)
 	}
@@ -457,6 +473,33 @@ func TestReadCheckCandidates_EnrichmentFromCorpus(t *testing.T) {
 	if !ok || !reflect.DeepEqual(got, want) {
 		t.Errorf("enrichment[%s] = %s, want %s", cveID, describeEnrichment(map[string]check.CVEEnrichment{cveID: got}),
 			describeEnrichment(map[string]check.CVEEnrichment{cveID: want}))
+	}
+}
+
+// TestReadCheckCandidates_KEVRansomwareUseFromCorpus reads the CISA KEV
+// ransomware flag of a real seeded CVE that KEV marks as used in ransomware
+// campaigns.
+func TestReadCheckCandidates_KEVRansomwareUseFromCorpus(t *testing.T) {
+	t.Parallel()
+	tdb := testutil.NewCorpusDB(t)
+
+	var cveID, eco, name string
+	err := tdb.DB().QueryRowContext(context.Background(), `
+		SELECT c.cve_id, p.ecosystem, p.package_name
+		FROM cves c JOIN cve_affected_packages p ON p.cve_id = c.cve_id
+		WHERE c.in_cisa_kev AND c.kev_ransomware_use
+		ORDER BY c.cve_id, p.ecosystem, p.package_name LIMIT 1`).Scan(&cveID, &eco, &name)
+	if err != nil {
+		t.Fatalf("find a seeded CVE with KEV ransomware use and a package row: %v", err)
+	}
+
+	keys := check.Keys{Packages: []check.PackageKey{{Ecosystem: eco, Name: ecosystem.FoldPackageName(eco, name)}}}
+	_, enrichment, _ := readCheck(t, tdb, checkOrg(t, tdb), keys, store.DefaultCheckLimits, nil)
+
+	got, ok := enrichment[cveID]
+	if !ok || !got.InCISAKEV || !got.KEVRansomwareUse {
+		t.Errorf("enrichment[%s] = %s (read %v), want in CISA KEV with ransomware use", cveID,
+			describeEnrichment(map[string]check.CVEEnrichment{cveID: got}), ok)
 	}
 }
 

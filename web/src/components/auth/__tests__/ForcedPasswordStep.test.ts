@@ -1,11 +1,13 @@
 // ABOUTME: Tests for the forced password change step shown during sign-in.
 // ABOUTME: Covers validation, password-manager hints, submission, completion, and errors.
 
-import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import ForcedPasswordStep from '../ForcedPasswordStep.vue'
+
+enableAutoUnmount(afterEach)
 
 vi.mock('@/lib/api/client', () => ({
   default: {
@@ -66,6 +68,17 @@ describe('ForcedPasswordStep', () => {
 
     expect(changeSpy).not.toHaveBeenCalled()
     expect(wrapper.find('[role="alert"]').text()).toContain('do not match')
+  })
+
+  it('says what is still wrong while the passwords are corrected, then nothing', async () => {
+    const { wrapper } = await mountStep()
+    await fill(wrapper, 'short-pass', 'a-long-new-password-1')
+
+    await wrapper.find('input#new-password').setValue('a-long-new-password')
+    expect(wrapper.find('[role="alert"]').text()).toContain('do not match')
+
+    await wrapper.find('input#new-password').setValue('a-long-new-password-1')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
   })
 
   it('submits the new password and emits complete', async () => {

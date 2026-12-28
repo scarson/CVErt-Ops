@@ -100,93 +100,6 @@ func (q *Queries) DeleteEPSSStaging(ctx context.Context, cveID string) error {
 	return err
 }
 
-const digestCVEs = `-- name: DigestCVEs :many
-SELECT cve_id, severity, cvss_v3_score, cvss_v4_score, epss_score,
-       description_primary, exploit_available, in_cisa_kev, date_modified_canonical,
-       count(*) OVER () AS total_count
-FROM cves
-WHERE date_modified_canonical > $1
-  AND COALESCE(lower(status), '') NOT IN ('rejected', 'withdrawn')
-  AND ($2::text[] IS NULL OR lower(severity) = ANY($2::text[]))
-  AND NOT EXISTS (
-      SELECT 1
-      FROM jsonb_to_recordset($3::jsonb) AS sent(cve_id text, date_modified_canonical timestamptz)
-      WHERE sent.cve_id = cves.cve_id
-        AND sent.date_modified_canonical = cves.date_modified_canonical
-  )
-ORDER BY
-    CASE lower(severity)
-        WHEN 'critical' THEN 1
-        WHEN 'high'     THEN 2
-        WHEN 'medium'   THEN 3
-        WHEN 'low'      THEN 4
-        ELSE 5
-    END,
-    cvss_v3_score DESC NULLS LAST
-LIMIT 500
-`
-
-type DigestCVEsParams struct {
-	DateModifiedCanonical time.Time
-	Column2               []string
-	Column3               json.RawMessage
-}
-
-type DigestCVEsRow struct {
-	CveID                 string
-	Severity              sql.NullString
-	CvssV3Score           sql.NullFloat64
-	CvssV4Score           sql.NullFloat64
-	EpssScore             sql.NullFloat64
-	DescriptionPrimary    sql.NullString
-	ExploitAvailable      bool
-	InCisaKev             bool
-	DateModifiedCanonical time.Time
-	TotalCount            int64
-}
-
-// Fetch CVEs modified since $1, optionally filtered by severity, leaving out the
-// CVE versions in $3: a JSON array of {"cve_id", "date_modified_canonical"}
-// objects a previous digest of the report already sent.
-// Sort: severity desc (critical > high > medium > low), CVSS v3 tiebreaker.
-// total_count is the number of matching CVEs before LIMIT, so callers can tell
-// when the limit cut the result short. A window function keeps that count on the
-// same predicate and snapshot as the rows, at the cost of buffering every
-// matching row before the sort.
-func (q *Queries) DigestCVEs(ctx context.Context, arg DigestCVEsParams) ([]DigestCVEsRow, error) {
-	rows, err := q.db.QueryContext(ctx, digestCVEs, arg.DateModifiedCanonical, pq.Array(arg.Column2), arg.Column3)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []DigestCVEsRow
-	for rows.Next() {
-		var i DigestCVEsRow
-		if err := rows.Scan(
-			&i.CveID,
-			&i.Severity,
-			&i.CvssV3Score,
-			&i.CvssV4Score,
-			&i.EpssScore,
-			&i.DescriptionPrimary,
-			&i.ExploitAvailable,
-			&i.InCisaKev,
-			&i.DateModifiedCanonical,
-			&i.TotalCount,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const findCVEBySourceID = `-- name: FindCVEBySourceID :one
 SELECT cve_id FROM cve_sources
 WHERE source_name = $1 AND source_id = $2 AND cve_id <> $3
@@ -244,7 +157,7 @@ func (q *Queries) GetAllCVESources(ctx context.Context, cveID string) ([]CveSour
 }
 
 const getCVE = `-- name: GetCVE :one
-SELECT cve_id, status, date_published, date_modified_source_max, date_modified_canonical, date_first_seen, description_primary, severity, cvss_v3_score, cvss_v3_vector, cvss_v3_source, cvss_v4_score, cvss_v4_vector, cvss_v4_source, cvss_score_diverges, cwe_ids, exploit_available, in_cisa_kev, epss_score, date_epss_updated, material_hash, match_inputs_hash, date_match_inputs_changed FROM cves WHERE cve_id = $1
+SELECT cve_id, status, date_published, date_modified_source_max, date_modified_canonical, date_first_seen, description_primary, severity, cvss_v3_score, cvss_v3_vector, cvss_v3_source, cvss_v4_score, cvss_v4_vector, cvss_v4_source, cvss_score_diverges, cwe_ids, exploit_available, in_cisa_kev, epss_score, date_epss_updated, material_hash, match_inputs_hash, date_match_inputs_changed, kev_ransomware_use, kev_date_added, kev_due_date FROM cves WHERE cve_id = $1
 `
 
 func (q *Queries) GetCVE(ctx context.Context, cveID string) (CVE, error) {
@@ -274,6 +187,9 @@ func (q *Queries) GetCVE(ctx context.Context, cveID string) (CVE, error) {
 		&i.MaterialHash,
 		&i.MatchInputsHash,
 		&i.DateMatchInputsChanged,
+		&i.KevRansomwareUse,
+		&i.KevDateAdded,
+		&i.KevDueDate,
 	)
 	return i, err
 }
@@ -297,6 +213,41 @@ func (q *Queries) GetCVEAffectedCPEs(ctx context.Context, cveID string) ([]CveAf
 			&i.Cpe,
 			&i.CpeNormalized,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getCVEAffectedPackageNames = `-- name: GetCVEAffectedPackageNames :many
+SELECT DISTINCT ecosystem, package_name FROM cve_affected_packages
+WHERE cve_id = $1
+ORDER BY ecosystem, package_name
+`
+
+type GetCVEAffectedPackageNamesRow struct {
+	Ecosystem   string
+	PackageName string
+}
+
+// Each affected package once, whatever its number of version ranges.
+func (q *Queries) GetCVEAffectedPackageNames(ctx context.Context, cveID string) ([]GetCVEAffectedPackageNamesRow, error) {
+	rows, err := q.db.QueryContext(ctx, getCVEAffectedPackageNames, cveID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetCVEAffectedPackageNamesRow
+	for rows.Next() {
+		var i GetCVEAffectedPackageNamesRow
+		if err := rows.Scan(&i.Ecosystem, &i.PackageName); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -373,6 +324,49 @@ func (q *Queries) GetCVECNAAffected(ctx context.Context, cveID string) ([]CveCna
 			&i.DefaultStatus,
 			&i.Versions,
 			&i.PackageKey,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getCVEFixFirstSeen = `-- name: GetCVEFixFirstSeen :many
+SELECT ecosystem, package_name, fixed_version, first_seen_at
+FROM cve_fix_first_seen
+WHERE cve_id = $1
+ORDER BY ecosystem, package_name, fixed_version
+`
+
+type GetCVEFixFirstSeenRow struct {
+	Ecosystem    string
+	PackageName  string
+	FixedVersion string
+	FirstSeenAt  sql.NullTime
+}
+
+// first_seen_at is NULL for a fix that was stored before tracking began.
+func (q *Queries) GetCVEFixFirstSeen(ctx context.Context, cveID string) ([]GetCVEFixFirstSeenRow, error) {
+	rows, err := q.db.QueryContext(ctx, getCVEFixFirstSeen, cveID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetCVEFixFirstSeenRow
+	for rows.Next() {
+		var i GetCVEFixFirstSeenRow
+		if err := rows.Scan(
+			&i.Ecosystem,
+			&i.PackageName,
+			&i.FixedVersion,
+			&i.FirstSeenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -632,6 +626,40 @@ func (q *Queries) InsertCPEMatch(ctx context.Context, arg InsertCPEMatchParams) 
 	return err
 }
 
+const insertCVEFixFirstSeen = `-- name: InsertCVEFixFirstSeen :exec
+INSERT INTO cve_fix_first_seen (cve_id, ecosystem, package_name, fixed_version)
+SELECT $1::text, f.ecosystem, f.package_name, f.fixed_version
+FROM (
+    SELECT unnest($2::text[])     AS ecosystem,
+           unnest($3::text[])  AS package_name,
+           unnest($4::text[]) AS fixed_version
+) AS f
+WHERE f.fixed_version <> ''
+ON CONFLICT (cve_id, fix_key) DO NOTHING
+`
+
+type InsertCVEFixFirstSeenParams struct {
+	CveID         string
+	Ecosystems    []string
+	PackageNames  []string
+	FixedVersions []string
+}
+
+// Records the first sighting of each distribution fix of one CVE, dated now().
+// ecosystems[i], package_names[i] and fixed_versions[i] describe one fix, so the
+// arrays must have equal lengths. A fix already recorded keeps its first_seen_at,
+// NULL included, a fix listed twice is recorded once, and an empty fixed version
+// is skipped.
+func (q *Queries) InsertCVEFixFirstSeen(ctx context.Context, arg InsertCVEFixFirstSeenParams) error {
+	_, err := q.db.ExecContext(ctx, insertCVEFixFirstSeen,
+		arg.CveID,
+		pq.Array(arg.Ecosystems),
+		pq.Array(arg.PackageNames),
+		pq.Array(arg.FixedVersions),
+	)
+	return err
+}
+
 const insertCVERawPayload = `-- name: InsertCVERawPayload :exec
 INSERT INTO cve_raw_payloads (cve_id, source_name, payload)
 VALUES ($1, $2, $3)
@@ -708,7 +736,7 @@ func (q *Queries) ListCVEIDsAfter(ctx context.Context, arg ListCVEIDsAfterParams
 }
 
 const listCVEs = `-- name: ListCVEs :many
-SELECT c.cve_id, c.status, c.date_published, c.date_modified_source_max, c.date_modified_canonical, c.date_first_seen, c.description_primary, c.severity, c.cvss_v3_score, c.cvss_v3_vector, c.cvss_v3_source, c.cvss_v4_score, c.cvss_v4_vector, c.cvss_v4_source, c.cvss_score_diverges, c.cwe_ids, c.exploit_available, c.in_cisa_kev, c.epss_score, c.date_epss_updated, c.material_hash, c.match_inputs_hash, c.date_match_inputs_changed
+SELECT c.cve_id, c.status, c.date_published, c.date_modified_source_max, c.date_modified_canonical, c.date_first_seen, c.description_primary, c.severity, c.cvss_v3_score, c.cvss_v3_vector, c.cvss_v3_source, c.cvss_v4_score, c.cvss_v4_vector, c.cvss_v4_source, c.cvss_score_diverges, c.cwe_ids, c.exploit_available, c.in_cisa_kev, c.epss_score, c.date_epss_updated, c.material_hash, c.match_inputs_hash, c.date_match_inputs_changed, c.kev_ransomware_use, c.kev_date_added, c.kev_due_date
 FROM cves c
 ORDER BY c.date_modified_canonical DESC, c.cve_id
 LIMIT $1 OFFSET $2
@@ -754,6 +782,102 @@ func (q *Queries) ListCVEs(ctx context.Context, arg ListCVEsParams) ([]CVE, erro
 			&i.MaterialHash,
 			&i.MatchInputsHash,
 			&i.DateMatchInputsChanged,
+			&i.KevRansomwareUse,
+			&i.KevDateAdded,
+			&i.KevDueDate,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFixStatusFirstSeen = `-- name: ListFixStatusFirstSeen :many
+SELECT cve_id, ecosystem, package_name, fixed_version, first_seen_at
+FROM cve_fix_first_seen
+WHERE cve_id = ANY($1::text[])
+ORDER BY cve_id, ecosystem, package_name, fixed_version
+`
+
+type ListFixStatusFirstSeenRow struct {
+	CveID        string
+	Ecosystem    string
+	PackageName  string
+	FixedVersion string
+	FirstSeenAt  sql.NullTime
+}
+
+// The first-seen rows of several CVE IDs: a CVE and its per-CVE tracker records,
+// for the fix-status view. first_seen_at is NULL for a fix stored before
+// tracking began.
+func (q *Queries) ListFixStatusFirstSeen(ctx context.Context, cveIds []string) ([]ListFixStatusFirstSeenRow, error) {
+	rows, err := q.db.QueryContext(ctx, listFixStatusFirstSeen, pq.Array(cveIds))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListFixStatusFirstSeenRow
+	for rows.Next() {
+		var i ListFixStatusFirstSeenRow
+		if err := rows.Scan(
+			&i.CveID,
+			&i.Ecosystem,
+			&i.PackageName,
+			&i.FixedVersion,
+			&i.FirstSeenAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFixStatusSources = `-- name: ListFixStatusSources :many
+SELECT cve_id, source_name, source_id, normalized_json
+FROM cve_sources
+WHERE cve_id = ANY($1::text[])
+  AND source_name IN ('osv', 'redhat')
+ORDER BY cve_id, source_name, source_id
+`
+
+type ListFixStatusSourcesRow struct {
+	CveID          string
+	SourceName     string
+	SourceID       string
+	NormalizedJson json.RawMessage
+}
+
+// The osv and redhat cve_sources rows of several CVE IDs: a CVE and its per-CVE
+// tracker records, for the fix-status view. Withdrawn rows are included, and
+// the reader leaves them out.
+func (q *Queries) ListFixStatusSources(ctx context.Context, cveIds []string) ([]ListFixStatusSourcesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listFixStatusSources, pq.Array(cveIds))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListFixStatusSourcesRow
+	for rows.Next() {
+		var i ListFixStatusSourcesRow
+		if err := rows.Scan(
+			&i.CveID,
+			&i.SourceName,
+			&i.SourceID,
+			&i.NormalizedJson,
 		); err != nil {
 			return nil, err
 		}
@@ -845,7 +969,10 @@ SET
     cvss_v4_source  = NULL,
     epss_score      = NULL,
     exploit_available = false,
-    in_cisa_kev     = false
+    in_cisa_kev     = false,
+    kev_ransomware_use = false,
+    kev_date_added  = NULL,
+    kev_due_date    = NULL
 WHERE cve_id = $1
 `
 
@@ -859,6 +986,7 @@ const updateCVEEPSS = `-- name: UpdateCVEEPSS :exec
 UPDATE cves
 SET epss_score = $2, date_epss_updated = now()
 WHERE cve_id = $1 AND epss_score IS DISTINCT FROM $2
+  AND COALESCE(lower(status), '') NOT IN ('rejected', 'withdrawn')
 `
 
 type UpdateCVEEPSSParams struct {
@@ -867,6 +995,7 @@ type UpdateCVEEPSSParams struct {
 }
 
 // Two-statement EPSS pattern step 1: update live CVE row if score changed.
+// A rejected or withdrawn CVE has no scores (TombstoneCVE), so it gets none here.
 func (q *Queries) UpdateCVEEPSS(ctx context.Context, arg UpdateCVEEPSSParams) error {
 	_, err := q.db.ExecContext(ctx, updateCVEEPSS, arg.CveID, arg.EpssScore)
 	return err
@@ -880,6 +1009,7 @@ FROM (
            unnest($2::double precision[]) AS epss_score
 ) AS s
 WHERE c.cve_id = s.cve_id AND c.epss_score IS DISTINCT FROM s.epss_score
+  AND COALESCE(lower(c.status), '') NOT IN ('rejected', 'withdrawn')
 `
 
 type UpdateCVEEPSSBatchParams struct {
@@ -889,6 +1019,7 @@ type UpdateCVEEPSSBatchParams struct {
 
 // Two-statement EPSS pattern step 1 for a batch: update each live CVE row whose
 // score changed. cve_ids[i] pairs with epss_scores[i]; cve_ids must not repeat.
+// Leaves out rejected and withdrawn CVEs, as UpdateCVEEPSS does.
 func (q *Queries) UpdateCVEEPSSBatch(ctx context.Context, arg UpdateCVEEPSSBatchParams) error {
 	_, err := q.db.ExecContext(ctx, updateCVEEPSSBatch, pq.Array(arg.CveIds), pq.Array(arg.EpssScores))
 	return err
@@ -901,7 +1032,8 @@ INSERT INTO cves (
     severity, cvss_v3_score, cvss_v3_vector, cvss_v3_source,
     cvss_v4_score, cvss_v4_vector, cvss_v4_source, cvss_score_diverges,
     cwe_ids, exploit_available, in_cisa_kev, material_hash,
-    match_inputs_hash, date_match_inputs_changed
+    match_inputs_hash, date_match_inputs_changed,
+    kev_ransomware_use, kev_date_added, kev_due_date
 )
 VALUES (
     $1, $2, $3, $4,
@@ -909,7 +1041,8 @@ VALUES (
     $7, $8, $9, $10,
     $11, $12, $13, $14,
     $15, $16, $17, $18,
-    $19, $5
+    $19, $5,
+    $20, $21, $22
 )
 ON CONFLICT (cve_id) DO UPDATE
     SET status                   = EXCLUDED.status,
@@ -933,6 +1066,9 @@ ON CONFLICT (cve_id) DO UPDATE
         cwe_ids                  = EXCLUDED.cwe_ids,
         exploit_available        = EXCLUDED.exploit_available,
         in_cisa_kev              = EXCLUDED.in_cisa_kev,
+        kev_ransomware_use       = EXCLUDED.kev_ransomware_use,
+        kev_date_added           = EXCLUDED.kev_date_added,
+        kev_due_date             = EXCLUDED.kev_due_date,
         material_hash            = EXCLUDED.material_hash,
         -- Stamp a change to the rule match inputs outside material_hash (re-checks
         -- the CVE without firing unrelated rules). A stored NULL counts as changed.
@@ -964,6 +1100,9 @@ type UpsertCVEParams struct {
 	InCisaKev             bool
 	MaterialHash          sql.NullString
 	MatchInputsHash       sql.NullString
+	KevRansomwareUse      bool
+	KevDateAdded          sql.NullTime
+	KevDueDate            sql.NullTime
 }
 
 func (q *Queries) UpsertCVE(ctx context.Context, arg UpsertCVEParams) error {
@@ -987,6 +1126,9 @@ func (q *Queries) UpsertCVE(ctx context.Context, arg UpsertCVEParams) error {
 		arg.InCisaKev,
 		arg.MaterialHash,
 		arg.MatchInputsHash,
+		arg.KevRansomwareUse,
+		arg.KevDateAdded,
+		arg.KevDueDate,
 	)
 	return err
 }
@@ -1019,6 +1161,42 @@ func (q *Queries) UpsertCVESearchIndex(ctx context.Context, arg UpsertCVESearchI
 		arg.Description,
 		arg.CweNames,
 		arg.PackageNames,
+	)
+	return err
+}
+
+const upsertCVESearchIndexBatch = `-- name: UpsertCVESearchIndexBatch :exec
+INSERT INTO cve_search_index (cve_id, fts_document)
+SELECT i.cve_id,
+       setweight(to_tsvector('english', i.description), 'A') ||
+       setweight(to_tsvector('english', i.cwe_names), 'B') ||
+       setweight(to_tsvector('english', i.package_names), 'C') ||
+       setweight(to_tsvector(i.cve_id), 'D')
+FROM (
+    SELECT unnest($1::text[])       AS cve_id,
+           unnest($2::text[])  AS description,
+           unnest($3::text[])     AS cwe_names,
+           unnest($4::text[]) AS package_names
+) AS i
+ON CONFLICT (cve_id) DO UPDATE
+    SET fts_document = EXCLUDED.fts_document
+    WHERE cve_search_index.fts_document IS DISTINCT FROM EXCLUDED.fts_document
+`
+
+type UpsertCVESearchIndexBatchParams struct {
+	CveIds       []string
+	Descriptions []string
+	CweNames     []string
+	PackageNames []string
+}
+
+// UpsertCVESearchIndex for many CVEs: element i of each array belongs to CVE i.
+func (q *Queries) UpsertCVESearchIndexBatch(ctx context.Context, arg UpsertCVESearchIndexBatchParams) error {
+	_, err := q.db.ExecContext(ctx, upsertCVESearchIndexBatch,
+		pq.Array(arg.CveIds),
+		pq.Array(arg.Descriptions),
+		pq.Array(arg.CweNames),
+		pq.Array(arg.PackageNames),
 	)
 	return err
 }

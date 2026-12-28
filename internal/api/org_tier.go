@@ -41,7 +41,7 @@ func (srv *Server) getOrgTierHandler(w http.ResponseWriter, r *http.Request) {
 	maxAlertRules := resolver.ResolveInt(tier.LimitAlertRules)
 	maxWatchlists := resolver.ResolveInt(tier.LimitWatchlists)
 	maxMembers := resolver.ResolveInt(tier.LimitMembers)
-	apiRateLimit := resolver.ResolveInt(tier.LimitAPIRate)
+	apiRateLimit := resolver.APIRatePerMinute()
 	channelsEmail := resolver.ResolveBool(tier.FlagChannelsEmail)
 	channelsWebhook := resolver.ResolveBool(tier.FlagChannelsWebhook)
 

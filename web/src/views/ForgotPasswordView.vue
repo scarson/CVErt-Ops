@@ -1,5 +1,5 @@
 <!-- ABOUTME: Forgot password page — email form to request a password reset link. -->
-<!-- ABOUTME: Always shows success message regardless of whether the email exists (anti-enumeration). -->
+<!-- ABOUTME: Gives one neutral message for every answer that could depend on the account (anti-enumeration). -->
 
 <script setup lang="ts">
 import { ref } from 'vue'
@@ -17,18 +17,25 @@ const submitting = ref(false)
 const submitted = ref(false)
 const error = ref('')
 
+const REQUEST_FAILED = 'The request failed. Check your connection and try again.'
+
 async function onSubmit() {
   error.value = ''
   submitting.value = true
 
   try {
     const result = await auth.forgotPassword(email.value)
-    if (result.success) {
-      submitted.value = true
+    const status = result.status ?? 0
+    if (status === 429) {
+      error.value = 'Too many requests. Wait a few minutes and try again.'
+    } else if (status >= 500) {
+      error.value = REQUEST_FAILED
     } else {
-      // Still show success message to prevent email enumeration.
+      // Any other refusal gets the message of a success, to prevent email enumeration.
       submitted.value = true
     }
+  } catch {
+    error.value = REQUEST_FAILED
   } finally {
     submitting.value = false
   }

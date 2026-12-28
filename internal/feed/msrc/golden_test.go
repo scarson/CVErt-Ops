@@ -5,10 +5,8 @@ package msrc_test
 import (
 	"context"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,72 +16,15 @@ import (
 )
 
 func TestFetch_GoldenFiles(t *testing.T) {
-	goldenDir := filepath.Join("testdata", "golden")
-
-	// Read changes.csv fixture.
-	changesCSV, err := os.ReadFile(filepath.Join(goldenDir, "changes.csv"))
+	srv, err := testutil.NewMSRCGoldenServer()
 	if err != nil {
-		t.Fatalf("read changes.csv fixture: %v", err)
+		t.Fatalf("MSRC golden server: %v", err)
 	}
+	srv.CheckAtCleanup(t)
 
-	// Load per-CVE CSAF fixture files keyed by filename.
-	csafDir := filepath.Join(goldenDir, "csaf")
-	csafEntries, err := os.ReadDir(csafDir)
-	if err != nil {
-		t.Fatalf("golden CSAF fixtures missing: %v", err)
-	}
+	client := testutil.NewFixtureClient("https://msrc.microsoft.com", srv.Server)
 
-	csafByName := make(map[string][]byte)
-	for _, e := range csafEntries {
-		if filepath.Ext(e.Name()) != ".json" {
-			continue
-		}
-		data, readErr := os.ReadFile(filepath.Join(csafDir, e.Name()))
-		if readErr != nil {
-			t.Fatalf("read CSAF fixture %s: %v", e.Name(), readErr)
-		}
-		csafByName[e.Name()] = data
-	}
-	if len(csafByName) == 0 {
-		t.Fatal("no CSAF fixture files found")
-	}
-
-	// Route requests: /changes.csv → changes CSV,
-	// /{year}/{filename}.json → CSAF fixture file.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path := r.URL.Path
-
-		if strings.HasSuffix(path, "/changes.csv") {
-			w.Header().Set("Content-Type", "text/csv")
-			_, _ = w.Write(changesCSV)
-			return
-		}
-
-		if strings.HasSuffix(path, ".json") {
-			// Extract filename from path like /csaf/advisories/2026/msrc_cve-2026-21510.json
-			parts := strings.Split(path, "/")
-			filename := parts[len(parts)-1]
-			data, ok := csafByName[filename]
-			if ok {
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write(data)
-				return
-			}
-		}
-
-		http.NotFound(w, r)
-	}))
-	t.Cleanup(srv.Close)
-
-	client := &http.Client{
-		Transport: testutil.NewURLRewriteTransport(
-			"https://msrc.microsoft.com",
-			srv.URL,
-			http.DefaultTransport,
-		),
-	}
-
-	adapter := msrc.New(client)
+	adapter := msrc.NewUnlimited(client)
 
 	// Fetch with nil cursor to get all entries from changes.csv.
 	var allPatches []feed.CanonicalPatch
@@ -152,5 +93,29 @@ func TestFetch_GoldenFiles(t *testing.T) {
 		}
 	}
 
-	t.Logf("parsed %d MSRC patches from %d CSAF documents", len(allPatches), len(csafByName))
+	// Assertion 7: products are named, with the version they are affected below, and
+	// no name is given as a CPE.
+	wantProducts := map[string]int{"CVE-2025-14174": 1, "CVE-2026-21510": 31, "CVE-2026-32194": 0}
+	products := make(map[string][]feed.CNAAffected)
+	for _, p := range allPatches {
+		products[p.CVEID] = p.CNAAffected
+		if len(p.CNAAffected) != wantProducts[p.CVEID] {
+			t.Errorf("%s: %d affected products, want %d", p.CVEID, len(p.CNAAffected), wantProducts[p.CVEID])
+		}
+		if len(p.AffectedCPEs) != 0 {
+			t.Errorf("%s: AffectedCPEs = %+v, want none", p.CVEID, p.AffectedCPEs)
+		}
+	}
+	for cveID, want := range map[string]feed.CNAAffected{
+		"CVE-2025-14174": {Vendor: "Microsoft", Product: "Microsoft Edge (Chromium-based)",
+			Versions: []feed.CNAVersion{{LessThan: "143.0.3650.80", Status: "affected"}}},
+		"CVE-2026-21510": {Vendor: "Microsoft", Product: "Windows Server 2022",
+			Versions: []feed.CNAVersion{{LessThan: "10.0.20348.4773", Status: "affected"}}},
+	} {
+		if !slices.ContainsFunc(products[cveID], func(got feed.CNAAffected) bool { return reflect.DeepEqual(got, want) }) {
+			t.Errorf("%s: affected products = %+v, want one of them %+v", cveID, products[cveID], want)
+		}
+	}
+
+	t.Logf("parsed %d MSRC patches over %d requests", len(allPatches), srv.Requests())
 }

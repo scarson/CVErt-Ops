@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -53,7 +54,7 @@ func TestGetOrgMemberRole_NonMember(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "OrgA")
 	user := s.MustCreateUser(t, ctx, "alice@example.com", "Alice", "", 0)
-	_ = s.CreateOrgMember(ctx, org.ID, user.ID, "member")
+	s.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 
 	// Different user — not a member.
 	stranger := s.MustCreateUser(t, ctx, "stranger@example.com", "Stranger", "", 0)
@@ -73,7 +74,7 @@ func TestGetOrgMemberRole_Member(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "OrgB")
 	user := s.MustCreateUser(t, ctx, "bob@example.com", "Bob", "", 0)
-	_ = s.CreateOrgMember(ctx, org.ID, user.ID, "admin")
+	s.MustCreateOrgMember(t, ctx, org.ID, user.ID, "admin")
 
 	role, err := s.GetOrgMemberRole(ctx, org.ID, user.ID)
 	if err != nil {
@@ -96,8 +97,8 @@ func TestListOrgMembers_OnlyShowsOwnOrg(t *testing.T) {
 	org2 := s.MustCreateOrg(t, ctx, "Org2")
 	user1 := s.MustCreateUser(t, ctx, "u1@example.com", "U1", "", 0)
 	user2 := s.MustCreateUser(t, ctx, "u2@example.com", "U2", "", 0)
-	_ = s.CreateOrgMember(ctx, org1.ID, user1.ID, "owner")
-	_ = s.CreateOrgMember(ctx, org2.ID, user2.ID, "owner")
+	s.MustCreateOrgMember(t, ctx, org1.ID, user1.ID, "owner")
+	s.MustCreateOrgMember(t, ctx, org2.ID, user2.ID, "owner")
 
 	members, err := s.ListOrgMembers(ctx, org1.ID)
 	if err != nil {
@@ -120,8 +121,8 @@ func TestListUserOrgs_MultipleOrgs(t *testing.T) {
 	orgA := s.MustCreateOrg(t, ctx, "Alpha Corp")
 	orgB := s.MustCreateOrg(t, ctx, "Beta Corp")
 	user := s.MustCreateUser(t, ctx, "carol@example.com", "Carol", "", 0)
-	_ = s.CreateOrgMember(ctx, orgA.ID, user.ID, "member")
-	_ = s.CreateOrgMember(ctx, orgB.ID, user.ID, "admin")
+	s.MustCreateOrgMember(t, ctx, orgA.ID, user.ID, "member")
+	s.MustCreateOrgMember(t, ctx, orgB.ID, user.ID, "admin")
 
 	orgs, err := s.ListUserOrgs(ctx, user.ID)
 	if err != nil {
@@ -146,7 +147,7 @@ func TestUpdateAndRemoveOrgMember(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "ChangeOrg")
 	user := s.MustCreateUser(t, ctx, "dave2@example.com", "Dave", "", 0)
-	_ = s.CreateOrgMember(ctx, org.ID, user.ID, "viewer")
+	s.MustCreateOrgMember(t, ctx, org.ID, user.ID, "viewer")
 
 	// Promote to admin.
 	if err := s.UpdateOrgMemberRole(ctx, org.ID, user.ID, "admin"); err != nil {
@@ -180,7 +181,7 @@ func TestCreateOrgInvitation_AcceptFlow(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "InviteOrg")
 	admin := s.MustCreateUser(t, ctx, "admin@example.com", "Admin", "", 0)
-	_ = s.CreateOrgMember(ctx, org.ID, admin.ID, "admin")
+	s.MustCreateOrgMember(t, ctx, org.ID, admin.ID, "admin")
 
 	token := "abc123token"
 	expires := time.Now().Add(48 * time.Hour)
@@ -204,7 +205,7 @@ func TestCreateOrgInvitation_AcceptFlow(t *testing.T) {
 	}
 
 	newbie := s.MustCreateUser(t, ctx, "newbie@example.com", "Newbie", "", 0)
-	if err := s.AcceptOrgInvitation(ctx, org.ID, newbie.ID, "member", inv.ID); err != nil {
+	if _, err := s.AcceptOrgInvitation(ctx, org.ID, newbie.ID, "member", inv.ID); err != nil {
 		t.Fatalf("AcceptOrgInvitation: %v", err)
 	}
 	inv2, err := s.GetInvitationByToken(ctx, token)
@@ -223,7 +224,7 @@ func TestListOrgInvitations_ExpiryFiltering(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "FilterOrg")
 	admin := s.MustCreateUser(t, ctx, "admin2@example.com", "Admin2", "", 0)
-	_ = s.CreateOrgMember(ctx, org.ID, admin.ID, "admin")
+	s.MustCreateOrgMember(t, ctx, org.ID, admin.ID, "admin")
 
 	// Active invitation.
 	if _, err := s.CreateOrgInvitation(ctx, org.ID, "active@example.com", "member",
@@ -256,64 +257,6 @@ func TestListOrgInvitations_ExpiryFiltering(t *testing.T) {
 	}
 	if expired == nil {
 		t.Error("GetInvitationByToken should return expired invitation (handler checks expiry)")
-	}
-}
-
-func TestBootstrapFirstUserOrg_OnlyUser(t *testing.T) {
-	t.Parallel()
-	s := testutil.NewTestDB(t)
-	ctx := context.Background()
-
-	// Create a single user.
-	user, err := s.CreateUser(ctx, "sole@example.com", "Sole User", "", 0)
-	if err != nil {
-		t.Fatalf("CreateUser: %v", err)
-	}
-
-	// Bootstrap should create an org since this is the only user.
-	org, err := s.BootstrapFirstUserOrg(ctx, user.ID, "Sole User's Organization")
-	if err != nil {
-		t.Fatalf("BootstrapFirstUserOrg: %v", err)
-	}
-	if org == nil {
-		t.Fatal("BootstrapFirstUserOrg returned nil for sole user")
-	}
-	if org.Name != "Sole User's Organization" {
-		t.Errorf("org.Name = %q, want %q", org.Name, "Sole User's Organization")
-	}
-
-	// Verify user is owner.
-	role, err := s.GetOrgMemberRole(ctx, org.ID, user.ID)
-	if err != nil {
-		t.Fatalf("GetOrgMemberRole: %v", err)
-	}
-	if role == nil || *role != "owner" {
-		t.Errorf("role = %v, want owner", role)
-	}
-}
-
-func TestBootstrapFirstUserOrg_MultipleUsers(t *testing.T) {
-	t.Parallel()
-	s := testutil.NewTestDB(t)
-	ctx := context.Background()
-
-	// Create two users.
-	_, err := s.CreateUser(ctx, "first@example.com", "First", "", 0)
-	if err != nil {
-		t.Fatalf("CreateUser(first): %v", err)
-	}
-	second, err := s.CreateUser(ctx, "second@example.com", "Second", "", 0)
-	if err != nil {
-		t.Fatalf("CreateUser(second): %v", err)
-	}
-
-	// Bootstrap should NOT create an org since there are multiple users.
-	org, err := s.BootstrapFirstUserOrg(ctx, second.ID, "Should Not Exist")
-	if err != nil {
-		t.Fatalf("BootstrapFirstUserOrg: %v", err)
-	}
-	if org != nil {
-		t.Errorf("BootstrapFirstUserOrg should return nil for non-first user, got org %v", org.ID)
 	}
 }
 
@@ -351,7 +294,7 @@ func TestAcceptOrgInvitation_Flow(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "AcceptInvOrg")
 	admin := s.MustCreateUser(t, ctx, "acceptinv-admin@example.com", "Admin", "", 0)
-	_ = s.CreateOrgMember(ctx, org.ID, admin.ID, "admin")
+	s.MustCreateOrgMember(t, ctx, org.ID, admin.ID, "admin")
 
 	token := "accept-flow-token"
 	inv, err := s.CreateOrgInvitation(ctx, org.ID, "joiner@example.com", "member", token, admin.ID, time.Now().Add(48*time.Hour))
@@ -363,7 +306,7 @@ func TestAcceptOrgInvitation_Flow(t *testing.T) {
 	joiner := s.MustCreateUser(t, ctx, "joiner@example.com", "Joiner", "", 0)
 
 	// AcceptOrgInvitation atomically creates member + marks invitation accepted.
-	if err := s.AcceptOrgInvitation(ctx, org.ID, joiner.ID, "member", inv.ID); err != nil {
+	if _, err := s.AcceptOrgInvitation(ctx, org.ID, joiner.ID, "member", inv.ID); err != nil {
 		t.Fatalf("AcceptOrgInvitation: %v", err)
 	}
 
@@ -383,28 +326,6 @@ func TestAcceptOrgInvitation_Flow(t *testing.T) {
 	}
 	if !inv2.AcceptedAt.Valid {
 		t.Error("AcceptedAt should be set after AcceptOrgInvitation")
-	}
-}
-
-func TestGetOrgOwnerCount(t *testing.T) {
-	t.Parallel()
-	s := testutil.NewTestDB(t)
-	ctx := context.Background()
-
-	org := s.MustCreateOrg(t, ctx, "OwnerCountOrg")
-	user1 := s.MustCreateUser(t, ctx, "owner1@example.com", "Owner1", "", 0)
-	user2 := s.MustCreateUser(t, ctx, "owner2@example.com", "Owner2", "", 0)
-	user3 := s.MustCreateUser(t, ctx, "member1@example.com", "Member1", "", 0)
-	_ = s.CreateOrgMember(ctx, org.ID, user1.ID, "owner")
-	_ = s.CreateOrgMember(ctx, org.ID, user2.ID, "owner")
-	_ = s.CreateOrgMember(ctx, org.ID, user3.ID, "member")
-
-	n, err := s.GetOrgOwnerCount(ctx, org.ID)
-	if err != nil {
-		t.Fatalf("GetOrgOwnerCount: %v", err)
-	}
-	if n != 2 {
-		t.Errorf("GetOrgOwnerCount = %d, want 2", n)
 	}
 }
 
@@ -443,15 +364,18 @@ func TestUpdateOrg(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "OldName")
 
-	updated, err := s.UpdateOrg(ctx, org.ID, "NewName")
+	before, updated, err := s.UpdateOrg(ctx, org.ID, func(o *generated.Organization) error {
+		o.Name = "NewName"
+		return nil
+	})
 	if err != nil {
 		t.Fatalf("UpdateOrg: %v", err)
 	}
 	if updated == nil {
 		t.Fatal("UpdateOrg returned nil")
 	}
-	if updated.Name != "NewName" {
-		t.Errorf("Name = %q, want NewName", updated.Name)
+	if before.Name != "OldName" || updated.Name != "NewName" {
+		t.Errorf("Name = %q then %q, want OldName then NewName", before.Name, updated.Name)
 	}
 }
 
@@ -460,7 +384,10 @@ func TestUpdateOrg_NotFound(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
-	updated, err := s.UpdateOrg(ctx, uuid.New(), "X")
+	_, updated, err := s.UpdateOrg(ctx, uuid.New(), func(*generated.Organization) error {
+		t.Error("the edit ran without an org")
+		return nil
+	})
 	if err != nil {
 		t.Fatalf("UpdateOrg(not found): %v", err)
 	}
@@ -476,7 +403,7 @@ func TestCancelInvitation(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "CancelInvOrg")
 	admin := s.MustCreateUser(t, ctx, "cancelinv-admin@example.com", "CancelAdmin", "", 0)
-	_ = s.CreateOrgMember(ctx, org.ID, admin.ID, "admin")
+	s.MustCreateOrgMember(t, ctx, org.ID, admin.ID, "admin")
 
 	inv, err := s.CreateOrgInvitation(ctx, org.ID, "cancel@example.com", "member", "cancel-tok", admin.ID, time.Now().Add(48*time.Hour))
 	if err != nil {
@@ -526,9 +453,7 @@ func TestListUserOrgs_LeavesOutDeactivatedMemberships(t *testing.T) {
 	active := s.MustCreateOrg(t, ctx, "Active Org")
 	left := s.MustCreateOrg(t, ctx, "Left Org")
 	for _, org := range []uuid.UUID{active.ID, left.ID} {
-		if err := s.CreateOrgMember(ctx, org, user.ID, "member"); err != nil {
-			t.Fatalf("CreateOrgMember: %v", err)
-		}
+		s.MustCreateOrgMember(t, ctx, org, user.ID, "member")
 	}
 	if err := s.DeactivateOrgMember(ctx, left.ID, user.ID); err != nil {
 		t.Fatalf("DeactivateOrgMember: %v", err)

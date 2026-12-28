@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -25,6 +26,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/merge"
 	"github.com/scarson/cvert-ops/internal/store"
+	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
 // doCheck posts body to the check endpoint of orgID with an API key, or with no
@@ -131,6 +133,170 @@ func TestCheckAPI_RequestErrors(t *testing.T) {
 	}
 }
 
+// TestCheckAPI_EPSSThreshold checks the request's epss_threshold: a value
+// outside (0, 1] is refused at body.epss_threshold, and the threshold used is
+// echoed, 0.1 when none is given.
+func TestCheckAPI_EPSSThreshold(t *testing.T) {
+	t.Parallel()
+	f := newSecurityFixture(t)
+	item := `[{"ecosystem":"npm","name":"left-pad","version":"1.0.0"}]`
+
+	for _, threshold := range []string{"0", "-0.1", "1.0001", "2", "-0"} {
+		t.Run("refused "+threshold, func(t *testing.T) {
+			status, header, respBody := doCheck(t, f, f.keys["viewer"], f.orgID,
+				`{"items":`+item+`,"epss_threshold":`+threshold+`}`)
+			if status != http.StatusUnprocessableEntity {
+				t.Fatalf("got %d, want 422: %s", status, respBody)
+			}
+			if ct := header.Get("Content-Type"); ct != "application/problem+json" {
+				t.Errorf("Content-Type = %q, want application/problem+json", ct)
+			}
+			var problem struct {
+				Errors []struct {
+					Message  string `json:"message"`
+					Location string `json:"location"`
+				} `json:"errors"`
+			}
+			if err := json.Unmarshal(respBody, &problem); err != nil {
+				t.Fatalf("decode problem: %v: %s", err, respBody)
+			}
+			if len(problem.Errors) != 1 || problem.Errors[0].Location != "body.epss_threshold" ||
+				problem.Errors[0].Message != "epss_threshold must be greater than 0 and at most 1" {
+				t.Errorf("errors = %+v, want the range error at body.epss_threshold: %s", problem.Errors, respBody)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name, field string
+		want        float64
+	}{
+		{"omitted", "", check.DefaultEPSSThreshold},
+		{"null", `,"epss_threshold":null`, check.DefaultEPSSThreshold},
+		{"given", `,"epss_threshold":0.5`, 0.5},
+		{"at most 1", `,"epss_threshold":1`, 1},
+		{"just above 0", `,"epss_threshold":0.0001`, 0.0001},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			results := mustCheck(t, f, `{"items":`+item+tc.field+`}`)
+			if results.PriorityEPSSThreshold != tc.want {
+				t.Errorf("priority_epss_threshold = %v, want %v", results.PriorityEPSSThreshold, tc.want)
+			}
+		})
+	}
+
+	// A string is not a number, and 1e400 is a number no float64 holds: in both
+	// the body does not decode, as for any field of the wrong type.
+	for _, threshold := range []string{`"0.5"`, "1e400"} {
+		if status, _, respBody := doCheck(t, f, f.keys["viewer"], f.orgID,
+			`{"items":`+item+`,"epss_threshold":`+threshold+`}`); status != http.StatusBadRequest {
+			t.Errorf("threshold %s: got %d, want 400: %s", threshold, status, respBody)
+		}
+	}
+}
+
+// TestCheckAPI_TargetIDRefused checks the refusals of the request's target_id on
+// a server with no store: a refused value never reaches the candidate read,
+// which would fail on the missing store. A string that breaks a rule gets 422 at
+// body.target_id; a value of another JSON type does not decode and gets 400.
+func TestCheckAPI_TargetIDRefused(t *testing.T) {
+	t.Parallel()
+	srv := newDBFreeTestServer(t)
+	orgID := uuid.New()
+	post := func(t *testing.T, targetMember string) (int, []byte) {
+		t.Helper()
+		body := `{"items":[{"ecosystem":"npm","name":"left-pad","version":"1.0.0"}],"target_id":` + targetMember + `}`
+		ctx := context.WithValue(t.Context(), ctxOrgID, orgID)
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/orgs/"+orgID.String()+"/check", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		srv.checkComponentsHandler(rec, req)
+		return rec.Code, rec.Body.Bytes()
+	}
+
+	for name, member := range map[string]string{
+		"empty":                   `""`,
+		"257 characters":          `"` + strings.Repeat("A", maxTargetIDLen+1) + `"`,
+		"257 two-byte characters": `"` + strings.Repeat("é", maxTargetIDLen+1) + `"`,
+		"leading space":           `" CVE-2026-109618"`,
+		"trailing newline":        `"CVE-2026-109618\n"`,
+		"inner tab":               `"CVE-2026\t109618"`,
+		"no-break space":          `"CVE-2026` + "\u00a0" + `109618"`,
+		"NUL":                     `"CVE-2026-109618\u0000"`,
+		"DEL":                     `"CVE-2026-109618` + "\u007f" + `"`,
+		"C1 control":              `"CVE-2026-109618` + "\u0085" + `"`,
+		"slash":                   `"CVE-2026-109618/x"`,
+	} {
+		t.Run("refused "+name, func(t *testing.T) {
+			status, body := post(t, member)
+			if status != http.StatusUnprocessableEntity {
+				t.Fatalf("got %d, want 422: %s", status, body)
+			}
+			var problem struct {
+				Errors []struct {
+					Message  string `json:"message"`
+					Location string `json:"location"`
+				} `json:"errors"`
+			}
+			if err := json.Unmarshal(body, &problem); err != nil {
+				t.Fatalf("decode problem: %v: %s", err, body)
+			}
+			if len(problem.Errors) != 1 || problem.Errors[0].Location != "body.target_id" {
+				t.Errorf("errors = %+v, want one error at body.target_id: %s", problem.Errors, body)
+			}
+		})
+	}
+
+	for _, member := range []string{`2026`, `true`, `{"id":"CVE-2026-109618"}`, `["CVE-2026-109618"]`} {
+		t.Run("wrong type "+member, func(t *testing.T) {
+			if status, body := post(t, member); status != http.StatusBadRequest {
+				t.Errorf("got %d, want 400: %s", status, body)
+			}
+		})
+	}
+}
+
+// TestValidTargetID checks the target_id rule on its own, accepted values
+// included: an opaque ID of 1 to 256 characters, of any case and form.
+func TestValidTargetID(t *testing.T) {
+	t.Parallel()
+	for id, want := range map[string]bool{
+		"CVE-2026-109618":           true,
+		"cve-2026-109618":           true,
+		"UBUNTU-CVE-2026-109618":    true,
+		"openSUSE-SU-2026:0001-1":   true,
+		"GHSA-xxxx-yyyy-zzzz":       true,
+		"A":                         true,
+		strings.Repeat("A", 256):    true,
+		strings.Repeat("é", 256):    true,
+		"":                          false,
+		strings.Repeat("A", 257):    false,
+		strings.Repeat("é", 257):    false,
+		"CVE 2026":                  false,
+		"CVE\u20032026":             false, // em space
+		"CVE\u200b2026":             true,  // zero-width space is a format character, not white space
+		"CVE-2026\x1b":              false,
+		"CVE-2026/1":                false,
+		"pkg:npm/left-pad@1.0.0":    false,
+		"DSA-5800-1":                true,
+		"ROOT-OS-DEBIAN-12-CVE-1-1": true,
+	} {
+		if got := validTargetID(id); got != want {
+			t.Errorf("validTargetID(%q) = %v, want %v", id, got, want)
+		}
+	}
+}
+
+// TestCheckAPI_ExploitDataWithoutFeedRows checks that, with no KEV or EPSS
+// feed_sync_state row, exploit_data reports nothing known and stale.
+func TestCheckAPI_ExploitDataWithoutFeedRows(t *testing.T) {
+	t.Parallel()
+	f := newSecurityFixture(t)
+	results := mustCheck(t, f, packageItems(1))
+	if want := (CheckExploitData{Stale: true}); !reflect.DeepEqual(results.ExploitData, want) {
+		t.Errorf("exploit_data = %+v, want %+v", results.ExploitData, want)
+	}
+}
+
 func TestCheckAPI_InvalidItemAmongValid(t *testing.T) {
 	t.Parallel()
 	f := newSecurityFixture(t)
@@ -175,6 +341,15 @@ func TestCheckAPI_AllSlotsInUse(t *testing.T) {
 	}
 	if got := header.Get("Retry-After"); got != "1" {
 		t.Errorf("Retry-After = %q, want 1", got)
+	}
+	var problem struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(respBody, &problem); err != nil {
+		t.Fatalf("decode problem: %v: %s", err, respBody)
+	}
+	if problem.Type != "urn:cvert:error:check_busy" {
+		t.Errorf("type = %q, want urn:cvert:error:check_busy", problem.Type)
 	}
 	// The body is read and checked before a slot is taken.
 	if status, _, respBody := doCheck(t, f, f.keys["viewer"], f.orgID, `{"items":[`); status != http.StatusBadRequest {
@@ -324,10 +499,7 @@ func TestCheckAPI_CancelledContext(t *testing.T) {
 // store tests show ReadCheckCandidates returns ErrCandidateLimit; reaching it
 // through the handler would take 200,000 stored rows.
 func TestWriteCheckFailure(t *testing.T) {
-	var logs bytes.Buffer
-	orig := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(orig) })
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
 
 	live := t.Context()
 	cancelled, cancel := context.WithCancel(t.Context())
@@ -347,15 +519,16 @@ func TestWriteCheckFailure(t *testing.T) {
 			http.StatusUnprocessableEntity, problemTypeCandidateLimit, false},
 		{"request limit after the context ended", cancelled, fmt.Errorf("read: %w", store.ErrCandidateLimit),
 			http.StatusUnprocessableEntity, problemTypeCandidateLimit, false},
-		{"cancelled", cancelled, context.Canceled, http.StatusServiceUnavailable, "", false},
+		{"cancelled", cancelled, context.Canceled, http.StatusServiceUnavailable, "urn:cvert:error:check_time_limit", false},
 		{"driver error after cancellation", cancelled, errors.New("pq: canceling statement due to user request"),
-			http.StatusServiceUnavailable, "", false},
-		{"30-second limit", expired, fmt.Errorf("read: %w", context.DeadlineExceeded), http.StatusServiceUnavailable, "", false},
+			http.StatusServiceUnavailable, "urn:cvert:error:check_time_limit", false},
+		{"30-second limit", expired, fmt.Errorf("read: %w", context.DeadlineExceeded), http.StatusServiceUnavailable,
+			"urn:cvert:error:check_time_limit", false},
 		// DB_STATEMENT_TIMEOUT_MS (14 s by default) is shorter than the check's own
 		// limit, so PostgreSQL can cancel a lookup while the context is still live.
 		{"statement timeout", live, fmt.Errorf("read check candidates: cpe: %w",
 			&pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout"}),
-			http.StatusServiceUnavailable, "", false},
+			http.StatusServiceUnavailable, "urn:cvert:error:check_time_limit", false},
 		{"other error", live, errors.New("connection refused"), http.StatusInternalServerError, "", true},
 	}
 	for _, tc := range tests {
@@ -385,6 +558,25 @@ func TestWriteCheckFailure(t *testing.T) {
 			// detail names neither.
 			if tc.want == http.StatusServiceUnavailable && strings.ContainsAny(problem.Detail, "0123456789") {
 				t.Errorf("detail %q states a time limit", problem.Detail)
+			}
+			// The limit counts rows and bytes of row data, so the detail names both.
+			if tc.wantType == problemTypeCandidateLimit &&
+				(!strings.Contains(problem.Detail, "rows") || !strings.Contains(problem.Detail, "bytes")) {
+				t.Errorf("detail %q does not name both the row and the byte limit", problem.Detail)
+			}
+			// As the guide and the declared 503 say: split the items, never send
+			// the same request again, and a single item that still fails stays
+			// unanswered.
+			if tc.wantType == problemTypeCheckTimeLimit {
+				for _, want := range []string{"split the items over several requests", "not the same request again", "a request of one item",
+					"leaves that item unanswered", "nothing was answered"} {
+					if !strings.Contains(problem.Detail, want) {
+						t.Errorf("detail %q does not say %q", problem.Detail, want)
+					}
+				}
+				if strings.Contains(problem.Detail, "retry") {
+					t.Errorf("detail %q tells the caller to retry", problem.Detail)
+				}
 			}
 			if logged := strings.Contains(logs.String(), tc.err.Error()); logged != tc.wantLog {
 				t.Errorf("error logged = %v, want %v: %s", logged, tc.wantLog, logs.String())
@@ -463,14 +655,37 @@ func TestCheckAPI_ReturnsResults(t *testing.T) {
 	}
 }
 
+// TestCheckAPI_LongEcosystemIsNotReadAsNotAffected: an entry whose ecosystem is too long
+// to store may cover the version asked about, so beside a range that excludes the version
+// the answer is "cannot evaluate", not "not affected". It replaces the default logger,
+// so it does not run in parallel.
+func TestCheckAPI_LongEcosystemIsNotReadAsNotAffected(t *testing.T) {
+	testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	f := newSecurityFixture(t)
+	fixedIn := func(ecosystem, fixed string) feed.AffectedPackage {
+		return feed.AffectedPackage{Ecosystem: ecosystem, PackageName: "openssl", RangeType: "ECOSYSTEM", Introduced: "0", Fixed: fixed}
+	}
+	if err := merge.Ingest(t.Context(), f.db.Store, feed.CanonicalPatch{
+		CVEID: "CVE-2026-90011", SourceID: "DSA-90011-1", Status: "published",
+		AffectedPackages: []feed.AffectedPackage{
+			fixedIn("Debian:12", "3.0.1-1"),
+			fixedIn("Debian:12:"+testutil.RandomText(t, 4096, 'a', 26), "9.0-1"),
+		},
+	}, "osv"); err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+
+	results := mustCheck(t, f, `{"items":[{"ecosystem":"Debian:12","name":"openssl","version":"3.0.2-1"}]}`)
+	if got := results.Results[0]; got.Status != check.StatusCannotEvaluate || got.Counts.CannotEvaluate != 1 {
+		t.Errorf("status %q, counts %+v; want cannot_evaluate by one advisory", got.Status, got.Counts)
+	}
+}
+
 // TestCheckAPI_DoesNotLogItems: the items describe what an org runs, so no log
 // line may hold them, whatever the request's outcome. It replaces the default
 // logger, so it does not run in parallel.
 func TestCheckAPI_DoesNotLogItems(t *testing.T) {
-	var logs bytes.Buffer
-	orig := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	t.Cleanup(func() { slog.SetDefault(orig) })
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, &slog.HandlerOptions{Level: slog.LevelDebug})
 	f := newSecurityFixture(t)
 
 	const marker = "zzprivate"
@@ -506,6 +721,63 @@ func TestOpenAPISpec_CheckItemsCapMatchesHandler(t *testing.T) {
 	}
 }
 
+// TestOpenAPISpec_CheckEPSSThresholdBoundsMatchHandler ties the published bounds
+// of epss_threshold to the range the handler validates by hand (greater than 0,
+// at most 1; TestCheckAPI_EPSSThreshold covers both ends).
+func TestOpenAPISpec_CheckEPSSThresholdBoundsMatchHandler(t *testing.T) {
+	t.Parallel()
+	spec := fetchSpec(t, newOpenAPITestHandler(t), "/api/v1/openapi.json")
+	schemas := spec["components"].(map[string]any)["schemas"].(map[string]any)
+	threshold, ok := schemas["CheckRequest"].(map[string]any)["properties"].(map[string]any)["epss_threshold"].(map[string]any)
+	if !ok {
+		t.Fatal("CheckRequest has no epss_threshold property")
+	}
+	if got := threshold["exclusiveMinimum"]; got != float64(0) {
+		t.Errorf("spec exclusiveMinimum = %v, want 0", got)
+	}
+	if got := threshold["maximum"]; got != float64(1) {
+		t.Errorf("spec maximum = %v, want 1", got)
+	}
+}
+
+// TestOpenAPISpec_CheckTargetBounds ties the published bounds of the target to
+// the code: target_id's length to the rule validTargetID applies, and the
+// records' maxItems to the records one target can match, the CVE record and one
+// distro tracker record per prefix (check.TrackerIDsFor). A prefix added to the
+// tracker list without the bound fails here.
+func TestOpenAPISpec_CheckTargetBounds(t *testing.T) {
+	t.Parallel()
+	spec := fetchSpec(t, newOpenAPITestHandler(t), "/api/v1/openapi.json")
+	schemas := spec["components"].(map[string]any)["schemas"].(map[string]any)
+	targetID, ok := schemas["CheckRequest"].(map[string]any)["properties"].(map[string]any)["target_id"].(map[string]any)
+	if !ok {
+		t.Fatal("CheckRequest has no target_id property")
+	}
+	if targetID["minLength"] != float64(1) || targetID["maxLength"] != float64(maxTargetIDLen) {
+		t.Errorf("target_id minLength %v, maxLength %v; want 1, %d", targetID["minLength"], targetID["maxLength"], maxTargetIDLen)
+	}
+	if required, _ := schemas["CheckRequest"].(map[string]any)["required"].([]any); slices.Contains(required, any("target_id")) {
+		t.Errorf("CheckRequest required = %v, want target_id optional", required)
+	}
+	// The handler reads a null target_id as none requested, so the schema allows it.
+	if types, _ := targetID["type"].([]any); !slices.Contains(types, any("string")) || !slices.Contains(types, any("null")) {
+		t.Errorf("target_id type = %v, want [string null]", targetID["type"])
+	}
+	records, ok := schemas["CheckTarget"].(map[string]any)["properties"].(map[string]any)["records"].(map[string]any)
+	if !ok {
+		t.Fatal("CheckTarget has no records property")
+	}
+	matching := len(check.TrackerIDsFor("CVE-2026-109618")) + 1
+	if records["maxItems"] != float64(matching) {
+		t.Errorf("records maxItems = %v; a CVE target matches its own record and %d tracker records, %d in all",
+			records["maxItems"], matching-1, matching)
+	}
+	result := schemas["CheckItemResult"].(map[string]any)
+	if required, _ := result["required"].([]any); slices.Contains(required, any("target")) {
+		t.Errorf("CheckItemResult required = %v, want target optional: it is absent when no target was requested", required)
+	}
+}
+
 // TestCheckResponseTypesMatchResults: the handler writes check.Results, and the
 // spec documents CheckResults. A value written through either must read back
 // through the other as the same JSON, so neither can gain, lose or change the
@@ -522,6 +794,8 @@ func TestCheckResponseTypesMatchResults(t *testing.T) {
 			Component:  &check.Component{},
 			Advisories: []check.Advisory{{MatchedRanges: []check.MatchedRange{{}}}},
 			Error:      &check.ItemError{},
+		}, {
+			Target: &check.Target{Records: []check.TargetRecord{{}}},
 		}},
 	}
 	sparseAPI := CheckResults{
@@ -530,6 +804,8 @@ func TestCheckResponseTypesMatchResults(t *testing.T) {
 			Component:  &CheckComponent{},
 			Advisories: []CheckAdvisory{{MatchedRanges: []CheckMatchedRange{{}}}},
 			Error:      &CheckItemError{},
+		}, {
+			Target: &CheckTarget{Records: []CheckTargetRecord{{}}},
 		}},
 	}
 

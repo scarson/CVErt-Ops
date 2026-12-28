@@ -36,12 +36,12 @@ type recheckFixture struct {
 func newRecheckFixture(t *testing.T) *recheckFixture {
 	t.Helper()
 	tdb := testutil.NewTestDB(t)
-	dispatcher := &mockDispatcher{}
+	dispatcher := newMockDispatcher(t, tdb)
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
 	evaluator := alert.New(tdb.AppStore.DB(), tdb.AppStore, alert.NewRuleCache(), log, 0)
 	evaluator.SetDispatcher(dispatcher)
 	return &recheckFixture{
-		tdb: tdb, db: tdb.DB(), orgID: createTestOrg(t, tdb.DB()),
+		tdb: tdb, db: tdb.DB(), orgID: tdb.MustCreateOrg(t, context.Background(), "alert evaluator").ID,
 		evaluator: evaluator, dispatcher: dispatcher,
 	}
 }
@@ -342,6 +342,7 @@ func TestRecheck_NullStoredHashRechecksOnceWithoutDuplicate(t *testing.T) {
 // TestRecheck_LateBindingProductRuleMatchesNewID: after a native advisory ID is promoted
 // to its CVE ID, the CNA rows are under the new ID and a product rule matches it.
 func TestRecheck_LateBindingProductRuleMatchesNewID(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newRecheckFixture(t)
 	const native, cveID = "GHSA-recheck-move", "CVE-2026-32006"
@@ -384,5 +385,41 @@ func TestRecheck_LateBindingProductRuleMatchesNewID(t *testing.T) {
 	}
 	if n := countAlertEvents(t, f.db, newRule.ID, cveID); n != 1 {
 		t.Errorf("new product rule: %d events under %s, want 1", n, cveID)
+	}
+}
+
+// TestRecheck_MSRCProductNamesMatchProductConditions: a product MSRC names matches an
+// affected.cpe_product condition with that product's CPE name, although MSRC sends no
+// CPE. A CVE whose own record names Microsoft is matched on that record.
+func TestRecheck_MSRCProductNamesMatchProductConditions(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newRecheckFixture(t)
+	const cveID = "CVE-2026-21510"
+	product := func(name string) string {
+		return `[{"field":"affected.cpe_product","operator":"eq","value":"` + name + `"}]`
+	}
+	server2022 := f.activeRule(t, ctx, product("microsoft:windows_server_2022"))
+	// The CVE affects no product of these exact names: longer names that start with one,
+	// such as "Windows 10 Version 1607", are other products.
+	unnamed := make(map[string]uuid.UUID)
+	for _, name := range []string{"microsoft:windows_server_2008", "microsoft:windows_10", "microsoft:windows_server"} {
+		unnamed[name] = f.activeRule(t, ctx, product(name)).ID
+	}
+
+	for _, source := range []string{"msrc", "mitre"} {
+		f.mergeAndEvaluate(t, ctx, f.tdb.Store, testutil.GoldenPatch(t, source, cveID), source)
+		hashes, err := f.tdb.GetCVEChangeHashes(ctx, cveID)
+		if err != nil {
+			t.Fatalf("GetCVEChangeHashes: %v", err)
+		}
+		if n := countAlertEventsAt(t, f.db, server2022.ID, cveID, hashes.Material); n != 1 {
+			t.Errorf("after %s: Windows Server 2022 rule has %d events, want 1", source, n)
+		}
+		for name, ruleID := range unnamed {
+			if n := countAlertEvents(t, f.db, ruleID, cveID); n != 0 {
+				t.Errorf("after %s: %s rule has %d events, want none", source, name, n)
+			}
+		}
 	}
 }

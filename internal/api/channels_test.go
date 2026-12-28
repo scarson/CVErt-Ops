@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -18,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/notify"
+	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -263,6 +265,18 @@ func TestPatchChannel_PartialUpdate(t *testing.T) {
 	}
 }
 
+// wantInUseDetail fails the test unless resp's problem detail is want.
+func wantInUseDetail(t *testing.T, resp *http.Response, want string) {
+	t.Helper()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read problem: %v", err)
+	}
+	if _, detail := problemDetail(t, body); detail != want {
+		t.Errorf("detail = %q, want %q", detail, want)
+	}
+}
+
 // TestDeleteChannel_409IfActiveRuleBound verifies that deleting a channel with an active
 // bound rule returns 409.
 func TestDeleteChannel_409IfActiveRuleBound(t *testing.T) {
@@ -296,14 +310,15 @@ func TestDeleteChannel_409IfActiveRuleBound(t *testing.T) {
 		t.Fatalf("create alert rule: got %d, want 202", createRuleResp.StatusCode)
 	}
 	var createdRule struct {
-		ID string `json:"id"`
+		ID   string `json:"id"`
+		Name string `json:"name"`
 	}
 	if err := json.NewDecoder(createRuleResp.Body).Decode(&createdRule); err != nil {
 		t.Fatalf("decode create rule: %v", err)
 	}
 
 	// Bind the channel to the rule via store (simulates the binding management API).
-	if err := db.BindChannelToRule(ctx,
+	if _, err := db.BindChannelToRule(ctx,
 		mustParseUUID(t, createdRule.ID),
 		mustParseUUID(t, createdChan.ID),
 		mustParseUUID(t, aliceReg.OrgID),
@@ -317,6 +332,7 @@ func TestDeleteChannel_409IfActiveRuleBound(t *testing.T) {
 	if delResp.StatusCode != http.StatusConflict {
 		t.Fatalf("delete with active bound rule: got %d, want 409", delResp.StatusCode)
 	}
+	wantInUseDetail(t, delResp, `channel is used by alert rule "`+createdRule.Name+`"`)
 }
 
 // TestDeleteChannel_SoftDeleteSucceeds verifies that a channel with no active bound rules
@@ -486,7 +502,9 @@ func TestValidateWebhookURL(t *testing.T) {
 	valid := []string{
 		"https://example.com/hook",
 		"http://example.com/hook",
-		"https://hooks.example.com:8443/path?foo=bar",
+		"https://hooks.example.com:443/path?foo=bar",
+		"https://hooks.example.com:80/hook",
+		"http://1.1.1.1/hook",
 	}
 	for _, u := range valid {
 		if err := validateWebhookURL(u, notify.PrivateDestinations{}); err != nil {
@@ -512,6 +530,9 @@ func TestValidateWebhookURL(t *testing.T) {
 		{"http://192.168.99.1/hook", "RFC1918 192.168/16"},
 		{"http://169.254.100.200/hook", "link-local"},
 		{"http://0.0.0.0/hook", "unspecified"},
+		{"https://hooks.example.com:8443/path", "a port other than 80 and 443"},
+		{"http://100.64.0.1/hook", "shared address space"},
+		{"http://[2606:4700::1111]/hook", "IPv6 address"},
 	}
 	for _, tc := range invalid {
 		if err := validateWebhookURL(tc.url, notify.PrivateDestinations{}); err == nil {
@@ -539,10 +560,64 @@ func TestValidateWebhookURL_PrivateDestinations(t *testing.T) {
 		}
 	}
 
-	for _, u := range []string{"https://other.internal/hook", "http://10.0.0.6/hook", "http://localhost/hook", "ftp://ntfy.internal/hook"} {
+	for _, u := range []string{"https://other.internal/hook", "http://10.0.0.6/hook", "http://localhost/hook", "ftp://ntfy.internal/hook",
+		"https://ntfy.internal:8443/alerts", "http://10.0.0.5:9000/hook", "https://hooks.example.com:8080/hook"} {
 		if err := validateWebhookURL(u, dests); err == nil {
-			t.Errorf("validateWebhookURL(%q) = nil, want error: not listed or bad scheme", u)
+			t.Errorf("validateWebhookURL(%q) = nil, want error: not listed, bad scheme or port", u)
 		}
+	}
+}
+
+// TestChannel_PortTheSenderRefuses covers a webhook URL on a listed host with a port that
+// WEBHOOK_PRIVATE_PORTS does not list: create and update refuse it at the URL field. A
+// channel stored with such a URL can still be renamed.
+func TestChannel_PortTheSenderRefuses(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	ts := newPrivateDestServer(t, db, "ntfy.example.test", "10.0.0.0/8", "8443")
+	reg := doRegister(t, ctx, ts, "admin@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "admin@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	token := cookieValue(loginResp, "access_token")
+	const (
+		allowed = `{"url":"https://ntfy.example.test:8443/alerts"}`
+		refused = `{"url":"https://ntfy.example.test:9000/alerts"}`
+	)
+	wantRefused := func(action string, resp *http.Response) {
+		t.Helper()
+		body := mustReadAll(t, resp.Body)
+		var problem struct {
+			Errors []struct{ Message, Location string }
+		}
+		if err := json.Unmarshal(body, &problem); err != nil {
+			t.Fatalf("%s: decode %s: %v", action, body, err)
+		}
+		const message = "webhook url: port 9000 is not allowed for this host; ports 80 and 443 are"
+		if resp.StatusCode != http.StatusUnprocessableEntity || len(problem.Errors) != 1 ||
+			problem.Errors[0].Location != "body.config.url" || problem.Errors[0].Message != message {
+			t.Errorf("%s: got %d %s, want 422 with %q at body.config.url", action, resp.StatusCode, body, message)
+		}
+	}
+
+	refusedCreate := doCreateChannel(t, ctx, ts, token, reg.OrgID, `{"name":"refused","type":"webhook","config":`+refused+`}`)
+	defer refusedCreate.Body.Close() //nolint:errcheck,gosec // G104
+	wantRefused("create", refusedCreate)
+	createResp := doCreateChannel(t, ctx, ts, token, reg.OrgID, `{"name":"allowed","type":"webhook","config":`+allowed+`}`)
+	defer createResp.Body.Close() //nolint:errcheck,gosec // G104
+	created := mustReadAll(t, createResp.Body)
+	if createResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create with a listed port: got %d %s, want 201", createResp.StatusCode, created)
+	}
+	refusedUpdate := doPatchChannel(t, ctx, ts, token, reg.OrgID, decodeID(t, created), `{"config":`+refused+`}`)
+	defer refusedUpdate.Body.Close() //nolint:errcheck,gosec // G104
+	wantRefused("update", refusedUpdate)
+
+	stored, _ := mustStoreChannel(t, db, ctx, uuid.MustParse(reg.OrgID), "stored", "webhook", json.RawMessage(refused))
+	renameResp := doPatchChannel(t, ctx, ts, token, reg.OrgID, stored.ID.String(), `{"name":"renamed"}`)
+	defer renameResp.Body.Close() //nolint:errcheck,gosec // G104
+	if renameResp.StatusCode != http.StatusOK {
+		t.Errorf("rename a stored channel: got %d %s, want 200", renameResp.StatusCode, mustReadAll(t, renameResp.Body))
 	}
 }
 
@@ -857,7 +932,8 @@ func TestDeleteChannel_409IfReportBound(t *testing.T) {
 		t.Fatalf("create report: got %d, want 201", createReportResp.StatusCode)
 	}
 	var createdReport struct {
-		ID string `json:"id"`
+		ID   string `json:"id"`
+		Name string `json:"name"`
 	}
 	if err := json.NewDecoder(createReportResp.Body).Decode(&createdReport); err != nil {
 		t.Fatalf("decode create report: %v", err)
@@ -873,6 +949,111 @@ func TestDeleteChannel_409IfReportBound(t *testing.T) {
 	defer delResp.Body.Close() //nolint:errcheck,gosec // G104
 	if delResp.StatusCode != http.StatusConflict {
 		t.Fatalf("delete with bound report: got %d, want 409", delResp.StatusCode)
+	}
+	wantInUseDetail(t, delResp, `channel is used by report "`+createdReport.Name+`"`)
+}
+
+// TestChannelInUseDetail checks the text for a channel that cannot be deleted: at most
+// five names, rules before reports, and how many more there are.
+func TestChannelInUseDetail(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name           string
+		rules, reports []string
+		want           string
+	}{
+		{"one rule", []string{"A"}, nil, `channel is used by alert rule "A"`},
+		{"two rules", []string{"A", "B"}, nil, `channel is used by alert rules "A", "B"`},
+		{"one report", nil, []string{"C"}, `channel is used by report "C"`},
+		{"rules and a report", []string{"A", "B"}, []string{"C"}, `channel is used by alert rules "A", "B" and report "C"`},
+		{"five", []string{"A", "B", "C"}, []string{"D", "E"}, `channel is used by alert rules "A", "B", "C" and reports "D", "E"`},
+		{"seven rules", []string{"A", "B", "C", "D", "E", "F", "G"}, nil, `channel is used by alert rules "A", "B", "C", "D", "E" and 2 more`},
+		{"cut within the reports", []string{"A", "B", "C", "D"}, []string{"E", "F", "G", "H"}, `channel is used by alert rules "A", "B", "C", "D" and report "E" and 3 more`},
+		{"reports past the limit", []string{"A", "B", "C", "D", "E"}, []string{"F"}, `channel is used by alert rules "A", "B", "C", "D", "E" and 1 more`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := channelInUseDetail(store.ActiveChannelBindings{RuleNames: tc.rules, ReportNames: tc.reports})
+			if got != tc.want {
+				t.Errorf("channelInUseDetail = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestDeleteChannel_NamesOnlyOwnOrgBindings deletes a channel of one org while another
+// org has rules of its own bound to its own channel: the refusal names only the rules of
+// the channel's org, and a draft rule does not block the delete.
+func TestDeleteChannel_NamesOnlyOwnOrgBindings(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	token := cookieValue(loginResp, "access_token")
+
+	// Creates an org with a channel, and a rule of the given status bound to it.
+	setup := func(name, status string) (orgID, channelID string, ruleID uuid.UUID) {
+		orgResp := doCreateOrg(t, ctx, ts, token, name)
+		defer orgResp.Body.Close() //nolint:errcheck,gosec // G104
+		var org struct {
+			OrgID string `json:"org_id"`
+		}
+		if err := json.NewDecoder(orgResp.Body).Decode(&org); err != nil {
+			t.Fatalf("decode create org: %v", err)
+		}
+		createResp := doCreateChannel(t, ctx, ts, token, org.OrgID, validChannelBody)
+		defer createResp.Body.Close() //nolint:errcheck,gosec // G104
+		var channel struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(createResp.Body).Decode(&channel); err != nil {
+			t.Fatalf("decode create channel: %v", err)
+		}
+		orgUUID := mustParseUUID(t, org.OrgID)
+		rule := db.MustCreateAlertRule(t, ctx, orgUUID, "Rule of "+name)
+		if err := db.SetAlertRuleStatus(ctx, orgUUID, rule.ID, status); err != nil {
+			t.Fatalf("SetAlertRuleStatus: %v", err)
+		}
+		if _, err := db.BindChannelToRule(ctx, rule.ID, mustParseUUID(t, channel.ID), orgUUID); err != nil {
+			t.Fatalf("BindChannelToRule: %v", err)
+		}
+		return org.OrgID, channel.ID, rule.ID
+	}
+	acmeOrg, acmeChannel, acmeRule := setup("Acme", "active")
+	globexOrg, globexChannel, _ := setup("Globex", "draft")
+
+	refused := doDeleteChannel(t, ctx, ts, token, acmeOrg, acmeChannel)
+	defer refused.Body.Close() //nolint:errcheck,gosec // G104
+	if refused.StatusCode != http.StatusConflict {
+		t.Fatalf("delete with an active rule: got %d, want 409", refused.StatusCode)
+	}
+	wantInUseDetail(t, refused, `channel is used by alert rule "Rule of Acme"`)
+
+	// A channel of another org is not found, whatever uses it.
+	foreign := doDeleteChannel(t, ctx, ts, token, globexOrg, acmeChannel)
+	defer foreign.Body.Close() //nolint:errcheck,gosec // G104
+	if foreign.StatusCode != http.StatusNotFound {
+		t.Errorf("delete of another org's channel: got %d, want 404", foreign.StatusCode)
+	}
+
+	// Neither a draft rule nor a disabled one blocks the delete.
+	draft := doDeleteChannel(t, ctx, ts, token, globexOrg, globexChannel)
+	defer draft.Body.Close() //nolint:errcheck,gosec // G104
+	if draft.StatusCode != http.StatusNoContent {
+		t.Errorf("delete with a draft rule: got %d, want 204", draft.StatusCode)
+	}
+	if err := db.SetAlertRuleStatus(ctx, mustParseUUID(t, acmeOrg), acmeRule, "disabled"); err != nil {
+		t.Fatalf("SetAlertRuleStatus(disabled): %v", err)
+	}
+	disabled := doDeleteChannel(t, ctx, ts, token, acmeOrg, acmeChannel)
+	defer disabled.Body.Close() //nolint:errcheck,gosec // G104
+	if disabled.StatusCode != http.StatusNoContent {
+		t.Errorf("delete with a disabled rule: got %d, want 204", disabled.StatusCode)
 	}
 }
 
@@ -1320,8 +1501,8 @@ func TestTestChannel_EmailNoSMTP(t *testing.T) {
 	if result.Success {
 		t.Error("expected success=false when SMTP is not configured")
 	}
-	if !strings.Contains(strings.ToLower(result.Error), "smtp") {
-		t.Errorf("error should mention SMTP, got: %q", result.Error)
+	if result.Error != notify.ErrNoMailServer.Error() {
+		t.Errorf("error = %q, want %q", result.Error, notify.ErrNoMailServer)
 	}
 }
 
@@ -1669,6 +1850,7 @@ func TestChannelConfig_ParseErrors(t *testing.T) {
 		headerNotString  = "custom_headers values must be strings"
 		headersNotObject = "custom_headers must be an object of header names to strings"
 		noRecipients     = "email config must include a recipients array"
+		badFormat        = "webhook format must be 'json', 'slack' or 'teams'"
 	)
 	unexpected := validation.MsgUnexpectedProperty
 	cases := []struct {
@@ -1687,7 +1869,7 @@ func TestChannelConfig_ParseErrors(t *testing.T) {
 		{"webhook header name not a token", "webhook", `{"url":"https://h.example/x","custom_headers":{"X A":"v"}}`, false, "body.config.custom_headers.X A", "custom_headers name is not a valid header name", 0, false},
 		{"webhook header name empty", "webhook", `{"url":"https://h.example/x","custom_headers":{"":"v"}}`, false, "body.config.custom_headers", "custom_headers name is not a valid header name", 0, false},
 		{"webhook header value with CRLF", "webhook", `{"url":"https://h.example/x","custom_headers":{"X-A":"a\r\nX-B: b"}}`, false, "body.config.custom_headers.X-A", "custom_headers value contains a control character", 0, false},
-		{"webhook header value with NUL", "webhook", `{"url":"https://h.example/x","custom_headers":{"X-A":"a\u0000b"}}`, false, "body.config.custom_headers.X-A", "custom_headers value contains a control character", 0, false},
+		{"webhook header value with NUL", "webhook", `{"url":"https://h.example/x","custom_headers":{"X-A":"a\u0000b"}}`, false, "body.config.custom_headers.X-A", "X-A must not hold a NUL character", 0, false},
 		{"webhook reserved header", "webhook", `{"url":"https://h.example/x","custom_headers":{"content-type":"text/plain"}}`, false, "body.config.custom_headers.content-type", "custom_headers cannot set Content-Type", 0, false},
 		{"webhook header names differ only in case", "webhook", `{"url":"https://h.example/x","custom_headers":{"X-A":"1","x-a":"2"}}`, false, "body.config.custom_headers.x-a", "custom_headers names must differ by more than letter case", 0, false},
 		{"email recipients empty", "email", `{"recipients":[]}`, false, "body.config.recipients", "email config must include at least one recipient", 0, false},
@@ -1701,6 +1883,14 @@ func TestChannelConfig_ParseErrors(t *testing.T) {
 		{"webhook headers not an object", "webhook", `{"url":"https://h.example/x","custom_headers":"x"}`, false, "body.config.custom_headers", headersNotObject, 0, false},
 		{"webhook url not a string", "webhook", `{"url":1}`, false, "body.config.url", noURL, 0, false},
 		{"webhook url null", "webhook", `{"url":null}`, false, "body.config.url", noURL, 0, false},
+		{"webhook format unknown", "webhook", `{"url":"https://h.example/x","format":"discord"}`, false, "body.config.format", badFormat, 0, false},
+		{"webhook format in another case", "webhook", `{"url":"https://h.example/x","format":"Slack"}`, false, "body.config.format", badFormat, 0, false},
+		{"webhook format key in another case", "webhook", `{"url":"https://h.example/x","Format":"slack"}`, false, "body.config.Format", unexpected, 0, false},
+		{"webhook format null", "webhook", `{"url":"https://h.example/x","format":null}`, false, "body.config.format", badFormat, 0, false},
+		{"webhook format empty", "webhook", `{"url":"https://h.example/x","format":""}`, false, "body.config.format", badFormat, 0, false},
+		{"webhook format empty on a slack url", "webhook", `{"url":"https://hooks.slack.com/services/T/B/x","format":""}`, false, "body.config.format", badFormat, 0, false},
+		{"webhook format not a string", "webhook", `{"url":"https://h.example/x","format":1}`, false, "body.config.format", badFormat, 0, false},
+		{"email format key", "email", `{"recipients":["a@example.com"],"format":"json"}`, false, "body.config.format", unexpected, 0, false},
 		{"webhook config null", "webhook", `null`, true, "body.config", notWebhookObject, 0, false},
 		{"webhook config array", "webhook", `[]`, false, "body.config", notWebhookObject, 0, false},
 		{"webhook config string", "webhook", `"x"`, false, "body.config", notWebhookObject, 0, false},
@@ -1830,7 +2020,7 @@ func TestTestEmailChannel_StoredConfigErrorNamesNoRecipient(t *testing.T) {
 		{`["secret-person@example.com"]`, "stored email config is invalid: email config must include a recipients array"},
 	}
 	for _, tc := range cases {
-		err := srv.testEmailChannel(context.Background(), json.RawMessage(tc.stored))
+		_, err := srv.testEmailChannel(context.Background(), json.RawMessage(tc.stored))
 		if err == nil || err.Error() != tc.wantErr {
 			t.Errorf("testEmailChannel(%s) = %v, want %q", tc.stored, err, tc.wantErr)
 		}
@@ -1838,6 +2028,384 @@ func TestTestEmailChannel_StoredConfigErrorNamesNoRecipient(t *testing.T) {
 			t.Errorf("testEmailChannel(%s) error echoes a stored recipient: %v", tc.stored, err)
 		}
 	}
+}
+
+// storedWebhookSettings reads a channel's stored config as delivery decodes it.
+func storedWebhookSettings(t *testing.T, db *testutil.TestDB, channelID string) notify.WebhookSettings {
+	t.Helper()
+	row, err := db.GetNotificationChannelForDelivery(context.Background(), mustParseUUID(t, channelID))
+	if err != nil || row == nil {
+		t.Fatalf("load channel: row=%v err=%v", row, err)
+	}
+	settings, err := notify.ParseWebhookSettings(row.Config)
+	if err != nil {
+		t.Fatalf("parse stored config %s: %v", row.Config, err)
+	}
+	return settings
+}
+
+// decodeChannelConfig reads a channel response and returns its config.
+func decodeChannelConfig(t *testing.T, label string, resp *http.Response) map[string]any {
+	t.Helper()
+	var entry ChannelEntry
+	if err := json.NewDecoder(resp.Body).Decode(&entry); err != nil {
+		t.Fatalf("%s: decode response: %v", label, err)
+	}
+	var config map[string]any
+	if err := json.Unmarshal(entry.Config, &config); err != nil {
+		t.Fatalf("%s: decode config %s: %v", label, entry.Config, err)
+	}
+	return config
+}
+
+// TestValidateWebhookConfig_FormatKey checks that a format key sent with an empty
+// string is refused, while an omitted format is accepted (the API then sets one from
+// the url) and so are json, slack and teams.
+func TestValidateWebhookConfig_FormatKey(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		config  string
+		refused bool
+	}{
+		{`{"url":"https://h.example/x","format":""}`, true},
+		{`{"url":"https://hooks.slack.com/services/T/B/x","format":""}`, true},
+		{`{"url":"https://h.example/x"}`, false},
+		{`{"url":"https://h.example/x","format":"json"}`, false},
+		{`{"url":"https://h.example/x","format":"slack"}`, false},
+		{`{"url":"https://h.example/x","format":"teams"}`, false},
+		{`{"url":"https://h.example/x","format":"Teams"}`, true},
+	}
+	for _, tc := range cases {
+		detail := validateWebhookConfig(json.RawMessage(tc.config), notify.PrivateDestinations{})
+		switch {
+		case tc.refused && (detail == nil || detail.Location != "body.config.format" || detail.Message != notify.ErrWebhookFormat.Error()):
+			t.Errorf("validateWebhookConfig(%s) = %+v, want %q at body.config.format", tc.config, detail, notify.ErrWebhookFormat)
+		case !tc.refused && detail != nil:
+			t.Errorf("validateWebhookConfig(%s) = %+v, want nil", tc.config, detail)
+		}
+	}
+}
+
+// TestValidateWebhookConfig_PowerAutomateHostNeedsFormat checks that a config for a
+// Power Automate host is refused at body.config.format when it has no format, and
+// accepted with either format such a flow can read. Hosts that only resemble one keep
+// the default.
+func TestValidateWebhookConfig_PowerAutomateHostNeedsFormat(t *testing.T) {
+	t.Parallel()
+	const wantMessage = "format is required for a Power Automate URL: use 'teams' for a Teams workflow, or 'json' for a flow that reads the CVErt Ops JSON body"
+	cases := []struct {
+		url      string
+		required bool
+	}{
+		{"https://prod-01.westus.logic.azure.com:443/workflows/x", true},
+		{"https://abc.01.environment.api.powerplatform.com/powerautomate/x", true},
+		{"https://PROD-01.WestUS.Logic.Azure.COM.:443/workflows/x", true},
+		{"https://ABC.01.environment.API.PowerPlatform.com./powerautomate/x", true},
+		{"https://evil-logic.azure.com/x", false},
+		{"https://logic.azure.com.example.com/x", false},
+		{"https://example.com/x.logic.azure.com", false},
+		{"https://evilapi.powerplatform.com/x", false},
+	}
+	for _, tc := range cases {
+		detail := validateWebhookConfig(json.RawMessage(`{"url":"`+tc.url+`"}`), notify.PrivateDestinations{})
+		switch {
+		case tc.required && (detail == nil || detail.Location != "body.config.format" || detail.Message != wantMessage):
+			t.Errorf("%s without a format: got %+v, want %q at body.config.format", tc.url, detail, wantMessage)
+		case tc.required && detail.Value != nil:
+			t.Errorf("%s: the detail carries a value, %v", tc.url, detail.Value)
+		case !tc.required && detail != nil:
+			t.Errorf("%s without a format: got %+v, want nil", tc.url, detail)
+		}
+		for _, format := range []string{"json", "teams"} {
+			if detail := validateWebhookConfig(json.RawMessage(`{"url":"`+tc.url+`","format":"`+format+`"}`), notify.PrivateDestinations{}); detail != nil {
+				t.Errorf("%s with format %s: got %+v, want nil", tc.url, format, detail)
+			}
+		}
+	}
+}
+
+// TestCreateChannel_WebhookFormat checks that create stores a webhook format:
+// one the caller sent is kept, and a config without one is given slack when the
+// url's host is hooks.slack.com and json otherwise. The response shows the
+// format unmasked and the url masked.
+func TestCreateChannel_WebhookFormat(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	reg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	token := cookieValue(loginResp, "access_token")
+	// Enterprise tier gives a request burst well above the requests this test makes.
+	if err := db.UpdateOrgTier(ctx, mustParseUUID(t, reg.OrgID), "enterprise"); err != nil {
+		t.Fatalf("set enterprise tier: %v", err)
+	}
+
+	const (
+		slackURL = "https://hooks.slack.com/services/T0000/B0000/slack-path-secret"
+		teamsURL = "https://abc.01.environment.api.powerplatform.com:443/powerautomate/automations/direct/workflows/x/triggers/manual/paths/invoke?api-version=1&sig=teams-signature-secret"
+	)
+	cases := []struct {
+		desc       string
+		config     string
+		wantFormat string
+		wantURL    string // the masked url in the response
+		wantStored string // the url delivery reads
+	}{
+		{"slack host, no format", `{"url":"` + slackURL + `"}`, "slack", "https://hooks.slack.com/***", slackURL},
+		{"slack host in another case, no format", `{"url":"https://HOOKS.Slack.com/services/T/B/x"}`, "slack", "https://HOOKS.Slack.com/***", "https://HOOKS.Slack.com/services/T/B/x"},
+		{"slack host with a port, no format", `{"url":"https://hooks.slack.com:443/services/T/B/x"}`, "slack", "https://hooks.slack.com:443/***", "https://hooks.slack.com:443/services/T/B/x"},
+		{"other host, no format", `{"url":"https://example.com/hook"}`, "json", "https://example.com/***", "https://example.com/hook"},
+		{"slack subdomain, no format", `{"url":"https://x.hooks.slack.com/services/T/B/x"}`, "json", "https://x.hooks.slack.com/***", "https://x.hooks.slack.com/services/T/B/x"},
+		{"slack name as a prefix, no format", `{"url":"https://hooks.slack.com.example.net/x"}`, "json", "https://hooks.slack.com.example.net/***", "https://hooks.slack.com.example.net/x"},
+		{"slack host, explicit json", `{"url":"` + slackURL + `","format":"json"}`, "json", "https://hooks.slack.com/***", slackURL},
+		{"other host, explicit slack", `{"url":"https://example.com/hook","format":"slack"}`, "slack", "https://example.com/***", "https://example.com/hook"},
+		{"power automate host, explicit teams", `{"url":"` + teamsURL + `","format":"teams"}`, "teams", "https://abc.01.environment.api.powerplatform.com:443/***", teamsURL},
+		{"power automate host, explicit json", `{"url":"` + teamsURL + `","format":"json"}`, "json", "https://abc.01.environment.api.powerplatform.com:443/***", teamsURL},
+		{"other host, explicit teams", `{"url":"https://example.com/hook","format":"teams"}`, "teams", "https://example.com/***", "https://example.com/hook"},
+		{"power automate name inside another host, no format", `{"url":"https://logic.azure.com.example.com/x"}`, "json", "https://logic.azure.com.example.com/***", "https://logic.azure.com.example.com/x"},
+		{"slack with custom headers", `{"url":"` + slackURL + `","format":"slack","custom_headers":{"X-Team":"secops"}}`, "slack", "https://hooks.slack.com/***", slackURL},
+		{"custom headers, no format", `{"url":"https://example.com/hook","custom_headers":{"X-Team":"secops","X-Mixed":"a<b>&c \"q\" café é"}}`, "json", "https://example.com/***", "https://example.com/hook"},
+	}
+	// Header values the cases send, which the stored config must hold unchanged.
+	wantHeaders := map[string]string{"X-Team": "secops", "X-Mixed": "a<b>&c \"q\" café é"}
+	for i, tc := range cases {
+		t.Run(tc.desc, func(t *testing.T) {
+			body := fmt.Sprintf(`{"name":"Format %d","type":"webhook","config":%s}`, i, tc.config)
+			resp := doCreateChannel(t, ctx, ts, token, reg.OrgID, body)
+			defer resp.Body.Close() //nolint:errcheck,gosec // G104
+			var created struct {
+				ID     string          `json:"id"`
+				Config json.RawMessage `json:"config"`
+			}
+			decodeCreated(t, resp, &created)
+			var config map[string]any
+			if err := json.Unmarshal(created.Config, &config); err != nil {
+				t.Fatalf("decode config %s: %v", created.Config, err)
+			}
+			if config["format"] != tc.wantFormat {
+				t.Errorf("response format = %v, want %q", config["format"], tc.wantFormat)
+			}
+			if config["url"] != tc.wantURL {
+				t.Errorf("response url = %v, want %q", config["url"], tc.wantURL)
+			}
+
+			stored := storedWebhookSettings(t, db, created.ID)
+			if stored.Format != tc.wantFormat {
+				t.Errorf("stored format = %q, want %q", stored.Format, tc.wantFormat)
+			}
+			if stored.URL != tc.wantStored {
+				t.Errorf("stored url = %q, want %q", stored.URL, tc.wantStored)
+			}
+			for name, want := range wantHeaders {
+				if strings.Contains(tc.config, `"`+name+`"`) && stored.CustomHeaders[name] != want {
+					t.Errorf("stored %s = %q, want %q", name, stored.CustomHeaders[name], want)
+				}
+			}
+		})
+	}
+}
+
+// TestChannelWebhookFormat_ReadAndPatch checks that GET shows the stored format
+// with the url masked, that a PATCH sending back the masked url with only the
+// format changed keeps the stored url, that a PATCH config without format is
+// given the format its url implies, and that the audit record shows the format.
+func TestChannelWebhookFormat_ReadAndPatch(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts, aw := newAuditServer(t, db)
+
+	reg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	token := cookieValue(loginResp, "access_token")
+
+	const (
+		slackURL  = "https://hooks.slack.com/services/T0000/B0000/slack-path-secret"
+		maskedURL = "https://hooks.slack.com/***"
+	)
+	createResp := doCreateChannel(t, ctx, ts, token, reg.OrgID, `{"name":"Slack","type":"webhook","config":{"url":"`+slackURL+`"}}`)
+	defer createResp.Body.Close() //nolint:errcheck,gosec // G104
+	var created struct {
+		ID string `json:"id"`
+	}
+	decodeCreated(t, createResp, &created)
+
+	aw.Flush()
+	entry := findAuditEntry(t, db, mustParseUUID(t, reg.OrgID), "channel", "create")
+	if entry == nil {
+		t.Fatal("no audit entry for channel create")
+	}
+	var auditState map[string]any
+	if err := json.Unmarshal(entry.NewState, &auditState); err != nil {
+		t.Fatalf("decode audit new_state: %v", err)
+	}
+	if auditState["format"] != "slack" {
+		t.Errorf("audit new_state format = %v, want slack: %s", auditState["format"], entry.NewState)
+	}
+	if strings.Contains(string(entry.NewState), "slack-path-secret") {
+		t.Errorf("audit new_state exposes the url path: %s", entry.NewState)
+	}
+
+	getResp := doGetChannel(t, ctx, ts, token, reg.OrgID, created.ID)
+	defer getResp.Body.Close() //nolint:errcheck,gosec // G104
+	if getResp.StatusCode != http.StatusOK {
+		t.Fatalf("get: got %d, want 200", getResp.StatusCode)
+	}
+	got := decodeChannelConfig(t, "get", getResp)
+	if got["format"] != "slack" || got["url"] != maskedURL {
+		t.Errorf("get config = %v, want format slack and url %s", got, maskedURL)
+	}
+
+	patches := []struct {
+		desc       string
+		config     string
+		wantFormat string
+	}{
+		{"change only format", `{"url":"` + maskedURL + `","format":"json"}`, "json"},
+		{"omit format", `{"url":"` + maskedURL + `"}`, "slack"},
+	}
+	// The subtests run in order: each PATCH starts from the config the one before stored.
+	for _, p := range patches {
+		t.Run(p.desc, func(t *testing.T) {
+			patchResp := doPatchChannel(t, ctx, ts, token, reg.OrgID, created.ID, `{"config":`+p.config+`}`)
+			defer patchResp.Body.Close() //nolint:errcheck,gosec // G104
+			if patchResp.StatusCode != http.StatusOK {
+				t.Fatalf("patch got %d, want 200", patchResp.StatusCode)
+			}
+			patched := decodeChannelConfig(t, "patch", patchResp)
+			if patched["format"] != p.wantFormat || patched["url"] != maskedURL {
+				t.Errorf("patch config = %v, want format %s and url %s", patched, p.wantFormat, maskedURL)
+			}
+			stored := storedWebhookSettings(t, db, created.ID)
+			if stored.Format != p.wantFormat || stored.URL != slackURL {
+				t.Errorf("stored {format %q, url %q}, want {format %q, url %q}", stored.Format, stored.URL, p.wantFormat, slackURL)
+			}
+
+			reread := doGetChannel(t, ctx, ts, token, reg.OrgID, created.ID)
+			defer reread.Body.Close() //nolint:errcheck,gosec // G104
+			rereadConfig := decodeChannelConfig(t, "get after patch", reread)
+			if rereadConfig["format"] != p.wantFormat || rereadConfig["url"] != maskedURL {
+				t.Errorf("get after patch = %v, want format %s and url %s", rereadConfig, p.wantFormat, maskedURL)
+			}
+		})
+	}
+}
+
+// TestChannelWebhookFormat_Teams checks that a Teams channel's format is shown in API
+// answers and in the audit record while the URL's signature is in neither, and that a
+// PATCH whose config leaves out the format of a Power Automate URL is refused and
+// changes nothing.
+func TestChannelWebhookFormat_Teams(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts, aw := newAuditServer(t, db)
+
+	reg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	token := cookieValue(loginResp, "access_token")
+
+	const (
+		teamsURL  = "https://prod-01.westus.logic.azure.com:443/workflows/x/triggers/manual/paths/invoke?sig=teams-signature-secret"
+		maskedURL = "https://prod-01.westus.logic.azure.com:443/***"
+	)
+	createResp := doCreateChannel(t, ctx, ts, token, reg.OrgID, `{"name":"Teams","type":"webhook","config":{"url":"`+teamsURL+`","format":"teams"}}`)
+	defer createResp.Body.Close() //nolint:errcheck,gosec // G104
+	var created struct {
+		ID string `json:"id"`
+	}
+	decodeCreated(t, createResp, &created)
+
+	aw.Flush()
+	entry := findAuditEntry(t, db, mustParseUUID(t, reg.OrgID), "channel", "create")
+	if entry == nil {
+		t.Fatal("no audit entry for channel create")
+	}
+	var auditState map[string]any
+	if err := json.Unmarshal(entry.NewState, &auditState); err != nil {
+		t.Fatalf("decode audit new_state: %v", err)
+	}
+	if auditState["format"] != "teams" || auditState["url"] != maskedURL {
+		t.Errorf("audit new_state = %s, want format teams and url %s", entry.NewState, maskedURL)
+	}
+
+	getResp := doGetChannel(t, ctx, ts, token, reg.OrgID, created.ID)
+	defer getResp.Body.Close() //nolint:errcheck,gosec // G104
+	got := decodeChannelConfig(t, "get", getResp)
+	if got["format"] != "teams" || got["url"] != maskedURL {
+		t.Errorf("get config = %v, want format teams and url %s", got, maskedURL)
+	}
+
+	for _, sent := range []string{maskedURL, "https://prod-02.westus.logic.azure.com/workflows/y"} {
+		patchResp := doPatchChannel(t, ctx, ts, token, reg.OrgID, created.ID, `{"config":{"url":"`+sent+`"}}`)
+		body, err := io.ReadAll(patchResp.Body)
+		patchResp.Body.Close() //nolint:errcheck,gosec // G104
+		if err != nil {
+			t.Fatalf("read patch response: %v", err)
+		}
+		if patchResp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(body), `"body.config.format"`) {
+			t.Errorf("patch to %s without format: got %d %s, want 422 at body.config.format", sent, patchResp.StatusCode, body)
+		}
+		if strings.Contains(string(body), "teams-signature-secret") {
+			t.Errorf("patch answer exposes the url's signature: %s", body)
+		}
+		if stored := storedWebhookSettings(t, db, created.ID); stored.Format != "teams" || stored.URL != teamsURL {
+			t.Errorf("stored {format %q, url %q}, want the created config", stored.Format, stored.URL)
+		}
+	}
+}
+
+// TestChannelEmailConfig_StoresNoFormat checks that create and PATCH of an
+// email channel store its config without a format key: format is webhook only.
+func TestChannelEmailConfig_StoresNoFormat(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	reg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	token := cookieValue(loginResp, "access_token")
+	// Enterprise tier enables email channels.
+	if err := db.UpdateOrgTier(ctx, mustParseUUID(t, reg.OrgID), "enterprise"); err != nil {
+		t.Fatalf("set enterprise tier: %v", err)
+	}
+
+	assertNoFormat := func(t *testing.T, label, channelID string) {
+		t.Helper()
+		row, err := db.GetNotificationChannelForDelivery(ctx, mustParseUUID(t, channelID))
+		if err != nil || row == nil {
+			t.Fatalf("%s: load channel: row=%v err=%v", label, row, err)
+		}
+		var stored map[string]any
+		if err := json.Unmarshal(row.Config, &stored); err != nil {
+			t.Fatalf("%s: decode stored config %s: %v", label, row.Config, err)
+		}
+		if _, ok := stored["format"]; ok {
+			t.Errorf("%s: stored email config has a format key: %s", label, row.Config)
+		}
+	}
+
+	createResp := doCreateChannel(t, ctx, ts, token, reg.OrgID, `{"name":"Mail","type":"email","config":{"recipients":["ops@example.com"]}}`)
+	defer createResp.Body.Close() //nolint:errcheck,gosec // G104
+	var created struct {
+		ID string `json:"id"`
+	}
+	decodeCreated(t, createResp, &created)
+	assertNoFormat(t, "create", created.ID)
+
+	patchResp := doPatchChannel(t, ctx, ts, token, reg.OrgID, created.ID, `{"config":{"recipients":["sec@example.com"]}}`)
+	defer patchResp.Body.Close() //nolint:errcheck,gosec // G104
+	if patchResp.StatusCode != http.StatusOK {
+		t.Fatalf("patch: got %d, want 200", patchResp.StatusCode)
+	}
+	assertNoFormat(t, "patch", created.ID)
 }
 
 // TestChannelConfigDoc_ListsReservedHeaders checks that the create and PATCH
@@ -1865,5 +2433,69 @@ func TestChannelConfigDoc_ListsReservedHeaders(t *testing.T) {
 				t.Errorf("%T Config doc does not list reserved header %q: %s", body, name, list)
 			}
 		}
+	}
+}
+
+// TestChannel_HasSecondarySecret follows a webhook channel through a rotation of its
+// signing secret and the clearing of the previous one, in every response that carries a
+// channel. An email channel has no signing secret.
+func TestChannel_HasSecondarySecret(t *testing.T) {
+	t.Parallel()
+	o := newOrgAPI(t)
+	hasSecondary := func(label string, raw []byte) any {
+		t.Helper()
+		var entry map[string]any
+		if err := json.Unmarshal(raw, &entry); err != nil {
+			t.Fatalf("%s: decode %s: %v", label, raw, err)
+		}
+		return entry["has_secondary_secret"]
+	}
+	channel := namedResources["channel"]
+	created := o.must(t, http.MethodPost, channel.path, channel.createBody("Hook"), http.StatusCreated)
+	if got := hasSecondary("create", created); got != false {
+		t.Errorf("create: has_secondary_secret = %v, want false", got)
+	}
+	id := decodeID(t, created)
+	one := channel.path + "/" + id
+
+	var lists []string
+	for _, label := range []string{"alert rule", "report"} {
+		res := namedResources[label]
+		bound := res.path + "/" + decodeID(t, o.must(t, http.MethodPost, res.path, res.createBody("Bound"), http.StatusCreated)) + "/channels"
+		o.must(t, http.MethodPut, bound+"/"+id, "", http.StatusNoContent)
+		lists = append(lists, bound)
+	}
+	lists = append(lists, channel.path)
+
+	check := func(state string, want bool) {
+		t.Helper()
+		if got := hasSecondary("get", o.must(t, http.MethodGet, one, "", http.StatusOK)); got != want {
+			t.Errorf("%s: get %s: has_secondary_secret = %v, want %v", state, one, got, want)
+		}
+		if got := hasSecondary("patch", o.must(t, http.MethodPatch, one, `{"name":"Hook"}`, http.StatusOK)); got != want {
+			t.Errorf("%s: patch: has_secondary_secret = %v, want %v", state, got, want)
+		}
+		for _, path := range lists {
+			var list struct {
+				Items []json.RawMessage `json:"items"`
+			}
+			raw := o.must(t, http.MethodGet, path, "", http.StatusOK)
+			if err := json.Unmarshal(raw, &list); err != nil || len(list.Items) != 1 {
+				t.Fatalf("list %s: body %s, err %v", path, raw, err)
+			}
+			if got := hasSecondary("list", list.Items[0]); got != want {
+				t.Errorf("%s: list %s: has_secondary_secret = %v, want %v", state, path, got, want)
+			}
+		}
+	}
+	check("before a rotation", false)
+	o.must(t, http.MethodPost, one+"/rotate-secret", "", http.StatusOK)
+	check("after a rotation", true)
+	o.must(t, http.MethodPost, one+"/clear-secondary", "", http.StatusNoContent)
+	check("after clearing", false)
+
+	email := o.must(t, http.MethodPost, channel.path, `{"name":"Mail","type":"email","config":{"recipients":["a@example.com"]}}`, http.StatusCreated)
+	if got := hasSecondary("create email", email); got != false {
+		t.Errorf("email channel: has_secondary_secret = %v, want false", got)
 	}
 }

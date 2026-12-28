@@ -8,14 +8,10 @@ import CveSourceComparison from '@/components/cve/CveSourceComparison.vue'
 
 type CVESourceResponse = components['schemas']['CVESourceResponse']
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => unknown>(() => ({ query: {} })),
   useRouter: vi.fn<() => unknown>(() => ({ push: vi.fn<(...args: unknown[]) => unknown>() })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 function makeSource(overrides: Partial<CVESourceResponse> = {}): CVESourceResponse {
@@ -136,6 +132,12 @@ describe('CveSourceComparison', () => {
       const wrapper = await mountComponent({ sources: [], loading: false })
 
       expect(wrapper.text()).toContain('No source data available')
+    })
+
+    it('says that the sources could not be loaded, not that there are none', async () => {
+      const wrapper = await mountComponent({ sources: [], loading: false, failed: true })
+
+      expect(wrapper.text()).toBe('Source data could not be loaded.')
     })
   })
 })

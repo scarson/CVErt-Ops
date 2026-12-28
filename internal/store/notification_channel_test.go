@@ -3,10 +3,15 @@
 package store_test
 
 import (
+	"bytes"
 	"context"
-	"encoding/hex"
+	"crypto/rand"
 	"encoding/json"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/scarson/cvert-ops/internal/store"
@@ -19,29 +24,60 @@ func webhookConfig(url string) json.RawMessage {
 	return b
 }
 
-// mustCreateNotificationChannel creates a notification channel or fatals the test.
-func mustCreateNotificationChannel(t *testing.T, s *testutil.TestDB, ctx context.Context, orgID uuid.UUID, name string) (uuid.UUID, string) {
+// secretCiphertext returns random bytes that stand in for an encrypted signing
+// secret. The store keeps the bytes it is given and never decrypts them.
+func secretCiphertext(t *testing.T) []byte {
 	t.Helper()
-	row, secret, err := s.CreateNotificationChannel(ctx, orgID, name, "webhook", webhookConfig("https://example.com/hook"))
+	b := make([]byte, 60)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatalf("rand.Read: %v", err)
+	}
+	return b
+}
+
+// assertNoSecretFields fails the test if the struct type of row has a field whose
+// name contains "Secret": a query whose callers never sign must not read secrets.
+func assertNoSecretFields(t *testing.T, row any) {
+	t.Helper()
+	typ := reflect.TypeOf(row)
+	for i := range typ.NumField() {
+		if name := typ.Field(i).Name; strings.Contains(name, "Secret") {
+			t.Errorf("%s has field %s, want no signing secret fields", typ.Name(), name)
+		}
+	}
+}
+
+// mustCreateNotificationChannel creates a webhook notification channel holding a
+// stand-in encrypted signing secret, or fatals the test. It returns the channel ID
+// and the stored secret bytes.
+func mustCreateNotificationChannel(t *testing.T, s *testutil.TestDB, ctx context.Context, orgID uuid.UUID, name string) (uuid.UUID, []byte) {
+	t.Helper()
+	secretEnc := secretCiphertext(t)
+	row, err := s.CreateNotificationChannel(ctx, orgID, uuid.New(), name, "webhook", webhookConfig("https://example.com/hook"), secretEnc)
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel(%q): %v", name, err)
 	}
-	return row.ID, secret
+	return row.ID, secretEnc
 }
 
-func TestCreateNotificationChannel_SecretGenerated(t *testing.T) {
+func TestCreateNotificationChannel_StoresGivenIDAndSecret(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
 	org := s.MustCreateOrg(t, ctx, "NCOrg1")
 
-	row, secret, err := s.CreateNotificationChannel(ctx, org.ID, "MyChannel", "webhook", webhookConfig("https://example.com/hook"))
+	id := uuid.New()
+	secretEnc := secretCiphertext(t)
+	row, err := s.CreateNotificationChannel(ctx, org.ID, id, "MyChannel", "webhook", webhookConfig("https://example.com/hook"), secretEnc)
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}
 	if row == nil {
 		t.Fatal("CreateNotificationChannel returned nil row")
+	}
+	if row.ID != id {
+		t.Errorf("ID = %v, want the given %v", row.ID, id)
 	}
 	if row.Name != "MyChannel" {
 		t.Errorf("Name = %q, want MyChannel", row.Name)
@@ -50,16 +86,13 @@ func TestCreateNotificationChannel_SecretGenerated(t *testing.T) {
 		t.Errorf("Type = %q, want webhook", row.Type)
 	}
 
-	// Secret must be non-empty and valid hex.
-	if secret == "" {
-		t.Fatal("secret is empty")
-	}
-	b, err := hex.DecodeString(secret)
+	// The stored secret is the bytes passed in.
+	delivery, err := s.GetNotificationChannelForDelivery(ctx, id)
 	if err != nil {
-		t.Fatalf("secret is not valid hex: %v", err)
+		t.Fatalf("GetNotificationChannelForDelivery: %v", err)
 	}
-	if len(b) != 32 {
-		t.Errorf("secret decoded length = %d, want 32 bytes", len(b))
+	if !bytes.Equal(delivery.SigningSecretEnc, secretEnc) {
+		t.Errorf("SigningSecretEnc = %x, want %x", delivery.SigningSecretEnc, secretEnc)
 	}
 
 	// GetNotificationChannel must NOT return the signing secret.
@@ -86,7 +119,7 @@ func TestGetNotificationChannelForDelivery_IncludesSecrets(t *testing.T) {
 	ctx := context.Background()
 
 	org := s.MustCreateOrg(t, ctx, "NCOrg2")
-	chanID, createdSecret := mustCreateNotificationChannel(t, s, ctx, org.ID, "DeliveryChannel")
+	chanID, createdSecretEnc := mustCreateNotificationChannel(t, s, ctx, org.ID, "DeliveryChannel")
 
 	got, err := s.GetNotificationChannelForDelivery(ctx, chanID)
 	if err != nil {
@@ -95,14 +128,50 @@ func TestGetNotificationChannelForDelivery_IncludesSecrets(t *testing.T) {
 	if got == nil {
 		t.Fatal("GetNotificationChannelForDelivery returned nil for existing channel")
 	}
-	if !got.SigningSecret.Valid || got.SigningSecret.String == "" {
-		t.Error("SigningSecret is empty in delivery row")
+	if !bytes.Equal(got.SigningSecretEnc, createdSecretEnc) {
+		t.Errorf("SigningSecretEnc = %x, want %x", got.SigningSecretEnc, createdSecretEnc)
 	}
-	if got.SigningSecret.String != createdSecret {
-		t.Errorf("SigningSecret = %q, want %q", got.SigningSecret.String, createdSecret)
+	if got.SigningSecretSecondaryEnc != nil {
+		t.Error("SigningSecretSecondaryEnc should be NULL on a new channel")
 	}
-	if got.SigningSecretSecondary.Valid {
-		t.Error("SigningSecretSecondary should be NULL on a new channel")
+}
+
+// TestGetNotificationChannelWithSecrets_OrgScoped covers the org-scoped read the
+// channel test endpoint uses: it returns the channel with its encrypted secrets to
+// its own org, and nothing to another org or for a soft-deleted channel. It runs as
+// the application role, so row-level security applies as in production.
+func TestGetNotificationChannelWithSecrets_OrgScoped(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	org := s.MustCreateOrg(t, ctx, "NCSecretsOrg")
+	other := s.MustCreateOrg(t, ctx, "NCSecretsOther")
+	chanID, createdSecretEnc := mustCreateNotificationChannel(t, s, ctx, org.ID, "OrgScopedChannel")
+
+	got, err := s.AppStore.GetNotificationChannelWithSecrets(ctx, org.ID, chanID)
+	if err != nil {
+		t.Fatalf("GetNotificationChannelWithSecrets: %v", err)
+	}
+	if got == nil {
+		t.Fatal("GetNotificationChannelWithSecrets returned nil for the channel's own org")
+	}
+	if got.ID != chanID || got.OrgID != org.ID || got.Type != "webhook" {
+		t.Errorf("row = (%v, %v, %q), want (%v, %v, webhook)", got.ID, got.OrgID, got.Type, chanID, org.ID)
+	}
+	if !bytes.Equal(got.SigningSecretEnc, createdSecretEnc) {
+		t.Errorf("SigningSecretEnc = %x, want %x", got.SigningSecretEnc, createdSecretEnc)
+	}
+
+	if got, err := s.AppStore.GetNotificationChannelWithSecrets(ctx, other.ID, chanID); err != nil || got != nil {
+		t.Errorf("another org: GetNotificationChannelWithSecrets = (%v, %v), want (nil, nil)", got, err)
+	}
+
+	if err := s.SoftDeleteNotificationChannel(ctx, org.ID, chanID); err != nil {
+		t.Fatalf("SoftDeleteNotificationChannel: %v", err)
+	}
+	if got, err := s.AppStore.GetNotificationChannelWithSecrets(ctx, org.ID, chanID); err != nil || got != nil {
+		t.Errorf("soft-deleted: GetNotificationChannelWithSecrets = (%v, %v), want (nil, nil)", got, err)
 	}
 }
 
@@ -152,18 +221,16 @@ func TestRotateSigningSecret_MovesSecrets(t *testing.T) {
 	ctx := context.Background()
 
 	org := s.MustCreateOrg(t, ctx, "NCOrg4")
-	chanID, originalSecret := mustCreateNotificationChannel(t, s, ctx, org.ID, "RotateChannel")
+	chanID, originalSecretEnc := mustCreateNotificationChannel(t, s, ctx, org.ID, "RotateChannel")
 
-	// Rotate: old primary → secondary, new primary returned.
-	newPrimary, err := s.RotateSigningSecret(ctx, org.ID, chanID)
+	// Rotate: old primary → secondary, the given bytes become the primary.
+	newPrimary := secretCiphertext(t)
+	found, err := s.RotateSigningSecret(ctx, org.ID, chanID, newPrimary)
 	if err != nil {
 		t.Fatalf("RotateSigningSecret: %v", err)
 	}
-	if newPrimary == "" {
-		t.Fatal("RotateSigningSecret returned empty secret")
-	}
-	if newPrimary == originalSecret {
-		t.Error("new primary should differ from the original secret")
+	if !found {
+		t.Fatal("RotateSigningSecret reported no channel for a live channel")
 	}
 
 	// Verify via GetNotificationChannelForDelivery that rotation was applied correctly.
@@ -174,14 +241,11 @@ func TestRotateSigningSecret_MovesSecrets(t *testing.T) {
 	if got == nil {
 		t.Fatal("GetNotificationChannelForDelivery returned nil after rotate")
 	}
-	if got.SigningSecret.String != newPrimary {
-		t.Errorf("primary after rotate = %q, want %q", got.SigningSecret.String, newPrimary)
+	if !bytes.Equal(got.SigningSecretEnc, newPrimary) {
+		t.Errorf("primary after rotate = %x, want %x", got.SigningSecretEnc, newPrimary)
 	}
-	if !got.SigningSecretSecondary.Valid {
-		t.Fatal("secondary should be set after rotation")
-	}
-	if got.SigningSecretSecondary.String != originalSecret {
-		t.Errorf("secondary after rotate = %q, want original %q", got.SigningSecretSecondary.String, originalSecret)
+	if !bytes.Equal(got.SigningSecretSecondaryEnc, originalSecretEnc) {
+		t.Errorf("secondary after rotate = %x, want original %x", got.SigningSecretSecondaryEnc, originalSecretEnc)
 	}
 }
 
@@ -193,9 +257,9 @@ func TestUpdateNotificationChannel(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "NCOrg5")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "Original")
 
-	updated, err := s.UpdateNotificationChannel(ctx, org.ID, chanID, store.UpdateNotificationChannelParams{
-		Name:   "Renamed",
-		Config: webhookConfig("https://example.com/new-hook"),
+	_, updated, err := s.UpdateNotificationChannel(ctx, org.ID, chanID, func(channel *store.NotificationChannelRow) error {
+		channel.Name, channel.Config = "Renamed", webhookConfig("https://example.com/new-hook")
+		return nil
 	})
 	if err != nil {
 		t.Fatalf("UpdateNotificationChannel: %v", err)
@@ -208,23 +272,6 @@ func TestUpdateNotificationChannel(t *testing.T) {
 	}
 }
 
-func TestChannelHasActiveBoundRules_NoRules(t *testing.T) {
-	t.Parallel()
-	s := testutil.NewTestDB(t)
-	ctx := context.Background()
-
-	org := s.MustCreateOrg(t, ctx, "NCOrg6")
-	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "Unbound")
-
-	has, err := s.ChannelHasActiveBoundRules(ctx, org.ID, chanID)
-	if err != nil {
-		t.Fatalf("ChannelHasActiveBoundRules: %v", err)
-	}
-	if has {
-		t.Error("expected false for channel with no bound rules")
-	}
-}
-
 func TestClearSecondarySecret(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -234,7 +281,7 @@ func TestClearSecondarySecret(t *testing.T) {
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "ClearSecondaryChannel")
 
 	// Rotate to populate the secondary secret.
-	_, err := s.RotateSigningSecret(ctx, org.ID, chanID)
+	_, err := s.RotateSigningSecret(ctx, org.ID, chanID, secretCiphertext(t))
 	if err != nil {
 		t.Fatalf("RotateSigningSecret: %v", err)
 	}
@@ -247,12 +294,12 @@ func TestClearSecondarySecret(t *testing.T) {
 	if got == nil {
 		t.Fatal("GetNotificationChannelForDelivery returned nil after rotate")
 	}
-	if !got.SigningSecretSecondary.Valid {
+	if got.SigningSecretSecondaryEnc == nil {
 		t.Fatal("secondary should be set after rotation")
 	}
 
 	// Clear the secondary secret.
-	if err := s.ClearSecondarySecret(ctx, org.ID, chanID); err != nil {
+	if _, err := s.ClearSecondarySecret(ctx, org.ID, chanID); err != nil {
 		t.Fatalf("ClearSecondarySecret: %v", err)
 	}
 
@@ -264,47 +311,8 @@ func TestClearSecondarySecret(t *testing.T) {
 	if got == nil {
 		t.Fatal("GetNotificationChannelForDelivery returned nil after clear")
 	}
-	if got.SigningSecretSecondary.Valid {
+	if got.SigningSecretSecondaryEnc != nil {
 		t.Error("secondary should be NULL after ClearSecondarySecret")
-	}
-}
-
-func TestChannelHasActiveBoundRules_WithActiveRule(t *testing.T) {
-	t.Parallel()
-	s := testutil.NewTestDB(t)
-	ctx := context.Background()
-
-	org := s.MustCreateOrg(t, ctx, "NCOrg9")
-	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "BoundChannel")
-
-	// Create an alert rule and set it to active.
-	rule, err := s.CreateAlertRule(ctx, org.ID, store.CreateAlertRuleParams{
-		Name:       "ActiveBoundRule",
-		Logic:      "and",
-		Conditions: json.RawMessage(`[{"field":"severity","operator":"eq","value":"critical"}]`),
-		Status:     "draft",
-	})
-	if err != nil {
-		t.Fatalf("CreateAlertRule: %v", err)
-	}
-	if err := s.SetAlertRuleStatus(ctx, org.ID, rule.ID, "active"); err != nil {
-		t.Fatalf("SetAlertRuleStatus: %v", err)
-	}
-
-	// Bind the channel to the rule via raw SQL (no store method yet for this binding).
-	_, err = s.DB().ExecContext(ctx,
-		`INSERT INTO alert_rule_channels (rule_id, channel_id, org_id) VALUES ($1, $2, $3)`,
-		rule.ID, chanID, org.ID)
-	if err != nil {
-		t.Fatalf("INSERT alert_rule_channels: %v", err)
-	}
-
-	has, err := s.ChannelHasActiveBoundRules(ctx, org.ID, chanID)
-	if err != nil {
-		t.Fatalf("ChannelHasActiveBoundRules: %v", err)
-	}
-	if !has {
-		t.Error("expected true for channel bound to an active rule")
 	}
 }
 
@@ -355,9 +363,9 @@ func TestUpdateNotificationChannel_CrossOrgIsolation(t *testing.T) {
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org1.ID, "Org1UpdateChan")
 
 	// org2 must not be able to update org1's channel.
-	result, err := s.UpdateNotificationChannel(ctx, org2.ID, chanID, store.UpdateNotificationChannelParams{
-		Name:   "Hijacked",
-		Config: webhookConfig("https://evil.com/hook"),
+	_, result, err := s.UpdateNotificationChannel(ctx, org2.ID, chanID, func(channel *store.NotificationChannelRow) error {
+		channel.Name, channel.Config = "Hijacked", webhookConfig("https://evil.com/hook")
+		return nil
 	})
 	if err != nil {
 		t.Fatalf("UpdateNotificationChannel(wrong org): %v", err)
@@ -410,15 +418,15 @@ func TestRotateSigningSecret_CrossOrgIsolation(t *testing.T) {
 
 	org1 := s.MustCreateOrg(t, ctx, "NCIsoRotateA")
 	org2 := s.MustCreateOrg(t, ctx, "NCIsoRotateB")
-	chanID, originalSecret := mustCreateNotificationChannel(t, s, ctx, org1.ID, "Org1RotateChan")
+	chanID, originalSecretEnc := mustCreateNotificationChannel(t, s, ctx, org1.ID, "Org1RotateChan")
 
 	// org2 must not be able to rotate org1's secret.
-	result, err := s.RotateSigningSecret(ctx, org2.ID, chanID)
+	found, err := s.RotateSigningSecret(ctx, org2.ID, chanID, secretCiphertext(t))
 	if err != nil {
 		t.Fatalf("RotateSigningSecret(wrong org): %v", err)
 	}
-	if result != "" {
-		t.Error("RotateSigningSecret with wrong org should return empty string")
+	if found {
+		t.Error("RotateSigningSecret with wrong org should report no channel")
 	}
 
 	// Verify the secret is unchanged.
@@ -429,7 +437,7 @@ func TestRotateSigningSecret_CrossOrgIsolation(t *testing.T) {
 	if got == nil {
 		t.Fatal("channel should still exist")
 	}
-	if got.SigningSecret.String != originalSecret {
+	if !bytes.Equal(got.SigningSecretEnc, originalSecretEnc) {
 		t.Error("signing secret should be unchanged after cross-org rotate attempt")
 	}
 }
@@ -444,12 +452,12 @@ func TestClearSecondarySecret_CrossOrgIsolation(t *testing.T) {
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org1.ID, "Org1ClearChan")
 
 	// Rotate to populate secondary.
-	if _, err := s.RotateSigningSecret(ctx, org1.ID, chanID); err != nil {
+	if _, err := s.RotateSigningSecret(ctx, org1.ID, chanID, secretCiphertext(t)); err != nil {
 		t.Fatalf("RotateSigningSecret: %v", err)
 	}
 
 	// org2 must not be able to clear org1's secondary secret.
-	if err := s.ClearSecondarySecret(ctx, org2.ID, chanID); err != nil {
+	if _, err := s.ClearSecondarySecret(ctx, org2.ID, chanID); err != nil {
 		t.Fatalf("ClearSecondarySecret(wrong org): %v", err)
 	}
 
@@ -461,44 +469,8 @@ func TestClearSecondarySecret_CrossOrgIsolation(t *testing.T) {
 	if got == nil {
 		t.Fatal("channel should still exist")
 	}
-	if !got.SigningSecretSecondary.Valid {
+	if got.SigningSecretSecondaryEnc == nil {
 		t.Error("secondary secret should still be set after cross-org clear attempt")
-	}
-}
-
-func TestChannelHasActiveBoundRules_CrossOrgIsolation(t *testing.T) {
-	t.Parallel()
-	s := testutil.NewTestDB(t)
-	ctx := context.Background()
-
-	org1 := s.MustCreateOrg(t, ctx, "NCIsoHasRulesA")
-	org2 := s.MustCreateOrg(t, ctx, "NCIsoHasRulesB")
-	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org1.ID, "Org1HasRulesChan")
-
-	// Create an active rule and bind the channel in org1.
-	rule, err := s.CreateAlertRule(ctx, org1.ID, store.CreateAlertRuleParams{
-		Name:       "IsoHasRulesRule",
-		Logic:      "and",
-		Conditions: json.RawMessage(`[{"field":"severity","operator":"eq","value":"critical"}]`),
-		Status:     "draft",
-	})
-	if err != nil {
-		t.Fatalf("CreateAlertRule: %v", err)
-	}
-	if err := s.SetAlertRuleStatus(ctx, org1.ID, rule.ID, "active"); err != nil {
-		t.Fatalf("SetAlertRuleStatus: %v", err)
-	}
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org1.ID); err != nil {
-		t.Fatalf("BindChannelToRule: %v", err)
-	}
-
-	// org2 must not see org1's bindings.
-	has, err := s.ChannelHasActiveBoundRules(ctx, org2.ID, chanID)
-	if err != nil {
-		t.Fatalf("ChannelHasActiveBoundRules(wrong org): %v", err)
-	}
-	if has {
-		t.Error("ChannelHasActiveBoundRules with wrong org should return false")
 	}
 }
 
@@ -544,7 +516,7 @@ func TestGetNotificationChannelForDelivery_BypassRLSWorks(t *testing.T) {
 	ctx := context.Background()
 
 	org := s.MustCreateOrg(t, ctx, "NCIsoBypassOrg")
-	chanID, createdSecret := mustCreateNotificationChannel(t, s, ctx, org.ID, "BypassChan")
+	chanID, createdSecretEnc := mustCreateNotificationChannel(t, s, ctx, org.ID, "BypassChan")
 
 	// GetNotificationChannelForDelivery uses bypassTx — no orgID required.
 	got, err := s.GetNotificationChannelForDelivery(ctx, chanID)
@@ -554,8 +526,8 @@ func TestGetNotificationChannelForDelivery_BypassRLSWorks(t *testing.T) {
 	if got == nil {
 		t.Fatal("expected non-nil channel from bypass path")
 	}
-	if got.SigningSecret.String != createdSecret {
-		t.Errorf("signing secret mismatch: got %q, want %q", got.SigningSecret.String, createdSecret)
+	if !bytes.Equal(got.SigningSecretEnc, createdSecretEnc) {
+		t.Errorf("signing secret mismatch: got %x, want %x", got.SigningSecretEnc, createdSecretEnc)
 	}
 }
 
@@ -566,9 +538,9 @@ func TestUpdateNotificationChannel_NotFound(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "NCOrgUpdNF")
 
-	result, err := s.UpdateNotificationChannel(ctx, org.ID, uuid.New(), store.UpdateNotificationChannelParams{
-		Name:   "NewName",
-		Config: webhookConfig("https://example.com/hook"),
+	_, result, err := s.UpdateNotificationChannel(ctx, org.ID, uuid.New(), func(channel *store.NotificationChannelRow) error {
+		channel.Name, channel.Config = "NewName", webhookConfig("https://example.com/hook")
+		return nil
 	})
 	if err != nil {
 		t.Fatalf("UpdateNotificationChannel(not found): %v", err)
@@ -590,9 +562,9 @@ func TestUpdateNotificationChannel_SoftDeleted(t *testing.T) {
 		t.Fatalf("SoftDeleteNotificationChannel: %v", err)
 	}
 
-	result, err := s.UpdateNotificationChannel(ctx, org.ID, chanID, store.UpdateNotificationChannelParams{
-		Name:   "NewName",
-		Config: webhookConfig("https://example.com/hook"),
+	_, result, err := s.UpdateNotificationChannel(ctx, org.ID, chanID, func(channel *store.NotificationChannelRow) error {
+		channel.Name, channel.Config = "NewName", webhookConfig("https://example.com/hook")
+		return nil
 	})
 	if err != nil {
 		t.Fatalf("UpdateNotificationChannel(soft-deleted): %v", err)
@@ -609,12 +581,12 @@ func TestRotateSigningSecret_NotFound(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "NCOrgRotNF")
 
-	secret, err := s.RotateSigningSecret(ctx, org.ID, uuid.New())
+	found, err := s.RotateSigningSecret(ctx, org.ID, uuid.New(), secretCiphertext(t))
 	if err != nil {
 		t.Fatalf("RotateSigningSecret(not found): %v", err)
 	}
-	if secret != "" {
-		t.Errorf("expected empty secret for nonexistent channel, got %q", secret)
+	if found {
+		t.Error("RotateSigningSecret reported a channel for a nonexistent ID")
 	}
 }
 
@@ -630,12 +602,12 @@ func TestRotateSigningSecret_SoftDeleted(t *testing.T) {
 		t.Fatalf("SoftDeleteNotificationChannel: %v", err)
 	}
 
-	secret, err := s.RotateSigningSecret(ctx, org.ID, chanID)
+	found, err := s.RotateSigningSecret(ctx, org.ID, chanID, secretCiphertext(t))
 	if err != nil {
 		t.Fatalf("RotateSigningSecret(soft-deleted): %v", err)
 	}
-	if secret != "" {
-		t.Errorf("expected empty secret for soft-deleted channel, got %q", secret)
+	if found {
+		t.Error("RotateSigningSecret reported a channel for a soft-deleted channel")
 	}
 }
 
@@ -652,60 +624,36 @@ func TestSoftDeleteNotificationChannel_Idempotent(t *testing.T) {
 		t.Fatalf("SoftDelete (first): %v", err)
 	}
 
+	// The first delete set deleted_at: a nil return alone would also pass for a
+	// delete that changes nothing.
+	var deleted bool
+	if err := s.DB().QueryRowContext(ctx,
+		"SELECT deleted_at IS NOT NULL FROM notification_channels WHERE id = $1", chanID).Scan(&deleted); err != nil {
+		t.Fatalf("read channel: %v", err)
+	}
+	if !deleted {
+		t.Error("channel deleted_at is NULL after the first delete")
+	}
+	// A fixed deletion time, so the check below does not compare two
+	// transactions' now().
+	deletedAt := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := s.DB().ExecContext(ctx, "UPDATE notification_channels SET deleted_at = $1 WHERE id = $2", deletedAt, chanID); err != nil {
+		t.Fatalf("setup: set deleted_at: %v", err)
+	}
+
 	// Second delete must not error.
 	if err := s.SoftDeleteNotificationChannel(ctx, org.ID, chanID); err != nil {
 		t.Fatalf("SoftDelete (second, idempotent): %v", err)
 	}
-}
 
-func TestChannelHasActiveBoundRules_DraftDisabledExcluded(t *testing.T) {
-	t.Parallel()
-	s := testutil.NewTestDB(t)
-	ctx := context.Background()
-
-	org := s.MustCreateOrg(t, ctx, "NCOrgDraftDisable")
-	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "DraftDisableChan")
-
-	// Create a rule in draft status (default from mustCreateAlertRule is 'activating').
-	rule := mustCreateAlertRule(t, s, ctx, org.ID, "DraftRule")
-	if err := s.SetAlertRuleStatus(ctx, org.ID, rule.ID, "draft"); err != nil {
-		t.Fatalf("SetAlertRuleStatus(draft): %v", err)
+	// The second delete leaves the first deletion time alone.
+	var got time.Time
+	if err := s.DB().QueryRowContext(ctx,
+		"SELECT deleted_at FROM notification_channels WHERE id = $1", chanID).Scan(&got); err != nil {
+		t.Fatalf("read channel: %v", err)
 	}
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
-		t.Fatalf("BindChannelToRule: %v", err)
-	}
-
-	// Draft rule should not count as active.
-	has, err := s.ChannelHasActiveBoundRules(ctx, org.ID, chanID)
-	if err != nil {
-		t.Fatalf("ChannelHasActiveBoundRules(draft): %v", err)
-	}
-	if has {
-		t.Error("draft rule should not count as active bound rule")
-	}
-
-	// Set to disabled — still should not count as active.
-	if err := s.SetAlertRuleStatus(ctx, org.ID, rule.ID, "disabled"); err != nil {
-		t.Fatalf("SetAlertRuleStatus(disabled): %v", err)
-	}
-	has, err = s.ChannelHasActiveBoundRules(ctx, org.ID, chanID)
-	if err != nil {
-		t.Fatalf("ChannelHasActiveBoundRules(disabled): %v", err)
-	}
-	if has {
-		t.Error("disabled rule should not count as active bound rule")
-	}
-
-	// Set to active — should now count.
-	if err := s.SetAlertRuleStatus(ctx, org.ID, rule.ID, "active"); err != nil {
-		t.Fatalf("SetAlertRuleStatus(active): %v", err)
-	}
-	has, err = s.ChannelHasActiveBoundRules(ctx, org.ID, chanID)
-	if err != nil {
-		t.Fatalf("ChannelHasActiveBoundRules(active): %v", err)
-	}
-	if !has {
-		t.Error("active rule should count as active bound rule")
+	if !got.Equal(deletedAt) {
+		t.Errorf("deleted_at after the second delete = %v, want %v", got, deletedAt)
 	}
 }
 
@@ -719,7 +667,7 @@ func TestCreateNotificationChannel_EmailType_NoSecret(t *testing.T) {
 	emailCfg, _ := json.Marshal(map[string]any{
 		"recipients": []string{"test@example.com"},
 	})
-	row, secret, err := s.CreateNotificationChannel(ctx, org.ID, "EmailChan", "email", emailCfg)
+	row, err := s.CreateNotificationChannel(ctx, org.ID, uuid.New(), "EmailChan", "email", emailCfg, nil)
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel(email): %v", err)
 	}
@@ -729,11 +677,8 @@ func TestCreateNotificationChannel_EmailType_NoSecret(t *testing.T) {
 	if row.Type != "email" {
 		t.Errorf("Type = %q, want email", row.Type)
 	}
-	if secret != "" {
-		t.Errorf("email channel should return empty secret, got %q", secret)
-	}
 
-	// Verify signing_secret is NULL in DB.
+	// Verify signing_secret_enc is NULL in DB.
 	got, err := s.GetNotificationChannelForDelivery(ctx, row.ID)
 	if err != nil {
 		t.Fatalf("GetNotificationChannelForDelivery: %v", err)
@@ -741,7 +686,123 @@ func TestCreateNotificationChannel_EmailType_NoSecret(t *testing.T) {
 	if got == nil {
 		t.Fatal("expected non-nil channel")
 	}
-	if got.SigningSecret.Valid {
-		t.Error("email channel should have NULL signing_secret")
+	if got.SigningSecretEnc != nil {
+		t.Error("email channel should have NULL signing_secret_enc")
 	}
+}
+
+// mustBindRule creates an alert rule with the given status and binds the channel to it.
+func mustBindRule(t *testing.T, s *testutil.TestDB, ctx context.Context, orgID, channelID uuid.UUID, name, status string) *store.AlertRuleRow {
+	t.Helper()
+	rule := s.MustCreateAlertRule(t, ctx, orgID, name)
+	if err := s.SetAlertRuleStatus(ctx, orgID, rule.ID, status); err != nil {
+		t.Fatalf("SetAlertRuleStatus(%s, %s): %v", name, status, err)
+	}
+	if _, err := s.BindChannelToRule(ctx, rule.ID, channelID, orgID); err != nil {
+		t.Fatalf("BindChannelToRule(%s): %v", name, err)
+	}
+	return rule
+}
+
+// checkActiveBindings fails the test unless the channel's active bindings have exactly
+// the given rule and report names, in that order.
+func checkActiveBindings(t *testing.T, s *testutil.TestDB, ctx context.Context, orgID, channelID uuid.UUID, wantRules, wantReports []string) {
+	t.Helper()
+	got, err := s.GetActiveChannelBindings(ctx, orgID, channelID)
+	if err != nil {
+		t.Fatalf("GetActiveChannelBindings: %v", err)
+	}
+	if !slices.Equal(got.RuleNames, wantRules) {
+		t.Errorf("RuleNames = %q, want %q", got.RuleNames, wantRules)
+	}
+	if !slices.Equal(got.ReportNames, wantReports) {
+		t.Errorf("ReportNames = %q, want %q", got.ReportNames, wantReports)
+	}
+}
+
+func TestGetActiveChannelBindings_NamesRulesAndReports(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	org := s.MustCreateOrg(t, ctx, "NCBindingsOrg")
+	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "Bound")
+	other, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "OtherChannel")
+	mustBindRule(t, s, ctx, org.ID, other, "Rule of the other channel", "active")
+	checkActiveBindings(t, s, ctx, org.ID, chanID, nil, nil)
+
+	// A report alone.
+	report := mustCreateScheduledReport(t, s, ctx, org.ID, "Daily")
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
+		t.Fatalf("BindChannelToReport: %v", err)
+	}
+	checkActiveBindings(t, s, ctx, org.ID, chanID, nil, []string{"Daily"})
+
+	// Rules and a report. Names are in alphabetical order.
+	mustBindRule(t, s, ctx, org.ID, chanID, "Zero days", "active")
+	mustBindRule(t, s, ctx, org.ID, chanID, "Critical", "activating")
+	mustBindRule(t, s, ctx, org.ID, chanID, "Failed scan", "error")
+	checkActiveBindings(t, s, ctx, org.ID, chanID, []string{"Critical", "Failed scan", "Zero days"}, []string{"Daily"})
+}
+
+func TestGetActiveChannelBindings_LeavesOutInactive(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	org := s.MustCreateOrg(t, ctx, "NCBindingsInactiveOrg")
+	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "Bound")
+
+	draft := mustBindRule(t, s, ctx, org.ID, chanID, "Draft", "draft")
+	mustBindRule(t, s, ctx, org.ID, chanID, "Disabled", "disabled")
+	deletedRule := mustBindRule(t, s, ctx, org.ID, chanID, "Deleted rule", "active")
+	if err := s.SoftDeleteAlertRule(ctx, org.ID, deletedRule.ID); err != nil {
+		t.Fatalf("SoftDeleteAlertRule: %v", err)
+	}
+
+	paused, err := s.CreateScheduledReport(ctx, org.ID, store.CreateScheduledReportParams{
+		Name:          "Paused",
+		ScheduledTime: "08:00:00",
+		Timezone:      "UTC",
+		NextRunAt:     time.Now().Add(24 * time.Hour),
+		SendOnEmpty:   true,
+		Status:        "paused",
+	})
+	if err != nil {
+		t.Fatalf("CreateScheduledReport(paused): %v", err)
+	}
+	deletedReport := mustCreateScheduledReport(t, s, ctx, org.ID, "Deleted report")
+	for _, id := range []uuid.UUID{paused.ID, deletedReport.ID} {
+		if _, err := s.BindChannelToReport(ctx, org.ID, id, chanID); err != nil {
+			t.Fatalf("BindChannelToReport: %v", err)
+		}
+	}
+	if err := s.SoftDeleteScheduledReport(ctx, org.ID, deletedReport.ID); err != nil {
+		t.Fatalf("SoftDeleteScheduledReport: %v", err)
+	}
+	checkActiveBindings(t, s, ctx, org.ID, chanID, nil, nil)
+
+	// The draft counts once it is active.
+	if err := s.SetAlertRuleStatus(ctx, org.ID, draft.ID, "active"); err != nil {
+		t.Fatalf("SetAlertRuleStatus(active): %v", err)
+	}
+	checkActiveBindings(t, s, ctx, org.ID, chanID, []string{"Draft"}, nil)
+}
+
+func TestGetActiveChannelBindings_CrossOrgIsolation(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	org1 := s.MustCreateOrg(t, ctx, "NCBindingsIsoA")
+	org2 := s.MustCreateOrg(t, ctx, "NCBindingsIsoB")
+	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org1.ID, "Bound")
+	mustBindRule(t, s, ctx, org1.ID, chanID, "Rule A", "active")
+	report := mustCreateScheduledReport(t, s, ctx, org1.ID, "Report A")
+	if _, err := s.BindChannelToReport(ctx, org1.ID, report.ID, chanID); err != nil {
+		t.Fatalf("BindChannelToReport: %v", err)
+	}
+
+	checkActiveBindings(t, s, ctx, org2.ID, chanID, nil, nil)
+	checkActiveBindings(t, s, ctx, org1.ID, chanID, []string{"Rule A"}, []string{"Report A"})
 }

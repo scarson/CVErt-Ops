@@ -43,7 +43,7 @@ type cveListFixture struct {
 func newCVEListFixture(t *testing.T, ctx context.Context, tdb *testutil.TestDB, conditions string) *cveListFixture {
 	t.Helper()
 	db := tdb.DB()
-	orgID := createTestOrg(t, db)
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 	wl, err := tdb.CreateWatchlist(ctx, orgID, uuid.NullUUID{}, "scanner findings", sql.NullString{})
 	if err != nil {
 		t.Fatalf("CreateWatchlist: %v", err)
@@ -51,7 +51,7 @@ func newCVEListFixture(t *testing.T, ctx context.Context, tdb *testutil.TestDB, 
 	rule := mustRule(t, ctx, tdb.Store, orgID, "and", conditions, []uuid.UUID{wl.ID})
 	activateRule(t, ctx, tdb.Store, orgID, rule.ID)
 
-	dispatcher := &mockDispatcher{}
+	dispatcher := newMockDispatcher(t, tdb)
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
 	evaluator := alert.New(tdb.AppStore.DB(), tdb.AppStore, alert.NewRuleCache(), log, 0)
 	evaluator.SetDispatcher(dispatcher)
@@ -218,18 +218,15 @@ func TestWatchlistCVE_AlertsWhenListedCVEEntersKEV(t *testing.T) {
 // TestWatchlistCVE_AlreadyInKEVAlertsAfterAdded covers a CVE that entered KEV long before it
 // was listed. Nothing modifies the CVE, so the modified-date cursor alone never reaches it.
 func TestWatchlistCVE_AlreadyInKEVAlertsAfterAdded(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
-	testutil.SeedCorpus(t, tdb)
-
-	var kevCVE, otherCVE string
-	if err := tdb.DB().QueryRowContext(ctx,
-		`SELECT cve_id FROM cves WHERE in_cisa_kev ORDER BY cve_id LIMIT 1`).Scan(&kevCVE); err != nil {
-		t.Fatalf("find KEV CVE in corpus: %v", err)
+	const kevCVE, otherCVE, unlistedKEVCVE = "CVE-2026-10011", "CVE-2026-10012", "CVE-2026-10013"
+	for _, id := range []string{kevCVE, otherCVE, unlistedKEVCVE} {
+		ingestPublished(t, ctx, tdb, id, "a flaw")
 	}
-	if err := tdb.DB().QueryRowContext(ctx,
-		`SELECT cve_id FROM cves WHERE NOT in_cisa_kev ORDER BY cve_id LIMIT 1`).Scan(&otherCVE); err != nil {
-		t.Fatalf("find non-KEV CVE in corpus: %v", err)
+	for _, id := range []string{kevCVE, unlistedKEVCVE} {
+		ingestKEVListing(t, ctx, tdb, id)
 	}
 
 	ageCorpus(t, ctx, tdb.DB())
@@ -251,6 +248,9 @@ func TestWatchlistCVE_AlreadyInKEVAlertsAfterAdded(t *testing.T) {
 	}
 	if n := countAlertEvents(t, f.db, f.rule.ID, otherCVE); n != 0 {
 		t.Errorf("%d events for %s (not in KEV), want 0", n, otherCVE)
+	}
+	if n := countAlertEvents(t, f.db, f.rule.ID, unlistedKEVCVE); n != 0 {
+		t.Errorf("%d events for %s (in KEV, not listed), want 0", n, unlistedKEVCVE)
 	}
 
 	// The add stays inside the re-scan window for the next run, and the push repeats.
@@ -311,6 +311,80 @@ func TestWatchlistCVE_RemovedCVEStopsMatching(t *testing.T) {
 	if n := f.fanouts(kept); n != 2 {
 		t.Errorf("%d fan-outs for listed CVE after a material change, want 2", n)
 	}
+}
+
+// TestWatchlistCVE_DeletedListStopsMatching: a rule bound to a deleted list matches none of
+// the CVEs that were on it, so its open event resolves and later changes do not alert.
+func TestWatchlistCVE_DeletedListStopsMatching(t *testing.T) {
+	t.Parallel()
+	tdb := testutil.NewTestDB(t)
+	ctx := context.Background()
+	const listed = "CVE-2026-10008"
+
+	ingestPublished(t, ctx, tdb, listed, "a flaw")
+	ingestKEVListing(t, ctx, tdb, listed)
+	f := newCVEListFixture(t, ctx, tdb, kevCondition)
+	f.push(t, ctx, listed)
+	f.evaluateBatch(t, ctx)
+	if n := f.fanouts(listed); n != 1 {
+		t.Fatalf("%d fan-outs before the list was deleted, want 1", n)
+	}
+
+	if err := tdb.AppStore.DeleteWatchlist(ctx, f.orgID, f.watchlist); err != nil {
+		t.Fatalf("DeleteWatchlist: %v", err)
+	}
+	ageCorpus(t, ctx, tdb.DB())
+	f.evaluateBatch(t, ctx)
+	if getMatchState(t, f.db, f.rule.ID, listed) {
+		t.Error("event still in matched state after its list was deleted")
+	}
+
+	ingestSeverityChange(t, ctx, tdb, listed)
+	f.evaluateBatch(t, ctx)
+	if n := countAlertEvents(t, f.db, f.rule.ID, listed); n != 1 {
+		t.Errorf("%d events after a material change, want 1", n)
+	}
+	if n := f.fanouts(listed); n != 1 {
+		t.Errorf("%d fan-outs after a material change, want 1", n)
+	}
+	assertRuleStillActive(t, ctx, f)
+}
+
+// TestWatchlistCVE_DeletedListSendsResolution: the channels that got the alert are told that
+// the CVE no longer matches once its list is deleted.
+func TestWatchlistCVE_DeletedListSendsResolution(t *testing.T) {
+	t.Parallel()
+	f := newResolutionFixture(t)
+	ctx := context.Background()
+	const listed = "CVE-2026-10009"
+
+	wl, err := f.tdb.CreateWatchlist(ctx, f.orgID, uuid.NullUUID{}, "scanner findings", sql.NullString{})
+	if err != nil {
+		t.Fatalf("CreateWatchlist: %v", err)
+	}
+	cveID := listed
+	if _, err := f.tdb.CreateWatchlistItem(ctx, f.orgID, wl.ID, store.CreateWatchlistItemParams{ItemType: "cve", CveID: &cveID}); err != nil {
+		t.Fatalf("CreateWatchlistItem: %v", err)
+	}
+	rule := mustRule(t, ctx, f.tdb.Store, f.orgID, "and", highScoreCondition, []uuid.UUID{wl.ID})
+	f.bindChannel(t, ctx, rule.ID)
+	activateRule(t, ctx, f.tdb.Store, f.orgID, rule.ID)
+	f.ingestScore(t, ctx, listed, 9.8)
+	f.runBatch(t, ctx)
+	if n := countAlertEvents(t, f.tdb.DB(), rule.ID, listed); n != 1 {
+		t.Fatalf("%d events before the list was deleted, want 1", n)
+	}
+
+	if err := f.tdb.AppStore.DeleteWatchlist(ctx, f.orgID, wl.ID); err != nil {
+		t.Fatalf("DeleteWatchlist: %v", err)
+	}
+	ageCorpus(t, ctx, f.tdb.DB())
+	f.runBatch(t, ctx)
+	f.assertOneResolution(t, ctx, rule.ID, listed, noMatchReason)
+
+	// The deleted item is still inside the next run's change window.
+	f.runBatch(t, ctx)
+	f.assertOneResolution(t, ctx, rule.ID, listed, noMatchReason)
 }
 
 func TestWatchlistCVE_ListedBeforeFeedDeliversIt(t *testing.T) {

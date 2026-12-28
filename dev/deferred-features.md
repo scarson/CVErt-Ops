@@ -19,7 +19,7 @@ Nothing in this document is required for MVP. When a section is promoted to acti
 
 ## 1. Frontend UI/UX
 
-*Corresponds to PLAN.md §20 (Frontend Deferred). These notes extend §20.3 (Provisional Page Inventory) with design detail.*
+*Corresponds to PLAN.md §20 (Frontend). These notes extend §20.2 (Pages) with design detail.*
 
 ### 1.1 CVE List View — Information Density
 
@@ -49,17 +49,24 @@ Nothing in this document is required for MVP. When a section is promoted to acti
 
 ### 1.4 Alert Rule Dry-Run Sidebar
 
-**Design:** Real-time dry-run feedback as the user types a rule. Frontend polls a preview endpoint and displays: "This rule would have triggered N alerts in the last 48 hours. [See samples]."
+**Status:** built as the "Preview" panel of the rule editor (`web/src/components/alertRules/DryRunPanel.vue`), beside the form on wide screens and below it on others. It shows the number of matching CVEs published in the last 7, 30, 90 or another number of days (1–365), by severity and by week, how many are in CISA KEV, and the newest of them.
 
-**API dependency:** `POST /api/v1/orgs/{org_id}/alert-rules/validate` already planned (PLAN.md Appendix B). The dry-run response would need to include sample matching CVEs with estimated count for the sidebar to work. The dry-run endpoint (`POST .../dry-run`) returns this — the sidebar just needs to call it with a debounce (300ms after last keystroke).
+**It runs on a button, not while the user types:** a server process runs at most 2 dry runs at once, for all organizations together, and one may take 10 seconds, so a request after each pause in typing would take the slots from others. After a change to the rule, the panel says that the rule has changed since the preview.
 
-**Pitfall (already in PLAN.md §10.6):** Dry-run must execute in a rolled-back transaction. Never commit to `alert_events`.
+**API:** PLAN.md §10.6 (Rule Validation & Dry-Run Endpoints) is the specification. `POST /api/v1/orgs/{org_id}/alert-rules/dry-run` runs an unsaved rule (`logic`, `conditions`, `watchlist_ids`) and is the endpoint the panel calls, for a stored rule too; `POST /api/v1/orgs/{org_id}/alert-rules/{id}/dry-run` runs a saved rule. Both take an optional `lookback_days` (1–365) and then return a `lookback` block with a total, weekly counts, severity buckets, a CISA KEV count and up to 10 sample CVE IDs for CVEs published in the window.
+
+**Constraints for the panel:**
+- The look-back counts matches on current data, not alerts or notifications, and is not a replay of past state (`basis: "current_data_published_in_window"`). The panel says "N CVEs published in the last D days match this rule", not "would have triggered N alerts".
+- When `lookback.partial` is true the candidate cap was exceeded and the counts are absent; the panel says that the rule is too broad to estimate.
+- The server runs at most 2 dry-runs at once and answers 503 with `Retry-After: 1` beyond that, and 503 `urn:cvert:error:dry_run_time_limit` for a query over 10 s. The panel shows both as "Estimate unavailable", not as a rule error; after the first it tries once more when `Retry-After` has passed.
+
+**Pitfall (already in PLAN.md §10.6):** Dry-run runs in a read-only transaction. Never commit to `alert_events`.
 
 ### 1.5 Notification Dead-Letter Office (Actionable Audit Center)
 
 **Design:** A "System Health" persistent indicator in the global navigation. If any background delivery has failed, a non-intrusive alert icon appears. Clicking opens a dead-letter view showing: exact failed payload, error from the destination server, and a one-click Retry button.
 
-**API dependency:** `GET /api/v1/orgs/{org_id}/channels/{id}/deliveries?status=dead` and `POST .../deliveries/{id}/replay` are already planned (Appendix B). The UI just needs to surface them prominently.
+**Status:** the view is built, the indicator is not. The delivery log (`/settings/deliveries`) and a channel's page list the deliveries with a status filter; each shows its payload and last error, and an admin or owner can send a failed one again. They use `GET /api/v1/orgs/{org_id}/deliveries`, `GET .../deliveries/{id}` for the payload, and `POST .../deliveries/{id}/replay`.
 
 **Pitfall:** The global navigation icon requires a lightweight "health summary" API endpoint (e.g., `GET /api/v1/orgs/{org_id}/health`) returning the count of dead-letter deliveries. Polling the full delivery list is too expensive for a nav badge.
 
@@ -74,6 +81,13 @@ Nothing in this document is required for MVP. When a section is promoted to acti
 **Design:** Destructive actions on "live" resources (deleting an active API key, removing an alert rule) require the user to type the key's name or the word `REVOKE` to confirm. Standard confirm dialogs are clicked through without reading.
 
 **Scope:** API key deletion, active alert rule deletion, org member removal. NOT required for deletion of drafts or inactive resources.
+
+**Status:** `ConfirmDialog` (`web/src/components/ConfirmDialog.vue`) can ask for a phrase. These ask for one:
+- deleting an alert rule that is active or activating: the rule's name
+- deleting the SSO connection: its display name
+- deleting the SCIM configuration: the organization's name
+
+Removing an MFA method asks for the current password. The other confirmations, removing a member included, are dialogs without a phrase, and some actions, such as removing a watchlist item, have none. The SPA has no page for API keys.
 
 ---
 
@@ -192,7 +206,7 @@ A single statically-linked Go binary for SBOM ingestion from CI/CD pipelines.
 
 ## 3. Admin & Governance UI
 
-*These are the Org Admin and Global Admin UI pages referenced in PLAN.md §20.3.*
+*Additions to the org and site admin pages of PLAN.md §20.2.*
 
 ### 3.1 Org Admin: Permission Matrix View
 
@@ -204,7 +218,9 @@ A single statically-linked Go binary for SBOM ingestion from CI/CD pipelines.
 
 **Design:** A "Test Configuration" button on the SSO setup page opens a popup that initiates a mock SAML/OIDC flow *without saving the configuration*. Displays the raw attributes returned by the IdP (`email`, `groups`, `first_name`, etc.) and shows how they map to CVErt Ops roles under the current mapping logic.
 
-**Why critical:** One wrong Entity ID or ACS URL locks out the entire team. Testing before committing eliminates the most common SSO onboarding incident.
+**Status:** not built. The SSO page (`web/src/views/identity/SSOSettingsView.vue`) saves without a test, and the API has no test operation. An owner checks a saved and enabled connection by linking their own account through it ("Link my account"), which takes the real path to the identity provider.
+
+**When it matters:** a wrong configuration breaks only sign-in through the connection. The other methods (password, GitHub, Google) stay available, and a member needs one of them to link an account in the first place. Build the test before any setting that makes SSO the only way to sign in.
 
 ### 3.3 Global Admin: Background Worker Observatory
 
@@ -217,7 +233,7 @@ A single statically-linked Go binary for SBOM ingestion from CI/CD pipelines.
 
 **Design:** Status board for each upstream feed: name, last-sync timestamp, last-sync status, and a traffic-light indicator (🟢 healthy / 🟡 delayed / 🔴 failing). "Delayed" triggers when the last successful sync was >2× the expected cadence. "Failing" triggers when `consecutive_failures > 0` in `feed_sync_state`.
 
-This is largely already plannable from `feed_sync_state.last_success_at`, `consecutive_failures`, and `last_error` — the API endpoint is simple; the UI just needs to surface it.
+**Status:** built, without "delayed", as the feed status page of the site admin (`/admin/feeds`). It shows each feed as Healthy, Failing, Paused or Never Synced, with its last success, failures in a row, last error and recent fetch logs, and it runs, pauses and resumes a feed.
 
 ### 3.5 Audit Log: Timeline View with Diff
 
@@ -243,7 +259,7 @@ These review findings from rounds 46–52 are specific enough to record even tho
 | F-8 | Admin | Org Admin can downgrade or delete themselves → no remaining admin → org permanently locked | High |
 | F-9 | Admin | User invitations with no expiry sit in email archives indefinitely; 72-hour hard expiry required | High |
 | F-10 | Admin | Audit log records raw new secret value in diffs → credentials exposed in audit trail | Critical |
-| F-11 | Admin | SSO config saved before test → one wrong field locks out entire org | High |
+| F-11 | Admin | SSO config saved before test → one wrong field breaks SSO sign-in for the org; once SSO can be the only way to sign in, it locks out the entire org (§3.2) | High |
 | F-12 | Frontend | `IN ($1...$N)` for watchlist/SBOM matching panics pgx at 65,536 items → use `ANY($1::text[])` | Critical |
 | F-13 | Admin | Filter state in admin audit log / CVE list fires N separate API requests per state change; debounce 300ms | Low |
 
@@ -351,3 +367,52 @@ Each item says what must be true before it is worth picking up, and where that w
 - **`neq` / `not_in` on `affected.cpe_product`.** "No source names this product", for filtering noise. With name aliasing across NVD and CNA data, its meaning needs its own design (design section 3.2). *Pickable when:* a rule needs to exclude a product.
 - **CNA package keys for package rules.** `cve_cna_affected.package_key` holds a CNA's `packageURL` mapped to `<ecosystem>/<name>`. On the kept full ingest 3,905 CVEs have one with no package row under that CVE, 573 of them with no GHSA or OSV source. Reading them would let `affected.package eq` match on the CNA record's day, but it changes what "package" means for a rule (design section 14). *Pickable when:* day-one package alerts for advisories that GHSA and OSV lack are wanted.
 - **CNA-supplied CPEs.** 5,162 CVEs have a CPE 2.3 row in `cve_affected_cpes` that is not one of NVD's and no NVD match. Most come from a CNA's own `affected[].cpes`, a day-one source the product field does not read, because the table records no source and would add NVD's platform CPEs. *Pickable when:* a source column on `cve_affected_cpes` exists, or a product the name table cannot reach is missed.
+
+---
+
+## 13. STIX 2.1 / TAXII 2.1 Export
+
+> **Added:** 2026-12-10 (review of hosted threat-intelligence products for features to borrow)
+
+**What the standards are.** STIX (Structured Threat Information eXpression) is an OASIS JSON format for threat-intelligence objects: `indicator`, `vulnerability`, `malware`, `threat-actor`, `attack-pattern` and others, plus `relationship` objects between them. TAXII (Trusted Automated eXchange of Intelligence Information) is the OASIS HTTPS API that carries STIX. A TAXII 2.1 server publishes a discovery document (`/taxii2/`), one or more API roots, and *collections* under each root. Clients poll `GET .../collections/{id}/objects/?added_after=<timestamp>` (paged with `limit` and `next`) to fetch only new objects, and can read a lightweight `manifest` of object IDs and versions. Writes into a collection are optional; most public feeds are read-only. Media types are `application/taxii+json;version=2.1` and `application/stix+json;version=2.1`.
+
+**Why it matters.** SIEMs and threat-intelligence platforms consume TAXII 2.1 with no custom code: Microsoft Sentinel (built-in TAXII data connector), Splunk Enterprise Security (TAXII modular input), IBM QRadar, Google SecOps (Chronicle), MISP and OpenCTI. A TAXII server is the cheapest way to put an intelligence source inside every one of them.
+
+**What it would mean for CVErt Ops.** A read-only TAXII 2.1 server in `cvert-ops serve`, authenticated by API key, exposing at least a vulnerabilities collection: each CVE as a STIX `vulnerability` object (`external_references` for the CVE ID and advisory URLs, CVSS and EPSS as custom properties with an `x_cvert_` prefix), `added_after` mapped to `date_modified_canonical`, and the keyset cursor reused for `next`. Org-scoped collections (an org's alert events, or the CVEs matching its watchlists) are the version that would be specific to CVErt Ops rather than a copy of NVD.
+
+**Why it is deferred.**
+- CVErt Ops is a vulnerability alerting tool, not an indicator source: it holds no IPs, domains or hashes, which are what SIEM TAXII integrations mostly consume.
+- Self-hosted users who want CVE data in a SIEM can already poll the REST API or receive webhook alerts.
+
+**Licensing, by deployment.** The corpus merges NVD, MITRE, GHSA, OSV, Red Hat, MSRC, KEV and EPSS data, each under its own terms (from memory, to be re-checked when this is picked up: NVD and KEV are US government works; MITRE's CVE terms grant a broad redistribution licence; GHSA and Red Hat are CC BY 4.0; OSV carries each upstream database's licence; EPSS asks for citation; MSRC has Microsoft's own terms).
+- *Single-org self-hosted:* a TAXII server feeding the org's own SIEM is internal use of data the org fetched itself, not redistribution, and raises no licence concern beyond the NVD notice the product owes anyway (PLAN.md §3.2; the SPA shows it in the footer of every signed-in page).
+- *SaaS, an org passing the feed to others (an MSSP to its customers, sharing within an ISAC), or a public feed:* this is republishing to third parties. The likely obligation is attribution, which per-object `external_references` naming the originating advisory largely meets; MSRC's terms and any OSV upstream with an unusual licence need a proper check first. Hosted intelligence vendors leave collections of third-party indicators empty for this reason.
+
+*Pickable when:* a user needs CVErt Ops data in a SIEM or TIP that speaks only TAXII, or SaaS work wants an integration story for security operations teams. For self-hosted, start with the org-scoped alert-events collection; for SaaS or onward sharing, do the per-source licence check first.
+
+## 14. Binding Browser Sessions to the Device (DBSC)
+
+The design spike `dev/plans/2026-12-13-session-device-binding-design.md` compares refresh-token rotation alone, DPoP and Device Bound Session Credentials (DBSC), recommends DBSC and no DPoP, sets out the session design DBSC needs, and lists the decisions for Sam. The prototype against Chrome 158 and Edge 159 on the development host (designed in `dev/plans/2026-12-13-dbsc-prototype-design.md`) ran on 2026-12-13; its results are `dev/plans/2026-12-13-dbsc-prototype-results.md`, and the spike's DBSC section includes its corrections (HTTPS even in development, a sign-in ending the earlier DBSC session in the same browser, ending a browser's DBSC session through refresh responses rather than `Clear-Site-Data`, a lower bound on the bound cookie's lifetime).
+
+**Status:** device binding through DBSC is implemented by `dev/plans/2026-12-13-dbsc-implementation-plan.md` (Sam confirmed the spike's recommended answers on 2026-12-14; the plan's Status table records each task). PLAN.md §7.1, "Device-bound sessions (DBSC)", describes the behaviour. DPoP, in both forms, stays rejected: in Chrome on Windows a browser-held software key sits in the profile in plain text, so it does not stop a copy of the browser profile, the risk that matters most, and refresh-only DPoP would cost about 700 lines of production code for the narrower case of copied cookies without the site's storage (design spike, "Recommendation").
+
+## 15. SPA: Recovery After a Failed Token Refresh
+
+When the SPA's refresh fails, its refresh middleware returns the original 401 without clearing the signed-in state or navigating to sign-in (`web/src/lib/api/client.ts`, `web/src/stores/auth.ts`). A failed `fetchMe()` also leaves the auth store's user in place, and the router's guard (`web/src/router/index.ts`) sends a user to sign in only when the store has no user. So after a session ends, requests fail until the user reloads or signs out. This is independent of DBSC and applies today; under DBSC it also covers a confirmed session whose renewal has stopped for good (design spike, "SPA changes"). Found during the device-binding design spike on 2026-12-13.
+
+*Pickable when:* any time; a small, self-contained SPA change with Vitest coverage.
+
+## 16. Browser End-to-End Tests for Authentication
+
+Chrome decides when to refresh a DBSC-bound session, which requests it holds for a refresh, and which cookies a provider sign-in callback carries. Go tests cannot see any of that. The only check is the manual verification run, Task 14 of `dev/plans/2026-12-13-dbsc-implementation-plan.md`, whose results are in `dev/plans/2026-12-13-dbsc-prototype-results.md`. A standing headless-Chrome suite would rerun the sign-in, renewal, logout and provider-callback cases on every auth change. It needs a test OIDC provider. `dev/research-findings/browser-e2e-oidc-test-provider.md` compares the options and recommends navikt/mock-oauth2-server, after a dependency check. Recorded on 2026-12-14.
+
+*Pickable when:* auth or session code changes often enough that a manual browser run before each such PR costs more than building the suite.
+
+## 17. SSO Issuer URL: Unguarded Outbound Requests
+
+`getOIDCProvider` (`internal/api/oauth_oidc.go`) runs OIDC discovery with Go's default HTTP client, which follows redirects. The SSO connection endpoints (`internal/api/sso.go`) accept any non-empty `issuer_url`. So an org owner on the enterprise tier can make the server fetch any loopback or internal address, and the JWKS and token requests then go wherever the discovery document points. Outbound webhooks already go through `doyensec/safeurl`; SSO requests do not. Found on 2026-12-14 by the DBSC browser verification run (Task 14 of `dev/plans/2026-12-13-dbsc-implementation-plan.md`): its local provider at `http://127.0.0.1` was accepted with no setting. The fix will:
+- validate the issuer URL (`https`, a host, no userinfo);
+- send every SSO request through a safeurl-guarded client with redirects off;
+- allow loopback only in tests.
+
+**Status:** fixed on the DBSC branch on 2026-12-14. SSO connection create and update refuse an issuer that is not an absolute `https` URL with a host, or that has user information or a fragment, or that names `localhost`, `*.local`, `*.internal` or a loopback, private, link-local or unspecified IP literal (`validateIssuerURL`, `internal/api/sso.go`). Discovery, the key fetch and the code exchange go through a `notify.BuildSafeClient` client (redirects off, 10-second timeout, private addresses blocked, ports 80 and 443 only) whose response bodies are capped at 1 MiB. Instead of a test-only loopback allowance, the operator settings `SSO_PRIVATE_HOSTS`, `SSO_PRIVATE_CIDRS` and `SSO_PRIVATE_PORTS` allow a listed identity provider on a private network, with the rules of the `WEBHOOK_PRIVATE_*` settings, and the tests list their mock provider through them. The provider cache holds at most 1,000 issuers. PLAN.md §7.2, "SSO outbound requests", and implementation-pitfalls.md AUTH-37 (tenant-configured identity provider URLs are SSRF targets) describe the result.

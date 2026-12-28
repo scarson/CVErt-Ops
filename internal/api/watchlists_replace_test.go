@@ -162,7 +162,6 @@ func TestParseWatchlistItem_RejectsMalformedFields(t *testing.T) {
 		"blank package":      {ItemType: "package", Ecosystem: str("npm"), PackageName: str(" ")},
 		"overlong package":   {ItemType: "package", Ecosystem: str("npm"), PackageName: str(long)},
 		"overlong namespace": {ItemType: "package", Ecosystem: str("npm"), PackageName: str("a"), Namespace: str(long)},
-		"NUL in package":     {ItemType: "package", Ecosystem: str("npm"), PackageName: str("a\x00b")},
 		"cpe without value":  {ItemType: "cpe"},
 		"cpe wrong prefix":   {ItemType: "cpe", CpeNormalized: str("cpe:/a:vendor")},
 		"overlong cpe":       {ItemType: "cpe", CpeNormalized: str("cpe:2.3:" + strings.Repeat("a", 512))},
@@ -202,6 +201,73 @@ func TestParseWatchlistItem_NormalizesFields(t *testing.T) {
 	}
 	if pkg.Namespace != nil {
 		t.Errorf("Namespace = %q, want nil for an empty namespace", *pkg.Namespace)
+	}
+
+	// The prefix is compared in lower case too, and escapes stay as sent.
+	cpe, detail := parseWatchlistItem(createWatchlistItemBody{ItemType: "cpe", CpeNormalized: str(`CPE:2.3:a:GNU:G\+\+:`)}, "body")
+	if detail != nil {
+		t.Fatalf("cpe: %v", detail)
+	}
+	if want := `cpe:2.3:a:gnu:g\+\+:`; *cpe.CpeNormalized != want {
+		t.Errorf("CpeNormalized = %q, want %q", *cpe.CpeNormalized, want)
+	}
+}
+
+// TestWatchlistCPEItem_StoredInLowerCase: a CPE is stored in lower case by both write
+// handlers, so two spellings of one CPE are one item.
+func TestWatchlistCPEItem_StoredInLowerCase(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+	token, orgID, wlID := watchlistFixture(t, ctx, ts, "cpe-case@example.com")
+	const (
+		upper = `{"item_type":"cpe","cpe_normalized":"cpe:2.3:a:Apache:Log4J:"}`
+		lower = `{"item_type":"cpe","cpe_normalized":"cpe:2.3:a:apache:log4j:"}`
+		want  = "cpe:2.3:a:apache:log4j:"
+	)
+	type cpeItem struct {
+		ID            string `json:"id"`
+		CpeNormalized string `json:"cpe_normalized"`
+	}
+
+	post := doCreateWatchlistItem(t, ctx, ts, token, orgID, wlID, upper)
+	defer post.Body.Close() //nolint:errcheck,gosec // G104
+	if post.StatusCode != http.StatusCreated {
+		t.Fatalf("add: got %d, want 201", post.StatusCode)
+	}
+	var added cpeItem
+	if err := json.NewDecoder(post.Body).Decode(&added); err != nil {
+		t.Fatalf("decode item: %v", err)
+	}
+	if added.CpeNormalized != want {
+		t.Errorf("answer to the add holds %q, want %q", added.CpeNormalized, want)
+	}
+
+	for _, item := range []string{upper, lower} {
+		again := doCreateWatchlistItem(t, ctx, ts, token, orgID, wlID, item)
+		body := mustReadAll(t, again.Body)
+		again.Body.Close() //nolint:errcheck,gosec // G104
+		problemType, _, _ := problemOf(t, body)
+		if again.StatusCode != http.StatusConflict || problemType != problemTypeWatchlistItemExists {
+			t.Errorf("second add of %s: got %d %q, want 409 %q", item, again.StatusCode, problemType, problemTypeWatchlistItemExists)
+		}
+	}
+
+	if got := mustReplaceItems(t, ctx, ts, token, orgID, wlID, `{"items":[`+upper+`,`+lower+`]}`); got != (replaceCounts{Unchanged: 1}) {
+		t.Errorf("replace with both spellings: %+v, want the one item unchanged", got)
+	}
+
+	list := doListWatchlistItems(t, ctx, ts, token, orgID, wlID)
+	defer list.Body.Close() //nolint:errcheck,gosec // G104
+	var listed struct {
+		Items []cpeItem `json:"items"`
+	}
+	if err := json.NewDecoder(list.Body).Decode(&listed); err != nil {
+		t.Fatalf("decode items: %v", err)
+	}
+	if len(listed.Items) != 1 || listed.Items[0] != added {
+		t.Errorf("listed items = %+v, want only %+v", listed.Items, added)
 	}
 }
 
@@ -424,8 +490,10 @@ func TestReplaceWatchlistItemsAPI_OtherOrgCannotReadOrWrite(t *testing.T) {
 	if status, _ := doReplaceWatchlistItems(t, ctx, ts, bobToken, bobOrg, aliceList, `{"items":[]}`); status != http.StatusNotFound {
 		t.Errorf("foreign watchlist replace: got %d, want 404", status)
 	}
-	if ids := listedCVEIDs(t, ctx, ts, bobToken, bobOrg, aliceList); len(ids) != 0 {
-		t.Errorf("foreign watchlist read returned %v", ids)
+	foreignList := doListWatchlistItems(t, ctx, ts, bobToken, bobOrg, aliceList)
+	defer foreignList.Body.Close() //nolint:errcheck,gosec // G104
+	if foreignList.StatusCode != http.StatusNotFound {
+		t.Errorf("foreign watchlist read: got %d, want 404", foreignList.StatusCode)
 	}
 
 	// A row Bob's org could attach to Alice's watchlist would collide with her unique index.

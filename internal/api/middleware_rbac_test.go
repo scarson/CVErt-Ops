@@ -64,7 +64,7 @@ func TestRequireOrgRole_SufficientRole_200(t *testing.T) {
 		t.Fatalf("create member: %v", err)
 	}
 
-	token, err := auth.IssueAccessToken([]byte("rbactestsecret"), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte("rbactestsecret"), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -97,7 +97,7 @@ func TestRequireOrgRole_InsufficientRole_403(t *testing.T) {
 	user := db.MustCreateUser(t, ctx, "rbac_viewer@example.com", "RBACViewer", "", 0)
 	_ = db.CreateOrgMember(ctx, org.ID, user.ID, "viewer")
 
-	token, _ := auth.IssueAccessToken([]byte("rbactestsecret2"), user.ID, 1, 15*time.Minute)
+	token, _ := auth.IssueAccessToken([]byte("rbactestsecret2"), user.ID, 1, uuid.Nil, 15*time.Minute)
 
 	srv := newRBACServer(t, db, "rbactestsecret2")
 	ts, _ := buildRBACTestServer(t, srv, RoleAdmin)
@@ -125,7 +125,7 @@ func TestRequireOrgRole_NotAMember_403(t *testing.T) {
 	// user is deliberately NOT added to the org.
 	user := db.MustCreateUser(t, ctx, "rbac_outsider@example.com", "RBACOutsider", "", 0)
 
-	token, _ := auth.IssueAccessToken([]byte("rbactestsecret3"), user.ID, 1, 15*time.Minute)
+	token, _ := auth.IssueAccessToken([]byte("rbactestsecret3"), user.ID, 1, uuid.Nil, 15*time.Minute)
 
 	srv := newRBACServer(t, db, "rbactestsecret3")
 	ts, _ := buildRBACTestServer(t, srv, RoleViewer)
@@ -154,7 +154,7 @@ func TestRequireOrgRole_APIKeyRoleCapped_403(t *testing.T) {
 
 	// API key role = viewer → capped below the org role (admin).
 	rawKey, keyHash, _ := auth.GenerateAPIKey()
-	_, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "low-key", "viewer", sql.NullTime{})
+	_, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "low-key", "viewer", "full", sql.NullTime{})
 	if err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
@@ -292,7 +292,7 @@ func TestRequireOrgRole_ExactRoleMatch(t *testing.T) {
 				t.Fatalf("create member: %v", err)
 			}
 
-			token, err := auth.IssueAccessToken([]byte("exactrolesecret"), user.ID, 1, 15*time.Minute)
+			token, err := auth.IssueAccessToken([]byte("exactrolesecret"), user.ID, 1, uuid.Nil, 15*time.Minute)
 			if err != nil {
 				t.Fatalf("issue token: %v", err)
 			}
@@ -332,7 +332,7 @@ func TestRequireOrgRole_APIKeyRoleNotCapped(t *testing.T) {
 
 	// API key role = admin → higher than the org role (member), so no capping.
 	rawKey, keyHash, _ := auth.GenerateAPIKey()
-	_, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "high-key", "admin", sql.NullTime{})
+	_, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "high-key", "admin", "full", sql.NullTime{})
 	if err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
@@ -373,7 +373,7 @@ func TestRequireOrgRole_APIKeyCrossOrg_403(t *testing.T) {
 
 	// Create an API key scoped to org A.
 	rawKey, keyHash, _ := auth.GenerateAPIKey()
-	_, err := db.CreateAPIKey(ctx, orgA.ID, user.ID, keyHash, "orgA-key", "admin", sql.NullTime{})
+	_, err := db.CreateAPIKey(ctx, orgA.ID, user.ID, keyHash, "orgA-key", "admin", "full", sql.NullTime{})
 	if err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
@@ -407,7 +407,7 @@ func TestRequireOrgRole_APIKeySameOrg_200(t *testing.T) {
 	_ = db.CreateOrgMember(ctx, org.ID, user.ID, "admin")
 
 	rawKey, keyHash, _ := auth.GenerateAPIKey()
-	_, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "same-org-key", "admin", sql.NullTime{})
+	_, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "same-org-key", "admin", "full", sql.NullTime{})
 	if err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
@@ -449,7 +449,7 @@ func TestRequireOrgRole_DeactivatedMember(t *testing.T) {
 		t.Fatalf("deactivate member: %v", err)
 	}
 
-	token, err := auth.IssueAccessToken([]byte("rbacdeactivatedsecret"), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte("rbacdeactivatedsecret"), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}

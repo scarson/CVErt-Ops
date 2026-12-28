@@ -4,6 +4,7 @@ package dsl
 
 import (
 	"regexp"
+	"slices"
 	"testing"
 )
 
@@ -128,5 +129,79 @@ func TestApplyPostFilters_ORNoneMatch(t *testing.T) {
 	result := ApplyPostFilters(candidates, filters, LogicOr)
 	if len(result) != 0 {
 		t.Fatalf("expected 0 OR matches, got %d", len(result))
+	}
+}
+
+// TestApplyPostFilters checks filters that name no field, which match the description,
+// one case per row: the number of candidates kept and, where a row lists them, which.
+func TestApplyPostFilters(t *testing.T) {
+	t.Parallel()
+	threeApache := []testTarget{
+		{id: "CVE-1", desc: "apache http server remote code execution"},
+		{id: "CVE-2", desc: "apache tomcat information disclosure"},
+		{id: "CVE-3", desc: "windows kernel remote code execution"},
+	}
+	threeOS := []testTarget{
+		{id: "CVE-1", desc: "apache http server vulnerability"},
+		{id: "CVE-2", desc: "windows kernel flaw"},
+		{id: "CVE-3", desc: "linux privilege escalation"},
+	}
+	match := func(pattern string) PostFilter { return PostFilter{Pattern: regexp.MustCompile(pattern)} }
+	exclude := func(pattern string) PostFilter { return PostFilter{Negate: true, Pattern: regexp.MustCompile(pattern)} }
+	tests := []struct {
+		name       string
+		candidates []testTarget
+		filters    []PostFilter
+		logic      Logic
+		wantCount  int
+		wantIDs    []string // when non-nil, the IDs kept, in any order
+	}{
+		{name: "NoFilters", logic: LogicAnd, wantCount: 2,
+			candidates: []testTarget{{id: "CVE-1", desc: "apache server"}, {id: "CVE-2", desc: "windows kernel"}}},
+		// Negate excludes the candidates that match.
+		{name: "RegexNegate", logic: LogicAnd, wantCount: 1, wantIDs: []string{"CVE-2"},
+			candidates: []testTarget{
+				{id: "CVE-1", desc: "apache http server vulnerability"},
+				{id: "CVE-2", desc: "windows kernel flaw"},
+				{id: "CVE-3", desc: "apache tomcat rce"},
+			},
+			filters: []PostFilter{exclude("apache")}},
+		// Both filters must match: "apache" and "remote".
+		{name: "MultipleFiltersAND", candidates: threeApache, logic: LogicAnd, wantCount: 1, wantIDs: []string{"CVE-1"},
+			filters: []PostFilter{match("apache"), match("remote")}},
+		// "remote" and not "apache".
+		{name: "NegateWithPositive", candidates: threeApache, logic: LogicAnd, wantCount: 1, wantIDs: []string{"CVE-3"},
+			filters: []PostFilter{match("remote"), exclude("apache")}},
+		{name: "EmptyCandidates", logic: LogicAnd, wantCount: 0,
+			filters: []PostFilter{match("apache")}},
+		{name: "NoMatchesReturnsNil", logic: LogicAnd, wantCount: 0,
+			candidates: []testTarget{{id: "CVE-1", desc: "windows kernel"}},
+			filters:    []PostFilter{match("apache")}},
+		// "apache" or "windows".
+		{name: "ORLogic", candidates: threeOS, logic: LogicOr, wantCount: 2, wantIDs: []string{"CVE-1", "CVE-2"},
+			filters: []PostFilter{match("apache"), match("windows")}},
+		// Not "apache" or "linux": CVE-2 and CVE-3 do not match "apache", and CVE-3 matches "linux".
+		{name: "ORLogicNegate", candidates: threeOS, logic: LogicOr, wantCount: 2, wantIDs: []string{"CVE-2", "CVE-3"},
+			filters: []PostFilter{exclude("apache"), match("linux")}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			result := ApplyPostFilters(tc.candidates, tc.filters, tc.logic)
+			if len(result) != tc.wantCount {
+				t.Fatalf("kept %d candidates, want %d: %+v", len(result), tc.wantCount, result)
+			}
+			if tc.wantIDs == nil {
+				return
+			}
+			var got []string
+			for _, r := range result {
+				got = append(got, r.PostFilterField("cve_id"))
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, tc.wantIDs) {
+				t.Errorf("kept %v, want %v", got, tc.wantIDs)
+			}
+		})
 	}
 }

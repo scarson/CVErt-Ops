@@ -12,12 +12,17 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/scarson/cvert-ops/internal/testutil/defaultlog"
+
+	"github.com/scarson/cvert-ops/internal/testutil/reroute"
+
 	"github.com/scarson/cvert-ops/internal/feed"
+	"golang.org/x/time/rate"
 )
 
 func TestParseLinkHeader(t *testing.T) {
@@ -281,16 +286,16 @@ func TestParseAdvisory(t *testing.T) {
 		rec := ghsaAdvisory{
 			GHSAID: "GHSA-cvss-sev-0001",
 			CVSS: &ghsaCVSSEntry{
-				Score:        5.0,
+				Score:        new(5.0),
 				VectorString: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N",
 			},
 			CVSSSeverities: &ghsaCVSSSeverities{
 				CVSSv3: &ghsaCVSSEntry{
-					Score:        9.8,
+					Score:        new(9.8),
 					VectorString: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
 				},
 				CVSSv4: &ghsaCVSSEntry{
-					Score:        8.5,
+					Score:        new(8.5),
 					VectorString: "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N",
 				},
 			},
@@ -319,7 +324,7 @@ func TestParseAdvisory(t *testing.T) {
 		rec := ghsaAdvisory{
 			GHSAID: "GHSA-cvss-fb-0001",
 			CVSS: &ghsaCVSSEntry{
-				Score:        7.5,
+				Score:        new(7.5),
 				VectorString: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
 			},
 			CVSSSeverities: nil,
@@ -341,12 +346,12 @@ func TestParseAdvisory(t *testing.T) {
 		rec := ghsaAdvisory{
 			GHSAID: "GHSA-cvss-fb-0002",
 			CVSS: &ghsaCVSSEntry{
-				Score:        6.0,
+				Score:        new(6.0),
 				VectorString: "CVSS:3.1/AV:L/AC:H/PR:H/UI:R/S:C/C:L/I:L/A:N",
 			},
 			CVSSSeverities: &ghsaCVSSSeverities{
 				CVSSv3: nil, // v3 not set in severities
-				CVSSv4: &ghsaCVSSEntry{Score: 3.0, VectorString: "CVSS:4.0/AV:L"},
+				CVSSv4: &ghsaCVSSEntry{Score: new(3.0), VectorString: "CVSS:4.0/AV:L"},
 			},
 		}
 		patch := parseAdvisory(rec)
@@ -368,11 +373,11 @@ func TestParseAdvisory(t *testing.T) {
 		rec := ghsaAdvisory{
 			GHSAID: "GHSA-cvss-zero-0001",
 			CVSS: &ghsaCVSSEntry{
-				Score:        4.5,
+				Score:        new(4.5),
 				VectorString: "CVSS:3.1/AV:N/AC:H/PR:L/UI:R/S:U/C:L/I:L/A:N",
 			},
 			CVSSSeverities: &ghsaCVSSSeverities{
-				CVSSv3: &ghsaCVSSEntry{Score: 0, VectorString: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N"},
+				CVSSv3: &ghsaCVSSEntry{Score: new(0.0), VectorString: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N"},
 			},
 		}
 		patch := parseAdvisory(rec)
@@ -764,16 +769,16 @@ func TestParseAdvisory_NullByteStripping(t *testing.T) {
 		PublishedAt: "2024-01-15T10:00:00Z",
 		UpdatedAt:   "2024-01-16T12:00:00Z",
 		CVSS: &ghsaCVSSEntry{
-			Score:        7.5,
+			Score:        new(7.5),
 			VectorString: "CVSS:3.1/AV:\x00N/AC:L",
 		},
 		CVSSSeverities: &ghsaCVSSSeverities{
 			CVSSv3: &ghsaCVSSEntry{
-				Score:        9.8,
+				Score:        new(9.8),
 				VectorString: "CVSS:3.1/AV:N\x00/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
 			},
 			CVSSv4: &ghsaCVSSEntry{
-				Score:        8.5,
+				Score:        new(8.5),
 				VectorString: "CVSS:4.0/AV:N\x00/AC:L/AT:N/PR:N/UI:N",
 			},
 		},
@@ -938,21 +943,43 @@ func TestAdapterRateLimiterNonNil(t *testing.T) {
 	}
 }
 
-// --- Fetch-level integration tests (httptest + redirectTransport) ---
-
-// redirectTransport intercepts outbound requests and rewrites their scheme/host
-// to point at the httptest server. This lets us test Fetch end-to-end without
-// modifying the hardcoded advisoriesURL const.
-type redirectTransport struct {
-	target *url.URL
-	inner  http.RoundTripper
+// TestNew_RateLimitIsOneRequestPerSecond pins the limiter New configures.
+// TestFetch_OnePagePerCall replaces it so it does not wait on it.
+func TestNew_RateLimitIsOneRequestPerSecond(t *testing.T) {
+	t.Parallel()
+	a := New(nil)
+	if got, want := a.rateLimiter.Limit(), rate.Every(1*time.Second); got != want {
+		t.Errorf("rate limit = %v per second, want %v (one request per second)", got, want)
+	}
+	if got := a.rateLimiter.Burst(); got != 1 {
+		t.Errorf("burst = %d, want 1", got)
+	}
 }
 
-func (rt *redirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	req.URL.Scheme = rt.target.Scheme
-	req.URL.Host = rt.target.Host
-	return rt.inner.RoundTrip(req)
+// TestFetch_RateLimitRefusedBeforeRequest checks Fetch waits on the limiter before
+// it requests a page: a limiter that refuses at once stops it before any request.
+func TestFetch_RateLimitRefusedBeforeRequest(t *testing.T) {
+	t.Parallel()
+	var requests atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer ts.Close()
+
+	a := New(&http.Client{Transport: reroute.To(ts.URL)})
+	a.rateLimiter = rate.NewLimiter(0, 0)
+	_, err := a.Fetch(context.Background(), nil)
+	if err == nil || !strings.Contains(err.Error(), "ghsa: rate limit") {
+		t.Errorf("Fetch error = %v, want a ghsa rate limit error", err)
+	}
+	if n := requests.Load(); n != 0 {
+		t.Errorf("server received %d requests, want 0", n)
+	}
 }
+
+// --- Fetch-level integration tests (httptest + reroute) ---
 
 // validGHSAAdvisory is a minimal GHSA REST API advisory for Fetch tests.
 // The REST response is a top-level JSON array of these objects.
@@ -989,12 +1016,8 @@ func TestFetch_Success(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	target, _ := url.Parse(ts.URL)
 	client := &http.Client{
-		Transport: &redirectTransport{
-			target: target,
-			inner:  http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := New(client)
 
@@ -1093,14 +1116,11 @@ func TestFetch_OnePagePerCall(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	target, _ := url.Parse(ts.URL)
 	client := &http.Client{
-		Transport: &redirectTransport{
-			target: target,
-			inner:  http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := New(client)
+	adapter.rateLimiter = rate.NewLimiter(rate.Inf, 1) // the test checks one page per call, not pacing
 
 	// First call: should return only page 1 with LastPage=false.
 	result1, err := adapter.Fetch(context.Background(), nil)
@@ -1170,12 +1190,8 @@ func TestFetch_WithCursor(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	target, _ := url.Parse(ts.URL)
 	client := &http.Client{
-		Transport: &redirectTransport{
-			target: target,
-			inner:  http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := New(client)
 
@@ -1200,12 +1216,8 @@ func TestFetch_HTTPError(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	target, _ := url.Parse(ts.URL)
 	client := &http.Client{
-		Transport: &redirectTransport{
-			target: target,
-			inner:  http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := New(client)
 
@@ -1230,12 +1242,8 @@ func TestFetch_TokenAuthHeaderSet(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	target, _ := url.Parse(ts.URL)
 	client := &http.Client{
-		Transport: &redirectTransport{
-			target: target,
-			inner:  http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	// Construct adapter directly to inject a test token.
 	adapter := &Adapter{ //nolint:gosec // G101 false positive: test-only token, not a real credential
@@ -1282,12 +1290,8 @@ func TestFetch_NoTokenOmitsAuthHeader(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	target, _ := url.Parse(ts.URL)
 	client := &http.Client{
-		Transport: &redirectTransport{
-			target: target,
-			inner:  http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	// Construct adapter with empty token.
 	adapter := &Adapter{
@@ -1325,16 +1329,10 @@ func TestFetchPage_TypeErrorSkipsRecord(t *testing.T) {
 	defer ts.Close()
 
 	var buf bytes.Buffer
-	origHandler := slog.Default().Handler()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	t.Cleanup(func() { slog.SetDefault(slog.New(origHandler)) })
+	defaultlog.Replace(t, slog.NewTextHandler(&buf, nil))
 
-	target, _ := url.Parse(ts.URL)
 	client := &http.Client{
-		Transport: &redirectTransport{
-			target: target,
-			inner:  http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := New(client)
 
@@ -1372,16 +1370,10 @@ func TestFetchPage_SyntaxErrorStopsStream(t *testing.T) {
 	defer ts.Close()
 
 	var buf bytes.Buffer
-	origHandler := slog.Default().Handler()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	t.Cleanup(func() { slog.SetDefault(slog.New(origHandler)) })
+	defaultlog.Replace(t, slog.NewTextHandler(&buf, nil))
 
-	target, _ := url.Parse(ts.URL)
 	client := &http.Client{
-		Transport: &redirectTransport{
-			target: target,
-			inner:  http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := New(client)
 
@@ -1416,12 +1408,8 @@ func TestFetchPage_BodyEndingInsideRecordReturnsError(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	target, _ := url.Parse(ts.URL)
 	client := &http.Client{
-		Transport: &redirectTransport{
-			target: target,
-			inner:  http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := New(client)
 
@@ -1457,12 +1445,8 @@ func TestFetch_EmptyPage(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	target, _ := url.Parse(ts.URL)
 	client := &http.Client{
-		Transport: &redirectTransport{
-			target: target,
-			inner:  http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := New(client)
 

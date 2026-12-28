@@ -13,12 +13,13 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/auth"
+	logpkg "github.com/scarson/cvert-ops/internal/log"
 	"github.com/scarson/cvert-ops/internal/secure"
 )
 
-// requireSCIMAuth authenticates SCIM bearer tokens per design doc §2.
+// requireSCIMAuth authenticates SCIM bearer tokens per design doc §2 and refuses a suspended org.
 // Steps: extract org_id → extract Bearer token → hash → lookup → constant-time
-// compare → verify org match → verify enabled → inject context.
+// compare → verify org match → verify enabled → verify org not suspended → inject context.
 func (srv *Server) requireSCIMAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// 1. Extract org_id from URL path.
@@ -73,25 +74,39 @@ func (srv *Server) requireSCIMAuth(next http.Handler) http.Handler {
 			return
 		}
 
-		// 8. Inject context.
+		// 8. Check the org is not suspended. Only a valid token for the org gets this far,
+		// so the refusal tells nothing to anyone else.
+		if cfg.OrgSuspended {
+			slog.WarnContext(r.Context(), "scim request refused", "org_id", orgID, "reason", "org_suspended")
+			writeSCIMError(w, http.StatusForbidden, "", "organization is suspended")
+			return
+		}
+
+		// 9. Inject context.
 		ctx := context.WithValue(r.Context(), ctxOrgID, orgID)
+		ctx = logpkg.Enrich(ctx, "org_id", orgID)
 		ctx = context.WithValue(ctx, ctxSCIMConfigID, cfg.ID)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
-// fireSCIMEvent fires a security event if the event writer is configured.
+// fireSCIMEvent fires a security event if the event writer is configured. Its actor is the
+// signed-in user; a request of an identity provider has none.
 func (srv *Server) fireSCIMEvent(ctx context.Context, eventType string, orgID *uuid.UUID) {
 	if srv.eventWriter != nil {
 		severity, ok := secure.Severity(eventType)
 		if !ok {
 			severity = secure.SeverityWarning
 		}
-		srv.eventWriter.Write(ctx, secure.Event{
+		event := secure.Event{
 			Type:     eventType,
 			Severity: severity,
 			ActorIP:  clientIP(ctx),
 			OrgID:    orgID,
-		})
+		}
+		if userID, ok := ctx.Value(ctxUserID).(uuid.UUID); ok {
+			event.UserID = &userID
+		}
+		srv.eventWriter.Write(ctx, event)
 	}
 }

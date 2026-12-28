@@ -17,10 +17,11 @@ type Document struct {
 
 // DocumentMeta holds CSAF document-level metadata.
 type DocumentMeta struct {
-	Title     string   `json:"title"`
-	Type      string   `json:"type"`
+	Title     string    `json:"title"`
+	Type      string    `json:"type"`
 	Publisher Publisher `json:"publisher"`
-	Tracking  Tracking `json:"tracking"`
+	Tracking  Tracking  `json:"tracking"`
+	Notes     []Note    `json:"notes"`
 }
 
 // Publisher identifies the advisory issuer.
@@ -67,21 +68,32 @@ type Product struct {
 
 // Vulnerability describes a single CVE within the CSAF document.
 type Vulnerability struct {
-	CVE             string          `json:"cve"`
-	Title           string          `json:"title"`
-	Notes           []Note          `json:"notes"`
-	Scores          []Score         `json:"scores"`
-	Remediations    []Remediation   `json:"remediations"`
-	Threats         []Threat        `json:"threats"`
-	ProductStatus   ProductStatus   `json:"product_status"`
-	References      []Reference     `json:"references"`
+	CVE             string           `json:"cve"`
+	Title           string           `json:"title"`
+	Notes           []Note           `json:"notes"`
+	Scores          []Score          `json:"scores"`
+	Remediations    []Remediation    `json:"remediations"`
+	Threats         []Threat         `json:"threats"`
+	ProductStatus   ProductStatus    `json:"product_status"`
+	References      []Reference      `json:"references"`
 	Acknowledgments []Acknowledgment `json:"acknowledgments"`
 }
 
-// Note is a typed text annotation on a vulnerability.
+// Note is a typed text annotation on a vulnerability. CSAF 2.0 names its kind
+// Category ("description", "summary", "details", ...); Type holds the same
+// value from producers that write a "type" key instead.
 type Note struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
+	Category string `json:"category"`
+	Type     string `json:"type"`
+	Text     string `json:"text"`
+}
+
+// Kind returns the note's category, or its type when it has no category.
+func (n Note) Kind() string {
+	if n.Category != "" {
+		return n.Category
+	}
+	return n.Type
 }
 
 // Score holds CVSS scoring data for a set of products.
@@ -157,22 +169,58 @@ const maxBranchDepth = 64
 // vulnerability sections.
 func (pt *ProductTree) Lookup() map[string]string {
 	m := make(map[string]string)
-	for _, b := range pt.Branches {
-		walkBranches(b, m, 0)
-	}
+	pt.walkProducts(func(p *Product, _ Branch, _ string) { m[p.ProductID] = p.Name })
 	return m
 }
 
-// walkBranches recursively walks a branch tree, collecting product ID to name
-// mappings from leaf nodes. Stops at maxBranchDepth to prevent stack overflow.
-func walkBranches(b Branch, m map[string]string, depth int) {
+// NamedProduct is what the branches of a product tree say about one product.
+type NamedProduct struct {
+	// Name is the name of the nearest product_name branch above the product's own
+	// branch. A product with none above it has its own full name.
+	Name string
+	// VersionRange is the product_version_range the product stands for, as sent, and
+	// empty for a product that stands for one version or for none.
+	VersionRange string
+}
+
+// NamedProducts builds a map from ProductID to the product's name and version
+// range, which the product's full name holds as one text.
+func (pt *ProductTree) NamedProducts() map[string]NamedProduct {
+	m := make(map[string]NamedProduct)
+	pt.walkProducts(func(p *Product, b Branch, productName string) {
+		named := NamedProduct{Name: productName}
+		if named.Name == "" {
+			named.Name = p.Name
+		}
+		if b.Category == "product_version_range" {
+			named.VersionRange = b.Name
+		}
+		m[p.ProductID] = named
+	})
+	return m
+}
+
+// walkProducts calls visit for every product with an ID, with the branch that holds
+// it and the name of the nearest product_name branch above that one.
+func (pt *ProductTree) walkProducts(visit func(p *Product, b Branch, productName string)) {
+	for _, b := range pt.Branches {
+		walkBranches(b, "", visit, 0)
+	}
+}
+
+// walkBranches recursively walks a branch tree for walkProducts. Stops at
+// maxBranchDepth to prevent stack overflow.
+func walkBranches(b Branch, productName string, visit func(*Product, Branch, string), depth int) {
 	if depth >= maxBranchDepth {
 		return
 	}
 	if b.Product != nil && b.Product.ProductID != "" {
-		m[b.Product.ProductID] = b.Product.Name
+		visit(b.Product, b, productName)
+	}
+	if b.Category == "product_name" {
+		productName = b.Name
 	}
 	for _, child := range b.Branches {
-		walkBranches(child, m, depth+1)
+		walkBranches(child, productName, visit, depth+1)
 	}
 }

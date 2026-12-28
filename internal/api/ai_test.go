@@ -6,10 +6,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,6 +19,8 @@ import (
 	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/scarson/cvert-ops/internal/ai"
 	"github.com/scarson/cvert-ops/internal/config"
+	"github.com/scarson/cvert-ops/internal/feed"
+	"github.com/scarson/cvert-ops/internal/merge"
 	"github.com/scarson/cvert-ops/internal/metrics"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/testutil"
@@ -41,6 +43,7 @@ func newAITestServer(t *testing.T, db *testutil.TestDB) (*Server, *httptest.Serv
 		AICacheNLSearchTTL:         1 * time.Hour,
 		AICacheSummarizeTTL:        24 * time.Hour,
 		GeminiModel:                "gemini-2.0-flash",
+		GeminiTimeout:              30 * time.Second,
 	}
 	srv, err := NewServer(db.Store, cfg, ServerDeps{LLM: ai.NewMockClient()})
 	if err != nil {
@@ -391,26 +394,6 @@ func TestIsValidCVEID(t *testing.T) {
 	}
 }
 
-func TestTruncateForLog(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		input  string
-		maxLen int
-		want   string
-	}{
-		{"short", 10, "short"},                                    // under limit
-		{"exactly10!", 10, "exactly10!"},                          // at limit
-		{"this is too long", 10, "this is to...(truncated)"},      // over limit
-		{"", 5, ""},                                               // empty string
-		{"abcdef", 3, "abc...(truncated)"},                        // small limit
-	}
-	for _, tc := range cases {
-		if got := truncateForLog(tc.input, tc.maxLen); got != tc.want {
-			t.Errorf("truncateForLog(%q, %d) = %q, want %q", tc.input, tc.maxLen, got, tc.want)
-		}
-	}
-}
-
 // ── Summarize: invalid CVE ID format ─────────────────────────────────────────
 
 func TestSummarizeHandler_InvalidCVEID(t *testing.T) {
@@ -427,7 +410,7 @@ func TestSummarizeHandler_InvalidCVEID(t *testing.T) {
 	badIDs := []string{
 		"not-a-cve",
 		"GHSA-1234-5678",
-		"CVE-2024-123", // too short serial
+		"CVE-2024-123",  // too short serial
 		"cve-2024-0001", // lowercase
 	}
 	for _, badID := range badIDs {
@@ -481,6 +464,8 @@ func TestNLSearchHandler_TokenCountsPersisted(t *testing.T) {
 }
 
 // newAITestServerWithLLM creates a Server with a custom LLM client (e.g. error-injecting mock).
+// The API rate limiter's clock stands still, so a test that sends an org more requests than
+// its burst (10 on the free tier) is refused however slowly it runs.
 func newAITestServerWithLLM(t *testing.T, db *testutil.TestDB, llm ai.LLMClient) (*Server, *httptest.Server) {
 	t.Helper()
 	cfg := &config.Config{ //nolint:exhaustruct // test: only relevant fields set
@@ -497,8 +482,9 @@ func newAITestServerWithLLM(t *testing.T, db *testutil.TestDB, llm ai.LLMClient)
 		AICacheNLSearchTTL:         1 * time.Hour,
 		AICacheSummarizeTTL:        24 * time.Hour,
 		GeminiModel:                "gemini-2.0-flash",
+		GeminiTimeout:              30 * time.Second,
 	}
-	srv, err := NewServer(db.Store, cfg, ServerDeps{LLM: llm})
+	srv, err := NewServer(db.Store, cfg, ServerDeps{LLM: llm, OrgRateLimitClock: func() time.Time { return time.Unix(1, 0) }})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -647,6 +633,7 @@ func TestSummarizeHandler_Unauthenticated(t *testing.T) {
 
 // ── Boundary: exactly 1000-char query is accepted ────────────────────────────
 
+// The limit counts characters: a letter that takes two bytes counts once.
 func TestNLSearchHandler_1000CharQueryAccepted(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -660,14 +647,14 @@ func TestNLSearchHandler_1000CharQueryAccepted(t *testing.T) {
 	defer loginResp.Body.Close() //nolint:errcheck,gosec
 	token := cookieValue(loginResp, "access_token")
 
-	// Exactly 1000 characters — should be accepted.
-	query1000 := strings.Repeat("a", 1000)
-	body := `{"query":"` + query1000 + `"}`
-	resp := doNLSearch(t, ctx, ts, token, reg.OrgID, body)
-	defer resp.Body.Close() //nolint:errcheck,gosec
-
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("nl-search 1000-char query: got %d, want 200", resp.StatusCode)
+	for _, letter := range []string{"a", "é"} {
+		for length, want := range map[int]int{1000: http.StatusOK, 1001: http.StatusUnprocessableEntity} {
+			resp := doNLSearch(t, ctx, ts, token, reg.OrgID, `{"query":"`+strings.Repeat(letter, length)+`"}`)
+			resp.Body.Close() //nolint:errcheck,gosec
+			if resp.StatusCode != want {
+				t.Errorf("nl-search with %d times %q: got %d, want %d", length, letter, resp.StatusCode, want)
+			}
+		}
 	}
 }
 
@@ -713,6 +700,51 @@ func TestSummarizeHandler_CacheHit(t *testing.T) {
 	json.NewDecoder(resp2.Body).Decode(&result2) //nolint:errcheck,gosec
 	if !result2.Cached {
 		t.Error("second request should be cached")
+	}
+}
+
+// TestSummarizeHandler_DescriptionChangeMakesANewSummary: the summary is written from the
+// description, which is not a material field, so a cached one must not outlive it. Another
+// status word changes nothing a summary reads, and costs no LLM call.
+func TestSummarizeHandler_DescriptionChangeMakesANewSummary(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	const cveID = "CVE-2024-3002"
+
+	_, ts := newAITestServer(t, db)
+	reg := doRegister(t, ctx, ts, "summdesc@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "summdesc@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec
+	token := cookieValue(loginResp, "access_token")
+
+	for _, step := range []struct {
+		name, status, description string
+		wantCached                bool
+	}{
+		{"first request", "Received", "A flaw in barlib.", false},
+		{"other status word", "Analyzed", "A flaw in barlib.", true},
+		{"other description", "Analyzed", "A flaw in barlib allows remote code execution.", false},
+	} {
+		if err := merge.Ingest(ctx, db.Store, feed.CanonicalPatch{
+			CVEID: cveID, Status: step.status, DescriptionPrimary: &step.description,
+		}, "nvd"); err != nil {
+			t.Fatalf("%s: merge.Ingest: %v", step.name, err)
+		}
+		resp := doSummarize(t, ctx, ts, token, reg.OrgID, cveID)
+		defer resp.Body.Close() //nolint:errcheck,gosec
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: got %d, want 200", step.name, resp.StatusCode)
+		}
+		var result struct {
+			Cached bool `json:"cached"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+			t.Fatalf("%s: decode: %v", step.name, err)
+		}
+		if result.Cached != step.wantCached {
+			t.Errorf("%s: cached = %v, want %v", step.name, result.Cached, step.wantCached)
+		}
 	}
 }
 
@@ -792,6 +824,7 @@ func TestNLSearchHandler_QuotaDisabled(t *testing.T) {
 		Argon2MaxConcurrent: 5,
 		AIQuotaEnabled:      false,
 		GeminiModel:         "gemini-2.0-flash",
+		GeminiTimeout:       30 * time.Second,
 		AICacheNLSearchTTL:  1 * time.Hour,
 	}
 	srv, err := NewServer(db.Store, cfg, ServerDeps{LLM: ai.NewMockClient()})
@@ -823,12 +856,13 @@ func TestSummarizeHandler_QuotaDisabled(t *testing.T) {
 	db.SeedTestCVE(t, "CVE-2024-8003", "high", nil)
 
 	cfg := &config.Config{ //nolint:exhaustruct // test: only relevant fields set
-		JWTSecret:            "aitestsecret",
-		RegistrationMode:     "open",
-		Argon2MaxConcurrent:  5,
-		AIQuotaEnabled:       false,
-		GeminiModel:          "gemini-2.0-flash",
-		AICacheSummarizeTTL:  24 * time.Hour,
+		JWTSecret:           "aitestsecret",
+		RegistrationMode:    "open",
+		Argon2MaxConcurrent: 5,
+		AIQuotaEnabled:      false,
+		GeminiModel:         "gemini-2.0-flash",
+		GeminiTimeout:       30 * time.Second,
+		AICacheSummarizeTTL: 24 * time.Hour,
 	}
 	srv, err := NewServer(db.Store, cfg, ServerDeps{LLM: ai.NewMockClient()})
 	if err != nil {
@@ -902,7 +936,7 @@ func TestAIHandlers_CrossOrgIsolation(t *testing.T) {
 	tokenA := cookieValue(loginA, "access_token")
 
 	// User B: second user must create their own org explicitly
-	// (BootstrapFirstUserOrg only fires for the first registration).
+	// (registration creates one only for the first user).
 	doRegister(t, ctx, ts, "ai-orgB@example.com", "test-password-1234")
 	loginB := doLogin(t, ctx, ts, "ai-orgB@example.com", "test-password-1234")
 	defer loginB.Body.Close() //nolint:errcheck,gosec
@@ -959,7 +993,7 @@ func TestBuildSummaryInput_SanitizesDescription(t *testing.T) {
 	cve.DescriptionPrimary.Valid = true
 	cve.DescriptionPrimary.String = "Vuln in [lib](https://evil.com/exfil) <script>alert(1)</script>"
 
-	input := buildSummaryInput(cve)
+	input := buildSummaryInput(cve, nil)
 
 	// Markdown link URL and HTML tags should be stripped by Sanitize().
 	if strings.Contains(input.Description, "evil.com") {
@@ -974,6 +1008,49 @@ func TestBuildSummaryInput_SanitizesDescription(t *testing.T) {
 	}
 }
 
+func TestBuildSummaryInput_AffectedPackages(t *testing.T) {
+	t.Parallel()
+	pkg := func(ecosystem, name string) generated.GetCVEAffectedPackageNamesRow {
+		return generated.GetCVEAffectedPackageNamesRow{Ecosystem: ecosystem, PackageName: name}
+	}
+	many := make([]generated.GetCVEAffectedPackageNamesRow, maxSummaryPackages+3)
+	firstOfMany := make([]string, maxSummaryPackages)
+	for i := range many {
+		many[i] = pkg("npm", fmt.Sprintf("lib-%02d", i))
+		if i < maxSummaryPackages {
+			firstOfMany[i] = fmt.Sprintf("lib-%02d (npm)", i)
+		}
+	}
+	atLimit := strings.Repeat("a", maxSummaryPackageBytes-len(" (npm)"))
+	cases := []struct {
+		name        string
+		pkgs        []generated.GetCVEAffectedPackageNamesRow
+		want        []string
+		wantOmitted int
+	}{
+		{"none", nil, nil, 0},
+		{"names and ecosystems", []generated.GetCVEAffectedPackageNamesRow{pkg("Debian:12", "openssl"), pkg("npm", "@scope/lib")}, []string{"openssl (Debian:12)", "@scope/lib (npm)"}, 0},
+		{"two spellings of one package", []generated.GetCVEAffectedPackageNamesRow{pkg("PyPI", "Foo_Bar"), pkg("PyPI", "foo-bar"), pkg("npm", "foo-bar")}, []string{"Foo_Bar (PyPI)", "foo-bar (npm)"}, 0},
+		{
+			"untrusted text",
+			[]generated.GetCVEAffectedPackageNamesRow{pkg("npm", "[lib](https://evil.example/x)<b>\u202e\x01"), pkg("<i>npm</i>", "other")},
+			[]string{"lib (npm)", "other (npm)"}, 0,
+		},
+		{"nothing left of the name", []generated.GetCVEAffectedPackageNamesRow{pkg("npm", "<script>"), pkg("npm", "lib")}, []string{"lib (npm)"}, 1},
+		{"too many", many, firstOfMany, 3},
+		{"name at the length limit and over it", []generated.GetCVEAffectedPackageNamesRow{pkg("npm", atLimit), pkg("npm", atLimit+"a")}, []string{atLimit + " (npm)"}, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			input := buildSummaryInput(&generated.CVE{CveID: "CVE-2024-0003"}, tc.pkgs) //nolint:exhaustruct // test: only relevant fields set
+			if fmt.Sprintf("%q", input.AffectedPackages) != fmt.Sprintf("%q", tc.want) || input.AffectedPackagesOmitted != tc.wantOmitted {
+				t.Errorf("packages = %q with %d omitted, want %q with %d", input.AffectedPackages, input.AffectedPackagesOmitted, tc.want, tc.wantOmitted)
+			}
+		})
+	}
+}
+
 func TestBuildSummaryInput_NullFields(t *testing.T) {
 	t.Parallel()
 	// All NullXxx fields are zero-valued (not valid).
@@ -981,7 +1058,7 @@ func TestBuildSummaryInput_NullFields(t *testing.T) {
 		CveID: "CVE-2024-0002",
 	}
 
-	input := buildSummaryInput(cve)
+	input := buildSummaryInput(cve, nil)
 
 	if input.CVEID != "CVE-2024-0002" {
 		t.Errorf("CVEID = %q, want CVE-2024-0002", input.CVEID)

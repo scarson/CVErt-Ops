@@ -7,6 +7,7 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -104,11 +105,52 @@ func (q *Queries) GetSCIMConfigBySSOConnectionID(ctx context.Context, ssoConnect
 }
 
 const getSCIMConfigByTokenHash = `-- name: GetSCIMConfigByTokenHash :one
-SELECT id, org_id, sso_connection_id, enabled, token_hash, token_prefix, default_role, created_at, updated_at FROM scim_configs WHERE token_hash = $1
+SELECT c.id, c.org_id, c.sso_connection_id, c.enabled, c.token_hash, c.token_prefix, c.default_role, c.created_at, c.updated_at, (o.suspended_at IS NOT NULL)::boolean AS org_suspended
+FROM scim_configs c
+JOIN organizations o ON o.id = c.org_id
+WHERE c.token_hash = $1
 `
 
-func (q *Queries) GetSCIMConfigByTokenHash(ctx context.Context, tokenHash string) (ScimConfig, error) {
+type GetSCIMConfigByTokenHashRow struct {
+	ID              uuid.UUID
+	OrgID           uuid.UUID
+	SsoConnectionID uuid.UUID
+	Enabled         bool
+	TokenHash       string
+	TokenPrefix     string
+	DefaultRole     string
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	OrgSuspended    bool
+}
+
+// org_suspended lets the SCIM auth middleware refuse a suspended org's token.
+func (q *Queries) GetSCIMConfigByTokenHash(ctx context.Context, tokenHash string) (GetSCIMConfigByTokenHashRow, error) {
 	row := q.db.QueryRowContext(ctx, getSCIMConfigByTokenHash, tokenHash)
+	var i GetSCIMConfigByTokenHashRow
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.SsoConnectionID,
+		&i.Enabled,
+		&i.TokenHash,
+		&i.TokenPrefix,
+		&i.DefaultRole,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.OrgSuspended,
+	)
+	return i, err
+}
+
+const getSCIMConfigForUpdate = `-- name: GetSCIMConfigForUpdate :one
+SELECT id, org_id, sso_connection_id, enabled, token_hash, token_prefix, default_role, created_at, updated_at FROM scim_configs WHERE org_id = $1 FOR NO KEY UPDATE
+`
+
+// Locks the configuration for an edit computed from the values read. Unlike FOR UPDATE,
+// this does not block foreign-key checks.
+func (q *Queries) GetSCIMConfigForUpdate(ctx context.Context, orgID uuid.UUID) (ScimConfig, error) {
+	row := q.db.QueryRowContext(ctx, getSCIMConfigForUpdate, orgID)
 	var i ScimConfig
 	err := row.Scan(
 		&i.ID,
@@ -124,9 +166,10 @@ func (q *Queries) GetSCIMConfigByTokenHash(ctx context.Context, tokenHash string
 	return i, err
 }
 
-const updateSCIMConfig = `-- name: UpdateSCIMConfig :exec
+const updateSCIMConfig = `-- name: UpdateSCIMConfig :one
 UPDATE scim_configs SET enabled = $2, default_role = $3, updated_at = now()
 WHERE org_id = $1
+RETURNING id, org_id, sso_connection_id, enabled, token_hash, token_prefix, default_role, created_at, updated_at
 `
 
 type UpdateSCIMConfigParams struct {
@@ -135,9 +178,21 @@ type UpdateSCIMConfigParams struct {
 	DefaultRole string
 }
 
-func (q *Queries) UpdateSCIMConfig(ctx context.Context, arg UpdateSCIMConfigParams) error {
-	_, err := q.db.ExecContext(ctx, updateSCIMConfig, arg.OrgID, arg.Enabled, arg.DefaultRole)
-	return err
+func (q *Queries) UpdateSCIMConfig(ctx context.Context, arg UpdateSCIMConfigParams) (ScimConfig, error) {
+	row := q.db.QueryRowContext(ctx, updateSCIMConfig, arg.OrgID, arg.Enabled, arg.DefaultRole)
+	var i ScimConfig
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.SsoConnectionID,
+		&i.Enabled,
+		&i.TokenHash,
+		&i.TokenPrefix,
+		&i.DefaultRole,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const updateSCIMConfigToken = `-- name: UpdateSCIMConfigToken :exec

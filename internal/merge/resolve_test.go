@@ -5,6 +5,7 @@ package merge
 import (
 	"database/sql"
 	"encoding/json"
+	"maps"
 	"reflect"
 	"slices"
 	"testing"
@@ -51,15 +52,6 @@ func TestResolveSeveralRowsOfOneSourceUnionTheirRanges(t *testing.T) {
 		t.Fatalf("AffectedPackages = %+v, want both ranges", r.AffectedPackages)
 	}
 }
-
-// strPtr is a convenience helper for *string literals in test data.
-func strPtr(s string) *string { return &s }
-
-// f64Ptr is a convenience helper for *float64 literals in test data.
-func f64Ptr(f float64) *float64 { return &f }
-
-// boolPtr is a convenience helper for *bool literals in test data.
-func boolPtr(b bool) *bool { return &b }
 
 // ── CPE matches + CNA affected ────────────────────────────────────────────────
 
@@ -121,6 +113,52 @@ func TestResolveCNAAffectedKeepsEverySourcesEntries(t *testing.T) {
 			}
 			if !reflect.DeepEqual(r.CNAAffected, tc.want) {
 				t.Errorf("CNAAffected = %+v, want %+v", r.CNAAffected, tc.want)
+			}
+		})
+	}
+}
+
+// MSRC's product names stand in for Microsoft entries of the CVE record, and are left
+// out beside them: both are Microsoft's, and the record's hold the full ranges.
+func TestResolveCNAAffectedUsesMSRCNamesWithoutMicrosoftEntries(t *testing.T) {
+	t.Parallel()
+
+	edge := feed.CNAAffected{Vendor: "Microsoft", Product: "Microsoft Edge (Chromium-based)", Versions: []feed.CNAVersion{{LessThan: "143.0.3650.80", Status: "affected"}}}
+	chrome := feed.CNAAffected{Vendor: "Google", Product: "Chrome", Versions: []feed.CNAVersion{{Version: "143.0.7499.110", LessThan: "143.0.7499.110", Status: "affected"}}}
+	recordEdge := feed.CNAAffected{Vendor: "microsoft", Product: "Edge", Versions: []feed.CNAVersion{{Version: "1.0.0", LessThan: "143.0.3650.80", Status: "affected"}}}
+	corporation := feed.CNAAffected{Vendor: "Microsoft Corporation", Product: "Edge"}
+	msrc := makeSource(SourceMSRC, feed.CanonicalPatch{CVEID: "CVE-1", CNAAffected: []feed.CNAAffected{edge}})
+	source := func(name string, entries ...feed.CNAAffected) generated.CveSource {
+		return makeSource(name, feed.CanonicalPatch{CVEID: "CVE-1", CNAAffected: entries})
+	}
+
+	tests := []struct {
+		name    string
+		sources []generated.CveSource
+		want    []feed.CNAAffected
+	}{
+		{"MSRC alone", []generated.CveSource{msrc}, []feed.CNAAffected{edge}},
+		{"a record without affected entries", []generated.CveSource{msrc, source(SourceMITRE)}, []feed.CNAAffected{edge}},
+		{"a record that names another vendor", []generated.CveSource{msrc, source(SourceMITRE, chrome)}, []feed.CNAAffected{chrome, edge}},
+		{"a MITRE record that names Microsoft", []generated.CveSource{msrc, source(SourceMITRE, chrome, recordEdge)}, []feed.CNAAffected{chrome, recordEdge}},
+		// No product condition finds an entry under another vendor name, so MSRC's stay.
+		{"a record that spells the vendor otherwise", []generated.CveSource{msrc, source(SourceMITRE, corporation)}, []feed.CNAAffected{corporation, edge}},
+		{"an NVD record that names Microsoft beside a MITRE record that does not", []generated.CveSource{msrc, source(SourceMITRE, chrome), source(SourceNVD, recordEdge)}, []feed.CNAAffected{chrome, recordEdge}},
+		{"an NVD record that names Microsoft", []generated.CveSource{msrc, source(SourceNVD, recordEdge)}, []feed.CNAAffected{recordEdge}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			reversed := slices.Clone(tc.sources)
+			slices.Reverse(reversed)
+			for _, sources := range [][]generated.CveSource{tc.sources, reversed} {
+				r, err := resolve(sources)
+				if err != nil {
+					t.Fatalf("resolve: %v", err)
+				}
+				if !reflect.DeepEqual(r.CNAAffected, tc.want) {
+					t.Errorf("CNAAffected = %+v, want %+v", r.CNAAffected, tc.want)
+				}
 			}
 		})
 	}
@@ -209,6 +247,23 @@ func TestResolveEveryRowWithdrawnTombstones(t *testing.T) {
 	}
 }
 
+// A CVE whose rows are all withdrawn says so in its status, which is what the readers
+// of cves.status go by.
+func TestResolveEveryRowWithdrawnSetsStatus(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"", "published"} {
+		r, err := resolve([]generated.CveSource{
+			makeSource(SourceRedHat, feed.CanonicalPatch{CVEID: "CVE-1", IsWithdrawn: true, Status: status}),
+		})
+		if err != nil {
+			t.Fatalf("resolve: %v", err)
+		}
+		if !r.IsWithdrawn || r.Status != "withdrawn" {
+			t.Errorf("row status %q: IsWithdrawn = %v, Status = %q, want true and withdrawn", status, r.IsWithdrawn, r.Status)
+		}
+	}
+}
+
 func TestResolveWithdrawnGHSADoesNotTombstoneLiveOSV(t *testing.T) {
 	t.Parallel()
 	r, err := resolve([]generated.CveSource{
@@ -284,8 +339,8 @@ func TestResolveCVSSv3NVDWinsOverGHSA(t *testing.T) {
 	t.Parallel()
 
 	sources := []generated.CveSource{
-		makeSource(SourceGHSA, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv3Score: f64Ptr(7.0)}),
-		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv3Score: f64Ptr(9.0)}),
+		makeSource(SourceGHSA, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv3Score: new(7.0)}),
+		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv3Score: new(9.0)}),
 	}
 	r, err := resolve(sources)
 	if err != nil {
@@ -306,7 +361,7 @@ func TestResolveCVSSv3VectorCaptured(t *testing.T) {
 	sources := []generated.CveSource{
 		makeSource(SourceNVD, feed.CanonicalPatch{
 			CVEID:        "CVE-1",
-			CVSSv3Score:  f64Ptr(9.8),
+			CVSSv3Score:  new(9.8),
 			CVSSv3Vector: &vec,
 		}),
 	}
@@ -326,8 +381,8 @@ func TestResolveScoreDivergesTrue(t *testing.T) {
 
 	// NVD = 9.0, MITRE = 5.0 → diff = 4.0 ≥ 2.0
 	sources := []generated.CveSource{
-		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv3Score: f64Ptr(9.0)}),
-		makeSource(SourceMITRE, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv3Score: f64Ptr(5.0)}),
+		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv3Score: new(9.0)}),
+		makeSource(SourceMITRE, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv3Score: new(5.0)}),
 	}
 	r, err := resolve(sources)
 	if err != nil {
@@ -343,8 +398,8 @@ func TestResolveScoreDivergesFalse(t *testing.T) {
 
 	// NVD = 7.5, OSV = 7.0 → diff = 0.5 < 2.0
 	sources := []generated.CveSource{
-		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv3Score: f64Ptr(7.5)}),
-		makeSource(SourceOSV, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv3Score: f64Ptr(7.0)}),
+		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv3Score: new(7.5)}),
+		makeSource(SourceOSV, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv3Score: new(7.0)}),
 	}
 	r, err := resolve(sources)
 	if err != nil {
@@ -415,8 +470,8 @@ func TestResolveInCISAKEVAnySource(t *testing.T) {
 	t.Parallel()
 
 	sources := []generated.CveSource{
-		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: boolPtr(false)}),
-		makeSource(SourceKEV, feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: boolPtr(true)}),
+		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: new(false)}),
+		makeSource(SourceKEV, feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: new(true)}),
 	}
 	r, err := resolve(sources)
 	if err != nil {
@@ -427,12 +482,96 @@ func TestResolveInCISAKEVAnySource(t *testing.T) {
 	}
 }
 
+// utcDay returns 00:00 UTC on the given date, the form KEV dates are stored in.
+func utcDay(y int, m time.Month, d int) *time.Time {
+	v := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+	return &v
+}
+
+func TestResolveKEVRansomwareUseAnySource(t *testing.T) {
+	t.Parallel()
+
+	sources := []generated.CveSource{
+		makeSource(SourceKEV, feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: new(true), KEVRansomwareUse: new(false)}),
+		makeSource("vendor-kev", feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: new(true), KEVRansomwareUse: new(true)}),
+		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1"}),
+	}
+	r, err := resolve(sources)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if !r.KEVRansomwareUse {
+		t.Error("KEVRansomwareUse should be true when any source asserts it")
+	}
+}
+
+func TestResolveKEVDatesEarliestAddedLatestDue(t *testing.T) {
+	t.Parallel()
+
+	sources := []generated.CveSource{
+		makeSource(SourceKEV, feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: new(true),
+			KEVDateAdded: utcDay(2024, time.March, 4), KEVDueDate: utcDay(2024, time.March, 25)}),
+		makeSource("vendor-kev", feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: new(true),
+			KEVDateAdded: utcDay(2024, time.March, 1), KEVDueDate: utcDay(2024, time.March, 22)}),
+		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1"}),
+	}
+	r, err := resolve(sources)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if r.KEVDateAdded == nil || !r.KEVDateAdded.Equal(*utcDay(2024, time.March, 1)) {
+		t.Errorf("KEVDateAdded = %v, want the earliest, 2024-03-01", r.KEVDateAdded)
+	}
+	if r.KEVDueDate == nil || !r.KEVDueDate.Equal(*utcDay(2024, time.March, 25)) {
+		t.Errorf("KEVDueDate = %v, want the latest, 2024-03-25", r.KEVDueDate)
+	}
+}
+
+func TestResolveKEVDatesFromAnySourceThatSuppliesThem(t *testing.T) {
+	t.Parallel()
+
+	sources := []generated.CveSource{
+		makeSource(SourceKEV, feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: new(true), KEVDueDate: utcDay(2024, time.March, 25)}),
+		makeSource("vendor-kev", feed.CanonicalPatch{CVEID: "CVE-1", KEVDateAdded: utcDay(2024, time.March, 4)}),
+	}
+	r, err := resolve(sources)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if r.KEVDateAdded == nil || !r.KEVDateAdded.Equal(*utcDay(2024, time.March, 4)) {
+		t.Errorf("KEVDateAdded = %v, want 2024-03-04", r.KEVDateAdded)
+	}
+	if r.KEVDueDate == nil || !r.KEVDueDate.Equal(*utcDay(2024, time.March, 25)) {
+		t.Errorf("KEVDueDate = %v, want 2024-03-25", r.KEVDueDate)
+	}
+}
+
+func TestResolveKEVFieldsClearedWhenNotInKEV(t *testing.T) {
+	t.Parallel()
+
+	for _, inKEV := range []*bool{nil, new(false)} {
+		sources := []generated.CveSource{
+			makeSource(SourceKEV, feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: inKEV, KEVRansomwareUse: new(true),
+				KEVDateAdded: utcDay(2024, time.March, 4), KEVDueDate: utcDay(2024, time.March, 25)}),
+			makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: new(false)}),
+		}
+		r, err := resolve(sources)
+		if err != nil {
+			t.Fatalf("resolve: %v", err)
+		}
+		if r.InCISAKEV || r.KEVRansomwareUse || r.KEVDateAdded != nil || r.KEVDueDate != nil {
+			t.Errorf("in_cisa_kev %v: resolved KEV fields = %v, %v, %v, %v, want false and NULL",
+				inKEV, r.InCISAKEV, r.KEVRansomwareUse, r.KEVDateAdded, r.KEVDueDate)
+		}
+	}
+}
+
 func TestResolveExploitAvailableAnySource(t *testing.T) {
 	t.Parallel()
 
 	sources := []generated.CveSource{
-		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1", ExploitAvailable: boolPtr(false)}),
-		makeSource(SourceGHSA, feed.CanonicalPatch{CVEID: "CVE-1", ExploitAvailable: boolPtr(true)}),
+		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1", ExploitAvailable: new(false)}),
+		makeSource(SourceGHSA, feed.CanonicalPatch{CVEID: "CVE-1", ExploitAvailable: new(true)}),
 	}
 	r, err := resolve(sources)
 	if err != nil {
@@ -444,6 +583,43 @@ func TestResolveExploitAvailableAnySource(t *testing.T) {
 }
 
 // ── References ────────────────────────────────────────────────────────────────
+
+// Sources tag the same page differently, so a reference keeps the tags of every source
+// and of every advisory of one source, sorted and distinct.
+func TestResolveReferenceTagsUnion(t *testing.T) {
+	t.Parallel()
+	ref := func(url string, tags ...string) []feed.ReferenceEntry {
+		return []feed.ReferenceEntry{{URL: url, Tags: tags}}
+	}
+	osv := func(id string, refs []feed.ReferenceEntry) generated.CveSource {
+		return makeSourceWithID(SourceOSV, id, feed.CanonicalPatch{CVEID: "CVE-1", References: refs})
+	}
+	sources := []generated.CveSource{
+		makeSource(SourceGHSA, feed.CanonicalPatch{CVEID: "CVE-1", References: ref("https://example.com/fix")}),
+		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1", References: append(ref("https://EXAMPLE.com/fix/", "Vendor Advisory", "Patch"), ref("https://example.com/untagged")...)}),
+		osv("OSV-1", ref("https://example.com/fix", "FIX")),
+		osv("OSV-2", ref("https://example.com/fix", "Patch", "ADVISORY")),
+	}
+	reversed := slices.Clone(sources)
+	slices.Reverse(reversed)
+	for name, rows := range map[string][]generated.CveSource{"as listed": sources, "reversed": reversed} {
+		r, err := resolve(rows)
+		if err != nil {
+			t.Fatalf("resolve: %v", err)
+		}
+		got := map[string][]string{}
+		for _, ref := range r.References {
+			got[ref.URL] = ref.Tags
+		}
+		want := map[string][]string{
+			"https://example.com/fix":      {"ADVISORY", "FIX", "Patch", "Vendor Advisory"},
+			"https://example.com/untagged": nil,
+		}
+		if !maps.EqualFunc(got, want, slices.Equal[[]string]) {
+			t.Errorf("%s: references = %v, want %v", name, got, want)
+		}
+	}
+}
 
 func TestResolveRefDeduplicatedByCanonicalURL(t *testing.T) {
 	t.Parallel()
@@ -577,8 +753,8 @@ func TestResolveCVSSv4NVDWinsOverOSV(t *testing.T) {
 	t.Parallel()
 
 	sources := []generated.CveSource{
-		makeSource(SourceOSV, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv4Score: f64Ptr(6.5)}),
-		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv4Score: f64Ptr(8.0)}),
+		makeSource(SourceOSV, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv4Score: new(6.5)}),
+		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1", CVSSv4Score: new(8.0)}),
 	}
 	r, err := resolve(sources)
 	if err != nil {
@@ -599,7 +775,7 @@ func TestResolveCVSSv4VectorCaptured(t *testing.T) {
 	sources := []generated.CveSource{
 		makeSource(SourceNVD, feed.CanonicalPatch{
 			CVEID:        "CVE-1",
-			CVSSv4Score:  f64Ptr(9.3),
+			CVSSv4Score:  new(9.3),
 			CVSSv4Vector: &vec,
 		}),
 	}
@@ -621,7 +797,7 @@ func TestResolveCVSSv4SeverityResolution(t *testing.T) {
 	sources := []generated.CveSource{
 		makeSource(SourceNVD, feed.CanonicalPatch{
 			CVEID:       "CVE-1",
-			CVSSv4Score: f64Ptr(9.3),
+			CVSSv4Score: new(9.3),
 			Severity:    &sev,
 		}),
 	}
@@ -695,6 +871,24 @@ func TestCanonicalizeURLQueryParamsSorted(t *testing.T) {
 	want := "https://example.com/page?a=2&z=1"
 	if got != want {
 		t.Errorf("canonicalizeURL query sort: got %q, want %q", got, want)
+	}
+}
+
+// Go's query parser rejects ";" as a separator, which gitweb uses.
+func TestCanonicalizeURLKeepsQueryThatDoesNotParse(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct{ in, want string }{
+		{
+			"https://Git.example.org/repos/asf?p=struts.git;a=commit;h=352306493971e7d5a756d61780d57a76eb1f519a#l1",
+			"https://git.example.org/repos/asf?p=struts.git;a=commit;h=352306493971e7d5a756d61780d57a76eb1f519a",
+		},
+		{"https://example.com/page?z=1&a=2;b=3", "https://example.com/page?z=1&a=2;b=3"},
+		{"https://example.com/page?z=100%&a=2", "https://example.com/page?z=100%&a=2"},
+	} {
+		if got := canonicalizeURL(tt.in); got != tt.want {
+			t.Errorf("canonicalizeURL(%q) = %q, want %q", tt.in, got, tt.want)
+		}
 	}
 }
 
@@ -885,8 +1079,8 @@ func TestComputeScoreDivergesExactlyTwoPoint0(t *testing.T) {
 
 	// Exactly 2.0 difference → true.
 	patches := map[string]feed.CanonicalPatch{
-		SourceNVD: {CVSSv3Score: f64Ptr(7.0)},
-		SourceOSV: {CVSSv3Score: f64Ptr(5.0)},
+		SourceNVD: {CVSSv3Score: new(7.0)},
+		SourceOSV: {CVSSv3Score: new(5.0)},
 	}
 	if !computeScoreDiverges(patches) {
 		t.Error("computeScoreDiverges: exactly 2.0 difference should return true")
@@ -898,8 +1092,8 @@ func TestComputeScoreDivergesJustUnderTwoPoint0(t *testing.T) {
 
 	// 1.99 difference → false.
 	patches := map[string]feed.CanonicalPatch{
-		SourceNVD: {CVSSv3Score: f64Ptr(6.99)},
-		SourceOSV: {CVSSv3Score: f64Ptr(5.0)},
+		SourceNVD: {CVSSv3Score: new(6.99)},
+		SourceOSV: {CVSSv3Score: new(5.0)},
 	}
 	if computeScoreDiverges(patches) {
 		t.Error("computeScoreDiverges: 1.99 difference should return false")
@@ -922,7 +1116,7 @@ func TestComputeScoreDivergesOneNilOneNonNil(t *testing.T) {
 	t.Parallel()
 
 	patches := map[string]feed.CanonicalPatch{
-		SourceNVD: {CVSSv3Score: f64Ptr(7.0)},
+		SourceNVD: {CVSSv3Score: new(7.0)},
 		SourceOSV: {},
 	}
 	if computeScoreDiverges(patches) {
@@ -937,8 +1131,8 @@ func TestResolveCVSSv3NVDWinsOverMSRC(t *testing.T) {
 
 	// When MSRC and NVD both provide CVSSv3, NVD should win (higher priority).
 	sources := []generated.CveSource{
-		makeSource(SourceMSRC, feed.CanonicalPatch{CVEID: "CVE-2025-0001", CVSSv3Score: f64Ptr(9.8)}),
-		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-2025-0001", CVSSv3Score: f64Ptr(8.1)}),
+		makeSource(SourceMSRC, feed.CanonicalPatch{CVEID: "CVE-2025-0001", CVSSv3Score: new(9.8)}),
+		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-2025-0001", CVSSv3Score: new(8.1)}),
 	}
 	r, err := resolve(sources)
 	if err != nil {

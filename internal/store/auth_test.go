@@ -4,11 +4,14 @@ package store_test
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -123,7 +126,11 @@ func TestGetUserByProviderID_NotFound(t *testing.T) {
 	}
 }
 
-func TestRefreshTokenCRUD(t *testing.T) {
+// TestGetRefreshToken_ReadsSessionToken verifies that GetRefreshToken returns the
+// first refresh token CreateBrowserSession stores: its user, session, times and
+// token_version, unused. Rotation and retirement are tested with the methods that
+// perform them (RefreshBrowserSession, EndBrowserSession).
+func TestGetRefreshToken_ReadsSessionToken(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -133,12 +140,10 @@ func TestRefreshTokenCRUD(t *testing.T) {
 		t.Fatalf("CreateUser: %v", err)
 	}
 
+	now := testNow()
 	jti := uuid.New()
-	expires := time.Now().Add(7 * 24 * time.Hour)
-	err = s.CreateRefreshToken(ctx, jti, user.ID, 1, expires)
-	if err != nil {
-		t.Fatalf("CreateRefreshToken: %v", err)
-	}
+	expires := now.Add(7 * 24 * time.Hour)
+	sessionID := createSessionWithTokenExpiring(t, ctx, s, user.ID, jti, expires, now)
 
 	rt, err := s.GetRefreshToken(ctx, jti)
 	if err != nil {
@@ -153,27 +158,11 @@ func TestRefreshTokenCRUD(t *testing.T) {
 	if rt.UsedAt.Valid {
 		t.Error("UsedAt should be null initially")
 	}
-
-	// Create the replacement token first — replaced_by_jti is a FK to refresh_tokens(jti).
-	// In the real auth flow: issue new token, then mark old as used pointing at the new one.
-	newJTI := uuid.New()
-	if err = s.CreateRefreshToken(ctx, newJTI, user.ID, 1, expires); err != nil {
-		t.Fatalf("CreateRefreshToken (replacement): %v", err)
+	if rt.SessionID != sessionID || !rt.CreatedAt.Equal(now) || !rt.ExpiresAt.Equal(expires) {
+		t.Errorf("session, created_at, expires_at = %v, %v, %v; want %v, %v, %v", rt.SessionID, rt.CreatedAt, rt.ExpiresAt, sessionID, now, expires)
 	}
-	err = s.MarkRefreshTokenUsed(ctx, jti, newJTI)
-	if err != nil {
-		t.Fatalf("MarkRefreshTokenUsed: %v", err)
-	}
-
-	rt2, err := s.GetRefreshToken(ctx, jti)
-	if err != nil {
-		t.Fatalf("GetRefreshToken after mark: %v", err)
-	}
-	if !rt2.UsedAt.Valid {
-		t.Error("UsedAt should be set after MarkRefreshTokenUsed")
-	}
-	if rt2.ReplacedByJti.UUID != newJTI {
-		t.Errorf("ReplacedByJti = %v, want %v", rt2.ReplacedByJti.UUID, newJTI)
+	if rt.TokenVersion != user.TokenVersion || rt.ReplacedByJti.Valid {
+		t.Errorf("token_version, replaced_by_jti = %v, %v; want %v and no replacement", rt.TokenVersion, rt.ReplacedByJti, user.TokenVersion)
 	}
 }
 
@@ -188,6 +177,31 @@ func TestGetRefreshToken_NotFound(t *testing.T) {
 	}
 	if rt != nil {
 		t.Errorf("expected nil for non-existent token, got %+v", rt)
+	}
+}
+
+// assertRefreshTokenReplacedBy checks that the token jti is used and names replacedBy
+// as its replacement.
+func assertRefreshTokenReplacedBy(t *testing.T, s *testutil.TestDB, ctx context.Context, jti, replacedBy uuid.UUID) {
+	t.Helper()
+	rt, err := s.GetRefreshToken(ctx, jti)
+	if err != nil {
+		t.Fatalf("GetRefreshToken(%v): %v", jti, err)
+	}
+	if rt == nil || !rt.UsedAt.Valid || !rt.ReplacedByJti.Valid || rt.ReplacedByJti.UUID != replacedBy {
+		t.Errorf("token %v = %+v, want used and replaced by %v", jti, rt, replacedBy)
+	}
+}
+
+// assertRefreshTokenAbsent checks that no refresh token row exists for jti.
+func assertRefreshTokenAbsent(t *testing.T, s *testutil.TestDB, ctx context.Context, jti uuid.UUID) {
+	t.Helper()
+	rt, err := s.GetRefreshToken(ctx, jti)
+	if err != nil {
+		t.Fatalf("GetRefreshToken(%v): %v", jti, err)
+	}
+	if rt != nil {
+		t.Errorf("token %v = %+v, want no row", jti, rt)
 	}
 }
 
@@ -293,7 +307,11 @@ func TestUpdatePasswordHash(t *testing.T) {
 	}
 	oldVersion := user.TokenVersion
 
-	if err := s.UpdatePasswordHash(ctx, user.ID, "$argon2id$new", 2); err != nil {
+	if _, err := s.AdminForcePasswordReset(ctx, user.ID); err != nil {
+		t.Fatalf("AdminForcePasswordReset: %v", err)
+	}
+	newVersion, err := s.UpdatePasswordHash(ctx, user.ID, user.TokenVersion, "$argon2id$new", 2)
+	if err != nil {
 		t.Fatalf("UpdatePasswordHash: %v", err)
 	}
 
@@ -310,6 +328,173 @@ func TestUpdatePasswordHash(t *testing.T) {
 	// UpdatePasswordHash bumps token_version to invalidate sessions.
 	if got.TokenVersion <= oldVersion {
 		t.Errorf("TokenVersion = %d, expected > %d (should bump on password change)", got.TokenVersion, oldVersion)
+	}
+	if newVersion != got.TokenVersion {
+		t.Errorf("returned token_version = %d, want the stored %d", newVersion, got.TokenVersion)
+	}
+	if got.ForcePasswordReset {
+		t.Error("force_password_reset is still set after the user chose a password")
+	}
+}
+
+// A password change asked for at an earlier token_version changes nothing.
+func TestUpdatePasswordHash_AtAnotherTokenVersion(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "pwchange-stale@example.com", "PwChange Stale", "$argon2id$old", 1)
+	version, err := s.IncrementTokenVersion(ctx, user.ID)
+	if err != nil {
+		t.Fatalf("IncrementTokenVersion: %v", err)
+	}
+	if err := s.CreateRememberDeviceToken(ctx, user.ID, version, hashCode("device"), time.Now().Add(24*time.Hour)); err != nil {
+		t.Fatalf("CreateRememberDeviceToken: %v", err)
+	}
+	if err := s.CreatePasswordResetToken(ctx, user.ID, resetTokenHash("link"), time.Now().Add(time.Hour), 5); err != nil {
+		t.Fatalf("CreatePasswordResetToken: %v", err)
+	}
+
+	if _, err := s.UpdatePasswordHash(ctx, user.ID, user.TokenVersion, "$argon2id$new", 1); !errors.Is(err, store.ErrTokenVersionChanged) {
+		t.Fatalf("UpdatePasswordHash: %v, want ErrTokenVersionChanged", err)
+	}
+	if hash, v := userPassword(t, ctx, s, user.ID); hash != "$argon2id$old" || v != version {
+		t.Errorf("password hash %q at token_version %d, want the old hash at %d", hash, v, version)
+	}
+	if valid, err := s.ValidateRememberDeviceToken(ctx, user.ID, hashCode("device")); err != nil || !valid {
+		t.Errorf("remembered device valid = %t err=%v, want kept", valid, err)
+	}
+	if !resetTokenUsable(t, ctx, s, "link") {
+		t.Error("the refused change invalidated the reset link")
+	}
+}
+
+// A password change forgets the user's remembered devices, and only that user's.
+func TestUpdatePasswordHash_DeletesRememberDeviceTokens(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "pwchange-devices@example.com", "PwChange Devices", "$argon2id$old", 1)
+	other := s.MustCreateUser(t, ctx, "pwchange-devices-other@example.com", "PwChange Other", "$argon2id$old", 1)
+	for _, id := range []uuid.UUID{user.ID, other.ID} {
+		if err := s.CreateRememberDeviceToken(ctx, id, 1, hashCode(id.String()), time.Now().Add(24*time.Hour)); err != nil {
+			t.Fatalf("CreateRememberDeviceToken: %v", err)
+		}
+	}
+
+	if _, err := s.UpdatePasswordHash(ctx, user.ID, user.TokenVersion, "$argon2id$new", 1); err != nil {
+		t.Fatalf("UpdatePasswordHash: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		id   uuid.UUID
+		want bool
+	}{{"the user", user.ID, false}, {"another user", other.ID, true}} {
+		valid, err := s.ValidateRememberDeviceToken(ctx, tc.id, hashCode(tc.id.String()))
+		if err != nil {
+			t.Fatalf("ValidateRememberDeviceToken: %v", err)
+		}
+		if valid != tc.want {
+			t.Errorf("remembered device of %s valid = %t, want %t", tc.name, valid, tc.want)
+		}
+	}
+}
+
+// A password change invalidates the user's outstanding reset links, and only that
+// user's, so a link mailed before the change cannot undo it.
+func TestUpdatePasswordHash_InvalidatesPasswordResetTokens(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "pwchange-links@example.com", "PwChange Links", "$argon2id$old", 1)
+	other := s.MustCreateUser(t, ctx, "pwchange-links-other@example.com", "PwChange Links Other", "$argon2id$old", 1)
+	for token, id := range map[string]uuid.UUID{"first": user.ID, "second": user.ID, "other": other.ID} {
+		if err := s.CreatePasswordResetToken(ctx, id, resetTokenHash(token), time.Now().Add(time.Hour), 5); err != nil {
+			t.Fatalf("CreatePasswordResetToken: %v", err)
+		}
+	}
+
+	if _, err := s.UpdatePasswordHash(ctx, user.ID, user.TokenVersion, "$argon2id$new", 1); err != nil {
+		t.Fatalf("UpdatePasswordHash: %v", err)
+	}
+
+	for token, want := range map[string]bool{"first": false, "second": false, "other": true} {
+		if got := resetTokenUsable(t, ctx, s, token); got != want {
+			t.Errorf("reset token %q usable = %t, want %t", token, got, want)
+		}
+	}
+}
+
+// A password change whose reset links cannot be invalidated does not happen.
+func TestUpdatePasswordHash_ResetTokenInvalidationFails(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "pwchange-links-fail@example.com", "PwChange Links Fail", "$argon2id$old", 1)
+	if err := s.CreatePasswordResetToken(ctx, user.ID, resetTokenHash("link"), time.Now().Add(time.Hour), 5); err != nil {
+		t.Fatalf("CreatePasswordResetToken: %v", err)
+	}
+	if _, err := s.DB().ExecContext(ctx,
+		"ALTER TABLE password_reset_tokens ADD CONSTRAINT test_refuse_use CHECK (used_at IS NULL) NOT VALID"); err != nil {
+		t.Fatalf("add refusing constraint: %v", err)
+	}
+
+	_, err := s.UpdatePasswordHash(ctx, user.ID, user.TokenVersion, "$argon2id$new", 1)
+	requirePgConstraint(t, err, "23514", "test_refuse_use", "UpdatePasswordHash")
+	got, err := s.GetUserByID(ctx, user.ID)
+	if err != nil {
+		t.Fatalf("GetUserByID: %v", err)
+	}
+	if got.PasswordHash.String != "$argon2id$old" || got.TokenVersion != user.TokenVersion {
+		t.Errorf("password hash %q at token_version %d, want both unchanged", got.PasswordHash.String, got.TokenVersion)
+	}
+}
+
+// A password change and an admin's MFA reset of one user both write the user's row
+// and remembered devices. They must take the row first, in the same order, or two
+// that overlap deadlock.
+func TestUpdatePasswordHash_ConcurrentMFAReset(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	user := s.MustCreateUser(t, ctx, "pwchange-mfa-reset@example.com", "PwChange MFA Reset", "$argon2id$old", 1)
+	if err := s.CreateRememberDeviceToken(ctx, user.ID, user.TokenVersion, hashCode("device"), time.Now().Add(24*time.Hour)); err != nil {
+		t.Fatalf("CreateRememberDeviceToken: %v", err)
+	}
+
+	// Holding the user's row makes both wait on it, the password change first in line.
+	tx, err := s.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op once committed
+	if _, err := tx.ExecContext(ctx, "SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE", user.ID); err != nil {
+		t.Fatalf("lock user: %v", err)
+	}
+	changed, reset := make(chan error, 1), make(chan error, 1)
+	go func() {
+		_, err := s.UpdatePasswordHash(ctx, user.ID, user.TokenVersion, "$argon2id$new", 1)
+		changed <- err
+	}()
+	s.WaitForLockWait(t, ctx, "name: UpdatePasswordHash", nil)
+	go func() {
+		_, err := s.ResetUserMFA(ctx, user.ID)
+		reset <- err
+	}()
+	s.WaitForLockWait(t, ctx, "name: IncrementTokenVersion", nil)
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	if err := <-changed; err != nil {
+		t.Errorf("UpdatePasswordHash: %v", err)
+	}
+	if err := <-reset; err != nil {
+		t.Errorf("ResetUserMFA: %v", err)
+	}
+	if v := userTokenVersion(t, ctx, s, user.ID); v != 3 {
+		t.Errorf("token_version = %d, want 3 (one increment each)", v)
 	}
 }
 
@@ -354,20 +539,15 @@ func TestDeleteExpiredRefreshTokens(t *testing.T) {
 	ctx := context.Background()
 
 	user := s.MustCreateUser(t, ctx, "expire@example.com", "ExpireUser", "", 0)
+	now := testNow()
 
 	// Create a token that expired over 60 seconds ago.
 	expiredJTI := uuid.New()
-	err := s.CreateRefreshToken(ctx, expiredJTI, user.ID, 1, time.Now().Add(-2*time.Minute))
-	if err != nil {
-		t.Fatalf("CreateRefreshToken (expired): %v", err)
-	}
+	createSessionWithTokenExpiring(t, ctx, s, user.ID, expiredJTI, time.Now().Add(-2*time.Minute), now)
 
 	// Create a token that expires in the future.
 	activeJTI := uuid.New()
-	err = s.CreateRefreshToken(ctx, activeJTI, user.ID, 1, time.Now().Add(7*24*time.Hour))
-	if err != nil {
-		t.Fatalf("CreateRefreshToken (active): %v", err)
-	}
+	createSessionWithTokenExpiring(t, ctx, s, user.ID, activeJTI, time.Now().Add(7*24*time.Hour), now)
 
 	n, err := s.DeleteExpiredRefreshTokens(ctx)
 	if err != nil {
@@ -396,63 +576,6 @@ func TestDeleteExpiredRefreshTokens(t *testing.T) {
 	}
 }
 
-func TestSetFirstSiteAdmin(t *testing.T) {
-	t.Parallel()
-	s := testutil.NewTestDB(t)
-	ctx := context.Background()
-
-	user1, err := s.CreateUser(ctx, "admin1@example.com", "Admin1", "", 0)
-	if err != nil {
-		t.Fatalf("CreateUser (first): %v", err)
-	}
-	user2, err := s.CreateUser(ctx, "admin2@example.com", "Admin2", "", 0)
-	if err != nil {
-		t.Fatalf("CreateUser (second): %v", err)
-	}
-
-	// Neither user is admin initially.
-	isAdmin, err := s.IsSiteAdmin(ctx, user1.ID)
-	if err != nil {
-		t.Fatalf("IsSiteAdmin: %v", err)
-	}
-	if isAdmin {
-		t.Error("user1 should not be site admin initially")
-	}
-
-	// Promote first user.
-	if err := s.SetFirstSiteAdmin(ctx, user1.ID); err != nil {
-		t.Fatalf("SetFirstSiteAdmin (user1): %v", err)
-	}
-	isAdmin, err = s.IsSiteAdmin(ctx, user1.ID)
-	if err != nil {
-		t.Fatalf("IsSiteAdmin after promotion: %v", err)
-	}
-	if !isAdmin {
-		t.Error("user1 should be site admin after SetFirstSiteAdmin")
-	}
-
-	// Second call for a different user is a no-op (admin already exists).
-	if err := s.SetFirstSiteAdmin(ctx, user2.ID); err != nil {
-		t.Fatalf("SetFirstSiteAdmin (user2): %v", err)
-	}
-	isAdmin2, err := s.IsSiteAdmin(ctx, user2.ID)
-	if err != nil {
-		t.Fatalf("IsSiteAdmin (user2): %v", err)
-	}
-	if isAdmin2 {
-		t.Error("user2 should NOT be site admin — first admin already exists")
-	}
-
-	// user1 should still be admin.
-	isAdmin, err = s.IsSiteAdmin(ctx, user1.ID)
-	if err != nil {
-		t.Fatalf("IsSiteAdmin (user1 recheck): %v", err)
-	}
-	if !isAdmin {
-		t.Error("user1 should still be site admin")
-	}
-}
-
 func TestCreateUser_DuplicateEmail(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -466,5 +589,41 @@ func TestCreateUser_DuplicateEmail(t *testing.T) {
 	_, err = s.CreateUser(ctx, "dupemail@example.com", "User2", "", 0)
 	if err == nil {
 		t.Error("expected error on duplicate email, got nil")
+	}
+}
+
+// TestUserEmail_UniqueIgnoringCase requires the database to hold one account per
+// address whatever its case, on every statement that writes users.email, and
+// lookups to find it by any casing while the stored case is kept.
+func TestUserEmail_UniqueIgnoringCase(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "Carol.Case@Example.com", "Carol", "", 0)
+	other := s.MustCreateUser(t, ctx, "dave@example.com", "Dave", "", 0)
+
+	for _, typed := range []string{"Carol.Case@Example.com", "carol.case@example.com", "CAROL.CASE@EXAMPLE.COM"} {
+		got, err := s.GetUserByEmail(ctx, typed)
+		if err != nil {
+			t.Fatalf("GetUserByEmail(%s): %v", typed, err)
+		}
+		if got == nil || got.ID != user.ID || got.Email != "Carol.Case@Example.com" {
+			t.Errorf("GetUserByEmail(%s) = %v, want Carol's account with its email as stored", typed, got)
+		}
+	}
+
+	_, createErr := s.CreateUser(ctx, "carol.case@example.com", "Impostor", "", 0)
+	for name, err := range map[string]error{
+		"CreateUser":        createErr,
+		"UpdateUserEmail":   s.UpdateUserEmail(ctx, other.ID, "CAROL.case@example.com"),
+		"UpdateUserProfile": s.UpdateUserProfile(ctx, other.ID, "carol.CASE@example.com", "Dave"),
+	} {
+		if !store.IsUniqueViolation(err) || !strings.Contains(err.Error(), "users_email_lower_uq") {
+			t.Errorf("%s with a case variant of another account's email: error = %v, want a unique violation of users_email_lower_uq", name, err)
+		}
+	}
+
+	if err := s.UpdateUserEmail(ctx, user.ID, "carol.case@example.com"); err != nil {
+		t.Errorf("UpdateUserEmail to another casing of the account's own email: %v", err)
 	}
 }

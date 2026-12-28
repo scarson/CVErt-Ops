@@ -3,12 +3,13 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -19,123 +20,59 @@ import (
 // doCreateGroup calls POST /api/v1/orgs/{orgID}/groups.
 func doCreateGroup(t *testing.T, ctx context.Context, ts *httptest.Server, accessToken, orgID, name, description string) *http.Response {
 	t.Helper()
-	body := fmt.Sprintf(`{"name":%q,"description":%q}`, name, description)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/orgs/"+orgID+"/groups", bytes.NewBufferString(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Cookie", "access_token="+accessToken)
-	req.Header.Set("X-Requested-By", "CVErt-Ops")
-	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
-	if err != nil {
-		t.Fatalf("create group: %v", err)
-	}
-	return resp
+	return doAuthed(t, ctx, ts, accessToken, http.MethodPost, "/api/v1/orgs/"+orgID+"/groups",
+		fmt.Sprintf(`{"name":%q,"description":%q}`, name, description))
 }
 
 // doListGroups calls GET /api/v1/orgs/{orgID}/groups.
 func doListGroups(t *testing.T, ctx context.Context, ts *httptest.Server, accessToken, orgID string) *http.Response {
 	t.Helper()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/orgs/"+orgID+"/groups", nil)
-	req.Header.Set("Cookie", "access_token="+accessToken)
-	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
-	if err != nil {
-		t.Fatalf("list groups: %v", err)
-	}
-	return resp
+	return doAuthed(t, ctx, ts, accessToken, http.MethodGet, "/api/v1/orgs/"+orgID+"/groups", "")
 }
 
 // doGetGroup calls GET /api/v1/orgs/{orgID}/groups/{groupID}.
 func doGetGroup(t *testing.T, ctx context.Context, ts *httptest.Server, accessToken, orgID, groupID string) *http.Response {
 	t.Helper()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/orgs/"+orgID+"/groups/"+groupID, nil)
-	req.Header.Set("Cookie", "access_token="+accessToken)
-	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
-	if err != nil {
-		t.Fatalf("get group: %v", err)
-	}
-	return resp
+	return doAuthed(t, ctx, ts, accessToken, http.MethodGet, "/api/v1/orgs/"+orgID+"/groups/"+groupID, "")
 }
 
 // doUpdateGroup calls PATCH /api/v1/orgs/{orgID}/groups/{groupID}.
 func doUpdateGroup(t *testing.T, ctx context.Context, ts *httptest.Server, accessToken, orgID, groupID, name, description string) *http.Response {
 	t.Helper()
-	body := fmt.Sprintf(`{"name":%q,"description":%q}`, name, description)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPatch, ts.URL+"/api/v1/orgs/"+orgID+"/groups/"+groupID, bytes.NewBufferString(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Cookie", "access_token="+accessToken)
-	req.Header.Set("X-Requested-By", "CVErt-Ops")
-	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
-	if err != nil {
-		t.Fatalf("update group: %v", err)
-	}
-	return resp
+	return doAuthed(t, ctx, ts, accessToken, http.MethodPatch, "/api/v1/orgs/"+orgID+"/groups/"+groupID,
+		fmt.Sprintf(`{"name":%q,"description":%q}`, name, description))
 }
 
 // doUpdateGroupRaw calls PATCH /api/v1/orgs/{orgID}/groups/{groupID} with a raw JSON body.
 // Allows sending partial payloads for pointer DTO testing.
 func doUpdateGroupRaw(t *testing.T, ctx context.Context, ts *httptest.Server, accessToken, orgID, groupID, rawJSON string) *http.Response {
 	t.Helper()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPatch, ts.URL+"/api/v1/orgs/"+orgID+"/groups/"+groupID, bytes.NewBufferString(rawJSON))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Cookie", "access_token="+accessToken)
-	req.Header.Set("X-Requested-By", "CVErt-Ops")
-	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
-	if err != nil {
-		t.Fatalf("update group raw: %v", err)
-	}
-	return resp
+	return doAuthed(t, ctx, ts, accessToken, http.MethodPatch, "/api/v1/orgs/"+orgID+"/groups/"+groupID, rawJSON)
 }
 
 // doDeleteGroup calls DELETE /api/v1/orgs/{orgID}/groups/{groupID}.
 func doDeleteGroup(t *testing.T, ctx context.Context, ts *httptest.Server, accessToken, orgID, groupID string) *http.Response {
 	t.Helper()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodDelete, ts.URL+"/api/v1/orgs/"+orgID+"/groups/"+groupID, nil)
-	req.Header.Set("Cookie", "access_token="+accessToken)
-	req.Header.Set("X-Requested-By", "CVErt-Ops")
-	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
-	if err != nil {
-		t.Fatalf("delete group: %v", err)
-	}
-	return resp
+	return doAuthed(t, ctx, ts, accessToken, http.MethodDelete, "/api/v1/orgs/"+orgID+"/groups/"+groupID, "")
 }
 
 // doAddGroupMember calls POST /api/v1/orgs/{orgID}/groups/{groupID}/members.
 func doAddGroupMember(t *testing.T, ctx context.Context, ts *httptest.Server, accessToken, orgID, groupID, userID string) *http.Response {
 	t.Helper()
-	body := fmt.Sprintf(`{"user_id":%q}`, userID)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/orgs/"+orgID+"/groups/"+groupID+"/members", bytes.NewBufferString(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Cookie", "access_token="+accessToken)
-	req.Header.Set("X-Requested-By", "CVErt-Ops")
-	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
-	if err != nil {
-		t.Fatalf("add group member: %v", err)
-	}
-	return resp
+	return doAuthed(t, ctx, ts, accessToken, http.MethodPost, "/api/v1/orgs/"+orgID+"/groups/"+groupID+"/members",
+		fmt.Sprintf(`{"user_id":%q}`, userID))
 }
 
 // doListGroupMembers calls GET /api/v1/orgs/{orgID}/groups/{groupID}/members.
 func doListGroupMembers(t *testing.T, ctx context.Context, ts *httptest.Server, accessToken, orgID, groupID string) *http.Response {
 	t.Helper()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/orgs/"+orgID+"/groups/"+groupID+"/members", nil)
-	req.Header.Set("Cookie", "access_token="+accessToken)
-	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
-	if err != nil {
-		t.Fatalf("list group members: %v", err)
-	}
-	return resp
+	return doAuthed(t, ctx, ts, accessToken, http.MethodGet, "/api/v1/orgs/"+orgID+"/groups/"+groupID+"/members", "")
 }
 
 // doRemoveGroupMember calls DELETE /api/v1/orgs/{orgID}/groups/{groupID}/members/{userID}.
 func doRemoveGroupMember(t *testing.T, ctx context.Context, ts *httptest.Server, accessToken, orgID, groupID, userID string) *http.Response {
 	t.Helper()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodDelete, ts.URL+"/api/v1/orgs/"+orgID+"/groups/"+groupID+"/members/"+userID, nil)
-	req.Header.Set("Cookie", "access_token="+accessToken)
-	req.Header.Set("X-Requested-By", "CVErt-Ops")
-	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
-	if err != nil {
-		t.Fatalf("remove group member: %v", err)
-	}
-	return resp
+	return doAuthed(t, ctx, ts, accessToken, http.MethodDelete, "/api/v1/orgs/"+orgID+"/groups/"+groupID+"/members/"+userID, "")
 }
 
 // TestCreateGroup_Success verifies that an admin can create a group.
@@ -143,7 +80,7 @@ func TestCreateGroup_Success(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	ts := newTestServer(t, db).ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -184,7 +121,7 @@ func TestCreateGroup_AsViewer(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	ts := newTestServer(t, db).ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	aliceOrgID, _ := uuid.Parse(aliceReg.OrgID)
@@ -211,7 +148,7 @@ func TestListGroups_Success(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	ts := newTestServer(t, db).ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -248,7 +185,7 @@ func TestGetGroup_Success(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	ts := newTestServer(t, db).ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -290,7 +227,7 @@ func TestUpdateGroup_Success(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	ts := newTestServer(t, db).ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -333,7 +270,7 @@ func TestDeleteGroup_SoftDelete(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	ts := newTestServer(t, db).ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -381,7 +318,7 @@ func TestGroupMembers_AddListRemove(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	ts := newTestServer(t, db).ts
 
 	// Alice is org owner.
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -465,7 +402,7 @@ func TestCrossOrg_GroupAccess(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	ts := newTestServer(t, db).ts
 
 	// Alice owns org A with a group.
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -551,7 +488,7 @@ func TestGetGroup_NotFound(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	ts := newTestServer(t, db).ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -567,12 +504,12 @@ func TestGetGroup_NotFound(t *testing.T) {
 }
 
 // TestAddGroupMember_Duplicate verifies that adding a member who is already in the group
-// does not cause a 500 error. The store layer should handle the duplicate gracefully.
+// succeeds with 204: the repeat add is a no-op, not an error.
 func TestAddGroupMember_Duplicate(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	ts := newTestServer(t, db).ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	aliceOrgID, _ := uuid.Parse(aliceReg.OrgID)
@@ -604,11 +541,95 @@ func TestAddGroupMember_Duplicate(t *testing.T) {
 		t.Fatalf("first add: got %d, want 204", resp1.StatusCode)
 	}
 
-	// Add Bob again — should not return 500.
+	// Add Bob again — still 204.
 	resp2 := doAddGroupMember(t, ctx, ts, accessToken, aliceReg.OrgID, group.ID, bobReg.UserID)
 	defer resp2.Body.Close() //nolint:errcheck,gosec // G104
-	if resp2.StatusCode == http.StatusInternalServerError {
-		t.Error("duplicate add returned 500, expected a non-error status")
+	if resp2.StatusCode != http.StatusNoContent {
+		t.Errorf("duplicate add: got %d, want 204", resp2.StatusCode)
+	}
+}
+
+// TestAddGroupMember_OtherOrgUser verifies that an admin cannot add a user of
+// another org to a group: the add returns 404, and the member list shows no row
+// and no email for that user.
+func TestAddGroupMember_OtherOrgUser(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	ts := newTestServer(t, db).ts
+
+	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	accessToken := cookieValue(loginResp, "access_token")
+
+	// Mallory registers her own org and is not a member of Alice's org.
+	malloryReg := doRegister(t, ctx, ts, "mallory@example.com", "test-password-5678")
+
+	createResp := doCreateGroup(t, ctx, ts, accessToken, aliceReg.OrgID, "Dev", "")
+	defer createResp.Body.Close() //nolint:errcheck,gosec // G104
+	var group struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(createResp.Body).Decode(&group); err != nil {
+		t.Fatalf("decode group: %v", err)
+	}
+
+	addResp := doAddGroupMember(t, ctx, ts, accessToken, aliceReg.OrgID, group.ID, malloryReg.UserID)
+	defer addResp.Body.Close() //nolint:errcheck,gosec // G104
+	if addResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("add user of another org: got %d, want 404", addResp.StatusCode)
+	}
+
+	listResp := doListGroupMembers(t, ctx, ts, accessToken, aliceReg.OrgID, group.ID)
+	defer listResp.Body.Close() //nolint:errcheck,gosec // G104
+	if listResp.StatusCode != http.StatusOK {
+		t.Fatalf("list group members: got %d, want 200", listResp.StatusCode)
+	}
+	body, err := io.ReadAll(listResp.Body)
+	if err != nil {
+		t.Fatalf("read members: %v", err)
+	}
+	if strings.Contains(string(body), "mallory@example.com") || strings.Contains(string(body), malloryReg.UserID) {
+		t.Errorf("member list exposes the other org's user: %s", body)
+	}
+	var envelope struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		t.Fatalf("decode members: %v", err)
+	}
+	if len(envelope.Items) != 0 {
+		t.Errorf("got %d members, want 0", len(envelope.Items))
+	}
+}
+
+// TestAddGroupMember_UnknownUser verifies that adding a user ID that does not
+// exist returns 404.
+func TestAddGroupMember_UnknownUser(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	ts := newTestServer(t, db).ts
+
+	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	accessToken := cookieValue(loginResp, "access_token")
+
+	createResp := doCreateGroup(t, ctx, ts, accessToken, aliceReg.OrgID, "Dev", "")
+	defer createResp.Body.Close() //nolint:errcheck,gosec // G104
+	var group struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(createResp.Body).Decode(&group); err != nil {
+		t.Fatalf("decode group: %v", err)
+	}
+
+	resp := doAddGroupMember(t, ctx, ts, accessToken, aliceReg.OrgID, group.ID, uuid.New().String())
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("add unknown user: got %d, want 404", resp.StatusCode)
 	}
 }
 
@@ -618,7 +639,7 @@ func TestDeleteGroup_NonExistent(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	ts := newTestServer(t, db).ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -639,7 +660,7 @@ func TestAddGroupMember_NonExistentGroup(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	ts := newTestServer(t, db).ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -660,7 +681,7 @@ func TestRemoveGroupMember_NonExistentGroup(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	ts := newTestServer(t, db).ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -681,7 +702,7 @@ func TestCreateGroup_EmptyName(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	ts := newTestServer(t, db).ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -715,15 +736,7 @@ func TestCreateGroup_EmptyName(t *testing.T) {
 // doCreateGroupRaw calls POST /api/v1/orgs/{orgID}/groups with a raw JSON body.
 func doCreateGroupRaw(t *testing.T, ctx context.Context, ts *httptest.Server, accessToken, orgID, rawJSON string) *http.Response {
 	t.Helper()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/orgs/"+orgID+"/groups", bytes.NewBufferString(rawJSON))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Cookie", "access_token="+accessToken)
-	req.Header.Set("X-Requested-By", "CVErt-Ops")
-	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
-	if err != nil {
-		t.Fatalf("create group raw: %v", err)
-	}
-	return resp
+	return doAuthed(t, ctx, ts, accessToken, http.MethodPost, "/api/v1/orgs/"+orgID+"/groups", rawJSON)
 }
 
 // TestCreateGroup_MalformedJSON verifies that POST /groups with invalid JSON returns 400
@@ -732,7 +745,7 @@ func TestCreateGroup_MalformedJSON(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	ts := newTestServer(t, db).ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -754,7 +767,7 @@ func TestCreateGroup_LocationHeader(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	ts := newTestServer(t, db).ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -788,7 +801,7 @@ func TestListGroups_Envelope(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	ts := newTestServer(t, db).ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -821,7 +834,7 @@ func TestUpdateGroup_OmittedNamePreserved(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	ts := newTestServer(t, db).ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -864,7 +877,7 @@ func TestUpdateGroup_EmptyName(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	ts := newTestServer(t, db).ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -896,7 +909,7 @@ func TestGetGroup_NotFound_ProblemJSON(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	ts := newTestServer(t, db).ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -920,7 +933,7 @@ func TestListGroupMembers_Envelope(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	ts := newTestServer(t, db).ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")

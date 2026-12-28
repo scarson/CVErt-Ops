@@ -84,7 +84,8 @@ var (
 )
 
 // orderFor returns the comparator design section 4.3 assigns to a versionType,
-// or nil when versions of that type cannot be compared.
+// or nil when versions of that type cannot be compared. It orders the entry's
+// bounds among themselves; boundOrderFor compares an item's version with one.
 func orderFor(versionType string) version.Order {
 	switch versionType {
 	case "semver":
@@ -99,6 +100,15 @@ func orderFor(versionType string) version.Order {
 		return version.NumericOrder
 	}
 	return nil
+}
+
+// boundOrderFor returns the comparator that places an item's version, its first
+// argument, against a bound of an entry of that versionType.
+func boundOrderFor(versionType string) version.Order {
+	if versionType == "python" {
+		return version.BoundOrder("PyPI")
+	}
+	return orderFor(versionType)
 }
 
 // hasNoVersionInformation reports an entry that states no version: a git commit
@@ -191,6 +201,16 @@ func matchedSegment(s segment) Matched {
 	return m
 }
 
+// metered returns order with a Tick of m before each comparison.
+func metered(m *workMeter, order version.Order) version.Order {
+	return func(a, b string) (int, error) {
+		if !m.Tick() {
+			return 0, m.Err()
+		}
+		return order(a, b)
+	}
+}
+
 func readEntry(m *workMeter, ver string, e CNAVersion) reading {
 	if hasNoVersionInformation(e) {
 		return reading{result: NoVersionInfo}
@@ -200,16 +220,11 @@ func readEntry(m *workMeter, ver string, e CNAVersion) reading {
 	if e.Status == "unaffected" && len(e.Changes) == 0 {
 		return reading{result: NoStatement}
 	}
-	read := orderFor(e.VersionType)
-	if read == nil {
+	if orderFor(e.VersionType) == nil {
 		return reading{result: Indeterminate}
 	}
-	order := func(a, b string) (int, error) {
-		if !m.Tick() {
-			return 0, m.Err()
-		}
-		return read(a, b)
-	}
+	order := metered(m, orderFor(e.VersionType))
+	place := metered(m, boundOrderFor(e.VersionType))
 	if _, err := order(ver, ver); err != nil {
 		return reading{result: Indeterminate}
 	}
@@ -217,7 +232,7 @@ func readEntry(m *workMeter, ver string, e CNAVersion) reading {
 
 	segments, ok := buildSegments(e, openEnded, order)
 	if !ok {
-		return unsortableReading(ver, e, order)
+		return unsortableReading(ver, e, place)
 	}
 	if hasInvertedSegment(segments, order) {
 		return reading{result: Indeterminate}
@@ -228,7 +243,7 @@ func readEntry(m *workMeter, ver string, e CNAVersion) reading {
 		if !s.start.readable || !s.end.readable || s.end.wildcard {
 			continue
 		}
-		if !s.contains(ver, order) {
+		if !s.contains(ver, place) {
 			continue
 		}
 		switch {
@@ -236,18 +251,18 @@ func readEntry(m *workMeter, ver string, e CNAVersion) reading {
 			return reading{result: AffectedReading, candidate: fixCandidate(segments, i, e), matched: s}
 		case s.status != "unaffected":
 			return reading{result: Indeterminate}
-		case i == 0, atStart(ver, s, order):
+		case i == 0, atStart(ver, s, place):
 			return reading{result: NoStatement}
 		default:
 			return reading{result: Indeterminate}
 		}
 	}
 
-	if first := segments[0]; first.status == "unaffected" && (len(segments) == 1 || isBelow(ver, segments[1].start, order)) {
+	if first := segments[0]; first.status == "unaffected" && (len(segments) == 1 || isBelow(ver, segments[1].start, place)) {
 		return reading{result: NoStatement}
 	}
 	for i, s := range segments {
-		if i > 0 && s.status == "unaffected" && atStart(ver, s, order) {
+		if i > 0 && s.status == "unaffected" && atStart(ver, s, place) {
 			return reading{result: NoStatement}
 		}
 	}
@@ -255,7 +270,7 @@ func readEntry(m *workMeter, ver string, e CNAVersion) reading {
 		return reading{result: NoStatement}
 	}
 	for _, s := range segments {
-		if s.possiblyContains(ver, order) {
+		if s.possiblyContains(ver, place) {
 			return reading{result: Indeterminate}
 		}
 	}

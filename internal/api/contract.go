@@ -12,12 +12,15 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/validation"
+
+	"github.com/scarson/cvert-ops/internal/jsontype"
 )
 
 // responseJSONOptions encode API responses: nil slices and maps as [] and {},
@@ -68,11 +71,17 @@ func writeProblem(w http.ResponseWriter, status int, detail string) {
 // problems (problemWithoutValues), the details are written without their value,
 // so no response echoes request data.
 func writeProblemWithErrors(w http.ResponseWriter, status int, detail string, errs ...*huma.ErrorDetail) {
+	writeProblemTypedWithErrors(w, status, "", detail, errs...)
+}
+
+// writeProblemTypedWithErrors is writeProblemWithErrors with a problem type; "" leaves it out.
+func writeProblemTypedWithErrors(w http.ResponseWriter, status int, problemType, detail string, errs ...*huma.ErrorDetail) {
 	details := make([]*huma.ErrorDetail, len(errs))
 	for i, e := range errs {
 		details[i] = &huma.ErrorDetail{Message: e.Message, Location: e.Location}
 	}
 	writeEncoded(w, status, "application/problem+json", huma.ErrorModel{
+		Type:   problemType,
 		Title:  http.StatusText(status),
 		Status: status,
 		Detail: detail,
@@ -94,6 +103,26 @@ func writeProblemTyped(w http.ResponseWriter, status int, problemType, detail st
 // Tier-limit problem type URI.
 const problemTypeTierLimit = "urn:cvert:error:tier-limit"
 
+// problemTypeOrgSuspended marks a 403 for a request in an org a site admin has suspended.
+// Only a member of the org, or a credential issued by it, is told; anyone else gets a plain 403.
+const problemTypeOrgSuspended = "urn:cvert:error:org_suspended"
+
+// orgSuspendedDetail is the detail of every org_suspended problem.
+const orgSuspendedDetail = "This organization is suspended. Contact your site administrator."
+
+// writeOrgSuspended writes the 403 org_suspended problem.
+func writeOrgSuspended(w http.ResponseWriter) {
+	writeProblemTyped(w, http.StatusForbidden, problemTypeOrgSuspended, orgSuspendedDetail)
+}
+
+// problemTypeDryRunTimeLimit marks an alert-rule dry-run whose query ran past the
+// dry-run's statement timeout. The caller narrows the rule or the look-back.
+const problemTypeDryRunTimeLimit = "urn:cvert:error:dry_run_time_limit"
+
+// problemTypeSearchTimeLimit marks a search by rule conditions, saved or in natural language,
+// whose query ran past the statement timeout. The caller narrows the search.
+const problemTypeSearchTimeLimit = "urn:cvert:error:search_time_limit"
+
 // Sign-in problem type URIs. They let a client tell a mistyped code or
 // password (stay on the step) from a missing or expired session (start over),
 // which share the 401 status.
@@ -102,6 +131,7 @@ const (
 	problemTypeInvalidCode           = "urn:cvert:error:invalid-code"
 	problemTypeInvalidPassword       = "urn:cvert:error:invalid-password" //nolint:gosec // G101: public problem type URI, not a credential
 	problemTypeEnrollmentExpired     = "urn:cvert:error:enrollment-expired"
+	problemTypeRecentSignInRequired  = "urn:cvert:error:recent-sign-in-required"
 )
 
 // typedProblem returns an error that huma handlers can return to produce an
@@ -115,32 +145,92 @@ func typedProblem(status int, problemType, detail string) error {
 	}
 }
 
-// decodeJSON decodes the request body into dst and reports whether it succeeded.
-// On failure it has already written the problem response: 422 for an object
-// member that dst does not define, which the published request schemas forbid
-// with additionalProperties false, and 400 for anything else that does not
-// decode into dst. Member names match case-sensitively, as in the schemas.
-// The caller is responsible for semantic validation after decode.
-func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
-	body, err := io.ReadAll(r.Body)
-	if err == nil {
-		err = jsonv2.Unmarshal(withoutSchemaLink(body), dst, jsonv2.RejectUnknownMembers(true))
+// writeStatusError writes, from a chi handler, the error a huma handler would return: its
+// headers and its problem. An error that is no problem is written as a 500 without its text.
+func writeStatusError(w http.ResponseWriter, err error) {
+	if withHeaders, ok := errors.AsType[huma.HeadersError](err); ok {
+		for name, values := range withHeaders.GetHeaders() {
+			for _, v := range values {
+				w.Header().Add(name, v)
+			}
+		}
 	}
-	if err == nil {
-		return true
+	problem, ok := errors.AsType[*huma.ErrorModel](err)
+	if !ok {
+		slog.Error("error without a problem response", "error", err)
+		writeProblem(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	writeEncoded(w, problem.Status, "application/problem+json", problem)
+}
+
+// decodeJSON decodes the request body into dst and reports whether it succeeded.
+// On failure it has already written the problem response: 413 for a body over
+// the request size limit, 422 for an object member that dst does not define,
+// which the published request schemas forbid with additionalProperties false,
+// and 400 for anything else that does not decode into dst. Member names match case-sensitively, as in the schemas.
+// A NUL character in a text answers 422 at the text (nullCharacterProblem), except in the
+// top-level members named in checksOwnText, whose text the caller checks and answers itself.
+// The caller is responsible for semantic validation after decode.
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any, checksOwnText ...string) bool {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeBodyDecodeFailure(w, err)
+		return false
+	}
+	return decodeJSONBytes(w, body, dst, checksOwnText...)
+}
+
+// decodeJSONBytes decodes an already-read request body into dst as decodeJSON
+// does, and reports whether it succeeded. On failure it has already written the
+// problem response.
+func decodeJSONBytes(w http.ResponseWriter, body []byte, dst any, checksOwnText ...string) bool {
+	body = withoutSchemaLink(body)
+	if err := jsonv2.Unmarshal(body, dst, jsonv2.RejectUnknownMembers(true)); err != nil {
+		writeBodyDecodeFailure(w, err)
+		return false
+	}
+	if problem := nullCharacterProblem(body, checksOwnText...); problem != nil {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", problem)
+		return false
+	}
+	return true
+}
+
+// writeBodyDecodeFailure answers a request body that could not be read or
+// decoded: 413 for a body over the request size limit, which
+// middleware.RequestSize reports as a read error, 422 at the member's location
+// for an object member the target does not define, 400 for anything else.
+func writeBodyDecodeFailure(w http.ResponseWriter, err error) {
+	if tooLarge, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		writeProblem(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("request body is larger than %d bytes", tooLarge.Limit))
+		return
 	}
 	if semErr, ok := errors.AsType[*jsonv2.SemanticError](err); ok && errors.Is(semErr.Err, jsonv2.ErrUnknownName) {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{
 			Message:  validation.MsgUnexpectedProperty,
 			Location: bodyLocation(semErr.JSONPointer),
 		})
-		return false
+		return
 	}
 	writeProblemWithErrors(w, http.StatusBadRequest, "invalid request body", &huma.ErrorDetail{
-		Message:  fmt.Sprintf("invalid JSON: %s", err.Error()),
+		Message:  "invalid JSON: " + decodeErrorText(err),
 		Location: "body",
 	})
-	return false
+}
+
+// decodeErrorText says why a request body did not decode. A value of the wrong JSON type
+// is described in the API's own words, for the decoder's name Go types and vary. Text that is
+// not JSON is described in the decoder's words, without the name of its package.
+func decodeErrorText(err error) string {
+	semErr, ok := errors.AsType[*jsonv2.SemanticError](err)
+	switch {
+	case !ok:
+		return strings.TrimPrefix(err.Error(), "jsontext: ")
+	case semErr.JSONPointer == "":
+		return "the body " + jsontype.Mismatch(semErr)
+	}
+	return fmt.Sprintf("the value at %q %s", semErr.JSONPointer, jsontype.Mismatch(semErr))
 }
 
 // withoutSchemaLink returns body without its top-level "$schema" member. huma
@@ -270,7 +360,7 @@ func encodePageCursor(v any) string {
 // for cursors issued before the encoding was standardized.
 // The caller sends the cursor back and can edit it, so the JSON is decoded
 // strictly: a member dst does not define, a member name in another case, a
-// duplicate member or trailing data makes the cursor invalid.
+// duplicate member, trailing data or a NUL character makes the cursor invalid.
 func decodePageCursor(s string, dst any) error {
 	raw, err := base64.RawURLEncoding.DecodeString(s)
 	if err != nil {
@@ -282,6 +372,9 @@ func decodePageCursor(s string, dst any) error {
 	}
 	if err := jsonv2.Unmarshal(raw, dst, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return fmt.Errorf("invalid cursor format: %w", err)
+	}
+	if problem := nullCharacterProblem(raw); problem != nil {
+		return errors.New("invalid cursor: " + problem.Message)
 	}
 	return nil
 }
@@ -302,6 +395,26 @@ func parseLimitParam(w http.ResponseWriter, r *http.Request, defaultLimit, maxLi
 		return 0, false
 	}
 	return limit, true
+}
+
+// parsePageLimit reads the optional limit query parameter of a list whose page size is
+// at most maxLimit, which is also the size when limit is absent or empty. A value that is
+// not an integer from 1 to maxLimit, or a repeated limit, writes a 422 at query.limit and
+// returns false.
+func parsePageLimit(w http.ResponseWriter, query url.Values, maxLimit int) (int, bool) {
+	values := query["limit"]
+	if len(values) == 0 || (len(values) == 1 && values[0] == "") {
+		return maxLimit, true
+	}
+	n, err := strconv.Atoi(values[0])
+	if len(values) != 1 || err != nil || n < 1 || n > maxLimit {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{
+			Message:  fmt.Sprintf("limit must be given once, as an integer from 1 to %d", maxLimit),
+			Location: "query.limit",
+		})
+		return 0, false
+	}
+	return n, true
 }
 
 // writeLocation sets the Location header for 201 Created responses.

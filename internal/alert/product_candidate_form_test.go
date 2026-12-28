@@ -44,7 +44,7 @@ var candidateFormCorpus = []struct {
 }
 
 // ruleMatches runs compiled as the evaluator's candidate query does
-// (candidateQuery): its WHERE for candidateIDs, the rejected/withdrawn filter,
+// (candidateSelect): its WHERE for candidateIDs, the rejected/withdrawn filter,
 // and the outer filter on candidateIDs when there are any. It returns the
 // matched CVE IDs, sorted.
 func ruleMatches(t *testing.T, ctx context.Context, tdb *testutil.TestDB, compiled *dsl.CompiledRule, candidateIDs []string) []string {
@@ -71,11 +71,10 @@ func ruleMatches(t *testing.T, ctx context.Context, tdb *testutil.TestDB, compil
 // match the CVEs it names and none it excludes, so equality cannot pass on two
 // empty answers.
 func TestProductMatch_CandidateFormEqualsRangeForm(t *testing.T) {
-	// Not parallel: the NVD golden fixtures set an environment variable.
-	tdb := testutil.NewTestDB(t)
-	testutil.SeedCorpus(t, tdb)
+	t.Parallel()
+	tdb := testutil.NewCorpusDB(t)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 	ingestProductMatchCorpus(t, ctx, tdb)
 	for _, row := range candidateFormCorpus {
 		ingestCNAAndMatches(t, ctx, tdb, row.cveID, row.cna, row.matches)

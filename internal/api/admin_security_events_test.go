@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/scarson/cvert-ops/internal/auth"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
@@ -27,7 +29,7 @@ func TestAdminSecurityEvents_RequiresSiteAdmin(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-sec-events-auth"
-	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -72,7 +74,7 @@ func setupSecurityEventsTest(t *testing.T) secEventsTestEnv {
 	}
 
 	secret := "test-jwt-secret-sec-events"
-	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}

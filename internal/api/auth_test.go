@@ -5,21 +5,32 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/time/rate"
 
 	"github.com/scarson/cvert-ops/internal/auth"
 	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/secure"
+	"github.com/scarson/cvert-ops/internal/store"
+	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -75,16 +86,50 @@ func doLogin(t *testing.T, ctx context.Context, ts *httptest.Server, email, pass
 	return resp
 }
 
+// testJWTSecret is the JWT signing secret of the servers these tests start.
+const testJWTSecret = "regtestsecret"
+
 // newRegisterServer creates a full Server + httptest.Server for auth handler tests.
 func newRegisterServer(t *testing.T, db *testutil.TestDB, regMode string) (*Server, *httptest.Server) {
 	t.Helper()
+	return newRegisterServerWithSecrets(t, db, regMode, testJWTSecret, "")
+}
+
+// newRegisterServerWithSecrets creates a full Server + httptest.Server for auth
+// handler tests that signs with jwtSecret and also accepts tokens signed with
+// jwtSecretPrevious ("" for none), as during a signing-key rotation.
+func newRegisterServerWithSecrets(t *testing.T, db *testutil.TestDB, regMode, jwtSecret, jwtSecretPrevious string) (*Server, *httptest.Server) {
+	t.Helper()
+	return newRegisterServerWithDeps(t, db, regMode, jwtSecret, jwtSecretPrevious, ServerDeps{})
+}
+
+// newRegisterServerWithEvents creates a full Server + httptest.Server for auth
+// handler tests in open registration mode, signing with testJWTSecret, with a real
+// EventWriter backed by the test DB. Read its events with flushAndQueryEvents.
+func newRegisterServerWithEvents(t *testing.T, db *testutil.TestDB) (*Server, *httptest.Server, *secure.EventWriter) {
+	t.Helper()
+	ew := secure.NewEventWriter(db.Store)
+	srv, ts := newRegisterServerWithDeps(t, db, "open", testJWTSecret, "", ServerDeps{EventWriter: ew})
+	return srv, ts, ew
+}
+
+// newRegisterServerWithDeps works as newRegisterServerWithSecrets, with deps
+// passed to NewServer. The org rate limiter's clock is heldOrgRateLimitClock unless
+// deps sets one.
+func newRegisterServerWithDeps(t *testing.T, db *testutil.TestDB, regMode, jwtSecret, jwtSecretPrevious string, deps ServerDeps) (*Server, *httptest.Server) {
+	t.Helper()
 	cfg := &config.Config{ //nolint:exhaustruct // test: only relevant fields set
-		JWTSecret:           "regtestsecret",
+		JWTSecret:           jwtSecret,
+		JWTSecretPrevious:   jwtSecretPrevious,
 		RegistrationMode:    regMode,
 		Argon2MaxConcurrent: 5,
 		MFAPendingTokenTTL:  5 * time.Minute,
+		SSOEncryptionKey:    channelEncryptionKeyHex,
 	}
-	srv, err := NewServer(db.Store, cfg, ServerDeps{})
+	if deps.OrgRateLimitClock == nil {
+		deps.OrgRateLimitClock = heldOrgRateLimitClock
+	}
+	srv, err := NewServer(db.Store, cfg, deps)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -283,6 +328,181 @@ func TestLoginSuccess(t *testing.T) {
 	}
 	if cookieValue(resp, "refresh_token") == "" {
 		t.Error("refresh_token cookie not set")
+	}
+}
+
+// requireSignInSession checks that accessToken names, in its sid claim, a live
+// browser_sessions row of userID at the token's token_version, renewable for
+// sessionIdleTTL, and that the refresh_tokens row of refreshToken belongs to that
+// session. Both tokens are verified with secret. It returns the session ID.
+func requireSignInSession(t *testing.T, ctx context.Context, db *testutil.TestDB, secret []byte, accessToken, refreshToken string, userID uuid.UUID) uuid.UUID {
+	t.Helper()
+	access, err := auth.ParseAccessToken(accessToken, secret, nil)
+	if err != nil {
+		t.Fatalf("parse access token: %v", err)
+	}
+	if access.SessionID == uuid.Nil {
+		t.Fatal("access token has no sid")
+	}
+	var (
+		sessionUser   uuid.UUID
+		tokenVersion  int32
+		lastRenewedAt time.Time
+		idleExpiresAt time.Time
+		ended         bool
+	)
+	err = db.DB().QueryRowContext(ctx,
+		`SELECT user_id, token_version, last_renewed_at, idle_expires_at, ended_at IS NOT NULL
+		   FROM browser_sessions WHERE id = $1`, access.SessionID).
+		Scan(&sessionUser, &tokenVersion, &lastRenewedAt, &idleExpiresAt, &ended)
+	if err != nil {
+		t.Fatalf("read browser session %s named by sid: %v", access.SessionID, err)
+	}
+	if sessionUser != userID {
+		t.Errorf("browser session user = %s, want %s", sessionUser, userID)
+	}
+	if int(tokenVersion) != access.TokenVersion {
+		t.Errorf("browser session token_version = %d, want the access token's %d", tokenVersion, access.TokenVersion)
+	}
+	if ended {
+		t.Error("browser session is ended, want live")
+	}
+	if got := idleExpiresAt.Sub(lastRenewedAt); got != sessionIdleTTL {
+		t.Errorf("browser session idle_expires_at - last_renewed_at = %v, want %v", got, sessionIdleTTL)
+	}
+	refresh, err := auth.ParseRefreshToken(refreshToken, secret, nil)
+	if err != nil {
+		t.Fatalf("parse refresh token: %v", err)
+	}
+	row, err := db.GetRefreshToken(ctx, refresh.JTI)
+	if err != nil || row == nil {
+		t.Fatalf("get refresh token %s: row=%v err=%v", refresh.JTI, row, err)
+	}
+	if row.SessionID != access.SessionID {
+		t.Errorf("refresh token session_id = %s, want the sid %s", row.SessionID, access.SessionID)
+	}
+	// The JWT's exp has whole-second precision, the row's expires_at microseconds.
+	if refresh.ExpiresAt == nil || !refresh.ExpiresAt.Equal(row.ExpiresAt.Truncate(time.Second)) {
+		t.Errorf("refresh JWT exp = %v, want the row's expires_at %v to the second", refresh.ExpiresAt, row.ExpiresAt)
+	}
+	return access.SessionID
+}
+
+func TestLogin_CreatesBrowserSession(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	reg := doRegister(t, ctx, ts, "login-session@example.com", "test-password-1234")
+	resp := doLogin(t, ctx, ts, "login-session@example.com", "test-password-1234")
+	resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login: got %d, want 200", resp.StatusCode)
+	}
+
+	userID := uuid.MustParse(reg.UserID)
+	requireBrowserSessionRows(t, db, userID, 1, "after the login")
+	requireSignInSession(t, ctx, db, []byte(testJWTSecret),
+		cookieValue(resp, "access_token"), cookieValue(resp, "refresh_token"), userID)
+}
+
+// TestLogin_EachSignInCreatesItsOwnSession verifies that two sign-ins of one
+// user get two sessions, so the session ID is not derived from the user.
+func TestLogin_EachSignInCreatesItsOwnSession(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	reg := doRegister(t, ctx, ts, "two-sessions@example.com", "test-password-1234")
+	userID := uuid.MustParse(reg.UserID)
+	sessions := map[uuid.UUID]bool{}
+	for range 2 {
+		resp := doLogin(t, ctx, ts, "two-sessions@example.com", "test-password-1234")
+		resp.Body.Close() //nolint:errcheck,gosec // G104
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("login: got %d, want 200", resp.StatusCode)
+		}
+		sessions[requireSignInSession(t, ctx, db, []byte(testJWTSecret),
+			cookieValue(resp, "access_token"), cookieValue(resp, "refresh_token"), userID)] = true
+	}
+	if len(sessions) != 2 {
+		t.Errorf("two sign-ins produced %d distinct sessions, want 2", len(sessions))
+	}
+	requireBrowserSessionRows(t, db, userID, 2, "after two logins")
+}
+
+// TestLogin_CreateBrowserSessionFails_NoCookies verifies that a sign-in whose
+// browser session cannot be stored answers 500 with no auth cookies and logs the
+// failure once. Not parallel: it replaces the default logger to check the record.
+func TestLogin_CreateBrowserSessionFails_NoCookies(t *testing.T) {
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	reg := doRegister(t, ctx, ts, "session-store-fails@example.com", "test-password-1234")
+	userID := uuid.MustParse(reg.UserID)
+	if _, err := db.DB().ExecContext(ctx,
+		`ALTER TABLE browser_sessions ADD CONSTRAINT test_refuse_insert CHECK (false) NOT VALID`); err != nil {
+		t.Fatalf("add refusing constraint: %v", err)
+	}
+
+	resp := doLogin(t, ctx, ts, "session-store-fails@example.com", "test-password-1234")
+	resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("login whose session insert fails: got %d, want 500", resp.StatusCode)
+	}
+	for _, c := range resp.Cookies() {
+		if c.Name == "access_token" || c.Name == "refresh_token" {
+			t.Errorf("a 500 login set cookie %s=%q, want no auth cookies", c.Name, c.Value)
+		}
+	}
+	requireBrowserSessionRows(t, db, userID, 0, "after the failed login")
+	if n := refreshTokenRows(t, db, userID); n != 0 {
+		t.Errorf("refresh_tokens rows after the failed login = %d, want 0", n)
+	}
+
+	// Only sign-in code logs messages starting with "sign-in"; records from other
+	// tests' goroutines are ignored.
+	signInRecords := logRecordsWithPrefix(t, logs, "sign-in")
+	if len(signInRecords) != 1 || signInRecords[0]["level"] != "ERROR" ||
+		signInRecords[0]["msg"] != "sign-in: create browser session" ||
+		!strings.Contains(fmt.Sprint(signInRecords[0]["error"]), "test_refuse_insert") {
+		t.Errorf("sign-in log records = %v, want one ERROR \"sign-in: create browser session\" naming test_refuse_insert", signInRecords)
+	}
+}
+
+// TestRefresh_KeepsBrowserSession verifies that a refresh rotation stays in the
+// signed-in session: the rotated access token names the same session, and the
+// replacement refresh token row belongs to it.
+func TestRefresh_KeepsBrowserSession(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	reg := doRegister(t, ctx, ts, "refresh-session@example.com", "test-password-1234")
+	userID := uuid.MustParse(reg.UserID)
+	loginResp := doLogin(t, ctx, ts, "refresh-session@example.com", "test-password-1234")
+	loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	if loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("login: got %d, want 200", loginResp.StatusCode)
+	}
+	sessionID := requireSignInSession(t, ctx, db, []byte(testJWTSecret),
+		cookieValue(loginResp, "access_token"), cookieValue(loginResp, "refresh_token"), userID)
+
+	res, err := postRefresh(ctx, ts.Client(), ts.URL, cookieValue(loginResp, "refresh_token"))
+	if err != nil {
+		t.Fatalf("refresh request: %v", err)
+	}
+	if res.status != http.StatusOK {
+		t.Fatalf("refresh: got %d, want 200", res.status)
+	}
+	if got := requireSignInSession(t, ctx, db, []byte(testJWTSecret), res.accessToken, res.refreshToken, userID); got != sessionID {
+		t.Errorf("rotated tokens name session %s, want the sign-in's %s", got, sessionID)
 	}
 }
 
@@ -686,7 +906,7 @@ func TestRefreshRotates(t *testing.T) {
 	}
 
 	// Verify old JTI is marked used in DB.
-	oldClaims, err := auth.ParseRefreshToken(oldRefreshToken, []byte("regtestsecret"), nil)
+	oldClaims, err := auth.ParseRefreshToken(oldRefreshToken, []byte(testJWTSecret), nil)
 	if err != nil {
 		t.Fatalf("parse old refresh token: %v", err)
 	}
@@ -735,6 +955,734 @@ func TestRefreshGraceWindow(t *testing.T) {
 	}
 }
 
+// TestRefreshGraceWindow_ResignsReplacement covers a used token presented inside the
+// grace window while its replacement is unused: the refresh re-signs the replacement
+// without consuming it or storing a row, so two tabs sharing one cookie jar hold
+// the same live token whichever response the browser keeps. The replacement then
+// refreshes along the normal path.
+func TestRefreshGraceWindow_ResignsReplacement(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	userID, tokenA, jtiA, version := loginForRefresh(t, ctx, db, ts, "grace-resign@example.com")
+	first, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA)
+	if err != nil || first.status != http.StatusOK {
+		t.Fatalf("first refresh: status=%d err=%v", first.status, err)
+	}
+	jtiB := refreshTokenJTI(t, first.refreshToken)
+	rowA := mustGetRefreshToken(t, ctx, db, jtiA)
+	if !rowA.UsedAt.Valid || rowA.ReplacedByJti.UUID != jtiB {
+		t.Fatalf("token A used=%v replaced_by_jti=%v, want used by B %s", rowA.UsedAt.Valid, rowA.ReplacedByJti, jtiB)
+	}
+	rowB := mustGetRefreshToken(t, ctx, db, jtiB)
+	before := userRefreshJTIs(t, ctx, db, userID)
+
+	// Each grace refresh re-signs B and leaves A, B and the set of rows as they were.
+	var grace refreshResult
+	for i := range 3 {
+		grace, err = postRefresh(ctx, ts.Client(), ts.URL, tokenA)
+		if err != nil || grace.status != http.StatusOK {
+			t.Fatalf("grace refresh %d: status=%d err=%v", i+1, grace.status, err)
+		}
+		assertRefreshCookieFor(t, ctx, db, grace, jtiB)
+		assertRefreshTokenRow(t, ctx, db, rowA)
+		assertRefreshTokenRow(t, ctx, db, rowB)
+		if after := userRefreshJTIs(t, ctx, db, userID); !maps.Equal(after, before) {
+			t.Errorf("after grace refresh %d: refresh token rows = %v, want %v (the grace refresh stores nothing)", i+1, after, before)
+		}
+	}
+	assertRefreshTokenUnused(t, ctx, db, jtiB)
+
+	next, err := postRefresh(ctx, ts.Client(), ts.URL, grace.refreshToken)
+	if err != nil || next.status != http.StatusOK {
+		t.Fatalf("refresh with the re-signed replacement: status=%d err=%v", next.status, err)
+	}
+	jtiC := refreshTokenJTI(t, next.refreshToken)
+	if consumedB := mustGetRefreshToken(t, ctx, db, jtiB); !consumedB.UsedAt.Valid || consumedB.ReplacedByJti.UUID != jtiC {
+		t.Errorf("token B used=%v replaced_by_jti=%v, want used by C %s", consumedB.UsedAt.Valid, consumedB.ReplacedByJti, jtiC)
+	}
+	assertRefreshTokenUnused(t, ctx, db, jtiC)
+	if v := userTokenVersion(t, ctx, db, userID); v != version {
+		t.Errorf("token_version = %d, want %d (unchanged)", v, version)
+	}
+}
+
+// TestRefreshGraceWindow_Boundary covers the length of the grace window: a used
+// token presented 25 seconds after its use re-signs its replacement, and one
+// presented 35 seconds after its use takes the theft branch and revokes every
+// session of the user.
+func TestRefreshGraceWindow_Boundary(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name        string
+		usedAgo     string
+		wantStatus  int
+		wantRevoked bool
+	}{
+		{name: "inside", usedAgo: "25 seconds", wantStatus: http.StatusOK},
+		{name: "outside", usedAgo: "35 seconds", wantStatus: http.StatusUnauthorized, wantRevoked: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			db := testutil.NewTestDB(t)
+			ctx := context.Background()
+			_, ts := newRegisterServer(t, db, "open")
+
+			userID, tokenA, jtiA, version := loginForRefresh(t, ctx, db, ts, "grace-boundary-"+tc.name+"@example.com")
+			first, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA)
+			if err != nil || first.status != http.StatusOK {
+				t.Fatalf("first refresh: status=%d err=%v", first.status, err)
+			}
+			jtiB := refreshTokenJTI(t, first.refreshToken)
+			if _, err := db.DB().ExecContext(ctx,
+				"UPDATE refresh_tokens SET used_at = now() - $1::interval WHERE jti = $2",
+				tc.usedAgo, jtiA); err != nil {
+				t.Fatalf("backdate used_at: %v", err)
+			}
+
+			res, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA)
+			if err != nil {
+				t.Fatalf("refresh with token A used %s ago: %v", tc.usedAgo, err)
+			}
+			if res.status != tc.wantStatus {
+				t.Fatalf("refresh with token A used %s ago: status=%d, want %d", tc.usedAgo, res.status, tc.wantStatus)
+			}
+			if tc.wantStatus == http.StatusOK {
+				assertRefreshCookieFor(t, ctx, db, res, jtiB)
+			}
+			wantVersion := version
+			if tc.wantRevoked {
+				wantVersion = version + 1
+			}
+			if v := userTokenVersion(t, ctx, db, userID); v != wantVersion {
+				t.Errorf("token_version = %d, want %d", v, wantVersion)
+			}
+		})
+	}
+}
+
+// TestRefreshGraceWindow_VersionMismatch covers a used token presented inside the
+// grace window after the user's token_version changed (for example by a password
+// change): the replacement no longer matches the user's version, so the refresh
+// answers 401 and does not sign an access token at the new version.
+func TestRefreshGraceWindow_VersionMismatch(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	userID, tokenA, _, version := loginForRefresh(t, ctx, db, ts, "grace-version@example.com")
+	toB, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA)
+	if err != nil || toB.status != http.StatusOK {
+		t.Fatalf("refresh A: status=%d err=%v", toB.status, err)
+	}
+	jtiB := refreshTokenJTI(t, toB.refreshToken)
+	if _, err := db.IncrementTokenVersion(ctx, userID); err != nil {
+		t.Fatalf("increment token version: %v", err)
+	}
+	before := userRefreshJTIs(t, ctx, db, userID)
+
+	res, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA)
+	if err != nil {
+		t.Fatalf("grace refresh: %v", err)
+	}
+	if res.status != http.StatusUnauthorized || len(res.setCookies) != 0 {
+		t.Errorf("grace refresh after a version change: status=%d cookies=%q, want 401 with no cookies", res.status, res.setCookies)
+	}
+	assertRefreshTokenUnused(t, ctx, db, jtiB)
+	if after := userRefreshJTIs(t, ctx, db, userID); !maps.Equal(after, before) {
+		t.Errorf("refresh token rows = %v, want %v (nothing stored)", after, before)
+	}
+	if v := userTokenVersion(t, ctx, db, userID); v != version+1 {
+		t.Errorf("token_version = %d, want %d (incremented once, by the test)", v, version+1)
+	}
+}
+
+// TestRefreshGraceWindow_AcrossKeyRotation covers a grace refresh during a
+// signing-key rotation: A and B were signed with the previous secret, and the
+// server, now signing with a new secret, accepts A and re-signs B with the new
+// secret.
+func TestRefreshGraceWindow_AcrossKeyRotation(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, oldTS := newRegisterServer(t, db, "open")
+
+	userID, tokenA, _, _ := loginForRefresh(t, ctx, db, oldTS, "grace-rotation@example.com")
+	toB, err := postRefresh(ctx, oldTS.Client(), oldTS.URL, tokenA)
+	if err != nil || toB.status != http.StatusOK {
+		t.Fatalf("refresh A before the rotation: status=%d err=%v", toB.status, err)
+	}
+	jtiB := refreshTokenJTI(t, toB.refreshToken)
+	before := userRefreshJTIs(t, ctx, db, userID)
+
+	const rotatedSecret = "regtestsecret-rotated"
+	_, rotatedTS := newRegisterServerWithSecrets(t, db, "open", rotatedSecret, testJWTSecret)
+	grace, err := postRefresh(ctx, rotatedTS.Client(), rotatedTS.URL, tokenA)
+	if err != nil || grace.status != http.StatusOK {
+		t.Fatalf("grace refresh after the rotation: status=%d err=%v", grace.status, err)
+	}
+	assertRefreshCookieSignedFor(t, ctx, db, grace, jtiB, rotatedSecret)
+	assertRefreshTokenUnused(t, ctx, db, jtiB)
+	if after := userRefreshJTIs(t, ctx, db, userID); !maps.Equal(after, before) {
+		t.Errorf("refresh token rows = %v, want %v (the grace refresh stores nothing)", after, before)
+	}
+}
+
+// TestRefreshGraceWindow_ReplacementAlreadyConsumed covers the end state of a grace
+// refresh racing a normal refresh of the replacement B: B was consumed into C. The
+// original token A, presented inside the window, has no usable replacement and gets
+// 401 without revoking sessions; B, which the grace refresh may have handed out just
+// before B was consumed, is itself inside its window and gets C re-signed.
+func TestRefreshGraceWindow_ReplacementAlreadyConsumed(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	userID, tokenA, _, version := loginForRefresh(t, ctx, db, ts, "grace-consumed@example.com")
+	toB, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA)
+	if err != nil || toB.status != http.StatusOK {
+		t.Fatalf("refresh A: status=%d err=%v", toB.status, err)
+	}
+	toC, err := postRefresh(ctx, ts.Client(), ts.URL, toB.refreshToken)
+	if err != nil || toC.status != http.StatusOK {
+		t.Fatalf("refresh B: status=%d err=%v", toC.status, err)
+	}
+	jtiC := refreshTokenJTI(t, toC.refreshToken)
+	before := userRefreshJTIs(t, ctx, db, userID)
+
+	withA, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA)
+	if err != nil {
+		t.Fatalf("refresh A again: %v", err)
+	}
+	if withA.status != http.StatusUnauthorized || len(withA.setCookies) != 0 {
+		t.Errorf("refresh A again: status=%d cookies=%q, want 401 with no cookies", withA.status, withA.setCookies)
+	}
+
+	withB, err := postRefresh(ctx, ts.Client(), ts.URL, toB.refreshToken)
+	if err != nil || withB.status != http.StatusOK {
+		t.Fatalf("refresh B again: status=%d err=%v", withB.status, err)
+	}
+	assertRefreshCookieFor(t, ctx, db, withB, jtiC)
+	assertRefreshTokenUnused(t, ctx, db, jtiC)
+	if after := userRefreshJTIs(t, ctx, db, userID); !maps.Equal(after, before) {
+		t.Errorf("refresh token rows = %v, want %v (neither refresh stores a row)", after, before)
+	}
+	if v := userTokenVersion(t, ctx, db, userID); v != version {
+		t.Errorf("token_version = %d, want %d (unchanged)", v, version)
+	}
+}
+
+// refreshRaceTimeout bounds each refresh request of the refresh race tests and the
+// waits for their outcomes.
+const refreshRaceTimeout = 10 * time.Second
+
+// loginForRefresh registers and logs in email, and returns the user, the refresh
+// token from the login, that token's JTI and the user's token_version.
+func loginForRefresh(t *testing.T, ctx context.Context, db *testutil.TestDB, ts *httptest.Server, email string) (userID uuid.UUID, refreshToken string, jti uuid.UUID, tokenVersion int32) {
+	t.Helper()
+	regOut := doRegister(t, ctx, ts, email, "test-password-1234")
+	userID = uuid.MustParse(regOut.UserID)
+	loginResp := doLogin(t, ctx, ts, email, "test-password-1234")
+	loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	if loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("login: got %d, want 200", loginResp.StatusCode)
+	}
+	refreshToken = cookieValue(loginResp, "refresh_token")
+	return userID, refreshToken, refreshTokenJTI(t, refreshToken), userTokenVersion(t, ctx, db, userID)
+}
+
+// openPoolConnections makes the pool of db open n connections, by holding n at once,
+// and returns them all to the pool idle. Every acquired connection is released on
+// every path, so a failed acquire cannot leave the pool's Close waiting for one.
+func openPoolConnections(t *testing.T, ctx context.Context, db *testutil.TestDB, n int) {
+	t.Helper()
+	acquireCtx, cancel := context.WithTimeout(ctx, refreshRaceTimeout)
+	defer cancel()
+	conns := make([]*pgxpool.Conn, 0, n)
+	defer func() {
+		for _, conn := range conns {
+			conn.Release()
+		}
+	}()
+	for range n {
+		conn, err := db.Pool().Acquire(acquireCtx)
+		if err != nil {
+			t.Fatalf("open database connection: %v", err)
+		}
+		conns = append(conns, conn)
+	}
+}
+
+// withJTIs returns a copy of jtis with extra added.
+func withJTIs(jtis map[uuid.UUID]bool, extra ...uuid.UUID) map[uuid.UUID]bool {
+	out := maps.Clone(jtis)
+	for _, jti := range extra {
+		out[jti] = true
+	}
+	return out
+}
+
+// receiveRefreshResult returns the outcome sent on results, failing the test if none
+// arrives within refreshRaceTimeout.
+func receiveRefreshResult(t *testing.T, results <-chan refreshResult) refreshResult {
+	t.Helper()
+	select {
+	case res := <-results:
+		return res
+	case <-time.After(refreshRaceTimeout):
+		t.Fatalf("no refresh outcome within %v", refreshRaceTimeout)
+		return refreshResult{}
+	}
+}
+
+// refreshResult is the outcome of one POST /api/v1/auth/refresh.
+type refreshResult struct {
+	status       int
+	refreshToken string   // refresh_token cookie value, "" if none was set
+	accessToken  string   // access_token cookie value, "" if none was set
+	setCookies   []string // every Set-Cookie header of the response
+	detail       string   // the problem detail of an error response, "" for a success
+}
+
+// assertRefreshCookieFor checks that res carries a refresh token for the stored row
+// jti, with the row's expiry to the second and token_version, and a fresh access
+// token for the row's user and browser session at the user's current
+// token_version, both verifiable with the test JWT secret alone.
+func assertRefreshCookieFor(t *testing.T, ctx context.Context, db *testutil.TestDB, res refreshResult, jti uuid.UUID) {
+	t.Helper()
+	assertRefreshCookieSignedFor(t, ctx, db, res, jti, testJWTSecret)
+}
+
+// assertRefreshCookieSignedFor works as assertRefreshCookieFor, with both tokens
+// verified with secret alone.
+func assertRefreshCookieSignedFor(t *testing.T, ctx context.Context, db *testutil.TestDB, res refreshResult, jti uuid.UUID, secret string) {
+	t.Helper()
+	row := mustGetRefreshToken(t, ctx, db, jti)
+	claims, err := auth.ParseRefreshToken(res.refreshToken, []byte(secret), nil)
+	if err != nil {
+		t.Fatalf("parse refresh cookie: %v", err)
+	}
+	if claims.JTI != jti {
+		t.Errorf("refresh cookie JTI = %s, want %s", claims.JTI, jti)
+	}
+	if want := row.ExpiresAt.Truncate(time.Second); claims.ExpiresAt == nil || !claims.ExpiresAt.Equal(want) {
+		t.Errorf("refresh cookie exp = %v, want the row's expires_at %v", claims.ExpiresAt, want)
+	}
+	if claims.UserID != row.UserID || claims.TokenVersion != int(row.TokenVersion) {
+		t.Errorf("refresh cookie user=%s tv=%d, want user=%s tv=%d", claims.UserID, claims.TokenVersion, row.UserID, row.TokenVersion)
+	}
+	access, err := auth.ParseAccessToken(res.accessToken, []byte(secret), nil)
+	if err != nil {
+		t.Fatalf("parse access cookie: %v", err)
+	}
+	if access.UserID != row.UserID {
+		t.Errorf("access cookie user = %s, want %s", access.UserID, row.UserID)
+	}
+	if access.SessionID != row.SessionID {
+		t.Errorf("access cookie sid = %s, want the row's session %s", access.SessionID, row.SessionID)
+	}
+	if userVersion := userTokenVersion(t, ctx, db, row.UserID); access.TokenVersion != int(row.TokenVersion) || access.TokenVersion != int(userVersion) {
+		t.Errorf("access cookie tv = %d, want the row's %d and the user's %d", access.TokenVersion, row.TokenVersion, userVersion)
+	}
+	if access.IssuedAt == nil || access.ExpiresAt == nil || access.ExpiresAt.Sub(access.IssuedAt.Time) != accessTokenTTL {
+		t.Errorf("access cookie iat=%v exp=%v, want exp - iat = %v", access.IssuedAt, access.ExpiresAt, accessTokenTTL)
+	}
+}
+
+// assertRefreshTokenRow checks that the stored row with want's JTI still has every
+// column of want.
+func assertRefreshTokenRow(t *testing.T, ctx context.Context, db *testutil.TestDB, want *generated.RefreshToken) {
+	t.Helper()
+	got := mustGetRefreshToken(t, ctx, db, want.Jti)
+	if got.UserID != want.UserID || got.TokenVersion != want.TokenVersion ||
+		!got.ExpiresAt.Equal(want.ExpiresAt) || !got.CreatedAt.Equal(want.CreatedAt) ||
+		got.UsedAt.Valid != want.UsedAt.Valid || !got.UsedAt.Time.Equal(want.UsedAt.Time) ||
+		got.ReplacedByJti != want.ReplacedByJti || got.SessionID != want.SessionID {
+		t.Errorf("refresh token %s = %+v, want unchanged %+v", want.Jti, got, want)
+	}
+}
+
+// assertRefreshTokenUnused checks that the stored row jti is neither used nor replaced.
+func assertRefreshTokenUnused(t *testing.T, ctx context.Context, db *testutil.TestDB, jti uuid.UUID) {
+	t.Helper()
+	if row := mustGetRefreshToken(t, ctx, db, jti); row.UsedAt.Valid || row.ReplacedByJti.Valid {
+		t.Errorf("refresh token %s used=%v replaced_by_jti=%v, want unused and not replaced", jti, row.UsedAt.Valid, row.ReplacedByJti)
+	}
+}
+
+// postRefresh presents refreshToken to POST /api/v1/auth/refresh of the server at baseURL.
+func postRefresh(ctx context.Context, client *http.Client, baseURL, refreshToken string) (refreshResult, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/v1/auth/refresh", nil)
+	if err != nil {
+		return refreshResult{}, err
+	}
+	req.AddCookie(requestCookie("refresh_token", refreshToken))
+	resp, err := client.Do(req) //nolint:gosec // G704 false positive
+	if err != nil {
+		return refreshResult{}, err
+	}
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	res := refreshResult{
+		status:       resp.StatusCode,
+		refreshToken: cookieValue(resp, "refresh_token"),
+		accessToken:  cookieValue(resp, "access_token"),
+		setCookies:   resp.Header.Values("Set-Cookie"),
+	}
+	if resp.StatusCode >= http.StatusBadRequest {
+		var problem struct {
+			Detail string `json:"detail"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&problem); err != nil {
+			return refreshResult{}, fmt.Errorf("decode problem body of a %d refresh: %w", resp.StatusCode, err)
+		}
+		res.detail = problem.Detail
+	}
+	return res, nil
+}
+
+// refreshTokenJTI returns the JTI of a refresh token signed with the test JWT secret.
+func refreshTokenJTI(t *testing.T, refreshToken string) uuid.UUID {
+	t.Helper()
+	claims, err := auth.ParseRefreshToken(refreshToken, []byte(testJWTSecret), nil)
+	if err != nil {
+		t.Fatalf("parse refresh token: %v", err)
+	}
+	return claims.JTI
+}
+
+// userRefreshJTIs returns the JTIs of every refresh_tokens row of userID.
+func userRefreshJTIs(t *testing.T, ctx context.Context, db *testutil.TestDB, userID uuid.UUID) map[uuid.UUID]bool {
+	t.Helper()
+	rows, err := db.DB().QueryContext(ctx, "SELECT jti FROM refresh_tokens WHERE user_id = $1", userID)
+	if err != nil {
+		t.Fatalf("query refresh token rows: %v", err)
+	}
+	defer rows.Close() //nolint:errcheck
+	jtis := map[uuid.UUID]bool{}
+	for rows.Next() {
+		var jti uuid.UUID
+		if err := rows.Scan(&jti); err != nil {
+			t.Fatalf("scan refresh token row: %v", err)
+		}
+		jtis[jti] = true
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read refresh token rows: %v", err)
+	}
+	return jtis
+}
+
+// userTokenVersion returns the token_version of userID.
+func userTokenVersion(t *testing.T, ctx context.Context, db *testutil.TestDB, userID uuid.UUID) int32 {
+	t.Helper()
+	user, err := db.GetUserByID(ctx, userID)
+	if err != nil || user == nil {
+		t.Fatalf("get user: %v", err)
+	}
+	return user.TokenVersion
+}
+
+// mustGetRefreshToken returns the stored refresh token row for jti, failing the test if absent.
+func mustGetRefreshToken(t *testing.T, ctx context.Context, db *testutil.TestDB, jti uuid.UUID) *generated.RefreshToken {
+	t.Helper()
+	row, err := db.GetRefreshToken(ctx, jti)
+	if err != nil || row == nil {
+		t.Fatalf("get refresh token %s: row=%v err=%v", jti, row, err)
+	}
+	return row
+}
+
+// refreshBehindSessionLock presents refreshToken to the refresh endpoint while the
+// test holds the row lock of the browser session sessionID, and returns once the
+// request's lock of that session is waiting on it. The request has read its token
+// by then, before taking the lock. The caller changes rows through tx, commits it,
+// and then receives the request's outcome from the returned channel. If the test
+// ends first, cleanup rolls tx back and waits for the request to finish.
+func refreshBehindSessionLock(t *testing.T, ctx context.Context, db *testutil.TestDB, ts *httptest.Server, refreshToken string, sessionID uuid.UUID) (*sql.Tx, <-chan refreshResult) {
+	t.Helper()
+	return refreshBehindLock(t, ctx, db, ts, refreshToken,
+		"SELECT 1 FROM browser_sessions WHERE id = $1 FOR UPDATE", sessionID, "-- name: LockBrowserSession")
+}
+
+// refreshBehindLock presents refreshToken to the refresh endpoint while the test holds
+// the lock that lockQuery takes with lockArg, and returns once a request statement
+// whose text holds waitingQuery is waiting for a lock. Otherwise it works as
+// refreshBehindSessionLock.
+func refreshBehindLock(t *testing.T, ctx context.Context, db *testutil.TestDB, ts *httptest.Server, refreshToken, lockQuery string, lockArg uuid.UUID, waitingQuery string) (*sql.Tx, <-chan refreshResult) {
+	t.Helper()
+	tx, err := db.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin lock transaction: %v", err)
+	}
+	// finished is closed when the request goroutine exits; it stays nil if the test
+	// fails before starting it.
+	var finished chan struct{}
+	t.Cleanup(func() {
+		_ = tx.Rollback()
+		if finished == nil {
+			return
+		}
+		select {
+		case <-finished:
+		case <-time.After(refreshRaceTimeout):
+			t.Errorf("refresh request still running %v after the test ended", refreshRaceTimeout)
+		}
+	})
+	if _, err := tx.ExecContext(ctx, lockQuery, lockArg); err != nil {
+		t.Fatalf("take test lock: %v", err)
+	}
+
+	results := make(chan refreshResult, 1)
+	finished = make(chan struct{})
+	go func() {
+		defer close(finished)
+		reqCtx, cancel := context.WithTimeout(ctx, refreshRaceTimeout)
+		defer cancel()
+		res, err := postRefresh(reqCtx, ts.Client(), ts.URL, refreshToken)
+		if err != nil {
+			t.Errorf("refresh request: %v", err)
+		}
+		results <- res
+	}()
+	db.WaitForLockWait(t, ctx, waitingQuery, finished)
+	return tx, results
+}
+
+// insertUsedChainLink inserts refresh token row next for userID, in prev's browser
+// session, and marks prev used by it, through tx.
+func insertUsedChainLink(t *testing.T, ctx context.Context, tx *sql.Tx, userID uuid.UUID, tokenVersion int32, prev, next uuid.UUID) {
+	t.Helper()
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO refresh_tokens (jti, user_id, token_version, expires_at, session_id)
+		 VALUES ($1, $2, $3, now() + interval '1 day', (SELECT session_id FROM refresh_tokens WHERE jti = $4))`,
+		next, userID, tokenVersion, prev); err != nil {
+		t.Fatalf("insert refresh token %s: %v", next, err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		"UPDATE refresh_tokens SET used_at = now(), replaced_by_jti = $2 WHERE jti = $1",
+		prev, next); err != nil {
+		t.Fatalf("mark refresh token %s used: %v", prev, err)
+	}
+}
+
+// TestRefreshConcurrentSameToken covers two refreshes presenting one unused token at
+// once: one consumes it into B, the other takes the grace path and re-signs B, so
+// both answers name the same live token and the session stays on one chain.
+func TestRefreshConcurrentSameToken(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	userID, tokenA, jtiA, versionBefore := loginForRefresh(t, ctx, db, ts, "concurrent-refresh@example.com")
+	before := userRefreshJTIs(t, ctx, db, userID)
+
+	// Each request gets its own client whose connection is open before the barrier,
+	// so neither request spends the race dialing.
+	clients := make([]*http.Client, 2)
+	for i := range clients {
+		transport, ok := ts.Client().Transport.(*http.Transport)
+		if !ok {
+			t.Fatalf("test server transport is %T, want *http.Transport", ts.Client().Transport)
+		}
+		clients[i] = &http.Client{Transport: transport.Clone()}
+		t.Cleanup(clients[i].CloseIdleConnections)
+		warmReq, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/auth/providers", nil)
+		if err != nil {
+			t.Fatalf("build connection request: %v", err)
+		}
+		warmResp, err := clients[i].Do(warmReq) //nolint:gosec // G704 false positive
+		if err != nil {
+			t.Fatalf("open client connection: %v", err)
+		}
+		// The body is read to the end so the connection returns to the idle pool.
+		_, _ = io.Copy(io.Discard, warmResp.Body)
+		warmResp.Body.Close() //nolint:errcheck,gosec // G104
+	}
+	// The pool opens database connections on demand, which takes longer than a whole
+	// refresh: holding several at once leaves them open and idle for both requests.
+	openPoolConnections(t, ctx, db, 4)
+
+	// The deadline bounds requests.Wait below: each request returns by then.
+	reqCtx, cancel := context.WithTimeout(ctx, refreshRaceTimeout)
+	defer cancel()
+	var ready, requests sync.WaitGroup
+	ready.Add(2)
+	start := make(chan struct{})
+	results := make([]refreshResult, len(clients))
+	for i, client := range clients {
+		requests.Go(func() {
+			ready.Done()
+			<-start
+			res, err := postRefresh(reqCtx, client, ts.URL, tokenA)
+			if err != nil {
+				t.Errorf("refresh request: %v", err)
+			}
+			results[i] = res
+		})
+	}
+	ready.Wait()
+	close(start)
+	requests.Wait()
+
+	for _, res := range results {
+		if res.status != http.StatusOK {
+			t.Fatalf("concurrent refresh: got %d, want 200", res.status)
+		}
+	}
+	rowA := mustGetRefreshToken(t, ctx, db, jtiA)
+	if !rowA.ReplacedByJti.Valid {
+		t.Fatalf("token A replaced_by_jti = %v, want its replacement", rowA.ReplacedByJti)
+	}
+	jtiB := rowA.ReplacedByJti.UUID
+	// Both responses name B, so whichever cookie the browser keeps is live.
+	for _, res := range results {
+		assertRefreshCookieFor(t, ctx, db, res, jtiB)
+	}
+	assertRefreshTokenUnused(t, ctx, db, jtiB)
+	if after, want := userRefreshJTIs(t, ctx, db, userID), withJTIs(before, jtiB); !maps.Equal(after, want) {
+		t.Errorf("refresh token rows = %v, want %v (the earlier rows plus B only)", after, want)
+	}
+	if v := userTokenVersion(t, ctx, db, userID); v != versionBefore {
+		t.Errorf("token_version = %d, want %d (unchanged)", v, versionBefore)
+	}
+}
+
+// TestRefreshLosesConsumeRace_TakesGracePath covers a refresh that read its token
+// as unused and then found it consumed by another request: it takes the grace path
+// and re-signs that request's replacement without consuming it.
+func TestRefreshLosesConsumeRace_TakesGracePath(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	userID, tokenA, jtiA, version := loginForRefresh(t, ctx, db, ts, "race-grace@example.com")
+	before := userRefreshJTIs(t, ctx, db, userID)
+
+	tx, results := refreshBehindSessionLock(t, ctx, db, ts, tokenA, mustGetRefreshToken(t, ctx, db, jtiA).SessionID)
+	jtiX := uuid.New()
+	insertUsedChainLink(t, ctx, tx, userID, version, jtiA, jtiX)
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	res := receiveRefreshResult(t, results)
+	if res.status != http.StatusOK {
+		t.Fatalf("refresh after losing the race: got %d, want 200", res.status)
+	}
+	assertRefreshCookieFor(t, ctx, db, res, jtiX)
+	if rowA := mustGetRefreshToken(t, ctx, db, jtiA); rowA.ReplacedByJti.UUID != jtiX {
+		t.Errorf("token A replaced_by_jti = %v, want %s (the race winner's replacement)", rowA.ReplacedByJti, jtiX)
+	}
+	assertRefreshTokenUnused(t, ctx, db, jtiX)
+	if after, want := userRefreshJTIs(t, ctx, db, userID), withJTIs(before, jtiX); !maps.Equal(after, want) {
+		t.Errorf("refresh token rows = %v, want %v (the earlier rows plus X only)", after, want)
+	}
+	if v := userTokenVersion(t, ctx, db, userID); v != version {
+		t.Errorf("token_version = %d, want %d (unchanged)", v, version)
+	}
+}
+
+// TestRefreshLosesConsumeRace_ReplacementUsed covers a refresh that read its token as
+// unused and then found it consumed by another request whose replacement is already
+// used: it answers 401 without revoking sessions.
+func TestRefreshLosesConsumeRace_ReplacementUsed(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	userID, tokenA, jtiA, version := loginForRefresh(t, ctx, db, ts, "race-used@example.com")
+	before := userRefreshJTIs(t, ctx, db, userID)
+
+	tx, results := refreshBehindSessionLock(t, ctx, db, ts, tokenA, mustGetRefreshToken(t, ctx, db, jtiA).SessionID)
+	jtiX := uuid.New()
+	insertUsedChainLink(t, ctx, tx, userID, version, jtiA, jtiX)
+	if _, err := tx.ExecContext(ctx,
+		"UPDATE refresh_tokens SET used_at = now(), replaced_by_jti = jti WHERE jti = $1", jtiX); err != nil {
+		t.Fatalf("mark token X used: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	res := receiveRefreshResult(t, results)
+	if res.status != http.StatusUnauthorized {
+		t.Fatalf("refresh after losing the race: got %d, want 401", res.status)
+	}
+	if len(res.setCookies) != 0 {
+		t.Errorf("a 401 refresh set cookies %q, want none", res.setCookies)
+	}
+	if rowA := mustGetRefreshToken(t, ctx, db, jtiA); rowA.ReplacedByJti.UUID != jtiX {
+		t.Errorf("token A replaced_by_jti = %v, want %s (the race winner's replacement)", rowA.ReplacedByJti, jtiX)
+	}
+	if after, want := userRefreshJTIs(t, ctx, db, userID), withJTIs(before, jtiX); !maps.Equal(after, want) {
+		t.Errorf("refresh token rows = %v, want %v (the earlier rows plus X; the request stores nothing)", after, want)
+	}
+	if v := userTokenVersion(t, ctx, db, userID); v != version {
+		t.Errorf("token_version = %d, want %d (unchanged)", v, version)
+	}
+}
+
+// TestRefreshConsumeFails_NoCookies covers a refresh whose replacement token cannot
+// be stored: the refresh answers 500, sets no cookies and changes no refresh token,
+// so a token whose consume was not committed is never handed out. Not parallel: it
+// replaces the default logger to check the error the handler logs.
+func TestRefreshConsumeFails_NoCookies(t *testing.T) {
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	userID, tokenA, jtiA, _ := loginForRefresh(t, ctx, db, ts, "consume-fails@example.com")
+	before := userRefreshJTIs(t, ctx, db, userID)
+	if _, err := db.DB().ExecContext(ctx,
+		`ALTER TABLE refresh_tokens ADD CONSTRAINT test_refuse_insert CHECK (false) NOT VALID`); err != nil {
+		t.Fatalf("add refusing constraint: %v", err)
+	}
+
+	res, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA)
+	if err != nil {
+		t.Fatalf("refresh request: %v", err)
+	}
+	if res.status != http.StatusInternalServerError {
+		t.Fatalf("refresh whose consume failed: got %d, want 500", res.status)
+	}
+	if len(res.setCookies) != 0 {
+		t.Errorf("a 500 refresh set cookies %q, want none", res.setCookies)
+	}
+	if after := userRefreshJTIs(t, ctx, db, userID); !maps.Equal(after, before) {
+		t.Errorf("refresh token rows = %v, want %v (nothing stored)", after, before)
+	}
+	assertRefreshTokenUnused(t, ctx, db, jtiA)
+
+	records := refreshLogRecords(t, logs)
+	if len(records) != 1 || records[0]["level"] != "ERROR" ||
+		records[0]["msg"] != "refresh: refresh browser session" ||
+		!strings.Contains(fmt.Sprint(records[0]["error"]), "test_refuse_insert") {
+		t.Errorf("refresh log records = %v, want one ERROR \"refresh: refresh browser session\" naming test_refuse_insert", records)
+	}
+	// The refresh token established who is calling, so the record names them.
+	if len(records) == 1 && records[0]["user_id"] != userID.String() {
+		t.Errorf("refresh error record user_id = %v, want %s", records[0]["user_id"], userID)
+	}
+}
+
+// refreshLogRecords returns the JSON records in logs whose message starts with
+// "refresh". Only the refresh handler logs such messages, so records that other
+// tests' goroutines write are ignored.
+func refreshLogRecords(t *testing.T, logs *testutil.CapturedLog) []map[string]any {
+	t.Helper()
+	return logRecordsWithPrefix(t, logs, "refresh")
+}
+
 func TestRefreshTheftDetection(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -753,7 +1701,7 @@ func TestRefreshTheftDetection(t *testing.T) {
 	resp1.Body.Close()               //nolint:errcheck,gosec // G104
 
 	// Backdate used_at to simulate grace window expiry.
-	oldClaims, err := auth.ParseRefreshToken(firstRefreshToken, []byte("regtestsecret"), nil)
+	oldClaims, err := auth.ParseRefreshToken(firstRefreshToken, []byte(testJWTSecret), nil)
 	if err != nil {
 		t.Fatalf("parse refresh token: %v", err)
 	}
@@ -783,6 +1731,368 @@ func TestRefreshTheftDetection(t *testing.T) {
 	}
 	if user.TokenVersion <= 1 {
 		t.Errorf("token_version should have been incremented, got %d", user.TokenVersion)
+	}
+}
+
+// testP256PublicJWK returns the public JWK of a new P-256 key, as a DBSC
+// registration proof's jwk header carries it.
+func testP256PublicJWK(t *testing.T) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate P-256 key: %v", err)
+	}
+	point, err := key.PublicKey.Bytes() // 0x04 || x || y
+	if err != nil {
+		t.Fatalf("encode P-256 public key: %v", err)
+	}
+	jwk, err := json.Marshal(map[string]string{
+		"kty": "EC",
+		"crv": "P-256",
+		"x":   base64.RawURLEncoding.EncodeToString(point[1:33]),
+		"y":   base64.RawURLEncoding.EncodeToString(point[33:]),
+	})
+	if err != nil {
+		t.Fatalf("marshal JWK: %v", err)
+	}
+	return jwk
+}
+
+// confirmSessionThroughStore registers a DBSC key for the browser session sessionID
+// and confirms the session with its first DBSC renewal, through the store methods
+// the DBSC endpoints call. The confirmation retires the session's refresh tokens.
+func confirmSessionThroughStore(t *testing.T, ctx context.Context, db *testutil.TestDB, sessionID uuid.UUID) {
+	t.Helper()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	registration := uuid.NewString()
+	offered, err := db.OfferDBSCRegistration(ctx, sessionID, registration, now,
+		dbscRegistrationChallengeTTL, dbscOfferInterval, dbscRegistrationLapse)
+	if err != nil || !offered {
+		t.Fatalf("OfferDBSCRegistration = %v, %v; want an offer", offered, err)
+	}
+	var refreshJTI uuid.UUID
+	if err := db.DB().QueryRowContext(ctx,
+		`SELECT jti FROM refresh_tokens WHERE session_id = $1 AND used_at IS NULL`, sessionID).Scan(&refreshJTI); err != nil {
+		t.Fatalf("read the session's unused refresh token: %v", err)
+	}
+	firstRefresh := uuid.NewString()
+	reg, err := db.RegisterDBSCKey(ctx, store.RegisterDBSCKeyParams{
+		Challenge:     registration,
+		RefreshJTI:    refreshJTI,
+		RefreshGrace:  gracePeriod,
+		PublicKeyJWK:  testP256PublicJWK(t),
+		Alg:           "ES256",
+		Now:           now,
+		Lapse:         dbscRegistrationLapse,
+		NextChallenge: firstRefresh,
+		NextTTL:       dbscRefreshChallengeTTL,
+	})
+	if err != nil || reg.Refused != store.DBSCAccepted {
+		t.Fatalf("RegisterDBSCKey = %+v, %v; want DBSCAccepted", reg, err)
+	}
+	key, err := db.LoadDBSCKey(ctx, sessionID, now)
+	if err != nil || key == nil || !key.Registered {
+		t.Fatalf("LoadDBSCKey = %+v, %v; want a registered session", key, err)
+	}
+	renewal, err := db.RenewDBSCSession(ctx, store.RenewDBSCParams{
+		SessionID:       sessionID,
+		Challenge:       firstRefresh,
+		KeyRegisteredAt: key.RegisteredAt,
+		Now:             now,
+		IdleTTL:         sessionIdleTTL,
+		NextChallenge:   uuid.NewString(),
+		NextTTL:         dbscRefreshChallengeTTL,
+	})
+	if err != nil || renewal.Refused != store.DBSCAccepted || !renewal.ConfirmedNow {
+		t.Fatalf("RenewDBSCSession = %+v, %v; want DBSCAccepted confirming the session", renewal, err)
+	}
+}
+
+// browserSessionRow returns the session's browser_sessions row as JSON, to compare
+// before and after a call that must not change it.
+func browserSessionRow(t *testing.T, ctx context.Context, db *testutil.TestDB, sessionID uuid.UUID) string {
+	t.Helper()
+	var row string
+	if err := db.DB().QueryRowContext(ctx,
+		`SELECT row_to_json(s)::text FROM browser_sessions s WHERE s.id = $1`, sessionID).Scan(&row); err != nil {
+		t.Fatalf("read browser session %s: %v", sessionID, err)
+	}
+	return row
+}
+
+// requireClosedSessionRefreshEvent fails the test unless exactly one
+// auth.closed_session_refresh event was stored, a warning for userID naming
+// sessionID, with confirmed as given.
+func requireClosedSessionRefreshEvent(t *testing.T, ew *secure.EventWriter, db *testutil.TestDB, userID, sessionID uuid.UUID, confirmed bool) {
+	t.Helper()
+	events := flushAndQueryEvents(t, ew, db, secure.EventAuthClosedSessionRefresh)
+	if len(events) != 1 {
+		t.Fatalf("%s events = %v, want exactly one", secure.EventAuthClosedSessionRefresh, events)
+	}
+	ev := events[0]
+	if ev["severity"] != secure.SeverityWarning {
+		t.Errorf("event severity = %v, want %s", ev["severity"], secure.SeverityWarning)
+	}
+	if uid, _ := ev["user_id"].(*uuid.UUID); uid == nil || *uid != userID {
+		t.Errorf("event user_id = %v, want %s", ev["user_id"], userID)
+	}
+	details, _ := ev["details"].(map[string]any)
+	if details["session_id"] != sessionID.String() || details["confirmed"] != confirmed {
+		t.Errorf("event details = %v, want session_id %s and confirmed %v", details, sessionID, confirmed)
+	}
+}
+
+// TestRefresh_ConfirmedSession_401WithEventNoRevocation covers a refresh token of a
+// session that DBSC confirmed, which renews only through DBSC from then on: the
+// refresh answers 401 and records the attempt, but revokes nothing, so the user's
+// other session still refreshes.
+func TestRefresh_ConfirmedSession_401WithEventNoRevocation(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts, ew := newRegisterServerWithEvents(t, db)
+
+	userID, tokenA, jtiA, version := loginForRefresh(t, ctx, db, ts, "confirmed-refresh@example.com")
+	sessionID := mustGetRefreshToken(t, ctx, db, jtiA).SessionID
+	otherLogin := doLogin(t, ctx, ts, "confirmed-refresh@example.com", "test-password-1234")
+	otherLogin.Body.Close() //nolint:errcheck,gosec // G104
+	if otherLogin.StatusCode != http.StatusOK {
+		t.Fatalf("second login: got %d, want 200", otherLogin.StatusCode)
+	}
+	otherToken := cookieValue(otherLogin, "refresh_token")
+	otherSessionID := mustGetRefreshToken(t, ctx, db, refreshTokenJTI(t, otherToken)).SessionID
+	if otherSessionID == sessionID {
+		t.Fatalf("both sign-ins are in session %s, want two sessions", sessionID)
+	}
+	confirmSessionThroughStore(t, ctx, db, sessionID)
+	before := userRefreshJTIs(t, ctx, db, userID)
+	sessionBefore := browserSessionRow(t, ctx, db, sessionID)
+
+	res, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA)
+	if err != nil {
+		t.Fatalf("refresh of the confirmed session: %v", err)
+	}
+	if res.status != http.StatusUnauthorized || res.detail != "session invalidated" || len(res.setCookies) != 0 {
+		t.Errorf("refresh of the confirmed session: status=%d detail=%q cookies=%q, want 401 \"session invalidated\" with no cookies",
+			res.status, res.detail, res.setCookies)
+	}
+	if after := browserSessionRow(t, ctx, db, sessionID); after != sessionBefore {
+		t.Errorf("session row = %s, want %s (unchanged)", after, sessionBefore)
+	}
+	if after := userRefreshJTIs(t, ctx, db, userID); !maps.Equal(after, before) {
+		t.Errorf("refresh token rows = %v, want %v (nothing stored)", after, before)
+	}
+	if v := userTokenVersion(t, ctx, db, userID); v != version {
+		t.Errorf("token_version = %d, want %d (unchanged)", v, version)
+	}
+
+	other, err := postRefresh(ctx, ts.Client(), ts.URL, otherToken)
+	if err != nil || other.status != http.StatusOK {
+		t.Fatalf("refresh of the other session: status=%d err=%v, want 200", other.status, err)
+	}
+	assertRefreshCookieFor(t, ctx, db, other, refreshTokenJTI(t, other.refreshToken))
+	if got := mustGetRefreshToken(t, ctx, db, refreshTokenJTI(t, other.refreshToken)).SessionID; got != otherSessionID {
+		t.Errorf("other session's replacement is in session %s, want %s", got, otherSessionID)
+	}
+
+	requireClosedSessionRefreshEvent(t, ew, db, userID, sessionID, true)
+}
+
+// TestRefresh_EndedSession_401WithEvent covers a refresh token of an ended session:
+// the refresh answers 401 and records the attempt without revoking anything.
+func TestRefresh_EndedSession_401WithEvent(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts, ew := newRegisterServerWithEvents(t, db)
+
+	userID, tokenA, jtiA, version := loginForRefresh(t, ctx, db, ts, "ended-refresh@example.com")
+	sessionID := mustGetRefreshToken(t, ctx, db, jtiA).SessionID
+	if err := db.EndBrowserSession(ctx, sessionID, "logout", time.Now()); err != nil {
+		t.Fatalf("EndBrowserSession: %v", err)
+	}
+	before := userRefreshJTIs(t, ctx, db, userID)
+	sessionBefore := browserSessionRow(t, ctx, db, sessionID)
+
+	res, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA)
+	if err != nil {
+		t.Fatalf("refresh of the ended session: %v", err)
+	}
+	if res.status != http.StatusUnauthorized || res.detail != "session invalidated" || len(res.setCookies) != 0 {
+		t.Errorf("refresh of the ended session: status=%d detail=%q cookies=%q, want 401 \"session invalidated\" with no cookies",
+			res.status, res.detail, res.setCookies)
+	}
+	if after := browserSessionRow(t, ctx, db, sessionID); after != sessionBefore {
+		t.Errorf("session row = %s, want %s (unchanged)", after, sessionBefore)
+	}
+	if after := userRefreshJTIs(t, ctx, db, userID); !maps.Equal(after, before) {
+		t.Errorf("refresh token rows = %v, want %v (nothing stored)", after, before)
+	}
+	if v := userTokenVersion(t, ctx, db, userID); v != version {
+		t.Errorf("token_version = %d, want %d (unchanged)", v, version)
+	}
+	requireClosedSessionRefreshEvent(t, ew, db, userID, sessionID, false)
+}
+
+// TestRefresh_IdleExpiredSession_401WithEvent covers an unused, unexpired refresh
+// token of a session past its idle expiry: the refresh answers 401 and records the
+// attempt without renewing the session or revoking anything.
+func TestRefresh_IdleExpiredSession_401WithEvent(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts, ew := newRegisterServerWithEvents(t, db)
+
+	userID, tokenA, jtiA, version := loginForRefresh(t, ctx, db, ts, "idle-refresh@example.com")
+	sessionID := mustGetRefreshToken(t, ctx, db, jtiA).SessionID
+	if _, err := db.DB().ExecContext(ctx,
+		`UPDATE browser_sessions SET idle_expires_at = now() - interval '1 minute' WHERE id = $1`, sessionID); err != nil {
+		t.Fatalf("expire session: %v", err)
+	}
+	before := userRefreshJTIs(t, ctx, db, userID)
+	sessionBefore := browserSessionRow(t, ctx, db, sessionID)
+
+	res, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA)
+	if err != nil {
+		t.Fatalf("refresh of the idle-expired session: %v", err)
+	}
+	if res.status != http.StatusUnauthorized || res.detail != "session invalidated" || len(res.setCookies) != 0 {
+		t.Errorf("refresh of the idle-expired session: status=%d detail=%q cookies=%q, want 401 \"session invalidated\" with no cookies",
+			res.status, res.detail, res.setCookies)
+	}
+	if after := browserSessionRow(t, ctx, db, sessionID); after != sessionBefore {
+		t.Errorf("session row = %s, want %s (unchanged)", after, sessionBefore)
+	}
+	if after := userRefreshJTIs(t, ctx, db, userID); !maps.Equal(after, before) {
+		t.Errorf("refresh token rows = %v, want %v (nothing stored)", after, before)
+	}
+	if v := userTokenVersion(t, ctx, db, userID); v != version {
+		t.Errorf("token_version = %d, want %d (unchanged)", v, version)
+	}
+	requireClosedSessionRefreshEvent(t, ew, db, userID, sessionID, false)
+}
+
+// TestRefresh_ReuseRevokesOnce covers a used token presented twice after the grace
+// window. The first presentation revokes the user's sessions; the second must leave
+// the session the user started since alone. Neither answer carries a Set-Cookie: all
+// tabs share one cookie jar, so an answer to a request sent before a newer sign-in
+// can be processed after it and would remove that sign-in's cookies.
+func TestRefresh_ReuseRevokesOnce(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts, ew := newRegisterServerWithEvents(t, db)
+
+	const email = "reuse-revokes-once@example.com"
+	userID, tokenA, jtiA, version := loginForRefresh(t, ctx, db, ts, email)
+	if first, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA); err != nil || first.status != http.StatusOK {
+		t.Fatalf("first refresh: status=%d err=%v", first.status, err)
+	}
+	if _, err := db.DB().ExecContext(ctx,
+		"UPDATE refresh_tokens SET used_at = used_at - interval '2 minutes' WHERE jti = $1", jtiA); err != nil {
+		t.Fatalf("backdate used_at: %v", err)
+	}
+
+	presentUsedToken := func(when string) {
+		t.Helper()
+		res, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA)
+		if err != nil {
+			t.Fatalf("%s: %v", when, err)
+		}
+		if res.status != http.StatusUnauthorized || len(res.setCookies) != 0 {
+			t.Errorf("%s: status=%d cookies=%q, want 401 with no cookies", when, res.status, res.setCookies)
+		}
+		if v := userTokenVersion(t, ctx, db, userID); v != version+1 {
+			t.Errorf("%s: token_version = %d, want %d", when, v, version+1)
+		}
+	}
+	presentUsedToken("reuse")
+
+	loginResp := doLogin(t, ctx, ts, email, "test-password-1234")
+	loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	laterToken := cookieValue(loginResp, "refresh_token")
+
+	presentUsedToken("second presentation")
+
+	if res, err := postRefresh(ctx, ts.Client(), ts.URL, laterToken); err != nil || res.status != http.StatusOK {
+		t.Errorf("refresh of the session started after the reuse: status=%d err=%v, want 200", res.status, err)
+	}
+	if events := flushAndQueryEvents(t, ew, db, secure.EventAuthTokenReuseDetected); len(events) != 1 {
+		t.Errorf("%s events = %v, want 1", secure.EventAuthTokenReuseDetected, events)
+	}
+}
+
+// TestRefresh_ReuseIncrementFails_500 covers a used token presented after the grace
+// window when the revocation of the user's sessions fails: the refresh answers 500
+// and records no reuse event, because the revocation did not happen. Not parallel:
+// it replaces the default logger to check the error the handler logs.
+func TestRefresh_ReuseIncrementFails_500(t *testing.T) {
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts, ew := newRegisterServerWithEvents(t, db)
+
+	userID, tokenA, jtiA, version := loginForRefresh(t, ctx, db, ts, "reuse-incr-fails@example.com")
+	if first, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA); err != nil || first.status != http.StatusOK {
+		t.Fatalf("first refresh: status=%d err=%v", first.status, err)
+	}
+	if _, err := db.DB().ExecContext(ctx,
+		"UPDATE refresh_tokens SET used_at = used_at - interval '2 minutes' WHERE jti = $1", jtiA); err != nil {
+		t.Fatalf("backdate used_at: %v", err)
+	}
+	if _, err := db.DB().ExecContext(ctx, fmt.Sprintf(
+		`ALTER TABLE users ADD CONSTRAINT test_refuse_tv CHECK (token_version < %d) NOT VALID`, version+1)); err != nil {
+		t.Fatalf("add refusing constraint: %v", err)
+	}
+
+	res, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA)
+	if err != nil {
+		t.Fatalf("reuse refresh: %v", err)
+	}
+	if res.status != http.StatusInternalServerError || len(res.setCookies) != 0 {
+		t.Errorf("reuse refresh whose revocation failed: status=%d cookies=%q, want 500 with no cookies", res.status, res.setCookies)
+	}
+	if v := userTokenVersion(t, ctx, db, userID); v != version {
+		t.Errorf("token_version = %d, want %d (unchanged)", v, version)
+	}
+	if events := flushAndQueryEvents(t, ew, db, secure.EventAuthTokenReuseDetected); len(events) != 0 {
+		t.Errorf("%s events = %v, want none", secure.EventAuthTokenReuseDetected, events)
+	}
+
+	records := refreshLogRecords(t, logs)
+	if len(records) != 1 || records[0]["level"] != "ERROR" ||
+		records[0]["msg"] != "refresh: refresh browser session" ||
+		!strings.Contains(fmt.Sprint(records[0]["error"]), "test_refuse_tv") {
+		t.Errorf("refresh log records = %v, want one ERROR \"refresh: refresh browser session\" naming test_refuse_tv", records)
+	}
+}
+
+// TestRefresh_GraceVersionMismatchDetail covers a used token presented inside the
+// grace window after the user's token_version changed: the refresh answers 401
+// "session invalidated", the answer of every refresh after a token_version
+// change, such as a password change.
+func TestRefresh_GraceVersionMismatchDetail(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	userID, tokenA, _, _ := loginForRefresh(t, ctx, db, ts, "grace-version-detail@example.com")
+	if toB, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA); err != nil || toB.status != http.StatusOK {
+		t.Fatalf("refresh A: status=%d err=%v", toB.status, err)
+	}
+	if _, err := db.IncrementTokenVersion(ctx, userID); err != nil {
+		t.Fatalf("increment token version: %v", err)
+	}
+
+	res, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA)
+	if err != nil {
+		t.Fatalf("grace refresh: %v", err)
+	}
+	if res.status != http.StatusUnauthorized || res.detail != "session invalidated" || len(res.setCookies) != 0 {
+		t.Errorf("grace refresh after a version change: status=%d detail=%q cookies=%q, want 401 \"session invalidated\" with no cookies",
+			res.status, res.detail, res.setCookies)
 	}
 }
 
@@ -1100,7 +2410,7 @@ func TestRefreshRevokedTokenVersion(t *testing.T) {
 	loginResp.Body.Close() //nolint:errcheck,gosec // G104
 	refreshToken := cookieValue(loginResp, "refresh_token")
 
-	// Manually increment token_version to simulate password change or admin logout-all.
+	// Manually increment token_version to simulate a password change or an admin's forced password reset.
 	userID := uuid.MustParse(regOut.UserID)
 	if _, err := db.IncrementTokenVersion(ctx, userID); err != nil {
 		t.Fatalf("increment token version: %v", err)
@@ -1191,8 +2501,9 @@ func TestChangePassword_OAuthOnlyAccount(t *testing.T) {
 		t.Fatalf("create oauth user: %v", err)
 	}
 
-	// Issue a valid access token for this user.
-	accessToken, err := auth.IssueAccessToken([]byte("regtestsecret"), oauthUser.ID, 0, accessTokenTTL)
+	// Issue a valid access token for this user, at its token_version as
+	// sign-in would.
+	accessToken, err := auth.IssueAccessToken([]byte(testJWTSecret), oauthUser.ID, int(oauthUser.TokenVersion), uuid.Nil, accessTokenTTL)
 	if err != nil {
 		t.Fatalf("issue access token: %v", err)
 	}
@@ -1531,22 +2842,33 @@ func TestAcceptInvitation_ConcurrentAccept(t *testing.T) {
 	defer bobLoginResp.Body.Close() //nolint:errcheck,gosec // G104
 	bobToken := cookieValue(bobLoginResp, "access_token")
 
-	// Two concurrent accepts using a barrier.
+	// Two concurrent accepts using a barrier. The workers send with sendAuthed and
+	// return request errors, because t.Fatalf must run on the test goroutine.
 	ready := make(chan struct{})
 	var wg sync.WaitGroup
 	results := make([]int, 2)
+	errs := make([]error, 2)
 	for i := 0; i < 2; i++ {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
 			<-ready
-			resp := doAcceptInvitation(t, ctx, ts, bobToken, invToken)
+			resp, err := sendAuthed(ctx, ts, bobToken, http.MethodPost, "/api/v1/auth/invitations/"+invToken+"/accept", "")
+			if err != nil {
+				errs[idx] = err
+				return
+			}
 			defer resp.Body.Close() //nolint:errcheck,gosec // G104
 			results[idx] = resp.StatusCode
 		}(i)
 	}
 	close(ready)
 	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("accept[%d]: %v", i, err)
+		}
+	}
 
 	// Both should return 200 (idempotent).
 	for i, code := range results {
@@ -1813,7 +3135,7 @@ func TestRefresh_TokenReuse_EmitsSecurityEvent(t *testing.T) {
 	ctx := context.Background()
 
 	cfg := &config.Config{ //nolint:exhaustruct // test: only relevant fields set
-		JWTSecret:           "regtestsecret",
+		JWTSecret:           testJWTSecret,
 		RegistrationMode:    "open",
 		Argon2MaxConcurrent: 5,
 		MFAPendingTokenTTL:  5 * time.Minute,
@@ -1842,7 +3164,7 @@ func TestRefresh_TokenReuse_EmitsSecurityEvent(t *testing.T) {
 	resp1.Body.Close() //nolint:errcheck,gosec
 
 	// Backdate used_at to simulate grace window expiry.
-	oldClaims, err := auth.ParseRefreshToken(firstRefreshToken, []byte("regtestsecret"), nil)
+	oldClaims, err := auth.ParseRefreshToken(firstRefreshToken, []byte(testJWTSecret), nil)
 	if err != nil {
 		t.Fatalf("parse refresh token: %v", err)
 	}

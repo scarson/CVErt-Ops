@@ -13,6 +13,7 @@ type CVESourceResponse = components['schemas']['CVESourceResponse']
 const props = defineProps<{
   sources: CVESourceResponse[]
   loading: boolean
+  failed: boolean
 }>()
 
 const KNOWN_UPPERCASE = new Set(['nvd', 'mitre', 'ghsa', 'osv', 'kev', 'epss'])
@@ -72,6 +73,10 @@ const defaultTab = computed(() =>
       Loading sources...
     </div>
 
+    <div v-else-if="failed" class="text-sm text-muted-foreground italic">
+      Source data could not be loaded.
+    </div>
+
     <div
       v-else-if="sources.length === 0"
       class="py-8 text-center text-sm text-muted-foreground"
@@ -80,11 +85,13 @@ const defaultTab = computed(() =>
     </div>
 
     <Tabs v-else :default-value="defaultTab">
-      <TabsList>
+      <!-- A CVE can have a dozen advisories, whose tabs wrap instead of widening the page. -->
+      <TabsList class="h-auto max-w-full flex-wrap justify-start">
         <TabsTrigger
           v-for="source in sources"
           :key="sourceTabValue(source)"
           :value="sourceTabValue(source)"
+          class="max-w-full flex-none wrap-anywhere whitespace-normal"
         >
           {{ sourceTabLabel(source) }}
         </TabsTrigger>

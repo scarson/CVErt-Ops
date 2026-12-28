@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/scarson/cvert-ops/internal/secure"
 )
 
 // securityEventCursor is the opaque cursor for security event list pagination.
@@ -86,4 +88,19 @@ func (srv *Server) adminSecurityEventsHandler(w http.ResponseWriter, r *http.Req
 	}
 
 	writeList(w, rows, nextCursor)
+}
+
+// actionEvent is the security event of an action by the signed-in caller, with the type's
+// default severity. orgID is the org acted on, nil if there is none.
+func actionEvent(r *http.Request, eventType string, orgID *uuid.UUID, details map[string]any) secure.Event {
+	callerID, _ := r.Context().Value(ctxUserID).(uuid.UUID)
+	severity, _ := secure.Severity(eventType)
+	return secure.Event{
+		Type:     eventType,
+		Severity: severity,
+		ActorIP:  clientIP(r.Context()),
+		OrgID:    orgID,
+		UserID:   &callerID,
+		Details:  details,
+	}
 }

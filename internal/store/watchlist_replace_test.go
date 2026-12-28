@@ -4,11 +4,13 @@ package store_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -18,7 +20,7 @@ import (
 )
 
 func cveItem(id string) store.CreateWatchlistItemParams {
-	return store.CreateWatchlistItemParams{ItemType: "cve", CveID: strPtr(id)}
+	return store.CreateWatchlistItemParams{ItemType: "cve", CveID: new(id)}
 }
 
 func cveItems(ids ...string) []store.CreateWatchlistItemParams {
@@ -65,10 +67,7 @@ func TestCreateWatchlistItem_CVE(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "WLCVE1")
 	w := mustCreateWatchlist(t, s, ctx, org.ID, "CVEs")
 
-	item, err := s.CreateWatchlistItem(ctx, org.ID, w.ID, cveItem("CVE-2024-3094"))
-	if err != nil {
-		t.Fatalf("CreateWatchlistItem: %v", err)
-	}
+	item := mustAddWatchlistItem(t, s, ctx, org.ID, w.ID, cveItem("CVE-2024-3094"))
 	if item.ItemType != "cve" || item.CveID.String != "CVE-2024-3094" {
 		t.Errorf("item = (%q, %q), want (cve, CVE-2024-3094)", item.ItemType, item.CveID.String)
 	}
@@ -104,10 +103,7 @@ func TestCreateWatchlistItem_CVEUniqueAmongLiveItems(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "WLCVE3")
 	w := mustCreateWatchlist(t, s, ctx, org.ID, "CVEs")
 
-	first, err := s.CreateWatchlistItem(ctx, org.ID, w.ID, cveItem("CVE-2024-3094"))
-	if err != nil {
-		t.Fatalf("first CreateWatchlistItem: %v", err)
-	}
+	first := mustAddWatchlistItem(t, s, ctx, org.ID, w.ID, cveItem("CVE-2024-3094"))
 	if _, err := s.CreateWatchlistItem(ctx, org.ID, w.ID, cveItem("CVE-2024-3094")); err == nil {
 		t.Fatal("second live item for the same CVE: want unique violation, got nil")
 	}
@@ -146,6 +142,9 @@ func TestReplaceWatchlistItems_SameListChangesNothing(t *testing.T) {
 
 	mustReplace(t, s.Store, ctx, org.ID, w.ID, items)
 	before := liveCVEIDs(t, s.Store, ctx, org.ID, w.ID)
+	if len(before) != len(items) {
+		t.Fatalf("live items = %v, want %d", before, len(items))
+	}
 
 	got := mustReplace(t, s.Store, ctx, org.ID, w.ID, items)
 
@@ -205,14 +204,21 @@ func TestReplaceWatchlistItems_ReaddedItemIsNewRow(t *testing.T) {
 	w := mustCreateWatchlist(t, s, ctx, org.ID, "CVEs")
 
 	mustReplace(t, s.Store, ctx, org.ID, w.ID, cveItems("CVE-2024-0001"))
-	first := liveCVEIDs(t, s.Store, ctx, org.ID, w.ID)["CVE-2024-0001"]
+	first, ok := liveCVEIDs(t, s.Store, ctx, org.ID, w.ID)["CVE-2024-0001"]
+	if !ok {
+		t.Fatal("added item is not live")
+	}
 	mustReplace(t, s.Store, ctx, org.ID, w.ID, nil)
 	got := mustReplace(t, s.Store, ctx, org.ID, w.ID, cveItems("CVE-2024-0001"))
 
 	if want := (store.ReplaceWatchlistItemsResult{Added: 1}); got != want {
 		t.Errorf("result = %+v, want %+v", got, want)
 	}
-	if second := liveCVEIDs(t, s.Store, ctx, org.ID, w.ID)["CVE-2024-0001"]; second == first {
+	second, ok := liveCVEIDs(t, s.Store, ctx, org.ID, w.ID)["CVE-2024-0001"]
+	if !ok {
+		t.Fatal("re-added item is not live")
+	}
+	if second == first {
 		t.Error("re-added item reused the soft-deleted row")
 	}
 }
@@ -260,9 +266,9 @@ func TestReplaceWatchlistItems_AllItemTypes(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "WLReplace7")
 	w := mustCreateWatchlist(t, s, ctx, org.ID, "Mixed")
 	items := []store.CreateWatchlistItemParams{
-		{ItemType: "package", Ecosystem: strPtr("npm"), PackageName: strPtr("express"), Namespace: strPtr("@acme")},
-		{ItemType: "package", Ecosystem: strPtr("pypi"), PackageName: strPtr("django")},
-		{ItemType: "cpe", CpeNormalized: strPtr("cpe:2.3:a:apache:log4j")},
+		{ItemType: "package", Ecosystem: new("npm"), PackageName: new("express"), Namespace: new("@acme")},
+		{ItemType: "package", Ecosystem: new("pypi"), PackageName: new("django")},
+		{ItemType: "cpe", CpeNormalized: new("cpe:2.3:a:apache:log4j")},
 		cveItem("CVE-2024-0001"),
 	}
 
@@ -291,7 +297,7 @@ func TestReplaceWatchlistItems_AllItemTypes(t *testing.T) {
 	}
 
 	// A package whose namespace changed is a different item, replaced in place.
-	items[0].Namespace = strPtr("@other")
+	items[0].Namespace = new("@other")
 	if got, want := mustReplace(t, s.Store, ctx, org.ID, w.ID, items), (store.ReplaceWatchlistItemsResult{Added: 1, Removed: 1, Unchanged: 3}); got != want {
 		t.Errorf("namespace change = %+v, want %+v", got, want)
 	}
@@ -364,6 +370,153 @@ func TestReplaceWatchlistItems_AppRoleTenantIsolation(t *testing.T) {
 	}
 	if visible != 0 {
 		t.Errorf("RLS exposed %d of another org's rows", visible)
+	}
+}
+
+// lockWaitTestTimeout bounds a lock-wait test's calls and its wait for the call it started.
+const lockWaitTestTimeout = 30 * time.Second
+
+// holdWatchlistLock takes the watchlist row lock a replace takes, in a transaction the caller
+// commits; the cleanup rolls it back if the test ends first.
+func holdWatchlistLock(t *testing.T, s *testutil.TestDB, ctx context.Context, watchlistID uuid.UUID) *sql.Tx {
+	t.Helper()
+	tx, err := s.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback() }) //nolint:errcheck // a no-op after commit
+	if _, err := tx.ExecContext(ctx, `SELECT id FROM watchlists WHERE id = $1 FOR UPDATE`, watchlistID); err != nil {
+		t.Fatalf("lock watchlist: %v", err)
+	}
+	return tx
+}
+
+// TestDeleteWatchlistItem_WaitsForWatchlistLock: a replace holds the watchlist row lock from
+// reading the live items to removing them, and counts the rows it read. A single-item delete
+// that did not take the lock could remove an item the replace has already counted, and both
+// would report the removal. The test holds the lock as a replace does, removes the item in
+// that transaction, and checks that the delete waited on LockWatchlist and then found nothing
+// to remove.
+func TestDeleteWatchlistItem_WaitsForWatchlistLock(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), lockWaitTestTimeout)
+	defer cancel()
+	org := s.MustCreateOrg(t, ctx, "WLDeleteLock")
+	w := mustCreateWatchlist(t, s, ctx, org.ID, "CVEs")
+	item := mustAddWatchlistItem(t, s, ctx, org.ID, w.ID, cveItem("CVE-2024-0001"))
+	replace := holdWatchlistLock(t, s, ctx, w.ID)
+
+	var row *store.WatchlistItemRow
+	var deleteErr error
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		row, deleteErr = s.DeleteWatchlistItem(ctx, org.ID, w.ID, item.ID)
+	}()
+	s.WaitForLockWait(t, ctx, "LockWatchlist", finished)
+
+	if _, err := replace.ExecContext(ctx, `UPDATE watchlist_items SET deleted_at = now() WHERE id = $1`, item.ID); err != nil {
+		t.Fatalf("remove item in the locking transaction: %v", err)
+	}
+	if err := replace.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	select {
+	case <-finished:
+	case <-ctx.Done():
+		t.Fatal("delete did not return after the watchlist lock was released")
+	}
+	if deleteErr != nil {
+		t.Fatalf("DeleteWatchlistItem: %v", deleteErr)
+	}
+	if row != nil {
+		t.Errorf("delete removed item %s, which the locking transaction had already removed", row.ID)
+	}
+}
+
+// TestCreateWatchlistItem_WaitsForWatchlistLock: an add that inserted before taking the
+// watchlist lock could deadlock with a replace adding the same CVE (each waits on the other's
+// index entry or row lock). The test holds the lock as a replace does, inserts the CVE in that
+// transaction, and checks that the add waited on LockWatchlist and then reported the CVE as
+// already present.
+func TestCreateWatchlistItem_WaitsForWatchlistLock(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), lockWaitTestTimeout)
+	defer cancel()
+	org := s.MustCreateOrg(t, ctx, "WLCreateLock")
+	w := mustCreateWatchlist(t, s, ctx, org.ID, "CVEs")
+	replace := holdWatchlistLock(t, s, ctx, w.ID)
+
+	var addErr error
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		_, addErr = s.CreateWatchlistItem(ctx, org.ID, w.ID, cveItem("CVE-2024-0001"))
+	}()
+	s.WaitForLockWait(t, ctx, "LockWatchlist", finished)
+
+	if _, err := replace.ExecContext(ctx, `
+		INSERT INTO watchlist_items (watchlist_id, org_id, item_type, cve_id)
+		VALUES ($1, $2, 'cve', 'CVE-2024-0001')`, w.ID, org.ID); err != nil {
+		t.Fatalf("add the CVE in the locking transaction: %v", err)
+	}
+	if err := replace.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	select {
+	case <-finished:
+	case <-ctx.Done():
+		t.Fatal("add did not return after the watchlist lock was released")
+	}
+	if !errors.Is(addErr, store.ErrWatchlistItemExists) {
+		t.Errorf("CreateWatchlistItem error = %v, want ErrWatchlistItemExists", addErr)
+	}
+}
+
+// TestCreateWatchlistItem_SoftDeletedWatchlistNotFound: an add to a deleted watchlist inserts
+// nothing and reports the watchlist as not found.
+func TestCreateWatchlistItem_SoftDeletedWatchlistNotFound(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "WLCreateGone")
+	w := mustCreateWatchlist(t, s, ctx, org.ID, "Gone")
+	if err := s.DeleteWatchlist(ctx, org.ID, w.ID); err != nil {
+		t.Fatalf("DeleteWatchlist: %v", err)
+	}
+
+	item, err := s.CreateWatchlistItem(ctx, org.ID, w.ID, cveItem("CVE-2024-0001"))
+	if err != nil {
+		t.Fatalf("CreateWatchlistItem: %v", err)
+	}
+	if item != nil {
+		t.Errorf("added item %s to a soft-deleted watchlist", item.ID)
+	}
+}
+
+// TestDeleteWatchlistItem_SoftDeletedWatchlistNotFound: an item of a deleted watchlist is not
+// deleted again through the item.
+func TestDeleteWatchlistItem_SoftDeletedWatchlistNotFound(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "WLDeleteGone")
+	w := mustCreateWatchlist(t, s, ctx, org.ID, "Gone")
+	item := mustAddWatchlistItem(t, s, ctx, org.ID, w.ID, cveItem("CVE-2024-0001"))
+	if err := s.DeleteWatchlist(ctx, org.ID, w.ID); err != nil {
+		t.Fatalf("DeleteWatchlist: %v", err)
+	}
+
+	row, err := s.DeleteWatchlistItem(ctx, org.ID, w.ID, item.ID)
+	if err != nil {
+		t.Fatalf("DeleteWatchlistItem: %v", err)
+	}
+	if row != nil {
+		t.Errorf("deleted item %s of a soft-deleted watchlist", row.ID)
 	}
 }
 

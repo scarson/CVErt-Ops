@@ -1,5 +1,5 @@
 // ABOUTME: In-memory TTL-based rate limiter for security event writes.
-// ABOUTME: Limits events per (event_type, actor_ip) to prevent write floods.
+// ABOUTME: Limits events per key (limitKey) to prevent write floods.
 package secure
 
 import (
@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// eventRateLimiter tracks event counts per (event_type, actor_ip) key within
+// eventRateLimiter tracks event counts per key within
 // a sliding window. Entries are evicted after a configurable TTL of inactivity.
 type eventRateLimiter struct {
 	mu       sync.Mutex

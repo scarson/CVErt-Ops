@@ -4,11 +4,9 @@ package merge_test
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/scarson/cvert-ops/internal/feed"
@@ -31,6 +29,7 @@ func countRows(t *testing.T, s *testutil.TestDB, table, cveID string) int {
 }
 
 func TestIngest_StoresEveryBranchRangeForOneCriteria(t *testing.T) {
+	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	patch := testutil.GoldenPatch(t, "nvd", "CVE-2026-56847")
@@ -62,6 +61,7 @@ func TestIngest_StoresEveryBranchRangeForOneCriteria(t *testing.T) {
 
 // Skipping a vulnerable: false CPE applies to the "what is affected" read, not to storage.
 func TestIngest_VulnerableReadSkipsRunningOnPlatform(t *testing.T) {
+	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	patch := testutil.GoldenPatch(t, "nvd", "CVE-2017-12542")
@@ -86,6 +86,7 @@ func TestIngest_VulnerableReadSkipsRunningOnPlatform(t *testing.T) {
 }
 
 func TestIngest_RemovesRepeatedEntriesAndStaysStableOnRemerge(t *testing.T) {
+	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	entry := feed.CNAAffected{
@@ -118,6 +119,7 @@ func TestIngest_RemovesRepeatedEntriesAndStaysStableOnRemerge(t *testing.T) {
 // A later merge that no longer carries an entry must remove it: child tables are
 // recomputed from cve_sources on every merge.
 func TestIngest_RecomputesRangesFromSources(t *testing.T) {
+	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	patch := feed.CanonicalPatch{
@@ -145,6 +147,7 @@ func TestIngest_RecomputesRangesFromSources(t *testing.T) {
 // The CVE is unanalysed by NVD. Its CNA data arrives from either feed alone, and
 // both together store one row, not one per feed.
 func TestIngest_StoresCNAAffectedForCVEWithoutNVDAnalysis(t *testing.T) {
+	t.Parallel()
 	const cveID = "CVE-2026-107832"
 
 	for _, tc := range []struct {
@@ -193,6 +196,7 @@ func TestIngest_StoresCNAAffectedForCVEWithoutNVDAnalysis(t *testing.T) {
 // golden feed names that package. Merge stores its package key, which is not a
 // material_hash input, so adding it does not move the hash or the modified date.
 func TestIngest_StoresCNAPackageKey(t *testing.T) {
+	t.Parallel()
 	const cveID = "CVE-2026-107832"
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -250,35 +254,20 @@ func cnaPackageKeys(t *testing.T, s *testutil.TestDB, cveID string) []sql.NullSt
 	return keys
 }
 
-// randomText returns n random characters, each first + (a random byte % span).
-// PostgreSQL compresses long index keys, so a repeated character would fit under
-// the btree row limit and prove nothing.
-func randomText(t *testing.T, n int, first rune, span byte) string {
-	t.Helper()
-	buf := make([]byte, n)
-	if _, err := rand.Read(buf); err != nil {
-		t.Fatalf("random bytes: %v", err)
-	}
-	var b strings.Builder
-	for _, c := range buf {
-		b.WriteRune(first + rune(c%span))
-	}
-	return b.String()
-}
-
 // CNA vendor and product can reach 2,048 characters, and a package URL has no length
 // bound. The check lookup indexes must accept the longest values the merge stores,
 // or a CVE with such an entry fails to merge.
 func TestIngest_LongCNAValuesFitTheCheckIndexes(t *testing.T) {
+	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
 	// npm/ plus this name is exactly the longest key ecosystem.PackageKey keeps.
-	name := randomText(t, 2600-len("npm/"), 'a', 26)
+	name := testutil.RandomText(t, 2600-len("npm/"), 'a', 26)
 	// Cyrillic а to я: lower case, two bytes each.
 	raw, err := json.Marshal([]map[string]string{{
-		"vendor":     randomText(t, 2048, 'а', 32),
-		"product":    randomText(t, 2048, 'а', 32),
+		"vendor":     testutil.RandomText(t, 2048, 'а', 32),
+		"product":    testutil.RandomText(t, 2048, 'а', 32),
 		"packageURL": "pkg:npm/" + name,
 	}})
 	if err != nil {
@@ -304,6 +293,7 @@ func TestIngest_LongCNAValuesFitTheCheckIndexes(t *testing.T) {
 // NVD's relay is treated as a copy of the MITRE record, which is only safe while
 // the two agree. Real records from both feeds pin that they do.
 func TestGoldenNVDRelayMatchesMITRERecord(t *testing.T) {
+	t.Parallel()
 	for _, cveID := range []string{"CVE-2026-107832", "CVE-2026-56847", "CVE-2026-111497"} {
 		nvd := testutil.GoldenPatch(t, "nvd", cveID)
 		mitre := testutil.GoldenPatch(t, "mitre", cveID)
@@ -318,6 +308,7 @@ func TestGoldenNVDRelayMatchesMITRERecord(t *testing.T) {
 
 // A CNA entry with no versions must store an empty array: API clients read versions as a list.
 func TestIngest_CNAAffectedWithoutVersionsStoresEmptyArray(t *testing.T) {
+	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	patch := feed.CanonicalPatch{
@@ -343,6 +334,7 @@ func TestIngest_CNAAffectedWithoutVersionsStoresEmptyArray(t *testing.T) {
 // The golden CVEs cover vulnerable: false platform CPEs and one criteria string
 // repeated across branches, which are the two inputs at risk.
 func TestIngest_AddingRangesLeavesMaterialHashAndModifiedDateAlone(t *testing.T) {
+	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
@@ -387,6 +379,7 @@ func TestIngest_AddingRangesLeavesMaterialHashAndModifiedDateAlone(t *testing.T)
 }
 
 func TestIngest_MigrateCVEPK_MovesRangeRows(t *testing.T) {
+	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	oldID, newID := "GHSA-rang-move-aaaa", "CVE-2024-99953"
@@ -417,6 +410,7 @@ func TestIngest_MigrateCVEPK_MovesRangeRows(t *testing.T) {
 }
 
 func TestIngest_MigrateCVEPK_TargetExists_RemovesOldRangeRows(t *testing.T) {
+	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	oldID, newID := "GHSA-rang-coll-aaaa", "CVE-2024-99954"

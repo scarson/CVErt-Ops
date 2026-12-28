@@ -17,6 +17,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/scarson/cvert-ops/internal/testutil/defaultlog"
+
+	"github.com/scarson/cvert-ops/internal/testutil/reroute"
+
 	"golang.org/x/time/rate"
 
 	"github.com/scarson/cvert-ops/internal/feed"
@@ -58,7 +62,8 @@ func TestParseCursor(t *testing.T) {
 		raw := json.RawMessage(`{
 			"window_start": "2024-01-15T00:00:00Z",
 			"window_end":   "2024-05-14T00:00:00Z",
-			"start_index":  4000
+			"start_index":  4000,
+			"total_results": 5000
 		}`)
 		cur, err := parseCursor(raw)
 		if err != nil {
@@ -352,7 +357,9 @@ func TestCursorCaughtUpJSON(t *testing.T) {
 }
 
 func TestParseNVDResponse(t *testing.T) {
-	t.Parallel()
+	// Not parallel: two subtests replace the default logger to read the
+	// warnings, which defaultlog refuses under a parallel test. The other
+	// subtests still run in parallel with each other.
 
 	t.Run("valid response with metadata and vulnerabilities", func(t *testing.T) {
 		t.Parallel()
@@ -424,21 +431,14 @@ func TestParseNVDResponse(t *testing.T) {
 		}
 	})
 
-	t.Run("response with only metadata no vulnerabilities key", func(t *testing.T) {
+	t.Run("response with only metadata no vulnerabilities key returns an error", func(t *testing.T) {
 		t.Parallel()
 		body := `{
 			"totalResults": 42,
 			"timestamp": "2024-06-01T12:00:00.000"
 		}`
-		patches, total, _, err := parseNVDResponse(strings.NewReader(body))
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if total != 42 {
-			t.Fatalf("totalResults = %d, want 42", total)
-		}
-		if len(patches) != 0 {
-			t.Fatalf("len(patches) = %d, want 0", len(patches))
+		if patches, _, _, err := parseNVDResponse(strings.NewReader(body)); err == nil {
+			t.Fatalf("parsed %d patches from a page without a vulnerabilities array, want an error", len(patches))
 		}
 	})
 
@@ -487,9 +487,7 @@ func TestParseNVDResponse(t *testing.T) {
 		// Not parallel: captures global slog.Default.
 
 		var buf bytes.Buffer
-		origHandler := slog.Default().Handler()
-		slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-		t.Cleanup(func() { slog.SetDefault(slog.New(origHandler)) })
+		defaultlog.Replace(t, slog.NewTextHandler(&buf, nil))
 
 		body := `{
 			"totalResults": 3,
@@ -569,9 +567,7 @@ func TestParseNVDResponse(t *testing.T) {
 		// Not parallel: captures global slog.Default.
 
 		var buf bytes.Buffer
-		origHandler := slog.Default().Handler()
-		slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-		t.Cleanup(func() { slog.SetDefault(slog.New(origHandler)) })
+		defaultlog.Replace(t, slog.NewTextHandler(&buf, nil))
 
 		body := `{
 			"totalResults": 3,
@@ -1240,22 +1236,7 @@ func TestPickPreferred(t *testing.T) {
 	})
 }
 
-// --- Fetch-level integration tests (httptest + redirectTransport) ---
-
-// redirectTransport intercepts outbound requests and rewrites their scheme/host
-// to point at the httptest server. This lets us test Fetch end-to-end without
-// modifying the hardcoded apiURL const.
-type redirectTransport struct {
-	targetURL string
-	inner     http.RoundTripper
-}
-
-func (rt *redirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	u, _ := url.Parse(rt.targetURL)
-	req.URL.Scheme = u.Scheme
-	req.URL.Host = u.Host
-	return rt.inner.RoundTrip(req)
-}
+// --- Fetch-level integration tests (httptest + reroute) ---
 
 // validNVDResponse is a minimal NVD API 2.0 response for Fetch tests.
 const validNVDResponse = `{
@@ -1318,10 +1299,7 @@ func TestFetch_Success(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := &Adapter{
 		client:      client,
@@ -1384,10 +1362,7 @@ func TestFetch_WithCursor(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := &Adapter{
 		client:      client,
@@ -1400,6 +1375,8 @@ func TestFetch_WithCursor(t *testing.T) {
 		WindowStart: windowStart,
 		WindowEnd:   windowEnd,
 		StartIndex:  2000,
+		// The response's count, so no record has left the window.
+		TotalResults: 2,
 	})
 
 	result, err := adapter.Fetch(context.Background(), cursorJSON)
@@ -1417,9 +1394,9 @@ func TestFetch_WithCursor(t *testing.T) {
 		t.Fatal("expected lastModEndDate query param")
 	}
 
-	// Verify startIndex from the cursor was forwarded.
-	if capturedQuery.Get("startIndex") != "2000" {
-		t.Errorf("startIndex = %q, want %q", capturedQuery.Get("startIndex"), "2000")
+	// The request repeats the last pageOverlap records before the cursor's position.
+	if capturedQuery.Get("startIndex") != "1900" {
+		t.Errorf("startIndex = %q, want %q", capturedQuery.Get("startIndex"), "1900")
 	}
 
 	// We should still get patches from the response.
@@ -1441,10 +1418,7 @@ func TestFetch_LastPage(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := &Adapter{
 		client:      client,
@@ -1506,7 +1480,7 @@ func newScriptedAdapter(t *testing.T, respond func(n int) string) (*Adapter, fun
 	t.Cleanup(ts.Close)
 
 	adapter := &Adapter{
-		client:      &http.Client{Transport: &redirectTransport{targetURL: ts.URL, inner: http.DefaultTransport}},
+		client:      &http.Client{Transport: reroute.To(ts.URL)},
 		rateLimiter: rate.NewLimiter(rate.Inf, 1),
 	}
 	return adapter, func() []string {
@@ -1516,9 +1490,30 @@ func newScriptedAdapter(t *testing.T, respond func(n int) string) (*Adapter, fun
 	}
 }
 
-// The handler ends a run on an empty page, and NVD has no modifications in its
-// earliest windows, so Fetch walks past empty windows to the next page with data.
-func TestFetch_WalksPastEmptyWindows(t *testing.T) {
+// passEmptyWindows fetches as the ingest handler does until a page that is not an empty
+// window, and returns that page.
+func passEmptyWindows(t *testing.T, adapter *Adapter, cursor json.RawMessage) *feed.FetchResult {
+	t.Helper()
+	for range 100 {
+		result, err := adapter.Fetch(context.Background(), cursor)
+		if err != nil {
+			t.Fatalf("Fetch(%s): %v", cursor, err)
+		}
+		if !result.PassedEmpty {
+			return result
+		}
+		if len(result.Patches) != 0 || result.LastPage {
+			t.Fatalf("%d patches, LastPage %v on a page passed over as empty", len(result.Patches), result.LastPage)
+		}
+		cursor = result.NextCursor
+	}
+	t.Fatal("100 windows were passed over")
+	return nil
+}
+
+// NVD has no modifications in its earliest windows. Each is a page of its own, so that a
+// run that ends among them continues after the last one it asked for.
+func TestFetch_EachEmptyWindowIsAPage(t *testing.T) {
 	t.Parallel()
 
 	adapter, starts := newScriptedAdapter(t, func(n int) string {
@@ -1532,10 +1527,15 @@ func TestFetch_WalksPastEmptyWindows(t *testing.T) {
 		WindowEnd:   time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC),
 	})
 
-	result, err := adapter.Fetch(context.Background(), cursorJSON)
+	first, err := adapter.Fetch(context.Background(), cursorJSON)
 	if err != nil {
 		t.Fatalf("Fetch: %v", err)
 	}
+	if n := len(starts()); n != 1 || !first.PassedEmpty {
+		t.Fatalf("%d requests, passed empty %v; want one request for an empty window", n, first.PassedEmpty)
+	}
+
+	result := passEmptyWindows(t, adapter, first.NextCursor)
 	if len(result.Patches) != 2 {
 		t.Fatalf("len(Patches) = %d, want 2", len(result.Patches))
 	}
@@ -1601,10 +1601,7 @@ func TestFetch_FirstWalkEndsCaughtUp(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := adapter.Fetch(context.Background(), cursorJSON)
-	if err != nil {
-		t.Fatalf("Fetch: %v", err)
-	}
+	result := passEmptyWindows(t, adapter, cursorJSON)
 	if !result.LastPage {
 		t.Fatal("LastPage = false, want true")
 	}
@@ -1626,10 +1623,7 @@ func TestFetch_AllWindowsEmptyEndsOnLastPage(t *testing.T) {
 		WindowEnd:   time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC),
 	})
 
-	result, err := adapter.Fetch(context.Background(), cursorJSON)
-	if err != nil {
-		t.Fatalf("Fetch: %v", err)
-	}
+	result := passEmptyWindows(t, adapter, cursorJSON)
 	if !result.LastPage {
 		t.Error("LastPage = false, want true: every window up to now is empty")
 	}
@@ -1682,10 +1676,7 @@ func TestFetch_HTTPError(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := &Adapter{
 		client:      client,
@@ -1733,10 +1724,7 @@ func TestFetch_ZeroWindowOmitsDateParams(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := &Adapter{
 		client:      client,
@@ -1778,10 +1766,7 @@ func TestFetch_NoDateResponseHeader(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := &Adapter{
 		client:      client,
@@ -1813,10 +1798,7 @@ func TestFetch_APIKeyHeader(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	// Construct the adapter directly to inject a test API key without env vars.
 	adapter := &Adapter{
@@ -1870,10 +1852,7 @@ func TestFetch_DateResponseHeader(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := &Adapter{
 		client:      client,
@@ -1895,4 +1874,13 @@ func TestFetch_DateResponseHeader(t *testing.T) {
 	if result.Patches[0].CVEID != "CVE-2025-3001" {
 		t.Errorf("Patches[0].CVEID = %q, want CVE-2025-3001", result.Patches[0].CVEID)
 	}
+}
+
+// parseNVDResponse reads a response and returns its patches, result count and timestamp.
+func parseNVDResponse(body io.Reader) ([]feed.CanonicalPatch, int, time.Time, error) {
+	page, err := parsePage(body)
+	if err != nil {
+		return nil, 0, time.Time{}, err
+	}
+	return page.patches, page.totalResults, page.timestamp, nil
 }

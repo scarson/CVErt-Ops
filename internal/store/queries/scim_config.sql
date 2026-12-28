@@ -9,14 +9,24 @@ VALUES ($1, $2, $3, $4, $5, $6) RETURNING *;
 SELECT * FROM scim_configs WHERE org_id = $1;
 
 -- name: GetSCIMConfigByTokenHash :one
-SELECT * FROM scim_configs WHERE token_hash = $1;
+-- org_suspended lets the SCIM auth middleware refuse a suspended org's token.
+SELECT c.*, (o.suspended_at IS NOT NULL)::boolean AS org_suspended
+FROM scim_configs c
+JOIN organizations o ON o.id = c.org_id
+WHERE c.token_hash = $1;
 
 -- name: GetSCIMConfigBySSOConnectionID :one
 SELECT * FROM scim_configs WHERE sso_connection_id = $1;
 
--- name: UpdateSCIMConfig :exec
+-- name: GetSCIMConfigForUpdate :one
+-- Locks the configuration for an edit computed from the values read. Unlike FOR UPDATE,
+-- this does not block foreign-key checks.
+SELECT * FROM scim_configs WHERE org_id = $1 FOR NO KEY UPDATE;
+
+-- name: UpdateSCIMConfig :one
 UPDATE scim_configs SET enabled = $2, default_role = $3, updated_at = now()
-WHERE org_id = $1;
+WHERE org_id = $1
+RETURNING *;
 
 -- name: UpdateSCIMConfigToken :exec
 UPDATE scim_configs SET token_hash = $2, token_prefix = $3, updated_at = now()

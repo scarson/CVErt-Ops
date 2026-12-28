@@ -6,9 +6,11 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
@@ -30,6 +32,24 @@ func ParseQueryExecMode(name string) (pgx.QueryExecMode, error) {
 		return pgx.QueryExecModeCacheStatement, nil
 	default:
 		return 0, fmt.Errorf("DB_QUERY_EXEC_MODE %q: must be cache_describe or extended_protocol", name)
+	}
+}
+
+// ScanTimestampsInUTC makes every connection of a pool built from cfg return timestamptz
+// values in UTC. pgx otherwise returns them in the process's time zone, and the API, whose
+// timestamps are all UTC, would answer with that zone's offset. The instant is the same
+// either way. It covers single values, read through the pool or through a database/sql
+// handle on it, and promises nothing for a timestamptz inside an array or a range. It sets
+// cfg.AfterConnect.
+func ScanTimestampsInUTC(cfg *pgxpool.Config) {
+	timestamptz := &pgtype.Type{
+		Name:  "timestamptz",
+		OID:   pgtype.TimestamptzOID,
+		Codec: &pgtype.TimestamptzCodec{ScanLocation: time.UTC},
+	}
+	cfg.AfterConnect = func(_ context.Context, conn *pgx.Conn) error {
+		conn.TypeMap().RegisterType(timestamptz)
+		return nil
 	}
 }
 
@@ -139,10 +159,59 @@ func (s *Store) withOrgSnapshotTx(ctx context.Context, orgID uuid.UUID, fn func(
 	})
 }
 
+// withCorpusSnapshotTx runs fn in one read-only REPEATABLE READ transaction, for
+// several reads of the global CVE corpus that must not mix states from before
+// and after a concurrent merge. Corpus tables have no RLS, so neither app.org_id
+// nor app.bypass_rls is set. Never use it for org-scoped tables: with neither
+// setting, their RLS policies return no rows.
+func (s *Store) withCorpusSnapshotTx(ctx context.Context, fn func(*generated.Queries) error) error {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return fmt.Errorf("begin corpus snapshot tx: %w", err)
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			_ = tx.Rollback()
+			panic(p)
+		}
+	}()
+	if err := fn(s.q.WithTx(tx)); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
+
 // withOrgRawTxOptions is withOrgRawTx with the transaction begun with opts; nil
 // gives the default isolation level, read-write.
 func (s *Store) withOrgRawTxOptions(ctx context.Context, orgID uuid.UUID, opts *sql.TxOptions, fn func(*sql.Tx) error) error {
-	tx, err := s.db.BeginTx(ctx, opts)
+	return orgRawTx(ctx, s.db, orgID, opts, fn)
+}
+
+// OrgReadOnlyTx runs fn in a read-only REPEATABLE READ transaction on db with
+// app.org_id set to orgID and RLS bypass not set, so org-scoped tables yield only
+// orgID's rows and PostgreSQL refuses any write. Every statement in fn reads one
+// snapshot, so results of several queries do not mix states from before and after
+// a concurrent merge. statementTimeoutMS sets the transaction's statement timeout
+// when > 0; 0 keeps the connection default. It is for read-only org-scoped
+// queries run with a stdlib DB handle outside the Store (the alert rule dry-run,
+// whose whole-corpus and look-back queries must agree).
+func OrgReadOnlyTx(ctx context.Context, db *sql.DB, orgID uuid.UUID, statementTimeoutMS int, fn func(*sql.Tx) error) error {
+	opts := &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
+	return orgRawTx(ctx, db, orgID, opts, func(tx *sql.Tx) error {
+		if statementTimeoutMS > 0 {
+			if err := SetStatementTimeout(ctx, tx, statementTimeoutMS); err != nil {
+				return fmt.Errorf("set statement timeout: %w", err)
+			}
+		}
+		return fn(tx)
+	})
+}
+
+// orgRawTx runs fn in a transaction on db begun with opts, with app.org_id set
+// to orgID; it commits when fn returns nil and rolls back on an error or panic.
+func orgRawTx(ctx context.Context, db *sql.DB, orgID uuid.UUID, opts *sql.TxOptions, fn func(*sql.Tx) error) error {
+	tx, err := db.BeginTx(ctx, opts)
 	if err != nil {
 		return fmt.Errorf("begin org tx: %w", err)
 	}
@@ -170,6 +239,22 @@ func (s *Store) withOrgTx(ctx context.Context, orgID uuid.UUID, fn func(*generat
 	return s.withOrgRawTx(ctx, orgID, func(tx *sql.Tx) error {
 		return fn(s.q.WithTx(tx))
 	})
+}
+
+// readAcrossOrgs runs read, which uses tx, without the org filter of row-level security, and
+// then puts the filter back, also if read fails. tx is a transaction of withOrgRawTx, and the
+// setting ends with it. It is for one read inside an org's transaction that has to cover every
+// org, such as a count for a limit they share. read must take from the rows only what the org
+// may learn, and must not write.
+func readAcrossOrgs(ctx context.Context, tx *sql.Tx, read func() error) error {
+	if _, err := tx.ExecContext(ctx, "SET LOCAL app.bypass_rls = 'on'"); err != nil {
+		return fmt.Errorf("set bypass_rls: %w", err)
+	}
+	readErr := read()
+	if _, err := tx.ExecContext(ctx, "SET LOCAL app.bypass_rls = 'off'"); err != nil && readErr == nil {
+		return fmt.Errorf("reset bypass_rls: %w", err)
+	}
+	return readErr // after a failed statement the transaction refuses the reset and everything else
 }
 
 // OrgTx opens a pgx native transaction and sets app.org_id = orgID for the

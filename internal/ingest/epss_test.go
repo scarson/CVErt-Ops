@@ -8,21 +8,27 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/scarson/cvert-ops/internal/feed"
+	"github.com/scarson/cvert-ops/internal/feed/epss"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
+	"github.com/scarson/cvert-ops/internal/testutil/defaultlog"
 )
 
 func TestEPSSHandler_Success(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 
 	newCursor := json.RawMessage(`{"score_date":"2026-03-07T12:00:00Z","model_version":"v2025.03.14"}`)
-	applyFn := func(_ context.Context, _ *sql.DB, _ json.RawMessage) (json.RawMessage, error) {
-		return newCursor, nil
+	applyFn := func(_ context.Context, _ *sql.DB, _ json.RawMessage) (epss.Result, error) {
+		return epss.Result{Cursor: newCursor}, nil
 	}
 
 	handler := EPSSHandler(db.Store, applyFn)
@@ -72,11 +78,12 @@ func TestEPSSHandler_Success(t *testing.T) {
 }
 
 func TestEPSSHandler_Error(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 
-	applyFn := func(_ context.Context, _ *sql.DB, _ json.RawMessage) (json.RawMessage, error) {
-		return nil, fmt.Errorf("download failed")
+	applyFn := func(_ context.Context, _ *sql.DB, _ json.RawMessage) (epss.Result, error) {
+		return epss.Result{}, fmt.Errorf("download failed")
 	}
 
 	handler := EPSSHandler(db.Store, applyFn)
@@ -117,15 +124,33 @@ func TestEPSSHandler_Error(t *testing.T) {
 	}
 }
 
+func TestEPSSHandler_WaitsAsLongAsTheSourceAsks(t *testing.T) {
+	defaultlog.Replace(t, slog.DiscardHandler)
+	db := testutil.NewTestDB(t)
+	handler := EPSSHandler(db.Store, func(context.Context, *sql.DB, json.RawMessage) (epss.Result, error) {
+		return epss.Result{}, fmt.Errorf("epss: %w", &feed.BusyError{StatusCode: http.StatusTooManyRequests, RetryAfter: time.Hour})
+	})
+	if err := handler(t.Context(), nil); err == nil {
+		t.Fatal("handler succeeded, want an error")
+	}
+	state, err := db.GetFeedSyncState(t.Context(), "epss")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := backoffOf(state); got != time.Hour {
+		t.Errorf("next run after %v, want 1h", got)
+	}
+}
+
 // The failure must reach the database even though the job context has expired.
 func TestEPSSHandler_DeadlineDuringApply_RecordsFailure(t *testing.T) {
 	db := testutil.NewTestDB(t)
-	captureLogs(t)
+	testutil.CaptureDefaultLog(t, testutil.TextLog, nil)
 	ctx, expire := newExpiringJobContext(t)
 
-	applyFn := func(ctx context.Context, _ *sql.DB, _ json.RawMessage) (json.RawMessage, error) {
+	applyFn := func(ctx context.Context, _ *sql.DB, _ json.RawMessage) (epss.Result, error) {
 		expire()
-		return nil, ctx.Err()
+		return epss.Result{}, ctx.Err()
 	}
 
 	err := EPSSHandler(db.Store, applyFn)(ctx, nil)
@@ -158,16 +183,17 @@ func TestEPSSHandler_DeadlineDuringApply_RecordsFailure(t *testing.T) {
 }
 
 func TestEPSSHandler_FailurePreservesLastSuccess(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 
 	var shouldFail bool
 	newCursor := json.RawMessage(`{"score_date":"2026-03-07T12:00:00Z"}`)
-	applyFn := func(_ context.Context, _ *sql.DB, _ json.RawMessage) (json.RawMessage, error) {
+	applyFn := func(_ context.Context, _ *sql.DB, _ json.RawMessage) (epss.Result, error) {
 		if shouldFail {
-			return nil, fmt.Errorf("download failed")
+			return epss.Result{}, fmt.Errorf("download failed")
 		}
-		return newCursor, nil
+		return epss.Result{Cursor: newCursor}, nil
 	}
 
 	handler := EPSSHandler(db.Store, applyFn)
@@ -210,11 +236,11 @@ func TestEPSSHandler_FailurePreservesLastSuccess(t *testing.T) {
 func TestEPSSHandler_SyncStateFailOnSuccess_ReturnsError(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	logBuf := captureLogs(t)
+	logBuf := testutil.CaptureDefaultLog(t, testutil.TextLog, nil)
 
 	newCursor := json.RawMessage(`{"score_date":"2026-03-07T12:00:00Z"}`)
-	applyFn := func(_ context.Context, _ *sql.DB, _ json.RawMessage) (json.RawMessage, error) {
-		return newCursor, nil
+	applyFn := func(_ context.Context, _ *sql.DB, _ json.RawMessage) (epss.Result, error) {
+		return epss.Result{Cursor: newCursor}, nil
 	}
 
 	failStore := &failSyncStateStore{HandlerStore: db.Store}
@@ -237,10 +263,10 @@ func TestEPSSHandler_SyncStateFailOnSuccess_ReturnsError(t *testing.T) {
 func TestEPSSHandler_SyncStateFailOnError_LogsButReturnsOriginal(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	logBuf := captureLogs(t)
+	logBuf := testutil.CaptureDefaultLog(t, testutil.TextLog, nil)
 
-	applyFn := func(_ context.Context, _ *sql.DB, _ json.RawMessage) (json.RawMessage, error) {
-		return nil, fmt.Errorf("download failed")
+	applyFn := func(_ context.Context, _ *sql.DB, _ json.RawMessage) (epss.Result, error) {
+		return epss.Result{}, fmt.Errorf("download failed")
 	}
 
 	failStore := &failSyncStateStore{HandlerStore: db.Store}
@@ -261,6 +287,7 @@ func TestEPSSHandler_SyncStateFailOnError_LogsButReturnsOriginal(t *testing.T) {
 }
 
 func TestEPSSHandler_PassesCursorToApply(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 
@@ -278,9 +305,9 @@ func TestEPSSHandler_PassesCursorToApply(t *testing.T) {
 
 	var receivedCursor json.RawMessage
 	newCursor := json.RawMessage(`{"score_date":"2026-03-07T12:00:00Z"}`)
-	applyFn := func(_ context.Context, _ *sql.DB, cursor json.RawMessage) (json.RawMessage, error) {
+	applyFn := func(_ context.Context, _ *sql.DB, cursor json.RawMessage) (epss.Result, error) {
 		receivedCursor = cursor
-		return newCursor, nil
+		return epss.Result{Cursor: newCursor}, nil
 	}
 
 	handler := EPSSHandler(db.Store, applyFn)

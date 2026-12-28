@@ -159,6 +159,15 @@ func TestSCIMAuth_ValidToken(t *testing.T) {
 	if !ok || gotConfigID != env.configID {
 		t.Errorf("ctxSCIMConfigID = %v, want %v", gotConfigID, env.configID)
 	}
+	// A SCIM request authenticates as the org's token, not a user: its log records
+	// carry the org ID and no user ID.
+	record := contextLogRecord(t, env.capturedCtx)
+	if record["org_id"] != env.orgID.String() {
+		t.Errorf("log record org_id = %v, want %v", record["org_id"], env.orgID)
+	}
+	if _, ok := record["user_id"]; ok {
+		t.Errorf("log record has user_id %v, want none", record["user_id"])
+	}
 }
 
 func TestSCIMAuth_InvalidToken(t *testing.T) {

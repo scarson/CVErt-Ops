@@ -395,6 +395,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/agents.md": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the guide for AI agents
+         * @description The guide an AI agent, or the person who configures one, reads before calling this API with an API key: keys and whoami, what each key can call, checking components, searching advisories, polling alert events, keeping a watchlist in step with a scanner, errors and recovery, and limits. Markdown. Public: it needs no credential and ignores any that is sent.
+         */
+        get: operations["get-agent-guide"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/change-password": {
         parameters: {
             query?: never;
@@ -574,7 +594,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Send email OTP verification code for enrollment */
+        /**
+         * Send email OTP verification code for enrollment
+         * @description Starts adding an MFA method. A signed-in user whose account has a password sends current_password. One whose account has none must have signed in at most 10 minutes ago; otherwise the answer is 403 with problem type urn:cvert:error:recent-sign-in-required: sign out, sign in again and repeat the request. A renewed session is as old as its sign-in. A setup begun in time can be confirmed later. An enrollment that a sign-in requires needs neither.
+         */
         post: operations["mfa-email-otp-setup"];
         delete?: never;
         options?: never;
@@ -659,7 +682,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Generate TOTP secret and QR code URI */
+        /**
+         * Generate TOTP secret and QR code URI
+         * @description Starts adding an MFA method. A signed-in user whose account has a password sends current_password. One whose account has none must have signed in at most 10 minutes ago; otherwise the answer is 403 with problem type urn:cvert:error:recent-sign-in-required: sign out, sign in again and repeat the request. A renewed session is as old as its sign-in. A setup begun in time can be confirmed later. An enrollment that a sign-in requires needs neither.
+         */
         post: operations["mfa-totp-setup"];
         delete?: never;
         options?: never;
@@ -769,6 +795,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/auth/sign-in-state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get the remaining steps and email of the pending sign-in */
+        get: operations["auth-sign-in-state"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/verify-email": {
         parameters: {
             query?: never;
@@ -826,6 +869,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/cves/{cve_id}/fix-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get CVE fix status by distribution release
+         * @description Returns, for each Linux distribution release with data about the CVE, whether it is fixed, with the fixed version per package and when the fix appeared. Data comes from OSV distribution advisories and per-CVE tracker records, and from the Red Hat Security Data API. A rejected or withdrawn CVE has no releases.
+         */
+        get: operations["get-cve-fix-status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/cves/{cve_id}/sources": {
         parameters: {
             query?: never;
@@ -855,7 +918,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Create an organization */
+        /**
+         * Create an organization
+         * @description The caller becomes the org's owner. Each user may create five orgs at once and then one every three minutes; a request over the limit answers 429 with problem type urn:cvert:error:rate_limited and Retry-After.
+         */
         post: operations["create-org"];
         delete?: never;
         options?: never;
@@ -890,7 +956,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Natural language CVE search */
+        /**
+         * Natural language CVE search
+         * @description A search whose query runs past the time limit answers 503 with problem type urn:cvert:error:search_time_limit: ask for less.
+         */
         post: operations["nl-search"];
         delete?: never;
         options?: never;
@@ -924,7 +993,15 @@ export interface paths {
         };
         /**
          * List alert events
-         * @description With order=asc the list is a feed for pollers: store next_cursor, which is present once a position exists, and pass it as after on the next poll. Each change to an event (its first fire, a reopen, a resolve, or a move to a new CVE ID when an advisory is renamed) gives it a new position, and a poller sees each change exactly once, with no overlap between polls. Each entry shows the event's current state: last_match_state says whether it is open, times_fired counts fires, and changes not yet read collapse into one entry. Filters apply to that state. A page shorter than limit means the poller has caught up. With expand=rule, limit is at most 100.
+         * @description With order=asc the list is a feed that synchronises each event's current state; it is not a history of transitions. Each event has one entry. Each change to it (its first fire, a reopen, a resolve, or a move to a new CVE ID when an advisory is renamed) moves that entry to a new position, so the changes made between two polls arrive as one entry showing the state now: open, resolved and reopened again between polls arrives as one open entry. last_match_state says whether the event is open, times_fired counts its fires.
+         *
+         *     To poll: pass the previous response's next_cursor as after. Upsert each entry by id, and commit the effects of a page before storing its next_cursor, so that a crash does not skip a page. Resuming from the older cursor runs a new query: some events can arrive again (the upsert by id absorbs them), and the page can differ from the one before the crash, because events changed and moved later in the feed, or were deleted by retention, in between. A page shorter than limit means the poller has caught up; keep the cursor for the next run. next_cursor is absent only when the request had no after (or an empty one) and the page is empty (no events yet, or none that match the filters); poll again without after.
+         *
+         *     Filters apply to each event's current state. An entry whose current state a filter excludes is skipped when the cursor advances past it; an empty filtered page returns the cursor it was given. The same event id comes back if the event later changes to a state the filter admits. So a poller filtered on last_match_state=true does not see resolves, and a poller that must see them does not filter on state. The filters are part of a polling subscription: do not change them between polls that use one stored cursor. since compares the last fire, which a resolve does not move, so since with after can hide a recent resolve of an older fire.
+         *
+         *     Retention deletes an event once it has been resolved for longer than the org's alert-event retention period, and an open event only if it last fired longer ago than that and can no longer resolve: its rule was deleted or switched off that long ago, its CVE ID no longer exists, or a later open event of the same rule and CVE took its place. A deletion has no feed entry, however short the poller's absence. A consumer that keeps a complete local copy reconciles periodically (reads again without after, matching events by id) instead of trusting its cursor alone.
+         *
+         *     expand fields describe the rule and the CVE as they are now, not as they were when the event fired. With expand=rule, limit is at most 100. A query string that does not parse (a semicolon separator, a bad percent escape) answers 400.
          */
         get: operations["list-alert-events"];
         put?: never;
@@ -942,11 +1019,43 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List alert rules */
+        /**
+         * List alert rules
+         * @description Newest first by creation, limit rules per page (default and at most 20); pass next_cursor as cursor for the next page. A query string that does not parse (a semicolon separator, a bad percent escape) answers 400.
+         */
         get: operations["list-alert-rules"];
         put?: never;
-        /** Create an alert rule */
+        /**
+         * Create an alert rule
+         * @description A name that another rule of the organization has answers 409 with problem type urn:cvert:error:alert_rule_name_taken.
+         */
         post: operations["create-alert-rule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orgs/{org_id}/alert-rules/dry-run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Dry-run an alert rule that is not saved
+         * @description Evaluates the rule against the current CVE corpus without writing alert events, and returns the number of matching CVEs and up to 10 of their IDs. The counts are matches, not notifications: delivery batches matches (debounce), so the number of notifications sent would differ.
+         *
+         *     With lookback_days, the response adds a lookback block. It counts the CVEs that match the rule on current data and whose date_published is in [since, time of the request], where since is lookback_days times 24 hours before the request, in whole seconds. CVEs with no date_published are not counted, and their number is not reported. Its basis, current_data_published_in_window, marks it as an estimate from current data, not a replay: no history of past field values is kept, so a CVE counts by its current fields, and one that matched in the past but no longer does is not counted. per_week has one entry per ISO week (Monday, UTC) from the week containing since through the current week, weeks with no matches included. When the look-back query reads more than 5,000 candidate CVEs, the block has partial true and no counts.
+         *
+         *     Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit: narrow the rule or the look-back. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with problem type urn:cvert:error:dry_run_busy and Retry-After: 1: retry after that many seconds.
+         *
+         *     The rule is validated as create validates it, compiled for this org, and evaluated; nothing is stored. The first check that fails answers 422 with errors at: body.lookback_days (outside 1-365); body.watchlist_ids[i] for each watchlist ID that is not a UUID, the first 10 by index at most; body.logic (not "and" or "or"); body.conditions[i], with the condition's field or the key at fault appended (.<field> or .<key>), or body.conditions, for DSL errors (warnings do not block); body.watchlist_ids when a watchlist is not in this org. An API key with the watch scope is refused (403, urn:cvert:error:key_scope).
+         */
+        post: operations["dry-run-unsaved-alert-rule"];
         delete?: never;
         options?: never;
         head?: never;
@@ -962,7 +1071,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Validate alert rule DSL */
+        /**
+         * Validate alert rule DSL
+         * @description Checks a rule's logic and conditions as create and update check them, and stores nothing. It does not check that watchlist_ids name watchlists of the organization. valid is false when errors holds an entry; index -1 is an error of the rule as a whole. A rule may hold at most 10 text search conditions: fts_query, and contains, starts_with and ends_with on description_primary and affected.package. The same limit holds for a saved search.
+         */
         post: operations["validate-alert-rule"];
         delete?: never;
         options?: never;
@@ -985,7 +1097,12 @@ export interface paths {
         delete: operations["delete-alert-rule"];
         options?: never;
         head?: never;
-        /** Update an alert rule */
+        /**
+         * Update an alert rule
+         * @description Two problem types tell the 409s apart. urn:cvert:error:alert_rule_name_taken: another rule of the organization has the name. urn:cvert:error:alert_rule_activating: the rule is activating, and logic, conditions and watchlist_ids can change only when its scan has finished.
+         *
+         *     enabled true on a rule that is not running and cannot be evaluated as it is stored answers 422 with the errors that its dry-run gives, at rule.conditions[i] or rule.conditions; conditions sent in the same request replace the stored ones, and their errors are at body.conditions[i].
+         */
         patch: operations["update-alert-rule"];
         trace?: never;
     };
@@ -1033,7 +1150,18 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Dry-run an alert rule */
+        /**
+         * Dry-run an alert rule
+         * @description Evaluates the rule against the current CVE corpus without writing alert events, and returns the number of matching CVEs and up to 10 of their IDs. The counts are matches, not notifications: delivery batches matches (debounce), so the number of notifications sent would differ.
+         *
+         *     With lookback_days, the response adds a lookback block. It counts the CVEs that match the rule on current data and whose date_published is in [since, time of the request], where since is lookback_days times 24 hours before the request, in whole seconds. CVEs with no date_published are not counted, and their number is not reported. Its basis, current_data_published_in_window, marks it as an estimate from current data, not a replay: no history of past field values is kept, so a CVE counts by its current fields, and one that matched in the past but no longer does is not counted. per_week has one entry per ISO week (Monday, UTC) from the week containing since through the current week, weeks with no matches included. When the look-back query reads more than 5,000 candidate CVEs, the block has partial true and no counts.
+         *
+         *     Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit: narrow the rule or the look-back. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with problem type urn:cvert:error:dry_run_busy and Retry-After: 1: retry after that many seconds.
+         *
+         *     The request body is optional; with none, the response has no lookback block.
+         *
+         *     A saved rule that cannot be evaluated as it is stored answers 422 with errors at rule.conditions[i], with the condition's field or the key at fault appended, or at rule.conditions. Create and update refuse such a rule, so only one stored before a check existed, or written in the database, can be one.
+         */
         post: operations["dry-run-alert-rule"];
         delete?: never;
         options?: never;
@@ -1192,7 +1320,7 @@ export interface paths {
         put?: never;
         /**
          * Check component versions against known advisories
-         * @description For each listed component version, says which advisories affect it, which range matched, and the lowest version the advisory data no longer reports as affected. Takes 1 to 500 items within the 1 MiB request limit, and reads only the global CVE corpus. An item that cannot be read is answered with status invalid, and the others are still answered. Only not_affected clears a version: it means the version is not in any analysed or CNA-named advisory held. unresolved means no advisory was established as affected and the data leaves some unresolved; cannot_evaluate means the check could not be completed for the item; no_advisory_found means no matching advisory was found, not that the component is safe. Answers 422 with problem type urn:cvert:error:candidate_limit_exceeded when the request reads more candidate rows than one request may (split the request), and 503 when no check slot is free (with Retry-After) or the check did not finish within 30 seconds. Item values are not stored or logged.
+         * @description For each listed component version, says which advisories affect it, which range matched, and the lowest version the advisory data no longer reports as affected. Takes 1 to 500 items within the 1 MiB request limit, and reads only the global CVE corpus. An item that cannot be read is answered with status invalid, and the others are still answered. Only not_affected clears a version: it means the version is not in any analysed or CNA-named advisory held. unresolved means no advisory was established as affected and the data leaves some unresolved; cannot_evaluate means the check could not be completed for the item; no_advisory_found means no matching advisory was found, not that the component is safe. Each item has exactly one of three forms: purl alone (with the version in the purl); ecosystem, name and version; or cpe, with version, which may be omitted when the CPE's own version component holds it. A bad item is answered in one of three ways. A body that is not valid JSON, or a member of the wrong JSON type, refuses the whole request with 400. An unknown member, in the body or in an item, refuses the whole request with 422 at its location. An item that decodes but is not a valid component (no form, two forms, a value too long, an unknown ecosystem, a missing version) is answered in the 200 with that item's status invalid and an error code, and the other items are answered. A request that fails is answered with nothing partial. Of the failures the check itself answers, three carry a machine-readable problem type; its other validation and operational failures (such as 400, 413, a 422 for an empty or oversized items list, and 500) have no type. The middleware in front of every org route adds typed refusals of its own, such as 403 urn:cvert:error:org_suspended and 429 urn:cvert:error:rate_limited; the declared responses list them. The three check types are: 422 urn:cvert:error:candidate_limit_exceeded when the request reads more candidate rows, or more bytes of row data, than one request may (split the items over several requests); 503 urn:cvert:error:check_busy when every check slot is in use, with a Retry-After header (retry after that many seconds); and 503 urn:cvert:error:check_time_limit when the check did not finish within its time limit, at most 30 seconds, or the request was cancelled (split the items over several requests: the same request sent again can run past the limit again). Item values are not stored or logged.
          */
         post: operations["check-components"];
         delete?: never;
@@ -1244,7 +1372,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Replay a delivery */
+        /**
+         * Replay a delivery
+         * @description Queues a failed or cancelled delivery again, from its first chunk; a delivery in another state is left as it is. An org may replay 10 deliveries an hour; a request over the limit answers 429 with Retry-After.
+         */
         post: operations["replay-delivery"];
         delete?: never;
         options?: never;
@@ -1351,7 +1482,10 @@ export interface paths {
         /** List pending invitations */
         get: operations["list-invitations"];
         put?: never;
-        /** Create an invitation */
+        /**
+         * Create an invitation
+         * @description Stores an invitation to one email address and mails it. The answer is a success also if no email went out; `email_error` then says why. No answer holds the invitation's link: accepting it proves that the address is the user's. The number of invitation emails in an hour is limited; a request over a limit answers 429 with Retry-After, and nothing is stored or sent.
+         */
         post: operations["create-invitation"];
         delete?: never;
         options?: never;
@@ -1385,7 +1519,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Resend an invitation email */
+        /**
+         * Resend an invitation email
+         * @description Mails a pending invitation again. The answer is a success also if no email went out; `email_error` then says why. No answer holds the invitation's link: accepting it proves that the address is the user's. The number of invitation emails in an hour is limited; a request over a limit answers 429 with Retry-After, and nothing is stored or sent.
+         */
         post: operations["resend-invitation"];
         delete?: never;
         options?: never;
@@ -1420,11 +1557,17 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Remove a member from the organization */
+        /**
+         * Remove a member from the organization
+         * @description Also removes the member's group memberships in the organization and their links to its SSO connection.
+         */
         delete: operations["remove-member"];
         options?: never;
         head?: never;
-        /** Update a member's role */
+        /**
+         * Update a member's role
+         * @description Changes the member's role, active state and SCIM exemption; a field left out stays as it is. Needs the admin role, and the owner role when the member is an owner. An owner's role cannot be changed, and the owner role cannot be assigned.
+         */
         patch: operations["update-member-role"];
         trace?: never;
     };
@@ -1615,7 +1758,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Execute a saved search */
+        /**
+         * Execute a saved search
+         * @description A search whose stored query is not valid answers 422 with errors located in it: at query_json.conditions[i], with the condition's field or the key at fault appended, at query_json.logic or query_json.conditions, or at query_json. A search whose query runs past the time limit answers 503 with problem type urn:cvert:error:search_time_limit: narrow its conditions.
+         */
         post: operations["execute-saved-search"];
         delete?: never;
         options?: never;
@@ -1633,9 +1779,15 @@ export interface paths {
         /** Get SSO connection */
         get: operations["get-sso"];
         put?: never;
-        /** Create an SSO connection */
+        /**
+         * Create an SSO connection
+         * @description Register two redirect URIs at the identity provider first, exactly and without a wildcard: /api/v1/auth/oidc/{org_id}/callback for sign-in and /api/v1/auth/oidc/{org_id}/link-callback for linking accounts, both after the server's EXTERNAL_URL. They stay the same when the connection is deleted and created again.
+         */
         post: operations["create-sso"];
-        /** Delete SSO connection */
+        /**
+         * Delete SSO connection
+         * @description Also removes the links between members' accounts and identities at its provider.
+         */
         delete: operations["delete-sso"];
         options?: never;
         head?: never;
@@ -1651,9 +1803,32 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Set SSO email domains */
+        /**
+         * Set SSO email domains
+         * @description Replaces the whole list. A domain already on it stays verified; one that is removed and added again has to be verified again.
+         */
         put: operations["put-sso-domains"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orgs/{org_id}/sso/domains/{domain}/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Verify an SSO email domain
+         * @description Looks up the domain's TXT record and, if it holds the domain's record_value, marks the domain as verified. The value stays valid until the domain is removed. The record is checked once and can be deleted afterwards. A verified domain covers no subdomains. Answers 422 while the record is missing or has another value, 502 when the DNS lookup fails, and 409 when another organization has verified the domain or the server does not check ownership.
+         */
+        post: operations["verify-sso-domain"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1668,12 +1843,16 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Start linking the caller's account to the org's SSO identity
-         * @description Redirects the browser to the identity provider. The provider returns to /auth/oidc/link-callback.
+         * Describe the org's SSO connection to a member who may link to it
+         * @description What the web app shows a member before they link: the org, the connection, its issuer and the member's own linked identities. It starts nothing.
          */
-        get: operations["link-sso-identity"];
+        get: operations["get-sso-link"];
         put?: never;
-        post?: never;
+        /**
+         * Start linking the caller's account to an identity at the org's SSO provider
+         * @description A user whose account has a password sends current_password. One whose account has none must have signed in at most 10 minutes ago; otherwise the answer is 403 with problem type urn:cvert:error:recent-sign-in-required: sign out, sign in again and repeat the request. The answer sets a cookie that lets this browser session finish this link once, within 5 minutes. The provider returns the browser to /api/v1/auth/oidc/{org_id}/link-callback, which sends it on to the web app's link page.
+         */
+        post: operations["start-sso-link"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1808,6 +1987,26 @@ export interface paths {
         patch: operations["update-watchlist"];
         trace?: never;
     };
+    "/orgs/{org_id}/watchlists/{id}/cve-items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Replace the CVE items in a watchlist
+         * @description Makes the watchlist's CVE items exactly the CVE IDs in the request, in one transaction, and returns how many CVE items were added, removed and left unchanged. It replaces every CVE item on the watchlist, including ones added by hand or by another writer. Package and CPE items are not changed. An empty cve_ids array removes every CVE item; a missing or null cve_ids is refused. IDs are validated as for a single cve item and stored in upper case; an ID that appears more than once counts once, and one invalid ID refuses the whole request. Repeating a request converges on the same list, and the counts describe only that request: a second run of the same request reports every item unchanged. Takes at most 10000 IDs within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Add CVEs only once every bound rule has the status active: while a rule is activating, its first scan records the CVEs that match, those added meanwhile included, and sends no alert for them. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
+         */
+        put: operations["replace-watchlist-cve-items"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/orgs/{org_id}/watchlists/{id}/items": {
         parameters: {
             query?: never;
@@ -1815,14 +2014,20 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List watchlist items */
+        /**
+         * List watchlist items
+         * @description Lists the watchlist's items, limit to a page (default and at most 50), ordered by item ID ascending. Pass next_cursor as cursor for the next page. A watchlist that does not exist in the org, or has been deleted, answers 404.
+         */
         get: operations["list-watchlist-items"];
         /**
          * Replace all items in a watchlist
-         * @description Makes the watchlist hold exactly the items in the request, in one transaction, and returns how many were added, removed and left unchanged. Repeating a request changes nothing. Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: their next evaluation run alerts on an added CVE item that already matches them.
+         * @description Makes the watchlist hold exactly the items in the request, in one transaction, and returns how many were added, removed and left unchanged. Repeating a request changes nothing. Each item is validated as a single add validates it, and one invalid item refuses the whole request: a field that applies to another item type is refused with 422 at that field of the item, such as body.items[2].package_name on a cve item; JSON null counts as absent, while any string, the empty string included, counts as sent. Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Add CVEs only once every bound rule has the status active: while a rule is activating, its first scan records the CVEs that match, those added meanwhile included, and sends no alert for them. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
          */
         put: operations["replace-watchlist-items"];
-        /** Add an item to a watchlist */
+        /**
+         * Add an item to a watchlist
+         * @description Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists when an identical item is already on the watchlist, so the caller can treat the item as present. A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item. A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent. Fields by item_type, refused with 422 when missing or invalid: package needs ecosystem (an OSV ecosystem name) and package_name (1 to 255 characters, not blank), and takes namespace (at most 255 characters; the empty string means none, and one of only whitespace is refused); cpe needs cpe_normalized (starting with cpe:2.3:, at most 512 characters, stored in lower case); cve needs cve_id (a CVE identifier such as CVE-2024-3094, at most 32 characters, stored in upper case). No text field may hold a NUL character. A package is unique on a watchlist by ecosystem and package_name, while an item's identity also includes the namespace: that is why the same package with another namespace is the 409 without a type. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Add CVEs only once every bound rule has the status active: while a rule is activating, its first scan records the CVEs that match, those added meanwhile included, and sends no alert for them. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
+         */
         post: operations["create-watchlist-item"];
         delete?: never;
         options?: never;
@@ -1856,7 +2061,7 @@ export interface paths {
         };
         /**
          * Describe the calling credential
-         * @description For an API key: the key's ID, name, role and expiry, and its org with the role the key acts with, the org's tier and its rate limit. A key's request counts against its org's rate limit. For a browser session: the user and each org where the membership is active. Answers 403 for a key whose creator is no longer an active member of the key's org.
+         * @description For an API key: the key's ID, name, role and expiry, and its org with the role the key acts with, the org's tier and its rate limit. A key's request counts against its org's rate limit, and one over it answers 429 with problem type urn:cvert:error:rate_limited and Retry-After. For a browser session: the user and each org where the membership is active, with whether a site admin has suspended it; the request counts against the user's limit for the /cves routes. For both, the server's build version, for diagnostics. Answers 403 for a key whose creator is no longer an active member of the key's org, and 403 with problem type urn:cvert:error:org_suspended for a key of a suspended org.
          */
         get: operations["whoami"];
         put?: never;
@@ -1904,7 +2109,10 @@ export interface components {
             status: string;
         };
         AdminDeliveryRow: {
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded.
+             */
             attempt_count: number;
             channel_id: string;
             /** Format: date-time */
@@ -2041,6 +2249,8 @@ export interface components {
             ecosystem: string;
             fixed?: string;
             introduced?: string;
+            /** @description Upper bound of the range, inclusive: the last version known to be affected. Absent when the range has none; a range usually has fixed or last_affected, not both. */
+            last_affected?: string;
             namespace?: string;
             package_name: string;
             range_type?: string;
@@ -2063,7 +2273,7 @@ export interface components {
             epss_score: number | null;
             /** @description Whether the CVE is in the CISA Known Exploited Vulnerabilities catalog. */
             in_cisa_kev: boolean;
-            /** @description Severity as the feed sent it; compare case-insensitively. */
+            /** @description The severity stored for the CVE; compare case-insensitively. */
             severity: string | null;
             /** @description The CVE's status as the feed sent it. */
             status: string | null;
@@ -2072,13 +2282,17 @@ export interface components {
             /** @description With expand=cve: the CVE's fields as held now. Absent when the CVE is not in the corpus. */
             cve?: components["schemas"]["AlertEventCVEContext"];
             cve_id: string;
+            /** Format: date-time */
             first_fired_at: string;
+            /** Format: uuid */
             id: string;
+            /** Format: date-time */
             last_fired_at: string;
             last_match_state: boolean;
             material_hash: string;
             /** @description With expand=rule: the rule's name and the watchlist items that match the CVE. */
             rule?: components["schemas"]["AlertEventRuleContext"];
+            /** Format: uuid */
             rule_id: string;
             suppress_delivery: boolean;
             /** Format: int32 */
@@ -2109,7 +2323,7 @@ export interface components {
              * @enum {string}
              */
             item_type: "cve" | "package" | "cpe";
-            /** @description For a package item: the namespace, when listed. */
+            /** @description For a package item: the namespace, when listed. Not used for matching. */
             namespace?: string;
             /** @description For a package item: the package name as listed. */
             package_name?: string;
@@ -2127,13 +2341,18 @@ export interface components {
              */
             readonly $schema?: string;
             conditions: unknown;
+            /** Format: date-time */
             created_at: string;
             has_epss_condition: boolean;
+            /** Format: uuid */
             id: string;
             is_epss_only: boolean;
-            logic: string;
+            /** @enum {string} */
+            logic: "and" | "or";
             name: string;
-            status: string;
+            /** @enum {string} */
+            status: "draft" | "activating" | "active" | "error" | "disabled";
+            /** Format: date-time */
             updated_at: string;
             watchlist_ids: string[];
         };
@@ -2145,6 +2364,11 @@ export interface components {
             name: string;
             revoked_at?: string;
             role: string;
+            /**
+             * @description What the key may call: full, or watch for watchlist upkeep and read routes only.
+             * @enum {string}
+             */
+            scope: "full" | "watch";
         };
         AuditLogListEntry: {
             action: string;
@@ -2230,10 +2454,10 @@ export interface components {
             readonly $schema?: string;
             /** @description NVD's affected CPEs with their version ranges, one entry per range: NVD repeats a CPE with a different range per release branch. Empty until CVErt Ops ingests an NVD record with configurations for the CVE. A CPE that carries its version in the string has no range fields. */
             affected_cpe_matches: components["schemas"]["CPEMatchResponse"][];
-            /** @description Every CPE the sources name for this CVE, once each. Includes platforms NVD marks not vulnerable, such as the operating system an affected application runs on. For what is affected, read affected_cpe_matches. */
+            /** @description Every CPE the sources name for this CVE, once each. Includes platforms NVD marks not vulnerable, such as the operating system an affected application runs on. For what is affected, read affected_cpe_matches. From Red Hat it holds the releases with a fix and those Red Hat gives as affected without one, and none it gives as not affected or under investigation. */
             affected_cpes: components["schemas"]["AffectedCPEResponse"][];
             affected_packages: components["schemas"]["AffectedPackageResponse"][];
-            /** @description Products and versions as the CVE Numbering Authority published them, which can be present before NVD analyses the CVE. Holds the distinct entries of both the CVE record and NVD's copy of it, so a product can appear twice when one copy lags the other. Empty until CVErt Ops ingests a record carrying this data, so an empty list does not mean the CNA published none. */
+            /** @description Products and versions as the CVE Numbering Authority published them, which can be present before NVD analyses the CVE. Holds the distinct entries of both the CVE record and NVD's copy of it, so a product can appear twice when one copy lags the other. When neither names Microsoft, it also holds the products Microsoft's own advisory (MSRC) names as affected, with the upper bound of the affected versions where it gives one. Empty until CVErt Ops ingests a record carrying this data, so an empty list does not mean the CNA published none. */
             cna_affected: components["schemas"]["CNAAffectedResponse"][];
             cve_id: string;
             cvss_score_diverges: boolean;
@@ -2244,17 +2468,107 @@ export interface components {
             cvss_v4_score?: number;
             cvss_v4_vector?: string;
             cwe_ids: string[];
+            /** Format: date-time */
             date_first_seen: string;
+            /** Format: date-time */
             date_modified: string;
+            /** Format: date-time */
             date_published?: string;
             description_primary?: string;
             /** Format: double */
             epss_score?: number;
             exploit_available: boolean;
             in_cisa_kev: boolean;
+            /**
+             * Format: date
+             * @description Date CISA added the CVE to the KEV catalog (YYYY-MM-DD). Absent when the CVE is not in KEV.
+             */
+            kev_date_added?: string;
+            /**
+             * Format: date
+             * @description Date by which CISA requires US federal agencies to remediate the CVE (YYYY-MM-DD). Absent when the CVE is not in KEV.
+             */
+            kev_due_date?: string;
+            /** @description CISA KEV records known use of this vulnerability in ransomware campaigns. False when the CVE is not in KEV. */
+            kev_ransomware_use: boolean;
             references: components["schemas"]["ReferenceResponse"][];
             severity?: string;
             status?: string;
+        };
+        CVEFixStatus: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/CVEFixStatus.json
+             */
+            readonly $schema?: string;
+            cve_id: string;
+            /** @description The CVE's status as its sources state it, such as PUBLISHED or REJECTED, in the case the feed sent; null when no source states one. A rejected or withdrawn CVE has no releases. */
+            cve_status: string | null;
+            /**
+             * Format: date-time
+             * @description When the CVE was published; null when no source gives a date. days_unfixed counts from it.
+             */
+            published: string | null;
+            /** @description One entry per distribution release with data about the CVE, ordered by distribution, then release. Empty for a CVE with no distribution data, and for a rejected or withdrawn CVE. A release that is not listed has no data; that is not a statement that it is unaffected. */
+            releases: components["schemas"]["CVEFixStatusRelease"][];
+            /** @description Sources some of whose stored data for this CVE could not be read. The rest of the answer is still given, without the entries of the data that could not be read. A Red Hat source record that cannot be read is listed here while the Red Hat entries are still given, since the record is not known to be withdrawn. */
+            sources_unavailable: ("osv" | "redhat")[];
+        };
+        CVEFixStatusPackage: {
+            /** @description IDs of the advisories that state this entry, sorted. Empty for a Red Hat package state, which names no advisory. */
+            advisory_ids: string[];
+            /**
+             * Format: date-time
+             * @description When the fix appeared; null unless status is fixed, and null when its date is unknown. fixed_at_source says where it comes from.
+             */
+            fixed_at: string | null;
+            /**
+             * @description Where fixed_at comes from; null unless status is fixed. distribution_advisory: the published date of the earliest distribution fix advisory (DSA, DLA, USN, RHSA, ALSA, RLSA, SUSE-SU, openSUSE-SU) carrying the fix, or Red Hat's release date. first_seen: when CVErt Ops first stored the fix. unknown: no date, including a fix stored before CVErt Ops began recording when fixes first appear.
+             * @enum {string|null}
+             */
+            fixed_at_source: "distribution_advisory" | "first_seen" | "unknown" | null;
+            /** @description The fixed version; null unless status is fixed. Red Hat package versions include the epoch, as 1:3.0.7-27.el9. A Red Hat container image fix gives the image digest or tag, as sha256:56bcc55b..., with the image repository as name. Null for a Red Hat fix whose package names no version. */
+            fixed_version: string | null;
+            /** @description Package name as the source spells it. */
+            name: string;
+            /**
+             * @description source: the entry names a source package. That is a Red Hat entry for an RPM, or an OSV entry of a distribution whose OSV records are known to name source packages. unknown: the kind is not known, as for a Red Hat container image or a Red Hat package string that is not an RPM, or an OSV entry of a distribution whose records are not known to name source or binary packages.
+             * @enum {string}
+             */
+            package_kind: "source" | "unknown";
+            /**
+             * @description osv: OSV distribution advisories and per-CVE tracker records. redhat: the Red Hat Security Data API.
+             * @enum {string}
+             */
+            source: "osv" | "redhat";
+            /**
+             * @description fixed: a fix has shipped; fixed_version gives its version. fixed_version_unknown: an OSV range with a last affected version and no fixed version, where the distribution states which versions are affected and not which version fixes it, or a range whose versions could not be read; this does not say whether a fix has shipped. affected_no_fix: affected with no fix, from an OSV range with an introduced version and neither a fixed nor a last affected version in a distribution whose feed lists unfixed issues (in a distribution whose feed lists only fixes such a range gives no entry), or from Red Hat's Affected state or a state Red Hat is not known to send. not_affected, fix_deferred, will_not_fix, out_of_support and under_investigation: Red Hat's package states.
+             * @enum {string}
+             */
+            status: "fixed" | "fixed_version_unknown" | "affected_no_fix" | "not_affected" | "fix_deferred" | "will_not_fix" | "out_of_support" | "under_investigation";
+        };
+        CVEFixStatusRelease: {
+            /**
+             * Format: int64
+             * @description Whole days from the CVE's publication to now, for a release whose status is affected_no_fix, under_investigation or fix_deferred; null otherwise, or when the CVE has no published date.
+             */
+            days_unfixed: number | null;
+            /** @description The distribution: the ecosystem before its first colon, such as Debian, Ubuntu or Red Hat. */
+            distribution: string;
+            /** @description The OSV ecosystem name of the release, such as Debian:12. Releases from the Red Hat Security Data API are named from the product CPE, as Red Hat:enterprise_linux:9. An entry without a Red Hat CPE takes the release of the one Red Hat CPE that other entries of the same Red Hat record give its product name; when there is no such CPE, or more than one, it is named from the product name as Red Hat sends it, as Red Hat:Red Hat Quay 3.12. They are separate from OSV's Red Hat releases, which name a repository stream, as Red Hat:enterprise_linux:9::appstream. */
+            ecosystem: string;
+            /** @description This release's data lists only issued fixes, so a package it does not list is not shown to be unaffected. True for a release of a distribution whose OSV feed lists only fixes, such as Red Hat, AlmaLinux, Rocky Linux, Alpine or SUSE, when the release has no entry from the Red Hat Security Data API, which also lists unfixed and not affected packages. */
+            lists_fixes_only: boolean;
+            /** @description Package entries, ordered by package name ignoring case, then name, source, status and fixed version. Entries from different sources are never merged, even for one package name. */
+            packages: components["schemas"]["CVEFixStatusPackage"][];
+            /** @description The release: the ecosystem after its first colon, such as 12, 22.04:LTS, Pro:FIPS-updates:22.04:LTS or enterprise_linux:9; empty when the ecosystem has none. */
+            release: string;
+            /**
+             * @description The worst of the packages' statuses, in this order from worst to best: affected_no_fix, under_investigation, fix_deferred, will_not_fix, out_of_support, fixed_version_unknown, fixed, not_affected.
+             * @enum {string}
+             */
+            status: "affected_no_fix" | "under_investigation" | "fix_deferred" | "will_not_fix" | "out_of_support" | "fixed_version_unknown" | "fixed" | "not_affected";
         };
         CVEItem: {
             cve_id: string;
@@ -2264,20 +2578,37 @@ export interface components {
             /** Format: double */
             cvss_v4_score?: number;
             cwe_ids: string[];
+            /** Format: date-time */
             date_first_seen: string;
+            /** Format: date-time */
             date_modified: string;
+            /** Format: date-time */
             date_published?: string;
             description_primary?: string;
             /** Format: double */
             epss_score?: number;
             exploit_available: boolean;
             in_cisa_kev: boolean;
+            /**
+             * Format: date
+             * @description Date CISA added the CVE to the KEV catalog (YYYY-MM-DD). Absent when the CVE is not in KEV.
+             */
+            kev_date_added?: string;
+            /**
+             * Format: date
+             * @description Date by which CISA requires US federal agencies to remediate the CVE (YYYY-MM-DD). Absent when the CVE is not in KEV.
+             */
+            kev_due_date?: string;
+            /** @description CISA KEV records known use of this vulnerability in ransomware campaigns. False when the CVE is not in KEV. */
+            kev_ransomware_use: boolean;
             severity?: string;
             status?: string;
         };
         CVESourceResponse: {
+            /** Format: date-time */
             ingested_at: string;
             normalized_json: unknown;
+            /** Format: date-time */
             source_date_modified?: string;
             source_id?: string;
             source_name: string;
@@ -2301,6 +2632,11 @@ export interface components {
              * @enum {string}
              */
             role: "viewer" | "member" | "admin";
+            /**
+             * @description What the key may call. full: every route its role allows. watch: only watchlist upkeep and read routes; other routes answer 403 with problem type urn:cvert:error:key_scope.
+             * @enum {string}
+             */
+            scope: "full" | "watch";
         };
         CallerIdentity: {
             /**
@@ -2320,6 +2656,8 @@ export interface components {
              * @enum {string}
              */
             principal: "api_key" | "session";
+            /** @description The server that answered. Present for both principals. */
+            server: components["schemas"]["CallerServer"];
             /**
              * Format: uuid
              * @description The user the request acts as. For an API key, the user who created it.
@@ -2334,25 +2672,27 @@ export interface components {
             id: string;
             /** @description Organization name. */
             name: string;
-            /** @description The API rate limit that applies to requests in this org. */
+            /** @description The API rate limit that applies to requests in this org. A request to a route under the org API rate limit, and a key's whoami call, makes an initial check that spends one request from the bucket; push ingest spends one more for each patch after the first. When the initial check finds the bucket empty, it answers 429 with problem type urn:cvert:error:rate_limited and a Retry-After header: the whole seconds until the bucket holds a request again. For a push ingest request that passes the initial check: a batch with more patches than burst is refused with 422 at body.patches, since the bucket never holds enough for it; when the bucket cannot pay for a smaller batch's other patches, the request answers 429 the same way, with a Retry-After of the whole seconds until the bucket holds a request for every patch of the batch, the first included. That wait reserves nothing: it assumes the org's rate does not change and nothing else spends from the org's bucket in the meantime, so a retry after it can still be refused, and two callers given the same wait may not both be admitted. A request that fails the initial check gets that check's 429, whatever its batch size. When requests_per_minute and burst are -1, the org's rate is unlimited: there is no bucket, and no request is refused for its rate. */
             rate_limit: components["schemas"]["CallerRateLimit"];
             /**
              * @description The role requests act with in this org.
              * @enum {string}
              */
             role: "viewer" | "member" | "admin" | "owner";
+            /** @description True when a site admin has suspended the org. Requests in a suspended org get 403 with problem type urn:cvert:error:org_suspended. */
+            suspended: boolean;
             /** @description The org's subscription tier. */
             tier: string;
         };
         CallerRateLimit: {
             /**
              * Format: int64
-             * @description Requests that may be sent at once when the bucket is full.
+             * @description Requests that may be sent at once when the bucket is full; -1 when the org's rate is unlimited.
              */
             burst: number;
             /**
              * Format: int64
-             * @description Sustained requests a minute.
+             * @description Sustained requests a minute; -1 when the org's rate is unlimited.
              */
             requests_per_minute: number;
             /**
@@ -2360,6 +2700,10 @@ export interface components {
              * @enum {string}
              */
             scope: "org";
+        };
+        CallerServer: {
+            /** @description The server build's version string; dev for a build that sets none. For diagnostics only: a client must not use it to decide whether an operation is supported. */
+            version: string;
         };
         ChangePasswordInputBody: {
             /**
@@ -2390,15 +2734,20 @@ export interface components {
              * @example /api/v1/schemas/ChannelCreateEntry.json
              */
             readonly $schema?: string;
-            /** @description Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. The value of any field delivery does not read is replaced by [REDACTED]. */
+            /** @description Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. A webhook format of json, slack or teams is shown unmasked; teams posts to a Microsoft Teams workflow, which must accept requests from Anyone (no Microsoft sign-in) and fails when a custom Authorization header is sent, and format is required for a Power Automate host; a webhook config stored without a format is delivered as json. The value of any field delivery does not read is replaced by [REDACTED]. */
             config: unknown;
+            /** Format: date-time */
             created_at: string;
+            /** @description True while a webhook channel's previous signing secret is still in use beside the current one: from a rotation of the secret until the previous one is cleared. */
+            has_secondary_secret: boolean;
             id: string;
             name: string;
             org_id: string;
             /** @description Webhook channels only. Shown once, at creation. */
             signing_secret?: string;
-            type: string;
+            /** @enum {string} */
+            type: "webhook" | "email";
+            /** Format: date-time */
             updated_at: string;
         };
         ChannelEntry: {
@@ -2408,13 +2757,18 @@ export interface components {
              * @example /api/v1/schemas/ChannelEntry.json
              */
             readonly $schema?: string;
-            /** @description Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. The value of any field delivery does not read is replaced by [REDACTED]. */
+            /** @description Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. A webhook format of json, slack or teams is shown unmasked; teams posts to a Microsoft Teams workflow, which must accept requests from Anyone (no Microsoft sign-in) and fails when a custom Authorization header is sent, and format is required for a Power Automate host; a webhook config stored without a format is delivered as json. The value of any field delivery does not read is replaced by [REDACTED]. */
             config: unknown;
+            /** Format: date-time */
             created_at: string;
+            /** @description True while a webhook channel's previous signing secret is still in use beside the current one: from a rotation of the secret until the previous one is cleared. */
+            has_secondary_secret: boolean;
             id: string;
             name: string;
             org_id: string;
-            type: string;
+            /** @enum {string} */
+            type: "webhook" | "email";
+            /** Format: date-time */
             updated_at: string;
         };
         CheckAdvisory: {
@@ -2451,11 +2805,16 @@ export interface components {
              */
             matched_ranges_total: number;
             /**
+             * @description Exploitation priority of an affected advisory, highest first: kev_ransomware (a CVE in cve_ids is in CISA KEV with known ransomware campaign use), kev (a CVE in cve_ids is in CISA KEV), epss_high (epss_score is at or above priority_epss_threshold), other (anything else, including no EPSS score). Null when the verdict is not affected.
+             * @enum {string|null}
+             */
+            priority: "kev_ransomware" | "kev" | "epss_high" | "other" | null;
+            /**
              * @description Why the advisory could not be evaluated; null when it is affected.
              * @enum {string|null}
              */
             reason: "unknown_version_scheme" | "invalid_version" | "invalid_range" | "commit_ranges_only" | "no_version_bounds" | "cna_cannot_clear" | "cna_indeterminate" | "cna_name_uncertain" | "cna_product_not_mapped" | "data_incomplete" | "distro_package_not_found" | "too_many_candidates" | "too_many_ranges" | "evaluation_failed" | "sdk_version_not_comparable" | "distro_stream_incomplete" | null;
-            /** @description The advisory's severity, as the feed sent it. */
+            /** @description The severity stored for the advisory; compare case-insensitively. */
             severity: string | null;
             /**
              * @description This advisory's verdict for the version.
@@ -2504,9 +2863,28 @@ export interface components {
             not_affected: number;
             /**
              * Format: int64
-             * @description Advisory records whose CVE is rejected or withdrawn; they take no part in the status.
+             * @description Advisory records whose stored record is rejected or withdrawn. Each is skipped when the version is evaluated, but its presence can still establish that a distribution package exists.
              */
             retracted: number;
+        };
+        CheckExploitData: {
+            /**
+             * Format: date-time
+             * @description When the EPSS feed last succeeded; null if never.
+             */
+            epss_last_success_at: string | null;
+            /**
+             * Format: date
+             * @description UTC date of the EPSS model run timestamp recorded in the EPSS cursor by the last successful EPSS run; null if unknown. The EPSS feed writes scores in batches and records the cursor only when a run succeeds, so while a run is in progress, or after one stops partway, some stored scores can come from a later model run.
+             */
+            epss_score_date: string | null;
+            /**
+             * Format: date-time
+             * @description When the CISA KEV feed last succeeded; null if never.
+             */
+            kev_last_success_at: string | null;
+            /** @description True when the KEV or EPSS feed has not succeeded within 72 hours, or the EPSS cursor's model run timestamp (whose UTC date is epss_score_date) is unknown or more than 72 hours old; priority tiers then rest on old exploitation data. Does not affect data_complete or feeds. */
+            stale: boolean;
         };
         CheckFeedStatus: {
             /** @description The feed has finished a full walk and succeeded within 7 days. */
@@ -2543,7 +2921,7 @@ export interface components {
             message: string;
         } | null;
         CheckItemResult: {
-            /** @description Advisories that report the version affected or cannot be evaluated: affected first, then those in CISA KEV, then by score. At most 100. */
+            /** @description Advisories that report the version affected or cannot be evaluated: by priority (kev_ransomware, kev, epss_high, other, then advisories that cannot be evaluated), then in CISA KEV, then by score. At most 100. */
             advisories: components["schemas"]["CheckAdvisory"][];
             /** @description More advisories applied than are listed. Status and counts use all of them. */
             advisories_truncated: boolean;
@@ -2563,6 +2941,11 @@ export interface components {
              */
             index: number;
             /**
+             * @description The highest priority (kev_ransomware, kev, epss_high, other, highest first) among all of the item's affected advisories, listed or not. Null when no advisory reports the version affected.
+             * @enum {string|null}
+             */
+            priority: "kev_ransomware" | "kev" | "epss_high" | "other" | null;
+            /**
              * @description Set when an item-level rule gave the status; null when the status comes from the listed advisories, each of which carries its own reason. invalid_version: the item's own version order cannot read its version. sdk_version_not_comparable: a microsoft:.net or .net_core version numbered as an SDK (third component 100 or more, as 10.0.404); NVD and Microsoft state runtime versions, so send the runtime version (SDKs before 2.1.300 cannot be told apart). A .NET item checks the .NET runtime; ASP.NET Core is checked under its own CPE, microsoft:asp.net_core. too_many_ranges: an advisory has more ranges than the per-advisory limit. evaluation_failed: a comparison failed for an unclassified reason. data_incomplete: a feed the item depends on has not finished a full walk or has not succeeded for 7 days; it applies with no advisory too. distro_stream_incomplete: an Ubuntu stream other than a release's standard or plain Pro stream (FIPS or Realtime under Pro, NVIDIA BlueField) lists only some of its release's advisories, so its items are never cleared. distro_lists_fixes_only, with status unresolved: the distribution's feed records issued fixes only (Red Hat, AlmaLinux, Rocky Linux, Alpine, SUSE, openSUSE, Azure Linux, Mageia, TuxCare, openEuler and Red Hat Lightwell, and any distribution not known to record unfixed vulnerabilities), so no published fix is missing for this version, but a vulnerability the distribution has not fixed would not appear; a version below a published fix still answers affected.
              * @enum {string|null}
              */
@@ -2572,6 +2955,8 @@ export interface components {
              * @enum {string}
              */
             status: "affected" | "not_affected" | "unresolved" | "cannot_evaluate" | "no_advisory_found" | "invalid";
+            /** @description What this item's candidate rows hold for the request's target_id. Present on every result, invalid items included, when the request has a target_id, and absent otherwise. It never replaces status: status stays the item's verdict, and only status not_affected clears the version. */
+            target?: components["schemas"]["CheckTarget"];
             /** @description Warnings about the answer. */
             warnings: "cna_product_not_mapped"[];
         };
@@ -2599,8 +2984,15 @@ export interface components {
              * @example /api/v1/schemas/CheckRequest.json
              */
             readonly $schema?: string;
+            /**
+             * Format: double
+             * @description EPSS score at or above which an affected advisory not in CISA KEV is epss_high. Greater than 0 and at most 1; default 0.1.
+             */
+            epss_threshold?: number;
             /** @description The components to check, answered in this order. An item that cannot be read is answered with status invalid; the others are still answered. */
             items: components["schemas"]["CheckItem"][];
+            /** @description An advisory or CVE ID to answer for every item, such as CVE-2026-109618: each result then carries target. It is compared exactly, case included, with stored advisory IDs and with the CVE each ID names. 1 to 256 characters, with no whitespace, control character or /. An ID the corpus does not hold is answered like any other. Null or absent: no result carries target. */
+            target_id?: string | null;
         };
         CheckResults: {
             /**
@@ -2611,10 +3003,55 @@ export interface components {
             readonly $schema?: string;
             /** @description Every feed a valid item depends on has finished a full walk and succeeded within 7 days. */
             data_complete: boolean;
+            /** @description How fresh the CISA KEV and EPSS data behind the priority tiers is. */
+            exploit_data: components["schemas"]["CheckExploitData"];
             /** @description The feeds the valid items depend on, sorted by name. */
             feeds: components["schemas"]["CheckFeedStatus"][];
+            /**
+             * Format: double
+             * @description The EPSS score at or above which an affected advisory not in CISA KEV is epss_high, as the request gave it or the default 0.1.
+             */
+            priority_epss_threshold: number;
             /** @description One result per request item, in request order. */
             results: components["schemas"]["CheckItemResult"][];
+        };
+        CheckTarget: {
+            /** @description True when every candidate row of the item was read and grouped into advisory records. False for an invalid item and for an item whose candidates were not all read (status cannot_evaluate with reason too_many_candidates); records is then empty and says nothing. True says the item's candidate rows were processed, not that the feeds are complete: an item with data_complete false can have evaluated true. */
+            evaluated: boolean;
+            /** @description The request's target_id, as sent. */
+            id: string;
+            /** @description Each of the item's advisory records whose advisory_id is the target_id, or whose advisory_id names the target_id as its CVE (a CVE record, or a per-CVE distribution tracker record such as UBUNTU-CVE-2026-109618), in advisory_id order. Matching uses the stored advisory ID only: an advisory stored under another ID is not found by a feed's own ID or alias for it. Empty with evaluated true means no matching record among this item's candidate rows; it does not say whether the advisory exists, and it does not say the component is safe. Empty when evaluated is false. Every match is listed. */
+            records: components["schemas"]["CheckTargetRecord"][];
+        };
+        CheckTargetRecord: {
+            /** @description Advisory or CVE ID; works with GET /cves/{cve_id}. */
+            advisory_id: string;
+            /** @description CVE IDs the advisory names, from its ID, as on a listed advisory. */
+            cve_ids: string[];
+            /**
+             * @description This one record's outcome for the version. affected: the record reports the version affected. not_affected: this record does not report the version affected; it does not clear the version, which only the item's status not_affected does. cannot_evaluate: the record could not be evaluated for the version; see reason. retracted: the stored advisory record is rejected or withdrawn; it is counted as retracted and skipped when the version is evaluated, though its presence can still establish that a distribution package exists. Each record is counted once in the item's counts under its disposition.
+             * @enum {string}
+             */
+            disposition: "affected" | "not_affected" | "cannot_evaluate" | "retracted";
+            /** @description As on a listed advisory; null when fixed_version is null or comes from an NVD or CNA range. */
+            fix_ecosystem: string | null;
+            /**
+             * @description As on a listed advisory; null when fixed_version is null.
+             * @enum {string|null}
+             */
+            fix_major: "same" | "different" | "unknown" | null;
+            /** @description As on a listed advisory, also when the record is beyond the advisories listed; null unless disposition is affected and a fix is known. */
+            fixed_version: string | null;
+            /**
+             * @description As on a listed advisory; null unless disposition is affected.
+             * @enum {string|null}
+             */
+            priority: "kev_ransomware" | "kev" | "epss_high" | "other" | null;
+            /**
+             * @description Why the record could not be evaluated, as on a listed advisory; null unless disposition is cannot_evaluate.
+             * @enum {string|null}
+             */
+            reason: "unknown_version_scheme" | "invalid_version" | "invalid_range" | "commit_ranges_only" | "no_version_bounds" | "cna_cannot_clear" | "cna_indeterminate" | "cna_name_uncertain" | "cna_product_not_mapped" | "data_incomplete" | "distro_package_not_found" | "too_many_candidates" | "too_many_ranges" | "evaluation_failed" | "sdk_version_not_comparable" | "distro_stream_incomplete" | null;
         };
         CreateAPIKeyBody: {
             /**
@@ -2626,6 +3063,11 @@ export interface components {
             expires_at?: string;
             name: string;
             role: string;
+            /**
+             * @description What the key may call. full: every route its role allows. watch: only watchlist upkeep and read routes; a watch key must have role member, and other routes answer 403 with problem type urn:cvert:error:key_scope. Omitted means full.
+             * @enum {string}
+             */
+            scope?: "full" | "watch";
         };
         CreateAPIKeyResponse: {
             /**
@@ -2640,6 +3082,11 @@ export interface components {
             name: string;
             raw_key: string;
             role: string;
+            /**
+             * @description What the key may call: full, or watch for watchlist upkeep and read routes only.
+             * @enum {string}
+             */
+            scope: "full" | "watch";
         };
         CreateAlertRuleBody: {
             /**
@@ -2661,7 +3108,7 @@ export interface components {
              * @example /api/v1/schemas/CreateChannelBody.json
              */
             readonly $schema?: string;
-            /** @description A JSON object. Webhook channels take url (required, not blank) and custom_headers (an object of header names to string values); email channels take recipients (an array of 1 to 50 RFC 5322 addresses, no address twice). Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary. */
+            /** @description A JSON object. Webhook channels take url (required, not blank), custom_headers (an object of header names to string values) and format (json for the CVErt Ops JSON body, slack for Slack Block Kit messages, teams for Adaptive Cards posted by a Microsoft Teams workflow; required when the url's host is a Power Automate host, one that ends in .logic.azure.com or .api.powerplatform.com; when omitted for any other host, the stored config is given slack if the host is hooks.slack.com and json otherwise). A Teams workflow must accept requests from Anyone, that is without a Microsoft sign-in, and a custom Authorization header makes such a workflow fail; email channels take recipients (an array of 1 to 50 RFC 5322 addresses, no address twice). Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. The most characters are 2048 for url, 255 for a header name, 8192 for a header value and 254 for an address. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary. */
             config: unknown;
             name: string;
             type: string;
@@ -2683,6 +3130,7 @@ export interface components {
              * @example /api/v1/schemas/CreateInvitationBody.json
              */
             readonly $schema?: string;
+            /** Format: email */
             email: string;
             role: string;
         };
@@ -2713,12 +3161,25 @@ export interface components {
              */
             readonly $schema?: string;
             ai_summary: boolean | null;
+            /**
+             * @description How often the report runs. Omitted means daily. A weekly report needs weekday.
+             * @enum {string}
+             */
+            frequency?: "daily" | "weekly";
             name: string;
+            /** @description Time of day in the report's timezone, HH:MM or HH:MM:SS, without a fraction of a second. */
             scheduled_time: string;
             send_on_empty: boolean | null;
             severity_threshold: string | null;
-            timezone: string;
+            /** @description IANA time zone name, such as America/New_York. Omitted or blank means UTC. Local is refused. */
+            timezone?: string;
+            /** @description CVEs that match at least one item of these watchlists. Empty: every CVE. A digest lists CVEs that changed since the last one, so adding an item does not list CVEs that did not change. */
             watchlist_ids: string[];
+            /**
+             * @description The day a weekly report runs, in the report's timezone. A daily report has no weekday.
+             * @enum {string}
+             */
+            weekday?: "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday";
         };
         CreateSSOBody: {
             /**
@@ -2771,7 +3232,9 @@ export interface components {
             ecosystem?: string;
             /** @enum {string} */
             item_type: "package" | "cpe" | "cve";
+            /** @description Stored with the item and not used for matching. Leave it out, and give the scope or group in package_name. */
             namespace?: string;
+            /** @description The package's full name as its ecosystem writes it, any scope or group included, such as @types/node on npm or org.apache.logging.log4j:log4j-core on Maven. The item matches advisories by ecosystem and this whole name. */
             package_name?: string;
         };
         DeliveryDetail: {
@@ -2781,38 +3244,54 @@ export interface components {
              * @example /api/v1/schemas/DeliveryDetail.json
              */
             readonly $schema?: string;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded. A try of an email that did not reach every recipient counts as failed.
+             */
             attempt_count: number;
             channel_id: string;
             created_at: string;
             delivered_at?: string;
             id: string;
-            kind: string;
+            /** @enum {string} */
+            kind: "alert" | "digest" | "resolution";
             last_attempted_at?: string;
+            /** @description Why the last failed try failed. On an email with status succeeded: which recipients did not get it. */
             last_error?: string;
             org_id: string;
             payload: unknown;
+            /** @description The report of a digest delivery. Absent on other deliveries. */
             report_id?: string;
-            rule_id: string;
+            /** @description The alert rule of an alert or resolution delivery. Absent on a digest delivery. */
+            rule_id?: string;
             send_after: string;
-            status: string;
+            /** @enum {string} */
+            status: "pending" | "processing" | "succeeded" | "failed" | "cancelled";
             updated_at: string;
         };
         DeliveryEntry: {
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description How many tries to send it failed, counted from its creation or from when it was last sent again. 0 if the first try succeeded. A try of an email that did not reach every recipient counts as failed.
+             */
             attempt_count: number;
             channel_id: string;
             created_at: string;
             delivered_at?: string;
             id: string;
-            kind: string;
+            /** @enum {string} */
+            kind: "alert" | "digest" | "resolution";
             last_attempted_at?: string;
+            /** @description Why the last failed try failed. On an email with status succeeded: which recipients did not get it. */
             last_error?: string;
             org_id: string;
+            /** @description The report of a digest delivery. Absent on other deliveries. */
             report_id?: string;
-            rule_id: string;
+            /** @description The alert rule of an alert or resolution delivery. Absent on a digest delivery. */
+            rule_id?: string;
             send_after: string;
-            status: string;
+            /** @enum {string} */
+            status: "pending" | "processing" | "succeeded" | "failed" | "cancelled";
             updated_at: string;
         };
         DiscoverBody: {
@@ -2834,6 +3313,54 @@ export interface components {
             connection_id?: string;
             display_name?: string;
         };
+        DryRunLookback: {
+            /**
+             * @description What the counts are. current_data_published_in_window: CVEs that match the rule on current data and whose date_published is in the window. This is an estimate, not a replay: no history of past field values is kept, so a CVE counts by its current fields, and one that matched in the past but no longer does is not counted.
+             * @enum {string}
+             */
+            basis: "current_data_published_in_window";
+            /** @description Matches in the window by severity, compared without regard to case. */
+            by_severity?: components["schemas"]["DryRunSeverityCounts"];
+            /**
+             * Format: int64
+             * @description Length of the look-back window in days, as requested.
+             */
+            days: number;
+            /**
+             * Format: int64
+             * @description Number of matches in the window that are in the CISA KEV catalog.
+             */
+            in_cisa_kev?: number;
+            /** @description True when the look-back query read more than 5,000 candidate CVEs and stopped: nothing was counted, and total, per_week, by_severity, in_cisa_kev and samples are absent. */
+            partial: boolean;
+            /** @description Matches per ISO week (Monday, UTC), one entry for each week from the week containing since through the current week, weeks with no matches included. */
+            per_week?: components["schemas"]["DryRunWeekCount"][];
+            /** @description Up to 10 IDs of matches in the window, newest date_published first, then by CVE ID descending. */
+            samples?: string[];
+            /**
+             * Format: date-time
+             * @description Start of the window, in UTC: the time of the request less days times 24 hours, in whole seconds (fractional seconds dropped). The window is [since, time of the request].
+             */
+            since: string;
+            /**
+             * Format: int64
+             * @description Number of matching CVEs published in the window. CVEs with no date_published are not counted, and their number is not reported.
+             */
+            total?: number;
+        };
+        DryRunOptionsBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/DryRunOptionsBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description Adds a look-back block counting the rule's current matches published in the last lookback_days days. Omit it, or send null, for no look-back.
+             */
+            lookback_days?: number | null;
+        };
         DryRunResponse: {
             /**
              * Format: uri
@@ -2841,19 +3368,72 @@ export interface components {
              * @example /api/v1/schemas/DryRunResponse.json
              */
             readonly $schema?: string;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Number of candidate CVEs the whole-corpus query read before the rule's regex conditions were applied.
+             */
             candidates_evaluated: number;
-            /** Format: int64 */
+            /** @description Present only when lookback_days was requested. */
+            lookback?: components["schemas"]["DryRunLookback"];
+            /**
+             * Format: int64
+             * @description Number of CVEs in the whole corpus that match the rule now.
+             */
             match_count: number;
+            /** @description True when the whole-corpus query read more than 5,000 candidate CVEs and stopped: match_count and sample_cves are then empty. */
             partial: boolean;
+            /** @description Up to 10 IDs of matching CVEs. */
             sample_cves: string[];
+        };
+        DryRunRuleBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/DryRunRuleBody.json
+             */
+            readonly $schema?: string;
+            conditions: unknown;
+            logic: string;
+            /**
+             * Format: int64
+             * @description Adds a look-back block counting the rule's current matches published in the last lookback_days days. Omit it, or send null, for no look-back.
+             */
+            lookback_days?: number | null;
+            watchlist_ids: string[];
+        };
+        DryRunSeverityCounts: {
+            /** Format: int64 */
+            critical: number;
+            /** Format: int64 */
+            high: number;
+            /** Format: int64 */
+            low: number;
+            /** Format: int64 */
+            medium: number;
+            /** Format: int64 */
+            none: number;
+            /**
+             * Format: int64
+             * @description Matches with no severity, or one that is not critical, high, medium, low or none.
+             */
+            unknown: number;
+        };
+        DryRunWeekCount: {
+            /** Format: int64 */
+            count: number;
+            /**
+             * Format: date
+             * @description Monday of the ISO week, UTC.
+             */
+            week_start: string;
         };
         DslErrorEntry: {
             field: string;
             /** Format: int64 */
             index: number;
             message: string;
-            severity: string;
+            /** @enum {string} */
+            severity: "error" | "warning";
         };
         ErrorDetail: {
             /** @description Where the error occurred, e.g. 'body.items[3].tags' or 'path.thing-id' */
@@ -3023,6 +3603,7 @@ export interface components {
              */
             readonly $schema?: string;
             patches: components["schemas"]["IngestPatch"][];
+            /** @description The name the records are stored under, at most 256 bytes of UTF-8. */
             source_name: string;
         };
         IngestResponse: {
@@ -3039,12 +3620,6 @@ export interface components {
             rejected: number;
         };
         InvitationEntry: {
-            /**
-             * Format: uri
-             * @description A URL to the JSON Schema for this object.
-             * @example /api/v1/schemas/InvitationEntry.json
-             */
-            readonly $schema?: string;
             created_at: string;
             email: string;
             expires_at: string;
@@ -3192,6 +3767,21 @@ export interface components {
             /** @description Reason source (site_admin, org_owner, org_policy, per_member, db_error) */
             source: string;
         };
+        MailedInvitation: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/MailedInvitation.json
+             */
+            readonly $schema?: string;
+            created_at: string;
+            email: string;
+            /** @description Why no email went out, with the recipient's address if the mail server refused it. Absent if the mail server has taken the email. The invitation stands either way, and can be mailed again. */
+            email_error?: string;
+            expires_at: string;
+            id: string;
+            role: string;
+        };
         MeOutputBody: {
             /**
              * Format: uri
@@ -3201,6 +3791,8 @@ export interface components {
             readonly $schema?: string;
             display_name: string;
             email: string;
+            /** @description True when the user has shown that the email address is theirs: by the link of a verification email, by accepting an invitation sent to it, or by signing up through GitHub or Google, which had verified it */
+            email_verified: boolean;
             force_password_reset: boolean;
             /** @description False for accounts that sign in only through an external identity provider */
             has_password: boolean;
@@ -3305,6 +3897,16 @@ export interface components {
             /** @description Current password for re-authentication */
             current_password: string;
         };
+        MfaSetupBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/MfaSetupBody.json
+             */
+            readonly $schema?: string;
+            /** @description Current password. Required for an account that has one, except to enroll as a step of signing in */
+            current_password?: string;
+        };
         MfaTOTPConfirmInputBody: {
             /**
              * Format: uri
@@ -3391,6 +3993,8 @@ export interface components {
             name: string;
             org_id: string;
             role: string;
+            /** @description True when a site admin has suspended the org; requests in it get 403 with problem type urn:cvert:error:org_suspended */
+            suspended: boolean;
         };
         OrgResponseBody: {
             /**
@@ -3423,7 +4027,7 @@ export interface components {
              * @example /api/v1/schemas/PatchChannelBody.json
              */
             readonly $schema?: string;
-            /** @description Replaces the whole config, with the keys the channel's type takes: url (not blank) and custom_headers for webhook, recipients (1 to 50 RFC 5322 addresses, no address twice) for email. Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary. Masked values read from this API may be sent back to keep the stored secret while the webhook scheme and host are unchanged. A changed scheme or host needs each secret sent again. */
+            /** @description Replaces the whole config, with the keys the channel's type takes: url (not blank), custom_headers and format (json, slack or teams) for webhook, recipients (1 to 50 RFC 5322 addresses, no address twice) for email. Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary. Masked values read from this API may be sent back to keep the stored secret while the webhook scheme and host are unchanged. A changed scheme or host needs each secret sent again. A webhook config sent without format is given one as on create: slack if the url's host is hooks.slack.com, json otherwise. For a Power Automate host, one that ends in .logic.azure.com or .api.powerplatform.com, format is required. A Teams workflow must accept requests from Anyone, that is without a Microsoft sign-in, and a custom Authorization header makes such a workflow fail. */
             config?: unknown;
             name?: string;
         };
@@ -3459,13 +4063,26 @@ export interface components {
              */
             readonly $schema?: string;
             ai_summary?: boolean;
+            /**
+             * @description How often the report runs. Changing it to weekly needs weekday. Changing it to daily clears the weekday.
+             * @enum {string}
+             */
+            frequency?: "daily" | "weekly";
             name?: string;
+            /** @description Time of day in the report's timezone, HH:MM or HH:MM:SS, without a fraction of a second. */
             scheduled_time?: string;
             send_on_empty?: boolean;
             severity_threshold?: string;
             status?: string;
+            /** @description IANA time zone name, such as America/New_York. Blank and Local are refused. */
             timezone?: string;
+            /** @description CVEs that match at least one item of these watchlists. Empty: every CVE. A digest lists CVEs that changed since the last one, so adding an item does not list CVEs that did not change. */
             watchlist_ids?: string[];
+            /**
+             * @description The day a weekly report runs, in the report's timezone. Refused when the report is or becomes daily.
+             * @enum {string}
+             */
+            weekday?: "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday";
         };
         PatchSCIMConfigBody: {
             /**
@@ -3498,6 +4115,7 @@ export interface components {
             client_secret?: string;
             display_name?: string;
             enabled?: boolean;
+            /** @description The provider's issuer, exactly as its metadata and ID tokens give it. A different value, even by a trailing slash, removes every member's link to an account at the provider: members must link again before they can sign in through SSO. Changing the scheme or host needs client_secret in the same request. */
             issuer_url?: string;
             scopes?: string[];
         };
@@ -3564,6 +4182,16 @@ export interface components {
             org_id?: string;
             user_id: string;
         };
+        ReplaceWatchlistCVEItemsBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/ReplaceWatchlistCVEItemsBody.json
+             */
+            readonly $schema?: string;
+            /** @description The complete set of CVE identifiers the watchlist's CVE items should hold, such as CVE-2024-3094. Stored in upper case. An empty array removes every CVE item. */
+            cve_ids: string[];
+        };
         ReplaceWatchlistItemsBody: {
             /**
              * Format: uri
@@ -3583,18 +4211,39 @@ export interface components {
             readonly $schema?: string;
             ai_summary: boolean;
             created_at: string;
+            /** @enum {string} */
+            frequency: "daily" | "weekly";
             id: string;
+            /** @description The last failed run. Absent when no run has failed since the last one that succeeded. A report whose run failed stays due, and its run is tried again. */
+            last_failure?: components["schemas"]["ReportFailure"];
+            /** @description When the report last ran. A digest lists the CVEs changed since then, or since the report was created. A run with no active channel counts as well: the changes before it are not sent to a channel added later. */
             last_run_at?: string;
             name: string;
             next_run_at: string;
             org_id: string;
             scheduled_time: string;
             send_on_empty: boolean;
-            severity_threshold?: string;
-            status: string;
+            /** @enum {string} */
+            severity_threshold?: "critical" | "high" | "medium" | "low";
+            /** @enum {string} */
+            status: "active" | "paused";
             timezone: string;
             updated_at: string;
+            /** @description The watchlists that limit the report's digests. Empty: every CVE. A deleted watchlist stays listed until a PATCH leaves it out, and matches no CVE. When every one is deleted, no CVE matches the report. */
             watchlist_ids: string[];
+            /**
+             * @description The day a weekly report runs, in the report's timezone. Absent from a daily report.
+             * @enum {string}
+             */
+            weekday?: "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday";
+        };
+        ReportFailure: {
+            at: string;
+            /**
+             * @description timeout: the run ran into a time limit. schedule: no next run can be computed from the report's time, timezone and weekday. internal: any other error, which the server's log holds.
+             * @enum {string}
+             */
+            cause: "timeout" | "schedule" | "internal";
         };
         ResendVerificationOutputBody: {
             /**
@@ -3657,6 +4306,8 @@ export interface components {
             readonly $schema?: string;
             created_at: string;
             id: string;
+            /** @description Whether the caller created the search. */
+            is_creator: boolean;
             is_shared: boolean;
             name: string;
             nl_query?: string;
@@ -3671,7 +4322,8 @@ export interface components {
              */
             readonly $schema?: string;
             created_at: string;
-            default_role: string;
+            /** @enum {string} */
+            default_role: "viewer" | "member";
             enabled: boolean;
             id: string;
             org_id: string;
@@ -3685,7 +4337,8 @@ export interface components {
             external_id: string | null;
             id: string;
             mapped_group_id: string | null;
-            mapped_role: string | null;
+            /** @enum {string|null} */
+            mapped_role: "viewer" | "member" | "admin" | null;
             /** Format: int64 */
             member_count: number;
         };
@@ -3701,7 +4354,8 @@ export interface components {
             external_id: string | null;
             id: string;
             mapped_group_id: string | null;
-            mapped_role: string | null;
+            /** @enum {string|null} */
+            mapped_role: "viewer" | "member" | "admin" | null;
             updated_at: string;
         };
         SecurityEventRow: {
@@ -3715,6 +4369,20 @@ export interface components {
             org_id?: string;
             severity: string;
             user_id?: string;
+        };
+        SignInStateOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/SignInStateOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description The signing-in user's current email address */
+            email: string;
+            /** @description Available MFA methods (only when pending contains mfa_challenge) */
+            methods?: string[];
+            /** @description Remaining sign-in steps, in the order they must be completed */
+            pending: string[];
         };
         SpecListAPIKeysOutputBody: {
             /**
@@ -3876,15 +4544,6 @@ export interface components {
             status: string;
             user_id: string;
         };
-        SpecPutSSODomainsOutputBody: {
-            /**
-             * Format: uri
-             * @description A URL to the JSON Schema for this object.
-             * @example /api/v1/schemas/SpecPutSSODomainsOutputBody.json
-             */
-            readonly $schema?: string;
-            domains: string[];
-        };
         SpecUpdateOrgMFASettingsOutputBody: {
             /**
              * Format: uri
@@ -3897,6 +4556,60 @@ export interface components {
             mfa_remember_device_days: number;
             mfa_required_all: boolean;
         };
+        SsoDomain: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/SsoDomain.json
+             */
+            readonly $schema?: string;
+            domain: string;
+            /** @description Name of the TXT record to publish. Only while pending. */
+            record_name?: string;
+            /** @description Value of the TXT record to publish. Only while pending. */
+            record_value?: string;
+            /**
+             * @description verified: the record was found. pending: discovery does not use the domain until it is verified. unchecked: this server does not check ownership (SSO_DOMAIN_VERIFICATION=false).
+             * @enum {string}
+             */
+            status: "verified" | "pending" | "unchecked";
+        };
+        SsoDomainsResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/SsoDomainsResponse.json
+             */
+            readonly $schema?: string;
+            domains: components["schemas"]["SsoDomain"][];
+        };
+        SsoLinkEntry: {
+            /** @description The email address the provider gave with the identity; empty if it gave none that can be stored. */
+            email: string;
+            /**
+             * Format: date-time
+             * @description When the identity was linked.
+             */
+            linked_at: string;
+        };
+        SsoLinkPageResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/SsoLinkPageResponse.json
+             */
+            readonly $schema?: string;
+            /** @description Name the org's owner gave the SSO connection. */
+            display_name: string;
+            /** @description False when the connection is disabled: it takes no link and no sign-in. */
+            enabled: boolean;
+            /** @description The identity provider. Whoever runs it can sign in as the user of any identity linked to it. */
+            issuer_url: string;
+            /** @description The caller's own identities linked through the connection. */
+            links: components["schemas"]["SsoLinkEntry"][];
+            /** @description Name of the organization. */
+            org_name: string;
+        };
         SsoResponse: {
             /**
              * Format: uri
@@ -3908,13 +4621,35 @@ export interface components {
             client_secret: string;
             created_at: string;
             display_name: string;
-            domains: string[];
+            domains: components["schemas"]["SsoDomain"][];
             enabled: boolean;
             id: string;
             issuer_url: string;
             org_id: string;
             scopes: string[];
             updated_at: string;
+        };
+        StartSSOLinkBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/StartSSOLinkBody.json
+             */
+            readonly $schema?: string;
+            /** @description Current password. Required for an account that has one */
+            current_password?: string;
+            /** @description The issuer_url the user was shown and agreed to. If the connection has another one by now, the answer is 409. */
+            issuer_url: string;
+        };
+        StartSSOLinkResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/StartSSOLinkResponse.json
+             */
+            readonly $schema?: string;
+            /** @description The identity provider's address to open in the same browser within 5 minutes. */
+            authorization_url: string;
         };
         SummarizeResponse: {
             /**
@@ -3936,6 +4671,8 @@ export interface components {
              */
             readonly $schema?: string;
             error?: string;
+            /** @description What a successful test does not prove. Set for a webhook channel with format teams: Microsoft accepts a request before the workflow posts the message, so check that the message appeared. Set for an email channel when the message reached only some of its recipients: names the others. */
+            note?: string;
             success: boolean;
         };
         TierResponse: {
@@ -4031,13 +4768,17 @@ export interface components {
              * @example /api/v1/schemas/WatchlistEntry.json
              */
             readonly $schema?: string;
+            /** Format: date-time */
             created_at: string;
             description?: string;
+            /** Format: uuid */
             group_id?: string;
+            /** Format: uuid */
             id: string;
             /** Format: int64 */
             item_count: number;
             name: string;
+            /** Format: date-time */
             updated_at: string;
         };
         WatchlistItemEntry: {
@@ -4048,12 +4789,15 @@ export interface components {
              */
             readonly $schema?: string;
             cpe_normalized?: string;
+            /** Format: date-time */
             created_at: string;
             cve_id?: string;
             ecosystem?: string;
+            /** Format: uuid */
             id: string;
             /** @enum {string} */
             item_type: "package" | "cpe" | "cve";
+            /** @description The namespace stored with a package item. Not used for matching. */
             namespace?: string;
             package_name?: string;
         };
@@ -4161,7 +4905,8 @@ export interface operations {
             query?: {
                 cursor?: string;
                 limit?: number;
-                status?: string;
+                /** @description Filter by delivery status */
+                status?: "pending" | "processing" | "succeeded" | "failed" | "cancelled";
             };
             header?: never;
             path?: never;
@@ -4825,6 +5570,35 @@ export interface operations {
             };
         };
     };
+    "get-agent-guide": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The guide, as Markdown */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/markdown": string;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "change-password": {
         parameters: {
             query?: never;
@@ -5003,6 +5777,8 @@ export interface operations {
             cookie?: {
                 /** @description Remember-device token (optional) */
                 mfa_device_token?: string;
+                /** @description Access token cookie of an earlier session, which the sign-in ends (optional) */
+                access_token?: string;
             };
         };
         requestBody: {
@@ -5038,6 +5814,8 @@ export interface operations {
             header?: never;
             path?: never;
             cookie?: {
+                /** @description Access token cookie */
+                access_token?: string;
                 /** @description Refresh token cookie */
                 refresh_token?: string;
             };
@@ -5078,6 +5856,7 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "Secure-Session-Registration"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -5176,7 +5955,11 @@ export interface operations {
                 mfa_pending_token?: string;
             };
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["MfaSetupBody"];
+            };
+        };
         responses: {
             /** @description OK */
             200: {
@@ -5347,7 +6130,11 @@ export interface operations {
                 mfa_pending_token?: string;
             };
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["MfaSetupBody"];
+            };
+        };
         responses: {
             /** @description OK */
             200: {
@@ -5377,6 +6164,8 @@ export interface operations {
             path?: never;
             cookie?: {
                 mfa_pending_token?: string;
+                /** @description Access token cookie of an earlier session, which completing the sign-in ends (optional) */
+                access_token?: string;
             };
         };
         requestBody: {
@@ -5536,7 +6325,10 @@ export interface operations {
             query?: never;
             header?: never;
             path?: never;
-            cookie?: never;
+            cookie?: {
+                /** @description Access token cookie of an earlier session, which a reset that leaves an MFA step pending ends (optional) */
+                access_token?: string;
+            };
         };
         requestBody: {
             content: {
@@ -5552,6 +6344,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResetPasswordOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "auth-sign-in-state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: {
+                /** @description Pending sign-in token set by sign-in when steps remain */
+                mfa_pending_token?: string;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInStateOutputBody"];
                 };
             };
             /** @description Error */
@@ -5601,25 +6425,37 @@ export interface operations {
     "list-cves": {
         parameters: {
             query?: {
-                /** @description Full-text search query (supports quoted phrases and negation) */
+                /** @description Full-text search query (supports quoted phrases and negation), at most 1000 characters */
                 q?: string;
-                /** @description Filter by severity: critical, high, medium, low, unknown */
+                /** @description Comma-separated severities to match, such as critical,high, at most 50. Each value is compared, without regard to case, with the severity stored for the CVE. Feeds normally send a CVSS rating: critical, high, medium, low or none. Values are not checked against a list, so a value no CVE holds matches nothing. unknown is matched as a literal value too: it matches only a CVE whose stored severity is the text unknown. A CVE with no severity matches no value, so this filter cannot select CVEs without one. Empty = no filter. */
                 severity?: string[];
-                /** @description Filter CVEs modified on or after this date (ISO 8601); empty = no filter */
+                /** @description Keep CVEs whose date_modified is at or after this point. A date (YYYY-MM-DD) means 00:00:00 UTC on that day, so the whole day is included. An RFC 3339 timestamp with a UTC offset (2026-12-01T12:00:00Z or 2026-12-01T07:00:00-05:00, fractional seconds allowed) means that instant, included. A value that parses as neither a date nor an RFC 3339 timestamp is refused with 422 at query.date_from. Empty = no filter. */
                 date_from?: string;
-                /** @description Filter CVEs modified on or before this date (ISO 8601); empty = no filter */
+                /** @description Keep CVEs whose date_modified is at or before this point. A date (YYYY-MM-DD) covers that whole UTC day: CVEs modified before 00:00:00 UTC on the next day. An RFC 3339 timestamp with a UTC offset (2026-12-01T12:00:00Z or 2026-12-01T07:00:00-05:00, fractional seconds allowed) means that instant, included. A value that parses as neither a date nor an RFC 3339 timestamp is refused with 422 at query.date_to. Empty = no filter. */
                 date_to?: string;
                 /** @description Filter by CWE ID (e.g. CWE-79); empty = no filter */
                 cwe_id?: string;
                 /** @description Filter by affected package ecosystem, using OSV's names; a name without a release matches every release; empty = no filter */
                 ecosystem?: string;
-                /** @description Filter by affected package name (requires ecosystem); empty = no filter */
+                /** @description Filter by affected package name within ecosystem. ecosystem is required with it: package_name alone is refused with 422. Empty = no filter. */
                 package_name?: string;
                 /** @description Filter by CISA KEV status: 'true', 'false', or empty for no filter */
                 in_cisa_kev?: string;
                 /** @description Filter by exploit availability: 'true', 'false', or empty for no filter */
                 exploit_available?: string;
-                /** @description Opaque pagination cursor returned in the previous response */
+                /** @description Filter by known ransomware campaign use recorded in CISA KEV: 'true', 'false' (includes CVEs not in KEV), or empty for no filter */
+                kev_ransomware_use?: string;
+                /** @description Filter CVEs added to CISA KEV on or after this date (YYYY-MM-DD, read as 00:00 UTC); excludes CVEs not in KEV; empty = no filter */
+                kev_added_since?: string;
+                /** @description Keep CVEs whose CVSS base score is at least this number, from 0 to 10. The score compared is the CVSS v4 score where the CVE has one and the CVSS v3 score otherwise; a CVE with neither does not match. A hexadecimal value such as 0x1p-2 is refused. Empty = no filter. */
+                cvss_min?: string;
+                /** @description Keep CVEs whose CVSS base score is at most this number, from 0 to 10. The score compared is the CVSS v4 score where the CVE has one and the CVSS v3 score otherwise; a CVE with neither does not match. A hexadecimal value such as 0x1p-2 is refused. Empty = no filter. */
+                cvss_max?: string;
+                /** @description Keep CVEs whose EPSS score is at least this number, a probability from 0 to 1 (0.05 means 5 percent; a percentage such as 5 is refused). A CVE with no EPSS score does not match. A hexadecimal value such as 0x1p-2 is refused. Empty = no filter. */
+                epss_min?: string;
+                /** @description Keep CVEs whose EPSS score is at most this number, a probability from 0 to 1 (0.05 means 5 percent; a percentage such as 5 is refused). A CVE with no EPSS score does not match. A hexadecimal value such as 0x1p-2 is refused. Empty = no filter. */
+                epss_max?: string;
+                /** @description Opaque pagination cursor returned in the previous response. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; search again from the first page. */
                 cursor?: string;
                 /** @description Page size (max 100) */
                 limit?: number;
@@ -5637,6 +6473,53 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ListCVEsBody"];
+                };
+            };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A cursor the server cannot decode answers with problem type urn:cvert:error:invalid_cursor: list again from the first page, without cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. A browser session whose user must change their password first gets problem type password_change_required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Validation failed. No problem type. errors, when present, names a location and a defect for each entry; it can be absent, and it can name only the first defect found (a whole-list replace stops at its first invalid item). Fix what it names, and expect that the next request can be refused for another defect. Answered for a filter value that does not parse or is out of range, package_name without ecosystem, an unknown ecosystem, and a limit outside 1 to 100. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the caller's bucket for the /cves routes is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds. An API key spends from a bucket shared by its org's keys, the size of the org's rate limit (whoami's org.rate_limit) and separate from it; a browser session spends from its user's. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -5671,6 +6554,141 @@ export interface operations {
                     "application/json": components["schemas"]["CVEDetail"];
                 };
             };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. A browser session whose user must change their password first gets problem type password_change_required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not found: no CVE with this ID is held. No problem type. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the caller's bucket for the /cves routes is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds. An API key spends from a bucket shared by its org's keys, the size of the org's rate limit (whoami's org.rate_limit) and separate from it; a browser session spends from its user's. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-cve-fix-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description CVE identifier (e.g. CVE-2024-12345) */
+                cve_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CVEFixStatus"];
+                };
+            };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. A browser session whose user must change their password first gets problem type password_change_required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not found: no CVE with this ID is held. No problem type. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Validation failed: the CVE ID path segment is empty (such as /cves//sources), at path.cve_id. No problem type. Send a CVE ID. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the caller's bucket for the /cves routes is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds. An API key spends from a bucket shared by its org's keys, the size of the org's rate limit (whoami's org.rate_limit) and separate from it; a browser session spends from its user's. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
             /** @description Error */
             default: {
                 headers: {
@@ -5701,6 +6719,62 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GetCVESourcesBody"];
+                };
+            };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. A browser session whose user must change their password first gets problem type password_change_required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not found: no CVE with this ID is held. No problem type. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Validation failed: the CVE ID path segment is empty (such as /cves//sources), at path.cve_id. No problem type. Send a CVE ID. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the caller's bucket for the /cves routes is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds. An API key spends from a bucket shared by its org's keys, the size of the org's rate limit (whoami's org.rate_limit) and separate from it; a browser session spends from its user's. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -5895,15 +6969,15 @@ export interface operations {
                 rule_id?: string;
                 /** @description Filter by CVE ID */
                 cve_id?: string;
-                /** @description Filter by last match state */
-                last_match_state?: string;
-                /** @description Filter events since timestamp (RFC3339) */
+                /** @description true: only open events; false: only resolved ones. Any other value, an empty one or a repeated parameter answers 400. In the feed, a poller that must see resolves does not set it. */
+                last_match_state?: "true" | "false";
+                /** @description RFC3339 time: only events whose last fire (last_fired_at) is at or after it. A resolve does not change last_fired_at, so in the feed since can hide a recent resolve of an event that last fired before it. */
                 since?: string;
-                /** @description Pagination cursor for the default, descending order: the next_cursor of the previous page. */
+                /** @description Pagination cursor for the default, descending order: the next_cursor of the previous page. An empty value is treated as absent. Only a non-empty value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor. */
                 cursor?: string;
                 /** @description desc (default): newest first by first fire, paged with cursor. asc: feed order, for polling, paged with after. */
                 order?: "desc" | "asc";
-                /** @description With order=asc: the next_cursor of the previous response. Omit to start from the oldest event. */
+                /** @description With order=asc: the next_cursor of the previous response, kept with the same filters. Omit it, or send it empty, to start from the beginning of the feed. Only a non-empty value the server cannot decode, or one of another cursor format version, answers 400 with problem type urn:cvert:error:invalid_cursor: the stored position is unusable, so start again without after and reconcile by event id. */
                 after?: string;
                 /** @description Events per page; at most 100 with expand=rule. */
                 limit?: number;
@@ -5928,6 +7002,44 @@ export interface operations {
                     "application/json": components["schemas"]["SpecListAlertEventsOutputBody"];
                 };
             };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. So is an invalid filter, order, expand or limit (at most 1000, and at most 100 with expand=rule), after with the default order, and cursor with order=asc. A cursor or after value the server cannot decode answers with problem type urn:cvert:error:invalid_cursor: a feed poller starts again without after and reconciles what it holds by event id; a list in the default order lists again without cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
             /** @description Error */
             default: {
                 headers: {
@@ -5942,10 +7054,12 @@ export interface operations {
     "list-alert-rules": {
         parameters: {
             query?: {
-                /** @description Filter by status */
-                status?: string;
-                /** @description Pagination cursor */
+                /** @description Only rules with this status. Any other value, an empty one or a repeated parameter answers 400. */
+                status?: "draft" | "activating" | "active" | "error" | "disabled";
+                /** @description Pagination cursor: the next_cursor of the previous page. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; list again from the first page. */
                 cursor?: string;
+                /** @description Rules per page, from 1 to 20. Absent, or given once with an empty value (?limit=), it is the largest size. A value outside that range, one that is not an integer, or a repeated limit answers 422 at query.limit. next_cursor is present only when another entry follows the page. */
+                limit?: number;
             };
             header?: never;
             path: {
@@ -5963,6 +7077,53 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SpecListAlertRulesOutputBody"];
+                };
+            };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. So is an invalid status filter. A cursor the server cannot decode answers with problem type urn:cvert:error:invalid_cursor: list again from the first page, without cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. Problem type urn:cvert:error:key_scope: the key's scope does not allow this operation (a watch-scoped key outside its allow-list); use a full-scope key. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Validation failed: limit outside its range, not an integer, or repeated (at query.limit). No problem type. Fix the request. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -6023,6 +7184,109 @@ export interface operations {
             };
         };
     };
+    "dry-run-unsaved-alert-rule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization ID */
+                org_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DryRunRuleBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DryRunResponse"];
+                };
+            };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. Problem type urn:cvert:error:key_scope: the key's scope does not allow this operation (a watch-scoped key outside its allow-list); use a full-scope key. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description The request body is larger than the 1 MiB request limit. No problem type. Send a smaller body. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Validation failed. No problem type. errors, when present, names a location and a defect for each entry; it can be absent, and it can name only the first defect found (a whole-list replace stops at its first invalid item). Fix what it names, and expect that the next request can be refused for another defect. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Service unavailable, three kinds; only the first is worth resending unchanged. Problem type urn:cvert:error:dry_run_busy, with Retry-After: every dry-run slot of the server is in use; wait the Retry-After seconds and send the same request. Problem type urn:cvert:error:dry_run_time_limit, with no Retry-After: a dry-run query ran past its time limit; narrow the rule or the look-back before sending again. No problem type and no Retry-After: this server cannot run dry-runs (alert evaluation is not configured); do not retry. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "validate-alert-rule": {
         parameters: {
             query?: never;
@@ -6046,6 +7310,62 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ValidateRuleResponse"];
+                };
+            };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. Problem type urn:cvert:error:key_scope: the key's scope does not allow this operation (a watch-scoped key outside its allow-list); use a full-scope key. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description The request body is larger than the 1 MiB request limit. No problem type. Send a smaller body. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Validation failed. No problem type. errors, when present, names a location and a defect for each entry; it can be absent, and it can name only the first defect found (a whole-list replace stops at its first invalid item). Fix what it names, and expect that the next request can be refused for another defect. Answered for an unknown member of the body; a rule that is not valid is answered in the 200 with valid false. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -6277,7 +7597,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DryRunOptionsBody"];
+            };
+        };
         responses: {
             /** @description OK */
             200: {
@@ -6286,6 +7610,82 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DryRunResponse"];
+                };
+            };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. Problem type urn:cvert:error:key_scope: the key's scope does not allow this operation (a watch-scoped key outside its allow-list); use a full-scope key. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not found: the resource does not exist in the org, or has been deleted. No problem type. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description The request body is larger than the 1 MiB request limit. No problem type. Send a smaller body. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Validation failed. No problem type. errors, when present, names a location and a defect for each entry; it can be absent, and it can name only the first defect found (a whole-list replace stops at its first invalid item). Fix what it names, and expect that the next request can be refused for another defect. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Service unavailable, three kinds; only the first is worth resending unchanged. Problem type urn:cvert:error:dry_run_busy, with Retry-After: every dry-run slot of the server is in use; wait the Retry-After seconds and send the same request. Problem type urn:cvert:error:dry_run_time_limit, with no Retry-After: a dry-run query ran past its time limit; narrow the rule or the look-back before sending again. No problem type and no Retry-After: this server cannot run dry-runs (alert evaluation is not configured); do not retry. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -6709,6 +8109,15 @@ export interface operations {
                     "application/json": components["schemas"]["TestChannelResult"];
                 };
             };
+            /** @description The test notification was not delivered; error says why */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestChannelResult"];
+                };
+            };
             /** @description Error */
             default: {
                 headers: {
@@ -6744,6 +8153,73 @@ export interface operations {
                     "application/json": components["schemas"]["CheckResults"];
                 };
             };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description The request body is larger than the 1 MiB request limit. No problem type. Send a smaller body. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Validation failed. Problem type urn:cvert:error:candidate_limit_exceeded: the request reads more candidate rows, or more bytes of row data, than one request may; split the items over several requests. A request of one item that is still refused cannot be answered by this server: stop sending that item and report it. No problem type: an empty or oversized items list, an epss_threshold out of range, or an unknown member; each errors entry names the location. An item that is not a valid component is not a 422: it is answered in the 200 with status invalid. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Service unavailable, two kinds. Problem type urn:cvert:error:check_busy, with Retry-After: every version check slot of the server is in use; the body was read and parsed, but no candidate rows were read; wait the Retry-After seconds and send the same request. Problem type urn:cvert:error:check_time_limit, with no Retry-After: the check did not finish within its time limit, or the request was cancelled, and nothing was answered; split the items over several requests rather than sending the same request again. A request of one item that still runs past the limit leaves that item unanswered in this run (a temporary database delay or a cancellation can cause it): stop sending that item and report it. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
             /** @description Error */
             default: {
                 headers: {
@@ -6763,7 +8239,7 @@ export interface operations {
                 /** @description Filter by channel ID */
                 channel_id?: string;
                 /** @description Filter by status */
-                status?: string;
+                status?: "pending" | "processing" | "succeeded" | "failed" | "cancelled";
                 /** @description Pagination cursor */
                 cursor?: string;
                 /** @description Max items per page (1-200, default 50) */
@@ -7231,7 +8707,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InvitationEntry"];
+                    "application/json": components["schemas"]["MailedInvitation"];
                 };
             };
             /** @description Error */
@@ -7297,7 +8773,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InvitationEntry"];
+                    "application/json": components["schemas"]["MailedInvitation"];
                 };
             };
             /** @description Error */
@@ -8232,7 +9708,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SpecPutSSODomainsOutputBody"];
+                    "application/json": components["schemas"]["SsoDomainsResponse"];
                 };
             };
             /** @description Error */
@@ -8246,7 +9722,41 @@ export interface operations {
             };
         };
     };
-    "link-sso-identity": {
+    "verify-sso-domain": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization ID */
+                org_id: string;
+                /** @description Email domain of the connection */
+                domain: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SsoDomain"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-sso-link": {
         parameters: {
             query?: never;
             header?: never;
@@ -8258,14 +9768,50 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Found */
-            302: {
+            /** @description OK */
+            200: {
                 headers: {
-                    Location?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    "text/html": string;
+                    "application/json": components["schemas"]["SsoLinkPageResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "start-sso-link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization ID */
+                org_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartSSOLinkBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StartSSOLinkResponse"];
                 };
             };
             /** @description Error */
@@ -8545,8 +10091,10 @@ export interface operations {
     "list-watchlists": {
         parameters: {
             query?: {
-                /** @description Pagination cursor */
+                /** @description Pagination cursor: the next_cursor of the previous page. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; list again from the first page. */
                 cursor?: string;
+                /** @description Watchlists per page, from 1 to 20. Absent, or given once with an empty value (?limit=), it is the largest size. A value outside that range, one that is not an integer, or a repeated limit answers 422 at query.limit. next_cursor is present only when another entry follows the page. */
+                limit?: number;
             };
             header?: never;
             path: {
@@ -8564,6 +10112,53 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SpecListWatchlistsOutputBody"];
+                };
+            };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A cursor the server cannot decode answers with problem type urn:cvert:error:invalid_cursor: list again from the first page, without cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Validation failed: limit outside its range, not an integer, or repeated (at query.limit). No problem type. Fix the request. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -8635,6 +10230,53 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WatchlistEntry"];
+                };
+            };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not found: the resource does not exist in the org, or has been deleted. No problem type. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -8718,13 +10360,118 @@ export interface operations {
             };
         };
     };
+    "replace-watchlist-cve-items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization ID */
+                org_id: string;
+                /** @description Watchlist ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplaceWatchlistCVEItemsBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WatchlistItemsReplaced"];
+                };
+            };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not found: the resource does not exist in the org, or has been deleted. No problem type. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description The request body is larger than the 1 MiB request limit. No problem type. Send a smaller body. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Validation failed. No problem type. errors, when present, names a location and a defect for each entry; it can be absent, and it can name only the first defect found (a whole-list replace stops at its first invalid item). Fix what it names, and expect that the next request can be refused for another defect. Answered for a missing or null cve_ids, more than 10000 IDs, an ID that is not a CVE identifier, and an unknown member; nothing is changed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "list-watchlist-items": {
         parameters: {
             query?: {
-                /** @description Filter by item type */
-                item_type?: string;
-                /** @description Pagination cursor */
+                /** @description List only items of this type. Give it at most once: an empty, repeated or unknown value is refused with 400. */
+                item_type?: "package" | "cpe" | "cve";
+                /** @description Pagination cursor: the next_cursor of the previous page. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; list again from the first page. */
                 cursor?: string;
+                /** @description Items per page, from 1 to 50. Absent, or given once with an empty value (?limit=), it is the largest size. A value outside that range, one that is not an integer, or a repeated limit answers 422 at query.limit. next_cursor is present only when another entry follows the page. */
+                limit?: number;
             };
             header?: never;
             path: {
@@ -8744,6 +10491,62 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SpecListWatchlistItemsOutputBody"];
+                };
+            };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. So is an empty, repeated or unknown item_type. A cursor the server cannot decode answers with problem type urn:cvert:error:invalid_cursor: list again from the first page, without cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not found: the resource does not exist in the org, or has been deleted. No problem type. An empty item list is never the answer for a deleted watchlist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Validation failed: limit outside its range, not an integer, or repeated (at query.limit). No problem type. Fix the request. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -8782,6 +10585,80 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WatchlistItemsReplaced"];
+                };
+            };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not found: the resource does not exist in the org, or has been deleted. No problem type. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Conflict: the items name the same package (ecosystem and package_name) more than once with different namespaces. No problem type. Send each package once. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description The request body is larger than the 1 MiB request limit. No problem type. Send a smaller body. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Validation failed. No problem type. errors, when present, names a location and a defect for each entry; it can be absent, and it can name only the first defect found (a whole-list replace stops at its first invalid item). Fix what it names, and expect that the next request can be refused for another defect. Answered for a missing items, more than 10000 items, an invalid item, a field of another item type, and an unknown member; nothing is changed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -8823,6 +10700,80 @@ export interface operations {
                     "application/json": components["schemas"]["WatchlistItemEntry"];
                 };
             };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not found: the resource does not exist in the org, or has been deleted. No problem type. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Conflict. Problem type urn:cvert:error:watchlist_item_exists: an identical item is already on the watchlist; treat the item as present. No problem type: the package is on the watchlist with a different namespace (the stored item is not the one requested), or the conflicting item was removed while the add ran (send the request again). Only the typed 409 means already present. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description The request body is larger than the 1 MiB request limit. No problem type. Send a smaller body. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Validation failed. No problem type. errors, when present, names a location and a defect for each entry; it can be absent, and it can name only the first defect found (a whole-list replace stops at its first invalid item). Fix what it names, and expect that the next request can be refused for another defect. Answered for a missing or invalid field of the item type, a field of another item type, and an unknown member. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
             /** @description Error */
             default: {
                 headers: {
@@ -8857,6 +10808,53 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not found: the resource does not exist in the org, or has been deleted. No problem type. Answered too for an item that is not on this watchlist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
             /** @description Error */
             default: {
                 headers: {
@@ -8884,6 +10882,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CallerIdentity"];
+                };
+            };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), a path or query that holds a null byte or is not valid UTF-8, or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. No problem type: the key's creator is no longer an active member of the key's org. A browser session whose user must change their password first gets problem type password_change_required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: a key's whoami call spends one request from its org's bucket, a session's one from its user's bucket for the /cves routes, and the bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */

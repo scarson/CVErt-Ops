@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -22,8 +24,13 @@ import (
 	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/crypto"
 	"github.com/scarson/cvert-ops/internal/secure"
+	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
+
+// testSSOEncryptionKey is the SSO_ENCRYPTION_KEY of the test servers: 64 hex
+// characters, 32 bytes. It encrypts TOTP secrets and SSO client secrets.
+const testSSOEncryptionKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 // newMFAServer creates a server with MFA config and an SSO encryption key.
 func newMFAServer(t *testing.T, db *testutil.TestDB) (*Server, *httptest.Server) {
@@ -36,7 +43,7 @@ func newMFAServer(t *testing.T, db *testutil.TestDB) (*Server, *httptest.Server)
 		MFAEmailOTPMaxPerHour:   5,
 		MFAChallengeMaxAttempts: 3,
 		MFAPendingTokenTTL:      5 * time.Minute,
-		SSOEncryptionKey:        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", // 64 hex chars = 32 bytes
+		SSOEncryptionKey:        testSSOEncryptionKey,
 	}
 	srv, err := NewServer(db.Store, cfg, ServerDeps{})
 	if err != nil {
@@ -47,6 +54,9 @@ func newMFAServer(t *testing.T, db *testutil.TestDB) (*Server, *httptest.Server)
 	t.Cleanup(srv.Close)
 	return srv, ts
 }
+
+// addMethodBody is the body with which a signed-in test user starts to add an MFA method.
+const addMethodBody = `{"current_password":"test-password-1234"}`
 
 // enrollTOTP creates a TOTP credential directly in the database for testing.
 // Returns the plaintext TOTP secret for code generation.
@@ -209,6 +219,7 @@ func TestMFAChallengeEmailOTP(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	srv, ts := newMFAServer(t, db)
+	useSharedSMTP(t, srv)
 
 	reg := doRegister(t, ctx, ts, "emailotp@example.com", "test-password-1234")
 	userID, _ := uuid.Parse(reg.UserID)
@@ -233,6 +244,50 @@ func TestMFAChallengeEmailOTP(t *testing.T) {
 
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("challenge: got %d, want 200", resp.StatusCode)
+	}
+}
+
+// TestMFAChallenge_LogRecordNamesCaller: the challenge handler validates a pending
+// token, not an access token, and its records must still carry the caller's
+// user_id. No mail server listens where this one sends, which the handler logs. It
+// replaces the default logger, so it does not run in parallel.
+func TestMFAChallenge_LogRecordNamesCaller(t *testing.T) {
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts := newMFAServer(t, db)
+	useUnreachableSMTP(srv)
+
+	const email = "emailotp-log@example.com"
+	reg := doRegister(t, ctx, ts, email, "test-password-1234")
+	userID, _ := uuid.Parse(reg.UserID)
+	enrollEmailOTP(t, ctx, srv, userID)
+
+	loginResp := doLogin(t, ctx, ts, email, "test-password-1234")
+	pendingToken := cookieValue(loginResp, "mfa_pending_token")
+	loginResp.Body.Close() //nolint:errcheck,gosec
+
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost,
+		ts.URL+"/api/v1/auth/mfa/challenge", bytes.NewBufferString(`{"method":"email_otp"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(requestCookie("mfa_pending_token", pendingToken))
+	resp, err := ts.Client().Do(req) //nolint:gosec
+	if err != nil {
+		t.Fatalf("challenge request: %v", err)
+	}
+	defer resp.Body.Close() //nolint:errcheck,gosec
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("challenge: got %d, want 500", resp.StatusCode)
+	}
+
+	var failures int
+	for _, record := range logs.JSONRecords(t, "user_id", reg.UserID) {
+		if record["msg"] == "mfa-challenge: send email" {
+			failures++
+		}
+	}
+	if failures != 1 {
+		t.Errorf("failed sends carrying user_id %s = %d, want 1; logs:\n%s", reg.UserID, failures, logs.String())
 	}
 }
 
@@ -342,6 +397,52 @@ func TestMFAVerifyTOTP(t *testing.T) {
 	}
 }
 
+// TestMFAVerify_CreatesBrowserSession verifies that completing the MFA challenge
+// signs in to a browser session that the access token's sid names and the
+// refresh token belongs to.
+func TestMFAVerify_CreatesBrowserSession(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts := newMFAServer(t, db)
+
+	reg := doRegister(t, ctx, ts, "verify-session@example.com", "test-password-1234")
+	userID := uuid.MustParse(reg.UserID)
+	secret := enrollTOTP(t, ctx, srv, userID)
+
+	loginResp := doLogin(t, ctx, ts, "verify-session@example.com", "test-password-1234")
+	pendingToken := cookieValue(loginResp, "mfa_pending_token")
+	loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	if pendingToken == "" {
+		t.Fatal("login set no mfa_pending_token cookie")
+	}
+	if n := refreshTokenRows(t, db, userID); n != 0 {
+		t.Fatalf("refresh_tokens rows before MFA completion = %d, want 0", n)
+	}
+	requireBrowserSessionRows(t, db, userID, 0, "before MFA completion")
+
+	code, err := totp.GenerateCode(secret, time.Now())
+	if err != nil {
+		t.Fatalf("generate TOTP code: %v", err)
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost,
+		ts.URL+"/api/v1/auth/mfa/verify", bytes.NewBufferString(fmt.Sprintf(`{"method":"totp","code":%q}`, code)))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(requestCookie("mfa_pending_token", pendingToken))
+	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive
+	if err != nil {
+		t.Fatalf("verify request: %v", err)
+	}
+	resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("verify TOTP: got %d, want 200", resp.StatusCode)
+	}
+
+	requireBrowserSessionRows(t, db, userID, 1, "after MFA completion")
+	requireSignInSession(t, ctx, db, srv.jwtSecret(),
+		cookieValue(resp, "access_token"), cookieValue(resp, "refresh_token"), userID)
+}
+
 func TestMFAVerifyEmailOTP(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -361,7 +462,7 @@ func TestMFAVerifyEmailOTP(t *testing.T) {
 	code := "123456"
 	codeHash := sha256Hex(code)
 	expiresAt := time.Now().Add(10 * time.Minute)
-	if err := srv.store.CreateEmailOTPChallenge(ctx, userID, codeHash, expiresAt); err != nil {
+	if err := srv.store.CreateEmailOTPChallenge(ctx, userID, codeHash, expiresAt, 5); err != nil {
 		t.Fatalf("create email OTP challenge: %v", err)
 	}
 
@@ -648,7 +749,7 @@ func TestTOTPSetup(t *testing.T) {
 	cookies := authedCookies(t, loginResp)
 	loginResp.Body.Close() //nolint:errcheck,gosec
 
-	req := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/totp/setup", "", cookies)
+	req := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/totp/setup", addMethodBody, cookies)
 	resp, err := ts.Client().Do(req) //nolint:gosec
 	if err != nil {
 		t.Fatalf("setup request: %v", err)
@@ -689,7 +790,7 @@ func TestTOTPConfirm(t *testing.T) {
 	loginResp.Body.Close() //nolint:errcheck,gosec
 
 	// Call setup to get enrollment token.
-	setupReq := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/totp/setup", "", cookies)
+	setupReq := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/totp/setup", addMethodBody, cookies)
 	setupResp, err := ts.Client().Do(setupReq) //nolint:gosec
 	if err != nil {
 		t.Fatalf("setup: %v", err)
@@ -746,7 +847,7 @@ func TestTOTPConfirmWrongCode(t *testing.T) {
 	loginResp.Body.Close() //nolint:errcheck,gosec
 
 	// Call setup.
-	setupReq := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/totp/setup", "", cookies)
+	setupReq := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/totp/setup", addMethodBody, cookies)
 	setupResp, err := ts.Client().Do(setupReq) //nolint:gosec
 	if err != nil {
 		t.Fatalf("setup: %v", err)
@@ -781,7 +882,7 @@ func TestTOTPConfirmWrongLengthCode(t *testing.T) {
 	cookies := authedCookies(t, loginResp)
 	loginResp.Body.Close() //nolint:errcheck,gosec
 
-	setupReq := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/totp/setup", "", cookies)
+	setupReq := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/totp/setup", addMethodBody, cookies)
 	setupResp, err := ts.Client().Do(setupReq) //nolint:gosec
 	if err != nil {
 		t.Fatalf("setup: %v", err)
@@ -861,7 +962,7 @@ func TestTOTPDoubleEnrollment(t *testing.T) {
 	verifyResp.Body.Close() //nolint:errcheck,gosec
 
 	// Now try to set up TOTP again — should get 409.
-	setupReq := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/totp/setup", "", cookies)
+	setupReq := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/totp/setup", addMethodBody, cookies)
 	setupResp, err := ts.Client().Do(setupReq) //nolint:gosec
 	if err != nil {
 		t.Fatalf("setup: %v", err)
@@ -888,7 +989,7 @@ func TestTOTPConfirmDecryptsWithPreviousKey(t *testing.T) {
 	loginResp.Body.Close() //nolint:errcheck,gosec
 
 	// Call setup — enrollment token's SecretEnc is encrypted with oldKey.
-	setupReq := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/totp/setup", "", cookies)
+	setupReq := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/totp/setup", addMethodBody, cookies)
 	setupResp, err := ts.Client().Do(setupReq) //nolint:gosec
 	if err != nil {
 		t.Fatalf("setup: %v", err)
@@ -945,14 +1046,15 @@ func TestEmailOTPSetup(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newMFAServer(t, db)
+	srv, ts := newMFAServer(t, db)
+	useSharedSMTP(t, srv)
 
 	doRegister(t, ctx, ts, "email-setup@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "email-setup@example.com", "test-password-1234")
 	cookies := authedCookies(t, loginResp)
 	loginResp.Body.Close() //nolint:errcheck,gosec
 
-	req := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/email-otp/setup", "", cookies)
+	req := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/email-otp/setup", addMethodBody, cookies)
 	resp, err := ts.Client().Do(req) //nolint:gosec
 	if err != nil {
 		t.Fatalf("setup: %v", err)
@@ -975,7 +1077,7 @@ func TestEnrollmentCookie_Path(t *testing.T) {
 	cookies := authedCookies(t, loginResp)
 	loginResp.Body.Close() //nolint:errcheck,gosec
 
-	req := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/totp/setup", "", cookies)
+	req := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/totp/setup", addMethodBody, cookies)
 	resp, err := ts.Client().Do(req) //nolint:gosec
 	if err != nil {
 		t.Fatalf("setup request: %v", err)
@@ -1007,6 +1109,7 @@ func TestEmailOTPSetup_ReissuesPendingTokenTTL(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	srv, ts := newMFAServer(t, db)
+	useSharedSMTP(t, srv)
 
 	reg := doRegister(t, ctx, ts, "email-reissue@example.com", "test-password-1234")
 	userID, err := uuid.Parse(reg.UserID)
@@ -1052,6 +1155,7 @@ func TestEmailOTPConfirm(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	srv, ts := newMFAServer(t, db)
+	useSharedSMTP(t, srv)
 
 	reg := doRegister(t, ctx, ts, "email-confirm@example.com", "test-password-1234")
 	userID, _ := uuid.Parse(reg.UserID)
@@ -1060,7 +1164,7 @@ func TestEmailOTPConfirm(t *testing.T) {
 	loginResp.Body.Close() //nolint:errcheck,gosec
 
 	// Call setup (this creates an OTP challenge in DB).
-	setupReq := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/email-otp/setup", "", cookies)
+	setupReq := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/email-otp/setup", addMethodBody, cookies)
 	setupResp, err := ts.Client().Do(setupReq) //nolint:gosec
 	if err != nil {
 		t.Fatalf("setup: %v", err)
@@ -1072,7 +1176,7 @@ func TestEmailOTPConfirm(t *testing.T) {
 	code := "654321"
 	codeHash := sha256Hex(code)
 	expiresAt := time.Now().Add(10 * time.Minute)
-	if err := srv.store.CreateEmailOTPChallenge(ctx, userID, codeHash, expiresAt); err != nil {
+	if err := srv.store.CreateEmailOTPChallenge(ctx, userID, codeHash, expiresAt, 5); err != nil {
 		t.Fatalf("create challenge: %v", err)
 	}
 
@@ -1119,7 +1223,7 @@ func TestEmailOTPAlreadyEnrolled(t *testing.T) {
 	// Create a challenge and verify email OTP to get access token.
 	otpCode := "111222"
 	codeHash := sha256Hex(otpCode)
-	if err := srv.store.CreateEmailOTPChallenge(ctx, userID, codeHash, time.Now().Add(10*time.Minute)); err != nil {
+	if err := srv.store.CreateEmailOTPChallenge(ctx, userID, codeHash, time.Now().Add(10*time.Minute), 5); err != nil {
 		t.Fatalf("create challenge: %v", err)
 	}
 	verifyBody := fmt.Sprintf(`{"method":"email_otp","code":%q}`, otpCode)
@@ -1135,7 +1239,7 @@ func TestEmailOTPAlreadyEnrolled(t *testing.T) {
 	verifyResp.Body.Close() //nolint:errcheck,gosec
 
 	// Try to set up email OTP again — should get 409.
-	setupReq := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/email-otp/setup", "", cookies)
+	setupReq := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/email-otp/setup", addMethodBody, cookies)
 	setupResp, err := ts.Client().Do(setupReq) //nolint:gosec
 	if err != nil {
 		t.Fatalf("setup: %v", err)
@@ -1563,7 +1667,7 @@ func TestRememberDeviceOrgDisallowed(t *testing.T) {
 	secret := enrollTOTP(t, ctx, srv, userID)
 
 	// Disable remember-device for the org.
-	if _, err := srv.store.UpdateOrgMFASettings(ctx, orgID, false, false, 30); err != nil {
+	if _, _, err := srv.store.UpdateOrgMFASettings(ctx, orgID, testutil.SetMFASettings(false, false, 30)); err != nil {
 		t.Fatalf("update org settings: %v", err)
 	}
 
@@ -1598,6 +1702,93 @@ func TestRememberDeviceOrgDisallowed(t *testing.T) {
 	}
 }
 
+// loginWithDeviceToken signs in with a password and a remember-device cookie.
+// Caller must close resp.Body.
+func loginWithDeviceToken(t *testing.T, ctx context.Context, ts *httptest.Server, email, password, deviceToken string) *http.Response {
+	t.Helper()
+	body := fmt.Sprintf(`{"email":%q,"password":%q}`, email, password)
+	req := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/login", body,
+		[]*http.Cookie{requestCookie("mfa_device_token", deviceToken)})
+	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
+	if err != nil {
+		t.Fatalf("login with device token: %v", err)
+	}
+	return resp
+}
+
+// requireMFAChallengePending fails the test unless the sign-in waits for an MFA code.
+func requireMFAChallengePending(t *testing.T, resp *http.Response) {
+	t.Helper()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login: got %d, want 200", resp.StatusCode)
+	}
+	if cookieValue(resp, "access_token") != "" {
+		t.Error("login set an access_token cookie, want the MFA challenge first")
+	}
+	if cookieValue(resp, "mfa_pending_token") == "" {
+		t.Error("login set no mfa_pending_token cookie, want the MFA challenge pending")
+	}
+}
+
+// An org that stops allowing remembered devices ends the ones already remembered.
+func TestRememberDevice_OrgDisallowsAfterIssue(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts, ew := newMFAServerWithEvents(t, db)
+
+	const email, password = "remember-then-disallow@example.com", "test-password-1234"
+	reg := doRegister(t, ctx, ts, email, password)
+	userID, orgID := uuid.MustParse(reg.UserID), uuid.MustParse(reg.OrgID)
+	enrollTOTP(t, ctx, srv, userID)
+	const deviceToken = "device-token-issued-while-allowed" //nolint:gosec // G101: test token
+	if err := db.CreateRememberDeviceToken(ctx, userID, 1, sha256Hex(deviceToken), time.Now().Add(30*24*time.Hour)); err != nil {
+		t.Fatalf("CreateRememberDeviceToken: %v", err)
+	}
+	if _, _, err := db.UpdateOrgMFASettings(ctx, orgID, testutil.SetMFASettings(false, false, 30)); err != nil {
+		t.Fatalf("UpdateOrgMFASettings: %v", err)
+	}
+
+	resp := loginWithDeviceToken(t, ctx, ts, email, password, deviceToken)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	requireMFAChallengePending(t, resp)
+	if events := flushAndQueryEvents(t, ew, db, secure.EventMFARememberDeviceUsed); len(events) != 0 {
+		t.Errorf("%s events = %v, want none", secure.EventMFARememberDeviceUsed, events)
+	}
+}
+
+// A remember-device policy that cannot be read requires the MFA challenge. Not
+// parallel: it replaces the default logger to check the warning the handler logs.
+func TestRememberDevice_UnreadablePolicyRequiresMFA(t *testing.T) {
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts := newMFAServer(t, db)
+
+	const email, password = "remember-unreadable@example.com", "test-password-1234"
+	reg := doRegister(t, ctx, ts, email, password)
+	userID := uuid.MustParse(reg.UserID)
+	enrollTOTP(t, ctx, srv, userID)
+	const deviceToken = "device-token-unreadable-policy" //nolint:gosec // G101: test token
+	if err := db.CreateRememberDeviceToken(ctx, userID, 1, sha256Hex(deviceToken), time.Now().Add(30*24*time.Hour)); err != nil {
+		t.Fatalf("CreateRememberDeviceToken: %v", err)
+	}
+	if _, err := db.DB().ExecContext(ctx,
+		"ALTER TABLE organizations RENAME COLUMN mfa_remember_device_days TO test_hidden_days"); err != nil {
+		t.Fatalf("hide policy column: %v", err)
+	}
+
+	resp := loginWithDeviceToken(t, ctx, ts, email, password, deviceToken)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	requireMFAChallengePending(t, resp)
+
+	records := logRecordsWithPrefix(t, logs, "sign-in: check device token")
+	if len(records) != 1 || records[0]["level"] != "WARN" ||
+		!strings.Contains(fmt.Sprint(records[0]["error"]), "mfa_remember_device_days") {
+		t.Errorf("log records = %v, want one warning naming the unreadable policy", records)
+	}
+}
+
 func TestRememberDeviceInvalidatedOnPasswordChange(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -1610,7 +1801,7 @@ func TestRememberDeviceInvalidatedOnPasswordChange(t *testing.T) {
 
 	// Create a device token directly in the DB.
 	tokenHash := sha256Hex("fake-device-token-123")
-	if err := srv.store.CreateRememberDeviceToken(ctx, userID, tokenHash, time.Now().Add(30*24*time.Hour)); err != nil {
+	if err := srv.store.CreateRememberDeviceToken(ctx, userID, 1, tokenHash, time.Now().Add(30*24*time.Hour)); err != nil {
 		t.Fatalf("create device token: %v", err)
 	}
 
@@ -1648,6 +1839,39 @@ func TestRememberDeviceInvalidatedOnPasswordChange(t *testing.T) {
 	}
 	if valid {
 		t.Error("device token should be invalidated after password change")
+	}
+}
+
+// The remember-device cookie's path is /api/v1/auth, which covers the sign-in
+// routes under it: password sign-in and the GitHub, Google and OIDC callbacks.
+func TestRememberDeviceCookie_Path(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts := newMFAServer(t, db)
+
+	reg := doRegister(t, ctx, ts, "remember-path@example.com", "test-password-1234")
+	user, err := db.GetUserByID(ctx, uuid.MustParse(reg.UserID))
+	if err != nil || user == nil {
+		t.Fatalf("GetUserByID: user=%v err=%v", user, err)
+	}
+
+	setCookie, err := srv.issueRememberDeviceToken(ctx, user)
+	if err != nil {
+		t.Fatalf("issueRememberDeviceToken: %v", err)
+	}
+	if setCookie == "" {
+		t.Fatal("no mfa_device_token cookie issued; the registered user's org should allow remember-device")
+	}
+	cookie, err := http.ParseSetCookie(setCookie)
+	if err != nil {
+		t.Fatalf("parse Set-Cookie %q: %v", setCookie, err)
+	}
+	if cookie.Name != "mfa_device_token" {
+		t.Fatalf("cookie name = %q, want mfa_device_token", cookie.Name)
+	}
+	if cookie.Path != "/api/v1/auth" {
+		t.Errorf("mfa_device_token path = %q, want /api/v1/auth", cookie.Path)
 	}
 }
 
@@ -1778,11 +2002,75 @@ func TestEnrollment_RejectsStaleTokenVersion(t *testing.T) {
 	}
 }
 
+// TestEnrollment_StepEndsWithTheFirstMethod begins two sign-ins that must enroll a method.
+// The first enrolls one. The second then has no enrollment step left, whether it had already
+// started a set-up or not: its user signs in again and answers the MFA challenge.
+func TestEnrollment_StepEndsWithTheFirstMethod(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts := newMFAServer(t, db)
+	useSharedSMTP(t, srv)
+	const email, password = "one-enrollment@example.com", "test-password-1234"
+	reg := doRegister(t, ctx, ts, email, password)
+	userID := uuid.MustParse(reg.UserID)
+	access := fullSessionCookies(t, ctx, ts, email, password)
+	requireMFAForOrg(t, ctx, db, reg.OrgID)
+	first := pendingCookie(t, ctx, ts, email, password)
+	second := pendingCookie(t, ctx, ts, email, password)
+
+	started := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/email-otp/setup", "", []*http.Cookie{second})
+	started.Body.Close() //nolint:errcheck,gosec // G104
+	if started.StatusCode != http.StatusOK {
+		t.Fatalf("email setup before the first method: got %d, want 200", started.StatusCode)
+	}
+	emailCode := knownEmailCode(t, ctx, srv, userID)
+	enrolled := confirmTOTPEnrollment(t, ctx, ts, []*http.Cookie{first})
+	enrolled.Body.Close() //nolint:errcheck,gosec // G104
+	if enrolled.StatusCode != http.StatusOK {
+		t.Fatalf("first enrollment: got %d, want 200", enrolled.StatusCode)
+	}
+	codesBefore := emailCodeCount(t, ctx, srv, userID)
+
+	for _, tc := range []struct {
+		name, path, body string
+		cookies          []*http.Cookie
+		status           int
+		problemType      string
+	}{
+		{"confirm", "email-otp/confirm", fmt.Sprintf(`{"code":%q}`, emailCode), []*http.Cookie{second}, http.StatusUnauthorized, problemTypePendingSessionInvalid},
+		{"email setup", "email-otp/setup", "", []*http.Cookie{second}, http.StatusUnauthorized, problemTypePendingSessionInvalid},
+		{"TOTP setup", "totp/setup", "", []*http.Cookie{second}, http.StatusUnauthorized, problemTypePendingSessionInvalid},
+		{"setup beside a session", "email-otp/setup", "", append([]*http.Cookie{second}, access...), http.StatusUnprocessableEntity, ""},
+	} {
+		resp := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/"+tc.path, tc.body, tc.cookies)
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close() //nolint:errcheck,gosec // G104
+		if err != nil {
+			t.Fatalf("%s: read body: %v", tc.name, err)
+		}
+		if resp.StatusCode != tc.status {
+			t.Errorf("%s: got %d %s, want %d", tc.name, resp.StatusCode, body, tc.status)
+			continue
+		}
+		if got, _, _ := problemOf(t, body); got != tc.problemType {
+			t.Errorf("%s: problem type = %q, want %q", tc.name, got, tc.problemType)
+		}
+		requireNoAuthCookies(t, resp)
+	}
+	if n := emailCodeCount(t, ctx, srv, userID); n != codesBefore {
+		t.Errorf("email codes stored = %d, want %d", n, codesBefore)
+	}
+	if creds, err := db.GetMFACredentialsByUserID(ctx, userID); err != nil || len(creds) != 1 {
+		t.Errorf("enrolled methods = %d (%v), want 1", len(creds), err)
+	}
+}
+
 // confirmTOTPEnrollment runs TOTP setup and confirm with the given cookies and
 // returns the confirm response. The caller closes the response body.
 func confirmTOTPEnrollment(t *testing.T, ctx context.Context, ts *httptest.Server, cookies []*http.Cookie) *http.Response {
 	t.Helper()
-	setupResp, err := ts.Client().Do(authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/totp/setup", "", cookies)) //nolint:gosec
+	setupResp, err := ts.Client().Do(authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/totp/setup", addMethodBody, cookies)) //nolint:gosec
 	if err != nil {
 		t.Fatalf("setup request: %v", err)
 	}
@@ -1811,59 +2099,170 @@ func confirmTOTPEnrollment(t *testing.T, ctx context.Context, ts *httptest.Serve
 	return confirmResp
 }
 
-// TestEnrollmentConfirm_IgnoresOtherUsersPendingToken verifies that enrolling
-// with one account's access token does not clear another account's
-// mfa_enrollment_required step or issue that account full tokens.
-func TestEnrollmentConfirm_IgnoresOtherUsersPendingToken(t *testing.T) {
+// TestEnrollment_RefusesAccessAndPendingTokensOfDifferentUsers verifies that
+// TOTP confirm and email OTP setup and confirm refuse a request whose access
+// token and mandated-enrollment pending token name different users, with the
+// typed 401 that tells the client to sign in again. Neither account gains a
+// credential, an email code or a token. The browser that holds the pending
+// sign-in of one user can still send another user's access cookie, for
+// example when Chrome renews a device-bound session, and enrolling either
+// account from that request would be wrong.
+//
+// The refusal expires the pending cookie, so the pending sign-in it belongs to
+// cannot block the signed-in user: the same request without it succeeds.
+//
+// TestTOTPSetup_RefusesAnotherUsersPendingToken covers TOTP setup.
+func TestEnrollment_RefusesAccessAndPendingTokensOfDifferentUsers(t *testing.T) {
 	t.Parallel()
-	db := testutil.NewTestDB(t)
-	ctx := context.Background()
-	_, ts := newMFAServer(t, db)
+	for _, tc := range []struct {
+		name string
+		// repeat is whether the test sends the request again with A's access
+		// cookie only and expects A to enroll. Email OTP setup is not repeated:
+		// it would mail a code, which these servers have no SMTP server for.
+		repeat bool
+		// send sends the enrollment request with cookies (A's access cookie,
+		// and B's pending cookie on the first send), after any step that A
+		// may do alone, and returns the response; the caller closes its body.
+		send func(t *testing.T, ctx context.Context, e mixedEnrollment, cookies []*http.Cookie) *http.Response
+	}{
+		{"totp confirm", true, func(t *testing.T, ctx context.Context, e mixedEnrollment, cookies []*http.Cookie) *http.Response {
+			t.Helper()
+			// A's own setup, with A's access cookie only, gives a valid
+			// enrollment token and code, so only the pending cookie can refuse.
+			setupResp := doSessionRequest(t, ctx, e.ts, http.MethodPost, "/api/v1/auth/mfa/totp/setup", addMethodBody, e.accessA)
+			var setup struct {
+				Secret string `json:"secret"`
+			}
+			if err := json.NewDecoder(setupResp.Body).Decode(&setup); err != nil {
+				t.Fatalf("decode TOTP setup: %v", err)
+			}
+			setupResp.Body.Close() //nolint:errcheck,gosec // G104
+			enrollToken := cookieValue(setupResp, "mfa_enroll_token")
+			if setupResp.StatusCode != http.StatusOK || enrollToken == "" {
+				t.Fatalf("A's TOTP setup: got %d (enroll cookie %q), want 200 with an enrollment cookie", setupResp.StatusCode, enrollToken)
+			}
+			code, err := totp.GenerateCode(setup.Secret, time.Now())
+			if err != nil {
+				t.Fatalf("generate TOTP code: %v", err)
+			}
+			return doSessionRequest(t, ctx, e.ts, http.MethodPost, "/api/v1/auth/mfa/totp/confirm", fmt.Sprintf(`{"code":%q}`, code),
+				append(cookies, requestCookie("mfa_enroll_token", enrollToken)))
+		}},
+		{"email otp setup", false, func(t *testing.T, ctx context.Context, e mixedEnrollment, cookies []*http.Cookie) *http.Response {
+			t.Helper()
+			return doSessionRequest(t, ctx, e.ts, http.MethodPost, "/api/v1/auth/mfa/email-otp/setup", "", cookies)
+		}},
+		{"email otp confirm", true, func(t *testing.T, ctx context.Context, e mixedEnrollment, cookies []*http.Cookie) *http.Response {
+			t.Helper()
+			// A's challenge is stored directly so the code is valid for A.
+			code := "654321"
+			if err := e.db.CreateEmailOTPChallenge(ctx, e.userA, sha256Hex(code), time.Now().Add(10*time.Minute), 5); err != nil {
+				t.Fatalf("create email OTP challenge: %v", err)
+			}
+			return doSessionRequest(t, ctx, e.ts, http.MethodPost, "/api/v1/auth/mfa/email-otp/confirm", fmt.Sprintf(`{"code":%q}`, code), cookies)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			db := testutil.NewTestDB(t)
+			ctx := context.Background()
+			_, ts := newMFAServer(t, db)
 
-	// B registers first: only the first registration returns an org to mandate MFA on.
-	regB := doRegister(t, ctx, ts, "enroll-victim@example.com", "test-password-1234")
-	userB, _ := uuid.Parse(regB.UserID)
-	orgB, err := uuid.Parse(regB.OrgID)
-	if err != nil {
-		t.Fatalf("parse B org ID %q: %v", regB.OrgID, err)
-	}
-	if _, err := db.Pool().Exec(ctx, "UPDATE organizations SET mfa_required_all = true WHERE id = $1", orgB); err != nil {
-		t.Fatalf("set mfa_required_all: %v", err)
-	}
+			// B registers first: only the first registration returns an org to mandate MFA on.
+			regB := doRegister(t, ctx, ts, "enroll-mixed-b@example.com", testPassword)
+			userB := uuid.MustParse(regB.UserID)
+			requireMFAForOrg(t, ctx, db, regB.OrgID)
+			userA := uuid.MustParse(doRegister(t, ctx, ts, "enroll-mixed-a@example.com", testPassword).UserID)
+			loginA := doLogin(t, ctx, ts, "enroll-mixed-a@example.com", testPassword)
+			accessA := authedCookies(t, loginA)
+			loginA.Body.Close() //nolint:errcheck,gosec // G104
 
-	doRegister(t, ctx, ts, "enroll-owner@example.com", "test-password-1234")
-	loginA := doLogin(t, ctx, ts, "enroll-owner@example.com", "test-password-1234")
-	accessA := authedCookies(t, loginA)
-	loginA.Body.Close() //nolint:errcheck,gosec
+			loginB := doLogin(t, ctx, ts, "enroll-mixed-b@example.com", testPassword)
+			bodyB := parseLoginBody(t, loginB)
+			pendingB := cookieValue(loginB, "mfa_pending_token")
+			loginB.Body.Close() //nolint:errcheck,gosec // G104
+			if len(bodyB.Pending) != 1 || bodyB.Pending[0] != "mfa_enrollment_required" || pendingB == "" {
+				t.Fatalf("B's login: pending = %v (pending cookie %q), want [mfa_enrollment_required] with a pending cookie", bodyB.Pending, pendingB)
+			}
 
-	loginB := doLogin(t, ctx, ts, "enroll-victim@example.com", "test-password-1234")
-	bodyB := parseLoginBody(t, loginB)
-	pendingB := cookieValue(loginB, "mfa_pending_token")
-	loginB.Body.Close() //nolint:errcheck,gosec
-	if len(bodyB.Pending) != 1 || bodyB.Pending[0] != "mfa_enrollment_required" || pendingB == "" {
-		t.Fatalf("expected pending=[mfa_enrollment_required] for B, got %v", bodyB.Pending)
-	}
+			cookies := append(append([]*http.Cookie{}, accessA...), requestCookie("mfa_pending_token", pendingB))
+			resp := tc.send(t, ctx, mixedEnrollment{ts: ts, db: db, userA: userA, accessA: accessA}, cookies)
+			defer resp.Body.Close() //nolint:errcheck,gosec // G104
 
-	cookies := append(accessA, requestCookie("mfa_pending_token", pendingB))
-	resp := confirmTOTPEnrollment(t, ctx, ts, cookies)
-	defer resp.Body.Close() //nolint:errcheck,gosec
+			if resp.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("%s with A's access cookie and B's pending cookie: got %d, want 401", tc.name, resp.StatusCode)
+			}
+			if got := problemTypeOf(t, resp); got != problemTypePendingSessionInvalid {
+				t.Errorf("problem type = %q, want %q", got, problemTypePendingSessionInvalid)
+			}
+			for _, name := range []string{"access_token", "refresh_token", "mfa_pending_token", "mfa_enroll_token"} {
+				if v := liveCookieValue(resp, name); v != "" {
+					t.Errorf("refused request set cookie %s", name)
+				}
+			}
+			if !cookieExpired(resp, "mfa_pending_token", "/api/v1/auth") {
+				t.Error("refused request did not expire the pending cookie at path /api/v1/auth")
+			}
+			for _, u := range []struct {
+				name string
+				id   uuid.UUID
+			}{{"A", userA}, {"B", userB}} {
+				creds, err := db.GetMFACredentialsByUserID(ctx, u.id)
+				if err != nil {
+					t.Fatalf("get %s credentials: %v", u.name, err)
+				}
+				if len(creds) != 0 {
+					t.Errorf("%s has %d MFA credentials after the refused request, want 0", u.name, len(creds))
+				}
+			}
+			if tc.name == "email otp setup" {
+				for _, u := range []struct {
+					name string
+					id   uuid.UUID
+				}{{"A", userA}, {"B", userB}} {
+					n, err := db.CountRecentEmailOTPChallenges(ctx, u.id, time.Now().Add(-time.Hour))
+					if err != nil {
+						t.Fatalf("count %s email OTP challenges: %v", u.name, err)
+					}
+					if n != 0 {
+						t.Errorf("%s has %d email OTP challenges after the refused setup, want 0", u.name, n)
+					}
+				}
+			}
 
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("confirm: got %d, want 200 (A's own enrollment succeeds)", resp.StatusCode)
+			if !tc.repeat {
+				return
+			}
+			again := tc.send(t, ctx, mixedEnrollment{ts: ts, db: db, userA: userA, accessA: accessA}, append([]*http.Cookie{}, accessA...))
+			again.Body.Close() //nolint:errcheck,gosec // G104
+			if again.StatusCode != http.StatusOK {
+				t.Fatalf("%s repeated without the pending cookie: got %d, want 200", tc.name, again.StatusCode)
+			}
+			for _, u := range []struct {
+				name string
+				id   uuid.UUID
+				want int
+			}{{"A", userA, 1}, {"B", userB, 0}} {
+				creds, err := db.GetMFACredentialsByUserID(ctx, u.id)
+				if err != nil {
+					t.Fatalf("get %s credentials: %v", u.name, err)
+				}
+				if len(creds) != u.want {
+					t.Errorf("%s has %d MFA credentials after the repeated request, want %d", u.name, len(creds), u.want)
+				}
+			}
+		})
 	}
-	if cookieValue(resp, "access_token") != "" {
-		t.Error("confirm issued an access token from another user's pending token")
-	}
-	if cookieValue(resp, "mfa_pending_token") != "" {
-		t.Error("confirm reissued another user's pending token")
-	}
-	credsB, err := db.GetMFACredentialsByUserID(ctx, userB)
-	if err != nil {
-		t.Fatalf("get B credentials: %v", err)
-	}
-	if len(credsB) != 0 {
-		t.Errorf("B should have no MFA credential, got %d", len(credsB))
-	}
+}
+
+// mixedEnrollment is the state an enrollment request of
+// TestEnrollment_RefusesAccessAndPendingTokensOfDifferentUsers starts from: user
+// A is signed in (accessA), and user B holds a mandated-enrollment pending sign-in.
+type mixedEnrollment struct {
+	ts      *httptest.Server
+	db      *testutil.TestDB
+	userA   uuid.UUID
+	accessA []*http.Cookie
 }
 
 // TestEnrollmentConfirm_IgnoresOutOfOrderPendingToken verifies that a pending
@@ -1909,6 +2308,7 @@ func TestEmailOTPSetup_IgnoresOtherUsersPendingToken(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	srv, ts := newMFAServer(t, db)
+	useSharedSMTP(t, srv)
 
 	doRegister(t, ctx, ts, "otp-setup-owner@example.com", "test-password-1234")
 	login := doLogin(t, ctx, ts, "otp-setup-owner@example.com", "test-password-1234")
@@ -1927,7 +2327,7 @@ func TestEmailOTPSetup_IgnoresOtherUsersPendingToken(t *testing.T) {
 	}
 
 	cookies := append(access, requestCookie("mfa_pending_token", pendingB))
-	resp, err := ts.Client().Do(authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/email-otp/setup", "", cookies)) //nolint:gosec
+	resp, err := ts.Client().Do(authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/email-otp/setup", addMethodBody, cookies)) //nolint:gosec
 	if err != nil {
 		t.Fatalf("email OTP setup: %v", err)
 	}
@@ -2199,7 +2599,7 @@ func TestTOTPConfirm_CodeCannotBeReplayedAtLogin(t *testing.T) {
 	cookies := authedCookies(t, loginResp)
 	loginResp.Body.Close() //nolint:errcheck,gosec
 
-	setupReq := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/totp/setup", "", cookies)
+	setupReq := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/totp/setup", addMethodBody, cookies)
 	setupResp, err := ts.Client().Do(setupReq) //nolint:gosec
 	if err != nil {
 		t.Fatalf("setup: %v", err)
@@ -2260,7 +2660,7 @@ func TestTOTPConfirm_CodeCannotBeReplayedAtLogin(t *testing.T) {
 	}
 }
 
-// TestTOTP_ReplayAcrossStepBoundaries drives verifyTOTP with fixed times, so the
+// TestTOTP_ReplayAcrossStepBoundaries verifies codes at fixed times, so the
 // step boundaries it exercises do not depend on when the test happens to run.
 func TestTOTP_ReplayAcrossStepBoundaries(t *testing.T) {
 	t.Parallel()
@@ -2324,12 +2724,16 @@ func TestTOTP_ReplayAcrossStepBoundaries(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: generate TOTP: %v", a.name, err)
 				}
-				got, err := srv.verifyTOTP(ctx, userID, code, time.Unix((baseStep+a.clockStep)*30+10, 0))
-				if err != nil {
-					t.Fatalf("%s: verifyTOTP: %v", a.name, err)
+				step, err := srv.matchTOTP(ctx, userID, code, time.Unix((baseStep+a.clockStep)*30+10, 0))
+				if err != nil || step == nil {
+					t.Fatalf("%s: matchTOTP = %v, %v, want the code's step", a.name, step, err)
 				}
-				if got != a.want {
-					t.Errorf("%s: verifyTOTP = %v, want %v", a.name, got, a.want)
+				got, err := srv.store.AcceptMFACode(ctx, userID, step, nil)
+				if err != nil {
+					t.Fatalf("%s: AcceptMFACode: %v", a.name, err)
+				}
+				if got.Accepted != a.want {
+					t.Errorf("%s: accepted = %v, want %v", a.name, got.Accepted, a.want)
 				}
 			}
 		})
@@ -2408,8 +2812,8 @@ func TestTOTP_ConcurrentReplay(t *testing.T) {
 	}
 }
 
-// TestTOTP_VerifyAndUpdateTOTPStep_Store tests the atomic store method directly.
-func TestTOTP_VerifyAndUpdateTOTPStep_Store(t *testing.T) {
+// TestTOTP_AcceptedStepIsUsedUp tests the atomic store method directly.
+func TestTOTP_AcceptedStepIsUsedUp(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -2420,39 +2824,39 @@ func TestTOTP_VerifyAndUpdateTOTPStep_Store(t *testing.T) {
 	enrollTOTP(t, ctx, srv, userID)
 
 	// First call with step 100 — should succeed.
-	ok, err := srv.store.VerifyAndUpdateTOTPStep(ctx, userID, 100)
+	res, err := srv.store.AcceptMFACode(ctx, userID, store.TOTPStep(100), nil)
 	if err != nil {
-		t.Fatalf("first VerifyAndUpdateTOTPStep: %v", err)
+		t.Fatalf("first AcceptMFACode: %v", err)
 	}
-	if !ok {
-		t.Fatal("expected first VerifyAndUpdateTOTPStep to return true")
+	if !res.Accepted {
+		t.Fatal("expected first AcceptMFACode to accept the step")
 	}
 
 	// Same step — should fail (replay).
-	ok, err = srv.store.VerifyAndUpdateTOTPStep(ctx, userID, 100)
+	res, err = srv.store.AcceptMFACode(ctx, userID, store.TOTPStep(100), nil)
 	if err != nil {
-		t.Fatalf("replay VerifyAndUpdateTOTPStep: %v", err)
+		t.Fatalf("replay AcceptMFACode: %v", err)
 	}
-	if ok {
-		t.Fatal("expected replay VerifyAndUpdateTOTPStep to return false")
+	if res.Accepted {
+		t.Fatal("expected replay AcceptMFACode to refuse the step")
 	}
 
 	// Lower step — should also fail.
-	ok, err = srv.store.VerifyAndUpdateTOTPStep(ctx, userID, 99)
+	res, err = srv.store.AcceptMFACode(ctx, userID, store.TOTPStep(99), nil)
 	if err != nil {
-		t.Fatalf("lower step VerifyAndUpdateTOTPStep: %v", err)
+		t.Fatalf("lower step AcceptMFACode: %v", err)
 	}
-	if ok {
-		t.Fatal("expected lower step VerifyAndUpdateTOTPStep to return false")
+	if res.Accepted {
+		t.Fatal("expected lower step AcceptMFACode to refuse the step")
 	}
 
 	// Higher step — should succeed.
-	ok, err = srv.store.VerifyAndUpdateTOTPStep(ctx, userID, 101)
+	res, err = srv.store.AcceptMFACode(ctx, userID, store.TOTPStep(101), nil)
 	if err != nil {
-		t.Fatalf("higher step VerifyAndUpdateTOTPStep: %v", err)
+		t.Fatalf("higher step AcceptMFACode: %v", err)
 	}
-	if !ok {
-		t.Fatal("expected higher step VerifyAndUpdateTOTPStep to return true")
+	if !res.Accepted {
+		t.Fatal("expected higher step AcceptMFACode to accept the step")
 	}
 }
 
@@ -2471,7 +2875,7 @@ func newMFAServerWithEvents(t *testing.T, db *testutil.TestDB) (*Server, *httpte
 		MFAEmailOTPMaxPerHour:   5,
 		MFAChallengeMaxAttempts: 3,
 		MFAPendingTokenTTL:      5 * time.Minute,
-		SSOEncryptionKey:        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		SSOEncryptionKey:        testSSOEncryptionKey,
 	}
 	ew := secure.NewEventWriter(db.Store)
 	srv, err := NewServer(db.Store, cfg, ServerDeps{EventWriter: ew})
@@ -2581,7 +2985,8 @@ func TestEmailOTPConfirm_WrongCode(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newMFAServer(t, db)
+	srv, ts := newMFAServer(t, db)
+	useSharedSMTP(t, srv)
 
 	doRegister(t, ctx, ts, "eotpwrong@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "eotpwrong@example.com", "test-password-1234")
@@ -2589,7 +2994,7 @@ func TestEmailOTPConfirm_WrongCode(t *testing.T) {
 	loginResp.Body.Close() //nolint:errcheck,gosec
 
 	// Start email OTP setup to create a challenge.
-	setupReq := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/email-otp/setup", "", cookies)
+	setupReq := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/email-otp/setup", addMethodBody, cookies)
 	setupResp, err := ts.Client().Do(setupReq) //nolint:gosec
 	if err != nil {
 		t.Fatalf("setup: %v", err)
@@ -2714,7 +3119,7 @@ func TestTOTPConfirm_CrossUserEnrollment_Rejected(t *testing.T) {
 	cookiesA := authedCookies(t, loginRespA)
 	loginRespA.Body.Close() //nolint:errcheck,gosec
 
-	setupReqA := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/totp/setup", "", cookiesA)
+	setupReqA := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/totp/setup", addMethodBody, cookiesA)
 	setupRespA, err := ts.Client().Do(setupReqA) //nolint:gosec
 	if err != nil {
 		t.Fatalf("setup A: %v", err)
@@ -2944,7 +3349,7 @@ func TestMFAMethods_RequiredReasons_MultiOrg(t *testing.T) {
 	orgAID, _ := uuid.Parse(reg.OrgID)
 
 	// Set org A mfa_required_all=true.
-	_, err := srv.store.UpdateOrgMFASettings(ctx, orgAID, true, true, 30)
+	_, _, err := srv.store.UpdateOrgMFASettings(ctx, orgAID, testutil.SetMFASettings(true, true, 30))
 	if err != nil {
 		t.Fatalf("UpdateOrgMFASettings A: %v", err)
 	}
@@ -3017,7 +3422,7 @@ func TestMFAMethods_RequiredReasons_SiteAdmin(t *testing.T) {
 		MFAEmailOTPMaxPerHour:   5,
 		MFAChallengeMaxAttempts: 3,
 		MFAPendingTokenTTL:      5 * time.Minute,
-		SSOEncryptionKey:        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		SSOEncryptionKey:        testSSOEncryptionKey,
 		MFARequiredSiteAdmins:   true,
 	}
 	srv, err := NewServer(db.Store, cfg, ServerDeps{})
@@ -3167,7 +3572,7 @@ func TestMFAMethods_ExpiredAccessToken(t *testing.T) {
 	userID, _ := uuid.Parse(reg.UserID)
 
 	secret := []byte("mfa-test-secret-at-least-32-bytes")
-	expiredToken, err := auth.IssueAccessToken(secret, userID, 1, -1*time.Second)
+	expiredToken, err := auth.IssueAccessToken(secret, userID, 1, uuid.Nil, -1*time.Second)
 	if err != nil {
 		t.Fatalf("issue expired token: %v", err)
 	}
@@ -3237,6 +3642,7 @@ func TestTOTPConfirm_SecondEnrollment_NoRecoveryCodes(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	srv, ts := newMFAServer(t, db)
+	useSharedSMTP(t, srv)
 
 	reg := doRegister(t, ctx, ts, "secondenroll@example.com", "test-password-1234")
 	userID, _ := uuid.Parse(reg.UserID)
@@ -3249,31 +3655,28 @@ func TestTOTPConfirm_SecondEnrollment_NoRecoveryCodes(t *testing.T) {
 		t.Fatalf("GenerateRecoveryCodes: %v", err)
 	}
 
-	// Login (no MFA pending because methods exist but user hasn't done MFA challenge).
-	// Actually, user has email_otp enrolled so login gives pending token.
-	loginResp := doLogin(t, ctx, ts, "secondenroll@example.com", "test-password-1234")
-	cookies := loginResp.Cookies()
-	loginResp.Body.Close() //nolint:errcheck,gosec
-
-	// We need an access_token to set up TOTP. If login gave a pending token,
-	// we need to verify MFA first. Check if access_token was issued.
-	var accessCookies []*http.Cookie
-	hasAccess := false
-	for _, c := range cookies {
-		if c.Name == "access_token" && c.Value != "" {
-			hasAccess = true
-			accessCookies = []*http.Cookie{c}
-		}
+	// The user has email_otp enrolled, so sign-in leaves an MFA challenge
+	// pending. Complete it with an email code to get an access token.
+	pending := pendingCookie(t, ctx, ts, "secondenroll@example.com", "test-password-1234")
+	challengeResp := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/challenge",
+		`{"method":"email_otp"}`, []*http.Cookie{pending})
+	challengeResp.Body.Close() //nolint:errcheck,gosec
+	if challengeResp.StatusCode != http.StatusOK {
+		t.Fatalf("challenge: got %d, want 200", challengeResp.StatusCode)
 	}
-
-	if !hasAccess {
-		// User has MFA enrolled, must verify to get access token.
-		// Skip this test path as it requires completing the full email OTP flow.
-		t.Skip("email OTP verification flow needed — skipping second enrollment test")
+	// The emailed code is stored only as a hash, so the test stores a newer
+	// code it knows; verification checks the newest active code.
+	emailCode := knownEmailCode(t, ctx, srv, userID)
+	verifyResp := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/verify",
+		fmt.Sprintf(`{"method":"email_otp","code":%q}`, emailCode), []*http.Cookie{pending})
+	verifyResp.Body.Close() //nolint:errcheck,gosec
+	if verifyResp.StatusCode != http.StatusOK {
+		t.Fatalf("verify: got %d, want 200", verifyResp.StatusCode)
 	}
+	accessCookies := authedCookies(t, verifyResp)
 
 	// Start TOTP setup.
-	setupReq := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/totp/setup", "", accessCookies)
+	setupReq := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/totp/setup", addMethodBody, accessCookies)
 	setupResp, err := ts.Client().Do(setupReq) //nolint:gosec
 	if err != nil {
 		t.Fatalf("setup: %v", err)
@@ -3332,7 +3735,7 @@ func TestEmailOTPSetup_RateLimit(t *testing.T) {
 		MFAEmailOTPMaxPerHour:   2,
 		MFAChallengeMaxAttempts: 3,
 		MFAPendingTokenTTL:      5 * time.Minute,
-		SSOEncryptionKey:        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		SSOEncryptionKey:        testSSOEncryptionKey,
 	}
 	srv, err := NewServer(db.Store, cfg, ServerDeps{})
 	if err != nil {
@@ -3342,6 +3745,7 @@ func TestEmailOTPSetup_RateLimit(t *testing.T) {
 	t.Cleanup(ts.Close)
 	t.Cleanup(srv.Close)
 
+	useSharedSMTP(t, srv)
 	doRegister(t, ctx, ts, "emailrl@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "emailrl@example.com", "test-password-1234")
 	cookies := authedCookies(t, loginResp)
@@ -3349,7 +3753,7 @@ func TestEmailOTPSetup_RateLimit(t *testing.T) {
 
 	// First two calls should succeed.
 	for i := 0; i < 2; i++ {
-		req := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/email-otp/setup", "", cookies)
+		req := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/email-otp/setup", addMethodBody, cookies)
 		resp, err := ts.Client().Do(req) //nolint:gosec
 		if err != nil {
 			t.Fatalf("setup %d: %v", i+1, err)
@@ -3361,7 +3765,7 @@ func TestEmailOTPSetup_RateLimit(t *testing.T) {
 	}
 
 	// Third call should hit rate limit.
-	req := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/email-otp/setup", "", cookies)
+	req := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/email-otp/setup", addMethodBody, cookies)
 	resp, err := ts.Client().Do(req) //nolint:gosec
 	if err != nil {
 		t.Fatalf("setup 3: %v", err)
@@ -3385,7 +3789,7 @@ func TestTOTPConfirm_EmitsEnrollmentEvent(t *testing.T) {
 	loginResp.Body.Close() //nolint:errcheck,gosec
 
 	// Setup TOTP.
-	setupReq := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/totp/setup", "", cookies)
+	setupReq := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/totp/setup", addMethodBody, cookies)
 	setupResp, err := ts.Client().Do(setupReq) //nolint:gosec
 	if err != nil {
 		t.Fatalf("setup: %v", err)
@@ -3476,5 +3880,397 @@ func TestRecoveryCodeRegen_EmitsEvent(t *testing.T) {
 	events := flushAndQueryEvents(t, ew, db, secure.EventMFARecoveryCodesGenerated)
 	if len(events) == 0 {
 		t.Error("expected EventMFARecoveryCodesGenerated event")
+	}
+}
+
+// ── Disabled accounts in a pending sign-in ──────────────────────────────────
+
+// Disabling an account does not change its token_version, so a pending token
+// issued before the account was disabled must be refused by its own check.
+func TestMFAVerify_RefusesUserDisabledAfterSignIn(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts := newMFAServer(t, db)
+
+	reg := doRegister(t, ctx, ts, "verify-disabled@example.com", "test-password-1234")
+	userID := uuid.MustParse(reg.UserID)
+	secret := enrollTOTP(t, ctx, srv, userID)
+	pending := pendingCookie(t, ctx, ts, "verify-disabled@example.com", "test-password-1234")
+	if _, err := db.AdminDisableUser(ctx, userID); err != nil {
+		t.Fatalf("AdminDisableUser: %v", err)
+	}
+
+	code, err := totp.GenerateCode(secret, time.Now())
+	if err != nil {
+		t.Fatalf("generate TOTP: %v", err)
+	}
+	resp := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/verify",
+		fmt.Sprintf(`{"method":"totp","code":%q}`, code), []*http.Cookie{pending})
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", resp.StatusCode)
+	}
+	if got := problemTypeOf(t, resp); got != problemTypePendingSessionInvalid {
+		t.Errorf("problem type = %q, want %q", got, problemTypePendingSessionInvalid)
+	}
+	for _, name := range []string{"access_token", "refresh_token"} {
+		if v := cookieValue(resp, name); v != "" {
+			t.Errorf("disabled user got a %s cookie", name)
+		}
+	}
+	if n := refreshTokenRows(t, db, userID); n != 0 {
+		t.Errorf("refresh_tokens rows = %d, want 0", n)
+	}
+}
+
+func TestEnrollment_RefusesDisabledUser(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts := newMFAServer(t, db)
+
+	user, err := db.CreateUser(ctx, "enroll-disabled@example.com", "Enroll Disabled", dummyPasswordHash, 1)
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	token, err := auth.IssuePendingToken(srv.jwtSecret(), user.ID, int(user.TokenVersion),
+		[]string{"mfa_enrollment_required"}, nil, nil, time.Minute)
+	if err != nil {
+		t.Fatalf("IssuePendingToken: %v", err)
+	}
+	cookies := []*http.Cookie{requestCookie("mfa_pending_token", token)}
+
+	// The token is accepted while the account is enabled.
+	before := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/totp/setup", "", cookies)
+	before.Body.Close() //nolint:errcheck,gosec // G104
+	if before.StatusCode != http.StatusOK {
+		t.Fatalf("setup before disabling: status = %d, want 200", before.StatusCode)
+	}
+
+	if _, err := db.AdminDisableUser(ctx, user.ID); err != nil {
+		t.Fatalf("AdminDisableUser: %v", err)
+	}
+	resp := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/totp/setup", "", cookies)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("setup after disabling: status = %d, want 401", resp.StatusCode)
+	}
+	if got := problemTypeOf(t, resp); got != problemTypePendingSessionInvalid {
+		t.Errorf("problem type = %q, want %q", got, problemTypePendingSessionInvalid)
+	}
+}
+
+// The enrollment endpoints read the access token themselves, so they must
+// refuse it for a disabled account or a token_version that has moved on, as
+// they would refuse no token at all.
+func TestEnrollment_RefusesAccessTokenOfDisabledOrStaleAccount(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	changes := []struct {
+		name   string
+		change func(t *testing.T, srv *Server, userID uuid.UUID)
+	}{
+		{"disabled user", func(t *testing.T, _ *Server, userID uuid.UUID) {
+			if _, err := db.AdminDisableUser(ctx, userID); err != nil {
+				t.Fatalf("AdminDisableUser: %v", err)
+			}
+		}},
+		{"token version incremented", func(t *testing.T, srv *Server, userID uuid.UUID) {
+			if _, err := srv.store.IncrementTokenVersion(ctx, userID); err != nil {
+				t.Fatalf("IncrementTokenVersion: %v", err)
+			}
+		}},
+	}
+	for _, tc := range changes {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, ts := newMFAServer(t, db)
+			hash, err := auth.HashPassword("test-password-1234")
+			if err != nil {
+				t.Fatalf("HashPassword: %v", err)
+			}
+			user, err := db.CreateUser(ctx, fmt.Sprintf("enroll-access-%s@example.com", uuid.NewString()[:8]),
+				"Enroll Access", hash, 1)
+			if err != nil {
+				t.Fatalf("CreateUser: %v", err)
+			}
+			access, err := auth.IssueAccessToken(srv.jwtSecret(), user.ID, int(user.TokenVersion), uuid.Nil, 15*time.Minute)
+			if err != nil {
+				t.Fatalf("IssueAccessToken: %v", err)
+			}
+			cookies := []*http.Cookie{requestCookie("access_token", access)}
+
+			// The token is accepted before the change.
+			before := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/totp/setup", addMethodBody, cookies)
+			before.Body.Close() //nolint:errcheck,gosec // G104
+			if before.StatusCode != http.StatusOK {
+				t.Fatalf("setup before the change: status = %d, want 200", before.StatusCode)
+			}
+
+			tc.change(t, srv, user.ID)
+			resp := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/totp/setup", addMethodBody, cookies)
+			defer resp.Body.Close() //nolint:errcheck,gosec // G104
+
+			if resp.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("setup after the change: status = %d, want 401", resp.StatusCode)
+			}
+			if cookieValue(resp, "mfa_enroll_token") != "" {
+				t.Error("refused setup issued an enrollment token")
+			}
+			if n, err := srv.store.CountMFACredentialsByUser(ctx, user.ID); err != nil || n != 0 {
+				t.Errorf("MFA credentials = %d (err %v), want 0", n, err)
+			}
+		})
+	}
+}
+
+// The MFA management endpoints read the access token themselves, so they must
+// refuse it for a disabled account or a token_version that has moved on, as
+// they refuse an invalid token, and leave the account's MFA state unchanged.
+func TestMFAManagement_RefusesAccessTokenOfDisabledOrStaleAccount(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	hash, err := auth.HashPassword("test-password-1234")
+	if err != nil {
+		t.Fatalf("HashPassword: %v", err)
+	}
+
+	changes := []struct {
+		name   string
+		change func(t *testing.T, srv *Server, userID uuid.UUID)
+	}{
+		{"disabled user", func(t *testing.T, _ *Server, userID uuid.UUID) {
+			if _, err := db.AdminDisableUser(ctx, userID); err != nil {
+				t.Fatalf("AdminDisableUser: %v", err)
+			}
+		}},
+		{"token version incremented", func(t *testing.T, srv *Server, userID uuid.UUID) {
+			if _, err := srv.store.IncrementTokenVersion(ctx, userID); err != nil {
+				t.Fatalf("IncrementTokenVersion: %v", err)
+			}
+		}},
+	}
+	for _, tc := range changes {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, ts := newMFAServer(t, db)
+			user, err := db.CreateUser(ctx, fmt.Sprintf("manage-access-%s@example.com", uuid.NewString()[:8]),
+				"Manage Access", hash, 1)
+			if err != nil {
+				t.Fatalf("CreateUser: %v", err)
+			}
+			enrollTOTP(t, ctx, srv, user.ID)
+			enrollEmailOTP(t, ctx, srv, user.ID)
+			codes, err := srv.store.GenerateRecoveryCodes(ctx, user.ID)
+			if err != nil {
+				t.Fatalf("GenerateRecoveryCodes: %v", err)
+			}
+			access, err := auth.IssueAccessToken(srv.jwtSecret(), user.ID, int(user.TokenVersion), uuid.Nil, 15*time.Minute)
+			if err != nil {
+				t.Fatalf("IssueAccessToken: %v", err)
+			}
+			cookies := []*http.Cookie{requestCookie("access_token", access)}
+
+			// The token is accepted before the change.
+			before := doSessionRequest(t, ctx, ts, http.MethodGet, "/api/v1/auth/mfa/methods", "", cookies)
+			before.Body.Close() //nolint:errcheck,gosec // G104
+			if before.StatusCode != http.StatusOK {
+				t.Fatalf("methods before the change: status = %d, want 200", before.StatusCode)
+			}
+
+			tc.change(t, srv, user.ID)
+
+			requests := []struct{ method, path, body string }{
+				{http.MethodGet, "/api/v1/auth/mfa/methods", ""},
+				{http.MethodPost, "/api/v1/auth/mfa/recovery-codes/regenerate", `{"current_password":"test-password-1234"}`},
+				{http.MethodDelete, "/api/v1/auth/mfa/methods/email_otp", `{"current_password":"test-password-1234"}`},
+			}
+			for _, r := range requests {
+				resp := doSessionRequest(t, ctx, ts, r.method, r.path, r.body, cookies)
+				resp.Body.Close() //nolint:errcheck,gosec // G104
+				if resp.StatusCode != http.StatusUnauthorized {
+					t.Errorf("%s %s: status = %d, want 401", r.method, r.path, resp.StatusCode)
+				}
+			}
+
+			if n, err := srv.store.CountMFACredentialsByUser(ctx, user.ID); err != nil || n != 2 {
+				t.Errorf("MFA credentials = %d (err %v), want 2", n, err)
+			}
+			// Regeneration replaces every code, so an original code that still
+			// verifies shows the codes were not regenerated.
+			res, err := srv.store.AcceptMFACode(ctx, user.ID, store.RecoveryCode(codes[0]), nil)
+			if err != nil {
+				t.Fatalf("AcceptMFACode: %v", err)
+			}
+			if !res.Accepted {
+				t.Error("the original recovery codes were replaced")
+			}
+		})
+	}
+}
+
+// change-password reads the access token itself, so it must refuse the token
+// of a disabled account even when the current password is right.
+func TestChangePassword_RefusesAccessTokenOfDisabledUser(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts := newMFAServer(t, db)
+
+	hash, err := auth.HashPassword("test-password-1234")
+	if err != nil {
+		t.Fatalf("HashPassword: %v", err)
+	}
+	user, err := db.CreateUser(ctx, "change-disabled@example.com", "Change Disabled", hash, 1)
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	access, err := auth.IssueAccessToken(srv.jwtSecret(), user.ID, int(user.TokenVersion), uuid.Nil, 15*time.Minute)
+	if err != nil {
+		t.Fatalf("IssueAccessToken: %v", err)
+	}
+	if _, err := db.AdminDisableUser(ctx, user.ID); err != nil {
+		t.Fatalf("AdminDisableUser: %v", err)
+	}
+
+	resp := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/change-password",
+		`{"current_password":"test-password-1234","new_password":"a-brand-new-password-1234"}`,
+		[]*http.Cookie{requestCookie("access_token", access)})
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", resp.StatusCode)
+	}
+	after, err := srv.store.GetUserByID(ctx, user.ID)
+	if err != nil || after == nil {
+		t.Fatalf("GetUserByID: %v", err)
+	}
+	if after.PasswordHash.String != hash {
+		t.Error("the password changed for a disabled user")
+	}
+}
+
+// A forced password reset left as the last pending step must not let a user
+// disabled after sign-in set a password and receive full tokens.
+func TestChangePassword_PendingResetRefusesDisabledUser(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts := newMFAServer(t, db)
+
+	user, err := db.CreateUser(ctx, "reset-disabled@example.com", "Reset Disabled", dummyPasswordHash, 1)
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	if _, err := db.AdminForcePasswordReset(ctx, user.ID); err != nil {
+		t.Fatalf("AdminForcePasswordReset: %v", err)
+	}
+	forced, err := srv.store.GetUserByID(ctx, user.ID)
+	if err != nil || forced == nil {
+		t.Fatalf("GetUserByID: %v", err)
+	}
+	token, err := auth.IssuePendingToken(srv.jwtSecret(), user.ID, int(forced.TokenVersion),
+		[]string{"password_reset"}, nil, nil, time.Minute)
+	if err != nil {
+		t.Fatalf("IssuePendingToken: %v", err)
+	}
+	if _, err := db.AdminDisableUser(ctx, user.ID); err != nil {
+		t.Fatalf("AdminDisableUser: %v", err)
+	}
+
+	resp := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/change-password",
+		`{"new_password":"a-brand-new-password-1234"}`, []*http.Cookie{requestCookie("mfa_pending_token", token)})
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", resp.StatusCode)
+	}
+	if got := problemTypeOf(t, resp); got != problemTypePendingSessionInvalid {
+		t.Errorf("problem type = %q, want %q", got, problemTypePendingSessionInvalid)
+	}
+	for _, name := range []string{"access_token", "refresh_token"} {
+		if v := cookieValue(resp, name); v != "" {
+			t.Errorf("disabled user got a %s cookie", name)
+		}
+	}
+	if n := refreshTokenRows(t, db, user.ID); n != 0 {
+		t.Errorf("refresh_tokens rows = %d, want 0", n)
+	}
+	after, err := srv.store.GetUserByID(ctx, user.ID)
+	if err != nil || after == nil {
+		t.Fatalf("GetUserByID: %v", err)
+	}
+	if after.PasswordHash.String != dummyPasswordHash {
+		t.Error("the password changed for a disabled user")
+	}
+}
+
+// An MFA challenge for a pending session that is stale or belongs to a
+// disabled account is refused for both methods: no pending token is
+// reissued and no email code is created.
+func TestMFAChallenge_RefusesInvalidatedPendingSession(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	changes := []struct {
+		name   string
+		change func(t *testing.T, srv *Server, userID uuid.UUID)
+	}{
+		{"disabled user", func(t *testing.T, _ *Server, userID uuid.UUID) {
+			if _, err := db.AdminDisableUser(ctx, userID); err != nil {
+				t.Fatalf("AdminDisableUser: %v", err)
+			}
+		}},
+		{"token version incremented", func(t *testing.T, srv *Server, userID uuid.UUID) {
+			if _, err := srv.store.IncrementTokenVersion(ctx, userID); err != nil {
+				t.Fatalf("IncrementTokenVersion: %v", err)
+			}
+		}},
+	}
+	for _, change := range changes {
+		for _, method := range []string{"totp", "email_otp"} {
+			t.Run(change.name+"/"+method, func(t *testing.T) {
+				srv, ts := newMFAServer(t, db)
+				email := fmt.Sprintf("challenge-%s-%s@example.com", method, uuid.NewString()[:8])
+				user, err := db.CreateUser(ctx, email, "Challenge User", dummyPasswordHash, 1)
+				if err != nil {
+					t.Fatalf("CreateUser: %v", err)
+				}
+				enrollTOTP(t, ctx, srv, user.ID)
+				enrollEmailOTP(t, ctx, srv, user.ID)
+				token, err := auth.IssuePendingToken(srv.jwtSecret(), user.ID, int(user.TokenVersion),
+					[]string{"mfa_challenge"}, []string{"totp", "email_otp"}, nil, time.Minute)
+				if err != nil {
+					t.Fatalf("IssuePendingToken: %v", err)
+				}
+				change.change(t, srv, user.ID)
+
+				resp := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/challenge",
+					fmt.Sprintf(`{"method":%q}`, method), []*http.Cookie{requestCookie("mfa_pending_token", token)})
+				defer resp.Body.Close() //nolint:errcheck,gosec // G104
+
+				if resp.StatusCode != http.StatusUnauthorized {
+					t.Fatalf("status = %d, want 401", resp.StatusCode)
+				}
+				if got := problemTypeOf(t, resp); got != problemTypePendingSessionInvalid {
+					t.Errorf("problem type = %q, want %q", got, problemTypePendingSessionInvalid)
+				}
+				if got := resp.Header.Values("Set-Cookie"); len(got) != 0 {
+					t.Errorf("Set-Cookie = %v, want none", got)
+				}
+				n, err := srv.store.CountRecentEmailOTPChallenges(ctx, user.ID, time.Now().Add(-time.Hour))
+				if err != nil {
+					t.Fatalf("CountRecentEmailOTPChallenges: %v", err)
+				}
+				if n != 0 {
+					t.Errorf("email OTP challenges = %d, want 0", n)
+				}
+			})
+		}
 	}
 }

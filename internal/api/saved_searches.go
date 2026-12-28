@@ -3,15 +3,16 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
-	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/danielgtaylor/huma/v2/validation"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
@@ -23,20 +24,23 @@ import (
 // ── Request / response types ────────────────────────────────────────────────────
 
 type createSavedSearchRequest struct {
-	Name      string          `json:"name"`
+	Name      string          `json:"name" maxLength:"255"`
 	QueryJSON json.RawMessage `json:"query_json"`
-	NlQuery   *string         `json:"nl_query,omitempty"`
+	NlQuery   *string         `json:"nl_query,omitempty" maxLength:"1000"`
 	IsShared  bool            `json:"is_shared"`
 }
 
 type patchSavedSearchRequest struct {
-	Name      *string          `json:"name,omitempty"`
+	Name      *string          `json:"name,omitempty" maxLength:"255"`
 	QueryJSON *json.RawMessage `json:"query_json,omitempty"`
-	NlQuery   *string          `json:"nl_query,omitempty"`
+	NlQuery   *string          `json:"nl_query,omitempty" maxLength:"1000"`
 	IsShared  *bool            `json:"is_shared,omitempty"`
 }
 
-type savedSearchEntry struct {
+// SavedSearch is a saved search as it is the same for every reader, which is what audit
+// entries record. It is exported so huma documents its fields where savedSearchEntry
+// embeds it.
+type SavedSearch struct {
 	ID        string          `json:"id"`
 	Name      string          `json:"name"`
 	QueryJSON json.RawMessage `json:"query_json"`
@@ -46,9 +50,15 @@ type savedSearchEntry struct {
 	UpdatedAt string          `json:"updated_at"`
 }
 
-// savedSearchToEntry converts a store row to an API response entry.
-func savedSearchToEntry(row *store.SavedSearchRow) savedSearchEntry {
-	entry := savedSearchEntry{
+// savedSearchEntry is a saved search as an API response gives it to one caller.
+type savedSearchEntry struct {
+	SavedSearch
+	IsCreator bool `json:"is_creator" doc:"Whether the caller created the search."`
+}
+
+// savedSearchToEntry converts a store row to the saved search every reader sees.
+func savedSearchToEntry(row *store.SavedSearchRow) SavedSearch {
+	entry := SavedSearch{
 		ID:        row.ID.String(),
 		Name:      row.Name,
 		QueryJSON: row.QueryJSON,
@@ -62,29 +72,30 @@ func savedSearchToEntry(row *store.SavedSearchRow) savedSearchEntry {
 	return entry
 }
 
-// validateDSL parses and validates a DSL query JSON blob. It returns the 422
-// error detail for an invalid query, or nil. A key the DSL does not define is
-// located like the request body's own unknown members: at
-// body.query_json.conditions[i].<key>, or body.query_json.<key> for a key of
-// the query object.
-func validateDSL(queryJSON json.RawMessage) *huma.ErrorDetail {
-	rule, err := dsl.Parse(queryJSON)
-	if unknown, ok := errors.AsType[*dsl.UnknownKeyError](err); ok {
-		loc := "body.query_json." + unknown.Key
-		if unknown.Index >= 0 {
-			loc = "body.query_json.conditions[" + strconv.Itoa(unknown.Index) + "]." + unknown.Key
-		}
-		return &huma.ErrorDetail{Message: validation.MsgUnexpectedProperty, Location: loc}
-	}
-	if err != nil {
-		return &huma.ErrorDetail{Message: "invalid query_json: " + err.Error(), Location: "body.query_json"}
-	}
-	valErrs, _, _ := dsl.Validate(rule, false)
-	if hasBlockingErrors(valErrs) {
-		return &huma.ErrorDetail{Message: "query_json validation failed", Location: "body.query_json"}
-	}
-	return nil
+// savedSearchForCaller converts a store row to the API response entry for callerID.
+func savedSearchForCaller(row *store.SavedSearchRow, callerID uuid.UUID) savedSearchEntry {
+	return savedSearchEntry{SavedSearch: savedSearchToEntry(row), IsCreator: isSavedSearchCreator(row, callerID)}
 }
+
+// parseSearchQuery parses and validates the query of a saved search. It returns the error
+// details of a 422 for an invalid query, or none. base locates the query. Each error is at
+// the condition it is about, as an alert rule's are, at base.<key> for logic, conditions or
+// a key the query does not have, or at base when the value is no query at all.
+func parseSearchQuery(queryJSON json.RawMessage, base string) (dsl.Rule, []*huma.ErrorDetail) {
+	rule, err := dsl.Parse(queryJSON)
+	if err != nil {
+		fault := dsl.LocateParseError(err)
+		if fault.Index < 0 && fault.Field == "" {
+			return dsl.Rule{}, []*huma.ErrorDetail{{Message: fault.Message, Location: base}}
+		}
+		return dsl.Rule{}, dslErrorDetailsUnder(base, []dsl.ValidationError{fault})
+	}
+	return rule, dslErrorDetailsUnder(base, dsl.ValidateSearch(rule))
+}
+
+// savedSearchNameInUse is the detail of the 409 for a name in use. Names are unique per
+// creator, and an admin may rename another member's shared search.
+const savedSearchNameInUse = "another saved search by the same person has this name"
 
 // ── Handlers ────────────────────────────────────────────────────────────────────
 
@@ -98,21 +109,20 @@ func (srv *Server) createSavedSearchHandler(w http.ResponseWriter, r *http.Reque
 	userID, _ := r.Context().Value(ctxUserID).(uuid.UUID)
 
 	var req createSavedSearchRequest
-	if !decodeJSON(w, r, &req) {
+	if !decodeJSON(w, r, &req, "query_json") {
 		return
 	}
 
-	if req.Name == "" {
+	if strings.TrimSpace(req.Name) == "" {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 			&huma.ErrorDetail{Message: "name is required", Location: "body.name", Value: ""})
 		return
 	}
-	if len(req.Name) > 255 {
-		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
-			&huma.ErrorDetail{Message: "name must not exceed 255 characters", Location: "body.name", Value: req.Name})
+	if detail := nameTooLong(req.Name); detail != nil {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 		return
 	}
-	if req.NlQuery != nil && len(*req.NlQuery) > 1000 {
+	if req.NlQuery != nil && utf8.RuneCountInString(*req.NlQuery) > maxNlQueryLength {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 			&huma.ErrorDetail{Message: "nl_query must not exceed 1000 characters", Location: "body.nl_query", Value: *req.NlQuery})
 		return
@@ -124,8 +134,8 @@ func (srv *Server) createSavedSearchHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if detail := validateDSL(req.QueryJSON); detail != nil {
-		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
+	if _, details := parseSearchQuery(req.QueryJSON, "body.query_json"); len(details) > 0 {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", details...)
 		return
 	}
 
@@ -137,14 +147,17 @@ func (srv *Server) createSavedSearchHandler(w http.ResponseWriter, r *http.Reque
 		IsShared:  req.IsShared,
 	})
 	if err != nil {
+		if isUniqueViolation(err) {
+			writeProblem(w, http.StatusConflict, savedSearchNameInUse)
+			return
+		}
 		slog.ErrorContext(r.Context(), "create saved search", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 
-	ssEntry := savedSearchToEntry(row)
 	writeLocation(w, r, row.ID.String())
-	writeJSON(w, http.StatusCreated, ssEntry)
+	writeJSON(w, http.StatusCreated, savedSearchForCaller(row, userID))
 	srv.auditLog(r, audit.Entry{
 		OrgID:      orgID,
 		Action:     "create",
@@ -152,7 +165,7 @@ func (srv *Server) createSavedSearchHandler(w http.ResponseWriter, r *http.Reque
 		EntityID:   row.ID.String(),
 		EntityName: row.Name,
 		Success:    true,
-		NewState:   ssEntry,
+		NewState:   savedSearchToEntry(row),
 	})
 }
 
@@ -188,7 +201,7 @@ func (srv *Server) listSavedSearchesHandler(w http.ResponseWriter, r *http.Reque
 
 	entries := make([]savedSearchEntry, 0, len(rows))
 	for i := range rows {
-		entries = append(entries, savedSearchToEntry(&rows[i]))
+		entries = append(entries, savedSearchForCaller(&rows[i], userID))
 	}
 	writeList(w, entries, "")
 }
@@ -226,7 +239,7 @@ func (srv *Server) getSavedSearchHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, savedSearchToEntry(row))
+	writeJSON(w, http.StatusOK, savedSearchForCaller(row, userID))
 }
 
 // patchSavedSearchHandler handles PATCH /api/v1/orgs/{org_id}/saved-searches/{id}.
@@ -246,79 +259,54 @@ func (srv *Server) patchSavedSearchHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// Fetch existing search.
-	existing, err := srv.store.GetSavedSearch(r.Context(), orgID, id)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "get saved search for patch", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if existing == nil {
-		writeProblem(w, http.StatusNotFound, "not found")
-		return
-	}
-
-	oldEntry := savedSearchToEntry(existing)
-
-	// RBAC: private → only creator; shared → creator OR admin+.
-	if !canModifySavedSearch(existing, userID, role) {
-		writeProblem(w, http.StatusForbidden, "forbidden")
-		return
-	}
-
 	var req patchSavedSearchRequest
-	if !decodeJSON(w, r, &req) {
+	if !decodeJSON(w, r, &req, "query_json") {
 		return
 	}
-
-	// Apply updates (read-then-write).
-	params := store.UpdateSavedSearchParams{
-		Name:      existing.Name,
-		QueryJSON: existing.QueryJSON,
-		IsShared:  existing.IsShared,
-	}
-	if existing.NlQuery.Valid {
-		s := existing.NlQuery.String
-		params.NlQuery = &s
-	}
-
 	if req.Name != nil {
-		if *req.Name == "" {
+		if strings.TrimSpace(*req.Name) == "" {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 				&huma.ErrorDetail{Message: "name must not be empty", Location: "body.name", Value: ""})
 			return
 		}
-		if len(*req.Name) > 255 {
-			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
-				&huma.ErrorDetail{Message: "name must not exceed 255 characters", Location: "body.name", Value: *req.Name})
+		if detail := nameTooLong(*req.Name); detail != nil {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 			return
 		}
-		params.Name = *req.Name
 	}
-	if req.NlQuery != nil && len(*req.NlQuery) > 1000 {
+	if req.NlQuery != nil && utf8.RuneCountInString(*req.NlQuery) > maxNlQueryLength {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 			&huma.ErrorDetail{Message: "nl_query must not exceed 1000 characters", Location: "body.nl_query", Value: *req.NlQuery})
 		return
 	}
 	if req.QueryJSON != nil {
-		// Validate the provided DSL.
-		if detail := validateDSL(*req.QueryJSON); detail != nil {
-			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
+		if _, details := parseSearchQuery(*req.QueryJSON, "body.query_json"); len(details) > 0 {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", details...)
 			return
 		}
-		params.QueryJSON = *req.QueryJSON
-	}
-	if req.NlQuery != nil {
-		params.NlQuery = req.NlQuery
-	}
-	if req.IsShared != nil {
-		params.IsShared = *req.IsShared
 	}
 
-	updated, err := srv.store.UpdateSavedSearch(r.Context(), orgID, id, params)
+	existing, updated, err := srv.store.UpdateSavedSearch(r.Context(), orgID, id, func(search *store.SavedSearchRow) error {
+		// RBAC: private → only creator; shared → creator OR admin+.
+		if !canModifySavedSearch(search, userID, role) {
+			return &editRefusal{status: http.StatusForbidden, detail: "forbidden"}
+		}
+		if req.Name != nil {
+			search.Name = *req.Name
+		}
+		if req.QueryJSON != nil {
+			search.QueryJSON = *req.QueryJSON
+		}
+		if req.NlQuery != nil {
+			search.NlQuery = sql.NullString{String: *req.NlQuery, Valid: true}
+		}
+		if req.IsShared != nil {
+			search.IsShared = *req.IsShared
+		}
+		return nil
+	})
 	if err != nil {
-		slog.ErrorContext(r.Context(), "update saved search", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
+		writeEditError(w, r, err, "update saved search", "", savedSearchNameInUse)
 		return
 	}
 	if updated == nil {
@@ -326,8 +314,7 @@ func (srv *Server) patchSavedSearchHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	newEntry := savedSearchToEntry(updated)
-	writeJSON(w, http.StatusOK, newEntry)
+	writeJSON(w, http.StatusOK, savedSearchForCaller(updated, userID))
 	srv.auditLog(r, audit.Entry{
 		OrgID:      orgID,
 		Action:     "update",
@@ -335,8 +322,8 @@ func (srv *Server) patchSavedSearchHandler(w http.ResponseWriter, r *http.Reques
 		EntityID:   id.String(),
 		EntityName: updated.Name,
 		Success:    true,
-		OldState:   oldEntry,
-		NewState:   newEntry,
+		OldState:   savedSearchToEntry(existing),
+		NewState:   savedSearchToEntry(updated),
 	})
 }
 
@@ -437,17 +424,10 @@ func (srv *Server) executeSavedSearchHandler(w http.ResponseWriter, r *http.Requ
 	}
 
 	// Parse, validate, compile DSL.
-	rule, parseErr := dsl.Parse(row.QueryJSON)
-	if parseErr != nil {
-		slog.ErrorContext(r.Context(), "saved search: dsl parse", "error", parseErr)
-		writeProblem(w, http.StatusUnprocessableEntity, "saved search has invalid query")
-		return
-	}
-
-	valErrs, _, _ := dsl.Validate(rule, false)
-	if hasBlockingErrors(valErrs) {
-		slog.ErrorContext(r.Context(), "saved search: dsl validation failed", "errors", valErrs)
-		writeProblem(w, http.StatusUnprocessableEntity, "saved search has invalid query")
+	rule, errs := parseSearchQuery(row.QueryJSON, "query_json")
+	if len(errs) > 0 {
+		slog.ErrorContext(r.Context(), "saved search: stored query is invalid", "search_id", row.ID, "error", errs[0])
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "saved search has invalid query", errs...)
 		return
 	}
 
@@ -466,8 +446,7 @@ func (srv *Server) executeSavedSearchHandler(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if execErr != nil {
-		slog.ErrorContext(r.Context(), "saved search: execute dsl query", "error", execErr)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
+		writeSearchFailure(w, r, execErr)
 		return
 	}
 
@@ -481,11 +460,34 @@ func (srv *Server) executeSavedSearchHandler(w http.ResponseWriter, r *http.Requ
 
 // ── Helpers ─────────────────────────────────────────────────────────────────────
 
+// writeSearchFailure answers a search whose query failed, as writeDryRunFailure does a dry-run:
+// 503 with problem type problemTypeSearchTimeLimit when it ran past the statement timeout, and
+// 500 otherwise. A request whose client went away is no fault of the server.
+func writeSearchFailure(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case r.Context().Err() != nil:
+		slog.InfoContext(r.Context(), "search ended: the request was cancelled", "error", err)
+	case pgErrCode(err) == store.SQLStateQueryCanceled:
+		slog.WarnContext(r.Context(), "search exceeded its time limit", "error", err)
+		writeProblemTyped(w, http.StatusServiceUnavailable, problemTypeSearchTimeLimit,
+			"the search exceeded its time limit; narrow its conditions")
+		return
+	default:
+		slog.ErrorContext(r.Context(), "execute search", "error", err)
+	}
+	writeProblem(w, http.StatusInternalServerError, "internal error")
+}
+
+// isSavedSearchCreator reports whether callerID created the search. A search whose creator
+// is gone has no user.
+func isSavedSearchCreator(search *store.SavedSearchRow, callerID uuid.UUID) bool {
+	return search.UserID.Valid && search.UserID.UUID == callerID
+}
+
 // canModifySavedSearch checks whether the caller can update or delete a saved search.
 // Private searches: only the creator. Shared searches: creator OR admin+.
 func canModifySavedSearch(search *store.SavedSearchRow, callerID uuid.UUID, callerRole Role) bool {
-	isCreator := search.UserID.Valid && search.UserID.UUID == callerID
-	if isCreator {
+	if isSavedSearchCreator(search, callerID) {
 		return true
 	}
 	if search.IsShared && callerRole >= RoleAdmin {

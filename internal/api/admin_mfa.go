@@ -1,13 +1,11 @@
 // ABOUTME: Org-level admin handlers for MFA reset and force password reset.
-// ABOUTME: RBAC: owner targets members/admins; admin targets members; site admin targets anyone.
+// ABOUTME: RBAC: owner targets members/admins; admin targets members; a site admin's session targets anyone.
 package api
 
 import (
-	"context"
-	"database/sql"
 	"errors"
-	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -15,6 +13,7 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/audit"
 	"github.com/scarson/cvert-ops/internal/secure"
+	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
 
 // errPermissionDenied is returned by checkAdminMFAPermission when the caller
@@ -24,24 +23,6 @@ var errPermissionDenied = errors.New("permission denied")
 // noNativeIdentityProblem is the 400 detail returned when an admin
 // forces a password reset on a user who has no password to reset.
 const noNativeIdentityProblem = "user has no native identity — cannot force password reset on OAuth-only account"
-
-// forcePasswordReset requires the user to set a new password at next login
-// and ends their sessions: it sets force_password_reset, increments
-// token_version, and deletes remember-device tokens. An already-set flag is
-// not an error, so a repeated reset still invalidates sessions.
-func (srv *Server) forcePasswordReset(ctx context.Context, userID uuid.UUID) error {
-	if _, err := srv.store.AdminForcePasswordReset(ctx, userID); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("set force_password_reset: %w", err)
-	}
-	if _, err := srv.store.IncrementTokenVersion(ctx, userID); err != nil {
-		return fmt.Errorf("invalidate sessions: %w", err)
-	}
-	if err := srv.store.DeleteRememberDeviceTokens(ctx, userID); err != nil {
-		// Non-fatal — the important actions (flag + session invalidation) are done.
-		slog.ErrorContext(ctx, "force password reset: delete device tokens", "error", err)
-	}
-	return nil
-}
 
 // adminResetMFAHandler handles POST /api/v1/orgs/{org_id}/members/{user_id}/reset-mfa.
 // Clears all MFA credentials, recovery codes, and challenges for the target user.
@@ -72,27 +53,19 @@ func (srv *Server) adminResetMFAHandler(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// RBAC: check caller can act on target.
-	if err := srv.checkAdminMFAPermission(w, r, orgID, callerID, callerRole, targetID); err != nil {
+	if err := srv.checkAdminMFAPermission(w, r, orgID, callerRole, targetID); err != nil {
 		return // response already written
 	}
 
 	// Atomically delete all MFA state and invalidate sessions.
-	if _, err := srv.store.ResetUserMFA(r.Context(), targetID); err != nil {
+	event := actionEvent(r, secure.EventMFAAdminReset, &orgID, map[string]any{"target_user_id": targetID.String()})
+	if _, err := srv.store.ResetUserMFA(r.Context(), targetID, event.StoreParams()); err != nil {
 		slog.ErrorContext(r.Context(), "admin reset-mfa: reset", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 
-	if srv.eventWriter != nil {
-		srv.eventWriter.Write(r.Context(), secure.Event{
-			Type:     secure.EventMFAAdminReset,
-			Severity: secure.SeverityCritical,
-			ActorIP:  clientIP(r.Context()),
-			UserID:   &callerID,
-			OrgID:    &orgID,
-			Details:  map[string]any{"target_user_id": targetID.String()},
-		})
-	}
+	srv.eventWriter.Stored(event)
 	srv.auditLog(r, audit.Entry{
 		OrgID:      orgID,
 		Action:     secure.EventMFAAdminReset,
@@ -106,7 +79,7 @@ func (srv *Server) adminResetMFAHandler(w http.ResponseWriter, r *http.Request) 
 }
 
 // adminForcePasswordResetHandler handles POST /api/v1/orgs/{org_id}/members/{user_id}/force-password-reset.
-// Sets force_password_reset=true, increments token_version, and deletes device tokens.
+// The user must set a new password at the next sign-in (store.ForcePasswordReset).
 func (srv *Server) adminForcePasswordResetHandler(w http.ResponseWriter, r *http.Request) {
 	orgID, ok := r.Context().Value(ctxOrgID).(uuid.UUID)
 	if !ok {
@@ -131,7 +104,7 @@ func (srv *Server) adminForcePasswordResetHandler(w http.ResponseWriter, r *http
 		return
 	}
 
-	if err := srv.checkAdminMFAPermission(w, r, orgID, callerID, callerRole, targetID); err != nil {
+	if err := srv.checkAdminMFAPermission(w, r, orgID, callerRole, targetID); err != nil {
 		return // response already written
 	}
 
@@ -151,22 +124,14 @@ func (srv *Server) adminForcePasswordResetHandler(w http.ResponseWriter, r *http
 		return
 	}
 
-	if err := srv.forcePasswordReset(r.Context(), targetID); err != nil {
+	event := actionEvent(r, secure.EventAuthPasswordResetForced, &orgID, map[string]any{"target_user_id": targetID.String()})
+	if err := srv.store.ForcePasswordReset(r.Context(), targetID, event.StoreParams()); err != nil {
 		slog.ErrorContext(r.Context(), "admin force-password-reset", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 
-	if srv.eventWriter != nil {
-		srv.eventWriter.Write(r.Context(), secure.Event{
-			Type:     secure.EventAuthPasswordResetForced,
-			Severity: secure.SeverityCritical,
-			ActorIP:  clientIP(r.Context()),
-			UserID:   &callerID,
-			OrgID:    &orgID,
-			Details:  map[string]any{"target_user_id": targetID.String()},
-		})
-	}
+	srv.eventWriter.Stored(event)
 	srv.auditLog(r, audit.Entry{
 		OrgID:      orgID,
 		Action:     secure.EventAuthPasswordResetForced,
@@ -208,7 +173,7 @@ func (srv *Server) adminRequireMFAHandler(w http.ResponseWriter, r *http.Request
 	}
 
 	// RBAC: check caller can act on target.
-	if err := srv.checkAdminMFAPermission(w, r, orgID, callerID, callerRole, targetID); err != nil {
+	if err := srv.checkAdminMFAPermission(w, r, orgID, callerRole, targetID); err != nil {
 		return // response already written
 	}
 
@@ -266,7 +231,7 @@ func (srv *Server) adminUnrequireMFAHandler(w http.ResponseWriter, r *http.Reque
 	}
 
 	// RBAC: check caller can act on target.
-	if err := srv.checkAdminMFAPermission(w, r, orgID, callerID, callerRole, targetID); err != nil {
+	if err := srv.checkAdminMFAPermission(w, r, orgID, callerRole, targetID); err != nil {
 		return // response already written
 	}
 
@@ -321,38 +286,23 @@ func (srv *Server) adminUpdateOrgMFASettingsHandler(w http.ResponseWriter, r *ht
 		return
 	}
 
-	// Read current org to merge pointer fields.
-	existing, err := srv.store.GetOrgByID(r.Context(), orgID)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "update org mfa settings: read existing", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if existing == nil {
-		writeProblem(w, http.StatusNotFound, "org not found")
+	if days := req.MFARememberDeviceDays; days != nil && (*days < 7 || *days > 90) {
+		writeProblem(w, http.StatusBadRequest, "mfa_remember_device_days must be between 7 and 90")
 		return
 	}
 
-	// Merge with existing values.
-	requiredAll := existing.MfaRequiredAll
-	if req.MFARequiredAll != nil {
-		requiredAll = *req.MFARequiredAll
-	}
-	rememberAllowed := existing.MfaRememberDeviceAllowed
-	if req.MFARememberDeviceAllowed != nil {
-		rememberAllowed = *req.MFARememberDeviceAllowed
-	}
-	rememberDays := existing.MfaRememberDeviceDays
-	if req.MFARememberDeviceDays != nil {
-		days := *req.MFARememberDeviceDays
-		if days < 7 || days > 90 {
-			writeProblem(w, http.StatusBadRequest, "mfa_remember_device_days must be between 7 and 90")
-			return
+	before, org, err := srv.store.UpdateOrgMFASettings(r.Context(), orgID, func(org *generated.Organization) error {
+		if req.MFARequiredAll != nil {
+			org.MfaRequiredAll = *req.MFARequiredAll
 		}
-		rememberDays = days
-	}
-
-	org, err := srv.store.UpdateOrgMFASettings(r.Context(), orgID, requiredAll, rememberAllowed, rememberDays)
+		if req.MFARememberDeviceAllowed != nil {
+			org.MfaRememberDeviceAllowed = *req.MFARememberDeviceAllowed
+		}
+		if req.MFARememberDeviceDays != nil {
+			org.MfaRememberDeviceDays = *req.MFARememberDeviceDays
+		}
+		return nil
+	})
 	if err != nil {
 		slog.ErrorContext(r.Context(), "update org mfa settings", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
@@ -364,7 +314,7 @@ func (srv *Server) adminUpdateOrgMFASettingsHandler(w http.ResponseWriter, r *ht
 	}
 
 	// Emit event if mfa_required_all changed.
-	if srv.eventWriter != nil && org.MfaRequiredAll != existing.MfaRequiredAll {
+	if srv.eventWriter != nil && org.MfaRequiredAll != before.MfaRequiredAll {
 		evType := secure.EventMFAOrgRequireAllEnabled
 		severity := secure.SeverityInfo
 		if !org.MfaRequiredAll {
@@ -380,31 +330,37 @@ func (srv *Server) adminUpdateOrgMFASettingsHandler(w http.ResponseWriter, r *ht
 		})
 	}
 
-	srv.auditLog(r, audit.Entry{
-		OrgID:      orgID,
-		Action:     "update",
-		EntityType: "org_mfa_settings",
-		EntityID:   orgID.String(),
-		Success:    true,
-		NewState: map[string]any{
-			"mfa_required_all":            org.MfaRequiredAll,
-			"mfa_remember_device_allowed": org.MfaRememberDeviceAllowed,
-			"mfa_remember_device_days":    org.MfaRememberDeviceDays,
-		},
-	})
+	oldState, newState := mfaSettingsState(before), mfaSettingsState(org)
+	if !maps.Equal(oldState, newState) {
+		srv.auditLog(r, audit.Entry{
+			OrgID:      orgID,
+			Action:     "update",
+			EntityType: "org_mfa_settings",
+			EntityID:   orgID.String(),
+			Success:    true,
+			OldState:   oldState,
+			NewState:   newState,
+		})
+	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	writeJSON(w, http.StatusOK, newState)
+}
+
+// mfaSettingsState returns the org's MFA settings as the API and the audit log show them.
+func mfaSettingsState(org *generated.Organization) map[string]any {
+	return map[string]any{
 		"mfa_required_all":            org.MfaRequiredAll,
 		"mfa_remember_device_allowed": org.MfaRememberDeviceAllowed,
 		"mfa_remember_device_days":    org.MfaRememberDeviceDays,
-	})
+	}
 }
 
 // checkAdminMFAPermission enforces the RBAC hierarchy for admin MFA/password actions.
 // Owner can target members/admins. Admin can target members only.
-// Site admin can target anyone including owners.
+// Site admin can target anyone including owners, but not with an API key: a request with a
+// key has the key's role and nothing of its creator's site admin rights.
 // Writes an error response and returns a non-nil error if permission is denied.
-func (srv *Server) checkAdminMFAPermission(w http.ResponseWriter, r *http.Request, orgID, callerID uuid.UUID, callerRole Role, targetID uuid.UUID) error {
+func (srv *Server) checkAdminMFAPermission(w http.ResponseWriter, r *http.Request, orgID uuid.UUID, callerRole Role, targetID uuid.UUID) error {
 	// Look up target's role in the org.
 	targetRoleStr, err := srv.store.GetOrgMemberRole(r.Context(), orgID, targetID)
 	if err != nil {
@@ -420,7 +376,7 @@ func (srv *Server) checkAdminMFAPermission(w http.ResponseWriter, r *http.Reques
 	targetRole := parseRole(*targetRoleStr)
 
 	// Site admin bypass — can target anyone.
-	isSiteAdmin, saErr := srv.store.IsSiteAdmin(r.Context(), callerID)
+	isSiteAdmin, saErr := srv.hasSiteAdminRights(r.Context())
 	if saErr != nil {
 		slog.ErrorContext(r.Context(), "admin mfa: check site admin", "error", saErr)
 		writeProblem(w, http.StatusInternalServerError, "internal error")

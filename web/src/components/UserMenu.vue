@@ -50,7 +50,7 @@ const initials = computed(() => {
         <Avatar class="size-6">
           <AvatarFallback class="text-xs">{{ initials }}</AvatarFallback>
         </Avatar>
-        <div class="flex min-w-0 flex-col items-start">
+        <div class="flex min-w-0 flex-col text-left">
           <span class="truncate text-sm font-medium leading-tight">
             {{ auth.user?.display_name }}
           </span>
@@ -63,10 +63,11 @@ const initials = computed(() => {
     <DropdownMenuContent class="w-56" align="start" side="top">
       <DropdownMenuLabel class="font-normal">
         <div class="flex flex-col space-y-1">
-          <p class="text-sm font-medium leading-none">
+          <p class="text-sm leading-tight font-medium wrap-anywhere">
             {{ auth.user?.display_name }}
           </p>
-          <p class="text-xs text-muted-foreground leading-none">
+          <!-- In full here: the button cuts off what does not fit. -->
+          <p class="text-xs leading-tight text-muted-foreground wrap-anywhere">
             {{ auth.user?.email }}
           </p>
         </div>

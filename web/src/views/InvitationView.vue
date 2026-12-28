@@ -6,6 +6,7 @@ import { ref, computed, watch } from 'vue'
 import { useRoute, useRouter, RouterLink } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
+import { PROBLEM_ORG_SUSPENDED, problemType } from '@/lib/api/problems'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 
@@ -64,6 +65,8 @@ async function acceptInvitation() {
       const status = (response as Response | undefined)?.status
       if (status === 401) {
         acceptError.value = 'Please log in first'
+      } else if (problemType(apiError) === PROBLEM_ORG_SUSPENDED) {
+        acceptError.value = 'This organization is suspended. Contact your site administrator.'
       } else if (status === 403) {
         acceptError.value = 'This invitation was sent to a different email'
       } else if (status === 410) {

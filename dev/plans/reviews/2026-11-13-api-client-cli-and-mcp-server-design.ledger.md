@@ -7,7 +7,7 @@
 - **Doc:** `dev/plans/2026-11-13-api-client-cli-and-mcp-server-design.md` · **baseline snapshot:** `c8f941d`
 - **Mode:** full — **surface fired:** security; new boundary between trust-separated systems — **evidence:** section 7.1 puts an MCP server between an agent host (untrusted tool caller) and the API, holding the caller's key; section 5.1 handles the key.
 - **Requirements:** unpinned — the design restates its requirements (section 1) from a private requirements document not in the repository; the session was started by another session, so the user was not asked. Requirements trace narrowed to internal consistency; standing entry P0-1 routes completeness to the gate.
-- **Current phase:** 4 (gate re-posed after fold 1 and round 4). On resume: record Sam's answers to section 12, fold them, run the Phase 5 re-sweep check against `808b0db` (the last default-route whole-doc round's snapshot), then closure (cold reader + ledger verifier on one snapshot). The breaker is eligible from now on: round 4 independently re-reviewed the round-2 wave. Next backstop ordinal 7.
+- **Current phase:** none — the run is closed (2026-12-14); do not resume it. The decisions the gate was waiting for are recorded under "Gate answers (2026-12-14)" below. The two steps that would have followed were not run: the check of whether the answers changed the design enough to need another whole-document review, and the final pair of reads (one fresh reader of the whole design and one verifier of this ledger, both on the same snapshot). That entry says why. State when the run stopped on 2026-11-13: phase 4, gate re-posed after the first fold of answers and round 4.
 - **Rounds** (logical dispatch and prospective ordinal written BEFORE LAUNCH, completed at return):
 
 | Round | Route (reviewer · slice · scope · shape · context · model+effort · prompts vN) | Snapshot | Roster | Status | Breaker evidence |
@@ -27,7 +27,7 @@
 
 - **Gate:** partial — items 3 (as a burden of proof) and 5 answered 2026-11-13; re-posed 2026-11-13 with 18 items, 17 open (section 12 of the doc). Original posing — the batched list was section 12 of the doc (15 items): rows P0-1, F1, F21 (with F28), F24, F25, F26, F30, F32, F35, plus the design's original decisions (binary, client code, MCP SDK, streamable HTTP, tool set, no org setting, PLAN.md). Gate basis: round 2 yielded 35 substantive, all dispositioned; the integration read added 14 forced corrections and no new escalations.
 - **Breaker:** eligible after independently re-reviewed repair wave `not yet` · next backstop ordinal `7` · active trigger `none` · one-additional-read authorization `none` · in-flight `none`
-- **Closure:** cold reader — not dispatched · verifier — not dispatched · pooled attempt `—` · live-vs-snapshot re-compare — pending
+- **Closure:** cold reader — not dispatched · verifier — not dispatched · pooled attempt `—` · live-vs-snapshot re-compare — not run (the run closed on 2026-12-14 without the closure reads; see "Gate answers (2026-12-14)")
 - **Round table** (derived from the index rows):
 
 | Round | Route | Raised | Substantive | Fixed | Escalated | Other | Open |
@@ -48,7 +48,7 @@
 [^r4]: Lens selection disclosure: the fold changed every section bearing on seams, failure modes, alternatives and downstream readiness, so all lenses were re-run in one whole-doc read; Claude Fable is a premium tier, used on Sam's explicit request.
 [^w]: Repair-wave discipline rule 4 (wave above ten fixes). Elective: counts toward no gate timing, coverage or breaker evidence. [^g]: The 8 open rows plus the phase-minted P0-1 are in the gate list with the original design decisions.
 
-- Terminal state: stopped awaiting user (2026-11-13, second posing) — section 12 of the doc holds 17 open decisions; the run resumes when Sam answers them.
+- Terminal state: closed without the closure reads (2026-12-14) — Sam delegated the open decisions; they are settled in `dev/plans/2026-12-14-agent-access-decisions-and-delivery-plan.md` (section 3, the decision table). See "Gate answers (2026-12-14)" below for why the cold reader and ledger verifier were not run.
 
 ### Gate answers (Sam, 2026-11-13, in this session's chat)
 
@@ -58,6 +58,15 @@ Sam's words: "Steelman all of this, then get an independent Fable review. Read t
 - **Item 3 (client code):** answered as a burden of proof — the hand-written recommendation stands only with very strong justification over generated. The runner measured the generated option (row G2); the evidence does not meet that bar, so the design now recommends the generated client. The final choice remains Sam's.
 - **All items:** steelman each (row G3). Independent review by Claude Fable (row G4 records the round).
 - Items 1, 2, 4, 6–15 remain open.
+
+### Gate answers (2026-12-14: Sam delegated the decisions)
+
+Sam's words, in the session that resumed this work: "You own the assessment, any planning for next tasks, and execution."
+
+- **Items 2–4 and 6–18:** decided by Claude under that delegation, after an independent assessment by Codex (`gpt-6.3-astra`, high) of the design against `dev` at `36c52358`. The decision table is section 3 of `dev/plans/2026-12-14-agent-access-decisions-and-delivery-plan.md`. Six items differ from this design's recommendation: 6 (the tool list depends on key scope as well as role), 11 (a distinct `cve-items` operation, not a query parameter the whole-list replace would ignore), 12 (deferred to the rule tools), 14 (no blanket cap on identifiers), 17 (disabled by default until the real-host checks pass), 18 (non-tool MCP requests spend one org token).
+- **Item 1 (requirements coverage)** stays with Sam: the requirements are private.
+- **Three stale transitive modules** accepted by Sam on 2026-12-14, in his words "Yes, accept all three": `yosida95/uritemplate/v3`, `segmentio/asm` and `apapsch/go-jsonmerge/v2` (section 7 of that document gives each one's status and what the acceptance covers).
+- **Why the run closes without its last two steps** (the re-review check after the answers, and the final fresh read with ledger verification): the delivery plan replaces this design's section 13 and corrects about twenty statements that landed work has overtaken (its section 10), so those reads would certify a text that is about to be edited to match. Each delivery slice is checked by Codex before it is built, and its pull request is reviewed by Codex before it lands.
 
 ### Index (append-only rows; State cells edited in place)
 

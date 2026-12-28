@@ -114,6 +114,10 @@ type AlertEvent struct {
 	TimesFired       int32
 	// Position in the alert-event feed. Draw it with nextval('alert_event_feed_seq') only while holding pg_advisory_xact_lock(1178944836, hashtext(org_id::text)).
 	FeedSeq int64
+	// Delivery snapshot of the latest fire with delivery enabled, set to null when a fan-out claims it or a newer fire retires it.
+	FanoutPayload pqtype.NullRawMessage
+	// When the event resolved, null while it is open (last_match_state). A reopen sets it to null.
+	ResolvedAt sql.NullTime
 }
 
 type AlertRule struct {
@@ -163,6 +167,7 @@ type ApiKey struct {
 	LastUsedAt      sql.NullTime
 	CreatedAt       time.Time
 	RevokedAt       sql.NullTime
+	Scope           string
 }
 
 type AuditLog struct {
@@ -180,6 +185,21 @@ type AuditLog struct {
 	Metadata   pqtype.NullRawMessage
 	CreatedAt  time.Time
 	ApiKeyID   uuid.NullUUID
+}
+
+type BrowserSession struct {
+	ID               uuid.UUID
+	UserID           uuid.UUID
+	TokenVersion     int32
+	CreatedAt        time.Time
+	LastRenewedAt    time.Time
+	IdleExpiresAt    time.Time
+	EndedAt          sql.NullTime
+	EndReason        sql.NullString
+	DbscPublicKey    pqtype.NullRawMessage
+	DbscAlg          sql.NullString
+	DbscRegisteredAt sql.NullTime
+	DbscConfirmedAt  sql.NullTime
 }
 
 type CVE struct {
@@ -206,6 +226,9 @@ type CVE struct {
 	MaterialHash           sql.NullString
 	MatchInputsHash        sql.NullString
 	DateMatchInputsChanged sql.NullTime
+	KevRansomwareUse       bool
+	KevDateAdded           sql.NullTime
+	KevDueDate             sql.NullTime
 }
 
 type CveAffectedCpe struct {
@@ -250,6 +273,15 @@ type CveCpeMatch struct {
 	VersionEndIncluding   sql.NullString
 	VersionEndExcluding   sql.NullString
 	Vulnerable            bool
+}
+
+type CveFixFirstSeen struct {
+	CveID        string
+	Ecosystem    string
+	PackageName  string
+	FixedVersion string
+	FirstSeenAt  sql.NullTime
+	FixKey       []byte
 }
 
 type CveRawPayload struct {
@@ -298,6 +330,15 @@ type CweDictionary struct {
 	CweID       string
 	Name        string
 	Description sql.NullString
+}
+
+type DbscChallenge struct {
+	ChallengeHash []byte
+	SessionID     uuid.UUID
+	Purpose       string
+	CreatedAt     time.Time
+	ExpiresAt     time.Time
+	UsedAt        sql.NullTime
 }
 
 type EmailVerificationToken struct {
@@ -358,6 +399,13 @@ type GroupMember struct {
 	ScimManaged bool
 }
 
+type InvitationMail struct {
+	ID        uuid.UUID
+	OrgID     uuid.UUID
+	Email     string
+	CreatedAt time.Time
+}
+
 type JobQueue struct {
 	ID          uuid.UUID
 	Queue       string
@@ -411,36 +459,40 @@ type MfaRequirement struct {
 }
 
 type NotificationChannel struct {
-	ID                     uuid.UUID
-	OrgID                  uuid.UUID
-	Name                   string
-	Type                   string
-	Config                 json.RawMessage
-	SigningSecret          sql.NullString
-	SigningSecretSecondary sql.NullString
-	DeletedAt              sql.NullTime
-	CreatedAt              time.Time
-	UpdatedAt              time.Time
+	ID                        uuid.UUID
+	OrgID                     uuid.UUID
+	Name                      string
+	Type                      string
+	Config                    json.RawMessage
+	DeletedAt                 sql.NullTime
+	CreatedAt                 time.Time
+	UpdatedAt                 time.Time
+	SigningSecretEnc          []byte
+	SigningSecretSecondaryEnc []byte
 }
 
 type NotificationDelivery struct {
-	ID              uuid.UUID
-	OrgID           uuid.UUID
-	RuleID          uuid.NullUUID
-	ChannelID       uuid.UUID
-	Status          string
-	AttemptCount    int32
-	Payload         json.RawMessage
-	SendAfter       time.Time
-	LastAttemptedAt sql.NullTime
-	DeliveredAt     sql.NullTime
-	LastError       sql.NullString
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
-	Kind            string
-	ReportID        uuid.NullUUID
-	LastErrorForOrg sql.NullString
-	BatchOpen       bool
+	ID                 uuid.UUID
+	OrgID              uuid.UUID
+	RuleID             uuid.NullUUID
+	ChannelID          uuid.UUID
+	Status             string
+	AttemptCount       int32
+	Payload            json.RawMessage
+	SendAfter          time.Time
+	LastAttemptedAt    sql.NullTime
+	DeliveredAt        sql.NullTime
+	LastError          sql.NullString
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	Kind               string
+	ReportID           uuid.NullUUID
+	LastErrorForOrg    sql.NullString
+	BatchOpen          bool
+	ChunksSent         int32
+	ChunksDestination  sql.NullString
+	RecipientsAccepted []string
+	RecipientsRefused  []string
 }
 
 type OrgInvitation struct {
@@ -495,6 +547,7 @@ type RefreshToken struct {
 	UsedAt        sql.NullTime
 	ReplacedByJti uuid.NullUUID
 	CreatedAt     time.Time
+	SessionID     uuid.UUID
 }
 
 type ReportChannel struct {
@@ -534,6 +587,10 @@ type ScheduledReport struct {
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
 	RescanSentCves    json.RawMessage
+	Frequency         string
+	Weekday           sql.NullString
+	LastFailureAt     sql.NullTime
+	LastFailureCause  sql.NullString
 }
 
 type ScimConfig struct {
@@ -592,9 +649,12 @@ type SsoConnection struct {
 }
 
 type SsoEmailDomain struct {
-	Domain          string
-	SsoConnectionID uuid.UUID
-	OrgID           uuid.UUID
+	Domain            string
+	SsoConnectionID   uuid.UUID
+	OrgID             uuid.UUID
+	VerificationToken string
+	// When the token was found in the domain's DNS, null while ownership is unproven.
+	VerifiedAt sql.NullTime
 }
 
 type SystemJobsLog struct {

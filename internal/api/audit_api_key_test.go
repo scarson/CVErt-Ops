@@ -29,7 +29,7 @@ func TestAuditLog_RecordsActingAPIKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generate api key: %v", err)
 	}
-	key, err := db.CreateAPIKey(ctx, orgID, user.ID, keyHash, "audit-key", "admin", sql.NullTime{})
+	key, err := db.CreateAPIKey(ctx, orgID, user.ID, keyHash, "audit-key", "admin", "full", sql.NullTime{})
 	if err != nil {
 		t.Fatalf("create api key: %v", err)
 	}

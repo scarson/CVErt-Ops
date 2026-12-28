@@ -672,6 +672,215 @@ func TestGroupMapping_SetRole(t *testing.T) {
 	}
 }
 
+// TestGroupMapping_SetRole_RecomputesEveryMember verifies that a role mapping
+// change recomputes the role of every current member of the SCIM group, and
+// leaves an org member outside the group alone.
+func TestGroupMapping_SetRole_RecomputesEveryMember(t *testing.T) {
+	t.Parallel()
+	env := newSCIMAdminEnv(t)
+	ctx := context.Background()
+	env.createSSOForSCIM(t)
+
+	createResp := doSCIMConfigCreate(t, env.ts, env.token, env.orgID.String())
+	defer createResp.Body.Close() //nolint:errcheck,gosec // G104
+	if createResp.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(createResp.Body)
+		t.Fatalf("create config: got %d. Body: %s", createResp.StatusCode, b)
+	}
+
+	scimGroup, err := env.db.CreateSCIMGroup(ctx, env.orgID, nil, "Platform")
+	if err != nil {
+		t.Fatalf("create scim group: %v", err)
+	}
+	register := func(email string) uuid.UUID {
+		t.Helper()
+		reg := doRegister(t, ctx, env.ts, email, "test-password-1234")
+		id := mustParseUUID(t, reg.UserID)
+		if err := env.db.CreateOrgMember(ctx, env.orgID, id, "viewer"); err != nil {
+			t.Fatalf("create org member %s: %v", email, err)
+		}
+		return id
+	}
+	members := []uuid.UUID{
+		register("scim-every-1@example.com"),
+		register("scim-every-2@example.com"),
+		register("scim-every-3@example.com"),
+	}
+	outside := register("scim-every-outside@example.com")
+	for _, id := range members {
+		if err := env.db.AddSCIMGroupMember(ctx, scimGroup.ID, id, env.orgID); err != nil {
+			t.Fatalf("add scim group member: %v", err)
+		}
+	}
+
+	resp := doSCIMGroupMappingPatch(t, env.ts, env.token, env.orgID.String(),
+		scimGroup.ID.String(), `{"mapped_role":"admin"}`)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("set role mapping: got %d, want 200. Body: %s", resp.StatusCode, b)
+	}
+
+	for _, id := range members {
+		member, err := env.db.GetOrgMemberFull(ctx, env.orgID, id)
+		if err != nil || member == nil {
+			t.Fatalf("get member %s: %v", id, err)
+		}
+		if member.Role != "admin" {
+			t.Errorf("member %s role = %q, want admin", id, member.Role)
+		}
+	}
+	member, err := env.db.GetOrgMemberFull(ctx, env.orgID, outside)
+	if err != nil || member == nil {
+		t.Fatalf("get outside member: %v", err)
+	}
+	if member.Role != "viewer" {
+		t.Errorf("member outside the SCIM group: role = %q, want viewer", member.Role)
+	}
+}
+
+// TestGroupMapping_RoleChangeLogNamesCallerAndMember: when an admin's mapping
+// change recomputes another member's role, the log record names the admin as
+// user_id and the member as target_user_id. It replaces the default logger, so it
+// does not run in parallel.
+func TestGroupMapping_RoleChangeLogNamesCallerAndMember(t *testing.T) {
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	env := newSCIMAdminEnv(t)
+	ctx := context.Background()
+	env.createSSOForSCIM(t)
+
+	createResp := doSCIMConfigCreate(t, env.ts, env.token, env.orgID.String())
+	defer createResp.Body.Close() //nolint:errcheck,gosec // G104
+	if createResp.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(createResp.Body)
+		t.Fatalf("create config: got %d. Body: %s", createResp.StatusCode, b)
+	}
+	owner, err := env.db.GetUserByEmail(ctx, "scim-admin-owner@example.com")
+	if err != nil {
+		t.Fatalf("get owner: %v", err)
+	}
+	scimGroup, err := env.db.CreateSCIMGroup(ctx, env.orgID, nil, "Platform")
+	if err != nil {
+		t.Fatalf("create scim group: %v", err)
+	}
+	reg := doRegister(t, ctx, env.ts, "scim-log-member@example.com", "test-password-1234")
+	member := mustParseUUID(t, reg.UserID)
+	if err := env.db.CreateOrgMember(ctx, env.orgID, member, "viewer"); err != nil {
+		t.Fatalf("create org member: %v", err)
+	}
+	if err := env.db.AddSCIMGroupMember(ctx, scimGroup.ID, member, env.orgID); err != nil {
+		t.Fatalf("add scim group member: %v", err)
+	}
+
+	resp := doSCIMGroupMappingPatch(t, env.ts, env.token, env.orgID.String(),
+		scimGroup.ID.String(), `{"mapped_role":"admin"}`)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("set role mapping: got %d, want 200. Body: %s", resp.StatusCode, b)
+	}
+
+	var found bool
+	for line := range bytes.Lines(logs.Bytes()) {
+		var record map[string]any
+		if err := json.Unmarshal(line, &record); err != nil {
+			t.Fatalf("parse log line %q: %v", line, err)
+		}
+		if record["msg"] != "scim role recomputation changed role" || record["target_user_id"] != member.String() {
+			continue
+		}
+		found = true
+		if record["user_id"] != owner.ID.String() || record["org_id"] != env.orgID.String() {
+			t.Errorf("role change record user_id = %v, org_id = %v; want the admin %s and org %s",
+				record["user_id"], record["org_id"], owner.ID, env.orgID)
+		}
+	}
+	if !found {
+		t.Fatalf("no role change record with target_user_id %s; logs:\n%s", member, logs.String())
+	}
+}
+
+// TestGroupMapping_NotificationOnlyPatchKeepsCurrentRoleMapping verifies that a
+// mapping PATCH which sets only the notification group leaves the role mapping
+// as it is when the PATCH writes, not as it was when the PATCH started. The PATCH
+// is paused while it checks the notification group: a superuser transaction
+// holds an ACCESS EXCLUSIVE lock on groups. Meanwhile another change clears the
+// role mapping. Writing back the role mapping read at the start would restore
+// admin with no recomputation of the group's members.
+func TestGroupMapping_NotificationOnlyPatchKeepsCurrentRoleMapping(t *testing.T) {
+	t.Parallel()
+	env := newSCIMAdminEnv(t)
+	ctx := context.Background()
+	env.createSSOForSCIM(t)
+	createResp := doSCIMConfigCreate(t, env.ts, env.token, env.orgID.String())
+	defer createResp.Body.Close() //nolint:errcheck,gosec // G104
+	if createResp.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(createResp.Body)
+		t.Fatalf("create config: got %d. Body: %s", createResp.StatusCode, b)
+	}
+
+	notifGroup := env.db.MustCreateGroup(t, ctx, env.orgID, "Security Team", "Security notifications")
+	scimGroup, err := env.db.CreateSCIMGroup(ctx, env.orgID, nil, "Security Admins")
+	if err != nil {
+		t.Fatalf("create scim group: %v", err)
+	}
+	adminRole := "admin"
+	if err := env.db.UpdateSCIMGroupMapping(ctx, env.orgID, scimGroup.ID, &adminRole, nil); err != nil {
+		t.Fatalf("map scim group: %v", err)
+	}
+
+	lock, err := env.db.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin lock tx: %v", err)
+	}
+	t.Cleanup(func() { _ = lock.Rollback() })
+	if _, err := lock.ExecContext(ctx, `LOCK TABLE groups IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatalf("lock groups: %v", err)
+	}
+
+	finished := make(chan struct{})
+	status := make(chan int, 1)
+	go func() {
+		defer close(finished)
+		body := `{"mapped_group_id":"` + notifGroup.ID.String() + `"}`
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPatch,
+			env.ts.URL+"/api/v1/orgs/"+env.orgID.String()+"/sso/scim/groups/"+scimGroup.ID.String()+"/mapping",
+			bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Cookie", "access_token="+env.token)
+		req.Header.Set("X-Requested-By", "CVErt-Ops")
+		resp, err := env.ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
+		if err != nil {
+			status <- 0
+			return
+		}
+		_ = resp.Body.Close()
+		status <- resp.StatusCode
+	}()
+	env.db.WaitForLockWait(t, ctx, "GetGroupIfActive", finished)
+	if err := env.db.UpdateSCIMGroupMapping(ctx, env.orgID, scimGroup.ID, nil, nil); err != nil {
+		t.Fatalf("clear role mapping: %v", err)
+	}
+	if err := lock.Commit(); err != nil {
+		t.Fatalf("release lock: %v", err)
+	}
+	<-finished
+	if got := <-status; got != http.StatusOK {
+		t.Fatalf("mapping patch: got %d, want 200", got)
+	}
+
+	got, err := env.db.GetSCIMGroup(ctx, env.orgID, scimGroup.ID)
+	if err != nil || got == nil {
+		t.Fatalf("get scim group: %v", err)
+	}
+	if got.MappedRole.Valid {
+		t.Errorf("mapped_role = %q, want none (cleared while the PATCH ran)", got.MappedRole.String)
+	}
+	if !got.MappedGroupID.Valid || got.MappedGroupID.UUID != notifGroup.ID {
+		t.Errorf("mapped_group_id = %+v, want %s", got.MappedGroupID, notifGroup.ID)
+	}
+}
+
 func TestGroupMapping_SetNotificationGroup(t *testing.T) {
 	t.Parallel()
 	env := newSCIMAdminEnv(t)
@@ -717,6 +926,140 @@ func TestGroupMapping_SetNotificationGroup(t *testing.T) {
 	result := readBody(t, resp)
 	if result["mapped_group_id"] != notifGroup.ID.String() {
 		t.Errorf("mapped_group_id = %v, want %s", result["mapped_group_id"], notifGroup.ID)
+	}
+}
+
+// TestGroupMapping_SetNotificationGroup_SkipsNonMembers verifies that mapping a
+// SCIM group to a notification group adds only the SCIM group's members who
+// belong to the org. A user of another org must not reach the notification
+// group, whose member list shows emails. AddSCIMGroupMember refuses such a user,
+// so the outsider's SCIM group row is written as the superuser, standing in for
+// a row written before that check existed.
+func TestGroupMapping_SetNotificationGroup_SkipsNonMembers(t *testing.T) {
+	t.Parallel()
+	env := newSCIMAdminEnv(t)
+	ctx := context.Background()
+	env.createSSOForSCIM(t)
+
+	createResp := doSCIMConfigCreate(t, env.ts, env.token, env.orgID.String())
+	defer createResp.Body.Close() //nolint:errcheck,gosec // G104
+	if createResp.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(createResp.Body)
+		t.Fatalf("create config: got %d. Body: %s", createResp.StatusCode, b)
+	}
+
+	notifGroup := env.db.MustCreateGroup(t, ctx, env.orgID, "Security Team", "Security notifications")
+	scimGroup, err := env.db.CreateSCIMGroup(ctx, env.orgID, nil, "Security")
+	if err != nil {
+		t.Fatalf("create scim group: %v", err)
+	}
+
+	memberReg := doRegister(t, ctx, env.ts, "scim-skip-member@example.com", "test-password-1234")
+	memberID := mustParseUUID(t, memberReg.UserID)
+	if err := env.db.CreateOrgMember(ctx, env.orgID, memberID, "viewer"); err != nil {
+		t.Fatalf("create org member: %v", err)
+	}
+	// The outsider registers their own org and never joins this one.
+	outsiderReg := doRegister(t, ctx, env.ts, "scim-skip-outsider@example.com", "test-password-1234")
+	outsiderID := mustParseUUID(t, outsiderReg.UserID)
+	if err := env.db.AddSCIMGroupMember(ctx, scimGroup.ID, memberID, env.orgID); err != nil {
+		t.Fatalf("add scim group member: %v", err)
+	}
+	if _, err := env.db.DB().ExecContext(ctx,
+		`INSERT INTO scim_group_members (scim_group_id, user_id, org_id) VALUES ($1, $2, $3)`,
+		scimGroup.ID, outsiderID, env.orgID); err != nil {
+		t.Fatalf("insert outsider scim group row: %v", err)
+	}
+
+	body := `{"mapped_group_id":"` + notifGroup.ID.String() + `"}`
+	resp := doSCIMGroupMappingPatch(t, env.ts, env.token, env.orgID.String(),
+		scimGroup.ID.String(), body)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("set group mapping: got %d, want 200. Body: %s", resp.StatusCode, b)
+	}
+
+	members, err := env.db.ListGroupMembers(ctx, env.orgID, notifGroup.ID)
+	if err != nil {
+		t.Fatalf("list group members: %v", err)
+	}
+	if len(members) != 1 || members[0].UserID != memberID {
+		t.Errorf("notification group members = %+v, want only the org member", members)
+	}
+	var outsiderRows int
+	if err := env.db.DB().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM group_members WHERE group_id = $1 AND user_id = $2`,
+		notifGroup.ID, outsiderID).Scan(&outsiderRows); err != nil {
+		t.Fatalf("count outsider rows: %v", err)
+	}
+	if outsiderRows != 0 {
+		t.Errorf("outsider group_members rows = %d, want 0", outsiderRows)
+	}
+}
+
+// TestGroupMapping_SkipsSCIMGroupsOfRemovedMember verifies that removing a member
+// from the org also takes them out of the org's SCIM groups. When they are added
+// to the org again, mapping their former SCIM group to a role and a notification
+// group neither raises their role nor adds them to the notification group.
+func TestGroupMapping_SkipsSCIMGroupsOfRemovedMember(t *testing.T) {
+	t.Parallel()
+	env := newSCIMAdminEnv(t)
+	ctx := context.Background()
+	env.createSSOForSCIM(t)
+
+	createResp := doSCIMConfigCreate(t, env.ts, env.token, env.orgID.String())
+	defer createResp.Body.Close() //nolint:errcheck,gosec // G104
+	if createResp.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(createResp.Body)
+		t.Fatalf("create config: got %d. Body: %s", createResp.StatusCode, b)
+	}
+
+	notifGroup := env.db.MustCreateGroup(t, ctx, env.orgID, "Security Team", "Security notifications")
+	scimGroup, err := env.db.CreateSCIMGroup(ctx, env.orgID, nil, "Security Admins")
+	if err != nil {
+		t.Fatalf("create scim group: %v", err)
+	}
+
+	memberReg := doRegister(t, ctx, env.ts, "scim-removed-member@example.com", "test-password-1234")
+	memberID := mustParseUUID(t, memberReg.UserID)
+	if err := env.db.CreateOrgMember(ctx, env.orgID, memberID, "viewer"); err != nil {
+		t.Fatalf("create org member: %v", err)
+	}
+	if err := env.db.AddSCIMGroupMember(ctx, scimGroup.ID, memberID, env.orgID); err != nil {
+		t.Fatalf("add scim group member: %v", err)
+	}
+
+	removeResp := doRemoveMember(t, ctx, env.ts, env.token, env.orgID.String(), memberReg.UserID)
+	defer removeResp.Body.Close() //nolint:errcheck,gosec // G104
+	if removeResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("remove member: got %d, want 204", removeResp.StatusCode)
+	}
+	if err := env.db.CreateOrgMember(ctx, env.orgID, memberID, "viewer"); err != nil {
+		t.Fatalf("re-add org member: %v", err)
+	}
+
+	body := `{"mapped_role":"admin","mapped_group_id":"` + notifGroup.ID.String() + `"}`
+	resp := doSCIMGroupMappingPatch(t, env.ts, env.token, env.orgID.String(), scimGroup.ID.String(), body)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("set mapping: got %d, want 200. Body: %s", resp.StatusCode, b)
+	}
+
+	member, err := env.db.GetOrgMemberFull(ctx, env.orgID, memberID)
+	if err != nil || member == nil {
+		t.Fatalf("get member: %v (nil=%v)", err, member == nil)
+	}
+	if member.Role != "viewer" {
+		t.Errorf("role after rejoin and mapping = %q, want viewer", member.Role)
+	}
+	members, err := env.db.ListGroupMembers(ctx, env.orgID, notifGroup.ID)
+	if err != nil {
+		t.Fatalf("list group members: %v", err)
+	}
+	if len(members) != 0 {
+		t.Errorf("notification group members = %+v, want none", members)
 	}
 }
 

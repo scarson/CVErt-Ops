@@ -14,8 +14,9 @@ import (
 )
 
 // CreateAPIKey inserts a new API key record. keyHash is sha256(raw_key).
-// expiresAt may be sql.NullTime{} for a never-expiring key.
-func (s *Store) CreateAPIKey(ctx context.Context, orgID, createdBy uuid.UUID, keyHash, name, role string, expiresAt sql.NullTime) (*generated.ApiKey, error) {
+// scope is "full" or "watch"; the api_keys_scope_check constraint refuses
+// any other value. expiresAt may be sql.NullTime{} for a never-expiring key.
+func (s *Store) CreateAPIKey(ctx context.Context, orgID, createdBy uuid.UUID, keyHash, name, role, scope string, expiresAt sql.NullTime) (*generated.ApiKey, error) {
 	var row generated.ApiKey
 	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
 		var err error
@@ -25,6 +26,7 @@ func (s *Store) CreateAPIKey(ctx context.Context, orgID, createdBy uuid.UUID, ke
 			KeyHash:         keyHash,
 			Name:            name,
 			Role:            role,
+			Scope:           scope,
 			ExpiresAt:       expiresAt,
 		})
 		if err != nil {
@@ -57,10 +59,11 @@ func (s *Store) GetOrgAPIKey(ctx context.Context, orgID, id uuid.UUID) (*generat
 }
 
 // LookupAPIKey returns the active (non-revoked, non-expired) key matching keyHash,
-// or (nil, nil) if not found. Caller is responsible for validating org membership.
+// or (nil, nil) if not found, with whether the key's org is suspended. Caller is
+// responsible for validating org membership.
 // Executes with RLS bypass because no org context exists during the auth hot-path.
-func (s *Store) LookupAPIKey(ctx context.Context, keyHash string) (*generated.ApiKey, error) {
-	var result *generated.ApiKey
+func (s *Store) LookupAPIKey(ctx context.Context, keyHash string) (*generated.LookupAPIKeyRow, error) {
+	var result *generated.LookupAPIKeyRow
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
 		row, err := q.LookupAPIKey(ctx, keyHash)
 		if errors.Is(err, sql.ErrNoRows) {

@@ -13,9 +13,11 @@ WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now();
 -- name: MarkPasswordResetTokenUsed :exec
 UPDATE password_reset_tokens SET used_at = now() WHERE id = $1;
 
--- name: CountRecentPasswordResetTokens :one
-SELECT COUNT(*) FROM password_reset_tokens
-WHERE user_id = $1 AND created_at > $2;
+-- name: ListRecentPasswordResetTokenTimes :many
+-- When each token of the user was created after @since, used and expired ones included.
+SELECT created_at FROM password_reset_tokens
+WHERE user_id = @user_id AND created_at > @since
+ORDER BY created_at DESC;
 
 -- name: ConsumePasswordResetToken :one
 -- Atomically marks a token as used and returns it, preventing concurrent use.
@@ -29,5 +31,6 @@ WHERE id = (
 )
 RETURNING id, user_id, expires_at, used_at, created_at;
 
--- name: DeleteExpiredPasswordResetTokens :exec
-DELETE FROM password_reset_tokens WHERE expires_at < now();
+-- name: InvalidatePasswordResetTokens :exec
+-- Marks every unused reset token of the user used, so no outstanding reset link works.
+UPDATE password_reset_tokens SET used_at = now() WHERE user_id = $1 AND used_at IS NULL;

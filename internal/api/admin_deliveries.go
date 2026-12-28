@@ -7,13 +7,21 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/secure"
+	"github.com/scarson/cvert-ops/internal/store"
 )
+
+// deliveryStatuses are the values the CHECK constraint on
+// notification_deliveries.status allows. The spec's enum for the status
+// parameter of GET /admin/deliveries lists the same values.
+var deliveryStatuses = []string{"pending", "processing", "succeeded", "failed", "cancelled"}
 
 // adminDeliveryCursor is the opaque cursor for admin delivery list pagination.
 type adminDeliveryCursor struct {
@@ -46,12 +54,9 @@ func (srv *Server) adminListDeliveriesHandler(w http.ResponseWriter, r *http.Req
 	}
 
 	status := r.URL.Query().Get("status")
-	if status != "" {
-		valid := map[string]bool{"pending": true, "claimed": true, "delivered": true, "failed": true}
-		if !valid[status] {
-			writeProblem(w, http.StatusBadRequest, "invalid status filter (pending, claimed, delivered, failed)")
-			return
-		}
+	if status != "" && !slices.Contains(deliveryStatuses, status) {
+		writeProblem(w, http.StatusBadRequest, "invalid status filter ("+strings.Join(deliveryStatuses, ", ")+")")
+		return
 	}
 
 	deliveries, err := srv.store.AdminListDeliveries(r.Context(), status, afterTime, afterID, limit+1)
@@ -97,12 +102,19 @@ func (srv *Server) adminRetryDeliveryHandler(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	n, err := srv.store.AdminRetryDelivery(r.Context(), id)
+	event := actionEvent(r, secure.EventAdminDeliveryRetried, &delivery.OrgID, map[string]any{"delivery_id": id.String()})
+	n, err := srv.store.AdminRetryDelivery(r.Context(), id, event.StoreParams())
 	if err != nil {
 		slog.ErrorContext(r.Context(), "admin retry delivery", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	if n == 0 {
+		// Another retry or replay reset the delivery since it was read.
+		writeProblem(w, http.StatusConflict, "delivery is not in a retryable state (must be 'failed')")
+		return
+	}
+	srv.eventWriter.Stored(event)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":        "retried",
@@ -118,23 +130,17 @@ func (srv *Server) adminBulkRetryDeliveriesHandler(w http.ResponseWriter, r *htt
 		return
 	}
 
-	n, err := srv.store.AdminBulkRetryFailed(r.Context(), limit)
+	var event secure.Event
+	n, err := srv.store.AdminBulkRetryFailed(r.Context(), limit, func(rowsAffected int64) []store.InsertSecurityEventParams {
+		event = actionEvent(r, secure.EventAdminBulkRetryTriggered, nil, map[string]any{"rows_affected": rowsAffected})
+		return []store.InsertSecurityEventParams{event.StoreParams()}
+	})
 	if err != nil {
 		slog.ErrorContext(r.Context(), "admin bulk retry deliveries", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-
-	if srv.eventWriter != nil {
-		callerID, _ := r.Context().Value(ctxUserID).(uuid.UUID)
-		srv.eventWriter.Write(r.Context(), secure.Event{
-			Type:     secure.EventAdminBulkRetryTriggered,
-			Severity: secure.SeverityInfo,
-			ActorIP:  clientIP(r.Context()),
-			UserID:   &callerID,
-			Details:  map[string]any{"rows_affected": n},
-		})
-	}
+	srv.eventWriter.Stored(event)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":        "retried",

@@ -9,6 +9,8 @@ docker/compose.yml
 # ── Documentation ─────────────────────────────────────────────────────────────
 *.md
 LICENSE
+# The agent guide is embedded into the binary (docs/embed.go), so the build needs it.
+!docs/agents.md
 
 # ── Local config and secrets ──────────────────────────────────────────────────
 .env

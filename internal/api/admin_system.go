@@ -10,15 +10,27 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/merge"
+	"github.com/scarson/cvert-ops/internal/secure"
 	"github.com/scarson/cvert-ops/internal/store"
 )
 
 // adminReindexHandler handles POST /api/v1/admin/reindex.
-// Enqueues an async search index rebuild job, returns 202 Accepted.
+// Enqueues an async search index rebuild job, returns 202 Accepted with the job's ID. The
+// rebuild keeps that job from its first run to its last, so a request made while one is
+// in progress gets 409.
 func (srv *Server) adminReindexHandler(w http.ResponseWriter, r *http.Request) {
-	lockKey := "system:reindex"
-	jobID, err := srv.store.EnqueueJob(r.Context(), merge.SearchReindexQueue, 0, json.RawMessage(`{}`), &lockKey, 1, nil)
+	var event secure.Event
+	jobID, err := srv.store.AdminEnqueueJob(r.Context(), store.AdminJob{
+		Queue:       merge.SearchReindexQueue,
+		Payload:     json.RawMessage(`{}`),
+		LockKey:     "system:reindex",
+		MaxAttempts: merge.SearchReindexMaxAttempts,
+	}, func(jobID uuid.UUID) []store.InsertSecurityEventParams {
+		event = actionEvent(r, secure.EventAdminReindexStarted, nil, map[string]any{"job_id": jobID.String()})
+		return []store.InsertSecurityEventParams{event.StoreParams()}
+	})
 	if err != nil {
 		slog.ErrorContext(r.Context(), "admin reindex: enqueue", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
@@ -28,14 +40,23 @@ func (srv *Server) adminReindexHandler(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusConflict, "reindex job already pending")
 		return
 	}
+	srv.eventWriter.Stored(event)
 	writeJSON(w, http.StatusAccepted, map[string]string{"job_id": jobID.String()})
 }
 
 // adminConfigHandler handles GET /api/v1/admin/config.
-// Returns runtime configuration with secrets redacted.
+// Returns the configuration in force with secrets redacted: the reloadable settings as the
+// last reload left them, and the others as the process started.
 func (srv *Server) adminConfigHandler(w http.ResponseWriter, _ *http.Request) {
 	// Build a safe representation of config — secrets masked.
 	cfg := srv.cfg
+	var rc *config.ReloadableConfig
+	if srv.configHolder != nil {
+		rc = srv.configHolder.Load()
+	}
+	if rc == nil {
+		rc = config.LoadFromConfig(cfg)
+	}
 	redacted := map[string]any{
 		"listen_addr":       cfg.ListenAddr,
 		"app_env":           cfg.AppEnv,
@@ -43,6 +64,9 @@ func (srv *Server) adminConfigHandler(w http.ResponseWriter, _ *http.Request) {
 		"frontend_url":      cfg.FrontendURL,
 		"registration_mode": cfg.RegistrationMode,
 		"cookie_secure":     cfg.CookieSecure,
+		"dbsc_enabled":      cfg.DBSCEnabled,
+
+		"sso_domain_verification": cfg.SSODomainVerification,
 
 		// Auth.
 		"jwt_algorithm":         cfg.JWTAlgorithm,
@@ -69,12 +93,17 @@ func (srv *Server) adminConfigHandler(w http.ResponseWriter, _ *http.Request) {
 		// Data retention.
 		"retention_cleanup_enabled":       cfg.RetentionCleanupEnabled,
 		"retention_cleanup_batch_size":    cfg.RetentionCleanupBatchSize,
+		"retention_max_runtime_seconds":   cfg.RetentionMaxRuntimeSeconds,
 		"retention_raw_payload_days":      cfg.RetentionRawPayloadDays,
 		"retention_feed_fetch_log_days":   cfg.RetentionFeedFetchLogDays,
+		"retention_alert_rule_runs_days":  cfg.RetentionAlertRuleRunsDays,
 		"retention_alert_events_days":     cfg.RetentionAlertEventsDays,
 		"retention_notif_deliveries_days": cfg.RetentionNotifDeliveriesDays,
 		"retention_audit_log_days":        cfg.RetentionAuditLogDays,
+		"retention_security_events_days":  cfg.RetentionSecurityEventsDays,
 		"retention_job_queue_hours":       cfg.RetentionJobQueueHours,
+		"retention_watchlist_items_days":  cfg.RetentionWatchlistItemsDays,
+		"ai_log_retention_days":           cfg.AILogRetentionDays,
 
 		// AI.
 		"ai_quota_enabled": cfg.AIQuotaEnabled,
@@ -83,19 +112,32 @@ func (srv *Server) adminConfigHandler(w http.ResponseWriter, _ *http.Request) {
 		"gemini_mock":      cfg.GeminiMock,
 
 		// Logging.
-		"log_level":  cfg.LogLevel,
+		"log_level":  rc.LogLevel,
 		"log_format": cfg.LogFormat,
 
+		// Email.
+		"smtp_host":     rc.SMTPHost,
+		"smtp_port":     rc.SMTPPort,
+		"smtp_from":     rc.SMTPFrom,
+		"smtp_username": rc.SMTPUsername,
+		"smtp_tls":      rc.SMTPTLS,
+
+		// Syslog forwarding.
+		"siem_syslog_addr":   rc.SIEMSyslogAddr,
+		"siem_syslog_format": rc.SIEMSyslogFormat,
+
 		// Secrets — redacted.
-		"jwt_secret":           redactSecret(cfg.JWTSecret),
-		"database_url":         redactSecret(cfg.DatabaseURL),
-		"database_url_migrate": redactSecret(cfg.DatabaseURLMigrate),
-		"nvd_api_key":          redactSecret(cfg.NVDAPIKey),
-		"gemini_api_key":       redactSecret(cfg.GeminiAPIKey),
-		"github_client_secret": redactSecret(cfg.GitHubClientSecret),
-		"google_client_secret": redactSecret(cfg.GoogleClientSecret),
-		"smtp_password":        redactSecret(cfg.SMTPPassword),
-		"sso_encryption_key":   redactSecret(cfg.SSOEncryptionKey),
+		"jwt_secret":                  redactSecret(string(rc.JWTSecret)),
+		"jwt_secret_previous":         redactSecret(string(rc.JWTSecretPrevious)),
+		"database_url":                redactSecret(cfg.DatabaseURL),
+		"database_url_migrate":        redactSecret(cfg.DatabaseURLMigrate),
+		"nvd_api_key":                 redactSecret(cfg.NVDAPIKey),
+		"gemini_api_key":              redactSecret(cfg.GeminiAPIKey),
+		"github_client_secret":        redactSecret(cfg.GitHubClientSecret),
+		"google_client_secret":        redactSecret(cfg.GoogleClientSecret),
+		"smtp_password":               redactSecret(rc.SMTPPassword),
+		"sso_encryption_key":          redactKey(rc.SSOEncryptionKey),
+		"sso_encryption_key_previous": redactKey(rc.SSOEncryptionKeyPrev),
 	}
 
 	writeJSON(w, http.StatusOK, redacted)
@@ -179,6 +221,14 @@ func (srv *Server) adminAuditLogHandler(w http.ResponseWriter, r *http.Request) 
 // redactSecret returns "***" for non-empty secrets, empty string otherwise.
 func redactSecret(s string) string {
 	if s == "" {
+		return ""
+	}
+	return "***"
+}
+
+// redactKey is redactSecret for an encryption key, whose zero value means none.
+func redactKey(key [32]byte) string {
+	if key == ([32]byte{}) {
 		return ""
 	}
 	return "***"

@@ -1,5 +1,6 @@
 // ABOUTME: Tests for the keyset pagination composable.
 // ABOUTME: Covers cursor stack management, next/prev navigation, and reset behavior.
+// @vitest-environment node
 
 import { describe, it, expect } from 'vitest'
 import { usePagination } from '@/composables/usePagination'

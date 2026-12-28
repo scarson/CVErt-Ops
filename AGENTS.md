@@ -226,17 +226,20 @@ YOU MUST follow this debugging framework for ANY technical issue:
 ```bash
 golangci-lint run                    # lint (NOT go vet alone)
 sqlc generate                        # regenerate type-safe query code after changing .sql files
-migrate -path migrations -database "$DATABASE_URL" up      # run migrations
-migrate -path migrations -database "$DATABASE_URL" down 1  # rollback one migration
+# x-multi-statement=true is required: without it a file with a CONCURRENTLY index fails and leaves the schema dirty.
+# DATABASE_URL_MIGRATE connects as the role that owns the schema; DATABASE_URL's restricted role cannot change it.
+# The & assumes DATABASE_URL_MIGRATE already has a query (?sslmode=...), as in .env.example.
+migrate -path migrations -database "$DATABASE_URL_MIGRATE&x-multi-statement=true" up      # run migrations
+migrate -path migrations -database "$DATABASE_URL_MIGRATE&x-multi-statement=true" down 1  # rollback one migration
 docker compose -f docker/compose.yml --env-file .env up -d   # start dev Postgres + Mailpit
 go run ./cmd/cvert-ops serve         # run server (HTTP + worker)
 go run ./cmd/cvert-ops worker        # run standalone worker
 go run ./cmd/cvert-ops migrate       # run migrations programmatically
-go run ./cmd/cvert-ops import-bulk   # bulk-import CVE data from file
+go run ./cmd/cvert-ops import-bulk   # not implemented yet: fails with a message (bulk import of CVE data from a file)
 go run ./cmd/cvert-ops doctor        # run system health checks
 go run ./cmd/cvert-ops quota         # manage AI quota
-go run ./cmd/cvert-ops validate      # validate feed configurations
-go run ./cmd/cvert-ops rotate        # rotate encryption key
+go run ./cmd/cvert-ops validate-feeds         # validate feed configurations
+go run ./cmd/cvert-ops rotate-encryption-key  # rotate encryption key
 go test ./...                        # run all Go tests
 go test ./internal/store/... -count=1  # run store tests (needs test DB)
 go test -run TestFoo ./internal/...  # run a specific test
@@ -280,7 +283,7 @@ Mailpit UI: http://localhost:8025
 | AI | Google Gemini via `google.golang.org/genai` behind `LLMClient` interface |
 | Logging | slog (stdlib) |
 | Config | caarlos0/env/v11 |
-| CLI | cobra (subcommands: serve, worker, migrate, import-bulk, doctor, quota, validate, rotate) |
+| CLI | cobra (subcommands: serve, worker, migrate, import-bulk (not implemented yet), doctor, quota, validate-feeds, rotate-encryption-key) |
 | SSRF | doyensec/safeurl for all outbound webhooks |
 | Metrics | prometheus/client_golang at /metrics |
 | Version comparison | `internal/version`, wrapping google/osv-scalibr/semantic: ecosystem-native ordering, "cannot evaluate" over "not affected" (PLAN.md §9.2) |
@@ -293,10 +296,10 @@ Mailpit UI: http://localhost:8025
 ## Architecture (Key Points)
 
 **Data model**
-- Single binary: HTTP server + worker pool via cobra subcommands (`serve`, `worker`, `migrate`, `import-bulk`, `doctor`, `quota`, `validate`, `rotate`); no external queue
+- Single binary: HTTP server + worker pool via cobra subcommands (`serve`, `worker`, `migrate`, `import-bulk` (not implemented yet), `doctor`, `quota`, `validate-feeds`, `rotate-encryption-key`); no external queue
 - CVE corpus is global/shared; all tenant data is org-scoped — every org-scoped store method MUST take `orgID` as a parameter
 - `cve_search_index(cve_id, fts_document tsvector)` is a separate 1:1 table — never put FTS on `cves`; GIN rewrites on every timestamp/score update cause severe write amplification
-- `material_hash = sha256(jcs(material_fields))`; EPSS score explicitly excluded (§5.3). Before hashing: sort each CVSS vector's metrics after the version prefix (hash input only; stored vectors keep the source's order); sort all string arrays (URLs, CWE IDs, CPEs) lexicographically
+- `material_hash = sha256(jcs(material_fields))`; EPSS score explicitly excluded (§5.3). Before hashing: reduce `status` to retracted (`check.IsRetracted`: rejected or withdrawn, any case) or active, and lower-case `severity` (stored values keep the source's text); drop each CVSS vector's `:X` (Not Defined) metrics and sort the rest after the version prefix (hash input only; stored vectors keep the source's text); sort all string arrays (URLs, CWE IDs, CPEs) lexicographically
 - Merge re-reads all `cve_sources` rows and recomputes the canonical `cves` row from scratch on every source write — not incremental; field precedence is per-field (§5.1)
 - `cve_sources` is keyed `(cve_id, source_name, source_id)`: one row per advisory, so a feed can hold several rows for one CVE. A withdrawn advisory contributes nothing; a CVE is tombstoned only when its status authority says so or every row is withdrawn
 - `cve_affected_packages` holds every distinct range; `material_hash` covers ecosystem, folded package name, `introduced`, `fixed`, `last_affected` and range class, under a sort that compares all of them
@@ -310,7 +313,7 @@ Mailpit UI: http://localhost:8025
 
 **EPSS (special handling)**
 - `epss_score` excluded from `material_hash`; write via `UPDATE ... WHERE epss_score IS DISTINCT FROM $1` — never inspect `RowsAffected` (ambiguous)
-- Two-statement pattern: Statement 1 updates `cves` if CVE exists + score changed; Statement 2 inserts `epss_staging` if CVE doesn't exist yet
+- Two-statement pattern: Statement 1 updates `cves` if CVE exists, is not rejected or withdrawn, and its score changed; Statement 2 inserts `epss_staging` if CVE doesn't exist yet
 - EPSS writes must acquire the same FNV advisory lock as the merge pipeline to prevent TOCTOU races (§5.3)
 - `date_epss_updated` is a separate cursor used only by the EPSS evaluator; `date_modified_canonical` is for the batch evaluator
 
@@ -321,33 +324,40 @@ Mailpit UI: http://localhost:8025
 - `org_id` denormalized on every child/join table — RLS on a parent does NOT protect its children
 - Transaction helper selection (see `implementation-pitfalls.md` §2.17 for full rationale):
   - `withOrgTx` / `withOrgRawTx` — API handler org-scoped queries (sqlc / squirrel)
+  - `readAcrossOrgs` — inside `withOrgRawTx`, one read over every org's rows for a count that orgs share (invitation mails to one address); the query returns only what the org may learn
   - `withBypassTx` — pre-context operations (auth middleware, org creation) — use even if target table has no RLS
   - `WorkerTx` — background workers only (`SET LOCAL app.bypass_rls = 'on'`); **never** from API handlers
   - Never query `s.db` directly in store methods — always use a transaction helper
 
 **Alert evaluation (three paths)**
-- Realtime: fires on CVE upsert when `material_hash` changes
-- Batch: periodic job using `date_modified_canonical > last_cursor`; skips rules whose only conditions reference `epss_score`
+- Realtime: runs after a CVE upsert that changed `material_hash` or `match_inputs_hash` (PLAN.md §5.3)
+- Batch: periodic job over CVEs whose `date_modified_canonical` or `date_match_inputs_changed` is after `last_cursor`; skips rules whose only conditions reference `epss_score`
 - EPSS-specific: daily job using `date_epss_updated > last_cursor`; only rules with `epss_score` conditions
+- Batch and EPSS scans start 2 minutes behind `last_cursor` (`cursorRescanWindow`): the cursor and the compared timestamps come from different clocks and writers commit after stamping (implementation-pitfalls.md NOTIFY-20)
+- A batch or EPSS pass is cut into runs of 30 seconds: a run stores the rule and the CVE it reached beside the cursor and the same job continues there (`worker.ContinueWith`). When the pass ends, the cursor moves to the time the pass began; a rule that failed holds it for a bounded number of passes (PLAN.md §10.3; implementation-pitfalls.md NOTIFY-32, outcome written after the time limit)
 - All paths: filter `COALESCE(lower(cves.status), '') NOT IN ('rejected', 'withdrawn')`: feeds send mixed case, and CVEs with no status must still match (implementation-pitfalls.md NOTIFY-10); regex rules fail-closed if candidate cap (5,000) exceeded
 - New rule activation: handler inserts rule with `status='activating'`, enqueues scan job, returns 202 immediately — never runs the scan inline
-- `alert_events` UNIQUE on `(org_id, rule_id, cve_id, material_hash)`; inserts use `ON CONFLICT DO NOTHING RETURNING id` — fan-out only if the row was actually inserted
+- `alert_events` UNIQUE on `(org_id, rule_id, cve_id, material_hash)`; `RecordAlertEvent` records a match in one statement, `INSERT … ON CONFLICT (…) DO UPDATE … WHERE alert_events.last_match_state = false RETURNING id`, which returns an ID only when it inserted the event or reopened a resolved one (an open event is left unchanged) — fan-out only for those. `RecordActivationAlertEvents` runs the same upsert over an activation page; `RecordSuspendedOrgAlertEvents` runs the same SQL over a suspended org's page only while the org is still suspended at the write, and otherwise writes nothing so the evaluator records each match with `RecordAlertEvent`; both return the count of events inserted or reopened. `RecordAlertEvent` and `ResolveAlertEvent` read the org's suspension after the org's alert event feed lock (`LockAlertEventFeed`, a per-org advisory lock taken before any event row), with a share lock on the org row (`GetOrgSuspendedForShare`), so a suspend or unsuspend waits for the write: that value, not the one read at rule load, decides `suppress_delivery` and whether a resolution is sent, and the evaluator fans out only a fire `RecordAlertEvent` reports unsuppressed (implementation-pitfalls.md NOTIFY-26, per-event state read at batch start). `RecordAlertEvent` stores the fire's delivery payload in `fanout_payload` (null for a suppressed fire; a reopen replaces any earlier payload), and the page writers store none. A fire at the CVE's current `material_hash` retires (sets to null) the payloads on the rule's events for that CVE at other hashes; a stale fire retires nothing, and the page upsert's internal `RETURNING` feeds only this retirement. Fan-out claims the stored payload with its deliveries, and recovery sends only owed payloads of open events, never inferring a fan-out from delivery timestamps (implementation-pitfalls.md NOTIFY-27, fan-out inferred from delivery timestamps; PLAN.md §11.2). Never split the upsert into an insert and a later update: a concurrent delete between them loses the fire (implementation-pitfalls.md DB-28, cleanup deletes and split upserts)
+- The evaluator passes an `AlertRecheck` to `RecordAlertEvent`, `ResolveAlertEvent` and `RecordSuspendedOrgAlertEvents`: the writing transaction runs the rule's query again and writes only what it finds, so an evaluation whose reading is out of date neither closes a newer fire nor records an ended match (implementation-pitfalls.md NOTIFY-31, writes from an earlier reading). Lock order for everything that touches events: feed lock, org row, rule row, CVE row, event rows, delivery batch rows
 
 **Notification delivery**
 - Never hold an open DB transaction during an outbound webhook HTTP call — claim job → commit → call webhook → update status in a new transaction
-- Fan-out: `sync.WaitGroup` with independent per-channel error recording; never `errgroup` (cancels siblings on first error)
+- Fan-out: the enqueue of an alert event's deliveries is one transaction over its rule's channels in channel-ID order (`FanOutAlertEvent`, which claims the event's stored payload); a failed upsert rolls back every channel and leaves the payload for recovery. `ResolveAlertEvent` enqueues a resolution's deliveries the same way, in the transaction that resolves the event: a failure leaves the event open for the next evaluation (PLAN.md §11.2). Each channel's delivery attempts stay independent jobs: the delivery worker `continue`s on one channel's failure; never `errgroup` (cancels siblings on first error)
 - Delivery worker: `continue` on per-channel HTTP failures; only propagate errors on DB transaction failure
 - Webhook client: `doyensec/safeurl`, redirect following disabled, 10s timeout, `MaxConnsPerHost: 50`
+- Email: send with `notify.EmailSend` or `EmailSendToEach`, never go-mail's `Send`/`DialAndSend`: the mail server answers per recipient, and a message it accepted is delivered whatever the connection does afterwards (implementation-pitfalls.md NOTIFY-34)
 
 **API correctness**
 - PATCH request structs: every optional field must be a pointer type (`*bool`, `*string`, `*int`) — non-pointer `omitempty` silently discards zero-value updates
+- A PATCH reads and writes its row in one transaction under the row's lock (`editRow`, an edit callback); a tier limit counts and inserts in one transaction under a lock per org and resource (`requireBelowTierLimit`) (implementation-pitfalls.md API-18)
+- Text fields: a stored or searched text has a limit from `internal/api/text_limits.go`, checked in the handler (422 at the field, only for a changed value on PATCH) and stated as `maxLength`; NUL characters are refused where bodies are decoded (`decodeJSON`), never per handler
 - Keyset pagination: composite cursor `(sort_col, cve_id)` in both `ORDER BY` and `WHERE`; nullable sort columns use `COALESCE` with a sentinel value
 
 **HTTP server**
 - Always initialize `http.Server` with `ReadHeaderTimeout: 5s` (Slowloris), `ReadTimeout: 15s`, `IdleTimeout: 120s`; never `http.ListenAndServe`
-- `WriteTimeout` omitted globally; apply per non-streaming handler via `http.TimeoutHandler`
+- `WriteTimeout` omitted globally: it would count the handler's own time. The `writeDeadline` middleware (`internal/api/write_deadline.go`) gives every response 60 s from its first byte; a handler that streams for longer, or wants less, sets its own deadline through `http.ResponseController`. Never `http.TimeoutHandler` (PLAN.md §18.3)
 - `middleware.RequestSize(1 << 20)` registered globally before routes
-- Security headers early in middleware chain: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`
+- Security headers early in middleware chain, values in `internal/securityheaders`: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, and the SPA's `Content-Security-Policy` (huma's docs page replaces it with its own). HSTS is set by the TLS proxy, not the Go server (`docker/Caddyfile`, `HSTS_MAX_AGE`)
 - Background goroutines from handlers: `context.WithoutCancel(r.Context())` — never `r.Context()` directly (cancelled when response is sent)
 
 **Binary init (`cmd/cvert-ops/main.go`)**
@@ -361,6 +371,7 @@ Mailpit UI: http://localhost:8025
 - API base path: `/api/v1`, org context in URL path: `/api/v1/orgs/{org_id}/...`
 - Error format: RFC 9457 Problem Details (huma auto-generates)
 - Cursor-based pagination ordered by `date_modified_canonical` desc, `cve_id` tiebreak
+- Account emails keep the case they were typed in and are unique ignoring case (`users_email_lower_uq` on `lower(email)`): look one up in SQL with `lower(email) = lower(@email)`, never by folding case in Go
 - UUIDv4 PKs for org-scoped tables; `cve_id` text PK for CVE tables
 - Migrations: one up/down SQL pair per change via `golang-migrate`; embedded via `embed.FS`
 - Static queries: sqlc in `.sql` files. Dynamic DSL queries: squirrel (parameterized, never string concat)
@@ -395,7 +406,7 @@ When suppression is necessary, prefer **inline `//nolint:linter // reason`** ove
 
 ```
 cmd/cvert-ops/       # cobra CLI entry points
-internal/ai/         # LLM client (Gemini) + quota + sanitization
+internal/ai/         # LLM client (Gemini) + quota
 internal/alert/      # alert DSL compiler + evaluator
 internal/api/        # huma HTTP handlers + middleware
 internal/audit/      # audit logging
@@ -414,9 +425,10 @@ internal/notify/     # notification channels + delivery
 internal/report/     # report generation
 internal/retention/  # data retention policies
 internal/search/     # FTS + facets
-internal/secure/     # security event pipeline (async writer + rate limiting)
+internal/secure/     # security event pipeline (actions stored at once, other events rate-limited)
 internal/store/      # repository layer (sqlc + squirrel)
 internal/testutil/   # shared test helpers
+internal/textclean/  # strips markdown links, HTML tags and control characters from untrusted text
 internal/tier/       # subscription tier logic
 internal/version/    # version checks against affected ranges, by ecosystem
 internal/worker/     # job queue + goroutine pool

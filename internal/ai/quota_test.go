@@ -3,6 +3,7 @@
 package ai_test
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/scarson/cvert-ops/internal/ai"
@@ -27,13 +28,16 @@ func TestResolveLimit_TierDefault(t *testing.T) {
 		{"pro", 100},
 		{"enterprise", 1000},
 		{"unknown", 10}, // falls back to Free
-		{"", 10},         // empty tier falls back to Free
+		{"", 10},        // empty tier falls back to Free
 	}
 	for _, tt := range tests {
-		got := ai.ResolveLimit(0, false, limits, tt.tier)
-		if got != tt.want {
-			t.Errorf("ResolveLimit(tier=%q) = %d, want %d", tt.tier, got, tt.want)
-		}
+		t.Run(fmt.Sprintf("tier=%q", tt.tier), func(t *testing.T) {
+			t.Parallel()
+			got := ai.ResolveLimit(0, false, limits, tt.tier)
+			if got != tt.want {
+				t.Errorf("ResolveLimit(tier=%q) = %d, want %d", tt.tier, got, tt.want)
+			}
+		})
 	}
 }
 

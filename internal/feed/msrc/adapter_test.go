@@ -6,35 +6,24 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
-	"net/url"
+	"github.com/scarson/cvert-ops/internal/testutil/reroute"
 
 	"github.com/scarson/cvert-ops/internal/feed"
+	"github.com/scarson/cvert-ops/internal/testutil/defaultlog"
 	"golang.org/x/time/rate"
 )
-
-// redirectTransport rewrites outbound request URLs to point at the test server.
-// Used only in internal package tests to avoid importing testutil (which imports
-// msrc, creating an import cycle).
-type redirectTransport struct {
-	targetURL string
-	inner     http.RoundTripper
-}
-
-func (rt *redirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	u, _ := url.Parse(rt.targetURL)
-	req = req.Clone(req.Context())
-	req.URL.Scheme = u.Scheme
-	req.URL.Host = u.Host
-	return rt.inner.RoundTrip(req)
-}
 
 // --- parseChangesCSV tests ---
 
@@ -116,6 +105,25 @@ const minimalCSAFDoc = `{
   }]
 }`
 
+func TestCSAFToPatches_DescriptionNoteByCategory(t *testing.T) {
+	t.Parallel()
+
+	// CSAF 2.0 labels a note with "category", not "type".
+	doc := strings.Replace(minimalCSAFDoc,
+		`{"type": "description", "text": "A remote code execution vulnerability in Hyper-V."}`,
+		`{"category": "description", "text": "A remote code execution vulnerability in Hyper-V."}`, 1)
+	patches, err := csafToPatchesFromJSON([]byte(doc))
+	if err != nil {
+		t.Fatalf("csafToPatches: %v", err)
+	}
+	if len(patches) != 1 || patches[0].DescriptionPrimary == nil {
+		t.Fatalf("want one patch with a description, got %+v", patches)
+	}
+	if got := *patches[0].DescriptionPrimary; got != "A remote code execution vulnerability in Hyper-V." {
+		t.Errorf("DescriptionPrimary = %q", got)
+	}
+}
+
 func TestCSAFToPatches(t *testing.T) {
 	t.Parallel()
 
@@ -171,12 +179,67 @@ func TestCSAFToPatches(t *testing.T) {
 		t.Errorf("References[0].URL = %q", p.References[0].URL)
 	}
 
-	// Affected CPEs (product names from product tree lookup)
-	if len(p.AffectedCPEs) != 1 {
-		t.Fatalf("len(AffectedCPEs) = %d, want 1", len(p.AffectedCPEs))
+	// MSRC names its products and sends no CPE for them.
+	if len(p.AffectedCPEs) != 0 {
+		t.Errorf("AffectedCPEs = %+v, want none", p.AffectedCPEs)
 	}
-	if p.AffectedCPEs[0].CPE != "Windows 11 Version 22H2" {
-		t.Errorf("AffectedCPEs[0].CPE = %q, want %q", p.AffectedCPEs[0].CPE, "Windows 11 Version 22H2")
+	if want := []feed.CNAAffected{{Vendor: "Microsoft", Product: "Windows 11 Version 22H2", Versions: []feed.CNAVersion{{Status: "affected"}}}}; !reflect.DeepEqual(p.CNAAffected, want) {
+		t.Errorf("CNAAffected = %+v, want %+v", p.CNAAffected, want)
+	}
+}
+
+func TestCSAFToPatches_AffectedProductNames(t *testing.T) {
+	t.Parallel()
+
+	doc := `{
+  "document": {"title": "T", "tracking": {"id": "T"}},
+  "product_tree": {"branches": [
+    {"category": "product_name", "name": "Windows Server 2022", "branches": [
+      {"category": "product_version_range", "name": "<10.0.20348.4773", "product": {"product_id": "1", "name": "Windows Server 2022 <10.0.20348.4773"}},
+      {"category": "product_version_range", "name": "<10.0.20348.4711", "product": {"product_id": "2", "name": "Windows Server 2022 <10.0.20348.4711"}},
+      {"category": "product_version", "name": "10.0.20348.4773", "product": {"product_id": "11923", "name": "Windows Server 2022 10.0.20348.4773"}}
+    ]},
+    {"category": "vendor", "name": "Microsoft", "branches": [
+      {"category": "product_name", "name": "Inclusive\u0000 Product", "branches": [
+        {"category": "product_version_range", "name": "<=4.2", "product": {"product_id": "3", "name": "Inclusive Product <=4.2"}},
+        {"category": "product_version_range", "name": "<= 9.5\u0000", "product": {"product_id": "6", "name": "Inclusive Product <=9.5"}}
+      ]}
+    ]},
+    {"category": "product_name", "name": "Microsoft Office LTSC 2024", "branches": [
+      {"category": "product_version_range", "name": "<https://aka.ms/OfficeSecurityReleases", "product": {"product_id": "4", "name": "Microsoft Office LTSC 2024 <https://aka.ms/OfficeSecurityReleases"}}
+    ]},
+    {"category": "product_name", "name": "Azure Service", "product": {"product_id": "5", "name": "Azure Service"}}
+  ]},
+  "vulnerabilities": [{
+    "cve": "CVE-2026-21002",
+    "product_status": {"fixed": ["11923", "5"], "known_affected": ["1", "2", "1", "3", "6", "4", "missing"]}
+  }]
+}`
+	patches, err := csafToPatchesFromJSON([]byte(doc))
+	if err != nil {
+		t.Fatalf("csafToPatches: %v", err)
+	}
+	if len(patches) != 1 {
+		t.Fatalf("len(patches) = %d, want 1", len(patches))
+	}
+	want := []feed.CNAAffected{
+		{Vendor: "Microsoft", Product: "Windows Server 2022", Versions: []feed.CNAVersion{
+			{LessThan: "10.0.20348.4773", Status: "affected"},
+			{LessThan: "10.0.20348.4711", Status: "affected"},
+		}},
+		{Vendor: "Microsoft", Product: "Inclusive Product", Versions: []feed.CNAVersion{
+			{LessThanOrEqual: "4.2", Status: "affected"},
+			{LessThanOrEqual: "9.5", Status: "affected"},
+		}},
+		// The range is a link, not a version: MSRC says the product is affected, and not
+		// in which versions.
+		{Vendor: "Microsoft", Product: "Microsoft Office LTSC 2024", Versions: []feed.CNAVersion{{Status: "affected"}}},
+	}
+	if got := patches[0].CNAAffected; !reflect.DeepEqual(got, want) {
+		t.Errorf("CNAAffected =\n%+v\nwant\n%+v", got, want)
+	}
+	if got := patches[0].AffectedCPEs; len(got) != 0 {
+		t.Errorf("AffectedCPEs = %+v, want none", got)
 	}
 }
 
@@ -445,9 +508,10 @@ func TestFetch_Success(t *testing.T) {
 	defer srv.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{targetURL: srv.URL, inner: http.DefaultTransport},
+		Transport: reroute.To(srv.URL),
 	}
 	adapter := New(client)
+	adapter.rateLimiter = rate.NewLimiter(rate.Inf, 1) // the test checks the patches, not pacing
 
 	result, err := adapter.Fetch(context.Background(), nil)
 	if err != nil {
@@ -507,7 +571,7 @@ func TestFetch_ShortCircuit(t *testing.T) {
 	defer srv.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{targetURL: srv.URL, inner: http.DefaultTransport},
+		Transport: reroute.To(srv.URL),
 	}
 	adapter := New(client)
 
@@ -553,7 +617,7 @@ func csafRecordingServer(t *testing.T, changesCSV string) (*Adapter, func() []st
 	t.Cleanup(srv.Close)
 
 	adapter := New(&http.Client{
-		Transport: &redirectTransport{targetURL: srv.URL, inner: http.DefaultTransport},
+		Transport: reroute.To(srv.URL),
 	})
 	adapter.rateLimiter = rate.NewLimiter(rate.Inf, 1)
 	return adapter, func() []string {
@@ -618,7 +682,7 @@ func TestFetch_PagesInTimestampThenPathOrder(t *testing.T) {
 	wantCursors := []Cursor{
 		{LastUpdated: "2026-03-10T08:00:00Z", LastPath: "2026/msrc_cve-2026-0001.json"},
 		{LastUpdated: "2026-03-10T08:00:00Z", LastPath: "2026/msrc_cve-2026-0003.json"},
-		{LastUpdated: "2026-03-12T08:00:00Z", LastPath: "2026/msrc_cve-2026-0005.json"},
+		{LastUpdated: "2026-03-12T08:00:00Z", LastPath: "2026/msrc_cve-2026-0005.json", CaughtUp: true},
 	}
 	if !slices.Equal(cursors, wantCursors) {
 		t.Errorf("cursors = %+v, want %+v", cursors, wantCursors)
@@ -663,7 +727,7 @@ func TestFetch_HTTPError(t *testing.T) {
 	defer srv.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{targetURL: srv.URL, inner: http.DefaultTransport},
+		Transport: reroute.To(srv.URL),
 	}
 	adapter := New(client)
 
@@ -695,9 +759,10 @@ func TestFetch_CSAFHTTPError(t *testing.T) {
 	defer srv.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{targetURL: srv.URL, inner: http.DefaultTransport},
+		Transport: reroute.To(srv.URL),
 	}
 	adapter := New(client)
+	adapter.rateLimiter = rate.NewLimiter(rate.Inf, 1) // the test checks the error path, not pacing
 
 	_, err := adapter.Fetch(context.Background(), nil)
 	if err == nil {
@@ -831,4 +896,119 @@ func csafToPatchesFromJSON(data []byte) ([]feed.CanonicalPatch, error) {
 		return nil, err
 	}
 	return csafToPatches(doc), nil
+}
+
+// TestNew_RateLimitIsOneRequestPerSecond pins the limiter New configures. The other
+// tests, the golden test included, replace it so they do not wait on it.
+func TestNew_RateLimitIsOneRequestPerSecond(t *testing.T) {
+	t.Parallel()
+	a := New(nil)
+	if got, want := a.rateLimiter.Limit(), rate.Every(time.Second); got != want {
+		t.Errorf("rate limit = %v per second, want %v (one request per second)", got, want)
+	}
+	if got := a.rateLimiter.Burst(); got != 1 {
+		t.Errorf("burst = %d, want 1", got)
+	}
+}
+
+// fetchWithLimiter runs one Fetch against a fixture server whose changes.csv lists
+// two documents, with the adapter's limiter replaced by lim, and returns the number
+// of requests the server received and the error that ended Fetch or its page.
+func fetchWithLimiter(t *testing.T, ctx context.Context, lim *rate.Limiter) (int32, error) {
+	t.Helper()
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/changes.csv"):
+			w.Header().Set("Content-Type", "text/csv")
+			_, _ = w.Write([]byte(`"2026/msrc_cve-2026-21001.json","2026-03-12T08:00:00Z"` + "\n" +
+				`"2026/msrc_cve-2026-21002.json","2026-03-12T09:00:00Z"` + "\n"))
+		case strings.HasSuffix(r.URL.Path, ".json"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(minimalCSAFDoc))
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			http.Error(w, "unexpected request", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	a := New(&http.Client{Transport: reroute.To(srv.URL)})
+	a.rateLimiter = lim
+	result, err := a.Fetch(ctx, nil)
+	if err == nil {
+		err = result.Interrupted
+	}
+	return requests.Load(), err
+}
+
+// TestFetch_RateLimitRefusedBeforeChangesRequest checks Fetch waits on the limiter
+// before it downloads changes.csv: a limiter that refuses at once stops it before
+// any request.
+func TestFetch_RateLimitRefusedBeforeChangesRequest(t *testing.T) {
+	t.Parallel()
+	requests, err := fetchWithLimiter(t, context.Background(), rate.NewLimiter(0, 0))
+	if err == nil || !strings.Contains(err.Error(), "msrc: rate limit") {
+		t.Errorf("Fetch error = %v, want an msrc rate limit error", err)
+	}
+	if requests != 0 {
+		t.Errorf("server received %d requests, want 0", requests)
+	}
+}
+
+// TestFetch_RateLimitRefusedBeforeDocumentRequest checks Fetch waits on the limiter
+// before each CSAF document: the limiter grants the changes.csv request and the
+// first document, and refuses the next wait at once, because the context has a
+// deadline and no token will come. With one wait for all documents, both would be
+// fetched.
+func TestFetch_RateLimitRefusedBeforeDocumentRequest(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	requests, err := fetchWithLimiter(t, ctx, rate.NewLimiter(0, 2))
+	if err == nil || !strings.Contains(err.Error(), "msrc: rate limit") {
+		t.Errorf("Fetch error = %v, want an msrc rate limit error", err)
+	}
+	if requests != 2 {
+		t.Errorf("server received %d requests, want 2 (changes.csv and the first document)", requests)
+	}
+}
+
+// A vulnerability is read under a CVE ID, or under MSRC's own ID in an advisory about no
+// CVE. A document that lists none is counted too: its members may have other names.
+func TestFetch_CountsUnreadableVulnerabilities(t *testing.T) {
+	defaultlog.Replace(t, slog.DiscardHandler)
+	for _, tt := range []struct {
+		name, body     string
+		want           []string
+		wantUnreadable int
+	}{
+		{"a CVE", `{"vulnerabilities":[{"cve":"CVE-2026-0001"}]}`, []string{"CVE-2026-0001"}, 0},
+		{"an MSRC advisory", `{"vulnerabilities":[{"cve":"ADV260001"}]}`, []string{"ADV260001"}, 0},
+		{"another ID", `{"vulnerabilities":[{"cve":"CVE-2026-0001"},{"cve":"KB1"},{"cve":""},{}]}`, []string{"CVE-2026-0001"}, 3},
+		{"no vulnerabilities", `{"vulnerabilities":[]}`, nil, 1},
+		{"another key", `{"flaws":[{"cve":"CVE-2026-0001"}]}`, nil, 1},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "changes.csv") {
+				_, _ = io.WriteString(w, "\"2026/a.json\",\"2026-01-01T00:00:00Z\"\n")
+				return
+			}
+			_, _ = io.WriteString(w, tt.body)
+		}))
+		t.Cleanup(srv.Close)
+		result, err := NewUnlimited(&http.Client{Transport: reroute.To(srv.URL)}).Fetch(t.Context(), nil)
+		if err != nil {
+			t.Errorf("%s: %v", tt.name, err)
+			continue
+		}
+		var ids []string
+		for _, p := range result.Patches {
+			ids = append(ids, p.CVEID)
+		}
+		if !slices.Equal(ids, tt.want) || result.Unreadable.Count != tt.wantUnreadable {
+			t.Errorf("%s: patches %v, %d unreadable; want %v and %d", tt.name, ids, result.Unreadable.Count, tt.want, tt.wantUnreadable)
+		}
+	}
 }

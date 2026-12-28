@@ -6,6 +6,7 @@ import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import PublicLayout from '@/layouts/PublicLayout.vue'
 import AuthenticatedLayout from '@/layouts/AuthenticatedLayout.vue'
+import UnsavedChangesDialog from '@/components/UnsavedChangesDialog.vue'
 import { Toaster } from '@/components/ui/sonner'
 
 const route = useRoute()
@@ -19,5 +20,6 @@ const layout = computed(() => {
   <component :is="layout">
     <RouterView />
   </component>
+  <UnsavedChangesDialog />
   <Toaster />
 </template>

@@ -7,8 +7,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/auth"
 	"github.com/scarson/cvert-ops/internal/config"
@@ -30,7 +36,7 @@ func TestAdminConfigHandler_SecretsRedacted(t *testing.T) {
 	}
 
 	jwtSecret := "test-jwt-secret-for-config-redaction"
-	token, err := auth.IssueAccessToken([]byte(jwtSecret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(jwtSecret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -40,7 +46,7 @@ func TestAdminConfigHandler_SecretsRedacted(t *testing.T) {
 		DatabaseURL:        "postgres://user:pass@localhost/db",
 		DatabaseURLMigrate: "postgres://admin:secret@localhost/db",
 		SMTPPassword:       "smtp-secret-password",
-		SSOEncryptionKey:   "0123456789abcdef0123456789abcdef",
+		SSOEncryptionKey:   "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		GeminiAPIKey:       "gemini-api-key-value",
 		NVDAPIKey:          "nvd-api-key-value",
 	}
@@ -109,7 +115,7 @@ func TestAdminConfigHandler_EmptySecrets_EmptyString(t *testing.T) {
 	}
 
 	jwtSecret := "test-jwt-secret-for-config-empty"
-	token, err := auth.IssueAccessToken([]byte(jwtSecret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(jwtSecret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -154,6 +160,171 @@ func TestAdminConfigHandler_EmptySecrets_EmptyString(t *testing.T) {
 	}
 }
 
+// TestAdminConfigHandler_ShowsCookieSecureAndDBSCEnabled verifies that the
+// config endpoint reports COOKIE_SECURE and DBSC_ENABLED as configured, so an
+// operator can see whether DBSC is offered (it needs both).
+func TestAdminConfigHandler_ShowsCookieSecureAndDBSCEnabled(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	user, err := db.CreateUser(ctx, "config-dbsc@example.com", "ConfigDBSC", "fakehash", 1)
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	if err := db.SetFirstSiteAdmin(ctx, user.ID); err != nil {
+		t.Fatalf("set site admin: %v", err)
+	}
+	jwtSecret := "test-jwt-secret-for-config-dbsc"
+	token, err := auth.IssueAccessToken([]byte(jwtSecret), user.ID, 1, uuid.Nil, 15*time.Minute)
+	if err != nil {
+		t.Fatalf("issue token: %v", err)
+	}
+
+	for _, tc := range []struct{ cookieSecure, dbscEnabled bool }{{true, false}, {false, true}} {
+		cfg := &config.Config{ //nolint:exhaustruct // test: minimal config
+			JWTSecret:    jwtSecret,
+			CookieSecure: tc.cookieSecure,
+			DBSCEnabled:  tc.dbscEnabled,
+		}
+		srv, err := NewServer(db.Store, cfg, ServerDeps{})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		t.Cleanup(srv.Close)
+		ts := httptest.NewServer(srv.Handler())
+		t.Cleanup(ts.Close)
+
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/admin/config", nil)
+		req.AddCookie(requestCookie("access_token", token))
+		resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive
+		if err != nil {
+			t.Fatalf("request: %v", err)
+		}
+		var body map[string]any
+		decodeErr := json.NewDecoder(resp.Body).Decode(&body)
+		resp.Body.Close() //nolint:errcheck,gosec // G104
+		if resp.StatusCode != http.StatusOK || decodeErr != nil {
+			t.Fatalf("got %d (decode error %v), want 200 with a JSON body", resp.StatusCode, decodeErr)
+		}
+		if body["cookie_secure"] != tc.cookieSecure || body["dbsc_enabled"] != tc.dbscEnabled {
+			t.Errorf("cookie_secure=%v dbsc_enabled=%v, want %v and %v", body["cookie_secure"], body["dbsc_enabled"], tc.cookieSecure, tc.dbscEnabled)
+		}
+	}
+}
+
+// TestAdminConfigHandler_ShowsRetentionSettings sets every retention setting of the config
+// to a value of its own and checks that the endpoint shows it. A setting that is not a
+// number or a switch fails the test: decide first whether it may be shown.
+func TestAdminConfigHandler_ShowsRetentionSettings(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{} //nolint:exhaustruct // test: only the settings compared, set below
+	want := map[string]any{}
+	settings := reflect.ValueOf(cfg).Elem()
+	for i := range settings.NumField() {
+		env, _, _ := strings.Cut(settings.Type().Field(i).Tag.Get("env"), ",")
+		if !strings.Contains(env, "RETENTION") {
+			continue
+		}
+		field := strings.ToLower(env)
+		if env == "RETENTION_NOTIFICATION_DELIVERIES_DAYS" {
+			field = "retention_notif_deliveries_days"
+		}
+		switch setting := settings.Field(i); setting.Kind() { //nolint:exhaustive // any other kind fails
+		case reflect.Int:
+			setting.SetInt(int64(1000 + i))
+			want[field] = float64(1000 + i)
+		case reflect.Bool:
+			setting.SetBool(true)
+			want[field] = true
+		default:
+			t.Errorf("%s is a %s, not a number or a switch", env, setting.Kind())
+		}
+	}
+	if len(want) < 13 {
+		t.Fatalf("found %d retention settings in the config, want at least 13: %v", len(want), want)
+	}
+
+	srv := &Server{cfg: cfg, configHolder: config.NewHolder(config.LoadFromConfig(cfg))} //nolint:exhaustruct // test: only what the handler reads
+	rec := httptest.NewRecorder()
+	srv.adminConfigHandler(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/admin/config", nil))
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode %q: %v", rec.Body, err)
+	}
+	for field, value := range want {
+		if body[field] != value {
+			t.Errorf("%s = %v, want %v", field, body[field], value)
+		}
+	}
+}
+
+// TestAdminConfigHandler_ShowsReloadedSettings reloads every setting a secrets file can
+// change and checks that the endpoint shows the values in force, secrets masked.
+func TestAdminConfigHandler_ShowsReloadedSettings(t *testing.T) {
+	t.Parallel()
+	startupKey, reloadedKey := strings.Repeat("ab", 32), strings.Repeat("cd", 32)
+	cfg := &config.Config{ //nolint:exhaustruct,gosec // test: only reloadable settings; the secrets are test values
+		JWTSecret:                "startup-secret-of-at-least-32-bytes!",
+		JWTSecretPrevious:        "previous-secret-of-at-least-32-bytes",
+		SSOEncryptionKey:         startupKey,
+		SSOEncryptionKeyPrevious: "",
+		LogLevel:                 "info",
+		SMTPHost:                 "startup.example.com",
+		SMTPPort:                 25,
+		SMTPFrom:                 "startup@example.com",
+		SIEMSyslogFormat:         "json",
+	}
+	srv := &Server{cfg: cfg, configHolder: config.NewHolder(config.LoadFromConfig(cfg))} //nolint:exhaustruct // test: only what the handler reads
+	show := func() map[string]any {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		srv.adminConfigHandler(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/admin/config", nil))
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode %q: %v", rec.Body, err)
+		}
+		for _, secret := range []string{"secret-of-at-least", startupKey, reloadedKey, "smtp-password"} {
+			if strings.Contains(rec.Body.String(), secret) {
+				t.Errorf("response holds the secret %q", secret)
+			}
+		}
+		return body
+	}
+	check := func(when string, want map[string]any) {
+		t.Helper()
+		body := show()
+		for field, value := range want {
+			if body[field] != value {
+				t.Errorf("%s: %s = %v, want %v", when, field, body[field], value)
+			}
+		}
+	}
+
+	check("at startup", map[string]any{
+		"jwt_secret": "***", "jwt_secret_previous": "***", "sso_encryption_key": "***", "sso_encryption_key_previous": "",
+		"log_level": "info", "smtp_host": "startup.example.com", "smtp_port": 25.0, "smtp_from": "startup@example.com",
+		"smtp_username": "", "smtp_password": "", "smtp_tls": false, "siem_syslog_addr": "", "siem_syslog_format": "json",
+	})
+
+	path := filepath.Join(t.TempDir(), "secrets.env")
+	content := "JWT_SECRET=reloaded-secret-of-at-least-32-bytes\nJWT_SECRET_PREVIOUS=\n" +
+		"SSO_ENCRYPTION_KEY=" + reloadedKey + "\nSSO_ENCRYPTION_KEY_PREVIOUS=" + startupKey + "\nLOG_LEVEL=warn\n" +
+		"SMTP_HOST=mail.example.com\nSMTP_PORT=587\nSMTP_FROM=ops@example.com\nSMTP_USERNAME=mailer\nSMTP_PASSWORD=smtp-password\nSMTP_TLS=true\n" +
+		"SIEM_SYSLOG_ADDR=tcp://siem.example.com:601\nSIEM_SYSLOG_FORMAT=cef\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write secrets file: %v", err)
+	}
+	config.ReloadConfig(srv.configHolder, path, nil)
+
+	check("after a reload", map[string]any{
+		"jwt_secret": "***", "jwt_secret_previous": "", "sso_encryption_key": "***", "sso_encryption_key_previous": "***",
+		"log_level": "warn", "smtp_host": "mail.example.com", "smtp_port": 587.0, "smtp_from": "ops@example.com",
+		"smtp_username": "mailer", "smtp_password": "***", "smtp_tls": true,
+		"siem_syslog_addr": "tcp://siem.example.com:601", "siem_syslog_format": "cef",
+	})
+}
+
 func TestAdminConfigHandler_NonAdmin_403(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -165,7 +336,7 @@ func TestAdminConfigHandler_NonAdmin_403(t *testing.T) {
 	}
 
 	jwtSecret := "test-jwt-secret-for-config-nonadmin"
-	token, err := auth.IssueAccessToken([]byte(jwtSecret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(jwtSecret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -211,7 +382,7 @@ func TestAdminAuditLog_BasicList(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-admin-audit"
-	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -259,7 +430,7 @@ func TestAdminAuditLog_FilterByEntityType(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-admin-audit-filter"
-	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -294,7 +465,7 @@ func TestAdminAuditLog_RequiresSiteAdmin(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-admin-audit-nonadmin"
-	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -330,7 +501,7 @@ func TestAdminDeliveries_BasicList(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-admin-deliveries-list"
-	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -374,7 +545,7 @@ func TestAdminDeliveries_RequiresSiteAdmin(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-deliveries-nonadmin"
-	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -410,7 +581,7 @@ func TestAdminReindex_EnqueuesSearchReindexJob(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-for-admin-reindex"
-	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -445,9 +616,10 @@ func TestAdminReindex_EnqueuesSearchReindexJob(t *testing.T) {
 
 	// The job must land on the queue the worker consumes.
 	var queue, status string
+	var maxAttempts int
 	if err := db.DB().QueryRowContext(ctx,
-		"SELECT queue, status FROM job_queue WHERE id = $1", body.JobID,
-	).Scan(&queue, &status); err != nil {
+		"SELECT queue, status, max_attempts FROM job_queue WHERE id = $1", body.JobID,
+	).Scan(&queue, &status, &maxAttempts); err != nil {
 		t.Fatalf("read job %q: %v", body.JobID, err)
 	}
 	if queue != merge.SearchReindexQueue {
@@ -455,6 +627,10 @@ func TestAdminReindex_EnqueuesSearchReindexJob(t *testing.T) {
 	}
 	if status != "pending" {
 		t.Errorf("job status = %q, want pending", status)
+	}
+	// With one attempt, a rebuild would end the first time a process running it stopped.
+	if maxAttempts < 2 {
+		t.Errorf("job max_attempts = %d, want at least 2", maxAttempts)
 	}
 
 	// A second request while the first job is pending is rejected.
@@ -476,7 +652,7 @@ func TestAdminReindex_RequiresSiteAdmin(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-reindex-nonadmin"
-	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}

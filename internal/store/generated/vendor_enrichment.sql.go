@@ -11,6 +11,21 @@ import (
 	"encoding/json"
 )
 
+const deleteVendorEnrichment = `-- name: DeleteVendorEnrichment :exec
+DELETE FROM cve_vendor_enrichment
+WHERE cve_id = $1 AND source_name = $2
+`
+
+type DeleteVendorEnrichmentParams struct {
+	CveID      string
+	SourceName string
+}
+
+func (q *Queries) DeleteVendorEnrichment(ctx context.Context, arg DeleteVendorEnrichmentParams) error {
+	_, err := q.db.ExecContext(ctx, deleteVendorEnrichment, arg.CveID, arg.SourceName)
+	return err
+}
+
 const getVendorEnrichment = `-- name: GetVendorEnrichment :one
 SELECT id, cve_id, source_name, vendor_severity, vendor_fix_state, enrichment, created_at, updated_at FROM cve_vendor_enrichment
 WHERE cve_id = $1 AND source_name = $2

@@ -32,10 +32,20 @@ WHERE feed_name = $1
 ORDER BY started_at DESC
 LIMIT $2;
 
--- name: PauseFeed :exec
-UPDATE feed_sync_state SET paused_at = now() WHERE feed_name = $1 AND paused_at IS NULL;
+-- name: GetLastFeedSuccessCursor :one
+-- Where the feed's last run that succeeded ended.
+SELECT cursor_after FROM feed_fetch_log
+WHERE feed_name = $1 AND status = 'success'
+ORDER BY started_at DESC
+LIMIT 1;
 
--- name: ResumeFeed :exec
+-- name: PauseFeed :execrows
+-- Inserts the row of a feed that has not run yet. A feed already paused keeps its time.
+INSERT INTO feed_sync_state (feed_name, paused_at) VALUES ($1, now())
+ON CONFLICT (feed_name) DO UPDATE SET paused_at = EXCLUDED.paused_at
+WHERE feed_sync_state.paused_at IS NULL;
+
+-- name: ResumeFeed :execrows
 UPDATE feed_sync_state SET paused_at = NULL WHERE feed_name = $1 AND paused_at IS NOT NULL;
 
 -- name: ListFeedFetchLogs :many

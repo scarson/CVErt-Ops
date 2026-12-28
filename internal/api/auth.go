@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/audit"
 	"github.com/scarson/cvert-ops/internal/auth"
+	logpkg "github.com/scarson/cvert-ops/internal/log"
 	"github.com/scarson/cvert-ops/internal/secure"
 	"github.com/scarson/cvert-ops/internal/store"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
@@ -28,7 +30,7 @@ import (
 const (
 	accessTokenTTL  = 15 * time.Minute
 	refreshTokenTTL = 7 * 24 * time.Hour
-	gracePeriod     = 60 * time.Second
+	gracePeriod     = 30 * time.Second
 
 	// dummyPasswordHash is a valid PHC-format argon2id hash used for login timing
 	// normalization. Running VerifyPassword against this for nonexistent users
@@ -48,25 +50,7 @@ func pgErrCode(err error) string {
 // authCookies returns Set-Cookie header values for the access and refresh tokens.
 // refresh_token is scoped to /api/v1/auth to limit its transmission surface.
 func authCookies(accessToken, refreshToken string, secure bool) []string {
-	access := &http.Cookie{ //nolint:gosec // G124: HttpOnly and SameSite=Lax are set; Secure follows COOKIE_SECURE, which validateConfig requires for HTTPS deployments
-		Name:     "access_token",
-		Value:    accessToken,
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   secure,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   int(accessTokenTTL.Seconds()),
-	}
-	refresh := &http.Cookie{ //nolint:gosec // G124: HttpOnly and SameSite=Lax are set; Secure follows COOKIE_SECURE, which validateConfig requires for HTTPS deployments
-		Name:     "refresh_token",
-		Value:    refreshToken,
-		Path:     "/api/v1/auth",
-		HttpOnly: true,
-		Secure:   secure,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   int(refreshTokenTTL.Seconds()),
-	}
-	return []string{access.String(), refresh.String()}
+	return []string{accessCookie(accessToken, accessTokenTTL, secure), refreshCookie(refreshToken, secure)}
 }
 
 // clearAuthCookies returns Set-Cookie headers that immediately expire both auth cookies.
@@ -80,16 +64,7 @@ func clearAuthCookies(secure bool) []string {
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   -1,
 	}
-	refresh := &http.Cookie{ //nolint:gosec // G124: HttpOnly and SameSite=Lax are set; Secure follows COOKIE_SECURE, which validateConfig requires for HTTPS deployments
-		Name:     "refresh_token",
-		Value:    "",
-		Path:     "/api/v1/auth",
-		HttpOnly: true,
-		Secure:   secure,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   -1,
-	}
-	return []string{access.String(), refresh.String()}
+	return []string{access.String(), clearRefreshCookie(secure)}
 }
 
 // ── Register ──────────────────────────────────────────────────────────────────
@@ -99,7 +74,7 @@ type registerInput struct {
 	Body struct {
 		Email       string `json:"email"        format:"email" maxLength:"254"  doc:"User email address"`
 		Password    string `json:"password"     minLength:"16" maxLength:"1024" doc:"Password (min 16 characters)"`
-		DisplayName string `json:"display_name,omitempty"       doc:"Display name (optional)"`
+		DisplayName string `json:"display_name,omitempty" maxLength:"255" doc:"Display name (optional)"`
 	}
 }
 
@@ -112,39 +87,41 @@ type registerOutput struct {
 	}
 }
 
+// errRegistrationDisabled answers a registration in invite-only mode once a user exists.
+func errRegistrationDisabled() error {
+	return huma.Error403Forbidden("registration is disabled — use an invitation link")
+}
+
 // registerHandler handles POST /api/v1/auth/register.
-// In "open" mode the first registered user gets a default org (owner role).
+// The installation's first user becomes site admin and owner of a default org, in every
+// registration mode (store.SignUpUser).
 func (srv *Server) registerHandler(ctx context.Context, input *registerInput) (*registerOutput, error) {
 	if err := srv.checkAuthRateLimit(ctx); err != nil {
 		return nil, err
 	}
-	if srv.cfg.RegistrationMode != "open" {
-		// Allow first user to bootstrap even in invite-only mode.
-		// Mutex serializes concurrent bootstrap attempts to prevent TOCTOU races
-		// where two requests both see userCount==0 and both proceed.
-		srv.bootstrapMu.Lock()
+	input.Body.Email = store.TrimEmail(input.Body.Email)
+
+	// Refuse what can be refused before the expensive hash. SignUpUser decides both again.
+	firstUserOnly := srv.cfg.RegistrationMode != "open"
+	if firstUserOnly {
+		// The first user can register even in invite-only mode.
 		userCount, err := srv.store.CountUsers(ctx)
 		if err != nil {
-			srv.bootstrapMu.Unlock()
 			slog.ErrorContext(ctx, "register: count users", "error", err)
-			return nil, huma.Error403Forbidden("registration is disabled — use an invitation link")
+			return nil, errRegistrationDisabled()
 		}
 		if userCount > 0 {
-			srv.bootstrapMu.Unlock()
-			return nil, huma.Error403Forbidden("registration is disabled — use an invitation link")
+			return nil, errRegistrationDisabled()
 		}
-		// Hold mutex through user creation + bootstrap. Released by defer.
-		defer srv.bootstrapMu.Unlock()
-	}
-
-	// Reject duplicate email before the expensive hash.
-	existing, err := srv.store.GetUserByEmail(ctx, input.Body.Email)
-	if err != nil {
-		slog.ErrorContext(ctx, "register: lookup email", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
-	}
-	if existing != nil {
-		return nil, huma.Error409Conflict("email already registered")
+	} else {
+		existing, err := srv.store.GetUserByEmail(ctx, input.Body.Email)
+		if err != nil {
+			slog.ErrorContext(ctx, "register: lookup email", "error", err)
+			return nil, huma.Error500InternalServerError("internal error")
+		}
+		if existing != nil {
+			return nil, huma.Error409Conflict("email already registered")
+		}
 	}
 
 	if !srv.acquireArgon2() {
@@ -168,38 +145,34 @@ func (srv *Server) registerHandler(ctx context.Context, input *registerInput) (*
 		}
 	}
 
-	user, err := srv.store.CreateUser(ctx, input.Body.Email, displayName, hash, 1)
+	user, org, err := srv.store.SignUpUser(ctx, store.SignUp{
+		Email:               input.Body.Email,
+		DisplayName:         displayName,
+		PasswordHash:        hash,
+		PasswordHashVersion: 1,
+		FirstUserOnly:       firstUserOnly,
+	})
 	if err != nil {
+		if errors.Is(err, store.ErrUserExists) { // race with another first registration
+			return nil, errRegistrationDisabled()
+		}
 		if pgErrCode(err) == "23505" { // unique_violation — race on concurrent register
 			return nil, huma.Error409Conflict("email already registered")
 		}
-		slog.ErrorContext(ctx, "register: create user", "error", err)
+		slog.ErrorContext(ctx, "register: sign up user", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
-	}
-
-	// Promote first user to site admin (atomic — no-op if one already exists).
-	if err := srv.store.SetFirstSiteAdmin(ctx, user.ID); err != nil {
-		slog.ErrorContext(ctx, "register: set first site admin", "error", err)
-		// Non-fatal — user is created, they just won't be admin.
 	}
 
 	out := &registerOutput{}
 	out.Status = http.StatusCreated
 	out.Body.UserID = user.ID.String()
-
-	// Atomically bootstrap a default org for the first user.
-	orgName := displayName + "'s Organization"
-	org, err := srv.store.BootstrapFirstUserOrg(ctx, user.ID, orgName)
-	if err != nil {
-		// Non-fatal: user is created and can log in. Org can be created manually.
-		slog.ErrorContext(ctx, "register: bootstrap org", "error", err)
-	}
 	if org != nil {
 		out.Body.OrgID = org.ID.String()
 	}
 
-	// Send email verification (non-blocking — failure doesn't prevent registration).
-	if err := srv.sendVerificationEmail(ctx, user.ID, input.Body.Email); err != nil {
+	// Send email verification (non-blocking — failure doesn't prevent registration). It is the
+	// first one to this account, so EMAIL_VERIFICATION_MAX_PER_HOUR does not apply.
+	if err := srv.sendVerificationEmail(ctx, user.ID, 1); err != nil {
 		slog.WarnContext(ctx, "register: send verification email failed", "email", input.Body.Email, "error", err)
 	}
 
@@ -211,6 +184,7 @@ func (srv *Server) registerHandler(ctx context.Context, input *registerInput) (*
 // loginInput is the request body for POST /auth/login.
 type loginInput struct {
 	MFADeviceToken string `cookie:"mfa_device_token" doc:"Remember-device token (optional)"`
+	AccessToken    string `cookie:"access_token"     doc:"Access token cookie of an earlier session, which the sign-in ends (optional)"`
 	Body           struct {
 		Email    string `json:"email"    format:"email" maxLength:"254"  doc:"User email"`
 		Password string `json:"password" minLength:"16" maxLength:"1024" doc:"Password"`
@@ -274,7 +248,6 @@ func (srv *Server) loginHandler(ctx context.Context, input *loginInput) (*loginO
 	if err := srv.checkAuthRateLimit(ctx); err != nil {
 		return nil, err
 	}
-	secret := srv.jwtSecret()
 
 	user, err := srv.store.GetUserByEmail(ctx, input.Body.Email)
 	if err != nil {
@@ -389,24 +362,55 @@ func (srv *Server) loginHandler(ctx context.Context, input *loginInput) (*loginO
 		return nil, huma.Error401Unauthorized("invalid credentials")
 	}
 
-	// ── MFA / restricted session checks ──────────────────────────────
-	var pending []string
-	var methods []string
+	pending, methods, err := srv.signInSteps(ctx, user, input.MFADeviceToken)
+	if err != nil {
+		slog.ErrorContext(ctx, "login: sign-in steps", "error", err)
+		return nil, huma.Error500InternalServerError("internal error")
+	}
 
+	// Reset the lockout counter only when no MFA challenge remains. Password
+	// and MFA failures share the counter, so a reset on the password alone
+	// would let someone holding the password log in again to clear failed
+	// MFA guesses. mfaVerifyHandler resets it once the challenge passes.
+	if !slices.Contains(pending, "mfa_challenge") {
+		srv.lockout.RecordSuccess(ctx, input.Body.Email)
+	}
+
+	cookies, err := srv.issueSignInTokens(ctx, user, input.Body.Email, pending, methods, input.AccessToken)
+	if err != nil {
+		return nil, err
+	}
+
+	out := &loginOutput{}
+	out.Body.UserID = user.ID
+	out.Body.Pending = pending
+	out.Body.Methods = methods
+	if len(pending) == 0 {
+		out.Body.Pending = []string{}
+	}
+	out.SetCookie = cookies
+	return out, nil
+}
+
+// signInSteps returns the steps a user must complete before full tokens are
+// issued, in the order the client presents them, and the MFA methods the user
+// can answer a challenge with. deviceToken is the remember-device cookie, or
+// "" when the request has none; one that is valid under the orgs' policy in force
+// skips the MFA challenge, and one that cannot be checked does not.
+func (srv *Server) signInSteps(ctx context.Context, user *generated.User, deviceToken string) (pending, methods []string, err error) {
 	hasMFA, err := srv.store.UserHasMFACredentials(ctx, user.ID)
 	if err != nil {
-		slog.ErrorContext(ctx, "login: check MFA credentials", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
+		return nil, nil, fmt.Errorf("check MFA credentials: %w", err)
 	}
 
 	if hasMFA {
 		// Check remember-device cookie before requiring MFA challenge.
 		skipMFA := false
-		if input.MFADeviceToken != "" {
-			tokenHash := sha256Hex(input.MFADeviceToken)
+		if deviceToken != "" {
+			tokenHash := sha256Hex(deviceToken)
 			valid, valErr := srv.store.ValidateRememberDeviceToken(ctx, user.ID, tokenHash)
 			if valErr != nil {
-				slog.WarnContext(ctx, "login: check device token", "error", valErr)
+				slog.WarnContext(ctx, "sign-in: check device token", "error", valErr)
 			}
 			if valid {
 				skipMFA = true
@@ -424,8 +428,7 @@ func (srv *Server) loginHandler(ctx context.Context, input *loginInput) (*loginO
 			pending = append(pending, "mfa_challenge")
 			creds, credErr := srv.store.GetMFACredentialsByUserID(ctx, user.ID)
 			if credErr != nil {
-				slog.ErrorContext(ctx, "login: get MFA methods", "error", credErr)
-				return nil, huma.Error500InternalServerError("internal error")
+				return nil, nil, fmt.Errorf("get MFA methods: %w", credErr)
 			}
 			for _, c := range creds {
 				methods = append(methods, c.Method)
@@ -433,6 +436,9 @@ func (srv *Server) loginHandler(ctx context.Context, input *loginInput) (*loginO
 		}
 	}
 
+	// An admin can force a reset only on an account with a password
+	// (adminForcePasswordResetHandler, adminResetPasswordHandler), so the step
+	// needs no special case for accounts that sign in only through a provider.
 	if user.ForcePasswordReset {
 		pending = append(pending, "password_reset")
 	}
@@ -440,8 +446,7 @@ func (srv *Server) loginHandler(ctx context.Context, input *loginInput) (*loginO
 	if !hasMFA {
 		isSiteAdmin, saErr := srv.store.IsSiteAdmin(ctx, user.ID)
 		if saErr != nil {
-			slog.ErrorContext(ctx, "login: check site admin", "error", saErr)
-			return nil, huma.Error500InternalServerError("internal error")
+			return nil, nil, fmt.Errorf("check site admin: %w", saErr)
 		}
 		mfaCfg := store.MFAConfig{
 			RequiredSiteAdmins: srv.cfg.MFARequiredSiteAdmins,
@@ -449,104 +454,89 @@ func (srv *Server) loginHandler(ctx context.Context, input *loginInput) (*loginO
 		}
 		required, mfaErr := srv.store.UserMFARequired(ctx, user.ID, isSiteAdmin, mfaCfg)
 		if mfaErr != nil {
-			slog.ErrorContext(ctx, "login: check MFA mandate", "error", mfaErr)
-			return nil, huma.Error500InternalServerError("internal error")
+			return nil, nil, fmt.Errorf("check MFA mandate: %w", mfaErr)
 		}
 		if required {
 			pending = append(pending, "mfa_enrollment_required")
 		}
 	}
 
-	// Reset the lockout counter only when no MFA challenge remains. Password
-	// and MFA failures share the counter, so a reset on the password alone
-	// would let someone holding the password log in again to clear failed
-	// MFA guesses. mfaVerifyHandler resets it once the challenge passes.
-	if !slices.Contains(pending, "mfa_challenge") {
-		srv.lockout.RecordSuccess(ctx, input.Body.Email)
-	}
+	return pending, methods, nil
+}
 
+// issueSignInTokens finishes a sign-in whose credentials have been verified.
+// With steps pending it issues the pending token, which carries pending and
+// methods, and expires any full session in the browser; otherwise it issues
+// full tokens. Either way it records the last login time and writes the
+// login-success event, with actorEmail as the event's actor. It returns the
+// Set-Cookie values. Errors are logged here and returned as a 500 problem.
+// The lockout counter is the caller's: only a password sign-in touches it.
+//
+// The credentials are verified, so either way it ends the browser session that
+// priorAccessToken (the request's access cookie, "" when absent) names before
+// issuing any token.
+func (srv *Server) issueSignInTokens(ctx context.Context, user *generated.User, actorEmail string, pending, methods []string, priorAccessToken string) ([]string, error) {
 	// Non-fatal — last_login_at is informational only.
 	if err := srv.store.UpdateLastLogin(ctx, user.ID); err != nil {
-		slog.WarnContext(ctx, "login: update last login", "error", err)
+		slog.WarnContext(ctx, "sign-in: update last login", "error", err)
 	}
 
-	if len(pending) > 0 {
-		// Build MFA requirement reasons for the pending token claims.
-		var reasons []auth.MFARequiredReason
-		for _, p := range pending {
-			if p == "mfa_challenge" || p == "mfa_enrollment_required" {
-				reasons = srv.buildMFARequiredReasons(ctx, user.ID)
-				break
-			}
-		}
-
-		// Issue restricted pending token instead of full auth tokens.
-		pendingToken, ptErr := auth.IssuePendingToken(
-			secret, user.ID, int(user.TokenVersion),
-			pending, methods, reasons, srv.cfg.MFAPendingTokenTTL,
-		)
-		if ptErr != nil {
-			slog.ErrorContext(ctx, "login: issue pending token", "error", ptErr)
-			return nil, huma.Error500InternalServerError("internal error")
+	if len(pending) == 0 {
+		cookies, err := srv.issueFullAuthTokens(ctx, user, priorAccessToken)
+		if err != nil {
+			return nil, err
 		}
 		if srv.eventWriter != nil {
 			srv.eventWriter.Write(ctx, secure.Event{
 				Type:       secure.EventAuthLoginSuccess,
 				Severity:   secure.SeverityInfo,
 				ActorIP:    clientIP(ctx),
-				ActorEmail: input.Body.Email,
+				ActorEmail: actorEmail,
 				UserID:     &user.ID,
-				Details:    map[string]any{"pending": pending},
 			})
 		}
-		out := &loginOutput{}
-		out.Body.UserID = user.ID
-		out.Body.Pending = pending
-		out.Body.Methods = methods
-		// Expire any full session in this browser so the pending steps cannot
-		// be resolved against another user's access token.
-		out.SetCookie = append(
-			pendingTokenCookies(pendingToken, srv.cfg.CookieSecure, srv.cfg.MFAPendingTokenTTL),
-			clearAuthCookies(srv.cfg.CookieSecure)...,
-		)
-		return out, nil
+		return cookies, nil
 	}
 
-	// No pending items — issue full access + refresh tokens.
-	jti := uuid.New()
-	accessToken, err := auth.IssueAccessToken(secret, user.ID, int(user.TokenVersion), accessTokenTTL)
-	if err != nil {
-		slog.ErrorContext(ctx, "login: issue access token", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
-	}
-	refreshToken, err := auth.IssueRefreshToken(secret, user.ID, int(user.TokenVersion), jti, refreshTokenTTL)
-	if err != nil {
-		slog.ErrorContext(ctx, "login: issue refresh token", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
-	}
-	if err := srv.store.CreateRefreshToken(ctx, jti, user.ID, int(user.TokenVersion), time.Now().Add(refreshTokenTTL)); err != nil {
-		slog.ErrorContext(ctx, "login: create refresh token", "error", err)
+	if err := srv.endSessionNamedByAccessCookie(ctx, priorAccessToken, "sign_in"); err != nil {
+		slog.ErrorContext(ctx, "sign-in: end earlier session", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
 
+	// Build MFA requirement reasons for the pending token claims.
+	var reasons []auth.MFARequiredReason
+	for _, p := range pending {
+		if p == "mfa_challenge" || p == "mfa_enrollment_required" {
+			reasons = srv.buildMFARequiredReasons(ctx, user.ID)
+			break
+		}
+	}
+
+	// Issue restricted pending token instead of full auth tokens.
+	pendingToken, err := auth.IssuePendingToken(
+		srv.jwtSecret(), user.ID, int(user.TokenVersion),
+		pending, methods, reasons, srv.cfg.MFAPendingTokenTTL,
+	)
+	if err != nil {
+		slog.ErrorContext(ctx, "sign-in: issue pending token", "error", err)
+		return nil, huma.Error500InternalServerError("internal error")
+	}
 	if srv.eventWriter != nil {
 		srv.eventWriter.Write(ctx, secure.Event{
 			Type:       secure.EventAuthLoginSuccess,
 			Severity:   secure.SeverityInfo,
 			ActorIP:    clientIP(ctx),
-			ActorEmail: input.Body.Email,
+			ActorEmail: actorEmail,
 			UserID:     &user.ID,
+			Details:    map[string]any{"pending": pending},
 		})
 	}
-
-	out := &loginOutput{}
-	out.Body.UserID = user.ID
-	out.Body.Pending = []string{}
-	out.SetCookie = append(
-		authCookies(accessToken, refreshToken, srv.cfg.CookieSecure),
-		clearSignInCookies(srv.cfg.CookieSecure)...,
-	)
-	return out, nil
+	// Expire any full session in this browser so the pending steps cannot
+	// be resolved against another user's access token.
+	return append(
+		pendingTokenCookies(pendingToken, srv.cfg.CookieSecure, srv.cfg.MFAPendingTokenTTL),
+		clearAuthCookies(srv.cfg.CookieSecure)...,
+	), nil
 }
 
 // ── Refresh ───────────────────────────────────────────────────────────────────
@@ -562,7 +552,27 @@ type refreshOutput struct {
 }
 
 // refreshHandler handles POST /api/v1/auth/refresh.
-// Implements JTI rotation with 60-second grace window and theft detection per PLAN.md §7.1.
+// Implements JTI rotation with 30-second grace window and theft detection per PLAN.md §7.1.
+//
+// Store.RefreshBrowserSession makes the whole decision under the browser session's
+// lock in one transaction: it rotates an unused token, names the existing
+// replacement of a token used inside the grace window (re-signed here without
+// consuming it or storing a row, so every tab that presents the used token inside
+// the window gets a cookie for the same live replacement), increments the user's
+// token_version for a token used after the window, and refuses a token of a
+// DBSC-confirmed or ended session, of a disabled user or at another token_version
+// without revoking anything.
+//
+// No refusal expires the auth cookies. All tabs share one cookie jar, and a sign-in
+// or a refresh in another tab can set live cookies between this request and the
+// browser's processing of its response, which would then remove them. A revoked
+// token left in the jar does no harm: presenting it again is refused and changes
+// nothing, and the next sign-in replaces it.
+//
+// The cookies are signed after that transaction committed. The lock-holding
+// transaction cannot call the signer without the store knowing about JWTs, so a
+// signing failure, which only a programming error causes, answers 500 with the
+// rotation already committed, and the user signs in again.
 func (srv *Server) refreshHandler(ctx context.Context, input *refreshInput) (*refreshOutput, error) {
 	if err := srv.checkAuthRateLimit(ctx); err != nil {
 		return nil, err
@@ -571,109 +581,113 @@ func (srv *Server) refreshHandler(ctx context.Context, input *refreshInput) (*re
 		return nil, huma.Error401Unauthorized("refresh token required")
 	}
 
-	secret := srv.jwtSecret()
-	claims, err := auth.ParseRefreshToken(input.RefreshToken, secret, srv.jwtPreviousSecretBytes())
+	secret, previousSecret := srv.jwtVerifySecrets()
+	claims, err := auth.ParseRefreshToken(input.RefreshToken, secret, previousSecret)
 	if err != nil {
 		return nil, huma.Error401Unauthorized("invalid or expired refresh token")
 	}
 
-	stored, err := srv.store.GetRefreshToken(ctx, claims.JTI)
+	res, err := srv.store.RefreshBrowserSession(ctx, store.RefreshParams{
+		PresentedJTI: claims.JTI,
+		NewJTI:       uuid.New(),
+		Now:          time.Now(),
+		RefreshTTL:   refreshTokenTTL,
+		Grace:        gracePeriod,
+		IdleTTL:      sessionIdleTTL,
+	})
 	if err != nil {
-		slog.ErrorContext(ctx, "refresh: get token", "error", err)
+		// The refresh token's signature establishes who is calling.
+		slog.ErrorContext(ctx, "refresh: refresh browser session", "error", err, "user_id", claims.UserID)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
-	if stored == nil {
-		return nil, huma.Error401Unauthorized("unknown refresh token")
-	}
 
-	if stored.UsedAt.Valid {
-		if time.Since(stored.UsedAt.Time) <= gracePeriod {
-			// Grace window: concurrent-tab scenario — re-issue based on the replacement.
-			return srv.refreshGrace(ctx, stored, secret)
+	switch res.Outcome {
+	case store.RefreshUnknownToken:
+		return nil, huma.Error401Unauthorized("unknown refresh token")
+	case store.RefreshSessionClosed:
+		if srv.eventWriter != nil {
+			srv.eventWriter.Write(ctx, secure.Event{
+				Type:     secure.EventAuthClosedSessionRefresh,
+				Severity: secure.SeverityWarning,
+				ActorIP:  clientIP(ctx),
+				UserID:   &res.User.ID,
+				Details:  map[string]any{"session_id": res.SessionID, "confirmed": res.Confirmed},
+			})
 		}
-		// Outside grace window: token reuse without grace → treat as theft.
-		if _, incrErr := srv.store.IncrementTokenVersion(ctx, stored.UserID); incrErr != nil {
-			slog.ErrorContext(ctx, "refresh: increment token version on theft", "error", incrErr)
-		}
+		return nil, huma.Error401Unauthorized("session invalidated")
+	case store.RefreshUserDisabled:
+		return nil, srv.refuseDisabledRefresh(ctx, &res.User)
+	case store.RefreshVersionMismatch:
+		// The token predates a token_version increment: a password change or
+		// reset, an admin's disable, forced password reset or MFA reset, or a
+		// detected refresh token reuse.
+		return nil, huma.Error401Unauthorized("session invalidated")
+	case store.RefreshGraceUnusable:
+		return nil, huma.Error401Unauthorized("refresh token invalid")
+	case store.RefreshReuseDetected:
 		if srv.eventWriter != nil {
 			srv.eventWriter.Write(ctx, secure.Event{
 				Type:     secure.EventAuthTokenReuseDetected,
 				Severity: secure.SeverityCritical,
 				ActorIP:  clientIP(ctx),
-				UserID:   &stored.UserID,
+				UserID:   &res.User.ID,
 			})
 		}
 		return nil, huma.Error401Unauthorized("refresh token already used")
+	case store.RefreshRotated, store.RefreshGrace:
+		// The session is valid: later records of this request name its user.
+		ctx = logpkg.Enrich(ctx, "user_id", res.User.ID)
+		cookies, err := srv.signRefreshCookies(ctx, &res.User, res.SessionID, res.JTI, res.ExpiresAt, secret)
+		if err != nil {
+			return nil, err
+		}
+		return &refreshOutput{SetCookie: cookies}, nil
 	}
-
-	// Normal path: token not yet used.
-	user, err := srv.store.GetUserByID(ctx, stored.UserID)
-	if err != nil || user == nil {
-		slog.ErrorContext(ctx, "refresh: get user", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
-	}
-	// Version check detects logout-all and password changes.
-	if int(user.TokenVersion) != int(stored.TokenVersion) {
-		return nil, huma.Error401Unauthorized("session invalidated")
-	}
-
-	return srv.issueRefreshPair(ctx, user, stored.Jti, secret)
+	slog.ErrorContext(ctx, "refresh: unknown refresh outcome", "outcome", res.Outcome.String())
+	return nil, huma.Error500InternalServerError("internal error")
 }
 
-// refreshGrace handles re-issue within the 60-second grace window.
-// The original token (orig) was already used; we advance to its replacement.
-func (srv *Server) refreshGrace(ctx context.Context, orig *generated.RefreshToken, secret []byte) (*refreshOutput, error) {
-	if !orig.ReplacedByJti.Valid {
-		return nil, huma.Error401Unauthorized("refresh token invalid")
+// refuseDisabledRefresh records a refresh attempted for a disabled account as a
+// failed sign-in, as loginHandler does for a disabled account's password, and
+// returns the 401 to answer with. The caller issues and consumes nothing.
+func (srv *Server) refuseDisabledRefresh(ctx context.Context, user *generated.User) error {
+	if srv.eventWriter != nil {
+		srv.eventWriter.Write(ctx, secure.Event{
+			Type:       secure.EventAuthLoginFailed,
+			Severity:   secure.SeverityWarning,
+			ActorIP:    clientIP(ctx),
+			ActorEmail: user.Email,
+			UserID:     &user.ID,
+			Details:    map[string]any{"reason": "account disabled", "method": "refresh"},
+		})
 	}
-	tokenB, err := srv.store.GetRefreshToken(ctx, orig.ReplacedByJti.UUID)
-	if err != nil {
-		slog.ErrorContext(ctx, "refresh grace: get replacement", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
-	}
-	if tokenB == nil || tokenB.UsedAt.Valid {
-		return nil, huma.Error401Unauthorized("refresh token invalid")
-	}
-	user, err := srv.store.GetUserByID(ctx, tokenB.UserID)
-	if err != nil || user == nil {
-		slog.ErrorContext(ctx, "refresh grace: get user", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
-	}
-	if int(user.TokenVersion) != int(tokenB.TokenVersion) {
-		return nil, huma.Error401Unauthorized("session invalidated")
-	}
-	// Advance the chain: consume token B, issue token C.
-	return srv.issueRefreshPair(ctx, user, tokenB.Jti, secret)
+	return huma.Error401Unauthorized("session invalidated")
 }
 
-// issueRefreshPair issues a new access + refresh JWT pair and marks oldJTI as used.
-func (srv *Server) issueRefreshPair(ctx context.Context, user *generated.User, oldJTI uuid.UUID, secret []byte) (*refreshOutput, error) {
-	newJTI := uuid.New()
-	accessToken, err := auth.IssueAccessToken(secret, user.ID, int(user.TokenVersion), accessTokenTTL)
+// signRefreshCookies signs a fresh access token for user in the browser session
+// sessionID and a refresh token for the refresh token row jti, expiring at
+// expiresAt, and returns them as auth cookies. A signing failure is logged and
+// answers 500.
+func (srv *Server) signRefreshCookies(ctx context.Context, user *generated.User, sessionID, jti uuid.UUID, expiresAt time.Time, secret []byte) ([]string, error) {
+	accessToken, err := auth.IssueAccessToken(secret, user.ID, int(user.TokenVersion), sessionID, accessTokenTTL)
 	if err != nil {
 		slog.ErrorContext(ctx, "refresh: issue access token", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
-	refreshToken, err := auth.IssueRefreshToken(secret, user.ID, int(user.TokenVersion), newJTI, refreshTokenTTL)
+	refreshToken, err := auth.IssueRefreshTokenUntil(secret, user.ID, int(user.TokenVersion), jti, expiresAt)
 	if err != nil {
 		slog.ErrorContext(ctx, "refresh: issue refresh token", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
-	if err := srv.store.CreateRefreshToken(ctx, newJTI, user.ID, int(user.TokenVersion), time.Now().Add(refreshTokenTTL)); err != nil {
-		slog.ErrorContext(ctx, "refresh: create new token", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
-	}
-	if err := srv.store.MarkRefreshTokenUsed(ctx, oldJTI, newJTI); err != nil {
-		slog.ErrorContext(ctx, "refresh: mark old token used", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
-	}
-	return &refreshOutput{SetCookie: authCookies(accessToken, refreshToken, srv.cfg.CookieSecure)}, nil
+	return authCookies(accessToken, refreshToken, srv.cfg.CookieSecure), nil
 }
 
 // ── Logout ────────────────────────────────────────────────────────────────────
 
-// logoutInput reads the refresh_token cookie for invalidation.
+// logoutInput reads the access_token and refresh_token cookies, which name the
+// browser session to end.
 type logoutInput struct {
+	AccessToken  string `cookie:"access_token"  doc:"Access token cookie"`
 	RefreshToken string `cookie:"refresh_token" doc:"Refresh token cookie"`
 }
 
@@ -683,22 +697,63 @@ type logoutOutput struct {
 }
 
 // logoutHandler handles POST /api/v1/auth/logout.
-// Marks the refresh token as used (no replacement) and clears auth cookies.
+// Ends the browser sessions the cookies name, which retires their refresh tokens,
+// and clears the auth cookies. The sessions are the one the access token's sid
+// names and the one the refresh token's row belongs to: when they differ both
+// end, because a late access cookie can name a session already ended while the
+// refresh cookie names the live one the browser renews. A store error answers 500
+// and clears nothing, so the browser does not show the user signed out while the
+// session can still renew.
+//
+// A refresh whose response arrives after this response can still leave a working
+// access cookie of the ended session in the browser until that token expires:
+// RequireAuthenticated checks access tokens without reading the session row. The
+// DBSC plan accepts this risk ("Late cookies" under "Risks to watch during
+// execution" in dev/plans/2026-12-13-dbsc-implementation-plan.md).
 func (srv *Server) logoutHandler(ctx context.Context, input *logoutInput) (*logoutOutput, error) {
-	if input.RefreshToken != "" {
-		claims, err := auth.ParseRefreshToken(input.RefreshToken, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
-		if err == nil {
-			// Mark the token used with itself as the "replacement" to close the chain.
-			if err := srv.store.MarkRefreshTokenUsed(ctx, claims.JTI, claims.JTI); err != nil {
-				slog.WarnContext(ctx, "logout: mark token used", "error", err)
-				// Non-fatal — cookies are cleared regardless.
-			}
+	sessionIDs, err := srv.logoutSessionIDs(ctx, input)
+	if err != nil {
+		slog.ErrorContext(ctx, "logout: get refresh token", "error", err)
+		return nil, huma.Error500InternalServerError("internal error")
+	}
+	for _, sessionID := range sessionIDs {
+		if err := srv.endBrowserSession(ctx, sessionID, "logout"); err != nil {
+			slog.ErrorContext(ctx, "logout: end browser session", "error", err)
+			return nil, huma.Error500InternalServerError("internal error")
 		}
 	}
 	return &logoutOutput{SetCookie: append(
 		clearAuthCookies(srv.cfg.CookieSecure),
 		clearSignInCookies(srv.cfg.CookieSecure)...,
 	)}, nil
+}
+
+// logoutSessionIDs returns the browser sessions a logout ends: the one the access
+// token's sid names and the one the refresh token's row belongs to, each once,
+// leaving out a cookie that is missing, unusable or names no session. An error is
+// a failed read of the refresh token row.
+func (srv *Server) logoutSessionIDs(ctx context.Context, input *logoutInput) ([]uuid.UUID, error) {
+	var sessionIDs []uuid.UUID
+	accessSession := srv.sessionNamedByAccessToken(input.AccessToken)
+	if accessSession != uuid.Nil {
+		sessionIDs = append(sessionIDs, accessSession)
+	}
+	if input.RefreshToken == "" {
+		return sessionIDs, nil
+	}
+	active, previous := srv.jwtVerifySecrets()
+	claims, err := auth.ParseRefreshToken(input.RefreshToken, active, previous)
+	if err != nil {
+		return sessionIDs, nil
+	}
+	row, err := srv.store.GetRefreshToken(ctx, claims.JTI)
+	if err != nil {
+		return nil, err
+	}
+	if row != nil && row.SessionID != uuid.Nil && row.SessionID != accessSession {
+		sessionIDs = append(sessionIDs, row.SessionID)
+	}
+	return sessionIDs, nil
 }
 
 // ── Me ────────────────────────────────────────────────────────────────────────
@@ -710,20 +765,23 @@ type meInput struct {
 
 // orgEntry is an org membership summary in the /auth/me response.
 type orgEntry struct {
-	OrgID string `json:"org_id"`
-	Name  string `json:"name"`
-	Role  string `json:"role"`
+	OrgID     string `json:"org_id"`
+	Name      string `json:"name"`
+	Role      string `json:"role"`
+	Suspended bool   `json:"suspended" doc:"True when a site admin has suspended the org; requests in it get 403 with problem type urn:cvert:error:org_suspended"`
 }
 
 // meOutput is the response body for GET /auth/me.
 type meOutput struct {
-	Body struct {
+	Registration string `header:"Secure-Session-Registration" doc:"DBSC registration offer for the browser session, when one is made"`
+	Body         struct {
 		UserID             string     `json:"user_id"`
 		Email              string     `json:"email"`
 		DisplayName        string     `json:"display_name"`
 		IsSiteAdmin        bool       `json:"is_site_admin"`
 		ForcePasswordReset bool       `json:"force_password_reset"`
 		HasPassword        bool       `json:"has_password" doc:"False for accounts that sign in only through an external identity provider"`
+		EmailVerified      bool       `json:"email_verified" doc:"True when the user has shown that the email address is theirs: by the link of a verification email, by accepting an invitation sent to it, or by signing up through GitHub or Google, which had verified it"`
 		Orgs               []orgEntry `json:"orgs"`
 	}
 }
@@ -733,8 +791,10 @@ func (srv *Server) meHandler(ctx context.Context, input *meInput) (*meOutput, er
 	if input.AccessToken == "" {
 		return nil, huma.Error401Unauthorized("authentication required")
 	}
-	claims, err := auth.ParseAccessToken(input.AccessToken, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
-	if err != nil {
+	// A token whose account is disabled or at another token_version is
+	// refused like an invalid token.
+	ctx, claims, ok := srv.activeAccessToken(ctx, input.AccessToken)
+	if !ok {
 		return nil, huma.Error401Unauthorized("invalid or expired access token")
 	}
 
@@ -763,14 +823,17 @@ func (srv *Server) meHandler(ctx context.Context, input *meInput) (*meOutput, er
 	out.Body.IsSiteAdmin = isSiteAdmin
 	out.Body.ForcePasswordReset = user.ForcePasswordReset
 	out.Body.HasPassword = user.PasswordHash.Valid
+	out.Body.EmailVerified = user.EmailVerified
 	out.Body.Orgs = make([]orgEntry, 0, len(orgRows))
 	for _, row := range orgRows {
 		out.Body.Orgs = append(out.Body.Orgs, orgEntry{
-			OrgID: row.OrgID.String(),
-			Name:  row.Name,
-			Role:  row.Role,
+			OrgID:     row.OrgID.String(),
+			Name:      row.Name,
+			Role:      row.Role,
+			Suspended: row.OrgSuspended,
 		})
 	}
+	out.Registration = srv.offerDBSCRegistration(ctx, claims.SessionID)
 	return out, nil
 }
 
@@ -802,28 +865,42 @@ type changePasswordOutput struct {
 //   - Restricted: mfa_pending_token whose first pending item is "password_reset" → skip current_password
 //     (password may be compromised). Issues full tokens or reissues pending token.
 func (srv *Server) changePasswordHandler(ctx context.Context, input *changePasswordInput) (*changePasswordOutput, error) {
+	if err := srv.checkAuthRateLimit(ctx); err != nil {
+		return nil, err
+	}
+
 	var (
 		userID        uuid.UUID
+		tokenVersion  int // of the access or pending token
+		user          *generated.User
 		pendingClaims *auth.PendingClaims
 		isRestricted  bool
+		err           error
 	)
 
 	// Resolve auth context: access token or pending token whose next step is
 	// "password_reset". Earlier steps (mfa_challenge) must be cleared first so
 	// a password-only holder cannot change the password before proving MFA.
 	if input.AccessToken != "" {
-		claims, err := auth.ParseAccessToken(input.AccessToken, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
-		if err == nil {
-			userID = claims.UserID
+		// A token whose account is disabled or at another token_version
+		// counts as no token.
+		if userCtx, claims, ok := srv.activeAccessToken(ctx, input.AccessToken); ok {
+			ctx = userCtx
+			userID, tokenVersion = claims.UserID, claims.TokenVersion
 		}
 	}
 	if userID == uuid.Nil && input.MFAPendingToken != "" {
-		claims, err := srv.validatePendingToken(input.MFAPendingToken, "password_reset")
-		if err != nil {
+		claims, parseErr := srv.validatePendingToken(input.MFAPendingToken, "password_reset")
+		if parseErr != nil {
 			return nil, typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid,
 				"invalid or expired pending token")
 		}
-		userID = claims.UserID
+		// Refuse a stale pending token or a disabled account.
+		ctx, user, err = srv.pendingSessionUser(ctx, claims)
+		if err != nil {
+			return nil, err
+		}
+		userID, tokenVersion = claims.UserID, claims.TokenVersion
 		pendingClaims = claims
 		isRestricted = true
 	}
@@ -831,15 +908,13 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 		return nil, huma.Error401Unauthorized("authentication required")
 	}
 
-	user, err := srv.store.GetUserByID(ctx, userID)
-	if err != nil || user == nil {
-		slog.ErrorContext(ctx, "change-password: get user", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
-	}
-	// Verify token_version matches DB (prevents stale tokens after admin actions).
-	if isRestricted && int(user.TokenVersion) != pendingClaims.TokenVersion {
-		return nil, typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid,
-			"session invalidated — please log in again")
+	// Access-token mode: the pending-token mode has already loaded the user.
+	if user == nil {
+		user, err = srv.store.GetUserByID(ctx, userID)
+		if err != nil || user == nil {
+			slog.ErrorContext(ctx, "change-password: get user", "error", err)
+			return nil, huma.Error500InternalServerError("internal error")
+		}
 	}
 	if !user.PasswordHash.Valid {
 		return nil, huma.Error400BadRequest("account uses OAuth authentication — password change not supported")
@@ -851,20 +926,8 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 		if input.Body.CurrentPassword == nil || *input.Body.CurrentPassword == "" {
 			return nil, huma.Error422UnprocessableEntity("current_password is required")
 		}
-		if !srv.acquireArgon2() {
-			return nil, huma.Error503ServiceUnavailable("server busy, please retry")
-		}
-		var ok bool
-		func() {
-			defer srv.releaseArgon2()
-			ok, err = auth.VerifyPassword(*input.Body.CurrentPassword, user.PasswordHash.String)
-		}()
-		if err != nil {
-			slog.ErrorContext(ctx, "change-password: verify", "error", err)
-			return nil, huma.Error500InternalServerError("internal error")
-		}
-		if !ok {
-			return nil, typedProblem(http.StatusUnauthorized, problemTypeInvalidPassword, "current password incorrect")
+		if err := srv.verifyCurrentPassword(ctx, user, *input.Body.CurrentPassword, "change-password"); err != nil {
+			return nil, err
 		}
 	}
 
@@ -882,22 +945,26 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 		return nil, huma.Error500InternalServerError("internal error")
 	}
 
-	// UpdatePasswordHash also increments token_version, invalidating all refresh tokens.
-	if err := srv.store.UpdatePasswordHash(ctx, user.ID, newHash, 1); err != nil {
+	// UpdatePasswordHash also increments token_version, invalidating all refresh
+	// tokens, clears a forced password reset, deletes the user's remember-device
+	// tokens and invalidates the user's outstanding password reset tokens. It changes
+	// nothing when the token this request was accepted with, and with it the current
+	// password checked above, is no longer valid: a reset completed meanwhile keeps
+	// its password. The answer is that of an ended session, which this one is.
+	newVersion, err := srv.store.UpdatePasswordHash(ctx, user.ID, int32(tokenVersion), newHash, 1) //nolint:gosec // G115: token_version is an int4 column
+	if errors.Is(err, store.ErrTokenVersionChanged) {
+		if isRestricted {
+			return nil, errPendingSessionInvalidated()
+		}
+		return nil, huma.Error401Unauthorized(sessionInvalidatedDetail)
+	}
+	if err != nil {
 		slog.ErrorContext(ctx, "change-password: update hash", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
-
-	// Clear force_password_reset if it was set.
-	if err := srv.store.ClearForcePasswordReset(ctx, user.ID); err != nil {
-		slog.ErrorContext(ctx, "change-password: clear force reset", "error", err)
-		// Non-fatal — password is already changed.
-	}
-
-	// Delete remember-device tokens (password change invalidates them).
-	if err := srv.store.DeleteRememberDeviceTokens(ctx, user.ID); err != nil {
-		slog.WarnContext(ctx, "change-password: delete device tokens", "error", err)
-	}
+	// Tokens issued below carry the version of this change, so they are stale if
+	// another change has followed it.
+	user.TokenVersion = newVersion
 
 	if srv.eventWriter != nil {
 		method := "change_password"
@@ -928,14 +995,8 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 	if isRestricted && pendingClaims != nil {
 		remaining := removePendingItem(pendingClaims.Pending, "password_reset")
 		if len(remaining) > 0 {
-			// Re-read user to get the incremented token_version.
-			freshUser, ruErr := srv.store.GetUserByID(ctx, userID)
-			if ruErr != nil || freshUser == nil {
-				slog.ErrorContext(ctx, "change-password: re-read user for tv", "error", ruErr)
-				return nil, huma.Error500InternalServerError("internal error")
-			}
 			token, ptErr := auth.IssuePendingToken(
-				srv.jwtSecret(), userID, int(freshUser.TokenVersion),
+				srv.jwtSecret(), userID, int(newVersion),
 				remaining, nil, pendingClaims.Reasons, srv.cfg.MFAPendingTokenTTL,
 			)
 			if ptErr != nil {
@@ -947,13 +1008,8 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 			return out, nil
 		}
 
-		// All pending items cleared — re-read user (token_version was incremented).
-		user, err = srv.store.GetUserByID(ctx, userID)
-		if err != nil || user == nil {
-			slog.ErrorContext(ctx, "change-password: re-read user", "error", err)
-			return nil, huma.Error500InternalServerError("internal error")
-		}
-		cookies, tokErr := srv.issueFullAuthTokens(ctx, user)
+		// All pending items cleared.
+		cookies, tokErr := srv.issueFullAuthTokens(ctx, user, input.AccessToken)
 		if tokErr != nil {
 			return nil, tokErr
 		}
@@ -1023,8 +1079,10 @@ func (srv *Server) acceptInvitationHandler(ctx context.Context, input *acceptInv
 	if input.AccessToken == "" {
 		return nil, huma.Error401Unauthorized("authentication required")
 	}
-	claims, err := auth.ParseAccessToken(input.AccessToken, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
-	if err != nil {
+	// A token whose account is disabled or at another token_version is
+	// refused like an invalid token.
+	ctx, claims, ok := srv.activeAccessToken(ctx, input.AccessToken)
+	if !ok {
 		return nil, huma.Error401Unauthorized("invalid or expired access token")
 	}
 
@@ -1050,13 +1108,17 @@ func (srv *Server) acceptInvitationHandler(ctx context.Context, input *acceptInv
 		return nil, huma.Error403Forbidden("invitation was sent to a different email address")
 	}
 
-	// Idempotency: if the caller is already a member, return success immediately.
-	currentRole, err := srv.store.GetOrgMemberRole(ctx, inv.OrgID, claims.UserID)
+	// Idempotency: if the caller is already a member, return success immediately,
+	// unless the org is suspended, which refuses acceptance for members too.
+	member, err := srv.store.GetOrgMemberRoleAndStatus(ctx, inv.OrgID, claims.UserID)
 	if err != nil {
 		slog.ErrorContext(ctx, "accept invitation: check membership", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
-	if currentRole != nil {
+	if member != nil {
+		if member.OrgSuspended {
+			return nil, typedProblem(http.StatusForbidden, problemTypeOrgSuspended, orgSuspendedDetail)
+		}
 		return &acceptInvitationOutput{}, nil
 	}
 
@@ -1065,20 +1127,33 @@ func (srv *Server) acceptInvitationHandler(ctx context.Context, input *acceptInv
 		return nil, huma.NewError(http.StatusGone, "invitation has already been used")
 	}
 
-	if err := srv.store.AcceptOrgInvitation(ctx, inv.OrgID, claims.UserID, inv.Role, inv.ID); err != nil {
+	joined, err := srv.store.AcceptOrgInvitation(ctx, inv.OrgID, claims.UserID, inv.Role, inv.ID)
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrOrgSuspended):
+			return nil, typedProblem(http.StatusForbidden, problemTypeOrgSuspended, orgSuspendedDetail)
+		// The invitation changed after it was read above.
+		case errors.Is(err, store.ErrInvitationCancelled):
+			return nil, huma.Error404NotFound("invitation not found")
+		case errors.Is(err, store.ErrInvitationExpired):
+			return nil, huma.NewError(http.StatusGone, "invitation has expired")
+		case errors.Is(err, store.ErrInvitationAccepted):
+			return nil, huma.NewError(http.StatusGone, "invitation has already been used")
+		}
 		slog.ErrorContext(ctx, "accept invitation: accept", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
 
-	// Auto-verify email — the invitation proves the user controls this email address.
+	// Auto-verify email — the invitation proves the user controls the address it was sent to.
 	if !user.EmailVerified {
-		if err := srv.store.SetEmailVerified(ctx, claims.UserID); err != nil {
+		if err := srv.store.SetEmailVerified(ctx, claims.UserID, inv.Email); err != nil {
 			slog.ErrorContext(ctx, "accept invitation: set email verified", "error", err)
 			// Non-fatal — membership is already created.
 		}
 	}
 
-	if srv.auditWriter != nil {
+	// A concurrent request can have created the membership, and it records that.
+	if joined && srv.auditWriter != nil {
 		srv.auditWriter.Log(ctx, audit.Entry{
 			OrgID:      inv.OrgID,
 			ActorID:    &claims.UserID,
@@ -1138,6 +1213,15 @@ func registerAuthRoutes(api huma.API, srv *Server) {
 		Summary:       "Log in and receive auth cookies",
 		DefaultStatus: http.StatusOK,
 	}, srv.loginHandler)
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "auth-sign-in-state",
+		Method:        http.MethodGet,
+		Path:          "/auth/sign-in-state",
+		Tags:          []string{"auth"},
+		Summary:       "Get the remaining steps and email of the pending sign-in",
+		DefaultStatus: http.StatusOK,
+	}, srv.signInStateHandler)
 
 	huma.Register(api, huma.Operation{
 		OperationID:   "refresh-token",

@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -29,16 +30,25 @@ type InsertSecurityEventParams struct {
 // security_events is a global table without org-scoped RLS.
 func (s *Store) InsertSecurityEvent(ctx context.Context, p InsertSecurityEventParams) error {
 	return s.withBypassTx(ctx, func(q *generated.Queries) error {
+		return insertSecurityEvents(ctx, q, p)
+	})
+}
+
+// insertSecurityEvents writes one row for each event in the transaction of q. A store method
+// that is given the events of an action calls it last, so that the action and its events are
+// both stored or neither is.
+func insertSecurityEvents(ctx context.Context, q *generated.Queries, events ...InsertSecurityEventParams) error {
+	for _, p := range events {
 		var details pqtype.NullRawMessage
 		if p.Details != nil {
 			raw, err := json.Marshal(p.Details)
 			if err != nil {
-				return err
+				return fmt.Errorf("encode details of security event %s: %w", p.EventType, err)
 			}
 			details = pqtype.NullRawMessage{RawMessage: raw, Valid: true}
 		}
 
-		return q.InsertSecurityEvent(ctx, generated.InsertSecurityEventParams{
+		if err := q.InsertSecurityEvent(ctx, generated.InsertSecurityEventParams{
 			EventType: p.EventType,
 			Severity:  p.Severity,
 			ActorIp: sql.NullString{
@@ -58,8 +68,11 @@ func (s *Store) InsertSecurityEvent(ctx context.Context, p InsertSecurityEventPa
 				Valid: p.OrgID != nil,
 			},
 			Details: details,
-		})
-	})
+		}); err != nil {
+			return fmt.Errorf("insert security event %s: %w", p.EventType, err)
+		}
+	}
+	return nil
 }
 
 // SecurityEventRow is the API-friendly representation of a security event.
@@ -80,6 +93,8 @@ type SecurityEventRow struct {
 
 // listSecurityEventsQuery is the raw SQL for listing security events.
 // Uses nullable parameters so that unset filters correctly evaluate to NULL.
+// The actor email filter ignores letter case: a sign-in event holds the address
+// as it was typed, which names the same account in any case.
 // Keyset pagination uses composite cursor (created_at, id) to avoid skipping
 // rows with identical timestamps.
 const listSecurityEventsQuery = `
@@ -88,7 +103,7 @@ FROM security_events
 WHERE
     ($1::text IS NULL OR event_type = $1) AND
     ($2::text IS NULL OR severity = $2) AND
-    ($3::text IS NULL OR actor_email = $3) AND
+    ($3::text IS NULL OR lower(actor_email) = lower($3)) AND
     ($4::timestamptz IS NULL OR created_at >= $4) AND
     ($5::timestamptz IS NULL OR created_at <= $5) AND
     ($6::timestamptz IS NULL OR (created_at < $6 OR (created_at = $6 AND id < $7)))

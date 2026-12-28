@@ -23,21 +23,10 @@ func (q *Queries) AcceptInvitation(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
-const countActiveOrgMembers = `-- name: CountActiveOrgMembers :one
-SELECT COUNT(*)::int FROM org_members
-WHERE org_id = $1 AND deactivated_at IS NULL
-`
-
-func (q *Queries) CountActiveOrgMembers(ctx context.Context, orgID uuid.UUID) (int32, error) {
-	row := q.db.QueryRowContext(ctx, countActiveOrgMembers, orgID)
-	var column_1 int32
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const countActiveOrgOwners = `-- name: CountActiveOrgOwners :one
-SELECT COUNT(*)::int FROM org_members
-WHERE org_id = $1 AND role = 'owner' AND deactivated_at IS NULL
+SELECT COUNT(*)::int FROM org_members om
+JOIN users u ON u.id = om.user_id
+WHERE om.org_id = $1 AND om.role = 'owner' AND om.deactivated_at IS NULL AND u.disabled_at IS NULL
 `
 
 func (q *Queries) CountActiveOrgOwners(ctx context.Context, orgID uuid.UUID) (int32, error) {
@@ -158,7 +147,7 @@ func (q *Queries) CreateOrgInvitation(ctx context.Context, arg CreateOrgInvitati
 	return i, err
 }
 
-const createOrgMember = `-- name: CreateOrgMember :exec
+const createOrgMember = `-- name: CreateOrgMember :execrows
 INSERT INTO org_members (org_id, user_id, role) VALUES ($1, $2, $3)
 ON CONFLICT (org_id, user_id) DO NOTHING
 `
@@ -169,9 +158,13 @@ type CreateOrgMemberParams struct {
 	Role   string
 }
 
-func (q *Queries) CreateOrgMember(ctx context.Context, arg CreateOrgMemberParams) error {
-	_, err := q.db.ExecContext(ctx, createOrgMember, arg.OrgID, arg.UserID, arg.Role)
-	return err
+// Returns 0 rows, and changes nothing, if the user is already a member.
+func (q *Queries) CreateOrgMember(ctx context.Context, arg CreateOrgMemberParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, createOrgMember, arg.OrgID, arg.UserID, arg.Role)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const deactivateOrgMember = `-- name: DeactivateOrgMember :exec
@@ -202,18 +195,23 @@ func (q *Queries) DeleteOrgInvitation(ctx context.Context, arg DeleteOrgInvitati
 	return q.db.ExecContext(ctx, deleteOrgInvitation, arg.ID, arg.OrgID)
 }
 
-const deleteOrgMember = `-- name: DeleteOrgMember :exec
-DELETE FROM org_members WHERE org_id = $1 AND user_id = $2
+const deleteOrgMember = `-- name: DeleteOrgMember :execrows
+DELETE FROM org_members WHERE org_id = $1 AND user_id = $2 AND created_at = $3
 `
 
 type DeleteOrgMemberParams struct {
-	OrgID  uuid.UUID
-	UserID uuid.UUID
+	OrgID     uuid.UUID
+	UserID    uuid.UUID
+	CreatedAt time.Time
 }
 
-func (q *Queries) DeleteOrgMember(ctx context.Context, arg DeleteOrgMemberParams) error {
-	_, err := q.db.ExecContext(ctx, deleteOrgMember, arg.OrgID, arg.UserID)
-	return err
+// Deletes the membership identified by created_at, and no later one.
+func (q *Queries) DeleteOrgMember(ctx context.Context, arg DeleteOrgMemberParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteOrgMember, arg.OrgID, arg.UserID, arg.CreatedAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const getInvitationByToken = `-- name: GetInvitationByToken :one
@@ -259,6 +257,30 @@ func (q *Queries) GetOrgByID(ctx context.Context, id uuid.UUID) (Organization, e
 	return i, err
 }
 
+const getOrgForUpdate = `-- name: GetOrgForUpdate :one
+SELECT id, name, created_at, deleted_at, tier, tier_overrides, suspended_at, mfa_required_all, mfa_remember_device_allowed, mfa_remember_device_days FROM organizations WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE
+`
+
+// FOR NO KEY UPDATE is the lock an UPDATE of these columns takes, so an insert that
+// references the org does not wait for the edit.
+func (q *Queries) GetOrgForUpdate(ctx context.Context, id uuid.UUID) (Organization, error) {
+	row := q.db.QueryRowContext(ctx, getOrgForUpdate, id)
+	var i Organization
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.CreatedAt,
+		&i.DeletedAt,
+		&i.Tier,
+		&i.TierOverrides,
+		&i.SuspendedAt,
+		&i.MfaRequiredAll,
+		&i.MfaRememberDeviceAllowed,
+		&i.MfaRememberDeviceDays,
+	)
+	return i, err
+}
+
 const getOrgInvitationByID = `-- name: GetOrgInvitationByID :one
 SELECT id, org_id, email, role, token, created_by, expires_at, accepted_at, created_at FROM org_invitations WHERE id = $1 AND org_id = $2 LIMIT 1
 `
@@ -283,6 +305,23 @@ func (q *Queries) GetOrgInvitationByID(ctx context.Context, arg GetOrgInvitation
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const getOrgMemberCreatedAt = `-- name: GetOrgMemberCreatedAt :one
+SELECT created_at FROM org_members WHERE org_id = $1 AND user_id = $2
+`
+
+type GetOrgMemberCreatedAtParams struct {
+	OrgID  uuid.UUID
+	UserID uuid.UUID
+}
+
+// created_at identifies the membership: a rejoin inserts a new row.
+func (q *Queries) GetOrgMemberCreatedAt(ctx context.Context, arg GetOrgMemberCreatedAtParams) (time.Time, error) {
+	row := q.db.QueryRowContext(ctx, getOrgMemberCreatedAt, arg.OrgID, arg.UserID)
+	var created_at time.Time
+	err := row.Scan(&created_at)
+	return created_at, err
 }
 
 const getOrgMemberFull = `-- name: GetOrgMemberFull :one
@@ -345,7 +384,11 @@ func (q *Queries) GetOrgMemberRole(ctx context.Context, arg GetOrgMemberRolePara
 }
 
 const getOrgMemberRoleAndStatus = `-- name: GetOrgMemberRoleAndStatus :one
-SELECT role, deactivated_at FROM org_members WHERE org_id = $1 AND user_id = $2 LIMIT 1
+SELECT om.role, om.deactivated_at, (o.suspended_at IS NOT NULL)::boolean AS org_suspended
+FROM org_members om
+JOIN organizations o ON o.id = om.org_id
+WHERE om.org_id = $1 AND om.user_id = $2
+LIMIT 1
 `
 
 type GetOrgMemberRoleAndStatusParams struct {
@@ -356,24 +399,44 @@ type GetOrgMemberRoleAndStatusParams struct {
 type GetOrgMemberRoleAndStatusRow struct {
 	Role          string
 	DeactivatedAt sql.NullTime
+	OrgSuspended  bool
 }
 
+// org_suspended is read with the membership so the RBAC check needs no second query.
 func (q *Queries) GetOrgMemberRoleAndStatus(ctx context.Context, arg GetOrgMemberRoleAndStatusParams) (GetOrgMemberRoleAndStatusRow, error) {
 	row := q.db.QueryRowContext(ctx, getOrgMemberRoleAndStatus, arg.OrgID, arg.UserID)
 	var i GetOrgMemberRoleAndStatusRow
-	err := row.Scan(&i.Role, &i.DeactivatedAt)
+	err := row.Scan(&i.Role, &i.DeactivatedAt, &i.OrgSuspended)
 	return i, err
 }
 
-const getOrgOwnerCount = `-- name: GetOrgOwnerCount :one
-SELECT COUNT(*) FROM org_members WHERE org_id = $1 AND role = 'owner'
+const getOrgSuspended = `-- name: GetOrgSuspended :one
+SELECT (suspended_at IS NOT NULL)::boolean AS org_suspended
+FROM organizations WHERE id = $1
 `
 
-func (q *Queries) GetOrgOwnerCount(ctx context.Context, orgID uuid.UUID) (int64, error) {
-	row := q.db.QueryRowContext(ctx, getOrgOwnerCount, orgID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
+// Takes no lock: the org can be suspended or unsuspended right after this read. What
+// depends on the answer checks it again with GetOrgSuspendedForShare.
+func (q *Queries) GetOrgSuspended(ctx context.Context, id uuid.UUID) (bool, error) {
+	row := q.db.QueryRowContext(ctx, getOrgSuspended, id)
+	var org_suspended bool
+	err := row.Scan(&org_suspended)
+	return org_suspended, err
+}
+
+const getOrgSuspendedForShare = `-- name: GetOrgSuspendedForShare :one
+SELECT (suspended_at IS NOT NULL)::boolean AS org_suspended
+FROM organizations WHERE id = $1
+FOR SHARE
+`
+
+// FOR SHARE conflicts with the suspend UPDATE, so a suspend cannot commit between this
+// read and the end of the caller's transaction.
+func (q *Queries) GetOrgSuspendedForShare(ctx context.Context, id uuid.UUID) (bool, error) {
+	row := q.db.QueryRowContext(ctx, getOrgSuspendedForShare, id)
+	var org_suspended bool
+	err := row.Scan(&org_suspended)
+	return org_suspended, err
 }
 
 const getOrgTier = `-- name: GetOrgTier :one
@@ -536,20 +599,22 @@ func (q *Queries) ListOrgMembers(ctx context.Context, orgID uuid.UUID) ([]ListOr
 }
 
 const listUserOrgs = `-- name: ListUserOrgs :many
-SELECT om.org_id, om.role, o.name FROM org_members om
+SELECT om.org_id, om.role, o.name, (o.suspended_at IS NOT NULL)::boolean AS org_suspended FROM org_members om
 JOIN organizations o ON o.id = om.org_id
 WHERE om.user_id = $1 AND o.deleted_at IS NULL AND om.deactivated_at IS NULL
 ORDER BY o.name
 `
 
 type ListUserOrgsRow struct {
-	OrgID uuid.UUID
-	Role  string
-	Name  string
+	OrgID        uuid.UUID
+	Role         string
+	Name         string
+	OrgSuspended bool
 }
 
-// Orgs the user can act in: deleted orgs and deactivated memberships are left out,
-// since every org route refuses them.
+// The user's active memberships: deleted orgs and deactivated memberships are left out,
+// since every org route refuses them. A suspended org is listed, with org_suspended
+// set, so the caller can show why its routes refuse requests.
 func (q *Queries) ListUserOrgs(ctx context.Context, userID uuid.UUID) ([]ListUserOrgsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listUserOrgs, userID)
 	if err != nil {
@@ -559,7 +624,12 @@ func (q *Queries) ListUserOrgs(ctx context.Context, userID uuid.UUID) ([]ListUse
 	var items []ListUserOrgsRow
 	for rows.Next() {
 		var i ListUserOrgsRow
-		if err := rows.Scan(&i.OrgID, &i.Role, &i.Name); err != nil {
+		if err := rows.Scan(
+			&i.OrgID,
+			&i.Role,
+			&i.Name,
+			&i.OrgSuspended,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -571,6 +641,32 @@ func (q *Queries) ListUserOrgs(ctx context.Context, userID uuid.UUID) ([]ListUse
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockOrgInvitation = `-- name: LockOrgInvitation :one
+SELECT expires_at, accepted_at FROM org_invitations
+WHERE id = $1 AND org_id = $2
+FOR UPDATE
+`
+
+type LockOrgInvitationParams struct {
+	ID    uuid.UUID
+	OrgID uuid.UUID
+}
+
+type LockOrgInvitationRow struct {
+	ExpiresAt  time.Time
+	AcceptedAt sql.NullTime
+}
+
+// Locks the invitation until it is accepted. FOR UPDATE waits for a cancellation
+// (DELETE) or another acceptance in progress, and makes later ones wait. No row
+// means the invitation was cancelled.
+func (q *Queries) LockOrgInvitation(ctx context.Context, arg LockOrgInvitationParams) (LockOrgInvitationRow, error) {
+	row := q.db.QueryRowContext(ctx, lockOrgInvitation, arg.ID, arg.OrgID)
+	var i LockOrgInvitationRow
+	err := row.Scan(&i.ExpiresAt, &i.AcceptedAt)
+	return i, err
 }
 
 const reactivateOrgMember = `-- name: ReactivateOrgMember :exec

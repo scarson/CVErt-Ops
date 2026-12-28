@@ -1,0 +1,31 @@
+# ABOUTME: oapi-codegen configuration for the generated API client in this package.
+# ABOUTME: It has no output key: generate.go passes -o, and TestClientInStep reads the result from standard output.
+package: gen
+generate:
+  models: true
+  client: true
+compatibility:
+  schema-merging-behavior: v2
+  always-prefix-enum-values: true
+output-options:
+  include-operation-ids:
+    - whoami
+    - list-cves
+    - get-cve
+    - get-cve-sources
+    - get-cve-fix-status
+    - check-components
+    - list-alert-events
+    - list-alert-rules
+    - validate-alert-rule
+    - dry-run-unsaved-alert-rule
+    - dry-run-alert-rule
+    - list-watchlists
+    - get-watchlist
+    - list-watchlist-items
+    - create-watchlist-item
+    - replace-watchlist-items
+    - replace-watchlist-cve-items
+    - delete-watchlist-item
+  overlay:
+    path: overlay.yaml

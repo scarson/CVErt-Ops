@@ -246,19 +246,19 @@ An empty list is valid, and it clears: `{"cve_ids": []}` removes every CVE item,
 A single add of an item that is already on the watchlist answers 409 with problem type `urn:cvert:error:watchlist_item_exists`. Only that type means "already present"; treat it as success. A 409 with no type means something else:
 
 - On a single add, the package is already on the watchlist with a different namespace (the stored item is not the one you sent, though it matches the same advisories), or the conflicting item was removed while the add ran (send the request again).
-- On the whole-list replace, the list names the same package (ecosystem and package name) more than once with different namespaces.
+- On the whole-list replace, the list names the same package and version more than once with different namespaces.
 
 Fields by item type:
 
 | `item_type` | Required fields | Optional | Limits |
 |---|---|---|---|
-| `package` | `ecosystem` (an OSV ecosystem name), `package_name` | `namespace` (stored, not used for matching; the empty string means none) | `package_name` 1 to 255 characters, not blank; `namespace` at most 255 characters, and a non-empty `namespace` of only whitespace is refused |
+| `package` | `ecosystem` (an OSV ecosystem name) and `package_name`, or `purl` alone | `namespace` (stored, not used for matching; the empty string means none); `version` | `version` 1 to 256 characters, `purl` at most 1,024; `package_name` 1 to 255 characters, not blank; `namespace` at most 255 characters, and a non-empty `namespace` of only whitespace is refused |
 | `cpe` | `cpe_normalized` | none | starts with `cpe:2.3:`, at most 512 characters; stored in lower case |
 | `cve` | `cve_id` | none | a CVE identifier such as `CVE-2024-3094`, at most 32 characters; stored in upper case |
 
 A field of another item type is refused with 422 at that field (for example `body.package_name` on a `cve` item, or `body.items[2].package_name` in a replace). A field sent as JSON null counts as absent. No text field may start or end with white space.
 
-Give `package_name` as the full name the ecosystem writes, with any scope or group in it: `@types/node` on npm, `org.apache.logging.log4j:log4j-core` on Maven, `github.com/gin-gonic/gin` on Go. A package item matches an advisory by its ecosystem and `package_name` alone. `namespace` is stored but not used for matching, so do not send it: an item with `package_name` `node` and `namespace` `@types` matches advisories for the package `node`, and never those for `@types/node`.
+Give `package_name` as the full name the ecosystem writes, with any scope or group in it: `@types/node` on npm, `org.apache.logging.log4j:log4j-core` on Maven, `github.com/gin-gonic/gin` on Go. A package item matches an advisory by its ecosystem and `package_name`, and by its `version` when it has one. `namespace` is stored but not used for matching, so do not send it: an item with `package_name` `node` and `namespace` `@types` matches advisories for the package `node`, and never those for `@types/node`.
 
 An advisory names a source package on Debian, Ubuntu, Alpine and Alpaquita, so give that name as `package_name` there. An item with the name of a binary package built from it, such as `libssl3` from `openssl`, is accepted and never matches when the two names differ. On Debian and Ubuntu, `dpkg-query -W -f='${source:Package}\n' libssl3` prints the source package of an installed binary package.
 
@@ -268,15 +268,22 @@ A Red Hat release has a CPE too: `cpe:2.3:o:redhat:enterprise_linux:9:` matches 
 
 The check accepts package names of up to 512 characters, but a watchlist package item accepts at most 255. A longer name can be checked but not watched.
 
-A package is unique on a watchlist by ecosystem and package name. Its identity also includes the namespace. So a replace that changes a package's namespace removes the old item and adds a new one.
+A package is unique on a watchlist by ecosystem, package name and version: two versions of one package are two items, and an item without a version can stand beside them. Its identity also includes the namespace. So a replace that changes a package's namespace removes the old item and adds a new one.
 
 What a change does to alerts:
 
 - Change items only while every rule bound to the watchlist has the `status` `active` (`GET /orgs/{org_id}/alert-rules/{id}`). A rule that was just created or enabled, or whose conditions or watchlists changed, is `activating` until its first scan ends. That scan records the CVEs that already match and sends no alert for them, and this includes CVEs added to the watchlist during the scan. To be alerted about CVEs that already match, create the rule, wait until it is `active`, and then push the list.
 - CVE items: rules bound to the watchlist stay active and are not re-activated. They consider added CVE items at their next evaluation run, under the ordinary event rules: a CVE that already has an open event for a rule at the same material hash does not fire again. A removed CVE item is evaluated again at the next run too, which can resolve its event.
-- Package and CPE items: adding or removing one starts no scan of the CVEs already in the corpus, and resolves no event at once. An existing CVE is evaluated against the changed list only when some other path selects it: the CVE changes, or it falls inside the two-minute window that the batch and EPSS scans re-read behind their cursors.
+- Package items with a version: bound rules consider a change at their next evaluation run, as for CVE items. An added item alerts on the vulnerabilities its version already has. After an upgrade (the old version removed, the new one added) the events that no longer apply resolve, and putting the old version back reopens them.
+- Package items without a version, and CPE items: adding or removing one starts no scan of the CVEs already in the corpus, and resolves no event at once. An existing CVE is evaluated against the changed list only when some other path selects it: the CVE changes, or it falls inside the two-minute window that the batch and EPSS scans re-read behind their cursors.
 
-A watchlist item has no version. A package item matches advisories that name the package. To ask whether a version is affected, use the check (section 3).
+A package item without a `version` matches every advisory that names the package. An item with one matches only the advisories that the check (section 3) would list for the package at that version:
+
+- Give the version as the ecosystem writes it, or send `{"item_type": "package", "purl": "pkg:npm/lodash@4.17.21"}`. The server stores and lists the ecosystem, name and version of the URL, not the URL. Beside `purl`, the fields `ecosystem`, `package_name`, `namespace` and `version` are refused.
+- A version is taken for npm, PyPI, Go, Maven, crates.io, RubyGems, NuGet, Hex, Pub and Packagist packages. For any other ecosystem, a Linux distribution's included, and on a CPE or CVE item it is refused with 422, never ignored. For a Linux package, use the check.
+- An advisory the check cannot evaluate matches too: "not known" is never treated as "not affected". `GET /orgs/{org_id}/alert-events?expand=rule` gives each matched item with a version a `verdict`: `affected`, or `cannot_evaluate` with a `reason`. Notifications do not say which it is.
+- Such an event can stay open after an upgrade. An advisory known only from its CVE record (`cna_cannot_clear`) never clears a version; the event resolves when an advisory with version ranges arrives, or when the item is removed.
+- An item with a version also matches advisories that name the package only by the package URL in the CVE record. An item without one does not.
 
 The item list (`GET /orgs/{org_id}/watchlists/{id}/items`) answers 404 for a watchlist that does not exist in the org or has been deleted. An empty list with 200 means the watchlist exists and has no items that match the request. The add, both replaces and the item delete also answer 404 for such a watchlist.
 
@@ -284,7 +291,7 @@ The item list pages with `limit` (1 to 50, default 50) and `next_cursor`, ordere
 
 ### Through the MCP endpoint
 
-A deployment that enables the MCP endpoint (`MCP_ENABLED`) can also offer the single add and the single delete as MCP tools: `add_watchlist_item` and `remove_watchlist_item`. Each is offered only when the deployment names it in `MCP_WRITE_TOOLS`, and only to a key whose effective role is `member` or higher (a watch-scoped key included). The two replace operations are never offered as MCP tools: one wrong call could empty a large watchlist. `add_watchlist_item` takes a `watchlist_id` and exactly one of `cve_id`, `ecosystem` with `package_name`, or `cpe`; it reports an item that was already present as a success with `already_present: true`. `remove_watchlist_item` takes a `watchlist_id` and an `item_id` from `list_watchlist_items`.
+A deployment that enables the MCP endpoint (`MCP_ENABLED`) can also offer the single add and the single delete as MCP tools: `add_watchlist_item` and `remove_watchlist_item`. Each is offered only when the deployment names it in `MCP_WRITE_TOOLS`, and only to a key whose effective role is `member` or higher (a watch-scoped key included). The two replace operations are never offered as MCP tools: one wrong call could empty a large watchlist. `add_watchlist_item` takes a `watchlist_id` and exactly one of `cve_id`, `ecosystem` with `package_name` (and an optional `version`), `purl`, or `cpe`; it reports an item that was already present as a success with `already_present: true`. `remove_watchlist_item` takes a `watchlist_id` and an `item_id` from `list_watchlist_items`.
 
 A write whose request was sent, but whose outcome the tool could not confirm, is a tool error with `code` `write_outcome_unknown`: there was no complete answer, the answer could not be trusted, the server answered 5xx, or the call reached its deadline or was cancelled after sending, unless the client had already received a definitive refusal (404, 409 or 429, the confirmed duplicate of an add included). An answer that was discarded because the call ended stays unknown. The same holds when the tool's reply never reaches the agent. The server may have carried the write out. Before writing again, list the watchlist's items, every page, and compare the exact item (for an add) or the item ID (for a remove). If the listing reports `continuation_unavailable`, a missing item on that incomplete listing proves nothing: read the items through `GET /orgs/{org_id}/watchlists/{id}/items`, or treat the outcome as unresolved. An absent item shows the current state, not who removed it.
 
@@ -419,6 +426,7 @@ Two other 429s can reach an agent. Neither has a problem type:
 | Watchlist `namespace` length | 255 | characters | watchlist item add and replace | `maxWatchlistNamespaceLen` |
 | Watchlist `cpe_normalized` length | 512 | characters | watchlist item add and replace | `maxWatchlistCPELen` |
 | Watchlist `cve_id` length | 32 | characters | watchlist item add and both replaces | `maxWatchlistCVEIDLen` |
+| Watchlist `version` length | 256 | characters | watchlist item add and replace | `maxWatchlistVersionLen` |
 | `/cves` requests of one user's browser sessions | 300 | requests a minute | `/cves` routes | `corpusSessionRequestsPerMinute` |
 | Delivery replays per org per hour | 10 | replays | `POST /orgs/{org_id}/deliveries/{id}/replay` | `replayMaxPerHour` |
 

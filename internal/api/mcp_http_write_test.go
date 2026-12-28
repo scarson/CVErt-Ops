@@ -148,6 +148,30 @@ func testMCPHTTPWriteTools(t *testing.T, f *mcpHTTPFixture, defaultEndpoint stri
 		return map[string]any{"watchlist_id": wl.String(), "item_id": item}
 	}
 
+	t.Run("a package at a version, by fields and by package URL", func(t *testing.T) {
+		k := key(t, "owner", "member", "full")
+		wl := f.watchlist(t, k.orgID, "versions", cveItem("CVE-2021-44228"))
+		session, _ := connectWithKey(t, t.Context(), both.endpoint, k.raw, "")
+		for i, args := range []map[string]any{
+			{"purl": "pkg:npm/%40scope/lib@1.0.0"},
+			{"ecosystem": "npm", "package_name": "@scope/lib", "version": "1.0.1"},
+			{"ecosystem": "npm", "package_name": "@scope/lib", "version": "1.0.0"},
+		} {
+			args["watchlist_id"] = wl.String()
+			res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: add, Arguments: args})
+			if err != nil {
+				t.Fatalf("add %v: %v", args, err)
+			}
+			got := toolResultObject(t, res)
+			if present := i == 2; got["already_present"] != present {
+				t.Errorf("add %v: %v, want already_present %v", args, got, present)
+			}
+		}
+		if got := f.watchlistItemIDs(t, k.orgID, wl); len(got) != 3 {
+			t.Errorf("the watchlist holds %q, want the CVE and two versions", got)
+		}
+	})
+
 	t.Run("discovery and eligibility", func(t *testing.T) {
 		for _, tc := range []struct {
 			name                       string

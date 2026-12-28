@@ -64,6 +64,7 @@ func textRequests(t *testing.T, o *orgAPI) []textRequest {
 	)
 	query := `"query_json":{"logic":"and","conditions":` + conditions + `},"nl_query":"q"`
 	ruled := fmt.Sprintf(rule, watchlistID)
+	const byPurl = `{"item_type":"package","purl":"pkg:npm/left-pad@1.0.0"}`
 	return []textRequest{
 		{"admin-patch-org", http.MethodPatch, "/admin" + org, `{"tier":"enterprise"}`},
 		{"discover-sso", http.MethodPost, "/auth/discover", `{` + email + `}`},
@@ -113,10 +114,12 @@ func textRequests(t *testing.T, o *orgAPI) []textRequest {
 		{"update-watchlist", http.MethodPatch, org + "/watchlists/" + watchlistID, `{"name":"W","description":"D","group_id":"` + groupID + `"}`},
 		{"replace-watchlist-cve-items", http.MethodPut, org + "/watchlists/" + watchlistID + "/cve-items", `{"cve_ids":["CVE-2026-1"]}`},
 		{"create-watchlist-item", http.MethodPost, org + "/watchlists/" + watchlistID + "/items", item},
+		{"create-watchlist-item", http.MethodPost, org + "/watchlists/" + watchlistID + "/items", item[:len(item)-1] + `,"version":"1.0.0"}`},
+		{"create-watchlist-item", http.MethodPost, org + "/watchlists/" + watchlistID + "/items", byPurl},
 		{"create-watchlist-item", http.MethodPost, org + "/watchlists/" + watchlistID + "/items", `{"item_type":"cpe","cpe_normalized":"cpe:2.3:a:b:c:*:*:*:*:*:*:*:*"}`},
 		{"create-watchlist-item", http.MethodPost, org + "/watchlists/" + watchlistID + "/items", `{"item_type":"cve","cve_id":"CVE-2026-1"}`},
 		{"replace-watchlist-items", http.MethodPut, org + "/watchlists/" + watchlistID + "/items",
-			`{"items":[` + item + `,{"item_type":"cpe","cpe_normalized":"cpe:2.3:a:b:c:*:*:*:*:*:*:*:*"},{"item_type":"cve","cve_id":"CVE-2026-1"}]}`},
+			`{"items":[` + item[:len(item)-1] + `,"version":"1.0.0"},` + byPurl + `,{"item_type":"cpe","cpe_normalized":"cpe:2.3:a:b:c:*:*:*:*:*:*:*:*"},{"item_type":"cve","cve_id":"CVE-2026-1"}]}`},
 		{"create-sso", http.MethodPost, org + "/sso", sso},
 		// Last: a changed password ends the owner's session.
 		{"change-password", http.MethodPost, "/auth/change-password", `{` + current + `,` + renewed + `}`},

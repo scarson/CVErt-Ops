@@ -109,6 +109,24 @@ func FromPurl(raw string) (PurlComponent, error) {
 	return validated(PurlComponent{Ecosystem: eco, Name: name, Version: p.Version})
 }
 
+// FromRequestPurl is FromPurl for a package URL that a caller sends. It refuses download_url
+// and vcs_url too: FromPurl also maps stored CNA package URLs, which keep their key with these
+// qualifiers because CNA data can only condemn a version, while a request answered for the
+// public package could get a wrong "not affected" for a private fork.
+func FromRequestPurl(raw string) (PurlComponent, error) {
+	p, err := packageurl.FromString(raw)
+	if err != nil {
+		return PurlComponent{}, purlError("invalid_purl")
+	}
+	qualifiers := p.Qualifiers.Map()
+	for _, key := range []string{"download_url", "vcs_url"} {
+		if _, ok := qualifiers[key]; ok {
+			return PurlComponent{}, purlError("unsupported_repository")
+		}
+	}
+	return FromPurl(raw)
+}
+
 // validated refuses control characters and invalid UTF-8, which percent-decoding can
 // produce. PostgreSQL rejects NUL and invalid UTF-8 in text and in jsonb, so a stored
 // one would fail the whole CVE's merge and a requested one the whole request. It also

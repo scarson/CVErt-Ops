@@ -130,6 +130,7 @@ func testListResults(t *testing.T) {
 		sev, epss := "HIGH", 0.31
 		ns := "@scope"
 		eco, pkg := "npm", "lodash"
+		version, verdict, reason := "4.17.21", gen.AlertEventWatchlistMatchVerdictCannotEvaluate, "cna_cannot_clear"
 		zone := time.FixedZone("x", 3600)
 		withData := feedEvent(0, 0)
 		withData.FirstFiredAt, withData.LastFiredAt = time.Date(2026, 12, 1, 9, 0, 0, 0, zone), time.Date(2026, 12, 2, 9, 0, 0, 0, zone)
@@ -137,7 +138,7 @@ func testListResults(t *testing.T) {
 		withData.Cve = &gen.AlertEventCVEContext{Severity: &sev, InCisaKev: true, EpssScore: &epss}
 		withData.Rule = &gen.AlertEventRuleContext{Name: "<b>Prod</b> [deps](https://evil.example)", Deleted: true,
 			MatchedWatchlistItems: []gen.AlertEventWatchlistMatch{{ItemId: uuid.New(), WatchlistId: testWatchlistID,
-				ItemType: gen.AlertEventWatchlistMatchItemTypePackage, Ecosystem: &eco, PackageName: &pkg, Namespace: &ns}}}
+				ItemType: gen.AlertEventWatchlistMatchItemTypePackage, Ecosystem: &eco, PackageName: &pkg, Namespace: &ns, Version: &version, Verdict: &verdict, Reason: &reason}}}
 		bare := feedEvent(1, 0)
 		bare.Rule = nil
 		noMatches := feedEvent(2, 0)
@@ -190,7 +191,8 @@ func testListResults(t *testing.T) {
 			}
 		}
 		match := first["matched_watchlist_items"].([]any)[0].(map[string]any)
-		if keys := slices.Sorted(maps.Keys(match)); !slices.Equal(keys, []string{"ecosystem", "item_id", "item_type", "namespace", "package_name", "watchlist_id"}) ||
+		if keys := slices.Sorted(maps.Keys(match)); !slices.Equal(keys, []string{"ecosystem", "item_id", "item_type", "namespace", "package_name", "reason", "verdict", "version", "watchlist_id"}) ||
+			match["version"] != version || match["verdict"] != string(verdict) || match["reason"] != reason ||
 			match["namespace"] != "@scope" || match["item_type"] != "package" {
 			t.Errorf("match = %v, want the package item with its namespace and the route's names", match)
 		}
@@ -291,11 +293,13 @@ func testListResults(t *testing.T) {
 		eco, pkg, ns := "Maven", "org.apache.logging.log4j:log4j-core", "ns"
 		cpe, cve := "cpe:2.3:a:apache:http_server", "CVE-2021-44228"
 		created := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+		version := "2.14.1"
 		body := gen.SpecListWatchlistItemsOutputBody{Items: []gen.WatchlistItemEntry{
 			{Id: uuid.New(), ItemType: "package", Ecosystem: &eco, PackageName: &pkg, Namespace: &ns, CreatedAt: created},
 			{Id: uuid.New(), ItemType: "cpe", CpeNormalized: &cpe, CreatedAt: created},
 			{Id: uuid.New(), ItemType: "cve", CveId: &cve, CreatedAt: created},
 			{Id: uuid.New(), ItemType: "repository", CreatedAt: created},
+			{Id: uuid.New(), ItemType: "package", Ecosystem: &eco, PackageName: &pkg, Version: &version, CreatedAt: created},
 		}}
 		var path string
 		var query url.Values
@@ -313,7 +317,7 @@ func testListResults(t *testing.T) {
 			t.Errorf("path %s query %v", path, query)
 		}
 		items := got["items"].([]any)
-		wantValues := []any{"Maven/org.apache.logging.log4j:log4j-core", cpe, cve, nil}
+		wantValues := []any{"Maven/org.apache.logging.log4j:log4j-core", cpe, cve, nil, "Maven/org.apache.logging.log4j:log4j-core@2.14.1"}
 		for i, e := range items {
 			if v, present := e.(map[string]any)["value"]; !present || v != wantValues[i] {
 				t.Errorf("item %d value %v (present %v), want %v", i, v, present, wantValues[i])
@@ -322,6 +326,9 @@ func testListResults(t *testing.T) {
 		pkgItem := items[0].(map[string]any)
 		if pkgItem["ecosystem"] != eco || pkgItem["package_name"] != pkg || pkgItem["namespace"] != ns {
 			t.Errorf("package item %v, want its fields as stored beside value", pkgItem)
+		}
+		if versioned := items[4].(map[string]any); versioned["version"] != version || pkgItem["version"] != nil {
+			t.Errorf("versions %v and %v, want %s and none", versioned["version"], pkgItem["version"], version)
 		}
 		if items[1].(map[string]any)["cpe_normalized"] != cpe {
 			t.Errorf("cpe item %v, want cpe_normalized", items[1])

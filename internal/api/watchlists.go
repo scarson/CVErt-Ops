@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -18,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/audit"
+	"github.com/scarson/cvert-ops/internal/check"
 	"github.com/scarson/cvert-ops/internal/ecosystem"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/tier"
@@ -45,6 +47,7 @@ const (
 	maxWatchlistNamespaceLen   = 255
 	maxWatchlistCPELen         = 512
 	maxWatchlistCVEIDLen       = 32
+	maxWatchlistVersionLen     = 256
 )
 
 // ── Request / response types ──────────────────────────────────────────────────
@@ -74,7 +77,7 @@ type watchlistEntry struct {
 }
 
 // createWatchlistItemBody fields beyond item_type apply to one item type each:
-// ecosystem, package_name and namespace to package, cpe_normalized to cpe, cve_id to cve.
+// ecosystem, package_name, namespace, version and purl to package, cpe_normalized to cpe, cve_id to cve.
 // parseWatchlistItem refuses a field of another type.
 type createWatchlistItemBody struct {
 	ItemType      string  `json:"item_type" enum:"package,cpe,cve"`
@@ -83,6 +86,8 @@ type createWatchlistItemBody struct {
 	Namespace     *string `json:"namespace,omitempty" maxLength:"255" doc:"Stored with the item and not used for matching. Leave it out, and give the scope or group in package_name."`
 	CpeNormalized *string `json:"cpe_normalized,omitempty" maxLength:"512"`
 	CveID         *string `json:"cve_id,omitempty" maxLength:"32" doc:"CVE identifier such as CVE-2024-3094. Stored in upper case."`
+	Version       *string `json:"version,omitempty" maxLength:"256" doc:"The version in use, as the ecosystem writes it, such as 4.17.21. The item then matches only the CVEs that POST /orgs/{org_id}/check would list for the package at this version: affected, or not possible to evaluate. Without it the item matches every version. Only for npm, PyPI, Go, Maven, crates.io, RubyGems, NuGet, Hex, Pub and Packagist packages; refused with 422 for any other, a Linux distribution's included."`
+	Purl          *string `json:"purl,omitempty" maxLength:"1024" doc:"A package URL that holds a version, such as pkg:npm/lodash@4.17.21, in place of ecosystem, package_name, namespace and version. The item is stored and listed by the ecosystem, name and version it gives."`
 }
 
 type watchlistItemEntry struct {
@@ -93,6 +98,7 @@ type watchlistItemEntry struct {
 	Namespace     *string `json:"namespace,omitzero" nullable:"false" doc:"The namespace stored with a package item. Not used for matching."`
 	CpeNormalized *string `json:"cpe_normalized,omitzero" nullable:"false"`
 	CveID         *string `json:"cve_id,omitzero" nullable:"false"`
+	Version       *string `json:"version,omitzero" nullable:"false" doc:"The version of a package item. Absent when the item matches every version."`
 	CreatedAt     string  `json:"created_at" format:"date-time"`
 }
 
@@ -164,6 +170,9 @@ func watchlistItemToEntry(item store.WatchlistItemRow) watchlistItemEntry {
 	if item.CveID.Valid {
 		e.CveID = &item.CveID.String
 	}
+	if item.Version.Valid {
+		e.Version = &item.Version.String
+	}
 	return e
 }
 
@@ -192,6 +201,8 @@ func foreignWatchlistItemField(req createWatchlistItemBody) string {
 		{"ecosystem", req.Ecosystem != nil, "package"},
 		{"package_name", req.PackageName != nil, "package"},
 		{"namespace", req.Namespace != nil, "package"},
+		{"version", req.Version != nil, "package"},
+		{"purl", req.Purl != nil, "package"},
 		{"cpe_normalized", req.CpeNormalized != nil, "cpe"},
 		{"cve_id", req.CveID != nil, "cve"},
 	}
@@ -226,6 +237,13 @@ func parseWatchlistItem(req createWatchlistItemBody, loc string) (store.CreateWa
 
 	switch req.ItemType {
 	case "package":
+		if req.Purl != nil {
+			p, message, field := parseWatchlistPurl(req)
+			if message != "" {
+				return invalid(message, field)
+			}
+			return p, nil
+		}
 		if req.Ecosystem == nil || req.PackageName == nil {
 			return invalid("ecosystem and package_name are required for package items", "")
 		}
@@ -248,11 +266,22 @@ func parseWatchlistItem(req createWatchlistItemBody, loc string) (store.CreateWa
 		if namespace != nil && hasSurroundingSpace(*namespace) {
 			return surroundingSpace(*namespace, "namespace")
 		}
+		if req.Version != nil {
+			switch {
+			case !ecosystem.TakesItemVersion(*req.Ecosystem):
+				return invalid(watchlistVersionUnsupported(*req.Ecosystem), ".version")
+			case !validWatchlistItemText(*req.Version, maxWatchlistVersionLen) || strings.ContainsFunc(*req.Version, unicode.IsControl):
+				return invalid(fmt.Sprintf("version must be 1 to %d characters, without control characters", maxWatchlistVersionLen), ".version")
+			case hasSurroundingSpace(*req.Version):
+				return surroundingSpace(*req.Version, "version")
+			}
+		}
 		return store.CreateWatchlistItemParams{
 			ItemType:    store.WatchlistItemType("package"),
 			Ecosystem:   req.Ecosystem,
 			PackageName: req.PackageName,
 			Namespace:   namespace,
+			Version:     req.Version,
 		}, nil
 	case "cpe":
 		if req.CpeNormalized == nil {
@@ -288,6 +317,47 @@ func parseWatchlistItem(req createWatchlistItemBody, loc string) (store.CreateWa
 	default:
 		return invalid("item_type must be 'package', 'cpe' or 'cve'", ".item_type")
 	}
+}
+
+// watchlistVersionUnsupported is the refusal of a version on a package of eco.
+func watchlistVersionUnsupported(eco string) string {
+	return fmt.Sprintf("a version is not supported for %s packages yet: leave it out to match every version", eco)
+}
+
+// parseWatchlistPurl returns the store parameters of a package item given by its package URL,
+// or the message and field of the refusal. It reads the URL as the version check does.
+func parseWatchlistPurl(req createWatchlistItemBody) (p store.CreateWatchlistItemParams, message, field string) {
+	for _, f := range []struct {
+		name string
+		sent bool
+	}{
+		{"ecosystem", req.Ecosystem != nil}, {"package_name", req.PackageName != nil},
+		{"namespace", req.Namespace != nil}, {"version", req.Version != nil},
+	} {
+		if f.sent {
+			return p, f.name + " does not apply beside purl, which gives the package and its version", "." + f.name
+		}
+	}
+	if *req.Purl == "" {
+		return p, "purl must be a package URL with a version, such as pkg:npm/lodash@4.17.21", ".purl"
+	}
+	item := check.ParseItem(0, check.RawItem{Purl: *req.Purl})
+	switch {
+	case item.Error != nil:
+		return p, item.Error.Message, ".purl"
+	case !ecosystem.TakesItemVersion(item.Package.Ecosystem):
+		return p, watchlistVersionUnsupported(item.Package.Ecosystem), ".purl"
+	case !validWatchlistItemText(item.Package.Name, maxWatchlistPackageNameLen) || hasSurroundingSpace(item.Package.Name):
+		return p, fmt.Sprintf("the package name in purl must be 1 to %d characters, without white space at either end", maxWatchlistPackageNameLen), ".purl"
+	case !validWatchlistItemText(item.Version, maxWatchlistVersionLen) || hasSurroundingSpace(item.Version):
+		return p, fmt.Sprintf("the version in purl must be 1 to %d characters, without white space at either end", maxWatchlistVersionLen), ".purl"
+	}
+	return store.CreateWatchlistItemParams{
+		ItemType:    store.WatchlistItemType("package"),
+		Ecosystem:   &item.Package.Ecosystem,
+		PackageName: &item.Package.Name,
+		Version:     &item.Version,
+	}, "", ""
 }
 
 // normalizeWatchlistCVEID returns id in upper case, and whether it is a CVE identifier
@@ -753,7 +823,7 @@ func (srv *Server) replaceWatchlistItemsHandler(w http.ResponseWriter, r *http.R
 	result, err := srv.store.ReplaceWatchlistItems(r.Context(), orgID, watchlistID, items)
 	if err != nil {
 		if isUniqueViolation(err) {
-			writeProblem(w, http.StatusConflict, "items name the same package more than once with different namespaces")
+			writeProblem(w, http.StatusConflict, "items name the same package and version more than once with different namespaces")
 			return
 		}
 		slog.ErrorContext(r.Context(), "replace watchlist items", "error", err)

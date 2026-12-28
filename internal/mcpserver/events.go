@@ -77,7 +77,7 @@ Result:
   - open: true while the event is open, false once it is resolved (the server's last_match_state).
   - suppress_delivery: true when the event's latest fire (its first fire or its latest reopen) was recorded with its notification suppressed, which happens for a fire recorded by the scan that runs when a rule is activated and for a fire recorded while the org was suspended; a resolve leaves it unchanged. It does not say whether the event is open, and it does not say whether any notification was delivered.
   - times_fired; first_fired_at and last_fired_at: the first and the latest fire (RFC 3339, UTC).
-  - matched_watchlist_items: the items of the rule's watchlists that match the CVE now, not at the fire: an item added since the fire can appear, and one removed since does not. Each is {item_id, watchlist_id, item_type} with its type's own fields: ecosystem, package_name and namespace (when it has one) for a package item, cpe (the normalized CPE prefix) for a cpe item, cve_id for a cve item. These are this route's names: list_watchlist_items names an item's ID id and its CPE cpe_normalized. The list is [] for a rule with no watchlists.
+  - matched_watchlist_items: the items of the rule's watchlists that match the CVE now, not at the fire: an item added since the fire can appear, and one removed since does not. Each is {item_id, watchlist_id, item_type} with its type's own fields: ecosystem, package_name and namespace (when it has one) for a package item, and, when that has a version, version, verdict (affected, or cannot_evaluate: the match is not confirmed) and reason (why, with cannot_evaluate), as check_components gives them; cpe (the normalized CPE prefix) for a cpe item, cve_id for a cve item. These are this route's names: list_watchlist_items names an item's ID id and its CPE cpe_normalized. The list is [] for a rule with no watchlists.
   - matched_watchlist_items_omitted: how many matched items this tool left out, from the end, to fit its result budget; it leaves some out only when the page holds one event.
   - matched_watchlist_items and matched_watchlist_items_omitted are null when the server sent no rule data for the entry, which is not the same as a rule with no matching item ([] and 0).
 - next_after: the position after the last entry shown, exactly as the server gave it; pass it as after. It is null only after a first call without after that matched nothing.
@@ -153,6 +153,9 @@ type eventMatch struct {
 	Namespace   *string `json:"namespace,omitempty"`
 	CPE         *string `json:"cpe,omitempty"`
 	CVEID       *string `json:"cve_id,omitempty"`
+	Version     *string `json:"version,omitempty"`
+	Verdict     *string `json:"verdict,omitempty"`
+	Reason      *string `json:"reason,omitempty"`
 }
 
 // eventEntry is one projected alert event. A pointer is null when the server sent no CVE or
@@ -270,9 +273,15 @@ func (c *Catalog) eventsPage(res *apiclient.Result[gen.SpecListAlertEventsOutput
 			entry.RuleName, entry.RuleDeleted, entry.MatchedWatchlistItemsOmitted = &name, &deleted, &omitted
 			entry.MatchedWatchlistItems = make([]eventMatch, 0, len(rule.MatchedWatchlistItems))
 			for _, m := range rule.MatchedWatchlistItems {
+				var verdict *string
+				if m.Verdict != nil {
+					v := string(*m.Verdict)
+					verdict = &v
+				}
 				entry.MatchedWatchlistItems = append(entry.MatchedWatchlistItems, eventMatch{
 					ItemID: m.ItemId.String(), WatchlistID: m.WatchlistId.String(), ItemType: string(m.ItemType),
 					Ecosystem: m.Ecosystem, PackageName: m.PackageName, Namespace: m.Namespace, CPE: m.Cpe, CVEID: m.CveId,
+					Version: m.Version, Verdict: verdict, Reason: m.Reason,
 				})
 			}
 		}

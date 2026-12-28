@@ -217,7 +217,7 @@ func (inv *invocation) watchlistItemRows(raw []json.RawMessage) error {
 		value := ""
 		switch item.ItemType {
 		case gen.WatchlistItemEntryItemTypePackage:
-			value = deref(item.Ecosystem) + "/" + deref(item.PackageName)
+			value = packageLabel(item.Ecosystem, item.PackageName, item.Version)
 		case gen.WatchlistItemEntryItemTypeCpe:
 			value = deref(item.CpeNormalized)
 		case gen.WatchlistItemEntryItemTypeCve:

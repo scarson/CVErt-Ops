@@ -5,6 +5,7 @@ package watchlistitem
 import (
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -19,6 +20,8 @@ const (
 	MaxNamespaceLen   = 255
 	MaxCPELen         = 512
 	MaxCVEIDLen       = 32
+	MaxVersionLen     = 256
+	MaxPurlLen        = 1024
 )
 
 // CPEPrefix is how every watchlist CPE item starts, compared in lower case.
@@ -50,6 +53,13 @@ const (
 	ReasonCPEPrefix Reason = "invalid_cpe_prefix"
 	// ReasonInvalidCVEID: the CVE ID is not CVE-YYYY-NNNN... of at most MaxCVEIDLen characters.
 	ReasonInvalidCVEID Reason = "invalid_cve_id"
+	// ReasonVersionUnsupported: the item holds a version of a package whose versions the server
+	// does not match, such as a Linux distribution's.
+	ReasonVersionUnsupported Reason = "version_unsupported"
+	// ReasonInvalidPurl: the purl is not a package URL with a version that names a public package.
+	ReasonInvalidPurl Reason = "invalid_purl"
+	// ReasonBesidePurl: the field is present beside a purl, which gives the package itself.
+	ReasonBesidePurl Reason = "beside_purl"
 )
 
 // Refusal names the field an item was refused at, and why.
@@ -90,6 +100,35 @@ func ParseUUID(value string) (uuid.UUID, error) {
 	return uuid.Parse(value)
 }
 
+// purlRefusal returns why the package item given by a package URL is refused, or nil.
+func purlRefusal(item gen.CreateWatchlistItemBody) *Refusal {
+	for _, f := range []struct {
+		name string
+		sent bool
+	}{
+		{"ecosystem", item.Ecosystem != nil}, {"package_name", item.PackageName != nil},
+		{"namespace", item.Namespace != nil}, {"version", item.Version != nil},
+	} {
+		if f.sent {
+			return &Refusal{Field: f.name, Reason: ReasonBesidePurl}
+		}
+	}
+	raw := *item.Purl
+	if !utf8.ValidString(raw) || strings.ContainsFunc(raw, unicode.IsControl) || utf8.RuneCountInString(raw) > MaxPurlLen {
+		return &Refusal{Field: "purl", Reason: ReasonInvalidText}
+	}
+	c, err := ecosystem.FromRequestPurl(raw)
+	switch {
+	case err != nil:
+		return &Refusal{Field: "purl", Reason: ReasonInvalidPurl}
+	case !ecosystem.TakesItemVersion(c.Ecosystem):
+		return &Refusal{Field: "purl", Reason: ReasonVersionUnsupported}
+	case textRefusal("purl", c.Name, MaxPackageNameLen) != nil || textRefusal("purl", c.Version, MaxVersionLen) != nil:
+		return &Refusal{Field: "purl", Reason: ReasonInvalidPurl}
+	}
+	return nil
+}
+
 // Validate checks one item as the server does and returns the item to send: a
 // CVE ID in upper case, a CPE in lower case, an empty namespace as none, every
 // other field exactly as given. A field of another item type is refused, as the server refuses it,
@@ -109,6 +148,8 @@ func Validate(item gen.CreateWatchlistItemBody) (gen.CreateWatchlistItemBody, *R
 		{"ecosystem", item.Ecosystem != nil, gen.CreateWatchlistItemBodyItemTypePackage},
 		{"package_name", item.PackageName != nil, gen.CreateWatchlistItemBodyItemTypePackage},
 		{"namespace", item.Namespace != nil, gen.CreateWatchlistItemBodyItemTypePackage},
+		{"version", item.Version != nil, gen.CreateWatchlistItemBodyItemTypePackage},
+		{"purl", item.Purl != nil, gen.CreateWatchlistItemBodyItemTypePackage},
 		{"cpe_normalized", item.CpeNormalized != nil, gen.CreateWatchlistItemBodyItemTypeCpe},
 		{"cve_id", item.CveId != nil, gen.CreateWatchlistItemBodyItemTypeCve},
 	}
@@ -119,6 +160,12 @@ func Validate(item gen.CreateWatchlistItemBody) (gen.CreateWatchlistItemBody, *R
 	}
 	switch item.ItemType {
 	case gen.CreateWatchlistItemBodyItemTypePackage:
+		if item.Purl != nil {
+			if r := purlRefusal(item); r != nil {
+				return refuse(r.Field, r.Reason)
+			}
+			return gen.CreateWatchlistItemBody{ItemType: item.ItemType, Purl: item.Purl}, nil
+		}
 		if item.Ecosystem == nil {
 			return refuse("ecosystem", ReasonMissingField)
 		}
@@ -140,6 +187,18 @@ func Validate(item gen.CreateWatchlistItemBody) (gen.CreateWatchlistItemBody, *R
 				return refuse(r.Field, r.Reason)
 			}
 			out.Namespace = item.Namespace
+		}
+		if item.Version != nil {
+			if !ecosystem.TakesItemVersion(*item.Ecosystem) {
+				return refuse("version", ReasonVersionUnsupported)
+			}
+			if r := textRefusal("version", *item.Version, MaxVersionLen); r != nil {
+				return refuse(r.Field, r.Reason)
+			}
+			if strings.ContainsFunc(*item.Version, unicode.IsControl) {
+				return refuse("version", ReasonInvalidText)
+			}
+			out.Version = item.Version
 		}
 		return out, nil
 	case gen.CreateWatchlistItemBodyItemTypeCpe:

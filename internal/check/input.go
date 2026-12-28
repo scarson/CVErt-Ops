@@ -10,8 +10,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	packageurl "github.com/package-url/packageurl-go"
-
 	"github.com/scarson/cvert-ops/internal/ecosystem"
 )
 
@@ -155,23 +153,8 @@ func parsePackage(item Item, eco, name, version string) Item {
 	return item
 }
 
-// parsePurl refuses download_url and vcs_url itself: FromPurl also maps stored CNA
-// package URLs, which keep their key with these qualifiers because CNA data can
-// only condemn a version, while a request answered for the public package could
-// get a wrong "not affected" for a private fork.
 func parsePurl(item Item, raw string) Item {
-	p, err := packageurl.FromString(raw)
-	if err != nil {
-		return refuse(item, "invalid_purl")
-	}
-	qualifiers := p.Qualifiers.Map()
-	for _, key := range []string{"download_url", "vcs_url"} {
-		if _, ok := qualifiers[key]; ok {
-			return refuse(item, "unsupported_repository")
-		}
-	}
-
-	c, err := ecosystem.FromPurl(raw)
+	c, err := ecosystem.FromRequestPurl(raw)
 	if err != nil {
 		var purlErr *ecosystem.PurlError
 		if errors.As(err, &purlErr) && itemErrorMessages[purlErr.Code] != "" {

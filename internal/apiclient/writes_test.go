@@ -52,6 +52,14 @@ func TestWatchlistWriteResponses(t *testing.T) {
 			return err
 		}
 	}
+	versioned := func(eco, name, version string) gen.CreateWatchlistItemBody {
+		item := pkg(eco, name, nil)
+		item.Version = &version
+		return item
+	}
+	purl := func(p string) gen.CreateWatchlistItemBody {
+		return gen.CreateWatchlistItemBody{ItemType: "package", Purl: &p}
+	}
 	remove := func(c *apiclient.Client) error {
 		_, err := c.DeleteWatchlistItem(exec(t), orgID, watchlistID, itemID)
 		return err
@@ -76,6 +84,17 @@ func TestWatchlistWriteResponses(t *testing.T) {
 		{"a remove", remove, 204, "", true},
 		{"a replace", replace(cve("CVE-2026-0001")), 200, `{"added":1,"removed":0,"unchanged":0}`, true},
 		{"a CVE replace", replaceCVEs("CVE-2026-0001"), 200, `{"added":0,"removed":2,"unchanged":1}`, true},
+
+		{"a version add", add(versioned("npm", "left-pad", "1.0.0")), 201,
+			itemAnswer(`,"item_type":"package","ecosystem":"npm","package_name":"left-pad","version":"1.0.0"`), true},
+		{"a purl add answered with the package it names", add(purl("pkg:npm/%40scope/left-pad@1.0.0")), 201,
+			itemAnswer(`,"item_type":"package","ecosystem":"npm","package_name":"@scope/left-pad","version":"1.0.0"`), true},
+		{"a replace that names one package at one version in both forms, and at another",
+			replace(versioned("npm", "left-pad", "1.0.0"), purl("pkg:npm/left-pad@1.0.0"), purl("pkg:npm/left-pad@1.0.1")), 200, `{"added":2,"removed":0,"unchanged":0}`, true},
+		{"a purl add answered with another version", add(purl("pkg:npm/left-pad@1.0.0")), 201,
+			itemAnswer(`,"item_type":"package","ecosystem":"npm","package_name":"left-pad","version":"1.0.1"`), false},
+		{"a version add answered without it", add(versioned("npm", "left-pad", "1.0.0")), 201,
+			itemAnswer(`,"item_type":"package","ecosystem":"npm","package_name":"left-pad"`), false},
 
 		// Missing and null members.
 		{"an add without id", add(cve("CVE-2026-0001")), 201, `{"created_at":"2026-12-01T00:00:00Z","item_type":"cve","cve_id":"CVE-2026-0001"}`, false},

@@ -756,7 +756,7 @@ type dryRunOptionsBody struct {
 type dryRunResponse struct {
 	MatchCount          int             `json:"match_count" doc:"Number of CVEs in the whole corpus that match the rule now."`
 	CandidatesEvaluated int             `json:"candidates_evaluated" doc:"Number of candidate CVEs the whole-corpus query read before the rule's regex conditions were applied."`
-	Partial             bool            `json:"partial" doc:"True when the whole-corpus query read more than 5,000 candidate CVEs and stopped: match_count and sample_cves are then empty."`
+	Partial             bool            `json:"partial" doc:"True when the whole-corpus query read more than 5,000 candidate CVEs and stopped, counted before the versions of watchlist items are compared: match_count and sample_cves are then empty."`
 	SampleCVEs          []string        `json:"sample_cves" doc:"Up to 10 IDs of matching CVEs."`
 	Lookback            *dryRunLookback `json:"lookback,omitzero" doc:"Present only when lookback_days was requested."`
 }
@@ -767,7 +767,7 @@ type dryRunLookback struct {
 	Days       int                   `json:"days" doc:"Length of the look-back window in days, as requested."`
 	Since      string                `json:"since" format:"date-time" doc:"Start of the window, in UTC: the time of the request less days times 24 hours, in whole seconds (fractional seconds dropped). The window is [since, time of the request]."`
 	Basis      string                `json:"basis" enum:"current_data_published_in_window" doc:"What the counts are. current_data_published_in_window: CVEs that match the rule on current data and whose date_published is in the window. This is an estimate, not a replay: no history of past field values is kept, so a CVE counts by its current fields, and one that matched in the past but no longer does is not counted."`
-	Partial    bool                  `json:"partial" doc:"True when the look-back query read more than 5,000 candidate CVEs and stopped: nothing was counted, and total, per_week, by_severity, in_cisa_kev and samples are absent."`
+	Partial    bool                  `json:"partial" doc:"True when the look-back query read more than 5,000 candidate CVEs and stopped, counted before the versions of watchlist items are compared: nothing was counted, and total, per_week, by_severity, in_cisa_kev and samples are absent."`
 	Total      *int                  `json:"total,omitzero" nullable:"false" doc:"Number of matching CVEs published in the window. CVEs with no date_published are not counted, and their number is not reported."`
 	PerWeek    []dryRunWeekCount     `json:"per_week,omitzero" doc:"Matches per ISO week (Monday, UTC), one entry for each week from the week containing since through the current week, weeks with no matches included."`
 	BySeverity *dryRunSeverityCounts `json:"by_severity,omitzero" doc:"Matches in the window by severity, compared without regard to case."`

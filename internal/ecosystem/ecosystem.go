@@ -267,6 +267,20 @@ func ReleaseStreams(ecosystem string) []string {
 	return []string{ecosystem, "Ubuntu:Pro:" + m[1]}
 }
 
+// versioned holds the language ecosystems whose versions internal/version compares.
+// TestTakesItemVersion in that package keeps the two in step.
+var versioned = map[string]bool{
+	"npm": true, "Go": true, "crates.io": true, "Hex": true, "Pub": true, "NuGet": true, "PyPI": true, "Maven": true,
+	packagist: true, "RubyGems": true, DrupalPackages: true,
+}
+
+// TakesItemVersion reports whether a watchlist item of the ecosystem can hold a version: the
+// ecosystem is a language's, and its versions can be compared. Distribution packages are left
+// out, because their items can name a distribution without a release.
+func TakesItemVersion(ecosystem string) bool {
+	return versioned[ecosystem]
+}
+
 // ReleaseStreamsSQL returns a SQL array of the ecosystems ReleaseStreams gives for the
 // ecosystem in a column that names no distribution release.
 func ReleaseStreamsSQL(ecosystemColumn string) string {

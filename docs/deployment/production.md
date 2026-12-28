@@ -100,9 +100,9 @@ One machine runs everything: PostgreSQL, the app and Caddy.
 
 Cloud machines with 4 cores usually come with 8 GB or more, and a c7i.xlarge has 8 GB. To make use of memory beyond 4 GB, raise PostgreSQL's memory limit first, together with the settings under [PostgreSQL Tuning](#postgresql-tuning).
 
-An upgrade builds the image on this machine. Each build step takes about 500 MB of memory at its peak, beside the running containers.
+An upgrade builds the image on this machine. Each build step takes about 500 MB of memory at its peak, beside the running containers. On the 2 GB machine, add 2 GB of swap: the containers' memory limits add up to 2.25 GB, and a build comes on top.
 
-The production overlay limits what each container may use. The limits are ceilings, not reservations, so their CPU adds up to more than the machine has:
+The production overlay limits what each container may use. The limits are ceilings, not reservations, so they can add up to more than the machine has:
 
 | Component | CPU limit | Memory limit |
 |-----------|-----------|--------------|

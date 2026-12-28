@@ -2,7 +2,13 @@
 // ABOUTME: Catches an event constant without a severity entry, or not decided to be an action or not.
 package secure
 
-import "testing"
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/scarson/cvert-ops/internal/testutil"
+)
 
 func TestEventSeverityMapIsExhaustive(t *testing.T) {
 	t.Parallel()
@@ -136,5 +142,18 @@ func TestIsAction(t *testing.T) {
 		if IsAction(eventType) == limited[eventType] {
 			t.Errorf("%s: IsAction = %v and in limitedEvents = %v, want exactly one", eventType, IsAction(eventType), limited[eventType])
 		}
+	}
+}
+
+// TestLogWriteFailure_DetailsInTextFormat: a value in the details, such as the name of an API
+// key, cannot look like a detail of its own.
+func TestLogWriteFailure_DetailsInTextFormat(t *testing.T) {
+	logs := testutil.CaptureDefaultLog(t, testutil.TextLog, nil)
+	logWriteFailure(t.Context(), Event{ //nolint:exhaustruct // test: only what the record shows
+		Type: "test", Severity: SeverityInfo, Details: map[string]any{"key_name": "ci role:owner", "role": "viewer"},
+	}, errors.New("refused"))
+	const want = `details="{\"key_name\":\"ci role:owner\",\"role\":\"viewer\"}"`
+	if !strings.Contains(logs.String(), want) {
+		t.Errorf("log = %s, want it to hold %s", logs.String(), want)
 	}
 }

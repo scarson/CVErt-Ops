@@ -1038,7 +1038,7 @@ func newLogger(cfg *config.Config, out io.Writer) *slog.Logger {
 	if cfg.LogFormat == "text" || cfg.IsDevelopment() {
 		return slog.New(logpkg.NewHandler(slog.NewTextHandler(out, opts)))
 	}
-	return slog.New(logpkg.NewHandler(slog.NewJSONHandler(out, opts)))
+	return slog.New(logpkg.NewHandler(slog.NewJSONHandler(logpkg.EscapeJSON(out), opts)))
 }
 
 // poolStatter adapts *pgxpool.Pool to the metrics.PoolStatter interface.

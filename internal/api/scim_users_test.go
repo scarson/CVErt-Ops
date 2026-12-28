@@ -1147,3 +1147,61 @@ func TestSCIMCreateUser_DuplicateAttributeRefused(t *testing.T) {
 		}
 	}
 }
+
+// TestSCIMPatchUser_LongUnsupportedPathCutInLog: the path is the identity provider's text, up to
+// the size of a request.
+func TestSCIMPatchUser_LongUnsupportedPathCutInLog(t *testing.T) {
+	env := newSCIMUserTestEnv(t)
+	ctx := t.Context()
+	user := env.db.MustCreateUser(t, ctx, "patch-path@example.com", "Patch Path", "", 0)
+	if err := env.db.CreateOrgMember(ctx, env.orgID, user.ID, "viewer"); err != nil {
+		t.Fatalf("CreateOrgMember: %v", err)
+	}
+	const known = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department"
+	for name, tc := range map[string]struct{ path, logged string }{
+		"real attribute": {known, known},
+		"long":           {strings.Repeat("a", 500_000), strings.Repeat("a", maxLoggedText) + "..."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+			resp := env.scimRequest(t, http.MethodPatch, "/Users/"+user.ID.String(), SCIMPatchOp{
+				Schemas:    []string{"urn:ietf:params:scim:api:messages:2.0:PatchOp"},
+				Operations: []SCIMPatchOperation{{Op: "replace", Path: tc.path, Value: json.RawMessage(`"x"`)}},
+			})
+			defer resp.Body.Close() //nolint:errcheck
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d, want 200", resp.StatusCode)
+			}
+			records := logs.JSONRecords(t, "msg", "scim patch: ignoring unsupported path")
+			if len(records) != 1 || records[0]["path"] != tc.logged {
+				t.Errorf("log records = %.600v, want one with the path %.80q", records, tc.logged)
+			}
+		})
+	}
+}
+
+// TestSCIMPatchUser_UnsupportedPathsLoggedOnce: one request can hold thousands of operations.
+func TestSCIMPatchUser_UnsupportedPathsLoggedOnce(t *testing.T) {
+	env := newSCIMUserTestEnv(t)
+	ctx := t.Context()
+	user := env.db.MustCreateUser(t, ctx, "patch-many@example.com", "Patch Many", "", 0)
+	if err := env.db.CreateOrgMember(ctx, env.orgID, user.ID, "viewer"); err != nil {
+		t.Fatalf("CreateOrgMember: %v", err)
+	}
+	ops := []SCIMPatchOperation{{Op: "replace", Path: "active", Value: json.RawMessage(`true`)}}
+	for _, path := range []string{"title", "nickName", "locale"} {
+		ops = append(ops, SCIMPatchOperation{Op: "replace", Path: path, Value: json.RawMessage(`"x"`)})
+	}
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	resp := env.scimRequest(t, http.MethodPatch, "/Users/"+user.ID.String(), SCIMPatchOp{
+		Schemas: []string{"urn:ietf:params:scim:api:messages:2.0:PatchOp"}, Operations: ops,
+	})
+	defer resp.Body.Close() //nolint:errcheck
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	records := logs.JSONRecords(t, "msg", "scim patch: ignoring unsupported path")
+	if len(records) != 1 || records[0]["path"] != "title" || records[0]["operations"] != float64(3) {
+		t.Errorf("log records = %v, want one with the first path and 3 operations", records)
+	}
+}

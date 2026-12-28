@@ -97,17 +97,25 @@ func providerEmail(email string) string {
 	return email
 }
 
-// maxLoggedProviderError is how many bytes of an error of go-oidc the log gets.
-const maxLoggedProviderError = 300
+// maxLoggedText is how many bytes the log gets of a text that others chose and that can be long.
+const maxLoggedText = 300
+
+// cutForLog returns text, or the start of it when it is longer than maxLoggedText.
+func cutForLog(text string) string {
+	if len(text) <= maxLoggedText {
+		return text
+	}
+	return strings.ToValidUTF8(text[:maxLoggedText], "") + "..."
+}
 
 // oidcError returns err, an error of go-oidc, for the log. The text of a failed fetch of a
 // discovery document or key set holds the whole answer, so a long text is cut.
 func oidcError(err error) error {
 	text := err.Error()
-	if len(text) <= maxLoggedProviderError {
+	if len(text) <= maxLoggedText {
 		return err
 	}
-	return errors.New(strings.ToValidUTF8(text[:maxLoggedProviderError], "") + "...")
+	return errors.New(cutForLog(text))
 }
 
 // codeExchangeError returns err, the error of an oauth2 code exchange, for the log. The text of

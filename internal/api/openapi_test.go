@@ -410,6 +410,7 @@ func TestOpenAPISpec(t *testing.T) {
 		// Spec-only: SSO
 		"/orgs/{org_id}/sso",
 		"/orgs/{org_id}/sso/domains",
+		"/orgs/{org_id}/sso/domains/{domain}/verify",
 		"/orgs/{org_id}/sso/link",
 		"/orgs/{org_id}/sso/scim",
 		"/orgs/{org_id}/sso/scim/rotate-token",

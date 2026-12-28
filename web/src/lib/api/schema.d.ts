@@ -1803,9 +1803,32 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Set SSO email domains */
+        /**
+         * Set SSO email domains
+         * @description Replaces the whole list. A domain already on it stays verified; one that is removed and added again has to be verified again.
+         */
         put: operations["put-sso-domains"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orgs/{org_id}/sso/domains/{domain}/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Verify an SSO email domain
+         * @description Looks up the domain's TXT record and, if it holds the domain's record_value, marks the domain as verified. The value stays valid until the domain is removed. The record is checked once and can be deleted afterwards. A verified domain covers no subdomains. Answers 422 while the record is missing or has another value, 502 when the DNS lookup fails, and 409 when another organization has verified the domain or the server does not check ownership.
+         */
+        post: operations["verify-sso-domain"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4521,15 +4544,6 @@ export interface components {
             status: string;
             user_id: string;
         };
-        SpecPutSSODomainsOutputBody: {
-            /**
-             * Format: uri
-             * @description A URL to the JSON Schema for this object.
-             * @example /api/v1/schemas/SpecPutSSODomainsOutputBody.json
-             */
-            readonly $schema?: string;
-            domains: string[];
-        };
         SpecUpdateOrgMFASettingsOutputBody: {
             /**
              * Format: uri
@@ -4541,6 +4555,33 @@ export interface components {
             /** Format: int32 */
             mfa_remember_device_days: number;
             mfa_required_all: boolean;
+        };
+        SsoDomain: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/SsoDomain.json
+             */
+            readonly $schema?: string;
+            domain: string;
+            /** @description Name of the TXT record to publish. Only while pending. */
+            record_name?: string;
+            /** @description Value of the TXT record to publish. Only while pending. */
+            record_value?: string;
+            /**
+             * @description verified: the record was found. pending: discovery does not use the domain until it is verified. unchecked: this server does not check ownership (SSO_DOMAIN_VERIFICATION=false).
+             * @enum {string}
+             */
+            status: "verified" | "pending" | "unchecked";
+        };
+        SsoDomainsResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/SsoDomainsResponse.json
+             */
+            readonly $schema?: string;
+            domains: components["schemas"]["SsoDomain"][];
         };
         SsoLinkEntry: {
             /** @description The email address the provider gave with the identity; empty if it gave none that can be stored. */
@@ -4580,7 +4621,7 @@ export interface components {
             client_secret: string;
             created_at: string;
             display_name: string;
-            domains: string[];
+            domains: components["schemas"]["SsoDomain"][];
             enabled: boolean;
             id: string;
             issuer_url: string;
@@ -9667,7 +9708,41 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SpecPutSSODomainsOutputBody"];
+                    "application/json": components["schemas"]["SsoDomainsResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "verify-sso-domain": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization ID */
+                org_id: string;
+                /** @description Email domain of the connection */
+                domain: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SsoDomain"];
                 };
             };
             /** @description Error */

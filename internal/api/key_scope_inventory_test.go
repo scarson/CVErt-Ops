@@ -185,6 +185,7 @@ var keyScopeRouteInventory = []struct {
 	{"PATCH", "/api/v1/orgs/{org_id}/sso", scopeDeny},
 	{"POST", "/api/v1/orgs/{org_id}/sso", scopeDeny},
 	{"PUT", "/api/v1/orgs/{org_id}/sso/domains", scopeDeny},
+	{"POST", "/api/v1/orgs/{org_id}/sso/domains/{domain}/verify", scopeDeny},
 	{"GET", "/api/v1/orgs/{org_id}/sso/link", scopeDeny},
 	{"POST", "/api/v1/orgs/{org_id}/sso/link", scopeDeny},
 	{"DELETE", "/api/v1/orgs/{org_id}/sso/scim", scopeDeny},

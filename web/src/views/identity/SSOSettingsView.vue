@@ -49,7 +49,7 @@ function onCreated(connection: Connection) {
   void announce('Single sign-on is set up.')
 }
 
-function onDomainsSaved(domains: string[]) {
+function onDomainsSaved(domains: Connection['domains']) {
   if (data.value) data.value = { ...data.value, domains }
 }
 

@@ -649,9 +649,12 @@ type SsoConnection struct {
 }
 
 type SsoEmailDomain struct {
-	Domain          string
-	SsoConnectionID uuid.UUID
-	OrgID           uuid.UUID
+	Domain            string
+	SsoConnectionID   uuid.UUID
+	OrgID             uuid.UUID
+	VerificationToken string
+	// When the token was found in the domain's DNS, null while ownership is unproven.
+	VerifiedAt sql.NullTime
 }
 
 type SystemJobsLog struct {

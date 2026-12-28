@@ -296,14 +296,15 @@ func TestComposeGivesAppTimeToShutDown(t *testing.T) {
 	}
 }
 
-// TestComposeCarriesDBSCEnabled checks that DBSC_ENABLED from .env reaches the
-// app in the development and production stacks, so an operator can turn
-// device-bound sessions off in either.
-func TestComposeCarriesDBSCEnabled(t *testing.T) {
+// TestComposeCarriesSwitches checks that settings from .env that turn a feature off
+// reach the app in the development and production stacks, so an operator can turn
+// device-bound sessions and the check of SSO email domains off in either.
+func TestComposeCarriesSwitches(t *testing.T) {
 	t.Parallel()
 	envContent := requiredWithoutAppPassword +
 		"APP_DB_PASSWORD=test-app-password\n" +
-		"DBSC_ENABLED=false\n"
+		"DBSC_ENABLED=false\n" +
+		"SSO_DOMAIN_VERIFICATION=false\n"
 	for name, files := range map[string][]string{
 		"development": {baseFile},
 		"production":  {baseFile, productionFile},
@@ -314,8 +315,10 @@ func TestComposeCarriesDBSCEnabled(t *testing.T) {
 			if err != nil {
 				t.Fatalf("render: %v", err)
 			}
-			if got := parseRender(t, rendered).Services["app"].Environment["DBSC_ENABLED"]; got == nil || *got != "false" {
-				t.Errorf("app DBSC_ENABLED = %v, want %q", got, "false")
+			for _, name := range []string{"DBSC_ENABLED", "SSO_DOMAIN_VERIFICATION"} {
+				if got := parseRender(t, rendered).Services["app"].Environment[name]; got == nil || *got != "false" {
+					t.Errorf("app %s = %v, want %q", name, got, "false")
+				}
 			}
 		})
 	}

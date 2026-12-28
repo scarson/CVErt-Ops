@@ -62,7 +62,9 @@ Items that the orchestrator and Astra could not agree on, proposed test deletion
 
 **What the campaign did.** Nothing changed: `TestNullByte_CVEEndpoint` stays as it is on `dev` (it accepts any status but 200, on a server without a database), and its stronger version waits for the fix. No test asserts the defective behaviour.
 
-### Proposed deletion: `TestNullByte_CVEEndpoint`, superseded by the fix's own test (2026-12-14, open, needs Sam)
+### Proposed deletion: `TestNullByte_CVEEndpoint`, superseded by the fix's own test (2026-12-14, done on Sam's approval)
+
+**Done.** Sam approved the deletion on 2026-12-28. The stricter test is now `TestUnstorableTextRefusal_CVERoutes` in `internal/api/middleware_unstorable_text_test.go`: PR #621 renamed it and added invalid UTF-8. It keeps every check listed below. The rest of this entry is as written before the deletion.
 
 **What.** `TestNullByte_CVEEndpoint` (`internal/api/smoke_test.go`) sends `/api/v1/cves/CVE-2024-1234%00injected` to a server without a database and fails only if the answer is 200. The plan was to strengthen it once the fix merged. The `api` session checked first and found that would duplicate a test: PR #482 added `TestNullByteRefusal_CVERoutes` (`internal/api/middleware_null_byte_test.go:78-125`), which runs on a database that stores the CVE, has an authenticated positive control that answers 200, sends the same kind of `%00` request to the same route, requires the exact 400 problem, and also covers a null byte in a query key and a query value.
 
@@ -81,7 +83,9 @@ PR #574 ("Alert and notification tests", from a cloud session its body names "To
 
 The campaign is reproducing the case comparison by name for the three packages and three break runs on `dev` (assigned to the `alert-notify` session at 08:48 UTC on 2026-12-25); the result goes in `review-pr-574-alert-and-notify-tests.md` in this directory.
 
-### Store, merge and feeds area finished: five items wait on Sam (2026-12-25, open, needs Sam)
+### Store, merge and feeds area finished: five items wait on Sam (2026-12-25, items 1, 2 and 5 done, items 3 and 4 need Sam)
+
+**Done on Sam's approval of 2026-12-28:** items 1, 2 and 5, each as recommended. The two EPSS tests are `TestApply_InvalidGzipFails` and `TestApply_WarnsWhenModelVersionChanges`. The five methods are deleted with the queries only they used. `CLAUDE.md`, `AGENTS.md` and `dev/testing-pitfalls.md` section 9 allow `SeedTestCVE` for a test that needs only a minimal row; whether each existing caller meets that was not checked. Items 3 and 4 are open.
 
 The `store-data` session closed its last findings with PR #595 and checked this list against dev `13fa6020`; Astra fact-checked it. The full text, with the 33 method names of item 3, is in `dev/implementation-log/2026-12-25T0935Z-store-merge-last-findings.md`. Nothing else waits on these.
 
@@ -119,18 +123,18 @@ Items 2 and 3 come from a compiler check: in a scratch copy of dev every public 
 
 **Needed from Sam.** Whether a session that is only waiting on its own Codex turn counts toward the eight. If it does not, the limit goes to four turns with the same atomic reservation.
 
-### Product behaviour noticed while fixing tests (2026-12-14, open, needs Sam)
+### Product behaviour noticed while fixing tests (2026-12-14, the two defects fixed outside the campaign)
 
 None is changed by the campaign and nothing waits on them. Each was found by a session making a nearby test able to fail.
 
-- **Mail carries no To header.** `EmailSend` (`internal/notify/email.go:24-41`) adds every recipient as Bcc and sets no To, so verification, password-reset and notification mail arrive with no visible recipient. Found by the `api` session's Astra plan review when a test was asked to assert the To header. For mail to one person this is unusual, and some filters score a missing To header as a spam signal. Options: keep it (it hides recipients from each other when a channel has several), or set To for single-recipient mail.
-- **The API key "last used" update is not waited for, and its error is discarded.** `internal/api/middleware_auth.go:153-157` runs `UpdateAPIKeyLastUsed` in a goroutine with `_ =`. A failed update is never logged, and shutdown does not wait for one in flight. Found by the `infra` session's Astra plan review. The campaign only adds a test that asserts the update happens. Options: leave it as best effort, or log the error and track the goroutine with the server's shutdown.
+- **Mail carries no To header.** Fixed in PR #546, merged on 2026-12-22: one recipient goes in To, and several stay in Bcc with `To: undisclosed-recipients:;`. As found: `EmailSend` (`internal/notify/email.go:24-41`) adds every recipient as Bcc and sets no To, so verification, password-reset and notification mail arrive with no visible recipient. Found by the `api` session's Astra plan review when a test was asked to assert the To header. For mail to one person this is unusual, and some filters score a missing To header as a spam signal. Options: keep it (it hides recipients from each other when a channel has several), or set To for single-recipient mail.
+- **The API key "last used" update is not waited for, and its error is discarded.** Fixed in PR #542, merged on 2026-12-22: a failed update is logged, and shutdown waits for one in flight. As found: `internal/api/middleware_auth.go:153-157` runs `UpdateAPIKeyLastUsed` in a goroutine with `_ =`. A failed update is never logged, and shutdown does not wait for one in flight. Found by the `infra` session's Astra plan review. The campaign only adds a test that asserts the update happens. Options: leave it as best effort, or log the error and track the goroutine with the server's shutdown.
 - **The subject sanitiser is a second layer, not the only one.** With the CR and LF stripping in `EmailSend` removed, the mail library still encodes the line break, so no header is injected (shown in PR #393's break run). No action proposed; the test now pins the subject value that only the sanitiser produces.
 - **A new test in the default run downloads modules on a cold cache.** `TestClientInStep` in `internal/apiclient/gen` (PR #385, the agent-access work) runs the code generator: 0.57 s warm, 7.18 s cold, and a clear failure when offline with an empty module cache. Recorded so the default run's one network dependency is known.
 
-### Small items from the store and feed inventories (2026-12-14, open, needs Sam)
+### Small items from the store and feed inventories (2026-12-14, the logger on `worker.Pool` needs Sam)
 
-None is started and nothing waits on them.
+The first two are done ("Store, merge and feeds area finished" above). Nothing waits on the rest.
 
 - **Three tests that always skip.** `internal/feed/epss/apply_integration_test.go` holds three stubs that call `t.Skip` unconditionally, named for the invalid-gzip and model-version-change branches (`inventory-internal-feed.md`, finding SD-55). Options: write the real tests and remove the stubs, or delete the stubs. A deletion is yours to approve; recommended: real tests.
 - **Five public store methods with no production caller** (`inventory-internal-store.md`, section 6 table, finding SD-8). Delete them or test them; deleting is a production change.
@@ -145,7 +149,9 @@ None is started and nothing waits on them.
 
 **Alternative.** Leave the waits: 9 s per run, for coverage nobody chose.
 
-### A documented rule and 175 call sites disagree: raw-SQL CVE rows in tests (2026-12-14, open, needs Sam)
+### A documented rule and 175 call sites disagree: raw-SQL CVE rows in tests (2026-12-14, ruled: amend the rule)
+
+**Ruling (Sam, 2026-12-28):** option (a) below, for `SeedTestCVE`. The amended rule is in `CLAUDE.md`, "Test data seeding".
 
 **The rule.** `CLAUDE.md`, "Test data seeding": "Do NOT seed CVE test data with raw SQL inserts", because a raw insert skips `material_hash`, the child tables and the search index (`dev/testing-pitfalls.md` section 7).
 

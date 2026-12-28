@@ -104,7 +104,7 @@ notes and commit messages.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — portable closed-file probe | ✅ Shipped | `e39e50b6`, `a131b2c1` (comments) | PR to follow |
+| 1 — portable closed-file probe | ✅ Shipped | `e39e50b6`, `a131b2c1` (comments) | PR #601 merged at `be62c671` |
 
 ### Deviations
 - _None yet._
@@ -126,7 +126,7 @@ The tests' probe works on Linux and fails on Windows. The production code closes
 
 ## Phase 1 — portable closed-file probe
 
-**Execution Status:** ✅ SHIPPED at `e39e50b6` and `a131b2c1` (comments) on 2026-12-25 (PR to dev to follow; merge SHA recorded after merge)
+**Execution Status:** ✅ SHIPPED at `e39e50b6` and `a131b2c1` (comments) on 2026-12-25 (PR #601 merged at `be62c671`)
 
 1. In `requireGone` (`archive_test.go`) and `archiveFileGone` (`mitre/walk_test.go`), replace `Stat` on the open file with `Seek(0, io.SeekCurrent)`. The checks of the path on disk stay. A search found no other test that uses the old probe.
 2. Evidence, on this Windows host: the case set, where only the failing cases change, to pass; `-race -count 3`; lint; and these breaks in the production code, each of which must fail the tests that cover it:

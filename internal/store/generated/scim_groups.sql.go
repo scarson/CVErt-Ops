@@ -201,31 +201,6 @@ func (q *Queries) GetOrgMemberForSCIMRole(ctx context.Context, arg GetOrgMemberF
 	return i, err
 }
 
-const getSCIMGroupByDisplayName = `-- name: GetSCIMGroupByDisplayName :one
-SELECT id, org_id, external_id, display_name, mapped_role, mapped_group_id, created_at, updated_at FROM scim_groups WHERE org_id = $1 AND display_name = $2
-`
-
-type GetSCIMGroupByDisplayNameParams struct {
-	OrgID       uuid.UUID
-	DisplayName string
-}
-
-func (q *Queries) GetSCIMGroupByDisplayName(ctx context.Context, arg GetSCIMGroupByDisplayNameParams) (ScimGroup, error) {
-	row := q.db.QueryRowContext(ctx, getSCIMGroupByDisplayName, arg.OrgID, arg.DisplayName)
-	var i ScimGroup
-	err := row.Scan(
-		&i.ID,
-		&i.OrgID,
-		&i.ExternalID,
-		&i.DisplayName,
-		&i.MappedRole,
-		&i.MappedGroupID,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const getSCIMGroupByExternalID = `-- name: GetSCIMGroupByExternalID :one
 SELECT id, org_id, external_id, display_name, mapped_role, mapped_group_id, created_at, updated_at FROM scim_groups WHERE org_id = $1 AND external_id = $2
 `

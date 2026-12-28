@@ -8,9 +8,6 @@ VALUES ($1, $2, $3) RETURNING *;
 -- name: GetSCIMGroupByID :one
 SELECT * FROM scim_groups WHERE id = $1 AND org_id = $2;
 
--- name: GetSCIMGroupByDisplayName :one
-SELECT * FROM scim_groups WHERE org_id = $1 AND display_name = $2;
-
 -- name: GetSCIMGroupByExternalID :one
 SELECT * FROM scim_groups WHERE org_id = $1 AND external_id = $2;
 

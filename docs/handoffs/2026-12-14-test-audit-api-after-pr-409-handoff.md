@@ -6,6 +6,11 @@
 - the identity mocks on one shared key, with tests of the `iss` check, PR #484, at `5fed0ddb`;
 - the shared-transport unit: the SCIM group and delivery worker tests in PR #489, at `770918eb`, and the MCP HTTP tests in PR #495, at `19522fbe`.
 
+Three more of this session's pull requests merged into `dev` after that:
+- the dry-run time limit test measured on the database clock, PR #500, at `b8f5c952` on 2026-12-14;
+- the documentation command tests read CRLF checkouts, and the audit date range test checks its status, PR #602, at `bc7eaebc` on 2026-12-25;
+- API timestamps in UTC whatever the server's time zone, a production change, PR #604, at `8cc57416` on 2026-12-25.
+
 The plans record each one. No unit of the `api` area was assigned when this was written. The state below is as it stood at 11:31 UTC.
 
 Session "Test audit: internal/api" (`ta-api`), a child of the orchestrator session "Test suite audit and performance plan" (`local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52`, worktree `C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\beautiful-cannon-c521e3`). Written 2026-12-14 at about 11:35 UTC. The orchestrator's instruction, sent after it merged #426 (11:18 UTC): once U7 is ready, if nothing in the queue is free of PRs #409 and #419, update the handoff and stop until one of them merges. Nothing is free, so this session has stopped. The earlier handoff, `docs/handoffs/2026-12-14-test-audit-api-u4a-pilot-handoff.md`, is superseded; its queue has shipped or is listed below.

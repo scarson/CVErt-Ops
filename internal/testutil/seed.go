@@ -28,6 +28,11 @@ type SeedCVEOpts struct {
 // SeedTestCVE inserts a minimal CVE row via the superuser connection.
 // The cves table is global (no org_id, no RLS), so no bypass transaction is needed.
 // Pass nil for opts to use defaults.
+//
+// The row does not come from the merge pipeline: material_hash is not computed (it is
+// opts.MaterialHash or a made-up default), no references, packages, CPEs or sources are
+// written, and the search document holds only the CVE ID and description. A test of code
+// that reads any of those seeds through the pipeline instead.
 func (tdb *TestDB) SeedTestCVE(t *testing.T, cveID, severity string, opts *SeedCVEOpts) {
 	t.Helper()
 	ctx := context.Background()

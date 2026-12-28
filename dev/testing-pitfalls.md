@@ -110,7 +110,7 @@ Feed adapters process untrusted external data. Every adapter test suite must cov
 - Testing error paths (malformed responses, HTTP failures, cursor regressions)
 - Speed matters — `SeedCorpus` took about 14 s on a quiet host and was observed at 17.1 and 48.0 s in one measurement run, with contention suspected (`dev/test-suite-audits/2026-12-14/inventory-db-lifecycle.md` section 4, `inventory-seedcorpus.md` section 2); a test that only needs the corpus uses `testutil.NewCorpusDB(t)`. Its first call in a test binary seeds the corpus template once. Each later call is a clone of that template, measured at 0.066 s serially (`inventory-db-lifecycle.md` section 4). Timestamps the clock wrote during seeding keep the template's time, not the test's. Hand-crafted fixtures are instant
 
-**Never use raw SQL inserts for CVE test data** — they bypass `material_hash` computation, child table population, and FTS index updates. Use `SeedCorpus`, store methods, or the merge pipeline. (See §7 "Test data must flow through production code paths.")
+**Never use raw SQL inserts for CVE test data** — they bypass `material_hash` computation, child table population, and FTS index updates. Use `SeedCorpus`, store methods, or the merge pipeline. (See §7 "Test data must flow through production code paths.") The one exception is `testutil.SeedTestCVE`, for a test that needs only a minimal `cves` row, such as a foreign key target or a value in one column. It does not compute `material_hash` (it stores a made-up value, or the one the test passes), writes no references, packages, CPEs or sources, and builds the search document from the CVE ID and description alone, so do not use it when the code under test reads any of those.
 
 ## 10. RLS & Tenant Isolation Verification
 

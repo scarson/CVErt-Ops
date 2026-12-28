@@ -462,33 +462,6 @@ func TestPathTraversal_CVEEndpoint(t *testing.T) {
 	f.requireCVENotFound(t, "/api/v1/cves/..%2F..%2Fetc%2Fpasswd")
 }
 
-// TestNullByte_CVEEndpoint verifies that null bytes in the cve_id path
-// parameter are handled safely (rejected or treated as a non-matching ID).
-func TestNullByte_CVEEndpoint(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	srv := newNilDBServer(t)
-
-	// %00 is a null byte — some backends truncate at null, potentially matching
-	// a different resource than intended.
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/v1/cves/CVE-2024-1234%00injected", nil)
-	if err != nil {
-		t.Fatalf("new request: %v", err)
-	}
-	resp, err := srv.Client().Do(req) //nolint:gosec // G704 false positive: srv.URL is httptest.Server, not user input
-	if err != nil {
-		t.Fatalf("GET null byte cve_id: %v", err)
-	}
-	defer resp.Body.Close() //nolint:errcheck
-
-	// The server should not treat this as a valid CVE lookup for "CVE-2024-1234".
-	// 404 (not found) or 400 (bad request) are both acceptable.
-	if resp.StatusCode == http.StatusOK {
-		t.Error("null byte in cve_id returned 200 — possible null byte injection vulnerability")
-	}
-}
-
 // ── Middleware ordering tests ─────────────────────────────────────────────────
 
 // TestMiddleware_RequestID verifies that chi's RequestID middleware sets the

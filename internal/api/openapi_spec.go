@@ -774,7 +774,9 @@ const watchlistCVEItemChangeText = "Rules bound to the watchlist stay active and
 	"match, those added meanwhile included, and sends no alert for them."
 
 // watchlistPackageItemChangeText says what a change of a watchlist's package or CPE items does to the rules bound to it.
-const watchlistPackageItemChangeText = "Adding or removing a package or CPE item starts no scan of the CVEs already in " +
+const watchlistPackageItemChangeText = "Package items with a version are considered at the next evaluation run too: an added one " +
+	"alerts on the vulnerabilities its version already has, and a version that is removed or changed resolves the events that no longer apply. " +
+	"Adding or removing a package item without a version, or a CPE item, starts no scan of the CVEs already in " +
 	"the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other " +
 	"path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors)."
 
@@ -828,14 +830,15 @@ func registerWatchlistsSpecOps(api huma.API) {
 		Description: "Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists " +
 			"when an identical item is already on the watchlist, so the caller can treat the item as present. " +
 			"A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. " +
-			"A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, " +
+			"A field that applies to another item type (ecosystem, package_name, namespace, version and purl to package, cpe_normalized to cpe, " +
 			"cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item. " +
 			"A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent. " +
 			"Fields by item_type, refused with 422 when missing or invalid: package needs ecosystem (an OSV ecosystem name) and " +
 			"package_name (1 to 255 characters, not blank), and takes namespace (at most 255 characters; the empty string means none, and one of only whitespace is refused); " +
+			"it also takes version (1 to 256 characters), for the ecosystems that field names, or purl in place of the other four; " +
 			"cpe needs cpe_normalized (starting with cpe:2.3:, at most 512 characters, stored in lower case); cve needs cve_id (a CVE identifier " +
 			"such as CVE-2024-3094, at most 32 characters, stored in upper case). No text field may hold a NUL character. " +
-			"A package is unique on a watchlist by ecosystem and package_name, while an item's identity also includes the " +
+			"A package is unique on a watchlist by ecosystem, package_name and version, so two versions of one package are two items, while an item's identity also includes the " +
 			"namespace: that is why the same package with another namespace is the 409 without a type. " +
 			watchlistCVEItemChangeText + " " + watchlistPackageItemChangeText,
 		Tags:          []string{"Watchlists"},

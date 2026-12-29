@@ -6,6 +6,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/scarson/cvert-ops/internal/ecosystem"
 )
 
 func TestCheckSemver(t *testing.T) {
@@ -135,6 +137,17 @@ func TestEcosystemOrder_NoComparatorIsNil(t *testing.T) {
 	for _, ecosystem := range []string{"Root:x", "GitHub Actions", "", "pip", "npm:1", "Debian:"} {
 		if EcosystemOrder(ecosystem) != nil {
 			t.Errorf("EcosystemOrder(%q) is not nil", ecosystem)
+		}
+	}
+}
+
+// TestTakesItemVersion keeps the ecosystems whose watchlist items take a version in step with
+// those whose versions can be compared.
+func TestTakesItemVersion(t *testing.T) {
+	t.Parallel()
+	for _, eco := range append(ecosystem.Names(), ecosystem.DrupalPackages, "Debian:12", "Ubuntu:24.04:LTS", "Packagist:https://example.com", "Root:Debian:12", "pypi", "") {
+		if got, want := ecosystem.TakesItemVersion(eco), Supported(eco) && !ecosystem.IsDistro(eco); got != want {
+			t.Errorf("TakesItemVersion(%q) = %v, want %v", eco, got, want)
 		}
 	}
 }

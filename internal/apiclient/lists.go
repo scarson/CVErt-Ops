@@ -23,7 +23,7 @@ var alertEventRules = map[string]objectRule{
 		nullable: []string{"status", "severity", "cvss_v3_score", "cvss_v4_score", "epss_score"}},
 	"items[].rule": {schema: "AlertEventRuleContext", required: []string{"name", "deleted", "matched_watchlist_items"}},
 	"items[].rule.matched_watchlist_items[]": {schema: "AlertEventWatchlistMatch", required: []string{"watchlist_id", "item_id", "item_type"},
-		optional: []string{"cpe", "cve_id", "ecosystem", "namespace", "package_name"}},
+		optional: []string{"cpe", "cve_id", "ecosystem", "namespace", "package_name", "reason", "verdict", "version"}},
 }
 
 // watchlistRules are the members a watchlist page must have.
@@ -37,7 +37,7 @@ var watchlistRules = map[string]objectRule{
 var watchlistItemRules = map[string]objectRule{
 	"": {schema: "SpecListWatchlistItemsOutputBody", required: []string{"items"}, optional: []string{"$schema", "next_cursor"}},
 	"items[]": {schema: "WatchlistItemEntry", required: []string{"id", "item_type", "created_at"},
-		optional: []string{"$schema", "cpe_normalized", "cve_id", "ecosystem", "namespace", "package_name"}},
+		optional: []string{"$schema", "cpe_normalized", "cve_id", "ecosystem", "namespace", "package_name", "version"}},
 }
 
 // checkAlertEvents returns the check of an alert event page answering params. In feed order

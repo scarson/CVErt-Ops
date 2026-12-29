@@ -17,6 +17,11 @@ func TestWatchlistItemConflict(t *testing.T) {
 	pkg := func(eco, name string, namespace sql.NullString) generated.WatchlistItem {
 		return generated.WatchlistItem{ItemType: "package", Ecosystem: valid(eco), PackageName: valid(name), Namespace: namespace}
 	}
+	versioned := func(version string) generated.WatchlistItem {
+		item := pkg("npm", "express", valid("@corp"))
+		item.Version = valid(version)
+		return item
+	}
 	cve := generated.WatchlistItem{ItemType: "cve", CveID: valid("CVE-2024-3094")}
 
 	cases := []struct {
@@ -35,6 +40,10 @@ func TestWatchlistItemConflict(t *testing.T) {
 			[]generated.WatchlistItem{pkg("npm", "express", valid("@corp"))}, ErrWatchlistItemNamespaceDiffers},
 		{"package without namespace, live one has one", CreateWatchlistItemParams{ItemType: "package", Ecosystem: str("npm"), PackageName: str("express")},
 			[]generated.WatchlistItem{pkg("npm", "express", valid("@corp"))}, ErrWatchlistItemNamespaceDiffers},
+		{"another version with another namespace", CreateWatchlistItemParams{ItemType: "package", Ecosystem: str("npm"), PackageName: str("express"), Version: str("1.0.0")},
+			[]generated.WatchlistItem{versioned("2.0.0"), pkg("npm", "express", valid("@corp"))}, ErrWatchlistItemConflictGone},
+		{"same version with another namespace", CreateWatchlistItemParams{ItemType: "package", Ecosystem: str("npm"), PackageName: str("express"), Version: str("1.0.0")},
+			[]generated.WatchlistItem{versioned("2.0.0"), versioned("1.0.0")}, ErrWatchlistItemNamespaceDiffers},
 		{"conflicting item gone", CreateWatchlistItemParams{ItemType: "cve", CveID: str("CVE-2024-3094")},
 			nil, ErrWatchlistItemConflictGone},
 		{"only other packages live", CreateWatchlistItemParams{ItemType: "package", Ecosystem: str("npm"), PackageName: str("express")},

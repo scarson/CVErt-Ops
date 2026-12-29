@@ -95,6 +95,7 @@ func guideLimitSources() map[string]int {
 		"maxWatchlistNamespaceLen":           maxWatchlistNamespaceLen,
 		"maxWatchlistCPELen":                 maxWatchlistCPELen,
 		"maxWatchlistCVEIDLen":               maxWatchlistCVEIDLen,
+		"maxWatchlistVersionLen":             maxWatchlistVersionLen,
 		"corpusSessionRequestsPerMinute":     corpusSessionRequestsPerMinute,
 		"replayMaxPerHour":                   replayMaxPerHour,
 	}

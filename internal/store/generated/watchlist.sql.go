@@ -105,9 +105,9 @@ func (q *Queries) CreateWatchlist(ctx context.Context, arg CreateWatchlistParams
 }
 
 const createWatchlistItem = `-- name: CreateWatchlistItem :one
-INSERT INTO watchlist_items (watchlist_id, org_id, item_type, ecosystem, package_name, namespace, cpe_normalized, cve_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-RETURNING id, watchlist_id, org_id, item_type, ecosystem, package_name, namespace, cpe_normalized, created_at, deleted_at, cve_id
+INSERT INTO watchlist_items (watchlist_id, org_id, item_type, ecosystem, package_name, namespace, cpe_normalized, cve_id, version)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+RETURNING id, watchlist_id, org_id, item_type, ecosystem, package_name, namespace, cpe_normalized, created_at, deleted_at, cve_id, version
 `
 
 type CreateWatchlistItemParams struct {
@@ -119,6 +119,7 @@ type CreateWatchlistItemParams struct {
 	Namespace     sql.NullString
 	CpeNormalized sql.NullString
 	CveID         sql.NullString
+	Version       sql.NullString
 }
 
 func (q *Queries) CreateWatchlistItem(ctx context.Context, arg CreateWatchlistItemParams) (WatchlistItem, error) {
@@ -131,6 +132,7 @@ func (q *Queries) CreateWatchlistItem(ctx context.Context, arg CreateWatchlistIt
 		arg.Namespace,
 		arg.CpeNormalized,
 		arg.CveID,
+		arg.Version,
 	)
 	var i WatchlistItem
 	err := row.Scan(
@@ -145,6 +147,7 @@ func (q *Queries) CreateWatchlistItem(ctx context.Context, arg CreateWatchlistIt
 		&i.CreatedAt,
 		&i.DeletedAt,
 		&i.CveID,
+		&i.Version,
 	)
 	return i, err
 }
@@ -206,7 +209,7 @@ func (q *Queries) GetWatchlistForUpdate(ctx context.Context, arg GetWatchlistFor
 }
 
 const getWatchlistItem = `-- name: GetWatchlistItem :one
-SELECT wi.id, wi.watchlist_id, wi.org_id, wi.item_type, wi.ecosystem, wi.package_name, wi.namespace, wi.cpe_normalized, wi.created_at, wi.deleted_at, wi.cve_id FROM watchlist_items wi
+SELECT wi.id, wi.watchlist_id, wi.org_id, wi.item_type, wi.ecosystem, wi.package_name, wi.namespace, wi.cpe_normalized, wi.created_at, wi.deleted_at, wi.cve_id, wi.version FROM watchlist_items wi
 JOIN watchlists w ON w.id = wi.watchlist_id AND w.deleted_at IS NULL
 WHERE wi.id = $1 AND wi.watchlist_id = $2 AND wi.org_id = $3 AND wi.deleted_at IS NULL
 LIMIT 1
@@ -233,6 +236,7 @@ func (q *Queries) GetWatchlistItem(ctx context.Context, arg GetWatchlistItemPara
 		&i.CreatedAt,
 		&i.DeletedAt,
 		&i.CveID,
+		&i.Version,
 	)
 	return i, err
 }
@@ -259,18 +263,19 @@ func (q *Queries) HasLiveWatchlistItems(ctx context.Context, arg HasLiveWatchlis
 }
 
 const insertWatchlistItems = `-- name: InsertWatchlistItems :exec
-INSERT INTO watchlist_items (watchlist_id, org_id, item_type, ecosystem, package_name, namespace, cpe_normalized, cve_id)
+INSERT INTO watchlist_items (watchlist_id, org_id, item_type, ecosystem, package_name, namespace, cpe_normalized, cve_id, version)
 SELECT $1, $2, u.item_type::watchlist_item_type,
        NULLIF(u.ecosystem, ''), NULLIF(u.package_name, ''), NULLIF(u.namespace, ''),
-       NULLIF(u.cpe_normalized, ''), NULLIF(u.cve_id, '')
+       NULLIF(u.cpe_normalized, ''), NULLIF(u.cve_id, ''), NULLIF(u.version, '')
 FROM ROWS FROM (
     unnest($3::text[]),
     unnest($4::text[]),
     unnest($5::text[]),
     unnest($6::text[]),
     unnest($7::text[]),
-    unnest($8::text[])
-) AS u(item_type, ecosystem, package_name, namespace, cpe_normalized, cve_id)
+    unnest($8::text[]),
+    unnest($9::text[])
+) AS u(item_type, ecosystem, package_name, namespace, cpe_normalized, cve_id, version)
 `
 
 type InsertWatchlistItemsParams struct {
@@ -282,6 +287,7 @@ type InsertWatchlistItemsParams struct {
 	Namespaces   []string
 	Cpes         []string
 	CveIds       []string
+	Versions     []string
 }
 
 // Inserts many items in one statement. Each array holds one value per item, with an
@@ -297,12 +303,13 @@ func (q *Queries) InsertWatchlistItems(ctx context.Context, arg InsertWatchlistI
 		pq.Array(arg.Namespaces),
 		pq.Array(arg.Cpes),
 		pq.Array(arg.CveIds),
+		pq.Array(arg.Versions),
 	)
 	return err
 }
 
 const listLiveWatchlistItems = `-- name: ListLiveWatchlistItems :many
-SELECT id, watchlist_id, org_id, item_type, ecosystem, package_name, namespace, cpe_normalized, created_at, deleted_at, cve_id FROM watchlist_items
+SELECT id, watchlist_id, org_id, item_type, ecosystem, package_name, namespace, cpe_normalized, created_at, deleted_at, cve_id, version FROM watchlist_items
 WHERE watchlist_id = $1 AND org_id = $2 AND deleted_at IS NULL
   AND ($3::watchlist_item_type IS NULL OR item_type = $3::watchlist_item_type)
 `
@@ -335,6 +342,7 @@ func (q *Queries) ListLiveWatchlistItems(ctx context.Context, arg ListLiveWatchl
 			&i.CreatedAt,
 			&i.DeletedAt,
 			&i.CveID,
+			&i.Version,
 		); err != nil {
 			return nil, err
 		}
@@ -369,6 +377,23 @@ func (q *Queries) LockWatchlist(ctx context.Context, arg LockWatchlistParams) (u
 	return id, err
 }
 
+const lockWatchlistsForShare = `-- name: LockWatchlistsForShare :exec
+SELECT id FROM watchlists WHERE id = ANY($1::uuid[]) AND org_id = $2 ORDER BY id FOR SHARE
+`
+
+type LockWatchlistsForShareParams struct {
+	Ids   []uuid.UUID
+	OrgID uuid.UUID
+}
+
+// Locks watchlists until the transaction ends, so that LockWatchlist and a deletion of one of
+// them wait, and waits for one that is not committed. Changes nothing, and locks nothing for a
+// watchlist that the org does not have.
+func (q *Queries) LockWatchlistsForShare(ctx context.Context, arg LockWatchlistsForShareParams) error {
+	_, err := q.db.ExecContext(ctx, lockWatchlistsForShare, pq.Array(arg.Ids), arg.OrgID)
+	return err
+}
+
 const softDeleteWatchlist = `-- name: SoftDeleteWatchlist :exec
 UPDATE watchlists
 SET deleted_at = now()
@@ -389,7 +414,7 @@ const softDeleteWatchlistItem = `-- name: SoftDeleteWatchlistItem :one
 UPDATE watchlist_items
 SET deleted_at = now()
 WHERE id = $1 AND watchlist_id = $2 AND org_id = $3 AND deleted_at IS NULL
-RETURNING id, watchlist_id, org_id, item_type, ecosystem, package_name, namespace, cpe_normalized, created_at, deleted_at, cve_id
+RETURNING id, watchlist_id, org_id, item_type, ecosystem, package_name, namespace, cpe_normalized, created_at, deleted_at, cve_id, version
 `
 
 type SoftDeleteWatchlistItemParams struct {
@@ -413,6 +438,7 @@ func (q *Queries) SoftDeleteWatchlistItem(ctx context.Context, arg SoftDeleteWat
 		&i.CreatedAt,
 		&i.DeletedAt,
 		&i.CveID,
+		&i.Version,
 	)
 	return i, err
 }

@@ -3,6 +3,8 @@
 package store
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -119,6 +121,13 @@ type AlertEventWatchlistMatch struct {
 	PackageName *string   `json:"package_name"`
 	Namespace   *string   `json:"namespace"`
 	CPE         *string   `json:"cpe"`
+	CreatedAt   time.Time `json:"created_at"` // when the item was added
+
+	// For a package item with a version: the version, the version check's verdict for the CVE
+	// (check.VerdictAffected or check.VerdictCannotEvaluate) and, for the latter, its reason.
+	Version *string `json:"-"`
+	Verdict *string `json:"-"`
+	Reason  *string `json:"-"`
 }
 
 // AlertRuleStore defines the DB operations for alert rule, run, and event management.
@@ -420,8 +429,12 @@ type AlertRecheck struct {
 	Match func(ctx context.Context, tx *sql.Tx, cveIDs []string) ([]AlertEventMatch, error)
 }
 
-// lockRule locks the rule against edits until the transaction of q ends. It returns
-// ErrAlertRuleChanged if the rule is not the one that the evaluation read.
+// lockRule locks the rule and then its watchlists against edits until the transaction of q
+// ends. It returns ErrAlertRuleChanged if the rule is not the one that the evaluation read.
+//
+// Every writer of a watchlist's items locks the watchlist's row first, so the match that
+// follows reads one state of the items in all its statements, and the evaluation of a later
+// change of the list finds the event.
 func (r *AlertRecheck) lockRule(ctx context.Context, q *generated.Queries) error {
 	_, err := q.LockAlertRuleIfUnchanged(ctx, generated.LockAlertRuleIfUnchangedParams{
 		ID:           r.Rule.ID,
@@ -438,11 +451,16 @@ func (r *AlertRecheck) lockRule(ctx context.Context, q *generated.Queries) error
 	if err != nil {
 		return fmt.Errorf("lock alert rule: %w", err)
 	}
+	if len(r.Rule.WatchlistIds) > 0 {
+		if err := q.LockWatchlistsForShare(ctx, generated.LockWatchlistsForShareParams{Ids: r.Rule.WatchlistIds, OrgID: r.Rule.OrgID}); err != nil {
+			return fmt.Errorf("lock watchlists: %w", err)
+		}
+	}
 	return nil
 }
 
 // match returns the rule's match of cveID, or nil if the rule does not match it. It locks
-// the rule and then the CVE's row, so neither changes before the outcome is committed: the
+// the rule, its watchlists and then the CVE's row, so neither changes before the outcome is committed: the
 // evaluation of a later change starts after that commit and finds the event. The caller
 // holds the feed lock and the org row (FanOutAlertEvent states the order of all locks).
 func (r *AlertRecheck) match(ctx context.Context, tx *sql.Tx, q *generated.Queries, cveID string) (*AlertEventMatch, error) {
@@ -515,7 +533,7 @@ func (r *AlertRecheck) match(ctx context.Context, tx *sql.Tx, q *generated.Queri
 func (s *Store) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, payload json.RawMessage, recheck *AlertRecheck) (id uuid.UUID, suppressed bool, err error) {
 	err = s.withBypassRawTx(ctx, func(tx *sql.Tx) error {
 		q := generated.New(tx)
-		// Locks are taken in the order feed lock, org row, rule and CVE rows (recheck), event
+		// Locks are taken in the order feed lock, org row, rule, watchlist and CVE rows (recheck), event
 		// row: every writer of feed positions takes them in this order, so none can hold a
 		// later one while waiting for an earlier one.
 		if err := q.LockAlertEventFeed(ctx, orgID); err != nil {
@@ -716,7 +734,7 @@ type ResolutionDelivery struct {
 //
 // The suspension is read in this transaction with a share lock on the org row, as in
 // RecordAlertEvent, so it cannot change before the resolve commits. Locks: the feed lock,
-// the org row (shared), the rule and CVE rows (shared, recheck), the event rows, then the
+// the org row (shared), the rule, watchlist and CVE rows (shared, recheck), the event rows, then the
 // channels' open resolution batch rows in channel-ID order (FanOutAlertEvent states the
 // order all paths follow).
 //
@@ -762,13 +780,14 @@ func (s *Store) ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, 
 }
 
 // alertEventWatchlistMatchesSQL aggregates the live items of rule r's watchlists that
-// match event ae's CVE, using the conditions rule evaluation uses. The explicit org_id
+// match event ae's CVE, using the conditions rule evaluation uses. Items with a version are
+// left out: addWatchlistVersionMatches adds those that match. The explicit org_id
 // predicate keeps another org's watchlist out even if a rule names it; RLS does too.
 var alertEventWatchlistMatchesSQL = `LEFT JOIN LATERAL (
     SELECT COALESCE(jsonb_agg(jsonb_build_object(
                'watchlist_id', wi.watchlist_id, 'item_id', wi.id, 'item_type', wi.item_type::text,
                'cve_id', wi.cve_id, 'ecosystem', wi.ecosystem, 'package_name', wi.package_name,
-               'namespace', wi.namespace, 'cpe', wi.cpe_normalized)
+               'namespace', wi.namespace, 'cpe', wi.cpe_normalized, 'created_at', wi.created_at)
              ORDER BY wi.created_at, wi.id), '[]'::jsonb) AS matches
     FROM watchlist_items wi
     WHERE wi.watchlist_id = ANY(r.watchlist_ids)
@@ -776,7 +795,7 @@ var alertEventWatchlistMatchesSQL = `LEFT JOIN LATERAL (
       AND wi.deleted_at IS NULL
       AND (
         (wi.item_type = 'cve' AND wi.cve_id = ae.cve_id)
-        OR (wi.item_type = 'package' AND EXISTS (
+        OR (wi.item_type = 'package' AND wi.version IS NULL AND EXISTS (
             SELECT 1 FROM cve_affected_packages cap
             WHERE cap.cve_id = ae.cve_id AND ` + dsl.WatchlistPackageMatchSQL("cap", "wi") + `))
         OR (wi.item_type = 'cpe' AND EXISTS (
@@ -818,7 +837,7 @@ func (s *Store) ListAlertEvents(ctx context.Context, orgID uuid.UUID, p ListAler
 			LeftJoin("cves c ON c.cve_id = ae.cve_id")
 	}
 	if p.ExpandRule {
-		sb = sb.Columns("r.id IS NOT NULL", "COALESCE(r.name, '')", "r.deleted_at IS NOT NULL", "m.matches").
+		sb = sb.Columns("r.id IS NOT NULL", "COALESCE(r.name, '')", "r.deleted_at IS NOT NULL", "m.matches", "COALESCE(r.watchlist_ids, '{}')").
 			LeftJoin("alert_rules r ON r.id = ae.rule_id AND r.org_id = ae.org_id").
 			JoinClause(alertEventWatchlistMatchesSQL)
 	}
@@ -841,7 +860,9 @@ func (s *Store) ListAlertEvents(ctx context.Context, orgID uuid.UUID, p ListAler
 	}
 
 	var result []AlertEventListRow
-	err = s.withOrgRawTx(ctx, orgID, func(tx *sql.Tx) error {
+	var watchlists [][]uuid.UUID // of the rule of each event in result
+	// One snapshot, so that an item is not seen without its version and then not with it.
+	err = s.withOrgSnapshotTx(ctx, orgID, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, query, args...)
 		if err != nil {
 			return fmt.Errorf("list alert events: %w", err)
@@ -860,12 +881,13 @@ func (s *Store) ListAlertEvents(ctx context.Context, orgID uuid.UUID, p ListAler
 				cve                 AlertEventCVE
 				rule                AlertEventRule
 				matches             []byte
+				watchlistIDs        []uuid.UUID
 			)
 			if p.ExpandCVE {
 				dest = append(dest, &cveFound, &cve.Status, &cve.Severity, &cve.CVSSv3Score, &cve.CVSSv4Score, &cve.InCISAKEV, &cve.EPSSScore)
 			}
 			if p.ExpandRule {
-				dest = append(dest, &ruleFound, &rule.Name, &rule.Deleted, &matches)
+				dest = append(dest, &ruleFound, &rule.Name, &rule.Deleted, &matches, pq.Array(&watchlistIDs))
 			}
 			if err := rows.Scan(dest...); err != nil {
 				return fmt.Errorf("list alert events: scan: %w", err)
@@ -880,10 +902,76 @@ func (s *Store) ListAlertEvents(ctx context.Context, orgID uuid.UUID, p ListAler
 				e.Rule = &rule
 			}
 			result = append(result, e)
+			watchlists = append(watchlists, watchlistIDs)
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("list alert events: %w", err)
+		}
+		return addWatchlistVersionMatches(ctx, tx, orgID, result, watchlists)
 	})
 	return result, err
+}
+
+// addWatchlistVersionMatches adds to each event with its rule the items with a version, of the
+// rule's watchlists, that match the event's CVE. watchlists holds each event's rule's lists.
+// A rejected or withdrawn CVE gets none: the version check does not list it.
+// The matches stay in the order the items were added.
+func addWatchlistVersionMatches(ctx context.Context, tx *sql.Tx, orgID uuid.UUID, events []AlertEventListRow, watchlists [][]uuid.UUID) error {
+	var cveIDs []string
+	var lists []uuid.UUID
+	for i, e := range events {
+		if len(watchlists[i]) > 0 {
+			cveIDs = append(cveIDs, e.CveID)
+			lists = append(lists, watchlists[i]...)
+		}
+	}
+	if len(cveIDs) == 0 {
+		return nil
+	}
+	var inForce []string
+	if err := queryEach(ctx, tx, sq.Expr(`SELECT cve_id FROM cves
+		WHERE cve_id = ANY(?) AND COALESCE(lower(status), '') NOT IN ('rejected', 'withdrawn')`, pq.Array(cveIDs)),
+		func(rows *sql.Rows) error {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			inForce = append(inForce, id)
+			return nil
+		}); err != nil {
+		return fmt.Errorf("list alert events: read CVE statuses: %w", err)
+	}
+	matches, err := WatchlistVersionMatches(ctx, tx, orgID, lists, inForce)
+	if err != nil {
+		return fmt.Errorf("list alert events: %w", err)
+	}
+	for i, e := range events {
+		added := false
+		for _, m := range matches[e.CveID] {
+			if !slices.Contains(watchlists[i], m.Item.WatchlistID) {
+				continue
+			}
+			added = true
+			match := AlertEventWatchlistMatch{
+				WatchlistID: m.Item.WatchlistID, ItemID: m.Item.ID, ItemType: string(generated.WatchlistItemTypePackage),
+				Ecosystem: &m.Item.Ecosystem, PackageName: &m.Item.PackageName, CreatedAt: m.Item.CreatedAt,
+				Version: &m.Item.Version, Verdict: &m.Verdict,
+			}
+			if m.Item.Namespace.Valid {
+				match.Namespace = &m.Item.Namespace.String
+			}
+			if m.Reason != "" {
+				match.Reason = new(string(m.Reason))
+			}
+			e.Rule.WatchlistMatches = append(e.Rule.WatchlistMatches, match)
+		}
+		if added {
+			slices.SortFunc(e.Rule.WatchlistMatches, func(a, b AlertEventWatchlistMatch) int {
+				return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), bytes.Compare(a.ItemID[:], b.ItemID[:]))
+			})
+		}
+	}
+	return nil
 }
 
 // ListActiveRulesForEvaluation returns all active non-EPSS-only rules across all orgs,

@@ -351,6 +351,7 @@ DBSC (device-bound sessions in Chrome) never runs over http://localhost: to test
   - `readAcrossOrgs` — inside `withOrgRawTx`, one read over every org's rows for a count that orgs share (invitation mails to one address); the query returns only what the org may learn
   - `withOrgSnapshotTx` — org-scoped reads that must see one merge state (`withOrgRawTx` in a read-only REPEATABLE READ transaction, sets `app.org_id` and `jit = off`); used by `ReadCheckCandidates`
   - `withBypassTx` — pre-context operations (auth middleware, org creation) — use even if target table has no RLS
+  - `withBypassSnapshotTx` — a worker's reads that take several statements and must see one state (read-only REPEATABLE READ, sets `app.bypass_rls`); used by `DigestCVEs`
   - `WorkerTx` — background workers only (`SET LOCAL app.bypass_rls = 'on'`); **never** from API handlers
   - `withCorpusSnapshotTx` — several reads of global CVE corpus tables that must see one merge state (read-only REPEATABLE READ, sets nothing); never for an org-scoped table, where it returns zero rows
   - Never query `s.db` directly in store methods — always use a transaction helper

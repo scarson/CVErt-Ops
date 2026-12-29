@@ -723,4 +723,5 @@ type WatchlistItem struct {
 	CreatedAt     time.Time
 	DeletedAt     sql.NullTime
 	CveID         sql.NullString
+	Version       sql.NullString
 }

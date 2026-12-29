@@ -32,12 +32,13 @@ const (
 
 // Answers of the item routes.
 const (
-	addedCVEBody  = `{"id":"` + writeItemID + `","item_type":"cve","cve_id":"CVE-2024-3094","created_at":"2026-12-01T00:00:00Z"}`
-	duplicateBody = `{"type":"urn:cvert:error:watchlist_item_exists","title":"Conflict","status":409,"detail":"the item is already on the watchlist"}`
-	conflictBody  = `{"title":"Conflict","status":409,"detail":"the package is on the watchlist with another namespace"}`
-	notFoundBody  = `{"title":"Not Found","status":404,"detail":"not found"}`
-	rateBody      = `{"type":"urn:cvert:error:rate_limited","title":"Too Many Requests","status":429,"detail":"rate limit exceeded"}`
-	serverBody    = `{"title":"Internal Server Error","status":500,"detail":"internal error"}`
+	addedCVEBody     = `{"id":"` + writeItemID + `","item_type":"cve","cve_id":"CVE-2024-3094","created_at":"2026-12-01T00:00:00Z"}`
+	addedVersionBody = `{"id":"` + writeItemID + `","item_type":"package","ecosystem":"npm","package_name":"lodash","version":"4.17.21","created_at":"2026-12-01T00:00:00Z"}`
+	duplicateBody    = `{"type":"urn:cvert:error:watchlist_item_exists","title":"Conflict","status":409,"detail":"the item is already on the watchlist"}`
+	conflictBody     = `{"title":"Conflict","status":409,"detail":"the package is on the watchlist with another namespace"}`
+	notFoundBody     = `{"title":"Not Found","status":404,"detail":"not found"}`
+	rateBody         = `{"type":"urn:cvert:error:rate_limited","title":"Too Many Requests","status":429,"detail":"rate limit exceeded"}`
+	serverBody       = `{"title":"Internal Server Error","status":500,"detail":"internal error"}`
 )
 
 // dispatches is a transport that counts the requests handed to it, keeps each one's method,
@@ -190,6 +191,10 @@ func TestWatchlistWriteTools(t *testing.T) {
 			{ToolAddWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID, "package_name": "lodash"}, schemaRefusal},
 			{ToolAddWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID, "ecosystem": "npm", "package_name": testKey + strings.Repeat("a", 200)}, keyRefusal},
 			{ToolAddWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID, "cve_id": 7}, schemaRefusal},
+			{ToolAddWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID, "version": "1.0.0"}, schemaRefusal},
+			{ToolAddWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID, "cve_id": "CVE-2024-3094", "version": "1.0.0"}, schemaRefusal},
+			{ToolAddWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID, "purl": "pkg:npm/a@1.0.0", "ecosystem": "npm", "package_name": "a"}, schemaRefusal},
+			{ToolAddWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID, "purl": "pkg:npm/a@1.0.0", "version": "1.0.0"}, schemaRefusal},
 			{ToolRemoveWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID, "item_id": testKey}, keyRefusal},
 			{ToolRemoveWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID}, schemaRefusal},
 			{ToolRemoveWatchlistItem, map[string]any{"watchlist_id": strings.ToUpper(writeWatchlistID) + "0", "item_id": writeItemID}, schemaRefusal},
@@ -229,6 +234,8 @@ func TestWatchlistWriteTools(t *testing.T) {
 			{map[string]any{"ecosystem": "npm", "package_name": "a\x00b"}, "package_name"},
 			{map[string]any{"ecosystem": "npm", "package_name": "lodash "}, "package_name"},
 			{map[string]any{"cpe": "cpe:2.3:a:vendor:product "}, "cpe"},
+			{map[string]any{"ecosystem": "Debian:12", "package_name": "openssl", "version": "3.0.11-1"}, "version"},
+			{map[string]any{"purl": "pkg:npm/lodash"}, "purl"},
 			{map[string]any{"cpe": "cpe:/a:vendor:product"}, "cpe"},
 			// The key with text around it, as a package name and as a CPE: the guard refuses
 			// it before the schema step, so the result names no field.
@@ -313,6 +320,11 @@ func TestWatchlistWriteTools(t *testing.T) {
 				map[string]any{"already_present": true, "item": map[string]any{"item_type": "cve", "cve_id": "CVE-2024-3094"}}, false, "already_present"},
 			{"already present package", ToolAddWatchlistItem, map[string]any{"ecosystem": "npm", "package_name": "lodash"}, 409, duplicateBody, nil,
 				map[string]any{"already_present": true, "item": map[string]any{"item_type": "package", "ecosystem": "npm", "package_name": "lodash"}}, false, "already_present"},
+			{"added version", ToolAddWatchlistItem, map[string]any{"purl": "pkg:npm/lodash@4.17.21"}, 201, addedVersionBody, nil,
+				map[string]any{"already_present": false, "item": map[string]any{"id": writeItemID, "item_type": "package", "value": "npm/lodash@4.17.21",
+					"ecosystem": "npm", "package_name": "lodash", "version": "4.17.21", "created_at": "2026-12-01T00:00:00Z"}}, false, "ok"},
+			{"already present version", ToolAddWatchlistItem, map[string]any{"ecosystem": "npm", "package_name": "lodash", "version": "4.17.21"}, 409, duplicateBody, nil,
+				map[string]any{"already_present": true, "item": map[string]any{"item_type": "package", "ecosystem": "npm", "package_name": "lodash", "version": "4.17.21"}}, false, "already_present"},
 			{"another conflict", ToolAddWatchlistItem, map[string]any{"ecosystem": "npm", "package_name": "lodash"}, 409, conflictBody, nil,
 				map[string]any{"kind": "problem", "status": float64(409)}, true, "problem"},
 			{"no such watchlist", ToolAddWatchlistItem, map[string]any{"cpe": "cpe:2.3:a:x"}, 404, notFoundBody, nil,

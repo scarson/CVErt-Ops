@@ -46,6 +46,8 @@ docker compose -f docker/compose.yml -f docker/compose.prod.yml \
   --profile app --env-file .env stop --timeout 70 app
 ```
 
+**If the upgrade includes migration 83** (the database is at version 82 or lower), stop every `serve` and `worker` process first in the same way. Migration 83 lets a watchlist item hold a version. A process of the earlier version takes such an item for every version of the package, and an item added while one runs can miss its first evaluation, so that no alert is sent for vulnerabilities already known.
+
 Then run the command below, which migrates and starts the upgraded app. Start only upgraded processes on the other hosts.
 
 ```bash

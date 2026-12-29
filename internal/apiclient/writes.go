@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/apiclient/gen"
+	"github.com/scarson/cvert-ops/internal/ecosystem"
 )
 
 // The success status each watchlist write answers with
@@ -26,7 +27,7 @@ const (
 // declares WatchlistItemEntry (TestObjectRulesMatchOpenAPI keeps it in step).
 var watchlistItemRule = map[string]objectRule{
 	"": {schema: "WatchlistItemEntry", required: []string{"id", "item_type", "created_at"},
-		optional: []string{"$schema", "cpe_normalized", "cve_id", "ecosystem", "namespace", "package_name"}},
+		optional: []string{"$schema", "cpe_normalized", "cve_id", "ecosystem", "namespace", "package_name", "version"}},
 }
 
 // watchlistItemsReplacedRule is the member rule of a replace's counts. A
@@ -60,12 +61,27 @@ func WriteOutcomeUnknown(err error) bool {
 	return false
 }
 
+// asStored returns item with the package that the server reads from its purl in the fields of a
+// package item, as the server stores and answers it. An item without a purl, or with one the
+// server refuses, is returned as it is.
+func asStored(item gen.CreateWatchlistItemBody) gen.CreateWatchlistItemBody {
+	if item.Purl == nil {
+		return item
+	}
+	c, err := ecosystem.FromRequestPurl(*item.Purl)
+	if err != nil {
+		return item
+	}
+	return gen.CreateWatchlistItemBody{ItemType: item.ItemType, Ecosystem: &c.Ecosystem, PackageName: &c.Name, Version: &c.Version}
+}
+
 // checkAddedItem requires an add's answer to carry a usable ID and creation
 // time, and to be the item asked for. The server stores the request with
-// three transformations, applied here too: a CVE ID in upper case, a CPE in
-// lower case and an empty namespace as none. Everything else is stored exactly. A requested type the client
+// four transformations, applied here too: a CVE ID in upper case, a CPE in
+// lower case, an empty namespace as none and a purl as the package it names (asStored). Everything else is stored exactly. A requested type the client
 // does not know must be answered with the same type.
 func checkAddedItem(req gen.CreateWatchlistItemBody) decodedCheck[gen.WatchlistItemEntry] {
+	req = asStored(req)
 	return func(v *gen.WatchlistItemEntry) error {
 		if uuid.UUID(v.Id) == uuid.Nil {
 			return errors.New("id is the nil UUID")
@@ -95,14 +111,15 @@ func checkAddedItem(req gen.CreateWatchlistItemBody) decodedCheck[gen.WatchlistI
 		case gen.CreateWatchlistItemBodyItemTypeCve:
 			want := strings.ToUpper(deref(req.CveId))
 			return errors.Join(differs("cve_id", v.CveId, &want), foreign(map[string]*string{"ecosystem": v.Ecosystem,
-				"package_name": v.PackageName, "namespace": v.Namespace, "cpe_normalized": v.CpeNormalized}))
+				"package_name": v.PackageName, "namespace": v.Namespace, "version": v.Version, "cpe_normalized": v.CpeNormalized}))
 		case gen.CreateWatchlistItemBodyItemTypePackage:
 			return errors.Join(differs("ecosystem", v.Ecosystem, req.Ecosystem), differs("package_name", v.PackageName, req.PackageName),
-				differs("namespace", v.Namespace, req.Namespace), foreign(map[string]*string{"cpe_normalized": v.CpeNormalized, "cve_id": v.CveId}))
+				differs("namespace", v.Namespace, req.Namespace), differs("version", v.Version, req.Version),
+				foreign(map[string]*string{"cpe_normalized": v.CpeNormalized, "cve_id": v.CveId}))
 		case gen.CreateWatchlistItemBodyItemTypeCpe:
 			want := strings.ToLower(deref(req.CpeNormalized))
 			return errors.Join(differs("cpe_normalized", v.CpeNormalized, &want), foreign(map[string]*string{"ecosystem": v.Ecosystem,
-				"package_name": v.PackageName, "namespace": v.Namespace, "cve_id": v.CveId}))
+				"package_name": v.PackageName, "namespace": v.Namespace, "version": v.Version, "cve_id": v.CveId}))
 		}
 		return nil
 	}
@@ -125,19 +142,20 @@ func checkReplaceCounts(distinct int) decodedCheck[gen.WatchlistItemsReplaced] {
 }
 
 // itemIdentity is an item as the store tells items apart: its type, its exact
-// package fields with an empty namespace as none, its CPE in lower case, and
+// package fields with an empty namespace as none and a purl read as the package it names, its CPE in lower case, and
 // its CVE ID in upper case.
 type itemIdentity struct {
-	itemType, ecosystem, packageName, namespace, cpe, cveID string
+	itemType, ecosystem, packageName, namespace, version, cpe, cveID string
 }
 
 // distinctItems counts the distinct items of a whole-list replace.
 func distinctItems(items []gen.CreateWatchlistItemBody) int {
 	seen := make(map[itemIdentity]struct{}, len(items))
 	for _, item := range items {
+		item = asStored(item)
 		seen[itemIdentity{
 			itemType: string(item.ItemType), ecosystem: deref(item.Ecosystem), packageName: deref(item.PackageName),
-			namespace: deref(item.Namespace), cpe: strings.ToLower(deref(item.CpeNormalized)), cveID: strings.ToUpper(deref(item.CveId)),
+			namespace: deref(item.Namespace), version: deref(item.Version), cpe: strings.ToLower(deref(item.CpeNormalized)), cveID: strings.ToUpper(deref(item.CveId)),
 		}] = struct{}{}
 	}
 	return len(seen)

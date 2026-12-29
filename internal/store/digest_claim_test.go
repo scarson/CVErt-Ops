@@ -231,3 +231,56 @@ func TestDigestRun_ClaimRestoresStatementTimeout(t *testing.T) {
 		t.Errorf("statement_timeout before, during and after the query = %s, %s, %s, want it restored by the claim", before, during, after)
 	}
 }
+
+// TestDigestRun_OneConnection: a run holds one connection at a time, so it ends on a pool of
+// one.
+func TestDigestRun_OneConnection(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	org := s.MustCreateOrg(t, ctx, "OneConnectionOrg")
+	mustCreateDueScheduledReport(t, s, ctx, org.ID, "OneConnection")
+	s.AppStore.DB().SetMaxOpenConns(1)
+	ran, err := s.AppStore.RunDueDigest(ctx, nil, func(run *store.DigestRun) error {
+		if _, err := run.CVEs(ctx, store.DigestQuery{Since: time.Now().Add(-time.Hour)}, digestTestTimeoutMS); err != nil {
+			return err
+		}
+		if err := run.Claim(ctx); err != nil {
+			return err
+		}
+		return run.Advance(ctx, time.Now(), time.Now().Add(time.Hour), nil)
+	})
+	if err != nil || ran == nil {
+		t.Errorf("RunDueDigest = %v, %v; want the report", ran, err)
+	}
+}
+
+// TestDigestRun_OnlyOneOfTwoRunsClaims starts a second run of the report between the reads and
+// the writes of the first, when no run lock holds it back.
+func TestDigestRun_OnlyOneOfTwoRunsClaims(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "TwoRunsOrg")
+	report := mustCreateDueScheduledReport(t, s, ctx, org.ID, "TwoRuns")
+	advance := func(run *store.DigestRun) error {
+		if err := run.Claim(ctx); err != nil {
+			return err
+		}
+		return run.Advance(ctx, time.Now(), time.Now().Add(time.Hour), nil)
+	}
+	_, err := s.AppStore.RunDueDigest(ctx, nil, func(first *store.DigestRun) error {
+		if err := first.Tx().Commit(); err != nil { // as Claim does, which then begins the next one
+			return err
+		}
+		second, err := s.AppStore.RunDueDigest(ctx, nil, advance)
+		if err != nil || second == nil || second.ID != report.ID {
+			t.Errorf("second run = %v, %v; want the report", second, err)
+		}
+		return first.ClaimAfterReads(ctx)
+	})
+	if !errors.Is(err, store.ErrDigestReportChanged) {
+		t.Errorf("the run that claims last: %v, want ErrDigestReportChanged", err)
+	}
+}

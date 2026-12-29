@@ -58,6 +58,9 @@ type AlertEventWatchlistMatch struct {
 	PackageName *string `json:"package_name,omitzero" nullable:"false" doc:"For a package item: the package name as listed."`
 	Namespace   *string `json:"namespace,omitzero" nullable:"false" doc:"For a package item: the namespace, when listed. Not used for matching."`
 	CPE         *string `json:"cpe,omitzero" nullable:"false" doc:"For a cpe item: the normalized CPE prefix."`
+	Version     *string `json:"version,omitzero" nullable:"false" doc:"For a package item with a version: the version as listed."`
+	Verdict     *string `json:"verdict,omitzero" nullable:"false" enum:"affected,cannot_evaluate" doc:"For a package item with a version: what POST /orgs/{org_id}/check says of the CVE and that version. cannot_evaluate means the match is not confirmed: the CVE names the package, and whether the version is affected is not known."`
+	Reason      *string `json:"reason,omitzero" nullable:"false" doc:"With verdict cannot_evaluate: why, as a reason value of POST /orgs/{org_id}/check, such as cna_cannot_clear."`
 }
 
 // parseAlertEventExpand reads ?expand=, a comma-separated subset of cve and rule.
@@ -117,6 +120,9 @@ func alertEventEntryFrom(e store.AlertEventListRow) alertEventEntry {
 				PackageName: m.PackageName,
 				Namespace:   m.Namespace,
 				CPE:         m.CPE,
+				Version:     m.Version,
+				Verdict:     m.Verdict,
+				Reason:      m.Reason,
 			})
 		}
 		entry.Rule = &AlertEventRuleContext{Name: rule.Name, Deleted: rule.Deleted, MatchedWatchlistItems: matches}

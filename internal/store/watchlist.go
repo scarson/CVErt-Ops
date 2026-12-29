@@ -38,6 +38,7 @@ type CreateWatchlistItemParams struct {
 	Namespace     *string
 	CpeNormalized *string
 	CveID         *string
+	Version       *string // a package item's version; nil matches every version
 }
 
 // ReplaceWatchlistItemsResult counts what a replace did to a watchlist's live items.
@@ -228,8 +229,8 @@ func (s *Store) CountWatchlistItems(ctx context.Context, orgID, watchlistID uuid
 var (
 	// ErrWatchlistItemExists: an identical item, by every field that identifies it, is live.
 	ErrWatchlistItemExists = errors.New("an identical item is already on the watchlist")
-	// ErrWatchlistItemNamespaceDiffers: a package with the same ecosystem and name and a
-	// different namespace is live. The package index leaves out namespace.
+	// ErrWatchlistItemNamespaceDiffers: a package with the same ecosystem, name and version
+	// and a different namespace is live. The package index leaves out namespace.
 	ErrWatchlistItemNamespaceDiffers = errors.New("the package is already on the watchlist with a different namespace")
 	// ErrWatchlistItemConflictGone: the conflicting item was removed before it could be read.
 	ErrWatchlistItemConflictGone = errors.New("no live item conflicts with the add any more")
@@ -266,6 +267,7 @@ func (s *Store) CreateWatchlistItem(ctx context.Context, orgID, watchlistID uuid
 			Namespace:     dbutil.NullStringPtr(p.Namespace),
 			CpeNormalized: dbutil.NullStringPtr(p.CpeNormalized),
 			CveID:         dbutil.NullStringPtr(p.CveID),
+			Version:       dbutil.NullStringPtr(p.Version),
 		})
 		if err != nil {
 			return err
@@ -298,8 +300,8 @@ func (s *Store) CreateWatchlistItem(ctx context.Context, orgID, watchlistID uuid
 
 // watchlistItemConflict names the live item that an add of p conflicted with on a unique
 // index, given the watchlist's live items of p's type: ErrWatchlistItemExists for an
-// identical item, ErrWatchlistItemNamespaceDiffers for a package with the same ecosystem and
-// name, and ErrWatchlistItemConflictGone when neither is live.
+// identical item, ErrWatchlistItemNamespaceDiffers for a package with the same ecosystem,
+// name and version, and ErrWatchlistItemConflictGone when neither is live.
 func watchlistItemConflict(p CreateWatchlistItemParams, live []generated.WatchlistItem) error {
 	want := paramsIdentity(p)
 	conflict := ErrWatchlistItemConflictGone
@@ -309,7 +311,7 @@ func watchlistItemConflict(p CreateWatchlistItemParams, live []generated.Watchli
 		case got == want:
 			return ErrWatchlistItemExists
 		case want.itemType == string(generated.WatchlistItemTypePackage) &&
-			got.ecosystem == want.ecosystem && got.packageName == want.packageName:
+			got.ecosystem == want.ecosystem && got.packageName == want.packageName && got.version == want.version:
 			conflict = ErrWatchlistItemNamespaceDiffers
 		}
 	}
@@ -333,6 +335,7 @@ type watchlistItemIdentity struct {
 	namespace     string
 	cpeNormalized string
 	cveID         string
+	version       string
 }
 
 func paramsIdentity(p CreateWatchlistItemParams) watchlistItemIdentity {
@@ -343,6 +346,7 @@ func paramsIdentity(p CreateWatchlistItemParams) watchlistItemIdentity {
 		namespace:     valueOrEmpty(p.Namespace),
 		cpeNormalized: valueOrEmpty(p.CpeNormalized),
 		cveID:         valueOrEmpty(p.CveID),
+		version:       valueOrEmpty(p.Version),
 	}
 }
 
@@ -354,6 +358,7 @@ func rowIdentity(item generated.WatchlistItem) watchlistItemIdentity {
 		namespace:     item.Namespace.String,
 		cpeNormalized: item.CpeNormalized.String,
 		cveID:         item.CveID.String,
+		version:       item.Version.String,
 	}
 }
 
@@ -469,6 +474,7 @@ func insertWatchlistItemsParams(orgID, watchlistID uuid.UUID, items map[watchlis
 		p.Namespaces = append(p.Namespaces, item.namespace)
 		p.Cpes = append(p.Cpes, item.cpeNormalized)
 		p.CveIds = append(p.CveIds, item.cveID)
+		p.Versions = append(p.Versions, item.version)
 	}
 	return p
 }
@@ -478,7 +484,7 @@ func insertWatchlistItemsParams(orgID, watchlistID uuid.UUID, items map[watchlis
 // Caller passes Limit+1 to detect whether a next page exists.
 func (s *Store) ListWatchlistItems(ctx context.Context, orgID, watchlistID uuid.UUID, itemType *WatchlistItemType, afterID *uuid.UUID, limit int) ([]generated.WatchlistItem, error) {
 	psql := sq.StatementBuilder.PlaceholderFormat(sq.Dollar)
-	sb := psql.Select("wi.id, wi.watchlist_id, wi.org_id, wi.item_type, wi.ecosystem, wi.package_name, wi.namespace, wi.cpe_normalized, wi.created_at, wi.deleted_at, wi.cve_id").
+	sb := psql.Select("wi.id, wi.watchlist_id, wi.org_id, wi.item_type, wi.ecosystem, wi.package_name, wi.namespace, wi.cpe_normalized, wi.created_at, wi.deleted_at, wi.cve_id, wi.version").
 		From("watchlist_items wi").
 		Join("watchlists w ON w.id = wi.watchlist_id AND w.deleted_at IS NULL").
 		Where(sq.Eq{"wi.watchlist_id": watchlistID, "wi.org_id": orgID}).
@@ -511,7 +517,7 @@ func (s *Store) ListWatchlistItems(ctx context.Context, orgID, watchlistID uuid.
 			if err := rows.Scan(
 				&item.ID, &item.WatchlistID, &item.OrgID, &item.ItemType,
 				&item.Ecosystem, &item.PackageName, &item.Namespace, &item.CpeNormalized,
-				&item.CreatedAt, &item.DeletedAt, &item.CveID,
+				&item.CreatedAt, &item.DeletedAt, &item.CveID, &item.Version,
 			); err != nil {
 				return fmt.Errorf("list watchlist items: scan: %w", err)
 			}

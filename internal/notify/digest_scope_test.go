@@ -15,6 +15,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/notify"
 	"github.com/scarson/cvert-ops/internal/store"
@@ -475,5 +477,59 @@ func TestWorker_Digest_FailingReportsDoNotHoldUpOthers(t *testing.T) {
 		if n := len(digestPayloads(t, ctx, s.DB(), r.ID)); n != 1 {
 			t.Errorf("%s: digests after its wait = %d, want 1", r.Name, n)
 		}
+	}
+}
+
+// deleteAtDigestQuery runs run before the first query for a digest's CVEs is sent.
+type deleteAtDigestQuery struct {
+	done bool
+	run  func()
+}
+
+func (h *deleteAtDigestQuery) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !h.done && strings.Contains(data.SQL, "count(*) OVER () AS total_count") {
+		h.done = true
+		h.run()
+	}
+	return ctx
+}
+
+func (h *deleteAtDigestQuery) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// TestDigestScope_WatchlistDeletedDuringRun: what a digest says of its watchlists and the CVEs
+// it lists are from one state, here the one before the deletion.
+func TestDigestScope_WatchlistDeletedDuringRun(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "DigestDeletedDuringRun")
+	list := packageWatchlist(t, ctx, s, org.ID, "widget")
+	report := newBoundReport(t, ctx, s, org.ID, dueReportParams("deleted during run", true, list))
+	ingestPackageCVE(t, ctx, s, "CVE-2026-54001", "widget")
+
+	hook := &deleteAtDigestQuery{run: func() {
+		if err := s.DeleteWatchlist(ctx, org.ID, list); err != nil {
+			t.Errorf("DeleteWatchlist: %v", err)
+		}
+	}}
+	cfg := s.AppStore.Pool().Config().Copy()
+	cfg.ConnConfig.Tracer = hook
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatalf("open pool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	notify.NewWorker(store.New(pool), nil, digestWorkerConfig, notify.FixedSMTP(notify.SmtpConfig{}), "", notify.SecretKeys).RunDigestOnce(ctx)
+	if !hook.done {
+		t.Fatal("the watchlist was not deleted during the run")
+	}
+	var scope string
+	var deleted, total int
+	if err := s.DB().QueryRowContext(ctx, `SELECT payload->>'scope', COALESCE((payload->>'deleted_watchlists')::int, 0), (payload->>'total_count')::int
+		FROM notification_deliveries WHERE report_id = $1`, report.ID).Scan(&scope, &deleted, &total); err != nil {
+		t.Fatalf("read delivery: %v", err)
+	}
+	if scope != "watchlists" || deleted != 0 || total != 1 {
+		t.Errorf("scope %s, %d deleted watchlists, %d CVEs; want watchlists, 0, 1", scope, deleted, total)
 	}
 }

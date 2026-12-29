@@ -38,7 +38,13 @@ type cveSummary struct {
 	// Description is matched as stored: regex PostFilters ignore case unless
 	// their pattern turns that off (dsl.compileRegex).
 	Description string
+	// HoldsVersions is dsl.CompiledRule.HoldsVersions's answer: the rule's watchlists hold an
+	// item with a version, so confirmVersions decides whether the CVE matches.
+	HoldsVersions bool
 }
+
+// summary returns c, for code that takes any candidate type a cveSummary is embedded in.
+func (c cveSummary) summary() cveSummary { return c }
 
 // PostFilterField implements dsl.PostFilterTarget for cveSummary.
 func (c cveSummary) PostFilterField(field string) string {
@@ -282,8 +288,8 @@ type evalPass struct {
 // evaluated (see batchMaxHeldRuns).
 //
 // A run that has worked for the run slice stores its position in the cursor and returns
-// worker.ContinueWith. Each run evaluates at least one chunk, or counts the chunk's rule as
-// failed and goes on with the next rule, so a pass always ends. The position and the outcome
+// worker.ContinueWith. Each run finishes at least one rule or evaluates one chunk, or counts the
+// rule as failed and goes on with the next one, so a pass always ends. The position and the outcome
 // are stored on the worker's outcome context: at the job's time limit the job's own context
 // can store nothing. That limit ends a chunk only if the chunk itself took nearly all of the
 // job's time, so its rule counts as failed. A cancelled context says nothing about the rule:
@@ -324,19 +330,29 @@ func (e *Evaluator) evaluateBatchPath(ctx context.Context, cfg batchConfig) erro
 	// The database's collation can order the IDs otherwise than AfterCVE is compared.
 	slices.Sort(allCandidateIDs)
 
-	listChanges, err := e.getWatchlistCVEChangesSince(ctx, since)
+	// What an EPSS-only rule with watchlists evaluates. A first scan has every CVE already.
+	listBoundIDs := allCandidateIDs
+	if !since.IsZero() && slices.ContainsFunc(rules, func(r store.ActiveRuleRow) bool { return readsListOnEPSSPath(&r.AlertRuleRow) }) {
+		modified, err := e.getCVEsModifiedSince(ctx, since, until, candidatePageSize)
+		if err != nil {
+			return fmt.Errorf("get modified candidates for %s: %w", cfg.feedName, err)
+		}
+		listBoundIDs = mergeIDs(allCandidateIDs, modified)
+	}
+
+	listChanges, err := e.getListChangesSince(ctx, since)
 	if err != nil {
-		return fmt.Errorf("get watchlist changes for %s: %w", cfg.feedName, err)
+		return fmt.Errorf("get changed watchlists for %s: %w", cfg.feedName, err)
 	}
 
 	// Short-circuit if no candidates — still write cursor to advance past this window.
-	if cursor.Pass == nil && len(allCandidateIDs) == 0 && len(listChanges) == 0 {
+	if cursor.Pass == nil && len(listBoundIDs) == 0 && len(listChanges.changed) == 0 {
 		return e.writeCursor(ctx, cfg.feedName, evalCursor{Since: pass.Start})
 	}
 
 	var totalMatches, evaluatedRules int
-	attempted := false // whether this run evaluated a chunk, or tried to
-	sliceUsed := func() bool { return attempted && time.Since(start) >= e.runSlice }
+	progressed := false // whether this run finished a rule or a chunk, or tried to
+	sliceUsed := func() bool { return progressed && time.Since(start) >= e.runSlice }
 	// stop stores that the pass goes on with the rule's candidates after afterCVE.
 	stop := func(ruleID uuid.UUID, afterCVE string) error {
 		pass.RuleID, pass.AfterCVE = ruleID, afterCVE
@@ -360,13 +376,29 @@ func (e *Evaluator) evaluateBatchPath(ctx context.Context, cfg batchConfig) erro
 		if position == 0 {
 			afterCVE = pass.AfterCVE
 		}
-		ruleCandidateIDs := candidatesForRule(allCandidateIDs, rule.WatchlistIds, listChanges)
-		ruleCandidateIDs = ruleCandidateIDs[candidatesUpTo(ruleCandidateIDs, afterCVE):]
-		if len(ruleCandidateIDs) == 0 {
-			evaluatedRules++
-			continue
+		var ruleCandidateIDs []string
+		unfinished := ctx.Err() != nil || sliceUsed()
+		if !unfinished {
+			changeSet := allCandidateIDs
+			if readsListOnEPSSPath(&rule.AlertRuleRow) {
+				changeSet = listBoundIDs
+			}
+			ruleCandidateIDs, err = e.candidatesForRule(ctx, &rule.AlertRuleRow, changeSet, listChanges)
+			// At the job's time limit the rule gets its turn in the next run, unless this
+			// run did nothing else.
+			unfinished = ctx.Err() != nil && (progressed || errors.Is(ctx.Err(), context.Canceled))
+			if err != nil && !unfinished {
+				e.log.Error("get candidates of rule "+cfg.metricsLabel, "rule_id", rule.ID, "err", err)
+				if !slices.Contains(pass.FailedRules, rule.ID) {
+					pass.FailedRules = append(pass.FailedRules, rule.ID)
+				}
+				progressed = true
+				continue
+			}
+			// Reading the candidates can use up the slice too.
+			unfinished = unfinished || sliceUsed()
 		}
-		if ctx.Err() != nil || sliceUsed() {
+		if unfinished {
 			if err := stop(rule.ID, afterCVE); err != nil {
 				return err
 			}
@@ -375,13 +407,17 @@ func (e *Evaluator) evaluateBatchPath(ctx context.Context, cfg batchConfig) erro
 			}
 			return e.continueBatchPath(cfg)
 		}
+		progressed = true
 		evaluatedRules++
+		ruleCandidateIDs = ruleCandidateIDs[candidatesUpTo(ruleCandidateIDs, afterCVE):]
+		if len(ruleCandidateIDs) == 0 {
+			continue
+		}
 		compiled, compErr := e.loadAndCompileRule(&rule.AlertRuleRow)
 		if compErr != nil {
 			e.failUncompilableRule(ctx, &rule.AlertRuleRow, cfg.metricsLabel, compErr)
 			continue
 		}
-		attempted = true
 		result, evalErr := e.evaluateRuleInChunks(ctx, &rule.AlertRuleRow, compiled, ruleCandidateIDs, recordingFor(rule.OrgSuspended), sliceUsed)
 		if evalErr != nil {
 			e.log.Error("evaluate rule "+cfg.metricsLabel, "rule_id", rule.ID, "err", evalErr)
@@ -558,7 +594,7 @@ func (e *Evaluator) EvaluateActivation(ctx context.Context, ruleID, orgID uuid.U
 // it, and the batch and EPSS cursors pass the changes made meanwhile. So a CVE that changed
 // after the scan read its page would keep an event it no longer matches, or have none, until
 // its next change. The changes are those the paths that evaluate the rule select (changeScan,
-// getWatchlistCVEChangesSince), from cursorRescanWindow before the rule was saved: that
+// watchlistChangeOf), from cursorRescanWindow before the rule was saved: that
 // includes the changes made while the job waited or between its attempts.
 //
 // The matches are recorded as the scan records them, with delivery suppressed: whether a CVE
@@ -571,7 +607,7 @@ func (e *Evaluator) EvaluateActivation(ctx context.Context, ruleID, orgID uuid.U
 // evaluateRuleInChunks).
 func (e *Evaluator) evaluateChangedCVEs(ctx context.Context, rule *store.AlertRuleRow, compiled *dsl.CompiledRule) error {
 	var scans []changeScan
-	if !rule.IsEpssOnly {
+	if !rule.IsEpssOnly || readsListOnEPSSPath(rule) {
 		scans = append(scans, modifiedScan, matchInputsScan)
 	}
 	if rule.HasEpssCondition {
@@ -586,11 +622,13 @@ func (e *Evaluator) evaluateChangedCVEs(ctx context.Context, rule *store.AlertRu
 			return fmt.Errorf("get changed CVEs: %w", err)
 		}
 		if len(rule.WatchlistIds) > 0 {
-			listChanges, err := e.getWatchlistCVEChangesSince(ctx, since)
+			listChanges, err := e.getListChangesSince(ctx, since)
 			if err != nil {
-				return fmt.Errorf("get watchlist changes: %w", err)
+				return fmt.Errorf("get changed watchlists: %w", err)
 			}
-			changed = candidatesForRule(changed, rule.WatchlistIds, listChanges)
+			if changed, err = e.candidatesForRule(ctx, rule, changed, listChanges); err != nil {
+				return err
+			}
 		}
 		for chunk := range slices.Chunk(changed, e.chunkSize) {
 			_, _, _, err := e.evaluateRule(ctx, rule, compiled, chunk, recordActivationChanges, e.longStatementTimeoutMS)
@@ -753,7 +791,10 @@ func (e *Evaluator) dryRunCorpus(ctx context.Context, tx *sql.Tx, compiled *dsl.
 		return &DryRunResult{Partial: true, CandidatesEvaluated: e.maxCandidates + 1}, nil
 	}
 
-	matched := dsl.ApplyPostFilters(candidates, compiled.PostFilters, compiled.Logic)
+	matched, err := confirmVersions(ctx, tx, compiled, dsl.ApplyPostFilters(candidates, compiled.PostFilters, compiled.Logic))
+	if err != nil {
+		return nil, err
+	}
 
 	sample := make([]string, 0, dryRunSampleLimit)
 	for _, m := range matched[:min(len(matched), dryRunSampleLimit)] {
@@ -829,7 +870,9 @@ func (e *Evaluator) evaluateRule(
 ) (int, bool, int, error) {
 	var matched []matchedCVE
 	var partial bool
-	if err := e.bypassTx(ctx, statementTimeoutMS, func(tx *sql.Tx) error {
+	// One snapshot, because the decision about versions takes several statements
+	// (store.VersionMismatches).
+	if err := e.bypassSnapshotTx(ctx, statementTimeoutMS, func(tx *sql.Tx) error {
 		var err error
 		matched, partial, err = e.matchCandidates(ctx, tx, compiled, candidateIDs, rule.OrgID)
 		return err
@@ -899,13 +942,33 @@ func (e *Evaluator) evaluateRule(
 }
 
 // matchCandidates returns the CVEs among candidateIDs that the rule matches in tx: its
-// candidate query and then its PostFilters. partial is as in queryCandidates.
+// candidate query, then its PostFilters and the versions of its watchlist items. partial is as in queryCandidates.
 func (e *Evaluator) matchCandidates(ctx context.Context, tx *sql.Tx, compiled *dsl.CompiledRule, candidateIDs []string, orgID uuid.UUID) ([]matchedCVE, bool, error) {
 	candidates, partial, err := e.queryEvaluationCandidates(ctx, tx, compiled, candidateIDs, orgID)
 	if err != nil || partial {
 		return nil, partial, err
 	}
-	return dsl.ApplyPostFilters(candidates, compiled.PostFilters, compiled.Logic), false, nil
+	matched, err := confirmVersions(ctx, tx, compiled, dsl.ApplyPostFilters(candidates, compiled.PostFilters, compiled.Logic))
+	return matched, false, err
+}
+
+// confirmVersions returns the candidates that match the rule's watchlists. The candidate query
+// also selects each CVE that names the package of an item with a version, because SQL cannot
+// order versions. store.VersionMismatches, reading in tx, tells those that do not match.
+func confirmVersions[T interface{ summary() cveSummary }](ctx context.Context, tx *sql.Tx, compiled *dsl.CompiledRule, candidates []T) ([]T, error) {
+	// Every row of one statement has the same answer.
+	if len(candidates) == 0 || !candidates[0].summary().HoldsVersions {
+		return candidates, nil
+	}
+	ids := make([]string, len(candidates))
+	for i, c := range candidates {
+		ids[i] = c.summary().CVEID
+	}
+	mismatches, err := store.VersionMismatches(ctx, tx, compiled, ids)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(candidates, func(c T) bool { return mismatches[c.summary().CVEID] }), nil
 }
 
 // recheckOf returns the recheck with which the store judges the rule's matches again in the
@@ -1097,7 +1160,7 @@ func (e *Evaluator) queryCandidates(
 	source := candidateQuerySource{ruleID: compiled.RuleID, orgID: orgID, path: path}
 	return runCandidateQuery(ctx, tx, e.log, source, e.maxCandidates, query, args, func(rows *sql.Rows) (cveSummary, error) {
 		var s cveSummary
-		err := rows.Scan(&s.CVEID, &s.MaterialHash, &s.Description)
+		err := rows.Scan(&s.CVEID, &s.MaterialHash, &s.Description, &s.HoldsVersions)
 		return s, err
 	})
 }
@@ -1124,7 +1187,7 @@ func (e *Evaluator) queryEvaluationCandidates(
 		var cvssV3, cvssV4, epss sql.NullFloat64
 		var exploitAvailable, inCISAKEV bool
 		if err := rows.Scan(&m.CVEID, &m.MaterialHash, &m.Description,
-			&severity, &cvssV3, &cvssV4, &epss, &exploitAvailable, &inCISAKEV); err != nil {
+			&severity, &cvssV3, &cvssV4, &epss, &exploitAvailable, &inCISAKEV, &m.HoldsVersions); err != nil {
 			return m, err
 		}
 		payload, err := json.Marshal(store.NewCVESnapshot(m.CVEID, severity, cvssV3, cvssV4, epss,
@@ -1233,7 +1296,8 @@ var evaluationColumns = slices.Concat(candidateColumns, []string{
 	"cves.in_cisa_kev",
 })
 
-// candidateSelect builds a candidate statement selecting columns: the rule's WHERE
+// candidateSelect builds a candidate statement selecting columns and then
+// compiled.HoldsVersions: the rule's WHERE
 // predicate for candidateIDs, the rejected/withdrawn filter, the outer filter on
 // candidateIDs when there are any, the predicates in narrowing, and a LIMIT one past
 // maxCandidates.
@@ -1250,6 +1314,7 @@ func candidateSelect(compiled *dsl.CompiledRule, candidateIDs []string, columns 
 	combined = append(combined, narrowing...)
 	sb := psql.
 		Select(columns...).
+		Column(compiled.HoldsVersions()).
 		From("cves")
 	for _, j := range compiled.Joins {
 		sb = sb.Join(j)
@@ -1323,7 +1388,19 @@ func (e *Evaluator) loadAndCompileRule(rule *store.AlertRuleRow) (*dsl.CompiledR
 // statementTimeoutMS overrides the connection-level statement_timeout for this
 // transaction when > 0.
 func (e *Evaluator) bypassTx(ctx context.Context, statementTimeoutMS int, fn func(*sql.Tx) error) error {
-	tx, err := e.db.BeginTx(ctx, nil)
+	return e.bypassTxOptions(ctx, nil, statementTimeoutMS, fn)
+}
+
+// bypassSnapshotTx is bypassTx in one read-only REPEATABLE READ snapshot, for several reads
+// that must not mix states from before and after a concurrent change.
+func (e *Evaluator) bypassSnapshotTx(ctx context.Context, statementTimeoutMS int, fn func(*sql.Tx) error) error {
+	return e.bypassTxOptions(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}, statementTimeoutMS, fn)
+}
+
+// bypassTxOptions is bypassTx with the transaction begun with opts; nil gives the default
+// isolation level, read-write.
+func (e *Evaluator) bypassTxOptions(ctx context.Context, opts *sql.TxOptions, statementTimeoutMS int, fn func(*sql.Tx) error) error {
+	tx, err := e.db.BeginTx(ctx, opts)
 	if err != nil {
 		return fmt.Errorf("begin bypass tx: %w", err)
 	}
@@ -1518,51 +1595,148 @@ func (e *Evaluator) getCVEsEPSSUpdatedSince(ctx context.Context, since, until ti
 	return e.changedCVEs(ctx, since, until, pageSize, epssScan, retractedScan)
 }
 
-// getWatchlistCVEChangesSince returns, per watchlist, the CVE IDs added to or removed from
-// it after since. A CVE already in the corpus when it is listed has no reason to appear in
-// the modified-date or EPSS scans, so a rule bound to the watchlist would not see it until
-// the CVE next changed. A removed CVE is included so the rule resolves its event.
-// Re-evaluating an unchanged CVE is idempotent (see cursorRescanWindow).
-func (e *Evaluator) getWatchlistCVEChangesSince(ctx context.Context, since time.Time) (map[uuid.UUID][]string, error) {
-	changes := make(map[uuid.UUID][]string)
+// watchlistChange is what adding and removing a watchlist's items gives the rules bound to it
+// to evaluate, though no CVE changed.
+type watchlistChange struct {
+	evaluate []string // CVEs to evaluate
+	ifOpen   []string // CVEs to evaluate for a rule that has an open event for them
+}
+
+// listChanges are the changes of watchlists since a time, read for each list when a rule needs
+// them. What a list changed can take long to decide, and it must hold up no rule that the list
+// is not bound to.
+type listChanges struct {
+	since   time.Time
+	changed map[orgWatchlist]bool // the lists with a change since then
+	read    map[orgWatchlist]listChangeRead
+}
+
+// orgWatchlist names a watchlist and an org that reads it. A rule can hold the ID of another
+// org's list, which gives that rule nothing and must not change what the list's own org reads.
+type orgWatchlist struct{ orgID, watchlistID uuid.UUID }
+
+type listChangeRead struct {
+	change watchlistChange
+	err    error
+}
+
+// getListChangesSince returns the changes of every watchlist after since, with none read yet.
+func (e *Evaluator) getListChangesSince(ctx context.Context, since time.Time) (*listChanges, error) {
+	changes := &listChanges{since: since, changed: make(map[orgWatchlist]bool), read: make(map[orgWatchlist]listChangeRead)}
 	err := e.bypassTx(ctx, 0, func(tx *sql.Tx) error {
+		// Each branch has its own partial index.
 		rows, err := tx.QueryContext(ctx, `
-			SELECT watchlist_id, cve_id FROM watchlist_items
-			WHERE item_type = 'cve' AND GREATEST(created_at, deleted_at) > $1`, since)
+			SELECT org_id, watchlist_id FROM watchlist_items
+			WHERE item_type = 'cve' AND GREATEST(created_at, deleted_at) > $1
+			UNION
+			SELECT org_id, watchlist_id FROM watchlist_items
+			WHERE version IS NOT NULL AND GREATEST(created_at, deleted_at) > $1`, since)
 		if err != nil {
 			return err
 		}
 		defer rows.Close() //nolint:errcheck
 		for rows.Next() {
-			var watchlistID uuid.UUID
-			var cveID string
-			if err := rows.Scan(&watchlistID, &cveID); err != nil {
+			var list orgWatchlist
+			if err := rows.Scan(&list.orgID, &list.watchlistID); err != nil {
 				return err
 			}
-			changes[watchlistID] = append(changes[watchlistID], cveID)
+			changes.changed[list] = true
 		}
 		return rows.Err()
 	})
-	if err != nil {
-		return nil, err
+	return changes, err
+}
+
+// watchlistChangeOf returns the CVEs that the items added to or removed from the org's
+// watchlist after changes.since concern, reading them once. A CVE already in the corpus when an
+// item is added has no reason to appear in the modified-date or EPSS scans, so a rule bound to
+// the watchlist would not see it until the CVE next changed. Re-evaluating an unchanged CVE is
+// idempotent (see cursorRescanWindow).
+//
+// A CVE item gives its CVE, a removed one included so the rule resolves its event. An added
+// item with a version gives the CVEs it matches. The other CVEs of its package, and those of a
+// removed item's, can only have stopped matching, so they are evaluated for open events alone:
+// if the list holds the package without a version too, its history must not alert (PLAN.md
+// section 9.2). An item without a version gives nothing.
+func (e *Evaluator) watchlistChangeOf(ctx context.Context, orgID, watchlistID uuid.UUID, changes *listChanges) (watchlistChange, error) {
+	list := orgWatchlist{orgID, watchlistID}
+	if !changes.changed[list] {
+		return watchlistChange{}, nil
 	}
-	return changes, nil
+	if read, ok := changes.read[list]; ok {
+		return read.change, read.err
+	}
+	var change watchlistChange
+	err := e.bypassSnapshotTx(ctx, 0, func(tx *sql.Tx) error {
+		if err := dsl.PrepareRuleQueryTx(ctx, tx); err != nil {
+			return err
+		}
+		versions, err := store.WatchlistVersionChanges(ctx, tx, orgID, watchlistID, changes.since)
+		if err != nil {
+			return err
+		}
+		change = watchlistChange{evaluate: versions.Matched, ifOpen: versions.Named}
+
+		rows, err := tx.QueryContext(ctx, `
+			SELECT cve_id FROM watchlist_items
+			WHERE item_type = 'cve' AND watchlist_id = $1 AND org_id = $2 AND GREATEST(created_at, deleted_at) > $3`,
+			watchlistID, orgID, changes.since)
+		if err != nil {
+			return err
+		}
+		listed, err := scanCVEIDs(rows, err)
+		change.evaluate = append(change.evaluate, listed...)
+		return err
+	})
+	if err != nil {
+		change, err = watchlistChange{}, fmt.Errorf("get changes of watchlist %s: %w", watchlistID, err)
+	}
+	changes.read[list] = listChangeRead{change, err}
+	return change, err
 }
 
 // candidatesForRule returns the CVE IDs a rule evaluates in one batch or EPSS run: the
-// run's change set plus the CVEs added to or removed from the watchlists the rule is bound
-// to. Each ID appears once, because evaluateRuleInChunks relies on disjoint chunks.
-func candidatesForRule(changeSet []string, watchlistIDs []uuid.UUID, listChanges map[uuid.UUID][]string) []string {
-	var listed []string
-	for _, id := range watchlistIDs {
-		listed = append(listed, listChanges[id]...)
+// run's change set plus the CVEs that changes of the watchlists the rule is bound to give it
+// (see watchlistChange). Each ID appears once, because evaluateRuleInChunks relies on disjoint
+// chunks.
+func (e *Evaluator) candidatesForRule(ctx context.Context, rule *store.AlertRuleRow, changeSet []string, changes *listChanges) ([]string, error) {
+	var listed, ifOpen []string
+	for _, id := range rule.WatchlistIds {
+		change, err := e.watchlistChangeOf(ctx, rule.OrgID, id, changes)
+		if err != nil {
+			return nil, err
+		}
+		listed = append(listed, change.evaluate...)
+		ifOpen = append(ifOpen, change.ifOpen...)
+	}
+	if len(ifOpen) > 0 {
+		open, err := e.rules.GetOpenAlertEvents(ctx, rule.ID, rule.OrgID, ifOpen)
+		if err != nil {
+			return nil, fmt.Errorf("get open events of changed watchlist versions: %w", err)
+		}
+		for _, ev := range open {
+			listed = append(listed, ev.CVEID)
+		}
 	}
 	if len(listed) == 0 {
-		return changeSet
+		return changeSet, nil
 	}
-	merged := slices.Concat(changeSet, listed)
+	return mergeIDs(changeSet, listed), nil
+}
+
+// mergeIDs returns the IDs in a or b, sorted, each once.
+func mergeIDs(a, b []string) []string {
+	merged := slices.Concat(a, b)
 	slices.Sort(merged)
 	return slices.Compact(merged)
+}
+
+// readsListOnEPSSPath reports whether the EPSS path alone evaluates a rule that has
+// watchlists. A change of a CVE's packages, products or CNA data can change what the lists
+// match while its score stays, so the path evaluates such a rule against the CVEs that the
+// batch path would select too.
+func readsListOnEPSSPath(rule *store.AlertRuleRow) bool {
+	return rule.IsEpssOnly && len(rule.WatchlistIds) > 0
 }
 
 // getCVEsBatch fetches the next page of non-rejected CVE IDs ordered by cve_id ASC,

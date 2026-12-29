@@ -46,7 +46,7 @@ func itemRefusalMessage(item gen.CreateWatchlistItemBody, r *watchlistitem.Refus
 	case watchlistitem.ReasonMissingField:
 		switch item.ItemType {
 		case gen.CreateWatchlistItemBodyItemTypePackage:
-			return "a package needs an ecosystem and a package_name"
+			return "a package needs an ecosystem and a package_name, or a purl"
 		case gen.CreateWatchlistItemBodyItemTypeCpe:
 			return "a CPE must start with " + watchlistitem.CPEPrefix
 		default:
@@ -61,9 +61,13 @@ func itemRefusalMessage(item gen.CreateWatchlistItemBody, r *watchlistitem.Refus
 	case watchlistitem.ReasonInvalidText:
 		switch r.Field {
 		case "package_name":
-			return fmt.Sprintf("package_name must be 1 to %d characters", watchlistitem.MaxPackageNameLen)
+			return fmt.Sprintf("package_name must be 1 to %d characters, without control characters if the item has a version", watchlistitem.MaxPackageNameLen)
 		case "namespace":
 			return fmt.Sprintf("namespace must be at most %d characters", watchlistitem.MaxNamespaceLen)
+		case "version":
+			return fmt.Sprintf("version must be 1 to %d characters, without control characters", watchlistitem.MaxVersionLen)
+		case "purl":
+			return fmt.Sprintf("purl must be at most %d characters, without control characters", watchlistitem.MaxPurlLen)
 		default:
 			return fmt.Sprintf("a CPE must be at most %d characters", watchlistitem.MaxCPELen)
 		}
@@ -74,8 +78,16 @@ func itemRefusalMessage(item gen.CreateWatchlistItemBody, r *watchlistitem.Refus
 			value = item.Namespace
 		case "cpe_normalized":
 			value = item.CpeNormalized
+		case "version":
+			value = item.Version
 		}
 		return fmt.Sprintf("%s %q must not start or end with white space", r.Field, deref(value))
+	case watchlistitem.ReasonVersionUnsupported:
+		return "a version is not supported for this package's ecosystem yet: leave it out to match every version"
+	case watchlistitem.ReasonInvalidPurl:
+		return fmt.Sprintf("%q is not a package URL with a version that the server takes, such as pkg:npm/lodash@4.17.21", deref(item.Purl))
+	case watchlistitem.ReasonBesidePurl:
+		return r.Field + " does not apply beside purl, which gives the package and its version"
 	default:
 		return fmt.Sprintf("%q is not a CVE ID such as CVE-2024-3094 of at most %d characters", deref(item.CveId), watchlistitem.MaxCVEIDLen)
 	}
@@ -85,12 +97,24 @@ func itemRefusalMessage(item gen.CreateWatchlistItemBody, r *watchlistitem.Refus
 func itemLabel(item gen.CreateWatchlistItemBody) string {
 	switch item.ItemType {
 	case gen.CreateWatchlistItemBodyItemTypePackage:
-		return "package " + deref(item.Ecosystem) + "/" + deref(item.PackageName)
+		if item.Purl != nil {
+			return "package " + *item.Purl
+		}
+		return "package " + packageLabel(item.Ecosystem, item.PackageName, item.Version)
 	case gen.CreateWatchlistItemBodyItemTypeCpe:
 		return "cpe " + deref(item.CpeNormalized)
 	default:
 		return "cve " + deref(item.CveId)
 	}
+}
+
+// packageLabel is a package item in one string: ecosystem/name, and @version when it has one.
+func packageLabel(eco, name, version *string) string {
+	label := deref(eco) + "/" + deref(name)
+	if version != nil {
+		label += "@" + *version
+	}
+	return label
 }
 
 // parseCVELines reads one CVE ID per line: each trimmed and upper-cased,
@@ -147,6 +171,8 @@ type fileItem struct {
 	Namespace     *string `json:"namespace"`
 	CpeNormalized *string `json:"cpe_normalized"`
 	CveID         *string `json:"cve_id"`
+	Version       *string `json:"version"`
+	Purl          *string `json:"purl"`
 }
 
 // parseItemsFile reads a whole-list replacement with the strict decoding the
@@ -176,7 +202,8 @@ func parseItemsFile(data []byte) ([]gen.CreateWatchlistItemBody, error) {
 			return nil, &usageError{msg: where + " is null, not an item"}
 		}
 		item, err := validateItem(gen.CreateWatchlistItemBody{ItemType: gen.CreateWatchlistItemBodyItemType(f.ItemType), Ecosystem: f.Ecosystem,
-			PackageName: f.PackageName, Namespace: f.Namespace, CpeNormalized: f.CpeNormalized, CveId: f.CveID}, where)
+			PackageName: f.PackageName, Namespace: f.Namespace, CpeNormalized: f.CpeNormalized, CveId: f.CveID,
+			Version: f.Version, Purl: f.Purl}, where)
 		if err != nil {
 			return nil, err
 		}
@@ -241,4 +268,4 @@ func unpairedSurrogate(data []byte) (int, bool) {
 }
 
 // errNoItems is the refusal of an add with nothing to add.
-var errNoItems = errors.New("give at least one --cve, --package or --cpe")
+var errNoItems = errors.New("give at least one --cve, --package, --purl or --cpe")

@@ -16,6 +16,7 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/apiclient"
 	"github.com/scarson/cvert-ops/internal/apiclient/gen"
+	"github.com/scarson/cvert-ops/internal/ecosystem"
 )
 
 const (
@@ -65,6 +66,11 @@ func createdItem(w http.ResponseWriter, body string, n int) {
 	_ = json.Unmarshal([]byte(body), &item)
 	if id, ok := item["cve_id"].(string); ok {
 		item["cve_id"] = strings.ToUpper(id)
+	}
+	if purl, ok := item["purl"].(string); ok { // stored as the package it names
+		c, _ := ecosystem.FromRequestPurl(purl)
+		delete(item, "purl")
+		item["ecosystem"], item["package_name"], item["version"] = c.Ecosystem, c.Name, c.Version
 	}
 	item["id"] = fmt.Sprintf("00000000-0000-4000-b000-%012d", n)
 	item["created_at"] = "2026-12-01T00:00:00Z"
@@ -181,7 +187,7 @@ func TestWatchlistWrites(t *testing.T) {
 	t.Run("add sends each item in the order given and prints what was added", func(t *testing.T) {
 		srv := writeServer(t, func(n int, w http.ResponseWriter, _ *http.Request, body string) { createdItem(w, body, n) })
 		res := runCLI(t, srv.URL, "", "watchlists", "items", "add", testWatchlistID,
-			"--cve", "cve-2026-0001", "--package", "npm/@scope/name", "--cpe", "cpe:2.3:a:acme:widget", "--cve", "CVE-2026-0002")
+			"--cve", "cve-2026-0001", "--package", "npm/@scope/name", "--cpe", "cpe:2.3:a:acme:widget", "--cve", "CVE-2026-0002", "--purl", "pkg:npm/lodash@4.17.21")
 		if res.code != exitOK {
 			t.Fatalf("exit %d; stderr:\n%s", res.code, res.stderr)
 		}
@@ -191,6 +197,7 @@ func TestWatchlistWrites(t *testing.T) {
 			`{"ecosystem":"npm","item_type":"package","package_name":"@scope/name"}`,
 			`{"cpe_normalized":"cpe:2.3:a:acme:widget","item_type":"cpe"}`,
 			`{"cve_id":"CVE-2026-0002","item_type":"cve"}`,
+			`{"item_type":"package","purl":"pkg:npm/lodash@4.17.21"}`,
 		}
 		if len(got) != len(want) {
 			t.Fatalf("requests %+v, want %d adds", got, len(want))
@@ -201,8 +208,34 @@ func TestWatchlistWrites(t *testing.T) {
 			}
 		}
 		out := decodeAdd(t, res.stdout)
-		if len(out.Added) != 4 || len(out.AlreadyPresent) != 0 || out.Added[1]["package_name"] != "@scope/name" || out.Added[0]["id"] == nil {
-			t.Errorf("output %+v, want the four items as the server answered them", out)
+		if len(out.Added) != 5 || len(out.AlreadyPresent) != 0 || out.Added[1]["package_name"] != "@scope/name" || out.Added[0]["id"] == nil {
+			t.Errorf("output %+v, want the five items as the server answered them", out)
+		}
+	})
+
+	t.Run("add refuses a purl the server would refuse, before any request", func(t *testing.T) {
+		srv := writeServer(t, func(n int, w http.ResponseWriter, _ *http.Request, body string) { createdItem(w, body, n) })
+		for purl, message := range map[string]string{
+			"pkg:npm/lodash": "is not a package URL with a version",
+			"pkg:deb/debian/openssl@3.0.11-1?distro=debian-12": "a version is not supported for this package's ecosystem yet",
+		} {
+			res := runCLI(t, srv.URL, "", "watchlists", "items", "add", testWatchlistID, "--purl", purl)
+			if res.code != exitUsage || !strings.Contains(res.stderr, message) || len(writes(srv)) != 0 {
+				t.Errorf("%s: exit %d, %d requests, stderr %q; want a usage error saying %q", purl, res.code, len(writes(srv)), res.stderr, message)
+			}
+		}
+	})
+
+	t.Run("replace sends versions and purls as the file holds them", func(t *testing.T) {
+		srv := writeServer(t, func(_ int, w http.ResponseWriter, _ *http.Request, _ string) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"added":2,"removed":0,"unchanged":0}`))
+		})
+		file := `{"items":[{"item_type":"package","ecosystem":"npm","package_name":"lodash","version":"4.17.20"},{"item_type":"package","purl":"pkg:npm/lodash@4.17.21"}]}`
+		res := runCLI(t, srv.URL, file, "watchlists", "items", "replace", testWatchlistID, "--file", "-")
+		want := `{"items":[{"ecosystem":"npm","item_type":"package","package_name":"lodash","version":"4.17.20"},{"item_type":"package","purl":"pkg:npm/lodash@4.17.21"}]}`
+		if got := writes(srv); res.code != exitOK || len(got) != 1 || got[0].body != want {
+			t.Errorf("exit %d, requests %+v, stderr %q; want one replace of %s", res.code, got, res.stderr, want)
 		}
 	})
 

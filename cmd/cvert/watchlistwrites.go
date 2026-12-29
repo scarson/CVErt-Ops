@@ -39,12 +39,16 @@ func (inv *invocation) watchlistItemsAddCommand() *cobra.Command {
 		requested = append(requested, gen.CreateWatchlistItemBody{ItemType: gen.CreateWatchlistItemBodyItemTypeCve, CveId: &v})
 		return nil
 	})
-	fl.Func("package", "ECOSYSTEM/NAME to add, split at the first /; repeatable", func(v string) error {
+	fl.Func("package", "ECOSYSTEM/NAME to add for every version, split at the first /; repeatable", func(v string) error {
 		eco, name, ok := splitPackage(v)
 		if !ok {
 			return fmt.Errorf("give ECOSYSTEM/NAME, such as npm/@scope/name")
 		}
 		requested = append(requested, gen.CreateWatchlistItemBody{ItemType: gen.CreateWatchlistItemBodyItemTypePackage, Ecosystem: &eco, PackageName: &name})
+		return nil
+	})
+	fl.Func("purl", "a package URL with a version to add, such as pkg:npm/lodash@4.17.21, to match that version alone; repeatable", func(v string) error {
+		requested = append(requested, gen.CreateWatchlistItemBody{ItemType: gen.CreateWatchlistItemBodyItemTypePackage, Purl: &v})
 		return nil
 	})
 	fl.Func("cpe", "a CPE 2.3 prefix to add; repeatable", func(v string) error {

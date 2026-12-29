@@ -84,5 +84,8 @@ func EncodeDSLCursor(sortDate time.Time, cveID string) (string, error) {
 // Tx is the run's transaction, for the test that reads its settings.
 func (r *DigestRun) Tx() *sql.Tx { return r.tx }
 
+// ClaimAfterReads is Claim after the test ended the transaction of the reads.
+func (r *DigestRun) ClaimAfterReads(ctx context.Context) error { return r.claimAfterReads(ctx) }
+
 // DigestStatement returns the statement of q and its arguments, for tests that read its plan.
-func DigestStatement(q DigestQuery) (string, []any, error) { return digestStatement(q) }
+func DigestStatement(q DigestQuery) (string, []any, error) { return digestStatement(q, nil) }

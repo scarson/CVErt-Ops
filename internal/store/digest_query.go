@@ -6,6 +6,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	sq "github.com/Masterminds/squirrel"
@@ -85,13 +87,14 @@ LIMIT 500`
 // The cast to a number makes PostgreSQL hash the set (implementation-pitfalls.md DB-30).
 // With a bare IN it joins, and it compares every changed CVE with every ID of the set when it
 // expects few of both, as it does for a period that began after the last ANALYZE.
-func digestStatement(q DigestQuery) (string, []any, error) {
-	sentJSON, err := marshalDigestSentCVEs(q.Sent)
+//
+// versionMatches are the CVEs that match only through items with a version (see
+// digestVersionMatches); the others are matched here.
+func digestStatement(q DigestQuery, versionMatches []string) (string, []any, error) {
+	args, err := digestChangedArgs(q)
 	if err != nil {
 		return "", nil, err
 	}
-	severities := pq.Array(q.Severities)
-	args := []any{q.Since, severities, severities, sentJSON}
 
 	stmt := `SELECT ` + digestColumnsSQL + `,
        count(*) OVER () AS total_count` + digestChangedSQL + digestOrderSQL
@@ -103,8 +106,10 @@ SELECT ` + digestColumnsSQL + digestChangedSQL + `
 SELECT ` + digestColumnsSQL + `,
        count(*) OVER () AS total_count
 FROM changed
-WHERE (cve_id IN (` + matching + `))::int = 1` + digestOrderSQL
-		args = append(args, matchingArgs...)
+WHERE (cve_id IN (` + matching + `    UNION ALL
+    SELECT unnest(?::text[])
+))::int = 1` + digestOrderSQL
+		args = append(append(args, matchingArgs...), pq.Array(versionMatches))
 	}
 	stmt, err = sq.Dollar.ReplacePlaceholders(stmt)
 	if err != nil {
@@ -113,12 +118,62 @@ WHERE (cve_id IN (` + matching + `))::int = 1` + digestOrderSQL
 	return stmt, args, nil
 }
 
+// digestChangedArgs returns the arguments of digestChangedSQL.
+func digestChangedArgs(q DigestQuery) ([]any, error) {
+	sentJSON, err := marshalDigestSentCVEs(q.Sent)
+	if err != nil {
+		return nil, err
+	}
+	severities := pq.Array(q.Severities)
+	return []any{q.Since, severities, severities, sentJSON}, nil
+}
+
+// digestVersionMatches returns the CVEs a digest covers that match an item with a version of
+// its watchlists. They are found before the digest's statement runs, because its order, total
+// and limit need every match.
+func digestVersionMatches(ctx context.Context, tx *sql.Tx, q DigestQuery) ([]string, error) {
+	if len(q.WatchlistIDs) == 0 {
+		return nil, nil
+	}
+	holds := false
+	if err := queryEach(ctx, tx, sq.Expr(`SELECT EXISTS (SELECT 1 `+dsl.VersionedItemsSQL()+`)`, pq.Array(q.WatchlistIDs), q.OrgID),
+		func(rows *sql.Rows) error { return rows.Scan(&holds) }); err != nil {
+		return nil, fmt.Errorf("read whether watchlists hold versions: %w", err)
+	}
+	if !holds {
+		return nil, nil
+	}
+	args, err := digestChangedArgs(q)
+	if err != nil {
+		return nil, err
+	}
+	set, setArgs := dsl.VersionCandidateSetSQL(q.WatchlistIDs, q.OrgID)
+	var candidates []string
+	err = queryEach(ctx, tx, sq.Expr(`SELECT cve_id`+digestChangedSQL+`
+  AND cve_id IN (`+set+`)`, append(args, setArgs...)...), func(rows *sql.Rows) error {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		candidates = append(candidates, id)
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read CVEs of versioned watchlist items: %w", err)
+	}
+	matched, err := VersionMatchedCVEs(ctx, tx, q.OrgID, q.WatchlistIDs, candidates, time.Time{})
+	if err != nil {
+		return nil, err
+	}
+	return slices.Collect(maps.Keys(matched)), nil
+}
+
 // DigestCVEs returns the CVEs q selects. Uses bypass-RLS (worker context).
 // Returns up to 500 rows sorted by severity desc; each row's TotalCount is the
 // number of matching CVEs before that limit.
 func (s *Store) DigestCVEs(ctx context.Context, q DigestQuery) ([]DigestCVEsRow, error) {
 	var result []DigestCVEsRow
-	err := s.withBypassRawTx(ctx, func(tx *sql.Tx) error {
+	err := s.withBypassSnapshotTx(ctx, func(tx *sql.Tx) error {
 		var err error
 		result, err = digestCVEs(ctx, tx, q)
 		return err
@@ -126,9 +181,16 @@ func (s *Store) DigestCVEs(ctx context.Context, q DigestQuery) ([]DigestCVEsRow,
 	return result, err
 }
 
-// digestCVEs runs q's statement in tx.
+// digestCVEs runs q's statements in tx, which must keep them to one snapshot. Otherwise an item
+// that is replaced between two of them by the same package with, or without, a version is in
+// neither, and a CVE that is corrected between them is listed as it is now for a version that
+// was decided by what it was.
 func digestCVEs(ctx context.Context, tx *sql.Tx, q DigestQuery) ([]DigestCVEsRow, error) {
-	stmt, args, err := digestStatement(q)
+	versionMatches, err := digestVersionMatches(ctx, tx, q)
+	if err != nil {
+		return nil, fmt.Errorf("digest cves: %w", err)
+	}
+	stmt, args, err := digestStatement(q, versionMatches)
 	if err != nil {
 		return nil, fmt.Errorf("build digest query: %w", err)
 	}

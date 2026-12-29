@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -208,6 +209,54 @@ func TestWatchlistVersionChange_ReadForTheRulesThatUseIt(t *testing.T) {
 			t.Errorf("%d events for rule %s, want 1", n, id)
 		}
 	}
+}
+
+// TestWatchlistVersionChange_ForeignReference: a rule that holds the ID of another org's list,
+// which the API refuses to store, gets nothing from it and takes nothing from the list's org.
+func TestWatchlistVersionChange_ForeignReference(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	first := newVersionListFixture(t, ctx)
+	owner := newCVEListFixture(t, ctx, first.tdb, everyCVECondition)
+	if first.rule.ID.String() > owner.rule.ID.String() { // a pass takes the rules by ID
+		first, owner = owner, first
+	}
+	if _, _, err := first.tdb.AppStore.UpdateAlertRule(ctx, first.orgID, first.rule.ID, func(r *store.AlertRuleRow) error {
+		r.WatchlistIds = []uuid.UUID{owner.watchlist}
+		return nil
+	}); err != nil {
+		t.Fatalf("UpdateAlertRule: %v", err)
+	}
+	owner.replace(t, ctx, verWidget("1.0.0"))
+	owner.evaluateBatch(t, ctx)
+	first.assertOpen(t, ctx, "rule of another org")
+	owner.assertOpen(t, ctx, "rule of the list's org", cveVerBelow2, cveVerNoOrder, cveVerCNA)
+}
+
+// TestWatchlistVersionChange_SliceEndsAtTheRead: a read of what a list changed that uses up the
+// run's slice leaves the rule to the next run, once the run has done some work.
+func TestWatchlistVersionChange_SliceEndsAtTheRead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newVersionListFixture(t, ctx)
+	before := newCVEListFixture(t, ctx, f.tdb, everyCVECondition)
+	if f.rule.ID.String() < before.rule.ID.String() {
+		f, before = before, f
+	}
+	f.replace(t, ctx, verWidget("1.0.0"))
+	// The slice is over only because of the wait: no run without it takes nearly that long.
+	const slice = 5 * time.Second
+	hook := &statementHook{text: ") changed", nth: 1, run: func() { time.Sleep(slice) }}
+	ev := hookedEvaluator(f.hookedStore(t, ctx, hook))
+	ev.SetRunSlice(slice)
+	if more := runBatchJob(t, ev, ctx); !more || hook.nth > 0 {
+		t.Fatalf("the run continues = %t, hook %d; want it to stop after the read", more, hook.nth)
+	}
+	f.assertOpen(t, ctx, "run whose slice ended")
+	if runBatchJob(t, ev, ctx) {
+		t.Fatal("the second run did not end the pass")
+	}
+	f.assertOpen(t, ctx, "next run", cveVerBelow2, cveVerNoOrder, cveVerCNA)
 }
 
 // TestStaleEvaluation_VersionChangesBeforeTheWrite upgrades and downgrades a package between

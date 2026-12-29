@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/scarson/cvert-ops/internal/alert"
+	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/store"
 )
 
@@ -179,16 +180,22 @@ func TestWatchlistVersionInterleaving_Digest(t *testing.T) {
 			t.Errorf("%s: the digest lacks a CVE that matched throughout: %d rows", name, len(rows))
 		}
 
-		// A list that changes during every read gives no digest rather than a wrong one.
-		next, other := without, with
-		always := &statementHook{text: digestStatement, nth: 1}
-		always.run = func() {
-			f.replace(t, ctx, next)
-			next, other = other, next
-			always.nth = 1
+		// A CVE corrected during the digest is listed as it was, or not at all.
+		f.replace(t, ctx, versionItem("npm", "ver-corrected", "2.0.0"))
+		ingest := func(fixed, severity string) {
+			f.tdb.MustIngest(t, ctx, feed.CanonicalPatch{
+				CVEID: cveVerCorrected, SourceID: cveVerCorrected, Status: "Published", Severity: &severity,
+				AffectedPackages: []feed.AffectedPackage{{Ecosystem: "npm", PackageName: "ver-corrected", RangeType: "SEMVER", Introduced: "0", Fixed: fixed}},
+			}, "osv")
 		}
-		if _, err := read(f.hookedStore(t, ctx, always)); err == nil || !strings.Contains(err.Error(), "changed during each") {
-			t.Errorf("%s of a list that keeps changing: %v, want an error that says so", name, err)
+		ingest("3.0.0", "low")
+		hook = &statementHook{text: digestStatement, nth: 1, run: func() { ingest("1.0.0", "critical") }}
+		rows, err = read(f.hookedStore(t, ctx, hook))
+		if err != nil || hook.nth > 0 {
+			t.Fatalf("%s during a correction: %v, hook %d", name, err, hook.nth)
+		}
+		if len(rows) != 1 || rows[0].CveID != cveVerCorrected || rows[0].Severity.String != "low" {
+			t.Errorf("%s during a correction = %v, want %s with its severity before", name, rows, cveVerCorrected)
 		}
 	}
 }

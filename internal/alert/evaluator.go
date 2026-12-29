@@ -395,6 +395,8 @@ func (e *Evaluator) evaluateBatchPath(ctx context.Context, cfg batchConfig) erro
 				progressed = true
 				continue
 			}
+			// Reading the candidates can use up the slice too.
+			unfinished = unfinished || sliceUsed()
 		}
 		if unfinished {
 			if err := stop(rule.ID, afterCVE); err != nil {
@@ -1605,9 +1607,13 @@ type watchlistChange struct {
 // is not bound to.
 type listChanges struct {
 	since   time.Time
-	changed map[uuid.UUID]bool // the lists, of any org, with a change since then
-	read    map[uuid.UUID]listChangeRead
+	changed map[orgWatchlist]bool // the lists with a change since then
+	read    map[orgWatchlist]listChangeRead
 }
+
+// orgWatchlist names a watchlist and an org that reads it. A rule can hold the ID of another
+// org's list, which gives that rule nothing and must not change what the list's own org reads.
+type orgWatchlist struct{ orgID, watchlistID uuid.UUID }
 
 type listChangeRead struct {
 	change watchlistChange
@@ -1616,25 +1622,25 @@ type listChangeRead struct {
 
 // getListChangesSince returns the changes of every watchlist after since, with none read yet.
 func (e *Evaluator) getListChangesSince(ctx context.Context, since time.Time) (*listChanges, error) {
-	changes := &listChanges{since: since, changed: make(map[uuid.UUID]bool), read: make(map[uuid.UUID]listChangeRead)}
+	changes := &listChanges{since: since, changed: make(map[orgWatchlist]bool), read: make(map[orgWatchlist]listChangeRead)}
 	err := e.bypassTx(ctx, 0, func(tx *sql.Tx) error {
 		// Each branch has its own partial index.
 		rows, err := tx.QueryContext(ctx, `
-			SELECT watchlist_id FROM watchlist_items
+			SELECT org_id, watchlist_id FROM watchlist_items
 			WHERE item_type = 'cve' AND GREATEST(created_at, deleted_at) > $1
 			UNION
-			SELECT watchlist_id FROM watchlist_items
+			SELECT org_id, watchlist_id FROM watchlist_items
 			WHERE version IS NOT NULL AND GREATEST(created_at, deleted_at) > $1`, since)
 		if err != nil {
 			return err
 		}
 		defer rows.Close() //nolint:errcheck
 		for rows.Next() {
-			var watchlistID uuid.UUID
-			if err := rows.Scan(&watchlistID); err != nil {
+			var list orgWatchlist
+			if err := rows.Scan(&list.orgID, &list.watchlistID); err != nil {
 				return err
 			}
-			changes.changed[watchlistID] = true
+			changes.changed[list] = true
 		}
 		return rows.Err()
 	})
@@ -1653,10 +1659,11 @@ func (e *Evaluator) getListChangesSince(ctx context.Context, since time.Time) (*
 // if the list holds the package without a version too, its history must not alert (PLAN.md
 // section 9.2). An item without a version gives nothing.
 func (e *Evaluator) watchlistChangeOf(ctx context.Context, orgID, watchlistID uuid.UUID, changes *listChanges) (watchlistChange, error) {
-	if !changes.changed[watchlistID] {
+	list := orgWatchlist{orgID, watchlistID}
+	if !changes.changed[list] {
 		return watchlistChange{}, nil
 	}
-	if read, ok := changes.read[watchlistID]; ok {
+	if read, ok := changes.read[list]; ok {
 		return read.change, read.err
 	}
 	var change watchlistChange
@@ -1684,7 +1691,7 @@ func (e *Evaluator) watchlistChangeOf(ctx context.Context, orgID, watchlistID uu
 	if err != nil {
 		change, err = watchlistChange{}, fmt.Errorf("get changes of watchlist %s: %w", watchlistID, err)
 	}
-	changes.read[watchlistID] = listChangeRead{change, err}
+	changes.read[list] = listChangeRead{change, err}
 	return change, err
 }
 

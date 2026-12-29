@@ -165,11 +165,14 @@ var ErrDigestReportChanged = errors.New("the scheduled report changed during its
 // errDigestNotClaimed reports a write of a digest run that Claim did not precede.
 var errDigestNotClaimed = errors.New("digest run writes before it claimed its report")
 
-// DigestRun is one due report's digest run. Its methods run in one transaction. The CVEs
-// are read first, which can take minutes, and lock no row, so a change of the report or of
-// its org does not wait for them. Claim then locks both rows for the writes, so the delivery
-// rows and the report's advance commit together or not at all. No other run works on the
-// report until the transaction ends.
+// DigestRun is one due report's digest run, in two transactions. What the digest holds is read
+// in the first, which can take minutes. It is one snapshot, so the digest describes one state
+// of the watchlists and the CVEs, and it locks no row, so a change of the report or of its org
+// does not wait for it. Claim ends it and begins the second, which sees what was committed
+// since. Claim locks both rows for the writes, so the delivery rows and the report's advance
+// commit together or not at all. Another run passes over the report while it holds the digest
+// run lock. One that starts between the two transactions costs only its reads: one of the two
+// claims the report first, and the other's claim is refused.
 type DigestRun struct {
 	// Report is the report as read when the run started, and from Claim on the locked row.
 	Report ScheduledReportRow
@@ -177,7 +180,8 @@ type DigestRun struct {
 	// the org row is share-locked, so a suspend cannot commit before the run ends.
 	OrgSuspended bool
 	claimed      bool
-	tx           *sql.Tx
+	st           *Store
+	tx           *sql.Tx // the transaction in progress
 	q            *generated.Queries
 }
 
@@ -190,26 +194,38 @@ type DigestSkip struct {
 }
 
 // RunDueDigest calls fn with the earliest due scheduled report that skip does not pass over
-// and that no other run works on, in one bypass-RLS (worker context) transaction. The
-// transaction commits if fn returns nil and rolls back otherwise, leaving the report due.
-// Returns the report as read when the run started, or nil when none is due, together with
-// fn's error.
+// and that no other run works on, with RLS bypassed (worker context). The run's writes commit
+// if fn returns nil and roll back otherwise, leaving the report due. Returns the report as
+// read when the run started, or nil when none is due, together with fn's error.
 func (s *Store) RunDueDigest(ctx context.Context, skip []DigestSkip, fn func(*DigestRun) error) (*ScheduledReportRow, error) {
-	var ran *ScheduledReportRow
-	err := s.withBypassRawTx(ctx, func(tx *sql.Tx) error {
-		q := s.q.WithTx(tx)
-		report, err := nextDigestReport(ctx, q, skip)
-		if err != nil || report == nil {
-			return err
-		}
-		ran = report
-		suspended, err := q.GetOrgSuspended(ctx, report.OrgID)
-		if err != nil {
-			return fmt.Errorf("check org suspended: %w", err)
-		}
-		return fn(&DigestRun{Report: *report, OrgSuspended: suspended, tx: tx, q: q})
-	})
-	return ran, err
+	run := &DigestRun{st: s}
+	if err := run.begin(ctx, &snapshotTxOptions); err != nil {
+		return nil, err
+	}
+	defer func() { _ = run.tx.Rollback() }() // does nothing after the commit
+	report, err := nextDigestReport(ctx, run.q, skip)
+	if err != nil || report == nil {
+		return nil, err
+	}
+	run.Report = *report
+	run.OrgSuspended, err = run.q.GetOrgSuspended(ctx, report.OrgID)
+	if err != nil {
+		return report, fmt.Errorf("check org suspended: %w", err)
+	}
+	if err := fn(run); err != nil {
+		return report, err
+	}
+	return report, run.tx.Commit()
+}
+
+// begin begins the run's next transaction, with opts as in Store.beginBypassTx.
+func (r *DigestRun) begin(ctx context.Context, opts *sql.TxOptions) error {
+	tx, err := r.st.beginBypassTx(ctx, opts)
+	if err != nil {
+		return err
+	}
+	r.tx, r.q = tx, r.st.q.WithTx(tx)
+	return nil
 }
 
 // nextDigestReport returns the earliest due report that skip does not pass over and whose
@@ -273,11 +289,24 @@ func (s *Store) RecordDigestFailure(ctx context.Context, orgID, reportID uuid.UU
 // Claim locks the report and its org for the rest of the run, and reads both again into
 // Report and OrgSuspended. It returns ErrDigestReportChanged when the report is no longer
 // due, or when a value that decides which CVEs the digest holds has changed since the run
-// started: the run must then end without writing. It ends the long statement timeout of
-// CVEs, since from here on others wait for the run.
+// started: the run must then end without writing. The long statement timeout of CVEs ends
+// with the transaction of the reads, since from here on others wait for the run. The reads'
+// connection goes back to the pool first, so a run never holds two.
 func (r *DigestRun) Claim(ctx context.Context) error {
-	if _, err := r.tx.ExecContext(ctx, "SET LOCAL statement_timeout TO DEFAULT"); err != nil {
-		return fmt.Errorf("claim due report: %w", err)
+	if err := r.tx.Commit(); err != nil {
+		return fmt.Errorf("end digest reads: %w", err)
+	}
+	return r.claimAfterReads(ctx)
+}
+
+// claimAfterReads is Claim once the transaction of the reads has ended.
+func (r *DigestRun) claimAfterReads(ctx context.Context) error {
+	if err := r.begin(ctx, nil); err != nil {
+		return err
+	}
+	// Whether the lock is free does not matter here: only the claim decides who writes.
+	if _, err := r.q.TryLockDigestRun(ctx, r.Report.ID); err != nil {
+		return fmt.Errorf("lock digest run: %w", err)
 	}
 	report, err := r.q.ClaimDueReport(ctx, r.Report.ID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -335,7 +364,7 @@ func (r *DigestRun) DeletedWatchlists(ctx context.Context) (int, error) {
 }
 
 // CVEs returns the CVEs for this digest; see Store.DigestCVEs. The org and the watchlists
-// are the report's: q's are ignored. The statement runs under dsl.RuleQuerySettings and may
+// are the report's: q's are ignored. Each statement runs under dsl.RuleQuerySettings and may
 // take statementTimeoutMS, until Claim.
 func (r *DigestRun) CVEs(ctx context.Context, q DigestQuery, statementTimeoutMS int) ([]DigestCVEsRow, error) {
 	q.OrgID = r.Report.OrgID

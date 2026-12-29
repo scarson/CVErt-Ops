@@ -194,7 +194,7 @@ type WatchlistVersionChange struct {
 // from the org's watchlist after since concern. It reads in tx, which must have RLS bypassed.
 func WatchlistVersionChanges(ctx context.Context, tx *sql.Tx, orgID, watchlistID uuid.UUID, since time.Time) (WatchlistVersionChange, error) {
 	var change WatchlistVersionChange
-	err := queryEach(ctx, tx, sq.Expr(`SELECT DISTINCT cve_id FROM (`+dsl.ChangedVersionCandidatesSQL()+`) changed`, watchlistID, since, watchlistID, since),
+	err := queryEach(ctx, tx, sq.Expr(`SELECT DISTINCT cve_id FROM (`+dsl.ChangedVersionCandidatesSQL()+`) changed`, watchlistID, orgID, since, watchlistID, orgID, since),
 		func(rows *sql.Rows) error {
 			var cveID string
 			if err := rows.Scan(&cveID); err != nil {

@@ -110,9 +110,38 @@ func (s *Store) withBypassTx(ctx context.Context, fn func(*generated.Queries) er
 // Use for admin/cross-org squirrel queries that need a raw *sql.Tx rather than
 // sqlc-generated Queries.
 func (s *Store) withBypassRawTx(ctx context.Context, fn func(*sql.Tx) error) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	return s.withBypassRawTxOptions(ctx, nil, fn)
+}
+
+// withBypassSnapshotTx is withBypassRawTx in one snapshotTxOptions transaction, for a worker's
+// reads that must not mix states from before and after a concurrent change.
+func (s *Store) withBypassSnapshotTx(ctx context.Context, fn func(*sql.Tx) error) error {
+	return s.withBypassRawTxOptions(ctx, &snapshotTxOptions, fn)
+}
+
+// snapshotTxOptions begin a read-only transaction whose statements all see one state.
+var snapshotTxOptions = sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
+
+// beginBypassTx begins a transaction with RLS bypass enabled, with opts; nil gives the default
+// isolation level, read-write. The caller ends it.
+func (s *Store) beginBypassTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error) {
+	tx, err := s.db.BeginTx(ctx, opts)
 	if err != nil {
-		return fmt.Errorf("begin bypass raw tx: %w", err)
+		return nil, fmt.Errorf("begin bypass raw tx: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, "SET LOCAL app.bypass_rls = 'on'"); err != nil {
+		_ = tx.Rollback()
+		return nil, fmt.Errorf("set bypass_rls: %w", err)
+	}
+	return tx, nil
+}
+
+// withBypassRawTxOptions is withBypassRawTx with the transaction begun with opts, as
+// beginBypassTx does.
+func (s *Store) withBypassRawTxOptions(ctx context.Context, opts *sql.TxOptions, fn func(*sql.Tx) error) error {
+	tx, err := s.beginBypassTx(ctx, opts)
+	if err != nil {
+		return err
 	}
 	defer func() {
 		if p := recover(); p != nil {
@@ -120,10 +149,6 @@ func (s *Store) withBypassRawTx(ctx context.Context, fn func(*sql.Tx) error) err
 			panic(p)
 		}
 	}()
-	if _, err := tx.ExecContext(ctx, "SET LOCAL app.bypass_rls = 'on'"); err != nil {
-		_ = tx.Rollback()
-		return fmt.Errorf("set bypass_rls: %w", err)
-	}
 	if err := fn(tx); err != nil {
 		_ = tx.Rollback()
 		return err

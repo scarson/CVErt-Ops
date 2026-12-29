@@ -347,7 +347,7 @@ arg 23: ["PyPI"]
                     AND wi.org_id       = ?
                     AND wi.item_type    = 'package'
                     AND wi.deleted_at IS NULL
-                    AND wi.version IS NULL) AND EXISTS (
+                    AND wi.version IS NULL) AND (EXISTS (
         SELECT 1 FROM cve_affected_packages cap
         CROSS JOIN LATERAL unnest(string_to_array(':' || left(lower(cap.ecosystem), 256), ':')) WITH ORDINALITY AS covering(part, position)
         WHERE cap.cve_id = cves.cve_id
@@ -380,7 +380,15 @@ arg 23: ["PyPI"]
                         AND (wi.package_name IS NOT NULL)::int = 1
                   ) item
           )) IS TRUE
-    ))
+    ) OR cves.cve_id IN (SELECT cve_id FROM (SELECT (CASE WHEN wi.ecosystem = 'Packagist:https://packages.drupal.org/8' THEN 'Packagist' ELSE wi.ecosystem END || '/' || CASE WHEN wi.ecosystem = 'PyPI' THEN regexp_replace(lower(wi.package_name), '[-_.]+', '-', 'g') ELSE lower(wi.package_name) END) AS package_key, wi.watchlist_id
+                  FROM watchlist_items wi
+                  WHERE wi.watchlist_id = ANY(?)
+                    AND wi.org_id       = ?
+                    AND wi.item_type    = 'package'
+                    AND wi.deleted_at IS NULL
+                    AND wi.version IS NULL
+                    AND (wi.package_name IS NOT NULL)::int = 1) wanted
+    JOIN cve_cna_affected cna ON cna.package_key = wanted.package_key)))
     OR (EXISTS (SELECT 1 FROM watchlist_items wi
                   WHERE wi.watchlist_id = ANY(?)
                     AND wi.org_id       = ?
@@ -479,6 +487,8 @@ arg 24: pq.GenericArray pq.GenericArray{A:[]uuid.UUID{uuid.UUID{0x33, 0x33, 0x33
 arg 25: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22}
 arg 26: pq.GenericArray pq.GenericArray{A:[]uuid.UUID{uuid.UUID{0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33}}}
 arg 27: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22}
+arg 28: pq.GenericArray pq.GenericArray{A:[]uuid.UUID{uuid.UUID{0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33}}}
+arg 29: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22}
 === and: package, FTS, watchlist, candidates ["CVE-1" "CVE-2"]
 (cves.cve_id IN (
     SELECT cap.cve_id FROM cve_affected_packages cap
@@ -498,7 +508,7 @@ arg 27: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22
                     AND wi.org_id       = ?
                     AND wi.item_type    = 'package'
                     AND wi.deleted_at IS NULL
-                    AND wi.version IS NULL) AND EXISTS (
+                    AND wi.version IS NULL) AND (EXISTS (
         SELECT 1 FROM cve_affected_packages cap
         CROSS JOIN LATERAL unnest(string_to_array(':' || left(lower(cap.ecosystem), 256), ':')) WITH ORDINALITY AS covering(part, position)
         WHERE cap.cve_id = cves.cve_id
@@ -518,7 +528,22 @@ arg 27: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22
                   ) item
           )) IS TRUE
         OFFSET 0
-    ))
+    ) OR EXISTS (
+        SELECT 1 FROM cve_cna_affected cna
+        WHERE cna.cve_id = cves.cve_id
+          AND cna.package_key IS NOT NULL
+          AND (cna.package_key IN (
+              SELECT wanted.package_key FROM (SELECT (CASE WHEN wi.ecosystem = 'Packagist:https://packages.drupal.org/8' THEN 'Packagist' ELSE wi.ecosystem END || '/' || CASE WHEN wi.ecosystem = 'PyPI' THEN regexp_replace(lower(wi.package_name), '[-_.]+', '-', 'g') ELSE lower(wi.package_name) END) AS package_key, wi.watchlist_id
+                  FROM watchlist_items wi
+                  WHERE wi.watchlist_id = ANY(?)
+                    AND wi.org_id       = ?
+                    AND wi.item_type    = 'package'
+                    AND wi.deleted_at IS NULL
+                    AND wi.version IS NULL
+                    AND (wi.package_name IS NOT NULL)::int = 1) wanted
+          )) IS TRUE
+        OFFSET 0
+    )))
     OR (EXISTS (SELECT 1 FROM watchlist_items wi
                   WHERE wi.watchlist_id = ANY(?)
                     AND wi.org_id       = ?
@@ -605,6 +630,8 @@ arg 17: pq.GenericArray pq.GenericArray{A:[]uuid.UUID{uuid.UUID{0x33, 0x33, 0x33
 arg 18: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22}
 arg 19: pq.GenericArray pq.GenericArray{A:[]uuid.UUID{uuid.UUID{0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33}}}
 arg 20: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22}
+arg 21: pq.GenericArray pq.GenericArray{A:[]uuid.UUID{uuid.UUID{0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33}}}
+arg 22: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22}
 === or: one product, severity, KEV, candidates []
 (lower(cves.severity) = ? OR cves.cve_id IN (
     SELECT m.cve_id FROM cve_cpe_matches m
@@ -719,7 +746,7 @@ arg 12: bool true
                     AND wi.org_id       = ?
                     AND wi.item_type    = 'package'
                     AND wi.deleted_at IS NULL
-                    AND wi.version IS NULL) AND EXISTS (
+                    AND wi.version IS NULL) AND (EXISTS (
         SELECT 1 FROM cve_affected_packages cap
         CROSS JOIN LATERAL unnest(string_to_array(':' || left(lower(cap.ecosystem), 256), ':')) WITH ORDINALITY AS covering(part, position)
         WHERE cap.cve_id = cves.cve_id
@@ -752,7 +779,15 @@ arg 12: bool true
                         AND (wi.package_name IS NOT NULL)::int = 1
                   ) item
           )) IS TRUE
-    ))
+    ) OR cves.cve_id IN (SELECT cve_id FROM (SELECT (CASE WHEN wi.ecosystem = 'Packagist:https://packages.drupal.org/8' THEN 'Packagist' ELSE wi.ecosystem END || '/' || CASE WHEN wi.ecosystem = 'PyPI' THEN regexp_replace(lower(wi.package_name), '[-_.]+', '-', 'g') ELSE lower(wi.package_name) END) AS package_key, wi.watchlist_id
+                  FROM watchlist_items wi
+                  WHERE wi.watchlist_id = ANY(?)
+                    AND wi.org_id       = ?
+                    AND wi.item_type    = 'package'
+                    AND wi.deleted_at IS NULL
+                    AND wi.version IS NULL
+                    AND (wi.package_name IS NOT NULL)::int = 1) wanted
+    JOIN cve_cna_affected cna ON cna.package_key = wanted.package_key)))
     OR (EXISTS (SELECT 1 FROM watchlist_items wi
                   WHERE wi.watchlist_id = ANY(?)
                     AND wi.org_id       = ?
@@ -853,6 +888,8 @@ arg 26: pq.GenericArray pq.GenericArray{A:[]uuid.UUID{uuid.UUID{0x33, 0x33, 0x33
 arg 27: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22}
 arg 28: pq.GenericArray pq.GenericArray{A:[]uuid.UUID{uuid.UUID{0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33}}}
 arg 29: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22}
+arg 30: pq.GenericArray pq.GenericArray{A:[]uuid.UUID{uuid.UUID{0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33}}}
+arg 31: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22}
 === or: one package, negative ecosystem, CWE, watchlist, candidates ["CVE-1" "CVE-2"]
 ((NOT EXISTS (
     SELECT 1 FROM cve_affected_packages cap
@@ -876,7 +913,7 @@ arg 29: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22
                     AND wi.org_id       = ?
                     AND wi.item_type    = 'package'
                     AND wi.deleted_at IS NULL
-                    AND wi.version IS NULL) AND EXISTS (
+                    AND wi.version IS NULL) AND (EXISTS (
         SELECT 1 FROM cve_affected_packages cap
         CROSS JOIN LATERAL unnest(string_to_array(':' || left(lower(cap.ecosystem), 256), ':')) WITH ORDINALITY AS covering(part, position)
         WHERE cap.cve_id = cves.cve_id
@@ -896,7 +933,22 @@ arg 29: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22
                   ) item
           )) IS TRUE
         OFFSET 0
-    ))
+    ) OR EXISTS (
+        SELECT 1 FROM cve_cna_affected cna
+        WHERE cna.cve_id = cves.cve_id
+          AND cna.package_key IS NOT NULL
+          AND (cna.package_key IN (
+              SELECT wanted.package_key FROM (SELECT (CASE WHEN wi.ecosystem = 'Packagist:https://packages.drupal.org/8' THEN 'Packagist' ELSE wi.ecosystem END || '/' || CASE WHEN wi.ecosystem = 'PyPI' THEN regexp_replace(lower(wi.package_name), '[-_.]+', '-', 'g') ELSE lower(wi.package_name) END) AS package_key, wi.watchlist_id
+                  FROM watchlist_items wi
+                  WHERE wi.watchlist_id = ANY(?)
+                    AND wi.org_id       = ?
+                    AND wi.item_type    = 'package'
+                    AND wi.deleted_at IS NULL
+                    AND wi.version IS NULL
+                    AND (wi.package_name IS NOT NULL)::int = 1) wanted
+          )) IS TRUE
+        OFFSET 0
+    )))
     OR (EXISTS (SELECT 1 FROM watchlist_items wi
                   WHERE wi.watchlist_id = ANY(?)
                     AND wi.org_id       = ?
@@ -985,6 +1037,8 @@ arg 19: pq.GenericArray pq.GenericArray{A:[]uuid.UUID{uuid.UUID{0x33, 0x33, 0x33
 arg 20: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22}
 arg 21: pq.GenericArray pq.GenericArray{A:[]uuid.UUID{uuid.UUID{0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33}}}
 arg 22: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22}
+arg 23: pq.GenericArray pq.GenericArray{A:[]uuid.UUID{uuid.UUID{0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33}}}
+arg 24: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22}
 === or: two products, package, severity, candidates []
 (cves.cve_id IN (
     SELECT m.cve_id FROM cve_cpe_matches m

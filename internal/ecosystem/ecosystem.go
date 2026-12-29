@@ -306,6 +306,18 @@ func VersionedNames() []string {
 	return slices.Sorted(maps.Keys(versioned))
 }
 
+// IsLanguage reports whether an ecosystem names language packages, including
+// those with no version comparator. Packagist repositories can have a suffix.
+func IsLanguage(value string) bool {
+	base, _, _ := strings.Cut(value, ":")
+	switch base {
+	case "CRAN", "GHC", "Hackage", "Julia", "SwiftURL", "opam", packagist:
+		return true
+	default:
+		return TakesItemVersion(value)
+	}
+}
+
 // TakesItemVersion reports whether a watchlist item of the ecosystem can hold a version: the
 // ecosystem is a language's, and its versions can be compared. Distribution packages are left
 // out, because their items can name a distribution without a release.

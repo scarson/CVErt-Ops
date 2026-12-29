@@ -7,14 +7,16 @@ import (
 	"github.com/scarson/cvert-ops/internal/feed"
 )
 
+// Every language package counts toward coverage. The value says whether
+// that package can also receive a version assessment.
 func languageKeys(pkgs []feed.AffectedPackage) map[string]bool {
 	var keys map[string]bool
 	for _, p := range pkgs {
-		if ecosystem.TakesItemVersion(p.Ecosystem) {
+		if ecosystem.IsLanguage(p.Ecosystem) {
 			if keys == nil {
 				keys = make(map[string]bool)
 			}
-			keys[ecosystem.PackageKeyFor(p.Ecosystem, p.PackageName)] = true
+			keys[ecosystem.PackageKeyFor(p.Ecosystem, p.PackageName)] = ecosystem.TakesItemVersion(p.Ecosystem)
 		}
 	}
 	return keys
@@ -33,8 +35,8 @@ func packageStatements(rows []sourceRow, packages []feed.AffectedPackage) map[st
 		if marks == nil {
 			marks = make(map[string]string)
 		}
-		for key := range keys {
-			if marks[key] == "" || kind == otherVersions {
+		for key, versioned := range keys {
+			if versioned && (marks[key] == "" || kind == otherVersions) {
 				marks[key] = kind
 			}
 		}

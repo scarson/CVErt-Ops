@@ -1245,6 +1245,7 @@ func TestResolvePackageStatements(t *testing.T) {
 	a := feed.AffectedPackage{Ecosystem: "PyPI", PackageName: "A.b"}
 	b := feed.AffectedPackage{Ecosystem: "npm", PackageName: "other"}
 	d := feed.AffectedPackage{Ecosystem: "Ubuntu:22.04:LTS", PackageName: "other"}
+	swift := feed.AffectedPackage{Ecosystem: "SwiftURL", PackageName: "another-project"}
 	drupal := feed.AffectedPackage{Ecosystem: ecosystem.DrupalPackages, PackageName: "drupal/x"}
 	composer := feed.AffectedPackage{Ecosystem: "Packagist", PackageName: "drupal/x"}
 	other, unsupportedText := "Other versions may be affected.", "Older EOL versions were not tested."
@@ -1266,6 +1267,9 @@ func TestResolvePackageStatements(t *testing.T) {
 		{"withdrawn", []generated.CveSource{osv, makeSource(SourceGHSA, feed.CanonicalPatch{IsWithdrawn: true, DescriptionPrimary: &other, AffectedPackages: []feed.AffectedPackage{a}})}, nil},
 		{"one covers all", []generated.CveSource{record, row(SourceGHSA, "b", nil, a, b), osv}, map[string]string{"PyPI/a-b": "other", "npm/other": "other"}},
 		{"split coverage", []generated.CveSource{record, osv, ghsa}, nil},
+		{"split coverage without a Swift comparator", []generated.CveSource{record, osv, row(SourceGHSA, "s", nil, swift)}, nil},
+		{"same advisory covers both languages", []generated.CveSource{record, row(SourceGHSA, "s", nil, a, swift)}, one},
+		{"direct statement beside Swift", []generated.CveSource{row(SourceOSV, "a", &other, a), row(SourceGHSA, "s", nil, swift)}, one},
 		{"NVD", []generated.CveSource{osv, row(SourceNVD, "c", &other)}, one},
 		{"MITRE beside distribution", []generated.CveSource{record, osv, row(SourceOSV, "d", nil, d)}, one},
 		{"distribution text", []generated.CveSource{row(SourceOSV, "d", &other, d), ghsa}, nil},

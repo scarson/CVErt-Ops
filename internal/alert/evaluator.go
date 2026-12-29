@@ -944,11 +944,17 @@ func (e *Evaluator) evaluateRule(
 // matchCandidates returns the CVEs among candidateIDs that the rule matches in tx: its
 // candidate query, then its PostFilters and the versions of its watchlist items. partial is as in queryCandidates.
 func (e *Evaluator) matchCandidates(ctx context.Context, tx *sql.Tx, compiled *dsl.CompiledRule, candidateIDs []string, orgID uuid.UUID) ([]matchedCVE, bool, error) {
+	return e.matchCandidatesWith(ctx, tx, compiled, candidateIDs, orgID, confirmVersions[matchedCVE])
+}
+
+// matchCandidatesWith is matchCandidates with confirm in place of confirmVersions.
+func (e *Evaluator) matchCandidatesWith(ctx context.Context, tx *sql.Tx, compiled *dsl.CompiledRule, candidateIDs []string, orgID uuid.UUID,
+	confirm func(context.Context, *sql.Tx, *dsl.CompiledRule, []matchedCVE) ([]matchedCVE, error)) ([]matchedCVE, bool, error) {
 	candidates, partial, err := e.queryEvaluationCandidates(ctx, tx, compiled, candidateIDs, orgID)
 	if err != nil || partial {
 		return nil, partial, err
 	}
-	matched, err := confirmVersions(ctx, tx, compiled, dsl.ApplyPostFilters(candidates, compiled.PostFilters, compiled.Logic))
+	matched, err := confirm(ctx, tx, compiled, dsl.ApplyPostFilters(candidates, compiled.PostFilters, compiled.Logic))
 	return matched, false, err
 }
 
@@ -971,13 +977,49 @@ func confirmVersions[T interface{ summary() cveSummary }](ctx context.Context, t
 	return slices.DeleteFunc(candidates, func(c T) bool { return mismatches[c.summary().CVEID] }), nil
 }
 
+// confirmAndNameVersions is confirmVersions for few candidates, and names in their payloads the
+// packages with a version that match them.
+func confirmAndNameVersions(ctx context.Context, tx *sql.Tx, compiled *dsl.CompiledRule, candidates []matchedCVE) ([]matchedCVE, error) {
+	if len(candidates) == 0 || !candidates[0].HoldsVersions {
+		return candidates, nil
+	}
+	ids := make([]string, len(candidates))
+	for i, c := range candidates {
+		ids[i] = c.CVEID
+	}
+	named, mismatches, err := store.NamedVersionMatches(ctx, tx, compiled, ids)
+	if err != nil {
+		return nil, err
+	}
+	matched := slices.DeleteFunc(candidates, func(c matchedCVE) bool { return mismatches[c.CVEID] })
+	for i, c := range matched {
+		packages, ok := named[c.CVEID]
+		if !ok {
+			continue
+		}
+		var snap store.CVESnapshot
+		if err := json.Unmarshal(c.Payload, &snap); err != nil {
+			return nil, fmt.Errorf("read payload of %s: %w", c.CVEID, err)
+		}
+		snap.MatchedPackages = packages
+		if matched[i].Payload, err = json.Marshal(snap); err != nil {
+			return nil, fmt.Errorf("marshal payload of %s: %w", c.CVEID, err)
+		}
+	}
+	return matched, nil
+}
+
 // recheckOf returns the recheck with which the store judges the rule's matches again in the
 // transaction that writes their events.
 func (e *Evaluator) recheckOf(rule *store.AlertRuleRow, compiled *dsl.CompiledRule) *store.AlertRecheck {
 	return &store.AlertRecheck{
 		Rule: rule,
-		Match: func(ctx context.Context, tx *sql.Tx, cveIDs []string) ([]store.AlertEventMatch, error) {
-			matched, partial, err := e.matchCandidates(ctx, tx, compiled, cveIDs, rule.OrgID)
+		Match: func(ctx context.Context, tx *sql.Tx, cveIDs []string, namePackages bool) ([]store.AlertEventMatch, error) {
+			confirm := confirmVersions[matchedCVE]
+			if namePackages {
+				confirm = confirmAndNameVersions
+			}
+			matched, partial, err := e.matchCandidatesWith(ctx, tx, compiled, cveIDs, rule.OrgID, confirm)
 			if err != nil {
 				return nil, err
 			}

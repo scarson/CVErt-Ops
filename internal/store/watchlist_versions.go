@@ -205,8 +205,56 @@ func packagesMatching(ctx context.Context, tx *sql.Tx, orgID uuid.UUID, watchlis
 // snapshot or by a lock on their rows: if an item is replaced between two of them by the same
 // package with, or without, a version, neither statement can see an item for it.
 func VersionMismatches(ctx context.Context, tx *sql.Tx, rule *dsl.CompiledRule, cveIDs []string) (map[string]bool, error) {
+	undecided, err := matchingOnlyByVersion(ctx, tx, rule, cveIDs)
+	if err != nil {
+		return nil, err
+	}
+	matched, err := VersionMatchedCVEs(ctx, tx, rule.OrgID, rule.WatchlistIDs, undecided, time.Time{})
+	if err != nil {
+		return nil, err
+	}
 	mismatches := make(map[string]bool)
-	var undecided []string
+	for _, id := range undecided {
+		if !matched[id] {
+			mismatches[id] = true
+		}
+	}
+	return mismatches, nil
+}
+
+// NamedVersionMatches returns the packages with a version that match each of cveIDs, as a payload
+// names them, and the CVEs that VersionMismatches returns, from one reading of the versioned items.
+// The conditions of VersionMismatches apply. It decides every version for every CVE, so it is for
+// few CVEs.
+func NamedVersionMatches(ctx context.Context, tx *sql.Tx, rule *dsl.CompiledRule, cveIDs []string) (named map[string]MatchedPackages, mismatches map[string]bool, err error) {
+	named, err = packagesMatching(ctx, tx, rule.OrgID, rule.WatchlistIDs, cveIDs)
+	if err != nil {
+		return nil, nil, err
+	}
+	mismatches = make(map[string]bool)
+	var others []string
+	for _, id := range cveIDs {
+		if _, ok := named[id]; !ok {
+			others = append(others, id)
+		}
+	}
+	if len(others) == 0 {
+		return named, mismatches, nil
+	}
+	unmatched, err := matchingOnlyByVersion(ctx, tx, rule, others)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, id := range unmatched {
+		mismatches[id] = true
+	}
+	return named, mismatches, nil
+}
+
+// matchingOnlyByVersion returns those of cveIDs that match no item without a version of the
+// rule's watchlists, so that only an item with a version can match them.
+func matchingOnlyByVersion(ctx context.Context, tx *sql.Tx, rule *dsl.CompiledRule, cveIDs []string) ([]string, error) {
+	var ids []string
 	err := queryEach(ctx, tx, sq.Select("cves.cve_id").From("cves").
 		Where("cves.cve_id = ANY(?)", pq.Array(cveIDs)).
 		Where(sq.ConcatExpr("NOT ", rule.MatchesWithoutVersion())),
@@ -215,21 +263,13 @@ func VersionMismatches(ctx context.Context, tx *sql.Tx, rule *dsl.CompiledRule, 
 			if err := rows.Scan(&id); err != nil {
 				return err
 			}
-			undecided = append(undecided, id)
-			mismatches[id] = true
+			ids = append(ids, id)
 			return nil
 		})
 	if err != nil {
 		return nil, fmt.Errorf("read CVEs that need a version decision: %w", err)
 	}
-	matched, err := VersionMatchedCVEs(ctx, tx, rule.OrgID, rule.WatchlistIDs, undecided, time.Time{})
-	if err != nil {
-		return nil, err
-	}
-	for id := range matched {
-		delete(mismatches, id)
-	}
-	return mismatches, nil
+	return ids, nil
 }
 
 // WatchlistVersionChange is what a change of a watchlist's items with a version means for the

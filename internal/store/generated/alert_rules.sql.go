@@ -625,24 +625,6 @@ func (q *Queries) ResolveAlertEvent(ctx context.Context, arg ResolveAlertEventPa
 	return items, nil
 }
 
-const setAlertEventPayload = `-- name: SetAlertEventPayload :exec
-UPDATE alert_events SET fanout_payload = $1::jsonb
-WHERE id = $2 AND org_id = $3
-`
-
-type SetAlertEventPayloadParams struct {
-	FanoutPayload json.RawMessage
-	ID            uuid.UUID
-	OrgID         uuid.UUID
-}
-
-// Replaces the delivery payload that RecordAlertEvent stored for an event earlier in the same
-// transaction, which still holds the event's row.
-func (q *Queries) SetAlertEventPayload(ctx context.Context, arg SetAlertEventPayloadParams) error {
-	_, err := q.db.ExecContext(ctx, setAlertEventPayload, arg.FanoutPayload, arg.ID, arg.OrgID)
-	return err
-}
-
 const setAlertRuleStatus = `-- name: SetAlertRuleStatus :exec
 UPDATE alert_rules
 SET status     = $3,

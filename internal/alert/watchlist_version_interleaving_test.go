@@ -57,8 +57,8 @@ func hookedEvaluator(st *store.Store) *alert.Evaluator {
 	return alert.New(st.DB(), st, alert.NewRuleCache(), log, 0)
 }
 
-// The start of the statement that reads the package rows of versioned items: the statement
-// that looks for a match without a version has run before it.
+// The start of the statement that reads the package rows of versioned items. The initial
+// evaluation checks items without versions first. The delivery recheck starts with versions.
 const versionedRowsStatement = "SELECT cap.cve_id, cap.ecosystem, cap.package_name"
 
 func TestWatchlistVersionInterleaving_Activation(t *testing.T) {

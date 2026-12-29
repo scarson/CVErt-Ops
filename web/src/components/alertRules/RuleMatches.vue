@@ -141,7 +141,7 @@ function turn(page: () => void) {
                 <Badge v-if="event.suppress_delivery" variant="outline">Not sent</Badge>
               </span>
             </TableCell>
-            <TableCell v-if="hasWatchlists" class="whitespace-normal" data-testid="matched-items">
+            <TableCell v-if="hasWatchlists" class="min-w-56 whitespace-normal" data-testid="matched-items">
               <ul v-if="items.shown.length > 0" class="space-y-1">
                 <li v-for="item in items.shown" :key="item.id" class="wrap-anywhere">
                   <span class="font-mono text-sm">{{ item.label }}</span> <Badge v-if="item.unconfirmed" variant="outline">Not confirmed</Badge>

@@ -468,3 +468,19 @@ The usual cause is a CVE that no GHSA or OSV record covers yet, so the alert is 
 Recorded on 2026-12-28.
 
 *Pickable when:* any time.
+
+## 22. Version Check: Support Dates for Release Lines
+
+A version on a release line that was out of support when an advisory was published is often cleared because nobody assessed it. Where the advisory says so in its text, the version check is to answer `cannot_evaluate` (`dev/plans/2026-12-29-unassessed-version-lines-design.md`). Advisories without such a sentence need support dates, for example from endoflife.date. The design's section 5 has the measurement, the check of the source, and the open points: which publication date counts, corrected dates, the mapping of package names by hand, and evidence for more products.
+
+Sam decided on 2026-12-29 to leave this out for now. The same data could show that a version is no longer supported, which would also need a field in the API and a place in the UI.
+
+*Pickable when:* the text rule is built, and Sam approves the data source.
+
+## 23. Version Check: CPE Items on Lines That Nobody Assessed
+
+The text rule of `dev/plans/2026-12-29-unassessed-version-lines-design.md` covers packages of the language ecosystems. `/check` by CPE keeps clearing the same versions, such as Django 3.2.25. The design's section 6 has the estimate and the two open points: a CVE's CPE rows often name several products, and the lookup leaves out rows below the lowest version asked.
+
+Sam decided on 2026-12-29 to make this its own pull request.
+
+*Pickable when:* the text rule for packages is merged.

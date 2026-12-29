@@ -1,6 +1,6 @@
 # Design: versions on release lines that nobody assessed
 
-Date: 2026-12-29. Status: measured and proposed, waiting for Sam's decisions (section 8). No production code exists. File references are to `main` at `efd82c5b`.
+Date: 2026-12-29. Status: approved by Sam on 2026-12-29 with all three recommendations (section 8). Not built yet. File references are to `main` at `efd82c5b`.
 
 ## 1. The problem and the proposal
 
@@ -158,13 +158,15 @@ Until then the two ways to ask about Django 3.2.25 give different answers, and `
 - **An item's status** changes from `not_affected` to `unresolved` when such an advisory is the only thing left.
 - **The reason** is an API value. It goes into the OpenAPI document, the generated client, `cvert`, the MCP server, the SPA's types and texts, messages, `docs/agents.md` and `docs/client.md`.
 
-## 8. Decisions for Sam
+## 8. Decisions
 
 **A. Should these versions alert, at this volume?** Recommended: yes. No new match on the four applications with supported versions, and 0, 0, 3 and 31 new CVEs on the four old ones. In the sweep, all 818 matches are on lines that were out of support when the CVE was published. A false alert on a supported version stays possible: when a vendor writes such a sentence and does not mention a supported line because it is not affected, that line matches. Without alerts, `/check` and watchlists disagree, and Django 3.2.25 stays silent.
 
 **B. Leave support dates out for now?** Recommended: yes, for the reasons in section 5. The cost: Django CVEs from before the statement existed, and products that never write one, stay cleared.
 
 **C. Leave CPE items for a second pull request?** Recommended: yes, for the reasons in section 6. The cost: `/check` by CPE keeps clearing Django 3.2.25 until then.
+
+Sam approved A, B and C as recommended on 2026-12-29.
 
 ## 9. Tests
 

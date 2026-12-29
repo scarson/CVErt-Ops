@@ -11,6 +11,8 @@ func TestVersionStatement(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct{ text, want string }{
 		{"Earlier, unsupported Django series (such as 4.2.x) were not evaluated.", "unsupported"},
+		{"Earlier, unsupported Django series (e.g. 3.2.x) were not evaluated.", "unsupported"},
+		{"Older versions, i.e. below 2.0, may also be affected.", "other"},
 		{"Older, EOL versions may also be affected.", "unsupported"},
 		{"Versions that are out of support have not been investigated.", "unsupported"},
 		{"Earlier releases were not checked.", "other"},
@@ -23,6 +25,10 @@ func TestVersionStatement(t *testing.T) {
 		{"Earlier releases were safe.\nSettings were not checked.", ""},
 		{"Earlier releases\n\nSettings were not checked.", ""},
 		{"Earlier TruffleRuby versions were not tested.", ""},
+		{"Earlier TruffleRuby versions were\nnot tested.", ""},
+		{"Earlier  TruffleRuby versions were not tested.", ""},
+		{"Older versions that are out of\nsupport were not tested.", "unsupported"},
+		{"Versions that are out of\nsupport were not investigated.", "unsupported"},
 		{"MRI Ruby 3.2 reached its end of life on 2026-03-31. Earlier TruffleRuby versions were not tested.", ""},
 		{"Earlier TruffleRuby versions were not tested. Other releases may also be affected.", "other"},
 		{"There are NO other versions of wasmtime that are affected.", ""},

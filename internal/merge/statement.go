@@ -18,10 +18,11 @@ const (
 )
 
 var (
-	sentenceEnd = regexp.MustCompile(`[.!?]\s+|\n[ \t]*\r?\n`)
-	noOthers    = regexp.MustCompile(`(?i)\bno\s+(?:other|previous|prior|earlier|older)\b`)
-	unsupported = regexp.MustCompile(`(?i)` + support)
-	statement   = regexp.MustCompile(`(?is)` +
+	abbreviation = regexp.MustCompile(`(?i)\b(e\.g|i\.e)\.`)
+	sentenceEnd  = regexp.MustCompile(`[.!?]\s+|\n[ \t]*\r?\n`)
+	noOthers     = regexp.MustCompile(`(?i)\bno\s+(?:other|previous|prior|earlier|older)\b`)
+	unsupported  = regexp.MustCompile(`(?i)` + support)
+	statement    = regexp.MustCompile(`(?i)` +
 		earlier + `.{0,160}?` + releases + `.{0,120}?` + assessment + `|` +
 		releases + `.{0,60}?` + support + `.{0,60}?` + assessment + `|` +
 		earlier + `.{0,80}?` + releases + `.{0,60}?\b(?:may|might|could|are|is|likely|probably)\s+(?:also\s+)?(?:be\s+)?(?:also\s+)?(?:likely\s+)?(?:affected|vulnerable|impacted)\b`)
@@ -32,6 +33,8 @@ var (
 // A blank line separates paragraphs even without punctuation.
 func versionStatement(text string) string {
 	text = text[:min(len(text), 64<<10)]
+	// Examples and clarifications can introduce a release number mid-sentence.
+	text = abbreviation.ReplaceAllString(text, "$1")
 	kind := ""
 	for len(text) > 0 {
 		sentence := text
@@ -40,8 +43,10 @@ func versionStatement(text string) string {
 		} else {
 			text = ""
 		}
+		// A soft wrap can split a phrase such as "out of support".
+		sentence = strings.Join(strings.Fields(sentence), " ")
 		// This sentence in addressable advisories concerns the Ruby runtime.
-		if strings.EqualFold(strings.TrimSpace(strings.TrimSuffix(sentence, ".")), "Earlier TruffleRuby versions were not tested") {
+		if strings.EqualFold(strings.TrimSuffix(sentence, "."), "Earlier TruffleRuby versions were not tested") {
 			continue
 		}
 		if !statement.MatchString(sentence) || noOthers.MatchString(sentence) {

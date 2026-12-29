@@ -82,6 +82,21 @@ func TestCheckTrivy_ChecksTheSourcePackage(t *testing.T) {
 	}
 }
 
+// The server refuses such a package URL, and its answer has to reach the output: a URL
+// made valid from the source package could clear a package the report does not describe.
+func TestCheckTrivy_SendsARefusedPackageURLAsItIs(t *testing.T) {
+	const source = `"Version":"2.39.5","Release":"0+deb12u3.root.io.9","Epoch":1,"SrcName":"git","SrcVersion":"2.39.5","SrcRelease":"0+deb12u3","SrcEpoch":1`
+	for _, purl := range []string{
+		"pkg:deb/debian/git@1:2.39.5-0%2Bdeb12u3.root.io.9?distro=debian-12&epoch=0",
+		"pkg:deb/debian/git@2.39.5-0%2Bdeb12u3.root.io.9",
+	} {
+		_, sent, _ := checkTrivy(t, trivyReportOf(trivyTarget("os-pkgs", osPackage("git@2.39.5", purl, source))))
+		if len(sent) != 1 || deref(sent[0].Purl) != purl {
+			t.Errorf("sent %+v, want %s alone", sent, purl)
+		}
+	}
+}
+
 func TestCheckTrivy_CountsTheInput(t *testing.T) {
 	const q = "?arch=amd64&distro=debian-10.2"
 	long := strings.Repeat("i", 129)
@@ -146,10 +161,13 @@ func TestCheckTrivy_LeavesOutVendorBuilds(t *testing.T) {
 		osPackage("libssl1.1@1.1.1-1ubuntu2.fips.2.1~18.04.23.3", "pkg:deb/ubuntu/libssl1.1@1.1.1-1ubuntu2.fips.2.1~18.04.23.3?distro=ubuntu-18.04", `"Version":"1.1.1","Release":"1ubuntu2.fips.2.1~18.04.23.3","SrcName":"openssl","SrcVersion":"1.1.1","SrcRelease":"1ubuntu2.fips.2.1~18.04.23.3"`),
 		osPackage("linux-image-fips@5.15.0-143.153+fips1", "pkg:deb/ubuntu/linux-image-fips@5.15.0-143.153%2Bfips1?distro=ubuntu-22.04", `"Version":"5.15.0","Release":"143.153+fips1","SrcName":"linux-fips","SrcVersion":"5.15.0","SrcRelease":"143.153+fips1"`),
 		osPackage("linux-headers-4.15.0-1145-fips@4.15.0-1145.157", "pkg:deb/ubuntu/linux-headers-4.15.0-1145-fips@4.15.0-1145.157?distro=ubuntu-18.04", `"Version":"4.15.0","Release":"1145.157","SrcName":"linux-fips","SrcVersion":"4.15.0","SrcRelease":"1145.157"`),
+		osPackage("curl@7.88.1-10+deb12u5.aikido.2", "pkg:deb/debian/curl@7.88.1-10%2Bdeb12u5.aikido.2?distro=debian-12", `"Version":"7.88.1","Release":"10+deb12u5.aikido.2","SrcName":"curl","SrcVersion":"7.88.1","SrcRelease":"10+deb12u5.aikido.2"`),
+		osPackage("wget@1.21.3-1", "pkg:deb/debian/wget@1.21.3-1.aikido.2?distro=debian-12", `"Version":"1.21.3","SrcName":"wget","SrcVersion":"1.21.3","SrcRelease":"1"`),
+		osPackage("rootio-zlib@1.2.13-1", "pkg:deb/debian/rootio-zlib@1.2.13-1?distro=debian-12", `"Version":"1.2.13","Release":"1","SrcName":"rootio-zlib","SrcVersion":"1.2.13","SrcRelease":"1"`),
 		osPackage("tar@1.30-r1007", "pkg:apk/alpine/tar@1.30-r1007"+apk, `"Version":"1.30-r1007","SrcName":"tar","SrcVersion":"1.30-r1007"`),
 	}
 	res, sent, out := checkTrivy(t, trivyReportOf(trivyTarget("os-pkgs", entries...)))
-	if len(sent) != 1 || deref(sent[0].Id) != "tar@1.30-r1007" || out.InputCoverage.Skipped != 6 {
+	if len(sent) != 1 || deref(sent[0].Id) != "tar@1.30-r1007" || out.InputCoverage.Skipped != 9 {
 		t.Errorf("exit %d, sent %+v, coverage %+v; want the distribution's tar alone", res.code, sent, out.InputCoverage)
 	}
 	if !strings.Contains(res.stderr, `whose advisories do not cover it: "nginx", "libssl3", "seal-wget", "libssl1.1", "linux-image-fips"`) {

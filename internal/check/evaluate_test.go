@@ -302,6 +302,7 @@ var (
 	fipsItem   = RawItem{Ecosystem: "Ubuntu:Pro:FIPS-updates:22.04:LTS", Name: "openssl", Version: "3.0.2-0ubuntu1.10+Fips1"}
 	// fipsPlain is a FIPS build under the plain release, as a scanner's package URL gives it.
 	fipsPlain  = RawItem{Purl: "pkg:deb/ubuntu/openssl@1.1.1-1ubuntu2.fips.2.1~18.04.23.3?distro=ubuntu-18.04"}
+	rebuilt    = RawItem{Purl: "pkg:deb/debian/nginx@1.22.1-9%2Bdeb12u10.aikido.9?distro=debian-12"}
 	rhelItem   = RawItem{Ecosystem: "Red Hat:enterprise_linux:9::baseos", Name: "openssl-libs", Version: "1:3.0.7-27.el9"}
 	alpineItem = RawItem{Ecosystem: "Alpine:v3.22", Name: "openssl", Version: "3.3.2-r0"}
 	dotnetCPE  = "cpe:2.3:a:microsoft:.net:*:*:*:*:*:*:*:*"
@@ -534,6 +535,24 @@ func TestEvaluateItemStatus(t *testing.T) {
 			rows: func(r *testRows) { r.packages("Ubuntu:18.04:LTS", "openssl", pkgAt(cveA, "0", "")) },
 			want: summary{status: "affected", reason: "null", warnings: none,
 				counts: Counts{Affected: 1}, listed: []string{cveA}},
+		},
+		{
+			// Root.io numbers its own fixes after the distribution's version.
+			name: "a vendor's rebuild of a distribution's package is never cleared", raw: rebuilt,
+			rows: func(r *testRows) { r.packages("Debian:12", "nginx", pkgAt(cveA, "0", "1.22.1-9+deb12u10")) },
+			want: summary{status: "cannot_evaluate", reason: "distro_stream_incomplete", warnings: none,
+				counts: Counts{NotAffected: 1}},
+		},
+		{
+			name: "a vendor's rebuild of a distribution's package can be affected", raw: rebuilt,
+			rows: func(r *testRows) { r.packages("Debian:12", "nginx", pkgAt(cveA, "0", "")) },
+			want: summary{status: "affected", reason: "null", warnings: none,
+				counts: Counts{Affected: 1}, listed: []string{cveA}},
+		},
+		{
+			// Seal Security renames its packages, so no advisory of the distribution names one.
+			name: "a vendor's renamed package", raw: RawItem{Purl: "pkg:deb/debian/seal-wget@1.21-1?distro=debian-12"},
+			want: summary{status: "cannot_evaluate", reason: "distro_package_not_found", warnings: none},
 		},
 		{
 			name: "an Ubuntu Pro sub-stream item can be affected", raw: fipsItem,

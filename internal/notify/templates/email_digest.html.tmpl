@@ -55,7 +55,7 @@
           {{- if .InCISAKEV}}<span style="color:#fd7e14" title="CISA KEV">KEV</span>{{end}}
         </td>
       </tr>
-      <tr><td colspan="4" style="padding:4px 12px 10px;font-size:12px;color:#666;border-bottom:1px solid #eee">{{.Description}}</td></tr>
+      <tr><td colspan="4" style="padding:4px 12px 10px;font-size:12px;color:#666;border-bottom:1px solid #eee">{{if .MatchedItems}}<strong>Matched items:</strong> {{.MatchedItems}}<br>{{end}}{{.Description}}</td></tr>
       {{end}}
     </table>
 

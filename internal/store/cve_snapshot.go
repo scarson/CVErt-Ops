@@ -2,7 +2,11 @@
 // ABOUTME: NewCVESnapshot builds it from nullable CVE columns, setting each optional field only when its column is non-null.
 package store
 
-import "database/sql"
+import (
+	"database/sql"
+
+	"github.com/scarson/cvert-ops/internal/check"
+)
 
 // CVESnapshot is the alert delivery payload for a single CVE match.
 type CVESnapshot struct {
@@ -15,6 +19,33 @@ type CVESnapshot struct {
 
 	ExploitAvail bool `json:"exploit_available"`
 	InCISAKEV    bool `json:"in_cisa_kev"`
+
+	MatchedPackages
+}
+
+// MatchedPackages are the packages with a version, on the watchlists of the rule or report,
+// that match the CVE: at most maxMatchedPackages of them, those it affects first, and how many
+// there are. Both are absent when the CVE matches no item with a version.
+type MatchedPackages struct {
+	Packages []MatchedPackage `json:"matched_packages,omitempty"`
+	Total    int              `json:"matched_packages_total,omitempty"`
+}
+
+// maxMatchedPackages is the most packages a payload names for one CVE. A list can hold
+// thousands of versions of one package.
+const maxMatchedPackages = 10
+
+// MatchedPackage is a package with a version that matches a CVE. Verdict is
+// check.VerdictAffected or, with a reason, check.VerdictCannotEvaluate: the CVE names the
+// package, and whether it affects the version is not known. FixedVersion is the fix that the
+// version check gives, or empty.
+type MatchedPackage struct {
+	Ecosystem    string       `json:"ecosystem"`
+	PackageName  string       `json:"package_name"`
+	Version      string       `json:"version"`
+	Verdict      string       `json:"verdict"`
+	Reason       check.Reason `json:"reason,omitempty"`
+	FixedVersion string       `json:"fixed_version,omitempty"`
 }
 
 // NewCVESnapshot builds the delivery payload for cveID. A null severity or score leaves

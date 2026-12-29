@@ -577,6 +577,10 @@ func TestSlackMessages_StayWithinSlackLimits(t *testing.T) {
 	for i := range resolutions {
 		resolutions[i] = resolutionSnapshot{cveSnapshot: snaps[i], Reason: strings.Repeat("&", 10000)}
 	}
+	for i := range snaps {
+		snaps[i].MatchedPackages = longestMatchedPackages("&")
+		linkable[i].MatchedPackages = longestMatchedPackages("&")
+	}
 
 	cases := []struct {
 		name    string

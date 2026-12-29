@@ -11,6 +11,8 @@ import (
 	"strings"
 	"unicode/utf16"
 
+	"github.com/scarson/cvert-ops/internal/check"
+	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/textclean"
 )
 
@@ -130,6 +132,54 @@ func cveDetails(s cveSnapshot, kevMarker string) []string {
 	}
 	return details
 }
+
+// matchedItemsLabel starts the line that names a CVE's matched packages.
+const matchedItemsLabel = "Matched items: "
+
+// matchedItemsShown is the most packages a message names for one CVE.
+const matchedItemsShown = 3
+
+// Limits on the parts of a matched package's text, measured as the format measures length. One
+// package takes at most 140, and the count of the others 16.
+const (
+	matchedEcosystemMaxLen = 16
+	matchedNameMaxLen      = 60
+	matchedVersionMaxLen   = 24
+	matchedItemsMinRoom    = 160
+)
+
+// matchedItemsText names the first packages with a version that match a CVE, each with its fix
+// or a mark when the match is not confirmed, and says how many more there are. It returns ""
+// when there is none. The text is on one line, not encoded, and its length measured with runeLen
+// is at most maxLen, which must be at least matchedItemsMinRoom.
+func matchedItemsText(m store.MatchedPackages, maxLen int, runeLen func(rune) int) string {
+	part := func(s string, maxLen int) string { return cutText(textclean.OneLine(s), maxLen, runeLen) }
+	text, shown := "", 0
+	for _, p := range m.Packages[:min(len(m.Packages), matchedItemsShown)] {
+		item := part(p.Ecosystem, matchedEcosystemMaxLen) + "/" + part(p.PackageName, matchedNameMaxLen) + " " + part(p.Version, matchedVersionMaxLen)
+		switch {
+		case p.Verdict == check.VerdictCannotEvaluate:
+			item += " (not confirmed)"
+		case p.FixedVersion != "":
+			item += " (fixed in " + part(p.FixedVersion, matchedVersionMaxLen) + ")"
+		}
+		if shown > 0 {
+			item = ", " + item
+			if textLen(text+item, runeLen) > maxLen-matchedMoreMaxLen {
+				break
+			}
+		}
+		text += item
+		shown++
+	}
+	if more := max(m.Total, len(m.Packages)) - shown; more > 0 {
+		text += fmt.Sprintf(" and %d more", more)
+	}
+	return text
+}
+
+// matchedMoreMaxLen is the room that matchedItemsText keeps for the count of the others.
+const matchedMoreMaxLen = len(" and 999999 more")
 
 // notShownText returns the line that says how many of total CVEs are not among the
 // listed ones, or "" when all are.

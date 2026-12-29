@@ -255,6 +255,7 @@ func (w *Worker) executeDigestReport(ctx context.Context, run *store.DigestRun) 
 	for i, row := range content.cves {
 		snaps[i] = store.NewCVESnapshot(row.CveID, row.Severity, row.CvssV3Score, row.CvssV4Score, row.EpssScore,
 			row.DescriptionPrimary.String, row.ExploitAvailable, row.InCisaKev)
+		snaps[i].MatchedPackages = row.Matched
 	}
 	digest := digestPayload{
 		Frequency:         report.Frequency,

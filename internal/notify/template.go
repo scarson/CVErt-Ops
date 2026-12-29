@@ -21,6 +21,7 @@ type CVESummary struct {
 	ExploitAvail bool
 	InCISAKEV    bool
 	DetailURL    string
+	MatchedItems string // the packages with a version that match, unless empty
 }
 
 // AlertTemplateData is the context passed to alert email templates.
@@ -70,6 +71,10 @@ type DigestTemplateData struct {
 
 // emailCVECap is the most CVEs one alert, resolution or digest email lists (PLAN.md §12.1).
 const emailCVECap = 25
+
+// emailMatchedItemsMaxLen is the limit on the text of a CVE's matched packages in an email. It
+// has room for matchedItemsShown packages of any length.
+const emailMatchedItemsMaxLen = 500
 
 // alertTemplateData builds an alert email's template data from a delivery's payload.
 func alertTemplateData(snaps []cveSnapshot, ruleName, ruleID, externalURL string) AlertTemplateData {
@@ -147,6 +152,7 @@ func snapshotsToCVESummaries(snaps []cveSnapshot, baseURL string) []CVESummary {
 			ExploitAvail: s.ExploitAvail,
 			InCISAKEV:    s.InCISAKEV,
 			DetailURL:    detailURL,
+			MatchedItems: matchedItemsText(s.MatchedPackages, emailMatchedItemsMaxLen, utf16RuneLen),
 		}
 	}
 	return out

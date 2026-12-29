@@ -123,6 +123,12 @@ WHERE id = $1;
 -- statement that draws a feed_seq, so positions become visible in position order.
 SELECT pg_advisory_xact_lock(1178944836, hashtext(sqlc.arg(org_id)::uuid::text));
 
+-- name: SetAlertEventPayload :exec
+-- Replaces the delivery payload that RecordAlertEvent stored for an event earlier in the same
+-- transaction, which still holds the event's row.
+UPDATE alert_events SET fanout_payload = sqlc.arg(fanout_payload)::jsonb
+WHERE id = sqlc.arg(id) AND org_id = sqlc.arg(org_id);
+
 -- name: RecordAlertEvent :one
 -- Records that the rule matched the CVE at material_hash. A new key inserts an open event;
 -- a resolved event at the key reopens, keeping first_fired_at, with last_fired_at set to

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -148,5 +149,53 @@ func TestMatchedAdvisories_ManyVersionsOfOnePackage(t *testing.T) {
 	})
 	if limit := float64(versions * advisories / 4); allocs > limit {
 		t.Errorf("%.0f allocations for %d versions of a package with %d advisories, want at most %.0f", allocs, versions, advisories, limit)
+	}
+}
+
+// TestItemsByAdvisory: the affected items come first, then the others, each in item order, up
+// to the limit, and an affected item has the fix that Evaluate gives.
+func TestItemsByAdvisory(t *testing.T) {
+	t.Parallel()
+	items := parseItems(
+		RawItem{Ecosystem: "npm", Name: "widget", Version: "not a version"},
+		RawItem{Ecosystem: "npm", Name: "widget", Version: "1.1.0"},
+		RawItem{Ecosystem: "npm", Name: "other", Version: "1.0.0"},
+		RawItem{Ecosystem: "npm", Name: "widget", Version: "2.0.0"},
+		RawItem{Ecosystem: "npm", Name: "widget", Version: "1.0.0"},
+		RawItem{Ecosystem: "npm", Name: "widget", Version: "1.2.0"},
+	)
+	r := rowsFor(t, items).
+		packages("npm", "widget",
+			PackageRow{CVEID: "CVE-2026-0001", RangeType: "SEMVER", Introduced: "0", Fixed: "1.5.0"},
+			PackageRow{CVEID: "CVE-2026-0002", RangeType: "SEMVER", Introduced: "2.0.0"}).
+		packages("npm", "other", PackageRow{CVEID: "CVE-2026-0003", RangeType: "SEMVER", Introduced: "5.0.0"})
+
+	unread := ItemMatch{Item: 0, Verdict: VerdictCannotEvaluate, Reason: ReasonInvalidVersion}
+	for limit, want := range map[int]map[string]MatchingItems{
+		3: {
+			"CVE-2026-0001": {Total: 4, First: []ItemMatch{
+				{Item: 1, Verdict: VerdictAffected, FixedVersion: "1.5.0"},
+				{Item: 4, Verdict: VerdictAffected, FixedVersion: "1.5.0"},
+				{Item: 5, Verdict: VerdictAffected, FixedVersion: "1.5.0"},
+			}},
+			"CVE-2026-0002": {Total: 2, First: []ItemMatch{{Item: 3, Verdict: VerdictAffected}, unread}},
+		},
+		9: {
+			"CVE-2026-0001": {Total: 4, First: []ItemMatch{
+				{Item: 1, Verdict: VerdictAffected, FixedVersion: "1.5.0"},
+				{Item: 4, Verdict: VerdictAffected, FixedVersion: "1.5.0"},
+				{Item: 5, Verdict: VerdictAffected, FixedVersion: "1.5.0"},
+				unread,
+			}},
+			"CVE-2026-0002": {Total: 2, First: []ItemMatch{{Item: 3, Verdict: VerdictAffected}, unread}},
+		},
+	} {
+		got, err := ItemsByAdvisory(context.Background(), items, r.data, limit)
+		if err != nil {
+			t.Fatalf("ItemsByAdvisory: %v", err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("limit %d: %+v, want %+v", limit, got, want)
+		}
 	}
 }

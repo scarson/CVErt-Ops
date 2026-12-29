@@ -1,5 +1,7 @@
 # Release line assessment results
 
+The [post-review replay](2026-12-29T1158Z-assessment-astra-review.md) gives the final counts and the timing comparison against main at `2eb351bd`. This entry records the initial comparison.
+
 ## What was done
 
 Replayed the design's application, Django and product samples through the feed parsers, merge, PostgreSQL 18, versioned watchlists and check evaluator. The sample contained 4,446 distinct CVEs, 5,418 OSV advisories and 4,438 CVE Program records. The replay used the archived candidates from 2026-12-29. It did not redownload the feeds, repeat the manual judgments, or add a separate GHSA feed.

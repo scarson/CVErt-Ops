@@ -170,6 +170,7 @@ func TestIsSubStreamBuild(t *testing.T) {
 	}{
 		{"Ubuntu:18.04:LTS", "1.1.1-1ubuntu2.fips.2.1~18.04.23.3", true},
 		{"Ubuntu:Pro:22.04:LTS", "3.0.2-0ubuntu1.10+Fips1", true},
+		{"Ubuntu:22.04:LTS", "5.15.0-143.153+fips1", true},
 		{"Ubuntu:Pro:Realtime:24.04:LTS", "1.0-1", true},
 		{"Ubuntu:22.04:LTS", "3.0.2-0ubuntu1.18", false},
 		{"Ubuntu:Pro:18.04:LTS", "1.1.1-1ubuntu2.1~18.04.23+esm4", false},

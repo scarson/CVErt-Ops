@@ -15,11 +15,13 @@ import client from '@/lib/api/client'
 import type { components } from '@/lib/api/schema'
 import type { RuleStatus } from '@/lib/alertRules/status'
 import { formatDateTime } from '@/lib/dates'
-import { itemLabel } from '@/lib/watchlists'
+import { itemLabel, sameWatchlists } from '@/lib/watchlists'
 
 type AlertEvent = components['schemas']['AlertEventEntry']
 
-const props = defineProps<{ ruleId: string; ruleStatus: RuleStatus; hasWatchlists: boolean }>()
+const props = defineProps<{ ruleId: string; ruleStatus: RuleStatus; watchlistIds: string[] }>()
+
+const hasWatchlists = computed(() => props.watchlistIds.length > 0)
 
 const filterId = useId()
 const matching = ref<'' | 'true' | 'false'>('')
@@ -35,7 +37,7 @@ const { data, status, message, stale, reload, refresh } = useOrgResource(
           limit: 25,
           last_match_state: matching.value || undefined,
           cursor: cursor.value ?? undefined,
-          expand: props.hasWatchlists ? 'rule' : undefined,
+          expand: hasWatchlists.value ? 'rule' : undefined,
         },
       },
       signal,
@@ -52,12 +54,11 @@ watch(matching, () => {
   reset()
   void reload()
 })
-watch(
-  () => props.ruleStatus,
-  (_status, before) => {
-    if (before === 'activating') void refresh()
-  },
-)
+watch([() => props.ruleStatus, () => props.watchlistIds], ([, lists], [before, listsBefore]) => {
+  // The items on screen are those of the watchlists before, so they go at once.
+  if (!sameWatchlists(lists, listsBefore)) void reload()
+  else if (before === 'activating' && props.ruleStatus !== before) void refresh()
+})
 
 // A list can hold many versions of one package.
 const SHOWN_ITEMS = 3

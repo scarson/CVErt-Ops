@@ -127,6 +127,10 @@ Each result has a `status`:
 
 The item reason `distro_lists_fixes_only` comes with `unresolved` even when every advisory found was evaluated and none reports the version affected. The item is a package of a distribution whose feed records issued fixes only (Red Hat, AlmaLinux, Rocky Linux, Alpine, SUSE, openSUSE, Azure Linux, Mageia, TuxCare, openEuler, Red Hat Lightwell, and any distribution not known to record unfixed vulnerabilities). A vulnerability that such a distribution has not fixed has no record, so the check never clears an item of it. The answer still shows that no published fix is missing for the version, and a version inside an affected range still answers `affected`.
 
+An advisory with `verdict` `cannot_evaluate` and `reason` `version_not_assessed` leaves the version undecided. Its text warns that other versions went unchecked or may be affected. The package version lies below or between affected ranges, and no range bound names its release line. For a warning confined to unsupported versions, ranges must also start on at least two lines. With complete data and no affected advisory, the item is `unresolved`. The check excludes unassessed versions from `fixed_version`.
+
+Use the language package when you have its identity. For example, a check of `pkg:pypi/django@3.2.25` can report `version_not_assessed` where a CPE check of Django 3.2.25 reports `not_affected`. CPE and distribution checks do not use this rule. The check does not look up support dates. Even with complete feeds, a missing warning or an inaccurate range can leave a vulnerable version outside all reported ranges.
+
 Other members that qualify the answer:
 
 - `priority` ranks the item's affected advisories by exploitation: `kev_ransomware`, `kev`, `epss_high`, `other`, highest first. It is null when no advisory reports the version affected. It says nothing about whether the version is affected.
@@ -281,7 +285,7 @@ A package item without a `version` matches every advisory that names the package
 
 - Give the version as the ecosystem writes it, or send `{"item_type": "package", "purl": "pkg:npm/lodash@4.17.21"}`. The server stores and lists the ecosystem, name and version of the URL, not the URL. Beside `purl`, the fields `ecosystem`, `package_name`, `namespace` and `version` are refused.
 - A version is taken for npm, PyPI, Go, Maven, crates.io, RubyGems, NuGet, Hex, Pub and Packagist packages. For any other ecosystem, a Linux distribution's included, and on a CPE or CVE item it is refused with 422, never ignored. For a Linux package, use the check.
-- An advisory the check cannot evaluate matches too: "not known" is never treated as "not affected". `GET /orgs/{org_id}/alert-events?expand=rule` gives each matched item with a version a `verdict`: `affected`, or `cannot_evaluate` with a `reason`. Notifications do not say which it is.
+- An advisory the check cannot evaluate matches too. `GET /orgs/{org_id}/alert-events?expand=rule` gives each matched item with a version a `verdict` of `affected` or `cannot_evaluate` with a `reason`. An item with `version_not_assessed` can open an alert. Messages mark it “version not assessed” and other undecided matches “not confirmed”.
 - Such an event can stay open after an upgrade. An advisory known only from its CVE record (`cna_cannot_clear`) never clears a version; the event resolves when an advisory with version ranges arrives, or when the item is removed.
 - An item with a version also matches advisories that name the package only by the package URL in the CVE record. An item without one does not.
 

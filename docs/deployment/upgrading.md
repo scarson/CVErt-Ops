@@ -48,6 +48,8 @@ docker compose -f docker/compose.yml -f docker/compose.prod.yml \
 
 **If the upgrade includes migration 83** (the database is at version 82 or lower), stop every `serve` and `worker` process first in the same way. Migration 83 lets a watchlist item hold a version. A process of the earlier version takes such an item for every version of the package, and an item added while one runs can miss its first evaluation, so that no alert is sent for vulnerabilities already known.
 
+**If the upgrade includes migration 84** (the database is at version 83 or lower), stop all `serve` and `worker` processes on every host before running migrations or starting any upgraded process. Use the Compose stop command above if applicable. Earlier processes can overwrite package rows without the marks that identify unassessed versions.
+
 Then run the command below, which migrates and starts the upgraded app. Start only upgraded processes on the other hosts.
 
 ```bash
@@ -58,6 +60,8 @@ docker compose -f docker/compose.yml -f docker/compose.prod.yml \
 Migrations run automatically on startup. Of several processes that start together, one migrates and the others wait for it (`waiting for another process to finish its migrations`).
 
 If you stop the app while it migrates, it finishes the migration that is running and exits with `stopped by a signal at schema version …`; the next start applies the rest. `cvert-ops migrate` does the same. A process manager that kills the app before the migration has finished (after 90 seconds under the Compose files, and after 30 by default in Kubernetes) leaves it half done: see [A Migration That Did Not Finish](#a-migration-that-did-not-finish).
+
+After migration 84, a background job checks stored CVEs with language packages against the advisory text already in the database. It resumes after a restart and needs no feed download. If a stored advisory lacks a separate summary, a warning present only in that summary can be missed until the feed refreshes the advisory. Until it reaches a CVE, a check can still clear a version that the advisory did not assess. Watchlists with versions can receive alerts for those CVEs as the job runs. For example, a watchlist covering NetBox 3.2.9 in the design sample would gain 31 matching CVEs, 30 for Django. The number depends on your packages and rules.
 
 ### 4. Verify the Upgrade
 

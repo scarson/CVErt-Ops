@@ -168,6 +168,8 @@ func matchedItemsText(m store.MatchedPackages, maxLen int, runeLen func(rune) in
 	for _, p := range m.Packages[:min(len(m.Packages), matchedItemsShown)] {
 		item := part(p.Ecosystem, matchedEcosystemMaxLen) + "/" + part(p.PackageName, matchedNameMaxLen) + " " + part(p.Version, matchedVersionMaxLen)
 		switch {
+		case p.Verdict == check.VerdictCannotEvaluate && p.Reason == check.ReasonVersionNotAssessed:
+			item += " (version not assessed)"
 		case p.Verdict == check.VerdictCannotEvaluate:
 			item += " (not confirmed)"
 		case p.FixedVersion != "":

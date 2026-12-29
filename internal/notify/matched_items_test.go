@@ -28,6 +28,7 @@ func TestMatchedItemsText(t *testing.T) {
 	t.Parallel()
 	lodash := affectedPackage("lodash", "4.17.20", "4.17.21")
 	unsure := store.MatchedPackage{Ecosystem: "npm", PackageName: "fastify", Version: "5.0.0", Verdict: check.VerdictCannotEvaluate, Reason: "cna_cannot_clear"}
+	django := store.MatchedPackage{Ecosystem: "PyPI", PackageName: "django", Version: "3.2.25", Verdict: check.VerdictCannotEvaluate, Reason: "version_not_assessed"}
 	long := affectedPackage(strings.Repeat("n", 255), strings.Repeat("1", 256), strings.Repeat("2", 256))
 	fits := affectedPackage(strings.Repeat("n", 23), "1.0.0", "1.0.1")
 	fitsText := "npm/" + fits.PackageName + " 1.0.0 (fixed in 1.0.1)"
@@ -44,6 +45,7 @@ func TestMatchedItemsText(t *testing.T) {
 		"fix":      {store.MatchedPackages{Packages: []store.MatchedPackage{lodash}, Total: 1}, 500, "npm/lodash 4.17.20 (fixed in 4.17.21)"},
 		"no fix":   {store.MatchedPackages{Packages: []store.MatchedPackage{affectedPackage("left-pad", "1.0.0", "")}, Total: 1}, 500, "npm/left-pad 1.0.0"},
 		"unsure":   {store.MatchedPackages{Packages: []store.MatchedPackage{lodash, unsure}, Total: 2}, 500, "npm/lodash 4.17.20 (fixed in 4.17.21), npm/fastify 5.0.0 (not confirmed)"},
+		"django":   {store.MatchedPackages{Packages: []store.MatchedPackage{django}, Total: 1}, matchedItemsMinRoom, "PyPI/django 3.2.25 (version not assessed)"},
 		"many":     {store.MatchedPackages{Packages: []store.MatchedPackage{unsure, unsure, unsure, unsure}, Total: 40}, 500, strings.Repeat("npm/fastify 5.0.0 (not confirmed), ", 2) + "npm/fastify 5.0.0 (not confirmed) and 37 more"},
 		"no room":  {store.MatchedPackages{Packages: []store.MatchedPackage{lodash, long}, Total: 2}, matchedItemsMinRoom, "npm/lodash 4.17.20 (fixed in 4.17.21) and 1 more"},
 		"one line": {store.MatchedPackages{Packages: []store.MatchedPackage{affectedPackage("a\nCVE: x", "1\u202e", "")}, Total: 1}, 500, `npm/"a CVE: x" 1`},

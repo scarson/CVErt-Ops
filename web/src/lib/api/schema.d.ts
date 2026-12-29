@@ -2327,7 +2327,7 @@ export interface components {
             namespace?: string;
             /** @description For a package item: the package name as listed. */
             package_name?: string;
-            /** @description With verdict cannot_evaluate: why, as a reason value of POST /orgs/{org_id}/check, such as cna_cannot_clear. */
+            /** @description With verdict cannot_evaluate, the reason from POST /orgs/{org_id}/check, such as cna_cannot_clear or version_not_assessed. */
             reason?: string;
             /**
              * @description For a package item with a version: what POST /orgs/{org_id}/check says of the CVE and that version. cannot_evaluate means the match is not confirmed: the CVE names the package, and whether the version is affected is not known.
@@ -2802,7 +2802,7 @@ export interface components {
              * @enum {string|null}
              */
             fix_major: "same" | "different" | "unknown" | null;
-            /** @description The lowest version the advisory data no longer reports as affected; null when none is known. */
+            /** @description The lowest fix the advisory data supports, excluding versions that would get version_not_assessed. Null when none is known. */
             fixed_version: string | null;
             /** @description Whether any CVE in cve_ids is in CISA KEV; null when the record names no CVE that is held, which means not known, not false. */
             in_cisa_kev: boolean | null;
@@ -2819,10 +2819,10 @@ export interface components {
              */
             priority: "kev_ransomware" | "kev" | "epss_high" | "other" | null;
             /**
-             * @description Why the advisory could not be evaluated; null when it is affected.
+             * @description Why the advisory could not be evaluated. Null when affected. version_not_assessed means the advisory warns about other versions and its ranges omit this package's release line.
              * @enum {string|null}
              */
-            reason: "unknown_version_scheme" | "invalid_version" | "invalid_range" | "commit_ranges_only" | "no_version_bounds" | "cna_cannot_clear" | "cna_indeterminate" | "cna_name_uncertain" | "cna_product_not_mapped" | "data_incomplete" | "distro_package_not_found" | "too_many_candidates" | "too_many_ranges" | "evaluation_failed" | "sdk_version_not_comparable" | "distro_stream_incomplete" | null;
+            reason: "unknown_version_scheme" | "invalid_version" | "invalid_range" | "commit_ranges_only" | "no_version_bounds" | "version_not_assessed" | "cna_cannot_clear" | "cna_indeterminate" | "cna_name_uncertain" | "cna_product_not_mapped" | "data_incomplete" | "distro_package_not_found" | "too_many_candidates" | "too_many_ranges" | "evaluation_failed" | "sdk_version_not_comparable" | "distro_stream_incomplete" | null;
             /** @description The severity stored for the advisory; compare case-insensitively. */
             severity: string | null;
             /**
@@ -2958,7 +2958,7 @@ export interface components {
              * @description Set when an item-level rule gave the status; null when the status comes from the listed advisories, each of which carries its own reason. invalid_version: the item's own version order cannot read its version. sdk_version_not_comparable: a microsoft:.net or .net_core version numbered as an SDK (third component 100 or more, as 10.0.404); NVD and Microsoft state runtime versions, so send the runtime version (SDKs before 2.1.300 cannot be told apart). A .NET item checks the .NET runtime; ASP.NET Core is checked under its own CPE, microsoft:asp.net_core. too_many_ranges: an advisory has more ranges than the per-advisory limit. evaluation_failed: a comparison failed for an unclassified reason. data_incomplete: a feed the item depends on has not finished a full walk or has not succeeded for 7 days; it applies with no advisory too. distro_stream_incomplete: an Ubuntu stream other than a release's standard or plain Pro stream (FIPS or Realtime under Pro, NVIDIA BlueField) lists only some of its release's advisories, so its items are never cleared; the same goes for a version that names a FIPS build, such as 3.0.2-0ubuntu1.10+Fips1, under a plain stream. distro_lists_fixes_only, with status unresolved: the distribution's feed records issued fixes only (Red Hat, AlmaLinux, Rocky Linux, Alpine, SUSE, openSUSE, Azure Linux, Mageia, TuxCare, openEuler and Red Hat Lightwell, and any distribution not known to record unfixed vulnerabilities), so no published fix is missing for this version, but a vulnerability the distribution has not fixed would not appear; a version below a published fix still answers affected.
              * @enum {string|null}
              */
-            reason: "unknown_version_scheme" | "invalid_version" | "invalid_range" | "commit_ranges_only" | "no_version_bounds" | "cna_cannot_clear" | "cna_indeterminate" | "cna_name_uncertain" | "cna_product_not_mapped" | "data_incomplete" | "distro_package_not_found" | "too_many_candidates" | "too_many_ranges" | "evaluation_failed" | "sdk_version_not_comparable" | "distro_stream_incomplete" | "distro_lists_fixes_only" | null;
+            reason: "unknown_version_scheme" | "invalid_version" | "invalid_range" | "commit_ranges_only" | "no_version_bounds" | "version_not_assessed" | "cna_cannot_clear" | "cna_indeterminate" | "cna_name_uncertain" | "cna_product_not_mapped" | "data_incomplete" | "distro_package_not_found" | "too_many_candidates" | "too_many_ranges" | "evaluation_failed" | "sdk_version_not_comparable" | "distro_stream_incomplete" | "distro_lists_fixes_only" | null;
             /**
              * @description Only not_affected clears a version. affected: at least one advisory reports this version affected. not_affected: every advisory found was decided and none reports the version affected; the version is not in any analysed or CNA-named advisory held. unresolved: no advisory was established as affected, and the data leaves one or more advisories unresolved for this version; not a clean result: see each listed advisory's reason and counts.cannot_evaluate_by_reason, or the item's reason when set. cannot_evaluate: the check could not be completed for this item; see reason, or, when reason is null, the listed advisories. no_advisory_found: no matching advisory was found in the searched data, which is not a statement that the component is safe. invalid: the item could not be read; see error.
              * @enum {string}
@@ -3060,7 +3060,7 @@ export interface components {
              * @description Why the record could not be evaluated, as on a listed advisory; null unless disposition is cannot_evaluate.
              * @enum {string|null}
              */
-            reason: "unknown_version_scheme" | "invalid_version" | "invalid_range" | "commit_ranges_only" | "no_version_bounds" | "cna_cannot_clear" | "cna_indeterminate" | "cna_name_uncertain" | "cna_product_not_mapped" | "data_incomplete" | "distro_package_not_found" | "too_many_candidates" | "too_many_ranges" | "evaluation_failed" | "sdk_version_not_comparable" | "distro_stream_incomplete" | null;
+            reason: "unknown_version_scheme" | "invalid_version" | "invalid_range" | "commit_ranges_only" | "no_version_bounds" | "version_not_assessed" | "cna_cannot_clear" | "cna_indeterminate" | "cna_name_uncertain" | "cna_product_not_mapped" | "data_incomplete" | "distro_package_not_found" | "too_many_candidates" | "too_many_ranges" | "evaluation_failed" | "sdk_version_not_comparable" | "distro_stream_incomplete" | null;
         };
         CreateAPIKeyBody: {
             /**

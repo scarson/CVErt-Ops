@@ -178,6 +178,25 @@ func TestCheckPurlsPrintsTheMergedResultWithCoverage(t *testing.T) {
 	}
 }
 
+func TestCheckRecognizesVersionNotAssessed(t *testing.T) {
+	srv := checkServer(t, answering(func(_ int, _ gen.CheckItem) map[string]any {
+		result := affectedResult(nil)
+		result["status"] = "unresolved"
+		counts := result["counts"].(map[string]any)
+		counts["affected"], counts["cannot_evaluate"] = 0, 1
+		counts["cannot_evaluate_by_reason"] = map[string]int{"version_not_assessed": 1}
+		advisory := result["advisories"].([]any)[0].(map[string]any)
+		advisory["verdict"], advisory["reason"] = "cannot_evaluate", "version_not_assessed"
+		advisory["fixed_version"], advisory["fix_major"], advisory["fix_ecosystem"] = nil, nil, nil
+		advisory["matched_ranges"], advisory["matched_ranges_total"] = []any{}, 0
+		return result
+	}))
+	res := runCLI(t, srv.URL, purlLines("vulnerable"), "check")
+	if res.code != exitOK || res.stderr != "" || !strings.Contains(res.stdout, `"reason":"version_not_assessed"`) {
+		t.Errorf("exit %d, stderr %q, stdout %s", res.code, res.stderr, res.stdout)
+	}
+}
+
 func TestCheckReadsAFileAndJSONInput(t *testing.T) {
 	srv := checkServer(t, answering(byPurl))
 	file := t.TempDir() + "/items.json"

@@ -112,6 +112,19 @@ describe('RuleMatches', () => {
       expect(wrapper.text()).toContain('it is not known whether this version is affected')
     })
 
+    it('identifies the version whose release line was not assessed', async () => {
+      const django = item({
+        ecosystem: 'PyPI',
+        package_name: 'django',
+        version: '3.2.25',
+        verdict: 'cannot_evaluate',
+        reason: 'version_not_assessed',
+      })
+      mockGET.mockResolvedValue(ok({ items: [event([django])] }))
+      await mountMatches(true)
+      expect(cells()[0]!.text()).toContain('PyPI/django 3.2.25 Version not assessed')
+    })
+
     it('shows a few items of many, those that are affected first', async () => {
       const unsure = ['1.0.0', '2.0.0', '3.0.0'].map((version, i) =>
         item({ item_id: `u${i}`, version, verdict: 'cannot_evaluate' }),

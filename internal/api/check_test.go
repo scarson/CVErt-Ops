@@ -778,6 +778,19 @@ func TestOpenAPISpec_CheckTargetBounds(t *testing.T) {
 	}
 }
 
+func TestOpenAPISpec_CheckVersionNotAssessed(t *testing.T) {
+	t.Parallel()
+	spec := buildOpenAPISpec(t)
+	schemas := spec["components"].(map[string]any)["schemas"].(map[string]any)
+	for _, name := range []string{"CheckItemResult", "CheckAdvisory", "CheckTargetRecord"} {
+		props := schemas[name].(map[string]any)["properties"].(map[string]any)
+		reasons, _ := props["reason"].(map[string]any)["enum"].([]any)
+		if !slices.Contains(reasons, any("version_not_assessed")) {
+			t.Errorf("%s.reason omits version_not_assessed: %v", name, reasons)
+		}
+	}
+}
+
 // TestCheckResponseTypesMatchResults: the handler writes check.Results, and the
 // spec documents CheckResults. A value written through either must read back
 // through the other as the same JSON, so neither can gain, lose or change the

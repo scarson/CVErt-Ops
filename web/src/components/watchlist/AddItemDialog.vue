@@ -2,7 +2,7 @@
 <!-- ABOUTME: Supports ecosystem selection for packages and CPE prefix input for CPE items. -->
 
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
+import { ref, computed, useTemplateRef, watch } from 'vue'
 import { useFormSave } from '@/composables/useFormSave'
 import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import { useAuthStore } from '@/stores/auth'
@@ -26,13 +26,14 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Package, Cpu } from 'lucide-vue-next'
-import { MAX_CPE, MAX_PACKAGE_NAME } from '@/lib/textLimits'
+import { MAX_CPE, MAX_PACKAGE_NAME, MAX_PACKAGE_VERSION, isTooLong, tooLongMessage } from '@/lib/textLimits'
 
 export interface WatchlistItemEntry {
   id: string
   item_type: 'package' | 'cpe' | 'cve'
   ecosystem?: string
   package_name?: string
+  version?: string
   namespace?: string
   cpe_normalized?: string
   cve_id?: string
@@ -65,6 +66,20 @@ const ECOSYSTEMS = Object.keys(EXAMPLE_PACKAGES) as Ecosystem[]
 // The ecosystems offered whose advisories name source packages, as internal/ecosystem lists them.
 const SOURCE_PACKAGE_ECOSYSTEMS: ReadonlySet<string> = new Set<Ecosystem>(['Debian', 'Ubuntu', 'Alpine'])
 
+// The ecosystems offered that take a version, as the API lists them for an item's version.
+const VERSIONED_ECOSYSTEMS: ReadonlySet<string> = new Set<Ecosystem>([
+  'npm',
+  'PyPI',
+  'Go',
+  'Maven',
+  'crates.io',
+  'RubyGems',
+  'NuGet',
+  'Hex',
+  'Pub',
+  'Packagist',
+])
+
 const props = defineProps<{
   open: boolean
   watchlistId: string
@@ -82,10 +97,12 @@ const auth = useAuthStore()
 const itemType = ref<'package' | 'cpe'>('package')
 const ecosystem = ref<Ecosystem | ''>('')
 const packageName = ref('')
+const packageVersion = ref('')
 const cpeNormalized = ref('')
 
-const { saving, summary: error, show, save } = useFormSave({
-  locations: {},
+const { saving, errors, summary: error, show, passes, save, focusError } = useFormSave({
+  form: useTemplateRef<HTMLElement>('fields'),
+  locations: { 'body.version': 'version' },
   fallback: 'Failed to add item',
   // The items are listed by ID, a page at a time, so the item can be there and not be on screen.
   unconfirmed: () => {
@@ -96,7 +113,7 @@ const { saving, summary: error, show, save } = useFormSave({
 
 // What was typed for the other type is kept too.
 const { mayClose } = useUnsavedChanges(
-  () => props.open && [packageName.value, cpeNormalized.value].some((text) => text.trim() !== ''),
+  () => props.open && [packageName.value, packageVersion.value, cpeNormalized.value].some((text) => text.trim() !== ''),
 )
 
 const packageNamePlaceholder = computed(() =>
@@ -108,6 +125,8 @@ const packageNameHint = computed(() =>
     ? 'Enter the source package, such as openssl, not the binary libssl3.'
     : 'Enter the full name, with any npm scope or Maven group ID.',
 )
+
+const takesVersion = computed(() => VERSIONED_ECOSYSTEMS.has(ecosystem.value))
 
 const canSubmit = computed(() => {
   if (saving.value) return false
@@ -121,6 +140,7 @@ function resetForm() {
   itemType.value = 'package'
   ecosystem.value = ''
   packageName.value = ''
+  packageVersion.value = ''
   cpeNormalized.value = ''
   show({})
 }
@@ -134,15 +154,26 @@ watch(
   },
 )
 
-async function handleAdd() {
-  if (!canSubmit.value) return
+/** The version to send. One typed before the ecosystem was changed can be out of sight. */
+function sentVersion() {
+  return itemType.value === 'package' && takesVersion.value ? packageVersion.value.trim() : ''
+}
 
+function findErrors() {
+  return isTooLong(sentVersion(), MAX_PACKAGE_VERSION) ? { version: tooLongMessage(MAX_PACKAGE_VERSION) } : {}
+}
+
+async function handleAdd() {
+  if (!canSubmit.value || !passes(findErrors)) return
+
+  const version = sentVersion()
   const body =
     itemType.value === 'package'
       ? {
           item_type: 'package' as const,
           ecosystem: ecosystem.value,
           package_name: packageName.value.trim(),
+          ...(version && { version }),
         }
       : {
           item_type: 'cpe' as const,
@@ -155,7 +186,10 @@ async function handleAdd() {
       body,
     }),
   )
-  if (!item) return
+  if (!item) {
+    if (errors.value.version) await focusError()
+    return
+  }
   emit('added', item)
   emit('update:open', false)
 }
@@ -179,7 +213,7 @@ defineExpose({ selectEcosystem })
     data-testid="add-item-dialog"
     @update:open="onUpdateOpen"
   >
-    <DialogContent :show-close-button="true">
+    <DialogContent :show-close-button="true" class="max-h-[calc(100dvh-2rem)] overflow-y-auto">
       <DialogHeader>
         <DialogTitle>Add Item</DialogTitle>
         <DialogDescription>
@@ -187,7 +221,7 @@ defineExpose({ selectEcosystem })
         </DialogDescription>
       </DialogHeader>
 
-      <div class="space-y-4 py-2">
+      <div ref="fields" class="space-y-4 py-2">
         <!-- Item type selector -->
         <div class="space-y-2">
           <Label>Item Type</Label>
@@ -197,6 +231,7 @@ defineExpose({ selectEcosystem })
               :variant="itemType === 'package' ? 'default' : 'outline'"
               size="sm"
               type="button"
+              :disabled="saving"
               @click="itemType = 'package'"
             >
               <Package class="mr-1 size-4" aria-hidden="true" />
@@ -207,6 +242,7 @@ defineExpose({ selectEcosystem })
               :variant="itemType === 'cpe' ? 'default' : 'outline'"
               size="sm"
               type="button"
+              :disabled="saving"
               @click="itemType = 'cpe'"
             >
               <Cpu class="mr-1 size-4" aria-hidden="true" />
@@ -221,6 +257,7 @@ defineExpose({ selectEcosystem })
             <Label for="add-item-ecosystem">Ecosystem</Label>
             <Select
               :model-value="ecosystem"
+              :disabled="saving"
               @update:model-value="selectEcosystem"
             >
               <SelectTrigger id="add-item-ecosystem" data-testid="ecosystem-select-trigger">
@@ -255,6 +292,34 @@ defineExpose({ selectEcosystem })
             />
             <p id="add-item-package-name-hint" class="text-muted-foreground text-xs">
               {{ packageNameHint }}
+            </p>
+          </div>
+
+          <div v-if="takesVersion" class="space-y-2">
+            <Label for="add-item-package-version">Version (optional)</Label>
+            <Input
+              id="add-item-package-version"
+              v-model="packageVersion"
+              data-testid="package-version-input"
+              :disabled="saving"
+              :aria-invalid="!!errors.version || undefined"
+              :aria-describedby="
+                errors.version
+                  ? 'add-item-package-version-hint add-item-package-version-error'
+                  : 'add-item-package-version-hint'
+              "
+            />
+            <p
+              v-if="errors.version"
+              id="add-item-package-version-error"
+              class="text-destructive text-sm"
+              role="alert"
+            >
+              {{ errors.version }}
+            </p>
+            <p id="add-item-package-version-hint" class="text-muted-foreground text-xs">
+              The version you use, as {{ ecosystem }} writes it. The item then matches only CVEs that affect it or that
+              do not say clearly whether they do. Leave empty to match every version.
             </p>
           </div>
         </template>

@@ -1,4 +1,4 @@
-// ABOUTME: Loads the watchlists of an organization, for choosing among them and for their names.
+// ABOUTME: Loads the watchlists of an organization, for choosing among them and for their names, and names their items.
 // ABOUTME: The API lists them in pages of at most 20, and a load stops at a number of pages.
 
 import type { ApiResult } from '@/composables/useOrgResource'
@@ -44,6 +44,21 @@ export async function loadWatchlists(
       return { data: { watchlists, complete: !cursor }, response: result.response }
     }
   }
+}
+
+/** Names a watchlist item by what it matches. */
+export function itemLabel(item: {
+  item_type: 'package' | 'cpe' | 'cve'
+  ecosystem?: string
+  package_name?: string
+  version?: string
+  cpe?: string
+  cve_id?: string
+}): string {
+  if (item.item_type === 'package') {
+    return `${item.ecosystem}/${item.package_name}${item.version ? ` ${item.version}` : ''}`
+  }
+  return (item.item_type === 'cve' ? item.cve_id : item.cpe) ?? ''
 }
 
 /** Whether two selections hold the same watchlists, in any order. */

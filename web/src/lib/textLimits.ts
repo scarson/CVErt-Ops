@@ -4,6 +4,7 @@
 export const MAX_DESCRIPTION = 1000
 export const MAX_SEARCH = 1000
 export const MAX_PACKAGE_NAME = 255
+export const MAX_PACKAGE_VERSION = 256
 export const MAX_CPE = 512
 export const MAX_URL = 2048
 export const MAX_CLIENT_ID = 255

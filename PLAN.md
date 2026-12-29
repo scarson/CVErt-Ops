@@ -2100,7 +2100,7 @@ All numbered phases are complete. The record of each is in `dev/implementation-l
 - **Built, not yet checked against the real service:** Teams messages not yet checked in a real tenant (§11.1; the checks are listed in `dev/plans/2026-12-22-teams-channels-and-digests-plan.md`, Task 3.5).
 - **Built, measured only on synthetic data:** the CVE query of digests limited to watchlists (§12.1; what to measure on a kept full ingest is in the same plan, Task 5.5).
 - **Planned and not built:** AI digest summaries; CWE dictionary ingestion (§8.2); `import-bulk` (§17.1); CVE annotations and assignment, watchlist templates (§19.5); org deletion and ownership transfer; a session list and per-device sign-out; ecosystem-aware CVSS precedence (§5.1); CVSS and EPSS search filters (§8.1); SAML and WebAuthn; custom notification templates; tracing; exports and billing; the SPA pages that §20.2 lists as not built.
-- **Recorded, not scheduled:** recognizing patched builds from backport vendors in the version check, an agent skill that judges whether a warning is reachable in the user's code, and the later slices of versions on watchlist items: filling a list from a software list, Linux packages, CPE products, and the version in the SPA and in messages (`dev/deferred-features.md` §18 to §20).
+- **Recorded, not scheduled:** recognizing patched builds from backport vendors in the version check, an agent skill that judges whether a warning is reachable in the user's code, and the later slices of versions on watchlist items: filling a list from a software list, Linux packages, CPE products, and the version in messages (`dev/deferred-features.md` §18 to §20).
 
 ### 18.1 Worker Architecture (Decision)
 
@@ -2596,8 +2596,8 @@ The frontend was deferred until the API stabilized; these were the open decision
 ### 20.2 Pages
 Built (routes in `web/src/router/index.ts` and, for the organization pages from alert rules on, `web/src/router/areas/`; the design of those pages is `dev/plans/2026-12-22-spa-admin-pages-design.md`):
 - **Public:** login (with MFA steps), register, invitation, forgot and reset password, verify email (which also sends a signed-in user another verification email)
-- **Signed in:** create org, CVE search, CVE detail (scores, affected packages and ranges, fix status by distribution (§9.4), source comparison), watchlists and watchlist detail, members, groups, account (email address and whether it is verified, password, MFA enrolment and methods)
-- **Alert rules:** list with a status filter; detail with the conditions, the bound channels, the matches (alert events), and activate or disable; an editor with a condition builder, a JSON view and a preview (the dry run with look-back, §10.6)
+- **Signed in:** create org, CVE search, CVE detail (scores, affected packages and ranges, fix status by distribution (§9.4), source comparison), watchlists and watchlist detail (items with their versions), members, groups, account (email address and whether it is verified, password, MFA enrolment and methods)
+- **Alert rules:** list with a status filter; detail with the conditions, the bound channels, the matches (alert events, with the watchlist items that match now and a mark on those whose version is not confirmed), and activate or disable; an editor with a condition builder, a JSON view and a preview (the dry run with look-back, §10.6)
 - **Saved searches:** list with a visibility filter, detail with the results, editor with the same condition builder
 - **Reports:** list, and detail with the schedule, next and last run, watchlists and bound channels; a form for all settings but the channels
 - **Notification channels:** list; detail with the settings, how to verify a signature (§11.3), secret rotation, a test, and the channel's deliveries; and a delivery log for the org that shows each payload and sends a failed delivery again

@@ -196,6 +196,146 @@ describe('AddItemDialog', () => {
     )
   })
 
+  describe('version', () => {
+    async function fill(ecosystem: string, version: string) {
+      await mountDialog()
+      await flushPromises()
+      await selectEcosystem(ecosystem)
+      await setInputValue('package-name-input', 'lodash')
+      await setInputValue('package-version-input', version)
+      await flushPromises()
+    }
+    const sentBody = () => (mockPOST.mock.calls[0]![1] as { body: unknown }).body
+
+    it('is optional, and the field says what it does', async () => {
+      mockAddSuccess()
+      await fill('npm', '  ')
+      const input = findTestId('package-version-input') as HTMLInputElement
+      const hint = document.getElementById(input.getAttribute('aria-describedby')!)!.textContent
+      expect(hint).toContain('Leave empty to match every version')
+
+      await clickTestId('add-item-btn')
+      await flushPromises()
+      expect(sentBody()).toEqual({ item_type: 'package', ecosystem: 'npm', package_name: 'lodash' })
+    })
+
+    // The ecosystems for which the API documents a version.
+    it.each([
+      'npm',
+      'PyPI',
+      'Go',
+      'Maven',
+      'crates.io',
+      'RubyGems',
+      'NuGet',
+      'Hex',
+      'Pub',
+      'Packagist',
+    ])('is sent for %s without surrounding space', async (ecosystem) => {
+      mockAddSuccess(makePackageItem({ ecosystem, version: '4.17.20' }))
+      await fill(ecosystem, ' 4.17.20 ')
+      await clickTestId('add-item-btn')
+      await flushPromises()
+      expect(sentBody()).toEqual({
+        item_type: 'package',
+        ecosystem,
+        package_name: 'lodash',
+        version: '4.17.20',
+      })
+    })
+
+    const versionInput = () => findTestId('package-version-input') as HTMLInputElement
+    const describedBy = () =>
+      versionInput()
+        .getAttribute('aria-describedby')!
+        .split(' ')
+        .map((id) => document.getElementById(id)?.textContent)
+        .join(' ')
+
+    // An input that stops at a limit would send another version than the pasted one.
+    it('is refused at the field when it is too long, and never cut', async () => {
+      await fill('npm', '1'.repeat(257))
+      expect(versionInput().maxLength).toBe(-1)
+      await clickTestId('add-item-btn')
+      await flushPromises()
+      expect(mockPOST).not.toHaveBeenCalled()
+      expect(versionInput().getAttribute('aria-invalid')).toBe('true')
+      expect(describedBy()).toContain('Use at most 256 characters.')
+      expect(document.activeElement).toBe(versionInput())
+
+      // The server counts characters, not the two units that each of these takes here.
+      mockAddSuccess()
+      await setInputValue('package-version-input', '😀'.repeat(256))
+      await flushPromises()
+      expect(describedBy()).not.toContain('Use at most')
+      await clickTestId('add-item-btn')
+      await flushPromises()
+      expect(sentBody()).toMatchObject({ version: '😀'.repeat(256) })
+    })
+
+    it('shows what the server says of it at the field', async () => {
+      mockAddValidationError({ message: 'version must not hold control characters', location: 'body.version' })
+      await fill('npm', '1.0')
+      await clickTestId('add-item-btn')
+      await flushPromises()
+      expect(versionInput().getAttribute('aria-invalid')).toBe('true')
+      expect(describedBy()).toContain('version must not hold control characters')
+      expect(findTestId('add-item-error')).toBeNull()
+      expect(document.activeElement).toBe(versionInput())
+    })
+
+    // The answer can be about the version, whose field another type or ecosystem would hide.
+    it('stays in sight while it is being sent', async () => {
+      let answer!: (result: unknown) => void
+      mockPOST.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+      await fill('npm', '1.0')
+      const choices = ['item-type-package', 'item-type-cpe', 'ecosystem-select-trigger']
+      const disabled = () => choices.map((id) => (findTestId(id) as HTMLButtonElement).disabled)
+      expect(disabled()).toEqual([false, false, false])
+      await clickTestId('add-item-btn')
+      expect(disabled()).toEqual([true, true, true])
+      answer(problem(500, undefined, 'internal error'))
+      await flushPromises()
+      expect(disabled()).toEqual([false, false, false])
+    })
+
+    it('is not marked as wrong when the request fails', async () => {
+      mockPOST.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      await fill('npm', '')
+      await clickTestId('add-item-btn')
+      await flushPromises()
+      expect(findTestId('add-item-error')).not.toBeNull()
+      expect(versionInput().getAttribute('aria-invalid')).toBeNull()
+    })
+
+    // The server refuses a version on these.
+    it.each(['Debian', 'Ubuntu', 'Alpine', 'Red Hat', 'SwiftURL'])('is not offered and not sent on %s', async (ecosystem) => {
+      mockAddSuccess()
+      await fill('npm', '4.17.20')
+      await selectEcosystem(ecosystem)
+      expect(findTestId('package-version-input')).toBeNull()
+
+      await clickTestId('add-item-btn')
+      await flushPromises()
+      expect(sentBody()).toEqual({ item_type: 'package', ecosystem, package_name: 'lodash' })
+    })
+
+    it('is not offered before an ecosystem is chosen', async () => {
+      await mountDialog()
+      await flushPromises()
+      expect(findTestId('package-version-input')).toBeNull()
+    })
+
+    it('is empty when the dialog opens again', async () => {
+      await fill('npm', '4.17.20')
+      await wrapper.setProps({ open: false })
+      await wrapper.setProps({ open: true })
+      await flushPromises()
+      await selectEcosystem('npm')
+      expect((findTestId('package-version-input') as HTMLInputElement).value).toBe('')
+    })
+  })
+
   it('shows CPE field when CPE type is selected', async () => {
     await mountDialog()
     await flushPromises()

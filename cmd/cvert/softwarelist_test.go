@@ -79,6 +79,9 @@ func TestReplaceFromScan_SendsEveryPackage(t *testing.T) {
 		{"packages whose labels are alike", "--trivy", `{"SchemaVersion":2,"Results":[{"Class":"lang-pkgs","Packages":[
 			{"Identifier":{"PURL":"pkg:maven/org.example/a%40b@1"}},{"Identifier":{"PURL":"pkg:maven/org.example/a@b%401"}}]}]}`,
 			[]string{"Maven/org.example:a@b@1", "Maven/org.example:a@b@1"}},
+		{"one package under two package URLs", "--trivy", `{"SchemaVersion":2,"Results":[{"Class":"lang-pkgs","Packages":[
+			{"Identifier":{"PURL":"pkg:npm/a@1.0.0?file_path=one"}},{"Identifier":{"PURL":"pkg:npm/a@1.0.0?file_path=two"}}]}]}`,
+			[]string{"npm/a@1.0.0"}},
 		{"nested components and the described one", "--cyclonedx", `{"bomFormat":"CycloneDX","specVersion":"1.5",
 			"metadata":{"component":{"type":"application","name":"shop","purl":"pkg:npm/shop@1.0.0","components":[{"type":"library","name":"m","purl":"pkg:npm/m@1.0.0"}]}},
 			"components":[{"type":"library","name":"a","purl":"pkg:npm/a@1.0.0","components":[{"type":"library","name":"b","purl":"pkg:npm/b@1.0.0"}]}]}`,
@@ -132,7 +135,7 @@ func TestReplaceFromScan_SaysWhatIsLeftOut(t *testing.T) {
 			}
 			for _, want := range []string{
 				"3 packages are left out, because a watchlist takes no version for this type yet: deb (2), rpm (1)",
-				`2 packages are left out, because the package URL is not one of a public package with a version: "pkg:npm/unversioned", "pkg:npm/private@1.0.0?…"`,
+				`2 packages are left out, because the package URL has no version, or a part that a watchlist does not take: "pkg:npm/unversioned", "pkg:npm/private@1.0.0?…"`,
 				`1 package is left out, because the input gives no package URL: "vendored\x1b[2J"`,
 			} {
 				if !strings.Contains(res.stderr, want) {
@@ -141,6 +144,22 @@ func TestReplaceFromScan_SaysWhatIsLeftOut(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("versions of one package are counted each", func(t *testing.T) {
+		res, _ := replaceFrom(t, "--cyclonedx", `{"bomFormat":"CycloneDX","components":[{"type":"library","name":"a","purl":"pkg:npm/a@1.0.0"},
+			{"type":"library","name":"b","version":"1","purl":"pkg:npm/b"},{"type":"library","name":"b","version":"2","purl":"pkg:npm/b"}]}`)
+		if !strings.Contains(res.stderr, "2 packages are left out") {
+			t.Errorf("stderr %q", res.stderr)
+		}
+	})
+
+	t.Run("a long type is cut", func(t *testing.T) {
+		res, _ := replaceFrom(t, "--trivy", `{"SchemaVersion":2,"Results":[{"Class":"lang-pkgs","Packages":[{"Identifier":{"PURL":"pkg:npm/a@1.0.0"}},
+			{"Identifier":{"PURL":"pkg:`+strings.Repeat("x", 4096)+`/a@1"}}]}]}`)
+		if !strings.Contains(res.stderr, "1 package is left out") || len(res.stderr) > 500 {
+			t.Errorf("stderr (%d bytes) %q", len(res.stderr), res.stderr)
+		}
+	})
 
 	t.Run("many names are cut", func(t *testing.T) {
 		pkgs := []string{`{"Identifier":{"PURL":"pkg:npm/lodash@4.17.20"}}`}
@@ -161,6 +180,7 @@ func TestReplaceFromScan_NotesHoldNoCredential(t *testing.T) {
 	}
 	for name, component := range map[string]string{
 		"a URL as the name":             `{"type":"library","name":"https://user:hunter2@example.org/pkg"}`,
+		"a URL without a scheme":        `{"type":"library","name":"//user:hunter2@example.org/lib"}`,
 		"a URL as the package URL":      `{"type":"library","name":"b","purl":"https://user:hunter2@example.org/pkg"}`,
 		"a package URL as the name":     `{"type":"library","name":"pkg:npm/b?repository_url=https://user:hunter2@example.org"}`,
 		"the key where the name is cut": `{"type":"library","name":"` + strings.Repeat("n", maxNamedPackageLen-len(testKey)+1) + testKey + `"}`,
@@ -218,21 +238,32 @@ func TestReplaceFromScan_RefusalsSendNothing(t *testing.T) {
 		"a language target without its packages": {"--trivy", `{"SchemaVersion":2,"Results":[
 			{"Class":"lang-pkgs","Target":"a","Packages":[{"Identifier":{"PURL":"pkg:npm/a@1.0.0"}}]},
 			{"Class":"lang-pkgs","Target":"b"}]}`, "--list-all-pkgs", nil},
-		"a null Trivy result":   {"--trivy", `{"SchemaVersion":2,"Results":[null]}`, "null", []string{"--allow-empty"}},
-		"a null Trivy package":  {"--trivy", `{"SchemaVersion":2,"Results":[{"Class":"lang-pkgs","Packages":[{"Identifier":{"PURL":"pkg:npm/a@1.0.0"}},null]}]}`, "null", nil},
-		"a null component":      {"--cyclonedx", `{"bomFormat":"CycloneDX","components":[{"type":"library","name":"a","purl":"pkg:npm/a@1.0.0"},null]}`, "null", nil},
-		"no component list":     {"--cyclonedx", `{"bomFormat":"CycloneDX","metadata":{"component":{"type":"application","name":"a","purl":"pkg:npm/a@1.0.0"}}}`, "components", []string{"--allow-empty"}},
-		"a null component list": {"--cyclonedx", `{"bomFormat":"CycloneDX","components":null}`, "components", []string{"--allow-empty"}},
-		"another Trivy schema":  {"--trivy", `{"SchemaVersion":3,"Results":[]}`, "SchemaVersion 2", []string{"--allow-empty"}},
-		"a Kubernetes report":   {"--trivy", `{"ClusterName":"c","Resources":[]}`, "SchemaVersion 2", []string{"--allow-empty"}},
-		"SPDX":                  {"--cyclonedx", `{"spdxVersion":"SPDX-2.3","packages":[]}`, "CycloneDX", []string{"--allow-empty"}},
-		"CycloneDX XML":         {"--cyclonedx", `<?xml version="1.0"?><bom/>`, "JSON", []string{"--allow-empty"}},
-		"no input":              {"--trivy", ``, "JSON", []string{"--allow-empty"}},
-		"a cut file":            {"--cyclonedx", cdx[:len(cdx)-2], "JSON", nil},
-		"two documents":         {"--cyclonedx", cdx + cdx, "JSON", nil},
-		"UTF-16":                {"--trivy", "\xff\xfe{\x00}\x00", "UTF-8", nil},
-		"beside --file":         {"--trivy", `{"SchemaVersion":2}`, "exactly one of", []string{"--file", "a.json"}},
-		"a second --trivy":      {"--trivy", `{"SchemaVersion":2}`, "more than once", []string{"--trivy", "b.json"}},
+		"a vulnerable system target without its packages": {"--trivy", `{"SchemaVersion":2,"Results":[
+			{"Class":"lang-pkgs","Packages":[{"Identifier":{"PURL":"pkg:npm/a@1.0.0"}}]},
+			{"Class":"os-pkgs","Vulnerabilities":[{"PkgName":"b"}]}]}`, "--list-all-pkgs", nil},
+		"a system target with only a suppressed vulnerability": {"--trivy", `{"SchemaVersion":2,"Results":[
+			{"Class":"lang-pkgs","Packages":[{"Identifier":{"PURL":"pkg:npm/a@1.0.0"}}]},
+			{"Class":"os-pkgs","ExperimentalModifiedFindings":[{"Type":"vulnerability"}]}]}`, "--list-all-pkgs", nil},
+		"a null Trivy result list":  {"--trivy", `{"SchemaVersion":2,"Results":null}`, "null", []string{"--allow-empty"}},
+		"a null Trivy package list": {"--trivy", `{"SchemaVersion":2,"Results":[{"Class":"os-pkgs","Packages":null}]}`, "null", []string{"--allow-empty"}},
+		"a null nested component list": {"--cyclonedx", `{"bomFormat":"CycloneDX","components":[{"type":"library","name":"a","purl":"pkg:npm/a@1.0.0"},
+			{"type":"application","name":"b","components":null}]}`, "null", nil},
+		"a component without a type": {"--cyclonedx", `{"bomFormat":"CycloneDX","components":[{"type":"library","name":"a","purl":"pkg:npm/a@1.0.0"},{"name":"b"}]}`, "type", nil},
+		"a null Trivy result":        {"--trivy", `{"SchemaVersion":2,"Results":[null]}`, "null", []string{"--allow-empty"}},
+		"a null Trivy package":       {"--trivy", `{"SchemaVersion":2,"Results":[{"Class":"lang-pkgs","Packages":[{"Identifier":{"PURL":"pkg:npm/a@1.0.0"}},null]}]}`, "null", nil},
+		"a null component":           {"--cyclonedx", `{"bomFormat":"CycloneDX","components":[{"type":"library","name":"a","purl":"pkg:npm/a@1.0.0"},null]}`, "null", nil},
+		"no component list":          {"--cyclonedx", `{"bomFormat":"CycloneDX","metadata":{"component":{"type":"application","name":"a","purl":"pkg:npm/a@1.0.0"}}}`, "components", []string{"--allow-empty"}},
+		"a null component list":      {"--cyclonedx", `{"bomFormat":"CycloneDX","components":null}`, "components", []string{"--allow-empty"}},
+		"another Trivy schema":       {"--trivy", `{"SchemaVersion":3,"Results":[]}`, "SchemaVersion 2", []string{"--allow-empty"}},
+		"a Kubernetes report":        {"--trivy", `{"ClusterName":"c","Resources":[]}`, "SchemaVersion 2", []string{"--allow-empty"}},
+		"SPDX":                       {"--cyclonedx", `{"spdxVersion":"SPDX-2.3","packages":[]}`, "CycloneDX", []string{"--allow-empty"}},
+		"CycloneDX XML":              {"--cyclonedx", `<?xml version="1.0"?><bom/>`, "JSON", []string{"--allow-empty"}},
+		"no input":                   {"--trivy", ``, "JSON", []string{"--allow-empty"}},
+		"a cut file":                 {"--cyclonedx", cdx[:len(cdx)-2], "JSON", nil},
+		"two documents":              {"--cyclonedx", cdx + cdx, "JSON", nil},
+		"UTF-16":                     {"--trivy", "\xff\xfe{\x00}\x00", "UTF-8", nil},
+		"beside --file":              {"--trivy", `{"SchemaVersion":2}`, "exactly one of", []string{"--file", "a.json"}},
+		"a second --trivy":           {"--trivy", `{"SchemaVersion":2}`, "more than once", []string{"--trivy", "b.json"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			res, sent := replaceFrom(t, tc.flag, tc.input, tc.args...)

@@ -528,7 +528,8 @@ func (r *AlertRecheck) match(ctx context.Context, tx *sql.Tx, q *generated.Queri
 // recheck, when not nil, judges the match again in this transaction. The match it finds, with
 // its material_hash and payload, is recorded in place of the one passed. If the rule no longer
 // matches the CVE, the call records nothing and returns uuid.Nil; if the rule itself changed,
-// it returns ErrAlertRuleChanged.
+// it returns ErrAlertRuleChanged. The payload of a fire then also names the packages with a
+// version that match (MatchedPackages).
 // Worker path: uses bypass_rls since this is called from the alert evaluator.
 func (s *Store) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, payload json.RawMessage, recheck *AlertRecheck) (id uuid.UUID, suppressed bool, err error) {
 	err = s.withBypassRawTx(ctx, func(tx *sql.Tx) error {
@@ -570,12 +571,35 @@ func (s *Store) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, c
 			id = uuid.Nil
 			return nil
 		}
-		return err
+		if err != nil || suppressed || recheck == nil {
+			return err
+		}
+		return addMatchedPackages(ctx, tx, q, recheck.Rule, id, cveID, payload)
 	})
 	if err != nil {
 		return uuid.Nil, false, fmt.Errorf("record alert event: %w", err)
 	}
 	return id, suppressed, nil
+}
+
+// addMatchedPackages stores payload, that of the event eventID of the rule and the CVE, with the
+// packages with a version of the rule's watchlists that match the CVE. The caller's transaction
+// has recorded the event, and it holds the rule's watchlists and the CVE locked, so these are
+// the packages for which the event was written.
+func addMatchedPackages(ctx context.Context, tx *sql.Tx, q *generated.Queries, rule *AlertRuleRow, eventID uuid.UUID, cveID string, payload json.RawMessage) error {
+	matched, err := packagesMatching(ctx, tx, rule.OrgID, rule.WatchlistIds, []string{cveID})
+	if err != nil || matched[cveID].Total == 0 {
+		return err
+	}
+	var snap CVESnapshot
+	if err := json.Unmarshal(payload, &snap); err != nil {
+		return fmt.Errorf("read payload: %w", err)
+	}
+	snap.MatchedPackages = matched[cveID]
+	if payload, err = json.Marshal(snap); err != nil {
+		return fmt.Errorf("write payload: %w", err)
+	}
+	return q.SetAlertEventPayload(ctx, generated.SetAlertEventPayloadParams{ID: eventID, OrgID: rule.OrgID, FanoutPayload: payload})
 }
 
 // AlertEventMatch is a CVE that a rule matched, the material_hash it matched at and the

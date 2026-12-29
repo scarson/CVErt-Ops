@@ -31,6 +31,10 @@ const (
 	slackReasonMaxRunes      = 100
 )
 
+// slackMatchedItemsMaxLen is the limit on the escaped text of a CVE's matched packages. It is
+// what a reason can take: no CVE has both.
+const slackMatchedItemsMaxLen = 5 * slackReasonMaxRunes
+
 // slackLinkTargetEncoder percent-encodes the characters of a base URL that would end a
 // Slack link target early: '|' starts the link text and a space ends the URL.
 var slackLinkTargetEncoder = strings.NewReplacer("|", "%7C", " ", "%20")
@@ -151,7 +155,7 @@ func slackHeading(title, suffix string) (header, fallback string) {
 
 // slackCVESection returns the mrkdwn text of one CVE's section: the ID (linked when
 // baseURL is set and the ID is a CVE ID), a line of severity, scores and markers, the
-// reason when not empty, and the description, each on one line. The description is
+// reason when not empty, the packages with a version that it matches, and the description, each on one line. The description is
 // flattened to one labelled line so that, like every feed field, it cannot start a
 // line of its own that imitates a marker line.
 func slackCVESection(s cveSnapshot, reason, baseURL string) string {
@@ -159,6 +163,9 @@ func slackCVESection(s cveSnapshot, reason, baseURL string) string {
 	body := strings.Join(details, " | ")
 	if reason != "" {
 		body += "\nReason: " + slackEscape(truncateRunes(textclean.ReplaceHidden(reason), slackReasonMaxRunes, ellipsis))
+	}
+	if matched := matchedItemsText(s.MatchedPackages, slackMatchedItemsMaxLen, slackEscapedRuneLen, textclean.OneLine); matched != "" {
+		body += "\n" + matchedItemsLabel + slackEscape(matched)
 	}
 	if desc := textclean.OneLine(s.Description); desc != "" {
 		body += "\nDescription: " + slackEscape(truncateRunes(desc, slackDescriptionMaxRunes, ellipsis))

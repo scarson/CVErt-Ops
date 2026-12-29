@@ -30,6 +30,11 @@ const (
 	teamsDescriptionMaxLen = 200
 )
 
+// teamsMatchedItemsMaxLen is the limit on the text of a CVE's matched packages. A CVE with such
+// a text has no reason, and its description is cut further, so that all three together take no
+// more room than a reason and a full description.
+const teamsMatchedItemsMaxLen = matchedItemsMinRoom
+
 // teamsBaseURLMaxLen is the longest base URL, in bytes after encoding, that CVE IDs are
 // linked to. Every CVE of a message repeats it.
 const teamsBaseURLMaxLen = 200
@@ -48,6 +53,11 @@ var teamsLinkBreaker = strings.NewReplacer("](", "] (")
 // and a titled link hides where it goes.
 func teamsPlainText(s string, maxLen int) string {
 	return cutText(teamsLinkBreaker.Replace(s), maxLen, teamsRuneLen)
+}
+
+// teamsOneLine returns untrusted text on one line, with no titled Markdown link in it.
+func teamsOneLine(s string) string {
+	return teamsLinkBreaker.Replace(textclean.OneLine(s))
 }
 
 // teamsMessage is the JSON body a Teams workflow reads: a message with one card
@@ -179,7 +189,7 @@ func encodeTeamsCard(elements []teamsElement) ([]byte, error) {
 }
 
 // teamsCVE returns the container of one CVE: the ID, a line of severity, scores and
-// markers, the reason when not empty, and the description. Each text is on one labelled
+// markers, the reason when not empty, the packages with a version that it matches, and the description. Each text is on one labelled
 // line, so feed text cannot start a line that imitates one CVErt Ops writes.
 func teamsCVE(item resolutionSnapshot, linkBase string) teamsElement {
 	details := []teamsTextRun{teamsSeverity(item.Severity)}
@@ -191,8 +201,13 @@ func teamsCVE(item resolutionSnapshot, linkBase string) teamsElement {
 		reason := teamsPlainText(textclean.ReplaceHidden(item.Reason), teamsReasonMaxLen)
 		items = append(items, teamsText(teamsTextRun{Text: "Reason: " + reason}))
 	}
+	descriptionMaxLen := teamsDescriptionMaxLen
+	if matched := matchedItemsText(item.MatchedPackages, teamsMatchedItemsMaxLen, teamsRuneLen, teamsOneLine); matched != "" {
+		items = append(items, teamsText(teamsTextRun{Text: matchedItemsLabel + matched}))
+		descriptionMaxLen -= teamsMatchedItemsMaxLen - teamsReasonMaxLen
+	}
 	if desc := textclean.OneLine(item.Description); desc != "" {
-		desc = teamsPlainText(desc, teamsDescriptionMaxLen)
+		desc = teamsPlainText(desc, descriptionMaxLen)
 		items = append(items, teamsText(teamsTextRun{Text: "Description: " + desc}))
 	}
 	return teamsElement{Type: "Container", Separator: true, Items: items}

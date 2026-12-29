@@ -38,7 +38,8 @@ type DigestCVEsRow struct {
 	ExploitAvailable      bool
 	InCisaKev             bool
 	DateModifiedCanonical time.Time
-	TotalCount            int64 // number of matching CVEs before the row limit
+	TotalCount            int64           // number of matching CVEs before the row limit
+	Matched               MatchedPackages // the packages with a version of the digest's watchlists that match
 }
 
 const (
@@ -213,6 +214,20 @@ func digestCVEs(ctx context.Context, tx *sql.Tx, q DigestQuery) ([]DigestCVEsRow
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read digest cves: %w", err)
+	}
+	if len(versionMatches) == 0 {
+		return result, nil
+	}
+	ids := make([]string, len(result))
+	for i, r := range result {
+		ids[i] = r.CveID
+	}
+	matched, err := packagesMatching(ctx, tx, q.OrgID, q.WatchlistIDs, ids)
+	if err != nil {
+		return nil, fmt.Errorf("digest cves: %w", err)
+	}
+	for i := range result {
+		result[i].Matched = matched[result[i].CveID]
 	}
 	return result, nil
 }

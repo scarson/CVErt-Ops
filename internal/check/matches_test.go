@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -148,5 +149,96 @@ func TestMatchedAdvisories_ManyVersionsOfOnePackage(t *testing.T) {
 	})
 	if limit := float64(versions * advisories / 4); allocs > limit {
 		t.Errorf("%.0f allocations for %d versions of a package with %d advisories, want at most %.0f", allocs, versions, advisories, limit)
+	}
+}
+
+// TestItemsByAdvisory: the affected items come first, then the others, each in item order, up
+// to the limit, and an affected item has the fix that Evaluate gives.
+func TestItemsByAdvisory(t *testing.T) {
+	t.Parallel()
+	items := parseItems(
+		RawItem{Ecosystem: "npm", Name: "widget", Version: "not a version"},
+		RawItem{Ecosystem: "npm", Name: "widget", Version: "1.1.0"},
+		RawItem{Ecosystem: "npm", Name: "other", Version: "1.0.0"},
+		RawItem{Ecosystem: "npm", Name: "widget", Version: "2.0.0"},
+		RawItem{Ecosystem: "npm", Name: "widget", Version: "1.0.0"},
+		RawItem{Ecosystem: "npm", Name: "widget", Version: "1.2.0"},
+	)
+	r := rowsFor(t, items).
+		packages("npm", "widget",
+			PackageRow{CVEID: "CVE-2026-0001", RangeType: "SEMVER", Introduced: "0", Fixed: "1.5.0"},
+			PackageRow{CVEID: "CVE-2026-0002", RangeType: "SEMVER", Introduced: "2.0.0"}).
+		packages("npm", "other", PackageRow{CVEID: "CVE-2026-0003", RangeType: "SEMVER", Introduced: "5.0.0"})
+
+	unread := ItemMatch{Item: 0, Verdict: VerdictCannotEvaluate, Reason: ReasonInvalidVersion}
+	for limit, want := range map[int]map[string]MatchingItems{
+		3: {
+			"CVE-2026-0001": {Total: 4, First: []ItemMatch{
+				{Item: 1, Verdict: VerdictAffected, FixedVersion: "1.5.0"},
+				{Item: 4, Verdict: VerdictAffected, FixedVersion: "1.5.0"},
+				{Item: 5, Verdict: VerdictAffected, FixedVersion: "1.5.0"},
+			}},
+			"CVE-2026-0002": {Total: 2, First: []ItemMatch{{Item: 3, Verdict: VerdictAffected}, unread}},
+		},
+		9: {
+			"CVE-2026-0001": {Total: 4, First: []ItemMatch{
+				{Item: 1, Verdict: VerdictAffected, FixedVersion: "1.5.0"},
+				{Item: 4, Verdict: VerdictAffected, FixedVersion: "1.5.0"},
+				{Item: 5, Verdict: VerdictAffected, FixedVersion: "1.5.0"},
+				unread,
+			}},
+			"CVE-2026-0002": {Total: 2, First: []ItemMatch{{Item: 3, Verdict: VerdictAffected}, unread}},
+		},
+	} {
+		got, err := ItemsByAdvisory(context.Background(), items, r.data, limit)
+		if err != nil {
+			t.Fatalf("ItemsByAdvisory: %v", err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("limit %d: %+v, want %+v", limit, got, want)
+		}
+	}
+}
+
+// endingContext is a context that ends at its Err's call number endsAt, or never when that is 0.
+type endingContext struct {
+	context.Context
+	calls, endsAt int
+}
+
+func (c *endingContext) Err() error {
+	c.calls++
+	if c.endsAt > 0 && c.calls >= c.endsAt {
+		return context.Canceled
+	}
+	return nil
+}
+
+// TestItemsByAdvisory_StopsPickingFixes: picking a fix sorts and validates its candidates before
+// it asks whether to go on, so the picks that remain when the context ends must not start.
+func TestItemsByAdvisory_StopsPickingFixes(t *testing.T) {
+	items := parseItems(RawItem{Ecosystem: "npm", Name: "widget", Version: "1.0.0"})
+	r := rowsFor(t, items)
+	for id := range 50 {
+		rows := make([]PackageRow, 40)
+		for i := range rows {
+			rows[i] = PackageRow{CVEID: fmt.Sprintf("CVE-2026-%04d", id), RangeType: "SEMVER", Introduced: "0", Fixed: fmt.Sprintf("1.%d.0", i+1)}
+		}
+		r.packages("npm", "widget", rows...)
+	}
+	allocs := func(endsAt int, wantErr error) float64 {
+		return testing.AllocsPerRun(5, func() {
+			if _, err := ItemsByAdvisory(&endingContext{Context: context.Background(), endsAt: endsAt}, items, r.data, 10); !errors.Is(err, wantErr) {
+				t.Fatalf("ends at call %d: error %v, want %v", endsAt, err, wantErr)
+			}
+		})
+	}
+	decide := &endingContext{Context: context.Background()}
+	if _, err := Matches(decide, items, r.data); err != nil {
+		t.Fatal(err)
+	}
+	full, stopped, decided := allocs(0, nil), allocs(decide.calls+1, context.Canceled), allocs(decide.calls, context.Canceled)
+	if picks := full - decided; picks < 50 || stopped-decided > picks/10 {
+		t.Errorf("allocations: %v to decide, %v with every fix, %v when the context ends at the first fix; want few more than to decide", decided, full, stopped)
 	}
 }

@@ -307,6 +307,9 @@ func TestTeamsMessages_Size(t *testing.T) {
 			}
 			alerts := slices.Repeat([]cveSnapshot{snap}, count)
 			resolutions := slices.Repeat([]resolutionSnapshot{{cveSnapshot: snap, Reason: long}}, count)
+			for i := range alerts {
+				alerts[i].MatchedPackages = longestMatchedPackages(char)
+			}
 			for _, tc := range []struct {
 				kind    string
 				payload any

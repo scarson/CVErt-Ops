@@ -3,6 +3,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
@@ -94,6 +95,10 @@ type versionInputs struct {
 	items   []WatchlistVersionItem
 	checked []check.Item
 	data    check.Candidates
+
+	// The rows as read, by the key of their package.
+	packages map[check.PackageKey][]check.PackageRow
+	cnaRows  map[string][]check.CNARow
 }
 
 // readVersionInputs reads what decides which of the org's live items with a version, added to
@@ -129,6 +134,11 @@ func readVersionInputs(ctx context.Context, tx *sql.Tx, orgID uuid.UUID, watchli
 		return versionInputs{}, err
 	}
 
+	return newVersionInputs(items, packages, cnaRows), nil
+}
+
+// newVersionInputs returns the inputs that compare items with the rows read for their packages.
+func newVersionInputs(items []WatchlistVersionItem, packages map[check.PackageKey][]check.PackageRow, cnaRows map[string][]check.CNARow) versionInputs {
 	checked := make([]check.Item, len(items))
 	for i, item := range items {
 		checked[i] = check.Item{Package: &check.PackageRef{Ecosystem: item.Ecosystem, Name: item.PackageName}, Version: item.Version}
@@ -144,7 +154,46 @@ func readVersionInputs(ctx context.Context, tx *sql.Tx, orgID uuid.UUID, watchli
 	for i, key := range lookups.CNAPackageKeys {
 		data.CNAPackageKeys[i].Rows = cnaRows[key]
 	}
-	return versionInputs{items: items, checked: checked, data: data}, nil
+	return versionInputs{items: items, checked: checked, data: data, packages: packages, cnaRows: cnaRows}
+}
+
+// packagesMatching returns, for each of cveIDs, the packages with a version of the org's
+// watchlists that match it, each package and version once: two spellings that the check reads as
+// one package count as one, and the first in byte order is named. A CVE without a match has no entry.
+// It decides and reads as WatchlistVersionMatches does.
+func packagesMatching(ctx context.Context, tx *sql.Tx, orgID uuid.UUID, watchlistIDs []uuid.UUID, cveIDs []string) (map[string]MatchedPackages, error) {
+	in, err := readVersionInputs(ctx, tx, orgID, watchlistIDs, cveIDs, time.Time{})
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(in.items, func(a, b WatchlistVersionItem) int {
+		return cmp.Or(cmp.Compare(a.Ecosystem, b.Ecosystem), cmp.Compare(a.PackageName, b.PackageName), cmp.Compare(a.Version, b.Version))
+	})
+	seen := make(map[[2]string]bool, len(in.items))
+	items := slices.DeleteFunc(in.items, func(item WatchlistVersionItem) bool {
+		identity := [2]string{ecosystem.PackageKeyFor(item.Ecosystem, item.PackageName), item.Version}
+		known := seen[identity]
+		seen[identity] = true
+		return known
+	})
+	in = newVersionInputs(items, in.packages, in.cnaRows)
+	matching, err := check.ItemsByAdvisory(ctx, in.checked, in.data, maxMatchedPackages)
+	if err != nil {
+		return nil, fmt.Errorf("compare watchlist versions: %w", err)
+	}
+	byCVE := make(map[string]MatchedPackages, len(matching))
+	for cveID, m := range matching {
+		packages := make([]MatchedPackage, len(m.First))
+		for i, match := range m.First {
+			item := items[match.Item]
+			packages[i] = MatchedPackage{
+				Ecosystem: item.Ecosystem, PackageName: item.PackageName, Version: item.Version,
+				Verdict: match.Verdict, Reason: match.Reason, FixedVersion: match.FixedVersion,
+			}
+		}
+		byCVE[cveID] = MatchedPackages{Packages: packages, Total: m.Total}
+	}
+	return byCVE, nil
 }
 
 // VersionMismatches returns those of cveIDs that match none of the rule's watchlists: they

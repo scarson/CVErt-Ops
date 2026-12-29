@@ -22,6 +22,8 @@ type recheckFixture struct {
 	rule  *store.AlertRuleRow
 	// inMatch, when set, runs in the writing transaction before the CVE is judged.
 	inMatch func()
+	// namePackages records whether the last recheck requested package names.
+	namePackages bool
 }
 
 const recheckCVE = "CVE-2024-88001"
@@ -48,7 +50,8 @@ func (f *recheckFixture) setSeverity(t *testing.T, ctx context.Context, severity
 const setRecheckSeverity = `/* setRecheckSeverity */ UPDATE cves SET severity = $2, material_hash = 'hash-' || $2 WHERE cve_id = $1`
 
 func (f *recheckFixture) recheck() *store.AlertRecheck {
-	return &store.AlertRecheck{Rule: f.rule, Match: func(ctx context.Context, tx *sql.Tx, cveIDs []string, _ bool) ([]store.AlertEventMatch, error) {
+	return &store.AlertRecheck{Rule: f.rule, Match: func(ctx context.Context, tx *sql.Tx, cveIDs []string, namePackages bool) ([]store.AlertEventMatch, error) {
+		f.namePackages = namePackages
 		if f.inMatch != nil {
 			f.inMatch()
 		}
@@ -114,6 +117,9 @@ func TestAlertRecheck_Outcomes(t *testing.T) {
 	if err != nil || id == uuid.Nil {
 		t.Fatalf("record of a match = %v, %v; want an event", id, err)
 	}
+	if !f.namePackages {
+		t.Error("delivery recheck skipped package names")
+	}
 	f.assertOpenAt(t, ctx, "hash-critical")
 	var payload string
 	if err := f.DB().QueryRowContext(ctx, `SELECT fanout_payload::text FROM alert_events WHERE id = $1`, id).Scan(&payload); err != nil {
@@ -125,6 +131,9 @@ func TestAlertRecheck_Outcomes(t *testing.T) {
 
 	if notify, err := f.resolve(ctx); err != nil || notify {
 		t.Errorf("resolve while the CVE matches = %v, %v; want false, nil", notify, err)
+	}
+	if f.namePackages {
+		t.Error("resolution requested package names")
 	}
 	f.assertOpenAt(t, ctx, "hash-critical")
 
@@ -145,6 +154,15 @@ func TestAlertRecheck_Outcomes(t *testing.T) {
 	f.setSeverity(t, ctx, "critical")
 	if n, _, err := f.RecordSuspendedOrgAlertEvents(ctx, f.orgID, f.rule.ID, page, f.recheck()); err != nil || n != 1 {
 		t.Errorf("page of a match = %d, %v; want 1 event", n, err)
+	}
+	if f.namePackages {
+		t.Error("suspended page requested package names")
+	}
+	if id, err := f.record(ctx); err != nil || id != uuid.Nil {
+		t.Errorf("record of an open match while suspended = %v, %v; want no event", id, err)
+	}
+	if f.namePackages {
+		t.Error("suppressed fire requested package names")
 	}
 	f.assertOpenAt(t, ctx, "hash-critical")
 }

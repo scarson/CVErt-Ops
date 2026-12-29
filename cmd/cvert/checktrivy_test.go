@@ -58,6 +58,7 @@ func TestCheckTrivy_ChecksTheSourcePackage(t *testing.T) {
 		{"another name", osPackage("libc-bin@2.28-10", "pkg:deb/debian/libc-bin@2.28-10"+deb, `"SrcName":"glibc","SrcVersion":"2.28","SrcRelease":"10"`), "Debian:10 glibc 2.28-10"},
 		{"an epoch of the binary package alone", osPackage("bsdutils@1:2.33.1-0.1", "pkg:deb/debian/bsdutils@2.33.1-0.1"+deb+"&epoch=1", `"Epoch":1,"SrcName":"util-linux","SrcVersion":"2.33.1","SrcRelease":"0.1"`), "Debian:10 util-linux 2.33.1-0.1"},
 		{"an epoch of the source package", osPackage("libaudit1@1:2.8.4-3", "pkg:deb/debian/libaudit1@2.8.4-3"+deb+"&epoch=1", `"Epoch":1,"SrcName":"audit","SrcVersion":"2.8.4","SrcRelease":"3","SrcEpoch":1`), "Debian:10 audit 1:2.8.4-3"},
+		{"a rebuilt binary package", osPackage("libselinux1@2.8-1+b1", "pkg:deb/debian/libselinux1@2.8-1%2Bb1"+deb, `"Release":"1+b1","SrcName":"libselinux","SrcVersion":"2.8","SrcRelease":"1"`), "Debian:10 libselinux 2.8-1"},
 		{"no revision", osPackage("libapt-pkg5.0@1.8.2", "pkg:deb/debian/libapt-pkg5.0@1.8.2"+deb, `"SrcName":"apt","SrcVersion":"1.8.2"`), "Debian:10 apt 1.8.2"},
 		{"characters a package URL encodes", osPackage("gpgv@2.2.12-1+deb10u1", "pkg:deb/debian/gpgv@2.2.12-1%2Bdeb10u1"+deb, `"SrcName":"gnupg2","SrcVersion":"2.2.12","SrcRelease":"1+deb10u1"`), "Debian:10 gnupg2 2.2.12-1+deb10u1"},
 		{"Ubuntu", osPackage("libc6@2.35-0ubuntu3.4", "pkg:deb/ubuntu/libc6@2.35-0ubuntu3.4?arch=amd64&distro=ubuntu-22.04", `"SrcName":"glibc","SrcVersion":"2.35","SrcRelease":"0ubuntu3.4"`), "Ubuntu:22.04:LTS glibc 2.35-0ubuntu3.4"},
@@ -112,12 +113,57 @@ func TestCheckTrivy_CountsTheInput(t *testing.T) {
 		t.Errorf("input_coverage %+v", c)
 	}
 	for _, note := range []string{
-		`1 package is left out, because it is not from the distribution's own repository, whose advisories do not cover it: "nginx"`,
+		`1 package is left out, because it is not the distribution's own build, whose advisories do not cover it: "nginx"`,
 		`1 package is left out, because the input gives no package URL: "vendored"`,
 	} {
 		if !strings.Contains(res.stderr, note) {
 			t.Errorf("stderr lacks %q:\n%s", note, res.stderr)
 		}
+	}
+}
+
+// Trivy marks these packages, or the whole system, as built by someone other than the distribution.
+func TestCheckTrivy_LeavesOutOtherBuilders(t *testing.T) {
+	system := osPackage("openjpeg@2.5.2-1build0+rf.0", "pkg:deb/ubuntu/openjpeg@2.5.2-1build0%2Brf.0?distro=ubuntu-22.04", `"SrcName":"openjpeg","SrcVersion":"2.5.2","SrcRelease":"1build0+rf.0"`)
+	language := osPackage("lodash@4.17.20", "pkg:npm/lodash@4.17.20", `"Version":"4.17.20","Repository":{"Class":"third-party"}`)
+	results := trivyTarget("os-pkgs", system) + "," + trivyTarget("lang-pkgs", language, osPackage("lodash@4.17.21", "pkg:npm/lodash@4.17.21", `"Version":"4.17.21"`))
+	res, sent, out := checkTrivy(t, `{"SchemaVersion":2,"Metadata":{"OS":{"Family":"ubuntu","Name":"22.04","Supplier":"rapidfort"}},"Results":[`+results+`]}`)
+	if res.code != exitOK || len(sent) != 2 || deref(sent[0].Purl) != "pkg:npm/lodash@4.17.20" || deref(sent[1].Purl) != "pkg:npm/lodash@4.17.21" {
+		t.Errorf("exit %d, sent %+v; want both language packages alone", res.code, sent)
+	}
+	if out.InputCoverage.Skipped != 1 || !strings.Contains(res.stderr, `whose advisories do not cover it: "openjpeg"`) {
+		t.Errorf("coverage %+v, stderr %q", out.InputCoverage, res.stderr)
+	}
+}
+
+// Trivy's ID of a package from a download address holds that address.
+func TestCheckTrivy_ShowsNoAddress(t *testing.T) {
+	report := trivyReportOf(trivyTarget("lang-pkgs",
+		osPackage("debug@https://download.example/debug.tgz?token=hunter2", "pkg:npm/debug@4.3.5?repository_url=https://download.example/?token=hunter2", `"Version":"4.3.5"`)))
+	refusing := checkServer(t, func(w http.ResponseWriter, req gen.CheckRequest) {
+		for _, item := range req.Items {
+			if item.Id != nil {
+				t.Errorf("sent the id %q", *item.Id)
+			}
+		}
+		writeProblem(w, http.StatusUnprocessableEntity, "urn:cvert:error:candidate_limit_exceeded", "Too many candidates", "split")
+	})
+	for _, output := range []string{"json", "table"} {
+		res := runCLI(t, refusing.URL, report, "check", "--input", "trivy", "--output", output)
+		if res.code != exitPartial || !strings.Contains(res.stdout, "candidate_limit") && !strings.Contains(res.stdout, "pkg:npm/debug@4.3.5") {
+			t.Errorf("%s: exit %d, stdout %q", output, res.code, res.stdout)
+		}
+		if strings.Contains(res.stdout+res.stderr, "hunter2") {
+			t.Errorf("%s shows the token:\n%s\n%s", output, res.stdout, res.stderr)
+		}
+	}
+}
+
+// An operating system target without packages is an image without a package database, or a list that is missing.
+func TestCheckTrivy_SystemWithoutPackages(t *testing.T) {
+	res, sent, out := checkTrivy(t, trivyReportOf(`{"Class":"os-pkgs","Target":"debian:12"}`, trivyTarget("lang-pkgs", osPackage("a@1", "pkg:npm/a@1", `"Version":"1"`))))
+	if res.code != exitOK || len(sent) != 1 || out.InputCoverage.FullInventory != nil || !strings.Contains(res.stderr, "lists no package of the operating system") {
+		t.Errorf("exit %d, sent %d items, coverage %+v, stderr %q", res.code, len(sent), out.InputCoverage, res.stderr)
 	}
 }
 

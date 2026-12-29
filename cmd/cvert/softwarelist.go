@@ -34,8 +34,8 @@ type softwarePackage struct {
 }
 
 // trivyDetails are what a Trivy report alone says about a package: its ID there, the
-// source package a distribution built it from, and whether a repository other than the
-// distribution's provided it.
+// source package a distribution built it from, and whether it is a system package that
+// someone other than the distribution built.
 type trivyDetails struct {
 	id, sourceName, sourceVersion string
 	thirdParty                    bool
@@ -46,6 +46,9 @@ type trivyDetails struct {
 type softwareList struct {
 	packages           []softwarePackage
 	declaredIncomplete bool
+	// emptySystem is true when a Trivy report has an operating system target without
+	// packages: the system has no package database, or its list is missing.
+	emptySystem bool
 }
 
 // inputList is a JSON array of objects that refuses null, for itself and for an
@@ -79,6 +82,13 @@ type trivyReport struct {
 	SchemaVersion int                    `json:"SchemaVersion"`
 	BOMFormat     string                 `json:"bomFormat"`
 	Results       inputList[trivyResult] `json:"Results"`
+	Metadata      struct {
+		OS struct {
+			// Supplier names a vendor that rebuilt the system's packages, with fixes and
+			// version numbers of its own.
+			Supplier string `json:"Supplier"`
+		} `json:"OS"`
+	} `json:"Metadata"`
 }
 
 type trivyResult struct {
@@ -107,8 +117,10 @@ type trivyPackage struct {
 	} `json:"Repository"`
 }
 
-func (p trivyPackage) details() trivyDetails {
-	d := trivyDetails{id: p.ID, thirdParty: p.Repository.Class == "third-party"}
+// details returns p's trivyDetails. system says whether p is a package of the operating
+// system, and supplier who rebuilt that system's packages, if anyone.
+func (p trivyPackage) details(system bool, supplier string) trivyDetails {
+	d := trivyDetails{id: p.ID, thirdParty: system && (supplier != "" || p.Repository.Class == "third-party")}
 	if p.SrcName == "" || p.SrcVersion == "" {
 		return d
 	}
@@ -158,9 +170,11 @@ func parseTrivyReport(data []byte, flag string) (softwareList, error) {
 		if r.withoutPackageList() {
 			return softwareList{}, incomplete
 		}
-		scanned = scanned || r.Class == "os-pkgs"
+		system := r.Class == "os-pkgs"
+		scanned = scanned || system
+		list.emptySystem = list.emptySystem || system && len(r.Packages) == 0
 		for _, p := range r.Packages {
-			list.packages = append(list.packages, softwarePackage{name: p.Name, version: p.Version, purl: p.Identifier.PURL, trivy: p.details()})
+			list.packages = append(list.packages, softwarePackage{name: p.Name, version: p.Version, purl: p.Identifier.PURL, trivy: p.details(system, report.Metadata.OS.Supplier)})
 		}
 	}
 	if scanned && len(list.packages) == 0 {
@@ -269,8 +283,8 @@ type leftOutPackages struct {
 	byType   map[string]int // the package URL's type takes no version
 	unusable []string       // the package URL has no version, or a part a watchlist does not take
 	noPurl   []string
-	// notDistribution are the packages of a check that a repository other than the
-	// distribution's provided.
+	// notDistribution are the system packages of a check that someone other than the
+	// distribution built.
 	notDistribution []string
 }
 
@@ -281,6 +295,7 @@ func packageItems(packages []softwarePackage) ([]gen.CreateWatchlistItemBody, le
 	left := leftOutPackages{byType: map[string]int{}}
 	seenInput, seenItem := map[softwarePackage]bool{}, map[ecosystem.PurlComponent]bool{}
 	for _, p := range packages {
+		p.trivy = trivyDetails{} // says nothing about the watchlist item
 		if seenInput[p] {
 			continue
 		}
@@ -331,7 +346,8 @@ func checkItems(packages []softwarePackage) ([]gen.CheckItem, leftOutPackages) {
 		}
 		seen[purl] = true
 		item := gen.CheckItem{Purl: &purl}
-		if id := p.trivy.id; id != "" && utf8.RuneCountInString(id) <= maxCheckItemID && !strings.ContainsFunc(id, unicode.IsControl) {
+		// Trivy's ID of a package from a download address holds that address.
+		if id := p.trivy.id; id != "" && id == withoutAddress(id) && utf8.RuneCountInString(id) <= maxCheckItemID && !strings.ContainsFunc(id, unicode.IsControl) {
 			item.Id = &id
 		}
 		items = append(items, item)
@@ -364,19 +380,25 @@ func packageItem(purl string) (gen.CreateWatchlistItemBody, bool) {
 	return item, refusal == nil
 }
 
-// packageNote is how a note names a package by text of the input: without a URL's
-// host and what follows, and without a package URL's qualifiers, because both can hold
-// credentials, and cut to maxNamedPackageLen. Text that holds the API key is not shown
-// at all: after a cut, the check of the whole output would no longer find the key.
-func (inv *invocation) packageNote(text string) string {
-	if inv.holdsSecret([]byte(text)) {
-		return "(not shown: it holds the API key)"
-	}
+// withoutAddress is text of the input without a URL's host and what follows, and without
+// a package URL's qualifiers and subpath, because these can hold credentials.
+func withoutAddress(text string) string {
 	for _, mark := range []string{"?", "#", "//"} {
 		if before, _, found := strings.Cut(text, mark); found {
 			text = before + mark + "…"
 		}
 	}
+	return text
+}
+
+// packageNote is how a note names a package by text of the input: withoutAddress, and
+// cut to maxNamedPackageLen. Text that holds the API key is not shown
+// at all: after a cut, the check of the whole output would no longer find the key.
+func (inv *invocation) packageNote(text string) string {
+	if inv.holdsSecret([]byte(text)) {
+		return "(not shown: it holds the API key)"
+	}
+	text = withoutAddress(text)
 	if r := []rune(text); len(r) > maxNamedPackageLen {
 		text = string(r[:maxNamedPackageLen]) + "…"
 	}
@@ -405,7 +427,7 @@ func (inv *invocation) noteLeftOut(l leftOutPackages) {
 	}
 	note(total, "a watchlist takes no version for this type yet", cutList(counts))
 	note(len(l.unusable), "the package URL has no version, or a part that a watchlist does not take", inv.packageNotes(l.unusable))
-	note(len(l.notDistribution), "it is not from the distribution's own repository, whose advisories do not cover it", inv.packageNotes(l.notDistribution))
+	note(len(l.notDistribution), "it is not the distribution's own build, whose advisories do not cover it", inv.packageNotes(l.notDistribution))
 	note(len(l.noPurl), "the input gives no package URL", inv.packageNotes(l.noPurl))
 }
 

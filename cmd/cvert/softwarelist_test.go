@@ -153,6 +153,14 @@ func TestReplaceFromScan_SaysWhatIsLeftOut(t *testing.T) {
 		}
 	})
 
+	t.Run("one package with two IDs is counted once", func(t *testing.T) {
+		res, _ := replaceFrom(t, "--trivy", `{"SchemaVersion":2,"Results":[{"Class":"lang-pkgs","Packages":[{"Identifier":{"PURL":"pkg:npm/a@1.0.0"}},
+			{"ID":"plugin@file:one","Name":"plugin","Identifier":{"PURL":"pkg:npm/plugin"}},{"ID":"plugin@file:two","Name":"plugin","Identifier":{"PURL":"pkg:npm/plugin"}}]}]}`)
+		if !strings.Contains(res.stderr, "1 package is left out") {
+			t.Errorf("stderr %q", res.stderr)
+		}
+	})
+
 	t.Run("a long type is cut", func(t *testing.T) {
 		res, _ := replaceFrom(t, "--trivy", `{"SchemaVersion":2,"Results":[{"Class":"lang-pkgs","Packages":[{"Identifier":{"PURL":"pkg:npm/a@1.0.0"}},
 			{"Identifier":{"PURL":"pkg:`+strings.Repeat("x", 4096)+`/a@1"}}]}]}`)

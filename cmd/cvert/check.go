@@ -85,6 +85,9 @@ func (inv *invocation) checkCommand() *cobra.Command {
 func (inv *invocation) runCheck(f checkFlags, args []string) error {
 	req, input, err := f.request(inv.stdin, args)
 	inv.noteLeftOut(input.left)
+	if input.emptySystem {
+		fmt.Fprintln(&inv.stderr, "cvert: note: the Trivy report lists no package of the operating system it found: if the image has a package database, its packages are not checked")
+	}
 	if err != nil {
 		return inv.fail(err, false)
 	}
@@ -125,6 +128,7 @@ func (inv *invocation) runCheck(f checkFlags, args []string) error {
 // which is nil when the client cannot know.
 type checkInput struct {
 	entries       int
+	emptySystem   bool // see softwareList
 	left          leftOutPackages
 	fullInventory *bool
 }
@@ -160,8 +164,11 @@ func (f checkFlags) request(stdin io.Reader, args []string) (req gen.CheckReques
 		if err != nil {
 			return req, input, err
 		}
-		complete := true // parseTrivyReport refuses a report that is not
-		input.entries, input.fullInventory = len(list.packages), &complete
+		input.entries, input.emptySystem = len(list.packages), list.emptySystem
+		if !list.emptySystem {
+			complete := true // parseTrivyReport refuses a report whose lists are missing
+			input.fullInventory = &complete
+		}
 		req.Items, input.left = checkItems(list.packages)
 		if len(req.Items) == 0 {
 			return req, input, &usageError{msg: "the Trivy report has no package to check"}
@@ -354,7 +361,8 @@ type cause struct {
 
 // inputCoverage counts what happened to the input: skipped are the entries left
 // out, and submitted is below usable when several entries are checked as one item.
-// full_inventory is true for a Trivy report, and null for purl and JSON input: the
+// full_inventory is true for a Trivy report, unless it lists no package of an
+// operating system it found; then it is null, and also for purl and JSON input: the
 // client cannot know whether they list everything a host runs.
 type inputCoverage struct {
 	EntriesSeen   int   `json:"entries_seen"`
@@ -479,7 +487,7 @@ func describeComponent(c *gen.CheckComponent) string {
 func describeItem(it gen.CheckItem) string {
 	switch {
 	case it.Purl != nil:
-		return *it.Purl
+		return withoutAddress(*it.Purl)
 	case it.Cpe != nil:
 		if it.Version != nil {
 			return *it.Cpe + "@" + *it.Version

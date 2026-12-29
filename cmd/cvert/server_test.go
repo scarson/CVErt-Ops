@@ -230,6 +230,45 @@ func TestCommandsAgainstARealServer(t *testing.T) {
 		}
 	})
 
+	// The advisory names Ubuntu's source package php8.5, and the scan its installed package php8.5-cli.
+	t.Run("check --input trivy of an Ubuntu image", func(t *testing.T) {
+		f.db.MustIngest(t, context.Background(), testutil.GoldenAdvisory(t, "osv", "UBUNTU-CVE-2026-109618"), "osv")
+		type answer struct {
+			status                string
+			affected, notAffected int
+		}
+		check := func(input string, args ...string) answer {
+			res := f.cli(t, f.newKey(t), input, append([]string{"check"}, args...)...)
+			wantExit(t, res, exitOK)
+			var out struct {
+				Results []struct {
+					Status string `json:"status"`
+					Counts struct {
+						Affected    int `json:"affected"`
+						NotAffected int `json:"not_affected"`
+					} `json:"counts"`
+				} `json:"results"`
+			}
+			if err := json.Unmarshal([]byte(res.stdout), &out); err != nil || len(out.Results) != 1 {
+				t.Fatalf("stdout = %s (%v), want one result", res.stdout, err)
+			}
+			return answer{out.Results[0].Status, out.Results[0].Counts.Affected, out.Results[0].Counts.NotAffected}
+		}
+		report := func(revision string) string {
+			return trivyReportOf(trivyTarget("os-pkgs", osPackage("php8.5-cli@8.5.4-"+revision,
+				"pkg:deb/ubuntu/php8.5-cli@8.5.4-"+revision+"?arch=amd64&distro=ubuntu-26.04", `"SrcName":"php8.5","SrcVersion":"8.5.4","SrcRelease":"`+revision+`"`)))
+		}
+		if got := check(report("0ubuntu1.4"), "--input", "trivy"); got != (answer{"affected", 1, 0}) {
+			t.Errorf("a version below the fix: %+v, want affected by the advisory", got)
+		}
+		if got := check(report("0ubuntu1.5"), "--input", "trivy"); got.status == "affected" || got.notAffected != 1 {
+			t.Errorf("the fixed version: %+v, want not affected by the advisory", got)
+		}
+		if got := check("pkg:deb/ubuntu/php8.5-cli@8.5.4-0ubuntu1.4?arch=amd64&distro=ubuntu-26.04\n"); got != (answer{"cannot_evaluate", 0, 0}) {
+			t.Errorf("the installed package's own URL: %+v, want no advisory found for it", got)
+		}
+	})
+
 	t.Run("revoked key", func(t *testing.T) {
 		key := f.newKey(t)
 		if err := f.db.RevokeAPIKey(context.Background(), key.orgID, key.id); err != nil {

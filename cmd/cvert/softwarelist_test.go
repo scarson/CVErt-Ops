@@ -233,7 +233,7 @@ func TestReplaceFromScan_RefusalsSendNothing(t *testing.T) {
 		"no package":                            {"--trivy", `{"SchemaVersion":2}`, "--allow-empty", nil},
 		"no usable package":                     {"--trivy", `{"SchemaVersion":2,"Results":[{"Class":"os-pkgs","Packages":[{"Identifier":{"PURL":"pkg:rpm/redhat/odd@1"}}]}]}`, "rpm (1)", nil},
 		"no component":                          {"--cyclonedx", `{"bomFormat":"CycloneDX","specVersion":"1.6","components":[]}`, "--allow-empty", nil},
-		"CycloneDX given as Trivy":              {"--trivy", cdx, "--cyclonedx", nil},
+		"CycloneDX given as Trivy":              {"--trivy", cdx, "CycloneDX document", nil},
 		"Trivy given as CycloneDX":              {"--cyclonedx", testReport(t, "trivy-npm.json"), "--trivy", nil},
 		"a language target without its packages": {"--trivy", `{"SchemaVersion":2,"Results":[
 			{"Class":"lang-pkgs","Target":"a","Packages":[{"Identifier":{"PURL":"pkg:npm/a@1.0.0"}}]},

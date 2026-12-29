@@ -1,4 +1,4 @@
-// ABOUTME: Reads the packages of a Trivy JSON report or a CycloneDX JSON document as watchlist items with versions.
+// ABOUTME: Reads the packages of a Trivy JSON report or a CycloneDX JSON document, as watchlist items or check items.
 // ABOUTME: A report that does not list every package is refused, and packages that cannot be items are counted and named.
 package main
 
@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	packageurl "github.com/package-url/packageurl-go"
 
@@ -28,6 +30,15 @@ const (
 // softwarePackage is one package an input lists. purl is "" when the input gives none.
 type softwarePackage struct {
 	name, version, purl string
+	trivy               trivyDetails
+}
+
+// trivyDetails are what a Trivy report alone says about a package: its ID there, the
+// source package a distribution built it from, and whether a repository other than the
+// distribution's provided it.
+type trivyDetails struct {
+	id, sourceName, sourceVersion string
+	thirdParty                    bool
 }
 
 // softwareList is what an input lists. declaredIncomplete is true when the input
@@ -81,11 +92,34 @@ type trivyResult struct {
 }
 
 type trivyPackage struct {
+	ID         string `json:"ID"`
 	Name       string `json:"Name"`
 	Version    string `json:"Version"`
 	Identifier struct {
 		PURL string `json:"PURL"`
 	} `json:"Identifier"`
+	SrcName    string `json:"SrcName"`
+	SrcVersion string `json:"SrcVersion"`
+	SrcRelease string `json:"SrcRelease"`
+	SrcEpoch   int    `json:"SrcEpoch"`
+	Repository struct {
+		Class string `json:"Class"`
+	} `json:"Repository"`
+}
+
+func (p trivyPackage) details() trivyDetails {
+	d := trivyDetails{id: p.ID, thirdParty: p.Repository.Class == "third-party"}
+	if p.SrcName == "" || p.SrcVersion == "" {
+		return d
+	}
+	d.sourceName, d.sourceVersion = p.SrcName, p.SrcVersion
+	if p.SrcEpoch != 0 {
+		d.sourceVersion = strconv.Itoa(p.SrcEpoch) + ":" + d.sourceVersion
+	}
+	if p.SrcRelease != "" {
+		d.sourceVersion += "-" + p.SrcRelease
+	}
+	return d
 }
 
 // withoutPackageList reports whether the result shows that packages were scanned and
@@ -103,40 +137,36 @@ func (r *trivyResult) withoutPackageList() bool {
 }
 
 // parseTrivyReport returns the packages of a Trivy JSON report. Without
-// --list-all-pkgs a report holds only the packages with a known vulnerability,
-// and a replacement with those would remove every other one, so a report without
-// the packages of a target is refused, and so is one that scanned an operating
-// system and lists no package at all.
-func parseTrivyReport(data []byte) (softwareList, error) {
+// --list-all-pkgs a report holds only the packages with a known vulnerability, so a
+// report without the packages of a target is refused, and so is one that scanned an
+// operating system and lists no package at all. flag names the input in a message.
+func parseTrivyReport(data []byte, flag string) (softwareList, error) {
+	incomplete := &usageError{msg: flag + " input does not list every package that was scanned: scan with --list-all-pkgs"}
 	var report trivyReport
-	if err := decodeSoftwareList(data, "--trivy", &report); err != nil {
+	if err := decodeSoftwareList(data, flag, &report); err != nil {
 		return softwareList{}, err
 	}
 	switch {
 	case report.BOMFormat != "":
-		return softwareList{}, &usageError{msg: "--trivy input is a CycloneDX document: give it with --cyclonedx"}
+		return softwareList{}, &usageError{msg: flag + " input is a CycloneDX document, not a Trivy JSON report"}
 	case report.SchemaVersion != trivySchemaVersion:
-		return softwareList{}, &usageError{msg: fmt.Sprintf("--trivy input is not a Trivy JSON report with SchemaVersion %d, such as trivy image --format json --list-all-pkgs writes", trivySchemaVersion)}
+		return softwareList{}, &usageError{msg: fmt.Sprintf("%s input is not a Trivy JSON report with SchemaVersion %d, such as trivy image --format json --list-all-pkgs writes", flag, trivySchemaVersion)}
 	}
 	var list softwareList
 	scanned := false
 	for _, r := range report.Results {
 		if r.withoutPackageList() {
-			return softwareList{}, incompleteTrivyReport()
+			return softwareList{}, incomplete
 		}
 		scanned = scanned || r.Class == "os-pkgs"
 		for _, p := range r.Packages {
-			list.packages = append(list.packages, softwarePackage{name: p.Name, version: p.Version, purl: p.Identifier.PURL})
+			list.packages = append(list.packages, softwarePackage{name: p.Name, version: p.Version, purl: p.Identifier.PURL, trivy: p.details()})
 		}
 	}
 	if scanned && len(list.packages) == 0 {
-		return softwareList{}, incompleteTrivyReport()
+		return softwareList{}, incomplete
 	}
 	return list, nil
-}
-
-func incompleteTrivyReport() error {
-	return &usageError{msg: "--trivy input does not list every package that was scanned, and replacing with it would remove the others: scan with --list-all-pkgs"}
 }
 
 // cycloneDXDocument is the part of a CycloneDX JSON document that names packages.
@@ -234,11 +264,14 @@ func decodeSoftwareList(data []byte, flag string, v any) error {
 	return nil
 }
 
-// leftOutPackages are the packages of an input that cannot be watchlist items.
+// leftOutPackages are the packages of an input that cannot be watchlist items or check items.
 type leftOutPackages struct {
 	byType   map[string]int // the package URL's type takes no version
 	unusable []string       // the package URL has no version, or a part a watchlist does not take
 	noPurl   []string
+	// notDistribution are the packages of a check that a repository other than the
+	// distribution's provided.
+	notDistribution []string
 }
 
 // packageItems turns packages into watchlist items, each package once in the
@@ -271,6 +304,52 @@ func packageItems(packages []softwarePackage) ([]gen.CreateWatchlistItemBody, le
 		}
 	}
 	return items, left
+}
+
+// maxCheckItemID is the server's limit on a check item's id, in characters.
+const maxCheckItemID = 128
+
+// checkItems turns the packages of a Trivy report into check items, each package URL
+// once in the order first seen, with the first of its packages as the item's id, and
+// with what is left out.
+func checkItems(packages []softwarePackage) ([]gen.CheckItem, leftOutPackages) {
+	items := []gen.CheckItem{}
+	var left leftOutPackages
+	seen := map[string]bool{}
+	for _, p := range packages {
+		switch {
+		case p.purl == "":
+			left.noPurl = append(left.noPurl, p.name)
+			continue
+		case p.trivy.thirdParty:
+			left.notDistribution = append(left.notDistribution, p.name)
+			continue
+		}
+		purl := p.checkedPurl()
+		if seen[purl] {
+			continue
+		}
+		seen[purl] = true
+		item := gen.CheckItem{Purl: &purl}
+		if id := p.trivy.id; id != "" && utf8.RuneCountInString(id) <= maxCheckItemID && !strings.ContainsFunc(id, unicode.IsControl) {
+			item.Id = &id
+		}
+		items = append(items, item)
+	}
+	return items, left
+}
+
+// checkedPurl is the package URL to check p by. The advisories of Debian, Ubuntu and
+// Alpine name source packages, so a package of theirs is checked as its source package.
+// The epoch and architecture qualifiers are the installed package's own.
+func (p softwarePackage) checkedPurl() string {
+	purl, err := packageurl.FromString(p.purl)
+	if err != nil || p.trivy.sourceName == "" || purl.Type != packageurl.TypeDebian && purl.Type != packageurl.TypeApk {
+		return p.purl
+	}
+	purl.Name, purl.Version = p.trivy.sourceName, p.trivy.sourceVersion
+	purl.Qualifiers = slices.DeleteFunc(purl.Qualifiers, func(q packageurl.Qualifier) bool { return q.Key == "epoch" || q.Key == "arch" })
+	return purl.ToString()
 }
 
 // packageItem is the watchlist item of a package URL, as the server stores it, and
@@ -326,6 +405,7 @@ func (inv *invocation) noteLeftOut(l leftOutPackages) {
 	}
 	note(total, "a watchlist takes no version for this type yet", cutList(counts))
 	note(len(l.unusable), "the package URL has no version, or a part that a watchlist does not take", inv.packageNotes(l.unusable))
+	note(len(l.notDistribution), "it is not from the distribution's own repository, whose advisories do not cover it", inv.packageNotes(l.notDistribution))
 	note(len(l.noPurl), "the input gives no package URL", inv.packageNotes(l.noPurl))
 }
 

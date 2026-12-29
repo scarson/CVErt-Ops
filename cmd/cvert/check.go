@@ -1,4 +1,4 @@
-// ABOUTME: cvert check: version checks of components from purl lines or JSON, batched and merged by the client,
+// ABOUTME: cvert check: version checks of components from purl lines, JSON or a Trivy report, batched and merged by the client,
 // ABOUTME: printed with input_coverage and a structured cause per unanswered item; --fail-on decides on priorities.
 package main
 
@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -22,7 +23,11 @@ import (
 const (
 	inputPurls = "purls"
 	inputJSON  = "json"
+	inputTrivy = "trivy"
 )
+
+// inputFormats are the values --input accepts.
+var inputFormats = []string{inputPurls, inputJSON, inputTrivy}
 
 // priorityRank orders the priority tiers, highest first, as the check
 // endpoint ranks them; --fail-on takes the first three.
@@ -58,14 +63,16 @@ func (inv *invocation) checkCommand() *cobra.Command {
 		Long: "check reads components from FILE, or from stdin when FILE is - or absent, and checks them in\n" +
 			"batches of at most 500, one request after another, printing one merged result.\n\n" +
 			"--input purls (the default) reads one package URL per line, skipping blank lines and lines\n" +
-			"starting with #. --input json reads {\"items\": [...]} or a bare array of the endpoint's items.\n\n" +
+			"starting with #. --input json reads {\"items\": [...]} or a bare array of the endpoint's items.\n" +
+			"--input trivy reads a Trivy JSON report written with --list-all-pkgs, and checks a package of\n" +
+			"Debian, Ubuntu or Alpine as the source package it was built from, as their advisories do.\n\n" +
 			"--fail-on decides on priorities, which only affected items have. An answered item that is\n" +
 			"invalid, cannot_evaluate or unresolved does not change the exit code: with --fail-on, a note\n" +
 			"on stderr counts such items.",
 		Args: cobra.MaximumNArgs(1),
 	}
 	fl := cmd.Flags()
-	fl.StringVar(&f.input, "input", inputPurls, "input format: purls or json")
+	fl.StringVar(&f.input, "input", inputPurls, "input format: purls, json or trivy")
 	fl.StringVar(&f.epssThreshold, "epss-threshold", "", "EPSS score at or above which an affected advisory not in KEV is epss_high; above 0, at most 1")
 	fl.StringVar(&f.failOn, "fail-on", "", "exit 11 when an answered item's priority is this tier or higher: kev_ransomware, kev or epss_high")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
@@ -76,7 +83,8 @@ func (inv *invocation) checkCommand() *cobra.Command {
 }
 
 func (inv *invocation) runCheck(f checkFlags, args []string) error {
-	req, err := f.request(inv.stdin, args)
+	req, input, err := f.request(inv.stdin, args)
+	inv.noteLeftOut(input.left)
 	if err != nil {
 		return inv.fail(err, false)
 	}
@@ -92,7 +100,7 @@ func (inv *invocation) runCheck(f checkFlags, args []string) error {
 	if run == nil {
 		return inv.fail(err, false)
 	}
-	if perr := inv.printCheck(run, req.Items); perr != nil {
+	if perr := inv.printCheck(run, req.Items, input); perr != nil {
 		return inv.fail(perr, false)
 	}
 	inv.noteUnsupported(run.Unsupported)
@@ -112,38 +120,60 @@ func (inv *invocation) runCheck(f checkFlags, args []string) error {
 	return nil
 }
 
+// checkInput is what reading the input found besides the items: how many entries it
+// has, the packages left out, and whether it lists every package that was scanned,
+// which is nil when the client cannot know.
+type checkInput struct {
+	entries       int
+	left          leftOutPackages
+	fullInventory *bool
+}
+
 // request checks the flags and reads the input into the check request.
 // Every error is a *usageError: nothing has been sent.
-func (f checkFlags) request(stdin io.Reader, args []string) (gen.CheckRequest, error) {
-	var req gen.CheckRequest
-	if f.input != inputPurls && f.input != inputJSON {
-		return req, &usageError{msg: fmt.Sprintf("--input must be %s or %s, not %q", inputPurls, inputJSON, f.input)}
+func (f checkFlags) request(stdin io.Reader, args []string) (req gen.CheckRequest, input checkInput, err error) {
+	if !slices.Contains(inputFormats, f.input) {
+		return req, input, &usageError{msg: fmt.Sprintf("--input must be one of %v, not %q", inputFormats, f.input)}
 	}
 	if f.failOnSet {
 		if _, ok := priorityRank[f.failOn]; !ok || f.failOn == string(gen.CheckItemResultPriorityOther) {
-			return req, &usageError{msg: fmt.Sprintf("--fail-on must be one of %v, not %q", failOnTiers, f.failOn)}
+			return req, input, &usageError{msg: fmt.Sprintf("--fail-on must be one of %v, not %q", failOnTiers, f.failOn)}
 		}
 	}
 	if f.thresholdSet {
 		v, err := strconv.ParseFloat(f.epssThreshold, 64)
 		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v > 1 {
-			return req, &usageError{msg: fmt.Sprintf("--epss-threshold must be a number above 0 and at most 1, not %q", f.epssThreshold)}
+			return req, input, &usageError{msg: fmt.Sprintf("--epss-threshold must be a number above 0 and at most 1, not %q", f.epssThreshold)}
 		}
 		req.EpssThreshold = &v
 	}
 	data, err := readInput(stdin, args)
 	if err != nil {
-		return req, err
+		return req, input, err
 	}
 	if err := checkUTF8(data); err != nil {
-		return req, err
+		return req, input, err
 	}
-	if f.input == inputJSON {
+	switch f.input {
+	case inputTrivy:
+		list, err := parseTrivyReport(data, "--input trivy")
+		if err != nil {
+			return req, input, err
+		}
+		complete := true // parseTrivyReport refuses a report that is not
+		input.entries, input.fullInventory = len(list.packages), &complete
+		req.Items, input.left = checkItems(list.packages)
+		if len(req.Items) == 0 {
+			return req, input, &usageError{msg: "the Trivy report has no package to check"}
+		}
+		return req, input, nil
+	case inputJSON:
 		req.Items, err = parseJSONItems(data)
-	} else {
+	default:
 		req.Items, err = parsePurls(data)
 	}
-	return req, err
+	input.entries = len(req.Items)
+	return req, input, err
 }
 
 // readInput reads the file named by args, or stdin when there is none or it
@@ -322,9 +352,10 @@ type cause struct {
 	Message   string `json:"message,omitempty"`
 }
 
-// inputCoverage counts what happened to the input. full_inventory is null for
-// purl and JSON input: the client cannot know whether the input lists
-// everything a host runs.
+// inputCoverage counts what happened to the input: skipped are the entries left
+// out, and submitted is below usable when several entries are checked as one item.
+// full_inventory is true for a Trivy report, and null for purl and JSON input: the
+// client cannot know whether they list everything a host runs.
 type inputCoverage struct {
 	EntriesSeen   int   `json:"entries_seen"`
 	Usable        int   `json:"usable"`
@@ -364,7 +395,7 @@ func causeOf(err error) cause {
 	}
 }
 
-func newCheckOutput(run *apiclient.CheckRun, inputItems int) checkOutput {
+func newCheckOutput(run *apiclient.CheckRun, input checkInput) checkOutput {
 	out := checkOutput{
 		Results: run.Results, DataComplete: run.DataComplete, Feeds: run.Feeds,
 		ExploitData: run.ExploitData, PriorityEpssThreshold: run.PriorityEpssThreshold,
@@ -377,9 +408,10 @@ func newCheckOutput(run *apiclient.CheckRun, inputItems int) checkOutput {
 			submitted++
 		}
 	}
+	skipped := len(input.left.noPurl) + len(input.left.notDistribution)
 	out.InputCoverage = inputCoverage{
-		EntriesSeen: inputItems, Usable: inputItems, Submitted: submitted,
-		Answered: len(run.Results), Unanswered: len(run.Unanswered),
+		EntriesSeen: input.entries, Usable: input.entries - skipped, Skipped: skipped, Submitted: submitted,
+		Answered: len(run.Results), Unanswered: len(run.Unanswered), FullInventory: input.fullInventory,
 	}
 	return out
 }
@@ -387,9 +419,9 @@ func newCheckOutput(run *apiclient.CheckRun, inputItems int) checkOutput {
 // printCheck prints the merged result as JSON, or as a table with a row per
 // listed advisory, a row for each answered item that lists none, and a row
 // for each unanswered item.
-func (inv *invocation) printCheck(run *apiclient.CheckRun, items []gen.CheckItem) error {
+func (inv *invocation) printCheck(run *apiclient.CheckRun, items []gen.CheckItem, input checkInput) error {
 	if inv.output != outputTable {
-		return inv.printJSON(newCheckOutput(run, len(items)))
+		return inv.printJSON(newCheckOutput(run, input))
 	}
 	rows := make([][]string, 0, len(run.Results)+len(run.Unanswered))
 	answered, unanswered := run.Results, run.Unanswered

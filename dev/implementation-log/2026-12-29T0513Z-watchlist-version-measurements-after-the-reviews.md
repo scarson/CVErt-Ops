@@ -49,7 +49,7 @@ The absolute times are lower than in the first entry for the code before version
 | 10,000 | no versions | 40 s | 1,714 | 23 ms |
 | 10,000 | versions | 54 s | 765 | 71 ms |
 
-The first slice took 62 to 64 s for the last row, so the review fixes did not cause this. A batch evaluates a rule in chunks of 5,000 CVEs. If each one fired at 71 ms, a chunk would take about 6 of the 10 minutes that a job may run. No list of this size exists in practice yet, so nothing was changed.
+The first slice took 62 to 64 s for the last row, so the review fixes did not cause this. A batch evaluates a rule in chunks of 5,000 CVEs. If each one fired at 71 ms, a chunk would take about 6 of the 10 minutes that a job may run. That fits, but a slower host has less room. Nothing was changed for it.
 
 ## Quality checks
 

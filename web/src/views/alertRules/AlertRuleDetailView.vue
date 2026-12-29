@@ -78,6 +78,8 @@ const STATUS_TEXTS: Record<RuleStatus, string> = {
 }
 
 const conditions = computed(() => describeConditions(rule.value?.conditions))
+// The matches name items of the rule's watchlists, so they are loaded again for other ones.
+const watchlistsKey = computed(() => [...(rule.value?.watchlist_ids ?? [])].sort().join())
 const running = computed(() => rule.value !== null && isRunning(rule.value.status))
 
 const dialog = ref<'disable' | 'delete' | null>(null)
@@ -257,6 +259,7 @@ function onDeleted() {
           </p>
           <RuleMatches
             v-else
+            :key="watchlistsKey"
             :rule-id="rule.id"
             :rule-status="rule.status"
             :has-watchlists="rule.watchlist_ids.length > 0"

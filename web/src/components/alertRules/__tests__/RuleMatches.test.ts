@@ -127,17 +127,23 @@ describe('RuleMatches', () => {
       ])
     })
 
+    it('says that the items are those of now, not of when the rule fired', async () => {
+      mockGET.mockResolvedValue(ok({ items: [event([item()])] }))
+      await mountMatches(true)
+      expect(wrapper.findAll('th').map((th) => th.text())).toContain('Matching items now')
+    })
+
     it('says when no item matches any more', async () => {
       mockGET.mockResolvedValue(ok({ items: [event([], { last_match_state: false })] }))
       await mountMatches(true)
-      expect(cells()[0]!.text()).toBe('None now')
+      expect(cells()[0]!.text()).toBe('None')
     })
   })
 
   it('has no column for items when the rule has no watchlists', async () => {
     await mountMatches()
     expect(wrapper.find('[data-testid="matched-items"]').exists()).toBe(false)
-    expect(wrapper.text()).not.toContain('Matched items')
+    expect(wrapper.text()).not.toContain('Matching items')
   })
 
   it('says what a row and "Not sent" mean', async () => {

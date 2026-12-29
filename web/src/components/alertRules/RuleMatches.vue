@@ -119,7 +119,7 @@ function turn(page: () => void) {
           <TableRow>
             <TableHead>CVE</TableHead>
             <TableHead>State</TableHead>
-            <TableHead v-if="hasWatchlists">Matched items</TableHead>
+            <TableHead v-if="hasWatchlists">Matching items now</TableHead>
             <TableHead>First fired</TableHead>
             <TableHead>Last fired</TableHead>
             <TableHead class="text-right">Times fired</TableHead>
@@ -148,7 +148,7 @@ function turn(page: () => void) {
                 </li>
                 <li v-if="items.more > 0" class="text-muted-foreground">and {{ items.more }} more</li>
               </ul>
-              <span v-else class="text-muted-foreground">None now</span>
+              <span v-else class="text-muted-foreground">None</span>
             </TableCell>
             <TableCell class="whitespace-nowrap text-muted-foreground">
               {{ formatDateTime(event.first_fired_at) }}

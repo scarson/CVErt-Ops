@@ -1,6 +1,6 @@
 # Design: versions on release lines that nobody assessed
 
-Date: 2026-12-29. Status: approved by Sam on 2026-12-29 with all three recommendations (section 8). Not built yet. File references are to `main` at `efd82c5b`.
+Date: 2026-12-29. Status: approved by Sam on 2026-12-29 with all three recommendations (section 8). Built on 2026-12-29. See the implementation log entry [Release line assessment results](../implementation-log/2026-12-29T1028Z-release-line-assessment-results.md). File references are to `main` at `efd82c5b`.
 
 ## 1. The problem and the proposal
 
@@ -95,7 +95,7 @@ An advisory that would be "not affected" for a package becomes `cannot_evaluate`
 | About any other version | "Earlier releases were not checked." |
 | About unsupported versions | "Older, EOL versions may also be affected." |
 
-A sentence that says "no other versions are affected" is excluded. The text is untrusted input: a wrong or hostile sentence can only add a `cannot_evaluate`. One error is known and accepted: five addressable advisories say that earlier *TruffleRuby* versions were not tested, which says nothing about earlier versions of addressable.
+A sentence that says "no other versions are affected" is excluded. The text is untrusted input: a wrong or hostile sentence can only add a `cannot_evaluate`. The implementation excludes the standalone sentence about untested TruffleRuby versions in addressable advisories. It refers to the Ruby runtime. Another warning in the same advisory still counts.
 
 A supported version can match when the statement is about *any* other version. That is right: the vendor says that it did not look at it.
 

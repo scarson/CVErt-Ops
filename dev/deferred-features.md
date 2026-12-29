@@ -458,13 +458,13 @@ Recorded on 2026-12-28.
 
 *Pickable when:* any time; each slice is independent of the others.
 
-## 21. Defect: Package Items Without a Version Miss CVEs Known Only From a CNA Package URL
+## 21. `affected.package` Conditions Miss CVEs Known Only From a CNA Package URL
 
-`POST /check` looks a package up in `cve_affected_packages` and by the CNA's package URL (`cve_cna_affected.package_key`). Rules, digests and event listings look up a watchlist item without a version in the first alone. So a CVE whose only link to a package is the package URL in its CVE record is listed by the check and by an item with a version, and never alerts for an item without one. In the test corpus, CVE-2026-107832 names `npm/fastify` this way.
+A watchlist item matches a CVE whose CNA names the package by its package URL (`cve_cna_affected.package_key`, PLAN.md §9.2). The alert rule condition `affected.package` reads `cve_affected_packages` alone, so it misses such a CVE. In the test corpus, CVE-2026-107832 names `npm/fastify` this way.
 
-The usual cause is a CVE that no GHSA or OSV record covers yet, so the alert is missing or late rather than wrong. An alert rule condition on `affected.package` has the same gap.
+The usual cause is a CVE that no GHSA or OSV record covers yet, so the alert is missing or late rather than wrong. A watchlist with the package does not have the gap.
 
-**Fix:** match items without a version by package key too, in `watchlistExpr`, `dsl.WatchlistCVESetSQL` and the matched items of an event. Such an item can name a distribution, whose packages have no key, and the ecosystem of an item covers its suffixed forms. Measure the statements again (implementation-pitfalls.md DB-27 and DB-30). Decide at the same time whether `affected.package` follows.
+**What to decide first.** `affected.package` and `affected.ecosystem` conditions of one rule hold together on one stored row, and `contains`, `starts_with` and `ends_with` search the name as the feed wrote it. A CNA row has a folded name and an ecosystem in one key, so it can answer `eq` and `in` as it is, and the others only for the folded name.
 
 Recorded on 2026-12-28.
 

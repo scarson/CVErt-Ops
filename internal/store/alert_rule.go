@@ -805,7 +805,8 @@ func (s *Store) ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, 
 
 // alertEventWatchlistMatchesSQL aggregates the live items of rule r's watchlists that
 // match event ae's CVE, using the conditions rule evaluation uses. Items with a version are
-// left out: addWatchlistVersionMatches adds those that match. The explicit org_id
+// left out: addWatchlistVersionMatches adds those that match. No item matches a rejected or
+// withdrawn CVE. The explicit org_id
 // predicate keeps another org's watchlist out even if a rule names it; RLS does too.
 var alertEventWatchlistMatchesSQL = `LEFT JOIN LATERAL (
     SELECT COALESCE(jsonb_agg(jsonb_build_object(
@@ -817,6 +818,9 @@ var alertEventWatchlistMatchesSQL = `LEFT JOIN LATERAL (
     WHERE wi.watchlist_id = ANY(r.watchlist_ids)
       AND wi.org_id = ae.org_id
       AND wi.deleted_at IS NULL
+      AND EXISTS (
+        SELECT 1 FROM cves
+        WHERE cves.cve_id = ae.cve_id AND COALESCE(lower(cves.status), '') NOT IN ('rejected', 'withdrawn'))
       AND (
         (wi.item_type = 'cve' AND wi.cve_id = ae.cve_id)
         OR (wi.item_type = 'package' AND wi.version IS NULL AND (EXISTS (

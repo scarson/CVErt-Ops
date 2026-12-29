@@ -185,6 +185,9 @@ func TestWatchlistVersion_FivePlacesAgreeWithCheck(t *testing.T) {
 			include: []string{cveVerBelow2, cveVerFrom2, cveVerNoOrder, cveVerCNA}},
 		{name: "no version", items: []store.CreateWatchlistItemParams{packageItem("npm", "ver-widget")},
 			include: []string{cveVerBelow2, cveVerFrom2, cveVerNoOrder, cveVerCNA}, exclude: []string{cveVerRejected}},
+		// The version makes every CVE a candidate that is confirmed, by an item without one here.
+		{name: "no version, beside another package's version", items: []store.CreateWatchlistItemParams{packageItem("npm", "ver-widget"), versionItem("npm", "absent", "1.0.0")},
+			include: []string{cveVerBelow2, cveVerFrom2, cveVerNoOrder, cveVerCNA}},
 		{name: "no version, Packagist", items: []store.CreateWatchlistItemParams{packageItem("Packagist", "drupal/ver_form")},
 			include: []string{cveVerDrupal, cveVerPackag, cveVerDrupalCN}},
 		{name: "no version, known from a CNA alone", items: []store.CreateWatchlistItemParams{packageItem("npm", "fastify")}, include: []string{"CVE-2026-107832"}},

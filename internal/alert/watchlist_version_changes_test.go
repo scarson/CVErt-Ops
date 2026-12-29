@@ -454,3 +454,33 @@ func TestWatchlistVersion_RejectedCVEHasNoMatchedItem(t *testing.T) {
 		t.Errorf("%d matched items after the rejection, want none", n)
 	}
 }
+
+// TestAlertEventMatches_RejectedCVE: no item of any kind matches a rejected CVE any more, also when
+// a source still names its package.
+func TestAlertEventMatches_RejectedCVE(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newVersionListFixture(t, ctx)
+	const cveID = "CVE-2026-36020"
+	const cpe = "cpe:2.3:a:acme:ver-rejected:1.0:*:*:*:*:*:*:*"
+	cna := []feed.CNAAffected{{Vendor: "acme", Product: "widget", PackageKey: "npm/ver-rejected"}}
+	f.replace(t, ctx, cveItem(cveID), packageItem("npm", "ver-rejected"), versionItem("npm", "ver-rejected", "1.0.0"), cpeItem("cpe:2.3:a:acme:ver-rejected:"))
+	f.tdb.MustIngest(t, ctx, feed.CanonicalPatch{CVEID: cveID, SourceID: cveID, Status: "Analyzed", CNAAffected: cna,
+		AffectedPackages: []feed.AffectedPackage{{Ecosystem: "npm", PackageName: "ver-rejected", RangeType: "SEMVER", Introduced: "0"}},
+		AffectedCPEs:     []feed.AffectedCPE{{CPE: cpe, CPENormalized: cpe}}}, "nvd")
+
+	matches := func(step string, want int, open bool) {
+		t.Helper()
+		f.evaluateBatch(t, ctx)
+		events, err := f.tdb.AppStore.ListAlertEvents(ctx, f.orgID, store.ListAlertEventsParams{RuleID: &f.rule.ID, ExpandRule: true})
+		if err != nil || len(events) != 1 {
+			t.Fatalf("%s: %d events (%v), want 1", step, len(events), err)
+		}
+		if got := len(events[0].Rule.WatchlistMatches); got != want || events[0].LastMatchState != open {
+			t.Errorf("%s: %d matched items, open %v; want %d, open %v", step, got, events[0].LastMatchState, want, open)
+		}
+	}
+	matches("in force", 4, true)
+	f.tdb.MustIngest(t, ctx, feed.CanonicalPatch{CVEID: cveID, SourceID: cveID, Status: "Rejected"}, "mitre")
+	matches("rejected", 0, false)
+}

@@ -4,9 +4,9 @@
 
 A package item without a version missed a CVE whose only link to the package is the package URL in its CVE record. The version check and items with a version found it. All three now read `cve_cna_affected.package_key` (PLAN.md §9.2).
 
-- Rule evaluation, dry runs and saved searches: `plainWatchlistExpr`.
+- Rule evaluation and dry runs: `plainWatchlistExpr`.
 - Digests: `dsl.WatchlistCVESetSQL`.
-- The matched items of an event: `dsl.WatchlistPackageKeyMatchSQL`.
+- The matched items of an event: `dsl.WatchlistPackageKeyMatchSQL`. The matched items of an event leave out a rejected or withdrawn CVE now, whatever the item. Before, items without a version were still listed for it, though the rule no longer matched.
 
 ## Decisions
 

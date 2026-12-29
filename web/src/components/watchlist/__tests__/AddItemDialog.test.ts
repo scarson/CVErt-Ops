@@ -211,7 +211,6 @@ describe('AddItemDialog', () => {
       mockAddSuccess()
       await fill('npm', '  ')
       const input = findTestId('package-version-input') as HTMLInputElement
-      expect(input.maxLength).toBe(256)
       const hint = document.getElementById(input.getAttribute('aria-describedby')!)!.textContent
       expect(hint).toContain('Leave empty to match every version')
 
@@ -220,17 +219,76 @@ describe('AddItemDialog', () => {
       expect(sentBody()).toEqual({ item_type: 'package', ecosystem: 'npm', package_name: 'lodash' })
     })
 
-    it('is sent without surrounding space', async () => {
-      mockAddSuccess(makePackageItem({ version: '4.17.20' }))
-      await fill('npm', ' 4.17.20 ')
+    // The ecosystems for which the API documents a version.
+    it.each([
+      'npm',
+      'PyPI',
+      'Go',
+      'Maven',
+      'crates.io',
+      'RubyGems',
+      'NuGet',
+      'Hex',
+      'Pub',
+      'Packagist',
+    ])('is sent for %s without surrounding space', async (ecosystem) => {
+      mockAddSuccess(makePackageItem({ ecosystem, version: '4.17.20' }))
+      await fill(ecosystem, ' 4.17.20 ')
       await clickTestId('add-item-btn')
       await flushPromises()
       expect(sentBody()).toEqual({
         item_type: 'package',
-        ecosystem: 'npm',
+        ecosystem,
         package_name: 'lodash',
         version: '4.17.20',
       })
+    })
+
+    const versionInput = () => findTestId('package-version-input') as HTMLInputElement
+    const describedBy = () =>
+      versionInput()
+        .getAttribute('aria-describedby')!
+        .split(' ')
+        .map((id) => document.getElementById(id)?.textContent)
+        .join(' ')
+
+    // An input that stops at a limit would send another version than the pasted one.
+    it('is refused at the field when it is too long, and never cut', async () => {
+      await fill('npm', '1'.repeat(257))
+      expect(versionInput().maxLength).toBe(-1)
+      await clickTestId('add-item-btn')
+      await flushPromises()
+      expect(mockPOST).not.toHaveBeenCalled()
+      expect(versionInput().getAttribute('aria-invalid')).toBe('true')
+      expect(describedBy()).toContain('Use at most 256 characters.')
+
+      // The server counts characters, not the two units that each of these takes here.
+      mockAddSuccess()
+      await setInputValue('package-version-input', '😀'.repeat(256))
+      await flushPromises()
+      expect(describedBy()).not.toContain('Use at most')
+      await clickTestId('add-item-btn')
+      await flushPromises()
+      expect(sentBody()).toMatchObject({ version: '😀'.repeat(256) })
+    })
+
+    it('shows what the server says of it at the field', async () => {
+      mockAddValidationError({ message: 'version must not hold control characters', location: 'body.version' })
+      await fill('npm', '1.0')
+      await clickTestId('add-item-btn')
+      await flushPromises()
+      expect(versionInput().getAttribute('aria-invalid')).toBe('true')
+      expect(describedBy()).toContain('version must not hold control characters')
+      expect(findTestId('add-item-error')).toBeNull()
+    })
+
+    it('is not marked as wrong when the request fails', async () => {
+      mockPOST.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      await fill('npm', '')
+      await clickTestId('add-item-btn')
+      await flushPromises()
+      expect(findTestId('add-item-error')).not.toBeNull()
+      expect(versionInput().getAttribute('aria-invalid')).toBeNull()
     })
 
     // The server refuses a version on these.

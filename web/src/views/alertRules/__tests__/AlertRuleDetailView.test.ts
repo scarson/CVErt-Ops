@@ -103,6 +103,38 @@ describe('AlertRuleDetailView', () => {
       expect(wrapper.find('img').exists()).toBe(false)
     })
 
+    it('names the items that match, and loads them again when the rule gets other watchlists', async () => {
+      const EVENTS = '/orgs/{org_id}/alert-events'
+      const matching = (package_name: string) =>
+        ok({
+          items: [
+            makeAlertEvent({
+              rule: {
+                name: 'Rule',
+                deleted: false,
+                matched_watchlist_items: [
+                  { watchlist_id: 'wl', item_id: package_name, item_type: 'package', ecosystem: 'npm', package_name, version: '1.0.0' },
+                ],
+              },
+            }),
+          ],
+        })
+      const queries = () => api.GET.mock.calls.filter((c) => c[0] === EVENTS).map((c) => (c[1] as any).params.query.expand)
+      setRule({ status: 'active', watchlist_ids: ['wl-1'] })
+      answers[EVENTS] = matching('lodash')
+      await openPage()
+      expect(get('matched-items').text()).toBe('npm/lodash 1.0.0')
+      expect(queries()).toEqual(['rule'])
+
+      // The answer of a change made here can hold a change that someone else made to the lists.
+      api.PATCH.mockResolvedValue(ok(makeAlertRule({ status: 'disabled', watchlist_ids: ['wl-2'] })))
+      setRule({ status: 'disabled', watchlist_ids: ['wl-2'] })
+      answers[EVENTS] = matching('fastify')
+      await press('toggle-rule')
+      await press('confirm-action')
+      expect(get('matched-items').text()).toBe('npm/fastify 1.0.0')
+    })
+
     it('links watchlists whose names are beyond those it loads, and calls none deleted', async () => {
       setRule({ status: 'active', watchlist_ids: ['deadbeef-0000'] })
       answers['/orgs/{org_id}/watchlists'] = ok({ items: [makeWatchlist({ id: 'wl-1' })], next_cursor: 'more' })

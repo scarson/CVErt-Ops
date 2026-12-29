@@ -468,7 +468,7 @@ watch(
                 {{ item.item_type }}
               </Badge>
             </TableCell>
-            <TableCell class="font-mono text-sm">
+            <TableCell class="font-mono text-sm whitespace-normal wrap-anywhere">
               <span data-testid="item-identifier">{{ formatIdentifier(item) }}</span>
               <p
                 v-if="item.namespace"

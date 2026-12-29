@@ -26,7 +26,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Package, Cpu } from 'lucide-vue-next'
-import { MAX_CPE, MAX_PACKAGE_NAME, MAX_PACKAGE_VERSION } from '@/lib/textLimits'
+import { MAX_CPE, MAX_PACKAGE_NAME, MAX_PACKAGE_VERSION, isTooLong, tooLongMessage } from '@/lib/textLimits'
 
 export interface WatchlistItemEntry {
   id: string
@@ -100,8 +100,8 @@ const packageName = ref('')
 const packageVersion = ref('')
 const cpeNormalized = ref('')
 
-const { saving, summary: error, show, save } = useFormSave({
-  locations: {},
+const { saving, errors, summary: error, show, passes, save } = useFormSave({
+  locations: { 'body.version': 'version' },
   fallback: 'Failed to add item',
   // The items are listed by ID, a page at a time, so the item can be there and not be on screen.
   unconfirmed: () => {
@@ -153,11 +153,19 @@ watch(
   },
 )
 
-async function handleAdd() {
-  if (!canSubmit.value) return
+/** The version to send. One typed before the ecosystem was changed can be out of sight. */
+function sentVersion() {
+  return itemType.value === 'package' && takesVersion.value ? packageVersion.value.trim() : ''
+}
 
-  // A version that was typed before the ecosystem was changed can be out of sight.
-  const version = takesVersion.value ? packageVersion.value.trim() : ''
+function findErrors() {
+  return isTooLong(sentVersion(), MAX_PACKAGE_VERSION) ? { version: tooLongMessage(MAX_PACKAGE_VERSION) } : {}
+}
+
+async function handleAdd() {
+  if (!canSubmit.value || !passes(findErrors)) return
+
+  const version = sentVersion()
   const body =
     itemType.value === 'package'
       ? {
@@ -201,7 +209,7 @@ defineExpose({ selectEcosystem })
     data-testid="add-item-dialog"
     @update:open="onUpdateOpen"
   >
-    <DialogContent :show-close-button="true">
+    <DialogContent :show-close-button="true" class="max-h-[calc(100dvh-2rem)] overflow-y-auto">
       <DialogHeader>
         <DialogTitle>Add Item</DialogTitle>
         <DialogDescription>
@@ -285,14 +293,23 @@ defineExpose({ selectEcosystem })
             <Input
               id="add-item-package-version"
               v-model="packageVersion"
-              :maxlength="MAX_PACKAGE_VERSION"
               data-testid="package-version-input"
               :disabled="saving"
-              :aria-invalid="!!error || undefined"
+              :aria-invalid="!!errors.version || undefined"
               :aria-describedby="
-                error ? 'add-item-package-version-hint add-item-error' : 'add-item-package-version-hint'
+                errors.version
+                  ? 'add-item-package-version-hint add-item-package-version-error'
+                  : 'add-item-package-version-hint'
               "
             />
+            <p
+              v-if="errors.version"
+              id="add-item-package-version-error"
+              class="text-destructive text-sm"
+              role="alert"
+            >
+              {{ errors.version }}
+            </p>
             <p id="add-item-package-version-hint" class="text-muted-foreground text-xs">
               The version you use, as {{ ecosystem }} writes it. The item then matches only CVEs that affect it or that
               do not say clearly whether they do. Leave empty to match every version.

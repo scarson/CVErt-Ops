@@ -141,16 +141,21 @@ func (p trivyPackage) details(system bool, supplier string) trivyDetails {
 // Ubuntu and on Alpine, as Trivy recognises one (pkg/detector/ospkg/rootio/supplier.go).
 var rootIOVersion = regexp.MustCompile(`\.root\.io|-r\d007\d`)
 
-// ubuntuFIPSVersion matches the version of a FIPS build of Ubuntu Pro. Its fixes have
-// numbers of their own, and Trivy gives it the package URL of the plain release.
-var ubuntuFIPSVersion = regexp.MustCompile(`(?i)ubuntu.*fips`)
-
 // separateBuild reports whether the package itself is marked as a build with fixes of its
 // own: Root.io's and Ubuntu's FIPS builds by the version, Seal Security's by the name.
 func (p trivyPackage) separateBuild() bool {
-	return ubuntuFIPSVersion.MatchString(p.Version+"-"+p.Release) || ubuntuFIPSVersion.MatchString(p.SrcVersion+"-"+p.SrcRelease) ||
-		rootIOVersion.MatchString(p.Version+"-"+p.Release) || rootIOVersion.MatchString(p.SrcVersion+"-"+p.SrcRelease) ||
-		strings.HasPrefix(p.Name, "seal-") || strings.HasPrefix(p.SrcName, "seal-")
+	// A package URL that names no release gives no ecosystem, and the server answers it as invalid.
+	c, _ := ecosystem.FromPurl(p.Identifier.PURL)
+	for _, version := range []string{p.Version + "-" + p.Release, p.SrcVersion + "-" + p.SrcRelease} {
+		if rootIOVersion.MatchString(version) || ecosystem.IsSubStreamBuild(c.Ecosystem, version) {
+			return true
+		}
+	}
+	// Some of Ubuntu's FIPS kernels name FIPS only in the source package: linux-fips, linux-aws-fips.
+	if strings.HasPrefix(c.Ecosystem, "Ubuntu:") && strings.HasSuffix(p.SrcName, "-fips") {
+		return true
+	}
+	return strings.HasPrefix(p.Name, "seal-") || strings.HasPrefix(p.SrcName, "seal-")
 }
 
 // withoutPackageList reports whether the result shows that packages were scanned and

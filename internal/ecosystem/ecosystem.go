@@ -232,6 +232,15 @@ func IsSubStream(ecosystem string) bool {
 	return strings.HasPrefix(ecosystem, "Ubuntu:") && !ubuntuPlainStream.MatchString(ecosystem)
 }
 
+// IsSubStreamBuild reports whether version of a package in ecosystem is a build of a
+// sub-stream: ecosystem is one, or it is a plain Ubuntu stream and the version names a
+// FIPS build, such as "3.0.2-0ubuntu1.10+Fips1". Scanners give a FIPS build the package
+// URL of the plain release, whose fixes have versions that do not order against its own.
+func IsSubStreamBuild(ecosystem, version string) bool {
+	return IsSubStream(ecosystem) ||
+		strings.HasPrefix(ecosystem, "Ubuntu:") && strings.Contains(strings.ToLower(version), "fips")
+}
+
 const packagist = "Packagist"
 
 // DrupalPackages is the ecosystem of Composer packages in Drupal's own repository,

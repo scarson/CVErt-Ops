@@ -104,12 +104,15 @@ func ItemsByAdvisory(ctx context.Context, items []Item, data Candidates, limit i
 		for i, f := range kept {
 			if f.Verdict == VerdictAffected {
 				f.FixedVersion, _ = PickFix(m, items[f.Item].Version, f.outcome.Candidates, fixOrder(items[f.Item]), f.outcome.Ranges, cnaReader(m, f.cna))
+				if err := m.Err(); err != nil {
+					return nil, err
+				}
 			}
 			matching.First[i] = f.ItemMatch
 		}
 		out[id] = matching
 	}
-	return out, m.Err()
+	return out, nil
 }
 
 // decision is what a match was decided from, which its fix is picked from: the outcome and the

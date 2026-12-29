@@ -23,7 +23,8 @@ func pickFix(t *testing.T, ver string, candidates []string, order version.Order,
 	cna func(string) Reading) fixResult {
 	t.Helper()
 	m := newWorkMeter(context.Background())
-	fixed, major := PickFix(m, ver, candidates, order, ranges, cna)
+	out := Outcome{Candidates: candidates, Ranges: ranges}
+	fixed, major := out.PickFix(m, ver, order, cna)
 	if err := m.Err(); err != nil {
 		t.Fatalf("meter error after picking a fix: %v", err)
 	}
@@ -328,9 +329,10 @@ func TestPickFixMajor(t *testing.T) {
 	t.Run("each answer has its own fix_major", func(t *testing.T) {
 		t.Parallel()
 		m := newWorkMeter(context.Background())
-		_, first := PickFix(m, "1.0", []string{"1.1"}, version.NumericOrder, nil, nil)
+		out := Outcome{Candidates: []string{"1.1"}}
+		_, first := out.PickFix(m, "1.0", version.NumericOrder, nil)
 		*first = "different"
-		_, second := PickFix(m, "1.0", []string{"1.1"}, version.NumericOrder, nil, nil)
+		_, second := out.PickFix(m, "1.0", version.NumericOrder, nil)
 		if *second != "same" {
 			t.Errorf("fix_major after changing an earlier answer = %q, want same", *second)
 		}
@@ -399,7 +401,8 @@ func TestPickFixWork(t *testing.T) {
 		ticks := 0
 		m.onTick = func() { ticks++ }
 
-		got, major := PickFix(m, "0.5", []string{"4.0", "2.0", "1.0", "3.0"}, counting, []Bound{recording, recording}, cna)
+		out := Outcome{Candidates: []string{"4.0", "2.0", "1.0", "3.0"}, Ranges: []Bound{recording, recording}}
+		got, major := out.PickFix(m, "0.5", counting, cna)
 		if got != "2.0" || major == nil || *major != "different" {
 			t.Errorf("PickFix = %q, %v; want 2.0, different", got, major)
 		}
@@ -426,7 +429,8 @@ func TestPickFixWork(t *testing.T) {
 			return version.Affected, nil
 		}}
 		m := newWorkMeter(context.Background())
-		got, _ := PickFix(m, "1.0", []string{"1.2", "1.2.0", "1.2", "1.3"}, version.NumericOrder, []Bound{recording}, nil)
+		out := Outcome{Candidates: []string{"1.2", "1.2.0", "1.2", "1.3"}, Ranges: []Bound{recording}}
+		got, _ := out.PickFix(m, "1.0", version.NumericOrder, nil)
 		if got != "" {
 			t.Errorf("PickFix = %q, want no fix", got)
 		}
@@ -444,7 +448,8 @@ func TestPickFixWork(t *testing.T) {
 			checked++
 			return version.NotAffected, nil
 		}}
-		got, major := PickFix(m, "1.0", []string{"1.1"}, version.NumericOrder, []Bound{counting}, nil)
+		out := Outcome{Candidates: []string{"1.1"}, Ranges: []Bound{counting}}
+		got, major := out.PickFix(m, "1.0", version.NumericOrder, nil)
 		if got != "" || major != nil {
 			t.Errorf("PickFix = %q, %v; want no fix", got, major)
 		}
@@ -464,7 +469,8 @@ func TestPickFixWork(t *testing.T) {
 			m.err = context.Canceled
 			return version.NotAffected, nil
 		}}
-		got, major := PickFix(m, "1.0", []string{"1.1"}, version.NumericOrder, []Bound{stopping}, cna)
+		out := Outcome{Candidates: []string{"1.1"}, Ranges: []Bound{stopping}}
+		got, major := out.PickFix(m, "1.0", version.NumericOrder, cna)
 		if got != "" || major != nil {
 			t.Errorf("PickFix = %q, %v; want no fix", got, major)
 		}

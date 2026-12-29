@@ -36,6 +36,45 @@ func TestUnassessedDjangoVersions(t *testing.T) {
 	}
 }
 
+func TestUnassessedCNAFix(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, statement, candidate, want string
+	}{
+		{"unassessed", "other", "2.0.0", ""},
+		{"without a statement", "", "2.0.0", "2.0.0"},
+		{"assessed line", "other", "3.0.0", "3.0.0"},
+		{"above every range", "other", "4.0.0", "4.0.0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			items := parseItems(RawItem{Ecosystem: "npm", Name: "widget", Version: "1.0.0"})
+			rows := rowsFor(t, items).
+				packages("npm", "widget", PackageRow{CVEID: cveA, Introduced: "3.0.1", Fixed: "3.0.8", UnassessedVersions: tc.statement}).
+				cnaPackage("npm/widget", cnaAt(cveA, "", "", CNAVersion{Version: "1.0.0", LessThan: tc.candidate, Status: "affected", VersionType: "semver"}))
+			got := run(t, items, rows).Results[0]
+			if got.Status != StatusAffected || len(got.Advisories) != 1 {
+				t.Fatalf("want one affected advisory, got %+v", got)
+			}
+			adv := got.Advisories[0]
+			if tc.want == "" {
+				if adv.FixedVersion != nil || adv.FixMajor != nil || adv.FixEcosystem != nil {
+					t.Errorf("Evaluate offered a fix for an unassessed line: %+v", adv)
+				}
+			} else if adv.FixedVersion == nil || *adv.FixedVersion != tc.want {
+				t.Errorf("Evaluate fix = %v, want %s", deref(adv.FixedVersion), tc.want)
+			}
+			matches, err := ItemsByAdvisory(t.Context(), items, rows.data, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := ItemMatch{Verdict: VerdictAffected, FixedVersion: tc.want}
+			if first := matches[cveA].First; len(first) != 1 || first[0] != want {
+				t.Errorf("ItemsByAdvisory = %+v, want %+v", first, want)
+			}
+		})
+	}
+}
+
 func TestUnassessedVersionLines(t *testing.T) {
 	t.Parallel()
 	const unassessed Reason = "version_not_assessed"

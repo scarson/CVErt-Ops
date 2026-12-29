@@ -550,7 +550,7 @@ func evaluateAdvisory(m *workMeter, item Item, id string, a *advisoryRows, enric
 	adv := Advisory{AdvisoryID: id, CVEIDs: CVEIDsFor(id), Verdict: VerdictCannotEvaluate, MatchedRanges: []MatchedRange{}}
 	if out.Verdict == Affected {
 		adv.Verdict = VerdictAffected
-		if fixed, major := PickFix(m, item.Version, out.Candidates, fixOrder(item), out.Ranges, cnaReader(m, a.cna)); fixed != "" {
+		if fixed, major := out.PickFix(m, item.Version, fixOrder(item), cnaReader(m, a.cna)); fixed != "" {
 			adv.FixedVersion, adv.FixMajor = &fixed, major
 			adv.FixEcosystem = fixEcosystem(item, out.Matched, fixed)
 		}

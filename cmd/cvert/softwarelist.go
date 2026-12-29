@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -105,6 +107,7 @@ type trivyPackage struct {
 	ID         string `json:"ID"`
 	Name       string `json:"Name"`
 	Version    string `json:"Version"`
+	Release    string `json:"Release"`
 	Identifier struct {
 		PURL string `json:"PURL"`
 	} `json:"Identifier"`
@@ -120,7 +123,7 @@ type trivyPackage struct {
 // details returns p's trivyDetails. system says whether p is a package of the operating
 // system, and supplier who rebuilt that system's packages, if anyone.
 func (p trivyPackage) details(system bool, supplier string) trivyDetails {
-	d := trivyDetails{id: p.ID, thirdParty: system && (supplier != "" || p.Repository.Class == "third-party")}
+	d := trivyDetails{id: p.ID, thirdParty: system && (supplier != "" || p.Repository.Class == "third-party" || p.vendorBuild())}
 	if p.SrcName == "" || p.SrcVersion == "" {
 		return d
 	}
@@ -132,6 +135,17 @@ func (p trivyPackage) details(system bool, supplier string) trivyDetails {
 		d.sourceVersion += "-" + p.SrcRelease
 	}
 	return d
+}
+
+// rootIOVersion matches the version of a package that Root.io rebuilt, on Debian and
+// Ubuntu and on Alpine, as Trivy recognises one (pkg/detector/ospkg/rootio/supplier.go).
+var rootIOVersion = regexp.MustCompile(`\.root\.io|-r\d007\d`)
+
+// vendorBuild reports whether the package itself is marked as the build of a vendor that
+// replaces a distribution's packages: Root.io by the version, Seal Security by the name.
+func (p trivyPackage) vendorBuild() bool {
+	return rootIOVersion.MatchString(p.Version+"-"+p.Release) || rootIOVersion.MatchString(p.SrcVersion+"-"+p.SrcRelease) ||
+		strings.HasPrefix(p.Name, "seal-") || strings.HasPrefix(p.SrcName, "seal-")
 }
 
 // withoutPackageList reports whether the result shows that packages were scanned and
@@ -283,9 +297,41 @@ type leftOutPackages struct {
 	byType   map[string]int // the package URL's type takes no version
 	unusable []string       // the package URL has no version, or a part a watchlist does not take
 	noPurl   []string
+	// noRelease are the packages whose version is an address (registryPurl).
+	noRelease []string
 	// notDistribution are the system packages of a check that someone other than the
 	// distribution built.
 	notDistribution []string
+}
+
+// count is how many packages are left out.
+func (l leftOutPackages) count() int {
+	n := len(l.unusable) + len(l.noPurl) + len(l.noRelease) + len(l.notDistribution)
+	for _, of := range l.byType {
+		n += of
+	}
+	return n
+}
+
+// registryPurl returns the package URL of the release that raw installs, and whether it
+// names one. An npm lock file can give, in place of a version, an alias of another
+// package (npm:lodash@4.17.20) or the address the package came from. No version of a
+// language's registry holds a colon, and an address can hold credentials.
+func registryPurl(raw string) (string, bool) {
+	purl, err := packageurl.FromString(raw)
+	if err != nil || purl.Type == packageurl.TypeDebian || purl.Type == packageurl.TypeApk || purl.Type == packageurl.TypeRPM {
+		return raw, true
+	}
+	if alias, ok := strings.CutPrefix(purl.Version, "npm:"); ok && purl.Type == packageurl.TypeNPM {
+		at := strings.LastIndex(alias, "@")
+		if at <= 0 {
+			return "", false
+		}
+		slash := strings.LastIndex(alias[:at], "/")
+		purl.Namespace, purl.Name, purl.Version = alias[:max(slash, 0)], alias[slash+1:at], alias[at+1:]
+		raw = purl.ToString()
+	}
+	return raw, !strings.Contains(purl.Version, ":")
 }
 
 // packageItems turns packages into watchlist items, each package once in the
@@ -304,6 +350,12 @@ func packageItems(packages []softwarePackage) ([]gen.CreateWatchlistItemBody, le
 			left.noPurl = append(left.noPurl, p.name)
 			continue
 		}
+		purl, ok := registryPurl(p.purl)
+		if !ok {
+			left.noRelease = append(left.noRelease, p.name)
+			continue
+		}
+		p.purl = purl
 		if parsed, err := packageurl.FromString(p.purl); err == nil && !ecosystem.PurlTypeTakesItemVersion(parsed.Type) {
 			left.byType[parsed.Type]++
 			continue
@@ -340,7 +392,11 @@ func checkItems(packages []softwarePackage) ([]gen.CheckItem, leftOutPackages) {
 			left.notDistribution = append(left.notDistribution, p.name)
 			continue
 		}
-		purl := p.checkedPurl()
+		purl, ok := registryPurl(p.checkedPurl())
+		if !ok {
+			left.noRelease = append(left.noRelease, p.name)
+			continue
+		}
 		if seen[purl] {
 			continue
 		}
@@ -381,8 +437,12 @@ func packageItem(purl string) (gen.CreateWatchlistItemBody, bool) {
 }
 
 // withoutAddress is text of the input without a URL's host and what follows, and without
-// a package URL's qualifiers and subpath, because these can hold credentials.
+// a package URL's qualifiers and subpath, because these can hold credentials. A package
+// URL can hold an address percent-encoded, and such text is returned decoded.
 func withoutAddress(text string) string {
+	if decoded, err := url.PathUnescape(text); err == nil && (strings.ContainsAny(decoded, "?#") || strings.Contains(decoded, "//")) {
+		text = decoded
+	}
 	for _, mark := range []string{"?", "#", "//"} {
 		if before, _, found := strings.Cut(text, mark); found {
 			text = before + mark + "…"
@@ -428,6 +488,7 @@ func (inv *invocation) noteLeftOut(l leftOutPackages) {
 	note(total, "a watchlist takes no version for this type yet", cutList(counts))
 	note(len(l.unusable), "the package URL has no version, or a part that a watchlist does not take", inv.packageNotes(l.unusable))
 	note(len(l.notDistribution), "it is not the distribution's own build, whose advisories do not cover it", inv.packageNotes(l.notDistribution))
+	note(len(l.noRelease), "the version is an address, not a release", inv.packageNotes(l.noRelease))
 	note(len(l.noPurl), "the input gives no package URL", inv.packageNotes(l.noPurl))
 }
 

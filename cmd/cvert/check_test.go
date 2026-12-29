@@ -477,6 +477,18 @@ func TestCheckUndecodableAnswerPrintsTheRunAndExitsOne(t *testing.T) {
 	}
 }
 
+func TestCheckTableShowsNoAddress(t *testing.T) {
+	srv := checkServer(t, func(w http.ResponseWriter, _ gen.CheckRequest) {
+		writeProblem(w, http.StatusUnprocessableEntity, "urn:cvert:error:candidate_limit_exceeded", "Too many candidates", "split")
+	})
+	for _, purl := range []string{"pkg:npm/a@1?download_url=https://x.example/?token=hunter2", "pkg:npm/a@https:%2F%2Fx.example%2Fa.tgz%3Ftoken%3Dhunter2", "pkg:npm/a@https:%2f%2fx.example%2fhunter2"} {
+		res := runCLI(t, srv.URL, purl+"\n", "--output", "table", "check")
+		if res.code != exitPartial || !strings.Contains(res.stdout, "pkg:npm/a@") || strings.Contains(res.stdout, "hunter2") {
+			t.Errorf("%s: exit %d, stdout %q", purl, res.code, res.stdout)
+		}
+	}
+}
+
 func TestCheckTableHasARowForEveryItem(t *testing.T) {
 	big := "pkg:npm/" + strings.Repeat("x", apiclient.MaxCheckBatchBytes) + "@1"
 	srv := checkServer(t, answering(func(_ int, item gen.CheckItem) map[string]any {

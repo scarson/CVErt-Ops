@@ -136,6 +136,45 @@ func TestCheckTrivy_LeavesOutOtherBuilders(t *testing.T) {
 	}
 }
 
+// Root.io and Seal Security mark their builds in each package's own version or name.
+func TestCheckTrivy_LeavesOutVendorBuilds(t *testing.T) {
+	const deb, apk = "?distro=ubuntu-20.04", "?distro=3.19.1"
+	entries := []string{
+		osPackage("nginx@1.22.1-9+deb12u2.root.io.0", "pkg:deb/ubuntu/nginx@1.22.1-9%2Bdeb12u2.root.io.0"+deb, `"Version":"1.22.1","Release":"9+deb12u2.root.io.0","SrcName":"nginx","SrcVersion":"1.22.1","SrcRelease":"9+deb12u2.root.io.0"`),
+		osPackage("libssl3@3.1.4-r10071", "pkg:apk/alpine/libssl3@3.1.4-r10071"+apk, `"Version":"3.1.4-r10071","SrcName":"openssl","SrcVersion":"3.1.4-r10071"`),
+		osPackage("seal-wget@1.21-1", "pkg:deb/ubuntu/seal-wget@1.21-1"+deb, `"Version":"1.21","Release":"1","SrcName":"wget","SrcVersion":"1.21","SrcRelease":"1"`),
+		osPackage("tar@1.30-r1007", "pkg:apk/alpine/tar@1.30-r1007"+apk, `"Version":"1.30-r1007","SrcName":"tar","SrcVersion":"1.30-r1007"`),
+	}
+	res, sent, out := checkTrivy(t, trivyReportOf(trivyTarget("os-pkgs", entries...)))
+	if len(sent) != 1 || deref(sent[0].Id) != "tar@1.30-r1007" || out.InputCoverage.Skipped != 3 {
+		t.Errorf("exit %d, sent %+v, coverage %+v; want the distribution's tar alone", res.code, sent, out.InputCoverage)
+	}
+	if !strings.Contains(res.stderr, `whose advisories do not cover it: "nginx", "libssl3", "seal-wget"`) {
+		t.Errorf("stderr %q", res.stderr)
+	}
+}
+
+// An npm lock file of version 1 gives an alias, or a download address, in place of a version.
+func TestCheckTrivy_VersionsThatAreNoRelease(t *testing.T) {
+	entry := func(name, purl string) string { return osPackage(name+"@1", purl, `"Version":"1"`) }
+	res, sent, out := checkTrivy(t, trivyReportOf(trivyTarget("lang-pkgs",
+		entry("util-alias", "pkg:npm/util-alias@npm:lodash%404.17.20"),
+		entry("scoped-alias", "pkg:npm/scoped-alias@npm:%40babel/core%407.0.0"),
+		entry("bundle", "pkg:npm/bundle@https:%2F%2Fdownload.example%2Fbundle.tgz%3Ftoken%3Dhunter2"),
+		entry("local", "pkg:npm/local@file:..%2Flocal"),
+		entry("broken", "pkg:npm/broken@npm:lodash"))))
+	var got []string
+	for _, item := range sent {
+		got = append(got, deref(item.Purl))
+	}
+	if want := []string{"pkg:npm/lodash@4.17.20", "pkg:npm/%40babel/core@7.0.0"}; res.code != exitOK || !slices.Equal(got, want) || out.InputCoverage.Skipped != 3 {
+		t.Errorf("exit %d, sent %q, want %q; coverage %+v", res.code, got, want, out.InputCoverage)
+	}
+	if !strings.Contains(res.stderr, `3 packages are left out, because the version is an address, not a release: "bundle", "local", "broken"`) || strings.Contains(res.stdout+res.stderr, "hunter2") {
+		t.Errorf("stderr %q", res.stderr)
+	}
+}
+
 // Trivy's ID of a package from a download address holds that address.
 func TestCheckTrivy_ShowsNoAddress(t *testing.T) {
 	report := trivyReportOf(trivyTarget("lang-pkgs",

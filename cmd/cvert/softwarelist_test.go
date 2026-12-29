@@ -79,6 +79,8 @@ func TestReplaceFromScan_SendsEveryPackage(t *testing.T) {
 		{"packages whose labels are alike", "--trivy", `{"SchemaVersion":2,"Results":[{"Class":"lang-pkgs","Packages":[
 			{"Identifier":{"PURL":"pkg:maven/org.example/a%40b@1"}},{"Identifier":{"PURL":"pkg:maven/org.example/a@b%401"}}]}]}`,
 			[]string{"Maven/org.example:a@b@1", "Maven/org.example:a@b@1"}},
+		{"the package behind an npm alias", "--trivy", `{"SchemaVersion":2,"Results":[{"Class":"lang-pkgs","Packages":[
+			{"Name":"util-alias","Identifier":{"PURL":"pkg:npm/util-alias@npm:lodash%404.17.20"}}]}]}`, []string{"npm/lodash@4.17.20"}},
 		{"one package under two package URLs", "--trivy", `{"SchemaVersion":2,"Results":[{"Class":"lang-pkgs","Packages":[
 			{"Identifier":{"PURL":"pkg:npm/a@1.0.0?file_path=one"}},{"Identifier":{"PURL":"pkg:npm/a@1.0.0?file_path=two"}}]}]}`,
 			[]string{"npm/a@1.0.0"}},

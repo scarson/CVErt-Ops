@@ -416,7 +416,7 @@ func newCheckOutput(run *apiclient.CheckRun, input checkInput) checkOutput {
 			submitted++
 		}
 	}
-	skipped := len(input.left.noPurl) + len(input.left.notDistribution)
+	skipped := input.left.count()
 	out.InputCoverage = inputCoverage{
 		EntriesSeen: input.entries, Usable: input.entries - skipped, Skipped: skipped, Submitted: submitted,
 		Answered: len(run.Results), Unanswered: len(run.Unanswered), FullInventory: input.fullInventory,

@@ -2,7 +2,7 @@
 <!-- ABOUTME: Loads again when an activation scan ends, because the scan records matches. -->
 
 <script setup lang="ts">
-import { ref, useId, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import PagerButtons from '@/components/PagerButtons.vue'
 import PageState from '@/components/PageState.vue'
@@ -12,10 +12,14 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { useOrgResource } from '@/composables/useOrgResource'
 import { usePagination } from '@/composables/usePagination'
 import client from '@/lib/api/client'
+import type { components } from '@/lib/api/schema'
 import type { RuleStatus } from '@/lib/alertRules/status'
 import { formatDateTime } from '@/lib/dates'
+import { itemLabel } from '@/lib/watchlists'
 
-const props = defineProps<{ ruleId: string; ruleStatus: RuleStatus }>()
+type AlertEvent = components['schemas']['AlertEventEntry']
+
+const props = defineProps<{ ruleId: string; ruleStatus: RuleStatus; hasWatchlists: boolean }>()
 
 const filterId = useId()
 const matching = ref<'' | 'true' | 'false'>('')
@@ -31,6 +35,7 @@ const { data, status, message, stale, reload, refresh } = useOrgResource(
           limit: 25,
           last_match_state: matching.value || undefined,
           cursor: cursor.value ?? undefined,
+          expand: props.hasWatchlists ? 'rule' : undefined,
         },
       },
       signal,
@@ -53,6 +58,23 @@ watch(
     if (before === 'activating') void refresh()
   },
 )
+
+// A list can hold many versions of one package.
+const SHOWN_ITEMS = 3
+
+/** The first watchlist items that match the event's CVE, confirmed ones first, and how many more there are. */
+function matchedItems(event: AlertEvent) {
+  const items = (event.rule?.matched_watchlist_items ?? []).map((item) => ({
+    id: item.item_id,
+    label: itemLabel(item),
+    unconfirmed: item.verdict === 'cannot_evaluate',
+  }))
+  const sorted = [...items.filter((i) => !i.unconfirmed), ...items.filter((i) => i.unconfirmed)]
+  return { shown: sorted.slice(0, SHOWN_ITEMS), more: Math.max(0, sorted.length - SHOWN_ITEMS) }
+}
+
+const rows = computed(() => data.value?.items.map((event) => ({ event, items: matchedItems(event) })) ?? [])
+const anyUnconfirmed = computed(() => rows.value.some((row) => row.items.shown.some((i) => i.unconfirmed)))
 
 const NO_MATCHES = { '': 'No matches yet.', true: 'No open matches.', false: 'No resolved matches.' }
 
@@ -87,19 +109,24 @@ function turn(page: () => void) {
       <p class="mb-3 text-sm text-muted-foreground">
         A CVE that changes and still matches gets another row. &ldquo;Not sent&rdquo; marks a match without a
         notification: found by a scan of the existing CVEs, or while the organization was suspended.
+        <template v-if="anyUnconfirmed">
+          &ldquo;Not confirmed&rdquo; marks a package that the CVE names, where it is not known whether this version is
+          affected.
+        </template>
       </p>
       <Table>
         <TableHeader>
           <TableRow>
             <TableHead>CVE</TableHead>
             <TableHead>State</TableHead>
+            <TableHead v-if="hasWatchlists">Matched items</TableHead>
             <TableHead>First fired</TableHead>
             <TableHead>Last fired</TableHead>
             <TableHead class="text-right">Times fired</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          <TableRow v-for="event in data?.items" :key="event.id">
+          <TableRow v-for="{ event, items } in rows" :key="event.id">
             <TableCell class="font-medium whitespace-nowrap">
               <RouterLink
                 :to="`/cves/${event.cve_id}`"
@@ -113,6 +140,15 @@ function turn(page: () => void) {
                 {{ event.last_match_state ? 'Open' : 'Resolved' }}
                 <Badge v-if="event.suppress_delivery" variant="outline">Not sent</Badge>
               </span>
+            </TableCell>
+            <TableCell v-if="hasWatchlists" class="whitespace-normal" data-testid="matched-items">
+              <ul v-if="items.shown.length > 0" class="space-y-1">
+                <li v-for="item in items.shown" :key="item.id" class="wrap-anywhere">
+                  <span class="font-mono text-sm">{{ item.label }}</span> <Badge v-if="item.unconfirmed" variant="outline">Not confirmed</Badge>
+                </li>
+                <li v-if="items.more > 0" class="text-muted-foreground">and {{ items.more }} more</li>
+              </ul>
+              <span v-else class="text-muted-foreground">None now</span>
             </TableCell>
             <TableCell class="whitespace-nowrap text-muted-foreground">
               {{ formatDateTime(event.first_fired_at) }}

@@ -224,6 +224,28 @@ describe('WatchlistDetailView', () => {
       ).toBe(false)
     })
 
+    it('tells two versions of a package apart', async () => {
+      mockWatchlistSuccess()
+      mockItemsSuccess([
+        makePackageItem({ id: 'p1', version: '4.17.20' }),
+        makePackageItem({ id: 'p2', version: '4.17.21' }),
+        makePackageItem({ id: 'p3' }),
+      ])
+      await mountView()
+      await flushPromises()
+
+      expect(wrapper.findAll('[data-testid="item-identifier"]').map((cell) => cell.text())).toEqual([
+        'npm/lodash 4.17.20',
+        'npm/lodash 4.17.21',
+        'npm/lodash',
+      ])
+      expect(wrapper.findAll('[data-testid="delete-item-btn"]').map((b) => b.attributes('aria-label'))).toEqual([
+        'Remove npm/lodash 4.17.20',
+        'Remove npm/lodash 4.17.21',
+        'Remove npm/lodash',
+      ])
+    })
+
     it('renders a CVE item by its ID', async () => {
       mockWatchlistSuccess()
       mockItemsSuccess([
@@ -326,7 +348,7 @@ describe('WatchlistDetailView', () => {
       expect(editBtn!.getAttribute('aria-label')).toBe('Edit watchlist name')
 
       const deleteItemBtn = findTestId('delete-item-btn')
-      expect(deleteItemBtn!.getAttribute('aria-label')).toBe('Remove item')
+      expect(deleteItemBtn!.getAttribute('aria-label')).toBe('Remove npm/lodash')
     })
 
     it('has accessible labels on inline edit buttons', async () => {

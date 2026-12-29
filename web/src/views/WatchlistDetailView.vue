@@ -39,6 +39,7 @@ import {
   Loader2,
 } from 'lucide-vue-next'
 import { MAX_DESCRIPTION } from '@/lib/textLimits'
+import { itemLabel } from '@/lib/watchlists'
 
 const route = useRoute()
 const router = useRouter()
@@ -273,13 +274,7 @@ function setItemCount(item_count: number) {
 }
 
 function formatIdentifier(item: WatchlistItemEntry): string {
-  if (item.item_type === 'package') {
-    return `${item.ecosystem}/${item.package_name}`
-  }
-  if (item.item_type === 'cve') {
-    return item.cve_id ?? ''
-  }
-  return item.cpe_normalized ?? ''
+  return itemLabel({ ...item, cpe: item.cpe_normalized })
 }
 
 function formatDate(dateStr: string): string {
@@ -490,7 +485,7 @@ watch(
               <Button
                 variant="ghost"
                 size="sm"
-                aria-label="Remove item"
+                :aria-label="`Remove ${formatIdentifier(item)}`"
                 data-testid="delete-item-btn"
                 :disabled="deletingItemIds.includes(item.id)"
                 @click="deleteItem(item.id)"

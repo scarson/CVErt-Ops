@@ -26,13 +26,14 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Package, Cpu } from 'lucide-vue-next'
-import { MAX_CPE, MAX_PACKAGE_NAME } from '@/lib/textLimits'
+import { MAX_CPE, MAX_PACKAGE_NAME, MAX_PACKAGE_VERSION } from '@/lib/textLimits'
 
 export interface WatchlistItemEntry {
   id: string
   item_type: 'package' | 'cpe' | 'cve'
   ecosystem?: string
   package_name?: string
+  version?: string
   namespace?: string
   cpe_normalized?: string
   cve_id?: string
@@ -65,6 +66,20 @@ const ECOSYSTEMS = Object.keys(EXAMPLE_PACKAGES) as Ecosystem[]
 // The ecosystems offered whose advisories name source packages, as internal/ecosystem lists them.
 const SOURCE_PACKAGE_ECOSYSTEMS: ReadonlySet<string> = new Set<Ecosystem>(['Debian', 'Ubuntu', 'Alpine'])
 
+// The ecosystems offered that take a version, as the API lists them for an item's version.
+const VERSIONED_ECOSYSTEMS: ReadonlySet<string> = new Set<Ecosystem>([
+  'npm',
+  'PyPI',
+  'Go',
+  'Maven',
+  'crates.io',
+  'RubyGems',
+  'NuGet',
+  'Hex',
+  'Pub',
+  'Packagist',
+])
+
 const props = defineProps<{
   open: boolean
   watchlistId: string
@@ -82,6 +97,7 @@ const auth = useAuthStore()
 const itemType = ref<'package' | 'cpe'>('package')
 const ecosystem = ref<Ecosystem | ''>('')
 const packageName = ref('')
+const packageVersion = ref('')
 const cpeNormalized = ref('')
 
 const { saving, summary: error, show, save } = useFormSave({
@@ -96,7 +112,7 @@ const { saving, summary: error, show, save } = useFormSave({
 
 // What was typed for the other type is kept too.
 const { mayClose } = useUnsavedChanges(
-  () => props.open && [packageName.value, cpeNormalized.value].some((text) => text.trim() !== ''),
+  () => props.open && [packageName.value, packageVersion.value, cpeNormalized.value].some((text) => text.trim() !== ''),
 )
 
 const packageNamePlaceholder = computed(() =>
@@ -108,6 +124,8 @@ const packageNameHint = computed(() =>
     ? 'Enter the source package, such as openssl, not the binary libssl3.'
     : 'Enter the full name, with any npm scope or Maven group ID.',
 )
+
+const takesVersion = computed(() => VERSIONED_ECOSYSTEMS.has(ecosystem.value))
 
 const canSubmit = computed(() => {
   if (saving.value) return false
@@ -121,6 +139,7 @@ function resetForm() {
   itemType.value = 'package'
   ecosystem.value = ''
   packageName.value = ''
+  packageVersion.value = ''
   cpeNormalized.value = ''
   show({})
 }
@@ -137,12 +156,15 @@ watch(
 async function handleAdd() {
   if (!canSubmit.value) return
 
+  // A version that was typed before the ecosystem was changed can be out of sight.
+  const version = takesVersion.value ? packageVersion.value.trim() : ''
   const body =
     itemType.value === 'package'
       ? {
           item_type: 'package' as const,
           ecosystem: ecosystem.value,
           package_name: packageName.value.trim(),
+          ...(version && { version }),
         }
       : {
           item_type: 'cpe' as const,
@@ -255,6 +277,25 @@ defineExpose({ selectEcosystem })
             />
             <p id="add-item-package-name-hint" class="text-muted-foreground text-xs">
               {{ packageNameHint }}
+            </p>
+          </div>
+
+          <div v-if="takesVersion" class="space-y-2">
+            <Label for="add-item-package-version">Version (optional)</Label>
+            <Input
+              id="add-item-package-version"
+              v-model="packageVersion"
+              :maxlength="MAX_PACKAGE_VERSION"
+              data-testid="package-version-input"
+              :disabled="saving"
+              :aria-invalid="!!error || undefined"
+              :aria-describedby="
+                error ? 'add-item-package-version-hint add-item-error' : 'add-item-package-version-hint'
+              "
+            />
+            <p id="add-item-package-version-hint" class="text-muted-foreground text-xs">
+              The version you use, as {{ ecosystem }} writes it. The item then matches only CVEs that affect it or that
+              do not say clearly whether they do. Leave empty to match every version.
             </p>
           </div>
         </template>

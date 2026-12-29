@@ -255,7 +255,12 @@ function onDeleted() {
           <p v-if="rule.status === 'draft'" class="text-sm text-muted-foreground">
             This rule has not run yet, so it has no matches.
           </p>
-          <RuleMatches v-else :rule-id="rule.id" :rule-status="rule.status" />
+          <RuleMatches
+            v-else
+            :rule-id="rule.id"
+            :rule-status="rule.status"
+            :has-watchlists="rule.watchlist_ids.length > 0"
+          />
         </section>
       </div>
     </PageState>

@@ -196,6 +196,71 @@ describe('AddItemDialog', () => {
     )
   })
 
+  describe('version', () => {
+    async function fill(ecosystem: string, version: string) {
+      await mountDialog()
+      await flushPromises()
+      await selectEcosystem(ecosystem)
+      await setInputValue('package-name-input', 'lodash')
+      await setInputValue('package-version-input', version)
+      await flushPromises()
+    }
+    const sentBody = () => (mockPOST.mock.calls[0]![1] as { body: unknown }).body
+
+    it('is optional, and the field says what it does', async () => {
+      mockAddSuccess()
+      await fill('npm', '  ')
+      const input = findTestId('package-version-input') as HTMLInputElement
+      expect(input.maxLength).toBe(256)
+      const hint = document.getElementById(input.getAttribute('aria-describedby')!)!.textContent
+      expect(hint).toContain('Leave empty to match every version')
+
+      await clickTestId('add-item-btn')
+      await flushPromises()
+      expect(sentBody()).toEqual({ item_type: 'package', ecosystem: 'npm', package_name: 'lodash' })
+    })
+
+    it('is sent without surrounding space', async () => {
+      mockAddSuccess(makePackageItem({ version: '4.17.20' }))
+      await fill('npm', ' 4.17.20 ')
+      await clickTestId('add-item-btn')
+      await flushPromises()
+      expect(sentBody()).toEqual({
+        item_type: 'package',
+        ecosystem: 'npm',
+        package_name: 'lodash',
+        version: '4.17.20',
+      })
+    })
+
+    // The server refuses a version on these.
+    it.each(['Debian', 'Ubuntu', 'Alpine', 'Red Hat', 'SwiftURL'])('is not offered and not sent on %s', async (ecosystem) => {
+      mockAddSuccess()
+      await fill('npm', '4.17.20')
+      await selectEcosystem(ecosystem)
+      expect(findTestId('package-version-input')).toBeNull()
+
+      await clickTestId('add-item-btn')
+      await flushPromises()
+      expect(sentBody()).toEqual({ item_type: 'package', ecosystem, package_name: 'lodash' })
+    })
+
+    it('is not offered before an ecosystem is chosen', async () => {
+      await mountDialog()
+      await flushPromises()
+      expect(findTestId('package-version-input')).toBeNull()
+    })
+
+    it('is empty when the dialog opens again', async () => {
+      await fill('npm', '4.17.20')
+      await wrapper.setProps({ open: false })
+      await wrapper.setProps({ open: true })
+      await flushPromises()
+      await selectEcosystem('npm')
+      expect((findTestId('package-version-input') as HTMLInputElement).value).toBe('')
+    })
+  })
+
   it('shows CPE field when CPE type is selected', async () => {
     await mountDialog()
     await flushPromises()

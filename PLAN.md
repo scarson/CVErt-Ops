@@ -1606,8 +1606,11 @@ Notifications use a **structured payload model**: the delivery row stores a chan
 **Payload per CVE** (`cveSnapshot` in `internal/notify/dispatcher.go`):
 ```
 cve_id, severity, cvss_v3_score, cvss_v4_score, epss_score,
-description_primary, exploit_available, in_cisa_kev
+description_primary, exploit_available, in_cisa_kev,
+matched_packages, matched_packages_total
 ```
+**Matched packages (required):** an alert or digest entry names the packages with a version, on the watchlists of the rule or report, that match the CVE (§9.2): `ecosystem`, `package_name`, `version`, `verdict` (`affected` or `cannot_evaluate`), `reason` with the second, and `fixed_version` when the version check gives a fix. `matched_packages` has at most 10, the affected ones first, and `matched_packages_total` says how many there are, a package and version on two lists counted once. Both keys are absent when no item with a version matches; items without a version are not named. An alert's packages are read in the transaction that writes its event (`addMatchedPackages`), and a digest's in the snapshot of its CVEs. Slack, Teams and email show the first three on a line `Matched items`, each with `(fixed in …)` or `(not confirmed)`, and the number of the others. A resolution has none, because nothing matches any more.
+
 A resolution entry adds the reason the CVE stopped matching (§10.3).
 
 **Bodies by kind:**
@@ -2100,7 +2103,7 @@ All numbered phases are complete. The record of each is in `dev/implementation-l
 - **Built, not yet checked against the real service:** Teams messages not yet checked in a real tenant (§11.1; the checks are listed in `dev/plans/2026-12-22-teams-channels-and-digests-plan.md`, Task 3.5).
 - **Built, measured only on synthetic data:** the CVE query of digests limited to watchlists (§12.1; what to measure on a kept full ingest is in the same plan, Task 5.5).
 - **Planned and not built:** AI digest summaries; CWE dictionary ingestion (§8.2); `import-bulk` (§17.1); CVE annotations and assignment, watchlist templates (§19.5); org deletion and ownership transfer; a session list and per-device sign-out; ecosystem-aware CVSS precedence (§5.1); CVSS and EPSS search filters (§8.1); SAML and WebAuthn; custom notification templates; tracing; exports and billing; the SPA pages that §20.2 lists as not built.
-- **Recorded, not scheduled:** recognizing patched builds from backport vendors in the version check, an agent skill that judges whether a warning is reachable in the user's code, and the later slices of versions on watchlist items: filling a list from a software list, Linux packages, CPE products, and the version in messages (`dev/deferred-features.md` §18 to §20).
+- **Recorded, not scheduled:** recognizing patched builds from backport vendors in the version check, an agent skill that judges whether a warning is reachable in the user's code, and the later slices of versions on watchlist items: filling a list from a software list, Linux packages and CPE products (`dev/deferred-features.md` §18 to §20).
 
 ### 18.1 Worker Architecture (Decision)
 

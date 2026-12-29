@@ -445,13 +445,12 @@ Recorded on 2026-12-28.
 
 ## 20. Versions on Watchlist Items
 
-**The first slice is built** (2026-12-28): package items of language ecosystems take a version or a package URL, and match only what the version check lists for it. PLAN.md §9.2 ("Items with a version") has the rules, `dev/plans/2026-12-28-watchlist-item-versions-design.md` the design and Sam's decisions, and the implementation log the measurements. The second slice (same day) shows versions in the web UI: the add dialog takes one, a list shows it, and a rule's matches name the matching items.
+**The first slice is built** (2026-12-28): package items of language ecosystems take a version or a package URL, and match only what the version check lists for it. PLAN.md §9.2 ("Items with a version") has the rules, `dev/plans/2026-12-28-watchlist-item-versions-design.md` the design and Sam's decisions, and the implementation log the measurements. The second slice (same day) shows versions in the web UI: the add dialog takes one, a list shows it, and a rule's matches name the matching items. The third slice names the matching packages with their version and fix in messages, with a mark for a match that is not confirmed (PLAN.md §11.4, matched packages).
 
 **Possible later slices:**
 - Filling a list from a CycloneDX or Trivy file with `cvert`.
 - Linux packages. An item can name a distribution without a release, and one version has a meaning only within a release.
 - CPE products such as nginx.
-- The package, version and fix in messages, with a mark for a match that is not confirmed.
 
 **Relation to earlier decisions.** This is not the inventory that the client design left out (`dev/plans/2026-11-13-api-client-cli-and-mcp-server-design.md` section 1): it stores no hosts and tracks no findings. Importing a whole software list comes closer to it, so check the reason for that decision before that slice. A list with versions is also smaller than the `software_assets` tables of §2.5, which build history, a dependency tree or VEX would need.
 

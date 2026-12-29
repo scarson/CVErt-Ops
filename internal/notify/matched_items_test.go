@@ -4,11 +4,13 @@ package notify
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/scarson/cvert-ops/internal/check"
 	"github.com/scarson/cvert-ops/internal/store"
+	"github.com/scarson/cvert-ops/internal/textclean"
 )
 
 func affectedPackage(name, version, fixed string) store.MatchedPackage {
@@ -27,6 +29,8 @@ func TestMatchedItemsText(t *testing.T) {
 	lodash := affectedPackage("lodash", "4.17.20", "4.17.21")
 	unsure := store.MatchedPackage{Ecosystem: "npm", PackageName: "fastify", Version: "5.0.0", Verdict: check.VerdictCannotEvaluate, Reason: "cna_cannot_clear"}
 	long := affectedPackage(strings.Repeat("n", 255), strings.Repeat("1", 256), strings.Repeat("2", 256))
+	fits := affectedPackage(strings.Repeat("n", 23), "1.0.0", "1.0.1")
+	fitsText := "npm/" + fits.PackageName + " 1.0.0 (fixed in 1.0.1)"
 	for name, tc := range map[string]struct {
 		matched store.MatchedPackages
 		maxLen  int
@@ -38,19 +42,50 @@ func TestMatchedItemsText(t *testing.T) {
 		"unsure":   {store.MatchedPackages{Packages: []store.MatchedPackage{lodash, unsure}, Total: 2}, 500, "npm/lodash 4.17.20 (fixed in 4.17.21), npm/fastify 5.0.0 (not confirmed)"},
 		"many":     {store.MatchedPackages{Packages: []store.MatchedPackage{unsure, unsure, unsure, unsure}, Total: 40}, 500, strings.Repeat("npm/fastify 5.0.0 (not confirmed), ", 2) + "npm/fastify 5.0.0 (not confirmed) and 37 more"},
 		"no room":  {store.MatchedPackages{Packages: []store.MatchedPackage{lodash, long}, Total: 2}, matchedItemsMinRoom, "npm/lodash 4.17.20 (fixed in 4.17.21) and 1 more"},
-		"one line": {store.MatchedPackages{Packages: []store.MatchedPackage{affectedPackage("a\nCVE: x", "1\u202e", "")}, Total: 1}, 500, "npm/a CVE: x 1"},
+		"one line": {store.MatchedPackages{Packages: []store.MatchedPackage{affectedPackage("a\nCVE: x", "1\u202e", "")}, Total: 1}, 500, `npm/"a CVE: x" 1`},
+		// The version of an item and the fix in a feed are text that anyone may have written.
+		"imitated fix": {store.MatchedPackages{Packages: []store.MatchedPackage{{Ecosystem: "npm", PackageName: "a", Version: `1 (fixed in 9), "b" 2`, Verdict: check.VerdictCannotEvaluate}}, Total: 1}, 500, `npm/a "1 (fixed in 9), 'b' 2" (not confirmed)`},
+		"not ASCII":    {store.MatchedPackages{Packages: []store.MatchedPackage{affectedPackage("a\uff0cb", "1", "")}, Total: 1}, 500, "npm/\"a\uff0cb\" 1"},
+		// Three packages of 160 in total: no room is kept for a count that is not needed.
+		"just fits":    {store.MatchedPackages{Packages: []store.MatchedPackage{fits, fits, fits}, Total: 3}, matchedItemsMinRoom, fitsText + ", " + fitsText + ", " + fitsText},
+		"count needed": {store.MatchedPackages{Packages: []store.MatchedPackage{fits, fits, fits}, Total: 4}, matchedItemsMinRoom, fitsText + ", " + fitsText + " and 2 more"},
 	} {
-		if got := matchedItemsText(tc.matched, tc.maxLen, utf16RuneLen); got != tc.want {
+		if got := matchedItemsText(tc.matched, tc.maxLen, utf16RuneLen, textclean.OneLine); got != tc.want {
 			t.Errorf("%s: %q, want %q", name, got, tc.want)
 		}
 	}
 	long.Ecosystem = strings.Repeat("e", 64)
-	got := matchedItemsText(store.MatchedPackages{Packages: []store.MatchedPackage{long, long}, Total: 999_999}, matchedItemsMinRoom, utf16RuneLen)
+	got := matchedItemsText(store.MatchedPackages{Packages: []store.MatchedPackage{long, long}, Total: 999_999}, matchedItemsMinRoom, utf16RuneLen, textclean.OneLine)
 	if n := textLen(got, utf16RuneLen); n > matchedItemsMinRoom {
 		t.Errorf("longest text is %d long, want at most %d: %q", n, matchedItemsMinRoom, got)
 	}
 	if !strings.HasSuffix(got, " and 999998 more") {
 		t.Errorf("longest text %q does not end with the count of the others", got)
+	}
+}
+
+// The space that breaks a Markdown link makes a text longer. It must not push a mark or the
+// count out of the line.
+func TestTeamsCVE_KeepsMarksOfPackagesWithLinks(t *testing.T) {
+	t.Parallel()
+	p := store.MatchedPackage{Ecosystem: "npm", PackageName: "w", Version: strings.Repeat("](", 128), Verdict: check.VerdictCannotEvaluate}
+	card := teamsCVE(resolutionSnapshot{cveSnapshot: cveSnapshot{CVEID: "CVE-2026-0001", MatchedPackages: store.MatchedPackages{
+		Packages: []store.MatchedPackage{p, p, p, p}, Total: 4,
+	}}}, "")
+	body, err := json.Marshal(card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(body)
+	shown := strings.Count(text, "npm/w")
+	if marks := strings.Count(text, " (not confirmed)"); shown == 0 || marks != shown {
+		t.Errorf("%d marks for %d packages: %s", marks, shown, text)
+	}
+	if want := fmt.Sprintf(" and %d more", 4-shown); !strings.Contains(text, want) {
+		t.Errorf("the line does not end with %q: %s", want, text)
+	}
+	if strings.Contains(text, "](") {
+		t.Errorf("the line holds a Markdown link: %s", text)
 	}
 }
 

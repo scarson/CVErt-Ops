@@ -2,7 +2,7 @@
 <!-- ABOUTME: Loads again when an activation scan ends, because the scan records matches. -->
 
 <script setup lang="ts">
-import { computed, ref, useId, watch } from 'vue'
+import { computed, ref, shallowRef, useId, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import PagerButtons from '@/components/PagerButtons.vue'
 import PageState from '@/components/PageState.vue'
@@ -15,11 +15,13 @@ import client from '@/lib/api/client'
 import type { components } from '@/lib/api/schema'
 import type { RuleStatus } from '@/lib/alertRules/status'
 import { formatDateTime } from '@/lib/dates'
-import { itemLabel } from '@/lib/watchlists'
+import { itemLabel, sameWatchlists } from '@/lib/watchlists'
 
 type AlertEvent = components['schemas']['AlertEventEntry']
 
-const props = defineProps<{ ruleId: string; ruleStatus: RuleStatus; hasWatchlists: boolean }>()
+const props = defineProps<{ ruleId: string; ruleStatus: RuleStatus; watchlistIds: string[] }>()
+
+const hasWatchlists = computed(() => props.watchlistIds.length > 0)
 
 const filterId = useId()
 const matching = ref<'' | 'true' | 'false'>('')
@@ -35,7 +37,7 @@ const { data, status, message, stale, reload, refresh } = useOrgResource(
           limit: 25,
           last_match_state: matching.value || undefined,
           cursor: cursor.value ?? undefined,
-          expand: props.hasWatchlists ? 'rule' : undefined,
+          expand: hasWatchlists.value ? 'rule' : undefined,
         },
       },
       signal,
@@ -52,12 +54,16 @@ watch(matching, () => {
   reset()
   void reload()
 })
-watch(
-  () => props.ruleStatus,
-  (_status, before) => {
-    if (before === 'activating') void refresh()
-  },
-)
+// The page that was loaded for other watchlists than the rule has now. Its matches stay on screen
+// until the next page is there, which keeps keyboard focus, and its items do not.
+const otherListsPage = shallowRef<typeof data.value>(null)
+const itemsLoaded = computed(() => data.value !== otherListsPage.value)
+
+watch([() => props.ruleStatus, () => props.watchlistIds], ([, lists], [before, listsBefore]) => {
+  const otherLists = !sameWatchlists(lists, listsBefore)
+  if (otherLists) otherListsPage.value = data.value
+  if (otherLists || (before === 'activating' && props.ruleStatus !== before)) void refresh()
+})
 
 // A list can hold many versions of one package.
 const SHOWN_ITEMS = 3
@@ -74,7 +80,7 @@ function matchedItems(event: AlertEvent) {
 }
 
 const rows = computed(() => data.value?.items.map((event) => ({ event, items: matchedItems(event) })) ?? [])
-const anyUnconfirmed = computed(() => rows.value.some((row) => row.items.shown.some((i) => i.unconfirmed)))
+const anyUnconfirmed = computed(() => itemsLoaded.value && rows.value.some((row) => row.items.shown.some((i) => i.unconfirmed)))
 
 const NO_MATCHES = { '': 'No matches yet.', true: 'No open matches.', false: 'No resolved matches.' }
 
@@ -142,7 +148,8 @@ function turn(page: () => void) {
               </span>
             </TableCell>
             <TableCell v-if="hasWatchlists" class="min-w-56 whitespace-normal" data-testid="matched-items">
-              <ul v-if="items.shown.length > 0" class="space-y-1">
+              <span v-if="!itemsLoaded" class="text-muted-foreground">{{ stale ? 'Not loaded' : 'Loading...' }}</span>
+              <ul v-else-if="items.shown.length > 0" class="space-y-1">
                 <li v-for="item in items.shown" :key="item.id" class="wrap-anywhere">
                   <span class="font-mono text-sm">{{ item.label }}</span> <Badge v-if="item.unconfirmed" variant="outline">Not confirmed</Badge>
                 </li>

@@ -261,6 +261,7 @@ describe('AddItemDialog', () => {
       expect(mockPOST).not.toHaveBeenCalled()
       expect(versionInput().getAttribute('aria-invalid')).toBe('true')
       expect(describedBy()).toContain('Use at most 256 characters.')
+      expect(document.activeElement).toBe(versionInput())
 
       // The server counts characters, not the two units that each of these takes here.
       mockAddSuccess()
@@ -280,6 +281,22 @@ describe('AddItemDialog', () => {
       expect(versionInput().getAttribute('aria-invalid')).toBe('true')
       expect(describedBy()).toContain('version must not hold control characters')
       expect(findTestId('add-item-error')).toBeNull()
+      expect(document.activeElement).toBe(versionInput())
+    })
+
+    // The answer can be about the version, whose field another type or ecosystem would hide.
+    it('stays in sight while it is being sent', async () => {
+      let answer!: (result: unknown) => void
+      mockPOST.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+      await fill('npm', '1.0')
+      const choices = ['item-type-package', 'item-type-cpe', 'ecosystem-select-trigger']
+      const disabled = () => choices.map((id) => (findTestId(id) as HTMLButtonElement).disabled)
+      expect(disabled()).toEqual([false, false, false])
+      await clickTestId('add-item-btn')
+      expect(disabled()).toEqual([true, true, true])
+      answer(problem(500, undefined, 'internal error'))
+      await flushPromises()
+      expect(disabled()).toEqual([false, false, false])
     })
 
     it('is not marked as wrong when the request fails', async () => {

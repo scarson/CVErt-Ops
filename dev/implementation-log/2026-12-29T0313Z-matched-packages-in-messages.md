@@ -14,6 +14,7 @@ Third slice of versions on watchlist items (`dev/deferred-features.md` section 2
 - **Items without a version are not named.** Their match says nothing about a version, and there is no fix to give.
 - **Resolutions name none:** when one is sent, no item matches any more.
 - **Limits of a message:** in Slack the line can take what a resolution's reason can. In Teams it is taken partly from the description, so the largest card does not grow. No CVE has both a reason and this line.
+- **Text from outside:** each name and version is made safe for the format before the line is put together, so nothing in it can push out a mark or imitate one.
 
 ## Cost
 

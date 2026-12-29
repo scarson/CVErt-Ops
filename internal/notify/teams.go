@@ -55,6 +55,11 @@ func teamsPlainText(s string, maxLen int) string {
 	return cutText(teamsLinkBreaker.Replace(s), maxLen, teamsRuneLen)
 }
 
+// teamsOneLine returns untrusted text on one line, with no titled Markdown link in it.
+func teamsOneLine(s string) string {
+	return teamsLinkBreaker.Replace(textclean.OneLine(s))
+}
+
 // teamsMessage is the JSON body a Teams workflow reads: a message with one card
 // attached.
 type teamsMessage struct {
@@ -197,8 +202,7 @@ func teamsCVE(item resolutionSnapshot, linkBase string) teamsElement {
 		items = append(items, teamsText(teamsTextRun{Text: "Reason: " + reason}))
 	}
 	descriptionMaxLen := teamsDescriptionMaxLen
-	if matched := matchedItemsText(item.MatchedPackages, teamsMatchedItemsMaxLen, teamsRuneLen); matched != "" {
-		matched = teamsPlainText(matched, teamsMatchedItemsMaxLen)
+	if matched := matchedItemsText(item.MatchedPackages, teamsMatchedItemsMaxLen, teamsRuneLen, teamsOneLine); matched != "" {
 		items = append(items, teamsText(teamsTextRun{Text: matchedItemsLabel + matched}))
 		descriptionMaxLen -= teamsMatchedItemsMaxLen - teamsReasonMaxLen
 	}

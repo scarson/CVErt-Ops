@@ -2,7 +2,7 @@
 <!-- ABOUTME: Supports ecosystem selection for packages and CPE prefix input for CPE items. -->
 
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
+import { ref, computed, useTemplateRef, watch } from 'vue'
 import { useFormSave } from '@/composables/useFormSave'
 import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import { useAuthStore } from '@/stores/auth'
@@ -100,7 +100,8 @@ const packageName = ref('')
 const packageVersion = ref('')
 const cpeNormalized = ref('')
 
-const { saving, errors, summary: error, show, passes, save } = useFormSave({
+const { saving, errors, summary: error, show, passes, save, focusError } = useFormSave({
+  form: useTemplateRef<HTMLElement>('fields'),
   locations: { 'body.version': 'version' },
   fallback: 'Failed to add item',
   // The items are listed by ID, a page at a time, so the item can be there and not be on screen.
@@ -185,7 +186,10 @@ async function handleAdd() {
       body,
     }),
   )
-  if (!item) return
+  if (!item) {
+    if (errors.value.version) await focusError()
+    return
+  }
   emit('added', item)
   emit('update:open', false)
 }
@@ -217,7 +221,7 @@ defineExpose({ selectEcosystem })
         </DialogDescription>
       </DialogHeader>
 
-      <div class="space-y-4 py-2">
+      <div ref="fields" class="space-y-4 py-2">
         <!-- Item type selector -->
         <div class="space-y-2">
           <Label>Item Type</Label>
@@ -227,6 +231,7 @@ defineExpose({ selectEcosystem })
               :variant="itemType === 'package' ? 'default' : 'outline'"
               size="sm"
               type="button"
+              :disabled="saving"
               @click="itemType = 'package'"
             >
               <Package class="mr-1 size-4" aria-hidden="true" />
@@ -237,6 +242,7 @@ defineExpose({ selectEcosystem })
               :variant="itemType === 'cpe' ? 'default' : 'outline'"
               size="sm"
               type="button"
+              :disabled="saving"
               @click="itemType = 'cpe'"
             >
               <Cpu class="mr-1 size-4" aria-hidden="true" />
@@ -251,6 +257,7 @@ defineExpose({ selectEcosystem })
             <Label for="add-item-ecosystem">Ecosystem</Label>
             <Select
               :model-value="ecosystem"
+              :disabled="saving"
               @update:model-value="selectEcosystem"
             >
               <SelectTrigger id="add-item-ecosystem" data-testid="ecosystem-select-trigger">

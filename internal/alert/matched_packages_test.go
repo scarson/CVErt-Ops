@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/scarson/cvert-ops/internal/check"
+	"github.com/scarson/cvert-ops/internal/ecosystem"
 	"github.com/scarson/cvert-ops/internal/store"
 )
 
@@ -81,6 +82,21 @@ func TestMatchedPackages_AlertAndDigest(t *testing.T) {
 			assert.Equal(t, answer.reason, string(p.Reason), "%s %s", cveID, p.Version)
 		}
 	}
+}
+
+// TestMatchedPackages_SpellingsOfOnePackage: two spellings that the check reads as one package
+// count once.
+func TestMatchedPackages_SpellingsOfOnePackage(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newVersionListFixture(t, ctx)
+	f.replace(t, ctx, versionItem("PyPI", "Ver_Widget", "1.0"), versionItem("PyPI", "ver.widget", "1.0"), versionItem("PyPI", "ver.widget", "1.0.0"),
+		versionItem("Packagist", "drupal/ver_form", "1.0.0"), versionItem(ecosystem.DrupalPackages, "drupal/ver_form", "1.0.0"))
+	f.evaluateBatch(t, ctx)
+	got := f.storedMatch(t, ctx, cveVerPyPI)
+	assert.Equal(t, 2, got.Total, "PyPI versions")
+	assert.Equal(t, []string{"1.0", "1.0.0"}, []string{got.Packages[0].Version, got.Packages[1].Version})
+	assert.Equal(t, 1, f.storedMatch(t, ctx, cveVerDrupal).Total, "Packagist and Drupal's repository")
 }
 
 // A payload names a few of many versions, and says how many there are.

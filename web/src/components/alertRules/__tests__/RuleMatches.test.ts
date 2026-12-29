@@ -8,6 +8,7 @@ import { useAuthStore } from '@/stores/auth'
 import { makeAlertEvent, makeOrg, makeUser, ok, problem } from '@/__tests__/fixtures'
 import { RouterLinkAnchor } from '@/__tests__/stubs'
 import type { components } from '@/lib/api/schema'
+import type { RuleStatus } from '@/lib/alertRules/status'
 
 type Schemas = components['schemas']
 
@@ -18,10 +19,10 @@ import RuleMatches from '../RuleMatches.vue'
 
 let wrapper: VueWrapper
 
-async function mountMatches(hasWatchlists = false) {
+async function mountMatches(hasWatchlists = false, ruleStatus: RuleStatus = 'activating') {
   wrapper = mount(RuleMatches, {
     attachTo: document.body,
-    props: { ruleId: 'rule-001', ruleStatus: 'activating', hasWatchlists },
+    props: { ruleId: 'rule-001', ruleStatus, watchlistIds: hasWatchlists ? ['wl-1', 'wl-2'] : [] },
     global: { stubs: { RouterLink: RouterLinkAnchor } },
   })
   await flushPromises()
@@ -131,6 +132,42 @@ describe('RuleMatches', () => {
       mockGET.mockResolvedValue(ok({ items: [event([item()])] }))
       await mountMatches(true)
       expect(wrapper.findAll('th').map((th) => th.text())).toContain('Matching items now')
+    })
+
+    it('are loaded again for other watchlists, on the same page of the same filter', async () => {
+      mockGET.mockResolvedValue(ok({ items: [event([item()])], next_cursor: 'page-2' }))
+      await mountMatches(true)
+      await wrapper.get('[data-testid="matches-filter"]').setValue('false')
+      await flushPromises()
+      await wrapper.findAll('button').find((b) => b.text().includes('Next'))!.trigger('click')
+      await flushPromises()
+      const link = wrapper.get<HTMLElement>('a[href^="/cves/"]').element
+      link.focus()
+      const before = mockGET.mock.calls.length
+
+      await wrapper.setProps({ watchlistIds: ['wl-2', 'wl-1'] })
+      await flushPromises()
+      expect(mockGET).toHaveBeenCalledTimes(before)
+
+      // The scan ends with the same answer that brings the other watchlists.
+      mockGET.mockResolvedValue(ok({ items: [event([item({ package_name: 'fastify' })])], next_cursor: 'page-3' }))
+      await wrapper.setProps({ watchlistIds: ['wl-3'], ruleStatus: 'active' })
+      expect(cells()[0]!.text()).toBe('Loading...')
+      await flushPromises()
+      expect(cells()[0]!.text()).toContain('npm/fastify')
+      expect(mockGET).toHaveBeenCalledTimes(before + 1)
+      expect(lastQuery()).toMatchObject({ last_match_state: 'false', cursor: 'page-2', expand: 'rule' })
+      expect(document.activeElement).toBe(link)
+    })
+
+    it('are not shown when they could not be loaded for other watchlists', async () => {
+      mockGET.mockResolvedValueOnce(ok({ items: [event([item()])] }))
+      await mountMatches(true)
+      mockGET.mockResolvedValueOnce(problem(500, undefined, 'internal error'))
+      await wrapper.setProps({ watchlistIds: ['wl-3'] })
+      await flushPromises()
+      expect(cells()[0]!.text()).toBe('Not loaded')
+      expect(wrapper.text()).toContain('could not be refreshed')
     })
 
     it('says when no item matches any more', async () => {

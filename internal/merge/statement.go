@@ -24,8 +24,11 @@ var (
 	unsupported  = regexp.MustCompile(`(?i)` + support)
 	statement    = regexp.MustCompile(`(?i)` +
 		earlier + `.{0,160}?` + releases + `.{0,120}?` + assessment + `|` +
-		releases + `.{0,60}?` + support + `.{0,60}?` + assessment + `|` +
-		earlier + `.{0,80}?` + releases + `.{0,60}?\b(?:may|might|could|are|is|likely|probably)\s+(?:also\s+)?(?:be\s+)?(?:also\s+)?(?:likely\s+)?(?:affected|vulnerable|impacted)\b`)
+		releases + `.{0,60}?` + support + `.{0,60}?` + assessment)
+	possibleImpact = regexp.MustCompile(`(?i)` + earlier + `.{0,80}?` + releases +
+		`.{0,60}?\b(?:may|might|could|are|is|likely|probably)\s+(?:also\s+)?(?:be\s+)?(?:also\s+)?(?:likely\s+)?(?:affected|vulnerable|impacted)\b`)
+	// A range end or an explicit exclusion cannot introduce a warning about other versions.
+	rangeQualifier = regexp.MustCompile(`(?i)\b(?:prior to|(?:earlier|older) (?:are|is) not (?:affected|vulnerable|impacted))\b`)
 )
 
 // versionStatement examines at most 64 KiB of each untrusted field. A period
@@ -49,7 +52,10 @@ func versionStatement(text string) string {
 		if strings.EqualFold(strings.TrimSuffix(sentence, "."), "Earlier TruffleRuby versions were not tested") {
 			continue
 		}
-		if !statement.MatchString(sentence) || noOthers.MatchString(sentence) {
+		if !statement.MatchString(sentence) && !possibleImpact.MatchString(rangeQualifier.ReplaceAllString(sentence, " ")) {
+			continue
+		}
+		if noOthers.MatchString(sentence) {
 			continue
 		}
 		if !unsupported.MatchString(sentence) {

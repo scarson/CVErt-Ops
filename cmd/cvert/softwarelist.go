@@ -423,10 +423,15 @@ func checkItems(packages []softwarePackage) ([]gen.CheckItem, leftOutPackages) {
 
 // checkedPurl is the package URL to check p by. The advisories of Debian, Ubuntu and
 // Alpine name source packages, so a package of theirs is checked as its source package.
-// The epoch and architecture qualifiers are the installed package's own.
+// The epoch and architecture qualifiers are the installed package's own. A package URL
+// the server refuses, such as one with two epochs, stays as it is, so that the refusal
+// is reported and the source package's version does not hide it.
 func (p softwarePackage) checkedPurl() string {
 	purl, err := packageurl.FromString(p.purl)
 	if err != nil || p.trivy.sourceName == "" || purl.Type != packageurl.TypeDebian && purl.Type != packageurl.TypeApk {
+		return p.purl
+	}
+	if _, err := ecosystem.FromPurl(p.purl); err != nil {
 		return p.purl
 	}
 	purl.Name, purl.Version = p.trivy.sourceName, p.trivy.sourceVersion

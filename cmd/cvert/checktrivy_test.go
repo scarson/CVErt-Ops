@@ -82,6 +82,21 @@ func TestCheckTrivy_ChecksTheSourcePackage(t *testing.T) {
 	}
 }
 
+// The server refuses such a package URL, and its answer has to reach the output: a URL
+// made valid from the source package could clear a package the report does not describe.
+func TestCheckTrivy_SendsARefusedPackageURLAsItIs(t *testing.T) {
+	const source = `"Version":"2.39.5","Release":"0+deb12u3.root.io.9","Epoch":1,"SrcName":"git","SrcVersion":"2.39.5","SrcRelease":"0+deb12u3","SrcEpoch":1`
+	for _, purl := range []string{
+		"pkg:deb/debian/git@1:2.39.5-0%2Bdeb12u3.root.io.9?distro=debian-12&epoch=0",
+		"pkg:deb/debian/git@2.39.5-0%2Bdeb12u3.root.io.9",
+	} {
+		_, sent, _ := checkTrivy(t, trivyReportOf(trivyTarget("os-pkgs", osPackage("git@2.39.5", purl, source))))
+		if len(sent) != 1 || deref(sent[0].Purl) != purl {
+			t.Errorf("sent %+v, want %s alone", sent, purl)
+		}
+	}
+}
+
 func TestCheckTrivy_CountsTheInput(t *testing.T) {
 	const q = "?arch=amd64&distro=debian-10.2"
 	long := strings.Repeat("i", 129)

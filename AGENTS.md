@@ -333,6 +333,7 @@ Mailpit UI: http://localhost:8025
   - `withOrgTx` / `withOrgRawTx` — API handler org-scoped queries (sqlc / squirrel)
   - `readAcrossOrgs` — inside `withOrgRawTx`, one read over every org's rows for a count that orgs share (invitation mails to one address); the query returns only what the org may learn
   - `withBypassTx` — pre-context operations (auth middleware, org creation) — use even if target table has no RLS
+  - `withBypassSnapshotTx` — a worker's reads that take several statements and must see one state (read-only REPEATABLE READ, sets `app.bypass_rls`); used by `DigestCVEs`
   - `WorkerTx` — background workers only (`SET LOCAL app.bypass_rls = 'on'`); **never** from API handlers
   - Never query `s.db` directly in store methods — always use a transaction helper
 

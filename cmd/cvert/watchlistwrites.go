@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -177,9 +178,28 @@ func (inv *invocation) watchlistItemsRemoveCommand() *cobra.Command {
 
 // replaceFlags are the flags of watchlists items replace.
 type replaceFlags struct {
-	file, cves       string
-	fileSet, cvesSet bool
-	allowEmpty       bool
+	file, cves, trivy, cyclonedx             string
+	fileSet, cvesSet, trivySet, cyclonedxSet bool
+	allowEmpty                               bool
+}
+
+// readItems reads the whole list from the --file, --trivy or --cyclonedx input data,
+// and writes to stderr which packages of a scan are left out.
+func (inv *invocation) readItems(f replaceFlags, data []byte) ([]gen.CreateWatchlistItemBody, error) {
+	flag, parse := "--trivy", parseTrivyReport
+	switch {
+	case f.fileSet:
+		return parseItemsFile(data)
+	case f.cyclonedxSet:
+		flag, parse = "--cyclonedx", parseCycloneDX
+	}
+	packages, err := parse(data)
+	if err != nil {
+		return nil, err
+	}
+	items, left := packageItems(packages)
+	left.report(&inv.stderr)
+	return items, checkReplaceSize(flag, items)
 }
 
 // once returns a flag setter that refuses a second occurrence and an empty
@@ -201,39 +221,48 @@ func once(value *string, set *bool, name string) func(string) error {
 func (inv *invocation) watchlistItemsReplaceCommand() *cobra.Command {
 	var f replaceFlags
 	cmd := &cobra.Command{
-		Use:   "replace <watchlist-id> (--file FILE | --cves FILE)",
-		Short: "Replace a watchlist's items (--file) or only its CVE items (--cves) with one request",
+		Use:   "replace <watchlist-id> (--file FILE | --trivy FILE | --cyclonedx FILE | --cves FILE)",
+		Short: "Replace a watchlist's items (--file, --trivy, --cyclonedx) or only its CVE items (--cves) with one request",
 		Long: "--file takes the endpoint's own body, {\"items\": [...]}, and replaces every item of the watchlist.\n" +
+			"--trivy takes a Trivy JSON report written with --list-all-pkgs, and --cyclonedx a CycloneDX JSON document.\n" +
+			"Each replaces every item of the watchlist, CVE and CPE items included, with the packages it lists at their\n" +
+			"versions. Packages whose version a watchlist cannot match, such as a Linux distribution's, are left out and\n" +
+			"counted on stderr.\n" +
 			"--cves takes one CVE ID per line and replaces only the CVE items, leaving package and CPE items alone.\n" +
 			"FILE is - for stdin. An input with no item is refused unless --allow-empty says the list really is empty.",
 		Args: cobra.ExactArgs(1),
 	}
 	fl := cmd.Flags()
 	fl.Func("file", "the whole list, as the body {\"items\": [...]}; - for stdin", once(&f.file, &f.fileSet, "file"))
+	fl.Func("trivy", "the packages of a Trivy JSON report; - for stdin", once(&f.trivy, &f.trivySet, "trivy"))
+	fl.Func("cyclonedx", "the packages of a CycloneDX JSON document; - for stdin", once(&f.cyclonedx, &f.cyclonedxSet, "cyclonedx"))
 	fl.Func("cves", "the CVE items, one CVE ID per line; - for stdin", once(&f.cves, &f.cvesSet, "cves"))
 	fl.BoolVar(&f.allowEmpty, "allow-empty", false, "allow an input that was read completely and holds no item, which clears the list")
 	cmd.RunE = func(_ *cobra.Command, args []string) error {
-		if f.fileSet == f.cvesSet {
-			return inv.fail(&usageError{msg: "give exactly one of --file and --cves"}, false)
+		given := 0
+		for _, set := range []bool{f.fileSet, f.cvesSet, f.trivySet, f.cyclonedxSet} {
+			if set {
+				given++
+			}
+		}
+		if given != 1 {
+			return inv.fail(&usageError{msg: "give exactly one of --file, --trivy, --cyclonedx and --cves"}, false)
 		}
 		watchlistID, err := parseWatchlistID(args[0])
 		if err != nil {
 			return inv.fail(err, false)
 		}
-		name := f.cves
-		if f.fileSet {
-			name = f.file
-		}
-		data, err := readInput(inv.stdin, []string{name})
+		// once refuses an empty value, so the one input given is the one with a name.
+		data, err := readInput(inv.stdin, []string{cmp.Or(f.file, f.trivy, f.cyclonedx, f.cves)})
 		if err != nil {
 			return inv.fail(err, false)
 		}
 		var items []gen.CreateWatchlistItemBody
 		var cveIDs []string
-		if f.fileSet {
-			items, err = parseItemsFile(data)
-		} else {
+		if f.cvesSet {
 			cveIDs, err = parseCVELines(data)
+		} else {
+			items, err = inv.readItems(f, data)
 		}
 		if err != nil {
 			return inv.fail(err, false)
@@ -252,10 +281,10 @@ func (inv *invocation) watchlistItemsReplaceCommand() *cobra.Command {
 		inv.noteJSONOnly("watchlists items replace")
 		before := inv.pacer.sendCount()
 		var res *apiclient.Result[gen.WatchlistItemsReplaced]
-		if f.fileSet {
-			res, err = client.ReplaceWatchlistItems(exec, org.Id, watchlistID, items)
-		} else {
+		if f.cvesSet {
 			res, err = client.ReplaceWatchlistCVEItems(exec, org.Id, watchlistID, cveIDs)
+		} else {
+			res, err = client.ReplaceWatchlistItems(exec, org.Id, watchlistID, items)
 		}
 		if err != nil {
 			failure := inv.fail(err, false)

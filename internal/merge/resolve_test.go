@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/scarson/cvert-ops/internal/ecosystem"
 	"github.com/scarson/cvert-ops/internal/feed"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
@@ -1235,6 +1236,46 @@ func TestResolve_PrioritySlicesNotCorrupted(t *testing.T) {
 	for i, v := range pkgPriority {
 		if v != pkgCopy[i] {
 			t.Errorf("pkgPriority[%d] = %q, was %q", i, v, pkgCopy[i])
+		}
+	}
+}
+
+func TestResolvePackageStatements(t *testing.T) {
+	t.Parallel()
+	a := feed.AffectedPackage{Ecosystem: "PyPI", PackageName: "A.b"}
+	b := feed.AffectedPackage{Ecosystem: "npm", PackageName: "other"}
+	d := feed.AffectedPackage{Ecosystem: "Ubuntu:22.04:LTS", PackageName: "other"}
+	drupal := feed.AffectedPackage{Ecosystem: ecosystem.DrupalPackages, PackageName: "drupal/x"}
+	composer := feed.AffectedPackage{Ecosystem: "Packagist", PackageName: "drupal/x"}
+	other, unsupportedText := "Other versions may be affected.", "Older EOL versions were not tested."
+	row := func(src, id string, desc *string, pkgs ...feed.AffectedPackage) generated.CveSource {
+		return makeSourceWithID(src, id, feed.CanonicalPatch{DescriptionPrimary: desc, AffectedPackages: pkgs})
+	}
+	osv := row(SourceOSV, "a", nil, a)
+	ghsa := row(SourceGHSA, "b", nil, b)
+	record := row(SourceMITRE, "c", &other)
+	one := map[string]string{"PyPI/a-b": "other"}
+	for _, tt := range []struct {
+		name    string
+		sources []generated.CveSource
+		want    map[string]string
+	}{
+		{"OSV summary", []generated.CveSource{makeSource(SourceOSV, feed.CanonicalPatch{AdvisorySummary: other, AffectedPackages: []feed.AffectedPackage{a}})}, one},
+		{"one of two", []generated.CveSource{row(SourceOSV, "b", &other, a), row(SourceOSV, "a", nil, b)}, one},
+		{"GHSA and Drupal", []generated.CveSource{row(SourceOSV, "a", nil, drupal), row(SourceGHSA, "b", &other, composer)}, map[string]string{"Packagist/drupal/x": "other"}},
+		{"withdrawn", []generated.CveSource{osv, makeSource(SourceGHSA, feed.CanonicalPatch{IsWithdrawn: true, DescriptionPrimary: &other, AffectedPackages: []feed.AffectedPackage{a}})}, nil},
+		{"one covers all", []generated.CveSource{record, row(SourceGHSA, "b", nil, a, b), osv}, map[string]string{"PyPI/a-b": "other", "npm/other": "other"}},
+		{"split coverage", []generated.CveSource{record, osv, ghsa}, nil},
+		{"NVD", []generated.CveSource{osv, row(SourceNVD, "c", &other)}, one},
+		{"MITRE beside distribution", []generated.CveSource{record, osv, row(SourceOSV, "d", nil, d)}, one},
+		{"distribution text", []generated.CveSource{row(SourceOSV, "d", &other, d), ghsa}, nil},
+		{"vendor text", []generated.CveSource{osv, row(SourceRedHat, "v", &other, a), row(SourceKEV, "k", &other)}, nil},
+		{"stronger statement", []generated.CveSource{row(SourceOSV, "a", &other, a), row(SourceGHSA, "b", &unsupportedText, a)}, one},
+		{"unsupported", []generated.CveSource{row(SourceOSV, "a", &unsupportedText, a)}, map[string]string{"PyPI/a-b": "unsupported"}},
+	} {
+		r, err := resolve(tt.sources)
+		if err != nil || !maps.Equal(r.UnassessedVersions, tt.want) {
+			t.Errorf("%s: marks %v, err %v, want %v", tt.name, r.UnassessedVersions, err, tt.want)
 		}
 	}
 }

@@ -218,15 +218,7 @@ func canonicalize(ctx context.Context, q *generated.Queries, cveID string) error
 	// Step 5.5: compute match_inputs_hash over the alert rule match inputs that
 	// material_hash leaves out, so a change to them re-checks the CVE without
 	// firing rules whose match did not change.
-	matchInputsHash := ComputeMatchInputsHash(MatchInputFields{
-		CNAAffected:   resolved.CNAAffected,
-		CPEMatches:    resolved.CPEMatches,
-		KEVDateAdded:  resolved.KEVDateAdded,
-		KEVDueDate:    resolved.KEVDueDate,
-		Description:   resolved.DescriptionPrimary,
-		DatePublished: resolved.DatePublished,
-		PackageNames:  collectPackageNames(resolved.AffectedPackages),
-	})
+	matchInputsHash := resolved.matchInputsHash()
 
 	// Ensure slices are non-nil so pq.Array sends "[]" not "null".
 	cweIDs := resolved.CWEIDs
@@ -297,15 +289,16 @@ func canonicalize(ctx context.Context, q *generated.Queries, cveID string) error
 	}
 	for _, pkg := range resolved.AffectedPackages {
 		if err := q.InsertAffectedPackage(ctx, generated.InsertAffectedPackageParams{
-			CveID:        cveID,
-			Ecosystem:    pkg.Ecosystem,
-			PackageName:  pkg.PackageName,
-			Namespace:    dbutil.NullString(pkg.Namespace),
-			RangeType:    dbutil.NullString(pkg.RangeType),
-			Introduced:   dbutil.NullString(pkg.Introduced),
-			Fixed:        dbutil.NullString(pkg.Fixed),
-			LastAffected: dbutil.NullString(pkg.LastAffected),
-			Events:       toNullRawMessage(pkg.Events),
+			CveID:              cveID,
+			Ecosystem:          pkg.Ecosystem,
+			PackageName:        pkg.PackageName,
+			Namespace:          dbutil.NullString(pkg.Namespace),
+			RangeType:          dbutil.NullString(pkg.RangeType),
+			Introduced:         dbutil.NullString(pkg.Introduced),
+			Fixed:              dbutil.NullString(pkg.Fixed),
+			LastAffected:       dbutil.NullString(pkg.LastAffected),
+			Events:             toNullRawMessage(pkg.Events),
+			UnassessedVersions: dbutil.NullString(resolved.UnassessedVersions[ecosystem.PackageKeyFor(pkg.Ecosystem, pkg.PackageName)]),
 		}); err != nil {
 			return fmt.Errorf("merge: insert affected package: %w", err)
 		}

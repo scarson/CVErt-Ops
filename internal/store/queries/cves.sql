@@ -131,9 +131,9 @@ ON CONFLICT (cve_id, text_key_digest(url_canonical)) DO NOTHING;
 -- name: InsertAffectedPackage :exec
 INSERT INTO cve_affected_packages (
     cve_id, ecosystem, package_name, namespace,
-    range_type, introduced, fixed, last_affected, events
+    range_type, introduced, fixed, last_affected, events, unassessed_versions
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9);
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10);
 
 -- name: InsertCVEFixFirstSeen :exec
 -- Records the first sighting of each distribution fix of one CVE, dated now().

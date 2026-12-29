@@ -262,7 +262,7 @@ func (q *Queries) GetCVEAffectedPackageNames(ctx context.Context, cveID string) 
 }
 
 const getCVEAffectedPackages = `-- name: GetCVEAffectedPackages :many
-SELECT id, cve_id, ecosystem, package_name, namespace, range_type, introduced, fixed, last_affected, events FROM cve_affected_packages WHERE cve_id = $1 ORDER BY ecosystem, package_name
+SELECT id, cve_id, ecosystem, package_name, namespace, range_type, introduced, fixed, last_affected, events, unassessed_versions FROM cve_affected_packages WHERE cve_id = $1 ORDER BY ecosystem, package_name
 `
 
 func (q *Queries) GetCVEAffectedPackages(ctx context.Context, cveID string) ([]CveAffectedPackage, error) {
@@ -285,6 +285,7 @@ func (q *Queries) GetCVEAffectedPackages(ctx context.Context, cveID string) ([]C
 			&i.Fixed,
 			&i.LastAffected,
 			&i.Events,
+			&i.UnassessedVersions,
 		); err != nil {
 			return nil, err
 		}
@@ -527,21 +528,22 @@ func (q *Queries) InsertAffectedCPE(ctx context.Context, arg InsertAffectedCPEPa
 const insertAffectedPackage = `-- name: InsertAffectedPackage :exec
 INSERT INTO cve_affected_packages (
     cve_id, ecosystem, package_name, namespace,
-    range_type, introduced, fixed, last_affected, events
+    range_type, introduced, fixed, last_affected, events, unassessed_versions
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 `
 
 type InsertAffectedPackageParams struct {
-	CveID        string
-	Ecosystem    string
-	PackageName  string
-	Namespace    sql.NullString
-	RangeType    sql.NullString
-	Introduced   sql.NullString
-	Fixed        sql.NullString
-	LastAffected sql.NullString
-	Events       pqtype.NullRawMessage
+	CveID              string
+	Ecosystem          string
+	PackageName        string
+	Namespace          sql.NullString
+	RangeType          sql.NullString
+	Introduced         sql.NullString
+	Fixed              sql.NullString
+	LastAffected       sql.NullString
+	Events             pqtype.NullRawMessage
+	UnassessedVersions sql.NullString
 }
 
 func (q *Queries) InsertAffectedPackage(ctx context.Context, arg InsertAffectedPackageParams) error {
@@ -555,6 +557,7 @@ func (q *Queries) InsertAffectedPackage(ctx context.Context, arg InsertAffectedP
 		arg.Fixed,
 		arg.LastAffected,
 		arg.Events,
+		arg.UnassessedVersions,
 	)
 	return err
 }

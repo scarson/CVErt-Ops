@@ -2,7 +2,10 @@
 // ABOUTME: A statement about other releases takes precedence over one limited to unsupported lines.
 package merge
 
-import "regexp"
+import (
+	"regexp"
+	"strings"
+)
 
 const (
 	otherVersions       = "other"
@@ -35,6 +38,10 @@ func versionStatement(text string) string {
 			sentence, text = text[:end[0]], text[end[1]:]
 		} else {
 			text = ""
+		}
+		// This sentence in addressable advisories concerns the Ruby runtime.
+		if strings.EqualFold(strings.TrimSpace(strings.TrimSuffix(sentence, ".")), "Earlier TruffleRuby versions were not tested") {
+			continue
 		}
 		if !statement.MatchString(sentence) || noOthers.MatchString(sentence) {
 			continue

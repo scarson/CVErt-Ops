@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/lib/pq"
 	"github.com/sqlc-dev/pqtype"
 )
@@ -702,6 +703,40 @@ func (q *Queries) InsertCVEReference(ctx context.Context, arg InsertCVEReference
 	return err
 }
 
+const listAssessmentCVEs = `-- name: ListAssessmentCVEs :many
+SELECT DISTINCT cve_id FROM cve_affected_packages
+WHERE cve_id > $1::text AND ecosystem = ANY($2::text[])
+ORDER BY cve_id LIMIT 200
+`
+
+type ListAssessmentCVEsParams struct {
+	AfterCveID string
+	Ecosystems []string
+}
+
+func (q *Queries) ListAssessmentCVEs(ctx context.Context, arg ListAssessmentCVEsParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listAssessmentCVEs, arg.AfterCveID, pq.Array(arg.Ecosystems))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var cve_id string
+		if err := rows.Scan(&cve_id); err != nil {
+			return nil, err
+		}
+		items = append(items, cve_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCVEIDsAfter = `-- name: ListCVEIDsAfter :many
 SELECT cve_id FROM cves
 WHERE cve_id > $1::text
@@ -894,6 +929,37 @@ FROM (SELECT unnest($1::bigint[]) AS k ORDER BY k) AS ordered
 // in ascending key order, until the transaction ends.
 func (q *Queries) LockCVEAdvisoryKeys(ctx context.Context, keys []int64) error {
 	_, err := q.db.ExecContext(ctx, lockCVEAdvisoryKeys, pq.Array(keys))
+	return err
+}
+
+const recordStatementChange = `-- name: RecordStatementChange :exec
+UPDATE cves SET match_inputs_hash = $1, date_match_inputs_changed = clock_timestamp()
+WHERE cve_id = $2
+`
+
+type RecordStatementChangeParams struct {
+	MatchInputsHash sql.NullString
+	CveID           string
+}
+
+// The worker stamps the evaluator date immediately before committing one CVE.
+func (q *Queries) RecordStatementChange(ctx context.Context, arg RecordStatementChangeParams) error {
+	_, err := q.db.ExecContext(ctx, recordStatementChange, arg.MatchInputsHash, arg.CveID)
+	return err
+}
+
+const setPackageStatement = `-- name: SetPackageStatement :exec
+UPDATE cve_affected_packages SET unassessed_versions = $1
+WHERE id = $2
+`
+
+type SetPackageStatementParams struct {
+	UnassessedVersions sql.NullString
+	ID                 uuid.UUID
+}
+
+func (q *Queries) SetPackageStatement(ctx context.Context, arg SetPackageStatementParams) error {
+	_, err := q.db.ExecContext(ctx, setPackageStatement, arg.UnassessedVersions, arg.ID)
 	return err
 }
 

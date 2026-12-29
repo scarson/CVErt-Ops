@@ -351,3 +351,17 @@ ORDER BY vendor, product, package_name, collection_url, default_status, versions
 SELECT cve_id, severity, cvss_v3_score, cvss_v4_score, epss_score,
        description_primary, exploit_available, in_cisa_kev, status
 FROM cves WHERE cve_id = $1;
+
+-- name: ListAssessmentCVEs :many
+SELECT DISTINCT cve_id FROM cve_affected_packages
+WHERE cve_id > @after_cve_id::text AND ecosystem = ANY(@ecosystems::text[])
+ORDER BY cve_id LIMIT 200;
+
+-- name: SetPackageStatement :exec
+UPDATE cve_affected_packages SET unassessed_versions = @unassessed_versions
+WHERE id = @id;
+
+-- name: RecordStatementChange :exec
+-- The worker stamps the evaluator date immediately before committing one CVE.
+UPDATE cves SET match_inputs_hash = @match_inputs_hash, date_match_inputs_changed = clock_timestamp()
+WHERE cve_id = @cve_id;

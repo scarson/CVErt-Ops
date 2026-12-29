@@ -236,9 +236,9 @@ func IsSubStream(ecosystem string) bool {
 // Aikido, rebuilt: "1.22.1-9+deb12u10.aikido.13" or "1.22.1-9+deb12u2.root.io.1".
 var rootVersion = regexp.MustCompile(`(?i)root\.io|aikido`)
 
-// rootAlpineVersion matches the revisions Root.io gives its Alpine packages, such as
-// "3.1.4-r10071" and "8.9.0-r00073".
-var rootAlpineVersion = regexp.MustCompile(`-r[0-9]007[0-9]`)
+// rootAlpineVersion matches the revisions Root.io gives its Alpine packages: Alpine's
+// revision, 007 and Root.io's number, such as "8.9.0-r00073" and "1.35.0-r310071".
+var rootAlpineVersion = regexp.MustCompile(`-r[0-9]+007[0-9]`)
 
 // IsSeparateBuild reports whether version of a package in ecosystem is a build with
 // fixes of its own, which the advisories of a distribution's release do not number:

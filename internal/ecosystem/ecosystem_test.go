@@ -181,6 +181,7 @@ func TestIsSeparateBuild(t *testing.T) {
 		{"Alpine:v3.19", "3.1.4-r10071", true},
 		{"Alpine:v3.20", "8.9.0-r00073", true},
 		{"Alpine:v3.20", "3.0.19-r000710", true},
+		{"Alpine:v3.17", "1.35.0-r310071", true},
 		{"Alpine:v3.20", "3.0.19-r7", false},
 		{"Alpine:v3.20", "3.0.19-r1007", false},
 		{"Debian:12", "1.0-r10071", false},

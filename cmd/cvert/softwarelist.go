@@ -141,7 +141,7 @@ func (p trivyPackage) details(system bool, supplier string) trivyDetails {
 func (p trivyPackage) separateBuild() bool {
 	// A package URL that names no release gives no ecosystem, and the server answers it as invalid.
 	c, _ := ecosystem.FromPurl(p.Identifier.PURL)
-	for _, version := range []string{p.Version + "-" + p.Release, p.SrcVersion + "-" + p.SrcRelease} {
+	for _, version := range []string{c.Version, p.Version + "-" + p.Release, p.SrcVersion + "-" + p.SrcRelease} {
 		if ecosystem.IsSeparateBuild(c.Ecosystem, version) {
 			return true
 		}

@@ -1256,6 +1256,11 @@ func TestCheckImpossibleCountsAndFlagsAreUnanswered(t *testing.T) {
 			r["component"] = map[string]any{"kind": "package", "ecosystem": "Ubuntu:Pro:FIPS-updates:22.04:LTS", "name": "openssl", "version": "3.0.2-0ubuntu1.10+Fips1"}
 			counts(r)["not_affected"] = 1
 		},
+		"Ubuntu FIPS build cleared under the plain release": func(r map[string]any) {
+			r["status"] = "not_affected"
+			r["component"] = map[string]any{"kind": "package", "ecosystem": "Ubuntu:18.04:LTS", "name": "openssl", "version": "1.1.1-1ubuntu2.fips.2.1~18.04.23.3"}
+			counts(r)["not_affected"] = 1
+		},
 		"affected KEV advisory and item both ranked other": func(r map[string]any) {
 			a := listedCVE("CVE-2026-000002", "other")
 			a["in_cisa_kev"] = true

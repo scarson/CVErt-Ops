@@ -431,7 +431,7 @@ func setStatus(res *ItemResult, item Item, rows itemRows, t itemTally) {
 	// below, including no_advisory_found.
 	case !res.DataComplete:
 		cannot(ReasonDataIncomplete)
-	case item.Package != nil && ecosystem.IsSubStream(item.Package.Ecosystem):
+	case item.Package != nil && ecosystem.IsSubStreamBuild(item.Package.Ecosystem, item.Version):
 		cannot(ReasonDistroStreamIncomplete)
 	case found && unmapped:
 		cannot(ReasonCNAProductNotMapped)

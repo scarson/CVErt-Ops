@@ -593,7 +593,7 @@ func contradiction(res gen.CheckItemResult) error {
 	if comp := res.Component; comp != nil &&
 		comp.Kind == gen.CheckComponentKindPackage && comp.Ecosystem != nil {
 		eco := *comp.Ecosystem
-		if ecosystem.IsSubStream(eco) ||
+		if ecosystem.IsSubStreamBuild(eco, comp.Version) ||
 			(res.Status == gen.CheckItemResultStatusNotAffected &&
 				ecosystem.ListsFixesOnly(eco)) {
 			return fmt.Errorf("%s contradicts coverage for ecosystem %s", res.Status, eco)

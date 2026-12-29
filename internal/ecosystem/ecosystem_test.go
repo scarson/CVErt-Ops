@@ -162,6 +162,26 @@ func TestTakesSuffix(t *testing.T) {
 	}
 }
 
+func TestIsSubStreamBuild(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		ecosystem, version string
+		want               bool
+	}{
+		{"Ubuntu:18.04:LTS", "1.1.1-1ubuntu2.fips.2.1~18.04.23.3", true},
+		{"Ubuntu:Pro:22.04:LTS", "3.0.2-0ubuntu1.10+Fips1", true},
+		{"Ubuntu:Pro:Realtime:24.04:LTS", "1.0-1", true},
+		{"Ubuntu:22.04:LTS", "3.0.2-0ubuntu1.18", false},
+		{"Ubuntu:Pro:18.04:LTS", "1.1.1-1ubuntu2.1~18.04.23+esm4", false},
+		{"Debian:12", "1.0+fips1-1", false},
+		{"npm", "1.0.0-fips", false},
+	} {
+		if got := IsSubStreamBuild(tc.ecosystem, tc.version); got != tc.want {
+			t.Errorf("IsSubStreamBuild(%q, %q) = %v, want %v", tc.ecosystem, tc.version, got, tc.want)
+		}
+	}
+}
+
 func TestIsSubStream(t *testing.T) {
 	t.Parallel()
 	for _, eco := range []string{

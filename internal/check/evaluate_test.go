@@ -300,6 +300,8 @@ var (
 	ubuntuItem = RawItem{Ecosystem: "Ubuntu:26.04:LTS", Name: "php8.5", Version: "8.5.4-0ubuntu1.4"}
 	ubuntuPro  = RawItem{Ecosystem: "Ubuntu:Pro:26.04:LTS", Name: "php8.5", Version: "8.5.4-0ubuntu1.4"}
 	fipsItem   = RawItem{Ecosystem: "Ubuntu:Pro:FIPS-updates:22.04:LTS", Name: "openssl", Version: "3.0.2-0ubuntu1.10+Fips1"}
+	// fipsPlain is a FIPS build under the plain release, as a scanner's package URL gives it.
+	fipsPlain  = RawItem{Purl: "pkg:deb/ubuntu/openssl@1.1.1-1ubuntu2.fips.2.1~18.04.23.3?distro=ubuntu-18.04"}
 	rhelItem   = RawItem{Ecosystem: "Red Hat:enterprise_linux:9::baseos", Name: "openssl-libs", Version: "1:3.0.7-27.el9"}
 	alpineItem = RawItem{Ecosystem: "Alpine:v3.22", Name: "openssl", Version: "3.3.2-r0"}
 	dotnetCPE  = "cpe:2.3:a:microsoft:.net:*:*:*:*:*:*:*:*"
@@ -513,6 +515,25 @@ func TestEvaluateItemStatus(t *testing.T) {
 			},
 			want: summary{status: "cannot_evaluate", reason: "distro_stream_incomplete", warnings: none,
 				counts: Counts{NotAffected: 1}},
+		},
+		{
+			// The FIPS stream's fix is 1.1.1-1ubuntu2.fips.2.1~18.04.23.4, but the plain stream's looks older.
+			name: "a FIPS build under the plain release is never cleared", raw: fipsPlain,
+			rows: func(r *testRows) {
+				r.packages("Ubuntu:Pro:18.04:LTS", "openssl", pkgAt(cveA, "0", "1.1.1-1ubuntu2.1~18.04.23+esm4"))
+			},
+			want: summary{status: "cannot_evaluate", reason: "distro_stream_incomplete", warnings: none,
+				counts: Counts{NotAffected: 1}},
+		},
+		{
+			name: "a FIPS build under the plain release with no rows", raw: fipsPlain,
+			want: summary{status: "cannot_evaluate", reason: "distro_stream_incomplete", warnings: none},
+		},
+		{
+			name: "a FIPS build under the plain release can be affected", raw: fipsPlain,
+			rows: func(r *testRows) { r.packages("Ubuntu:18.04:LTS", "openssl", pkgAt(cveA, "0", "")) },
+			want: summary{status: "affected", reason: "null", warnings: none,
+				counts: Counts{Affected: 1}, listed: []string{cveA}},
 		},
 		{
 			name: "an Ubuntu Pro sub-stream item can be affected", raw: fipsItem,

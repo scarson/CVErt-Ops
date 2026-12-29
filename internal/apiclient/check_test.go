@@ -1261,6 +1261,11 @@ func TestCheckImpossibleCountsAndFlagsAreUnanswered(t *testing.T) {
 			r["component"] = map[string]any{"kind": "package", "ecosystem": "Ubuntu:18.04:LTS", "name": "openssl", "version": "1.1.1-1ubuntu2.fips.2.1~18.04.23.3"}
 			counts(r)["not_affected"] = 1
 		},
+		"vendor's rebuild cleared under the distribution's release": func(r map[string]any) {
+			r["status"] = "not_affected"
+			r["component"] = map[string]any{"kind": "package", "ecosystem": "Debian:12", "name": "nginx", "version": "1.22.1-9+deb12u10.aikido.9"}
+			counts(r)["not_affected"] = 1
+		},
 		"affected KEV advisory and item both ranked other": func(r map[string]any) {
 			a := listedCVE("CVE-2026-000002", "other")
 			a["in_cisa_kev"] = true

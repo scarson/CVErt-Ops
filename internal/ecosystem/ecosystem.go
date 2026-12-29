@@ -232,13 +232,29 @@ func IsSubStream(ecosystem string) bool {
 	return strings.HasPrefix(ecosystem, "Ubuntu:") && !ubuntuPlainStream.MatchString(ecosystem)
 }
 
-// IsSubStreamBuild reports whether version of a package in ecosystem is a build of a
-// sub-stream: ecosystem is one, or it is a plain Ubuntu stream and the version names a
-// FIPS build, such as "3.0.2-0ubuntu1.10+Fips1". Scanners give a FIPS build the package
-// URL of the plain release, whose fixes have versions that do not order against its own.
-func IsSubStreamBuild(ecosystem, version string) bool {
-	return IsSubStream(ecosystem) ||
-		strings.HasPrefix(ecosystem, "Ubuntu:") && strings.Contains(strings.ToLower(version), "fips")
+// rootVersion matches the version of a distribution's package that Root.io, part of
+// Aikido, rebuilt: "1.22.1-9+deb12u10.aikido.13" or "1.22.1-9+deb12u2.root.io.1".
+var rootVersion = regexp.MustCompile(`(?i)root\.io|aikido`)
+
+// rootAlpineVersion matches the revisions Root.io gives its Alpine packages, such as
+// "3.1.4-r10071" and "8.9.0-r00073".
+var rootAlpineVersion = regexp.MustCompile(`-r[0-9]007[0-9]`)
+
+// IsSeparateBuild reports whether version of a package in ecosystem is a build with
+// fixes of its own, which the advisories of a distribution's release do not number:
+// ecosystem is a sub-stream (IsSubStream), or the version names an Ubuntu FIPS build,
+// such as "3.0.2-0ubuntu1.10+Fips1", or Root.io's rebuild of a distribution's package.
+// Scanners give such a build the package URL of the distribution's own release.
+func IsSeparateBuild(ecosystem, version string) bool {
+	switch {
+	case IsSubStream(ecosystem):
+		return true
+	case strings.HasPrefix(ecosystem, "Ubuntu:") && strings.Contains(strings.ToLower(version), "fips"):
+		return true
+	case strings.HasPrefix(ecosystem, "Alpine:") && rootAlpineVersion.MatchString(version):
+		return true
+	}
+	return IsDistro(ecosystem) && rootVersion.MatchString(version)
 }
 
 const packagist = "Packagist"

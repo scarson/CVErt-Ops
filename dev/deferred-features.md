@@ -422,7 +422,7 @@ Chrome decides when to refresh a DBSC-bound session, which requests it holds for
 Some vendors sell old releases with security fixes added, and mark such a build in its version: `1.26.20+aikido.5` is a patched build of the PyPI release `1.26.20`. The version check reports it as affected by every vulnerability of `1.26.20`, because a PyPI local label is ignored against a bound that has none (PLAN.md §9.2). That is the safe answer, and wrong for the vulnerabilities the vendor fixed.
 
 When a build comes from a known backport vendor and that vendor's own records say a vulnerability is fixed in it, the check would report it as fixed by the vendor's patch and name the source.
-- The label alone clears nothing. An unknown label, or a vulnerability the vendor does not list, stays affected.
+- The label alone clears nothing. For Root.io's rebuilds of a distribution's packages the check already answers `cannot_evaluate` where it would have cleared one (`ecosystem.IsSeparateBuild`). An unknown label, or a vulnerability the vendor does not list, stays affected.
 - Not checked: which vendors publish records that a program can read, their terms, and how each marks its builds in ecosystems other than PyPI.
 - Done when a real patched build is cleared only for the vulnerabilities its vendor lists, and a made-up label clears nothing.
 

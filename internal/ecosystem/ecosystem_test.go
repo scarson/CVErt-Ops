@@ -162,7 +162,7 @@ func TestTakesSuffix(t *testing.T) {
 	}
 }
 
-func TestIsSubStreamBuild(t *testing.T) {
+func TestIsSeparateBuild(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		ecosystem, version string
@@ -175,10 +175,22 @@ func TestIsSubStreamBuild(t *testing.T) {
 		{"Ubuntu:22.04:LTS", "3.0.2-0ubuntu1.18", false},
 		{"Ubuntu:Pro:18.04:LTS", "1.1.1-1ubuntu2.1~18.04.23+esm4", false},
 		{"Debian:12", "1.0+fips1-1", false},
+		{"Debian:12", "1.22.1-9+deb12u2.root.io.1", true},
+		{"Debian:12", "1.22.1-9+deb12u10.aikido.13", true},
+		{"Ubuntu:20.04:LTS", "1.1.1f-1ubuntu2.24.aikido.1", true},
+		{"Alpine:v3.19", "3.1.4-r10071", true},
+		{"Alpine:v3.20", "8.9.0-r00073", true},
+		{"Alpine:v3.20", "3.0.19-r000710", true},
+		{"Alpine:v3.20", "3.0.19-r7", false},
+		{"Alpine:v3.20", "3.0.19-r1007", false},
+		{"Debian:12", "1.0-r10071", false},
+		{"Debian:12", "1.22.1-9+deb12u2", false},
+		{"Root:Debian:12", "1.22.1-9+deb12u10.aikido.13", false},
+		{"PyPI", "1.26.20+aikido.5", false},
 		{"npm", "1.0.0-fips", false},
 	} {
-		if got := IsSubStreamBuild(tc.ecosystem, tc.version); got != tc.want {
-			t.Errorf("IsSubStreamBuild(%q, %q) = %v, want %v", tc.ecosystem, tc.version, got, tc.want)
+		if got := IsSeparateBuild(tc.ecosystem, tc.version); got != tc.want {
+			t.Errorf("IsSeparateBuild(%q, %q) = %v, want %v", tc.ecosystem, tc.version, got, tc.want)
 		}
 	}
 }

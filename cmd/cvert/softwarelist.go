@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -137,17 +136,13 @@ func (p trivyPackage) details(system bool, supplier string) trivyDetails {
 	return d
 }
 
-// rootIOVersion matches the version of a package that Root.io rebuilt, on Debian and
-// Ubuntu and on Alpine, as Trivy recognises one (pkg/detector/ospkg/rootio/supplier.go).
-var rootIOVersion = regexp.MustCompile(`\.root\.io|-r\d007\d`)
-
 // separateBuild reports whether the package itself is marked as a build with fixes of its
-// own: Root.io's and Ubuntu's FIPS builds by the version, Seal Security's by the name.
+// own, by the version (ecosystem.IsSeparateBuild) or by the name a vendor gives it.
 func (p trivyPackage) separateBuild() bool {
 	// A package URL that names no release gives no ecosystem, and the server answers it as invalid.
 	c, _ := ecosystem.FromPurl(p.Identifier.PURL)
 	for _, version := range []string{p.Version + "-" + p.Release, p.SrcVersion + "-" + p.SrcRelease} {
-		if rootIOVersion.MatchString(version) || ecosystem.IsSubStreamBuild(c.Ecosystem, version) {
+		if ecosystem.IsSeparateBuild(c.Ecosystem, version) {
 			return true
 		}
 	}
@@ -155,7 +150,12 @@ func (p trivyPackage) separateBuild() bool {
 	if strings.HasPrefix(c.Ecosystem, "Ubuntu:") && strings.HasSuffix(p.SrcName, "-fips") {
 		return true
 	}
-	return strings.HasPrefix(p.Name, "seal-") || strings.HasPrefix(p.SrcName, "seal-")
+	for _, vendor := range []string{"seal-", "rootio-"} {
+		if strings.HasPrefix(p.Name, vendor) || strings.HasPrefix(p.SrcName, vendor) {
+			return true
+		}
+	}
+	return false
 }
 
 // withoutPackageList reports whether the result shows that packages were scanned and

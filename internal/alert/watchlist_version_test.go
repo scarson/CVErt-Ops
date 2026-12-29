@@ -144,6 +144,8 @@ func TestWatchlistVersion_FivePlacesAgreeWithCheck(t *testing.T) {
 	ctx := context.Background()
 	tdb := testutil.NewCorpusDB(t)
 	ingestVersionCVEs(t, ctx, tdb)
+	django := testutil.DjangoAdvisory()
+	tdb.MustIngest(t, ctx, django, "osv")
 	orgID := tdb.MustCreateOrg(t, ctx, "VersionPlaces").ID
 	ev, logBuf := newLoggedEvaluator(tdb, tdb.AppStore)
 	ev.SetRunSlice(time.Hour)
@@ -167,12 +169,13 @@ func TestWatchlistVersion_FivePlacesAgreeWithCheck(t *testing.T) {
 	}
 
 	widget := func(version string) store.CreateWatchlistItemParams { return versionItem("npm", "ver-widget", version) }
-	tests := []struct {
+	type matchCase struct {
 		name              string
 		items             []store.CreateWatchlistItemParams
 		logic, conditions string
 		include, exclude  []string
-	}{
+	}
+	tests := []matchCase{
 		{name: "affected version", items: []store.CreateWatchlistItemParams{widget("1.0.0")},
 			include: []string{cveVerBelow2, cveVerNoOrder, cveVerCNA}, exclude: []string{cveVerFrom2, cveVerRejected}},
 		{name: "past every fix", items: []store.CreateWatchlistItemParams{widget("3.0.0")},
@@ -206,14 +209,18 @@ func TestWatchlistVersion_FivePlacesAgreeWithCheck(t *testing.T) {
 			include:    []string{cveVerBelow2}, exclude: []string{cveVerFrom2, cveVerNoOrder, cveVerCNA}},
 		{name: "the corpus at many versions", items: corpusItems, include: []string{"CVE-2026-107832"}},
 	}
+	for _, tc := range testutil.DjangoVersions {
+		var include, exclude []string
+		if tc.Verdict == "not_affected" {
+			exclude = []string{django.CVEID}
+		} else {
+			include = []string{django.CVEID}
+		}
+		tests = append(tests, matchCase{name: "Django " + tc.Version, items: []store.CreateWatchlistItemParams{versionItem("PyPI", "django", tc.Version)}, include: include, exclude: exclude})
+	}
 	for i := 0; i < len(corpusItems); i += 7 {
 		item := corpusItems[i]
-		tests = append(tests, struct {
-			name              string
-			items             []store.CreateWatchlistItemParams
-			logic, conditions string
-			include, exclude  []string
-		}{name: "one of the corpus: " + itemLabel(item.Ecosystem, item.PackageName, item.Version), items: []store.CreateWatchlistItemParams{item}})
+		tests = append(tests, matchCase{name: "one of the corpus: " + itemLabel(item.Ecosystem, item.PackageName, item.Version), items: []store.CreateWatchlistItemParams{item}})
 	}
 
 	rules := make([]uuid.UUID, len(tests))

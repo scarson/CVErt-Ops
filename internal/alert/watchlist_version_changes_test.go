@@ -484,3 +484,28 @@ func TestAlertEventMatches_RejectedCVE(t *testing.T) {
 	f.tdb.MustIngest(t, ctx, feed.CanonicalPatch{CVEID: cveID, SourceID: cveID, Status: "Rejected"}, "mitre")
 	matches("rejected", 0, false)
 }
+
+func TestWatchlistVersion_StatementChange(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newVersionListFixture(t, ctx)
+	f.replace(t, ctx, versionItem("PyPI", "django", "3.2.25"))
+	p := testutil.DjangoAdvisory()
+	f.tdb.MustIngest(t, ctx, feed.CanonicalPatch{CVEID: p.CVEID, SourceID: p.CVEID, DescriptionPrimary: new("Primary text.")}, "mitre")
+	for _, step := range []struct {
+		text string
+		want []string
+	}{
+		{"No statement.", nil},
+		{*p.DescriptionPrimary, []string{p.CVEID}},
+		{"No statement.", nil},
+	} {
+		p.DescriptionPrimary = &step.text
+		f.tdb.MustIngest(t, ctx, p, "osv")
+		f.evaluateBatch(t, ctx)
+		f.assertOpen(t, ctx, step.text, step.want...)
+		ageCorpus(t, ctx, f.db)
+		f.ageItems(t, ctx)
+		f.evaluateBatch(t, ctx)
+	}
+}

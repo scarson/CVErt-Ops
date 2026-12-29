@@ -429,8 +429,12 @@ type AlertRecheck struct {
 	Match func(ctx context.Context, tx *sql.Tx, cveIDs []string) ([]AlertEventMatch, error)
 }
 
-// lockRule locks the rule against edits until the transaction of q ends. It returns
-// ErrAlertRuleChanged if the rule is not the one that the evaluation read.
+// lockRule locks the rule and then its watchlists against edits until the transaction of q
+// ends. It returns ErrAlertRuleChanged if the rule is not the one that the evaluation read.
+//
+// Every writer of a watchlist's items locks the watchlist's row first, so the match that
+// follows reads one state of the items in all its statements, and the evaluation of a later
+// change of the list finds the event.
 func (r *AlertRecheck) lockRule(ctx context.Context, q *generated.Queries) error {
 	_, err := q.LockAlertRuleIfUnchanged(ctx, generated.LockAlertRuleIfUnchangedParams{
 		ID:           r.Rule.ID,
@@ -447,11 +451,16 @@ func (r *AlertRecheck) lockRule(ctx context.Context, q *generated.Queries) error
 	if err != nil {
 		return fmt.Errorf("lock alert rule: %w", err)
 	}
+	if len(r.Rule.WatchlistIds) > 0 {
+		if err := q.LockWatchlistsForShare(ctx, generated.LockWatchlistsForShareParams{Ids: r.Rule.WatchlistIds, OrgID: r.Rule.OrgID}); err != nil {
+			return fmt.Errorf("lock watchlists: %w", err)
+		}
+	}
 	return nil
 }
 
 // match returns the rule's match of cveID, or nil if the rule does not match it. It locks
-// the rule and then the CVE's row, so neither changes before the outcome is committed: the
+// the rule, its watchlists and then the CVE's row, so neither changes before the outcome is committed: the
 // evaluation of a later change starts after that commit and finds the event. The caller
 // holds the feed lock and the org row (FanOutAlertEvent states the order of all locks).
 func (r *AlertRecheck) match(ctx context.Context, tx *sql.Tx, q *generated.Queries, cveID string) (*AlertEventMatch, error) {
@@ -524,7 +533,7 @@ func (r *AlertRecheck) match(ctx context.Context, tx *sql.Tx, q *generated.Queri
 func (s *Store) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, payload json.RawMessage, recheck *AlertRecheck) (id uuid.UUID, suppressed bool, err error) {
 	err = s.withBypassRawTx(ctx, func(tx *sql.Tx) error {
 		q := generated.New(tx)
-		// Locks are taken in the order feed lock, org row, rule and CVE rows (recheck), event
+		// Locks are taken in the order feed lock, org row, rule, watchlist and CVE rows (recheck), event
 		// row: every writer of feed positions takes them in this order, so none can hold a
 		// later one while waiting for an earlier one.
 		if err := q.LockAlertEventFeed(ctx, orgID); err != nil {
@@ -725,7 +734,7 @@ type ResolutionDelivery struct {
 //
 // The suspension is read in this transaction with a share lock on the org row, as in
 // RecordAlertEvent, so it cannot change before the resolve commits. Locks: the feed lock,
-// the org row (shared), the rule and CVE rows (shared, recheck), the event rows, then the
+// the org row (shared), the rule, watchlist and CVE rows (shared, recheck), the event rows, then the
 // channels' open resolution batch rows in channel-ID order (FanOutAlertEvent states the
 // order all paths follow).
 //
@@ -852,7 +861,8 @@ func (s *Store) ListAlertEvents(ctx context.Context, orgID uuid.UUID, p ListAler
 
 	var result []AlertEventListRow
 	var watchlists [][]uuid.UUID // of the rule of each event in result
-	err = s.withOrgRawTx(ctx, orgID, func(tx *sql.Tx) error {
+	// One snapshot, so that an item is not seen without its version and then not with it.
+	err = s.withOrgSnapshotTx(ctx, orgID, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, query, args...)
 		if err != nil {
 			return fmt.Errorf("list alert events: %w", err)
@@ -904,6 +914,7 @@ func (s *Store) ListAlertEvents(ctx context.Context, orgID uuid.UUID, p ListAler
 
 // addWatchlistVersionMatches adds to each event with its rule the items with a version, of the
 // rule's watchlists, that match the event's CVE. watchlists holds each event's rule's lists.
+// A rejected or withdrawn CVE gets none: the version check does not list it.
 // The matches stay in the order the items were added.
 func addWatchlistVersionMatches(ctx context.Context, tx *sql.Tx, orgID uuid.UUID, events []AlertEventListRow, watchlists [][]uuid.UUID) error {
 	var cveIDs []string
@@ -914,7 +925,23 @@ func addWatchlistVersionMatches(ctx context.Context, tx *sql.Tx, orgID uuid.UUID
 			lists = append(lists, watchlists[i]...)
 		}
 	}
-	matches, err := WatchlistVersionMatches(ctx, tx, orgID, lists, cveIDs)
+	if len(cveIDs) == 0 {
+		return nil
+	}
+	var inForce []string
+	if err := queryEach(ctx, tx, sq.Expr(`SELECT cve_id FROM cves
+		WHERE cve_id = ANY(?) AND COALESCE(lower(status), '') NOT IN ('rejected', 'withdrawn')`, pq.Array(cveIDs)),
+		func(rows *sql.Rows) error {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			inForce = append(inForce, id)
+			return nil
+		}); err != nil {
+		return fmt.Errorf("list alert events: read CVE statuses: %w", err)
+	}
+	matches, err := WatchlistVersionMatches(ctx, tx, orgID, lists, inForce)
 	if err != nil {
 		return fmt.Errorf("list alert events: %w", err)
 	}

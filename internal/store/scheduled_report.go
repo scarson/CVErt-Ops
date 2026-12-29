@@ -165,7 +165,8 @@ var ErrDigestReportChanged = errors.New("the scheduled report changed during its
 // errDigestNotClaimed reports a write of a digest run that Claim did not precede.
 var errDigestNotClaimed = errors.New("digest run writes before it claimed its report")
 
-// DigestRun is one due report's digest run. Its methods run in one transaction. The CVEs
+// DigestRun is one due report's digest run. Its methods run in one transaction, apart from
+// CVEs, which reads in a snapshot of its own. The CVEs
 // are read first, which can take minutes, and lock no row, so a change of the report or of
 // its org does not wait for them. Claim then locks both rows for the writes, so the delivery
 // rows and the report's advance commit together or not at all. No other run works on the
@@ -177,6 +178,7 @@ type DigestRun struct {
 	// the org row is share-locked, so a suspend cannot commit before the run ends.
 	OrgSuspended bool
 	claimed      bool
+	st           *Store
 	tx           *sql.Tx
 	q            *generated.Queries
 }
@@ -207,7 +209,7 @@ func (s *Store) RunDueDigest(ctx context.Context, skip []DigestSkip, fn func(*Di
 		if err != nil {
 			return fmt.Errorf("check org suspended: %w", err)
 		}
-		return fn(&DigestRun{Report: *report, OrgSuspended: suspended, tx: tx, q: q})
+		return fn(&DigestRun{Report: *report, OrgSuspended: suspended, st: s, tx: tx, q: q})
 	})
 	return ran, err
 }
@@ -273,12 +275,8 @@ func (s *Store) RecordDigestFailure(ctx context.Context, orgID, reportID uuid.UU
 // Claim locks the report and its org for the rest of the run, and reads both again into
 // Report and OrgSuspended. It returns ErrDigestReportChanged when the report is no longer
 // due, or when a value that decides which CVEs the digest holds has changed since the run
-// started: the run must then end without writing. It ends the long statement timeout of
-// CVEs, since from here on others wait for the run.
+// started: the run must then end without writing.
 func (r *DigestRun) Claim(ctx context.Context) error {
-	if _, err := r.tx.ExecContext(ctx, "SET LOCAL statement_timeout TO DEFAULT"); err != nil {
-		return fmt.Errorf("claim due report: %w", err)
-	}
 	report, err := r.q.ClaimDueReport(ctx, r.Report.ID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrDigestReportChanged
@@ -335,18 +333,25 @@ func (r *DigestRun) DeletedWatchlists(ctx context.Context) (int, error) {
 }
 
 // CVEs returns the CVEs for this digest; see Store.DigestCVEs. The org and the watchlists
-// are the report's: q's are ignored. The statement runs under dsl.RuleQuerySettings and may
-// take statementTimeoutMS, until Claim.
+// are the report's: q's are ignored. The statements run under dsl.RuleQuerySettings and each may
+// take statementTimeoutMS. They have a transaction of their own, because they need one
+// snapshot, and Claim must see what was committed after it.
 func (r *DigestRun) CVEs(ctx context.Context, q DigestQuery, statementTimeoutMS int) ([]DigestCVEsRow, error) {
 	q.OrgID = r.Report.OrgID
 	q.WatchlistIDs = r.Report.WatchlistIds
-	if err := dsl.PrepareRuleQueryTx(ctx, r.tx); err != nil {
-		return nil, fmt.Errorf("digest cves: %w", err)
-	}
-	if err := SetStatementTimeout(ctx, r.tx, statementTimeoutMS); err != nil {
-		return nil, fmt.Errorf("digest cves: %w", err)
-	}
-	return digestCVEs(ctx, r.tx, q)
+	var cves []DigestCVEsRow
+	err := r.st.withBypassSnapshotTx(ctx, func(tx *sql.Tx) error {
+		if err := dsl.PrepareRuleQueryTx(ctx, tx); err != nil {
+			return fmt.Errorf("digest cves: %w", err)
+		}
+		if err := SetStatementTimeout(ctx, tx, statementTimeoutMS); err != nil {
+			return fmt.Errorf("digest cves: %w", err)
+		}
+		var err error
+		cves, err = digestCVEs(ctx, tx, q)
+		return err
+	})
+	return cves, err
 }
 
 // Channels returns the non-deleted channels of the report's org bound to the report; see

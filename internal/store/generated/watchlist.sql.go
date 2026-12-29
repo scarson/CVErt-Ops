@@ -377,6 +377,23 @@ func (q *Queries) LockWatchlist(ctx context.Context, arg LockWatchlistParams) (u
 	return id, err
 }
 
+const lockWatchlistsForShare = `-- name: LockWatchlistsForShare :exec
+SELECT id FROM watchlists WHERE id = ANY($1::uuid[]) AND org_id = $2 ORDER BY id FOR SHARE
+`
+
+type LockWatchlistsForShareParams struct {
+	Ids   []uuid.UUID
+	OrgID uuid.UUID
+}
+
+// Locks watchlists until the transaction ends, so that LockWatchlist and a deletion of one of
+// them wait, and waits for one that is not committed. Changes nothing, and locks nothing for a
+// watchlist that the org does not have.
+func (q *Queries) LockWatchlistsForShare(ctx context.Context, arg LockWatchlistsForShareParams) error {
+	_, err := q.db.ExecContext(ctx, lockWatchlistsForShare, pq.Array(arg.Ids), arg.OrgID)
+	return err
+}
+
 const softDeleteWatchlist = `-- name: SoftDeleteWatchlist :exec
 UPDATE watchlists
 SET deleted_at = now()

@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -239,5 +240,132 @@ func TestEvaluateActivation_VersionChangesAfterItsPageWasRead(t *testing.T) {
 			f.assertStatus(t, "active")
 			f.assertBaseline(t, ctx, strings.Fields(tc.want)...)
 		})
+	}
+}
+
+// ageItems moves the fixture's list changes out of the evaluators' change window.
+func (f *cveListFixture) ageItems(t *testing.T, ctx context.Context) {
+	t.Helper()
+	if _, err := f.db.ExecContext(ctx, `UPDATE watchlist_items SET created_at = now() - interval '1 hour'`); err != nil {
+		t.Fatalf("age watchlist items: %v", err)
+	}
+}
+
+const cveVerCorrected = "CVE-2026-36010"
+
+// TestWatchlistVersion_CNACorrection: a CNA that adds or removes a package URL changes
+// what an item with a version matches, though nothing else in the CVE changed.
+func TestWatchlistVersion_CNACorrection(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newVersionListFixture(t, ctx)
+	f.replace(t, ctx, versionItem("npm", "cna-widget", "1.0.0"))
+	for _, step := range []struct {
+		name, key string
+		want      []string
+	}{
+		{name: "no package URL"},
+		{name: "package URL added", key: "npm/cna-widget", want: []string{cveVerCorrected}},
+		{name: "package URL removed"},
+	} {
+		f.tdb.MustIngest(t, ctx, feed.CanonicalPatch{
+			CVEID: cveVerCorrected, SourceID: cveVerCorrected, Status: "Published",
+			CNAAffected: []feed.CNAAffected{{Vendor: "acme", Product: "widget", PackageKey: step.key,
+				Versions: []feed.CNAVersion{{Version: "0", LessThan: "2.0.0", Status: "affected", VersionType: "semver"}}}},
+		}, "mitre")
+		f.evaluateBatch(t, ctx)
+		f.assertOpen(t, ctx, step.name, step.want...)
+		ageCorpus(t, ctx, f.db)
+		f.ageItems(t, ctx)
+		f.evaluateBatch(t, ctx)
+	}
+}
+
+// TestWatchlistVersion_EPSSOnlyRule: a corrected range changes what the list of an EPSS-only
+// rule matches, though the CVE's EPSS score stays as it is.
+func TestWatchlistVersion_EPSSOnlyRule(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, activating := range []bool{false, true} {
+		t.Run(map[bool]string{false: "daily run", true: "activation"}[activating], func(t *testing.T) {
+			t.Parallel()
+			f := newVersionListFixture(t, ctx)
+			f.replace(t, ctx, verWidget("2.0.0"))
+			rule, err := f.tdb.CreateAlertRule(ctx, f.orgID, store.CreateAlertRuleParams{
+				Name: "high EPSS", Logic: "and", Conditions: []byte(matchesHighEPSS), WatchlistIds: []uuid.UUID{f.watchlist},
+				HasEpssCondition: true, IsEpssOnly: true, Status: "active",
+			})
+			if err != nil {
+				t.Fatalf("create rule: %v", err)
+			}
+			f.rule = rule
+			ingest := func(fixed string) {
+				f.tdb.MustIngest(t, ctx, feed.CanonicalPatch{
+					CVEID: cveVerCorrected, SourceID: cveVerCorrected, Status: "Published",
+					AffectedPackages: []feed.AffectedPackage{{Ecosystem: "npm", PackageName: "ver-widget", RangeType: "SEMVER", Introduced: "0", Fixed: fixed}},
+				}, "mitre")
+			}
+			run := func() {
+				if err := f.evaluator.EvaluateEPSS(ctx); err != nil {
+					t.Fatalf("EvaluateEPSS: %v", err)
+				}
+			}
+			ingest("1.5.0")
+			applyEPSSScore(t, ctx, f.tdb, cveVerCorrected, 0.9)
+			run()
+			f.assertOpen(t, ctx, "not affected")
+			ageCorpus(t, ctx, f.db)
+			f.ageItems(t, ctx)
+
+			if !activating {
+				ingest("3.0.0")
+				run()
+				f.assertOpen(t, ctx, "range corrected", cveVerCorrected)
+				return
+			}
+			if _, err := f.db.ExecContext(ctx, `UPDATE alert_rules SET status = 'activating' WHERE id = $1`, rule.ID); err != nil {
+				t.Fatalf("set activating: %v", err)
+			}
+			// The first scan of a change date follows the scan of the corpus.
+			hook := &statementHook{text: ", cve_id FROM cves", nth: 1, run: func() { ingest("3.0.0") }}
+			if err := hookedEvaluator(f.hookedStore(t, ctx, hook)).EvaluateActivation(ctx, rule.ID, f.orgID); err != nil {
+				t.Fatalf("EvaluateActivation: %v", err)
+			}
+			if hook.nth > 0 {
+				t.Fatal("the range was not corrected during the scan")
+			}
+			f.assertOpen(t, ctx, "range corrected during activation", cveVerCorrected)
+		})
+	}
+}
+
+// TestWatchlistVersion_RejectedCVEHasNoMatchedItem: the event of a CVE that was rejected names
+// no item with a version, though another source's package range is still stored.
+func TestWatchlistVersion_RejectedCVEHasNoMatchedItem(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newVersionListFixture(t, ctx)
+	f.replace(t, ctx, verWidget("1.0.0"))
+	f.evaluateBatch(t, ctx)
+	matchedItems := func() int {
+		t.Helper()
+		events, err := f.tdb.AppStore.ListAlertEvents(ctx, f.orgID, store.ListAlertEventsParams{
+			RuleID: &f.rule.ID, CveID: new(cveVerBelow2), ExpandRule: true, Limit: 10,
+		})
+		if err != nil || len(events) != 1 {
+			t.Fatalf("ListAlertEvents = %d events, %v; want 1", len(events), err)
+		}
+		return len(events[0].Rule.WatchlistMatches)
+	}
+	if n := matchedItems(); n != 1 {
+		t.Errorf("%d matched items before the rejection, want 1", n)
+	}
+	f.tdb.MustIngest(t, ctx, feed.CanonicalPatch{
+		CVEID: cveVerBelow2, SourceID: cveVerBelow2, Status: "Published",
+		AffectedPackages: []feed.AffectedPackage{{Ecosystem: "npm", PackageName: "ver-widget", RangeType: "SEMVER", Introduced: "0", Fixed: "2.0.0"}},
+	}, "osv")
+	f.tdb.MustIngest(t, ctx, feed.CanonicalPatch{CVEID: cveVerBelow2, SourceID: cveVerBelow2, Status: "Rejected", IsWithdrawn: true}, "mitre")
+	if n := matchedItems(); n != 0 {
+		t.Errorf("%d matched items after the rejection, want none", n)
 	}
 }

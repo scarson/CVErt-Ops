@@ -172,6 +172,39 @@ func TestEvaluateBatch_JobTimeLimit(t *testing.T) {
 	}
 }
 
+// TestEvaluateBatch_JobTimeLimitBeforeListChange: the rule after the one that used up the
+// job's time has a changed list of versions, whose candidates need a read of its open events.
+func TestEvaluateBatch_JobTimeLimitBeforeListChange(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newPassFixture(t, ctx, 3, "CVE-2026-51001")
+	ingestVersionCVEs(t, ctx, f.tdb)
+	list := watchlistOf(t, ctx, f.tdb, f.orgID, verWidget("1.0.0"))
+	if _, _, err := f.tdb.UpdateAlertRule(ctx, f.orgID, f.rules[2], func(r *store.AlertRuleRow) error {
+		r.WatchlistIds, r.Conditions = []uuid.UUID{list}, json.RawMessage(everyCVECondition)
+		return nil
+	}); err != nil {
+		t.Fatalf("UpdateAlertRule: %v", err)
+	}
+	job := newEndableContext()
+	st := &jobEndingAtRuleStore{AlertRuleStore: f.tdb.Store, rule: f.rules[1], job: job, endWith: context.DeadlineExceeded}
+	ev, _ := newLoggedEvaluator(f.tdb, st)
+
+	if !runBatchJob(t, ev, job) {
+		t.Fatal("the run that reached the job's time limit ended the pass")
+	}
+	st.endWith = nil
+	if runBatchJob(t, ev, ctx) {
+		t.Fatal("the second run did not end the pass")
+	}
+	if n := countRuns(t, f.tdb.DB(), f.rules[0]); n != 1 {
+		t.Errorf("the first rule was evaluated %d times in the pass, want once", n)
+	}
+	if n := countAlertEvents(t, f.tdb.DB(), f.rules[2], cveVerBelow2); n != 1 {
+		t.Errorf("%d events for the third rule after the second run, want 1", n)
+	}
+}
+
 // TestEvaluateBatch_JobAlwaysReachesTimeLimit has one rule use up every run it is evaluated
 // in. The other rules are evaluated in each pass, and the cursor advances once the limit on
 // held runs is reached.

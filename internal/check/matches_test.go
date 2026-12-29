@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -73,6 +74,19 @@ func TestMatches_AgreesWithEvaluate(t *testing.T) {
 	}
 	if !slices.Equal(got[1], want) {
 		t.Errorf("lodash 4.17.21 = %v, want %v", got[1], want)
+	}
+	matched, err := MatchedAdvisories(context.Background(), items, r.data)
+	if err != nil {
+		t.Fatalf("MatchedAdvisories: %v", err)
+	}
+	wantIDs := map[string]bool{}
+	for _, matches := range got {
+		for _, m := range matches {
+			wantIDs[m.AdvisoryID] = true
+		}
+	}
+	if !maps.Equal(matched, wantIDs) {
+		t.Errorf("MatchedAdvisories = %v, want the advisories that Matches lists, %v", matched, wantIDs)
 	}
 	if len(got[3]) != 1 || got[4] != nil {
 		t.Errorf("PyPI item = %v and refused item = %v, want one match and none", got[3], got[4])

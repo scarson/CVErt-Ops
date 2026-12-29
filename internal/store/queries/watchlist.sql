@@ -56,6 +56,12 @@ SELECT id FROM watchlists
 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
 FOR UPDATE;
 
+-- name: LockWatchlistsForShare :exec
+-- Locks watchlists until the transaction ends, so that LockWatchlist and a deletion of one of
+-- them wait, and waits for one that is not committed. Changes nothing, and locks nothing for a
+-- watchlist that the org does not have.
+SELECT id FROM watchlists WHERE id = ANY(@ids::uuid[]) AND org_id = @org_id ORDER BY id FOR SHARE;
+
 -- name: ListLiveWatchlistItems :many
 -- A null item_type lists every live item, otherwise only the live items of that type.
 SELECT * FROM watchlist_items

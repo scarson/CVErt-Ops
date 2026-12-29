@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -45,32 +46,87 @@ type WatchlistVersionMatch struct {
 // It reads in tx, which must have app.org_id set to orgID or RLS bypassed, and only the rows
 // of cveIDs for listed packages. The items are read last, so one added meanwhile, whose
 // package rows were not read, gives no match rather than a wrong one.
+//
+// It holds every match in memory, so it is for the CVEs of one page. VersionMatchedCVEs is for
+// any number of CVEs.
 func WatchlistVersionMatches(ctx context.Context, tx *sql.Tx, orgID uuid.UUID, watchlistIDs []uuid.UUID, cveIDs []string) (map[string][]WatchlistVersionMatch, error) {
+	in, err := readVersionInputs(ctx, tx, orgID, watchlistIDs, cveIDs, time.Time{})
+	if err != nil {
+		return nil, err
+	}
+	matches, err := check.Matches(ctx, in.checked, in.data)
+	if err != nil {
+		return nil, fmt.Errorf("compare watchlist versions: %w", err)
+	}
+	byCVE := make(map[string][]WatchlistVersionMatch)
+	for i, item := range in.items {
+		for _, m := range matches[i] {
+			byCVE[m.AdvisoryID] = append(byCVE[m.AdvisoryID], WatchlistVersionMatch{Item: item, Verdict: m.Verdict, Reason: m.Reason})
+		}
+	}
+	return byCVE, nil
+}
+
+// versionMatchPage is how many CVEs VersionMatchedCVEs reads the rows of at a time.
+const versionMatchPage = 5000
+
+// VersionMatchedCVEs returns those of cveIDs for which WatchlistVersionMatches finds a match
+// with an item that was added after addedAfter, or with any item when that is zero.
+func VersionMatchedCVEs(ctx context.Context, tx *sql.Tx, orgID uuid.UUID, watchlistIDs []uuid.UUID, cveIDs []string, addedAfter time.Time) (map[string]bool, error) {
+	matched := make(map[string]bool)
+	for page := range slices.Chunk(cveIDs, versionMatchPage) {
+		in, err := readVersionInputs(ctx, tx, orgID, watchlistIDs, page, addedAfter)
+		if err != nil {
+			return nil, err
+		}
+		found, err := check.MatchedAdvisories(ctx, in.checked, in.data)
+		if err != nil {
+			return nil, fmt.Errorf("compare watchlist versions: %w", err)
+		}
+		maps.Copy(matched, found)
+	}
+	return matched, nil
+}
+
+// versionInputs are the items with a version that name a package of some CVEs, the same items
+// as the version check takes them, and the rows it compares them with.
+type versionInputs struct {
+	items   []WatchlistVersionItem
+	checked []check.Item
+	data    check.Candidates
+}
+
+// readVersionInputs reads what decides which of the org's live items with a version, added to
+// the watchlists after addedAfter, match which of cveIDs.
+func readVersionInputs(ctx context.Context, tx *sql.Tx, orgID uuid.UUID, watchlistIDs []uuid.UUID, cveIDs []string, addedAfter time.Time) (versionInputs, error) {
 	if len(watchlistIDs) == 0 || len(cveIDs) == 0 {
-		return nil, nil
+		return versionInputs{}, nil
 	}
 	packages, names, err := readVersionedPackageRows(ctx, tx, orgID, watchlistIDs, cveIDs)
 	if err != nil {
-		return nil, err
+		return versionInputs{}, err
 	}
 	cnaRows, err := readVersionedCNARows(ctx, tx, orgID, watchlistIDs, cveIDs)
 	if err != nil {
-		return nil, err
+		return versionInputs{}, err
 	}
 	if len(packages) == 0 && len(cnaRows) == 0 {
-		return nil, nil
+		return versionInputs{}, nil
 	}
 	keys := make([]string, 0, len(cnaRows))
 	for key := range cnaRows {
 		keys = append(keys, key)
 	}
-	items, err := readVersionItems(ctx, tx, orgID, watchlistIDs,
-		sq.Or{
-			sq.Expr(ecosystem.FoldedNameSQL("wi.ecosystem", "wi.package_name")+" = ANY(?)", pq.Array(names)),
-			sq.Expr(ecosystem.PackageKeyForSQL("wi.ecosystem", "wi.package_name")+" = ANY(?)", pq.Array(keys)),
-		})
+	filter := sq.And{sq.Or{
+		sq.Expr(ecosystem.FoldedNameSQL("wi.ecosystem", "wi.package_name")+" = ANY(?)", pq.Array(names)),
+		sq.Expr(ecosystem.PackageKeyForSQL("wi.ecosystem", "wi.package_name")+" = ANY(?)", pq.Array(keys)),
+	}}
+	if !addedAfter.IsZero() {
+		filter = append(filter, sq.Expr("wi.created_at > ?", addedAfter))
+	}
+	items, err := readVersionItems(ctx, tx, orgID, watchlistIDs, filter)
 	if err != nil {
-		return nil, err
+		return versionInputs{}, err
 	}
 
 	checked := make([]check.Item, len(items))
@@ -88,23 +144,17 @@ func WatchlistVersionMatches(ctx context.Context, tx *sql.Tx, orgID uuid.UUID, w
 	for i, key := range lookups.CNAPackageKeys {
 		data.CNAPackageKeys[i].Rows = cnaRows[key]
 	}
-	matches, err := check.Matches(ctx, checked, data)
-	if err != nil {
-		return nil, fmt.Errorf("compare watchlist versions: %w", err)
-	}
-	byCVE := make(map[string][]WatchlistVersionMatch)
-	for i, item := range items {
-		for _, m := range matches[i] {
-			byCVE[m.AdvisoryID] = append(byCVE[m.AdvisoryID], WatchlistVersionMatch{Item: item, Verdict: m.Verdict, Reason: m.Reason})
-		}
-	}
-	return byCVE, nil
+	return versionInputs{items: items, checked: checked, data: data}, nil
 }
 
 // VersionMismatches returns those of cveIDs that match none of the rule's watchlists: they
-// match no item without a version, and WatchlistVersionMatches finds none with one. The rule
+// match no item without a version, and VersionMatchedCVEs finds none with one. The rule
 // must have a watchlist, and cveIDs are CVEs that its query selected. It reads in tx, as
 // WatchlistVersionMatches does.
+//
+// It takes several statements. tx must keep them to one state of the watchlists, by one
+// snapshot or by a lock on their rows: if an item is replaced between two of them by the same
+// package with, or without, a version, neither statement can see an item for it.
 func VersionMismatches(ctx context.Context, tx *sql.Tx, rule *dsl.CompiledRule, cveIDs []string) (map[string]bool, error) {
 	mismatches := make(map[string]bool)
 	var undecided []string
@@ -123,11 +173,11 @@ func VersionMismatches(ctx context.Context, tx *sql.Tx, rule *dsl.CompiledRule, 
 	if err != nil {
 		return nil, fmt.Errorf("read CVEs that need a version decision: %w", err)
 	}
-	matches, err := WatchlistVersionMatches(ctx, tx, rule.OrgID, rule.WatchlistIDs, undecided)
+	matched, err := VersionMatchedCVEs(ctx, tx, rule.OrgID, rule.WatchlistIDs, undecided, time.Time{})
 	if err != nil {
 		return nil, err
 	}
-	for id := range matches {
+	for id := range matched {
 		delete(mismatches, id)
 	}
 	return mismatches, nil
@@ -166,15 +216,11 @@ func WatchlistVersionChanges(ctx context.Context, tx *sql.Tx, since time.Time) (
 		if err := tx.QueryRowContext(ctx, `SELECT org_id FROM watchlists WHERE id = $1`, watchlistID).Scan(&orgID); err != nil {
 			return nil, fmt.Errorf("read org of watchlist %s: %w", watchlistID, err)
 		}
-		matches, err := WatchlistVersionMatches(ctx, tx, orgID, []uuid.UUID{watchlistID}, cveIDs)
+		matched, err := VersionMatchedCVEs(ctx, tx, orgID, []uuid.UUID{watchlistID}, cveIDs, since)
 		if err != nil {
 			return nil, err
 		}
-		for cveID, items := range matches {
-			if slices.ContainsFunc(items, func(m WatchlistVersionMatch) bool { return m.Item.CreatedAt.After(since) }) {
-				change.Matched = append(change.Matched, cveID)
-			}
-		}
+		change.Matched = slices.Collect(maps.Keys(matched))
 		changes[watchlistID] = change
 	}
 	return changes, nil

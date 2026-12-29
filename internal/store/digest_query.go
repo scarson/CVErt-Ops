@@ -130,8 +130,7 @@ func digestChangedArgs(q DigestQuery) ([]any, error) {
 
 // digestVersionMatches returns the CVEs a digest covers that match an item with a version of
 // its watchlists. They are found before the digest's statement runs, because its order, total
-// and limit need every match. A CVE merged between the two reads has a change date after this
-// digest's time, so the next digest reads it.
+// and limit need every match.
 func digestVersionMatches(ctx context.Context, tx *sql.Tx, q DigestQuery) ([]string, error) {
 	if len(q.WatchlistIDs) == 0 {
 		return nil, nil
@@ -162,11 +161,11 @@ func digestVersionMatches(ctx context.Context, tx *sql.Tx, q DigestQuery) ([]str
 	if err != nil {
 		return nil, fmt.Errorf("read CVEs of versioned watchlist items: %w", err)
 	}
-	matches, err := WatchlistVersionMatches(ctx, tx, q.OrgID, q.WatchlistIDs, candidates)
+	matched, err := VersionMatchedCVEs(ctx, tx, q.OrgID, q.WatchlistIDs, candidates, time.Time{})
 	if err != nil {
 		return nil, err
 	}
-	return slices.Collect(maps.Keys(matches)), nil
+	return slices.Collect(maps.Keys(matched)), nil
 }
 
 // DigestCVEs returns the CVEs q selects. Uses bypass-RLS (worker context).
@@ -174,7 +173,7 @@ func digestVersionMatches(ctx context.Context, tx *sql.Tx, q DigestQuery) ([]str
 // number of matching CVEs before that limit.
 func (s *Store) DigestCVEs(ctx context.Context, q DigestQuery) ([]DigestCVEsRow, error) {
 	var result []DigestCVEsRow
-	err := s.withBypassRawTx(ctx, func(tx *sql.Tx) error {
+	err := s.withBypassSnapshotTx(ctx, func(tx *sql.Tx) error {
 		var err error
 		result, err = digestCVEs(ctx, tx, q)
 		return err
@@ -182,7 +181,9 @@ func (s *Store) DigestCVEs(ctx context.Context, q DigestQuery) ([]DigestCVEsRow,
 	return result, err
 }
 
-// digestCVEs runs q's statements in tx.
+// digestCVEs runs q's statements in tx, which must keep them to one snapshot: an item that is
+// replaced between two of them by the same package with, or without, a version would be in
+// neither.
 func digestCVEs(ctx context.Context, tx *sql.Tx, q DigestQuery) ([]DigestCVEsRow, error) {
 	versionMatches, err := digestVersionMatches(ctx, tx, q)
 	if err != nil {

@@ -181,9 +181,10 @@ Each is written first and seen to fail.
 10. The recompute job: resumes after a stop, starts again for a new revision, tries failed CVEs again, leaves `material_hash` alone, and re-evaluates only CVEs whose statement changed.
 11. Cost of evaluation and digests against `main`.
 
-## 10. Review points not taken over
+## 10. Review points accepted as limits
 
-An independent review of the first draft led to the narrower scope above. Two of its points were checked and not followed:
+Two independent reviews led to the narrower scope above and to the requirements for the recompute job. Three of their points are accepted as limits and not solved, because they concern no measured case:
 
-- **"The CVE Program feed must count for completeness."** Not for packages: NVD repeats the sentence in all ten cases (section 4). It has to be asked again for CPE items.
-- **"An exclusive end does not show that its line was assessed."** It names the release that has the fix. In the sweep, every unsupported release that a bound kept from matching has a range on its own line.
+- **Completeness does not include the CVE Program feed** (section 4). This has to be asked again for CPE items.
+- **An exclusive end does not prove that its line was assessed** (section 4). Leaving such ends out would make every release of a line that begins with the fix uncertain.
+- **Ranges are combined over all advisories of a CVE** (section 4), so the evidence of the advisory with the statement is not kept apart.

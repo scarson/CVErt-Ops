@@ -27,9 +27,23 @@ var (
 		releases + `.{0,60}?` + support + `.{0,60}?` + assessment)
 	possibleImpact = regexp.MustCompile(`(?i)` + earlier + `.{0,80}?` + releases +
 		`.{0,60}?\b(?:may|might|could|are|is|likely|probably)\s+(?:also\s+)?(?:be\s+)?(?:also\s+)?(?:likely\s+)?(?:affected|vulnerable|impacted)\b`)
-	// A range end or an explicit exclusion cannot introduce a warning about other versions.
-	rangeQualifier = regexp.MustCompile(`(?i)\b(?:prior to|(?:earlier|older) (?:are|is) not (?:affected|vulnerable|impacted))\b`)
+	priorTo   = regexp.MustCompile(`(?i)\bprior to\b`)
+	exclusion = regexp.MustCompile(`(?i)\b(?:are|is) not (?:affected|vulnerable|impacted)\b`)
 )
+
+// "Prior to" names a range end. An explicit exclusion separates its subject
+// from a later clause that may describe a different release as vulnerable.
+func warnsOfImpact(sentence string) bool {
+	if !possibleImpact.MatchString(sentence) {
+		return false
+	}
+	for _, clause := range exclusion.Split(sentence, -1) {
+		if possibleImpact.MatchString(priorTo.ReplaceAllString(clause, "before")) {
+			return true
+		}
+	}
+	return false
+}
 
 // versionStatement examines at most 64 KiB of each untrusted field. A period
 // inside a version number or a soft line break does not end a sentence.
@@ -52,7 +66,7 @@ func versionStatement(text string) string {
 		if strings.EqualFold(strings.TrimSuffix(sentence, "."), "Earlier TruffleRuby versions were not tested") {
 			continue
 		}
-		if !statement.MatchString(sentence) && !possibleImpact.MatchString(rangeQualifier.ReplaceAllString(sentence, " ")) {
+		if !statement.MatchString(sentence) && !warnsOfImpact(sentence) {
 			continue
 		}
 		if noOthers.MatchString(sentence) {

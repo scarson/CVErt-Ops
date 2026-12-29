@@ -22,6 +22,8 @@ func TestVersionStatement(t *testing.T) {
 		{"Starting in version 13.0.0 and prior to version 13.1.1, the module is vulnerable.", ""},
 		{"Starting in version 13.0.0 and prior to versions 13.5.8, 14.2.21, and 15.1.2, Next.js is vulnerable.", ""},
 		{"Struts 6.8.0 and earlier are not affected, and no release on the 7.x maintenance line is affected.", ""},
+		{"Earlier versions are not affected, but version 3.0 is vulnerable.", ""},
+		{"Version 3.0 is not affected, but other releases may be vulnerable.", "other"},
 		{"Versions that are out of support have not been investigated.", "unsupported"},
 		{"Earlier releases were not checked.", "other"},
 		{"Other versions may also be affected.", "other"},

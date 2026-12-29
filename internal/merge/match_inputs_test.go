@@ -288,3 +288,21 @@ func TestComputeMatchInputsHash_PackageNames(t *testing.T) {
 		t.Error("a CVE without packages must hash as one with no package names given")
 	}
 }
+
+func TestComputeMatchInputsHash_Assessment(t *testing.T) {
+	t.Parallel()
+	// {"assessment_rule":1,"cna":[],"cpe":[],"unassessed_versions":{"PyPI/django":"unsupported"}}
+	const want = "28b5aa6c1fcf57d3ca47c3168157251d7fe144e248ff43e21b76bd89b9c7e9c3"
+	fields := MatchInputFields{UnassessedVersions: map[string]string{"PyPI/django": "unsupported"}}
+	if got := ComputeMatchInputsHash(fields); got != want {
+		t.Errorf("assessment inputs hash %s, want %s", got, want)
+	}
+	fields.UnassessedVersions["PyPI/django"] = "other"
+	if ComputeMatchInputsHash(fields) == want {
+		t.Error("scope did not change the match inputs")
+	}
+	clear(fields.UnassessedVersions)
+	if ComputeMatchInputsHash(fields) != ComputeMatchInputsHash(MatchInputFields{}) {
+		t.Error("empty statement map moved the hash")
+	}
+}

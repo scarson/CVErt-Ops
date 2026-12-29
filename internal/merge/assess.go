@@ -1,5 +1,5 @@
 // ABOUTME: Recomputes package statements from stored source rows in resumable slices.
-// ABOUTME: Only changed statements move the evaluator date, under the CVE's merge lock.
+// ABOUTME: Changes to a statement or its decision rule move the evaluator date under the merge lock.
 package merge
 
 import (
@@ -12,11 +12,13 @@ import (
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
 
+// AssessmentQueue is the maintenance queue scheduled by the upgrade migration.
 const AssessmentQueue = "system_assess_versions"
 
 // A revision identifies the patterns and rule for which a cursor is valid.
 const assessmentRevision = 1
 
+// AssessmentProgress records the last committed CVE in a revision's walk.
 type AssessmentProgress struct {
 	Revision int    `json:"revision"`
 	After    string `json:"after,omitempty"`
@@ -87,7 +89,8 @@ func assessCVE(ctx context.Context, s Store, id string) error {
 		}
 		changed = true
 	}
-	if changed {
+	// Even with the same mark, a different decision rule can change a match.
+	if changed || len(resolved.UnassessedVersions) > 0 {
 		if err := q.RecordStatementChange(ctx, generated.RecordStatementChangeParams{CveID: id, MatchInputsHash: dbutil.NullString(resolved.matchInputsHash())}); err != nil {
 			return fmt.Errorf("record statement change: %w", err)
 		}

@@ -3,8 +3,11 @@
 package merge_test
 
 import (
+	"errors"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/scarson/cvert-ops/internal/merge"
 	"github.com/scarson/cvert-ops/internal/testutil"
@@ -32,7 +35,8 @@ func TestAssessVersions(t *testing.T) {
 	exec(`UPDATE cves SET material_hash='keep',match_inputs_hash='stale',date_modified_canonical='2000-01-01',date_match_inputs_changed='2000-01-01'`)
 	exec(`ALTER TABLE cve_affected_packages ADD CONSTRAINT stop_assess CHECK (unassessed_versions IS NULL)`)
 	progress, done, err := merge.AssessVersions(ctx, s.AppStore, merge.AssessmentProgress{}, 0)
-	if err == nil || done || progress.After != "" {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23514" || pgErr.ConstraintName != "stop_assess" || done || progress.After != "" {
 		t.Fatalf("advanced on failure: %+v %v %v", progress, done, err)
 	}
 	exec("ALTER TABLE cve_affected_packages DROP CONSTRAINT stop_assess")
@@ -60,5 +64,15 @@ func TestAssessVersions(t *testing.T) {
 	err = s.DB().QueryRowContext(ctx, `SELECT count(*) FROM cves WHERE date_match_inputs_changed='2000-01-01' AND material_hash='keep' AND (cve_id=$1 OR match_inputs_hash='stale')`, p.CVEID).Scan(&n)
 	if err != nil || n != 2 {
 		t.Fatalf("unchanged statements moved: %d %v", n, err)
+	}
+	// A different rule can change a verdict even when its text patterns still select the same packages.
+	exec(`UPDATE cves SET match_inputs_hash='different-rule' WHERE cve_id='CVE-2025-13473'`)
+	progress.Revision--
+	if _, done, err = merge.AssessVersions(ctx, s.AppStore, progress, time.Minute); err != nil || !done {
+		t.Fatalf("rule revision: done %v, err %v", done, err)
+	}
+	err = s.DB().QueryRowContext(ctx, `SELECT count(*) FROM cves WHERE match_inputs_hash=$1 AND date_match_inputs_changed>'2000-01-01'`, wantHash).Scan(&n)
+	if err != nil || n != 1 {
+		t.Fatalf("rule revision missed marked CVE: %d, %v", n, err)
 	}
 }

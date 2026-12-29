@@ -61,7 +61,31 @@ Migrations run automatically on startup. Of several processes that start togethe
 
 If you stop the app while it migrates, it finishes the migration that is running and exits with `stopped by a signal at schema version …`; the next start applies the rest. `cvert-ops migrate` does the same. A process manager that kills the app before the migration has finished (after 90 seconds under the Compose files, and after 30 by default in Kubernetes) leaves it half done: see [A Migration That Did Not Finish](#a-migration-that-did-not-finish).
 
-After migration 84, a background job checks stored CVEs with language packages against the advisory text already in the database. It resumes after a restart and needs no feed download. If a stored advisory lacks a separate summary, a warning present only in that summary can be missed until the feed refreshes the advisory. Until it reaches a CVE, a check can still clear a version that the advisory did not assess. Watchlists with versions can receive alerts for those CVEs as the job runs. For example, a watchlist covering NetBox 3.2.9 in the design sample would gain 31 matching CVEs, 30 for Django. The number depends on your packages and rules.
+After migration 84, a background job checks stored CVEs with language packages against the advisory text already in the database. It resumes after a restart and needs no feed download. If a stored advisory lacks a separate summary, a warning present only in that summary can be missed until the feed refreshes the advisory. Until the job reaches a CVE, a check can still clear a version that the advisory did not assess. Watchlists with versions can receive alerts for those CVEs as the job runs. For example, a watchlist covering NetBox 3.2.9 in the design sample would gain 31 matching CVEs, 30 for Django. The number depends on your packages and rules.
+
+To check progress, run this query in the application database. The `after` value is the last CVE of the last saved slice. A fresh installation with no packages needs no job. Finished jobs are subject to retention.
+
+```sql
+SELECT id, status, attempts, payload->>'after' AS after_cve, last_error
+FROM job_queue
+WHERE queue = 'system_assess_versions'
+ORDER BY created_at DESC LIMIT 1;
+```
+
+A failed slice retries from the same cursor. After five unsuccessful attempts the job becomes `dead`, and restarting the worker will not resume it. Correct the reported error first. If the latest job is still dead, the following query schedules another attempt from its saved cursor. It returns the ID only if a job was queued.
+
+```sql
+WITH latest AS (
+    SELECT status, payload FROM job_queue
+    WHERE queue = 'system_assess_versions'
+    ORDER BY created_at DESC LIMIT 1
+)
+INSERT INTO job_queue (queue, payload, lock_key, max_attempts)
+SELECT 'system_assess_versions', payload, 'system:assess_versions', 5
+FROM latest WHERE status = 'dead'
+ON CONFLICT (lock_key) WHERE status IN ('pending', 'running') DO NOTHING
+RETURNING id;
+```
 
 ### 4. Verify the Upgrade
 

@@ -3,7 +3,10 @@
 package migrations_test
 
 import (
+	"errors"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -27,7 +30,9 @@ func TestUnassessedVersionsUpgrade(t *testing.T) {
 			t.Fatalf("version %d: jobs %d, want %d, err %v", step.version, n, step.jobs, err)
 		}
 	}
-	if _, err := db.DB().ExecContext(ctx, `UPDATE cve_affected_packages SET unassessed_versions='invalid'`); err == nil {
-		t.Fatal("accepted a statement of unknown scope")
+	_, err := db.DB().ExecContext(ctx, `UPDATE cve_affected_packages SET unassessed_versions='invalid'`)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23514" || pgErr.ConstraintName != "unassessed_versions_kind" {
+		t.Fatalf("invalid statement: got %v, want check violation on unassessed_versions_kind", err)
 	}
 }

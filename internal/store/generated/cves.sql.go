@@ -934,7 +934,7 @@ func (q *Queries) LockCVEAdvisoryKeys(ctx context.Context, keys []int64) error {
 
 const recordStatementChange = `-- name: RecordStatementChange :exec
 UPDATE cves SET match_inputs_hash = $1, date_match_inputs_changed = clock_timestamp()
-WHERE cve_id = $2
+WHERE cve_id = $2 AND match_inputs_hash IS DISTINCT FROM $1
 `
 
 type RecordStatementChangeParams struct {

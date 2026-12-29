@@ -41,6 +41,10 @@ func (resolved ResolvedCVE) matchInputsHash() string {
 	})
 }
 
+// assessmentRule distinguishes verdict rules that can give different answers
+// for the same statement. Pattern-only revisions leave this value alone.
+const assessmentRule = 1
+
 // matchInputs is the JSON document match_inputs_hash covers. CNA holds
 // [vendor, product] pairs and CPE holds part:vendor:product keys, each list
 // sorted and distinct. The KEV dates are YYYY-MM-DD and DatePublished is RFC 3339
@@ -58,6 +62,7 @@ type matchInputs struct {
 	PackageNames       []string          `json:"package_names,omitempty"`
 	CNAPackages        []string          `json:"cna_packages,omitempty"`
 	UnassessedVersions map[string]string `json:"unassessed_versions,omitempty"`
+	AssessmentRule     int               `json:"assessment_rule,omitempty"`
 }
 
 // ComputeMatchInputsHash returns the hex-encoded SHA-256 of the JCS (RFC 8785)
@@ -115,7 +120,10 @@ func ComputeMatchInputsHash(f MatchInputFields) string {
 	slices.Sort(in.CNAPackages)
 	slices.Sort(in.CPE)
 	in.CPE = slices.Compact(in.CPE)
-	in.UnassessedVersions = f.UnassessedVersions
+	if len(f.UnassessedVersions) > 0 {
+		in.UnassessedVersions = f.UnassessedVersions
+		in.AssessmentRule = assessmentRule
+	}
 	in.KEVDateAdded = utcDate(f.KEVDateAdded)
 	in.KEVDueDate = utcDate(f.KEVDueDate)
 	in.Description = derefString(f.Description)

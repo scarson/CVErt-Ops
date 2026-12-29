@@ -364,4 +364,4 @@ WHERE id = @id;
 -- name: RecordStatementChange :exec
 -- The worker stamps the evaluator date immediately before committing one CVE.
 UPDATE cves SET match_inputs_hash = @match_inputs_hash, date_match_inputs_changed = clock_timestamp()
-WHERE cve_id = @cve_id;
+WHERE cve_id = @cve_id AND match_inputs_hash IS DISTINCT FROM @match_inputs_hash;

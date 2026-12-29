@@ -81,7 +81,10 @@ An advisory that would be "not affected" for a package becomes `cannot_evaluate`
 
 **Versions between two ranges** are included. They are 77 of the 818 matches, 48 of them Tomcat 10.0, which ended before the fixes in 9.0 and 10.1 were made.
 
-**Which bounds count.** Every bound of the package's ranges, also an exclusive end: a range that ends before 2.0.0 names 2.0.0 as the release with the fix, so 2.0.8 has it. CNA bounds do not count, which only makes the answer more cautious. GIT rows and a start of `0` name no line.
+**Which bounds count.** Every bound of the package's ranges, from all advisories of the CVE together. GIT rows and a start of `0` name no line, and CNA bounds do not count. This leaves three small gaps, in which a version stays cleared as it is today:
+- A range that ends before 2.0.0 usually names the release with the fix, and then 2.0.8 has it. But GHSA also writes `< 2.0.0` when there is no fix, and the stored row does not show which. No match in the measured data hangs on such a bound.
+- A second advisory for the same CVE can name a single version on a line that the first one says was not checked.
+- A second starting line that only the CNA names does not count towards the two lines. This is the case of the incomplete Tomcat ranges above.
 
 **The release line** is one new operation in `internal/version`, tested by ecosystem: the epoch and the first two numbers, after a leading `v`; a missing second number is 0, so `2` and `2.0` are one line; pre-release parts, build parts, Go pseudo-version suffixes and further numbers do not matter. A version without a leading number has no line, and the rule does not apply to it. Order is never taken from this operation.
 
@@ -98,7 +101,7 @@ A supported version can match when the statement is about *any* other version. T
 
 **Which packages a statement applies to.**
 - A GHSA or OSV advisory's text applies to the packages that this advisory lists.
-- The text of the CVE record and of NVD names no package row. It applies to every language package of the CVE. Ten CVEs, all of Tomcat, carry the statement only there.
+- The text of the CVE record and of NVD names no package row. It applies only when one live GHSA or OSV advisory lists all language packages of the CVE, so that a statement about one project cannot reach another. Ten CVEs, all of Tomcat, carry the statement only there, and all ten meet this condition.
 - A Linux distribution's packages never get a statement, and a distribution's advisory gives none to other packages. A distribution assesses its own versions and often supports old ones.
 - Texts of other feeds (KEV, Red Hat, MSRC) are not read.
 
@@ -114,13 +117,17 @@ All rows of a package in a CVE carry the same value, and `other` wins over `unsu
 
 **Where it is decided.** `decideAdvisory` (`internal/check/evaluate.go`), after `Combine`, for `/check` and every watchlist path. For the same version and the same stored rows they give the same answer. What stays different is what each path selects: `/check` refuses oversized items, digests list CVEs that changed materially, and look-back reads a window of publication dates.
 
-**Fixes.** `fixed_version` can come from CNA data, and then lie on a line that the ranges do not mention. A candidate for which this rule would answer `version_not_assessed` is refused in `PickFix` (`internal/check/fix.go`), so the product never recommends a version that it would not clear.
+**Fixes.** `fixed_version` can come from CNA data, and then lie on a line that the ranges do not mention. A candidate for which this rule would answer `version_not_assessed` is refused in `PickFix` (`internal/check/fix.go`), so the product never recommends a version that this rule calls not assessed.
 
 **Re-evaluation.** The marked packages join `match_inputs_hash` (PLAN.md 5.3, match inputs outside the material hash) and are left out of it when there are none. A changed statement re-evaluates its CVE, and other CVEs keep their hashes. `material_hash` does not change, so no other rule fires.
 
-**CVEs already stored.** Feeds walk incrementally and do not come back to them. A job recomputes the CVEs that have language packages from the stored source rows, without downloading anything, in resumable slices like the search index rebuild (`internal/merge/reindex.go`). It runs once after the upgrade, and again when a release changes the patterns. Until it has finished, a CVE answers as it does today.
+**CVEs already stored.** Feeds walk incrementally and do not come back to them. A job recomputes the CVEs that have language packages from the stored source rows, without downloading anything, in resumable slices like the search index rebuild (`internal/merge/reindex.go`). It runs once after the upgrade, and again when a release changes the patterns or the rule. Until it has finished, a CVE answers as it does today. Requirements:
+- It writes only the marks, `match_inputs_hash` and `date_match_inputs_changed`. A full merge would also bring old material hashes up to date, and rules that already fired could fire again.
+- It takes the merge's lock for each CVE and commits soon after it stamps the date. The evaluator looks back only two minutes (`cursorRescanWindow`), so a stamp that becomes visible later is missed.
+- Its progress belongs to one revision of the patterns and the rule. A new revision starts from the first CVE, and a CVE that failed is tried again.
+- All `serve` and `worker` processes are stopped before the upgrade, as for migration 83 (`docs/deployment/upgrading.md`). An older worker would write packages without marks.
 
-**Completeness.** `data_complete` for a package requires GHSA, OSV and NVD, not the CVE Program feed. That is enough: for the ten CVEs whose statement is only in the CVE record, NVD's description has the same sentence (checked on 2026-12-29).
+**Completeness.** `data_complete` for a package requires GHSA, OSV and NVD, not the CVE Program feed. This stays as it is. For the ten CVEs whose statement is only in the CVE record, NVD's description has the same sentence (checked on 2026-12-29). Nothing guarantees that for a future CVE, so a missing statement with complete data remains possible.
 
 ## 5. Later: support dates
 
@@ -147,13 +154,13 @@ Until then the two ways to ask about Django 3.2.25 give different answers, and `
 
 ## 7. Noise and alerts
 
-- **Alerts.** A versioned item matches when the answer is `cannot_evaluate`, as decided for watchlists (`dev/plans/2026-12-28-watchlist-item-versions-design.md` section 9, decision A). A rule that watches all of NetBox 3.2.9 gets up to 31 new open alerts, beside 220, at once after the upgrade. An alert closes when no item matches the CVE any more, for example after a move to a supported version.
+- **Alerts.** A versioned item matches when the answer is `cannot_evaluate`, as decided for watchlists (`dev/plans/2026-12-28-watchlist-item-versions-design.md` section 9, decision A). A rule that watches all of NetBox 3.2.9 gets up to 31 new open alerts, beside 220, at once after the upgrade. This is the measured number of newly matching CVEs, not a limit for every installation. A CVE that is evaluated again can also match an item that was added to a watchlist since its last evaluation, as on any change. An alert closes when no item matches the CVE any more, for example after a move to a supported version.
 - **An item's status** changes from `not_affected` to `unresolved` when such an advisory is the only thing left.
 - **The reason** is an API value. It goes into the OpenAPI document, the generated client, `cvert`, the MCP server, the SPA's types and texts, messages, `docs/agents.md` and `docs/client.md`.
 
 ## 8. Decisions for Sam
 
-**A. Should these versions alert, at this volume?** Recommended: yes. No new match on the four applications with supported versions, and 0, 0, 3 and 31 new CVEs on the four old ones. Without alerts, `/check` and watchlists disagree, and Django 3.2.25 stays silent.
+**A. Should these versions alert, at this volume?** Recommended: yes. No new match on the four applications with supported versions, and 0, 0, 3 and 31 new CVEs on the four old ones. In the sweep, all 818 matches are on lines that were out of support when the CVE was published. A false alert on a supported version stays possible: when a vendor writes such a sentence and does not mention a supported line because it is not affected, that line matches. Without alerts, `/check` and watchlists disagree, and Django 3.2.25 stays silent.
 
 **B. Leave support dates out for now?** Recommended: yes, for the reasons in section 5. The cost: Django CVEs from before the statement existed, and products that never write one, stay cleared.
 
@@ -167,11 +174,11 @@ Each is written first and seen to fail.
 3. The release line of a version, by ecosystem, with epochs, pre-releases, pseudo-versions, four-part and one-part versions.
 4. The patterns, over real sentences that must and must not match.
 5. The merge: a statement from each source alone, one source with several advisories, a withdrawn advisory, a CVE that moves to another ID, a statement that disappears.
-6. **The right package:** two packages of one CVE with a statement for one of them; a distribution's package beside an upstream statement; an upstream package beside a distribution's statement; the Drupal and Packagist spellings of one package.
+6. **The right package:** two packages of one CVE with a statement for one of them; a statement in the CVE record of a CVE with two unrelated packages; a distribution's package beside an upstream statement; an upstream package beside a distribution's statement; the Drupal and Packagist spellings of one package.
 7. A fix candidate from CNA data on a line that was not assessed is not offered.
 8. **Agreement:** for one table of cases, `/check`, evaluation, dry run, look-back, digest, matched items and messages give one answer, through the API and the evaluator, with CVEs stored by the merge.
 9. A changed statement alone re-evaluates the CVE and opens or closes the alert.
-10. The recompute job: resumes after a stop, marks stored CVEs, and re-evaluates only those whose statement changed.
+10. The recompute job: resumes after a stop, starts again for a new revision, tries failed CVEs again, leaves `material_hash` alone, and re-evaluates only CVEs whose statement changed.
 11. Cost of evaluation and digests against `main`.
 
 ## 10. Review points not taken over

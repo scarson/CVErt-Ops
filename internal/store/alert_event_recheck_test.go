@@ -48,7 +48,7 @@ func (f *recheckFixture) setSeverity(t *testing.T, ctx context.Context, severity
 const setRecheckSeverity = `/* setRecheckSeverity */ UPDATE cves SET severity = $2, material_hash = 'hash-' || $2 WHERE cve_id = $1`
 
 func (f *recheckFixture) recheck() *store.AlertRecheck {
-	return &store.AlertRecheck{Rule: f.rule, Match: func(ctx context.Context, tx *sql.Tx, cveIDs []string) ([]store.AlertEventMatch, error) {
+	return &store.AlertRecheck{Rule: f.rule, Match: func(ctx context.Context, tx *sql.Tx, cveIDs []string, _ bool) ([]store.AlertEventMatch, error) {
 		if f.inMatch != nil {
 			f.inMatch()
 		}

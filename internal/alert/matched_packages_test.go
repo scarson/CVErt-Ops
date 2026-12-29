@@ -114,3 +114,38 @@ func TestMatchedPackages_ManyVersions(t *testing.T) {
 	assert.Len(t, got.Packages, 10)
 	assert.Equal(t, 30, got.Total)
 }
+
+// TestMatchedPackages_ReadOnce: the write of an event reads the rows of the versioned items'
+// packages once, to judge the match again and to name the packages in the payload. The evaluation
+// before it reads them only for a CVE that no item without a version matches. A list without
+// versions reads none.
+func TestMatchedPackages_ReadOnce(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		items []store.CreateWatchlistItemParams
+		reads int
+		total int
+	}{
+		"version":                {[]store.CreateWatchlistItemParams{verWidget("1.0.0")}, 2, 1},
+		"no version":             {[]store.CreateWatchlistItemParams{packageItem("npm", "ver-widget")}, 0, 0},
+		"both match":             {[]store.CreateWatchlistItemParams{packageItem("npm", "ver-widget"), verWidget("1.0.0")}, 1, 1},
+		"version does not match": {[]store.CreateWatchlistItemParams{packageItem("npm", "ver-widget"), verWidget("2.0.0")}, 1, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			f := newVersionListFixture(t, ctx)
+			f.replace(t, ctx, tc.items...)
+			const limit = 1000
+			hook := &statementHook{text: versionedRowsStatement, nth: limit}
+			if err := hookedEvaluator(f.hookedStore(t, ctx, hook)).EvaluateRealtime(ctx, cveVerBelow2); err != nil {
+				t.Fatalf("EvaluateRealtime: %v", err)
+			}
+			snap := f.storedMatch(t, ctx, cveVerBelow2)
+			assert.Equal(t, tc.total, snap.Total, "packages in the payload")
+			assert.Len(t, snap.Packages, tc.total)
+			assert.Equal(t, "description of "+cveVerBelow2, snap.Description)
+			assert.Equal(t, tc.reads, limit-hook.nth, "readings of the package rows")
+		})
+	}
+}

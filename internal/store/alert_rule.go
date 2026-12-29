@@ -425,8 +425,10 @@ var ErrAlertRuleChanged = errors.New("the alert rule changed since it was read f
 type AlertRecheck struct {
 	// Rule is the rule as the evaluation read it.
 	Rule *AlertRuleRow
-	// Match returns the matches of the rule among cveIDs, with their payloads, read in tx.
-	Match func(ctx context.Context, tx *sql.Tx, cveIDs []string) ([]AlertEventMatch, error)
+	// Match returns the matches of the rule among cveIDs, with their payloads, read in tx. With
+	// namePackages, which is for few CVEs, the payloads also name the packages with a version
+	// that match (MatchedPackages).
+	Match func(ctx context.Context, tx *sql.Tx, cveIDs []string, namePackages bool) ([]AlertEventMatch, error)
 }
 
 // lockRule locks the rule and then its watchlists against edits until the transaction of q
@@ -459,18 +461,19 @@ func (r *AlertRecheck) lockRule(ctx context.Context, q *generated.Queries) error
 	return nil
 }
 
-// match returns the rule's match of cveID, or nil if the rule does not match it. It locks
+// match returns the rule's match of cveID, or nil if the rule does not match it; namePackages
+// is as in Match. It locks
 // the rule, its watchlists and then the CVE's row, so neither changes before the outcome is committed: the
 // evaluation of a later change starts after that commit and finds the event. The caller
 // holds the feed lock and the org row (FanOutAlertEvent states the order of all locks).
-func (r *AlertRecheck) match(ctx context.Context, tx *sql.Tx, q *generated.Queries, cveID string) (*AlertEventMatch, error) {
+func (r *AlertRecheck) match(ctx context.Context, tx *sql.Tx, q *generated.Queries, cveID string, namePackages bool) (*AlertEventMatch, error) {
 	if err := r.lockRule(ctx, q); err != nil {
 		return nil, err
 	}
 	if err := q.LockCVEForShare(ctx, cveID); err != nil {
 		return nil, fmt.Errorf("lock CVE: %w", err)
 	}
-	matches, err := r.Match(ctx, tx, []string{cveID})
+	matches, err := r.Match(ctx, tx, []string{cveID}, namePackages)
 	if err != nil {
 		return nil, fmt.Errorf("match CVE again: %w", err)
 	}
@@ -545,7 +548,7 @@ func (s *Store) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, c
 			return fmt.Errorf("check org suspended: %w", err)
 		}
 		if recheck != nil {
-			match, err := recheck.match(ctx, tx, q, cveID)
+			match, err := recheck.match(ctx, tx, q, cveID, !suppressed)
 			if err != nil || match == nil {
 				return err
 			}
@@ -571,35 +574,12 @@ func (s *Store) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, c
 			id = uuid.Nil
 			return nil
 		}
-		if err != nil || suppressed || recheck == nil {
-			return err
-		}
-		return addMatchedPackages(ctx, tx, q, recheck.Rule, id, cveID, payload)
+		return err
 	})
 	if err != nil {
 		return uuid.Nil, false, fmt.Errorf("record alert event: %w", err)
 	}
 	return id, suppressed, nil
-}
-
-// addMatchedPackages stores payload, that of the event eventID of the rule and the CVE, with the
-// packages with a version of the rule's watchlists that match the CVE. The caller's transaction
-// has recorded the event, and it holds the rule's watchlists and the CVE locked, so these are
-// the packages for which the event was written.
-func addMatchedPackages(ctx context.Context, tx *sql.Tx, q *generated.Queries, rule *AlertRuleRow, eventID uuid.UUID, cveID string, payload json.RawMessage) error {
-	matched, err := packagesMatching(ctx, tx, rule.OrgID, rule.WatchlistIds, []string{cveID})
-	if err != nil || matched[cveID].Total == 0 {
-		return err
-	}
-	var snap CVESnapshot
-	if err := json.Unmarshal(payload, &snap); err != nil {
-		return fmt.Errorf("read payload: %w", err)
-	}
-	snap.MatchedPackages = matched[cveID]
-	if payload, err = json.Marshal(snap); err != nil {
-		return fmt.Errorf("write payload: %w", err)
-	}
-	return q.SetAlertEventPayload(ctx, generated.SetAlertEventPayloadParams{ID: eventID, OrgID: rule.OrgID, FanoutPayload: payload})
 }
 
 // AlertEventMatch is a CVE that a rule matched, the material_hash it matched at and the
@@ -671,7 +651,7 @@ func (s *Store) RecordSuspendedOrgAlertEvents(ctx context.Context, orgID, ruleID
 			for i, m := range matches {
 				cveIDs[i] = m.CVEID
 			}
-			if matches, err = recheck.Match(ctx, tx, cveIDs); err != nil {
+			if matches, err = recheck.Match(ctx, tx, cveIDs, false); err != nil {
 				return fmt.Errorf("match page again: %w", err)
 			}
 			if len(matches) == 0 {
@@ -778,7 +758,7 @@ func (s *Store) ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, 
 			return fmt.Errorf("check org suspended: %w", err)
 		}
 		if recheck != nil {
-			match, err := recheck.match(ctx, tx, q, cveID)
+			match, err := recheck.match(ctx, tx, q, cveID, false)
 			if err != nil || match != nil {
 				return err
 			}

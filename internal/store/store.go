@@ -110,19 +110,7 @@ func (s *Store) withBypassTx(ctx context.Context, fn func(*generated.Queries) er
 // Use for admin/cross-org squirrel queries that need a raw *sql.Tx rather than
 // sqlc-generated Queries.
 func (s *Store) withBypassRawTx(ctx context.Context, fn func(*sql.Tx) error) error {
-	return s.withBypassRawTxOptions(ctx, nil, fn)
-}
-
-// withBypassSnapshotTx is withBypassRawTx in one read-only REPEATABLE READ snapshot, for a
-// worker's reads that must not mix states from before and after a concurrent change.
-func (s *Store) withBypassSnapshotTx(ctx context.Context, fn func(*sql.Tx) error) error {
-	return s.withBypassRawTxOptions(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}, fn)
-}
-
-// withBypassRawTxOptions is withBypassRawTx with the transaction begun with opts; nil gives the
-// default isolation level, read-write.
-func (s *Store) withBypassRawTxOptions(ctx context.Context, opts *sql.TxOptions, fn func(*sql.Tx) error) error {
-	tx, err := s.db.BeginTx(ctx, opts)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin bypass raw tx: %w", err)
 	}

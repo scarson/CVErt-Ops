@@ -122,4 +122,31 @@ func TestMatches_Refuses(t *testing.T) {
 	if _, err := Matches(ctx, items, r.data); !errors.Is(err, context.Canceled) {
 		t.Errorf("Matches with a cancelled context: %v, want context.Canceled", err)
 	}
+	if _, err := MatchedAdvisories(ctx, items, r.data); !errors.Is(err, context.Canceled) {
+		t.Errorf("MatchedAdvisories with a cancelled context: %v, want context.Canceled", err)
+	}
+}
+
+// TestMatchedAdvisories_ManyVersionsOfOnePackage: the rows of a package are grouped once, not
+// for each of its versions, and an advisory that one version matches costs the others nothing.
+func TestMatchedAdvisories_ManyVersionsOfOnePackage(t *testing.T) {
+	const versions, advisories = 500, 1000
+	raw := make([]RawItem, versions)
+	for i := range raw {
+		raw[i] = RawItem{Ecosystem: "npm", Name: "big", Version: fmt.Sprintf("1.0.%d", i)}
+	}
+	items := parseItems(raw...)
+	r := rowsFor(t, items)
+	for i := range advisories {
+		r.packages("npm", "big", PackageRow{CVEID: fmt.Sprintf("CVE-2026-%04d", i), RangeType: "SEMVER", Introduced: "0"})
+	}
+	allocs := testing.AllocsPerRun(1, func() {
+		got, err := MatchedAdvisories(context.Background(), items, r.data)
+		if err != nil || len(got) != advisories {
+			t.Fatalf("MatchedAdvisories = %d advisories, %v; want %d", len(got), err, advisories)
+		}
+	})
+	if limit := float64(versions * advisories / 4); allocs > limit {
+		t.Errorf("%.0f allocations for %d versions of a package with %d advisories, want at most %.0f", allocs, versions, advisories, limit)
+	}
 }

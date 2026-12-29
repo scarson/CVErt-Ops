@@ -205,6 +205,75 @@ func TestEvaluateBatch_JobTimeLimitBeforeListChange(t *testing.T) {
 	}
 }
 
+// jobEndingAtOpenEventsStore ends the job's context when the open events of rule are read:
+// after a successful read, or before it, which then fails.
+type jobEndingAtOpenEventsStore struct {
+	store.AlertRuleStore
+	rule  uuid.UUID
+	job   *endableContext
+	after bool
+}
+
+func (s *jobEndingAtOpenEventsStore) GetOpenAlertEvents(ctx context.Context, ruleID, orgID uuid.UUID, cveIDs []string) ([]store.AlertEventMatch, error) {
+	if ruleID == s.rule && !s.after {
+		s.job.end(context.DeadlineExceeded)
+	}
+	events, err := s.AlertRuleStore.GetOpenAlertEvents(ctx, ruleID, orgID, cveIDs)
+	if ruleID == s.rule && s.after {
+		s.job.end(context.DeadlineExceeded)
+	}
+	return events, err
+}
+
+// TestEvaluateBatch_JobTimeLimitAtCandidates: the job's time ends while the candidates of the
+// second rule are read. The first rule did its part, so the second is no failure and has its
+// turn in the next run.
+func TestEvaluateBatch_JobTimeLimitAtCandidates(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		firstItem store.CreateWatchlistItemParams
+		after     bool
+	}{
+		"after the read":                   {verWidget("1.0.0"), true},
+		"the first rule had candidates":    {verWidget("1.0.0"), false},
+		"the first rule had no candidate":  {versionItem("npm", "ver-unknown", "1.0.0"), false},
+		"no candidate, and after the read": {versionItem("npm", "ver-unknown", "1.0.0"), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			f := newPassFixture(t, ctx, 2)
+			ingestVersionCVEs(t, ctx, f.tdb)
+			ageCorpus(t, ctx, f.tdb.DB())
+			first, _ := newLoggedEvaluator(f.tdb, f.tdb.Store)
+			runBatchJob(t, first, ctx) // moves the cursor past the corpus
+			for i, item := range []store.CreateWatchlistItemParams{tc.firstItem, verWidget("1.0.0")} {
+				list := watchlistOf(t, ctx, f.tdb, f.orgID, item)
+				if _, _, err := f.tdb.UpdateAlertRule(ctx, f.orgID, f.rules[i], func(r *store.AlertRuleRow) error {
+					r.WatchlistIds, r.Conditions = []uuid.UUID{list}, json.RawMessage(everyCVECondition)
+					return nil
+				}); err != nil {
+					t.Fatalf("UpdateAlertRule: %v", err)
+				}
+			}
+			job := newEndableContext()
+			ev, logBuf := newLoggedEvaluator(f.tdb, &jobEndingAtOpenEventsStore{AlertRuleStore: f.tdb.Store, rule: f.rules[1], job: job, after: tc.after})
+			if !runBatchJob(t, ev, job) {
+				t.Fatal("the run that reached the job's time limit ended the pass")
+			}
+			if logBuf.Len() > 0 {
+				t.Errorf("the run logged a failure: %s", logBuf)
+			}
+			if runBatchJob(t, first, ctx) {
+				t.Fatal("the second run did not end the pass")
+			}
+			if n := countAlertEvents(t, f.tdb.DB(), f.rules[1], cveVerBelow2); n != 1 {
+				t.Errorf("%d events for the second rule after the second run, want 1", n)
+			}
+		})
+	}
+}
+
 // TestEvaluateBatch_JobAlwaysReachesTimeLimit has one rule use up every run it is evaluated
 // in. The other rules are evaluated in each pass, and the cursor advances once the limit on
 // held runs is reached.

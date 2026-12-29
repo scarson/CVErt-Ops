@@ -174,6 +174,42 @@ func TestWatchlistVersionChange_OtherListsAreLeftAlone(t *testing.T) {
 	}
 }
 
+// TestWatchlistVersionChange_ReadForTheRulesThatUseIt: deciding what a list changed can take
+// long, so a pass does it once for the rules bound to the list, and not for a list of no rule.
+func TestWatchlistVersionChange_ReadForTheRulesThatUseIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newVersionListFixture(t, ctx)
+	unused := newCVEListFixture(t, ctx, f.tdb, everyCVECondition)
+	if _, err := f.db.ExecContext(ctx, `UPDATE alert_rules SET status = 'disabled' WHERE id = $1`, unused.rule.ID); err != nil {
+		t.Fatalf("disable rule: %v", err)
+	}
+	changesRead := func() int {
+		const many = 1000
+		hook := &statementHook{text: ") changed", nth: many}
+		if err := hookedEvaluator(f.hookedStore(t, ctx, hook)).EvaluateBatch(ctx); err != nil {
+			t.Fatalf("EvaluateBatch: %v", err)
+		}
+		return many - hook.nth
+	}
+
+	unused.replace(t, ctx, verWidget("1.0.0"))
+	if n := changesRead(); n != 0 {
+		t.Errorf("the changes of a list without an active rule were read %d times, want 0", n)
+	}
+	sibling := mustRule(t, ctx, f.tdb.Store, f.orgID, "and", everyCVECondition, []uuid.UUID{f.watchlist})
+	activateRule(t, ctx, f.tdb.Store, f.orgID, sibling.ID)
+	f.replace(t, ctx, verWidget("1.0.0"))
+	if n := changesRead(); n != 1 {
+		t.Errorf("the changes of a list of two rules were read %d times, want 1", n)
+	}
+	for _, id := range []uuid.UUID{f.rule.ID, sibling.ID} {
+		if n := countAlertEvents(t, f.db, id, cveVerBelow2); n != 1 {
+			t.Errorf("%d events for rule %s, want 1", n, id)
+		}
+	}
+}
+
 // TestStaleEvaluation_VersionChangesBeforeTheWrite upgrades and downgrades a package between
 // an evaluation's read of its candidates and its writes. The write judges the version again.
 func TestStaleEvaluation_VersionChangesBeforeTheWrite(t *testing.T) {

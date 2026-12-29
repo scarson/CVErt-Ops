@@ -135,7 +135,7 @@ func TestComputeMatchInputsHash_OtherFieldsDoNotCount(t *testing.T) {
 	cnaVersions := []feed.CNAAffected{{
 		Vendor: "nodejs", Product: "node", PackageName: "node", CollectionURL: "https://example.test",
 		DefaultStatus: "affected",
-		Versions: []feed.CNAVersion{{Version: "20.0.0", LessThan: "20.1.0", Status: "affected"}},
+		Versions:      []feed.CNAVersion{{Version: "20.0.0", LessThan: "20.1.0", Status: "affected"}},
 	}}
 	cpeVersions := []feed.CPEMatch{{
 		CPE: "cpe:2.3:a:NodeJS:Node.js:*:*:*:*:*:*:*:*", CPENormalized: nodeCPE,
@@ -161,6 +161,7 @@ func TestComputeMatchInputsHash_CNAPackages(t *testing.T) {
 		"another key":   {row("npm/node-gyp", "2.0.0")},
 		"other version": {row("npm/node", "3.0.0")},
 		"two keys":      {row("npm/node", "2.0.0"), row("npm/node-gyp", "2.0.0")},
+		"two rows":      {row("npm/node", "2.0.0"), row("npm/node", "2.0.0")}, // the check counts the ranges of both
 	} {
 		hash := matchInputsHash(rows, nil, nil, nil)
 		for other, h := range hashes {
@@ -170,9 +171,9 @@ func TestComputeMatchInputsHash_CNAPackages(t *testing.T) {
 		}
 		hashes[name] = hash
 	}
-	reordered := []feed.CNAAffected{row("npm/node-gyp", "2.0.0"), row("npm/node", "2.0.0"), row("npm/node", "2.0.0")}
+	reordered := []feed.CNAAffected{row("npm/node-gyp", "2.0.0"), row("npm/node", "2.0.0")}
 	if got := matchInputsHash(reordered, nil, nil, nil); got != hashes["two keys"] {
-		t.Errorf("order or a duplicate changed the hash: %s, want %s", got, hashes["two keys"])
+		t.Errorf("the order changed the hash: %s, want %s", got, hashes["two keys"])
 	}
 }
 

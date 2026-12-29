@@ -196,10 +196,10 @@ func TestDigestRun_ClaimReadsSuspension(t *testing.T) {
 	}
 }
 
-// TestDigestRun_StatementTimeoutIsTheQuerysAlone checks that the long timeout of a digest's
-// query does not reach the run's other statements: the claim holds the report's and the org's rows, so a statement of it
+// TestDigestRun_ClaimRestoresStatementTimeout checks that the long timeout of a digest's
+// query ends with it: the claim holds the report's and the org's rows, so a statement of it
 // that waits must not wait that long.
-func TestDigestRun_StatementTimeoutIsTheQuerysAlone(t *testing.T) {
+func TestDigestRun_ClaimRestoresStatementTimeout(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -227,7 +227,25 @@ func TestDigestRun_StatementTimeoutIsTheQuerysAlone(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("RunDueDigest of %v: %v", report.ID, err)
 	}
-	if before == "1min" || during != before || after != before {
-		t.Errorf("statement_timeout before the query, after it and after the claim = %s, %s, %s, want one value and not the query's", before, during, after)
+	if during != "1min" || after != before {
+		t.Errorf("statement_timeout before, during and after the query = %s, %s, %s, want it restored by the claim", before, during, after)
+	}
+}
+
+// TestDigestRun_OneConnection: a run holds one connection, so it ends on a pool of one.
+func TestDigestRun_OneConnection(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	org := s.MustCreateOrg(t, ctx, "OneConnectionOrg")
+	mustCreateDueScheduledReport(t, s, ctx, org.ID, "OneConnection")
+	s.AppStore.DB().SetMaxOpenConns(1)
+	ran, err := s.AppStore.RunDueDigest(ctx, nil, func(run *store.DigestRun) error {
+		_, err := run.CVEs(ctx, store.DigestQuery{Since: time.Now().Add(-time.Hour)}, digestTestTimeoutMS)
+		return err
+	})
+	if err != nil || ran == nil {
+		t.Errorf("RunDueDigest = %v, %v; want the report", ran, err)
 	}
 }

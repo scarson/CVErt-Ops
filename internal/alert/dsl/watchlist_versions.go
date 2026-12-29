@@ -107,12 +107,13 @@ func versionCandidatesSQL(columns, items string) string {
 `
 }
 
-// ChangedVersionCandidatesSQL selects the watchlist and the CVE, of every org, for each CVE that
-// names the package of an item with a version added to or removed from the watchlist after a
-// time, its one placeholder ?, which is needed twice. Pairs can repeat. It needs RLS bypassed.
+// ChangedVersionCandidatesSQL selects each CVE that names the package of an item with a version
+// added to or removed from a watchlist after a time. The placeholders ? are the watchlist ID and
+// the time, and both are needed twice. IDs can repeat. It needs RLS bypassed.
 func ChangedVersionCandidatesSQL() string {
-	return versionCandidatesSQL("wanted.watchlist_id, cve_id", `FROM watchlist_items wi
+	return versionCandidatesSQL("cve_id", `FROM watchlist_items wi
                   WHERE wi.version IS NOT NULL
+                    AND wi.watchlist_id = ?
                     AND GREATEST(wi.created_at, wi.deleted_at) > ?`)
 }
 

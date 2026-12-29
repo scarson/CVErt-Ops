@@ -173,7 +173,7 @@ func digestVersionMatches(ctx context.Context, tx *sql.Tx, q DigestQuery) ([]str
 // number of matching CVEs before that limit.
 func (s *Store) DigestCVEs(ctx context.Context, q DigestQuery) ([]DigestCVEsRow, error) {
 	var result []DigestCVEsRow
-	err := s.withBypassSnapshotTx(ctx, func(tx *sql.Tx) error {
+	err := s.withBypassRawTx(ctx, func(tx *sql.Tx) error {
 		var err error
 		result, err = digestCVEs(ctx, tx, q)
 		return err
@@ -181,10 +181,50 @@ func (s *Store) DigestCVEs(ctx context.Context, q DigestQuery) ([]DigestCVEsRow,
 	return result, err
 }
 
-// digestCVEs runs q's statements in tx, which must keep them to one snapshot: an item that is
-// replaced between two of them by the same package with, or without, a version would be in
-// neither.
+// digestReads is how often digestCVEs reads while the watchlists keep changing.
+const digestReads = 5
+
+// digestCVEs runs q's statements in tx. An item that is replaced between two of them by the
+// same package with, or without, a version is in neither, so it reads again if the watchlists'
+// items changed meanwhile. The run of a report cannot use a snapshot instead: the transaction
+// goes on to claim the report, and must see what was committed since.
 func digestCVEs(ctx context.Context, tx *sql.Tx, q DigestQuery) ([]DigestCVEsRow, error) {
+	if len(q.WatchlistIDs) == 0 {
+		return readDigestCVEs(ctx, tx, q)
+	}
+	for range digestReads {
+		before, err := liveItemsDigest(ctx, tx, q)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := readDigestCVEs(ctx, tx, q)
+		if err != nil {
+			return nil, err
+		}
+		after, err := liveItemsDigest(ctx, tx, q)
+		if err != nil {
+			return nil, err
+		}
+		if before == after {
+			return rows, nil
+		}
+	}
+	return nil, fmt.Errorf("digest cves: the watchlists changed during each of %d reads", digestReads)
+}
+
+// liveItemsDigest returns a value that differs when the live items of q's watchlists differ. No
+// column that matching reads changes while an item is live.
+func liveItemsDigest(ctx context.Context, tx *sql.Tx, q DigestQuery) (string, error) {
+	var digest string
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(md5(string_agg(id::text, ',' ORDER BY id)), '') FROM watchlist_items
+		WHERE watchlist_id = ANY($1) AND org_id = $2 AND deleted_at IS NULL`, pq.Array(q.WatchlistIDs), q.OrgID).Scan(&digest); err != nil {
+		return "", fmt.Errorf("read watchlist items of digest: %w", err)
+	}
+	return digest, nil
+}
+
+// readDigestCVEs runs q's statements in tx once.
+func readDigestCVEs(ctx context.Context, tx *sql.Tx, q DigestQuery) ([]DigestCVEsRow, error) {
 	versionMatches, err := digestVersionMatches(ctx, tx, q)
 	if err != nil {
 		return nil, fmt.Errorf("digest cves: %w", err)

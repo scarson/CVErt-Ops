@@ -30,8 +30,9 @@ type MatchInputFields struct {
 // matchInputs is the JSON document match_inputs_hash covers. CNA holds
 // [vendor, product] pairs and CPE holds part:vendor:product keys, each list
 // sorted and distinct. The KEV dates are YYYY-MM-DD and DatePublished is RFC 3339
-// in UTC. PackageNames is sorted and distinct, and so is CNAPackages, which holds
-// "<package key> <versions as JSON>" for each CNA row with a package key. Every field but CNA and CPE is left out when absent, so it adds
+// in UTC. PackageNames is sorted and distinct. CNAPackages is sorted and holds
+// "<package key> <versions as JSON>" for each CNA row with a package key, equal ones
+// included: the version check counts the ranges of every row against its limit. Every field but CNA and CPE is left out when absent, so it adds
 // nothing to the hash of a CVE without it.
 type matchInputs struct {
 	CNA           [][2]string `json:"cna"`
@@ -96,7 +97,6 @@ func ComputeMatchInputsHash(f MatchInputFields) string {
 	})
 	in.CNA = slices.Compact(in.CNA)
 	slices.Sort(in.CNAPackages)
-	in.CNAPackages = slices.Compact(in.CNAPackages)
 	slices.Sort(in.CPE)
 	in.CPE = slices.Compact(in.CPE)
 	in.KEVDateAdded = utcDate(f.KEVDateAdded)

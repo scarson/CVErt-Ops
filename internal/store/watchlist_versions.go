@@ -190,40 +190,28 @@ type WatchlistVersionChange struct {
 	Named   []string // CVEs that name the package of an added or removed item
 }
 
-// WatchlistVersionChanges returns, per watchlist of any org, the CVEs that the items with a
-// version added to or removed from it after since concern. It reads in tx, which must have RLS
-// bypassed.
-func WatchlistVersionChanges(ctx context.Context, tx *sql.Tx, since time.Time) (map[uuid.UUID]WatchlistVersionChange, error) {
-	named := make(map[uuid.UUID][]string)
-	err := queryEach(ctx, tx, sq.Expr(`SELECT DISTINCT watchlist_id, cve_id FROM (`+dsl.ChangedVersionCandidatesSQL()+`) changed`, since, since),
+// WatchlistVersionChanges returns the CVEs that the items with a version added to or removed
+// from the org's watchlist after since concern. It reads in tx, which must have RLS bypassed.
+func WatchlistVersionChanges(ctx context.Context, tx *sql.Tx, orgID, watchlistID uuid.UUID, since time.Time) (WatchlistVersionChange, error) {
+	var change WatchlistVersionChange
+	err := queryEach(ctx, tx, sq.Expr(`SELECT DISTINCT cve_id FROM (`+dsl.ChangedVersionCandidatesSQL()+`) changed`, watchlistID, since, watchlistID, since),
 		func(rows *sql.Rows) error {
-			var watchlistID uuid.UUID
 			var cveID string
-			if err := rows.Scan(&watchlistID, &cveID); err != nil {
+			if err := rows.Scan(&cveID); err != nil {
 				return err
 			}
-			named[watchlistID] = append(named[watchlistID], cveID)
+			change.Named = append(change.Named, cveID)
 			return nil
 		})
 	if err != nil {
-		return nil, fmt.Errorf("read CVEs of changed watchlist versions: %w", err)
+		return change, fmt.Errorf("read CVEs of changed watchlist versions: %w", err)
 	}
-
-	changes := make(map[uuid.UUID]WatchlistVersionChange, len(named))
-	for watchlistID, cveIDs := range named {
-		change := WatchlistVersionChange{Named: cveIDs}
-		var orgID uuid.UUID
-		if err := tx.QueryRowContext(ctx, `SELECT org_id FROM watchlists WHERE id = $1`, watchlistID).Scan(&orgID); err != nil {
-			return nil, fmt.Errorf("read org of watchlist %s: %w", watchlistID, err)
-		}
-		matched, err := VersionMatchedCVEs(ctx, tx, orgID, []uuid.UUID{watchlistID}, cveIDs, since)
-		if err != nil {
-			return nil, err
-		}
-		change.Matched = slices.Collect(maps.Keys(matched))
-		changes[watchlistID] = change
+	matched, err := VersionMatchedCVEs(ctx, tx, orgID, []uuid.UUID{watchlistID}, change.Named, since)
+	if err != nil {
+		return change, err
 	}
-	return changes, nil
+	change.Matched = slices.Collect(maps.Keys(matched))
+	return change, nil
 }
 
 // readVersionedPackageRows reads the package rows of cveIDs that a version check of the

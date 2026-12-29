@@ -6,6 +6,7 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -133,23 +134,61 @@ func TestWatchlistVersionInterleaving_WriteOfEvent(t *testing.T) {
 	}
 }
 
+// digestStatement is part of the digest's query for the matches without a version. The query
+// for the versioned items has run before it.
+const digestStatement = "count(*) OVER () AS total_count"
+
 func TestWatchlistVersionInterleaving_Digest(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newVersionListFixture(t, ctx)
-	f.replace(t, ctx, packageItem("npm", "ver-widget"), versionItem("npm", "other", "1.0.0"))
-	hook := &statementHook{text: "count(*) OVER () AS total_count", nth: 1, run: func() { f.replace(t, ctx, verWidget("1.0.0")) }}
-	rows, err := f.hookedStore(t, ctx, hook).DigestCVEs(ctx, store.DigestQuery{OrgID: f.orgID, WatchlistIDs: []uuid.UUID{f.watchlist}})
-	if err != nil {
-		t.Fatalf("DigestCVEs: %v", err)
+	if _, err := f.tdb.CreateScheduledReport(ctx, f.orgID, store.CreateScheduledReportParams{
+		Name: "digest", ScheduledTime: "08:00:00", Timezone: "UTC", NextRunAt: time.Now().Add(-time.Hour),
+		SendOnEmpty: true, Status: "active", WatchlistIds: []uuid.UUID{f.watchlist},
+	}); err != nil {
+		t.Fatalf("CreateScheduledReport: %v", err)
 	}
-	if hook.nth > 0 {
-		t.Fatal("the list was not changed during the digest")
-	}
-	for _, r := range rows {
-		if r.CveID == cveVerBelow2 {
-			return
+	without, with := packageItem("npm", "ver-widget"), verWidget("1.0.0")
+
+	for name, read := range map[string]func(*store.Store) ([]store.DigestCVEsRow, error){
+		"preview": func(st *store.Store) ([]store.DigestCVEsRow, error) {
+			return st.DigestCVEs(ctx, store.DigestQuery{OrgID: f.orgID, WatchlistIDs: []uuid.UUID{f.watchlist}})
+		},
+		"scheduled run": func(st *store.Store) (rows []store.DigestCVEsRow, err error) {
+			ran, runErr := st.RunDueDigest(ctx, nil, func(run *store.DigestRun) error {
+				rows, err = run.CVEs(ctx, store.DigestQuery{}, 60000)
+				return err
+			})
+			if ran == nil && runErr == nil {
+				t.Error("no report was due")
+			}
+			return rows, runErr
+		},
+	} {
+		// The other item keeps the versioned part of the query in place.
+		f.replace(t, ctx, without, versionItem("npm", "other", "1.0.0"))
+		hook := &statementHook{text: digestStatement, nth: 1, run: func() { f.replace(t, ctx, with) }}
+		rows, err := read(f.hookedStore(t, ctx, hook))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if hook.nth > 0 {
+			t.Fatalf("%s: the list was not changed during the digest", name)
+		}
+		if !slices.ContainsFunc(rows, func(r store.DigestCVEsRow) bool { return r.CveID == cveVerBelow2 }) {
+			t.Errorf("%s: the digest lacks a CVE that matched throughout: %d rows", name, len(rows))
+		}
+
+		// A list that changes during every read gives no digest rather than a wrong one.
+		next, other := without, with
+		always := &statementHook{text: digestStatement, nth: 1}
+		always.run = func() {
+			f.replace(t, ctx, next)
+			next, other = other, next
+			always.nth = 1
+		}
+		if _, err := read(f.hookedStore(t, ctx, always)); err == nil || !strings.Contains(err.Error(), "changed during each") {
+			t.Errorf("%s of a list that keeps changing: %v, want an error that says so", name, err)
 		}
 	}
-	t.Errorf("the digest lacks a CVE that matched throughout: %d rows", len(rows))
 }

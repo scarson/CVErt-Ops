@@ -72,7 +72,9 @@ WHERE queue = 'system_assess_versions'
 ORDER BY created_at DESC LIMIT 1;
 ```
 
-A failed slice retries from the same cursor. After five unsuccessful attempts the job becomes `dead`, and restarting the worker will not resume it. Correct the reported error first. If the latest job is still dead, the following query schedules another attempt from its saved cursor. It returns the ID only if a job was queued.
+A failed slice retries from the same cursor. After five unsuccessful attempts the job becomes `dead`, and restarting the worker will not resume it. Correct the reported error first. If the latest job is dead, the following query schedules another attempt from its saved cursor.
+
+Retention can remove finished jobs after 24 hours by default (`RETENTION_JOB_QUEUE_HOURS`). If no row remains and you need to repeat the assessment, the same query starts a full pass from the beginning. Rechecking unchanged marks does not trigger alerts. The query returns an ID only when it queues a job. It leaves a pending, running or successful job alone.
 
 ```sql
 WITH latest AS (
@@ -81,8 +83,9 @@ WITH latest AS (
     ORDER BY created_at DESC LIMIT 1
 )
 INSERT INTO job_queue (queue, payload, lock_key, max_attempts)
-SELECT 'system_assess_versions', payload, 'system:assess_versions', 5
-FROM latest WHERE status = 'dead'
+SELECT 'system_assess_versions', COALESCE((SELECT payload FROM latest), '{}'::jsonb),
+       'system:assess_versions', 5
+WHERE NOT EXISTS (SELECT 1 FROM latest WHERE status <> 'dead')
 ON CONFLICT (lock_key) WHERE status IN ('pending', 'running') DO NOTHING
 RETURNING id;
 ```

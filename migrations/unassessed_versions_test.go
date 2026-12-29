@@ -4,6 +4,8 @@ package migrations_test
 
 import (
 	"errors"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -37,6 +39,48 @@ func TestUnassessedVersionsUpgrade(t *testing.T) {
 	if !errors.As(err, &pgErr) || pgErr.Code != "23514" || pgErr.ConstraintName != "unassessed_versions_kind" {
 		t.Fatalf("invalid statement: got %v, want check violation on unassessed_versions_kind", err)
 	}
+}
+
+func TestAssessmentRecoveryInstructions(t *testing.T) {
+	t.Parallel()
+	guide, err := os.ReadFile("../docs/deployment/upgrading.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recovery string
+	for block := range strings.SplitSeq(string(guide), "```sql") {
+		query, _, ok := strings.Cut(block, "```")
+		if ok && strings.Contains(query, "INSERT INTO job_queue") && strings.Contains(query, "system_assess_versions") {
+			recovery = query
+			break
+		}
+	}
+	if recovery == "" {
+		t.Fatal("missing assessment recovery query")
+	}
+	ctx := t.Context()
+	db := testutil.NewTestDB(t).DB()
+	check := func(want string) {
+		t.Helper()
+		for range 2 {
+			if _, err := db.ExecContext(ctx, recovery); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var n int
+		err := db.QueryRowContext(ctx, `SELECT count(*) FROM job_queue
+			WHERE queue='system_assess_versions' AND status='pending' AND payload=$1::jsonb`, want).Scan(&n)
+		if err != nil || n != 1 {
+			t.Fatalf("recovery scheduled %d jobs with payload %s, want one: %v", n, want, err)
+		}
+	}
+	check("{}")
+	const cursor = `{"revision":1,"after":"CVE-2025-13473"}`
+	if _, err := db.ExecContext(ctx, `UPDATE job_queue SET status='dead', payload=$1::jsonb
+		WHERE queue='system_assess_versions'`, cursor); err != nil {
+		t.Fatal(err)
+	}
+	check(cursor)
 }
 
 func TestUnassessedVersionsRollbackRechecksMarkedCVEs(t *testing.T) {

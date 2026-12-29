@@ -20,5 +20,5 @@ The reports in `cmd/cvert/testdata` are Trivy's own expected outputs (`cmd/cvert
 ## Quality checks
 
 - The tests were written first and failed. The whole packages `cmd/cvert` and `internal/ecosystem` pass, and `golangci-lint` reports nothing.
-- Against a running server: the same project as a Trivy report and then as CycloneDX gave 12 added, then 12 unchanged. Twelve sample reports (npm, Python, Rust, PHP, .NET, Go, Maven, and a Debian image with Ruby gems) were read as expected.
+- Against a running server: the same project as a Trivy report and then as CycloneDX gave 12 added, then 12 unchanged. Of thirteen sample reports, eleven filled the list (npm, Python, Rust, PHP, .NET, Go, Maven, and a Debian image with Ruby gems) and the two Trivy reports without a package list were refused.
 - The full suite runs in CI.

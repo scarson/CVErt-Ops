@@ -151,6 +151,10 @@ func (p trivyPackage) separateBuild() bool {
 			return true
 		}
 	}
+	// Some of Ubuntu's FIPS kernels name FIPS only in the source package: linux-fips, linux-aws-fips.
+	if strings.HasPrefix(c.Ecosystem, "Ubuntu:") && strings.HasSuffix(p.SrcName, "-fips") {
+		return true
+	}
 	return strings.HasPrefix(p.Name, "seal-") || strings.HasPrefix(p.SrcName, "seal-")
 }
 

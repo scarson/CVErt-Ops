@@ -13,7 +13,7 @@ A scanner such as Trivy gives a FIPS build of Ubuntu Pro the package URL of the 
 - **`affected` stays.** A plain advisory that reports the build affected is still reported, although the FIPS stream may have fixed it. Withholding it could hide a real one.
 - **The API client still does not compare an answer's version with the one it sent.** It matches answers by index for every kind of package, and the server copies the version from the request.
 - **The FIPS streams are not read.** Neither the package URL nor the version says whether the package is from `FIPS`, `FIPS-updates` or `FIPS-preview`.
-- **`cvert check --input trivy` still leaves these packages out** and names them, so that a plain advisory's version does not fail a gate for a build it does not describe. It now uses the server's rule: its own pattern wanted `ubuntu` before `fips` and missed the FIPS kernel (`5.15.0-143.153+fips1`).
+- **`cvert check --input trivy` still leaves these packages out** and names them, so that a plain advisory's version does not fail a gate for a build it does not describe. It now uses the server's rule: its own pattern wanted `ubuntu` before `fips` and missed the FIPS kernel (`5.15.0-143.153+fips1`). Older FIPS kernels have no mark in the version, so a source package named `*-fips` is left out too.
 
 ## Quality checks
 

@@ -145,10 +145,11 @@ func TestCheckTrivy_LeavesOutVendorBuilds(t *testing.T) {
 		osPackage("seal-wget@1.21-1", "pkg:deb/ubuntu/seal-wget@1.21-1"+deb, `"Version":"1.21","Release":"1","SrcName":"wget","SrcVersion":"1.21","SrcRelease":"1"`),
 		osPackage("libssl1.1@1.1.1-1ubuntu2.fips.2.1~18.04.23.3", "pkg:deb/ubuntu/libssl1.1@1.1.1-1ubuntu2.fips.2.1~18.04.23.3?distro=ubuntu-18.04", `"Version":"1.1.1","Release":"1ubuntu2.fips.2.1~18.04.23.3","SrcName":"openssl","SrcVersion":"1.1.1","SrcRelease":"1ubuntu2.fips.2.1~18.04.23.3"`),
 		osPackage("linux-image-fips@5.15.0-143.153+fips1", "pkg:deb/ubuntu/linux-image-fips@5.15.0-143.153%2Bfips1?distro=ubuntu-22.04", `"Version":"5.15.0","Release":"143.153+fips1","SrcName":"linux-fips","SrcVersion":"5.15.0","SrcRelease":"143.153+fips1"`),
+		osPackage("linux-headers-4.15.0-1145-fips@4.15.0-1145.157", "pkg:deb/ubuntu/linux-headers-4.15.0-1145-fips@4.15.0-1145.157?distro=ubuntu-18.04", `"Version":"4.15.0","Release":"1145.157","SrcName":"linux-fips","SrcVersion":"4.15.0","SrcRelease":"1145.157"`),
 		osPackage("tar@1.30-r1007", "pkg:apk/alpine/tar@1.30-r1007"+apk, `"Version":"1.30-r1007","SrcName":"tar","SrcVersion":"1.30-r1007"`),
 	}
 	res, sent, out := checkTrivy(t, trivyReportOf(trivyTarget("os-pkgs", entries...)))
-	if len(sent) != 1 || deref(sent[0].Id) != "tar@1.30-r1007" || out.InputCoverage.Skipped != 5 {
+	if len(sent) != 1 || deref(sent[0].Id) != "tar@1.30-r1007" || out.InputCoverage.Skipped != 6 {
 		t.Errorf("exit %d, sent %+v, coverage %+v; want the distribution's tar alone", res.code, sent, out.InputCoverage)
 	}
 	if !strings.Contains(res.stderr, `whose advisories do not cover it: "nginx", "libssl3", "seal-wget", "libssl1.1", "linux-image-fips"`) {

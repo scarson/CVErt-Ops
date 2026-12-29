@@ -209,13 +209,18 @@ func parseItemsFile(data []byte) ([]gen.CreateWatchlistItemBody, error) {
 		}
 		items = append(items, item)
 	}
+	return items, checkReplaceSize("--file", items)
+}
+
+// checkReplaceSize refuses more items than one whole-list replacement takes. flag names their input.
+func checkReplaceSize(flag string, items []gen.CreateWatchlistItemBody) error {
 	if len(items) > maxReplaceItems {
-		return nil, &usageError{msg: fmt.Sprintf("--file input holds %d items; one replacement takes at most %d", len(items), maxReplaceItems)}
+		return &usageError{msg: fmt.Sprintf("%s input holds %d items; one replacement takes at most %d", flag, len(items), maxReplaceItems)}
 	}
 	if size := encodedLen(gen.ReplaceWatchlistItemsBody{Items: items}); size > maxReplaceBodyBytes {
-		return nil, &usageError{msg: fmt.Sprintf("--file input encodes to %d bytes; one replacement takes at most %d", size, maxReplaceBodyBytes)}
+		return &usageError{msg: fmt.Sprintf("%s input encodes to %d bytes; one replacement takes at most %d", flag, size, maxReplaceBodyBytes)}
 	}
-	return items, nil
+	return nil
 }
 
 // encodedLen is the length of v encoded as the client encodes a request body.

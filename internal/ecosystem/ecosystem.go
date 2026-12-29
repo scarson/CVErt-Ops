@@ -281,6 +281,11 @@ func TakesItemVersion(ecosystem string) bool {
 	return versioned[ecosystem]
 }
 
+// PurlTypeTakesItemVersion is TakesItemVersion for a package URL's type, such as npm or deb.
+func PurlTypeTakesItemVersion(purlType string) bool {
+	return TakesItemVersion(purlEcosystems[purlType])
+}
+
 // ReleaseStreamsSQL returns a SQL array of the ecosystems ReleaseStreams gives for the
 // ecosystem in a column that names no distribution release.
 func ReleaseStreamsSQL(ecosystemColumn string) string {

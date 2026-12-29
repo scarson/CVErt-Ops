@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bytes"
 	"cmp"
 	jsonv2 "encoding/json/v2"
 	"fmt"
@@ -29,21 +28,28 @@ type softwarePackage struct {
 	name, version, purl string
 }
 
+// softwareList is what an input lists. declaredIncomplete is true when the input
+// itself says that packages are missing from it.
+type softwareList struct {
+	packages           []softwarePackage
+	declaredIncomplete bool
+}
+
 // trivySchemaVersion is the version of Trivy's report format that parseTrivyReport reads.
 const trivySchemaVersion = 2
 
 // trivyReport is the part of a Trivy JSON report that names packages. BOMFormat is
 // a CycloneDX document's, read to recognise one.
 type trivyReport struct {
-	SchemaVersion int           `json:"SchemaVersion"`
-	BOMFormat     string        `json:"bomFormat"`
-	Results       []trivyResult `json:"Results"`
+	SchemaVersion int            `json:"SchemaVersion"`
+	BOMFormat     string         `json:"bomFormat"`
+	Results       []*trivyResult `json:"Results"`
 }
 
 type trivyResult struct {
 	Target   string `json:"Target"`
 	Class    string `json:"Class"`
-	Packages []struct {
+	Packages []*struct {
 		Name       string `json:"Name"`
 		Version    string `json:"Version"`
 		Identifier struct {
@@ -51,40 +57,62 @@ type trivyResult struct {
 		} `json:"Identifier"`
 	} `json:"Packages"`
 	Vulnerabilities  []struct{} `json:"Vulnerabilities"`
-	ModifiedFindings []struct{} `json:"ExperimentalModifiedFindings"`
+	ModifiedFindings []struct {
+		Type string `json:"Type"`
+	} `json:"ExperimentalModifiedFindings"`
+}
+
+// withoutPackageList reports whether the result shows that packages were scanned and
+// lists none. Trivy writes a language target only when it has packages. A target of the
+// operating system can be empty, so only a vulnerability shows that its list is missing.
+func (r *trivyResult) withoutPackageList() bool {
+	if len(r.Packages) > 0 {
+		return false
+	}
+	vulnerable := len(r.Vulnerabilities) > 0
+	for _, f := range r.ModifiedFindings {
+		vulnerable = vulnerable || f.Type == "vulnerability"
+	}
+	return vulnerable || r.Class == "lang-pkgs"
 }
 
 // parseTrivyReport returns the packages of a Trivy JSON report. Without
 // --list-all-pkgs a report holds only the packages with a known vulnerability,
-// and a replacement with those would remove every other one, so a report with
-// findings but no packages for a target is refused, and so is one that scanned
-// packages and lists none.
-func parseTrivyReport(data []byte) ([]softwarePackage, error) {
+// and a replacement with those would remove every other one, so a report without
+// the packages of a target is refused, and so is one that scanned an operating
+// system and lists no package at all.
+func parseTrivyReport(data []byte) (softwareList, error) {
 	var report trivyReport
 	if err := decodeSoftwareList(data, "--trivy", &report); err != nil {
-		return nil, err
+		return softwareList{}, err
 	}
 	switch {
 	case report.BOMFormat != "":
-		return nil, &usageError{msg: "--trivy input is a CycloneDX document: give it with --cyclonedx"}
+		return softwareList{}, &usageError{msg: "--trivy input is a CycloneDX document: give it with --cyclonedx"}
 	case report.SchemaVersion != trivySchemaVersion:
-		return nil, &usageError{msg: fmt.Sprintf("--trivy input is not a Trivy JSON report with SchemaVersion %d, such as trivy image --format json --list-all-pkgs writes", trivySchemaVersion)}
+		return softwareList{}, &usageError{msg: fmt.Sprintf("--trivy input is not a Trivy JSON report with SchemaVersion %d, such as trivy image --format json --list-all-pkgs writes", trivySchemaVersion)}
 	}
-	packages := []softwarePackage{}
+	var list softwareList
 	scanned := false
 	for _, r := range report.Results {
-		if len(r.Packages) == 0 && len(r.Vulnerabilities)+len(r.ModifiedFindings) > 0 {
-			return nil, incompleteTrivyReport()
+		if r == nil {
+			return softwareList{}, &usageError{msg: "--trivy input has a null result"}
 		}
-		scanned = scanned || r.Class == "os-pkgs" || r.Class == "lang-pkgs"
+		if r.withoutPackageList() {
+			return softwareList{}, incompleteTrivyReport()
+		}
+		scanned = scanned || r.Class == "os-pkgs"
 		for _, p := range r.Packages {
-			packages = append(packages, softwarePackage{name: p.Name, version: p.Version, purl: p.Identifier.PURL})
+			if p == nil {
+				return softwareList{}, &usageError{msg: "--trivy input has a null package"}
+			}
+			list.packages = append(list.packages, softwarePackage{name: p.Name, version: p.Version, purl: p.Identifier.PURL})
 		}
 	}
-	if scanned && len(packages) == 0 {
-		return nil, incompleteTrivyReport()
+	if scanned && len(list.packages) == 0 {
+		return softwareList{}, incompleteTrivyReport()
 	}
-	return packages, nil
+	return list, nil
 }
 
 func incompleteTrivyReport() error {
@@ -99,53 +127,79 @@ type cycloneDXDocument struct {
 	Metadata      struct {
 		Component *cycloneDXComponent `json:"component"`
 	} `json:"metadata"`
-	Components []cycloneDXComponent `json:"components"`
+	Components   *[]*cycloneDXComponent `json:"components"`
+	Compositions []struct {
+		Aggregate string `json:"aggregate"`
+	} `json:"compositions"`
 }
 
 type cycloneDXComponent struct {
-	Type       string               `json:"type"`
-	Name       string               `json:"name"`
-	Version    string               `json:"version"`
-	Purl       string               `json:"purl"`
-	Components []cycloneDXComponent `json:"components"`
+	Type       string                `json:"type"`
+	Group      string                `json:"group"`
+	Name       string                `json:"name"`
+	Version    string                `json:"version"`
+	Purl       string                `json:"purl"`
+	Components []*cycloneDXComponent `json:"components"`
 }
 
 // parseCycloneDX returns the packages of a CycloneDX JSON document: its
 // components, the components inside them, and the component it describes.
-func parseCycloneDX(data []byte) ([]softwarePackage, error) {
+func parseCycloneDX(data []byte) (softwareList, error) {
 	var doc cycloneDXDocument
 	if err := decodeSoftwareList(data, "--cyclonedx", &doc); err != nil {
-		return nil, err
+		return softwareList{}, err
 	}
 	switch {
 	case doc.BOMFormat == "CycloneDX":
 	case doc.SchemaVersion != 0:
-		return nil, &usageError{msg: "--cyclonedx input is a Trivy report: give it with --trivy"}
+		return softwareList{}, &usageError{msg: "--cyclonedx input is a Trivy report: give it with --trivy"}
 	default:
-		return nil, &usageError{msg: "--cyclonedx input is not a CycloneDX JSON document: its bomFormat is not CycloneDX"}
+		return softwareList{}, &usageError{msg: "--cyclonedx input is not a CycloneDX JSON document: its bomFormat is not CycloneDX"}
 	}
-	packages := []softwarePackage{}
-	var add func([]cycloneDXComponent)
-	add = func(components []cycloneDXComponent) {
+	if doc.Components == nil {
+		return softwareList{}, &usageError{msg: "--cyclonedx input has no components list"}
+	}
+	var list softwareList
+	var add func([]*cycloneDXComponent) error
+	add = func(components []*cycloneDXComponent) error {
 		for _, c := range components {
-			if c.Purl != "" || c.isPackage() {
-				packages = append(packages, softwarePackage{name: c.Name, version: c.Version, purl: c.Purl})
+			if c == nil {
+				return &usageError{msg: "--cyclonedx input has a null component"}
 			}
-			add(c.Components)
+			if c.isPackage() {
+				list.packages = append(list.packages, softwarePackage{name: strings.TrimPrefix(c.Group+"/"+c.Name, "/"), version: c.Version, purl: c.Purl})
+			}
+			if err := add(c.Components); err != nil {
+				return err
+			}
 		}
+		return nil
 	}
 	if doc.Metadata.Component != nil {
-		add([]cycloneDXComponent{*doc.Metadata.Component})
+		if err := add([]*cycloneDXComponent{doc.Metadata.Component}); err != nil {
+			return softwareList{}, err
+		}
 	}
-	add(doc.Components)
-	return packages, nil
+	if err := add(*doc.Components); err != nil {
+		return softwareList{}, err
+	}
+	for _, c := range doc.Compositions {
+		list.declaredIncomplete = list.declaredIncomplete || strings.HasPrefix(c.Aggregate, "incomplete")
+	}
+	return list, nil
 }
 
-// isPackage reports whether a component without a package URL is still software
-// that the watchlist will miss. Scanners also write components for the operating
+// isPackage reports whether a component is software that belongs on the watchlist,
+// with or without a package URL. Scanners also write components for the operating
 // system, the image, and each lock file, which is an application without a version.
-func (c cycloneDXComponent) isPackage() bool {
-	return c.Type == "library" || c.Type == "framework" || c.Type == "application" && c.Version != ""
+func (c *cycloneDXComponent) isPackage() bool {
+	switch c.Type {
+	case "container", "operating-system":
+		return false
+	case "library", "framework":
+		return true
+	}
+	return c.Purl != "" || c.Type == "application" && c.Version != ""
 }
 
 // decodeSoftwareList decodes one JSON document. Members that v does not name are
@@ -163,7 +217,7 @@ func decodeSoftwareList(data []byte, flag string, v any) error {
 // leftOutPackages are the packages of an input that cannot be watchlist items.
 type leftOutPackages struct {
 	byType   map[string]int // the package URL's type takes no version
-	unusable []string       // the package URL names no public package at a version
+	unusable []string       // the package URL is not one of a public package with a version
 	noPurl   []string
 }
 
@@ -172,7 +226,7 @@ type leftOutPackages struct {
 func packageItems(packages []softwarePackage) ([]gen.CreateWatchlistItemBody, leftOutPackages) {
 	items := []gen.CreateWatchlistItemBody{}
 	left := leftOutPackages{byType: map[string]int{}}
-	seenInput, seenItem := map[softwarePackage]bool{}, map[string]bool{}
+	seenInput, seenItem := map[softwarePackage]bool{}, map[ecosystem.PurlComponent]bool{}
 	for _, p := range packages {
 		key := softwarePackage{purl: p.purl}
 		if p.purl == "" {
@@ -192,11 +246,11 @@ func packageItems(packages []softwarePackage) ([]gen.CreateWatchlistItemBody, le
 		}
 		item, ok := packageItem(p.purl)
 		if !ok {
-			left.unusable = append(left.unusable, withoutQualifiers(p.purl))
+			left.unusable = append(left.unusable, p.purl)
 			continue
 		}
-		if label := itemLabel(item); !seenItem[label] {
-			seenItem[label] = true
+		if id := (ecosystem.PurlComponent{Ecosystem: *item.Ecosystem, Name: *item.PackageName, Version: *item.Version}); !seenItem[id] {
+			seenItem[id] = true
 			items = append(items, item)
 		}
 	}
@@ -215,17 +269,27 @@ func packageItem(purl string) (gen.CreateWatchlistItemBody, bool) {
 	return item, refusal == nil
 }
 
-// withoutQualifiers cuts a package URL's qualifiers and subpath: a repository or
-// download address among them can hold credentials.
-func withoutQualifiers(purl string) string {
-	if i := strings.IndexAny(purl, "?#"); i >= 0 {
-		return purl[:i+1] + "…"
+// packageNote is how a note names a package by text of the input: without a URL's
+// host and what follows, and without a package URL's qualifiers, because both can hold
+// credentials, and cut to maxNamedPackageLen. Text that holds the API key is not shown
+// at all: after a cut, the check of the whole output would no longer find the key.
+func (inv *invocation) packageNote(text string) string {
+	if inv.holdsSecret([]byte(text)) {
+		return "(not shown: it holds the API key)"
 	}
-	return purl
+	for _, mark := range []string{"?", "#", "://"} {
+		if before, _, found := strings.Cut(text, mark); found {
+			text = before + mark + "…"
+		}
+	}
+	if r := []rune(text); len(r) > maxNamedPackageLen {
+		text = string(r[:maxNamedPackageLen]) + "…"
+	}
+	return fmt.Sprintf("%q", text)
 }
 
-// report writes one note for each reason packages are left out.
-func (l leftOutPackages) report(w *bytes.Buffer) {
+// noteLeftOut writes one note for each reason packages are left out.
+func (inv *invocation) noteLeftOut(l leftOutPackages) {
 	note := func(n int, reason, detail string) {
 		if n == 0 {
 			return
@@ -234,7 +298,7 @@ func (l leftOutPackages) report(w *bytes.Buffer) {
 		if n == 1 {
 			subject = "1 package is"
 		}
-		fmt.Fprintf(w, "cvert: note: %s left out, because %s: %s\n", subject, reason, detail)
+		fmt.Fprintf(&inv.stderr, "cvert: note: %s left out, because %s: %s\n", subject, reason, detail)
 	}
 	types := slices.SortedFunc(maps.Keys(l.byType), func(a, b string) int {
 		return cmp.Or(l.byType[b]-l.byType[a], strings.Compare(a, b))
@@ -242,19 +306,19 @@ func (l leftOutPackages) report(w *bytes.Buffer) {
 	total, counts := 0, []string{}
 	for _, t := range types {
 		total += l.byType[t]
-		counts = append(counts, fmt.Sprintf("%s (%d)", shortText(t), l.byType[t]))
+		counts = append(counts, fmt.Sprintf("%s (%d)", t, l.byType[t]))
 	}
 	note(total, "a watchlist takes no version for this type yet", cutList(counts))
-	note(len(l.unusable), "the package URL names no public package at a version", quotedNames(l.unusable))
-	note(len(l.noPurl), "the input gives no package URL", quotedNames(l.noPurl))
+	note(len(l.unusable), "the package URL is not one of a public package with a version", inv.packageNotes(l.unusable))
+	note(len(l.noPurl), "the input gives no package URL", inv.packageNotes(l.noPurl))
 }
 
-func quotedNames(names []string) string {
-	quoted := make([]string, len(names))
+func (inv *invocation) packageNotes(names []string) string {
+	notes := make([]string, len(names))
 	for i, n := range names {
-		quoted[i] = fmt.Sprintf("%q", shortText(n))
+		notes[i] = inv.packageNote(n)
 	}
-	return cutList(quoted)
+	return cutList(notes)
 }
 
 // cutList joins the first maxNamedPackages entries and says how many others there are.
@@ -263,11 +327,4 @@ func cutList(entries []string) string {
 		return strings.Join(entries, ", ")
 	}
 	return fmt.Sprintf("%s and %d more", strings.Join(entries[:maxNamedPackages], ", "), len(entries)-maxNamedPackages)
-}
-
-func shortText(s string) string {
-	if r := []rune(s); len(r) > maxNamedPackageLen {
-		return string(r[:maxNamedPackageLen]) + "…"
-	}
-	return s
 }

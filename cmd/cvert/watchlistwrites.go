@@ -193,12 +193,15 @@ func (inv *invocation) readItems(f replaceFlags, data []byte) ([]gen.CreateWatch
 	case f.cyclonedxSet:
 		flag, parse = "--cyclonedx", parseCycloneDX
 	}
-	packages, err := parse(data)
+	list, err := parse(data)
 	if err != nil {
 		return nil, err
 	}
-	items, left := packageItems(packages)
-	left.report(&inv.stderr)
+	if list.declaredIncomplete {
+		fmt.Fprintf(&inv.stderr, "cvert: note: the %s input declares that its own list is incomplete, so the watchlist can lack packages\n", flag)
+	}
+	items, left := packageItems(list.packages)
+	inv.noteLeftOut(left)
 	return items, checkReplaceSize(flag, items)
 }
 

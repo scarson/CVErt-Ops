@@ -134,7 +134,7 @@ func TestComputeMatchInputsHash_OtherFieldsDoNotCount(t *testing.T) {
 
 	cnaVersions := []feed.CNAAffected{{
 		Vendor: "nodejs", Product: "node", PackageName: "node", CollectionURL: "https://example.test",
-		PackageKey: "npm/node", DefaultStatus: "affected",
+		DefaultStatus: "affected",
 		Versions: []feed.CNAVersion{{Version: "20.0.0", LessThan: "20.1.0", Status: "affected"}},
 	}}
 	cpeVersions := []feed.CPEMatch{{
@@ -143,6 +143,36 @@ func TestComputeMatchInputsHash_OtherFieldsDoNotCount(t *testing.T) {
 	}}
 	if got := matchInputsHash(cnaVersions, cpeVersions, nil, nil); got != base {
 		t.Errorf("versions and other fields changed the hash: %s, want %s", got, base)
+	}
+}
+
+// TestComputeMatchInputsHash_CNAPackages: a package key and the versions beside it decide
+// whether a watchlist item with a version matches.
+func TestComputeMatchInputsHash_CNAPackages(t *testing.T) {
+	t.Parallel()
+	row := func(key, fixed string) feed.CNAAffected {
+		return feed.CNAAffected{Vendor: "nodejs", Product: "node", PackageKey: key,
+			Versions: []feed.CNAVersion{{Version: "0", LessThan: fixed, Status: "affected", VersionType: "semver"}}}
+	}
+	hashes := map[string]string{}
+	for name, rows := range map[string][]feed.CNAAffected{
+		"no key":        {row("", "2.0.0")},
+		"key":           {row("npm/node", "2.0.0")},
+		"another key":   {row("npm/node-gyp", "2.0.0")},
+		"other version": {row("npm/node", "3.0.0")},
+		"two keys":      {row("npm/node", "2.0.0"), row("npm/node-gyp", "2.0.0")},
+	} {
+		hash := matchInputsHash(rows, nil, nil, nil)
+		for other, h := range hashes {
+			if h == hash {
+				t.Errorf("%s and %s hash alike", name, other)
+			}
+		}
+		hashes[name] = hash
+	}
+	reordered := []feed.CNAAffected{row("npm/node-gyp", "2.0.0"), row("npm/node", "2.0.0"), row("npm/node", "2.0.0")}
+	if got := matchInputsHash(reordered, nil, nil, nil); got != hashes["two keys"] {
+		t.Errorf("order or a duplicate changed the hash: %s, want %s", got, hashes["two keys"])
 	}
 }
 

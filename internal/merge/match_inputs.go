@@ -1,5 +1,5 @@
 // ABOUTME: Computes match_inputs_hash: the rule match inputs that are not material_hash inputs.
-// ABOUTME: CNA vendor and product names, the part:vendor:product of NVD vulnerable CPE matches (design section 7), KEV dates, description, published date and package name spellings.
+// ABOUTME: CNA vendor and product names, package URLs and their versions, the part:vendor:product of NVD vulnerable CPE matches (design section 7), KEV dates, description, published date and package name spellings.
 package merge
 
 import (
@@ -30,7 +30,8 @@ type MatchInputFields struct {
 // matchInputs is the JSON document match_inputs_hash covers. CNA holds
 // [vendor, product] pairs and CPE holds part:vendor:product keys, each list
 // sorted and distinct. The KEV dates are YYYY-MM-DD and DatePublished is RFC 3339
-// in UTC. PackageNames is sorted and distinct. Every field but CNA and CPE is left out when absent, so it adds
+// in UTC. PackageNames is sorted and distinct, and so is CNAPackages, which holds
+// "<package key> <versions as JSON>" for each CNA row with a package key. Every field but CNA and CPE is left out when absent, so it adds
 // nothing to the hash of a CVE without it.
 type matchInputs struct {
 	CNA           [][2]string `json:"cna"`
@@ -40,6 +41,7 @@ type matchInputs struct {
 	Description   string      `json:"description,omitempty"`
 	DatePublished string      `json:"date_published,omitempty"`
 	PackageNames  []string    `json:"package_names,omitempty"`
+	CNAPackages   []string    `json:"cna_packages,omitempty"`
 }
 
 // ComputeMatchInputsHash returns the hex-encoded SHA-256 of the JCS (RFC 8785)
@@ -52,11 +54,14 @@ type matchInputs struct {
 //     published date;
 //   - the affected package names as stored, ASCII lower-cased. material_hash takes
 //     them folded, so zope.interface and zope-interface are one PyPI package there,
-//     while substring and full-text conditions tell them apart.
+//     while substring and full-text conditions tell them apart;
+//   - the package key and the versions of each CNA row that has a key, which decide
+//     whether a watchlist item with a version matches (PLAN.md section 9.2).
 //
 // A change to it re-checks the CVE against alert rules without moving
 // material_hash, so rules whose match did not change do not fire again
-// (MATCH-2 design section 7). Versions and every other field are left out.
+// (MATCH-2 design section 7). The versions of the other CNA rows and of CPE matches, and every other
+// field, are left out.
 //
 // Only ASCII A to Z are lower-cased. strings.ToLower also folds non-ASCII
 // letters, such as KELVIN SIGN to "k", that PostgreSQL's lower() does not fold
@@ -68,6 +73,14 @@ func ComputeMatchInputsHash(f MatchInputFields) string {
 	in := matchInputs{CNA: make([][2]string, 0, len(f.CNAAffected)), CPE: make([]string, 0, len(f.CPEMatches))}
 	for _, a := range f.CNAAffected {
 		in.CNA = append(in.CNA, [2]string{lowerASCII(a.Vendor), lowerASCII(a.Product)})
+		if a.PackageKey != "" {
+			versions, err := json.Marshal(a.Versions)
+			if err != nil {
+				// CNAVersion holds only strings and slices of them.
+				panic(fmt.Sprintf("merge: marshal CNA versions: %v", err))
+			}
+			in.CNAPackages = append(in.CNAPackages, a.PackageKey+" "+string(versions))
+		}
 	}
 	for _, m := range f.CPEMatches {
 		if !m.Vulnerable {
@@ -82,6 +95,8 @@ func ComputeMatchInputsHash(f MatchInputFields) string {
 		return cmp.Or(cmp.Compare(a[0], b[0]), cmp.Compare(a[1], b[1]))
 	})
 	in.CNA = slices.Compact(in.CNA)
+	slices.Sort(in.CNAPackages)
+	in.CNAPackages = slices.Compact(in.CNAPackages)
 	slices.Sort(in.CPE)
 	in.CPE = slices.Compact(in.CPE)
 	in.KEVDateAdded = utcDate(f.KEVDateAdded)

@@ -151,9 +151,20 @@ const (
 // matchedItemsText names the first packages with a version that match a CVE, each with its fix
 // or a mark when the match is not confirmed, and says how many more there are. It returns ""
 // when there is none. The text is on one line, not encoded, and its length measured with runeLen
-// is at most maxLen, which must be at least matchedItemsMinRoom.
-func matchedItemsText(m store.MatchedPackages, maxLen int, runeLen func(rune) int) string {
-	part := func(s string, maxLen int) string { return cutText(textclean.OneLine(s), maxLen, runeLen) }
+// is at most maxLen, which must be at least matchedItemsMinRoom. clean makes a name or version
+// safe for the format, on one line.
+//
+// A name or version that holds more than the usual characters stands in quotation marks: a
+// version such as "1 (fixed in 9)" must not read as a fix that CVErt Ops names.
+func matchedItemsText(m store.MatchedPackages, maxLen int, runeLen func(rune) int, clean func(string) string) string {
+	part := func(s string, maxLen int) string {
+		s = clean(s)
+		if s != "" && !strings.ContainsFunc(s, needsQuotes) {
+			return cutText(s, maxLen, runeLen)
+		}
+		return `"` + cutText(strings.ReplaceAll(s, `"`, "'"), maxLen-2*runeLen('"'), runeLen) + `"`
+	}
+	total := max(m.Total, len(m.Packages))
 	text, shown := "", 0
 	for _, p := range m.Packages[:min(len(m.Packages), matchedItemsShown)] {
 		item := part(p.Ecosystem, matchedEcosystemMaxLen) + "/" + part(p.PackageName, matchedNameMaxLen) + " " + part(p.Version, matchedVersionMaxLen)
@@ -165,17 +176,27 @@ func matchedItemsText(m store.MatchedPackages, maxLen int, runeLen func(rune) in
 		}
 		if shown > 0 {
 			item = ", " + item
-			if textLen(text+item, runeLen) > maxLen-matchedMoreMaxLen {
+			room := maxLen
+			if shown+1 < total {
+				room -= matchedMoreMaxLen
+			}
+			if textLen(text+item, runeLen) > room {
 				break
 			}
 		}
 		text += item
 		shown++
 	}
-	if more := max(m.Total, len(m.Packages)) - shown; more > 0 {
+	if more := total - shown; more > 0 {
 		text += fmt.Sprintf(" and %d more", more)
 	}
 	return text
+}
+
+// needsQuotes reports whether r is a character that matchedItemsText puts between the parts of
+// its text, or one outside printable ASCII, which can look like one of those.
+func needsQuotes(r rune) bool {
+	return r <= ' ' || r > '~' || strings.ContainsRune(`,()"`, r)
 }
 
 // matchedMoreMaxLen is the room that matchedItemsText keeps for the count of the others.

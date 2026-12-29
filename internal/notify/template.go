@@ -152,7 +152,7 @@ func snapshotsToCVESummaries(snaps []cveSnapshot, baseURL string) []CVESummary {
 			ExploitAvail: s.ExploitAvail,
 			InCISAKEV:    s.InCISAKEV,
 			DetailURL:    detailURL,
-			MatchedItems: matchedItemsText(s.MatchedPackages, emailMatchedItemsMaxLen, utf16RuneLen),
+			MatchedItems: matchedItemsText(s.MatchedPackages, emailMatchedItemsMaxLen, utf16RuneLen, textclean.OneLine),
 		}
 	}
 	return out

@@ -164,7 +164,7 @@ func slackCVESection(s cveSnapshot, reason, baseURL string) string {
 	if reason != "" {
 		body += "\nReason: " + slackEscape(truncateRunes(textclean.ReplaceHidden(reason), slackReasonMaxRunes, ellipsis))
 	}
-	if matched := matchedItemsText(s.MatchedPackages, slackMatchedItemsMaxLen, slackEscapedRuneLen); matched != "" {
+	if matched := matchedItemsText(s.MatchedPackages, slackMatchedItemsMaxLen, slackEscapedRuneLen, textclean.OneLine); matched != "" {
 		body += "\n" + matchedItemsLabel + slackEscape(matched)
 	}
 	if desc := textclean.OneLine(s.Description); desc != "" {

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"maps"
 	"strings"
+	"reflect"
 	"testing"
 	"time"
 
@@ -108,6 +109,40 @@ func TestWorker_Digest_WatchlistScope(t *testing.T) {
 				t.Errorf("%s: total_count = %d, want %d", tc.report.Name, p.TotalCount, len(tc.want))
 			}
 		}
+	}
+}
+
+// TestWorker_Digest_NamesMatchedPackages: the digest that a report sends names the packages with
+// a version that match each CVE.
+func TestWorker_Digest_NamesMatchedPackages(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "DigestPackagesOrg")
+	list := packageWatchlist(t, ctx, s, org.ID, "gadget")
+	if _, err := s.ReplaceWatchlistItems(ctx, org.ID, list, []store.CreateWatchlistItemParams{
+		{ItemType: generated.WatchlistItemTypePackage, Ecosystem: new("npm"), PackageName: new("widget"), Version: new("1.2.0")},
+	}); err != nil {
+		t.Fatalf("ReplaceWatchlistItems: %v", err)
+	}
+	report := newBoundReport(t, ctx, s, org.ID, dueReportParams("Packages", true, list))
+	ingestPackageCVE(t, ctx, s, "CVE-2026-51003", "widget")
+
+	newTestWorker(s, receiverClient(t), digestWorkerConfig).RunDigestOnce(ctx)
+
+	var cves string
+	if err := s.DB().QueryRowContext(ctx, `SELECT payload->>'cves' FROM notification_deliveries WHERE report_id = $1`, report.ID).Scan(&cves); err != nil {
+		t.Fatalf("read digest: %v", err)
+	}
+	var got []store.CVESnapshot
+	if err := json.Unmarshal([]byte(cves), &got); err != nil || len(got) != 1 {
+		t.Fatalf("digest of %s (%v), want one CVE", cves, err)
+	}
+	want := store.MatchedPackages{Total: 1, Packages: []store.MatchedPackage{
+		{Ecosystem: "npm", PackageName: "widget", Version: "1.2.0", Verdict: "affected"},
+	}}
+	if !reflect.DeepEqual(got[0].MatchedPackages, want) {
+		t.Errorf("matched packages = %+v, want %+v", got[0].MatchedPackages, want)
 	}
 }
 

@@ -26,7 +26,7 @@ type AdvisoryMatch struct {
 // data holds one entry per key of KeysFor(items), and may hold the rows of any set of CVEs.
 func Matches(ctx context.Context, items []Item, data Candidates) ([][]AdvisoryMatch, error) {
 	out := make([][]AdvisoryMatch, len(items))
-	err := eachMatch(ctx, items, data, false, func(item int, match AdvisoryMatch, _ fixFinder) {
+	err := eachMatch(newWorkMeter(ctx), items, data, false, func(item int, match AdvisoryMatch, _ decision) {
 		out[item] = append(out[item], match)
 	})
 	if err != nil {
@@ -40,7 +40,7 @@ func Matches(ctx context.Context, items []Item, data Candidates) ([][]AdvisoryMa
 // once one matches it: ten thousand items can name one package, and each of its advisories.
 func MatchedAdvisories(ctx context.Context, items []Item, data Candidates) (map[string]bool, error) {
 	matched := map[string]bool{}
-	err := eachMatch(ctx, items, data, true, func(_ int, match AdvisoryMatch, _ fixFinder) {
+	err := eachMatch(newWorkMeter(ctx), items, data, true, func(_ int, match AdvisoryMatch, _ decision) {
 		matched[match.AdvisoryID] = true
 	})
 	if err != nil {
@@ -71,7 +71,7 @@ type MatchingItems struct {
 func ItemsByAdvisory(ctx context.Context, items []Item, data Candidates, limit int) (map[string]MatchingItems, error) {
 	type found struct {
 		ItemMatch
-		fix fixFinder
+		decision
 	}
 	order := func(a, b found) int {
 		if a.Verdict != b.Verdict {
@@ -84,10 +84,11 @@ func ItemsByAdvisory(ctx context.Context, items []Item, data Candidates, limit i
 	}
 	first := map[string][]found{}
 	total := map[string]int{}
-	err := eachMatch(ctx, items, data, false, func(item int, match AdvisoryMatch, fix fixFinder) {
+	m := newWorkMeter(ctx)
+	err := eachMatch(m, items, data, false, func(item int, match AdvisoryMatch, decided decision) {
 		id := match.AdvisoryID
 		total[id]++
-		f := found{ItemMatch{Item: item, Verdict: match.Verdict, Reason: match.Reason}, fix}
+		f := found{ItemMatch{Item: item, Verdict: match.Verdict, Reason: match.Reason}, decided}
 		at, _ := slices.BinarySearchFunc(first[id], f, order)
 		if at < limit {
 			kept := slices.Insert(first[id], at, f)
@@ -101,29 +102,32 @@ func ItemsByAdvisory(ctx context.Context, items []Item, data Candidates, limit i
 	for id, kept := range first {
 		matching := MatchingItems{Total: total[id], First: make([]ItemMatch, len(kept))}
 		for i, f := range kept {
-			if f.FixedVersion, err = f.fix(); err != nil {
-				return nil, err
+			if f.Verdict == VerdictAffected {
+				f.FixedVersion, _ = PickFix(m, items[f.Item].Version, f.outcome.Candidates, fixOrder(items[f.Item]), f.outcome.Ranges, cnaReader(m, f.cna))
 			}
 			matching.First[i] = f.ItemMatch
 		}
 		out[id] = matching
 	}
-	return out, nil
+	return out, m.Err()
 }
 
-// fixFinder returns the version that fixes a match, or an empty one when none is known.
-type fixFinder func() (string, error)
+// decision is what a match was decided from, which its fix is picked from: the outcome and the
+// CNA rows of the advisory.
+type decision struct {
+	outcome Outcome
+	cna     []CNARow
+}
 
 // eachMatch calls visit with each item's index and each of its matches, those of one item in
 // advisory ID order. The items that read the same rows are taken together, so the rows are
 // grouped once. With once, an advisory that an item matches is not decided for the later items
 // of its group.
-func eachMatch(ctx context.Context, items []Item, data Candidates, once bool, visit func(item int, match AdvisoryMatch, fix fixFinder)) error {
+func eachMatch(m *workMeter, items []Item, data Candidates, once bool, visit func(item int, match AdvisoryMatch, decided decision)) error {
 	keys, uses := keysWithUses(items)
 	if !candidatesMatch(keys, data) {
 		return errCandidatesMismatch
 	}
-	m := newWorkMeter(ctx)
 	groups := map[string][]int{}
 	for i, item := range items {
 		if item.Error != nil || item.Package == nil && item.Product == nil {
@@ -145,19 +149,16 @@ func eachMatch(ctx context.Context, items []Item, data Candidates, once bool, vi
 			}
 			var rest []string
 			for _, id := range undecided {
-				decided := decideAdvisory(m, items[i], id, advisories[id], DefaultLimits)
+				outcome := decideAdvisory(m, items[i], id, advisories[id], DefaultLimits)
 				if err := m.Err(); err != nil {
 					return err
 				}
-				switch decided.Verdict {
+				decided := decision{outcome: outcome, cna: advisories[id].cna}
+				switch outcome.Verdict {
 				case Affected:
-					visit(i, AdvisoryMatch{AdvisoryID: id, Verdict: VerdictAffected}, func() (string, error) {
-						fixed, _ := PickFix(m, items[i].Version, decided.Candidates, fixOrder(items[i]), decided.Ranges, cnaReader(m, advisories[id].cna))
-						return fixed, m.Err()
-					})
+					visit(i, AdvisoryMatch{AdvisoryID: id, Verdict: VerdictAffected}, decided)
 				case CannotEvaluate:
-					visit(i, AdvisoryMatch{AdvisoryID: id, Verdict: VerdictCannotEvaluate, Reason: decided.Reason},
-						func() (string, error) { return "", nil })
+					visit(i, AdvisoryMatch{AdvisoryID: id, Verdict: VerdictCannotEvaluate, Reason: outcome.Reason}, decided)
 				default:
 					if once {
 						rest = append(rest, id)
